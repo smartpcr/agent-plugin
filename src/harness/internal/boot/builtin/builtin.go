@@ -12,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
+	pluginstool "github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
@@ -107,6 +108,7 @@ import (
 func Boot() []catalog.Item {
 	return []catalog.Item{
 		{Name: logging.Name, Component: logging.Component, Config: reflect.TypeFor[logging.Config]()},
+		pluginstool.Item(),
 	}
 }
 
@@ -328,7 +330,9 @@ func MCP() []catalog.Item { return []catalog.Item{mcp.Item()} }
 // (plugin.host), which runs and supervises installed plugins, and the per-plugin
 // entry (plugin.entry@<name>) whose configuration is the grant record.
 // optional.yml covers them until the plugin manager mounts them.
-func Plugin() []catalog.Item { return []catalog.Item{pluginhost.Item(), pluginentry.Item()} }
+func Plugin() []catalog.Item {
+	return []catalog.Item{pluginhost.Item(), pluginentry.Item()}
+}
 
 // Web is the web family's items (C132, DH-D-CONNECT-6/-7): the web service, the
 // "http" fetch provider over egress and the sharing gate's web-fetch permits,

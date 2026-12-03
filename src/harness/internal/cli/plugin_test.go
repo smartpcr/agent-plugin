@@ -92,6 +92,12 @@ func TestPluginCommandsManageAProfile(t *testing.T) {
 	if r = dsh("grant", "--profile", "web", "--digest", rep.Digest, "--grant", "tools.offer", "plugins:hello"); r.status != output.OK {
 		t.Fatalf("grant: %+v", r)
 	}
+	if r = dsh("restart", "--profile", "web", "plugins:hello"); r.status != output.OK {
+		t.Fatalf("restart: %+v", r)
+	}
+	if layer, _ := os.ReadFile(profile.LayerPath(root, "web")); !strings.Contains(string(layer), "generation") {
+		t.Fatalf("restart wrote no generation:\n%s", layer)
+	}
 
 	// Replacing the directory is: replace, inspect, grant at the new digest.
 	manifestText = strings.Replace(manifestText, `"1.0.0"`, `"1.1.0"`, 1)

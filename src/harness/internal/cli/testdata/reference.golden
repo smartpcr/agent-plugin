@@ -368,6 +368,7 @@ Commands:
   add      Install a local plugin into a profile
   enable   Enable an entry or group
   disable  Disable an entry or group
+  restart  Restart a plugin with a fresh restart budget
   remove   Remove an entry from a profile
   grant    Approve grants or a replaced plugin directory
   revoke   Withdraw grants from a plugin entry
@@ -484,6 +485,29 @@ Options:
 
 Examples:
   dsh plugin disable --profile headless plugins:hello
+```
+
+## dsh plugin restart
+
+```text
+Usage: dsh plugin restart [options] <id>
+
+Restart a plugin with a fresh restart budget
+
+Bumps the generation of the plugin entry <id>'s grant record in one write; a
+host running the profile reloads the entry on its next reload, stopping the
+plugin's process and starting a fresh one.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin restart --profile headless plugins:hello
 ```
 
 ## dsh plugin remove

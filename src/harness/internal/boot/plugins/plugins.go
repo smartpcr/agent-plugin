@@ -25,10 +25,17 @@ import (
 )
 
 // Group is the id of the group installed plugins are mounted in, EntryName the
-// component each one is.
+// component each one is. HostID and HostName are the plugin.host entry the
+// first installation mounts in the group; a plugin's name never holds a dot,
+// so HostID never clashes with one.
 const (
 	Group     = "plugins"
 	EntryName = "plugin.entry"
+	HostName  = host.ComponentName
+	HostID    = host.ComponentName
+	// ToolComponent is boot.plugins.tool, the read-only plugin_manager tool
+	// mounted beside plugin.host, whose service it reads.
+	ToolComponent = "boot.plugins.tool"
 )
 
 // ReasonProtected refuses a change to a required or management entry;
@@ -103,9 +110,13 @@ func (l Local) Approved(id plugin.ID, digest string) manifest.Report {
 	return l.Inspect(manifest.CodeDir(filepath.Join(l.root(id), "code"), digest))
 }
 
+// ErrNoHost is Local.Restart without a running plugin.Service: the manager of
+// a second process restarts through the profile's reconciliation instead.
+var ErrNoHost = errors.New("no plugin host runs in this process")
+
 func (l Local) Restart(ctx context.Context, id plugin.ID) error {
 	if l.Service == nil {
-		return plugin.Errorf(plugin.ReasonUnavailable, "no plugin host is running")
+		return ErrNoHost
 	}
 	return l.Service.Restart(ctx, id)
 }
@@ -328,10 +339,16 @@ func (m *Manager) Add(ctx context.Context, dir, digest string, grants []plugin.C
 		if err := m.host.Approve(abs, digest); err != nil {
 			return Result{}, err
 		}
-		entry := loader.EntryOptions{ID: id, Name: EntryName, Config: raw}
-		op := loader.Op{Kind: loader.OpInsert, ID: Group, Entries: []loader.EntryOptions{entry}}
+		entries := []loader.EntryOptions{{ID: id, Name: EntryName, Config: raw}}
+		if _, mounted := installedName(snap.Report.Tree, HostName); !mounted {
+			// The entry's process runs under plugin.host's plugin.Service, which
+			// no shipped layer mounts: the first installation mounts it beside
+			// the entry, so the next launch's reconciliation starts the plugin.
+			entries = append([]loader.EntryOptions{{ID: HostID, Name: HostName}, {ID: ToolComponent, Name: ToolComponent}}, entries...)
+		}
+		op := loader.Op{Kind: loader.OpInsert, ID: Group, Entries: entries}
 		if !ok {
-			op = loader.Op{Kind: loader.OpInsert, Entries: []loader.EntryOptions{{ID: Group, Group: true, Children: []loader.EntryOptions{entry}}}}
+			op = loader.Op{Kind: loader.OpInsert, Entries: []loader.EntryOptions{{ID: Group, Group: true, Children: entries}}}
 		}
 		return m.apply(ctx, snap, op)
 	})
@@ -355,18 +372,23 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, on bool) (Result, e
 	})
 }
 
-// Restart asks the host for a fresh start of the plugin entry id.
+// Restart asks for a fresh start of the plugin entry id: through the running
+// plugin.Service when this process hosts one, otherwise (ErrNoHost) by bumping
+// the record's generation in one write, which the running host's reload
+// reconciles into an unload and a fresh start of the entry.
 func (m *Manager) Restart(ctx context.Context, id string) (Result, error) {
 	return m.operate("restart", id, func() (Result, error) {
 		snap := m.cfg.Desired()
-		e, err := m.target(snap, id, false)
+		e, rec, err := m.record(snap, id)
 		if err != nil {
 			return Result{}, err
 		}
-		if e.Name != EntryName {
-			return Result{}, herr.Newf(ReasonInvalid, "%s is not a plugin entry", id)
+		err = m.host.Restart(ctx, plugin.ID(e.ID))
+		if !errors.Is(err, ErrNoHost) {
+			return Result{Revision: snap.Revision}, err
 		}
-		return Result{Revision: snap.Revision}, m.host.Restart(ctx, plugin.ID(e.ID))
+		rec.Generation++
+		return m.write(ctx, snap, id, rec)
 	})
 }
 
@@ -437,15 +459,22 @@ func (m *Manager) Grant(ctx context.Context, id, digest string, grants []plugin.
 		}
 		replace := digest != rec.Digest
 		rec.Digest, rec.Version = digest, rep.Manifest.Version
+		rec.Grants = slices.Clone(rec.Grants)
 		for _, g := range grants {
-			if g.Parameters == nil {
-				// A bare name grants the capability as the manifest requests it.
-				if i := slices.IndexFunc(rep.Manifest.Capabilities, func(c plugin.Capability) bool { return c.Name == g.Name }); i >= 0 {
-					g.Parameters = rep.Manifest.Capabilities[i].Parameters
+			if g.Parameters != nil {
+				rec.Grants = widen(rec.Grants, g)
+				continue
+			}
+			// A bare name grants the capability as the manifest requests it:
+			// every request of that name (credential.use once per credential).
+			bare := true
+			for _, c := range rep.Manifest.Capabilities {
+				if c.Name == g.Name {
+					rec.Grants, bare = widen(rec.Grants, c), false
 				}
 			}
-			if !slices.ContainsFunc(rec.Grants, func(c plugin.Capability) bool { return sameGrant(c, g) }) {
-				rec.Grants = append(rec.Grants, g)
+			if bare {
+				rec.Grants = widen(rec.Grants, g)
 			}
 		}
 		if err := rec.Validate(rep.Manifest, digest); err != nil {
@@ -521,10 +550,49 @@ func (m *Manager) write(ctx context.Context, snap *config.Snapshot, id string, r
 	return m.apply(ctx, snap, loader.Op{Kind: loader.OpOverride, ID: id, Set: map[string]json.RawMessage{"config": raw}})
 }
 
-func sameGrant(a, b plugin.Capability) bool {
-	x, _ := json.Marshal(plugin.Capability{Name: a.Name, Parameters: a.Parameters})
-	y, _ := json.Marshal(plugin.Capability{Name: b.Name, Parameters: b.Parameters})
-	return string(x) == string(y)
+// widen adds g to grants: a grant of the same logical capability
+// (plugin.GrantKey) takes the union of both parameter lists, so the record
+// keeps one grant per key; any other is appended. Validate still bounds the
+// result by the manifest's request.
+func widen(grants []plugin.Capability, g plugin.Capability) []plugin.Capability {
+	i := slices.IndexFunc(grants, func(c plugin.Capability) bool { return plugin.GrantKey(c) == plugin.GrantKey(g) })
+	if i < 0 {
+		return append(grants, g)
+	}
+	if g.Parameters == nil {
+		return grants
+	}
+	p := plugin.Parameters{Name: g.Parameters.Name}
+	if old := grants[i].Parameters; old != nil {
+		p = *old
+	}
+	p.Tools = union(p.Tools, g.Parameters.Tools)
+	p.Types = union(p.Types, g.Parameters.Types)
+	grants[i].Parameters = &p
+	return grants
+}
+
+func union(a, b []string) []string {
+	out := slices.Clone(a)
+	for _, s := range b {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// installedName finds an entry of component name anywhere in entries.
+func installedName(entries []loader.EntryOptions, name string) (loader.EntryOptions, bool) {
+	for _, e := range entries {
+		if e.Name == name {
+			return e, true
+		}
+		if c, ok := installedName(e.Children, name); ok {
+			return c, true
+		}
+	}
+	return loader.EntryOptions{}, false
 }
 
 // installed finds a plugin entry for plugin name anywhere in entries.

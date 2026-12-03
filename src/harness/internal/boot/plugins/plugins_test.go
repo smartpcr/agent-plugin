@@ -425,6 +425,38 @@ func TestManagerGrantsRevokesAndReplaces(t *testing.T) {
 	}
 }
 
+// TestManagerGrantWidensOneParameterizedGrant: a record granting tools.call for
+// read_file, from a manifest requesting read_file and write_file, widens to
+// one tools.call grant for both -- by a bare name or by the missing tool --
+// never a second tools.call the record's validation would refuse.
+func TestManagerGrantWidensOneParameterizedGrant(t *testing.T) {
+	ctx := context.Background()
+	m, cs, _, _, src, _ := installedHello(t)
+	temphome.Write(t, filepath.Join(src, plugin.ManifestFile), strings.Replace(helloManifest, `["read_file"]`, `["read_file", "write_file"]`, 1))
+	next, _ := m.Inspect(ctx, src)
+	narrow := plugin.Capability{Name: "tools.call", Parameters: &plugin.Parameters{Tools: []string{"read_file"}}}
+	if _, err := m.Grant(ctx, "plugins:hello", next.Digest, []plugin.Capability{narrow}); err != nil {
+		t.Fatal(err)
+	}
+	calls := func() []plugin.Capability {
+		return slices.DeleteFunc(record(t, cs).Grants, func(c plugin.Capability) bool { return c.Name != "tools.call" })
+	}
+	for _, g := range []plugin.Capability{
+		{Name: "tools.call", Parameters: &plugin.Parameters{Tools: []string{"write_file"}}},
+		{Name: "tools.call"},
+		narrow,
+	} {
+		if _, err := m.Grant(ctx, "plugins:hello", next.Digest, []plugin.Capability{g}); err != nil {
+			t.Fatalf("grant %+v: %v", g, err)
+		}
+		if got := calls(); len(got) != 1 || !slices.Equal(got[0].Parameters.Tools, []string{"read_file", "write_file"}) {
+			t.Fatalf("after grant %+v the record's tools.call grants are %+v", g, got)
+		}
+	}
+	_, err := m.Grant(ctx, "plugins:hello", next.Digest, []plugin.Capability{{Name: "tools.call", Parameters: &plugin.Parameters{Tools: []string{"delete_file"}}}})
+	reason(t, err, plugins.ReasonInvalid)
+}
+
 // TestManagerPurgeRetriesAfterABusyOwner: remove --purge while a host owns the
 // plugin removes the entry but keeps the copy; Purge then finishes the cleanup
 // once the owner lets go, and refuses while the plugin is installed.

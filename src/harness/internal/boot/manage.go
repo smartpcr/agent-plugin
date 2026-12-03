@@ -21,7 +21,8 @@ import (
 // so each change is one checked write of the profile layer that a running host
 // of the profile picks up on its next reload, and the host of the plugins is the
 // local home's (inspection, the approved copy and an ownership-aware purge). It
-// mounts no tree and starts no process; there is no running plugin to restart.
+// mounts no tree and starts no process; its restart bumps the entry's
+// generation, which the running host's reload turns into a fresh start.
 func PluginManager(ctx context.Context, o Options, onOperation func(plugins.Operation)) (*plugins.Manager, error) {
 	if o.Stderr == nil {
 		o.Stderr = io.Discard

@@ -306,3 +306,8 @@
   reason: >-
     One installed plugin (plugin.entry@<name>), its grant record the config; only
     `dsh plugin add` writes one.
+- name: boot.plugins.tool
+  owner: A21
+  reason: >-
+    The read-only plugin_manager tool (list, inspect) over plugin.host's
+    service; mounted beside plugin.host by the plugin manager.

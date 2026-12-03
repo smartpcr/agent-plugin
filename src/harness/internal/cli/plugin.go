@@ -66,6 +66,10 @@ func pluginCommand() *command {
 			change("enable", "Enable an entry or group", "Writes disabled: false for <id> in the profile layer.", runPluginSwitch(true)),
 			change("disable", "Disable an entry or group",
 				"Writes disabled: true for <id>; a required or management entry, or a group\nholding one, is refused.", runPluginSwitch(false)),
+			change("restart", "Restart a plugin with a fresh restart budget",
+				"Bumps the generation of the plugin entry <id>'s grant record in one write; a\n"+
+					"host running the profile reloads the entry on its next reload, stopping the\n"+
+					"plugin's process and starting a fresh one.", runPluginRestart),
 			change("remove", "Remove an entry from a profile",
 				"Removes <id> from the profile layer; with --purge the plugin's approved copy\n"+
 					"and state go too, refused while a running host owns them. The plugin's own\n"+
@@ -214,6 +218,19 @@ func runPluginSwitch(on bool) func(st *state, v *cmdline.Values) error {
 		}
 		return st.pluginDone(res, word+"d "+v.Args()[0])
 	}
+}
+
+func runPluginRestart(st *state, v *cmdline.Values) (err error) {
+	m, err := st.pluginManager("dsh plugin restart", v)
+	if err != nil {
+		return err
+	}
+	defer st.closeManager(m, &err)
+	res, err := m.Restart(st.ctx, v.Args()[0])
+	if err != nil {
+		return err
+	}
+	return st.pluginDone(res, "restart requested for "+v.Args()[0])
 }
 
 func runPluginRemove(st *state, v *cmdline.Values) (err error) {
