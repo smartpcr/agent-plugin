@@ -100,5 +100,6 @@ web.service                 A15   web.Config                web                 
 wire.acp                    A20   -                         -                                                -     all
 wire.sdk                    A20   -                         human.interactions,human.approval                -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                       -     all
+workflow.agent              A11   struct {}                 -                                                -     all
 workflow.engine             A11   engine.Config             workflow.engine                                  -     all
 workflow.tools              A11   tools.Config              -                                                -     all

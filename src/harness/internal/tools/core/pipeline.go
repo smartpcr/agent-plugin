@@ -397,6 +397,9 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	if dec.Verdict == tools.VerdictAsk && root != nil {
 		run.Approved = root
 	}
+	if nested(b) {
+		run.Parent = b.Parent
+	}
 	// A root call of a hosting tool the scope chain allows may mint the one
 	// token of its call; it dies when the body returns or is detached, before
 	// the outer result is appended (DH-ADR-TOOLS-6 items 2 and 6).

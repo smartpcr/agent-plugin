@@ -3,6 +3,7 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine"
 	wtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools"
@@ -89,16 +91,28 @@ func (trustedSandbox) Prepare(context.Context, sandbox.Policy, []string) (sandbo
 type recLog struct {
 	mu     sync.Mutex
 	drafts []event.Draft
+	// failEnd, "append" or "flush", fails that step for workflow/run-end.
+	failEnd string
 }
 
 func (l *recLog) Append(_ context.Context, d event.Draft) (event.Receipt, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.failEnd == "append" && d.Type() == "workflow/run-end" {
+		return event.Receipt{}, errors.New("disk full")
+	}
 	l.drafts = append(l.drafts, d)
 	return event.Receipt{}, nil
 }
 
-func (l *recLog) Flush(context.Context) (event.Offset, error) { return 0, nil }
+func (l *recLog) Flush(context.Context) (event.Offset, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if n := len(l.drafts); l.failEnd == "flush" && n > 0 && l.drafts[n-1].Type() == "workflow/run-end" {
+		return 0, errors.New("disk full")
+	}
+	return 0, nil
+}
 
 func (l *recLog) types() []string {
 	l.mu.Lock()
@@ -128,7 +142,7 @@ var owner = agent.Ref{Session: "s-wf", Incarnation: 1}
 // newRig is the tool registry with the endpoint mounted, the workflow tool over
 // a real engine whose interpreter is this test binary, and read_file for the
 // script to call.
-func newRig(t *testing.T, cfg wtools.Config, allow bool) *rig {
+func newRig(t *testing.T, cfg wtools.Config, allow bool, members ...subagent.Runtime) *rig {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -184,7 +198,11 @@ func newRig(t *testing.T, cfg wtools.Config, allow bool) *rig {
 		Run: func(_ context.Context, in readIn, _ tools.Run) (readOut, error) {
 			return readOut{Text: "contents of " + in.Path}, nil
 		}})
-	if _, err := r.svc.RegisterSet(root, []*tools.Declaration{d, read}); err != nil {
+	set := []*tools.Declaration{d, read}
+	for _, rt := range members {
+		set = append(set, wtools.NewMember(eng, rt, root).Declaration())
+	}
+	if _, err := r.svc.RegisterSet(root, set); err != nil {
 		t.Fatal(err)
 	}
 	if allow {
@@ -324,6 +342,31 @@ func TestResultIsBounded(t *testing.T) {
 	}
 	if out := res.Value.(wtools.Result); !out.Truncated || out.Value != nil {
 		t.Fatalf("value %#v", out)
+	}
+	// Valid JSON the cut makes partial is not a structured value either.
+	res = r.call(t, context.Background(), "out \"hello\"\n")
+	if out := res.Value.(wtools.Result); res.IsError || !out.Truncated || out.Value != nil {
+		t.Fatalf("result %+v value %#v", res, out)
+	}
+	r = newRig(t, wtools.Config{MaxResultBytes: 7}, true)
+	res = r.call(t, context.Background(), "out \"hello\"\n")
+	if out := res.Value.(wtools.Result); res.IsError || out.Truncated || string(out.Value) != `"hello"` {
+		t.Fatalf("result %+v value %#v", res, out)
+	}
+}
+
+// A completed run whose end is not durable is workflow/record-failed.
+func TestUnrecordedEndIsAnErrorResult(t *testing.T) {
+	for _, step := range []string{"append", "flush"} {
+		t.Run(step, func(t *testing.T) {
+			r := newRig(t, wtools.Config{}, true)
+			r.log.failEnd = step
+			res := r.call(t, context.Background(), "out done\n")
+			if !res.IsError || res.Code != tools.Code(workflow.CodeRecordFailed) || !strings.Contains(res.Text, "run-end "+step) ||
+				!strings.Contains(res.Text, "disk full") {
+				t.Fatalf("result %+v", res)
+			}
+		})
 	}
 }
 

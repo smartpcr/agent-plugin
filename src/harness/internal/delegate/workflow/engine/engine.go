@@ -292,6 +292,7 @@ func (e *Engine) Start(ctx context.Context, req workflow.Request) (workflow.Run,
 	}
 
 	r := &run{e: e, ctx: ctx, req: req, dir: dir, budget: budget, done: make(chan struct{}), cancelC: make(chan struct{}),
+		slots: make(chan struct{}, e.cfg.MaxConcurrentAgents), stopping: make(chan struct{}), maxAgents: maxAgents, open: map[int]*slot{},
 		info: workflow.Info{ID: id, Owner: req.Owner, Hosting: req.Hosting, Meta: req.Meta, Interpreter: in.Name,
 			State: workflow.StateStarting, Started: e.clk.Now()}}
 	env := slices.Clone(req.Env)

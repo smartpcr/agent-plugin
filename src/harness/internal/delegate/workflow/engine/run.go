@@ -32,6 +32,15 @@ type run struct {
 	ring   []string
 	result workflow.Result
 
+	// Members: slots bounds the concurrent ones; stopping closes admission;
+	// open are the admitted slots not yet ended, members counts them.
+	slots     chan struct{}
+	stopping  chan struct{}
+	maxAgents int
+	admitted  int
+	open      map[int]*slot
+	members   sync.WaitGroup
+
 	cancelOnce sync.Once
 	cancelC    chan struct{}
 	cause      error
@@ -124,7 +133,11 @@ func (r *run) loop(ctx context.Context) {
 	r.mu.Lock()
 	r.info.State = workflow.StateStopping
 	r.mu.Unlock()
-	r.settle(stop, code, cause, r.ladder())
+	// No member is admitted once the run stops; open ones dispose their
+	// children when their nested calls end with the tree, or see stopping.
+	r.stopAdmitting()
+	cleanup := r.ladder()
+	r.settle(stop, code, cause, r.settleMembers(cleanup))
 }
 
 func closed(c <-chan struct{}) bool {
@@ -170,6 +183,7 @@ func (r *run) ladder() workflow.Cleanup {
 // workflow/run-end and closes Done.
 func (r *run) settle(stop workflow.StopReason, code workflow.Code, cause error, cleanup workflow.Cleanup) {
 	r.revoke()
+	r.stopAdmitting()
 	r.mu.Lock()
 	tree := r.tree
 	r.mu.Unlock()

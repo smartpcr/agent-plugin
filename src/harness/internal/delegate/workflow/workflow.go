@@ -277,6 +277,33 @@ type Run interface {
 	Cancel(cause error)
 }
 
+// MemberSpec is what one workflow_agent call asks for.
+type MemberSpec struct {
+	// Call is the nested call's id.
+	Call  string
+	Label string
+	Phase string
+}
+
+// Slot is one admitted member, held by the workflow_agent call that took it
+// while its child runs.
+type Slot interface {
+	Run() RunID
+	// Owner is the run's owner: the member's child is attributed to it.
+	Owner() agent.Ref
+	// Hosting is the run's hosting call, the child's creating call.
+	Hosting() string
+	Seq() int
+	// Stopping is closed once the run stops admitting: the holder disposes its
+	// child and ends the slot.
+	Stopping() <-chan struct{}
+	// Started appends and flushes workflow/member-start for child.
+	Started(ctx context.Context, child string) error
+	// Ended appends workflow/member-end with outcome when the member started,
+	// and frees the slot. It runs on every path; a second call does nothing.
+	Ended(outcome string)
+}
+
 // Service owns every run.
 type Service interface {
 	// Start creates and starts a run. An error means no run exists and nothing
@@ -286,4 +313,9 @@ type Service interface {
 	List(owner agent.Ref) []Info
 	// Cancel stops run id when by owns it; workflow/not-owner otherwise.
 	Cancel(ctx context.Context, by agent.Ref, id RunID, cause error) error
+	// Admit takes a member slot in the live run that the call hosting, made
+	// by by, owns: workflow/no-run without one, workflow/agent-cap past the
+	// run's cap. It waits for a free concurrency slot until ctx ends or the
+	// run stops.
+	Admit(ctx context.Context, by agent.Ref, hosting string, m MemberSpec) (Slot, error)
 }

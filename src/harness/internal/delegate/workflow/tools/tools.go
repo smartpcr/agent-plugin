@@ -8,7 +8,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -144,9 +143,10 @@ func (t *tool) description() string {
 		" Interpreters: %s. The script calls tools with `dsh tool call <name> <json>`; it reads its args from the JSON file"+
 		" $%s names, and $%s is the run id. Standard output is the result (the first %d bytes; when it is exactly one JSON"+
 		" document it is also returned as value); standard error is narration. The run's budget is %d minutes by default,"+
-		" at most %d; a script that exits non-zero, times out or is stopped fails the call.",
+		" at most %d; a script that exits non-zero, times out or is stopped fails the call. Where delegation is on,"+
+		" `dsh tool call %s {\"prompt\": ...}` starts a subagent member and returns its answer; at most $%s members run at once.",
 		names, engine.EnvArgs, engine.EnvRun, t.cfg.MaxResultBytes,
-		int(t.eng.DefaultRuntime.Minutes()), int(t.eng.MaxRuntime.Minutes()))
+		int(t.eng.DefaultRuntime.Minutes()), int(t.eng.MaxRuntime.Minutes()), AgentToolName, engine.EnvMaxParallel)
 }
 
 func (t *tool) run(ctx context.Context, in In, run htools.Run) (Result, error) {
@@ -201,11 +201,8 @@ func (t *tool) run(ctx context.Context, in In, run htools.Run) (Result, error) {
 		Dir: dir, Env: baseEnv(), Policy: pol, ScriptEnv: scriptEnv,
 		Revoke: run.RevokeScriptEnv, Log: log,
 	})
-	if we := (*workflow.Error)(nil); errors.As(err, &we) {
-		return Result{}, fail(we.Code, strings.TrimPrefix(we.Error(), string(we.Code)+": "))
-	}
 	if err != nil {
-		return Result{}, err
+		return Result{}, asFail(err)
 	}
 	// The engine watches ctx: the call's end stops the run, and Done follows
 	// its stop ladder and workflow/run-end.
@@ -234,11 +231,19 @@ func (t *tool) result(m workflow.Meta, id workflow.RunID, res workflow.Result) (
 	if len(out) > t.cfg.MaxResultBytes {
 		out, cut = out[:t.cfg.MaxResultBytes], true
 	}
+	// A run whose end is not durable is not reported as completed: a resumed
+	// session would close it as interrupted.
+	if res.RecordError != "" && res.Stop == workflow.StopCompleted {
+		return Result{}, fail(workflow.CodeRecordFailed, fmt.Sprintf("workflow %q completed (run %s) but its end was not recorded: %s", m.Name, id, res.RecordError))
+	}
 	if res.Stop != workflow.StopCompleted {
 		var b strings.Builder
 		fmt.Fprintf(&b, "workflow %q %s (run %s, exit %d, %d agents, cleanup %s)", m.Name, res.Stop, id, res.ExitCode, res.AgentsStarted, res.Cleanup.State)
 		if res.Cause != "" {
 			fmt.Fprintf(&b, ": %s", res.Cause)
+		}
+		if res.RecordError != "" {
+			fmt.Fprintf(&b, "\nIts end was not recorded: %s", res.RecordError)
 		}
 		if len(res.StderrTail) > 0 {
 			fmt.Fprintf(&b, "\nNarration (last %d lines):\n%s", len(res.StderrTail), strings.Join(res.StderrTail, "\n"))
@@ -264,7 +269,9 @@ func (t *tool) result(m workflow.Meta, id workflow.RunID, res workflow.Result) (
 		}
 		r.Members[o]++
 	}
-	if doc := strings.TrimSpace(string(res.Stdout)); !res.Truncated && doc != "" && json.Valid([]byte(doc)) {
+	// Value is the same bounded output the text shows, so it exists only when
+	// nothing was cut.
+	if doc := strings.TrimSpace(string(out)); !cut && doc != "" && json.Valid([]byte(doc)) {
 		r.Value = json.RawMessage(doc)
 	}
 	var b strings.Builder
