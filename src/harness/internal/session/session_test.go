@@ -315,6 +315,12 @@ func (w *faultWriter) Close(ctx context.Context) error {
 }
 
 func (w *faultWriter) Read(ctx context.Context, from store.Seq, limit int, o store.ReadOptions) ([]store.Record, error) {
+	// The budget scan reads pages of 512 (session.budgetPage); delivery reads
+	// other sizes, so only the scan fails, once.
+	if limit == 512 && w.f.getMode() == "budget-read-fails-once" {
+		w.f.setMode("")
+		return nil, errors.New("injected: budget scan read failed")
+	}
 	recs, err := w.Writer.Read(ctx, from, limit, o)
 	if err != nil || len(recs) == 0 {
 		return recs, err

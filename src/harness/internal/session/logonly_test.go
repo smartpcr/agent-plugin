@@ -74,6 +74,59 @@ func TestBudgetBoundHoldsWhereAppended(t *testing.T) {
 	}
 }
 
+// A store read that fails while the holder counts a budget is no verdict on the
+// queued change: its request stays pending, nothing is appended, and the retry
+// once the store reads again applies it exactly once.
+func TestBudgetScanFailureLeavesTheRequestPending(t *testing.T) {
+	var fs *faultStore
+	// faultStore hides the request table; the change must be queued, so keep it.
+	e := newEnv(t, session.Config{RequestPoll: time.Hour}, func(s store.Store) store.Store {
+		fs = &faultStore{Store: s}
+		return struct {
+			*faultStore
+			requestTable
+		}{fs, s.(store.Requests)}
+	})
+	h := e.create(t, scope.Key{})
+	must(h.AppendGroup(bg, []event.Draft{ctxDraft(t, "a")}))
+	capped := must(cappedType.Draft(logNote{N: 1}))
+	fs.setMode("budget-read-fails-once")
+	out, err := e.svc.RecordLogOnly(bg, h.ID(), []event.Draft{capped}, session.LogOnlyOptions{Request: "R"})
+	if err == nil || errors.Is(err, session.ErrOverBudget) || out.Request != "R" || out.Route == session.LogOnlyRefused {
+		t.Fatalf("a change whose budget scan failed = %+v, %v; want a store error naming R, not a refusal", out, err)
+	}
+	if fs.getMode() != "" {
+		t.Fatal("the budget scan never read the log")
+	}
+	if r := must(e.st.(store.Requests).Request(bg, "R")); r.State != store.RequestPending {
+		t.Fatalf("R after the failed scan = %+v, want pending", r)
+	}
+	count := func() int {
+		if _, err := h.Flush(bg); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, r := range rows(t, e.st, string(h.ID())) {
+			if r.Type == cappedType.Name() {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("the failed scan appended %d capped events", n)
+	}
+	out = must(e.svc.RecordLogOnly(bg, h.ID(), []event.Draft{capped}, session.LogOnlyOptions{Request: "R"}))
+	if out.Route != session.LogOnlyApplied || out.Request != "R" {
+		t.Fatalf("the retry = %+v, want R applied", out)
+	}
+	if r := must(e.st.(store.Requests).Request(bg, "R")); r.State != store.RequestApplied {
+		t.Fatalf("R after the retry = %+v, want applied", r)
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("the log holds %d capped events, want exactly 1", n)
+	}
+}
 func feedback(t *testing.T, n int) event.Draft { return must(feedbackType.Draft(logNote{N: n})) }
 
 // feedbacks is the N of every ext/log-feedback event in recs, in log order.
