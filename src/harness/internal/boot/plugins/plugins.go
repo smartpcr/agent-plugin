@@ -9,6 +9,7 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -33,14 +34,24 @@ const (
 // ReasonProtected refuses a change to a required or management entry;
 // ReasonInvalid an inspection problem or a grant wider than the request;
 // ReasonNotFound an id the composed tree lacks; ReasonExists an id taken;
-// ReasonClosed a call after Close.
+// ReasonClosed a call after Close; ReasonInUse a purge a running owner refused.
 const (
 	ReasonProtected herr.Reason = "config/protected"
 	ReasonInvalid   herr.Reason = "plugins/invalid"
 	ReasonNotFound  herr.Reason = "plugins/not-found"
 	ReasonExists    herr.Reason = "plugins/exists"
 	ReasonClosed    herr.Reason = "plugins/closed"
+	ReasonInUse     herr.Reason = "plugins/in-use"
 )
+
+// purge has the host purge id; a refusal by a live owner is ReasonInUse.
+func (m *Manager) purge(id plugin.ID) error {
+	err := m.host.Purge(id)
+	if herr.Has(err, plugin.ReasonUnavailable) {
+		return herr.Newf(ReasonInUse, "%v", err)
+	}
+	return err
+}
 
 // management are the component names the manager never disables or removes.
 var management = []string{"boot.plugins", "boot.plugins.tool", "plugin.host"}
@@ -60,6 +71,8 @@ type Host interface {
 	Purge(id plugin.ID) error
 	Restart(ctx context.Context, id plugin.ID) error
 	Plugins() []plugin.Descriptor
+	// Approved inspects plugin id's approved copy at digest.
+	Approved(id plugin.ID, digest string) manifest.Report
 }
 
 // Local is the Host over a harness home and the running plugin.Service (nil
@@ -85,6 +98,10 @@ func (l Local) Approve(dir, digest string) error {
 
 // Purge is host.Purge: refused while any process owns the plugin.
 func (l Local) Purge(id plugin.ID) error { return host.Purge(l.Home, id) }
+
+func (l Local) Approved(id plugin.ID, digest string) manifest.Report {
+	return l.Inspect(manifest.CodeDir(filepath.Join(l.root(id), "code"), digest))
+}
 
 func (l Local) Restart(ctx context.Context, id plugin.ID) error {
 	if l.Service == nil {
@@ -366,11 +383,161 @@ func (m *Manager) Remove(ctx context.Context, id string, purge bool) (Result, er
 		if err != nil || !purge || e.Name != EntryName {
 			return res, err
 		}
-		if err := m.host.Purge(plugin.ID(e.ID)); err != nil {
-			return res, fmt.Errorf("entry removed, purge failed: %w", err)
+		if err := m.purge(plugin.ID(e.ID)); err != nil {
+			return res, fmt.Errorf("entry removed, purge failed (retry with dsh plugin purge %s once no host runs it): %w", e.ID, err)
 		}
 		return res, nil
 	})
+}
+
+// Purge deletes the approved copy and state a plugin named name left behind
+// when no entry of the profile installs it any more: the retry of a remove
+// whose purge a running owner refused. It writes no config and is refused
+// while the profile installs the plugin or any process owns it.
+func (m *Manager) Purge(ctx context.Context, name string) (Result, error) {
+	return m.operate("purge", name, func() (Result, error) {
+		snap := m.cfg.Desired()
+		if at, ok := installed(snap.Report.Tree, "", name); ok {
+			return Result{}, herr.Newf(ReasonExists, "plugin %s is installed as %s: remove it first", name, at)
+		}
+		if err := m.purge(plugin.ID(name)); err != nil {
+			return Result{}, err
+		}
+		return Result{Revision: snap.Revision}, nil
+	})
+}
+
+// Grant approves grants for the plugin entry id at digest, the one dsh plugin
+// inspect printed for the entry's directory. At the recorded digest it widens
+// the record; at a new digest it is the replacement approval: the new bytes
+// get their approved copy, and the entry, recorded at the new digest and
+// version, runs them once it restarts. Every grant kept or added is checked
+// against the manifest at digest; one override writes the record.
+func (m *Manager) Grant(ctx context.Context, id, digest string, grants []plugin.Capability) (Result, error) {
+	return m.operate("grant", id, func() (Result, error) {
+		snap := m.cfg.Desired()
+		e, rec, err := m.record(snap, id)
+		if err != nil {
+			return Result{}, err
+		}
+		rep := m.host.Approved(plugin.ID(e.ID), digest)
+		if digest != rec.Digest {
+			rep = m.host.Inspect(rec.Dir)
+			if !rep.OK() {
+				return Result{}, herr.Wrap(ReasonInvalid, rep.Err(), "inspection refused the directory")
+			}
+			if rep.Digest != digest {
+				return Result{}, herr.Newf(ReasonInvalid, "the directory changed since it was inspected: approved %s, it is now %s", digest, rep.Digest)
+			}
+		} else if !rep.OK() || rep.Digest != digest {
+			return Result{}, herr.Wrap(ReasonInvalid, errors.Join(rep.Err(), fmt.Errorf("approved copy at %s", digest)), "the approved copy")
+		}
+		if string(rep.Manifest.Name) != e.ID {
+			return Result{}, herr.Newf(ReasonInvalid, "the directory now holds plugin %s, not %s", rep.Manifest.Name, e.ID)
+		}
+		replace := digest != rec.Digest
+		rec.Digest, rec.Version = digest, rep.Manifest.Version
+		for _, g := range grants {
+			if g.Parameters == nil {
+				// A bare name grants the capability as the manifest requests it.
+				if i := slices.IndexFunc(rep.Manifest.Capabilities, func(c plugin.Capability) bool { return c.Name == g.Name }); i >= 0 {
+					g.Parameters = rep.Manifest.Capabilities[i].Parameters
+				}
+			}
+			if !slices.ContainsFunc(rec.Grants, func(c plugin.Capability) bool { return sameGrant(c, g) }) {
+				rec.Grants = append(rec.Grants, g)
+			}
+		}
+		if err := rec.Validate(rep.Manifest, digest); err != nil {
+			return Result{}, herr.Wrap(ReasonInvalid, err, "grant record refused")
+		}
+		if replace {
+			if err := m.host.Approve(rec.Dir, digest); err != nil {
+				return Result{}, err
+			}
+		}
+		return m.write(ctx, snap, id, rec)
+	})
+}
+
+// Revoke withdraws the grants named names (with the credential mapping a
+// withdrawn credential.use carried) from the plugin entry id. The narrower
+// record is checked against the approved copy it is bound to; a name the
+// record does not grant is refused.
+func (m *Manager) Revoke(ctx context.Context, id string, names []string) (Result, error) {
+	return m.operate("revoke", id, func() (Result, error) {
+		snap := m.cfg.Desired()
+		e, rec, err := m.record(snap, id)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, name := range names {
+			if !slices.ContainsFunc(rec.Grants, func(c plugin.Capability) bool { return c.Name == name }) {
+				return Result{}, herr.Newf(ReasonInvalid, "%s does not grant %s", id, name)
+			}
+		}
+		rec.Grants = slices.DeleteFunc(slices.Clone(rec.Grants), func(c plugin.Capability) bool {
+			if !slices.Contains(names, c.Name) {
+				return false
+			}
+			if c.Name == plugin.CapCredentialUse && c.Parameters != nil {
+				delete(rec.Credentials, c.Parameters.Name)
+			}
+			return true
+		})
+		rep := m.host.Approved(plugin.ID(e.ID), rec.Digest)
+		if !rep.OK() || rep.Digest != rec.Digest {
+			return Result{}, herr.Wrap(ReasonInvalid, errors.Join(rep.Err(), fmt.Errorf("approved copy at %s", rec.Digest)), "the approved copy")
+		}
+		if err := rec.Validate(rep.Manifest, rep.Digest); err != nil {
+			return Result{}, herr.Wrap(ReasonInvalid, err, "grant record refused")
+		}
+		return m.write(ctx, snap, id, rec)
+	})
+}
+
+// record returns the plugin entry id and its grant record.
+func (m *Manager) record(snap *config.Snapshot, id string) (loader.EntryOptions, plugin.Entry, error) {
+	var rec plugin.Entry
+	e, err := m.target(snap, id, false)
+	if err != nil {
+		return e, rec, err
+	}
+	if e.Name != EntryName {
+		return e, rec, herr.Newf(ReasonInvalid, "%s is not a plugin entry", id)
+	}
+	if err := json.Unmarshal(e.Config, &rec); err != nil {
+		return e, rec, herr.Wrap(ReasonInvalid, err, "the entry's grant record")
+	}
+	return e, rec, nil
+}
+
+// write replaces the config of the entry id with rec in one override.
+func (m *Manager) write(ctx context.Context, snap *config.Snapshot, id string, rec plugin.Entry) (Result, error) {
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return Result{}, err
+	}
+	return m.apply(ctx, snap, loader.Op{Kind: loader.OpOverride, ID: id, Set: map[string]json.RawMessage{"config": raw}})
+}
+
+func sameGrant(a, b plugin.Capability) bool {
+	x, _ := json.Marshal(plugin.Capability{Name: a.Name, Parameters: a.Parameters})
+	y, _ := json.Marshal(plugin.Capability{Name: b.Name, Parameters: b.Parameters})
+	return string(x) == string(y)
+}
+
+// installed finds a plugin entry for plugin name anywhere in entries.
+func installed(entries []loader.EntryOptions, prefix, name string) (string, bool) {
+	for _, e := range entries {
+		if e.Name == EntryName && e.ID == name {
+			return prefix + e.ID, true
+		}
+		if at, ok := installed(e.Children, prefix+e.ID+loader.Separator, name); ok {
+			return at, true
+		}
+	}
+	return "", false
 }
 
 func (m *Manager) apply(ctx context.Context, snap *config.Snapshot, op loader.Op) (Result, error) {

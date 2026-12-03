@@ -2,6 +2,7 @@ package plugins_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,8 +16,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+	pluginhost "github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
 )
 
@@ -321,5 +324,141 @@ func TestManagerNoticesNeverBlockOperations(t *testing.T) {
 		if o.ID != i/2+1 || o.Phase != []string{"start", "end"}[i%2] {
 			t.Fatalf("notice %d = %+v", i, o)
 		}
+	}
+}
+
+// installedHello sets up a manager over a fresh home whose profile layer has
+// plugins:hello installed from src with tools.offer granted.
+func installedHello(t *testing.T) (m *plugins.Manager, cs *config.Service, root, layer, src, digest string) {
+	t.Helper()
+	ctx := context.Background()
+	root = temphome.Dir(t)
+	def := profile.Definition{Name: "probe"}
+	layer = profile.LayerPath(root, def.Name)
+	temphome.Write(t, layer, "- insert:\n    - id: keep\n      name: x.probe\n")
+	cs, err := config.NewService(config.ServiceOptions{Stack: func(r config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
+		return profile.Stack(def, profile.Sources{Home: root, Read: profile.ReadFile(r)})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = plugins.New(cs, &host{Local: plugins.Local{Home: root}}, plugins.Options{})
+	t.Cleanup(func() { _ = m.Close(ctx) })
+	src = writeTree(t, map[string]string{plugin.ManifestFile: helloManifest, "bin/hello": "#!/bin/sh\n"})
+	rep, _ := m.Inspect(ctx, src)
+	if _, err := m.Add(ctx, src, rep.Digest, []plugin.Capability{{Name: "tools.offer"}}, plugins.AddOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return m, cs, root, layer, src, rep.Digest
+}
+
+// record is the composed grant record of plugins:hello.
+func record(t *testing.T, cs *config.Service) plugin.Entry {
+	t.Helper()
+	for _, g := range cs.Desired().Report.Tree {
+		for _, e := range g.Children {
+			if g.ID == plugins.Group && e.ID == "hello" {
+				var rec plugin.Entry
+				if err := json.Unmarshal(e.Config, &rec); err != nil {
+					t.Fatal(err)
+				}
+				return rec
+			}
+		}
+	}
+	t.Fatal("plugins:hello is not in the tree")
+	return plugin.Entry{}
+}
+
+// TestManagerGrantsRevokesAndReplaces: grant widens the record only within the
+// manifest at the approved digest, revoke narrows it, and a grant at the
+// digest of a replaced directory is the replacement approval: a new approved
+// copy and a record bound to the new digest and version. Every refusal leaves
+// the layer as it was.
+func TestManagerGrantsRevokesAndReplaces(t *testing.T) {
+	ctx := context.Background()
+	m, cs, root, layer, src, digest := installedHello(t)
+	call := plugin.Capability{Name: "tools.call", Parameters: &plugin.Parameters{Tools: []string{"read_file"}}}
+	if _, err := m.Grant(ctx, "plugins:hello", digest, []plugin.Capability{call}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := record(t, cs); len(rec.Grants) != 2 || rec.Grants[1].Name != "tools.call" || rec.Digest != digest {
+		t.Fatalf("record after grant: %+v", rec)
+	}
+	before := read(t, layer)
+	_, err := m.Grant(ctx, "plugins:hello", digest, []plugin.Capability{{Name: "session.events.read", Parameters: &plugin.Parameters{Types: []string{"message"}}}})
+	reason(t, err, plugins.ReasonInvalid)
+	_, err = m.Grant(ctx, "keep", digest, nil)
+	reason(t, err, plugins.ReasonInvalid)
+	if read(t, layer) != before {
+		t.Fatal("a refused grant wrote the layer")
+	}
+
+	if _, err := m.Revoke(ctx, "plugins:hello", []string{"tools.call"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := record(t, cs); len(rec.Grants) != 1 || rec.Grants[0].Name != "tools.offer" {
+		t.Fatalf("record after revoke: %+v", rec)
+	}
+	before = read(t, layer)
+	_, err = m.Revoke(ctx, "plugins:hello", []string{"tools.call"})
+	reason(t, err, plugins.ReasonInvalid)
+
+	temphome.Write(t, filepath.Join(src, plugin.ManifestFile), strings.Replace(helloManifest, `"1.0.0"`, `"1.1.0"`, 1))
+	next, _ := m.Inspect(ctx, src)
+	if !next.OK() || next.Digest == digest {
+		t.Fatalf("replaced directory: %v %s", next.Err(), next.Digest)
+	}
+	_, err = m.Grant(ctx, "plugins:hello", "sha256:"+strings.Repeat("0", 64), nil)
+	reason(t, err, plugins.ReasonInvalid)
+	if read(t, layer) != before {
+		t.Fatal("a refused replacement wrote the layer")
+	}
+	if _, err := m.Grant(ctx, "plugins:hello", next.Digest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if rec := record(t, cs); rec.Digest != next.Digest || rec.Version != "1.1.0" || len(rec.Grants) != 1 || rec.Grants[0].Name != "tools.offer" {
+		t.Fatalf("record after replacement: %+v", rec)
+	}
+	if _, err := os.Stat(manifest.CodeDir(filepath.Join(root, "plugins", "hello", "code"), next.Digest)); err != nil {
+		t.Fatalf("no approved copy of the replacement: %v", err)
+	}
+}
+
+// TestManagerPurgeRetriesAfterABusyOwner: remove --purge while a host owns the
+// plugin removes the entry but keeps the copy; Purge then finishes the cleanup
+// once the owner lets go, and refuses while the plugin is installed.
+func TestManagerPurgeRetriesAfterABusyOwner(t *testing.T) {
+	ctx := context.Background()
+	m, _, root, _, src, digest := installedHello(t)
+	copies := filepath.Join(root, "plugins", "hello")
+	_, err := m.Purge(ctx, "hello")
+	reason(t, err, plugins.ReasonExists)
+
+	owner, err := fsx.TryLock(pluginhost.LockPath(root, "hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Remove(ctx, "plugins:hello", true)
+	reason(t, err, plugins.ReasonInUse)
+	if list, _ := m.List(ctx); slices.ContainsFunc(list, func(i plugins.Info) bool { return i.ID == "plugins:hello" }) {
+		t.Fatal("the entry stayed")
+	}
+	_, err = m.Purge(ctx, "hello")
+	reason(t, err, plugins.ReasonInUse)
+	if _, err := os.Stat(copies); err != nil {
+		t.Fatalf("a refused purge took the copy: %v", err)
+	}
+	if err := owner.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Purge(ctx, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(copies); !os.IsNotExist(err) {
+		t.Fatalf("purge retry left the copy: %v", err)
+	}
+	if _, err := m.Add(ctx, src, digest, []plugin.Capability{{Name: "tools.offer"}}, plugins.AddOptions{}); err != nil {
+		t.Fatalf("add after the cleanup: %v", err)
 	}
 }

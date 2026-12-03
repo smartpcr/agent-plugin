@@ -31,9 +31,14 @@ const ComponentName = "plugin.host"
 // TrustInstalled is the trust level of a plugin a loader entry runs.
 const TrustInstalled = "installed"
 
-// LockFile is the kernel lock an entry holds on its plugin's state directory:
-// several hosts on one home share the directory, and only one runs the plugin.
-const LockFile = ".dsh-plugin.lock"
+// LockPath is the kernel lock an entry holds while it owns plugin id's copy and
+// state under <home>/plugins/<id>: several hosts on one home share them, and
+// only one runs the plugin. It lies beside that tree, never inside it, and
+// nothing deletes it, so a purge cannot swap the file a start and a purge
+// (or two starts) exclude each other on.
+func LockPath(home string, id plugin.ID) string {
+	return filepath.Join(home, "plugins", "."+string(id)+".lock")
+}
 
 // Component is plugin.host (extensions.md §6.4): it provides plugin.Service in
 // its scope and asks about every plugin tool's call. The plugins themselves
@@ -310,15 +315,15 @@ func (m *Manager) idle(owner *cordis.Context, man *plugin.Manifest, e plugin.Ent
 	})
 }
 
-// hold claims id for r and locks its state directory, so no second copy runs
-// over it in this process or another.
+// hold claims id for r and takes its ownership lock (LockPath), so no second
+// copy runs over its state in this process or another and no purge removes it.
 func (m *Manager) hold(id plugin.ID, state string, r *running) error {
 	if err := m.claim(id, r); err != nil {
 		return err
 	}
 	err := os.MkdirAll(state, 0o700)
 	if err == nil {
-		r.lock, err = fsx.TryLock(filepath.Join(state, LockFile))
+		r.lock, err = fsx.TryLock(LockPath(m.home, id))
 		if errors.Is(err, fsx.ErrLocked) {
 			err = plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s is in use by another process", id))
 		}

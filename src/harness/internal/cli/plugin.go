@@ -71,6 +71,28 @@ func pluginCommand() *command {
 					"and state go too, refused while a running host owns them. The plugin's own\n"+
 					"directory is never changed.", runPluginRemove,
 				cmdline.Option{Name: "purge", Kind: cmdline.Bool, Help: "Also delete the approved copy and state"}),
+			change("grant", "Approve grants or a replaced plugin directory",
+				"Checks each --grant against the manifest at --digest and writes the entry's\n"+
+					"widened grant record. A --digest other than the recorded one is the\n"+
+					"replacement approval: the entry's directory must be at that digest (the one\n"+
+					"dsh plugin inspect printed), its approved copy is made, and the entry runs it\n"+
+					"once it restarts.", runPluginGrant,
+				cmdline.Option{Name: "digest", Kind: cmdline.String, Value: "sha256:...", Help: "The digest dsh plugin inspect printed"},
+				cmdline.Option{Name: "grant", Kind: cmdline.Strings, Value: "capability", Help: "A requested capability to grant, as requested"}),
+			change("revoke", "Withdraw grants from a plugin entry",
+				"Removes each --grant from the entry's grant record, with the credential\n"+
+					"mapping a withdrawn credential.use carried; the entry restarts without it.", runPluginRevoke,
+				cmdline.Option{Name: "grant", Kind: cmdline.Strings, Value: "capability", Help: "A granted capability to withdraw"}),
+			{
+				spec: cmdline.Spec{Name: "dsh plugin purge", Summary: "Delete a removed plugin's approved copy and state",
+					Description: "Deletes what a removed plugin left under the home, such as after a\n" +
+						"remove --purge a running host refused. Refused while the profile installs the\n" +
+						"plugin or any host runs it. Writes no config.",
+					Options:  []cmdline.Option{profileOpt, jsonOption()},
+					Args:     cmdline.Args{Name: "name", Help: "The plugin's name", Min: 1, Max: 1},
+					Examples: []cmdline.Example{{Command: "dsh plugin purge --profile headless hello"}}},
+				run: runPluginPurge,
+			},
 		},
 	}
 }
@@ -205,6 +227,57 @@ func runPluginRemove(st *state, v *cmdline.Values) (err error) {
 		return err
 	}
 	return st.pluginDone(res, "removed "+v.Args()[0])
+}
+
+func runPluginGrant(st *state, v *cmdline.Values) (err error) {
+	digest := v.String("digest")
+	if digest == "" {
+		return cmdline.Usagef("dsh plugin grant", "missing --digest: run dsh plugin inspect first")
+	}
+	m, err := st.pluginManager("dsh plugin grant", v)
+	if err != nil {
+		return err
+	}
+	defer st.closeManager(m, &err)
+	var grants []plugin.Capability
+	for _, name := range v.Strings("grant") {
+		grants = append(grants, plugin.Capability{Name: name})
+	}
+	res, err := m.Grant(st.ctx, v.Args()[0], digest, grants)
+	if err != nil {
+		return err
+	}
+	return st.pluginDone(res, "granted "+v.Args()[0])
+}
+
+func runPluginRevoke(st *state, v *cmdline.Values) (err error) {
+	names := v.Strings("grant")
+	if len(names) == 0 {
+		return cmdline.Usagef("dsh plugin revoke", "missing --grant")
+	}
+	m, err := st.pluginManager("dsh plugin revoke", v)
+	if err != nil {
+		return err
+	}
+	defer st.closeManager(m, &err)
+	res, err := m.Revoke(st.ctx, v.Args()[0], names)
+	if err != nil {
+		return err
+	}
+	return st.pluginDone(res, "revoked "+strings.Join(names, ", ")+" from "+v.Args()[0])
+}
+
+func runPluginPurge(st *state, v *cmdline.Values) (err error) {
+	m, err := st.pluginManager("dsh plugin purge", v)
+	if err != nil {
+		return err
+	}
+	defer st.closeManager(m, &err)
+	res, err := m.Purge(st.ctx, v.Args()[0])
+	if err != nil {
+		return err
+	}
+	return st.pluginDone(res, "purged "+v.Args()[0])
 }
 
 func (st *state) pluginDone(res plugins.Result, line string) error {

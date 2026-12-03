@@ -10,14 +10,18 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 )
 
 // The dsh plugin commands manage a built-in profile's plugins through the one
 // service: inspect prints the digest add must name, add writes one entry and the
 // approved copy, disable and a protected refusal go through the same checks,
-// and remove --purge takes the entry and the copy and leaves the operator's
-// directory as it was.
+// revoke and grant rewrite the grant record, a grant at a replaced directory's
+// digest re-approves it, and remove --purge under a running owner keeps the
+// copy until dsh plugin purge retries it; the operator's directory is never
+// changed.
 //
 //dsh:test DH-T-BOOT-20
 func TestPluginCommandsManageAProfile(t *testing.T) {
@@ -79,8 +83,52 @@ func TestPluginCommandsManageAProfile(t *testing.T) {
 	if r = dsh("remove", "--profile", "web", "nope"); r.status == output.OK {
 		t.Fatalf("remove of a missing entry: %+v", r)
 	}
-	if r = dsh("remove", "--profile", "web", "--purge", "plugins:hello"); r.status != output.OK {
-		t.Fatalf("remove --purge: %+v", r)
+	if r = dsh("revoke", "--profile", "web", "--grant", "tools.offer", "plugins:hello"); r.status != output.OK {
+		t.Fatalf("revoke: %+v", r)
+	}
+	if r = dsh("revoke", "--profile", "web", "--grant", "tools.offer", "plugins:hello"); r.status != output.Invalid {
+		t.Fatalf("revoke of a grant not held: %+v", r)
+	}
+	if r = dsh("grant", "--profile", "web", "--digest", rep.Digest, "--grant", "tools.offer", "plugins:hello"); r.status != output.OK {
+		t.Fatalf("grant: %+v", r)
+	}
+
+	// Replacing the directory is: replace, inspect, grant at the new digest.
+	manifestText = strings.Replace(manifestText, `"1.0.0"`, `"1.1.0"`, 1)
+	if err := os.WriteFile(filepath.Join(src, plugin.ManifestFile), []byte(manifestText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r = dsh("grant", "--profile", "web", "--digest", rep.Digest, "plugins:hello"); r.status != output.OK {
+		t.Fatalf("grant at the recorded digest after the directory moved: %+v", r)
+	}
+	r = dsh("inspect", "--json", src)
+	var next struct{ Digest string }
+	if json.Unmarshal([]byte(r.stdout), &next) != nil || next.Digest == rep.Digest {
+		t.Fatalf("inspect of the replacement: %+v", r)
+	}
+	if r = dsh("grant", "--profile", "web", "--digest", next.Digest, "plugins:hello"); r.status != output.OK {
+		t.Fatalf("replacement grant: %+v", r)
+	}
+	r = dsh("list", "--profile", "web", "--json")
+	if !strings.Contains(r.stdout, "plugins:hello") {
+		t.Fatalf("list after replacement: %+v", r)
+	}
+
+	owner, err := fsx.TryLock(host.LockPath(root, "hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r = dsh("remove", "--profile", "web", "--purge", "plugins:hello"); r.status != output.Busy || !strings.Contains(r.stderr, "dsh plugin purge hello") {
+		t.Fatalf("remove --purge under a running owner: %+v", r)
+	}
+	if _, err := os.Stat(copies); err != nil {
+		t.Fatalf("a refused purge took the copy: %v", err)
+	}
+	if err := owner.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if r = dsh("purge", "--profile", "web", "hello"); r.status != output.OK {
+		t.Fatalf("purge retry: %+v", r)
 	}
 	if _, err := os.Stat(copies); !os.IsNotExist(err) {
 		t.Fatalf("purge left the approved copy: %v", err)

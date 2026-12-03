@@ -369,6 +369,9 @@ Commands:
   enable   Enable an entry or group
   disable  Disable an entry or group
   remove   Remove an entry from a profile
+  grant    Approve grants or a replaced plugin directory
+  revoke   Withdraw grants from a plugin entry
+  purge    Delete a removed plugin's approved copy and state
 
 Options:
   -h, --help  Show this help
@@ -505,6 +508,79 @@ Options:
 
 Examples:
   dsh plugin remove --profile headless plugins:hello
+```
+
+## dsh plugin grant
+
+```text
+Usage: dsh plugin grant [options] <id>
+
+Approve grants or a replaced plugin directory
+
+Checks each --grant against the manifest at --digest and writes the entry's
+widened grant record. A --digest other than the recorded one is the
+replacement approval: the entry's directory must be at that digest (the one
+dsh plugin inspect printed), its approved copy is made, and the entry runs it
+once it restarts.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>       The profile whose layer is changed or read
+      --digest <sha256:...>  The digest dsh plugin inspect printed
+      --grant <capability>   A requested capability to grant, as requested (repeatable)
+      --json                 Print the result as one JSON value
+  -h, --help                 Show this help
+
+Examples:
+  dsh plugin grant --profile headless plugins:hello
+```
+
+## dsh plugin revoke
+
+```text
+Usage: dsh plugin revoke [options] <id>
+
+Withdraw grants from a plugin entry
+
+Removes each --grant from the entry's grant record, with the credential
+mapping a withdrawn credential.use carried; the entry restarts without it.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>      The profile whose layer is changed or read
+      --grant <capability>  A granted capability to withdraw (repeatable)
+      --json                Print the result as one JSON value
+  -h, --help                Show this help
+
+Examples:
+  dsh plugin revoke --profile headless plugins:hello
+```
+
+## dsh plugin purge
+
+```text
+Usage: dsh plugin purge [options] <name>
+
+Delete a removed plugin's approved copy and state
+
+Deletes what a removed plugin left under the home, such as after a
+remove --purge a running host refused. Refused while the profile installs the
+plugin or any host runs it. Writes no config.
+
+Arguments:
+  name  The plugin's name
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin purge --profile headless hello
 ```
 
 ## dsh config
