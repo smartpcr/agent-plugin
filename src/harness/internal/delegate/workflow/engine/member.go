@@ -137,17 +137,29 @@ func (s *slot) row(outcome string) workflow.Member {
 	return workflow.Member{Seq: s.seq, Call: s.spec.Call, Label: s.spec.Label, Phase: s.spec.Phase, Child: s.child, Outcome: outcome}
 }
 
+// Started records member-start under the run's record lock, so an end that
+// races it, such as the settle timeout's, records member-end only after it,
+// and none is appended once run-end is written. The append is bounded by the
+// settle timeout, as member-end's is, so it cannot hold run-end indefinitely.
 func (s *slot) Started(ctx context.Context, child string) error {
 	r := s.r
+	r.rec.Lock()
+	defer r.rec.Unlock()
 	r.mu.Lock()
 	if s.started || s.ending || s.ended {
 		r.mu.Unlock()
 		return workflow.Errorf(workflow.CodeNoRun, "member %d already started or ended", s.seq)
 	}
+	if r.sealed {
+		r.mu.Unlock()
+		return workflow.Errorf(workflow.CodeRecordFailed, "workflow/member-start of member %d: run-end is already recorded", s.seq)
+	}
 	s.started, s.child = true, child
 	m := s.row("")
 	r.info.Members = append(r.info.Members, m)
 	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, r.e.cfg.SettleTimeout)
+	defer cancel()
 	d, err := workflow.MemberStartType.Draft(workflow.MemberStart{RunID: r.info.ID, Member: m})
 	if err == nil {
 		if _, err = r.req.Log.Append(ctx, d); err == nil {
