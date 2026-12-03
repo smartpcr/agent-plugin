@@ -185,8 +185,8 @@ storyId: "harness:DSH-M4"
 ## Stage 2.8: Skills and Skill Catalogue
 
 ### Implementation Steps
-- [ ] 25.6 DH-D-CONTEXT-8 (C106): `internal/context/skill` and `skill/fsprovider` discover skills from the project, the user and the binary and merge them with stated precedence; the plugin and Office provider seams exist but return nothing until 34.8 (H-12) and 36.5 (H-11).
-- [ ] 25.7 DH-D-CONTEXT-9 (C107): `context/skill/tool` exposes the skill catalogue in context and loads one skill with a tool call.
+- [x] 25.6 DH-D-CONTEXT-8 (C106): `internal/context/skill` and `skill/fsprovider` discover skills from the project, the user and the binary and merge them with stated precedence; the plugin and Office provider seams exist but return nothing until 34.8 (H-12) and 36.5 (H-11).
+- [x] 25.7 DH-D-CONTEXT-9 (C107): `context/skill/tool` exposes the skill catalogue in context and loads one skill with a tool call.
 - [ ] 25.8 close H-6: `completions/skill` in DH-D-API-5 answers from the catalogue; un-skip its waiting tests; mark H-6 closed; record `evidence/DH-S-25.md` and set DH-S-24 and DH-S-25 `built`.
 
 ### Dependencies

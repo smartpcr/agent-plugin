@@ -110,7 +110,9 @@ type Deps struct {
 	Workspaces  func() (*workspace.Registry, bool)
 	Attachments func() (Attachments, bool)
 	Files       func() (FileSource, bool)
-	Queue       func() (Queue, bool)
+	// Skills answers completions/skill; a lookup that finds nothing answers 503.
+	Skills func() (SkillSource, bool)
+	Queue  func() (Queue, bool)
 	// Transcript draws the session page and its history; without it (nil, or a
 	// lookup that finds nothing) the routes fold the session over Query on
 	// each request, keeping nothing between requests.
@@ -969,19 +971,26 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 // CompletionFile is the completion kind of a workspace's files.
 const CompletionFile = "file"
 
-// complete answers the completion list of {kind} for ?q=. Skills are held open
-// (H-6): an empty list with the not-available-yet notice. Files come from the
+// complete answers the completion list of {kind} for ?q=. Skills come from the
+// skill catalogue (C107, H-6) with each one's source class; files come from the
 // file source; any other kind is unknown.
 func (h *handlers) complete(rq *web.Request) web.Response {
 	kind, prefix := rq.Param("kind"), query1(rq, "q")
 	switch kind {
 	case conversation.CompletionSkill:
-		cmds, bad := need(h.d.Commands, "conversation commands")
+		src, bad := need(h.d.Skills, "skill catalogue")
 		if bad != nil {
 			return bad
 		}
-		return web.View(ui.CompletionsPlaceholder(), ui.Completions{Kind: kind, Items: cmds.Completions(kind, prefix),
-			Notice: conversation.NotAvailable().Key})
+		found, err := src.Skills(rq.Context(), sessionOf(rq), prefix)
+		if err != nil {
+			return h.fail(rq, err)
+		}
+		v := ui.Completions{Kind: kind, Items: []string{}, Sources: []string{}}
+		for _, c := range found {
+			v.Items, v.Sources = append(v.Items, c.Name), append(v.Sources, string(c.Source))
+		}
+		return web.View(ui.CompletionsPlaceholder(), v)
 	case CompletionFile:
 		src, bad := need(h.d.Files, "file source")
 		if bad != nil {

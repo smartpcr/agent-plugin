@@ -106,8 +106,6 @@ type Commands interface {
 	// Catalogue is the model catalogue the host offers, nil when no
 	// llm.catalogue is provided.
 	Catalogue() *llm.Catalogue
-	// Completions answers a completion kind; skill answers none yet (H-6).
-	Completions(kind, prefix string) []string
 }
 
 // Name is the catalogue name of Component.
@@ -196,7 +194,8 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// CompletionSkill is the completion kind held open by H-6.
+// CompletionSkill is the completion kind of the skill catalogue (C107; H-6
+// closed by step 25.8): host/routes/sessions answers it from skill.Key.
 const CompletionSkill = "skill"
 
 // Options are New's dependencies.
@@ -344,13 +343,6 @@ func (c *commands) checkModel(sel agent.ModelSelection) error {
 		return errorf(CodeModelUnavailable, "route %q is not available yet", sel.Route)
 	case sel.Model != "" && !slices.Contains(c.cfg.Models, sel.Model):
 		return errorf(CodeModelUnavailable, "model %q is not available yet", sel.Model)
-	}
-	return nil
-}
-
-func (c *commands) Completions(kind, _ string) []string {
-	if kind == CompletionSkill {
-		return []string{}
 	}
 	return nil
 }

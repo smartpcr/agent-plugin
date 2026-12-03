@@ -75,8 +75,9 @@ func TestRenderWritesNothingOnError(t *testing.T) {
 
 // The placeholders' data types hold no body (M3-C-1): every string field is a
 // kind, an id or a candidate, so no model or tool text can be drawn through them.
+// Sources is a candidate's source class (a skill's project, user, ...).
 func TestPlaceholderDataHasNoBody(t *testing.T) {
-	allowed := map[string]bool{"Kind": true, "Session": true, "ID": true, "Notice": true, "Items": true}
+	allowed := map[string]bool{"Kind": true, "Session": true, "ID": true, "Notice": true, "Items": true, "Sources": true}
 	for _, typ := range []reflect.Type{
 		reflect.TypeFor[SessionMarks](), reflect.TypeFor[SessionMark](), reflect.TypeFor[Completions]()} {
 		for f := range typ.Fields() {
