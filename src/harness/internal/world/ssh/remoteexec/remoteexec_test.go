@@ -3,6 +3,7 @@ package remoteexec_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,4 +200,59 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// A run whose ssh transport dies is never reported stopped: StopTree returns
+// the lost run's outcome-unknown error, since nothing confirmed the remote
+// tree is gone.
+func TestStopTreeAcrossATransportLossIsNotSuccess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	ws := t.TempDir()
+	rec := filepath.Join(t.TempDir(), "record")
+	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: ws, Program: fake, Env: fakessh.Options{Record: rec}.Env(), Lease: 5 * time.Second}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(context.Background())
+	// The orphaned program is no child of the test's directories: a killed
+	// helper cannot stop it, and it ends on its own.
+	hold, err := os.MkdirTemp("", "remoteexec-hold")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(hold)
+	argv := []string{fake, "fake-hold", filepath.Join(hold, "count")}
+	plan, err := (remoteexec.Sandbox{}).Prepare(ctx, must(remote.Unbounded()), argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out syncBuffer
+	p, err := remoteexec.Start(c)(ctx, subprocess.Spec{Argv: argv, Stdout: &out, Launch: plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for !strings.Contains(out.String(), "ready") {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the remote command never said ready: %q", out.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	var pid int
+	for _, l := range fakessh.Records(t, rec) {
+		if _, err := fmt.Sscanf(l, "start %d", &pid); err == nil {
+			break
+		}
+	}
+	ps, err := os.FindProcess(pid)
+	if pid == 0 || err != nil {
+		t.Fatalf("the ssh child's pid: %d, %v", pid, err)
+	}
+	if err := ps.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.StopTree(ctx, time.Second); !herr.Has(err, ssh.ReasonOutcomeUnknown) || !herr.Has(err, ssh.ReasonConnectionLost) {
+		t.Fatalf("StopTree across a lost transport: %v, want %s over %s", err, ssh.ReasonOutcomeUnknown, ssh.ReasonConnectionLost)
+	}
 }

@@ -38,7 +38,7 @@ const stderrKeep = 4 << 10
 
 // stopWait bounds how long a cancelled Run waits for the helper to stop the
 // program's tree (the helper's own stop is bounded by 10s).
-const stopWait = 15 * time.Second
+var stopWait = 15 * time.Second
 
 // Connection is one remote world's connection: at most one live link (one ssh
 // child, one multiplexer session, one helper instance) at a time. It is safe for
@@ -408,32 +408,49 @@ func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunRe
 	var r RunResult
 	err = c.call(cctx, l, MethodRun, p, &r, true)
 	if err != nil {
-		// A cancelled run: the helper closes the stream only once it has
-		// stopped the program's tree, so Run returns after the stop, within
-		// stopWait, unless the output had already failed or the link is gone.
-		drained := false
-		if ctx.Err() != nil && dst.err == nil && !l.dead() {
-			select {
-			case <-copied:
-				drained = true
-			case <-time.After(stopWait):
-			}
-		}
-		_ = st.Reset()
-		if !drained {
+		if cctx.Err() == nil || l.dead() {
+			_ = st.Reset()
 			<-copied
+			return RunResult{}, err
 		}
-		if dst.err != nil {
-			return RunResult{}, herr.Wrap(ReasonOutcomeUnknown, dst.err, "the program's output could not be written; it was stopped")
+		// A cancelled run: the helper closes the stream cleanly only once it
+		// has stopped the program's tree, and resets it when the stop failed.
+		// Anything short of that clean close within stopWait is no
+		// confirmation, so the outcome is unknown.
+		var stopErr error
+		select {
+		case cerr := <-copied:
+			switch {
+			case l.dead():
+				if cerr == nil {
+					cerr = errors.New("the link ended during the stop")
+				}
+				stopErr = c.classify(l, cerr, true)
+			case cerr != nil:
+				stopErr = herr.Wrap(ReasonOutcomeUnknown, cerr, "the remote program was not confirmed stopped")
+			}
+		case <-time.After(stopWait):
+			_ = st.Reset()
+			<-copied
+			stopErr = herr.New(ReasonOutcomeUnknown, "the remote program was not confirmed stopped within "+stopWait.String())
+		}
+		if ferr := dst.failed(); ferr != nil {
+			if stopErr != nil {
+				ferr = errors.Join(ferr, stopErr)
+			}
+			return RunResult{}, herr.Wrap(ReasonOutcomeUnknown, ferr, "the program's output could not be written; it was stopped")
+		}
+		if stopErr != nil {
+			return RunResult{}, stopErr
 		}
 		return RunResult{}, err
 	}
 	if cerr := <-copied; cerr != nil {
 		return RunResult{}, c.classify(l, cerr, true)
 	}
-	if dst.err != nil {
+	if ferr := dst.failed(); ferr != nil {
 		// The program ended, but its output did not all reach the caller.
-		return RunResult{}, herr.Wrap(ReasonOutcomeUnknown, dst.err, "the program ran, but its output could not be written")
+		return RunResult{}, herr.Wrap(ReasonOutcomeUnknown, ferr, "the program ran, but its output could not be written")
 	}
 	return r, nil
 }
@@ -732,17 +749,27 @@ func closeFiles(fs ...*os.File) {
 type sink struct {
 	w      io.Writer
 	cancel context.CancelFunc
+	mu     sync.Mutex
 	err    error
 }
 
 func (s *sink) Write(b []byte) (int, error) {
-	if s.err == nil {
+	if s.failed() == nil {
 		if _, err := s.w.Write(b); err != nil {
+			s.mu.Lock()
 			s.err = err
+			s.mu.Unlock()
 			s.cancel()
 		}
 	}
 	return len(b), nil
+}
+
+// failed is the destination's first write error; the copy goroutine sets it.
+func (s *sink) failed() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
 }
 
 // pipeRWC is the ssh child's standard streams as one byte channel.

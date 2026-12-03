@@ -4,11 +4,10 @@ package scenarios
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -147,19 +146,28 @@ func TestRemoteWorldRefusesAnUntrustedHostOrHelper(t *testing.T) {
 	})
 }
 
-// sandbox6Payload is the size of the remote write the scenario cuts: large
-// enough that the ssh child is killed while it still carries the content.
-const sandbox6Payload = 16 << 20
+// sandbox6Payload is the size of the remote write the scenario cuts: within
+// what one tool call and one remote write carry (base64 in a 1 MiB message),
+// so the write is admitted and on the wire when the cut lands.
+const sandbox6Payload = 700_000
+
+// sandbox6CutAt is how many bytes of what dsh sends the first ssh child are
+// forwarded before it is killed: past the hello and the write's root checks
+// (a few KiB), well inside the write's message (about 930 KiB), so the cut
+// always lands mid-transfer.
+const sandbox6CutAt = 256 << 10
 
 // sandbox6KilledWrite is DH-E-SANDBOX-6's killed write. A headless dsh, with
 // fs.ssh mounted on the helper at helper over a workspace and a lock directory
 // in scratch (config.locks: the account's default lock directory is left
-// alone), runs one scripted turn of two writes: a 16 MiB file, during which
-// the first ssh child the host started is killed (sandbox6Cut), then a small
-// one. The first must be ssh/outcome-unknown and run once; the second must
-// land over a new connection; the large file must be absent or whole; and the
-// receipts directory beside the helper must hold the killed instance's
-// cleanup receipt.
+// alone), runs one scripted turn of two writes: a 700,000-byte file, during
+// which the first ssh child the host started is killed after it forwarded
+// sandbox6CutAt bytes (sandbox6Cutter), then a small one. The first must be
+// ssh/outcome-unknown and run once; the second must land over a new
+// connection with a fresh helper instance; the large file must be absent or
+// whole; and the killed instance (read from its own hello) must have left a
+// clean cleanup receipt: reported to the next connection's hello, or still on
+// the host when the cleanup finished after that hello.
 //
 // Inputs: DSH_SCENARIO_SANDBOX6_LAYER a layer template over {scenario},
 // {route}, {model}, {host}, {program}, {workspace} and {locks} inserting
@@ -179,14 +187,8 @@ func sandbox6KilledWrite(t *testing.T, s *scenario.S, alias, scratch, helper str
 	if out, err := shell(t, "ssh -o BatchMode=yes "+alias+" 'mkdir -p \""+ws+"\" \""+locks+"\"'"); err != nil {
 		t.Fatalf("make the remote workspace: %s %v", out, err)
 	}
-	// Every ssh child the host starts appends its pid first, so the first one
-	// can be cut.
 	dir := s.TempDir()
-	pids, cutter := filepath.Join(dir, "pids"), filepath.Join(dir, "ssh-cut")
-	writeFile(t, cutter, []byte("#!/bin/sh\necho $$ >> "+pids+"\nexec ssh -o BatchMode=yes \"$@\"\n"))
-	if err := os.Chmod(cutter, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	cutter := sandbox6Cutter(t, dir)
 
 	big, after := ws+"/big.txt", ws+"/after.txt"
 	r := newFS3Replay("sandbox6")
@@ -197,18 +199,15 @@ func sandbox6KilledWrite(t *testing.T, s *scenario.S, alias, scratch, helper str
 	layer := writeLayer(t, expand(layerT, map[string]string{"scenario": filepath.ToSlash(r.write(t)), "route": route, "model": model,
 		"host": alias, "program": cutter, "workspace": ws, "locks": locks}))
 
-	cut, done := make(chan string, 1), make(chan struct{})
-	go func() { cut <- sandbox6Cut(pids, done) }()
 	res := dshIn(t, s, 10*time.Minute, []string{"DSH_HOME=" + s.Home}, "--home", s.Home, "--layer", layer, "headless", "--json", "Run the scripted calls.")
-	close(done)
-	how := <-cut
 	if res.code != 0 {
 		t.Fatalf("the headless run exited %d:\n%s%s", res.code, res.stdout, res.stderr)
 	}
-	if !strings.HasPrefix(how, "killed") {
-		t.Fatalf("the ssh child was not cut during the write: %s", how)
+	how, err := os.ReadFile(filepath.Join(dir, "cut"))
+	if err != nil {
+		t.Fatalf("the first ssh child was not cut: %v", err)
 	}
-	t.Logf("evidence: %s", how)
+	t.Logf("evidence: %s", strings.TrimSpace(string(how)))
 
 	seen := map[string]bool{}
 	for _, o := range toolOutcomes(t, storedHistory(t, s, s.Home, runResultLine(t, res.stdout).Session)) {
@@ -242,55 +241,107 @@ func sandbox6KilledWrite(t *testing.T, s *scenario.S, alias, scratch, helper str
 	}
 	t.Logf("evidence: after the cut, %s holds %q and %s is %s", after, lines[0], big, lines[len(lines)-1])
 
-	receipts := path.Join(path.Dir(helper), "receipts")
-	out, err = shell(t, "ssh -o BatchMode=yes "+alias+" 'ls -A \""+receipts+"\" && cat \""+receipts+"\"/*'")
-	if err != nil || strings.TrimSpace(out) == "" {
-		t.Fatalf("no cleanup receipt under %s after the cut: %q, %v", receipts, out, err)
-	}
-	t.Logf("evidence: cleanup receipts under %s:\n%s", receipts, out)
+	sandbox6Receipt(t, alias, path.Join(path.Dir(helper), "receipts"), dir)
 }
 
-// sandbox6Cut waits for the first ssh child's pid in pids, then watches what it
-// reads (/proc/<pid>/io rchar: the bytes dsh hands it) and kills it once 4 MiB
-// more than at the start have passed, mid-way through the scenario's 16 MiB
-// write. It says what it did; it gives up when done is closed.
-func sandbox6Cut(pids string, done <-chan struct{}) string {
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	pid, base := "", int64(-1)
-	for {
-		select {
-		case <-done:
-			return fmt.Sprintf("not cut: pid %q, rchar base %d", pid, base)
-		case <-tick.C:
-		}
-		if pid == "" {
-			data, _ := os.ReadFile(pids)
-			if first, _, ok := strings.Cut(string(data), "\n"); ok {
-				pid = strings.TrimSpace(first)
-			}
-			continue
-		}
-		io, err := os.ReadFile("/proc/" + pid + "/io")
+// sandbox6Cutter writes, in dir, the ssh program the scenario's fs.ssh runs.
+// Every child copies what the host receives to dir/out.<n>, so the helpers'
+// hellos (their instance and the lost receipts reported) can be read back.
+// The first child gets exactly sandbox6CutAt bytes of what dsh sends, is then
+// killed with SIGKILL, and records that in dir/cut; dsh sees the transport end
+// mid-write. The others run ssh as they are.
+func sandbox6Cutter(t *testing.T, dir string) string {
+	t.Helper()
+	cutter := filepath.Join(dir, "ssh-cut")
+	writeFile(t, cutter, []byte(`#!/bin/bash
+set -o pipefail
+d=`+strconv.Quote(dir)+`
+if mkdir "$d/first" 2>/dev/null; then
+	mkfifo "$d/in" "$d/o"
+	tee "$d/out.1" < "$d/o" &
+	tee_pid=$!
+	ssh -o BatchMode=yes "$@" < "$d/in" > "$d/o" &
+	pid=$!
+	head -c `+strconv.Itoa(sandbox6CutAt)+` > "$d/in"
+	kill -9 "$pid"
+	echo "killed ssh pid $pid after it was handed `+strconv.Itoa(sandbox6CutAt)+` bytes" > "$d/cut"
+	wait "$tee_pid"
+	exit 255
+fi
+n=$(ls "$d" | grep -c '^out\.')
+ssh -o BatchMode=yes "$@" | tee "$d/out.$((n + 1))"
+`))
+	if err := os.Chmod(cutter, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return cutter
+}
+
+var (
+	helloInstance = regexp.MustCompile(`"instance":"([^"]+)"`)
+	helloLost     = regexp.MustCompile(`"lost":(\[[^\]]*\])`)
+)
+
+// sandbox6Receipt correlates the killed helper with its cleanup receipt. The
+// killed instance is the first in out.1 (its hello); a later child's hello
+// must name a different instance, and either report the killed one's receipt
+// as lost (it is then acknowledged and removed) or, when that cleanup ended
+// after the hello, leave it in receipts. The receipt must say the channel
+// ended, that the cleanup was clean, and that no program was running.
+func sandbox6Receipt(t *testing.T, alias, receipts, dir string) {
+	t.Helper()
+	first, _ := os.ReadFile(filepath.Join(dir, "out.1"))
+	m := helloInstance.FindSubmatch(first)
+	if m == nil {
+		t.Fatalf("no hello in what the killed ssh child carried (%d bytes)", len(first))
+	}
+	killed := string(m[1])
+	type receipt struct {
+		Instance string `json:"instance"`
+		Why      string `json:"why"`
+		Stopped  int    `json:"stopped"`
+		Clean    bool   `json:"clean"`
+	}
+	var found *receipt
+	fresh := ""
+	for n := 2; ; n++ {
+		data, err := os.ReadFile(filepath.Join(dir, "out."+strconv.Itoa(n)))
 		if err != nil {
-			return fmt.Sprintf("not cut: ssh pid %s ended first: %v", pid, err)
+			break
 		}
-		var read int64 = -1
-		for _, line := range strings.Split(string(io), "\n") {
-			if v, ok := strings.CutPrefix(line, "rchar: "); ok {
-				read, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-			}
+		if m := helloInstance.FindSubmatch(data); m != nil && fresh == "" {
+			fresh = string(m[1])
 		}
-		switch {
-		case read < 0:
-			return "not cut: /proc/" + pid + "/io has no rchar"
-		case base < 0:
-			base = read
-		case read-base > 4<<20:
-			if err := exec.Command("kill", "-9", pid).Run(); err != nil {
-				return fmt.Sprintf("not cut: kill -9 %s: %v", pid, err)
+		for _, l := range helloLost.FindAllSubmatch(data, -1) {
+			var lost []receipt
+			if json.Unmarshal(l[1], &lost) != nil {
+				continue
 			}
-			return fmt.Sprintf("killed ssh pid %s after it read %d bytes of the write", pid, read-base)
+			for i := range lost {
+				if lost[i].Instance == killed {
+					found = &lost[i]
+					t.Logf("evidence: the killed instance %s was reported lost to the hello of child %d", killed, n)
+				}
+			}
 		}
 	}
+	if fresh == "" || fresh == killed {
+		t.Fatalf("the write after the cut answered as instance %q, want a fresh instance (killed %s)", fresh, killed)
+	}
+	for deadline := time.Now().Add(time.Minute); found == nil; time.Sleep(2 * time.Second) {
+		out, _ := shell(t, "ssh -o BatchMode=yes "+alias+" 'grep -l \"\\\"instance\\\":\\\""+killed+"\\\"\" \""+receipts+"\"/* 2>/dev/null | head -1 | xargs -r cat'")
+		var r receipt
+		if json.Unmarshal([]byte(strings.TrimSpace(out)), &r) == nil && r.Instance == killed {
+			found = &r
+			t.Logf("evidence: the killed instance's receipt is still on the host: %s", strings.TrimSpace(out))
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no cleanup receipt of the killed instance %s: not reported to a later hello, not under %s", killed, receipts)
+		}
+	}
+	if found.Why != "channel-ended" || !found.Clean || found.Stopped != 0 {
+		t.Errorf("the killed instance's receipt %+v, want why channel-ended, clean, nothing stopped", *found)
+	}
+	t.Logf("evidence: killed instance %s, receipt %+v; the next write answered as %s", killed, *found, fresh)
 }

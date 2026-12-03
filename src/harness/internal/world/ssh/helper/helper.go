@@ -783,6 +783,9 @@ func (s *server) runProgram(ctx context.Context, raw json.RawMessage) (any, erro
 		sctx, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer done()
 		if err := pr.Stop(sctx, context.Cause(life)); err != nil {
+			// A reset, not a close: the caller must not take this for a
+			// confirmed stop.
+			_ = st.Reset()
 			return nil, err
 		}
 		return nil, context.Cause(life)

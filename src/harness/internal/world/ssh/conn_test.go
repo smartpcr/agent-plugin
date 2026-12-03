@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -390,8 +391,8 @@ func TestCancelledRunStopsTheRemoteProgram(t *testing.T) {
 		t.Fatalf("Run ended before the program was ready: %v", err)
 	}
 	stop()
-	if err := <-done; err == nil {
-		t.Fatal("a cancelled Run returned no error")
+	if err := <-done; err == nil || herr.Has(err, ssh.ReasonOutcomeUnknown) {
+		t.Fatalf("a cancelled Run: %v, want a confirmed stop (an error, not %s)", err, ssh.ReasonOutcomeUnknown)
 	}
 	if !stopsCounting(ctx, count) {
 		t.Fatal("the remote program kept running after its Run was cancelled")
@@ -538,5 +539,65 @@ func TestDestinationFailingAfterTheReplyFailsRun(t *testing.T) {
 	_, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Unbounded: true, Stdin: []byte("hi\nexit\n")}, lateFail{hold: 500 * time.Millisecond})
 	if !herr.Has(err, ssh.ReasonOutcomeUnknown) {
 		t.Fatalf("Run = %v, want %s", err, ssh.ReasonOutcomeUnknown)
+	}
+}
+
+// readyThenFail says ready on its first write and fails it, so the copy
+// goroutine records the output error while the caller cancels the run.
+type readyThenFail struct{ ready chan struct{} }
+
+func (r readyThenFail) Write([]byte) (int, error) {
+	close(r.ready)
+	return 0, errors.New("the destination is full")
+}
+
+// An output failure and an external cancellation that overlap are race free,
+// and the run still ends as outcome-unknown with the remote program stopped.
+func TestCancelledRunWithAFailingDestination(t *testing.T) {
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	count := filepath.Join(w.ws, "count")
+	rctx, stop := context.WithCancel(ctx)
+	out := readyThenFail{ready: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Run(rctx, ssh.RunParams{Argv: []string{w.fake, "fake-hold", count}, Unbounded: true}, out)
+		done <- err
+	}()
+	<-out.ready
+	stop()
+	if err := <-done; !herr.Has(err, ssh.ReasonOutcomeUnknown) {
+		t.Fatalf("a cancelled run whose output failed: %v, want %s", err, ssh.ReasonOutcomeUnknown)
+	}
+	if !stopsCounting(ctx, count) {
+		t.Fatal("the remote program kept running")
+	}
+}
+
+// A cancelled run whose stop the helper does not confirm in time is
+// outcome-unknown, not a plain cancellation.
+func TestAnUnconfirmedStopIsOutcomeUnknown(t *testing.T) {
+	defer ssh.SetStopWait(0)()
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	count := filepath.Join(w.ws, "count")
+	rctx, stop := context.WithCancel(ctx)
+	out := &readySignal{ready: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Run(rctx, ssh.RunParams{Argv: []string{w.fake, "fake-hold", count}, Unbounded: true}, out)
+		done <- err
+	}()
+	<-out.ready
+	stop()
+	if err := <-done; !herr.Has(err, ssh.ReasonOutcomeUnknown) {
+		t.Fatalf("an unconfirmed stop: %v, want %s", err, ssh.ReasonOutcomeUnknown)
+	}
+	if !stopsCounting(ctx, count) {
+		t.Fatal("the remote program kept running")
 	}
 }

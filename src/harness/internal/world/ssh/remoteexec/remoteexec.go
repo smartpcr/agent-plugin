@@ -140,11 +140,17 @@ func (p *process) Confinement() sandbox.Confinement {
 	}
 }
 
-// StopTree cancels the run; the helper stops the remote tree before it replies.
+// StopTree cancels the run. The helper confirms the stop by closing the run's
+// stream once the remote tree is gone; a run that ended without that
+// confirmation (the link lost, the stop failed or timed out) is an error
+// carrying ssh/outcome-unknown, never success.
 func (p *process) StopTree(ctx context.Context, _ time.Duration) error {
 	p.stop(shellexec.ErrStopped)
 	select {
 	case <-p.done:
+		if herr.Has(p.err, ssh.ReasonOutcomeUnknown) || herr.Has(p.err, ssh.ReasonConnectionLost) {
+			return p.err
+		}
 		return nil
 	case <-ctx.Done():
 		return context.Cause(ctx)
