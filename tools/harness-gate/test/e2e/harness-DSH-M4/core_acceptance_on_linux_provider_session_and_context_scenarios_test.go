@@ -111,6 +111,39 @@ func psRepoRoot() (string, error) {
 	return filepath.Clean(filepath.Join(mod, "..", "..")), nil
 }
 
+// psEvidenceDir is where DH-S-32 evidence records are written. The records are
+// the acceptance evidence, so they are retained after the run, pass or fail:
+// DSH_E2E_EVIDENCE_DIR when set, otherwise <repo>/artifacts/harness.
+func psEvidenceDir() (string, error) {
+	dir := strings.TrimSpace(os.Getenv("DSH_E2E_EVIDENCE_DIR"))
+	if dir == "" {
+		repo, err := psRepoRoot()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(repo, "artifacts", "harness")
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("evidence directory %s: %w", dir, err)
+	}
+	return dir, nil
+}
+
+// psT is the running test, so scenario hooks can log retained evidence paths.
+var psT *testing.T
+
+func psLogf(format string, a ...any) {
+	if psT != nil {
+		psT.Logf(format, a...)
+		return
+	}
+	fmt.Fprintf(os.Stderr, format+"\n", a...)
+}
+
 // psGoos is the system a lane's binaries run on: the wsl lane runs Linux binaries
 // in the distribution, the win lane runs on this host.
 func psGoos(lane string) string {
@@ -363,8 +396,6 @@ func psRoute() (acceptance.Route, error) {
 
 // psWorld is the state of one scenario of the Stage 5.2 suite.
 type psWorld struct {
-	temps []string
-
 	route acceptance.Route
 	lane  string
 	ids   []string
@@ -410,11 +441,10 @@ func (w *psWorld) runOnLane(lane string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "dhs52-e2e-")
+	dir, err := psEvidenceDir()
 	if err != nil {
 		return err
 	}
-	w.temps = append(w.temps, dir)
 	w.runID = fmt.Sprintf("s52-e2e-%s-%s", lane, time.Now().UTC().Format("20060102T150405Z"))
 	w.evidence = filepath.Join(dir, "DH-S-32-"+w.runID+".txt")
 	ev, root := w.evidence, "."
@@ -423,6 +453,7 @@ func (w *psWorld) runOnLane(lane string) error {
 	}
 	args := []string{"acceptance", "--root", root, "--story", "harness:DSH-M4", "--stage", "DH-S-32",
 		"--lane", lane, "--route", string(w.route), "--scenario", strings.Join(w.ids, ","), "--evidence", ev}
+	psLogf("DH-S-32 evidence record for run %s: %s", w.runID, w.evidence)
 	if w.out, w.code, err = psLaneExec(lane, b.gate, args, psRunLimit); err != nil {
 		return err
 	}
@@ -615,8 +646,8 @@ func InitializeScenario_core_acceptance_on_linux_provider_session_and_context_sc
 		return c, nil
 	})
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
-		for _, d := range w.temps {
-			os.RemoveAll(d)
+		if w.evidence != "" {
+			psLogf("DH-S-32 evidence record for run %s retained at %s (scenario error: %v)", w.runID, w.evidence, err)
 		}
 		return c, nil
 	})
@@ -635,7 +666,9 @@ func InitializeScenario_core_acceptance_on_linux_provider_session_and_context_sc
 
 func TestE2E_core_acceptance_on_linux_provider_session_and_context_scenarios(t *testing.T) {
 	psDeadline, psHasDeadline = t.Deadline()
+	psT = t
 	t.Cleanup(func() {
+		psT = nil
 		if psBuildDir != "" {
 			os.RemoveAll(psBuildDir)
 		}
