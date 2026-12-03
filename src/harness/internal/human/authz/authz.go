@@ -55,6 +55,7 @@ const (
 	ReasonNoAnswerer   herr.Reason = "authz/no-answerer"
 	ReasonNotSignedIn  herr.Reason = "authz/not-signed-in"
 	ReasonRevokeFailed herr.Reason = "authz/revoke-failed"
+	ReasonEnded        herr.Reason = "authz/attempt-ended"
 )
 
 // Revoke retry defaults.
@@ -136,7 +137,7 @@ type Service struct {
 	o        Options
 	mu       sync.Mutex
 	flows    map[secret.Ref]Flow
-	attempts map[secret.Ref]context.CancelFunc
+	attempts map[secret.Ref]*Attempt
 }
 
 // New is a Service over o.Store.
@@ -150,7 +151,7 @@ func New(o Options) *Service {
 	if o.Sleep == nil {
 		o.Sleep = sleep
 	}
-	return &Service{o: o, flows: map[secret.Ref]Flow{}, attempts: map[secret.Ref]context.CancelFunc{}}
+	return &Service{o: o, flows: map[secret.Ref]Flow{}, attempts: map[secret.Ref]*Attempt{}}
 }
 
 // Register adds f under its record; the returned func removes it again.
@@ -173,9 +174,22 @@ func (s *Service) Register(f Flow) (func(), error) {
 
 // Attempt is one running sign-in, handed to its Flow.
 type Attempt struct {
-	s    *Service
-	key  secret.Ref
-	peer string
+	s      *Service
+	key    secret.Ref
+	peer   string
+	cancel context.CancelFunc
+
+	mu        sync.Mutex // orders Commit against the attempt's end
+	ended     bool
+	committed bool
+}
+
+// end closes the attempt to commits and reports whether one landed before.
+func (a *Attempt) end() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ended = true
+	return a.committed
 }
 
 // Record is the record the attempt writes.
@@ -194,12 +208,22 @@ func (a *Attempt) Ask(ctx context.Context, p Prompt) (Reply, error) {
 
 // Commit writes the record's value through the store; the service observes it
 // before reporting the attempt authorized.
+// A commit after the attempt was cancelled or settled is refused with
+// authz/attempt-ended and writes nothing: a late callback cannot revive it.
 func (a *Attempt) Commit(ctx context.Context, v secret.Value) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ended {
+		return herr.Newf(ReasonEnded, "the sign-in for %s has ended; its grant is not kept", a.key)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, err := a.s.o.Store.Set(ctx, a.key, v, secret.AnyRevision)
-	return err
+	if _, err := a.s.o.Store.Set(ctx, a.key, v, secret.AnyRevision); err != nil {
+		return err
+	}
+	a.committed = true
+	return nil
 }
 
 // Authorize runs the flow of key for peer. A decline, a cancel and nobody to
@@ -217,10 +241,11 @@ func (s *Service) Authorize(ctx context.Context, key secret.Ref, peer string) (O
 		return OutcomeFailed, herr.Newf(ReasonBusy, "a sign-in for %s is already running", key)
 	}
 	actx, cancel := context.WithCancel(ctx)
-	s.attempts[key] = cancel
+	a := &Attempt{s: s, key: key, peer: peer, cancel: cancel}
+	s.attempts[key] = a
 	s.mu.Unlock()
 
-	out, err := s.run(actx, f, key, peer)
+	out, err := s.run(actx, f, a)
 	cancel()
 	s.mu.Lock()
 	delete(s.attempts, key)
@@ -231,14 +256,23 @@ func (s *Service) Authorize(ctx context.Context, key secret.Ref, peer string) (O
 	return out, err
 }
 
-func (s *Service) run(ctx context.Context, f Flow, key secret.Ref, peer string) (Outcome, error) {
+// run settles a by what it committed, not by what its flow returned: a commit
+// that landed before the end is observed, and none after it can land.
+func (s *Service) run(ctx context.Context, f Flow, a *Attempt) (Outcome, error) {
+	key := a.key
 	before, err := s.revision(ctx, key)
 	if err != nil {
+		a.end()
 		return OutcomeFailed, err
 	}
-	ferr := f.Authorize(ctx, &Attempt{s: s, key: key, peer: peer})
+	ferr := f.Authorize(ctx, a)
+	committed := a.end()
 	switch {
+	case committed:
+	case ctx.Err() != nil:
+		return OutcomeCancelled, nil
 	case ferr == nil:
+		return OutcomeFailed, herr.Newf(ReasonNotCommitted, "the sign-in for %s returned without committing its record", key)
 	case herr.Has(ferr, ReasonDeclined), herr.Has(ferr, ReasonNoAnswerer),
 		errors.Is(ferr, context.Canceled), ctx.Err() != nil:
 		return OutcomeCancelled, nil
@@ -269,10 +303,11 @@ func (s *Service) revision(ctx context.Context, key secret.Ref) (string, error) 
 // Cancel ends the running attempt of key, if any; it settles "cancelled".
 func (s *Service) Cancel(key secret.Ref) bool {
 	s.mu.Lock()
-	cancel, ok := s.attempts[key]
+	a, ok := s.attempts[key]
 	s.mu.Unlock()
 	if ok {
-		cancel()
+		a.end()
+		a.cancel()
 	}
 	return ok
 }

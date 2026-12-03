@@ -1,7 +1,11 @@
 package file
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -73,4 +77,26 @@ func SelectKeys(backend, dir string, ring keychain.Ring) (Keys, error) {
 		return keychain.Key(ring, dir), nil
 	}
 	return nil, fmt.Errorf("backend %q is not built; the backends are file, keychain and auto", backend)
+}
+
+// ForgetKeychainKey deletes the keychain item holding the data key of the store
+// in dir when, and only when, the store's envelope records protection
+// "keychain". An absent store, or one sealed with its key in store.key, leaves
+// ring untouched, so a host whose keychain does not work is never contacted.
+func ForgetKeychainKey(ctx context.Context, dir string, ring keychain.Ring) error {
+	b, err := os.ReadFile(filepath.Join(dir, StoreFileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var env envelope
+	if err := json.Unmarshal(b, &env); err != nil {
+		return fmt.Errorf("%s: %w", filepath.Join(dir, StoreFileName), err)
+	}
+	if env.Protection != keychain.Protection {
+		return nil
+	}
+	return keychain.Key(ring, dir).Delete(ctx)
 }

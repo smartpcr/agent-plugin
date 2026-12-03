@@ -69,11 +69,12 @@ func stored(t *testing.T, root string, ref secret.Ref) bool {
 }
 
 // forgetKey deletes, when the test ends, the keychain item a write to root's
-// store may have created, so a test run leaves nothing in the user's keychain.
+// store created, so a test run leaves nothing in the user's keychain. A store
+// that fell back to store.key, or was never written, does not touch the keychain.
 func forgetKey(t *testing.T, root string) {
 	t.Helper()
 	t.Cleanup(func() {
-		if err := keychain.Key(keychain.Default(), home.New(root).Secrets()).Delete(context.Background()); err != nil {
+		if err := file.ForgetKeychainKey(context.Background(), home.New(root).Secrets(), keychain.Default()); err != nil {
 			t.Errorf("the keychain item of %s outlives the test: %v", root, err)
 		}
 	})

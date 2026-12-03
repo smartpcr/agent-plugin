@@ -305,10 +305,11 @@ func (s *atsState) cleanup() error {
 		return nil
 	}
 	// A write to a home under the default backend "auto" may keep the store's
-	// key in the user's keychain; the run leaves no item behind.
+	// key in the user's keychain; the run leaves no item behind, and a store
+	// that fell back to store.key (or was never written) leaves it untouched.
 	var errs []error
 	for _, h := range s.homes {
-		errs = append(errs, keychain.Key(keychain.Default(), home.New(h).Secrets()).Delete(context.Background()))
+		errs = append(errs, file.ForgetKeychainKey(context.Background(), home.New(h).Secrets(), keychain.Default()))
 	}
 	return errors.Join(append(errs, os.RemoveAll(s.tmp))...)
 }

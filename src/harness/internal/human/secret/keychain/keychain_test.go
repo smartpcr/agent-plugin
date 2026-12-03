@@ -160,3 +160,52 @@ func TestSelectKeys(t *testing.T) {
 		t.Errorf("SelectKeys(auto) over a key-file store = %v, %v; want file", keys, err)
 	}
 }
+
+// ForgetKeychainKey deletes only an item the store actually keeps its key in: a
+// missing store or a key-file store never contacts the keychain (a host without
+// one stays quiet), while a keychain store's item is deleted and a failure to
+// delete it is reported.
+func TestForgetKeychainKey(t *testing.T) {
+	ctx := context.Background()
+	down := keychain.NewMemory()
+	down.FailWith(errors.New("no session bus"))
+
+	if err := file.ForgetKeychainKey(ctx, secretsDir(t), down); err != nil {
+		t.Errorf("forget over an absent store = %v", err)
+	}
+	keyFile := secretsDir(t)
+	if _, err := file.New(keyFile, file.Options{}).Set(ctx, ref, secret.NewValue(plaintext), secret.AnyRevision); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.ForgetKeychainKey(ctx, keyFile, down); err != nil {
+		t.Errorf("forget over a key-file store = %v", err)
+	}
+
+	ring := keychain.NewMemory()
+	dir := secretsDir(t)
+	if _, err := file.New(dir, file.Options{Keys: keychain.Key(ring, dir)}).Set(ctx, ref, secret.NewValue(plaintext), secret.AnyRevision); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.ForgetKeychainKey(ctx, dir, ring); err != nil || ring.Len() != 0 {
+		t.Errorf("forget over a keychain store = %v, %d items left", err, ring.Len())
+	}
+	dir = secretsDir(t)
+	if _, err := file.New(dir, file.Options{Keys: keychain.Key(ring, dir)}).Set(ctx, ref, secret.NewValue(plaintext), secret.AnyRevision); err != nil {
+		t.Fatal(err)
+	}
+	ring.FailWith(errors.New("locked"))
+	if err := file.ForgetKeychainKey(ctx, dir, ring); err == nil {
+		t.Error("a failed delete of a keychain store's item is not reported")
+	}
+
+	bad := secretsDir(t)
+	if err := os.MkdirAll(bad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bad, file.StoreFileName), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.ForgetKeychainKey(ctx, bad, down); err == nil {
+		t.Error("a malformed envelope is not reported")
+	}
+}

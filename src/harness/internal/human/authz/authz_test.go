@@ -222,6 +222,61 @@ func TestDeclineNoAnswererAndCancelSettleCancelled(t *testing.T) {
 			t.Fatal("a cancelled attempt wrote its record")
 		}
 	})
+
+	// A late callback commits with its own, live context after the cancel: the
+	// commit is refused, nothing is written and the settlement stays cancelled.
+	t.Run("late commit after cancel", func(t *testing.T) {
+		st := store(t)
+		var settled []authz.Outcome
+		svc := authz.New(authz.Options{Store: st, OnSettled: func(s authz.Settled) { settled = append(settled, s.Outcome) }})
+		started := make(chan struct{})
+		var late error
+		register(t, svc, &flow{key: grant, run: func(ctx context.Context, a *authz.Attempt) error {
+			close(started)
+			<-ctx.Done()
+			late = a.Commit(context.Background(), secret.NewValue(token))
+			return nil
+		}})
+		done := make(chan authz.Outcome)
+		go func() {
+			out, _ := svc.Authorize(ctx, grant, "p")
+			done <- out
+		}()
+		<-started
+		svc.Cancel(grant)
+		if out := <-done; out != authz.OutcomeCancelled {
+			t.Fatalf("outcome %s, want cancelled", out)
+		}
+		if !herr.Has(late, authz.ReasonEnded) {
+			t.Fatalf("late commit = %v, want %s", late, authz.ReasonEnded)
+		}
+		if info, _ := st.Describe(ctx, grant); info.Configured {
+			t.Fatal("a late commit wrote the record of a cancelled attempt")
+		}
+		if !slices.Equal(settled, []authz.Outcome{authz.OutcomeCancelled}) {
+			t.Fatalf("settlements %v, want one cancelled", settled)
+		}
+	})
+
+	// An attempt kept by its flow past settlement cannot commit either.
+	t.Run("commit after settlement", func(t *testing.T) {
+		st := store(t)
+		svc := authz.New(authz.Options{Store: st})
+		var kept *authz.Attempt
+		register(t, svc, &flow{key: grant, run: func(_ context.Context, a *authz.Attempt) error {
+			kept = a
+			return authz.ErrDeclined
+		}})
+		if out, err := svc.Authorize(ctx, grant, "p"); out != authz.OutcomeCancelled || err != nil {
+			t.Fatalf("Authorize = %s, %v", out, err)
+		}
+		if err := kept.Commit(ctx, secret.NewValue(token)); !herr.Has(err, authz.ReasonEnded) {
+			t.Fatalf("commit after settlement = %v, want %s", err, authz.ReasonEnded)
+		}
+		if info, _ := st.Describe(ctx, grant); info.Configured {
+			t.Fatal("a settled attempt wrote its record")
+		}
+	})
 }
 
 // DH-T-HUMAN-14: sign-out deletes the record, signals its leases, then retries
