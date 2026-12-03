@@ -19,6 +19,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
 // The reasons this package reports.
@@ -55,6 +56,7 @@ const (
 	MethodRun        = "proc.run"
 	MethodTermOpen   = "term.open"
 	MethodTermResize = "term.resize"
+	MethodTermSignal = "term.signal"
 	MethodAckLost    = "receipts.ack"
 	MethodStat       = "fs.stat"
 	MethodList       = "fs.list"
@@ -371,6 +373,32 @@ type ResizeParams struct {
 	Stream uint32 `json:"stream"`
 	Cols   int    `json:"cols"`
 	Rows   int    `json:"rows"`
+}
+
+// SignalParams sends a signal to the program in the terminal on Stream:
+// "interrupt", "terminate" or "hangup" (subprocess.TermSignal).
+type SignalParams struct {
+	Stream uint32 `json:"stream"`
+	Signal string `json:"signal"`
+}
+
+// The signals of SignalParams, by subprocess.TermSignal.
+var termSignals = map[subprocess.TermSignal]string{subprocess.Interrupt: "interrupt", subprocess.Terminate: "terminate", subprocess.Hangup: "hangup"}
+
+// SignalName is sig's name on the wire; ok is false for a signal it has none for.
+func SignalName(sig subprocess.TermSignal) (name string, ok bool) {
+	name, ok = termSignals[sig]
+	return name, ok
+}
+
+// ParseSignal is the subprocess.TermSignal a wire name names.
+func ParseSignal(name string) (subprocess.TermSignal, bool) {
+	for sig, n := range termSignals {
+		if n == name {
+			return sig, true
+		}
+	}
+	return 0, false
 }
 
 // String names the world for messages.

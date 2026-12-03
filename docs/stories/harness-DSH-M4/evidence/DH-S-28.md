@@ -6,8 +6,8 @@ Evidence record of impl.md DH-S-28 for story `harness:DSH-M4`. Implementation-pl
 remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `service:fake-ssh`,
 `dsh ssh install` and `dsh ssh receipts`) and the guarded batch 28.3 to `harness-gate guarded`
 (`--batch 28.3`). DH-S-28 is **not** `built`:
-- of the 28.2 providers only the filesystem one (`fs.ssh`) is built; remote program starts fail closed (only a danger-full-access call starts one, reported unconfined) and the process, terminal and sandbox providers are not built;
-- `DH-E-SANDBOX-6` is authored up to the steps the build reaches; `DH-E-FS-5` and `DH-E-STORAGE-4` are not authored;
+- the 28.2 providers are built as thin forwarders (`fs.ssh`; `world/ssh/remoteexec`: the remote sandbox seam, a `shellexec` starter and a terminal backend), but the remote host has no confining launch plan, so only danger-full-access starts a program there, and the process, terminal and sandbox providers are not yet mounted by a component;
+- `DH-E-SANDBOX-6` is fully authored (killed write included); `DH-E-FS-5` and `DH-E-STORAGE-4` are not authored;
 - batch 28.3 has not run on the evidence commit.
 
 **Kind.** Build, P1. Entry: impl.md DH-S-28 entry line (DH-S-27 built).
@@ -24,7 +24,7 @@ remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `serv
 
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-SANDBOX-6 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored through host key and helper mismatch, fails on the killed-write steps 28.2 must build) | |
+| DH-E-SANDBOX-6 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored through host key, helper mismatch and the killed write: outcome unknown and not retried, the next write reconnects, no torn file, cleanup receipt present; needs `DSH_SCENARIO_SANDBOX6_LAYER`, `_ROUTE` and `_MODEL`) | |
 | DH-E-FS-5 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
 | DH-E-STORAGE-4 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
 
@@ -90,8 +90,16 @@ removes only that directory, so nothing it made remains in the listing.
   directory and a call whose context already ended is `fs/aborted` or `fs/timeout`, as locally.
   Remote programs fail closed: the helper starts one only for a call marked unbounded
   (`RunParams.Unbounded`, danger-full-access; `sandbox.Helper` plan, reported unconfined) and
-  refuses any other with `sandbox/unavailable`. Still open: the confining remote launch plan, the
-  process, terminal and sandbox providers. `Open` returns the SHA-256 of the bytes it yielded
+  refuses any other with `sandbox/unavailable`. `world/ssh/remoteexec` forwards the process seams to
+  the helper: `Sandbox` is the remote `sandbox.Service` (one unavailable backend; `Prepare`
+  gives danger-full-access the `sandbox.Helper` plan carrying its policy and refuses any other
+  with `sandbox/unavailable`); `Start` is a `shellexec.Starter` running the argv through
+  `Connection.Run` (stdout and stderr merged; `StopTree` returns once the helper has stopped the
+  tree, since a cancelled `Run` now waits up to 15s for the helper to close the stream);
+  `Backend` is a `terminal.Backend` over `OpenTerminal` with `Signal` (new wire method
+  `term.signal`) and `Exited`. Tests: `TestARemoteTerminalIsSignalledThroughTheSeam`,
+  `TestTheStarterRunsAndStopsARemoteCommand`. Still open: the confining remote launch plan and a
+  component mounting these providers beside `fs.ssh`. `Open` returns the SHA-256 of the bytes it yielded
   (`Info.Version.HasDigest`). The component `fs.ssh` (catalogue, optional list) provides it under
   `fs.Key` in place of `fs.local` for a layer naming an installed host and remote workspace: it
   connects pinned to the install receipt and logs lost instances on the component's logger
@@ -112,7 +120,7 @@ removes only that directory, so nothing it made remains in the listing.
   `Config.OnLost`), and they are removed only when the host acknowledges them (`receipts.ack`);
   corrupt receipts are kept as `.corrupt` and reported. `dsh ssh check` connects pinned to the
   install receipt (`install.Receipts.Open`) and reports them.
-- Finish `DH-E-SANDBOX-6` (killed remote write, lease, receipt) and author `DH-E-FS-5` and `DH-E-STORAGE-4`: they drive `dsh` with `fs.ssh` mounted (`config.locks` under the run's scratch) and, for `STORAGE-4`, the 28.2 process provider.
+- Author `DH-E-FS-5` and `DH-E-STORAGE-4` like the killed-write leg of `DH-E-SANDBOX-6` (`sandbox6KilledWrite`: headless `dsh` with `fs.ssh` mounted through `DSH_SCENARIO_SANDBOX6_LAYER`, `config.locks` under the run's scratch, the first ssh child killed after 4 MiB of a 16 MiB write); `STORAGE-4` needs the process providers mounted.
 - Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
 - Owner confirmation of the yamux default above.
 - DH-S-28 stays `pending` in [enabling-table.md](enabling-table.md) until these are closed.

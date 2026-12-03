@@ -36,6 +36,10 @@ const (
 // in ssh/connect-failed.
 const stderrKeep = 4 << 10
 
+// stopWait bounds how long a cancelled Run waits for the helper to stop the
+// program's tree (the helper's own stop is bounded by 10s).
+const stopWait = 15 * time.Second
+
 // Connection is one remote world's connection: at most one live link (one ssh
 // child, one multiplexer session, one helper instance) at a time. It is safe for
 // concurrent use; calls share the link.
@@ -404,8 +408,21 @@ func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunRe
 	var r RunResult
 	err = c.call(cctx, l, MethodRun, p, &r, true)
 	if err != nil {
+		// A cancelled run: the helper closes the stream only once it has
+		// stopped the program's tree, so Run returns after the stop, within
+		// stopWait, unless the output had already failed or the link is gone.
+		drained := false
+		if ctx.Err() != nil && dst.err == nil && !l.dead() {
+			select {
+			case <-copied:
+				drained = true
+			case <-time.After(stopWait):
+			}
+		}
 		_ = st.Reset()
-		<-copied
+		if !drained {
+			<-copied
+		}
 		if dst.err != nil {
 			return RunResult{}, herr.Wrap(ReasonOutcomeUnknown, dst.err, "the program's output could not be written; it was stopped")
 		}
@@ -468,6 +485,19 @@ func (t *Terminal) Write(b []byte) (int, error) {
 func (t *Terminal) Resize(ctx context.Context, cols, rows int) error {
 	return t.c.call(ctx, t.l, MethodTermResize, ResizeParams{Stream: t.st.ID(), Cols: cols, Rows: rows}, nil, false)
 }
+
+// Signal sends sig to the program in the foreground of the remote terminal.
+func (t *Terminal) Signal(ctx context.Context, sig subprocess.TermSignal) error {
+	name, ok := SignalName(sig)
+	if !ok {
+		return herr.Newf(jsonrpc.ReasonInvalidParams, "signal %d has no remote name", sig)
+	}
+	return t.c.call(ctx, t.l, MethodTermSignal, SignalParams{Stream: t.st.ID(), Signal: name}, nil, false)
+}
+
+// Exited is closed once the remote program has ended or its terminal was lost;
+// Wait then returns at once.
+func (t *Terminal) Exited() <-chan struct{} { return t.done }
 
 // Wait waits for the program to exit and returns its exit code.
 func (t *Terminal) Wait(ctx context.Context) (int, error) {

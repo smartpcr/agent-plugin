@@ -544,6 +544,7 @@ func (s *server) methods() map[string]jsonrpc.Handler {
 		ssh.MethodRun:        s.runProgram,
 		ssh.MethodTermOpen:   s.termOpen,
 		ssh.MethodTermResize: s.termResize,
+		ssh.MethodTermSignal: s.termSignal,
 		ssh.MethodAckLost:    s.ack,
 	}
 	for k, h := range m {
@@ -839,6 +840,25 @@ func (s *server) termOpen(ctx context.Context, raw json.RawMessage) (any, error)
 	_, _ = io.Copy(st, t)
 	_ = t.Wait(s.run)
 	return ssh.TermResult{ExitCode: t.Process().ExitCode()}, nil
+}
+
+// termSignal sends a signal to the program in the terminal on a stream.
+func (s *server) termSignal(_ context.Context, raw json.RawMessage) (any, error) {
+	p, err := decode[ssh.SignalParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	sig, ok := ssh.ParseSignal(p.Signal)
+	if !ok {
+		return nil, herr.Newf(jsonrpc.ReasonInvalidParams, "signal %q", p.Signal)
+	}
+	s.mu.Lock()
+	t := s.terms[p.Stream]
+	s.mu.Unlock()
+	if t == nil {
+		return nil, herr.Newf(ssh.ReasonProtocol, "no terminal on stream %d", p.Stream)
+	}
+	return struct{}{}, t.Signal(sig)
 }
 
 func (s *server) termResize(_ context.Context, raw json.RawMessage) (any, error) {
