@@ -170,6 +170,42 @@ var testSleep = cordis.Define(TestSleepName, func(ctx *cordis.Context, _ struct{
 	return err
 }, cordis.WithInject(tools.Key.Name()))
 
+// TestStuckName is the catalogue name of the testhook stuck tool item: it
+// registers the tool testkit_stuck, whose body ignores its call's cancellation
+// and returns only once the configured release file exists, so a built-binary
+// test sees a call detached as outcome-unknown and then its late return
+// (DH-E-UICONV-5).
+const TestStuckName = "tools.testkit-stuck"
+
+// TestStuckConfig is the stuck tool item's configuration: the release file, an
+// absolute path.
+type TestStuckConfig struct {
+	Release string `json:"release"`
+}
+
+var testStuck = cordis.Define(TestStuckName, func(ctx *cordis.Context, cfg TestStuckConfig) error {
+	if !filepath.IsAbs(cfg.Release) {
+		return fmt.Errorf("%s: release %q is not an absolute path", TestStuckName, cfg.Release)
+	}
+	reg, err := tools.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = reg.Register(ctx, tools.Define(tools.Spec[sleepIn, sleepOut]{
+		Name: "testkit_stuck", Description: "Ignores cancellation until released. Takes no input.", Timeout: tools.NoDeadline,
+		Effects: []tools.Effect{tools.EffectNone},
+		Run: func(context.Context, sleepIn, tools.Run) (sleepOut, error) {
+			for {
+				if _, err := os.Stat(cfg.Release); err == nil {
+					return sleepOut{Text: "released"}, nil
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		},
+	}))
+	return err
+}, cordis.WithInject(tools.Key.Name()))
+
 // TestJobName is the catalogue name of the testhook job tool item: it registers
 // the job kind testkit and the tool testkit_job, whose body starts a job of
 // that kind that runs 60 seconds unless stopped, writes JobStarted and the job
@@ -269,9 +305,11 @@ func AppendMark(file, id string) error {
 const TestAskName = "tools.testkit-ask"
 
 // TestAskConfig is the approval policy item's configuration: the tools to ask
-// before.
+// before, and optionally the directory each ask names as its subject, so an
+// "allow for this session" answer grants it (DH-E-SUBAGENT-3).
 type TestAskConfig struct {
-	Tools []string `json:"tools"`
+	Tools   []string `json:"tools"`
+	Subject string   `json:"subject,omitempty"`
 }
 
 var testAsk = cordis.Define(TestAskName, func(ctx *cordis.Context, cfg TestAskConfig) error {
@@ -281,7 +319,11 @@ var testAsk = cordis.Define(TestAskName, func(ctx *cordis.Context, cfg TestAskCo
 	}
 	_, err = reg.Decide(ctx, TestAskName, func(_ context.Context, c tools.Call) tools.Decision {
 		if slices.Contains(cfg.Tools, c.Name()) {
-			return tools.Ask(TestAskName+" asks before "+c.Name(), "")
+			reason := TestAskName + " asks before " + c.Name()
+			if cfg.Subject != "" {
+				return tools.AskFor(reason, "", tools.Subject{Kind: tools.SubjectDirectory, Name: cfg.Subject, Label: "marks under " + cfg.Subject})
+			}
+			return tools.Ask(reason, "")
 		}
 		return tools.Allow()
 	})
@@ -412,6 +454,7 @@ func init() {
 		catalog.Item{Name: TestClaudeCodeName, Component: testClaudeCode, Config: reflect.TypeFor[TestClaudeCodeConfig]()},
 		catalog.Item{Name: TestCommandName, Component: testCommand},
 		catalog.Item{Name: TestSleepName, Component: testSleep},
+		catalog.Item{Name: TestStuckName, Component: testStuck, Config: reflect.TypeFor[TestStuckConfig]()},
 		catalog.Item{Name: TestJobName, Component: testJob},
 		catalog.Item{Name: TestAskName, Component: testAsk, Config: reflect.TypeFor[TestAskConfig]()},
 		catalog.Item{Name: TestMarkName, Component: testMark, Config: reflect.TypeFor[TestMarkConfig]()},
