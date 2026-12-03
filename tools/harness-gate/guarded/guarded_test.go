@@ -160,8 +160,28 @@ func TestBatchesOfDHS27(t *testing.T) {
 	if _, err := Batches["27.8"].Select([]string{"DH-E-CLI-1", "DH-E-CLI-2"}); err == nil || !strings.Contains(err.Error(), "DH-E-FS-4, DH-E-VIEW-2") {
 		t.Errorf("a stage not indexing FS-4 and VIEW-2: %v; want both named", err)
 	}
-	if _, err := ParseBatch("28.3"); err == nil {
-		t.Error("ParseBatch(28.3) passed; it is no batch yet")
+	ids28, err := x.Required("DH-S-28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBatch("28.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run, err := b.Select(ids28); err != nil || !slices.Equal(run, []string{"DH-E-SANDBOX-6", "DH-E-FS-5", "DH-E-STORAGE-4"}) || !slices.Equal(b.Lanes, []Lane{WSL}) || b.SSHHostInput != "DSH_SSH_HOST_ALIAS" {
+		t.Errorf("batch 28.3: run %v, %v, lanes %v, input %q", run, err, b.Lanes, b.SSHHostInput)
+	}
+}
+
+func TestBatchSSHAlias(t *testing.T) {
+	b := Batches["28.3"]
+	if got, err := b.SSHAlias("e3-scratch"); err != nil || got != "e3-scratch" {
+		t.Errorf("SSHAlias(e3-scratch) = %q, %v", got, err)
+	}
+	for _, v := range []string{"", "-oProxyCommand=x", "a b", "a\nb"} {
+		if _, err := b.SSHAlias(v); err == nil {
+			t.Errorf("SSHAlias(%q) passed; want refused", v)
+		}
 	}
 }
 

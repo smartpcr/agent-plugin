@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Batch is one guarded step of a harness:DSH-M4 build stage (impl.md 27.8, 27.9, 30.8):
+// Batch is one guarded step of a harness:DSH-M4 build stage (impl.md 27.8, 27.9, 28.3, 30.8):
 // the scenarios it runs, the lanes that run it, and what its run checks besides
 // the scenarios' own verdicts. "harness-gate guarded --batch <step>" runs one.
 type Batch struct {
@@ -36,13 +36,23 @@ type Batch struct {
 	ACLInput string
 	// ACLDirs is the exact number of directories ACLInput must name.
 	ACLDirs int
+	// SSHHostInput names the run-time input holding the ssh alias of the scratch
+	// account, never a hostname. The preflight reaches the account with BatchMode
+	// and strict host keys; its home is listed before and after the scenarios and
+	// the batch fails when the listings differ (cleanup left files). Empty: no
+	// remote account.
+	SSHHostInput string
 }
+
+// ScratchListing is the remote command that lists the scratch account's home,
+// three levels deep, in a stable order.
+const ScratchListing = `cd && find . -mindepth 1 -maxdepth 3 | LC_ALL=C sort`
 
 // M4Story is the story of the guarded batches.
 const M4Story = "harness:DSH-M4"
 
 // Batches are the guarded batches "harness-gate guarded --batch" runs
-// (harness:DSH-M4 implementation-plan Stage 3.5; e2e-scenarios.md Phase 5).
+// (harness:DSH-M4 implementation-plan Stages 3.5 and 3.6; e2e-scenarios.md Phase 5).
 var Batches = map[string]Batch{
 	"27.8": {
 		Step: "27.8", Story: M4Story, Stage: "DH-S-27",
@@ -60,6 +70,13 @@ var Batches = map[string]Batch{
 		ACLInput:    "DSH_SCENARIO_SANDBOX4_ROOTS",
 		ACLDirs:     2,
 	},
+	"28.3": {
+		Step: "28.3", Story: M4Story, Stage: "DH-S-28",
+		IDs:          []string{"DH-E-SANDBOX-6", "DH-E-FS-5", "DH-E-STORAGE-4"},
+		Lanes:        []Lane{WSL},
+		Environment:  "E3 ssh scratch account",
+		SSHHostInput: "DSH_SSH_HOST_ALIAS",
+	},
 	// Stage 4.4: two real dsh processes on one ext4 scratch home deliver a due
 	// schedule once across the death of its deliverer (e2e-scenarios.md Phase 7).
 	"30.8": {
@@ -70,16 +87,35 @@ var Batches = map[string]Batch{
 	},
 }
 
+// Known lists the batch steps, sorted, for usage text.
+func Known() string {
+	var known []string
+	for k := range Batches {
+		known = append(known, k)
+	}
+	slices.Sort(known)
+	return strings.Join(known, ", ")
+}
+
+// SSHAlias checks the SSHHostInput value: one ssh alias, not empty, not starting
+// with "-" (it would read as an option) and with no space or control character.
+func (b Batch) SSHAlias(value string) (string, error) {
+	switch {
+	case value == "":
+		return "", fmt.Errorf("%s is unset; batch %s needs the scratch account's ssh alias", b.SSHHostInput, b.Step)
+	case strings.HasPrefix(value, "-"):
+		return "", fmt.Errorf("%s=%q starts with \"-\"; it must be an ssh alias", b.SSHHostInput, value)
+	case strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		return "", fmt.Errorf("%s=%q holds a space or control character; it must be one ssh alias", b.SSHHostInput, value)
+	}
+	return value, nil
+}
+
 // ParseBatch reads a --batch value.
 func ParseBatch(s string) (Batch, error) {
 	b, ok := Batches[strings.TrimSpace(s)]
 	if !ok {
-		var known []string
-		for k := range Batches {
-			known = append(known, k)
-		}
-		slices.Sort(known)
-		return Batch{}, fmt.Errorf("batch %q is not one of %s", s, strings.Join(known, ", "))
+		return Batch{}, fmt.Errorf("batch %q is not one of %s", s, Known())
 	}
 	return b, nil
 }
@@ -153,7 +189,8 @@ func Elevated(whoamiGroups string) (string, bool) {
 	return "", false
 }
 
-// ACLDiff returns, for each directory whose listing after differs from before, a
+// ACLDiff returns, for each directory (or other listed key, such as the ssh
+// scratch account's home) whose listing after differs from before, a
 // line naming it and the entries added and removed; none when every listing is
 // unchanged. A directory missing from after counts as changed.
 func ACLDiff(before, after map[string]string) []string {
