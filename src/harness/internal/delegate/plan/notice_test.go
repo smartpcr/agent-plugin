@@ -9,6 +9,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
 // DH-T-JOBS-26: a step adds one plan notice only when the plan state differs
@@ -17,12 +18,20 @@ import (
 func TestPlanTransitionNotice(t *testing.T) {
 	ctx := context.Background()
 	c, s := newController(t)
+	g, err := NewGuard(DefaultConfig(), c.State, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Describe = c.Described
 	ref := agent.Ref{Session: s.ID()}
-	step := func(t *testing.T) []vocab.Message {
+	stepWith := func(t *testing.T, during func()) []vocab.Message {
 		t.Helper()
 		var got []vocab.Message
-		_, err := c.Notice(nil, agent.PreStepRequest{Ctx: ctx, Agent: ref}, func(r agent.PreStepRequest) (agent.PreStepDecision, error) {
+		_, err := g.Capture(nil, agent.PreStepRequest{Ctx: ctx, Agent: ref}, func(r agent.PreStepRequest) (agent.PreStepDecision, error) {
 			got = r.Messages
+			if during != nil {
+				during()
+			}
 			return agent.Enter{Messages: r.Messages}, nil
 		})
 		if err != nil {
@@ -30,6 +39,7 @@ func TestPlanTransitionNotice(t *testing.T) {
 		}
 		return got
 	}
+	step := func(t *testing.T) []vocab.Message { t.Helper(); return stepWith(t, nil) }
 	header := func(t *testing.T, plan bool) {
 		t.Helper()
 		hp := event.RequestHeaderPayload{Route: "r", Fingerprint: "sha256:x", Manifest: []event.ManifestEntry{{Name: "base", Owner: "p"}}}
@@ -87,6 +97,32 @@ func TestPlanTransitionNotice(t *testing.T) {
 		t.Fatalf("header describes plan mode off: batch = %v, want no notice", ms)
 	}
 
+	// A /plan change between capture and the step's calls: the notice, the
+	// section and the guard all keep the captured state; the change reaches
+	// the next step only, announced once there.
+	t.Run("a change after capture waits for the next step", func(t *testing.T) {
+		set(t, Mode{Active: true, By: ByCommand})
+		wd := tools.Define(tools.Spec[struct{}, struct{}]{Name: "write_file", Description: "Writes.", Effects: []tools.Effect{tools.EffectFiles},
+			Run: func(context.Context, struct{}, tools.Run) (struct{}, error) { return struct{}{}, nil }})
+		write := tools.NewCall("c1", "write_file", []byte(`{}`), tools.OriginModel, "", ref, wd, nil)
+		ms := stepWith(t, func() {
+			set(t, Mode{Active: false, By: ByCommand})
+			if d := g.Check(ctx, write); d == nil || d.Code != CodeReadOnly {
+				t.Errorf("after the change, the captured step's write = %+v, want plan/read-only", d)
+			}
+			if g.Section(ctx, ref) == "" {
+				t.Error("after the change, the captured step lost its plan section")
+			}
+		})
+		notice(t, ms, "Plan mode is now active")
+		header(t, true)
+		next := step(t)
+		notice(t, next, "Plan mode has ended")
+		if d := g.Check(ctx, write); d != nil {
+			t.Fatalf("next step's write = %+v, want allowed", d)
+		}
+		header(t, false)
+	})
 	t.Run("a header naming no assembly describes neither state", func(t *testing.T) {
 		set(t, Mode{Active: true, By: ByCommand})
 		d, err := event.RequestHeader.Draft(event.RequestHeaderPayload{Route: "r"})

@@ -69,6 +69,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	c.OnChange = g.Changed
+	g.Describe = c.Described
 	if _, err := ctx.Effect(Name+".caps", func() (cordis.Disposer, error) { return g.Close, nil }); err != nil {
 		return err
 	}
@@ -77,9 +78,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	if _, err := agent.PreStep.On(ctx, g.Capture); err != nil {
-		return err
-	}
-	if _, err := agent.PreStep.On(ctx, c.Notice); err != nil {
 		return err
 	}
 	if _, err := agent.Disposed.On(ctx, func(_ *cordis.Context, n agent.DisposedNotice) error {

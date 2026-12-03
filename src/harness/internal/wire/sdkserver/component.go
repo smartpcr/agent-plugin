@@ -7,6 +7,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -105,6 +106,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	srv, err := New(o)
 	if err != nil {
+		return err
+	}
+	// The carrier activates a due schedule's session (H-1); jobs.schedule
+	// looks this up when it loads, so it is provided before serving.
+	if _, err := schedule.ActivatorKey.Provide(ctx, srv); err != nil {
 		return err
 	}
 	_, err = ctx.Effect("wire.sdk.serve", func() (cordis.Disposer, error) {

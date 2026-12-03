@@ -10,6 +10,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -77,6 +78,10 @@ type Guard struct {
 	cfg    Config
 	state  func(context.Context, session.ID) (State, error)
 	capper sandbox.Clamper
+	// Describe, when set, reports the plan state the last request header of a
+	// session described (Controller.Described); Capture adds the transition
+	// notice from it.
+	Describe func(session.ID) (active bool, at event.Seq, ok bool)
 
 	mu    sync.Mutex
 	steps map[agent.Ref]stepState
@@ -99,13 +104,23 @@ func NewGuard(cfg Config, state func(context.Context, session.ID) (State, error)
 }
 
 // Capture is the PreStep listener: the plan state of the step being
-// proposed, which the step's calls read.
+// proposed, read once, which the step's calls, its section and its transition
+// notice all read, so a change after capture reaches the next step only.
 func (g *Guard) Capture(_ *cordis.Context, req agent.PreStepRequest,
 	next func(agent.PreStepRequest) (agent.PreStepDecision, error)) (agent.PreStepDecision, error) {
 	st, err := g.state(req.Ctx, req.Agent.Session)
 	g.mu.Lock()
 	g.steps[req.Agent] = stepState{st: st, err: err}
 	g.mu.Unlock()
+	if err == nil {
+		m, ok, err := g.notice(req.Agent.Session, st)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			req.Messages = append(req.Messages, m)
+		}
+	}
 	return next(req)
 }
 

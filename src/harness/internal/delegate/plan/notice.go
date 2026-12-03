@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/smartpcr/agent-plugin/src/go/cordis"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -31,27 +29,21 @@ func (c *Controller) Described(id session.ID) (active bool, at event.Seq, ok boo
 	return slices.ContainsFunc(h.Manifest, func(e event.ManifestEntry) bool { return e.Name == SectionName }), h.Seq, true
 }
 
-// Notice is the PreStep listener after Capture: one message of source kind
-// plan joins the step's batch when the captured plan state differs from the
-// state the last request header described, so a step entered in the other
-// state hears of the change once; the header the step writes then describes
-// it. A state that cannot be read, or no header, adds nothing.
-func (c *Controller) Notice(_ *cordis.Context, req agent.PreStepRequest,
-	next func(agent.PreStepRequest) (agent.PreStepDecision, error)) (agent.PreStepDecision, error) {
-	st, err := c.State(req.Ctx, req.Agent.Session)
-	if err != nil {
-		return next(req)
+// notice is the step's plan notice for the captured state st: one message
+// of source kind plan when st differs from the state the last request header
+// described, so a step entered in the other state hears of the change once;
+// the header the step writes then describes it. No header, or no describer,
+// adds nothing (ok false).
+func (g *Guard) notice(id session.ID, st State) (m vocab.Message, ok bool, err error) {
+	if g.Describe == nil {
+		return vocab.Message{}, false, nil
 	}
-	described, at, ok := c.Described(req.Agent.Session)
-	if !ok || described == st.Active {
-		return next(req)
+	described, at, has := g.Describe(id)
+	if !has || described == st.Active {
+		return vocab.Message{}, false, nil
 	}
-	m, err := noticeMessage(req.Agent.Session, at, st)
-	if err != nil {
-		return nil, err
-	}
-	req.Messages = append(req.Messages, m)
-	return next(req)
+	m, err = noticeMessage(id, at, st)
+	return m, err == nil, err
 }
 
 func noticeMessage(id session.ID, at event.Seq, st State) (vocab.Message, error) {

@@ -612,7 +612,10 @@ type RestoreLog interface {
 // each answered one refuses a second answer. An answer handed to a call the
 // crash or a failure ended before it returned the answer (the call has no
 // result, or only a closer or an error result) is
-// delivered again, next-turn, so the model still sees it; once, by id.
+// delivered again, next-turn, so the model still sees it; once, by id. An
+// owned question (Question.Owned) is never reopened: the call that owned it
+// ended with the crash, so it is settled withdrawn and a late answer is
+// refused.
 func (s *Service) Restore(ctx context.Context, log RestoreLog, inbox Inbox) ([]string, error) {
 	asked := map[string]Asked{}
 	var order []string
@@ -653,7 +656,7 @@ func (s *Service) Restore(ctx context.Context, log RestoreLog, inbox Inbox) ([]s
 			}
 		}
 	}
-	var reopened []string
+	var reopened, orphaned []string
 	s.mu.Lock()
 	for _, id := range order {
 		a, ok := asked[id]
@@ -664,10 +667,27 @@ func (s *Service) Restore(ctx context.Context, log RestoreLog, inbox Inbox) ([]s
 			s.done[id] = true // settled; its question/answered is in the same group
 			continue
 		}
+		if a.Owned {
+			orphaned = append(orphaned, id)
+			continue
+		}
 		s.open[id] = &open{q: Question{Agent: parseRef(a.Agent), Call: a.Call, Text: a.Question, Choices: a.Choices, Intent: a.Intent}, log: log, inbox: inbox, result: make(chan settlement, 1)}
 		reopened = append(reopened, id)
 	}
 	s.mu.Unlock()
+	for _, id := range orphaned {
+		d, err := AnsweredType.Draft(Answered{ID: id, Call: asked[id].Call, Outcome: OutcomeWithdrawn,
+			Text: "the asking call ended with the restart", By: By{Principal: PrincipalHarness}})
+		if err == nil {
+			_, err = log.Append(ctx, d)
+		}
+		if err != nil {
+			return reopened, fmt.Errorf("question: withdraw %s: %w", id, err)
+		}
+		s.mu.Lock()
+		s.done[id] = true
+		s.mu.Unlock()
+	}
 	for _, a := range handed {
 		if results[a.Call] {
 			continue

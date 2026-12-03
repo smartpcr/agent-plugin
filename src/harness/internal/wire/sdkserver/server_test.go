@@ -83,6 +83,11 @@ func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
 	must(0, must(root.Apply("driver", func(c *cordis.Context) error { drvCtx = c; return nil })).Wait())
 	f := must(driver.NewFactory(driver.FactoryOptions{
 		Context: drvCtx, Sessions: svc, Scopes: scope.NewTable(root), Models: rt, Tools: tsvc, Prompt: stubPrompt{},
+		// The host default a session resumed with no selection (a schedule's
+		// activation) runs on.
+		Defaults: agent.DefaultModelsFunc(func(scope.Key) (agent.ModelSelection, bool, error) {
+			return agent.ModelSelection{Route: route, Model: fakemodel.ModelName}, true, nil
+		}),
 	}))
 	must(reg.SetFactory(root, f))
 	return &rig{reg: reg, svc: svc, st: st, tr: tr, o: sdkserver.Options{
