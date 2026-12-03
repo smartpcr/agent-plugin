@@ -32,6 +32,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
 	if err != nil {
 		return err
 	}
+	svc.Bind(ctx)
 	if _, err := agent.Disposed.On(ctx, func(_ *cordis.Context, n agent.DisposedNotice) error {
 		svc.Disarm(n.Ref)
 		return nil

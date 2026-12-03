@@ -75,6 +75,7 @@ team.board                  A12   team.Config               team.board          
 team.tools                  A12   struct {}                 -                                                -     all
 terminal.service            A09   terminal.Config           world.terminal                                   -     all
 tool.ask-user               A03   struct {}                 -                                                -     all
+tool.goal                   A03   -                         -                                                -     all
 tool.jobs                   A03   jobtools.Config           -                                                -     all
 tool.present                A03   present.Config            -                                                -     all
 tool.schedule               A03   -                         -                                                -     all

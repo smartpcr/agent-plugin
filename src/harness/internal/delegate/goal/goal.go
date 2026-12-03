@@ -63,11 +63,13 @@ const (
 	CodeForbidden herr.Reason = "goal/forbidden"
 	// CodeNoSession: the agent's session is not live in this process.
 	CodeNoSession herr.Reason = "goal/no-session"
+	// CodeRejected: a goal.Completing listener refused the completion.
+	CodeRejected herr.Reason = "goal/completion-rejected"
 )
 
 // Codes is the closed set of goal failures.
 var Codes = []herr.Reason{CodeStateCorrupt, CodeStale, CodeExists, CodeNone, CodeInvalid, CodeTransition,
-	CodeForbidden, CodeNoSession}
+	CodeForbidden, CodeNoSession, CodeRejected}
 
 // The codes of a blocked goal (§6.2, how a goal ends).
 const (
@@ -147,6 +149,23 @@ func corrupt(format string, args ...any) State {
 	return State{Corrupt: fmt.Sprintf(format, args...)}
 }
 
+// Legal reports whether one change may take a goal from phase a to phase b;
+// it is the transition contract Service.Update follows and the fold enforces:
+// an edit keeps the phase (complete excepted), pause from active or blocked,
+// resume from paused or blocked, block from active, complete from any phase
+// but complete. Nothing leaves complete but a clear or a new goal.
+func Legal(a, b Phase) bool {
+	switch a {
+	case PhaseActive:
+		return b.valid()
+	case PhasePaused:
+		return b == PhasePaused || b == PhaseActive || b == PhaseComplete
+	case PhaseBlocked:
+		return b.valid()
+	}
+	return false
+}
+
 func (s State) apply(c Change) State {
 	if s.Last != nil && c.ID == s.Last.ID {
 		if c.Revision != s.Last.Revision+1 {
@@ -155,9 +174,8 @@ func (s State) apply(c Change) State {
 		if s.Last.Cleared {
 			return corrupt("goal %s changed after its clear", c.ID)
 		}
-		// complete is terminal: only a clear or a new goal follows it.
-		if !c.Cleared && s.Last.Phase == PhaseComplete {
-			return corrupt("goal %s: complete to %s", c.ID, c.Phase)
+		if !c.Cleared && !Legal(s.Last.Phase, c.Phase) {
+			return corrupt("goal %s: %s to %s", c.ID, s.Last.Phase, c.Phase)
 		}
 	} else {
 		if c.Revision != 1 {
@@ -168,6 +186,9 @@ func (s State) apply(c Change) State {
 		}
 		if c.Cleared {
 			return corrupt("goal %s cleared before it was created", c.ID)
+		}
+		if c.Phase != PhaseActive {
+			return corrupt("new goal %s starts %s", c.ID, c.Phase)
 		}
 		s.Rounds, s.Streak = 0, 0
 	}

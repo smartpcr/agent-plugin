@@ -68,6 +68,13 @@
   reason: >-
     Host-plane service over the session fold registry; mounted with the goal
     tools and the round driver once the shipped presets layer lands.
+# tool.goal (DH-D-JOBS-7) is get_goal, create_goal and update_goal over
+# jobs.goal, and /goal in the command registry.
+- name: tool.goal
+  owner: A03
+  reason: >-
+    Preset child over jobs.goal; mounted with it once the shipped presets
+    layer lands.
 - name: tool.jobs
   owner: A03
   reason: >-

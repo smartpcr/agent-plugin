@@ -17,10 +17,11 @@ import (
 	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
 	webtools "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
+	goaltools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
 	scheduletools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
@@ -316,7 +317,7 @@ func FS() []catalog.Item {
 // which optional.yml covers until the shipped
 // presets layer carries them.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), goaltools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,

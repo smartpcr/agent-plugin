@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
@@ -90,7 +91,36 @@ type Operation struct {
 	MaxDuration *time.Duration
 	Code        string
 	Reason      string
+	// Evidence is what a completion reports as done; a Completing listener
+	// reads it.
+	Evidence string
 }
+
+// CompletingRequest is goal.Completing's request: the agent, its goal before
+// the completion and the evidence the caller gave.
+type CompletingRequest struct {
+	Agent    agent.Ref
+	View     View
+	Evidence string
+	By       Authority
+}
+
+// CompletingDecision is Accept or Reject.
+type CompletingDecision interface{ completing() }
+
+// Accept lets the completion be recorded.
+type Accept struct{}
+
+// Reject refuses the completion with Reason; the goal is unchanged.
+type Reject struct{ Reason string }
+
+func (Accept) completing() {}
+func (Reject) completing() {}
+
+// Completing is the goal.Completing interception (DH-ADR-JOBS-10): an around
+// point asked before a completion is appended, so a deployment can veto it.
+// With no listener a completion is accepted.
+var Completing = cordis.NewAround[CompletingRequest, CompletingDecision]("goal/completing")
 
 // View is the current goal as callers see it.
 type View struct {
@@ -136,6 +166,8 @@ type Service struct {
 	sessions Sessions
 	// NewID makes a goal id; tests replace it.
 	NewID func() string
+	// around is the context Completing is asked through; nil asks no one.
+	around *cordis.Context
 
 	mu    sync.Mutex
 	armed map[agent.Ref]bool
@@ -158,6 +190,30 @@ func newID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return "goal_" + hex.EncodeToString(b[:])
+}
+
+// Bind has the service ask goal.Completing through ctx.
+func (s *Service) Bind(ctx *cordis.Context) { s.around = ctx }
+
+// completing asks goal.Completing about completing ref's goal at at.
+func (s *Service) completing(ctx context.Context, ref agent.Ref, by Authority, at Ref, evidence string) error {
+	if s.around == nil {
+		return nil
+	}
+	v, ok, err := s.Get(ctx, ref)
+	if err != nil || !ok || v.Ref() != at || v.Phase == PhaseComplete {
+		// Not this goal: the compare-and-set reports it.
+		return err
+	}
+	d, err := Completing.Around(s.around, CompletingRequest{Agent: ref, View: v, Evidence: evidence, By: by},
+		func(CompletingRequest) (CompletingDecision, error) { return Accept{}, nil })
+	if err != nil {
+		return herr.Wrap(CodeRejected, err, "a goal.Completing listener failed")
+	}
+	if r, ok := d.(Reject); ok {
+		return herr.Newf(CodeRejected, "the completion was rejected: %s", r.Reason)
+	}
+	return nil
 }
 
 // Config is the service's configuration.
@@ -296,6 +352,11 @@ func (s *Service) Create(ctx context.Context, ref agent.Ref, by Authority, r Cre
 func (s *Service) Update(ctx context.Context, ref agent.Ref, by Authority, at Ref, op Operation) (View, error) {
 	if op.Op == OpResume && !by.Person {
 		return View{}, herr.New(CodeForbidden, "resuming a goal is the user's")
+	}
+	if op.Op == OpComplete {
+		if err := s.completing(ctx, ref, by, at, strings.TrimSpace(op.Evidence)); err != nil {
+			return View{}, err
+		}
 	}
 	var obj string
 	if op.Op == OpEdit && strings.TrimSpace(op.Objective) != "" {

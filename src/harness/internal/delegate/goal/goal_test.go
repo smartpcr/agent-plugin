@@ -3,6 +3,7 @@ package goal_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -19,6 +20,7 @@ import (
 var person = goal.Authority{Person: true, Principal: "op"}
 
 type home struct {
+	root     *cordis.Context
 	sessions session.Service
 	svc      *goal.Service
 }
@@ -40,7 +42,8 @@ func newHome(t *testing.T) *home {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &home{sessions: ss, svc: svc}
+	svc.Bind(root)
+	return &home{root: root, sessions: ss, svc: svc}
 }
 
 // session is a new live session and its root agent's ref.
@@ -177,8 +180,8 @@ func TestGoalCorrupt(t *testing.T) {
 	ctx := context.Background()
 	h := newHome(t)
 	for _, c := range []struct {
-		name  string
-		brk func(t *testing.T, s session.Session, v goal.View)
+		name string
+		brk  func(t *testing.T, s session.Session, v goal.View)
 	}{
 		{"malformed record", func(t *testing.T, s session.Session, v goal.View) {
 			if err := goal.AppendRaw(ctx, s, goal.Change{ID: v.ID, Revision: 2, Phase: "running", Objective: "x"}); err != nil {
@@ -195,6 +198,23 @@ func TestGoalCorrupt(t *testing.T) {
 				if err := goal.AppendRaw(ctx, s, goal.Change{ID: v.ID, Revision: int64(2 + i), Phase: p, Objective: "x"}); err != nil {
 					t.Fatal(err)
 				}
+			}
+		}},
+		{"paused to blocked", func(t *testing.T, s session.Session, v goal.View) {
+			if err := goal.AppendRaw(ctx, s, goal.Change{ID: v.ID, Revision: 2, Phase: goal.PhasePaused, Objective: "x"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := goal.AppendRaw(ctx, s, goal.Change{ID: v.ID, Revision: 3, Phase: goal.PhaseBlocked, Objective: "x",
+				Blocked: &goal.Blocker{Code: goal.BlockModelReported}}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a new goal not active", func(t *testing.T, s session.Session, v goal.View) {
+			if err := goal.AppendRaw(ctx, s, goal.Change{ID: v.ID, Revision: 2, Phase: goal.PhaseComplete, Objective: "x"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := goal.AppendRaw(ctx, s, goal.Change{ID: "goal_next", Revision: 1, Phase: goal.PhasePaused, Objective: "y"}); err != nil {
+				t.Fatal(err)
 			}
 		}},
 		{"round gap", func(t *testing.T, s session.Session, v goal.View) {
@@ -245,5 +265,66 @@ func TestGoalDisarmedAfterResume(t *testing.T) {
 	h.svc.Disarm(ref)
 	if h.svc.Armed(ref) {
 		t.Fatal("Disarm left the goal armed")
+	}
+}
+
+// TestGoalLegalTransitions: the fold's transition table is the service's.
+//
+//dsh:test DH-T-JOBS-21
+func TestGoalLegalTransitions(t *testing.T) {
+	all := []goal.Phase{goal.PhaseActive, goal.PhasePaused, goal.PhaseBlocked, goal.PhaseComplete}
+	want := map[goal.Phase][]goal.Phase{
+		goal.PhaseActive:  all,
+		goal.PhasePaused:  {goal.PhaseActive, goal.PhasePaused, goal.PhaseComplete},
+		goal.PhaseBlocked: all,
+	}
+	for _, a := range all {
+		for _, b := range all {
+			if got, exp := goal.Legal(a, b), slices.Contains(want[a], b); got != exp {
+				t.Errorf("Legal(%s, %s) = %v, want %v", a, b, got, exp)
+			}
+		}
+	}
+}
+
+// TestGoalCompletingRejects: a goal.Completing listener that rejects fails the
+// completion with goal/completion-rejected and leaves phase and revision as
+// they were; it sees the evidence; with it gone the completion is recorded.
+//
+//dsh:test DH-T-JOBS-25
+func TestGoalCompletingRejects(t *testing.T) {
+	ctx := context.Background()
+	h := newHome(t)
+	_, ref := h.session(t)
+	v, err := h.svc.Create(ctx, ref, person, goal.CreateRequest{Objective: "ship it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen string
+	fiber, err := h.root.Inject(nil, func(c *cordis.Context) error {
+		_, err := goal.Completing.On(c, func(_ *cordis.Context, r goal.CompletingRequest,
+			next func(goal.CompletingRequest) (goal.CompletingDecision, error)) (goal.CompletingDecision, error) {
+			seen = r.Evidence
+			return goal.Reject{Reason: "the checks are red"}, nil
+		})
+		return err
+	})
+	if err == nil {
+		err = fiber.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.svc.Update(ctx, ref, goal.Model, v.Ref(), goal.Operation{Op: goal.OpComplete, Evidence: "all green"})
+	wantCode(t, "a rejected completion", err, goal.CodeRejected)
+	if seen != "all green" {
+		t.Fatalf("the listener saw evidence %q", seen)
+	}
+	if got, _, _ := h.svc.Get(ctx, ref); got.Phase != goal.PhaseActive || got.Revision != v.Revision || !got.Armed {
+		t.Fatalf("after the rejection %+v", got)
+	}
+	fiber.Dispose()
+	if got, err := h.svc.Update(ctx, ref, goal.Model, v.Ref(), goal.Operation{Op: goal.OpComplete}); err != nil || got.Phase != goal.PhaseComplete {
+		t.Fatalf("complete without the listener = %+v, %v", got, err)
 	}
 }
