@@ -31,12 +31,24 @@ STDERR_TAIL_LINES = 64
 NOTIFY_QUEUE = 4096
 OUT_QUEUE = 1024
 MAX_HANDLERS = 8
+PROTOCOL_ERRORS_KEPT = 256
 
 HostHandler = Callable[[Any, threading.Event], Any]
 
 
 def _is_id(v: Any) -> bool:
     return isinstance(v, (int, str)) and not isinstance(v, bool)
+
+
+def _event_pos(method: str, params: Any) -> tuple[Optional[str], Optional[int]]:
+    """The session id and event seq of a session.event notification, else Nones."""
+    if method != "session.event" or not isinstance(params, dict):
+        return None, None
+    sid = params.get("sessionId")
+    ev = params.get("event")
+    seq = ev.get("seq") if isinstance(ev, dict) else None
+    return (sid if isinstance(sid, str) else None,
+            seq if isinstance(seq, int) and not isinstance(seq, bool) else None)
 
 
 class StdioTransport:
@@ -52,11 +64,16 @@ class StdioTransport:
         on_frame: Optional[Callable[[str, Any], None]] = None,
         on_notification: Optional[Callable[[str, Any], None]] = None,
         on_close: Optional[Callable[[TransportClosedError], None]] = None,
+        on_subscriber_error: Optional[Callable[[Exception], None]] = None,
     ) -> None:
         self._handlers = dict(handlers or {})
         self._on_frame = on_frame
         self._on_notification = on_notification
         self._on_close = on_close
+        self._on_subscriber_error = on_subscriber_error
+        # Last session.event seq accepted into the subscriber queue, per session:
+        # everything up to it is still delivered, so history(after_seq) resumes there.
+        self._queued_seq: dict[str, int] = {}
         self._ids = itertools.count(1)
         self._pending: dict[int, Future] = {}
         self._lock = threading.Lock()
@@ -66,7 +83,7 @@ class StdioTransport:
         self._notes: queue.Queue = queue.Queue()
         self._out: queue.Queue = queue.Queue()
         self._pool = ThreadPoolExecutor(max_workers=MAX_HANDLERS, thread_name_prefix="dsh-handler")
-        self.protocol_errors: list[str] = []
+        self.protocol_errors: collections.deque[str] = collections.deque(maxlen=PROTOCOL_ERRORS_KEPT)
         self.subscriber_error: Optional[SlowConsumerError] = None
         self.proc = subprocess.Popen(
             list(argv),
@@ -201,14 +218,27 @@ class StdioTransport:
             fut.set_result(msg["result"])
 
     def _queue_note(self, method: str, params: Any) -> None:
-        """The subscription's bounded buffer: overflow fails the subscription only."""
+        """The subscription's bounded buffer: overflow fails the subscription only.
+        The error is delivered to on_subscriber_error once, after the notifications
+        queued before it; it carries after_seq for the session whose event was
+        dropped and after_seqs for every session seen so far."""
         if self._on_notification is None or self.subscriber_error is not None:
             return
+        sid, seq = _event_pos(method, params)
         if self._notes.qsize() >= NOTIFY_QUEUE:
-            self.subscriber_error = SlowConsumerError(
-                f"more than {NOTIFY_QUEUE} notifications are waiting for the subscriber; it gets no more. "
-                "Read what was missed with history(after_seq)")
+            after = dict(self._queued_seq)
+            sid_note = f" Session {sid} resumes after seq {after.get(sid)}." if sid is not None else ""
+            err = SlowConsumerError(
+                f"more than {NOTIFY_QUEUE} notifications are waiting for the subscriber; it gets no more.{sid_note} "
+                "Read what was missed with Session.history(after_seq), using after_seqs[session_id] per session",
+                after_seq=after.get(sid) if sid is not None else None)
+            err.session_id = sid  # type: ignore[attr-defined]
+            err.after_seqs = after  # type: ignore[attr-defined]
+            self.subscriber_error = err
+            self._notes.put(err)
             return
+        if sid is not None and seq is not None:
+            self._queued_seq[sid] = seq
         self._notes.put((method, params))
 
     def _read_stderr(self) -> None:
@@ -221,11 +251,23 @@ class StdioTransport:
             item = self._notes.get()
             if item is None:
                 return
+            if isinstance(item, Exception):
+                self._report_subscriber_error(item)
+                continue
             if self._on_notification is not None:
                 try:
                     self._on_notification(*item)
                 except Exception as e:  # a subscriber bug must not stop delivery
                     self.protocol_errors.append(f"notification handler for {item[0]} raised {e!r}")
+                    self._report_subscriber_error(e)
+
+    def _report_subscriber_error(self, err: Exception) -> None:
+        if self._on_subscriber_error is None:
+            return
+        try:
+            self._on_subscriber_error(err)
+        except Exception as e:
+            self.protocol_errors.append(f"subscriber error handler raised {e!r}")
 
     def _host_request(self, rid: Any, method: str, params: Any) -> None:
         handler = self._handlers.get(method)
