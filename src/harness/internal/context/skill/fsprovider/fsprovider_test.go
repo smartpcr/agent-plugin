@@ -48,7 +48,7 @@ func homes(t *testing.T) (project, wd, home string) {
 }
 
 // registry mounts the filesystem providers over the local seam, beside an
-// embedded provider and the held-open Office and plugin seams.
+// embedded provider, the Office skills and the held-open plugin seam.
 func registry(t *testing.T, cfg fsprovider.Config, embedded ...skill.Definition) *skill.Service {
 	t.Helper()
 	c := cordis.New()
@@ -78,10 +78,24 @@ func registry(t *testing.T, cfg fsprovider.Config, embedded ...skill.Definition)
 	return r
 }
 
+// split parts a catalogue's entries into the ones under test and the embedded
+// Office skills.
+func split(cat skill.Catalogue) (entries, officeSkills []skill.Entry) {
+	for _, e := range cat.Entries {
+		if e.Provider == office.Name {
+			officeSkills = append(officeSkills, e)
+		} else {
+			entries = append(entries, e)
+		}
+	}
+	return entries, officeSkills
+}
+
 // Scenario: Project skill overrides user and binary skill -- a temp project
 // and user directory each hold skill `review` and the binary holds `review`:
 // one `review` is listed, with source project, and the others are shadowed.
-// The Office and plugin seams list nothing (H-11, H-12).
+// The Office provider lists its four embedded skills (H-11, closed at 36.5)
+// beside them; the plugin seam lists nothing (H-12).
 //
 //dsh:test DH-T-CONTEXT-19
 func TestProjectSkillOverridesUserAndBinary(t *testing.T) {
@@ -98,8 +112,12 @@ func TestProjectSkillOverridesUserAndBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cat.Entries) != 1 || cat.Entries[0].Name != "review" || cat.Entries[0].Class != skill.ClassProject {
-		t.Fatalf("entries = %+v", cat.Entries)
+	entries, officeSkills := split(cat)
+	if len(entries) != 1 || entries[0].Name != "review" || entries[0].Class != skill.ClassProject {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if len(officeSkills) != 4 {
+		t.Fatalf("Office skills = %+v, want 4", officeSkills)
 	}
 	var shadowed []skill.Class
 	for _, e := range cat.Shadowed {
@@ -148,11 +166,12 @@ func TestFrontMatterAndOneLevel(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := map[string]skill.Entry{}
-	for _, e := range cat.Entries {
+	entries, _ := split(cat)
+	for _, e := range entries {
 		got[e.Name] = e
 	}
 	if len(got) != 3 {
-		t.Fatalf("entries = %+v", cat.Entries)
+		t.Fatalf("entries = %+v", entries)
 	}
 	if p := got["people"]; p.ModelInvocable || !p.UserInvocable || p.WhenToUse != "when asked" {
 		t.Errorf("people = %+v", p)

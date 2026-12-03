@@ -135,6 +135,8 @@ require (
 	// package (DH-T-UICONV-8); BSD-3-Clause.
 	// Image decoding for attachments (DH-LIB-SHARP): chosen by docs/harness/libs/sharp.md;
 	// its webp decoder validates a dsh headless --attach WebP file; BSD-3-Clause.
+	// Also the font family names of the office missing-font report
+	// (golang.org/x/image/font/sfnt, DH-ADR-LIBREOFFICEKIT-2).
 	golang.org/x/image v0.48.0
 	// Also the charset decoding of fetched pages in internal/connect/web/httpfetch
 	// (golang.org/x/net/html/charset, DH-ADR-CONNECT-9, DH-LIB-CONNECT); BSD-3-Clause.

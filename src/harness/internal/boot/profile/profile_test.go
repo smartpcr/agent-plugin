@@ -148,7 +148,7 @@ func TestLayerOperations(t *testing.T) {
 		}
 		admin := []string{"logging", "sharing", "session.store"}
 		core := []string{"watch", "session.scope", "session.core", "session.views", "session.workdir", "fs.local", "sandbox.policy", "fs.ops", "fs.observe", "agent.registry", "jobs.registry", "tools.registry", "tools.prompt", "tools.endpoint", "llm.runtime", "agent.driver", "agent.presets", "preset.standard"}
-		base := []string{"session.title", "sandbox.local", "mcp.fleet", "skill.registry", "skill.filesystem", "skill.office"}
+		base := []string{"session.title", "sandbox.local", "mcp.fleet", "skill.registry", "skill.filesystem", "skill.office", "office.libreoffice", "office.service"}
 		if want := slices.Concat(admin, core, base); !slices.Equal(ids, want) {
 			t.Errorf("%s: tree = %v, want %v (egress removed)", name, ids, want)
 		}
