@@ -23,9 +23,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +41,7 @@ import (
 	"github.com/cucumber/godog"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -89,7 +90,7 @@ type admState struct {
 
 	// admin delete
 	root, ws string
-	port     int
+	origin   string // the host's bound origin, from its runtime record
 	web      *admWeb
 	idle     string
 	busy     string
@@ -282,13 +283,42 @@ func admHoldingModel(s *admState) (url string, held <-chan struct{}) {
 	return srv.URL, arrived
 }
 
-func admFreePort() (int, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
+// admHostOrigin waits for the runtime record (<home>/run/web-*.json) that the
+// host w writes once its listener is bound, and returns the origin it names. The
+// record must name w's pid and a real port, so an HTTP check against the origin
+// reaches this host and no other listener.
+func admHostOrigin(w *admWeb, root string) (string, error) {
+	pid := w.cmd.Process.Pid
+	var last string
+	for deadline := time.Now().Add(admWithin); ; time.Sleep(50 * time.Millisecond) {
+		recs, _ := filepath.Glob(filepath.Join(home.New(root).Run(), "web-*.json"))
+		for _, p := range recs {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			var rec hostlaunch.Record
+			if err := json.Unmarshal(b, &rec); err != nil {
+				last = fmt.Sprintf("%s: %v", p, err)
+				continue
+			}
+			if rec.PID != pid {
+				last = fmt.Sprintf("%s names pid %d, want the host's %d", p, rec.PID, pid)
+				continue
+			}
+			u, err := url.Parse(rec.Origin)
+			if err != nil || u.Port() == "" || u.Port() == "0" {
+				return "", fmt.Errorf("runtime record %s origin %q names no bound port (%v)", p, rec.Origin, err)
+			}
+			return strings.TrimSuffix(rec.Origin, "/"), nil
+		}
+		if w.exited() {
+			return "", fmt.Errorf("dsh web exited before writing its runtime record:\n%s", w.out.String())
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("the host never wrote its runtime record (records %v; %s):\n%s", recs, last, w.out.String())
+		}
 	}
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
 var admSessionLine = regexp.MustCompile(`testkit-session: (\d+) (\S+)`)
@@ -308,20 +338,19 @@ func (s *admState) liveHostWithSessions() error {
 		return err
 	}
 	url, held := admHoldingModel(s)
-	if s.port, err = admFreePort(); err != nil {
-		return err
-	}
 	q := strconv.Quote
 	temphome.Layer(admOuterT, s.root, profile.Web,
 		"- insert:\n    - id: route\n      name: llm.testkit-route\n      config:\n        id: fake\n        url: "+q(url)+"\n"+
 			"    - id: sessions\n      name: host.testkit-sessions\n      config:\n        workspace: "+q(s.ws)+
 			"\n        route: fake\n        prompts: [idle, busy]\n"+
-			"- id: host.conversation\n  name: host.conversation\n  merge:\n    route: fake\n    models: ["+q(model.ModelName)+"]\n"+
-			"- id: host.listen\n  name: host.listen\n  merge:\n    port: "+strconv.Itoa(s.port)+"\n")
+			"- id: host.conversation\n  name: host.conversation\n  merge:\n    route: fake\n    models: ["+q(model.ModelName)+"]\n")
 	if s.web, err = admStartWeb(admHook, s.root); err != nil {
 		return err
 	}
 	s.cleanup(func() { s.web.stop(admHook, s.root) })
+	if s.origin, err = admHostOrigin(s.web, s.root); err != nil {
+		return err
+	}
 
 	ids := map[string]string{}
 	deadline := time.Now().Add(admWithin)
@@ -454,13 +483,13 @@ func (s *admState) hostStillServing() error {
 	}
 	var last error
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(s.port) + "/")
+		resp, err := http.Get(s.origin + "/")
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 500 {
 				return fmt.Errorf("the host answered GET / with %d after the delete", resp.StatusCode)
 			}
-			fmt.Printf("    evidence: host still serving: GET / -> %d (any HTTP answer; the UI is sign-in gated)\n", resp.StatusCode)
+			fmt.Printf("    evidence: host pid %d still serving its recorded origin %s: GET / -> %d (any HTTP answer; the UI is sign-in gated)\n", s.web.cmd.Process.Pid, s.origin, resp.StatusCode)
 			return nil
 		}
 		last = err
@@ -520,7 +549,7 @@ type admWeb struct {
 }
 
 func admStartWeb(bin, root string) (*admWeb, error) {
-	w := &admWeb{cmd: exec.Command(bin, "--home", root, "web", "--no-open"), done: make(chan struct{})}
+	w := &admWeb{cmd: exec.Command(bin, "--home", root, "web", "--port", "0", "--no-open"), done: make(chan struct{})}
 	w.cmd.Env, w.cmd.Dir = admEnv(), filepath.Dir(root)
 	w.cmd.Stdout, w.cmd.Stderr = &w.out, &w.out
 	if err := w.cmd.Start(); err != nil {
