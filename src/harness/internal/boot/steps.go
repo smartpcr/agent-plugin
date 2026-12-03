@@ -195,9 +195,14 @@ func (Real) Tree(ctx context.Context, s *State) error {
 	if s.Ring != nil {
 		exporters = append(exporters, s.Ring)
 	}
-	root := cordis.New(cordis.WithExporters(exporters...))
+	var log func(string)
+	if s.Ring != nil {
+		log = func(line string) { _, _ = s.Ring.Write([]byte(line)) }
+	}
+	t := newTree(log, s.limits().CleanupWarnAfter, cordis.WithExporters(exporters...))
+	root := t.root
 	procs := openProcesses(ctx, s)
-	t := newTree(root, procs)
+	t.procs = procs
 	s.Host = t
 	if s.Diag != nil {
 		if _, err := diag.Key.Provide(root, s.Diag); err != nil {
@@ -254,7 +259,8 @@ func (Real) Tree(ctx context.Context, s *State) error {
 	if err != nil {
 		return err
 	}
-	t.svc, s.Service = svc, svc
+	t.svc.Store(svc)
+	s.Service = svc
 	s.catalog, s.evaluator, s.root = cat, ev, root
 	return nil
 }
