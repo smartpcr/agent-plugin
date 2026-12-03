@@ -149,6 +149,28 @@ func (e *Engine) AdmitPending(sel agent.ModelSelection) func([]event.NodeView) (
 	}
 }
 
+// unlogged is the messages of pending whose ids are not on h: a kept-open
+// turn's batch is inserted before its step, so its images are already on the
+// history an offload plans over and must not be reserved a second time.
+func unlogged(h event.Nodes, pending []vocab.Message) []vocab.Message {
+	if len(pending) == 0 {
+		return nil
+	}
+	ids := make(map[string]bool, len(h))
+	for _, n := range h {
+		if id := n.Message.ID(); id != "" {
+			ids[id] = true
+		}
+	}
+	out := make([]vocab.Message, 0, len(pending))
+	for _, m := range pending {
+		if id := m.ID(); id == "" || !ids[id] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // New is the engine over o.
 func New(o Options) (*Engine, error) {
 	if err := o.Config.Validate(); err != nil {
@@ -200,8 +222,13 @@ func (e *Engine) Consider(ctx context.Context, a agent.Ref, t request.Trigger) (
 		// pending batch enters the history after this check and its images
 		// are the newest, so they are reserved first and history keeps the
 		// rest; AdmitPending offloads the batch's own excess in its group.
+		// A kept-open batch is already logged, so the history scan counts it.
 		if keep, ok := e.o.Images(t.Selection); ok {
-			keep = max(keep-imageoffload.Count(t.Pending), 0)
+			h, err := imageoffload.View(sess.History())
+			if err != nil {
+				return nil, err
+			}
+			keep = max(keep-imageoffload.Count(unlogged(h, t.Pending)), 0)
 			if _, err := imageoffload.Session(ctx, sess, keep, imageoffload.ReasonBudget); err != nil {
 				return nil, err
 			}
