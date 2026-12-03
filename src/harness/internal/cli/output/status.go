@@ -91,6 +91,11 @@ var codes = map[herr.Reason]int{
 
 	"llm/unknown-route": Config,
 
+	"session/owned":     Busy,
+	"session/not-found": Invalid,
+	"store/damaged":     Failed,
+	"store/busy":        Busy,
+
 	"boot/required":         Config,
 	"boot/host-preparation": Fatal,
 	"boot/panic":            Fatal,

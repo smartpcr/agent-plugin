@@ -1,0 +1,1275 @@
+{
+  "commands": [
+    {
+      "name": "dsh",
+      "summary": "The DeepSeek harness: launch a profile or run a fixed command.",
+      "usage": "dsh [options] [profile|command...]",
+      "options": [
+        {
+          "name": "home",
+          "kind": "string",
+          "help": "Harness home (default $DSH_HOME, then ~/.dsh)"
+        },
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "Profile to launch; every later word goes to its app"
+        },
+        {
+          "name": "layer",
+          "kind": "strings",
+          "help": "Add a config layer above the user layer"
+        },
+        {
+          "name": "safe",
+          "kind": "bool",
+          "help": "Start with optional bundles and plugins off"
+        },
+        {
+          "name": "version",
+          "short": "V",
+          "kind": "bool",
+          "help": "Print the version and exit"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "help",
+        "version",
+        "catalog",
+        "completion",
+        "secret",
+        "sandbox",
+        "ssh",
+        "tool",
+        "plugin",
+        "session",
+        "store",
+        "config",
+        "status",
+        "crash"
+      ]
+    },
+    {
+      "name": "dsh help",
+      "summary": "Show the help of a command or a profile",
+      "usage": "dsh help [options] [command...]",
+      "options": [
+        {
+          "name": "all",
+          "kind": "bool",
+          "help": "Print every command of the published surface"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "command",
+        "help": "A command path or a profile name",
+        "min": 0,
+        "max": -1
+      }
+    },
+    {
+      "name": "dsh version",
+      "summary": "Print the version of this build",
+      "usage": "dsh version [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ]
+    },
+    {
+      "name": "dsh catalog",
+      "summary": "Print the generated catalogs of this build",
+      "usage": "dsh catalog [options]",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "commands"
+      ],
+      "group": true
+    },
+    {
+      "name": "dsh catalog commands",
+      "summary": "Print the command reference",
+      "usage": "dsh catalog commands [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ]
+    },
+    {
+      "name": "dsh completion",
+      "summary": "Print a shell completion script",
+      "usage": "dsh completion [options] \u003cshell\u003e",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "shell",
+        "help": "bash, zsh, fish, powershell",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh secret",
+      "summary": "Manage the stored secrets",
+      "usage": "dsh secret [options]",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "set"
+      ],
+      "group": true
+    },
+    {
+      "name": "dsh secret set",
+      "summary": "Store a secret read from standard input",
+      "usage": "dsh secret set [options] \u003cname\u003e",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "name",
+        "help": "The secret's name, such as DEEPSEEK_API_KEY",
+        "min": 1,
+        "max": 1
+      },
+      "admin": "write"
+    },
+    {
+      "name": "dsh sandbox",
+      "summary": "Show how commands are confined on this machine",
+      "usage": "dsh sandbox [options]",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "status",
+        "prepare",
+        "grants",
+        "cleanup"
+      ],
+      "group": true
+    },
+    {
+      "name": "dsh sandbox status",
+      "summary": "Print the confinement a command gets now",
+      "usage": "dsh sandbox status [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "admin": "read"
+    },
+    {
+      "name": "dsh sandbox prepare",
+      "summary": "Grant directories to the Windows sandbox, with consent",
+      "usage": "dsh sandbox prepare [options] \u003cdir\u003e...",
+      "options": [
+        {
+          "name": "yes",
+          "kind": "bool",
+          "help": "Consent to the grants without being asked"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "dir",
+        "help": "A directory commands may write",
+        "min": 1,
+        "max": -1
+      },
+      "admin": "write"
+    },
+    {
+      "name": "dsh sandbox grants",
+      "summary": "List the journalled access-list grants",
+      "usage": "dsh sandbox grants [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "admin": "write"
+    },
+    {
+      "name": "dsh sandbox cleanup",
+      "summary": "Undo every journalled access-list grant",
+      "usage": "dsh sandbox cleanup [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "admin": "write"
+    },
+    {
+      "name": "dsh ssh",
+      "summary": "Install and inspect the remote helper of the ssh world",
+      "usage": "dsh ssh [options]",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "install",
+        "check",
+        "receipts"
+      ],
+      "group": true
+    },
+    {
+      "name": "dsh ssh install",
+      "summary": "Install the dsh helper on an ssh host and record a receipt",
+      "usage": "dsh ssh install [options] \u003chost\u003e",
+      "options": [
+        {
+          "name": "path",
+          "kind": "string",
+          "help": "The helper's absolute path on the host"
+        },
+        {
+          "name": "binary",
+          "kind": "string",
+          "help": "The dsh build for the host's platform; this binary when the platforms match"
+        },
+        {
+          "name": "ssh",
+          "kind": "string",
+          "default": "ssh",
+          "help": "The OpenSSH client to run"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "host",
+        "help": "An ssh destination, usually a Host alias",
+        "min": 1,
+        "max": 1
+      },
+      "admin": "write"
+    },
+    {
+      "name": "dsh ssh check",
+      "summary": "Connect to an installed helper and report it and its lost instances",
+      "usage": "dsh ssh check [options] \u003chost\u003e",
+      "options": [
+        {
+          "name": "ssh",
+          "kind": "string",
+          "default": "ssh",
+          "help": "The OpenSSH client to run"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "host",
+        "help": "An ssh destination with an install receipt",
+        "min": 1,
+        "max": 1
+      },
+      "admin": "write"
+    },
+    {
+      "name": "dsh ssh receipts",
+      "summary": "List the recorded helper installs",
+      "usage": "dsh ssh receipts [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "admin": "write"
+    },
+    {
+      "name": "dsh tool",
+      "summary": "Call a tool from a script through the tool endpoint",
+      "usage": "dsh tool [options]",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "call",
+        "list",
+        "describe",
+        "pick"
+      ],
+      "group": true
+    },
+    {
+      "name": "dsh tool call",
+      "summary": "Call one tool and print its result",
+      "usage": "dsh tool call [options] \u003cname\u003e",
+      "options": [
+        {
+          "name": "args",
+          "kind": "string",
+          "help": "The argument document; - reads standard input"
+        },
+        {
+          "name": "args-file",
+          "kind": "string",
+          "help": "Read the argument document from a file"
+        },
+        {
+          "name": "arg",
+          "kind": "strings",
+          "help": "Set one field: field=value (a string) or field:=json"
+        },
+        {
+          "name": "text",
+          "kind": "bool",
+          "help": "Print the text the model would read"
+        },
+        {
+          "name": "envelope",
+          "kind": "bool",
+          "help": "Print the whole reply"
+        },
+        {
+          "name": "pick",
+          "kind": "string",
+          "help": "Print one value of the result; a string prints raw"
+        },
+        {
+          "name": "lines",
+          "kind": "bool",
+          "help": "With --pick: print an array one element per line"
+        },
+        {
+          "name": "attach",
+          "kind": "bool",
+          "help": "Ask for the result's images; this endpoint refuses it (status 5)"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "name",
+        "help": "The tool's name",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh tool list",
+      "summary": "List the tools a script may call",
+      "usage": "dsh tool list [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ]
+    },
+    {
+      "name": "dsh tool describe",
+      "summary": "Print one tool's description and input schema",
+      "usage": "dsh tool describe [options] \u003cname\u003e",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "name",
+        "help": "The tool's name",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh tool pick",
+      "summary": "Print one value of a JSON document",
+      "usage": "dsh tool pick [options] \u003cjson-pointer\u003e",
+      "options": [
+        {
+          "name": "file",
+          "kind": "string",
+          "help": "Read the document from a file"
+        },
+        {
+          "name": "lines",
+          "kind": "bool",
+          "help": "Print an array one element per line"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "json-pointer",
+        "help": "The value to print, such as /items/0",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh plugin",
+      "summary": "Manage a profile's entries and local plugins",
+      "usage": "dsh plugin [options]",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "list",
+        "inspect",
+        "add",
+        "enable",
+        "disable",
+        "restart",
+        "remove",
+        "grant",
+        "revoke",
+        "purge"
+      ],
+      "group": true
+    },
+    {
+      "name": "dsh plugin list",
+      "summary": "List a profile's entries and plugins",
+      "usage": "dsh plugin list [options]",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose layer is changed or read"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ]
+    },
+    {
+      "name": "dsh plugin inspect",
+      "summary": "Show what a plugin directory is and asks for",
+      "usage": "dsh plugin inspect [options] \u003cdir\u003e",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "dir",
+        "help": "The plugin directory",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh plugin add",
+      "summary": "Install a local plugin into a profile",
+      "usage": "dsh plugin add [options] \u003cdir\u003e",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose layer is changed or read"
+        },
+        {
+          "name": "digest",
+          "kind": "string",
+          "help": "The digest dsh plugin inspect printed"
+        },
+        {
+          "name": "grant",
+          "kind": "strings",
+          "help": "A requested capability to grant, as requested"
+        },
+        {
+          "name": "accept-unenforced",
+          "kind": "bool",
+          "help": "Accept grants this machine's sandbox cannot enforce"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "dir",
+        "help": "The plugin directory",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh plugin enable",
+      "summary": "Enable an entry or group",
+      "usage": "dsh plugin enable [options] \u003cid\u003e",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose layer is changed or read"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "id",
+        "help": "The entry's tree id, such as plugins:hello",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh plugin disable",
+      "summary": "Disable an entry or group",
+      "usage": "dsh plugin disable [options] \u003cid\u003e",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose layer is changed or read"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "id",
+        "help": "The entry's tree id, such as plugins:hello",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh plugin restart",
+      "summary": "Restart a plugin with a fresh restart budget",
+      "usage": "dsh plugin restart [options] \u003cid\u003e",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose layer is changed or read"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "id",
+        "help": "The entry's tree id, such as plugins:hello",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh plugin remove",
+      "summary": "Remove an entry from a profile",
+      "usage": "dsh plugin remove [options] \u003cid\u003e",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose layer is changed or read"
+        },
+        {
+          "name": "purge",
+          "kind": "bool",
+          "help": "Also delete the approved copy and state"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "id",
+        "help": "The entry's tree id, such as plugins:hello",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh plugin grant",
+      "summary": "Approve grants or a replaced plugin directory",
+      "usage": "dsh plugin grant [options] \u003cid\u003e",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose layer is changed or read"
+        },
+        {
+          "name": "digest",
+          "kind": "string",
+          "help": "The digest dsh plugin inspect printed"
+        },
+        {
+          "name": "grant",
+          "kind": "strings",
+          "help": "A requested capability to grant, as requested"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "id",
+        "help": "The entry's tree id, such as plugins:hello",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh plugin revoke",
+      "summary": "Withdraw grants from a plugin entry",
+      "usage": "dsh plugin revoke [options] \u003cid\u003e",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose layer is changed or read"
+        },
+        {
+          "name": "grant",
+          "kind": "strings",
+          "help": "A granted capability to withdraw"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "id",
+        "help": "The entry's tree id, such as plugins:hello",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh plugin purge",
+      "summary": "Delete a removed plugin's approved copy and state",
+      "usage": "dsh plugin purge [options] \u003cname\u003e",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose layer is changed or read"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "name",
+        "help": "The plugin's name",
+        "min": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "dsh session",
+      "summary": "List and delete the sessions of the home",
+      "usage": "dsh session [options]",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "list",
+        "delete"
+      ],
+      "group": true
+    },
+    {
+      "name": "dsh session list",
+      "summary": "List the sessions stored in the home",
+      "usage": "dsh session list [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "admin": "write"
+    },
+    {
+      "name": "dsh session delete",
+      "summary": "Delete a session, its events and its spill files",
+      "usage": "dsh session delete [options] \u003cid\u003e",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "id",
+        "help": "The session's id, as dsh session list prints it",
+        "min": 1,
+        "max": 1
+      },
+      "admin": "write"
+    },
+    {
+      "name": "dsh store",
+      "summary": "Check the session store of the home",
+      "usage": "dsh store [options]",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "check"
+      ],
+      "group": true
+    },
+    {
+      "name": "dsh store check",
+      "summary": "Check the integrity of the session store",
+      "usage": "dsh store check [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "admin": "write"
+    },
+    {
+      "name": "dsh config",
+      "summary": "Preview and check the composed configuration",
+      "usage": "dsh config [options]",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "show",
+        "validate"
+      ],
+      "group": true
+    },
+    {
+      "name": "dsh config show",
+      "summary": "Print a profile's composed tree and the layer of each value",
+      "usage": "dsh config show [options] [profile]",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose composition is read"
+        },
+        {
+          "name": "defaults",
+          "kind": "bool",
+          "help": "Leave the profile layer out"
+        },
+        {
+          "name": "format",
+          "kind": "string",
+          "help": "Output form; yaml is one loadable layer document"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "profile",
+        "help": "The profile, as an argument instead of --profile",
+        "min": 0,
+        "max": 1
+      },
+      "admin": "read"
+    },
+    {
+      "name": "dsh config validate",
+      "summary": "Check the configuration of one or every profile",
+      "usage": "dsh config validate [options] [file...]",
+      "options": [
+        {
+          "name": "profile",
+          "kind": "string",
+          "help": "The profile whose composition is read"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "file",
+        "help": "A layer file to check above the user layer",
+        "min": 0,
+        "max": -1
+      },
+      "admin": "read"
+    },
+    {
+      "name": "dsh status",
+      "summary": "Print the hosts running on this home",
+      "usage": "dsh status [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ]
+    },
+    {
+      "name": "dsh crash",
+      "summary": "Print the path of the newest crash report",
+      "usage": "dsh crash [options]",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "name": "web",
+      "summary": "Start the host and open the web UI",
+      "bundles": [
+        "admin",
+        "core",
+        "base",
+        "web"
+      ]
+    },
+    {
+      "name": "headless",
+      "summary": "Run one task without a UI and print the answer",
+      "bundles": [
+        "admin",
+        "core",
+        "base",
+        "headless"
+      ]
+    },
+    {
+      "name": "sdk",
+      "summary": "Serve the SDK protocol on standard input and output",
+      "bundles": [
+        "admin",
+        "core",
+        "base",
+        "sdk"
+      ]
+    },
+    {
+      "name": "sdk-minimal",
+      "summary": "Serve the SDK protocol with the minimal agent preset",
+      "bundles": [
+        "admin",
+        "core",
+        "minimal",
+        "sdk"
+      ]
+    },
+    {
+      "name": "acp",
+      "summary": "Serve the Agent Client Protocol on standard input and output",
+      "bundles": [
+        "admin",
+        "core",
+        "base",
+        "acp"
+      ]
+    }
+  ],
+  "statuses": [
+    {
+      "code": 0,
+      "name": "ok",
+      "meaning": "Success; also help and version"
+    },
+    {
+      "code": 1,
+      "name": "failed",
+      "meaning": "The thing asked for ran and failed"
+    },
+    {
+      "code": 3,
+      "name": "denied",
+      "meaning": "Denied by policy, a guard or a person"
+    },
+    {
+      "code": 4,
+      "name": "unavailable",
+      "meaning": "Unavailable: no host, no endpoint, a capability that is missing"
+    },
+    {
+      "code": 5,
+      "name": "invalid",
+      "meaning": "Invalid input or not found: an unknown session, tool or profile"
+    },
+    {
+      "code": 6,
+      "name": "busy",
+      "meaning": "Busy or conflict"
+    },
+    {
+      "code": 7,
+      "name": "limit",
+      "meaning": "A limit or a timeout ended the work"
+    },
+    {
+      "code": 8,
+      "name": "cancelled",
+      "meaning": "Cancelled, or the outcome is unknown"
+    },
+    {
+      "code": 64,
+      "name": "usage",
+      "meaning": "Usage error: unknown command or flag, a broken rule between flags, a missing argument"
+    },
+    {
+      "code": 70,
+      "name": "fatal",
+      "meaning": "Fatal error with a report written"
+    },
+    {
+      "code": 78,
+      "name": "config",
+      "meaning": "The configuration cannot be composed, or a required entry failed to load"
+    },
+    {
+      "code": 124,
+      "name": "forced",
+      "meaning": "Forced exit: the exit deadline passed during shutdown"
+    },
+    {
+      "code": 125,
+      "name": "stalled",
+      "meaning": "A stdio client stopped reading"
+    },
+    {
+      "code": 130,
+      "name": "interrupted",
+      "meaning": "Interrupted by Ctrl-C"
+    }
+  ],
+  "reserved": [
+    "__complete",
+    "__completeNoDesc",
+    "catalog",
+    "completion",
+    "config",
+    "crash",
+    "help",
+    "plugin",
+    "sandbox",
+    "sandbox-launch",
+    "secret",
+    "session",
+    "ssh",
+    "ssh-helper",
+    "status",
+    "store",
+    "tool",
+    "version"
+  ]
+}
