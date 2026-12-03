@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -433,12 +434,16 @@ func (c *Config) runPhase(ctx context.Context, w io.Writer, plan acceptance.Plan
 		ids := strings.Join(planIDs(p), ",")
 		// The required run: the scenarios' own verdict, with no exception for
 		// any leg; DSH_REQUIRE_SCENARIOS makes the test kit check their rows.
-		out, runErr, err := c.goTestRun(ctx, w, mod, p, deadline, append([]string{acceptance.RequireEnv + "=" + ids, routesEnv + "=" + requiredLeg}, extra...)...)
+		out, runErr, err := c.goTestRun(ctx, w, mod, p, deadline, append([]string{acceptance.RequireEnv + "=" + ids, routesEnv + "=" + cmp.Or(c.RequiredLeg, requiredLeg)}, extra...)...)
 		if err == nil {
 			err = scenarioVerdict(out, p.Tests(), runErr)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", c.rel(mod), err))
+		}
+		if c.RequiredLeg != "" {
+			// One selected route: its leg decides, and no other leg is run.
+			continue
 		}
 		routed := routedTests(out, p.Tests())
 		if len(routed) == 0 {

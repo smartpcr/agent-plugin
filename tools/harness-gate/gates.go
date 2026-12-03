@@ -110,6 +110,11 @@ type Config struct {
 	// (govulncheck -db), such as a file:// fixture; empty selects govulncheck's
 	// default, https://vuln.go.dev.
 	VulnDB string
+
+	// RequiredLeg, when set, is the only route leg a scenario run selects
+	// (DSH_SCENARIO_ROUTES), with no recorded leg: the DH-S-32 runner's --route.
+	// Empty is the default split, claude-code required and copilot-cli recorded.
+	RequiredLeg string
 }
 
 // DefaultTestTimeout is the per-binary timeout of the coverage gate when

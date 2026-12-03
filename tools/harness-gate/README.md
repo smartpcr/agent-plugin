@@ -109,6 +109,7 @@ GOWORK=off go -C tools/harness-gate run . inputs    --root ../.. --file tools/ha
 GOWORK=off go -C tools/harness-gate run . ack-probe --listen 192.168.122.1:47000 --token t --log ack.log [--send cmd]
 GOWORK=off go -C tools/harness-gate run . preflight --root ../..
 GOWORK=off go -C tools/harness-gate run . scenarios --root ../.. --stage DH-S-17 --evidence FILE
+GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-32 --lane wsl [--route copilot] [--scenario IDs] [--log FILE] --evidence FILE|--run ID
 GOWORK=off go -C tools/harness-gate run . ready     --root ../.. --stage DH-S-16 [--built]
 GOWORK=off go -C tools/harness-gate run . close     --root ../.. --stage DH-S-16 [--built]
 GOWORK=off go -C tools/harness-gate run . records   --root ../..
@@ -195,6 +196,20 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   `$GITHUB_OUTPUT`. It reads no model key (`models-signed-in-claude-copilot`); it
   prints one `sign-in` line per checked credential, with the status command and
   the parsed state only (no account field, no token).
+- `acceptance` (implementation-plan Stage 5.1) runs the DH-S-32 rows of a lane
+  (`acceptance.S32Rows`) as one evidence record: gate `entry` (the scored M4
+  entry; a prerequisite only built, or closed with no closure commit cited, refuses
+  before any row), gate `preflight` (each service once: `linux-wsl`, the route's
+  one tiny completion, `chromium` for 32.6 and 32.10 (major >= 150 and one
+  headless start), `logging-proxy` for UTIL-4 (`CONNECT` to `DSH_TLS_PROXY_URL`, over a
+  verified TLS handshake for https trusting `DSH_EXTRA_CA_CERTS`),
+  and the D-3 owner key read only from the shell; a failed row records `fail (preflight: <service>)` and does
+  not run), then gate `scenarios`. The secret scan (`acceptance.CheckSecrets`)
+  then reads the record and each `--log` on every run and fails it on a key,
+  session or call token value, naming file and line, never the value; its verdict
+  is written into the record before the exit line and sha256. `--route` runs only
+  its leg (`copilot-cli` or `claude-code`) with its session credential. The `s32`
+  job of `harness-scenarios.yml` runs it per row.
 - `scenarios` (M1-D-TOOL-6 (a)) runs one stage's scenarios on the development
   host, where the user is signed in, as one evidence record in the format of
   `--evidence` (12.3.5; a tree that is not clean is refused, exit 2): gate

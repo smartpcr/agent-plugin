@@ -365,9 +365,11 @@ type StageEntry struct {
 }
 
 // StageState is what the entry check knows of one stage: built, closed (its
-// ClosureRecord reads closed), and the steps still open.
+// ClosureRecord reads closed), the closure commit its status line cites ("closed at
+// <sha>"; empty when it reads plain closed), and the steps still open.
 type StageState struct {
 	Built, Closed bool
+	ClosedAt      string
 	OpenSteps     []string
 }
 
@@ -466,12 +468,60 @@ func CheckStageEntry(stage string, states map[string]StageState, scored bool, st
 		if states[s].Closed || (d1 && s == d1Prior) {
 			continue
 		}
-		out = append(out, fmt.Sprintf("%s: entry needs %s closed; it is not%s", stage, s, openSteps(states[s])))
+		// A built stage is not closed: only its closed ClosureRecord admits the run.
+		state := "it is not"
+		if states[s].Built {
+			state = "it is built, not closed (no closed ClosureRecord)"
+		}
+		out = append(out, fmt.Sprintf("%s: entry needs %s closed; %s%s", stage, s, state, openSteps(states[s])))
 	}
 	if d1 && !states[d1Prior].Closed {
 		out = append(out, fmt.Sprintf("%s: a scored run is refused while %s has no closed ClosureRecord%s (D-1, M4-C-1, M4-I-1)", stage, d1Prior, openSteps(states[d1Prior])))
 	}
+	if slices.Contains(CitedClosureStages, stage) {
+		for _, s := range citedPrereqs(e, stage) {
+			if st := states[s]; st.Closed && st.ClosedAt == "" {
+				out = append(out, fmt.Sprintf("%s: entry needs %s's closure commit cited; its record reads closed with no commit (want \"Closure status: closed at <sha>\", tech-spec sec. 3.1)", stage, s))
+			}
+		}
+	}
 	return out, nil
+}
+
+// CitedClosureStages are the stages whose entry confirmation cites the closure commit
+// of each closed prerequisite from its ClosureRecord (implementation-plan Stage 5.1,
+// tech-spec sec. 3.1): a prerequisite whose record reads plain "closed" refuses the
+// run. Other stages keep the plain closed status convention.
+var CitedClosureStages = []string{"DH-S-32"}
+
+// citedPrereqs are the closed prerequisites of stage, DH-S-22 included for a D-1 stage.
+func citedPrereqs(e StageEntry, stage string) []string {
+	need := slices.Clone(e.Closed)
+	if slices.Contains(D1Stages, stage) && !slices.Contains(need, d1Prior) {
+		need = append(need, d1Prior)
+	}
+	return need
+}
+
+// ClosureCitations are the closure lines of stage's closed prerequisites, DH-S-22
+// included for a D-1 stage, each citing the closure commit of its ClosureRecord
+// (tech-spec sec. 3.1, M4-C-1): "DH-S-17 closed at <sha>", or "DH-S-17 closed (its
+// record cites no closure commit)". An acceptance record copies them as the
+// confirmation of its entry.
+func ClosureCitations(stage string, states map[string]StageState) []string {
+	var out []string
+	for _, s := range citedPrereqs(M4StageEntries[stage], stage) {
+		st := states[s]
+		switch {
+		case !st.Closed:
+			continue
+		case st.ClosedAt != "":
+			out = append(out, s+" closed at "+st.ClosedAt)
+		default:
+			out = append(out, s+" closed (its record cites no closure commit)")
+		}
+	}
+	return out
 }
 
 func openSteps(s StageState) string {
@@ -539,6 +589,12 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 		n, _ := acceptance.StageNumber(stage)
 		s, known := Stories[story]
 		st.Closed = rec != nil && rec.Status == StatusClosed
+		if st.Closed {
+			st.ClosedAt, _ = strings.CutPrefix(rec.StatusValue, "closed at ")
+			if st.ClosedAt == "closed" {
+				st.ClosedAt = ""
+			}
+		}
 		st.Built = st.Closed || n <= through
 		if b, _ := s.Built(stage); !st.Built && known && b && rec != nil {
 			st.Built = len(s.Ready(x, stage, rec, true)) == 0
