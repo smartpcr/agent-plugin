@@ -59,8 +59,9 @@ var admModuleRel = filepath.Join("..", "..", "..")
 
 var (
 	admOuterT *testing.T
-	admDsh    string // the release dsh, built once per suite
-	admHook   string // the testhook dsh, built once per suite
+	admStart  time.Time // when the suite started, for the -timeout hint
+	admDsh    string    // the release dsh, built once per suite
+	admHook   string    // the testhook dsh, built once per suite
 )
 
 // admWithin bounds each wait on a dsh process or host.
@@ -612,11 +613,20 @@ func (s *admState) batchRuns() error {
 	}
 	s.cleanup(func() { _ = os.RemoveAll(dir) })
 	report := filepath.Join(dir, "report.jsonl")
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	limit, childTimeout, err := admCLI4Budget(admOuterT.Deadline())
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "test", "-tags", "scenario", "-count=1", "-v", "-timeout", "18m",
+	cmd := exec.CommandContext(ctx, "go", "test", "-tags", "scenario", "-count=1", "-v", "-timeout", childTimeout.String(),
 		"-run", "^TestAdminCommandsBesideALiveHost$", "./internal/testkit/scenarios/")
 	cmd.Dir = admModuleRel
+	// The child's own -timeout ends it first, after the scenario's dsh stop
+	// --yes cleanup; this is the backstop for a hung run. Killing only the go
+	// driver would leave the test binary and its dsh web on the shared home.
+	cmd.Cancel = func() error { return admKillTree(cmd.Process.Pid) }
+	cmd.WaitDelay = 30 * time.Second
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "DSH_REQUIRE_SCENARIOS=") && !strings.HasPrefix(kv, "DSH_SCENARIO_REPORT=") && !strings.HasPrefix(strings.ToUpper(kv), "DSH_HOME=") {
@@ -660,6 +670,83 @@ func (s *admState) batchRuns() error {
 
 func admIndent(s string) string {
 	return "      " + strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n      ")
+}
+
+const (
+	// admCLI4Child is the nested go test's -timeout: DH-E-CLI-4's own 15m
+	// deadline, its dsh build and its dsh stop --yes cleanup.
+	admCLI4Child = 18 * time.Minute
+	// admCLI4Driver is the go driver's compile and link before the child's
+	// timer starts, and its exit after.
+	admCLI4Driver = 2 * time.Minute
+	// admCleanupMargin is what the outer test keeps after the nested run: the
+	// tree kill, the report, the remaining steps and the scenario cleanups.
+	admCleanupMargin = 2 * time.Minute
+)
+
+// admCLI4Budget is the nested run's bound and the child's -timeout, failing
+// before the run starts when the outer go test deadline cannot hold them: a
+// shorter child -timeout would end the scenario before its own deadline and
+// cleanup, and an outer panic mid-run leaves no verdict.
+func admCLI4Budget(deadline time.Time, ok bool) (limit, child time.Duration, err error) {
+	limit = admCLI4Child + admCLI4Driver
+	if !ok {
+		return limit, admCLI4Child, nil
+	}
+	if left := time.Until(deadline); left-admCleanupMargin < limit {
+		need := (time.Since(admStart) + limit + admCleanupMargin).Round(time.Minute) + time.Minute
+		return 0, 0, fmt.Errorf("only %s of the go test deadline remains; DH-E-CLI-4 needs %s plus %s for cleanup: rerun with -timeout >= %s",
+			left.Round(time.Second), limit, admCleanupMargin, need)
+	}
+	return limit, admCLI4Child, nil
+}
+
+// admKillTree kills pid and every process under it: the go driver, the
+// scenario test binary and the dsh processes it started.
+func admKillTree(pid int) error {
+	if runtime.GOOS == "windows" {
+		return exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid)).Run()
+	}
+	kids := map[int][]int{}
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		n, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// pid (comm) state ppid ...: comm may hold spaces and parentheses.
+		i := bytes.LastIndexByte(stat, ')')
+		if i < 0 {
+			continue
+		}
+		if f := strings.Fields(string(stat[i+1:])); len(f) > 1 {
+			if ppid, err := strconv.Atoi(f[1]); err == nil {
+				kids[ppid] = append(kids[ppid], n)
+			}
+		}
+	}
+	var order []int
+	var walk func(int)
+	walk = func(p int) {
+		for _, c := range kids[p] {
+			walk(c)
+		}
+		order = append(order, p)
+	}
+	walk(pid)
+	var first error
+	for _, p := range order {
+		if proc, err := os.FindProcess(p); err == nil {
+			if err := proc.Kill(); err != nil && p == pid && !errors.Is(err, os.ErrProcessDone) {
+				first = err
+			}
+		}
+	}
+	return first
 }
 
 func (s *admState) recordsVerdict(want string) error {
@@ -759,6 +846,7 @@ func InitializeScenario_connectors_plugins_credentials_and_operations_admin_comm
 // its golden, an admin delete beside a live host and DH-E-CLI-4.
 func TestE2E_connectors_plugins_credentials_and_operations_admin_commands_and_admin_guarded_batch(t *testing.T) {
 	admOuterT = t
+	admStart = time.Now()
 	admDsh = launcher.Build(t, ".", admDshPackage)
 	admHook = launcher.Build(t, ".", admDshPackage, "testhook")
 	suite := godog.TestSuite{
