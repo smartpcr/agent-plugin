@@ -29,11 +29,24 @@ type Mux struct {
 	s *yamux.Session
 
 	mu      sync.Mutex
-	arrived map[uint32]*stream
+	arrived map[uint32]arrival
 	waiting map[uint32]chan *stream
 	control chan *stream
 	max     int
+	ttl     time.Duration
+	now     func() time.Time
 }
+
+// arrival is a stream the peer opened that no request has claimed yet.
+type arrival struct {
+	st *stream
+	at time.Time
+}
+
+// DefaultUnclaimedTTL is how long a stream the peer opened may wait for the
+// request that names it before it is reset. It exceeds the helper's own claim
+// timeout, so a stream still unclaimed past it has no request left to take it.
+const DefaultUnclaimedTTL = 30 * time.Second
 
 // MuxOptions bound a session.
 type MuxOptions struct {
@@ -43,6 +56,9 @@ type MuxOptions struct {
 	// MaxUnclaimed bounds streams the peer opened that no request has claimed
 	// yet; past it a new stream is reset. Zero is DefaultMaxPending.
 	MaxUnclaimed int
+	// UnclaimedTTL bounds how long such a stream waits to be claimed; past it
+	// the stream is reset and its slot freed. Zero is DefaultUnclaimedTTL.
+	UnclaimedTTL time.Duration
 }
 
 func muxConfig(o MuxOptions) *yamux.Config {
@@ -87,7 +103,30 @@ func newMux(s *yamux.Session, o MuxOptions) *Mux {
 	if o.MaxUnclaimed <= 0 {
 		o.MaxUnclaimed = DefaultMaxPending
 	}
-	return &Mux{s: s, arrived: map[uint32]*stream{}, waiting: map[uint32]chan *stream{}, max: o.MaxUnclaimed}
+	if o.UnclaimedTTL <= 0 {
+		o.UnclaimedTTL = DefaultUnclaimedTTL
+	}
+	return &Mux{
+		s:       s,
+		arrived: map[uint32]arrival{},
+		waiting: map[uint32]chan *stream{},
+		max:     o.MaxUnclaimed,
+		ttl:     o.UnclaimedTTL,
+		now:     time.Now,
+	}
+}
+
+// expireLocked resets every unclaimed stream older than the time limit, so a
+// stream whose request failed, was cancelled or gave up waiting cannot hold a
+// slot for the life of the session. The caller holds mu.
+func (m *Mux) expireLocked() {
+	cut := m.now().Add(-m.ttl)
+	for id, a := range m.arrived {
+		if a.at.Before(cut) {
+			delete(m.arrived, id)
+			_ = a.st.Reset()
+		}
+	}
 }
 
 func (m *Mux) acceptLoop() {
@@ -107,10 +146,13 @@ func (m *Mux) acceptLoop() {
 		if w, ok := m.waiting[st.ID()]; ok {
 			delete(m.waiting, st.ID())
 			w <- st
-		} else if len(m.arrived) >= m.max {
-			_ = st.Reset()
 		} else {
-			m.arrived[st.ID()] = st
+			m.expireLocked()
+			if len(m.arrived) >= m.max {
+				_ = st.Reset()
+			} else {
+				m.arrived[st.ID()] = arrival{st: st, at: m.now()}
+			}
 		}
 		m.mu.Unlock()
 	}
@@ -140,10 +182,11 @@ func (m *Mux) Open() (Stream, error) {
 // Claim returns the stream id the peer opened, waiting for it to arrive.
 func (m *Mux) Claim(ctx context.Context, id uint32) (Stream, error) {
 	m.mu.Lock()
-	if st, ok := m.arrived[id]; ok {
+	m.expireLocked()
+	if a, ok := m.arrived[id]; ok {
 		delete(m.arrived, id)
 		m.mu.Unlock()
-		return st, nil
+		return a.st, nil
 	}
 	if _, dup := m.waiting[id]; dup {
 		m.mu.Unlock()
@@ -156,12 +199,27 @@ func (m *Mux) Claim(ctx context.Context, id uint32) (Stream, error) {
 	case st := <-w:
 		return st, nil
 	case <-m.s.CloseChan():
+		m.abandon(id, w)
 		return nil, m.lost(nil)
 	case <-ctx.Done():
-		m.mu.Lock()
-		delete(m.waiting, id)
-		m.mu.Unlock()
+		m.abandon(id, w)
 		return nil, herr.Wrap(ReasonProtocol, context.Cause(ctx), "the stream named by the request never arrived")
+	}
+}
+
+// abandon withdraws a claim that gave up. acceptLoop hands a stream over under
+// mu, so once mu is held either the claim is still registered or its stream is
+// already in w; a stream handed over too late is reset, not leaked.
+func (m *Mux) abandon(id uint32, w chan *stream) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.waiting[id] == w {
+		delete(m.waiting, id)
+	}
+	select {
+	case st := <-w:
+		_ = st.Reset()
+	default:
 	}
 }
 
