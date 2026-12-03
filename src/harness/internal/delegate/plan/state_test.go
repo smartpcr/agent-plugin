@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -158,5 +159,42 @@ func TestPlanFoldIsStrict(t *testing.T) {
 	}
 	if _, err := c.State(ctx, "missing"); !herr.Has(err, CodeNoSession) {
 		t.Fatalf("state of a missing session = %v", err)
+	}
+}
+
+// TestOnChangedFollowsEachChangeUntilStopped: a subscriber is told each
+// appended change, after OnChange, and nothing once it stops.
+//
+//dsh:test DH-T-JOBS-24
+func TestOnChangedFollowsEachChangeUntilStopped(t *testing.T) {
+	ctx := context.Background()
+	c, s := newController(t)
+	var told []string
+	c.OnChange = func(_ session.ID, st State) { told = append(told, "hook") }
+	stop := c.OnChanged(func(id session.ID, st State) {
+		if id != s.ID() {
+			t.Errorf("told session %s, want %s", id, s.ID())
+		}
+		if st.Active {
+			told = append(told, "on")
+		} else {
+			told = append(told, "off")
+		}
+	})
+	if _, err := c.Set(ctx, s.ID(), Mode{Active: true, By: ByCommand}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Set(ctx, s.ID(), Mode{Active: true, By: ByUI}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Set(ctx, s.ID(), Mode{By: ByCommand}); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if _, err := c.Set(ctx, s.ID(), Mode{Active: true, By: ByCommand}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(told, ","), "hook,on,hook,off,hook"; got != want {
+		t.Fatalf("told %s, want %s", got, want)
 	}
 }

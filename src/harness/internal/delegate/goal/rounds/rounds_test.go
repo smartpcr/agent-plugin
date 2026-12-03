@@ -240,6 +240,42 @@ func TestGoalRoundsRunToTheCap(t *testing.T) {
 	}
 }
 
+// TestGoalRoundsWaitForAClaimedRound: an Idle that lands after the agent
+// claimed its round prompt but before the turn admitted it (the fold does not
+// count the round yet) waits while the agent is busy, sends no second prompt
+// for the round, and sends the next round once the turn has ended.
+//
+//dsh:test DH-T-JOBS-24
+func TestGoalRoundsWaitForAClaimedRound(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, rounds.DefaultConfig())
+	busy := false
+	r.d.Busy = func(agent.Ref) bool { return busy }
+	r.create(goal.CreateRequest{Objective: "ship it", MaxRounds: 3})
+	r.idle(rounds.Sent)
+	busy = true
+	r.turn++
+	m, ok, err := r.in.ClaimTurn(ctx, r.turn)
+	if err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	r.idle(rounds.Waiting)
+	if p := r.pending(); len(p) != 0 {
+		t.Fatalf("a claimed round was sent again: %+v", p)
+	}
+	msg, err := m.Message()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.append(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg}))
+	r.append(event.TurnEndType.Draft(event.TurnEnd{Turn: r.turn, Reason: completed}))
+	busy = false
+	r.idle(rounds.Sent)
+	if p := r.pending(); len(p) != 1 || !strings.Contains(p[0].Text, "round 2/3") || r.view().Rounds != 1 {
+		t.Fatalf("after round 1 queued %+v (rounds %d), want round 2", p, r.view().Rounds)
+	}
+}
+
 // TestGoalRoundsYieldAndFence: a human message removes a queued round
 // prompt; a hold (plan mode) opens nothing; a goal message gone stale by an
 // edit is fenced and consumes no round; unloading the driver removes the

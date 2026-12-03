@@ -126,6 +126,43 @@ type Controller struct {
 	mu       sync.Mutex
 	// OnChange, when set, follows each appended change.
 	OnChange func(id session.ID, st State)
+
+	subMu   sync.Mutex
+	subNext int
+	subs    map[int]func(id session.ID, st State)
+}
+
+// OnChanged calls fn after each appended change, after OnChange; the func
+// it returns stops the calls.
+func (c *Controller) OnChanged(fn func(id session.ID, st State)) func() {
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	if c.subs == nil {
+		c.subs = map[int]func(session.ID, State){}
+	}
+	k := c.subNext
+	c.subNext++
+	c.subs[k] = fn
+	return func() {
+		c.subMu.Lock()
+		defer c.subMu.Unlock()
+		delete(c.subs, k)
+	}
+}
+
+func (c *Controller) changed(id session.ID, st State) {
+	if c.OnChange != nil {
+		c.OnChange(id, st)
+	}
+	c.subMu.Lock()
+	fns := make([]func(session.ID, State), 0, len(c.subs))
+	for _, fn := range c.subs {
+		fns = append(fns, fn)
+	}
+	c.subMu.Unlock()
+	for _, fn := range fns {
+		fn(id, st)
+	}
 }
 
 // New is the controller over the live sessions, registering the plan fold
@@ -187,8 +224,6 @@ func (c *Controller) Set(ctx context.Context, id session.ID, m Mode) (State, err
 		return State{}, err
 	}
 	st = st.apply(m)
-	if c.OnChange != nil {
-		c.OnChange(id, st)
-	}
+	c.changed(id, st)
 	return st, nil
 }
