@@ -20,13 +20,18 @@ DH-S-24 built: that stage has its own open items.
 
 ## Results
 
+Recorded at source commit `e5bafbd5` (branch HEAD, which contains `origin/main` at `a24998f7`), re-run
+after the merge of `origin/main`. Earlier results recorded before that merge are superseded by this table.
+
 | Check | Command | Result |
 | --- | --- | --- |
 | DH-T-CONTEXT-19, -20, stage scenario 1 | `go -C src/harness test -race ./internal/context/skill/...` | ok |
 | DH-T-CONTEXT-21, -22, scenario "Model loads a skill by tool" | `go -C src/harness test -race ./internal/context/skill/tool/` | ok |
 | shipped web tree mounts the catalogue | `go -C src/harness test -run TestShippedTreeMountsTheSkillCatalogue ./internal/boot/` | ok |
+| release core composition (whole package) | `go -C src/harness test ./internal/boot/` (includes TestReleaseCoreCompositionCarriesC3Members) | ok |
 | standard preset tools include `skill` | `go -C src/harness test ./internal/boot/agentpreset/...` | ok |
-| catalogue golden | `go -C src/harness test ./internal/boot/catalog/` | ok |
+| catalogue golden | `go -C src/harness test -run 'TestCatalogListsComponentsByName|TestStaleCatalogueFails' ./internal/boot/catalog/` | ok |
+| catalogue package (whole) | `go -C src/harness test ./internal/boot/catalog/` | FAIL: TestSourceRules only (see open items); every other test passes |
 | catalogue deltas, source change, compaction, failure notice | `go -C src/harness test -race -run 'TestCatalogue' ./internal/context/skill/tool/` | ok |
 | command precedence in the invoking agent's scope (two agents in one preset scope, real command registry) | `go -C src/harness test -race -run TestSkillInvocationHonoursTheInvokingAgentsCommands ./internal/boot/builtin/` | ok |
 | user invocation, command precedence, change notice once | `go -C src/harness test -race -run 'TestUserInvokes|TestLoadedSkill' ./internal/context/skill/tool/` | ok |
@@ -42,5 +47,8 @@ DH-S-24 built: that stage has its own open items.
 - `skill.tool` is listed in `bundles/optional.yml` like `tool.jobs`: the standard preset's children mount
   once the shipped presets layer lands.
 - Filesystem watches are not built: listings refresh after 2 s instead.
-- Failing on `main` and unchanged by this stage: `host/routes/sessions` TestRouteAllowsFiltersMenuItems, `boot/profile` TestBuiltinProfilesCompose (ui.menu,
-  wire.acp declarations), `boot/builtin` TestReleaseStorage6Seed (invalid `pixel.png` fixture).
+- Failing on `main` and unchanged by this stage (re-run at `e5bafbd5`; this branch adds no new failure):
+  `host/routes/sessions` TestRouteAllowsFiltersMenuItems, `boot/profile` TestBuiltinProfilesCompose (ui.menu,
+  wire.acp declarations), `boot/builtin` TestReleaseStorage6Seed (invalid `pixel.png` fixture), `boot/catalog`
+  TestSourceRules (`internal/release/pywheel/cmd/pywheel/main.go` uses `os.Exit` outside `cmd/dsh`; that file
+  arrives from `main` in `1bc217c8`, #458, and this branch does not touch it).
