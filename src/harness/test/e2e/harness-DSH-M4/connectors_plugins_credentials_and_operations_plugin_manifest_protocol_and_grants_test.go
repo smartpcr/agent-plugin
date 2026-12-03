@@ -345,7 +345,13 @@ func (w *pmgWorld) hostRefuses(reason, why string) error {
 	if answer == "" {
 		return fmt.Errorf("the plugin was not answered %q:\n%s", want, w.out)
 	}
-	row, _ := plugin.LookupMethod(w.method)
+	row, ok := plugin.LookupMethod(w.method)
+	if !ok {
+		return fmt.Errorf("method %q is not in the method table", w.method)
+	}
+	if row.Needs == "" {
+		return fmt.Errorf("method %q needs no capability, so it cannot be refused as not granted", w.method)
+	}
 	for _, s := range []string{why, row.Needs} {
 		if !strings.Contains(answer, s) {
 			return fmt.Errorf("the answer the plugin received lacks %q: %s", s, answer)
