@@ -113,6 +113,14 @@ require (
 	// chosen by docs/harness/libs/micromark.md (DH-LIB-MICROMARK); imported only by
 	// internal/ui/render (archtest rule 1); MIT, no dependencies (RM-10).
 	github.com/yuin/goldmark v1.8.7
+	// The operating-system keychain that holds the secret store's data key,
+	// internal/human/secret/keychain (DH-D-HUMAN-8, C136): chosen by
+	// docs/harness/libs/README.md (DH-LIB-HUMANKEYRING) and
+	// docs/harness/areas/interaction-credentials.md DH-ADR-HUMAN-9; imported only by
+	// internal/human/secret/keychain (archtest M4 rule 1), and not on macOS, where it
+	// would start /usr/bin/security itself. MIT; requires wincred (Windows) and
+	// godbus/dbus (Linux), no cgo (RM-10, F-3).
+	github.com/zalando/go-keyring v0.2.8
 	// The one YAML dialect, imported only by internal/boot/yamlx (DH-D-BOOT-4,
 	// DH-D-LOADER-2): chosen by docs/harness/libs/yaml.md DH-ADR-YAML-1 for comments
 	// on nodes and positions; Apache-2.0 and MIT, no dependencies (RM-10).
@@ -157,8 +165,14 @@ require (
 	github.com/danielgatis/go-iterator v0.0.1 // indirect
 	github.com/danielgatis/go-utf8 v1.0.1 // indirect
 	github.com/danielgatis/go-vte v1.0.11 // indirect
+	// The Windows Credential Manager calls go-keyring makes, on golang.org/x/sys/windows,
+	// no cgo (DH-LIB-HUMANKEYRING); MIT.
+	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
+	// The session-bus client go-keyring reaches the Linux Secret Service with: a unix socket,
+	// pure Go (DH-LIB-HUMANKEYRING); BSD-2-Clause.
+	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	// The CSS scanner douceur requires (DH-D-UICONV-2); BSD-3-Clause.
 	github.com/gorilla/css v1.0.1 // indirect

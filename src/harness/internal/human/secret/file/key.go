@@ -23,10 +23,11 @@ const KeySize = 32
 const ProtectionFile = "file"
 
 // Keys holds the store's data key. The file backend (KeyFile) is the fallback
-// where no keychain works; the keychain backend of DH-D-HUMAN-8 implements the
-// same interface.
+// where no keychain works; the keychain backend (secret/keychain.Item,
+// DH-D-HUMAN-8) implements the same interface and adds Missing, which Stat and
+// Get read to report "key-missing".
 type Keys interface {
-	// Protection names where the key is kept: "file", later "keychain".
+	// Protection names where the key is kept: "file" or "keychain".
 	Protection() string
 	// Load returns the key, or ok false when there is none (or what there is
 	// cannot be a key): the store's values are then lost.

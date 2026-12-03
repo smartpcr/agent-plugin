@@ -2,33 +2,74 @@ package file
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 )
 
 // Name is the catalogue name of Component.
 const Name = "human.secrets"
 
-// Config is human.secrets' config: the backend the store keeps its values in.
-// Only "file" (the default) is built: the encrypted store under the home's
-// secrets directory.
+// Backends of Config.Backend.
+const (
+	// BackendFile keeps the data key in store.key beside the store (the default).
+	BackendFile = "file"
+	// BackendKeychain keeps it in the OS keychain and fails closed where none works.
+	BackendKeychain = "keychain"
+	// BackendAuto uses the keychain where it works and the file otherwise; a
+	// store that already has a key file keeps it.
+	BackendAuto = "auto"
+)
+
+// Config is human.secrets' config: where the encrypted store under the home's
+// secrets directory keeps its data key. Empty is "file".
 type Config struct {
 	Backend string `json:"backend,omitempty"`
 }
 
-// Component is human.secrets: the process's secret store over the file backend in
-// the launch's home (home.Key), provided under secret.Key. It reads and writes
-// only when a holder asks; loading it creates nothing.
+// Component is human.secrets: the process's secret store in the launch's home
+// (home.Key), provided under secret.Key, with its key where Config.Backend says
+// (DH-D-HUMAN-8). It reads and writes only when a holder asks; loading it
+// creates nothing, though "keychain" and "auto" probe the keychain with an item
+// they delete again.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
-	if cfg.Backend != "" && cfg.Backend != "file" {
-		return fmt.Errorf("human.secrets: backend %q is not built; the only backend is file", cfg.Backend)
-	}
 	layout, ok := home.Key.Lookup(ctx)
 	if !ok || layout.Root() == "" {
 		return fmt.Errorf("human.secrets is mounted without the launch's home (%s)", home.Key.Name())
 	}
-	_, err := secret.Key.Provide(ctx, secret.NewStore(New(layout.Secrets(), Options{})))
+	keys, err := SelectKeys(cfg.Backend, layout.Secrets(), keychain.Default())
+	if err != nil {
+		return fmt.Errorf("human.secrets: %w", err)
+	}
+	_, err = secret.Key.Provide(ctx, secret.NewStore(New(layout.Secrets(), Options{Keys: keys})))
 	return err
 })
+
+// SelectKeys is the key backend of a store in dir for backend, over ring. An
+// explicit "keychain" fails closed when ring does not work; "auto" falls back to
+// the key file, as it does for a store that already keeps its key in one (its
+// envelope is sealed for protection "file").
+func SelectKeys(backend, dir string, ring keychain.Ring) (Keys, error) {
+	switch backend {
+	case "", BackendFile:
+		return KeyFile(dir), nil
+	case BackendKeychain:
+		if err := keychain.Probe(ring); err != nil {
+			return nil, err
+		}
+		return keychain.Key(ring, dir), nil
+	case BackendAuto:
+		if _, err := os.Lstat(filepath.Join(dir, KeyFileName)); err == nil {
+			return KeyFile(dir), nil
+		}
+		if keychain.Probe(ring) != nil {
+			return KeyFile(dir), nil
+		}
+		return keychain.Key(ring, dir), nil
+	}
+	return nil, fmt.Errorf("backend %q is not built; the backends are file, keychain and auto", backend)
+}

@@ -12,6 +12,8 @@ const (
 	ReasonReadOnly herr.Reason = "secret/read-only"
 	ReasonStale    herr.Reason = "secret/stale-revision"
 	ReasonKeyLost  herr.Reason = "secret/key-lost"
+	// ReasonKeyMissing: the store exists but its key's keychain item does not.
+	ReasonKeyMissing herr.Reason = "secret/key-missing"
 	ReasonCorrupt  herr.Reason = "secret/store-corrupt"
 	ReasonBusy     herr.Reason = "secret/store-busy"
 	ReasonRevoked  herr.Reason = "secret/revoked"
@@ -47,8 +49,8 @@ type Writer interface {
 type Stat struct {
 	Present    bool
 	Revision   string // RevisionAbsent when not present
-	Protection string // "file", later "keychain"
-	Reason     string // why a present-looking store gives nothing, e.g. "key-lost"
+	Protection string // "file" or "keychain"
+	Reason     string // why a present-looking store gives nothing: "key-lost", "key-missing"
 }
 
 // Info describes a reference without its value.
