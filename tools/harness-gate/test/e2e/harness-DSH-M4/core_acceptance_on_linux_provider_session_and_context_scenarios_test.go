@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -388,31 +389,64 @@ func psSummary(record string) string {
 	return record
 }
 
-// psAuthored is the authored //dsh:scenario test of each id in the repository's modules.
+// psAuthored is the authored //dsh:scenario test of each id in the repository's
+// modules. Only a scenario file carrying one of the ids' directives is parsed (and
+// must parse): a malformed file authoring some other row does not hide these.
 func psAuthored(ids []string) (map[string]string, error) {
 	repo, err := psRepoRoot()
 	if err != nil {
 		return nil, err
 	}
-	mods, err := filepath.Glob(filepath.Join(repo, "src", "*", "go.mod"))
-	if err != nil {
-		return nil, err
-	}
-	var dirs []string
-	for _, m := range mods {
-		dirs = append(dirs, filepath.Dir(m))
-	}
-	found, err := acceptance.ScanScenarios(repo, dirs)
-	if err != nil {
-		return nil, err
-	}
+	directive := regexp.MustCompile(`(?m)^//dsh:scenario\s+(\S+)\s*$`)
 	out := map[string]string{}
-	for _, s := range found {
-		if slices.Contains(ids, s.ID) {
-			out[s.ID] = s.Test
+	err = filepath.WalkDir(filepath.Join(repo, "src"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, acceptance.FileSuffix) {
+			return err
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		mine := false
+		for _, m := range directive.FindAllStringSubmatch(string(src), -1) {
+			mine = mine || slices.Contains(ids, m[1])
+		}
+		if !mine {
+			return nil
+		}
+		rel, _ := filepath.Rel(repo, path)
+		found, err := acceptance.ParseScenarioFile(filepath.ToSlash(rel), src)
+		if err != nil {
+			return err
+		}
+		for _, s := range found {
+			if slices.Contains(ids, s.ID) {
+				out[s.ID] = s.Test
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// authored checks that every id has a //dsh:scenario test under src, so the
+// runner has something real to run for its row.
+func (w *psWorld) authored(list string) error {
+	ids := strings.Split(list, ",")
+	tests, err := psAuthored(ids)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, id := range ids {
+		if tests[id] == "" {
+			missing = append(missing, id)
 		}
 	}
-	return out, nil
+	if len(missing) > 0 {
+		return fmt.Errorf("no //dsh:scenario test under src authors %s, so the runner has nothing to run for those rows", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // recordsPass checks the run's record: named by the run id, the build identity of
@@ -520,6 +554,7 @@ func InitializeScenario_core_acceptance_on_linux_provider_session_and_context_sc
 		return c, nil
 	})
 
+	ctx.Step(`^each of "([^"]*)" has an authored //dsh:scenario test$`, w.authored)
 	ctx.Step(`^the Linux lane and a passing model-route preflight for "([^"]*)"$`, w.linuxLanePreflight)
 	ctx.Step(`^a Windows machine whose proxy is set only in system settings, preflight for "([^"]*)"$`, w.windowsProxyPreflight)
 
