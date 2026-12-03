@@ -39,6 +39,7 @@ human.approval              A17   -                         human.approval      
 human.interactions          A17   -                         human.interactions                               -     all
 human.secrets               A17   file.Config               secret.store                                     -     all
 jobs.registry               A13   local.Config              jobs.registry                                    -     all
+jobs.schedule               A13   schedule.Config           schedule.service                                 -     all
 llm.catalogue               A04   builtin.CatalogueConfig   llm.catalogue                                    -     all
 llm.claude-code             A04   builtin.ClaudeCodeConfig  -                                                -     all
 llm.deepseek                A04   builtin.DeepSeekConfig    -                                                -     all
@@ -79,6 +80,7 @@ terminal.service            A09   terminal.Config           world.terminal      
 tool.ask-user               A03   struct {}                 -                                                -     all
 tool.jobs                   A03   jobtools.Config           -                                                -     all
 tool.present                A03   present.Config            -                                                -     all
+tool.schedule               A03   -                         -                                                -     all
 tool.subagent               A03   subagenttools.Config      -                                                -     all
 tool.todo                   A03   todo.Config               -                                                -     all
 tool.web                    A03   webtools.Config           -                                                -     all
@@ -108,3 +110,6 @@ web.service                 A15   web.Config                web                 
 wire.acp                    A20   -                         -                                                -     all
 wire.sdk                    A20   -                         human.interactions,human.approval                -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                       -     all
+workflow.agent              A11   struct {}                 -                                                -     all
+workflow.engine             A11   engine.Config             workflow.engine                                  -     all
+workflow.tools              A11   tools.Config              -                                                -     all
