@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -42,14 +43,18 @@ var (
 // {route} registering that client route on the SQLite store, for both
 // processes; DSH_SCENARIO_WEB_ARGS (startWebHost); DSH_SCENARIO_VIEW3_SEARCH a
 // token-free path on B over {q} that answers the session search and names each
-// hit's session id; DSH_SCENARIO_VIEW3_LOCK a command over {db} that holds an
-// exclusive write lock on that database until it is stopped.
+// hit's session id; DSH_SCENARIO_VIEW3_LOCK a command over {db} and {ready}
+// that takes an exclusive write lock on that database, then creates the file
+// {ready} names, and holds the lock until it is stopped.
 //
 //dsh:scenario DH-E-VIEW-3
 func TestSecondProcessListsAndSearchesALiveSession(t *testing.T) {
 	layerT := need(t, "DSH_SCENARIO_VIEW3_LAYER", "a layer over {route} registering that client route on the SQLite store")
 	searchT := need(t, "DSH_SCENARIO_VIEW3_SEARCH", "a token-free path on the web host over {q} answering the session search with each hit's session id")
-	lockT := need(t, "DSH_SCENARIO_VIEW3_LOCK", "a command over {db} holding an exclusive write lock on that SQLite database until stopped")
+	lockT := need(t, "DSH_SCENARIO_VIEW3_LOCK", "a command over {db} and {ready} taking an exclusive write lock on that SQLite database, then creating the file {ready}, and holding the lock until stopped")
+	if !strings.Contains(lockT, "{ready}") {
+		t.Fatalf("DSH_SCENARIO_VIEW3_LOCK names no {ready} file to create once it holds the write lock: %s", lockT)
+	}
 	bin := dshBinary(t)
 	forEachRoute(t, func(t *testing.T, r clientRoute) {
 		home := filepath.Join(t.TempDir(), "home")
@@ -110,8 +115,9 @@ func TestSecondProcessListsAndSearchesALiveSession(t *testing.T) {
 			t.Fatalf("B's reads appended %d events to A's session", after-before)
 		}
 
-		lock := startShellTree(t, expand(lockT, map[string]string{"db": filepath.Join(home, "dsh.db")}))
-		<-time.After(2 * time.Second)
+		ready := filepath.Join(t.TempDir(), "lock.ready")
+		lock := startShellTree(t, expand(lockT, map[string]string{"db": filepath.Join(home, "dsh.db"), "ready": ready}))
+		view3AwaitLock(t, lock.Process.Exited(), ready, time.Minute)
 		code, body := c.send(http.MethodGet, "/sessions", nil, "application/json")
 		if err := lock.Stop(); err != nil {
 			t.Logf("stopping the lock holder: %v", err)
@@ -123,6 +129,25 @@ func TestSecondProcessListsAndSearchesALiveSession(t *testing.T) {
 			t.Fatalf("B's list after the lock was released answered %d: %s", code, body)
 		}
 	})
+}
+
+// view3AwaitLock waits until the lock holder creates its ready file, the sign it
+// holds the write lock, and fails when the holder exits first or within passes.
+func view3AwaitLock(t *testing.T, exited <-chan struct{}, ready string, within time.Duration) {
+	t.Helper()
+	deadline := time.After(within)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			return
+		}
+		select {
+		case <-exited:
+			t.Fatalf("the lock holder exited before creating %s", ready)
+		case <-deadline:
+			t.Fatalf("the lock holder did not create %s within %v", ready, within)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // view3Listed is a session of B's list, by id alone.
