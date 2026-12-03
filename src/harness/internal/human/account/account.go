@@ -15,6 +15,10 @@ package account
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"slices"
 	"strings"
@@ -70,6 +74,9 @@ type Authorizer struct {
 	cfg    Config
 	store  *secret.Store
 	routes RouteKind
+	// salt keys Identity; it never leaves the process, so an identity names a
+	// credential only to this Authorizer.
+	salt []byte
 }
 
 // NewAuthorizer is the Authorizer over store; routes may be nil.
@@ -77,7 +84,9 @@ func NewAuthorizer(cfg Config, store *secret.Store, routes RouteKind) *Authorize
 	if cfg.Default == "" {
 		cfg.Default = KindAPIKey
 	}
-	return &Authorizer{cfg: cfg, store: store, routes: routes}
+	salt := make([]byte, 32)
+	_, _ = rand.Read(salt)
+	return &Authorizer{cfg: cfg, store: store, routes: routes, salt: salt}
 }
 
 // Kind is the one kind a request on route gets: the route's, or the default. A
@@ -103,33 +112,61 @@ func (a *Authorizer) Kind(route string, accepts ...Kind) (Kind, error) {
 	return k, nil
 }
 
+// Released is what one Release put on a request: the kind and the Identity of
+// the very value sent, so a vendor's rejection is charged to that value even
+// when the store has changed since.
+type Released struct {
+	Kind     Kind
+	Identity string
+}
+
 // Authorize puts the credential of route's kind on req as its Authorization
 // header, for a request to the configured inference origin only.
 func (a *Authorizer) Authorize(ctx context.Context, req *http.Request, route string, accepts ...Kind) (Kind, error) {
+	r, err := a.Release(ctx, req, route, accepts...)
+	return r.Kind, err
+}
+
+// Release is Authorize, also naming the released value's Identity.
+func (a *Authorizer) Release(ctx context.Context, req *http.Request, route string, accepts ...Kind) (Released, error) {
 	k, err := a.Kind(route, accepts...)
 	if err != nil {
-		return "", err
+		return Released{}, err
 	}
 	if want := origin(a.cfg.InferenceOrigin); want == "" || origin(req.URL.Scheme+"://"+req.URL.Host) != want {
-		return "", herr.Newf(ReasonOriginRefused, "a credential is released only to %s, not to %s", a.cfg.InferenceOrigin, req.URL.Host)
+		return Released{}, herr.Newf(ReasonOriginRefused, "a credential is released only to %s, not to %s", a.cfg.InferenceOrigin, req.URL.Host)
 	}
-	ref := a.cfg.APIKey
-	if k == KindAccount {
-		ref = a.cfg.Grant
-	}
-	return k, a.store.Use(ctx, ref, func(v secret.Value) error {
+	out := Released{Kind: k}
+	return out, a.store.Use(ctx, a.ref(k), func(v secret.Value) error {
 		req.Header.Set("Authorization", "Bearer "+v.Reveal())
+		out.Identity = a.identity(v)
 		return nil
 	})
 }
 
-// Describe describes the stored credential of kind k, without its value: a
-// caller tells a changed credential from the one a vendor rejected by it.
-func (a *Authorizer) Describe(ctx context.Context, k Kind) (secret.Info, error) {
+// Identity names the credential of kind k stored now, without its value: an
+// HMAC under a key that never leaves this Authorizer. A missing credential is
+// secret/not-configured.
+func (a *Authorizer) Identity(ctx context.Context, k Kind) (string, error) {
+	var id string
+	err := a.store.Use(ctx, a.ref(k), func(v secret.Value) error {
+		id = a.identity(v)
+		return nil
+	})
+	return id, err
+}
+
+func (a *Authorizer) ref(k Kind) secret.Ref {
 	if k == KindAccount {
-		return a.store.Describe(ctx, a.cfg.Grant)
+		return a.cfg.Grant
 	}
-	return a.store.Describe(ctx, a.cfg.APIKey)
+	return a.cfg.APIKey
+}
+
+func (a *Authorizer) identity(v secret.Value) string {
+	m := hmac.New(sha256.New, a.salt)
+	m.Write([]byte(v.Reveal()))
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 // CheckRedirect is the http.Client.CheckRedirect of a client that carries a

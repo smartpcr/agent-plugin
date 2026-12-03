@@ -271,6 +271,41 @@ func TestRejectedCredentialWithheldUntilChanged(t *testing.T) {
 	}
 }
 
+// A 401 is charged to the credential that request carried: when the key is
+// rotated while the request is in flight, the new key is not withheld.
+func TestRejectionBoundToTheSentCredential(t *testing.T) {
+	fx := setup(t, deepseekapi.Config{}, nil, "")
+	const rotated = "sk-vendor-dummy-rotated"
+	fx.v.answer = func(n int, w http.ResponseWriter, r *http.Request) {
+		if n == 1 {
+			if _, err := fx.store.Set(bg, apiKey, secret.NewValue(rotated), secret.AnyRevision); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+rotated {
+			t.Errorf("second request sent %q", r.Header.Get("Authorization"))
+		}
+		_, _ = io.WriteString(w, `{"content":"ok"}`)
+	}
+	if _, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/"}); !herr.Has(err, deepseekapi.ReasonCredentialRejected) {
+		t.Fatalf("401 = %v", err)
+	}
+	if a := fx.fetch.Check(bg, ""); !a.Usable {
+		t.Errorf("the rotated key is withheld: %+v", a)
+	}
+	if got, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/"}); err != nil || got.Body.Text != "ok" {
+		t.Fatalf("with the rotated key: %+v, %v", got, err)
+	}
+	if _, err := fx.store.Set(bg, apiKey, secret.NewValue(keyValue), secret.AnyRevision); err != nil {
+		t.Fatal(err)
+	}
+	if a := fx.fetch.Check(bg, ""); a.Usable || a.Reason != deepseekapi.ReasonCredentialRejected {
+		t.Errorf("the rejected key, stored again, = %+v", a)
+	}
+}
+
 // Billing picks one kind and never falls back: account billing is refused while
 // sign-in is disabled, and a route on the account is not given the API key.
 func TestBillingChoosesOneKind(t *testing.T) {
@@ -292,6 +327,30 @@ func TestBillingChoosesOneKind(t *testing.T) {
 	}
 	if fx.v.hits()+fx1.v.hits()+fx2.v.hits() != 0 {
 		t.Error("a refused kind still sent a request")
+	}
+}
+
+// A billing value outside auto, api-key and account fails construction rather
+// than charging the default credential.
+func TestInvalidBillingRefused(t *testing.T) {
+	o := deepseekapi.Options{
+		Auth: account.NewAuthorizer(account.Config{APIKey: apiKey}, secret.NewStore(), nil),
+		Clients: func(context.Context, string, func(*http.Request, []*http.Request) error) (*http.Client, func(), error) {
+			return nil, nil, nil
+		},
+	}
+	for name, cfg := range map[string]deepseekapi.Config{
+		"searchBilling": {SearchBilling: "acount"},
+		"fetchBilling":  {FetchBilling: "API-KEY"},
+	} {
+		if s, f, err := deepseekapi.New(cfg, o); err == nil || s != nil || f != nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, b := range []deepseekapi.Billing{"", deepseekapi.BillingAuto, deepseekapi.BillingAPIKey, deepseekapi.BillingAccount} {
+		if _, _, err := deepseekapi.New(deepseekapi.Config{SearchBilling: b, FetchBilling: b}, o); err != nil {
+			t.Errorf("%q: %v", b, err)
+		}
 	}
 }
 
@@ -336,8 +395,19 @@ func TestRegistersBehindTheSeam(t *testing.T) {
 	if a := r.Check(bg, web.KindSearch, ""); !a.Usable || a.Provider != deepseekapi.SearchID {
 		t.Errorf("search check %+v", a)
 	}
-	if res, err := r.Search(bg, web.SearchRequest{Query: "q", Region: "de"}); err != nil || res.Controls[web.ControlRegion] != web.ControlIgnored {
+	if res, err := r.Search(bg, web.SearchRequest{Query: "q", Region: "de"}); err != nil || res.Controls[web.ControlRegion] != web.ControlApplied {
 		t.Errorf("seam search %+v, %v", res, err)
+	}
+	if _, err := r.Search(bg, web.SearchRequest{Query: "q"}); err != nil {
+		t.Fatal(err)
+	}
+	fx.v.mu.Lock()
+	defer fx.v.mu.Unlock()
+	if got := fx.v.bodies[0]["localization"]; got != "de" {
+		t.Errorf("localization sent = %v", got)
+	}
+	if _, ok := fx.v.bodies[1]["localization"]; ok {
+		t.Error("localization sent without a region")
 	}
 }
 

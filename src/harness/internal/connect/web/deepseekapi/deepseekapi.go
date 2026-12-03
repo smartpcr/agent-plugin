@@ -28,7 +28,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/account"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -115,6 +114,11 @@ func New(cfg Config, o Options) (*Search, *Fetch, error) {
 	if o.Auth == nil || o.Clients == nil {
 		return nil, nil, fmt.Errorf("deepseekapi: an authorizer and a client source are required")
 	}
+	for field, b := range map[string]Billing{"searchBilling": cfg.SearchBilling, "fetchBilling": cfg.FetchBilling} {
+		if !validBilling(b) {
+			return nil, nil, fmt.Errorf("deepseekapi: %s %q is not one of auto, api-key, account", field, b)
+		}
+	}
 	if cfg.Count <= 0 {
 		cfg.Count = DefaultCount
 	}
@@ -145,6 +149,14 @@ func New(cfg Config, o Options) (*Search, *Fetch, error) {
 		&Fetch{core: mk(FetchID, cfg.FetchBaseURL, cfg.FetchBilling)}, nil
 }
 
+func validBilling(b Billing) bool {
+	switch b {
+	case "", BillingAuto, BillingAPIKey, BillingAccount:
+		return true
+	}
+	return false
+}
+
 func accepts(b Billing) []account.Kind {
 	switch b {
 	case BillingAPIKey:
@@ -171,7 +183,7 @@ var (
 
 // Info describes the provider.
 func (s *Search) Info() web.ProviderInfo {
-	return web.ProviderInfo{ID: SearchID, Label: "DeepSeek Search API (charged to the billing credential)"}
+	return web.ProviderInfo{ID: SearchID, Label: "DeepSeek Search API (charged to the billing credential)", Controls: []web.Control{web.ControlRegion}}
 }
 
 // Info describes the provider.
@@ -186,6 +198,9 @@ func (s *Search) Search(ctx context.Context, r web.SearchRequest) (web.SearchRes
 		count = r.MaxResults
 	}
 	body := map[string]any{"query": r.Query, "count": count, "need_content": false}
+	if r.Region != "" {
+		body["localization"] = r.Region
+	}
 	if s.cfg.SendOriginalQuestion && s.opts.Question != nil {
 		if q := bounded(s.opts.Question(ctx)); q != "" {
 			body["ori_question"] = q
@@ -245,7 +260,7 @@ type core struct {
 	lim      *limiter
 
 	mu       sync.Mutex
-	rejected map[account.Kind]string // fingerprint of the credential a 401 rejected
+	rejected map[account.Kind]string // Identity of the credential a 401 rejected
 }
 
 // Check answers whether the provider is usable on route: its kind is accepted and
@@ -262,39 +277,32 @@ func (c *core) check(ctx context.Context, route string) error {
 	if err != nil {
 		return err
 	}
-	info, err := c.opts.Auth.Describe(ctx, k)
+	id, err := c.opts.Auth.Identity(ctx, k)
 	if err != nil {
 		return err
 	}
-	if !info.Configured {
-		return herr.Newf(secret.ReasonNotConfigured, "no %s credential is stored", k)
-	}
-	if c.wasRejected(k, info) {
+	if c.wasRejected(k, id) {
 		return herr.Newf(ReasonCredentialRejected, "the vendor rejected this %s credential; it is withheld until it changes", k)
 	}
 	return nil
 }
 
-func fingerprint(i secret.Info) string { return i.Source + "\x00" + i.Revision + "\x00" + i.Preview }
-
-func (c *core) wasRejected(k account.Kind, i secret.Info) bool {
+func (c *core) wasRejected(k account.Kind, id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	fp, ok := c.rejected[k]
-	return ok && fp == fingerprint(i)
+	got, ok := c.rejected[k]
+	return ok && got == id
 }
 
-func (c *core) reject(ctx context.Context, k account.Kind) {
-	info, err := c.opts.Auth.Describe(ctx, k)
-	if err != nil {
-		return
-	}
+// reject withholds the credential a 401 answered: the one released for that
+// request, not whatever is stored once the answer arrives.
+func (c *core) reject(rel account.Released) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.rejected == nil {
 		c.rejected = map[account.Kind]string{}
 	}
-	c.rejected[k] = fingerprint(info)
+	c.rejected[rel.Kind] = rel.Identity
 }
 
 // do posts body to the endpoint + path and decodes the answer into out.
@@ -321,10 +329,11 @@ func (c *core) do(ctx context.Context, route, path string, body any, out any) er
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
-		k, err := c.opts.Auth.Authorize(ctx, req, route, c.accepts...)
+		rel, err := c.opts.Auth.Release(ctx, req, route, c.accepts...)
 		if err != nil {
 			return err
 		}
+		k := rel.Kind
 		if c.opts.Record != nil {
 			c.opts.Record(Request{Provider: c.id, Endpoint: endpoint, Kind: k, Attempt: attempt})
 		}
@@ -339,7 +348,7 @@ func (c *core) do(ctx context.Context, route, path string, body any, out any) er
 			}
 			return nil
 		case status == http.StatusUnauthorized:
-			c.reject(ctx, k)
+			c.reject(rel)
 			return herr.Newf(ReasonCredentialRejected, "%s: the vendor rejected the %s credential (HTTP 401); it is withheld until it changes", c.id, k)
 		case status == http.StatusTooManyRequests && attempt == 1 && c.fits(ctx, retryAfter):
 			if err := c.opts.Sleep(ctx, retryAfter); err != nil {

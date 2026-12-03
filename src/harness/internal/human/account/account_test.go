@@ -2,7 +2,6 @@ package account_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -113,19 +112,28 @@ func TestAuthorizerDefaultsAndMissingOrigin(t *testing.T) {
 	}
 }
 
-// Describe names the stored credential of a kind without its value.
-func TestAuthorizerDescribe(t *testing.T) {
+// Identity names a credential without its value, follows a change, matches the
+// identity Release reports for the value it sent, and fails for a missing one.
+func TestAuthorizerIdentity(t *testing.T) {
 	a := authorizer(t, account.Config{}, nil)
-	for _, tc := range []struct {
-		k   account.Kind
-		ref secret.Ref
-	}{{account.KindAPIKey, apiKey}, {account.KindAccount, grant}} {
-		info, err := a.Describe(bg, tc.k)
-		if err != nil || !info.Configured || info.Ref != tc.ref || info.Revision == "" {
-			t.Errorf("%s: %+v, %v", tc.k, info, err)
-		}
-		if strings.Contains(fmt.Sprintf("%+v", info), keyValue) {
-			t.Errorf("%s: the description carries the value", tc.k)
-		}
+	req := request(t, origin+"/chat")
+	rel, err := a.Release(bg, req, "plain", account.KindAPIKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := a.Identity(bg, account.KindAPIKey)
+	if err != nil || id == "" || id != rel.Identity || strings.Contains(id, keyValue) {
+		t.Fatalf("identity %q (release %q), %v", id, rel.Identity, err)
+	}
+	if other, _ := a.Identity(bg, account.KindAccount); other == id {
+		t.Error("two values share an identity")
+	}
+	b := authorizer(t, account.Config{}, nil)
+	if theirs, _ := b.Identity(bg, account.KindAPIKey); theirs == id {
+		t.Error("an identity is comparable across authorizers")
+	}
+	none := account.NewAuthorizer(account.Config{APIKey: secret.MustParse("secret://deepseek/none")}, secret.NewStore(), nil)
+	if _, err := none.Identity(bg, account.KindAPIKey); !herr.Has(err, secret.ReasonNotConfigured) {
+		t.Errorf("missing = %v", err)
 	}
 }
