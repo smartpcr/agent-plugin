@@ -188,6 +188,7 @@ type rwsState struct {
 	runOut   string
 	runRes   ssh.RunResult
 	runErr   error
+	termOut  string
 	termErr  error
 	closeErr error
 
@@ -216,6 +217,7 @@ type rwsState struct {
 	preflightErr  error
 
 	home       string
+	host       string // the host the fake ssh stands for, named by the scenario
 	remoteRoot string
 	helperBody []byte
 	digest     string
@@ -319,15 +321,21 @@ func (s *rwsState) threeStreams(name string) error {
 	}()
 	go func() {
 		defer wg.Done()
-		s.termErr = rwsTerminal(s.ctx, c)
+		s.termOut, s.termErr = rwsTerminal(s.ctx, c)
 	}()
 	wg.Wait()
 	return nil
 }
 
 // rwsTerminal types a line into the remote echo program over a terminal stream
-// and waits for the program's exit.
-func rwsTerminal(ctx context.Context, c *ssh.Connection) error {
+// and waits for the program's exit, returning the output it saw before typing exit.
+func rwsTerminal(ctx context.Context, c *ssh.Connection) (string, error) {
+	var seen bytes.Buffer
+	err := rwsTerminalRun(ctx, c, &seen)
+	return seen.String(), err
+}
+
+func rwsTerminalRun(ctx context.Context, c *ssh.Connection, seen *bytes.Buffer) error {
 	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: []string{rwsFake, "fake-echo"}, Unbounded: true, Cols: 80, Rows: 24})
 	if err != nil {
 		return err
@@ -339,7 +347,6 @@ func rwsTerminal(ctx context.Context, c *ssh.Connection) error {
 	if _, err := term.Write([]byte("hello\r")); err != nil {
 		return err
 	}
-	var seen bytes.Buffer
 	buf := make([]byte, 4096)
 	for !strings.Contains(seen.String(), "echo: hello") {
 		n, err := term.Read(buf)
@@ -388,9 +395,12 @@ func (s *rwsState) runPrinted(a, b string) error {
 	return nil
 }
 
-func (s *rwsState) terminalEchoed(string) error {
+func (s *rwsState) terminalEchoed(line string) error {
 	if s.termErr != nil {
 		return fmt.Errorf("terminal: %w", s.termErr)
+	}
+	if want := "echo: " + line; !strings.Contains(s.termOut, want) {
+		return fmt.Errorf("terminal printed %q, want it to contain %q", s.termOut, want)
 	}
 	return nil
 }
@@ -1757,6 +1767,7 @@ func (s *rwsState) tempHome() error {
 }
 
 func (s *rwsState) fakeHost(host string) error {
+	s.host = host
 	r, err := s.mkdir("remote-root")
 	s.remoteRoot = r
 	return err
@@ -1771,7 +1782,7 @@ func (s *rwsState) installRuns(path string) error {
 	sum := sha256.Sum256(s.helperBody)
 	s.digest = hex.EncodeToString(sum[:])
 	s.installRes = rwsDshRun(s.ctx, fakessh.Options{Root: s.remoteRoot}.Env(),
-		"--home", s.home, "ssh", "install", "--ssh", rwsFake, "--path", path, "--binary", build, "scratch")
+		"--home", s.home, "ssh", "install", "--ssh", rwsFake, "--path", path, "--binary", build, s.host)
 	return nil
 }
 
@@ -1840,7 +1851,7 @@ func (s *rwsState) dbRow(ns, key string) error {
 }
 
 func (s *rwsState) checkPinned() error {
-	r := rwsDshRun(s.ctx, fakessh.Options{Root: s.remoteRoot, Digest: s.digest}.Env(), "--home", s.home, "ssh", "check", "--ssh", rwsFake, "--json", "scratch")
+	r := rwsDshRun(s.ctx, fakessh.Options{Root: s.remoteRoot, Digest: s.digest}.Env(), "--home", s.home, "ssh", "check", "--ssh", rwsFake, "--json", s.host)
 	var got struct {
 		Receipt  install.Receipt `json:"receipt"`
 		Instance string          `json:"instance"`
