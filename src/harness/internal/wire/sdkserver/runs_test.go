@@ -25,13 +25,19 @@ type stillClock struct{ now time.Time }
 func (c stillClock) Now() time.Time                         { return c.now }
 func (c stillClock) AfterFunc(time.Duration, func()) func() { return func() {} }
 
-// Goal stops for a recorded reason (H-4, DH-D-SDK-5): a prompt whose turn
-// arms a goal of 3 rounds runs exactly 3 rounds on a fake clock, and its run
-// result reports the goal's stop reason budget, once, after the last round;
-// the round messages are no runs of their own.
-//
-//dsh:test DH-T-SDK-11
-func TestRunResultCarriesGoalStop(t *testing.T) {
+// goalRunRig is a session with an inbox, a goal service and a round driver;
+// run plays one turn, calling during after the user message is admitted.
+type goalRunRig struct {
+	svc  *goal.Service
+	d    *rounds.Driver
+	in   *agent.Inbox
+	live session.Session
+	ref  agent.Ref
+	run  func(text string, during func())
+}
+
+func newGoalRunRig(t *testing.T) goalRunRig {
+	t.Helper()
 	ctx := context.Background()
 	h, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dsh.db"))
 	if err != nil {
@@ -60,7 +66,7 @@ func TestRunResultCarriesGoalStop(t *testing.T) {
 	ref := agent.Ref{Session: s.ID(), Incarnation: 1}
 	d := rounds.New(rounds.DefaultConfig(), svc, func(agent.Ref) *agent.Inbox { return in },
 		stillClock{time.Unix(1_700_000_000, 0)})
-	t.Cleanup(d.Close)
+	t.Cleanup(func() { _ = d.Close() })
 	appendOK := func(dr event.Draft, err error) {
 		t.Helper()
 		if err == nil {
@@ -95,6 +101,38 @@ func TestRunResultCarriesGoalStop(t *testing.T) {
 		appendOK(event.TurnEndType.Draft(event.TurnEnd{Turn: turn, Reason: event.Reason{Kind: event.ReasonCompleted}}))
 	}
 
+	return goalRunRig{svc: svc, d: d, in: in, live: live, ref: ref, run: run}
+}
+
+// results replays the session log through a fresh run tracker.
+func (g goalRunRig) results(t *testing.T) ([]protocol.RunCompletedNotification, []event.Event) {
+	t.Helper()
+	evs, err := g.live.Read(context.Background(), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := newRunTracker()
+	var got []protocol.RunCompletedNotification
+	for _, e := range evs {
+		rs, err := tr.observe(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, rs...)
+	}
+	return got, evs
+}
+
+// Goal stops for a recorded reason (H-4, DH-D-SDK-5): a prompt whose turn
+// arms a goal of 3 rounds runs exactly 3 rounds on a fake clock, and its run
+// result reports the goal's stop reason budget, once, after the last round;
+// the round messages are no runs of their own.
+//
+//dsh:test DH-T-SDK-11
+func TestRunResultCarriesGoalStop(t *testing.T) {
+	ctx := context.Background()
+	g := newGoalRunRig(t)
+	svc, d, in, ref, run := g.svc, g.d, g.in, g.ref, g.run
 	if _, err := in.Send(ctx, agent.ListNextTurn, agent.InboxMessage{ID: "p1", Source: agent.SourceUser, Text: "work on it"}); err != nil {
 		t.Fatal(err)
 	}
@@ -123,19 +161,7 @@ func TestRunResultCarriesGoalStop(t *testing.T) {
 		t.Fatalf("%d rounds ran, want 3", sent)
 	}
 
-	evs, err := live.Read(ctx, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := newRunTracker()
-	var got []protocol.RunCompletedNotification
-	for _, e := range evs {
-		rs, err := tr.observe(e)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, rs...)
-	}
+	got, evs := g.results(t)
 	last := evs[len(evs)-1].Seq()
 	if len(got) != 1 {
 		t.Fatalf("run results %+v, want the prompt's alone", got)
@@ -144,5 +170,48 @@ func TestRunResultCarriesGoalStop(t *testing.T) {
 	if r.Run.MessageID != "p1" || r.FinishReason != event.ReasonBudget || r.Turn != 4 ||
 		r.FinalResponse != "round" || r.LastSeq != int64(last) {
 		t.Fatalf("run result %+v, want p1 stopped on budget at turn 4, seq %d", r, last)
+	}
+}
+
+// A goal completed inside its round completes the held prompt when that
+// round ends, with the round's turn and answer -- not at the goal change.
+func TestRunResultWaitsForTheStoppingRound(t *testing.T) {
+	ctx := context.Background()
+	g := newGoalRunRig(t)
+	if _, err := g.in.Send(ctx, agent.ListNextTurn, agent.InboxMessage{ID: "p1", Source: agent.SourceUser, Text: "work on it"}); err != nil {
+		t.Fatal(err)
+	}
+	g.run("armed", func() {
+		if _, err := g.svc.Create(ctx, g.ref, goal.Authority{Person: true, Principal: "op"},
+			goal.CreateRequest{Objective: "o", MaxRounds: 3}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if out, err := g.d.Idle(ctx, g.ref); err != nil || out != rounds.Sent {
+		t.Fatalf("idle = %q, %v", out, err)
+	}
+	var before []protocol.RunCompletedNotification
+	g.run("done", func() {
+		v, ok, err := g.svc.Get(ctx, g.ref)
+		if err != nil || !ok {
+			t.Fatalf("get = %v, %v", ok, err)
+		}
+		if _, err := g.svc.Update(ctx, g.ref, goal.Model, v.Ref(), goal.Operation{Op: goal.OpComplete}); err != nil {
+			t.Fatal(err)
+		}
+		before, _ = g.results(t)
+	})
+	if len(before) != 0 {
+		t.Fatalf("results before the round ended: %+v", before)
+	}
+	got, evs := g.results(t)
+	last := evs[len(evs)-1]
+	if len(got) != 1 || last.Type() != event.TurnEndType.Name() {
+		t.Fatalf("run results %+v (last event %s), want p1 alone at the round's end", got, last.Type())
+	}
+	r := got[0]
+	if r.Run.MessageID != "p1" || r.FinishReason != "completed" || r.Turn != 2 ||
+		r.FinalResponse != "done" || r.LastSeq != int64(last.Seq()) {
+		t.Fatalf("run result %+v, want p1 completed at turn 2 with the round's answer, seq %d", r, last.Seq())
 	}
 }

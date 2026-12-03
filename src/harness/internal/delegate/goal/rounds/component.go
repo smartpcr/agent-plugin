@@ -56,6 +56,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			}
 		}()
 	}
+	d.Cancel = func(ref agent.Ref) error {
+		a := resolve(ref)
+		if a == nil {
+			return nil
+		}
+		return agent.Cancel(a, agent.CauseExtension, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep})
+	}
 	d.Hold = func(ref agent.Ref) bool {
 		rt, ok := subagent.Key.Lookup(ctx)
 		if !ok || rt == nil {
@@ -95,7 +102,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	_, err = ctx.Effect(Name, func() (cordis.Disposer, error) {
-		return func() error { d.Close(); return nil }, nil
+		return d.Close, nil
 	})
 	return err
 }, cordis.WithDefaults(DefaultConfig), cordis.WithInject(goal.Key.Name()))

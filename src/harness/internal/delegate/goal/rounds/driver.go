@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -95,6 +96,9 @@ type Driver struct {
 	// Kick asks for Idle of ref again later (after a retry back-off or an
 	// arming change); nil leaves it to the next idle notice.
 	Kick func(agent.Ref)
+	// Cancel cancels ref's running round with cause extension (on unload);
+	// nil cancels nothing.
+	Cancel func(agent.Ref) error
 
 	run      sync.Mutex // serialises Idle
 	mu       sync.Mutex
@@ -106,16 +110,16 @@ type Driver struct {
 // track is the driver's memory of one agent; arming is in memory, so this
 // is too.
 type track struct {
-	queued     string
-	goalID     string
-	armedAt    time.Time
-	handled    int // the latest round whose end was acted on
-	budgetBase int // BudgetRun when armed
-	fails      int // transient failures retried in a row
-	notBefore  time.Time
-	attempt    int
-	stopTimer  func()
-	stopSend   func()
+	queued    string
+	goalID    string
+	armedAt   time.Time
+	handled   int // the latest round whose end was acted on
+	armRound  int // the latest ended round when armed
+	fails     int // transient failures retried in a row
+	notBefore time.Time
+	attempt   int
+	stopTimer func()
+	stopSend  func()
 }
 
 // New is a driver over svc; inboxes finds an agent's inbox.
@@ -142,7 +146,7 @@ func (d *Driver) trackLocked(ref agent.Ref) *track {
 func (d *Driver) Watch(ref agent.Ref, in *agent.Inbox) {
 	stop := in.OnSend(func(_ agent.List, m agent.InboxMessage) {
 		if m.Source == agent.SourceUser {
-			d.withdraw(ref)
+			d.warn(d.withdraw(ref))
 		}
 	})
 	d.mu.Lock()
@@ -156,8 +160,8 @@ func (d *Driver) Watch(ref agent.Ref, in *agent.Inbox) {
 
 // Unwatch forgets ref (a disposed agent): its prompt and timer go; the goal
 // is left as it is.
-func (d *Driver) Unwatch(ref agent.Ref) {
-	d.withdraw(ref)
+func (d *Driver) Unwatch(ref agent.Ref) error {
+	err := d.withdraw(ref)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if t := d.tracks[ref]; t != nil {
@@ -169,12 +173,15 @@ func (d *Driver) Unwatch(ref agent.Ref) {
 		}
 		delete(d.tracks, ref)
 	}
+	return err
 }
 
-// Close is unload: every queued prompt is removed and every followed goal
-// disarmed, and no further round opens. The goals stay active. An Idle in
-// flight is waited for, so no prompt is queued after Close returns.
-func (d *Driver) Close() {
+// Close is unload: a running round is cancelled with cause extension, every
+// queued prompt is removed and every followed goal disarmed, and no further
+// round opens. The goals stay active. An Idle in flight is waited for, so no
+// prompt is queued after Close returns; a prompt whose withdrawal failed is
+// reported, its goal disarmed.
+func (d *Driver) Close() error {
 	d.mu.Lock()
 	d.isClosed = true
 	d.mu.Unlock()
@@ -190,10 +197,17 @@ func (d *Driver) Close() {
 	if unsub != nil {
 		unsub()
 	}
+	var errs []error
 	for _, ref := range refs {
-		d.Unwatch(ref)
+		if v, ok, err := d.svc.Get(context.Background(), ref); err == nil && ok && v.InRound && d.Cancel != nil {
+			if err := d.Cancel(ref); err != nil {
+				errs = append(errs, fmt.Errorf("goal rounds: cancel the round of %s: %w", v.ID, err))
+			}
+		}
+		errs = append(errs, d.Unwatch(ref))
 		d.svc.Disarm(ref)
 	}
+	return errors.Join(errs...)
 }
 
 // Fail follows agent.Failed: a failure with no place in the log (an append
@@ -201,7 +215,13 @@ func (d *Driver) Close() {
 // retried, and a person resumes the goal.
 func (d *Driver) Fail(ref agent.Ref) {
 	d.svc.Disarm(ref)
-	d.withdraw(ref)
+	d.warn(d.withdraw(ref))
+}
+
+func (d *Driver) warn(err error) {
+	if err != nil {
+		slog.Warn("goal rounds", "err", err)
+	}
 }
 
 func (d *Driver) closed() bool {
@@ -211,26 +231,53 @@ func (d *Driver) closed() bool {
 }
 
 // withdraw removes ref's queued round prompt, if any; one already claimed
-// is the fence's to judge.
-func (d *Driver) withdraw(ref agent.Ref) {
+// is the fence's to judge. A withdrawal that fails keeps the reservation, so
+// the next withdraw tries again.
+func (d *Driver) withdraw(ref agent.Ref) error {
 	d.mu.Lock()
+	t := d.tracks[ref]
 	var id string
-	if t := d.tracks[ref]; t != nil {
+	if t != nil {
 		id, t.queued = t.queued, ""
 	}
 	d.mu.Unlock()
 	if id == "" {
-		return
+		return nil
 	}
-	if in := d.inboxes(ref); in != nil {
-		_ = in.Withdraw(context.Background(), id)
+	in := d.inboxes(ref)
+	if in == nil {
+		return nil
 	}
+	err := d.pull(context.Background(), ref, in, id)
+	if err != nil {
+		d.mu.Lock()
+		if t.queued == "" {
+			t.queued = id
+		}
+		d.mu.Unlock()
+	}
+	return err
+}
+
+// pull withdraws prompt id from in. If the withdrawal fails (its append or
+// its flush) the prompt may still be queued: ref's goal is disarmed, so the
+// fence turns the prompt away and no round runs until a person resumes it.
+func (d *Driver) pull(ctx context.Context, ref agent.Ref, in *agent.Inbox, id string) error {
+	err := in.Withdraw(ctx, id)
+	if err == nil || errors.Is(err, agent.ErrNotQueued) {
+		return nil
+	}
+	d.svc.Disarm(ref)
+	return fmt.Errorf("goal rounds: withdraw prompt %s (goal disarmed): %w", id, err)
 }
 
 // changed follows goal.Changed: every change makes a queued prompt stale;
 // an arming change restarts the time budget and the run counters.
 func (d *Driver) changed(n goal.ChangedNotice) {
-	d.withdraw(n.Ref)
+	if err := d.withdraw(n.Ref); err != nil {
+		d.warn(err)
+		return
+	}
 	d.mu.Lock()
 	if n.Cleared || n.View.Phase != goal.PhaseActive || !n.View.Armed {
 		if t := d.tracks[n.Ref]; t != nil && t.stopTimer != nil {
@@ -253,7 +300,7 @@ func (d *Driver) changed(n goal.ChangedNotice) {
 
 func (d *Driver) armLocked(t *track, v goal.View) {
 	t.goalID, t.armedAt = v.ID, d.clock.Now()
-	t.handled, t.budgetBase, t.fails, t.notBefore = v.EndedRound, v.BudgetRun, 0, time.Time{}
+	t.handled, t.armRound, t.fails, t.notBefore = v.EndedRound, v.EndedRound, 0, time.Time{}
 	if t.stopTimer != nil {
 		t.stopTimer()
 		t.stopTimer = nil
@@ -351,7 +398,9 @@ func (d *Driver) budgetLocked(t *track, v goal.View) *goal.Operation {
 	block := func(code, why string) *goal.Operation {
 		return &goal.Operation{Op: goal.OpBlock, Code: code, Reason: why}
 	}
-	run := v.BudgetRun - t.budgetBase
+	// The fold's streak is rounds (EndedRound-BudgetRun, EndedRound]; only
+	// those since arming count, and a reset streak counts from zero.
+	run := max(0, min(v.BudgetRun, v.EndedRound-t.armRound))
 	armed := d.clock.Now().Sub(t.armedAt)
 	switch {
 	case v.MaxRounds > 0 && v.Rounds >= v.MaxRounds:
@@ -402,13 +451,16 @@ func (d *Driver) send(ctx context.Context, ref agent.Ref, in *agent.Inbox, v goa
 		kept := d.release(t, m.ID, err == nil)
 		if err != nil {
 			d.svc.Disarm(ref)
+			err = fmt.Errorf("goal rounds: send round %d of %s (goal disarmed): %w", v.Rounds+1, v.ID, err)
 			if _, seen := in.Seen(m.ID); seen {
-				_ = in.Withdraw(context.WithoutCancel(ctx), m.ID)
+				err = errors.Join(err, d.pull(context.WithoutCancel(ctx), ref, in, m.ID))
 			}
-			return Stopped, fmt.Errorf("goal rounds: send round %d of %s (goal disarmed): %w", v.Rounds+1, v.ID, err)
+			return Stopped, err
 		}
 		if !kept {
-			_ = in.Withdraw(context.WithoutCancel(ctx), m.ID)
+			if err := d.pull(context.WithoutCancel(ctx), ref, in, m.ID); err != nil {
+				return Stopped, err
+			}
 			return Waiting, nil
 		}
 		return Sent, nil

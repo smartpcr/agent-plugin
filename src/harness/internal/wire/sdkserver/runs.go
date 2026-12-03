@@ -62,6 +62,7 @@ type goalRun struct {
 	first event.Seq
 	turn  int
 	last  string
+	stop  string // the stop reason, while the stopping round is still open
 }
 
 func newRunTracker() *runTracker {
@@ -110,7 +111,8 @@ func (t *runTracker) observe(e event.Event) ([]protocol.RunCompletedNotification
 }
 
 // goal follows c: a new goal is the open turn's, a stop completes the runs
-// held for it.
+// held for it -- at once, or when the goal's round still running ends, so
+// the result carries that round's answer.
 func (t *runTracker) goal(c goal.Change, at event.Seq) []protocol.RunCompletedNotification {
 	if c.Revision == 1 && !c.Cleared {
 		for _, b := range t.turns {
@@ -125,6 +127,12 @@ func (t *runTracker) goal(c goal.Change, at event.Seq) []protocol.RunCompletedNo
 	g := t.goals[c.ID]
 	if g == nil {
 		return nil
+	}
+	for _, b := range t.turns {
+		if b.round == c.ID {
+			g.stop = reason
+			return nil
+		}
 	}
 	delete(t.goals, c.ID)
 	return g.complete(reason, at)
@@ -214,6 +222,10 @@ func (t *runTracker) end(p event.TurnEnd, at event.Seq) []protocol.RunCompletedN
 	delete(t.turns, p.Turn)
 	if g := t.goals[b.round]; g != nil {
 		g.turn, g.last = p.Turn, b.last
+		if g.stop != "" {
+			delete(t.goals, b.round)
+			return g.complete(g.stop, at)
+		}
 	}
 	if b.goal != "" && len(b.claimed) > 0 {
 		g := &goalRun{ids: b.claimed, first: b.first, turn: p.Turn, last: b.last}

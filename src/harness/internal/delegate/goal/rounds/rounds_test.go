@@ -114,7 +114,7 @@ func newRig(t *testing.T, cfg rounds.Config, wrap ...func(agent.InboxLog) agent.
 	r.d = rounds.New(cfg, svc, func(agent.Ref) *agent.Inbox { return r.in }, r.clock)
 	r.d.Kick = func(agent.Ref) { r.kicks++ }
 	r.d.Watch(r.ref, in)
-	t.Cleanup(r.d.Close)
+	t.Cleanup(func() { _ = r.d.Close() })
 	return r
 }
 
@@ -321,6 +321,23 @@ func TestGoalRoundsEndings(t *testing.T) {
 		}
 		r.idle(rounds.Stopped)
 		wantBlocked(t, r.view(), goal.BlockTurnBudget)
+		// Resumed, the old run counts for nothing; a completed round ends it,
+		// and three more budget-ended rounds in a row block again.
+		v := r.view()
+		if _, err := r.svc.Update(context.Background(), r.ref, person, v.Ref(), goal.Operation{Op: goal.OpResume}); err != nil {
+			t.Fatal(err)
+		}
+		r.idle(rounds.Sent)
+		r.runTurn(completed, 0)
+		for range 3 {
+			r.idle(rounds.Sent)
+			r.runTurn(budget, 0)
+		}
+		r.idle(rounds.Stopped)
+		wantBlocked(t, r.view(), goal.BlockTurnBudget)
+		if v := r.view(); v.Rounds != 7 {
+			t.Fatalf("blocked after %d rounds, want 7", v.Rounds)
+		}
 	})
 	t.Run("tokens", func(t *testing.T) {
 		r := newRig(t, rounds.DefaultConfig())
@@ -383,32 +400,40 @@ func TestGoalRoundsEndings(t *testing.T) {
 }
 
 // faultLog is an inbox log whose next append runs before (inside the inbox's
-// send) and whose next flush can fail.
+// send) or fails, and whose next flush can fail.
 type faultLog struct {
 	agent.InboxLog
-	mu        sync.Mutex
-	before    func()
-	failFlush bool
+	mu         sync.Mutex
+	before     func()
+	failFlush  bool
+	failAppend bool
 }
 
-func (l *faultLog) take() func() {
+// take runs the next append's hook, or fails it.
+func (l *faultLog) take() error {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	fn := l.before
-	l.before = nil
-	return fn
+	fn, fail := l.before, l.failAppend
+	l.before, l.failAppend = nil, false
+	l.mu.Unlock()
+	if fail {
+		return errors.New("append refused")
+	}
+	if fn != nil {
+		fn()
+	}
+	return nil
 }
 
 func (l *faultLog) Append(ctx context.Context, d event.Draft) (event.Receipt, error) {
-	if fn := l.take(); fn != nil {
-		fn()
+	if err := l.take(); err != nil {
+		return event.Receipt{}, err
 	}
 	return l.InboxLog.Append(ctx, d)
 }
 
 func (l *faultLog) AppendGroup(ctx context.Context, ds []event.Draft) ([]event.Receipt, error) {
-	if fn := l.take(); fn != nil {
-		fn()
+	if err := l.take(); err != nil {
+		return nil, err
 	}
 	return l.InboxLog.AppendGroup(ctx, ds)
 }
@@ -471,7 +496,7 @@ func TestGoalRoundsSendRaces(t *testing.T) {
 		go func() { _, err := r.d.Idle(context.Background(), r.ref); idled <- err }()
 		<-entered
 		closed := make(chan struct{})
-		go func() { r.d.Close(); close(closed) }()
+		go func() { _ = r.d.Close(); close(closed) }()
 		select {
 		case <-closed:
 			t.Fatal("Close returned while a round's send was in flight")
@@ -524,5 +549,77 @@ func TestGoalRoundsDisarmOnFailure(t *testing.T) {
 			t.Fatalf("after agent.Failed %+v, want disarmed", v)
 		}
 		r.idle(rounds.Nothing)
+	})
+}
+
+// A round prompt whose withdrawal fails may still be queued: the goal is
+// disarmed so the fence turns the prompt away, the failure is reported, and
+// the next arming withdraws it again before any round runs.
+//
+//dsh:test DH-T-JOBS-25
+func TestGoalRoundsWithdrawFailure(t *testing.T) {
+	ctx := context.Background()
+	t.Run("failed append", func(t *testing.T) {
+		r, fl := faultRig(t)
+		v := r.create(goal.CreateRequest{Objective: "o"})
+		r.idle(rounds.Sent)
+		prompt := r.pending()[0]
+		fl.mu.Lock()
+		fl.failAppend = true
+		fl.mu.Unlock()
+		rounds2 := 9
+		v, err := r.svc.Update(ctx, r.ref, person, v.Ref(), goal.Operation{Op: goal.OpEdit, MaxRounds: &rounds2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := r.pending(); len(p) != 1 || p[0].ID != prompt.ID {
+			t.Fatalf("pending %+v, want the prompt still queued", p)
+		}
+		if got := r.view(); got.Armed {
+			t.Fatalf("a failed withdrawal left the goal armed: %+v", got)
+		}
+		r.idle(rounds.Nothing)
+		if _, err := r.svc.Update(ctx, r.ref, person, v.Ref(), goal.Operation{Op: goal.OpResume}); err != nil {
+			t.Fatal(err)
+		}
+		if p := r.pending(); len(p) != 0 {
+			t.Fatalf("resuming did not withdraw the old prompt: %+v", p)
+		}
+		r.idle(rounds.Sent)
+		if !r.runTurn(completed, 0) {
+			t.Fatal("the fresh round was fenced")
+		}
+	})
+	t.Run("left for the fence", func(t *testing.T) {
+		r, fl := faultRig(t)
+		r.create(goal.CreateRequest{Objective: "o"})
+		r.idle(rounds.Sent)
+		fl.mu.Lock()
+		fl.failAppend = true
+		fl.mu.Unlock()
+		r.d.Fail(r.ref)
+		if p := r.pending(); len(p) != 1 {
+			t.Fatalf("pending %+v, want the prompt left queued", p)
+		}
+		if r.runTurn(completed, 0) {
+			t.Fatal("the fence let a disarmed goal's prompt in")
+		}
+		if v := r.view(); v.Rounds != 0 || v.Armed {
+			t.Fatalf("goal %+v, want no round and disarmed", v)
+		}
+	})
+	t.Run("failed flush on unload", func(t *testing.T) {
+		r, fl := faultRig(t)
+		r.create(goal.CreateRequest{Objective: "o"})
+		r.idle(rounds.Sent)
+		fl.mu.Lock()
+		fl.failFlush = true
+		fl.mu.Unlock()
+		if err := r.d.Close(); err == nil {
+			t.Fatal("unload hid a failed withdrawal")
+		}
+		if v := r.view(); v.Armed || v.Phase != goal.PhaseActive {
+			t.Fatalf("after unload %+v, want active and disarmed", v)
+		}
 	})
 }
