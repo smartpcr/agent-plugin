@@ -51,8 +51,14 @@ type Options struct {
 	// returns only when the caller closes w.
 	WriteStall time.Duration
 	// Methods is the closed allow-list of request methods. Any other method is
-	// answered jsonrpc/method-not-found and reaches no handler.
+	// answered jsonrpc/method-not-found and reaches no handler, unless Unknown
+	// is set.
 	Methods map[string]Handler
+	// Unknown, when set, answers a request whose method is not in Methods, under
+	// the same in-flight bound and cancellation, so a caller can refuse it its own
+	// way (log it, count it, answer with its own reason). Its result should be an
+	// error: the allow-list is still Methods.
+	Unknown func(ctx context.Context, method string, params json.RawMessage) (result any, err error)
 	// OnNotify receives every notification but $/cancel, in arrival order.
 	OnNotify func(method string, params json.RawMessage)
 	// OnError receives the faults that cannot be answered: a response that names no
@@ -492,6 +498,12 @@ func (c *Conn) answerAndClose(id ID, err error) {
 
 func (c *Conn) dispatch(req *Request) {
 	h, ok := c.o.Methods[req.Method]
+	if !ok && c.o.Unknown != nil {
+		method := req.Method
+		h, ok = func(ctx context.Context, params json.RawMessage) (any, error) {
+			return c.o.Unknown(ctx, method, params)
+		}, true
+	}
 	if !ok {
 		c.respond(req.ID, nil, newError(ReasonMethodNotFound, strconv.Quote(req.Method)+" is not a method of this connection"))
 		c.served()

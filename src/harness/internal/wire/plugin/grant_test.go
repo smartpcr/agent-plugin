@@ -98,6 +98,13 @@ func TestGrantRecordIsNoWiderThanTheRequest(t *testing.T) {
 		"ungranted credential": {func(e *Entry) {
 			e.Credentials = map[string]string{"github": "keyring:gh", "npm": "keyring:npm"}
 		}, "sha256:aa", "credential npm is mapped"},
+		"credential twice": {func(e *Entry) {
+			e.Grants = append(e.Grants, Capability{Name: CapCredentialUse, Parameters: &Parameters{Name: "github"}})
+		}, "sha256:aa", `credential.use for credential "github" is granted twice`},
+		"unrequested credential": {func(e *Entry) {
+			e.Grants = append(e.Grants, Capability{Name: CapCredentialUse, Parameters: &Parameters{Name: "aws"}})
+			e.Credentials = map[string]string{"github": "keyring:gh", "aws": "keyring:aws"}
+		}, "sha256:aa", `credential.use for credential "aws" is granted but the manifest does not request it`},
 	} {
 		e := good
 		e.Grants = append([]Capability(nil), good.Grants...)
@@ -106,5 +113,49 @@ func TestGrantRecordIsNoWiderThanTheRequest(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
+	}
+}
+
+// credential.use is requested once per credential; each request is granted on its
+// own, told apart by the credential's name.
+func TestGrantRecordWithSeveralCredentials(t *testing.T) {
+	m := &Manifest{Version: "1.0.0", Capabilities: []Capability{
+		{Name: CapCredentialUse, Parameters: &Parameters{Name: "github"}},
+		{Name: CapCredentialUse, Parameters: &Parameters{Name: "npm"}},
+	}}
+	dir, _ := filepath.Abs("source")
+	use := func(name string) Capability {
+		return Capability{Name: CapCredentialUse, Parameters: &Parameters{Name: name}}
+	}
+	for name, e := range map[string]Entry{
+		"both":            {Grants: []Capability{use("github"), use("npm")}, Credentials: map[string]string{"github": "keyring:gh", "npm": "keyring:npm"}},
+		"only the second": {Grants: []Capability{use("npm")}, Credentials: map[string]string{"npm": "keyring:npm"}},
+	} {
+		e.Dir, e.Digest, e.Version = dir, "sha256:aa", "1.0.0"
+		if err := e.Validate(m, "sha256:aa"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A gate's grant set is a snapshot: the caller changing its grants afterwards
+// widens nothing.
+func TestGateKeepsItsOwnCopyOfTheGrants(t *testing.T) {
+	grants := []Capability{
+		{Name: CapToolsCall, Parameters: &Parameters{Tools: []string{"read_file"}}},
+		{Name: CapEventsRead, Parameters: &Parameters{Types: []string{"message"}}},
+	}
+	g := NewGate(grants)
+	grants[0].Parameters.Tools[0] = "write_file"
+	grants[1].Parameters.Types = append(grants[1].Parameters.Types, "tool-call")
+	grants[1].Parameters = &Parameters{Types: []string{"*"}}
+	if err := g.Check(MethodCallTool, json.RawMessage(`{"name":"write_file"}`)); err == nil {
+		t.Error("write_file allowed after the caller rewrote its slice")
+	}
+	if err := g.Check(MethodCallTool, json.RawMessage(`{"name":"read_file"}`)); err != nil {
+		t.Errorf("read_file: %v", err)
+	}
+	if err := g.Check(MethodSubscribe, json.RawMessage(`{"types":["tool-call"]}`)); err == nil {
+		t.Error("tool-call allowed after the caller widened its parameters")
 	}
 }

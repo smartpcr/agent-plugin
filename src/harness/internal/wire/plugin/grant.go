@@ -53,19 +53,20 @@ func (e Entry) Validate(m *Manifest, digest string) error {
 	seen := map[string]bool{}
 	credentials := map[string]bool{}
 	for _, g := range e.Grants {
-		if seen[g.Name] {
-			fail(ReasonCapabilityDenied, "%s is granted twice", g.Name)
+		key := grantKey(g)
+		if seen[key] {
+			fail(ReasonCapabilityDenied, "%s is granted twice", describe(g))
 			continue
 		}
-		seen[g.Name] = true
+		seen[key] = true
 		info, ok := LookupCapability(g.Name)
 		if !ok {
 			fail(ReasonCapabilityDenied, "%s is not a capability", g.Name)
 			continue
 		}
-		i := slices.IndexFunc(m.Capabilities, func(c Capability) bool { return c.Name == g.Name })
+		i := slices.IndexFunc(m.Capabilities, func(c Capability) bool { return grantKey(c) == key })
 		if i < 0 {
-			fail(ReasonCapabilityDenied, "%s is granted but the manifest does not request it", g.Name)
+			fail(ReasonCapabilityDenied, "%s is granted but the manifest does not request it", describe(g))
 			continue
 		}
 		if err := narrower(info, g.Parameters, m.Capabilities[i].Parameters); err != "" {
@@ -87,6 +88,41 @@ func (e Entry) Validate(m *Manifest, digest string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// grantKey identifies one grant or request: credential.use may appear once per
+// credential, told apart by its name; every other capability appears once.
+func grantKey(c Capability) string {
+	if c.Name == CapCredentialUse && c.Parameters != nil {
+		return c.Name + "\x00" + c.Parameters.Name
+	}
+	return c.Name
+}
+
+func describe(c Capability) string {
+	if c.Name == CapCredentialUse && c.Parameters != nil {
+		return fmt.Sprintf("%s for credential %q", c.Name, c.Parameters.Name)
+	}
+	return c.Name
+}
+
+// CloneGrants deep-copies a grant set, so a holder of the copy sees no later
+// change to the caller's parameters.
+func CloneGrants(grants []Capability) []Capability {
+	if grants == nil {
+		return nil
+	}
+	out := make([]Capability, len(grants))
+	for i, c := range grants {
+		out[i] = c
+		if c.Parameters != nil {
+			p := *c.Parameters
+			p.Tools = slices.Clone(p.Tools)
+			p.Types = slices.Clone(p.Types)
+			out[i].Parameters = &p
+		}
+	}
+	return out
 }
 
 // narrower reports why granted is not within requested, or "".
@@ -136,10 +172,11 @@ type Gate struct {
 	closed atomic.Bool
 }
 
-// NewGate returns the gate of grants.
+// NewGate returns the gate of a deep copy of grants: changing the caller's slice
+// or parameters later does not change what the gate allows.
 func NewGate(grants []Capability) *Gate {
 	g := &Gate{grants: make(map[string]Capability, len(grants))}
-	for _, c := range grants {
+	for _, c := range CloneGrants(grants) {
 		g.grants[c.Name] = c
 	}
 	return g

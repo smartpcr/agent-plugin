@@ -78,6 +78,8 @@ func Start(ctx context.Context, r io.Reader, w io.Writer, cfg Config) (*Session,
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
+	// The session holds its own copy: a grant set is fixed for one session.
+	cfg.Grants = plugin.CloneGrants(cfg.Grants)
 	s := &Session{cfg: cfg, gate: plugin.NewGate(cfg.Grants), log: cfg.Log.With("plugin", string(cfg.Manifest.Name))}
 	methods := map[string]jsonrpc.Handler{}
 	for _, m := range plugin.Methods {
@@ -90,6 +92,7 @@ func Start(ctx context.Context, r io.Reader, w io.Writer, cfg Config) (*Session,
 		MaxPending:    cfg.Limits.MaxPending,
 		MaxInFlight:   cfg.Limits.MaxPending,
 		Methods:       methods,
+		Unknown:       s.unknown,
 		OnNotify:      s.notified,
 		Log:           cfg.Log,
 	})
@@ -159,11 +162,17 @@ func pages[R any](ctx context.Context, s *Session, method string, add func(R) st
 
 // admit runs every plugin-to-host message through the handshake order and the
 // gate, logging and counting each refusal.
-func (s *Session) admit(method string, params json.RawMessage) *jsonrpc.Error {
+// A request sent as a notification, or the reverse, is plugin/unknown-method.
+func (s *Session) admit(method string, notification bool, params json.RawMessage) *jsonrpc.Error {
 	var err *jsonrpc.Error
-	if !s.initialized.Load() {
+	row, known := plugin.LookupMethod(method)
+	switch {
+	case !s.initialized.Load():
 		err = &jsonrpc.Error{Code: jsonrpc.CodeApplication, Message: method + " before the initialize answer", Reason: plugin.ReasonNotInitialized}
-	} else {
+	case known && row.Notification != notification:
+		kind := map[bool]string{true: "a notification", false: "a request"}
+		err = &jsonrpc.Error{Code: jsonrpc.CodeApplication, Message: fmt.Sprintf("%s is %s, not %s", method, kind[row.Notification], kind[notification]), Reason: plugin.ReasonUnknownMethod}
+	default:
 		err = s.gate.Check(method, params)
 	}
 	if err != nil {
@@ -175,7 +184,7 @@ func (s *Session) admit(method string, params json.RawMessage) *jsonrpc.Error {
 
 func (s *Session) serve(method string) jsonrpc.Handler {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
-		if err := s.admit(method, params); err != nil {
+		if err := s.admit(method, false, params); err != nil {
 			return nil, err
 		}
 		switch method {
@@ -196,8 +205,18 @@ func (s *Session) serve(method string) jsonrpc.Handler {
 	}
 }
 
+// unknown answers a request with no row in the method table. It passes admission
+// like any other request, so it is refused (not-initialized or unknown-method)
+// and logged, and reaches no handler.
+func (s *Session) unknown(_ context.Context, method string, params json.RawMessage) (any, error) {
+	if err := s.admit(method, false, params); err != nil {
+		return nil, err
+	}
+	return nil, plugin.Errorf(plugin.ReasonUnknownMethod, method)
+}
+
 func (s *Session) notified(method string, params json.RawMessage) {
-	if s.admit(method, params) != nil {
+	if s.admit(method, true, params) != nil {
 		return
 	}
 	if method != plugin.MethodLog {

@@ -194,7 +194,8 @@ func TestLimitsAndLinksAreRefused(t *testing.T) {
 }
 
 // Scenario: changed source does not change the approved copy (TC-20, INV-7,
-// M4-C-16) [service:tempfs].
+// M4-C-16) [service:tempfs]: the bytes. That the plugin then runs from the copy is
+// proved by internal/testkit/stubplugin's ApprovedCopyRunsAfterTheSourceChanged.
 func TestChangedSourceDoesNotChangeTheApprovedCopy(t *testing.T) {
 	src := goodTree(t)
 	home := t.TempDir()

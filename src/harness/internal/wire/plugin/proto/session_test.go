@@ -95,18 +95,21 @@ func TestHandshakeRefusesAWrongAnswer(t *testing.T) {
 }
 
 func TestRequestBeforeTheAnswerIsNotInitialized(t *testing.T) {
-	early := make(chan error, 1)
+	early := make(chan error, 2)
 	fake := kit.Plugin{BeforeAnswer: func(ctx context.Context, c *jsonrpc.Conn) {
 		early <- c.Call(ctx, plugin.MethodDescribe, proto.Empty{}, nil)
+		early <- c.Call(ctx, "host/runProgram", proto.Empty{}, nil)
 	}}
 	s, _, err := start(t, fake, proto.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-early; reason(err) != plugin.ReasonNotInitialized {
-		t.Fatalf("early describe: %v", err)
+	for _, what := range []string{"early describe", "early unknown method"} {
+		if err := <-early; reason(err) != plugin.ReasonNotInitialized {
+			t.Fatalf("%s: %v", what, err)
+		}
 	}
-	if s.Denials() != 1 {
+	if s.Denials() != 2 {
 		t.Fatalf("denials = %d", s.Denials())
 	}
 }
@@ -137,7 +140,7 @@ func TestGateRefusesAndLogsOverPipes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{plugin.ReasonCapabilityDenied, plugin.ReasonNoCallContext, jsonrpc.ReasonMethodNotFound} {
+	for _, want := range []string{plugin.ReasonCapabilityDenied, plugin.ReasonNoCallContext, plugin.ReasonUnknownMethod} {
 		if err := <-results; reason(err) != want {
 			t.Fatalf("got %v, want %s", err, want)
 		}
@@ -150,13 +153,13 @@ func TestGateRefusesAndLogsOverPipes(t *testing.T) {
 		t.Fatalf("nested write_file: %v", err)
 	}
 	out := logs.String()
-	for _, want := range []string{"plugin message refused", "method=host/subscribe", "capability-not-granted", "parameter-not-granted"} {
+	for _, want := range []string{"plugin message refused", "method=host/subscribe", "capability-not-granted", "parameter-not-granted", "method=host/runProgram"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log lacks %q:\n%s", want, out)
 		}
 	}
-	if s.Denials() != 2 {
-		t.Fatalf("denials = %d, want 2 (the gate's two refusals)", s.Denials())
+	if s.Denials() != 3 {
+		t.Fatalf("denials = %d, want 3 (the gate's two refusals and the unknown method)", s.Denials())
 	}
 }
 
@@ -200,5 +203,82 @@ func TestCancelAndBoundedPending(t *testing.T) {
 	close(release)
 	if err := <-held; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// waitLog waits until the session log contains want.
+func waitLog(t *testing.T, logs *testkit.Buffer, want string) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("log never had %q:\n%s", want, logs.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return logs.String()
+}
+
+func TestWrongMessageKindIsRefusedAtRuntime(t *testing.T) {
+	var notified []string
+	fake := kit.Plugin{AfterInit: func(ctx context.Context, c *jsonrpc.Conn) {
+		// Request-only methods sent as notifications, then a log line marking the end
+		// (notifications are handled in arrival order).
+		_ = c.Notify(plugin.MethodSubscribe, proto.SubscribeParams{Types: []string{"message"}})
+		_ = c.Notify(plugin.MethodPing, proto.Empty{})
+		_ = c.Notify(plugin.MethodLog, proto.LogParams{Level: "info", Message: "end of script"})
+	}}
+	s, logs, err := start(t, fake, proto.Config{
+		Grants:   []plugin.Capability{{Name: plugin.CapEventsRead, Parameters: &plugin.Parameters{Types: []string{"message"}}}},
+		OnNotify: func(method string, _ json.RawMessage) { notified = append(notified, method) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := waitLog(t, logs, "end of script")
+	if len(notified) != 0 {
+		t.Fatalf("OnNotify saw %v", notified)
+	}
+	for _, want := range []string{"method=host/subscribe reason=plugin/unknown-method", "method=ping reason=plugin/unknown-method"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+	if s.Denials() != 2 {
+		t.Fatalf("denials = %d", s.Denials())
+	}
+}
+
+func TestGrantsAreFixedForTheSession(t *testing.T) {
+	grants := []plugin.Capability{{Name: plugin.CapToolsOffer}, {Name: plugin.CapToolsCall, Parameters: &plugin.Parameters{Tools: []string{"read_file"}}}}
+	// Each listed tool forwards to the host tool of the same name.
+	fake := kit.Plugin{Tools: []proto.Tool{{Name: "read_file"}, {Name: "write_file"}}, Call: func(ctx context.Context, c *jsonrpc.Conn, p proto.ToolsCallParams) (proto.CallResult, error) {
+		var r proto.CallResult
+		return r, c.Call(ctx, plugin.MethodCallTool, proto.CallToolParams{Name: p.Name}, &r)
+	}}
+	nested := func(context.Context, json.RawMessage) (any, error) {
+		return proto.CallResult{Content: []proto.Content{{Type: "text", Text: "ok"}}}, nil
+	}
+	s, _, err := start(t, fake, proto.Config{Grants: grants, Handlers: map[string]jsonrpc.Handler{plugin.MethodCallTool: nested}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The caller rewrites its grants while calls run; under -race this also
+	// proves the session reads none of the caller's memory.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		grants[1].Parameters.Tools[0] = "write_file"
+		grants[1].Parameters.Tools = append(grants[1].Parameters.Tools, "delete_file")
+		grants[0] = plugin.Capability{Name: plugin.CapEventsRead}
+	}()
+	for range 3 {
+		if err := s.Call(context.Background(), plugin.MethodToolsCall, proto.ToolsCallParams{Name: "write_file"}, nil); reason(err) != plugin.ReasonCapabilityDenied {
+			t.Fatalf("write_file after the caller widened its slice: %v", err)
+		}
+	}
+	<-done
+	if err := s.Call(context.Background(), plugin.MethodToolsCall, proto.ToolsCallParams{Name: "read_file"}, nil); err != nil {
+		t.Fatalf("read_file, still granted: %v", err)
 	}
 }
