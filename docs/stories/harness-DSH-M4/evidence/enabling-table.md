@@ -32,16 +32,16 @@ not listed.
 
 | Feature | Built in | Proving rows (tech-spec sec. 2) | Platform | State | Reason |
 |---|---|---|---|---|---|
-| Providers, sessions and views at parity | DH-S-23 | DH-E-LLM-2, DH-E-LLM-4, DH-E-VIEW-3 (S32); DH-E-STORAGE-2 (23.14) | Linux | pending |  |
+| Providers, sessions and views at parity | DH-S-23 | DH-E-LLM-2, DH-E-LLM-4, DH-E-VIEW-3 (S32); DH-E-STORAGE-2 (23.14) | Linux | disabled (DH-E-LLM-2, DH-E-LLM-4, DH-E-VIEW-3: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
 | Providers, sessions and views at parity | DH-S-23 | DH-E-LLM-2, DH-E-LLM-4, DH-E-VIEW-3 (S32); DH-E-STORAGE-2 (23.14) | Windows | pending |  |
 | Providers, sessions and views at parity | DH-S-23 | DH-E-LLM-2, DH-E-LLM-4, DH-E-VIEW-3 (S32); DH-E-STORAGE-2 (23.14) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
 | File features, task list and loop reminders | DH-S-24 | S32/S39 scenarios that use them | Linux | pending |  |
 | File features, task list and loop reminders | DH-S-24 | S32/S39 scenarios that use them | Windows | pending |  |
 | File features, task list and loop reminders | DH-S-24 | S32/S39 scenarios that use them | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | Linux | pending |  |
-| Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | Windows | pending |  |
+| Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | Linux | disabled (DH-E-CONTEXT-1, DH-E-CONTEXT-3, DH-E-CONTEXT-4, DH-E-CONTEXT-5: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
+| Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | Windows | disabled (DH-E-UTIL-4 [Windows]: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
 | Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | Linux | pending |  |
+| Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | Linux | disabled (DH-E-JOBS-3, DH-E-JOBS-4, DH-E-PTC-1, DH-E-PTC-5: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
 | Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | Windows | pending |  |
 | Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
 | Terminals, persistent shells and the sandboxes | DH-S-27 | 27.8, 27.9 guarded; DH-E-SANDBOX-2/3/5, DH-E-EXEC-* (S39) | Linux | pending |  |
@@ -50,13 +50,13 @@ not listed.
 | The remote world over SSH | DH-S-28 | 28.3 guarded | Linux | pending |  |
 | The remote world over SSH | DH-S-28 | 28.3 guarded | Windows | pending |  |
 | The remote world over SSH | DH-S-28 | 28.3 guarded | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Subagents and teams | DH-S-29 | DH-E-SUBAGENT-1/3/6 (S32) | Linux | pending |  |
+| Subagents and teams | DH-S-29 | DH-E-SUBAGENT-1/3/6 (S32) | Linux | disabled (DH-E-SUBAGENT-1, DH-E-SUBAGENT-2, DH-E-SUBAGENT-3, DH-E-SUBAGENT-6: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
 | Subagents and teams | DH-S-29 | DH-E-SUBAGENT-1/3/6 (S32) | Windows | pending |  |
 | Subagents and teams | DH-S-29 | DH-E-SUBAGENT-1/3/6 (S32) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
 | Schedules, goals and plan mode | DH-S-30 | 30.8 guarded | Linux | pending |  |
 | Schedules, goals and plan mode | DH-S-30 | 30.8 guarded | Windows | pending |  |
 | Schedules, goals and plan mode | DH-S-30 | 30.8 guarded | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | Linux | pending |  |
+| Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | Linux | disabled (DH-E-PTC-1, DH-E-PTC-5: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
 | Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | Windows | pending |  |
 | Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
 | MCP servers and web access | DH-S-33 | DH-E-CONNECT-*, DH-E-EXT-* (S39) | Linux | pending |  |
