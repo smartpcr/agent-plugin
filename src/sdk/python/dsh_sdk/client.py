@@ -9,19 +9,22 @@ from __future__ import annotations
 import os
 import secrets
 import threading
+import time
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as _FutureTimeout
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from . import wire
-from .errors import HarnessError, TransportClosedError, VersionMismatchError
-from .runtime import resolve
+from .errors import HarnessError, SlowConsumerError, TransportClosedError, VersionMismatchError
+from .runtime import Runtime, normalize_version, resolve
 from .transport import StdioTransport
 
 HANDSHAKE_TIMEOUT = 30.0
 SHUTDOWN_GRACE = 25.0
 CLIENT_NAME = "dsh-python-sdk"
 CLIENT_VERSION = "0"
+RUN_EVENT_LIMIT = 10000
 
 ApprovalHandler = Callable[[wire.ApprovalRequest, threading.Event], wire.ApprovalResult]
 QuestionHandler = Callable[[wire.QuestionRequest, threading.Event], wire.QuestionResult]
@@ -41,9 +44,19 @@ class RunResult:
 
 
 class _Run:
-    def __init__(self) -> None:
+    def __init__(self, collect: bool) -> None:
         self.future: Future = Future()
+        self.collect = collect
         self.events: list[wire.Event] = []
+
+
+def check_build(reported: Optional[str], rt: Optional[Runtime]) -> None:
+    """The bundled binary's build version must equal the package's, exactly. A host
+    that reports no build version is checked by verify_runtime() instead; a binary
+    named by dsh_bin or DSH_BIN is the caller's choice and is not checked."""
+    got = normalize_version(reported)
+    if rt is not None and rt.bundled and got and got != normalize_version(rt.version):
+        raise VersionMismatchError(f"the bundled dsh reports build {reported}, the package carries {rt.version}; reinstall the wheel")
 
 
 class Harness:
@@ -63,6 +76,7 @@ class Harness:
         on_event: Optional[Callable[[wire.SessionEventNotification], None]] = None,
         handshake_timeout: float = HANDSHAKE_TIMEOUT,
         shutdown_grace: float = SHUTDOWN_GRACE,
+        run_event_limit: int = RUN_EVENT_LIMIT,
     ) -> None:
         if not home:
             raise HarnessError("home is required: the client never starts dsh against the user's own home")
@@ -77,7 +91,9 @@ class Harness:
         self._on_event = on_event
         self._handshake_timeout = handshake_timeout
         self._shutdown_grace = shutdown_grace
+        self._run_event_limit = run_event_limit
         self._lock = threading.Lock()
+        self._runs_lock = threading.Lock()
         self._transport: Optional[StdioTransport] = None
         self._runs: dict[tuple[str, str], _Run] = {}
         self.server_info: Optional[wire.InitializeResult] = None
@@ -111,7 +127,8 @@ class Harness:
             if self._on_question is not None:
                 handlers["question/ask"] = self._typed(self._on_question, wire.QuestionRequest)
             t = StdioTransport(argv, env=env, cwd=self._cwd, handlers=handlers,
-                               on_notification=self._notification, on_close=self._closed)
+                               on_frame=self._frame, on_notification=self._notification if self._on_event else None,
+                               on_close=self._closed)
             self._transport = t
             self.methods = wire.Methods(t)
             caps = wire.ClientCapabilities(approvals=self._on_approval is not None,
@@ -129,9 +146,7 @@ class Harness:
                                        f"{self._handshake_timeout}s; standard error ends:\n{tail}") from None
                 if res.protocol_version != wire.PROTOCOL_VERSION:
                     raise VersionMismatchError(f"dsh speaks protocol {res.protocol_version}, this client {wire.PROTOCOL_VERSION}")
-                if rt is not None and rt.bundled and rt.version and rt.version.lstrip("v") not in res.server_info.version:
-                    raise VersionMismatchError(
-                        f"the bundled dsh reports build {res.server_info.version}, the package carries {rt.version}; reinstall the wheel")
+                check_build(res.server_info.version, rt)
             except BaseException:
                 t.close(grace=min(self._shutdown_grace, 5.0))
                 self._transport = None
@@ -152,26 +167,40 @@ class Harness:
             return fn(req_type.from_wire(params), cancelled).to_wire()
         return handle
 
-    def _notification(self, method: str, params: Any) -> None:
+    def _frame(self, method: str, params: Any) -> None:
+        """Run bookkeeping on the reader thread: cheap, bounded, never user code.
+        Each run collects its session's events up to run_event_limit; overflow
+        fails that run alone with SlowConsumerError."""
         if method == "session.event":
             note = wire.SessionEventNotification.from_wire(params)
-            with self._lock:
-                runs = [r for (sid, _), r in self._runs.items() if sid == note.session_id]
-            for r in runs:
-                r.events.append(note.event)
-            if self._on_event is not None:
-                self._on_event(note)
+            failed = []
+            with self._runs_lock:
+                for key, r in list(self._runs.items()):
+                    if key[0] != note.session_id or not r.collect:
+                        continue
+                    if len(r.events) >= self._run_event_limit:
+                        failed.append((key, self._runs.pop(key)))
+                    else:
+                        r.events.append(note.event)
+            for (sid, mid), r in failed:
+                r.future.set_exception(SlowConsumerError(
+                    f"run {mid} of session {sid} produced more than {self._run_event_limit} events; "
+                    "read them with history(after_seq) or run with collect_events=False"))
         elif method == "session.run.completed":
             note = wire.RunCompletedNotification.from_wire(params)
             if note.run.kind != "prompt" or note.run.message_id is None:
                 return
-            with self._lock:
+            with self._runs_lock:
                 run = self._runs.pop((note.session_id, note.run.message_id), None)
             if run is not None:
                 run.future.set_result(note)
 
+    def _notification(self, method: str, params: Any) -> None:
+        if method == "session.event" and self._on_event is not None:
+            self._on_event(wire.SessionEventNotification.from_wire(params))
+
     def _closed(self, err: TransportClosedError) -> None:
-        with self._lock:
+        with self._runs_lock:
             runs, self._runs = self._runs, {}
         for r in runs.values():
             if not r.future.done():
@@ -193,9 +222,10 @@ class Harness:
         res = self._m().session_resume(wire.SessionResumeParams(session_id=session_id, **kw))
         return Session(self, res.session_id, res.cwd)
 
-    def run(self, text: str, **kw: Any) -> RunResult:
-        """Creates a session, runs one prompt and returns its result."""
-        return self.session(**kw).run(text)
+    def run(self, text: str, timeout: Optional[float] = None, collect_events: bool = True, **kw: Any) -> RunResult:
+        """Creates a session, runs one prompt and returns its result; keywords are
+        SessionCreateParams fields."""
+        return self.session(**kw).run(text, timeout=timeout, collect_events=collect_events)
 
 
 class Session:
@@ -213,27 +243,40 @@ class Session:
         return self.harness._m().session_prompt(
             wire.SessionPromptParams(session_id=self.id, content=content, message_id=message_id))
 
-    def run(self, text: str, timeout: Optional[float] = None) -> RunResult:
-        """Sends a prompt and waits for its session.run.completed. The waiter is
-        registered before the prompt goes out, so a fast run is never missed."""
+    def run(self, text: str, timeout: Optional[float] = None, collect_events: bool = True) -> RunResult:
+        """Sends a prompt and waits for its session.run.completed; the timeout
+        bounds the prompt request and the wait together. The waiter is registered
+        before the prompt goes out, so a fast run is never missed. events holds
+        this run's events (seq within first_seq..last_seq)."""
+        deadline = None if timeout is None else time.monotonic() + timeout
         h = self.harness
         h.start()
         mid = "sdk-" + secrets.token_hex(8)
-        run = _Run()
+        run = _Run(collect_events)
         with h._lock:
             closed = h._transport.closed if h._transport else None
-            if closed is not None:
-                raise closed
+        if closed is not None:
+            raise closed
+        with h._runs_lock:
             h._runs[(self.id, mid)] = run
+        left = lambda: None if deadline is None else max(0.0, deadline - time.monotonic())  # noqa: E731
         try:
-            self.prompt(text, message_id=mid)
-            note = run.future.result(timeout)
-        except BaseException:
-            with h._lock:
+            content = [wire.ContentBlock(type="text", text=text)]
+            try:
+                h._m().session_prompt(wire.SessionPromptParams(session_id=self.id, content=content, message_id=mid), timeout=left())
+            except TransportClosedError:
+                # The host may complete the run and exit before answering the prompt.
+                if not run.future.done() or run.future.exception() is not None:
+                    raise
+            note = run.future.result(left())
+        except BaseException as e:
+            with h._runs_lock:
                 h._runs.pop((self.id, mid), None)
+            if isinstance(e, _FutureTimeout) and not isinstance(e, TimeoutError):  # Python 3.10
+                raise TimeoutError(f"run {mid} did not complete within {timeout}s") from None
             raise
-        return RunResult(self.id, mid, note.final_response, note.finish_reason,
-                         note.first_seq, note.last_seq, tuple(run.events))
+        events = tuple(e for e in run.events if note.first_seq <= e.seq <= note.last_seq)
+        return RunResult(self.id, mid, note.final_response, note.finish_reason, note.first_seq, note.last_seq, events)
 
     def wait(self) -> int:
         return self.harness._m().session_wait(self._ref()).last_seq

@@ -69,6 +69,18 @@ def resolve(dsh_bin: Optional[str] = None, env: Optional[Mapping[str, str]] = No
     return Runtime(str(path), True, m.get("version"), m.get("target"), m.get("size"), m.get("sha256"))
 
 
+def normalize_version(v: Optional[str]) -> str:
+    """One spelling of a build version: no leading "v", no surrounding space."""
+    v = (v or "").strip()
+    return v[1:] if v[:1] == "v" else v
+
+
+def reported_version(output: str) -> str:
+    """The version token of `dsh --version` output ("dsh <version> (...)")."""
+    words = output.strip().split()
+    return normalize_version(words[1]) if len(words) >= 2 and words[0] == "dsh" else ""
+
+
 def runtime_path() -> str:
     """The path of the binary the client would start."""
     return resolve().path
@@ -108,7 +120,7 @@ def verify_runtime(bundle: Path = BUNDLE_DIR, timeout: float = 30.0) -> Runtime:
         out = subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise RuntimeNotFoundError(f"the bundled binary {path} does not run: {e}") from None
-    if out.returncode != 0 or not rt.version or rt.version not in out.stdout:
+    if out.returncode != 0 or not rt.version or reported_version(out.stdout) != normalize_version(rt.version):
         raise RuntimeNotFoundError(
             f"{path} --version exited {out.returncode} printing {out.stdout.strip()!r}; the manifest says {rt.version!r}"
         )

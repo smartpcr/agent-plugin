@@ -9,8 +9,11 @@ import time
 import unittest
 from pathlib import Path
 
-from dsh_sdk import Harness, HarnessError, RpcError, RuntimeNotFoundError, TransportClosedError, VersionMismatchError, wire
+from dsh_sdk import (Harness, HarnessError, ProtocolError, RpcError, RuntimeNotFoundError, SlowConsumerError,
+                     TransportClosedError, VersionMismatchError, wire)
 from dsh_sdk import runtime as rt
+from dsh_sdk import transport as tp
+from dsh_sdk.client import Session, check_build
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_dsh.py"))]
 
@@ -189,6 +192,115 @@ class ResolverTest(unittest.TestCase):
         self.bundle()
         with self.assertRaisesRegex(RuntimeNotFoundError, "sha256"):
             rt.verify_runtime(self.bin)
+
+
+class RobustnessTest(unittest.TestCase):
+    def test_malformed_frames_are_reported_and_reader_survives(self):
+        with harness() as h:
+            self.assertEqual(h._transport.request("test/badframes", {}, timeout=5), {"ok": True})
+            self.assertGreaterEqual(len([e for e in h._transport.protocol_errors if "bad frame" in e]), 5)
+            with self.assertRaisesRegex(ProtocolError, "malformed error object"):
+                h._transport.request("test/badcode", {}, timeout=5)
+            self.assertEqual(h.run("after").final_response, "echo:after")
+
+    def test_local_timeout_does_not_cancel_host_work(self):
+        with harness() as h:
+            s = h.session()
+            with self.assertRaises(TimeoutError):
+                h._transport.request("session/wait", {"sessionId": s.id}, timeout=0.2)
+            time.sleep(1.6)
+            self.assertEqual(h._transport.request("test/cancels", {}, timeout=5), {"count": 0})
+
+    def test_peer_that_stops_reading_cannot_hang_request_run_or_close(self):
+        h = harness("deaf", grace=1.0)
+        h.start()
+        big = "x" * (8 << 20)
+        t0 = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            h._transport.request("session/history", {"sessionId": "s1", "pad": big}, timeout=1.0)
+        with self.assertRaises(TimeoutError):
+            Session(h, "s1", ".").run("stuck", timeout=1.0)
+        h.close()
+        self.assertLess(time.monotonic() - t0, 15.0)
+
+    def test_host_requests_over_the_bound_are_refused(self):
+        def approve(req, cancelled):
+            cancelled.wait(2.0)
+            return wire.ApprovalResult(outcome="allowed-once")
+
+        with harness(on_approval=approve) as h:
+            replies = json.loads(h.run("flood", timeout=20).final_response)
+        self.assertEqual(replies.count("allowed-once"), tp.MAX_HANDLERS)
+        self.assertEqual(replies.count("jsonrpc/busy"), 12 - tp.MAX_HANDLERS)
+
+    def test_cancelled_request_gets_no_late_answer(self):
+        def approve(req, cancelled):
+            self.assertTrue(cancelled.wait(5.0))
+            return wire.ApprovalResult(outcome="allowed-once")
+
+        with harness(on_approval=approve) as h:
+            self.assertEqual(h.run("askcancel", timeout=10).final_response, "no-reply")
+
+    def test_run_events_are_isolated_per_run(self):
+        with harness() as h:
+            a, b = h.session(session_id="a"), h.session(session_id="b")
+            results = {}
+            threads = [threading.Thread(target=lambda s=s, n=n: results.__setitem__((s.id, n), s.run(f"events:{n}", timeout=10)))
+                       for s, n in ((a, 5), (b, 3), (a, 2))]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(len(results), 3)
+            for (sid, n), r in results.items():
+                self.assertEqual(len(r.events), n)
+                self.assertEqual([e.seq for e in r.events], list(range(r.first_seq, r.last_seq + 1)))
+
+    def test_run_over_its_event_bound_fails_alone(self):
+        with harness(run_event_limit=4) as h:
+            a, b = h.session(session_id="a"), h.session(session_id="b")
+            with self.assertRaises(SlowConsumerError):
+                a.run("events:10", timeout=10)
+            self.assertEqual(len(b.run("events:3", timeout=10).events), 3)
+            self.assertEqual(a.run("events:10", timeout=10, collect_events=False).events, ())
+
+    def test_slow_subscriber_fails_only_its_subscription(self):
+        release = threading.Event()
+        saved, tp.NOTIFY_QUEUE = tp.NOTIFY_QUEUE, 2
+        try:
+            with harness(on_event=lambda note: release.wait(10)) as h:
+                self.assertEqual(len(h.run("events:10", timeout=10).events), 10)
+                self.assertIsInstance(h._transport.subscriber_error, SlowConsumerError)
+                release.set()
+        finally:
+            tp.NOTIFY_QUEUE = saved
+            release.set()
+
+    def test_completion_followed_by_exit_returns_the_result(self):
+        for _ in range(5):
+            h = harness()
+            try:
+                self.assertEqual(h.run("exit", timeout=10).final_response, "echo:exit")
+            finally:
+                h.close()
+
+
+class BuildVersionTest(unittest.TestCase):
+    def bundled(self, version):
+        return rt.Runtime(path="dsh", bundled=True, version=version)
+
+    def test_versions_compare_exactly(self):
+        check_build("v1.2.3", self.bundled("1.2.3"))
+        check_build("", self.bundled("1.2.3"))
+        check_build("1.2.30", rt.Runtime(path="dsh", bundled=False))
+        for got, want in (("1.2.30", "1.2.3"), ("1.2.3", "1.2.30"), ("1.2.3-rc.1", "1.2.3")):
+            with self.assertRaises(VersionMismatchError):
+                check_build(got, self.bundled(want))
+
+    def test_reported_version_reads_the_token(self):
+        self.assertEqual(rt.reported_version("dsh v1.2.30 (abc; go1.27; linux/amd64)\n"), "1.2.30")
+        self.assertNotEqual(rt.reported_version("dsh 1.2.30 (abc)"), rt.normalize_version("1.2.3"))
+        self.assertEqual(rt.reported_version("something 1.2.3"), "")
 
 
 if __name__ == "__main__":

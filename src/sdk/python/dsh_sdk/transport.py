@@ -1,10 +1,13 @@
 """Newline-delimited JSON-RPC 2.0 over a child's stdio (DH-D-PYSDK-1, python-sdk.md sec. 6.3).
 
-One reader thread parses stdout and never runs user code: responses complete
-the pending call with the same id, host requests go to a bounded pool of
-handler threads, notifications go to the subscriber callback on a single
-dispatch thread. A frame carrying both id and method is a request and never
-completes a pending call.
+One reader thread parses stdout and never runs user code or waits on a consumer:
+responses complete the pending call with the same id, host requests go to a
+bounded pool of handler threads (a request over the bound is refused), and
+notifications go first to the client's own bookkeeping (on_frame, on the reader
+thread) and then to the subscriber on a single dispatch thread through a bounded
+queue. One writer thread owns stdin, so a child that stops reading cannot block a
+caller past its timeout. A frame carrying both id and method is a request and
+never completes a pending call.
 """
 
 from __future__ import annotations
@@ -19,16 +22,21 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as _FutureTimeout
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from .errors import RpcError, SlowConsumerError, TransportClosedError
+from .errors import ProtocolError, RpcError, SlowConsumerError, TransportClosedError
 
 METHOD_NOT_FOUND = -32601
 INTERNAL_ERROR = -32603
-CANCELLED = -32800
+BUSY = -32000
 STDERR_TAIL_LINES = 64
 NOTIFY_QUEUE = 4096
+OUT_QUEUE = 1024
 MAX_HANDLERS = 8
 
 HostHandler = Callable[[Any, threading.Event], Any]
+
+
+def _is_id(v: Any) -> bool:
+    return isinstance(v, (int, str)) and not isinstance(v, bool)
 
 
 class StdioTransport:
@@ -41,22 +49,25 @@ class StdioTransport:
         env: Optional[Mapping[str, str]] = None,
         cwd: Optional[str] = None,
         handlers: Optional[Mapping[str, HostHandler]] = None,
+        on_frame: Optional[Callable[[str, Any], None]] = None,
         on_notification: Optional[Callable[[str, Any], None]] = None,
         on_close: Optional[Callable[[TransportClosedError], None]] = None,
     ) -> None:
         self._handlers = dict(handlers or {})
+        self._on_frame = on_frame
         self._on_notification = on_notification
         self._on_close = on_close
         self._ids = itertools.count(1)
         self._pending: dict[int, Future] = {}
         self._lock = threading.Lock()
-        self._write_lock = threading.Lock()
         self._inflight: dict[Any, threading.Event] = {}
         self._closed: Optional[TransportClosedError] = None
         self._stderr: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL_LINES)
-        self._notes: queue.Queue = queue.Queue(maxsize=NOTIFY_QUEUE)
+        self._notes: queue.Queue = queue.Queue()
+        self._out: queue.Queue = queue.Queue()
         self._pool = ThreadPoolExecutor(max_workers=MAX_HANDLERS, thread_name_prefix="dsh-handler")
         self.protocol_errors: list[str] = []
+        self.subscriber_error: Optional[SlowConsumerError] = None
         self.proc = subprocess.Popen(
             list(argv),
             stdin=subprocess.PIPE,
@@ -69,6 +80,7 @@ class StdioTransport:
             threading.Thread(target=self._read, name="dsh-reader", daemon=True),
             threading.Thread(target=self._read_stderr, name="dsh-stderr", daemon=True),
             threading.Thread(target=self._dispatch, name="dsh-dispatch", daemon=True),
+            threading.Thread(target=self._write, name="dsh-writer", daemon=True),
         ]
         for t in self._threads:
             t.start()
@@ -76,20 +88,38 @@ class StdioTransport:
     # -- outgoing -------------------------------------------------------------
 
     def _send(self, frame: dict) -> None:
+        """Queues a frame for the writer thread; never blocks on the pipe."""
         data = (json.dumps(frame, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
-        with self._write_lock:
+        with self._lock:
             if self._closed is not None:
                 raise self._closed
+            if self._out.qsize() >= OUT_QUEUE:
+                raise TimeoutError(f"dsh is not reading its input: {OUT_QUEUE} frames are waiting to be written")
+            self._out.put(data)
+
+    def _write(self) -> None:
+        stdin = self.proc.stdin
+        assert stdin is not None
+        try:
+            while True:
+                data = self._out.get()
+                if data is None:
+                    return
+                stdin.write(data)
+                stdin.flush()
+        except (OSError, ValueError):
+            self._fail(TransportClosedError("the dsh process closed its input", exit_code=self.proc.poll(),
+                                            stderr_tail="\n".join(self.stderr_tail())))
+        finally:
             try:
-                assert self.proc.stdin is not None
-                self.proc.stdin.write(data)
-                self.proc.stdin.flush()
+                stdin.close()
             except (OSError, ValueError):
-                raise self._closed or TransportClosedError("the dsh process closed its input", stderr_tail="\n".join(self.stderr_tail())) from None
+                pass
 
     def request(self, method: str, params: Any, timeout: Optional[float] = None) -> Any:
-        """Sends a request and waits for its result. On timeout it sends
-        $/cancel, forgets the id and raises TimeoutError; the transport stays usable."""
+        """Sends a request and waits for its result. The timeout bounds the whole
+        call, writing included. On timeout it forgets the id and raises
+        TimeoutError; the work continues in the host and the transport stays usable."""
         rid = next(self._ids)
         fut: Future = Future()
         with self._lock:
@@ -100,10 +130,6 @@ class StdioTransport:
             self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
             return fut.result(timeout)
         except _FutureTimeout:
-            try:
-                self.notify("$/cancel", {"id": rid})
-            except TransportClosedError:
-                pass
             raise TimeoutError(f"{method} got no response within {timeout}s") from None
         finally:
             with self._lock:
@@ -115,38 +141,75 @@ class StdioTransport:
     # -- incoming -------------------------------------------------------------
 
     def _read(self) -> None:
-        assert self.proc.stdout is not None
-        for raw in self.proc.stdout:
+        cause: Optional[Exception] = None
+        try:
+            assert self.proc.stdout is not None
+            for raw in self.proc.stdout:
+                try:
+                    msg = json.loads(raw)
+                    if not isinstance(msg, dict):
+                        raise ProtocolError("frame is not an object")
+                    self._route(msg)
+                except (ValueError, ProtocolError) as e:
+                    self.protocol_errors.append(f"bad frame from dsh: {e}")
+                except Exception as e:  # never let one frame end the reader
+                    self.protocol_errors.append(f"frame from dsh failed: {e!r}")
+        except Exception as e:
+            cause = e
+        finally:
+            self._fail(cause)
+
+    def _route(self, msg: dict) -> None:
+        if "method" in msg:
+            method = msg["method"]
+            if not isinstance(method, str):
+                raise ProtocolError(f"method is {method!r}, not a string")
+            if "id" in msg:
+                if not _is_id(msg["id"]):
+                    raise ProtocolError(f"request id {msg['id']!r} is not a number or string")
+                self._host_request(msg["id"], method, msg.get("params"))
+            elif method == "$/cancel":
+                params = msg.get("params")
+                rid = params.get("id") if isinstance(params, dict) else None
+                if not _is_id(rid):
+                    raise ProtocolError(f"$/cancel params {params!r} name no request id")
+                ev = self._inflight.get(rid)
+                if ev is not None:
+                    ev.set()
+            else:
+                params = msg.get("params")
+                if self._on_frame is not None:
+                    self._on_frame(method, params)
+                self._queue_note(method, params)
+            return
+        if "id" not in msg:
+            raise ProtocolError("frame has neither id nor method")
+        rid = msg["id"]
+        with self._lock:
+            fut = self._pending.pop(rid, None) if isinstance(rid, int) and not isinstance(rid, bool) else None
+        if fut is None:
+            raise ProtocolError(f"response for unknown id {rid!r}")
+        if ("error" in msg) == ("result" in msg):
+            fut.set_exception(ProtocolError(f"response {rid} must carry exactly one of result and error"))
+        elif "error" in msg:
             try:
-                msg = json.loads(raw)
-                if not isinstance(msg, dict):
-                    raise ValueError("frame is not an object")
-            except ValueError as e:
-                self.protocol_errors.append(f"bad frame from dsh: {e}")
-                continue
-            if "method" in msg:
-                if "id" in msg:
-                    self._host_request(msg)
-                elif msg["method"] == "$/cancel":
-                    ev = self._inflight.get((msg.get("params") or {}).get("id"))
-                    if ev is not None:
-                        ev.set()
-                else:
-                    try:
-                        self._notes.put_nowait((msg["method"], msg.get("params")))
-                    except queue.Full:
-                        self._fail(SlowConsumerError(f"more than {NOTIFY_QUEUE} notifications are waiting for the consumer"))
-                        return
-            elif "id" in msg:
-                with self._lock:
-                    fut = self._pending.pop(msg["id"], None) if isinstance(msg["id"], int) else None
-                if fut is None:
-                    self.protocol_errors.append(f"response for unknown id {msg['id']!r}")
-                elif "error" in msg:
-                    fut.set_exception(RpcError.from_wire(msg["error"]))
-                else:
-                    fut.set_result(msg.get("result"))
-        self._fail(None)
+                fut.set_exception(RpcError.from_wire(msg["error"]))
+            except ProtocolError as e:
+                fut.set_exception(e)
+                raise
+        else:
+            fut.set_result(msg["result"])
+
+    def _queue_note(self, method: str, params: Any) -> None:
+        """The subscription's bounded buffer: overflow fails the subscription only."""
+        if self._on_notification is None or self.subscriber_error is not None:
+            return
+        if self._notes.qsize() >= NOTIFY_QUEUE:
+            self.subscriber_error = SlowConsumerError(
+                f"more than {NOTIFY_QUEUE} notifications are waiting for the subscriber; it gets no more. "
+                "Read what was missed with history(after_seq)")
+            return
+        self._notes.put((method, params))
 
     def _read_stderr(self) -> None:
         assert self.proc.stderr is not None
@@ -164,37 +227,43 @@ class StdioTransport:
                 except Exception as e:  # a subscriber bug must not stop delivery
                     self.protocol_errors.append(f"notification handler for {item[0]} raised {e!r}")
 
-    def _host_request(self, msg: dict) -> None:
-        rid, method = msg["id"], msg["method"]
+    def _host_request(self, rid: Any, method: str, params: Any) -> None:
         handler = self._handlers.get(method)
         if handler is None:
             self._reply_error(rid, METHOD_NOT_FOUND, f"method {method!r} not found", "jsonrpc/method-not-found")
             return
         ev = threading.Event()
-        self._inflight[rid] = ev
+        with self._lock:
+            busy = len(self._inflight) >= MAX_HANDLERS
+            if not busy:
+                self._inflight[rid] = ev
+        if busy:
+            self._reply_error(rid, BUSY, f"{MAX_HANDLERS} host requests are already being handled", "jsonrpc/busy")
+            return
 
         def run() -> None:
             try:
-                result = handler(msg.get("params"), ev)
+                result = handler(params, ev)
             except Exception as e:
-                self._reply_error(rid, INTERNAL_ERROR, f"{method} handler failed: {e}", "jsonrpc/internal")
+                if not ev.is_set():
+                    self._reply_error(rid, INTERNAL_ERROR, f"{method} handler failed: {e}", "jsonrpc/internal")
             else:
-                if ev.is_set():
-                    self._reply_error(rid, CANCELLED, f"{method} was cancelled", "jsonrpc/cancelled")
-                else:
+                if not ev.is_set():  # a late or cancelled answer is not sent
                     self._reply({"jsonrpc": "2.0", "id": rid, "result": result})
             finally:
-                self._inflight.pop(rid, None)
+                with self._lock:
+                    self._inflight.pop(rid, None)
 
         try:
             self._pool.submit(run)
         except RuntimeError:
-            self._inflight.pop(rid, None)
+            with self._lock:
+                self._inflight.pop(rid, None)
 
     def _reply(self, frame: dict) -> None:
         try:
             self._send(frame)
-        except TransportClosedError:
+        except (TransportClosedError, TimeoutError):
             pass
 
     def _reply_error(self, rid: Any, code: int, message: str, reason: str) -> None:
@@ -206,7 +275,8 @@ class StdioTransport:
         return list(self._stderr)
 
     def _fail(self, cause: Optional[Exception]) -> None:
-        """Ends the connection once: every pending call and waiter fails with the cause."""
+        """Ends the connection once: every pending call, waiter and handler event
+        fails with the cause. Notifications already accepted are still delivered."""
         with self._lock:
             if self._closed is not None:
                 return
@@ -216,14 +286,14 @@ class StdioTransport:
             )
             self._closed = err
             pending, self._pending = self._pending, {}
+            inflight = list(self._inflight.values())
+            self._out.put(None)
+            self._notes.put(None)
         for fut in pending.values():
-            fut.set_exception(err)
-        for ev in list(self._inflight.values()):
+            if not fut.done():
+                fut.set_exception(err)
+        for ev in inflight:
             ev.set()
-        try:
-            self._notes.put_nowait(None)
-        except queue.Full:
-            pass
         if self._on_close is not None:
             self._on_close(err)
 
@@ -232,18 +302,14 @@ class StdioTransport:
         return self._closed
 
     def close(self, grace: float = 25.0) -> Optional[int]:
-        """The close ladder: shutdown request, close stdin and wait; terminate and
-        wait; kill and wait. Idempotent; returns the exit code."""
+        """The close ladder, each step bounded: shutdown request, close stdin and
+        wait; terminate and wait; kill and wait. Idempotent; returns the exit code."""
         if self.proc.poll() is None and self._closed is None:
             try:
                 self.request("shutdown", {}, timeout=grace)
-            except (RpcError, TimeoutError, TransportClosedError):
+            except (RpcError, ProtocolError, TimeoutError, TransportClosedError):
                 pass
-        try:
-            if self.proc.stdin:
-                self.proc.stdin.close()
-        except OSError:
-            pass
+        self._out.put(None)  # the writer closes stdin once what is queued is written
         for step in (None, self.proc.terminate, self.proc.kill):
             if step is not None:
                 try:
@@ -255,11 +321,12 @@ class StdioTransport:
                 break
             except subprocess.TimeoutExpired:
                 continue
-        self._threads[0].join(5.0)
-        self._threads[1].join(5.0)
+        for t in (self._threads[0], self._threads[1], self._threads[3]):
+            t.join(5.0)
         for pipe in (self.proc.stdout, self.proc.stderr):
             if pipe is not None:
                 pipe.close()
         self._fail(None)
+        self._threads[2].join(5.0)
         self._pool.shutdown(wait=False, cancel_futures=True)
         return self.proc.returncode

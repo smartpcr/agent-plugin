@@ -44,12 +44,14 @@ class RpcError(HarnessError):
 
     @classmethod
     def from_wire(cls, err: Any) -> "RpcError":
-        """Reads a JSON-RPC error object; data.code carries the reason."""
-        if not isinstance(err, dict):
-            return cls(-32603, f"malformed error object {err!r}")
+        """Reads a JSON-RPC error object; data.code carries the reason. A malformed
+        object raises ProtocolError."""
+        code = err.get("code") if isinstance(err, dict) else None
+        if not isinstance(code, int) or isinstance(code, bool) or not isinstance(err.get("message", ""), str):
+            raise ProtocolError(f"malformed error object {err!r}")
         data = err.get("data")
         reason = data.get("code", "") if isinstance(data, dict) else ""
-        return cls(int(err.get("code", -32603)), str(err.get("message", "")), str(reason or ""), data)
+        return cls(code, err.get("message", ""), reason if isinstance(reason, str) else "", data)
 
 
 class VersionMismatchError(HarnessError):

@@ -1,9 +1,12 @@
 """A stand-in dsh for the client tests: speaks the SDK protocol over stdio.
 
 FAKE_MODE selects a behaviour: ok (default), badversion, silent (never answers
-initialize), stubborn (ignores shutdown and end of input). Prompt texts steer a
-run: "slow:<s>" delays completion, "ask" sends approval/request first,
-"bogus" sends an unknown host request, "env" answers with DSH_TEST_KEY.
+initialize), stubborn (ignores shutdown and end of input), deaf (stops reading
+its input after the handshake). Prompt texts steer a run: "slow:<s>" delays
+completion, "ask" sends approval/request first, "askcancel" withdraws it with
+$/cancel and reports whether an answer still came, "flood" sends 12 approval
+requests at once, "bogus" sends an unknown host request, "env" answers with
+DSH_TEST_KEY, "events:<n>" emits n events, "exit" completes and exits at once.
 """
 
 import json
@@ -16,6 +19,8 @@ MODE = os.environ.get("FAKE_MODE", "ok")
 out_lock = threading.Lock()
 ids = iter(range(1000, 10**9))
 waiting = {}
+cancels = [0]
+seq_lock = threading.Lock()
 
 
 def send(frame):
@@ -24,34 +29,58 @@ def send(frame):
         sys.stdout.flush()
 
 
-def ask(method, params):
+def ask(method, params, withdraw_after=None):
     rid = next(ids)
     ev = threading.Event()
     waiting[rid] = [ev, None]
     send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+    if withdraw_after is not None:
+        time.sleep(withdraw_after)
+        send({"jsonrpc": "2.0", "method": "$/cancel", "params": {"id": rid}})
+        ev.wait(1.5)
+        return "late-reply" if waiting.pop(rid)[1] is not None else "no-reply"
     ev.wait(10)
     return waiting.pop(rid)[1]
 
 
-def complete(sid, mid, text, seq):
-    if text.startswith("slow:"):
-        time.sleep(float(text[5:]))
-    answer = "echo:" + text
-    if text == "ask":
-        reply = ask("approval/request", {"interactionId": "i1", "sessionId": sid, "rootSessionId": sid,
-                                         "toolName": "shell", "origin": "tool"})
-        answer = json.dumps(reply)
-    elif text == "bogus":
-        answer = json.dumps(ask("bogus/method", {}))
-    elif text == "env":
-        answer = os.environ.get("DSH_TEST_KEY", "") + "|" + " ".join(sys.argv[1:])
+def approval(sid):
+    return {"interactionId": "i1", "sessionId": sid, "rootSessionId": sid, "toolName": "shell", "origin": "tool"}
+
+
+def event(sid, seq):
     send({"jsonrpc": "2.0", "method": "session.event", "params": {
         "sessionId": sid, "rootSessionId": sid,
         "event": {"seq": seq, "time": "2026-01-01T00:00:00Z", "type": "message", "version": 1,
                   "ignorable": False, "data": None}}})
+
+
+def complete(sid, mid, text, first, last):
+    if text.startswith("slow:"):
+        time.sleep(float(text[5:]))
+    answer = "echo:" + text
+    if text == "ask":
+        answer = json.dumps(ask("approval/request", approval(sid)))
+    elif text == "askcancel":
+        answer = ask("approval/request", approval(sid), withdraw_after=0.3)
+    elif text == "flood":
+        replies = []
+        threads = [threading.Thread(target=lambda: replies.append(ask("approval/request", approval(sid)))) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        answer = json.dumps(sorted(r.get("outcome") or r["data"]["code"] for r in replies))
+    elif text == "bogus":
+        answer = json.dumps(ask("bogus/method", {}))
+    elif text == "env":
+        answer = os.environ.get("DSH_TEST_KEY", "") + "|" + " ".join(sys.argv[1:])
+    for seq in range(first, last + 1):
+        event(sid, seq)
     send({"jsonrpc": "2.0", "method": "session.run.completed", "params": {
         "sessionId": sid, "rootSessionId": sid, "run": {"kind": "prompt", "messageId": mid},
-        "finishReason": "stop", "finalResponse": answer, "firstSeq": seq, "lastSeq": seq}})
+        "finishReason": "stop", "finalResponse": answer, "firstSeq": first, "lastSeq": last}})
+    if text == "exit":
+        os._exit(0)
 
 
 def handle(msg):
@@ -69,12 +98,27 @@ def handle(msg):
     elif m == "session/create":
         res = {"sessionId": p.get("sessionId", "s1"), "cwd": os.getcwd(), "lastSeq": 0}
     elif m == "session/prompt":
-        handle.seq += 1
-        res = {"messageId": p["messageId"], "seq": handle.seq}
-        threading.Thread(target=complete, args=(p["sessionId"], p["messageId"], p["content"][0]["text"], handle.seq)).start()
+        text = p["content"][0]["text"]
+        with seq_lock:
+            first = handle.seq + 1
+            handle.seq += int(text[7:]) if text.startswith("events:") else 1
+            last = handle.seq
+        res = {"messageId": p["messageId"], "seq": first}
+        threading.Thread(target=complete, args=(p["sessionId"], p["messageId"], text, first, last)).start()
     elif m == "session/wait":
         time.sleep(1.5)
         res = {"lastSeq": handle.seq}
+    elif m == "test/cancels":
+        res = {"count": cancels[0]}
+    elif m == "test/badcode":
+        send({"jsonrpc": "2.0", "id": rid, "error": {"code": "oops", "message": "x"}})
+        return
+    elif m == "test/badframes":
+        for frame in ({"jsonrpc": "2.0", "method": 5}, {"jsonrpc": "2.0", "method": "$/cancel", "params": [1]},
+                      {"jsonrpc": "2.0", "id": True, "result": 1}, {"jsonrpc": "2.0", "id": [1], "method": "x"},
+                      {"jsonrpc": "2.0"}, {"jsonrpc": "2.0", "method": "session.event", "params": {"sessionId": 3}}):
+            send(frame)
+        res = {"ok": True}
     elif m == "shutdown":
         if MODE == "stubborn":
             return
@@ -100,8 +144,13 @@ for line in sys.stdin:
             slot[0].set()
         continue
     if "id" not in msg:
+        if msg["method"] == "$/cancel":
+            cancels[0] += 1
         continue
     threading.Thread(target=handle, args=(msg,)).start()
+    if MODE == "deaf" and msg["method"] == "initialize":
+        while True:
+            time.sleep(1)
 
 if MODE == "stubborn":
     while True:
