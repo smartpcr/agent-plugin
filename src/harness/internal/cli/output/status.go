@@ -136,6 +136,7 @@ var codes = map[herr.Reason]int{
 	"launch/read":           Failed,
 	"launch/config":         Config,
 	"launch/taken":          Busy,
+	"launch/session-busy":   Busy,
 	"launch/io":             Failed,
 	"launch/no-channel":     Unavailable,
 	"launch/no-stop":        Unavailable,

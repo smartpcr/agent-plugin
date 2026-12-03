@@ -171,6 +171,11 @@ func (c *commands) live(ctx context.Context, id session.ID) (agent.Agent, error)
 	}
 	c.resume.Lock()
 	defer c.resume.Unlock()
+	return c.resumeLocked(ctx, id)
+}
+
+// resumeLocked is live's resume, with c.resume held.
+func (c *commands) resumeLocked(ctx context.Context, id session.ID) (agent.Agent, error) {
 	if a, ok := c.o.Agents.Get(id); ok {
 		return rootOnly(id, a.Session().Header(), a)
 	}

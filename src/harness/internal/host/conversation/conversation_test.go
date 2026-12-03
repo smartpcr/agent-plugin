@@ -669,3 +669,68 @@ func TestCreatedAgentAsksTheBrowser(t *testing.T) {
 		t.Fatalf("ask = %+v by %+v, %v; want allowed once through ui", ans, by, err)
 	}
 }
+
+// DH-D-CLI-7: Release lets go of an idle session the host holds.
+func TestReleaseLetsGoOfAnIdleSession(t *testing.T) {
+	ctx := testCtx(t)
+	r := newRig(t, dbPath(t), replies(t, 1)...)
+	id := r.create(ctx, t.TempDir())
+	r.prompt(ctx, id, "r1", "hello")
+	r.settle(ctx, id, 1)
+	ok, err := r.cmds.(conversation.Releaser).Release(ctx, id)
+	if err != nil || !ok {
+		t.Fatalf("Release = %v, %v; want released", ok, err)
+	}
+	if _, live := r.reg.Get(id); live {
+		t.Error("the released session's agent is still live")
+	}
+}
+
+// DH-D-CLI-7: input admitted between Release's idle check and the disposal is
+// discarded by the disposal, never run into a cancelled turn; Release then
+// refuses with ErrRunning and the host resumes and keeps the session, so a
+// delete waiting on the release reads session/owned instead of erasing it.
+func TestReleaseRefusesWhenInputRacedTheDisposal(t *testing.T) {
+	ctx := testCtx(t)
+	r := newRig(t, dbPath(t), replies(t, 1)...)
+	id := r.create(ctx, t.TempDir())
+	r.prompt(ctx, id, "r1", "hello")
+	r.settle(ctx, id, 1)
+	conversation.SetReleaseHook(t, func(a agent.Agent) {
+		if _, err := agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{ID: "r2", Source: agent.SourceUser, By: "owner", Text: "again"}); err != nil {
+			t.Errorf("the racing send: %v", err)
+		}
+	})
+	ok, err := r.cmds.(conversation.Releaser).Release(ctx, id)
+	if ok || !errors.Is(err, conversation.ErrRunning) {
+		t.Fatalf("Release = %v, %v; want ErrRunning", ok, err)
+	}
+	if _, live := r.reg.Get(id); !live {
+		t.Error("the session was not resumed after the refused release")
+	}
+	if n := len(r.tr.Requests()); n != 1 {
+		t.Errorf("the model saw %d requests, want 1: the raced input ran a turn", n)
+	}
+	if err := r.svc.Delete(ctx, id); err == nil {
+		t.Error("the kept session was deleted beside its host")
+	}
+}
+
+// DH-D-CLI-7: a session running a turn is not released; the turn runs on.
+func TestReleaseRefusesARunningTurn(t *testing.T) {
+	ctx := testCtx(t)
+	r := newRig(t, dbPath(t), model.Turn{Events: []model.Event{model.Text("thinking")}, Hang: true})
+	id := r.create(ctx, t.TempDir())
+	r.prompt(ctx, id, "r1", "hello")
+	if err := r.tr.WaitRequests(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := r.cmds.(conversation.Releaser).Release(ctx, id)
+	if ok || !errors.Is(err, conversation.ErrRunning) {
+		t.Fatalf("Release = %v, %v; want ErrRunning", ok, err)
+	}
+	a, live := r.reg.Get(id)
+	if !live || a.Status() != agent.StatusRunning {
+		t.Errorf("the running session was let go (live %v)", live)
+	}
+}
