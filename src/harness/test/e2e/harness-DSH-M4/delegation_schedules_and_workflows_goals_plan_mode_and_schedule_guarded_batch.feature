@@ -4,7 +4,9 @@ Feature: Goals, plan mode and the schedule guarded batch
   call that may change state is denied plan/read-only, and a command runs only
   under the read-only sandbox clamp. A goal (DH-D-JOBS-7/8) stops for a recorded
   reason that the SDK run result carries (H-4). A schedule occurrence is
-  delivered once across the death of the process that sent it (DH-E-JOBS-2).
+  delivered once across the death of the process that sent it; this file only
+  rehearses that locally, and DH-E-JOBS-2 acceptance comes from the guarded
+  batch, not from this feature.
 
   Rows tagged @lane-windows run on the win.ps1 lane (this host when it is
   Windows); rows tagged @lane-linux run on the wsl.sh lane: natively on Linux,
@@ -51,9 +53,13 @@ Feature: Goals, plan mode and the schedule guarded batch
     And the SDK run result for the prompt carries stop reason "budget"
     And the run result is the last round's turn and answer
 
-  # proof: service:dsh-process; deps: guarded venue, scratch home, operator triggers batch 30.8
-  @DH-E-JOBS-2 @guarded-batch-30.8
-  Scenario: Guarded DH-E-JOBS-2 delivers once
+  # proof: local rehearsal only (fake SSE model, temp home, any host, no
+  # harness-gate guarded run, no evidence RECORD). It is NOT DH-E-JOBS-2
+  # acceptance evidence: that is the real scenario
+  # (internal/testkit/scenarios/jobs_delivery_scenario_test.go) run through
+  # the guarded batch on the Linux lane with a signed-in model.
+  @local-rehearsal
+  Scenario: Local rehearsal of schedule delivery once across a sender's death
     Given a scratch home and two real dsh processes on it, the first armed to stop after a schedule send
     And a one-shot schedule targets the first process's root session
     And the schedule tables are listed before the fire
