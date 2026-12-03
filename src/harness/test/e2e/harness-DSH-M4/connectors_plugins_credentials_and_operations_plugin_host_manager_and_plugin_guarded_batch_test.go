@@ -770,6 +770,14 @@ func phmListed(out, id, state string) bool {
 // the guarded record is batch 34.9's, made with a signed-in model (no replay).
 const phmBoot3Kind = "keyless-rehearsal"
 
+// How step (7) of the rehearsal removed the approved copy: remove --purge in
+// one call, or remove --purge refused by the running owner and then the
+// dsh plugin purge retry it names.
+const (
+	phmPurgeDirect  = "remove --purge"
+	phmPurgeRetried = "remove --purge refused by the running owner, then dsh plugin purge"
+)
+
 // phmBoot3Result is what the DH-E-BOOT-3 rehearsal runner reports.
 type phmBoot3Result struct {
 	Kind    string   `json:"kind"`
@@ -783,6 +791,9 @@ type phmBoot3Result struct {
 	// version 2 in the directory, before and after its digest was granted.
 	Unapproved string `json:"unapproved"`
 	Approved   string `json:"approved"`
+	// Purge is how step (7) removed the approved copy: phmPurgeDirect or
+	// phmPurgeRetried.
+	Purge string `json:"purge"`
 	// After lists the scratch root once the runner tore the run down, by path
 	// relative to it, slash-separated.
 	After []string `json:"after"`
@@ -973,6 +984,10 @@ func phmFirstLine(text string) string {
 }
 
 func (s *phmState) afterListingNoCopy() error {
+	fmt.Printf("    evidence: DH-E-BOOT-3 step (7) purge path: %q\n", s.boot3.Purge)
+	if s.boot3.Purge != phmPurgeDirect && s.boot3.Purge != phmPurgeRetried {
+		return fmt.Errorf("step (7) recorded purge path %q, want %q or %q", s.boot3.Purge, phmPurgeDirect, phmPurgeRetried)
+	}
 	if s.boot3.After == nil {
 		return errors.New("the runner reported no after-listing")
 	}
@@ -1226,22 +1241,36 @@ func phmBoot3(t testing.TB, dsh, stubBin string) (res phmBoot3Result, err error)
 	step("(6) replace: a restart with version 2 in the directory ran the approved %s as %v; after grant --digest %s and a restart the host runs version 2 as %v", digest1, unapproved, digest2, second)
 
 	// (7) remove --purge: no process, no entry, no copy; the directory unchanged.
-	// A purge the running host still owned is retried with dsh plugin purge.
+	// The host is still running, so remove --purge may be refused for the copy
+	// while the host owns it (the documented busy-owner refusal: entry removed,
+	// copy kept, stderr naming dsh plugin purge). Only that refusal is accepted,
+	// and the retry it names is recorded as its own step and in res.Purge.
+	res.Purge = phmPurgeDirect
 	if r, err := phmDshRun(dsh, h, "plugin", "remove", "--purge", "--profile", "web", "plugins:stub"); err != nil {
 		return res, err
 	} else if r.code != 0 {
-		logf("(7) remove --purge exited %d (the host still owned the copy): %s", r.code, r.stderr)
+		if !strings.Contains(r.stderr, "dsh plugin purge stub") {
+			return res, fmt.Errorf("(7) remove --purge exited %d without the busy-owner refusal naming dsh plugin purge stub:\n%s", r.code, r.stderr)
+		}
 		if l, err := must("7", "plugin", "list", "--profile", "web"); err != nil {
 			return res, err
 		} else if strings.Contains(l.stdout, "plugins:stub") {
 			return res, fmt.Errorf("(7) remove --purge left the entry:\n%s\nlist:\n%s", r.stderr, l.stdout)
 		}
+		if _, err := os.Stat(copyRoot); err != nil {
+			return res, fmt.Errorf("(7) the refused remove --purge took the copy anyway: %v", err)
+		}
+		step("(7) remove --purge exited %d: the running host still owned the copy, so the entry was removed and the copy kept (%s)", r.code, phmFirstLine(r.stderr))
+		attempts := 0
 		if err := phmWait(phmWithin, "(7) the purge retry", func() bool {
+			attempts++
 			r, err := phmDshRun(dsh, h, "plugin", "purge", "--profile", "web", "stub")
 			return err == nil && r.code == 0
 		}); err != nil {
 			return res, err
 		}
+		step("(7) purge retry: dsh plugin purge stub succeeded after %d attempt(s)", attempts)
+		res.Purge = phmPurgeRetried
 	}
 	if err := gone("7", 0); err != nil {
 		return res, err
@@ -1257,7 +1286,7 @@ func phmBoot3(t testing.TB, dsh, stubBin string) (res phmBoot3Result, err error)
 	if now, err := phmTree(dir); err != nil || !maps.EqualFunc(now, placed, bytes.Equal) {
 		return res, fmt.Errorf("(7) the operator's directory changed (%v)", err)
 	}
-	step("(7) remove --purge: no process, no entry, no copy; the plugin directory unchanged")
+	step("(7) %s: no process, no entry, no copy; the plugin directory unchanged", res.Purge)
 
 	// (8) Add again, stop the host, start it with --safe: no plugin process, and
 	// list shows the entry off for the safe launch while the layer keeps it.
