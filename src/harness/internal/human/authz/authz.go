@@ -26,6 +26,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -56,6 +57,9 @@ const (
 	ReasonNotSignedIn  herr.Reason = "authz/not-signed-in"
 	ReasonRevokeFailed herr.Reason = "authz/revoke-failed"
 	ReasonEnded        herr.Reason = "authz/attempt-ended"
+	// ReasonShadowed is a Revoker's sign-out refused because a source above the
+	// managed store supplies the record: its value is not the one to revoke.
+	ReasonShadowed herr.Reason = "authz/shadowed"
 )
 
 // Revoke retry defaults.
@@ -329,10 +333,15 @@ func (s *Service) Pending() []secret.Ref {
 func byName(a, b secret.Ref) int { return strings.Compare(a.String(), b.String()) }
 
 // SignOut removes key's record at the revision read, which signals its leases,
-// then asks the flow, if it is a Revoker, to revoke the removed value, read from
-// the managed store alone (never a shadowing env or file source): at most
+// then asks the flow, if it is a Revoker, to revoke the removed value: at most
 // Options.Tries times, backing off between tries. The local removal stands when
 // revocation fails; the error then has reason authz/revoke-failed.
+//
+// The value revoked is the managed store's own: a Revoker's sign-out is refused
+// with authz/shadowed, changing nothing, while a higher source (the launch
+// environment, a home secret file) supplies key, since revoking that value would
+// sign out a different session and leave the removed grant live at its issuer.
+// A flow that is not a Revoker never reads the value.
 func (s *Service) SignOut(ctx context.Context, key secret.Ref) error {
 	info, err := s.o.Store.Describe(ctx, key)
 	if err != nil {
@@ -341,17 +350,19 @@ func (s *Service) SignOut(ctx context.Context, key secret.Ref) error {
 	if info.Revision == "" || info.Revision == secret.RevisionAbsent {
 		return herr.Newf(ReasonNotSignedIn, "%s holds no record", key)
 	}
-	v, err := s.o.Store.Get(ctx, key)
-	if err != nil {
-		return err
+	s.mu.Lock()
+	r, revoker := s.flows[key].(Revoker)
+	s.mu.Unlock()
+	var v secret.Value
+	if revoker {
+		if v, err = s.managed(ctx, key, info.Source); err != nil {
+			return err
+		}
 	}
 	if err := s.o.Store.UnsetIf(ctx, key, info.Revision); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	r, ok := s.flows[key].(Revoker)
-	s.mu.Unlock()
-	if !ok {
+	if !revoker {
 		return nil
 	}
 	wait := s.o.Backoff
@@ -370,6 +381,31 @@ func (s *Service) SignOut(ctx context.Context, key secret.Ref) error {
 		wait *= 2
 	}
 	return herr.Wrap(ReasonRevokeFailed, last, "the record of "+key.String()+" is removed here but its issuer did not revoke it")
+}
+
+// managed reads key's value only when the managed store supplies it: source is
+// what Describe reported, and the read's origin is checked again, so a shadowing
+// source that appeared in between is refused too. A value newer than the
+// revision SignOut read fails its UnsetIf as stale before anything is revoked.
+func (s *Service) managed(ctx context.Context, key secret.Ref, source string) (secret.Value, error) {
+	if source != file.Origin {
+		return secret.Value{}, shadowed(key, source)
+	}
+	v, origin, err := s.o.Store.Resolve(ctx, key)
+	if err != nil {
+		return secret.Value{}, err
+	}
+	if origin != file.Origin {
+		return secret.Value{}, shadowed(key, origin)
+	}
+	return v, nil
+}
+
+func shadowed(key secret.Ref, source string) error {
+	if source == "" {
+		return herr.Newf(ReasonShadowed, "%s: the secret store holds the record but cannot supply it to revoke; nothing is signed out", key)
+	}
+	return herr.Newf(ReasonShadowed, "%s: the %s source shadows the stored record, so its value cannot be revoked; remove it and sign out again (nothing is signed out)", key, source)
 }
 
 // Records lists the stored records of the configured owners and every
