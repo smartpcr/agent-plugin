@@ -125,8 +125,10 @@ removes only that directory, so nothing it made remains in the listing.
   has launched, so helpers serving nested workspaces see each other; a start whose root another
   confined program could rename (below a live root, or above a starting one) is refused
   (`TestABoundedStartRefusesARootALiveProgramCanMove`, `TestABoundedStartSeesAnotherHelpersLiveRoot`;
-  equal roots coexist). A start's own nested roots (the workspace and a directory in it) are locked
-  as the outer one only, so it never conflicts with itself (`TestABoundedStartMayNameNestedRoots`). Residual: programs started danger-full-access and the account's own user are not
+  equal roots coexist). A start's own nested roots (the workspace and a directory in it) are granted,
+  checked and locked as the outer one only: it never conflicts with itself (`TestABoundedStartMayNameNestedRoots`),
+  and its backend never binds the inner one on its own, which a program sharing the outer root could
+  swap for a link (`TestANestedRootIsBoundOnlyThroughItsOuterRoot`). Residual: programs started danger-full-access and the account's own user are not
   confined and are outside this guarantee. The component `shellexec.ssh` (catalogue, optional
   list) composes them: it takes the connection `fs.ssh` provides (`world.ssh.connection`),
   provides `sandbox.ServiceKey` in place of `sandbox.local` and `shellexec.Key` (bash at

@@ -592,6 +592,59 @@ func TestABoundedStartMayNameNestedRoots(t *testing.T) {
 	}
 }
 
+// While a live program shares the outer root, a start granted the workspace and
+// a directory in it gets only the outer root from its backend: the inner one,
+// unprotected by the locks (equal roots coexist), is never bound by path on its
+// own, so swapping it for a link cannot move the grant. The program can still
+// write there through the outer root.
+func TestANestedRootIsBoundOnlyThroughItsOuterRoot(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bounded programs are confined only by a Linux helper")
+	}
+	w := newWorld(t)
+	sub := filepath.Join(w.ws, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	live, stop := context.WithCancel(ctx)
+	defer stop()
+	ended := make(chan error, 1)
+	go func() {
+		script := "touch " + filepath.Join(w.ws, "started") + "; exec sleep 30"
+		b := ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: []string{w.ws}}
+		_, err := c.Run(live, ssh.RunParams{Argv: []string{"/bin/sh", "-c", script}, Bounds: b}, io.Discard)
+		ended <- err
+	}()
+	awaitStarted(t, filepath.Join(w.ws, "started"), ended)
+	b := ssh.Bounds{Mode: string(sandbox.WorkspaceWrite), Roots: []string{w.ws, sub}}
+	script := "echo x > " + filepath.Join(sub, "f") + " && cat /proc/self/mountinfo"
+	var out bytes.Buffer
+	r, err := c.Run(ctx, ssh.RunParams{Argv: []string{"/bin/sh", "-c", script}, Bounds: b}, &out)
+	if err != nil || r.ExitCode != 0 {
+		t.Fatalf("a start granted %v beside a live program on %s: %v, exit %d, output %q", b.Roots, w.ws, err, r.ExitCode, out.String())
+	}
+	if r.Confinement.Backend != "bwrap" {
+		t.Skipf("backend %s binds nothing by mount; the mount check needs bubblewrap", r.Confinement.Backend)
+	}
+	bound := map[string]bool{}
+	for _, l := range strings.Split(out.String(), "\n") {
+		if f := strings.Fields(l); len(f) > 4 {
+			bound[f[4]] = true
+		}
+	}
+	if !bound[w.ws] {
+		t.Fatalf("the outer root %s is not bound; mounts:\n%s", w.ws, out.String())
+	}
+	if bound[sub] {
+		t.Fatalf("the inner root %s was bound on its own; mounts:\n%s", sub, out.String())
+	}
+	stop()
+	<-ended
+}
+
 // awaitStarted waits for the file mark a live program writes once started.
 func awaitStarted(t *testing.T, mark string, ended <-chan error) {
 	t.Helper()

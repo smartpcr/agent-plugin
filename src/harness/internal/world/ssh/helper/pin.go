@@ -31,7 +31,7 @@ import (
 //     shared for its life; a start holds every directory above its roots (up
 //     to "/", across workspaces and helpers) shared from the check until its
 //     backend has bound them; a root inside another of the same start is
-//     covered by it and not locked again. A start whose
+//     covered by it and dropped before locking, checking and binding alike. A start whose
 //     root is below a live program's root, or above a starting program's
 //     root, could have that directory renamed under it and is refused. So no
 //     confined program can move a granted root between the check and the bind.
@@ -73,7 +73,8 @@ type pins struct {
 	life, window []*fsx.FileLock
 }
 
-// pin takes the locks of a confined start with write roots roots, or refuses it (fs/sandbox-denied) when a live or starting
+// pin takes the locks of a confined start with write roots roots (none inside
+// another: outermost), or refuses it (fs/sandbox-denied) when a live or starting
 // confined program could move one of them; dir is the lock directory (empty is
 // the account's default).
 func pin(dir string, roots []string) (*pins, error) {
@@ -87,7 +88,6 @@ func pin(dir string, roots []string) (*pins, error) {
 		h := sha256.Sum256([]byte(p))
 		return filepath.Join(dir, "pin-"+kind+"-"+hex.EncodeToString(h[:16])+".lock")
 	}
-	roots = outermost(roots)
 	pn := &pins{}
 	fail := func(err error) (*pins, error) {
 		pn.launched()
@@ -146,8 +146,10 @@ func above(r string) []string {
 }
 
 // outermost is roots without those inside another of them: the grant of the
-// outer one already covers them, and locking both would make a start conflict
-// with itself.
+// outer one already covers them, locking both would make a start conflict
+// with itself, and binding the inner one would open a directory that a program
+// sharing the outer root may swap. bounded applies it to the locks, the walk
+// and the issued policy alike.
 func outermost(roots []string) []string {
 	var out []string
 	for i, r := range roots {

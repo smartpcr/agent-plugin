@@ -823,6 +823,10 @@ func (s *server) bounded(b ssh.Bounds) (sandbox.Policy, *pins, error) {
 	if err != nil {
 		return sandbox.Policy{}, nil, err
 	}
+	// A root inside another is covered by it. The backend gets the same roots
+	// as the locks and the walk, so it never opens a directory the locks do not
+	// protect (another program sharing the outer root could swap an inner one).
+	keep = outermost(keep)
 	// Locks first, so the walk's answer holds until the backend binds.
 	pn, err := pin(s.o.Locks, keep)
 	if err != nil {
