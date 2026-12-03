@@ -20,7 +20,7 @@ DH-S-35 evidence as open with rows pending"). Steps 35.1 to 35.4 belong to Stage
 | 35.4 | DH-D-CONNECT-8 vendor search and fetch providers | | Stage 6.5 |
 | 35.5 | DH-D-HOST-5 OTLP/HTTP JSON exporter, bounded by bytes, no default destination | | Stage 6.6: `internal/host/telemetry/otlplog`; TC-22 `TestExporterBoundedBySizeAndStoppedByOffSwitch` against `internal/testkit/otlpsink` |
 | 35.6 | DH-D-HUMAN-10 feedback saved locally with per-item versions | | Stage 6.6: `internal/human/feedback`; `TestRecordEditWithdrawKeepsThreeVersionsLocally` (SQLite temp home, zero egress); held open: H-15 (no session upload) |
-| 35.7 | Guarded batch: `DH-E-STORE-5`, `DH-E-HUMAN-3`, `DH-E-LLM-6`, `DH-E-STORE-1` (feedback form, M4-I-7) | | open: `harness-gate guarded --batch 35.7` (WSL and Windows lanes; `os-keychain` preflight; secret scan of the record; `DH-E-STORE-1` borrowed from DH-S-16 and run only in its feedback form `TestTwoProcessesFileFeedbackAcrossATakeover`, `Batch.Forms`); that form, `DH-E-HUMAN-3` and `DH-E-LLM-6` have no scenario test yet, so the runner fails closed; not run |
+| 35.7 | Guarded batch: `DH-E-STORE-5`, `DH-E-HUMAN-3`, `DH-E-LLM-6`, `DH-E-STORE-1` (feedback form, M4-I-7) | | open: `harness-gate guarded --batch 35.7` (WSL and Windows lanes; `os-keychain` preflight; secret scan of the record; `DH-E-STORE-1` borrowed from DH-S-16 and run only in its feedback form `TestTwoProcessesFileFeedbackAcrossATakeover`, `Batch.Forms`); that form is authored as a `//dsh:scenario-form` variant with its inputs in `tools/harness-gate/inputs/guarded-dh-s-35.env` and passed once locally on Windows, not on the guarded venue; `DH-E-HUMAN-3` and `DH-E-LLM-6` have no scenario test yet, so the runner fails closed; not run |
 
 ## Scenarios
 
@@ -29,8 +29,8 @@ The guarded runner writes one row per scenario and lane. The macOS rows are `not
 
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-STORE-5 | Linux (WSL) | guarded | required | scratch home | | pending (batch 35.7 not run; feedback-form scenario test not authored) | |
-| DH-E-STORE-5 | Windows | guarded | required | scratch home | | pending (batch 35.7 not run; feedback-form scenario test not authored) | |
+| DH-E-STORE-5 | Linux (WSL) | guarded | required | scratch home | | pending (batch 35.7 not run) | |
+| DH-E-STORE-5 | Windows | guarded | required | scratch home | | pending (batch 35.7 not run) | |
 | DH-E-STORE-5 | macOS | guarded | required | | | not run (macos-return-stage) | |
 | DH-E-HUMAN-3 | Linux (WSL) | guarded | required | scratch home, Secret Service | | pending (batch 35.7 not run; scenario test not authored) | |
 | DH-E-HUMAN-3 | Windows | guarded | required | scratch home, Credential Manager | | pending (batch 35.7 not run; scenario test not authored) | |
@@ -38,8 +38,8 @@ The guarded runner writes one row per scenario and lane. The macOS rows are `not
 | DH-E-LLM-6 | Linux (WSL) | guarded | required | scratch home, vendor test account | | pending (batch 35.7 not run; scenario test not authored; binding `m4-llm6-guarded-binding` open) | |
 | DH-E-LLM-6 | Windows | guarded | required | scratch home, vendor test account | | pending (batch 35.7 not run; scenario test not authored; binding `m4-llm6-guarded-binding` open) | |
 | DH-E-LLM-6 | macOS | guarded | required | | | not run (macos-return-stage) | |
-| DH-E-STORE-1 | Linux (WSL) | guarded | required | scratch home | | pending (batch 35.7 not run; feedback-form scenario test not authored) | |
-| DH-E-STORE-1 | Windows | guarded | required | scratch home | | pending (batch 35.7 not run; feedback-form scenario test not authored) | |
+| DH-E-STORE-1 | Linux (WSL) | guarded | required | scratch home | | pending (batch 35.7 not run) | |
+| DH-E-STORE-1 | Windows | guarded | required | scratch home | | pending (batch 35.7 not run) | |
 | DH-E-STORE-1 | macOS | guarded | required | | | not run (macos-return-stage) | |
 
 ## Manual checks register

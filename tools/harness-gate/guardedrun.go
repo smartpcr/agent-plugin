@@ -338,12 +338,18 @@ func (g *guardedRun) require(c *Config, w io.Writer) error {
 		fmt.Fprintf(w, "require: %s on the %s lane: %s\n", e.ID, g.lane, e.Result())
 	}
 	errs := []error{acceptance.Check(x, scenarios), g.requiresBuilt(c, x, run)}
+	var forms []acceptance.Scenario
+	if g.batch != nil && len(g.batch.Forms) > 0 {
+		if forms, err = acceptance.ScanForms(c.Root, c.Modules); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	for _, id := range run {
 		var form string
 		if g.batch != nil {
 			form = g.batch.Forms[id]
 		}
-		sc, err := pickScenario(scenarios, id, form)
+		sc, err := pickScenario(scenarios, forms, id, form)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -359,15 +365,18 @@ func (g *guardedRun) require(c *Config, w io.Writer) error {
 	return nil
 }
 
-// pickScenario is the scenario test of id: the one named form when the batch
-// runs id in a form (guarded.Batch.Forms), else the first.
-func pickScenario(scenarios []acceptance.Scenario, id, form string) (acceptance.Scenario, error) {
-	i := slices.IndexFunc(scenarios, func(s acceptance.Scenario) bool { return s.ID == id && (form == "" || s.Test == form) })
-	switch {
-	case i >= 0:
-		return scenarios[i], nil
-	case form != "":
+// pickScenario is the scenario test of id, or, when the batch runs id in a
+// form (guarded.Batch.Forms), the form test of that name: a variant marked
+// acceptance.VariantDirective, never the scenario's own test in its place.
+func pickScenario(scenarios, forms []acceptance.Scenario, id, form string) (acceptance.Scenario, error) {
+	if form != "" {
+		if i := slices.IndexFunc(forms, func(s acceptance.Scenario) bool { return s.ID == id && s.Test == form }); i >= 0 {
+			return forms[i], nil
+		}
 		return acceptance.Scenario{}, fmt.Errorf("required scenario %s has no scenario test %s, the form the batch runs", id, form)
+	}
+	if i := slices.IndexFunc(scenarios, func(s acceptance.Scenario) bool { return s.ID == id }); i >= 0 {
+		return scenarios[i], nil
 	}
 	return acceptance.Scenario{}, fmt.Errorf("required scenario %s has no scenario test", id)
 }

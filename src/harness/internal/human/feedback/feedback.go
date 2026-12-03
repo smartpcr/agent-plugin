@@ -73,6 +73,11 @@ type By struct {
 }
 
 // Recorded is feedback/record: version 1 records a remark, a later one edits it.
+//
+// Max, on every feedback event, is the MaxEventsPerSession the submitter
+// drafted it under: the fold takes the event only while the session holds
+// fewer feedback events, so the bound holds where a queued change is applied,
+// not only where it was filed. 0 is no bound.
 type Recorded struct {
 	ID       string    `json:"id"`
 	Category string    `json:"category"`
@@ -80,6 +85,7 @@ type Recorded struct {
 	Ref      event.Seq `json:"ref,omitempty"`
 	Version  int       `json:"version"`
 	By       By        `json:"by"`
+	Max      int       `json:"max,omitempty"`
 }
 
 // Withdrawn is feedback/withdrawn.
@@ -87,6 +93,7 @@ type Withdrawn struct {
 	ID      string `json:"id"`
 	Version int    `json:"version"`
 	By      By     `json:"by"`
+	Max     int    `json:"max,omitempty"`
 }
 
 // MessagePut is feedback/message-put: a rating of the message at Seq.
@@ -97,6 +104,7 @@ type MessagePut struct {
 	Note    string    `json:"note,omitempty"`
 	Version int       `json:"version"`
 	By      By        `json:"by"`
+	Max     int       `json:"max,omitempty"`
 }
 
 // MessageDelete is feedback/message-delete: the rating of the message is removed.
@@ -105,6 +113,7 @@ type MessageDelete struct {
 	Seq     event.Seq `json:"seq"`
 	Version int       `json:"version"`
 	By      By        `json:"by"`
+	Max     int       `json:"max,omitempty"`
 }
 
 func checkCommon(name, id string, version int, by By) error {
@@ -209,11 +218,26 @@ func (s Items) find(id string) (Item, int) {
 	return Item{}, -1
 }
 
-// next reports whether version is the next one of item id: 1 for a new item.
-// A change queued behind another edit of the same version is dropped.
-func (s Items) next(id string, version int) bool {
+// next reports whether the fold takes a change making version of item id: the
+// version is the next one (1 for a new item), and the session holds fewer than
+// max feedback events. A change queued behind another edit of the same
+// version, or past the bound, is dropped.
+func (s Items) next(id string, version, max int) bool {
 	cur, _ := s.find(id)
-	return version == cur.Current.Version+1
+	return version == cur.Current.Version+1 && (max <= 0 || s.Events < max)
+}
+
+// before is how many feedback events the fold took before seq.
+func (s Items) before(seq event.Seq) int {
+	n := 0
+	for _, it := range s.Items {
+		for _, v := range it.Versions {
+			if v.Seq < seq {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // put returns s with v applied to item id (made of kind and ref when new); the
@@ -244,14 +268,14 @@ func Fold() views.Definition[Items] {
 			switch ev.Type() {
 			case RecordType.Name():
 				p, err := RecordType.As(ev)
-				if err != nil || !s.next(p.ID, p.Version) {
+				if err != nil || !s.next(p.ID, p.Version, p.Max) {
 					return s, false
 				}
 				return s.put(p.ID, KindRemark, p.Ref, Version{Version: p.Version, Seq: ev.Seq(), State: Active,
 					Category: p.Category, Text: p.Text, By: p.By}), true
 			case WithdrawnType.Name():
 				p, err := WithdrawnType.As(ev)
-				if err != nil || !s.next(p.ID, p.Version) {
+				if err != nil || !s.next(p.ID, p.Version, p.Max) {
 					return s, false
 				}
 				cur, i := s.find(p.ID)
@@ -263,14 +287,14 @@ func Fold() views.Definition[Items] {
 				return s.put(p.ID, KindRemark, cur.Ref, v), true
 			case MessagePutType.Name():
 				p, err := MessagePutType.As(ev)
-				if err != nil || !s.next(p.ID, p.Version) {
+				if err != nil || !s.next(p.ID, p.Version, p.Max) {
 					return s, false
 				}
 				return s.put(p.ID, KindRating, p.Seq, Version{Version: p.Version, Seq: ev.Seq(), State: Active,
 					Rating: p.Rating, Note: p.Note, By: p.By}), true
 			case MessageDeleteType.Name():
 				p, err := MessageDeleteType.As(ev)
-				if err != nil || !s.next(p.ID, p.Version) {
+				if err != nil || !s.next(p.ID, p.Version, p.Max) {
 					return s, false
 				}
 				return s.put(p.ID, KindRating, p.Seq, Version{Version: p.Version, Seq: ev.Seq(), State: StateWithdrawn, By: p.By}), true

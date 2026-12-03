@@ -235,18 +235,55 @@ func TestReturnedItemsDoNotAliasTheFold(t *testing.T) {
 
 // fbProcess is one process's feedback service over its own store of a shared
 // home.
-func fbProcess(t *testing.T, st store.Store) (*feedback.Service, session.Service) {
+func fbProcess(t *testing.T, st store.Store, cfg feedback.Config) (*feedback.Service, session.Service) {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
 	reg := views.New()
 	sessions := session.NewService(root, st, session.Config{Folder: reg, RequestPoll: 10 * time.Millisecond})
-	svc, err := feedback.New(reg, sessions, feedback.Config{})
+	svc, err := feedback.New(reg, sessions, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return svc, sessions
+}
+
+// holdS makes a process that holds session S on home hm and never applies
+// queued changes (its store hides the request table).
+func holdS(t *testing.T, hm home.Layout) {
+	t.Helper()
+	_, a := fbProcess(t, struct{ store.Store }{openStore(t, hm)}, feedback.Config{})
+	held, err := a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}, Scope: scope.Key{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Flush(bg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// takeOverS is the holder's restart: a new process takes S over without a
+// close and drains every pending request (seen through st).
+func takeOverS(t *testing.T, hm home.Layout, st store.Requests) session.Handle {
+	t.Helper()
+	_, re := fbProcess(t, openStore(t, hm), feedback.Config{})
+	h, _, err := re.Open(bg, nil, "S", session.OpenOptions{Takeover: store.Force})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	if err := procwait.Poll(wctx, func() bool {
+		p, err := st.Requests(bg, "S", store.RequestPending)
+		return err == nil && len(p) == 0
+	}); err != nil {
+		t.Fatal("the restarted holder did not apply the queued changes")
+	}
+	if _, err := h.Flush(bg); err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
 
 func openStore(t *testing.T, home home.Layout) *sqlite.Store {
@@ -265,18 +302,10 @@ func openStore(t *testing.T, home home.Layout) *sqlite.Store {
 // while a change the table expired stays out of the log and settles expired.
 func TestFeedbackQueuedForAnotherProcessSurvivesHolderDeath(t *testing.T) {
 	hm := temphome.New(t)
-	stA, stB := openStore(t, hm), openStore(t, hm)
-	// A holds S and never applies: its store hides the request table.
-	_, a := fbProcess(t, struct{ store.Store }{stA})
-	held, err := a.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "S"}, Scope: scope.Key{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := held.Flush(bg); err != nil {
-		t.Fatal(err)
-	}
+	holdS(t, hm)
+	stB := openStore(t, hm)
 
-	b, _ := fbProcess(t, stB)
+	b, _ := fbProcess(t, stB, feedback.Config{})
 	first, err := b.Record(bg, "S", alice, feedback.Remark{Text: "queued while held"})
 	if err != nil || first.Outcome != feedback.Pending || first.Request == "" || first.Version != 1 {
 		t.Fatalf("record while held = %+v, %v; want pending", first, err)
@@ -296,22 +325,7 @@ func TestFeedbackQueuedForAnotherProcessSurvivesHolderDeath(t *testing.T) {
 	}
 
 	// A dies: a restarted A takes S over without a close and drains the table.
-	_, re := fbProcess(t, openStore(t, hm))
-	h, _, err := re.Open(bg, nil, "S", session.OpenOptions{Takeover: store.Force})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wctx, cancel := context.WithTimeout(bg, 10*time.Second)
-	defer cancel()
-	if err := procwait.Poll(wctx, func() bool {
-		p, err := stB.Requests(bg, "S", store.RequestPending)
-		return err == nil && len(p) == 0
-	}); err != nil {
-		t.Fatal("the restarted holder did not apply the queued remark")
-	}
-	if _, err := h.Flush(bg); err != nil {
-		t.Fatal(err)
-	}
+	takeOverS(t, hm, stB)
 
 	got, err := b.Settle(bg, "S", first)
 	if err != nil || got.Outcome != feedback.Applied || got.Item.Current.Version != 1 || got.Item.Current.Text != "queued while held" {
@@ -324,6 +338,8 @@ func TestFeedbackQueuedForAnotherProcessSurvivesHolderDeath(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].ID != first.Item.ID || len(items[0].Versions) != 1 {
 		t.Fatalf("list = %+v, %v; want the remark once", items, err)
 	}
+	wctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
 	// The restarted holder applies b's next change through its poll.
 	w, err := b.Withdraw(bg, "S", alice, first.Item.ID, 1)
 	if err != nil || w.Outcome != feedback.Pending {
@@ -334,5 +350,49 @@ func TestFeedbackQueuedForAnotherProcessSurvivesHolderDeath(t *testing.T) {
 		return err == nil && got.Outcome == feedback.Applied && got.Item.State() == feedback.StateWithdrawn
 	}); err != nil {
 		t.Fatal("the new holder did not apply the withdrawal")
+	}
+	// The remark's first version is still applied once a later change of it
+	// followed: settlement finds it in the history, not only at its head.
+	if got, err := b.Settle(bg, "S", first); err != nil || got.Outcome != feedback.Applied || got.Version != 1 || got.Item.State() != feedback.StateWithdrawn {
+		t.Fatalf("settle after a later withdrawal = %+v, %v; want applied", got, err)
+	}
+}
+
+// Changes queued before the holder applies any are judged where they are
+// applied: two new remarks keep their own ids, and the session's bound refuses
+// the change past it, although each passed the check when it was filed.
+func TestQueuedChangesAreJudgedWhereApplied(t *testing.T) {
+	hm := temphome.New(t)
+	holdS(t, hm)
+	stB := openStore(t, hm)
+	b, _ := fbProcess(t, stB, feedback.Config{MaxEventsPerSession: 2})
+	var queued []feedback.Result
+	for _, text := range []string{"one", "two"} {
+		res, err := b.Record(bg, "S", alice, feedback.Remark{Text: text})
+		if err != nil || res.Outcome != feedback.Pending {
+			t.Fatalf("record %q = %+v, %v; want pending", text, res, err)
+		}
+		queued = append(queued, res)
+	}
+	if queued[0].Item.ID == queued[1].Item.ID {
+		t.Fatalf("two queued remarks share id %s", queued[0].Item.ID)
+	}
+	over, err := b.RateMessage(bg, "S", alice, feedback.Rate{Seq: 0, Rating: feedback.Up})
+	if err != nil || over.Outcome != feedback.Pending {
+		t.Fatalf("rate = %+v, %v; want pending", over, err)
+	}
+	takeOverS(t, hm, stB)
+
+	for i, res := range queued {
+		if got, err := b.Settle(bg, "S", res); err != nil || got.Outcome != feedback.Applied || got.Item.ID != res.Item.ID {
+			t.Errorf("settle remark %d = %+v, %v; want applied", i, got, err)
+		}
+	}
+	if got, err := b.Settle(bg, "S", over); got.Outcome != feedback.Refused || herr.Kind(err) != feedback.ReasonFull {
+		t.Errorf("settle of the rating past the bound = %+v, %v; want refused, full", got, err)
+	}
+	items, err := b.List(bg, "S")
+	if err != nil || len(items) != 2 || items[0].ID != queued[0].Item.ID || items[1].ID != queued[1].Item.ID {
+		t.Fatalf("list = %+v, %v; want both remarks and no rating", items, err)
 	}
 }

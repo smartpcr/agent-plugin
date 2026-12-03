@@ -242,7 +242,7 @@ func directives(dir string) (map[string]string, map[string]time.Duration, error)
 			line++
 			text := strings.TrimSpace(sc.Text())
 			switch {
-			case strings.HasPrefix(text, "//dsh:scenario "):
+			case strings.HasPrefix(text, "//dsh:scenario "), strings.HasPrefix(text, "//dsh:scenario-form "):
 				if fields := strings.Fields(text); len(fields) > 1 {
 					pending = fields[1]
 				}

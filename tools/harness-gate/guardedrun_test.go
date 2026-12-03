@@ -646,14 +646,20 @@ func TestGuardedBatch357KeychainPreflightAndSecretScan(t *testing.T) {
 	takeover := acceptance.Scenario{ID: "DH-E-STORE-1", Test: "TestTwoProcessesShareOneHomeWithOneWriter"}
 	feedbackForm := acceptance.Scenario{ID: "DH-E-STORE-1", Test: guarded.FeedbackFormTest}
 	form := b.Forms["DH-E-STORE-1"]
-	if _, err := pickScenario([]acceptance.Scenario{takeover}, "DH-E-STORE-1", form); err == nil || !strings.Contains(err.Error(), "the form the batch runs") {
+	all := []acceptance.Scenario{takeover}
+	if _, err := pickScenario(all, nil, "DH-E-STORE-1", form); err == nil || !strings.Contains(err.Error(), "the form the batch runs") {
 		t.Errorf("the takeover form alone: %v; want no scenario test of the feedback form", err)
 	}
-	if sc, err := pickScenario([]acceptance.Scenario{takeover, feedbackForm}, "DH-E-STORE-1", form); err != nil || sc != feedbackForm {
+	// A form is looked up only among the variants, so a plain test of that
+	// name does not stand in for it either.
+	if _, err := pickScenario([]acceptance.Scenario{takeover, feedbackForm}, nil, "DH-E-STORE-1", form); err == nil {
+		t.Errorf("the form as a plain test: picked; want refused")
+	}
+	if sc, err := pickScenario(all, []acceptance.Scenario{feedbackForm}, "DH-E-STORE-1", form); err != nil || sc != feedbackForm {
 		t.Errorf("both forms: %+v, %v; want the feedback form", sc, err)
 	}
-	if sc, err := pickScenario([]acceptance.Scenario{takeover, feedbackForm}, "DH-E-STORE-1", ""); err != nil || sc != takeover {
-		t.Errorf("no form: %+v, %v; want the first", sc, err)
+	if sc, err := pickScenario(all, []acceptance.Scenario{feedbackForm}, "DH-E-STORE-1", ""); err != nil || sc != takeover {
+		t.Errorf("no form: %+v, %v; want the scenario test", sc, err)
 	}
 
 	const key = "vendor-test-account-key-0123456789"

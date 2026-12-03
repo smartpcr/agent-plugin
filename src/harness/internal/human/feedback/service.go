@@ -2,7 +2,10 @@ package feedback
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -80,8 +83,11 @@ const (
 	// Pending: another process holds the session; the change is filed in its
 	// request table, under Result.Request, for that holder to apply.
 	Pending Outcome = "pending"
-	// Refused and Expired: the holder settled the filed change without
-	// applying it; the call also returns a ReasonRefused error.
+	// Refused: the change was not taken; the call also returns an error:
+	// ReasonRefused when the holder settled the filed change without applying
+	// it, ReasonFull when the session held MaxEventsPerSession feedback events
+	// where it was applied, ReasonStale when another change of its item came
+	// first. Expired: the holder let it expire (ReasonRefused).
 	Refused Outcome = "refused"
 	Expired Outcome = "expired"
 )
@@ -98,6 +104,7 @@ type Result struct {
 	Request string
 
 	draft event.Draft
+	max   int // the bound the draft carries
 }
 
 // Remark is a remark to record (ID empty, Version 0) or edit (ID and the
@@ -147,14 +154,15 @@ func (s *Service) Record(ctx context.Context, id session.ID, by By, r Remark) (R
 			if r.Version != 0 {
 				return "", 0, event.Draft{}, herr.New(ReasonInvalid, "feedback: a new remark has no version")
 			}
-			item = "remark-" + strconv.Itoa(len(st.Items)+1)
-			for _, i := st.find(item); i >= 0; _, i = st.find(item) {
-				item += "x"
-			}
+			// Independent of the fold: two remarks queued before either is
+			// applied must not share an id.
+			var b [8]byte
+			_, _ = rand.Read(b[:])
+			item = "remark-" + hex.EncodeToString(b[:])
 		} else if err := current(st, item, KindRemark, r.Version); err != nil {
 			return "", 0, event.Draft{}, err
 		}
-		d, err := RecordType.Draft(Recorded{ID: item, Category: r.Category, Text: r.Text, Ref: r.Ref, Version: r.Version + 1, By: by})
+		d, err := RecordType.Draft(Recorded{ID: item, Category: r.Category, Text: r.Text, Ref: r.Ref, Version: r.Version + 1, By: by, Max: s.cfg.MaxEventsPerSession})
 		return item, r.Version + 1, d, err
 	})
 }
@@ -165,7 +173,7 @@ func (s *Service) Withdraw(ctx context.Context, id session.ID, by By, item strin
 		if err := current(st, item, KindRemark, version); err != nil {
 			return "", 0, event.Draft{}, err
 		}
-		d, err := WithdrawnType.Draft(Withdrawn{ID: item, Version: version + 1, By: by})
+		d, err := WithdrawnType.Draft(Withdrawn{ID: item, Version: version + 1, By: by, Max: s.cfg.MaxEventsPerSession})
 		return item, version + 1, d, err
 	})
 }
@@ -185,10 +193,10 @@ func (s *Service) RateMessage(ctx context.Context, id session.ID, by By, r Rate)
 			if i < 0 || cur.State() == StateWithdrawn {
 				return "", 0, event.Draft{}, herr.Newf(ReasonUnknown, "feedback: message %d has no rating", r.Seq)
 			}
-			d, err := MessageDeleteType.Draft(MessageDelete{ID: item, Seq: r.Seq, Version: r.Version + 1, By: by})
+			d, err := MessageDeleteType.Draft(MessageDelete{ID: item, Seq: r.Seq, Version: r.Version + 1, By: by, Max: s.cfg.MaxEventsPerSession})
 			return item, r.Version + 1, d, err
 		}
-		d, err := MessagePutType.Draft(MessagePut{ID: item, Seq: r.Seq, Rating: r.Rating, Note: r.Note, Version: r.Version + 1, By: by})
+		d, err := MessagePutType.Draft(MessagePut{ID: item, Seq: r.Seq, Rating: r.Rating, Note: r.Note, Version: r.Version + 1, By: by, Max: s.cfg.MaxEventsPerSession})
 		return item, r.Version + 1, d, err
 	})
 }
@@ -210,7 +218,8 @@ func current(st Items, item string, kind Kind, version int) error {
 // change records the draft next makes from the current state as one log-only
 // change. An applied change is acknowledged from the fold once flushed; the
 // fold drops a change whose version is no longer the next one (one queued
-// behind another edit), which is reported as stale.
+// behind another edit), reported stale, or that would pass the session's bound,
+// reported full; both are Refused.
 func (s *Service) change(ctx context.Context, id session.ID, kind Kind, next func(Items) (string, int, event.Draft, error)) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -228,7 +237,7 @@ func (s *Service) change(ctx context.Context, id session.ID, kind Kind, next fun
 		}
 		return Result{}, err
 	}
-	return s.submit(ctx, id, Result{Item: Item{ID: item, Kind: kind}, Version: version, draft: d})
+	return s.submit(ctx, id, Result{Item: Item{ID: item, Kind: kind}, Version: version, draft: d, max: s.cfg.MaxEventsPerSession})
 }
 
 // Settle reports what became of a pending change: it submits the change again
@@ -278,12 +287,22 @@ func (s *Service) submit(ctx context.Context, id session.ID, res Result) (Result
 	if err != nil {
 		return res, err
 	}
-	it, _ := st.find(res.Item.ID)
-	if len(out.Receipts) != 1 || it.Current.Seq != out.Receipts[0].Seq {
-		return res, herr.Newf(ReasonStale, "feedback: %s changed before this change was applied", res.Item.ID)
+	if len(out.Receipts) != 1 {
+		return res, herr.Newf(ReasonInvalid, "feedback: %d receipts for one change", len(out.Receipts))
 	}
-	res.Item = it.clone()
-	return res, nil
+	// The change is in the item's history at its receipt, also once later
+	// changes of the item followed it; otherwise the fold dropped it.
+	seq := out.Receipts[0].Seq
+	it, _ := st.find(res.Item.ID)
+	if slices.ContainsFunc(it.Versions, func(v Version) bool { return v.Seq == seq }) {
+		res.Item = it.clone()
+		return res, nil
+	}
+	res.Outcome = Refused
+	if n := st.before(seq); res.max > 0 && n >= res.max {
+		return res, herr.Newf(ReasonFull, "feedback: the session held %d feedback events, the most allowed, when %s was applied", n, res.Item.ID)
+	}
+	return res, herr.Newf(ReasonStale, "feedback: %s changed before this change was applied", res.Item.ID)
 }
 
 // read folds session id: through this process's live session, or a read-only
