@@ -577,10 +577,12 @@ func regValues(out string) map[string]string {
 
 // winINETServer is the address an https request uses under ProxyServer, as
 // egress.ParseWinINET reads it: the plain value, or the https= entry of a
-// per-protocol list, as host:port with the default port applied. In a per-protocol list a scheme
+// per-protocol list, without a scheme prefix. In a per-protocol list a scheme
 // without an entry goes direct, so a list with no (or an empty) https= entry
 // sends the model's https request past the proxy and fails; it never falls back
-// to the http= entry (egress ReasonSystemProxyHTTPOnly).
+// to the http= entry (egress ReasonSystemProxyHTTPOnly). The result is host:port
+// like loggingProxyAddr's: a portless address takes its scheme's default port,
+// 80 without a scheme (egress reads a bare value as http://).
 func winINETServer(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -597,22 +599,18 @@ func winINETServer(value string) (string, error) {
 			return "", errors.New("WinINET ProxyServer has no https= entry: https goes direct, past the logging proxy (the product does not send https through an http-only system proxy)")
 		}
 	}
-	// Normalized to host:port as loggingProxyAddr is: egress reads a value without
-	// a scheme as http://, so a portless address is port 80 (443 under https://),
-	// the port WinINET and the product connect to.
-	raw := strings.TrimSuffix(value, "/")
-	if !strings.Contains(raw, "://") {
-		raw = "http://" + raw
+	port := "80"
+	for scheme, def := range map[string]string{"http://": "80", "https://": "443"} {
+		if len(value) >= len(scheme) && strings.EqualFold(value[:len(scheme)], scheme) {
+			value, port = value[len(scheme):], def
+			break
+		}
 	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return "", fmt.Errorf("WinINET ProxyServer https address %q is not a host[:port] proxy address", value)
+	value = strings.TrimSuffix(value, "/")
+	if host, p, err := net.SplitHostPort(value); err == nil {
+		return net.JoinHostPort(host, p), nil
 	}
-	port := u.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
-	}
-	return net.JoinHostPort(u.Hostname(), port), nil
+	return net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(value, "["), "]"), port), nil
 }
 
 // proxyRoots is the trust of an https logging proxy: the system roots plus the
