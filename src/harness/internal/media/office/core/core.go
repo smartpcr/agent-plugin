@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
@@ -40,6 +41,9 @@ type Config struct {
 	MaxSourceEntries     int           `json:"maxSourceEntries,omitempty"`
 	MaxArchiveEntries    int           `json:"maxArchiveEntries,omitempty"`
 	MaxUncompressedBytes int64         `json:"maxUncompressedBytes,omitempty"`
+	// FontDirs are the directories the missing-font report reads installed fonts
+	// from; nil is the platform's system and per-user font directories.
+	FontDirs []string `json:"fontDirs,omitempty"`
 }
 
 const mib = 1 << 20
@@ -70,6 +74,9 @@ func (c Config) withDefaults() Config {
 	def(&c.MaxSourceEntries, 64)
 	def(&c.MaxArchiveEntries, 10_000)
 	def64(&c.MaxUncompressedBytes, 250*mib)
+	if c.FontDirs == nil {
+		c.FontDirs = defaultFontDirs()
+	}
 	return c
 }
 
@@ -92,7 +99,10 @@ type Service struct {
 	ctx  context.Context // the service's fiber; every job derives from it
 	stop context.CancelCauseFunc
 	runs chan struct{} // MaxConcurrent run tokens
-	wg   sync.WaitGroup
+	// wg counts admitted callers and running jobs; Close waits for both.
+	wg    sync.WaitGroup
+	fonts *fonts
+	seq   atomic.Uint64 // names each kept file uniquely
 
 	mu     sync.Mutex
 	gen    string
@@ -106,6 +116,7 @@ type Service struct {
 	// token, and the declared bytes of the admitted callers' sources.
 	readers, queued int
 	sourceBytes     int64
+	closed          bool
 }
 
 var _ office.Service = (*Service)(nil)
@@ -127,12 +138,16 @@ func New(o Options) (*Service, error) {
 	ctx, stop := context.WithCancelCause(context.Background())
 	return &Service{cfg: cfg, eng: o.Engine, dir: o.Dir, ctx: ctx, stop: stop,
 		runs: make(chan struct{}, cfg.MaxConcurrent), jobs: map[string]*job{},
-		lru: list.New(), cached: map[string]*list.Element{}, index: map[indexKey]string{}}, nil
+		lru: list.New(), cached: map[string]*list.Element{}, index: map[indexKey]string{},
+		fonts: &fonts{dirs: cfg.FontDirs}}, nil
 }
 
-// Close cancels every job, waits for them and drops the cache; a result still
-// held is removed when it is released.
+// Close refuses new calls, cancels every admitted call and job, waits for them
+// and drops the cache; a result still held is removed when it is released.
 func (s *Service) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	s.stop(errors.New("office.service is closing"))
 	s.wg.Wait()
 	s.mu.Lock()
@@ -175,8 +190,9 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 		return nil, herr.Newf(office.ReasonInvalidRequest, "cannot %s %q: the source cannot be opened", op, name)
 	}
 	noEngine := op == "render" && src.Ext == office.FormatPDF
-	if s.eng == nil && !noEngine {
-		return nil, office.Unavailable(op, name, s.Status())
+	st := s.current(ctx)
+	if !noEngine && (s.eng == nil || !st.Available()) {
+		return nil, office.Unavailable(op, name, st)
 	}
 	if src.Size > s.cfg.MaxInputBytes {
 		return nil, herr.Newf(office.ReasonInputTooLarge, "cannot %s %q: %d bytes is over the %d-byte input limit", op, name, src.Size, s.cfg.MaxInputBytes)
@@ -185,8 +201,12 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 		return nil, err
 	}
 	defer s.leave(src.Size)
+	// Close cancels a call still preparing its source as well as its job.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	defer context.AfterFunc(s.ctx, func() { cancel(context.Cause(s.ctx)) })()
 
-	gen := s.generation()
+	gen := s.generation(st)
 	work := fmt.Sprintf("%s|%s|%s|%s|%s", gen, src.Ext, op, t.Format, t.Sheet)
 	rc, ver, err := src.Open(ctx)
 	if err != nil {
@@ -230,6 +250,12 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 		os.RemoveAll(scratch)
 		return r, nil
 	}
+	if err := s.ctx.Err(); err != nil {
+		s.mu.Unlock()
+		os.RemoveAll(scratch)
+		return nil, context.Cause(s.ctx)
+	}
+	// An abandoned job is no longer registered, so it is never joined.
 	j, joined := s.jobs[key]
 	if joined {
 		j.readers++
@@ -248,6 +274,8 @@ func (s *Service) admit(op, name string, size int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
+	case s.closed:
+		return herr.Newf(office.ReasonFailed, "cannot %s %q: the office service is shut down", op, name)
 	case s.readers >= s.cfg.MaxReaders:
 		return herr.Newf(office.ReasonBusy, "cannot %s %q: %d office calls are already waiting; try again later", op, name, s.readers)
 	case s.queued >= s.cfg.MaxQueued:
@@ -257,6 +285,7 @@ func (s *Service) admit(op, name string, size int64) error {
 	}
 	s.readers++
 	s.sourceBytes += size
+	s.wg.Add(1)
 	return nil
 }
 
@@ -265,12 +294,21 @@ func (s *Service) leave(size int64) {
 	s.readers--
 	s.sourceBytes -= size
 	s.mu.Unlock()
+	s.wg.Done()
+}
+
+// current is the engine's status, probed again when the engine's last probe is
+// older than its reprobe interval, so a cache hit sees an upgrade or removal.
+func (s *Service) current(ctx context.Context) office.Status {
+	if s.eng == nil {
+		return s.Status()
+	}
+	return s.eng.Current(ctx)
 }
 
 // generation names the engine a result is made by; a change drops the cache
 // (DH-LIB-LIBREOFFICEKIT-R12).
-func (s *Service) generation() string {
-	st := s.Status()
+func (s *Service) generation(st office.Status) string {
 	g := fmt.Sprintf("%s|%s|%s|%d", st.Engine.Provider, st.Engine.Path, st.Engine.Version, st.Generation)
 	s.mu.Lock()
 	if g != s.gen {

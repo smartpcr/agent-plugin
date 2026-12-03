@@ -254,8 +254,8 @@ func (e *Engine) Probe(ctx context.Context) office.Status {
 	return s
 }
 
-// current returns the status, probing again once ReprobeInterval has passed.
-func (e *Engine) current(ctx context.Context) office.Status {
+// Current returns the status, probing again once ReprobeInterval has passed.
+func (e *Engine) Current(ctx context.Context) office.Status {
 	e.mu.Lock()
 	stale := e.probed.IsZero() || e.o.Now().Sub(e.probed) >= e.o.Config.ReprobeInterval
 	s := e.status

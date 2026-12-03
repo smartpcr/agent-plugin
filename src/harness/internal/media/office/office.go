@@ -132,9 +132,13 @@ func (s Status) Available() bool { return s.State == StateAvailable }
 // must write in the same directory. Every operation fails with
 // office/unavailable while Status is not available. Status is an addition to the
 // library spec's Info: the service reads it to answer without a scratch copy.
+// Current is Status, probed again once the last probe is older than the
+// engine's reprobe interval; the service calls it on every call, cache hits
+// included, so an upgraded or removed install changes the cache generation.
 type Engine interface {
 	Info() EngineInfo
 	Status() Status
+	Current(ctx context.Context) Status
 	ToPDF(ctx context.Context, in, out string) error
 	Convert(ctx context.Context, in, out string, f Format, sheet string) error
 	Recalculate(ctx context.Context, in, out string, f Format) error

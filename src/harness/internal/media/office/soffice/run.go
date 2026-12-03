@@ -119,7 +119,7 @@ func (e *Engine) run(ctx context.Context, op, in, out, convertTo string) error {
 	if !filepath.IsAbs(in) || filepath.Dir(out) != dir || in == out {
 		return herr.Newf(office.ReasonInvalidRequest, "%s: input and output must be two files of one scratch directory", op)
 	}
-	s := e.current(ctx)
+	s := e.Current(ctx)
 	if !s.Available() {
 		return office.Unavailable(op, filepath.Base(in), s)
 	}

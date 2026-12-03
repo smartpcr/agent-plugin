@@ -7,10 +7,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 // Its context derives from the service's and is cancelled when its last reader
 // leaves.
 type job struct {
+	key      string
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
 	readers  int // callers waiting; under Service.mu
@@ -34,7 +37,7 @@ type job struct {
 // start registers and launches the job for key; s.mu is held.
 func (s *Service) start(key, op, name, scratch, in string, ext office.Format, t office.Target, noEngine bool) *job {
 	ctx, cancel := context.WithCancelCause(s.ctx)
-	j := &job{ctx: ctx, cancel: cancel, readers: 1, done: make(chan struct{})}
+	j := &job{key: key, ctx: ctx, cancel: cancel, readers: 1, done: make(chan struct{})}
 	s.jobs[key] = j
 	s.queued++
 	s.wg.Add(1)
@@ -44,7 +47,7 @@ func (s *Service) start(key, op, name, scratch, in string, ext office.Format, t 
 		// The scratch directory is gone before any reader is answered.
 		os.RemoveAll(scratch)
 		s.mu.Lock()
-		delete(s.jobs, key)
+		s.unregister(j)
 		j.finished, j.err = true, err
 		if err == nil {
 			e.refs = j.readers
@@ -58,8 +61,17 @@ func (s *Service) start(key, op, name, scratch, in string, ext office.Format, t 
 	return j
 }
 
+// unregister removes j from the running jobs unless a newer job holds its key;
+// s.mu is held.
+func (s *Service) unregister(j *job) {
+	if s.jobs[j.key] == j {
+		delete(s.jobs, j.key)
+	}
+}
+
 // wait answers one reader of j. A reader that leaves early takes its share
-// back; the last one to leave cancels the job.
+// back; the last one to leave unregisters the job, so no new caller joins it,
+// and cancels it.
 func (s *Service) wait(ctx context.Context, j *job) (office.Result, error) {
 	select {
 	case <-j.done:
@@ -68,6 +80,9 @@ func (s *Service) wait(ctx context.Context, j *job) (office.Result, error) {
 		if !j.finished {
 			j.readers--
 			last := j.readers == 0
+			if last {
+				s.unregister(j)
+			}
 			s.mu.Unlock()
 			if last {
 				j.cancel(context.Cause(ctx))
@@ -121,7 +136,12 @@ func (s *Service) execute(ctx context.Context, key, op, name, in string, ext off
 	if err != nil {
 		return nil, err
 	}
-	return s.keep(out, key, op, name, t.Format)
+	e, err := s.keep(out, key, op, name, t.Format)
+	if err != nil {
+		return nil, err
+	}
+	e.missing = s.fonts.missing(requestedFonts(in, ext))
+	return e, nil
 }
 
 // keep checks the output (one regular file, within MaxOutputBytes, with the
@@ -145,7 +165,9 @@ func (s *Service) keep(out, key, op, name string, f office.Format) (*entry, erro
 		e.engine = s.eng.Info()
 	}
 	sum := sha256.Sum256([]byte(key))
-	e.path = filepath.Join(s.dir, "cache", hex.EncodeToString(sum[:16])+"."+string(f))
+	// Each kept file has its own name: an evicted entry still held must not share
+	// its file with a later entry for the same key.
+	e.path = filepath.Join(s.dir, "cache", fmt.Sprintf("%s-%d.%s", hex.EncodeToString(sum[:8]), s.seq.Add(1), f))
 	if err := os.Rename(out, e.path); err != nil {
 		return nil, herr.Wrap(office.ReasonFailed, err, "keeping the office output")
 	}
@@ -246,8 +268,11 @@ type entry struct {
 	size   int64
 	pages  int
 	engine office.EngineInfo
-	refs   int  // under Service.mu
-	cached bool // under Service.mu
+	// missing are the font families the source requests that no installed font
+	// supplies; empty for a format that names none.
+	missing []string
+	refs    int  // under Service.mu
+	cached  bool // under Service.mu
 }
 
 func (s *Service) hit(key string) office.Result {
@@ -268,8 +293,12 @@ func (s *Service) hitLocked(key string) office.Result {
 	return &result{s: s, e: e}
 }
 
-// put caches e and drops the least recently used entries over the bounds.
+// put caches e, replacing an entry for the same key, and drops the least
+// recently used entries over the bounds.
 func (s *Service) put(e *entry) {
+	if old, ok := s.cached[e.key]; ok {
+		s.evict(old)
+	}
 	e.cached = true
 	s.cached[e.key] = s.lru.PushFront(e)
 	s.bytes += e.size
@@ -318,6 +347,6 @@ func (r *result) Pages() int                   { return r.e.pages }
 func (r *result) Engine() office.EngineInfo    { return r.e.engine }
 func (r *result) Release()                     { r.once.Do(func() { r.s.release(r.e) }) }
 
-// MissingFonts is not reported yet: the font scan of DH-ADR-LIBREOFFICEKIT-2
-// is a later step, so the list is empty.
-func (r *result) MissingFonts() []string { return nil }
+// MissingFonts is the report of DH-ADR-LIBREOFFICEKIT-2: families the source's
+// OOXML or ODF parts name that no font in Config.FontDirs supplies.
+func (r *result) MissingFonts() []string { return slices.Clone(r.e.missing) }
