@@ -76,7 +76,7 @@ interactively (e2e-scenarios.md, D-3).
 
 | Scenario | Step | Lane | Credential | Result |
 | --- | --- | --- | --- | --- |
-| Every DH-S-32 row of `test/harness/acceptance-index.yaml` (`acceptance.S32Rows`) | 32.1..32.17 | wsl / win | none, claude-session, copilot-session, owner-runtime-key | not run (entry refused) |
+| Every DH-S-32 row of `test/harness/acceptance-index.yaml` (`acceptance.S32Rows`) | 32.1..32.11 | wsl / win | none, claude-session, copilot-session, owner-runtime-key | not run (entry refused) |
 
 ## Evidence record (impl.md sec. 7.3)
 
