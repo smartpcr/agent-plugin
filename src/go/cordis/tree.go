@@ -52,10 +52,13 @@ type tree struct {
 	// configHooks are the tree's OnConfig hooks in registration order; guarded by mu.
 	configHooks []*configHook
 
-	// observeCleanup is set by WithCleanupObserver and never changes afterwards.
-	observeCleanup func(CleanupEvent)
-	// observerPanicked is set once a panic of observeCleanup has been logged.
+	// observeCleanup are the observers of WithCleanupObserver in the order given;
+	// set by New and never changed afterwards.
+	observeCleanup []func(CleanupEvent)
+	// observerPanicked is set once a panic of an observer has been logged.
 	observerPanicked atomic.Bool
+	// cleanupSeq numbers the observed cleanups (CleanupEvent.ID).
+	cleanupSeq atomic.Uint64
 }
 
 // TreeOption configures a tree created by New.
@@ -71,7 +74,10 @@ type treeOptions struct {
 // CleanupEvent reports one effect cleanup to the observer of WithCleanupObserver: its
 // start (Done false) or its end (Done true, with the cleanup's error or recovered
 // panic in Err). Fiber is the fiber that owns the effect and Label the effect's label.
+// ID pairs a start with its end: it is unique within the tree and the same on both,
+// so two cleanups of one fiber with one label, running at once, stay apart.
 type CleanupEvent struct {
+	ID    uint64
 	Fiber *Fiber
 	Label string
 	Done  bool
@@ -84,7 +90,8 @@ type CleanupEvent struct {
 // never returns leaves a start without an end. The observer can only read: it cannot
 // cancel, skip or reorder a cleanup. It must return quickly, since the cleanup waits
 // for it; a panic in it is recovered and logged once per tree, and the cleanup
-// proceeds. Given more than once, every observer is called in the order given.
+// proceeds. Given more than once, every observer is called in the order given, each
+// on its own: a panic in one does not keep the event from the ones after it.
 func WithCleanupObserver(observe func(CleanupEvent)) TreeOption {
 	return func(o *treeOptions) {
 		if observe != nil {
@@ -93,31 +100,15 @@ func WithCleanupObserver(observe func(CleanupEvent)) TreeOption {
 	}
 }
 
-// observerFor joins the observers of WithCleanupObserver into one, or nil when there
-// is none.
-func observerFor(observers []func(CleanupEvent)) func(CleanupEvent) {
-	switch len(observers) {
-	case 0:
-		return nil
-	case 1:
-		return observers[0]
-	}
-	return func(event CleanupEvent) {
-		for _, observe := range observers {
-			observe(event)
-		}
-	}
-}
-
-// observeCleanupEvent reports event to the tree's cleanup observer, if any. A panic in
-// the observer is logged on the root's logger the first time only.
+// observeCleanupEvent reports event to each of the tree's cleanup observers, each
+// protected on its own. A panic of an observer is logged on the root's logger the
+// first time only.
 func (t *tree) observeCleanupEvent(event CleanupEvent) {
-	if t.observeCleanup == nil {
-		return
-	}
-	if err := protect(func() error { t.observeCleanup(event); return nil }); err != nil {
-		if t.observerPanicked.CompareAndSwap(false, true) {
-			t.root.Logger().Errorf("cleanup observer failed (logged once): %v", err)
+	for _, observe := range t.observeCleanup {
+		if err := protect(func() error { observe(event); return nil }); err != nil {
+			if t.observerPanicked.CompareAndSwap(false, true) {
+				t.root.Logger().Errorf("cleanup observer failed (logged once): %v", err)
+			}
 		}
 	}
 }

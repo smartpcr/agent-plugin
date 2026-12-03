@@ -112,12 +112,19 @@ func (h *EffectHandle) collect(dispose Disposer) bool {
 // observer (WithCleanupObserver).
 func (h *EffectHandle) release(dispose Disposer) {
 	t := h.fiber.t
-	t.observeCleanupEvent(CleanupEvent{Fiber: h.fiber, Label: h.label})
+	if len(t.observeCleanup) == 0 {
+		if err := protect(dispose); err != nil {
+			h.fiber.ctx.Logger().Error(err)
+		}
+		return
+	}
+	id := t.cleanupSeq.Add(1)
+	t.observeCleanupEvent(CleanupEvent{ID: id, Fiber: h.fiber, Label: h.label})
 	err := protect(dispose)
 	if err != nil {
 		h.fiber.ctx.Logger().Error(err)
 	}
-	t.observeCleanupEvent(CleanupEvent{Fiber: h.fiber, Label: h.label, Done: true, Err: err})
+	t.observeCleanupEvent(CleanupEvent{ID: id, Fiber: h.fiber, Label: h.label, Done: true, Err: err})
 }
 
 // spawn runs fn on a new goroutine as the effect's pending acquisition, the one run

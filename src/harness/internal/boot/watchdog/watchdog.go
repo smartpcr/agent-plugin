@@ -9,8 +9,11 @@
 package watchdog
 
 import (
+	"bytes"
 	"fmt"
+	"runtime"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -32,10 +35,13 @@ type wallClock struct{}
 func (wallClock) Now() time.Time                         { return time.Now() }
 func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// Event is one start (Done false) or end (Done true) of an effect cleanup. Its
-// fields are those of cordis.CleanupEvent, in the same order, so the tree's
-// observer converts one with Event(e).
+// Event is one start (Done false) or end (Done true) of an effect cleanup, as the
+// tree's cleanup observer (cordis.CleanupEvent) reports it. ID pairs an end with its
+// start. With ID zero an end is paired with the latest start of the same fiber and
+// label observed on the same goroutine: the tree reports both on the goroutine that
+// runs the cleanup, and the cleanups of one goroutine nest.
 type Event struct {
+	ID    uint64
 	Fiber *cordis.Fiber
 	Label string
 	Done  bool
@@ -77,8 +83,8 @@ func (r Report) String() string {
 	return fmt.Sprintf("%s returned after %s", r.Name(), running)
 }
 
-// Options configure a watchdog. Every callback is called outside the watchdog's lock
-// and must return quickly.
+// Options configure a watchdog. Every callback is called outside the watchdog's lock,
+// must return quickly and must not call Close.
 type Options struct {
 	// Clock measures running time; nil is wall time.
 	Clock Clock
@@ -104,6 +110,11 @@ type Watchdog struct {
 	armed    time.Time // due time of the armed timer; zero when none is armed
 	closed   bool
 
+	// deliver is held for reading while a callback runs and for writing by Close, so
+	// no callback runs once Close has returned; silenced is set under it by Close.
+	deliver  sync.RWMutex
+	silenced bool
+
 	wake chan struct{}
 	stop chan struct{}
 	done chan struct{}
@@ -112,11 +123,13 @@ type Watchdog struct {
 // cleanup is one in-flight cleanup: an effect of a fiber whose start was observed
 // and whose end was not yet.
 type cleanup struct {
-	fiber    *cordis.Fiber
-	label    string
-	started  time.Time
-	due      time.Time // next report
-	reported bool
+	id        uint64
+	goroutine uint64 // observing goroutine, for an event without ID
+	fiber     *cordis.Fiber
+	label     string
+	started   time.Time
+	due       time.Time // next report
+	reported  bool
 }
 
 // New returns a running watchdog.
@@ -138,9 +151,13 @@ func (w *Watchdog) Observe(e Event) {
 	if e.Fiber == nil {
 		return
 	}
+	var g uint64
+	if e.ID == 0 {
+		g = goroutineID()
+	}
 	if !e.Done {
 		now := w.o.Clock.Now()
-		c := &cleanup{fiber: e.Fiber, label: e.Label, started: now, due: now.Add(w.o.Limit)}
+		c := &cleanup{id: e.ID, goroutine: g, fiber: e.Fiber, label: e.Label, started: now, due: now.Add(w.o.Limit)}
 		w.mu.Lock()
 		w.inflight = append(w.inflight, c)
 		nudge := !w.closed && (w.armed.IsZero() || c.due.Before(w.armed))
@@ -154,7 +171,14 @@ func (w *Watchdog) Observe(e Event) {
 		return
 	}
 	w.mu.Lock()
-	i := slices.IndexFunc(w.inflight, func(c *cleanup) bool { return c.fiber == e.Fiber && c.label == e.Label })
+	var i int
+	if e.ID != 0 {
+		i = slices.IndexFunc(w.inflight, func(c *cleanup) bool { return c.id == e.ID })
+	} else {
+		i = lastIndex(w.inflight, func(c *cleanup) bool {
+			return c.id == 0 && c.goroutine == g && c.fiber == e.Fiber && c.label == e.Label
+		})
+	}
 	if i < 0 {
 		w.mu.Unlock()
 		return
@@ -165,7 +189,22 @@ func (w *Watchdog) Observe(e Event) {
 	if c.reported && w.o.Returned != nil {
 		r := w.report(c, w.o.Clock.Now())
 		r.Returned, r.Err = true, e.Err
-		w.o.Returned(r)
+		w.call(func() { w.o.Returned(r) })
+	}
+}
+
+// ObserveCleanup is Observe for the tree's cleanup observer:
+// cordis.WithCleanupObserver(w.ObserveCleanup).
+func (w *Watchdog) ObserveCleanup(e cordis.CleanupEvent) {
+	w.Observe(Event{Fiber: e.Fiber, Label: e.Label, Done: e.Done, Err: e.Err})
+}
+
+// call runs a callback unless Close has begun; Close waits for one running.
+func (w *Watchdog) call(callback func()) {
+	w.deliver.RLock()
+	defer w.deliver.RUnlock()
+	if !w.silenced {
+		callback()
 	}
 }
 
@@ -184,9 +223,13 @@ func (w *Watchdog) Stuck() []Report {
 	return reports
 }
 
-// Close stops the timer and waits for it. Observe still records after Close, and
-// Stuck still lists, but nothing is reported any more.
+// Close stops the timer and waits for it and for any callback running. Observe
+// still records after Close, and Stuck still lists, but once Close has returned no
+// callback is called any more.
 func (w *Watchdog) Close() {
+	w.deliver.Lock()
+	w.silenced = true
+	w.deliver.Unlock()
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
@@ -258,7 +301,8 @@ func (w *Watchdog) fire() {
 		return
 	}
 	for _, c := range due {
-		w.o.Stuck(w.report(c, now))
+		r := w.report(c, now)
+		w.call(func() { w.o.Stuck(r) })
 	}
 }
 
@@ -297,4 +341,25 @@ func (w *Watchdog) report(c *cleanup, now time.Time) Report {
 		r.Entry = w.o.EntryOf(c.fiber)
 	}
 	return r
+}
+
+func lastIndex(cs []*cleanup, match func(*cleanup) bool) int {
+	for i := len(cs) - 1; i >= 0; i-- {
+		if match(cs[i]) {
+			return i
+		}
+	}
+	return -1
+}
+
+// goroutineID is the id of the calling goroutine, from the first line of its stack
+// ("goroutine 42 [running]:").
+func goroutineID() uint64 {
+	var buf [64]byte
+	b := bytes.TrimPrefix(buf[:runtime.Stack(buf[:], false)], []byte("goroutine "))
+	if i := bytes.IndexByte(b, ' '); i >= 0 {
+		b = b[:i]
+	}
+	id, _ := strconv.ParseUint(string(b), 10, 64)
+	return id
 }

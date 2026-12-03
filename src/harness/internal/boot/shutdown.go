@@ -3,14 +3,17 @@ package boot
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
@@ -30,7 +33,8 @@ func forceReserve(budget time.Duration) time.Duration {
 // returns within budget on the clock: one deadline for the whole operation. A
 // clean unload returns status. When the cleanups still run at budget minus the
 // forced-stop reserve, or an Interrupted stop arrives during the wait, the
-// watchdog's stuck cleanups are printed, every registered process tree is killed
+// watchdog's stuck cleanups and a goroutine dump are printed, every registered
+// process tree is killed
 // (even one a cleanup is stopping gracefully), and the status is 124 whatever the
 // stop asked for: a fatal report written before stays written.
 func (s *State) shutdown(status int, budget time.Duration) int {
@@ -82,6 +86,7 @@ func (s *State) shutdown(status int, budget time.Duration) int {
 	if s.Ring != nil {
 		_, _ = fmt.Fprint(s.Ring, b.String())
 	}
+	_, _ = fmt.Fprintf(s.Stderr, "dsh: goroutines at the forced stop:\n%s\n", goroutines())
 	s.stopProcesses(ctx)
 	select {
 	case <-done:
@@ -118,22 +123,49 @@ func (s *State) stopProcesses(ctx context.Context) (overran bool) {
 	return ctx.Err() != nil
 }
 
+// goroutines is the stack of every goroutine, at most 4 MiB of it.
+func goroutines() []byte {
+	buf := make([]byte, 64<<10)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) || len(buf) >= 4<<20 {
+			return buf[:n]
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+}
+
 // tree is the live cordis tree: the root, the loader, the process registry and the
-// watchdog. Status notifications are delivered only once a disposal returns, so the
-// watchdog records every fiber and the labels of its effects as it becomes active,
-// and Stuck reads the live state of each.
+// cleanup watchdog (DH-D-BOOT-8), the root's cleanup observer, which names each
+// cleanup still running after the CleanupWarnAfter limit in the log. Status
+// notifications are delivered only once a disposal returns, so the tree also records
+// every fiber and the labels of its effects as it becomes active: Stuck falls back
+// to the live state of each when no cleanup is in flight (a fiber still waiting for
+// an acquisition).
 type tree struct {
 	root   *cordis.Context
-	svc    *loader.Service
+	svc    atomic.Pointer[loader.Service]
 	procs  *subprocess.Registry
+	dog    *watchdog.Watchdog
 	remove func()
 
 	mu     sync.Mutex
 	fibers map[*cordis.Fiber][]string // effect labels when last active
 }
 
-func newTree(root *cordis.Context, procs *subprocess.Registry) *tree {
-	t := &tree{root: root, procs: procs, fibers: map[*cordis.Fiber][]string{}}
+// newTree creates the root with options and the watchdog as its cleanup observer.
+// The watchdog reports to log (nil drops the reports) after limit on wall time: its
+// timer is no bound of the boot, so it stays off the boot clock.
+func newTree(log func(string), limit time.Duration, options ...cordis.TreeOption) *tree {
+	t := &tree{fibers: map[*cordis.Fiber][]string{}}
+	report := func(r watchdog.Report) {
+		if log != nil {
+			log("boot: watchdog: " + r.String() + "\n")
+		}
+	}
+	t.dog = watchdog.New(watchdog.Options{Limit: limit, EntryOf: t.entryID, Stuck: report, Returned: report})
+	root := cordis.New(append(options, cordis.WithCleanupObserver(t.dog.ObserveCleanup))...)
+	t.root = root
 	t.remove = root.Internal().OnStatus(func(f *cordis.Fiber, _, next cordis.FiberState) {
 		var labels []string
 		if next == cordis.Active {
@@ -159,18 +191,39 @@ func newTree(root *cordis.Context, procs *subprocess.Registry) *tree {
 
 func (t *tree) Unload() {
 	t.root.Dispose()
+	t.dog.Close()
 	if t.remove != nil {
 		t.remove()
 	}
 }
 
+// entryID is the loader entry id of f, "" when f is no entry's or before the loader
+// is mounted.
+func (t *tree) entryID(f *cordis.Fiber) string {
+	if svc := t.svc.Load(); svc != nil {
+		if entry := svc.EntryOf(f); entry != nil {
+			return entry.ID()
+		}
+	}
+	return ""
+}
+
 func (t *tree) Processes() *subprocess.Registry { return t.procs }
 
-// Stuck lists the entries unloading (any not yet disposed before the unload reached
-// one), with the effects they held, as
-// "<id> (<component>): <effect>, ...". With no entry among them it lists the other
-// fibers not yet disposed.
+// Stuck lists the watchdog's in-flight cleanups, innermost only, as
+// `cleanup "<label>" of entry <id> (<component>) has not returned for <d>`. With
+// none in flight it lists the entries unloading (any not yet disposed before the
+// unload reached one), with the effects they held, as
+// "<id> (<component>): <effect>, ...", and with no entry among them the other fibers
+// not yet disposed.
 func (t *tree) Stuck() []string {
+	var cleanups []string
+	for _, r := range t.dog.Stuck() {
+		cleanups = append(cleanups, r.String())
+	}
+	if len(cleanups) > 0 {
+		return cleanups
+	}
 	t.mu.Lock()
 	known := make(map[*cordis.Fiber][]string, len(t.fibers))
 	for f, labels := range t.fibers {
@@ -193,8 +246,8 @@ func (t *tree) Stuck() []string {
 		}
 		name := f.Name()
 		var entry *loader.Entry
-		if t.svc != nil {
-			entry = t.svc.EntryOf(f)
+		if svc := t.svc.Load(); svc != nil {
+			entry = svc.EntryOf(f)
 		}
 		if entry != nil {
 			name = entry.ID() + " (" + name + ")"

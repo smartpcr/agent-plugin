@@ -98,10 +98,10 @@ require (
 	// The cordis port (packages cordis, loader, timer) the harness is built on
 	// (design.md sec. 4.2, DH-ADR-26, RM-4): pinned to a committed revision, never
 	// replaced, so a GOWORK=off release build resolves it from this go.mod and go.sum.
-	github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261120142542-a7caf0f79ab0
+	github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203104206-af7dc491cd52
 	// The SDK module (jsonrpc codec, protocol message types and schema) the harness
 	// serves (design.md sec. 4.2, DH-ADR-26, RM-4): pinned the same way.
-	github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261127083844-3527b3c66344
+	github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203104206-af7dc491cd52
 	// The fixed command tree, help routing and completion scripts of internal/cli
 	// (DH-D-CLI-1): chosen by docs/harness/libs/commander.md section 5
 	// (DH-LIB-COMMANDER); Apache-2.0, links pflag and, on Windows only, mousetrap.

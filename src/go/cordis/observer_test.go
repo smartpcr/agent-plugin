@@ -187,3 +187,62 @@ func TestCleanupObserverPanicIsLoggedOnceAndTheUnloadCompletes(t *testing.T) {
 	Equal(t, 1, len(errorsLogged), fmt.Sprintf("observer failures logged: %v", errorsLogged))
 	True(t, strings.Contains(errorsLogged[0], "observer broke"), errorsLogged[0])
 }
+
+//dsh:test DH-T-CORDIS-15
+func TestCleanupObserversAreIsolatedFromEachOthersPanics(t *testing.T) {
+	recorder := &cleanupRecorder{}
+	logs := &cordis.MemoryExporter{}
+	root := cordis.New(cordis.WithExporters(logs),
+		cordis.WithCleanupObserver(func(cordis.CleanupEvent) { panic("first observer broke") }),
+		cordis.WithCleanupObserver(recorder.observe))
+	fiber := MustWait(t, Must(root.Apply("n", func(ctx *cordis.Context) error {
+		return effectNamed(ctx, "res", func() error { return nil })
+	})))
+	Within(t, "fiber dispose", fiber.Dispose)
+
+	Equal(t, "start n/res,end n/res", strings.Join(recorder.lines("n"), ","),
+		"events seen by the observer after a panicking one")
+	Within(t, "root dispose", root.Dispose)
+	Equal(t, 1, Count(logs, cordis.LevelError), "observer failures logged")
+}
+
+//dsh:test DH-T-CORDIS-15
+func TestCleanupEventIDPairsOverlappingCleanupsWithOneLabel(t *testing.T) {
+	recorder := &cleanupRecorder{}
+	root, _ := quietObserved(recorder.observe)
+	release := make(chan struct{})
+	var first, second *cordis.EffectHandle
+	fiber := MustWait(t, Must(root.Apply("same", func(ctx *cordis.Context) error {
+		var err error
+		if first, err = ctx.Effect("res", func() (cordis.Disposer, error) {
+			return func() error { <-release; return nil }, nil
+		}); err != nil {
+			return err
+		}
+		second, err = ctx.Effect("res", func() (cordis.Disposer, error) { return func() error { return nil }, nil })
+		return err
+	})))
+	disposed := make(chan struct{})
+	go func() { defer close(disposed); first.Dispose() }()
+	Eventually(t, func() bool { _, ok := recorder.find("res", false); return ok }, "the blocked cleanup never started")
+	blocked, _ := recorder.find("res", false)
+	Within(t, "second dispose", second.Dispose)
+
+	recorder.mu.Lock()
+	events := slices.Clone(recorder.events)
+	recorder.mu.Unlock()
+	Equal(t, 3, len(events), "events before release")
+	True(t, events[1].ID != blocked.ID && events[1].ID != 0, "the second cleanup shares the blocked one's ID")
+	True(t, events[2].Done && events[2].ID == events[1].ID, "the second cleanup's end does not carry its start's ID")
+
+	close(release)
+	Within(t, "first dispose", func() { <-disposed })
+	end, _ := recorder.find("res", true)
+	True(t, end.ID == events[1].ID, "first end found is the second cleanup's")
+	recorder.mu.Lock()
+	last := recorder.events[len(recorder.events)-1]
+	recorder.mu.Unlock()
+	True(t, last.Done && last.ID == blocked.ID, "the blocked cleanup's end does not carry its start's ID")
+	Within(t, "fiber dispose", fiber.Dispose)
+	Within(t, "root dispose", root.Dispose)
+}

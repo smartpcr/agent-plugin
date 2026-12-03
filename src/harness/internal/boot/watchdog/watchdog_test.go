@@ -2,6 +2,7 @@ package watchdog
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -65,21 +66,27 @@ func (s *sink) none(t *testing.T, what string) {
 	}
 }
 
-// observedEffect adds an effect whose cleanup reports its start and end to w the way
-// the tree's cleanup observer does (cordis.WithCleanupObserver): immediately before
-// and after the cleanup, on the goroutine that runs it.
-func observedEffect(t *testing.T, ctx *cordis.Context, w *Watchdog, label string, cleanup func() error) {
+// observedRoot is a tree whose cleanup observer is w (DH-D-CORDIS-10).
+func observedRoot(w *Watchdog) *cordis.Context {
+	return cordis.New(cordis.WithExporters(), cordis.WithCleanupObserver(w.ObserveCleanup))
+}
+
+func effect(t *testing.T, ctx *cordis.Context, label string, cleanup func() error) {
 	t.Helper()
-	_, err := ctx.Effect(label, func() (cordis.Disposer, error) {
-		return func() error {
-			w.Observe(Event{Fiber: ctx.Fiber(), Label: label})
-			err := cleanup()
-			w.Observe(Event{Fiber: ctx.Fiber(), Label: label, Done: true, Err: err})
-			return err
-		}, nil
-	})
-	if err != nil {
+	if _, err := ctx.Effect(label, func() (cordis.Disposer, error) { return cleanup, nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// awaitInFlight waits until w lists a cleanup labelled label.
+func awaitInFlight(t *testing.T, w *Watchdog, label string) {
+	t.Helper()
+	deadline := time.Now().Add(wallBound)
+	for !slices.ContainsFunc(w.Stuck(), func(r Report) bool { return r.Label == label }) {
+		if time.Now().After(deadline) {
+			t.Fatalf("cleanup %q never started", label)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -127,14 +134,14 @@ func TestWatchdogNamesAStuckCleanupWhileOtherNodesDispose(t *testing.T) {
 		}})
 	defer w.Close()
 
-	root := quietRoot()
+	root := observedRoot(w)
 	release := make(chan struct{})
 	var released []string
 	var mu sync.Mutex
 	nodes := map[string]*cordis.Fiber{}
 	for _, name := range []string{"a", "b", "c"} {
 		nodes[name] = apply(t, root, name, func(ctx *cordis.Context) error {
-			observedEffect(t, ctx, w, name+" listener", func() error {
+			effect(t, ctx, name+" listener", func() error {
 				if name == "b" {
 					<-release
 				}
@@ -152,6 +159,7 @@ func TestWatchdogNamesAStuckCleanupWhileOtherNodesDispose(t *testing.T) {
 		defer close(stuckDone)
 		nodes["b"].Dispose()
 	}()
+	awaitInFlight(t, w, "b listener")
 	if !clk.BlockUntil(1, wallBound) {
 		t.Fatal("the watchdog armed no timer for the blocked cleanup")
 	}
@@ -200,12 +208,12 @@ func TestWatchdogRepeatsAtDoublingIntervals(t *testing.T) {
 	w := New(Options{Clock: clk, Limit: 5 * time.Second, Stuck: s.onStuck})
 	defer w.Close()
 
-	root := quietRoot()
+	root := observedRoot(w)
 	release := make(chan struct{})
 	laterRan := make(chan struct{})
 	node := apply(t, root, "slow", func(ctx *cordis.Context) error {
-		observedEffect(t, ctx, w, "later", func() error { close(laterRan); return nil })
-		observedEffect(t, ctx, w, "blocks", func() error { <-release; return nil })
+		effect(t, ctx, "later", func() error { close(laterRan); return nil })
+		effect(t, ctx, "blocks", func() error { <-release; return nil })
 		return nil
 	})
 	disposed := make(chan struct{})
@@ -213,9 +221,7 @@ func TestWatchdogRepeatsAtDoublingIntervals(t *testing.T) {
 		defer close(disposed)
 		node.Dispose()
 	}()
-	if !clk.BlockUntil(1, wallBound) {
-		t.Fatal("no timer armed")
-	}
+	awaitInFlight(t, w, "blocks")
 	for _, step := range []time.Duration{5 * time.Second, 5 * time.Second, 10 * time.Second} {
 		if !clk.BlockUntil(1, wallBound) {
 			t.Fatal("no timer armed")
@@ -335,4 +341,101 @@ func TestWallClockDefault(t *testing.T) {
 	case <-time.After(wallBound):
 		t.Fatal("the wall clock's After(0) did not fire")
 	}
+}
+
+// Two cleanups of one fiber with one label run at once: the end of the later one,
+// returning first, leaves the earlier one in the table with its own start.
+func TestWatchdogPairsAnEndWithItsStartByID(t *testing.T) {
+	clk := clock.NewManual(time.Unix(0, 0))
+	s := newSink()
+	w := New(Options{Clock: clk, Limit: 5 * time.Second, Stuck: s.onStuck, Returned: s.onReturned})
+	defer w.Close()
+	root := quietRoot()
+
+	w.Observe(Event{ID: 1, Fiber: root.Fiber(), Label: "conn"})
+	if !clk.BlockUntil(1, wallBound) {
+		t.Fatal("no timer armed")
+	}
+	clk.Advance(5 * time.Second)
+	s.await(t, "the first cleanup at the limit")
+	w.Observe(Event{ID: 2, Fiber: root.Fiber(), Label: "conn"})
+	clk.Advance(time.Second)
+	w.Observe(Event{ID: 2, Fiber: root.Fiber(), Label: "conn", Done: true})
+	s.none(t, "for the unreported second cleanup's return")
+
+	stuck := w.Stuck()
+	if len(stuck) != 1 || stuck[0].Running != 6*time.Second {
+		t.Fatalf("Stuck() = %+v, want the first cleanup, running 6s", stuck)
+	}
+	w.Observe(Event{ID: 1, Fiber: root.Fiber(), Label: "conn", Done: true, Err: errors.New("reset")})
+	s.await(t, "the first cleanup's return")
+	s.mu.Lock()
+	returned := s.returned
+	s.mu.Unlock()
+	if len(returned) != 1 || returned[0].String() != `cleanup "conn" of root returned after 6s: reset` {
+		t.Fatalf("returned reports %v", returned)
+	}
+	within(t, "root dispose", root.Dispose)
+}
+
+// A cleanup reported stuck that returns after Close is not reported again, and
+// Close waits for a callback already running.
+func TestWatchdogReportsNothingOnceClosed(t *testing.T) {
+	clk := clock.NewManual(time.Unix(0, 0))
+	s := newSink()
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	w := New(Options{Clock: clk, Limit: time.Second, Returned: s.onReturned, Stuck: func(r Report) {
+		once.Do(func() { close(entered); <-unblock })
+		s.onStuck(r)
+	}})
+	root := quietRoot()
+	w.Observe(Event{ID: 7, Fiber: root.Fiber(), Label: "late"})
+	if !clk.BlockUntil(1, wallBound) {
+		t.Fatal("no timer armed")
+	}
+	clk.Advance(time.Second)
+	<-entered
+	closed := make(chan struct{})
+	go func() { defer close(closed); w.Close() }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a callback was running")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(unblock)
+	s.await(t, "the running stuck report")
+	within(t, "close", func() { <-closed })
+
+	w.Observe(Event{ID: 7, Fiber: root.Fiber(), Label: "late", Done: true})
+	s.none(t, "after Close")
+	if stuck := w.Stuck(); len(stuck) != 0 {
+		t.Fatalf("Stuck() after the end = %+v", stuck)
+	}
+	within(t, "root dispose", root.Dispose)
+}
+
+// Without an ID, two cleanups of one fiber with one label running at once on two
+// goroutines stay apart: each end is paired with the start of its own goroutine.
+func TestWatchdogPairsAnEndWithoutIDOnItsGoroutine(t *testing.T) {
+	clk := clock.NewManual(time.Unix(0, 0))
+	w := New(Options{Clock: clk, Limit: time.Hour})
+	defer w.Close()
+	root := quietRoot()
+
+	w.Observe(Event{Fiber: root.Fiber(), Label: "ctx.Use()"})
+	clk.Advance(time.Second)
+	within(t, "a start and end on another goroutine", func() {
+		w.Observe(Event{Fiber: root.Fiber(), Label: "ctx.Use()"})
+		w.Observe(Event{Fiber: root.Fiber(), Label: "ctx.Use()", Done: true})
+	})
+	clk.Advance(time.Second)
+	if stuck := w.Stuck(); len(stuck) != 1 || stuck[0].Running != 2*time.Second {
+		t.Fatalf("Stuck() = %+v, want the first cleanup, running 2s", stuck)
+	}
+	w.Observe(Event{Fiber: root.Fiber(), Label: "ctx.Use()", Done: true})
+	if stuck := w.Stuck(); len(stuck) != 0 {
+		t.Fatalf("Stuck() after both ends = %+v", stuck)
+	}
+	within(t, "root dispose", root.Dispose)
 }
