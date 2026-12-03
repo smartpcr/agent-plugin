@@ -82,9 +82,13 @@ func RefreshOnChange(ctx *cordis.Context, dir string, store *secret.Store) (*cor
 }
 
 // SelectKeys is the key backend of a store in dir for backend, over ring. An
-// explicit "keychain" fails closed when ring does not work; "auto" falls back to
-// the key file, as it does for a store that already keeps its key in one (its
-// envelope is sealed for protection "file").
+// explicit "keychain" fails closed when ring does not work. "auto" honours the
+// protection an existing store's envelope records: "keychain" fails closed when
+// ring does not work (a transiently unreachable keychain must never read as a
+// lost key the operator is told to reset), and "file" uses the key file even
+// when store.key is gone (so Stat diagnoses the missing file, not a missing
+// keychain item). Only without a readable store does "auto" choose: the key file
+// when one is present or ring does not work, the keychain otherwise.
 func SelectKeys(backend, dir string, ring keychain.Ring) (Keys, error) {
 	switch backend {
 	case BackendFile:
@@ -95,6 +99,19 @@ func SelectKeys(backend, dir string, ring keychain.Ring) (Keys, error) {
 		}
 		return keychain.Key(ring, dir), nil
 	case "", BackendAuto:
+		// An unreadable or undecodable envelope is left for the store's own
+		// reads to report; selection falls through to the absent-store choice.
+		if protection, ok, err := storedProtection(dir); err == nil && ok {
+			switch protection {
+			case keychain.Protection:
+				if err := keychain.Probe(ring); err != nil {
+					return nil, err
+				}
+				return keychain.Key(ring, dir), nil
+			case ProtectionFile:
+				return KeyFile(dir), nil
+			}
+		}
 		if _, err := os.Lstat(filepath.Join(dir, KeyFileName)); err == nil {
 			return KeyFile(dir), nil
 		}
@@ -111,19 +128,27 @@ func SelectKeys(backend, dir string, ring keychain.Ring) (Keys, error) {
 // "keychain". An absent store, or one sealed with its key in store.key, leaves
 // ring untouched, so a host whose keychain does not work is never contacted.
 func ForgetKeychainKey(ctx context.Context, dir string, ring keychain.Ring) error {
-	b, err := os.ReadFile(filepath.Join(dir, StoreFileName))
+	protection, ok, err := storedProtection(dir)
+	if err != nil || !ok || protection != keychain.Protection {
+		return err
+	}
+	return keychain.Key(ring, dir).Delete(ctx)
+}
+
+// storedProtection is the protection recorded in the envelope of the store in
+// dir; ok is false when there is no store.
+func storedProtection(dir string) (protection string, ok bool, err error) {
+	path := filepath.Join(dir, StoreFileName)
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return "", false, nil
 	}
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	var env envelope
 	if err := json.Unmarshal(b, &env); err != nil {
-		return fmt.Errorf("%s: %w", filepath.Join(dir, StoreFileName), err)
+		return "", false, fmt.Errorf("%s: %w", path, err)
 	}
-	if env.Protection != keychain.Protection {
-		return nil
-	}
-	return keychain.Key(ring, dir).Delete(ctx)
+	return env.Protection, true, nil
 }
