@@ -4,8 +4,9 @@
 // the committed routes.golden with a live forgery probe of every Action route
 // (M3-C-2), prompt idempotency over a real loopback listener with cookie
 // admission and a SQLite store in a temp dir (TC-05s), the session
-// page drawing safe transcript text (Stage 4.3, H-8), and skill completions held open while
-// file completions answer a fake file source (H-6).
+// page drawing safe transcript text (Stage 4.3, H-8), and skill completions
+// answering a fake skill source with each skill's source class while file
+// completions answer a fake file source (H-6, closed by DH-S-25).
 package e2e
 
 import (
@@ -34,6 +35,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
@@ -183,14 +185,21 @@ func (srtPrompt) Assemble(_ context.Context, in prompt.Input) (prompt.Assembly, 
 
 func (srtPrompt) Render(a prompt.Assembly) (string, error) { return a.Sections[0].Text, nil }
 
-// srtCommands answers completions as host/conversation does; nothing else.
+// srtCommands is conversation commands the completion routes never call.
 type srtCommands struct{ conversation.Commands }
 
-func (srtCommands) Completions(kind, _ string) []string {
-	if kind == conversation.CompletionSkill {
-		return []string{}
-	}
-	return nil
+// srtSkills is a fake skill source that records the prefix it was asked for.
+type srtSkills struct {
+	mu     sync.Mutex
+	prefix string
+	calls  int
+}
+
+func (k *srtSkills) Skills(_ context.Context, _ session.ID, prefix string) ([]sessions.SkillCandidate, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.prefix, k.calls = prefix, k.calls+1
+	return []sessions.SkillCandidate{{Name: "audit", Source: skill.ClassProject}}, nil
 }
 
 // srtFiles is a fake file source that records the prefix it was asked for.
@@ -222,8 +231,9 @@ type srtState struct {
 	listed string
 
 	// in-process scenarios
-	st    *sqlite.Store
-	files *srtFiles
+	st     *sqlite.Store
+	files  *srtFiles
+	skills *srtSkills
 
 	// loopback scenario
 	origin string
@@ -664,15 +674,17 @@ func (s *srtState) drawsTranscript() error {
 	return nil
 }
 
-// --- Scenario: Skill completions held open ---
+// --- Scenario: Skill completions answer from the catalogue ---
 
 func (s *srtState) completionSession(id string) error {
 	r := s.newRoot()
 	s.seed(r, id, "reply")
 	s.files = &srtFiles{}
+	s.skills = &srtSkills{}
 	d := sessions.Deps{
 		Commands: func() (conversation.Commands, bool) { return srtCommands{}, true },
 		Files:    func() (sessions.FileSource, bool) { return s.files, true },
+		Skills:   func() (sessions.SkillSource, bool) { return s.skills, true },
 	}
 	s.routes = s.table(r, d, access.Stores{Sessions: query.New(s.st)}, nil)
 	return nil
@@ -680,20 +692,29 @@ func (s *srtState) completionSession(id string) error {
 
 func (s *srtState) recorded(req string) error { return s.recordedPage(req) }
 
-func (s *srtState) emptyNotAvailable() error {
+func (s *srtState) skillCandidate(name, source string) error {
 	if s.status != http.StatusOK {
 		return fmt.Errorf("answered %d: %s", s.status, s.body)
 	}
-	if strings.Contains(s.body, "<li>") {
-		return fmt.Errorf("skill completions answered candidates:\n%s", s.body)
+	if want := `<li data-source="` + source + `">` + name + `</li>`; !strings.Contains(s.body, want) {
+		return fmt.Errorf("skill completions lack %s:\n%s", want, s.body)
 	}
-	if key := conversation.NotAvailable().Key; !strings.Contains(s.body, `data-notice="`+key+`"`) {
-		return fmt.Errorf("the fragment lacks the %q notice:\n%s", key, s.body)
+	if strings.Contains(s.body, "data-notice") {
+		return fmt.Errorf("skill completions carry a notice:\n%s", s.body)
 	}
 	s.files.mu.Lock()
 	defer s.files.mu.Unlock()
 	if s.files.calls != 0 {
 		return errors.New("skill completions consulted the file source")
+	}
+	return nil
+}
+
+func (s *srtState) askedSkillPrefix(want string) error {
+	s.skills.mu.Lock()
+	defer s.skills.mu.Unlock()
+	if s.skills.calls != 1 || s.skills.prefix != want {
+		return fmt.Errorf("the skill source was asked %d times, last for %q, want once for %q", s.skills.calls, s.skills.prefix, want)
 	}
 	return nil
 }
@@ -768,9 +789,10 @@ func InitializeScenario_dh_s_19_routes_access_event_stream_and_conversation_api_
 	ctx.Step(`^the body draws no model script$`, g0(s.noModelScript))
 	ctx.Step(`^the body draws the user's text escaped and the nodes by seq$`, g0(s.drawsTranscript))
 
-	ctx.Step(`^a session "([^"]+)" with fake conversation commands and a fake file source$`, g1(s.completionSession))
+	ctx.Step(`^a session "([^"]+)" with a fake skill source and a fake file source$`, g1(s.completionSession))
 	ctx.Step(`^"([^"]+)" is recorded$`, g1(s.recorded))
-	ctx.Step(`^it answers 200 with an empty list fragment carrying the "not available yet" key$`, g0(s.emptyNotAvailable))
+	ctx.Step(`^it answers 200 with the skill "([^"]+)" from source "([^"]+)" and no notice$`, g2(s.skillCandidate))
+	ctx.Step(`^the skill source was asked for prefix "([^"]+)"$`, g1(s.askedSkillPrefix))
 	ctx.Step(`^it answers 200 with the candidates "([^"]+)" and "([^"]+)"$`, g2(s.candidates))
 	ctx.Step(`^the file source was asked for prefix "([^"]+)"$`, g1(s.askedPrefix))
 }

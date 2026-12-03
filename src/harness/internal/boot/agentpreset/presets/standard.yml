@@ -2,12 +2,14 @@
 # presets"): the coding agent a session gets when no preset is named. Its children
 # are the persona, the instruction files (context.instructions, DH-D-CONTEXT-2),
 # the six file tools of fs.tools (C35) and the one-shot shell tools of
-# shellexec.tools (C40) and the job controls of tool.jobs (DH-D-JOBS-3); the
-# agent's tool list is
-#   read write edit apply_patch glob grep bash pwsh job_output job_list job_kill
-# Upstream's other standard children (context.clock,
-# skill.filesystem, skill.tool, tool.todo, ...) are added here by the
-# deliverables that build them; the skills child arrives with skill.filesystem.
+# shellexec.tools (C40), the job controls of tool.jobs (DH-D-JOBS-3) and the
+# skill catalogue in context with its skill tool (skill.tool, DH-D-CONTEXT-9);
+# the agent's tool list is
+#   read write edit apply_patch glob grep bash pwsh job_output job_list job_kill skill
+# Upstream's other standard children (context.clock, tool.todo, ...) are added
+# here by the deliverables that build them. The skill catalogue itself
+# (skill.registry, skill.filesystem) is top-level in base.yml, so host routes
+# share it.
 id: standard
 name: Standard
 description: The coding agent with the file and shell tools.
@@ -25,3 +27,4 @@ children:
       applyPatch: true
   shellexec.tools: {}
   tool.jobs: {}
+  skill.tool: {}

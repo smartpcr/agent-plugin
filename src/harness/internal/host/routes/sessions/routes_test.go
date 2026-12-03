@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,6 +13,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
@@ -38,6 +42,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
@@ -223,15 +228,8 @@ func TestTranscriptFailureIsLogged(t *testing.T) {
 	}
 }
 
-// fakeCommands answers completions as host/conversation does; nothing else.
+// fakeCommands is conversation commands that answer nothing.
 type fakeCommands struct{ conversation.Commands }
-
-func (fakeCommands) Completions(kind, _ string) []string {
-	if kind == conversation.CompletionSkill {
-		return []string{}
-	}
-	return nil
-}
 
 type fakeFiles struct{ prefix string }
 
@@ -240,15 +238,79 @@ func (f *fakeFiles) Files(_ context.Context, _ session.ID, prefix string) ([]str
 	return []string{"a/main.go", "a/main_test.go"}, nil
 }
 
-// Skill completions are held open (H-6): an empty list with the not-available-yet
-// key; file completions answer the file source's candidates.
+func userSkill(name string, user bool) skill.Definition {
+	return skill.Definition{Entry: skill.Entry{Candidate: skill.Candidate{Name: name, Description: name, ModelInvocable: true, UserInvocable: user}}}
+}
+
+// projectSkills lists, for the directory looked up, the skills named there.
+type projectSkills map[string][]string
+
+func (p projectSkills) List(_ context.Context, l skill.Lookup) (skill.Observation, error) {
+	o := skill.Observation{}
+	for _, n := range p[l.Dir] {
+		o.Candidates = append(o.Candidates, userSkill(n, true).Candidate)
+	}
+	return o, nil
+}
+
+func (projectSkills) Load(context.Context, skill.Lookup, skill.Candidate) (skill.Body, error) {
+	return skill.Body{}, errors.New("not loaded")
+}
+
+// Completions follow the session's working directory as the workingDirectory
+// fold holds it now -- after a move, live and resumed from the store -- not the
+// directory the session was created in.
+func TestSkillCompletionsFollowTheWorkingDirectory(t *testing.T) {
+	r := root(t)
+	st := must(sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db")))
+	t.Cleanup(func() { _ = st.Close(bg) })
+	svc := session.NewService(r, st, session.Config{})
+	a, b := t.TempDir(), t.TempDir()
+	reg := skill.New(skill.Config{}, nil)
+	must(reg.RegisterProvider(r, projectSkills{a: {"alpha"}, b: {"beta"}}, skill.ProviderOptions{Name: "test.project", Class: skill.ClassProject}))
+	src := sessions.CatalogueSkills(func() (session.Service, bool) { return svc, true }, func() (skill.Registry, bool) { return reg, true })
+	names := func() []string {
+		t.Helper()
+		got := []string{}
+		for _, c := range must(src.Skills(bg, "s1", "")) {
+			got = append(got, c.Name+"@"+string(c.Source))
+		}
+		return got
+	}
+	h := must(svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s1", Cwd: a}}))
+	if got := names(); !slices.Equal(got, []string{"alpha@project"}) {
+		t.Fatalf("before the move: %q", got)
+	}
+	must(h.Append(bg, must(workdir.ChangeType.Draft(workdir.ChangePayload{Directory: b, Workspace: b, Root: b, Cause: workdir.CauseMove}))))
+	if got := names(); !slices.Equal(got, []string{"beta@project"}) {
+		t.Fatalf("live after the move: %q", got)
+	}
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); !slices.Equal(got, []string{"beta@project"}) {
+		t.Fatalf("stored after the move: %q", got)
+	}
+}
+
+// H-6 (step 25.8): skill completions answer the catalogue's user-invocable
+// winners whose name starts with the prefix, each with its source class and no
+// notice; file completions answer the file source's candidates.
 func TestCompletions(t *testing.T) {
 	r := root(t)
-	st, _ := seed(t, r, "reply")
+	st, svc := seed(t, r, "reply")
 	files := &fakeFiles{}
+	reg := skill.New(skill.Config{}, nil)
+	must(reg.RegisterProvider(r, skill.Static(userSkill("review", true), userSkill("reflect", true), userSkill("refit", false), userSkill("lint", true)),
+		skill.ProviderOptions{Name: "test.user", Class: skill.ClassUser}))
+	must(reg.RegisterProvider(r, skill.Static(userSkill("review", true), userSkill("rebase", true)),
+		skill.ProviderOptions{Name: "test.embedded", Class: skill.ClassEmbedded}))
 	d := sessions.Deps{
 		Commands: func() (conversation.Commands, bool) { return fakeCommands{}, true },
 		Files:    func() (sessions.FileSource, bool) { return files, true },
+		Skills: func() (sessions.SkillSource, bool) {
+			return sessions.CatalogueSkills(func() (session.Service, bool) { return svc, true }, func() (skill.Registry, bool) { return reg, true }), true
+		},
 	}
 	routes := table(t, r, d, access.Stores{Sessions: query.New(st)}, nil)
 	get := func(path string) (int, string) {
@@ -256,9 +318,14 @@ func TestCompletions(t *testing.T) {
 		routes.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		return rec.Code, rec.Body.String()
 	}
-	code, body := get("/sessions/s1/completions/skill?q=a")
-	if code != http.StatusOK || strings.Contains(body, "<li>") || !strings.Contains(body, `data-notice="`+conversation.NotAvailable().Key+`"`) {
-		t.Fatalf("skill: %d %s", code, body)
+	code, body := get("/sessions/s1/completions/skill?q=re")
+	items := regexp.MustCompile(`<li[^>]*>[^<]*</li>`).FindAllString(body, -1)
+	want := []string{`<li data-source="embedded">rebase</li>`, `<li data-source="user">reflect</li>`, `<li data-source="user">review</li>`}
+	if code != http.StatusOK || strings.Contains(body, "data-notice") || !slices.Equal(items, want) {
+		t.Fatalf("skill: %d %s; items %q, want %q", code, body, items, want)
+	}
+	if code, body = get("/sessions/s1/completions/skill?q=zz"); code != http.StatusOK || strings.Contains(body, "<li") {
+		t.Fatalf("skill without a match: %d %s", code, body)
 	}
 	code, body = get("/sessions/s1/completions/file?q=a")
 	if code != http.StatusOK || !strings.Contains(body, "<li>a/main.go</li>") || !strings.Contains(body, "<li>a/main_test.go</li>") ||
