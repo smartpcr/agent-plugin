@@ -167,8 +167,9 @@ restart or disposal happened while the update hooks ran.
 
 ```go
 root := cordis.New(
-    cordis.WithExporters(bootExporter), // exactly these exporters; none with no argument
-    cordis.WithStrictConfig(),          // an unknown JSON key or trailing data fails the load
+    cordis.WithExporters(bootExporter),  // exactly these exporters; none with no argument
+    cordis.WithStrictConfig(),           // an unknown JSON key or trailing data fails the load
+    cordis.WithCleanupObserver(observe), // told when each effect cleanup starts and ends
 )
 ```
 
@@ -416,6 +417,13 @@ upstream; tests in `cordis/unload_test.go`):
   registration order; one that does not call `next` short-circuits; an error reaches the
   caller unchanged; a panic in a listener or the terminal is returned as an error naming
   the fiber and wrapping a `*PanicError`. `WaterfallKey` is unchanged.
+- **Cleanup observer** (`DH-D-CORDIS-10`; `cordis/observer_test.go`). The tree option
+  `WithCleanupObserver(func(CleanupEvent))` is called immediately before and after every
+  effect cleanup, including the root's own teardown, outside the tree lock and on the
+  goroutine running the cleanup. The event carries the owning fiber, the effect's label,
+  `Done` and, on the end, the cleanup's error. The observer only reads; a cleanup that
+  never returns leaves a start without an end (the harness watchdog reports it). A panic
+  in the observer is logged once per tree and the cleanup proceeds.
 
 ## Upstream
 
