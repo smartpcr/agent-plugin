@@ -1282,8 +1282,9 @@ func (s *rwsState) legSandbox6() error {
 	if err != nil {
 		return err
 	}
+	bigContent := strings.Repeat("0123456789abcde\n", rwsSandbox6Payload/16)
 	h, err := s.headless(rwsWorld{remote: true, ws: ws, files: true}, s.pinnedEnv(rwsCutEnv+"="+cut), []rwsCall{
-		{"write", map[string]any{"file_path": big, "content": strings.Repeat("0123456789abcde\n", rwsSandbox6Payload/16)}},
+		{"write", map[string]any{"file_path": big, "content": bigContent}},
 		{"write", map[string]any{"file_path": after, "content": "after the cut\n"}},
 	})
 	if err != nil {
@@ -1301,8 +1302,11 @@ func (s *rwsState) legSandbox6() error {
 	if b, err := os.ReadFile(after); err != nil || string(b) != "after the cut\n" {
 		return fmt.Errorf("after.txt holds %q, %v", b, err)
 	}
-	if fi, err := os.Stat(big); err == nil && fi.Size() != rwsSandbox6Payload {
-		return fmt.Errorf("the cut file is torn: %d bytes, want absent or %d", fi.Size(), rwsSandbox6Payload)
+	if b, err := os.ReadFile(big); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("read the cut file: %w", err)
+	} else if err == nil && string(b) != bigContent {
+		got, want := sha256.Sum256(b), sha256.Sum256([]byte(bigContent))
+		return fmt.Errorf("the cut file is torn: %d bytes sha256 %x, want absent or the %d bytes sent (sha256 %x)", len(b), got, len(bigContent), want)
 	}
 	if err := s.killedReceipt(cut); err != nil {
 		return err
