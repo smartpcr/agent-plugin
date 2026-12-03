@@ -34,6 +34,9 @@ type Launch struct {
 	MaxStdout int
 	// Narrate receives standard error line by line.
 	Narrate func(line string)
+	// Grace is the engine's wait between its interrupt and its kill; a
+	// supervisor's own stop must not force the tree before it.
+	Grace time.Duration
 }
 
 // Supervisor starts a run's process tree. The production one goes through

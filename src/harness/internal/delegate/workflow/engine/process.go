@@ -20,7 +20,8 @@ type Processes struct {
 	// Sandbox prepares the launch plan; required.
 	Sandbox sandbox.Service
 	// Grace is world/subprocess's wait between its own rungs when the engine
-	// interrupts the tree.
+	// interrupts the tree; it is raised to the launch's engine grace so the
+	// ladder Interrupt starts never kills before the engine would.
 	Grace time.Duration
 	// Settle bounds the wait for the tree to leave after its forced stop.
 	Settle time.Duration
@@ -53,7 +54,7 @@ func (s *Processes) Launch(ctx context.Context, l Launch) (Tree, error) {
 	p, err := subprocess.Start(context.WithoutCancel(ctx), subprocess.Spec{
 		Argv: l.Argv, Dir: l.Dir, Env: subprocess.Env(l.Env),
 		Stdout: t.out, Stderr: t.errs,
-		Stop:  subprocess.StopPlan{Grace: s.Grace, Settle: s.Settle},
+		Stop:  subprocess.StopPlan{Grace: max(s.Grace, l.Grace), Settle: s.Settle},
 		Drain: s.Drain, Launch: plan, Limits: s.Limits,
 	})
 	if err != nil {

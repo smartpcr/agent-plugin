@@ -682,3 +682,30 @@ func TestCommittedModeEventIsRead(t *testing.T) {
 		}
 	}
 }
+
+// TestRunDirectoryIsBelowTheSessionScratch: under workspace-write the script
+// and its args go below the policy's scratch root, which a confiner that hides
+// the host's temporary directory binds back; the directory goes with the run.
+func TestRunDirectoryIsBelowTheSessionScratch(t *testing.T) {
+	r := newRig(t)
+	scratch := t.TempDir()
+	pol, err := (&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Scratch: scratch}).Resolve(context.Background(), sandbox.Request{Session: owner.Session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := r.req()
+	q.Policy, q.Args = pol, []byte(`[1]`)
+	run, err := r.e.Start(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := r.tree.launch.Argv[len(r.tree.launch.Argv)-1]
+	if filepath.Dir(filepath.Dir(script)) != scratch || !strings.HasPrefix(filepath.Base(filepath.Dir(script)), "dsh-workflow-wf-") {
+		t.Fatalf("script %s is not in a run directory below the scratch %s", script, scratch)
+	}
+	r.tree.exit(0)
+	settled(t, run)
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
+		t.Fatalf("the scratch keeps %v", left)
+	}
+}

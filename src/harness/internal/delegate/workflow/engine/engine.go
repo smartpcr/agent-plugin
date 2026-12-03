@@ -211,6 +211,29 @@ func newID() workflow.RunID {
 	return workflow.RunID("wf-" + hex.EncodeToString(b[:]))
 }
 
+// runParent is where a run's directory goes: a place the confined script
+// reads without widening its policy. A workspace-write confiner may hide the
+// host's temporary directory (bubblewrap mounts a private /tmp and binds back
+// only the write roots), so under workspace-write the directory goes below the
+// session's scratch root, else below its first write root; a read-only or
+// unconfined script reads RunRoot as it is. Below a workspace root the
+// directory is hidden.
+func (e *Engine) runParent(p sandbox.Policy) (dir, prefix string) {
+	if p.IsZero() || p.Mode() != sandbox.WorkspaceWrite {
+		return e.opt.RunRoot, ""
+	}
+	roots := p.WriteRoots()
+	for _, r := range roots {
+		if r.Source == sandbox.SourceScratch {
+			return r.Path, "dsh-workflow-"
+		}
+	}
+	if len(roots) > 0 {
+		return roots[0].Path, ".dsh-workflow-"
+	}
+	return e.opt.RunRoot, ""
+}
+
 // Start validates req, records the run and starts its script. An error means
 // no run exists and nothing was logged; a script that cannot start is a run
 // that ended failed with workflow/start-failed.
@@ -237,7 +260,8 @@ func (e *Engine) Start(ctx context.Context, req workflow.Request) (workflow.Run,
 	defer e.admitting.Done()
 
 	id := newID()
-	dir := filepath.Join(e.opt.RunRoot, string(id))
+	parent, prefix := e.runParent(req.Policy)
+	dir := filepath.Join(parent, prefix+string(id))
 	script := filepath.Join(dir, "workflow"+in.Ext)
 	argsFile := ""
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -280,7 +304,7 @@ func (e *Engine) Start(ctx context.Context, req workflow.Request) (workflow.Run,
 	e.runs[id] = r
 	e.mu.Unlock()
 	tree, err := e.opt.Supervisor.Launch(ctx, Launch{Run: id, Argv: append(slices.Clone(in.Argv), script), Dir: req.Dir,
-		Env: env, Policy: req.Policy, MaxStdout: e.cfg.MaxStdoutBytes, Narrate: r.narrate})
+		Env: env, Policy: req.Policy, MaxStdout: e.cfg.MaxStdoutBytes, Narrate: r.narrate, Grace: e.cfg.Grace})
 	if err != nil {
 		r.settle(workflow.StopFailed, workflow.CodeStartFailed, err, workflow.Cleanup{State: workflow.CleanupComplete})
 		return r, nil

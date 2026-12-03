@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -48,6 +50,8 @@ func interpret(path string) int {
 			return n
 		case "hang":
 			time.Sleep(time.Hour)
+		case "ignore-stop":
+			signal.Ignore(os.Interrupt, syscall.SIGTERM)
 		}
 	}
 	return 0
@@ -80,12 +84,19 @@ func (n *narration) get() []string {
 
 func processEngine(t *testing.T, n *narration) (*engine.Engine, *fakeLog, *calls) {
 	t.Helper()
+	return processEngineWith(t, n, 200*time.Millisecond)
+}
+
+// processEngineWith leaves Processes.Grace zero: the engine's grace, passed
+// with each launch, is the only one in force.
+func processEngineWith(t *testing.T, n *narration, grace time.Duration) (*engine.Engine, *fakeLog, *calls) {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := engine.New(engine.Config{Grace: 200 * time.Millisecond, SettleTimeout: 10 * time.Second, MaxStdoutBytes: 8},
-		engine.Options{Supervisor: &engine.Processes{Sandbox: trustedSandbox{}, Grace: 100 * time.Millisecond,
+	e, err := engine.New(engine.Config{Grace: grace, SettleTimeout: 10 * time.Second, MaxStdoutBytes: 8},
+		engine.Options{Supervisor: &engine.Processes{Sandbox: trustedSandbox{},
 			Settle: 10 * time.Second, Drain: time.Second},
 			RunRoot: t.TempDir(), OnNarrate: n.add,
 			Interpreters: []engine.Interpreter{{Name: "test", Argv: []string{self}, Ext: ".txt"}}})
@@ -157,5 +168,30 @@ func TestProcessCancelStopsTheTree(t *testing.T) {
 	}
 	if got := rec.get(); len(got) == 0 || got[0] != "revoke" {
 		t.Fatalf("the token was not revoked first: %v", got)
+	}
+}
+
+// TestProcessStopKeepsTheEngineGrace is the regression for the two ladders: a
+// script that ignores the polite stop is not killed before the engine's grace,
+// although Processes was given no grace of its own.
+func TestProcessStopKeepsTheEngineGrace(t *testing.T) {
+	const grace = 800 * time.Millisecond
+	e, log, rec := processEngineWith(t, &narration{}, grace)
+	run, err := e.Start(context.Background(), processReq(log, rec, "ignore-stop\nerr up\nhang\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the script running", func() bool { return run.Info().State == workflow.StateRunning })
+	time.Sleep(100 * time.Millisecond) // let the script install its signal mask
+	began := time.Now()
+	if err := e.Cancel(context.Background(), owner, run.Info().ID, errors.New("the user stopped it")); err != nil {
+		t.Fatal(err)
+	}
+	res := settled(t, run)
+	if took := time.Since(began); took < grace {
+		t.Fatalf("the tree was gone %s after the interrupt, before the %s grace", took, grace)
+	}
+	if res.Stop != workflow.StopCancelled || res.Cleanup.State != workflow.CleanupComplete {
+		t.Fatalf("result %+v", res)
 	}
 }

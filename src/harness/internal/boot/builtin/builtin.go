@@ -25,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	teamtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools"
 	workflowengine "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine"
+	workflowtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
@@ -267,7 +268,7 @@ func Team() []catalog.Item {
 // Workflow is the workflow family's items (A11): the foreground workflow engine
 // (DH-D-PTC-2); optional.yml covers it until a shipped preset mounts the tools
 // that use it.
-func Workflow() []catalog.Item { return []catalog.Item{workflowengine.Item()} }
+func Workflow() []catalog.Item { return []catalog.Item{workflowengine.Item(), workflowtools.Item()} }
 
 // LLM is the llm family's items: the runtime, the claude-code and DeepSeek route
 // items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),

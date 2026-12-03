@@ -101,3 +101,4 @@ wire.acp                    A20   -                         -                   
 wire.sdk                    A20   -                         human.interactions,human.approval                -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                       -     all
 workflow.engine             A11   engine.Config             workflow.engine                                  -     all
+workflow.tools              A11   tools.Config              -                                                -     all
