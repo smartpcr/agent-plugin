@@ -136,10 +136,12 @@ func (c *Channel) Shutdown(ctx context.Context) error {
 	c.mu.Lock()
 	c.closed = true
 	c.mu.Unlock()
-	c.drainOnce.Do(func() { close(c.drain) })
+	// Without a drain the context ends before the drain signal is visible, so
+	// the goroutine cannot take the queue as a drain batch and send it.
 	if ctx.Err() != nil {
 		c.cancel(herr.New(ReasonClosed, "closed without a drain"))
 	}
+	c.drainOnce.Do(func() { close(c.drain) })
 	select {
 	case <-c.done:
 	case <-ctx.Done():
@@ -366,9 +368,21 @@ func (c *Channel) post(payload []byte) (Status, int) {
 			}
 			c.log.Warn("otlplog: network error, retrying")
 		default:
-			data, _ := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
+			data, rerr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
 			_ = resp.Body.Close()
 			code := resp.StatusCode
+			if rerr != nil {
+				// A stalled or truncated answer is no acknowledgement.
+				if c.ctx.Err() != nil {
+					return Cancelled, 0
+				}
+				if ctx.Err() != nil {
+					c.log.Warn("otlplog: request deadline passed reading the response")
+					return Failed, 0
+				}
+				c.log.Warn("otlplog: response unreadable, retrying", "status", code)
+				break
+			}
 			if code >= 200 && code < 300 {
 				rejected := partialRejected(data)
 				if rejected > 0 {

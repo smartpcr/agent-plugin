@@ -30,6 +30,12 @@ type Reply struct {
 	// Hold, when set, delays the reply until it is closed (or the client
 	// cancels the request).
 	Hold <-chan struct{}
+	// Short declares Short more body bytes than are sent, so the connection
+	// ends mid-body (a truncated acknowledgement).
+	Short int
+	// StallBody sends the status, headers and Body, then holds the rest of
+	// the body until the client cancels the request.
+	StallBody bool
 }
 
 // Partial is a success reply reporting n rejected records.
@@ -190,9 +196,25 @@ func (s *Sink) serve(w http.ResponseWriter, r *http.Request) {
 	if status == 0 {
 		status = http.StatusOK
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(reply.Body)))
+	if reply.StallBody && reply.Short == 0 {
+		reply.Short = 1
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(reply.Body)+reply.Short))
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, reply.Body)
+	if reply.StallBody {
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+			s.mu.Lock()
+			s.reqs[i].Cancelled = true
+			s.notifyLocked()
+			s.mu.Unlock()
+		case <-s.stop:
+		}
+	}
 }
 
 func (s *Sink) notifyLocked() {

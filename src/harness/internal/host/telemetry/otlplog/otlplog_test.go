@@ -4,16 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"math"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/otlpsink"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -282,17 +287,153 @@ func TestCancelledShutdownSendsNothing(t *testing.T) {
 	var got outcomes
 	o := otlplog.Defaults(r.sink.Endpoint())
 	o.FlushInterval, o.OnBatch = time.Hour, got.add
-	ch := r.open(t, o)
-	ch.Emit(otlplog.Record{Body: "a"})
-	ch.Emit(otlplog.Record{Body: "b"})
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_ = ch.Shutdown(ctx)
-	if n := len(r.sink.Requests()); n != 0 {
-		t.Errorf("%d requests after a cancelled shutdown", n)
+	// Many rounds so the goroutine, woken by each Emit, races the shutdown.
+	for range 200 {
+		ch, err := r.svc.Open(r.p, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch.Emit(otlplog.Record{Body: "a"})
+		ch.Emit(otlplog.Record{Body: "b"})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_ = ch.Shutdown(ctx)
 	}
-	if out := got.get(); len(out) != 1 || out[0].Status != otlplog.Cancelled || out[0].Records != 2 {
-		t.Errorf("outcomes %+v, want one cancelled run of 2", out)
+	if n := len(r.sink.Requests()); n != 0 {
+		t.Errorf("%d requests after cancelled shutdowns", n)
+	}
+	if n := got.records(otlplog.Cancelled); n != 400 {
+		t.Errorf("%d records reported cancelled, want 400", n)
+	}
+}
+
+func TestStalledOrTruncatedAcknowledgementIsNotDelivered(t *testing.T) {
+	r := newRig(t, otlpsink.Reply{StallBody: true, Body: `{"partialSuccess":{`},
+		otlpsink.Reply{Short: 50, Body: `{}`}, otlpsink.Reply{})
+	var got outcomes
+	o := otlplog.Defaults(r.sink.Endpoint())
+	o.MaxBatchRecords, o.RequestTimeout, o.OnBatch = 1, 300*time.Millisecond, got.add
+	ch := r.open(t, o)
+	ch.Emit(otlplog.Record{Body: "stalled"})
+	ch.Emit(otlplog.Record{Body: "truncated then retried"})
+	drain(t, ch)
+	out := got.get()
+	if len(out) != 2 || out[0].Status != otlplog.Failed || out[1].Status != otlplog.Delivered {
+		t.Fatalf("outcomes %+v, want failed (stalled body past the deadline) then delivered", out)
+	}
+	if n := len(r.sink.Requests()); n != 3 {
+		t.Fatalf("%d requests, want 3 (stalled, truncated, retry)", n)
+	}
+	if s := ch.Stats(); s.Delivered != 1 || s.Failed != 1 {
+		t.Fatalf("stats %+v", s)
+	}
+}
+
+func TestOffSwitchCancelsARetryWait(t *testing.T) {
+	r := newRig(t, otlpsink.Reply{Status: 503, RetryAfter: "5"})
+	var got outcomes
+	o := otlplog.Defaults(r.sink.Endpoint())
+	o.MaxBatchRecords, o.OnBatch = 1, got.add
+	ch := r.open(t, o)
+	ch.Emit(otlplog.Record{Body: "busy"})
+	if !r.sink.Wait(5*time.Second, func(q []otlpsink.Request) bool { return len(q) == 1 }) {
+		t.Fatal("no request")
+	}
+	start := time.Now()
+	r.gate.SetOff(true)
+	select {
+	case <-ch.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the retry wait outlived the off-switch")
+	}
+	if time.Since(start) > 3*time.Second || len(r.sink.Requests()) != 1 {
+		t.Fatalf("retried after the switch: %d requests", len(r.sink.Requests()))
+	}
+	if out := got.get(); len(out) != 1 || out[0].Status != otlplog.Cancelled {
+		t.Fatalf("outcomes %+v, want one cancelled", out)
+	}
+}
+
+func TestResourceIsEvaluatedOnceAtTheFirstRecord(t *testing.T) {
+	r := newRig(t)
+	calls := 0
+	o := otlplog.Defaults(r.sink.Endpoint())
+	o.Resource = func() []slog.Attr { calls++; return []slog.Attr{slog.String("service.name", "dsh")} }
+	ch := r.open(t, o)
+	if calls != 0 {
+		t.Fatalf("resource evaluated %d times at open", calls)
+	}
+	ch.Emit(otlplog.Record{Body: "1"})
+	ch.Emit(otlplog.Record{Body: "2"})
+	drain(t, ch)
+	if calls != 1 {
+		t.Fatalf("resource evaluated %d times, want 1", calls)
+	}
+	bad := otlplog.Defaults(r.sink.Endpoint())
+	bad.Resource = func() []slog.Attr { return []slog.Attr{slog.Any("x", struct{}{})} }
+	ch2 := r.open(t, bad)
+	if _, ok := ch2.Emit(otlplog.Record{Body: "x"}); ok || ch2.Stats().Refused != 1 {
+		t.Fatal("a record under an unencodable resource was accepted")
+	}
+}
+
+// The component provides the service over egress; a channel opened under a
+// fiber drains when the fiber unloads.
+func TestComponentChannelDrainsOnUnload(t *testing.T) {
+	r := newRig(t)
+	root := testkit.Tree(t)
+	eg, err := root.Use(r.egrec.Component(), egress.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eg.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := root.Use(otlplog.Component, struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(r.sink.Requests()); n != 0 {
+		t.Fatalf("mounting sent %d requests", n)
+	}
+	var ch *otlplog.Channel
+	o := otlplog.Defaults(r.sink.Endpoint())
+	o.FlushInterval = time.Hour
+	g, err := root.Inject([]string{otlplog.Key.Name()}, func(c *cordis.Context) error {
+		svc, err := otlplog.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		ch, err = svc.NewChannel(c, r.p, o)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	ch.Emit(otlplog.Record{Body: "queued at unload"})
+	if _, ok := ch.Emit(otlplog.Record{Body: strings.Repeat("z", 2*otlplog.OrdinaryMaxRequestBytes)}); ok {
+		t.Fatal("an oversized record was accepted") // its refusal logs through the fiber's logger
+	}
+	g.Dispose()
+	select {
+	case <-ch.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the channel outlived its fiber")
+	}
+	if recs := r.sink.Records(); len(recs) != 1 || recs[0].Body != "queued at unload" {
+		t.Fatalf("sink got %+v, want the queued record drained", recs)
+	}
+	if _, ok := ch.Emit(otlplog.Record{Body: "late"}); ok {
+		t.Fatal("Emit accepted a record after unload")
+	}
+	if it := otlplog.Item(); it.Name != otlplog.Name || it.Component != otlplog.Component {
+		t.Fatalf("item %+v", it)
 	}
 }
 
@@ -325,6 +466,49 @@ func TestEncodingHeadersAndGzip(t *testing.T) {
 		_ = json.Unmarshal([]byte(v), &b)
 		if ja, _ := json.Marshal(a); string(ja) != func() string { jb, _ := json.Marshal(b); return string(jb) }() {
 			t.Errorf("attribute %s = %s, want %s", k, rec.Attributes[k], v)
+		}
+	}
+}
+
+func TestValueKindsSeveritiesAndRetryDate(t *testing.T) {
+	r := newRig(t, otlpsink.Reply{Status: 429, RetryAfter: time.Now().Add(-time.Second).UTC().Format(http.TimeFormat)})
+	o := otlplog.Defaults(r.sink.Endpoint())
+	o.FlushInterval = time.Hour
+	ch := r.open(t, o)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, l := range []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelError} {
+		ch.Emit(otlplog.Record{Body: l.String(), Level: l, Attrs: []slog.Attr{
+			slog.Uint64("u", 3), slog.Duration("d", time.Second), slog.Time("t", at), slog.Float64("f", 2),
+		}})
+	}
+	for name, a := range map[string]slog.Attr{
+		"nan": slog.Float64("f", math.NaN()), "huge": slog.Uint64("u", math.MaxUint64),
+		"nested": slog.Group("g", slog.Group("h", slog.Int("i", 1))),
+	} {
+		if _, ok := ch.Emit(otlplog.Record{Body: name, Attrs: []slog.Attr{a}}); ok {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	drain(t, ch)
+	reqs := r.sink.Requests()
+	if len(reqs) != 2 || len(reqs[1].Records) != 3 {
+		t.Fatalf("%d requests: want a 429 retried by its date, carrying 3 records", len(reqs))
+	}
+	recs := reqs[1].Records
+	for i, want := range []int{5, 9, 17} {
+		if recs[i].Severity != want {
+			t.Errorf("record %d severity %d, want %d", i, recs[i].Severity, want)
+		}
+	}
+	a := recs[0].Attributes
+	if string(a["u"]) != `{"intValue":"3"}` || string(a["d"]) != `{"intValue":"1000000000"}` ||
+		string(a["t"]) != `{"stringValue":"2026-01-02T03:04:05Z"}` || string(a["f"]) != `{"doubleValue":2}` {
+		t.Errorf("attributes %s %s %s %s", a["u"], a["d"], a["t"], a["f"])
+	}
+	for s, want := range map[otlplog.Status]string{otlplog.Delivered: "delivered", otlplog.Failed: "failed",
+		otlplog.Dropped: "dropped", otlplog.Cancelled: "cancelled", 0: "status(0)"} {
+		if s.String() != want {
+			t.Errorf("%d.String() = %q", s, s.String())
 		}
 	}
 }

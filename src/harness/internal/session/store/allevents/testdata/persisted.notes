@@ -58,3 +58,7 @@ workflow/run-start 0->1 sha256:faf1e80bd884aedcf68233c402b07e91a76a875a2a5f0114a
 goal/change 0->1 sha256:4efb59f31e9f24f22a77df002ac350a8b9f5f0ce88df1a593d736f70075aa1a3 initial shape: one change to a session's goal (set, edit, pause, resume, clear, stop), folded into the goal (plan 30.4, DH-D-JOBS-7)
 plan/mode 0->1 sha256:35edc5d194a5e740c0c1991143b0eba6fa9ef5dbd52a8ee9c237d699ab5a346a initial shape: a session entering or leaving plan mode, with who changed it and the reviewed exit call (plan 30.6, DH-D-JOBS-9)
 question/asked 1->1 sha256:da6b6a01322e2a3dcd3c7f557082d53e81d606d1084fd82992b5db7db5f4876d compatible: gained the optional intent and owned (omitempty; plan 30.6 plan review); an older binary's decoder ignores the unknown fields, and a record without them is an ordinary question
+feedback/message-delete 0->1 sha256:90e49a454f1d1f0eb25f7f1b7622663378d2077279dbf226a7404fa92c24be93 initial shape: a message rating removed, local only (impl.md 35.6, DH-D-HUMAN-10)
+feedback/message-put 0->1 sha256:e5af9ff8dc4105ad6ecfa14071a985ec4d86ac542218341755007fec877cfcee initial shape: a message rated up or down with an optional note, local only (impl.md 35.6, DH-D-HUMAN-10)
+feedback/record 0->1 sha256:c94ac7c2795661df893ba999cc917364466e7d130e083fbfbdc99a39f9d0f76e initial shape: a feedback remark recorded or edited, local only (impl.md 35.6, DH-D-HUMAN-10)
+feedback/withdrawn 0->1 sha256:40875ed2400c11972b3a6e105f2c98f8f7ac21e8f4db48f5d16f215e21de2449 initial shape: a feedback remark withdrawn, local only (impl.md 35.6, DH-D-HUMAN-10)

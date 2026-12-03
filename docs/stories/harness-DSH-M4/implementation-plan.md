@@ -560,7 +560,7 @@ storyId: "harness:DSH-M4"
 
 ### Implementation Steps
 - [x] 35.5 DH-D-HOST-5 (C140): `internal/host/telemetry/otlplog` -- own OTLP/HTTP JSON exporter on the standard library with `Emit`, `OnBatch`, `Outcome`, byte bounds and no default destination (NG-M4-8); stopped by the off-switch.
-- [ ] 35.6 DH-D-HUMAN-10 (C141, opens H-15): `internal/human/feedback` -- record, withdraw, rate, list with per-item versions; saved locally only, no upload control reachable (INV-14).
+- [x] 35.6 DH-D-HUMAN-10 (C141, opens H-15): `internal/human/feedback` -- record, withdraw, rate, list with per-item versions; saved locally only, no upload control reachable (INV-14).
 - [x] Add `service:otlp-sink` (`httptest` receiver) to `internal/testkit`.
 - [ ] 35.7 guarded runner: batch `35.7` runs `DH-E-STORE-5`, `DH-E-HUMAN-3`, `DH-E-LLM-6` and `DH-E-STORE-1` (feedback form, M4-I-7) on scratch homes on Windows and Linux with a test vendor account; macOS rows `not run (macos-return-stage)`; record `evidence/DH-S-35.md` and set DH-S-35 `built`.
 
@@ -569,7 +569,7 @@ storyId: "harness:DSH-M4"
 
 ### Test Scenarios
 - [x] Scenario: Exporter bounded by bytes and switched off -- Given the OTLP sink and a 64 KiB batch bound, When 1 MiB of records are emitted and then the off-switch is set, Then each received batch is within the bound and no request reaches the sink after the switch (TC-22) [proof: service:otlp-sink; deps: `httptest` OTLP receiver started by the test]
-- [ ] Scenario: Feedback saved locally with versions -- Given a temp home, When feedback is recorded, edited and withdrawn, Then three versions are stored, the list shows `withdrawn`, and no network call was attempted [proof: service:sqlite-embedded; deps: modernc SQLite temp home; egress fake records zero dials]
+- [x] Scenario: Feedback saved locally with versions -- Given a temp home, When feedback is recorded, edited and withdrawn, Then three versions are stored, the list shows `withdrawn`, and no network call was attempted [proof: service:sqlite-embedded; deps: modernc SQLite temp home; egress fake records zero dials]
 - [ ] Scenario: Guarded 35.7 on Windows and Linux -- Given scratch homes, the OS keychain and a vendor test account, When the batch runs its four scenarios, Then each records `pass` on Windows and Linux with before-and-after listings, and no secret appears in records (secret scan) [proof: service:os-keychain; deps: guarded venue, preflight writes/reads/deletes a probe item; `service:vendor-account` sign-in probe; keyless signed-in route for model calls (M4-C-4)]
 
 ## Stage 6.7: Office Documents through LibreOffice
