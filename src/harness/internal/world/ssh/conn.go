@@ -64,6 +64,22 @@ type Connection struct {
 	// wsPin is the canonical workspace the first helper reported; every later
 	// helper is held to it.
 	wsPin string
+	// dialing is the dial in flight, if any. The dial runs without mu, so
+	// State, Hello, Close and calls on other goroutines never wait behind it;
+	// callers that need a link wait on dialing.done or their own ctx.
+	dialing *flight
+	// life ends when Close is called; stop ends it, cutting short a dial.
+	life context.Context
+	stop context.CancelCauseFunc
+}
+
+// flight is one dial in progress and, once done is closed, its outcome.
+type flight struct {
+	done chan struct{}
+	err  error
+	// retry is set when the dial ended only because its leader's ctx ended;
+	// a waiter then dials under its own ctx instead of taking that error.
+	retry bool
 }
 
 // Open validates cfg and returns a Connection; the first call dials.
@@ -73,7 +89,12 @@ func Open(cfg Config, onState func(State, error)) (*Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Connection{cfg: c, state: StateIdle, onState: onState}, nil
+	life, stop := context.WithCancelCause(context.Background())
+	return &Connection{cfg: c, state: StateIdle, onState: onState, life: life, stop: stop}, nil
+}
+
+func (c *Connection) closedErr() error {
+	return herr.Newf(ReasonClosed, "the ssh world %s is closed", c.cfg.Name)
 }
 
 // Config is the validated configuration.
@@ -143,55 +164,129 @@ func (c *Connection) Connect(ctx context.Context) error {
 }
 
 // link returns the live link or dials a fresh one: up to Reconnect attempts,
-// except that a helper mismatch or a missing ssh is final.
+// except that a helper mismatch or a missing ssh is final. At most one dial runs
+// at a time (single flight) and it runs without mu; other callers wait for it
+// bounded by their own ctx, and Close cancels it.
 func (c *Connection) link(ctx context.Context) (*link, error) {
-	c.mu.Lock()
-	defer c.unlock()
-	if c.closed {
-		return nil, herr.Newf(ReasonClosed, "the ssh world %s is closed", c.cfg.Name)
-	}
-	if c.cur != nil && !c.cur.dead() {
-		return c.cur, nil
-	}
-	if c.cur != nil {
-		c.cur.teardown(context.WithoutCancel(ctx))
-		c.cur = nil
-	}
-	var err error
-	for attempt := range c.cfg.Reconnect {
-		if attempt > 0 {
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.unlock()
+			return nil, c.closedErr()
+		}
+		if c.cur != nil && !c.cur.dead() {
+			l := c.cur
+			c.unlock()
+			return l, nil
+		}
+		if f := c.dialing; f != nil {
+			c.unlock()
 			select {
-			case <-time.After(time.Duration(attempt) * 200 * time.Millisecond):
+			case <-f.done:
 			case <-ctx.Done():
 				return nil, context.Cause(ctx)
 			}
+			if f.err != nil && !f.retry {
+				return nil, f.err
+			}
+			continue
+		}
+		f := &flight{done: make(chan struct{})}
+		c.dialing = f
+		old := c.cur
+		c.cur = nil
+		c.unlock()
+		return c.dial(ctx, f, old)
+	}
+}
+
+// dial runs the reconnect budget for flight f without holding mu, tearing down
+// the dead link old first, and installs the new link unless Close came first.
+func (c *Connection) dial(ctx context.Context, f *flight, old *link) (l *link, err error) {
+	dctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	unhook := context.AfterFunc(c.life, func() { cancel(c.closedErr()) })
+	defer unhook()
+	finish := func() {
+		c.dialing = nil
+		f.err = err
+		f.retry = err != nil && !c.closed && ctx.Err() != nil
+		close(f.done)
+		c.unlock()
+	}
+	if old != nil {
+		old.teardown(context.WithoutCancel(dctx))
+	}
+	for attempt := range c.cfg.Reconnect {
+		if attempt > 0 {
+			var stopped error
+			select {
+			case <-time.After(time.Duration(attempt) * 200 * time.Millisecond):
+			case <-dctx.Done():
+				stopped = context.Cause(dctx)
+			}
+			if stopped != nil {
+				err = stopped
+				break
+			}
+		}
+		c.mu.Lock()
+		if c.closed {
+			c.unlock()
+			err = c.closedErr()
+			break
 		}
 		c.setState(StateConnecting, nil)
 		c.dials++
-		var l *link
-		l, err = dial(ctx, c.cfg, c.wsPin)
+		wsPin := c.wsPin
+		c.unlock()
+		l, err = dial(dctx, c.cfg, wsPin)
 		if err == nil {
-			c.cur = l
-			if c.wsPin == "" {
-				c.wsPin = l.hello.Workspace
-			}
-			c.setState(StateReady, nil)
-			go c.watch(l)
-			// Reconciliation reports, never replays: the lost instances already
-			// stopped their programs; the receipts only say how that went.
-			if h := l.hello; (len(h.Lost) > 0 || len(h.ReceiptProblems) > 0) && c.cfg.OnLost != nil {
-				done := make(chan struct{})
-				c.reconciling = append(slices.DeleteFunc(c.reconciling, isClosed), done)
-				go c.reconcile(l, h.Lost, h.ReceiptProblems, done)
-			}
-			return l, nil
+			break
 		}
-		if herr.Has(err, ReasonHelperMismatch) || herr.Has(err, ReasonUnavailable) || herr.Has(err, ReasonUnsupportedRemote) || ctx.Err() != nil {
+		if dctx.Err() != nil {
+			if cause := context.Cause(dctx); herr.Has(cause, ReasonClosed) {
+				err = cause
+			}
+			break
+		}
+		if herr.Has(err, ReasonHelperMismatch) || herr.Has(err, ReasonUnavailable) || herr.Has(err, ReasonUnsupportedRemote) {
 			break
 		}
 	}
-	c.setState(StateLost, err)
-	return nil, err
+	c.mu.Lock()
+	if err == nil && l == nil {
+		err = herr.Newf(ReasonConnectFailed, "no dial attempt to %s was allowed", c.cfg.Name)
+	}
+	if err == nil && c.closed {
+		l0 := l
+		l, err = nil, c.closedErr()
+		finish()
+		l0.teardown(context.WithoutCancel(dctx))
+		return nil, err
+	}
+	if err != nil {
+		if !c.closed {
+			c.setState(StateLost, err)
+		}
+		finish()
+		return nil, err
+	}
+	c.cur = l
+	if c.wsPin == "" {
+		c.wsPin = l.hello.Workspace
+	}
+	c.setState(StateReady, nil)
+	go c.watch(l)
+	// Reconciliation reports, never replays: the lost instances already
+	// stopped their programs; the receipts only say how that went.
+	if h := l.hello; (len(h.Lost) > 0 || len(h.ReceiptProblems) > 0) && c.cfg.OnLost != nil {
+		done := make(chan struct{})
+		c.reconciling = append(slices.DeleteFunc(c.reconciling, isClosed), done)
+		go c.reconcile(l, h.Lost, h.ReceiptProblems, done)
+	}
+	finish()
+	return l, nil
 }
 
 // reconcile tells OnLost what the hello of l reported and then acknowledges
@@ -249,18 +344,29 @@ func (c *Connection) Close(ctx context.Context) error {
 		}
 	}
 	c.mu.Lock()
-	defer c.unlock()
 	if c.closed {
+		c.unlock()
 		return nil
 	}
 	c.closed = true
-	var err error
-	if c.cur != nil {
-		err = c.cur.close(ctx)
-		c.cur = nil
-	}
+	c.stop(c.closedErr())
+	f := c.dialing
+	cur := c.cur
+	c.cur = nil
 	c.setState(StateClosed, nil)
-	return err
+	c.unlock()
+	// The in-flight dial sees life end and gives up; wait (bounded by ctx) so
+	// its ssh child is stopped before Close returns.
+	if f != nil {
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+		}
+	}
+	if cur != nil {
+		return cur.close(ctx)
+	}
+	return nil
 }
 
 // call runs one control request on the live link. A failure after the link died
