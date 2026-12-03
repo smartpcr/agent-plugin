@@ -565,7 +565,8 @@ func StageEntryNeeds(stage, step string) []string {
 
 // ReadStageStates derives the StageState of each stage from the evidence records
 // under root and the acceptance index x (M4-C-1):
-//   - closed when its record's status line reads closed;
+//   - closed when its record's status line reads closed (for DH-S-32, and its
+//     ClosureRecord passes S32Ready);
 //   - built when closed, when built-through has reached it, or when its story is
 //     known to the gate, it is a build stage, and its record passes ready --built;
 //   - open steps from its story's obligations (Obligations.OpenSteps). A missing
@@ -581,7 +582,11 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 		if !ok {
 			return nil, fmt.Errorf("%s is not a stage of harness:DSH-M1..M4", stage)
 		}
-		rec, err := readDocument(root, RecordPath(story, stage))
+		var extra []string
+		if stage == s32Stage {
+			extra = append(extra, S32ClosureHeading)
+		}
+		rec, err := readDocument(root, RecordPath(story, stage), extra...)
 		if err != nil {
 			return nil, err
 		}
@@ -589,6 +594,11 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 		n, _ := acceptance.StageNumber(stage)
 		s, known := Stories[story]
 		st.Closed = rec != nil && rec.Status == StatusClosed
+		if st.Closed && stage == s32Stage {
+			// DH-S-32 is closed only on its ClosureRecord of 17 real passes (M4-DOD-3,
+			// M4-C-20); a status line alone does not admit DH-S-39 or DH-S-47.
+			st.Closed = len(S32Ready(rec)) == 0
+		}
 		if st.Closed {
 			st.ClosedAt, _ = strings.CutPrefix(rec.StatusValue, "closed at ")
 			if st.ClosedAt == "closed" {
