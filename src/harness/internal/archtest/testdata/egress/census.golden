@@ -19,6 +19,7 @@ github.com/mark3labs/mcp-go/server	never dials: conn.Serve runs it over host-own
 github.com/mark3labs/mcp-go/tracing	never dials: header propagation over http.Header
 github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	local only: dials the host's control endpoint over a unix socket under the run directory, never a network address
 github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	caller-supplied: Dial requires the caller's http.Client for an HTTP server and refuses nil; the mcp.fleet component supplies egress's client under a sharing permit for the mcp data kind
+github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi	supplied by egress: the vendor search and fetch providers send through egress.Service.Client under a model-request sharing permit (EgressClients); builds no client of its own
 github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard	never dials: classifies addresses and resolves a host through the caller's net.Resolver; its dial guard runs inside egress's dialer
 github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch	supplied by egress: web_fetch sends through egress.Service.Client under a per-origin web-fetch sharing permit, with the web/guard dial guard and a redirect check; builds no client of its own
 github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	never dials: imports net only for net.Resolver and netip address checks of web_fetch's policy; fetching goes through web.service's providers
@@ -36,6 +37,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	nev
 github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	never dials: writes server-sent events to an inbound http.ResponseWriter
 github.com/smartpcr/agent-plugin/src/harness/internal/host/web	never dials: the inbound mux and its security headers
 github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	caller-supplied: Dial requires the caller's http.Client (ErrNoClient without one) and builds none; Accept only answers an inbound upgrade
+github.com/smartpcr/agent-plugin/src/harness/internal/human/account	caller-supplied: the dormant sign-in flow sends through SignInOptions.Clients and builds no client; the Authorizer only supplies a CheckRedirect and parses its loopback callback's address
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit

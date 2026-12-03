@@ -28,7 +28,16 @@ const (
 	ReasonSignInExpired  = herr.Reason("account/sign-in-expired")
 	ReasonSignInBusiness = herr.Reason("account/sign-in-business")
 	ReasonNotLoopback    = herr.Reason("account/callback-not-loopback")
+	// ReasonCancelUncertain is the notice that the vendor may not have heard a
+	// local cancellation; the cancellation itself stands.
+	ReasonCancelUncertain = herr.Reason("account/cancel-uncertain")
 )
+
+// TokenHeader carries the grant to the vendor's account API.
+const TokenHeader = "x-dsh-auth-token"
+
+// DefaultCancelTimeout bounds one remote cancellation.
+const DefaultCancelTimeout = 10 * time.Second
 
 // CallbackPath is where the vendor sends the browser back.
 const CallbackPath = "/oauth/callback"
@@ -54,22 +63,64 @@ type SignInOptions struct {
 	// Open shows the vendor's page in the system browser.
 	Open    func(ctx context.Context, url string) error
 	Timeout time.Duration
+	// CancelTimeout bounds one remote cancellation; 0 is DefaultCancelTimeout.
+	CancelTimeout time.Duration
+	// Notice receives a nonfatal account/cancel-uncertain when the vendor did not
+	// confirm a remote cancellation; nil drops it.
+	Notice func(error)
 }
 
 // SignIn is the vendor's system-browser sign-in (DH-ADR-HUMAN-11): state and
 // PKCE (S256), a loopback callback, one code exchange, and local cancellation as
 // final. It is an authz.Flow keyed by the grant record and stays dormant while
 // sign-in is unavailable (M4-DIS-1).
-type SignIn struct{ o SignInOptions }
+//
+// Remote cancellations run in the background under the flow's lifetime; Close
+// ends that lifetime and joins them.
+type SignIn struct {
+	o    SignInOptions
+	life context.Context
+	stop context.CancelFunc
+	bg   sync.WaitGroup
+}
 
-var _ authz.Flow = (*SignIn)(nil)
+var (
+	_ authz.Flow    = (*SignIn)(nil)
+	_ authz.Revoker = (*SignIn)(nil)
+)
 
 // NewSignIn returns the flow.
 func NewSignIn(o SignInOptions) *SignIn {
 	if o.Timeout <= 0 {
 		o.Timeout = DefaultSignInTimeout
 	}
-	return &SignIn{o: o}
+	if o.CancelTimeout <= 0 {
+		o.CancelTimeout = DefaultCancelTimeout
+	}
+	life, stop := context.WithCancel(context.Background())
+	return &SignIn{o: o, life: life, stop: stop}
+}
+
+// Close waits for pending remote cancellations until ctx ends, then abandons
+// the rest; no new one starts afterwards.
+func (s *SignIn) Close(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { s.bg.Wait(); close(done) }()
+	select {
+	case <-done:
+		s.stop()
+		return nil
+	case <-ctx.Done():
+		s.stop()
+		<-done
+		return ctx.Err()
+	}
+}
+
+// Revoke ends the vendor session of a grant already removed here
+// (authz.Revoker); authz.Service.SignOut retries it a bounded number of times.
+func (s *SignIn) Revoke(ctx context.Context, v secret.Value) error {
+	return s.post(ctx, "/auth-api/v0/users/logout", "logout", nil, map[string]string{TokenHeader: v.Reveal()}, nil)
 }
 
 // Record is the grant the flow writes.
@@ -153,24 +204,51 @@ func expired(ctx context.Context) error {
 }
 
 // cancelRemote tells the vendor a cancelled attempt's code must not be
-// exchanged; it never delays or reverses the local cancellation.
+// exchanged; it never delays or reverses the local cancellation. A failure is
+// reported as a notice.
 func (s *SignIn) cancelRemote(id, verifier string) {
+	if s.life.Err() != nil {
+		s.notice(herr.New(ReasonCancelUncertain, "the vendor was not told of the cancelled sign-in: the host is shutting down"))
+		return
+	}
+	s.bg.Add(1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer s.bg.Done()
+		ctx, cancel := context.WithTimeout(s.life, s.o.CancelTimeout)
 		defer cancel()
-		_ = s.call(ctx, "auth_cancel", map[string]any{"authorize_id": id, "code_verifier": verifier}, nil)
+		if err := s.call(ctx, "auth_cancel", map[string]any{"authorize_id": id, "code_verifier": verifier}, nil); err != nil {
+			s.notice(herr.Wrap(ReasonCancelUncertain, err, "the vendor did not confirm the cancelled sign-in; it stays cancelled here"))
+		}
 	}()
+}
+
+func (s *SignIn) notice(err error) {
+	if s.o.Notice != nil {
+		s.o.Notice(err)
+	}
 }
 
 // call posts to the vendor's sign-in API and decodes the business payload.
 func (s *SignIn) call(ctx context.Context, method string, body, out any) error {
-	payload, _ := json.Marshal(body)
+	return s.post(ctx, "/auth-api/v0/dsh/"+method, method, body, nil, out)
+}
+
+// post sends one request to the vendor's account API and decodes the business
+// payload; a body that cannot be read whole is a failure, never a partial answer.
+func (s *SignIn) post(ctx context.Context, path, method string, body any, headers map[string]string, out any) error {
+	var payload []byte
+	if body != nil {
+		payload, _ = json.Marshal(body)
+	}
 	base := strings.TrimSuffix(s.o.PlatformOrigin, "/")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/auth-api/v0/dsh/"+method, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(payload))
 	if err != nil {
 		return herr.Wrap(ReasonSignInProtocol, err, "build the request")
 	}
 	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	client, release, err := s.o.Clients(ctx, base, CheckRedirect)
 	if err != nil {
 		return err
@@ -184,9 +262,18 @@ func (s *SignIn) call(ctx context.Context, method string, body, out any) error {
 		return herr.Wrap(ReasonSignInProtocol, err, method+": no answer")
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxPlatformBytes))
 	if resp.StatusCode != http.StatusOK {
 		return herr.Newf(ReasonSignInProtocol, "%s: HTTP %d", method, resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPlatformBytes+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return expired(ctx)
+		}
+		return herr.New(ReasonSignInProtocol, method+": the answer could not be read whole")
+	}
+	if len(data) > maxPlatformBytes {
+		return herr.Newf(ReasonSignInProtocol, "%s: the answer is larger than %d bytes", method, maxPlatformBytes)
 	}
 	var env struct {
 		Code *int `json:"code"`

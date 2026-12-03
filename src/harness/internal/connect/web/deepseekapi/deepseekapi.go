@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,6 +76,13 @@ type Config struct {
 	// SearchBaseURL and FetchBaseURL default to the inference origin + BasePath.
 	SearchBaseURL string `json:"searchBaseURL,omitempty"`
 	FetchBaseURL  string `json:"fetchBaseURL,omitempty"`
+	// SearchCredential and FetchCredential are the API keys' secret references
+	// ("secret://..."); empty is DefaultCredential. Read by the component.
+	SearchCredential string `json:"searchCredential,omitempty"`
+	FetchCredential  string `json:"fetchCredential,omitempty"`
+	// InferenceOrigin is the vendor origin a credential is released to; empty is
+	// DefaultInferenceOrigin. Read by the component.
+	InferenceOrigin string `json:"inferenceOrigin,omitempty"`
 }
 
 // Clients hands out the client for one request to origin, whose redirects go
@@ -93,8 +101,10 @@ type Request struct {
 
 // Options are what the providers are built over.
 type Options struct {
-	Auth    *account.Authorizer
-	Clients Clients
+	Auth *account.Authorizer
+	// FetchAuth authorizes fetches; nil is Auth.
+	FetchAuth *account.Authorizer
+	Clients   Clients
 	// InferenceOrigin is the route's origin the default base URLs derive from.
 	InferenceOrigin string
 	// Record receives each request before it is sent; nil drops it.
@@ -142,11 +152,15 @@ func New(cfg Config, o Options) (*Search, *Fetch, error) {
 		o.Mask = func(s string) string { return s }
 	}
 	lim := &limiter{per: cfg.RequestsPerSecond, now: o.Now, sleep: o.Sleep}
-	mk := func(id, base string, b Billing) *core {
+	fo := o
+	if o.FetchAuth != nil {
+		fo.Auth = o.FetchAuth
+	}
+	mk := func(id, base string, b Billing, o Options) *core {
 		return &core{id: id, endpoint: strings.TrimSuffix(base, "/"), accepts: accepts(b), opts: o, lim: lim}
 	}
-	return &Search{core: mk(SearchID, cfg.SearchBaseURL, cfg.SearchBilling), cfg: cfg},
-		&Fetch{core: mk(FetchID, cfg.FetchBaseURL, cfg.FetchBilling)}, nil
+	return &Search{core: mk(SearchID, cfg.SearchBaseURL, cfg.SearchBilling, o), cfg: cfg},
+		&Fetch{core: mk(FetchID, cfg.FetchBaseURL, cfg.FetchBilling, fo)}, nil
 }
 
 func validBilling(b Billing) bool {
@@ -260,7 +274,7 @@ type core struct {
 	lim      *limiter
 
 	mu       sync.Mutex
-	rejected map[account.Kind]string // Identity of the credential a 401 rejected
+	rejected map[account.Kind][]string // Identities of credentials a 401 rejected, oldest first
 }
 
 // Check answers whether the provider is usable on route: its kind is accepted and
@@ -290,19 +304,30 @@ func (c *core) check(ctx context.Context, route string) error {
 func (c *core) wasRejected(k account.Kind, id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	got, ok := c.rejected[k]
-	return ok && got == id
+	return slices.Contains(c.rejected[k], id)
 }
 
+// maxRejected bounds the rejected identities kept per kind; the oldest goes first.
+const maxRejected = 16
+
 // reject withholds the credential a 401 answered: the one released for that
-// request, not whatever is stored once the answer arrives.
+// request, not whatever is stored once the answer arrives. It adds to the
+// rejected set, so a late 401 for an older credential cannot lift a newer
+// credential's rejection.
 func (c *core) reject(rel account.Released) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.rejected == nil {
-		c.rejected = map[account.Kind]string{}
+		c.rejected = map[account.Kind][]string{}
 	}
-	c.rejected[rel.Kind] = rel.Identity
+	ids := c.rejected[rel.Kind]
+	if slices.Contains(ids, rel.Identity) {
+		return
+	}
+	if len(ids) == maxRejected {
+		ids = ids[1:]
+	}
+	c.rejected[rel.Kind] = append(ids, rel.Identity)
 }
 
 // do posts body to the endpoint + path and decodes the answer into out.

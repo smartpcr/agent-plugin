@@ -116,6 +116,7 @@ util.egress                 A23   egress.Config             egress              
 util.watch                  A23   watch.Options             watch                                                 -     all
 web.fetch.http              A15   httpfetch.Config          -                                                     -     all
 web.service                 A15   web.Config                web                                                   -     all
+web.vendor.api              A15   deepseekapi.Config        -                                                     -     all
 wire.acp                    A20   -                         -                                                     -     all
 wire.sdk                    A20   -                         human.interactions,human.approval,schedule.activator  -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                            -     all

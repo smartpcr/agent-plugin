@@ -306,6 +306,44 @@ func TestRejectionBoundToTheSentCredential(t *testing.T) {
 	}
 }
 
+// A late 401 for an older credential does not lift the rejection of the newer,
+// current one: A is in flight, the key rotates to B, B is rejected, then A's
+// rejection arrives.
+func TestLateRejectionKeepsNewerRejection(t *testing.T) {
+	fx := setup(t, deepseekapi.Config{}, nil, "")
+	const rotated = "sk-vendor-dummy-b"
+	arrived, release := make(chan struct{}), make(chan struct{})
+	fx.v.answer = func(_ int, w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+keyValue {
+			close(arrived)
+			<-release
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+	errA := make(chan error, 1)
+	go func() {
+		_, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/a"})
+		errA <- err
+	}()
+	<-arrived
+	if _, err := fx.store.Set(bg, apiKey, secret.NewValue(rotated), secret.AnyRevision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.fetch.Fetch(bg, web.FetchRequest{URL: "https://p.example/b"}); !herr.Has(err, deepseekapi.ReasonCredentialRejected) {
+		t.Fatalf("B = %v", err)
+	}
+	close(release)
+	if err := <-errA; !herr.Has(err, deepseekapi.ReasonCredentialRejected) {
+		t.Fatalf("A = %v", err)
+	}
+	if a := fx.fetch.Check(bg, ""); a.Usable || a.Reason != deepseekapi.ReasonCredentialRejected {
+		t.Errorf("the rejected current key B is usable after A's late 401: %+v", a)
+	}
+	if fx.v.hits() != 2 {
+		t.Errorf("%d requests", fx.v.hits())
+	}
+}
+
 // Billing picks one kind and never falls back: account billing is refused while
 // sign-in is disabled, and a route on the account is not given the API key.
 func TestBillingChoosesOneKind(t *testing.T) {

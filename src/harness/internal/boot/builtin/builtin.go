@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
 	webtools "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
@@ -356,7 +357,9 @@ func Plugin() []catalog.Item {
 // "http" fetch provider over egress and the sharing gate's web-fetch permits,
 // whose tool.web (web_search and web_fetch) is in Tool. optional.yml covers them
 // until a shipped layer mounts them.
-func Web() []catalog.Item { return []catalog.Item{webconn.Item(), httpfetch.Item()} }
+func Web() []catalog.Item {
+	return []catalog.Item{webconn.Item(), httpfetch.Item(), deepseekapi.Item()}
+}
 
 // Program is the program family's items: the script-calling mode (program.mode,
 // DH-D-PTC-1), which a preset mounts as a child; optional.yml covers it until a
