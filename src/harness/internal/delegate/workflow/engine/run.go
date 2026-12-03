@@ -43,6 +43,10 @@ type run struct {
 	members   sync.WaitGroup
 	// memberErrs are the member-ends that were not recorded.
 	memberErrs []string
+	// rec orders member-end appends against run-end; sealed is set, under
+	// it, once run-end is being written.
+	rec    sync.Mutex
+	sealed bool
 
 	cancelOnce sync.Once
 	cancelC    chan struct{}
@@ -211,7 +215,6 @@ func (r *run) settle(stop workflow.StopReason, code workflow.Code, cause error, 
 	res.StderrTail = slices.Clone(r.ring[max(0, len(r.ring)-stderrTail):])
 	res.Members = slices.Clone(r.info.Members)
 	res.AgentsStarted = len(res.Members)
-	recErrs := slices.Clone(r.memberErrs)
 	r.mu.Unlock()
 	if stop == workflow.StopCancelled || stop == workflow.StopTimeout {
 		// A stopped script did not exit by itself, whatever status it died with.
@@ -224,9 +227,15 @@ func (r *run) settle(stop workflow.StopReason, code workflow.Code, cause error, 
 	end := workflow.RunEnd{RunID: r.info.ID, Stop: stop, Code: code, Cause: res.Cause, ExitCode: res.ExitCode,
 		AgentsStarted: res.AgentsStarted, Members: counts, Cleanup: cleanup, Sandbox: res.Sandbox,
 		ResultBytes: res.Total, Truncated: res.Truncated}
+	r.rec.Lock()
+	r.sealed = true
+	r.mu.Lock()
+	recErrs := slices.Clone(r.memberErrs)
+	r.mu.Unlock()
 	if err := r.record(end); err != nil {
 		recErrs = append(recErrs, err.Error())
 	}
+	r.rec.Unlock()
 	// A member-end or the run-end not recorded: the persisted record is short.
 	res.RecordError = strings.Join(recErrs, "; ")
 	r.mu.Lock()

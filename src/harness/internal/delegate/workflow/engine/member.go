@@ -46,7 +46,7 @@ func (e *Engine) Admit(ctx context.Context, by agent.Ref, hosting string, m work
 		return nil, workflow.Errorf(workflow.CodeAgentCap, "run %s may start at most %d agents", r.info.ID, r.maxAgents)
 	}
 	r.admitted++
-	s := &slot{r: r, seq: r.admitted, spec: m}
+	s := &slot{r: r, seq: r.admitted, spec: m, recorded: make(chan struct{})}
 	r.open[s.seq] = s
 	r.members.Add(1)
 	r.mu.Unlock()
@@ -63,7 +63,9 @@ func (r *run) stopAdmitting() {
 }
 
 // settleMembers waits, at most the settle timeout, for every open slot to
-// end; a slot still open then is ended cancelled and named as left behind.
+// end; a slot still open then is ended cancelled and named as left behind. A
+// slot already recording its end is waited for, whatever the timeout: its
+// member-end goes before run-end and its recording status into the result.
 func (r *run) settleMembers(c workflow.Cleanup) workflow.Cleanup {
 	r.mu.Lock()
 	n := len(r.open)
@@ -88,11 +90,11 @@ func (r *run) settleMembers(c workflow.Cleanup) workflow.Cleanup {
 	var named []string
 	for _, s := range left {
 		r.mu.Lock()
-		ending, child := s.ending, s.child
+		ending := s.ending
 		r.mu.Unlock()
 		if ending {
-			// Its holder is still appending member-end: run-end goes first.
-			named = append(named, fmt.Sprintf("member %d (child %s) was still recording its end", s.seq, child))
+			// Bounded by recordEnd's own deadline.
+			<-s.recorded
 			continue
 		}
 		if child, ok, _ := s.end(workflow.MemberCancelled); ok {
@@ -116,6 +118,8 @@ type slot struct {
 	// waits for it, until its member-end is recorded.
 	ending bool
 	ended  bool
+	// recorded is closed once the end, recorded or not, is done.
+	recorded chan struct{}
 }
 
 var _ workflow.Slot = (*slot)(nil)
@@ -182,19 +186,24 @@ func (s *slot) end(outcome string) (string, bool, error) {
 	r.mu.Lock()
 	s.ended = true
 	delete(r.open, s.seq)
-	if err != nil {
-		r.memberErrs = append(r.memberErrs, err.Error())
-	}
 	r.mu.Unlock()
+	close(s.recorded)
 	<-r.slots
 	r.members.Done()
 	return s.child, true, err
 }
 
 // recordEnd appends member-end, detached from the nested call, which may be
-// cancelled, and bounded by the settle timeout.
+// cancelled, and bounded by the settle timeout. It holds the run's record
+// lock, so it either finishes, with its error among the run's, before run-end
+// is written, or finds run-end written and appends nothing.
 func (s *slot) recordEnd(m workflow.Member) error {
 	r := s.r
+	r.rec.Lock()
+	defer r.rec.Unlock()
+	if r.sealed {
+		return workflow.Errorf(workflow.CodeRecordFailed, "workflow/member-end of member %d: run-end is already recorded", s.seq)
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), r.e.cfg.SettleTimeout)
 	defer cancel()
 	d, err := workflow.MemberEndType.Draft(workflow.MemberEnd{RunID: r.info.ID, Member: m})
@@ -202,7 +211,10 @@ func (s *slot) recordEnd(m workflow.Member) error {
 		_, err = r.req.Log.Append(ctx, d)
 	}
 	if err != nil {
-		return workflow.Errorf(workflow.CodeRecordFailed, "workflow/member-end of member %d: %v", s.seq, err)
+		err = workflow.Errorf(workflow.CodeRecordFailed, "workflow/member-end of member %d: %v", s.seq, err)
+		r.mu.Lock()
+		r.memberErrs = append(r.memberErrs, err.Error())
+		r.mu.Unlock()
 	}
-	return nil
+	return err
 }

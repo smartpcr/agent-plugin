@@ -208,43 +208,73 @@ func TestMemberThatDoesNotSettleIsNamed(t *testing.T) {
 }
 
 // The last member's end is recorded before run-end: while its member-end
-// append is held, the run waits, and the record keeps that order.
+// append is held, the run waits, within the settle timeout and past it, and
+// the result carries how that recording went.
 func TestRunEndWaitsForTheLastMemberEnd(t *testing.T) {
-	r := newRig(t)
-	run, err := r.e.Start(context.Background(), r.req())
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := r.e.Admit(context.Background(), owner, "call-1", workflow.MemberSpec{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Started(context.Background(), "s-c1"); err != nil {
-		t.Fatal(err)
-	}
-	r.log.mu.Lock()
-	r.log.holdType, r.log.held, r.log.release = workflow.MemberEndType.Name(), make(chan struct{}), make(chan struct{})
-	held, release := r.log.held, r.log.release
-	r.log.mu.Unlock()
-	ended := make(chan error, 1)
-	go func() { ended <- s.Ended(workflow.MemberCompleted) }()
-	<-held
-	r.tree.exit(0)
-	select {
-	case <-run.Done():
-		t.Fatalf("the run settled while member-end was being recorded: %v", r.log.types())
-	case <-time.After(200 * time.Millisecond):
-	}
-	close(release)
-	if err := <-ended; err != nil {
-		t.Fatal(err)
-	}
-	if res := settled(t, run); res.RecordError != "" {
-		t.Fatalf("record error %q", res.RecordError)
-	}
-	want := []string{"workflow/run-start", "workflow/member-start", "workflow/member-end", "workflow/run-end"}
-	if got := r.log.types(); !slices.Equal(got, want) {
-		t.Fatalf("events %v", got)
+	for _, tc := range []struct {
+		name         string
+		pastTimeout  bool
+		fail         bool
+		want         []string
+		recordErrHas string
+	}{
+		{name: "within the settle timeout",
+			want: []string{"workflow/run-start", "workflow/member-start", "workflow/member-end", "workflow/run-end"}},
+		{name: "released after the settle timeout", pastTimeout: true,
+			want: []string{"workflow/run-start", "workflow/member-start", "workflow/member-end", "workflow/run-end"}},
+		{name: "failed after the settle timeout", pastTimeout: true, fail: true,
+			want:         []string{"workflow/run-start", "workflow/member-start", "workflow/run-end"},
+			recordErrHas: "workflow/member-end of member 1: log closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			run, err := r.e.Start(context.Background(), r.req())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := r.e.Admit(context.Background(), owner, "call-1", workflow.MemberSpec{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Started(context.Background(), "s-c1"); err != nil {
+				t.Fatal(err)
+			}
+			r.log.mu.Lock()
+			r.log.holdType, r.log.held, r.log.release = workflow.MemberEndType.Name(), make(chan struct{}), make(chan struct{})
+			if tc.fail {
+				r.log.failType = workflow.MemberEndType.Name()
+			}
+			held, release := r.log.held, r.log.release
+			r.log.mu.Unlock()
+			ended := make(chan error, 1)
+			go func() { ended <- s.Ended(workflow.MemberCompleted) }()
+			<-held
+			r.tree.exit(0)
+			if tc.pastTimeout {
+				waitFor(t, "the settle wait", func() bool { return r.clk.waiting(30 * time.Second) })
+				r.clk.Advance(time.Hour)
+			}
+			select {
+			case <-run.Done():
+				t.Fatalf("the run settled while member-end was being recorded: %v", r.log.types())
+			case <-time.After(200 * time.Millisecond):
+			}
+			close(release)
+			err = <-ended
+			if (err != nil) != tc.fail {
+				t.Fatalf("ended: %v", err)
+			}
+			res := settled(t, run)
+			if tc.recordErrHas == "" && res.RecordError != "" || !strings.Contains(res.RecordError, tc.recordErrHas) {
+				t.Fatalf("record error %q", res.RecordError)
+			}
+			if res.Cleanup.State != workflow.CleanupComplete {
+				t.Fatalf("cleanup %+v", res.Cleanup)
+			}
+			if got := r.log.types(); !slices.Equal(got, tc.want) {
+				t.Fatalf("events %v", got)
+			}
+		})
 	}
 }
 
