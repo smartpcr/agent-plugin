@@ -56,6 +56,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/authz"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
@@ -389,11 +390,13 @@ func Sandbox() []catalog.Item {
 // Human is the human family's items: the secret store over the home's file
 // backend, which `dsh secret set` writes through, and the interaction registry
 // and approval service of a profile whose carrier owns neither (the web
-// profile).
+// profile), and human.authorization, whose sign-in prompts go through the
+// registry.
 func Human() []catalog.Item {
 	return []catalog.Item{
 		{Name: secretfile.Name, Component: secretfile.Component, Config: reflect.TypeFor[secretfile.Config](), Provides: []string{secret.Key.Name()}},
 		{Name: human.Name, Component: human.Component, Provides: []string{human.Key.Name()}},
+		{Name: authz.Name, Component: authz.Component, Config: reflect.TypeFor[authz.Config](), Provides: []string{authz.Key.Name()}},
 		{Name: approval.Name, Component: approval.Component, Provides: []string{approval.Key.Name()}},
 	}
 }

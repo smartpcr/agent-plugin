@@ -139,6 +139,12 @@
       name: human.secrets
       config:
         backend: file
+    # Sign-in attempts over that store (DH-D-HUMAN-8, DH-ADR-HUMAN-10): each
+    # prompt is an authorization item of human.interactions addressed to the
+    # peer that began the attempt. No flow registers at M4 (M4-DIS-1), so it
+    # signs nobody in.
+    - id: human.authorization
+      name: human.authorization
     # The session file reader (DH-D-API-9): bounded list, preview, search and
     # download inside a session's working directory, and its routes.
     - id: host.wsfiles
