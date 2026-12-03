@@ -124,6 +124,8 @@ type Controller struct {
 	h        views.Handle[State]
 	sessions Sessions
 	mu       sync.Mutex
+	// OnChange, when set, follows each appended change.
+	OnChange func(id session.ID, st State)
 }
 
 // New is the controller over the live sessions, registering the plan fold
@@ -184,5 +186,9 @@ func (c *Controller) Set(ctx context.Context, id session.ID, m Mode) (State, err
 	if err != nil {
 		return State{}, err
 	}
-	return st.apply(m), nil
+	st = st.apply(m)
+	if c.OnChange != nil {
+		c.OnChange(id, st)
+	}
+	return st, nil
 }

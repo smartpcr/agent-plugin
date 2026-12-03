@@ -501,3 +501,44 @@ func TestCeilingBoundsEveryIssuance(t *testing.T) {
 		t.Fatalf("after release: %v", err)
 	}
 }
+
+// A clamp narrows the session's own mode instead of refusing it (plan mode's
+// read-only commands): the default resolves read-only, a wider explicit mode, an
+// escalation or a SetMode is refused, and the release restores the mode.
+func TestClampNarrowsTheSessionMode(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	w := newWorld(t)
+	sessions, _ := liveSession(t, root)
+	deps := baseDeps(t, root, w)
+	deps.Sessions = sessions
+	deps.Approver = policy.ApproverFunc(func(context.Context, policy.Escalation) error { return nil })
+	r := newResolver(t, policy.Config{DefaultMode: sandbox.WorkspaceWrite}, deps)
+	release, err := r.Clamp(sid, sandbox.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := r.Resolve(ctx, sandbox.Request{Session: sid}); err != nil || p.Mode() != sandbox.ReadOnly {
+		t.Fatalf("the default under a read-only clamp: %v", err)
+	}
+	for name, err := range map[string]error{
+		"explicit": func() error {
+			_, err := r.Resolve(ctx, sandbox.Request{Session: sid, Mode: sandbox.WorkspaceWrite})
+			return err
+		}(),
+		"escalate": func() error {
+			_, err := r.Escalate(ctx, sandbox.EscalationRequest{Session: sid, Mode: sandbox.DangerFullAccess, Justification: "j"})
+			return err
+		}(),
+		"set mode": r.SetMode(ctx, sid, sandbox.DangerFullAccess),
+	} {
+		if herr.Kind(err) != sandbox.CodeCeiling {
+			t.Errorf("%s under a read-only clamp: %v, want %s", name, err, sandbox.CodeCeiling)
+		}
+	}
+	release()
+	if p, err := r.Resolve(ctx, sandbox.Request{Session: sid}); err != nil || p.Mode() != sandbox.WorkspaceWrite {
+		t.Fatalf("after release: %v", err)
+	}
+}

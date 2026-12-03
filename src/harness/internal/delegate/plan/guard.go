@@ -76,7 +76,7 @@ var conversational = []string{ExitTool, todo.ToolName, tool.Name}
 type Guard struct {
 	cfg    Config
 	state  func(context.Context, session.ID) (State, error)
-	capper sandbox.Capper
+	capper sandbox.Clamper
 
 	mu    sync.Mutex
 	steps map[agent.Ref]stepState
@@ -88,10 +88,10 @@ type stepState struct {
 	err error
 }
 
-// NewGuard is the guard over state; capper, if not nil, caps a session's
-// commands at read-only while plan mode is active, and without it commands
+// NewGuard is the guard over state; capper, if not nil, clamps a session's
+// commands to read-only while plan mode is active, and without it commands
 // are denied.
-func NewGuard(cfg Config, state func(context.Context, session.ID) (State, error), capper sandbox.Capper) (*Guard, error) {
+func NewGuard(cfg Config, state func(context.Context, session.ID) (State, error), capper sandbox.Clamper) (*Guard, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -122,28 +122,20 @@ func (g *Guard) Check(ctx context.Context, c tools.Call) *tools.Denial {
 	if ref.Session == "" {
 		return nil
 	}
-	g.mu.Lock()
-	cap, ok := g.steps[ref]
-	g.mu.Unlock()
-	if !ok || c.Origin() == tools.OriginUser {
-		cap.st, cap.err = g.state(ctx, ref.Session)
-	}
-	if herr.Has(cap.err, CodeNoSession) {
+	st, ok := g.stateOf(ctx, ref, c.Origin() == tools.OriginUser)
+	if !ok {
 		return nil
 	}
-	if cap.err != nil {
-		// A state that cannot be read is plan mode: fail closed.
-		cap.st = State{Active: true}
-	}
-	if !cap.st.Active {
+	if !st.Active {
 		g.uncap(ref.Session)
 		return nil
 	}
 	if g.cfg.Enforcement == EnforceGuidance || g.admits(c) {
 		return nil
 	}
-	d := c.Tool()
-	if d != nil && slices.Contains(d.Effects(), tools.EffectProcess) && onlyProcess(d.Effects()) {
+	if d := c.Tool(); d != nil && slices.Contains(d.Effects(), tools.EffectProcess) {
+		// A command: whatever else it declares, the sandbox it runs in bounds
+		// what it writes, so it runs under the read-only clamp or not at all.
 		if err := g.capRead(ref.Session); err != nil {
 			return &tools.Denial{Code: CodeReadOnly, Reason: fmt.Sprintf(
 				"plan mode runs commands only under a read-only sandbox, which cannot be applied (%v); leave plan mode with %s", err, ExitTool)}
@@ -154,6 +146,34 @@ func (g *Guard) Check(ctx context.Context, c tools.Call) *tools.Denial {
 		"plan mode is active: %s may change state; submit the plan with %s to leave plan mode", c.Name(), ExitTool)}
 }
 
+// stateOf is the plan state of ref's step: the captured one, or with none
+// captured (or live) the logged one; ok false for a session not live here. A
+// state that cannot be read is plan mode: fail closed.
+func (g *Guard) stateOf(ctx context.Context, ref agent.Ref, live bool) (State, bool) {
+	g.mu.Lock()
+	cap, ok := g.steps[ref]
+	g.mu.Unlock()
+	if !ok || live {
+		cap.st, cap.err = g.state(ctx, ref.Session)
+	}
+	if herr.Has(cap.err, CodeNoSession) {
+		return State{}, false
+	}
+	if cap.err != nil {
+		return State{Active: true}, true
+	}
+	return cap.st, true
+}
+
+// Section is the plan section of ref's step: Config.Section while the step's
+// state is plan mode, under either enforcement, and "" otherwise.
+func (g *Guard) Section(ctx context.Context, ref agent.Ref) string {
+	if st, ok := g.stateOf(ctx, ref, false); ok && st.Active {
+		return g.cfg.Section
+	}
+	return ""
+}
+
 func (g *Guard) admits(c tools.Call) bool {
 	if slices.Contains(conversational, c.Name()) || slices.Contains(g.cfg.AllowTools, c.Name()) {
 		return true
@@ -162,18 +182,7 @@ func (g *Guard) admits(c tools.Call) bool {
 	return d != nil && slices.Equal(d.Effects(), []tools.Effect{tools.EffectNone})
 }
 
-// onlyProcess reports whether a command tool declares no other effect than
-// starting a process (and reading): the ceiling bounds what it writes.
-func onlyProcess(es []tools.Effect) bool {
-	for _, e := range es {
-		if e != tools.EffectProcess && e != tools.EffectNone {
-			return false
-		}
-	}
-	return true
-}
-
-// capRead caps session s at read-only until plan mode is left.
+// capRead clamps session s to read-only until plan mode is left.
 func (g *Guard) capRead(s session.ID) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -181,14 +190,22 @@ func (g *Guard) capRead(s session.ID) error {
 		return nil
 	}
 	if g.capper == nil {
-		return fmt.Errorf("the sandbox resolver cannot cap a session")
+		return fmt.Errorf("the sandbox resolver cannot clamp a session")
 	}
-	release, err := g.capper.Cap(s, sandbox.ReadOnly)
+	release, err := g.capper.Clamp(s, sandbox.ReadOnly)
 	if err != nil {
 		return err
 	}
 	g.caps[s] = release
 	return nil
+}
+
+// Changed follows a plan mode change of session s: leaving plan mode lifts the
+// clamp at once.
+func (g *Guard) Changed(s session.ID, st State) {
+	if !st.Active {
+		g.uncap(s)
+	}
 }
 
 func (g *Guard) uncap(s session.ID) {

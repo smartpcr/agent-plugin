@@ -7,9 +7,13 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -26,9 +30,14 @@ func (c *Controller) Active(ctx context.Context, ref agent.Ref) bool {
 	return err != nil || st.Active
 }
 
+// SectionName is the plan section's name in the system prompt.
+const SectionName = "plan-mode"
+
 // Component is jobs.plan-mode (DH-D-JOBS-9): the plan fold and controller, the
-// per-step capture at PreStep, and the deny-only guard over every tool call,
-// with the read-only sandbox ceiling for commands when the resolver can cap.
+// per-step capture at PreStep, the deny-only guard over every tool call (with
+// the read-only sandbox clamp for commands when the resolver can clamp), the
+// section while plan mode is on, exit_plan_mode with its review, and a
+// subagent's inherited plan mode.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := views.Key.Get(ctx)
 	if err != nil {
@@ -42,19 +51,28 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
+	ps, err := prompt.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
 	c, err := New(reg, ss)
 	if err != nil {
 		return err
 	}
-	var capper sandbox.Capper
+	var capper sandbox.Clamper
 	if r, ok := sandbox.ResolverKey.Lookup(ctx); ok && r != nil {
-		capper, _ = r.(sandbox.Capper)
+		capper, _ = r.(sandbox.Clamper)
 	}
 	g, err := NewGuard(cfg, c.State, capper)
 	if err != nil {
 		return err
 	}
+	c.OnChange = g.Changed
 	if _, err := ctx.Effect(Name+".caps", func() (cordis.Disposer, error) { return g.Close, nil }); err != nil {
+		return err
+	}
+	x := NewExit(cfg, c, func() *question.Service { s, _ := question.Key.Lookup(ctx); return s }, tool.LiveResolver(ctx))
+	if _, err := agent.PreStep.On(ctx, x.Fence); err != nil {
 		return err
 	}
 	if _, err := agent.PreStep.On(ctx, g.Capture); err != nil {
@@ -62,16 +80,46 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}
 	if _, err := agent.Disposed.On(ctx, func(_ *cordis.Context, n agent.DisposedNotice) error {
 		g.Forget(n.Ref)
+		x.Forget(n.Ref)
 		return nil
+	}); err != nil {
+		return err
+	}
+	if _, err := agent.Created.On(ctx, func(lc *cordis.Context, n agent.CreatedNotice) error {
+		return c.Inherit(lc.Lifetime(), n)
 	}); err != nil {
 		return err
 	}
 	if _, err := svc.Guard(ctx, GuardID, g.Check); err != nil {
 		return err
 	}
+	if _, err := svc.Register(ctx, x.Declaration()); err != nil {
+		return err
+	}
+	if _, err := ps.Section(ctx, prompt.Section{Name: SectionName, Order: prompt.OrderSandbox + 10, Literal: true,
+		Func: func(in prompt.Input) (string, error) {
+			return g.Section(context.Background(), in.Target().Agent), nil
+		}}); err != nil {
+		return err
+	}
 	_, err = Key.Provide(ctx, c)
 	return err
-}, cordis.WithDefaults(DefaultConfig), cordis.WithInject(views.Key.Name(), session.Key.Name(), tools.Key.Name()))
+}, cordis.WithDefaults(DefaultConfig), cordis.WithInject(views.Key.Name(), session.Key.Name(), tools.Key.Name(), prompt.Key.Name()))
+
+// Inherit is the agent.Created listener's body: a new subagent starts in plan
+// mode (by: inherited) when its creator is in plan mode; a creator whose state
+// cannot be read passes it on.
+func (c *Controller) Inherit(ctx context.Context, n agent.CreatedNotice) error {
+	if n.Resume || n.Parent.IsZero() {
+		return nil
+	}
+	st, err := c.State(ctx, n.Parent.Session)
+	if herr.Has(err, CodeNoSession) || (err == nil && !st.Active) {
+		return nil
+	}
+	_, err = c.Set(ctx, n.Agent.Ref().Session, Mode{Active: true, By: ByInherited})
+	return err
+}
 
 // Item is the jobs.plan-mode catalogue item.
 func Item() catalog.Item {

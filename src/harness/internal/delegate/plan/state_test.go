@@ -16,6 +16,13 @@ import (
 
 func newController(t *testing.T) (*Controller, session.Session) {
 	t.Helper()
+	c, _, live := newControllerOn(t)
+	return c, live
+}
+
+// newControllerOn is newController with its session service and root.
+func newControllerOn(t *testing.T) (*Controller, *liveSessions, session.Session) {
+	t.Helper()
 	ctx := context.Background()
 	h, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dsh.db"))
 	if err != nil {
@@ -37,7 +44,24 @@ func newController(t *testing.T) (*Controller, session.Session) {
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
 	live, _ := ss.Get(s.ID())
-	return c, live
+	return c, &liveSessions{root: root, ss: ss}, live
+}
+
+type liveSessions struct {
+	root *cordis.Context
+	ss   session.Service
+}
+
+// open is a new live session.
+func (l *liveSessions) open(t *testing.T) session.Session {
+	t.Helper()
+	s, err := l.ss.Create(context.Background(), nil, session.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	live, _ := l.ss.Get(s.ID())
+	return live
 }
 
 // modes is the plan/mode records of s, in order.

@@ -43,7 +43,7 @@ type capper struct {
 	err  error
 }
 
-func (c *capper) Cap(s session.ID, m sandbox.Mode) (func(), error) {
+func (c *capper) Clamp(s session.ID, m sandbox.Mode) (func(), error) {
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -120,7 +120,7 @@ func TestPlanGuard(t *testing.T) {
 	active = true
 
 	t.Run("no ceiling", func(t *testing.T) {
-		for _, cp := range []sandbox.Capper{nil, &capper{err: errors.New("danger-full-access")}} {
+		for _, cp := range []sandbox.Clamper{nil, &capper{err: errors.New("danger-full-access")}} {
 			g, err := plan.NewGuard(plan.DefaultConfig(), state, cp)
 			if err != nil {
 				t.Fatal(err)
@@ -144,6 +144,14 @@ func TestPlanGuard(t *testing.T) {
 			if den := g.Check(ctx, call(d, tools.OriginModel)); den != nil {
 				t.Fatalf("guidance denied %s: %+v", d.Name(), den)
 			}
+		}
+		if got := g.Section(ctx, ref); got == "" || got != cfg.Section {
+			t.Fatalf("guidance section in plan mode = %q, want the configured section", got)
+		}
+		active = false
+		defer func() { active = true }()
+		if got := g.Section(ctx, ref); got != "" {
+			t.Fatalf("section outside plan mode = %q, want none", got)
 		}
 	})
 	t.Run("captured per step", func(t *testing.T) {

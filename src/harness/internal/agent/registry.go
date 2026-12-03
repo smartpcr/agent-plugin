@@ -175,7 +175,7 @@ func (r *registry) create(owner *cordis.Context, o CreateOptions) (Handle, error
 			return nil, errors.Join(err, e.dispose(bg, noEffect))
 		}
 	}
-	err = emitCreated(r.root, inst, view{inst, e})
+	err = emitCreated(r.root, inst, CreatedNotice{Agent: view{inst, e}, Parent: o.Parent, Resume: o.Resume})
 	close(e.creating)
 	if err == nil {
 		if cause := owner.Lifetime().Err(); cause != nil {
@@ -253,13 +253,13 @@ func (e *entry) own(ctx *cordis.Context, i int) error {
 	return nil
 }
 
-func emitCreated(root *cordis.Context, inst Instance, a Agent) (err error) {
+func emitCreated(root *cordis.Context, inst Instance, n CreatedNotice) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("agent: a %s listener panicked: %v", Created.Name(), p)
 		}
 	}()
-	return Created.Emit(root, inst.ScopeKey(), CreatedNotice{Agent: a})
+	return Created.Emit(root, inst.ScopeKey(), n)
 }
 
 func activate(a Activator) (err error) {

@@ -66,6 +66,9 @@ type Question struct {
 	Wait bool
 	// Timeout is the deadline; zero is Config.Timeout.
 	Timeout time.Duration
+	// Intent types the question for its answerer ("plan-review"); "" is a
+	// plain question.
+	Intent string
 }
 
 // By attributes an answer.
@@ -83,6 +86,7 @@ type Asked struct {
 	Choices  []string `json:"choices,omitempty"`
 	Wait     bool     `json:"wait,omitempty"`
 	Timeout  int64    `json:"timeout_ms"`
+	Intent   string   `json:"intent,omitempty"`
 }
 
 // Answered is question/answered: the question's one answer, or why it closed
@@ -160,6 +164,7 @@ type Prompt struct {
 	Question string   `json:"question"`
 	Choices  []string `json:"choices,omitempty"`
 	Call     string   `json:"call,omitempty"`
+	Intent   string   `json:"intent,omitempty"`
 }
 
 // Result is what the asking call gets.
@@ -282,7 +287,7 @@ func (s *Service) Ask(ctx context.Context, log Log, inbox Inbox, q Question) (Re
 		timeout = q.Timeout
 	}
 	id := mintID()
-	d, err := AskedType.Draft(Asked{ID: id, Agent: q.Agent.String(), Call: q.Call, Question: q.Text, Choices: q.Choices, Wait: q.Wait, Timeout: timeout.Milliseconds()})
+	d, err := AskedType.Draft(Asked{ID: id, Agent: q.Agent.String(), Call: q.Call, Question: q.Text, Choices: q.Choices, Wait: q.Wait, Timeout: timeout.Milliseconds(), Intent: q.Intent})
 	if err == nil {
 		_, err = log.Append(ctx, d)
 	}
@@ -336,7 +341,7 @@ func (s *Service) interact(ctx context.Context, id string, o *open, timeout time
 		}
 	}()
 	ans, by, err := s.cfg.Registry.Ask(ctx, human.Item{ID: human.ID(id), Kind: human.KindQuestion, To: human.Audience{Agent: o.q.Agent},
-		Session: o.q.Agent.Session, Call: o.q.Call, Payload: Prompt{Question: o.q.Text, Choices: o.q.Choices, Call: o.q.Call}})
+		Session: o.q.Agent.Session, Call: o.q.Call, Payload: Prompt{Question: o.q.Text, Choices: o.q.Choices, Call: o.q.Call, Intent: o.q.Intent}})
 	switch {
 	case err != nil || ans.Outcome == human.OutcomeUnavailable:
 		detail := ans.Detail
@@ -645,7 +650,7 @@ func (s *Service) Restore(ctx context.Context, log RestoreLog, inbox Inbox) ([]s
 			s.done[id] = true // settled; its question/answered is in the same group
 			continue
 		}
-		s.open[id] = &open{q: Question{Agent: parseRef(a.Agent), Call: a.Call, Text: a.Question, Choices: a.Choices}, log: log, inbox: inbox, result: make(chan settlement, 1)}
+		s.open[id] = &open{q: Question{Agent: parseRef(a.Agent), Call: a.Call, Text: a.Question, Choices: a.Choices, Intent: a.Intent}, log: log, inbox: inbox, result: make(chan settlement, 1)}
 		reopened = append(reopened, id)
 	}
 	s.mu.Unlock()

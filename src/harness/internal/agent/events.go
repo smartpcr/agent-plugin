@@ -13,7 +13,13 @@ import (
 
 // CreatedNotice is sent while an agent is created; the first listener error fails
 // the creation and rolls it back.
-type CreatedNotice struct{ Agent Agent }
+type CreatedNotice struct {
+	Agent Agent
+	// Parent is the agent that spawned this one, zero for a root agent.
+	Parent Ref
+	// Resume reports a resumed session rather than a new one.
+	Resume bool
+}
 
 // DisposedNotice is sent after the registry entry is removed.
 type DisposedNotice struct{ Ref Ref }
