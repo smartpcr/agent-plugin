@@ -193,16 +193,62 @@ func psWSLPath(p string) string {
 // psViaWSL reports whether the wsl lane runs through wsl.exe from this Windows host.
 func psViaWSL(lane string) bool { return lane == "wsl" && runtime.GOOS == "windows" }
 
+// Lane runs are bounded so the go test -timeout never fires mid-run: that
+// timeout panics the test binary, leaves the wsl.exe / harness-gate / go test /
+// dsh process tree running in the distribution, and records no result. Each lane
+// run gets its own limit, and a step whose limit the -timeout left cannot cover
+// fails before it starts. The whole feature needs three preflights and three
+// acceptance runs, 3 x (psPreflightLimit + psRunLimit) = 405m, plus the builds:
+//
+//	go test -tags e2e ./test/e2e/harness-DSH-M4/ -run TestE2E_core_acceptance_on_linux_provider_session_and_context_scenarios -timeout 420m
+const (
+	// psPreflightLimit bounds one preflight: one tiny completion per route plus host probes.
+	psPreflightLimit = 15 * time.Minute
+	// psRunLimit bounds one harness-gate acceptance run: the runner's 100m
+	// scenarioBudget for its go test runs (DH-E-CONTEXT-3 alone may take 48
+	// turns of up to 10m each) plus its build, preflight and secret scan.
+	psRunLimit = 120 * time.Minute
+	// psCleanupMargin is kept back from the -timeout for killing a run's process
+	// tree, the scenario's After hook and the test's Cleanup.
+	psCleanupMargin = 2 * time.Minute
+)
+
+// psDeadline is the go test -timeout deadline of the running test, if any.
+var (
+	psDeadline    time.Time
+	psHasDeadline bool
+)
+
+// psBudget is the context of one lane run bounded by limit. It refuses, before
+// anything starts, a run the -timeout left (less psCleanupMargin) cannot cover.
+func psBudget(what string, limit time.Duration) (context.Context, context.CancelFunc, error) {
+	if psHasDeadline {
+		if left := time.Until(psDeadline) - psCleanupMargin; left < limit {
+			return nil, nil, fmt.Errorf("%s may take up to %s but the go test -timeout leaves %s after a %s cleanup margin: rerun with a larger -timeout (the whole feature needs -timeout 420m)",
+				what, limit, left.Round(time.Second), psCleanupMargin)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	return ctx, cancel, nil
+}
+
 // psLaneExec runs bin with args on lane's host, in the repository root, with the
-// tester's shell. On the wsl lane from Windows it runs in the distribution
-// DSH_WSL_DISTRO (the default distribution when unset) through a login shell, so
-// the lane's own PATH, toolchain and signed-in routes are the ones used; git there
-// reads this worktree through GIT_DIR and GIT_WORK_TREE.
-func psLaneExec(lane, bin string, args []string) (string, int, error) {
+// tester's shell, for at most limit. On the wsl lane from Windows it runs in the
+// distribution DSH_WSL_DISTRO (the default distribution when unset) through a
+// login shell, so the lane's own PATH, toolchain and signed-in routes are the
+// ones used; git there reads this worktree through GIT_DIR and GIT_WORK_TREE.
+// A run that outlives limit has its whole process tree killed on the lane host
+// (the distribution's session of bin, or the Windows process tree) and fails.
+func psLaneExec(lane, bin string, args []string, limit time.Duration) (string, int, error) {
 	repo, err := psRepoRoot()
 	if err != nil {
 		return "", -1, err
 	}
+	ctx, cancel, err := psBudget(fmt.Sprintf("%s on the %s lane", filepath.Base(bin), lane), limit)
+	if err != nil {
+		return "", -1, err
+	}
+	defer cancel()
 	var cmd *exec.Cmd
 	env := psGoEnv()
 	if psViaWSL(lane) {
@@ -229,18 +275,39 @@ func psLaneExec(lane, bin string, args []string) (string, int, error) {
 		if d := strings.TrimSpace(os.Getenv("DSH_WSL_DISTRO")); d != "" {
 			wargs = append(wargs, "-d", d)
 		}
-		wargs = append(wargs, "--cd", psWSLPath(repo), "--exec", "bash", "-lc", `exec "$0" "$@"`, psWSLPath(bin))
-		cmd = exec.Command("wsl.exe", append(wargs, args...)...)
+		// setsid -w makes bin a session leader (session id = its pid) and waits
+		// for it, so a timed-out run can kill bin's whole session in the distribution.
+		wslBin := psWSLPath(bin)
+		cmd = exec.CommandContext(ctx, "wsl.exe", append(append(slices.Clone(wargs),
+			"--cd", psWSLPath(repo), "--exec", "bash", "-lc", `exec setsid -w "$0" "$@"`, wslBin), args...)...)
+		cmd.Cancel = func() error {
+			kctx, kcancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer kcancel()
+			kill := `for p in $(pgrep -f -- "^$0( |$)"); do pkill -KILL -s "$p"; done; true`
+			_ = exec.CommandContext(kctx, "wsl.exe", append(slices.Clone(wargs), "--exec", "bash", "-c", kill, wslBin)...).Run()
+			return cmd.Process.Kill()
+		}
 	} else {
-		cmd = exec.Command(bin, args...)
+		cmd = exec.CommandContext(ctx, bin, args...)
 		cmd.Dir = repo
+		if runtime.GOOS == "windows" {
+			cmd.Cancel = func() error {
+				_ = exec.Command("taskkill", "/T", "/F", "/PID", fmt.Sprint(cmd.Process.Pid)).Run()
+				return cmd.Process.Kill()
+			}
+		}
 	}
+	// A grandchild left holding the output pipe must not keep Run waiting.
+	cmd.WaitDelay = 30 * time.Second
 	cmd.Env = env
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err = cmd.Run()
 	var exit *exec.ExitError
 	switch {
+	case ctx.Err() != nil:
+		return out.String(), -1, fmt.Errorf("%s on the %s lane did not finish within %s; its process tree was killed: %w\n%s",
+			filepath.Base(bin), lane, limit, ctx.Err(), out.String())
 	case err == nil:
 		return out.String(), 0, nil
 	case errors.As(err, &exit):
@@ -318,7 +385,7 @@ func (w *psWorld) preflight(lane, ids string) error {
 	if err != nil {
 		return err
 	}
-	out, code, err := psLaneExec(lane, b.preflight, []string{lane, string(r), strings.Join(w.ids, ",")})
+	out, code, err := psLaneExec(lane, b.preflight, []string{lane, string(r), strings.Join(w.ids, ",")}, psPreflightLimit)
 	if err != nil {
 		return err
 	}
@@ -356,7 +423,7 @@ func (w *psWorld) runOnLane(lane string) error {
 	}
 	args := []string{"acceptance", "--root", root, "--story", "harness:DSH-M4", "--stage", "DH-S-32",
 		"--lane", lane, "--route", string(w.route), "--scenario", strings.Join(w.ids, ","), "--evidence", ev}
-	if w.out, w.code, err = psLaneExec(lane, b.gate, args); err != nil {
+	if w.out, w.code, err = psLaneExec(lane, b.gate, args, psRunLimit); err != nil {
 		return err
 	}
 	if w.code == 2 {
@@ -567,6 +634,7 @@ func InitializeScenario_core_acceptance_on_linux_provider_session_and_context_sc
 }
 
 func TestE2E_core_acceptance_on_linux_provider_session_and_context_scenarios(t *testing.T) {
+	psDeadline, psHasDeadline = t.Deadline()
 	t.Cleanup(func() {
 		if psBuildDir != "" {
 			os.RemoveAll(psBuildDir)
