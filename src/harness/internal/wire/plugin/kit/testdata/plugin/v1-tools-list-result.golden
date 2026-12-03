@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":4,"result":{"tools":[{"name":"echo","description":"Repeats text.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}]}}

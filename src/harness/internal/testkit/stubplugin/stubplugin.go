@@ -1,0 +1,121 @@
+// Package stubplugin is the service:stub-plugin fixture: a protocol v1 plugin
+// built from wire/plugin/kit's scriptable fake, run as a real child process
+// (cmd/stub-plugin, built by Build) so a test drives the host-side session
+// (wire/plugin/proto) over the child's standard streams.
+package stubplugin
+
+import (
+	"context"
+	"io"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+)
+
+// Package is the import path of the stub's program, for Build.
+const Package = "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin"
+
+// Options configure the stub's program.
+type Options struct {
+	Name, Version string // the identity it answers initialize with
+	// TextFile, when set, makes the stub offer one tool, greet, answering with the
+	// file's text; a relative path is read from the working directory at each call.
+	TextFile string
+	// Request, when set, is a plugin-to-host request the stub sends once
+	// initialized arrives, with Params (JSON). It then logs one line,
+	// "stub-plugin: <method> -> <outcome>", the outcome being ok or the reason.
+	Request, Params string
+}
+
+// Flags renders o as the program's command-line arguments.
+func (o Options) Flags() []string {
+	f := []string{"-name", o.Name, "-version", o.Version}
+	if o.TextFile != "" {
+		f = append(f, "-text-file", o.TextFile)
+	}
+	if o.Request != "" {
+		f = append(f, "-request", o.Request, "-params", o.Params)
+	}
+	return f
+}
+
+// Build compiles the stub's program and returns its absolute path.
+func Build(t testing.TB) string {
+	t.Helper()
+	return launcher.Build(t, ".", Package)
+}
+
+// Process is a started stub: the host reads Stdout and writes Stdin.
+type Process struct {
+	Stdout io.Reader
+	Stdin  io.Writer
+	Stderr *testkit.Buffer
+	Proc   *subprocess.Process
+}
+
+// Start runs argv (the binary, absolute, and its flags) in dir through
+// world/subprocess. When the test ends standard input closes, the program has
+// launcher.Grace to exit, and its tree is stopped; a surviving tree fails the test.
+func Start(t testing.TB, argv []string, dir string) *Process {
+	t.Helper()
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		closeAll(inR, inW)
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		closeAll(inR, inW, outR, outW)
+		t.Fatal(err)
+	}
+	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Secrets: secret.NewStore()})
+	proc, err := subprocess.Start(context.Background(), subprocess.Spec{
+		Argv: argv, Dir: dir, Env: env, Stdin: inR, Stdout: outW, Stderr: errW, Grace: launcher.Grace,
+		Launch: sandbox.Trusted("stubplugin: the stub plugin, built by the test"),
+	})
+	closeAll(inR, outW, errW)
+	if err != nil {
+		closeAll(inW, outR, errR)
+		t.Fatalf("stubplugin: start %s: %v", argv[0], err)
+	}
+	p := &Process{Stdout: outR, Stdin: inW, Stderr: &testkit.Buffer{}, Proc: proc}
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		_, _ = io.Copy(p.Stderr, errR)
+	}()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		grace := time.Duration(0)
+		select {
+		case <-proc.Exited():
+		case <-time.After(launcher.Grace):
+			grace = launcher.Grace
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*launcher.Grace)
+		defer cancel()
+		if err := proc.StopTree(ctx, grace); err != nil {
+			t.Errorf("stubplugin: the tree of %s outlives the test: %v", argv[0], err)
+		}
+		_ = proc.Wait()
+		closeAll(outR, errR)
+		<-drained
+	})
+	return p
+}
+
+func closeAll(files ...*os.File) {
+	for _, f := range files {
+		_ = f.Close()
+	}
+}

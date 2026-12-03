@@ -1,0 +1,60 @@
+// Command stub-plugin is the service:stub-plugin fixture as a real child: a
+// protocol v1 plugin (wire/plugin/kit's fake) on its standard input and output.
+//
+//	-name N -version V   the identity it answers initialize with
+//	-text-file F         offer the tool greet, answering with F's text
+//	-request M -params P after initialized, send request M with params P, then
+//	                     log "stub-plugin: M -> ok|<reason>"
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
+)
+
+func main() {
+	var name, ver, textFile, request, params string
+	flag.StringVar(&name, "name", "stub", "plugin name")
+	flag.StringVar(&ver, "version", "1.0.0", "plugin version")
+	flag.StringVar(&textFile, "text-file", "", "file greet answers with")
+	flag.StringVar(&request, "request", "", "plugin-to-host request to send once initialized")
+	flag.StringVar(&params, "params", "{}", "that request's params (JSON)")
+	flag.Parse()
+
+	p := kit.Plugin{Name: plugin.ID(name), Version: ver}
+	if textFile != "" {
+		p.Tools = []proto.Tool{{Name: "greet", Description: "Answers with the greeting file.", InputSchema: json.RawMessage(`{"type":"object"}`)}}
+		p.Call = func(context.Context, *jsonrpc.Conn, proto.ToolsCallParams) (proto.CallResult, error) {
+			b, err := os.ReadFile(textFile)
+			if err != nil {
+				return proto.CallResult{}, plugin.Errorf(plugin.ReasonToolError, err.Error())
+			}
+			return proto.CallResult{Content: []proto.Content{{Type: "text", Text: string(b)}}}, nil
+		}
+	}
+	if request != "" {
+		p.AfterInit = func(ctx context.Context, c *jsonrpc.Conn) {
+			outcome := "ok"
+			if err := c.Call(ctx, request, json.RawMessage(params), nil); err != nil {
+				outcome = err.Error()
+				if j := (*jsonrpc.Error)(nil); errors.As(err, &j) {
+					outcome = j.Reason + " " + string(j.Details)
+				}
+			}
+			_ = kit.Logf(c, "info", fmt.Sprintf("stub-plugin: %s -> %s", request, outcome))
+		}
+	}
+	if err := p.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "stub-plugin:", err)
+		os.Exit(1)
+	}
+}

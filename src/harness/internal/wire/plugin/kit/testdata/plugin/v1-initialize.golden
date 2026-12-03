@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersions":[1],"plugin":"hello","stateDir":"/home/u/.dsh/plugins/hello/state","trust":"installed","grants":[{"name":"tools.offer"},{"name":"tools.call","parameters":{"tools":["read_file"]}}],"limits":{"maxLineBytes":1048576,"maxPending":64,"callTimeoutMs":60000}}}
