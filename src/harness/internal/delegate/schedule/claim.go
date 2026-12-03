@@ -451,16 +451,23 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 }
 
 // prune bounds a schedule's history to deliveryHistoryRecords rows and
-// deliveryHistoryDays days, always keeping latest and a parked redelivery.
+// deliveryHistoryDays days. Rows that still carry lifecycle state outlive the
+// bounds: latest, a parked redelivery, and the latest sent delivery to each
+// target (coalescing compares with it, and a disposal of it must still find
+// its row).
 func (s *Store) prune(ctx context.Context, tx *sql.Tx, id ID, latest string, now time.Time) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM schedule_deliveries WHERE schedule_id = ? AND message_id <> ?
-		AND waiting = '' AND message_id NOT IN (SELECT message_id FROM schedule_deliveries WHERE schedule_id = ?
-		ORDER BY delivered_at DESC, occurrence DESC LIMIT ?)`, id, latest, id, s.cfg.DeliveryHistoryRecords); err != nil {
+	const keep = ` AND message_id <> ? AND waiting = '' AND message_id NOT IN (
+		SELECT message_id FROM (SELECT message_id, ROW_NUMBER() OVER (PARTITION BY target_session
+			ORDER BY delivered_at DESC, occurrence DESC) AS n FROM schedule_deliveries
+			WHERE schedule_id = ? AND state <> 'skipped') WHERE n = 1)`
+	if _, err := tx.ExecContext(ctx, `DELETE FROM schedule_deliveries WHERE schedule_id = ?`+keep+`
+		AND message_id NOT IN (SELECT message_id FROM schedule_deliveries WHERE schedule_id = ?
+		ORDER BY delivered_at DESC, occurrence DESC LIMIT ?)`, id, latest, id, id, s.cfg.DeliveryHistoryRecords); err != nil {
 		return err
 	}
 	cut := now.Add(-time.Duration(s.cfg.DeliveryHistoryDays) * 24 * time.Hour)
-	_, err := tx.ExecContext(ctx, `DELETE FROM schedule_deliveries WHERE schedule_id = ? AND message_id <> ?
-		AND waiting = '' AND delivered_at < ?`, id, latest, stored(cut))
+	_, err := tx.ExecContext(ctx, `DELETE FROM schedule_deliveries WHERE schedule_id = ?`+keep+`
+		AND delivered_at < ?`, id, latest, id, stored(cut))
 	return err
 }
 

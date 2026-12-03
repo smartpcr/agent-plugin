@@ -59,6 +59,7 @@ type Service struct {
 	// there, as a crash would, leaving the claim for a takeover. Tests only.
 	AfterSend func(Lease) error
 
+	turns   *turns
 	mu      sync.Mutex
 	waiting map[ID]string
 	blocked map[ID]backoff
@@ -81,7 +82,7 @@ const receiptTries = 3
 
 // NewService fires st's schedules through to.
 func NewService(st *Store, to Deliverer) *Service {
-	return &Service{store: st, to: to, AfterSend: defaultAfterSend, waiting: map[ID]string{}, blocked: map[ID]backoff{}, wake: make(chan struct{}, 1)}
+	return &Service{store: st, to: to, AfterSend: defaultAfterSend, turns: newTurns(), waiting: map[ID]string{}, blocked: map[ID]backoff{}, wake: make(chan struct{}, 1)}
 }
 
 // defaultAfterSend is every service's AfterSend: nil, but a testhook build
@@ -262,9 +263,10 @@ func Reminder(l Lease) string {
 }
 
 // Coalescer is a Deliverer that knows whether a target still runs a message
-// it was sent: its id and the state of its delivery.
+// it was sent: queued there, or consumed by the target's open turn
+// (consuming, as far as Observe has seen) while that turn runs.
 type Coalescer interface {
-	Running(ctx context.Context, session, messageID string, state DeliveryState) bool
+	Running(ctx context.Context, session, messageID string, consuming bool) bool
 }
 
 // coalesce is §6.2's "a reused target that still runs the previous delivery
@@ -279,7 +281,7 @@ func (s *Service) coalesce(ctx context.Context, l Lease) bool {
 	if err != nil || msg == "" || msg == l.MessageID || (state != DeliveryEnqueued && state != DeliveryRan) {
 		return false
 	}
-	return c.Running(ctx, l.TargetSession, msg, state)
+	return c.Running(ctx, l.TargetSession, msg, s.turns.consuming(msg))
 }
 
 // receipt is step 6, tried receiptTries times. A receipt that still fails

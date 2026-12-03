@@ -496,7 +496,8 @@ func TestHistoryPrunedAndCountEnds(t *testing.T) {
 }
 
 // TestPartialConfigValidates: a jobs.schedule layer that sets only some
-// fields validates against the defaults of the rest.
+// fields validates against the defaults of the rest, and a store opened with
+// it runs under those defaults: its omitted caps are not zero.
 func TestPartialConfigValidates(t *testing.T) {
 	if err := (schedule.Config{Fire: true, WakeCap: time.Second}).Validate(); err != nil {
 		t.Fatalf("partial config: %v", err)
@@ -504,4 +505,16 @@ func TestPartialConfigValidates(t *testing.T) {
 	if err := (schedule.Config{WakeCap: time.Hour}).Validate(); !errors.Is(err, schedule.ErrInvalid) {
 		t.Fatalf("an out-of-bounds field: %v", err)
 	}
+	s, err := schedule.Open(context.Background(), openHome(t, filepath.Join(t.TempDir(), "dsh.db")),
+		schedule.Config{Fire: true, WakeCap: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := schedule.DefaultConfig()
+	want.Fire, want.WakeCap = true, time.Second
+	if got := s.Config(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored config %+v, want %+v", got, want)
+	}
+	mustCreate(t, s, schedule.Caller{Owner: "op"}, schedule.CreateRequest{Timing: every(time.Hour),
+		Target: schedule.Target{Kind: schedule.TargetSession, Session: "ses_a"}})
 }

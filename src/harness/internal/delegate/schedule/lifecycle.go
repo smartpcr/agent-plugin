@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -159,10 +160,10 @@ func (s *Store) previous(ctx context.Context, id ID, target string) (string, Del
 }
 
 // Running implements Coalescer for the agents this process runs: the
-// target's live agent still holds the message queued, or a turn claimed it
-// (state ran) and the agent is still running. A target not live here is
-// never running.
-func (d *SessionDeliverer) Running(_ context.Context, id, msg string, state DeliveryState) bool {
+// target's live agent still holds the message queued, or the turn that
+// consumed it is the agent's open turn and is still running. A target not
+// live here is never running.
+func (d *SessionDeliverer) Running(_ context.Context, id, msg string, consuming bool) bool {
 	if d.Agents == nil {
 		return false
 	}
@@ -179,7 +180,68 @@ func (d *SessionDeliverer) Running(_ context.Context, id, msg string, state Deli
 			}
 		}
 	}
-	return state == DeliveryRan && ag.Status() == agent.StatusRunning
+	return consuming && ag.Status() == agent.StatusRunning
+}
+
+// turns follows the inboxes Observe watches: which schedule messages the
+// open turn of each consumed. A claim of a next-turn message opens a new
+// turn, so a schedule message stops counting as running once another turn
+// (a human's, say) starts, not only when the agent parks.
+type turns struct {
+	mu    sync.Mutex
+	lists map[string]agent.List     // message id -> the list it was sent on
+	open  map[*agent.Inbox][]string // the schedule messages the open turn consumed
+	by    map[string]*agent.Inbox   // schedule message id -> the inbox whose open turn consumed it
+}
+
+func newTurns() *turns {
+	return &turns{lists: map[string]agent.List{}, open: map[*agent.Inbox][]string{}, by: map[string]*agent.Inbox{}}
+}
+
+func (t *turns) sent(l agent.List, m agent.InboxMessage) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lists[m.ID] = l
+}
+
+func (t *turns) claimed(in *agent.Inbox, ms []agent.InboxMessage) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, m := range ms {
+		// An unknown list is taken as a new turn, as tools.Turns does.
+		if l, known := t.lists[m.ID]; !known || l == agent.ListNextTurn {
+			t.endLocked(in)
+			break
+		}
+	}
+	for _, m := range ms {
+		delete(t.lists, m.ID)
+		if m.Source == SourceSchedule {
+			t.open[in] = append(t.open[in], m.ID)
+			t.by[m.ID] = in
+		}
+	}
+}
+
+func (t *turns) endLocked(in *agent.Inbox) {
+	for _, id := range t.open[in] {
+		delete(t.by, id)
+	}
+	delete(t.open, in)
+}
+
+func (t *turns) forget(in *agent.Inbox) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.endLocked(in)
+}
+
+// consuming: the open turn of an inbox this process watches consumed msg.
+func (t *turns) consuming(msg string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, ok := t.by[msg]
+	return ok
 }
 
 // enqueued is the deliveries of id whose message waits in its target's inbox.
@@ -268,7 +330,14 @@ func (s *Service) Observe(ctx context.Context, in *agent.Inbox) (stop func()) {
 	if requeued {
 		s.Wake()
 	}
-	return in.OnClaim(func(ms []agent.InboxMessage) {
+	for _, l := range []agent.List{agent.ListNextTurn, agent.ListNextStep} {
+		for _, m := range in.Pending(l) {
+			s.turns.sent(l, m)
+		}
+	}
+	stopSend := in.OnSend(s.turns.sent)
+	stopClaim := in.OnClaim(func(ms []agent.InboxMessage) {
+		s.turns.claimed(in, ms)
 		for _, m := range ms {
 			if m.Source != SourceSchedule {
 				continue
@@ -278,6 +347,7 @@ func (s *Service) Observe(ctx context.Context, in *agent.Inbox) (stop func()) {
 			}
 		}
 	})
+	return func() { stopSend(); stopClaim(); s.turns.forget(in) }
 }
 
 // Withdraw implements Withdrawer: through the live agent's inbox, or under

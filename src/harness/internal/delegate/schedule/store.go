@@ -38,9 +38,11 @@ type Store struct {
 	receiptFault func() error
 }
 
-// Open checks cfg and that the tables can be read: an unreadable table fails
-// the component with schedule/unavailable, never reads as "no schedules".
+// Open checks cfg, each zero field taking its default, and that the tables
+// can be read: an unreadable table fails the component with
+// schedule/unavailable, never reads as "no schedules".
 func Open(ctx context.Context, h Home, cfg Config) (*Store, error) {
+	cfg = cfg.WithDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}

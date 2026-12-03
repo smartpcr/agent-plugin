@@ -170,8 +170,8 @@ type busy struct {
 	asked []string
 }
 
-func (b *busy) Running(_ context.Context, _, id string, state schedule.DeliveryState) bool {
-	b.asked = append(b.asked, id+"/"+string(state))
+func (b *busy) Running(_ context.Context, _, id string, _ bool) bool {
+	b.asked = append(b.asked, id)
 	return b.on
 }
 
@@ -198,7 +198,7 @@ func TestBusyTargetCoalesces(t *testing.T) {
 			t.Fatalf("boundary %d while busy: %+v", h, o.Delivery)
 		}
 	}
-	if len(to.asked) != 2 || to.asked[1] != first.Lease.MessageID+"/enqueued" {
+	if len(to.asked) != 2 || to.asked[1] != first.Lease.MessageID {
 		t.Fatalf("asked %v; want the first message each time", to.asked)
 	}
 	if q := in.queued(t, target); len(q) != 1 {
