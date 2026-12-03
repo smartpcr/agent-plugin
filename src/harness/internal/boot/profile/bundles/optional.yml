@@ -321,6 +321,18 @@
     25.2). Off until the completion stage adds its consumer (operator answer);
     a layer that opts in inserts it as a top-level entry beside
     host.routes.files, since a preset child would isolate fileref.Key.
+- name: fs.ssh
+  owner: A08
+  reason: >-
+    The remote world's filesystem provider over ssh (DH-S-28.2), mounted in place of
+    fs.local by an operator layer naming an installed host; no shipped profile
+    reaches a remote host.
+- name: shellexec.ssh
+  owner: A09
+  reason: >-
+    The remote world's process, terminal and sandbox providers over fs.ssh's
+    connection (DH-S-28.2), mounted beside fs.ssh in place of sandbox.local by
+    the same operator layer; no shipped profile reaches a remote host.
 # plugin.host and plugin.entry (C134, DH-D-EXT-4/-5) run installed plugins; the
 # plugin manager (internal/boot/plugins, step 34.7) mounts them from the
 # writable layer's plugin entries, so no shipped layer does.
