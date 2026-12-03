@@ -114,14 +114,23 @@ func fields(s string) []string {
 func serve(words []string) int {
 	o := helper.Options{}
 	for i := 2; i+1 < len(words); i++ {
-		if words[i] == "--workspace" {
+		switch words[i] {
+		case "--workspace":
 			o.Workspace = words[i+1]
+		case "--locks":
+			// Under the stand-in for the remote's /, as the install lines run.
+			if root := os.Getenv("FAKE_SSH_ROOT"); root != "" {
+				o.Locks = filepath.Join(root, filepath.FromSlash(words[i+1]))
+			}
 		}
 	}
 	if v := os.Getenv("FAKE_SSH_PROTOCOL"); v != "" {
 		o.Protocol, _ = strconv.Atoi(v)
 	}
 	o.Digest = os.Getenv("FAKE_SSH_DIGEST")
+	if v := os.Getenv("FAKE_SSH_LOCKS"); v != "" {
+		o.Locks = v
+	}
 	// Cleanup receipts go where the test says, never into the real home.
 	o.Receipts = os.Getenv("FAKE_SSH_RECEIPTS")
 	if o.Receipts == "" {

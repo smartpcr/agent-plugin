@@ -63,6 +63,9 @@ type Options struct {
 	// (DH-ADR-SANDBOX-10); a connection passes ssh.ReceiptsDir, beside the
 	// helper; empty is ~/.dsh/ssh/receipts, "-" writes none.
 	Receipts string
+	// Locks is the directory of the per-file mutation locks; a connection passes
+	// ssh.LocksDir, beside the helper; empty is world/fs/local's per-user default.
+	Locks string
 }
 
 // cleanupBound bounds the wait for an ending instance's handlers.
@@ -82,12 +85,13 @@ func ServeIfAsked(args []string, stdin io.ReadCloser, stdout io.WriteCloser, std
 	want := fl.Int("protocol", ssh.Protocol, "the protocol the host speaks")
 	ws := fl.String("workspace", "", "the remote workspace")
 	receipts := fl.String("receipts", "", "the cleanup receipt directory")
+	locks := fl.String("locks", "", "the mutation lock directory")
 	if err := fl.Parse(args[1:]); err != nil {
 		return 2, true
 	}
 	// A host of another protocol still gets hello, which names both numbers.
 	_ = *want
-	if err := Serve(context.Background(), Pipe(stdin, stdout), Options{Workspace: *ws, Receipts: *receipts}); err != nil {
+	if err := Serve(context.Background(), Pipe(stdin, stdout), Options{Workspace: *ws, Receipts: *receipts, Locks: *locks}); err != nil {
 		fmt.Fprintln(stderr, "dsh ssh-helper:", err)
 		return 1, true
 	}
@@ -162,7 +166,7 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 	run, stop := context.WithCancel(ctx)
 	defer stop()
 	s := &server{o: o, mux: mux, run: run, stop: stop, lease: ssh.DefaultLease, seen: time.Now(), started: time.Now(),
-		terms: map[uint32]*subprocess.Terminal{}, sizes: map[uint32]proc.Size{}, closeReq: make(chan struct{}), files: newFiles()}
+		terms: map[uint32]*subprocess.Terminal{}, sizes: map[uint32]proc.Size{}, closeReq: make(chan struct{}), files: newFiles(o.Locks)}
 	s.wsPol, s.wsErr = pinWorkspace(o.Workspace)
 	ctl, err := mux.Control(ctx)
 	if err != nil {

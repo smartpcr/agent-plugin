@@ -82,6 +82,9 @@ type Options struct {
 	Stall []string
 	// Receipts is the helper's cleanup receipt directory; empty writes none.
 	Receipts string
+	// Locks, when set, is the helper's mutation lock directory; otherwise the
+	// --locks the command names, under Root, or the per-user default.
+	Locks string
 }
 
 // Env is the switches as KEY=VALUE entries for the ssh child's environment.
@@ -110,6 +113,9 @@ func (o Options) Env() []string {
 	}
 	if o.Receipts != "" {
 		env = append(env, "FAKE_SSH_RECEIPTS="+o.Receipts)
+	}
+	if o.Locks != "" {
+		env = append(env, "FAKE_SSH_LOCKS="+o.Locks)
 	}
 	if o.Uname != "" {
 		env = append(env, "FAKE_SSH_UNAME="+o.Uname)

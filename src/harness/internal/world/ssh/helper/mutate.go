@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
@@ -18,14 +19,14 @@ import (
 // The mutations (fs.write, fs.delete, fs.move) are the remote half of the
 // sandbox seam (DH-D-SANDBOX-9): whatever the host's fence decided, the helper
 // applies each through the local provider (world/fs/local) under its own
-// policy, workspace-write on the workspace it resolved when it started
-// (world/sandbox/remote). So the helper inherits that provider's guarantees:
+// policy (world/sandbox/remote): workspace-write on the call's write roots as
+// the host resolved them, narrowed to the workspace it resolved when it started. So the helper inherits that provider's guarantees:
 // the root is opened component by component without following a link and with
 // its identity checked, and is never resolved again (local.Options.FixedRoots),
 // so a workspace, or a directory above it, swapped for a link later leaves the
 // fence where it was; the guard is checked under the target's lock, shared by
-// every helper (and every local dsh) of the account through the per-user lock
-// directory, a create never replaces and a replace re-checks the version just
+// every helper of the install through the lock directory beside it
+// (ssh.LocksDir), a create never replaces and a replace re-checks the version just
 // before it publishes. A helper started without a workspace refuses every
 // mutation.
 
@@ -47,8 +48,11 @@ func pinWorkspace(ws string) (sandbox.Policy, error) {
 	return remote.Workspace(filepath.Clean(c))
 }
 
-// newFiles is the provider the helper stats and changes files with.
-func newFiles() *local.FS { return local.NewWithOptions(local.Options{FixedRoots: true}) }
+// newFiles is the provider the helper stats and changes files with, its locks
+// in locks (ssh.LocksDir from the connection; empty is the per-user default).
+func newFiles(locks string) *local.FS {
+	return local.NewWithOptions(local.Options{FixedRoots: true, LockDir: locks})
+}
 
 // policy is the policy of a mutation, or the reason the helper makes none.
 func (s *server) policy() (sandbox.Policy, error) {
@@ -58,6 +62,42 @@ func (s *server) policy() (sandbox.Policy, error) {
 		return sandbox.Policy{}, s.wsErr
 	}
 	return s.wsPol, nil
+}
+
+// policyFor is the policy of a mutation the host fenced with the write roots
+// roots (canonical, as resolved on this machine): the workspace narrowed to
+// them, each root inside the workspace kept, one containing it cut down to it,
+// others dropped. So the helper never writes more widely than the call was
+// granted: with fixed roots, a granted directory swapped for a link afterwards
+// is refused rather than followed. No roots (a danger-full-access call) is the
+// workspace.
+func (s *server) policyFor(roots []string) (sandbox.Policy, error) {
+	pol, err := s.policy()
+	if err != nil || len(roots) == 0 {
+		return pol, err
+	}
+	ws := pol.WriteRoots()[0].Path
+	var keep []string
+	for _, r := range roots {
+		if !filepath.IsAbs(r) {
+			continue
+		}
+		r = filepath.Clean(r)
+		switch {
+		case wfs.Within(ws, r):
+		case wfs.Within(r, ws):
+			r = ws
+		default:
+			continue
+		}
+		if !slices.Contains(keep, r) {
+			keep = append(keep, r)
+		}
+	}
+	if len(keep) == 0 {
+		return sandbox.Policy{}, herr.Newf(wfs.CodeSandboxDenied, "none of the call's write roots is inside the remote workspace %s", ws)
+	}
+	return remote.Roots(keep...)
 }
 
 // ref is the remote path p (absolute, or relative to the workspace) as a Ref.
@@ -96,7 +136,7 @@ func (s *server) write(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pol, err := s.policy()
+	pol, err := s.policyFor(p.Roots)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +164,7 @@ func (s *server) delete(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pol, err := s.policy()
+	pol, err := s.policyFor(p.Roots)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +188,7 @@ func (s *server) move(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pol, err := s.policy()
+	pol, err := s.policyFor(p.Roots)
 	if err != nil {
 		return nil, err
 	}

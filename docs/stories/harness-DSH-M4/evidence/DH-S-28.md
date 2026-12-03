@@ -69,13 +69,17 @@ removes only that directory, so nothing it made remains in the listing.
   (`fs.write`, `fs.delete`, `fs.move`) are confined twice: the host fences the resolved remote path
   with the call's policy, write roots resolved on the host (`fs.FenceCanon`), and the helper makes
   the change through the local filesystem provider (`world/fs/local`) under a policy it issues itself
-  (`world/sandbox/remote`: workspace-write, the one root being its workspace). The helper pins that
+  (`world/sandbox/remote`): workspace-write on the call's own write roots, as the host resolved them
+  (`WriteParams.Roots`), narrowed to its workspace. So a call granted `ws/allowed` never writes
+  `ws/private`, even when `allowed` is swapped for a link to it after the host's check. The helper pins that
   root once, at start, canonical and with `local.Options.FixedRoots`, so swapping the workspace or an
   ancestor for a link afterwards moves nothing: every path is walked from the pinned root without
   following links, and a target reached through the swapped link is `fs/sandbox-denied`. Hello
   carries the first helper's pin (`HelloParams.Workspace`), and a helper started by a reconnect whose
   workspace now resolves elsewhere refuses every change. Guards hold across helpers: `fs/local`'s
-  per-target kernel locks live in the account's shared lock directory, create is no-replace, and the
+  per-target kernel locks live beside the installed helper (`<helper dir>/locks`, passed as
+  `--locks`), shared by every helper of the install and removed with it, so a guarded run leaves no
+  lock outside its directory; a local dsh on the remote account does not share them, create is no-replace, and the
   version is re-checked under the lock before the change is published. A link lost mid-change is
   `ssh/outcome-unknown`. Still open: remote launch policy (the
   helper's programs start as `sandbox.Untrusted` today), the process, terminal and sandbox

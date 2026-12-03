@@ -263,6 +263,87 @@ func TestASwappedWorkspaceDoesNotMoveTheConfinement(t *testing.T) {
 	}
 }
 
+// The helper confines a change to the call's own write roots, not its whole
+// workspace. A call granted only ws/allowed writes there; once the host has
+// checked it, ws/allowed swapped for a link to the ungranted ws/private does
+// not let the change through: the helper refuses it and private is unchanged.
+func TestAGrantedDirectorySwappedForALinkIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	ws := t.TempDir()
+	allowed, private := filepath.Join(ws, "allowed"), filepath.Join(ws, "private")
+	for _, d := range []string{allowed, private} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(private, "f.txt"), []byte("private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: ws, Program: fake, Env: fakessh.Options{}.Env(), Lease: 5 * time.Second}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	f := remotefs.New(c)
+	pol := sandboxtest.Policy(sandbox.WorkspaceWrite, allowed)
+	if _, err := f.Write(ctx, wfs.Ref{Path: filepath.Join(allowed, "f.txt")}, []byte("granted"), wfs.NoGuard, pol); err != nil {
+		t.Fatalf("a write in the granted directory: %v", err)
+	}
+	if _, err := f.Write(ctx, wfs.Ref{Path: filepath.Join(private, "f.txt")}, []byte("x"), wfs.NoGuard, pol); !herr.Has(err, wfs.CodeSandboxDenied) {
+		t.Fatalf("a write beside the granted directory: %v, want %s", err, wfs.CodeSandboxDenied)
+	}
+	// What the host's fence resolved, before the swap.
+	root, err := c.Stat(ctx, ssh.StatParams{Path: allowed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := c.Stat(ctx, ssh.StatParams{Path: filepath.Join(allowed, "f.txt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := []string{root.Path}
+
+	if err := os.Rename(allowed, allowed+".was"); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkDir(private, allowed); err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func() error{
+		"write": func() error {
+			_, err := c.Write(ctx, ssh.WriteParams{Path: target.Path, Data: []byte("x"), Roots: roots})
+			return err
+		},
+		"create": func() error {
+			_, err := c.Write(ctx, ssh.WriteParams{Path: filepath.Join(root.Path, "new.txt"), Data: []byte("x"), Guard: ssh.Guard{Kind: ssh.GuardAbsent}, Roots: roots})
+			return err
+		},
+		"delete": func() error {
+			_, err := c.Delete(ctx, ssh.DeleteParams{Path: target.Path, Roots: roots})
+			return err
+		},
+		"move": func() error {
+			_, err := c.Move(ctx, ssh.MoveParams{From: target.Path, To: filepath.Join(root.Path, "g.txt"), Roots: roots})
+			return err
+		},
+	} {
+		if err := call(); !herr.Has(err, wfs.CodeSandboxDenied) {
+			t.Errorf("%s through the swapped granted directory: %v, want %s", name, err, wfs.CodeSandboxDenied)
+		}
+	}
+	if ents, err := os.ReadDir(private); err != nil || len(ents) != 1 || ents[0].Name() != "f.txt" {
+		t.Fatalf("the ungranted directory holds %v (%v), want f.txt alone", ents, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(private, "f.txt")); string(b) != "private" {
+		t.Fatalf("the ungranted file reads %q", b)
+	}
+	// Roots outside the workspace are not the helper's to grant.
+	if _, err := c.Write(ctx, ssh.WriteParams{Path: filepath.Join(private, "f.txt"), Data: []byte("x"), Roots: []string{filepath.Dir(ws) + string(filepath.Separator) + "elsewhere"}}); !herr.Has(err, wfs.CodeSandboxDenied) {
+		t.Fatalf("a write under a root outside the workspace: %v, want %s", err, wfs.CodeSandboxDenied)
+	}
+}
+
 // Two helpers on one workspace (two connections, two remote processes) apply
 // guards atomically with the change: of two racing creates exactly one wins,
 // and of two writes judged against the same version exactly one lands; the

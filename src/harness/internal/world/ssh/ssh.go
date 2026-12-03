@@ -389,6 +389,10 @@ type WriteParams struct {
 	Path  string `json:"path"`
 	Data  []byte `json:"data"`
 	Guard Guard  `json:"guard"`
+	// Roots are the call's write roots as the host resolved them on this host
+	// (canonical); the helper narrows its workspace to them. Empty for a call
+	// whose policy names none (danger-full-access): the workspace bounds it.
+	Roots []string `json:"roots,omitempty"`
 }
 
 // WriteResult is the written file: its canonical path and new version.
@@ -405,8 +409,9 @@ type WriteResult struct {
 // DeleteParams removes the file Path (never a directory; a final link is
 // removed, not followed).
 type DeleteParams struct {
-	Path  string `json:"path"`
-	Guard Guard  `json:"guard"`
+	Path  string   `json:"path"`
+	Guard Guard    `json:"guard"`
+	Roots []string `json:"roots,omitempty"`
 }
 
 // DeleteResult reports whether the file existed.
@@ -417,11 +422,12 @@ type DeleteResult struct {
 
 // MoveParams renames From to To inside the workspace.
 type MoveParams struct {
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Overwrite bool   `json:"overwrite,omitempty"`
-	FromGuard Guard  `json:"fromGuard"`
-	ToGuard   Guard  `json:"toGuard"`
+	From      string   `json:"from"`
+	To        string   `json:"to"`
+	Overwrite bool     `json:"overwrite,omitempty"`
+	FromGuard Guard    `json:"fromGuard"`
+	ToGuard   Guard    `json:"toGuard"`
+	Roots     []string `json:"roots,omitempty"`
 }
 
 // MoveResult reports whether an existing destination was replaced.

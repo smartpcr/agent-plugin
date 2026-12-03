@@ -105,4 +105,32 @@ func TestComponentServesTheInstalledHost(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(ws, "notes.txt")); string(b) != "changed on the host\n" {
 		t.Fatalf("the host's file is %q after the write", b)
 	}
+	// The write's lock lives beside the installed helper (ssh.LocksDir), so the
+	// host's / holds the install directory alone: removing it removes
+	// everything the helper made.
+	var made []string
+	if err := filepath.WalkDir(remote, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if rel, _ := filepath.Rel(remote, p); !d.IsDir() {
+			made = append(made, filepath.ToSlash(rel))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	locks := 0
+	for _, m := range made {
+		switch {
+		case m == "opt/dsh/bin/dsh":
+		case strings.HasPrefix(m, "opt/dsh/bin/locks/"):
+			locks++
+		default:
+			t.Errorf("the host holds %s after the write; want only the helper and its locks", m)
+		}
+	}
+	if locks == 0 {
+		t.Errorf("the host holds %v: no lock beside the helper", made)
+	}
 }

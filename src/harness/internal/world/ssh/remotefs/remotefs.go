@@ -20,6 +20,7 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"slices"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
@@ -127,19 +128,42 @@ func (f *FS) ReadDir(ctx context.Context, r wfs.Ref, limit int) ([]wfs.DirEntry,
 	return out, l.Truncated, nil
 }
 
-// fence decides op on the canonical remote path p under pol, each write root
-// resolved on the host as p was.
-func (f *FS) fence(ctx context.Context, pol sandbox.Policy, op wfs.Op, p string) error {
-	return wfs.FenceCanon(pol, op, p, func(root string) (string, error) {
-		s, err := f.c.Stat(ctx, ssh.StatParams{Path: root})
+// roots resolves pol's write roots on the host, as the paths fenced with them
+// are: each existing root to its canonical path. They are fenced with and sent
+// along, so the helper confines the change to them and not just its workspace.
+func (f *FS) roots(ctx context.Context, pol sandbox.Policy) (map[string]string, error) {
+	out := map[string]string{}
+	for _, r := range pol.WriteRoots() {
+		s, err := f.c.Stat(ctx, ssh.StatParams{Path: r.Path})
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		if !s.Exists {
-			return "", fmt.Errorf("%s does not exist on the host", root)
+		if s.Exists {
+			out[r.Path] = s.Path
 		}
-		return s.Path, nil
+	}
+	return out, nil
+}
+
+// fence decides op on the canonical remote path p under pol, its write roots
+// resolved by roots.
+func fence(pol sandbox.Policy, roots map[string]string, op wfs.Op, p string) error {
+	return wfs.FenceCanon(pol, op, p, func(root string) (string, error) {
+		if c, ok := roots[root]; ok {
+			return c, nil
+		}
+		return "", fmt.Errorf("%s does not exist on the host", root)
 	})
+}
+
+// wireRoots is the resolved roots as WriteParams.Roots carries them.
+func wireRoots(roots map[string]string) []string {
+	out := make([]string, 0, len(roots))
+	for _, c := range roots {
+		out = append(out, c)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // wireGuard is g on the wire.
@@ -163,22 +187,31 @@ func wireGuard(g wfs.Guard) (ssh.Guard, error) {
 	return ssh.Guard{}, herr.Newf(wfs.CodeIO, "unknown guard %T", g)
 }
 
-// resolve stats r and fences op on its canonical path.
-func (f *FS) resolve(ctx context.Context, r wfs.Ref, op wfs.Op, pol sandbox.Policy) (wfs.Info, error) {
-	if err := pol.Validate(); err != nil {
-		return wfs.Info{}, err
-	}
+// resolve stats r and fences op on its canonical path with roots.
+func (f *FS) resolve(ctx context.Context, r wfs.Ref, op wfs.Op, pol sandbox.Policy, roots map[string]string) (wfs.Info, error) {
 	in, err := f.Stat(ctx, r)
 	if err != nil {
 		return wfs.Info{}, err
 	}
-	return in, f.fence(ctx, pol, op, in.Target.Display)
+	return in, fence(pol, roots, op, in.Target.Display)
+}
+
+// policyRoots validates pol and resolves its write roots.
+func (f *FS) policyRoots(ctx context.Context, pol sandbox.Policy) (map[string]string, error) {
+	if err := pol.Validate(); err != nil {
+		return nil, err
+	}
+	return f.roots(ctx, pol)
 }
 
 // Write replaces or creates r on the host; the final link is followed.
 func (f *FS) Write(ctx context.Context, r wfs.Ref, data []byte, g wfs.Guard, pol sandbox.Policy) (wfs.WriteOutcome, error) {
 	r.NoFollowFinal = false
-	in, err := f.resolve(ctx, r, wfs.OpWrite, pol)
+	roots, err := f.policyRoots(ctx, pol)
+	if err != nil {
+		return wfs.WriteOutcome{}, err
+	}
+	in, err := f.resolve(ctx, r, wfs.OpWrite, pol, roots)
 	if err != nil {
 		return wfs.WriteOutcome{}, err
 	}
@@ -190,7 +223,7 @@ func (f *FS) Write(ctx context.Context, r wfs.Ref, data []byte, g wfs.Guard, pol
 	if err != nil {
 		return wfs.WriteOutcome{}, err
 	}
-	res, err := f.c.Write(ctx, ssh.WriteParams{Path: in.Target.Display, Data: data, Guard: wg})
+	res, err := f.c.Write(ctx, ssh.WriteParams{Path: in.Target.Display, Data: data, Guard: wg, Roots: wireRoots(roots)})
 	if err != nil {
 		return wfs.WriteOutcome{}, err
 	}
@@ -208,7 +241,11 @@ func (f *FS) Write(ctx context.Context, r wfs.Ref, data []byte, g wfs.Guard, pol
 // Delete removes the file r on the host; a final link is removed, not followed.
 func (f *FS) Delete(ctx context.Context, r wfs.Ref, g wfs.Guard, pol sandbox.Policy) (wfs.DeleteOutcome, error) {
 	r.NoFollowFinal = true
-	in, err := f.resolve(ctx, r, wfs.OpDelete, pol)
+	roots, err := f.policyRoots(ctx, pol)
+	if err != nil {
+		return wfs.DeleteOutcome{}, err
+	}
+	in, err := f.resolve(ctx, r, wfs.OpDelete, pol, roots)
 	if err != nil {
 		return wfs.DeleteOutcome{}, err
 	}
@@ -216,7 +253,7 @@ func (f *FS) Delete(ctx context.Context, r wfs.Ref, g wfs.Guard, pol sandbox.Pol
 	if err != nil {
 		return wfs.DeleteOutcome{}, err
 	}
-	res, err := f.c.Delete(ctx, ssh.DeleteParams{Path: in.Target.Display, Guard: wg})
+	res, err := f.c.Delete(ctx, ssh.DeleteParams{Path: in.Target.Display, Guard: wg, Roots: wireRoots(roots)})
 	if err != nil {
 		return wfs.DeleteOutcome{}, err
 	}
@@ -226,11 +263,15 @@ func (f *FS) Delete(ctx context.Context, r wfs.Ref, g wfs.Guard, pol sandbox.Pol
 // Move renames src to dst on the host; both ends are fenced first.
 func (f *FS) Move(ctx context.Context, src, dst wfs.Ref, o wfs.MoveOptions, pol sandbox.Policy) (wfs.MoveOutcome, error) {
 	src.NoFollowFinal, dst.NoFollowFinal = true, true
-	from, err := f.resolve(ctx, src, wfs.OpMoveSource, pol)
+	roots, err := f.policyRoots(ctx, pol)
 	if err != nil {
 		return wfs.MoveOutcome{}, err
 	}
-	to, err := f.resolve(ctx, dst, wfs.OpMoveDestination, pol)
+	from, err := f.resolve(ctx, src, wfs.OpMoveSource, pol, roots)
+	if err != nil {
+		return wfs.MoveOutcome{}, err
+	}
+	to, err := f.resolve(ctx, dst, wfs.OpMoveDestination, pol, roots)
 	if err != nil {
 		return wfs.MoveOutcome{}, err
 	}
@@ -242,7 +283,7 @@ func (f *FS) Move(ctx context.Context, src, dst wfs.Ref, o wfs.MoveOptions, pol 
 	if err != nil {
 		return wfs.MoveOutcome{}, err
 	}
-	res, err := f.c.Move(ctx, ssh.MoveParams{From: from.Target.Display, To: to.Target.Display, Overwrite: o.Overwrite, FromGuard: fg, ToGuard: tg})
+	res, err := f.c.Move(ctx, ssh.MoveParams{From: from.Target.Display, To: to.Target.Display, Overwrite: o.Overwrite, FromGuard: fg, ToGuard: tg, Roots: wireRoots(roots)})
 	if err != nil {
 		return wfs.MoveOutcome{}, err
 	}

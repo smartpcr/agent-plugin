@@ -528,7 +528,14 @@ func RemoteHelperCommand(cfg Config) string {
 	if cfg.Workspace != "" {
 		cmd += " --workspace " + ShellQuote(cfg.Workspace)
 	}
-	return cmd + " --receipts " + ShellQuote(ReceiptsDir(cfg.HelperPath))
+	return cmd + " --receipts " + ShellQuote(ReceiptsDir(cfg.HelperPath)) + " --locks " + ShellQuote(LocksDir(cfg.HelperPath))
+}
+
+// LocksDir is the remote directory of the per-file mutation locks the helpers
+// installed at helperPath share (world/fs/local's LockDir), beside the helper,
+// so every helper of one install coordinates and nothing is left elsewhere.
+func LocksDir(helperPath string) string {
+	return path.Join(path.Dir(helperPath), "locks")
 }
 
 // ReceiptsDir is the remote directory of the cleanup receipts of the helper

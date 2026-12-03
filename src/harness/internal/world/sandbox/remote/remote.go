@@ -17,12 +17,22 @@ import (
 // Workspace issues the helper's policy for its workspace dir, which must be an
 // absolute, clean and canonical path (links resolved when the helper started):
 // workspace-write, dir the one write root, no network.
-func Workspace(dir string) (sandbox.Policy, error) {
-	if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
-		return sandbox.Policy{}, herr.Newf(sandbox.CodeInvalidRoot, "remote workspace %q is not an absolute, clean path", dir)
+func Workspace(dir string) (sandbox.Policy, error) { return Roots(dir) }
+
+// Roots issues the policy of one mutation, workspace-write with dirs (each
+// absolute, clean and canonical, inside the helper's workspace) as its write
+// roots, no network: the call's own roots, so a granted directory swapped for a
+// link to a sibling after the host's check does not widen it to the workspace.
+func Roots(dirs ...string) (sandbox.Policy, error) {
+	if len(dirs) == 0 {
+		return sandbox.Policy{}, herr.New(sandbox.CodeInvalidRoot, "a remote policy needs a write root")
 	}
-	return sandbox.Issue(mint.Spec{
-		Mode:  string(sandbox.WorkspaceWrite),
-		Roots: []mint.Root{{Path: dir, Source: string(sandbox.SourceWorkspace)}},
-	})
+	roots := make([]mint.Root, 0, len(dirs))
+	for _, dir := range dirs {
+		if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+			return sandbox.Policy{}, herr.Newf(sandbox.CodeInvalidRoot, "remote write root %q is not an absolute, clean path", dir)
+		}
+		roots = append(roots, mint.Root{Path: dir, Source: string(sandbox.SourceWorkspace)})
+	}
+	return sandbox.Issue(mint.Spec{Mode: string(sandbox.WorkspaceWrite), Roots: roots})
 }

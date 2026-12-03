@@ -255,7 +255,7 @@ func TestArgvRefusesSharingAndQuotesTheHelper(t *testing.T) {
 			t.Errorf("argv %q lacks %q", line, want)
 		}
 	}
-	if got := argv[len(argv)-1]; got != `'/opt/it'\''s/dsh' ssh-helper --protocol 1 --workspace '/w' --receipts '/opt/it'\''s/receipts'` {
+	if got := argv[len(argv)-1]; got != `'/opt/it'\''s/dsh' ssh-helper --protocol 1 --workspace '/w' --receipts '/opt/it'\''s/receipts' --locks '/opt/it'\''s/locks'` {
 		t.Errorf("remote command %q", got)
 	}
 	if _, err := ssh.Open(ssh.Config{Host: "-oProxyCommand=x", HelperPath: "/h"}, nil); !herr.Has(err, ssh.ReasonBadConfig) {
