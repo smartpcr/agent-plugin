@@ -917,10 +917,35 @@ func (s *rwsState) realBatch() error {
 		names = append(names, n)
 	}
 	slices.Sort(names)
-	cmd := exec.CommandContext(s.ctx, "go", "test", "-tags", "scenario", "-count=1", "-json", "-timeout", "90m",
+	// The batch is bounded by its own 90m go test timeout (plus build slack),
+	// not by the 10m per-scenario context; afterwards the scenario context is
+	// renewed so the remaining steps and cleanup keep their own budget.
+	bctx, bcancel := context.WithTimeout(context.Background(), 95*time.Minute)
+	defer bcancel()
+	cmd := exec.CommandContext(bctx, "go", "test", "-tags", "scenario", "-count=1", "-json", "-timeout", "90m",
 		"-run", "^("+strings.Join(names, "|")+")$", "./internal/testkit/scenarios/")
 	cmd.Dir = mod
-	out, _ := cmd.Output()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, runErr := cmd.Output()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.ctx, s.cancel = context.WithTimeout(context.Background(), 10*time.Minute)
+	defer func() {
+		for _, id := range rwsBatchTests {
+			if _, ok := s.verdicts[id]; !ok {
+				msg := "fail: no test verdict from go test"
+				if runErr != nil {
+					msg += ": " + runErr.Error()
+				}
+				if e := strings.TrimSpace(stderr.String()); e != "" {
+					msg += ": " + e
+				}
+				s.verdicts[id] = msg
+			}
+		}
+	}()
 	s.verdicts, s.evidence = map[string]string{}, map[string][]string{}
 	for _, line := range strings.Split(string(out), "\n") {
 		var ev struct{ Action, Test, Output string }
