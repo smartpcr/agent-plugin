@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Batch is one guarded step of a harness:DSH-M4 build stage (impl.md 27.8, 27.9):
+// Batch is one guarded step of a harness:DSH-M4 build stage (impl.md 27.8, 27.9, 30.8):
 // the scenarios it runs, the lanes that run it, and what its run checks besides
 // the scenarios' own verdicts. "harness-gate guarded --batch <step>" runs one.
 type Batch struct {
@@ -59,6 +59,14 @@ var Batches = map[string]Batch{
 		NonElevated: true,
 		ACLInput:    "DSH_SCENARIO_SANDBOX4_ROOTS",
 		ACLDirs:     2,
+	},
+	// Stage 4.4: two real dsh processes on one ext4 scratch home deliver a due
+	// schedule once across the death of its deliverer (e2e-scenarios.md Phase 7).
+	"30.8": {
+		Step: "30.8", Story: M4Story, Stage: "DH-S-30",
+		IDs:         []string{"DH-E-JOBS-2"},
+		Lanes:       []Lane{WSL},
+		Environment: "scratch home",
 	},
 }
 

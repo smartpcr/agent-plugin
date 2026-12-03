@@ -109,7 +109,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	// The carrier activates a due schedule's session (H-1); jobs.schedule
-	// looks this up when it loads, so it is provided before serving.
+	// looks this up at each delivery, whichever of the two loaded first.
 	if _, err := schedule.ActivatorKey.Provide(ctx, srv); err != nil {
 		return err
 	}

@@ -240,6 +240,7 @@ var RoutePreflight = map[string]string{
 	"DH-E-STORAGE-1": "claude-code",
 	"DH-E-STORAGE-2": "claude-code",
 	"DH-E-HUMAN-2":   "claude-code",
+	"DH-E-JOBS-2":    "claude-code",
 }
 
 // The signed-in route preflight: the test, its file, and the variable that

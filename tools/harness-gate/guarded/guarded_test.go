@@ -140,6 +140,30 @@ func TestBatchesOfDHS27(t *testing.T) {
 	}
 }
 
+// Batch 30.8 runs DH-E-JOBS-2, indexed under DH-S-30, on the WSL lane alone.
+func TestBatchOfDHS30(t *testing.T) {
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := x.Required("DH-S-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBatch("30.8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := b.Select(ids)
+	if err != nil || !slices.Equal(run, []string{"DH-E-JOBS-2"}) || !slices.Equal(b.Lanes, []Lane{WSL}) ||
+		b.RunsOn(Windows) || b.MacOS || b.Stage != "DH-S-30" || b.Story != M4Story {
+		t.Errorf("batch 30.8 = %+v: run %v, %v; want DH-E-JOBS-2 of DH-S-30 on WSL only", b, run, err)
+	}
+	if RoutePreflight["DH-E-JOBS-2"] != "claude-code" {
+		t.Error("DH-E-JOBS-2 answers on the signed-in Claude route; its batch must run the route preflight first")
+	}
+}
+
 func TestBatchACLRoots(t *testing.T) {
 	b := Batches["27.9"]
 	sep := string(os.PathListSeparator)
