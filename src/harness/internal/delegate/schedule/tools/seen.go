@@ -112,7 +112,7 @@ func (n *Notices) Notice(ctx context.Context, id session.ID) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	list, err := n.store.List(ctx, schedule.Caller{Session: string(id)}, schedule.Query{Limit: 100})
+	list, err := n.store.List(ctx, schedule.Caller{Session: string(id)}, schedule.Query{All: true})
 	if err != nil {
 		return "", err
 	}

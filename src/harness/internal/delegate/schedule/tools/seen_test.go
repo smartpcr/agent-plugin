@@ -2,6 +2,8 @@ package scheduletools_test
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 // store and change notices.
 type process struct {
 	root     *cordis.Context
+	home     *sqlite.Store
 	sessions session.Service
 	store    *schedule.Store
 	notices  *scheduletools.Notices
@@ -37,7 +40,7 @@ func newProcess(t *testing.T, path string) *process {
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
 	scope.NewTable(root)
-	p := &process{root: root, sessions: session.NewService(root, h, session.Config{})}
+	p := &process{root: root, home: h, sessions: session.NewService(root, h, session.Config{})}
 	if p.store, err = schedule.Open(ctx, h, schedule.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
@@ -140,5 +143,51 @@ func TestScheduleChangeNotice(t *testing.T) {
 	}
 	if got := c.step(t, id); !strings.Contains(got, "changed "+string(s1.ID)) {
 		t.Fatalf("after the restart, an edit: %q", got)
+	}
+}
+
+// TestNoticeSeesPastLongHistory: a session with more ended schedules than one
+// List page still gets the notice of a schedule added after them, and of its
+// edit: the fold compares every schedule, not the oldest page.
+//
+//dsh:test DH-T-JOBS-19
+func TestNoticeSeesPastLongHistory(t *testing.T) {
+	ctx := context.Background()
+	p := newProcess(t, filepath.Join(t.TempDir(), "dsh.db"))
+	h, err := p.sessions.Create(ctx, nil, session.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(ctx)
+	id := h.ID()
+	owner := schedule.Caller{Owner: "op"}
+	create := func(title string) schedule.Schedule {
+		s, err := p.store.Create(ctx, owner, schedule.CreateRequest{Title: title, Prompt: "p",
+			Timing: schedule.Timing{Kind: schedule.KindRRule, Expr: rrule},
+			Target: schedule.Target{Kind: schedule.TargetSession, Session: string(id)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for i := range 105 {
+		s := create(fmt.Sprintf("old %d", i))
+		if err := p.home.WriteTx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE schedules SET status = 'ended', status_reason = 'completed' WHERE id = ?`, s.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = p.step(t, id)
+	live := create("live")
+	if got := p.step(t, id); !strings.Contains(got, "added "+string(live.ID)) {
+		t.Fatalf("notice %q, want the addition past 105 ended schedules", got)
+	}
+	if _, err := p.store.Edit(ctx, owner, schedule.EditRequest{ID: live.ID, Action: schedule.ActionPause}); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.step(t, id); !strings.Contains(got, "changed "+string(live.ID)) {
+		t.Fatalf("notice %q, want the pause", got)
 	}
 }

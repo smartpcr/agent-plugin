@@ -210,8 +210,10 @@ func DefaultConfig() Config {
 	}
 }
 
-// Validate refuses a config outside its stated bounds.
+// Validate refuses a config outside its stated bounds; a zero field takes
+// its default (a jobs.schedule layer may set only some fields).
 func (c Config) Validate() error {
+	c = c.WithDefaults()
 	switch {
 	case c.WakeCap < time.Second || c.WakeCap > 5*time.Minute:
 		return Errorf(CodeInvalid, "wakeCap %s is outside 1s to 5m", c.WakeCap)

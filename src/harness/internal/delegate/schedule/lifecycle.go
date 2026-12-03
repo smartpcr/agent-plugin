@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,18 +70,7 @@ func (s *Store) MarkDiscarded(ctx context.Context, messageID, cause string, now 
 		}
 		ok = true
 		if cause == agent.CauseUnadmitted {
-			if _, err := tx.ExecContext(ctx, `UPDATE schedules SET generation = generation + 1, attempts = 0,
-				claim_occurrence = ?1, retry_at = ?2,
-				pending_session = CASE WHEN ?3 <> '' AND json_extract(target, '$.kind') IN ('new', 'new_once')
-					THEN ?3 ELSE pending_session END,
-				status = CASE WHEN status = 'ended' AND status_reason = 'completed' THEN 'active' ELSE status END,
-				status_reason = CASE WHEN status = 'ended' AND status_reason = 'completed' THEN '' ELSE status_reason END,
-				updated_at = ?2 WHERE id = ?4 AND claim_instance = '' AND status IN ('active', 'ended')`,
-				occ, stored(now), target, id); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE schedules SET generation = generation + 1
-				WHERE id = ? AND claim_instance <> '' AND claim_occurrence = ?`, id, occ); err != nil {
+			if err := redeliver(ctx, tx, id, occ, target, messageID, now); err != nil {
 				return err
 			}
 		}
@@ -90,9 +80,46 @@ func (s *Store) MarkDiscarded(ctx context.Context, messageID, cause string, now 
 	return ok, err
 }
 
+// redeliver makes occurrence occ of id, whose message messageID a disposal
+// discarded, due once more under the next generation. With no claim in
+// flight (or one parked on occ itself) the row is armed now; while occ's own
+// claim is in flight only the generation moves, and Record arms it; while a
+// claim of another occurrence is in flight the delivery row is parked
+// (waiting = 'redeliver'), so that claim's receipt arms it and its newer
+// occurrence is not overwritten.
+func redeliver(ctx context.Context, tx *sql.Tx, id ID, occ, target, messageID string, now time.Time) error {
+	res, err := tx.ExecContext(ctx, `UPDATE schedules SET generation = generation + 1, attempts = 0,
+		claim_occurrence = ?1, retry_at = ?2,
+		pending_session = CASE WHEN ?3 <> '' AND json_extract(target, '$.kind') IN ('new', 'new_once')
+			THEN ?3 ELSE pending_session END,
+		status = CASE WHEN status = 'ended' AND status_reason = 'completed' THEN 'active' ELSE status END,
+		status_reason = CASE WHEN status = 'ended' AND status_reason = 'completed' THEN '' ELSE status_reason END,
+		updated_at = ?2 WHERE id = ?4 AND claim_instance = '' AND claim_occurrence IN ('', ?1)
+		AND status IN ('active', 'ended')`,
+		occ, stored(now), target, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	if res, err = tx.ExecContext(ctx, `UPDATE schedules SET generation = generation + 1
+		WHERE id = ? AND claim_instance <> '' AND claim_occurrence = ?`, id, occ); err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE schedule_deliveries SET waiting = 'redeliver' WHERE message_id = ?
+		AND EXISTS (SELECT 1 FROM schedules WHERE id = ? AND status = 'active')`, messageID, id)
+	return err
+}
+
 // early writes the delivery row of a schedule message whose outcome arrived
-// before its receipt; false when messageID is not a schedule message id, its
-// schedule is gone, or the row exists.
+// before its receipt; false when messageID is not a schedule message id or is
+// not the message of its schedule's claim in flight (occurrence and
+// generation), or the row exists. An outcome replayed after its row was
+// pruned (an inbox reports its discards on every open) so writes nothing.
 func early(ctx context.Context, tx *sql.Tx, messageID string, state DeliveryState, cause string, now time.Time) (ID, string, bool, error) {
 	rest, ok := strings.CutPrefix(messageID, "sch:")
 	i, j := strings.IndexByte(rest, ':'), strings.LastIndexByte(rest, ':')
@@ -100,14 +127,59 @@ func early(ctx context.Context, tx *sql.Tx, messageID string, state DeliveryStat
 		return "", "", false, nil
 	}
 	id, occ := ID(rest[:i]), rest[i+1:j]
+	gen, err := strconv.Atoi(rest[j+1:])
+	if err != nil {
+		return "", "", false, nil
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO schedule_deliveries (schedule_id, occurrence, message_id, state,
-		cause, delivered_at) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM schedules WHERE id = ?)
-		ON CONFLICT DO NOTHING`, id, occ, messageID, string(state), cause, stored(now), id)
+		cause, delivered_at) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM schedules WHERE id = ?
+		AND claim_instance <> '' AND claim_occurrence = ? AND generation = ?)
+		ON CONFLICT DO NOTHING`, id, occ, messageID, string(state), cause, stored(now), id, occ, gen)
 	if err != nil {
 		return "", "", false, err
 	}
 	n, err := res.RowsAffected()
 	return id, occ, n == 1, err
+}
+
+// previous is the latest delivery of id to target that was sent (not
+// skipped): its message id and state; "" when there is none.
+func (s *Store) previous(ctx context.Context, id ID, target string) (string, DeliveryState, error) {
+	var msg, state string
+	err := s.home.ReadTx(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, `SELECT message_id, state FROM schedule_deliveries
+			WHERE schedule_id = ? AND target_session = ? AND state <> 'skipped'
+			ORDER BY delivered_at DESC, occurrence DESC LIMIT 1`, id, target).Scan(&msg, &state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return msg, DeliveryState(state), err
+}
+
+// Running implements Coalescer for the agents this process runs: the
+// target's live agent still holds the message queued, or a turn claimed it
+// (state ran) and the agent is still running. A target not live here is
+// never running.
+func (d *SessionDeliverer) Running(_ context.Context, id, msg string, state DeliveryState) bool {
+	if d.Agents == nil {
+		return false
+	}
+	ag, ok := d.Agents.Get(session.ID(id))
+	if !ok {
+		return false
+	}
+	if in, ok := agent.InboxOf(ag); ok {
+		for _, l := range []agent.List{agent.ListNextTurn, agent.ListNextStep} {
+			for _, m := range in.Pending(l) {
+				if m.ID == msg {
+					return true
+				}
+			}
+		}
+	}
+	return state == DeliveryRan && ag.Status() == agent.StatusRunning
 }
 
 // enqueued is the deliveries of id whose message waits in its target's inbox.

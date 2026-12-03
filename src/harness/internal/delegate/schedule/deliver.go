@@ -2,7 +2,9 @@ package schedule
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -79,8 +81,16 @@ const receiptTries = 3
 
 // NewService fires st's schedules through to.
 func NewService(st *Store, to Deliverer) *Service {
-	return &Service{store: st, to: to, waiting: map[ID]string{}, blocked: map[ID]backoff{}, wake: make(chan struct{}, 1)}
+	return &Service{store: st, to: to, AfterSend: defaultAfterSend, waiting: map[ID]string{}, blocked: map[ID]backoff{}, wake: make(chan struct{}, 1)}
 }
+
+// defaultAfterSend is every service's AfterSend: nil, but a testhook build
+// sets it (testhook.go) for the process-boundary fault of DH-T-JOBS-15.
+var defaultAfterSend func(Lease) error
+
+// CrashAfterSendEnv, in a testhook build, has the process stop for good
+// between a durable send and its receipt, to be killed there.
+const CrashAfterSendEnv = "DSH_TESTHOOK_SCHEDULE_CRASH_AFTER_SEND"
 
 // Wake has Run pass again now and forget its back-offs: a schedule changed in
 // this process (schedule.Changed). A foreign change is seen within wakeCap.
@@ -215,9 +225,13 @@ func (s *Service) fire(ctx context.Context, sch Schedule, now time.Time) Outcome
 		return o
 	}
 	o.Lease = l
+	if !l.Due.Expired && s.coalesce(ctx, l) {
+		o.Delivery, o.Err = s.receipt(ctx, l, Receipt{State: DeliverySkipped, Cause: CauseCoalesced})
+		return o
+	}
 	if !l.Due.Expired {
 		m := agent.InboxMessage{ID: l.MessageID, Source: SourceSchedule, By: "schedule:" + string(l.Schedule),
-			Text: "Scheduled task " + l.Title + ":\n" + l.Prompt}
+			Text: Reminder(l)}
 		if err := s.to.Deliver(ctx, l.TargetSession, l.Create, m); err != nil {
 			o.Err = err
 			s.undelivered(ctx, l, err, &o)
@@ -229,8 +243,43 @@ func (s *Service) fire(ctx context.Context, sch Schedule, now time.Time) Outcome
 			}
 		}
 	}
-	o.Delivery, o.Err = s.receipt(ctx, l)
+	o.Delivery, o.Err = s.receipt(ctx, l, Receipt{})
 	return o
+}
+
+// Reminder is the text of an occurrence's message (§6.2): the fixed
+// [SCHEDULE REMINDER] block, who wrote the prompt, the occurrence's facts,
+// and the prompt as a JSON string, so it cannot pass for the block itself.
+func Reminder(l Lease) string {
+	by := "the user"
+	if l.Author == AuthorModel {
+		by = "the assistant in session " + l.Creator + " at the user's request"
+	}
+	prompt, _ := json.Marshal(l.Prompt)
+	return fmt.Sprintf("[SCHEDULE REMINDER]\nThis is a scheduled message; its prompt was written by %s.\n"+
+		"schedule_id: %s\noccurrence_at: %s\nlate_by: %s\nmissed: %d\nprompt: %s",
+		by, l.Schedule, l.Occurrence.UTC().Format(time.RFC3339), l.Due.LateBy.Round(time.Second), l.Due.Missed, prompt)
+}
+
+// Coalescer is a Deliverer that knows whether a target still runs a message
+// it was sent: its id and the state of its delivery.
+type Coalescer interface {
+	Running(ctx context.Context, session, messageID string, state DeliveryState) bool
+}
+
+// coalesce is §6.2's "a reused target that still runs the previous delivery
+// of the same schedule is not sent to again": l's occurrence is skipped. A
+// takeover may already be durable, and a new target is never reused.
+func (s *Service) coalesce(ctx context.Context, l Lease) bool {
+	c, ok := s.to.(Coalescer)
+	if !ok || l.Takeover || l.Target.Kind == TargetNew {
+		return false
+	}
+	msg, state, err := s.store.previous(ctx, l.Schedule, l.TargetSession)
+	if err != nil || msg == "" || msg == l.MessageID || (state != DeliveryEnqueued && state != DeliveryRan) {
+		return false
+	}
+	return c.Running(ctx, l.TargetSession, msg, state)
 }
 
 // receipt is step 6, tried receiptTries times. A receipt that still fails
@@ -238,11 +287,12 @@ func (s *Service) fire(ctx context.Context, sch Schedule, now time.Time) Outcome
 // pass of this or another process claims it again, sends the same message id
 // (which the inbox already holds) and records once. A stale epoch means the
 // occurrence is another claim's now: nothing to release.
-func (s *Service) receipt(ctx context.Context, l Lease) (Delivery, error) {
+func (s *Service) receipt(ctx context.Context, l Lease, r Receipt) (Delivery, error) {
+	r.TargetSession = l.TargetSession
 	var err error
 	for try := range receiptTries {
 		var d Delivery
-		if d, err = s.store.Record(ctx, l, Receipt{TargetSession: l.TargetSession}, s.store.Now()); err == nil {
+		if d, err = s.store.Record(ctx, l, r, s.store.Now()); err == nil {
 			return d, nil
 		}
 		if errors.Is(err, ErrStaleClaim) || ctx.Err() != nil {

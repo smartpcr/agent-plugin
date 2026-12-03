@@ -332,6 +332,9 @@ type Query struct {
 	Status  Status
 	Limit   int // 20 by default, 100 at most
 	Offset  int
+	// All lists every matching schedule, ignoring Limit and Offset: for an
+	// internal reader that compares the whole set (the schedule.seen fold).
+	All bool
 }
 
 // List is the schedules the caller may see, oldest first, without prompt
@@ -341,7 +344,10 @@ func (s *Store) List(ctx context.Context, by Caller, q Query) ([]Schedule, error
 	if limit <= 0 {
 		limit = 20
 	}
-	limit = min(limit, 100)
+	limit, offset := min(limit, 100), max(q.Offset, 0)
+	if q.All {
+		limit, offset = -1, 0
+	}
 	where, args := []string{"1 = 1"}, []any{}
 	for _, sess := range []string{by.Session, q.Session} {
 		if sess != "" {
@@ -354,7 +360,7 @@ func (s *Store) List(ctx context.Context, by Caller, q Query) ([]Schedule, error
 	var out []Schedule
 	err := s.home.ReadTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM schedules WHERE `+strings.Join(where, " AND ")+
-			` ORDER BY created_at, id LIMIT ? OFFSET ?`, append(args, limit, max(q.Offset, 0))...)
+			` ORDER BY created_at, id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 		if err != nil {
 			return err
 		}

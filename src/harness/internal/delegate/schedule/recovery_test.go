@@ -156,6 +156,10 @@ func TestDisposalRecoveredLate(t *testing.T) {
 		again.Lease.Generation != first.Lease.Generation+1 {
 		t.Fatalf("late redelivery: %+v (first %+v)", again.Lease, first.Lease)
 	}
+	if o := fireOne(t, in.svc); o.Waiting != schedule.WaitingThrottled || o.Lease.MessageID != "" {
+		t.Fatalf("the later occurrence within the firing floor: %+v", o)
+	}
+	c.Set(c.Now().Add(schedule.FiringFloor))
 	later := fireOne(t, in.svc)
 	if later.Err != nil || !later.Lease.Occurrence.Equal(t0.Add(3*time.Hour)) {
 		t.Fatalf("the later occurrence: %+v", later.Lease)

@@ -494,3 +494,14 @@ func TestHistoryPrunedAndCountEnds(t *testing.T) {
 		t.Fatalf("after COUNT: %s %s", got.Status, got.StatusReason)
 	}
 }
+
+// TestPartialConfigValidates: a jobs.schedule layer that sets only some
+// fields validates against the defaults of the rest.
+func TestPartialConfigValidates(t *testing.T) {
+	if err := (schedule.Config{Fire: true, WakeCap: time.Second}).Validate(); err != nil {
+		t.Fatalf("partial config: %v", err)
+	}
+	if err := (schedule.Config{WakeCap: time.Hour}).Validate(); !errors.Is(err, schedule.ErrInvalid) {
+		t.Fatalf("an out-of-bounds field: %v", err)
+	}
+}

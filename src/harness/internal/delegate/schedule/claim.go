@@ -144,6 +144,11 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 		if err != nil {
 			return err
 		}
+		if !takeover && !d.Expired {
+			if err := floor(ctx, tx, id, now); err != nil {
+				return err
+			}
+		}
 		if create && !d.Expired {
 			// A retry and a takeover are admitted again too: a failed create
 			// never held a slot, and the reservation stays while it waits.
@@ -191,6 +196,26 @@ func reserve(ctx context.Context, tx *sql.Tx, sch Schedule) (string, bool, error
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM schedule_sessions WHERE session_id = ?)`,
 		sch.PendingSession).Scan(&created)
 	return sch.PendingSession, !created, err
+}
+
+// FiringFloor is §6.2's "a schedule fires at most once per 60 s", whatever
+// its target: recurrence spacing alone does not bound it, since a late
+// delivery may land just before the next boundary.
+const FiringFloor = MinInterval
+
+// floor refuses, with schedule/throttled, a fresh occurrence of id within
+// FiringFloor of its last delivery that was sent (a skipped one sent
+// nothing). A takeover or a retry finishes an occurrence already counted.
+func floor(ctx context.Context, tx *sql.Tx, id ID, now time.Time) error {
+	var last sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(delivered_at) FROM schedule_deliveries
+		WHERE schedule_id = ? AND state <> 'skipped'`, id).Scan(&last); err != nil {
+		return err
+	}
+	if t, why := caltime.ParseStored(last.String); last.Valid && why == caltime.OK && now.Sub(t) < FiringFloor {
+		return Errorf(CodeThrottled, "schedule %q fired %s ago, under the %s floor", id, now.Sub(t).Round(time.Second), FiringFloor)
+	}
+	return nil
 }
 
 // admit is the resource limit of a claim that creates its target session
@@ -307,11 +332,17 @@ func (s *Store) fenced(ctx context.Context, tx *sql.Tx, l Lease) (Schedule, erro
 }
 
 // Receipt records one delivery of l: the target session the message went to,
-// and its state (enqueued after a send; skipped when expire_after passed).
+// and its state (enqueued after a send; skipped when expire_after passed, or
+// with CauseCoalesced when the target still runs the previous delivery).
 type Receipt struct {
 	TargetSession string
 	State         DeliveryState
+	Cause         string
 }
+
+// CauseCoalesced is the cause of an occurrence skipped because its reused
+// target still runs the schedule's previous delivery (§6.2).
+const CauseCoalesced = "coalesced"
 
 // Record is step 6 of firing: after the send is durable, one transaction
 // guarded by l's claim epoch inserts the delivery row, moves next_at to the
@@ -345,11 +376,11 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 		// outcome's row is completed here and its state kept.
 		var state, cause string
 		if err := tx.QueryRowContext(ctx, `INSERT INTO schedule_deliveries (schedule_id, occurrence, message_id,
-			target_session, state, missed, late_by, delivered_at, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			target_session, state, cause, missed, late_by, delivered_at, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (message_id) DO UPDATE SET target_session = excluded.target_session, missed = excluded.missed,
 			late_by = excluded.late_by, delivered_at = excluded.delivered_at, prompt = excluded.prompt
 			RETURNING state, cause`,
-			l.Schedule, stored(d.Occurrence), d.MessageID, d.TargetSession, string(d.State), d.Missed,
+			l.Schedule, stored(d.Occurrence), d.MessageID, d.TargetSession, string(d.State), r.Cause, d.Missed,
 			d.LateBy.Milliseconds(), stored(d.DeliveredAt), d.Prompt).Scan(&state, &cause); err != nil {
 			return err
 		}
@@ -364,9 +395,27 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 		// the occurrence stays claimable under the generation MarkDiscarded
 		// raised.
 		redeliver := d.State == DeliveryDiscarded && cause == agent.CauseUnadmitted && sch.Status == StatusActive
-		claimOcc, retry := "", any(nil)
+		claimOcc, retry, gen := "", any(nil), 0
+		pending := sch.PendingSession
 		if redeliver {
 			claimOcc, retry = stored(l.Occurrence), stored(now)
+		} else if sch.Status == StatusActive {
+			// An older occurrence disposed of while this claim was in flight was
+			// parked (MarkDiscarded): it is due now, under the next generation.
+			var occ, to string
+			err := tx.QueryRowContext(ctx, `UPDATE schedule_deliveries SET waiting = ''
+				WHERE message_id = (SELECT message_id FROM schedule_deliveries WHERE schedule_id = ?
+					AND waiting = 'redeliver' ORDER BY occurrence LIMIT 1)
+				RETURNING occurrence, target_session`, l.Schedule).Scan(&occ, &to)
+			switch {
+			case err == nil:
+				redeliver, claimOcc, retry, gen = true, occ, stored(now), 1
+				if sch.Target.Kind != TargetSession {
+					pending = to
+				}
+			case !errors.Is(err, sql.ErrNoRows):
+				return err
+			}
 		}
 		next, status, reason := l.Due.Next, sch.Status, sch.StatusReason
 		if sch.Revision != l.Revision && status == StatusActive {
@@ -384,14 +433,13 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 		case next.IsZero() && !redeliver:
 			status, reason = StatusEnded, "completed"
 		}
-		pending := sch.PendingSession
 		if sch.Target.Kind == TargetNew && !redeliver {
 			pending = "" // the next occurrence reserves a session of its own
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE schedules SET next_at = ?, status = ?, status_reason = ?,
 			claim_instance = '', claim_occurrence = ?, attempts = 0, retry_at = ?, pending_session = ?,
-			updated_at = ? WHERE id = ? AND claim_epoch = ?`,
-			nullable(next), string(status), reason, claimOcc, retry, pending, stored(now), l.Schedule, l.Epoch); err != nil {
+			generation = generation + ?, updated_at = ? WHERE id = ? AND claim_epoch = ?`,
+			nullable(next), string(status), reason, claimOcc, retry, pending, gen, stored(now), l.Schedule, l.Epoch); err != nil {
 			return err
 		}
 		if _, err := bump(ctx, tx); err != nil {
@@ -403,16 +451,16 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 }
 
 // prune bounds a schedule's history to deliveryHistoryRecords rows and
-// deliveryHistoryDays days, always keeping latest.
+// deliveryHistoryDays days, always keeping latest and a parked redelivery.
 func (s *Store) prune(ctx context.Context, tx *sql.Tx, id ID, latest string, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM schedule_deliveries WHERE schedule_id = ? AND message_id <> ?
-		AND message_id NOT IN (SELECT message_id FROM schedule_deliveries WHERE schedule_id = ?
+		AND waiting = '' AND message_id NOT IN (SELECT message_id FROM schedule_deliveries WHERE schedule_id = ?
 		ORDER BY delivered_at DESC, occurrence DESC LIMIT ?)`, id, latest, id, s.cfg.DeliveryHistoryRecords); err != nil {
 		return err
 	}
 	cut := now.Add(-time.Duration(s.cfg.DeliveryHistoryDays) * 24 * time.Hour)
 	_, err := tx.ExecContext(ctx, `DELETE FROM schedule_deliveries WHERE schedule_id = ? AND message_id <> ?
-		AND delivered_at < ?`, id, latest, stored(cut))
+		AND waiting = '' AND delivered_at < ?`, id, latest, stored(cut))
 	return err
 }
 
