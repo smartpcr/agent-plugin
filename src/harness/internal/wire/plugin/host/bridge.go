@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -55,11 +56,18 @@ type bridge struct {
 	stale      bool            // a change was announced before its process was running
 	set        *cordis.EffectHandle
 	skills     *cordis.EffectHandle
-	served     map[string]tools.Run // the tools/call in flight, by call id
+	served     map[string]*servedCall // the tools/call in flight, by call id
+}
+
+// servedCall is a tools/call in flight and the count of host/callTool it has
+// made, which numbers each nested call's id so repeats of one tool stay distinct.
+type servedCall struct {
+	run    tools.Run
+	nested int
 }
 
 func newBridge(owner *cordis.Context, svc tools.Service, reg skill.Registry, id plugin.ID, notify func(plugin.Descriptor)) *bridge {
-	b := &bridge{owner: owner, svc: svc, reg: reg, id: id, ready: make(chan struct{}), served: map[string]tools.Run{}, notify: notify,
+	b := &bridge{owner: owner, svc: svc, reg: reg, id: id, ready: make(chan struct{}), served: map[string]*servedCall{}, notify: notify,
 		pending: map[string]bool{}}
 	b.life, b.stop = context.WithCancel(context.Background())
 	b.feed = newFeed(EventQueue, b.sendEvent, b.undelivered)
@@ -309,7 +317,7 @@ func (b *bridge) declare(t proto.Tool) *tools.Declaration {
 				return nil, &tools.Error{Code: tools.CodeFailed, Msg: fmt.Sprintf("plugin %s is not running", b.id)}
 			}
 			b.mu.Lock()
-			b.served[run.CallID] = run
+			b.served[run.CallID] = &servedCall{run: run}
 			b.mu.Unlock()
 			b.feed.served(string(run.Agent.Session))
 			defer func() {
@@ -358,9 +366,11 @@ func (b *bridge) callTool(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	b.mu.Lock()
 	var parent tools.Run
+	var seq int
 	n := len(b.served)
-	for _, r := range b.served {
-		parent = r
+	for _, s := range b.served {
+		s.nested++
+		parent, seq = s.run, s.nested
 	}
 	b.mu.Unlock()
 	if n != 1 {
@@ -375,7 +385,7 @@ func (b *bridge) callTool(ctx context.Context, raw json.RawMessage) (any, error)
 		args = "{}"
 	}
 	res, err := b.svc.ExecuteBatch(ctx, tools.Batch{View: view, Log: log, Origin: tools.OriginPlugin, Parent: parent.CallID,
-		Calls: []tools.CallRequest{{ID: parent.CallID + "/" + in.Name, Name: in.Name, Arguments: args}}})
+		Calls: []tools.CallRequest{{ID: parent.CallID + "/" + strconv.Itoa(seq) + "/" + in.Name, Name: in.Name, Arguments: args}}})
 	if err != nil || len(res.Results) != 1 {
 		return nil, plugin.Errorf(plugin.ReasonToolError, fmt.Sprintf("host/callTool %s: %d results, %v", in.Name, len(res.Results), err))
 	}
