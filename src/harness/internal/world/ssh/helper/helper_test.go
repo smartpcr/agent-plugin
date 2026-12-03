@@ -17,7 +17,9 @@ func start(t *testing.T) (*jsonrpc.Conn, *ssh.Mux, chan error) {
 	t.Helper()
 	host, remote := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- helper.Serve(t.Context(), remote, helper.Options{Digest: "d1", Workspace: t.TempDir()}) }()
+	go func() {
+		done <- helper.Serve(t.Context(), remote, helper.Options{Digest: "d1", Workspace: t.TempDir()})
+	}()
 	mux, ctl, err := ssh.ClientMux(host, ssh.MuxOptions{})
 	if err != nil {
 		t.Fatal(err)

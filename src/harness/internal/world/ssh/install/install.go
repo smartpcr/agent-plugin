@@ -5,10 +5,11 @@
 // Host trust is the operator's: every ssh child runs with BatchMode=yes and
 // StrictHostKeyChecking=yes, so a host missing from known_hosts, or whose key
 // changed, fails with ssh/connect-failed quoting ssh, and nothing is uploaded.
-// The upload goes to a temporary file beside the helper, then mv -f, so a cut
-// connection never leaves a half-written helper at its path; the helper is then
-// read back with sha256sum and must match the local digest before the receipt
-// is written.
+// The upload goes to a temporary file beside the helper, which is read back with
+// sha256sum and must match the local digest before mv -f replaces the helper, so
+// a cut or short upload never touches an installed helper; the staged file is
+// removed on failure. The helper is read back again before the receipt is
+// written.
 package install
 
 import (
@@ -37,6 +38,13 @@ type Receipt struct {
 	OS          string    `json:"os"`
 	Arch        string    `json:"arch"`
 	InstalledAt time.Time `json:"installedAt"`
+}
+
+// Pin returns cfg bound to the installed helper: its path, and its digest,
+// which the connection's hello must announce (ssh/helper-mismatch otherwise).
+func (rc Receipt) Pin(cfg ssh.Config) ssh.Config {
+	cfg.HelperPath, cfg.HelperDigest = rc.HelperPath, rc.Digest
+	return cfg
 }
 
 // Receipts is the durable list of receipts, one per host.
@@ -103,16 +111,20 @@ func Install(ctx context.Context, o Options) (Receipt, error) {
 
 	q := ssh.ShellQuote
 	tmp := cfg.HelperPath + ".dsh-upload"
-	put := "mkdir -p " + q(path.Dir(cfg.HelperPath)) + " && cat > " + q(tmp) + " && chmod 700 " + q(tmp) + " && mv -f " + q(tmp) + " " + q(cfg.HelperPath)
-	if _, err := ssh.Exec(ctx, cfg, put, bytes.NewReader(body)); err != nil {
-		return Receipt{}, err
+	// Stage, verify the staged bytes, and only then replace the helper: a short
+	// or damaged upload never reaches cfg.HelperPath.
+	stage := "mkdir -p " + q(path.Dir(cfg.HelperPath)) + " && cat > " + q(tmp) + " && chmod 700 " + q(tmp)
+	if _, err := ssh.Exec(ctx, cfg, stage, bytes.NewReader(body)); err != nil {
+		return Receipt{}, discard(ctx, cfg, tmp, err)
 	}
-	back, err := ssh.Exec(ctx, cfg, "sha256sum "+q(cfg.HelperPath)+" 2>/dev/null || shasum -a 256 "+q(cfg.HelperPath), nil)
-	if err != nil {
-		return Receipt{}, err
+	if err := verify(ctx, cfg, tmp, digest); err != nil {
+		return Receipt{}, discard(ctx, cfg, tmp, err)
 	}
-	if got := strings.Fields(string(back)); len(got) == 0 || !strings.EqualFold(got[0], digest) {
-		return Receipt{}, herr.Newf(ssh.ReasonHelperMismatch, "the helper read back from %s:%s does not match the upload (sha256 %s): %q", cfg.Host, cfg.HelperPath, digest, strings.TrimSpace(string(back)))
+	if _, err := ssh.Exec(ctx, cfg, "mv -f "+q(tmp)+" "+q(cfg.HelperPath), nil); err != nil {
+		return Receipt{}, discard(ctx, cfg, tmp, err)
+	}
+	if err := verify(ctx, cfg, cfg.HelperPath, digest); err != nil {
+		return Receipt{}, err
 	}
 	now := time.Now
 	if o.Now != nil {
@@ -125,6 +137,25 @@ func Install(ctx context.Context, o Options) (Receipt, error) {
 		}
 	}
 	return rc, nil
+}
+
+// verify reads p back on the remote and compares its SHA-256 with digest.
+func verify(ctx context.Context, cfg ssh.Config, p, digest string) error {
+	q := ssh.ShellQuote
+	back, err := ssh.Exec(ctx, cfg, "sha256sum "+q(p)+" 2>/dev/null || shasum -a 256 "+q(p), nil)
+	if err != nil {
+		return err
+	}
+	if got := strings.Fields(string(back)); len(got) == 0 || !strings.EqualFold(got[0], digest) {
+		return herr.Newf(ssh.ReasonHelperMismatch, "%s:%s read back does not match the upload (sha256 %s): %q", cfg.Host, p, digest, strings.TrimSpace(string(back)))
+	}
+	return nil
+}
+
+// discard removes the staged upload, best effort, and returns cause.
+func discard(ctx context.Context, cfg ssh.Config, tmp string, cause error) error {
+	_, _ = ssh.Exec(context.WithoutCancel(ctx), cfg, "rm -f "+ssh.ShellQuote(tmp), nil)
+	return cause
 }
 
 // Platform maps `uname -s -m` to GOOS and GOARCH. Only Linux and macOS on amd64

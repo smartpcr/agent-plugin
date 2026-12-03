@@ -1,0 +1,70 @@
+# DH-S-28 evidence
+
+Closure status: open
+
+Evidence record of impl.md DH-S-28 for story `harness:DSH-M4`. Implementation-plan Stage 3.6 adds the
+remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `service:fake-ssh`,
+`dsh ssh install` and `dsh ssh receipts`) and the guarded batch 28.3 to `harness-gate guarded`
+(`--batch 28.3`). DH-S-28 is **not** `built`:
+- the remote file, process, terminal and sandbox providers (28.2) are not mounted into session composition yet;
+- the scenario tests of the three batch scenarios are not authored;
+- batch 28.3 has not run on the evidence commit.
+
+**Kind.** Build, P1. Entry: impl.md DH-S-28 entry line (DH-S-27 built).
+
+## Steps
+
+| Step | Deliverable | Commit | Notes |
+| --- | --- | --- | --- |
+| 28.1 | DH-D-SANDBOX-8 `ssh.Connection` (OpenSSH child, yamux), the helper (JSON-RPC, lease, identity), install with receipts | | Stage 3.6; gate tests on `service:fake-ssh` |
+| 28.2 | DH-D-SANDBOX-9 remote fs, process, terminal and sandbox providers behind the local seams | | open |
+| 28.3 | Guarded batch: `DH-E-SANDBOX-6`, `DH-E-FS-5`, `DH-E-STORAGE-4` on the E3 ssh scratch account | | runner support in Stage 3.6; not run |
+
+## Scenarios
+
+| Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| DH-E-SANDBOX-6 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
+| DH-E-FS-5 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
+| DH-E-STORAGE-4 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
+
+## Owner defaults (M4-C-10)
+
+| Default | Raised in | Text (impl.md sec. 9.1) | Confirmed | By | Commit |
+| --- | --- | --- | --- | --- | --- |
+| `github.com/hashicorp/yamux` (MPL-2.0) multiplexes the ssh child's pipes | RM-10 | as in impl.md sec. 9.1 | pending | | |
+
+## Evidence record (impl.md sec. 7.3)
+
+### Environment and fixture
+- Batch 28.3 runs on the WSL lane against the E3 ssh scratch account. The operator provides the account
+  and supplies its alias in `DSH_SSH_HOST_ALIAS`, never as a hostname (operator answer `ssh-scratch-host`).
+  Before any scenario starts, the preflight checks the alias and runs
+  `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -- <alias> true`.
+  A missing or unreachable account records `fail (preflight: ssh-scratch-account)`. It is never skipped.
+- Bootstrap: `dsh ssh install --path <remote path> <alias>` on a clean scratch account. It records an
+  install receipt in the home (`dsh ssh receipts`).
+
+### Exact tests and commands
+- `harness-gate guarded --lane wsl --batch 28.3 --evidence <run record>`.
+- Run records: `docs/stories/harness-DSH-M4/evidence/runs/DH-S-28-guarded-28.3-wsl-<sha7>-<stamp>.txt`.
+
+### Run identifiers
+None yet. Credential kind: `claude-session`.
+
+### Results
+None yet. Every row above is `not run`.
+
+### Cleanup evidence
+How the comparison is made. No batch has run yet, so this section has no results. The runner lists the
+scratch account's home (`cd && find . -mindepth 1 -maxdepth 3 | LC_ALL=C sort`) before and after the
+scenarios. A difference fails the batch: `the scratch account's home after the run differs from before`.
+
+### Open items
+- 28.2: the remote providers, and the helper's launches confined by the remote sandbox (they start as
+  `sandbox.Untrusted` today).
+- Lost-instance cleanup receipts (DH-ADR-SANDBOX-10).
+- Author the scenario tests of `DH-E-SANDBOX-6`, `DH-E-FS-5` and `DH-E-STORAGE-4`.
+- Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
+- Owner confirmation of the yamux default above.
+- DH-S-28 stays `pending` in [enabling-table.md](enabling-table.md) until these are closed.

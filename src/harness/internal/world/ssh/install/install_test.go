@@ -140,3 +140,65 @@ func TestInstallRefusals(t *testing.T) {
 		})
 	}
 }
+
+// A short upload is caught on the staged file: the installed helper is left as
+// it was, the staged file is removed and nothing is recorded.
+func TestTruncatedUploadKeepsTheInstalledHelper(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	o, root, _ := setup(t, fakessh.Options{Truncate: 5})
+	live := filepath.Join(root, filepath.FromSlash(helperPath))
+	if err := os.MkdirAll(filepath.Dir(live), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := []byte("the helper installed before")
+	if err := os.WriteFile(live, old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st := openHome(t, filepath.Join(t.TempDir(), "dsh.db"))
+	defer st.Close(ctx)
+	rs, err := install.OpenReceipts(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Receipts = rs
+	if _, err := install.Install(ctx, o); !herr.Has(err, ssh.ReasonHelperMismatch) {
+		t.Fatalf("Install = %v, want %s", err, ssh.ReasonHelperMismatch)
+	}
+	if got, err := os.ReadFile(live); err != nil || !bytes.Equal(got, old) {
+		t.Fatalf("installed helper %q, %v: want it unchanged", got, err)
+	}
+	if _, err := os.Stat(live + ".dsh-upload"); !os.IsNotExist(err) {
+		t.Fatalf("the staged upload is still there: %v", err)
+	}
+	if len(rs.Hosts()) != 0 {
+		t.Fatalf("receipts %v after a failed install", rs.Hosts())
+	}
+}
+
+// A receipt pins later connections to the installed helper's digest.
+func TestReceiptPinsTheHelper(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	rc := install.Receipt{Host: "scratch", HelperPath: helperPath, Digest: "d-installed"}
+	for name, tc := range map[string]struct {
+		announced string
+		ok        bool
+	}{"same": {"d-installed", true}, "other": {"d-replaced", false}} {
+		t.Run(name, func(t *testing.T) {
+			cfg := rc.Pin(ssh.Config{Host: "scratch", Workspace: t.TempDir(), Program: fake, Env: fakessh.Options{Digest: tc.announced}.Env()})
+			c, err := ssh.Open(cfg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close(ctx)
+			err = c.Connect(ctx)
+			if tc.ok && err != nil {
+				t.Fatalf("Connect to the pinned helper: %v", err)
+			}
+			if !tc.ok && !herr.Has(err, ssh.ReasonHelperMismatch) {
+				t.Fatalf("Connect = %v, want %s", err, ssh.ReasonHelperMismatch)
+			}
+		})
+	}
+}

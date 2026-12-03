@@ -40,6 +40,9 @@ import (
 // claimTimeout bounds the wait for the stream a request names.
 const claimTimeout = 10 * time.Second
 
+// closeLinger bounds how long a closed helper waits for the host to hang up.
+const closeLinger = time.Second
+
 // Options configure one helper instance.
 type Options struct {
 	// Protocol is the number hello reports; zero is ssh.Protocol. Only a test
@@ -141,6 +144,15 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 	for {
 		select {
 		case <-s.closeReq:
+			// closeReq is raised inside the close handler, before its reply is
+			// queued: give the host time to read the reply and hang up, then
+			// flush whatever is left.
+			select {
+			case <-conn.Done():
+			case <-mux.Done():
+			case <-ctx.Done():
+			case <-time.After(closeLinger):
+			}
 			bctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			_ = conn.Barrier(bctx)
 			cancel()

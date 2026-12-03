@@ -74,6 +74,9 @@ type Options struct {
 	Root string
 	// Uname, when set, is what `uname -s -m` prints; "Linux x86_64" otherwise.
 	Uname string
+	// Truncate, when positive, keeps only that many bytes of what `cat > FILE`
+	// receives, as a cut upload that still exited 0.
+	Truncate int
 }
 
 // Env is the switches as KEY=VALUE entries for the ssh child's environment.
@@ -93,6 +96,9 @@ func (o Options) Env() []string {
 	}
 	if o.Root != "" {
 		env = append(env, "FAKE_SSH_ROOT="+o.Root)
+	}
+	if o.Truncate > 0 {
+		env = append(env, "FAKE_SSH_TRUNCATE="+strconv.Itoa(o.Truncate))
 	}
 	if o.Uname != "" {
 		env = append(env, "FAKE_SSH_UNAME="+o.Uname)

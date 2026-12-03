@@ -201,7 +201,8 @@ func hold(path string) int {
 
 // shell runs the remote lines `dsh ssh install` sends against root, which stands
 // for the remote's /: `A && B` lists of `A || B` choices of uname, mkdir -p,
-// cat > FILE, chmod, mv -f and sha256sum, with 2>/dev/null ignored.
+// cat > FILE (cut to FAKE_SSH_TRUNCATE bytes when set), chmod, rm -f, mv -f and
+// sha256sum, with 2>/dev/null ignored.
 func shell(root string, words []string) int {
 	at := func(p string) string { return filepath.Join(root, filepath.FromSlash(p)) }
 	var step func(w []string) int
@@ -228,10 +229,17 @@ func shell(root string, words []string) int {
 		case len(w) == 3 && w[0] == "cat" && w[1] == ">":
 			var b []byte
 			if b, err = io.ReadAll(os.Stdin); err == nil {
+				if n, _ := strconv.Atoi(os.Getenv("FAKE_SSH_TRUNCATE")); n > 0 && n < len(b) {
+					b = b[:n]
+				}
 				err = os.WriteFile(at(w[2]), b, 0o600)
 			}
 		case len(w) == 3 && w[0] == "chmod":
 			err = os.Chmod(at(w[2]), 0o700)
+		case len(w) == 3 && w[0] == "rm" && w[1] == "-f":
+			if err = os.Remove(at(w[2])); os.IsNotExist(err) {
+				err = nil
+			}
 		case len(w) == 4 && w[0] == "mv" && w[1] == "-f":
 			err = os.Rename(at(w[2]), at(w[3]))
 		case len(w) == 2 && w[0] == "sha256sum":

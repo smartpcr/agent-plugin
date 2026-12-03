@@ -54,13 +54,14 @@ import (
 //     before and after (the cleanup evidence), a skip or a planned test that did
 //     not pass fails, and one Scenarios-table row per required ID is printed.
 //
-// "--batch 27.8|27.9" runs one guarded step of harness:DSH-M4 (implementation-plan
-// Stage 3.5; guarded.Batches) and implies its --story and --stage: entry is the
+// "--batch 27.8|27.9|28.3" runs one guarded step of harness:DSH-M4 (implementation-plan
+// Stages 3.5-3.6; guarded.Batches) and implies its --story and --stage: entry is the
 // stage's impl.md entry line with the step (closure.CheckStageEntryAt), require
 // plans the batch's scenarios only, inputs also checks a non-elevated token and
 // the user's directories whose ACLs the scenarios gate lists before and after
-// (27.9; a difference fails the run), and the rows add each 27.8 scenario's macOS
-// row as "not run (macos-return-stage)" (D-2).
+// (27.9; a difference fails the run), 28.3 reaches the ssh scratch account and
+// lists its home before and after (a difference fails the run), and the rows add
+// each 27.8 scenario's macOS row as "not run (macos-return-stage)" (D-2).
 
 // guardedTimeout bounds the scenario go test run: STORE-2 waits on a real model
 // and FS-3 runs 2,000 edits.
@@ -76,7 +77,7 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		f.StringVar(&stage, "stage", "", "the build stage whose guarded scenarios run (default DH-S-16, or the batch's stage)")
 		f.StringVar(&evidence, "evidence", "", "the evidence record to write (required)")
 		f.StringVar(&story, "story", "", "the story whose entry condition is checked first (default "+closure.DefaultStory+", or the batch's story)")
-		f.StringVar(&batchFlag, "batch", "", "harness:DSH-M4: the guarded step to run, 27.8 or 27.9")
+		f.StringVar(&batchFlag, "batch", "", "harness:DSH-M4: the guarded step to run, one of "+guarded.Known())
 	})
 	if !ok {
 		return 2
@@ -155,7 +156,7 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 func guardedScope(story, stage string, lane guarded.Lane, batch *guarded.Batch) error {
 	if story == m4Story {
 		if batch == nil {
-			return fmt.Errorf("a %s guarded run is one batch (--batch 27.8 or 27.9)", story)
+			return fmt.Errorf("a %s guarded run is one batch (--batch %s)", story, guarded.Known())
 		}
 		if e, ok := closure.M4StageEntries[stage]; !ok || e.Kind != closure.BuildStage {
 			return fmt.Errorf("--stage %q is not a build stage of %s", stage, story)
@@ -197,6 +198,11 @@ type guardedRun struct {
 	acl    func(ctx context.Context, dir string) (string, error)
 	// aclDirs are the batch's ACLInput directories, read by the inputs gate.
 	aclDirs []string
+	// ssh runs one remote command on alias and returns its standard output; nil
+	// runs OpenSSH (execSSH). sshHost is the batch's SSHHostInput alias, read by
+	// the inputs gate.
+	ssh     func(ctx context.Context, alias, remote string) (string, error)
+	sshHost string
 	// goTest runs go with args in dir and env, its output teed to w, and
 	// returns that output; nil is the Config's go (execGoTest).
 	goTest func(ctx context.Context, c *Config, dir string, env, args []string, w io.Writer) (string, error)
@@ -482,7 +488,78 @@ func (g *guardedRun) batchPreflight(ctx context.Context, lookup func(string) (st
 		g.aclDirs = dirs
 		fmt.Fprintf(w, "inputs: batch %s: ACL listed before and after the scenarios: %s\n", b.Step, strings.Join(dirs, ", "))
 	}
+	if b.SSHHostInput != "" {
+		v, _ := lookup(b.SSHHostInput)
+		alias, err := b.SSHAlias(v)
+		if err == nil {
+			_, err = g.runSSH(ctx, alias, "true")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("batch %s: %s: %v", b.Step, closure.PreflightFailure("ssh-scratch-account"), err))
+		} else {
+			g.sshHost = alias
+			fmt.Fprintf(w, "inputs: batch %s: ssh %s answered with BatchMode and strict host keys; its home is listed before and after the scenarios\n", b.Step, alias)
+		}
+	}
 	return errs
+}
+
+func (g *guardedRun) runSSH(ctx context.Context, alias, remote string) (string, error) {
+	if g.ssh != nil {
+		return g.ssh(ctx, alias, remote)
+	}
+	return execSSH(ctx, alias, remote)
+}
+
+// execSSH is "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -- alias remote":
+// no prompt, and an unknown or changed host key fails instead of being trusted.
+func execSSH(ctx context.Context, alias, remote string) (string, error) {
+	cmd := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "--", alias, remote)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return string(out), fmt.Errorf("ssh %s %q: %v: %s", alias, remote, err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
+}
+
+// listRemote prints the scratch account's home listing (guarded.ScratchListing),
+// line by line, and returns it keyed by the alias; none when the batch has no
+// remote account.
+func (g *guardedRun) listRemote(ctx context.Context, w io.Writer, when string) (map[string]string, error) {
+	if g.sshHost == "" {
+		return nil, nil
+	}
+	s, err := g.runSSH(ctx, g.sshHost, guarded.ScratchListing)
+	if err != nil {
+		return nil, fmt.Errorf("scratch listing %s: %v", when, err)
+	}
+	key := "ssh " + g.sshHost + ":~"
+	for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
+		fmt.Fprintf(w, "remote %s: %s: %s\n", when, key, l)
+	}
+	return map[string]string{key: s}, nil
+}
+
+// compareRemote lists the scratch account's home again and fails naming what the
+// scenarios left behind or removed.
+func (g *guardedRun) compareRemote(ctx context.Context, w io.Writer, before map[string]string) error {
+	if g.sshHost == "" {
+		return nil
+	}
+	after, err := g.listRemote(ctx, w, "after")
+	if err != nil {
+		return err
+	}
+	if diff := guarded.ACLDiff(before, after); len(diff) > 0 {
+		for _, d := range diff {
+			fmt.Fprintln(w, "remote diff:", d)
+		}
+		return fmt.Errorf("batch %s: the scratch account's home after the run differs from before (cleanup left files): %s", g.batch.Step, strings.Join(diff, "; "))
+	}
+	fmt.Fprintf(w, "remote: the scratch account's home after the run equals the listing before\n")
+	return nil
 }
 
 // execWhoami is "whoami /groups".
@@ -732,6 +809,10 @@ func (g *guardedRun) scenarios(ctx context.Context, c *Config, w io.Writer) erro
 	if err != nil {
 		return fmt.Errorf("no scenario is started: %w", err)
 	}
+	remoteBefore, err := g.listRemote(ctx, w, "before")
+	if err != nil {
+		return fmt.Errorf("no scenario is started: %w", err)
+	}
 	args := []string{"test", "-tags", acceptance.BuildTag, "-count=1", "-p", "1", "-v", "-timeout", guardedTimeout, "-run", g.plan.RunPattern(), pkg}
 	fmt.Fprintf(w, "scenarios: %s: go %s\n", c.rel(mod), strings.Join(args, " "))
 	run := g.goTest
@@ -741,7 +822,7 @@ func (g *guardedRun) scenarios(ctx context.Context, c *Config, w io.Writer) erro
 	out, runErr := run(ctx, c, mod, g.scenarioEnv(c, "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "DSH_BIN="+g.bin,
 		acceptance.RequireEnv+"="+strings.Join(planIDs(g.plan), ","), "DSH_SCENARIO_REPORT="+report), args, w)
 	listScratch(w, "after", tmp)
-	aclErr := g.compareACLs(ctx, w, aclBefore)
+	aclErr := errors.Join(g.compareACLs(ctx, w, aclBefore), g.compareRemote(ctx, w, remoteBefore))
 	ev := evidenceLines(out)
 	fmt.Fprintf(w, "cleanup evidence: %d lines the scenarios logged before removing their scratch homes\n", len(ev))
 	for _, l := range ev {

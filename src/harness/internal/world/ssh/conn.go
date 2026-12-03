@@ -309,6 +309,10 @@ func (c *Connection) Run(ctx context.Context, p RunParams, out io.Writer) (RunRe
 	if cerr := <-copied; cerr != nil {
 		return RunResult{}, c.classify(l, cerr, true)
 	}
+	if dst.err != nil {
+		// The program ended, but its output did not all reach the caller.
+		return RunResult{}, herr.Wrap(ReasonOutcomeUnknown, dst.err, "the program ran, but its output could not be written")
+	}
 	return r, nil
 }
 
@@ -645,4 +649,3 @@ func FileDigest(path string) (string, error) {
 	defer f.Close()
 	return Digest(f)
 }
-

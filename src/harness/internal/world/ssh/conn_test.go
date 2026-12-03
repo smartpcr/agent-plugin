@@ -386,3 +386,24 @@ func stopsCounting(ctx context.Context, path string) bool {
 	}
 	return false
 }
+
+// lateFail holds its first write until the program has surely ended, then fails.
+type lateFail struct{ hold time.Duration }
+
+func (f lateFail) Write([]byte) (int, error) {
+	time.Sleep(f.hold)
+	return 0, os.ErrClosed
+}
+
+// A destination that fails after the program ended still fails Run: the
+// successful reply must not hide output that never arrived.
+func TestDestinationFailingAfterTheReplyFailsRun(t *testing.T) {
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Stdin: []byte("hi\nexit\n")}, lateFail{hold: 500 * time.Millisecond})
+	if !herr.Has(err, ssh.ReasonOutcomeUnknown) {
+		t.Fatalf("Run = %v, want %s", err, ssh.ReasonOutcomeUnknown)
+	}
+}
