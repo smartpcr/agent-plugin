@@ -111,11 +111,55 @@ func TestS32MissingOwnerKeyFailsThePreflight(t *testing.T) {
 		t.Error("the owner key was asked of the service probe; it is read from the shell alone")
 	}
 	const key = "owner-test-key-4f1c9a"
-	got, _ := PreflightRows(context.Background(), "wsl", RouteClaudeCode, rows, env(map[string]string{OwnerKeyEnv: key}), probe)
+	withKey := map[string]string{OwnerKeyEnv: key, OwnerAccountEnv: "owner's DeepSeek API account"}
+	got, _ := PreflightRows(context.Background(), "wsl", RouteClaudeCode, rows, env(withKey), probe)
 	if !got[0].Ready() || got[0].Result() != "" || strings.Contains(got[0].String(), key) {
 		t.Errorf("with the key: %q, want ready and no value in the line", got[0])
 	}
+	if !strings.HasSuffix(got[0].String(), ": ready; account class: owner's DeepSeek API account") {
+		t.Errorf("with the key: %q, want the account class recorded", got[0])
+	}
 }
+
+// Scenario 32.1: an owner-runtime-key row records the account class of the key,
+// never the key. With the key but no class, a multi-line class, or a class that
+// holds the key, the row fails its owner-runtime-key preflight and no line holds
+// the key; a session row records the route's signed-in account.
+func TestS32OwnerAccountClass(t *testing.T) {
+	const key = "owner-test-key-4f1c9a"
+	rows, _ := SelectS32("wsl", []string{"DH-E-LLM-2", "DH-E-VIEW-3"})
+	probe, _ := probeOK()
+	for name, class := range map[string]*string{
+		"unset":      nil,
+		"blank":      ptr("  "),
+		"multi-line": ptr("owner's\naccount"),
+		"holds key":  ptr("account " + key),
+		"too long":   ptr(strings.Repeat("a", maxAccountClass+1)),
+	} {
+		kv := map[string]string{OwnerKeyEnv: key}
+		if class != nil {
+			kv[OwnerAccountEnv] = *class
+		}
+		got, err := PreflightRows(context.Background(), "wsl", RouteCopilot, rows, env(kv), probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[0].Result() != "fail (preflight: owner-runtime-key)" || !strings.Contains(got[0].Reason, OwnerAccountEnv) {
+			t.Errorf("%s: %q, want fail (preflight: owner-runtime-key) naming %s", name, got[0], OwnerAccountEnv)
+		}
+		if strings.Contains(got[0].String(), key) {
+			t.Errorf("%s: line %q holds the key", name, got[0])
+		}
+		if !got[1].Ready() || got[1].Account != "operator's signed-in GitHub Copilot account" {
+			t.Errorf("%s: session row %q, want ready on the Copilot account", name, got[1])
+		}
+	}
+	if c := AccountClass(CredentialNone, nil); c != "none (keyless)" {
+		t.Errorf("keyless account class %q", c)
+	}
+}
+
+func ptr(s string) *string { return &s }
 
 // Each row checks its lane's host, its credential, Chromium for 32.6 and 32.10 and
 // the logging proxy for UTIL-4; a probe answers once per service, the first failed
@@ -126,7 +170,7 @@ func TestS32PreflightServices(t *testing.T) {
 		t.Fatalf("wsl rows %d, want 16 (UTIL-4 runs on win)", len(all))
 	}
 	probe, asked := probeOK(ServiceChromium)
-	got, err := PreflightRows(context.Background(), "wsl", RouteCopilot, all, env(map[string]string{OwnerKeyEnv: "owner-test-key-4f1c9a"}), probe)
+	got, err := PreflightRows(context.Background(), "wsl", RouteCopilot, all, env(map[string]string{OwnerKeyEnv: "owner-test-key-4f1c9a", OwnerAccountEnv: "owner's test account"}), probe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +195,7 @@ func TestS32PreflightServices(t *testing.T) {
 	if len(util4) != 1 || util4[0].ID != "DH-E-UTIL-4" || !util4[0].MacOSHalf {
 		t.Fatalf("win rows %+v, want DH-E-UTIL-4 alone", util4)
 	}
-	if s := util4[0].Services(RouteClaudeCode); !slices.Equal(s, []Service{ServiceWindowsHost, ServiceOwnerKey, ServiceLoggingProxy}) {
+	if s := util4[0].Services(RouteClaudeCode); !slices.Equal(s, []Service{ServiceWindowsHost, ServiceOwnerKey, ServiceLoggingProxy, ServiceSystemProxy}) {
 		t.Errorf("UTIL-4 services %v", s)
 	}
 	got, _ = PreflightRows(context.Background(), "win", RouteClaudeCode, util4, env(map[string]string{OwnerKeyEnv: "owner-test-key-4f1c9a"}), nil)

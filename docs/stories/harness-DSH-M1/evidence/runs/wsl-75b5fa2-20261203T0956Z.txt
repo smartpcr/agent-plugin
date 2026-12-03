@@ -1,0 +1,29 @@
+harness-gate evidence record
+commit: 75b5fa24ada9bbd8272ae99e27d3fb073320f37c
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --evidence /home/dsh/src/dhs32-75b5fa2/docs/stories/harness-DSH-M1/evidence/runs/wsl-75b5fa2-20261203T0956Z.txt
+goos/goarch: linux/amd64
+go version: go version go1.27.4 linux/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: /usr/local/go
+cc: gcc
+cc --version: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+host os: Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64
+wsl distro: Ubuntu-24.04
+os-release: Ubuntu 24.04.5 LTS
+kernel: 6.18.58.1-microsoft-standard-WSL2
+children: CI=1
+started: 2026-12-03T09:56:41Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=/usr/local/go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 2292 files checked
+harness-gate: FAIL gofmt (677ms)
+not gofmt-formatted:
+  src/harness/internal/world/fs/changes/component.go
+  src/harness/test/e2e/harness-DSH-M4/connectors_plugins_credentials_and_operations_acp_protocol_reference_and_presets_test.go
+harness-gate: FAILED at gate gofmt
+--- end of output ---
+ended: 2026-12-03T09:56:41Z
+exit: 1
+sha256: 2008018a7b7074a040274a1a70f06beb6095e61da5404eda26daa3d76cdbbe13

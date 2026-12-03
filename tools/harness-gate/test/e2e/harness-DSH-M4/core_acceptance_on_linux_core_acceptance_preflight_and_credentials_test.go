@@ -104,7 +104,7 @@ func pcEnv(extra ...string) []string {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		switch strings.ToUpper(k) {
-		case acceptance.OwnerKeyEnv, "CI", "GOFLAGS", "GOWORK", "GOOS", "GOARCH":
+		case acceptance.OwnerKeyEnv, acceptance.OwnerAccountEnv, "CI", "GOFLAGS", "GOWORK", "GOOS", "GOARCH":
 			return true
 		}
 		return false
@@ -299,7 +299,7 @@ func (w *pcWorld) nothingRanKeyNotProbed() error {
 }
 
 func (w *pcWorld) keyInjectedRowRuns() error {
-	out, code, err := pcRunner(w.root, "wsl", w.ids, pcEnv(acceptance.OwnerKeyEnv+"=dsh-owner-"+pcRandom()))
+	out, code, err := pcRunner(w.root, "wsl", w.ids, pcEnv(acceptance.OwnerKeyEnv+"=dsh-owner-"+pcRandom(), acceptance.OwnerAccountEnv+"=owner's test API account"))
 	if err != nil {
 		return err
 	}
@@ -411,7 +411,7 @@ func (w *pcWorld) committedIndexS22Open() error {
 	if err := os.WriteFile(p, index, 0o644); err != nil {
 		return err
 	}
-	w.env = pcEnv(acceptance.OwnerKeyEnv + "=dsh-owner-" + pcRandom())
+	w.env = pcEnv(acceptance.OwnerKeyEnv+"=dsh-owner-"+pcRandom(), acceptance.OwnerAccountEnv+"=owner's test API account")
 	return nil
 }
 
@@ -474,7 +474,7 @@ func (w *pcWorld) fixturesS17Built() error {
 	if s := st["DH-S-18"]; !s.Closed {
 		return fmt.Errorf("fixture: DH-S-18 is %+v, want closed", s)
 	}
-	w.env = pcEnv(acceptance.OwnerKeyEnv + "=dsh-owner-" + pcRandom())
+	w.env = pcEnv(acceptance.OwnerKeyEnv+"=dsh-owner-"+pcRandom(), acceptance.OwnerAccountEnv+"=owner's test API account")
 	return nil
 }
 
