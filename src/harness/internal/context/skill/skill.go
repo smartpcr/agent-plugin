@@ -87,15 +87,19 @@ type Candidate struct {
 }
 
 // Skipped is a definition a provider or the registry refused, and why.
+// Transient says it could not be read (rather than was refused for what it
+// says); the registry keeps its last-good value.
 type Skipped struct {
-	Name     string `json:"name,omitempty"`
-	Path     string `json:"path,omitempty"`
-	Reason   string `json:"reason"`
-	Provider string `json:"provider,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Reason    string `json:"reason"`
+	Provider  string `json:"provider,omitempty"`
+	Transient bool   `json:"transient,omitempty"`
 }
 
 // Observation is one listing of a provider. Incomplete says some of its places
-// could not be read, so a skill may be missing from Candidates.
+// could not be read, so a skill may be missing from Candidates; the registry
+// then keeps the provider's last-good candidates of the missing names.
 type Observation struct {
 	Candidates []Candidate
 	Skipped    []Skipped

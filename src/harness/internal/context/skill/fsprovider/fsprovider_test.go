@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
@@ -212,5 +213,129 @@ func TestContainmentAndSize(t *testing.T) {
 	_, err = r.Load(context.Background(), v, "big", skill.ByModel)
 	if herr.Kind(err) != skill.CodeTooLarge || !strings.Contains(err.Error(), filepath.Join(skills, "big.md")) {
 		t.Fatalf("big: %v", err)
+	}
+}
+
+// flaky is the local seam with reads of the paths under down failing as I/O
+// errors, as a dropped network share or a permission flicker would.
+type flaky struct {
+	*local.FS
+	down []string
+}
+
+func (f *flaky) fail(p string) error {
+	for _, d := range f.down {
+		if p == d || strings.HasPrefix(p, d+string(filepath.Separator)) {
+			return herr.Newf(fs.CodeIO, "%s: input/output error", p)
+		}
+	}
+	return nil
+}
+
+func (f *flaky) Stat(ctx context.Context, r fs.Ref) (fs.Info, error) {
+	if err := f.fail(r.Path); err != nil {
+		return fs.Info{}, err
+	}
+	return f.FS.Stat(ctx, r)
+}
+
+func (f *flaky) ReadDir(ctx context.Context, r fs.Ref, limit int) ([]fs.DirEntry, bool, error) {
+	if err := f.fail(r.Path); err != nil {
+		return nil, false, err
+	}
+	return f.FS.ReadDir(ctx, r, limit)
+}
+
+// A filesystem failure after a good listing keeps the last-good skill: an
+// unreadable project root or a single unreadable skill file never lets the
+// user's `review` take the name; the provider turns stale and says why, and
+// a sibling skill still lists. A skill refused for its content is dropped.
+//
+//dsh:test DH-T-CONTEXT-19
+func TestReadFailureKeepsLastGood(t *testing.T) {
+	project, wd, home := homes(t)
+	root := filepath.Join(project, ".dsh", "skills")
+	put(t, filepath.Join(root, "review", "SKILL.md"), skillMD("project review"))
+	put(t, filepath.Join(root, "lint.md"), skillMD("project lint"))
+	put(t, filepath.Join(root, "gone.md"), skillMD("project gone"))
+	put(t, filepath.Join(home, "skills", "review.md"), skillMD("user review"))
+	cfg := fsprovider.Default()
+	cfg.HarnessHome = home
+	seam := &flaky{FS: local.New()}
+	f, err := fsprovider.New(seam, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cordis.New()
+	t.Cleanup(c.Dispose)
+	clock := time.Unix(1_000, 0)
+	r := skill.New(skill.Default(), func() time.Time { return clock })
+	for _, reg := range f.Registrations() {
+		if _, err := r.RegisterProvider(c, reg.Provider, reg.Options); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := func() skill.Catalogue {
+		t.Helper()
+		clock = clock.Add(fsprovider.MaxAge)
+		cat, err := r.Snapshot(context.Background(), skill.View{Dir: wd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cat
+	}
+	winner := func(cat skill.Catalogue, name string) skill.Class {
+		e, _ := cat.Lookup(name)
+		return e.Class
+	}
+	project0 := func(cat skill.Catalogue) skill.ProviderStatus {
+		for _, p := range cat.Providers {
+			if p.Class == skill.ClassProject {
+				return p
+			}
+		}
+		t.Fatal("no project provider")
+		return skill.ProviderStatus{}
+	}
+	if cat := snap(); winner(cat, "review") != skill.ClassProject || cat.Incomplete {
+		t.Fatalf("first listing = %+v", cat)
+	}
+
+	// One skill file is unreadable; its sibling lists afresh.
+	seam.down = []string{filepath.Join(root, "review")}
+	put(t, filepath.Join(root, "gone.md"), "---\ndescription: [not text]\n---\n")
+	cat := snap()
+	if winner(cat, "review") != skill.ClassProject || winner(cat, "lint") != skill.ClassProject {
+		t.Fatalf("an unreadable file let review go: %+v", cat.Entries)
+	}
+	if _, ok := cat.Lookup("gone"); ok {
+		t.Fatal("a skill refused for its content kept its last-good value")
+	}
+	st := project0(cat)
+	if !cat.Incomplete || st.State != skill.StateStale || !strings.Contains(st.Error, "review") {
+		t.Fatalf("status = %+v incomplete=%v", st, cat.Incomplete)
+	}
+	if !slices.ContainsFunc(cat.Skipped, func(s skill.Skipped) bool { return s.Name == "review" && s.Transient }) {
+		t.Fatalf("no transient diagnostic for review: %+v", cat.Skipped)
+	}
+
+	// The whole project root is unreadable.
+	seam.down = []string{root}
+	cat = snap()
+	if winner(cat, "review") != skill.ClassProject || winner(cat, "lint") != skill.ClassProject {
+		t.Fatalf("an unreadable root let review go: %+v", cat.Entries)
+	}
+	if st := project0(cat); st.State != skill.StateStale {
+		t.Fatalf("status = %+v", st)
+	}
+
+	// It recovers; a skill deleted meanwhile is gone.
+	seam.down = nil
+	if err := os.Remove(filepath.Join(root, "lint.md")); err != nil {
+		t.Fatal(err)
+	}
+	cat = snap()
+	if _, ok := cat.Lookup("lint"); ok || cat.Incomplete || project0(cat).State != skill.StateOK {
+		t.Fatalf("after recovery = %+v", cat)
 	}
 }

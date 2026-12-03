@@ -178,6 +178,10 @@ func (s *Service) list(ctx context.Context, r registration, v View) (Observation
 		st.ListedAt = now
 		if !o.Incomplete {
 			s.keep(k, listing{obs: o, at: now, gen: r.gen})
+			return o, st
+		}
+		if had {
+			o, st = carry(o, last, st)
 		}
 		return o, st
 	}
@@ -189,6 +193,34 @@ func (s *Service) list(ctx context.Context, r registration, v View) (Observation
 		st.State, o = StateFailed, Observation{}
 	}
 	o.Incomplete = true
+	return o, st
+}
+
+// carry completes the incomplete listing o with last's candidates of the
+// names o lacks, unless o refused that name for its content: an unreadable
+// skill or root keeps its last-good value, so a lower-ranked skill never takes
+// the name. The provider is then stale, and says which names it kept.
+func carry(o Observation, last listing, st ProviderStatus) (Observation, ProviderStatus) {
+	seen := map[string]bool{}
+	for _, c := range o.Candidates {
+		seen[c.Name] = true
+	}
+	for _, sk := range o.Skipped {
+		if sk.Name != "" && !sk.Transient {
+			seen[sk.Name] = true
+		}
+	}
+	var kept []string
+	for _, c := range last.obs.Candidates {
+		if !seen[c.Name] {
+			o.Candidates = append(o.Candidates, c)
+			kept = append(kept, c.Name)
+		}
+	}
+	if len(kept) > 0 {
+		st.State, st.ListedAt = StateStale, last.at
+		st.Error = fmt.Sprintf("skill: the listing was incomplete; kept the last-good %v", kept)
+	}
 	return o, st
 }
 

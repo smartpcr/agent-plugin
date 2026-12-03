@@ -161,19 +161,25 @@ type classProvider struct {
 }
 
 // List reads each root one level deep. A missing root is skipped (it may
-// appear later); an unreadable one makes the observation incomplete; a bad
-// entry is skipped with its reason and never hides its siblings.
+// appear later); an unreadable root or skill file makes the observation
+// incomplete with a transient skip, so the registry keeps its last-good
+// skills; a refused entry is skipped with its reason and never hides its
+// siblings.
 func (p *classProvider) List(ctx context.Context, l skill.Lookup) (skill.Observation, error) {
 	roots, fence, err := p.roots(ctx, l)
 	if err != nil {
 		return skill.Observation{}, err
 	}
 	var o skill.Observation
+	unreadable := func(name, path string, err error) {
+		o.Incomplete = true
+		o.Skipped = append(o.Skipped, skill.Skipped{Name: name, Path: path, Reason: string(herr.Kind(err)) + ": " + err.Error(), Transient: true})
+	}
 	for _, r := range roots {
 		in, err := p.f.seam.Stat(ctx, fs.Ref{Path: r})
 		switch {
 		case err != nil:
-			o.Incomplete = true
+			unreadable("", r, err)
 			continue
 		case !in.Exists:
 			continue
@@ -182,7 +188,10 @@ func (p *classProvider) List(ctx context.Context, l skill.Lookup) (skill.Observa
 			continue
 		}
 		ents, truncated, err := p.f.seam.ReadDir(ctx, fs.Ref{Path: r}, MaxEntries)
-		if err != nil || truncated {
+		switch {
+		case err != nil:
+			unreadable("", r, err)
+		case truncated:
 			o.Incomplete = true
 		}
 		for _, e := range ents {
@@ -193,8 +202,10 @@ func (p *classProvider) List(ctx context.Context, l skill.Lookup) (skill.Observa
 				}
 				dir, path = path, filepath.Join(path, "SKILL.md")
 			}
-			c, ok, reason := p.candidate(ctx, path, dir, name, fence)
+			c, ok, reason, rerr := p.candidate(ctx, path, dir, name, fence)
 			switch {
+			case rerr != nil:
+				unreadable(name, path, rerr)
 			case reason != "":
 				o.Skipped = append(o.Skipped, skill.Skipped{Name: name, Path: path, Reason: reason})
 			case ok:
@@ -206,21 +217,24 @@ func (p *classProvider) List(ctx context.Context, l skill.Lookup) (skill.Observa
 }
 
 // candidate reads one skill file's front matter; ok is false for a directory
-// that holds no SKILL.md.
-func (p *classProvider) candidate(ctx context.Context, path, dir, name, fence string) (skill.Candidate, bool, string) {
+// that holds no SKILL.md. reason says why the file is refused; rerr is a
+// failure to read it, which is not a verdict on the skill.
+func (p *classProvider) candidate(ctx context.Context, path, dir, name, fence string) (c skill.Candidate, ok bool, reason string, rerr error) {
 	data, _, err := p.f.read(ctx, path, fence)
 	switch {
 	case herr.Has(err, fs.CodeNotFound) && dir != "":
-		return skill.Candidate{}, false, ""
+		return skill.Candidate{}, false, "", nil
+	case herr.Has(err, fs.CodeNotFound), herr.Has(err, fs.CodeNotRegularFile), herr.Has(err, fs.CodeSandboxDenied):
+		return skill.Candidate{}, false, string(herr.Kind(err)) + ": " + err.Error(), nil
 	case err != nil:
-		return skill.Candidate{}, false, string(herr.Kind(err)) + ": " + err.Error()
+		return skill.Candidate{}, false, "", err
 	}
-	c, _, err := Parse(data, name)
+	c, _, err = Parse(data, name)
 	if err != nil {
-		return skill.Candidate{}, false, err.Error()
+		return skill.Candidate{}, false, err.Error(), nil
 	}
 	c.Path, c.Dir = path, dir
-	return c, true, ""
+	return c, true, "", nil
 }
 
 // Load reads c's file again, whole, with its bundle's file names.

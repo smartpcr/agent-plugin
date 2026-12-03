@@ -275,6 +275,18 @@
     "name": "mcp.fleet"
   },
   {
+    "id": "skill.registry",
+    "name": "skill.registry"
+  },
+  {
+    "id": "skill.filesystem",
+    "name": "skill.filesystem"
+  },
+  {
+    "id": "skill.office",
+    "name": "skill.office"
+  },
+  {
     "id": "host.listen",
     "name": "host.listen"
   },
@@ -572,6 +584,18 @@
     "name": "mcp.fleet"
   },
   {
+    "id": "skill.registry",
+    "name": "skill.registry"
+  },
+  {
+    "id": "skill.filesystem",
+    "name": "skill.filesystem"
+  },
+  {
+    "id": "skill.office",
+    "name": "skill.office"
+  },
+  {
     "id": "cli.headless",
     "name": "cli.headless"
   }
@@ -703,6 +727,18 @@
   {
     "id": "mcp.fleet",
     "name": "mcp.fleet"
+  },
+  {
+    "id": "skill.registry",
+    "name": "skill.registry"
+  },
+  {
+    "id": "skill.filesystem",
+    "name": "skill.filesystem"
+  },
+  {
+    "id": "skill.office",
+    "name": "skill.office"
   },
   {
     "id": "wire.stdio",
@@ -1009,6 +1045,18 @@
   {
     "id": "mcp.fleet",
     "name": "mcp.fleet"
+  },
+  {
+    "id": "skill.registry",
+    "name": "skill.registry"
+  },
+  {
+    "id": "skill.filesystem",
+    "name": "skill.filesystem"
+  },
+  {
+    "id": "skill.office",
+    "name": "skill.office"
   },
   {
     "id": "wire.stdio",

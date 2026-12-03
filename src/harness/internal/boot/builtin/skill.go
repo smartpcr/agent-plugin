@@ -1,0 +1,100 @@
+package builtin
+
+import (
+	"reflect"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
+)
+
+// The catalogue names of the skill components (DH-D-CONTEXT-8, C106).
+const (
+	SkillRegistryName   = "skill.registry"
+	SkillFilesystemName = "skill.filesystem"
+	SkillOfficeName     = "skill.office"
+)
+
+// skillRegistry is skill.registry: the one skill.Service of the host,
+// provided under skill.Key, with the binary's skills (skill.embedded, the
+// embedded class; the binary ships none yet, so a shipped skill is one
+// argument to its Static) and the plugin seam (skill.plugins, empty until
+// plugin skills, H-12) registered.
+// Its entries are top-level in base.yml, so host routes (completions/skill)
+// and every preset's agents share the one catalogue.
+var skillRegistry = cordis.Define(SkillRegistryName, func(ctx *cordis.Context, cfg skill.Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	reg := skill.New(cfg, nil)
+	if _, err := reg.RegisterProvider(ctx, skill.Static(), skill.ProviderOptions{Name: "skill.embedded", Class: skill.ClassEmbedded}); err != nil {
+		return err
+	}
+	if _, err := reg.RegisterProvider(ctx, skill.NoPlugins{}, skill.ProviderOptions{Name: "skill.plugins", Class: skill.ClassPlugin}); err != nil {
+		return err
+	}
+	_, err := skill.Key.Provide(ctx, reg)
+	return err
+}, cordis.WithDefaults(skill.Default))
+
+// skillFilesystem is skill.filesystem: the project, custom and user skill
+// directories, read through the seam under fs.Key once the fenced plane
+// (fs.ops) is up, registered in skill.registry for as long as it is mounted.
+// The user roots default to the launch's home and ~/.agents, as the
+// instruction files' do (userHomes).
+var skillFilesystem = cordis.Define(SkillFilesystemName, func(ctx *cordis.Context, cfg fsprovider.Config) error {
+	reg, err := skill.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	seam, err := fs.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	var launch string
+	if l, ok := home.Key.Lookup(ctx); ok {
+		launch = l.Root()
+	}
+	homes, err := userHomes(instructions.Config{HarnessHome: cfg.HarnessHome, AgentsHome: cfg.AgentsHome}, launch, homedir.ExpandTilde)
+	if err != nil {
+		return err
+	}
+	cfg.HarnessHome, cfg.AgentsHome = homes.HarnessHome, homes.AgentsHome
+	f, err := fsprovider.New(seam, cfg)
+	if err != nil {
+		return err
+	}
+	for _, r := range f.Registrations() {
+		if _, err := reg.RegisterProvider(ctx, r.Provider, r.Options); err != nil {
+			return err
+		}
+	}
+	return nil
+}, cordis.WithDefaults(fsprovider.Default), cordis.WithInject(skill.Key.Name(), fs.Key.Name(), ops.Key.Name()))
+
+// skillOffice is skill.office: the Office skill provider's seam, registered
+// in skill.registry; it lists nothing until the Office skills (H-11).
+var skillOffice = cordis.Define(SkillOfficeName, func(ctx *cordis.Context, _ cordis.None) error {
+	reg, err := skill.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = reg.RegisterProvider(ctx, office.Provider{}, office.Options())
+	return err
+}, cordis.WithInject(skill.Key.Name()))
+
+// Skill is the skill family's items, all top-level entries of base.yml.
+func Skill() []catalog.Item {
+	return []catalog.Item{
+		{Name: SkillRegistryName, Component: skillRegistry, Config: reflect.TypeFor[skill.Config](), Provides: []string{skill.Key.Name()}},
+		{Name: SkillFilesystemName, Component: skillFilesystem, Config: reflect.TypeFor[fsprovider.Config]()},
+		{Name: SkillOfficeName, Component: skillOffice},
+	}
+}

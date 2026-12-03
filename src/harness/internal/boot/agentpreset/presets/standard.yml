@@ -5,9 +5,10 @@
 # shellexec.tools (C40) and the job controls of tool.jobs (DH-D-JOBS-3); the
 # agent's tool list is
 #   read write edit apply_patch glob grep bash pwsh job_output job_list job_kill
-# Upstream's other standard children (context.clock,
-# skill.filesystem, skill.tool, tool.todo, ...) are added here by the
-# deliverables that build them; the skills child arrives with skill.filesystem.
+# Upstream's other standard children (context.clock, skill.tool, tool.todo,
+# ...) are added here by the deliverables that build them. The skill catalogue
+# itself (skill.registry, skill.filesystem) is top-level in base.yml, so host
+# routes share it.
 id: standard
 name: Standard
 description: The coding agent with the file and shell tools.
