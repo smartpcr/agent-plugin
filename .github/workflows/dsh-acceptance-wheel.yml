@@ -1,0 +1,94 @@
+# The acceptance wheel of DH-S-37 (step 37.5, D-5, M4-C-12): the release rehearsal
+# builds dsh for the six targets, runs the step-37.5 wheel writer
+# (src/harness/internal/release/pywheel) over them and uploads the wheels to a DRAFT
+# GitHub Release named by the "tag" input. The draft is never published: this workflow
+# has no publish step, runs only on manual dispatch (no tag-push or release trigger, so
+# the M2 "nothing published" check, harness-gate release, still holds) and refuses to
+# touch a release that already exists and is not a draft. Step 39.20 downloads the
+# wheels from this draft; the draft is deleted once step 46.4 is ticked.
+name: dsh-acceptance-wheel
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Draft release tag, e.g. dsh-acceptance-v0.4.0-rc.1"
+        required: true
+        type: string
+      version:
+        description: "Version stamped into dsh and the wheels, e.g. 0.4.0-rc.1"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-acceptance-wheel-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  acceptance-wheel:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft release and upload its assets
+    env:
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ inputs.version }}
+      GOWORK: "off"
+      GOFLAGS: ""
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache: false
+      - name: Check the inputs
+        run: |
+          [[ "$TAG" =~ ^dsh-acceptance-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+            || { echo "::error::tag must look like dsh-acceptance-vX.Y.Z[-pre]"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+            || { echo "::error::version must look like X.Y.Z[-pre]"; exit 1; }
+      - name: Build dsh for the six targets
+        run: |
+          set -euo pipefail
+          for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64; do
+            goos=${target%_*}; goarch=${target#*_}; exe=dsh
+            [ "$goos" = windows ] && exe=dsh.exe
+            mkdir -p "dist/bin/$target"
+            GOOS=$goos GOARCH=$goarch go -C src/harness build -trimpath \
+              -ldflags "-s -w -X main.version=$VERSION" -o "../../dist/bin/$target/$exe" ./cmd/dsh
+          done
+      - name: Write the wheels (step 37.5 tool)
+        run: |
+          set -euo pipefail
+          mkdir -p dist/wheels
+          go -C src/harness run ./internal/release/pywheel/cmd/pywheel --target all \
+            --version "$VERSION" --binaries ../../dist/bin --out ../../dist/wheels | tee dist/wheels.txt
+          (cd dist/wheels && sha256sum ./*.whl) | tee dist/SHA256SUMS
+      - name: Upload to the draft release (never published)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != "true" ]; then
+              echo "::error::release $TAG exists and is not a draft; the acceptance wheel only goes to a draft"
+              exit 1
+            fi
+            gh release upload "$TAG" dist/wheels/*.whl dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" \
+              --title "Acceptance wheel $TAG (draft, never published)" \
+              --notes-file dist/wheels.txt dist/wheels/*.whl dist/SHA256SUMS
+          fi
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ] \
+            || { echo "::error::$TAG is not a draft"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-wheel-${{ inputs.tag }}
+          path: |
+            dist/wheels/
+            dist/wheels.txt
+            dist/SHA256SUMS
