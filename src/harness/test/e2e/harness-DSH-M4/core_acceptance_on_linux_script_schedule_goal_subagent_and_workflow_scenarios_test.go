@@ -10,14 +10,14 @@ package e2e
 //     with DSH_REQUIRE_SCENARIOS naming the rows, after the lane and route
 //     preflights (one tiny completion on the route's client); each row records
 //     its runner's go test result. Without it the route is the scripted
-//     in-process testkit route of a testhook dsh, and each row records its
-//     stand-in: its runner is resolved by its //dsh:scenario directive and
-//     listed under DH-S-32, the stage's runner oracles (dhs32_stage53_check_test.go)
-//     pass, and the real dsh delegates to a child whose report reaches the root.
+//     in-process testkit route of a testhook dsh, and each row runs its own
+//     behaviour on the real dsh (headless and SDK hosts) and records the
+//     result.
 //   - Browser rows pass in Chromium (service:chromium): browser.Preflight on
 //     DSH_BROWSER, else the machine's Chrome; live, the two runners; stand-in,
-//     the keyless browser lane (internal/testkit/web, TC-16s) that approves a
-//     tool call on its inline card and shows its tool card in real Chromium.
+//     each row's own behaviour in real Chromium on dsh web: DH-E-SUBAGENT-3
+//     answers a root and a child approval on the page, DH-E-UICONV-5 draws the
+//     command, edit, script and stuck-call tool cards through cancel and reload.
 //     DSH_BROWSER naming a missing binary records "fail (preflight: chromium)".
 //   - Host kill with children leaves a settled tree (service:dsh-process): a
 //     testhook dsh on a scratch home, scripted root and child routes; the host
@@ -63,6 +63,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 	"github.com/smartpcr/agent-plugin/src/sdk/sdk"
@@ -821,8 +824,27 @@ func (s *ssgState) headless(layer, wd string, env []string, prompt string) (stri
 // all mounted in the tree: a child is composed from the tree, not from the
 // root's preset.
 func ssgSubagentLayer(m *ssgNet, maxDepth int, inserts string) string {
-	return m.layer(fmt.Sprintf("    - id: subagents\n      name: subagent.manager\n      config: {maxDepth: %d}\n", maxDepth)+
-		"    - id: subagent.tools\n      name: subagent.tools\n"+inserts, ssgHeadlessTail)
+	return m.layer(ssgSubagentInserts(maxDepth)+inserts, ssgHeadlessTail)
+}
+
+func ssgSubagentInserts(maxDepth int) string {
+	return fmt.Sprintf("    - id: subagents\n      name: subagent.manager\n      config: {maxDepth: %d}\n", maxDepth) +
+		"    - id: subagent.tools\n      name: subagent.tools\n"
+}
+
+// ssgDshDir is a directory holding bin as dsh, for PATH: a script's
+// `dsh tool call` reaches the host's tool endpoint through it.
+func ssgDshDir(bin string) (string, error) {
+	dir := ssgOuterT.TempDir()
+	exe := "dsh"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	b, err := os.ReadFile(bin)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, exe), b, 0o755)
+	}
+	return dir, err
 }
 
 // rowSubagent1 (DH-E-SUBAGENT-1): the root spawns a reader that spawns a
@@ -1436,14 +1458,8 @@ func (s *ssgState) rowPTC5() error {
 		shell = "pwsh"
 		script = "$n = 0; foreach ($f in Get-ChildItem f*.txt) { if ((dsh tool call read --arg file_path=$($f.Name) --text) -match 'PTCMARK') { $n++ } }; \"count=$n\""
 	}
-	pathDir := ssgOuterT.TempDir()
-	exe := "dsh"
-	if runtime.GOOS == "windows" {
-		exe += ".exe"
-	}
-	if b, err := os.ReadFile(bin); err != nil {
-		return err
-	} else if err := os.WriteFile(filepath.Join(pathDir, exe), b, 0o755); err != nil {
+	pathDir, err := ssgDshDir(bin)
+	if err != nil {
 		return err
 	}
 	for _, mounted := range []bool{true, false} {
@@ -1863,5 +1879,638 @@ func TestE2E_core_acceptance_on_linux_script_schedule_goal_subagent_and_workflow
 	}
 }
 
-func (s *ssgState) browserStandIn(rows []string) error { for _, r := range rows { s.records[r] = "fail" }; return nil }
+// --- browser stand-ins: each row's own behaviour in Chromium on a testhook dsh web ---
+
+// ssgBrowserRows are the browser rows and their stand-in executions.
+var ssgBrowserRows = map[string]func(*ssgState) error{
+	"DH-E-UICONV-5":   (*ssgState).rowUIConv5,
+	"DH-E-SUBAGENT-3": (*ssgState).rowSubagent3,
+}
+
+// browserStandIn records each browser row pass only when its runner is wired
+// and its own behaviour holds in Chromium on the testhook dsh web.
+func (s *ssgState) browserStandIn(rows []string) error {
+	for _, r := range rows {
+		err := ssgWiring(r)
+		if err == nil {
+			err = ssgBrowserRows[r](s)
+		}
+		if err != nil {
+			s.records[r] = "fail"
+			s.notes = append(s.notes, r+": "+err.Error())
+			continue
+		}
+		s.records[r] = ssgPass
+	}
+	return nil
+}
+
+// ssgNoOpen keeps dsh web from opening a browser of its own.
+const ssgNoOpen = "- id: host.launch\n  name: host.launch\n  merge:\n    open: false\n"
+
+var (
+	ssgLaunchLink = regexp.MustCompile(`https?://[^\s"'<>]+/\?token=[A-Za-z0-9_\-]+`)
+	ssgLinkToken  = regexp.MustCompile(`([?&]token=)[A-Za-z0-9_\-]+`)
+	ssgControl    = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
+	ssgTermOnce   sync.Once
+	ssgTerm       string
+)
+
+// ssgWeb is a testhook dsh web on a scratch home under a terminal host (it
+// prints its launch link only on one), and headless Chromium signed in.
+type ssgWeb struct {
+	host   *launcher.Host
+	b      *browser.Browser
+	stop   context.CancelFunc
+	home   string
+	origin string
+}
+
+// startWeb runs dsh web with layer (then ssgNoOpen) and env, and signs
+// Chromium in through the launch link.
+func (s *ssgState) startWeb(layer string, env []string) (*ssgWeb, error) {
+	bin, err := s.binary()
+	if err != nil {
+		return nil, err
+	}
+	ssgTermOnce.Do(func() {
+		if dir, err := ssgHarnessDir(); err == nil {
+			ssgTerm = launcher.Build(ssgOuterT, dir, "./internal/testkit/web/testdata/termhost")
+		}
+	})
+	if ssgTerm == "" {
+		return nil, errors.New("the terminal host was not built")
+	}
+	// A short root: the control socket's path must fit a Unix socket address.
+	root, err := os.MkdirTemp("", "dshsg")
+	if err != nil {
+		return nil, err
+	}
+	ssgOuterT.Cleanup(func() { _ = os.RemoveAll(root) })
+	w := &ssgWeb{home: filepath.Join(root, "home")}
+	file := filepath.Join(root, "layer.yaml")
+	if err := os.WriteFile(file, []byte(layer+ssgNoOpen), 0o600); err != nil {
+		return nil, err
+	}
+	w.host = launcher.Spawn(ssgOuterT, launcher.Program{Argv: []string{ssgTerm, bin, "--home", w.home, "--layer", file, "web", "--port", "0", "--no-open"},
+		Env: append([]string{"DSH_HOME=" + w.home}, env...)})
+	link := ""
+	ssgUntil(2*time.Minute, func() bool {
+		link = ssgLaunchLink.FindString(ssgControl.ReplaceAllString(w.host.Stderr.String(), ""))
+		select {
+		case <-w.host.Process.Exited():
+			return true
+		default:
+			return link != ""
+		}
+	})
+	if link == "" {
+		_ = w.host.Stop()
+		return nil, fmt.Errorf("dsh web printed no launch link:\n%s", ssgTail(ssgLinkToken.ReplaceAllString(ssgControl.ReplaceAllString(w.host.Stdout.String()+w.host.Stderr.String(), ""), "${1}REDACTED"), 4000))
+	}
+	w.origin, _, _ = strings.Cut(link, "/?token=")
+	bctx, cancel := context.WithCancel(context.Background())
+	if w.b, err = browser.New(bctx, filepath.Join(root, "profile")); err != nil {
+		cancel()
+		_ = w.host.Stop()
+		return nil, err
+	}
+	w.stop = cancel
+	if err := w.b.Navigate(link); err != nil {
+		w.close()
+		return nil, errors.New("Chromium could not open the launch link") // err quotes the token
+	}
+	return w, nil
+}
+
+func (w *ssgWeb) close() {
+	if w.b != nil {
+		_ = w.b.Close()
+		w.stop()
+		w.b = nil
+	}
+	_ = w.host.Stop()
+}
+
+func (w *ssgWeb) eval(expr string, out any) error {
+	raw, err := browser.Eval[json.RawMessage](w.b, expr)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// until polls the page condition cond until it holds or within passes.
+func (w *ssgWeb) until(within time.Duration, what, cond string) error {
+	var last error
+	if ssgUntil(within, func() bool {
+		ok, err := browser.Eval[bool](w.b, "!!("+cond+")")
+		last = err
+		return err == nil && ok
+	}) {
+		return nil
+	}
+	return fmt.Errorf("%s: %s did not hold within %s (last error %v)", what, cond, within, last)
+}
+
+func ssgJS(v string) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+const ssgToken = `JSON.parse(document.body.getAttribute('hx-headers') || '{}')['X-DSH-Token']`
+
+// ssgNewSession adds the directory %s as a workspace and starts a session in it
+// on the scripted route, as the page's model picker does; it resolves to the
+// session id, or "ERR <status> <body>".
+const ssgNewSession = `(async (dir) => {
+  const h = { 'X-DSH-Token': ` + ssgToken + `, 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' };
+  const ws = await (await fetch('/workspaces', { method: 'POST', headers: h, body: 'path=' + encodeURIComponent(dir) })).json();
+  const r = await fetch('/sessions', { method: 'POST', headers: h,
+    body: 'workspace=' + encodeURIComponent(ws.id) + '&route=fake&model=scripted&requestId=ssg-' + Date.now() });
+  const text = await r.text();
+  try { const s = JSON.parse(text); if (s.session) return s.session; } catch (e) {}
+  return 'ERR ' + r.status + ' ' + text;
+})(%s)`
+
+const ssgReady = `!!document.querySelector('dsh-composer[data-ready="yes"] #composer-text') && document.querySelector('#ui-state')?.dataset.state === 'live'`
+
+// session starts a session in dir from the signed-in page and opens it.
+func (w *ssgWeb) session(dir string) (string, error) {
+	var sid string
+	if err := w.eval(fmt.Sprintf(ssgNewSession, ssgJS(dir)), &sid); err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(sid, "ses_") {
+		return "", fmt.Errorf("starting a session from the page: %s", sid)
+	}
+	return sid, w.open(sid)
+}
+
+// open (re)loads session sid's page until it is live with its composer ready.
+func (w *ssgWeb) open(sid string) error { return w.load(sid, ssgReady) }
+
+// load (re)loads session sid's page until cond holds.
+func (w *ssgWeb) load(sid, cond string) error {
+	var err error
+	ssgUntil(15*time.Second, func() bool {
+		err = w.b.Navigate(w.origin + "/sessions/" + sid)
+		return err == nil || !strings.Contains(err.Error(), "ERR_ABORTED")
+	})
+	if err != nil {
+		return err
+	}
+	if err := w.until(time.Minute, "session "+sid+"'s page", cond); err != nil {
+		var page string
+		_ = w.eval(`(document.querySelector('#ui-state')?.dataset.state || '') + ' | ' + document.body.innerText.slice(0, 1500)`, &page)
+		return fmt.Errorf("%w\npage: %s\nhost: %s", err, page,
+			ssgTail(ssgLinkToken.ReplaceAllString(ssgControl.ReplaceAllString(w.host.Stderr.String(), ""), "${1}REDACTED"), 3000))
+	}
+	return nil
+}
+
+func (w *ssgWeb) prompt(text string) error {
+	if err := w.b.SendKeys("#composer-text", text); err != nil {
+		return err
+	}
+	return w.b.Click("#composer-send")
+}
+
+// ssgEnded holds once the transcript shows at least %d turns, each ended.
+const ssgEnded = `(() => { const m = new Map();
+  document.querySelectorAll('#transcript .t-turn').forEach((n) => { const k = n.dataset.turn; m.set(k, (m.get(k) || '') || n.dataset.reason || ''); });
+  const v = [...m.values()]; return v.length >= %d && v.every((r) => !!r); })()`
+
+type ssgApproval struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+	Call  string `json:"call"`
+	Agent string `json:"agent"`
+	Via   string `json:"via"`
+}
+
+const ssgApprovals = `Array.from(document.querySelectorAll('section.ia:not(.ia-question)')).map((s) => {
+  const fact = (n) => ((s.querySelector('dd[data-fact="' + n + '"]') || {}).textContent || '').trim();
+  return { id: s.dataset.iid, state: s.dataset.state, call: fact('call'), agent: fact('agent'), via: fact('via') };
+})`
+
+// ssgDecide clicks outcome %[2]s on approval %[1]s's card as a person does,
+// resolving to the form's action, or "" when the card shows no such button.
+const ssgDecide = `((iid, outcome) => {
+  const s = document.querySelector('section.ia[data-iid="' + CSS.escape(iid) + '"]');
+  const f = s && s.querySelector('form');
+  const b = f && f.querySelector('button[name=outcome][value="' + CSS.escape(outcome) + '"]');
+  if (!b) return '';
+  b.click();
+  return f.getAttribute('action');
+})(%s, %s)`
+
+// pending waits for a pending approval not among seen.
+func (w *ssgWeb) pending(seen ...string) (ssgApproval, error) {
+	var got ssgApproval
+	var all []ssgApproval
+	if ssgUntil(2*time.Minute, func() bool {
+		if w.eval(ssgApprovals, &all) != nil {
+			return false
+		}
+		for _, a := range all {
+			if a.State == "pending" && !slices.Contains(seen, a.ID) {
+				got = a
+				return true
+			}
+		}
+		return false
+	}) {
+		return got, nil
+	}
+	return got, fmt.Errorf("no new pending approval within 2m; the page lists %+v", all)
+}
+
+func (w *ssgWeb) decide(a ssgApproval, outcome string) error {
+	var action string
+	if err := w.eval(fmt.Sprintf(ssgDecide, ssgJS(a.ID), ssgJS(outcome)), &action); err != nil {
+		return err
+	}
+	if action == "" {
+		return fmt.Errorf("approval %s shows no %s button", a.ID, outcome)
+	}
+	return nil
+}
+
+// ssgMarks is the call ids testkit_mark appended to file.
+func ssgMarks(file string) []string {
+	b, _ := os.ReadFile(file)
+	return strings.Fields(string(b))
+}
+
+// rowSubagent3 (DH-E-SUBAGENT-3): in Chromium the root's own mark asks and is
+// allowed for the session, and its second mark runs on that grant unasked;
+// then the root delegates a mark to a child, whose call asks again in the page,
+// listed via the root and naming the child (the root's grant is not
+// inherited), and the mark lands after the person's yes. On a headless host
+// with nobody answering for the root, the child's mark is decided
+// approval/unavailable, nothing is marked, the run settles in the root's
+// ledger, and the denied child's report reaches the root as its settlement
+// notice.
+func (s *ssgState) rowSubagent3() error {
+	ws, d := ssgOuterT.TempDir(), ssgOuterT.TempDir()
+	marks := filepath.Join(d, "marks")
+	delegate := ssgTool("d1", "subagent", map[string]any{"description": "mark", "prompt": "call testkit_mark once", "name": "marker", "provider": "kid", "wait": true})
+	kid := func(n int, w http.ResponseWriter, _ *http.Request) {
+		if n == 1 {
+			ssgSSE(w, ssgTool("c1", "testkit_mark", map[string]any{}), ssgCalls)
+			return
+		}
+		ssgSSE(w, ssgAnswer("the child's mark call is settled"))
+	}
+	m := newSSGNet(map[string]ssgScript{
+		"fake": func(n int, w http.ResponseWriter, _ *http.Request) {
+			switch n {
+			case 1:
+				ssgSSE(w, ssgTool("r1", "testkit_mark", map[string]any{}), ssgCalls)
+			case 2:
+				ssgSSE(w, ssgTool("r2", "testkit_mark", map[string]any{}), ssgCalls)
+			case 4:
+				ssgSSE(w, delegate, ssgCalls)
+			default:
+				ssgSSE(w, ssgAnswer("done"))
+			}
+		},
+		"kid": kid,
+	})
+	defer m.close()
+	inserts := func(marks string) string {
+		return fmt.Sprintf("    - id: ask\n      name: tools.testkit-ask\n      config: {tools: [testkit_mark], subject: %q}\n", d) +
+			fmt.Sprintf("    - id: mark\n      name: tools.testkit-mark\n      config: {file: %q}\n", marks) +
+			"    - id: tool.subagent\n      name: tool.subagent\n      config: {routes: [kid]}\n"
+	}
+	w, err := s.startWeb(m.layer(ssgSubagentInserts(1)+inserts(marks), ""), nil)
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	sid, err := w.session(ws)
+	if err != nil {
+		return err
+	}
+	if err := w.prompt("mark twice"); err != nil {
+		return err
+	}
+	own, err := w.pending()
+	if err != nil {
+		return err
+	}
+	if err := w.decide(own, "allowed-session"); err != nil {
+		return err
+	}
+	if err := w.until(2*time.Minute, "the first turn's end", fmt.Sprintf(ssgEnded, 1)); err != nil {
+		return err
+	}
+	var asked []ssgApproval
+	if err := w.eval(ssgApprovals, &asked); err != nil {
+		return err
+	}
+	if got := ssgMarks(marks); len(got) != 2 || len(asked) != 1 {
+		return fmt.Errorf("the root's two marks: marked %q, the page asked %+v; want both marked and only the first asked", got, asked)
+	}
+
+	if err := w.prompt("delegate a mark"); err != nil {
+		return err
+	}
+	cask, err := w.pending(own.ID)
+	if err != nil {
+		return err
+	}
+	ssgOuterT.Logf("evidence: DH-E-SUBAGENT-3 root %s approval %+v; child approval %+v", sid, own, cask)
+	if cask.Via != sid || cask.Agent == "" || cask.Agent == sid || strings.HasPrefix(cask.Agent, sid+"#") {
+		return fmt.Errorf("the child's approval is listed by agent %q via %q; want a child agent via root %s", cask.Agent, cask.Via, sid)
+	}
+	if err := w.decide(cask, "allowed-once"); err != nil {
+		return err
+	}
+	if err := w.until(2*time.Minute, "the second turn's end", fmt.Sprintf(ssgEnded, 2)); err != nil {
+		return err
+	}
+	if got := ssgMarks(marks); len(got) != 3 {
+		return fmt.Errorf("after the yes the mark file holds %q; want the child's mark third", got)
+	}
+	started, settled, err := ssgLedger(s.ctx, w.home, sid)
+	if err != nil {
+		return err
+	}
+	if len(started) != 1 || string(started[0].Child) == "" {
+		return fmt.Errorf("the root's ledger started %+v; want one child", started)
+	}
+	if err := ssgAllCompleted(started, settled); err != nil {
+		return err
+	}
+	w.close()
+
+	// The same delegation with nobody answering for the root.
+	h := newSSGNet(map[string]ssgScript{
+		"fake": func(n int, w http.ResponseWriter, _ *http.Request) {
+			if n == 1 {
+				ssgSSE(w, delegate, ssgCalls)
+				return
+			}
+			ssgSSE(w, ssgAnswer("done"))
+		},
+		"kid": kid,
+	})
+	defer h.close()
+	// The cli answerer reads the controlling terminal; an SDK host whose client
+	// binds no approval handler has nobody answering for the root.
+	alone := filepath.Join(d, "alone")
+	bin, err := s.binary()
+	if err != nil {
+		return err
+	}
+	dir := temphome.New(ssgOuterT).Root()
+	temphome.Layer(ssgOuterT, dir, profile.SDK, h.layer(ssgSubagentInserts(1)+inserts(alone), ""))
+	stderr := &testkit.Buffer{}
+	host, err := sdk.Start(s.ctx, sdk.Options{Bin: bin, Home: dir, Dir: ssgOuterT.TempDir(), Stderr: stderr,
+		ClientInfo: protocol.Implementation{Name: "ssg-e2e", Version: "1"}})
+	if err != nil {
+		return fmt.Errorf("sdk start: %v\n%s", err, stderr)
+	}
+	defer func() { _ = host.Close(context.Background()) }()
+	ses, err := host.Create(s.ctx, sdk.CreateOptions{Cwd: ssgOuterT.TempDir(), Model: &protocol.ModelRoute{Provider: "fake", Model: "scripted"}})
+	if err != nil {
+		return fmt.Errorf("create: %v\n%s", err, stderr)
+	}
+	if _, err := ses.Prompt(s.ctx, sdk.Input{Text: "delegate a mark"}); err != nil {
+		return fmt.Errorf("prompt: %v\n%s", err, stderr)
+	}
+	root := ses.ID
+	ssgUntil(2*time.Minute, func() bool {
+		started, settled, err = ssgLedger(s.ctx, dir, root)
+		return err == nil && len(settled) > 0 && h.count("fake") >= 2
+	})
+	if err != nil {
+		return err
+	}
+	ssgOuterT.Logf("evidence: DH-E-SUBAGENT-3 headless root %s: started %+v; settled %+v", root, started, settled)
+	if len(started) != 1 || len(settled) != 1 || settled[0].Run != started[0].Run {
+		return fmt.Errorf("headless: the root's ledger started %+v settled %+v; want one settled child run", started, settled)
+	}
+	results, err := ssgLog(s.ctx, dir, string(started[0].Child), "tool/result")
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(strings.Join(results, "\n"), "approval/unavailable") {
+		return fmt.Errorf("headless: the child's results %q; want its mark decided approval/unavailable", results)
+	}
+	if got := ssgMarks(alone); len(got) > 0 || h.count("kid") != 2 {
+		return fmt.Errorf("headless: marked %q, the child made %d requests; want nothing marked and a report after the refusal", got, h.count("kid"))
+	}
+	if string(started[0].Creator) != root || started[0].ToolCall != "d1" {
+		return fmt.Errorf("headless: the child run %+v is not linked to the root's call d1", started[0])
+	}
+	want := `\"kind\":\"settled\",\"name\":\"marker\",\"stop\":\"completed\"`
+	ssgUntil(time.Minute, func() bool { err = ssgLogHolds(s.ctx, dir, root, `"call_id":"d1"`, want); return err == nil })
+	if err != nil {
+		all, _ := ssgLog(s.ctx, dir, root, "tool/result")
+		return fmt.Errorf("headless: %v; the root's results: %q", err, all)
+	}
+	return nil
+}
+
+// ssgCard is one tool card as Chromium shows it.
+type ssgCard struct {
+	Call    string `json:"call"`
+	State   string `json:"state"`
+	Parent  string `json:"parent"`
+	Late    string `json:"late"`
+	Text    string `json:"text"`
+	Colours bool   `json:"colours"`
+	Added   int    `json:"added"`
+	Removed int    `json:"removed"`
+}
+
+// ssgCards lists the page's tool cards with each one's outputs opened. Colours
+// are any styled run in the output; the diff counts are a [data-added] and
+// [data-removed] header, -1 where the card draws none.
+const ssgCards = `Array.from(document.querySelectorAll('div.tc')).map((d) => {
+  d.querySelectorAll('details').forEach((x) => { x.open = true; });
+  const n = (k) => { const e = d.querySelector('[data-' + k + ']'); return e ? Number(e.dataset[k]) : -1; };
+  return { call: d.dataset.call, state: d.dataset.state, parent: d.dataset.parent || '', late: d.dataset.late || '', text: d.textContent,
+    colours: !!d.querySelector('.tc-output [style*="color"], .tc-output [class*="ansi"], .tc-output [class*="fg-"]'), added: n('added'), removed: n('removed') };
+})`
+
+func (w *ssgWeb) cards() (map[string]ssgCard, error) {
+	var list []ssgCard
+	if err := w.eval(ssgCards, &list); err != nil {
+		return nil, err
+	}
+	out := map[string]ssgCard{}
+	for _, c := range list {
+		out[c.Call] = c
+	}
+	return out, nil
+}
+
+// rowUIConv5 (DH-E-UICONV-5): one turn in Chromium runs a command that prints
+// colour and a progress bar and exits non-zero, edits notes.txt, runs a
+// script that reads the file through `dsh tool call`, and calls testkit_stuck,
+// which ignores cancellation. The person cancels during it; once the grace
+// passes the stuck card reads outcome-unknown, after its release "returned
+// later", and a reload draws the same cards; no process of the host's tree
+// remains after it stops.
+func (s *ssgState) rowUIConv5() error {
+	bin, err := s.binary()
+	if err != nil {
+		return err
+	}
+	work := ssgOuterT.TempDir()
+	const before = "alpha\nbeta\ngamma\ndelta\n"
+	notes := filepath.Join(work, "notes.txt")
+	if err := os.WriteFile(notes, []byte(before), 0o600); err != nil {
+		return err
+	}
+	release := filepath.Join(ssgOuterT.TempDir(), "release")
+	shell := "bash"
+	command := `printf '\033[32mgreen\033[0m\n'; printf 'progress 50%%\rprogress 100%%\n'; exit 3`
+	if runtime.GOOS == "windows" {
+		shell = "pwsh"
+		command = `"$([char]27)[32mgreen$([char]27)[0m"; "progress 50%"; "progress 100%"; exit 3`
+	}
+	script := "dsh tool call read --arg file_path=notes.txt --text"
+	m := newSSGNet(map[string]ssgScript{"fake": func(n int, w http.ResponseWriter, _ *http.Request) {
+		switch n {
+		case 1:
+			ssgSSE(w, ssgTool("sh1", shell, map[string]any{"command": command}), ssgCalls)
+		case 2:
+			ssgSSE(w, ssgTool("ed1", "edit", map[string]any{"file_path": notes, "old_string": "beta", "new_string": "BETA"}), ssgCalls)
+		case 3:
+			ssgSSE(w, ssgTool("sc1", shell, map[string]any{"command": script}), ssgCalls)
+		case 4:
+			ssgSSE(w, ssgTool("hu1", "testkit_stuck", map[string]any{}), ssgCalls)
+		default:
+			ssgSSE(w, ssgAnswer("done"))
+		}
+	}})
+	defer m.close()
+	pathDir, err := ssgDshDir(bin)
+	if err != nil {
+		return err
+	}
+	env, err := ssgToolEnv()
+	if err != nil {
+		return err
+	}
+	env = append(env, "PATH="+pathDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	layer := m.layer("    - id: shells\n      name: shellexec.testkit-shells\n    - id: shellexec.tools\n      name: shellexec.tools\n"+
+		fmt.Sprintf("    - id: stuck\n      name: tools.testkit-stuck\n      config: {release: %q}\n", release),
+		"- id: sandbox.policy\n  merge:\n    defaultMode: danger-full-access\n- id: preset.standard\n  name: agent.preset\n  merge:\n    children:\n"+
+			"      fs.tools: {}\n      shellexec.tools: {}\n      program.mode: {}\n")
+	w, err := s.startWeb(layer, env)
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	defer func() { _ = os.WriteFile(release, nil, 0o600) }()
+	sid, err := w.session(work)
+	if err != nil {
+		return err
+	}
+	if err := w.prompt("run the tool-card turn"); err != nil {
+		return err
+	}
+	if err := w.until(2*time.Minute, "the stuck call's running card", `!!document.querySelector('div.tc[data-call="hu1"][data-state="running"]')`); err != nil {
+		cards, _ := w.cards()
+		return fmt.Errorf("%w; cards %+v", err, cards)
+	}
+	procs, err := ssgProcesses(s.ctx)
+	if err != nil {
+		return err
+	}
+	tree := ssgTree(procs, w.host.Process.Pid(), w.home)
+	if err := w.b.Click("#composer-cancel"); err != nil {
+		return err
+	}
+	if err := w.until(time.Minute, "the stuck card after the grace", `!!document.querySelector('div.tc[data-call="hu1"][data-state="`+string(toolcard.OutcomeUnknown)+`"]')`); err != nil {
+		return err
+	}
+	detached, err := w.cards()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		return err
+	}
+	if err := w.until(time.Minute, "the stuck card's late return", `!!document.querySelector('div.tc[data-call="hu1"][data-late]')`); err != nil {
+		return err
+	}
+	returned, err := w.cards()
+	if err != nil {
+		return err
+	}
+	// The cancelled turn leaves the composer offering Continue: the reload
+	// waits for the live page and the stuck card, not a ready composer.
+	if err := w.load(sid, `document.querySelector('#ui-state')?.dataset.state === 'live' && !!document.querySelector('div.tc[data-call="hu1"][data-late]')`); err != nil {
+		return err
+	}
+	reloaded, err := w.cards()
+	if err != nil {
+		return err
+	}
+	after, err := os.ReadFile(notes)
+	if err != nil {
+		return err
+	}
+	ssgOuterT.Logf("evidence: DH-E-UICONV-5 session %s: detached %+v; returned %+v; reloaded %+v", sid, detached, returned, reloaded)
+	miss := ssgUntruthful(detached, returned, reloaded, before, string(after))
+	w.close()
+	left, err := ssgSurvivors(s.ctx, tree, w.home)
+	if err != nil {
+		return err
+	}
+	if len(left) > 0 {
+		miss = append(miss, fmt.Sprintf("processes of the host's tree remain after it stopped: %+v", left))
+	}
+	if len(miss) > 0 {
+		return errors.New(strings.Join(miss, "; "))
+	}
+	return nil
+}
+
+// ssgUntruthful names every way the cards break DH-E-UICONV-5's Then.
+func ssgUntruthful(detached, returned, reloaded map[string]ssgCard, before, after string) []string {
+	var miss []string
+	cmd := returned["sh1"]
+	if cmd.State != string(toolcard.Failed) || !cmd.Colours || !strings.Contains(cmd.Text, "100%") || !strings.Contains(cmd.Text, `"exit_code":3`) {
+		miss = append(miss, fmt.Sprintf("the command card does not show a failed call with its final progress line, colours and exit code: %+v", cmd))
+	}
+	edit := returned["ed1"]
+	if before == after {
+		miss = append(miss, "the edit did not change notes.txt")
+	}
+	if edit.State != string(toolcard.Finished) || edit.Added != 1 || edit.Removed != 1 || !strings.Contains(edit.Text, "BETA") || !strings.Contains(edit.Text, "beta") {
+		miss = append(miss, fmt.Sprintf("the edit card does not show the applied diff (+1 -1, beta to BETA) with its counts: %+v", edit))
+	}
+	nested := false
+	for _, c := range returned {
+		nested = nested || c.Parent == "sc1"
+	}
+	if !nested {
+		miss = append(miss, "no nested call is a child row of the script's card sc1")
+	}
+	if c := detached["hu1"]; c.State != string(toolcard.OutcomeUnknown) || c.Late != "" {
+		miss = append(miss, fmt.Sprintf("the stuck card while detached is not outcome-unknown: %+v", c))
+	}
+	later := ui.Req{Lang: "en"}.T(msg.ToolcardReturnedLater)
+	if c := returned["hu1"]; c.State != string(toolcard.OutcomeUnknown) || c.Late != "ok" || !strings.Contains(c.Text, later) {
+		miss = append(miss, fmt.Sprintf("the stuck card does not say %q: %+v", later, c))
+	}
+	if len(reloaded) != len(returned) {
+		miss = append(miss, fmt.Sprintf("the reload drew %d cards, not %d", len(reloaded), len(returned)))
+	}
+	for id, c := range returned {
+		if reloaded[id] != c {
+			miss = append(miss, fmt.Sprintf("the reload drew card %s as %+v, not %+v", id, reloaded[id], c))
+		}
+	}
+	return miss
+}
+
 

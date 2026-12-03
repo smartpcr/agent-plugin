@@ -4,11 +4,10 @@ Feature: Script, schedule, goal, subagent and workflow scenarios (DH-S-32 steps 
   signed-in route provided (DSH_SCENARIO_ROUTES set on the Linux lane) the
   runners themselves run as required scenarios and their go test results are
   the row records. Without one, the route is an in-process scripted model route
-  (the testkit route of a testhook dsh) and each row records the result of its
-  stand-in: the row resolves to its //dsh:scenario runner listed under DH-S-32,
-  the stage's runner oracles pass, and the real dsh delegates to a child and
-  hands the root the child's report. A failed preflight records
-  "fail (preflight: <service>)", never a skip.
+  (the testkit route of a testhook dsh) and each row records the result of
+  running its own behaviour on the real dsh: the delegation rows through
+  headless and SDK hosts, the browser rows in Chromium on dsh web. A failed
+  preflight records "fail (preflight: <service>)", never a skip.
 
   # [proof: service:model-route-copilot; deps: operator's signed-in Copilot (or Claude Code) route, preflight one tiny completion, WSL lane; else the scripted in-process route on a testhook dsh]
   Scenario: Delegation and workflow scenarios pass
@@ -20,8 +19,8 @@ Feature: Script, schedule, goal, subagent and workflow scenarios (DH-S-32 steps 
   Scenario: Browser rows pass in Chromium
     Given a pinned Chrome for Testing in DSH_BROWSER
     When steps 32.6 and 32.10 run
-    Then the rows "DH-E-UICONV-5, DH-E-SUBAGENT-3" record "pass"
-    And with DSH_BROWSER naming a missing binary the rows "DH-E-UICONV-5, DH-E-SUBAGENT-3" record "fail (preflight: chromium)"
+    Then with DSH_BROWSER naming a missing binary the rows "DH-E-UICONV-5, DH-E-SUBAGENT-3" record "fail (preflight: chromium)"
+    And the rows "DH-E-UICONV-5, DH-E-SUBAGENT-3" record "pass"
 
   # [proof: service:dsh-process; deps: real dsh (testhook build) on a scratch home, scripted in-process route, process listing before and after]
   # The ledger stop of a run a dead host left open is "interrupted" with the
