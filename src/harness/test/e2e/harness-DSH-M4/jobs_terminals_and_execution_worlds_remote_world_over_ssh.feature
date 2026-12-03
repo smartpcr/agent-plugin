@@ -45,13 +45,21 @@ Feature: Remote World over SSH
   # is reached through OpenSSH. The preflight is `ssh -o BatchMode=yes host true`,
   # the batch's three scenario tests run against it, and its home is listed
   # with the batch's ScratchListing.
-  # Ephemeral instance (unset): a temp directory stands for the account's home,
-  # reached through service:fake-ssh, and each leg replays its declared test's
-  # scripted tool calls through the built dsh (headless --replay; testhook build
-  # for the one-shot bash tool) with fs.ssh and shellexec.ssh mounted on the
-  # account. The verdicts come from those tool outcomes:
-  # - DH-E-SANDBOX-6: `dsh ssh install` and `dsh ssh check` pinned, a replaced
-  #   helper refused, then a write whose ssh child is cut mid-body.
+  # Ephemeral instance (unset): a scratch account stood up for the run, no fake
+  # ssh. Its home is a temp directory served by an SSH server on 127.0.0.1
+  # (ed25519 host key, one authorized client key, each exec run as `sh -c` in
+  # the home). The operator's OpenSSH client reaches it as alias "scratch" with
+  # a generated ssh_config, key and known_hosts. dsh runs that client with its
+  # own batch-mode, strict-host-key argv. The preflight is dsh's `ssh ... scratch
+  # true`. The helper is the dsh that `dsh ssh install` uploaded, run by the
+  # account's shell. On Windows the shell is Git's sh, with uname answering Linux.
+  # Each leg replays its declared test's scripted tool calls through the built dsh
+  # (headless --replay; testhook build for the one-shot bash tool) with fs.ssh
+  # and shellexec.ssh mounted on the account. The verdicts come from those tool
+  # outcomes:
+  # - DH-E-SANDBOX-6: OpenSSH refuses a host key known_hosts does not hold;
+  #   `dsh ssh check` is pinned; a replaced helper is refused, then reinstalled;
+  #   a write whose ssh child is cut mid-body.
   # - DH-E-FS-5: file tools local vs remote, the fstest suite over fs.ssh, and
   #   a cut edit.
   # - DH-E-STORAGE-4: 2 MB of remote stdout spilled and read back through
@@ -67,7 +75,8 @@ Feature: Remote World over SSH
     And the after-listing of the scratch account shows only the helper and the run's files
     And the bystander file is unchanged
 
-  # proof: service:fake-ssh; deps: same fake executable, refusing as an unreachable host
+  # proof: service:ssh-scratch-account; deps: the ephemeral account's server stopped, so
+  # the operator's OpenSSH meets a closed port as with an unreachable host
   Scenario: Preflight fails the row when the scratch account is unreachable
     Given a scratch account whose ssh refuses the connection
     And the scratch account's home is listed before the batch

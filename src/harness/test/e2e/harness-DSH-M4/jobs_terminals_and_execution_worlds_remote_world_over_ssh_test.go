@@ -8,20 +8,24 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +33,7 @@ import (
 	"time"
 
 	"github.com/cucumber/godog"
+	gossh "golang.org/x/crypto/ssh"
 	_ "modernc.org/sqlite"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -54,21 +59,44 @@ const (
 
 var rwsStorage4Command = `awk 'BEGIN { for (i = 1; i <= 160000; i++) printf "line %07d\n", i }'`
 
-// rwsCutEnv makes this test binary the ssh program of fs.ssh (the sandbox6Cutter
-// of the declared tests): it runs the fake ssh in RWSE2E_CUT_FAKE with dsh's
-// argv, copies what each child carries to <dir>/out.<n> and its argv to
-// <dir>/argv.<n>; the first child forwards rwsCutAt bytes, then ends the
-// helper's channel and its own stdout mid-call and exits 255. No DSH_ prefix:
-// the environment builder strips DSH_*.
+// rwsSSHConfigEnv makes this test binary the ssh program dsh runs against the
+// ephemeral scratch account: it runs the operator's OpenSSH client
+// (RWSE2E_SSH_PROGRAM) with `-F <config>` before dsh's own argv, so the alias
+// "scratch" resolves to the account's port, key and known_hosts. rwsCutEnv adds
+// the sandbox6Cutter of the declared tests on top: each child's stdout is
+// copied to <dir>/out.<n> and dsh's argv to <dir>/argv.<n>; the first child
+// forwards rwsCutAt bytes, then ends the helper's channel and its own stdout
+// mid-call and exits 255. No DSH_ prefix: the environment builder strips DSH_*.
 const (
-	rwsCutEnv     = "RWSE2E_CUT_DIR"
-	rwsCutFakeEnv = "RWSE2E_CUT_FAKE"
+	rwsSSHConfigEnv  = "RWSE2E_SSH_CONFIG"
+	rwsSSHProgramEnv = "RWSE2E_SSH_PROGRAM"
+	rwsCutEnv        = "RWSE2E_CUT_DIR"
 )
 
 func init() {
 	if d := os.Getenv(rwsCutEnv); d != "" {
-		os.Exit(rwsCutter(d, os.Getenv(rwsCutFakeEnv), os.Args[1:]))
+		os.Exit(rwsCutter(d, os.Args[1:]))
 	}
+	if os.Getenv(rwsSSHConfigEnv) != "" {
+		cmd := rwsOpenSSHCommand(os.Args[1:])
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		os.Exit(rwsExitCode(cmd.Run()))
+	}
+}
+
+// rwsOpenSSHCommand is the operator's OpenSSH client with dsh's argv args.
+func rwsOpenSSHCommand(args []string) *exec.Cmd {
+	return exec.Command(os.Getenv(rwsSSHProgramEnv), append([]string{"-F", os.Getenv(rwsSSHConfigEnv)}, args...)...)
+}
+
+func rwsExitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	} else if err != nil {
+		return 255
+	}
+	return 0
 }
 
 // rwsTee copies to the child's file, and to stdout until stdout is closed.
@@ -79,7 +107,7 @@ func (t rwsTee) Write(p []byte) (int, error) {
 	return t.f.Write(p)
 }
 
-func rwsCutter(dir, fake string, args []string) int {
+func rwsCutter(dir string, args []string) int {
 	n := 1
 	for os.Mkdir(filepath.Join(dir, fmt.Sprintf("child.%d", n)), 0o700) != nil {
 		n++
@@ -90,17 +118,11 @@ func rwsCutter(dir, fake string, args []string) int {
 		return 255
 	}
 	defer out.Close()
-	cmd := exec.Command(fake, args...)
+	cmd := rwsOpenSSHCommand(args)
 	cmd.Stderr = os.Stderr
 	if n > 1 {
 		cmd.Stdin, cmd.Stdout = os.Stdin, rwsTee{out}
-		var ee *exec.ExitError
-		if err := cmd.Run(); errors.As(err, &ee) {
-			return ee.ExitCode()
-		} else if err != nil {
-			return 255
-		}
-		return 0
+		return rwsExitCode(cmd.Run())
 	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -123,12 +145,13 @@ func rwsCutter(dir, fake string, args []string) int {
 
 // The suite's builds, made once by the test entry on its own goroutine.
 var (
-	rwsFake    string // the fake ssh, alone in its directory
-	rwsFakeDir string
-	rwsDsh     string // the release dsh built from ./cmd/dsh
-	rwsDshHook string // dsh built with -tags testhook: headless with the one-shot bash tool
-	rwsTestBin string // this test binary (the cutting ssh program)
-	rwsT       *testing.T
+	rwsFake       string // the fake ssh, alone in its directory
+	rwsFakeDir    string
+	rwsDsh        string // the release dsh built from ./cmd/dsh
+	rwsDshHook    string // dsh built with -tags testhook: headless with the one-shot bash tool
+	rwsTestBin    string // this test binary (the ssh program of the ephemeral account)
+	rwsOpenSSHBin string // the operator's OpenSSH client, found before any step edits PATH
+	rwsT          *testing.T
 )
 
 // rwsBatchIDs are the scenarios of guarded batch 28.3.
@@ -172,10 +195,13 @@ type rwsState struct {
 	secondGot     []byte
 	secondErr     error
 
-	// The scratch account: alias in the provided mode, acct in the ephemeral one.
+	// The scratch account: alias in the provided mode, acct in the ephemeral one,
+	// served by sshd and reached by OpenSSH with sshEnv.
 	alias         string
 	acct          string
-	refuse        string
+	sshd          *rwsSSHD
+	sshEnv        []string
+	helperPath    string // the helper's absolute path on the account
 	bystander     string
 	bystanderBody []byte
 	listing       string
@@ -466,7 +492,7 @@ func (s *rwsState) freshInstance() error {
 
 // --- Scenario 3: the guarded 28.3 batch ---
 
-const rwsHelperPath = "/.dsh/bin/dsh"
+const rwsHelperPath = "/.dsh/bin/dsh" // under the account's home
 
 func (s *rwsState) scratchAccount() error {
 	if alias := os.Getenv("DSH_SSH_HOST_ALIAS"); alias != "" {
@@ -476,36 +502,261 @@ func (s *rwsState) scratchAccount() error {
 		s.allowed = []string{"./.dsh-scenario-"}
 		return nil
 	}
-	acct, err := s.mkdir("scratch-account")
-	if err != nil {
+	if err := s.ephemeralAccount(); err != nil {
 		return err
 	}
-	s.acct = acct
-	s.bystander = filepath.Join(acct, ".profile")
+	s.bystander = filepath.Join(s.acct, ".profile")
 	s.bystanderBody = []byte("export PS1='scratch$ '\n")
 	// The helper and its receipts, and the run's workspace and locks.
 	s.allowed = []string{"./.dsh", "./dsh-run"}
 	return os.WriteFile(s.bystander, s.bystanderBody, 0o600)
 }
 
-// refusingAccount is always the ephemeral account, its fake ssh failing as an
-// unreachable host does.
-func (s *rwsState) refusingAccount() error {
+// ephemeralAccount stands the scratch account up: a temp home served by an
+// SSH server on loopback, reached by the operator's OpenSSH as alias "scratch".
+func (s *rwsState) ephemeralAccount() error {
 	acct, err := s.mkdir("scratch-account")
 	if err != nil {
 		return err
 	}
-	s.acct = acct
-	s.refuse = "ssh: connect to host scratch port 22: Connection refused"
+	dir, err := s.mkdir("sshd")
+	if err != nil {
+		return err
+	}
+	if s.sshd, err = rwsStartSSHD(dir, acct); err != nil {
+		return err
+	}
+	s.acct, s.sshEnv = acct, s.sshd.env(s.sshd.config)
+	s.helperPath = rwsRemotePath(acct) + rwsHelperPath
 	return nil
 }
 
-// fakeEnv are the FAKE_SSH_* switches standing for the ephemeral account.
-func (s *rwsState) fakeEnv(o fakessh.Options) []string {
-	o.Root = s.acct
-	o.Receipts = filepath.Join(s.acct, ".dsh", "bin", "receipts")
-	o.Refuse = s.refuse
-	return o.Env()
+// refusingAccount is the ephemeral account with its server stopped: OpenSSH
+// meets a closed port, as with an unreachable host.
+func (s *rwsState) refusingAccount() error {
+	if err := s.ephemeralAccount(); err != nil {
+		return err
+	}
+	s.sshd.Close()
+	return nil
+}
+
+// --- the ephemeral scratch account (service:ssh-scratch-account) ---
+
+// rwsSSHD is the scratch account's SSH server on 127.0.0.1: an ed25519 host
+// key, one authorized client key for user "scratch", and each exec request run
+// as `sh -c <line>` in the account's home, as sshd runs a remote command. The
+// client is the operator's OpenSSH with a config naming the port, the key and a
+// known_hosts holding only the host key; untrusted's known_hosts holds another
+// key for the same host.
+type rwsSSHD struct {
+	acct, config, untrusted string
+	sh, path                string
+	ln                      net.Listener
+	mu                      sync.Mutex
+	conns                   []net.Conn
+	cmds                    []*exec.Cmd
+	procs                   sync.WaitGroup
+}
+
+func rwsStartSSHD(dir, acct string) (*rwsSSHD, error) {
+	if rwsOpenSSHBin == "" {
+		return nil, errors.New("no OpenSSH client (ssh) on PATH: the ssh world and its scratch account need one")
+	}
+	d := &rwsSSHD{acct: acct, sh: "/bin/sh", path: os.Getenv("PATH")}
+	if runtime.GOOS == "windows" {
+		// Git for Windows' POSIX shell and coreutils; its uname says MINGW64,
+		// so the account answers uname as the Linux host it stands for.
+		d.sh = `C:\Program Files\Git\usr\bin\sh.exe`
+		if _, err := os.Stat(d.sh); err != nil {
+			return nil, fmt.Errorf("no POSIX shell for the scratch account: %w", err)
+		}
+		shim := filepath.Join(dir, "bin")
+		if err := os.MkdirAll(shim, 0o700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(shim, "uname"), []byte("#!/bin/sh\necho 'Linux x86_64'\n"), 0o700); err != nil {
+			return nil, err
+		}
+		d.path = shim + string(os.PathListSeparator) + d.path
+	}
+	newKey := func() (gossh.Signer, error) {
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		return gossh.NewSignerFromKey(priv)
+	}
+	host, err := newKey()
+	if err != nil {
+		return nil, err
+	}
+	other, err := newKey()
+	if err != nil {
+		return nil, err
+	}
+	clientPub, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	authorized, err := gossh.NewPublicKey(clientPub)
+	if err != nil {
+		return nil, err
+	}
+	block, err := gossh.MarshalPrivateKey(clientPriv, "scratch")
+	if err != nil {
+		return nil, err
+	}
+	key := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(key, pem.EncodeToMemory(block), 0o600); err != nil {
+		return nil, err
+	}
+	if runtime.GOOS == "windows" {
+		// OpenSSH for Windows ignores a key others can read: owner only.
+		if out, err := exec.Command("icacls", key, "/inheritance:r", "/grant:r", os.Getenv("USERDOMAIN")+`\`+os.Getenv("USERNAME")+":F").CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("icacls %s: %v: %s", key, err, out)
+		}
+	}
+	cfg := &gossh.ServerConfig{PublicKeyCallback: func(c gossh.ConnMetadata, k gossh.PublicKey) (*gossh.Permissions, error) {
+		if c.User() == "scratch" && bytes.Equal(k.Marshal(), authorized.Marshal()) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("key of %s not authorized", c.User())
+	}}
+	cfg.AddHostKey(host)
+	if d.ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		return nil, err
+	}
+	port := d.ln.Addr().(*net.TCPAddr).Port
+	write := func(name string, hostKey gossh.PublicKey) (string, error) {
+		kh := filepath.Join(dir, "known_hosts."+name)
+		if err := os.WriteFile(kh, fmt.Appendf(nil, "[127.0.0.1]:%d %s", port, gossh.MarshalAuthorizedKey(hostKey)), 0o600); err != nil {
+			return "", err
+		}
+		conf := filepath.Join(dir, "ssh_config."+name)
+		return conf, os.WriteFile(conf, fmt.Appendf(nil, "Host scratch\n  HostName 127.0.0.1\n  Port %d\n  User scratch\n  IdentityFile \"%s\"\n  IdentitiesOnly yes\n"+
+			"  UserKnownHostsFile \"%s\"\n  GlobalKnownHostsFile none\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  CheckHostIP no\n",
+			port, filepath.ToSlash(key), filepath.ToSlash(kh)), 0o600)
+	}
+	if d.config, err = write("trusted", host.PublicKey()); err == nil {
+		d.untrusted, err = write("untrusted", other.PublicKey())
+	}
+	if err != nil {
+		_ = d.ln.Close()
+		return nil, err
+	}
+	go d.serve(cfg)
+	return d, nil
+}
+
+// env is what the ssh program dsh runs needs to reach the account with config.
+func (d *rwsSSHD) env(config string) []string {
+	return []string{rwsSSHConfigEnv + "=" + config, rwsSSHProgramEnv + "=" + rwsOpenSSHBin}
+}
+
+func (d *rwsSSHD) serve(cfg *gossh.ServerConfig) {
+	for {
+		c, err := d.ln.Accept()
+		if err != nil {
+			return
+		}
+		d.mu.Lock()
+		d.conns = append(d.conns, c)
+		d.mu.Unlock()
+		go func() {
+			_, chans, reqs, err := gossh.NewServerConn(c, cfg)
+			if err != nil {
+				_ = c.Close()
+				return
+			}
+			go gossh.DiscardRequests(reqs)
+			for nc := range chans {
+				if nc.ChannelType() != "session" {
+					_ = nc.Reject(gossh.UnknownChannelType, "session channels only")
+					continue
+				}
+				ch, creqs, err := nc.Accept()
+				if err == nil {
+					go d.session(ch, creqs)
+				}
+			}
+		}()
+	}
+}
+
+// session runs the channel's exec request; env, pty and shell requests are
+// refused (dsh runs ssh -T with a command).
+func (d *rwsSSHD) session(ch gossh.Channel, reqs <-chan *gossh.Request) {
+	for r := range reqs {
+		var x struct{ Command string }
+		if r.Type != "exec" || gossh.Unmarshal(r.Payload, &x) != nil {
+			_ = r.Reply(false, nil)
+			continue
+		}
+		_ = r.Reply(true, nil)
+		d.procs.Add(1)
+		go func() {
+			defer d.procs.Done()
+			defer ch.Close()
+			code := d.run(ch, x.Command)
+			_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Status uint32 }{uint32(code)}))
+		}()
+	}
+}
+
+func (d *rwsSSHD) run(ch gossh.Channel, line string) int {
+	cmd := exec.Command(d.sh, "-c", line)
+	cmd.Dir = d.acct
+	cmd.Env = append(os.Environ(), "HOME="+d.acct, "PATH="+d.path)
+	cmd.Stdout, cmd.Stderr = ch, ch.Stderr()
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return 255
+	}
+	d.mu.Lock()
+	err = cmd.Start()
+	if err == nil {
+		d.cmds = append(d.cmds, cmd)
+	}
+	d.mu.Unlock()
+	if err != nil {
+		fmt.Fprintln(ch.Stderr(), err)
+		return 127
+	}
+	// The channel's end is the command's stdin's end, not the command's.
+	go func() { _, _ = io.Copy(in, ch); _ = in.Close() }()
+	return rwsExitCode(cmd.Wait())
+}
+
+// Close stops listening and drops every connection, so each remote command's
+// stdin ends; what still runs a while later is killed.
+func (d *rwsSSHD) Close() {
+	_ = d.ln.Close()
+	d.mu.Lock()
+	for _, c := range d.conns {
+		_ = c.Close()
+	}
+	d.mu.Unlock()
+	done := make(chan struct{})
+	go func() { d.procs.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		d.mu.Lock()
+		for _, c := range d.cmds {
+			_ = c.Process.Kill()
+		}
+		d.mu.Unlock()
+		<-done
+	}
+}
+
+// rwsRemotePath is p as the account's shell names it: C:\x is /c/x for Git's sh.
+func rwsRemotePath(p string) string {
+	if v := filepath.VolumeName(p); len(v) == 2 && v[1] == ':' {
+		return "/" + strings.ToLower(v[:1]) + filepath.ToSlash(p[2:])
+	}
+	return filepath.ToSlash(p)
 }
 
 // rwsGateSource is tools/harness-gate/guarded/batch.go.
@@ -563,9 +814,9 @@ func (s *rwsState) preflight() error {
 		_, s.preflightErr = rwsOpenSSH(s.ctx, s.alias, "true")
 		return nil
 	}
-	// The fake's shell knows the install lines only; `uname -s -m` is the first
-	// line an install sends, through the same batch-mode, strict-host-key argv.
-	_, s.preflightErr = ssh.Exec(s.ctx, ssh.Config{Host: "scratch", HelperPath: rwsHelperPath, Program: rwsFake, Env: s.fakeEnv(fakessh.Options{})}, "uname -s -m", nil)
+	// `ssh -F <config> <dsh's batch-mode, strict-host-key options> -- scratch true`
+	// through the operator's OpenSSH, typed as dsh types an ssh failure.
+	_, s.preflightErr = ssh.Exec(s.ctx, ssh.Config{Host: "scratch", HelperPath: s.helperPath, Program: rwsTestBin, Env: s.sshEnv}, "true", nil)
 	return nil
 }
 
@@ -630,9 +881,10 @@ func (s *rwsState) runBatch() error {
 	}
 	// Ephemeral account: each leg replays its declared scenario's scripted
 	// tool calls through the built dsh (headless --replay, the llm.replay
-	// model) with fs.ssh and shellexec.ssh mounted on the account through the
-	// fake ssh, and its verdict is what those tool outcomes and the account's
-	// files show. The helper is installed once by `dsh ssh install`.
+	// model) with fs.ssh and shellexec.ssh mounted on the account, reached by
+	// the operator's OpenSSH; the installed helper serves them. Its verdict is
+	// what those tool outcomes and the account's files show. The helper is
+	// installed once by `dsh ssh install`.
 	s.verdicts, s.evidence = map[string]string{}, map[string][]string{}
 	if err := s.installHelper(); err != nil {
 		for _, id := range rwsBatchIDs {
@@ -716,7 +968,7 @@ func (s *rwsState) installHelper() error {
 }
 
 func (s *rwsState) install() (install.Receipt, error) {
-	r := rwsDshRun(s.ctx, s.fakeEnv(fakessh.Options{}), "--home", s.batchHome, "ssh", "install", "--ssh", rwsFake, "--path", rwsHelperPath, "--binary", rwsDsh, "--json", "scratch")
+	r := rwsDshRun(s.ctx, s.sshEnv, "--home", s.batchHome, "ssh", "install", "--ssh", rwsTestBin, "--path", s.helperPath, "--binary", rwsDsh, "--json", "scratch")
 	var rc install.Receipt
 	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &rc) != nil {
 		return rc, fmt.Errorf("dsh ssh install: exit %d\n%s%s", r.code, r.stdout, r.stderr)
@@ -746,12 +998,12 @@ type rwsHeadless struct {
 
 // rwsWorld is the execution world of one headless run.
 type rwsWorld struct {
-	remote  bool
-	program string // the ssh program fs.ssh runs
-	ws      string
-	shell   bool // shellexec.tools (testhook): the one-shot bash tool
-	files   bool // fs.tools
-	spill   bool // storage.spill and its policy, naming spill_read
+	remote bool
+	ws     string
+	locks  string // the account's lock directory (remote)
+	shell  bool   // shellexec.tools (testhook): the one-shot bash tool
+	files  bool   // fs.tools
+	spill  bool   // storage.spill and its policy, naming spill_read
 }
 
 func rwsQ(v string) string {
@@ -768,7 +1020,7 @@ func (w rwsWorld) layer() string {
 		// storage.db.
 		b.WriteString("- id: fs.local\n  remove: true\n- id: sandbox.local\n  remove: true\n- id: skill.filesystem\n  remove: true\n")
 		b.WriteString("- insert:\n    - id: storage.db\n      name: storage.db\n")
-		fmt.Fprintf(&b, "    - id: fs.ssh\n      name: fs.ssh\n      config: {host: scratch, program: %s, workspace: %s, locks: /dsh-run/locks}\n", rwsQ(w.program), rwsQ(w.ws))
+		fmt.Fprintf(&b, "    - id: fs.ssh\n      name: fs.ssh\n      config: {host: scratch, program: %s, workspace: %s, locks: %s}\n", rwsQ(rwsTestBin), rwsQ(w.ws), rwsQ(w.locks))
 		fmt.Fprintf(&b, "    - id: shellexec.ssh\n      name: shellexec.ssh\n      config: {bash: %s}\n", rwsQ(rwsBash()))
 		if w.spill {
 			b.WriteString("    - id: spill\n      name: storage.spill\n    - id: spillpolicy\n      name: storage.spill.policy\n      config: {readTool: spill_read}\n")
@@ -835,6 +1087,9 @@ func (s *rwsState) headless(w rwsWorld, env []string, calls []rwsCall) (*rwsHead
 	}
 	if err := rwsWriteReplay(filepath.Join(dir, "scenario"), calls); err != nil {
 		return nil, err
+	}
+	if w.remote {
+		w.locks = s.locks()
 	}
 	layer := filepath.Join(dir, "layer.yml")
 	if err := os.WriteFile(layer, []byte(w.layer()), 0o600); err != nil {
@@ -921,27 +1176,35 @@ func (s *rwsState) runWS(name string) (string, error) {
 	return ws, os.MkdirAll(ws, 0o700)
 }
 
-// pinnedEnv is the fake account answering as the installed helper, with
-// extra switches for the cutter.
+// locks is the run's mutation lock directory on the account.
+func (s *rwsState) locks() string { return rwsRemotePath(s.acct) + "/dsh-run/locks" }
+
+// pinnedEnv reaches the account through OpenSSH, with extra switches for the
+// cutter.
 func (s *rwsState) pinnedEnv(extra ...string) []string {
-	return append(s.fakeEnv(fakessh.Options{Digest: s.helperDigest}), extra...)
+	return append(slices.Clone(s.sshEnv), extra...)
 }
 
-// legSandbox6 is DH-E-SANDBOX-6: dsh checks the helper pinned to its receipt,
+// legSandbox6 is DH-E-SANDBOX-6: OpenSSH refuses the account behind a host key
+// known_hosts does not hold; dsh checks the helper pinned to its receipt,
 // refuses a replaced one, reinstalls; then a headless write whose ssh child is
 // cut mid-body is ssh/outcome-unknown and run once, the next write lands on a
 // fresh helper, the cut file is absent or whole, and the killed instance left
 // a clean receipt. Every ssh child dsh started ran batch mode with strict host
 // keys.
 func (s *rwsState) legSandbox6() error {
-	check := func() rwsRun {
-		return rwsDshRun(s.ctx, s.fakeEnv(fakessh.Options{Digest: s.digestOnHost()}), "--home", s.batchHome, "ssh", "check", "--ssh", rwsFake, "--json", "scratch")
+	check := func(env []string) rwsRun {
+		return rwsDshRun(s.ctx, env, "--home", s.batchHome, "ssh", "check", "--ssh", rwsTestBin, "--json", "scratch")
 	}
+	if r := check(s.sshd.env(s.sshd.untrusted)); r.code == 0 || !strings.Contains(r.stdout+r.stderr, string(ssh.ReasonConnectFailed)) || !strings.Contains(r.stdout+r.stderr, "Host key verification failed") {
+		return fmt.Errorf("check against an untrusted host key: exit %d, want %s quoting OpenSSH's host key refusal\n%s%s", r.code, ssh.ReasonConnectFailed, r.stdout, r.stderr)
+	}
+	s.note("OpenSSH refused the account behind an unknown host key: %s, Host key verification failed", ssh.ReasonConnectFailed)
 	var ok struct {
 		Receipt  install.Receipt `json:"receipt"`
 		Instance string          `json:"instance"`
 	}
-	if r := check(); r.code != 0 || json.Unmarshal([]byte(r.stdout), &ok) != nil || ok.Instance == "" || ok.Receipt.Digest != s.helperDigest {
+	if r := check(s.sshEnv); r.code != 0 || json.Unmarshal([]byte(r.stdout), &ok) != nil || ok.Instance == "" || ok.Receipt.Digest != s.helperDigest {
 		return fmt.Errorf("dsh ssh check after install: exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	helper := filepath.Join(s.acct, filepath.FromSlash(rwsHelperPath))
@@ -953,13 +1216,13 @@ func (s *rwsState) legSandbox6() error {
 	if cerr := f.Close(); err != nil || cerr != nil {
 		return errors.Join(err, cerr)
 	}
-	if r := check(); r.code == 0 || !strings.Contains(r.stdout+r.stderr, string(ssh.ReasonHelperMismatch)) {
+	if r := check(s.sshEnv); r.code == 0 || !strings.Contains(r.stdout+r.stderr, string(ssh.ReasonHelperMismatch)) {
 		return fmt.Errorf("check of a replaced helper (digest %s): exit %d, want %s\n%s%s", s.digestOnHost(), r.code, ssh.ReasonHelperMismatch, r.stdout, r.stderr)
 	}
 	if _, err := s.install(); err != nil {
 		return err
 	}
-	if r := check(); r.code != 0 {
+	if r := check(s.sshEnv); r.code != 0 {
 		return fmt.Errorf("check after reinstall: exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	s.note("pinned check answered as %s; a replaced helper failed %s; reinstalled", ok.Instance, ssh.ReasonHelperMismatch)
@@ -973,7 +1236,7 @@ func (s *rwsState) legSandbox6() error {
 	if err != nil {
 		return err
 	}
-	h, err := s.headless(rwsWorld{remote: true, program: rwsTestBin, ws: ws, files: true}, s.pinnedEnv(rwsCutEnv+"="+cut, rwsCutFakeEnv+"="+rwsFake), []rwsCall{
+	h, err := s.headless(rwsWorld{remote: true, ws: ws, files: true}, s.pinnedEnv(rwsCutEnv+"="+cut), []rwsCall{
 		{"write", map[string]any{"file_path": big, "content": strings.Repeat("0123456789abcde\n", rwsSandbox6Payload/16)}},
 		{"write", map[string]any{"file_path": after, "content": "after the cut\n"}},
 	})
@@ -1001,8 +1264,8 @@ func (s *rwsState) legSandbox6() error {
 	return rwsStrictArgv(cut)
 }
 
-// digestOnHost is the digest of the helper file on the account; the fake's
-// helper reports it in its hello as a real helper hashes itself.
+// digestOnHost is the digest of the helper file on the account, which the
+// helper reports in its hello as it hashes itself.
 func (s *rwsState) digestOnHost() string {
 	d, _ := ssh.FileDigest(filepath.Join(s.acct, filepath.FromSlash(rwsHelperPath)))
 	return d
@@ -1082,8 +1345,7 @@ func (s *rwsState) killedReceipt(dir string) error {
 }
 
 // rwsStrictArgv checks every ssh child dsh started ran in batch mode with
-// strict host keys (the fake cannot hold a known_hosts, so this is where the
-// host-key half of the leg is observable).
+// strict host keys, the options under which OpenSSH refused the untrusted key.
 func rwsStrictArgv(dir string) error {
 	files, _ := filepath.Glob(filepath.Join(dir, "argv.*"))
 	if len(files) < 2 {
@@ -1162,7 +1424,7 @@ func (s *rwsState) legFS5() error {
 	if err != nil {
 		return err
 	}
-	remote, err := s.headless(rwsWorld{remote: true, program: rwsFake, ws: rws, files: true}, s.pinnedEnv(), rwsFS5Calls(rws))
+	remote, err := s.headless(rwsWorld{remote: true, ws: rws, files: true}, s.pinnedEnv(), rwsFS5Calls(rws))
 	if err != nil {
 		return err
 	}
@@ -1216,8 +1478,8 @@ func (s *rwsState) fs5Conformance() error {
 			if err := os.MkdirAll(base, 0o700); err != nil {
 				st.Fatal(err)
 			}
-			c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: rwsHelperPath, HelperDigest: s.helperDigest, Workspace: base,
-				Locks: "/dsh-run/locks", Program: rwsFake, Env: s.pinnedEnv(), Lease: 5 * time.Second}, nil)
+			c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: s.helperPath, HelperDigest: s.helperDigest, Workspace: base,
+				Locks: s.locks(), Program: rwsTestBin, Env: s.pinnedEnv(), Lease: 5 * time.Second}, nil)
 			if err != nil {
 				st.Fatal(err)
 			}
@@ -1251,7 +1513,7 @@ func (s *rwsState) fs5CutEdit() error {
 	if err != nil {
 		return err
 	}
-	h, err := s.headless(rwsWorld{remote: true, program: rwsTestBin, ws: ws, files: true}, s.pinnedEnv(rwsCutEnv+"="+cut, rwsCutFakeEnv+"="+rwsFake), []rwsCall{
+	h, err := s.headless(rwsWorld{remote: true, ws: ws, files: true}, s.pinnedEnv(rwsCutEnv+"="+cut), []rwsCall{
 		{"edit", map[string]any{"file_path": big, "old_string": "MARK-OLD", "new_string": "MARK-NEW"}},
 		{"read", map[string]any{"file_path": big, "limit": 1}},
 	})
@@ -1287,7 +1549,7 @@ func (s *rwsState) legStorage4() error {
 	if err != nil {
 		return err
 	}
-	h, err := s.headless(rwsWorld{remote: true, program: rwsFake, ws: ws, shell: true, spill: true}, s.pinnedEnv(), []rwsCall{
+	h, err := s.headless(rwsWorld{remote: true, ws: ws, shell: true, spill: true}, s.pinnedEnv(), []rwsCall{
 		{"bash", map[string]any{"command": rwsStorage4Command}},
 	})
 	if err != nil {
@@ -1573,6 +1835,9 @@ func InitializeScenario_jobs_terminals_and_execution_worlds_remote_world_over_ss
 		for _, conn := range s.conns {
 			_ = conn.Close(context.Background())
 		}
+		if s.sshd != nil {
+			s.sshd.Close()
+		}
 		if s.pathSet {
 			_ = os.Setenv("PATH", s.oldPath)
 		}
@@ -1638,8 +1903,9 @@ func TestE2E_jobs_terminals_and_execution_worlds_remote_world_over_ssh(t *testin
 	if rwsTestBin, err = os.Executable(); err != nil {
 		t.Fatal(err)
 	}
+	rwsOpenSSHBin, _ = exec.LookPath("ssh") // checked by the scenario that needs it
 	rwsT = t
-	t.Cleanup(func() { rwsFake, rwsFakeDir, rwsDsh, rwsDshHook, rwsT = "", "", "", "", nil })
+	t.Cleanup(func() { rwsFake, rwsFakeDir, rwsDsh, rwsDshHook, rwsOpenSSHBin, rwsT = "", "", "", "", "", nil })
 
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_jobs_terminals_and_execution_worlds_remote_world_over_ssh,

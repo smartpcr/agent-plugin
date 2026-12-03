@@ -117,6 +117,11 @@ require (
 	// DH-D-LOADER-2): chosen by docs/harness/libs/yaml.md DH-ADR-YAML-1 for comments
 	// on nodes and positions; Apache-2.0 and MIT, no dependencies (RM-10).
 	go.yaml.in/yaml/v4 v4.0.0
+	// SSH server of the e2e suite's ephemeral scratch account (service:ssh-scratch-account,
+	// test/e2e/harness-DSH-M4 only): the operator's OpenSSH client reaches it on loopback.
+	// Test code only, never linked into dsh, whose ssh world runs OpenSSH (DH-ADR-SANDBOX-7);
+	// BSD-3-Clause, requires golang.org/x/sys at the version pinned here.
+	golang.org/x/crypto v0.59.0
 	// The HTML tokenizer bluemonday sanitizes with, held at a current release so its
 	// parser fixes reach the sanitizer; the render tests parse the output with its html
 	// package (DH-T-UICONV-8); BSD-3-Clause.
