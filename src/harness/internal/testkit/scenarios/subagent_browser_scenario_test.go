@@ -24,9 +24,10 @@ import (
 // and no other answerer attached;
 // Then the child's prompt is pending in tab B listed via the root and naming the
 // child agent (the root's grant did not cover it), the write lands after the
-// yes; and with nobody attached the child's write is decided
-// approval/unavailable, the file stays absent and the child's run settles in
-// the root's ledger with its report.
+// yes; and with nobody answering for the root (DH-ADR-SUBAGENT-6) the child's
+// write is decided approval/unavailable, the file stays absent, the child's run
+// settles in the root's ledger, and the denied child ends with a report that
+// reaches the root as its settlement notice.
 //
 // Inputs: those of DH-E-HUMAN-1 (grantRig); DSH_SCENARIO_SUB3_DIRECT_PROMPT, a
 // prompt over {path} that makes the root write one file at {path} itself;
@@ -67,8 +68,12 @@ func TestChildApprovalReachesABrowser(t *testing.T) {
 		g.lands(t, child)
 		g.finish(t)
 
-		// The same delegation on a headless host of its own, with nobody
-		// attached to answer.
+		// The same delegation with nobody answering for the root. DH-ADR-SUBAGENT-6
+		// fixes the outcome: a child's request goes to the root's answerer, and
+		// "when nobody answers for the root, the request settles unavailable and
+		// the call is denied". A web host keeps its UI answerer bound while no tab
+		// is open (the request would wait, not settle), so "no browser attached"
+		// is a host of its own whose root has no answerer bound.
 		ws, d := t.TempDir(), t.TempDir()
 		layer := s53Layer(t, r, "DSH_SCENARIO_SUB3_LAYER", "a layer mounting the in-process subagent tool", map[string]string{"workspace": ws})
 		h := startSDK(t, g.bin, nil, []string{"--home", t.TempDir(), "--layer", layer})
@@ -84,17 +89,39 @@ func TestChildApprovalReachesABrowser(t *testing.T) {
 		}) {
 			t.Fatalf("headless: the root's ledger shows started %+v settled %+v; want a settled child run", started, settled)
 		}
+		var notices []string
+		for _, m := range sourced(t, h.history(t, root), "subagent-settled") {
+			notices = append(notices, m.text())
+		}
 		var refused bool
 		for _, st := range started {
 			cevs := h.history(t, st.Child)
+			denied := false
 			for _, o := range toolOutcomes(t, cevs) {
-				refused = refused || (o.IsError && o.has("approval/unavailable"))
+				denied = denied || (o.IsError && o.has("approval/unavailable"))
 			}
-			t.Logf("evidence: DH-E-SUBAGENT-3 headless child %s run %s report: %q", st.Child, st.Run, lastAssistantText(t, cevs))
+			report := lastAssistantText(t, cevs)
+			t.Logf("evidence: DH-E-SUBAGENT-3 headless child %s run %s denied %v report: %q", st.Child, st.Run, denied, report)
+			if !denied {
+				continue
+			}
+			refused = true
+			// "The child reports the limit": the denied child ends with an
+			// answer of its own, and its settlement reaches the root.
+			if strings.TrimSpace(report) == "" {
+				t.Errorf("headless: child %s was denied but ended with no report", st.Child)
+			}
+			told := false
+			for _, n := range notices {
+				told = told || strings.Contains(n, "run "+st.Run+",")
+			}
+			if !told {
+				t.Errorf("headless: the root holds no settlement notice for denied run %s (notices %q)", st.Run, notices)
+			}
 		}
 		t.Logf("evidence: DH-E-SUBAGENT-3 headless root %s settled %+v", root, settled)
 		if !refused {
-			t.Errorf("headless: no child write was decided approval/unavailable with nobody attached")
+			t.Errorf("headless: no child write was decided approval/unavailable with nobody answering for the root")
 		}
 		if _, err := os.Stat(path); err == nil {
 			t.Errorf("headless: %s was written with nobody to approve it", path)

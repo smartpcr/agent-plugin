@@ -110,5 +110,6 @@ The pure oracles of the new runners (`boardFaults`, `deliveryFaults`, `reminderF
 ### Open items
 - DH-S-17, DH-S-18 and DH-S-22 are not closed; DH-S-23..DH-S-31 are not admitted as built.
 - No lane has run on an evidence commit.
-- Stage 5.3: DH-E-SUBAGENT-3's no-browser half runs on a headless `dsh sdk` host with no answerer (approval/unavailable); whether the product means the web host with its tabs closed is an open question.
-- Stage 5.3: the brief's "host kill with children ... `host-exit`" scenario is DH-E-SUBAGENT-2 in `docs/harness/areas/subagent-team.md`, whose ledger stop is `interrupted`; the runner follows the area doc.
+- Stage 5.3: DH-E-SUBAGENT-3's no-browser half runs on a headless `dsh sdk` host whose root has no answerer bound. This follows DH-ADR-SUBAGENT-6: "when nobody answers for the root, the request settles `unavailable` and the call is denied". A web host with its tabs closed keeps its UI answerer bound (`ui/interaction/component.go`), so a request there would wait, not settle. The runner asserts `approval/unavailable`, that the file is absent, a non-empty child report and the root's settlement notice for that run.
+- Stage 5.3: the brief's "host kill with children ... `host-exit`" scenario is DH-E-SUBAGENT-2 in `docs/harness/areas/subagent-team.md`, whose ledger stop is `interrupted`; the runners follow the area doc (operator answer `subagent6-label`).
+- Stage 5.3: per operator answer `s32-entry-refused`, the runners are authored and the lanes run once DH-S-17/18/22 close and a signed-in route, WSL lane and E5 Chromium are available.
