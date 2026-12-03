@@ -263,11 +263,19 @@ func Write(o Options) (Result, error) {
 	for _, tag := range t.Tags {
 		fmt.Fprintf(&wheel, "Tag: py3-none-%s\n", tag)
 	}
+	summary := "The Python client of dsh, with the dsh binary for this platform"
+	if t.Pure() {
+		summary = "The Python client of dsh, without a bundled dsh binary (install dsh separately)"
+	}
 	files = append(files,
 		entry{dist + "/METADATA", []byte("Metadata-Version: 2.1\nName: " + Distribution + "\nVersion: " + pyv +
-			"\nSummary: The Python client of dsh, with the dsh binary for this platform\nRequires-Python: >=3.10\n"), 0o644},
-		entry{dist + "/WHEEL", []byte(wheel.String()), 0o644},
-		entry{dist + "/entry_points.txt", []byte("[console_scripts]\ndsh = dsh_sdk.launcher:main\n"), 0o644})
+			"\nSummary: " + summary + "\nRequires-Python: >=3.10\n"), 0o644},
+		entry{dist + "/WHEEL", []byte(wheel.String()), 0o644})
+	// The pure wheel installs no dsh console script: with no bundled binary the shim
+	// could only fail, and it would shadow a working dsh already on PATH.
+	if !t.Pure() {
+		files = append(files, entry{dist + "/entry_points.txt", []byte("[console_scripts]\ndsh = dsh_sdk.launcher:main\n"), 0o644})
+	}
 	if o.License != "" {
 		lic, err := os.ReadFile(o.License)
 		if err != nil {
