@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 )
 
 // Name is the component's catalogue name (goal.rounds in the design).
@@ -68,9 +69,52 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 		return agent.Cancel(a, agent.CauseExtension, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep})
 	}
+	// A round held by plan mode has no idle notice to follow when a person turns
+	// plan mode off while the agent is idle, so the driver follows the plan
+	// controller and kicks the session's live agent on each change to off.
+	var planMu sync.Mutex
+	var planC *plan.Controller
+	var planUnsub func()
+	planClosed := false
+	followPlan := func(c *plan.Controller) {
+		planMu.Lock()
+		defer planMu.Unlock()
+		if planClosed || planC == c {
+			return
+		}
+		if planUnsub != nil {
+			planUnsub()
+		}
+		planC = c
+		planUnsub = c.OnChanged(func(id session.ID, st plan.State) {
+			if st.Active {
+				return
+			}
+			agents, ok := agent.Agents.Lookup(ctx)
+			if !ok || agents == nil {
+				return
+			}
+			if a, ok := agents.Get(id); ok && a != nil {
+				d.Kick(a.Ref())
+			}
+		})
+	}
+	unfollowPlan := func() {
+		planMu.Lock()
+		defer planMu.Unlock()
+		planClosed = true
+		if planUnsub != nil {
+			planUnsub()
+			planUnsub = nil
+		}
+	}
 	d.Hold = func(ref agent.Ref) bool {
-		if c, ok := plan.Key.Lookup(ctx); ok && c != nil && c.Active(life, ref) {
-			return true
+		if c, ok := plan.Key.Lookup(ctx); ok && c != nil {
+			// Follow before reading, so a change to off after the read still kicks.
+			followPlan(c)
+			if c.Active(life, ref) {
+				return true
+			}
 		}
 		rt, ok := subagent.Key.Lookup(ctx)
 		if !ok || rt == nil {
@@ -112,6 +156,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	root := ctx.Root()
 	_, err = ctx.Effect(Name, func() (cordis.Disposer, error) {
 		return func() error {
+			unfollowPlan()
 			err := d.Close()
 			if strays := d.Strays(); len(strays) > 0 {
 				var once sync.Once
