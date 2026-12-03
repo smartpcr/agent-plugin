@@ -135,8 +135,9 @@ The pure oracles of the new runners (`boardFaults`, `deliveryFaults`, `reminderF
 Stage 5.4 (M4-DOD-3, M4-C-20). One row per `acceptance.S32Rows` row on its required OS, plus the macOS
 half of DH-E-UTIL-4. `closure.S32Ready` reads this table: DH-S-32 is `closed` only when all 17 required
 rows read `pass` from a real run with its run id and commit; a failed, preflight-failed or unrun row
-keeps it open, and a row whose run id names an `llm/replay` run, or a real-model row recorded
-credential `none`, is rejected as a replay pass (M4-C-20). `closure.ReadStageStates` counts DH-S-32
+keeps it open, and a real-model row whose run id names an `llm/replay` run, or a real-model row recorded
+credential `none`, is rejected as a replay pass (M4-C-20). The keyless DH-E-UICONV-5 row is indexed
+`evidence: replay` (a replayed turn in a real browser), so its run may be an `llm/replay` run. `closure.ReadStageStates` counts DH-S-32
 closed for the entries of DH-S-39 and DH-S-47 only when this table holds, whatever the status line says.
 
 No row has passed: every scored run is refused at gate `entry` (see "Entry confirmation"), so each

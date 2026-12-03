@@ -106,6 +106,22 @@ func TestDHS32ClosureNeedsAll17Passes(t *testing.T) {
 	}
 }
 
+// s32IndexEntry is the committed acceptance index's DH-S-32 entry of id.
+func s32IndexEntry(t *testing.T, id string) (acceptance.Entry, bool) {
+	t.Helper()
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := x.Stage("DH-S-32")
+	for _, e := range st.Scenarios {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return acceptance.Entry{}, false
+}
+
 // Scenario: Replay result never counts. A row whose run id points at an llm/replay
 // run, or a real-model row that ran keyless, is rejected as a replay pass (M4-C-20).
 func TestDHS32ReplayNeverCounts(t *testing.T) {
@@ -125,6 +141,24 @@ func TestDHS32ReplayNeverCounts(t *testing.T) {
 		}
 		if st := s32States(t, s32Mutate(t, src, tc.old, tc.new)); st.Closed {
 			t.Errorf("%s: state %+v, want not closed", tc.name, st)
+		}
+	}
+	// The keyless browser row DH-E-UICONV-5 is indexed evidence: replay; its replayed
+	// turn is the prescribed fixture, so an llm/replay run id passes it.
+	keyless := s32Mutate(t, src,
+		"| DH-E-UICONV-5 | 32.6 | Linux (WSL) | none | `s32-wsl-0123abcd` | 0123abcd | pass |",
+		"| DH-E-UICONV-5 | 32.6 | Linux (WSL) | none | `llm/replay-0123abcd` | 0123abcd | pass |")
+	if rec := parseS32(t, "keyless", keyless); S32State(rec) != "closed" {
+		t.Errorf("DH-E-UICONV-5 on an llm/replay run: state %s, blockers %q; want closed", S32State(rec), S32Ready(rec))
+	}
+	if e, ok := s32IndexEntry(t, "DH-E-UICONV-5"); !ok || e.Evidence != acceptance.EvidenceReplay || e.Credential != acceptance.CredentialNone {
+		t.Errorf("index entry of DH-E-UICONV-5 = %+v, want credential none, evidence replay", e)
+	}
+	// The exemption covers only rows the index gives replay evidence: every keyless
+	// DH-S-32 row is indexed evidence: replay.
+	for _, r := range acceptance.S32Rows {
+		if e, _ := s32IndexEntry(t, r.ID); r.Credential == acceptance.CredentialNone && e.Evidence != acceptance.EvidenceReplay {
+			t.Errorf("%s is keyless in acceptance.S32Rows but indexed evidence %q; only a replay entry may pass on a replay run", r.ID, e.Evidence)
 		}
 	}
 	for run, want := range map[string]bool{

@@ -31,8 +31,9 @@ The release's per-feature, per-platform enabling table is [enabling-table.md](en
 - **DH-S-32 ClosureRecord.** `DH-S-32.md` holds a `## ClosureRecord` table (`Scenario | Step | OS |
   Credential | Run id | Commit | Result`), one row per `acceptance.S32Rows` row on its required OS plus
   the macOS half of DH-E-UTIL-4. `closure.S32Ready` admits it only with all 17 required rows `pass`, each
-  with its run id and commit (M4-DOD-3); a row whose run id names an `llm/replay` run, or a real-model
-  row recorded credential `none`, is rejected as a replay pass (M4-C-20). DH-S-32 counts as closed for
+  with its run id and commit (M4-DOD-3); a real-model row whose run id names an `llm/replay` run, or a real-model
+  row recorded credential `none`, is rejected as a replay pass (M4-C-20); the keyless DH-E-UICONV-5 row,
+  indexed `evidence: replay`, may pass on its replayed turn. DH-S-32 counts as closed for
   the entries of DH-S-39 and DH-S-47 only when that table holds (`closure.ReadStageStates`).
 
 ## Slices (D-6)
