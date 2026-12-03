@@ -11,6 +11,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install"
 )
 
@@ -49,8 +50,8 @@ func TestSSHInstallRecordsAReceipt(t *testing.T) {
 	if r.status != output.OK || json.Unmarshal([]byte(r.stdout), &rs) != nil {
 		t.Fatalf("ssh receipts: %+v", r)
 	}
-	if len(rs) != 1 || rs[0].Host != "scratch" || rs[0].Digest != digest || rs[0].InstalledAt.IsZero() {
-		t.Fatalf("receipts %+v: want one for scratch with digest %s", rs, digest)
+	if len(rs) != 1 || rs[0].Host != "scratch" || rs[0].Digest != digest || rs[0].InstalledAt.IsZero() || !ssh.ValidOwner(rs[0].Owner) || rs[0].Owner == "scratch" {
+		t.Fatalf("receipts %+v: want one for scratch with digest %s and this home's own owner", rs, digest)
 	}
 
 	if r := adminRun(t, "", "--home", root, "ssh", "install", "--ssh", fake, "scratch"); r.status == output.OK {
@@ -58,10 +59,15 @@ func TestSSHInstallRecordsAReceipt(t *testing.T) {
 	}
 
 	// dsh ssh check connects pinned to the persisted receipt, reports the
-	// instance this home lost on the host and acknowledges it.
+	// instance this home lost on the host and acknowledges it; another home's
+	// receipt under the same alias is neither reported nor removed.
 	receipts := t.TempDir()
 	t.Setenv("FAKE_SSH_RECEIPTS", receipts)
-	lostFile := filepath.Join(receipts, "scratch~old.json")
+	lostFile := filepath.Join(receipts, rs[0].Owner+"~old.json")
+	otherFile := filepath.Join(receipts, "scratch~other.json")
+	if err := os.WriteFile(otherFile, []byte(`{"instance":"other","why":"lease-lapsed","clean":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(lostFile, []byte(`{"instance":"old","pid":7,"why":"lease-lapsed","stopped":2,"clean":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +85,9 @@ func TestSSHInstallRecordsAReceipt(t *testing.T) {
 	}
 	if _, err := os.Stat(lostFile); !os.IsNotExist(err) {
 		t.Fatalf("the reported receipt was not acknowledged: %v", err)
+	}
+	if _, err := os.Stat(otherFile); err != nil {
+		t.Fatalf("another home's receipt was touched: %v", err)
 	}
 	// A helper replaced behind the receipt's back is refused.
 	t.Setenv("FAKE_SSH_DIGEST", "d-replaced")

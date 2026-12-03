@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,7 +260,7 @@ func TestOpenUsesThePersistedPin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := ssh.Config{Host: "scratch", HelperPath: "/elsewhere/dsh", HelperDigest: tc.announced, Workspace: t.TempDir(), Program: fake,
 				Env: fakessh.Options{Root: root, Digest: tc.announced}.Env()}
-			c, rc, err := rs.Open(cfg, nil)
+			c, rc, err := rs.Open(ctx, cfg, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -276,7 +277,80 @@ func TestOpenUsesThePersistedPin(t *testing.T) {
 			}
 		})
 	}
-	if _, _, err := rs.Open(ssh.Config{Host: "never", Program: fake}, nil); !herr.Has(err, ssh.ReasonUnavailable) {
+	if _, _, err := rs.Open(ctx, ssh.Config{Host: "never", Program: fake}, nil); !herr.Has(err, ssh.ReasonUnavailable) {
 		t.Fatalf("Open of a host never installed: %v, want %s", err, ssh.ReasonUnavailable)
+	}
+}
+
+// Two homes using the same alias get different receipt owners: each home's
+// next connection reports only the instance that home lost, and a reinstall
+// keeps the owner.
+func TestHomesSharingAnAliasOwnTheirReceipts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	receipts := t.TempDir()
+	o, root, body := setup(t, fakessh.Options{})
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:])
+	env := fakessh.Options{Root: root, Digest: digest, Receipts: receipts}.Env()
+	type home struct {
+		rs       *install.Receipts
+		instance string
+		owner    string
+	}
+	homes := make([]*home, 2)
+	connect := func(h *home) []ssh.CleanupReceipt {
+		var mu sync.Mutex
+		var lost []ssh.CleanupReceipt
+		c, rc, err := h.rs.Open(ctx, ssh.Config{Host: "scratch", Workspace: t.TempDir(), Program: fake, Env: env,
+			OnLost: func(_ string, l []ssh.CleanupReceipt, _ []string) { mu.Lock(); lost = append(lost, l...); mu.Unlock() }}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Connect(ctx); err != nil {
+			t.Fatal(err)
+		}
+		hello, _ := c.Hello()
+		if err := c.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		h.instance, h.owner = hello.Instance, rc.Owner
+		mu.Lock()
+		defer mu.Unlock()
+		return lost
+	}
+	for i := range homes {
+		st := openHome(t, filepath.Join(t.TempDir(), "dsh.db"))
+		defer st.Close(ctx)
+		rs, err := install.OpenReceipts(ctx, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Receipts = rs
+		if _, err := install.Install(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		homes[i] = &home{rs: rs}
+		if lost := connect(homes[i]); len(lost) != 0 {
+			t.Fatalf("home %d first connection reports %+v, want nothing", i, lost)
+		}
+	}
+	if homes[0].owner == "" || homes[0].owner == homes[1].owner {
+		t.Fatalf("owners %q and %q, want two distinct", homes[0].owner, homes[1].owner)
+	}
+	o.Receipts = homes[0].rs
+	rc, err := install.Install(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc.Owner != homes[0].owner {
+		t.Fatalf("reinstall owner %q, want %q kept", rc.Owner, homes[0].owner)
+	}
+	for i, h := range homes {
+		was := h.instance
+		lost := connect(h)
+		if len(lost) != 1 || lost[0].Instance != was {
+			t.Fatalf("home %d reports %+v, want only its instance %s", i, lost, was)
+		}
 	}
 }

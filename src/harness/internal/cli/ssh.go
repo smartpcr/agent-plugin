@@ -167,7 +167,7 @@ func runSSHCheck(st *state, v *cmdline.Values) error {
 	defer t.close(st.env.Stderr)
 	var mu sync.Mutex
 	out := sshCheck{Lost: []ssh.CleanupReceipt{}}
-	c, rc, err := rs.Open(ssh.Config{Host: v.Args()[0], Program: v.String("ssh"),
+	c, rc, err := rs.Open(st.ctx, ssh.Config{Host: v.Args()[0], Program: v.String("ssh"),
 		OnLost: func(_ string, lost []ssh.CleanupReceipt, problems []string) {
 			mu.Lock()
 			defer mu.Unlock()

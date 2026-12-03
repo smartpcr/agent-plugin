@@ -281,6 +281,26 @@ func (c *Connection) classify(l *link, err error, mutating bool) error {
 	return err
 }
 
+// Stat describes a remote file; it never changes the host.
+func (c *Connection) Stat(ctx context.Context, p StatParams) (StatResult, error) {
+	l, err := c.link(ctx)
+	if err != nil {
+		return StatResult{}, err
+	}
+	var r StatResult
+	return r, c.call(ctx, l, MethodStat, p, &r, false)
+}
+
+// List lists a remote directory; it never changes the host.
+func (c *Connection) List(ctx context.Context, p ListParams) (ListResult, error) {
+	l, err := c.link(ctx)
+	if err != nil {
+		return ListResult{}, err
+	}
+	var r ListResult
+	return r, c.call(ctx, l, MethodList, p, &r, false)
+}
+
 // ReadFile copies the remote file path to w and checks the size and SHA-256 the
 // helper reports against what arrived.
 func (c *Connection) ReadFile(ctx context.Context, path string, w io.Writer) (ReadResult, error) {

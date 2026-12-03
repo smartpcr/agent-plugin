@@ -61,15 +61,22 @@ scratch account's home (`cd && find . -mindepth 1 -maxdepth 3 | LC_ALL=C sort`) 
 scenarios. A difference fails the batch: `the scratch account's home after the run differs from before`.
 
 ### Open items
-- 28.2: the remote providers, and the helper's launches confined by the remote sandbox (they start as
-  `sandbox.Untrusted` today).
+- 28.2: the remote filesystem provider (`world/ssh/remotefs`) serves `Stat`, `Open` and `ReadDir`
+  from the helper (`fs.stat`, `fs.list`, `fs.read`), keyed `ssh://<host>/<path>`; its mutations are
+  refused with `fs/sandbox-denied` until the remote sandbox policy is prepared on the host. Still
+  open: remote policy (the helper's launches start as `sandbox.Untrusted` today), the process,
+  terminal and sandbox providers, the session composition mounting them, and a session logger as
+  `OnLost`.
 - Lost-instance cleanup receipts (DH-ADR-SANDBOX-10) are built: each helper instance writes
-  `<owner>~<instance>.json` to `~/.dsh/ssh/receipts` when its cleanup ends (the directory keeps at
-  most 128 files, evicting the oldest and counting them in the new receipt). The next hello of the
-  same owner reports at most 32 (`HelloResult.Lost`, `Config.OnLost`), and they are removed only
-  when the host acknowledges them (`receipts.ack`), replaying nothing; corrupt receipts are kept as
-  `.corrupt` and reported. `dsh ssh check` connects pinned to the install receipt
-  (`install.Receipts.Open`) and reports them; a session logger as `OnLost` comes with 28.2.
+  `<owner>~<instance>.json` to `~/.dsh/ssh/receipts` when its cleanup ends. Writers take the
+  directory's `.lock` (exclusive create, broken after 30 s) around eviction and publication, so the
+  directory keeps at most 128 receipts across concurrent helpers; evictions are counted in the new
+  receipt, and staging files are never evicted (a dead writer's is removed after 30 s). The owner is
+  a random id each home records in its install receipt, so two homes using one alias never see each
+  other's receipts. The next hello of the same owner reports at most 32 (`HelloResult.Lost`,
+  `Config.OnLost`), and they are removed only when the host acknowledges them (`receipts.ack`);
+  corrupt receipts are kept as `.corrupt` and reported. `dsh ssh check` connects pinned to the
+  install receipt (`install.Receipts.Open`) and reports them.
 - Author the scenario tests of `DH-E-SANDBOX-6`, `DH-E-FS-5` and `DH-E-STORAGE-4`.
 - Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
 - Owner confirmation of the yamux default above.

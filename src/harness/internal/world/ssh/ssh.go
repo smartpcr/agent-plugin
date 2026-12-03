@@ -56,6 +56,8 @@ const (
 	MethodTermOpen   = "term.open"
 	MethodTermResize = "term.resize"
 	MethodAckLost    = "receipts.ack"
+	MethodStat       = "fs.stat"
+	MethodList       = "fs.list"
 )
 
 // Defaults.
@@ -247,6 +249,43 @@ type ReadParams struct {
 type ReadResult struct {
 	Size   int64  `json:"size"`
 	Digest string `json:"digest"`
+}
+
+// StatParams asks for one remote file. Path is absolute on the remote host.
+type StatParams struct {
+	Path     string `json:"path"`
+	NoFollow bool   `json:"noFollow,omitempty"`
+}
+
+// StatResult describes it: Path is canonical (symlinks resolved but a
+// final one under NoFollow); a missing file has Exists false.
+type StatResult struct {
+	Path   string `json:"path"`
+	Exists bool   `json:"exists"`
+	Type   string `json:"type,omitempty"`
+	Size   int64  `json:"size,omitempty"`
+	// Meta is the version token: size, modification time and inode.
+	Meta string `json:"meta,omitempty"`
+}
+
+// ListParams lists at most Limit entries of a remote directory.
+type ListParams struct {
+	Path  string `json:"path"`
+	Limit int    `json:"limit"`
+}
+
+// ListEntry is one entry, Type as in StatResult.
+type ListEntry struct {
+	Name    string    `json:"name"`
+	Type    string    `json:"type"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"modTime"`
+}
+
+// ListResult is the listing, in name order.
+type ListResult struct {
+	Entries   []ListEntry `json:"entries"`
+	Truncated bool        `json:"truncated,omitempty"`
 }
 
 // RunParams starts a program whose output goes to Stream.

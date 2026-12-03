@@ -15,6 +15,7 @@ package install
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -40,13 +41,27 @@ type Receipt struct {
 	OS          string    `json:"os"`
 	Arch        string    `json:"arch"`
 	InstalledAt time.Time `json:"installedAt"`
+	// Owner is this home's random name on the host: the helper files its
+	// cleanup receipts under it, so another home using the same alias never
+	// reads or acknowledges them.
+	Owner string `json:"owner,omitempty"`
 }
 
-// Pin returns cfg bound to the installed helper: its path, and its digest,
-// which the connection's hello must announce (ssh/helper-mismatch otherwise).
+// Pin returns cfg bound to the installed helper: its path, its digest, which
+// the connection's hello must announce (ssh/helper-mismatch otherwise), and
+// this home's receipt owner.
 func (rc Receipt) Pin(cfg ssh.Config) ssh.Config {
-	cfg.HelperPath, cfg.HelperDigest = rc.HelperPath, rc.Digest
+	cfg.HelperPath, cfg.HelperDigest, cfg.Owner = rc.HelperPath, rc.Digest, rc.Owner
 	return cfg
+}
+
+// newOwner is a fresh receipt owner: "h" and 16 random hex digits.
+func newOwner() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("make a receipt owner: %w", err)
+	}
+	return "h" + hex.EncodeToString(b[:]), nil
 }
 
 // Receipts is the durable list of receipts, one per host.
@@ -72,8 +87,9 @@ func (r *Receipts) Hosts() []string { return r.ns.Keys() }
 // Open opens the ssh world of cfg.Host pinned to its install receipt: the
 // helper path and digest come from the receipt, whatever cfg says, so a host
 // never installed is ssh/unavailable and a helper replaced since its install
-// fails hello with ssh/helper-mismatch.
-func (r *Receipts) Open(cfg ssh.Config, onState func(ssh.State, error)) (*ssh.Connection, Receipt, error) {
+// fails hello with ssh/helper-mismatch. The receipt owner is this home's too;
+// a receipt recorded before owners existed is given one, persisted.
+func (r *Receipts) Open(ctx context.Context, cfg ssh.Config, onState func(ssh.State, error)) (*ssh.Connection, Receipt, error) {
 	rc, ok, err := r.Get(cfg.Host)
 	if err != nil {
 		return nil, Receipt{}, err
@@ -83,6 +99,14 @@ func (r *Receipts) Open(cfg ssh.Config, onState func(ssh.State, error)) (*ssh.Co
 	}
 	if rc.Digest == "" {
 		return nil, rc, herr.Newf(ssh.ReasonHelperMismatch, "the install receipt of %s names no digest; run `dsh ssh install %s`", cfg.Host, cfg.Host)
+	}
+	if rc.Owner == "" {
+		if rc.Owner, err = newOwner(); err != nil {
+			return nil, rc, err
+		}
+		if err := r.put(ctx, rc); err != nil {
+			return nil, rc, err
+		}
 	}
 	c, err := ssh.Open(rc.Pin(cfg), onState)
 	return c, rc, err
@@ -158,6 +182,17 @@ func Install(ctx context.Context, o Options) (Receipt, error) {
 		now = o.Now
 	}
 	rc := Receipt{Host: cfg.Host, HelperPath: cfg.HelperPath, Digest: digest, OS: goos, Arch: goarch, InstalledAt: now().UTC()}
+	if o.Receipts != nil {
+		// A reinstall keeps the home's owner, so earlier receipts stay its own.
+		if old, ok, err := o.Receipts.Get(cfg.Host); err == nil && ok && old.Owner != "" {
+			rc.Owner = old.Owner
+		}
+	}
+	if rc.Owner == "" {
+		if rc.Owner, err = newOwner(); err != nil {
+			return Receipt{}, err
+		}
+	}
 	if o.Receipts != nil {
 		if err := o.Receipts.put(ctx, rc); err != nil {
 			return Receipt{}, err

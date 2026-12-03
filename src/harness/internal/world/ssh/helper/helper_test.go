@@ -267,3 +267,57 @@ func TestUnwritableReceiptFailsServe(t *testing.T) {
 		t.Fatalf("serve: %v, want the cleanup receipt failure", err)
 	}
 }
+
+// Helpers ending together keep the bound: eviction and publication take the
+// directory's lock, so with one slot left, eight writers still leave at most
+// ssh.MaxRetainedReceipts receipts. A dead writer's lock is broken, its stale
+// staging file removed, and a live writer's staging file is left alone.
+func TestConcurrentWritersKeepTheRetentionBound(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-time.Hour)
+	for i := range ssh.MaxRetainedReceipts - 1 {
+		seed(t, dir, "o9", fmt.Sprintf("s%03d", i), old.Add(time.Duration(i)*time.Second))
+	}
+	for name, mod := range map[string]time.Time{".lock": old, "o9~dead.json.tmp": old, "o9~live.json.tmp": {}} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !mod.IsZero() {
+			if err := os.Chtimes(p, mod, mod); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Run("writers", func(t *testing.T) {
+		for i := range 8 {
+			t.Run(fmt.Sprint(i), func(t *testing.T) {
+				t.Parallel()
+				if err := endInstance(t, dir, fmt.Sprintf("w%d", i), "o1"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	})
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, written := 0, 0
+	names := map[string]bool{}
+	for _, e := range ents {
+		names[e.Name()] = true
+		if strings.HasSuffix(e.Name(), ".json") {
+			kept++
+			if strings.HasPrefix(e.Name(), "o1~w") {
+				written++
+			}
+		}
+	}
+	if kept > ssh.MaxRetainedReceipts || written != 8 {
+		t.Fatalf("%d receipts kept (%d of the 8 writers), want at most %d with all 8", kept, written, ssh.MaxRetainedReceipts)
+	}
+	if names[".lock"] || names["o9~dead.json.tmp"] || !names["o9~live.json.tmp"] {
+		t.Fatalf("left %v: want the stale lock and staging file gone, the live staging file kept", names)
+	}
+}

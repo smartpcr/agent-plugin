@@ -242,6 +242,11 @@ func (s *server) writeReceipt(r ssh.CleanupReceipt) error {
 	if err := os.MkdirAll(s.o.Receipts, 0o700); err != nil {
 		return fmt.Errorf("cleanup receipt: %w", err)
 	}
+	unlock, err := lockReceipts(s.o.Receipts)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	n, err := s.evict(ssh.MaxRetainedReceipts - 1)
 	r.Evicted = n
 	b, merr := json.Marshal(r)
@@ -261,8 +266,56 @@ func (s *server) writeReceipt(r ssh.CleanupReceipt) error {
 	return err
 }
 
-// evict removes the oldest files of the receipt directory until at most keep
-// remain, and returns how many it removed.
+const (
+	// receiptLock serialises eviction and publication across the helper
+	// processes sharing a receipt directory.
+	receiptLock = ".lock"
+	// staleReceiptLock is the age at which a lock, or a staging file, is
+	// left by a dead writer: the lock is broken and the file removed.
+	staleReceiptLock = 30 * time.Second
+	lockWait         = 2 * staleReceiptLock
+)
+
+// lockReceipts takes the receipt directory's lock, created exclusively,
+// waiting for another writer and breaking a lock older than
+// staleReceiptLock.
+func lockReceipts(dir string) (func(), error) {
+	path := filepath.Join(dir, receiptLock)
+	deadline := time.Now().Add(lockWait)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(path) }, nil
+		}
+		if !os.IsExist(err) {
+			return nil, fmt.Errorf("cleanup receipt: lock %s: %w", dir, err)
+		}
+		if fi, serr := os.Stat(path); serr == nil && time.Since(fi.ModTime()) > staleReceiptLock {
+			// Renaming first means one breaker wins and the others retry.
+			broken := fmt.Sprintf("%s.%d.broken", path, os.Getpid())
+			if os.Rename(path, broken) == nil {
+				_ = os.Remove(broken)
+			}
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("cleanup receipt: lock %s held for over %s", dir, lockWait)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// retained reports whether name counts toward the retention bound: finished
+// and quarantined receipts do; the lock and staging files do not.
+func retained(name string) bool {
+	return strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".corrupt")
+}
+
+// evict removes the oldest receipts of the directory until at most keep
+// remain, and returns how many it removed. It runs under the lock, so a
+// staging file it sees is a dead writer's once older than staleReceiptLock,
+// and only then removed.
 func (s *server) evict(keep int) (int, error) {
 	ents, err := os.ReadDir(s.o.Receipts)
 	if err != nil {
@@ -280,6 +333,12 @@ func (s *server) evict(keep int) (int, error) {
 		var mod time.Time
 		if fi, err := e.Info(); err == nil {
 			mod = fi.ModTime()
+		}
+		if !retained(e.Name()) {
+			if strings.HasSuffix(e.Name(), ".tmp") && !mod.IsZero() && time.Since(mod) > staleReceiptLock {
+				_ = os.Remove(filepath.Join(s.o.Receipts, e.Name()))
+			}
+			continue
 		}
 		files = append(files, file{e.Name(), mod})
 	}
@@ -440,6 +499,8 @@ func (s *server) methods() map[string]jsonrpc.Handler {
 		ssh.MethodHeartbeat:  func(context.Context, json.RawMessage) (any, error) { return struct{}{}, nil },
 		ssh.MethodClose:      s.close,
 		ssh.MethodRead:       s.read,
+		ssh.MethodStat:       s.stat,
+		ssh.MethodList:       s.list,
 		ssh.MethodRun:        s.runProgram,
 		ssh.MethodTermOpen:   s.termOpen,
 		ssh.MethodTermResize: s.termResize,
@@ -521,6 +582,83 @@ func (s *server) read(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, herr.Wrap(wfs.CodeIO, err, "read "+p.Path)
 	}
 	return ssh.ReadResult{Size: n, Digest: hex.EncodeToString(h.Sum(nil))}, nil
+}
+
+// fileType names the type of m as the fs seam does.
+func fileType(m fs.FileMode) string {
+	switch {
+	case m.IsRegular():
+		return string(wfs.TypeFile)
+	case m.IsDir():
+		return string(wfs.TypeDir)
+	case m&fs.ModeSymlink != 0:
+		return string(wfs.TypeSymlink)
+	}
+	return string(wfs.TypeOther)
+}
+
+// canonical resolves the symlinks of p, but a final one when noFollow; a
+// missing file keeps its resolved parent.
+func canonical(p string, noFollow bool) string {
+	if !noFollow {
+		if c, err := filepath.EvalSymlinks(p); err == nil {
+			return c
+		}
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+		return filepath.Join(dir, filepath.Base(p))
+	}
+	return filepath.Clean(p)
+}
+
+func (s *server) stat(_ context.Context, raw json.RawMessage) (any, error) {
+	p, err := decode[ssh.StatParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	path := s.path(p.Path)
+	st := os.Stat
+	if p.NoFollow {
+		st = os.Lstat
+	}
+	fi, err := st(path)
+	res := ssh.StatResult{Path: canonical(path, p.NoFollow)}
+	if errors.Is(err, fs.ErrNotExist) {
+		return res, nil
+	}
+	if err != nil {
+		return nil, fsError(p.Path, err)
+	}
+	res.Exists, res.Type, res.Size = true, fileType(fi.Mode()), fi.Size()
+	res.Meta = fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
+	return res, nil
+}
+
+func (s *server) list(_ context.Context, raw json.RawMessage) (any, error) {
+	p, err := decode[ssh.ListParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	ents, err := os.ReadDir(s.path(p.Path))
+	if err != nil {
+		if fi, serr := os.Stat(s.path(p.Path)); serr == nil && !fi.IsDir() {
+			return nil, herr.Newf(wfs.CodeNotDirectory, "%s is not a directory", p.Path)
+		}
+		return nil, fsError(p.Path, err)
+	}
+	res := ssh.ListResult{Entries: []ssh.ListEntry{}}
+	for _, e := range ents {
+		if p.Limit > 0 && len(res.Entries) == p.Limit {
+			res.Truncated = true
+			break
+		}
+		le := ssh.ListEntry{Name: e.Name(), Type: fileType(e.Type())}
+		if fi, err := e.Info(); err == nil {
+			le.Size, le.ModTime = fi.Size(), fi.ModTime().UTC()
+		}
+		res.Entries = append(res.Entries, le)
+	}
+	return res, nil
 }
 
 func fsError(path string, err error) error {
