@@ -1,0 +1,121 @@
+== office (embedded, skill.office) 1679 bytes sha256:516d7568c104d10c833e2c53eda04a7fabfe896a4d8268a3e9a0a880cc72e4f0
+description: Look at, convert and recalculate Word, Excel, PowerPoint, OpenDocument and PDF files.
+whenToUse: A task reads, checks or hands over an office document or a PDF.
+
+# Office documents
+
+Use this when a task involves a Word, Excel, PowerPoint or OpenDocument file
+(.docx, .doc, .odt, .rtf, .xlsx, .xls, .ods, .csv, .pptx, .ppt, .odp) or a PDF
+you need to look at.
+
+Loading this skill makes three tools available from your next step:
+
+- `office_render` turns a document into page images you can see. Pass `pages`
+  (for example `1-3,7`) to keep to the pages you need; each page costs tokens.
+  The answer also lists fonts the document asks for that this machine lacks,
+  so a layout that looks wrong may only be a substitute font.
+- `office_convert` writes the document in another format to a path you name,
+  for example .docx to .pdf, or one worksheet of a workbook to .csv (`sheet`
+  is the worksheet's 1-based position).
+- `office_recalculate` loads a workbook, recalculates every formula and saves
+  it, so the stored results match the formulas. Run it after you change cell
+  values with a script, before you read numbers back or hand the file over.
+
+How to work:
+
+1. Look before you edit: render the pages you will change.
+2. Make the change with the authoring guide for the format: load
+   `office-docx`, `office-xlsx` or `office-pptx`.
+3. Check the result: recalculate a workbook, then render the changed pages
+   again and compare.
+
+These tools need LibreOffice, installed by the user. When a tool answers
+`office/unavailable`, say so and say what the user can install. Every
+page image needs LibreOffice, a PDF's included: there is no other renderer.
+You can still read a PDF's text or a document's XML with your other tools.
+The tools refuse encrypted and macro-enabled documents
+(.docm, .xlsm, .pptm); do not try to work around that.
+
+== office-docx (embedded, skill.office) 1125 bytes sha256:0f5a67b526ae69ecb55d8ecd57141f6d211079fec81bce617ca298871902b32a
+description: Edit Word documents (.docx) with a script and check the result.
+whenToUse: A task creates or changes a .docx file.
+
+# Editing Word documents
+
+Use this to create or change a .docx file.
+
+The office tools render, convert and recalculate; they do not edit. Edit a
+.docx with a script in the user's own Python, using the `python-docx`
+library if it is installed. Check with `python -c "import docx"`; if it is
+missing, ask the user before installing anything.
+
+Guidance:
+
+- Open the existing file and change it in place; do not rebuild a document
+  from its text, which loses styles, numbering, headers and comments.
+- Change text run by run. A paragraph's text is split across runs that carry
+  the formatting; replacing the paragraph's text drops that formatting.
+- Use the document's own styles (`Heading 1`, `List Bullet`, ...) rather than
+  setting fonts and sizes directly, so the result matches the rest.
+- Save to a new file name first, render it with `office_render`, and replace
+  the original only after the pages look right.
+- Tracked changes, fields and embedded objects are easy to damage with a
+  script. Leave them alone unless the task is about them, and say so.
+
+To hand over a PDF, use `office_convert` with the target `pdf`.
+
+== office-pptx (embedded, skill.office) 1026 bytes sha256:0673123c834459bea59099eb38ac61bfb6c541de999258a997751eff86ebd810
+description: Edit presentations (.pptx) with a script and check every changed slide.
+whenToUse: A task creates or changes a .pptx presentation.
+
+# Editing presentations
+
+Use this to create or change a .pptx presentation.
+
+The office tools render, convert and recalculate; they do not edit. Edit a
+presentation with a script in the user's own Python, using the `python-pptx`
+library if it is installed. Check with `python -c "import pptx"`; if it is
+missing, ask the user before installing anything.
+
+Guidance:
+
+- Build new slides from the presentation's own layouts and fill their
+  placeholders, so titles, fonts and positions follow the master.
+- Keep text short enough for its placeholder. Text that overflows is not an
+  error in the file, only on the rendered slide, so render to check.
+- Replace a picture by adding the new one at the old one's position and
+  size, then removing the old one.
+- Speaker notes, transitions and animations survive an edit only if the
+  script does not recreate the slide; change slides in place.
+- Render every slide you changed with `office_render` and look at it before
+  you say the deck is done; convert to `pdf` to hand it over.
+
+== office-xlsx (embedded, skill.office) 1190 bytes sha256:bd2ae0c11fec5e46414edf1ed37eea3eeebe0e71eab78c642b5d7d758bd064eb
+description: Edit spreadsheets (.xlsx) with a script, keep formulas live and recalculate.
+whenToUse: A task creates or changes a .xlsx workbook.
+
+# Editing spreadsheets
+
+Use this to create or change a .xlsx workbook.
+
+The office tools render, convert and recalculate; they do not edit. Edit a
+workbook with a script in the user's own Python, using the `openpyxl`
+library if it is installed. Check with `python -c "import openpyxl"`; if it
+is missing, ask the user before installing anything.
+
+Guidance:
+
+- Write formulas as formulas (`=SUM(B2:B9)`), not as numbers you computed;
+  the workbook must stay live for whoever opens it next.
+- A script that writes cells does not recalculate. Run `office_recalculate`
+  on the saved file before reading any computed value back, and before you
+  report a result from it.
+- Opening a workbook with cached values only and saving it drops every
+  formula. Keep one handle for formulas and, if you need values, open a
+  second read-only copy after recalculating.
+- Keep the existing sheets, names, number formats and column widths; add
+  new data next to them rather than rewriting the sheet.
+- To look at a workbook, render its printed pages with `office_render`; it
+  cannot pick one worksheet or a cell range yet. To read or hand over one
+  sheet as data, convert it to `csv` with `sheet` set.
+

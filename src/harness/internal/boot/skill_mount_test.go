@@ -102,8 +102,14 @@ func TestShippedTreeMountsTheSkillCatalogue(t *testing.T) {
 	for _, e := range got.Entries {
 		classes[e.Name] = e.Class
 	}
-	if classes["review"] != skill.ClassProject || classes["lint"] != skill.ClassUser || classes["fmt"] != skill.ClassUser || len(classes) != 3 {
-		t.Fatalf("entries %v, want review from the project, lint and fmt from the user", classes)
+	// The four embedded Office skills ship in the binary (H-11).
+	for _, n := range []string{"office", "office-docx", "office-xlsx", "office-pptx"} {
+		if classes[n] != skill.ClassEmbedded {
+			t.Fatalf("entries %v, want the Office skill %s embedded", classes, n)
+		}
+	}
+	if classes["review"] != skill.ClassProject || classes["lint"] != skill.ClassUser || classes["fmt"] != skill.ClassUser || len(classes) != 7 {
+		t.Fatalf("entries %v, want review from the project, lint and fmt from the user, and the Office skills", classes)
 	}
 	if len(got.Shadowed) != 1 || got.Shadowed[0].Class != skill.ClassUser || got.Shadowed[0].ShadowedBy != skill.ClassProject {
 		t.Fatalf("shadowed %+v, want the user's review under the project's", got.Shadowed)

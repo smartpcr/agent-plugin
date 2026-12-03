@@ -287,6 +287,14 @@
     "name": "skill.office"
   },
   {
+    "id": "office.libreoffice",
+    "name": "office.libreoffice"
+  },
+  {
+    "id": "office.service",
+    "name": "office.service"
+  },
+  {
     "id": "host.listen",
     "name": "host.listen"
   },
@@ -596,6 +604,14 @@
     "name": "skill.office"
   },
   {
+    "id": "office.libreoffice",
+    "name": "office.libreoffice"
+  },
+  {
+    "id": "office.service",
+    "name": "office.service"
+  },
+  {
     "id": "cli.headless",
     "name": "cli.headless"
   }
@@ -739,6 +755,14 @@
   {
     "id": "skill.office",
     "name": "skill.office"
+  },
+  {
+    "id": "office.libreoffice",
+    "name": "office.libreoffice"
+  },
+  {
+    "id": "office.service",
+    "name": "office.service"
   },
   {
     "id": "wire.stdio",
@@ -1057,6 +1081,14 @@
   {
     "id": "skill.office",
     "name": "skill.office"
+  },
+  {
+    "id": "office.libreoffice",
+    "name": "office.libreoffice"
+  },
+  {
+    "id": "office.service",
+    "name": "office.service"
   },
   {
     "id": "wire.stdio",

@@ -351,3 +351,10 @@
   reason: >-
     The read-only plugin_manager tool (list, inspect) over plugin.host's
     service; mounted beside plugin.host by the plugin manager.
+# office.libreoffice and office.service are in bundles/base.yml (DH-S-36).
+- name: office.tools
+  owner: A16
+  reason: >-
+    Preset child offering office_render, office_convert and office_recalculate
+    over office.service, declared once a session loads an Office skill; a base
+    preset carries no model-facing row, so a layer adds it to a preset.
