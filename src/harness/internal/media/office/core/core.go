@@ -356,6 +356,15 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 		s.mu.Unlock()
 		os.RemoveAll(scratch)
 	} else {
+		// admit checked the queue before the source was read; concurrent
+		// callers with distinct content may have passed it together, so the
+		// bound is enforced again where a new job is counted.
+		if s.queued >= s.cfg.MaxQueued {
+			queued := s.queued
+			s.mu.Unlock()
+			os.RemoveAll(scratch)
+			return nil, herr.Newf(office.ReasonBusy, "cannot %s %q: %d office jobs are already queued; try again later", op, name, queued)
+		}
 		run := eng
 		if noEngine {
 			run = nil
