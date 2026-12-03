@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient"
+	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -108,8 +110,9 @@ func sessionCommand() *command {
 			access: adminWrite,
 		}, {
 			spec: cmdline.Spec{Name: "dsh session delete", Summary: "Delete a session, its events and its spill files",
-				Description: "Removes the session and every subagent session it created. A session a live\n" +
-					"process holds, such as one a running host is turning, is refused with\n" +
+				Description: "Removes the session and every subagent session it created. A running host on\n" +
+					"the home that holds the session idle is asked to let it go first; a session a\n" +
+					"host is running a turn in, or another process holds, is refused with\n" +
 					"session/owned (status 6) and left as it was.",
 				Options:  []cmdline.Option{jsonOption()},
 				Args:     cmdline.Args{Name: "id", Help: "The session's id, as dsh session list prints it", Min: 1, Max: 1},
@@ -461,13 +464,52 @@ func runSessionDelete(st *state, v *cmdline.Values) error {
 		return err
 	}
 	defer t.close(st.env.Stderr)
-	if err := s.Delete(st.ctx, id, store.DeleteOptions{}); err != nil {
+	err = s.Delete(st.ctx, id, store.DeleteOptions{})
+	if errors.Is(err, store.ErrOwned) {
+		released, rerr := st.releaseFromHosts(id)
+		switch {
+		case rerr != nil:
+			return rerr
+		case released:
+			err = s.Delete(st.ctx, id, store.DeleteOptions{})
+		}
+	}
+	if err != nil {
 		return storeErr(err)
 	}
 	if st.res.JSON() {
 		return st.res.Value(deleteDoc{ID: id, Deleted: true})
 	}
 	return st.res.Line("deleted " + id)
+}
+
+// releaseFromHosts asks each live host on the home to let go of session id
+// (session.release) and reports whether one did. A host running a turn in it is
+// session/owned; a host that does not answer is warned about and skipped.
+func (st *state) releaseFromHosts(id string) (bool, error) {
+	l, err := st.commandLayout()
+	if err != nil {
+		return false, nil
+	}
+	found, err := hostclient.List(st.ctx, l.Run())
+	warnRecords(st.env.Stderr, err)
+	released := false
+	for _, f := range found {
+		if f.State != hostclient.Live {
+			continue
+		}
+		var r hostlaunch.ReleaseResult
+		err := hostclient.Call(st.ctx, f.Record.Socket, hostlaunch.MethodRelease, hostlaunch.ReleaseParams{Session: id}, &r)
+		switch {
+		case herr.Kind(err) == hostlaunch.ReasonSessionBusy:
+			return false, herr.New(reasonSessionOwned, fmt.Sprintf("session %s: the host at %s is running a turn in it", id, f.Record.Origin))
+		case err != nil:
+			fmt.Fprintf(st.env.Stderr, "warning: the host at %s did not release session %s: %v\n", f.Record.Origin, id, err)
+		case r.Released:
+			released = true
+		}
+	}
+	return released, nil
 }
 
 // checkDoc is the JSON form of `dsh store check --json`.
@@ -528,22 +570,42 @@ type rebuildDoc struct {
 }
 
 func runStoreRebuild(st *state, v *cmdline.Values) error {
-	verify := v.Bool("verify")
-	t, s, err := st.openStore()
-	if err != nil {
-		return err
-	}
-	defer t.close(st.env.Stderr)
-	rb, ok := s.(interface {
-		Rebuild(context.Context, sqlite.RebuildOptions) (sqlite.RebuildReport, error)
-	})
-	if !ok {
-		return fmt.Errorf("the home's session store (%T) has no rebuild", s)
-	}
-	rep, err := rb.Rebuild(st.ctx, sqlite.RebuildOptions{Session: v.String("session"), Verify: verify,
-		Refold: session.RefoldCore(nil)})
-	if err != nil {
-		return storeErr(err)
+	verify, id := v.Bool("verify"), v.String("session")
+	o := sqlite.RebuildOptions{Session: id, Verify: verify, Refold: session.RefoldCore(nil)}
+	var rep sqlite.RebuildReport
+	if verify {
+		// --verify changes nothing, so it reads through the read-only tree and
+		// sqlite.Inspect: no home is prepared, no database created and no
+		// unfinished deletion finished, as with `dsh store check`.
+		st.access = adminRead
+		t, s, err := st.inspect()
+		if err != nil {
+			return err
+		}
+		defer st.closeInspect(t, s)
+		if s == nil {
+			if id != "" {
+				_, err := st.stat(nil, id)
+				return err
+			}
+		} else if rep, err = s.Rebuild(st.ctx, o); err != nil {
+			return storeErr(err)
+		}
+	} else {
+		t, s, err := st.openStore()
+		if err != nil {
+			return err
+		}
+		defer t.close(st.env.Stderr)
+		rb, ok := s.(interface {
+			Rebuild(context.Context, sqlite.RebuildOptions) (sqlite.RebuildReport, error)
+		})
+		if !ok {
+			return fmt.Errorf("the home's session store (%T) has no rebuild", s)
+		}
+		if rep, err = rb.Rebuild(st.ctx, o); err != nil {
+			return storeErr(err)
+		}
 	}
 	if verify && len(rep.Differences) > 0 {
 		_, _ = io.WriteString(st.env.Stderr, strings.Join(rep.Differences, "\n")+"\n")

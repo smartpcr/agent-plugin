@@ -143,6 +143,17 @@ func TestSessionCommandsOnAFreshHome(t *testing.T) {
 	if r := adminRun(t, "", "--home", root, "session", "delete"); r.status != output.Usage {
 		t.Errorf("delete without an id: %+v", r)
 	}
+	// --verify reads only: on a home nothing has used it creates no file.
+	root = t.TempDir()
+	if r := adminRun(t, "", "--home", root, "store", "rebuild", "--verify"); r.status != output.OK || r.stdout != "ok: 0 session(s) verified\n" {
+		t.Errorf("rebuild --verify: %+v", r)
+	}
+	if r := adminRun(t, "", "--home", root, "store", "rebuild", "--verify", "--session", "nope"); r.status != output.Invalid || !strings.Contains(r.stderr, "session/not-found") {
+		t.Errorf("rebuild --verify of an unknown session: %+v", r)
+	}
+	if ents, err := os.ReadDir(root); err != nil || len(ents) != 0 {
+		t.Errorf("the read-only commands wrote into the fresh home: %v %v", ents, err)
+	}
 }
 
 // sessionEvents is the event count `dsh session show --json` reports for id in root.
@@ -268,6 +279,9 @@ func TestStoreCheckChangesNothing(t *testing.T) {
 	}
 	for _, args := range [][]string{{"session", "list"}, {"session", "show", "doomed"}, {"session", "export", "doomed"}} {
 		adminRun(t, "", append([]string{"--home", root}, args...)...)
+	}
+	if r := adminRun(t, "", "--home", root, "store", "rebuild", "--verify"); r.status != output.OK || traceLine(t, r.stderr) != readTrace {
+		t.Errorf("store rebuild --verify beside a deletion: %+v", r)
 	}
 	if n := count(`SELECT count(*) FROM sessions WHERE id = 'doomed'`); n != 1 {
 		t.Errorf("a read-only command finished the deletion (%d rows)", n)

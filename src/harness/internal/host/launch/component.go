@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -9,8 +10,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	shellenv "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/env"
 )
 
@@ -59,6 +63,19 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if procs, ok := bootlaunch.ProcessesKey.Lookup(ctx); ok && procs != nil {
 		o.Trees = procs
 		o.Work = func() Work { return Work{Commands: len(procs.Live())} }
+	}
+	// The conversation commands are looked up per call: they may load after this.
+	o.Release = func(rctx context.Context, id string) (bool, error) {
+		cmds, ok := conversation.Key.Lookup(ctx)
+		r, can := cmds.(conversation.Releaser)
+		if !ok || !can {
+			return false, nil
+		}
+		released, err := r.Release(rctx, session.ID(id))
+		if errors.Is(err, conversation.ErrRunning) {
+			return false, herr.Wrap(ReasonSessionBusy, err, "launch: session "+id+" is running a turn")
+		}
+		return released, err
 	}
 	if optionsHook != nil {
 		optionsHook(&o)

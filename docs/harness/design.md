@@ -620,7 +620,7 @@ questions the foundation documents did not have to answer; the areas answered th
 | Plugin protocol | Bidirectional newline-delimited JSON-RPC 2.0 on the plugin's stdio | Capability grants checked on every inbound call | [WIRE-9](upstream/wire-and-api.md#dh-adr-wire-9), [SECURITY-4](upstream/security.md#dh-adr-security-4) |
 | Webhooks | A signed POST on a listener that serves nothing else | Signature over the raw body, before parsing | [WIRE-12](upstream/wire-and-api.md#dh-adr-wire-12) |
 | Tool command line | One request and one reply on a Unix domain socket private to the user, with three operations: `call`, `list` and `describe`. Only `call` executes anything | A call token that attributes and never authorises; the pipeline decides | [DH-ADR-8](#dh-adr-8); [DH-ADR-TOOLS-6](areas/tools.md#dh-adr-tools-6) |
-| Control endpoint | Line-delimited JSON-RPC on a same-user local socket, with three methods: `host.status`, `host.stop`, `launch.open` | None is returned and none is needed: no method hands out a link, a cookie or a secret, and a peer inside a process tree the host started for the model is refused | [DH-ADR-28](#dh-adr-28); [DH-ADR-HOST-12](areas/host-telemetry.md#dh-adr-host-12) |
+| Control endpoint | Line-delimited JSON-RPC on a same-user local socket, with four methods: `host.status`, `host.stop`, `launch.open`, `session.release` | None is returned and none is needed: no method hands out a link, a cookie or a secret, and a peer inside a process tree the host started for the model is refused | [DH-ADR-28](#dh-adr-28); [DH-ADR-HOST-12](areas/host-telemetry.md#dh-adr-host-12) |
 
 One codec package, `jsonrpc` in the module `src/sdk`, serves every stdio surface and
 the control endpoint, and one `<domain>/<reason>` error table

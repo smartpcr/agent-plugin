@@ -811,8 +811,9 @@ Usage: dsh session delete [options] <id>
 
 Delete a session, its events and its spill files
 
-Removes the session and every subagent session it created. A session a live
-process holds, such as one a running host is turning, is refused with
+Removes the session and every subagent session it created. A running host on
+the home that holds the session idle is asked to let it go first; a session a
+host is running a turn in, or another process holds, is refused with
 session/owned (status 6) and left as it was.
 
 Arguments:
