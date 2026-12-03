@@ -532,13 +532,8 @@ func (s *gpmState) writeFails(backend string) error {
 
 // ---------------------------------------------------------------------------
 // Goal stops for a recorded reason: the real SDK server over a driven agent,
-// jobs.goal's service and the round driver on a still clock.
+// jobs.goal's service and the loaded jobs.goal-rounds component.
 // ---------------------------------------------------------------------------
-
-type gpmStillClock struct{ now time.Time }
-
-func (c gpmStillClock) Now() time.Time                         { return c.now }
-func (c gpmStillClock) AfterFunc(time.Duration, func()) func() { return func() {} }
 
 type gpmGoalWorld struct {
 	tb    *sllTB
@@ -549,9 +544,6 @@ type gpmGoalWorld struct {
 	notes []*jsonrpc.Notification
 	id    string
 	runs  []protocol.RunCompletedNotification
-
-	mu       sync.Mutex
-	idleErrs []error
 }
 
 func gpmNewGoalWorld(tb *sllTB, turns ...fakemodel.Turn) *gpmGoalWorld {
@@ -589,48 +581,12 @@ func gpmNewGoalWorld(tb *sllTB, turns ...fakemodel.Turn) *gpmGoalWorld {
 		Tools: tsvc, Prompt: ps, Sessions: w.sess}))
 	sllMust(reg.SetFactory(root, f))
 
-	// The round driver as jobs.goal-rounds wires it, on a clock that never moves.
-	life := root.Lifetime()
-	d := rounds.New(rounds.DefaultConfig(), gsvc, func(ref agent.Ref) *agent.Inbox {
-		a, err := reg.Resolve(ref)
-		if err != nil {
-			return nil
-		}
-		in, _ := agent.InboxOf(a)
-		return in
-	}, gpmStillClock{time.Unix(1_700_000_000, 0)})
-	tb.Cleanup(func() { _ = d.Close() })
-	d.Busy = func(ref agent.Ref) bool {
-		a, err := reg.Resolve(ref)
-		return err == nil && a.Status() != agent.StatusIdle
-	}
-	idle := func(ref agent.Ref) {
-		if _, err := d.Idle(life, ref); err != nil && life.Err() == nil {
-			w.mu.Lock()
-			w.idleErrs = append(w.idleErrs, err)
-			w.mu.Unlock()
-		}
-	}
-	d.Kick = func(ref agent.Ref) {
-		go func() {
-			if a, err := reg.Resolve(ref); err == nil && agent.WaitIdle(life, a) == nil {
-				idle(ref)
-			}
-		}()
-	}
-	sllMust(agent.PreStep.On(root, d.Fence))
-	sllMust(agent.Created.On(root, func(_ *cordis.Context, n agent.CreatedNotice) error {
-		if in, ok := agent.InboxOf(n.Agent); ok && in != nil {
-			d.Watch(n.Agent.Ref(), in)
-		}
-		return nil
-	}))
-	sllMust(agent.StatusChanged.On(root, func(_ *cordis.Context, n agent.StatusNotice) error {
-		if n.Status == agent.StatusIdle {
-			go idle(n.Agent)
-		}
-		return nil
-	}))
+	// The production jobs.goal-rounds component drives the rounds. The goal
+	// carries no time budget and the fake model fails no round, so its wall
+	// clock decides nothing here.
+	sllMust(goal.Key.Provide(root, gsvc))
+	sllMust(agent.Agents.Provide(root, reg))
+	gpmUse(root, rounds.Component, rounds.DefaultConfig())
 
 	srv := sllMust(sdkserver.New(sdkserver.Options{Owner: root, Agents: reg, Sessions: w.sess, Routes: models,
 		Info: protocol.Implementation{Name: "dsh", Version: "test"}, Limits: protocol.Limits{MaxFrameBytes: 1 << 20}}))
@@ -710,9 +666,7 @@ func (s *gpmState) promptRunsRounds() error {
 		w.call("session/wait", protocol.SessionRef{SessionID: w.id}, &wr)
 		time.Sleep(200 * time.Millisecond)
 		w.runs = w.completed()
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		return errors.Join(w.idleErrs...)
+		return nil
 	})
 }
 
