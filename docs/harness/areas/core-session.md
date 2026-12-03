@@ -179,6 +179,7 @@ type Session interface {
     ReadSession
     Append(ctx, event.Draft) (event.Receipt, error)
     AppendGroup(ctx, []event.Draft) ([]event.Receipt, error) // all or none, one storage transaction
+    AppendGroupAt(ctx, first Offset, []event.Draft) ([]event.Receipt, error) // AppendGroup only at head first, else session/moved
     AppendPluginRecord(ctx, typ string, data json.RawMessage) (event.Receipt, error)
     CloseOpen(ctx, surface.Cause) ([]event.Receipt, error)   // closers for the open turn, as one group
     Flush(ctx) (Offset, error)                               // durability barrier; returns the new Durable

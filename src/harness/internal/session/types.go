@@ -51,6 +51,11 @@ type Session interface {
 	Append(ctx context.Context, d event.Draft) (event.Receipt, error)
 	// AppendGroup appends all drafts or none, as one storage transaction.
 	AppendGroup(ctx context.Context, ds []event.Draft) ([]event.Receipt, error)
+	// AppendGroupAt is AppendGroup for drafts whose payloads name positions
+	// within the group: it appends only when the group's first seq is first,
+	// under the same lock that assigns it, and is ErrMoved (nothing written)
+	// when another append moved the head since the caller read it.
+	AppendGroupAt(ctx context.Context, first Offset, ds []event.Draft) ([]event.Receipt, error)
 	AppendPluginRecord(ctx context.Context, typ string, data json.RawMessage) (event.Receipt, error)
 	// CloseOpen appends the closers of the open turn as one group.
 	CloseOpen(ctx context.Context, cause surface.Cause) ([]event.Receipt, error)

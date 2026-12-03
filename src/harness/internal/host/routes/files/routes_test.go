@@ -11,10 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files"
@@ -226,5 +228,81 @@ func TestGuestAndMissingReader(t *testing.T) {
 	none := files.Deps{Files: func() (*wsfiles.Service, bool) { return nil, false }}
 	if resp, _ := get(t, serve(t, none, owner), "/api/files/s1/list"); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("list with no reader = %d, want 503", resp.StatusCode)
+	}
+}
+
+// Mention candidates stay owner-only (operator answer fileref-reader-access):
+// a non-owner is refused, and the reader role does not grant file.mentions.
+func TestMentionsStayOwnerOnly(t *testing.T) {
+	if resp, _ := get(t, serve(t, deps(t.TempDir()), guest), "/api/files/s1/mentions?q=a"); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("guest mentions = %d, want 403", resp.StatusCode)
+	}
+	reader, ok := access.SessionRole("reader")
+	if !ok {
+		t.Fatal("no reader role")
+	}
+	if slices.Contains(reader.Actions, "file.mentions") {
+		t.Fatal("the reader role grants file.mentions, want owner-only")
+	}
+}
+
+// The composer's @-mention candidates come from the file-reference service over
+// the session's working directory as it is now: ignored paths are left out, a
+// directory change lists the new directory, and no content is answered.
+func TestMentionsFollowTheWorkingDirectory(t *testing.T) {
+	base := t.TempDir()
+	one, two := filepath.Join(base, "one"), filepath.Join(base, "two")
+	for name, body := range map[string]string{"one/main.go": "package main\n", "one/.gitignore": "secret.txt\n", "one/secret.txt": "s", "two/other.go": "package other\n"} {
+		f := filepath.Join(base, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refs, err := fileref.NewService(local.New(), fileref.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := one
+	d := deps(base)
+	d.Mentions = func() (*fileref.Service, bool) { return refs, true }
+	d.Dir = func(id session.ID) (string, error) {
+		if id != "s1" {
+			return "", errors.New("workdir/unavailable")
+		}
+		return dir, nil
+	}
+	srv := serve(t, d, owner)
+	mentions := func(q string) []string {
+		t.Helper()
+		resp, body := get(t, srv, "/api/files/s1/mentions?q="+url.QueryEscape(q))
+		var l fileref.Listing
+		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &l) != nil {
+			t.Fatalf("mentions %q = %d %s", q, resp.StatusCode, body)
+		}
+		if strings.Contains(body, "package") {
+			t.Fatalf("mentions answered content: %s", body)
+		}
+		var out []string
+		for _, c := range l.Candidates {
+			out = append(out, c.Path)
+		}
+		return out
+	}
+	if got := mentions(""); strings.Join(got, ",") != ".gitignore,main.go" {
+		t.Fatalf("mentions in one = %v", got)
+	}
+	dir = two
+	if got := mentions("oth"); strings.Join(got, ",") != "other.go" {
+		t.Fatalf("mentions after the directory changed = %v", got)
+	}
+	if resp, body := get(t, srv, "/api/files/s2/mentions"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown session = %d %s, want 404", resp.StatusCode, body)
+	}
+	d.Mentions = nil
+	if resp, body := get(t, serve(t, d, owner), "/api/files/s1/mentions"); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("no service = %d %s, want 503", resp.StatusCode, body)
 	}
 }

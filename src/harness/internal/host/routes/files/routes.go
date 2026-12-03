@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
@@ -25,6 +26,8 @@ import (
 type Deps struct {
 	// Files is the file reader; false answers 503.
 	Files func() (*wsfiles.Service, bool)
+	// Mentions is the file-reference service; false answers 503.
+	Mentions func() (*fileref.Service, bool)
 	// Dir is the working directory of a session; an error answers 404.
 	Dir func(session.ID) (string, error)
 	// Log reports a failure answered 500.
@@ -39,6 +42,7 @@ func Routes(d Deps) []web.Route {
 		{Name: "file.list", Method: http.MethodGet, Pattern: "/api/files/{sid}/list", Kind: web.Fragment, Access: sid, Handle: h.list},
 		{Name: "file.preview", Method: http.MethodGet, Pattern: "/api/files/{sid}/preview", Kind: web.Fragment, Access: sid, Handle: h.preview},
 		{Name: "file.search", Method: http.MethodGet, Pattern: "/api/files/{sid}/search", Kind: web.Fragment, Access: sid, Handle: h.search},
+		{Name: "file.mentions", Method: http.MethodGet, Pattern: "/api/files/{sid}/mentions", Kind: web.Fragment, Access: sid, Handle: h.mentions},
 		{Name: "file.download", Method: http.MethodGet, Pattern: "/api/files/{sid}/download", Kind: web.Download, Access: sid, Handle: h.download},
 	}
 }
@@ -126,6 +130,29 @@ func (h handlers) search(rq *web.Request) web.Response {
 		return h.fail(rq, err)
 	}
 	return answerJSON(res)
+}
+
+// mentions answers the ranked @-mention candidates for q in the session's
+// working directory as it is now (DH-D-CONTEXT-4): a directory change lists
+// the new directory. Only paths are answered; content enters the conversation
+// when the model reads the file.
+func (h handlers) mentions(rq *web.Request) web.Response {
+	var svc *fileref.Service
+	if h.d.Mentions != nil {
+		svc, _ = h.d.Mentions()
+	}
+	if svc == nil || h.d.Dir == nil {
+		return &web.Problem{Status: http.StatusServiceUnavailable, Detail: "the file-reference service is not running", RetryAfter: 1}
+	}
+	root, err := h.d.Dir(session.ID(rq.Session("sid")))
+	if err != nil || root == "" {
+		return &web.Problem{Status: http.StatusNotFound, Detail: "the session has no working directory now"}
+	}
+	l, err := svc.List(rq.Context(), root, q(rq, "q"))
+	if err != nil {
+		return h.fail(rq, err)
+	}
+	return answerJSON(l)
 }
 
 func (h handlers) download(rq *web.Request) web.Response {
