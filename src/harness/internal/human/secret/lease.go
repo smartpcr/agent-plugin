@@ -123,11 +123,48 @@ func (s *Store) OnRevoke(fn func(r Ref, cause string)) (remove func()) {
 	}
 }
 
+// WatchRefs adds refs, a supplier of references a holder keeps without a lease
+// (the account credential a logged request header names), to what Refresh
+// looks up again. Refresh tells the OnRevoke watchers when a supplied
+// reference it saw resolve is gone ("unset") or resolves to another value or
+// origin ("rotated"), and once when it first sees one already gone: a write
+// by another process reaches a holder between leases. refs is called without
+// the store's lock held and must not block. The returned func removes it.
+func (s *Store) WatchRefs(refs func() []Ref) (remove func()) {
+	p := &refs
+	s.mu.Lock()
+	if s.suppliers == nil {
+		s.suppliers = map[*func() []Ref]struct{}{}
+	}
+	s.suppliers[p] = struct{}{}
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.suppliers, p)
+		s.mu.Unlock()
+	}
+}
+
+// watched is the last state Refresh saw of a supplied reference.
+type watched struct {
+	found  bool
+	origin string
+	value  Value
+}
+
 // revoke signals every lease of r and forgets them, then tells the watchers.
 func (s *Store) revoke(r Ref, cause string) {
 	s.mu.Lock()
 	held := s.leases[r]
 	delete(s.leases, r)
+	if _, ok := s.seen[r]; ok {
+		// The watchers hear of this write now; Refresh must not tell them again.
+		if cause == "unset" {
+			s.seen[r] = watched{}
+		} else {
+			delete(s.seen, r)
+		}
+	}
 	s.mu.Unlock()
 	for _, l := range held {
 		l.end(cause)
@@ -137,8 +174,72 @@ func (s *Store) revoke(r Ref, cause string) {
 
 // Refresh looks up every leased reference again and revokes the leases whose
 // value or origin has changed or gone: a write made by another process, seen when
-// the store's file changes. It returns how many leases it revoked.
+// the store's file changes. It then looks up the references WatchRefs supplies
+// and tells the watchers of those that changed. It returns how many leases it
+// revoked.
 func (s *Store) Refresh(ctx context.Context) (int, error) {
+	revoked, notified, err := s.refreshLeases(ctx)
+	if err != nil {
+		return revoked, err
+	}
+	return revoked, s.refreshWatched(ctx, notified)
+}
+
+// refreshWatched looks up the supplied references again, telling the watchers
+// of each that changed since it was last seen and was not in notified.
+func (s *Store) refreshWatched(ctx context.Context, notified map[Ref]bool) error {
+	s.mu.Lock()
+	suppliers := make([]func() []Ref, 0, len(s.suppliers))
+	for p := range s.suppliers {
+		suppliers = append(suppliers, *p)
+	}
+	s.mu.Unlock()
+	want := map[Ref]bool{}
+	for _, refs := range suppliers {
+		for _, r := range refs() {
+			if !r.IsZero() {
+				want[r] = true
+			}
+		}
+	}
+	for r := range want {
+		v, origin, found, err := s.lookup(ctx, r)
+		if err != nil {
+			return err
+		}
+		now := watched{found: found, origin: origin, value: v}
+		s.mu.Lock()
+		if s.seen == nil {
+			s.seen = map[Ref]watched{}
+		}
+		prev, known := s.seen[r]
+		s.seen[r] = now
+		s.mu.Unlock()
+		cause := ""
+		switch {
+		case !found && (!known || prev.found):
+			cause = "unset"
+		case found && known && prev.found && (origin != prev.origin || v.Reveal() != prev.value.Reveal()):
+			cause = "rotated"
+		}
+		if cause != "" && !notified[r] {
+			s.notify(r, cause)
+		}
+	}
+	s.mu.Lock()
+	for r := range s.seen {
+		if !want[r] {
+			delete(s.seen, r)
+		}
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// refreshLeases is the lease half of Refresh; it also returns the references
+// whose watchers it told.
+func (s *Store) refreshLeases(ctx context.Context) (int, map[Ref]bool, error) {
+	notified := map[Ref]bool{}
 	s.mu.Lock()
 	refs := make([]Ref, 0, len(s.leases))
 	for r := range s.leases {
@@ -149,7 +250,7 @@ func (s *Store) Refresh(ctx context.Context) (int, error) {
 	for _, r := range refs {
 		v, origin, found, err := s.lookup(ctx, r)
 		if err != nil {
-			return revoked, err
+			return revoked, notified, err
 		}
 		s.mu.Lock()
 		var stale, kept []*Lease
@@ -177,9 +278,10 @@ func (s *Store) Refresh(ctx context.Context) (int, error) {
 		}
 		if len(stale) > 0 {
 			s.notify(r, cause)
+			notified[r] = true
 		}
 	}
-	return revoked, nil
+	return revoked, notified, nil
 }
 
 // notify tells the watchers that r was rotated or unset.

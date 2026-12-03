@@ -37,6 +37,27 @@ func CancelSignedOut(reg agent.Registry, ref string) []agent.Ref {
 	return out
 }
 
+// accountRefs is the account credentials the request headers in force of
+// reg's live agents name: what a sign-out made by another process, seen by
+// secret.Store.Refresh, is checked against when no lease is held on them.
+func accountRefs(reg agent.Registry) []secret.Ref {
+	var out []secret.Ref
+	for _, a := range reg.List() {
+		s := a.Session()
+		if s == nil {
+			continue
+		}
+		h, ok := s.RequestHeader()
+		if !ok || h.Credential == nil || h.Credential.Kind != accountKind {
+			continue
+		}
+		if r, err := secret.Parse(h.Credential.Ref); err == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // watchSignOut cancels, for as long as ctx's fiber lives, the agents of reg
 // running under an account credential the process's secret store unsets: the
 // local half of a sign-out (authz.Service.SignOut), or another process's seen
@@ -55,7 +76,8 @@ func watchSignOut(ctx *cordis.Context, reg agent.Registry) (*cordis.Fiber, error
 					CancelSignedOut(reg, r.String())
 				}
 			})
-			return func() error { remove(); return nil }, nil
+			unwatch := store.WatchRefs(func() []secret.Ref { return accountRefs(reg) })
+			return func() error { unwatch(); remove(); return nil }, nil
 		})
 		return err
 	})

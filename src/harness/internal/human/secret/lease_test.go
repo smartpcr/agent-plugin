@@ -124,6 +124,68 @@ func TestLeaseSignalOnUnsetAndRotation(t *testing.T) {
 	}
 }
 
+// DH-T-LLM-14, the store half: a reference held without a lease, as a logged
+// request header names an account credential, is looked up again by Refresh.
+// Another process deleting it tells the watchers "unset" once; putting it back
+// is not a sign-out; rotating it is "rotated"; an unchanged store says nothing;
+// a local Unset is told once, not again by the next Refresh.
+//
+//dsh:test DH-T-LLM-14
+func TestRefreshTellsOfReferencesHeldWithoutALease(t *testing.T) {
+	ctx := context.Background()
+	ref := secret.MustParse("secret://deepseek/account")
+	store, dir := tempStore(t, nil)
+	other := file.New(dir, file.Options{})
+	if _, err := store.Set(ctx, ref, secret.NewValue("acct-grant-FAKE-1"), secret.RevisionAbsent); err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	defer store.OnRevoke(func(r secret.Ref, cause string) { told = append(told, r.String()+" "+cause) })()
+	unwatch := store.WatchRefs(func() []secret.Ref { return []secret.Ref{ref} })
+	step := func(what string, want ...string) {
+		t.Helper()
+		told = nil
+		if _, err := store.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(told, want) {
+			t.Fatalf("%s: told %v, want %v", what, told, want)
+		}
+	}
+	step("first look")
+	step("nothing changed")
+	if err := other.Unset(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	step("deleted by another process", ref.String()+" unset")
+	step("still gone")
+	rev, err := other.Set(ctx, ref, secret.NewValue("acct-grant-FAKE-2"), secret.RevisionAbsent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step("signed in again")
+	if _, err := other.Set(ctx, ref, secret.NewValue("acct-grant-FAKE-3"), rev); err != nil {
+		t.Fatal(err)
+	}
+	step("rotated by another process", ref.String()+" rotated")
+	told = nil
+	if err := store.Unset(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(told, []string{ref.String() + " unset"}) {
+		t.Fatalf("local Unset told %v", told)
+	}
+	step("after a local Unset")
+	unwatch()
+	if _, err := other.Set(ctx, ref, secret.NewValue("acct-grant-FAKE-4"), secret.RevisionAbsent); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Unset(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	step("no longer watched")
+}
+
 // DH-T-HUMAN-12: Set writes nothing into the process environment, and a child
 // built from the host environment through BuildEnv holds no stored reference
 // and no .env entry, though both resolve in the parent.

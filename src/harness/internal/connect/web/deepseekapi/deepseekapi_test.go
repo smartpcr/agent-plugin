@@ -562,3 +562,86 @@ func TestRequestsTakeTheirRoutesCredential(t *testing.T) {
 		t.Fatalf("%d requests reached the vendor", fx.v.hits())
 	}
 }
+
+// DH-D-CONNECT-8, under replay: a call carrying the credential its step logged
+// bills that credential at its origin after the route's registration names
+// another or is removed, and is refused, never moved to the configured key,
+// once that credential is gone or cannot be named; a call carrying none
+// follows the current registration.
+func TestLoggedCredentialOutlivesItsRegistration(t *testing.T) {
+	routeKey := secret.MustParse("secret://deepseek/route-key")
+	nextKey := secret.MustParse("secret://deepseek/next-key")
+	var reg map[string]deepseekapi.RouteCredential
+	var store *secret.Store
+	fx := setupWith(t, deepseekapi.Config{}, nil, "", func(o *deepseekapi.Options, v *vendor, st *secret.Store) {
+		for ref, val := range map[secret.Ref]string{routeKey: "sk-route-5678", nextKey: "sk-next-9012"} {
+			if _, err := st.Set(bg, ref, secret.NewValue(val), secret.AnyRevision); err != nil {
+				t.Fatal(err)
+			}
+		}
+		store = st
+		o.Auth = account.NewAuthorizer(account.Config{APIKey: apiKey, InferenceOrigin: "https://elsewhere.test"}, st, nil)
+		o.InferenceOrigin, o.Store = "https://elsewhere.test", st
+		loopback := o.Clients
+		o.Clients = func(ctx context.Context, origin string, redirect func(*http.Request, []*http.Request) error) (*http.Client, func(), error) {
+			if origin != v.srv.URL {
+				return nil, nil, errors.New("client refused for " + origin)
+			}
+			return loopback(ctx, origin, redirect)
+		}
+		reg = map[string]deepseekapi.RouteCredential{"r/x": {Kind: account.KindAPIKey, Ref: routeKey, Origin: v.srv.URL}}
+		o.Routes = func(_ context.Context, route string) (deepseekapi.RouteCredential, bool) {
+			rc, ok := reg[route]
+			return rc, ok
+		}
+	})
+	logged := web.WithCredential(bg, web.Credential{Kind: "api-key", Ref: routeKey.String(), Origin: fx.v.srv.URL})
+	search := func(ctx context.Context) error {
+		_, err := fx.search.Search(ctx, web.SearchRequest{Query: "q", Route: "r/x"})
+		return err
+	}
+
+	reg["r/x"] = deepseekapi.RouteCredential{Kind: account.KindAPIKey, Ref: nextKey, Origin: "https://elsewhere.test"}
+	if err := search(bg); err == nil || !strings.Contains(err.Error(), "elsewhere.test") {
+		t.Fatalf("a call with no logged credential did not follow the replaced registration: %v", err)
+	}
+	if a := fx.search.Check(logged, "r/x"); !a.Usable {
+		t.Fatalf("the logged credential was not usable after replacement: %+v", a)
+	}
+	if err := search(logged); err != nil {
+		t.Fatalf("replaced registration: %v", err)
+	}
+	delete(reg, "r/x")
+	if _, err := fx.fetch.Fetch(logged, web.FetchRequest{URL: "https://page.example/", Route: "r/x"}); err != nil {
+		t.Fatalf("removed registration: %v", err)
+	}
+	if fx.v.hits() != 2 || fx.v.auths[0] != "Bearer sk-route-5678" || fx.v.auths[1] != "Bearer sk-route-5678" {
+		t.Fatalf("hits %d, authorizations %q", fx.v.hits(), fx.v.auths)
+	}
+
+	if err := store.Unset(bg, routeKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := search(logged); err == nil {
+		t.Fatal("a call whose logged credential is gone was sent")
+	}
+	if a := fx.search.Check(logged, "r/x"); a.Usable {
+		t.Fatal("a gone logged credential was usable")
+	}
+	acct := web.WithCredential(bg, web.Credential{Kind: "account", Ref: grant.String(), Origin: fx.v.srv.URL})
+	if err := search(acct); !herr.Has(err, account.ReasonSignInDisabled) {
+		t.Fatalf("logged account credential: %v", err)
+	}
+	for _, bad := range []web.Credential{
+		{Kind: "api-key", Ref: "sk-not-a-reference", Origin: fx.v.srv.URL},
+		{Kind: "api-key", Ref: routeKey.String()},
+		{Kind: "oauth", Ref: routeKey.String(), Origin: fx.v.srv.URL},
+	} {
+		if err := search(web.WithCredential(bg, bad)); !herr.Has(err, deepseekapi.ReasonCredentialUnavailable) {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	if fx.v.hits() != 2 {
+		t.Fatalf("%d requests reached the vendor", fx.v.hits())
+	}
+}

@@ -56,6 +56,9 @@ const (
 const (
 	ReasonCredentialRejected herr.Reason = "web/credential-rejected"
 	ReasonRateLimited        herr.Reason = "web/rate-limited"
+	// ReasonCredentialUnavailable refuses a call whose step logged a credential
+	// that cannot be named again.
+	ReasonCredentialUnavailable herr.Reason = "web/credential-unavailable"
 )
 
 // Billing chooses which credential kinds an operation accepts.
@@ -110,9 +113,9 @@ type RouteCredential struct {
 
 // Options are what the providers are built over.
 type Options struct {
-	// Routes names the credential of a conversation route (its configuration,
-	// or the request header a replayed conversation logged). A request on a
-	// route that names one takes the kind, the credential and the origin from
+	// Routes names the credential a conversation route's registration sends
+	// now; a call carrying the credential its step logged (web.CredentialOf)
+	// uses that one instead. A request on a route that names one takes the kind, the credential and the origin from
 	// that route, and its endpoint from that origin unless a base URL is
 	// configured; a route naming none keeps Auth. nil names none.
 	Routes func(ctx context.Context, route string) (RouteCredential, bool)
@@ -301,16 +304,27 @@ type core struct {
 	bound    map[RouteCredential]*account.Authorizer
 }
 
-// bind is the authorizer and endpoint of a request on route: the route's own
-// credential and origin when it names one, else the configured ones. A route's
-// authorizer is kept, so its credential identities (and rejections) are stable.
-func (c *core) bind(ctx context.Context, route string) (*account.Authorizer, string) {
+// bind is the authorizer and endpoint of a request on route. The credential the
+// call's step logged (web.CredentialOf) comes first: the request bills that
+// kind, credential and origin whatever the route's registration now names, and
+// is refused, never moved to another credential, when it can no longer be
+// used. Without one, the route's own credential and origin serve when it
+// names one, else the configured ones. A credential's authorizer is kept, so
+// its identities (and rejections) are stable.
+func (c *core) bind(ctx context.Context, route string) (*account.Authorizer, string, error) {
 	if c.opts.Routes == nil {
-		return c.opts.Auth, c.endpoint
+		return c.opts.Auth, c.endpoint, nil
 	}
-	rc, ok := c.opts.Routes(ctx, route)
-	if !ok {
-		return c.opts.Auth, c.endpoint
+	var rc RouteCredential
+	if lc, ok := web.CredentialOf(ctx); ok {
+		ref, err := secret.Parse(lc.Ref)
+		k := account.Kind(lc.Kind)
+		if err != nil || lc.Origin == "" || (k != account.KindAPIKey && k != account.KindAccount) {
+			return nil, "", herr.Newf(ReasonCredentialUnavailable, "the step's logged %s credential cannot be used again; it is not replaced by another", lc.Kind)
+		}
+		rc = RouteCredential{Kind: k, Ref: ref, Origin: lc.Origin}
+	} else if rc, ok = c.opts.Routes(ctx, route); !ok {
+		return c.opts.Auth, c.endpoint, nil
 	}
 	c.mu.Lock()
 	a := c.bound[rc]
@@ -327,9 +341,9 @@ func (c *core) bind(ctx context.Context, route string) (*account.Authorizer, str
 	}
 	c.mu.Unlock()
 	if c.fixed {
-		return a, c.endpoint
+		return a, c.endpoint, nil
 	}
-	return a, strings.TrimSuffix(rc.Origin, "/") + BasePath
+	return a, strings.TrimSuffix(rc.Origin, "/") + BasePath, nil
 }
 
 // Check answers whether the provider is usable on route: its kind is accepted and
@@ -342,7 +356,10 @@ func (c *core) Check(ctx context.Context, route string) web.Availability {
 }
 
 func (c *core) check(ctx context.Context, route string) error {
-	auth, _ := c.bind(ctx, route)
+	auth, _, err := c.bind(ctx, route)
+	if err != nil {
+		return err
+	}
 	return c.checkWith(ctx, auth, route)
 }
 
@@ -392,7 +409,10 @@ func (c *core) reject(rel account.Released) {
 
 // do posts body to the endpoint + path and decodes the answer into out.
 func (c *core) do(ctx context.Context, route, path string, body any, out any) error {
-	auth, base := c.bind(ctx, route)
+	auth, base, err := c.bind(ctx, route)
+	if err != nil {
+		return err
+	}
 	if err := c.checkWith(ctx, auth, route); err != nil {
 		return err
 	}

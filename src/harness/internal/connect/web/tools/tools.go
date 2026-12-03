@@ -21,6 +21,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/surface"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -163,6 +164,27 @@ func route(run tools.Run) string {
 	return string(t.Model.Route)
 }
 
+// attributed is ctx carrying the credential the step's logged request header
+// names, so a provider billing the route's credential bills the one the step
+// ran under, also on replay or after the route's registration changed.
+func attributed(ctx context.Context, run tools.Run) context.Context {
+	_, l, ok := run.Step()
+	if !ok {
+		return ctx
+	}
+	s, ok := l.(interface {
+		RequestHeader() (surface.RequestHeader, bool)
+	})
+	if !ok {
+		return ctx
+	}
+	if h, ok := s.RequestHeader(); ok && h.Credential != nil {
+		c := h.Credential
+		return web.WithCredential(ctx, web.Credential{Kind: c.Kind, Ref: c.Ref, Origin: c.Origin})
+	}
+	return ctx
+}
+
 // Search runs every query concurrently and lists what succeeded, with a line per
 // failed query; when every query fails the call fails with the first error.
 func (s *Set) Search(ctx context.Context, in SearchIn, run tools.Run) (string, error) {
@@ -170,6 +192,7 @@ func (s *Set) Search(ctx context.Context, in SearchIn, run tools.Run) (string, e
 	if n := len(queries); n == 0 || n > MaxQueries {
 		return "", herr.Newf(herr.Reason(tools.CodeInvalidArguments), "web_search takes 1 to %d queries, not %d", MaxQueries, n)
 	}
+	ctx = attributed(ctx, run)
 	results := make([]web.SearchResult, len(queries))
 	errs := make([]error, len(queries))
 	var wg sync.WaitGroup
@@ -235,6 +258,7 @@ func RenderSearch(queries []string, results []web.SearchResult, errs []error) st
 // redirect rules run in the provider before any byte is read, so a PDF is stored
 // only after they passed.
 func (s *Set) Fetch(ctx context.Context, in FetchIn, run tools.Run) (string, error) {
+	ctx = attributed(ctx, run)
 	req := web.FetchRequest{Route: route(run), URL: in.URL}
 	// Only a call whose own Ask a person approved reaches the addresses that
 	// Ask named; a candidate left by a refused or stopped call is never used.

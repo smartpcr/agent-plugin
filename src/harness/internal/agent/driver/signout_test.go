@@ -3,6 +3,7 @@ package driver_test
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,12 +33,54 @@ func (memWriter) Stat(context.Context, secret.Ref) (secret.Stat, error) {
 }
 func (memWriter) Stored(context.Context) ([]secret.Ref, error) { return nil, nil }
 
+// mapSource is a writable secret source over a map that two stores share, as
+// two processes share the home's store.
+type mapSource struct {
+	mu sync.Mutex
+	m  map[secret.Ref]string
+}
+
+func (*mapSource) Origin() string { return "file" }
+func (s *mapSource) Lookup(_ context.Context, r secret.Ref) (secret.Value, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.m[r]
+	return secret.NewValue(v), ok, nil
+}
+func (s *mapSource) Set(_ context.Context, r secret.Ref, v secret.Value, _ string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[r] = v.Reveal()
+	return "1", nil
+}
+func (s *mapSource) Unset(_ context.Context, r secret.Ref) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, r)
+	return nil
+}
+func (*mapSource) Stat(context.Context, secret.Ref) (secret.Stat, error) {
+	return secret.Stat{Revision: secret.RevisionAbsent}, nil
+}
+func (*mapSource) Stored(context.Context) ([]secret.Ref, error) { return nil, nil }
+
 // DH-T-LLM-14: unsetting an account credential cancels the turn of every agent
 // whose request header in force names it, mid tool call and with the model
 // provider already removed, and the agent keeps its parked input; an agent
 // whose header names the same reference as an API key runs on. The watch is
 // set before human.secrets is provided, as a tree that loads it later does.
 func TestSignOutCancelsAgentsByTheirLoggedCredential(t *testing.T) {
+	testSignOut(t, false)
+}
+
+// DH-T-LLM-14, another process: the account grant is deleted through a second
+// store over the same source between model attempts, while no lease is held
+// on it; the driver's store sees it on Refresh and the same cancel follows.
+func TestSignOutByAnotherProcessCancelsOnRefresh(t *testing.T) {
+	testSignOut(t, true)
+}
+
+func testSignOut(t *testing.T, external bool) {
 	started, ended := make(chan string, 4), make(chan string, 4)
 	block := tools.Define(tools.Spec[textIn, string]{
 		Name: "block", Description: "Tool block.",
@@ -59,7 +102,11 @@ func TestSignOutCancelsAgentsByTheirLoggedCredential(t *testing.T) {
 		},
 	})
 	ref := secret.MustParse("secret://deepseek/account")
-	store := secret.NewStore(memWriter{})
+	shared := &mapSource{m: map[secret.Ref]string{ref: "acct-grant-FAKE"}}
+	store, other := secret.NewStore(memWriter{}), secret.NewStore(shared)
+	if external {
+		store = secret.NewStore(shared)
+	}
 	watch := must(driver.WatchSignOut(l.drvCtx, l.reg))
 	must(0, must(l.root.Apply("secrets", func(c *cordis.Context) error {
 		_, err := secret.Key.Provide(c, store)
@@ -88,7 +135,14 @@ func TestSignOutCancelsAgentsByTheirLoggedCredential(t *testing.T) {
 	must(agent.Send(bg, acct, agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, Text: "queued"}))
 
 	l.route.Close()
-	if err := store.Unset(bg, ref); err != nil {
+	if external {
+		must(store.Refresh(bg))
+		if st := acct.Status(); st == agent.StatusIdle {
+			t.Fatalf("a Refresh with nothing changed stopped the account agent: %s", st)
+		}
+		must(0, other.Unset(bg, ref))
+		must(store.Refresh(bg))
+	} else if err := store.Unset(bg, ref); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
