@@ -37,7 +37,7 @@ row `fail (preflight: <service>)`, never a skip.
 | `service:model-route-claude-code` or `service:model-route-copilot` | `claude-session` / `copilot-session` rows | one tiny completion on the selected route |
 | `service:chromium` | 32.6 (`DH-E-UICONV-5`), 32.10 (`DH-E-SUBAGENT-3`) | E5 Chrome for Testing: major >= 150 and one headless start |
 | `service:logging-proxy` | `DH-E-UTIL-4` | the logging proxy named by `DSH_TLS_PROXY_URL` answers `CONNECT` |
-| `service:system-proxy` | `DH-E-UTIL-4` | Windows only: WinINET (`reg query HKCU\...\Internet Settings`) has `ProxyEnable` 1, no `AutoConfigURL`, `ProxyServer` equal to the logging proxy; no `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` in the environment |
+| `service:system-proxy` | `DH-E-UTIL-4` | Windows only: WinINET (`reg query HKCU\...\Internet Settings`) has `ProxyEnable` 1, no `AutoConfigURL`, the https address of `ProxyServer` equal to the logging proxy (an `http=`-only or empty `https=` list fails: the product sends https direct), `ProxyOverride` bypasses only loopback and `<local>`; no `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` in the environment |
 | `service:owner-runtime-key` | `DH-E-LLM-2`, `DH-E-LLM-4`, `DH-E-CONTEXT-4`, `DH-E-UTIL-4` | D-3: `DSH_OWNER_RUNTIME_KEY` read only from the tester's shell, plus its account class `DSH_OWNER_ACCOUNT_CLASS` (one line, never holding the key); absent fails |
 
 The probes are `hostServiceProbe` in `tools/harness-gate/s32run.go`: linux-wsl is Linux with
@@ -128,7 +128,9 @@ records are local artifacts (`artifacts/` is git-ignored); their checksums above
 
 ### Open items
 - DH-S-17, DH-S-18 and DH-S-22 are not closed; DH-S-23..DH-S-31 are not admitted as built.
-- No lane has run on an evidence commit.
+- No lane has run on an evidence commit. Both lane scripts refuse an uncommitted tree
+  (`win.ps1` check 5, `wsl.sh` the same), and the agent does not commit; the lanes run on the
+  commit Forge makes of this source, and their run ids are recorded here then.
 - Steps 32.1..32.4 have no `pass`: they need the entry admitted, the owner's key and account class in
   the tester's shell (LLM-2, LLM-4, CONTEXT-4, UTIL-4), the signed-in route on the WSL lane, and a
   Windows host whose WinINET proxy is the logging proxy (this host reads `ProxyEnable` 0x0).

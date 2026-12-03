@@ -450,8 +450,10 @@ func TestS32LoggingProxyPreflight(t *testing.T) {
 }
 
 // Scenario: OS proxy scenario on Windows (step 32.3). The DH-E-UTIL-4 preflight
-// reads the WinINET setting: the proxy is enabled there, is the logging proxy, is no
-// PAC address, and no proxy variable is in the environment; otherwise it fails.
+// reads the WinINET setting as the product does: the proxy is enabled there, its
+// https address is the logging proxy (an http-only list sends https direct), no
+// PAC address is set, ProxyOverride bypasses loopback alone, and no proxy or
+// bypass variable is in the environment; otherwise it fails.
 func TestS32SystemProxyPreflight(t *testing.T) {
 	const proxy = "http://127.0.0.1:8888"
 	reg := func(lines ...string) string {
@@ -476,6 +478,17 @@ func TestS32SystemProxyPreflight(t *testing.T) {
 		{"PAC address set", "windows", reg(append(on, "    AutoConfigURL    REG_SZ    http://127.0.0.1/proxy.pac")...), 0, nil, false},
 		{"reg query fails", "windows", "", 1, nil, false},
 		{"no logging proxy named", "windows", reg(on...), 0, map[string]string{"DSH_TLS_PROXY_URL": ""}, false},
+		// Item 1: an http-only per-protocol list sends https direct (egress HTTPSDirect).
+		{"http-only list", "windows", reg("    ProxyEnable    REG_DWORD    0x1", "    ProxyServer    REG_SZ    http=127.0.0.1:8888"), 0, nil, false},
+		{"empty https entry", "windows", reg("    ProxyEnable    REG_DWORD    0x1", "    ProxyServer    REG_SZ    http=127.0.0.1:8888;https="), 0, nil, false},
+		{"socks-only list", "windows", reg("    ProxyEnable    REG_DWORD    0x1", "    ProxyServer    REG_SZ    socks=127.0.0.1:8888"), 0, nil, false},
+		// Item 2: a bypass that can match the model host sends it past the proxy.
+		{"NO_PROXY=* set", "windows", reg(on...), 0, map[string]string{"NO_PROXY": "*"}, false},
+		{"no_proxy set", "windows", reg(on...), 0, map[string]string{"no_proxy": "api.deepseek.com"}, false},
+		{"ProxyOverride *", "windows", reg(append(on, "    ProxyOverride    REG_SZ    *")...), 0, nil, false},
+		{"ProxyOverride a vendor domain", "windows", reg(append(on, "    ProxyOverride    REG_SZ    <local>;*.anthropic.com")...), 0, nil, false},
+		{"ProxyOverride an IP prefix", "windows", reg(append(on, "    ProxyOverride    REG_SZ    10.*")...), 0, nil, false},
+		{"ProxyOverride loopback and <local>", "windows", reg(append(on, "    ProxyOverride    REG_SZ    localhost;127.0.0.1;<local>")...), 0, nil, true},
 	} {
 		env := map[string]string{"DSH_TLS_PROXY_URL": proxy}
 		for k, v := range tc.env {

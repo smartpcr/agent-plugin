@@ -493,15 +493,18 @@ func loggingProxyAddr(raw string) (*url.URL, string, error) {
 // network settings (docs/harness DH-D-UTIL-9, implementation-plan step 23.15).
 const winINETKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
 
-// proxyEnvNames are the proxy variables a launch reads before the system settings;
-// DH-E-UTIL-4's first leg needs every one unset.
-var proxyEnvNames = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"}
+// proxyEnvNames are the proxy and bypass variables a launch reads before or with
+// the system settings (src/harness/internal/util/egress resolve: NO_PROXY=* sends
+// every request direct); DH-E-UTIL-4's first leg needs every one unset.
+var proxyEnvNames = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
 
 // systemProxy is the DH-E-UTIL-4 Windows precondition (e2e-scenarios.md Phase 8):
-// the proxy is set only in the system settings. It reads WinINET with reg query:
-// ProxyEnable is 1, no PAC address (AutoConfigURL) is set, and ProxyServer (its
-// https= entry, else http=, else the plain value) is the logging proxy that
-// DSH_TLS_PROXY_URL names; and no proxy variable is in the environment.
+// the proxy is set only in the system settings, as egress.ParseWinINET reads them.
+// It reads WinINET with reg query: ProxyEnable is 1, no PAC address
+// (AutoConfigURL) is set, the https address of ProxyServer (winINETServer) is the
+// logging proxy that DSH_TLS_PROXY_URL names, and ProxyOverride bypasses loopback
+// and <local> alone (winINETBypassSafe), so no model host can go direct; and no
+// proxy or bypass variable is in the environment.
 func (h s32Probe) systemProxy(ctx context.Context) error {
 	if h.goos != "windows" {
 		return fmt.Errorf("this host is %s: the system-settings proxy is read from WinINET on Windows", h.goos)
@@ -533,14 +536,30 @@ func (h s32Probe) systemProxy(ctx context.Context) error {
 	if v["autoconfigurl"] != "" {
 		return errors.New("WinINET AutoConfigURL (a PAC address) is set: the first leg needs the proxy as ProxyServer alone")
 	}
-	server := winINETServer(v["proxyserver"])
-	if server == "" {
-		return errors.New("WinINET ProxyServer is empty: no proxy address is set in the system settings")
+	server, err := winINETServer(v["proxyserver"])
+	if err != nil {
+		return err
 	}
 	if !strings.EqualFold(server, want) {
 		return fmt.Errorf("WinINET ProxyServer %s is not the logging proxy %s that DSH_TLS_PROXY_URL names", server, want)
 	}
+	for _, b := range strings.Split(v["proxyoverride"], ";") {
+		if b = strings.TrimSpace(b); b != "" && !winINETBypassSafe(b) {
+			return fmt.Errorf("WinINET ProxyOverride bypasses %q: only loopback and <local> may go direct, or a model request can miss the logging proxy", b)
+		}
+	}
 	return nil
+}
+
+// winINETBypassSafe reports whether a ProxyOverride entry can only match loopback
+// or dotless names (<local>, which egress does not translate and so proxies),
+// never a model API host.
+func winINETBypassSafe(b string) bool {
+	switch strings.ToLower(b) {
+	case "<local>", "localhost", "127.0.0.1", "::1", "[::1]", "127.*", "127.*.*.*":
+		return true
+	}
+	return false
 }
 
 // regValues are the values of reg query output ("    Name    REG_TYPE    data"),
@@ -556,27 +575,32 @@ func regValues(out string) map[string]string {
 	return v
 }
 
-// winINETServer is the address an https request uses under ProxyServer: the
-// https= entry of a per-protocol list, else its http= entry, else the plain value,
-// without a scheme prefix.
-func winINETServer(value string) string {
+// winINETServer is the address an https request uses under ProxyServer, as
+// egress.ParseWinINET reads it: the plain value, or the https= entry of a
+// per-protocol list, without a scheme prefix. In a per-protocol list a scheme
+// without an entry goes direct, so a list with no (or an empty) https= entry
+// sends the model's https request past the proxy and fails; it never falls back
+// to the http= entry (egress ReasonSystemProxyHTTPOnly).
+func winINETServer(value string) (string, error) {
 	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", errors.New("WinINET ProxyServer is empty: no proxy address is set in the system settings")
+	}
 	if strings.Contains(value, "=") {
 		entries := map[string]string{}
 		for _, e := range strings.Split(value, ";") {
 			if k, a, ok := strings.Cut(strings.TrimSpace(e), "="); ok {
-				entries[strings.ToLower(k)] = strings.TrimSpace(a)
+				entries[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(a)
 			}
 		}
-		value = entries["https"]
-		if value == "" {
-			value = entries["http"]
+		if value = entries["https"]; value == "" {
+			return "", errors.New("WinINET ProxyServer has no https= entry: https goes direct, past the logging proxy (the product does not send https through an http-only system proxy)")
 		}
 	}
 	for _, p := range []string{"http://", "https://"} {
 		value = strings.TrimPrefix(value, p)
 	}
-	return strings.TrimSuffix(value, "/")
+	return strings.TrimSuffix(value, "/"), nil
 }
 
 // proxyRoots is the trust of an https logging proxy: the system roots plus the
