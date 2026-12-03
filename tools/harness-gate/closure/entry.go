@@ -478,7 +478,29 @@ func CheckStageEntry(stage string, states map[string]StageState, scored bool, st
 	if d1 && !states[d1Prior].Closed {
 		out = append(out, fmt.Sprintf("%s: a scored run is refused while %s has no closed ClosureRecord%s (D-1, M4-C-1, M4-I-1)", stage, d1Prior, openSteps(states[d1Prior])))
 	}
+	if slices.Contains(CitedClosureStages, stage) {
+		for _, s := range citedPrereqs(e, stage) {
+			if st := states[s]; st.Closed && st.ClosedAt == "" {
+				out = append(out, fmt.Sprintf("%s: entry needs %s's closure commit cited; its record reads closed with no commit (want \"Closure status: closed at <sha>\", tech-spec sec. 3.1)", stage, s))
+			}
+		}
+	}
 	return out, nil
+}
+
+// CitedClosureStages are the stages whose entry confirmation cites the closure commit
+// of each closed prerequisite from its ClosureRecord (implementation-plan Stage 5.1,
+// tech-spec sec. 3.1): a prerequisite whose record reads plain "closed" refuses the
+// run. Other stages keep the plain closed status convention.
+var CitedClosureStages = []string{"DH-S-32"}
+
+// citedPrereqs are the closed prerequisites of stage, DH-S-22 included for a D-1 stage.
+func citedPrereqs(e StageEntry, stage string) []string {
+	need := slices.Clone(e.Closed)
+	if slices.Contains(D1Stages, stage) && !slices.Contains(need, d1Prior) {
+		need = append(need, d1Prior)
+	}
+	return need
 }
 
 // ClosureCitations are the closure lines of stage's closed prerequisites, DH-S-22
@@ -487,13 +509,8 @@ func CheckStageEntry(stage string, states map[string]StageState, scored bool, st
 // record cites no closure commit)". An acceptance record copies them as the
 // confirmation of its entry.
 func ClosureCitations(stage string, states map[string]StageState) []string {
-	e := M4StageEntries[stage]
-	need := slices.Clone(e.Closed)
-	if slices.Contains(D1Stages, stage) && !slices.Contains(need, d1Prior) {
-		need = append(need, d1Prior)
-	}
 	var out []string
-	for _, s := range need {
+	for _, s := range citedPrereqs(M4StageEntries[stage], stage) {
 		st := states[s]
 		switch {
 		case !st.Closed:

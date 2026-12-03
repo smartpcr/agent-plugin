@@ -309,7 +309,7 @@ func TestM3EntryDeliverablesAreTheM2Set(t *testing.T) {
 func m4States() map[string]StageState {
 	st := map[string]StageState{}
 	for n := 1; n <= 21; n++ {
-		st[fmt.Sprintf("DH-S-%d", n)] = StageState{Built: true, Closed: true}
+		st[fmt.Sprintf("DH-S-%d", n)] = StageState{Built: true, Closed: true, ClosedAt: "c0ffee1"}
 	}
 	st["DH-S-22"] = StageState{OpenSteps: []string{"22.12"}}
 	return st
@@ -338,7 +338,7 @@ func TestM4AcceptanceRefusedBeforeM3Closes(t *testing.T) {
 			t.Errorf("scored %s: refusals %q, want one D-1 refusal", s, got)
 		}
 		closed := m4States()
-		closed["DH-S-22"] = StageState{Built: true, Closed: true}
+		closed["DH-S-22"] = StageState{Built: true, Closed: true, ClosedAt: "c0ffee1"}
 		got, _ = CheckStageEntry(s, closed, true, "")
 		if n := len(naming(got, "DH-S-22")); n != 0 {
 			t.Errorf("scored %s with DH-S-22 closed: refusals %q name DH-S-22", s, got)
@@ -459,7 +459,7 @@ func m4Repo(t *testing.T, closed ...string) string {
 	write(acceptance.IndexPath, "built-through: DH-S-11\nstages:\n  DH-S-22: []\n  DH-S-32: []\n")
 	for _, s := range closed {
 		story, _ := StageStory(s)
-		write(RecordPath(story, s), "# "+s+"\n\nClosure status: closed\n")
+		write(RecordPath(story, s), "# "+s+"\n\nClosure status: closed at c0ffee1\n")
 	}
 	return root
 }

@@ -12,7 +12,7 @@ import (
 )
 
 // m4EntryRoot is a repository root with an acceptance index (built-through DH-S-11)
-// and a record reading "Closure status: closed" for each stage of closed. Closing
+// and a record reading "Closure status: closed at c0ffee1" for each stage of closed. Closing
 // DH-S-14, DH-S-16 and DH-S-23..DH-S-31 with DH-S-17 and DH-S-18 leaves DH-S-22 as
 // the only stage a scored DH-S-32 run waits for.
 func m4EntryRoot(t *testing.T, closed ...string) string {
@@ -21,7 +21,7 @@ func m4EntryRoot(t *testing.T, closed ...string) string {
 	writeFile(t, filepath.Join(root, filepath.FromSlash(acceptance.IndexPath)), "built-through: DH-S-11\nstages:\n  DH-S-22: []\n  DH-S-32: []\n")
 	for _, s := range closed {
 		story, _ := closure.StageStory(s)
-		writeFile(t, filepath.Join(root, filepath.FromSlash(closure.RecordPath(story, s))), "# "+s+"\n\nClosure status: closed\n")
+		writeFile(t, filepath.Join(root, filepath.FromSlash(closure.RecordPath(story, s))), "# "+s+"\n\nClosure status: closed at c0ffee1\n")
 	}
 	return root
 }

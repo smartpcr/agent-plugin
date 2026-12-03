@@ -117,20 +117,38 @@ func TestDHS32EntryRefusesBuiltNotClosed(t *testing.T) {
 	checkDHS32Golden(t, "closed", ClosureCitations("DH-S-32", states))
 }
 
-// A stage that is neither built nor closed still reads "it is not"; one closed
-// without a cited commit is cited as such.
+// A stage that is neither built nor closed still reads "it is not". A prerequisite
+// closed without a cited commit refuses DH-S-32 (Stage 5.1, tech-spec sec. 3.1), and
+// is cited as such.
 func TestDHS32EntryNotBuiltAndUncited(t *testing.T) {
 	st := map[string]StageState{"DH-S-17": {}, "DH-S-18": {Built: true, Closed: true}, "DH-S-22": {Built: true, Closed: true, ClosedAt: "22c9d07"}}
 	for _, s := range []string{"DH-S-23", "DH-S-24", "DH-S-25", "DH-S-26", "DH-S-29", "DH-S-30", "DH-S-31"} {
 		st[s] = StageState{Built: true}
 	}
 	got, _ := CheckStageEntry("DH-S-32", st, true, "")
-	if len(got) != 1 || !strings.HasSuffix(got[0], "entry needs DH-S-17 closed; it is not") {
-		t.Errorf("refusals %q, want DH-S-17 not closed (not built)", got)
+	if len(got) != 2 || !strings.HasSuffix(got[0], "entry needs DH-S-17 closed; it is not") ||
+		!containsAll(got[1], "DH-S-18's closure commit cited", "closed with no commit") {
+		t.Errorf("refusals %q, want DH-S-17 not closed and DH-S-18 uncited", got)
 	}
 	cites := ClosureCitations("DH-S-32", st)
 	want := []string{"DH-S-18 closed (its record cites no closure commit)", "DH-S-22 closed at 22c9d07"}
 	if strings.Join(cites, "|") != strings.Join(want, "|") {
 		t.Errorf("citations %q, want %q", cites, want)
+	}
+}
+
+// Scenario: a DH-S-32 prerequisite whose ClosureRecord reads plain "closed", with no
+// closure commit, refuses the run (tech-spec sec. 3.1); the plain status still
+// admits a stage outside CitedClosureStages.
+func TestDHS32EntryRefusesUncitedClosure(t *testing.T) {
+	got, err := CheckStageEntryAt(dhs32Fixture("uncited"), "DH-S-32", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !containsAll(got[0], "DH-S-18's closure commit cited", "closed with no commit") {
+		t.Errorf("refusals %q, want one naming DH-S-18's uncited closure", got)
+	}
+	if got, _ := CheckStageEntry("DH-S-47", map[string]StageState{"DH-S-46": {Built: true}, "DH-S-32": {Built: true, Closed: true}, "DH-S-39": {Built: true, Closed: true}}, false, ""); len(got) != 0 {
+		t.Errorf("DH-S-47 refusals %q, want plain closed to admit", got)
 	}
 }
