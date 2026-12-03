@@ -69,6 +69,25 @@ func (r *Receipts) Get(host string) (Receipt, bool, error) { return r.ns.Get(hos
 // Hosts are the hosts with a receipt.
 func (r *Receipts) Hosts() []string { return r.ns.Keys() }
 
+// Open opens the ssh world of cfg.Host pinned to its install receipt: the
+// helper path and digest come from the receipt, whatever cfg says, so a host
+// never installed is ssh/unavailable and a helper replaced since its install
+// fails hello with ssh/helper-mismatch.
+func (r *Receipts) Open(cfg ssh.Config, onState func(ssh.State, error)) (*ssh.Connection, Receipt, error) {
+	rc, ok, err := r.Get(cfg.Host)
+	if err != nil {
+		return nil, Receipt{}, err
+	}
+	if !ok {
+		return nil, Receipt{}, herr.Newf(ssh.ReasonUnavailable, "no helper is installed on %s; run `dsh ssh install %s`", cfg.Host, cfg.Host)
+	}
+	if rc.Digest == "" {
+		return nil, rc, herr.Newf(ssh.ReasonHelperMismatch, "the install receipt of %s names no digest; run `dsh ssh install %s`", cfg.Host, cfg.Host)
+	}
+	c, err := ssh.Open(rc.Pin(cfg), onState)
+	return c, rc, err
+}
+
 func (r *Receipts) put(ctx context.Context, rc Receipt) error {
 	return r.ns.Update(ctx, func(tx *kv.Txn[Receipt]) error { return tx.Put(rc.Host, rc) })
 }

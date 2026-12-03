@@ -24,7 +24,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -118,6 +120,8 @@ type server struct {
 	// live counts programs and terminals running now.
 	live    int
 	started time.Time
+	// owner is the receipt owner hello named.
+	owner string
 
 	closeReq chan struct{}
 	once     sync.Once
@@ -174,29 +178,25 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 			bctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			_ = conn.Barrier(bctx)
 			cancel()
-			s.end("close")
-			return nil
+			return s.end("close")
 		case <-conn.Done():
-			s.end("channel-ended")
-			return nil
+			return s.end("channel-ended")
 		case <-mux.Done():
-			s.end("channel-ended")
-			return nil
+			return s.end("channel-ended")
 		case <-ctx.Done():
-			s.end("cancelled")
-			return context.Cause(ctx)
+			return errors.Join(context.Cause(ctx), s.end("cancelled"))
 		case <-tick.C:
 			if s.lapsed() {
-				s.end("lease-lapsed")
-				return herr.New(ssh.ReasonConnectionLost, "the host's lease lapsed")
+				return errors.Join(herr.New(ssh.ReasonConnectionLost, "the host's lease lapsed"), s.end("lease-lapsed"))
 			}
 		}
 	}
 }
 
 // end stops every program of the instance, waits (bounded) for their handlers
-// and writes the instance's cleanup receipt for the next connection to read.
-func (s *server) end(why string) {
+// and writes the instance's cleanup receipt for the next connection to read;
+// it returns what kept the receipt from being written.
+func (s *server) end(why string) error {
 	s.mu.Lock()
 	live := s.live
 	s.mu.Unlock()
@@ -209,57 +209,155 @@ func (s *server) end(why string) {
 	case <-time.After(cleanupBound):
 		clean = false
 	}
-	s.writeReceipt(ssh.CleanupReceipt{Instance: s.o.Instance, Pid: os.Getpid(), Started: s.started,
+	return s.writeReceipt(ssh.CleanupReceipt{Instance: s.o.Instance, Pid: os.Getpid(), Started: s.started,
 		Ended: time.Now(), Why: why, Stopped: live, Clean: clean})
 }
 
-// writeReceipt writes r under the receipt directory through a temporary name,
-// so a reader never sees half a receipt. It is best effort: the instance is
-// ending and has no one left to tell.
-func (s *server) writeReceipt(r ssh.CleanupReceipt) {
-	if s.o.Receipts == "" || s.o.Receipts == "-" || filepath.Base(r.Instance) != r.Instance {
-		return
+// receiptOwner is the owner hello named, or "_" before any hello.
+func (s *server) receiptOwner() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner == "" {
+		return "_"
 	}
-	b, err := json.Marshal(r)
-	if err != nil || os.MkdirAll(s.o.Receipts, 0o700) != nil {
-		return
-	}
-	final := filepath.Join(s.o.Receipts, r.Instance+".json")
-	tmp := final + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) != nil || os.Rename(tmp, final) != nil {
-		_ = os.Remove(tmp)
-	}
+	return s.owner
 }
 
-// lost reads, and removes, at most ssh.MaxLostReceipts receipts of other
-// instances, in name order; an unreadable receipt is removed unreported.
-func (s *server) lost() []ssh.CleanupReceipt {
-	if s.o.Receipts == "" || s.o.Receipts == "-" {
+func (s *server) receiptsOff() bool { return s.o.Receipts == "" || s.o.Receipts == "-" }
+
+// receiptFile is the file of owner's instance: "<owner>~<instance>.json".
+func receiptFile(owner, instance string) string { return owner + "~" + instance + ".json" }
+
+// writeReceipt writes r under the receipt directory through a temporary name,
+// so a reader never sees half a receipt. The directory keeps at most
+// ssh.MaxRetainedReceipts files: the oldest are evicted first and counted in
+// r.Evicted, so the loss itself is reported.
+func (s *server) writeReceipt(r ssh.CleanupReceipt) error {
+	if s.receiptsOff() {
 		return nil
+	}
+	if !ssh.ValidOwner(r.Instance) {
+		return fmt.Errorf("cleanup receipt: instance %q is not a file name", r.Instance)
+	}
+	if err := os.MkdirAll(s.o.Receipts, 0o700); err != nil {
+		return fmt.Errorf("cleanup receipt: %w", err)
+	}
+	n, err := s.evict(ssh.MaxRetainedReceipts - 1)
+	r.Evicted = n
+	b, merr := json.Marshal(r)
+	if merr != nil {
+		return errors.Join(err, merr)
+	}
+	final := filepath.Join(s.o.Receipts, receiptFile(s.receiptOwner(), r.Instance))
+	tmp := final + ".tmp"
+	if werr := os.WriteFile(tmp, b, 0o600); werr != nil {
+		_ = os.Remove(tmp)
+		return errors.Join(err, fmt.Errorf("cleanup receipt: %w", werr))
+	}
+	if rerr := os.Rename(tmp, final); rerr != nil {
+		_ = os.Remove(tmp)
+		return errors.Join(err, fmt.Errorf("cleanup receipt: %w", rerr))
+	}
+	return err
+}
+
+// evict removes the oldest files of the receipt directory until at most keep
+// remain, and returns how many it removed.
+func (s *server) evict(keep int) (int, error) {
+	ents, err := os.ReadDir(s.o.Receipts)
+	if err != nil {
+		return 0, fmt.Errorf("cleanup receipt: list %s: %w", s.o.Receipts, err)
+	}
+	type file struct {
+		name string
+		mod  time.Time
+	}
+	var files []file
+	for _, e := range ents {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		var mod time.Time
+		if fi, err := e.Info(); err == nil {
+			mod = fi.ModTime()
+		}
+		files = append(files, file{e.Name(), mod})
+	}
+	if len(files) <= keep {
+		return 0, nil
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].mod.Equal(files[j].mod) {
+			return files[i].mod.Before(files[j].mod)
+		}
+		return files[i].name < files[j].name
+	})
+	n := 0
+	var errs []error
+	for _, f := range files[:len(files)-keep] {
+		if err := os.Remove(filepath.Join(s.o.Receipts, f.name)); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("cleanup receipt: evict %s: %w", f.name, err))
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}
+
+// lost reads at most ssh.MaxLostReceipts receipts of the owner's other
+// instances, in name order, without removing them: the host acknowledges
+// what it handled. A receipt that cannot be decoded is kept as ".corrupt"
+// and reported once as a problem; one that cannot be read stays and is
+// reported again.
+func (s *server) lost(owner string) ([]ssh.CleanupReceipt, []string) {
+	if s.receiptsOff() {
+		return nil, nil
 	}
 	ents, err := os.ReadDir(s.o.Receipts)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, []string{fmt.Sprintf("list the cleanup receipts: %v", err)}
 	}
 	var out []ssh.CleanupReceipt
+	var problems []string
 	for _, e := range ents {
 		if len(out) == ssh.MaxLostReceipts {
 			break
 		}
 		name := e.Name()
-		if e.IsDir() || filepath.Ext(name) != ".json" || name == s.o.Instance+".json" {
+		if !e.Type().IsRegular() || !strings.HasPrefix(name, owner+"~") || !strings.HasSuffix(name, ".json") || name == receiptFile(owner, s.o.Instance) {
 			continue
 		}
 		p := filepath.Join(s.o.Receipts, name)
-		var r ssh.CleanupReceipt
 		b, err := readBounded(p, maxReceiptBytes)
-		if err == nil && json.Unmarshal(b, &r) == nil && r.Instance != "" {
-			out = append(out, r)
+		if err != nil && !errors.Is(err, errTooLarge) {
+			problems = append(problems, fmt.Sprintf("read the cleanup receipt %s: %v", name, err))
+			continue
 		}
-		_ = os.Remove(p)
+		var r ssh.CleanupReceipt
+		if err == nil {
+			err = json.Unmarshal(b, &r)
+		}
+		if err == nil && r.Instance != strings.TrimSuffix(strings.TrimPrefix(name, owner+"~"), ".json") {
+			err = errors.New("its instance does not match its name")
+		}
+		if err != nil {
+			kept := p + ".corrupt"
+			if rerr := os.Rename(p, kept); rerr != nil {
+				problems = append(problems, fmt.Sprintf("the cleanup receipt %s is unreadable (%v) and could not be set aside: %v", name, err, rerr))
+			} else {
+				problems = append(problems, fmt.Sprintf("the cleanup receipt %s is unreadable (%v); kept as %s", name, err, filepath.Base(kept)))
+			}
+			continue
+		}
+		out = append(out, r)
 	}
-	return out
+	return out, problems
 }
+
+var errTooLarge = errors.New("receipt too large")
 
 func readBounded(p string, n int64) ([]byte, error) {
 	f, err := os.Open(p)
@@ -272,9 +370,34 @@ func readBounded(p string, n int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(b)) > n {
-		return nil, errors.New("receipt too large")
+		return nil, errTooLarge
 	}
 	return b, nil
+}
+
+// ack removes the owner's receipts the host handled.
+func (s *server) ack(_ context.Context, raw json.RawMessage) (any, error) {
+	p, err := decode[ssh.AckParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	if s.receiptsOff() {
+		return struct{}{}, nil
+	}
+	owner := s.receiptOwner()
+	var errs []error
+	for _, inst := range p.Instances {
+		if !ssh.ValidOwner(inst) {
+			return nil, herr.Newf(jsonrpc.ReasonInvalidParams, "instance %q is not a file name", inst)
+		}
+		if err := os.Remove(filepath.Join(s.o.Receipts, receiptFile(owner, inst))); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("remove acknowledged receipts: %w", err)
+	}
+	return struct{}{}, nil
 }
 
 // track counts one live program or terminal until the returned func runs.
@@ -320,6 +443,7 @@ func (s *server) methods() map[string]jsonrpc.Handler {
 		ssh.MethodRun:        s.runProgram,
 		ssh.MethodTermOpen:   s.termOpen,
 		ssh.MethodTermResize: s.termResize,
+		ssh.MethodAckLost:    s.ack,
 	}
 	for k, h := range m {
 		m[k] = s.handler(h)
@@ -340,12 +464,18 @@ func (s *server) hello(_ context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.LeaseMillis > 0 {
-		s.mu.Lock()
-		s.lease = time.Duration(p.LeaseMillis) * time.Millisecond
-		s.mu.Unlock()
+	if p.Owner != "" && !ssh.ValidOwner(p.Owner) {
+		return nil, herr.Newf(jsonrpc.ReasonInvalidParams, "receipt owner %q is not a file name", p.Owner)
 	}
-	return ssh.HelloResult{Protocol: s.o.Protocol, Digest: s.o.Digest, Instance: s.o.Instance, Pid: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH, Lost: s.lost()}, nil
+	s.mu.Lock()
+	if p.LeaseMillis > 0 {
+		s.lease = time.Duration(p.LeaseMillis) * time.Millisecond
+	}
+	s.owner = p.Owner
+	s.mu.Unlock()
+	lost, problems := s.lost(s.receiptOwner())
+	return ssh.HelloResult{Protocol: s.o.Protocol, Digest: s.o.Digest, Instance: s.o.Instance, Pid: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH,
+		Lost: lost, ReceiptProblems: problems}, nil
 }
 
 func (s *server) close(context.Context, json.RawMessage) (any, error) {

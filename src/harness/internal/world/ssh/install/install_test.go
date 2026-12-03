@@ -223,3 +223,60 @@ func TestReceiptPinsTheHelper(t *testing.T) {
 		})
 	}
 }
+
+// Receipts.Open takes the helper path and digest from the persisted receipt,
+// not from the caller: after the home is reopened, the installed helper
+// connects, a replaced one is refused and a host never installed is
+// unavailable.
+func TestOpenUsesThePersistedPin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	o, root, body := setup(t, fakessh.Options{})
+	db := filepath.Join(t.TempDir(), "dsh.db")
+	st := openHome(t, db)
+	rs, err := install.OpenReceipts(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Receipts = rs
+	if _, err := install.Install(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st = openHome(t, db)
+	defer st.Close(ctx)
+	if rs, err = install.OpenReceipts(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	installed := hex.EncodeToString(sum[:])
+	for name, tc := range map[string]struct {
+		announced string
+		want      herr.Reason
+	}{"installed": {installed, ""}, "replaced": {"d-replaced", ssh.ReasonHelperMismatch}} {
+		t.Run(name, func(t *testing.T) {
+			cfg := ssh.Config{Host: "scratch", HelperPath: "/elsewhere/dsh", HelperDigest: tc.announced, Workspace: t.TempDir(), Program: fake,
+				Env: fakessh.Options{Root: root, Digest: tc.announced}.Env()}
+			c, rc, err := rs.Open(cfg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close(ctx)
+			if rc.Digest != installed || rc.HelperPath != helperPath {
+				t.Fatalf("receipt %+v, want %s at %s", rc, installed, helperPath)
+			}
+			err = c.Connect(ctx)
+			if tc.want == "" && err != nil {
+				t.Fatalf("Connect to the installed helper: %v", err)
+			}
+			if tc.want != "" && !herr.Has(err, tc.want) {
+				t.Fatalf("Connect = %v, want %s", err, tc.want)
+			}
+		})
+	}
+	if _, _, err := rs.Open(ssh.Config{Host: "never", Program: fake}, nil); !herr.Has(err, ssh.ReasonUnavailable) {
+		t.Fatalf("Open of a host never installed: %v, want %s", err, ssh.ReasonUnavailable)
+	}
+}

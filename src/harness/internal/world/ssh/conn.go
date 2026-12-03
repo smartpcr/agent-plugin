@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,9 @@ type Connection struct {
 	draining bool
 	// dials counts links started, for the reconnect evidence.
 	dials int
+	// reconciling are the done channels of OnLost reports whose
+	// acknowledgement may be pending; Close waits for them.
+	reconciling []chan struct{}
 }
 
 // Open validates cfg and returns a Connection; the first call dials.
@@ -164,8 +168,10 @@ func (c *Connection) link(ctx context.Context) (*link, error) {
 			go c.watch(l)
 			// Reconciliation reports, never replays: the lost instances already
 			// stopped their programs; the receipts only say how that went.
-			if lost := l.hello.Lost; len(lost) > 0 && c.cfg.OnLost != nil {
-				go c.cfg.OnLost(c.cfg.Name, lost)
+			if h := l.hello; (len(h.Lost) > 0 || len(h.ReceiptProblems) > 0) && c.cfg.OnLost != nil {
+				done := make(chan struct{})
+				c.reconciling = append(slices.DeleteFunc(c.reconciling, isClosed), done)
+				go c.reconcile(l, h.Lost, h.ReceiptProblems, done)
 			}
 			return l, nil
 		}
@@ -175,6 +181,26 @@ func (c *Connection) link(ctx context.Context) (*link, error) {
 	}
 	c.setState(StateLost, err)
 	return nil, err
+}
+
+// reconcile tells OnLost what the hello of l reported and then acknowledges
+// the receipts, so the helper removes them. Receipts of a link that dies first
+// stay on the remote host and are reported to the next link again.
+func (c *Connection) reconcile(l *link, lost []CleanupReceipt, problems []string, done chan struct{}) {
+	defer close(done)
+	c.cfg.OnLost(c.cfg.Name, lost, problems)
+	if len(lost) == 0 {
+		return
+	}
+	ids := make([]string, len(lost))
+	for i, r := range lost {
+		ids[i] = r.Instance
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.RequestTimeout)
+	defer cancel()
+	if err := l.rpc.Call(ctx, MethodAckLost, AckParams{Instances: ids}, nil); err != nil {
+		c.cfg.OnLost(c.cfg.Name, nil, []string{"acknowledge the cleanup receipts: " + err.Error()})
+	}
 }
 
 // watch reports the link's loss.
@@ -187,9 +213,30 @@ func (c *Connection) watch(l *link) {
 	}
 }
 
+// isClosed reports whether ch is closed.
+func isClosed(ch chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
 // Close ends the live link: the helper is asked to close, the multiplexer and
 // the child's input are closed, and the child is stopped, each bounded by ctx.
+// A pending reconciliation is let finish first, also bounded by ctx, so its
+// acknowledgement is not cut off; OnLost must therefore not call Close.
 func (c *Connection) Close(ctx context.Context) error {
+	c.mu.Lock()
+	pending := slices.Clone(c.reconciling)
+	c.mu.Unlock()
+	for _, ch := range pending {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		}
+	}
 	c.mu.Lock()
 	defer c.unlock()
 	if c.closed {
@@ -493,7 +540,7 @@ func dial(ctx context.Context, cfg Config) (*link, error) {
 	hctx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 	defer cancel()
 	var h HelloResult
-	err = l.rpc.Call(hctx, MethodHello, HelloParams{Protocol: Protocol, Digest: cfg.HelperDigest, LeaseMillis: cfg.Lease.Milliseconds()}, &h)
+	err = l.rpc.Call(hctx, MethodHello, HelloParams{Protocol: Protocol, Digest: cfg.HelperDigest, LeaseMillis: cfg.Lease.Milliseconds(), Owner: cfg.Owner}, &h)
 	if err != nil {
 		l.teardown(context.WithoutCancel(ctx))
 		return nil, herr.Wrap(ReasonConnectFailed, err, "ssh to "+cfg.Host+" did not reach the helper; ssh said: "+strings.TrimSpace(errTail.String()))

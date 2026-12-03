@@ -1,15 +1,17 @@
 package cli
 
-// dsh ssh install|receipts (DH-D-SANDBOX-8, C119): install puts the dsh helper on
-// an ssh host the operator already trusts (known_hosts, BatchMode) and records a
-// receipt in the home; a later connection pins the helper to that receipt's
-// path and digest (install.Receipt.Pin).
+// dsh ssh install|check|receipts (DH-D-SANDBOX-8, C119): install puts the dsh
+// helper on an ssh host the operator already trusts (known_hosts, BatchMode) and
+// records a receipt in the home; check connects pinned to that receipt's path
+// and digest (install.Receipts.Open) and reports the cleanup receipts of lost
+// helper instances (DH-ADR-SANDBOX-10).
 
 import (
 	"fmt"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline"
@@ -38,6 +40,20 @@ func sshCommand() *command {
 				Args:     cmdline.Args{Name: "host", Help: "An ssh destination, usually a Host alias", Min: 1, Max: 1},
 				Examples: []cmdline.Example{{Command: "dsh ssh install --path /home/me/.dsh/bin/dsh scratch"}}},
 			run:    runSSHInstall,
+			access: adminWrite,
+		}, {
+			spec: cmdline.Spec{Name: "dsh ssh check", Summary: "Connect to an installed helper and report it and its lost instances",
+				Description: "Opens the ssh world of <host> pinned to its install receipt: the helper path and\n" +
+					"SHA-256 come from the receipt, and a helper that announces another digest is\n" +
+					"refused (ssh/helper-mismatch). Reports the cleanup receipts of earlier helper\n" +
+					"instances this home lost on that host, then acknowledges them.",
+				Options: []cmdline.Option{
+					{Name: "ssh", Kind: cmdline.String, Value: "program", Default: "ssh", Help: "The OpenSSH client to run"},
+					jsonOption(),
+				},
+				Args:     cmdline.Args{Name: "host", Help: "An ssh destination with an install receipt", Min: 1, Max: 1},
+				Examples: []cmdline.Example{{Command: "dsh ssh check scratch"}}},
+			run:    runSSHCheck,
 			access: adminWrite,
 		}, {
 			spec: cmdline.Spec{Name: "dsh ssh receipts", Summary: "List the recorded helper installs",
@@ -130,6 +146,60 @@ func runSSHReceipts(st *state, _ *cmdline.Values) error {
 	var b strings.Builder
 	for _, rc := range out {
 		b.WriteString(receiptLine(rc) + "\n")
+	}
+	return st.res.Text(b.String())
+}
+
+// sshCheck is what dsh ssh check reports.
+type sshCheck struct {
+	Receipt  install.Receipt      `json:"receipt"`
+	Instance string               `json:"instance"`
+	Protocol int                  `json:"protocol"`
+	Lost     []ssh.CleanupReceipt `json:"lost"`
+	Problems []string             `json:"problems,omitempty"`
+}
+
+func runSSHCheck(st *state, v *cmdline.Values) error {
+	t, rs, err := openReceipts(st)
+	if err != nil {
+		return err
+	}
+	defer t.close(st.env.Stderr)
+	var mu sync.Mutex
+	out := sshCheck{Lost: []ssh.CleanupReceipt{}}
+	c, rc, err := rs.Open(ssh.Config{Host: v.Args()[0], Program: v.String("ssh"),
+		OnLost: func(_ string, lost []ssh.CleanupReceipt, problems []string) {
+			mu.Lock()
+			defer mu.Unlock()
+			out.Lost = append(out.Lost, lost...)
+			out.Problems = append(out.Problems, problems...)
+		}}, nil)
+	if err != nil {
+		return err
+	}
+	err = c.Connect(st.ctx)
+	h, _ := c.Hello()
+	// Close lets the report of lost instances finish and be acknowledged.
+	if cerr := c.Close(st.ctx); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	out.Receipt, out.Instance, out.Protocol = rc, h.Instance, h.Protocol
+	if st.res.JSON() {
+		return st.res.Value(out)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "helper %s:%s sha256:%s answers as instance %s (protocol %d)\n", rc.Host, rc.HelperPath, rc.Digest, h.Instance, h.Protocol)
+	for _, r := range out.Lost {
+		fmt.Fprintf(&b, "lost instance %s (pid %d) ended %s at %s: %d running stopped, clean %t, %d older receipts evicted\n",
+			r.Instance, r.Pid, r.Why, r.Ended.Format(time.RFC3339), r.Stopped, r.Clean, r.Evicted)
+	}
+	for _, p := range out.Problems {
+		fmt.Fprintf(&b, "receipt problem: %s\n", p)
 	}
 	return st.res.Text(b.String())
 }

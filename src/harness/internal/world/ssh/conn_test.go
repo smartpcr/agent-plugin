@@ -383,7 +383,7 @@ func TestNextConnectionReportsTheLostInstance(t *testing.T) {
 	defer cancel()
 	lostc := make(chan []ssh.CleanupReceipt, 2)
 	cfg := ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: w.ws, Program: w.fake, Env: env, Lease: 5 * time.Second,
-		OnLost: func(_ string, lost []ssh.CleanupReceipt) { lostc <- lost }}
+		OnLost: func(_ string, lost []ssh.CleanupReceipt, _ []string) { lostc <- lost }}
 	first, err := ssh.Open(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -403,6 +403,35 @@ func TestNextConnectionReportsTheLostInstance(t *testing.T) {
 		t.Fatal("the program outlived its helper")
 	}
 
+	// A host that rejects the helper consumes nothing.
+	bad := cfg
+	bad.HelperDigest = strings.Repeat("0", 64)
+	rejected, err := ssh.Open(bad, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rejected.Connect(ctx); !herr.Has(err, ssh.ReasonHelperMismatch) {
+		t.Fatalf("connect with the wrong digest: %v, want %s", err, ssh.ReasonHelperMismatch)
+	}
+	_ = rejected.Close(ctx)
+	// Another owner on the same account does not see this host's instances.
+	other := cfg
+	other.Owner, other.OnLost = "another-host", nil
+	stranger, err := ssh.Open(other, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stranger.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := stranger.Hello(); len(h.Lost) != 0 {
+		t.Fatalf("another owner was told %+v", h.Lost)
+	}
+	_ = stranger.Close(ctx)
+	mine := filepath.Join(receipts, "scratch~"+h1.Instance+".json")
+	if _, err := os.Stat(mine); err != nil {
+		t.Fatalf("the lost instance's receipt went before reconciliation: %v", err)
+	}
 	second, err := ssh.Open(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -417,7 +446,13 @@ func TestNextConnectionReportsTheLostInstance(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("OnLost was never told")
 	}
-	if len(lost) != 1 || lost[0].Instance != h1.Instance || lost[0].Stopped != 1 || !lost[0].Clean || lost[0].Why != "close" {
+	var got *ssh.CleanupReceipt
+	for i := range lost {
+		if lost[i].Instance == h1.Instance {
+			got = &lost[i]
+		}
+	}
+	if got == nil || got.Stopped != 1 || !got.Clean || got.Why != "close" {
 		t.Fatalf("lost %+v, want instance %s with one program stopped cleanly on close", lost, h1.Instance)
 	}
 	if b, _ := os.ReadFile(count); len(b) == 0 {
@@ -426,8 +461,16 @@ func TestNextConnectionReportsTheLostInstance(t *testing.T) {
 	if stopsCounting(ctx, count) == false {
 		t.Fatal("the lost program was replayed")
 	}
-	if ents, _ := os.ReadDir(receipts); len(ents) != 0 {
-		t.Fatalf("receipts left after reconciliation: %d", len(ents))
+	// Only the acknowledgement removes the receipt, and it follows OnLost.
+	for {
+		if _, err := os.Stat(mine); os.IsNotExist(err) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the receipt was left after reconciliation")
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 

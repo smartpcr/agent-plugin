@@ -55,6 +55,7 @@ const (
 	MethodRun        = "proc.run"
 	MethodTermOpen   = "term.open"
 	MethodTermResize = "term.resize"
+	MethodAckLost    = "receipts.ack"
 )
 
 // Defaults.
@@ -95,9 +96,15 @@ type Config struct {
 	Program string
 	// Env are KEY=VALUE entries added to the ssh child's environment.
 	Env []string
+	// Owner names this host to the helper: receipts are kept per owner, so a
+	// connection reads only the receipts of instances it (or an earlier run
+	// with the same owner) started. Empty is Name.
+	Owner string
 	// OnLost, when set, is told the cleanup receipts of earlier helper
-	// instances a new link's hello reports (DH-ADR-SANDBOX-10), to log them.
-	OnLost func(world string, lost []CleanupReceipt)
+	// instances a new link's hello reports (DH-ADR-SANDBOX-10), and the
+	// problems the helper met keeping them, to log them. The receipts are
+	// acknowledged, and only then removed, after OnLost returns.
+	OnLost func(world string, lost []CleanupReceipt, problems []string)
 }
 
 func (c Config) withDefaults() (Config, error) {
@@ -109,6 +116,12 @@ func (c Config) withDefaults() (Config, error) {
 	}
 	if c.Name == "" {
 		c.Name = c.Host
+	}
+	if c.Owner == "" {
+		c.Owner = ownerOf(c.Name)
+	}
+	if !ValidOwner(c.Owner) {
+		return c, herr.Newf(ReasonBadConfig, "receipt owner %q is not 1..64 of [A-Za-z0-9._-]", c.Owner)
 	}
 	if c.RequestTimeout <= 0 {
 		c.RequestTimeout = DefaultRequestTimeout
@@ -141,6 +154,48 @@ type HelloParams struct {
 	Protocol    int    `json:"protocol"`
 	Digest      string `json:"digest,omitempty"`
 	LeaseMillis int64  `json:"leaseMillis,omitempty"`
+	// Owner selects the receipts hello reports and names this instance's own.
+	Owner string `json:"owner,omitempty"`
+}
+
+// AckParams acknowledges reported receipts: the helper removes them.
+type AckParams struct {
+	Instances []string `json:"instances"`
+}
+
+// ValidOwner reports whether s may name a receipt owner: it becomes part of a
+// file name on the remote host.
+func ValidOwner(s string) bool {
+	if s == "" || len(s) > 64 || s == "." || s == ".." {
+		return false
+	}
+	for i := range len(s) {
+		if !ownerByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func ownerByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
+}
+
+// ownerOf maps a world name to a valid owner: other characters become '_'.
+func ownerOf(name string) string {
+	b := []byte(name)
+	if len(b) > 64 {
+		b = b[:64]
+	}
+	for i, c := range b {
+		if !ownerByte(c) {
+			b[i] = '_'
+		}
+	}
+	if s := string(b); ValidOwner(s) {
+		return s
+	}
+	return "_"
 }
 
 // HelloResult is the helper's identity.
@@ -151,13 +206,19 @@ type HelloResult struct {
 	Pid      int    `json:"pid"`
 	OS       string `json:"os"`
 	Arch     string `json:"arch"`
-	// Lost are the cleanup receipts of earlier instances no host saw end
-	// (DH-ADR-SANDBOX-10); each is reported once and then removed.
+	// Lost are the cleanup receipts of the owner's earlier instances
+	// (DH-ADR-SANDBOX-10); they stay on the remote host until acknowledged.
 	Lost []CleanupReceipt `json:"lost,omitempty"`
+	// ReceiptProblems are what went wrong keeping or reading receipts.
+	ReceiptProblems []string `json:"receiptProblems,omitempty"`
 }
 
 // MaxLostReceipts bounds the receipts one hello reports.
 const MaxLostReceipts = 32
+
+// MaxRetainedReceipts bounds the receipt files the remote host keeps, across
+// owners; writing one more evicts the oldest and counts it in Evicted.
+const MaxRetainedReceipts = 128
 
 // CleanupReceipt is what a helper instance writes when its cleanup ends.
 type CleanupReceipt struct {
@@ -171,6 +232,9 @@ type CleanupReceipt struct {
 	Stopped int `json:"stopped"`
 	// Clean is whether every handler finished within the cleanup bound.
 	Clean bool `json:"clean"`
+	// Evicted is how many older receipts writing this one removed to stay
+	// within MaxRetainedReceipts.
+	Evicted int `json:"evicted,omitempty"`
 }
 
 // ReadParams asks for a file's bytes on Stream.

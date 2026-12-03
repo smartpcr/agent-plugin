@@ -56,4 +56,36 @@ func TestSSHInstallRecordsAReceipt(t *testing.T) {
 	if r := adminRun(t, "", "--home", root, "ssh", "install", "--ssh", fake, "scratch"); r.status == output.OK {
 		t.Fatalf("install without --path succeeded: %+v", r)
 	}
+
+	// dsh ssh check connects pinned to the persisted receipt, reports the
+	// instance this home lost on the host and acknowledges it.
+	receipts := t.TempDir()
+	t.Setenv("FAKE_SSH_RECEIPTS", receipts)
+	lostFile := filepath.Join(receipts, "scratch~old.json")
+	if err := os.WriteFile(lostFile, []byte(`{"instance":"old","pid":7,"why":"lease-lapsed","stopped":2,"clean":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_SSH_DIGEST", digest)
+	r = adminRun(t, "", "--home", root, "ssh", "check", "--ssh", fake, "--json", "scratch")
+	if r.status != output.OK {
+		t.Fatalf("ssh check: %+v", r)
+	}
+	var got sshCheck
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
+		t.Fatalf("ssh check output %q: %v", r.stdout, err)
+	}
+	if got.Receipt.Digest != digest || len(got.Lost) != 1 || got.Lost[0].Instance != "old" || got.Lost[0].Stopped != 2 {
+		t.Fatalf("ssh check %+v: want the pinned receipt and the lost instance old", got)
+	}
+	if _, err := os.Stat(lostFile); !os.IsNotExist(err) {
+		t.Fatalf("the reported receipt was not acknowledged: %v", err)
+	}
+	// A helper replaced behind the receipt's back is refused.
+	t.Setenv("FAKE_SSH_DIGEST", "d-replaced")
+	if r := adminRun(t, "", "--home", root, "ssh", "check", "--ssh", fake, "scratch"); r.status != output.Denied {
+		t.Fatalf("ssh check of a replaced helper: %+v, want status %d", r, output.Denied)
+	}
+	if r := adminRun(t, "", "--home", root, "ssh", "check", "--ssh", fake, "never-installed"); r.status != output.Unavailable {
+		t.Fatalf("ssh check of a host never installed: %+v, want status %d", r, output.Unavailable)
+	}
 }
