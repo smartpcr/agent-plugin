@@ -34,8 +34,11 @@ import (
 //     the closure commit of each closed prerequisite. A refusal starts nothing.
 //   - preflight: acceptance.PreflightRows over the selected rows: linux-wsl or
 //     windows-host, one tiny completion on the route, chromium for 32.6 and 32.10,
-//     and the D-3 owner key, read from the tester's shell alone. Each row's line is
-//     recorded; a row whose preflight failed is "fail (preflight: <service>)".
+//     the logging proxy and the WinINET system proxy for UTIL-4, and the D-3 owner
+//     key with its account class, read from the tester's shell alone. Each row's
+//     line is recorded with its credential kind and account class; a row whose
+//     preflight failed is "fail (preflight: <service>)", and UTIL-4's macOS half
+//     is "not run (macos-return-stage)".
 //   - scenarios: the rows that passed their preflight, under DSH_REQUIRE_SCENARIOS
 //     (PreflightWith, runPlan). A row that failed its preflight never runs and fails
 //     the run, so the stage stays open.
@@ -202,6 +205,9 @@ func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance
 				} else {
 					failed = append(failed, p)
 				}
+				if p.Row.MacOSHalf {
+					fmt.Fprintf(w, "row: %s [macOS]: %s (D-2, M4-C-3; not a required row)\n", p.Row.ID, closure.ResultMacOSReturnStage)
+				}
 			}
 			if len(ready) == 0 {
 				return fmt.Errorf("no row passed its preflight; no scenario is started and %s stays open", s32Stage)
@@ -362,6 +368,8 @@ func (h s32Probe) check(ctx context.Context, s acceptance.Service) error {
 		return h.chromium(ctx)
 	case acceptance.ServiceLoggingProxy:
 		return h.loggingProxy(ctx)
+	case acceptance.ServiceSystemProxy:
+		return h.systemProxy(ctx)
 	}
 	return fmt.Errorf("no %s preflight is defined", s)
 }
@@ -431,19 +439,10 @@ func (h s32Probe) chromium(ctx context.Context) error {
 // is an http or https proxy URL, the proxy answers one CONNECT with an HTTP status
 // line within proxyTimeout, and DSH_EXTRA_CA_CERTS, when set, holds a certificate.
 func (h s32Probe) loggingProxy(ctx context.Context) error {
-	raw := strings.TrimSpace(h.getenv("DSH_TLS_PROXY_URL"))
-	if raw == "" {
-		return errors.New("DSH_TLS_PROXY_URL is unset: no logging proxy is named")
+	u, addr, err := loggingProxyAddr(h.getenv("DSH_TLS_PROXY_URL"))
+	if err != nil {
+		return err
 	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return errors.New("DSH_TLS_PROXY_URL is not an http(s)://host[:port] proxy URL")
-	}
-	port := u.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
-	}
-	addr := net.JoinHostPort(u.Hostname(), port)
 	roots, err := proxyRoots(h.getenv("DSH_EXTRA_CA_CERTS"), h.readFile)
 	if err != nil {
 		return err
@@ -471,6 +470,147 @@ func (h s32Probe) loggingProxy(ctx context.Context) error {
 		return fmt.Errorf("the logging proxy %s answered no HTTP status line to CONNECT (%v)", addr, err)
 	}
 	return nil
+}
+
+// loggingProxyAddr is the proxy URL DSH_TLS_PROXY_URL holds (raw) and its host:port;
+// its errors never repeat the URL, which may hold credentials.
+func loggingProxyAddr(raw string) (*url.URL, string, error) {
+	if raw = strings.TrimSpace(raw); raw == "" {
+		return nil, "", errors.New("DSH_TLS_PROXY_URL is unset: no logging proxy is named")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil, "", errors.New("DSH_TLS_PROXY_URL is not an http(s)://host[:port] proxy URL")
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return u, net.JoinHostPort(u.Hostname(), port), nil
+}
+
+// winINETKey is the per-user WinINET settings key: the proxy of the Windows
+// network settings (docs/harness DH-D-UTIL-9, implementation-plan step 23.15).
+const winINETKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
+
+// proxyEnvNames are the proxy and bypass variables a launch reads before or with
+// the system settings (src/harness/internal/util/egress resolve: NO_PROXY=* sends
+// every request direct); DH-E-UTIL-4's first leg needs every one unset.
+var proxyEnvNames = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
+
+// systemProxy is the DH-E-UTIL-4 Windows precondition (e2e-scenarios.md Phase 8):
+// the proxy is set only in the system settings, as egress.ParseWinINET reads them.
+// It reads WinINET with reg query: ProxyEnable is 1, no PAC address
+// (AutoConfigURL) is set, the https address of ProxyServer (winINETServer) is the
+// logging proxy that DSH_TLS_PROXY_URL names, and ProxyOverride bypasses loopback
+// and <local> alone (winINETBypassSafe), so no model host can go direct; and no
+// proxy or bypass variable is in the environment.
+func (h s32Probe) systemProxy(ctx context.Context) error {
+	if h.goos != "windows" {
+		return fmt.Errorf("this host is %s: the system-settings proxy is read from WinINET on Windows", h.goos)
+	}
+	var set []string
+	for _, n := range proxyEnvNames {
+		if strings.TrimSpace(h.getenv(n)) != "" && !slices.Contains(set, strings.ToUpper(n)) {
+			set = append(set, strings.ToUpper(n))
+		}
+	}
+	if len(set) > 0 {
+		return fmt.Errorf("%s set in the environment: the proxy must be set only in the system settings", strings.Join(set, ", "))
+	}
+	_, want, err := loggingProxyAddr(h.getenv("DSH_TLS_PROXY_URL"))
+	if err != nil {
+		return err
+	}
+	out, code, err := h.run(ctx, "reg", "query", winINETKey)
+	switch {
+	case err != nil:
+		return fmt.Errorf("reg query %s: %v", winINETKey, err)
+	case code != 0:
+		return fmt.Errorf("reg query %s exited %d", winINETKey, code)
+	}
+	v := regValues(string(out))
+	if enable := v["proxyenable"]; enable != "0x1" {
+		return fmt.Errorf("WinINET ProxyEnable is %q, not 0x1: no proxy is set in the system settings", enable)
+	}
+	if v["autoconfigurl"] != "" {
+		return errors.New("WinINET AutoConfigURL (a PAC address) is set: the first leg needs the proxy as ProxyServer alone")
+	}
+	server, err := winINETServer(v["proxyserver"])
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(server, want) {
+		return fmt.Errorf("WinINET ProxyServer %s is not the logging proxy %s that DSH_TLS_PROXY_URL names", server, want)
+	}
+	for _, b := range strings.Split(v["proxyoverride"], ";") {
+		if b = strings.TrimSpace(b); b != "" && !winINETBypassSafe(b) {
+			return fmt.Errorf("WinINET ProxyOverride bypasses %q: only loopback and <local> may go direct, or a model request can miss the logging proxy", b)
+		}
+	}
+	return nil
+}
+
+// winINETBypassSafe reports whether a ProxyOverride entry can only match loopback
+// or dotless names (<local>, which egress does not translate and so proxies),
+// never a model API host.
+func winINETBypassSafe(b string) bool {
+	switch strings.ToLower(b) {
+	case "<local>", "localhost", "127.0.0.1", "::1", "[::1]", "127.*", "127.*.*.*":
+		return true
+	}
+	return false
+}
+
+// regValues are the values of reg query output ("    Name    REG_TYPE    data"),
+// by lower-case name.
+func regValues(out string) map[string]string {
+	v := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 3 && strings.HasPrefix(f[1], "REG_") {
+			v[strings.ToLower(f[0])] = strings.Join(f[2:], " ")
+		}
+	}
+	return v
+}
+
+// winINETServer is the address an https request uses under ProxyServer, as
+// egress.ParseWinINET reads it: the plain value, or the https= entry of a
+// per-protocol list, without a scheme prefix. In a per-protocol list a scheme
+// without an entry goes direct, so a list with no (or an empty) https= entry
+// sends the model's https request past the proxy and fails; it never falls back
+// to the http= entry (egress ReasonSystemProxyHTTPOnly). The result is host:port
+// like loggingProxyAddr's: a portless address takes its scheme's default port,
+// 80 without a scheme (egress reads a bare value as http://).
+func winINETServer(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", errors.New("WinINET ProxyServer is empty: no proxy address is set in the system settings")
+	}
+	if strings.Contains(value, "=") {
+		entries := map[string]string{}
+		for _, e := range strings.Split(value, ";") {
+			if k, a, ok := strings.Cut(strings.TrimSpace(e), "="); ok {
+				entries[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(a)
+			}
+		}
+		if value = entries["https"]; value == "" {
+			return "", errors.New("WinINET ProxyServer has no https= entry: https goes direct, past the logging proxy (the product does not send https through an http-only system proxy)")
+		}
+	}
+	port := "80"
+	for scheme, def := range map[string]string{"http://": "80", "https://": "443"} {
+		if len(value) >= len(scheme) && strings.EqualFold(value[:len(scheme)], scheme) {
+			value, port = value[len(scheme):], def
+			break
+		}
+	}
+	value = strings.TrimSuffix(value, "/")
+	if host, p, err := net.SplitHostPort(value); err == nil {
+		return net.JoinHostPort(host, p), nil
+	}
+	return net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(value, "["), "]"), port), nil
 }
 
 // proxyRoots is the trust of an https logging proxy: the system roots plus the
