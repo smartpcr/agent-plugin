@@ -276,12 +276,13 @@ func (in *instance) Send(ctx context.Context, list agent.List, m agent.InboxMess
 	return in.inbox.Send(ctx, list, m)
 }
 
-// SealIdle implements agent.Sealer: under the admission lock, so no send is
-// half admitted, it sets closing when neither list holds input.
+// SealIdle implements agent.Sealer: the inbox seals itself under the lock every
+// producer's admission takes (instance.Send and direct Inbox writers alike),
+// and the instance then refuses its own input from T1's flag.
 func (in *instance) SealIdle() bool {
 	in.admit.Lock()
 	defer in.admit.Unlock()
-	if in.closing || len(in.inbox.Pending(agent.ListNextTurn))+len(in.inbox.Pending(agent.ListNextStep)) > 0 {
+	if in.closing || !in.inbox.Seal() {
 		return false
 	}
 	in.closing = true

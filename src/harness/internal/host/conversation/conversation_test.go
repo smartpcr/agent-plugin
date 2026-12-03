@@ -735,6 +735,12 @@ func TestReleaseRefusesInputAfterTheSealAndPromptResumes(t *testing.T) {
 		if _, err := agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{ID: "late", Source: agent.SourceUser, Text: "late"}); !errors.Is(err, agent.ErrClosing) {
 			t.Errorf("a send after the seal = %v, want agent/closing", err)
 		}
+		// A producer writing the inbox directly (a late question answer, a job
+		// notice) is refused at the same boundary.
+		in, _ := agent.InboxOf(a)
+		if _, err := in.SendWith(ctx, agent.ListNextTurn, agent.InboxMessage{ID: "notice", Source: "job", Text: "done"}); !errors.Is(err, agent.ErrClosing) {
+			t.Errorf("a direct inbox send after the seal = %v, want agent/closing", err)
+		}
 		prompted.Go(func() {
 			rec, perr = r.cmds.Prompt(ctx, conversation.PromptRequest{Session: id, RequestID: "r2", Text: "again", By: "owner"})
 		})
