@@ -43,6 +43,9 @@ type listing struct {
 	obs Observation
 	at  time.Time
 	gen uint64
+	// partial marks an incomplete listing completed by carry: the newest
+	// knowledge a later failure falls back to, never served as fresh.
+	partial bool
 }
 
 var _ Registry = (*Service)(nil)
@@ -170,7 +173,7 @@ func (s *Service) list(ctx context.Context, r registration, v View) (Observation
 	last, had := s.cache[k]
 	s.mu.Unlock()
 	now := s.now()
-	if had && last.gen == r.gen && (r.o.MaxAge <= 0 || now.Sub(last.at) < r.o.MaxAge) {
+	if had && !last.partial && last.gen == r.gen && (r.o.MaxAge <= 0 || now.Sub(last.at) < r.o.MaxAge) {
 		st.ListedAt = last.at
 		return last.obs, st
 	}
@@ -184,6 +187,9 @@ func (s *Service) list(ctx context.Context, r registration, v View) (Observation
 		if had {
 			o, st = carry(o, last, st)
 		}
+		// What this listing read -- a definition refused, a name gone -- is
+		// kept for the next failure, so it is not undone by an older listing.
+		s.keep(k, listing{obs: o, at: now, gen: r.gen, partial: true})
 		return o, st
 	}
 	st.Error = err.Error()

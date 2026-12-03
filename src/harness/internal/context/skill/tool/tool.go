@@ -2,12 +2,15 @@
 // model's context and the `skill` tool that loads one skill's body
 // (docs/harness/areas/context-compaction-skill.md §5.4).
 //
-// The catalogue contributor publishes the whole list of model-invocable skills
-// as one user/message sourced skill-catalog before the first request, and
-// again whenever the list a model would read changes: the digest of names,
-// descriptions and completeness differs from the last published one still on
-// the surface. A compaction that shadows the published list leaves none on
-// the surface, so the list is published again. The tool's result is the body
+// The catalogue contributor publishes the list of model-invocable skills --
+// name, source class, capped description and whenToUse -- with the skipped
+// invalid definitions named and an incomplete discovery stated, as one
+// user/message sourced skill-catalog before the first request, and again
+// whenever what a model would read changes: an entry's line or source, or a
+// note. A change is published as a delta (added, changed, removed) when that
+// is shorter and a whole list is still on the surface, and as the whole list
+// otherwise; a compaction that shadows the published list leaves none on the
+// surface, so the whole list is published again. The tool's result is the body
 // in a <skill_content> block naming the skill's source; as a tool result it
 // enters the next request once and stays in history.
 package skilltool
@@ -166,13 +169,32 @@ func (s *Skills) render(d skill.Definition) string {
 	return b.String()
 }
 
-// Published is the data of a catalogue message's source.
+// The forms of a catalogue message.
+const (
+	FormFull  = "full"  // the whole list
+	FormDelta = "delta" // the entries added, changed and removed since the last message
+)
+
+// Published is the data of a catalogue message's source. Items and Notes are
+// the whole catalogue a model has read once this message is read, whatever
+// its form, so the next change is computed from the newest message alone.
 type Published struct {
 	Form       string `json:"form"`
 	Entries    int    `json:"entries"`
 	Skipped    int    `json:"skipped,omitempty"`
 	Incomplete bool   `json:"incomplete,omitempty"`
 	Digest     string `json:"digest"`
+	Items      []Item `json:"items,omitempty"`
+	// Notes is the digest of the lines after the entries: the skipped
+	// definitions and the incomplete-discovery notice.
+	Notes string `json:"notes,omitempty"`
+}
+
+// Item is one published entry: its name and the digest of its line and its
+// source (class, provider, path), so a source-only change is a change.
+type Item struct {
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
 }
 
 // Name is the contributor's source kind.
@@ -183,7 +205,10 @@ func (s *Skills) Name() string { return request.KindSkillCatalog }
 func (s *Skills) Required() bool { return false }
 
 // Contribute publishes the catalogue when it differs from the last one on the
-// surface. With no skill and none published, it adds nothing.
+// surface: a delta when a whole list is still on the surface, the delta is
+// shorter and the notes are unchanged, the whole list otherwise. With nothing
+// to say -- no skill, none skipped, discovery complete -- and none published,
+// it adds nothing.
 func (s *Skills) Contribute(ctx context.Context, in request.Input) (request.Output, error) {
 	dir, err := s.dir(in.Agent)
 	if err != nil {
@@ -193,13 +218,24 @@ func (s *Skills) Contribute(ctx context.Context, in request.Input) (request.Outp
 	if err != nil {
 		return request.Output{}, err
 	}
-	text, pub := s.list(cat)
-	last, had, err := lastPublished(in)
+	c := s.list(cat)
+	last, had, base, err := lastPublished(in)
 	if err != nil {
 		return request.Output{}, err
 	}
-	if (had && last == pub.Digest) || (!had && pub.Entries == 0) {
+	// Deltas alone (their whole list shadowed by a compaction) are not a list
+	// the model can read: the whole list is published again.
+	if base && last.Digest == c.pub.Digest {
 		return request.Output{}, nil
+	}
+	if !had && c.pub.Entries == 0 && len(c.notes) == 0 {
+		return request.Output{}, nil
+	}
+	text, pub := c.full(), c.pub
+	if had && base && last.Notes == pub.Notes {
+		if d, ok := c.delta(last.Items); ok && len(d) < len(text) {
+			text, pub.Form = d, FormDelta
+		}
 	}
 	m, err := request.Message(request.KindSkillCatalog, Producer, text, pub)
 	if err != nil {
@@ -208,41 +244,120 @@ func (s *Skills) Contribute(ctx context.Context, in request.Input) (request.Outp
 	return request.Output{Messages: []vocab.Message{m}}, nil
 }
 
-// list is the catalogue text and its source data.
-func (s *Skills) list(cat skill.Catalogue) (string, Published) {
-	var b strings.Builder
+// listing is a catalogue as rendered: its entry lines by name, its notes and
+// its source data.
+type listing struct {
+	names []string
+	lines map[string]string
+	notes []string
+	pub   Published
+}
+
+// list renders the model-invocable entries of cat -- name, source class,
+// capped description and whenToUse -- and the notes naming the skipped
+// definitions and an incomplete discovery.
+func (s *Skills) list(cat skill.Catalogue) listing {
+	l := listing{lines: map[string]string{}}
 	h := sha256.New()
-	n := 0
 	for _, e := range cat.Entries {
 		if !e.ModelInvocable {
 			continue
 		}
-		if n == 0 {
-			b.WriteString("Skills you can load with the skill tool, by name, when one fits the task:\n")
+		line := fmt.Sprintf("- %s (%s): %s", e.Name, e.Class, clip(oneLine(e.Description), s.cfg.DescriptionMaxLength))
+		if w := oneLine(e.WhenToUse); w != "" {
+			line += " When to use: " + clip(w, s.cfg.DescriptionMaxLength)
 		}
-		n++
-		desc := clip(strings.Join(strings.Fields(e.Description), " "), s.cfg.DescriptionMaxLength)
-		fmt.Fprintf(&b, "- %s (%s): %s\n", e.Name, e.Class, desc)
-		fmt.Fprintf(h, "%s\x00%s\x00", e.Name, desc)
+		l.names = append(l.names, e.Name)
+		l.lines[e.Name] = line
+		d := digest(line, e.Provider, e.Path)
+		l.pub.Items = append(l.pub.Items, Item{Name: e.Name, Digest: d})
+		fmt.Fprintf(h, "%s\x00%s\x00", e.Name, d)
 	}
-	if n == 0 {
-		b.WriteString("No skills are available to load now.\n")
+	refused := 0
+	for _, k := range cat.Skipped {
+		if k.Transient {
+			continue // a read failure: the incomplete notice says so
+		}
+		refused++
+		what := k.Name
+		if what == "" {
+			what = k.Path
+		}
+		l.notes = append(l.notes, fmt.Sprintf("Skipped skill definition %s: %s", what, oneLine(k.Reason)))
 	}
 	if cat.Incomplete {
-		b.WriteString("Some skill sources could not be read; this list may be missing skills.\n")
+		l.notes = append(l.notes, "Some skill sources could not be read; this list may be missing skills.")
 	}
-	fmt.Fprintf(h, "incomplete=%v", cat.Incomplete)
-	return strings.TrimRight(b.String(), "\n"), Published{
-		Form: "full", Entries: n, Skipped: len(cat.Skipped), Incomplete: cat.Incomplete,
-		Digest: hex.EncodeToString(h.Sum(nil)),
-	}
+	l.pub.Notes = digest(l.notes...)
+	fmt.Fprintf(h, "notes=%s", l.pub.Notes)
+	l.pub.Form, l.pub.Entries, l.pub.Skipped, l.pub.Incomplete = FormFull, len(l.names), refused, cat.Incomplete
+	l.pub.Digest = hex.EncodeToString(h.Sum(nil))
+	return l
 }
 
-// lastPublished is the digest of the newest catalogue message on the surface.
-func lastPublished(in request.Input) (string, bool, error) {
+// full is the whole list.
+func (l listing) full() string {
+	var b strings.Builder
+	if len(l.names) == 0 {
+		b.WriteString("No skills are available to load now.\n")
+	} else {
+		b.WriteString("Skills you can load with the skill tool, by name, when one fits the task:\n")
+		for _, n := range l.names {
+			b.WriteString(l.lines[n] + "\n")
+		}
+	}
+	for _, n := range l.notes {
+		b.WriteString(n + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// delta is the change from the published items before: added and changed
+// entries with their new line, removed ones by name; ok is false when there
+// is no change in the entries.
+func (l listing) delta(before []Item) (string, bool) {
+	old := map[string]string{}
+	for _, it := range before {
+		old[it.Name] = it.Digest
+	}
+	var added, changed, removed []string
+	for _, it := range l.pub.Items {
+		switch d, ok := old[it.Name]; {
+		case !ok:
+			added = append(added, l.lines[it.Name])
+		case d != it.Digest:
+			changed = append(changed, l.lines[it.Name])
+		}
+		delete(old, it.Name)
+	}
+	for _, it := range before {
+		if _, gone := old[it.Name]; gone {
+			removed = append(removed, "- "+it.Name)
+		}
+	}
+	if len(added)+len(changed)+len(removed) == 0 {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString("The skills you can load changed; the rest of the list above stands.\n")
+	for _, part := range []struct {
+		head  string
+		lines []string
+	}{{"Added:", added}, {"Changed:", changed}, {"Removed:", removed}} {
+		if len(part.lines) > 0 {
+			b.WriteString(part.head + "\n" + strings.Join(part.lines, "\n") + "\n")
+		}
+	}
+	return strings.TrimRight(b.String(), "\n"), true
+}
+
+// lastPublished is the newest catalogue message's data on the surface, and
+// whether a whole list is on the surface at or before it (a delta reads
+// against one).
+func lastPublished(in request.Input) (last Published, had, base bool, err error) {
 	ms, err := in.Visible.Messages()
 	if err != nil {
-		return "", false, err
+		return Published{}, false, false, err
 	}
 	for i := len(ms) - 1; i >= 0; i-- {
 		src, ok := ms[i].Source()
@@ -251,13 +366,30 @@ func lastPublished(in request.Input) (string, bool, error) {
 		}
 		var p Published
 		if json.Unmarshal(src.Data, &p) != nil {
-			return "", false, nil // unreadable: publish afresh
+			if !had {
+				return Published{}, false, false, nil // unreadable: publish afresh
+			}
+			continue
 		}
-		return p.Digest, true, nil
+		if !had {
+			last, had = p, true
+		}
+		if p.Form != FormDelta {
+			return last, true, true, nil
+		}
 	}
-	return "", false, nil
+	return last, had, false, nil
 }
 
+func digest(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		fmt.Fprintf(h, "%s\x00", p)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 func clip(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
 		return s

@@ -420,8 +420,8 @@ func TestContinueAfterAContinuableFailure(t *testing.T) {
 }
 
 // Without the model catalogue, a model the one configured provider does not
-// offer is refused model-unavailable; H-6: skill completions answer an empty
-// list.
+// offer is refused model-unavailable. (Skill completions, H-6, are answered by
+// host/routes/sessions from the skill catalogue: TestCompletions there.)
 func TestHeldOpenModelAndSkill(t *testing.T) {
 	r := newRig(t, dbPath(t))
 	if r.cmds.Catalogue() != nil {
@@ -435,9 +435,6 @@ func TestHeldOpenModelAndSkill(t *testing.T) {
 		if _, err := r.cmds.ResolveModel(sel); !errors.Is(err, conversation.ErrModelUnavailable) {
 			t.Errorf("ResolveModel(%+v) = %v, want model-unavailable", sel, err)
 		}
-	}
-	if got := r.cmds.Completions(conversation.CompletionSkill, ""); got == nil || len(got) != 0 {
-		t.Errorf("skill completions = %#v, want an empty list", got)
 	}
 }
 

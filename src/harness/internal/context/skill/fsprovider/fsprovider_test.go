@@ -325,6 +325,10 @@ func TestReadFailureKeepsLastGood(t *testing.T) {
 	if winner(cat, "review") != skill.ClassProject || winner(cat, "lint") != skill.ClassProject {
 		t.Fatalf("an unreadable root let review go: %+v", cat.Entries)
 	}
+	// gone was refused by the listing before; an older listing does not bring it back.
+	if e, ok := cat.Lookup("gone"); ok {
+		t.Fatalf("the refused gone came back from an older listing: %+v", e)
+	}
 	if st := project0(cat); st.State != skill.StateStale {
 		t.Fatalf("status = %+v", st)
 	}
