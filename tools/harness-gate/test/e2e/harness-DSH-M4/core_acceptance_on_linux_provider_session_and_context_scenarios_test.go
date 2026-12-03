@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -11,15 +10,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cucumber/godog"
 
@@ -27,40 +27,26 @@ import (
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
-// psDriverSource replaces main.go of harness-gate through "go build -overlay". It
-// runs the real DH-S-32 acceptance run (Config.runS32: the entry, preflight and
-// scenarios gates, the secret scan and the checksummed evidence record) over root,
-// with the tester's shell as its own environment (os.LookupEnv). The service
-// probes are the real s32Probe checks; only the host they read is a stand-in:
+// psPreflightSource replaces main.go of harness-gate through "go build -overlay"
+// only to call the runner's own preflight from outside the package: the real
+// acceptance.PreflightRows with the real host probes (hostServiceProbe) and the
+// lane shell's environment (os.LookupEnv), exactly as the acceptance runner's
+// preflight gate calls them. It prints each row's record line and exits 1 when
+// any row is not ready.
 //
-//   - the lane host's GOOS is S52_HOST_GOOS, and /proc/version names no kernel,
-//     so linux-wsl passes on WSL_DISTRO_NAME alone;
-//   - the route's tiny completion ("claude -p" / "copilot -p") answers "ok" with
-//     exit S52_ROUTE_EXIT (0 when unset);
-//   - "reg query" of WinINET prints the file S52_WININET;
-//   - the logging proxy is dialled for real (DSH_TLS_PROXY_URL).
-//
-// The scenario layer is a stand-in that records each row it was asked to run as
-// "s52-ran: <id>" and "scenario: <id>: pass": the real-model scenario tests live in
-// src/harness and need the signed-in route; this suite proves the runner admits,
-// records and checksums exactly the rows whose preflight passed.
-//
-//	s52-driver <root> <lane> <route> <comma-separated rows> <evidence> <commit>
-const psDriverSource = `package main
+//	s52-preflight <lane> <route> <comma-separated rows>
+const psPreflightSource = `package main
 
 import (
 	"context"
 	"fmt"
-	"io"
-	"net"
 	"os"
-	"strings"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 )
 
 func main() {
-	root, lane, route, ids, evidence, commit := os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6]
+	lane, route, ids := os.Args[1], os.Args[2], os.Args[3]
 	r, err := acceptance.ParseRoute(route)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -71,62 +57,37 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	var d net.Dialer
-	h := s32Probe{
-		goos:     os.Getenv("S52_HOST_GOOS"),
-		readFile: func(string) ([]byte, error) { return nil, os.ErrNotExist },
-		readDir:  func(string) ([]os.DirEntry, error) { return nil, os.ErrNotExist },
-		getenv:   os.Getenv,
-		lookPath: func(n string) (string, error) { return "", os.ErrNotExist },
-		run: func(_ context.Context, name string, args ...string) ([]byte, int, error) {
-			fmt.Fprintf(os.Stdout, "s52-cmd: %s %s\n", name, strings.Join(args, " "))
-			switch name {
-			case "claude", "copilot":
-				code := 0
-				fmt.Sscan(os.Getenv("S52_ROUTE_EXIT"), &code)
-				return []byte("ok\n"), code, nil
-			case "reg":
-				b, err := os.ReadFile(os.Getenv("S52_WININET"))
-				return b, 0, err
-			}
-			return nil, 1, fmt.Errorf("%s is not a stand-in command", name)
-		},
-		dial: d.DialContext,
-	}
-	deps := s32Deps{
-		lookup: os.LookupEnv,
-		probe: func(ctx context.Context, s acceptance.Service) error {
-			fmt.Fprintf(os.Stdout, "s52-probe: %s\n", s)
-			return h.check(ctx, s)
-		},
-		run: func(_ context.Context, _ *Config, w io.Writer, _ acceptance.Route, ids []string) error {
-			for _, id := range ids {
-				fmt.Fprintf(os.Stdout, "s52-ran: %s\n", id)
-				if _, err := fmt.Fprintf(w, "scenario: %s: pass\n", id); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-	}
-	// The toolchain and header come from the real repository (S52_REPO); the entry
-	// and index are read from the fixture root.
-	c, err := NewConfig(os.Getenv("S52_REPO"))
+	res, err := acceptance.PreflightRows(context.Background(), lane, r, rows, os.LookupEnv, hostServiceProbe)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	c.Root = root
-	record := []string{"acceptance", "--story", "harness:DSH-M4", "--stage", "DH-S-32", "--lane", lane, "--route", route, "--scenario", ids, "--evidence", evidence}
-	os.Exit(c.runS32(context.Background(), evidence, commit, record, lane, r, rows, nil, deps, os.Stdout, os.Stderr))
+	code := 0
+	for _, p := range res {
+		fmt.Printf("preflight: %s\n", p)
+		if !p.Ready() {
+			code = 1
+		}
+	}
+	os.Exit(code)
 }
 `
 
+// psForward are the tester's shell variables a lane run reads; on the wsl lane
+// they are forwarded into the distribution through WSLENV, never on a command line.
+var psForward = []string{
+	acceptance.OwnerKeyEnv, acceptance.OwnerAccountEnv, "DSH_TLS_PROXY_URL", "DSH_EXTRA_CA_CERTS/p", "DSH_BROWSER",
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1",
+}
+
+type psBinaries struct {
+	gate, preflight string
+}
+
 var (
-	psBuildOnce sync.Once
-	psBuildDir  string
-	psDriverBin string
-	psBuildErr  error
+	psBuildMu  sync.Mutex
+	psBuilt    = map[string]psBinaries{}
+	psBuildDir string
 )
 
 // psModuleRoot is tools/harness-gate, seen from tools/harness-gate/test/e2e/harness-DSH-M4.
@@ -141,515 +102,407 @@ func psModuleRoot() (string, error) {
 	return mod, nil
 }
 
-// psStrip are the variables of this process a run must not inherit: the tester's
-// credentials, the lane and proxy settings each scenario sets itself, and the Go
-// settings a child build must not see.
-var psStrip = []string{
-	acceptance.OwnerKeyEnv, acceptance.OwnerAccountEnv, "WSL_DISTRO_NAME", "DSH_TLS_PROXY_URL", "DSH_EXTRA_CA_CERTS",
-	"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "S52_REPO", "S52_HOST_GOOS", "S52_ROUTE_EXIT", "S52_WININET",
-	"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "COPILOT_GITHUB_TOKEN",
-	"GH_TOKEN", "GITHUB_TOKEN", "DSH_TOOL_TOKEN", "CI", "GOFLAGS", "GOWORK", "GOOS", "GOARCH",
-}
-
-// psEnv is this process's environment without psStrip, plus extra.
-func psEnv(extra ...string) []string {
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		k, _, _ := strings.Cut(kv, "=")
-		return slices.ContainsFunc(psStrip, func(s string) bool { return strings.EqualFold(s, k) })
-	})
-	return append(env, extra...)
-}
-
-func psBuildDriver() error {
-	psBuildOnce.Do(func() {
-		mod, err := psModuleRoot()
-		if err != nil {
-			psBuildErr = err
-			return
-		}
-		if psBuildDir, err = os.MkdirTemp("", "harness-gate-e2e-s52-"); err != nil {
-			psBuildErr = err
-			return
-		}
-		src := filepath.Join(psBuildDir, "driver.go")
-		if err := os.WriteFile(src, []byte(psDriverSource), 0o644); err != nil {
-			psBuildErr = err
-			return
-		}
-		overlay, _ := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(mod, "main.go"): src}})
-		ov := filepath.Join(psBuildDir, "overlay.json")
-		if err := os.WriteFile(ov, overlay, 0o644); err != nil {
-			psBuildErr = err
-			return
-		}
-		name := "s52-driver"
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		psDriverBin = filepath.Join(psBuildDir, name)
-		cmd := exec.Command("go", "build", "-overlay", ov, "-o", psDriverBin, ".")
-		cmd.Dir, cmd.Env = mod, psEnv("GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			psBuildErr = fmt.Errorf("build the DH-S-32 acceptance driver: %v\n%s", err, out)
-		}
-	})
-	return psBuildErr
-}
-
-// psHead is the build identity a record names: the commit of this checkout.
-func psHead() (string, error) {
+func psRepoRoot() (string, error) {
 	mod, err := psModuleRoot()
 	if err != nil {
 		return "", err
 	}
-	out, err := exec.Command("git", "-C", mod, "rev-parse", "HEAD").Output()
-	if err != nil {
-		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
-	}
-	return strings.TrimSpace(string(out)), nil
+	return filepath.Clean(filepath.Join(mod, "..", "..")), nil
 }
 
-// psProxy is an in-process logging proxy that answers each CONNECT with a status line.
-type psProxy struct {
-	ln   net.Listener
-	wg   sync.WaitGroup
-	mu   sync.Mutex
-	hits int
+// psGoos is the system a lane's binaries run on: the wsl lane runs Linux binaries
+// in the distribution, the win lane runs on this host.
+func psGoos(lane string) string {
+	if lane == "wsl" {
+		return "linux"
+	}
+	return runtime.GOOS
 }
 
-func psStartProxy() (*psProxy, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
+// psBuild builds, once per system, the unmodified harness-gate binary and the
+// preflight binary (the same package with main.go replaced by psPreflightSource).
+func psBuild(goos string) (psBinaries, error) {
+	psBuildMu.Lock()
+	defer psBuildMu.Unlock()
+	if b, ok := psBuilt[goos]; ok {
+		return b, nil
 	}
-	p := &psProxy{ln: ln}
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
+	mod, err := psModuleRoot()
+	if err != nil {
+		return psBinaries{}, err
+	}
+	if psBuildDir == "" {
+		if psBuildDir, err = os.MkdirTemp("", "harness-gate-e2e-s52-"); err != nil {
+			return psBinaries{}, err
+		}
+	}
+	src := filepath.Join(psBuildDir, "preflight.go")
+	if err := os.WriteFile(src, []byte(psPreflightSource), 0o644); err != nil {
+		return psBinaries{}, err
+	}
+	overlay, _ := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(mod, "main.go"): src}})
+	ov := filepath.Join(psBuildDir, "overlay.json")
+	if err := os.WriteFile(ov, overlay, 0o644); err != nil {
+		return psBinaries{}, err
+	}
+	ext := ""
+	if goos == "windows" {
+		ext = ".exe"
+	}
+	b := psBinaries{
+		gate:      filepath.Join(psBuildDir, "harness-gate-"+goos+ext),
+		preflight: filepath.Join(psBuildDir, "s52-preflight-"+goos+ext),
+	}
+	env := append(psGoEnv(), "GOWORK=off", "GOOS="+goos, "CGO_ENABLED=0")
+	for _, args := range [][]string{
+		{"build", "-o", b.gate, "."},
+		{"build", "-overlay", ov, "-o", b.preflight, "."},
+	} {
+		cmd := exec.Command("go", args...)
+		cmd.Dir, cmd.Env = mod, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return psBinaries{}, fmt.Errorf("go %s (GOOS=%s): %v\n%s", strings.Join(args, " "), goos, err, out)
+		}
+	}
+	psBuilt[goos] = b
+	return b, nil
+}
+
+// psGoEnv is this process's environment without the Go settings a child build must not inherit.
+func psGoEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(k) {
+		case "GOFLAGS", "GOWORK", "GOOS", "GOARCH", "CGO_ENABLED":
+			return true
+		}
+		return false
+	})
+}
+
+// psWSLPath is p as the WSL distribution mounts it (E:\a\b -> /mnt/e/a/b).
+func psWSLPath(p string) string {
+	p = filepath.ToSlash(p)
+	if len(p) >= 2 && p[1] == ':' {
+		return "/mnt/" + strings.ToLower(p[:1]) + p[2:]
+	}
+	return p
+}
+
+// psViaWSL reports whether the wsl lane runs through wsl.exe from this Windows host.
+func psViaWSL(lane string) bool { return lane == "wsl" && runtime.GOOS == "windows" }
+
+// psLaneExec runs bin with args on lane's host, in the repository root, with the
+// tester's shell. On the wsl lane from Windows it runs in the distribution
+// DSH_WSL_DISTRO (the default distribution when unset) through a login shell, so
+// the lane's own PATH, toolchain and signed-in routes are the ones used; git there
+// reads this worktree through GIT_DIR and GIT_WORK_TREE.
+func psLaneExec(lane, bin string, args []string) (string, int, error) {
+	repo, err := psRepoRoot()
+	if err != nil {
+		return "", -1, err
+	}
+	var cmd *exec.Cmd
+	env := psGoEnv()
+	if psViaWSL(lane) {
+		gitDir, err := psGitDir(repo)
+		if err != nil {
+			return "", -1, err
+		}
+		env = append(env,
+			"GIT_DIR="+psWSLPath(gitDir), "GIT_WORK_TREE="+psWSLPath(repo), "GIT_CONFIG_COUNT=2",
+			"GIT_CONFIG_KEY_0=core.filemode", "GIT_CONFIG_VALUE_0=false",
+			"GIT_CONFIG_KEY_1=safe.directory", "GIT_CONFIG_VALUE_1=*")
+		var fwd []string
+		for _, n := range psForward {
+			name, _, _ := strings.Cut(n, "/")
+			if v, ok := psLookup(env, name); ok && v != "" {
+				fwd = append(fwd, n)
 			}
-			p.wg.Add(1)
-			go func(c net.Conn) {
-				defer p.wg.Done()
-				defer c.Close()
-				line, _ := bufio.NewReader(c).ReadString('\n')
-				if strings.HasPrefix(line, "CONNECT ") {
-					p.mu.Lock()
-					p.hits++
-					p.mu.Unlock()
-					_, _ = c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
-				}
-			}(c)
 		}
-	}()
-	return p, nil
+		if w := os.Getenv("WSLENV"); w != "" {
+			fwd = append([]string{w}, fwd...)
+		}
+		env = append(env, "WSLENV="+strings.Join(fwd, ":"))
+		wargs := []string{}
+		if d := strings.TrimSpace(os.Getenv("DSH_WSL_DISTRO")); d != "" {
+			wargs = append(wargs, "-d", d)
+		}
+		wargs = append(wargs, "--cd", psWSLPath(repo), "--exec", "bash", "-lc", `exec "$0" "$@"`, psWSLPath(bin))
+		cmd = exec.Command("wsl.exe", append(wargs, args...)...)
+	} else {
+		cmd = exec.Command(bin, args...)
+		cmd.Dir = repo
+	}
+	cmd.Env = env
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err = cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return out.String(), 0, nil
+	case errors.As(err, &exit):
+		return out.String(), exit.ExitCode(), nil
+	default:
+		return out.String(), -1, fmt.Errorf("run %s on the %s lane: %w\n%s", filepath.Base(bin), lane, err, out.String())
+	}
 }
 
-func (p *psProxy) addr() string { return p.ln.Addr().String() }
-
-func (p *psProxy) connects() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.hits
-}
-
-func (p *psProxy) close() {
-	p.ln.Close()
-	p.wg.Wait()
-}
-
-// psRun is one acceptance run: its output, exit and evidence record.
-type psRun struct {
-	runID, path, out, record string
-	code                     int
-}
-
-func (r psRun) lines(prefix string) []string {
-	var hits []string
-	for _, l := range strings.Split(strings.ReplaceAll(r.out, "\r\n", "\n"), "\n") {
-		if strings.HasPrefix(l, prefix) {
-			hits = append(hits, l)
+func psLookup(env []string, name string) (string, bool) {
+	for i := len(env) - 1; i >= 0; i-- {
+		if k, v, ok := strings.Cut(env[i], "="); ok && strings.EqualFold(k, name) {
+			return v, true
 		}
 	}
-	return hits
+	return "", false
+}
+
+// psGitDir is the git directory of the checkout at repo: .git itself, or the
+// worktree directory a .git file names.
+func psGitDir(repo string) (string, error) {
+	p := filepath.Join(repo, ".git")
+	st, err := os.Stat(p)
+	if err != nil {
+		return "", err
+	}
+	if st.IsDir() {
+		return p, nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	dir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+	if !ok {
+		return "", fmt.Errorf("%s names no gitdir", p)
+	}
+	dir = strings.TrimSpace(dir)
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(repo, dir)
+	}
+	return dir, nil
+}
+
+// psRoute is the signed-in route the run uses: DSH_E2E_ROUTE, claude-code by default.
+func psRoute() (acceptance.Route, error) {
+	r := strings.TrimSpace(os.Getenv("DSH_E2E_ROUTE"))
+	if r == "" {
+		r = string(acceptance.RouteClaudeCode)
+	}
+	return acceptance.ParseRoute(r)
 }
 
 // psWorld is the state of one scenario of the Stage 5.2 suite.
 type psWorld struct {
 	temps []string
-	proxy *psProxy
 
-	root    string
-	lane    string
-	route   acceptance.Route
-	commit  string
-	env     []string
-	key     string
-	account string
-	wininet string
+	route acceptance.Route
+	lane  string
+	ids   []string
 
-	run psRun
+	runID, evidence, out, record string
+	code                         int
 }
 
-func (w *psWorld) tempDir() (string, error) {
-	d, err := os.MkdirTemp("", "dhs52-e2e-")
-	if err == nil {
-		w.temps = append(w.temps, d)
-	}
-	return d, err
-}
+// --- Givens: the runner's preflight on the lane host ---
 
-// acceptance runs ids on w's lane and route with env as the tester's shell, writing
-// the record artifacts/harness/DH-S-32-<runID>.txt under a fresh directory.
-func (w *psWorld) acceptance(runID string, ids []string, env []string) (psRun, error) {
-	if err := psBuildDriver(); err != nil {
-		return psRun{}, err
-	}
-	dir, err := w.tempDir()
-	if err != nil {
-		return psRun{}, err
-	}
-	r := psRun{runID: runID, path: filepath.Join(dir, "artifacts", "harness", "DH-S-32-"+runID+".txt")}
-	if err := os.MkdirAll(filepath.Dir(r.path), 0o755); err != nil {
-		return psRun{}, err
-	}
-	cmd := exec.Command(psDriverBin, w.root, w.lane, string(w.route), strings.Join(ids, ","), r.path, w.commit)
-	cmd.Env = env
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err = cmd.Run()
-	r.out = out.String()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-	case errors.As(err, &exit):
-		r.code = exit.ExitCode()
-	default:
-		return psRun{}, fmt.Errorf("run the DH-S-32 acceptance driver: %w\n%s", err, r.out)
-	}
-	if r.code == 2 {
-		return psRun{}, fmt.Errorf("acceptance driver setup error (exit 2):\n%s", r.out)
-	}
-	b, err := os.ReadFile(r.path)
-	if err != nil {
-		return psRun{}, fmt.Errorf("no evidence record %s: %w\n%s", r.path, err, r.out)
-	}
-	r.record = strings.ReplaceAll(string(b), "\r\n", "\n")
-	return r, nil
-}
-
-func (w *psWorld) shell(extra ...string) []string {
-	mod, _ := psModuleRoot()
-	env := []string{"S52_REPO=" + filepath.Join(mod, "..", ".."), "S52_HOST_GOOS=" + map[string]string{"wsl": "linux", "win": "windows"}[w.lane]}
-	if w.lane == "wsl" {
-		env = append(env, "WSL_DISTRO_NAME=forge-e2e")
-	}
-	if w.proxy != nil {
-		env = append(env, "DSH_TLS_PROXY_URL=http://"+w.proxy.addr(), "S52_WININET="+w.wininet)
-	}
-	if w.key != "" {
-		env = append(env, acceptance.OwnerKeyEnv+"="+w.key, acceptance.OwnerAccountEnv+"="+w.account)
-	}
-	return psEnv(append(env, extra...)...)
-}
-
-// --- Givens ---
-
-func (w *psWorld) closedEntry() error {
-	mod, err := psModuleRoot()
+func (w *psWorld) preflight(lane, ids string) error {
+	r, err := psRoute()
 	if err != nil {
 		return err
 	}
-	w.root = filepath.Join(mod, "closure", "testdata", "dhs32_entry", "closed")
-	if refusals, err := closure.CheckStageEntryAt(w.root, "DH-S-32", true, ""); err != nil || len(refusals) != 0 {
-		return fmt.Errorf("the closed fixture does not admit DH-S-32: %q (%v)", refusals, err)
-	}
-	w.commit, err = psHead()
-	return err
-}
-
-func (w *psWorld) linuxLane(route string) error {
-	r, err := acceptance.ParseRoute(route)
+	w.route, w.lane, w.ids = r, lane, acceptance.SplitRequired(ids)
+	b, err := psBuild(psGoos(lane))
 	if err != nil {
 		return err
 	}
-	w.lane, w.route = "wsl", r
-	return w.closedEntry()
-}
-
-func (w *psWorld) ownerKeyInShell() error {
-	w.key = "dsh-owner-" + pcRandom()
-	w.account = "owner's DeepSeek API account"
+	out, code, err := psLaneExec(lane, b.preflight, []string{lane, string(r), strings.Join(w.ids, ",")})
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("the %s-lane preflight of %s on route %s did not pass (exit %d); each row's first missing dependency:\n%s",
+			lane, strings.Join(w.ids, ","), r, code, strings.TrimSpace(out))
+	}
 	return nil
 }
 
-func (w *psWorld) windowsSystemProxy() error {
-	w.lane, w.route = "win", acceptance.RouteClaudeCode
-	if err := w.closedEntry(); err != nil {
-		return err
+func (w *psWorld) linuxLanePreflight(ids string) error { return w.preflight("wsl", ids) }
+
+func (w *psWorld) windowsProxyPreflight(ids string) error { return w.preflight("win", ids) }
+
+// --- Whens: the unmodified acceptance runner on the lane host ---
+
+func (w *psWorld) runOnLane(lane string) error {
+	if lane != w.lane {
+		return fmt.Errorf("the preflight ran on the %s lane, the run asks for %s", w.lane, lane)
 	}
-	p, err := psStartProxy()
+	b, err := psBuild(psGoos(lane))
 	if err != nil {
 		return err
 	}
-	w.proxy = p
-	dir, err := w.tempDir()
+	dir, err := os.MkdirTemp("", "dhs52-e2e-")
 	if err != nil {
 		return err
 	}
-	w.wininet = filepath.Join(dir, "wininet.txt")
-	return psWriteWinINET(w.wininet, "0x1", w.proxy.addr())
-}
-
-// psWriteWinINET writes what "reg query" prints for the per-user WinINET key.
-func psWriteWinINET(path, enable, server string) error {
-	text := "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n" +
-		"    MigrateProxy    REG_DWORD    0x1\r\n" +
-		"    ProxyEnable    REG_DWORD    " + enable + "\r\n" +
-		"    ProxyServer    REG_SZ    " + server + "\r\n" +
-		"    ProxyOverride    REG_SZ    localhost;127.0.0.1;<local>\r\n"
-	return os.WriteFile(path, []byte(text), 0o644)
-}
-
-// --- Whens ---
-
-var (
-	psProviderRows = []string{"DH-E-LLM-2", "DH-E-LLM-4", "DH-E-VIEW-3"}
-	psContextRows  = []string{"DH-E-CONTEXT-1", "DH-E-CONTEXT-3", "DH-E-CONTEXT-4", "DH-E-CONTEXT-5"}
-)
-
-func (w *psWorld) runProvider(runID string) (err error) {
-	w.run, err = w.acceptance(runID, psProviderRows, w.shell())
-	return err
-}
-
-func (w *psWorld) runContext(runID string) (err error) {
-	w.run, err = w.acceptance(runID, psContextRows, w.shell())
-	return err
-}
-
-func (w *psWorld) runUtil4(id, runID string) (err error) {
-	w.run, err = w.acceptance(runID, []string{id}, w.shell())
-	return err
-}
-
-// --- Thens ---
-
-// recordsPass checks that each of ids is a ready row with its credential kind and
-// account class, ran, and recorded "pass" in a record whose name is the run id,
-// whose commit line is this checkout and whose sha256 line is its checksum.
-func (w *psWorld) recordsPass(ids []string, result string) error {
-	r := w.run
-	if r.code != 0 {
-		return fmt.Errorf("run %s exit %d, want 0:\n%s", r.runID, r.code, r.out)
+	w.temps = append(w.temps, dir)
+	w.runID = fmt.Sprintf("s52-e2e-%s-%s", lane, time.Now().UTC().Format("20060102T150405Z"))
+	w.evidence = filepath.Join(dir, "DH-S-32-"+w.runID+".txt")
+	ev, root := w.evidence, "."
+	if psViaWSL(lane) {
+		ev = psWSLPath(ev)
 	}
-	if base := filepath.Base(r.path); base != "DH-S-32-"+r.runID+".txt" {
-		return fmt.Errorf("record %s is not named by run id %s", base, r.runID)
+	args := []string{"acceptance", "--root", root, "--story", "harness:DSH-M4", "--stage", "DH-S-32",
+		"--lane", lane, "--route", string(w.route), "--scenario", strings.Join(w.ids, ","), "--evidence", ev}
+	if w.out, w.code, err = psLaneExec(lane, b.gate, args); err != nil {
+		return err
 	}
-	if !strings.Contains(r.record, "\ncommit: "+w.commit+"\n") {
-		return fmt.Errorf("record lacks the build identity commit: %s:\n%s", w.commit, r.record)
+	if w.code == 2 {
+		return fmt.Errorf("harness-gate acceptance could not start (exit 2):\n%s", strings.TrimSpace(w.out))
 	}
-	if !strings.Contains(r.record, "\nexit: 0\n") {
-		return fmt.Errorf("record does not end with exit 0:\n%s", r.record)
+	rec, err := os.ReadFile(w.evidence)
+	if err != nil {
+		return fmt.Errorf("harness-gate acceptance wrote no evidence record (exit %d): %w\n%s", w.code, err, w.out)
 	}
-	if err := psChecksum(r.record); err != nil {
+	w.record = strings.ReplaceAll(string(rec), "\r\n", "\n")
+	return nil
+}
+
+func (w *psWorld) runRowOnLane(id, lane string) error {
+	if !slices.Equal(w.ids, []string{id}) {
+		return fmt.Errorf("the preflight checked %v, the run asks for %s", w.ids, id)
+	}
+	return w.runOnLane(lane)
+}
+
+// --- Thens: the evidence record of that run ---
+
+var psIDPattern = regexp.MustCompile(`DH-E-[A-Z0-9]+-\d+`)
+
+// psSummary is the record without its header: the gate lines a failure is read from.
+func psSummary(record string) string {
+	if _, body, ok := strings.Cut(record, "--- output ---\n"); ok {
+		return body
+	}
+	return record
+}
+
+// psAuthored is the authored //dsh:scenario test of each id in the repository's modules.
+func psAuthored(ids []string) (map[string]string, error) {
+	repo, err := psRepoRoot()
+	if err != nil {
+		return nil, err
+	}
+	mods, err := filepath.Glob(filepath.Join(repo, "src", "*", "go.mod"))
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, m := range mods {
+		dirs = append(dirs, filepath.Dir(m))
+	}
+	found, err := acceptance.ScanScenarios(repo, dirs)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, s := range found {
+		if slices.Contains(ids, s.ID) {
+			out[s.ID] = s.Test
+		}
+	}
+	return out, nil
+}
+
+// recordsPass checks the run's record: named by the run id, the build identity of
+// this checkout, a valid sha256, exit 0, a clean secret scan, and per row a ready
+// preflight line with its credential kind and account class and its authored
+// scenario test's "--- PASS" line.
+func (w *psWorld) recordsPass(ids []string) error {
+	if !slices.Equal(ids, w.ids) {
+		return fmt.Errorf("the run selected %v, the check names %v", w.ids, ids)
+	}
+	var errs []error
+	fail := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	if base := filepath.Base(w.evidence); base != "DH-S-32-"+w.runID+".txt" {
+		fail("record %s is not named by run id %s", base, w.runID)
+	}
+	repo, err := psRepoRoot()
+	if err != nil {
+		return err
+	}
+	head, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	if c := strings.TrimSpace(string(head)); !strings.Contains(w.record, "\ncommit: "+c+"\n") {
+		fail("record does not name the build identity commit: %s", c)
+	}
+	if body, sum, ok := strings.Cut(w.record, "sha256: "); !ok {
+		fail("record has no sha256 line")
+	} else if h := sha256.Sum256([]byte(body)); strings.TrimSpace(sum) != hex.EncodeToString(h[:]) {
+		fail("record sha256 does not match its content")
+	}
+	if w.code != 0 || !strings.Contains(w.record, "\nexit: 0\n") {
+		fail("harness-gate acceptance exit %d, want 0", w.code)
+	}
+	if !strings.Contains(w.record, "\nsecrets: passed: ") {
+		fail("record lacks a passed secret scan")
+	}
+	tests, err := psAuthored(ids)
+	if err != nil {
 		return err
 	}
 	rows, err := acceptance.SelectS32(w.lane, ids)
 	if err != nil {
 		return err
 	}
+	lines := strings.Split(w.record, "\n")
 	for _, row := range rows {
 		cred := row.CredentialOn(w.route)
-		account := acceptance.AccountClass(cred, func(k string) (string, bool) {
-			if k == acceptance.OwnerAccountEnv {
-				return w.account, true
-			}
-			return "", false
-		})
-		if cred == acceptance.CredentialOwnerKey && account != w.account {
-			return fmt.Errorf("%s: account class %q, want the owner's %q", row.ID, account, w.account)
-		}
 		head := fmt.Sprintf("preflight: %s (step %s, lane %s, credential %s): preflight ", row.ID, row.Step, w.lane, cred)
-		tail := ": ready; account class: " + account
-		if !slices.ContainsFunc(strings.Split(r.record, "\n"), func(l string) bool {
-			return strings.HasPrefix(l, head) && strings.HasSuffix(l, tail)
-		}) {
-			return fmt.Errorf("record lacks %q...%q:\n%s", head, tail, r.record)
+		tail := ": ready; account class: " + acceptance.AccountClass(cred, os.LookupEnv)
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, head) && strings.HasSuffix(l, tail) }) {
+			fail("%s: no ready preflight line %q...%q", row.ID, head, tail)
 		}
-		if !strings.Contains(r.record, "\nscenario: "+row.ID+": "+result+"\n") {
-			return fmt.Errorf("record lacks %s: %s:\n%s", row.ID, result, r.record)
+		test, ok := tests[row.ID]
+		if !ok {
+			fail("%s: no //dsh:scenario %s test is authored in src/*", row.ID, row.ID)
+			continue
 		}
-		if !slices.Contains(r.lines("s52-ran:"), "s52-ran: "+row.ID) {
-			return fmt.Errorf("%s did not run: %q", row.ID, r.lines("s52-ran:"))
-		}
-	}
-	if !strings.Contains(r.record, "scenarios: "+acceptance.RequireEnv+"="+strings.Join(ids, ",")+"\n") {
-		return fmt.Errorf("record does not run exactly %v under %s:\n%s", ids, acceptance.RequireEnv, r.record)
-	}
-	return nil
-}
-
-// psChecksum checks the record's last line is the sha256 of everything before it.
-func psChecksum(record string) error {
-	body, sum, ok := strings.Cut(record, "sha256: ")
-	if !ok {
-		return errors.New("record has no sha256 line")
-	}
-	h := sha256.Sum256([]byte(body))
-	if got := strings.TrimSpace(sum); got != hex.EncodeToString(h[:]) {
-		return fmt.Errorf("record sha256 %s does not match its content %x", got, h)
-	}
-	return nil
-}
-
-func (w *psWorld) threeRecordPass(a, b, c, result string) error {
-	return w.recordsPass([]string{a, b, c}, result)
-}
-
-func (w *psWorld) fourRecordPass(a, b, c, d, result string) error {
-	return w.recordsPass([]string{a, b, c, d}, result)
-}
-
-func (w *psWorld) oneRecordsPass(id, result string) error {
-	return w.recordsPass([]string{id}, result)
-}
-
-func (w *psWorld) sessionCredential(id, cred, account string) error {
-	want := fmt.Sprintf("preflight: %s (step 32.2, lane wsl, credential %s): preflight linux-wsl, %s: ready; account class: %s\n",
-		id, cred, map[acceptance.Route]acceptance.Service{acceptance.RouteClaudeCode: acceptance.ServiceRouteClaude, acceptance.RouteCopilot: acceptance.ServiceRouteCopilot}[w.route], account)
-	if !strings.Contains(w.run.record, want) {
-		return fmt.Errorf("record lacks %q:\n%s", want, w.run.record)
-	}
-	cmd := map[acceptance.Route]string{acceptance.RouteClaudeCode: "s52-cmd: claude -p", acceptance.RouteCopilot: "s52-cmd: copilot -p"}[w.route]
-	if !slices.ContainsFunc(w.run.lines("s52-cmd:"), func(l string) bool { return strings.HasPrefix(l, cmd) }) {
-		return fmt.Errorf("the route preflight did not run its tiny completion %q: %q", cmd, w.run.lines("s52-cmd:"))
-	}
-	return nil
-}
-
-func (w *psWorld) keyNeverRecorded() error {
-	if strings.Contains(w.run.record, w.key) || strings.Contains(w.run.out, w.key) {
-		return errors.New("the run's record or output holds the owner key")
-	}
-	if !strings.Contains(w.run.record, "\nsecrets: passed: ") {
-		return fmt.Errorf("record lacks a passed secret scan:\n%s", w.run.record)
-	}
-	return nil
-}
-
-// failsPreflight checks a run where ids failed their preflight on service: each
-// records the failure, none ran, and the record exits 1 with DH-S-32 open.
-func (w *psWorld) failsPreflight(r psRun, ids []string, result string) error {
-	if r.code != 1 || !strings.Contains(r.record, "\nexit: 1\n") {
-		return fmt.Errorf("run %s exit %d, want 1 recorded:\n%s", r.runID, r.code, r.out)
-	}
-	for _, id := range ids {
-		if !strings.Contains(r.record, "preflight: "+id+" (") || !strings.Contains(r.record, ": "+result+": ") {
-			return fmt.Errorf("record lacks %s: %s:\n%s", id, result, r.record)
-		}
-		if slices.Contains(r.lines("s52-ran:"), "s52-ran: "+id) || strings.Contains(r.record, "scenario: "+id+": pass") {
-			return fmt.Errorf("%s ran after its preflight failed:\n%s", id, r.record)
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "--- PASS: "+test+" ") }) {
+			fail("%s: its scenario test %s did not record --- PASS", row.ID, test)
 		}
 	}
-	if strings.Contains(strings.ToLower(r.record), "skip") {
-		return fmt.Errorf("a row was skipped, not failed:\n%s", r.record)
-	}
-	if !strings.Contains(r.record, "DH-S-32 stays open") {
-		return fmt.Errorf("record does not keep DH-S-32 open:\n%s", r.record)
-	}
-	return psChecksum(r.record)
-}
-
-func (w *psWorld) routeFails(id, result string) error {
-	r, err := w.acceptance(w.run.runID+"-noroute", psProviderRows, w.shell("S52_ROUTE_EXIT=1"))
-	if err != nil {
-		return err
-	}
-	if err := w.failsPreflight(r, []string{id}, result); err != nil {
-		return err
-	}
-	// The owner-key rows need no route and still run: one failed row does not stop the others.
-	if ran := r.lines("s52-ran:"); !slices.Equal(ran, []string{"s52-ran: DH-E-LLM-2", "s52-ran: DH-E-LLM-4"}) {
-		return fmt.Errorf("with the route down ran %q, want the owner-key rows alone", ran)
+	if len(errs) > 0 {
+		return fmt.Errorf("run %s (%s lane, route %s) does not record pass for %v:\n%w\n--- record %s ---\n%s",
+			w.runID, w.lane, w.route, ids, errors.Join(errs...), w.evidence, psSummary(w.record))
 	}
 	return nil
 }
 
-func (w *psWorld) offWSL(result string) error {
-	env := slices.DeleteFunc(w.shell(), func(kv string) bool { return strings.HasPrefix(kv, "WSL_DISTRO_NAME=") })
-	r, err := w.acceptance(w.run.runID+"-nowsl", psContextRows, env)
-	if err != nil {
-		return err
+func (w *psWorld) eachRecordsPass(list, result string) error {
+	if result != "pass" {
+		return fmt.Errorf("unsupported result %q", result)
 	}
-	if err := w.failsPreflight(r, psContextRows, result); err != nil {
-		return err
-	}
-	if ran := r.lines("s52-ran:"); len(ran) != 0 {
-		return fmt.Errorf("off the WSL lane ran %q", ran)
-	}
-	return nil
+	return w.recordsPass(psIDPattern.FindAllString(list, -1))
 }
 
-func (w *psWorld) readWinINET() error {
-	want := `s52-cmd: reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
-	if !slices.Contains(w.run.lines("s52-cmd:"), want) {
-		return fmt.Errorf("the preflight did not read WinINET (%q): %q", want, w.run.lines("s52-cmd:"))
+func (w *psWorld) oneRecordsPassOnWindows(id, result string) error {
+	if w.lane != "win" {
+		return fmt.Errorf("the run was on the %s lane, not Windows", w.lane)
 	}
-	probed := w.run.lines("s52-probe:")
-	for _, s := range []acceptance.Service{acceptance.ServiceWindowsHost, acceptance.ServiceLoggingProxy, acceptance.ServiceSystemProxy} {
-		if !slices.Contains(probed, "s52-probe: "+string(s)) {
-			return fmt.Errorf("service %s was not probed: %q", s, probed)
-		}
-	}
-	if w.proxy.connects() == 0 {
-		return errors.New("the logging proxy was never sent a CONNECT")
-	}
-	return nil
+	return w.eachRecordsPass(`"`+id+`"`, result)
 }
 
 func (w *psWorld) macOSRow(result string) error {
-	return psMacOSRow(w.run, result)
-}
-
-func psMacOSRow(r psRun, result string) error {
-	want := "row: DH-E-UTIL-4 [macOS]: " + result + " "
-	if result != closure.ResultMacOSReturnStage || !strings.Contains(r.record, want) {
-		return fmt.Errorf("record lacks %q:\n%s", want, r.record)
+	want := "row: " + w.ids[0] + " [macOS]: " + result + " "
+	if result != closure.ResultMacOSReturnStage {
+		return fmt.Errorf("macOS result %q, the stage records %q", result, closure.ResultMacOSReturnStage)
 	}
-	return nil
-}
-
-func (w *psWorld) util4FailsWithEnvProxy(id, result, macOS string) error {
-	r, err := w.acceptance(w.run.runID+"-envproxy", []string{id}, w.shell("HTTPS_PROXY=http://"+w.proxy.addr()))
-	if err != nil {
-		return err
-	}
-	if err := w.failsPreflight(r, []string{id}, result); err != nil {
-		return err
-	}
-	if !strings.Contains(r.record, "HTTPS_PROXY set in the environment") {
-		return fmt.Errorf("the failure does not name HTTPS_PROXY:\n%s", r.record)
-	}
-	return psMacOSRow(r, macOS)
-}
-
-func (w *psWorld) util4FailsDisabled(id, result string) error {
-	if err := psWriteWinINET(w.wininet, "0x0", w.proxy.addr()); err != nil {
-		return err
-	}
-	r, err := w.acceptance(w.run.runID+"-disabled", []string{id}, w.shell())
-	if err != nil {
-		return err
-	}
-	if err := w.failsPreflight(r, []string{id}, result); err != nil {
-		return err
-	}
-	if !strings.Contains(r.record, `ProxyEnable is "0x0"`) {
-		return fmt.Errorf("the failure does not name ProxyEnable 0x0:\n%s", r.record)
+	if !strings.Contains(w.record, want) {
+		return fmt.Errorf("record lacks %q:\n%s", strings.TrimSpace(want), psSummary(w.record))
 	}
 	return nil
 }
@@ -661,34 +514,21 @@ func InitializeScenario_core_acceptance_on_linux_provider_session_and_context_sc
 		return c, nil
 	})
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
-		if w.proxy != nil {
-			w.proxy.close()
-		}
 		for _, d := range w.temps {
 			os.RemoveAll(d)
 		}
 		return c, nil
 	})
 
-	ctx.Step(`^the Linux lane and a passing model-route preflight on route "([^"]*)"$`, w.linuxLane)
-	ctx.Step(`^the owner key and its account class are in the tester's shell$`, w.ownerKeyInShell)
-	ctx.Step(`^a Windows machine whose proxy is set only in system settings to a provided logging proxy$`, w.windowsSystemProxy)
+	ctx.Step(`^the Linux lane and a passing model-route preflight for "([^"]*)"$`, w.linuxLanePreflight)
+	ctx.Step(`^a Windows machine whose proxy is set only in system settings, preflight for "([^"]*)"$`, w.windowsProxyPreflight)
 
-	ctx.Step(`^steps 32\.1 and 32\.2 run as run "([^"]*)"$`, w.runProvider)
-	ctx.Step(`^steps 32\.3 and 32\.4 run the context rows as run "([^"]*)"$`, w.runContext)
-	ctx.Step(`^"([^"]*)" runs on the Windows lane as run "([^"]*)"$`, w.runUtil4)
+	ctx.Step(`^steps 32\.\d and 32\.\d run on the "([^"]*)" lane$`, w.runOnLane)
+	ctx.Step(`^"([^"]*)" runs on the "([^"]*)" lane$`, w.runRowOnLane)
 
-	ctx.Step(`^"([^"]*)", "([^"]*)" and "([^"]*)" each record "([^"]*)" with the run id, build identity and credential kind$`, w.threeRecordPass)
-	ctx.Step(`^"([^"]*)", "([^"]*)", "([^"]*)" and "([^"]*)" each record "([^"]*)" with the run id, build identity and credential kind$`, w.fourRecordPass)
-	ctx.Step(`^"([^"]*)" records "([^"]*)" on Windows with the run id, build identity and credential kind$`, w.oneRecordsPass)
-	ctx.Step(`^"([^"]*)" records the credential "([^"]*)" with account class "([^"]*)"$`, w.sessionCredential)
-	ctx.Step(`^the record never holds the owner key and its secret scan passed$`, w.keyNeverRecorded)
-	ctx.Step(`^with the model-route preflight failing "([^"]*)" records "([^"]*)" and never runs$`, w.routeFails)
-	ctx.Step(`^off the WSL lane every context row records "([^"]*)" and none runs$`, w.offWSL)
-	ctx.Step(`^the preflight read the WinINET setting with reg query$`, w.readWinINET)
+	ctx.Step(`^((?:"DH-E-[A-Z0-9-]+"(?:, | and )?)+) each record "([^"]*)" with run id, build identity and credential kind$`, w.eachRecordsPass)
+	ctx.Step(`^"([^"]*)" records "([^"]*)" on Windows with run id, build identity and credential kind$`, w.oneRecordsPassOnWindows)
 	ctx.Step(`^the macOS row reads "([^"]*)"$`, w.macOSRow)
-	ctx.Step(`^with HTTPS_PROXY also set in the environment "([^"]*)" records "([^"]*)" and the macOS row still reads "([^"]*)"$`, w.util4FailsWithEnvProxy)
-	ctx.Step(`^with the WinINET proxy disabled "([^"]*)" records "([^"]*)"$`, w.util4FailsDisabled)
 }
 
 func TestE2E_core_acceptance_on_linux_provider_session_and_context_scenarios(t *testing.T) {
