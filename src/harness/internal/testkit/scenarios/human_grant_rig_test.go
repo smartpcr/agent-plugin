@@ -51,6 +51,13 @@ type grantRig struct {
 
 func newGrantRig(t *testing.T, promptVar string) *grantRig {
 	t.Helper()
+	return newGrantRigOn(t, claudeCodeRoute, promptVar)
+}
+
+// newGrantRigOn is newGrantRig on route r with the layer texts extra stacked
+// over DSH_SCENARIO_HUMAN6_LAYER (DH-E-SUBAGENT-3 mounts the subagent tool).
+func newGrantRigOn(t *testing.T, r clientRoute, promptVar string, extra ...string) *grantRig {
+	t.Helper()
 	layerT := need(t, "DSH_SCENARIO_HUMAN6_LAYER", "a web layer over {route} and {model} that makes that client route a new session's route")
 	prompt := need(t, promptVar, "a prompt over {path} that makes the model write one file at {path}")
 	logT := need(t, "DSH_SCENARIO_HUMAN2_LOG", "a command that prints {session}'s decisions and grants (human2-log)")
@@ -58,7 +65,6 @@ func newGrantRig(t *testing.T, promptVar string) *grantRig {
 	if err != nil {
 		t.Fatalf("DSH_SCENARIO_HUMAN6_BOUND: %v", err)
 	}
-	r := claudeCodeRoute
 	dir := t.TempDir()
 	g := &grantRig{route: r, bin: dshBinary(t), home: filepath.Join(dir, "home"), prompt: prompt, logT: logT, bound: bound,
 		s: filepath.Join(dir, "S"), o: filepath.Join(dir, "O")}
@@ -69,7 +75,11 @@ func newGrantRig(t *testing.T, promptVar string) *grantRig {
 		}
 	}
 	layer := expand(layerT, map[string]string{"route": r.ID, "model": r.model(t)})
-	g.args = []string{"--home", g.home, "--layer", writeLayer(t, layer), "--layer", writeLayer(t, s19NoOpen), "web"}
+	g.args = []string{"--home", g.home, "--layer", writeLayer(t, layer)}
+	for _, x := range extra {
+		g.args = append(g.args, "--layer", writeLayer(t, x))
+	}
+	g.args = append(g.args, "--layer", writeLayer(t, s19NoOpen), "web")
 	g.driver = launcher.Build(t, filepath.Join(repositoryRoot(t), "src", "harness"),
 		"./internal/testkit/scenariodriver/cmd/dsh-scenario-driver", "testhook", "e2e")
 	if g.lang = g.classify(t, http.StatusNoContent, "").Lang; g.lang == "" {
@@ -176,6 +186,7 @@ func (g *grantRig) write(t *testing.T, dir, name string) string {
 
 // pageApproval is one approval of a session page (ui/interaction): its
 // interaction id, the call it gates, its state and outcome, its sandbox mode,
+// the asking agent and, for a subagent's approval, the root it is listed via,
 // its text and its form's action.
 type pageApproval struct {
 	ID      string `json:"id"`
@@ -183,6 +194,8 @@ type pageApproval struct {
 	State   string `json:"state"`
 	Outcome string `json:"outcome"`
 	Mode    string `json:"mode"`
+	Agent   string `json:"agent"`
+	Via     string `json:"via"`
 	Text    string `json:"text"`
 	Action  string `json:"action"`
 }
@@ -579,7 +592,7 @@ const chromiumApprovals = `Array.from(document.querySelectorAll('section.ia:not(
   const fact = (n) => ((s.querySelector('dd[data-fact="' + n + '"]') || {}).textContent || '').trim();
   const f = s.querySelector('form');
   return { id: s.dataset.iid, state: s.dataset.state, outcome: s.dataset.outcome || '', call: fact('call'), mode: fact('mode'),
-    text: s.textContent, action: f ? f.getAttribute('action') : '' };
+    agent: fact('agent'), via: fact('via'), text: s.textContent, action: f ? f.getAttribute('action') : '' };
 })`
 
 // chromiumPostRaw posts the form body %[3]s to %[1]s from the page with its
