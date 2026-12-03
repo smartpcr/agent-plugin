@@ -294,6 +294,7 @@ func TestOverflowRepairedOnceAndFailsClosedWithoutSummariser(t *testing.T) {
 	if len(msgs) == 0 || len(ofType(inRun(evs, attempts[0].Seq, msgs[len(msgs)-1].Seq), "step/start")) != 0 {
 		t.Error("the retry after the overflow is not a settled message in the same step")
 	}
+	llmKeyAbsent(t, h, session, key)
 	kill(t, h)
 
 	h2 := start(fmt.Sprintf("revoked-%d", time.Now().UnixNano()))
