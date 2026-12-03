@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 
-	skilltool "github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
@@ -88,14 +87,18 @@ type Options struct {
 	Service func() (office.Service, bool)
 	// Store keeps page images as attachments; false refuses a render.
 	Store func() (*attachments.Store, bool)
-	// Catalogue says whether a route accepts images; nil accepts none.
+	// Catalogue says whether a route accepts images, and its image budget;
+	// nil accepts none.
 	Catalogue func() *llm.Catalogue
-	// History is the visible messages of a session live here; false leaves
-	// the tools undeclared.
-	History func(session.ID) ([]vocab.Message, bool)
+	// Loaded is the skills the log of a session live here records as loaded
+	// (the office.active fold); nil leaves the tools undeclared.
+	Loaded func(context.Context, session.ID) ([]string, error)
 	// ActivationSkills are the skills whose load declares the tools; empty is
 	// DefaultActivationSkills.
 	ActivationSkills []string
+	// Limits bound office_render's images, below the rasteriser's own and the
+	// model's image budget; a zero field is the rasteriser's default.
+	Limits office.ImageLimits
 }
 
 // Set is the three tools over Options.
@@ -109,24 +112,43 @@ func New(o Options) *Set {
 	return &Set{o: o}
 }
 
-// Active is office.active for t: the session has loaded (through the skill
-// tool, or a user invocation) a skill named in ActivationSkills. It is read
-// from the session's history, so a resumed or forked session needs no other
-// record.
+// Active is office.active for t: the session's log records a load (through
+// the skill tool, or a user invocation) of a skill named in ActivationSkills.
+// The fold reads the log, so a compaction, a resume or a fork keeps it.
 func (s *Set) Active(t htools.Target) (bool, error) {
-	if s.o.History == nil {
+	if s.o.Loaded == nil {
 		return false, nil
 	}
-	ms, ok := s.o.History(t.Agent.Session)
-	if !ok {
-		return false, nil
+	names, err := s.o.Loaded(context.Background(), t.Agent.Session)
+	if err != nil {
+		return false, err
 	}
-	for _, l := range skilltool.LoadedOn(ms) {
-		if slices.Contains(s.o.ActivationSkills, l.Name) {
+	for _, n := range names {
+		if slices.Contains(s.o.ActivationSkills, n) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// SectionName is the Office section of the system prompt.
+const SectionName = "office-tools"
+
+// SectionText is the Office section, in the prompt while office.active.
+const SectionText = "Office documents: office_render shows pages of a Word document, spreadsheet, presentation or PDF " +
+	"as images; choose pages (\"1-3,7\") and a dpi, since every page image counts against this model's image budget. " +
+	"office_convert writes a converted copy (pdf, docx, odt, rtf, xlsx, ods, csv, pptx, odp) to an output path, and " +
+	"office_recalculate writes a workbook with every formula recalculated; neither replaces an existing file unless " +
+	"overwrite is set. They need LibreOffice: when one answers office/unavailable, tell the user and do not substitute " +
+	"another converter."
+
+// Section is the Office section's text for t: SectionText while Active, else
+// empty, which leaves the section out.
+func (s *Set) Section(t htools.Target) (string, error) {
+	if ok, err := s.Active(t); err != nil || !ok {
+		return "", err
+	}
+	return SectionText, nil
 }
 
 // Declarations are the three tools, each declared only while Active. With no
@@ -179,7 +201,8 @@ func (s *Set) Render(ctx context.Context, in RenderIn, run htools.Run) (htools.C
 	if err != nil {
 		return htools.Content{}, err
 	}
-	if !s.acceptsImages(run) {
+	budget, ok := s.imageBudget(run)
+	if !ok {
 		return htools.Content{}, herr.New(office.ReasonNoImageInput,
 			"office_render returns images and this conversation's model does not accept image input; use office_convert instead")
 	}
@@ -201,11 +224,14 @@ func (s *Set) Render(ctx context.Context, in RenderIn, run htools.Run) (htools.C
 		return htools.Content{}, herr.Wrap(office.ReasonFailed, err, "preparing page images")
 	}
 	defer os.RemoveAll(dir)
-	imgs, r, err := svc.Images(ctx, src, pages, in.DPI, dir)
+	// The model's image count bounds the export; its edge and byte budget
+	// bound each admitted image, which admission downscales to fit.
+	imgs, r, err := svc.Images(ctx, src, pages, in.DPI, dir, s.o.Limits.Narrow(office.ImageLimits{MaxImages: budget.MaxImages}))
 	if err != nil {
 		return htools.Content{}, err
 	}
 	defer r.Release()
+	admit := admission(budget)
 
 	dpi := in.DPI
 	if dpi == 0 {
@@ -213,31 +239,55 @@ func (s *Set) Render(ctx context.Context, in RenderIn, run htools.Run) (htools.C
 	}
 	parts := []vocab.Part{vocab.TextPart(fmt.Sprintf("Rendered %d of %d page(s) of %s at %d dpi.%s", len(imgs), r.Pages(), src.Key, dpi, report(r)))}
 	stem := strings.TrimSuffix(filepath.Base(src.Key), filepath.Ext(src.Key))
+	var saved []string
 	for _, im := range imgs {
 		data, err := os.ReadFile(im.Path)
 		if err != nil {
 			return htools.Content{}, herr.Wrap(office.ReasonFailed, err, "reading a page image")
 		}
-		a, err := attachments.AdmitImage(ctx, data, attachments.DefaultImageLimits)
+		a, err := attachments.AdmitImage(ctx, data, admit)
 		if err != nil {
 			return htools.Content{}, err
+		}
+		if budget.MaxBytes > 0 && int64(len(a.Data)) > budget.MaxBytes {
+			return htools.Content{}, herr.Newf(office.ReasonOutputTooLarge,
+				"page %d is %d bytes as an image, over this model's %d: lower dpi", im.Page, len(a.Data), budget.MaxBytes)
 		}
 		name := fmt.Sprintf("%s-page-%d.png", stem, im.Page)
 		ir, err := store.SaveAdmitted(ctx, name, a)
 		if err != nil {
 			return htools.Content{}, err
 		}
-		label := fmt.Sprintf("Page %d (%dx%d)", im.Page, im.Width, im.Height)
+		label := fmt.Sprintf("Page %d (%dx%d)", im.Page, ir.Width, ir.Height)
 		if in.SaveDir != "" {
 			out, err := s.write(ctx, c, filepath.Join(in.SaveDir, name), data, false)
 			if err != nil {
-				return htools.Content{}, err
+				if len(saved) == 0 {
+					return htools.Content{}, err
+				}
+				return htools.Content{}, herr.Wrap(office.ReasonFailed, err,
+					fmt.Sprintf("saving page %d failed; the pages before it were saved as %s", im.Page, strings.Join(saved, ", ")))
 			}
+			saved = append(saved, out.Target.Display)
 			label += ", saved as " + out.Target.Display
 		}
 		parts = append(parts, vocab.TextPart(label), vocab.ImagePart(ir.MediaType, ir.Ref.String()))
 	}
 	return htools.Content{Parts: parts}, nil
+}
+
+// admission is the attachment store's image limits lowered to the model's
+// budget: a longer edge or a larger encoding is downscaled at admission.
+func admission(b llm.ImageBudget) attachments.ImageLimits {
+	l := attachments.DefaultImageLimits
+	if b.MaxEdge > 0 && b.MaxEdge < l.MaxLongEdge {
+		l.MaxLongEdge = b.MaxEdge
+		l.BudgetPixels = min(l.BudgetPixels, int64(b.MaxEdge)*int64(b.MaxEdge))
+	}
+	if b.MaxBytes > 0 && b.MaxBytes < int64(l.TargetBytes) {
+		l.TargetBytes = int(b.MaxBytes)
+	}
+	return l
 }
 
 // Convert converts the input to in.Format and writes it to in.Output.
@@ -364,19 +414,19 @@ func (s *Set) store() (*attachments.Store, bool) {
 	return st, ok && st != nil
 }
 
-// acceptsImages reports whether the model of run's step declares image input;
-// with no step target or no catalogue nothing does.
-func (s *Set) acceptsImages(run htools.Run) bool {
+// imageBudget is the image budget of the model of run's step, false when it
+// accepts no image; with no step target or no catalogue none does.
+func (s *Set) imageBudget(run htools.Run) (llm.ImageBudget, bool) {
 	t, ok := run.Target()
 	if !ok || s.o.Catalogue == nil || t.Model.Route == "" {
-		return false
+		return llm.ImageBudget{}, false
 	}
 	cat := s.o.Catalogue()
 	if cat == nil {
-		return false
+		return llm.ImageBudget{}, false
 	}
 	e, err := cat.Lookup(t.Model.Route)
-	return err == nil && e.Images.Accepts()
+	return e.Images, err == nil && e.Images.Accepts()
 }
 
 // report is r's missing fonts and engine, as sentences.
@@ -414,11 +464,13 @@ func ParsePages(sel string) ([]int, error) {
 				return nil, bad
 			}
 		}
-		if len(out)+b-a+1 > maxPages {
+		// b >= a >= 1, so b-a cannot overflow, and the bound is checked before
+		// the range is expanded.
+		if b-a >= maxPages-len(out) {
 			return nil, herr.Newf(office.ReasonOutputTooLarge, "pages %q selects more than %d pages", sel, maxPages)
 		}
-		for n := a; n <= b; n++ {
-			out = append(out, n)
+		for n := range b - a + 1 {
+			out = append(out, a+n)
 		}
 	}
 	return out, nil

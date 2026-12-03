@@ -25,14 +25,7 @@ const (
 )
 
 // Limits bound one Images call (office.tools configuration).
-type Limits struct {
-	MaxImages         int   `json:"maxImages,omitempty"`
-	MaxImagePixels    int64 `json:"maxImagePixels,omitempty"`
-	MaxImageDimension int   `json:"maxImageDimension,omitempty"`
-	// MaxImageBytes bounds the decoded RGBA bytes of all images together, and
-	// the PNG files written.
-	MaxImageBytes int64 `json:"maxImageBytes,omitempty"`
-}
+type Limits = office.ImageLimits
 
 // The default limits.
 const (
@@ -44,7 +37,7 @@ const (
 	DefaultMaxPDFBytes = 100 << 20
 )
 
-func (l Limits) withDefaults() Limits {
+func withDefaults(l Limits) Limits {
 	if l.MaxImages <= 0 {
 		l.MaxImages = DefaultMaxImages
 	}
@@ -70,7 +63,7 @@ type Planned struct {
 // is rendered: pages (1-based, no repeats; none means every page) at dpi (0
 // means DefaultDPI). Nothing is truncated: a selection over a limit fails.
 func Plan(sizes []Size, pages []int, dpi int, l Limits) ([]Planned, error) {
-	l = l.withDefaults()
+	l = withDefaults(l)
 	if dpi == 0 {
 		dpi = DefaultDPI
 	}
@@ -141,12 +134,13 @@ func New(o Options) (*Rasterizer, error) {
 	if o.MaxPDFBytes <= 0 {
 		o.MaxPDFBytes = DefaultMaxPDFBytes
 	}
-	return &Rasterizer{exp: o.Exporter, limits: o.Limits.withDefaults(), maxBytes: o.MaxPDFBytes}, nil
+	return &Rasterizer{exp: o.Exporter, limits: withDefaults(o.Limits), maxBytes: o.MaxPDFBytes}, nil
 }
 
 // Images renders pages of the PDF at pdf into a fresh directory under dir,
-// removed again when the call fails.
-func (r *Rasterizer) Images(ctx context.Context, pdf, dir string, pages []int, dpi int) (imgs []office.Image, err error) {
+// removed again when the call fails. lim narrows r's limits for this call.
+func (r *Rasterizer) Images(ctx context.Context, pdf, dir string, pages []int, dpi int, lim office.ImageLimits) (imgs []office.Image, err error) {
+	limits := r.limits.Narrow(lim)
 	b, err := readBounded(pdf, r.maxBytes)
 	if err != nil {
 		return nil, err
@@ -155,7 +149,7 @@ func (r *Rasterizer) Images(ctx context.Context, pdf, dir string, pages []int, d
 	if err != nil {
 		return nil, herr.Newf(office.ReasonInvalidDocument, "cannot read the page sizes of %q: %v", filepath.Base(pdf), err)
 	}
-	plan, err := Plan(sizes, pages, dpi, r.limits)
+	plan, err := Plan(sizes, pages, dpi, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -183,8 +177,8 @@ func (r *Rasterizer) Images(ctx context.Context, pdf, dir string, pages []int, d
 		if err != nil {
 			return nil, err
 		}
-		if total += img.Size; total > r.limits.MaxImageBytes {
-			return nil, herr.Newf(office.ReasonOutputTooLarge, "the page images exceed %d bytes", r.limits.MaxImageBytes)
+		if total += img.Size; total > limits.MaxImageBytes {
+			return nil, herr.Newf(office.ReasonOutputTooLarge, "the page images exceed %d bytes", limits.MaxImageBytes)
 		}
 		imgs = append(imgs, img)
 	}

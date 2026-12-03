@@ -234,6 +234,44 @@ func TestFakeSoffice(t *testing.T) {
 		gone(t, record)
 	})
 
+	// Unloading the engine mid-conversion: Close cancels the run, waits for
+	// soffice to be gone, and then refuses new work, so the profiles can go.
+	t.Run("closing cancels and waits for a running conversion", func(t *testing.T) {
+		home := t.TempDir()
+		e, _, record := engine(t, fakesoffice.Options{Sleep: time.Minute}, soffice.Options{Home: home, Timeout: time.Minute})
+		in := scratch(t, "source.docx")
+		answered := make(chan error, 1)
+		ran := make(chan struct{})
+		t.Cleanup(func() { <-ran })
+		go func() {
+			defer close(ran)
+			answered <- e.ToPDF(context.Background(), in, filepath.Join(filepath.Dir(in), "out.pdf"))
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		if procwait.Poll(ctx, func() bool { b, _ := os.ReadFile(record); return strings.Contains(string(b), "convert ") }) != nil {
+			t.Fatal("the conversion never started")
+		}
+		e.Close()
+		select {
+		case err := <-answered:
+			if err == nil {
+				t.Fatal("a conversion cut short by Close succeeded")
+			}
+		default:
+			t.Fatal("Close returned before the running conversion did")
+		}
+		gone(t, record)
+		if err := os.RemoveAll(home); err != nil {
+			t.Fatalf("removing the profiles after Close: %v", err)
+		}
+		err := e.ToPDF(t.Context(), in, filepath.Join(filepath.Dir(in), "again.pdf"))
+		if herr.Kind(err) != office.ReasonUnavailable {
+			t.Fatalf("ToPDF after Close = %v, want %s", err, office.ReasonUnavailable)
+		}
+		e.Close()
+	})
+
 	t.Run("a failing soffice logs a bounded tail and returns a stable error", func(t *testing.T) {
 		var logged bytes.Buffer
 		e, _, record := engine(t, fakesoffice.Options{Exit: 3, Noise: 256 << 10},

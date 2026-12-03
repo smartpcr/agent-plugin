@@ -5,9 +5,10 @@ Closure status: open
 Evidence record of impl.md DH-S-36 for story `harness:DSH-M4`, implementation-plan Stage 6.7 (Office
 Documents through LibreOffice, steps 36.1 to 36.5). The work is on branch
 `ws/harness-DSH-M4/phase-connectors-plugins-credentials-and-operations-stage-office-documents-through-libreoffice`
-and is not merged. Every step is built and its stage-owned checks pass, so H-11 is closed (struck below).
-DH-S-36 stays `open` in `test/harness/acceptance-index.yaml` until the manual checks, the local lanes on
-the merge commit and the security review of the confinement wiring are recorded (open items).
+and is not merged. Steps 36.1 to 36.4 are implemented and their stage-owned checks pass locally (results
+below). The Office skills ship, so H-11 is closed (struck below). Step 36.5 is not complete: DH-S-36 stays
+`open` in `test/harness/acceptance-index.yaml` and is not set `built` until the manual checks, the local
+lanes on the merge commit and the security review of the confinement wiring are recorded (open items).
 
 **Kind.** Build, P1. Entry: DH-S-25 (skills) and DH-S-34 (plugin-provided skills, H-12).
 
@@ -18,8 +19,8 @@ the merge commit and the security review of the confinement wiring are recorded 
 | 36.1 | DH-D-MEDIA-1 (C142) | built | `internal/media/office` contract and `office/core`: admission (`MaxConcurrent`, `MaxQueued`, input and output size), one job per source version shared by concurrent callers, LRU cache of kept results, missing-font report (`FontsIncomplete` when the scan was cut short), engine freshness probed after admission; the engine is looked up at each call, so a service mounted before its engine, or an engine replaced or unloaded, is followed |
 | 36.2 | DH-D-MEDIA-2 (C142) | built | `office/soffice`: discovery (configured path, PATH, platform locations), minimum version 7.0.0, `office.StatusChanged` published on every change, headless runs under the sandbox plan through `world/subprocess` with a bounded output tail, a private profile per run, the process tree awaited; a missing LibreOffice is `office/unavailable` naming `soffice` (M4-C-17) |
 | 36.3 | DH-D-MEDIA-3 (C142) | built | `office/raster`: page sizes from the PDF page tree (object streams included), every limit (count, side, pixels, bytes, dpi 24-600) checked before any engine run; one page cut to PDF then drawn to PNG per page (LibreOffice 7.4 or later); each PNG's size checked. No embedded PDF rasteriser (owner default) |
-| 36.4 | DH-D-MEDIA-4 (C142) | built | `office/tools` (`office.tools`): `office_render` (pages, dpi, save_dir; refuses `range`/`sheet` until DH-D-MEDIA-7 and a model without image input), `office_convert` and `office_recalculate` (output written through `world/fs/ops`, create or, with `overwrite`, replace the version found). Declared once the session loaded an Office skill (`activationSkills`); with no LibreOffice they stay declared and answer `office/unavailable` |
-| 36.5 | close H-11 | built | `context/skill/office` ships `office`, `office-docx`, `office-xlsx`, `office-pptx` (rewritten text, golden `testdata/skill/office.golden`); the text names only the tools and arguments 36.4 builds. `service:fake-soffice` is `internal/testkit/fakesoffice` (built into `t.TempDir()`). `office.libreoffice` and `office.service` mount in `bundles/base.yml`; `office.tools` is a preset child listed in `bundles/optional.yml` like `tool.web` |
+| 36.4 | DH-D-MEDIA-4 (C142) | built | `office/tools` (`office.tools`): `office_render` (pages, overflow-safe; dpi; save_dir, listing pages saved before a failed write; refuses `range`/`sheet` until DH-D-MEDIA-7 and a model without image input; images bounded by the configured `maxImages`/`maxImagePixels`/`maxImageDimension`/`maxImageBytes` and the model's image budget, before export and at admission), `office_convert` and `office_recalculate` (output written through `world/fs/ops`, create or, with `overwrite`, replace the version found). Declared, with the `office-tools` prompt section, once the durable `office.active` fold (a `session/views` fold over the log) records a successful Office skill load (`activationSkills`), which survives compaction, fork and resume; with no LibreOffice they stay declared and answer `office/unavailable`. Unloading `office.libreoffice` cancels and awaits its runs before the profiles are removed |
+| 36.5 | close H-11 | open | H-11 is closed (below); DH-S-36 is not set `built` until the open items are recorded | `context/skill/office` ships `office`, `office-docx`, `office-xlsx`, `office-pptx` (rewritten text, golden `testdata/skill/office.golden`); the text names only the tools and arguments 36.4 builds. `service:fake-soffice` is `internal/testkit/fakesoffice` (built into `t.TempDir()`). `office.libreoffice` and `office.service` mount in `bundles/base.yml`; `office.tools` is a preset child listed in `bundles/optional.yml` like `tool.web` |
 
 ## Scenarios
 
@@ -45,7 +46,7 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 ## Evidence record (impl.md sec. 7.3)
 
 ### Source and build identity
-Source commit: branch HEAD on top of `0c2c7e21` (the iteration-7 change set is uncommitted at the time
+Source commit: branch HEAD on top of `8ab4f9b9` (the iteration-8 change set is uncommitted at the time
 of this record; Forge commits it). Build identity: `go version go1.27.4 windows/amd64`; no release binary
 is built by this stage.
 
@@ -75,7 +76,9 @@ Local runs, no CI run and no run record yet (the lanes run on the merge commit).
 | scenario "Fake soffice conversion handled" (TC-23: output, tree gone, bounded tail) | `go -C src/harness test -race -run TestFakeSoffice ./internal/media/office/soffice/` | passed |
 | DH-T-LIBREOFFICEKIT-5, page images | `go -C src/harness test -race -run TestPageImages ./internal/media/office/soffice/` | passed |
 | engine binding follows mount order and replacement | `go -C src/harness test -race -run 'TestServiceFollowsTheBoundEngine|TestComponentsWithoutLibreOffice' ./internal/media/office/soffice/` | passed |
-| office tools: activation, convert/recalculate through the workspace, render images | `go -C src/harness test -race ./internal/media/office/tools/` | passed |
+| office tools: activation, convert/recalculate through the workspace, render images, image budgets, pages saved before a failure, page-list overflow | `go -C src/harness test -race ./internal/media/office/tools/` | passed |
+| `office.active` fold across compaction, fork, resume and user invocation; prompt section through `prompt.Assemble` | `go -C src/harness test -race -run TestOfficeActiveIsFoldedFromTheLog ./internal/media/office/tools/` | passed |
+| unloading the engine during a running conversion | `go -C src/harness test -race -run 'TestFakeSoffice/closing' ./internal/media/office/soffice/` | passed |
 | scenario "Office skills ship with the binary" (golden) | `go -C src/harness test ./internal/context/skill/office` | passed |
 | office packages, coverage | first command above | passed; coverage 89.2% (gate 85%) |
 | catalogue golden | `go -C src/harness test -run TestCatalog ./internal/boot/catalog/` | passed |
@@ -98,11 +101,9 @@ process records show no surviving process after each call (`TestFakeSoffice`). P
 - Manual checks of 36.2 (both platforms) are not run.
 - Real LibreOffice runs (`service:libreoffice`) belong to DH-S-39.
 - The confinement and unconfined-helper handling (`office/soffice/component.go`, `soffice.go`, `run.go`,
-  `soffice_test.go`, `component_test.go`) awaits the PR's security reviewer (operator answer
+  `soffice_test.go`, `component_test.go`) and the tools' workspace writes (`office/tools/component.go`,
+  `tools.go`, `active.go` and their tests) await the PR's security reviewer (operator answer
   `soffice-confinement-review`).
-- `office.active` is read from the session's visible history (`skilltool.LoadedOn`), so a load a
-  compaction shadowed no longer activates the tools; the tools' prompt section and the per-model image
-  budget of `office_render` are not built.
 - Failing on `main` and unchanged by this stage: `boot/profile` TestBuiltinProfilesCompose (wire.acp,
   ui.menu declarations), `boot/builtin` TestReleaseStorage6Seed (`pixel.png` fixture), `boot/catalog`
   TestSourceRules (`internal/release/pywheel` uses `os.Exit`), and the `test/e2e/harness-DSH-M2` dh_s_14

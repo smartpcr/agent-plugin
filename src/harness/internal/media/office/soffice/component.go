@@ -22,7 +22,8 @@ const Name = "office.libreoffice"
 // notified as office.StatusChanged on this fiber. Each soffice start is
 // confined as a helper by the policy resolver and the sandbox seam, with the
 // configured confinement. Slot profiles live under the launch's run directory
-// (a temporary directory without a home) and are removed on unload.
+// (a temporary directory without a home); on unload the runs still in flight
+// are cancelled and awaited, then the profiles are removed.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	res, err := sandbox.ResolverKey.Get(ctx)
 	if err != nil {
@@ -36,12 +37,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	if _, err := ctx.Effect(Name+".profiles", func() (cordis.Disposer, error) {
-		return func() error { return os.RemoveAll(dir) }, nil
-	}); err != nil {
-		os.RemoveAll(dir)
-		return err
-	}
 	e, err := New(Options{
 		Config:  cfg,
 		Home:    dir,
@@ -50,6 +45,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		Log:     slog.Default(),
 	})
 	if err != nil {
+		os.RemoveAll(dir)
+		return err
+	}
+	// Runs still in flight are cancelled and awaited before their profiles go.
+	if _, err := ctx.Effect(Name+".profiles", func() (cordis.Disposer, error) {
+		return func() error { e.Close(); return os.RemoveAll(dir) }, nil
+	}); err != nil {
+		os.RemoveAll(dir)
 		return err
 	}
 	_, err = office.EngineKey.Provide(ctx, e)

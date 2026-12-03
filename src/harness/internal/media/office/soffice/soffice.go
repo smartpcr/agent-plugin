@@ -138,7 +138,17 @@ type Engine struct {
 	status  office.Status
 	probed  time.Time
 	dirty   []bool // per slot: the profile must be rebuilt before its next run
+
+	// life is cancelled by Close; ops counts the runs and probes in flight,
+	// which Close waits for before the caller removes the profiles.
+	life   context.Context
+	stop   context.CancelCauseFunc
+	ops    sync.WaitGroup
+	closed bool
 }
+
+// errClosed is the cause of the operations Close cancels.
+var errClosed = errors.New("office.libreoffice was unloaded")
 
 var _ office.Engine = (*Engine)(nil)
 
@@ -193,6 +203,7 @@ func New(o Options) (*Engine, error) {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
 	e := &Engine{o: o, min: min, slots: make(chan int, o.Slots), dirty: make([]bool, o.Slots)}
+	e.life, e.stop = context.WithCancelCause(context.Background())
 	for i := range o.Slots {
 		e.slots <- i
 	}
@@ -227,9 +238,41 @@ func (e *Engine) Status() office.Status {
 	return e.status
 }
 
+// Close cancels every run and probe in flight and waits for them, so the
+// profiles and scratch files they use can be removed; later operations are
+// refused as unavailable. It is idempotent.
+func (e *Engine) Close() error {
+	e.mu.Lock()
+	e.closed = true
+	e.mu.Unlock()
+	e.stop(errClosed)
+	e.ops.Wait()
+	return nil
+}
+
+// enter admits one operation: its context is cancelled by Close as well, and
+// Close waits until done is called. False when the engine is closed.
+func (e *Engine) enter(ctx context.Context) (_ context.Context, done func(), ok bool) {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return ctx, nil, false
+	}
+	e.ops.Add(1)
+	e.mu.Unlock()
+	ctx, cancel := context.WithCancelCause(ctx)
+	unhook := context.AfterFunc(e.life, func() { cancel(context.Cause(e.life)) })
+	return ctx, func() { unhook(); cancel(nil); e.ops.Done() }, true
+}
+
 // Probe looks for soffice, reads its version and checks that it can be planned,
 // then records and publishes the status if it changed.
 func (e *Engine) Probe(ctx context.Context) office.Status {
+	ctx, done, ok := e.enter(ctx)
+	if !ok {
+		return e.Status()
+	}
+	defer done()
 	e.probing.Lock()
 	defer e.probing.Unlock()
 	s := e.probe(ctx)

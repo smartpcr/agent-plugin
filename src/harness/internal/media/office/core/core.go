@@ -212,7 +212,7 @@ func (s *Service) Recalculate(ctx context.Context, src office.Source, f office.F
 // Images renders src to PDF (a PDF source as is, with no engine) and
 // rasterises pages of it into a fresh directory under dir. The rasterising
 // holds a run token, like a job, and Close cancels and waits for it.
-func (s *Service) Images(ctx context.Context, src office.Source, pages []int, dpi int, dir string) ([]office.Image, office.Result, error) {
+func (s *Service) Images(ctx context.Context, src office.Source, pages []int, dpi int, dir string, lim office.ImageLimits) ([]office.Image, office.Result, error) {
 	name := filepath.Base(src.Key)
 	if s.rast == nil {
 		return nil, nil, office.Unavailable("render", name, office.Status{Reason: "is not configured to make page images: no office.Rasterizer is loaded"})
@@ -223,7 +223,7 @@ func (s *Service) Images(ctx context.Context, src office.Source, pages []int, dp
 	}
 	//lint:ignore typeassert do answers only *result values
 	pdf := r.(*result).e.path
-	imgs, err := s.rasterize(ctx, name, pdf, pages, dpi, dir)
+	imgs, err := s.rasterize(ctx, name, pdf, pages, dpi, dir, lim)
 	if err != nil {
 		r.Release()
 		return nil, nil, err
@@ -231,7 +231,7 @@ func (s *Service) Images(ctx context.Context, src office.Source, pages []int, dp
 	return imgs, r, nil
 }
 
-func (s *Service) rasterize(ctx context.Context, name, pdf string, pages []int, dpi int, dir string) ([]office.Image, error) {
+func (s *Service) rasterize(ctx context.Context, name, pdf string, pages []int, dpi int, dir string, lim office.ImageLimits) ([]office.Image, error) {
 	if err := s.admit("render", name, 0); err != nil {
 		return nil, err
 	}
@@ -261,7 +261,7 @@ func (s *Service) rasterize(ctx context.Context, name, pdf string, pages []int, 
 	}
 	dequeue()
 	defer func() { <-s.runs }()
-	return s.rast.Images(ctx, pdf, dir, pages, dpi)
+	return s.rast.Images(ctx, pdf, dir, pages, dpi, lim)
 }
 
 // do is one call: authorise was the caller's; admit, read and identify, share,

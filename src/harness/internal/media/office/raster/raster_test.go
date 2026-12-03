@@ -134,7 +134,7 @@ func TestImages(t *testing.T) {
 		exp := &exporter{}
 		r, _ := raster.New(raster.Options{Exporter: exp})
 		dir := t.TempDir()
-		imgs, err := r.Images(t.Context(), pdf, dir, []int{3, 1}, 24)
+		imgs, err := r.Images(t.Context(), pdf, dir, []int{3, 1}, 24, office.ImageLimits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +159,7 @@ func TestImages(t *testing.T) {
 			exp := &exporter{}
 			r, _ := raster.New(raster.Options{Exporter: exp, Limits: l})
 			dir := t.TempDir()
-			if _, err := r.Images(t.Context(), pdf, dir, []int{1, 2}, 24); herr.Kind(err) != office.ReasonOutputTooLarge {
+			if _, err := r.Images(t.Context(), pdf, dir, []int{1, 2}, 24, office.ImageLimits{}); herr.Kind(err) != office.ReasonOutputTooLarge {
 				t.Errorf("%s: Images = %v, want %s", name, err, office.ReasonOutputTooLarge)
 			}
 			if entries, _ := os.ReadDir(dir); len(exp.calls) != 0 || len(entries) != 0 {
@@ -170,7 +170,7 @@ func TestImages(t *testing.T) {
 	t.Run("an image not of the planned size is refused", func(t *testing.T) {
 		r, _ := raster.New(raster.Options{Exporter: &exporter{grow: 1}})
 		dir := t.TempDir()
-		if _, err := r.Images(t.Context(), pdf, dir, []int{2}, 24); herr.Kind(err) != office.ReasonInvalidOutput {
+		if _, err := r.Images(t.Context(), pdf, dir, []int{2}, 24, office.ImageLimits{}); herr.Kind(err) != office.ReasonInvalidOutput {
 			t.Fatalf("Images = %v, want %s", err, office.ReasonInvalidOutput)
 		}
 		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -180,22 +180,22 @@ func TestImages(t *testing.T) {
 	t.Run("engine errors pass through", func(t *testing.T) {
 		boom := herr.New(office.ReasonTimeout, "slow")
 		r, _ := raster.New(raster.Options{Exporter: &exporter{err: boom}})
-		if _, err := r.Images(t.Context(), pdf, t.TempDir(), nil, 24); !errors.Is(err, boom) {
+		if _, err := r.Images(t.Context(), pdf, t.TempDir(), nil, 24, office.ImageLimits{}); !errors.Is(err, boom) {
 			t.Fatalf("Images = %v, want %v", err, boom)
 		}
 	})
 	t.Run("an unreadable PDF", func(t *testing.T) {
 		r, _ := raster.New(raster.Options{Exporter: &exporter{}, MaxPDFBytes: 10})
-		if _, err := r.Images(t.Context(), pdf, t.TempDir(), nil, 24); herr.Kind(err) != office.ReasonInputTooLarge {
+		if _, err := r.Images(t.Context(), pdf, t.TempDir(), nil, 24, office.ImageLimits{}); herr.Kind(err) != office.ReasonInputTooLarge {
 			t.Fatalf("over MaxPDFBytes = %v", err)
 		}
 		bad := filepath.Join(t.TempDir(), "bad.pdf")
 		os.WriteFile(bad, []byte("%PDF-1.7\nnothing"), 0o600)
 		r, _ = raster.New(raster.Options{Exporter: &exporter{}})
-		if _, err := r.Images(t.Context(), bad, t.TempDir(), nil, 24); herr.Kind(err) != office.ReasonInvalidDocument {
+		if _, err := r.Images(t.Context(), bad, t.TempDir(), nil, 24, office.ImageLimits{}); herr.Kind(err) != office.ReasonInvalidDocument {
 			t.Fatalf("no page tree = %v", err)
 		}
-		if _, err := r.Images(t.Context(), filepath.Join(t.TempDir(), "gone.pdf"), t.TempDir(), nil, 24); herr.Kind(err) != office.ReasonFailed {
+		if _, err := r.Images(t.Context(), filepath.Join(t.TempDir(), "gone.pdf"), t.TempDir(), nil, 24, office.ImageLimits{}); herr.Kind(err) != office.ReasonFailed {
 			t.Fatalf("missing file = %v", err)
 		}
 	})

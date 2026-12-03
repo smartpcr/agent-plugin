@@ -156,6 +156,11 @@ func (e *Engine) run(ctx context.Context, op, in, out, convertTo string) error {
 	if !filepath.IsAbs(in) || filepath.Dir(out) != dir || in == out {
 		return herr.Newf(office.ReasonInvalidRequest, "%s: input and output must be two files of one scratch directory", op)
 	}
+	ctx, done, ok := e.enter(ctx)
+	if !ok {
+		return office.Unavailable(op, filepath.Base(in), office.Status{Reason: "was unloaded from this host"})
+	}
+	defer done()
 	s := e.Current(ctx)
 	if !s.Available() {
 		return office.Unavailable(op, filepath.Base(in), s)

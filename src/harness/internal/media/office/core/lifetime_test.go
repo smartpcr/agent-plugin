@@ -221,7 +221,7 @@ func (g *gated) Read(p []byte) (int, error) { <-g.gate; return g.r.Read(p) }
 // rasterizer blocks until its context ends.
 type rasterizer struct{ started chan struct{} }
 
-func (r *rasterizer) Images(ctx context.Context, _, _ string, _ []int, _ int) ([]office.Image, error) {
+func (r *rasterizer) Images(ctx context.Context, _, _ string, _ []int, _ int, _ office.ImageLimits) ([]office.Image, error) {
 	r.started <- struct{}{}
 	<-ctx.Done()
 	return nil, context.Cause(ctx)
@@ -241,7 +241,7 @@ func TestCloseCancelsAndWaitsForRasterising(t *testing.T) {
 	answered := make(chan error, 1)
 	dir := t.TempDir()
 	spawn(t, func() {
-		_, res, err := s.Images(context.Background(), src, nil, 0, dir)
+		_, res, err := s.Images(context.Background(), src, nil, 0, dir, office.ImageLimits{})
 		if res != nil {
 			res.Release()
 		}
@@ -285,7 +285,7 @@ func TestRasterisingIsBoundedByTheQueue(t *testing.T) {
 	}
 	answered := make(chan error, 2)
 	images := func() {
-		_, res, err := s.Images(context.Background(), src, nil, 0, t.TempDir())
+		_, res, err := s.Images(context.Background(), src, nil, 0, t.TempDir(), office.ImageLimits{})
 		if res != nil {
 			res.Release()
 		}
@@ -295,7 +295,7 @@ func TestRasterisingIsBoundedByTheQueue(t *testing.T) {
 	<-r.started
 	spawn(t, images)
 	until(t, s.locked(func() bool { return s.queued == 1 && s.readers == 2 }))
-	_, _, err = s.Images(t.Context(), src, nil, 0, t.TempDir())
+	_, _, err = s.Images(t.Context(), src, nil, 0, t.TempDir(), office.ImageLimits{})
 	if herr.Kind(err) != office.ReasonBusy || !strings.Contains(err.Error(), "already queued") {
 		t.Fatalf("third call = %v, want office/busy for a full queue", err)
 	}

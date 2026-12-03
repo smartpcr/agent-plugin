@@ -65,7 +65,7 @@ func TestPageImages(t *testing.T) {
 	// than the first comes out only when the PDF run cut it out first.
 	t.Run("two engine runs per chosen page, cut then drawn, in order", func(t *testing.T) {
 		_, r, record := setup(t, fakesoffice.Options{}, raster.Limits{})
-		imgs, err := r.Images(t.Context(), pdf, t.TempDir(), []int{3, 1}, 24)
+		imgs, err := r.Images(t.Context(), pdf, t.TempDir(), []int{3, 1}, 24, office.ImageLimits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestPageImages(t *testing.T) {
 			"bytes":  {MaxImageBytes: 2 * 204 * 264 * 4},
 		} {
 			_, r, record := setup(t, fakesoffice.Options{}, l)
-			if _, err := r.Images(t.Context(), pdf, t.TempDir(), nil, 24); herr.Kind(err) != office.ReasonOutputTooLarge {
+			if _, err := r.Images(t.Context(), pdf, t.TempDir(), nil, 24, office.ImageLimits{}); herr.Kind(err) != office.ReasonOutputTooLarge {
 				t.Errorf("%s: Images = %v, want %s", name, err, office.ReasonOutputTooLarge)
 			}
 			if n := conversions(t, record); n != 0 {
@@ -97,13 +97,13 @@ func TestPageImages(t *testing.T) {
 	})
 	t.Run("a PNG of another size is invalid output", func(t *testing.T) {
 		_, r, _ := setup(t, fakesoffice.Options{WrongPNGSize: true}, raster.Limits{})
-		if _, err := r.Images(t.Context(), pdf, t.TempDir(), []int{2}, 24); herr.Kind(err) != office.ReasonInvalidOutput {
+		if _, err := r.Images(t.Context(), pdf, t.TempDir(), []int{2}, 24, office.ImageLimits{}); herr.Kind(err) != office.ReasonInvalidOutput {
 			t.Fatalf("Images = %v, want %s", err, office.ReasonInvalidOutput)
 		}
 	})
 	t.Run("a release before 7.4 cannot export one page", func(t *testing.T) {
 		_, r, record := setup(t, fakesoffice.Options{Version: "LibreOffice 7.3.7.2 30(Build:2)"}, raster.Limits{})
-		_, err := r.Images(t.Context(), pdf, t.TempDir(), []int{1}, 24)
+		_, err := r.Images(t.Context(), pdf, t.TempDir(), []int{1}, 24, office.ImageLimits{})
 		if herr.Kind(err) != office.ReasonUnavailable || !strings.Contains(err.Error(), "older than 7.4.0") {
 			t.Fatalf("Images = %v", err)
 		}
@@ -140,7 +140,7 @@ func TestPageImages(t *testing.T) {
 			Open: func(context.Context) (io.ReadCloser, fs.Version, error) {
 				return io.NopCloser(bytes.NewReader(b)), fs.Version{}, nil
 			}}
-		imgs, res, err := s.Images(t.Context(), src, []int{2}, 48, t.TempDir())
+		imgs, res, err := s.Images(t.Context(), src, []int{2}, 48, t.TempDir(), office.ImageLimits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,12 +151,12 @@ func TestPageImages(t *testing.T) {
 		if got := pageRecords(t, record); !slices.Equal(got, []string{"2 528x408"}) {
 			t.Fatalf("the engine exported %v", got)
 		}
-		if _, _, err := s.Images(t.Context(), src, []int{9}, 48, t.TempDir()); herr.Kind(err) != office.ReasonInvalidRequest {
+		if _, _, err := s.Images(t.Context(), src, []int{9}, 48, t.TempDir(), office.ImageLimits{}); herr.Kind(err) != office.ReasonInvalidRequest {
 			t.Fatalf("page 9 = %v", err)
 		}
 		none, _ := core.New(core.Options{Engine: e, Dir: t.TempDir()})
 		t.Cleanup(func() { none.Close() })
-		if _, _, err := none.Images(t.Context(), src, nil, 0, t.TempDir()); herr.Kind(err) != office.ReasonUnavailable {
+		if _, _, err := none.Images(t.Context(), src, nil, 0, t.TempDir(), office.ImageLimits{}); herr.Kind(err) != office.ReasonUnavailable {
 			t.Fatalf("no rasterizer = %v", err)
 		}
 	})

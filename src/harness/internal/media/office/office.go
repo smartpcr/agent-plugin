@@ -190,8 +190,41 @@ type Service interface {
 	Recalculate(ctx context.Context, src Source, f Format) (Result, error)
 	// Images renders src to PDF (a PDF source as is) and rasterises pages of it
 	// into a fresh directory under dir (DH-D-MEDIA-3). The Result is the PDF's:
-	// its missing fonts and engine; the caller releases it.
-	Images(ctx context.Context, src Source, pages []int, dpi int, dir string) ([]Image, Result, error)
+	// its missing fonts and engine; the caller releases it. lim narrows the
+	// service's own image limits for this call; a zero field leaves them.
+	Images(ctx context.Context, src Source, pages []int, dpi int, dir string, lim ImageLimits) ([]Image, Result, error)
+}
+
+// ImageLimits bound one rasterising call; a zero field is unbounded by this
+// value (the rasteriser's defaults still apply).
+type ImageLimits struct {
+	MaxImages         int   `json:"maxImages,omitempty"`
+	MaxImagePixels    int64 `json:"maxImagePixels,omitempty"`
+	MaxImageDimension int   `json:"maxImageDimension,omitempty"`
+	// MaxImageBytes bounds the decoded RGBA bytes of all images together, and
+	// the PNG files written.
+	MaxImageBytes int64 `json:"maxImageBytes,omitempty"`
+}
+
+// Narrow is l with each field lowered to o's where o sets a lower one.
+func (l ImageLimits) Narrow(o ImageLimits) ImageLimits {
+	return ImageLimits{
+		MaxImages:         lower(l.MaxImages, o.MaxImages),
+		MaxImagePixels:    lower(l.MaxImagePixels, o.MaxImagePixels),
+		MaxImageDimension: lower(l.MaxImageDimension, o.MaxImageDimension),
+		MaxImageBytes:     lower(l.MaxImageBytes, o.MaxImageBytes),
+	}
+}
+
+// lower is the lower of two bounds, where 0 (or less) is no bound.
+func lower[T int | int64](a, b T) T {
+	switch {
+	case b <= 0:
+		return a
+	case a <= 0:
+		return b
+	}
+	return min(a, b)
 }
 
 // Image is one page image: a PNG file the caller owns.
@@ -207,9 +240,10 @@ type Image struct {
 // rendered in the order given; none means every page. Image count, pixels per
 // image, side length and total bytes are checked from the page sizes and dpi
 // before any page is rendered; a selection over a limit fails with
-// office/output-too-large and nothing is truncated.
+// office/output-too-large and nothing is truncated. lim narrows the
+// rasteriser's own limits for this call.
 type Rasterizer interface {
-	Images(ctx context.Context, pdf, dir string, pages []int, dpi int) ([]Image, error)
+	Images(ctx context.Context, pdf, dir string, pages []int, dpi int, lim ImageLimits) ([]Image, error)
 }
 
 // PageExporter writes page (1-based) of the PDF in as a width x height PNG at

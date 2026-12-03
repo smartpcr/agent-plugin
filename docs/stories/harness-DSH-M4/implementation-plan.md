@@ -578,7 +578,7 @@ storyId: "harness:DSH-M4"
 - [x] 36.1 DH-D-MEDIA-1 (C142): `internal/media/office` and `office/core` -- bounded, shared, cached document operations.
 - [x] 36.2 DH-D-MEDIA-2 (C142): `office/soffice` discovers operator-installed LibreOffice (`office.StatusChanged`), checks the minimum version and runs it headless under confinement through `world/subprocess` with a bounded output tail; missing LibreOffice is a typed refusal (M4-C-17).
 - [x] 36.3 DH-D-MEDIA-3 and 36.4 DH-D-MEDIA-4 (C142): `office/raster` page images within fixed limits (no PDF rasteriser, owner default) and the three office tools in `office/tools`.
-- [x] 36.5 close H-11: ship the Office skills through `context/skill/office` with rewritten skill text (M4-C-10); add `service:fake-soffice`; record `evidence/DH-S-36.md` and set DH-S-36 `built`.
+- [ ] 36.5 close H-11: ship the Office skills through `context/skill/office` with rewritten skill text (M4-C-10); add `service:fake-soffice`; record `evidence/DH-S-36.md` and set DH-S-36 `built`.
 
 ### Dependencies
 - phase-core-session-and-context-parity/stage-skills-and-skill-catalogue

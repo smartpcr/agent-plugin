@@ -6,8 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -86,6 +89,12 @@ type rig struct {
 
 func newRig(t *testing.T, svc office.Service) rig {
 	t.Helper()
+	return newRigWith(t, svc, office.ImageLimits{})
+}
+
+// newRigWith is newRig with office_render's configured image limits.
+func newRigWith(t *testing.T, svc office.Service, lim office.ImageLimits) rig {
+	t.Helper()
 	ws := t.TempDir()
 	l := home.New(t.TempDir())
 	if err := home.Ensure(l); err != nil {
@@ -102,6 +111,8 @@ func newRig(t *testing.T, svc office.Service) rig {
 	cat, err := llm.NewCatalogue("v/eyes",
 		llm.Entry{ID: "v/eyes", Route: "v", Model: "eyes", Wire: llm.WireOpenAIChat, DisplayName: "Eyes", ContextWindow: 1000,
 			Images: llm.ImageBudget{MaxImages: 8, MaxBytes: 1 << 20, MaxEdge: 2048}},
+		llm.Entry{ID: "v/tiny", Route: "v", Model: "tiny", Wire: llm.WireOpenAIChat, DisplayName: "Tiny", ContextWindow: 1000,
+			Images: llm.ImageBudget{MaxImages: 1, MaxBytes: 1 << 20, MaxEdge: 16}},
 		llm.Entry{ID: "v/text", Route: "v", Model: "text", Wire: llm.WireOpenAIChat, DisplayName: "Text", ContextWindow: 1000})
 	if err != nil {
 		t.Fatal(err)
@@ -113,6 +124,7 @@ func newRig(t *testing.T, svc office.Service) rig {
 		Service:   func() (office.Service, bool) { return svc, svc != nil },
 		Store:     func() (*attachments.Store, bool) { return att, true },
 		Catalogue: func() *llm.Catalogue { return cat },
+		Limits:    lim,
 	})}
 }
 
@@ -152,18 +164,18 @@ func docx(t *testing.T, path string) {
 
 // office.active: the tools are declared once the session loaded an Office skill.
 func TestToolsActivateAfterAnOfficeSkillLoads(t *testing.T) {
-	var history []vocab.Message
-	set := officetools.New(officetools.Options{History: func(session.ID) ([]vocab.Message, bool) { return history, true }})
+	var names []string
+	set := officetools.New(officetools.Options{Loaded: func(context.Context, session.ID) ([]string, error) { return names, nil }})
 	ds := set.Declarations()
 	if len(ds) != 3 || ds[0].Name() != officetools.RenderName || ds[1].Name() != officetools.ConvertName || ds[2].Name() != officetools.RecalculateName {
 		t.Fatalf("declarations = %v", ds)
 	}
 	target := htools.Target{Agent: agent.Ref{Session: "s1"}}
 	for _, c := range []struct {
-		h    []vocab.Message
-		want bool
-	}{{nil, false}, {loaded(t, "pdf"), false}, {loaded(t, "office-xlsx"), true}} {
-		history = c.h
+		names []string
+		want  bool
+	}{{nil, false}, {[]string{"pdf"}, false}, {[]string{"pdf", "office-xlsx"}, true}} {
+		names = c.names
 		for _, d := range ds {
 			if ok, err := d.Active(target); err != nil || ok != c.want {
 				t.Errorf("%s active = %v, %v; want %v", d.Name(), ok, err, c.want)
@@ -171,7 +183,7 @@ func TestToolsActivateAfterAnOfficeSkillLoads(t *testing.T) {
 		}
 	}
 	if ok, _ := officetools.New(officetools.Options{}).Active(target); ok {
-		t.Error("with no session history the tools are active")
+		t.Error("with no office.active fold the tools are active")
 	}
 }
 
@@ -292,5 +304,104 @@ func TestParsePages(t *testing.T) {
 		if _, err := officetools.ParsePages(bad); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
+	}
+	// The largest int neither overflows the count nor the expansion.
+	maxInt := strconv.Itoa(math.MaxInt)
+	if got, err := officetools.ParsePages(maxInt); err != nil || len(got) != 1 || got[0] != math.MaxInt {
+		t.Errorf("%s = %v, %v", maxInt, got, err)
+	}
+	if got, err := officetools.ParsePages(strconv.Itoa(math.MaxInt-1) + "-" + maxInt); err != nil || len(got) != 2 || got[1] != math.MaxInt {
+		t.Errorf("the last two ints = %v, %v", got, err)
+	}
+	for _, big := range []string{"1-" + maxInt, "1-999," + strconv.Itoa(math.MaxInt-1) + "-" + maxInt} {
+		if _, err := officetools.ParsePages(big); herr.Kind(err) != office.ReasonOutputTooLarge {
+			t.Errorf("%q = %v, want %s", big, err, office.ReasonOutputTooLarge)
+		}
+	}
+}
+
+// pdfRig is a rig over the fake LibreOffice with the three-page PDF as
+// doc.pdf, and the fake's record.
+func pdfRig(t *testing.T, lim office.ImageLimits) (rig, string) {
+	t.Helper()
+	fo := fakesoffice.Options{Record: filepath.Join(t.TempDir(), "record")}
+	r := newRigWith(t, service(t, fakesoffice.Build(t), fo.Env(), nil), lim)
+	b, err := os.ReadFile(filepath.Join("..", "raster", "testdata", "three-pages.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.ws, "doc.pdf"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return r, fo.Record
+}
+
+// exports is the page exports the fake recorded.
+func exports(t *testing.T, record string) int {
+	t.Helper()
+	b, _ := os.ReadFile(record)
+	n := 0
+	for l := range strings.Lines(string(b)) {
+		if strings.HasPrefix(l, "page ") {
+			n++
+		}
+	}
+	return n
+}
+
+// The configured limits and the model's image budget bound office_render: a
+// count or size over either is refused before any page is exported, and the
+// model's edge downscales each admitted image.
+func TestRenderKeepsToTheImageBudgets(t *testing.T) {
+	r, record := pdfRig(t, office.ImageLimits{MaxImageDimension: 100})
+	if _, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "doc.pdf", Pages: "1", DPI: 24}, run("v/eyes")); herr.Kind(err) != office.ReasonOutputTooLarge {
+		t.Fatalf("over maxImageDimension = %v", err)
+	}
+	r2, record2 := pdfRig(t, office.ImageLimits{MaxImages: 1})
+	if _, err := r2.set.Render(t.Context(), officetools.RenderIn{Input: "doc.pdf", Pages: "1,2", DPI: 24}, run("v/eyes")); herr.Kind(err) != office.ReasonOutputTooLarge {
+		t.Fatalf("over maxImages = %v", err)
+	}
+	if n := exports(t, record) + exports(t, record2); n != 0 {
+		t.Fatalf("%d pages were exported over the configured limits", n)
+	}
+
+	r3, record3 := pdfRig(t, office.ImageLimits{})
+	if _, err := r3.set.Render(t.Context(), officetools.RenderIn{Input: "doc.pdf", Pages: "1,2", DPI: 24}, run("v/tiny")); herr.Kind(err) != office.ReasonOutputTooLarge {
+		t.Fatalf("over the model's image count = %v", err)
+	}
+	if n := exports(t, record3); n != 0 {
+		t.Fatalf("%d pages were exported over the model's image count", n)
+	}
+	c, err := r3.set.Render(t.Context(), officetools.RenderIn{Input: "doc.pdf", Pages: "2", DPI: 24}, run("v/tiny"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w, h int
+	if len(c.Parts) != 3 || c.Parts[1].Text == nil {
+		t.Fatalf("parts = %+v", c.Parts)
+	}
+	if _, err := fmt.Sscanf(c.Parts[1].Text.Text, "Page 2 (%dx%d)", &w, &h); err != nil || max(w, h) > 16 || w < 1 {
+		t.Fatalf("label %q: the image is not within the model's 16-pixel edge (%v)", c.Parts[1].Text.Text, err)
+	}
+}
+
+// A save_dir write that fails after earlier pages were written names them.
+func TestRenderReportsPagesSavedBeforeAFailure(t *testing.T) {
+	r, _ := pdfRig(t, office.ImageLimits{})
+	if err := os.MkdirAll(filepath.Join(r.ws, "pages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.ws, "pages", "doc-page-2.png"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "doc.pdf", Pages: "1,2", DPI: 24, SaveDir: "pages"}, run("v/eyes"))
+	if err == nil || !strings.Contains(err.Error(), "saving page 2 failed") || !strings.Contains(err.Error(), "doc-page-1.png") {
+		t.Fatalf("office_render = %v, want the failure naming doc-page-1.png", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(r.ws, "pages", "doc-page-2.png")); string(b) != "mine" {
+		t.Fatal("an existing file was replaced")
+	}
+	if _, err := os.Stat(filepath.Join(r.ws, "pages", "doc-page-1.png")); err != nil {
+		t.Fatalf("the first page: %v", err)
 	}
 }

@@ -96,7 +96,7 @@ func TestComponentsWithoutLibreOffice(t *testing.T) {
 	r, err := s.PDF(t.Context(), pdf)
 	must(t, err)
 	r.Release()
-	if _, _, err := s.Images(t.Context(), pdf, nil, 0, t.TempDir()); herr.Kind(err) != office.ReasonUnavailable ||
+	if _, _, err := s.Images(t.Context(), pdf, nil, 0, t.TempDir(), office.ImageLimits{}); herr.Kind(err) != office.ReasonUnavailable ||
 		!strings.Contains(err.Error(), "LibreOffice was not found") {
 		t.Fatalf("Images = %v, want %s through the engine's page export", err, office.ReasonUnavailable)
 	}
