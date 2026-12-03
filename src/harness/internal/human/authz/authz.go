@@ -329,7 +329,8 @@ func (s *Service) Pending() []secret.Ref {
 func byName(a, b secret.Ref) int { return strings.Compare(a.String(), b.String()) }
 
 // SignOut removes key's record at the revision read, which signals its leases,
-// then asks the flow, if it is a Revoker, to revoke the removed value: at most
+// then asks the flow, if it is a Revoker, to revoke the removed value, read from
+// the managed store alone (never a shadowing env or file source): at most
 // Options.Tries times, backing off between tries. The local removal stands when
 // revocation fails; the error then has reason authz/revoke-failed.
 func (s *Service) SignOut(ctx context.Context, key secret.Ref) error {
@@ -340,7 +341,7 @@ func (s *Service) SignOut(ctx context.Context, key secret.Ref) error {
 	if info.Revision == "" || info.Revision == secret.RevisionAbsent {
 		return herr.Newf(ReasonNotSignedIn, "%s holds no record", key)
 	}
-	v, _, err := s.o.Store.Resolve(ctx, key)
+	v, err := s.o.Store.Get(ctx, key)
 	if err != nil {
 		return err
 	}
