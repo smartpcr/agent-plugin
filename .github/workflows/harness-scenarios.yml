@@ -327,7 +327,11 @@ jobs:
           cache-dependency-path: |
             src/harness/go.sum
             tools/harness-gate/go.sum
+      # The record is published only when its secret scan passed (M4-C-4, SP-11): a
+      # FAILED scan means the record holds a key, session or call token, so it stays
+      # on the runner. The check fails closed: no "secrets: passed" line, no upload.
       - name: Run the row (entry, preflights, scenario, secret scan)
+        id: run
         if: matrix.credential != 'owner-runtime-key'
         env:
           DSH_REQUIRE_SCENARIOS: ${{ matrix.scenario }}
@@ -336,14 +340,24 @@ jobs:
         run: |
           if [ "$CREDENTIAL" = claude-session ] && [ "$ROUTE" = copilot ]; then CREDENTIAL=copilot-session; fi
           echo "row $DSH_REQUIRE_SCENARIOS (step ${{ matrix.step }}, lane ${{ matrix.lane }}, credential $CREDENTIAL)"
-          GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-32 --lane ${{ matrix.lane }} --route "$ROUTE" --scenario "$DSH_REQUIRE_SCENARIOS" --evidence "../../artifacts/harness/DH-S-32-$DSH_REQUIRE_SCENARIOS-$GITHUB_SHA.txt"
+          RECORD="artifacts/harness/DH-S-32-$DSH_REQUIRE_SCENARIOS-$GITHUB_SHA.txt"
+          echo "secrets=failed" >> "$GITHUB_OUTPUT"
+          status=0
+          GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-32 --lane ${{ matrix.lane }} --route "$ROUTE" --scenario "$DSH_REQUIRE_SCENARIOS" --evidence "../../$RECORD" || status=$?
+          if [ -f "$RECORD" ] && grep -q '^secrets: passed' "$RECORD" && ! grep -q '^secrets: FAILED' "$RECORD"; then
+            echo "secrets=passed" >> "$GITHUB_OUTPUT"
+            echo "record=$RECORD" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::secret scan did not pass for $DSH_REQUIRE_SCENARIOS; the row record is not uploaded (M4-C-4, SP-11)"
+          fi
+          exit $status
       - name: Upload the row record
-        if: always() && matrix.credential != 'owner-runtime-key'
+        if: always() && matrix.credential != 'owner-runtime-key' && steps.run.outputs.secrets == 'passed'
         uses: actions/upload-artifact@v4
         with:
           name: harness-dh-s-32-${{ matrix.scenario }}
-          path: artifacts/harness/
-          if-no-files-found: warn
+          path: ${{ steps.run.outputs.record }}
+          if-no-files-found: error
 
   s18-rehearsal:
     # Stage 8.2 (impl.md 18.1): DH-E-TOOLCHAIN-2 runs first in S18, once per OS, and
