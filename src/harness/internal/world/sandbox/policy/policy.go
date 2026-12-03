@@ -286,6 +286,7 @@ type Resolver struct {
 var (
 	_ sandbox.Resolver = (*Resolver)(nil)
 	_ sandbox.Capper   = (*Resolver)(nil)
+	_ sandbox.Clamper  = (*Resolver)(nil)
 )
 
 // New returns a resolver over cfg and deps; cfg must validate and deps.Owner be
@@ -323,7 +324,7 @@ func (r *Resolver) Resolve(ctx context.Context, req sandbox.Request) (sandbox.Po
 	}
 	m := req.Mode
 	if m == "" {
-		m = r.modeOf(st)
+		m = r.Narrow(req.Session, r.modeOf(st))
 	}
 	if err := r.Check(req.Session, m); err != nil {
 		return sandbox.Policy{}, err

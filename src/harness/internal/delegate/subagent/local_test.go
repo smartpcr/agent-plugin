@@ -311,6 +311,10 @@ func TestCreatorWaitsForItsGrandchild(t *testing.T) {
 	k1 := must(e.rt.Start(c, s))
 	within(t, kWait, "k1 waiting on g1")
 	within(t, gHeld, "g1 settling")
+	owed, next := e.rt.Unsettled("k1")
+	if owed != 1 {
+		t.Fatalf("k1 is owed %d unsettled runs before g1 settles, want 1", owed)
+	}
 	kGo()
 	gGo()
 
@@ -319,6 +323,14 @@ func TestCreatorWaitsForItsGrandchild(t *testing.T) {
 	}
 	if r := settled(t, k1); r.Stop != subagent.StopCompleted || r.Output != "woke" {
 		t.Fatalf("k1 %+v", r)
+	}
+	select {
+	case <-next:
+	default:
+		t.Fatal("g1's settlement did not signal Unsettled")
+	}
+	if owed, _ := e.rt.Unsettled("k1"); owed != 0 {
+		t.Fatalf("k1 is owed %d unsettled runs after g1 settled", owed)
 	}
 	b := e.logOf("k1")
 	notice, woke := strings.Index(b, "settled: completed"), strings.Index(b, "woke")

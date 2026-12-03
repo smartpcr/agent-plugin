@@ -45,6 +45,9 @@ const (
 	OutcomeDeclined Outcome = "declined"
 	// OutcomeNoAnswerer: nobody can be asked; the question is closed.
 	OutcomeNoAnswerer Outcome = "no-answerer"
+	// OutcomeWithdrawn: the call that owned the question ended before an
+	// answer; the question is closed and a late answer is refused.
+	OutcomeWithdrawn Outcome = "withdrawn"
 )
 
 // DefaultTimeout is the deadline of a question when neither the question nor
@@ -66,6 +69,12 @@ type Question struct {
 	Wait bool
 	// Timeout is the deadline; zero is Config.Timeout.
 	Timeout time.Duration
+	// Intent types the question for its answerer ("plan-review"); "" is a
+	// plain question.
+	Intent string
+	// Owned ties a waiting question to its call: when ctx ends first the
+	// question is closed withdrawn, not left open for a late answer.
+	Owned bool
 }
 
 // By attributes an answer.
@@ -83,6 +92,8 @@ type Asked struct {
 	Choices  []string `json:"choices,omitempty"`
 	Wait     bool     `json:"wait,omitempty"`
 	Timeout  int64    `json:"timeout_ms"`
+	Intent   string   `json:"intent,omitempty"`
+	Owned    bool     `json:"owned,omitempty"`
 }
 
 // Answered is question/answered: the question's one answer, or why it closed
@@ -113,7 +124,7 @@ var (
 			switch {
 			case a.ID == "" || a.By.Principal == "":
 				return errors.New("question/answered: id and principal are required")
-			case a.Outcome != OutcomeAnswered && a.Outcome != OutcomeDeclined && a.Outcome != OutcomeNoAnswerer:
+			case a.Outcome != OutcomeAnswered && a.Outcome != OutcomeDeclined && a.Outcome != OutcomeNoAnswerer && a.Outcome != OutcomeWithdrawn:
 				return fmt.Errorf("question/answered: outcome %q closes no question", a.Outcome)
 			case a.Outcome == OutcomeAnswered && a.Text == "":
 				return errors.New("question/answered: an answer has text")
@@ -160,6 +171,7 @@ type Prompt struct {
 	Question string   `json:"question"`
 	Choices  []string `json:"choices,omitempty"`
 	Call     string   `json:"call,omitempty"`
+	Intent   string   `json:"intent,omitempty"`
 }
 
 // Result is what the asking call gets.
@@ -282,7 +294,7 @@ func (s *Service) Ask(ctx context.Context, log Log, inbox Inbox, q Question) (Re
 		timeout = q.Timeout
 	}
 	id := mintID()
-	d, err := AskedType.Draft(Asked{ID: id, Agent: q.Agent.String(), Call: q.Call, Question: q.Text, Choices: q.Choices, Wait: q.Wait, Timeout: timeout.Milliseconds()})
+	d, err := AskedType.Draft(Asked{ID: id, Agent: q.Agent.String(), Call: q.Call, Question: q.Text, Choices: q.Choices, Wait: q.Wait, Timeout: timeout.Milliseconds(), Intent: q.Intent, Owned: q.Owned && q.Wait})
 	if err == nil {
 		_, err = log.Append(ctx, d)
 	}
@@ -309,7 +321,14 @@ func (s *Service) Ask(ctx context.Context, log Log, inbox Inbox, q Question) (Re
 		return st.r, st.err
 	case <-ctx.Done():
 	}
-	s.expire(id, o)
+	if q.Owned {
+		// The owning call ended: close the question withdrawn, which ends the
+		// interaction. If another settlement took it first, that one is sent
+		// to this call; a failed close is sent with its error.
+		_ = s.closeWith(context.WithoutCancel(ctx), id, OutcomeWithdrawn, "the asking call ended", By{Principal: PrincipalHarness})
+	} else {
+		s.expire(id, o)
+	}
 	st := <-o.result
 	return st.r, st.err
 }
@@ -336,7 +355,7 @@ func (s *Service) interact(ctx context.Context, id string, o *open, timeout time
 		}
 	}()
 	ans, by, err := s.cfg.Registry.Ask(ctx, human.Item{ID: human.ID(id), Kind: human.KindQuestion, To: human.Audience{Agent: o.q.Agent},
-		Session: o.q.Agent.Session, Call: o.q.Call, Payload: Prompt{Question: o.q.Text, Choices: o.q.Choices, Call: o.q.Call}})
+		Session: o.q.Agent.Session, Call: o.q.Call, Payload: Prompt{Question: o.q.Text, Choices: o.q.Choices, Call: o.q.Call, Intent: o.q.Intent}})
 	switch {
 	case err != nil || ans.Outcome == human.OutcomeUnavailable:
 		detail := ans.Detail
@@ -593,7 +612,10 @@ type RestoreLog interface {
 // each answered one refuses a second answer. An answer handed to a call the
 // crash or a failure ended before it returned the answer (the call has no
 // result, or only a closer or an error result) is
-// delivered again, next-turn, so the model still sees it; once, by id.
+// delivered again, next-turn, so the model still sees it; once, by id. An
+// owned question (Question.Owned) is never reopened: the call that owned it
+// ended with the crash, so it is settled withdrawn and a late answer is
+// refused.
 func (s *Service) Restore(ctx context.Context, log RestoreLog, inbox Inbox) ([]string, error) {
 	asked := map[string]Asked{}
 	var order []string
@@ -634,7 +656,7 @@ func (s *Service) Restore(ctx context.Context, log RestoreLog, inbox Inbox) ([]s
 			}
 		}
 	}
-	var reopened []string
+	var reopened, orphaned []string
 	s.mu.Lock()
 	for _, id := range order {
 		a, ok := asked[id]
@@ -645,10 +667,27 @@ func (s *Service) Restore(ctx context.Context, log RestoreLog, inbox Inbox) ([]s
 			s.done[id] = true // settled; its question/answered is in the same group
 			continue
 		}
-		s.open[id] = &open{q: Question{Agent: parseRef(a.Agent), Call: a.Call, Text: a.Question, Choices: a.Choices}, log: log, inbox: inbox, result: make(chan settlement, 1)}
+		if a.Owned {
+			orphaned = append(orphaned, id)
+			continue
+		}
+		s.open[id] = &open{q: Question{Agent: parseRef(a.Agent), Call: a.Call, Text: a.Question, Choices: a.Choices, Intent: a.Intent}, log: log, inbox: inbox, result: make(chan settlement, 1)}
 		reopened = append(reopened, id)
 	}
 	s.mu.Unlock()
+	for _, id := range orphaned {
+		d, err := AnsweredType.Draft(Answered{ID: id, Call: asked[id].Call, Outcome: OutcomeWithdrawn,
+			Text: "the asking call ended with the restart", By: By{Principal: PrincipalHarness}})
+		if err == nil {
+			_, err = log.Append(ctx, d)
+		}
+		if err != nil {
+			return reopened, fmt.Errorf("question: withdraw %s: %w", id, err)
+		}
+		s.mu.Lock()
+		s.done[id] = true
+		s.mu.Unlock()
+	}
 	for _, a := range handed {
 		if results[a.Call] {
 			continue

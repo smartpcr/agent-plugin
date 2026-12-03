@@ -21,21 +21,41 @@ type Capper interface {
 	Cap(s session.ID, ceiling Mode) (release func(), err error)
 }
 
-// Ceilings is the bookkeeping of a Capper; the zero value is ready.
+// Clamper is a resolver that can also narrow a session's own mode: while a
+// clamp holds, a request naming no mode resolves to at most the clamp where a
+// cap would refuse it, and an explicit mode, an escalation or a SetMode wider
+// than the clamp is refused as under a cap. Plan mode runs commands under a
+// read-only clamp (DH-D-JOBS-9): reads run, writes fail inside the sandbox.
+type Clamper interface {
+	Clamp(s session.ID, ceiling Mode) (release func(), err error)
+}
+
+// Ceilings is the bookkeeping of a Capper and a Clamper; the zero value is
+// ready.
 type Ceilings struct {
 	mu sync.Mutex
-	m  map[session.ID][]*Mode
+	m  map[session.ID][]*ceiling
+}
+
+type ceiling struct {
+	mode  Mode
+	clamp bool
 }
 
 // Cap implements Capper.
-func (c *Ceilings) Cap(s session.ID, ceiling Mode) (func(), error) {
-	if !ceiling.Valid() {
-		return nil, herr.Newf(CodeInvalidMode, "ceiling %q is not a mode", ceiling)
+func (c *Ceilings) Cap(s session.ID, m Mode) (func(), error) { return c.add(s, m, false) }
+
+// Clamp implements Clamper.
+func (c *Ceilings) Clamp(s session.ID, m Mode) (func(), error) { return c.add(s, m, true) }
+
+func (c *Ceilings) add(s session.ID, m Mode, clamp bool) (func(), error) {
+	if !m.Valid() {
+		return nil, herr.Newf(CodeInvalidMode, "ceiling %q is not a mode", m)
 	}
-	p := &ceiling
+	p := &ceiling{mode: m, clamp: clamp}
 	c.mu.Lock()
 	if c.m == nil {
-		c.m = map[session.ID][]*Mode{}
+		c.m = map[session.ID][]*ceiling{}
 	}
 	c.m[s] = append(c.m[s], p)
 	c.mu.Unlock()
@@ -44,11 +64,23 @@ func (c *Ceilings) Cap(s session.ID, ceiling Mode) (func(), error) {
 		once.Do(func() {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			if c.m[s] = slices.DeleteFunc(c.m[s], func(x *Mode) bool { return x == p }); len(c.m[s]) == 0 {
+			if c.m[s] = slices.DeleteFunc(c.m[s], func(x *ceiling) bool { return x == p }); len(c.m[s]) == 0 {
 				delete(c.m, s)
 			}
 		})
 	}, nil
+}
+
+// Narrow is session s's own mode m under its clamps.
+func (c *Ceilings) Narrow(s session.ID, m Mode) Mode {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.m[s] {
+		if p.clamp && m.Wider(p.mode) {
+			m = p.mode
+		}
+	}
+	return m
 }
 
 // Check refuses mode m for session s when it is wider than a ceiling of s.
@@ -56,8 +88,8 @@ func (c *Ceilings) Check(s session.ID, m Mode) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, p := range c.m[s] {
-		if m.Wider(*p) {
-			return herr.Newf(CodeCeiling, "session %s runs at most at %s, not %s", s, *p, m)
+		if m.Wider(p.mode) {
+			return herr.Newf(CodeCeiling, "session %s runs at most at %s, not %s", s, p.mode, m)
 		}
 	}
 	return nil

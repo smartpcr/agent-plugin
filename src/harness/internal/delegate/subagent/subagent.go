@@ -222,6 +222,9 @@ type Runtime interface {
 	Children(owner *cordis.Context) []session.ID
 	// WaitQuiet returns once none of owner's children is working.
 	WaitQuiet(ctx context.Context, owner *cordis.Context) error
+	// Unsettled is how many runs created by creator with parent delivery have
+	// not settled, and a channel closed at the next such settlement.
+	Unsettled(creator session.ID) (int, <-chan struct{})
 	// Send delivers m from the live agent from to the member to of the same
 	// tree, durably, and returns the inbox receipt (DH-D-SUBAGENT-5); a cold
 	// child is resumed as a run owned by owner. A resend of m.ID is delivered

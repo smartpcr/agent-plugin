@@ -137,6 +137,10 @@ type Server struct {
 	// held is which connection owns each session this server drives.
 	held  map[session.ID]*Conn
 	conns int
+	// open is the connections not closed; carried is the sessions a due
+	// schedule activated that no connection has taken (activate.go).
+	open    map[*Conn]struct{}
+	carried map[session.ID]*carried
 }
 
 // New is a Server with o.
@@ -144,7 +148,7 @@ func New(o Options) (*Server, error) {
 	if o.Owner == nil || o.Agents == nil || o.Sessions == nil {
 		return nil, errors.New("sdkserver: Owner, Agents and Sessions are required")
 	}
-	s := &Server{o: o, held: map[session.ID]*Conn{}}
+	s := &Server{o: o, held: map[session.ID]*Conn{}, open: map[*Conn]struct{}{}, carried: map[session.ID]*carried{}}
 	if o.Interactions != nil {
 		// One registration per channel; it leaves with Owner.
 		if _, err := o.Interactions.RegisterAnswerer(o.Owner, ChannelSDK, answerer{s: s}); err != nil {
@@ -201,6 +205,9 @@ func (s *Server) Connect() (*Conn, error) {
 		return nil, fmt.Errorf("sdkserver: open the connection fiber: %w", err)
 	}
 	c.fiber = f
+	s.mu.Lock()
+	s.open[c] = struct{}{}
+	s.mu.Unlock()
 	m, err := protocol.Register(protocol.Requests(protocol.FromClient),
 		protocol.Handle(protocol.InitializeMethod, c.initialize),
 		protocol.Handle("session/create", c.create),
@@ -218,6 +225,7 @@ func (s *Server) Connect() (*Conn, error) {
 		protocol.Handle("shutdown", c.shutdown),
 	)
 	if err != nil {
+		s.forget(c)
 		f.Dispose()
 		return nil, err
 	}
@@ -342,6 +350,7 @@ func (c *Conn) Close(ctx context.Context) error {
 	c.zones = map[session.ID]string{}
 	c.models = map[session.ID]sessionModel{}
 	c.mu.Unlock()
+	c.s.forget(c)
 	errs := []error{c.stopForwarders(ctx)}
 	for _, id := range slices.Sorted(maps.Keys(owned)) {
 		errs = append(errs, owned[id].Dispose(ctx))
@@ -411,6 +420,13 @@ func (s *Server) claim(id session.ID, c *Conn) error {
 	}
 	s.held[id] = c
 	return nil
+}
+
+// forget drops c from the open connections.
+func (s *Server) forget(c *Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.open, c)
 }
 
 // release drops c's claim on id.
@@ -526,11 +542,14 @@ func (c *Conn) create(ctx context.Context, p protocol.SessionCreateParams) (prot
 
 func (c *Conn) resume(ctx context.Context, p protocol.SessionResumeParams) (protocol.SessionResumeResult, error) {
 	id := session.ID(p.SessionID)
-	if err := c.s.knownPreset(p.PermissionMode); err != nil {
-		return protocol.SessionResumeResult{}, err
-	}
 	sel, err := c.s.selection(p.Model)
 	if err != nil {
+		return protocol.SessionResumeResult{}, err
+	}
+	if res, ok, err := c.resumeCarried(ctx, id, sel, p); ok {
+		return res, err
+	}
+	if err := c.s.knownPreset(p.PermissionMode); err != nil {
 		return protocol.SessionResumeResult{}, err
 	}
 	if a, ok := c.agent(id); ok {
