@@ -65,10 +65,14 @@ removes only that directory, so nothing it made remains in the listing.
 
 ### Open items
 - 28.2: the remote filesystem provider (`world/ssh/remotefs`) serves `Stat`, `Open` and `ReadDir`
-  from the helper (`fs.stat`, `fs.list`, `fs.read`), keyed `ssh://<host>/<path>`; its mutations are
-  refused with `fs/sandbox-denied` until the remote sandbox policy is prepared on the host. Still
-  open: remote policy (the helper's launches start as `sandbox.Untrusted` today), the process,
-  terminal and sandbox providers. `Open` returns the SHA-256 of the bytes it yielded
+  from the helper (`fs.stat`, `fs.list`, `fs.read`), keyed `ssh://<host>/<path>`. Its mutations
+  (`fs.write`, `fs.delete`, `fs.move`) are confined twice: the host fences the resolved remote path
+  with the call's policy, write roots resolved on the host (`fs.FenceCanon`), and the helper makes
+  the change through an `os.Root` on its workspace, so a path outside it, or a link leading out, is
+  `fs/sandbox-denied` whatever the host decided; guards are checked under the helper's mutation
+  lock; a link lost mid-change is `ssh/outcome-unknown`. Still open: remote launch policy (the
+  helper's programs start as `sandbox.Untrusted` today), the process, terminal and sandbox
+  providers. `Open` returns the SHA-256 of the bytes it yielded
   (`Info.Version.HasDigest`). The component `fs.ssh` (catalogue, optional list) provides it under
   `fs.Key` in place of `fs.local` for a layer naming an installed host and remote workspace: it
   connects pinned to the install receipt and logs lost instances on the component's logger
@@ -81,11 +85,15 @@ removes only that directory, so nothing it made remains in the listing.
   receipt; staging files are written only under the lock, so one left by a dead writer is removed by the next. The owner is
   the alias plus the home ID (operator answer `ssh-receipt-owner`): `install.Owner(alias, id)`,
   where the ID is made once per home and kept in the kv namespace `ssh.home`. Two homes using one
-  alias, or one home using two aliases, never see each other's receipts. The next hello of the same owner reports at most 32 (`HelloResult.Lost`,
+  alias, or one home using two aliases, never see each other's receipts. The alias part is the
+  alias made file-safe and cut to 28 characters plus the first 16 hex digits of its SHA-256, so
+  aliases that read alike (`u@h` and `u-h`) stay apart. An owner the receipt held before is kept in
+  `Former` (at most 4); every hello sends them and the helper re-files their pending receipts under
+  the current owner, so a change of owner never strands a receipt. The next hello of the same owner reports at most 32 (`HelloResult.Lost`,
   `Config.OnLost`), and they are removed only when the host acknowledges them (`receipts.ack`);
   corrupt receipts are kept as `.corrupt` and reported. `dsh ssh check` connects pinned to the
   install receipt (`install.Receipts.Open`) and reports them.
-- Finish `DH-E-SANDBOX-6` (killed remote write, lease, receipt) and author `DH-E-FS-5` and `DH-E-STORAGE-4`; both need the 28.2 mutation and process providers.
+- Finish `DH-E-SANDBOX-6` (killed remote write, lease, receipt) and author `DH-E-FS-5` and `DH-E-STORAGE-4`; they need the 28.2 process provider (remote file mutations are built).
 - Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
 - Owner confirmation of the yamux default above.
 - DH-S-28 stays `pending` in [enabling-table.md](enabling-table.md) until these are closed.

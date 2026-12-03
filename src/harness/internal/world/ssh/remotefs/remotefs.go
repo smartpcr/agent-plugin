@@ -3,9 +3,12 @@
 // read the remote tree, never the local one. Targets are keyed by host, so a
 // remote file and a local file of the same path are never the same target.
 //
-// Reads are served now. Mutations are refused with fs/sandbox-denied until the
-// remote sandbox policy is prepared on the host (DH-S-28.2, next step): a
-// remote write is never made under a policy resolved locally.
+// Mutations are confined twice. The host fences the resolved remote path with
+// the call's policy, its write roots resolved on the host (fs.FenceCanon), so
+// a zero policy is sandbox/unavailable and read-only refuses every change. The
+// helper then makes the change through an os.Root on its workspace, so nothing
+// outside the workspace changes whatever the host decided. A link lost while a
+// change is in flight is ssh/outcome-unknown and is never retried.
 package remotefs
 
 import (
@@ -13,6 +16,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"path"
 	"path/filepath"
@@ -123,21 +127,121 @@ func (f *FS) ReadDir(ctx context.Context, r wfs.Ref, limit int) ([]wfs.DirEntry,
 	return out, l.Truncated, nil
 }
 
-func refused(op string) error {
-	return herr.Newf(wfs.CodeSandboxDenied, "%s on the ssh world is refused until the remote sandbox policy is prepared on the host", op)
+// fence decides op on the canonical remote path p under pol, each write root
+// resolved on the host as p was.
+func (f *FS) fence(ctx context.Context, pol sandbox.Policy, op wfs.Op, p string) error {
+	return wfs.FenceCanon(pol, op, p, func(root string) (string, error) {
+		s, err := f.c.Stat(ctx, ssh.StatParams{Path: root})
+		if err != nil {
+			return "", err
+		}
+		if !s.Exists {
+			return "", fmt.Errorf("%s does not exist on the host", root)
+		}
+		return s.Path, nil
+	})
 }
 
-// Write is refused: see the package comment.
-func (f *FS) Write(context.Context, wfs.Ref, []byte, wfs.Guard, sandbox.Policy) (wfs.WriteOutcome, error) {
-	return wfs.WriteOutcome{}, refused("write")
+// wireGuard is g on the wire.
+func wireGuard(g wfs.Guard) (ssh.Guard, error) {
+	switch g := g.(type) {
+	case nil:
+		return ssh.Guard{}, nil
+	case wfs.ReplaceIfVersion:
+		w := ssh.Guard{Kind: ssh.GuardVersion, Meta: g.Version.Meta}
+		if g.Version.HasDigest {
+			w.Digest = hex.EncodeToString(g.Version.Digest[:])
+		}
+		return w, nil
+	}
+	switch g {
+	case wfs.NoGuard:
+		return ssh.Guard{}, nil
+	case wfs.CreateIfAbsent:
+		return ssh.Guard{Kind: ssh.GuardAbsent}, nil
+	}
+	return ssh.Guard{}, herr.Newf(wfs.CodeIO, "unknown guard %T", g)
 }
 
-// Delete is refused: see the package comment.
-func (f *FS) Delete(context.Context, wfs.Ref, wfs.Guard, sandbox.Policy) (wfs.DeleteOutcome, error) {
-	return wfs.DeleteOutcome{}, refused("delete")
+// resolve stats r and fences op on its canonical path.
+func (f *FS) resolve(ctx context.Context, r wfs.Ref, op wfs.Op, pol sandbox.Policy) (wfs.Info, error) {
+	if err := pol.Validate(); err != nil {
+		return wfs.Info{}, err
+	}
+	in, err := f.Stat(ctx, r)
+	if err != nil {
+		return wfs.Info{}, err
+	}
+	return in, f.fence(ctx, pol, op, in.Target.Display)
 }
 
-// Move is refused: see the package comment.
-func (f *FS) Move(context.Context, wfs.Ref, wfs.Ref, wfs.MoveOptions, sandbox.Policy) (wfs.MoveOutcome, error) {
-	return wfs.MoveOutcome{}, refused("move")
+// Write replaces or creates r on the host; the final link is followed.
+func (f *FS) Write(ctx context.Context, r wfs.Ref, data []byte, g wfs.Guard, pol sandbox.Policy) (wfs.WriteOutcome, error) {
+	r.NoFollowFinal = false
+	in, err := f.resolve(ctx, r, wfs.OpWrite, pol)
+	if err != nil {
+		return wfs.WriteOutcome{}, err
+	}
+	// Data travels base64 in one message of at most MaxMessageBytes.
+	if limit := f.c.Config().MaxMessageBytes/4*3 - 4096; len(data) > limit {
+		return wfs.WriteOutcome{}, herr.Newf(wfs.CodeTooLarge, "%s: %d bytes is more than a remote write carries (%d)", in.Target.Display, len(data), limit)
+	}
+	wg, err := wireGuard(g)
+	if err != nil {
+		return wfs.WriteOutcome{}, err
+	}
+	res, err := f.c.Write(ctx, ssh.WriteParams{Path: in.Target.Display, Data: data, Guard: wg})
+	if err != nil {
+		return wfs.WriteOutcome{}, err
+	}
+	out := wfs.WriteOutcome{Target: f.target(res.Path), Created: res.Created, Version: wfs.Version{Meta: res.Meta, HasDigest: true}}
+	out.Version.Digest = sha256.Sum256(data)
+	if res.Digest != hex.EncodeToString(out.Version.Digest[:]) {
+		return out, herr.Newf(ssh.ReasonProtocol, "write %s: the helper's digest does not match the bytes sent", res.Path)
+	}
+	return out, nil
+}
+
+// Delete removes the file r on the host; a final link is removed, not followed.
+func (f *FS) Delete(ctx context.Context, r wfs.Ref, g wfs.Guard, pol sandbox.Policy) (wfs.DeleteOutcome, error) {
+	r.NoFollowFinal = true
+	in, err := f.resolve(ctx, r, wfs.OpDelete, pol)
+	if err != nil {
+		return wfs.DeleteOutcome{}, err
+	}
+	wg, err := wireGuard(g)
+	if err != nil {
+		return wfs.DeleteOutcome{}, err
+	}
+	res, err := f.c.Delete(ctx, ssh.DeleteParams{Path: in.Target.Display, Guard: wg})
+	if err != nil {
+		return wfs.DeleteOutcome{}, err
+	}
+	return wfs.DeleteOutcome{Target: f.target(res.Path), Existed: res.Existed}, nil
+}
+
+// Move renames src to dst on the host; both ends are fenced first.
+func (f *FS) Move(ctx context.Context, src, dst wfs.Ref, o wfs.MoveOptions, pol sandbox.Policy) (wfs.MoveOutcome, error) {
+	src.NoFollowFinal, dst.NoFollowFinal = true, true
+	from, err := f.resolve(ctx, src, wfs.OpMoveSource, pol)
+	if err != nil {
+		return wfs.MoveOutcome{}, err
+	}
+	to, err := f.resolve(ctx, dst, wfs.OpMoveDestination, pol)
+	if err != nil {
+		return wfs.MoveOutcome{}, err
+	}
+	fg, err := wireGuard(o.SourceGuard)
+	if err != nil {
+		return wfs.MoveOutcome{}, err
+	}
+	tg, err := wireGuard(o.DestinationGuard)
+	if err != nil {
+		return wfs.MoveOutcome{}, err
+	}
+	res, err := f.c.Move(ctx, ssh.MoveParams{From: from.Target.Display, To: to.Target.Display, Overwrite: o.Overwrite, FromGuard: fg, ToGuard: tg})
+	if err != nil {
+		return wfs.MoveOutcome{}, err
+	}
+	return wfs.MoveOutcome{Source: f.target(res.From), Destination: f.target(res.To), Replaced: res.Replaced}, nil
 }

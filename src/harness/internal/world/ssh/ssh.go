@@ -58,6 +58,9 @@ const (
 	MethodAckLost    = "receipts.ack"
 	MethodStat       = "fs.stat"
 	MethodList       = "fs.list"
+	MethodWrite      = "fs.write"
+	MethodDelete     = "fs.delete"
+	MethodMove       = "fs.move"
 )
 
 // Defaults.
@@ -102,6 +105,10 @@ type Config struct {
 	// connection reads only the receipts of instances it (or an earlier run
 	// with the same owner) started. Empty is Name.
 	Owner string
+	// Former are owners this host used before Owner (at most MaxFormerOwners):
+	// each hello has the helper re-file their receipts under Owner, so a
+	// change of owner never strands a lost instance's receipt.
+	Former []string
 	// OnLost, when set, is told the cleanup receipts of earlier helper
 	// instances a new link's hello reports (DH-ADR-SANDBOX-10), and the
 	// problems the helper met keeping them, to log them. The receipts are
@@ -124,6 +131,9 @@ func (c Config) withDefaults() (Config, error) {
 	}
 	if !ValidOwner(c.Owner) {
 		return c, herr.Newf(ReasonBadConfig, "receipt owner %q is not 1..64 of [A-Za-z0-9._-]", c.Owner)
+	}
+	if err := ValidFormer(c.Owner, c.Former); err != nil {
+		return c, herr.Wrap(ReasonBadConfig, err, "former receipt owners")
 	}
 	if c.RequestTimeout <= 0 {
 		c.RequestTimeout = DefaultRequestTimeout
@@ -158,6 +168,26 @@ type HelloParams struct {
 	LeaseMillis int64  `json:"leaseMillis,omitempty"`
 	// Owner selects the receipts hello reports and names this instance's own.
 	Owner string `json:"owner,omitempty"`
+	// Former are owners whose receipts the helper re-files under Owner
+	// before it reports the lost ones.
+	Former []string `json:"former,omitempty"`
+}
+
+// MaxFormerOwners bounds HelloParams.Former.
+const MaxFormerOwners = 4
+
+// ValidFormer checks the former owners of owner: at most MaxFormerOwners,
+// each a valid owner other than owner itself.
+func ValidFormer(owner string, former []string) error {
+	if len(former) > MaxFormerOwners {
+		return fmt.Errorf("%d former owners, at most %d", len(former), MaxFormerOwners)
+	}
+	for _, f := range former {
+		if !ValidOwner(f) || f == owner {
+			return fmt.Errorf("former owner %q is not a valid owner other than %q", f, owner)
+		}
+	}
+	return nil
 }
 
 // AckParams acknowledges reported receipts: the helper removes them.
@@ -327,3 +357,66 @@ type ResizeParams struct {
 
 // String names the world for messages.
 func (c Config) String() string { return fmt.Sprintf("ssh world %s (%s)", c.Name, c.Host) }
+
+// The kinds of a Guard on the wire.
+const (
+	// GuardAbsent holds only when the file does not exist.
+	GuardAbsent = "absent"
+	// GuardVersion holds only when the file exists with the Guard's version.
+	GuardVersion = "version"
+)
+
+// Guard is a mutation's precondition on the wire (fs.Guard): Kind "" always
+// holds; GuardVersion compares Digest (hex SHA-256) when set, else Meta. The
+// helper checks it under its mutation lock, just before the change.
+type Guard struct {
+	Kind   string `json:"kind,omitempty"`
+	Meta   string `json:"meta,omitempty"`
+	Digest string `json:"digest,omitempty"`
+}
+
+// WriteParams replaces, or creates with missing parents, the file Path with
+// Data. Every mutation is confined by the helper to its workspace: a path
+// outside it, or reached through a link leaving it, is fs/sandbox-denied.
+type WriteParams struct {
+	Path  string `json:"path"`
+	Data  []byte `json:"data"`
+	Guard Guard  `json:"guard"`
+}
+
+// WriteResult is the written file: its canonical path and new version.
+type WriteResult struct {
+	Path    string `json:"path"`
+	Created bool   `json:"created"`
+	Meta    string `json:"meta"`
+	Digest  string `json:"digest"`
+}
+
+// DeleteParams removes the file Path (never a directory; a final link is
+// removed, not followed).
+type DeleteParams struct {
+	Path  string `json:"path"`
+	Guard Guard  `json:"guard"`
+}
+
+// DeleteResult reports whether the file existed.
+type DeleteResult struct {
+	Path    string `json:"path"`
+	Existed bool   `json:"existed"`
+}
+
+// MoveParams renames From to To inside the workspace.
+type MoveParams struct {
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Overwrite bool   `json:"overwrite,omitempty"`
+	FromGuard Guard  `json:"fromGuard"`
+	ToGuard   Guard  `json:"toGuard"`
+}
+
+// MoveResult reports whether an existing destination was replaced.
+type MoveResult struct {
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Replaced bool   `json:"replaced"`
+}

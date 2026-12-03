@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,14 +47,37 @@ type Receipt struct {
 	// using the same alias, or this home under another alias, never reads or
 	// acknowledges them.
 	Owner string `json:"owner,omitempty"`
+	// Former are the owners this receipt had before Owner, newest last (at
+	// most ssh.MaxFormerOwners): every hello has the helper re-file their
+	// pending receipts under Owner, so changing the owner never strands them.
+	Former []string `json:"former,omitempty"`
 }
 
 // Pin returns cfg bound to the installed helper: its path, its digest, which
 // the connection's hello must announce (ssh/helper-mismatch otherwise), and
-// this home's receipt owner.
+// this home's receipt owner and former owners.
 func (rc Receipt) Pin(cfg ssh.Config) ssh.Config {
-	cfg.HelperPath, cfg.HelperDigest, cfg.Owner = rc.HelperPath, rc.Digest, rc.Owner
+	cfg.HelperPath, cfg.HelperDigest, cfg.Owner, cfg.Former = rc.HelperPath, rc.Digest, rc.Owner, rc.Former
 	return cfg
+}
+
+// owned returns rc with owner want; an earlier, different owner is kept in
+// Former (the oldest dropped beyond ssh.MaxFormerOwners).
+func (rc Receipt) owned(prev Receipt, want string) Receipt {
+	former := []string{}
+	for _, f := range append(append([]string{}, prev.Former...), prev.Owner) {
+		if f != "" && f != want && ssh.ValidOwner(f) && !slices.Contains(former, f) {
+			former = append(former, f)
+		}
+	}
+	if n := len(former) - ssh.MaxFormerOwners; n > 0 {
+		former = former[n:]
+	}
+	if len(former) == 0 {
+		former = nil
+	}
+	rc.Owner, rc.Former = want, former
+	return rc
 }
 
 // HomeNamespace is the kv namespace holding the home's ID (key "home").
@@ -91,14 +115,18 @@ func homeID(ctx context.Context, db kv.DB) (string, error) {
 	return id, err
 }
 
-// maxAliasInOwner bounds the alias part of an owner, so the owner stays within
-// ssh.ValidOwner's 64 characters.
-const maxAliasInOwner = 40
+// maxAliasInOwner bounds the readable alias part of an owner, so the owner
+// (alias, digest and ID) stays within ssh.ValidOwner's 64 characters.
+const maxAliasInOwner = 28
 
 // Owner is the receipt owner of alias for the home whose ID is id: the alias,
 // each character ssh.ValidOwner refuses (and "~", the receipt file's
-// separator) replaced by "-" and cut to 40 characters, then "." and the ID.
+// separator) replaced by "-" and cut to 28 characters for reading, then "."
+// and the first 16 hex digits of the SHA-256 of the whole alias, so aliases
+// that read alike ("u@h" and "u-h", or a shared long prefix) stay apart, then
+// "." and the ID.
 func Owner(alias, id string) string {
+	sum := sha256.Sum256([]byte(alias))
 	b := []byte(alias)
 	for i, c := range b {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
@@ -111,7 +139,7 @@ func Owner(alias, id string) string {
 	if len(b) == 0 {
 		b = []byte("host")
 	}
-	return string(b) + "." + id
+	return string(b) + "." + hex.EncodeToString(sum[:8]) + "." + id
 }
 
 // Receipts is the durable list of receipts, one per host, of one home.
@@ -146,7 +174,8 @@ func (r *Receipts) Hosts() []string { return r.ns.Keys() }
 // helper path and digest come from the receipt, whatever cfg says, so a host
 // never installed is ssh/unavailable and a helper replaced since its install
 // fails hello with ssh/helper-mismatch. The receipt owner is Owner(host, home
-// ID); a receipt recorded with no owner or another one is given it, persisted.
+// ID); a receipt recorded with no owner or another one is given it, persisted,
+// and the other owner is kept in Former so its pending receipts are adopted.
 func (r *Receipts) Open(ctx context.Context, cfg ssh.Config, onState func(ssh.State, error)) (*ssh.Connection, Receipt, error) {
 	rc, ok, err := r.Get(cfg.Host)
 	if err != nil {
@@ -159,7 +188,7 @@ func (r *Receipts) Open(ctx context.Context, cfg ssh.Config, onState func(ssh.St
 		return nil, rc, herr.Newf(ssh.ReasonHelperMismatch, "the install receipt of %s names no digest; run `dsh ssh install %s`", cfg.Host, cfg.Host)
 	}
 	if want := Owner(rc.Host, r.home); rc.Owner != want {
-		rc.Owner = want
+		rc = rc.owned(rc, want)
 		if err := r.put(ctx, rc); err != nil {
 			return nil, rc, err
 		}
@@ -241,7 +270,11 @@ func Install(ctx context.Context, o Options) (Receipt, error) {
 	if o.Receipts != nil {
 		// The owner depends only on the alias and the home, so a reinstall
 		// keeps it and earlier receipts stay this home's.
-		rc.Owner = Owner(cfg.Host, o.Receipts.home)
+		prev, _, err := o.Receipts.Get(cfg.Host)
+		if err != nil {
+			return Receipt{}, err
+		}
+		rc = rc.owned(prev, Owner(cfg.Host, o.Receipts.home))
 		if err := o.Receipts.put(ctx, rc); err != nil {
 			return Receipt{}, err
 		}

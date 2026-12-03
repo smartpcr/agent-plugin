@@ -124,6 +124,8 @@ type server struct {
 	started time.Time
 	// owner is the receipt owner hello named.
 	owner string
+	// fsMu serialises the mutations, so a guard holds until its change.
+	fsMu sync.Mutex
 
 	closeReq chan struct{}
 	once     sync.Once
@@ -401,6 +403,48 @@ func (s *server) lost(owner string) ([]ssh.CleanupReceipt, []string) {
 
 var errTooLarge = errors.New("receipt too large")
 
+// adopt re-files, under the directory's lock, the receipts of the former
+// owners as owner's, so lost reports them and ack removes them. A receipt
+// whose new name is taken stays and is reported.
+func (s *server) adopt(owner string, former []string) []string {
+	if s.receiptsOff() || len(former) == 0 {
+		return nil
+	}
+	ents, err := os.ReadDir(s.o.Receipts)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return []string{fmt.Sprintf("list the cleanup receipts: %v", err)}
+	}
+	unlock, err := lockReceipts(s.o.Receipts)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	defer unlock()
+	var problems []string
+	for _, e := range ents {
+		name := e.Name()
+		if !e.Type().IsRegular() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		for _, f := range former {
+			rest, ok := strings.CutPrefix(name, f+"~")
+			if !ok {
+				continue
+			}
+			to := filepath.Join(s.o.Receipts, owner+"~"+rest)
+			if _, err := os.Lstat(to); err == nil {
+				problems = append(problems, fmt.Sprintf("the cleanup receipt %s of the former owner %s is kept: %s exists", name, f, filepath.Base(to)))
+			} else if err := os.Rename(filepath.Join(s.o.Receipts, name), to); err != nil && !os.IsNotExist(err) {
+				problems = append(problems, fmt.Sprintf("re-file the cleanup receipt %s: %v", name, err))
+			}
+			break
+		}
+	}
+	return problems
+}
+
 func readBounded(p string, n int64) ([]byte, error) {
 	f, err := os.Open(p)
 	if err != nil {
@@ -484,6 +528,9 @@ func (s *server) methods() map[string]jsonrpc.Handler {
 		ssh.MethodRead:       s.read,
 		ssh.MethodStat:       s.stat,
 		ssh.MethodList:       s.list,
+		ssh.MethodWrite:      s.write,
+		ssh.MethodDelete:     s.delete,
+		ssh.MethodMove:       s.move,
 		ssh.MethodRun:        s.runProgram,
 		ssh.MethodTermOpen:   s.termOpen,
 		ssh.MethodTermResize: s.termResize,
@@ -511,13 +558,18 @@ func (s *server) hello(_ context.Context, raw json.RawMessage) (any, error) {
 	if p.Owner != "" && !ssh.ValidOwner(p.Owner) {
 		return nil, herr.Newf(jsonrpc.ReasonInvalidParams, "receipt owner %q is not a file name", p.Owner)
 	}
+	if err := ssh.ValidFormer(p.Owner, p.Former); err != nil || (len(p.Former) > 0 && p.Owner == "") {
+		return nil, herr.Newf(jsonrpc.ReasonInvalidParams, "former receipt owners %q of %q: %v", p.Former, p.Owner, err)
+	}
 	s.mu.Lock()
 	if p.LeaseMillis > 0 {
 		s.lease = time.Duration(p.LeaseMillis) * time.Millisecond
 	}
 	s.owner = p.Owner
 	s.mu.Unlock()
-	lost, problems := s.lost(s.receiptOwner())
+	problems := s.adopt(p.Owner, p.Former)
+	lost, more := s.lost(s.receiptOwner())
+	problems = append(problems, more...)
 	return ssh.HelloResult{Protocol: s.o.Protocol, Digest: s.o.Digest, Instance: s.o.Instance, Pid: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH,
 		Lost: lost, ReceiptProblems: problems}, nil
 }
@@ -580,18 +632,25 @@ func fileType(m fs.FileMode) string {
 	return string(wfs.TypeOther)
 }
 
-// canonical resolves the symlinks of p, but a final one when noFollow; a
-// missing file keeps its resolved parent.
+// canonical resolves the symlinks of p, but a final one when noFollow; of a
+// missing file, the longest existing ancestor is resolved and the rest kept.
 func canonical(p string, noFollow bool) string {
 	if !noFollow {
 		if c, err := filepath.EvalSymlinks(p); err == nil {
 			return c
 		}
 	}
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
-		return filepath.Join(dir, filepath.Base(p))
+	dir, rest := filepath.Dir(p), filepath.Base(p)
+	for {
+		if c, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(c, rest)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return filepath.Clean(p)
+		}
+		rest, dir = filepath.Join(filepath.Base(dir), rest), parent
 	}
-	return filepath.Clean(p)
 }
 
 func (s *server) stat(_ context.Context, raw json.RawMessage) (any, error) {
@@ -613,7 +672,7 @@ func (s *server) stat(_ context.Context, raw json.RawMessage) (any, error) {
 		return nil, fsError(p.Path, err)
 	}
 	res.Exists, res.Type, res.Size = true, fileType(fi.Mode()), fi.Size()
-	res.Meta = fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
+	res.Meta = metaOf(fi)
 	return res, nil
 }
 

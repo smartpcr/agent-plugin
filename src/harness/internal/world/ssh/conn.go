@@ -302,6 +302,32 @@ func (c *Connection) List(ctx context.Context, p ListParams) (ListResult, error)
 	return r, c.call(ctx, l, MethodList, p, &r, false)
 }
 
+// mutate makes one mutating call: a link lost while it is in flight is
+// ssh/outcome-unknown, never retried.
+func mutate[R any](ctx context.Context, c *Connection, method string, p any) (R, error) {
+	var r R
+	l, err := c.link(ctx)
+	if err != nil {
+		return r, err
+	}
+	return r, c.call(ctx, l, method, p, &r, true)
+}
+
+// Write replaces or creates a file inside the helper's workspace.
+func (c *Connection) Write(ctx context.Context, p WriteParams) (WriteResult, error) {
+	return mutate[WriteResult](ctx, c, MethodWrite, p)
+}
+
+// Delete removes a file inside the helper's workspace.
+func (c *Connection) Delete(ctx context.Context, p DeleteParams) (DeleteResult, error) {
+	return mutate[DeleteResult](ctx, c, MethodDelete, p)
+}
+
+// Move renames a file inside the helper's workspace.
+func (c *Connection) Move(ctx context.Context, p MoveParams) (MoveResult, error) {
+	return mutate[MoveResult](ctx, c, MethodMove, p)
+}
+
 // ReadFile copies the remote file path to w and checks the size and SHA-256 the
 // helper reports against what arrived.
 func (c *Connection) ReadFile(ctx context.Context, path string, w io.Writer) (ReadResult, error) {
@@ -569,7 +595,7 @@ func dial(ctx context.Context, cfg Config) (*link, error) {
 	hctx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 	defer cancel()
 	var h HelloResult
-	err = l.rpc.Call(hctx, MethodHello, HelloParams{Protocol: Protocol, Digest: cfg.HelperDigest, LeaseMillis: cfg.Lease.Milliseconds(), Owner: cfg.Owner}, &h)
+	err = l.rpc.Call(hctx, MethodHello, HelloParams{Protocol: Protocol, Digest: cfg.HelperDigest, LeaseMillis: cfg.Lease.Milliseconds(), Owner: cfg.Owner, Former: cfg.Former}, &h)
 	if err != nil {
 		l.teardown(context.WithoutCancel(ctx))
 		return nil, herr.Wrap(ReasonConnectFailed, err, "ssh to "+cfg.Host+" did not reach the helper; ssh said: "+strings.TrimSpace(errTail.String()))

@@ -27,8 +27,9 @@ import (
 
 // fs.ssh, mounted over the home database holding the host's install receipt,
 // provides the filesystem seam: a session's read through fs/ops comes from the
-// host's workspace, as any file tool's would. A host never installed refuses
-// the mount.
+// host's workspace, as any file tool's would, and a workspace-write call changes
+// the host's file while a read-only one is refused. A host never installed
+// refuses the mount.
 func TestComponentServesTheInstalledHost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -84,7 +85,7 @@ func TestComponentServesTheInstalledHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := ops.New(root, provider, &sandboxtest.Resolver{Default: sandbox.ReadOnly}, ops.Options{})
+	svc := ops.New(root, provider, &sandboxtest.Resolver{Default: sandbox.ReadOnly, Scratch: ws}, ops.Options{})
 	call := ops.Call{Session: "s-remote", CallID: "c1"}
 	rc, in, err := svc.Open(ctx, call, wfs.Ref{Path: filepath.Join(ws, "notes.txt")})
 	if err != nil {
@@ -95,7 +96,13 @@ func TestComponentServesTheInstalledHost(t *testing.T) {
 	if err != nil || string(b) != "on the host\n" || !in.Version.HasDigest || !strings.HasPrefix(string(in.Target.Key), "ssh://scratch/") {
 		t.Fatalf("read %q (%v) with info %+v, want the host's file keyed by host", b, err, in)
 	}
-	if _, err := svc.Write(ctx, ops.Call{Session: "s-remote", CallID: "c2", Mode: sandbox.WorkspaceWrite}, wfs.Ref{Path: filepath.Join(ws, "notes.txt")}, []byte("x"), wfs.NoGuard); !herr.Has(err, wfs.CodeSandboxDenied) {
-		t.Fatalf("a remote write before remote policy exists: %v, want %s", err, wfs.CodeSandboxDenied)
+	if _, err := svc.Write(ctx, ops.Call{Session: "s-remote", CallID: "c2"}, wfs.Ref{Path: filepath.Join(ws, "notes.txt")}, []byte("x"), wfs.NoGuard); !herr.Has(err, wfs.CodeSandboxDenied) {
+		t.Fatalf("a remote write under read-only: %v, want %s", err, wfs.CodeSandboxDenied)
+	}
+	if _, err := svc.Write(ctx, ops.Call{Session: "s-remote", CallID: "c3", Mode: sandbox.WorkspaceWrite}, wfs.Ref{Path: filepath.Join(ws, "notes.txt")}, []byte("changed on the host\n"), wfs.NoGuard); err != nil {
+		t.Fatalf("a remote write under workspace-write: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "notes.txt")); string(b) != "changed on the host\n" {
+		t.Fatalf("the host's file is %q after the write", b)
 	}
 }
