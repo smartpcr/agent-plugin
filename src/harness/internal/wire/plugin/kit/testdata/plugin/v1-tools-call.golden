@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"callId":"call-1","name":"echo","arguments":{"text":"hi"},"session":"s-1","agent":"main"}}

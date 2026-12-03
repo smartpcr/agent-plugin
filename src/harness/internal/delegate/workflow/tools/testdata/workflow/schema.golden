@@ -1,0 +1,57 @@
+{
+  "name": "workflow",
+  "description": "Run an orchestration script once, in the foreground, under the session's sandbox policy, and wait for it. Interpreters: none resolved on this machine. The script calls tools with `dsh tool call \u003cname\u003e \u003cjson\u003e`; it reads its args from the JSON file $DSH_WORKFLOW_ARGS names, and $DSH_WORKFLOW_RUN is the run id. Standard output is the result (the first 50000 bytes; when it is exactly one JSON document it is also returned as value); standard error is narration. The run's budget is 30 minutes by default, at most 240; a script that exits non-zero, times out or is stopped fails the call. Where delegation is on, `dsh tool call workflow_agent {\"prompt\": ...}` starts a subagent member and returns its answer; at most $DSH_WORKFLOW_MAX_PARALLEL members run at once.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "meta": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "the workflow's name, at most 64 bytes"
+          },
+          "description": {
+            "type": "string",
+            "description": "what the workflow does"
+          },
+          "whenToUse": {
+            "type": "string",
+            "description": "when to use it again"
+          },
+          "phases": {
+            "description": "a list of phases, each {\"title\": text, \"detail\": optional text}"
+          }
+        },
+        "description": "what the workflow is: name, description, optional whenToUse and phases",
+        "additionalProperties": false
+      },
+      "script": {
+        "type": "string",
+        "description": "the orchestration script's text"
+      },
+      "interpreter": {
+        "type": "string",
+        "description": "the interpreter that runs the script; default the first one the description lists"
+      },
+      "args": {
+        "description": "any JSON value; the script reads it from the file DSH_WORKFLOW_ARGS names"
+      },
+      "timeoutMinutes": {
+        "type": "integer",
+        "description": "the run's budget in minutes; may only lower the configured maximum",
+        "minimum": 0
+      },
+      "maxAgents": {
+        "type": "integer",
+        "description": "the most subagents the run may start; may only lower the configured cap",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "meta",
+      "script"
+    ],
+    "additionalProperties": false
+  }
+}

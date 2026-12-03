@@ -48,11 +48,31 @@
 # profile's minimal preset), so they are not listed here.
 # tool.jobs (DH-D-JOBS-3) is job_output, job_list and job_kill over jobs.registry,
 # a child of the shipped standard preset; it waits on the shipped presets layer.
+# jobs.schedule (DH-D-JOBS-4/-5) is the durable schedules over the home
+# database and their wake loop (fire); tool.schedule (DH-D-JOBS-6) is the four
+# schedule tools over it. A layer that turns firing on mounts both.
+- name: jobs.schedule
+  owner: A03
+  reason: >-
+    Host-plane service over session.store; mounted with fire by the layer that
+    makes a host a firing host (Store.Instances role schedule-fire).
+- name: tool.schedule
+  owner: A03
+  reason: >-
+    Preset child over jobs.schedule; mounted with it once the shipped presets
+    layer lands.
 - name: tool.jobs
   owner: A03
   reason: >-
     Preset child of the shipped standard preset (the model's job controls);
     mounted once the shipped presets layer lands.
+# skill.tool (DH-D-CONTEXT-9) is the skill catalogue in context and the skill tool
+# over the top-level skill.registry, a child of the shipped standard preset.
+- name: skill.tool
+  owner: A14
+  reason: >-
+    Preset child of the shipped standard preset (the skill catalogue and the
+    skill tool); mounted once the shipped presets layer lands.
 # subagent.manager (DH-D-SUBAGENT-1) owns every child run; subagent.tools
 # (send_message, wait_agent, interrupt_agent, list_agents) and tool.subagent (one
 # delegation tool per target, DH-D-SUBAGENT-6) are preset children over it. A
@@ -84,6 +104,25 @@
   owner: A12
   reason: >-
     Preset child over team.board; mounted once the shipped presets layer lands.
+# workflow.engine (DH-D-PTC-2) runs a foreground workflow as one supervised,
+# sandboxed process; workflow.tools (DH-D-PTC-4) is the `workflow` tool over it,
+# workflow.agent is `workflow_agent` over it and subagent.manager, and no shipped
+# preset carries them yet.
+- name: workflow.agent
+  owner: A11
+  reason: >-
+    Over subagent.manager, which is opt-in; mounted by a layer that turns
+    delegation and workflows on until the shipped presets layer carries it.
+- name: workflow.engine
+  owner: A11
+  reason: >-
+    Serves the workflow tools only; mounted by a layer that turns workflows on
+    until the shipped presets layer carries them.
+- name: workflow.tools
+  owner: A11
+  reason: >-
+    Preset child over workflow.engine; mounted once the shipped presets layer
+    carries it.
 # tool.ask-user (interaction-credentials.md §5) is ask_user_question, the model's
 # question to the operator over human.question (C1's ui.interaction.questions);
 # the headless and acp bundles strip it from the shipped presets, and until the

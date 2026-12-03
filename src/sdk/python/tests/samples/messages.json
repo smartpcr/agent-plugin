@@ -1,0 +1,223 @@
+{
+  "ApprovalRequest": [
+    {
+      "interactionId": "i1",
+      "sessionId": "s1",
+      "rootSessionId": "s1",
+      "toolName": "shell",
+      "callId": "call-1",
+      "origin": "tool",
+      "reason": "writes a file"
+    }
+  ],
+  "ApprovalResult": [
+    {
+      "outcome": "allowed-once"
+    },
+    {
+      "outcome": "rejected"
+    }
+  ],
+  "InitializeParams": [
+    {
+      "protocolVersions": [
+        1
+      ],
+      "clientInfo": {
+        "name": "dsh-sdk-python",
+        "version": "0.4.0"
+      },
+      "capabilities": {
+        "approvals": true,
+        "questions": false,
+        "stream": false
+      }
+    },
+    {
+      "protocolVersions": [
+        1,
+        2
+      ],
+      "clientInfo": {
+        "name": "x",
+        "version": "1"
+      },
+      "timeZone": "Europe/Paris",
+      "capabilities": {
+        "approvals": false,
+        "questions": true,
+        "stream": true
+      }
+    }
+  ],
+  "InitializeResult": [
+    {
+      "protocolVersion": 1,
+      "serverInfo": {
+        "name": "dsh",
+        "version": "v0.4.0"
+      },
+      "capabilities": {
+        "images": false,
+        "commands": [
+          "compact",
+          "model"
+        ],
+        "clientTools": false
+      },
+      "limits": {
+        "maxFrameBytes": 1048576,
+        "maxInlineBytes": 65536
+      }
+    }
+  ],
+  "QuestionRequest": [
+    {
+      "interactionId": "i2",
+      "sessionId": "s1",
+      "rootSessionId": "s1",
+      "questions": [
+        {
+          "id": "q1",
+          "text": "which?",
+          "options": [
+            {
+              "id": "a",
+              "label": "A"
+            }
+          ],
+          "multiple": true,
+          "allowCustom": true
+        }
+      ]
+    }
+  ],
+  "RunCompletedNotification": [
+    {
+      "sessionId": "s-child",
+      "rootSessionId": "s-root",
+      "parentSessionId": "s-root",
+      "run": {
+        "kind": "prompt",
+        "messageId": "m1"
+      },
+      "turn": 2,
+      "finishReason": "stop",
+      "finalResponse": "done",
+      "firstSeq": 3,
+      "lastSeq": 9
+    },
+    {
+      "sessionId": "s-child",
+      "rootSessionId": "s-root",
+      "parentSessionId": "s-root",
+      "run": {
+        "kind": "command",
+        "commandId": "c1"
+      },
+      "finishReason": "stop",
+      "finalResponse": "",
+      "firstSeq": 10,
+      "lastSeq": 10
+    }
+  ],
+  "SessionCreateParams": [
+    {},
+    {
+      "sessionId": "s1",
+      "cwd": "/w",
+      "permissionMode": "ask"
+    }
+  ],
+  "SessionEventNotification": [
+    {
+      "sessionId": "s-child",
+      "rootSessionId": "s-root",
+      "parentSessionId": "s-root",
+      "event": {
+        "seq": 7,
+        "time": "2026-01-02T03:04:05Z",
+        "type": "message",
+        "version": 1,
+        "ignorable": false,
+        "sources": [
+          "model"
+        ],
+        "data": {
+          "text": "hi",
+          "n": [
+            1,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "sessionId": "s1",
+      "rootSessionId": "s1",
+      "event": {
+        "seq": 1,
+        "time": "2026-01-02T03:04:05Z",
+        "type": "status",
+        "version": 2,
+        "ignorable": true,
+        "data": null
+      }
+    }
+  ],
+  "SessionHistoryResult": [
+    {
+      "events": [
+        {
+          "seq": 7,
+          "time": "2026-01-02T03:04:05Z",
+          "type": "message",
+          "version": 1,
+          "ignorable": false,
+          "sources": [
+            "model"
+          ],
+          "data": {
+            "text": "hi",
+            "n": [
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "lastSeq": 7,
+      "more": true
+    },
+    {
+      "events": [],
+      "lastSeq": 0,
+      "more": false
+    }
+  ],
+  "SessionQueryParams": [
+    {
+      "sessionId": "s1",
+      "content": [
+        {
+          "type": "text",
+          "text": "/compact"
+        }
+      ]
+    }
+  ],
+  "SessionQueryResult": [
+    {
+      "kind": "prompt",
+      "messageId": "m1",
+      "seq": 3
+    },
+    {
+      "kind": "command",
+      "commandId": "c1",
+      "result": {
+        "ok": true
+      }
+    }
+  ]
+}

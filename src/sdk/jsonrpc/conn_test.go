@@ -7,6 +7,7 @@ import (
 	"io"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -491,5 +492,30 @@ func TestCallCancelWhileQueueFull(t *testing.T) {
 	cancel2()
 	if err := c.Call(ctx2, "y", nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("second Call = %v, want context.Canceled", err)
+	}
+}
+
+func TestServeUnknownAnswersMethodsOutsideTheAllowList(t *testing.T) {
+	var got []string
+	var mu sync.Mutex
+	p := newPeer(t, context.Background(), Options{
+		Methods: map[string]Handler{"known": func(context.Context, json.RawMessage) (any, error) { return "ok", nil }},
+		Unknown: func(_ context.Context, method string, params json.RawMessage) (any, error) {
+			mu.Lock()
+			got = append(got, method+" "+string(params))
+			mu.Unlock()
+			return nil, &Error{Code: CodeApplication, Message: "refused", Reason: "test/refused"}
+		},
+	})
+	p.send(`{"jsonrpc":"2.0","id":1,"method":"other","params":{"a":1}}`)
+	p.recvError(Int64ID(1), "test/refused")
+	p.send(`{"jsonrpc":"2.0","id":2,"method":"known"}`)
+	if r := p.recvResponse(Int64ID(2)); r.Error != nil || string(r.Result) != `"ok"` {
+		t.Fatalf("known = %+v", r)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != `other {"a":1}` {
+		t.Fatalf("Unknown saw %q", got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -60,6 +61,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 		Agents:     func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
 		Workspaces: t.workspaces,
 		Files:      func() (FileSource, bool) { return FilesKey.Lookup(ctx) },
+		Skills: func() (SkillSource, bool) {
+			if _, ok := skill.Key.Lookup(ctx); !ok {
+				return nil, false
+			}
+			return CatalogueSkills(func() (session.Service, bool) { return session.Key.Lookup(ctx) },
+				func() (skill.Registry, bool) { return skill.Key.Lookup(ctx) }), true
+		},
 		Queue:      func() (Queue, bool) { return QueueKey.Lookup(ctx) },
 		Transcript: func() (*transcript.Service, bool) { return transcript.Key.Lookup(ctx) },
 		Drafts:     func() (Drafts, bool) { return DraftsKey.Lookup(ctx) },

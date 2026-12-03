@@ -1,0 +1,108 @@
+package kit
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"slices"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
+)
+
+// EchoSchema is the input schema of the fake plugin's echo tool.
+const EchoSchema = `{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`
+
+// Plugin is a scriptable fake plugin: a conforming protocol v1 peer whose answers
+// and misbehaviour a test chooses. The zero value with a Name and Version answers
+// the handshake, lists the echo tool and echoes.
+type Plugin struct {
+	Name    plugin.ID
+	Version string
+	// Choose, when non-zero, is the version answered regardless of the offer.
+	Choose int
+	// Tools replaces the listed tools; nil lists echo.
+	Tools []proto.Tool
+	// Call answers tools/call; nil echoes the "text" argument.
+	Call func(ctx context.Context, c *jsonrpc.Conn, p proto.ToolsCallParams) (proto.CallResult, error)
+	// BeforeAnswer runs inside initialize, before the answer is sent.
+	BeforeAnswer func(ctx context.Context, c *jsonrpc.Conn)
+	// AfterInit runs once initialized arrives, on its own goroutine.
+	AfterInit func(ctx context.Context, c *jsonrpc.Conn)
+	// Init receives the initialize parameters.
+	Init func(proto.InitializeParams)
+}
+
+// Serve speaks the protocol on r and w until the connection ends.
+func (p Plugin) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
+	ready := make(chan struct{})
+	var c *jsonrpc.Conn
+	h := func(f func(ctx context.Context, raw json.RawMessage) (any, error)) jsonrpc.Handler {
+		return func(ctx context.Context, raw json.RawMessage) (any, error) {
+			<-ready
+			return f(ctx, raw)
+		}
+	}
+	tools := p.Tools
+	if tools == nil {
+		tools = []proto.Tool{{Name: "echo", Description: "Repeats text.", InputSchema: json.RawMessage(EchoSchema)}}
+	}
+	c = jsonrpc.Serve(ctx, r, w, jsonrpc.Options{
+		Methods: map[string]jsonrpc.Handler{
+			plugin.MethodInitialize: h(func(ctx context.Context, raw json.RawMessage) (any, error) {
+				var in proto.InitializeParams
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return nil, err
+				}
+				if p.Init != nil {
+					p.Init(in)
+				}
+				if p.BeforeAnswer != nil {
+					p.BeforeAnswer(ctx, c)
+				}
+				v := p.Choose
+				if v == 0 {
+					v, _ = proto.Choose(in.ProtocolVersions, proto.Versions)
+				}
+				return proto.InitializeResult{ProtocolVersion: v, Name: p.Name, Version: p.Version}, nil
+			}),
+			plugin.MethodPing:     h(func(context.Context, json.RawMessage) (any, error) { return proto.Empty{}, nil }),
+			plugin.MethodShutdown: h(func(context.Context, json.RawMessage) (any, error) { return proto.Empty{}, nil }),
+			plugin.MethodToolsList: h(func(context.Context, json.RawMessage) (any, error) {
+				return proto.ToolsListResult{Tools: tools}, nil
+			}),
+			plugin.MethodToolsCall: h(func(ctx context.Context, raw json.RawMessage) (any, error) {
+				var in proto.ToolsCallParams
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return nil, err
+				}
+				if !slices.ContainsFunc(tools, func(t proto.Tool) bool { return t.Name == in.Name }) {
+					return nil, plugin.Errorf(plugin.ReasonToolError, "no tool "+in.Name)
+				}
+				if p.Call != nil {
+					return p.Call(ctx, c, in)
+				}
+				var a struct{ Text string }
+				_ = json.Unmarshal(in.Arguments, &a)
+				return proto.CallResult{Content: []proto.Content{{Type: "text", Text: a.Text}}}, nil
+			}),
+			plugin.MethodSkillsList: h(func(context.Context, json.RawMessage) (any, error) {
+				return proto.SkillsListResult{Skills: []proto.Skill{}}, nil
+			}),
+		},
+		OnNotify: func(method string, _ json.RawMessage) {
+			if method == plugin.MethodInitialized && p.AfterInit != nil {
+				go func() { <-ready; p.AfterInit(ctx, c) }()
+			}
+		},
+	})
+	close(ready)
+	<-c.Done()
+	return nil
+}
+
+// Logf sends one log notification to the host.
+func Logf(c *jsonrpc.Conn, level, msg string) error {
+	return c.Notify(plugin.MethodLog, proto.LogParams{Level: level, Message: msg})
+}

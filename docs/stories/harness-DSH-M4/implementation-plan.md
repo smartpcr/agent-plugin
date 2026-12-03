@@ -185,8 +185,8 @@ storyId: "harness:DSH-M4"
 ## Stage 2.8: Skills and Skill Catalogue
 
 ### Implementation Steps
-- [ ] 25.6 DH-D-CONTEXT-8 (C106): `internal/context/skill` and `skill/fsprovider` discover skills from the project, the user and the binary and merge them with stated precedence; the plugin and Office provider seams exist but return nothing until 34.8 (H-12) and 36.5 (H-11).
-- [ ] 25.7 DH-D-CONTEXT-9 (C107): `context/skill/tool` exposes the skill catalogue in context and loads one skill with a tool call.
+- [x] 25.6 DH-D-CONTEXT-8 (C106): `internal/context/skill` and `skill/fsprovider` discover skills from the project, the user and the binary and merge them with stated precedence; the plugin and Office provider seams exist but return nothing until 34.8 (H-12) and 36.5 (H-11).
+- [x] 25.7 DH-D-CONTEXT-9 (C107): `context/skill/tool` exposes the skill catalogue in context and loads one skill with a tool call.
 - [ ] 25.8 close H-6: `completions/skill` in DH-D-API-5 answers from the catalogue; un-skip its waiting tests; mark H-6 closed; record `evidence/DH-S-25.md` and set DH-S-24 and DH-S-25 `built`.
 
 ### Dependencies
@@ -507,19 +507,19 @@ storyId: "harness:DSH-M4"
 ## Stage 6.3: Plugin Manifest Protocol and Grants
 
 ### Implementation Steps
-- [ ] 34.1 DH-D-EXT-1 (C133): `internal/wire/plugin/manifest` -- read, check, digest and copy a local plugin directory to an approved copy before anything runs (DH-ADR-13, M4-C-16).
-- [ ] 34.2 DH-D-EXT-2 (C133): `wire/plugin/proto` protocol v1 structs and `wire/plugin/kit` conformance kit plus host-side session.
-- [ ] 34.3 DH-D-EXT-3 (C134): capability gate and grant record -- a plugin does only what was granted (INV-7).
-- [ ] Add `service:stub-plugin` to `internal/testkit` built from `wire/plugin/kit`.
+- [x] 34.1 DH-D-EXT-1 (C133): `internal/wire/plugin/manifest` -- read, check, digest and copy a local plugin directory to an approved copy before anything runs (DH-ADR-13, M4-C-16).
+- [x] 34.2 DH-D-EXT-2 (C133): `wire/plugin/proto` protocol v1 structs and `wire/plugin/kit` conformance kit plus host-side session.
+- [x] 34.3 DH-D-EXT-3 (C134): capability gate and grant record -- a plugin does only what was granted (INV-7).
+- [x] Add `service:stub-plugin` to `internal/testkit` built from `wire/plugin/kit`.
 
 ### Dependencies
 - phase-connectors-plugins-credentials-and-operations/stage-mcp-client-and-server-fleet
 - phase-core-session-and-context-parity/stage-skills-and-skill-catalogue
 
 ### Test Scenarios
-- [ ] Scenario: Changed source does not change the approved copy -- Given a plugin directory inspected and approved into a temp home, When a file in the source directory is modified, Then the plugin still runs from the approved copy whose digest equals the recorded one [proof: service:tempfs; deps: `t.TempDir()` plugin source and home]
-- [ ] Scenario: Ungranted capability refused -- Given the stub plugin granted `tools` only, When it requests `events.subscribe`, Then the host refuses with `capability-not-granted` and logs the refusal [proof: service:stub-plugin; deps: stub plugin binary built by `testkit`]
-- [ ] Scenario: Conformance kit round trip -- Given protocol v1 message fixtures, When the kit encodes and decodes them, Then the bytes equal `testdata/plugin/v1-*.golden` [proof: golden; deps: committed protocol goldens]
+- [x] Scenario: Changed source does not change the approved copy -- Given a plugin directory inspected and approved into a temp home, When a file in the source directory is modified, Then the plugin still runs from the approved copy whose digest equals the recorded one [proof: service:tempfs; deps: `t.TempDir()` plugin source and home]
+- [x] Scenario: Ungranted capability refused -- Given the stub plugin granted `tools` only, When it requests `events.subscribe`, Then the host refuses with `capability-not-granted` and logs the refusal [proof: service:stub-plugin; deps: stub plugin binary built by `testkit`]
+- [x] Scenario: Conformance kit round trip -- Given protocol v1 message fixtures, When the kit encodes and decodes them, Then the bytes equal `testdata/plugin/v1-*.golden` [proof: golden; deps: committed protocol goldens]
 
 ## Stage 6.4: Plugin Host Manager and Plugin Guarded Batch
 
