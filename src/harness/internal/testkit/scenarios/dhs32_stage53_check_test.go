@@ -112,24 +112,33 @@ func TestRecoveryFaults(t *testing.T) {
 	}
 }
 
-// DH-E-JOBS-4 run C stops the host only inside a round of an active goal.
+// DH-E-JOBS-4 run C stops the host only inside a round of an active goal. The
+// cases follow the product's order: turn/start (the claim), then the admission
+// system/message, user/messages (prompt-context among them), request/header.
 func TestRoundOpen(t *testing.T) {
 	ev := func(typ, data string) protocol.Event { return protocol.Event{Type: typ, Data: json.RawMessage(data)} }
 	active := ev("goal/change", `{"id":"g","phase":"active"}`)
 	round := ev("user/message", `{"message":{"id":"m","role":"user","source":{"kind":"goal","producers":["goal:g:1:1"]}}}`)
 	prompt := ev("user/message", `{"message":{"id":"p","role":"user"}}`)
+	ctxMsg := ev("user/message", `{"message":{"id":"c","role":"user","source":{"kind":"prompt-context"}}}`)
+	sys, header := ev("system/message", `{}`), ev("request/header", `{}`)
 	start, end := ev("turn/start", `{"turn":2}`), ev("turn/end", `{"turn":2}`)
+	start3, end3 := ev("turn/start", `{"turn":3}`), ev("turn/end", `{"turn":3}`)
 	for name, c := range map[string]struct {
 		evs  []protocol.Event
 		want bool
 	}{
-		"running round":    {[]protocol.Event{active, round, start}, true},
-		"round ended":      {[]protocol.Event{active, round, start, end}, false},
-		"round queued":     {[]protocol.Event{active, round}, false},
-		"user turn":        {[]protocol.Event{active, prompt, start}, false},
-		"goal complete":    {[]protocol.Event{active, round, start, ev("goal/change", `{"id":"g","phase":"complete"}`)}, false},
-		"no goal":          {[]protocol.Event{round, start}, false},
-		"user after round": {[]protocol.Event{active, round, start, end, prompt, start}, false},
+		"running round":              {[]protocol.Event{active, start, sys, round, header}, true},
+		"context before goal":        {[]protocol.Event{active, start, sys, ctxMsg, round, header}, true},
+		"context after goal":         {[]protocol.Event{active, start, sys, round, ctxMsg, header}, true},
+		"claimed, not yet admitted":  {[]protocol.Event{active, start}, false},
+		"round ended":                {[]protocol.Event{active, start, sys, round, header, end}, false},
+		"user turn":                  {[]protocol.Event{active, start, sys, ctxMsg, prompt, header}, false},
+		"goal complete":              {[]protocol.Event{active, start, sys, round, header, ev("goal/change", `{"id":"g","phase":"complete"}`)}, false},
+		"no goal":                    {[]protocol.Event{start, sys, round, header}, false},
+		"user turn after round":      {[]protocol.Event{active, start, sys, round, header, end, start3, sys, prompt, header}, false},
+		"round after user turn":      {[]protocol.Event{active, start, sys, prompt, header, end, start3, sys, round, header}, true},
+		"goal message outside turns": {[]protocol.Event{active, start, sys, prompt, header, end, round, start3, sys, prompt, header, end3}, false},
 	} {
 		if got := roundOpen(t, c.evs); got != c.want {
 			t.Errorf("%s: roundOpen = %v, want %v", name, got, c.want)

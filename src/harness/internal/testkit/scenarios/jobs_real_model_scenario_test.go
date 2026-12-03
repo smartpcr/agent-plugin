@@ -132,26 +132,32 @@ func bracketed(t *testing.T, evs []protocol.Event) string {
 	return ""
 }
 
-// roundOpen reports whether evs end inside a goal round: the goal is active, a
-// goal-sourced message was delivered, and a turn started after it that has not
-// ended.
+// roundOpen reports whether evs end inside a running goal round: the goal is
+// active and the last turn has started, has not ended, and admitted a
+// goal-sourced message. The product writes turn/start first (the claim) and
+// admits the turn's messages after it (system/message, then the user/messages,
+// runtime context among them, then request/header: agent.Inbox.ClaimTurn,
+// driver DH-T-AGENT-12), so the goal message is looked for inside the open
+// turn, and other messages admitted with it do not hide it.
 func roundOpen(t *testing.T, evs []protocol.Event) bool {
 	t.Helper()
 	if g, ok := lastGoal(t, evs); !ok || g.Phase != "active" {
 		return false
 	}
-	delivered, open := false, false
+	open, goal := false, false
 	for _, e := range evs {
 		switch e.Type {
-		case "user/message":
-			delivered, open = len(sourced(t, []protocol.Event{e}, "goal")) == 1, false
 		case "turn/start":
-			open = delivered
+			open, goal = true, false
 		case "turn/end":
-			open = false
+			open, goal = false, false
+		case "user/message":
+			if open && len(sourced(t, []protocol.Event{e}, "goal")) == 1 {
+				goal = true
+			}
 		}
 	}
-	return open
+	return open && goal
 }
 
 // termSDK asks h to stop with SIGTERM, as a person or service manager would,

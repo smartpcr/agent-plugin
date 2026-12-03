@@ -278,17 +278,23 @@ func TestStopAndKillLeaveNoChild(t *testing.T) {
 			}
 
 			b, rootB, markB, treeB := fanOut("B")
-			if err := b.Process.Kill(); err != nil {
-				t.Fatalf("killing the host: %v", err)
-			}
+			// SIGKILL the recorded host pid alone. launcher's Process.Kill kills
+			// every member of the tree it owns, which would remove the very
+			// orphans this run must detect; its exit alone stops nobody else.
+			hostB := b.Process.Pid()
+			mustShell(t, "kill -KILL "+strconv.Itoa(hostB))
 			select {
 			case <-b.Process.Exited():
 			case <-time.After(time.Minute):
-				t.Fatal("the host outlived its SIGKILL")
+				t.Fatalf("the host (pid %d) outlived its SIGKILL", hostB)
 			}
+			// Observed before any cleanup: reapLater's kills run only when the
+			// scenario ends.
 			pollUntil(10*time.Second, 500*time.Millisecond, func() bool { return len(alive(t, treeB)) == 0 })
-			if left := alive(t, treeB); len(left) > 0 || len(markerProcs(t, markB)) > 0 {
-				t.Errorf("run B: child processes remain after the host's kill: pids %v, listing %q", left, markerProcs(t, markB))
+			leftB, listingB := alive(t, treeB), markerProcs(t, markB)
+			t.Logf("evidence: DH-E-SUBAGENT-2 run B after SIGKILL of host pid %d alone: descendants before %v, still alive %v, listing %q", hostB, treeB, leftB, listingB)
+			if len(leftB) > 0 || len(listingB) > 0 {
+				t.Errorf("run B: child processes remain after the host's kill: pids %v, listing %q", leftB, listingB)
 			}
 			pre := storedHistory(t, s, home, rootB)
 			startedB, settledPre := subLedger(t, pre)
