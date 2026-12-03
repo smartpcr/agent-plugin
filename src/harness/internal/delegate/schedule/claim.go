@@ -373,17 +373,17 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 		}
 		// The message is durable before this receipt, so its target may have
 		// claimed or discarded it already (MarkRan, MarkDiscarded): that
-		// outcome's row is completed here and its state kept. A sent delivery
-		// stays outstanding (waiting = 'open', never pruned) until it settles:
-		// discarded, or its message admitted by a turn (MarkAdmitted).
+		// outcome's row is completed here and its state and waiting kept (a
+		// claim wrote it outstanding; an admission or discard may have settled
+		// it already). A sent delivery stays outstanding (waiting = 'open',
+		// never pruned) until it settles: discarded, or its message admitted by
+		// a turn (MarkAdmitted).
 		var state, cause string
 		if err := tx.QueryRowContext(ctx, `INSERT INTO schedule_deliveries (schedule_id, occurrence, message_id,
 			target_session, state, cause, missed, late_by, delivered_at, prompt, waiting)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CASE WHEN ?5 IN ('enqueued', 'ran') THEN 'open' ELSE '' END)
 			ON CONFLICT (message_id) DO UPDATE SET target_session = excluded.target_session, missed = excluded.missed,
-			late_by = excluded.late_by, delivered_at = excluded.delivered_at, prompt = excluded.prompt,
-			waiting = CASE WHEN schedule_deliveries.state IN ('enqueued', 'ran') AND schedule_deliveries.waiting = ''
-				THEN 'open' ELSE schedule_deliveries.waiting END
+			late_by = excluded.late_by, delivered_at = excluded.delivered_at, prompt = excluded.prompt
 			RETURNING state, cause`,
 			l.Schedule, stored(d.Occurrence), d.MessageID, d.TargetSession, string(d.State), r.Cause, d.Missed,
 			d.LateBy.Milliseconds(), stored(d.DeliveredAt), d.Prompt).Scan(&state, &cause); err != nil {

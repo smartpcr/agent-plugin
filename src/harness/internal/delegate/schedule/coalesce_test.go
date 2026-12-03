@@ -344,3 +344,73 @@ func TestAdmittedTurnSettlesItsDelivery(t *testing.T) {
 		}
 	}
 }
+
+// TestAdmissionBeforeReceiptSettles: the target claims and admits a
+// delivery's message, ends its turn and stops being observed, all between the
+// durable send and the receipt. The receipt keeps that settlement, so the next
+// delivery's receipt prunes the row to deliveryHistoryRecords 1; claimed and
+// never admitted, the row stays outstanding instead.
+//
+//dsh:test DH-T-JOBS-17
+func TestAdmissionBeforeReceiptSettles(t *testing.T) {
+	for _, admitted := range []bool{true, false} {
+		ctx := context.Background()
+		c := &clock{now: t0}
+		in := newInstance(t, filepath.Join(t.TempDir(), "dsh.db"), c)
+		cfg := schedule.DefaultConfig()
+		cfg.DeliveryHistoryRecords = 1
+		st, err := schedule.Open(ctx, in.home, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = c.Now
+		in.sched, in.svc = st, schedule.NewService(st, in.to)
+		target := in.coldSession(t)
+		sch := hourly(t, in, target)
+		h, _, err := in.sessions.Open(ctx, nil, session.ID(target), session.OpenOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.Close(ctx) })
+		box, err := agent.OpenInbox(ctx, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &liveAgent{id: session.ID(target), in: box, h: h}
+		in.to.Agents = liveAgents{a: a}
+		stop := in.svc.Observe(ctx, box)
+
+		in.svc.AfterSend = func(l schedule.Lease) error {
+			in.svc.AfterSend = nil
+			a.claimTurn(t, 1)
+			if admitted {
+				m, err := vocab.RestoreMessage(l.MessageID, vocab.RoleUser, nil, vocab.TextBlock("check the build"))
+				if err != nil {
+					return err
+				}
+				d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m})
+				if err == nil {
+					_, err = h.Append(ctx, d)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			a.endTurn(t, 1)
+			stop()
+			return nil
+		}
+		c.Set(t0.Add(time.Hour + time.Second))
+		if o := fireOne(t, in.svc); o.Err != nil || o.Delivery.State != schedule.DeliveryRan {
+			t.Fatalf("admitted %v: first receipt %+v, %v", admitted, o.Delivery, o.Err)
+		}
+		c.Set(t0.Add(2*time.Hour + time.Second))
+		if o := fireOne(t, in.svc); o.Err != nil {
+			t.Fatal(o.Err)
+		}
+		want := map[bool]int{true: 1, false: 2}[admitted]
+		if n := deliveries(t, in.home, sch.ID); n != want {
+			t.Fatalf("admitted %v: delivery rows = %d, want %d", admitted, n, want)
+		}
+	}
+}

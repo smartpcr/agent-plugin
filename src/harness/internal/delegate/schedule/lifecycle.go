@@ -175,10 +175,13 @@ func early(ctx context.Context, tx *sql.Tx, messageID string, state DeliveryStat
 	if err != nil {
 		return "", "", false, nil
 	}
+	// A claimed (ran) row is outstanding until admitted or discarded; Record
+	// keeps whatever settlement reached it first.
+	waiting := map[DeliveryState]string{DeliveryRan: "open"}[state]
 	res, err := tx.ExecContext(ctx, `INSERT INTO schedule_deliveries (schedule_id, occurrence, message_id, state,
-		cause, delivered_at) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM schedules WHERE id = ?
+		cause, delivered_at, waiting) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM schedules WHERE id = ?
 		AND claim_instance <> '' AND claim_occurrence = ? AND generation = ?)
-		ON CONFLICT DO NOTHING`, id, occ, messageID, string(state), cause, stored(now), id, occ, gen)
+		ON CONFLICT DO NOTHING`, id, occ, messageID, string(state), cause, stored(now), waiting, id, occ, gen)
 	if err != nil {
 		return "", "", false, err
 	}
