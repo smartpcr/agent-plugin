@@ -339,3 +339,66 @@ func TestReadFailureKeepsLastGood(t *testing.T) {
 		t.Fatalf("after recovery = %+v", cat)
 	}
 }
+
+// Within one provider the roots keep their order through a failure: with
+// review in both .dsh/skills and .agents/skills, an unreadable .dsh root keeps
+// the .dsh review (last-good) ahead of the readable .agents one, and an
+// unreadable .agents root never lifts its last-good copy above the fresh .dsh
+// one. The two user roots behave the same.
+//
+//dsh:test DH-T-CONTEXT-19
+func TestReadFailureKeepsRootOrderWithinAProvider(t *testing.T) {
+	project, wd, home := homes(t)
+	agents := t.TempDir()
+	dsh, dot := filepath.Join(project, ".dsh", "skills"), filepath.Join(project, ".agents", "skills")
+	put(t, filepath.Join(dsh, "review.md"), skillMD("dsh review"))
+	put(t, filepath.Join(dot, "review.md"), skillMD("agents review"))
+	put(t, filepath.Join(home, "skills", "lint.md"), skillMD("home lint"))
+	put(t, filepath.Join(agents, "skills", "lint.md"), skillMD("agents-home lint"))
+	cfg := fsprovider.Default()
+	cfg.HarnessHome, cfg.AgentsHome = home, agents
+	seam := &flaky{FS: local.New()}
+	f, err := fsprovider.New(seam, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cordis.New()
+	t.Cleanup(c.Dispose)
+	clock := time.Unix(1_000, 0)
+	r := skill.New(skill.Default(), func() time.Time { return clock })
+	for _, reg := range f.Registrations() {
+		if _, err := r.RegisterProvider(c, reg.Provider, reg.Options); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(step, name, want string, stale bool) {
+		t.Helper()
+		clock = clock.Add(fsprovider.MaxAge)
+		cat, err := r.Snapshot(context.Background(), skill.View{Dir: wd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := cat.Lookup(name)
+		if !ok || e.Description != want {
+			t.Fatalf("%s: %s = %+v, want %q (shadowed %+v)", step, name, e, want, cat.Shadowed)
+		}
+		if !slices.ContainsFunc(cat.Shadowed, func(s skill.Entry) bool { return s.Name == name && s.Class == e.Class }) {
+			t.Fatalf("%s: the other %s is not shadowed within its class: %+v", step, name, cat.Shadowed)
+		}
+		if cat.Incomplete != stale {
+			t.Fatalf("%s: incomplete = %v", step, cat.Incomplete)
+		}
+	}
+	check("first", "review", "dsh review", false)
+	check("first", "lint", "home lint", false)
+	seam.down = []string{dsh}
+	check(".dsh down", "review", "dsh review", true)
+	seam.down = []string{dot}
+	check(".agents down", "review", "dsh review", true)
+	seam.down = []string{filepath.Join(home, "skills")}
+	check("harness home down", "lint", "home lint", true)
+	seam.down = []string{filepath.Join(agents, "skills")}
+	check("agents home down", "lint", "home lint", true)
+	seam.down = nil
+	check("recovered", "review", "dsh review", false)
+}

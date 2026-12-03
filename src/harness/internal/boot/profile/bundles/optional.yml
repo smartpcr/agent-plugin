@@ -53,6 +53,13 @@
   reason: >-
     Preset child of the shipped standard preset (the model's job controls);
     mounted once the shipped presets layer lands.
+# skill.tool (DH-D-CONTEXT-9) is the skill catalogue in context and the skill tool
+# over the top-level skill.registry, a child of the shipped standard preset.
+- name: skill.tool
+  owner: A14
+  reason: >-
+    Preset child of the shipped standard preset (the skill catalogue and the
+    skill tool); mounted once the shipped presets layer lands.
 # subagent.manager (DH-D-SUBAGENT-1) owns every child run; subagent.tools
 # (send_message, wait_agent, interrupt_agent, list_agents) and tool.subagent (one
 # delegation tool per target, DH-D-SUBAGENT-6) are preset children over it. A

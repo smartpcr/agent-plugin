@@ -52,7 +52,12 @@ func TestShippedTreeMountsTheSkillCatalogue(t *testing.T) {
 	}
 
 	overlay := filepath.Join(filepath.Dir(homeDir), "route.yml")
-	temphome.Write(t, overlay, routeOverlay(def.Name)+"- insert:\n    - id: probe\n      name: x.skill-probe\n")
+	// The ~/.agents root is a temporary directory, so no skill of the
+	// operator's own reaches the assertions below.
+	agents := t.TempDir()
+	temphome.Write(t, filepath.Join(agents, "skills", "fmt.md"), "---\ndescription: agents fmt\n---\nfmt\n")
+	temphome.Write(t, overlay, routeOverlay(def.Name)+"- insert:\n    - id: probe\n      name: x.skill-probe\n"+
+		"- id: skill.filesystem\n  name: skill.filesystem\n  merge:\n    agentsHome: '"+agents+"'\n")
 	cat, err := catalog.Build(append(builtin.Sets(), []catalog.Item{fakeRouteItem(t), probe})...)
 	if err != nil {
 		t.Fatal(err)
@@ -97,8 +102,8 @@ func TestShippedTreeMountsTheSkillCatalogue(t *testing.T) {
 	for _, e := range got.Entries {
 		classes[e.Name] = e.Class
 	}
-	if classes["review"] != skill.ClassProject || classes["lint"] != skill.ClassUser || len(classes) != 2 {
-		t.Fatalf("entries %v, want review from the project and lint from the user", classes)
+	if classes["review"] != skill.ClassProject || classes["lint"] != skill.ClassUser || classes["fmt"] != skill.ClassUser || len(classes) != 3 {
+		t.Fatalf("entries %v, want review from the project, lint and fmt from the user", classes)
 	}
 	if len(got.Shadowed) != 1 || got.Shadowed[0].Class != skill.ClassUser || got.Shadowed[0].ShadowedBy != skill.ClassProject {
 		t.Fatalf("shadowed %+v, want the user's review under the project's", got.Shadowed)

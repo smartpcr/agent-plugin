@@ -4,22 +4,29 @@ import (
 	"reflect"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office"
+	skilltool "github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 )
 
-// The catalogue names of the skill components (DH-D-CONTEXT-8, C106).
+// The catalogue names of the skill components (DH-D-CONTEXT-8, C106;
+// DH-D-CONTEXT-9, C107).
 const (
 	SkillRegistryName   = "skill.registry"
 	SkillFilesystemName = "skill.filesystem"
 	SkillOfficeName     = "skill.office"
+	SkillToolName       = "skill.tool"
 )
 
 // skillRegistry is skill.registry: the one skill.Service of the host,
@@ -90,11 +97,51 @@ var skillOffice = cordis.Define(SkillOfficeName, func(ctx *cordis.Context, _ cor
 	return err
 }, cordis.WithInject(skill.Key.Name()))
 
-// Skill is the skill family's items, all top-level entries of base.yml.
+// skillTool is skill.tool, a child of an agent preset (standard.yml): the
+// skill-catalog contributor of its agents' request pipeline and their skill
+// tool, both over the top-level skill.registry, looked up from each agent's
+// session working directory.
+var skillTool = cordis.Define(SkillToolName, func(ctx *cordis.Context, cfg skilltool.Config) error {
+	reg, err := skill.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	pipe, err := request.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	svc, err := tools.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	wd, err := workdir.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	sk, err := skilltool.New(reg, func(a agent.Ref) (string, error) {
+		acc, err := wd.Access(a.Session)
+		if err != nil {
+			return "", err
+		}
+		return acc.Path()
+	}, cfg)
+	if err != nil {
+		return err
+	}
+	if _, err := svc.Register(ctx, sk.Declaration()); err != nil {
+		return err
+	}
+	_, err = pipe.Register(ctx, sk)
+	return err
+}, cordis.WithDefaults(skilltool.Default), cordis.WithInject(skill.Key.Name(), request.Key.Name(), tools.Key.Name(), workdir.Key.Name()))
+
+// Skill is the skill family's items: skill.tool is a preset child, the rest
+// are top-level entries of base.yml.
 func Skill() []catalog.Item {
 	return []catalog.Item{
 		{Name: SkillRegistryName, Component: skillRegistry, Config: reflect.TypeFor[skill.Config](), Provides: []string{skill.Key.Name()}},
 		{Name: SkillFilesystemName, Component: skillFilesystem, Config: reflect.TypeFor[fsprovider.Config]()},
 		{Name: SkillOfficeName, Component: skillOffice},
+		{Name: SkillToolName, Component: skillTool, Config: reflect.TypeFor[skilltool.Config]()},
 	}
 }

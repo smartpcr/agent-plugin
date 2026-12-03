@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -196,32 +197,73 @@ func (s *Service) list(ctx context.Context, r registration, v View) (Observation
 	return o, st
 }
 
-// carry completes the incomplete listing o with last's candidates of the
-// names o lacks, unless o refused that name for its content: an unreadable
-// skill or root keeps its last-good value, so a lower-ranked skill never takes
-// the name. The provider is then stale, and says which names it kept.
+// carry completes the incomplete listing o with last's candidates: a
+// candidate whose own file or root failed to read keeps its last-good value
+// in its last-good place, ahead of any fresh candidate of the same name that
+// ranked below it, so a lower-ranked root never takes the name because its
+// owner flickered; a candidate of a name o lacks is kept too. A candidate o
+// refused for its content is not kept. The provider is then stale, and says
+// which names it kept.
 func carry(o Observation, last listing, st ProviderStatus) (Observation, ProviderStatus) {
-	seen := map[string]bool{}
+	at := func(p string, transient bool) bool {
+		for _, sk := range o.Skipped {
+			if sk.Transient == transient && sk.Path != "" && (p == sk.Path || within(sk.Path, p)) {
+				return true
+			}
+		}
+		return false
+	}
+	fresh := map[string]bool{}
 	for _, c := range o.Candidates {
-		seen[c.Name] = true
+		fresh[c.Name] = true
 	}
-	for _, sk := range o.Skipped {
-		if sk.Name != "" && !sk.Transient {
-			seen[sk.Name] = true
-		}
+	rank := map[string]int{} // path -> place in the last-good listing
+	for i, c := range last.obs.Candidates {
+		rank[c.Path] = i
 	}
-	var kept []string
+	var covered, missing []Candidate
 	for _, c := range last.obs.Candidates {
-		if !seen[c.Name] {
-			o.Candidates = append(o.Candidates, c)
-			kept = append(kept, c.Name)
+		switch {
+		case c.Path != "" && at(c.Path, false):
+		case c.Path != "" && at(c.Path, true):
+			covered = append(covered, c)
+		case !fresh[c.Name]:
+			missing = append(missing, c)
 		}
 	}
+	var out []Candidate
+	var kept []string
+	placed := make([]bool, len(covered))
+	for _, c := range o.Candidates {
+		j, known := rank[c.Path]
+		for i, l := range covered {
+			if !placed[i] && l.Name == c.Name && (!known || rank[l.Path] < j) {
+				out, placed[i], kept = append(out, l), true, append(kept, l.Name)
+			}
+		}
+		out = append(out, c)
+	}
+	for i, l := range covered {
+		if !placed[i] {
+			out, kept = append(out, l), append(kept, l.Name)
+		}
+	}
+	for _, l := range missing {
+		out, kept = append(out, l), append(kept, l.Name)
+	}
+	o.Candidates = out
 	if len(kept) > 0 {
+		slices.Sort(kept)
 		st.State, st.ListedAt = StateStale, last.at
-		st.Error = fmt.Sprintf("skill: the listing was incomplete; kept the last-good %v", kept)
+		st.Error = fmt.Sprintf("skill: the listing was incomplete; kept the last-good %v", slices.Compact(kept))
 	}
 	return o, st
+}
+
+// within reports whether p lies under the directory root.
+func within(root, p string) bool {
+	root = strings.TrimRight(root, `/\`)
+	return len(p) > len(root) && strings.HasPrefix(p, root) && (p[len(root)] == '/' || p[len(root)] == '\\')
 }
 
 // keep caches l under k, evicting the oldest listing past the bound.

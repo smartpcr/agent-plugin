@@ -64,6 +64,7 @@ shellexec.tools-persistent  A09   tools.PersistentConfig    -                   
 skill.filesystem            A14   fsprovider.Config         -                                                -     all
 skill.office                A14   -                         -                                                -     all
 skill.registry              A14   skill.Config              skill.registry                                   -     all
+skill.tool                  A14   skilltool.Config          -                                                -     all
 storage.attachments         A07   builtin.AttachConfig      storage.attachments                              -     all
 storage.db                  A07   -                         storage.db                                       -     all
 storage.default-model       A07   -                         storage.default-model                            -     all
