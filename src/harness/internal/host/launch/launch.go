@@ -56,6 +56,9 @@ const (
 	// ReasonNotReady: launch.open arrived before boot reported the required
 	// entries loaded, or after a stop was requested; no link is minted.
 	ReasonNotReady herr.Reason = "launch/not-ready"
+	// ReasonSessionBusy: session.release named a session this host is running a
+	// turn in; the host keeps it.
+	ReasonSessionBusy herr.Reason = "launch/session-busy"
 )
 
 // The control endpoint's methods: the complete, closed set.
@@ -63,7 +66,21 @@ const (
 	MethodStatus = "host.status"
 	MethodStop   = "host.stop"
 	MethodOpen   = "launch.open"
+	// MethodRelease asks the host to let go of an idle session it holds, so a
+	// second dsh may delete it (`dsh session delete`, DH-D-CLI-7).
+	MethodRelease = "session.release"
 )
+
+// ReleaseParams are session.release's parameters.
+type ReleaseParams struct {
+	Session string `json:"session"`
+}
+
+// ReleaseResult is session.release's reply: Released is set when the host held
+// the session and let it go; a session it does not hold is not an error.
+type ReleaseResult struct {
+	Released bool `json:"released"`
+}
 
 // How launch.open reached the person.
 const (
@@ -185,6 +202,10 @@ type Options struct {
 	Getenv func(string) string
 	// Warn reports a failure that does not stop the host; nil drops it.
 	Warn func(format string, args ...any)
+	// Release lets go of a session the host holds idle and reports whether it
+	// held it; one it runs a turn in is refused (ReasonSessionBusy). nil holds
+	// none.
+	Release func(ctx context.Context, id string) (bool, error)
 }
 
 // Host is a running host.launch: it holds the record's lock and serves the socket.
@@ -500,6 +521,23 @@ func (h *Host) methods() map[string]jsonrpc.Handler {
 				return nil, err
 			}
 			return OpenResult{How: how}, nil
+		},
+		MethodRelease: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p ReleaseParams
+			if err := decode(raw, &p); err != nil {
+				return nil, err
+			}
+			if p.Session == "" {
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Reason: jsonrpc.ReasonInvalidParams, Message: "session.release names no session"}
+			}
+			if h.o.Release == nil {
+				return ReleaseResult{}, nil
+			}
+			released, err := h.o.Release(ctx, p.Session)
+			if err != nil {
+				return nil, err
+			}
+			return ReleaseResult{Released: released}, nil
 		},
 	}
 }

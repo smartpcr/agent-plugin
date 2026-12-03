@@ -1487,7 +1487,7 @@ Several scenarios name "Windows, Linux and macOS in turn". Each macOS half is re
   Given <platform>, a web host with one session mid-turn (replay) and one idle, and a plugin fixture directory
   When from a second terminal "dsh config show web", "dsh config validate" on a broken layer, "dsh session list --json", "dsh session export" of both, "dsh session delete" of each, "dsh store check", "dsh plugin inspect" and "dsh plugin add" run
   Then config show attributes each value to a layer and creates no file
-  And validate exits 5 with file, line and column, and the host's composition is unchanged
+  And validate exits 78 (the command reference's config error) with file, line and column, and the host's composition is unchanged
   And both exports re-import into a second empty home with equal event counts
   And deleting the mid-turn session exits 6 "session/owned", while the idle one is deleted and leaves the host list
   And store check exits 0 and plugin inspect starts no process; result <result>

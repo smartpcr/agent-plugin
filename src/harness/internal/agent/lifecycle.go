@@ -161,6 +161,23 @@ func Maintain(ctx context.Context, a Agent, fn func(context.Context) error) erro
 	return fn(ctx)
 }
 
+// Sealer is an Instance that stops admitting input only while none waits.
+type Sealer interface {
+	SealIdle() bool
+}
+
+// SealIdle stops a admitting input (teardown's T1, early) when no input waits
+// on either list, atomically with every send: input is either queued before it
+// and a stays open (false), or refused with agent/closing after it (true). An
+// agent whose instance is no Sealer is never sealed.
+func SealIdle(a Agent) bool {
+	a, _ = unwrap(a)
+	if s, ok := a.(Sealer); ok {
+		return s.SealIdle()
+	}
+	return false
+}
+
 // Send queues m on a's list. A closing or disposed agent refuses with
 // agent/closing; an agent that takes no input refuses with agent/invalid-options.
 func Send(ctx context.Context, a Agent, list List, m InboxMessage) (Receipt, error) {

@@ -224,6 +224,30 @@ type Inbox struct {
 	// send, a revision moved there); stepCh is closed and replaced at each.
 	stepAt event.Seq
 	stepCh chan struct{}
+	// sealed: Seal found nothing waiting; every admission is refused after it.
+	sealed bool
+}
+
+// Seal stops the inbox admitting input when neither list holds any, under the
+// lock every admission takes: input is either queued before it (false, the
+// inbox stays open) or refused with agent/closing after it (true), so nothing
+// admitted is then discarded by a teardown.
+func (b *Inbox) Seal() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.pending[ListNextTurn])+len(b.pending[ListNextStep]) > 0 {
+		return false
+	}
+	b.sealed = true
+	return true
+}
+
+// sealedLocked is the refusal of an admission after Seal; the caller holds mu.
+func (b *Inbox) sealedLocked() error {
+	if b.sealed {
+		return errorf(CodeClosing, "the inbox is sealed: its agent is closing")
+	}
+	return nil
 }
 
 // OpenInbox folds log's splices into a fresh inbox. A resumed agent starts idle:
@@ -414,6 +438,9 @@ func (b *Inbox) SendWith(ctx context.Context, list List, m InboxMessage, also ..
 	}()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err := b.sealedLocked(); err != nil {
+		return Receipt{}, err
+	}
 	if first, ok := b.seen[m.ID]; ok {
 		return first, &DuplicateError{First: first}
 	}
@@ -446,6 +473,9 @@ func (b *Inbox) Hand(ctx context.Context, m InboxMessage, cause string, also ...
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err := b.sealedLocked(); err != nil {
+		return Receipt{}, err
+	}
 	if first, ok := b.seen[m.ID]; ok {
 		return first, &DuplicateError{First: first}
 	}
