@@ -20,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
 	scheduletools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
@@ -245,11 +246,12 @@ func Agent() []catalog.Item {
 // (jobs.registry, DH-D-JOBS-1), which journals every job to its owner's session
 // and closes, on each agent created, the jobs a dead host left open (DH-D-JOBS-2),
 // and the durable schedules and their firing service (schedule.service,
-// DH-D-JOBS-4/-5).
+// DH-D-JOBS-4/-5), and the session goal service (jobs.goal, DH-D-JOBS-7).
 func Jobs() []catalog.Item {
 	return []catalog.Item{
 		{Name: jobslocal.Name, Component: jobslocal.Component, Config: reflect.TypeFor[jobslocal.Config](), Provides: []string{jobs.Key.Name()}},
 		schedule.Item(),
+		goal.Item(),
 	}
 }
 
