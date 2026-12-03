@@ -66,4 +66,9 @@ class RuntimeNotFoundError(HarnessError):
 
 class SlowConsumerError(HarnessError):
     """A run's or subscription's consumer fell behind its bounded buffer; read what
-    was missed with Session.history(after_seq)."""
+    was missed with Session.history(after_seq). A run's error carries after_seq,
+    the seq just before the run's first event."""
+
+    def __init__(self, message: str, after_seq: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.after_seq = after_seq

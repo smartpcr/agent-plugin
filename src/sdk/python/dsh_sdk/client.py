@@ -7,17 +7,19 @@ the close ladder. Use Harness as a context manager.
 from __future__ import annotations
 
 import os
-import secrets
+import subprocess
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as _FutureTimeout
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from . import runtime as _runtime
 from . import wire
-from .errors import HarnessError, SlowConsumerError, TransportClosedError, VersionMismatchError
-from .runtime import Runtime, normalize_version, resolve
+from .errors import HarnessError, ProtocolError, SlowConsumerError, TransportClosedError, VersionMismatchError
+from .runtime import Runtime, normalize_version, reported_version
 from .transport import StdioTransport
 
 HANDSHAKE_TIMEOUT = 30.0
@@ -30,9 +32,14 @@ ApprovalHandler = Callable[[wire.ApprovalRequest, threading.Event], wire.Approva
 QuestionHandler = Callable[[wire.QuestionRequest, threading.Event], wire.QuestionResult]
 
 
+ORPHAN_LIMIT = 64
+VERSION_PROBE_TIMEOUT = 10.0
+
+
 @dataclass(frozen=True)
 class RunResult:
-    """The outcome of one prompt: its final response and the events it produced."""
+    """The outcome of one run, a prompt or a command: the host's final response and
+    the events it produced. message_id is empty for a command run."""
 
     session_id: str
     message_id: str
@@ -41,22 +48,53 @@ class RunResult:
     first_seq: int
     last_seq: int
     events: tuple[wire.Event, ...] = field(default_factory=tuple)
+    kind: str = "prompt"
+    command_id: Optional[str] = None
+
+
+# A completed run as the reader saw it: its notice, its events, and whether the
+# session's buffer overflowed while it ran.
+_Outcome = tuple[wire.RunCompletedNotification, tuple[wire.Event, ...], bool]
 
 
 class _Run:
     def __init__(self, collect: bool) -> None:
         self.future: Future = Future()
         self.collect = collect
+
+
+class _SessionBuf:
+    """Events of one session not yet claimed by a completed run. A run takes the
+    events in its seq range; when the buffer passes its bound, collection stops
+    and only the run whose range holds the overflow seq fails."""
+
+    def __init__(self) -> None:
         self.events: list[wire.Event] = []
+        self.overflow_seq: Optional[int] = None
+        self.waiters = 0
+        self.collectors = 0
 
 
 def check_build(reported: Optional[str], rt: Optional[Runtime]) -> None:
-    """The bundled binary's build version must equal the package's, exactly. A host
-    that reports no build version is checked by verify_runtime() instead; a binary
-    named by dsh_bin or DSH_BIN is the caller's choice and is not checked."""
+    """The bundled binary's build version must equal the package's, exactly. A
+    binary named by dsh_bin or DSH_BIN is the caller's choice and is not checked.
+    An empty report is resolved by Harness.start with probe_build first."""
     got = normalize_version(reported)
-    if rt is not None and rt.bundled and got and got != normalize_version(rt.version):
-        raise VersionMismatchError(f"the bundled dsh reports build {reported}, the package carries {rt.version}; reinstall the wheel")
+    if rt is not None and rt.bundled and got != normalize_version(rt.version):
+        raise VersionMismatchError(f"the bundled dsh reports build {reported!r}, the package carries {rt.version}; reinstall the wheel")
+
+
+def probe_build(argv: Sequence[str], env: Mapping[str, str], timeout: float = VERSION_PROBE_TIMEOUT) -> str:
+    """The build version `<argv> --version` prints, for a host whose handshake
+    names none; bounded by timeout."""
+    try:
+        out = subprocess.run([*argv, "--version"], capture_output=True, text=True, timeout=timeout,
+                             env=dict(env), check=False, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise VersionMismatchError(f"{argv[0]} --version did not answer: {e}") from None
+    if out.returncode != 0:
+        raise VersionMismatchError(f"{argv[0]} --version exited {out.returncode}: {out.stderr.strip()[-500:]}")
+    return reported_version(out.stdout)
 
 
 class Harness:
@@ -95,7 +133,9 @@ class Harness:
         self._lock = threading.Lock()
         self._runs_lock = threading.Lock()
         self._transport: Optional[StdioTransport] = None
-        self._runs: dict[tuple[str, str], _Run] = {}
+        self._runs: dict[tuple[str, str, str], _Run] = {}
+        self._bufs: dict[str, _SessionBuf] = {}
+        self._orphans: "OrderedDict[tuple[str, str, str], _Outcome]" = OrderedDict()
         self.server_info: Optional[wire.InitializeResult] = None
         self.methods: Optional[wire.Methods] = None
 
@@ -108,6 +148,14 @@ class Harness:
 
     # -- lifecycle ------------------------------------------------------------
 
+    def _launch(self, env: Mapping[str, str]) -> tuple[Optional[Runtime], list[str]]:
+        """The runtime to check and the command line prefix: the caller's argv,
+        else the binary resolve() finds."""
+        if self._argv is not None:
+            return None, list(self._argv)
+        rt = _runtime.resolve(self._dsh_bin, env, bundle=_runtime.BUNDLE_DIR)
+        return rt, [rt.path]
+
     def start(self) -> wire.InitializeResult:
         """Starts and initializes the process once; later calls return the handshake."""
         with self._lock:
@@ -115,12 +163,8 @@ class Harness:
                 return self.server_info
             env = dict(os.environ)
             env.update(self._env)
-            rt = None
-            argv = self._argv
-            if argv is None:
-                rt = resolve(self._dsh_bin, env)
-                argv = [rt.path]
-            argv = [*argv, "--home", self.home, "--profile", self._profile]
+            rt, prefix = self._launch(env)
+            argv = [*prefix, "--home", self.home, "--profile", self._profile]
             handlers = {}
             if self._on_approval is not None:
                 handlers["approval/request"] = self._typed(self._on_approval, wire.ApprovalRequest)
@@ -146,7 +190,10 @@ class Harness:
                                        f"{self._handshake_timeout}s; standard error ends:\n{tail}") from None
                 if res.protocol_version != wire.PROTOCOL_VERSION:
                     raise VersionMismatchError(f"dsh speaks protocol {res.protocol_version}, this client {wire.PROTOCOL_VERSION}")
-                check_build(res.server_info.version, rt)
+                reported = res.server_info.version
+                if rt is not None and rt.bundled and not normalize_version(reported):
+                    reported = probe_build(prefix, env, min(self._handshake_timeout, VERSION_PROBE_TIMEOUT))
+                check_build(reported, rt)
             except BaseException:
                 t.close(grace=min(self._shutdown_grace, 5.0))
                 self._transport = None
@@ -169,31 +216,42 @@ class Harness:
 
     def _frame(self, method: str, params: Any) -> None:
         """Run bookkeeping on the reader thread: cheap, bounded, never user code.
-        Each run collects its session's events up to run_event_limit; overflow
-        fails that run alone with SlowConsumerError."""
+        Events are kept per session only while a run of that session waits; a
+        completion takes the events in its seq range and drops the older ones."""
         if method == "session.event":
             note = wire.SessionEventNotification.from_wire(params)
-            failed = []
             with self._runs_lock:
-                for key, r in list(self._runs.items()):
-                    if key[0] != note.session_id or not r.collect:
-                        continue
-                    if len(r.events) >= self._run_event_limit:
-                        failed.append((key, self._runs.pop(key)))
-                    else:
-                        r.events.append(note.event)
-            for (sid, mid), r in failed:
-                r.future.set_exception(SlowConsumerError(
-                    f"run {mid} of session {sid} produced more than {self._run_event_limit} events; "
-                    "read them with history(after_seq) or run with collect_events=False"))
+                buf = self._bufs.get(note.session_id)
+                if buf is None or buf.collectors == 0 or buf.overflow_seq is not None:
+                    return
+                if len(buf.events) >= self._run_event_limit:
+                    buf.overflow_seq, buf.events = note.event.seq, []
+                else:
+                    buf.events.append(note.event)
         elif method == "session.run.completed":
             note = wire.RunCompletedNotification.from_wire(params)
-            if note.run.kind != "prompt" or note.run.message_id is None:
+            rid = note.run.message_id if note.run.kind == "prompt" else note.run.command_id
+            if rid is None:
                 return
+            key = (note.session_id, note.run.kind, rid)
             with self._runs_lock:
-                run = self._runs.pop((note.session_id, note.run.message_id), None)
+                buf = self._bufs.get(note.session_id)
+                if buf is None:
+                    return
+                events = tuple(e for e in buf.events if note.first_seq <= e.seq <= note.last_seq)
+                over = buf.overflow_seq
+                outcome: _Outcome = (note, events, over is not None and note.first_seq <= over <= note.last_seq)
+                buf.events = [e for e in buf.events if e.seq > note.last_seq]
+                if over is not None and over <= note.last_seq:
+                    buf.overflow_seq = None
+                run = self._runs.pop(key, None)
+                if run is None:
+                    # The completion beat the session/query answer that names it.
+                    self._orphans[key] = outcome
+                    while len(self._orphans) > ORPHAN_LIMIT:
+                        self._orphans.popitem(last=False)
             if run is not None:
-                run.future.set_result(note)
+                run.future.set_result(outcome)
 
     def _notification(self, method: str, params: Any) -> None:
         if method == "session.event" and self._on_event is not None:
@@ -244,39 +302,58 @@ class Session:
             wire.SessionPromptParams(session_id=self.id, content=content, message_id=message_id))
 
     def run(self, text: str, timeout: Optional[float] = None, collect_events: bool = True) -> RunResult:
-        """Sends a prompt and waits for its session.run.completed; the timeout
-        bounds the prompt request and the wait together. The waiter is registered
-        before the prompt goes out, so a fast run is never missed. events holds
-        this run's events (seq within first_seq..last_seq)."""
+        """Sends the input with session/query and waits for the completion notice
+        of the run it started, a prompt or a command (the host decides which).
+        The timeout bounds the query and the wait together. events holds this
+        run's events; past run_event_limit the run fails with SlowConsumerError
+        and history(after_seq) returns what it missed."""
         deadline = None if timeout is None else time.monotonic() + timeout
+        left = lambda: None if deadline is None else max(0.0, deadline - time.monotonic())  # noqa: E731
         h = self.harness
         h.start()
-        mid = "sdk-" + secrets.token_hex(8)
         run = _Run(collect_events)
-        with h._lock:
-            closed = h._transport.closed if h._transport else None
-        if closed is not None:
-            raise closed
         with h._runs_lock:
-            h._runs[(self.id, mid)] = run
-        left = lambda: None if deadline is None else max(0.0, deadline - time.monotonic())  # noqa: E731
+            buf = h._bufs.setdefault(self.id, _SessionBuf())
+            buf.waiters += 1
+            buf.collectors += collect_events
+        key = None
         try:
             content = [wire.ContentBlock(type="text", text=text)]
-            try:
-                h._m().session_prompt(wire.SessionPromptParams(session_id=self.id, content=content, message_id=mid), timeout=left())
-            except TransportClosedError:
-                # The host may complete the run and exit before answering the prompt.
-                if not run.future.done() or run.future.exception() is not None:
-                    raise
-            note = run.future.result(left())
-        except BaseException as e:
+            res = h._m().session_query(wire.SessionQueryParams(session_id=self.id, content=content), timeout=left())
+            rid = res.message_id if res.kind == "prompt" else res.command_id
+            if not rid:
+                raise ProtocolError(f"session/query answered kind {res.kind!r} without its id")
+            key = (self.id, res.kind, rid)
             with h._runs_lock:
-                h._runs.pop((self.id, mid), None)
-            if isinstance(e, _FutureTimeout) and not isinstance(e, TimeoutError):  # Python 3.10
-                raise TimeoutError(f"run {mid} did not complete within {timeout}s") from None
-            raise
-        events = tuple(e for e in run.events if note.first_seq <= e.seq <= note.last_seq)
-        return RunResult(self.id, mid, note.final_response, note.finish_reason, note.first_seq, note.last_seq, events)
+                outcome = h._orphans.pop(key, None)
+                if outcome is None:
+                    h._runs[key] = run
+            if outcome is None:
+                with h._lock:
+                    closed = h._transport.closed if h._transport else TransportClosedError("the harness is closed")
+                if closed is not None and not run.future.done():
+                    raise closed
+                outcome = run.future.result(left())
+        except _FutureTimeout as e:
+            if isinstance(e, TimeoutError):
+                raise
+            raise TimeoutError(f"run in session {self.id} did not complete within {timeout}s") from None  # Python 3.10
+        finally:
+            with h._runs_lock:
+                if key is not None:
+                    h._runs.pop(key, None)
+                buf.waiters -= 1
+                buf.collectors -= collect_events
+                if buf.waiters == 0 and h._bufs.get(self.id) is buf:
+                    del h._bufs[self.id]
+        note, events, overflowed = outcome
+        if collect_events and overflowed:
+            raise SlowConsumerError(
+                f"run {rid} of session {self.id} produced more than {h._run_event_limit} events; read "
+                f"seq {note.first_seq}..{note.last_seq} with history(after_seq) or run with collect_events=False",
+                after_seq=note.first_seq - 1)
+        return RunResult(self.id, note.run.message_id or "", note.final_response, note.finish_reason,
+                         note.first_seq, note.last_seq, events if collect_events else (), note.run.kind, note.run.command_id)
 
     def wait(self) -> int:
         return self.harness._m().session_wait(self._ref()).last_seq

@@ -67,7 +67,7 @@ func readSources(t *testing.T, dir string) {
 // then they equal the input JSON (required nulls kept), bad messages raise
 // ProtocolError and the package imports with only the standard library (the
 // import half of DH-T-PYSDK-9; the wheel half is in internal/release/pywheel). The
-// Go-written sample folder of the round-trip row is still to come.
+// Go-written samples are checked by TestPythonRoundTripsGoSamples.
 //
 //dsh:test DH-T-PYSDK-9
 func TestPythonWireSuite(t *testing.T) {
@@ -75,10 +75,12 @@ func TestPythonWireSuite(t *testing.T) {
 }
 
 // Given a stand-in dsh, when the Python client starts, drives and stops it, then
-// lifecycle, routing, handlers, malformed frames, stalled input, handler bounds,
-// per-run events, version checks and the resolver behave as the design's rows state.
+// lifecycle, routing, handlers (client calls from a handler, cancellation on
+// withdrawal, close and peer loss, capability flags, the bound), prompt and
+// command runs with run-scoped bounded events in one session, malformed frames,
+// stalled input, version checks and the resolver behave as the design's rows state.
 //
-//dsh:test DH-T-PYSDK-1, DH-T-PYSDK-2, DH-T-PYSDK-3, DH-T-PYSDK-6
+//dsh:test DH-T-PYSDK-1, DH-T-PYSDK-2, DH-T-PYSDK-3, DH-T-PYSDK-4, DH-T-PYSDK-5, DH-T-PYSDK-6
 func TestPythonClientSuite(t *testing.T) {
 	pythonSuite(t, "tests.test_client")
 }

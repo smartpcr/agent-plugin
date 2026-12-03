@@ -13,7 +13,7 @@ from dsh_sdk import (Harness, HarnessError, ProtocolError, RpcError, RuntimeNotF
                      TransportClosedError, VersionMismatchError, wire)
 from dsh_sdk import runtime as rt
 from dsh_sdk import transport as tp
-from dsh_sdk.client import Session, check_build
+from dsh_sdk.client import RunResult, Session, check_build
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_dsh.py"))]
 
@@ -291,9 +291,8 @@ class BuildVersionTest(unittest.TestCase):
 
     def test_versions_compare_exactly(self):
         check_build("v1.2.3", self.bundled("1.2.3"))
-        check_build("", self.bundled("1.2.3"))
         check_build("1.2.30", rt.Runtime(path="dsh", bundled=False))
-        for got, want in (("1.2.30", "1.2.3"), ("1.2.3", "1.2.30"), ("1.2.3-rc.1", "1.2.3")):
+        for got, want in (("1.2.30", "1.2.3"), ("1.2.3", "1.2.30"), ("1.2.3-rc.1", "1.2.3"), ("", "1.2.3")):
             with self.assertRaises(VersionMismatchError):
                 check_build(got, self.bundled(want))
 
@@ -301,6 +300,133 @@ class BuildVersionTest(unittest.TestCase):
         self.assertEqual(rt.reported_version("dsh v1.2.30 (abc; go1.27; linux/amd64)\n"), "1.2.30")
         self.assertNotEqual(rt.reported_version("dsh 1.2.30 (abc)"), rt.normalize_version("1.2.3"))
         self.assertEqual(rt.reported_version("something 1.2.3"), "")
+
+    def bundled_harness(self, build, empty_info=True):
+        class Bundled(Harness):
+            def _launch(self, env):
+                return rt.Runtime(path=FAKE[1], bundled=True, version="1.2.3"), list(FAKE)
+
+        env = {"FAKE_BUILD": build} | ({"FAKE_EMPTY_INFO": "1"} if empty_info else {})
+        return Bundled(tempfile.gettempdir(), env=env, shutdown_grace=5.0)
+
+    def test_start_checks_a_bundled_host_that_reports_no_build(self):
+        with self.bundled_harness("v1.2.3") as h:
+            self.assertEqual(h.server_info.server_info.version, "")
+            self.assertEqual(h.run("x", timeout=10).final_response, "echo:x")
+        for build, empty in (("v1.2.30", True), ("v1.2.30", False), ("garbage", True)):
+            h = self.bundled_harness(build, empty)
+            with self.assertRaises(VersionMismatchError):
+                h.start()
+            self.assertIsNone(h._transport)
+
+    def test_caller_chosen_binary_is_not_checked(self):
+        with harness(env={"FAKE_EMPTY_INFO": "1", "FAKE_BUILD": "v9.9.9"}) as h:
+            self.assertEqual(h.server_info.server_info.version, "")
+
+
+class SameSessionRunTest(unittest.TestCase):
+    def run_together(self, s, texts, **kw):
+        results = {}
+
+        def go(text):
+            try:
+                results[text] = s.run(text, timeout=15, **kw)
+            except Exception as e:  # noqa: BLE001
+                results[text] = e
+
+        threads = [threading.Thread(target=go, args=(t,)) for t in texts]
+        for t in threads:
+            t.start()
+            time.sleep(0.05)
+        for t in threads:
+            t.join()
+        return results
+
+    def test_long_run_overflow_spares_queued_short_run(self):
+        with harness(run_event_limit=4) as h:
+            s = h.session()
+            for order in (("events:10", "events:2"), ("events:2", "events:10")):
+                got = self.run_together(s, order)
+                self.assertIsInstance(got["events:10"], SlowConsumerError)
+                short = got["events:2"]
+                self.assertIsInstance(short, RunResult)
+                self.assertEqual(len(short.events), 2, short)
+                self.assertEqual([e.seq for e in short.events], [short.first_seq, short.last_seq])
+
+    def test_history_returns_what_an_overflowed_run_missed(self):
+        with harness(run_event_limit=4) as h:
+            s = h.session()
+            s.run("events:3", timeout=10)
+            with self.assertRaises(SlowConsumerError) as cm:
+                s.run("events:10", timeout=10)
+            self.assertEqual(cm.exception.after_seq, 3)
+            missed = s.history(after_seq=cm.exception.after_seq)
+            self.assertEqual([e.seq for e in missed.events], list(range(4, 14)))
+
+    def test_command_runs_complete_with_their_command_ref(self):
+        with harness() as h:
+            s = h.session()
+            got = self.run_together(s, ("/compact", "hello"))
+        cmd, prompt = got["/compact"], got["hello"]
+        self.assertEqual((cmd.kind, cmd.message_id, cmd.final_response), ("command", "", "command:/compact"))
+        self.assertTrue(cmd.command_id)
+        self.assertEqual((prompt.kind, prompt.command_id, prompt.final_response), ("prompt", None, "echo:hello"))
+        self.assertTrue(prompt.message_id)
+
+
+class HandlerTest(unittest.TestCase):
+    def test_capabilities_follow_registered_handlers(self):
+        approve = lambda req, cancelled: wire.ApprovalResult(outcome="allowed-once")  # noqa: E731
+        for kw, want in (({}, (False, False)), ({"on_approval": approve}, (True, False))):
+            with harness(**kw) as h:
+                caps = h._transport.request("test/caps", {}, timeout=5)
+            self.assertEqual((caps["approvals"], caps["questions"]), want)
+
+    def test_handler_can_call_the_client(self):
+        seen = {}
+        holder = {}
+
+        def approve(req, cancelled):
+            seen["last_seq"] = Session(holder["h"], req.session_id, ".").history().last_seq
+            return wire.ApprovalResult(outcome="allowed-once")
+
+        with harness(on_approval=approve) as h:
+            holder["h"] = h
+            s = h.session()
+            s.run("events:2", timeout=10)
+            self.assertEqual(json.loads(s.run("ask", timeout=10).final_response), {"outcome": "allowed-once"})
+        self.assertEqual(seen["last_seq"], 3)  # two events, then the asking run's own
+
+    def check_cancelled_on(self, stop):
+        entered, result = threading.Event(), {}
+
+        def approve(req, cancelled):
+            entered.set()
+            result["cancelled"] = cancelled.wait(10)
+            return wire.ApprovalResult(outcome="allowed-once")
+
+        h = harness(on_approval=approve, grace=1.0)
+        runner = threading.Thread(target=lambda: result.__setitem__("run", self.capture(h, "ask")))
+        runner.start()
+        self.assertTrue(entered.wait(10))
+        stop(h)
+        runner.join(15)
+        h.close()
+        self.assertTrue(result.get("cancelled"))
+        self.assertIsInstance(result["run"], TransportClosedError)
+
+    @staticmethod
+    def capture(h, text):
+        try:
+            return h.run(text, timeout=20)
+        except Exception as e:  # noqa: BLE001
+            return e
+
+    def test_close_cancels_a_waiting_handler(self):
+        self.check_cancelled_on(lambda h: h.close())
+
+    def test_peer_loss_cancels_a_waiting_handler(self):
+        self.check_cancelled_on(lambda h: h._transport.proc.kill())
 
 
 if __name__ == "__main__":

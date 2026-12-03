@@ -26,6 +26,7 @@ DH-S-1 release rehearsal path.
 | Generated Python stable (TC-25) | `protoschema.TestGeneratedPythonStable` | golden | pass |
 | Wheel installs and runs on lane Python | `pywheel.TestWheelInstallsAndRunsOnLanePython` (venv in `t.TempDir()`, `verify_runtime()` reports `9.8.7`; no interpreter or pip fails the row) | service:python-runtime | pass (Windows 11, CPython 3.14.5) |
 | Wheel bytes deterministic | `pywheel.TestWheelContentsAndDeterminism` | service:tempfs | pass |
+| Go-written samples round-trip in Python (DH-T-PYSDK-8) | `pysuite.TestPythonRoundTripsGoSamples` (Go writes `tests/samples/messages.json` from `protocol` values and fails when it is stale; Python round-trips every sample, rejects a missing field, a wrong type and an out-of-enum value, ignores an unknown field) | golden | pass |
 
 ## Stage checks
 
@@ -35,6 +36,10 @@ DH-S-1 release rehearsal path.
 | A tampered wheel (RECORD, binary, manifest) is refused | `pywheel.TestVerifyRefusesTamperedWheels` | pass |
 | Python wire decoding and required-null round trip | `pysuite.TestPythonWireSuite` | pass |
 | Client lifecycle, routing, handlers, robustness (malformed frames, stalled stdin, no implicit `$/cancel`, handler bound, per-run event bound, completion then exit, exact versions) | `pysuite.TestPythonClientSuite` | pass |
+| DH-T-PYSDK-4: a handler calls the client; `close()` and peer loss set the cancellation event; capability flags equal the registered handlers | `pysuite.TestPythonClientSuite` (`HandlerTest`) | pass |
+| DH-T-PYSDK-5: runs go through `session/query`; a command run completes with its `commandId`; in one session a long run's overflow fails it alone while the queued short run succeeds; `history(after_seq)` returns what the failed run missed | `pysuite.TestPythonClientSuite` (`SameSessionRunTest`) | pass |
+| A bundled host whose handshake names no build is checked through `dsh --version` in `start()`; a mismatch stops it | `pysuite.TestPythonClientSuite` (`BuildVersionTest`) | pass |
+| The installed-wheel test's cache follows its inputs: `testdata/pysdk-sources.sha256` (kept current by `pysuite.TestPackageFingerprintIsCurrent`) and every Go and embedded file of `./cmd/dsh` | `pywheel.TestWheelInstallsAndRunsOnLanePython`; demonstrated by a Python-only edit: the `src/sdk` run failed on the stale fingerprint, and after the rewrite the `src/harness` install test reran (37 s, not `(cached)`) | pass |
 | Console shim and `verify_runtime` intact vs. corrupted | `pysuite.TestPythonLauncherSuite` | pass |
 
 Commands: `go -C src/harness test ./internal/release/pywheel/... ./internal/wire/protoschema/...`;
@@ -46,7 +51,8 @@ Written by the step-37.5 tool (`go -C src/harness run ./internal/release/pywheel
 --target all --version 0.4.0-rc.1`) over `dsh` built for the six targets with `-trimpath -ldflags
 "-s -w -X main.version=0.4.0-rc.1"`, `CGO_ENABLED=0`, `GOWORK=off`, Go 1.27.4, on the development
 host from the working tree of the branch at `d8c16a85` (uncommitted changes). Two runs gave the
-same bytes. These are rehearsal digests: the acceptance wheel's digests are the ones the draft
+same bytes. These are rehearsal digests of an earlier tree (the Python package has changed since),
+kept only to show the naming and determinism: the acceptance wheel's digests are the ones the draft
 release lists, recorded here when the workflow runs (Open items).
 
 | Wheel | SHA-256 |
@@ -72,5 +78,7 @@ release lists, recorded here when the workflow runs (Open items).
 
 - Run `dsh-acceptance-wheel` once the branch is merged (a dispatch-only workflow can run only from
   the default branch) and record the draft release's wheel names and SHA-256 above.
-- Step 37.1 (DH-T-SDK-18..20) and the untagged DH-T-PYSDK-4, -5, -8 rows.
+- Green Windows and WSL gate lanes (`tools/harness-gate/lanes/win.ps1`, `wsl.sh`) on the final
+  product commit of this stage, with the tested commit recorded here (M4-DOD-2).
+- Step 37.1 (DH-T-SDK-18..20), owned by Stage 6.8.
 - Set DH-S-37 `built` only when the rows above are recorded.

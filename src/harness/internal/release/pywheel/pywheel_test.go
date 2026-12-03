@@ -248,6 +248,7 @@ func TestWheelInstallsAndRunsOnLanePython(t *testing.T) {
 		t.Fatal(err)
 	}
 	const version = "9.8.7"
+	trackInputs(t)
 	bin := goBuild(t, moduleRoot, "./cmd/dsh", runtime.GOOS, runtime.GOARCH, version)
 	whl := write(t, Options{Target: tg, Version: version, Binary: bin})
 

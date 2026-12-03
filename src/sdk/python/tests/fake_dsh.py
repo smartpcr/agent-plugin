@@ -6,7 +6,10 @@ its input after the handshake). Prompt texts steer a run: "slow:<s>" delays
 completion, "ask" sends approval/request first, "askcancel" withdraws it with
 $/cancel and reports whether an answer still came, "flood" sends 12 approval
 requests at once, "bogus" sends an unknown host request, "env" answers with
-DSH_TEST_KEY, "events:<n>" emits n events, "exit" completes and exits at once.
+DSH_TEST_KEY, "events:<n>" emits n events, "exit" completes and exits at once,
+"/<name>" is a command run. Runs of one session run one at a time, like the
+host's inbox; seqs are per session and kept for session/history. FAKE_EMPTY_INFO
+leaves serverInfo.version empty; "--version" prints FAKE_BUILD and exits.
 """
 
 import json
@@ -16,11 +19,16 @@ import threading
 import time
 
 MODE = os.environ.get("FAKE_MODE", "ok")
+BUILD = os.environ.get("FAKE_BUILD", "v0.0.0-test")
+if "--version" in sys.argv[1:]:
+    print(f"dsh {BUILD} (fake; test)")
+    sys.exit(0)
 out_lock = threading.Lock()
 ids = iter(range(1000, 10**9))
 waiting = {}
 cancels = [0]
 seq_lock = threading.Lock()
+seqs, history, turn_locks, caps = {}, {}, {}, {}
 
 
 def send(frame):
@@ -48,13 +56,23 @@ def approval(sid):
 
 
 def event(sid, seq):
-    send({"jsonrpc": "2.0", "method": "session.event", "params": {
-        "sessionId": sid, "rootSessionId": sid,
-        "event": {"seq": seq, "time": "2026-01-01T00:00:00Z", "type": "message", "version": 1,
-                  "ignorable": False, "data": None}}})
+    ev = {"seq": seq, "time": "2026-01-01T00:00:00Z", "type": "message", "version": 1, "ignorable": False, "data": None}
+    with seq_lock:
+        history.setdefault(sid, []).append(ev)
+    send({"jsonrpc": "2.0", "method": "session.event", "params": {"sessionId": sid, "rootSessionId": sid, "event": ev}})
 
 
-def complete(sid, mid, text, first, last):
+def complete(sid, run, text):
+    with seq_lock:
+        lock = turn_locks.setdefault(sid, threading.Lock())
+    with lock:
+        with seq_lock:
+            first = seqs.get(sid, 0) + 1
+            last = seqs[sid] = first - 1 + (int(text[7:]) if text.startswith("events:") else 1)
+        finish(sid, run, text, first, last)
+
+
+def finish(sid, run, text, first, last):
     if text.startswith("slow:"):
         time.sleep(float(text[5:]))
     answer = "echo:" + text
@@ -74,10 +92,12 @@ def complete(sid, mid, text, first, last):
         answer = json.dumps(ask("bogus/method", {}))
     elif text == "env":
         answer = os.environ.get("DSH_TEST_KEY", "") + "|" + " ".join(sys.argv[1:])
+    elif run["kind"] == "command":
+        answer = "command:" + text
     for seq in range(first, last + 1):
         event(sid, seq)
     send({"jsonrpc": "2.0", "method": "session.run.completed", "params": {
-        "sessionId": sid, "rootSessionId": sid, "run": {"kind": "prompt", "messageId": mid},
+        "sessionId": sid, "rootSessionId": sid, "run": run,
         "finishReason": "stop", "finalResponse": answer, "firstSeq": first, "lastSeq": last}})
     if text == "exit":
         os._exit(0)
@@ -92,22 +112,34 @@ def handle(msg):
             sys.stdout.write("this is not json\n")
             send({"jsonrpc": "2.0", "id": rid, "method": "bogus/collision", "params": {}})
         version = 99 if MODE == "badversion" else 1
-        res = {"protocolVersion": version, "serverInfo": {"name": "dsh", "version": os.environ.get("FAKE_BUILD", "v0.0.0-test")},
+        caps.update(p.get("capabilities") or {})
+        build = "" if os.environ.get("FAKE_EMPTY_INFO") else BUILD
+        res = {"protocolVersion": version, "serverInfo": {"name": "dsh", "version": build},
                "capabilities": {"images": False, "commands": [], "clientTools": False},
                "limits": {"maxFrameBytes": 1 << 20, "maxInlineBytes": 1 << 16}}
     elif m == "session/create":
         res = {"sessionId": p.get("sessionId", "s1"), "cwd": os.getcwd(), "lastSeq": 0}
-    elif m == "session/prompt":
-        text = p["content"][0]["text"]
+    elif m in ("session/prompt", "session/query"):
+        text, sid = p["content"][0]["text"], p["sessionId"]
+        n = next(ids)
+        if m == "session/query" and text.startswith("/"):
+            run = {"kind": "command", "commandId": f"c{n}"}
+            res = {"kind": "command", "commandId": run["commandId"]}
+        else:
+            run = {"kind": "prompt", "messageId": p.get("messageId") or f"m{n}"}
+            res = {"messageId": run["messageId"]} | ({"kind": "prompt"} if m == "session/query" else {})
+        send({"jsonrpc": "2.0", "id": rid, "result": res})
+        complete(sid, run, text)
+        return
+    elif m == "session/history":
         with seq_lock:
-            first = handle.seq + 1
-            handle.seq += int(text[7:]) if text.startswith("events:") else 1
-            last = handle.seq
-        res = {"messageId": p["messageId"], "seq": first}
-        threading.Thread(target=complete, args=(p["sessionId"], p["messageId"], text, first, last)).start()
+            evs = [e for e in history.get(p["sessionId"], []) if e["seq"] > p.get("afterSeq", 0)]
+            res = {"events": evs, "lastSeq": seqs.get(p["sessionId"], 0), "more": False}
     elif m == "session/wait":
         time.sleep(1.5)
-        res = {"lastSeq": handle.seq}
+        res = {"lastSeq": seqs.get(p["sessionId"], 0)}
+    elif m == "test/caps":
+        res = dict(caps)
     elif m == "test/cancels":
         res = {"count": cancels[0]}
     elif m == "test/badcode":
@@ -130,7 +162,6 @@ def handle(msg):
     send({"jsonrpc": "2.0", "id": rid, "result": res})
 
 
-handle.seq = 0
 if MODE == "silent":
     sys.stderr.write("fake dsh: stuck before the handshake\n")
     sys.stderr.flush()
