@@ -57,6 +57,9 @@ type Connection struct {
 	// reconciling are the done channels of OnLost reports whose
 	// acknowledgement may be pending; Close waits for them.
 	reconciling []chan struct{}
+	// wsPin is the canonical workspace the first helper reported; every later
+	// helper is held to it.
+	wsPin string
 }
 
 // Open validates cfg and returns a Connection; the first call dials.
@@ -162,9 +165,12 @@ func (c *Connection) link(ctx context.Context) (*link, error) {
 		c.setState(StateConnecting, nil)
 		c.dials++
 		var l *link
-		l, err = dial(ctx, c.cfg)
+		l, err = dial(ctx, c.cfg, c.wsPin)
 		if err == nil {
 			c.cur = l
+			if c.wsPin == "" {
+				c.wsPin = l.hello.Workspace
+			}
 			c.setState(StateReady, nil)
 			go c.watch(l)
 			// Reconciliation reports, never replays: the lost instances already
@@ -558,7 +564,7 @@ func childEnv(cfg Config) subprocess.Env {
 }
 
 // dial starts one link and checks the helper's hello.
-func dial(ctx context.Context, cfg Config) (*link, error) {
+func dial(ctx context.Context, cfg Config, wsPin string) (*link, error) {
 	env := childEnv(cfg)
 	prog, err := sshProgram(cfg, env)
 	if err != nil {
@@ -595,7 +601,7 @@ func dial(ctx context.Context, cfg Config) (*link, error) {
 	hctx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 	defer cancel()
 	var h HelloResult
-	err = l.rpc.Call(hctx, MethodHello, HelloParams{Protocol: Protocol, Digest: cfg.HelperDigest, LeaseMillis: cfg.Lease.Milliseconds(), Owner: cfg.Owner, Former: cfg.Former}, &h)
+	err = l.rpc.Call(hctx, MethodHello, HelloParams{Protocol: Protocol, Digest: cfg.HelperDigest, LeaseMillis: cfg.Lease.Milliseconds(), Owner: cfg.Owner, Former: cfg.Former, Workspace: wsPin}, &h)
 	if err != nil {
 		l.teardown(context.WithoutCancel(ctx))
 		return nil, herr.Wrap(ReasonConnectFailed, err, "ssh to "+cfg.Host+" did not reach the helper; ssh said: "+strings.TrimSpace(errTail.String()))

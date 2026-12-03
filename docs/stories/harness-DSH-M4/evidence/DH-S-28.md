@@ -68,9 +68,16 @@ removes only that directory, so nothing it made remains in the listing.
   from the helper (`fs.stat`, `fs.list`, `fs.read`), keyed `ssh://<host>/<path>`. Its mutations
   (`fs.write`, `fs.delete`, `fs.move`) are confined twice: the host fences the resolved remote path
   with the call's policy, write roots resolved on the host (`fs.FenceCanon`), and the helper makes
-  the change through an `os.Root` on its workspace, so a path outside it, or a link leading out, is
-  `fs/sandbox-denied` whatever the host decided; guards are checked under the helper's mutation
-  lock; a link lost mid-change is `ssh/outcome-unknown`. Still open: remote launch policy (the
+  the change through the local filesystem provider (`world/fs/local`) under a policy it issues itself
+  (`world/sandbox/remote`: workspace-write, the one root being its workspace). The helper pins that
+  root once, at start, canonical and with `local.Options.FixedRoots`, so swapping the workspace or an
+  ancestor for a link afterwards moves nothing: every path is walked from the pinned root without
+  following links, and a target reached through the swapped link is `fs/sandbox-denied`. Hello
+  carries the first helper's pin (`HelloParams.Workspace`), and a helper started by a reconnect whose
+  workspace now resolves elsewhere refuses every change. Guards hold across helpers: `fs/local`'s
+  per-target kernel locks live in the account's shared lock directory, create is no-replace, and the
+  version is re-checked under the lock before the change is published. A link lost mid-change is
+  `ssh/outcome-unknown`. Still open: remote launch policy (the
   helper's programs start as `sandbox.Untrusted` today), the process, terminal and sandbox
   providers. `Open` returns the SHA-256 of the bytes it yielded
   (`Info.Version.HasDigest`). The component `fs.ssh` (catalogue, optional list) provides it under

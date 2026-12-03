@@ -196,6 +196,9 @@ func (f *FS) Write(ctx context.Context, r wfs.Ref, data []byte, g wfs.Guard, pol
 	}
 	out := wfs.WriteOutcome{Target: f.target(res.Path), Created: res.Created, Version: wfs.Version{Meta: res.Meta, HasDigest: true}}
 	out.Version.Digest = sha256.Sum256(data)
+	if res.DurabilityUnknown != "" {
+		out.DurabilityUnknown = herr.Newf(wfs.CodeIO, "write %s: %s", res.Path, res.DurabilityUnknown)
+	}
 	if res.Digest != hex.EncodeToString(out.Version.Digest[:]) {
 		return out, herr.Newf(ssh.ReasonProtocol, "write %s: the helper's digest does not match the bytes sent", res.Path)
 	}

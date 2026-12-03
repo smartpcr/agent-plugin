@@ -171,6 +171,10 @@ type HelloParams struct {
 	// Former are owners whose receipts the helper re-files under Owner
 	// before it reports the lost ones.
 	Former []string `json:"former,omitempty"`
+	// Workspace is the canonical workspace the connection's first helper pinned
+	// (HelloResult.Workspace); a helper whose workspace resolves elsewhere now
+	// (a link swapped in since) refuses every mutation.
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // MaxFormerOwners bounds HelloParams.Former.
@@ -243,6 +247,9 @@ type HelloResult struct {
 	Lost []CleanupReceipt `json:"lost,omitempty"`
 	// ReceiptProblems are what went wrong keeping or reading receipts.
 	ReceiptProblems []string `json:"receiptProblems,omitempty"`
+	// Workspace is the canonical workspace the helper confines its changes to;
+	// empty when it changes nothing.
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // MaxLostReceipts bounds the receipts one hello reports.
@@ -390,6 +397,9 @@ type WriteResult struct {
 	Created bool   `json:"created"`
 	Meta    string `json:"meta"`
 	Digest  string `json:"digest"`
+	// DurabilityUnknown, when set, says the content is in place but the sync
+	// after it failed (fs.WriteOutcome.DurabilityUnknown).
+	DurabilityUnknown string `json:"durabilityUnknown,omitempty"`
 }
 
 // DeleteParams removes the file Path (never a directory; a final link is

@@ -33,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
@@ -124,8 +125,11 @@ type server struct {
 	started time.Time
 	// owner is the receipt owner hello named.
 	owner string
-	// fsMu serialises the mutations, so a guard holds until its change.
-	fsMu sync.Mutex
+	// files stats and changes files; wsPol is the policy of every mutation,
+	// pinned when the helper started, or wsErr why it makes none.
+	files *local.FS
+	wsPol sandbox.Policy
+	wsErr error
 
 	closeReq chan struct{}
 	once     sync.Once
@@ -158,7 +162,8 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 	run, stop := context.WithCancel(ctx)
 	defer stop()
 	s := &server{o: o, mux: mux, run: run, stop: stop, lease: ssh.DefaultLease, seen: time.Now(), started: time.Now(),
-		terms: map[uint32]*subprocess.Terminal{}, sizes: map[uint32]proc.Size{}, closeReq: make(chan struct{})}
+		terms: map[uint32]*subprocess.Terminal{}, sizes: map[uint32]proc.Size{}, closeReq: make(chan struct{}), files: newFiles()}
+	s.wsPol, s.wsErr = pinWorkspace(o.Workspace)
 	ctl, err := mux.Control(ctx)
 	if err != nil {
 		return err
@@ -566,12 +571,19 @@ func (s *server) hello(_ context.Context, raw json.RawMessage) (any, error) {
 		s.lease = time.Duration(p.LeaseMillis) * time.Millisecond
 	}
 	s.owner = p.Owner
+	if p.Workspace != "" && s.wsErr == nil && s.wsPol.WriteRoots()[0].Path != p.Workspace {
+		s.wsPol, s.wsErr = sandbox.Policy{}, herr.Newf(wfs.CodeSandboxDenied, "the remote workspace resolves to %s now, not %s as when the connection started", s.wsPol.WriteRoots()[0].Path, p.Workspace)
+	}
+	ws := ""
+	if s.wsErr == nil {
+		ws = s.wsPol.WriteRoots()[0].Path
+	}
 	s.mu.Unlock()
 	problems := s.adopt(p.Owner, p.Former)
 	lost, more := s.lost(s.receiptOwner())
 	problems = append(problems, more...)
 	return ssh.HelloResult{Protocol: s.o.Protocol, Digest: s.o.Digest, Instance: s.o.Instance, Pid: os.Getpid(), OS: runtime.GOOS, Arch: runtime.GOARCH,
-		Lost: lost, ReceiptProblems: problems}, nil
+		Lost: lost, ReceiptProblems: problems, Workspace: ws}, nil
 }
 
 func (s *server) close(context.Context, json.RawMessage) (any, error) {
@@ -632,47 +644,25 @@ func fileType(m fs.FileMode) string {
 	return string(wfs.TypeOther)
 }
 
-// canonical resolves the symlinks of p, but a final one when noFollow; of a
-// missing file, the longest existing ancestor is resolved and the rest kept.
-func canonical(p string, noFollow bool) string {
-	if !noFollow {
-		if c, err := filepath.EvalSymlinks(p); err == nil {
-			return c
-		}
-	}
-	dir, rest := filepath.Dir(p), filepath.Base(p)
-	for {
-		if c, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(c, rest)
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return filepath.Clean(p)
-		}
-		rest, dir = filepath.Join(filepath.Base(dir), rest), parent
-	}
-}
-
-func (s *server) stat(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *server) stat(ctx context.Context, raw json.RawMessage) (any, error) {
 	p, err := decode[ssh.StatParams](raw)
 	if err != nil {
 		return nil, err
 	}
-	path := s.path(p.Path)
-	st := os.Stat
-	if p.NoFollow {
-		st = os.Lstat
-	}
-	fi, err := st(path)
-	res := ssh.StatResult{Path: canonical(path, p.NoFollow)}
-	if errors.Is(err, fs.ErrNotExist) {
-		return res, nil
-	}
+	path, err := filepath.Abs(s.path(p.Path))
 	if err != nil {
-		return nil, fsError(p.Path, err)
+		return nil, herr.Wrap(wfs.CodeInvalidPath, err, p.Path)
 	}
-	res.Exists, res.Type, res.Size = true, fileType(fi.Mode()), fi.Size()
-	res.Meta = metaOf(fi)
+	// The local provider's Stat, so its version token is the one a guard of a
+	// mutation (made by the same provider) compares.
+	in, err := s.files.Stat(ctx, wfs.Ref{Path: path, NoFollowFinal: p.NoFollow})
+	if err != nil {
+		return nil, err
+	}
+	res := ssh.StatResult{Path: in.Target.Display}
+	if in.Exists {
+		res.Exists, res.Type, res.Size, res.Meta = true, string(in.Type), in.Size, in.Version.Meta
+	}
 	return res, nil
 }
 

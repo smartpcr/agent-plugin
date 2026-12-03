@@ -61,6 +61,7 @@ const reenter = 8
 type FS struct {
 	stripes [64]sync.Mutex
 	lockDir string
+	fixed   bool
 }
 
 var _ fs.FS = (*FS)(nil)
@@ -70,6 +71,13 @@ type Options struct {
 	// LockDir holds the cross-process lock files; every harness process sharing a
 	// workspace must use the same one. "" is DefaultLockDir().
 	LockDir string `json:"lockDir,omitempty"`
+
+	// FixedRoots says the write roots of every policy passed in are canonical
+	// paths fixed when the provider was made (the ssh helper's workspace): they are
+	// never resolved again, so a root, or a directory above it, replaced by a link
+	// later does not move the fence with it; a target reached through that link
+	// is outside the root and fs/sandbox-denied.
+	FixedRoots bool `json:"fixedRoots,omitempty"`
 }
 
 // DefaultLockDir is the lock directory of a provider given none: one per user,
@@ -140,7 +148,7 @@ func NewWithOptions(o Options) *FS {
 	if o.LockDir == "" {
 		o.LockDir = DefaultLockDir()
 	}
-	return &FS{lockDir: o.LockDir}
+	return &FS{lockDir: o.LockDir, fixed: o.FixedRoots}
 }
 
 // lockFile is the cross-process lock file of the target k.

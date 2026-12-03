@@ -2,71 +2,71 @@ package helper
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"io/fs"
-	"os"
 	"path/filepath"
-	"strings"
-	"syscall"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 )
 
 // The mutations (fs.write, fs.delete, fs.move) are the remote half of the
 // sandbox seam (DH-D-SANDBOX-9): whatever the host's fence decided, the helper
-// changes nothing outside its workspace. Each runs through an os.Root opened
-// on the workspace, so a path outside it, or a link on the path leading out of
-// it, is refused by the kernel walk with fs/sandbox-denied; a helper started
-// without a workspace refuses every mutation. The guard is checked under the
-// helper's mutation lock, just before the change.
+// applies each through the local provider (world/fs/local) under its own
+// policy, workspace-write on the workspace it resolved when it started
+// (world/sandbox/remote). So the helper inherits that provider's guarantees:
+// the root is opened component by component without following a link and with
+// its identity checked, and is never resolved again (local.Options.FixedRoots),
+// so a workspace, or a directory above it, swapped for a link later leaves the
+// fence where it was; the guard is checked under the target's lock, shared by
+// every helper (and every local dsh) of the account through the per-user lock
+// directory, a create never replaces and a replace re-checks the version just
+// before it publishes. A helper started without a workspace refuses every
+// mutation.
 
-// newFilePerm is the mode of a file a write creates; a replaced file keeps its own.
-const newFilePerm = 0o644
-
-// rooted opens the workspace as a root and returns the path of each p (an
-// absolute remote path, or one relative to the workspace) inside it.
-func (s *server) rooted(ps ...string) (*os.Root, []string, error) {
-	if s.o.Workspace == "" {
-		return nil, nil, herr.New(wfs.CodeSandboxDenied, "the helper has no workspace to confine changes to")
+// pinWorkspace resolves the workspace once, when the helper starts, and issues
+// the policy every mutation runs under; the zero Policy (and the reason) when
+// there is none.
+func pinWorkspace(ws string) (sandbox.Policy, error) {
+	if ws == "" {
+		return sandbox.Policy{}, herr.New(wfs.CodeSandboxDenied, "the helper has no workspace to confine changes to")
 	}
-	ws := canonical(s.o.Workspace, false)
-	rels := make([]string, len(ps))
-	for i, p := range ps {
-		abs := filepath.Clean(s.path(p))
-		if !filepath.IsAbs(abs) {
-			return nil, nil, herr.Newf(wfs.CodeInvalidPath, "%q is not an absolute remote path", p)
-		}
-		rel, err := filepath.Rel(ws, canonical(abs, true))
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return nil, nil, herr.Newf(wfs.CodeSandboxDenied, "%s is outside the remote workspace %s", p, ws)
-		}
-		rels[i] = rel
-	}
-	root, err := os.OpenRoot(ws)
+	abs, err := filepath.Abs(ws)
 	if err != nil {
-		return nil, nil, herr.Wrap(wfs.CodeIO, err, "open the remote workspace "+ws)
+		return sandbox.Policy{}, herr.Wrap(wfs.CodeSandboxDenied, err, "the remote workspace "+ws)
 	}
-	return root, rels, nil
+	c, err := local.Canon(abs)
+	if err != nil {
+		return sandbox.Policy{}, herr.Wrap(wfs.CodeSandboxDenied, err, "the remote workspace "+ws+" cannot be resolved")
+	}
+	return remote.Workspace(filepath.Clean(c))
 }
 
-// rootErr maps an error of a rooted step: leaving the root is a sandbox denial.
-func rootErr(p string, err error) error {
-	if err != nil && (strings.Contains(err.Error(), "path escapes from parent") || errors.Is(err, syscall.ELOOP)) {
-		return herr.Wrap(wfs.CodeSandboxDenied, err, p+" leaves the remote workspace")
+// newFiles is the provider the helper stats and changes files with.
+func newFiles() *local.FS { return local.NewWithOptions(local.Options{FixedRoots: true}) }
+
+// policy is the policy of a mutation, or the reason the helper makes none.
+func (s *server) policy() (sandbox.Policy, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wsErr != nil {
+		return sandbox.Policy{}, s.wsErr
 	}
-	if herr.Kind(err) != "" {
-		return err
+	return s.wsPol, nil
+}
+
+// ref is the remote path p (absolute, or relative to the workspace) as a Ref.
+func (s *server) ref(p string, noFollow bool) (wfs.Ref, error) {
+	q := s.path(p)
+	if !filepath.IsAbs(q) {
+		return wfs.Ref{}, herr.Newf(wfs.CodeInvalidPath, "%q is not an absolute remote path", p)
 	}
-	return fsError(p, err)
+	return wfs.Ref{Path: q, NoFollowFinal: noFollow}, nil
 }
 
 // fsGuard is the fs.Guard of the wire guard g.
@@ -91,183 +91,86 @@ func fsGuard(g ssh.Guard) (wfs.Guard, error) {
 	return nil, herr.Newf(jsonrpc.ReasonInvalidParams, "unknown guard kind %q", g.Kind)
 }
 
-func metaOf(fi fs.FileInfo) string { return fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano()) }
-
-// versionIn is the version of rel in root, following a final link when follow,
-// with the content's digest when hash and it is a regular file.
-func versionIn(root *os.Root, rel string, follow, hash bool) (v wfs.Version, fi fs.FileInfo, err error) {
-	st := root.Lstat
-	if follow {
-		st = root.Stat
-	}
-	if fi, err = st(rel); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			err = nil
-		}
-		return wfs.Version{}, nil, err
-	}
-	v.Meta = metaOf(fi)
-	if hash && fi.Mode().IsRegular() {
-		f, err := root.Open(rel)
-		if err != nil {
-			return v, fi, err
-		}
-		defer f.Close()
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return v, fi, err
-		}
-		copy(v.Digest[:], h.Sum(nil))
-		v.HasDigest = true
-	}
-	return v, fi, nil
-}
-
-// checked applies guard g to rel and returns its info (nil when missing).
-func checked(root *os.Root, p, rel string, g ssh.Guard, follow bool) (fs.FileInfo, error) {
-	fg, err := fsGuard(g)
-	if err != nil {
-		return nil, err
-	}
-	cur, fi, err := versionIn(root, rel, follow, g.Digest != "")
-	if err != nil {
-		return nil, rootErr(p, err)
-	}
-	if err := wfs.CheckGuard(fg, fi != nil, cur); err != nil {
-		return nil, herr.Wrap(herr.Kind(err), err, p)
-	}
-	return fi, nil
-}
-
-func (s *server) write(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *server) write(ctx context.Context, raw json.RawMessage) (any, error) {
 	p, err := decode[ssh.WriteParams](raw)
 	if err != nil {
 		return nil, err
 	}
-	root, rels, err := s.rooted(p.Path)
+	pol, err := s.policy()
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
-	rel := rels[0]
-	s.fsMu.Lock()
-	defer s.fsMu.Unlock()
-	fi, err := checked(root, p.Path, rel, p.Guard, true)
+	r, err := s.ref(p.Path, false)
 	if err != nil {
 		return nil, err
 	}
-	perm := fs.FileMode(newFilePerm)
-	if fi != nil {
-		if !fi.Mode().IsRegular() {
-			return nil, herr.Newf(wfs.CodeNotRegularFile, "%s is not a regular file", p.Path)
-		}
-		perm = fi.Mode().Perm()
-	}
-	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-		return nil, rootErr(p.Path, err)
-	}
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	tmp := rel + ".dsh-write-" + hex.EncodeToString(b[:])
-	if err := publish(root, tmp, rel, p.Data, perm); err != nil {
-		_ = root.Remove(tmp)
-		return nil, rootErr(p.Path, err)
-	}
-	after, err := root.Stat(rel)
+	g, err := fsGuard(p.Guard)
 	if err != nil {
-		return nil, rootErr(p.Path, err)
+		return nil, err
 	}
-	sum := sha256.Sum256(p.Data)
-	return ssh.WriteResult{Path: canonical(s.path(p.Path), false), Created: fi == nil, Meta: metaOf(after), Digest: hex.EncodeToString(sum[:])}, nil
+	out, err := s.files.Write(ctx, r, p.Data, g, pol)
+	if err != nil {
+		return nil, err
+	}
+	res := ssh.WriteResult{Path: out.Target.Display, Created: out.Created, Meta: out.Version.Meta, Digest: hex.EncodeToString(out.Version.Digest[:])}
+	if out.DurabilityUnknown != nil {
+		res.DurabilityUnknown = out.DurabilityUnknown.Error()
+	}
+	return res, nil
 }
 
-// publish writes data to tmp, syncs it and renames it over rel.
-func publish(root *os.Root, tmp, rel string, data []byte, perm fs.FileMode) error {
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Chmod(perm)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return root.Rename(tmp, rel)
-}
-
-func (s *server) delete(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *server) delete(ctx context.Context, raw json.RawMessage) (any, error) {
 	p, err := decode[ssh.DeleteParams](raw)
 	if err != nil {
 		return nil, err
 	}
-	root, rels, err := s.rooted(p.Path)
+	pol, err := s.policy()
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
-	s.fsMu.Lock()
-	defer s.fsMu.Unlock()
-	fi, err := checked(root, p.Path, rels[0], p.Guard, false)
+	r, err := s.ref(p.Path, true)
 	if err != nil {
 		return nil, err
 	}
-	res := ssh.DeleteResult{Path: canonical(s.path(p.Path), true)}
-	if fi == nil {
-		return res, nil
+	g, err := fsGuard(p.Guard)
+	if err != nil {
+		return nil, err
 	}
-	if fi.IsDir() {
-		return nil, herr.Newf(wfs.CodeNotRegularFile, "%s is a directory", p.Path)
+	out, err := s.files.Delete(ctx, r, g, pol)
+	if err != nil {
+		return nil, err
 	}
-	if err := root.Remove(rels[0]); err != nil {
-		return nil, rootErr(p.Path, err)
-	}
-	res.Existed = true
-	return res, nil
+	return ssh.DeleteResult{Path: out.Target.Display, Existed: out.Existed}, nil
 }
 
-func (s *server) move(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *server) move(ctx context.Context, raw json.RawMessage) (any, error) {
 	p, err := decode[ssh.MoveParams](raw)
 	if err != nil {
 		return nil, err
 	}
-	root, rels, err := s.rooted(p.From, p.To)
+	pol, err := s.policy()
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
-	from, to := rels[0], rels[1]
-	if from == to {
-		return nil, herr.Newf(wfs.CodeSameTarget, "%s and %s are the same file", p.From, p.To)
-	}
-	s.fsMu.Lock()
-	defer s.fsMu.Unlock()
-	src, err := checked(root, p.From, from, p.FromGuard, false)
+	from, err := s.ref(p.From, true)
 	if err != nil {
 		return nil, err
 	}
-	if src == nil {
-		return nil, herr.Newf(wfs.CodeNotFound, "%s does not exist", p.From)
-	}
-	dst, err := checked(root, p.To, to, p.ToGuard, false)
+	to, err := s.ref(p.To, true)
 	if err != nil {
 		return nil, err
 	}
-	if dst != nil && (!p.Overwrite || dst.IsDir()) {
-		return nil, herr.Newf(wfs.CodeAlreadyExists, "%s already exists", p.To)
+	fg, err := fsGuard(p.FromGuard)
+	if err != nil {
+		return nil, err
 	}
-	if err := root.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-		return nil, rootErr(p.To, err)
+	tg, err := fsGuard(p.ToGuard)
+	if err != nil {
+		return nil, err
 	}
-	if err := root.Rename(from, to); err != nil {
-		return nil, rootErr(p.To, err)
+	out, err := s.files.Move(ctx, from, to, wfs.MoveOptions{Overwrite: p.Overwrite, SourceGuard: fg, DestinationGuard: tg}, pol)
+	if err != nil {
+		return nil, err
 	}
-	return ssh.MoveResult{From: canonical(s.path(p.From), true), To: canonical(s.path(p.To), true), Replaced: dst != nil}, nil
+	return ssh.MoveResult{From: out.Source.Display, To: out.Destination.Display, Replaced: out.Replaced}, nil
 }

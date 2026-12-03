@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -174,5 +176,155 @@ func TestMutationsAreFencedAndConfined(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(filepath.Join(ws, "new")); len(ents) != 0 {
 		t.Fatalf("the workspace keeps %v after the delete (a staging file?)", ents)
+	}
+}
+
+// The helper pins its workspace when it starts: a workspace, or a directory
+// above it, swapped for a link to another tree afterwards does not carry the
+// confinement along, nor does a helper started after the swap (a reconnect).
+// The host's fence resolves the policy root through the link too and lets the
+// write pass; the helper refuses it and the other tree is unchanged.
+func TestASwappedWorkspaceDoesNotMoveTheConfinement(t *testing.T) {
+	for _, swapped := range []string{"workspace", "ancestor", "reconnect"} {
+		t.Run(swapped, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			base := t.TempDir()
+			ws, other := filepath.Join(base, "a", "ws"), filepath.Join(base, "other", "ws")
+			for _, d := range []string{ws, other} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(other, "f.txt"), []byte("other"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: ws, Program: fake, Env: fakessh.Options{}.Env(), Lease: 5 * time.Second}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close(ctx)
+			f := remotefs.New(c)
+			// The helper starts, and pins its workspace, with the first call.
+			if _, err := f.Stat(ctx, wfs.Ref{Path: ws}); err != nil {
+				t.Fatal(err)
+			}
+
+			from, to := ws, other
+			if swapped != "workspace" {
+				from, to = filepath.Dir(ws), filepath.Dir(other)
+			}
+			if err := os.Rename(from, from+".was"); err != nil {
+				t.Fatal(err)
+			}
+			if err := linkDir(to, from); err != nil {
+				t.Fatal(err)
+			}
+			if swapped == "reconnect" {
+				// A new helper started after the swap resolves the workspace
+				// through the link; the connection holds it to the first pin.
+				h, _ := c.Hello()
+				if p, err := os.FindProcess(h.Pid); err != nil || p.Kill() != nil {
+					t.Fatalf("kill the helper %d: %v", h.Pid, err)
+				}
+				for c.Dials() < 2 && ctx.Err() == nil {
+					_, _ = f.Stat(ctx, wfs.Ref{Path: ws})
+				}
+				if h2, ok := c.Hello(); !ok || h2.Pid == h.Pid || h2.Workspace != "" {
+					t.Fatalf("the new helper's hello = %+v, %t; want another instance confining nothing", h2, ok)
+				}
+			}
+			pol := sandboxtest.Policy(sandbox.WorkspaceWrite, ws)
+			for name, call := range map[string]func() error{
+				"write": func() error {
+					_, err := f.Write(ctx, wfs.Ref{Path: filepath.Join(ws, "f.txt")}, []byte("x"), wfs.NoGuard, pol)
+					return err
+				},
+				"create": func() error {
+					_, err := f.Write(ctx, wfs.Ref{Path: filepath.Join(ws, "new.txt")}, []byte("x"), wfs.CreateIfAbsent, pol)
+					return err
+				},
+				"delete": func() error {
+					_, err := f.Delete(ctx, wfs.Ref{Path: filepath.Join(ws, "f.txt")}, wfs.NoGuard, pol)
+					return err
+				},
+			} {
+				if err := call(); !herr.Has(err, wfs.CodeSandboxDenied) {
+					t.Errorf("%s through the swapped %s: %v, want %s", name, swapped, err, wfs.CodeSandboxDenied)
+				}
+			}
+			if ents, err := os.ReadDir(other); err != nil || len(ents) != 1 || ents[0].Name() != "f.txt" {
+				t.Fatalf("the other tree holds %v (%v), want f.txt alone", ents, err)
+			}
+			if b, _ := os.ReadFile(filepath.Join(other, "f.txt")); string(b) != "other" {
+				t.Fatalf("the other tree's file reads %q", b)
+			}
+		})
+	}
+}
+
+// Two helpers on one workspace (two connections, two remote processes) apply
+// guards atomically with the change: of two racing creates exactly one wins,
+// and of two writes judged against the same version exactly one lands; the
+// file holds the winner's bytes.
+func TestGuardsHoldAcrossHelpers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	ws := t.TempDir()
+	var fss [2]*remotefs.FS
+	for i := range fss {
+		c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: ws, Program: fake, Env: fakessh.Options{}.Env(), Lease: 5 * time.Second}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close(ctx)
+		fss[i] = remotefs.New(c)
+	}
+	pol := sandboxtest.Policy(sandbox.WorkspaceWrite, ws)
+	race := func(p string, g func(i int) wfs.Guard, loser herr.Reason) {
+		t.Helper()
+		var errs [2]error
+		var wg sync.WaitGroup
+		for i := range fss {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, errs[i] = fss[i].Write(ctx, wfs.Ref{Path: p}, []byte(strconv.Itoa(i)), g(i), pol)
+			}()
+		}
+		wg.Wait()
+		won := -1
+		for i, err := range errs {
+			switch {
+			case err == nil && won < 0:
+				won = i
+			case err == nil:
+				t.Fatalf("%s: both helpers' guarded writes landed", p)
+			case !herr.Has(err, loser):
+				t.Fatalf("%s: helper %d: %v, want %s", p, i, err, loser)
+			}
+		}
+		if b, _ := os.ReadFile(p); won < 0 || string(b) != strconv.Itoa(won) {
+			t.Fatalf("%s holds %q; winner %d", p, b, won)
+		}
+	}
+	for round := range 8 {
+		p := filepath.Join(ws, "c"+strconv.Itoa(round))
+		race(p, func(int) wfs.Guard { return wfs.CreateIfAbsent }, wfs.CodeAlreadyExists)
+
+		p = filepath.Join(ws, "s"+strconv.Itoa(round))
+		if err := os.WriteFile(p, []byte("base"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var vs [2]wfs.Version
+		for i := range fss {
+			rc, in, err := fss[i].Open(ctx, wfs.Ref{Path: p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = rc.Close()
+			vs[i] = in.Version
+		}
+		race(p, func(i int) wfs.Guard { return wfs.ReplaceIfVersion{Version: vs[i]} }, wfs.CodeStaleVersion)
 	}
 }
