@@ -823,4 +823,4 @@ Examples:
 
 ## Reserved words
 
-No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `ssh-helper`, `status`, `tool`, `version`.
+No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `ssh`, `ssh-helper`, `status`, `tool`, `version`.
