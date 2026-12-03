@@ -138,6 +138,26 @@ type Info struct {
 	Layer     string             `json:"layer,omitempty"`
 	Protected bool               `json:"protected,omitempty"`
 	Plugin    *plugin.Descriptor `json:"plugin,omitempty"`
+	// Off names why a running launch has the entry off whatever its
+	// configuration says: OffSafeLaunch.
+	Off string `json:"off,omitempty"`
+}
+
+// OffSafeLaunch is Info.Off for an entry a running --safe launch of the profile
+// has off: safe mode disables the plugins group for that launch only
+// (DH-ADR-BOOT-12), and the configuration keeps it enabled.
+const OffSafeLaunch = "safe launch"
+
+// SafeLaunch returns list with every entry of the plugins group (the group and
+// each entry under it) marked OffSafeLaunch, as a running --safe launch has them.
+func SafeLaunch(list []Info) []Info {
+	out := slices.Clone(list)
+	for i, info := range out {
+		if info.ID == Group || strings.HasPrefix(info.ID, Group+loader.Separator) {
+			out[i].Off = OffSafeLaunch
+		}
+	}
+	return out
 }
 
 // Result is a done change: the profile revision it saved.

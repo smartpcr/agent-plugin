@@ -98,7 +98,9 @@ type Record struct {
 	StartedAt time.Time `json:"startedAt"`
 	Version   string    `json:"version,omitempty"`
 	Profile   string    `json:"profile,omitempty"`
-	Socket    string    `json:"socket"`
+	// Safe is a --safe launch: its plugins and optional bundles are off.
+	Safe   bool   `json:"safe,omitempty"`
+	Socket string `json:"socket"`
 }
 
 // Paths are the runtime record, its lock and the control socket of one origin.
@@ -126,6 +128,7 @@ type Status struct {
 	UptimeMS  int64     `json:"uptimeMs"`
 	Profile   string    `json:"profile,omitempty"`
 	Version   string    `json:"version,omitempty"`
+	Safe      bool      `json:"safe,omitempty"`
 	Work      Work      `json:"work"`
 }
 
@@ -159,6 +162,9 @@ type Opener func(ctx context.Context, url string) error
 // the tree.
 type Options struct {
 	Config Config
+	// Safe is a --safe launch (DH-ADR-BOOT-12), written into the record and the
+	// status so a second dsh can tell its plugins are off for this launch.
+	Safe bool
 	// Origin is the listener's origin.
 	Origin string
 	// Mint returns a fresh launch link (auth.Service.Mint).
@@ -261,7 +267,7 @@ func removeIfPresent(path string) error {
 
 func (h *Host) writeRecord() error {
 	b, err := json.Marshal(Record{Origin: h.o.Origin, PID: os.Getpid(), StartedAt: h.started.UTC(),
-		Version: h.o.Config.Version, Profile: h.o.Config.Profile, Socket: h.paths.Socket})
+		Version: h.o.Config.Version, Profile: h.o.Config.Profile, Safe: h.o.Safe, Socket: h.paths.Socket})
 	if err != nil {
 		return herr.Wrap(ReasonIO, err, "launch: encode the runtime record")
 	}
@@ -403,7 +409,7 @@ func (h *Host) Open(printOnly bool) (string, error) {
 func (h *Host) Status() Status {
 	return Status{Origin: h.o.Origin, PID: os.Getpid(), StartedAt: h.started.UTC(),
 		UptimeMS: time.Since(h.started).Milliseconds(), Profile: h.o.Config.Profile,
-		Version: h.o.Config.Version, Work: h.o.Work()}
+		Version: h.o.Config.Version, Safe: h.o.Safe, Work: h.o.Work()}
 }
 
 // Stop is host.stop: with ask it returns the work summary and stops nothing.

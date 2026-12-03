@@ -21,6 +21,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
 // stubPluginPackage is the service:stub-plugin fixture the plugin directory runs.
@@ -34,35 +35,75 @@ var boot3Digest = regexp.MustCompile(`(?m)^digest (sha256:[0-9a-f]+)$`)
 
 // TestPluginDirectoryLifecycle is the DH-E-BOOT-3 scenario
 // (docs/harness/areas/boot.md; DH-D-BOOT-9, DH-ADR-BOOT-10, DH-ADR-BOOT-12;
-// implementation-plan Stage 6.4, guarded batch 34.9 on the WSL lane).
+// implementation-plan Stage 6.4, guarded batch 34.9 on the WSL lane, where a real
+// model runs: e2e-scenarios.md preflight model-route-claude-code).
 //
 // Given the built dsh on Linux with its real sandbox backend, profile web on an
-// empty home, and a plugin directory outside the home whose manifest requests
-// tools.offer (the tool greet) and tools.call (the tool relay, which only calls
-// a host tool), and a second version of it,
-// When (1) inspect; (2) add granting tools.offer; (3) list; (4) the model calls
-// greet and relay; (5) disable, enable; (6) the directory becomes version 2 and
-// the entry restarts; (7) the replacement digest is approved and the entry
-// restarts, list; (8) remove --purge; (9) add again, stop the host, start it
-// with --safe,
-// Then as boot.md's Then says; the one deviation is that step 7 approves the
-// replacement with dsh plugin grant (the command this stage ships for a new
-// digest) where the scenario text says add.
+// empty home whose session runs on the signed-in Claude Code route, and a plugin
+// directory outside the home whose manifest requests tools.offer (the tool greet)
+// and tools.call (the tool relay, which only calls a host tool), and a second
+// version of it,
+// When (1) inspect; (2) add granting tools.offer; (3) list; (4) the model is asked
+// to call greet and relay; (5) disable, enable; (6) the directory becomes version
+// 2 and the entry restarts; (7) the replacement digest is approved and the entry
+// restarts, list; (8) remove --purge; (9) add again, stop the host, start it with
+// --safe,
+// Then as boot.md's Then says, each tool's answer read from the session's stored
+// tool/result events; the one deviation is that step 7 approves the replacement
+// with dsh plugin grant (the command this stage ships for a new digest) where the
+// scenario text says add.
 //
-// Inputs: DSH_SCENARIO_BOOT3_LAYER, a layer over {endpoint} registering
-// DSH_SCENARIO_BOOT3_ROUTE on the scripted endpoint {endpoint} with a
-// scenario-local key and letting the session's tool calls run without asking;
-// DSH_SCENARIO_BOOT3_MODEL, a model of that route.
+// Inputs: DSH_SCENARIO_BOOT3_LAYER, a layer template file ({workspace}, {route},
+// {model}) on the signed-in Claude Code route (no API key) that offers {route}
+// with model {model} to the page's sessions and lets the session's tool calls run
+// without asking; DSH_SCENARIO_CLAUDE_CODE_MODEL, the model the session names.
 //
 //dsh:scenario DH-E-BOOT-3
 func TestPluginDirectoryLifecycle(t *testing.T) {
 	scenario.Run(t, "DH-E-BOOT-3", scenario.Needs{
-		Bin: true, OS: []string{"linux"}, Deadline: 30 * time.Minute,
-		Env: []string{"DSH_SCENARIO_BOOT3_LAYER", "DSH_SCENARIO_BOOT3_ROUTE", "DSH_SCENARIO_BOOT3_MODEL"},
+		Bin: true, OS: []string{"linux"}, Deadline: 45 * time.Minute,
+		Env: []string{"DSH_SCENARIO_BOOT3_LAYER", "DSH_SCENARIO_CLAUDE_CODE_MODEL"},
 	}, func(s *scenario.S) {
-		route, model := os.Getenv("DSH_SCENARIO_BOOT3_ROUTE"), os.Getenv("DSH_SCENARIO_BOOT3_MODEL")
+		model := claudeCodeRoute.model(t)
+		layer := layerInput(t, "DSH_SCENARIO_BOOT3_LAYER", "a layer on the signed-in Claude Code route",
+			map[string]string{"workspace": s.Workspace, "route": claudeCodeRoute.ID, "model": model})
+		var seen int64
+		boot3Lifecycle(t, s, writeLayer(t, layer), claudeCodeRoute.ID, model, func(c *storageClient, session, n string) map[string]string {
+			return boot3RealTurn(t, s, c, session, n, &seen)
+		})
+	})
+}
+
+// TestPluginDirectoryLifecycleScripted runs the DH-E-BOOT-3 steps on a scripted
+// model endpoint: keyless coverage of the same lifecycle. Its row is
+// DH-E-BOOT-3-scripted, never the guarded record, which counts only the real
+// route (TestPluginDirectoryLifecycle).
+//
+// Inputs: DSH_SCENARIO_BOOT3_SCRIPTED_LAYER, a layer over {endpoint} registering
+// DSH_SCENARIO_BOOT3_SCRIPTED_ROUTE on the scripted endpoint {endpoint} with a
+// scenario-local key and letting the session's tool calls run without asking;
+// DSH_SCENARIO_BOOT3_SCRIPTED_MODEL, a model of that route.
+func TestPluginDirectoryLifecycleScripted(t *testing.T) {
+	scenario.Run(t, "DH-E-BOOT-3-scripted", scenario.Needs{
+		Bin: true, OS: []string{"linux"}, Deadline: 30 * time.Minute,
+		Env: []string{"DSH_SCENARIO_BOOT3_SCRIPTED_LAYER", "DSH_SCENARIO_BOOT3_SCRIPTED_ROUTE", "DSH_SCENARIO_BOOT3_SCRIPTED_MODEL"},
+	}, func(s *scenario.S) {
 		m := startScriptedModel(t)
-		layer := writeLayer(t, layerInput(t, "DSH_SCENARIO_BOOT3_LAYER", "a layer over {endpoint} on the scripted endpoint", map[string]string{"endpoint": m.URL}))
+		layer := writeLayer(t, layerInput(t, "DSH_SCENARIO_BOOT3_SCRIPTED_LAYER", "a layer over {endpoint} on the scripted endpoint", map[string]string{"endpoint": m.URL}))
+		route, model := os.Getenv("DSH_SCENARIO_BOOT3_SCRIPTED_ROUTE"), os.Getenv("DSH_SCENARIO_BOOT3_SCRIPTED_MODEL")
+		boot3Lifecycle(t, s, layer, route, model, func(c *storageClient, session, n string) map[string]string {
+			return boot3Turn(t, c, m, session, n,
+				scriptedCall{Name: "plugin__stub__greet", Args: map[string]any{}, Tag: n + " greet"},
+				scriptedCall{Name: "plugin__stub__relay", Args: map[string]any{}, Tag: n + " relay"})
+		})
+	})
+}
+
+// boot3Lifecycle is the DH-E-BOOT-3 steps on a web host over layer, whose session
+// runs on route and model; turn prompts the session (its path) to call greet and
+// relay and returns each tool's answer by tool name.
+func boot3Lifecycle(t *testing.T, s *scenario.S, layer, route, model string, turn func(c *storageClient, session, n string) map[string]string) {
+	{
 		env := []string{"DSH_HOME=" + s.Home}
 		dsh := func(args ...string) dshRun { return dshIn(t, s, 2*time.Minute, env, args...) }
 		must := func(step string, args ...string) dshRun {
@@ -106,9 +147,7 @@ func TestPluginDirectoryLifecycle(t *testing.T) {
 		turns := 0
 		call := func(step string) map[string]string {
 			turns++
-			return boot3Turn(t, c, m, "/sessions/"+url.PathEscape(created.Session), strconv.Itoa(turns),
-				scriptedCall{Name: "plugin__stub__greet", Args: map[string]any{}, Tag: step + " greet"},
-				scriptedCall{Name: "plugin__stub__relay", Args: map[string]any{}, Tag: step + " relay"})
+			return turn(c, "/sessions/"+url.PathEscape(created.Session), strconv.Itoa(turns))
 		}
 		running := func(step string, not []int) []int {
 			var got []int
@@ -203,7 +242,8 @@ func TestPluginDirectoryLifecycle(t *testing.T) {
 		}
 
 		// (9) Add again, stop the host, start it with --safe: ready, no process,
-		// and the entry still listed (off for the launch through the launcher layer).
+		// and list shows the entry off for this launch while its configuration
+		// still enables it.
 		must("9", "plugin", "add", "--profile", "web", "--digest", digest2, "--grant", plugin3Offer, dir)
 		running("9", nil)
 		if err := terminate(t, h); err != nil || !h.await(time.Minute) {
@@ -215,10 +255,73 @@ func TestPluginDirectoryLifecycle(t *testing.T) {
 		if p := boot3Procs(t, s.Home, safe.pid()); len(p) != 0 {
 			t.Errorf("(9) the safe launch started plugin processes %v", p)
 		}
-		if r := must("9", "plugin", "list", "--profile", "web"); !strings.Contains(r.stdout, "plugins:stub") {
-			t.Errorf("(9) list does not show the installed entry:\n%s", r.stdout)
+		if r := must("9", "plugin", "list", "--profile", "web"); !boot3Listed(r.stdout, "plugins:stub", "off (safe launch)") {
+			t.Errorf("(9) list does not show plugins:stub off (safe launch) for the safe launch:\n%s", r.stdout)
 		}
-	})
+		if pl := boot3Layer(t, s.Home); !strings.Contains(pl, digest2) {
+			t.Errorf("(9) the profile layer lost the entry:\n%s", pl)
+		}
+	}
+}
+
+// boot3Listed reports whether a dsh plugin list text line names id in state.
+func boot3Listed(out, id, state string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Split(line, "\t"); len(f) >= 3 && f[0] == id && f[2] == state {
+			return true
+		}
+	}
+	return false
+}
+
+// boot3RealTurn prompts session on the real route to call greet and relay, waits
+// until the stored history holds the turn's end, and returns each tool's last
+// tool/result after *seen by tool name; *seen moves to the newest event.
+func boot3RealTurn(t *testing.T, s *scenario.S, c *storageClient, session, n string, seen *int64) map[string]string {
+	t.Helper()
+	form := url.Values{"text": {"Call the tool plugin__stub__greet with no arguments, then call the tool plugin__stub__relay " +
+		"with no arguments, even if the first fails. Then reply with each tool's result word for word."}, "requestId": {"boot3-prompt-" + n}}
+	if code, body := c.send(http.MethodPost, session+"/prompt", form, "application/json"); code/100 != 2 {
+		t.Fatalf("prompting the session answered %d: %s", code, body)
+	}
+	id := strings.TrimPrefix(session, "/sessions/")
+	if u, err := url.PathUnescape(id); err == nil {
+		id = u
+	}
+	var tail []protocol.Event
+	deadline := time.Now().Add(10 * time.Minute)
+	for {
+		tail = tail[:0]
+		for _, e := range storedHistory(t, s, s.Home, id) {
+			if e.Seq > *seen {
+				tail = append(tail, e)
+			}
+		}
+		if len(ofType(tail, "turn/end")) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("turn %s did not end within 10m; its events: %d", n, len(tail))
+		}
+		time.Sleep(5 * time.Second)
+	}
+	names, out := map[string]string{}, map[string]string{}
+	for _, e := range ofType(tail, "tool/call", "tool/result") {
+		var p struct {
+			CallID string `json:"call_id"`
+			Name   string `json:"name"`
+		}
+		if json.Unmarshal(e.Data, &p) != nil {
+			continue
+		}
+		if e.Type == "tool/call" {
+			names[p.CallID] = p.Name
+		} else if name := names[p.CallID]; name != "" {
+			out[name] = string(e.Data)
+		}
+	}
+	*seen = tail[len(tail)-1].Seq
+	return out
 }
 
 // plugin3Offer is the one capability the scenario grants.

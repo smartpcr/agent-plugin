@@ -50,6 +50,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}
 	o := Options{Config: cfg, Origin: l.Origin(), Mint: published(a.Mint, l.Origin(), l.PublicURL()), Ready: l.Ready(), Terminal: terminal(os.Stderr),
 		Warn: ctx.Logger().Warnf}
+	if d, ok := bootlaunch.DataKey.Lookup(ctx); ok {
+		o.Safe = d.Safe
+	}
 	if app, ok := bootlaunch.AppKey.Lookup(ctx); ok {
 		o.Stop = func() { app.Stop(bootlaunch.Requested, 0) }
 	}

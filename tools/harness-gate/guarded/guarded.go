@@ -201,6 +201,7 @@ var Programs = map[string]string{
 // (e2e-scenarios.md Phase 7, WSL lane: claude signed in). Its index entry reads
 // credential none: the keyless scenario workflow never plans it.
 var SignIn = map[string]acceptance.Credential{
+	"DH-E-BOOT-3":    acceptance.CredentialClaude,
 	"DH-E-STORE-2":   acceptance.CredentialClaude,
 	"DH-E-STORAGE-1": acceptance.CredentialClaude,
 	"DH-E-STORAGE-2": acceptance.CredentialClaude,
@@ -211,6 +212,7 @@ var SignIn = map[string]acceptance.Credential{
 // closed before any scenario starts when an input selects the keyless replay
 // provider: a replay run of it is a diagnostic, never its guarded record.
 var NoReplay = map[string]string{
+	"DH-E-BOOT-3":    "harness:DSH-M4 e2e-scenarios.md batch 34.9: preflight model-route-claude-code, where a real model runs",
 	"DH-E-STORAGE-2": "harness:DSH-M4 e2e-scenarios.md DH-E-STORAGE-2: the fork answers through the signed-in route (no replay row counts)",
 }
 
@@ -237,6 +239,7 @@ func Replays(inputs []string, lookup func(string) (string, bool)) []string {
 // then the signed-in preflight, then the scenario). A sign-in probe only shows
 // the client signed in; the preflight shows the route answers.
 var RoutePreflight = map[string]string{
+	"DH-E-BOOT-3":    "claude-code",
 	"DH-E-STORAGE-1": "claude-code",
 	"DH-E-STORAGE-2": "claude-code",
 	"DH-E-HUMAN-2":   "claude-code",

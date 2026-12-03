@@ -158,6 +158,20 @@ func TestBatchOfDHS34(t *testing.T) {
 	if err != nil || !slices.Equal(run, []string{"DH-E-BOOT-3"}) || !slices.Equal(b.Lanes, []Lane{WSL}) || b.MacOS || b.Stage != "DH-S-34" || b.Story != M4Story {
 		t.Errorf("batch 34.9: run %v, %v, lanes %v, macOS %v", run, err, b.Lanes, b.MacOS)
 	}
+	// e2e-scenarios.md: 34.9 runs the model-route-claude-code preflight, where a
+	// real model runs, so the sign-in probe and the route preflight gate it and a
+	// replay input fails it closed.
+	if SignIn["DH-E-BOOT-3"] != acceptance.CredentialClaude || RoutePreflight["DH-E-BOOT-3"] != "claude-code" || NoReplay["DH-E-BOOT-3"] == "" {
+		t.Errorf("DH-E-BOOT-3: sign-in %q, route preflight %q, no-replay %q", SignIn["DH-E-BOOT-3"], RoutePreflight["DH-E-BOOT-3"], NoReplay["DH-E-BOOT-3"])
+	}
+	file := filepath.Join("..", "..", "..", "src", "harness", "internal", "testkit", "scenarios", "boot_plugin_lifecycle_scenario_test.go")
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, err := Inputs(file, src, "TestPluginDirectoryLifecycle"); err != nil || !slices.Contains(in, "DSH_SCENARIO_CLAUDE_CODE_MODEL") {
+		t.Errorf("DH-E-BOOT-3 inputs %v, %v: want the signed-in Claude Code route's model", in, err)
+	}
 }
 
 func TestBatchACLRoots(t *testing.T) {

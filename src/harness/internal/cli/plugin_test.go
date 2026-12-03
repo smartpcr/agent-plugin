@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
@@ -145,5 +148,83 @@ func TestPluginCommandsManageAProfile(t *testing.T) {
 	r = dsh("list", "--profile", "web")
 	if r.status != output.OK || strings.Contains(r.stdout, "plugins:hello") {
 		t.Fatalf("list after remove: %+v", r)
+	}
+}
+
+// While a host of the profile runs with --safe (its runtime record says so),
+// dsh plugin list shows the installed entry off for that launch, and the
+// configuration still enables it; a plain launch, or one of another profile,
+// leaves it enabled.
+//
+//dsh:test DH-T-BOOT-20
+func TestPluginListShowsASafeLaunchOff(t *testing.T) {
+	// A short home, so the control socket's path fits the system's limit.
+	root, err := os.MkdirTemp("", "dsh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	src := t.TempDir()
+	manifestText := `{"manifest": 1, "name": "hello", "version": "1.0.0", "protocol": "plugin", "protocolVersions": [1],
+  "run": {"command": "./bin/hello"}, "capabilities": [{"name": "tools.offer", "reason": "offers greet"}]}`
+	if err := os.MkdirAll(filepath.Join(src, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{plugin.ManifestFile: manifestText, "bin/hello": "#!/bin/sh\n"} {
+		if err := os.WriteFile(filepath.Join(src, filepath.FromSlash(name)), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dsh := func(args ...string) run {
+		return adminRun(t, "", append([]string{"--home", root, "plugin"}, args...)...)
+	}
+	r := dsh("inspect", "--json", src)
+	var rep struct{ Digest string }
+	if r.status != output.OK || json.Unmarshal([]byte(r.stdout), &rep) != nil {
+		t.Fatalf("inspect: %+v", r)
+	}
+	if r = dsh("add", "--profile", "web", "--digest", rep.Digest, "--grant", "tools.offer", src); r.status != output.OK {
+		t.Fatalf("add: %+v", r)
+	}
+	hello := func() plugins.Info {
+		t.Helper()
+		r := dsh("list", "--profile", "web", "--json")
+		var list []plugins.Info
+		if r.status != output.OK || json.Unmarshal([]byte(r.stdout), &list) != nil {
+			t.Fatalf("list: %+v", r)
+		}
+		for _, i := range list {
+			if i.ID == "plugins:hello" {
+				return i
+			}
+		}
+		t.Fatalf("list lacks plugins:hello: %s", r.stdout)
+		return plugins.Info{}
+	}
+	host := func(origin, profileName string, safe bool) {
+		t.Helper()
+		h, err := hostlaunch.Start(context.Background(), hostlaunch.Options{
+			Config: hostlaunch.Config{RunDir: home.New(root).Run(), Profile: profileName}, Safe: safe, Origin: origin,
+			Mint:   func() (string, error) { return origin + "/#t=x", nil },
+			Opener: func(context.Context, string) error { return nil },
+			Getenv: func(k string) string { return map[string]string{"DISPLAY": ":0"}[k] },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.Close() })
+	}
+
+	host("http://127.0.0.1:1", "web", false)
+	host("http://127.0.0.1:2", "headless", true)
+	if i := hello(); i.Off != "" || i.Disabled {
+		t.Fatalf("a plain web launch and a safe headless one: %+v, want enabled", i)
+	}
+	host("http://127.0.0.1:3", "web", true)
+	if i := hello(); i.Off != plugins.OffSafeLaunch || i.Disabled {
+		t.Fatalf("a safe web launch: %+v, want off (%s) and still enabled in the configuration", i, plugins.OffSafeLaunch)
+	}
+	if r = dsh("list", "--profile", "web"); r.status != output.OK || !strings.Contains(r.stdout, "plugins:hello\t"+plugins.EntryName+"\toff (safe launch)\t") {
+		t.Fatalf("list text under a safe launch: %+v", r)
 	}
 }
