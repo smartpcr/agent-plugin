@@ -1505,7 +1505,10 @@ func InitializeScenario_connectors_plugins_credentials_and_operations_plugin_hos
 	ctx.Step(`^the rehearsal is not DH-E-BOOT-3's guarded record, which batch 34\.9 makes with a signed-in model$`, s.notTheGuardedRecord)
 }
 
-//dsh:test TC-20
+// TestE2E_connectors_plugins_credentials_and_operations_plugin_host_manager_and_plugin_guarded_batch
+// runs the stage 6.4 scenarios TC-20, H-12/H-9 and DH-E-BOOT-3 (impl.md
+// DH-S-34). It carries no test-ID directive: these are scenario and gap
+// IDs, not DH-T-<AREA>-<n> test IDs.
 func TestE2E_connectors_plugins_credentials_and_operations_plugin_host_manager_and_plugin_guarded_batch(t *testing.T) {
 	phmOuterT = t
 	phmDsh = launcher.Build(t, ".", phmDshPackage)
