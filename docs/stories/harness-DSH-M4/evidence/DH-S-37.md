@@ -73,7 +73,8 @@ release lists, recorded here when the workflow runs (Open items).
   (`harness-gate release`, M2-DOD-7) holds `release.yml` byte-equal to its base copy and refuses any
   file naming dsh in it, and any workflow on a tag push or release event. The new workflow runs only
   on `workflow_dispatch`, creates the release with `--draft`, refuses a release that exists and is
-  not a draft, and has no publish step.
+  not a draft, and has no publish step. The operator confirmed this choice
+  (question `acceptance-wheel-workflow-location`: "Keep separate dispatch-only workflow").
 
 ## Open items
 
@@ -85,7 +86,14 @@ release lists, recorded here when the workflow runs (Open items).
   gate) stops at gate 1/14: `gofmt` lists `src/harness/internal/world/fs/changes/component.go` (#442)
   and `src/harness/test/e2e/harness-DSH-M4/connectors_plugins_credentials_and_operations_acp_protocol_reference_and_presets_test.go`
   (#453), and `harness-gate trace-tests` fails on `src/harness/internal/world/terminal/fence_test.go:27`
-  (#416). All three files are byte-equal to `origin/main` and outside this stage. The lanes run once
-  main is green again.
+  (#416). All three files are byte-equal to `origin/main` and outside this stage. Both lanes were run
+  on this stage's product commit `301a3660` and stop at that gate:
+
+  | Lane | Command | Result | Record |
+  | --- | --- | --- | --- |
+  | Windows | `pwsh -File tools/harness-gate/lanes/win.ps1` | gate exit 1 at gofmt (base files above) | `docs/stories/harness-DSH-M1/evidence/runs/win-301a366-20261203T0139Z.txt` |
+  | WSL (ext4 clone at `301a3660`) | `bash tools/harness-gate/lanes/wsl.sh` | gate exit 1 at gofmt (base files above); rehearse exit 0 | `docs/stories/harness-DSH-M1/evidence/runs/wsl-301a366-20261203T0140Z.txt`, `...-rehearse.txt` |
+
+  `origin/main` at `221dc438` still carries all three failures. Rerun both lanes once main is green.
 - Step 37.1 (DH-T-SDK-18..20), owned by Stage 6.8.
 - Set DH-S-37 `built` only when the rows above are recorded.
