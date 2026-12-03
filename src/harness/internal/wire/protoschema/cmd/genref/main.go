@@ -1,5 +1,6 @@
-// Command genref writes the protocol reference page and the TypeScript client from
-// the committed schema file (DH-D-SDK-10). It is run by go generate in
+// Command genref writes the protocol reference page, the TypeScript client and the
+// Python wire module with its golden from the committed schema file (DH-D-SDK-10,
+// DH-D-PYSDK-2). It is run by go generate in
 // internal/wire/protoschema:
 //
 //	go -C src/harness generate ./internal/wire/protoschema
@@ -40,9 +41,15 @@ func write(root string) error {
 	if err != nil {
 		return err
 	}
+	py, err := protoschema.Python(f)
+	if err != nil {
+		return err
+	}
 	for name, out := range map[string][]byte{
 		protoschema.ReferenceFile:  protoschema.Reference(f),
 		protoschema.TypeScriptFile: protoschema.TypeScript(f),
+		protoschema.PythonFile:     py,
+		protoschema.PythonGolden:   py,
 	} {
 		file := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {

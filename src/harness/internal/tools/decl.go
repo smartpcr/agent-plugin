@@ -81,6 +81,10 @@ type Run struct {
 	CallID string
 	// Agent is the agent the call is attributed to.
 	Agent agent.Ref
+	// Parent is the hosting call of a nested call a script made through the
+	// tool endpoint, "" for any other call. The endpoint sets it from the
+	// token's grant, so a script cannot name another call.
+	Parent string
 	// Approved is the subject of the Ask a person or a session grant approved
 	// for this call, nil when the call passed no Ask naming a valid subject.
 	Approved *Subject
