@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -44,15 +45,20 @@ type Loaded struct {
 // the body, a loaded skill whose body has changed since.
 type Invocations struct {
 	s         *Skills
-	isCommand func(name string) bool
+	isCommand IsCommand
 }
+
+// IsCommand reports whether a command name is registered where agent a sees
+// it -- its own scope and the scopes enclosing it. An error (a's scope cannot
+// be resolved) skips the contributor for the step rather than guessing.
+type IsCommand func(a agent.Ref, name string) (bool, error)
 
 // Invocations is the invocation contributor over s's registry and renderer;
 // isCommand (nil: none) reports a registered command, which wins over a skill
 // of the same name.
-func (s *Skills) Invocations(isCommand func(name string) bool) *Invocations {
+func (s *Skills) Invocations(isCommand IsCommand) *Invocations {
 	if isCommand == nil {
-		isCommand = func(string) bool { return false }
+		isCommand = func(agent.Ref, string) (bool, error) { return false, nil }
 	}
 	return &Invocations{s: s, isCommand: isCommand}
 }
@@ -78,7 +84,10 @@ func (v *Invocations) Contribute(ctx context.Context, in request.Input) (request
 		if m.Role() != vocab.RoleUser {
 			continue
 		}
-		names, structured := v.invoked(m)
+		names, structured, err := v.invoked(in.Agent, m)
+		if err != nil {
+			return request.Output{}, fmt.Errorf("skill: the commands of %s: %w", in.Agent, err)
+		}
 		for _, name := range names {
 			d, err := v.load(ctx, view, name)
 			text, data := "", Loaded{}
@@ -128,8 +137,8 @@ func (v *Invocations) Contribute(ctx context.Context, in request.Input) (request
 
 // invoked is the names m invokes and whether they came from a structured
 // reference: its Reference when it carries one, else a first-token `/name`
-// that is no command.
-func (v *Invocations) invoked(m vocab.Message) ([]string, bool) {
+// that is no command visible to a.
+func (v *Invocations) invoked(a agent.Ref, m vocab.Message) ([]string, bool, error) {
 	if src, ok := m.Source(); ok && len(src.Data) > 0 {
 		var ref Reference
 		if json.Unmarshal(src.Data, &ref) == nil && len(ref.Skills) > 0 {
@@ -139,7 +148,7 @@ func (v *Invocations) invoked(m vocab.Message) ([]string, bool) {
 					seen[n], names = true, append(names, n)
 				}
 			}
-			return names, true
+			return names, true, nil
 		}
 	}
 	var text string
@@ -151,13 +160,16 @@ func (v *Invocations) invoked(m vocab.Message) ([]string, bool) {
 	}
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	name, ok := strings.CutPrefix(fields[0], "/")
-	if !ok || name == "" || strings.HasPrefix(name, "/") || v.isCommand(name) {
-		return nil, false
+	if !ok || name == "" || strings.HasPrefix(name, "/") {
+		return nil, false, nil
 	}
-	return []string{name}, false
+	if cmd, err := v.isCommand(a, name); err != nil || cmd {
+		return nil, false, err
+	}
+	return []string{name}, false, nil
 }
 
 func (v *Invocations) load(ctx context.Context, view skill.View, name string) (skill.Definition, error) {

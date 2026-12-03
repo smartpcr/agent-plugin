@@ -136,18 +136,35 @@ var skillTool = cordis.Define(SkillToolName, func(ctx *cordis.Context, cfg skill
 	if _, err := pipe.Register(ctx, sk); err != nil {
 		return err
 	}
-	// A registered command wins over a skill of the same name.
-	isCommand := func(name string) bool {
-		cmds, ok := command.Key.Lookup(ctx)
-		if !ok || cmds == nil {
-			return false
-		}
-		_, ok = cmds.Lookup(scope.Of(ctx), name)
-		return ok
+	agents, err := agent.Agents.Get(ctx)
+	if err != nil {
+		return err
 	}
-	_, err = pipe.Register(ctx, sk.Invocations(isCommand))
+	cmds := func() (*command.Registry, bool) { return command.Key.Lookup(ctx) }
+	_, err = pipe.Register(ctx, sk.Invocations(agentCommands(cmds, request.LiveScopes(agents))))
 	return err
-}, cordis.WithDefaults(skilltool.Default), cordis.WithInject(skill.Key.Name(), request.Key.Name(), tools.Key.Name(), workdir.Key.Name()))
+}, cordis.WithDefaults(skilltool.Default), cordis.WithInject(skill.Key.Name(), request.Key.Name(), tools.Key.Name(), workdir.Key.Name(), agent.Agents.Name()))
+
+// agentCommands is the command check of the invocation contributor: a command
+// registered where the invoking agent sees it -- in its own scope or one
+// enclosing it, such as its preset's or the global one -- wins over a skill of
+// the same name. The agent's scope, not skill.tool's, is the one asked: two
+// agents mounted from one preset can see different commands. A host without a
+// command registry has no commands.
+func agentCommands(registry func() (*command.Registry, bool), scopes func(agent.Ref) (scope.Key, error)) skilltool.IsCommand {
+	return func(a agent.Ref, name string) (bool, error) {
+		cmds, ok := registry()
+		if !ok || cmds == nil {
+			return false, nil
+		}
+		k, err := scopes(a)
+		if err != nil {
+			return false, err
+		}
+		_, ok = cmds.Lookup(k, name)
+		return ok, nil
+	}
+}
 
 // Skill is the skill family's items: skill.tool is a preset child, the rest
 // are top-level entries of base.yml.

@@ -128,7 +128,11 @@ func newSkillRig(t *testing.T, isCommand func(string) bool, replies ...fakemodel
 		Scopes:   func(agent.Ref) (scope.Key, error) { return scope.Key{}, nil },
 	}))
 	must(pipe.Register(root, sk))
-	must(pipe.Register(root, sk.Invocations(isCommand)))
+	var cmds skilltool.IsCommand
+	if isCommand != nil {
+		cmds = func(_ agent.Ref, name string) (bool, error) { return isCommand(name), nil }
+	}
+	must(pipe.Register(root, sk.Invocations(cmds)))
 	must(svc.Register(root, sk.Declaration()))
 	rt := llm.New()
 	fakemodel.Register(t, rt, route, fakemodel.NewTransport(t, replies...))
