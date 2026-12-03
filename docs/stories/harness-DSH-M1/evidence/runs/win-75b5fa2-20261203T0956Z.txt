@@ -1,0 +1,26 @@
+harness-gate evidence record
+commit: 75b5fa24ada9bbd8272ae99e27d3fb073320f37c
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --evidence E:\work\github\ai\agent-plugin\.worktree\stage-5.2-provider-session-and-context-scenarios\docs\stories\harness-DSH-M1\evidence\runs\win-75b5fa2-20261203T0956Z.txt
+goos/goarch: windows/amd64
+go version: go version go1.27.4 windows/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: C:\Program Files\Go
+cc: gcc
+cc --version: gcc (Rev5, Built by MSYS2 project) 16.1.0
+host os: Microsoft Windows [Version 10.0.28000.3501]
+children: CI=1
+started: 2026-12-03T09:56:28Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 2292 files checked
+harness-gate: FAIL gofmt (4.104s)
+not gofmt-formatted:
+  src/harness/internal/world/fs/changes/component.go
+  src/harness/test/e2e/harness-DSH-M4/connectors_plugins_credentials_and_operations_acp_protocol_reference_and_presets_test.go
+harness-gate: FAILED at gate gofmt
+--- end of output ---
+ended: 2026-12-03T09:56:33Z
+exit: 1
+sha256: 0a4aa90b472c65fe5d28006adffd897368a0ce2663cbbf124000928b97079fe4
