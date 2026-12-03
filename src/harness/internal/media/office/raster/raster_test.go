@@ -56,11 +56,15 @@ func TestPageSizesRefuses(t *testing.T) {
 		"missing obj": "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\ntrailer << /Root 1 0 R >>",
 		"lzw objstm":  "%PDF-1.7\n5 0 obj << /Type /ObjStm /N 1 /First 4 /Filter /LZWDecode /Length 1 >>\nstream\nx\nendstream\nendobj\ntrailer << /Root 1 0 R >>",
 		"bad objstm":  "%PDF-1.7\n5 0 obj << /Type /ObjStm /N 2 /First 4 /Length 9 >>\nstream\n1 0 <<>>\nendstream\nendobj\ntrailer << /Root 1 0 R >>",
-		"cycle":       "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [2 0 R] >> endobj\ntrailer << /Root 1 0 R >>",
-		"no MediaBox": "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj\n3 0 obj << /Type /Page >> endobj\ntrailer << /Root 1 0 R >>",
-		"empty box":   "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj\n3 0 obj << /Type /Page /MediaBox [0 0 0 9] >> endobj\ntrailer << /Root 1 0 R >>",
-		"no pages":    "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] >> endobj\ntrailer << /Root 1 0 R >>",
-		"bad kid":     "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [7] >> endobj\ntrailer << /Root 1 0 R >>",
+		// first+off overflows int; the check must not wrap to admit the offset.
+		"max-int objstm offset": "%PDF-1.7\n5 0 obj << /Type /ObjStm /N 1 /First 22 /Length 26 >>\nstream\n1 9223372036854775807 <<>>\nendstream\nendobj\ntrailer << /Root 1 0 R >>",
+		"huge objstm /First":    "%PDF-1.7\n5 0 obj << /Type /ObjStm /N 1 /First 99999999999999999999 /Length 6 >>\nstream\n1 0 <<>>\nendstream\nendobj\ntrailer << /Root 1 0 R >>",
+		"huge objstm /N":        "%PDF-1.7\n5 0 obj << /Type /ObjStm /N 99999999999999999999 /First 4 /Length 6 >>\nstream\n1 0 <<>>\nendstream\nendobj\ntrailer << /Root 1 0 R >>",
+		"cycle":                 "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [2 0 R] >> endobj\ntrailer << /Root 1 0 R >>",
+		"no MediaBox":           "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj\n3 0 obj << /Type /Page >> endobj\ntrailer << /Root 1 0 R >>",
+		"empty box":             "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj\n3 0 obj << /Type /Page /MediaBox [0 0 0 9] >> endobj\ntrailer << /Root 1 0 R >>",
+		"no pages":              "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] >> endobj\ntrailer << /Root 1 0 R >>",
+		"bad kid":               "%PDF-1.7\n1 0 obj << /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [7] >> endobj\ntrailer << /Root 1 0 R >>",
 	} {
 		if got, err := raster.PageSizes([]byte(doc)); err == nil {
 			t.Errorf("%s: PageSizes = %v, want an error", name, got)

@@ -150,10 +150,12 @@ func unpack(objs map[ref][]byte, d map[string]any, raw []byte, budget *int) erro
 	}
 	nf, okN := d["N"].(float64)
 	ff, okF := d["First"].(float64)
-	n, first := int(nf), int(ff)
-	if !okN || !okF || n < 0 || n > maxPages || first < 0 || first > len(data) {
+	// Range-checked as floats: converting an out-of-range float to int is
+	// implementation-defined.
+	if !okN || !okF || !(nf >= 0 && nf <= maxPages) || !(ff >= 0 && ff <= float64(len(data))) {
 		return errors.New("bad /N or /First")
 	}
+	n, first := int(nf), int(ff)
 	head := tokens(data[:first])
 	if len(head) < 2*n {
 		return errors.New("the header names fewer objects than /N")
@@ -162,7 +164,7 @@ func unpack(objs map[ref][]byte, d map[string]any, raw []byte, budget *int) erro
 	for i := range n {
 		num, err1 := strconv.Atoi(head[2*i])
 		off, err2 := strconv.Atoi(head[2*i+1])
-		if err1 != nil || err2 != nil || off < 0 || first+off > len(data) || (i > 0 && off < offs[i-1]) {
+		if err1 != nil || err2 != nil || off < 0 || off > len(data)-first || (i > 0 && off < offs[i-1]) {
 			return errors.New("bad header")
 		}
 		nums[i], offs[i] = num, off

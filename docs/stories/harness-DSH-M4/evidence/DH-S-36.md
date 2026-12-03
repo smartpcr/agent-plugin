@@ -46,7 +46,7 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 ## Evidence record (impl.md sec. 7.3)
 
 ### Source and build identity
-Source commit: branch HEAD on top of `8ab4f9b9` (the iteration-8 change set is uncommitted at the time
+Source commit: branch HEAD on top of `db532ccc` (the iteration-9 change set is uncommitted at the time
 of this record; Forge commits it). Build identity: `go version go1.27.4 windows/amd64`; no release binary
 is built by this stage.
 
@@ -79,6 +79,8 @@ Local runs, no CI run and no run record yet (the lanes run on the merge commit).
 | office tools: activation, convert/recalculate through the workspace, render images, image budgets, pages saved before a failure, page-list overflow | `go -C src/harness test -race ./internal/media/office/tools/` | passed |
 | `office.active` fold across compaction, fork, resume and user invocation; prompt section through `prompt.Assemble` | `go -C src/harness test -race -run TestOfficeActiveIsFoldedFromTheLog ./internal/media/office/tools/` | passed |
 | unloading the engine during a running conversion | `go -C src/harness test -race -run 'TestFakeSoffice/closing' ./internal/media/office/soffice/` | passed |
+| `office.active` preregistered in `session.views`: `office.tools` mounts after the registry sealed | `go -C src/harness test -race -run TestOfficeToolsMountAfterTheViewsSeal ./internal/boot/builtin/` | passed |
+| malformed object streams (max-int offset, huge `/First` and `/N`) are refused, not a panic | `go -C src/harness test -run TestPageSizesRefuses ./internal/media/office/raster/` | passed |
 | scenario "Office skills ship with the binary" (golden) | `go -C src/harness test ./internal/context/skill/office` | passed |
 | office packages, coverage | first command above | passed; coverage 89.2% (gate 85%) |
 | catalogue golden | `go -C src/harness test -run TestCatalog ./internal/boot/catalog/` | passed |
