@@ -83,10 +83,13 @@ type Entry struct {
 	Name string
 	// Argv is the stdio server's absolute program path and arguments, run in Dir
 	// with the host environment filtered by subprocess.BuildEnv, plus Env.
-	Argv   []string
-	Dir    string
-	Env    []string
-	Launch sandbox.Launch // the child's sandbox plan; required for stdio unless Prepare is set
+	Argv []string
+	Dir  string
+	Env  []string
+	// Secrets names the host variables scrubbed from the child's environment
+	// (the secret store); nil scrubs only DSH_* and credential names.
+	Secrets subprocess.SecretNames
+	Launch  sandbox.Launch // the child's sandbox plan; required for stdio unless Prepare is set
 	// Prepare, when set, makes the plan for each start (a confined plan holds
 	// per-start state); its error fails the start and nothing runs.
 	Prepare func(ctx context.Context) (sandbox.Launch, error)
@@ -204,11 +207,17 @@ func (f *Fleet) get(name string) *server {
 // StartupTimeout and ctx). A failed start leaves the entry Failed{Stage: start}
 // and returns the error; the entry stays listed until Remove.
 func (f *Fleet) Add(ctx context.Context, e Entry) error {
+	_, err := f.add(ctx, e)
+	return err
+}
+
+// add is Add, with the server it listed (nil when the entry was refused).
+func (f *Fleet) add(ctx context.Context, e Entry) (*server, error) {
 	if e.Name == "" || strings.Contains(e.Name, "__") {
-		return fmt.Errorf("fleet: invalid server name %q", e.Name)
+		return nil, fmt.Errorf("fleet: invalid server name %q", e.Name)
 	}
 	if (len(e.Argv) > 0) == (e.HTTP != nil) {
-		return fmt.Errorf("fleet: %s: exactly one of Argv and HTTP must be set", e.Name)
+		return nil, fmt.Errorf("fleet: %s: exactly one of Argv and HTTP must be set", e.Name)
 	}
 	e = withDefaults(e)
 	life, cancel := context.WithCancel(context.Background())
@@ -217,7 +226,7 @@ func (f *Fleet) Add(ctx context.Context, e Entry) error {
 	if _, dup := f.servers[e.Name]; dup {
 		f.mu.Unlock()
 		cancel()
-		return fmt.Errorf("fleet: server %q already added", e.Name)
+		return nil, fmt.Errorf("fleet: server %q already added", e.Name)
 	}
 	f.servers[e.Name] = s
 	f.mu.Unlock()
@@ -231,11 +240,27 @@ func (f *Fleet) Add(ctx context.Context, e Entry) error {
 			s.set(Status{State: Failed, Stage: "start", Message: err.Error()})
 		}
 		close(s.stopped)
-		return err
+		return s, err
 	}
 	s.connected(inst)
 	go s.supervise(inst)
-	return nil
+	return s, nil
+}
+
+// Register implements Service: Add, whose entry stays listed (Failed) after a
+// failed first start, with the remover of that one registration. A refused
+// entry (an invalid or taken name) lists nothing and returns no remover.
+func (f *Fleet) Register(ctx context.Context, e Entry) (func(context.Context) error, error) {
+	s, err := f.add(ctx, e)
+	if s == nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		if f.get(e.Name) != s {
+			return nil // already gone: the fleet closed, or a remove succeeded
+		}
+		return f.Remove(ctx, e.Name)
+	}, err
 }
 
 // Remove stops the entry's server and forgets it. A stop that cannot be
@@ -442,7 +467,7 @@ func (s *server) launch(life context.Context, inst *instance) (*conn.Stdio, erro
 		return nil, err
 	}
 	inst.stderr = subprocess.NewCollector(subprocess.CollectOptions{TailBytes: 4 << 10})
-	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: s.e.Env})
+	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: s.e.Env, Secrets: s.e.Secrets})
 	p, err := subprocess.Start(life, subprocess.Spec{
 		Argv: s.e.Argv, Dir: s.e.Dir, Env: env,
 		Stdin: inR, Stdout: outW, Stderr: inst.stderr,

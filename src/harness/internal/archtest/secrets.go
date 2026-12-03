@@ -21,6 +21,11 @@ var RevealCallers = []string{
 	// The keyed routes (DH-D-LLM-4): Reveal() is called once, in keyed.call,
 	// straight into the wire's auth header; the wire packages never see a Value.
 	"internal/llm/provider/keyed",
+	// The plugin host (DH-D-EXT-4): Reveal() is called once per start, in
+	// host.credentials, on a lease of a credential.use mapping, straight into
+	// that child's environment entry; the value is masked in its diagnostics
+	// and the lease ends when the child's tree is confirmed gone.
+	"internal/wire/plugin/host",
 }
 
 // EnvWriter is the directory, relative to the harness module root, below which

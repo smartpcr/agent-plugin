@@ -5,6 +5,7 @@ agent.preset                A02   agentpreset.Declaration   -                   
 agent.presets               A02   agentpreset.Config        agent.presets                                         -     all
 agent.registry              A02   -                         agent.agents                                          -     all
 boot.logging                A21   logging.Config            -                                                     -     all
+boot.plugins.tool           A21   -                         -                                                     -     all
 cli.headless                A24   headless.Config           human.interactions,human.approval,human.command       -     all
 compact.basic               A14   builtin.CompactConfig     -                                                     -     all
 context.clock               A14   builtin.ClockConfig       -                                                     -     all
@@ -52,8 +53,10 @@ llm.openai-chat             A04   builtin.KeyedConfig       -                   
 llm.openai-responses        A04   builtin.KeyedConfig       -                                                     -     all
 llm.replay                  A04   replay.Config             -                                                     -     all
 llm.runtime                 A04   -                         llm.runtime                                           -     all
-mcp.fleet                   A15   mcp.Config                mcp.fleet.health                                      -     all
+mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service                    -     all
 permission.presets          A17   permission.Config         permission.presets                                    -     all
+plugin.entry                A21   plugin.Entry              -                                                     -     all
+plugin.host                 A21   -                         plugin                                                -     all
 program.mode                A11   program.Config            -                                                     -     all
 sandbox.local               A10   local.Config              sandbox                                               -     all
 sandbox.policy              A10   policy.Config             sandbox.policy                                        -     all

@@ -197,6 +197,11 @@ func TestStatus(t *testing.T) {
 		{herr.New("nobody/declares-this", "x"), Failed},
 		{context.Canceled, Cancelled},
 		{context.DeadlineExceeded, Limit},
+		{herr.New("config/protected", "x"), Denied},
+		{herr.New("plugins/not-found", "x"), Invalid},
+		{herr.New("plugins/exists", "x"), Busy},
+		{herr.New("plugins/closed", "x"), Unavailable},
+		{fmt.Errorf("entry removed, purge failed: %w", herr.New("plugins/in-use", "in use")), Busy},
 	}
 	for _, c := range cases {
 		if got := Status(c.err); got != c.want {

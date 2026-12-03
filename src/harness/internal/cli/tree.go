@@ -138,6 +138,7 @@ func newTree() *tree {
 		},
 		sshCommand(),
 		toolCommand(),
+		pluginCommand(),
 		{
 			spec: cmdline.Spec{Name: "dsh config", Summary: "Preview and check the composed configuration"},
 			children: []*command{

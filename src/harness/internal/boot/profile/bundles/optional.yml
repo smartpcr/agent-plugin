@@ -333,3 +333,21 @@
     The remote world's process, terminal and sandbox providers over fs.ssh's
     connection (DH-S-28.2), mounted beside fs.ssh in place of sandbox.local by
     the same operator layer; no shipped profile reaches a remote host.
+# plugin.host and plugin.entry (C134, DH-D-EXT-4/-5) run installed plugins; the
+# plugin manager (internal/boot/plugins, step 34.7) mounts them from the
+# writable layer's plugin entries, so no shipped layer does.
+- name: plugin.host
+  owner: A21
+  reason: >-
+    The plugin host (plugin.Service); mounted in the group plugins by the plugin
+    manager once a plugin is installed.
+- name: plugin.entry
+  owner: A21
+  reason: >-
+    One installed plugin (plugin.entry@<name>), its grant record the config; only
+    `dsh plugin add` writes one.
+- name: boot.plugins.tool
+  owner: A21
+  reason: >-
+    The read-only plugin_manager tool (list, inspect) over plugin.host's
+    service; mounted beside plugin.host by the plugin manager.

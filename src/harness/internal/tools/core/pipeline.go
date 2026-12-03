@@ -923,10 +923,13 @@ func (r *registry) settle(ctx context.Context, b tools.Batch, ls listeners, c to
 	return res, nil
 }
 
-// nested reports whether b is a script's call through the tool endpoint: its
-// start and result are log-only, since no tool_use block of the model's opened
-// it and its output reaches the script, not the model's history.
-func nested(b tools.Batch) bool { return b.Origin == tools.OriginScript && b.Parent != "" }
+// nested reports whether b is a nested call: a script's through the tool
+// endpoint, or a plugin's host/callTool while it serves a call. Its start and
+// result are log-only, since no tool_use block of the model's opened it and its
+// output reaches the script or the plugin, not the model's history.
+func nested(b tools.Batch) bool {
+	return (b.Origin == tools.OriginScript || b.Origin == tools.OriginPlugin) && b.Parent != ""
+}
 
 // startDraft is the event that records a call's start: tool/call, or
 // tool/nested-call for a nested call.

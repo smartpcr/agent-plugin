@@ -8,6 +8,8 @@ import (
 	"context"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,16 +33,83 @@ type Options struct {
 	// initialized arrives, with Params (JSON). It then logs one line,
 	// "stub-plugin: <method> -> <outcome>", the outcome being ok or the reason.
 	Request, Params string
+	// ExitAfter, when set, makes the stub crash (exit code 3) this long after
+	// initialized arrives.
+	ExitAfter time.Duration
+	// HangPings makes the stub never answer ping: alive, but hung.
+	HangPings bool
+	// Nested, when set with TextFile, makes greet call this host tool through
+	// host/callTool (no arguments) and append its answer.
+	Nested string
+	// EnvFile, when set, makes the stub write its environment there at start,
+	// one NAME=value per line, so a test sees what the host passed it.
+	EnvFile string
+	// StderrEnv, when set, makes the stub print that variable's value to its
+	// standard error at start, as a careless plugin would.
+	StderrEnv string
+	// Skill, when set, makes the stub provide that skill (skills.provide), its
+	// text "# <Skill>" then "Steps the stub plugin gives for <Skill>.".
+	Skill string
+	// Subscribe, when set, makes the stub subscribe to these event types once
+	// initialized (session.events.read); every notification it then gets, and
+	// the outcome of each request it makes, is a JSON line in EventsFile.
+	Subscribe  []string
+	EventsFile string
+	// Record, when set, makes the stub append record Record (with the event's
+	// seq) into each event's session, then try the session "elsewhere".
+	Record string
+	// Announce, when set, makes the stub's first event replace its tools and
+	// skills with one tool and one skill of that name, sending tools/changed
+	// and skills/changed.
+	Announce string
+	// Burst, with Announce, sends tools/changed that many times instead of once.
+	Burst int
+	// StallList, with Announce, makes the listings after the announcement
+	// never answer. Each such listing is noted {"listed": method} in
+	// EventsFile either way.
+	StallList bool
 }
 
 // Flags renders o as the program's command-line arguments.
 func (o Options) Flags() []string {
 	f := []string{"-name", o.Name, "-version", o.Version}
+	if o.EnvFile != "" {
+		f = append(f, "-env-file", o.EnvFile)
+	}
+	if o.Skill != "" {
+		f = append(f, "-skill", o.Skill)
+	}
+	if len(o.Subscribe) > 0 {
+		f = append(f, "-subscribe", strings.Join(o.Subscribe, ","))
+	}
+	if o.Burst > 0 {
+		f = append(f, "-burst", strconv.Itoa(o.Burst))
+	}
+	if o.StallList {
+		f = append(f, "-stall-list")
+	}
+	for _, kv := range [][2]string{{"-events-file", o.EventsFile}, {"-record", o.Record}, {"-announce", o.Announce}} {
+		if kv[1] != "" {
+			f = append(f, kv[0], kv[1])
+		}
+	}
+	if o.StderrEnv != "" {
+		f = append(f, "-stderr-env", o.StderrEnv)
+	}
 	if o.TextFile != "" {
 		f = append(f, "-text-file", o.TextFile)
 	}
 	if o.Request != "" {
 		f = append(f, "-request", o.Request, "-params", o.Params)
+	}
+	if o.ExitAfter > 0 {
+		f = append(f, "-exit-after", o.ExitAfter.String())
+	}
+	if o.HangPings {
+		f = append(f, "-hang-pings")
+	}
+	if o.Nested != "" {
+		f = append(f, "-nested", o.Nested)
 	}
 	return f
 }

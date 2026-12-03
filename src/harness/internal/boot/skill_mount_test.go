@@ -112,7 +112,7 @@ func TestShippedTreeMountsTheSkillCatalogue(t *testing.T) {
 	for _, p := range got.Providers {
 		names[p.Name] = p.State == skill.StateOK
 	}
-	for _, n := range []string{"skill.filesystem/project", "skill.filesystem/user", "skill.embedded", "skill.plugins", "skill.office"} {
+	for _, n := range []string{"skill.filesystem/project", "skill.filesystem/user", "skill.embedded", "skill.office"} {
 		if !names[n] {
 			t.Errorf("provider %s is not registered and ok: %+v", n, got.Providers)
 		}

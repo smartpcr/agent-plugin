@@ -8,9 +8,9 @@
 // on every swap of the composition (a fiber settling after a load or an unload)
 // it notifies Changed with exactly what came and went.
 //
-// Held open (H-9): only compiled-in components are listed. Plugin processes
-// arrive with EXT-4 (impl.md step 34.8); until then Plugins reports Available
-// false and no row, and the fragment says so in every language.
+// Plugin processes (H-9, DH-D-HOST-10) are read from plugin.host's
+// plugin.Service when the tree provides one; without it Plugins reports
+// Available false and no row, and the fragment says so in every language.
 package inventory
 
 import (
@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
 
 // Name is the component's catalogue name.
@@ -59,7 +60,8 @@ type Entry struct {
 	Bundle    string
 }
 
-// Plugin is one plugin process row. None is listed until EXT-4 (H-9).
+// Plugin is one plugin process row: its source directory, name, version and
+// supervision state.
 type Plugin struct {
 	Directory string
 	Name      string
@@ -68,7 +70,7 @@ type Plugin struct {
 }
 
 // Plugins is the plugin part of the inventory: Available is false, with no row,
-// while the plugin host is not built (H-9).
+// in a tree without plugin.host.
 type Plugins struct {
 	Available bool
 	Rows      []Plugin
@@ -95,7 +97,8 @@ var LayersKey = cordis.NewServiceKey[Layers]("host.inventory.layers")
 type Inventory interface {
 	// List is every row, sorted by Component, then kind, then Name.
 	List() []Entry
-	// Plugins is the plugin part, held open until EXT-4 (H-9).
+	// Plugins is the plugin part: the processes plugin.host supervises
+	// (DH-D-HOST-10), or none available in a tree without it.
 	Plugins() Plugins
 }
 
@@ -106,7 +109,18 @@ func New(ctx *cordis.Context) Inventory { return projection{ctx: ctx} }
 
 type projection struct{ ctx *cordis.Context }
 
-func (projection) Plugins() Plugins { return Plugins{} }
+func (p projection) Plugins() Plugins {
+	svc, ok := plugin.Key.Lookup(p.ctx)
+	if !ok || svc == nil {
+		return Plugins{}
+	}
+	ds := svc.Plugins()
+	rows := make([]Plugin, 0, len(ds))
+	for _, d := range ds {
+		rows = append(rows, Plugin{Directory: d.Dir, Name: string(d.ID), Version: d.Version, State: string(d.Status.State)})
+	}
+	return Plugins{Available: true, Rows: rows}
+}
 
 func (p projection) List() []Entry {
 	ld, _ := loader.Key.Lookup(p.ctx)

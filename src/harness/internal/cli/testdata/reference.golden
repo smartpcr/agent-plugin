@@ -21,6 +21,7 @@ Commands:
   sandbox     Show how commands are confined on this machine
   ssh         Install and inspect the remote helper of the ssh world
   tool        Call a tool from a script through the tool endpoint
+  plugin      Manage a profile's entries and local plugins
   config      Preview and check the composed configuration
   status      Print the hosts running on this home
   crash       Print the path of the newest crash report
@@ -433,6 +434,260 @@ Examples:
   dsh tool pick /phase --file "$DSH_WORKFLOW_ARGS"
 ```
 
+## dsh plugin
+
+```text
+Usage: dsh plugin [options] <command>...
+
+Manage a profile's entries and local plugins
+
+Commands:
+  list     List a profile's entries and plugins
+  inspect  Show what a plugin directory is and asks for
+  add      Install a local plugin into a profile
+  enable   Enable an entry or group
+  disable  Disable an entry or group
+  restart  Restart a plugin with a fresh restart budget
+  remove   Remove an entry from a profile
+  grant    Approve grants or a replaced plugin directory
+  revoke   Withdraw grants from a plugin entry
+  purge    Delete a removed plugin's approved copy and state
+
+Options:
+  -h, --help  Show this help
+```
+
+## dsh plugin list
+
+```text
+Usage: dsh plugin list [options]
+
+List a profile's entries and plugins
+
+Prints every entry of the profile's composed tree with its state, the layer
+that holds it and whether it is protected. While every running host of the
+profile is a --safe launch its plugins show as off (safe launch); while only
+some are, as mixed, naming the safe launches. Writes nothing.
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin list --profile headless
+```
+
+## dsh plugin inspect
+
+```text
+Usage: dsh plugin inspect [options] <dir>
+
+Show what a plugin directory is and asks for
+
+Reads the directory's manifest and files and prints its name, version, digest
+and requested capabilities, or every problem. Runs no code, writes nothing.
+
+Arguments:
+  dir  The plugin directory
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+
+Examples:
+  dsh plugin inspect ./hello
+```
+
+## dsh plugin add
+
+```text
+Usage: dsh plugin add [options] <dir>
+
+Install a local plugin into a profile
+
+Inspects <dir>, refuses it if its digest is not --digest (the one inspect
+printed) or a --grant names a capability the manifest does not request, makes
+the approved copy under the home, then writes one plugins:<name> entry.
+
+Arguments:
+  dir  The plugin directory
+
+Options:
+      --profile <name>       The profile whose layer is changed or read
+      --digest <sha256:...>  The digest dsh plugin inspect printed
+      --grant <capability>   A requested capability to grant, as requested (repeatable)
+      --accept-unenforced    Accept grants this machine's sandbox cannot enforce
+      --json                 Print the result as one JSON value
+  -h, --help                 Show this help
+
+Examples:
+  dsh plugin add --profile headless --digest sha256:... --grant tools.offer ./hello
+```
+
+## dsh plugin enable
+
+```text
+Usage: dsh plugin enable [options] <id>
+
+Enable an entry or group
+
+Writes disabled: false for <id> in the profile layer.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin enable --profile headless plugins:hello
+```
+
+## dsh plugin disable
+
+```text
+Usage: dsh plugin disable [options] <id>
+
+Disable an entry or group
+
+Writes disabled: true for <id>; a required or management entry, or a group
+holding one, is refused.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin disable --profile headless plugins:hello
+```
+
+## dsh plugin restart
+
+```text
+Usage: dsh plugin restart [options] <id>
+
+Restart a plugin with a fresh restart budget
+
+Bumps the generation of the plugin entry <id>'s grant record in one write; a
+host running the profile reloads the entry on its next reload, stopping the
+plugin's process and starting a fresh one.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin restart --profile headless plugins:hello
+```
+
+## dsh plugin remove
+
+```text
+Usage: dsh plugin remove [options] <id>
+
+Remove an entry from a profile
+
+Removes <id> from the profile layer; with --purge the plugin's approved copy
+and state go too, refused while a running host owns them. The plugin's own
+directory is never changed.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --purge           Also delete the approved copy and state
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin remove --profile headless plugins:hello
+```
+
+## dsh plugin grant
+
+```text
+Usage: dsh plugin grant [options] <id>
+
+Approve grants or a replaced plugin directory
+
+Checks each --grant against the manifest at --digest and writes the entry's
+widened grant record. A --digest other than the recorded one is the
+replacement approval: the entry's directory must be at that digest (the one
+dsh plugin inspect printed), its approved copy is made, and the entry runs it
+once it restarts.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>       The profile whose layer is changed or read
+      --digest <sha256:...>  The digest dsh plugin inspect printed
+      --grant <capability>   A requested capability to grant, as requested (repeatable)
+      --json                 Print the result as one JSON value
+  -h, --help                 Show this help
+
+Examples:
+  dsh plugin grant --profile headless plugins:hello
+```
+
+## dsh plugin revoke
+
+```text
+Usage: dsh plugin revoke [options] <id>
+
+Withdraw grants from a plugin entry
+
+Removes each --grant from the entry's grant record, with the credential
+mapping a withdrawn credential.use carried; the entry restarts without it.
+
+Arguments:
+  id  The entry's tree id, such as plugins:hello
+
+Options:
+      --profile <name>      The profile whose layer is changed or read
+      --grant <capability>  A granted capability to withdraw (repeatable)
+      --json                Print the result as one JSON value
+  -h, --help                Show this help
+
+Examples:
+  dsh plugin revoke --profile headless plugins:hello
+```
+
+## dsh plugin purge
+
+```text
+Usage: dsh plugin purge [options] <name>
+
+Delete a removed plugin's approved copy and state
+
+Deletes what a removed plugin left under the home, such as after a
+remove --purge a running host refused. Refused while the profile installs the
+plugin or any host runs it. Writes no config.
+
+Arguments:
+  name  The plugin's name
+
+Options:
+      --profile <name>  The profile whose layer is changed or read
+      --json            Print the result as one JSON value
+  -h, --help            Show this help
+
+Examples:
+  dsh plugin purge --profile headless hello
+```
+
 ## dsh config
 
 ```text
@@ -568,4 +823,4 @@ Examples:
 
 ## Reserved words
 
-No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `sandbox`, `sandbox-launch`, `secret`, `ssh`, `ssh-helper`, `status`, `tool`, `version`.
+No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `ssh`, `ssh-helper`, `status`, `tool`, `version`.
