@@ -99,6 +99,9 @@ type CreateOptions struct {
 	// Resume is set by Registry.Resume: the factory opens the stored session
 	// (closing an interrupted turn) instead of creating it. Create clears it.
 	Resume bool
+	// Plan starts a created session in plan mode (plan/mode by: creation)
+	// before its first request; a resume ignores it.
+	Plan bool
 }
 
 // SetupFunc is CreateOptions.Setup. commit may be nil.

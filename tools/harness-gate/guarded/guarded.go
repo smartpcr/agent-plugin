@@ -13,6 +13,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,7 +125,8 @@ var routeInputs = map[string]string{
 }
 
 // Inputs returns, sorted, the run-time inputs the body of test in the Go source
-// src reads: the name of every need(t, "NAME", ...) call and, for each signed-in
+// src reads: the name of every need(t, "NAME", ...) and layerInput(t, "NAME",
+// ...) call (a layer template file the scenario reads) and, for each signed-in
 // route whose model or effort the body reads, DSH_SCENARIO_<route>_MODEL or
 // _EFFORT. A scenario reads its inputs first and fails on a missing one, so the
 // guarded preflight reads the same names and names every missing one before any
@@ -156,7 +158,7 @@ func Inputs(name string, src []byte, test string) ([]string, error) {
 		}
 		switch fun := call.Fun.(type) {
 		case *ast.Ident:
-			if fun.Name == "need" && len(call.Args) >= 2 {
+			if (fun.Name == "need" || fun.Name == "layerInput") && len(call.Args) >= 2 {
 				if lit, ok := call.Args[1].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 					if v, err := strconv.Unquote(lit.Value); err == nil {
 						add(v)
@@ -214,6 +216,7 @@ var SignIn = map[string]acceptance.Credential{
 var NoReplay = map[string]string{
 	"DH-E-BOOT-3":    "harness:DSH-M4 e2e-scenarios.md batch 34.9: preflight model-route-claude-code, where a real model runs",
 	"DH-E-STORAGE-2": "harness:DSH-M4 e2e-scenarios.md DH-E-STORAGE-2: the fork answers through the signed-in route (no replay row counts)",
+	"DH-E-JOBS-2":    "harness:DSH-M4 e2e-scenarios.md DH-E-JOBS-2: the real-model reply to the message is recorded (no replay row counts)",
 }
 
 // replayMarks are the input substrings that select the replay provider: the
@@ -221,11 +224,17 @@ var NoReplay = map[string]string{
 var replayMarks = []string{"--replay", "llm.replay"}
 
 // Replays returns, in the order given, the inputs whose value lookup reports
-// selects the replay provider.
+// selects the replay provider. An input whose value names a regular file (a
+// layer template) selects it when the file's text does.
 func Replays(inputs []string, lookup func(string) (string, bool)) []string {
 	var out []string
 	for _, n := range inputs {
 		v, _ := lookup(n)
+		if fi, err := os.Stat(v); err == nil && fi.Mode().IsRegular() {
+			if b, err := os.ReadFile(v); err == nil {
+				v += "\n" + string(b)
+			}
+		}
 		if slices.ContainsFunc(replayMarks, func(m string) bool { return strings.Contains(v, m) }) {
 			out = append(out, n)
 		}
@@ -243,6 +252,7 @@ var RoutePreflight = map[string]string{
 	"DH-E-STORAGE-1": "claude-code",
 	"DH-E-STORAGE-2": "claude-code",
 	"DH-E-HUMAN-2":   "claude-code",
+	"DH-E-JOBS-2":    "claude-code",
 }
 
 // The signed-in route preflight: the test, its file, and the variable that

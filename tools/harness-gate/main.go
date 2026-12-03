@@ -162,6 +162,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runRequire(args[1:], stdout, stderr)
 		case "scenarios":
 			return runScenarios(ctx, args[1:], stdout, stderr)
+		case "acceptance":
+			return runAcceptance(ctx, args[1:], stdout, stderr)
 		case "variant-run":
 			return runVariantRun(ctx, args[1:], stdout, stderr)
 		case "trace-tests":

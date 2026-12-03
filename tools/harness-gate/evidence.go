@@ -148,6 +148,13 @@ func firstLine(s string) string {
 // cannot be written. Every child runs with CI=1, so a golden refuses -update on a
 // local lane as it does in CI. The caller has checked the tree with CleanCommit.
 func (c *Config) RunEvidence(ctx context.Context, path, commit string, args []string, gates func(*Config) []Gate, stdout, stderr io.Writer) int {
+	return c.runEvidence(ctx, path, commit, args, gates, nil, stdout, stderr)
+}
+
+// runEvidence is RunEvidence with final, when set, run after the gates whatever
+// they found and before the record's end: what it writes is in the record and its
+// checksum, and its failure makes the exit at least 1.
+func (c *Config) runEvidence(ctx context.Context, path, commit string, args []string, gates func(*Config) []Gate, final func(io.Writer) error, stdout, stderr io.Writer) int {
 	c.Environ = setEnv(c.Environ, "CI=1")
 	start := time.Now()
 	f, err := os.Create(path)
@@ -162,6 +169,9 @@ func (c *Config) RunEvidence(ctx context.Context, path, commit string, args []st
 	io.WriteString(out, "--- output ---\n")
 	printToolchain(out, c)
 	code := ExitCode(Run(ctx, out, gates(c)))
+	if final != nil && final(out) != nil {
+		code = max(code, 1)
+	}
 	fmt.Fprintf(out, "--- end of output ---\nended: %s\nexit: %d\n", time.Now().UTC().Format(time.RFC3339), code)
 	sum := "sha256: " + hex.EncodeToString(h.Sum(nil)) + "\n"
 	_, werr := io.WriteString(f, sum)

@@ -19,6 +19,7 @@ Commands:
   completion  Print a shell completion script
   secret      Manage the stored secrets
   sandbox     Show how commands are confined on this machine
+  ssh         Install and inspect the remote helper of the ssh world
   tool        Call a tool from a script through the tool endpoint
   plugin      Manage a profile's entries and local plugins
   config      Preview and check the composed configuration
@@ -243,6 +244,84 @@ Replays the grant journal newest first: removes each grant's entries, puts the
 original label back unless another grant needs Low, and deletes the row. A row
 still being granted by a live process, or one that cannot be undone, stays and
 is named; the command then fails.
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+```
+
+## dsh ssh
+
+```text
+Usage: dsh ssh [options] <command>...
+
+Install and inspect the remote helper of the ssh world
+
+Commands:
+  install   Install the dsh helper on an ssh host and record a receipt
+  check     Connect to an installed helper and report it and its lost instances
+  receipts  List the recorded helper installs
+
+Options:
+  -h, --help  Show this help
+```
+
+## dsh ssh install
+
+```text
+Usage: dsh ssh install [options] <host>
+
+Install the dsh helper on an ssh host and record a receipt
+
+Runs the OpenSSH client in batch mode with strict host-key checking, so <host>
+must already be in known_hosts. Checks the remote is Linux or macOS, uploads the
+helper to a staging file, verifies its SHA-256, moves it to --path and records
+the host, path and digest in the home. Later connections require that digest.
+
+Arguments:
+  host  An ssh destination, usually a Host alias
+
+Options:
+      --path <path>    The helper's absolute path on the host
+      --binary <file>  The dsh build for the host's platform; this binary when the platforms match
+      --ssh <program>  The OpenSSH client to run (default ssh)
+      --json           Print the result as one JSON value
+  -h, --help           Show this help
+
+Examples:
+  dsh ssh install --path /home/me/.dsh/bin/dsh scratch
+```
+
+## dsh ssh check
+
+```text
+Usage: dsh ssh check [options] <host>
+
+Connect to an installed helper and report it and its lost instances
+
+Opens the ssh world of <host> pinned to its install receipt: the helper path and
+SHA-256 come from the receipt, and a helper that announces another digest is
+refused (ssh/helper-mismatch). Reports the cleanup receipts of earlier helper
+instances this home lost on that host, then acknowledges them.
+
+Arguments:
+  host  An ssh destination with an install receipt
+
+Options:
+      --ssh <program>  The OpenSSH client to run (default ssh)
+      --json           Print the result as one JSON value
+  -h, --help           Show this help
+
+Examples:
+  dsh ssh check scratch
+```
+
+## dsh ssh receipts
+
+```text
+Usage: dsh ssh receipts [options]
+
+List the recorded helper installs
 
 Options:
       --json  Print the result as one JSON value

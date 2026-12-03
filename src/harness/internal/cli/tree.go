@@ -136,6 +136,7 @@ func newTree() *tree {
 				access: adminWrite,
 			}},
 		},
+		sshCommand(),
 		toolCommand(),
 		pluginCommand(),
 		{

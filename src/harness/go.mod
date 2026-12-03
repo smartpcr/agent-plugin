@@ -68,6 +68,12 @@ require (
 	// (DH-D-UTIL-1): chosen by docs/harness/libs/zod.md DH-ADR-SCHEMA-1; MIT, no
 	// non-test dependencies (RM-10).
 	github.com/google/jsonschema-go v0.4.3
+	// Stream multiplexer of the SSH world over the operator's OpenSSH client's standard
+	// streams, internal/world/ssh only (DH-ADR-SANDBOX-7, archtest): the owner's answer to
+	// the impl.md sec. 9.1 default (M4-C-10), smux the alternative; the transport is the
+	// operator's ssh, not x/crypto/ssh. MPL-2.0, linked unmodified; no requirements
+	// (RM-10), no cgo.
+	github.com/hashicorp/yamux v0.1.2
 	// Opt-in response gzip of host.listen, internal/host/listen (DH-D-HOST-1): chosen by
 	// docs/harness/libs/compression.md DH-ADR-COMPRESSION-1 (package gzhttp, zstd
 	// disabled); BSD-3-Clause and Apache-2.0, no requirements (RM-10), no cgo.
@@ -111,6 +117,11 @@ require (
 	// DH-D-LOADER-2): chosen by docs/harness/libs/yaml.md DH-ADR-YAML-1 for comments
 	// on nodes and positions; Apache-2.0 and MIT, no dependencies (RM-10).
 	go.yaml.in/yaml/v4 v4.0.0
+	// SSH server of the e2e suite's ephemeral scratch account (service:ssh-scratch-account,
+	// test/e2e/harness-DSH-M4 only): the operator's OpenSSH client reaches it on loopback.
+	// Test code only, never linked into dsh, whose ssh world runs OpenSSH (DH-ADR-SANDBOX-7);
+	// BSD-3-Clause, requires golang.org/x/sys at the version pinned here.
+	golang.org/x/crypto v0.59.0
 	// The HTML tokenizer bluemonday sanitizes with, held at a current release so its
 	// parser fixes reach the sanitizer; the render tests parse the output with its html
 	// package (DH-T-UICONV-8); BSD-3-Clause.

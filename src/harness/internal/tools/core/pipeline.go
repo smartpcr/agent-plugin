@@ -334,7 +334,12 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	// 4. Deny-only guards.
 	for _, g := range ls.guards {
 		if den := guard(ctx, g, call); den != nil {
-			return early(call, stop(tools.StageGuards, tools.CodeDenied, g.id, denialText(den)))
+			// A guard's own code (plan/read-only, say) is the result's code.
+			code := tools.CodeDenied
+			if den.Code != "" {
+				code = den.Code
+			}
+			return early(call, stop(tools.StageGuards, code, g.id, trimCode(den.Reason, code)))
 		}
 	}
 
@@ -620,14 +625,6 @@ func approvalText(d approval.Decision, err error) string {
 }
 
 func denyText(d tools.Decision) string {
-	s := d.Reason
-	if d.Code != "" && d.Code != tools.CodeDenied {
-		s = string(d.Code) + ": " + s
-	}
-	return s
-}
-
-func denialText(d *tools.Denial) string {
 	s := d.Reason
 	if d.Code != "" && d.Code != tools.CodeDenied {
 		s = string(d.Code) + ": " + s

@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper"
 
 	// The zone database is embedded so that zone names resolve the same on every
 	// host, a Windows host without Go installed included (DH-T-TEMPORAL-5).
@@ -44,6 +45,12 @@ func main() {
 	// The listing-only MCP server a signed-in client route's client starts
 	// (DH-ADR-LLM-10) is a hidden mode dispatched before the command tree.
 	if code, ok := listing.ServeIfAsked(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); ok {
+		exit(code)
+		return
+	}
+	// The remote world's helper (DH-D-SANDBOX-8) serves the host's ssh child over
+	// its standard streams.
+	if code, ok := helper.ServeIfAsked(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); ok {
 		exit(code)
 		return
 	}

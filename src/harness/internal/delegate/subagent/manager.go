@@ -738,6 +738,9 @@ func (m *manager) owedTo(creator session.ID) (int, <-chan struct{}) {
 	return m.owed[creator], m.owing
 }
 
+// Unsettled implements Runtime.
+func (m *manager) Unsettled(creator session.ID) (int, <-chan struct{}) { return m.owedTo(creator) }
+
 // paid ends what a's creator is owed for a.
 func (m *manager) paid(a *activation) {
 	if !a.notify {

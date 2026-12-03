@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -156,9 +159,14 @@ func newEnvWith(t *testing.T, cfg endpoint.Config, rc core.Config, allow bool, e
 
 // host runs one host call whose body is script, and returns its result.
 func (e *env) host(t *testing.T, log *recLog, script func(run tools.Run) (string, error)) tools.Result {
+	return e.hostFor(t, tools.Target{}, log, script)
+}
+
+// hostFor is host for the target tg.
+func (e *env) hostFor(t *testing.T, tg tools.Target, log *recLog, script func(run tools.Run) (string, error)) tools.Result {
 	t.Helper()
 	e.scripts[t.Name()] = script
-	v, err := e.svc.Resolve(context.Background(), tools.Target{})
+	v, err := e.svc.Resolve(context.Background(), tg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +285,69 @@ func TestNestedCallThroughEndpoint(t *testing.T) {
 	}
 	if strings.Contains(log.all(), token) {
 		t.Fatal("the token reached the log")
+	}
+}
+
+// DH-T-JOBS-27 through the executor and the endpoint: in plan mode write_file
+// called by the model and through dsh tool call is refused with the plan
+// guard's own code, plan/read-only, in the result, the script's reply and the
+// logged tool/result and endpoint call; neither body runs.
+//
+//dsh:test DH-T-JOBS-27
+func TestPlanGuardCodeThroughTheEndpoint(t *testing.T) {
+	wrote := 0
+	write := tools.Define(tools.Spec[readIn, readOut]{Name: "write_file", Description: "Writes a file.",
+		Effects: []tools.Effect{tools.EffectFiles},
+		Run:     func(context.Context, readIn, tools.Run) (readOut, error) { wrote++; return readOut{}, nil }})
+	e := newEnv(t, endpoint.Config{}, true, write)
+	cfg := plan.DefaultConfig()
+	cfg.AllowTools = []string{"host"}
+	g, err := plan.NewGuard(cfg, func(context.Context, session.ID) (plan.State, error) { return plan.State{Active: true}, nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Guard(e.root, plan.GuardID, g.Check); err != nil {
+		t.Fatal(err)
+	}
+	tg := tools.Target{Agent: agent.Ref{Session: "s-plan", Incarnation: 1}}
+	v, err := e.svc.Resolve(context.Background(), tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Release()
+	direct := &recLog{}
+	br, err := e.svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: direct,
+		Calls: []tools.CallRequest{{ID: "m1", Name: "write_file", Arguments: `{"path":"a.txt"}`}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := br.Results[0]; r.Code != plan.CodeReadOnly || r.Stage != tools.StageGuards || !strings.HasPrefix(r.Text, string(plan.CodeReadOnly)+": ") {
+		t.Fatalf("the model's write_file = %+v, want %s", r, plan.CodeReadOnly)
+	}
+	if rs := direct.of(event.ToolResult.Name()); len(rs) != 1 || !strings.Contains(rs[0], `"`+string(plan.CodeReadOnly)+`"`) {
+		t.Fatalf("logged tool/result = %v, want code %s", rs, plan.CodeReadOnly)
+	}
+	log := &recLog{}
+	res := e.hostFor(t, tg, log, func(run tools.Run) (string, error) {
+		env, err := run.ScriptEnv()
+		if err != nil {
+			return "", err
+		}
+		address, token := envOf(t, env)
+		r := send(t, address, scriptwire.MethodCall, scriptwire.Request{Token: token, Name: "write_file", Args: json.RawMessage(`{"path":"a.txt"}`)})
+		if r.Error == nil || r.Error.Code != string(plan.CodeReadOnly) {
+			t.Errorf("dsh tool call write_file = %+v, want %s", r, plan.CodeReadOnly)
+		}
+		return "", nil
+	})
+	if res.IsError {
+		t.Fatalf("the host call = %+v", res)
+	}
+	if calls := log.of(tools.EndpointCallType.Name()); len(calls) != 1 || !strings.Contains(calls[0], `"code":"`+string(plan.CodeReadOnly)+`"`) {
+		t.Fatalf("endpoint calls = %v, want code %s", calls, plan.CodeReadOnly)
+	}
+	if wrote != 0 {
+		t.Fatalf("write_file ran %d times in plan mode", wrote)
 	}
 }
 

@@ -77,6 +77,7 @@ type Resolver struct {
 var (
 	_ sandbox.Resolver = (*Resolver)(nil)
 	_ sandbox.Capper   = (*Resolver)(nil)
+	_ sandbox.Clamper  = (*Resolver)(nil)
 )
 
 // Resolve implements sandbox.Resolver.
@@ -86,7 +87,7 @@ func (r *Resolver) Resolve(ctx context.Context, req sandbox.Request) (sandbox.Po
 	}
 	m := req.Mode
 	if m == "" {
-		m = r.mode(req.Session)
+		m = r.Narrow(req.Session, r.mode(req.Session))
 	} else if !m.Valid() {
 		return sandbox.Policy{}, herr.Newf(sandbox.CodeInvalidMode, "%q is not a mode", m)
 	}

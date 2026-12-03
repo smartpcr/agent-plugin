@@ -458,6 +458,23 @@ type Activator interface {
 // ActivatorKey is the activator a carrier provides (schedule.ActivatorKey).
 var ActivatorKey = cordis.NewServiceKey[Activator]("schedule.activator")
 
+// ProvidedActivator is the Activator provided under ActivatorKey on Ctx when
+// a delivery asks, else Fallback: the carrier is resolved per delivery, so the
+// order in which it and jobs.schedule load does not matter, and one unloaded
+// while the host runs leaves the fallback.
+type ProvidedActivator struct {
+	Ctx      *cordis.Context
+	Fallback Activator
+}
+
+// Activate implements Activator.
+func (p *ProvidedActivator) Activate(ctx context.Context, s session.ID) (agent.Agent, func(), error) {
+	if act, ok := ActivatorKey.Lookup(p.Ctx); ok && act != nil {
+		return act.Activate(ctx, s)
+	}
+	return p.Fallback.Activate(ctx, s)
+}
+
 // AgentActivator is the fallback Activator: it resumes the session's agent
 // through the registry, owned by Owner, rouses its queued input, and once
 // released disposes it when it is idle with an empty inbox. An agent already

@@ -67,11 +67,14 @@ type pinned struct {
 	roots map[string]string // as issued -> canonical
 }
 
-func pin(pol sandbox.Policy) *pinned {
+func pin(pol sandbox.Policy) *pinned { return pinRoots(pol, false) }
+
+// pinRoots is pin; a fixed root is taken as issued, never resolved (FixedRoots).
+func pinRoots(pol sandbox.Policy, fixed bool) *pinned {
 	c := &pinned{pol: pol, roots: map[string]string{}}
 	for _, r := range pol.WriteRoots() {
 		cr := r.Path
-		if x, err := canon(r.Path); err == nil && filepath.IsAbs(x) {
+		if x, err := canon(r.Path); !fixed && err == nil && filepath.IsAbs(x) {
 			cr = filepath.Clean(x)
 		}
 		c.roots[r.Path] = cr
@@ -351,7 +354,7 @@ func (l *FS) Write(ctx context.Context, r fs.Ref, data []byte, g fs.Guard, pol s
 	if err := pol.Validate(); err != nil {
 		return fs.WriteOutcome{}, err
 	}
-	c := pin(pol)
+	c := pinRoots(pol, l.fixed)
 	var out fs.WriteOutcome
 	err := mutate(ctx, r.Path, c, func(rec *attemptRec) error {
 		p, fi, err := lookup(ctx, r, false)
@@ -466,7 +469,7 @@ func (l *FS) Delete(ctx context.Context, r fs.Ref, g fs.Guard, pol sandbox.Polic
 	if err := pol.Validate(); err != nil {
 		return fs.DeleteOutcome{}, err
 	}
-	c := pin(pol)
+	c := pinRoots(pol, l.fixed)
 	var out fs.DeleteOutcome
 	err := mutate(ctx, r.Path, c, func(rec *attemptRec) error {
 		p, _, err := lookup(ctx, r, true)
@@ -548,7 +551,7 @@ func (l *FS) Move(ctx context.Context, src, dst fs.Ref, o fs.MoveOptions, pol sa
 	if err := pol.Validate(); err != nil {
 		return fs.MoveOutcome{}, err
 	}
-	c := pin(pol)
+	c := pinRoots(pol, l.fixed)
 	var out fs.MoveOutcome
 	err := mutate(ctx, src.Path, c, func(rec *attemptRec) error {
 		sp, sfi, err := lookup(ctx, src, true)

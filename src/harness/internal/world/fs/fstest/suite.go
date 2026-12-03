@@ -28,17 +28,28 @@ type Subject struct {
 	// Symlink makes link a symlink to target; nil skips the symlink subtests
 	// (a platform without unprivileged symlinks).
 	Symlink func(target, link string) error
+	// Base, when set, is the directory one subtest works under, for a provider
+	// whose files are not on this machine (fs.ssh against a real host): it is
+	// made by the provider's writes and need not exist. Nil is t.TempDir().
+	Base func(t *testing.T) string
 }
 
 // Run is the conformance suite every fs.FS provider must pass (DH-T-FS-8). newFS
 // returns a fresh, empty provider for each subtest. Paths live under
-// t.TempDir(): <tmp>/ws is the workspace-write root, <tmp>/out is outside it.
+// t.TempDir() (or Subject.Base): <base>/ws is the workspace-write root,
+// <base>/out is outside it.
 func Run(t *testing.T, newFS func(t *testing.T) Subject) {
 	t.Helper()
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			base := t.TempDir()
-			e := &env{t: t, Subject: newFS(t), ws: filepath.Join(base, "ws"), out: filepath.Join(base, "out")}
+			sub := newFS(t)
+			var base string
+			if sub.Base != nil {
+				base = sub.Base(t)
+			} else {
+				base = t.TempDir()
+			}
+			e := &env{t: t, Subject: sub, ws: filepath.Join(base, "ws"), out: filepath.Join(base, "out")}
 			e.full = sandboxtest.Policy(sandbox.DangerFullAccess)
 			e.write = sandboxtest.Policy(sandbox.WorkspaceWrite, e.ws)
 			e.ro = sandboxtest.Policy(sandbox.ReadOnly)

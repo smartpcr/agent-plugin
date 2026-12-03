@@ -25,7 +25,8 @@ var Key = cordis.NewServiceKey[*Service]("schedule.service")
 // process's agents and sessions, provided under Key. With fire it runs the
 // wake loop until its fiber unloads; every process may, and the claims make
 // each occurrence one delivery. A carrier's ActivatorKey brings up a target's
-// agent; without one AgentActivator resumes it here.
+// agent; without one AgentActivator resumes it here. The carrier is looked up
+// at each delivery, so one loaded after this component is the one used.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
 	st, err := session.StoreKey.Get(ctx)
 	if err != nil {
@@ -47,10 +48,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
 	if err != nil {
 		return err
 	}
-	act, ok := ActivatorKey.Lookup(ctx)
-	if !ok || act == nil {
-		act = &AgentActivator{Agents: agents, Owner: ctx}
-	}
+	act := &ProvidedActivator{Ctx: ctx, Fallback: &AgentActivator{Agents: agents, Owner: ctx}}
 	to := &SessionDeliverer{Sessions: sessions, Store: st, Agents: agents, Activator: act}
 	// The archive marks live in the home database: the store's own, else
 	// kv.DBKey's. A store with neither has no archive to honour.
