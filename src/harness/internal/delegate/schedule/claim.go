@@ -203,11 +203,18 @@ func (s *Store) Claim(ctx context.Context, id ID, now time.Time) (Lease, error) 
 			// a redelivery (a discard by disposal) finds it already moved past by
 			// the recorded delivery, and keeps it, so a boundary passed since is
 			// still resolved, not dropped.
-			next := sch.NextAt
+			// A redelivery's next_at was already moved past the occurrence, or
+			// cleared for an exhausted rule (a one-shot, COUNT or UNTIL); it is
+			// not the committed point, so count missed from the occurrence (0)
+			// rather than from the zero time.
+			next, committed := sch.NextAt, sch.NextAt
+			if committed.IsZero() || committed.After(sch.Claim.Occurrence) {
+				committed = sch.Claim.Occurrence
+			}
 			if !next.After(sch.Claim.Occurrence) {
 				next, _ = rule.Next(maxTime(now, sch.Claim.Occurrence))
 			}
-			d = due(rule, sch.NextAt, sch.Claim.Occurrence, next, now, sch.ExpireAfter)
+			d = due(rule, committed, sch.Claim.Occurrence, next, now, sch.ExpireAfter)
 		} else if d, err = Resolve(rule, sch.NextAt, now, sch.ExpireAfter); err != nil {
 			return err
 		}
