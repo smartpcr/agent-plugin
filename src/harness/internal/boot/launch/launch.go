@@ -87,6 +87,9 @@ type Data struct {
 	// Words are the app's own words, parsed by the app's start-up component; they
 	// never reach expressions.
 	Words []string
+	// Status is the profile's admission: "enabled", or "acceptance-candidate" for a
+	// gated profile launched by one acceptance run (boot fills it after Build).
+	Status string
 }
 
 // Clone returns a copy of d that shares no slice with it.

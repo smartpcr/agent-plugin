@@ -1,0 +1,28 @@
+# The minimal agent preset (DH-D-BUNDLE-9, bundle-preset.md sec. 6.2 "Shipped
+# presets", upstream minimal): the small, explicit capability set an embedding
+# program chooses. It extends nothing. Its persona is the whole system prompt
+# (complete, with no optional runtime context), read from DSH_SYSTEM_PROMPT when
+# the embedding program sets it; its one file tool is read_image (fs.tools'
+# tools filter); its shell is the persistent shell tool of the operating system
+# (pwsh on Windows, bash elsewhere), hosted by terminal.service. compact.basic and
+# compact.command join with the deliverables that build them.
+#
+# bundles/minimal.yml carries this declaration as its preset.minimal entry; a
+# test keeps the two equal.
+id: minimal
+name: Minimal
+description: A small, explicit capability set for an embedding program.
+children:
+  persona:
+    component: agent.persona
+    config:
+      prefix: '${{ env.DSH_SYSTEM_PROMPT ?? "You are a helpful agent. Use the tools you have to do what you are asked." }}'
+      complete: true
+      includeRuntimeContext: false
+  fs.tools:
+    config:
+      tools: [read_image]
+  shell:
+    component: shellexec.tools-persistent
+    config:
+      backend: '${{ os == "windows" ? "pwsh" : "bash" }}'

@@ -1,0 +1,10 @@
+# The script agent preset (DH-D-BUNDLE-9, bundle-preset.md sec. 6.2 "Shipped
+# presets", upstream ptc): the standard preset with the script-calling mode
+# (program.mode, C111, DH-D-PTC-1), so its shell tools mint a call token and its
+# prompt carries the program section. Everything else it inherits from standard.
+id: script
+name: Script
+description: The coding agent whose scripts call its tools through dsh tool call.
+extends: standard
+children:
+  program.mode: {}

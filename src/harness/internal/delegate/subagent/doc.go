@@ -38,10 +38,11 @@
 //
 // The settle-order golden (DH-T-SUBAGENT-3) covers natural end, dispose,
 // owner teardown, an interrupt of the child's turn and a time limit
-// (TestSettleOrderGolden, TestSettledNotDurableHoldsTheResult). Deferred
-// (decision M1-D-LOOP-3 B; impl.md's DH-S-29 section): the capability check
-// at A1 with the output-schema check at S3 needs the capability and schema
-// declarations of Stage 4.2.
+// (TestSettleOrderGolden, TestSettledNotDurableHoldsTheResult).
 //
-//dsh:test DH-T-SUBAGENT-14 later DH-S-29
+// A1 refuses a spec its provider's declared Capabilities cannot serve
+// (CodeUnsupported, nothing created) and compiles Spec.OutputSchema; a child
+// whose completed answer is outside the schema is sent one repair message
+// (SourceRepair) and a second invalid answer settles StopError at S3
+// (TestCapabilityAndOutputSchema).
 package subagent

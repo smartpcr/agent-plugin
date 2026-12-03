@@ -34,6 +34,8 @@ job/registered 0->1 sha256:b427b1eac86ba08511b68e911967314e6be0a440de50ffc7a4c83
 job/settled 0->1 sha256:1aa94644b8b237ab5c427feef3f7fc0b09e24cb157a7aa0d5e9805a5b18ff246 initial shape: a job's one end, host-exit when a resume closes it (impl.md 26.2, DH-D-JOBS-2)
 subagent/settled 0->1 sha256:0b3de1eff4996111ae2c43a64b6541ef83a8284a9d655b2a15a8a6ed82c762a3 initial shape: a run's one end in its tree root's log, interrupted when a resume closes it (impl.md 29.1, DH-D-SUBAGENT-2)
 subagent/started 0->1 sha256:32861d56ca7e5f965011bb25ef04630842b0fb05c0ee3b9b757ad45c6978b8a0 initial shape: a run's start in its tree root's log, flushed before the child session exists (impl.md 29.1, DH-D-SUBAGENT-2)
+team/mode 0->1 sha256:db12e0b46f68672bc69462dd32de1f5b1cf742569f0f50455fb420607156b895 initial shape: the team board switched on or off in its tree root's log, with the actor (impl.md 29.6, DH-D-SUBAGENT-9)
+team/task 0->1 sha256:b59cfa37a2ad40542380e1691140c0dd0523b0f35656ca2e186e5e7dc99be7fa initial shape: one whole team task at one revision in its tree root's log, with the agent or owner principal that made it (impl.md 29.6, DH-D-SUBAGENT-9)
 tool/endpoint-call 0->1 sha256:29c83e71a23c584e5871712b5c4d22a45553c4c1d9a76e62c827d2bd8df2316b initial shape: a nested call that arrived through the tool endpoint, never its token (impl.md 26.4, DH-D-TOOLS-4)
 tool/disclosed 0->1 sha256:38d6747c9bb763ffd730fd5010c06e69cf29ad9f30b7e5ac55dfb494baf7a0b2 initial shape: the tools whose full schema the model was given by tool_search (impl.md 33.3, DH-D-TOOLS-6)
 tool/nested-call 0->1 sha256:edb727024970e7269d29e536da6cb24dabc3fe242210b58572503c5f8ff257b1 initial shape: the log-only start of a call a script made through the tool endpoint (impl.md 26.4, DH-D-TOOLS-4)

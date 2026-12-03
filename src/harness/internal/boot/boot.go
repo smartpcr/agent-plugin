@@ -87,6 +87,13 @@ type Options struct {
 	// the launch environment as the source "system" (DH-D-UTIL-9) unless
 	// Request.SystemProxy is already set; nil is egress.ReadSystemProxy.
 	SystemProxy egress.SettingsReader
+	// Enabling is the enabling table a gated profile is admitted against; nil is
+	// profile.Recorded(). Boot only reads it.
+	Enabling profile.EnablingTable
+	// Ledger reads the acceptance runner's run ledger, consulted only when a gated
+	// profile without a recorded pass is launched with DSH_ACCEPTANCE_RUN; nil reads
+	// profile.LedgerPath().
+	Ledger func() (profile.RunLedger, error)
 
 	// onHost, set by Process, receives the live tree once the Tree step built it.
 	onHost func(Host)
@@ -116,6 +123,8 @@ type State struct {
 	// SystemProxy are the diagnostics of reading the system proxy setting, which
 	// the Tree step logs on the root.
 	SystemProxy []egress.Diagnostic
+	// Admission is the profile's admission (enabled or acceptance candidate).
+	Admission profile.Admission
 	// Home
 	Home home.Layout
 	// Guards
@@ -204,11 +213,16 @@ func Run(ctx context.Context, o Options) (status int) {
 		}
 	}()
 
-	// Steps 1 to 4: nothing is loaded yet; a failure is one line.
-	for _, step := range []func(context.Context, *State) error{steps.Facts, steps.Home} {
-		if err := step(ctx, s); err != nil {
-			return s.fail(err)
-		}
+	// Steps 1 to 4: nothing is loaded yet; a failure is one line. A gated profile is
+	// admitted (or refused) on the facts, before the home is touched.
+	if err := steps.Facts(ctx, s); err != nil {
+		return s.fail(err)
+	}
+	if err := s.admit(); err != nil {
+		return s.fail(err)
+	}
+	if err := steps.Home(ctx, s); err != nil {
+		return s.fail(err)
 	}
 	if err := steps.Guards(ctx, s); err != nil {
 		return s.fail(err)
@@ -216,6 +230,7 @@ func Run(ctx context.Context, o Options) (status int) {
 	if s.Diag == nil {
 		s.Diag = diag.New(diag.Config{Stderr: s.Stderr})
 	}
+	s.printAdmission()
 	for _, step := range []func(context.Context, *State) error{steps.Layers, steps.Compose} {
 		if err := step(ctx, s); err != nil {
 			return s.fail(err)

@@ -14,9 +14,16 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
+	webtools "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	subagenttools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
+	teamtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
@@ -74,6 +81,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present"
@@ -85,6 +93,7 @@ import (
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	sandboxlocal "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
+	shelltools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
@@ -141,6 +150,12 @@ func Dirbrowse() []catalog.Item {
 // Terminal is the terminal family's items: the world terminal service the
 // shells and the person's browser terminals (host.userterm) open sessions on.
 func Terminal() []catalog.Item { return []catalog.Item{terminal.Item()} }
+
+// Shellexec is the shellexec family's release items: the persistent shell tool
+// over the terminal service (shellexec.tools-persistent, C115), the minimal
+// preset's shell. shellexec.tools, which needs a shell registry, stays testhook
+// only (DSH-M2-GAPS R-10).
+func Shellexec() []catalog.Item { return []catalog.Item{shelltools.PersistentItem()} }
 
 // Storage is the storage family's items: the home database handle, shared with
 // session.store, the user's saved default model over it, and the spill store and the pipeline's spill seat over it
@@ -231,6 +246,23 @@ func Jobs() []catalog.Item {
 	}
 }
 
+// Subagent is the subagent family's items (A12): the delegation manager and the
+// control tools over a tree (send_message, wait_agent, interrupt_agent,
+// list_agents); optional.yml covers them until a shipped preset mounts them.
+func Subagent() []catalog.Item {
+	return []catalog.Item{
+		{Name: subagent.Name, Component: subagent.Component, Config: reflect.TypeFor[subagent.Config](), Provides: []string{subagent.Key.Name()}},
+		subagenttools.ControlItem(),
+	}
+}
+
+// Team is the team family's items (A12): the task board of a delegation tree
+// and its task tools with the team policy (DH-D-SUBAGENT-9); optional.yml
+// covers them until a shipped preset mounts them.
+func Team() []catalog.Item {
+	return []catalog.Item{team.Item(), teamtools.Item()}
+}
+
 // LLM is the llm family's items: the runtime, the claude-code and DeepSeek route
 // items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),
 // which `dsh headless --replay` inserts; no shipped profile mounts any of them.
@@ -263,15 +295,24 @@ func FS() []catalog.Item {
 
 // Tool is the tool family's items: the model-facing tools a preset names as a
 // child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
-// which optional.yml covers until the shipped presets layer carries it.
+// the job tools, the todo and present tools and a delegation target
+// (tool.subagent, one per target) and tool.web (web_search and web_fetch),
+// which optional.yml covers until the shipped
+// presets layer carries them.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
 // DH-D-CONNECT-2/-3), which runs the configured servers and brings their tools,
 // instructions and resources to the model.
 func MCP() []catalog.Item { return []catalog.Item{mcp.Item()} }
+
+// Web is the web family's items (C132, DH-D-CONNECT-6/-7): the web service, the
+// "http" fetch provider over egress and the sharing gate's web-fetch permits,
+// whose tool.web (web_search and web_fetch) is in Tool. optional.yml covers them
+// until a shipped layer mounts them.
+func Web() []catalog.Item { return []catalog.Item{webconn.Item(), httpfetch.Item()} }
 
 // Program is the program family's items: the script-calling mode (program.mode,
 // DH-D-PTC-1), which a preset mounts as a child; optional.yml covers it until a
@@ -311,12 +352,13 @@ func Permission() []catalog.Item {
 	}
 }
 
-// Wire is the wire family's items: the stdio stream owner and the SDK server
-// over it, the carriers of the sdk profile.
+// Wire is the wire family's items: the stdio stream owner, and the SDK server
+// (the sdk profile's carrier) and the ACP agent (the acp profile's) over it.
 func Wire() []catalog.Item {
 	return []catalog.Item{
 		{Name: stdio.Name, Component: stdio.Component, Config: reflect.TypeFor[stdio.Settings](), Provides: []string{stdio.Key.Name()}},
 		{Name: sdkserver.Name, Component: sdkserver.Component, Provides: []string{human.Key.Name(), approval.Key.Name()}},
+		{Name: acpserver.Name, Component: acpserver.Component},
 	}
 }
 

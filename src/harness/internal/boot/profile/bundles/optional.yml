@@ -44,30 +44,46 @@
   reason: >-
     Keyless replay of a recorded session; only `dsh headless --replay` or a test
     layer inserts it, naming the scenario directory it reads.
-# The persona preset child (DH-D-BUNDLE-5) is a child of the shipped standard
-# preset (agentpreset/presets/standard.yml); the shipped presets layer
-# (DH-D-BUNDLE-4) is not wired yet, so no layer mounts it.
-- name: agent.persona
-  owner: A27
-  reason: >-
-    Preset child of the shipped standard preset; mounted once the shipped presets
-    layer lands.
-# fs.tools (C35, K16 of DSH-M2-GAPS) is in the release catalogue as the standard
-# preset's file-tools child, so a layer that merges that preset (the DH-E-STORAGE-6
-# seed) resolves it; like agent.persona it waits on the shipped presets layer.
-- name: fs.tools
-  owner: A08
-  reason: >-
-    Preset child of the shipped standard preset (the model-facing file tools);
-    mounted once the shipped presets layer lands.
+# agent.persona and fs.tools are mounted by bundles/minimal.yml (the sdk-minimal
+# profile's minimal preset), so they are not listed here.
 # tool.jobs (DH-D-JOBS-3) is job_output, job_list and job_kill over jobs.registry,
-# a child of the shipped standard preset; like fs.tools it waits on the shipped
-# presets layer.
+# a child of the shipped standard preset; it waits on the shipped presets layer.
 - name: tool.jobs
   owner: A03
   reason: >-
     Preset child of the shipped standard preset (the model's job controls);
     mounted once the shipped presets layer lands.
+# subagent.manager (DH-D-SUBAGENT-1) owns every child run; subagent.tools
+# (send_message, wait_agent, interrupt_agent, list_agents) and tool.subagent (one
+# delegation tool per target, DH-D-SUBAGENT-6) are preset children over it. A
+# layer mounts them to turn delegation on; no shipped preset does yet.
+- name: subagent.manager
+  owner: A12
+  reason: >-
+    Delegation is opt-in: a layer that turns subagents on mounts it; no shipped
+    profile does until the shipped presets layer lands.
+- name: subagent.tools
+  owner: A12
+  reason: >-
+    Preset child over subagent.manager (the model's agent controls); mounted
+    once the shipped presets layer lands.
+- name: tool.subagent
+  owner: A03
+  reason: >-
+    Preset child, one per delegation target, over subagent.manager; mounted
+    once the shipped presets layer lands.
+# team.board (DH-D-SUBAGENT-9) keeps a delegation tree's task board in its root's
+# log; team.tools are the four task tools and the team policy, shown only while
+# the root's team mode is on. A layer mounts them with delegation.
+- name: team.board
+  owner: A12
+  reason: >-
+    Over subagent.manager, which is opt-in; mounted by a layer that turns
+    delegation on until the shipped presets layer lands.
+- name: team.tools
+  owner: A12
+  reason: >-
+    Preset child over team.board; mounted once the shipped presets layer lands.
 # tool.ask-user (interaction-credentials.md §5) is ask_user_question, the model's
 # question to the operator over human.question (C1's ui.interaction.questions);
 # the headless and acp bundles strip it from the shipped presets, and until the
@@ -113,14 +129,9 @@
     inserts it, next to the routes its entries name.
 # The attachment store, the spill store and the pipeline's spill seat
 # (DH-D-STORAGE-3/5, K16 of DSH-M2-GAPS) keep attached images and save a tool
-# result too large to send inline; no shipped profile mounts them yet, so a
-# layer inserts them, as the
+# result too large to send inline. bundles/minimal.yml mounts the attachment
+# store; the spill rows wait for a layer to insert them, as the
 # DH-E-STORAGE-6 seed (test/replay/testdata/storage6-seed/layer.yml) does.
-- name: storage.attachments
-  owner: A07
-  reason: >-
-    Attachment store over the home's blobs/, provided under storage.attachments;
-    copies each request's images to cache/request-images/; only a layer inserts it.
 - name: storage.spill
   owner: A07
   reason: >-
@@ -146,12 +157,15 @@
     storage.default-model; only a layer inserts it.
 # The script-calling mode (C111, DH-D-PTC-1): a preset child that lets the shell
 # tools mint a call token and adds the program prompt section. Script calling is
-# off by default, so no shipped preset names it; a layer adds it to a preset.
+# off by default: only the shipped script preset (DH-D-BUNDLE-9) names it, and
+# that preset is mounted by no layer until the shipped presets layer lands; a
+# layer adds it to another preset.
 - name: program.mode
   owner: A11
   reason: >-
     Script-calling mode of a preset (AllowScriptCalls for its hosting tools and
-    the program section); off by default, so only a layer adds it to a preset.
+    the program section); off by default, so only a layer or the script preset
+    adds it.
 # The model's session listing tools (DH-D-VIEW-7) are offered per preset: a
 # preset mounts session.tools to give its agents list_session and list_workspace,
 # and one without it pays no prompt tokens for them.
