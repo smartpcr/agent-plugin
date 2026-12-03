@@ -101,7 +101,7 @@ func ReferenceDoc() ReferenceDocument {
 	t := newTree()
 	doc := ReferenceDocument{Statuses: output.Statuses(), Reserved: Reserved()}
 	doc.Commands = append(doc.Commands, commandDoc(launcherSpec(), t.commands))
-	t.walk(func(c *command) { doc.Commands = append(doc.Commands, commandDoc(c.spec, c.children)) })
+	t.walk(func(c *command) { doc.Commands = append(doc.Commands, commandDoc(c.helpSpec(), c.children)) })
 	for _, d := range profile.Builtins() {
 		doc.Profiles = append(doc.Profiles, ProfileDoc{Name: d.Name, Summary: d.Summary, Bundles: d.Bundles})
 	}

@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -38,7 +40,7 @@ func TestSurfaceIsCurrent(t *testing.T) {
 		admin[c.Name] = c.Admin
 	}
 	for name, want := range map[string]string{
-		"dsh session list": "write", "dsh session delete": "write", "dsh store check": "write",
+		"dsh session list": "read", "dsh session delete": "write", "dsh store check": "read",
 		"dsh sandbox status": "read", "dsh secret set": "write", "dsh help": "",
 	} {
 		if got, ok := admin[name]; !ok || got != want {
@@ -87,5 +89,47 @@ func TestBinarySurfaceEqualsGolden(t *testing.T) {
 	}
 	if r.stdout != string(want) {
 		t.Errorf("the binary's surface differs from testdata/cli/surface.golden; run TestSurfaceIsCurrent with -update")
+	}
+}
+
+// Every command's published usage is the usage line its own help prints, a
+// group's with the command path it requires.
+func TestSurfaceUsageIsTheHelpUsage(t *testing.T) {
+	doc := SurfaceDoc()
+	i := 1 // doc.Commands[0] is the launcher
+	newTree().walk(func(c *command) {
+		sc := doc.Commands[i]
+		i++
+		var b bytes.Buffer
+		if err := c.help(&b); err != nil {
+			t.Fatalf("%s help: %v", c.spec.Name, err)
+		}
+		if !strings.Contains(b.String(), sc.Usage+"\n") {
+			t.Errorf("%s: published usage %q is not in its help:\n%s", c.spec.Name, sc.Usage, b.String())
+		}
+		if len(c.children) > 0 && (sc.Args == nil || sc.Args.Min != 1 || !strings.Contains(sc.Usage, "<command>")) {
+			t.Errorf("%s: a group's published usage %q does not require its command", c.spec.Name, sc.Usage)
+		}
+	})
+}
+
+// The session and store admin commands DH-D-CLI-7 delivers (app-cli §6.2.2),
+// with their admin class, written out here rather than read from the tree, so a
+// command dropped from the tree fails this test instead of leaving the golden.
+// dsh store rebuild is not yet delivered (no production refold provider).
+func TestSurfaceHasTheStoreAdminCommands(t *testing.T) {
+	want := map[string]string{
+		"dsh session list": "read", "dsh session show": "read", "dsh session export": "read",
+		"dsh session import": "write", "dsh session delete": "write",
+		"dsh store check": "read",
+	}
+	got := map[string]string{}
+	for _, c := range SurfaceDoc().Commands {
+		if (strings.HasPrefix(c.Name, "dsh session ") || strings.HasPrefix(c.Name, "dsh store ")) && !c.Group {
+			got[c.Name] = c.Admin
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("session and store commands = %v, want %v", got, want)
 	}
 }

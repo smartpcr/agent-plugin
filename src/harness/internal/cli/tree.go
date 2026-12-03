@@ -256,11 +256,19 @@ func childSection(title string, cs []*command) cmdline.Section {
 	return s
 }
 
+// helpSpec is the spec the command's help and its published usage show: a
+// group's takes the required command path of its children.
+func (c *command) helpSpec() cmdline.Spec {
+	spec := c.spec
+	if len(c.children) > 0 {
+		spec.Args = cmdline.Args{Name: "command", Min: 1, Max: -1}
+	}
+	return spec
+}
+
 func (c *command) help(w io.Writer) error {
 	if len(c.children) > 0 {
-		spec := c.spec
-		spec.Args = cmdline.Args{Name: "command", Min: 1, Max: -1}
-		return cmdline.Help(w, spec, childSection("Commands", c.children))
+		return cmdline.Help(w, c.helpSpec(), childSection("Commands", c.children))
 	}
 	return cmdline.Help(w, c.spec)
 }

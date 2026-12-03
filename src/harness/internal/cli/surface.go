@@ -43,8 +43,9 @@ type (
 var accessNames = map[access]string{adminRead: "read", adminWrite: "write"}
 
 func surfaceCommand(c *command) SurfaceCommand {
-	sc := SurfaceCommand{CommandDoc: commandDoc(c.spec, c.children), Admin: accessNames[c.access], Group: c.run == nil}
-	if a := c.spec.Args; a.Name != "" {
+	spec := c.helpSpec()
+	sc := SurfaceCommand{CommandDoc: commandDoc(spec, c.children), Admin: accessNames[c.access], Group: c.run == nil}
+	if a := spec.Args; a.Name != "" {
 		sc.Args = &ArgsDoc{Name: a.Name, Help: a.Help, Min: a.Min, Max: a.Max}
 	}
 	return sc

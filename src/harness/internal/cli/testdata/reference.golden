@@ -22,7 +22,7 @@ Commands:
   ssh         Install and inspect the remote helper of the ssh world
   tool        Call a tool from a script through the tool endpoint
   plugin      Manage a profile's entries and local plugins
-  session     List and delete the sessions of the home
+  session     List, show, export, import and delete the sessions of the home
   store       Check the session store of the home
   config      Preview and check the composed configuration
   status      Print the hosts running on this home
@@ -701,10 +701,13 @@ Examples:
 ```text
 Usage: dsh session [options] <command>...
 
-List and delete the sessions of the home
+List, show, export, import and delete the sessions of the home
 
 Commands:
   list    List the sessions stored in the home
+  show    Print the summary of one session
+  export  Write a session to a portable export file
+  import  Store a session from an export file
   delete  Delete a session, its events and its spill files
 
 Options:
@@ -719,8 +722,8 @@ Usage: dsh session list [options]
 List the sessions stored in the home
 
 Prints one row per session, most recent first: its id, its number of events,
-when it was created and the process that last held its lease. Works with or
-without a host on the home.
+when it was created and the process that last held its lease. Reads the store
+without changing it, with or without a host on the home.
 
 Options:
       --json  Print the result as one JSON value
@@ -729,6 +732,76 @@ Options:
 Examples:
   dsh session list
   dsh --home ./h session list --json
+```
+
+## dsh session show
+
+```text
+Usage: dsh session show [options] <id>
+
+Print the summary of one session
+
+Prints the session's header, its number of events and the process that last
+held its lease. Reads the store without changing it.
+
+Arguments:
+  id  The session's id, as dsh session list prints it
+
+Options:
+      --json  Print the result as one JSON value
+  -h, --help  Show this help
+
+Examples:
+  dsh session show 01J9Z3K7Q8
+```
+
+## dsh session export
+
+```text
+Usage: dsh session export [options] <id>
+
+Write a session to a portable export file
+
+Writes the session's events, from one read snapshot, in the export format that
+dsh session import reads; a file name ending in .gz is compressed. The file is
+written whole or not at all. Reads the store without changing it, so a session
+a host is turning exports up to its last durable event.
+
+Arguments:
+  id  The session's id, as dsh session list prints it
+
+Options:
+      --out <value>  The file to write, or - for standard output (default -)
+      --json         Print the result as one JSON value
+  -h, --help         Show this help
+
+Examples:
+  dsh session export 01J9Z3K7Q8 --out s.dshx.gz
+  dsh session export 01J9Z3K7Q8 > s.dshx
+```
+
+## dsh session import
+
+```text
+Usage: dsh session import [options] <file>
+
+Store a session from an export file
+
+Reads and validates the whole file first, then stores the session, unheld, in
+one transaction: a refused file writes nothing. An id the home already holds is
+refused with session/exists unless --id names another.
+
+Arguments:
+  file  An export file, or - for standard input
+
+Options:
+      --id <value>  Import the session under this id
+      --json        Print the result as one JSON value
+  -h, --help        Show this help
+
+Examples:
+  dsh session import s.dshx.gz
+  dsh session import --id copy-1 s.dshx
 ```
 
 ## dsh session delete
@@ -775,7 +848,8 @@ Usage: dsh store check [options]
 Check the integrity of the session store
 
 Runs SQLite's integrity check and the store's own checks in one snapshot and
-changes no session. Damage is printed on standard error and exits 1.
+writes nothing: a deletion a dead process left half done is reported, not
+finished. Damage is printed on standard error and exits 1.
 
 Options:
       --json  Print the result as one JSON value

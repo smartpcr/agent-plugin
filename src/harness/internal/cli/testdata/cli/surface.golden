@@ -105,7 +105,7 @@
     {
       "name": "dsh catalog",
       "summary": "Print the generated catalogs of this build",
-      "usage": "dsh catalog [options]",
+      "usage": "dsh catalog [options] \u003ccommand\u003e...",
       "options": [
         {
           "name": "help",
@@ -117,6 +117,11 @@
       "commands": [
         "commands"
       ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
       "group": true
     },
     {
@@ -159,7 +164,7 @@
     {
       "name": "dsh secret",
       "summary": "Manage the stored secrets",
-      "usage": "dsh secret [options]",
+      "usage": "dsh secret [options] \u003ccommand\u003e...",
       "options": [
         {
           "name": "help",
@@ -171,6 +176,11 @@
       "commands": [
         "set"
       ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
       "group": true
     },
     {
@@ -201,7 +211,7 @@
     {
       "name": "dsh sandbox",
       "summary": "Show how commands are confined on this machine",
-      "usage": "dsh sandbox [options]",
+      "usage": "dsh sandbox [options] \u003ccommand\u003e...",
       "options": [
         {
           "name": "help",
@@ -216,6 +226,11 @@
         "grants",
         "cleanup"
       ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
       "group": true
     },
     {
@@ -308,7 +323,7 @@
     {
       "name": "dsh ssh",
       "summary": "Install and inspect the remote helper of the ssh world",
-      "usage": "dsh ssh [options]",
+      "usage": "dsh ssh [options] \u003ccommand\u003e...",
       "options": [
         {
           "name": "help",
@@ -322,6 +337,11 @@
         "check",
         "receipts"
       ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
       "group": true
     },
     {
@@ -418,7 +438,7 @@
     {
       "name": "dsh tool",
       "summary": "Call a tool from a script through the tool endpoint",
-      "usage": "dsh tool [options]",
+      "usage": "dsh tool [options] \u003ccommand\u003e...",
       "options": [
         {
           "name": "help",
@@ -433,6 +453,11 @@
         "describe",
         "pick"
       ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
       "group": true
     },
     {
@@ -568,7 +593,7 @@
     {
       "name": "dsh plugin",
       "summary": "Manage a profile's entries and local plugins",
-      "usage": "dsh plugin [options]",
+      "usage": "dsh plugin [options] \u003ccommand\u003e...",
       "options": [
         {
           "name": "help",
@@ -589,6 +614,11 @@
         "revoke",
         "purge"
       ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
       "group": true
     },
     {
@@ -907,8 +937,8 @@
     },
     {
       "name": "dsh session",
-      "summary": "List and delete the sessions of the home",
-      "usage": "dsh session [options]",
+      "summary": "List, show, export, import and delete the sessions of the home",
+      "usage": "dsh session [options] \u003ccommand\u003e...",
       "options": [
         {
           "name": "help",
@@ -919,8 +949,16 @@
       ],
       "commands": [
         "list",
+        "show",
+        "export",
+        "import",
         "delete"
       ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
       "group": true
     },
     {
@@ -940,6 +978,92 @@
           "help": "Show this help"
         }
       ],
+      "admin": "read"
+    },
+    {
+      "name": "dsh session show",
+      "summary": "Print the summary of one session",
+      "usage": "dsh session show [options] \u003cid\u003e",
+      "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "id",
+        "help": "The session's id, as dsh session list prints it",
+        "min": 1,
+        "max": 1
+      },
+      "admin": "read"
+    },
+    {
+      "name": "dsh session export",
+      "summary": "Write a session to a portable export file",
+      "usage": "dsh session export [options] \u003cid\u003e",
+      "options": [
+        {
+          "name": "out",
+          "kind": "string",
+          "default": "-",
+          "help": "The file to write, or - for standard output"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "id",
+        "help": "The session's id, as dsh session list prints it",
+        "min": 1,
+        "max": 1
+      },
+      "admin": "read"
+    },
+    {
+      "name": "dsh session import",
+      "summary": "Store a session from an export file",
+      "usage": "dsh session import [options] \u003cfile\u003e",
+      "options": [
+        {
+          "name": "id",
+          "kind": "string",
+          "help": "Import the session under this id"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "file",
+        "help": "An export file, or - for standard input",
+        "min": 1,
+        "max": 1
+      },
       "admin": "write"
     },
     {
@@ -970,7 +1094,7 @@
     {
       "name": "dsh store",
       "summary": "Check the session store of the home",
-      "usage": "dsh store [options]",
+      "usage": "dsh store [options] \u003ccommand\u003e...",
       "options": [
         {
           "name": "help",
@@ -982,6 +1106,11 @@
       "commands": [
         "check"
       ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
       "group": true
     },
     {
@@ -1001,12 +1130,12 @@
           "help": "Show this help"
         }
       ],
-      "admin": "write"
+      "admin": "read"
     },
     {
       "name": "dsh config",
       "summary": "Preview and check the composed configuration",
-      "usage": "dsh config [options]",
+      "usage": "dsh config [options] \u003ccommand\u003e...",
       "options": [
         {
           "name": "help",
@@ -1019,6 +1148,11 @@
         "show",
         "validate"
       ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
       "group": true
     },
     {
