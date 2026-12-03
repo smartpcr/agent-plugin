@@ -202,6 +202,62 @@ func TestTimedQuestionReturnsPendingAndTheLateAnswerIsOneUserMessage(t *testing.
 	}
 }
 
+// A crash during an owned review (plan 30.6, exit_plan_mode's review): the
+// restored service settles the owned question withdrawn, so a late approval is
+// refused and reaches no inbox, while an ordinary question still reopens.
+func TestRestoreWithdrawsAnOwnedQuestion(t *testing.T) {
+	f := setup(t)
+	for _, a := range []question.Asked{
+		{ID: "q-owned", Agent: me.String(), Call: "call-exit", Question: "Approve the plan?", Wait: true, Owned: true, Intent: "plan-review"},
+		{ID: "q-plain", Agent: me.String(), Call: "call-q", Question: "Deploy?", Wait: true},
+	} {
+		d, err := question.AskedType.Draft(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.h.Append(bg, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	h2, _, err := f.sessions.Open(bg, f.root, "s-question", session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h = h2
+	inbox2, err := agent.OpenInbox(bg, h2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newService(t, question.Config{Registry: f.reg})
+	reopened, err := svc.Restore(bg, h2, inbox2)
+	if err != nil || len(reopened) != 1 || reopened[0] != "q-plain" {
+		t.Fatalf("restored %v, %v; want only q-plain", reopened, err)
+	}
+	if got := svc.Open(); len(got) != 1 || got[0] != "q-plain" {
+		t.Fatalf("open %v", got)
+	}
+	a := f.answered(t)
+	if len(a) != 1 || a[0].ID != "q-owned" || a[0].Outcome != question.OutcomeWithdrawn || a[0].Call != "call-exit" || a[0].By.Principal != question.PrincipalHarness {
+		t.Fatalf("answered %+v", a)
+	}
+	if _, err := svc.Reply(bg, "q-owned", human.Actor{Channel: "ui", Name: "alice"}, "approve"); !errors.Is(err, question.ErrReplyQueued) {
+		t.Fatalf("late approval %v, want reply-queued", err)
+	}
+	if n := len(inbox2.Pending(agent.ListNextTurn)) + len(inbox2.Pending(agent.ListNextStep)); n != 0 {
+		t.Fatalf("%d inbox messages after the refused approval", n)
+	}
+	if _, err := svc.Reply(bg, "q-plain", human.Actor{Channel: "ui", Name: "alice"}, "yes"); err != nil {
+		t.Fatalf("ordinary late answer %v", err)
+	}
+	// A second restore appends nothing more and reopens nothing.
+	if open, err := newService(t, question.Config{}).Restore(bg, h2, inbox2); err != nil || len(open) != 0 || len(f.answered(t)) != 2 {
+		t.Fatalf("second restore %v, %v, answered %d", open, err, len(f.answered(t)))
+	}
+}
+
 // DH-T-HUMAN-8 (subset): a blocking call with no binding closes no-answerer; a
 // call that moves on returns pending at once and its answer is queued.
 func TestNoBindingAndMovingOn(t *testing.T) {

@@ -80,6 +80,8 @@ func TestInputsOfTheStageScenarios(t *testing.T) {
 		{"fs_two_process_scenario_test.go", "TestTwoProcessesAndAnEditorChangeOneFile", []string{
 			"DSH_SCENARIO_FS3_EDITOR", "DSH_SCENARIO_FS3_LAYER", "DSH_SCENARIO_FS3_LOCK_TIMEOUT",
 			"DSH_SCENARIO_FS3_MODEL", "DSH_SCENARIO_FS3_ROUTE"}},
+		{"jobs_delivery_scenario_test.go", "TestScheduleSurvivesTheDeathOfItsDeliverer", []string{
+			"DSH_SCENARIO_CLAUDE_CODE_MODEL", "DSH_SCENARIO_JOBS2_LAYER"}},
 	} {
 		src, err := os.ReadFile(filepath.Join(dir, tc.file))
 		if err != nil {
@@ -100,6 +102,29 @@ func TestMissing(t *testing.T) {
 	got := Missing([]string{"A", "B", "C"}, func(k string) (string, bool) { v, ok := env[k]; return v, ok })
 	if !slices.Equal(got, []string{"B", "C"}) {
 		t.Errorf("Missing = %v, want [B C]: blank counts as unset", got)
+	}
+}
+
+// DH-E-JOBS-2 counts only the signed-in route's reply: a layer file input that
+// selects the replay provider is refused before the scenario runs, by its text,
+// while a signed-in layer and a plain value are not.
+func TestReplaysReadsALayerFile(t *testing.T) {
+	if _, ok := NoReplay["DH-E-JOBS-2"]; !ok {
+		t.Fatal("NoReplay does not name DH-E-JOBS-2, so the gate would record a replay run")
+	}
+	dir := t.TempDir()
+	replay := filepath.Join(dir, "replay.yml")
+	signed := filepath.Join(dir, "signed.yml")
+	if err := os.WriteFile(replay, []byte("items:\n  - llm.replay\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(signed, []byte("items:\n  - llm.client\nroute: {route}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"REPLAY_LAYER": replay, "SIGNED_LAYER": signed, "MODEL": "opus", "FLAG": "dsh --replay x"}
+	got := Replays([]string{"FLAG", "MODEL", "REPLAY_LAYER", "SIGNED_LAYER"}, func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+	if !slices.Equal(got, []string{"FLAG", "REPLAY_LAYER"}) {
+		t.Errorf("Replays = %v, want [FLAG REPLAY_LAYER]", got)
 	}
 }
 
@@ -137,6 +162,30 @@ func TestBatchesOfDHS27(t *testing.T) {
 	}
 	if _, err := ParseBatch("28.3"); err == nil {
 		t.Error("ParseBatch(28.3) passed; it is no batch yet")
+	}
+}
+
+// Batch 30.8 runs DH-E-JOBS-2, indexed under DH-S-30, on the WSL lane alone.
+func TestBatchOfDHS30(t *testing.T) {
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := x.Required("DH-S-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBatch("30.8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := b.Select(ids)
+	if err != nil || !slices.Equal(run, []string{"DH-E-JOBS-2"}) || !slices.Equal(b.Lanes, []Lane{WSL}) ||
+		b.RunsOn(Windows) || b.MacOS || b.Stage != "DH-S-30" || b.Story != M4Story {
+		t.Errorf("batch 30.8 = %+v: run %v, %v; want DH-E-JOBS-2 of DH-S-30 on WSL only", b, run, err)
+	}
+	if RoutePreflight["DH-E-JOBS-2"] != "claude-code" {
+		t.Error("DH-E-JOBS-2 answers on the signed-in Claude route; its batch must run the route preflight first")
 	}
 }
 

@@ -214,7 +214,7 @@ type Inbox struct {
 	discarded []DiscardedMessage
 	// claimers are called with the messages each claim takes; senders with
 	// each message a send queues.
-	claimers map[*func([]InboxMessage)]struct{}
+	claimers map[*func(List, []InboxMessage)]struct{}
 	senders  map[*func(List, InboxMessage)]struct{}
 	// dirty: a flush failed, so folded changes may not be durable yet; owed: a
 	// next-turn admission among them has not signalled Wake. The next flush that
@@ -565,7 +565,7 @@ func (b *Inbox) Durable() bool {
 func (b *Inbox) ClaimTurn(ctx context.Context, turn int) (m InboxMessage, ok bool, err error) {
 	defer func() {
 		if ok {
-			b.claimed([]InboxMessage{m})
+			b.claimed(ListNextTurn, []InboxMessage{m})
 		}
 	}()
 	b.mu.Lock()
@@ -599,7 +599,7 @@ func (b *Inbox) ClaimTurn(ctx context.Context, turn int) (m InboxMessage, ok boo
 func (b *Inbox) ClaimStep(ctx context.Context, turn int) (out []InboxMessage, err error) {
 	defer func() {
 		if len(out) > 0 {
-			b.claimed(out)
+			b.claimed(ListNextStep, out)
 		}
 	}()
 	b.mu.Lock()
@@ -656,10 +656,17 @@ func (b *Inbox) claimLocked(ctx context.Context, list List, n, turn int, lead ..
 // folded, outside the inbox's lock; a discarded message is never passed. stop
 // unregisters fn.
 func (b *Inbox) OnClaim(fn func([]InboxMessage)) (stop func()) {
+	return b.OnClaimFrom(func(_ List, ms []InboxMessage) { fn(ms) })
+}
+
+// OnClaimFrom is OnClaim with the list the claim took from: next-turn for a
+// ClaimTurn (a turn opens), next-step for a ClaimStep. A message Rouse moved
+// is claimed from next-turn, whatever list it was sent on.
+func (b *Inbox) OnClaimFrom(fn func(List, []InboxMessage)) (stop func()) {
 	k := &fn
 	b.mu.Lock()
 	if b.claimers == nil {
-		b.claimers = map[*func([]InboxMessage)]struct{}{}
+		b.claimers = map[*func(List, []InboxMessage)]struct{}{}
 	}
 	b.claimers[k] = struct{}{}
 	b.mu.Unlock()
@@ -692,15 +699,15 @@ func (b *Inbox) sent(l List, m InboxMessage) {
 	}
 }
 
-func (b *Inbox) claimed(ms []InboxMessage) {
+func (b *Inbox) claimed(l List, ms []InboxMessage) {
 	b.mu.Lock()
-	fns := make([]func([]InboxMessage), 0, len(b.claimers))
+	fns := make([]func(List, []InboxMessage), 0, len(b.claimers))
 	for k := range b.claimers {
 		fns = append(fns, *k)
 	}
 	b.mu.Unlock()
 	for _, fn := range fns {
-		fn(ownedAll(ms))
+		fn(l, ownedAll(ms))
 	}
 }
 

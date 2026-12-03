@@ -17,9 +17,13 @@ import (
 	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
 	webtools "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
+	goalrounds "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds"
+	goaltools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	jobslocal "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	jobtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
 	scheduletools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
@@ -245,11 +249,16 @@ func Agent() []catalog.Item {
 // (jobs.registry, DH-D-JOBS-1), which journals every job to its owner's session
 // and closes, on each agent created, the jobs a dead host left open (DH-D-JOBS-2),
 // and the durable schedules and their firing service (schedule.service,
-// DH-D-JOBS-4/-5).
+// DH-D-JOBS-4/-5), the session goal service (jobs.goal, DH-D-JOBS-7) and its
+// round driver (jobs.goal-rounds, DH-D-JOBS-8), and plan mode (jobs.plan-mode,
+// DH-D-JOBS-9), which holds the rounds while it is on.
 func Jobs() []catalog.Item {
 	return []catalog.Item{
 		{Name: jobslocal.Name, Component: jobslocal.Component, Config: reflect.TypeFor[jobslocal.Config](), Provides: []string{jobs.Key.Name()}},
 		schedule.Item(),
+		goal.Item(),
+		goalrounds.Item(),
+		plan.Item(),
 	}
 }
 
@@ -314,7 +323,7 @@ func FS() []catalog.Item {
 // which optional.yml covers until the shipped
 // presets layer carries them.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), goaltools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
@@ -371,7 +380,7 @@ func Permission() []catalog.Item {
 func Wire() []catalog.Item {
 	return []catalog.Item{
 		{Name: stdio.Name, Component: stdio.Component, Config: reflect.TypeFor[stdio.Settings](), Provides: []string{stdio.Key.Name()}},
-		{Name: sdkserver.Name, Component: sdkserver.Component, Provides: []string{human.Key.Name(), approval.Key.Name()}},
+		{Name: sdkserver.Name, Component: sdkserver.Component, Provides: []string{human.Key.Name(), approval.Key.Name(), schedule.ActivatorKey.Name()}},
 		{Name: acpserver.Name, Component: acpserver.Component},
 	}
 }
