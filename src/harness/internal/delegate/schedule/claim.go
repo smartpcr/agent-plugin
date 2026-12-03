@@ -373,12 +373,17 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 		}
 		// The message is durable before this receipt, so its target may have
 		// claimed or discarded it already (MarkRan, MarkDiscarded): that
-		// outcome's row is completed here and its state kept.
+		// outcome's row is completed here and its state kept. A sent delivery
+		// stays outstanding (waiting = 'open', never pruned) until it settles:
+		// discarded, or its message admitted by a turn (MarkAdmitted).
 		var state, cause string
 		if err := tx.QueryRowContext(ctx, `INSERT INTO schedule_deliveries (schedule_id, occurrence, message_id,
-			target_session, state, cause, missed, late_by, delivered_at, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			target_session, state, cause, missed, late_by, delivered_at, prompt, waiting)
+			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CASE WHEN ?5 IN ('enqueued', 'ran') THEN 'open' ELSE '' END)
 			ON CONFLICT (message_id) DO UPDATE SET target_session = excluded.target_session, missed = excluded.missed,
-			late_by = excluded.late_by, delivered_at = excluded.delivered_at, prompt = excluded.prompt
+			late_by = excluded.late_by, delivered_at = excluded.delivered_at, prompt = excluded.prompt,
+			waiting = CASE WHEN schedule_deliveries.state IN ('enqueued', 'ran') AND schedule_deliveries.waiting = ''
+				THEN 'open' ELSE schedule_deliveries.waiting END
 			RETURNING state, cause`,
 			l.Schedule, stored(d.Occurrence), d.MessageID, d.TargetSession, string(d.State), r.Cause, d.Missed,
 			d.LateBy.Milliseconds(), stored(d.DeliveredAt), d.Prompt).Scan(&state, &cause); err != nil {
@@ -450,12 +455,12 @@ func (s *Store) Record(ctx context.Context, l Lease, r Receipt, now time.Time) (
 	return d, err
 }
 
-// prune bounds a schedule's history to deliveryHistoryRecords rows and
-// deliveryHistoryDays days. Rows that still carry lifecycle state outlive the
-// bounds: latest, a parked redelivery, and the schedule's one latest sent
-// (non-skipped) delivery, which the firing floor and coalescing compare with
-// and whose disposal must still find its row. At most one row per schedule
-// outlives the bounds that way, whatever the target kind.
+// prune bounds a schedule's settled history to deliveryHistoryRecords rows and
+// deliveryHistoryDays days. Rows that still carry lifecycle state are not
+// history and outlive the bounds: latest; an outstanding delivery (waiting =
+// 'open': its message queued, or claimed and not yet known admitted, so a
+// disposal may still discard it) or a parked redelivery; and the schedule's
+// one latest sent delivery, which the firing floor compares with.
 func (s *Store) prune(ctx context.Context, tx *sql.Tx, id ID, latest string, now time.Time) error {
 	const keep = ` AND message_id <> ? AND waiting = '' AND message_id NOT IN (
 		SELECT message_id FROM schedule_deliveries WHERE schedule_id = ? AND state <> 'skipped'

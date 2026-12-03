@@ -450,6 +450,14 @@ func deliver(t *testing.T, s *schedule.Store, id schedule.ID, now time.Time) sch
 	return d
 }
 
+// admit settles d as a turn admitting its message would.
+func admit(t *testing.T, s *schedule.Store, d schedule.Delivery) {
+	t.Helper()
+	if ok, err := s.MarkAdmitted(context.Background(), d.MessageID); !ok || err != nil {
+		t.Fatalf("MarkAdmitted(%s) = %v, %v", d.MessageID, ok, err)
+	}
+}
+
 // TestHistoryPrunedAndCountEnds: history keeps deliveryHistoryRecords rows
 // and deliveryHistoryDays days, always the latest; a COUNT rule exhausted
 // during a gap ends the schedule after one catch-up delivery.
@@ -470,7 +478,7 @@ func TestHistoryPrunedAndCountEnds(t *testing.T) {
 	to := schedule.Target{Kind: schedule.TargetSession, Session: "ses_a"}
 	sch := mustCreate(t, s, op, schedule.CreateRequest{Timing: every(time.Hour), Target: to})
 	for i := 1; i <= 3; i++ {
-		deliver(t, s, sch.ID, t0.Add(time.Duration(i)*time.Hour))
+		admit(t, s, deliver(t, s, sch.ID, t0.Add(time.Duration(i)*time.Hour)))
 	}
 	hist, err := s.History(ctx, op, sch.ID, 0)
 	if err != nil || len(hist) != 2 || !hist[0].Occurrence.Equal(t0.Add(3*time.Hour)) {

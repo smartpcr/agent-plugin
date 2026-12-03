@@ -38,6 +38,8 @@ func TestReplayedDiscardAfterPrune(t *testing.T) {
 	}
 	if again := fireOne(t, svc); again.Err != nil || again.Lease.Generation != 1 {
 		t.Fatalf("redelivery: %+v", again)
+	} else if ok, err := st.MarkAdmitted(ctx, again.Lease.MessageID); !ok || err != nil {
+		t.Fatalf("MarkAdmitted = %v, %v", ok, err)
 	}
 	c.Set(t0.Add(2*time.Hour + time.Second))
 	if o := fireOne(t, svc); o.Err != nil {

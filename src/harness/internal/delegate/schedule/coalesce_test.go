@@ -10,6 +10,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 )
@@ -189,7 +190,8 @@ func TestSmallHistoryKeepsTheRunningDelivery(t *testing.T) {
 }
 
 // TestNewTargetHistoryStaysBounded: a new target is a distinct session every
-// occurrence, and its settled receipts are still pruned to
+// occurrence, and its settled receipts (each message admitted by a turn) are
+// still pruned to
 // deliveryHistoryRecords rows and deliveryHistoryDays days; only the latest
 // row outlives them.
 //
@@ -224,8 +226,8 @@ func TestNewTargetHistoryStaysBounded(t *testing.T) {
 				if last = fireOne(t, svc); last.Err != nil || last.Delivery.State != schedule.DeliveryEnqueued {
 					t.Fatalf("occurrence at %s: %+v", at, last)
 				}
-				if ok, err := st.MarkRan(ctx, last.Lease.MessageID); !ok || err != nil {
-					t.Fatalf("MarkRan = %v, %v", ok, err)
+				if ok, err := st.MarkAdmitted(ctx, last.Lease.MessageID); !ok || err != nil {
+					t.Fatalf("MarkAdmitted = %v, %v", ok, err)
 				}
 			}
 			var rows int
@@ -240,5 +242,105 @@ func TestNewTargetHistoryStaysBounded(t *testing.T) {
 				t.Fatalf("%d delivery rows kept (%s); want only the latest %s", rows, kept, last.Lease.MessageID)
 			}
 		})
+	}
+}
+
+// TestOutstandingNewTargetSurvivesPruning: with deliveryHistoryRecords 1, a
+// new-target delivery whose turn claimed it and has not admitted it is
+// outstanding: a later occurrence's receipt does not prune it, and its
+// disposal still makes the occurrence due once more under the next
+// generation, to the same reserved session.
+//
+//dsh:test DH-T-JOBS-17
+func TestOutstandingNewTargetSurvivesPruning(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{now: t0}
+	in := newInstance(t, filepath.Join(t.TempDir(), "dsh.db"), c)
+	cfg := schedule.DefaultConfig()
+	cfg.DeliveryHistoryRecords = 1
+	st, err := schedule.Open(ctx, in.home, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = c.Now
+	svc := schedule.NewService(st, in.to)
+	sch := mustCreate(t, st, schedule.Caller{Owner: "op"}, schedule.CreateRequest{Timing: every(time.Hour),
+		Target: schedule.Target{Kind: schedule.TargetNew}})
+
+	c.Set(t0.Add(time.Hour + time.Second))
+	a := fireOne(t, svc)
+	if ok, err := st.MarkRan(ctx, a.Lease.MessageID); !ok || err != nil {
+		t.Fatalf("MarkRan = %v, %v", ok, err)
+	}
+	c.Set(t0.Add(2*time.Hour + time.Second))
+	if b := fireOne(t, svc); b.Err != nil || b.Lease.TargetSession == a.Lease.TargetSession {
+		t.Fatalf("second occurrence: %+v", b)
+	}
+	if n := deliveries(t, in.home, sch.ID); n != 2 {
+		t.Fatalf("delivery rows = %d; want the outstanding one and the latest", n)
+	}
+
+	if ok, err := st.MarkDiscarded(ctx, a.Lease.MessageID, agent.CauseUnadmitted, c.Now()); !ok || err != nil {
+		t.Fatalf("MarkDiscarded of the outstanding delivery = %v, %v", ok, err)
+	}
+	again := fireOne(t, svc)
+	if again.Err != nil || !again.Lease.Occurrence.Equal(a.Lease.Occurrence) ||
+		again.Lease.Generation != a.Lease.Generation+1 || again.Lease.TargetSession != a.Lease.TargetSession {
+		t.Fatalf("redelivery: %+v (first %+v)", again.Lease, a.Lease)
+	}
+}
+
+// TestAdmittedTurnSettlesItsDelivery: once the turn that claimed a delivery
+// admitted its message and ended, the delivery is history: the next
+// delivery's receipt prunes it to deliveryHistoryRecords 1. One a turn
+// claimed and never admitted stays outstanding.
+//
+//dsh:test DH-T-JOBS-17
+func TestAdmittedTurnSettlesItsDelivery(t *testing.T) {
+	for _, admitted := range []bool{true, false} {
+		ctx := context.Background()
+		c := &clock{now: t0}
+		in := newInstance(t, filepath.Join(t.TempDir(), "dsh.db"), c)
+		cfg := schedule.DefaultConfig()
+		cfg.DeliveryHistoryRecords = 1
+		st, err := schedule.Open(ctx, in.home, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Now = c.Now
+		in.sched, in.svc = st, schedule.NewService(st, in.to)
+		target := in.coldSession(t)
+		sch := hourly(t, in, target)
+		a := in.live(t, in.svc, target)
+
+		c.Set(t0.Add(time.Hour + time.Second))
+		first := fireOne(t, in.svc)
+		a.claimTurn(t, 1)
+		if admitted {
+			m, err := vocab.RestoreMessage(first.Lease.MessageID, vocab.RoleUser, nil, vocab.TextBlock("check the build"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m})
+			if err == nil {
+				_, err = a.h.Append(ctx, d)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.endTurn(t, 1)
+		if _, err := a.in.Send(ctx, agent.ListNextTurn, agent.InboxMessage{ID: "u1", Source: agent.SourceUser, Text: "hi"}); err != nil {
+			t.Fatal(err)
+		}
+		a.claimTurn(t, 2) // the scheduled turn has ended
+		c.Set(t0.Add(2*time.Hour + time.Second))
+		if o := fireOne(t, in.svc); o.Err != nil {
+			t.Fatal(o.Err)
+		}
+		want := map[bool]int{true: 1, false: 2}[admitted]
+		if n := deliveries(t, in.home, sch.ID); n != want {
+			t.Fatalf("admitted %v: delivery rows = %d, want %d", admitted, n, want)
+		}
 	}
 }

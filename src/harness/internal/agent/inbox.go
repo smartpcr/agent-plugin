@@ -356,6 +356,37 @@ func (b *Inbox) Seen(id string) (Receipt, bool) {
 	return r, ok
 }
 
+// Admitted reports whether a turn admitted the claimed message id: its
+// user/message reached the log after its send. One claimed and not admitted
+// is reported by Discarded once the session is reopened.
+func (b *Inbox) Admitted(ctx context.Context, id string) (bool, error) {
+	r, ok := b.Seen(id)
+	if !ok {
+		return false, nil
+	}
+	const page = 256
+	for from, n := event.Offset(r.Seq), b.log.Len(); from < n; from += page {
+		evs, err := b.log.Read(ctx, from, page)
+		if err != nil {
+			return false, fmt.Errorf("agent: read the log for %q: %w", id, err)
+		}
+		for _, ev := range evs {
+			if ev.Type() != event.UserMessage.Name() {
+				continue
+			}
+			var p struct {
+				Message struct {
+					ID string `json:"id"`
+				} `json:"message"`
+			}
+			if json.Unmarshal([]byte(ev.Raw()), &p) == nil && p.Message.ID == id {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // Send admits m to list and returns once its splice is durable. An id the
 // session admitted before, pending or long since claimed, appends nothing and
 // returns a *DuplicateError carrying the first receipt. Send opens no turn: a

@@ -41,6 +41,49 @@ func (s *Store) MarkRan(ctx context.Context, messageID string) (bool, error) {
 	return ok, err
 }
 
+// MarkAdmitted settles the outstanding delivery of messageID: a turn admitted
+// its message to the target's log, so no disposal can discard it any more and
+// its row is history, pruned to the bounds. An enqueued row moves to ran.
+// False when the delivery was not outstanding.
+func (s *Store) MarkAdmitted(ctx context.Context, messageID string) (bool, error) {
+	var ok bool
+	err := s.home.WriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE schedule_deliveries SET state = 'ran', waiting = ''
+			WHERE message_id = ? AND waiting = 'open'`, messageID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if ok = n == 1; err != nil || !ok {
+			return err
+		}
+		_, err = bump(ctx, tx)
+		return err
+	})
+	return ok, err
+}
+
+// outstanding is the message ids of every outstanding delivery.
+func (s *Store) outstanding(ctx context.Context) ([]string, error) {
+	var out []string
+	err := s.home.ReadTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT message_id FROM schedule_deliveries WHERE waiting = 'open'`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			out = append(out, id)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
 // MarkDiscarded moves the enqueued or ran delivery of messageID to discarded
 // with cause (written ahead of its receipt, as MarkRan). A discard by disposal
 // (agent.CauseUnadmitted: a turn claimed the message and ended before it ran)
@@ -58,7 +101,7 @@ func (s *Store) MarkDiscarded(ctx context.Context, messageID, cause string, now 
 	err := s.home.WriteTx(ctx, func(tx *sql.Tx) error {
 		var id ID
 		var occ, target string
-		err := tx.QueryRowContext(ctx, `UPDATE schedule_deliveries SET state = 'discarded', cause = ?
+		err := tx.QueryRowContext(ctx, `UPDATE schedule_deliveries SET state = 'discarded', cause = ?, waiting = ''
 			WHERE message_id = ? AND state IN ('enqueued', 'ran') RETURNING schedule_id, occurrence, target_session`,
 			cause, messageID).Scan(&id, &occ, &target)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -204,13 +247,15 @@ func (t *turns) sent(l agent.List, m agent.InboxMessage) {
 	t.lists[m.ID] = l
 }
 
-func (t *turns) claimed(in *agent.Inbox, ms []agent.InboxMessage) {
+// claimed records the schedule messages ms of in's claim; a claim that opens
+// a new turn ends the previous one and returns what that turn consumed.
+func (t *turns) claimed(in *agent.Inbox, ms []agent.InboxMessage) (ended []string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, m := range ms {
 		// An unknown list is taken as a new turn, as tools.Turns does.
 		if l, known := t.lists[m.ID]; !known || l == agent.ListNextTurn {
-			t.endLocked(in)
+			ended = t.endLocked(in)
 			break
 		}
 	}
@@ -221,19 +266,22 @@ func (t *turns) claimed(in *agent.Inbox, ms []agent.InboxMessage) {
 			t.by[m.ID] = in
 		}
 	}
+	return ended
 }
 
-func (t *turns) endLocked(in *agent.Inbox) {
-	for _, id := range t.open[in] {
+func (t *turns) endLocked(in *agent.Inbox) []string {
+	ids := t.open[in]
+	for _, id := range ids {
 		delete(t.by, id)
 	}
 	delete(t.open, in)
+	return ids
 }
 
-func (t *turns) forget(in *agent.Inbox) {
+func (t *turns) forget(in *agent.Inbox) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.endLocked(in)
+	return t.endLocked(in)
 }
 
 // consuming: the open turn of an inbox this process watches consumed msg.
@@ -314,7 +362,11 @@ func (s *Service) Edit(ctx context.Context, by Caller, r EditRequest) (Schedule,
 // Observe follows in, the inbox of an agent this process runs: a claimed
 // schedule message marks its delivery ran, and one found discarded when the
 // inbox opened (its turn ended before it ran) marks it discarded, due again
-// under the next generation. stop ends the claim watch.
+// under the next generation. An outstanding delivery whose message a turn
+// admitted is settled (MarkAdmitted): at open, and when its consuming turn
+// ends (the next turn opens, or the watch stops after the driver closed). A
+// claimed message not admitted stays outstanding until a reopen reports it
+// discarded. stop ends the claim watch.
 func (s *Service) Observe(ctx context.Context, in *agent.Inbox) (stop func()) {
 	requeued := false
 	for _, d := range in.Discarded() {
@@ -330,6 +382,11 @@ func (s *Service) Observe(ctx context.Context, in *agent.Inbox) (stop func()) {
 	if requeued {
 		s.Wake()
 	}
+	if ids, err := s.store.outstanding(ctx); err != nil {
+		slog.Warn("schedule: reading outstanding deliveries", "err", err)
+	} else {
+		s.admitted(ctx, in, ids)
+	}
 	for _, l := range []agent.List{agent.ListNextTurn, agent.ListNextStep} {
 		for _, m := range in.Pending(l) {
 			s.turns.sent(l, m)
@@ -337,7 +394,7 @@ func (s *Service) Observe(ctx context.Context, in *agent.Inbox) (stop func()) {
 	}
 	stopSend := in.OnSend(s.turns.sent)
 	stopClaim := in.OnClaim(func(ms []agent.InboxMessage) {
-		s.turns.claimed(in, ms)
+		ended := s.turns.claimed(in, ms)
 		for _, m := range ms {
 			if m.Source != SourceSchedule {
 				continue
@@ -346,8 +403,26 @@ func (s *Service) Observe(ctx context.Context, in *agent.Inbox) (stop func()) {
 				slog.Warn("schedule: recording a claimed occurrence", "message", m.ID, "err", err)
 			}
 		}
+		s.admitted(context.WithoutCancel(ctx), in, ended)
 	})
-	return func() { stopSend(); stopClaim(); s.turns.forget(in) }
+	return func() {
+		stopSend()
+		stopClaim()
+		s.admitted(context.WithoutCancel(ctx), in, s.turns.forget(in))
+	}
+}
+
+// admitted marks admitted each of ids that in's log shows a turn admitted.
+func (s *Service) admitted(ctx context.Context, in *agent.Inbox, ids []string) {
+	for _, id := range ids {
+		ok, err := in.Admitted(ctx, id)
+		if err == nil && ok {
+			_, err = s.store.MarkAdmitted(ctx, id)
+		}
+		if err != nil {
+			slog.Warn("schedule: settling an admitted occurrence", "message", id, "err", err)
+		}
+	}
 }
 
 // Withdraw implements Withdrawer: through the live agent's inbox, or under
