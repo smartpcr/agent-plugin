@@ -19,5 +19,6 @@ Guidance:
   second read-only copy after recalculating.
 - Keep the existing sheets, names, number formats and column widths; add
   new data next to them rather than rewriting the sheet.
-- To look at a sheet, render it with `office_render` (`sheet` picks the
-  worksheet); to hand one sheet over as data, convert it to `csv`.
+- To look at a workbook, render its printed pages with `office_render`; it
+  cannot pick one worksheet or a cell range yet. To read or hand over one
+  sheet as data, convert it to `csv` with `sheet` set.

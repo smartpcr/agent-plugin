@@ -40,3 +40,10 @@
       name: skill.filesystem
     - id: skill.office
       name: skill.office
+    # Office documents (C142, DH-D-MEDIA-1/-2): the operator's LibreOffice as the
+    # engine and the bounded office service over it. Nothing starts at boot; with
+    # no LibreOffice installed the service answers office/unavailable.
+    - id: office.libreoffice
+      name: office.libreoffice
+    - id: office.service
+      name: office.service

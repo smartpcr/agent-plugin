@@ -87,6 +87,11 @@ type Options struct {
 	// Engine is the LibreOffice engine; nil answers office/unavailable for every
 	// operation that needs one.
 	Engine office.Engine
+	// Engines, when set, is read at each call instead of Engine: the engine
+	// currently bound (nil when none is), so an engine loaded after the service,
+	// or replaced or unloaded while it runs, is what the next call sees. A call
+	// keeps the engine it started with until it is answered.
+	Engines func() office.Engine
 	// Dir is the process's run directory: job scratch directories and the cache
 	// live under it.
 	Dir string
@@ -99,13 +104,14 @@ type Options struct {
 
 // Service is the office.Service.
 type Service struct {
-	cfg  Config
-	eng  office.Engine
-	rast office.Rasterizer
-	dir  string
-	ctx  context.Context // the service's fiber; every job derives from it
-	stop context.CancelCauseFunc
-	runs chan struct{} // MaxConcurrent run tokens
+	cfg     Config
+	eng     office.Engine
+	engines func() office.Engine
+	rast    office.Rasterizer
+	dir     string
+	ctx     context.Context // the service's fiber; every job derives from it
+	stop    context.CancelCauseFunc
+	runs    chan struct{} // MaxConcurrent run tokens
 	// wg counts admitted callers and running jobs; Close waits for both.
 	wg    sync.WaitGroup
 	fonts *fonts
@@ -148,7 +154,7 @@ func New(o Options) (*Service, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	ctx, stop := context.WithCancelCause(context.Background())
-	return &Service{cfg: cfg, eng: o.Engine, rast: o.Rasterizer, dir: o.Dir, ctx: ctx, stop: stop,
+	return &Service{cfg: cfg, eng: o.Engine, engines: o.Engines, rast: o.Rasterizer, dir: o.Dir, ctx: ctx, stop: stop,
 		runs: make(chan struct{}, cfg.MaxConcurrent), jobs: map[string]*job{},
 		lru: list.New(), cached: map[string]*list.Element{}, index: map[indexKey]string{},
 		fonts: &fonts{dirs: cfg.FontDirs}, log: log}, nil
@@ -170,10 +176,22 @@ func (s *Service) Close() error {
 
 // Status is the engine's status; missing when no engine is loaded.
 func (s *Service) Status() office.Status {
-	if s.eng == nil {
+	return statusOf(s.engine())
+}
+
+func statusOf(eng office.Engine) office.Status {
+	if eng == nil {
 		return office.Status{State: office.StateMissing, Reason: "is not configured: no office.libreoffice component is loaded"}
 	}
-	return s.eng.Status()
+	return eng.Status()
+}
+
+// engine is the engine bound now: Engines' answer when it is set, else Engine.
+func (s *Service) engine() office.Engine {
+	if s.engines != nil {
+		return s.engines()
+	}
+	return s.eng
 }
 
 // PDF renders src to PDF; a PDF source is returned as checked, with no engine.
@@ -257,8 +275,9 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 		return nil, herr.Newf(office.ReasonInvalidRequest, "cannot %s %q: the source cannot be opened", op, name)
 	}
 	noEngine := op == "render" && src.Ext == office.FormatPDF
-	if !noEngine && s.eng == nil {
-		return nil, office.Unavailable(op, name, s.Status())
+	eng := s.engine()
+	if !noEngine && eng == nil {
+		return nil, office.Unavailable(op, name, statusOf(nil))
 	}
 	if src.Size > s.cfg.MaxInputBytes {
 		return nil, herr.Newf(office.ReasonInputTooLarge, "cannot %s %q: %d bytes is over the %d-byte input limit", op, name, src.Size, s.cfg.MaxInputBytes)
@@ -273,7 +292,7 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer context.AfterFunc(s.ctx, func() { cancel(context.Cause(s.ctx)) })()
-	st := s.current(ctx)
+	st := current(ctx, eng)
 	if err := ctx.Err(); err != nil {
 		return nil, context.Cause(ctx)
 	}
@@ -337,7 +356,11 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 		s.mu.Unlock()
 		os.RemoveAll(scratch)
 	} else {
-		j = s.start(key, op, name, scratch, in, src.Ext, t, noEngine)
+		run := eng
+		if noEngine {
+			run = nil
+		}
+		j = s.start(key, op, name, scratch, in, src.Ext, t, run)
 		s.mu.Unlock()
 	}
 	return s.wait(ctx, j)
@@ -374,11 +397,11 @@ func (s *Service) leave(size int64) {
 
 // current is the engine's status, probed again when the engine's last probe is
 // older than its reprobe interval, so a cache hit sees an upgrade or removal.
-func (s *Service) current(ctx context.Context) office.Status {
-	if s.eng == nil {
-		return s.Status()
+func current(ctx context.Context, eng office.Engine) office.Status {
+	if eng == nil {
+		return statusOf(nil)
 	}
-	return s.eng.Current(ctx)
+	return eng.Current(ctx)
 }
 
 // generation names the engine a result is made by; a change drops the cache

@@ -575,19 +575,19 @@ storyId: "harness:DSH-M4"
 ## Stage 6.7: Office Documents through LibreOffice
 
 ### Implementation Steps
-- [ ] 36.1 DH-D-MEDIA-1 (C142): `internal/media/office` and `office/core` -- bounded, shared, cached document operations.
-- [ ] 36.2 DH-D-MEDIA-2 (C142): `office/soffice` discovers operator-installed LibreOffice (`office.StatusChanged`), checks the minimum version and runs it headless under confinement through `world/subprocess` with a bounded output tail; missing LibreOffice is a typed refusal (M4-C-17).
-- [ ] 36.3 DH-D-MEDIA-3 and 36.4 DH-D-MEDIA-4 (C142): `office/raster` page images within fixed limits (no PDF rasteriser, owner default) and the three office tools in `office/tools`.
-- [ ] 36.5 close H-11: ship the Office skills through `context/skill/office` with rewritten skill text (M4-C-10); add `service:fake-soffice`; record `evidence/DH-S-36.md` and set DH-S-36 `built`.
+- [x] 36.1 DH-D-MEDIA-1 (C142): `internal/media/office` and `office/core` -- bounded, shared, cached document operations.
+- [x] 36.2 DH-D-MEDIA-2 (C142): `office/soffice` discovers operator-installed LibreOffice (`office.StatusChanged`), checks the minimum version and runs it headless under confinement through `world/subprocess` with a bounded output tail; missing LibreOffice is a typed refusal (M4-C-17).
+- [x] 36.3 DH-D-MEDIA-3 and 36.4 DH-D-MEDIA-4 (C142): `office/raster` page images within fixed limits (no PDF rasteriser, owner default) and the three office tools in `office/tools`.
+- [x] 36.5 close H-11: ship the Office skills through `context/skill/office` with rewritten skill text (M4-C-10); add `service:fake-soffice`; record `evidence/DH-S-36.md` and set DH-S-36 `built`.
 
 ### Dependencies
 - phase-core-session-and-context-parity/stage-skills-and-skill-catalogue
 - phase-connectors-plugins-credentials-and-operations/stage-plugin-host-manager-and-plugin-guarded-batch
 
 ### Test Scenarios
-- [ ] Scenario: Missing LibreOffice is a typed refusal -- Given no `soffice` on PATH, When an office tool runs, Then it returns `unavailable` naming `soffice` and status `missing` is published [proof: in-process; deps: none -- PATH lookup seam]
-- [ ] Scenario: Fake soffice conversion handled -- Given the fake soffice that answers `--version` and writes a fixed PDF, When a DOCX is converted, Then the result file equals the fake's PDF, the process tree is gone after the call and the tail is bounded (TC-23) [proof: service:fake-soffice; deps: test binary built into `t.TempDir()`]
-- [ ] Scenario: Office skills ship with the binary -- Given the binary skill provider, When the catalogue is built, Then the Office skills are listed with text equal to `testdata/skill/office.golden` and H-11 is closed in the register [proof: golden; deps: committed skill golden]
+- [x] Scenario: Missing LibreOffice is a typed refusal -- Given no `soffice` on PATH, When an office tool runs, Then it returns `unavailable` naming `soffice` and status `missing` is published [proof: in-process; deps: none -- PATH lookup seam]
+- [x] Scenario: Fake soffice conversion handled -- Given the fake soffice that answers `--version` and writes a fixed PDF, When a DOCX is converted, Then the result file equals the fake's PDF, the process tree is gone after the call and the tail is bounded (TC-23) [proof: service:fake-soffice; deps: test binary built into `t.TempDir()`]
+- [x] Scenario: Office skills ship with the binary -- Given the binary skill provider, When the catalogue is built, Then the Office skills are listed with text equal to `testdata/skill/office.golden` and H-11 is closed in the register [proof: golden; deps: committed skill golden]
 
 ## Stage 6.8: ACP Protocol Reference and Presets
 

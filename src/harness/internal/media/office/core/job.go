@@ -36,8 +36,9 @@ type job struct {
 	err      error
 }
 
-// start registers and launches the job for key; s.mu is held.
-func (s *Service) start(key, op, name, scratch, in string, ext office.Format, t office.Target, noEngine bool) *job {
+// start registers and launches the job for key; s.mu is held. eng runs it; nil
+// passes the source through as is (a PDF rendered to PDF).
+func (s *Service) start(key, op, name, scratch, in string, ext office.Format, t office.Target, eng office.Engine) *job {
 	ctx, cancel := context.WithCancelCause(s.ctx)
 	j := &job{key: key, ctx: ctx, cancel: cancel, readers: 1, done: make(chan struct{})}
 	s.jobs[key] = j
@@ -45,7 +46,7 @@ func (s *Service) start(key, op, name, scratch, in string, ext office.Format, t 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		e, err := s.execute(j.ctx, key, op, name, in, ext, t, noEngine)
+		e, err := s.execute(j.ctx, key, op, name, in, ext, t, eng)
 		// The scratch directory is gone before any reader is answered.
 		os.RemoveAll(scratch)
 		s.mu.Lock()
@@ -105,7 +106,7 @@ func (s *Service) wait(ctx context.Context, j *job) (office.Result, error) {
 
 // execute waits up to QueueWait for a run token, runs the operation and keeps
 // its checked output.
-func (s *Service) execute(ctx context.Context, key, op, name, in string, ext office.Format, t office.Target, noEngine bool) (*entry, error) {
+func (s *Service) execute(ctx context.Context, key, op, name, in string, ext office.Format, t office.Target, eng office.Engine) (*entry, error) {
 	timer := time.NewTimer(s.cfg.QueueWait)
 	defer timer.Stop()
 	var err error
@@ -126,14 +127,14 @@ func (s *Service) execute(ctx context.Context, key, op, name, in string, ext off
 
 	out := filepath.Join(filepath.Dir(in), "result."+string(t.Format))
 	switch {
-	case noEngine:
+	case eng == nil:
 		err = copyFile(in, out)
 	case op == "render":
-		err = s.eng.ToPDF(ctx, in, out)
+		err = eng.ToPDF(ctx, in, out)
 	case op == "convert":
-		err = s.eng.Convert(ctx, in, out, t.Format, t.Sheet)
+		err = eng.Convert(ctx, in, out, t.Format, t.Sheet)
 	default:
-		err = s.eng.Recalculate(ctx, in, out, t.Format)
+		err = eng.Recalculate(ctx, in, out, t.Format)
 	}
 	if err != nil {
 		return nil, err
@@ -141,6 +142,9 @@ func (s *Service) execute(ctx context.Context, key, op, name, in string, ext off
 	e, err := s.keep(out, key, op, name, t.Format)
 	if err != nil {
 		return nil, err
+	}
+	if eng != nil {
+		e.engine = eng.Info()
 	}
 	requested, rerr := requestedFonts(in, ext)
 	missing, ferr := s.fonts.missing(requested)
@@ -178,9 +182,6 @@ func (s *Service) keep(out, key, op, name string, f office.Format) (*entry, erro
 			return nil, herr.Newf(reason, "cannot %s %q: the page tree of the PDF cannot be read: %v", op, name, err)
 		}
 		e.pages = n
-	}
-	if s.eng != nil {
-		e.engine = s.eng.Info()
 	}
 	sum := sha256.Sum256([]byte(key))
 	// Each kept file has its own name: an evicted entry still held must not share

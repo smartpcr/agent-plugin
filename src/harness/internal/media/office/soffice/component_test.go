@@ -1,6 +1,7 @@
 package soffice_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -109,6 +110,64 @@ func TestComponentsWithoutLibreOffice(t *testing.T) {
 	engine.Dispose()
 	if left, _ := os.ReadDir(filepath.Join(layout.Run(), "office")); len(left) != 0 {
 		t.Fatalf("unloading left %d run directories", len(left))
+	}
+}
+
+// office.service loaded before any engine, then an engine loaded, unloaded and
+// replaced: each call uses the engine bound at that moment, so the mounting
+// order does not matter and an unloaded engine is never kept.
+func TestServiceFollowsTheBoundEngine(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	// The operator's explicit choice to run LibreOffice unconfined
+	// (confinement: off) needs the resolver to allow the office helper kind.
+	_, err := sandbox.ResolverKey.Provide(root, sandbox.Resolver(&sandboxtest.Resolver{UnconfinedKinds: []string{"office"}}))
+	must(t, err)
+	_, err = sandbox.ServiceKey.Provide(root, sandbox.Service(noSeam{}))
+	must(t, err)
+	use := func(c *cordis.Component, cfg any) *cordis.Fiber {
+		f, err := root.Use(c, cfg)
+		if err == nil {
+			err = f.Wait()
+		}
+		must(t, err)
+		return f
+	}
+	use(core.Component, core.Config{})
+	s, err := office.Key.Get(root)
+	must(t, err)
+
+	var doc bytes.Buffer
+	zw := zip.NewWriter(&doc)
+	w, _ := zw.Create("word/document.xml")
+	w.Write([]byte("<w:document/>"))
+	zw.Close()
+	src := office.Source{Key: "report.docx", Ext: office.FormatDOCX, Size: int64(doc.Len()),
+		Open: func(context.Context) (io.ReadCloser, fs.Version, error) {
+			return io.NopCloser(bytes.NewReader(doc.Bytes())), fs.Version{}, nil
+		}}
+	refused := func(want string) {
+		t.Helper()
+		if _, err := s.PDF(t.Context(), src); herr.Kind(err) != office.ReasonUnavailable || !strings.Contains(err.Error(), want) {
+			t.Fatalf("PDF = %v, want %s saying %q", err, office.ReasonUnavailable, want)
+		}
+		if st := s.Status(); st.State == office.StateAvailable {
+			t.Fatalf("Status = %+v with no usable engine", st)
+		}
+	}
+	refused("no office.libreoffice component is loaded")
+
+	missing := use(soffice.Component, soffice.Config{Path: filepath.Join(t.TempDir(), "soffice")})
+	refused("LibreOffice was not found")
+	missing.Dispose()
+	refused("no office.libreoffice component is loaded")
+
+	use(soffice.Component, soffice.Config{Path: fakesoffice.Build(t), Confinement: "off"})
+	r, err := s.PDF(t.Context(), src)
+	must(t, err)
+	defer r.Release()
+	if r.Pages() == 0 || r.Engine().Version == "" {
+		t.Fatalf("the replacing engine's result: %d pages, engine %+v", r.Pages(), r.Engine())
 	}
 }
 
