@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Batch is one guarded step of a harness:DSH-M4 build stage (impl.md 27.8, 27.9, 28.3, 30.8):
+// Batch is one guarded step of a harness:DSH-M4 build stage (impl.md 27.8, 27.9, 28.3, 30.8, 34.9):
 // the scenarios it runs, the lanes that run it, and what its run checks besides
 // the scenarios' own verdicts. "harness-gate guarded --batch <step>" runs one.
 type Batch struct {
@@ -70,6 +70,21 @@ var Batches = map[string]Batch{
 		ACLInput:    "DSH_SCENARIO_SANDBOX4_ROOTS",
 		ACLDirs:     2,
 	},
+	"28.3": {
+		Step: "28.3", Story: M4Story, Stage: "DH-S-28",
+		IDs:          []string{"DH-E-SANDBOX-6", "DH-E-FS-5", "DH-E-STORAGE-4"},
+		Lanes:        []Lane{WSL},
+		Environment:  "E3 ssh scratch account",
+		SSHHostInput: "DSH_SSH_HOST_ALIAS",
+	},
+	// Stage 4.4: two real dsh processes on one ext4 scratch home deliver a due
+	// schedule once across the death of its deliverer (e2e-scenarios.md Phase 7).
+	"30.8": {
+		Step: "30.8", Story: M4Story, Stage: "DH-S-30",
+		IDs:         []string{"DH-E-JOBS-2"},
+		Lanes:       []Lane{WSL},
+		Environment: "scratch home",
+	},
 	// DH-E-BOOT-3 drives dsh web and the plugin commands on Linux: the WSL lane
 	// only (implementation-plan Stage 6.4, step 34.9).
 	"34.9": {
@@ -78,6 +93,30 @@ var Batches = map[string]Batch{
 		Lanes:       []Lane{WSL},
 		Environment: "scratch plugin directory and home",
 	},
+}
+
+// Known lists the batch steps, sorted, for usage text.
+func Known() string {
+	var known []string
+	for k := range Batches {
+		known = append(known, k)
+	}
+	slices.Sort(known)
+	return strings.Join(known, ", ")
+}
+
+// SSHAlias checks the SSHHostInput value: one ssh alias, not empty, not starting
+// with "-" (it would read as an option) and with no space or control character.
+func (b Batch) SSHAlias(value string) (string, error) {
+	switch {
+	case value == "":
+		return "", fmt.Errorf("%s is unset; batch %s needs the scratch account's ssh alias", b.SSHHostInput, b.Step)
+	case strings.HasPrefix(value, "-"):
+		return "", fmt.Errorf("%s=%q starts with \"-\"; it must be an ssh alias", b.SSHHostInput, value)
+	case strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		return "", fmt.Errorf("%s=%q holds a space or control character; it must be one ssh alias", b.SSHHostInput, value)
+	}
+	return value, nil
 }
 
 // ParseBatch reads a --batch value.
