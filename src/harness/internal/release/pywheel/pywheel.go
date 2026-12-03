@@ -5,7 +5,7 @@
 // The bytes depend only on the inputs: entries are sorted, every timestamp is fixed
 // and every file mode is set, so the same binary, sources and version give the same
 // SHA-256. The writer refuses a binary whose header names another operating system
-// or CPU than its target, a macOS tag older than the minimum the binary declares, a
+// or CPU than its target, a dynamically linked Linux binary, a macOS tag older than the minimum the binary declares, a
 // wheel over the index's size limit and a version that is not valid in Python's
 // scheme; it reads its output back and checks RECORD before it returns.
 package pywheel
@@ -124,7 +124,8 @@ func FileName(t Target, pyVersion string) string {
 }
 
 // CheckBinary refuses a binary whose header names another operating system or CPU
-// than t, or (macOS) declares a newer minimum system than t's tags promise.
+// than t, (Linux) is dynamically linked and so cannot honour the manylinux and
+// musllinux tags, or (macOS) declares a newer minimum system than t's tags promise.
 func CheckBinary(t Target, data []byte) error {
 	r := bytes.NewReader(data)
 	switch t.GOOS {
@@ -136,6 +137,20 @@ func CheckBinary(t Target, data []byte) error {
 		want := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[t.GOARCH]
 		if f.Machine != want {
 			return fmt.Errorf("pywheel: %s wants an ELF binary for %v, the header says %v", t.Name, want, f.Machine)
+		}
+		// The manylinux and musllinux tags hold only for a static binary: one that
+		// names no program interpreter and needs no shared library.
+		for _, p := range f.Progs {
+			if p.Type == elf.PT_INTERP {
+				return fmt.Errorf("pywheel: %s wants a static ELF binary (build with CGO_ENABLED=0), the header names a program interpreter", t.Name)
+			}
+		}
+		libs, err := f.ImportedLibraries()
+		if err != nil {
+			return fmt.Errorf("pywheel: %s: reading the ELF dynamic section: %v", t.Name, err)
+		}
+		if len(libs) > 0 {
+			return fmt.Errorf("pywheel: %s wants a static ELF binary (build with CGO_ENABLED=0), the header needs %s", t.Name, strings.Join(libs, ", "))
 		}
 	case "windows":
 		f, err := pe.NewFile(r)
