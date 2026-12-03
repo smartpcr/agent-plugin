@@ -93,6 +93,10 @@ type Driver struct {
 	// Hold reports that ref may not start a round now (plan mode is on, or a
 	// subagent has not settled); nil holds nothing.
 	Hold func(agent.Ref) bool
+	// Busy reports that ref's agent is not idle: a round prompt it has
+	// claimed is then still in flight, though not yet admitted to the goal
+	// fold; nil reports never busy.
+	Busy func(agent.Ref) bool
 	// Kick asks for Idle of ref again later (after a retry back-off or an
 	// arming change); nil leaves it to the next idle notice.
 	Kick func(agent.Ref)
@@ -349,6 +353,21 @@ func (d *Driver) Idle(ctx context.Context, ref agent.Ref) (Outcome, error) {
 	if d.closed() {
 		return Nothing, nil
 	}
+	in := d.inboxes(ref)
+	// The round prompt still queued, or claimed by a turn that is still open,
+	// is in flight: the fold counts its round only once the turn admits it,
+	// so this is checked before the goal is read, and Idle waits for the end
+	// of the turn that claims it.
+	var inflight bool
+	if in != nil {
+		d.mu.Lock()
+		var id string
+		if t := d.tracks[ref]; t != nil {
+			id = t.queued
+		}
+		d.mu.Unlock()
+		inflight = id != "" && (queued(in, id) || (d.Busy != nil && d.Busy(ref)))
+	}
 	v, ok, err := d.svc.Get(ctx, ref)
 	if err != nil {
 		return Nothing, err
@@ -356,9 +375,11 @@ func (d *Driver) Idle(ctx context.Context, ref agent.Ref) (Outcome, error) {
 	if !ok || v.Phase != goal.PhaseActive || !v.Armed || v.InRound {
 		return Nothing, nil
 	}
-	in := d.inboxes(ref)
 	if in == nil {
 		return Nothing, nil
+	}
+	if inflight {
+		return Waiting, nil
 	}
 	d.mu.Lock()
 	t := d.trackLocked(ref)
