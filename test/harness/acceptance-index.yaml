@@ -515,12 +515,16 @@ stages:
     - id: DH-E-LLM-4
       authored: DH-S-32
       credential: none
+    # Authored in DH-S-31 (step 31.4): workflow_scenario_test.go; run in DH-S-32.
     - id: DH-E-PTC-1
-      authored: DH-S-32
+      authored: DH-S-31
       credential: claude-session
+      requires: [DH-S-31]
+    # Authored in DH-S-31 (step 31.4): workflow_scenario_test.go; run in DH-S-32.
     - id: DH-E-PTC-5
-      authored: DH-S-32
+      authored: DH-S-31
       credential: claude-session
+      requires: [DH-S-31]
     - id: DH-E-SUBAGENT-1
       authored: DH-S-32
       credential: claude-session

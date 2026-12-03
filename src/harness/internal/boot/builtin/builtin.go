@@ -26,6 +26,8 @@ import (
 	subagenttools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	teamtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools"
+	workflowengine "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine"
+	workflowtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
@@ -268,6 +270,13 @@ func Team() []catalog.Item {
 	return []catalog.Item{team.Item(), teamtools.Item()}
 }
 
+// Workflow is the workflow family's items (A11): the foreground workflow engine
+// (DH-D-PTC-2), the workflow tool and workflow_agent over it; optional.yml
+// covers them until a shipped preset mounts them.
+func Workflow() []catalog.Item {
+	return []catalog.Item{workflowengine.Item(), workflowtools.Item(), workflowtools.AgentItem()}
+}
+
 // LLM is the llm family's items: the runtime, the claude-code and DeepSeek route
 // items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),
 // which `dsh headless --replay` inserts; no shipped profile mounts any of them.
@@ -379,7 +388,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Context(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Web(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Web(), Program(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

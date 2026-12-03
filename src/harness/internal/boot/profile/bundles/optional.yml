@@ -97,6 +97,25 @@
   owner: A12
   reason: >-
     Preset child over team.board; mounted once the shipped presets layer lands.
+# workflow.engine (DH-D-PTC-2) runs a foreground workflow as one supervised,
+# sandboxed process; workflow.tools (DH-D-PTC-4) is the `workflow` tool over it,
+# workflow.agent is `workflow_agent` over it and subagent.manager, and no shipped
+# preset carries them yet.
+- name: workflow.agent
+  owner: A11
+  reason: >-
+    Over subagent.manager, which is opt-in; mounted by a layer that turns
+    delegation and workflows on until the shipped presets layer carries it.
+- name: workflow.engine
+  owner: A11
+  reason: >-
+    Serves the workflow tools only; mounted by a layer that turns workflows on
+    until the shipped presets layer carries them.
+- name: workflow.tools
+  owner: A11
+  reason: >-
+    Preset child over workflow.engine; mounted once the shipped presets layer
+    carries it.
 # tool.ask-user (interaction-credentials.md §5) is ask_user_question, the model's
 # question to the operator over human.question (C1's ui.interaction.questions);
 # the headless and acp bundles strip it from the shipped presets, and until the
