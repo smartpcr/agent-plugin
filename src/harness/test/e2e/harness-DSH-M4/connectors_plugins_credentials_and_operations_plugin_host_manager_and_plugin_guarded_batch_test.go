@@ -42,22 +42,32 @@ import (
 	"github.com/cucumber/godog"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	sandboxlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
 )
 
 // phmDshPackage is the release dsh the dsh-process steps run.
@@ -100,8 +110,7 @@ type phmState struct {
 	src     string
 	digest  string
 	grants  []plugin.Capability
-	mgr     *host.Manager
-	reg     *skill.Service
+	web     *phmBooted
 	cat     skill.Catalogue
 	invRows inventory.Plugins
 	desc    []plugin.Descriptor
@@ -369,6 +378,187 @@ func (phmTrustedSeam) Prepare(context.Context, sandbox.Policy, []string) (sandbo
 	return sandbox.Trusted("e2e: the stub plugin, built by the suite"), nil
 }
 
+// phmCaller is the agent the scenarios' tool calls are made for.
+var phmCaller = agent.Ref{Session: session.ID("phm-e2e"), Incarnation: 1}
+
+// phmAllowOnce is the operator's channel: it allows each call it is asked about once.
+type phmAllowOnce struct{ reg human.Registry }
+
+func (a phmAllowOnce) Deliver(_ context.Context, it human.Item) error {
+	go func() {
+		_ = a.reg.Answer(context.Background(), human.Actor{Channel: "x.operator", Name: "op"}, it.ID, human.Answer{Outcome: human.OutcomeAllowedOnce})
+	}()
+	return nil
+}
+func (phmAllowOnce) Withdraw(human.ID, human.Reason) {}
+
+// phmDiscard is a session log keeping nothing.
+type phmDiscard struct{}
+
+func (phmDiscard) Append(context.Context, event.Draft) (event.Receipt, error) {
+	return event.Receipt{Seq: 1}, nil
+}
+func (phmDiscard) Flush(context.Context) (event.Offset, error) { return event.Seq(1), nil }
+
+// The real sandbox.local starts each confined child as `<running binary>
+// sandbox-launch ...`, as cmd/dsh serves it before anything boots. In this
+// package the running binary is the test binary, so it serves the stage the
+// same way; any other invocation returns at once. An init, not a TestMain, so
+// the sibling stages sharing this package keep theirs free.
+func init() {
+	if code, ok := sandboxlaunch.ServeIfAsked(os.Args[1:], os.Stderr); ok {
+		os.Exit(code)
+	}
+}
+
+// phmBooted is a dsh web host running in this process through boot.Process --
+// the launch path `dsh web` runs -- with the services its own composed tree
+// provides, as a probe in its plugins group sees them.
+type phmBooted struct {
+	tools   tools.Service
+	plugins plugin.Service
+	skills  skill.Registry
+	inv     inventory.Inventory
+	stderr  phmBuf
+	stop    func() error
+}
+
+// phmBootWeb boots the shipped web profile on homeDir, whose profile layer dsh
+// plugin add wrote. The overlay adds only a keyless model route, a free port, no
+// browser and the probe; trusted replaces sandbox.local by a seam that plans each
+// start trusted, for a host (Windows) with no passing sandbox backend.
+func phmBootWeb(t testing.TB, homeDir string, trusted bool) (*phmBooted, error) {
+	var def profile.Definition
+	for _, d := range profile.Definitions() {
+		if d.Name == profile.Web {
+			def = d
+		}
+	}
+	def.Reload = 20 * time.Millisecond
+	b := &phmBooted{}
+	found := make(chan struct{}, 1)
+	probe := catalog.Item{Name: "x.phm-probe", Component: cordis.Define("x.phm-probe", func(c *cordis.Context, _ cordis.None) error {
+		var err error
+		if b.tools, err = tools.Key.Get(c); err != nil {
+			return err
+		}
+		if b.plugins, err = plugin.Key.Get(c); err != nil {
+			return err
+		}
+		if b.skills, err = skill.Key.Get(c); err != nil {
+			return err
+		}
+		if b.inv, err = inventory.Key.Get(c); err != nil {
+			return err
+		}
+		reg, err := human.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		if _, err := reg.RegisterAnswerer(c, "x.operator", phmAllowOnce{reg}); err != nil {
+			return err
+		}
+		if _, err := reg.Bind(c, phmCaller, human.Binding{Channel: "x.operator"}); err != nil {
+			return err
+		}
+		select {
+		case found <- struct{}{}:
+		default:
+		}
+		return nil
+	}, cordis.WithInject(tools.Key.Name(), plugin.Key.Name(), skill.Key.Name(), inventory.Key.Name(), human.Key.Name()))}
+	route := catalog.Item{Name: "x.route", Component: cordis.Define("x.route", func(c *cordis.Context, _ cordis.None) error {
+		rt, err := llm.RuntimeKey.Get(c)
+		if err != nil {
+			return err
+		}
+		_, err = c.Effect("x.route", func() (cordis.Disposer, error) {
+			reg, err := rt.Register("x.route", llm.Route{ID: vocab.RouteID("fake"), Models: []llm.Model{{Name: fakemodel.ModelName}},
+				Adapter: fakemodel.NewAdapter(fakemodel.NewTransport(t))})
+			if err != nil {
+				return nil, err
+			}
+			return func() error { reg.Close(); return nil }, nil
+		})
+		return err
+	}, cordis.WithInject(llm.RuntimeKey.Name()))}
+	items := []catalog.Item{probe, route}
+	overlay := "- insert:\n    - id: route\n      name: x.route\n" +
+		"- id: host.listen\n  name: host.listen\n  merge:\n    port: 0\n" +
+		"- id: host.launch\n  name: host.launch\n  merge:\n    open: false\n    print: false\n" +
+		"- id: plugins\n  insert:\n    - id: probe\n      name: x.phm-probe\n"
+	if trusted {
+		items = append(items, catalog.Item{Name: "x.trusted-sandbox", Component: cordis.Define("x.trusted-sandbox", func(c *cordis.Context, _ cordis.None) error {
+			_, err := sandbox.ServiceKey.Provide(c, sandbox.Service(phmTrustedSeam{}))
+			return err
+		})})
+		overlay += "- id: sandbox.local\n  remove: true\n- insert:\n    - id: trusted-sandbox\n      name: x.trusted-sandbox\n"
+	}
+	overlayPath := filepath.Join(filepath.Dir(homeDir), "phm-overlay.yml")
+	if err := os.WriteFile(overlayPath, []byte(overlay), 0o600); err != nil {
+		return nil, err
+	}
+	cat, err := catalog.Build(append(builtin.Sets(), items)...)
+	if err != nil {
+		return nil, err
+	}
+	app := launch.NewApp()
+	opts := boot.Options{
+		Request: launch.Request{Args: []string{"dsh", def.Name}, Cwd: filepath.Dir(homeDir), Home: homeDir, Profile: def.Name, Overlays: []string{overlayPath}},
+		Profile: def, Catalog: cat, App: app, Stderr: &b.stderr,
+	}
+	done := make(chan int, 1)
+	go func() { done <- boot.Process(context.Background(), opts) }()
+	var once sync.Once
+	var stopErr error
+	b.stop = func() error {
+		once.Do(func() {
+			app.Stop(launch.Requested, output.OK)
+			select {
+			case status := <-done:
+				if status != output.OK {
+					stopErr = fmt.Errorf("the dsh web tree stopped with %d:\n%s", status, b.stderr.String())
+				}
+			case <-time.After(phmWithin):
+				stopErr = fmt.Errorf("the dsh web tree did not stop:\n%s", b.stderr.String())
+			}
+		})
+		return stopErr
+	}
+	select {
+	case <-app.Ready():
+	case status := <-done:
+		return nil, fmt.Errorf("dsh web ended with %d before ready:\n%s", status, b.stderr.String())
+	case <-time.After(phmWithin):
+		_ = b.stop()
+		return nil, fmt.Errorf("dsh web never reached ready:\n%s", b.stderr.String())
+	}
+	select {
+	case <-found:
+	case <-time.After(30 * time.Second):
+		_ = b.stop()
+		return nil, fmt.Errorf("no probe in the dsh web tree's plugins group:\n%s", b.stderr.String())
+	}
+	return b, nil
+}
+
+// call runs the tool name through the tree's tool pipeline for phmCaller.
+func (b *phmBooted) call(name string) (tools.Result, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), phmWithin)
+	defer cancel()
+	v, err := b.tools.Resolve(ctx, tools.Target{Agent: phmCaller})
+	if err != nil {
+		return tools.Result{}, err
+	}
+	defer v.Release()
+	res, err := b.tools.ExecuteBatch(ctx, tools.Batch{View: v, Log: phmDiscard{}, Origin: tools.OriginUser,
+		Calls: []tools.CallRequest{{ID: "c1", Name: name, Arguments: `{}`}}})
+	if err != nil {
+		return tools.Result{}, err
+	}
+	return res.Results[0], nil
+}
+
 type phmRun struct {
 	stdout, stderr string
 	code           int
@@ -464,60 +654,32 @@ func (s *phmState) dshAddsToProfile(profile string) error {
 	return nil
 }
 
-func phmSecond[T any](_ T, err error) error { return err }
-
+// hostRunsEntry boots the shipped web profile (boot.Process) on the home dsh
+// plugin add wrote: its own plugin.host runs the approved entry.
 func (s *phmState) hostRunsEntry() error {
-	root := cordis.New()
-	root.Loggers().ClearExporters()
-	s.cleanup(root.Dispose)
-	use := func(f *cordis.Fiber, err error) error {
-		if err == nil {
-			err = f.Wait()
-		}
-		return err
-	}
-	if err := use(root.Use(scope.Component, cordis.None{})); err != nil {
-		return err
-	}
-	var tab scope.Table
-	if err := use(root.Inject([]string{scope.TableKey.Name()}, func(c *cordis.Context) (err error) {
-		tab, err = scope.TableKey.Get(c)
-		return err
-	})); err != nil {
-		return err
-	}
-	svc := core.NewWith(root, tab, core.Config{Grace: time.Second, Checkpoint: checkpoint.Default{}})
-	s.reg = skill.New(skill.Default(), nil)
-	s.mgr = host.NewManager(s.home, false, "0.0.0-e2e")
-	for _, err := range []error{
-		phmSecond(tools.Key.Provide(root, svc)),
-		phmSecond(sandbox.ResolverKey.Provide(root, sandbox.Resolver(&sandboxtest.Resolver{}))),
-		phmSecond(sandbox.ServiceKey.Provide(root, sandbox.Service(phmTrustedSeam{}))),
-		phmSecond(skill.Key.Provide(root, skill.Registry(s.reg))),
-		phmSecond(plugin.Key.Provide(root, plugin.Service(s.mgr))),
-	} {
-		if err != nil {
-			return err
-		}
-	}
-	rec, err := phmListen(root)
+	b, err := phmBootWeb(phmOuterT, s.home, true)
 	if err != nil {
 		return err
 	}
-	h, err := s.mgr.Run(root, plugin.Entry{Dir: s.src, Digest: s.digest, Version: "1.0.0", Grants: s.grants})
-	if err != nil {
-		return err
+	s.cleanup(func() {
+		if err := b.stop(); err != nil {
+			phmOuterT.Error(err)
+		}
+	})
+	s.web = b
+	if err := phmWait(phmWithin, "the approved entry running in the dsh web tree", func() bool {
+		ds := b.plugins.Plugins()
+		return len(ds) == 1 && ds[0].Status.State == plugin.StateRunning && ds[0].Pid != 0
+	}); err != nil {
+		return fmt.Errorf("%v: %+v\n%s", err, b.plugins.Plugins(), b.stderr.String())
 	}
-	s.cleanup(h.Dispose)
-	s.root, s.rec = root, rec
-	_, err = rec.await(plugin.StateRunning, 30*time.Second)
-	return err
+	return nil
 }
 
 func (s *phmState) catalogueAndInventoryRead() error {
 	ctx := context.Background()
-	err := phmWait(30*time.Second, "the plugin's skill in the catalogue", func() bool {
-		cat, err := s.reg.Snapshot(ctx, skill.View{})
+	err := phmWait(30*time.Second, "the plugin's skill in the dsh web tree's catalogue", func() bool {
+		cat, err := s.web.skills.Snapshot(ctx, skill.View{})
 		if err != nil {
 			return false
 		}
@@ -525,8 +687,10 @@ func (s *phmState) catalogueAndInventoryRead() error {
 		_, ok := cat.Lookup("deploy")
 		return ok
 	})
-	s.invRows = inventory.New(s.root).Plugins()
-	s.desc = s.mgr.Plugins()
+	// The host.inventory service the web profile composes (web.yml), not one
+	// built here.
+	s.invRows = s.web.inv.Plugins()
+	s.desc = s.web.plugins.Plugins()
 	return err
 }
 
@@ -542,7 +706,7 @@ func (s *phmState) skillWithSource(name, source string) error {
 }
 
 func (s *phmState) skillBodyFromPlugin(name string) error {
-	def, err := s.reg.Load(context.Background(), skill.View{}, name, skill.ByModel)
+	def, err := s.web.skills.Load(context.Background(), skill.View{}, name, skill.ByModel)
 	if err != nil {
 		return err
 	}
@@ -602,10 +766,23 @@ func phmListed(out, id, state string) bool {
 // Scenario: Guarded DH-E-BOOT-3 lifecycle
 // ---------------------------------------------------------------------------
 
-// phmBoot3Result is what the DH-E-BOOT-3 runner reports.
+// phmBoot3Kind marks the lane's result as a keyless rehearsal of DH-E-BOOT-3:
+// the guarded record is batch 34.9's, made with a signed-in model (no replay).
+const phmBoot3Kind = "keyless-rehearsal"
+
+// phmBoot3Result is what the DH-E-BOOT-3 rehearsal runner reports.
 type phmBoot3Result struct {
+	Kind    string   `json:"kind"`
 	Verdict string   `json:"verdict"`
 	Steps   []string `json:"steps"`
+	// Greet and Relay are the answers of the granted tool and of the tool whose
+	// capability was not granted.
+	Greet string `json:"greet"`
+	Relay string `json:"relay"`
+	// Unapproved and Approved are the digests the entry ran after a restart with
+	// version 2 in the directory, before and after its digest was granted.
+	Unapproved string `json:"unapproved"`
+	Approved   string `json:"approved"`
 	// After lists the scratch root once the runner tore the run down, by path
 	// relative to it, slash-separated.
 	After []string `json:"after"`
@@ -641,7 +818,7 @@ func phmWSL(within time.Duration, argv ...string) (string, error) {
 
 func (s *phmState) batchRuns() error {
 	if s.lane == "linux" {
-		s.boot3, s.b3err = phmBoot3(phmDsh, phmStub, phmOuterT.Logf)
+		s.boot3, s.b3err = phmBoot3(phmOuterT, phmDsh, phmStub)
 		return nil
 	}
 	res, out, err := phmBoot3InWSL()
@@ -719,14 +896,80 @@ func phmBoot3InWSL() (phmBoot3Result, string, error) {
 }
 
 func (s *phmState) recordsVerdict(want string) error {
+	label := fmt.Sprintf("DH-E-BOOT-3 %s (%s lane)", s.boot3.Kind, s.lane)
 	for _, step := range s.boot3.Steps {
-		fmt.Printf("    evidence: DH-E-BOOT-3 (%s lane, keyless) %s\n", s.lane, step)
+		fmt.Printf("    evidence: %s %s\n", label, step)
 	}
-	fmt.Printf("    evidence: DH-E-BOOT-3 (%s lane, keyless) verdict %s\n", s.lane, s.boot3.Verdict)
+	fmt.Printf("    evidence: %s verdict %s\n", label, s.boot3.Verdict)
+	if s.boot3.Kind != phmBoot3Kind {
+		return fmt.Errorf("the lane reported a %q result, want the %s", s.boot3.Kind, phmBoot3Kind)
+	}
 	if s.boot3.Verdict != want {
-		return fmt.Errorf("DH-E-BOOT-3 recorded %q, want %q: %v", s.boot3.Verdict, want, s.b3err)
+		return fmt.Errorf("the DH-E-BOOT-3 rehearsal recorded %q, want %q: %v", s.boot3.Verdict, want, s.b3err)
 	}
 	return nil
+}
+
+func (s *phmState) grantedAnsweredOtherDenied() error {
+	if !strings.Contains(s.boot3.Greet, "greeting 1.0.0") {
+		return fmt.Errorf("greet answered %q, want the approved version 1's greeting", s.boot3.Greet)
+	}
+	if !strings.Contains(s.boot3.Relay, "capability-denied") {
+		return fmt.Errorf("relay answered %q, want a capability denial", s.boot3.Relay)
+	}
+	return nil
+}
+
+func (s *phmState) replacementOnlyAfterGrant() error {
+	if s.boot3.Unapproved == "" || s.boot3.Approved == "" || s.boot3.Unapproved == s.boot3.Approved {
+		return fmt.Errorf("restarts ran %q before the grant and %q after; want the approved version 1, then version 2", s.boot3.Unapproved, s.boot3.Approved)
+	}
+	return nil
+}
+
+// phmGuardedSrc is the harness gate's guarded package, relative to this
+// package's directory: where batch 34.9 and its sign-in are declared.
+var phmGuardedSrc = filepath.Join("..", "..", "..", "..", "..", "tools", "harness-gate", "guarded")
+
+// notTheGuardedRecord checks that the rehearsal does not stand in for the
+// guarded record: the gate declares batch 34.9 as DH-E-BOOT-3's, behind a
+// Claude sign-in and with replay refused, and the lane's result says it is a
+// keyless rehearsal.
+func (s *phmState) notTheGuardedRecord() error {
+	batch, err := os.ReadFile(filepath.Join(phmGuardedSrc, "batch.go"))
+	if err != nil {
+		return err
+	}
+	guarded, err := os.ReadFile(filepath.Join(phmGuardedSrc, "guarded.go"))
+	if err != nil {
+		return err
+	}
+	for _, want := range []*regexp.Regexp{
+		regexp.MustCompile(`"34\.9":\s*\{\s*Step:\s*"34\.9"[^}]*IDs:\s*\[\]string\{"DH-E-BOOT-3"\}`),
+	} {
+		if !want.Match(batch) {
+			return fmt.Errorf("the gate does not declare batch 34.9 for DH-E-BOOT-3 (%s)", want)
+		}
+	}
+	for _, want := range []*regexp.Regexp{
+		regexp.MustCompile(`"DH-E-BOOT-3":\s*acceptance\.CredentialClaude`),
+		regexp.MustCompile(`"DH-E-BOOT-3":\s*"harness:DSH-M4 e2e-scenarios\.md batch 34\.9`),
+	} {
+		if !want.Match(guarded) {
+			return fmt.Errorf("the gate does not require a sign-in and refuse replay for DH-E-BOOT-3 (%s)", want)
+		}
+	}
+	if s.boot3.Kind != phmBoot3Kind {
+		return fmt.Errorf("the lane's result is %q, not marked as the %s", s.boot3.Kind, phmBoot3Kind)
+	}
+	fmt.Printf("    evidence: DH-E-BOOT-3's guarded record is batch 34.9 (Claude sign-in, no replay); this run is its %s only\n", phmBoot3Kind)
+	return nil
+}
+
+// phmFirstLine is the first line of text.
+func phmFirstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return line
 }
 
 func (s *phmState) afterListingNoCopy() error {
@@ -754,7 +997,7 @@ func TestPHMBoot3Lane(t *testing.T) {
 		t.Logf("%s and %s are unset: the DH-E-BOOT-3 lane runner runs only when the plugin guarded batch scenario drives it", phmBoot3DshEnv, phmBoot3StubEnv)
 		return
 	}
-	res, err := phmBoot3(dsh, stub, t.Logf)
+	res, err := phmBoot3(t, dsh, stub)
 	raw, _ := json.Marshal(res)
 	fmt.Printf("%s%s\n", phmBoot3Line, raw)
 	if err != nil {
@@ -762,15 +1005,20 @@ func TestPHMBoot3Lane(t *testing.T) {
 	}
 }
 
-// phmBoot3 runs DH-E-BOOT-3's steps on Linux without a model turn: a scratch
+// phmBoot3 rehearses DH-E-BOOT-3's steps on Linux without a model: a scratch
 // plugin directory and private home, then (1) inspect; (2) add granting
-// tools.offer; (3) a dsh web host runs the plugin; (4) the directory becomes
-// version 2, whose digest is approved with dsh plugin grant, and the restarted
-// entry runs it; (5) remove --purge; (6) add again, stop the host and start it
-// with --safe. The runner then stops the host, removes the entry with --purge and
-// lists the scratch root.
-func phmBoot3(dsh, stubBin string, logf func(string, ...any)) (res phmBoot3Result, err error) {
-	res.Verdict = "fail"
+// tools.offer; (3) the dsh web tree, booted through boot.Process in this process
+// with the real sandbox, answers greet and denies relay when they are called
+// through its tool pipeline; (4) a dsh web host process runs the plugin; (5)
+// disable and enable, the host never restarting; (6) the directory becomes
+// version 2: a restart still runs the approved version 1, and only once its
+// digest is granted does the restarted entry run version 2; (7) remove --purge;
+// (8) add again, stop the host and start it with --safe. The runner then stops
+// the host, removes the entry with --purge and lists the scratch root. A real
+// model choosing the calls -- the guarded record -- is batch 34.9's.
+func phmBoot3(t testing.TB, dsh, stubBin string) (res phmBoot3Result, err error) {
+	res.Kind, res.Verdict = phmBoot3Kind, "fail"
+	logf := t.Logf
 	scratch, err := os.MkdirTemp("", "phm-boot3-")
 	if err != nil {
 		return res, err
@@ -854,24 +1102,77 @@ func phmBoot3(dsh, stubBin string, logf func(string, ...any)) (res phmBoot3Resul
 	}
 	step("(2) add --grant tools.offer: entry plugins:stub at %s, approved copy made", digest1)
 
-	// (3) Run: a dsh web host starts the approved copy as its descendant.
+	// (3) Both tools called through the composed web tree's pipeline: greet,
+	// whose capability is granted, answers; relay, needing the ungranted
+	// tools.call, is denied.
+	b, err := phmBootWeb(t, h, false)
+	if err != nil {
+		return res, fmt.Errorf("(3) %v", err)
+	}
+	greet, relay := host.ToolName("stub", "greet"), host.ToolName("stub", "relay")
+	if err := phmWait(phmWithin, "(3) the entry running in the dsh web tree", func() bool {
+		ds := b.plugins.Plugins()
+		return len(ds) == 1 && ds[0].Status.State == plugin.StateRunning && slices.Contains(ds[0].Tools, greet)
+	}); err != nil {
+		_ = b.stop()
+		return res, fmt.Errorf("%v: %+v\n%s", err, b.plugins.Plugins(), b.stderr.String())
+	}
+	g, gerr := b.call(greet)
+	rl, rerr := b.call(relay)
+	if err := b.stop(); err != nil {
+		return res, fmt.Errorf("(3) %v", err)
+	}
+	if gerr != nil || rerr != nil {
+		return res, fmt.Errorf("(3) calling the tools: %v %v", gerr, rerr)
+	}
+	res.Greet, res.Relay = g.Text, rl.Text
+	if g.IsError || !strings.Contains(g.Text, "greeting 1.0.0") {
+		return res, fmt.Errorf("(3) the granted greet answered %+v", g)
+	}
+	if !strings.Contains(rl.Text, "capability-denied") {
+		return res, fmt.Errorf("(3) relay without tools.call answered %+v, want a denial", rl)
+	}
+	step("(3) calls: greet answered %q; relay was denied (%s)", g.Text, phmFirstLine(rl.Text))
+
+	// (4) Run: a dsh web host starts the approved copy as its descendant.
 	w, err := web()
 	if err != nil {
 		return res, err
 	}
-	first, err := running("3", w.pid(), nil, digest1)
+	first, err := running("4", w.pid(), nil, digest1)
 	if err != nil {
 		return res, fmt.Errorf("%v; host stderr:\n%s", err, w.out.String())
 	}
-	if r, err := must("3", "plugin", "list", "--profile", "web"); err != nil {
+	if r, err := must("4", "plugin", "list", "--profile", "web"); err != nil {
 		return res, err
 	} else if !phmListed(r.stdout, "plugins:stub", "enabled") {
-		return res, fmt.Errorf("(3) list does not show plugins:stub enabled:\n%s", r.stdout)
+		return res, fmt.Errorf("(4) list does not show plugins:stub enabled:\n%s", r.stdout)
 	}
-	step("(3) run: dsh web (pid %d) runs the plugin as %v", w.pid(), first)
+	step("(4) run: dsh web (pid %d) runs the plugin as %v", w.pid(), first)
 
-	// (4) Replace: version 2 in the directory, its digest approved with grant,
-	// and the restarted entry runs the second copy; the host never restarts.
+	// (5) Disable stops the process, enable starts a new one; the host never restarts.
+	hostPid := w.pid()
+	if _, err := must("5", "plugin", "disable", "--profile", "web", "plugins:stub"); err != nil {
+		return res, err
+	}
+	if err := gone("5", hostPid); err != nil {
+		return res, fmt.Errorf("%v; host stderr:\n%s", err, w.out.String())
+	}
+	if _, err := must("5", "plugin", "enable", "--profile", "web", "plugins:stub"); err != nil {
+		return res, err
+	}
+	enabled, err := running("5", hostPid, first, digest1)
+	if err != nil {
+		return res, fmt.Errorf("%v; host stderr:\n%s", err, w.out.String())
+	}
+	if w.exited() || w.pid() != hostPid {
+		return res, fmt.Errorf("(5) the host restarted or exited:\n%s", w.out.String())
+	}
+	step("(5) disable, enable: the plugin stopped and runs again as %v under the same host (pid %d)", enabled, hostPid)
+
+	// (6) Replace: version 2 in the directory and a restart still run the
+	// approved version 1; only once its digest is granted does the restarted
+	// entry run the second copy. The host never restarts.
 	if err := os.RemoveAll(dir); err != nil {
 		return res, err
 	}
@@ -882,7 +1183,7 @@ func phmBoot3(dsh, stubBin string, logf func(string, ...any)) (res phmBoot3Resul
 	if err != nil {
 		return res, err
 	}
-	r, err = must("4", "plugin", "inspect", dir)
+	r, err = must("6", "plugin", "inspect", dir)
 	if err != nil {
 		return res, err
 	}
@@ -891,72 +1192,85 @@ func phmBoot3(dsh, stubBin string, logf func(string, ...any)) (res phmBoot3Resul
 		return res, err
 	}
 	if digest2 == digest1 {
-		return res, fmt.Errorf("(4) version 2 has version 1's digest %s", digest1)
+		return res, fmt.Errorf("(6) version 2 has version 1's digest %s", digest1)
 	}
-	if _, err := must("4", "plugin", "grant", "--profile", "web", "--digest", digest2, "--grant", "tools.offer", "plugins:stub"); err != nil {
+	if _, err := must("6", "plugin", "restart", "--profile", "web", "plugins:stub"); err != nil {
 		return res, err
 	}
-	if _, err := must("4", "plugin", "restart", "--profile", "web", "plugins:stub"); err != nil {
-		return res, err
-	}
-	second, err := running("4", w.pid(), first, digest2)
+	hex2 := strings.TrimPrefix(digest2, "sha256:")
+	unapproved, err := running("6", hostPid, enabled, digest1)
 	if err != nil {
 		return res, fmt.Errorf("%v; host stderr:\n%s", err, w.out.String())
 	}
+	if slices.ContainsFunc(phmProcs(h, 0), func(p int) bool { return strings.Contains(phmCmdline(p), hex2) }) {
+		return res, fmt.Errorf("(6) the unapproved version 2 runs before its digest was granted")
+	}
+	res.Unapproved = digest1
+	if _, err := must("6", "plugin", "grant", "--profile", "web", "--digest", digest2, "--grant", "tools.offer", "plugins:stub"); err != nil {
+		return res, err
+	}
+	if _, err := must("6", "plugin", "restart", "--profile", "web", "plugins:stub"); err != nil {
+		return res, err
+	}
+	second, err := running("6", hostPid, unapproved, digest2)
+	if err != nil {
+		return res, fmt.Errorf("%v; host stderr:\n%s", err, w.out.String())
+	}
+	res.Approved = digest2
 	if pl := layer(); !strings.Contains(pl, digest2) {
-		return res, fmt.Errorf("(4) the entry does not hold the second digest:\n%s", pl)
+		return res, fmt.Errorf("(6) the entry does not hold the second digest:\n%s", pl)
 	}
 	if w.exited() {
-		return res, fmt.Errorf("(4) the host exited:\n%s", w.out.String())
+		return res, fmt.Errorf("(6) the host exited:\n%s", w.out.String())
 	}
-	step("(4) replace: grant --digest %s and restart; the host runs version 2 as %v", digest2, second)
+	step("(6) replace: a restart with version 2 in the directory ran the approved %s as %v; after grant --digest %s and a restart the host runs version 2 as %v", digest1, unapproved, digest2, second)
 
-	// (5) remove --purge: no process, no entry, no copy; the directory unchanged.
+	// (7) remove --purge: no process, no entry, no copy; the directory unchanged.
 	// A purge the running host still owned is retried with dsh plugin purge.
 	if r, err := phmDshRun(dsh, h, "plugin", "remove", "--purge", "--profile", "web", "plugins:stub"); err != nil {
 		return res, err
 	} else if r.code != 0 {
-		logf("(5) remove --purge exited %d (the host still owned the copy): %s", r.code, r.stderr)
-		if l, err := must("5", "plugin", "list", "--profile", "web"); err != nil {
+		logf("(7) remove --purge exited %d (the host still owned the copy): %s", r.code, r.stderr)
+		if l, err := must("7", "plugin", "list", "--profile", "web"); err != nil {
 			return res, err
 		} else if strings.Contains(l.stdout, "plugins:stub") {
-			return res, fmt.Errorf("(5) remove --purge left the entry:\n%s\nlist:\n%s", r.stderr, l.stdout)
+			return res, fmt.Errorf("(7) remove --purge left the entry:\n%s\nlist:\n%s", r.stderr, l.stdout)
 		}
-		if err := phmWait(phmWithin, "(5) the purge retry", func() bool {
+		if err := phmWait(phmWithin, "(7) the purge retry", func() bool {
 			r, err := phmDshRun(dsh, h, "plugin", "purge", "--profile", "web", "stub")
 			return err == nil && r.code == 0
 		}); err != nil {
 			return res, err
 		}
 	}
-	if err := gone("5", 0); err != nil {
+	if err := gone("7", 0); err != nil {
 		return res, err
 	}
-	if r, err := must("5", "plugin", "list", "--profile", "web"); err != nil {
+	if r, err := must("7", "plugin", "list", "--profile", "web"); err != nil {
 		return res, err
 	} else if strings.Contains(r.stdout, "plugins:stub") {
-		return res, fmt.Errorf("(5) list still shows plugins:stub:\n%s", r.stdout)
+		return res, fmt.Errorf("(7) list still shows plugins:stub:\n%s", r.stdout)
 	}
 	if _, err := os.Stat(copyRoot); !errors.Is(err, fs.ErrNotExist) {
-		return res, fmt.Errorf("(5) the approved copy remains: %v", err)
+		return res, fmt.Errorf("(7) the approved copy remains: %v", err)
 	}
 	if now, err := phmTree(dir); err != nil || !maps.EqualFunc(now, placed, bytes.Equal) {
-		return res, fmt.Errorf("(5) the operator's directory changed (%v)", err)
+		return res, fmt.Errorf("(7) the operator's directory changed (%v)", err)
 	}
-	step("(5) remove --purge: no process, no entry, no copy; the plugin directory unchanged")
+	step("(7) remove --purge: no process, no entry, no copy; the plugin directory unchanged")
 
-	// (6) Add again, stop the host, start it with --safe: no plugin process, and
+	// (8) Add again, stop the host, start it with --safe: no plugin process, and
 	// list shows the entry off for the safe launch while the layer keeps it.
-	if _, err := must("6", "plugin", "add", "--profile", "web", "--digest", digest2, "--grant", "tools.offer", dir); err != nil {
+	if _, err := must("8", "plugin", "add", "--profile", "web", "--digest", digest2, "--grant", "tools.offer", dir); err != nil {
 		return res, err
 	}
-	if _, err := running("6", w.pid(), second, digest2); err != nil {
+	if _, err := running("8", w.pid(), second, digest2); err != nil {
 		return res, err
 	}
 	if err := w.stop(); err != nil {
-		return res, fmt.Errorf("(6) stopping the host: %v", err)
+		return res, fmt.Errorf("(8) stopping the host: %v", err)
 	}
-	if err := gone("6", 0); err != nil {
+	if err := gone("8", 0); err != nil {
 		return res, err
 	}
 	safe, err := web("--safe")
@@ -964,7 +1278,7 @@ func phmBoot3(dsh, stubBin string, logf func(string, ...any)) (res phmBoot3Resul
 		return res, err
 	}
 	var listed string
-	if err := phmWait(phmWithin, "(6) list showing plugins:stub off (safe launch)", func() bool {
+	if err := phmWait(phmWithin, "(8) list showing plugins:stub off (safe launch)", func() bool {
 		r, err := phmDshRun(dsh, h, "plugin", "list", "--profile", "web")
 		listed = r.stdout
 		return err == nil && r.code == 0 && phmListed(r.stdout, "plugins:stub", "off (safe launch)")
@@ -973,12 +1287,12 @@ func phmBoot3(dsh, stubBin string, logf func(string, ...any)) (res phmBoot3Resul
 	}
 	time.Sleep(3 * time.Second)
 	if p := phmProcs(h, 0); len(p) != 0 || safe.exited() {
-		return res, fmt.Errorf("(6) the safe launch started plugin processes %v (exited %v)", p, safe.exited())
+		return res, fmt.Errorf("(8) the safe launch started plugin processes %v (exited %v)", p, safe.exited())
 	}
 	if pl := layer(); !strings.Contains(pl, digest2) {
-		return res, fmt.Errorf("(6) the profile layer lost the entry:\n%s", pl)
+		return res, fmt.Errorf("(8) the profile layer lost the entry:\n%s", pl)
 	}
-	step("(6) safe start: dsh --safe web (pid %d) runs no plugin; list shows plugins:stub off (safe launch)", safe.pid())
+	step("(8) safe start: dsh --safe web (pid %d) runs no plugin; list shows plugins:stub off (safe launch)", safe.pid())
 
 	// Teardown: the runner stops the host and removes the entry with --purge.
 	if err := safe.stop(); err != nil {
@@ -1174,8 +1488,8 @@ func InitializeScenario_connectors_plugins_credentials_and_operations_plugin_hos
 
 	ctx.Step(`^a stub plugin directory providing skill "([^"]+)"$`, s.stubProvidingSkill)
 	ctx.Step(`^the dsh process inspects it and adds it to profile "([^"]+)" granting what it requests$`, s.dshAddsToProfile)
-	ctx.Step(`^plugin\.host runs that approved entry beside the skill catalogue and host\.inventory$`, s.hostRunsEntry)
-	ctx.Step(`^the skill catalogue and host\.inventory are read$`, s.catalogueAndInventoryRead)
+	ctx.Step(`^the dsh process boots profile "web" on that home and its plugin\.host runs the approved entry$`, s.hostRunsEntry)
+	ctx.Step(`^the dsh process's skill catalogue and host\.inventory are read$`, s.catalogueAndInventoryRead)
 	ctx.Step(`^"([^"]+)" appears in the skill catalogue with source "([^"]+)"$`, s.skillWithSource)
 	ctx.Step(`^the body of "([^"]+)" is read from the plugin$`, s.skillBodyFromPlugin)
 	ctx.Step(`^host\.inventory lists the stub plugin process as "([^"]+)"$`, s.inventoryListsStub)
@@ -1183,9 +1497,12 @@ func InitializeScenario_connectors_plugins_credentials_and_operations_plugin_hos
 	ctx.Step(`^the dsh process lists entry "([^"]+)" in profile "([^"]+)"$`, s.dshListsEntry)
 
 	ctx.Step(`^a scratch plugin directory and home on the Linux lane$`, s.scratchOnLinuxLane)
-	ctx.Step(`^the batch inspects, grants, runs, replaces, removes with --purge and starts in safe mode$`, s.batchRuns)
-	ctx.Step(`^the batch records DH-E-BOOT-3 "([^"]+)"$`, s.recordsVerdict)
+	ctx.Step(`^the keyless rehearsal inspects, grants, calls both tools, runs, disables and enables, replaces, removes with --purge and starts in safe mode$`, s.batchRuns)
+	ctx.Step(`^the rehearsal of DH-E-BOOT-3 records "([^"]+)"$`, s.recordsVerdict)
+	ctx.Step(`^the granted tool answered and the ungranted one was denied$`, s.grantedAnsweredOtherDenied)
+	ctx.Step(`^the replacement ran only once its digest was granted$`, s.replacementOnlyAfterGrant)
 	ctx.Step(`^the after-listing shows no plugin copy left$`, s.afterListingNoCopy)
+	ctx.Step(`^the rehearsal is not DH-E-BOOT-3's guarded record, which batch 34\.9 makes with a signed-in model$`, s.notTheGuardedRecord)
 }
 
 //dsh:test TC-20
