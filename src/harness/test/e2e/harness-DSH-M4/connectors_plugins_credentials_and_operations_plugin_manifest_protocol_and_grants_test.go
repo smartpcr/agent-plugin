@@ -333,13 +333,22 @@ func (w *pmgWorld) itRequests(method, params string) error {
 
 func (w *pmgWorld) hostRefuses(reason, why string) error {
 	want := "stub-plugin: " + w.method + " -> " + reason
-	if !strings.Contains(w.out, want) {
+	// Only the stub's own outcome line proves what was answered on the wire;
+	// the host's WARN refusal line carries the deny reason too.
+	answer := ""
+	for _, line := range strings.Split(w.out, "\n") {
+		if i := strings.Index(line, want); i >= 0 {
+			answer = line[i:]
+			break
+		}
+	}
+	if answer == "" {
 		return fmt.Errorf("the plugin was not answered %q:\n%s", want, w.out)
 	}
 	row, _ := plugin.LookupMethod(w.method)
 	for _, s := range []string{why, row.Needs} {
-		if !strings.Contains(w.out, s) {
-			return fmt.Errorf("the refusal lacks %q:\n%s", s, w.out)
+		if !strings.Contains(answer, s) {
+			return fmt.Errorf("the answer the plugin received lacks %q: %s", s, answer)
 		}
 	}
 	if slices.ContainsFunc(w.grants, func(c plugin.Capability) bool { return c.Name == row.Needs }) {
