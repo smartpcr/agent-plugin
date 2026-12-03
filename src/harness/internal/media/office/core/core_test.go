@@ -31,6 +31,9 @@ type engine struct {
 	started  chan struct{}
 	canceled atomic.Bool
 	currents atomic.Int32
+	// probe, when set, holds each freshness check until it closes or the
+	// check's context ends; probing is told when one is held.
+	probe, probing chan struct{}
 	// linger, when set, holds a cancelled call until it closes.
 	linger chan struct{}
 	write  func(out string) error
@@ -46,8 +49,15 @@ func (e *engine) Info() office.EngineInfo { return e.Status().Engine }
 func (e *engine) Status() office.Status   { e.mu.Lock(); defer e.mu.Unlock(); return e.status }
 
 // Current counts each freshness check the service makes.
-func (e *engine) Current(context.Context) office.Status {
+func (e *engine) Current(ctx context.Context) office.Status {
 	e.currents.Add(1)
+	if e.probe != nil {
+		e.probing <- struct{}{}
+		select {
+		case <-e.probe:
+		case <-ctx.Done():
+		}
+	}
 	return e.Status()
 }
 

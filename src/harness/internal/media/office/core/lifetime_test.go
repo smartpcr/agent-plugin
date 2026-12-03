@@ -173,6 +173,42 @@ func TestCloseWaitsForSourcePreparation(t *testing.T) {
 	}
 }
 
+// The freshness probe is part of an admitted call: Close cancels a probe in
+// flight and waits for it, and a call after Close is refused before it probes.
+func TestCloseCancelsAndWaitsForTheProbe(t *testing.T) {
+	e := newEngine()
+	e.probe, e.probing = make(chan struct{}), make(chan struct{}, 1)
+	s := newService(t, Config{}, e)
+	body := docx(t, 1, 0, "probe")
+	var opens atomic.Int32
+	answered := make(chan error, 1)
+	spawn(t, func() {
+		_, err := s.PDF(context.Background(), source("p.docx", office.FormatDOCX, body, fs.Version{}, &opens))
+		answered <- err
+	})
+	<-e.probing
+	if !s.locked(func() bool { return s.readers == 1 })() {
+		t.Fatal("the probing call is not counted as admitted")
+	}
+	s.Close()
+	select {
+	case err := <-answered:
+		if err == nil {
+			t.Fatal("a call probed during shutdown succeeded")
+		}
+	default:
+		t.Fatal("Close returned while a probe was still running")
+	}
+	if e.count() != 0 || opens.Load() != 0 {
+		t.Fatalf("after a cancelled probe: engine ran %d times, source opened %d times", e.count(), opens.Load())
+	}
+	probes := e.currents.Load()
+	_, err := s.PDF(t.Context(), source("late.docx", office.FormatDOCX, body, fs.Version{}, &opens))
+	if err == nil || !strings.Contains(err.Error(), "shut down") || e.currents.Load() != probes {
+		t.Fatalf("a call after Close = %v; probes %d -> %d", err, probes, e.currents.Load())
+	}
+}
+
 // gated reads nothing until gate closes.
 type gated struct {
 	r    io.Reader

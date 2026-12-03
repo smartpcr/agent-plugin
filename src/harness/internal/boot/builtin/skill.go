@@ -86,8 +86,8 @@ var skillFilesystem = cordis.Define(SkillFilesystemName, func(ctx *cordis.Contex
 	return nil
 }, cordis.WithDefaults(fsprovider.Default), cordis.WithInject(skill.Key.Name(), fs.Key.Name(), ops.Key.Name()))
 
-// skillOffice is skill.office: the Office skill provider's seam, registered
-// in skill.registry; it lists nothing until the Office skills (H-11).
+// skillOffice is skill.office: the four embedded Office skills, registered in
+// skill.registry (H-11).
 var skillOffice = cordis.Define(SkillOfficeName, func(ctx *cordis.Context, _ cordis.None) error {
 	reg, err := skill.Key.Get(ctx)
 	if err != nil {

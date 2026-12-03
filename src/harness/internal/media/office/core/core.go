@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -89,6 +90,8 @@ type Options struct {
 	// Dir is the process's run directory: job scratch directories and the cache
 	// live under it.
 	Dir string
+	// Log receives the reasons a missing-font report is incomplete; nil discards.
+	Log *slog.Logger
 }
 
 // Service is the office.Service.
@@ -102,6 +105,7 @@ type Service struct {
 	// wg counts admitted callers and running jobs; Close waits for both.
 	wg    sync.WaitGroup
 	fonts *fonts
+	log   *slog.Logger
 	seq   atomic.Uint64 // names each kept file uniquely
 
 	mu     sync.Mutex
@@ -135,11 +139,15 @@ func New(o Options) (*Service, error) {
 		return nil, fmt.Errorf("office.service: %w", err)
 	}
 	cfg := o.Config.withDefaults()
+	log := o.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	ctx, stop := context.WithCancelCause(context.Background())
 	return &Service{cfg: cfg, eng: o.Engine, dir: o.Dir, ctx: ctx, stop: stop,
 		runs: make(chan struct{}, cfg.MaxConcurrent), jobs: map[string]*job{},
 		lru: list.New(), cached: map[string]*list.Element{}, index: map[indexKey]string{},
-		fonts: &fonts{dirs: cfg.FontDirs}}, nil
+		fonts: &fonts{dirs: cfg.FontDirs}, log: log}, nil
 }
 
 // Close refuses new calls, cancels every admitted call and job, waits for them
@@ -190,9 +198,8 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 		return nil, herr.Newf(office.ReasonInvalidRequest, "cannot %s %q: the source cannot be opened", op, name)
 	}
 	noEngine := op == "render" && src.Ext == office.FormatPDF
-	st := s.current(ctx)
-	if !noEngine && (s.eng == nil || !st.Available()) {
-		return nil, office.Unavailable(op, name, st)
+	if !noEngine && s.eng == nil {
+		return nil, office.Unavailable(op, name, s.Status())
 	}
 	if src.Size > s.cfg.MaxInputBytes {
 		return nil, herr.Newf(office.ReasonInputTooLarge, "cannot %s %q: %d bytes is over the %d-byte input limit", op, name, src.Size, s.cfg.MaxInputBytes)
@@ -201,10 +208,19 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 		return nil, err
 	}
 	defer s.leave(src.Size)
-	// Close cancels a call still preparing its source as well as its job.
+	// Close cancels a call still probing the engine or preparing its source as
+	// well as its job, and waits for it: the freshness probe runs only after
+	// admission, under this context.
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer context.AfterFunc(s.ctx, func() { cancel(context.Cause(s.ctx)) })()
+	st := s.current(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, context.Cause(ctx)
+	}
+	if !noEngine && !st.Available() {
+		return nil, office.Unavailable(op, name, st)
+	}
 
 	gen := s.generation(st)
 	work := fmt.Sprintf("%s|%s|%s|%s|%s", gen, src.Ext, op, t.Format, t.Sheet)

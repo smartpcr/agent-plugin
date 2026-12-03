@@ -174,7 +174,10 @@ type Result interface {
 	Size() int64
 	// Pages is a PDF's page count; zero for other formats.
 	Pages() int
+	// MissingFonts are the families the source requests that no installed font
+	// supplies; FontsIncomplete says the list was made from a partial read.
 	MissingFonts() []string
+	FontsIncomplete() bool
 	Engine() EngineInfo
 	Release()
 }

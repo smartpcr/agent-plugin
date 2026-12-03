@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -140,7 +141,14 @@ func (s *Service) execute(ctx context.Context, key, op, name, in string, ext off
 	if err != nil {
 		return nil, err
 	}
-	e.missing = s.fonts.missing(requestedFonts(in, ext))
+	requested, rerr := requestedFonts(in, ext)
+	missing, ferr := s.fonts.missing(requested)
+	e.missing = missing
+	if err := errors.Join(rerr, ferr); err != nil {
+		// The report is still given; it says it is partial and the log says why.
+		e.fontsIncomplete = true
+		s.log.Warn("office: the missing-font report is incomplete", "document", name, "error", err)
+	}
 	return e, nil
 }
 
@@ -271,8 +279,11 @@ type entry struct {
 	// missing are the font families the source requests that no installed font
 	// supplies; empty for a format that names none.
 	missing []string
-	refs    int  // under Service.mu
-	cached  bool // under Service.mu
+	// fontsIncomplete says missing was made from a partial read of the document
+	// or of the installed fonts.
+	fontsIncomplete bool
+	refs            int  // under Service.mu
+	cached          bool // under Service.mu
 }
 
 func (s *Service) hit(key string) office.Result {
@@ -350,3 +361,6 @@ func (r *result) Release()                     { r.once.Do(func() { r.s.release(
 // MissingFonts is the report of DH-ADR-LIBREOFFICEKIT-2: families the source's
 // OOXML or ODF parts name that no font in Config.FontDirs supplies.
 func (r *result) MissingFonts() []string { return slices.Clone(r.e.missing) }
+
+// FontsIncomplete says MissingFonts may leave families out.
+func (r *result) FontsIncomplete() bool { return r.e.fontsIncomplete }
