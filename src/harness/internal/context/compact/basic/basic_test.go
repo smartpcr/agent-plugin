@@ -135,6 +135,12 @@ func newRig(t *testing.T, st store.Store, turns ...fakemodel.Turn) *rig {
 // newRigWith is newRig with the engine's options changed by tweak.
 func newRigWith(t *testing.T, st store.Store, tweak func(*basic.Options), turns ...fakemodel.Turn) *rig {
 	t.Helper()
+	return newRigWrapped(t, st, tweak, nil, turns...)
+}
+
+// newRigWrapped is newRigWith whose driver writes the session through wrap.
+func newRigWrapped(t *testing.T, st store.Store, tweak func(*basic.Options), wrap func(session.Session) session.Session, turns ...fakemodel.Turn) *rig {
+	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	root.Loggers().AddExporter(&cordis.MemoryExporter{})
@@ -182,9 +188,13 @@ func newRigWith(t *testing.T, st store.Store, tweak func(*basic.Options), turns 
 	r.inbox = must(agent.OpenInbox(bg, sess))
 	r.model = must(agent.OpenModel(bg, sess, agent.ModelOptions{Initial: agent.ModelSelection{Route: route}}))
 	ps := must(prompt.New(root, tab, prompt.Config{}))
+	var ds session.Session = sess
+	if wrap != nil {
+		ds = wrap(sess)
+	}
 	r.drv = must(driver.Start(driver.Options{
 		Context: root, Agent: stubAgent{ref: agent.Ref{Session: session.ID(sessID), Incarnation: 1}},
-		Session: sess, Inbox: r.inbox, Model: r.model, Models: r.sent, Tools: svc, Prompt: ps,
+		Session: ds, Inbox: r.inbox, Model: r.model, Models: r.sent, Tools: svc, Prompt: ps,
 	}))
 	t.Cleanup(r.close)
 	return r
@@ -589,10 +599,63 @@ func TestImageBudgetCountsTheIncomingBatch(t *testing.T) {
 // first dispatch carries the placeholder and a reopened session derives the
 // same reduced history.
 func TestImageBudgetFitsAnOversizedIncomingBatch(t *testing.T) {
+	fitOversizedBatch(t, nil)
+}
+
+// interleaved appends one log-only row, standing for a concurrent inbox
+// splice, just before the first admission group carrying an image/offload is
+// written: after the driver read the head and built the group's coordinates.
+type interleaved struct {
+	session.Session
+	at event.Seq
+}
+
+func (s *interleaved) splice(ctx context.Context, ds []event.Draft) error {
+	if s.at != 0 || !slices.ContainsFunc(ds, func(d event.Draft) bool { return d.Type() == imageoffload.Type.Name() }) {
+		return nil
+	}
+	rc, err := s.Session.AppendPluginRecord(ctx, "plugin:test/splice", json.RawMessage(`{}`))
+	s.at = rc.Seq
+	return err
+}
+
+func (s *interleaved) AppendGroup(ctx context.Context, ds []event.Draft) ([]event.Receipt, error) {
+	if err := s.splice(ctx, ds); err != nil {
+		return nil, err
+	}
+	return s.Session.AppendGroup(ctx, ds)
+}
+
+func (s *interleaved) AppendGroupAt(ctx context.Context, first event.Seq, ds []event.Draft) ([]event.Receipt, error) {
+	if err := s.splice(ctx, ds); err != nil {
+		return nil, err
+	}
+	return s.Session.AppendGroupAt(ctx, first, ds)
+}
+
+// DH-ADR-CONTEXT-6: an append landing between the admission's head read and
+// its write moves the batch; the offload still names the stored image, so the
+// first dispatch keeps the budget and the reopened history agrees.
+func TestAdmittedOffloadSurvivesAConcurrentAppend(t *testing.T) {
+	var w *interleaved
+	admitted := fitOversizedBatch(t, func(s session.Session) session.Session {
+		w = &interleaved{Session: s}
+		return w
+	})
+	if w.at == 0 || w.at >= admitted {
+		t.Fatalf("spliced row at %d, admitted message at %d; want the splice first", w.at, admitted)
+	}
+}
+
+// fitOversizedBatch runs a two-image batch under keep=1 with the driver's
+// session wrapped by wrap and checks the logged offload, the first dispatch
+// and the reopened history; it returns the admitted message's seq.
+func fitOversizedBatch(t *testing.T, wrap func(session.Session) session.Session) event.Seq {
+	t.Helper()
 	st := memstore.New()
-	r := newRigWith(t, st, func(o *basic.Options) {
+	r := newRigWrapped(t, st, func(o *basic.Options) {
 		o.Images = func(sel agent.ModelSelection) (int, bool) { return 1, sel.Route == route }
-	}, fakemodel.Reply("seen"))
+	}, wrap, fakemodel.Reply("seen"))
 	must(r.inbox.Send(bg, agent.ListNextTurn, agent.InboxMessage{ID: "m-two", Source: agent.SourceUser, Text: "look",
 		Images: []vocab.Image{{MediaType: "image/png", Ref: "att-a"}, {MediaType: "image/png", Ref: "att-b"}}}))
 	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
@@ -666,6 +729,7 @@ func TestImageBudgetFitsAnOversizedIncomingBatch(t *testing.T) {
 			}
 		}
 	}
+	return admitted.Seq()
 }
 
 // DH-T-CONTEXT-11 (25.3, §6.2): the backoff lasts until the route changes or

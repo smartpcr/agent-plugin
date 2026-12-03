@@ -29,6 +29,7 @@ const (
 	CodeTooLarge     event.Code = "session/too-large"
 	CodeNotCommitted event.Code = "session/not-committed"
 	CodeEmptyGroup   event.Code = "session/empty-group"
+	CodeMoved        event.Code = "session/moved"
 	CodeUnbalanced              = surface.CodeUnbalanced
 	CodeBrokenStore             = surface.CodeBrokenStore
 	CodeNoHeader                = surface.CodeNoHeader
@@ -41,6 +42,7 @@ var (
 	ErrTooLarge     = &event.Error{Code: CodeTooLarge}
 	ErrNotCommitted = &event.Error{Code: CodeNotCommitted}
 	ErrEmptyGroup   = &event.Error{Code: CodeEmptyGroup}
+	ErrMoved        = &event.Error{Code: CodeMoved}
 	ErrUnbalanced   = surface.ErrUnbalanced
 	ErrBrokenStore  = surface.ErrBrokenStore
 	ErrNoHeader     = surface.ErrNoHeader
