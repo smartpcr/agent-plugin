@@ -331,9 +331,11 @@ func (s *Store) Get(ctx context.Context, by Caller, id ID) (Schedule, error) {
 // Query filters List.
 type Query struct {
 	Session string // only schedules targeting or created by this session
-	Status  Status
-	Limit   int // 20 by default, 100 at most
-	Offset  int
+	// Status matches the stored status, so rows that fail to decode are still
+	// returned (as StatusInvalid with Err set); StatusInvalid selects only those.
+	Status Status
+	Limit  int // 20 by default, 100 at most
+	Offset int
 	// All lists every matching schedule, ignoring Limit and Offset: for an
 	// internal reader that compares the whole set (the schedule.seen fold).
 	All bool
@@ -356,26 +358,46 @@ func (s *Store) List(ctx context.Context, by Caller, q Query) ([]Schedule, error
 			where, args = append(where, "(creator = ? OR target_session = ?)"), append(args, sess, sess)
 		}
 	}
-	if q.Status != "" && q.Status != StatusInvalid {
+	// A stored status filters in SQL, so Limit and Offset count exactly the
+	// rows returned; a row that fails to decode comes back as StatusInvalid
+	// with Err set rather than leaving a hole in the page. StatusInvalid is
+	// only known after decoding, so that filter pages in Go over every row.
+	invalidOnly := q.Status == StatusInvalid
+	if q.Status != "" && !invalidOnly {
 		where, args = append(where, "status = ?"), append(args, string(q.Status))
+	}
+	sqlLimit, sqlOffset := limit, offset
+	if invalidOnly {
+		sqlLimit, sqlOffset = -1, 0
 	}
 	var out []Schedule
 	err := s.home.ReadTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM schedules WHERE `+strings.Join(where, " AND ")+
-			` ORDER BY created_at, id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+			` ORDER BY created_at, id LIMIT ? OFFSET ?`, append(args, sqlLimit, sqlOffset)...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		skip := offset
 		for rows.Next() {
 			sch, err := scanSchedule(rows)
 			if err != nil {
 				return err
 			}
-			if q.Status == "" || sch.Status == q.Status {
-				sch.Prompt = ""
-				out = append(out, sch)
+			if invalidOnly {
+				if sch.Status != StatusInvalid {
+					continue
+				}
+				if skip > 0 {
+					skip--
+					continue
+				}
+				if limit >= 0 && len(out) >= limit {
+					break
+				}
 			}
+			sch.Prompt = ""
+			out = append(out, sch)
 		}
 		return rows.Err()
 	})
