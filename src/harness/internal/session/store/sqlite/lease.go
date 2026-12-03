@@ -120,6 +120,16 @@ func (s *Store) alive(ctx context.Context, tx *sql.Tx, holder string) (bool, err
 	return false, err
 }
 
+// Alive reports whether the instance named instance runs, by the probe a lease
+// takeover uses (this instance always does; a dead one's lock file and hosts
+// row are removed in tx). tx must be a write transaction of this store's
+// WriteTx, so two processes cannot both find a holder dead and both act on it:
+// it is how internal/delegate/schedule decides a claim may be taken over
+// (DH-ADR-JOBS-7).
+func (s *Store) Alive(ctx context.Context, tx *sql.Tx, instance string) (bool, error) {
+	return s.alive(ctx, tx, instance)
+}
+
 // lockState is what a probe of a liveness lock file found.
 type lockState int
 
