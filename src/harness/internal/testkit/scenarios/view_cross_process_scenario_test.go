@@ -84,18 +84,28 @@ func TestSecondProcessListsAndSearchesALiveSession(t *testing.T) {
 			defer a.mu.Unlock()
 			return slices.ContainsFunc(a.runs, func(n protocol.RunCompletedNotification) bool { return n.Run.MessageID == receipt.MessageID })
 		}
-		deadline := time.Now().Add(time.Minute)
+		// A page counts as read during the turn only when the turn had not
+		// completed before B's read began.
+		deadline := time.Now().Add(ctxTurnWithin)
+		during := 0
 		for pages := 0; ; pages++ {
+			running := !done()
 			view3Page(t, c, session)
-			if done() && pages > 0 {
+			if running {
+				during++
+			}
+			if !running && pages > 0 {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("A's turn for %q did not complete within a minute of B's polling (%d pages read)", word, pages+1)
+				t.Fatalf("A's turn for %q did not complete within %s of B's polling (%d pages read)", word, ctxTurnWithin, pages+1)
 			}
 			<-time.After(250 * time.Millisecond)
 		}
-		run := a.awaitRun(t, session, receipt, time.Minute)
+		if during == 0 {
+			t.Fatalf("B read no session page while A's turn for %q was still running", word)
+		}
+		run := a.awaitRun(t, session, receipt, ctxTurnWithin)
 		logInvocations(t, inRun(a.history(t, session), run.FirstSeq, run.LastSeq))
 		if !search() {
 			t.Fatalf("B did not find %q after A committed it", word)
