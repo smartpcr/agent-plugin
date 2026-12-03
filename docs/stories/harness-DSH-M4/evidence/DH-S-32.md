@@ -112,6 +112,24 @@ Secret scan: passed on both.
 None of these rows is `pass`; each stays open until a scored run after the entry admits DH-S-32. The
 records are local artifacts (`artifacts/` is git-ignored); their checksums above bind them.
 
+## Quality lanes (impl.md sec. 7.3)
+
+Both lanes ran on the Stage 5.2 source commit `75b5fa24` (clean tree; WSL from a native ext4
+clone, `~/src/dhs32-75b5fa2`). Records are in `docs/stories/harness-DSH-M1/evidence/runs/`.
+
+| run id | lane | exit | first failing gate | sha256 |
+|--------|------|------|--------------------|--------|
+| `win-75b5fa2-20261203T0956Z` | `lanes/win.ps1` | 1 | 1/14 gofmt | `0a4aa90b472c65fe5d28006adffd897368a0ce2663cbbf124000928b97079fe4` |
+| `wsl-75b5fa2-20261203T0956Z` | `lanes/wsl.sh` | 1 | 1/14 gofmt | `2008018a7b7074a040274a1a70f06beb6095e61da5404eda26daa3d76cdbbe13` |
+| `wsl-75b5fa2-20261203T0956Z-rehearse` | `lanes/wsl.sh` (rehearse) | 0 | none | `1ce7e086201b1425c8a442de66ccf021b57467b567aa53f2cd10e1a0a2d160ce` |
+
+Both gate runs stopped at gofmt on two files this stage never touched, inherited from `main` and
+still unformatted on `origin/main`: `src/harness/internal/world/fs/changes/component.go` (#442,
+missing final newline) and
+`src/harness/test/e2e/harness-DSH-M4/connectors_plugins_credentials_and_operations_acp_protocol_reference_and_presets_test.go`
+(#453). The next commit formats both with the go1.27.4 `gofmt` and makes no other change to them;
+the lanes run again on that commit, and their run ids replace this table's.
+
 ## Evidence record (impl.md sec. 7.3)
 
 ### Exact tests and commands
@@ -128,9 +146,8 @@ records are local artifacts (`artifacts/` is git-ignored); their checksums above
 
 ### Open items
 - DH-S-17, DH-S-18 and DH-S-22 are not closed; DH-S-23..DH-S-31 are not admitted as built.
-- No lane has run on an evidence commit. Both lane scripts refuse an uncommitted tree
-  (`win.ps1` check 5, `wsl.sh` the same), and the agent does not commit; the lanes run on the
-  commit Forge makes of this source, and their run ids are recorded here then.
+- The lanes on `75b5fa24` fail at gofmt on two inherited files (see "Quality lanes"); no lane is
+  green yet. They run again on the commit with the gofmt fix.
 - Steps 32.1..32.4 have no `pass`: they need the entry admitted, the owner's key and account class in
   the tester's shell (LLM-2, LLM-4, CONTEXT-4, UTIL-4), the signed-in route on the WSL lane, and a
   Windows host whose WinINET proxy is the logging proxy (this host reads `ProxyEnable` 0x0).
