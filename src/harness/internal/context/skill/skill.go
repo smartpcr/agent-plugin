@@ -269,8 +269,9 @@ func (s static) Load(_ context.Context, _ Lookup, c Candidate) (Body, error) {
 	return Body{}, herr.Newf(CodeNotFound, "skill %q is not provided", c.Name)
 }
 
-// NoPlugins is the plugin provider seam until the plugin tool host provides
-// skills (DH-D-EXT-5, step 34.8, held open as H-12): it lists nothing.
+// NoPlugins is a provider that lists nothing. Plugin skills are not served by
+// it: each running plugin granted skills.provide registers its own provider,
+// plugin:<id> (wire/plugin/host, DH-D-EXT-5, H-12).
 type NoPlugins struct{}
 
 // List lists nothing.
@@ -278,5 +279,5 @@ func (NoPlugins) List(context.Context, Lookup) (Observation, error) { return Obs
 
 // Load finds nothing.
 func (NoPlugins) Load(_ context.Context, _ Lookup, c Candidate) (Body, error) {
-	return Body{}, herr.Newf(CodeNotFound, "skill %q: no plugin provides skills yet", c.Name)
+	return Body{}, herr.Newf(CodeNotFound, "skill %q: no such skill", c.Name)
 }

@@ -24,6 +24,10 @@ type Plugin struct {
 	Choose int
 	// Tools replaces the listed tools; nil lists echo.
 	Tools []proto.Tool
+	// Skills are the listed skills (skills.provide), their texts by name in
+	// SkillText for skills/read.
+	Skills    []proto.Skill
+	SkillText map[string]string
 	// Call answers tools/call; nil echoes the "text" argument.
 	Call func(ctx context.Context, c *jsonrpc.Conn, p proto.ToolsCallParams) (proto.CallResult, error)
 	// BeforeAnswer runs inside initialize, before the answer is sent.
@@ -97,7 +101,16 @@ func (p Plugin) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				return proto.CallResult{Content: []proto.Content{{Type: "text", Text: a.Text}}}, nil
 			}),
 			plugin.MethodSkillsList: h(func(context.Context, json.RawMessage) (any, error) {
-				return proto.SkillsListResult{Skills: []proto.Skill{}}, nil
+				return proto.SkillsListResult{Skills: append([]proto.Skill{}, p.Skills...)}, nil
+			}),
+			plugin.MethodSkillsRead: h(func(_ context.Context, raw json.RawMessage) (any, error) {
+				var in proto.SkillsReadParams
+				_ = json.Unmarshal(raw, &in)
+				text, ok := p.SkillText[in.Name]
+				if !ok {
+					return nil, plugin.Errorf(plugin.ReasonToolError, "no skill "+in.Name)
+				}
+				return proto.SkillsReadResult{Name: in.Name, Text: text}, nil
 			}),
 		},
 		OnNotify: func(method string, _ json.RawMessage) {

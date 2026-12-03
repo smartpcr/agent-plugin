@@ -70,9 +70,17 @@ type Spec struct {
 	Code     string
 	StateDir string
 	Trust    string
-	// Env are extra "NAME=value" entries (mapped credentials) beside the
-	// manifest's run.env.
+	// Env are extra "NAME=value" entries beside the manifest's run.env.
 	Env []string
+	// Acquire, when set, gives each start its mapped credentials, acquired
+	// afresh for that start and held until its tree is confirmed gone. When
+	// they are revoked (rotated or unset) the process is stopped and a new one
+	// starts on a new acquisition, spending no restart budget; one that
+	// fails leaves the plugin waiting-credentials until an operator restart.
+	Acquire func(ctx context.Context) (Credentials, error)
+	// Mask redacts secret values (the secret store's MaskString) from the
+	// diagnostics a descriptor carries: stderr, exit and status messages.
+	Mask func(string) string
 	// Secrets names the host variables BuildEnv scrubs from the child's
 	// environment (the secret store); nil scrubs only DSH_* and credential names.
 	Secrets subprocess.SecretNames
@@ -96,10 +104,20 @@ type Spec struct {
 	OnChange func(plugin.Descriptor)
 }
 
+// Credentials are one start's mapped credentials: Env entries for the child
+// alone, Revoked closing when any of their values is rotated or unset, and
+// Release ending their hold.
+type Credentials struct {
+	Env     []string
+	Revoked <-chan struct{}
+	Release func()
+}
+
 // Plugin is one supervised plugin.
 type Plugin struct {
 	s       Spec
 	argv    []string
+	entries []string // run.env, then Spec.Env; each start adds its credentials
 	env     subprocess.Env
 	restart chan struct{}
 	cancel  context.CancelFunc
@@ -161,12 +179,15 @@ func start(life context.Context, s Spec, stop StopTree) (*Plugin, error) {
 	// The mapped credentials come last: a manifest's run.env cannot shadow one.
 	entries = append(entries, s.Env...)
 	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: entries, Secrets: s.Secrets})
+	if s.Mask == nil {
+		s.Mask = func(s string) string { return s }
+	}
 	argv, err := Argv(s.Manifest, s.Code, env)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(life)
-	p := &Plugin{s: s, argv: argv, env: env, restart: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{}), stopTree: stop}
+	p := &Plugin{s: s, argv: argv, entries: entries, env: env, restart: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{}), stopTree: stop}
 	p.d = plugin.Descriptor{
 		ID: s.Manifest.Name, Title: s.Manifest.Title, Version: s.Manifest.Version, Protocol: s.Manifest.Protocol,
 		Dir: s.Entry.Dir, Code: s.Code, Digest: s.Entry.Digest, Trust: s.Trust,

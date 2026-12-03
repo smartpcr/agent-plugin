@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
@@ -65,14 +66,14 @@ type Manager struct {
 }
 
 // running is one claimed plugin id: a supervised process, or a descriptor with
-// none (disabled, waiting for credentials). orphan marks a process whose stop
-// was not confirmed when its entry unloaded: the record, its lock and its
-// leases stay until Restart confirms the tree gone, so no copy starts over it.
+// none (disabled in safe mode). orphan marks a process whose stop was not
+// confirmed when its entry unloaded: the record and its lock stay (the
+// process's credential leases with it) until Restart confirms the tree gone,
+// so no copy starts over it.
 type running struct {
 	p      *Plugin
 	d      plugin.Descriptor
 	lock   *fsx.FileLock
-	leases []*secret.Lease
 	orphan bool
 }
 
@@ -117,8 +118,8 @@ func (m *Manager) Restart(ctx context.Context, id plugin.ID) error {
 	return nil
 }
 
-// finish closes r's process and, once its tree is confirmed gone, releases its
-// lock and leases and drops it; otherwise r stays, marked orphan.
+// finish closes r's process and, once its tree is confirmed gone (its leases
+// released with it), unlocks and drops it; otherwise r stays, marked orphan.
 func (m *Manager) finish(ctx context.Context, id plugin.ID, r *running) error {
 	if err := r.p.Close(ctx); err != nil {
 		m.mu.Lock()
@@ -134,9 +135,6 @@ func (m *Manager) finish(ctx context.Context, id plugin.ID, r *running) error {
 func (m *Manager) release(r *running) {
 	if r.lock != nil {
 		_ = r.lock.Unlock()
-	}
-	for _, l := range r.leases {
-		l.Release()
 	}
 }
 
@@ -177,17 +175,17 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		return nil, err
 	}
 	store, _ := secret.Key.Lookup(owner)
-	env, leases, err := credentials(context.Background(), store, rep.Manifest, e)
-	if err != nil {
-		return m.idle(owner, rep.Manifest, e, code, plugin.Status{State: plugin.StateWaitingCredentials, Reason: plugin.ReasonUnavailable, Message: err.Error()})
-	}
 	var secrets subprocess.SecretNames
+	var acquire func(context.Context) (Credentials, error)
 	if store != nil {
 		secrets = store
 	}
+	if len(e.Credentials) > 0 {
+		acquire = func(ctx context.Context) (Credentials, error) { return credentials(ctx, store, rep.Manifest, e) }
+	}
 	state := filepath.Join(root, "state")
 	return owner.Effect("plugin."+string(id), func() (cordis.Disposer, error) {
-		r := &running{leases: leases}
+		r := &running{}
 		if err := m.claim(id, r); err != nil {
 			m.release(r)
 			return nil, err
@@ -208,11 +206,12 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 			return fail(err)
 		}
 		r.lock = lock
-		b := newBridge(owner, svc, id)
+		reg, _ := skill.Key.Lookup(owner)
+		b := newBridge(owner, svc, reg, id)
 		notify := Notifier(owner)
 		p, err := start(context.Background(), Spec{
 			Manifest: rep.Manifest, Entry: e, Code: code, StateDir: state, Trust: TrustInstalled,
-			Env: env, Secrets: secrets,
+			Acquire: acquire, Secrets: secrets, Mask: store.MaskString,
 			Prepare: Confined(owner, state, e.Grants), HostVersion: m.version,
 			Handlers: map[string]jsonrpc.Handler{plugin.MethodCallTool: b.callTool},
 			OnChange: func(d plugin.Descriptor) { notify(b.change(d)) },
@@ -233,18 +232,22 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 	})
 }
 
-// credentials resolves e's mapped credentials (credential.use, DH-D-EXT-4) for
-// the child alone: "ENV=value" entries, each value held by a lease the entry
-// releases when it unloads. An unavailable one names the credential and its
-// reference, never a value.
-func credentials(ctx context.Context, store *secret.Store, m *plugin.Manifest, e plugin.Entry) ([]string, []*secret.Lease, error) {
+// credentials acquires e's mapped credentials (credential.use, DH-D-EXT-4) for
+// one start of the child: "ENV=value" entries, each value held by a lease the
+// supervisor releases once that start's tree is gone. Revoked closes when any
+// lease is revoked (secret.Lease: the holder ends the use and acquires again).
+// An unavailable one names the credential and its reference, never a value.
+func credentials(ctx context.Context, store *secret.Store, m *plugin.Manifest, e plugin.Entry) (Credentials, error) {
 	var env []string
 	var leases []*secret.Lease
-	fail := func(format string, a ...any) ([]string, []*secret.Lease, error) {
+	release := func() {
 		for _, l := range leases {
 			l.Release()
 		}
-		return nil, nil, fmt.Errorf(format, a...)
+	}
+	fail := func(format string, a ...any) (Credentials, error) {
+		release()
+		return Credentials{}, fmt.Errorf(format, a...)
 	}
 	for _, c := range m.Credentials {
 		ref, ok := e.Credentials[c.Name]
@@ -265,12 +268,19 @@ func credentials(ctx context.Context, store *secret.Store, m *plugin.Manifest, e
 		leases = append(leases, l)
 		env = append(env, c.Env+"="+l.Reveal())
 	}
-	return env, leases, nil
+	revoked := make(chan struct{})
+	var once sync.Once
+	for _, l := range leases {
+		go func() {
+			<-l.Revoked() // also closed by release, which ends this goroutine
+			once.Do(func() { close(revoked) })
+		}()
+	}
+	return Credentials{Env: env, Revoked: revoked, Release: release}, nil
 }
 
 // idle shows the plugin with no process in status s: disabled in safe mode
-// (DH-ADR-BOOT-12) or waiting for its credentials. Nothing starts and nothing
-// is registered.
+// (DH-ADR-BOOT-12). Nothing starts and nothing is registered.
 func (m *Manager) idle(owner *cordis.Context, man *plugin.Manifest, e plugin.Entry, code string, s plugin.Status) (*cordis.EffectHandle, error) {
 	d := plugin.Descriptor{ID: man.Name, Title: man.Title, Version: man.Version, Protocol: man.Protocol,
 		Dir: e.Dir, Code: code, Digest: e.Digest, Trust: TrustInstalled, Granted: plugin.CloneGrants(e.Grants), Status: s}

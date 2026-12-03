@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto"
@@ -26,24 +27,27 @@ const PolicyName = "plugin.host/unknown-effects"
 // ToolName is the registered name of the plugin id's tool raw.
 func ToolName(id plugin.ID, raw string) string { return ToolPrefix + string(id) + "__" + raw }
 
-// bridge is one plugin's tool contributions (DH-D-EXT-5): each running
-// generation's tools registered in owner's layer as one set, withdrawn when the
-// process stops, and the host/callTool of a served call run through the
-// pipeline under that call.
+// bridge is one plugin's contributions (DH-D-EXT-5): each running generation's
+// tools registered in owner's layer as one set and its skills as the skill
+// provider plugin:<id> (when owner's scope has a skill registry), both
+// withdrawn when the process stops, and the host/callTool of a served call run
+// through the pipeline under that call.
 type bridge struct {
 	owner *cordis.Context
 	svc   tools.Service
+	reg   skill.Registry // nil: no skill registry in scope
 	id    plugin.ID
 	p     *Plugin
 	ready chan struct{} // closed once p is set
 
 	mu     sync.Mutex
 	set    *cordis.EffectHandle
+	skills *cordis.EffectHandle
 	served map[string]tools.Run // the tools/call in flight, by call id
 }
 
-func newBridge(owner *cordis.Context, svc tools.Service, id plugin.ID) *bridge {
-	return &bridge{owner: owner, svc: svc, id: id, ready: make(chan struct{}), served: map[string]tools.Run{}}
+func newBridge(owner *cordis.Context, svc tools.Service, reg skill.Registry, id plugin.ID) *bridge {
+	return &bridge{owner: owner, svc: svc, reg: reg, id: id, ready: make(chan struct{}), served: map[string]tools.Run{}}
 }
 
 func (b *bridge) attach(p *Plugin) {
@@ -51,9 +55,10 @@ func (b *bridge) attach(p *Plugin) {
 	close(b.ready)
 }
 
-// change follows the plugin's status: a running generation's tools replace the
-// last set; any other state withdraws them. It returns d as the bridge left it,
-// the registered tool names or the refusal in it, for plugin.StateChanged.
+// change follows the plugin's status: a running generation's tools and skills
+// replace the last ones; any other state withdraws them. It returns d as the
+// bridge left it, the registered tool names or the refusal in it, for
+// plugin.StateChanged.
 func (b *bridge) change(d plugin.Descriptor) plugin.Descriptor {
 	if d.Status.State != plugin.StateRunning {
 		b.withdraw()
@@ -71,6 +76,11 @@ func (b *bridge) change(d plugin.Descriptor) plugin.Descriptor {
 		names = append(names, ToolName(b.id, t.Name))
 	}
 	b.withdraw()
+	if err := b.offerSkills(sess); err != nil {
+		refuse := func(d *plugin.Descriptor) { d.Skills, d.Status.Message = nil, "skills refused: "+err.Error() }
+		b.p.quiet(refuse)
+		refuse(&d)
+	}
 	h, err := b.svc.RegisterSet(b.owner, ds)
 	if err != nil {
 		// A collision refuses the generation whole (DH-T-EXT-9): it runs with
@@ -88,13 +98,32 @@ func (b *bridge) change(d plugin.Descriptor) plugin.Descriptor {
 	return d
 }
 
+// offerSkills registers sess's skills as the provider plugin:<id>: only a
+// generation granted skills.provide lists any (the session pulls none
+// otherwise), and one listing none registers nothing.
+func (b *bridge) offerSkills(sess *proto.Session) error {
+	if b.reg == nil || len(sess.Skills()) == 0 {
+		return nil
+	}
+	h, err := b.reg.RegisterProvider(b.owner, skills{id: b.id, sess: sess}, skill.ProviderOptions{Name: SkillProvider(b.id), Class: skill.ClassPlugin})
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.skills = h
+	b.mu.Unlock()
+	return nil
+}
+
 func (b *bridge) withdraw() {
 	b.mu.Lock()
-	h := b.set
-	b.set = nil
+	hs := []*cordis.EffectHandle{b.set, b.skills}
+	b.set, b.skills = nil, nil
 	b.mu.Unlock()
-	if h != nil {
-		h.Dispose()
+	for _, h := range hs {
+		if h != nil {
+			h.Dispose()
+		}
 	}
 }
 

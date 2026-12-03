@@ -42,6 +42,12 @@ type Options struct {
 	// EnvFile, when set, makes the stub write its environment there at start,
 	// one NAME=value per line, so a test sees what the host passed it.
 	EnvFile string
+	// StderrEnv, when set, makes the stub print that variable's value to its
+	// standard error at start, as a careless plugin would.
+	StderrEnv string
+	// Skill, when set, makes the stub provide that skill (skills.provide), its
+	// text "# <Skill>" then "Steps the stub plugin gives for <Skill>.".
+	Skill string
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -49,6 +55,12 @@ func (o Options) Flags() []string {
 	f := []string{"-name", o.Name, "-version", o.Version}
 	if o.EnvFile != "" {
 		f = append(f, "-env-file", o.EnvFile)
+	}
+	if o.Skill != "" {
+		f = append(f, "-skill", o.Skill)
+	}
+	if o.StderrEnv != "" {
+		f = append(f, "-stderr-env", o.StderrEnv)
 	}
 	if o.TextFile != "" {
 		f = append(f, "-text-file", o.TextFile)

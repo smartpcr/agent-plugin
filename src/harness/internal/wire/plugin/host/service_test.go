@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint"
@@ -82,6 +84,9 @@ func second[T any](_ T, err error) error { return err }
 func source(t *testing.T, o stubplugin.Options, creds []plugin.Credential, refs map[string]string) plugin.Entry {
 	t.Helper()
 	caps := []plugin.Capability{{Name: plugin.CapToolsOffer}}
+	if o.Skill != "" {
+		caps = append(caps, plugin.Capability{Name: plugin.CapSkillsProvide})
+	}
 	for _, c := range creds {
 		caps = append(caps, plugin.Capability{Name: plugin.CapCredentialUse, Parameters: &plugin.Parameters{Name: c.Name}})
 	}
@@ -153,6 +158,58 @@ func TestInventoryListsRunningPlugin(t *testing.T) {
 	}
 	if !strings.Contains(html.String(), `data-plugin="stub"`) || strings.Contains(html.String(), "not-available-yet") {
 		t.Fatalf("plugin section: %s", html)
+	}
+}
+
+// H-12 with H-9: an approved stub providing skill deploy has it merged into
+// the skill catalogue with source plugin:<name>, its body read from the
+// plugin, while host.inventory lists the process; unloading the plugin takes
+// the skill out of the catalogue.
+func TestPluginSkillMergedAndListed(t *testing.T) {
+	root, _, rec := scoped(t, nil)
+	reg := skill.New(skill.Default(), nil)
+	m := host.NewManager(t.TempDir(), false, "0.0.0-test")
+	for _, err := range []error{second(skill.Key.Provide(root, skill.Registry(reg))), second(plugin.Key.Provide(root, plugin.Service(m)))} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := m.Run(root, source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", Skill: "deploy"}, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.await(t, plugin.StateRunning, 30*time.Second)
+	ctx := context.Background()
+	cat, err := reg.Snapshot(ctx, skill.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, ok := cat.Lookup("deploy")
+	if !ok || e.Provider != host.SkillProvider("stub") || e.Provider != "plugin:stub" || e.Class != skill.ClassPlugin {
+		t.Fatalf("deploy in the catalogue: %v %+v", ok, e)
+	}
+	def, err := reg.Load(ctx, skill.View{}, "deploy", skill.ByModel)
+	if err != nil || !strings.Contains(def.Body.Text, "Steps the stub plugin gives for deploy.") {
+		t.Fatalf("deploy's body: %q, %v", def.Body.Text, err)
+	}
+	rows := inventory.New(root).Plugins()
+	if !rows.Available || len(rows.Rows) != 1 || rows.Rows[0].Name != "stub" || rows.Rows[0].State != string(plugin.StateRunning) {
+		t.Fatalf("inventory plugins: %+v", rows)
+	}
+	if d := m.Plugins()[0]; !slices.Equal(d.Skills, []string{"deploy"}) || d.Pid == 0 {
+		t.Fatalf("descriptor: %+v", d)
+	}
+
+	h.Dispose()
+	cat, err = reg.Snapshot(ctx, skill.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cat.Lookup("deploy"); ok {
+		t.Fatal("an unloaded plugin's skill stayed in the catalogue")
+	}
+	if rows := inventory.New(root).Plugins(); len(rows.Rows) != 0 {
+		t.Fatalf("an unloaded plugin is still listed: %+v", rows)
 	}
 }
 
@@ -289,23 +346,148 @@ func TestCredentialDeliveredToTheChildOnly(t *testing.T) {
 	}
 }
 
+// vault is a secret source a test rewrites: set, rotate, unset.
+type vault struct {
+	mu sync.Mutex
+	v  map[string]string
+}
+
+func (v *vault) set(name, value string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if value == "" {
+		delete(v.v, name)
+	} else {
+		v.v[name] = value
+	}
+}
+
+func (v *vault) store(refs ...secret.Ref) *secret.Store {
+	s := secret.NewStore(secret.EnvSource(func(name string) (string, bool) {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		x, ok := v.v[name]
+		return x, ok
+	}))
+	s.Name(refs...)
+	return s
+}
+
+func childEnv(t *testing.T, file string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(string(raw), "\n")
+}
+
 // A granted credential the store cannot resolve leaves the plugin
-// waiting-credentials, naming the credential: no process starts.
+// waiting-credentials, naming the credential, with no process; once it is
+// set, an operator restart acquires it and starts the plugin.
 func TestUnavailableCredentialWaits(t *testing.T) {
-	root, _, _ := scoped(t, secret.NewStore())
+	ref := secret.MustParse("secret://vendor/token")
+	v := &vault{v: map[string]string{}}
+	store := v.store(ref)
+	root, _, rec := scoped(t, store)
 	envFile := filepath.Join(t.TempDir(), "env.txt")
 	creds := []plugin.Credential{{Name: "vendor", Env: "STUB_TOKEN"}}
 	m := host.NewManager(t.TempDir(), false, "0.0.0-test")
-	h, err := m.Run(root, source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", EnvFile: envFile}, creds, map[string]string{"vendor": "secret://vendor/token"}))
+	h, err := m.Run(root, source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", EnvFile: envFile}, creds, map[string]string{"vendor": ref.String()}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer h.Dispose()
+	rec.await(t, plugin.StateWaitingCredentials, 30*time.Second)
 	ds := m.Plugins()
-	if len(ds) != 1 || ds[0].Status.State != plugin.StateWaitingCredentials || !strings.Contains(ds[0].Status.Message, "credential vendor") {
+	if len(ds) != 1 || ds[0].Status.State != plugin.StateWaitingCredentials || !strings.Contains(ds[0].Status.Message, "credential vendor") || ds[0].Pid != 0 {
 		t.Fatalf("descriptors %+v", ds)
 	}
 	if _, err := os.Stat(envFile); !os.IsNotExist(err) {
 		t.Fatal("a plugin waiting for its credential started")
+	}
+
+	v.set(ref.EnvName(), "tok-late")
+	if err := m.Restart(context.Background(), "stub"); err != nil {
+		t.Fatal(err)
+	}
+	rec.await(t, plugin.StateRunning, 30*time.Second)
+	if !slices.Contains(childEnv(t, envFile), "STUB_TOKEN=tok-late") {
+		t.Fatal("the restart did not acquire the credential set since")
+	}
+}
+
+// A lease the store revokes ends the child's use (secret.Lease): a rotated
+// value stops the child and starts one on the new value without spending the
+// restart budget, and an unset one leaves the plugin waiting-credentials with
+// no process holding the old value.
+func TestRevokedCredentialRestartsOnANewLease(t *testing.T) {
+	ref := secret.MustParse("secret://vendor/token")
+	v := &vault{v: map[string]string{ref.EnvName(): "tok-one"}}
+	store := v.store(ref)
+	root, _, rec := scoped(t, store)
+	envFile := filepath.Join(t.TempDir(), "env.txt")
+	creds := []plugin.Credential{{Name: "vendor", Env: "STUB_TOKEN"}}
+	m := host.NewManager(t.TempDir(), false, "0.0.0-test")
+	h, err := m.Run(root, source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", EnvFile: envFile}, creds, map[string]string{"vendor": ref.String()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Dispose()
+	rec.await(t, plugin.StateRunning, 30*time.Second)
+	first := m.Plugins()[0].Pid
+	if !slices.Contains(childEnv(t, envFile), "STUB_TOKEN=tok-one") {
+		t.Fatal("the child did not get the first value")
+	}
+
+	rec.reset()
+	v.set(ref.EnvName(), "tok-two")
+	if n, err := store.Refresh(context.Background()); err != nil || n != 1 {
+		t.Fatalf("refresh revoked %d: %v", n, err)
+	}
+	rec.await(t, plugin.StateRunning, 30*time.Second)
+	d := m.Plugins()[0]
+	if d.Pid == first || d.Restarts != 0 || !strings.Contains(d.LastExit, "rotated") {
+		t.Fatalf("after rotation: pid %d (was %d), restarts %d, last exit %q", d.Pid, first, d.Restarts, d.LastExit)
+	}
+	if !slices.Contains(childEnv(t, envFile), "STUB_TOKEN=tok-two") {
+		t.Fatal("the replacement child did not get the rotated value")
+	}
+
+	rec.reset()
+	v.set(ref.EnvName(), "")
+	if n, err := store.Refresh(context.Background()); err != nil || n != 1 {
+		t.Fatalf("refresh revoked %d: %v", n, err)
+	}
+	rec.await(t, plugin.StateWaitingCredentials, 30*time.Second)
+	if d := m.Plugins()[0]; d.Status.State != plugin.StateWaitingCredentials || d.Pid != 0 {
+		t.Fatalf("after unset: %+v", d)
+	}
+}
+
+// A child that prints its credential to standard error and crashes leaves the
+// value masked in every descriptor: the exit, the restarting status and the
+// listing carry the redaction, never the value.
+func TestCredentialMaskedInDiagnostics(t *testing.T) {
+	const value = "tok-5ecret-456"
+	ref := secret.MustParse("secret://vendor/token")
+	v := &vault{v: map[string]string{ref.EnvName(): value}}
+	root, _, rec := scoped(t, v.store(ref))
+	creds := []plugin.Credential{{Name: "vendor", Env: "STUB_TOKEN"}}
+	m := host.NewManager(t.TempDir(), false, "0.0.0-test")
+	h, err := m.Run(root, source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", StderrEnv: "STUB_TOKEN", ExitAfter: 200 * time.Millisecond},
+		creds, map[string]string{"vendor": ref.String()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Dispose()
+	got := rec.await(t, plugin.StateRestarting, 30*time.Second)
+	b, _ := json.Marshal(append(got, m.Plugins()...))
+	if strings.Contains(string(b), value) {
+		t.Fatalf("a descriptor carries the credential's value: %s", b)
+	}
+	d := got[slices.IndexFunc(got, func(d plugin.Descriptor) bool { return d.Status.State == plugin.StateRestarting })]
+	if !strings.Contains(d.Status.Message, "stub-plugin: token "+secret.Redacted) {
+		t.Fatalf("the crash diagnostics lost the masked stderr: %q", d.Status.Message)
 	}
 }

@@ -34,8 +34,9 @@ const (
 // skillRegistry is skill.registry: the one skill.Service of the host,
 // provided under skill.Key, with the binary's skills (skill.embedded, the
 // embedded class; the binary ships none yet, so a shipped skill is one
-// argument to its Static) and the plugin seam (skill.plugins, empty until
-// plugin skills, H-12) registered.
+// argument to its Static) registered. Plugin skills (class plugin, H-12)
+// register while their plugin runs, as the provider plugin:<id>
+// (wire/plugin/host).
 // Its entries are top-level in base.yml, so host routes (completions/skill)
 // and every preset's agents share the one catalogue.
 var skillRegistry = cordis.Define(SkillRegistryName, func(ctx *cordis.Context, cfg skill.Config) error {
@@ -44,9 +45,6 @@ var skillRegistry = cordis.Define(SkillRegistryName, func(ctx *cordis.Context, c
 	}
 	reg := skill.New(cfg, nil)
 	if _, err := reg.RegisterProvider(ctx, skill.Static(), skill.ProviderOptions{Name: "skill.embedded", Class: skill.ClassEmbedded}); err != nil {
-		return err
-	}
-	if _, err := reg.RegisterProvider(ctx, skill.NoPlugins{}, skill.ProviderOptions{Name: "skill.plugins", Class: skill.ClassPlugin}); err != nil {
 		return err
 	}
 	_, err := skill.Key.Provide(ctx, reg)

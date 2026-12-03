@@ -10,6 +10,8 @@
 //	-nested T            greet also calls host tool T (host/callTool) and
 //	                     appends its answer
 //	-env-file F          at start, write the environment to F, NAME=value lines
+//	-stderr-env V        at start, print variable V's value to standard error
+//	-skill S             provide skill S (skills.provide), its text a heading and one line
 package main
 
 import (
@@ -39,7 +41,13 @@ func main() {
 	hangPings := flag.Bool("hang-pings", false, "never answer ping")
 	nested := flag.String("nested", "", "host tool greet calls through host/callTool")
 	envFile := flag.String("env-file", "", "file the environment is written to at start")
+	stderrEnv := flag.String("stderr-env", "", "variable whose value is printed to stderr at start")
+	skillName := flag.String("skill", "", "skill the stub provides")
 	flag.Parse()
+
+	if *stderrEnv != "" {
+		fmt.Fprintln(os.Stderr, "stub-plugin: token", os.Getenv(*stderrEnv))
+	}
 
 	if *envFile != "" {
 		if err := os.WriteFile(*envFile, []byte(strings.Join(os.Environ(), "\n")), 0o600); err != nil {
@@ -49,6 +57,10 @@ func main() {
 	}
 
 	p := kit.Plugin{Name: plugin.ID(name), Version: ver}
+	if *skillName != "" {
+		p.Skills = []proto.Skill{{Name: *skillName, Description: "The stub's " + *skillName + " steps."}}
+		p.SkillText = map[string]string{*skillName: "# " + *skillName + "\n\nSteps the stub plugin gives for " + *skillName + ".\n"}
+	}
 	if textFile != "" {
 		p.Tools = []proto.Tool{{Name: "greet", Description: "Answers with the greeting file.", InputSchema: json.RawMessage(`{"type":"object"}`)}}
 		p.Call = func(ctx context.Context, c *jsonrpc.Conn, _ proto.ToolsCallParams) (proto.CallResult, error) {

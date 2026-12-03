@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +26,16 @@ type instance struct {
 	cancel context.CancelFunc
 	in     *os.File // the host's end of the child's standard input
 	out    *os.File // the host's end of the child's standard output
+	// creds are this start's credentials, released once the tree is gone.
+	creds Credentials
 }
+
+// credentialError is a start refused because its mapped credentials could
+// not be acquired.
+type credentialError struct{ err error }
+
+func (e credentialError) Error() string { return e.err.Error() }
+func (e credentialError) Unwrap() error { return e.err }
 
 // verifyError is a start refused because the approved copy moved.
 type verifyError struct{ err error }
@@ -50,6 +60,9 @@ func permanent(err error) (plugin.Status, bool) {
 	if ve := (verifyError{}); errors.As(err, &ve) {
 		return plugin.Status{State: plugin.StateFailed, Stage: plugin.StageVerify, Reason: plugin.ReasonDigestMismatch, Message: err.Error()}, true
 	}
+	if ce := (credentialError{}); errors.As(err, &ce) {
+		return plugin.Status{State: plugin.StateWaitingCredentials, Reason: plugin.ReasonUnavailable, Message: err.Error()}, true
+	}
 	var pe *plugin.Error
 	if errors.As(err, &pe) && (pe.Code == plugin.ReasonVersionUnsupported || pe.Code == plugin.ReasonIdentityMismatch) {
 		return plugin.Status{State: plugin.StateFailed, Stage: plugin.StageHandshake, Reason: pe.Code, Message: err.Error()}, true
@@ -67,7 +80,9 @@ func (p *Plugin) run(ctx context.Context) {
 	for {
 		p.set(func(d *plugin.Descriptor) { d.Status = plugin.Status{State: plugin.StateStarting} })
 		inst, err := p.start(ctx)
-		operator := false
+		// fresh is a stop the plugin did not cause (an operator restart, a
+		// revoked credential): graceful, and it spends no restart budget.
+		fresh := false
 		var why string
 		if err != nil {
 			if ue := (*unconfirmedError)(nil); errors.As(err, &ue) {
@@ -99,19 +114,21 @@ func (p *Plugin) run(ctx context.Context) {
 			hung := p.watchPings(wctx, inst.sess)
 			select {
 			case <-inst.proc.Exited():
-				why = exitText(inst)
+				why = p.exitText(inst)
 			case <-inst.sess.Done():
 				// A crash usually closes the output before the exit is reaped.
 				select {
 				case <-inst.proc.Exited():
-					why = exitText(inst)
+					why = p.exitText(inst)
 				case <-time.After(sessionExitWait):
 					why = "the protocol session ended"
 				}
 			case <-hung:
 				why = fmt.Sprintf("hung: %d pings in a row unanswered within %s", PingMisses, p.s.PingTimeout)
 			case <-p.restart:
-				operator, why = true, "restarted by the operator"
+				fresh, why = true, "restarted by the operator"
+			case <-inst.creds.Revoked:
+				fresh, why = true, "a credential was rotated or unset; restarting on a new acquisition"
 			case <-ctx.Done():
 			}
 			wcancel()
@@ -124,7 +141,7 @@ func (p *Plugin) run(ctx context.Context) {
 				return
 			}
 			p.quiet(func(d *plugin.Descriptor) { d.LastExit = why })
-			if err := p.stop(inst, operator); err != nil {
+			if err := p.stop(inst, fresh); err != nil {
 				p.hold(inst, err)
 				if !p.awaitRelease(ctx) {
 					return
@@ -133,7 +150,7 @@ func (p *Plugin) run(ctx context.Context) {
 				continue
 			}
 		}
-		if operator {
+		if fresh {
 			attempt = 0
 			p.quiet(func(d *plugin.Descriptor) { d.Restarts = 0 })
 			continue
@@ -293,19 +310,37 @@ func (p *Plugin) start(ctx context.Context) (*instance, error) {
 		}
 		plan = l
 	}
+	env := p.env
+	var creds Credentials
+	if p.s.Acquire != nil {
+		c, err := p.s.Acquire(ctx)
+		if err != nil {
+			return nil, credentialError{err}
+		}
+		creds = c
+		env = subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: append(slices.Clip(p.entries), c.Env...), Secrets: p.s.Secrets})
+	}
+	// Until a process exists, a failure here frees the credentials itself.
+	unheld := func() {
+		if creds.Release != nil {
+			creds.Release()
+		}
+	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
+		unheld()
 		return nil, err
 	}
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		closeAll(inR, inW)
+		unheld()
 		return nil, err
 	}
 	life, cancel := context.WithCancel(ctx)
-	inst := &instance{stderr: subprocess.NewCollector(subprocess.CollectOptions{TailBytes: 4 << 10}), cancel: cancel, in: inW, out: outR}
+	inst := &instance{stderr: subprocess.NewCollector(subprocess.CollectOptions{TailBytes: 4 << 10}), cancel: cancel, in: inW, out: outR, creds: creds}
 	proc, err := subprocess.Start(life, subprocess.Spec{
-		Argv: p.argv, Dir: p.s.Code, Env: p.env,
+		Argv: p.argv, Dir: p.s.Code, Env: env,
 		Stdin: inR, Stdout: outW, Stderr: inst.stderr,
 		Grace: p.s.CloseTimeout, Launch: plan,
 	})
@@ -313,6 +348,7 @@ func (p *Plugin) start(ctx context.Context) (*instance, error) {
 	if err != nil {
 		cancel()
 		closeAll(inW, outR)
+		unheld()
 		return nil, fmt.Errorf("start: %w", err)
 	}
 	inst.proc = proc
@@ -322,7 +358,7 @@ func (p *Plugin) start(ctx context.Context) (*instance, error) {
 		Handlers: p.s.Handlers, OnNotify: p.s.OnNotify, Log: p.s.Log,
 	})
 	if err != nil {
-		err = withStderr(inst, fmt.Errorf("handshake: %w", err))
+		err = p.withStderr(inst, fmt.Errorf("handshake: %w", err))
 		if serr := p.stop(inst, false); serr != nil {
 			return nil, &unconfirmedError{err: errors.Join(err, serr), stop: serr, inst: inst}
 		}
@@ -368,6 +404,9 @@ func (p *Plugin) confirm(ctx context.Context, inst *instance, grace time.Duratio
 	_ = inst.proc.Wait()
 	inst.cancel()
 	closeAll(inst.out)
+	if inst.creds.Release != nil {
+		inst.creds.Release()
+	}
 	return nil
 }
 
@@ -408,6 +447,7 @@ func (p *Plugin) unconfirmed(err error) {
 func (p *Plugin) set(change func(*plugin.Descriptor)) {
 	p.mu.Lock()
 	change(&p.d)
+	p.masked()
 	if p.d.Status.State != plugin.StateRunning {
 		p.d.Confinement, p.d.Pid = "", 0
 	}
@@ -423,18 +463,26 @@ func (p *Plugin) quiet(change func(*plugin.Descriptor)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	change(&p.d)
+	p.masked()
 }
 
-func exitText(inst *instance) string {
+// masked redacts secret values from the descriptor's diagnostics; p.mu held.
+func (p *Plugin) masked() {
+	p.d.Status.Message = p.s.Mask(p.d.Status.Message)
+	p.d.LastExit = p.s.Mask(p.d.LastExit)
+}
+
+func (p *Plugin) exitText(inst *instance) string {
 	// Wait would release the tree owner before stop runs, so only the code is read.
 	msg := fmt.Sprintf("the process exited with code %d", inst.proc.ExitCode())
-	return withStderr(inst, errors.New(msg)).Error()
+	return p.withStderr(inst, errors.New(msg)).Error()
 }
 
-// withStderr adds the tail of the child's standard error to err.
-func withStderr(inst *instance, err error) error {
+// withStderr adds the tail of the child's standard error to err, its secret
+// values masked: the text reaches logs and descriptors.
+func (p *Plugin) withStderr(inst *instance, err error) error {
 	if b, _ := inst.stderr.Since(0); len(b) > 0 {
-		return fmt.Errorf("%w; stderr: %s", err, strings.TrimSpace(string(b)))
+		return fmt.Errorf("%w; stderr: %s", err, p.s.Mask(strings.TrimSpace(string(b))))
 	}
 	return err
 }
