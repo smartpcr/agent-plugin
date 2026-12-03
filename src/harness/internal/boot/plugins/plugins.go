@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -274,8 +275,15 @@ func (m *Manager) operate(action, target string, fn func() (Result, error)) (Res
 
 // List joins the composed tree with the plugin host's descriptors.
 func (m *Manager) List(ctx context.Context) ([]Info, error) {
+	return List(m.cfg, m.host.Plugins(), m.opts.Required), nil
+}
+
+// List is the listing the manager and the model-facing tool share: every entry
+// of cfg's composed tree, with its supplying layer, its disabled and protected
+// state, and the running descriptor of a plugin entry the host holds.
+func List(cfg Config, running []plugin.Descriptor, required []string) []Info {
 	byID := map[plugin.ID]plugin.Descriptor{}
-	for _, d := range m.host.Plugins() {
+	for _, d := range running {
 		byID[d.ID] = d
 	}
 	var out []Info
@@ -283,8 +291,9 @@ func (m *Manager) List(ctx context.Context) ([]Info, error) {
 	walk = func(prefix string, entries []loader.EntryOptions) {
 		for _, e := range entries {
 			id := prefix + e.ID
-			info := Info{ID: id, Name: e.Name, Group: e.Group, Disabled: e.Disabled, Protected: m.protected(id, e.Name)}
-			info.Layer, _ = m.cfg.Owner(id)
+			info := Info{ID: id, Name: e.Name, Group: e.Group, Disabled: e.Disabled,
+				Protected: slices.Contains(required, id) || slices.Contains(management, e.Name)}
+			info.Layer, _ = cfg.Owner(id)
 			if d, ok := byID[plugin.ID(e.ID)]; ok && e.Name == EntryName {
 				info.Plugin = &d
 			}
@@ -292,9 +301,20 @@ func (m *Manager) List(ctx context.Context) ([]Info, error) {
 			walk(id+loader.Separator, e.Children)
 		}
 	}
-	walk("", m.cfg.Desired().Report.Tree)
-	return out, nil
+	walk("", cfg.Desired().Report.Tree)
+	return out
 }
+
+// Live is the running host's profile configuration, which boot provides at the
+// root as LiveKey once its reload starts, so the model-facing tool lists through
+// the same composed tree as the manager.
+type Live struct {
+	Config   Config
+	Required []string
+}
+
+// LiveKey is the service key of Live.
+var LiveKey = cordis.NewServiceKey[Live]("boot.plugins.live")
 
 // Inspect is the host's inspection of dir: it reads files and runs no code.
 func (m *Manager) Inspect(ctx context.Context, dir string) (manifest.Report, error) {
@@ -340,17 +360,31 @@ func (m *Manager) Add(ctx context.Context, dir, digest string, grants []plugin.C
 			return Result{}, err
 		}
 		entries := []loader.EntryOptions{{ID: id, Name: EntryName, Config: raw}}
-		if _, mounted := installedName(snap.Report.Tree, HostName); !mounted {
+		var ops []loader.Op
+		hostAt, hosted := locate(snap.Report.Tree, "", HostName)
+		_, tooled := locate(snap.Report.Tree, "", ToolComponent)
+		switch {
+		case !hosted:
 			// The entry's process runs under plugin.host's plugin.Service, which
-			// no shipped layer mounts: the first installation mounts it beside
-			// the entry, so the next launch's reconciliation starts the plugin.
+			// no shipped layer mounts: the first installation mounts it, and the
+			// tool that reads it, beside the entry, so the next launch's
+			// reconciliation starts the plugin.
 			entries = append([]loader.EntryOptions{{ID: HostID, Name: HostName}, {ID: ToolComponent, Name: ToolComponent}}, entries...)
+		case !tooled:
+			// A profile that mounts plugin.host itself still gets plugin_manager,
+			// beside the host so it sees the host's plugin.Service.
+			tool := loader.EntryOptions{ID: ToolComponent, Name: ToolComponent}
+			if parent := parentOf(hostAt); parent == Group && ok {
+				entries = append([]loader.EntryOptions{tool}, entries...)
+			} else {
+				ops = append(ops, loader.Op{Kind: loader.OpInsert, ID: parent, Entries: []loader.EntryOptions{tool}})
+			}
 		}
 		op := loader.Op{Kind: loader.OpInsert, ID: Group, Entries: entries}
 		if !ok {
 			op = loader.Op{Kind: loader.OpInsert, Entries: []loader.EntryOptions{{ID: Group, Group: true, Children: entries}}}
 		}
-		return m.apply(ctx, snap, op)
+		return m.apply(ctx, snap, append(ops, op)...)
 	})
 }
 
@@ -582,17 +616,25 @@ func union(a, b []string) []string {
 	return out
 }
 
-// installedName finds an entry of component name anywhere in entries.
-func installedName(entries []loader.EntryOptions, name string) (loader.EntryOptions, bool) {
+// locate returns the tree id of the first entry of component name in entries.
+func locate(entries []loader.EntryOptions, prefix, name string) (string, bool) {
 	for _, e := range entries {
 		if e.Name == name {
-			return e, true
+			return prefix + e.ID, true
 		}
-		if c, ok := installedName(e.Children, name); ok {
-			return c, true
+		if at, ok := locate(e.Children, prefix+e.ID+loader.Separator, name); ok {
+			return at, true
 		}
 	}
-	return loader.EntryOptions{}, false
+	return "", false
+}
+
+// parentOf is the tree id of id's group; "" for a top-level entry.
+func parentOf(id string) string {
+	if i := strings.LastIndex(id, loader.Separator); i >= 0 {
+		return id[:i]
+	}
+	return ""
 }
 
 // installed finds a plugin entry for plugin name anywhere in entries.
@@ -608,8 +650,8 @@ func installed(entries []loader.EntryOptions, prefix, name string) (string, bool
 	return "", false
 }
 
-func (m *Manager) apply(ctx context.Context, snap *config.Snapshot, op loader.Op) (Result, error) {
-	rev, err := m.cfg.Apply(ctx, config.Edit{Revision: snap.Revision, Ops: []loader.Op{op}})
+func (m *Manager) apply(ctx context.Context, snap *config.Snapshot, ops ...loader.Op) (Result, error) {
+	rev, err := m.cfg.Apply(ctx, config.Edit{Revision: snap.Revision, Ops: ops})
 	return Result{Revision: rev}, err
 }
 

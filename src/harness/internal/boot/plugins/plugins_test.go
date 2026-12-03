@@ -494,3 +494,41 @@ func TestManagerPurgeRetriesAfterABusyOwner(t *testing.T) {
 		t.Fatalf("add after the cleanup: %v", err)
 	}
 }
+
+// TestManagerAddMountsTheToolBesideAPreconfiguredHost: a profile that mounts
+// plugin.host itself, with no boot.plugins.tool, gets plugin_manager beside
+// that host on the first installation, keeps its own host entry (no second
+// one), and a profile already holding both gets neither again.
+func TestManagerAddMountsTheToolBesideAPreconfiguredHost(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct{ name, text, tool string }{
+		{"top level", "- insert:\n    - id: own-host\n      name: plugin.host\n", "boot.plugins.tool"},
+		{"in the group", "- insert:\n    - id: plugins\n      group: true\n      children:\n        - id: own-host\n          name: plugin.host\n", "plugins:boot.plugins.tool"},
+		{"both", "- insert:\n    - id: own-host\n      name: plugin.host\n    - id: own-tool\n      name: boot.plugins.tool\n", "own-tool"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cs, _ := service(t, c.text)
+			m := plugins.New(cs, &host{Local: plugins.Local{Home: t.TempDir()}}, plugins.Options{})
+			defer m.Close(ctx)
+			src := writeTree(t, map[string]string{plugin.ManifestFile: helloManifest, "bin/hello": "#!/bin/sh\n"})
+			rep, _ := m.Inspect(ctx, src)
+			if _, err := m.Add(ctx, src, rep.Digest, []plugin.Capability{{Name: "tools.offer"}}, plugins.AddOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			list, _ := m.List(ctx)
+			count := map[string][]string{}
+			for _, info := range list {
+				count[info.Name] = append(count[info.Name], info.ID)
+			}
+			if got := count[plugins.HostName]; len(got) != 1 || !strings.HasSuffix(got[0], "own-host") {
+				t.Fatalf("plugin.host entries %v, want only the profile's own", got)
+			}
+			if got := count[plugins.ToolComponent]; !slices.Equal(got, []string{c.tool}) {
+				t.Fatalf("boot.plugins.tool entries %v, want [%s]", got, c.tool)
+			}
+			if got := count[plugins.EntryName]; !slices.Equal(got, []string{"plugins:hello"}) {
+				t.Fatalf("plugin entries %v", got)
+			}
+		})
+	}
+}

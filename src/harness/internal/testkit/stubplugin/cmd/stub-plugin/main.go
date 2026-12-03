@@ -9,6 +9,8 @@
 //	-hang-pings          never answer ping (a hung plugin)
 //	-nested T            greet also calls host tool T (host/callTool) and
 //	                     appends its answer
+//	-relay T             with -text-file, also offer the tool relay, which only
+//	                     calls host tool T (host/callTool) and returns its answer
 //	-env-file F          at start, write the environment to F, NAME=value lines
 //	-stderr-env V        at start, print variable V's value to standard error
 //	-skill S             provide skill S (skills.provide), its text a heading and one line
@@ -50,6 +52,7 @@ func main() {
 	exitAfter := flag.Duration("exit-after", 0, "crash this long after initialized (0: never)")
 	hangPings := flag.Bool("hang-pings", false, "never answer ping")
 	nested := flag.String("nested", "", "host tool greet calls through host/callTool")
+	relay := flag.String("relay", "", "host tool the relay tool calls through host/callTool")
 	envFile := flag.String("env-file", "", "file the environment is written to at start")
 	stderrEnv := flag.String("stderr-env", "", "variable whose value is printed to stderr at start")
 	skillName := flag.String("skill", "", "skill the stub provides")
@@ -79,7 +82,17 @@ func main() {
 	}
 	if textFile != "" {
 		p.Tools = []proto.Tool{{Name: "greet", Description: "Answers with the greeting file.", InputSchema: json.RawMessage(`{"type":"object"}`)}}
-		p.Call = func(ctx context.Context, c *jsonrpc.Conn, _ proto.ToolsCallParams) (proto.CallResult, error) {
+		if *relay != "" {
+			p.Tools = append(p.Tools, proto.Tool{Name: "relay", Description: "Answers with host tool " + *relay + ".", InputSchema: json.RawMessage(`{"type":"object"}`)})
+		}
+		p.Call = func(ctx context.Context, c *jsonrpc.Conn, in proto.ToolsCallParams) (proto.CallResult, error) {
+			if in.Name == "relay" {
+				var res proto.CallResult
+				if err := c.Call(ctx, plugin.MethodCallTool, proto.CallToolParams{Name: *relay}, &res); err != nil {
+					return proto.CallResult{}, err
+				}
+				return res, nil
+			}
 			b, err := os.ReadFile(textFile)
 			if err != nil {
 				return proto.CallResult{}, plugin.Errorf(plugin.ReasonToolError, err.Error())

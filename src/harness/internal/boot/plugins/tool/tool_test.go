@@ -3,6 +3,7 @@ package tool_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,8 +13,11 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
@@ -37,6 +41,16 @@ func (fake) Plugins() []plugin.Descriptor {
 }
 func (fake) Run(*cordis.Context, plugin.Entry) (*cordis.EffectHandle, error) { return nil, nil }
 func (fake) Restart(context.Context, plugin.ID) error                        { return nil }
+
+// live is a profile whose plugins group holds stub, running, and off, disabled.
+type live struct{}
+
+func (live) Desired() *config.Snapshot {
+	return &config.Snapshot{Report: &config.Report{Tree: []loader.EntryOptions{{ID: "plugins", Group: true, Children: []loader.EntryOptions{
+		{ID: "plugin.host", Name: "plugin.host"}, {ID: "stub", Name: plugins.EntryName}, {ID: "off", Name: plugins.EntryName, Disabled: true}}}}}}
+}
+func (live) Owner(string) (string, bool)                        { return "user", true }
+func (live) Apply(context.Context, config.Edit) (string, error) { return "", errors.New("read only") }
 
 // asker counts what the approval stage asks.
 type asker struct {
@@ -93,6 +107,9 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(root.Use(tool.Component, cordis.None{}))
+	if _, err := plugins.LiveKey.Provide(root, plugins.Live{Config: live{}}); err != nil {
+		t.Fatal(err)
+	}
 
 	v, err := svc.Resolve(context.Background(), tools.Target{Agent: ag})
 	if err != nil {
@@ -134,7 +151,7 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 	}
 	args, _ := json.Marshal(map[string]string{"action": "inspect", "dir": src})
 	for _, c := range []struct{ args, want string }{
-		{`{"action": "list"}`, `"id":"stub"`},
+		{`{"action": "list"}`, `{"id":"off","entry":"plugins:off","layer":"user","disabled":true,"state":"disabled"}`},
 		{string(args), `"nextStep"`},
 	} {
 		res, err := svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: discard{},

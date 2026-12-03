@@ -60,6 +60,14 @@ var Batches = map[string]Batch{
 		ACLInput:    "DSH_SCENARIO_SANDBOX4_ROOTS",
 		ACLDirs:     2,
 	},
+	// DH-E-BOOT-3 drives dsh web and the plugin commands on Linux: the WSL lane
+	// only (implementation-plan Stage 6.4, step 34.9).
+	"34.9": {
+		Step: "34.9", Story: M4Story, Stage: "DH-S-34",
+		IDs:         []string{"DH-E-BOOT-3"},
+		Lanes:       []Lane{WSL},
+		Environment: "scratch plugin directory and home",
+	},
 }
 
 // ParseBatch reads a --batch value.

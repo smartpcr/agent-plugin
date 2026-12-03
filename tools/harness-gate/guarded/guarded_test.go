@@ -140,6 +140,26 @@ func TestBatchesOfDHS27(t *testing.T) {
 	}
 }
 
+// Batch 34.9 runs DH-E-BOOT-3, indexed under DH-S-34, on the WSL lane only.
+func TestBatchOfDHS34(t *testing.T) {
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := x.Required("DH-S-34")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBatch("34.9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := b.Select(ids)
+	if err != nil || !slices.Equal(run, []string{"DH-E-BOOT-3"}) || !slices.Equal(b.Lanes, []Lane{WSL}) || b.MacOS || b.Stage != "DH-S-34" || b.Story != M4Story {
+		t.Errorf("batch 34.9: run %v, %v, lanes %v, macOS %v", run, err, b.Lanes, b.MacOS)
+	}
+}
+
 func TestBatchACLRoots(t *testing.T) {
 	b := Batches["27.9"]
 	sep := string(os.PathListSeparator)

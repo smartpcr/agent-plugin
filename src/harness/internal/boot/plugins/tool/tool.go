@@ -10,8 +10,10 @@ package tool
 import (
 	"context"
 	"path/filepath"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -39,14 +41,18 @@ type In struct {
 	Dir string `json:"dir,omitempty"`
 }
 
-// Plugin is one row of list.
+// Plugin is one row of list: an installed plugin entry of the composed tree,
+// joined with what the host runs for it.
 type Plugin struct {
-	ID      string   `json:"id"`
-	Version string   `json:"version"`
-	State   string   `json:"state"`
-	Trust   string   `json:"trust"`
-	Granted []string `json:"granted,omitempty"`
-	Tools   []string `json:"tools,omitempty"`
+	ID       string   `json:"id"`
+	Entry    string   `json:"entry,omitempty"`
+	Layer    string   `json:"layer,omitempty"`
+	Disabled bool     `json:"disabled,omitempty"`
+	Version  string   `json:"version,omitempty"`
+	State    string   `json:"state"`
+	Trust    string   `json:"trust,omitempty"`
+	Granted  []string `json:"granted,omitempty"`
+	Tools    []string `json:"tools,omitempty"`
 }
 
 // Out is the tool's result. Done is false when the request is not finished by
@@ -62,8 +68,13 @@ type Out struct {
 const addStep = "Installing this plugin is the owner's action: run `dsh plugin add --digest <digest> --grant <capability> <dir>` " +
 	"or use the plugins page; this tool cannot install, enable, restart or remove a plugin."
 
-// Declare is the plugin_manager tool over svc.
-func Declare(svc plugin.Service) *tools.Declaration {
+// listStep is the nextStep of a listing made without the profile's composed
+// tree (a launch that does not reload): it shows only what the host holds.
+const listStep = "This listing shows only the plugins the host holds; run `dsh plugin list` for every installed entry, disabled ones included."
+
+// Declare is the plugin_manager tool over svc; live, when it has the running
+// profile's configuration, makes list the management listing (plugins.List).
+func Declare(svc plugin.Service, live func() (plugins.Live, bool)) *tools.Declaration {
 	return tools.Define(tools.Spec[In, Out]{
 		Name: ToolName,
 		Description: "Read the plugins of this harness. action=list reports each plugin the host runs or holds, " +
@@ -80,19 +91,46 @@ func Declare(svc plugin.Service) *tools.Declaration {
 				return Out{Report: &rep, NextStep: addStep}, nil
 			}
 			out := Out{Done: true, Plugins: []Plugin{}}
-			for _, d := range svc.Plugins() {
-				p := Plugin{ID: string(d.ID), Version: d.Version, State: d.Status.String(), Trust: d.Trust, Tools: d.Tools}
-				for _, g := range d.Granted {
-					p.Granted = append(p.Granted, g.Name)
+			l, ok := live()
+			if !ok {
+				for _, d := range svc.Plugins() {
+					out.Plugins = append(out.Plugins, row(Plugin{ID: string(d.ID)}, &d))
 				}
-				out.Plugins = append(out.Plugins, p)
+				return Out{Plugins: out.Plugins, NextStep: listStep}, nil
+			}
+			for _, info := range plugins.List(l.Config, svc.Plugins(), l.Required) {
+				if info.Name != plugins.EntryName {
+					continue
+				}
+				id := info.ID
+				if i := strings.LastIndex(id, loader.Separator); i >= 0 {
+					id = id[i+len(loader.Separator):]
+				}
+				p := Plugin{ID: id, Entry: info.ID, Layer: info.Layer, Disabled: info.Disabled, State: "not running"}
+				if info.Disabled {
+					p.State = "disabled"
+				}
+				out.Plugins = append(out.Plugins, row(p, info.Plugin))
 			}
 			return out, nil
 		},
 	})
 }
 
-// Component registers plugin_manager over the group's plugin.Service.
+// row completes p with the host's descriptor d of the plugin, when it holds one.
+func row(p Plugin, d *plugin.Descriptor) Plugin {
+	if d == nil {
+		return p
+	}
+	p.Version, p.State, p.Trust, p.Tools = d.Version, d.Status.String(), d.Trust, d.Tools
+	for _, g := range d.Granted {
+		p.Granted = append(p.Granted, g.Name)
+	}
+	return p
+}
+
+// Component registers plugin_manager over the group's plugin.Service; it reads
+// plugins.LiveKey at each call, since boot provides it once the reload starts.
 var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, _ cordis.None) error {
 	ps, err := plugin.Key.Get(ctx)
 	if err != nil {
@@ -102,7 +140,7 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, _ cordis.
 	if err != nil {
 		return err
 	}
-	_, err = svc.Register(ctx, Declare(ps))
+	_, err = svc.Register(ctx, Declare(ps, func() (plugins.Live, bool) { return plugins.LiveKey.Lookup(ctx) }))
 	return err
 }, cordis.WithInject(plugin.Key.Name(), tools.Key.Name()))
 

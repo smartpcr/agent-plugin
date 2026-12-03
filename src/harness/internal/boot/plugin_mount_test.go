@@ -17,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
+	pluginstool "github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
@@ -219,19 +220,23 @@ func TestInstalledPluginRunsInTheShippedProfile(t *testing.T) {
 	if !strings.HasPrefix(first.Code, filepath.Join(homeDir, "plugins", "stub", "code")) || first.Digest != rep.Digest {
 		t.Fatalf("descriptor %+v, want the approved copy at %s", first, rep.Digest)
 	}
-	v, err := p.tools.Resolve(ctx, tools.Target{Agent: caller})
-	if err != nil {
-		t.Fatal(err)
+	call := func(name, args string) tools.Result {
+		t.Helper()
+		v, err := p.tools.Resolve(ctx, tools.Target{Agent: caller})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer v.Release()
+		callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		res, err := p.tools.ExecuteBatch(callCtx, tools.Batch{View: v, Log: discard{}, Origin: tools.OriginUser,
+			Calls: []tools.CallRequest{{ID: "c1", Name: name, Arguments: args}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Results[0]
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	res, err := p.tools.ExecuteBatch(callCtx, tools.Batch{View: v, Log: discard{}, Origin: tools.OriginUser,
-		Calls: []tools.CallRequest{{ID: "c1", Name: tool, Arguments: `{}`}}})
-	cancel()
-	v.Release()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := res.Results[0]; got.IsError || !strings.Contains(got.Text, "hello from an installed plugin") {
+	if got := call(tool, `{}`); got.IsError || !strings.Contains(got.Text, "hello from an installed plugin") {
 		t.Fatalf("greet: %+v", got)
 	}
 
@@ -242,6 +247,26 @@ func TestInstalledPluginRunsInTheShippedProfile(t *testing.T) {
 		d, ok := running()
 		return ok && d.Pid != first.Pid
 	})
+
+	// plugin_manager lists through the composed tree: a disabled entry the host
+	// no longer holds is still listed, off, with the layer that supplies it.
+	if _, err := m.SetEnabled(ctx, "plugins:stub", false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the disabled plugin unloaded", &stderr, func() bool { return len(p.plugins.Plugins()) == 0 })
+	var listed pluginstool.Out
+	waitFor(t, "plugin_manager listing the disabled entry", &stderr, func() bool {
+		got := call(pluginstool.ToolName, `{"action":"list"}`)
+		listed = pluginstool.Out{}
+		return !got.IsError && json.Unmarshal([]byte(got.Text), &listed) == nil && listed.Done && len(listed.Plugins) == 1 && listed.Plugins[0].Disabled
+	})
+	if row := listed.Plugins[0]; row.ID != "stub" || row.Entry != "plugins:stub" || row.State != "disabled" || row.Layer == "" {
+		t.Fatalf("plugin_manager list row %+v, want stub disabled with its supplying layer", row)
+	}
+	if _, err := m.SetEnabled(ctx, "plugins:stub", true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the enabled plugin running again", &stderr, func() bool { _, ok := running(); return ok })
 
 	if _, err := m.Remove(ctx, "plugins:stub", false); err != nil {
 		t.Fatal(err)
