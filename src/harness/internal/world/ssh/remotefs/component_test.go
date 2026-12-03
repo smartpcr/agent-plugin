@@ -1,0 +1,101 @@
+package remotefs_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
+)
+
+// fs.ssh, mounted over the home database holding the host's install receipt,
+// provides the filesystem seam: a session's read through fs/ops comes from the
+// host's workspace, as any file tool's would. A host never installed refuses
+// the mount.
+func TestComponentServesTheInstalledHost(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	remote := t.TempDir()
+	body := []byte("#!/bin/sh\necho a helper build\n")
+	sum := sha256.Sum256(body)
+	for k, v := range map[string]string{"FAKE_SSH_ROOT": remote, "FAKE_SSH_DIGEST": hex.EncodeToString(sum[:])} {
+		t.Setenv(k, v)
+	}
+	build := filepath.Join(t.TempDir(), "dsh-linux-amd64")
+	if err := os.WriteFile(build, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dsh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close(context.Background())
+	rs, err := install.OpenReceipts(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := install.Install(ctx, install.Options{
+		Config:   ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Program: fake, Env: fakessh.Options{Root: remote}.Env()},
+		Binary:   func(string, string) (string, error) { return build, nil },
+		Receipts: rs,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "notes.txt"), []byte("on the host\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	t.Cleanup(root.Dispose)
+	if _, err := kv.DBKey.Provide(root, st); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := root.Use(remotefs.Component, remotefs.Config{Host: "never", Program: fake, Workspace: ws}); err == nil && f.Wait() == nil {
+		t.Fatal("fs.ssh mounted for a host never installed")
+	}
+	f, err := root.Use(remotefs.Component, remotefs.Config{Host: "scratch", Program: fake, Workspace: ws})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := wfs.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := ops.New(root, provider, &sandboxtest.Resolver{Default: sandbox.ReadOnly}, ops.Options{})
+	call := ops.Call{Session: "s-remote", CallID: "c1"}
+	rc, in, err := svc.Open(ctx, call, wfs.Ref{Path: filepath.Join(ws, "notes.txt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil || string(b) != "on the host\n" || !in.Version.HasDigest || !strings.HasPrefix(string(in.Target.Key), "ssh://scratch/") {
+		t.Fatalf("read %q (%v) with info %+v, want the host's file keyed by host", b, err, in)
+	}
+	if _, err := svc.Write(ctx, ops.Call{Session: "s-remote", CallID: "c2", Mode: sandbox.WorkspaceWrite}, wfs.Ref{Path: filepath.Join(ws, "notes.txt")}, []byte("x"), wfs.NoGuard); !herr.Has(err, wfs.CodeSandboxDenied) {
+		t.Fatalf("a remote write before remote policy exists: %v, want %s", err, wfs.CodeSandboxDenied)
+	}
+}

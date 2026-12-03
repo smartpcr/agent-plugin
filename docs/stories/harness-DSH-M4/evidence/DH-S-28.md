@@ -6,8 +6,8 @@ Evidence record of impl.md DH-S-28 for story `harness:DSH-M4`. Implementation-pl
 remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `service:fake-ssh`,
 `dsh ssh install` and `dsh ssh receipts`) and the guarded batch 28.3 to `harness-gate guarded`
 (`--batch 28.3`). DH-S-28 is **not** `built`:
-- the remote file, process, terminal and sandbox providers (28.2) are not mounted into session composition yet;
-- the scenario tests of the three batch scenarios are not authored;
+- of the 28.2 providers only the read-only filesystem one (`fs.ssh`) is built; remote policy and the process, terminal and sandbox providers are not;
+- `DH-E-SANDBOX-6` is authored up to the steps the build reaches; `DH-E-FS-5` and `DH-E-STORAGE-4` are not authored;
 - batch 28.3 has not run on the evidence commit.
 
 **Kind.** Build, P1. Entry: impl.md DH-S-28 entry line (DH-S-27 built).
@@ -24,7 +24,7 @@ remote world over SSH (`internal/world/ssh`, the `ssh-helper` hidden mode, `serv
 
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-SANDBOX-6 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
+| DH-E-SANDBOX-6 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; authored through host key and helper mismatch, fails on the killed-write steps 28.2 must build) | |
 | DH-E-FS-5 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
 | DH-E-STORAGE-4 | Linux (WSL) | guarded | required | | | not run (batch 28.3 not run on the evidence commit; scenario not authored) | |
 
@@ -65,19 +65,22 @@ scenarios. A difference fails the batch: `the scratch account's home after the r
   from the helper (`fs.stat`, `fs.list`, `fs.read`), keyed `ssh://<host>/<path>`; its mutations are
   refused with `fs/sandbox-denied` until the remote sandbox policy is prepared on the host. Still
   open: remote policy (the helper's launches start as `sandbox.Untrusted` today), the process,
-  terminal and sandbox providers, the session composition mounting them, and a session logger as
-  `OnLost`.
+  terminal and sandbox providers. `Open` returns the SHA-256 of the bytes it yielded
+  (`Info.Version.HasDigest`). The component `fs.ssh` (catalogue, optional list) provides it under
+  `fs.Key` in place of `fs.local` for a layer naming an installed host and remote workspace: it
+  connects pinned to the install receipt and logs lost instances on the component's logger
+  (`OnLost`) before they are acknowledged.
 - Lost-instance cleanup receipts (DH-ADR-SANDBOX-10) are built: each helper instance writes
   `<owner>~<instance>.json` to `~/.dsh/ssh/receipts` when its cleanup ends. Writers take the
-  directory's `.lock` (exclusive create, broken after 30 s) around eviction and publication, so the
+  directory's `.lock` through the kernel file lock (`util/fsx`; released when the holder dies, never broken by age) around eviction and publication, so the
   directory keeps at most 128 receipts across concurrent helpers; evictions are counted in the new
-  receipt, and staging files are never evicted (a dead writer's is removed after 30 s). The owner is
+  receipt; staging files are written only under the lock, so one left by a dead writer is removed by the next. The owner is
   a random id each home records in its install receipt, so two homes using one alias never see each
   other's receipts. The next hello of the same owner reports at most 32 (`HelloResult.Lost`,
   `Config.OnLost`), and they are removed only when the host acknowledges them (`receipts.ack`);
   corrupt receipts are kept as `.corrupt` and reported. `dsh ssh check` connects pinned to the
   install receipt (`install.Receipts.Open`) and reports them.
-- Author the scenario tests of `DH-E-SANDBOX-6`, `DH-E-FS-5` and `DH-E-STORAGE-4`.
+- Finish `DH-E-SANDBOX-6` (killed remote write, lease, receipt) and author `DH-E-FS-5` and `DH-E-STORAGE-4`; both need the 28.2 mutation and process providers.
 - Run batch 28.3 on the evidence commit. The operator provides the alias and triggers the run.
 - Owner confirmation of the yamux default above.
 - DH-S-28 stays `pending` in [enabling-table.md](enabling-table.md) until these are closed.

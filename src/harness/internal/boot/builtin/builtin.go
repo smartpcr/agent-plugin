@@ -94,6 +94,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	sandboxlocal "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 	shelltools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
@@ -286,6 +287,7 @@ func Tools() []catalog.Item { return items.Items() }
 func FS() []catalog.Item {
 	return []catalog.Item{
 		{Name: local.Name, Component: local.Component, Config: reflect.TypeFor[local.Options](), Provides: []string{fs.Key.Name()}},
+		{Name: remotefs.Name, Component: remotefs.Component, Config: reflect.TypeFor[remotefs.Config](), Provides: []string{fs.Key.Name()}},
 		ops.Item(),
 		observe.Item(),
 		changes.Item(),

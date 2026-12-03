@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 )
 
@@ -241,8 +244,16 @@ func TestReceiptRetentionIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ents) != ssh.MaxRetainedReceipts {
-		t.Fatalf("%d receipt files kept, want %d", len(ents), ssh.MaxRetainedReceipts)
+	receipts := 0
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".json") {
+			receipts++
+		} else if e.Name() != ".lock" {
+			t.Fatalf("unexpected file %s in the receipt directory", e.Name())
+		}
+	}
+	if receipts != ssh.MaxRetainedReceipts {
+		t.Fatalf("%d receipt files kept, want %d", receipts, ssh.MaxRetainedReceipts)
 	}
 	for i := range 3 {
 		if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf("o9~s%03d.json", i))); !os.IsNotExist(err) {
@@ -269,16 +280,16 @@ func TestUnwritableReceiptFailsServe(t *testing.T) {
 }
 
 // Helpers ending together keep the bound: eviction and publication take the
-// directory's lock, so with one slot left, eight writers still leave at most
-// ssh.MaxRetainedReceipts receipts. A dead writer's lock is broken, its stale
-// staging file removed, and a live writer's staging file is left alone.
+// directory's kernel lock, so with one slot left, eight writers still leave at
+// most ssh.MaxRetainedReceipts receipts. A lock file left behind does not
+// block, and a dead writer's staging file is removed.
 func TestConcurrentWritersKeepTheRetentionBound(t *testing.T) {
 	dir := t.TempDir()
 	old := time.Now().Add(-time.Hour)
 	for i := range ssh.MaxRetainedReceipts - 1 {
 		seed(t, dir, "o9", fmt.Sprintf("s%03d", i), old.Add(time.Duration(i)*time.Second))
 	}
-	for name, mod := range map[string]time.Time{".lock": old, "o9~dead.json.tmp": old, "o9~live.json.tmp": {}} {
+	for name, mod := range map[string]time.Time{".lock": old, "o9~dead.json.tmp": old} {
 		p := filepath.Join(dir, name)
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -317,7 +328,49 @@ func TestConcurrentWritersKeepTheRetentionBound(t *testing.T) {
 	if kept > ssh.MaxRetainedReceipts || written != 8 {
 		t.Fatalf("%d receipts kept (%d of the 8 writers), want at most %d with all 8", kept, written, ssh.MaxRetainedReceipts)
 	}
-	if names[".lock"] || names["o9~dead.json.tmp"] || !names["o9~live.json.tmp"] {
-		t.Fatalf("left %v: want the stale lock and staging file gone, the live staging file kept", names)
+	if names["o9~dead.json.tmp"] {
+		t.Fatalf("left %v: want the dead writer's staging file gone", names)
+	}
+}
+
+// The receipt lock excludes a holder in another process, and the kernel
+// releases it when that holder dies: the helper waits, then writes its
+// receipt, with no timestamp guess and no lock removed under a holder.
+func TestReceiptLockOfADeadHolderIsReleased(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	dir, marks := t.TempDir(), t.TempDir()
+	mark := filepath.Join(marks, "locked")
+	holder, err := subprocess.Start(ctx, subprocess.Spec{Argv: []string{fakessh.Build(t), "fake-lock", filepath.Join(dir, ".lock"), mark},
+		Launch: sandbox.Trusted("test: a receipt lock holder that dies")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Kill(); _ = holder.Wait() }()
+	for _, err := os.Stat(mark); err != nil; _, err = os.Stat(mark) {
+		if ctx.Err() != nil {
+			t.Fatal("the holder never took the lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	done := make(chan error, 1)
+	go func() { done <- endInstance(t, dir, "a", "o1") }()
+	select {
+	case err := <-done:
+		t.Fatalf("the helper wrote its receipt under another process's lock: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if _, err := os.Stat(filepath.Join(dir, "o1~a.json")); !os.IsNotExist(err) {
+		t.Fatalf("receipt published under another process's lock: %v", err)
+	}
+	if err := holder.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = holder.Wait()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "o1~a.json")); err != nil {
+		t.Fatalf("no receipt after the holder died: %v", err)
 	}
 }

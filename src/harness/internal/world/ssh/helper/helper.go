@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
@@ -267,43 +268,24 @@ func (s *server) writeReceipt(r ssh.CleanupReceipt) error {
 }
 
 const (
-	// receiptLock serialises eviction and publication across the helper
-	// processes sharing a receipt directory.
+	// receiptLock is the file whose kernel lock (fsx.Lock) serialises
+	// eviction and publication across the helpers sharing a receipt
+	// directory. The kernel drops it when its holder dies, so no liveness is
+	// guessed from timestamps and no holder's lock is ever removed.
 	receiptLock = ".lock"
-	// staleReceiptLock is the age at which a lock, or a staging file, is
-	// left by a dead writer: the lock is broken and the file removed.
-	staleReceiptLock = 30 * time.Second
-	lockWait         = 2 * staleReceiptLock
+	lockWait    = time.Minute
 )
 
-// lockReceipts takes the receipt directory's lock, created exclusively,
-// waiting for another writer and breaking a lock older than
-// staleReceiptLock.
+// lockReceipts takes the receipt directory's lock, waiting for another
+// writer at most lockWait.
 func lockReceipts(dir string) (func(), error) {
-	path := filepath.Join(dir, receiptLock)
-	deadline := time.Now().Add(lockWait)
-	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_ = f.Close()
-			return func() { _ = os.Remove(path) }, nil
-		}
-		if !os.IsExist(err) {
-			return nil, fmt.Errorf("cleanup receipt: lock %s: %w", dir, err)
-		}
-		if fi, serr := os.Stat(path); serr == nil && time.Since(fi.ModTime()) > staleReceiptLock {
-			// Renaming first means one breaker wins and the others retry.
-			broken := fmt.Sprintf("%s.%d.broken", path, os.Getpid())
-			if os.Rename(path, broken) == nil {
-				_ = os.Remove(broken)
-			}
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("cleanup receipt: lock %s held for over %s", dir, lockWait)
-		}
-		time.Sleep(10 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
+	defer cancel()
+	l, err := fsx.Lock(ctx, filepath.Join(dir, receiptLock))
+	if err != nil {
+		return nil, fmt.Errorf("cleanup receipt: lock %s: %w", dir, err)
 	}
+	return func() { _ = l.Unlock() }, nil
 }
 
 // retained reports whether name counts toward the retention bound: finished
@@ -313,9 +295,9 @@ func retained(name string) bool {
 }
 
 // evict removes the oldest receipts of the directory until at most keep
-// remain, and returns how many it removed. It runs under the lock, so a
-// staging file it sees is a dead writer's once older than staleReceiptLock,
-// and only then removed.
+// remain, and returns how many it removed. It runs under the lock, and
+// writers stage only under it, so a staging file it sees is a dead writer's
+// and is removed.
 func (s *server) evict(keep int) (int, error) {
 	ents, err := os.ReadDir(s.o.Receipts)
 	if err != nil {
@@ -335,7 +317,7 @@ func (s *server) evict(keep int) (int, error) {
 			mod = fi.ModTime()
 		}
 		if !retained(e.Name()) {
-			if strings.HasSuffix(e.Name(), ".tmp") && !mod.IsZero() && time.Since(mod) > staleReceiptLock {
+			if strings.HasSuffix(e.Name(), ".tmp") {
 				_ = os.Remove(filepath.Join(s.o.Receipts, e.Name()))
 			}
 			continue

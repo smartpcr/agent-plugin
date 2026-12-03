@@ -2,6 +2,7 @@ package remotefs_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"io"
 	"os"
 	"path/filepath"
@@ -66,7 +67,7 @@ func TestReadsComeFromTheHost(t *testing.T) {
 		t.Fatalf("Stat of a missing file = %+v, %v", in, err)
 	}
 
-	rc, _, err := f.Open(ctx, wfs.Ref{Path: "a.txt", Dir: ws})
+	rc, opened, err := f.Open(ctx, wfs.Ref{Path: "a.txt", Dir: ws})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +75,10 @@ func TestReadsComeFromTheHost(t *testing.T) {
 	_ = rc.Close()
 	if err != nil || string(b) != "remote a\n" {
 		t.Fatalf("Open read %q, %v", b, err)
+	}
+	// The Info of Open carries the digest of the bytes it yielded.
+	if want := sha256.Sum256(b); !opened.Version.HasDigest || opened.Version.Digest != want || opened.Size != int64(len(b)) || opened.Version.Meta != in.Version.Meta {
+		t.Fatalf("Open info %+v, want the digest %x of the bytes read and the unchanged meta", opened, want)
 	}
 	if _, _, err := f.Open(ctx, wfs.Ref{Path: "sub", Dir: ws}); !herr.Has(err, wfs.CodeNotRegularFile) {
 		t.Fatalf("Open of a directory: %v", err)

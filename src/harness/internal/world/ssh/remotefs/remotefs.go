@@ -9,7 +9,10 @@
 package remotefs
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"path"
 	"path/filepath"
@@ -68,8 +71,12 @@ func (f *FS) Stat(ctx context.Context, r wfs.Ref) (wfs.Info, error) {
 	return in, nil
 }
 
-// Open streams r's content from the host. The connection checks the size and
-// digest the helper reports against what arrived; a mismatch fails the reader.
+// Open reads r's content from the host whole, as fs/local does, and returns
+// it with an Info whose Version carries the SHA-256 of exactly those bytes
+// (the fs.FS contract). The connection has checked the size and digest the
+// helper reported against what arrived. The metadata token is kept only when
+// a stat after the read matches the one before, so it never describes other
+// content than the digest.
 func (f *FS) Open(ctx context.Context, r wfs.Ref) (io.ReadCloser, wfs.Info, error) {
 	in, err := f.Stat(ctx, r)
 	if err != nil {
@@ -81,12 +88,22 @@ func (f *FS) Open(ctx context.Context, r wfs.Ref) (io.ReadCloser, wfs.Info, erro
 	if in.Type != wfs.TypeFile {
 		return nil, wfs.Info{}, herr.Newf(wfs.CodeNotRegularFile, "%s is not a regular file", in.Target.Display)
 	}
-	pr, pw := io.Pipe()
-	go func() {
-		_, err := f.c.ReadFile(ctx, in.Target.Display, pw)
-		_ = pw.CloseWithError(err)
-	}()
-	return pr, in, nil
+	var buf bytes.Buffer
+	res, err := f.c.ReadFile(ctx, in.Target.Display, &buf)
+	if err != nil {
+		return nil, wfs.Info{}, err
+	}
+	data := buf.Bytes()
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != res.Digest {
+		return nil, wfs.Info{}, herr.Newf(ssh.ReasonProtocol, "read %s: the helper's digest does not match the bytes", in.Target.Display)
+	}
+	meta := in.Version.Meta
+	if after, err := f.Stat(ctx, r); err != nil || after.Version.Meta != meta || after.Target.Key != in.Target.Key {
+		meta = ""
+	}
+	in.Size, in.Version = int64(len(data)), wfs.Version{Meta: meta, Digest: sum, HasDigest: true}
+	return io.NopCloser(bytes.NewReader(data)), in, nil
 }
 
 // ReadDir lists r on the host, at most limit entries (0 is no limit).

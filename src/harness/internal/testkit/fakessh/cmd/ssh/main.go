@@ -6,7 +6,8 @@
 //
 // FAKE_SSH_* variables steer it (see package fakessh). `ssh fake-echo` is the
 // terminal program of the scenarios; `ssh fake-hold FILE` runs until stopped,
-// counting in FILE every 20ms so a test can see that it was stopped. With
+// counting in FILE every 20ms so a test can see that it was stopped; ssh
+// fake-lock LOCK MARK holds LOCK's kernel lock until killed. With
 // FAKE_SSH_ROOT set, other remote lines run in a small shell over that directory.
 package main
 
@@ -24,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper"
 )
@@ -33,6 +35,9 @@ func main() { os.Exit(run(os.Args[1:])) }
 func run(args []string) int {
 	if len(args) > 0 && args[0] == "fake-echo" {
 		return echo()
+	}
+	if len(args) > 2 && args[0] == "fake-lock" {
+		return lockAndWait(args[1], args[2])
 	}
 	if len(args) > 1 && args[0] == "fake-hold" {
 		return hold(args[1])
@@ -195,6 +200,22 @@ func echo() int {
 
 // hold says ready, then writes a rising count to path until it is stopped or a
 // minute passes.
+// lockAndWait takes the kernel lock on path (fsx.Lock), writes mark and waits
+// to be killed: a lock holder that dies.
+func lockAndWait(path, mark string) int {
+	l, err := fsx.Lock(context.Background(), path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer l.Unlock()
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		return 1
+	}
+	time.Sleep(time.Minute)
+	return 0
+}
+
 func hold(path string) int {
 	fmt.Println("ready")
 	for i := 0; i < 3000; i++ {
