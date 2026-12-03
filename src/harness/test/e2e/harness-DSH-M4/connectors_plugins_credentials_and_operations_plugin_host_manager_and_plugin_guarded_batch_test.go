@@ -788,7 +788,9 @@ type phmBoot3Result struct {
 	Greet string `json:"greet"`
 	Relay string `json:"relay"`
 	// Unapproved and Approved are the digests the entry ran after a restart with
-	// version 2 in the directory, before and after its digest was granted.
+	// version 2 in the directory, before and after its digest was granted, as
+	// read from the running plugin processes' command lines (the approved-copy
+	// directory <home>/plugins/stub/code/<hex>), not from the inspected inputs.
 	Unapproved string `json:"unapproved"`
 	Approved   string `json:"approved"`
 	// Purge is how step (7) removed the approved copy: phmPurgeDirect or
@@ -1041,6 +1043,7 @@ func phmBoot3(t testing.TB, dsh, stubBin string) (res phmBoot3Result, err error)
 	defer os.RemoveAll(scratch)
 	dir, h := filepath.Join(scratch, "stub"), filepath.Join(scratch, "home")
 	copyRoot := filepath.Join(h, "plugins", "stub")
+	codeRoot := filepath.Join(copyRoot, "code")
 	var hosts []*phmWeb
 	defer func() {
 		for _, w := range hosts {
@@ -1220,7 +1223,9 @@ func phmBoot3(t testing.TB, dsh, stubBin string) (res phmBoot3Result, err error)
 	if slices.ContainsFunc(phmProcs(h, 0), func(p int) bool { return strings.Contains(phmCmdline(p), hex2) }) {
 		return res, fmt.Errorf("(6) the unapproved version 2 runs before its digest was granted")
 	}
-	res.Unapproved = digest1
+	if res.Unapproved, err = phmObservedDigest(unapproved, codeRoot); err != nil {
+		return res, fmt.Errorf("(6) before the grant: %v", err)
+	}
 	if _, err := must("6", "plugin", "grant", "--profile", "web", "--digest", digest2, "--grant", "tools.offer", "plugins:stub"); err != nil {
 		return res, err
 	}
@@ -1231,7 +1236,9 @@ func phmBoot3(t testing.TB, dsh, stubBin string) (res phmBoot3Result, err error)
 	if err != nil {
 		return res, fmt.Errorf("%v; host stderr:\n%s", err, w.out.String())
 	}
-	res.Approved = digest2
+	if res.Approved, err = phmObservedDigest(second, codeRoot); err != nil {
+		return res, fmt.Errorf("(6) after the grant: %v", err)
+	}
 	if pl := layer(); !strings.Contains(pl, digest2) {
 		return res, fmt.Errorf("(6) the entry does not hold the second digest:\n%s", pl)
 	}
@@ -1410,6 +1417,34 @@ func phmProcs(homeDir string, hostPid int) []int {
 		}
 	}
 	return pids
+}
+
+// phmObservedDigest reads the digest the given plugin processes run from
+// their command lines: the directory under codeRoot (<home>/plugins/stub/code/
+// <hex>/...) that dsh's approved copy of that digest lives in. Every process
+// must run the same copy.
+func phmObservedDigest(pids []int, codeRoot string) (string, error) {
+	prefix := codeRoot + string(filepath.Separator)
+	var seen string
+	for _, p := range pids {
+		cmd := phmCmdline(p)
+		i := strings.Index(cmd, prefix)
+		if i < 0 {
+			return "", fmt.Errorf("process %d does not run an approved copy under %s: %q", p, codeRoot, cmd)
+		}
+		hex, _, _ := strings.Cut(cmd[i+len(prefix):], string(filepath.Separator))
+		if hex == "" {
+			return "", fmt.Errorf("process %d names no digest directory under %s: %q", p, codeRoot, cmd)
+		}
+		if seen != "" && seen != hex {
+			return "", fmt.Errorf("plugin processes %v run different approved copies %s and %s", pids, seen, hex)
+		}
+		seen = hex
+	}
+	if seen == "" {
+		return "", fmt.Errorf("no plugin process to read a digest from")
+	}
+	return "sha256:" + seen, nil
 }
 
 func phmCmdline(pid int) string {
