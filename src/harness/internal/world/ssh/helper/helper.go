@@ -59,7 +59,8 @@ type Options struct {
 	// Instance names this instance; empty is "<pid>-<start nanoseconds>".
 	Instance string
 	// Receipts is the directory cleanup receipts are written to and read from
-	// (DH-ADR-SANDBOX-10); empty is ~/.dsh/ssh/receipts, "-" writes none.
+	// (DH-ADR-SANDBOX-10); a connection passes ssh.ReceiptsDir, beside the
+	// helper; empty is ~/.dsh/ssh/receipts, "-" writes none.
 	Receipts string
 }
 

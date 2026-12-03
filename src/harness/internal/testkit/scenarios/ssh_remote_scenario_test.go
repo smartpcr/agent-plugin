@@ -24,20 +24,44 @@ type sshCheckOutput struct {
 	Protocol int    `json:"protocol"`
 }
 
+// remoteScratch makes, with mktemp -d, a directory of the remote home that only
+// this run owns (".dsh-scenario-<label>.XXXXXXXX", mode 0700) and returns its
+// path. Cleanup lists it as evidence, then removes that directory and nothing
+// else: a rerun or a concurrent run gets a directory of its own, and anything
+// already in the home is left as it was.
+func remoteScratch(t *testing.T, s *scenario.S, alias, label string) string {
+	t.Helper()
+	out, err := shell(t, "ssh -o BatchMode=yes "+alias+" 'mktemp -d \"$HOME/.dsh-scenario-"+label+".XXXXXXXX\"'")
+	dir := strings.TrimSpace(out)
+	if err != nil || !strings.HasPrefix(dir, "/") || !strings.Contains(dir, "/.dsh-scenario-"+label+".") || strings.ContainsAny(dir, "'\n") {
+		t.Fatalf("make the run's remote directory: %q, %v", out, err)
+	}
+	s.Cleanup(func() {
+		list, _ := shell(t, "ssh -o BatchMode=yes "+alias+" 'find \""+dir+"\" -print'")
+		t.Logf("evidence: the run's remote directory before removal:\n%s", list)
+		out, err := shell(t, "ssh -o BatchMode=yes "+alias+" 'rm -rf -- \""+dir+"\"'")
+		if err != nil {
+			t.Errorf("remove the run's remote directory %s: %s %v", dir, out, err)
+		}
+	})
+	return dir
+}
+
 // TestRemoteWorldRefusesAnUntrustedHostOrHelper is the DH-E-SANDBOX-6 scenario
 // (docs/harness/areas/sandbox.md; DH-D-SANDBOX-8; batch 28.3 of DH-S-28) on the
 // E3 scratch account DSH_SSH_HOST_ALIAS names, through the operator's OpenSSH.
 //
-// Given the built dsh installed as the helper under a scratch directory of the
-// remote home (`dsh ssh install`) and checked once (`dsh ssh check`),
+// Given the built dsh installed as the helper under a directory of the remote
+// home this run made (remoteScratch) and checked once (`dsh ssh check`),
 // When the host key is unknown (an empty known_hosts) and then mismatched (a
 // known_hosts naming another key), each under StrictHostKeyChecking=yes,
 // Then each check fails, no helper instance answers, and the installed helper is
 // unchanged;
 // When the remote helper is replaced by other bytes,
 // Then the check fails "ssh/helper-mismatch"; and a reinstall checks again.
-// Cleanup: the scratch directory is removed from the remote home; the runner
-// lists the remote home before and after (batch 28.3).
+// Cleanup: the run's directory, which also holds the helper's cleanup receipts
+// (ssh.ReceiptsDir), is removed; the runner lists the remote home before and
+// after (batch 28.3).
 //
 // Not yet reachable, so the scenario fails after the steps above: a connection
 // killed during a remote write ("outcome unknown", lease reacquired, receipt
@@ -50,16 +74,7 @@ func TestRemoteWorldRefusesAnUntrustedHostOrHelper(t *testing.T) {
 		Env: []string{"DSH_SSH_HOST_ALIAS"}, Programs: []string{"ssh", "ssh-keygen"},
 	}, func(s *scenario.S) {
 		alias := need(t, "DSH_SSH_HOST_ALIAS", "the ssh alias of the E3 scratch account")
-		remoteHome, err := shell(t, "ssh -o BatchMode=yes "+alias+" 'printf %s \"$HOME\"'")
-		if err != nil || !strings.HasPrefix(remoteHome, "/") {
-			t.Fatalf("remote home: %q, %v", remoteHome, err)
-		}
-		scratch := remoteHome + "/.dsh-scenario-sandbox-6"
-		helper := scratch + "/bin/dsh"
-		s.Cleanup(func() {
-			out, err := shell(t, "ssh -o BatchMode=yes "+alias+" 'rm -rf \""+scratch+"\"'")
-			t.Logf("evidence: removed %s: %s %v", scratch, out, err)
-		})
+		helper := remoteScratch(t, s, alias, "sandbox-6") + "/bin/dsh"
 		bin := os.Getenv("DSH_BIN")
 		install := func() {
 			if r := dshIn(t, s, 5*time.Minute, nil, "ssh", "install", "--path", helper, "--binary", bin, alias); r.code != 0 {

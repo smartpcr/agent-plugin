@@ -59,6 +59,9 @@ None yet. Every row above is `not run`.
 How the comparison is made. No batch has run yet, so this section has no results. The runner lists the
 scratch account's home (`cd && find . -mindepth 1 -maxdepth 3 | LC_ALL=C sort`) before and after the
 scenarios. A difference fails the batch: `the scratch account's home after the run differs from before`.
+Each scenario installs into its own `mktemp -d "$HOME/.dsh-scenario-<label>.XXXXXXXX"` directory. Its
+helper files cleanup receipts inside that directory. The scenario logs the directory's contents and
+removes only that directory, so nothing it made remains in the listing.
 
 ### Open items
 - 28.2: the remote filesystem provider (`world/ssh/remotefs`) serves `Stat`, `Open` and `ReadDir`
@@ -71,12 +74,14 @@ scenarios. A difference fails the batch: `the scratch account's home after the r
   connects pinned to the install receipt and logs lost instances on the component's logger
   (`OnLost`) before they are acknowledged.
 - Lost-instance cleanup receipts (DH-ADR-SANDBOX-10) are built: each helper instance writes
-  `<owner>~<instance>.json` to `~/.dsh/ssh/receipts` when its cleanup ends. Writers take the
+  `<owner>~<instance>.json` to the `receipts` directory beside the installed helper
+  (`<helper dir>/receipts`, passed as `--receipts`) when its cleanup ends. Writers take the
   directory's `.lock` through the kernel file lock (`util/fsx`; released when the holder dies, never broken by age) around eviction and publication, so the
   directory keeps at most 128 receipts across concurrent helpers; evictions are counted in the new
   receipt; staging files are written only under the lock, so one left by a dead writer is removed by the next. The owner is
-  a random id each home records in its install receipt, so two homes using one alias never see each
-  other's receipts. The next hello of the same owner reports at most 32 (`HelloResult.Lost`,
+  the alias plus the home ID (operator answer `ssh-receipt-owner`): `install.Owner(alias, id)`,
+  where the ID is made once per home and kept in the kv namespace `ssh.home`. Two homes using one
+  alias, or one home using two aliases, never see each other's receipts. The next hello of the same owner reports at most 32 (`HelloResult.Lost`,
   `Config.OnLost`), and they are removed only when the host acknowledges them (`receipts.ack`);
   corrupt receipts are kept as `.corrupt` and reported. `dsh ssh check` connects pinned to the
   install receipt (`install.Receipts.Open`) and reports them.

@@ -338,6 +338,11 @@ func TestHomesSharingAnAliasOwnTheirReceipts(t *testing.T) {
 	if homes[0].owner == "" || homes[0].owner == homes[1].owner {
 		t.Fatalf("owners %q and %q, want two distinct", homes[0].owner, homes[1].owner)
 	}
+	for i, h := range homes {
+		if want := "scratch." + h.rs.HomeID(); h.owner != want {
+			t.Fatalf("home %d owner %q, want the alias plus the home ID %q", i, h.owner, want)
+		}
+	}
 	o.Receipts = homes[0].rs
 	rc, err := install.Install(ctx, o)
 	if err != nil {
@@ -352,5 +357,37 @@ func TestHomesSharingAnAliasOwnTheirReceipts(t *testing.T) {
 		if len(lost) != 1 || lost[0].Instance != was {
 			t.Fatalf("home %d reports %+v, want only its instance %s", i, lost, was)
 		}
+	}
+}
+
+// The home ID is made once and survives a reopen of the home; the owner is the
+// alias plus that ID, so one home under two aliases has two owners, and an
+// alias the owner charset refuses is made safe and bounded.
+func TestOwnerIsTheAliasPlusTheHomeID(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "dsh.db")
+	st := openHome(t, db)
+	rs, err := install.OpenReceipts(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := rs.HomeID()
+	if err := st.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st = openHome(t, db)
+	defer st.Close(ctx)
+	if rs, err = install.OpenReceipts(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	if id == "" || rs.HomeID() != id {
+		t.Fatalf("home ID %q after reopen, want %q", rs.HomeID(), id)
+	}
+	if a, b := install.Owner("scratch", id), install.Owner("other", id); a == b || a != "scratch."+id {
+		t.Fatalf("owners %q and %q, want scratch.%s and a different one", a, b, id)
+	}
+	long := install.Owner("me@host~x/"+strings.Repeat("a", 80), id)
+	if !ssh.ValidOwner(long) || !strings.HasPrefix(long, "me-host-x-a") || strings.ContainsAny(long, "@~/") {
+		t.Fatalf("owner %q of an unsafe alias", long)
 	}
 }

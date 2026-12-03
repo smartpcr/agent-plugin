@@ -41,9 +41,10 @@ type Receipt struct {
 	OS          string    `json:"os"`
 	Arch        string    `json:"arch"`
 	InstalledAt time.Time `json:"installedAt"`
-	// Owner is this home's random name on the host: the helper files its
-	// cleanup receipts under it, so another home using the same alias never
-	// reads or acknowledges them.
+	// Owner is this home's name on the host, the alias plus the home ID
+	// (Owner): the helper files its cleanup receipts under it, so another home
+	// using the same alias, or this home under another alias, never reads or
+	// acknowledges them.
 	Owner string `json:"owner,omitempty"`
 }
 
@@ -55,28 +56,85 @@ func (rc Receipt) Pin(cfg ssh.Config) ssh.Config {
 	return cfg
 }
 
-// newOwner is a fresh receipt owner: "h" and 16 random hex digits.
-func newOwner() (string, error) {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("make a receipt owner: %w", err)
+// HomeNamespace is the kv namespace holding the home's ID (key "home").
+const HomeNamespace = "ssh.home"
+
+// home is the record of HomeNamespace.
+type home struct {
+	ID string `json:"id"`
+}
+
+// homeID returns the home's ID, "h" and 16 random hex digits, made and
+// persisted in db the first time and the same ever after.
+func homeID(ctx context.Context, db kv.DB) (string, error) {
+	ns, err := kv.Open(ctx, db, kv.Spec[home]{Namespace: HomeNamespace, Version: 1, Authority: kv.Authoritative})
+	if err != nil {
+		return "", err
 	}
-	return "h" + hex.EncodeToString(b[:]), nil
+	var id string
+	err = ns.Update(ctx, func(tx *kv.Txn[home]) error {
+		h, ok, err := tx.Get("home")
+		if err != nil {
+			return err
+		}
+		if ok && h.ID != "" {
+			id = h.ID
+			return nil
+		}
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return fmt.Errorf("make the home ID: %w", err)
+		}
+		id = "h" + hex.EncodeToString(b[:])
+		return tx.Put("home", home{ID: id})
+	})
+	return id, err
 }
 
-// Receipts is the durable list of receipts, one per host.
+// maxAliasInOwner bounds the alias part of an owner, so the owner stays within
+// ssh.ValidOwner's 64 characters.
+const maxAliasInOwner = 40
+
+// Owner is the receipt owner of alias for the home whose ID is id: the alias,
+// each character ssh.ValidOwner refuses (and "~", the receipt file's
+// separator) replaced by "-" and cut to 40 characters, then "." and the ID.
+func Owner(alias, id string) string {
+	b := []byte(alias)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			b[i] = '-'
+		}
+	}
+	if len(b) > maxAliasInOwner {
+		b = b[:maxAliasInOwner]
+	}
+	if len(b) == 0 {
+		b = []byte("host")
+	}
+	return string(b) + "." + id
+}
+
+// Receipts is the durable list of receipts, one per host, of one home.
 type Receipts struct {
-	ns *kv.Namespace[Receipt]
+	ns   *kv.Namespace[Receipt]
+	home string
 }
 
-// OpenReceipts opens the receipts in db.
+// OpenReceipts opens the receipts in db and the home's ID, made the first time.
 func OpenReceipts(ctx context.Context, db kv.DB) (*Receipts, error) {
 	ns, err := kv.Open(ctx, db, kv.Spec[Receipt]{Namespace: Namespace, Version: 1, Authority: kv.Authoritative})
 	if err != nil {
 		return nil, err
 	}
-	return &Receipts{ns: ns}, nil
+	id, err := homeID(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return &Receipts{ns: ns, home: id}, nil
 }
+
+// HomeID is the ID of the home the receipts are in.
+func (r *Receipts) HomeID() string { return r.home }
 
 // Get is the receipt of host.
 func (r *Receipts) Get(host string) (Receipt, bool, error) { return r.ns.Get(host) }
@@ -87,8 +145,8 @@ func (r *Receipts) Hosts() []string { return r.ns.Keys() }
 // Open opens the ssh world of cfg.Host pinned to its install receipt: the
 // helper path and digest come from the receipt, whatever cfg says, so a host
 // never installed is ssh/unavailable and a helper replaced since its install
-// fails hello with ssh/helper-mismatch. The receipt owner is this home's too;
-// a receipt recorded before owners existed is given one, persisted.
+// fails hello with ssh/helper-mismatch. The receipt owner is Owner(host, home
+// ID); a receipt recorded with no owner or another one is given it, persisted.
 func (r *Receipts) Open(ctx context.Context, cfg ssh.Config, onState func(ssh.State, error)) (*ssh.Connection, Receipt, error) {
 	rc, ok, err := r.Get(cfg.Host)
 	if err != nil {
@@ -100,10 +158,8 @@ func (r *Receipts) Open(ctx context.Context, cfg ssh.Config, onState func(ssh.St
 	if rc.Digest == "" {
 		return nil, rc, herr.Newf(ssh.ReasonHelperMismatch, "the install receipt of %s names no digest; run `dsh ssh install %s`", cfg.Host, cfg.Host)
 	}
-	if rc.Owner == "" {
-		if rc.Owner, err = newOwner(); err != nil {
-			return nil, rc, err
-		}
+	if want := Owner(rc.Host, r.home); rc.Owner != want {
+		rc.Owner = want
 		if err := r.put(ctx, rc); err != nil {
 			return nil, rc, err
 		}
@@ -183,17 +239,9 @@ func Install(ctx context.Context, o Options) (Receipt, error) {
 	}
 	rc := Receipt{Host: cfg.Host, HelperPath: cfg.HelperPath, Digest: digest, OS: goos, Arch: goarch, InstalledAt: now().UTC()}
 	if o.Receipts != nil {
-		// A reinstall keeps the home's owner, so earlier receipts stay its own.
-		if old, ok, err := o.Receipts.Get(cfg.Host); err == nil && ok && old.Owner != "" {
-			rc.Owner = old.Owner
-		}
-	}
-	if rc.Owner == "" {
-		if rc.Owner, err = newOwner(); err != nil {
-			return Receipt{}, err
-		}
-	}
-	if o.Receipts != nil {
+		// The owner depends only on the alias and the home, so a reinstall
+		// keeps it and earlier receipts stay this home's.
+		rc.Owner = Owner(cfg.Host, o.Receipts.home)
 		if err := o.Receipts.put(ctx, rc); err != nil {
 			return Receipt{}, err
 		}

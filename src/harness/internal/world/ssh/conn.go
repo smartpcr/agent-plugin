@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -487,13 +488,21 @@ func Command(cfg Config, remote string) []string {
 }
 
 // RemoteHelperCommand is the remote command line that starts the helper: a POSIX
-// shell line, as the remote is Linux or macOS.
+// shell line, as the remote is Linux or macOS. Cleanup receipts are filed in
+// "receipts" beside the helper, so everything an install leaves on the host is
+// under the helper's directory.
 func RemoteHelperCommand(cfg Config) string {
 	cmd := ShellQuote(cfg.HelperPath) + " " + HelperMode + " --protocol " + strconv.Itoa(Protocol)
 	if cfg.Workspace != "" {
 		cmd += " --workspace " + ShellQuote(cfg.Workspace)
 	}
-	return cmd
+	return cmd + " --receipts " + ShellQuote(ReceiptsDir(cfg.HelperPath))
+}
+
+// ReceiptsDir is the remote directory of the cleanup receipts of the helper
+// installed at helperPath.
+func ReceiptsDir(helperPath string) string {
+	return path.Join(path.Dir(helperPath), "receipts")
 }
 
 // ShellQuote quotes s for a POSIX shell.
