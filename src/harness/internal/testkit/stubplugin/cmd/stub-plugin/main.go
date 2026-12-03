@@ -19,6 +19,8 @@
 //	                     try the session "elsewhere"
 //	-announce T          on the first event, list only tool T and skill T and
 //	                     send tools/changed and skills/changed
+//	-burst N             with -announce, send tools/changed N times
+//	-stall-list          with -announce, never answer a later listing
 package main
 
 import (
@@ -55,6 +57,8 @@ func main() {
 	eventsFile := flag.String("events-file", "", "file notifications and outcomes are appended to")
 	record := flag.String("record", "", "record appended into each event's session")
 	announce := flag.String("announce", "", "tool and skill the first event switches the listings to")
+	burst := flag.Int("burst", 1, "with -announce: how many tools/changed the first event sends")
+	stallList := flag.Bool("stall-list", false, "with -announce: listings after the announcement never answer")
 	flag.Parse()
 
 	if *stderrEnv != "" {
@@ -101,7 +105,7 @@ func main() {
 		}
 	}
 	if *subscribe != "" || *record != "" || *announce != "" {
-		events(&p, *subscribe, *eventsFile, *record, *announce)
+		events(&p, *subscribe, *eventsFile, *record, *announce, *burst, *stallList)
 	}
 	if *hangPings {
 		p.Ping = func(ctx context.Context) error {
@@ -138,7 +142,7 @@ func outcomeOf(err error) string {
 }
 
 // events adds the subscription, record and announcement behaviour to p.
-func events(p *kit.Plugin, subscribe, file, record, announce string) {
+func events(p *kit.Plugin, subscribe, file, record, announce string, burst int, stall bool) {
 	var fmu sync.Mutex
 	note := func(v any) {
 		if file == "" {
@@ -181,7 +185,19 @@ func events(p *kit.Plugin, subscribe, file, record, announce string) {
 			p.SkillText = map[string]string{}
 		}
 		p.SkillText[announce] = "# " + announce + "\n\nAnnounced by the stub plugin.\n"
+		stalled := func(method string) {
+			lmu.Lock()
+			on := announced
+			lmu.Unlock()
+			if on {
+				note(map[string]any{"listed": method})
+			}
+			if on && stall {
+				time.Sleep(time.Hour)
+			}
+		}
 		p.ListTools = func() []proto.Tool {
+			stalled(plugin.MethodToolsList)
 			lmu.Lock()
 			defer lmu.Unlock()
 			if announced {
@@ -190,6 +206,7 @@ func events(p *kit.Plugin, subscribe, file, record, announce string) {
 			return tools
 		}
 		p.ListSkills = func() []proto.Skill {
+			stalled(plugin.MethodSkillsList)
 			lmu.Lock()
 			defer lmu.Unlock()
 			if announced {
@@ -219,7 +236,9 @@ func events(p *kit.Plugin, subscribe, file, record, announce string) {
 			announced = true
 			lmu.Unlock()
 			if first {
-				_ = c.Notify(plugin.MethodToolsChanged, proto.Empty{})
+				for range burst {
+					_ = c.Notify(plugin.MethodToolsChanged, proto.Empty{})
+				}
 				_ = c.Notify(plugin.MethodSkillsChanged, proto.Empty{})
 			}
 		}()

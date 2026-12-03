@@ -32,8 +32,9 @@ var errNotRunning = errors.New("plugin not running")
 // next event. Subscriptions belong to one process: any status but running
 // clears them and the queue, and the next process subscribes again.
 type feed struct {
-	max  int
-	send func(method string, params any) error // the current process, or an error
+	max    int
+	send   func(method string, params any) error // the current process, or an error
+	failed func(method string, err error)        // a send the process did not take; may be nil
 
 	mu     sync.Mutex
 	types  map[string]bool
@@ -51,8 +52,8 @@ type feedItem struct {
 	params any
 }
 
-func newFeed(max int, send func(string, any) error) *feed {
-	f := &feed{max: max, send: send, types: map[string]bool{}, gaps: map[string]*proto.GapParams{},
+func newFeed(max int, send func(string, any) error, failed func(string, error)) *feed {
+	f := &feed{max: max, send: send, failed: failed, types: map[string]bool{}, gaps: map[string]*proto.GapParams{},
 		seen: map[string]bool{}, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	go f.drain()
 	return f
@@ -121,7 +122,23 @@ func (f *feed) drain() {
 				f.mu.Unlock()
 				break
 			}
-			if e, ok := it.params.(proto.EventParams); ok && err == nil {
+			if err != nil {
+				// Not sent (too large a frame, a closed connection): the event
+				// is accounted as a gap told before anything after it, never
+				// lost silently, and the failure is reported.
+				if e, ok := it.params.(proto.EventParams); ok {
+					f.mu.Lock()
+					if !f.closed {
+						f.q = slices.Insert(f.q, 0, feedItem{plugin.MethodEventsGap, proto.GapParams{Session: e.Session, From: e.Seq, To: e.Seq}})
+					}
+					f.mu.Unlock()
+				}
+				if f.failed != nil {
+					f.failed(it.method, err)
+				}
+				continue
+			}
+			if e, ok := it.params.(proto.EventParams); ok {
 				f.mu.Lock()
 				f.seen[e.Session] = true
 				f.mu.Unlock()

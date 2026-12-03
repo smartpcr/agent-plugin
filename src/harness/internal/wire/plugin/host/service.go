@@ -76,6 +76,7 @@ type running struct {
 	d      plugin.Descriptor
 	lock   *fsx.FileLock
 	orphan bool
+	mcp    *mcpEntry // a protocol-mcp plugin's fleet entry (p is nil)
 }
 
 // NewManager runs plugins from home; with safe (--safe) every one is disabled.
@@ -109,11 +110,14 @@ func (m *Manager) Restart(ctx context.Context, id plugin.ID) error {
 	r := m.run[id]
 	orphan := r != nil && r.orphan
 	m.mu.Unlock()
-	if r == nil || r.p == nil {
+	if r == nil || (r.p == nil && r.mcp == nil) {
 		return plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s is not running", id))
 	}
 	if orphan {
 		return m.finish(ctx, id, r)
+	}
+	if r.mcp != nil {
+		return r.mcp.cycle(ctx)
 	}
 	r.p.Restart()
 	return nil
@@ -122,7 +126,11 @@ func (m *Manager) Restart(ctx context.Context, id plugin.ID) error {
 // finish closes r's process and, once its tree is confirmed gone (its leases
 // released with it), unlocks and drops it; otherwise r stays, marked orphan.
 func (m *Manager) finish(ctx context.Context, id plugin.ID, r *running) error {
-	if err := r.p.Close(ctx); err != nil {
+	stop := func(ctx context.Context) error { return r.mcp.down(ctx) }
+	if r.p != nil {
+		stop = r.p.Close
+	}
+	if err := stop(ctx); err != nil {
 		m.mu.Lock()
 		r.orphan = true
 		m.mu.Unlock()
@@ -153,9 +161,6 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		return nil, src.Err()
 	}
 	id := src.Manifest.Name
-	if src.Manifest.Protocol != plugin.ProtocolPlugin {
-		return nil, plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s speaks %s; only protocol plugin runs under plugin.host", id, src.Manifest.Protocol))
-	}
 	root := filepath.Join(m.home, "plugins", string(id))
 	code, err := manifest.Copy(e.Dir, filepath.Join(root, "code"), e.Digest)
 	if err != nil {
@@ -185,33 +190,21 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		acquire = func(ctx context.Context) (Credentials, error) { return credentials(ctx, store, rep.Manifest, e) }
 	}
 	state := filepath.Join(root, "state")
+	spec := Spec{Manifest: rep.Manifest, Entry: e, Code: code, StateDir: state, Trust: TrustInstalled,
+		Acquire: acquire, Secrets: secrets, Mask: store.MaskString, HostVersion: m.version}
+	if rep.Manifest.Protocol == plugin.ProtocolMCP {
+		return m.runMCP(owner, spec)
+	}
 	return owner.Effect("plugin."+string(id), func() (cordis.Disposer, error) {
 		r := &running{}
-		if err := m.claim(id, r); err != nil {
-			m.release(r)
+		if err := m.hold(id, state, r); err != nil {
 			return nil, err
 		}
-		fail := func(err error) (cordis.Disposer, error) {
-			m.release(r)
-			m.drop(id)
-			return nil, err
-		}
-		if err := os.MkdirAll(state, 0o700); err != nil {
-			return fail(err)
-		}
-		lock, err := fsx.TryLock(filepath.Join(state, LockFile))
-		if err != nil {
-			if errors.Is(err, fsx.ErrLocked) {
-				err = plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s is in use by another process", id))
-			}
-			return fail(err)
-		}
-		r.lock = lock
 		reg, _ := skill.Key.Lookup(owner)
 		notify := Notifier(owner)
 		b := newBridge(owner, svc, reg, id, notify)
-		fail = func(err error) (cordis.Disposer, error) {
-			b.feed.close()
+		fail := func(err error) (cordis.Disposer, error) {
+			b.close()
 			m.release(r)
 			m.drop(id)
 			return nil, err
@@ -222,19 +215,17 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 				return fail(err)
 			}
 		}
-		p, err := start(context.Background(), Spec{
-			Manifest: rep.Manifest, Entry: e, Code: code, StateDir: state, Trust: TrustInstalled,
-			Acquire: acquire, Secrets: secrets, Mask: store.MaskString,
-			Prepare: Confined(owner, state, e.Grants), HostVersion: m.version,
-			Handlers: map[string]jsonrpc.Handler{
-				plugin.MethodCallTool:     b.callTool,
-				plugin.MethodSubscribe:    b.subscribeHandler(true),
-				plugin.MethodUnsubscribe:  b.subscribeHandler(false),
-				plugin.MethodAppendRecord: b.appendRecord,
-			},
-			OnNotify: b.notified,
-			OnChange: func(d plugin.Descriptor) { notify(b.change(d)) },
-		}, m.stopTree)
+		s := spec
+		s.Prepare = Confined(owner, state, e.Grants)
+		s.Handlers = map[string]jsonrpc.Handler{
+			plugin.MethodCallTool:     b.callTool,
+			plugin.MethodSubscribe:    b.subscribeHandler(true),
+			plugin.MethodUnsubscribe:  b.subscribeHandler(false),
+			plugin.MethodAppendRecord: b.appendRecord,
+		}
+		s.OnNotify = b.notified
+		s.OnChange = func(d plugin.Descriptor) { notify(b.change(d)) }
+		p, err := start(context.Background(), s, m.stopTree)
 		if err != nil {
 			if feedH != nil {
 				feedH.Dispose()
@@ -252,7 +243,7 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 			if feedH != nil {
 				feedH.Dispose()
 			}
-			b.feed.close()
+			b.close()
 			return m.finish(ctx, id, r)
 		}, nil
 	})
@@ -317,6 +308,25 @@ func (m *Manager) idle(owner *cordis.Context, man *plugin.Manifest, e plugin.Ent
 		plugin.StateChanged.Notify(owner, d.Clone())
 		return func() error { m.drop(man.Name); return nil }, nil
 	})
+}
+
+// hold claims id for r and locks its state directory, so no second copy runs
+// over it in this process or another.
+func (m *Manager) hold(id plugin.ID, state string, r *running) error {
+	if err := m.claim(id, r); err != nil {
+		return err
+	}
+	err := os.MkdirAll(state, 0o700)
+	if err == nil {
+		r.lock, err = fsx.TryLock(filepath.Join(state, LockFile))
+		if errors.Is(err, fsx.ErrLocked) {
+			err = plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s is in use by another process", id))
+		}
+	}
+	if err != nil {
+		m.drop(id)
+	}
+	return err
 }
 
 func (m *Manager) claim(id plugin.ID, r *running) error {

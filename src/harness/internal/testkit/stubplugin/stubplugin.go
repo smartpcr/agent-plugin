@@ -8,6 +8,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,12 @@ type Options struct {
 	// skills with one tool and one skill of that name, sending tools/changed
 	// and skills/changed.
 	Announce string
+	// Burst, with Announce, sends tools/changed that many times instead of once.
+	Burst int
+	// StallList, with Announce, makes the listings after the announcement
+	// never answer. Each such listing is noted {"listed": method} in
+	// EventsFile either way.
+	StallList bool
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -74,6 +81,12 @@ func (o Options) Flags() []string {
 	}
 	if len(o.Subscribe) > 0 {
 		f = append(f, "-subscribe", strings.Join(o.Subscribe, ","))
+	}
+	if o.Burst > 0 {
+		f = append(f, "-burst", strconv.Itoa(o.Burst))
+	}
+	if o.StallList {
+		f = append(f, "-stall-list")
 	}
 	for _, kv := range [][2]string{{"-events-file", o.EventsFile}, {"-record", o.Record}, {"-announce", o.Announce}} {
 		if kv[1] != "" {

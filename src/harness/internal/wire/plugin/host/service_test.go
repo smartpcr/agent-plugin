@@ -3,6 +3,7 @@ package host_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -522,7 +523,7 @@ func TestPluginEventsRecordsAndAnnouncedChanges(t *testing.T) {
 	}
 	file := filepath.Join(t.TempDir(), "events.jsonl")
 	o := stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt", Skill: "deploy",
-		Subscribe: []string{"plugin:writer/note"}, EventsFile: file, Record: "seen", Announce: "fresh"}
+		Subscribe: []string{"plugin:writer/note"}, EventsFile: file, Record: "seen", Announce: "fresh", Burst: 20}
 	h, err := m.Run(root, source(t, o, nil, nil))
 	if err != nil {
 		t.Fatal(err)
@@ -606,6 +607,39 @@ func TestPluginEventsRecordsAndAnnouncedChanges(t *testing.T) {
 	if _, ok := cat.Lookup("deploy"); ok {
 		t.Fatal("the withdrawn skill stayed in the catalogue")
 	}
+	// The burst of 20 tools/changed coalesced into a pass or two.
+	time.Sleep(300 * time.Millisecond)
+	if n := count(awaitLines(t, file, func([]map[string]any) bool { return true }), "listed", plugin.MethodToolsList); n == 0 || n > 3 {
+		t.Fatalf("tools/list answered %d times for a burst of 20 tools/changed", n)
+	}
+
+	// An event over the plugin's 1 MiB line limit cannot be sent: it is told
+	// as a gap of its seq before the next event, and the descriptor says so.
+	big, err := s.AppendPluginRecord(ctx, "plugin:writer/note", json.RawMessage(`{"big":"`+strings.Repeat("x", 3<<19)+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendPluginRecord(ctx, "plugin:writer/note", json.RawMessage(`{"n":3}`)); err != nil {
+		t.Fatal(err)
+	}
+	lines = awaitLines(t, file, func(ls []map[string]any) bool {
+		return count(ls, "method", plugin.MethodEventsGap) > 0 && count(ls, "method", plugin.MethodEventsNotify) >= 2
+	})
+	var after []string
+	for _, l := range lines {
+		if l["method"] == plugin.MethodEventsGap || l["method"] == plugin.MethodEventsNotify {
+			p := l["params"].(map[string]any)
+			after = append(after, fmt.Sprintf("%s %v %v", l["method"], p["seq"], p["from"]))
+		}
+	}
+	gap := fmt.Sprintf("%s <nil> %d", plugin.MethodEventsGap, big.Seq)
+	i := slices.Index(after, gap)
+	if i < 0 || i+1 >= len(after) || after[i+1] != fmt.Sprintf("%s %d <nil>", plugin.MethodEventsNotify, big.Seq+1) {
+		t.Fatalf("want the gap of seq %d then event %d, got %v", big.Seq, big.Seq+1, after)
+	}
+	if d := m.Plugins()[0]; !strings.Contains(d.Status.Message, "not delivered") {
+		t.Fatalf("descriptor does not report the undelivered event: %+v", d.Status)
+	}
 
 	h.Dispose()
 	before := len(awaitLines(t, file, func([]map[string]any) bool { return true }))
@@ -615,6 +649,66 @@ func TestPluginEventsRecordsAndAnnouncedChanges(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if after := awaitLines(t, file, func([]map[string]any) bool { return true }); len(after) != before {
 		t.Fatalf("delivered after unload: %v", after[before:])
+	}
+	if names := declared(t, svc); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "plugin__stub__") }) {
+		t.Fatalf("tools after unload: %v", names)
+	}
+}
+
+// count is the number of lines whose key is value.
+func count(ls []map[string]any, key, value string) int {
+	n := 0
+	for _, l := range ls {
+		if l[key] == value {
+			n++
+		}
+	}
+	return n
+}
+
+// A plugin whose listing stalls after it announced a change does not hold up
+// its own unload: the refresh is cancelled and the stop is published.
+func TestUnloadCancelsAStalledRefresh(t *testing.T) {
+	root, svc, rec := scoped(t, nil)
+	sessions := session.NewService(root, memstore.New(), session.Config{})
+	m := host.NewManager(t.TempDir(), false, "0.0.0-test")
+	for _, err := range []error{second(session.Key.Provide(root, sessions)), second(plugin.Key.Provide(root, plugin.Service(m)))} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "events.jsonl")
+	o := stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt", Subscribe: []string{"plugin:writer/note"},
+		EventsFile: file, Announce: "fresh", Burst: 20, StallList: true}
+	h, err := m.Run(root, source(t, o, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.await(t, plugin.StateRunning, 30*time.Second)
+	ctx := context.Background()
+	s, err := sessions.Create(ctx, nil, session.CreateOptions{Scope: scope.Key{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(ctx)
+	if _, err := s.AppendPluginRecord(ctx, "plugin:writer/note", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	listings := func(ls []map[string]any) int {
+		return count(ls, "listed", plugin.MethodToolsList) + count(ls, "listed", plugin.MethodSkillsList)
+	}
+	awaitLines(t, file, func(ls []map[string]any) bool { return listings(ls) > 0 })
+	time.Sleep(300 * time.Millisecond)
+	if n := listings(awaitLines(t, file, func([]map[string]any) bool { return true })); n != 1 {
+		t.Fatalf("%d listings in flight for one stalled refresh", n)
+	}
+	began := time.Now()
+	h.Dispose()
+	if took := time.Since(began); took > 10*time.Second {
+		t.Fatalf("unload took %s behind a stalled listing", took)
+	}
+	if got := rec.await(t, plugin.StateClosed, 5*time.Second); got[len(got)-1].Status.State != plugin.StateClosed {
+		t.Fatalf("last state %v", states(got))
 	}
 	if names := declared(t, svc); slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "plugin__stub__") }) {
 		t.Fatalf("tools after unload: %v", names)

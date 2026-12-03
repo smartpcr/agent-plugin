@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -42,19 +43,48 @@ type bridge struct {
 	feed   *feed
 	notify func(plugin.Descriptor) // plugin.StateChanged for a refreshed listing
 
-	gen   sync.Mutex // one publish at a time: a status change or a refresh
-	stale bool       // a change was announced before its process was running
+	gen sync.Mutex // one publish at a time: a status change or a refresh
 
-	mu     sync.Mutex
-	set    *cordis.EffectHandle
-	skills *cordis.EffectHandle
-	served map[string]tools.Run // the tools/call in flight, by call id
+	life context.Context // ends when the plugin unloads: cancels a refresh's listing
+	stop context.CancelFunc
+
+	mu         sync.Mutex
+	epoch      uint64          // counts status changes: a refresh listed under an older one is dropped
+	pending    map[string]bool // change notifications not yet listed again
+	refreshing bool            // the one refresh worker runs
+	stale      bool            // a change was announced before its process was running
+	set        *cordis.EffectHandle
+	skills     *cordis.EffectHandle
+	served     map[string]tools.Run // the tools/call in flight, by call id
 }
 
 func newBridge(owner *cordis.Context, svc tools.Service, reg skill.Registry, id plugin.ID, notify func(plugin.Descriptor)) *bridge {
-	b := &bridge{owner: owner, svc: svc, reg: reg, id: id, ready: make(chan struct{}), served: map[string]tools.Run{}, notify: notify}
-	b.feed = newFeed(EventQueue, b.sendEvent)
+	b := &bridge{owner: owner, svc: svc, reg: reg, id: id, ready: make(chan struct{}), served: map[string]tools.Run{}, notify: notify,
+		pending: map[string]bool{}}
+	b.life, b.stop = context.WithCancel(context.Background())
+	b.feed = newFeed(EventQueue, b.sendEvent, b.undelivered)
 	return b
+}
+
+// close ends the bridge's background work for good: event delivery and any
+// refresh, whose listing is cancelled. The plugin unloads.
+func (b *bridge) close() {
+	b.stop()
+	b.feed.close()
+}
+
+// undelivered reports an event the process could not be sent; the feed has
+// told it as a gap.
+func (b *bridge) undelivered(method string, err error) {
+	select {
+	case <-b.ready:
+	default:
+		return
+	}
+	b.p.quiet(func(d *plugin.Descriptor) { d.Status.Message = method + " not delivered: " + err.Error() })
+	if b.notify != nil {
+		b.notify(b.p.Descriptor())
+	}
 }
 
 func (b *bridge) attach(p *Plugin) {
@@ -83,6 +113,13 @@ func (b *bridge) sendEvent(method string, params any) error {
 func (b *bridge) change(d plugin.Descriptor) plugin.Descriptor {
 	b.gen.Lock()
 	defer b.gen.Unlock()
+	b.mu.Lock()
+	b.epoch++
+	stale := b.stale && d.Status.State == plugin.StateRunning
+	if stale {
+		b.stale = false
+	}
+	b.mu.Unlock()
 	if d.Status.State != plugin.StateRunning {
 		b.withdraw()
 		b.feed.reset()
@@ -93,43 +130,96 @@ func (b *bridge) change(d plugin.Descriptor) plugin.Descriptor {
 	if sess == nil {
 		return d
 	}
-	if b.stale {
-		b.stale = false
-		ctx, cancel := context.WithTimeout(context.Background(), proto.DefaultCallTimeout)
-		_ = sess.Relist(ctx, plugin.MethodToolsChanged)
-		_ = sess.Relist(ctx, plugin.MethodSkillsChanged)
-		cancel()
-	}
 	defer b.feed.running()
+	if stale {
+		// Announced during the handshake: listed again off this report.
+		defer b.notified(plugin.MethodToolsChanged, nil)
+		defer b.notified(plugin.MethodSkillsChanged, nil)
+	}
 	return b.publish(sess, d)
 }
 
 // notified takes the plugin's change notifications: tools/changed and
 // skills/changed list again and swap one generation of contributions
-// (extensions.md §6.2), off the connection's reader.
+// (extensions.md §6.2). A burst coalesces: one worker lists each announced
+// listing again once per pass, off the connection's reader.
 func (b *bridge) notified(method string, _ json.RawMessage) {
-	if method == plugin.MethodToolsChanged || method == plugin.MethodSkillsChanged {
-		go b.refresh(method)
+	if method != plugin.MethodToolsChanged && method != plugin.MethodSkillsChanged {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.life.Err() != nil {
+		return
+	}
+	b.pending[method] = true
+	if !b.refreshing {
+		b.refreshing = true
+		go b.refreshAll()
 	}
 }
 
-func (b *bridge) refresh(method string) {
-	<-b.ready
+func (b *bridge) refreshAll() {
+	for {
+		b.mu.Lock()
+		methods := slices.Sorted(maps.Keys(b.pending))
+		clear(b.pending)
+		if len(methods) == 0 || b.life.Err() != nil {
+			b.refreshing = false
+			b.mu.Unlock()
+			return
+		}
+		b.mu.Unlock()
+		b.refresh(methods)
+	}
+}
+
+// refresh lists methods' listings again and publishes them as one generation.
+// The listing waits on the plugin without holding b.gen, so status changes
+// publish meanwhile; a refresh whose process changed status since is dropped.
+func (b *bridge) refresh(methods []string) {
+	select {
+	case <-b.ready:
+	case <-b.life.Done():
+		return
+	}
+	b.gen.Lock()
+	b.mu.Lock()
+	epoch := b.epoch
+	b.mu.Unlock()
+	sess := b.p.Session()
+	if sess == nil || b.p.Descriptor().Status.State != plugin.StateRunning {
+		b.mu.Lock()
+		b.stale = true // the running report lists again
+		b.mu.Unlock()
+		b.gen.Unlock()
+		return
+	}
+	b.gen.Unlock()
+
+	ctx, cancel := context.WithTimeout(b.life, proto.DefaultCallTimeout)
+	defer cancel()
+	var failed []string
+	for _, m := range methods {
+		if err := sess.Relist(ctx, m); err != nil {
+			failed = append(failed, "listing again after "+m+": "+err.Error())
+		}
+	}
+
 	b.gen.Lock()
 	defer b.gen.Unlock()
-	sess := b.p.Session()
-	d := b.p.Descriptor()
-	if sess == nil || d.Status.State != plugin.StateRunning {
-		b.stale = true // the running report lists again
+	b.mu.Lock()
+	moved := b.epoch != epoch
+	b.mu.Unlock()
+	if moved || b.life.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), proto.DefaultCallTimeout)
-	defer cancel()
-	if err := sess.Relist(ctx, method); err != nil {
-		b.p.quiet(func(d *plugin.Descriptor) { d.Status.Message = "listing again after " + method + ": " + err.Error() })
-		return
+	d := b.publish(sess, b.p.Descriptor())
+	if len(failed) > 0 {
+		msg := strings.Join(failed, "; ")
+		b.p.quiet(func(d *plugin.Descriptor) { d.Status.Message = msg })
+		d.Status.Message = msg
 	}
-	d = b.publish(sess, d)
 	if b.notify != nil {
 		b.notify(d)
 	}

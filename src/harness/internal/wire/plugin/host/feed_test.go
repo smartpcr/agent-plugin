@@ -1,8 +1,10 @@
 package host
 
 import (
+	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,7 +72,7 @@ func (s *sink) await(t *testing.T, n int) []string {
 //dsh:test DH-T-EXT-10
 func TestFeedIsBoundedAndTellsGaps(t *testing.T) {
 	s := &sink{entered: make(chan struct{}, 1), release: make(chan struct{}), ready: true}
-	f := newFeed(4, s.send)
+	f := newFeed(4, s.send, nil)
 	defer f.close()
 	f.subscribe([]string{"a"}, true)
 
@@ -130,7 +132,7 @@ func TestFeedIsBoundedAndTellsGaps(t *testing.T) {
 func TestFeedHoldsEventsUntilRunning(t *testing.T) {
 	s := &sink{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	close(s.release)
-	f := newFeed(4, s.send)
+	f := newFeed(4, s.send, nil)
 	defer f.close()
 	f.subscribe([]string{"a"}, true)
 	f.offer("s1", 1, "a", `{"x":1}`)
@@ -141,5 +143,40 @@ func TestFeedHoldsEventsUntilRunning(t *testing.T) {
 	f.running()
 	if got := s.await(t, 1); got[0] != plugin.MethodEventsNotify+" s1 a 1" {
 		t.Fatalf("held event: %v", got)
+	}
+}
+
+// An event the process cannot be sent (a frame over the plugin's line limit)
+// is not lost silently: it is told as an events/gap of its seq before the
+// session's next event, and the failure is reported.
+func TestFeedAccountsForAnUndeliverableEvent(t *testing.T) {
+	s := &sink{entered: make(chan struct{}, 1), release: make(chan struct{}), ready: true}
+	close(s.release)
+	var mu sync.Mutex
+	var failed []string
+	send := func(method string, params any) error {
+		if e, ok := params.(proto.EventParams); ok && len(e.Payload) > 16 {
+			return errors.New("frame too large")
+		}
+		return s.send(method, params)
+	}
+	f := newFeed(4, send, func(method string, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		failed = append(failed, method+": "+err.Error())
+	})
+	defer f.close()
+	f.subscribe([]string{"a"}, true)
+	f.offer("s1", 1, "a", `{}`)
+	f.offer("s1", 2, "a", `{"big":"`+strings.Repeat("x", 64)+`"}`)
+	f.offer("s1", 3, "a", `{}`)
+	want := []string{"events/notify s1 a 1", "events/gap s1 2..2", "events/notify s1 a 3"}
+	if got := s.await(t, 3); !slices.Equal(got, want) {
+		t.Fatalf("delivered %v, want %v", got, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(failed, []string{"events/notify: frame too large"}) {
+		t.Fatalf("reported %v", failed)
 	}
 }
