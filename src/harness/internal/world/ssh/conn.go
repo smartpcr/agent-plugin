@@ -574,7 +574,7 @@ func Argv(cfg Config) []string { return Command(cfg, RemoteHelperCommand(cfg)) }
 // shell line remote on cfg.Host with the same options as Argv: batch mode, the
 // operator's known hosts only, and nothing forwarded or shared.
 func Command(cfg Config, remote string) []string {
-	return []string{
+	argv := []string{
 		"-T", "-e", "none",
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
@@ -583,9 +583,13 @@ func Command(cfg Config, remote string) []string {
 		"-o", "ClearAllForwardings=yes",
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
-		"--", cfg.Host,
-		remote,
 	}
+	if cfg.Lease > 0 {
+		// ssh itself ends a link whose server stops answering, about one lease on.
+		alive := max(int((cfg.Lease/3+time.Second-1)/time.Second), 1)
+		argv = append(argv, "-o", "ServerAliveInterval="+strconv.Itoa(alive), "-o", "ServerAliveCountMax=3")
+	}
+	return append(argv, "--", cfg.Host, remote)
 }
 
 // RemoteHelperCommand is the remote command line that starts the helper: a POSIX
@@ -697,21 +701,54 @@ func orAny(s string) string {
 }
 
 // heartbeat renews the helper's lease every third of it until the link ends.
+// A link that goes silent while its pipes stay open is declared dead: a beat
+// that times out or finds the transport gone, or two failed beats in a row,
+// close the multiplexer, so watch reports the link lost, in-flight calls fail
+// as connection-lost (or outcome-unknown), and the next call redials. Each beat
+// is bounded by two thirds of the lease, so the host gives up on the link no
+// later than the helper's lease would lapse after the last renewal.
 func (l *link) heartbeat(cfg Config) {
 	t := time.NewTicker(cfg.Lease / 3)
 	defer t.Stop()
+	timeout := min(cfg.RequestTimeout, cfg.Lease*2/3)
+	if timeout <= 0 {
+		timeout = cfg.Lease * 2 / 3
+	}
+	failed := 0
 	for {
 		select {
 		case <-t.C:
-			ctx, cancel := context.WithTimeout(context.Background(), cfg.RequestTimeout)
-			_ = l.rpc.Call(ctx, MethodHeartbeat, nil, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			err := l.rpc.Call(ctx, MethodHeartbeat, nil, nil)
 			cancel()
+			if err == nil {
+				failed = 0
+				continue
+			}
+			failed++
+			if failed >= 2 || silent(err) {
+				_ = l.mux.Close()
+				return
+			}
 		case <-l.beat:
 			return
 		case <-l.mux.Done():
 			return
 		}
 	}
+}
+
+// silent reports whether a failed heartbeat shows the link itself is gone or
+// unanswered, rather than the helper answering with an error.
+func silent(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var re *jsonrpc.Error
+	if !errors.As(err, &re) {
+		return true
+	}
+	return re.Reason == jsonrpc.ReasonClosed || re.Reason == jsonrpc.ReasonWriteStalled
 }
 
 // close asks the helper to close, then tears the link down.
