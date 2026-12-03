@@ -47,10 +47,15 @@ func TestConformanceKitRoundTrip(t *testing.T) {
 
 func TestRoundTripRefusesWhatIsNotTheProtocol(t *testing.T) {
 	for name, c := range map[string]struct{ method, line string }{
-		"unknown field":   {plugin.MethodSubscribe, `{"jsonrpc":"2.0","id":1,"method":"host/subscribe","params":{"types":["message"],"all":true}}`},
-		"wrong type":      {plugin.MethodSubscribe, `{"jsonrpc":"2.0","id":1,"method":"host/subscribe","params":{"types":"message"}}`},
-		"other method":    {plugin.MethodPing, `{"jsonrpc":"2.0","id":1,"method":"host/subscribe","params":{"types":[]}}`},
-		"not a v1 method": {"host/everything", `{"jsonrpc":"2.0","id":1,"method":"host/everything"}`},
+		"unknown field":                {plugin.MethodSubscribe, `{"jsonrpc":"2.0","id":1,"method":"host/subscribe","params":{"types":["message"],"all":true}}`},
+		"wrong type":                   {plugin.MethodSubscribe, `{"jsonrpc":"2.0","id":1,"method":"host/subscribe","params":{"types":"message"}}`},
+		"other method":                 {plugin.MethodPing, `{"jsonrpc":"2.0","id":1,"method":"host/subscribe","params":{"types":[]}}`},
+		"not a v1 method":              {"host/everything", `{"jsonrpc":"2.0","id":1,"method":"host/everything"}`},
+		"ping as a notification":       {plugin.MethodPing, `{"jsonrpc":"2.0","method":"ping","params":{}}`},
+		"initialized as a request":     {plugin.MethodInitialized, `{"jsonrpc":"2.0","id":1,"method":"initialized","params":{}}`},
+		"a result to a notification":   {plugin.MethodLog, `{"jsonrpc":"2.0","id":1,"result":{}}`},
+		"an error to a notification":   {plugin.MethodInitialized, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no","data":{"code":"plugin/unavailable"}}}`},
+		"tools/call as a notification": {plugin.MethodToolsCall, `{"jsonrpc":"2.0","method":"tools/call","params":{"callId":"c","name":"echo","session":"s","agent":"a"}}`},
 	} {
 		if _, err := RoundTrip(c.method, []byte(c.line)); err == nil {
 			t.Errorf("%s: accepted", name)

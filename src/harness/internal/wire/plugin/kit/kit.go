@@ -1,7 +1,7 @@
 // Package kit is the plugin protocol's conformance kit (DH-D-EXT-2, C133): the
 // version 1 message fixtures, a typed round trip that proves a frame encodes and
-// decodes to the same bytes, and (built on the same definitions) the fake plugin
-// the test kit's service:stub-plugin runs. It is test support: no dsh component
+// decodes to the same bytes, and (built on the same definitions) the scriptable
+// fake plugin (Plugin) a test drives over pipes. It is test support: no dsh component
 // imports it.
 package kit
 
@@ -69,7 +69,8 @@ func Encode(f Fixture) ([]byte, error) {
 // the protocol's.
 func RoundTrip(method string, line []byte) ([]byte, error) {
 	b, ok := proto.Bindings[method]
-	if !ok {
+	row, known := plugin.LookupMethod(method)
+	if !ok || !known {
 		return nil, fmt.Errorf("kit: %s is not a protocol v1 method", method)
 	}
 	fr, err := jsonrpc.Decode(line)
@@ -81,6 +82,9 @@ func RoundTrip(method string, line []byte) ([]byte, error) {
 		if fr.Method != method {
 			return nil, fmt.Errorf("kit: a %s request, not %s", fr.Method, method)
 		}
+		if row.Notification {
+			return nil, fmt.Errorf("kit: %s is a notification, never a request", method)
+		}
 		if fr.Params, err = retype(b.Params, fr.Params); err != nil {
 			return nil, err
 		}
@@ -88,14 +92,17 @@ func RoundTrip(method string, line []byte) ([]byte, error) {
 		if fr.Method != method {
 			return nil, fmt.Errorf("kit: a %s notification, not %s", fr.Method, method)
 		}
+		if !row.Notification {
+			return nil, fmt.Errorf("kit: %s is a request, never a notification", method)
+		}
 		if fr.Params, err = retype(b.Params, fr.Params); err != nil {
 			return nil, err
 		}
 	case *jsonrpc.Response:
+		if row.Notification {
+			return nil, fmt.Errorf("kit: %s is a notification and has no response", method)
+		}
 		if fr.Error == nil {
-			if b.Result == nil {
-				return nil, fmt.Errorf("kit: %s is a notification and has no response", method)
-			}
 			if fr.Result, err = retype(b.Result, fr.Result); err != nil {
 				return nil, err
 			}
@@ -143,9 +150,9 @@ func Fixtures() []Fixture {
 		{Name: "tools-changed", Method: plugin.MethodToolsChanged, Kind: Notification, Value: proto.Empty{}},
 		{Name: "call-tool", Method: plugin.MethodCallTool, Kind: Request, ID: 6, Value: proto.CallToolParams{Name: "read_file", Arguments: json.RawMessage(`{"path":"README.md"}`)}},
 		{Name: "subscribe", Method: plugin.MethodSubscribe, Kind: Request, ID: 7, Value: proto.SubscribeParams{Types: []string{"message"}}},
-		{Name: "capability-denied", Method: plugin.MethodSubscribe, Kind: Response, ID: 7, Error: &jsonrpc.Error{
-			Code: jsonrpc.CodeApplication, Message: "session.events.read is not granted", Reason: plugin.ReasonCapabilityDenied,
-			Details: json.RawMessage(`{"capability":"session.events.read","reason":"capability-not-granted"}`)}},
+		// The refusal is the gate's own answer to a plugin granted tools.offer only.
+		{Name: "capability-denied", Method: plugin.MethodSubscribe, Kind: Response, ID: 7, Error: plugin.NewGate(grants[:1]).Check(
+			plugin.MethodSubscribe, json.RawMessage(`{"types":["message"]}`))},
 		{Name: "events-notify", Method: plugin.MethodEventsNotify, Kind: Notification, Value: proto.EventParams{Session: "s-1", Seq: 42, Type: "message", Payload: json.RawMessage(`{"role":"user"}`)}},
 		{Name: "events-gap", Method: plugin.MethodEventsGap, Kind: Notification, Value: proto.GapParams{Session: "s-1", From: 43, To: 50}},
 		{Name: "append-record", Method: plugin.MethodAppendRecord, Kind: Request, ID: 8, Value: proto.AppendRecordParams{Session: "s-1", Record: "note", Payload: json.RawMessage(`{"n":1}`)}},

@@ -508,8 +508,8 @@ storyId: "harness:DSH-M4"
 
 ### Implementation Steps
 - [ ] 34.1 DH-D-EXT-1 (C133): `internal/wire/plugin/manifest` -- read, check, digest and copy a local plugin directory to an approved copy before anything runs (DH-ADR-13, M4-C-16).
-- [ ] 34.2 DH-D-EXT-2 (C133): `wire/plugin/proto` protocol v1 structs and `wire/plugin/kit` conformance kit plus host-side session.
-- [ ] 34.3 DH-D-EXT-3 (C134): capability gate and grant record -- a plugin does only what was granted (INV-7).
+- [x] 34.2 DH-D-EXT-2 (C133): `wire/plugin/proto` protocol v1 structs and `wire/plugin/kit` conformance kit plus host-side session.
+- [x] 34.3 DH-D-EXT-3 (C134): capability gate and grant record -- a plugin does only what was granted (INV-7).
 - [ ] Add `service:stub-plugin` to `internal/testkit` built from `wire/plugin/kit`.
 
 ### Dependencies
