@@ -208,7 +208,9 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		reg, _ := skill.Key.Lookup(owner)
 		notify := Notifier(owner)
 		b := newBridge(owner, svc, reg, id, notify)
+		started := markStarting(svc)
 		fail := func(err error) (cordis.Disposer, error) {
+			started()
 			b.close()
 			m.release(r)
 			m.drop(id)
@@ -229,7 +231,14 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 			plugin.MethodAppendRecord: b.appendRecord,
 		}
 		s.OnNotify = b.notified
-		s.OnChange = func(d plugin.Descriptor) { notify(b.change(d)) }
+		s.OnChange = func(d plugin.Descriptor) {
+			notify(b.change(d))
+			// The first settled report ends the start mark, after b.change has
+			// filed the tools of a running plugin.
+			if d.Status.State != plugin.StateStarting {
+				started()
+			}
+		}
 		p, err := start(context.Background(), s, m.stopTree)
 		if err != nil {
 			if feedH != nil {
@@ -245,6 +254,7 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 			ctx, cancel := context.WithTimeout(context.Background(), 4*DefaultCloseTimeout)
 			defer cancel()
 			defer b.withdraw()
+			started()
 			if feedH != nil {
 				feedH.Dispose()
 			}

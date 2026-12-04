@@ -7,6 +7,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
 
@@ -63,8 +64,12 @@ func (m *Manager) runMCP(owner *cordis.Context, s Spec) (*cordis.EffectHandle, e
 			}
 		})
 		published := make(chan struct{})
+		toolSvc, _ := tools.Key.Lookup(owner)
+		started := markStarting(toolSvc)
+		x.started = started
 		go func() { x.publish(template); close(published) }()
 		quit := func() {
+			started()
 			unwatch()
 			end()
 			<-published

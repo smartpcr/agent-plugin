@@ -32,6 +32,7 @@ type mcpEntry struct {
 	life    context.Context
 	end     context.CancelFunc
 	kick    chan struct{}
+	started func() // ends the start mark (tools.Starter) at the first settled status
 
 	mu     sync.Mutex // serialises up and down
 	gen    int
@@ -201,6 +202,9 @@ func (x *mcpEntry) publish(template plugin.Descriptor) {
 		x.r.d = d.Clone()
 		x.m.mu.Unlock()
 		x.notify(d)
+		if st := d.Status.State; st != plugin.StateStarting && st != plugin.StateClosed && x.started != nil {
+			x.started()
+		}
 	}
 }
 

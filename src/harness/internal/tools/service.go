@@ -86,6 +86,14 @@ type Replacer interface {
 	ReplaceSet(ctx *cordis.Context, old, ds []*Declaration) (*cordis.EffectHandle, error)
 }
 
+// Starter is a Service that holds Resolve while a tool source is starting: a
+// plugin marks its start, and a step resolved before the plugin publishes its
+// tools waits for them (bounded) instead of fixing a view without them. done
+// ends the mark; calling it again is a no-op.
+type Starter interface {
+	Starting() (done func())
+}
+
 // Key is the tool registry's service key.
 var Key = cordis.NewServiceKey[Service]("tools")
 

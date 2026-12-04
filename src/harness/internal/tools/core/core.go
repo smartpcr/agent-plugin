@@ -67,6 +67,49 @@ type registry struct {
 	seq      uint64
 	live     map[*tools.Declaration]*liveDecl // every registration, for Catalogue
 	detached map[*detachedBody]struct{}       // bodies that outlived their grace
+
+	starting int           // tool sources marked by Starting and not yet done
+	settled  chan struct{} // closed while starting is zero; r.mu held to swap
+}
+
+// Starting marks a tool source starting (tools.Starter): Resolve waits, up to
+// cfg.StartWait, until every mark is done.
+func (r *registry) Starting() func() {
+	r.mu.Lock()
+	if r.starting == 0 {
+		r.settled = make(chan struct{})
+	}
+	r.starting++
+	r.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.starting--
+			if r.starting == 0 {
+				close(r.settled)
+			}
+		})
+	}
+}
+
+// awaitStarts holds a Resolve while a tool source is starting, until it is done,
+// the bound passes or ctx ends; a source still starting then is simply absent.
+func (r *registry) awaitStarts(ctx context.Context) error {
+	r.mu.Lock()
+	n, settled := r.starting, r.settled
+	r.mu.Unlock()
+	if n == 0 {
+		return nil
+	}
+	select {
+	case <-settled:
+	case <-r.cfg.Clock.After(r.cfg.StartWait):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
 
 type liveDecl struct {
@@ -98,6 +141,9 @@ func NewWith(ctx *cordis.Context, tab scope.Table, cfg Config) tools.Service {
 	}
 	if cfg.MaxParallel <= 0 {
 		cfg.MaxParallel = DefaultMaxParallel
+	}
+	if cfg.StartWait <= 0 {
+		cfg.StartWait = DefaultStartWait
 	}
 	cfg.ForceExclusive = slices.Clone(cfg.ForceExclusive)
 	cfg.Timeouts = maps.Clone(cfg.Timeouts)
@@ -279,6 +325,9 @@ func (l *layer) snapshot() snapshot {
 // restrictions of every nearer layer. The nearest binding of a name decides it.
 func (r *registry) Resolve(ctx context.Context, t tools.Target) (tools.StepView, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := r.awaitStarts(ctx); err != nil {
 		return nil, err
 	}
 	// The view keeps its own target; each When gets a further copy, so neither
