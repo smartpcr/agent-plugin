@@ -26,6 +26,14 @@ import (
 // Name is the catalogue name of Component.
 const Name = "wire.sdk"
 
+// Config is wire.sdk's configuration.
+type Config struct {
+	// PermissionPresets serves a client's permissionMode through the mounted
+	// permission.presets. Off by default (operator decision
+	// sdk-serve-permission-presets): a layer opts in.
+	PermissionPresets bool `json:"permissionPresets,omitempty"`
+}
+
 // Component is wire.sdk (C49): the SDK server over the streams wire.stdio owns,
 // one connection for the life of the fiber. initialize waits for the tree's ready;
 // routes are checked against llm.runtime's, which it injects: it loads only once
@@ -37,7 +45,12 @@ const Name = "wire.sdk"
 // tool call a policy puts to approval reaches the client as approval/request, and
 // registers the approval-policy prompt section on prompt.Key as cli.headless does.
 // Disposing the fiber ends the connection and waits for it to close.
-var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+//
+// Config.PermissionPresets opts the carrier into serving permission presets
+// (a session/create or session/resume permissionMode, through a mounted
+// permission.presets); it is off by default, and then every permissionMode is
+// refused permission/unavailable whatever is mounted.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := agent.Agents.Get(ctx)
 	if err != nil {
 		return err
@@ -116,6 +129,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	// permission.presets injects the approval service this carrier provides,
 	// so it loads after the carrier and is looked up on each request.
 	o.PermissionsFrom = func() Permissions {
+		if !cfg.PermissionPresets {
+			return nil
+		}
 		if p, ok := permission.Key.Lookup(ctx); ok && p != nil {
 			return p
 		}
