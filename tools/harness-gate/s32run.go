@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/candidate"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
@@ -183,7 +184,52 @@ func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 	record := append([]string{"acceptance"}, args...)
-	return cfg.runS32(ctx, evidence, commit, record, lane, r, rows, logs, runner.host, stdout, stderr)
+	host := stageHost(runner.host, stage, runID, evidence, candidate.Ledger)
+	return cfg.runS32(ctx, evidence, commit, record, lane, r, rows, logs, host, stdout, stderr)
+}
+
+// stageHost is host as the run of stage uses it. A DH-S-39 run, and only a DH-S-39
+// run, runs its scenarios inside an acceptance-candidate run (withCandidate):
+// DH-E-BUNDLE-5 launches the gated profiles as candidates of this run (impl.md
+// 39.14). Without --run the evidence record's base name is the run's ID.
+func stageHost(host s32Deps, stage, runID, evidence string, ledger func() (string, error)) s32Deps {
+	if stage != acceptance.S39Stage {
+		return host
+	}
+	if runID = strings.TrimSpace(runID); runID == "" {
+		runID = strings.TrimSuffix(filepath.Base(evidence), filepath.Ext(evidence))
+	}
+	host.run = withCandidate(host.run, ledger, stage, runID)
+	return host
+}
+
+// withCandidate runs next inside an open acceptance-candidate run of stage named
+// run: the scenarios see DSH_ACCEPTANCE_RUN, and the run's ledger line and scratch
+// home are removed after them. A run that cannot be opened starts no scenario. The
+// run is reported closed only when its close succeeded; otherwise the leftover
+// ledger and scratch home are named so the operator can remove them before the
+// same run ID is used again.
+func withCandidate(next func(context.Context, *Config, io.Writer, acceptance.Route, []string) error, ledger func() (string, error), stage, run string) func(context.Context, *Config, io.Writer, acceptance.Route, []string) error {
+	return func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
+		path, err := ledger()
+		if err != nil {
+			return fmt.Errorf("no scenario is started: %w", err)
+		}
+		r, err := candidate.Open(path, stage, run)
+		if err != nil {
+			return fmt.Errorf("no scenario is started: %w", err)
+		}
+		fmt.Fprintf(w, "scenarios: acceptance-candidate run %s of %s on scratch home %s (ledger %s)\n", r.Run, stage, r.Home, path)
+		rc := *c
+		rc.Environ = setEnv(c.Environ, candidate.RunEnv+"="+r.Run)
+		err = next(ctx, &rc, w, route, ids)
+		if cerr := r.Close(); cerr != nil {
+			fmt.Fprintf(w, "scenarios: acceptance-candidate run %s NOT closed: remove its line from ledger %s and its scratch home %s before reusing the run ID: %v\n", r.Run, path, r.Home, cerr)
+			return errors.Join(err, fmt.Errorf("closing acceptance run %s: %w", r.Run, cerr))
+		}
+		fmt.Fprintf(w, "scenarios: acceptance-candidate run %s closed\n", r.Run)
+		return err
+	}
 }
 
 // runS32 writes the evidence record of the run. After the gates, whatever they

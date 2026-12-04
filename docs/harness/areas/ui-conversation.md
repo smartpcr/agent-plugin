@@ -185,7 +185,7 @@ type Registry interface{ Register(owner *cordis.Context, tool string, c Card) er
 | `turn` | `turn/start`, `turn/end` | C3's turn container; at the end its footer, given the reason (`completed`, `max-tokens`, `blocked`, `aborted`, `error`, `budget`, `interrupted`). |
 | `user` | `user/message` | The text through C3's `usertext` view (mention chips, masked credentials), attachments through C3's gallery; a notice form for sources `retry`, `schedule`, `job`, `goal`, `plan`. |
 | `assistant` | `assistant/message`, `assistant/attempt` | Reasoning (collapsed), text, tool-call slots; an interrupted prefix is marked; a failed attempt is a retry row with its failure. |
-| `tool` | `tool/call`, `approval/asked`, `approval/decided`, `tool/result`, `tool/late-return`, `tool/subcall`, `tool/subresult` | The card ([§6.2](#62-contracts)). |
+| `tool` | `tool/call`, `approval/asked`, `approval/decided`, `tool/result`, `tool/late-return`, `tool/nested-call`, `tool/nested-result` | The card ([§6.2](#62-contracts)). |
 | `question-reply` | a `user/message` that answers a question (claims the event) | The answers beside their questions. |
 | `command` | `command/run`, `command/done` | "Command input" and its result. |
 | `notice` | `plan/mode`, `permission/preset`, `approval/policy`, `grant/created`, `grant/ended`, `model/selection`, a tool-change `developer/message` | One line: what changed and who changed it. |
@@ -237,7 +237,7 @@ type Registry interface{ Register(owner *cordis.Context, tool string, c Card) er
 | failed, denied, cancelled, not started | `tool/result` with a code: the body's own, `tools/denied` or `approval/rejected`, `tools/aborted*`, `tools/not-started` | The code's message and what decided it; never styled as success. |
 | detached, outcome unknown | `tools/outcome-unknown` | A warning: the tool may still be running or may have taken effect; verify before repeating. A later `tool/late-return` adds "returned later" with success or failure. |
 
-A nested call (`tool/subcall`, `tool/subresult`) is a child row under its `parent`. **Long output** is bounded by the pipeline before it is logged ([DH-ADR-TOOLS-4](tools.md#dh-adr-tools-4)); the body shows the first `OutputHeadLines` lines and pages the rest by `from`; a spilled result shows its preview and a link to the file view of its locator; a truncated result says so. **Diffs** come from the hunks in `result.meta` (before and after text per hunk), are laid out by area A08's `textdiff`, show `DiffFoldRows` rows before folding and the added and removed counts in the header, and say "replaced as a whole" for a coarse result. A pending write shows the diff its arguments imply.
+A nested call (`tool/nested-call`, `tool/nested-result`) is a child row under its `parent`. **Long output** is bounded by the pipeline before it is logged ([DH-ADR-TOOLS-4](tools.md#dh-adr-tools-4)); the body shows the first `OutputHeadLines` lines and pages the rest by `from`; a spilled result shows its preview and a link to the file view of its locator; a truncated result says so. **Diffs** come from the hunks in `result.meta` (before and after text per hunk), are laid out by area A08's `textdiff`, show `DiffFoldRows` rows before folding and the added and removed counts in the header, and say "replaced as a whole" for a coarse result. A pending write shows the diff its arguments imply.
 
 **What the gate lets through.** Everything else is dropped. The vocabulary is the renderers' own, so a change the gate makes to renderer output is a defect, counted and logged with the event's `seq`.
 

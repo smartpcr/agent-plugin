@@ -22,6 +22,10 @@ require (
 	// below require (govulncheck v1.10.0 requires v0.53.0, staticcheck v0.8.2 v0.51.0),
 	// so the analyzers and the linters share one version.
 	golang.org/x/tools v0.53.0
+	// The ledger lock of candidate/ (flock, LockFileEx) that serializes concurrent
+	// acceptance runners; already in the build list through x/tools; BSD-3-Clause,
+	// maintained by the Go team.
+	golang.org/x/sys v0.50.0
 	// The embedded-shell half of TestWorkflowsLint (G10/K21, operator answer
 	// workflow-lint-tool A): syntax.Parser over every bash/sh run: script on every host;
 	// v3.14.1, the newest release, verified to build and run on the go1.27.4 floor;
@@ -50,7 +54,6 @@ require (
 	golang.org/x/exp/typeparams v0.0.0-20231108232855-2478ac86f678 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/telemetry v0.0.0-20261116191925-e77a43154acb // indirect
 	// The version pin of the govulncheck tool line below.
 	golang.org/x/vuln v1.10.0 // indirect
