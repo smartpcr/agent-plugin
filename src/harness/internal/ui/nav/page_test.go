@@ -36,6 +36,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview"
@@ -457,7 +458,7 @@ func TestMovingARowReordersTheSidebar(t *testing.T) {
 	}
 	var page string
 	deadline := time.Now().Add(10 * time.Second)
-	for page = s.get(t, "/sessions/s1"); !strings.Contains(page, "-down\" hx-put=") && time.Now().Before(deadline); page = s.get(t, "/sessions/s1") {
+	for page = s.get(t, "/sessions/s1"); len(strings.Fields(order(page))) != 2 && time.Now().Before(deadline); page = s.get(t, "/sessions/s1") {
 		time.Sleep(50 * time.Millisecond)
 	}
 	before := order(page)
@@ -465,9 +466,18 @@ func TestMovingARowReordersTheSidebar(t *testing.T) {
 		t.Fatalf("the workspace lists %q:\n%s", before, page)
 	}
 	first := strings.Fields(before)[0]
-	form := regexp.MustCompile(`id="sess-` + first + `-down" hx-put="([^"]+)"[^>]*>(.*?)</form>`).FindStringSubmatch(page)
-	if form == nil {
-		t.Fatalf("the first row has no move-down form:\n%s", page)
+	// The row's menu reads its move forms when it opens.
+	open := `<details class="nav-menu" id="sess-` + first + `-menu" hx-get="/nav/moves?sid=` + first + `" hx-trigger="toggle" hx-target="find .nav-moves" hx-swap="innerHTML">`
+	if !strings.Contains(page, open) || strings.Contains(page, `name="ids"`) {
+		t.Fatalf("the row's menu does not read its moves on opening:\n%s", page)
+	}
+	moves := s.get(t, "/nav/moves?sid="+first)
+	form := regexp.MustCompile(`id="sess-` + first + `-down" hx-put="([^"]+)"[^>]*>(.*?)</form>`).FindStringSubmatch(moves)
+	if form == nil || strings.Contains(moves, `-up"`) {
+		t.Fatalf("the first row's moves are not just move-down:\n%s", moves)
+	}
+	if err := kit.Lint(moves); err != nil {
+		t.Fatal(err)
 	}
 	fields := url.Values{}
 	for _, in := range regexp.MustCompile(`<input type="hidden" name="([a-z_]+)" value="([^"]*)">`).FindAllStringSubmatch(form[2], -1) {

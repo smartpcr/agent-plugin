@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -414,6 +415,90 @@ func TestAPinChangeRedrawsTheRowMenu(t *testing.T) {
 	waitFor(t, "b3's row offering Unpin", func() bool { return strings.Contains(lastRow(), `hx-delete="/sessions/b3/pin"`) })
 	pin(false)
 	waitFor(t, "b3's row offering Pin", func() bool { return strings.Contains(lastRow(), `hx-put="/sessions/b3/pin"`) })
+
+	// b3's neighbour b2 is not redrawn by b3's pin, so its move forms are read
+	// when its menu opens: none down while b3 is pinned, one once it is not.
+	s := serveFind(t, n, access.NewService(nil), access.OwnerPrincipal)
+	down := `id="sess-b2-down"`
+	pin(true)
+	waitFor(t, "b2 unable to move below the pinned b3", func() bool { return !strings.Contains(s.get(t, "/nav/moves?sid=b2"), down) })
+	if got := s.get(t, "/nav/moves?sid=b2"); !strings.Contains(got, `id="sess-b2-up"`) {
+		t.Fatalf("b2 cannot move up past b1:\n%s", got)
+	}
+	pin(false)
+	waitFor(t, "b2 able to move below the unpinned b3", func() bool { return strings.Contains(s.get(t, "/nav/moves?sid=b2"), down) })
+	if strings.Contains(w.String(), `name="ids"`) {
+		t.Fatal("a streamed row carries move forms, which go stale when a neighbour changes")
+	}
+}
+
+// bytesPerRun is the bytes fn allocates, averaged over runs after a warm-up.
+func bytesPerRun(runs int, fn func()) float64 {
+	fn()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for i := 0; i < runs; i++ {
+		fn()
+	}
+	runtime.ReadMemStats(&after)
+	return float64(after.TotalAlloc-before.TotalAlloc) / float64(runs)
+}
+
+// group is one workspace of n sessions, every other one pinned in a block
+// before the rest.
+func group(n int) *list {
+	g := query.Group{Workspace: workspace.Workspace{ID: "w1", Path: "/src/alpha", Title: "alpha"}}
+	for i := 0; i < n; i++ {
+		e := entry(fmt.Sprintf("s%05d", i), "w1", "a session", 3)
+		e.Flags.Pinned = i < n/2
+		g.Sessions = append(g.Sessions, e)
+	}
+	return &list{listing: query.Listing{Groups: []query.Group{g}}}
+}
+
+// The list and a find over it cost in proportion to the group, not its square:
+// no row carries the group's order (its move forms are read on opening), and
+// one row's move forms carry the order once per direction.
+func TestTheListAndFindStayLinearInTheGroup(t *testing.T) {
+	render := func(n int) (string, float64, float64) {
+		nv := newNav(group(n), newReads(), time.Hour)
+		rq := ui.Req{Lang: "en", Principal: ownerReq}
+		var html string
+		draw := bytesPerRun(3, func() {
+			h, err := nv.Render(context.Background(), rq, shell.Scope{}, ui.SafeHTML{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			html = string(h.HTML())
+		})
+		s := serveFind(t, nv, access.NewService(nil), access.OwnerPrincipal)
+		find := bytesPerRun(3, func() { s.get(t, "/nav/find?q=zzz") })
+		return html, draw, find
+	}
+	small, drawSmall, findSmall := render(500)
+	large, drawLarge, findLarge := render(1000)
+	if strings.Contains(large, `name="ids"`) {
+		t.Fatal("the list draws move forms per row")
+	}
+	if r := float64(len(large)) / float64(len(small)); r > 2.2 {
+		t.Errorf("doubling the group grew the list %.2fx", r)
+	}
+	if r := drawLarge / drawSmall; r > 2.5 {
+		t.Errorf("doubling the group grew the bytes the list allocates %.2fx (%.0f -> %.0f)", r, drawSmall, drawLarge)
+	}
+	if r := findLarge / findSmall; r > 2.5 {
+		t.Errorf("doubling the group grew the bytes a find allocates %.2fx (%.0f -> %.0f)", r, findSmall, findLarge)
+	}
+	nv := newNav(group(1000), newReads(), time.Hour)
+	moves := serveFind(t, nv, access.NewService(nil), access.OwnerPrincipal).get(t, "/nav/moves?sid=s00700")
+	if c := strings.Count(moves, `name="ids"`); c != 2000 {
+		t.Fatalf("a row's moves carry %d ids, want the order once per direction (2000)", c)
+	}
+	edge := serveFind(t, nv, access.NewService(nil), access.OwnerPrincipal).get(t, "/nav/moves?sid=s00499")
+	if strings.Count(edge, `name="ids"`) != 1000 || strings.Contains(edge, "-down") {
+		t.Fatalf("the last pinned row may move only up, within the pins:\n%.400s", edge)
+	}
 }
 
 // A running row carries the spinner; a row in any other status does not.

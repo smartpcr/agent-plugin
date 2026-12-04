@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sync"
 	"time"
 
@@ -231,25 +230,10 @@ type (
 		Name   string
 		Pinned bool
 		Token  string
-		// Order is the workspace's session-order route; Up and Down are the
-		// group's shown order with the row moved, nil where it cannot move
-		// (first or last of its pinned or unpinned run, or ungrouped).
-		Order    string
-		Up, Down []session.ID
 	}
 	// sideView is the column: the find field and its results, then the list.
 	sideView struct{ List listView }
 )
-
-// moveView is one move form of a row's menu.
-type moveView struct {
-	Row rowView
-	Dir string
-	IDs []session.ID
-}
-
-func (r rowView) MoveUp() moveView   { return moveView{r, "up", r.Up} }
-func (r rowView) MoveDown() moveView { return moveView{r, "down", r.Down} }
 
 // Spinning reports a row drawn with the running spinner (DH-D-UISIDE-3).
 func (r rowView) Spinning() bool { return r.Status == Running }
@@ -261,8 +245,10 @@ var (
 		List  ui.View[listView]
 		Row   ui.View[rowView]
 		Found ui.View[foundView]
+		Moves ui.View[movesView]
 	}{Side: ui.Register[sideView]("nav.side", set), List: ui.Register[listView]("nav.list", set),
-		Row: ui.Register[rowView]("nav.row", set), Found: ui.Register[foundView]("nav.found", set)}
+		Row: ui.Register[rowView]("nav.row", set), Found: ui.Register[foundView]("nav.found", set),
+		Moves: ui.Register[movesView]("nav.moves", set)}
 )
 
 const templates = `{{define "nav.side"}}
@@ -297,17 +283,19 @@ const templates = `{{define "nav.side"}}
 <a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Title}}</a>{{if .Spinning}} <span class="nav-spinner" aria-hidden="true"></span>{{end}}{{with .Badge}} {{template "kit/badge" .}}{{end}}
 {{- /* the session's workspace files and previews (ui/preview) */ -}} <a class="nav-files" id="{{.ID}}-files" href="{{.Href}}/files">{{t "preview.files"}}</a>{{template "nav.menu" .}}</li>{{end}}
 {{- /* the row's actions, over the session and workspace routes (DH-D-UISIDE-2) */ -}}
-{{define "nav.menu"}}<details class="nav-menu" id="{{.ID}}-menu"><summary>{{t "nav.actions"}}</summary>
+{{- /* the move forms carry the group's whole order, so they are read when the menu opens (nav.moves), never drawn per row */ -}}
+{{define "nav.menu"}}<details class="nav-menu" id="{{.ID}}-menu" hx-get="/nav/moves?sid={{.Session}}" hx-trigger="toggle" hx-target="find .nav-moves" hx-swap="innerHTML"><summary>{{t "nav.actions"}}</summary>
 {{- /**/ -}}
 <form class="nav-rename" id="{{.ID}}-rename" hx-put="{{.Href}}/title" hx-swap="none">{{template "nav.token" .}}<input type="text" name="title" value="{{.Name}}" required aria-label="{{t "nav.title"}}"><button type="submit" class="k-button" data-size="small">{{t "nav.rename"}}</button></form>
 {{- /**/ -}}
 <form class="nav-fork" id="{{.ID}}-fork" method="post" action="{{.Href}}/fork" hx-post="{{.Href}}/fork" hx-swap="none">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.fork"}}</button></form>
 {{- if .Pinned}}<form class="nav-pin" id="{{.ID}}-pin" hx-delete="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.unpin"}}</button></form>
 {{- else}}<form class="nav-pin" id="{{.ID}}-pin" hx-put="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.pin"}}</button></form>{{end -}}
-{{- template "nav.move" .MoveUp}}{{template "nav.move" .MoveDown}}<form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
+{{- /**/ -}}<div class="nav-moves" id="{{.ID}}-moves"></div><form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
 {{- /**/ -}}
 <form class="nav-delete" id="{{.ID}}-delete" hx-delete="{{.Href}}" hx-swap="none" hx-confirm="{{t "nav.delete-confirm"}}"><button type="submit" class="k-button" data-variant="danger" data-size="small">{{t "nav.delete"}}</button></form></details>{{end}}
-{{define "nav.move"}}{{if .IDs}}<form class="nav-move" id="{{.Row.ID}}-{{.Dir}}" hx-put="{{.Row.Order}}" hx-swap="none">{{template "nav.token" .Row}}{{range .IDs}}<input type="hidden" name="ids" value="{{.}}">{{end}}<input type="hidden" name="rest" value="1"><button type="submit" class="k-button" data-size="small">{{if eq .Dir "up"}}{{t "nav.move-up"}}{{else}}{{t "nav.move-down"}}{{end}}</button></form>{{end}}{{end}}
+{{define "nav.moves"}}{{template "nav.move" .Up}}{{template "nav.move" .Down}}{{end}}
+{{define "nav.move"}}{{if .IDs}}<form class="nav-move" id="{{.Row}}-{{.Dir}}" hx-put="{{.Order}}" hx-swap="none">{{template "nav.token" .}}{{range .IDs}}<input type="hidden" name="ids" value="{{.}}">{{end}}<input type="hidden" name="rest" value="1"><button type="submit" class="k-button" data-size="small">{{if eq .Dir "up"}}{{t "nav.move-up"}}{{else}}{{t "nav.move-down"}}{{end}}</button></form>{{end}}{{end}}
 {{define "nav.token"}}{{if .Token}}<input type="hidden" name="_token" value="{{.Token}}">{{end}}{{end}}`
 
 var plainID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -360,9 +348,7 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 		if g.Workspace == "" && len(gv.Rows) == 0 {
 			continue
 		}
-		if g.Workspace != "" {
-			moves(gv.Rows, "/workspaces/"+url.PathEscape(g.Workspace)+"/sessions/order")
-		}
+
 		out.Groups = append(out.Groups, gv)
 	}
 	return out
@@ -379,29 +365,6 @@ func (n *Nav) filters(ctx context.Context, rq ui.Req) (sessions, workspaces acce
 		}
 	}
 	return sessions, workspaces
-}
-
-// moves gives each row the group's order with it swapped with its neighbour,
-// within its pinned or unpinned run (pins sort first whatever the order).
-func moves(rows []rowView, order string) {
-	ids := make([]session.ID, len(rows))
-	for i, r := range rows {
-		ids[i] = r.Session
-	}
-	swapped := func(i, j int) []session.ID {
-		out := slices.Clone(ids)
-		out[i], out[j] = out[j], out[i]
-		return out
-	}
-	for i := range rows {
-		rows[i].Order = order
-		if i > 0 && rows[i-1].Pinned == rows[i].Pinned {
-			rows[i].Up = swapped(i-1, i)
-		}
-		if i+1 < len(rows) && rows[i+1].Pinned == rows[i].Pinned {
-			rows[i].Down = swapped(i, i+1)
-		}
-	}
 }
 
 // Render is the list's shell contribution to shell.nav, read now and drawn for

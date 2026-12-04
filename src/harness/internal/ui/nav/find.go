@@ -59,7 +59,10 @@ type (
 
 // Routes are the column's own routes.
 func (n *Nav) Routes() []web.Route {
-	return []web.Route{{Name: RouteFind, Method: http.MethodGet, Pattern: "/nav/find", Kind: web.Fragment, Access: access.On(), Handle: n.find}}
+	return []web.Route{
+		{Name: RouteFind, Method: http.MethodGet, Pattern: "/nav/find", Kind: web.Fragment, Access: access.On(), Handle: n.find},
+		{Name: RouteMoves, Method: http.MethodGet, Pattern: "/nav/moves", Kind: web.Fragment, Access: access.On(), Handle: n.moves},
+	}
 }
 
 // find reads the list's snapshot as the person sees it (model keeps only the
