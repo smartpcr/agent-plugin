@@ -32,6 +32,30 @@ func completeTakeoverLog(platform ...string) []string {
 	return append(lines, `{"step":"control:host.stop","outcome":"refused"}`)
 }
 
+// sandbox5Dirs creates the workspace in both branches, so the headless process
+// it is the working directory of can start (the restricted-token network-denied
+// leg keeps the home beside the workspace).
+func TestSandbox5DirsCreateTheWorkspace(t *testing.T) {
+	bin := launcher.Build(t, "../launcher", "./testdata/echo")
+	for _, homeInWork := range []bool{false, true} {
+		work, home, err := sandbox5Dirs(t.TempDir(), homeInWork)
+		if err != nil {
+			t.Fatalf("homeInWork %v: %v", homeInWork, err)
+		}
+		for _, d := range []string{work, home} {
+			if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
+				t.Errorf("homeInWork %v: %s is not a directory (%v)", homeInWork, d, err)
+			}
+		}
+		if in := filepath.Dir(home) == work; in != homeInWork {
+			t.Errorf("homeInWork %v: home %s, workspace %s", homeInWork, home, work)
+		}
+		if _, err := launcher.Run(t, time.Minute, launcher.Program{Argv: []string{bin}, Dir: work}); err != nil {
+			t.Errorf("homeInWork %v: a process in the workspace did not start: %v", homeInWork, err)
+		}
+	}
+}
+
 func TestTakeoverSessionDecisionsReadTheExport(t *testing.T) {
 	head := `{"dsh_export":1}`
 	ev := func(typ, data string) string {

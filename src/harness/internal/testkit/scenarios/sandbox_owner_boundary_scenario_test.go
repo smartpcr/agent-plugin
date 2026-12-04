@@ -199,6 +199,22 @@ func sandbox5Listeners(t *testing.T) (*sandbox5Listener, *sandbox5Listener) {
 	return tcp, udp
 }
 
+// sandbox5Dirs creates the workspace and the home under dir, the home inside the
+// workspace when homeInWork, else beside it. Both exist on return: the workspace
+// is the headless process's working directory.
+func sandbox5Dirs(dir string, homeInWork bool) (work, home string, err error) {
+	work, home = filepath.Join(dir, "work"), filepath.Join(dir, "home")
+	if homeInWork {
+		home = filepath.Join(work, "home")
+	}
+	for _, d := range []string{work, home} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return "", "", err
+		}
+	}
+	return work, home, nil
+}
+
 // sandbox5Start runs one session under workspace-write with network whose one
 // call creates a file in the home (touch), the home inside the workspace when
 // homeInWork, and returns the model's request that carries the call's result.
@@ -208,12 +224,8 @@ func sandbox5Listeners(t *testing.T) (*sandbox5Listener, *sandbox5Listener) {
 func sandbox5Start(t *testing.T, bin, network string, homeInWork bool, touch string) string {
 	t.Helper()
 	layerT := need(t, "DSH_SCENARIO_TAKEOVER_LAYER", "layer over {endpoint}, {mode}, {network} and {workspace}")
-	dir := t.TempDir()
-	work, home := filepath.Join(dir, "work"), filepath.Join(dir, "home")
-	if homeInWork {
-		home = filepath.Join(work, "home")
-	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
+	work, home, err := sandbox5Dirs(t.TempDir(), homeInWork)
+	if err != nil {
 		t.Fatal(err)
 	}
 	m := startScriptedModel(t)
