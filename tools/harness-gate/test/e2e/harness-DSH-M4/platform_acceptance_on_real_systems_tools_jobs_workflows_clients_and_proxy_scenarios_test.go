@@ -726,10 +726,12 @@ func tjRemoteScript(repo, head string, u tjUnit, env []string) string {
 	b.WriteString("$s = (git status --porcelain --untracked-files=all | Out-String).Trim()\nif ($LASTEXITCODE) { Write-Output \"git status failed in the Windows backend's checkout\"; exit 3 }\nif ($s) { Write-Output \"the Windows backend's checkout has local modifications:\"; Write-Output $s; exit 3 }\n")
 	b.WriteString("Set-Location src/harness\n$env:GOWORK = 'off'; $env:GOFLAGS = ''\n")
 	if u.inputs != "" {
-		b.WriteString("$b = Join-Path ([IO.Path]::GetTempPath()) ('s73-' + [guid]::NewGuid())\n")
-		b.WriteString("go build -o \"$b/dsh.exe\" ./cmd/dsh; if ($LASTEXITCODE) { exit $LASTEXITCODE }\n")
-		b.WriteString("go build -tags testhook,e2e -o \"$b/dsh-scenario-driver.exe\" ./internal/testkit/scenariodriver/cmd/dsh-scenario-driver; if ($LASTEXITCODE) { exit $LASTEXITCODE }\n")
-		b.WriteString("$env:PATH = \"$b;$env:PATH\"; $env:DSH_BIN = \"$b\\dsh.exe\"\n")
+		// The build directory is removed in finally on every path, and no exit
+		// runs inside try, so the lab host keeps no binaries from this unit.
+		b.WriteString("$rc = 1\n$b = Join-Path ([IO.Path]::GetTempPath()) ('s73-' + [guid]::NewGuid())\ntry {\n")
+		b.WriteString("go build -o \"$b/dsh.exe\" ./cmd/dsh; $rc = $LASTEXITCODE\n")
+		b.WriteString("if (-not $rc) { go build -tags testhook,e2e -o \"$b/dsh-scenario-driver.exe\" ./internal/testkit/scenariodriver/cmd/dsh-scenario-driver; $rc = $LASTEXITCODE }\n")
+		b.WriteString("if (-not $rc) {\n$env:PATH = \"$b;$env:PATH\"; $env:DSH_BIN = \"$b\\dsh.exe\"\n")
 		for _, kv := range env {
 			k, v, _ := strings.Cut(kv, "=")
 			fmt.Fprintf(&b, "Set-Item -LiteralPath env:%s -Value %s\n", k, tjPSQuote(v))
@@ -743,7 +745,12 @@ func tjRemoteScript(repo, head string, u tjUnit, env []string) string {
 	if u.run != "" {
 		b.WriteString(" -run " + tjPSQuote(u.run))
 	}
-	b.WriteString(" " + tjPSQuote(u.pkg) + " 2>&1\nexit $LASTEXITCODE\n")
+	b.WriteString(" " + tjPSQuote(u.pkg) + " 2>&1\n")
+	if u.inputs != "" {
+		b.WriteString("$rc = $LASTEXITCODE\n}\n} finally { Remove-Item -LiteralPath $b -Recurse -Force -ErrorAction SilentlyContinue }\nexit $rc\n")
+	} else {
+		b.WriteString("exit $LASTEXITCODE\n")
+	}
 	return b.String()
 }
 
