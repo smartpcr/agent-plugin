@@ -78,6 +78,8 @@ type server struct {
 	script string
 	// answer is Tools2Script's current answerer; nil when the serve has none.
 	answer *atomic.Pointer[string]
+	// loop is Tools4Script's running loop session's directory.
+	loop atomic.Pointer[string]
 
 	mu       sync.Mutex
 	sessions map[string]*sdk.Session
@@ -156,6 +158,23 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			o.Route, o.Model = ReplayRoute, ReplayModel
 		}
 		handlers.Approval = allowOnce
+	case Tools4Script:
+		if o.Replay > 0 {
+			return Usagef("serve --script and --replay exclude each other")
+		}
+		path, err := writeReplies(root, o.Proc, tools4Replies())
+		if err != nil {
+			return err
+		}
+		shell, err := writeTools4Layer(root, o.Proc)
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--layer", path, "--layer", shell)
+		if o.Route == "" {
+			o.Route, o.Model = ReplayRoute, ReplayModel
+		}
+		handlers.Approval = allowOnce
 	case Cli3Script:
 		if o.Replay > 0 {
 			return Usagef("serve --script and --replay exclude each other")
@@ -201,7 +220,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			handlers.Approval = tools2Answerer(answer)
 		}
 	default:
-		return Usagef("serve --script knows only %s, %s and %s, not %q", Tools3Script, Cli3Script, Tools2Script, o.Script)
+		return Usagef("serve --script knows only %s, %s, %s and %s, not %q", Tools3Script, Cli3Script, Tools2Script, Tools4Script, o.Script)
 	}
 	if o.Answerer != "" && o.Script != Tools2Script {
 		return Usagef("serve --answerer needs --script %s", Tools2Script)
@@ -456,6 +475,10 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 		return s.cli3Call(ctx, c)
 	case "tools2-call":
 		return s.tools2Call(ctx, c)
+	case "tools4-call":
+		return s.tools4Call(ctx, c)
+	case "tools4-second":
+		return s.tools4Second(ctx, c)
 	case "log":
 		return s.log(ctx, c)
 	case "prompt":

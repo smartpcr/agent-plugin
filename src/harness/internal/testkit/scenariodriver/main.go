@@ -28,7 +28,8 @@ var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "clo
 	"upload-begin", "maintain", "feedback", "feedback-log",
 	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log",
 	"tools3-call", "log", "tools3-fixture", "tools3-ps", "tools3-kill", "cli3-call", "cli3-run", "cli3-log", "cli3-person",
-	"tools2-run", "tools2-log"}
+	"tools2-run", "tools2-log",
+	"tools4-call", "tools4-second", "tools4-loop"}
 
 type multi []string
 
@@ -69,6 +70,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return cli3LogMain(args[1:], stdout, stderr)
 	case "cli3-person":
 		return cli3PersonMain(args[1:], stdout, stderr)
+	case "tools4-loop":
+		return tools4LoopMain(args[1:], stderr)
 	case "tools2-run":
 		return tools2RunMain(args[1:], stdout, stderr)
 	case "tools2-log":
@@ -153,6 +156,14 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	case "tools3-call":
 		if err = needs(verb, map[string]string{"proc": *proc, "mode": *mode, "pids": *pids}); err == nil {
 			lines, err = Send(ctx, abs, *proc, Call{Verb: verb, Mode: *mode, Pids: *pids})
+		}
+	case "tools4-call":
+		if err = needs(verb, map[string]string{"proc": *proc, "pids": *pids}); err == nil {
+			lines, err = Send(ctx, abs, *proc, Call{Verb: verb, Pids: *pids})
+		}
+	case "tools4-second":
+		if err = needs(verb, map[string]string{"proc": *proc}); err == nil {
+			lines, err = Send(ctx, abs, *proc, Call{Verb: verb})
 		}
 	case "cli3-call":
 		if err = needs(verb, map[string]string{"proc": *proc}); err == nil {

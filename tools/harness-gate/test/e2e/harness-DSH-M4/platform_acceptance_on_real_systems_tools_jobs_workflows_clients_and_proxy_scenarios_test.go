@@ -521,7 +521,9 @@ var tjTwins = map[string][]tjUnit{
 	"DH-E-TOOLS-3": {{pkg: "./internal/tools/core/"},
 		{pkg: "./internal/testkit/scenarios/", run: "^" + tjTools3 + "$", tags: "scenario", inputs: tjS39Inputs,
 			want: "--- PASS: " + tjTools3 + " "}},
-	"DH-E-TOOLS-4": {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
+	"DH-E-TOOLS-4": {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"},
+		{pkg: "./internal/testkit/scenarios/", run: "^" + tjTools4 + "$", tags: "scenario", inputs: tjS39Inputs,
+			want: "--- PASS: " + tjTools4 + " "}},
 	"DH-E-CLI-3": {{pkg: "./internal/cli/toolcmd/"}, {pkg: "./internal/cli/output/", run: "^TestStatus"},
 		{pkg: "./internal/testkit/scenarios/", run: "^" + tjCli3 + "$", tags: "scenario", inputs: tjS39Inputs,
 			want: "--- PASS: " + tjCli3 + " "}},
@@ -548,7 +550,10 @@ const (
 	tjCli3 = "TestScriptsSeeDocumentedToolStatuses"
 	// tjTools2 is DH-E-TOOLS-2's authored scenario test, driven by the release
 	// dsh through the scenario driver's tools2 script.
-	tjTools2    = "TestSandboxedScriptCannotSkipNestedApproval"
+	tjTools2 = "TestSandboxedScriptCannotSkipNestedApproval"
+	// tjTools4 is DH-E-TOOLS-4's authored scenario test, driven by the release
+	// dsh through the scenario driver's tools4 script.
+	tjTools4    = "TestLoopingScriptIsBounded"
 	tjS39Inputs = "tools/harness-gate/inputs/guarded-dh-s-39.env"
 )
 

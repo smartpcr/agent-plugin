@@ -111,6 +111,10 @@ through the SQLite writer.
 | `tools2-call` | `--proc` (sent by `tools2-run`) | In `<work>-cwd` (so `<file>` is outside the write roots) writes the script and its params, runs the turn in a new session, prints `session=`, `shell=t2-script` and the script's `read=`, `write=` and `outside=` lines. The script saves `$DSH_TOOL_TOKEN` and `$DSH_TOOL_ENDPOINT` in that directory |
 | `tools2-run` | `--home`, `--answerer outer\|none\|nested`, `--work`, `--file`, `--token` | Opens a counting loopback listener as the outside address, sends `tools2-call` to the `t2` serve (none: to its own `serve --proc t2n --answerer none`), saves the log to `<home>.driver/tools2.<session>.log`, moves the token to `--token`, reuses it with `dsh tool call read` and prints `reuse=<exit>` (and `outside=reached` if the listener accepted anything) |
 | `tools2-log` | `--home`, `--session` | Prints the log `tools2-run` saved |
+| `serve --script tools4` | as `serve`; excludes `--replay` | The tools2 sandbox plus `tools.endpoint` `maxNestedCalls: 50` (`<proc>.tools4.yml`); every approval allowed once. Replies: one shell call (`t4-loop`, `timeoutMs` 20000) running `./.t4loop tools4-loop` in the session's directory, then "Answered." (the second session), then "Done." |
+| `tools4-call` | `--proc`, `--pids` | In `<pids>-cwd` puts a copy of the driver (`.t4loop`) and the read target, runs the looping turn in a new session, writes the loop's pid and start identity to `--pids` (on Linux the host pid, found in `/proc` by the loop's cwd while the turn runs, because the sandbox has its own pid namespace) and prints `session=`, `shell=t4-loop` and one `limit` per refused call |
+| `tools4-second` | `--proc` | Waits (up to 30 s) until the running loop has recorded its pid, then runs a new session's turn and prints `session=`, `finish=` and `answered` |
+| `tools4-loop` | none | The looping script: records its pid under `./.t4pids`, then runs `dsh tool call read` on `./.t4target` forever, appending `limit` to `./.t4limits` on each exit 7 |
 
 ## State files
 
