@@ -1281,6 +1281,11 @@ func (s *tfbState) labSecrets() error {
 			return fmt.Errorf("secret scan: the value of %s appears in the guarded record or output", k)
 		}
 	}
+	// This step only runs on an opted-in lab lane; a scan that looked for no
+	// value is missing evidence, never a pass.
+	if n == 0 {
+		return fmt.Errorf("secret scan checked nothing: no credential variable (name containing TOKEN, SECRET or PASSWORD, or ending _KEY, value of 8+ characters) is set on the %s lane; map the lane's credentials into the job env", s.labLane)
+	}
 	fmt.Printf("    evidence: secret scan: %d credential values of the environment, none in the record\n", n)
 	return nil
 }
