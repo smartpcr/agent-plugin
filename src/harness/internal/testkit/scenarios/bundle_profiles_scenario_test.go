@@ -152,6 +152,9 @@ func TestGatedProfilesSendOnlyModelRequests(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the proxy log: %v", err)
 		}
+		if int64(len(data)) < from {
+			t.Fatalf("%s: the proxy log shrank from %d to %d bytes during %s's run", logPath, from, len(data), p.name)
+		}
 		requests, problems := bundle5Egress(string(data[from:]), hosts)
 		for _, pr := range problems {
 			t.Errorf("%s: %s", p.name, pr)
