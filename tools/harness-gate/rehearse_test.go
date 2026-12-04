@@ -304,6 +304,34 @@ func TestVerifySnapshotNamesEachBadArchive(t *testing.T) {
 	})
 }
 
+// TestVerifySnapshotRefusesATestHookBinary: an archive whose dsh is built with the
+// testhook tag fails the rehearsal, naming its target and the tag (operator
+// condition on the test-only telemetry sender, DH-S-39).
+func TestVerifySnapshotRefusesATestHookBinary(t *testing.T) {
+	src := t.TempDir()
+	for name, body := range map[string]string{"go.mod": "module stub\n\ngo 1.22\n", "main.go": "package main\n\nfunc main() {}\n"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(t.TempDir(), "dsh")
+	cmd := exec.Command("go", "build", "-trimpath", "-tags", "testhook", "-o", bin, ".")
+	cmd.Dir = src
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOFLAGS=", "GOWORK=off")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build -tags testhook: %v\n%s", err, b)
+	}
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "dsh_0.0.0-SNAPSHOT-abc" + archiveSuffix("linux", "amd64")
+	_, err = VerifySnapshot(fakeSnapshot(t, func(a map[string]map[string]string) { a[name]["dsh"] = string(data) }), t.TempDir())
+	if want := "linux/amd64: " + name + ": dsh: built with the testhook tag"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("VerifySnapshot = %v, want %q", err, want)
+	}
+}
+
 // TestReadChecksumsRejectsMalformedLines: a line that is not "<sha256>  <file>", a
 // digest that is not hex and a file listed twice each fail with its line number.
 func TestReadChecksumsRejectsMalformedLines(t *testing.T) {

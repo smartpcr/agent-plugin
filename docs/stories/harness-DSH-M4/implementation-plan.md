@@ -696,7 +696,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 
 ### Implementation Steps
 - [ ] 39.1 run `DH-E-UTIL-2` (a required scenario that cannot run fails the job; it lists `DH-E-UTIL-1`, run in 39.15).
-- [ ] 39.2 run `DH-E-SANDBOX-3` (no backend on any system) and `DH-E-HOST-11` (exporter against a real collector, stopped by the switch); `DH-E-SANDBOX-2` (confinement on macOS) is `not run (macos-return-stage)`.
+- [ ] 39.2 run `DH-E-SANDBOX-2` (no backend, Linux) and `DH-E-HOST-11` (exporter against a real collector, stopped by the switch); `DH-E-SANDBOX-3` (confinement on macOS) is `not run (macos-return-stage)`.
 - [ ] 39.3 run `DH-E-SANDBOX-5`, `DH-E-EXEC-8` on bwrap/Landlock and the restricted token; 39.4 run `DH-E-HOST-7`, `-8`, `-9` on Linux and Windows.
 - [ ] 39.5 run `DH-E-EXEC-2`, `-3`, `-7` on Windows (the PowerShell 5.1 measurement decides the open row of DH-S-13) and 39.6 `DH-E-EXEC-4`, `-5`, `-6`; macOS rows excluded.
 
@@ -704,7 +704,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - phase-platform-acceptance-on-real-systems/stage-platform-acceptance-preflight-and-environment-inventory
 
 ### Test Scenarios
-- [ ] Scenario: Confinement scenarios pass on Linux and Windows -- Given the Linux variants and Windows machines of E2, When 39.2 and 39.3 run, Then `DH-E-SANDBOX-3`, `DH-E-SANDBOX-5`, `DH-E-EXEC-8` record `pass` per platform and `DH-E-SANDBOX-2` reads `not run (macos-return-stage)` [proof: service:windows-host; deps: provided Windows and `service:linux-wsl` machines, preflights `ver`/`bwrap --version`]
+- [ ] Scenario: Confinement scenarios pass on Linux and Windows -- Given the Linux variants and Windows machines of E2, When 39.2 and 39.3 run, Then `DH-E-SANDBOX-2`, `DH-E-SANDBOX-5`, `DH-E-EXEC-8` record `pass` per platform and `DH-E-SANDBOX-3` reads `not run (macos-return-stage)` [proof: service:windows-host; deps: provided Windows and `service:linux-wsl` machines, preflights `ver`/`bwrap --version`]
 - [ ] Scenario: Owner boundary and shells pass -- Given the same machines, When 39.4..39.6 run, Then the HOST-7/8/9 and EXEC-2..7 rows record `pass` on Linux and Windows and the PowerShell 5.1 result is written to the DH-S-13 row [proof: service:linux-wsl; deps: provided Linux and `service:windows-host` machines]
 - [ ] Scenario: Real collector stops on the switch -- Given a real OTLP collector of E6, When `DH-E-HOST-11` sets the off-switch mid-run, Then the collector receives no record after the switch time [proof: service:otlp-sink; deps: operator-provided collector endpoint, preflight posts an empty batch]
 

@@ -17,7 +17,7 @@ import (
 )
 
 func TestCodesAreDeclared(t *testing.T) {
-	for _, c := range []herr.Reason{sandbox.CodeUnavailable, sandbox.CodeInvalidRoot, sandbox.CodeInvalidMode, sandbox.CodeEscalationRejected} {
+	for _, c := range []herr.Reason{sandbox.CodeUnavailable, sandbox.CodeInvalidRoot, sandbox.CodeInvalidMode, sandbox.CodeEscalationRejected, sandbox.CodeHomeWritable} {
 		if !c.Valid() || c.Domain() != "sandbox" {
 			t.Errorf("code %q is malformed", c)
 		}

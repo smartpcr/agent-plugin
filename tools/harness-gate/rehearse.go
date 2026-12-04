@@ -384,8 +384,15 @@ func verifyArchive(archive, want, goos, goarch, out string) (Artifact, error) {
 			return a, fmt.Errorf("%s: build setting %s = %q, want %q", exe, k, a.Settings[k], v)
 		}
 	}
+	if tags := a.Settings["-tags"]; slices.Contains(strings.Split(tags, ","), TestOnlyTag) {
+		return a, fmt.Errorf("%s: built with the %s tag (-tags=%s), which no release carries", exe, TestOnlyTag, tags)
+	}
 	return a, nil
 }
+
+// TestOnlyTag is the build tag of dsh's test hooks (src/harness/internal/boot/builtin
+// testhook*.go); an archive whose dsh carries it is refused.
+const TestOnlyTag = "testhook"
 
 // archiveFiles returns the regular files at the top of a .zip or .tar.gz archive,
 // by name.
