@@ -62,9 +62,12 @@ func SetProbeEnv(t interface{ Cleanup(func()) }, env ...string) {
 	t.Cleanup(func() { probeEnvExtra = saved })
 }
 
-// UseDB hands b the home database, as the component does.
-func UseDB(ctx context.Context, b Backend, db kv.DB) error { return b.(dbUser).useDB(ctx, db) }
+// UseDB hands b the home database, as the component does through its lookup.
+func UseDB(_ context.Context, b Backend, db kv.DB) error {
+	b.(dbUser).useDB(func() (kv.DB, bool) { return db, true })
+	return nil
+}
 
-// DBLater tells b where the home database will be, as the component does when
-// none is mounted at load.
-func DBLater(b Backend, db func() (kv.DB, bool)) { b.(dbWaiter).dbLater(db) }
+// DBLater hands b a lookup of a home database that may not be mounted yet, as
+// the component does: b asks it at each start that needs the journal.
+func DBLater(b Backend, db func() (kv.DB, bool)) { b.(dbUser).useDB(db) }
