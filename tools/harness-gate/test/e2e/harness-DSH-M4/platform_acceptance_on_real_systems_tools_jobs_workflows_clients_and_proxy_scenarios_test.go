@@ -602,6 +602,19 @@ func tjInputsEnv(u tjUnit) ([]string, error) {
 	return env, nil
 }
 
+// tjBackendInputsEnv is tjInputsEnv for backend: the inputs name the Linux
+// sandbox backend, so on the Windows backends (local or over ssh)
+// DSH_SCENARIO_PTC2_BACKEND is replaced by the one Windows confines with.
+func tjBackendInputsEnv(backend string, u tjUnit) ([]string, error) {
+	env, err := tjInputsEnv(u)
+	if err != nil || (backend != "win" && backend != "win-ssh") {
+		return env, err
+	}
+	const name = "DSH_SCENARIO_PTC2_BACKEND"
+	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+	return append(env, name+"=restricted-token"), nil
+}
+
 // tjScenarioEnv builds the release dsh and the scenario driver for backend into
 // dir/n and returns the environment of an inputs unit: the inputs file's
 // DSH_SCENARIO_* values, DSH_BIN, and the directory to put first on PATH.
@@ -610,7 +623,7 @@ func tjScenarioEnv(ctx context.Context, backend, dir string, u tjUnit, n int) (e
 	if err != nil {
 		return nil, "", err
 	}
-	if env, err = tjInputsEnv(u); err != nil {
+	if env, err = tjBackendInputsEnv(backend, u); err != nil {
 		return nil, "", err
 	}
 	bin = filepath.Join(dir, fmt.Sprintf("scn%d", n))
@@ -636,10 +649,6 @@ func tjScenarioEnv(ctx context.Context, backend, dir string, u tjUnit, n int) (e
 	dsh := filepath.Join(bin, "dsh"+exe)
 	if backend == "wsl" {
 		dsh = psWSLPath(dsh)
-	}
-	if backend == "win" || backend == "win-ssh" {
-		// The inputs name the Linux sandbox backend; Windows confines with its own.
-		env = append(env, "DSH_SCENARIO_PTC2_BACKEND=restricted-token")
 	}
 	return append(env, "DSH_BIN="+dsh), bin, nil
 }
@@ -734,6 +743,36 @@ func tjRemoteScript(repo, head string, u tjUnit, env []string) string {
 	}
 	b.WriteString(" " + tjPSQuote(u.pkg) + " 2>&1\nexit $LASTEXITCODE\n")
 	return b.String()
+}
+
+// TestS73RemoteScriptConfinesPTC2WithRestrictedToken: the remote Windows
+// backend's script for DH-E-PTC-2 sets the Windows sandbox backend, not the
+// Linux one the committed inputs name.
+func TestS73RemoteScriptConfinesPTC2WithRestrictedToken(t *testing.T) {
+	u := tjUnit{pkg: "./internal/testkit/scenarios/", run: "^" + tjPtc2 + "$", tags: "scenario", inputs: tjS39Inputs}
+	in, err := tjInputsEnv(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(in, "DSH_SCENARIO_PTC2_BACKEND=bwrap") {
+		t.Fatalf("the inputs no longer name bwrap for PTC-2, so this test proves nothing: %q", in)
+	}
+	env, err := tjBackendInputsEnv("win-ssh", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sets []string
+	for _, l := range strings.Split(tjRemoteScript(`C:\repo`, strings.Repeat("0", 40), u, env), "\n") {
+		if strings.HasPrefix(l, "Set-Item -LiteralPath env:DSH_SCENARIO_PTC2_BACKEND ") {
+			sets = append(sets, l)
+		}
+	}
+	if want := "Set-Item -LiteralPath env:DSH_SCENARIO_PTC2_BACKEND -Value 'restricted-token'"; len(sets) != 1 || sets[0] != want {
+		t.Fatalf("the remote script sets DSH_SCENARIO_PTC2_BACKEND by %q, want only %q", sets, want)
+	}
+	if lin, err := tjBackendInputsEnv("linux", u); err != nil || !slices.Equal(lin, in) {
+		t.Fatalf("the Linux backend's inputs were changed: %q, %v", lin, err)
+	}
 }
 
 // tjRemoteCommand runs script in PowerShell on the Windows host target.
@@ -901,7 +940,7 @@ func tjRunUnit(backend, dir string, u tjUnit, n int) tjUnitRun {
 	var scnEnv []string
 	scnBin := ""
 	if u.inputs != "" && backend == "win-ssh" {
-		if scnEnv, err = tjInputsEnv(u); err != nil {
+		if scnEnv, err = tjBackendInputsEnv(backend, u); err != nil {
 			return tjUnitRun{why: err.Error()}
 		}
 	} else if u.inputs != "" {
