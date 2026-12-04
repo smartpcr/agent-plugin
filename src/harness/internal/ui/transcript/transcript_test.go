@@ -22,7 +22,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
 var bg = context.Background()
@@ -303,18 +302,31 @@ func TestUserTextStaysPlain(t *testing.T) {
 	}
 }
 
-// H-8 is held open, and visibly so (tech-spec sec. 4.6): under the plain user
-// text each language draws the "not available yet" notice for chips and masked
-// credentials, the text itself unchanged.
-func TestUserTextMarksChipsNotAvailableYet(t *testing.T) {
+// Sent text masks credentials (TC-29, H-8 closed by step 41.10): a user
+// message with a file mention, a session mention, an attachment chip, an
+// API-key-shaped string and a value the secret store released is drawn by the
+// user-text view, the mentions as the composer's chips and both credentials
+// masked; the page and the stream draw it alike.
+func TestSentTextMasksCredentials(t *testing.T) {
+	apiKey := "sk-proj-" + strings.Repeat("Ab3x", 8)
+	text := "compare @src/main.go with [the plan](dsh-session:s2), key " + apiKey +
+		", password hunter2, see [notes.txt](dsh-attachment:file:abc) **not bold** <b>"
+	got := agree(t, func(r *recorded, t *testing.T) { r.user(t, "u1", text) })
+	if strings.Contains(got, apiKey) {
+		t.Fatalf("the API key is drawn:\n%s", got)
+	}
 	r := record(t)
-	r.user(t, "u1", "hello")
+	r.user(t, "u1", text)
+	s := New(Options{Query: func() (*query.Service, bool) { return r.q, true },
+		Known: func(s string) string { return strings.ReplaceAll(s, "hunter2", "[redacted]") }})
 	for _, lang := range ui.Langs {
-		h := ok(r.svc(nil).Page(bg, ui.Req{Lang: lang}, "s1")).Main.String()
-		want := `<div class="t-user">hello</div><p class="not-available-yet" data-held-open="H-8">` +
-			msg.Table(lang)[msg.TranscriptChipsNotAvailableYet] + `</p>`
-		if msg.Table(lang)[msg.TranscriptChipsNotAvailableYet] == "" || !strings.Contains(h, want) {
-			t.Errorf("%s: the user node does not mark H-8 (%s):\n%s", lang, want, h)
+		h := ok(s.Page(bg, ui.Req{Lang: lang}, "s1")).Main.String()
+		if strings.Contains(h, apiKey) || strings.Contains(h, "hunter2") || strings.Contains(h, "data-held-open") {
+			t.Errorf("%s: a credential or the H-8 notice is drawn:\n%s", lang, h)
+		}
+		if lang == "en" {
+			start := strings.Index(h, `<div class="t-user">`)
+			golden.Assert(t, "usertext", h[start:strings.Index(h[start:], "</article>")+start])
 		}
 	}
 }

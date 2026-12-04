@@ -241,12 +241,80 @@ const (
 )
 
 // The transcript's own text (Stage 4.3, C79): the row of a node that could not
-// be drawn, the control that loads earlier nodes, and the notice under a user
-// message that its chips and masked credentials wait for step 41.10 (H-8).
+// be drawn and the control that loads earlier nodes.
 const (
-	TranscriptFailed               Key = "transcript.failed"
-	TranscriptEarlier              Key = "transcript.earlier"
-	TranscriptChipsNotAvailableYet Key = "transcript.chips.not-available-yet"
+	TranscriptFailed  Key = "transcript.failed"
+	TranscriptEarlier Key = "transcript.earlier"
+)
+
+// The user-text view's text (Stage 8.4, C152): the title of a masked credential.
+const UsertextMasked Key = "usertext.masked"
+
+// A remote image's slot (Stage 8.4, C153): the button that loads it after a
+// click, and why a load failed or was refused.
+const (
+	RemoteimageLoad    Key = "remoteimage.load"
+	RemoteimageFailed  Key = "remoteimage.failed"
+	RemoteimageRefused Key = "remoteimage.refused"
+)
+
+// The answer-feedback control (Stage 8.4, C152 over C141): the rating pair and
+// its note, the remark form and its categories, the field errors (each takes
+// the byte limit), and what became of a change; nothing is ever sent.
+const (
+	FeedbackUp              Key = "feedback.up"
+	FeedbackDown            Key = "feedback.down"
+	FeedbackClear           Key = "feedback.clear"
+	FeedbackNote            Key = "feedback.note"
+	FeedbackRemark          Key = "feedback.remark"
+	FeedbackSave            Key = "feedback.save"
+	FeedbackCategoryGeneral Key = "feedback.category.general"
+	FeedbackCategoryBug     Key = "feedback.category.bug"
+	FeedbackCategoryIdea    Key = "feedback.category.idea"
+	FeedbackTooLong         Key = "feedback.too-long"
+	FeedbackTextLength      Key = "feedback.text-length"
+	FeedbackKept            Key = "feedback.kept"
+	FeedbackQueued          Key = "feedback.queued"
+	FeedbackChanged         Key = "feedback.changed"
+)
+
+// The steering region (DH-D-UICONV-7, Stage 8.4): plan mode, the goal strip
+// and the task list, and the plan review card's three answers.
+const (
+	DocksTitle            Key = "docks.title"
+	DocksIdle             Key = "docks.idle"
+	DocksMissing          Key = "docks.missing"
+	DocksPlan             Key = "docks.plan"
+	DocksPlanOn           Key = "docks.plan.on"
+	DocksPlanOff          Key = "docks.plan.off"
+	DocksPlanEnter        Key = "docks.plan.enter"
+	DocksPlanLeave        Key = "docks.plan.leave"
+	DocksGoal             Key = "docks.goal"
+	DocksGoalNone         Key = "docks.goal.none"
+	DocksGoalRounds       Key = "docks.goal.rounds"
+	DocksGoalBlocked      Key = "docks.goal.blocked"
+	DocksGoalObjective    Key = "docks.goal.objective"
+	DocksGoalMaxRounds    Key = "docks.goal.max-rounds"
+	DocksGoalSave         Key = "docks.goal.save"
+	DocksGoalPause        Key = "docks.goal.pause"
+	DocksGoalResume       Key = "docks.goal.resume"
+	DocksGoalClear        Key = "docks.goal.clear"
+	DocksGoalChanged      Key = "docks.goal.changed"
+	DocksGoalRefused      Key = "docks.goal.refused"
+	DocksGoalInvalid      Key = "docks.goal.invalid"
+	DocksGoalPhaseActive  Key = "docks.goal.phase.active"
+	DocksGoalPhasePaused  Key = "docks.goal.phase.paused"
+	DocksGoalPhaseBlocked Key = "docks.goal.phase.blocked"
+	DocksGoalPhaseDone    Key = "docks.goal.phase.complete"
+	DocksTasks            Key = "docks.tasks"
+	DocksTasksNone        Key = "docks.tasks.none"
+	DocksTaskPending      Key = "docks.task.pending"
+	DocksTaskInProgress   Key = "docks.task.in-progress"
+	DocksTaskCompleted    Key = "docks.task.completed"
+	ReviewApprove         Key = "review.approve"
+	ReviewChanges         Key = "review.changes"
+	ReviewChangesLabel    Key = "review.changes.label"
+	ReviewDismiss         Key = "review.dismiss"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -266,6 +334,8 @@ const (
 	ToolcardArguments       Key = "toolcard.arguments"
 	ToolcardOutput          Key = "toolcard.output"
 	ToolcardLinesCut        Key = "toolcard.lines-cut"
+	ToolcardLines           Key = "toolcard.lines"
+	ToolcardMore            Key = "toolcard.more"
 	ToolcardUnknownHint     Key = "toolcard.outcome-unknown.hint"
 	ToolcardWaitingHint     Key = "toolcard.waiting-approval.hint"
 	ToolcardAllowedOnce     Key = "toolcard.decision.allowed-once"
@@ -487,10 +557,18 @@ var keys = []Key{
 	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
-	TranscriptFailed, TranscriptEarlier, TranscriptChipsNotAvailableYet,
+	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
+	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
+	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
+	DocksTitle, DocksIdle, DocksMissing, DocksPlan, DocksPlanOn, DocksPlanOff, DocksPlanEnter, DocksPlanLeave,
+	DocksGoal, DocksGoalNone, DocksGoalRounds, DocksGoalBlocked, DocksGoalObjective, DocksGoalMaxRounds, DocksGoalSave,
+	DocksGoalPause, DocksGoalResume, DocksGoalClear, DocksGoalChanged, DocksGoalRefused, DocksGoalInvalid,
+	DocksGoalPhaseActive, DocksGoalPhasePaused, DocksGoalPhaseBlocked, DocksGoalPhaseDone,
+	DocksTasks, DocksTasksNone, DocksTaskPending, DocksTaskInProgress, DocksTaskCompleted,
+	ReviewApprove, ReviewChanges, ReviewChangesLabel, ReviewDismiss,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
-	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
+	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,
 	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed, ToolcardTodo,
 	InteractionApproval, InteractionAllowOnce, InteractionAllowSession, InteractionDeny, InteractionAnswer,
 	InteractionSessionWide, InteractionSettled, InteractionAgent, InteractionVia, InteractionCall,

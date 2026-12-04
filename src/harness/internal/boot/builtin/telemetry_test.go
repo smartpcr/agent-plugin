@@ -18,10 +18,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
-// C140/C141: host.otlplog and human.feedback are in the release catalogue, on
-// the optional list (no shipped layer mounts either, so telemetry is off by
-// default), and a layer naming them composes: each provides its service with
-// no request sent, and unloading them withdraws both services.
+// C140/C141: host.otlplog and human.feedback are in the release catalogue;
+// host.otlplog is on the optional list (no shipped layer mounts it, so telemetry
+// is off by default), human.feedback is not, since the web layer mounts it under
+// the answer-feedback control (DH-D-UICHAT-8, recording only); and a layer
+// naming them composes: each provides its service with no request sent, and
+// unloading them withdraws both services.
 func TestOTLPExporterAndFeedbackLoadFromTheReleaseCatalogue(t *testing.T) {
 	release, err := Catalog()
 	if err != nil {
@@ -42,8 +44,9 @@ func TestOTLPExporterAndFeedbackLoadFromTheReleaseCatalogue(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		if !slices.ContainsFunc(optional, func(o profile.OptionalItem) bool { return o.Name == n }) {
-			t.Errorf("%s is not on the optional list; a shipped layer would have to mount it", n)
+		listed := slices.ContainsFunc(optional, func(o profile.OptionalItem) bool { return o.Name == n })
+		if want := n == otlplog.Name; listed != want {
+			t.Errorf("%s on the optional list: %v, want %v", n, listed, want)
 		}
 	}
 

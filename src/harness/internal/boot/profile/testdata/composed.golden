@@ -392,6 +392,10 @@
     "name": "ui.toolcard"
   },
   {
+    "id": "human.feedback",
+    "name": "human.feedback"
+  },
+  {
     "id": "human.interactions",
     "name": "human.interactions"
   },
@@ -410,6 +414,25 @@
   {
     "id": "ui.interaction.questions",
     "name": "ui.interaction.questions"
+  },
+  {
+    "id": "jobs.plan-mode",
+    "name": "jobs.plan-mode"
+  },
+  {
+    "id": "jobs.goal",
+    "name": "jobs.goal"
+  },
+  {
+    "id": "tool.todo",
+    "name": "tool.todo",
+    "config": {
+      "allowParallelInProgress": false
+    }
+  },
+  {
+    "id": "ui.docks",
+    "name": "ui.docks"
   },
   {
     "id": "host.routes.sessions",

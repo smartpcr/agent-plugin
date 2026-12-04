@@ -77,6 +77,10 @@ type (
 	}
 )
 
+// reviewFeedback is the change request field's pattern: any text but one that
+// exit_plan_mode would read as approve or dismiss (case and spaces ignored).
+const reviewFeedback = `(?!\s*([Aa][Pp][Pp][Rr][Oo][Vv][Ee]|[Dd][Ii][Ss][Mm][Ii][Ss][Ss])\s*$)[\s\S]+`
+
 var views = template.Must(kit.Template("interaction").Parse(
 	`{{define "interaction/form"}}` +
 		`<section id="{{.Region}}" class="ia" data-iid="{{.ID}}" data-state="pending" aria-labelledby="{{.Region}}-title">` +
@@ -101,7 +105,7 @@ var views = template.Must(kit.Template("interaction").Parse(
 		`{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}} aria-labelledby="{{.Region}}-title">` +
 		`<h3 id="{{.Region}}-title">{{template "kit/text" .Title}}</h3>` +
 		`{{if .HasNote}}<p role="status">{{template "kit/text" .Note}}</p>{{end}}` +
-		`{{if .Action}}<form method="post" action="{{.Action}}" hx-post="{{.Action}}"` +
+		`{{if .Action}}{{if .Review}}{{template "question/review" .}}{{else}}<form method="post" action="{{.Action}}" hx-post="{{.Action}}"` +
 		`{{if .Live}} hx-swap="none"{{else}} hx-target="#{{.Region}}" hx-swap="outerHTML"{{end}}>` +
 		`<input type="hidden" name="` + web.TokenField + `" value="{{.Token}}">` +
 		`{{if .RequestID}}<input type="hidden" name="requestId" value="{{.RequestID}}">{{end}}` +
@@ -109,7 +113,22 @@ var views = template.Must(kit.Template("interaction").Parse(
 		`{{if .Choices}}<datalist id="{{.Region}}-choices">{{range .Choices}}<option value="{{.}}">{{end}}</datalist>{{end}}` +
 		`<button type="submit" id="{{.Region}}-answered"{{if .Live}} name="outcome" value="answered"{{end}} data-default="true">{{t "interaction.answer"}}</button>` +
 		`{{if .Live}}<button type="submit" id="{{.Region}}-denied" name="outcome" value="denied" formnovalidate>{{t "interaction.deny"}}</button>{{end}}` +
-		`</form>{{end}}</section>{{end}}` +
+		`</form>{{end}}{{end}}</section>{{end}}` +
+		// The plan review: each answer is the text delegate/plan's exit_plan_mode
+		// reads; a change request that is only "approve" or "dismiss" is refused
+		// in the field, so it is never read as that answer.
+		`{{define "question/review"}}{{$tok := .Token}}` +
+		`<form class="review-approve" method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-swap="none">` +
+		`<input type="hidden" name="` + web.TokenField + `" value="{{$tok}}"><input type="hidden" name="text" value="approve">` +
+		`<button type="submit" id="{{.Region}}-approve" name="outcome" value="answered" data-default="true">{{t "review.approve"}}</button></form>` +
+		`<form class="review-changes" method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-swap="none">` +
+		`<input type="hidden" name="` + web.TokenField + `" value="{{$tok}}">` +
+		`<label for="{{.Region}}-text">{{t "review.changes.label"}}</label>` +
+		`<input type="text" id="{{.Region}}-text" name="text" required pattern="` + reviewFeedback + `">` +
+		`<button type="submit" id="{{.Region}}-changes" name="outcome" value="answered">{{t "review.changes"}}</button></form>` +
+		`<form class="review-dismiss" method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-swap="none">` +
+		`<input type="hidden" name="` + web.TokenField + `" value="{{$tok}}"><input type="hidden" name="text" value="dismiss">` +
+		`<button type="submit" id="{{.Region}}-dismiss" name="outcome" value="answered">{{t "review.dismiss"}}</button></form>{{end}}` +
 		`{{define "question/late"}}{{if .Append}}<div hx-swap-oob="beforeend:#` + Container + `">{{template "question/card" .}}</div>` +
 		`{{else}}{{template "question/card" .}}{{end}}{{end}}` +
 		`{{define "question/unread"}}<div hx-swap-oob="beforeend:` + web.Notices + `"><div class="notice notice-error" role="alert" data-code="question/unread">` +

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,12 +15,15 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
 // askedOnly is a session sid whose log holds question/asked{q1, c1} and no
@@ -502,5 +506,70 @@ func TestLiveAnswerAndDenialRedrawFromTheFold(t *testing.T) {
 				t.Fatalf("settled card = %s, want the question answered from the fold (%s)", data, tc.note)
 			}
 		})
+	}
+}
+
+// TestPlanReviewCardApprovesAndEndsPlanMode is DH-T-UICONV-22's review half
+// (TC-30 gate half): exit_plan_mode's question (intent plan-review) is drawn as
+// the plan review card, approve, request changes and dismiss; the approve
+// form's fields answer the interaction, and the real exit_plan_mode reads
+// them as an approval that ends plan mode by the review.
+func TestPlanReviewCardApprovesAndEndsPlanMode(t *testing.T) {
+	const sid session.ID = "s-review"
+	h := start(t, homeDB(t), workDir(t))
+	ref, s := h.live(t, sid)
+	a, _ := h.agents.Get(sid)
+	in, _ := agent.InboxOf(a)
+	pc, err := plan.New(views.New(), h.sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pc.Set(bg, sid, plan.Mode{Active: true, By: plan.ByUI}); err != nil {
+		t.Fatal(err)
+	}
+	qs := h.questions(t)
+	exit := plan.NewExit(plan.DefaultConfig(), pc, func() *question.Service { return qs },
+		func(agent.Ref) (question.Log, question.Inbox, error) { return s, in, nil })
+	tb := h.tab(t, "/sessions/"+string(sid)+"/live")
+	tb.await(t, stream.EventInteraction, `<div id="interactions"`)
+	type result struct {
+		out plan.ExitOut
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := exit.Run(bg, plan.ExitIn{Plan: "# Plan\n\nDraw the docks."}, tools.Run{CallID: "c-exit", Agent: ref})
+		done <- result{out, err}
+	}()
+	card := tb.await(t, stream.EventInteraction, `data-call="c-exit"`, `data-state="open"`)
+	m := regexp.MustCompile(`id="ia-([^"]+)" class="ia ia-question"`).FindStringSubmatch(card)
+	if m == nil {
+		t.Fatalf("no question card: %s", card)
+	}
+	iid := m[1]
+	for _, want := range []string{`id="ia-` + iid + `-approve" name="outcome" value="answered"`, `<input type="hidden" name="text" value="approve">`,
+		`id="ia-` + iid + `-changes"`, `name="text" required pattern=`, `id="ia-` + iid + `-dismiss"`, `<input type="hidden" name="text" value="dismiss">`,
+		"Approve plan", "Request changes", "Dismiss"} {
+		if !strings.Contains(card, want) {
+			t.Fatalf("the review card lacks %q: %s", want, card)
+		}
+	}
+	if strings.Contains(card, `-denied"`) {
+		t.Fatalf("the review card offers a bare deny: %s", card)
+	}
+	if status, body := h.do(t, http.MethodPost, "/interactions/"+iid, url.Values{"outcome": {"answered"}, "text": {"approve"}}); status != http.StatusNoContent {
+		t.Fatalf("approving: %d %s", status, body)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil || !r.out.Approved {
+			t.Fatalf("exit_plan_mode = %+v, %v; want approved", r.out, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("exit_plan_mode did not return")
+	}
+	st, err := pc.State(bg, sid)
+	if err != nil || st.Active || st.By != plan.ByReview {
+		t.Fatalf("plan state after the approval = %+v, %v; want off by review", st, err)
 	}
 }

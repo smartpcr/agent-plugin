@@ -4,7 +4,8 @@
 # runtime record and control endpoint, access, the stream hub, the directory
 # browser, the page shell, the product mark, the stored view state, the keyboard
 # commands, the session list, the appearance, the composer, the transcript and
-# its tool cards, the interaction plane and its approvals and questions, the
+# its tool cards, the local answer feedback, the interaction plane and its
+# approvals and questions, the
 # session routes, the workspace routes, the job, settings, file and terminal
 # routes and the component inventory.
 #
@@ -100,6 +101,11 @@
     # transcript, with honest running, done, failed and refused states.
     - id: ui.toolcard
       name: ui.toolcard
+    # Local feedback (DH-D-HUMAN-10, C141) under each answer's control
+    # (DH-D-UICHAT-8): ratings and remarks are recorded in the session log
+    # only; nothing is sent (INV-14, H-15).
+    - id: human.feedback
+      name: human.feedback
     # The interaction plane of the web profile (interaction-credentials.md §6.1):
     # the interaction registry and the approval service over it, which in the
     # cli and sdk profiles their carriers own. The default policy stays ask, and
@@ -117,6 +123,27 @@
       name: ui.interaction.grants
     - id: ui.interaction.questions
       name: ui.interaction.questions
+    # What the docks steer (DH-D-UICONV-7): plan mode (DH-D-JOBS-9: the logged
+    # plan/mode state, the deny-only read-only guard over every tool call and
+    # exit_plan_mode with its review card) and the session goal fold and its
+    # compare-and-set service (DH-D-JOBS-7; state only, it starts no work), and
+    # the model's task list (DH-D-TOOLS-8): todo_write appends todo/write, which
+    # the docks' task list draws. allowParallelInProgress is required with no
+    # default (tools.md §4); the shipped web profile keeps one item in progress
+    # at a time.
+    - id: jobs.plan-mode
+      name: jobs.plan-mode
+    - id: jobs.goal
+      name: jobs.goal
+    - id: tool.todo
+      name: tool.todo
+      config:
+        allowParallelInProgress: false
+    # The steering region (C153, DH-D-UICONV-7): plan mode, the goal strip and
+    # the task list on each session page, read from the log for a stored
+    # session and resuming it on a change.
+    - id: ui.docks
+      name: ui.docks
     # The session routes (C62): the home page, the session list, open, history,
     # prompt, cancel, queue, rename, model, fork, delete, uploads, attachments and
     # completions. session.follow stays with host.stream.
