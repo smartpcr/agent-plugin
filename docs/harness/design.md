@@ -19,13 +19,13 @@
 > reconciled them and wrote this document. Every item carries a stable ID and is
 > recorded in the **ledger**, the machine-checked list of upstream units, their
 > dispositions and the Go items that answer them ([traceability.md](traceability.md)).
-> Decisions `DH-ADR-1` to `DH-ADR-41` are fixed by the repository owner
+> Decisions `DH-ADR-1` to `DH-ADR-42` are fixed by the repository owner
 > ([§7.1](#71-decisions-fixed-by-the-owner)). `DH-ADR-7` to `-25` record the owner's
 > answers of 2026-11-18 to the former open decisions `OD-n`
 > ([§9](#9-owner-decisions-and-what-is-still-open)) and to the questions the library
 > wave raised; `DH-ADR-26` to `-40` record the answers of 2026-11-19, given after the
-> area specifications were integrated; `DH-ADR-41` records the answer of 2026-12-03,
-> given during the M4 build. They override any foundation, library or area
+> area specifications were integrated; `DH-ADR-41` and `DH-ADR-42` record the answers
+> of 2026-12-03 and 2026-12-04, given during the M4 build. They override any foundation, library or area
 > text that says otherwise. Everything else is a recommendation until the owner adopts
 > it: the 84 foundation decisions in [§7.2](#72-decision-register), the decisions of
 > the area specifications under [areas/](areas/), and the recommended defaults listed
@@ -261,7 +261,7 @@ plan, [impl.md](impl.md) section 2.
 | <a id="dh-o-12"></a>**DH-O-12** | **The HTML user interface shows live session state in the user's browser.** A browser tab renders the transcript, tool cards, approvals, session grants and settings from host state, updates live, and after a disconnect or a host restart shows every event once and in order. The composer shows mentions and attachments as chips inside the text. A remote image in model output is fetched only after the user clicks it. | A18, A19, A25, C1 to C7, X2, X3, X6 |
 | <a id="dh-o-13"></a>**DH-O-13** | **Other programs drive the harness through versioned protocols.** An SDK program (including the Python SDK), an ACP client, an MCP client, a webhook sender and the command line can each create, prompt, answer, cancel and resume sessions with defined errors. | A20, A24, A19, X5 |
 | <a id="dh-o-14"></a>**DH-O-14** | **The harness is operable and observable.** It ships as one pure-Go binary per platform, published as GitHub release assets, with one launch command and no desktop artifact. Logs, telemetry, a fatal diagnostic and generated catalogs (tools, events, config, services, commands, persisted types) describe the running product, and anything that grows with history is bounded. Session-log upload, analytics and telemetry send nothing until the user opts in, and one switch turns all of them off. | A06, A17, A18, A24, A25, [upstream/toolchain.md](upstream/toolchain.md) |
-| <a id="dh-o-15"></a>**DH-O-15** | **Quality is verifiable.** Five kinds of evidence are kept apart; a skipped real-environment scenario is never a pass; concurrency is checked by the race detector; rules are enforced from the first commit with no baseline of exceptions. | [upstream/toolchain.md](upstream/toolchain.md), A23 |
+| <a id="dh-o-15"></a>**DH-O-15** | **Quality is verifiable.** Five kinds of evidence are kept apart; a skipped real-environment scenario is never a pass; concurrency is checked by the race detector; rules are enforced from the first commit with no baseline of exceptions, except the shrink-only list of own-analyzer findings of [DH-ADR-42](#dh-adr-42). | [upstream/toolchain.md](upstream/toolchain.md), A23 |
 | <a id="dh-o-16"></a>**DH-O-16** | **Traceability is complete.** Every upstream unit has a disposition that links to this design, and every outcome links to deliverables and their proof. A tool checks it. | all; [trace/README.md](trace/README.md); the audits in [audit/](audit/) |
 
 ### 3.3 Scope and non-goals
@@ -1183,6 +1183,14 @@ Each record names the area decision that carries the detail.
 - **Tradeoff.** A user who has a vendor account but no API key cannot use that vendor's models through the harness until they create a key. Upstream's account panel (profile, balance, notices) and its sign-out cancellation have no equivalent. This is a recorded exception to [DH-ADR-1](#dh-adr-1). Code that was built for the withdrawn parts before this decision is removed by step 35.8 of [DH-S-35](impl.md#dh-s-35).
 - **Serves.** [DH-O-8](#dh-o-8), [DH-O-7](#dh-o-7). **Verified by.** Step 35.8's exit evidence: no component registers a sign-in flow, a sign-in callback route or an account credential kind (catalog and composition goldens, and a source search); the ledger rows for the withdrawn upstream units are `dropped` and link here.
 
+<a id="dh-adr-42"></a>
+#### DH-ADR-42 The vet gate fails only on new findings of the project's own analyzers
+
+- **Decision.** The vet gate compares the findings of the project's own analyzers (run through `go vet -vettool`) with a committed list, `tools/harness-gate/vet-baseline.txt`, and fails only on findings beyond it. The list counts findings per file and message, not per line, so editing a file elsewhere does not turn a known finding into a new one; when a file has more findings with one message than the list allows, the gate reports all of them, because it cannot tell which one was added. The list may only shrink: `harness-gate vet-baseline` removes the entries of fixed findings and never adds one, and adding entries needs `--grow` and the owner's approval. It is taken for Linux, macOS and Windows at once, because each lane vets only its own system's files. **Unchanged:** the standard `go vet` checks, gofmt, staticcheck and every later gate stay strict; a reasoned `//lint:ignore` at the site is still the way to accept a single finding; the coverage gate still honours no exemption file (`DH-T-TOOLCHAIN-8`'s coverage case). A tree without the file has an empty list, so the gate is as strict as before.
+- **Why.** The owner decided it on 2026-12-04: "make the gate block only new violations". The repair story `harness-DSH-VET-BASE` cleared main's findings, but about 450 new ones (mostly `time.Sleep` in tests, QG-4, and goroutines started in tests without `t.Cleanup`, QG-5) were merged afterwards while gofmt, the gate before vet, was failing and hid them. With main red at gate 2, every stage of every story failed its lanes on code it did not touch, so a new violation could not be told apart from the old ones.
+- **Tradeoff.** This is a recorded exception to [DH-O-15](#dh-o-15) ("no baseline of exceptions") and amends [DH-ADR-TOOLCHAIN-8](upstream/toolchain.md#dh-adr-toolchain-8) ("no file of recorded violations") for the own analyzers only. Known findings stay in the code until someone fixes them. Because lines are not recorded, a file that has fewer findings than its entry allows can take on new findings with the same message, up to the old count, until the list is shrunk.
+- **Serves.** [DH-O-15](#dh-o-15). **Verified by.** `TestVetGateHonoursTheBaselineOnlyForKnownFindings` (no list: fails; known finding: passes; an added finding in the same file: fails and names it), `TestVetBaselineCheck`, `TestVetBaselineShrinkNeverGrows`, `TestParseVetOutput` and `TestVetBaselineRoundTrip` in `tools/harness-gate`; and the `gofmt and vet` job of `ci.yml` passing gate 2 on main.
+
 ### 7.2 Decision register
 
 The 84 decisions recommended by the foundation documents, one line each (83 from the
@@ -1293,7 +1301,7 @@ link check of the traceability tool covers all 84 anchors.
 | [DH-ADR-TOOLCHAIN-5](upstream/toolchain.md#dh-adr-toolchain-5) | Keep recorded-session replay, in the Go design's own formats | O-15 |
 | [DH-ADR-TOOLCHAIN-6](upstream/toolchain.md#dh-adr-toolchain-6) | A skipped scenario is never a pass | O-15 |
 | [DH-ADR-TOOLCHAIN-7](upstream/toolchain.md#dh-adr-toolchain-7) | Coverage across processes, one floor, no exemption list (OD-8) | O-15 |
-| [DH-ADR-TOOLCHAIN-8](upstream/toolchain.md#dh-adr-toolchain-8) | Static checks from the first commit, with no baseline files | O-15 |
+| [DH-ADR-TOOLCHAIN-8](upstream/toolchain.md#dh-adr-toolchain-8) | Static checks from the first commit, with no baseline files (amended for the own analyzers by [DH-ADR-42](#dh-adr-42)) | O-15 |
 | [DH-ADR-TOOLCHAIN-9](upstream/toolchain.md#dh-adr-toolchain-9) | A gate is a Go test or one of a short fixed command list | O-15 |
 | [DH-ADR-TOOLCHAIN-10](upstream/toolchain.md#dh-adr-toolchain-10) | Catalogs are generated from the running registries (CF-8) | O-14 |
 | [DH-ADR-TOOLCHAIN-11](upstream/toolchain.md#dh-adr-toolchain-11) | One module graph, pinned tools, a reason on every pin | O-14, O-15 |
@@ -1511,6 +1519,7 @@ was reviewed, the owner answered fifteen more questions.
 | Which browsers are supported? | Chromium-family fully; current Firefox and Safari with a smaller automated set | [DH-ADR-39](#dh-adr-39) |
 | What happens to the tech debt left after the review? | Three named redesigns; every other unresolved entry gets its recommended redesign | [DH-ADR-40](#dh-adr-40) |
 | Must a person sign in to a model vendor through the harness? (2026-12-03) | No: every model and agent provider is authenticated before the harness needs it; vendor-account sign-in and model-vendor OAuth are withdrawn | [DH-ADR-41](#dh-adr-41) |
+| May the vet gate tolerate the own-analyzer findings already on main? (2026-12-04) | Yes: a shrink-only list of known findings; only findings beyond it fail | [DH-ADR-42](#dh-adr-42) |
 
 <a id="92-recommended-defaults-applied-not-confirmed-by-the-owner"></a>
 ### 9.2 Recommended defaults applied, not confirmed by the owner
