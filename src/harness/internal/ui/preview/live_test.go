@@ -247,3 +247,54 @@ func TestSwitchingPreviewsFollowsOnlyTheShownFile(t *testing.T) {
 		return i >= 0 && i > strings.LastIndex(raw, md) && strings.Contains(raw[i:], "notes followed again")
 	})
 }
+
+// A text page opened past the top is followed from where it starts: its edits
+// redraw that page, and once the file no longer reaches its line the redraw
+// starts at the file's last line rather than drawing an empty page.
+func TestALaterTextPageRedrawsFromItsStart(t *testing.T) {
+	dir := fixtures(t)
+	d := deps(dir, nil)
+	svc := wsfiles.New(local.New(), wsfiles.Config{Poll: 5 * time.Millisecond, MaxLines: 3})
+	d.Files = func() (*wsfiles.Service, bool) { return svc, true }
+	hub := stream.New()
+	fiber, err := testkit.Tree(t).Apply("preview", func(c *cordis.Context) error { return hub.Register(c, preview.NewLive(d).Source()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fiber.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	srv := serve(t, d, hubTabs{hub})
+	tab := hub.NewTab(access.OwnerPrincipal())
+	w := &wire{}
+	c, err := hub.Connect(context.Background(), stream.Request{Tab: tab.ID(), Kind: stream.KindShell, Principal: access.OwnerPrincipal(), Writer: w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	if resp, body := get(t, srv, show("notes.txt", "line", "4", "as", "text"), web.HeaderTab, tab.ID()); resp.StatusCode != http.StatusOK {
+		t.Fatalf("show = %d\n%s", resp.StatusCode, body)
+	}
+	var keys []string
+	for _, in := range tab.Interests() {
+		if in.Topic == preview.Topic {
+			keys = append(keys, in.Key)
+		}
+	}
+	if want := preview.InterestKeyAt("s1", preview.KindText, "notes.txt", 4, 0); len(keys) != 1 || keys[0] != want {
+		t.Fatalf("preview interests = %q, want only %q", keys, want)
+	}
+	notes := filepath.Join(dir, "notes.txt")
+	edit(t, "the page from line 4 redrawn", w, notes, "1\n2\n3\nfour edited\n5\n", func(raw string) bool {
+		return strings.Contains(raw, `<ol class="pv-lines" start="4"><li value="4">four edited</li>`)
+	})
+	if err := os.WriteFile(notes, []byte("x\nlast of two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the redraw from the last line", w, func(raw string) bool {
+		return strings.Contains(raw, `<ol class="pv-lines" start="2"><li value="2">last of two</li></ol>`)
+	})
+	if strings.Contains(w.raw(), `start="4"></ol>`) {
+		t.Fatalf("a page past the end of the file was drawn empty:\n%s", w.raw())
+	}
+}
