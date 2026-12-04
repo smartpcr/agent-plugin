@@ -102,6 +102,44 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.1b | TEC-3 preflights (`acceptance/dhs39.go`, `dhs39probe.go`, `dhs39stdio.go`; runner `s32run.go`) | | package tests pass |
 | 7.1c | E1..E7 inventory (this record) | | operator-owned values pending |
 | 7.1d | 44 runners in `harness-scenarios.yml` with credential column | | `s39` job, 70 halves; `TestS39WorkflowRows` passes |
+| 7.2a | DH-E-EXEC-3 runner (step 39.5), `exec_job_scenario_test.go` | | written; not run (entry refused) |
+| 7.2b | DH-E-EXEC-4 runner (step 39.6), `exec_persistent_bash_scenario_test.go` | | written; not run (entry refused) |
+| 7.2c | DH-E-EXEC-6 runner (step 39.6), `exec_persistent_pwsh_scenario_test.go` | | written; not run (entry refused) |
+| 7.2d | DH-E-SANDBOX-5 and DH-E-HOST-11 runners (steps 39.2, 39.3) | | pending |
+| 7.2e | Scored attempts of steps 39.1..39.6 on a clean commit | | pending |
+
+### Stage 7.2 runners (steps 39.1..39.6)
+
+Each row of steps 39.1..39.6 and the test that runs it. A runner reads its inputs through `need`, so a
+missing input fails the row and never skips it (DH-E-UTIL-2).
+
+| Scenario | Step | Halves | Test | Inputs |
+| --- | --- | --- | --- | --- |
+| DH-E-UTIL-2 | 39.1 | Linux | `scenario_required_scenario_test.go` (DH-S-16) | as authored |
+| DH-E-SANDBOX-2 | 39.2 | Linux | `sandbox_unavailable_scenario_test.go` | as authored |
+| DH-E-SANDBOX-3 | 39.2 | macOS | none | not run (macos-return-stage) |
+| DH-E-HOST-11 | 39.2 | Linux, Windows | pending (7.2d) | |
+| DH-E-SANDBOX-5 | 39.3 | Linux, Windows | pending (7.2d) | |
+| DH-E-EXEC-8 | 39.3 | Linux, Windows | `exec_confined_scenario_test.go` | as authored |
+| DH-E-HOST-7 | 39.4 | Linux | `host_takeover_linux_scenario_test.go` | as authored |
+| DH-E-HOST-8 | 39.4 | macOS | none | not run (macos-return-stage) |
+| DH-E-HOST-9 | 39.4 | Windows | `host_takeover_windows_scenario_test.go` | as authored |
+| DH-E-EXEC-2 | 39.5 | macOS | none | not run (macos-return-stage) |
+| DH-E-EXEC-3 | 39.5 | Windows | `TestExecJobObjectEndsTheTree` | `DSH_SCENARIO_EXEC3_LAYER` over {endpoint}, {program}; `_ROUTE`, `_MODEL`, `_PWSH` |
+| DH-E-EXEC-7 | 39.5 | Windows | `exec_windows_shells_scenario_test.go` | as authored |
+| DH-E-EXEC-4 | 39.6 | Linux | `TestExecPersistentBashKeepsStateAndCloses` | `DSH_SCENARIO_EXEC4_LAYER` over {endpoint}, {rundir}; `_ROUTE`, `_MODEL` |
+| DH-E-EXEC-5 | 39.6 | macOS | none | not run (macos-return-stage) |
+| DH-E-EXEC-6 | 39.6 | Windows | `TestExecPersistentPwshOnTheConsoleHost` | `DSH_SCENARIO_EXEC6_LAYER` over {endpoint}, {program}, {rundir}; `_ROUTE`, `_MODEL`, `_PWSH7`, `_PWSH51` |
+
+Notes:
+- The halves follow the scenario definitions and `acceptance.S39Scenarios`: DH-E-SANDBOX-2 is "no backend" on
+  Linux and DH-E-SANDBOX-3 is the macOS Seatbelt row. The Stage 7.2 plan text names them the other way
+  round.
+- The open PowerShell 5.1 row of DH-S-13 (debt `L:pwsh-local.7`, non-ASCII standard input) is
+  measured by DH-E-EXEC-7's `pwsh51-stdin` leg in step 39.5. It stays open because nothing has run.
+  DH-E-EXEC-6 also logs whether 5.1's non-ASCII native output arrives intact.
+- DH-E-EXEC-4's raw-send leg (vim) runs on the host's terminal socket (`/api/terminals/{sid}/{id}/socket`).
+  That socket is the only raw send-and-read surface; the persistent tool has no model-facing raw send.
 
 ## Scenarios
 
@@ -226,3 +264,7 @@ None: nothing ran.
 - The operator-owned E1 and E3..E7 values in the inventory, and the lab runner labels.
 - The `dsh-m4-acceptance` environment variables for the TEC-3 endpoints (operator).
 - Human review of the keychain and TLS-trust probes (`acceptance/dhs39probe.go`).
+- Stage 7.2: the DH-E-SANDBOX-5 and DH-E-HOST-11 runners; the scored attempts of steps 39.1..39.6; the
+  operator's `DSH_SCENARIO_EXEC3_*`, `_EXEC4_*` and `_EXEC6_*` inputs on the lab runners.
+- Stage 7.2: human review of the job-object, host-takeover and sandbox runners, which touch security
+  boundaries.

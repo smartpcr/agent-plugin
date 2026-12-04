@@ -688,6 +688,11 @@ stages:
     - id: DH-E-EXEC-2
       authored: DH-S-39
       credential: none
+    # Stage 7.2 (impl.md steps 39.5, 39.6) wrote these runners:
+    # exec_job_scenario_test.go (EXEC-3),
+    # exec_persistent_bash_scenario_test.go (EXEC-4) and
+    # exec_persistent_pwsh_scenario_test.go (EXEC-6). EXEC-2 and EXEC-5 are
+    # macOS-only rows, not run (macos-return-stage).
     - id: DH-E-EXEC-3
       authored: DH-S-39
       credential: none
