@@ -11,6 +11,7 @@ import (
 	"context"
 	"html/template"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -214,7 +215,13 @@ func (d Deps) rate(rq *web.Request) web.Response {
 	}
 	return d.change(rq, f.Seq, func(ctx context.Context, svc *feedback.Service, sid session.ID) (feedback.Result, error) {
 		return svc.RateMessage(ctx, sid, by(rq), r)
-	}, func(c *controlData) { c.Note, c.NoteError = f.Note, msg.FeedbackTooLong })
+	}, func(c *controlData) bool {
+		c.Note = f.Note
+		if len(f.Note) > c.MaxNote {
+			c.NoteError = msg.FeedbackTooLong
+		}
+		return c.NoteError != ""
+	})
 }
 
 func (d Deps) remark(rq *web.Request) web.Response {
@@ -222,17 +229,33 @@ func (d Deps) remark(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
+	// A category off the closed list is a tampered or stale form, not a text
+	// the user can fix: refused before the service, with no field marked.
+	if f.Category != "" && !slices.Contains(feedback.Categories, f.Category) {
+		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest}
+	}
 	return d.change(rq, f.Seq, func(ctx context.Context, svc *feedback.Service, sid session.ID) (feedback.Result, error) {
 		return svc.Record(ctx, sid, by(rq), feedback.Remark{Category: f.Category, Text: f.Text, Ref: event.Seq(f.Seq)})
-	}, func(c *controlData) { c.Category, c.Text, c.TextError = f.Category, f.Text, msg.FeedbackTextLength })
+	}, func(c *controlData) bool {
+		if f.Category != "" {
+			c.Category = f.Category
+		}
+		c.Text = f.Text
+		if f.Text == "" || len(f.Text) > c.MaxText {
+			c.TextError = msg.FeedbackTextLength
+		}
+		return c.TextError != ""
+	})
 }
 
 // change makes one feedback change and answers the control drawn after it:
 // saved here, or queued for the session's holder. A change another tab made
 // first, or one the session refused, is a 409 whose notice comes with the
 // control redrawn as it now is; an invalid field is a 422 with the control
-// keeping what was typed, the field marked (invalid sets it).
-func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedback.Service, session.ID) (feedback.Result, error), invalid func(*controlData)) web.Response {
+// keeping what was typed and the field marked when a field is the cause
+// (invalid restores the typed values and reports whether it marked one);
+// any other invalid change is a 422 with no field marked.
+func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedback.Service, session.ID) (feedback.Result, error), invalid func(*controlData) bool) web.Response {
 	ctx, sid := rq.Context(), rq.Session("sid")
 	svc, ok := d.Service()
 	if !ok || svc == nil {
@@ -256,7 +279,9 @@ func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedb
 		}
 		return web.View(controlView, c)
 	case feedback.ReasonInvalid:
-		invalid(&c)
+		if !invalid(&c) {
+			d.Log("feedbackui: %s: %v", sid, err)
+		}
 		c.OOB = true
 		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, OOB: d.oob(rq, c)}
 	default:
