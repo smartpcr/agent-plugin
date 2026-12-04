@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live"
 )
@@ -40,6 +41,10 @@ type Options struct {
 	// (secret.Store.MaskString) in sent user text, beside the format table of
 	// internal/ui/mask; nil masks the format table's matches only.
 	Known func(string) string
+	// Footer draws what follows an assistant message at seq in sid for env:
+	// the answer-feedback control (DH-D-UICHAT-8); nil, or an error, draws
+	// nothing there.
+	Footer func(env ui.Req, sid string, seq int64) (ui.SafeHTML, error)
 }
 
 // ErrUnavailable is a call made while the session query is not loaded.
@@ -94,7 +99,8 @@ func (s *Service) query() (*query.Service, error) {
 }
 
 // AssistantText is the text of the assistant message committed at seq in sid,
-// as its node holds it; an error when the event there is none.
+// as its node holds it. No event at seq, or one that is not an assistant
+// message, is remoteimage.ErrNoMessage; a failed read is its own error.
 func (s *Service) AssistantText(ctx context.Context, sid session.ID, seq event.Seq) (string, error) {
 	q, err := s.query()
 	if err != nil {
@@ -105,11 +111,11 @@ func (s *Service) AssistantText(ctx context.Context, sid session.ID, seq event.S
 		return "", err
 	}
 	if len(o.Events) != 1 || o.Events[0].Seq != seq {
-		return "", fmt.Errorf("transcript: no event at %d in %s", seq, sid)
+		return "", fmt.Errorf("transcript: no event at %d in %s: %w", seq, sid, remoteimage.ErrNoMessage)
 	}
 	p, err := event.AssistantMessage.As(event.Of(o.Events[0]))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("transcript: event %d in %s: %v: %w", seq, sid, err, remoteimage.ErrNoMessage)
 	}
 	return text(p.Message), nil
 }

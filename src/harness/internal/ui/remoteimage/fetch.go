@@ -18,11 +18,11 @@ const Timeout = 20 * time.Second
 // Egress is the production Fetch, held to web_fetch's rules: the address must
 // pass guard.CheckURL; its origin must hold a web-fetch permit (only an origin
 // the operator opted in gets one, httpfetch.GatePermits), asked before a name
-// is resolved; the host must resolve to public addresses only; and egress's
-// client sends it under the permit with the web/guard dial guard, following no
-// redirect, with no cookie and no referrer.
-func Egress(e *egress.Service, permits httpfetch.Permits, resolver *net.Resolver) Fetch {
-	pol := guard.Policy{}
+// is resolved; the host must resolve to addresses pol allows (production passes
+// the zero Policy: public addresses only); and egress's client sends it under
+// the permit with pol's dial guard, following no redirect, with no cookie and
+// no referrer.
+func Egress(e *egress.Service, permits httpfetch.Permits, resolver *net.Resolver, pol guard.Policy) Fetch {
 	return func(ctx context.Context, addr string, limit int64) (int, []byte, error) {
 		u, err := guard.CheckURL(addr)
 		if err != nil {

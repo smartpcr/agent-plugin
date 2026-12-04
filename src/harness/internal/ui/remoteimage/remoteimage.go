@@ -48,9 +48,14 @@ const (
 // is the routes' only path to the network.
 type Fetch func(ctx context.Context, addr string, limit int64) (status int, body []byte, err error)
 
-// Message is the text of the assistant message committed at seq in sid; an
-// error when there is none.
+// Message is the text of the assistant message committed at seq in sid. It
+// returns an error wrapping ErrNoMessage when there is none; any other error is
+// a failed read.
 type Message func(ctx context.Context, sid session.ID, seq event.Seq) (string, error)
+
+// ErrNoMessage is no assistant message at the seq a form names: a 404, not a
+// failure.
+var ErrNoMessage = errors.New("remoteimage: no assistant message there")
 
 // Deps are what the routes read. Fetch answers false while no fetcher is
 // available (no egress service or sharing gate); a load then fails.
@@ -194,8 +199,12 @@ func (d Deps) load(rq *web.Request) web.Response {
 	}
 	ctx, sid := rq.Context(), rq.Session("sid")
 	text, err := d.Message(ctx, session.ID(sid), event.Seq(f.Seq))
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrNoMessage):
 		return &web.Problem{Status: http.StatusNotFound}
+	case err != nil:
+		d.Log("remoteimage: reading %s at %d: %v", sid, f.Seq, err)
+		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 	}
 	addrs := render.RemoteImages(text)
 	if f.N > len(addrs) {

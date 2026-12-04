@@ -162,6 +162,14 @@ func (s *Service) node(env ui.Req, r Row, oob bool) (n nodeData) {
 		if addrs := render.RemoteImages(Text(r)); len(addrs) > 0 {
 			n.Shell = ui.Join(n.Shell, viewOf(remoteimage.Slots(env, r.Session, int64(r.Seq), addrs)))
 		}
+		if s.o.Footer != nil {
+			f, err := s.o.Footer(env, r.Session, int64(r.Seq))
+			if err != nil {
+				s.warn(fmt.Errorf("transcript: the footer of %s: %w", r.NodeKey, err))
+			} else {
+				n.Shell = ui.Join(n.Shell, f)
+			}
+		}
 	}
 	return n
 }

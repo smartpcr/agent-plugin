@@ -2,6 +2,8 @@ package transcript_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +15,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -62,9 +66,16 @@ func TestRemoteImageWaitsForAClick(t *testing.T) {
 	}
 	routes := web.New(web.Config{}, web.Options{Peer: func(*http.Request) (listen.Peer, bool) { return tailPeer{}, true },
 		Resolver: access.Stores{Sessions: h.q}})
+	var logged []string
 	if _, err := routes.Handle(testkit.Tree(t), remoteimage.Routes(remoteimage.Deps{
-		Message: svc.AssistantText,
-		Fetch:   func() (remoteimage.Fetch, bool) { return fetch, true },
+		Message: func(ctx context.Context, sid session.ID, seq event.Seq) (string, error) {
+			if seq == 50 {
+				return "", errors.New("store unreadable")
+			}
+			return svc.AssistantText(ctx, sid, seq)
+		},
+		Fetch: func() (remoteimage.Fetch, bool) { return fetch, true },
+		Log:   func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) },
 	})...); err != nil {
 		t.Fatal(err)
 	}
@@ -100,10 +111,19 @@ func TestRemoteImageWaitsForAClick(t *testing.T) {
 			t.Errorf("click on image %s: %d %s, want the slot with %q and no <img>", n, rec.Code, rec.Body, want)
 		}
 	}
+	// No event (99) and a user message (2) name no image: 404, nothing logged.
+	// A read that fails is the host's fault: logged, and a 500 that is not a 404.
 	for _, c := range [][2]string{{"3", "4"}, {"2", "1"}, {"99", "1"}} {
 		if rec := click(c[0], c[1]); rec.Code != http.StatusNotFound {
 			t.Errorf("seq %s image %s: %d, want 404", c[0], c[1], rec.Code)
 		}
+	}
+	n := len(logged)
+	if rec := click("50", "1"); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), web.CodeInternal) {
+		t.Errorf("a failed read: %d %s, want 500 %s", rec.Code, rec.Body, web.CodeInternal)
+	}
+	if len(logged) != n+1 || !strings.Contains(logged[n], "store unreadable") {
+		t.Errorf("the failed read was not logged: %q", logged)
 	}
 	if want := []string{"https://img.example/c.png", "http://img.example/l.svg", "https://img.example/404.png"}; !slices.Equal(asked, want) {
 		t.Errorf("fetched %q, want %q: only the event's own addresses, each once", asked, want)
@@ -112,5 +132,17 @@ func TestRemoteImageWaitsForAClick(t *testing.T) {
 	routes.ServeHTTP(miss, httptest.NewRequest(http.MethodGet, "/sessions/s1/images/"+remoteimage.ID("s1", "https://img.example/404.png"), nil))
 	if miss.Code != http.StatusNotFound {
 		t.Errorf("an image never loaded is served: %d", miss.Code)
+	}
+
+	// A body over MaxBytes (the fetcher returns up to the limit it was given)
+	// is refused and never enters the cache.
+	answers["https://img.example/404.png"] = append(slices.Clone(png), make([]byte, remoteimage.MaxBytes)...)
+	if rec := click("3", "3"); !strings.Contains(rec.Body.String(), "Not a picture this page shows") || strings.Contains(rec.Body.String(), "<img") {
+		t.Errorf("an oversized image: %d %s", rec.Code, rec.Body)
+	}
+	big := httptest.NewRecorder()
+	routes.ServeHTTP(big, httptest.NewRequest(http.MethodGet, "/sessions/s1/images/"+remoteimage.ID("s1", "https://img.example/404.png"), nil))
+	if big.Code != http.StatusNotFound {
+		t.Errorf("an oversized image was cached and served: %d", big.Code)
 	}
 }

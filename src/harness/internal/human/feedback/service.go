@@ -74,6 +74,10 @@ func New(reg *views.Registry, sessions session.Service, cfg Config) (*Service, e
 	return &Service{cfg: cfg.withDefaults(), reg: reg, sessions: sessions, h: h}, nil
 }
 
+// Limits is the service's configuration with its defaults: the bounds a form
+// carries as field attributes.
+func (s *Service) Limits() Config { return s.cfg }
+
 // Outcome is how a change reached the session's log.
 type Outcome string
 

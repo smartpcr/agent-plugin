@@ -258,6 +258,26 @@ const (
 	RemoteimageRefused Key = "remoteimage.refused"
 )
 
+// The answer-feedback control (Stage 8.4, C152 over C141): the rating pair and
+// its note, the remark form and its categories, the field errors (each takes
+// the byte limit), and what became of a change; nothing is ever sent.
+const (
+	FeedbackUp              Key = "feedback.up"
+	FeedbackDown            Key = "feedback.down"
+	FeedbackClear           Key = "feedback.clear"
+	FeedbackNote            Key = "feedback.note"
+	FeedbackRemark          Key = "feedback.remark"
+	FeedbackSave            Key = "feedback.save"
+	FeedbackCategoryGeneral Key = "feedback.category.general"
+	FeedbackCategoryBug     Key = "feedback.category.bug"
+	FeedbackCategoryIdea    Key = "feedback.category.idea"
+	FeedbackTooLong         Key = "feedback.too-long"
+	FeedbackTextLength      Key = "feedback.text-length"
+	FeedbackKept            Key = "feedback.kept"
+	FeedbackQueued          Key = "feedback.queued"
+	FeedbackChanged         Key = "feedback.changed"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -497,6 +517,8 @@ var keys = []Key{
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
+	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
+	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,

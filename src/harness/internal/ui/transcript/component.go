@@ -1,19 +1,25 @@
 package transcript
 
 import (
+	"context"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
@@ -44,7 +50,12 @@ var Key = cordis.NewServiceKey[*Service]("ui.transcript")
 // host.stream, so host.routes.sessions finds Key in the assembled host.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	t := &tree{ctx: ctx}
-	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known})
+	fb := feedbackui.Deps{Service: func() (*feedback.Service, bool) { return feedback.Key.Lookup(ctx) },
+		Can: feedbackui.AccessCan(func() (access.Service, bool) { return access.Key.Lookup(ctx) }), Log: ctx.Logger().Warnf}
+	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known,
+		Footer: func(env ui.Req, sid string, seq int64) (ui.SafeHTML, error) {
+			return fb.Control(context.Background(), env, sid, seq)
+		}})
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}
@@ -64,6 +75,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	_, err = routes.Handle(ctx, remoteimage.Routes(remoteimage.Deps{Message: s.AssistantText, Fetch: t.fetch, Log: ctx.Logger().Warnf})...)
+	if err != nil {
+		return err
+	}
+	_, err = routes.Handle(ctx, feedbackui.Routes(fb)...)
 	return err
 }, cordis.WithInject(stream.Key.Name(), web.Key.Name()))
 
@@ -100,7 +115,7 @@ func (t *tree) fetch() (remoteimage.Fetch, bool) {
 	if !ok || g == nil {
 		return nil, false
 	}
-	return remoteimage.Egress(e, httpfetch.GatePermits(g), nil), true
+	return remoteimage.Egress(e, httpfetch.GatePermits(g), nil, guard.Policy{}), true
 }
 
 // known is text with the values the tree's secret store has released masked;
