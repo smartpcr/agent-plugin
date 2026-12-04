@@ -19,7 +19,9 @@ var attachmentToken = regexp.MustCompile(`\]\(dsh-attachment:([^)\s]+)\)`)
 // admit is what a prompt sends: its text, and the attachments it carries
 // (DH-D-UICHAT-2). They are the attachment tokens in the text and the uploads
 // listed on the composer draft the send was read from (a form without script
-// writes no token), each one an upload of this session. An image goes as an
+// writes no token), each one an upload of this session. A staged upload the
+// form detaches (its chip taken out before the draft saved that) is not sent;
+// a token still in the text is. An image goes as an
 // image of the message; any other file goes as its token, written at the end
 // of the text when the text holds none. A ref the session did not upload
 // refuses the send with 422 and the draft is left as it is.
@@ -38,8 +40,9 @@ func (h *handlers) admit(rq *web.Request, f *promptForm) (string, []vocab.Image,
 			return "", nil, h.fail(rq, err)
 		}
 	}
+	detached := strings.Fields(f.Detach)
 	for _, a := range staged {
-		if !slices.Contains(refs, a.Ref) {
+		if !slices.Contains(refs, a.Ref) && !slices.Contains(detached, a.Ref) {
 			refs = append(refs, a.Ref)
 		}
 	}
@@ -59,7 +62,7 @@ func (h *handlers) admit(rq *web.Request, f *promptForm) (string, []vocab.Image,
 	}
 	for _, a := range staged {
 		image := slices.ContainsFunc(images, func(i vocab.Image) bool { return i.Ref == a.Ref })
-		if image || strings.Contains(text, "](dsh-attachment:"+a.Ref+")") {
+		if image || slices.Contains(detached, a.Ref) || strings.Contains(text, "](dsh-attachment:"+a.Ref+")") {
 			continue
 		}
 		name := strings.NewReplacer("[", "", "]", "", "\n", " ").Replace(a.Name)

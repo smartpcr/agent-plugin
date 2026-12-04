@@ -160,6 +160,9 @@ type (
 		Continue int `json:"continue,omitempty" dsh:"min=0,max=1"`
 		// Rev is the composer draft's revision the text was read at.
 		Rev uint64 `json:"rev,omitempty"`
+		// Detach lists, space-separated, staged uploads whose chip was taken out
+		// of the text since the last draft save: they are not sent.
+		Detach string `json:"detach,omitempty"`
 	}
 	// queueForm revises a queued message: new text, a move to steering, or
 	// both; one of them is required.

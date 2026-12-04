@@ -293,6 +293,16 @@ func composerPageWith(t *testing.T, store *composer.Store, lexical bool) (*httpt
 			_, _ = w.Write([]byte(`{"trigger":"mention","groups":[{"name":"files","candidates":[{"kind":"file","token":"@src/main.go","label":"src/main.go"}]}]}`))
 			return
 		}
+		if lexical && r.Method == http.MethodGet && r.URL.Path == "/sessions/s1/completions/command" {
+			// One command, /review, offered for any prefix of its name.
+			cs := ``
+			if strings.HasPrefix("review", r.URL.Query().Get("q")) {
+				cs = `{"kind":"command","token":"/review","label":"review"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"trigger":"command","groups":[{"name":"commands","candidates":[` + cs + `]}]}`))
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/sessions/s1/prompt" {
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -620,6 +630,119 @@ func TestComposerChipsAfterAReload(t *testing.T) {
 	if err := b.Err(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A "/" query restored unfinished is text, not a command chip: typing on
+// completes it from the menu, and only the pick makes the chip. A command
+// word the host does not offer stays text even with a space after it.
+func TestComposerUnfinishedCommandAfterAReload(t *testing.T) {
+	b, srv, _, holds, chips, store := chipRig(t, "/rev")
+	holds("restored", chips()+` && document.querySelector('#composer-text').value === '/rev'`)
+	if err := b.SendKeys("#composer-editor", "iew"); err != nil {
+		t.Fatal(err)
+	}
+	holds("menu", `!document.querySelector('#composer-menu').hidden && document.querySelector('#composer-menu [role=option]').dataset.token === '/review'`)
+	if err := b.PressChord("Enter"); err != nil {
+		t.Fatal(err)
+	}
+	holds("picked", chips("/review")+` && document.querySelector('#composer-text').value === '/review '`)
+	who := access.OwnerPrincipal()
+	var d composer.Draft
+	if !within(t, 15*time.Second, func() bool {
+		d, _ = store.Get(context.Background(), who, "s1")
+		return d.Text == "/review "
+	}) {
+		t.Fatalf("stored draft %+v, want the picked command", d)
+	}
+	holds("saved", `document.querySelector('form.composer-form').dataset.rev === '`+strconv.FormatUint(d.Rev, 10)+`'`)
+	if _, err := store.Save(context.Background(), who, "s1", "/rev more", d.Rev, d.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	holds("unknown command", `document.querySelector('#composer-text').value === '/rev more' && `+chips())
+	// The host's answer for "rev" has landed by now; it made no chip.
+	time.Sleep(time.Second)
+	holds("still no chip", chips())
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Taking an attachment's chip out and sending at once, before the autosave,
+// sends the message with the upload detached, so it does not go with it.
+func TestComposerSendRightAfterAChipIsDeleted(t *testing.T) {
+	b, _, rg, holds, _, _ := chipRig(t, "hi [a.txt](dsh-attachment:att-a.txt)")
+	if err := b.PressChord("Backspace"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PressChord("Enter"); err != nil {
+		t.Fatal(err)
+	}
+	if !within(t, 10*time.Second, func() bool { return len(rg.sent()) == 1 }) {
+		holds("sent", `false`)
+	}
+	if p := rg.sent()[0]; p.Get("detach") != "att-a.txt" || strings.Contains(p.Get("text"), "dsh-attachment") {
+		t.Fatalf("sent %v, want the text without the chip and detach=att-a.txt", p)
+	}
+	// The send's answer leads to the session page again.
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] #composer-editor[contenteditable="true"]`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// chipRig opens a Lexical composer page whose draft holds text and lists one
+// upload, a.txt, with the caret at the end of the editor.
+func chipRig(t *testing.T, text string) (*scenario.Browser, *httptest.Server, *rig, func(what, js string), func(want ...string) string, *composer.Store) {
+	t.Helper()
+	store := composer.NewMemory()
+	who := access.OwnerPrincipal()
+	if err := (composer.Hook{S: store}).Attached(context.Background(), who, "s1", "att-a.txt", "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := store.Get(context.Background(), who, "s1")
+	if _, err := store.Save(context.Background(), who, "s1", text, d.Rev, d.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	srv, rg := composerPageWith(t, store, true)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	eval := func(js string) bool {
+		t.Helper()
+		ok, err := scenario.Eval[bool](b, js)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	holds := func(what, js string) {
+		t.Helper()
+		if !within(t, 10*time.Second, func() bool { return eval(js) }) {
+			v, _ := scenario.Eval[string](b, `[...document.querySelectorAll('#composer-editor [data-chip]')].map((c) => c.dataset.chip).join(',') + ' | ' + document.querySelector('#composer-text').value`)
+			t.Fatalf("%s: the composer holds %q", what, v)
+		}
+	}
+	chips := func(want ...string) string {
+		return `(() => { const c = [...document.querySelectorAll('#composer-editor [data-chip]')].map((c) => c.dataset.chip); return JSON.stringify(c) === '` + chipJSON(want) + `'; })()`
+	}
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] #composer-editor[contenteditable="true"]`); err != nil {
+		t.Fatal(err)
+	}
+	eval(`(() => { const e = document.querySelector('#composer-editor'); e.focus(); const s = getSelection(); s.selectAllChildren(e); s.collapseToEnd(); return true; })()`)
+	return b, srv, rg, holds, chips, store
+}
+
+func chipJSON(want []string) string {
+	if len(want) == 0 {
+		return `[]`
+	}
+	return `["` + strings.Join(want, `","`) + `"]`
 }
 
 // The composer's <dsh-upload> in a real Chromium (DH-D-UICORE-8,

@@ -149,8 +149,13 @@ export default class Composer extends HTMLElement {
         return;
       }
       let r;
+      const body = new FormData(form, by);
+      // Chips taken out since the last save go with the message as detached,
+      // so a Send before the autosave does not carry them.
+      const gone = own && this.editor ? this.editor.gone(this.text.value) : [];
+      if (gone.length) body.set('detach', gone.map((li) => li.dataset.ref).join(' '));
       try {
-        r = await fetch(form.action, { method: 'POST', body: new FormData(form, by), credentials: 'same-origin' });
+        r = await fetch(form.action, { method: 'POST', body, credentials: 'same-origin' });
       } catch (_) {
         // No answer: leave it to the browser, as without the island.
         form.submit();
@@ -479,16 +484,10 @@ class Editor {
       value.split('\n').forEach((line, i) => {
         if (i) p.append(L.$createLineBreakNode());
         let last = 0;
-        const cmd = i === 0 && COMMAND.exec(line);
-        if (cmd) {
-          p.append(new this.Chip(cmd[0]).setMode('token'));
-          last = cmd[0].length;
-        }
-        for (const m of line.slice(last).matchAll(CHIP)) {
-          const at = m.index + (cmd ? cmd[0].length : 0);
-          if (at > last) p.append(L.$createTextNode(line.slice(last, at)));
+        for (const m of line.matchAll(CHIP)) {
+          if (m.index > last) p.append(L.$createTextNode(line.slice(last, m.index)));
           p.append(new this.Chip(m[0]).setMode('token'));
-          last = at + m[0].length;
+          last = m.index + m[0].length;
         }
         if (last < line.length) p.append(L.$createTextNode(line.slice(last)));
       });
@@ -506,6 +505,38 @@ class Editor {
         at += len;
       }
       p.selectEnd();
+    }, { tag });
+    // A leading "/word" is drawn a command chip only once the host knows the
+    // command and a space ends it: "/rev" restored mid-query stays text, so
+    // typing on completes it.
+    const cmd = COMMAND.exec(value);
+    if (cmd && /\s/.test(value.charAt(cmd[0].length))) this.confirm(cmd[0]);
+  }
+
+  // confirm makes the message's leading word a command chip when session.complete
+  // offers exactly that command and the text still starts with it.
+  async confirm(word) {
+    const base = this.host.form.dataset.draft.replace(/\/draft$/, '');
+    let d;
+    try {
+      const r = await fetch(base + '/completions/command?q=' + encodeURIComponent(word.slice(1)), { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      if (!r.ok) return;
+      d = await r.json();
+    } catch (_) {
+      return;
+    }
+    if (!(d.groups || []).some((g) => (g.candidates || []).some((c) => c.token === word && !c.drill))) return;
+    const L = this.L;
+    const tag = [L.HISTORY_MERGE_TAG];
+    if (document.activeElement !== this.root) tag.push(L.SKIP_DOM_SELECTION_TAG);
+    this.editor.update(() => {
+      const p = L.$getRoot().getFirstChild();
+      const n = p && p.getFirstChild();
+      if (!L.$isTextNode(n) || n instanceof this.Chip) return;
+      const s = n.getTextContent();
+      if (!s.startsWith(word) || !/^\s/.test(s.slice(word.length))) return;
+      const [head] = n.splitText(word.length);
+      head.replace(new this.Chip(word).setMode('token'));
     }, { tag });
   }
 

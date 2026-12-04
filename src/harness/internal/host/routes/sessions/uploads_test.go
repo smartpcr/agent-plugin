@@ -277,6 +277,16 @@ func TestPromptCarriesItsAttachments(t *testing.T) {
 	if len(cmds.got) != 2 || len(drafts.sent) != 2 {
 		t.Fatalf("a refused send was admitted (%d) or cleared its draft (%d)", len(cmds.got), len(drafts.sent))
 	}
+	// Sent before the autosave that would detach them: chips taken out of the
+	// text name their uploads in detach, and those do not go.
+	drafts.stagedID, drafts.stagedRev = "r3", 2
+	detach := url.Values{"requestId": {"r3"}, "rev": {"2"}, "text": {"just text"}, "detach": {plan.Ref + " " + b.Ref}}
+	if rec := postPrompt(routes, detach); rec.Code != http.StatusOK {
+		t.Fatalf("prompt with detach: %d %s", rec.Code, rec.Body)
+	}
+	if got := cmds.got[2]; got.Text != "just text" || len(got.Images) != 1 || got.Images[0].Ref != dot.Ref {
+		t.Fatalf("sent %q with %+v, want the text with dot.png only", got.Text, got.Images)
+	}
 }
 
 func (d *recordingDrafts) Attached(_ context.Context, _ access.Principal, _ session.ID, ref, _ string) error {

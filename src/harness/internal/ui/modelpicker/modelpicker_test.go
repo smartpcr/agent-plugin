@@ -2,6 +2,7 @@ package modelpicker_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -115,11 +116,30 @@ func TestPickerReadsADormantSessionsChoice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p := modelpicker.Build(catalogue(t), levels, modelpicker.Stored(ctx, svc, "chose"), "")
+	chose, err := modelpicker.Stored(ctx, svc, "chose")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := modelpicker.Build(catalogue(t), levels, chose, "")
 	if p.Chosen != "cc/sonnet" || p.Effort != "high" || !p.Groups[1].Options[0].Current {
 		t.Fatalf("dormant session's picker %+v, want cc/sonnet at high effort", p)
 	}
-	if sel := modelpicker.Stored(ctx, svc, "fresh"); sel.Route != "" {
-		t.Fatalf("a session that chose nothing reads %+v", sel)
+	if sel, err := modelpicker.Stored(ctx, svc, "fresh"); err != nil || sel.Route != "" {
+		t.Fatalf("a session that chose nothing reads %+v, %v", sel, err)
 	}
+	// A log that cannot be read is an error, not a session that chose nothing
+	// (drawn as the catalogue default).
+	if sel, err := modelpicker.Stored(ctx, svc, "gone"); err == nil {
+		t.Fatalf("an unreadable session reads %+v with no error", sel)
+	}
+	broken := errors.New("disk on fire")
+	if _, err := modelpicker.Stored(ctx, failing{broken}, "chose"); !errors.Is(err, broken) {
+		t.Fatalf("a failed read gave %v, want %v", err, broken)
+	}
+}
+
+type failing struct{ err error }
+
+func (f failing) OpenRead(context.Context, session.ID) (session.ReadSession, func(), error) {
+	return nil, nil, f.err
 }

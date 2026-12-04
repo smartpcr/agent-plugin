@@ -137,6 +137,8 @@ type Deps struct {
 	// Sessions reads a session with no live agent, so the picker marks the
 	// selection its log holds rather than the catalogue's default.
 	Sessions func() (Reader, bool)
+	// Log records a selection the picker could not read.
+	Log func(format string, args ...any)
 }
 
 // Reader opens a stored session read-only (session.Service.OpenRead).
@@ -151,7 +153,15 @@ func Routes(d Deps) []web.Route {
 		Access: access.On(access.Session("sid")), Handle: func(rq *web.Request) web.Response {
 			id := session.ID(rq.Session("sid"))
 			u := rq.URL()
-			p := Build(lookup(d.Catalogue), efforts(lookup(d.Runtime)), current(rq.Context(), lookup(d.Agents), lookup(d.Sessions), id), u.Query().Get("model"))
+			cur, err := current(rq.Context(), lookup(d.Agents), lookup(d.Sessions), id)
+			if err != nil {
+				// A selection that cannot be read is not drawn as none chosen.
+				if d.Log != nil {
+					d.Log("modelpicker: session %s: %v", id, err)
+				}
+				return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+			}
+			p := Build(lookup(d.Catalogue), efforts(lookup(d.Runtime)), cur, u.Query().Get("model"))
 			p.Session, p.Token = id, rq.Peer().FormToken()
 			return web.View(formView, p)
 		}}}
@@ -177,41 +187,48 @@ func efforts(rt *llm.Runtime) func(vocab.RouteID, string) []string {
 }
 
 // current is the live agent's next selection; with no live agent, the one
-// session id's log holds (Stored); zero when there is none.
-func current(ctx context.Context, agents agent.Registry, sessions Reader, id session.ID) agent.ModelSelection {
+// session id's log holds (Stored). Zero when nothing names a model; an error
+// when the selection cannot be read.
+func current(ctx context.Context, agents agent.Registry, sessions Reader, id session.ID) (agent.ModelSelection, error) {
 	if agents != nil {
 		if a, ok := agents.Get(id); ok {
 			sel, _, err := agent.CurrentModel(ctx, a)
-			if err != nil {
-				return agent.ModelSelection{}
-			}
-			return sel
+			return none(sel, err)
 		}
 	}
 	if sessions == nil {
-		return agent.ModelSelection{}
+		return agent.ModelSelection{}, nil
 	}
 	return Stored(ctx, sessions, id)
 }
 
 // Stored is the selection session id's next step would run with as its log
 // holds it, read without resuming it: a recorded choice not yet used, else
-// the latest request's. Zero when the log holds neither or cannot be read.
-func Stored(ctx context.Context, sessions Reader, id session.ID) agent.ModelSelection {
+// the latest request's. Zero when the log holds neither; an error when the
+// log cannot be opened or folded.
+func Stored(ctx context.Context, sessions Reader, id session.ID) (agent.ModelSelection, error) {
 	rs, release, err := sessions.OpenRead(ctx, id)
 	if err != nil {
-		return agent.ModelSelection{}
+		return agent.ModelSelection{}, err
 	}
 	defer release()
 	m, err := agent.OpenModel(ctx, readOnly{rs}, agent.ModelOptions{})
 	if err != nil {
-		return agent.ModelSelection{}
+		return agent.ModelSelection{}, err
 	}
 	sel, _, err := m.Current(ctx)
-	if err != nil {
-		return agent.ModelSelection{}
+	return none(sel, err)
+}
+
+// none reads agent/no-model, nothing naming a model, as no selection.
+func none(sel agent.ModelSelection, err error) (agent.ModelSelection, error) {
+	if errors.Is(err, &agent.Error{Code: agent.CodeNoModel}) {
+		return agent.ModelSelection{}, nil
 	}
-	return sel
+	if err != nil {
+		return agent.ModelSelection{}, err
+	}
+	return sel, nil
 }
 
 // readOnly is a stored session as the model fold's log; nothing is appended.

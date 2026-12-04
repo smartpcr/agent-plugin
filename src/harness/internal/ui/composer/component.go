@@ -91,6 +91,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			}
 			return sv, true
 		},
+		Log: ctx.Logger().Errorf,
 	})...); err != nil {
 		return err
 	}
