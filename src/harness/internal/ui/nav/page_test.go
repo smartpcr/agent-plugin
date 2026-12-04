@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -120,7 +121,7 @@ func serveSite(t *testing.T) *site {
 	}
 	q := query.New(st, query.WithWorkspaces(reg))
 	var origin string
-	routes := web.New(web.Config{}, web.Options{Resolver: access.Stores{Sessions: q}, Origin: func() string { return origin },
+	routes := web.New(web.Config{}, web.Options{Resolver: access.Stores{Sessions: q, Workspaces: reg}, Origin: func() string { return origin },
 		Peer: func(*http.Request) (listen.Peer, bool) { return pageOwner{}, true }})
 	s := shell.New()
 	f, err := root.Apply("deps", func(ctx *cordis.Context) error {
@@ -418,4 +419,78 @@ func TestTheRowMenuDrivesTheSessionRoutes(t *testing.T) {
 		t.Fatalf("the row's menu lacks %v:\n%s", want, page)
 	}
 
+}
+
+// Reordering in the sidebar (DH-D-UISIDE-2): the first row's "move down" form,
+// sent as htmx sends it to the real workspace.sessions-order route, swaps the
+// two rows of the workspace, and the list drawn next shows the new order.
+func TestMovingARowReordersTheSidebar(t *testing.T) {
+	s := serveSite(t)
+	bg := context.Background()
+	h2, err := s.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s2", Cwd: s.ws.Path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h2.Close(bg) })
+	appendRecord(t, h2, 0)
+	for _, id := range []session.ID{"s1", "s2"} {
+		if err := s.reg.Attach(bg, s.ws.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := testkit.Tree(t).Apply("workspaces", func(c *cordis.Context) error {
+		_, err := s.routes.Handle(c, workspaces.Routes(workspaces.Deps{
+			Workspaces: func(context.Context) (*workspace.Registry, error) { return s.reg, nil },
+		})...)
+		return err
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	rows := regexp.MustCompile(`<li class="k-row nav-row[^"]*" id="sess-(s[12])"`)
+	order := func(page string) string {
+		var ids []string
+		for _, m := range rows.FindAllStringSubmatch(page, -1) {
+			ids = append(ids, m[1])
+		}
+		return strings.Join(ids, " ")
+	}
+	var page string
+	deadline := time.Now().Add(10 * time.Second)
+	for page = s.get(t, "/sessions/s1"); !strings.Contains(page, "-down\" hx-put=") && time.Now().Before(deadline); page = s.get(t, "/sessions/s1") {
+		time.Sleep(50 * time.Millisecond)
+	}
+	before := order(page)
+	if before != "s1 s2" && before != "s2 s1" {
+		t.Fatalf("the workspace lists %q:\n%s", before, page)
+	}
+	first := strings.Fields(before)[0]
+	form := regexp.MustCompile(`id="sess-` + first + `-down" hx-put="([^"]+)"[^>]*>(.*?)</form>`).FindStringSubmatch(page)
+	if form == nil {
+		t.Fatalf("the first row has no move-down form:\n%s", page)
+	}
+	fields := url.Values{}
+	for _, in := range regexp.MustCompile(`<input type="hidden" name="([a-z_]+)" value="([^"]*)">`).FindAllStringSubmatch(form[2], -1) {
+		fields.Add(in[1], in[2])
+	}
+	req, _ := http.NewRequest(http.MethodPut, s.srv.URL+form[1], strings.NewReader(fields.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", s.srv.URL)
+	req.Header.Set("HX-Request", "true")
+	res, err := s.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		t.Fatalf("move down %v: %d %s", fields, res.StatusCode, b)
+	}
+	want := strings.Join([]string{strings.Fields(before)[1], first}, " ")
+	for page = s.get(t, "/sessions/s1"); order(page) != want && time.Now().Before(deadline); page = s.get(t, "/sessions/s1") {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := order(page); got != want {
+		t.Fatalf("after moving %s down the list is %q, want %q", first, got, want)
+	}
 }

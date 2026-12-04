@@ -426,8 +426,9 @@ type Listing struct {
 
 // ListByProject is every listed session grouped by project: the projects the
 // caller may see in the registry's order, each with its sessions pinned first,
-// then by the last prompt (newest first), then by id; the ungrouped sessions
-// come last, and a project with no listed session is still shown. It examines
+// then in the workspace's set order, then by the last prompt (newest first),
+// then by id; the ungrouped sessions come last, and a project with no listed
+// session is still shown. It examines
 // at most MaxListed store candidates (filtered ones count) and reports
 // Truncated when that bound cut the walk.
 func (s *Service) ListByProject(ctx context.Context, o ListOptions) (Listing, error) {
@@ -480,18 +481,38 @@ func (s *Service) ListByProject(ctx context.Context, o ListOptions) (Listing, er
 	if len(ungrouped.Sessions) > 0 {
 		groups = append(groups, ungrouped)
 	}
+	var pos map[session.ID]int
+	if s.ws != nil {
+		p, err := s.ws.Positions(ctx)
+		if err != nil {
+			return Listing{}, err
+		}
+		pos = p
+	}
 	for i := range groups {
-		slices.SortFunc(groups[i].Sessions, bySidebar)
+		slices.SortFunc(groups[i].Sessions, func(a, b Entry) int { return bySidebar(pos, a, b) })
 	}
 	out.Groups = groups
 	return out, nil
 }
 
-// bySidebar orders a project's sessions: pinned first, then the last prompt
+// bySidebar orders a project's sessions: pinned first, then those with a set
+// position (the workspace's order, OrderSessions) by it, then the last prompt
 // (newest first; a blank session by its creation), then id.
-func bySidebar(a, b Entry) int {
+func bySidebar(pos map[session.ID]int, a, b Entry) int {
 	if a.Flags.Pinned != b.Flags.Pinned {
 		if a.Flags.Pinned {
+			return -1
+		}
+		return 1
+	}
+	pa, oka := pos[a.ID]
+	pb, okb := pos[b.ID]
+	switch {
+	case oka && okb && pa != pb:
+		return cmp.Compare(pa, pb)
+	case oka != okb:
+		if oka {
 			return -1
 		}
 		return 1

@@ -527,6 +527,20 @@ func TestSessionsOrderRoute(t *testing.T) {
 	if got := must(e.reg.Members(bg, w.ID)); len(got) != 2 || got[0] != "s2" || got[1] != "s1" {
 		t.Fatalf("members = %v, want [s2 s1]", got)
 	}
+	// rest=1 is the sidebar's shown order: a member it leaves out (an archived
+	// one) follows it; a foreign or repeated id is still refused.
+	must(0, e.reg.SetArchive(bg, "s2", workspace.ArchiveArchived))
+	if status, body := e.do(t, http.MethodPut, path, url.Values{"ids": {"s1"}, "rest": {"1"}}); status != http.StatusNoContent {
+		t.Fatalf("shown order = %d %s", status, body)
+	}
+	if got := must(e.reg.Members(bg, w.ID)); len(got) != 2 || got[0] != "s1" || got[1] != "s2" {
+		t.Fatalf("members after the shown order = %v, want [s1 s2]", got)
+	}
+	for _, bad := range [][]string{{"s1", "nope"}, {"s1", "s1"}} {
+		if status, body := e.do(t, http.MethodPut, path, url.Values{"ids": bad, "rest": {"1"}}); status != http.StatusUnprocessableEntity {
+			t.Fatalf("shown order %v = %d %s, want 422", bad, status, body)
+		}
+	}
 	if status, _ := e.do(t, http.MethodPut, "/workspaces/ws_missing/sessions/order", url.Values{"ids": {"s1"}}); status != http.StatusNotFound {
 		t.Fatalf("sessions order of an unknown workspace = %d, want 404", status)
 	}

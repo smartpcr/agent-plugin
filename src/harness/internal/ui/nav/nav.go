@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -230,10 +231,25 @@ type (
 		Name   string
 		Pinned bool
 		Token  string
+		// Order is the workspace's session-order route; Up and Down are the
+		// group's shown order with the row moved, nil where it cannot move
+		// (first or last of its pinned or unpinned run, or ungrouped).
+		Order    string
+		Up, Down []session.ID
 	}
 	// sideView is the column: the find field and its results, then the list.
 	sideView struct{ List listView }
 )
+
+// moveView is one move form of a row's menu.
+type moveView struct {
+	Row rowView
+	Dir string
+	IDs []session.ID
+}
+
+func (r rowView) MoveUp() moveView   { return moveView{r, "up", r.Up} }
+func (r rowView) MoveDown() moveView { return moveView{r, "down", r.Down} }
 
 // Spinning reports a row drawn with the running spinner (DH-D-UISIDE-3).
 func (r rowView) Spinning() bool { return r.Status == Running }
@@ -256,10 +272,14 @@ const templates = `{{define "nav.side"}}
 <input type="search" id="nav-q" name="q" maxlength="200" autocomplete="off" aria-label="{{t "nav.find"}}" placeholder="{{t "nav.find"}}"></form>
 {{- /**/ -}}
 <div class="nav-found" id="nav-found" aria-live="polite"></div>{{template "nav.list" .List}}{{end}}
-{{define "nav.found"}}{{if .Query}}{{if .Rows}}<ul class="k-list nav-found-rows" aria-label="{{t "nav.find"}}">{{range .Rows}}<li class="k-row" id="found-{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}>
+{{define "nav.found"}}{{if .Query}}{{if or .Rows .Hits}}<ul class="k-list nav-found-rows" aria-label="{{t "nav.find"}}">{{range .Rows}}<li class="k-row" id="found-{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}>
 {{- /**/ -}}
-<a id="found-{{.ID}}-link" href="{{.Href}}">{{template "kit/text" .Title}}</a>{{with .Badge}} {{template "kit/badge" .}}{{end}} <span class="nav-found-ws">{{template "kit/text" .Group}}</span></li>{{end}}</ul>
-{{- else}}<p class="k-list-empty">{{t "nav.find-none"}}</p>{{end}}{{if .More}}<p class="nav-truncated" role="status">{{t "nav.find-more"}}</p>{{end}}{{end}}{{end}}
+<a id="found-{{.ID}}-link" href="{{.Href}}">{{template "kit/text" .Title}}</a>{{with .Badge}} {{template "kit/badge" .}}{{end}} <span class="nav-found-ws">{{template "kit/text" .Group}}</span></li>{{end}}
+{{- /* message matches open the session at the matching event */ -}}
+{{range .Hits}}<li class="k-row nav-hit" id="found-{{.ID}}"><a id="found-{{.ID}}-link" href="{{.Href}}">{{template "kit/text" .Title}}</a> <span class="nav-found-snippet">{{.Snippet}}</span></li>{{end}}</ul>
+{{- else}}<p class="k-list-empty">{{t "nav.find-none"}}</p>{{end}}{{if .More}}<p class="nav-truncated" role="status">{{t "nav.find-more"}}</p>{{end}}
+{{- if .NoContent}}<p class="nav-found-note" role="status">{{t "nav.find-no-content"}}</p>{{end}}
+{{- if .Partial}}<p class="nav-found-note" role="status">{{t "nav.find-partial"}}</p>{{end}}{{end}}{{end}}
 {{define "nav.list"}}<div class="nav-list" id="nav-list"{{if .OOB}} hx-swap-oob="true"{{end}}>
 {{- range .Groups}}{{template "nav.group" .}}{{else}}<p class="k-list-empty">{{t "nav.empty"}}</p>{{end -}}
 {{if .Truncated}}<p class="nav-truncated" role="status">{{t "nav.truncated"}}</p>{{end}}</div>{{end}}
@@ -284,9 +304,10 @@ const templates = `{{define "nav.side"}}
 <form class="nav-fork" id="{{.ID}}-fork" method="post" action="{{.Href}}/fork" hx-post="{{.Href}}/fork" hx-swap="none">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.fork"}}</button></form>
 {{- if .Pinned}}<form class="nav-pin" id="{{.ID}}-pin" hx-delete="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.unpin"}}</button></form>
 {{- else}}<form class="nav-pin" id="{{.ID}}-pin" hx-put="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.pin"}}</button></form>{{end -}}
-<form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
+{{- template "nav.move" .MoveUp}}{{template "nav.move" .MoveDown}}<form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
 {{- /**/ -}}
 <form class="nav-delete" id="{{.ID}}-delete" hx-delete="{{.Href}}" hx-swap="none" hx-confirm="{{t "nav.delete-confirm"}}"><button type="submit" class="k-button" data-variant="danger" data-size="small">{{t "nav.delete"}}</button></form></details>{{end}}
+{{define "nav.move"}}{{if .IDs}}<form class="nav-move" id="{{.Row.ID}}-{{.Dir}}" hx-put="{{.Row.Order}}" hx-swap="none">{{template "nav.token" .Row}}{{range .IDs}}<input type="hidden" name="ids" value="{{.}}">{{end}}<input type="hidden" name="rest" value="1"><button type="submit" class="k-button" data-size="small">{{if eq .Dir "up"}}{{t "nav.move-up"}}{{else}}{{t "nav.move-down"}}{{end}}</button></form>{{end}}{{end}}
 {{define "nav.token"}}{{if .Token}}<input type="hidden" name="_token" value="{{.Token}}">{{end}}{{end}}`
 
 var plainID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -306,15 +327,8 @@ func elemID(prefix, id string) string {
 // page drawing current through its head shows it read, as the page records it
 // once written, while a record past drawn leaves it Unread.
 func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn uint64, s snapshot) listView {
-	p := access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
-	var sessions, workspaces access.Filter
-	if n.d.Access != nil {
-		if a, ok := n.d.Access(); ok && a != nil {
-			sessions = a.Filter(ctx, p, access.ResourceSession)
-			workspaces = a.Filter(ctx, p, access.ResourceWorkspace)
-		}
-	}
-	who := reading.Principal(p.Kind, p.ID)
+	sessions, workspaces := n.filters(ctx, rq)
+	who := reading.Principal(rq.Principal.Kind, rq.Principal.ID)
 	out := listView{Truncated: s.Truncated}
 	for _, g := range s.Groups {
 		if g.Workspace != "" && !workspaces.Allows(g.Workspace) {
@@ -346,9 +360,48 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 		if g.Workspace == "" && len(gv.Rows) == 0 {
 			continue
 		}
+		if g.Workspace != "" {
+			moves(gv.Rows, "/workspaces/"+url.PathEscape(g.Workspace)+"/sessions/order")
+		}
 		out.Groups = append(out.Groups, gv)
 	}
 	return out
+}
+
+// filters are the sessions and workspaces rq's principal may see; with no
+// access service, none.
+func (n *Nav) filters(ctx context.Context, rq ui.Req) (sessions, workspaces access.Filter) {
+	p := access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
+	if n.d.Access != nil {
+		if a, ok := n.d.Access(); ok && a != nil {
+			sessions = a.Filter(ctx, p, access.ResourceSession)
+			workspaces = a.Filter(ctx, p, access.ResourceWorkspace)
+		}
+	}
+	return sessions, workspaces
+}
+
+// moves gives each row the group's order with it swapped with its neighbour,
+// within its pinned or unpinned run (pins sort first whatever the order).
+func moves(rows []rowView, order string) {
+	ids := make([]session.ID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.Session
+	}
+	swapped := func(i, j int) []session.ID {
+		out := slices.Clone(ids)
+		out[i], out[j] = out[j], out[i]
+		return out
+	}
+	for i := range rows {
+		rows[i].Order = order
+		if i > 0 && rows[i-1].Pinned == rows[i].Pinned {
+			rows[i].Up = swapped(i-1, i)
+		}
+		if i+1 < len(rows) && rows[i+1].Pinned == rows[i].Pinned {
+			rows[i].Down = swapped(i, i+1)
+		}
+	}
 }
 
 // Render is the list's shell contribution to shell.nav, read now and drawn for

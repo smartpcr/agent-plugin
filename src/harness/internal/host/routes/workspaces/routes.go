@@ -70,6 +70,9 @@ type (
 	}
 	sessionsOrderForm struct {
 		IDs []string `json:"ids" dsh:"min=1"`
+		// Rest is 1 when ids are the sessions the sidebar shows: the members
+		// they leave out (archived ones) keep their order after them.
+		Rest int `json:"rest,omitempty" dsh:"min=0,max=1"`
 	}
 	archiveForm struct {
 		// Stop is 1 to stop the session's work and archive it.
@@ -253,7 +256,7 @@ func (h handlers) order(rq *web.Request) web.Response {
 }
 
 // sessionsOrder sets the order of a workspace's sessions; ids must name every
-// session in it once.
+// session in it once, or, with rest=1, the ones they leave out follow them.
 func (h handlers) sessionsOrder(rq *web.Request) web.Response {
 	reg, bad := h.registry(rq)
 	if bad != nil {
@@ -267,6 +270,21 @@ func (h handlers) sessionsOrder(rq *web.Request) web.Response {
 	ids := make([]session.ID, len(raw))
 	for i, id := range raw {
 		ids[i] = session.ID(id)
+	}
+	if sf.Rest == 1 {
+		members, err := reg.Members(rq.Context(), rq.Workspace("wid"))
+		if err != nil {
+			return h.fail(rq, err)
+		}
+		named := make(map[session.ID]bool, len(ids))
+		for _, id := range ids {
+			named[id] = true
+		}
+		for _, m := range members {
+			if !named[m] {
+				ids = append(ids, m)
+			}
+		}
 	}
 	if err := reg.OrderSessions(rq.Context(), rq.Workspace("wid"), ids); err != nil {
 		return h.fail(rq, err)
