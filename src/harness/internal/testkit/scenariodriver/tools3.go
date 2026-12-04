@@ -118,7 +118,14 @@ func (s *server) tools3Call(ctx context.Context, c Call) ([]string, error) {
 	if c.Mode != "deadline" && c.Mode != "cancel" {
 		return nil, Usagef("tools3-call --mode is deadline or cancel, not %q", c.Mode)
 	}
-	pids, err := filepath.Abs(c.Pids)
+	return s.fixtureTurn(ctx, c.Pids, c.Mode == "cancel", tools3CancelAfter, "Run the fixture.")
+}
+
+// fixtureTurn records pidsDir in the serve's pids file, creates a session and
+// runs one turn of text: it waits for the turn, or (cancel) cancels it after
+// into the first tool call and waits until the session is idle.
+func (s *server) fixtureTurn(ctx context.Context, pidsDir string, cancel bool, after time.Duration, text string) ([]string, error) {
+	pids, err := filepath.Abs(pidsDir)
 	if err != nil {
 		return nil, err
 	}
@@ -131,8 +138,8 @@ func (s *server) tools3Call(ctx context.Context, c Call) ([]string, error) {
 	}
 	s.keep(ses)
 	lines := []string{"session=" + ses.ID}
-	in := sdk.Input{Text: "Run the fixture."}
-	if c.Mode == "deadline" {
+	in := sdk.Input{Text: text}
+	if !cancel {
 		res, err := ses.Run(ctx, in)
 		if err != nil {
 			return lines, err
@@ -156,7 +163,7 @@ func (s *server) tools3Call(ctx context.Context, c Call) ([]string, error) {
 		}
 	}
 	select {
-	case <-time.After(tools3CancelAfter):
+	case <-time.After(after):
 	case <-ctx.Done():
 		return lines, ctx.Err()
 	}

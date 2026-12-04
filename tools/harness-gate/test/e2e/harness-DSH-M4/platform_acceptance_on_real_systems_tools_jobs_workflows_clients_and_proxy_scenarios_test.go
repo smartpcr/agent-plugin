@@ -530,8 +530,10 @@ var tjTwins = map[string][]tjUnit{
 	"DH-E-STORAGE-3": {{pkg: "./internal/storage/spill/local/"}, {pkg: "./internal/session/store/sqlite/", run: "Spill"}},
 	"DH-E-JOBS-1":    {{pkg: "./internal/delegate/jobs/local/"}},
 	"DH-E-PTC-2":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
-	"DH-E-PTC-3":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
-	"DH-E-PTC-4":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
+	"DH-E-PTC-3": {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"},
+		{pkg: "./internal/testkit/scenarios/", run: "^" + tjPtc3 + "$", tags: "scenario", inputs: tjS39Inputs,
+			want: "--- PASS: " + tjPtc3 + " "}},
+	"DH-E-PTC-4": {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
 	"DH-E-UICONV-4": {{pkg: "./internal/ui/interaction/", run: "^(" + tjTabs + "|" + tjSettledCard + ")$",
 		want: "--- PASS: " + tjTabs + " \n--- PASS: " + tjSettledCard + " "},
 		{pkg: "./internal/testkit/web/", run: "^" + tjTwoChrome + "$", tags: "scenario", browser: true,
@@ -553,7 +555,10 @@ const (
 	tjTools2 = "TestSandboxedScriptCannotSkipNestedApproval"
 	// tjTools4 is DH-E-TOOLS-4's authored scenario test, driven by the release
 	// dsh through the scenario driver's tools4 script.
-	tjTools4    = "TestLoopingScriptIsBounded"
+	tjTools4 = "TestLoopingScriptIsBounded"
+	// tjPtc3 is DH-E-PTC-3's authored scenario test, driven by the release dsh
+	// through the scenario driver's ptc3-run.
+	tjPtc3      = "TestWorkflowCancelAndBudget"
 	tjS39Inputs = "tools/harness-gate/inputs/guarded-dh-s-39.env"
 )
 

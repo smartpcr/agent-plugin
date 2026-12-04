@@ -115,6 +115,10 @@ through the SQLite writer.
 | `tools4-call` | `--proc`, `--pids` | In `<pids>-cwd` puts a copy of the driver (`.t4loop`) and the read target, runs the looping turn in a new session, writes the loop's pid and start identity to `--pids` (on Linux the host pid, found in `/proc` by the loop's cwd while the turn runs, because the sandbox has its own pid namespace) and prints `session=`, `shell=t4-loop` and one `limit` per refused call |
 | `tools4-second` | `--proc` | Waits (up to 30 s) until the running loop has recorded its pid, then runs a new session's turn and prints `session=`, `finish=` and `answered` |
 | `tools4-loop` | none | The looping script: records its pid under `./.t4pids`, then runs `dsh tool call read` on `./.t4target` forever, appending `limit` to `./.t4limits` on each exit 7 |
+| `serve --script ptc3` | as `serve`; excludes `--replay` | The tools3 shell layer plus the workflow components (`<proc>.ptc3.yml`, the engine's `defaultRuntime` 20 s); every approval allowed once. Replies: one `workflow` call (`p3-workflow`) whose script runs `ptc3-script`, then "Done."; each member (child-1, child-2) one long shell sleep |
+| `ptc3-run` | `--home`, `--pids`, `--mode cancel\|budget` | Starts its own `serve --script ptc3` (proc `p3`), runs the turn in a new session (cancel: cancels it 5 s into the workflow call), saves the log to `<home>.driver/ptc.<session>.log`, stops the serve and prints `session=` and `finish=` |
+| `ptc3-script` | `--pidsfile`, `--dsh` | The workflow's script: ignores the polite stop request, records its pid under the directory `--pidsfile` names, starts `tools3-fixture` and two `dsh tool call workflow_agent` members, and waits for them |
+| `ptc-log` | `--home`, `--session` | Prints the log `ptc3-run` saved |
 
 ## State files
 

@@ -29,7 +29,8 @@ var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "clo
 	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log",
 	"tools3-call", "log", "tools3-fixture", "tools3-ps", "tools3-kill", "cli3-call", "cli3-run", "cli3-log", "cli3-person",
 	"tools2-run", "tools2-log",
-	"tools4-call", "tools4-second", "tools4-loop"}
+	"tools4-call", "tools4-second", "tools4-loop",
+	"ptc3-run", "ptc3-script", "ptc-log"}
 
 type multi []string
 
@@ -76,6 +77,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return tools2RunMain(args[1:], stdout, stderr)
 	case "tools2-log":
 		return tools2LogMain(args[1:], stdout, stderr)
+	case "ptc3-run":
+		return ptc3RunMain(args[1:], stdout, stderr)
+	case "ptc3-script":
+		return ptc3ScriptMain(args[1:], stderr)
+	case "ptc-log":
+		return ptcLogMain(args[1:], stdout, stderr)
 	}
 	if slices.Contains(Human2Verbs, verb) {
 		return human2Main(verb, args[1:], stdout, stderr)

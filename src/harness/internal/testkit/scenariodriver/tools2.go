@@ -253,7 +253,7 @@ func tools2Run(root, answerer, work, file, token string, stderr io.Writer) (line
 	proc := "t2"
 	if answerer == Tools2None {
 		proc = "t2n"
-		stop, err := tools2Serve(root, proc, stderr)
+		stop, err := scriptServe(root, proc, []string{"--script", Tools2Script, "--answerer", Tools2None}, stderr)
 		if err != nil {
 			return nil, err
 		}
@@ -336,14 +336,14 @@ func tools2Reuse(ctx context.Context, endpoint, token, file string, stderr io.Wr
 	return 0, err
 }
 
-// tools2Serve starts `serve --script tools2 --answerer none` as proc and
-// returns once it is up, with the function stopping it.
-func tools2Serve(root, proc string, stderr io.Writer) (func() error, error) {
+// scriptServe starts `serve --home root --proc proc <flags>` and returns once
+// it is up, with the function stopping it.
+func scriptServe(root, proc string, flags []string, stderr io.Writer) (func() error, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	serve := exec.Command(exe, "serve", "--home", root, "--proc", proc, "--script", Tools2Script, "--answerer", Tools2None)
+	serve := exec.Command(exe, append([]string{"serve", "--home", root, "--proc", proc}, flags...)...)
 	serve.Stdout, serve.Stderr = stderr, stderr
 	if err := serve.Start(); err != nil {
 		return nil, err
