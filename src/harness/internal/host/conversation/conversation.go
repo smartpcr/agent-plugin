@@ -58,6 +58,8 @@ type PromptRequest struct {
 	Session   session.ID
 	RequestID string
 	Text      string
+	// Images are stored attachments the message carries before its text.
+	Images []vocab.Image
 	// Steer queues on next-step; false is a follow-up on next-turn.
 	Steer bool
 	By    string

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -30,11 +31,13 @@ const (
 type Status func(ctx context.Context, id session.ID) (running bool, waiting string)
 
 // draftForm is a draft save: the text, the revision it was read at and,
-// optionally, the request id of the draft it was read from.
+// optionally, the request id of the draft it was read from and the refs of
+// attachments whose chips were taken out of the text, space-separated.
 type draftForm struct {
 	Text      string `json:"text,omitempty"`
 	Rev       uint64 `json:"rev" dsh:"min=1"`
 	RequestID string `json:"requestId,omitempty"`
+	Detach    string `json:"detach,omitempty"`
 }
 
 // Routes are composer.view, composer.draft and composer.module over s. status
@@ -103,7 +106,7 @@ func (h routes) save(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	d, err := h.s.Save(rq.Context(), rq.Principal(), session.ID(rq.Session("sid")), f.Text, f.Rev, f.RequestID)
+	d, err := h.s.Save(rq.Context(), rq.Principal(), session.ID(rq.Session("sid")), f.Text, f.Rev, f.RequestID, strings.Fields(f.Detach)...)
 	var stale *StaleError
 	switch {
 	case errors.As(err, &stale):

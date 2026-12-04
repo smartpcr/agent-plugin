@@ -416,6 +416,10 @@
     "name": "host.routes.sessions"
   },
   {
+    "id": "storage.attachments",
+    "name": "storage.attachments"
+  },
+  {
     "id": "host.routes.workspaces",
     "name": "host.routes.workspaces"
   },

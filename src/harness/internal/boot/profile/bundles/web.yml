@@ -122,6 +122,11 @@
     # completions. session.follow stays with host.stream.
     - id: host.routes.sessions
       name: host.routes.sessions
+    # The attachment store over the home's blobs, which session.upload and
+    # session.attachment keep the composer's files in (DH-D-UICHAT-4); without
+    # it both answer 503.
+    - id: storage.attachments
+      name: storage.attachments
     # The workspace, archive and directory routes (C64, DH-D-API-6).
     - id: host.routes.workspaces
       name: host.routes.workspaces

@@ -417,6 +417,10 @@ const (
 	ComposerStale       Key = "composer.stale"
 	ComposerUnsaved     Key = "composer.unsaved"
 	ComposerUnsynced    Key = "composer.unsynced"
+	ComposerModel       Key = "composer.model"
+	ComposerEffort      Key = "composer.effort"
+	ComposerModelSelect Key = "composer.modelSelect"
+	ComposerModelApply  Key = "composer.modelApply"
 	KeysComposerSubmit  Key = "keys.composer.submit"
 	KeysComposerNewline Key = "keys.composer.newline"
 )
@@ -504,7 +508,8 @@ var keys = []Key{
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
-	ComposerAttachments, ComposerStale, ComposerUnsaved, ComposerUnsynced, KeysComposerSubmit, KeysComposerNewline,
+	ComposerAttachments, ComposerStale, ComposerUnsaved, ComposerUnsynced, ComposerModel, ComposerEffort,
+	ComposerModelSelect, ComposerModelApply, KeysComposerSubmit, KeysComposerNewline,
 	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,
 	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
 	UploadCancel, UploadRetry, UploadFailed, UploadCancelled, UploadTooLarge,
