@@ -207,6 +207,10 @@ func (c *Channel) draining() bool {
 // time, and on the end of the context discards the queue.
 func (c *Channel) run() {
 	defer close(c.done)
+	// Detach the channel's context from the permit's on every exit, so a
+	// long-lived permit does not accumulate a child per closed channel. A cause
+	// set earlier (drain deadline, permit end) is kept.
+	defer c.cancel(herr.New(ReasonClosed, "shut down"))
 	defer c.relOnce.Do(c.release)
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
