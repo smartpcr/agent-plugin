@@ -2,8 +2,10 @@ package profile
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,5 +94,46 @@ func TestParseLedger(t *testing.T) {
 	}
 	if l, err := ReadLedger(filepath.Join(t.TempDir(), "absent.jsonl")); err != nil || l != nil {
 		t.Fatalf("missing ledger = %v, %v; want empty", l, err)
+	}
+}
+
+// The compiled-in enabling table enables DH-E-BUNDLE-5's profiles on exactly the
+// platforms whose acp and sdk-minimal rows of the story's enabling table read
+// enabled (impl.md step 39.14): a recorded pass changes both, and only together.
+func TestRecordedFollowsEnablingTable(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "..", "docs", "stories", "harness-DSH-M4", "evidence", "enabling-table.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goos := map[string]string{"Linux": "linux", "Windows": "windows", "macOS": "darwin"}
+	var want []string
+	rows := 0
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		if !strings.HasPrefix(line, "| Profiles `acp` and `sdk-minimal` |") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(line, "|"), "|")
+		if len(cells) != 6 {
+			t.Fatalf("%s: %q has %d cells, want 6", path, line, len(cells))
+		}
+		rows++
+		platform, state := strings.TrimSpace(cells[3]), strings.TrimSpace(cells[4])
+		g, ok := goos[platform]
+		if !ok {
+			t.Fatalf("%s: unknown platform %q", path, platform)
+		}
+		if strings.HasPrefix(state, "enabled") {
+			want = append(want, g)
+		}
+	}
+	if rows != 3 {
+		t.Fatalf("%s: %d acp and sdk-minimal rows, want Linux, Windows and macOS", path, rows)
+	}
+	got := slices.Clone(Recorded()[bundle5.Scenario])
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("Recorded()[%s] = %v, but %s enables the profiles on %v", bundle5.Scenario, got, path, want)
 	}
 }

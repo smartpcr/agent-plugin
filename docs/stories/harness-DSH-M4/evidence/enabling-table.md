@@ -10,6 +10,12 @@ table. Record format: [README.md](README.md).
 "Disabled" means no reachable control in the CLI, the API or the UI, and the configuration key, if any,
 refuses to enable it with a message that names the reason (INV-14).
 
+The three `acp` and `sdk-minimal` rows are regenerated from the DH-E-BUNDLE-5 rows of
+[DH-S-39.md](DH-S-39.md) (`closure.S39ProfileStates`, `closure.RegenerateProfiles`; step 39.14): a
+platform is enabled only by one `pass` row carrying its commit and the `owner-runtime-key` credential,
+and `TestS39CommittedProfileRows` fails when this table and that record disagree. The boot reads the same
+decision from `profile.Recorded()`, which `TestRecordedFollowsEnablingTable` holds equal to these rows.
+
 ## Disabled at M4 regardless of platform (tech-spec sec. 4.4)
 
 | ID | Disabled at M4 | Because | Lifted by (M5 tech-spec sec. 2.3) |
@@ -74,8 +80,8 @@ not listed.
 | Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | Linux | pending |  |
 | Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | Windows | pending |  |
 | Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Linux | pending |  |
-| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Windows | pending |  |
+| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Linux | disabled (DH-E-BUNDLE-5: not run (entry refused)) | DH-S-39 record: no `pass` of DH-E-BUNDLE-5 on Linux; DH-S-39 open (M4-DOD-3) |
+| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Windows | disabled (DH-E-BUNDLE-5: not run (entry refused)) | DH-S-39 record: no `pass` of DH-E-BUNDLE-5 on Windows; DH-S-39 open (M4-DOD-3) |
 | Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
 | Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Linux | pending |  |
 | Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Windows | pending |  |

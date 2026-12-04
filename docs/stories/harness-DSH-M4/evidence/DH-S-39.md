@@ -102,6 +102,53 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.1b | TEC-3 preflights (`acceptance/dhs39.go`, `dhs39probe.go`, `dhs39stdio.go`; runner `s32run.go`) | | package tests pass |
 | 7.1c | E1..E7 inventory (this record) | | operator-owned values pending |
 | 7.1d | 44 runners in `harness-scenarios.yml` with credential column | | `s39` job, 70 halves; `TestS39WorkflowRows` passes |
+| 7.3a | 39.7 TOOLS-2/3/4, CLI-3; 39.8 STORAGE-3 on Linux and Windows | | attempted at `3285f66` on both lanes: entry refused |
+| 7.3b | 39.9 JOBS-1; 39.10 PTC-2/3/4 | | attempted at `3285f66` on both lanes: entry refused |
+| 7.3c | 39.11 UICONV-4; 39.12 SDK-2; 39.13 BOOT-4 | | attempted at `3285f66` on both lanes: entry refused |
+| 7.3d | 39.14 BUNDLE-5 and its enabling-table rows (`closure/dhs39enable.go`); 39.15 UTIL-1 | | rows regenerated: disabled (no pass); package tests pass |
+
+## Stage 7.3: tools, jobs, workflows, clients and proxy (39.7 .. 39.15)
+
+Both lanes ran `harness-gate acceptance --stage DH-S-39 --lane wsl|win --scenario <the 14 IDs below>` at
+`3285f66` on the development host (Windows lane: XD003; WSL lane: a clean clone in XD003's Ubuntu-24.04).
+Each stopped at gate 1, entry, exit 1, before any preflight or scenario:
+`docs/stories/harness-DSH-M4/evidence/DH-S-36.md:23: row has 5 cells, its table 4 columns`. The run
+records are [runs/DH-S-39-s39-73-win-3285f66.txt](runs/DH-S-39-s39-73-win-3285f66.txt) (sha256
+`1674c550...011c`) and [runs/DH-S-39-s39-73-wsl-3285f66.txt](runs/DH-S-39-s39-73-wsl-3285f66.txt) (sha256
+`5416ad29...ea5`); each passed its secret scan. Past that parse error the entry still refuses: DH-S-22 and
+DH-S-32 are not closed (see "Entry confirmation"). The 28 Linux and Windows rows stay
+`not run (entry refused)`; DH-S-39 stays open.
+
+| Step | Scenario | Scenario test (`//dsh:scenario`) | Credential | Extra preflights |
+| --- | --- | --- | --- | --- |
+| 39.7 | DH-E-TOOLS-2 | none yet (index: authored DH-S-39) | none | ssh-scratch-account |
+| 39.7 | DH-E-TOOLS-3 | `testkit/scenarios/tools_deadline_scenario_test.go` | none | - |
+| 39.7 | DH-E-TOOLS-4 | none yet (index: authored DH-S-39) | none | - |
+| 39.7 | DH-E-CLI-3 | none yet (index: authored DH-S-39) | claude-session | - |
+| 39.8 | DH-E-STORAGE-3 | `testkit/scenarios/storage_spill_scenario_test.go` | owner-runtime-key | - |
+| 39.9 | DH-E-JOBS-1 | none yet (index: authored DH-S-39) | none | - |
+| 39.10 | DH-E-PTC-2, -3, -4 | none yet (index: authored DH-S-39) | none | ssh-scratch-account (PTC-2) |
+| 39.11 | DH-E-UICONV-4 | `testkit/scenarios/uiconv_approval_scenario_test.go` | none | chromium (two instances) |
+| 39.12 | DH-E-SDK-2 | `testkit/scenarios/sdk_client_loss_scenario_test.go` | none | - |
+| 39.13 | DH-E-BOOT-4 | none yet (index: authored DH-S-39) | none | - |
+| 39.14 | DH-E-BUNDLE-5 | none yet (index: authored DH-S-39) | owner-runtime-key | tls-proxy |
+| 39.15 | DH-E-UTIL-1 | `testkit/scenarios/egress_proxy_scenario_test.go` | owner-runtime-key | tls-proxy |
+
+**39.14 and the enabling table.** `acp` and `sdk-minimal` are gated on DH-E-BUNDLE-5 (`profile.Gate`);
+the scenario runs them through the Stage 6.8 acceptance-candidate path: the runner's ledger names the
+run, `DSH_ACCEPTANCE_RUN` carries its id and `DSH_HOME` is its scratch home, so the boot reads
+`acceptance-candidate` and never writes the table. The three profile rows of
+[enabling-table.md](enabling-table.md) are regenerated from this record's two DH-E-BUNDLE-5 rows
+(`closure.S39ProfileStates`, `closure.RegenerateProfiles`): a platform is enabled only by one `pass` row
+with its commit and `owner-runtime-key` in its Environment cell; a replay, a pass without a commit, a
+preflight failure, `skip` or a missing row leaves it disabled naming the result, and macOS is always
+`disabled (D-2)`. `TestS39ProfilesEnabledAfterBundle5Passes` checks a copy of this record with both rows
+`pass` against `closure/testdata/dhs39_enabling/profiles_pass.golden`; `TestS39CommittedProfileRows`
+holds the committed table equal to this record's regeneration (today: disabled on Linux and Windows,
+`not run (entry refused)`); `TestRecordedFollowsEnablingTable` (src/harness `boot/profile`) holds the
+compiled-in `profile.Recorded()` equal to the table, so the binary enables the profiles on exactly the
+platforms the table does. On a recorded pass, the same change edits the row, regenerates the table and adds
+the GOOS to `profile.recorded`.
 
 ## Scenarios
 
@@ -125,34 +172,34 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | DH-E-EXEC-4 | Linux (WSL) | acceptance | required | E2; none | | not run (entry refused) | |
 | DH-E-EXEC-5 | macOS | acceptance | required | | | not run (macos-return-stage) | |
 | DH-E-EXEC-6 | Windows | acceptance | required | E1; none | | not run (entry refused) | |
-| DH-E-TOOLS-2 | Linux (WSL) | acceptance | required | E1, E2, E3; none | | not run (entry refused) | |
-| DH-E-TOOLS-2 | Windows | acceptance | required | E1, E2, E3; none | | not run (entry refused) | |
-| DH-E-TOOLS-3 | Linux (WSL) | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-TOOLS-3 | Windows | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-TOOLS-4 | Linux (WSL) | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-TOOLS-4 | Windows | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-CLI-3 | Linux (WSL) | acceptance | required | E1, E2; claude-session | | not run (entry refused) | |
-| DH-E-CLI-3 | Windows | acceptance | required | E1, E2; claude-session | | not run (entry refused) | |
-| DH-E-STORAGE-3 | Linux (WSL) | acceptance | required | E1, E2; owner-runtime-key | | not run (entry refused) | |
-| DH-E-STORAGE-3 | Windows | acceptance | required | E1, E2; owner-runtime-key | | not run (entry refused) | |
-| DH-E-JOBS-1 | Linux (WSL) | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-JOBS-1 | Windows | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-PTC-2 | Linux (WSL) | acceptance | required | E1, E2, E3; none | | not run (entry refused) | |
-| DH-E-PTC-2 | Windows | acceptance | required | E1, E2, E3; none | | not run (entry refused) | |
-| DH-E-PTC-3 | Linux (WSL) | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-PTC-3 | Windows | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-PTC-4 | Linux (WSL) | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-PTC-4 | Windows | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-UICONV-4 | Linux (WSL) | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
-| DH-E-UICONV-4 | Windows | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
-| DH-E-SDK-2 | Linux (WSL) | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-SDK-2 | Windows | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-BOOT-4 | Linux (WSL) | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-BOOT-4 | Windows | acceptance | required | E1, E2; none | | not run (entry refused) | |
-| DH-E-BUNDLE-5 | Linux (WSL) | acceptance | required | E6; owner-runtime-key | | not run (entry refused) | |
-| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | | not run (entry refused) | |
-| DH-E-UTIL-1 | Linux (WSL) | acceptance | required | E6; owner-runtime-key | | not run (entry refused) | |
-| DH-E-UTIL-1 | Windows | acceptance | required | E6; owner-runtime-key | | not run (entry refused) | |
+| DH-E-TOOLS-2 | Linux (WSL) | acceptance | required | E1, E2, E3; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-TOOLS-2 | Windows | acceptance | required | E1, E2, E3; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-TOOLS-3 | Linux (WSL) | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-TOOLS-3 | Windows | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-TOOLS-4 | Linux (WSL) | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-TOOLS-4 | Windows | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-CLI-3 | Linux (WSL) | acceptance | required | E1, E2; claude-session | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-CLI-3 | Windows | acceptance | required | E1, E2; claude-session | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-STORAGE-3 | Linux (WSL) | acceptance | required | E1, E2; owner-runtime-key | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-STORAGE-3 | Windows | acceptance | required | E1, E2; owner-runtime-key | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-JOBS-1 | Linux (WSL) | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-JOBS-1 | Windows | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-PTC-2 | Linux (WSL) | acceptance | required | E1, E2, E3; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-PTC-2 | Windows | acceptance | required | E1, E2, E3; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-PTC-3 | Linux (WSL) | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-PTC-3 | Windows | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-PTC-4 | Linux (WSL) | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-PTC-4 | Windows | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-UICONV-4 | Linux (WSL) | acceptance | required | E1, E2, E5; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-UICONV-4 | Windows | acceptance | required | E1, E2, E5; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-SDK-2 | Linux (WSL) | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-SDK-2 | Windows | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-BOOT-4 | Linux (WSL) | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-BOOT-4 | Windows | acceptance | required | E1, E2; none | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-BUNDLE-5 | Linux (WSL) | acceptance | required | E6; owner-runtime-key | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
+| DH-E-UTIL-1 | Linux (WSL) | acceptance | required | E6; owner-runtime-key | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-wsl-3285f66.txt) |
+| DH-E-UTIL-1 | Windows | acceptance | required | E6; owner-runtime-key | 3285f66 | not run (entry refused) | [run record](runs/DH-S-39-s39-73-win-3285f66.txt) |
 | DH-E-CONNECT-1 | Linux (WSL) | acceptance | required | E5; claude-session | | not run (entry refused) | |
 | DH-E-CONNECT-1 | Windows | acceptance | required | E5; claude-session | | not run (entry refused) | |
 | DH-E-CONNECT-5 | Linux (WSL) | acceptance | required | E6; claude-session | | not run (entry refused) | |
@@ -206,9 +253,17 @@ See "Environment inventory (E1..E7)".
 - `go test ./acceptance/` and `go test -race -run 'TestS39|TestSplit' ./acceptance/` in `tools/harness-gate` (`GOWORK=off`): ok.
 - `go test -run 'TestS32|TestS39' .` in `tools/harness-gate`: ok.
 - `go vet` (default tags and `-tags=replay,scenario,bench`) on `. ./acceptance/`: exit 0.
+- Stage 7.3: `go test -run TestS39 ./closure/` in `tools/harness-gate` (`GOWORK=off`): ok;
+  `go test -run 'TestRecordedFollowsEnablingTable|TestGatedProfiles' ./internal/boot/profile/` in
+  `src/harness`: ok; `go vet ./closure/`: exit 0.
+- Stage 7.3 runs: `harness-gate acceptance --story harness:DSH-M4 --stage DH-S-39 --lane win|wsl
+  --scenario DH-E-TOOLS-2,DH-E-TOOLS-3,DH-E-TOOLS-4,DH-E-CLI-3,DH-E-STORAGE-3,DH-E-JOBS-1,DH-E-PTC-2,DH-E-PTC-3,DH-E-PTC-4,DH-E-UICONV-4,DH-E-SDK-2,DH-E-BOOT-4,DH-E-BUNDLE-5,DH-E-UTIL-1
+  --run s39-73-<lane>-3285f66`: exit 1 at gate entry (records under `runs/`).
 
 ### Run identifiers
-None: the entry refuses every scored run.
+Stage 7.3 attempts at `3285f66`: `s39-73-win-3285f66` (sha256 `1674c5506c90f0ad6543d5ce0bf7ed7c54aa3080c59f809372997e80169f011c`)
+and `s39-73-wsl-3285f66` (sha256 `5416ad29c4338519a6f8477fef02535c0e469964fc72dcf9b890771105781ea5`),
+credential kind `none` (no scenario started). Neither is a scored run.
 
 ### Results
 No row has run. 70 Linux and Windows halves read `not run (entry refused)`; 5 macOS rows read
@@ -226,3 +281,11 @@ None: nothing ran.
 - The operator-owned E1 and E3..E7 values in the inventory, and the lab runner labels.
 - The `dsh-m4-acceptance` environment variables for the TEC-3 endpoints (operator).
 - Human review of the keychain and TLS-trust probes (`acceptance/dhs39probe.go`).
+- Stage 7.3: the scenario tests indexed `authored: DH-S-39` for DH-E-TOOLS-2, -4, DH-E-CLI-3, DH-E-JOBS-1,
+  DH-E-PTC-2, -3, -4, DH-E-BOOT-4 and DH-E-BUNDLE-5 do not exist yet; the runner's preflight would refuse
+  those rows even past the entry.
+- Stage 7.3: the DH-S-36 record's table parse error (line 23) stops the entry gate before it reads any
+  state; it is DH-S-36's to fix.
+- `main` at `3285f66`: the `tools/harness-gate` root and `acceptance` test packages do not build
+  (`acceptance.CleanVMEnv` undefined in `s39run_test.go` and `acceptance/dhs39_test.go` after its rename to
+  `CleanVMEnvFor`), and `closure.TestM4StageEntriesMatchImpl` fails on DH-S-35; both predate Stage 7.3.
