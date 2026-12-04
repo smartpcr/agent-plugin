@@ -187,6 +187,14 @@ Notes:
     journal stays nil. In danger-full-access the model's command answered `host.status`, `launch.open`
     and `host.stop`, exchanged the launch token for a cookie, opened the host process, and registered a
     scheduled task and a COM server.
+  - Rerun on 2026-12-04, after #504, #507 and #510 merged: both danger-full-access runs pass (residual risk,
+    DH-ADR-HOST-12). In the confined runs the control socket, the exchange and both posts are refused, and
+    the Windows host process, job break-away and COM server are denied. Every confined run still fails:
+    `dsh sandbox status` prints no peer rule (nothing outside `host/listen` reads `PeerRule()`), and
+    `dsh tool call web_fetch` under `fetchApproval: always` returned without a pending approval (exit 0;
+    exit 3 under network-denied). On Linux, bwrap leaves the home's `secrets/` and `run/` listable and
+    `dsh.db` readable, and the result does not list `secret-read` or `harness-home`. On Windows, `dsh.db`
+    is readable and the partial result omits `harness-home`.
 
 ## Stage 7.3: tools, jobs, workflows, clients and proxy (39.7 .. 39.15)
 
