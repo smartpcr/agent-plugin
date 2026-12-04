@@ -36,10 +36,10 @@
 | What is absent | No jobs registry, schedule, goal or plan mode (`internal/delegate` holds only `subagent`); no tool endpoint, call token or `dsh tool` (`internal/cli` has no `toolcmd`); no pseudo-terminal, terminal session or Seatbelt/restricted-token backend (`world/sandbox/local/platform_other.go`, `platform_windows.go` report no backend); no SSH; no MCP, web, plugin, office, ACP or Python client; no compaction or skills (`internal/context` holds `instructions`, `request`); no keychain; `src/harness/go.mod` has no pty, SSH, keychain, MCP or OTLP module and `git grep -i fts5` finds nothing |
 | What M4 adds | The 170 P1 deliverables of DH-S-23..DH-S-47 (plus 3 pulled forward: TOOLS-6, UISIDE-9 from P2; DH-D-CORDIS-10 in `src/go`): more providers, compaction, skills, jobs, the tool command line, terminals, the macOS and Windows sandboxes, SSH, subagents, schedules, goals, plan mode, workflows, MCP, web access, plugins, keychain, office documents, ACP, the Python SDK, admin commands, the full web UI, a signed release, a documentation website and the known-limits pages |
 | What M4 proves | Build stages close on gate rows (in-process, golden, ephemeral services) and their guarded batches (23.14, 27.8, 27.9, 28.3, 30.8, 34.9, 35.7, 38.4, 42.8, 43.9, 46.7). Three acceptance stages run real-environment scenarios: DH-S-32 (17 scenarios, Linux, real model), DH-S-39 (44 scenarios, three OSes, external programs), DH-S-48 (40 scenarios, real browsers, the signed candidate) |
-| What M4 enables | **The first signed public release** (impl.md sec. 3.3): each feature may be enabled on the platforms its scenarios passed on. Still disabled at M4: vendor-account sign-in (`DH-E-HUMAN-4`, S51), the host-status update path (`DH-E-WEBAPP-3`, S50), H-15..H-18 and H-20, the P1 parts proven only with P2 work (`DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2`), `isolation: worktree` (`DH-E-SUBAGENT-7`, 54.7) |
+| What M4 enables | **The first signed public release** (impl.md sec. 3.3): each feature may be enabled on the platforms its scenarios passed on. Still disabled at M4: the host-status update path (`DH-E-WEBAPP-3`, S50), H-15..H-18 and H-20, the P1 parts proven only with P2 work (`DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2`), `isolation: worktree` (`DH-E-SUBAGENT-7`, 54.7). Vendor-account sign-in is not disabled but withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41): model providers arrive authenticated, so there is nothing to enable |
 | Entry prerequisite | M3 reached (DH-S-22 closed). **Today it is not**: the M3 story ended with "M3 reached: no" because step 22.12 (Firefox `manual`, Safari `not run`) stays open (M3 tech-spec M3-DOD-7, M3-DEC-2), and `test/harness/acceptance-index.yaml` still reads `built-through: DH-S-11` (R-01) |
 | Owner decisions in force | `platforms-windows-wsl` (gate lanes Windows native and Linux under WSL), **`macos-return-stage` (macOS out of scope for the whole `dsh` story, never recorded as pass or skip)**, `models-signed-in-claude-copilot` (real-model checks only on the signed-in Claude Code or Copilot route; no API key), `go-floor-1-27-4`; DH-ADR-8 (scripts call tools through `dsh tool call`), DH-ADR-12 (several processes on one home), DH-ADR-13 (plugins from local directories only), DH-ADR-20 (operator-installed LibreOffice), DH-ADR-21 (composer island, attachments as chips), DH-ADR-29 (only `workflow` may hand its token to a job -- that form is PTC-6, P2; at M4 every token dies with its foreground hosting call), DH-ADR-34 (plan mode enforced) |
-| Tension the operator must settle | Four M4 obligations collide with owner decisions or with items still open in design.md sec. 9.3: the macOS rows (Q `m4-macos-scope`), key-authenticated providers and the vendor account under "no API key" (Q `m4-provider-credentials`), code-signing certificates and website hosting (Q `m4-signing-hosting`), and entry while M3 is not reached (Q `m4-entry`). Sec. 8 lists them; the Test & Environment Contract states how each row behaves under each answer |
+| Tension the operator must settle | Four M4 obligations collide with owner decisions or with items still open in design.md sec. 9.3: the macOS rows (Q `m4-macos-scope`), key-authenticated providers under "no API key" (Q `m4-provider-credentials`), code-signing certificates and website hosting (Q `m4-signing-hosting`), and entry while M3 is not reached (Q `m4-entry`). Sec. 8 lists them; the Test & Environment Contract states how each row behaves under each answer |
 
 ---
 
@@ -61,7 +61,7 @@
 | [DH-S-32](../../harness/impl.md#dh-s-32) | Acceptance of the core at parity (Linux) | none | -- | 17 scenarios (TC-40..TC-43) |
 | [DH-S-33](../../harness/impl.md#dh-s-33) | MCP servers and web access | CONNECT-1, CONNECT-2, TOOLS-6 (P2, pulled forward), CONNECT-3, CONNECT-6, CONNECT-7 | none | TC-18, TC-19 |
 | [DH-S-34](../../harness/impl.md#dh-s-34) | Plugin processes | EXT-1..EXT-6, BOOT-9; closes H-9 (HOST-10), H-12 (CONTEXT-8) | 34.9 `DH-E-BOOT-3` | TC-20; 34.9 |
-| [DH-S-35](../../harness/impl.md#dh-s-35) | Keychain, vendor account, vendor services | HUMAN-8, HUMAN-9, LLM-5, CONNECT-8, HOST-5, HUMAN-10 (held open H-15) | 35.7 `DH-E-STORE-5`, `DH-E-HUMAN-3`, `DH-E-LLM-6` | TC-21, TC-22; 35.7 |
+| [DH-S-35](../../harness/impl.md#dh-s-35) | Keychain, vendor services | HUMAN-8, HUMAN-9, LLM-5, CONNECT-8, HOST-5, HUMAN-10 (held open H-15) | 35.7 `DH-E-STORE-5`, `DH-E-HUMAN-3`, `DH-E-LLM-6` | TC-21, TC-22; 35.7 |
 | [DH-S-36](../../harness/impl.md#dh-s-36) | Office documents | MEDIA-1..MEDIA-4; closes H-11 (CONTEXT-8) | none | TC-23 |
 | [DH-S-37](../../harness/impl.md#dh-s-37) | ACP, Python SDK, protocol reference | SDK-9, SDK-10, PYSDK-1..PYSDK-4, BUNDLE-9, BUNDLE-8 | none | TC-24, TC-25 |
 | [DH-S-38](../../harness/impl.md#dh-s-38) | Admin commands, cleanup watchdog | CORDIS-10 (`src/go`), BOOT-8, CLI-7 | 38.4 `DH-E-CLI-4` | TC-26; 38.4 |
@@ -73,7 +73,7 @@
 | [DH-S-44](../../harness/impl.md#dh-s-44) | Work views | UIWORK-1, -4, -5, -6 (held open H-18), -7, -8, -9, -10 | none | TC-33 |
 | [DH-S-45](../../harness/impl.md#dh-s-45) | The web product at parity | WEBAPP-3, -4, -5, -7, -8 | none | TC-34, TC-35 |
 | [DH-S-46](../../harness/impl.md#dh-s-46) | Website, signed release, operator lifecycle | TOOLCHAIN-7, -8, -9, -6, ELECTRONBUILDER-1 (46.5 macOS, 46.6 Windows) | 46.7 `DH-E-ELECTRONBUILDER-2` | TC-36, TC-37; 46.7 |
-| [DH-S-47](../../harness/impl.md#dh-s-47) | Known limits of the core areas | TOOLCHAIN-10 (178 carried rows: 45 platform limits, 133 scope boundaries) | none | TC-38 |
+| [DH-S-47](../../harness/impl.md#dh-s-47) | Known limits of the core areas | TOOLCHAIN-10 (177 carried rows: 44 platform limits, 133 scope boundaries) | none | TC-38 |
 | [DH-S-48](../../harness/impl.md#dh-s-48) | Acceptance of the UI at parity and of the release candidate | none | -- | 40 scenarios (TC-53..TC-58) |
 
 The milestone is reached only when DH-S-48 is closed, which needs DH-S-39, DH-S-46
@@ -112,10 +112,11 @@ is unreachable in the M4 binary (sec. 7, INV-14).
   (SUBAGENT-10), SDK children and external runtimes (SUBAGENT-7/-8, S52), the
   background workflow form (PTC-6), a model-attached plugin (BOOT-10), language
   servers, connectors and protected-MCP account linking (CONNECT-4, -5, -9),
-  `dsh update` (CLI-8), uploads and analytics (S50), cloud sign-ins (S51).
+  `dsh update` (CLI-8), uploads and analytics (S50), cloud-platform model credentials (S51).
 - Scenarios authored in M4 whose run is placed later by impl.md sec. 7.5:
   `DH-E-SUBAGENT-2` and `DH-E-CONNECT-2` (S58), `DH-E-SUBAGENT-7` (54.7),
-  `DH-E-CONNECT-3`, `DH-E-EXT-3`, `DH-E-UISET-5` (52.14), `DH-E-HUMAN-4` (S51),
+  `DH-E-CONNECT-3`, `DH-E-EXT-3`, `DH-E-UISET-5` (52.14), `DH-E-HUMAN-4` (withdrawn by
+  [DH-ADR-41](../../harness/design.md#dh-adr-41); never run),
   `DH-E-WEBAPP-3` (50.9), `DH-E-UISET-2`, `DH-E-UIWORK-2`, `DH-E-UISIDE-4` (S58).
 - A plugin registry (DH-ADR-13), bundled office software (DH-ADR-20), a desktop
   application (DH-ADR-18), an embedded script interpreter (DH-ADR-8).
@@ -144,7 +145,7 @@ Names are taken from the tree at the start of the story (`src/harness/internal/.
 | `world/subprocess`, `world/shellexec/{bash,pwsh,env,tools}`, `world/sandbox/{launch,local,policy}`, `world/fs` | The one spawn helper, owners and kill, Linux bwrap and Landlock, policy resolver, file tools | C112..C115 add pty, screen, terminal sessions and persistent shells; C116/C117 add the Seatbelt and restricted-token backends behind the existing backend seat; C119/C120 add the SSH world as a provider of the same seams |
 | `delegate/subagent` (`manager.go`, `subagent.go`) | The delegation seam of M1 (SUBAGENT-1) with three deferred tests | C121..C125 add lineage, limits, in-process children, messaging, tools, the team board |
 | `context/{instructions,request}` | Instruction discovery and the request pipeline | C101..C107 add the clock, mentions, compaction, pruning, `/compact`, skills and the skill tool |
-| `human/{approval,command,permission,question,secret}` | Approvals, grants, questions, the owner-only secret file | C136 puts a keychain key in front of `human/secret`; C137 account and identity; C141 feedback |
+| `human/{approval,command,permission,question,secret}` | Approvals, grants, questions, the owner-only secret file | C136 puts a keychain key in front of `human/secret`; C137 installation identity; C141 feedback |
 | `host/{web,access,stream,conversation,routes/sessions,routes/workspaces,inventory,listen,auth,launch}` | The M3 host plane | C150 adds the jobs/settings, terminal and files routes, the WebSocket and principal policies; `host/inventory` lists plugins (H-9) |
 | `ui/*` (M3 C66..C84) | Chat, transcript, tool cards, interactions, nav, kit, theme | C151..C157 add the island composer, completion, pickers, side panel, previews, settings, work views, first run |
 | `wire/{stdio,sdkserver,protoschema}` | The SDK server and the schema of `src/sdk/protocol` | C143 adds `acpwire`/`acpserver`; C144 the protocol reference and TypeScript client; `wire/plugin` (C133, C134) is the plugin protocol host |
@@ -221,7 +222,8 @@ cmd/dsh  (one binary; tool-endpoint client; `dsh ssh install`; `dsh sandbox prep
  |                   shellexec/tools (C115)  sandbox/local (+darwin C116, +windows C117)
  |                   sandbox/winacl (NEW, C117)  ssh ssh/helper (NEW, C119 C120)  fs (C97 C98)
  |
- +-- human/ -------- secret/keychain authz (NEW, C136)  account identity (NEW, C137)  feedback (NEW, C141)
+ +-- human/ -------- secret/keychain (NEW, C136)  identity (NEW, C137)  feedback (NEW, C141)
+ |                   authz, account: removed by 35.8 (DH-ADR-41)
  |
  +-- session/ ------ store (C91)  search (NEW, C92)  query/tools (C93)  transcript (NEW, C94)
  +-- storage/ ------ attachments (C88)  retention (C95)
@@ -322,9 +324,9 @@ schedules are claimed per occurrence and sent only by a process that can write t
 | C133 | Plugin manifest and protocol | `wire/plugin/manifest`, `wire/plugin/proto`, `wire/plugin/kit` | EXT-1, EXT-2 | `Manifest`, `Inspect`; protocol v1 structs; host-side session | extensions.md |
 | C134 | Plugin host | `wire/plugin`, `wire/plugin/host`, `wire/plugin/entry` | EXT-3..EXT-6 | Capability gate and grant record; `Run`; `plugin.StateChanged`; plugin tools, skills, MCP entries | extensions.md |
 | C135 | Plugin manager | `boot/plugins`, `boot/plugins/tool` | BOOT-9 | `List`, `Add` from a local directory (DH-ADR-13); approved copy | boot.md |
-| C136 | Keychain | `human/secret/keychain`, `human/authz` | HUMAN-8 | Wrap `human/secret` with a keychain key; `authz.Service`, `Revoke` | interaction-credentials.md |
-| C137 | Account and identity | `human/account`, `human/identity` | HUMAN-9 | Vendor sign-in, `Authorizer`, `kv` namespace | interaction-credentials.md |
-| C138 | Vendor provider | `llm/provider/deepseek` | LLM-5 | Account route and request header record | llm.md |
+| C136 | Keychain | `human/secret/keychain` | HUMAN-8 | Wrap `human/secret` with a keychain key. The sign-in part (`human/authz`, `authz.Service`, `Revoke`) was withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41) and is removed by 35.8 | interaction-credentials.md |
+| C137 | Installation identity | `human/identity` | HUMAN-9 | Opt-in installation identifier in a `kv` namespace. The sign-in part (`human/account`, vendor sign-in, `Authorizer`) was withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41) and is removed by 35.8 | interaction-credentials.md |
+| C138 | Vendor provider | `llm/provider/deepseek` | LLM-5 | API-key route with listing and gate, images, and the request header record. The account route was withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41) and is removed by 35.8 | llm.md |
 | C139 | Vendor services | `connect/web/deepseekapi` | CONNECT-8 | Rate-limited vendor operations | mcp-lsp-web-connector.md |
 | C140 | OTLP exporter | `host/telemetry/otlplog` | HOST-5 | `Emit`, `OnBatch`, `Outcome`; no default destination | host-telemetry.md |
 | C141 | Feedback | `human/feedback` | HUMAN-10 (held H-15) | Record, withdraw, rate, list; per-item versions | interaction-credentials.md |
@@ -341,12 +343,12 @@ schedules are claimed per occurrence and sent only by a process that can write t
 | C152 | Chat at parity | `ui/chat` (+ Lexical island) | UICHAT-2..5, -7, -8 | Composer island, completion menus, chips, `usertext` view (H-8) | ui-chat.md |
 | C153 | Conversation at parity | `ui/transcript`, `ui/toolcards` | UICONV-5, -7, -8 | Cards and transcript parity | ui-conversation.md |
 | C154 | Sidebar and side panel | `ui/side*` (*proposed*) + xterm island | UISIDE-2..7, -9 | Files, previews, terminals, session panel (H-20) | ui-sidebar-workspace.md |
-| C155 | Settings pages | `ui/settings`, `ui/accountpage`, `ui/skillui` | UISET-1..4, -6..9 | Settings, providers, plugins, permissions, skills, connections (H-16, H-17) | ui-settings-plugins.md |
+| C155 | Settings pages | `ui/settings`, `ui/skillui` (`ui/accountpage` withdrawn by DH-ADR-41) | UISET-1..4, -6..9 | Settings, providers, plugins, permissions, skills, connections (H-16, H-17) | ui-settings-plugins.md |
 | C156 | Work views | `ui/work`, `ui/work/board` | UIWORK-1, -4..-10 | Jobs, tree, board, schedules, goals, workflow node (H-18) | ui-work.md |
 | C157 | Web product | `ui/*`, `host/web` | WEBAPP-3, -4, -5, -7, -8 | First run, product shell at parity | app-web.md |
 | C158 | Catalogues and website | `src/harness/tools/catalog`, website (Hugo) | TOOLCHAIN-7, TOOLCHAIN-8 | Generate catalogues from running registries; build the site | build-test-toolchain.md |
 | C159 | Release and operator guide | `tools/goreleaser`, `.github/workflows/release.yml`, docs | TOOLCHAIN-6, TOOLCHAIN-9, ELECTRONBUILDER-1 | Signed archives, checksums, notarisation (46.5), Windows signing (46.6), operator lifecycle | build-test-toolchain.md |
-| C160 | Known limits and closure records | `docs/harness/limits/*` (*proposed*), `test/harness/acceptance-index.yaml` | TOOLCHAIN-10 | 178 carried rows as pages; per-stage closure records | build-test-toolchain.md |
+| C160 | Known limits and closure records | `docs/harness/limits/*` (*proposed*), `test/harness/acceptance-index.yaml` | TOOLCHAIN-10 | 177 carried rows as pages; per-stage closure records | build-test-toolchain.md |
 
 ### 3.4 Boundary rules (enforced by `archtest` gate rows, TC-39)
 
@@ -389,7 +391,7 @@ the full schema and its migration.
 
 | Entity | Kind / home | Key fields | Owner | Notes |
 |---|---|---|---|---|
-| RouteCatalogueEntry | in-memory, from `llm` config | `route_id` (exact), `wire`, `model`, `window_tokens`, `image_budget`, `price`, `auth` (`key` \| `client-session` \| `account`) | C87, C138 | Exact-id lookup only (H-2); `auth=key` secret read through C136 |
+| RouteCatalogueEntry | in-memory, from `llm` config | `route_id` (exact), `wire`, `model`, `window_tokens`, `image_budget`, `price`, `auth` (`key` \| `client-session`; `account` withdrawn by DH-ADR-41) | C87, C138 | Exact-id lookup only (H-2); `auth=key` secret read through C136 |
 | AdmittedImage | blob + attachment row | `blob_sha256`, `media_type`, `width`, `height`, `downscaled_from`, `session_id` | C88 | Decoded once; reference counted by C95 |
 | ForkLineage | session header | `session_id`, `forked_from`, `prefix_seq`, `inherited_count` | C90, C122 | Child sessions fork from a stored prefix |
 | LogOnlyRequest | store table | `request_id`, `session_id`, `kind`, `payload`, `requested_by_pid`, `applied_seq` (null until applied) | C91 | Applied exactly once by the lease holder (`DH-E-STORE-5`) |
@@ -436,7 +438,7 @@ the full schema and its migration.
 | PluginApprovedCopy | home directory | `plugin_id`, `source_dir`, `manifest_sha256`, `copy_path`, `approved_at` | C135 | Runs from the copy, never from the source (DH-ADR-13) |
 | PluginGrant | grant record | `plugin_id`, `capabilities[]`, `granted_by`, `scope` | C134 | `plugin.StateChanged` on each change |
 | KeychainWrappedSecret | secret file + keychain item | `name`, `ciphertext`, `keychain_service`, `keychain_account` | C136 | Plain secret never in a child env or log (`DH-E-HUMAN-3`) |
-| AccountState | `kv` namespace | `vendor`, `account_id`, `grant_ref`, `signed_in_at` | C137 | Sign-out revokes at the vendor |
+| AccountState | -- | -- | C137 | Withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41): the vendor-account sign-in state; removed by 35.8 |
 | FeedbackItem | fold | `item_id`, `session_id`, `rating`, `text`, `version`, `withdrawn` | C141 | Local only at M4 (H-15) |
 | OtlpBatchOutcome | in-memory + diag | `seq_from`, `seq_to`, `count`, `status` | C140 | No destination unless configured |
 | SettingsLayer | file per layer | `layer` (`default`, `user`, `workspace`, `session`), `version`, `values` | C150, C155 | Edit uses compare-and-set on `version` |
@@ -805,7 +807,7 @@ manual checklist of the S48 run, executed on an operator machine. Safari is macO
 | `service:libreoffice` | Operator-installed LibreOffice (DH-ADR-20, E4) | `soffice --version` | S39 office scenarios |
 | `service:mcp-servers` | Operator-installed third-party MCP servers listed in E4 | each starts and lists tools | S39 |
 | `service:os-keychain` | The lane user's real keychain (Windows Credential Manager; Secret Service on Linux requires a session bus in WSL) | write/read/delete a probe item | 35.7 `DH-E-HUMAN-3` |
-| `service:vendor-account` | Vendor test account (E6) -- **conflicts with `models-signed-in-claude-copilot`**, Q `m4-provider-credentials` | sign-in probe | 35.7 `DH-E-LLM-6`, LLM-4/-5 real runs |
+| `service:vendor-key` | Vendor API key supplied at run time to the secret store (E6), never committed (was `service:vendor-account`; its sign-in probe was withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41)) -- **conflicts with `models-signed-in-claude-copilot`**, Q `m4-provider-credentials` | one listing request on route `deepseek-official` | 35.7 `DH-E-LLM-6`, LLM-4/-5 real runs |
 | `service:acp-client` | An ACP-speaking editor or the reference client (E7) | `initialize` round trip | S39 ACP scenarios |
 | `service:python-runtime` | CPython 3 with `pip` on the lane (E7) | `python -m pip --version` | PYSDK scenarios |
 | `service:clean-vm` | Fresh Windows / Linux VM without Go (E7) | no `go` on PATH | 46.7, install scenarios |
@@ -839,7 +841,7 @@ manual checklist of the S48 run, executed on an operator machine. Safari is macO
 | TC-18 | MCP fleet, disclosure (CONNECT-1/2/3, TOOLS-6) | `service:stub-mcp` | built in `testkit` | gate |
 | TC-19 | Web access and guard (CONNECT-6/7) | `service:loopback-http` + in-process (address classifier) | `httptest` | gate |
 | TC-20 | Plugins (EXT-1..6, BOOT-9; H-9, H-12) | `service:stub-plugin` + `service:tempfs` | built in `testkit` | gate; 34.9 guarded |
-| TC-21 | Keychain, account, vendor driver and services (HUMAN-8/9, LLM-5, CONNECT-8) | in-process (fake keychain, fake vendor via `service:loopback-http`); real: `service:os-keychain`, `service:vendor-account` | real ones only in 35.7 | gate; 35.7 guarded |
+| TC-21 | Keychain, installation identity, vendor driver and services (HUMAN-8/9, LLM-5, CONNECT-8) | in-process (fake keychain, fake vendor via `service:loopback-http`); real: `service:os-keychain`, `service:vendor-key` | real ones only in 35.7 | gate; 35.7 guarded |
 | TC-22 | OTLP export, feedback (HOST-5, HUMAN-10) | `service:otlp-sink` + `service:sqlite-embedded` | `httptest` | gate |
 | TC-23 | Office (MEDIA-1..4; H-11) | `service:fake-soffice` on gate; `service:libreoffice` in S39 | see TEC-2/TEC-3 | gate; acceptance |
 | TC-24 | ACP, protocol reference, TS client (SDK-9/10) | in-process (ACP pipes) + `golden` (reference Markdown, generated TS) | none | gate |
@@ -856,7 +858,7 @@ manual checklist of the S48 run, executed on an operator machine. Safari is macO
 | TC-35 | Web product at parity (WEBAPP-7/8) | gate: `golden` (shell HTML, CSP header); browser-lane: `service:chromium` (CSP-violation-free load, recorder evidence) | as TC-28 | gate + browser-lane |
 | TC-36 | Catalogues and website build (TOOLCHAIN-7/8) | `golden` (catalogues equal the binary) + `service:go-toolchain` | Hugo run in tools module | gate; publication = `service:website-host` |
 | TC-37 | Release, signing, operator guide (TOOLCHAIN-6/9, ELECTRONBUILDER-1) | `service:go-toolchain` (unsigned rehearsal) on gate; `service:signing-identity`, `service:clean-vm` for 46.5/46.6/46.7 | provided | gate (rehearsal); 46.7 guarded |
-| TC-38 | Known-limits pages (TOOLCHAIN-10, 178 rows) | `golden` + `tools/harness-trace` link check | none | gate |
+| TC-38 | Known-limits pages (TOOLCHAIN-10, 177 rows) | `golden` + `tools/harness-trace` link check | none | gate |
 | TC-39 | Boundary rules, `CGO_ENABLED=0` cross-build (INV-13, sec. 3.4) | in-process (archtest) + `service:go-toolchain` | lane Go | gate |
 | TC-40..TC-43 | DH-S-32: 17 Linux scenarios (LLM-2, -4, VIEW-3, CONTEXT-1/3/4/5, UTIL-4, PTC-5, UICONV-5, JOBS-3, -4, SUBAGENT-1, -2, -6, -3, PTC-1) | `service:linux-wsl` + `service:model-route-claude-code` or `-copilot`; LLM-4 per Q `m4-provider-credentials` | provided | acceptance |
 | TC-44..TC-52 | DH-S-39: 44 scenarios, E1..E7 (39.1..39.20) | `service:windows-host`, `service:linux-wsl`, plus per scenario `ssh-scratch-account`, `libreoffice`, `mcp-servers`, `os-keychain`, `acp-client`, `python-runtime`, `clean-vm`; macOS rows out of scope | provided, preflighted | acceptance |
@@ -890,7 +892,7 @@ manual checklist of the S48 run, executed on an operator machine. Safari is macO
 |---|---|---|---|
 | R-01 | M3 not reached (22.12 open) and `built-through: DH-S-11` | Strictly, M4 has no entry | Q `m4-entry`; recommended: build M4 stages, but DH-S-48 cannot close before 22.12 does |
 | R-02 | `macos-return-stage` vs SANDBOX-5, darwin pty, 46.5 notarisation, Safari, three-OS 27.8 | M4 "reached" undefinable as written | Q `m4-macos-scope`; rows recorded "out of scope" (INV-15) |
-| R-03 | `models-signed-in-claude-copilot` vs key providers (LLM-4), vendor account (HUMAN-9, LLM-5/6, CONNECT-8), E1 "API key" | Real-run proof impossible without a key or account | Q `m4-provider-credentials`; gate proof stays `service:loopback-http` |
+| R-03 | `models-signed-in-claude-copilot` vs key providers (LLM-4), the vendor key route (LLM-5/6, CONNECT-8), E1 "API key" | Real-run proof impossible without a key | Q `m4-provider-credentials`; gate proof stays `service:loopback-http` |
 | R-04 | Signing certificates and website hosting open (design.md sec. 9.3) | 46.5, 46.6 and publication cannot tick; no signed release | Q `m4-signing-hosting` |
 | R-05 | Endpoint reachability from each sandbox backend unproven (Windows Unix socket open) | `dsh tool` fails inside the sandbox | Loopback fallback designed in C109; TC-12 proves on the native lane |
 | R-06 | pty and keychain modules without cgo unproven (F-3) | Release build breaks | TC-39 cross-build is the first gate row of S27 and S35 |

@@ -11,11 +11,11 @@
 | **Upstream packages** | 13: `interaction` (5), `credentials` (3), `account` (2), `identity` (1), `feedback` (2) |
 | **Serves outcomes** | [DH-O-7](../design.md#dh-o-7), [DH-O-13](../design.md#dh-o-13), [DH-O-14](../design.md#dh-o-14); also [DH-O-6](../design.md#dh-o-6), [DH-O-8](../design.md#dh-o-8), [DH-O-12](../design.md#dh-o-12), [DH-O-4](../design.md#dh-o-4) |
 | **Depends on areas** | A01 and A05 (event registration, append, flush, resume closers, the lock helper), A02 (agent, `Send`), A03 (stage 4 of the pipeline, tool declaration, prompt context), A04 (routes that name a credential), A06 (session upload, projections, `Visibility`), A07 (`kv`, home layout, settings form), A08 (path canonicalisation, durable file write), A09 (child environment), A10 (sandbox mode, write roots, secret mask), A18 (off-switch), A19 and A20 (routes, SDK and ACP methods, peers), A23 (`schema`, `egress`, `watch`), A24 (commands), C4 and C7 (views) |
-| **Priority** | P0 for the registry, approvals and the secret type and store: without them every `Ask` is "no" and no provider has a key. P1 for grants, presets, questions, commands, keychain, account, feedback |
+| **Priority** | P0 for the registry, approvals and the secret type and store: without them every `Ask` is "no" and no provider has a key. P1 for grants, presets, questions, commands, keychain, identity, feedback |
 
 ## 1. Purpose
 
-This area is every place where the harness needs a person, or needs to know who or what it is acting for. A person approves an action a static rule cannot decide, answers a question the model asks, runs a command that must not cost a model turn, hands over a key or signs in, and may choose to send feedback. Without this area nothing could be approved (so every guarded action would be refused), no model provider could be authenticated, and nothing would stand between "the user typed a remark" and "the whole session was uploaded".
+This area is every place where the harness needs a person, or needs to know who or what it is acting for. A person approves an action a static rule cannot decide, answers a question the model asks, runs a command that must not cost a model turn, hands over a key, and may choose to send feedback. Without this area nothing could be approved (so every guarded action would be refused), no model provider could get its API key, and nothing would stand between "the user typed a remark" and "the whole session was uploaded". Model providers arrive authenticated ([DH-ADR-41](../design.md#dh-adr-41)): this area stores keys, and never asks a person to sign in to a model vendor.
 
 Three pieces here are shared by other areas and are specified once: the **interaction registry**, the rule for **who may answer** when several clients are connected, and **session grants** ([DH-ADR-16](../design.md#dh-adr-16)). The rule that binds all of it is [DH-O-7](../design.md#dh-o-7): with nobody to ask, the answer is no.
 
@@ -23,7 +23,7 @@ Three pieces here are shared by other areas and are specified once: the **intera
 
 | Term | What it is | Why it exists |
 |---|---|---|
-| **Interaction** | One pending thing a person must settle, held in the host: an approval, a question, a sign-in prompt or a consent. It has an id, an audience, a payload and exactly one settlement. | One set of rules (answered once, fail closed, late answers ignored) for every kind and every client. |
+| **Interaction** | One pending thing a person must settle, held in the host: an approval, a question or a consent. It has an id, an audience, a payload and exactly one settlement. | One set of rules (answered once, fail closed, late answers ignored) for every kind and every client. |
 | **Channel, answerer** | A channel is one kind of route to a decision maker: `ui` (browser tabs), `sdk`, `acp`, `cli`. An answerer is the component a carrier registers for its channel; it shows an interaction and brings back the answer. | The registry must not know HTTP, JSON-RPC or a terminal. |
 | **Binding** | The fact "this agent's interactions go to this channel and this peer". An agent has at most one. | Decides who answers when a browser and an SDK program are both connected. |
 | **Actor** | Who settled something: principal, channel and peer, taken from the admitted connection. | An audit record without it cannot say who approved. |
@@ -33,9 +33,8 @@ Three pieces here are shared by other areas and are specified once: the **intera
 | **Session grant** | An owner's standing yes for one subject scope, held in memory for one live agent, logged, listed and revocable. | Fewer repeated prompts without a rule that outlives the work. |
 | **Permission preset** | A named pair: sandbox mode and approval policy. | One "Permissions" choice for a person; the two mechanisms keep their own values. |
 | **Human command** | `/name input` typed by a person; it runs host code against one agent and never becomes a model message. | Direct control that costs no model turn. |
-| **Credential reference, record** | A reference is the name of one secret value (`DEEPSEEK_API_KEY`). A record is a structured credential one component owns under `<owner>/<id>`, such as a sign-in grant. | Configuration names a secret without holding it; a token document has no environment-variable form. |
+| **Credential reference, record** | A reference is the name of one secret value (`DEEPSEEK_API_KEY`). A record is a structured credential one component owns under `<owner>/<id>`, such as an MCP server's client registration (A15). | Configuration names a secret without holding it; a token document has no environment-variable form. |
 | **Secret value, lease** | The value type whose every printed form is `[redacted]`. A lease is one acquired value plus a signal that fires when it is revoked. | A value cannot leak by formatting; in-flight work ends when the credential goes. |
-| **Authorisation flow** | Code that obtains a record by talking to a person (open a page, paste a code). | Some credentials can only be obtained, not configured. |
 | **Anonymous identifier** | One random UUID per harness home. | Lets a collector group what one installation chose to send. |
 
 Ownership and access differ here as elsewhere. A session's agent **owns** its grants and its pending interactions: they end with it. An answerer has **access** to settle an interaction; it owns nothing. The credential store **owns** secret values; a route that names a reference has access for one request.
@@ -95,9 +94,9 @@ Ownership and access differ here as elsewhere. A session's agent **owns** its gr
 | `2026-09-19-timed-user-question-two-settlements` | A timeout returns "pending"; a late answer is a user message | keep; change the claim stream | The host owns one deadline and a hold, so no claim protocol is needed | [HUMAN-7](#dh-adr-human-7) |
 | `2026-07-30-credential-boundaries-and-atomic-registration` | The stored document is never loaded into the environment; the gap against the model is stated | keep, and close part of the gap | The keychain it names as "the real answer" is built | [HUMAN-9](#dh-adr-human-9) |
 | `2026-10-09-stored-credential-precedence` | A stored value wins over the environment for every provider | keep | One precedence; a save always takes effect | [HUMAN-9](#dh-adr-human-9) |
-| `2026-08-13-credential-records-and-authorization-flows` | Records under `<owner>/<id>`; flows own the write; prompts travel with the request | keep, change two parts | Prompts become registry items so a reload re-attaches; a flow can declare revocation | [HUMAN-10](#dh-adr-human-10) |
-| `2026-09-14-deepseek-account-login` | System-browser sign-in, local cancel is final, success only after storage | keep; drop the desktop embedding | No desktop application ([DH-ADR-18](../design.md#dh-adr-18)) | [HUMAN-11](#dh-adr-human-11) |
-| `2026-11-10-deepseek-request-authentication` | One service picks key or sign-in and releases headers bound to an origin | keep the release, drop presence-ordered `auto` | Taking "whichever exists" changes who is billed without a record ([DH-O-8](../design.md#dh-o-8)) | [HUMAN-11](#dh-adr-human-11) |
+| `2026-08-13-credential-records-and-authorization-flows` | Records under `<owner>/<id>`; flows own the write; prompts travel with the request | keep the records, drop the flows | Records under `<owner>/<id>` stay for structured credentials such as A15's connector registrations; no model provider asks a person to sign in, so there is no flow service | [HUMAN-9](#dh-adr-human-9), [DH-ADR-41](../design.md#dh-adr-41) |
+| `2026-09-14-deepseek-account-login` | System-browser sign-in, local cancel is final, success only after storage | drop | The harness never starts a sign-in at a model vendor | [DH-ADR-41](../design.md#dh-adr-41) |
+| `2026-11-10-deepseek-request-authentication` | One service picks key or sign-in and releases headers bound to an origin | drop | A vendor route uses its own API key only, so there is no second kind to choose | [DH-ADR-41](../design.md#dh-adr-41) |
 | `2026-09-05-canonical-feedback-log` | Feedback lives in the session log; delivery rides on default-on senders | keep the log, drop default delivery | [DH-ADR-9](../design.md#dh-adr-9) | [HUMAN-13](#dh-adr-human-13) |
 | Code: requests only inside an open turn (`user-approval/src/index.ts:245`) | A bare event between turns looked like a crash tail | drop | The Go store is transactional; there is no tail to confuse | [HUMAN-3](#dh-adr-human-3) |
 | Code: the `approval` question intent with "always" (`user-questions/src/types.ts:36-51`) | Computer use needed a permission card | change | A permission decision asked as a question skips policy, audit and fail-closed routing | [HUMAN-7](#dh-adr-human-7), [HUMAN-4](#dh-adr-human-4) |
@@ -115,8 +114,8 @@ Ownership and access differ here as elsewhere. A session's agent **owns** its gr
 | Presets (`permission-presets.1` to `.5`) | A fixed table with a derived label | The table is live configuration, so a named combination is a config entry. Carried: two knobs only, `auto` cannot be a default, a default must name a preset | 2 / 3 / 0 |
 | Questions (`tool-ask-user.1` to `.4`, `user-questions.1` to `.3`) | Two tool modes, one web answerer, state lost in script sub-calls, a subagent's question refused | One schema; every call is in the projection; nested calls are logged at admission; peer-addressed items; a child's question reaches the root's answerer ("Who may answer", rule 5). Carried: the form vocabulary, browser-local drafts | 5 / 2 / 0 |
 | Commands (`commands.1`, `.2`) | Text-only input; cooperative cancellation | Typed arguments from a Go struct. Carried: a goroutine cannot be killed | 1 / 1 / 0 |
-| Credentials (`credentials.1` to `.4`, `credentials-local.1` to `.4`, `authorization.1` to `.3`) | A same-user readable file; no enumeration, revision, durability, revocation or orphan check | Keychain envelope and sandbox mask; `References`; a revision on `Set`; a durable write; flows declare `Revoke`; the service joins records with flows. Carried: environment-shaped names, and a running process cannot see a later export (two units) | 8 / 3 / 0 |
-| Vendor account (`deepseek-account.1`, the `protocol.ts:245` marker, `deepseek-auth.1` to `.3`) | Vendor protocol limits; one deployment per kind; route kind known only while a plugin is connected | Route kind is read from configuration and the request header. Carried: no token refresh and loopback redirect, undefined business-code copy, presence-only check | 2 / 3 / 0 |
+| Credentials (`credentials.1` to `.4`, `credentials-local.1` to `.4`, `authorization.1` to `.3`) | A same-user readable file; no enumeration, revision, durability, revocation or orphan check | Keychain envelope and sandbox mask; `References`; a revision on `Set`; a durable write. The three `authorization` units end with the flow service, which is withdrawn ([DH-ADR-41](../design.md#dh-adr-41)): no model provider asks a person to sign in. Carried: environment-shaped names, and a running process cannot see a later export (two units) | 8 / 3 / 0 |
+| Vendor account (`deepseek-account.1`, the `protocol.ts:245` marker, `deepseek-auth.1` to `.3`) | Vendor protocol limits; one deployment per kind; route kind known only while a plugin is connected | The vendor-account route is withdrawn ([DH-ADR-41](../design.md#dh-adr-41)), so its token limits (no refresh, loopback redirect only) no longer occur; a vendor route reads its API key reference from configuration, and the request header records it. Carried: undefined business-code copy, presence-only check | 3 / 2 / 0 |
 | Identity (`anonymous-user-id.1` to `.5`) | Always minted, sent to every gateway, racy, memoised | Created in one transaction at the first opted-in use; read fresh; off per route. Carried by design: no recovery, no cross-home link | 3 / 2 / 0 |
 | Feedback (`command-feedback.1` to `.7`, `message-feedback.1` to `.7`) | No list, withdraw, actor, flush or bound; a full scan per call; upload on feedback | A projection, a withdraw event, the actor on every event, flush before acknowledgement, a cap, explicit sending; a change made from a process that does not hold the session is handed to the holder through the request table (U-K1-5). Carried: no severity field, history is not erased. Not applicable: the old sidecar format | 11 / 2 / 1 |
 
@@ -134,8 +133,8 @@ All packages sit under `src/harness/internal/human` ([../design.md §4.2](../des
 | `human/question`, `human/question/tool` | `human.questions`, `tool.ask-user` | `question.Service`; the tool | registry, agents, projections; `tools.Key` | Service and tool are separate components ([../design.md §4.2](../design.md#42-go-module-layout)) |
 | `human/command` | `human.commands` | `command.Registry` | session store, attachments (A07) | Human commands on every carrier |
 | `human/secret`, `secret/file`, `secret/keychain`, `secret/redact` | `human.secrets`, `human.secrets.redact` | `secret.Store` under `secret.Key`; a `tools.Shape` listener | `kv`, `watch`, `home` (A07, A23) | Values behind one interface; masking of released values |
-| `human/authz` | `human.authorization` | `authz.Service` | secrets, registry | Flows that ask a person |
-| `human/account` | `account.deepseek` (default off) | `account.Service`, `account.Authorizer` | secrets, authz, `egress` | The vendor account |
+| `human/authz` | `human.authorization` | nothing | nothing | Withdrawn by [DH-ADR-41](../design.md#dh-adr-41): it held sign-in flows that ask a person. Step 35.8 of [DH-S-35](../impl.md#dh-s-35) removes the code built for it |
+| `human/account` | `account.deepseek` | nothing | nothing | Withdrawn by [DH-ADR-41](../design.md#dh-adr-41): it held the vendor-account sign-in and its credential kind. Step 35.8 of [DH-S-35](../impl.md#dh-s-35) removes the code built for it |
 | `human/identity` | `human.identity` | `identity.Service` | `kv` | The anonymous identifier |
 | `human/feedback` | `human.feedback` | `feedback.Service` | session store, projections, commands; optional upload (A06) | Capture, preview and export |
 
@@ -179,7 +178,7 @@ type Store interface {
 
 ### 6.2 Contracts
 
-**Interaction kinds** (closed and complete: four, and one typed intent of a question; a new kind is a code change with a payload type, a fragment and a protocol mapping). The registry's `Pending` reports the kind per session without waking it, which is what a session list shows.
+**Interaction kinds** (closed and complete: three, and one typed intent of a question; a new kind is a code change with a payload type, a fragment and a protocol mapping). The registry's `Pending` reports the kind per session without waking it, which is what a session list shows. A fourth kind, `authorization` for sign-in prompts, was withdrawn by [DH-ADR-41](../design.md#dh-adr-41).
 
 | Kind | Asked by | Audience | Answer | With nobody to answer |
 |---|---|---|---|---|
@@ -187,7 +186,6 @@ type Store interface {
 | `consent` | `approval.Service` for a change to the user's own machine (A10's "prepare directory") or for attaching a plugin, whose inspection report is the display (A22) | the agent, or the peer running a command | yes, no; never grantable; no selection | `unavailable` |
 | `question`, intent `plan-review` | `question.Service` for A13's `exit_plan_mode`; the typed payload is the plan text (Markdown) | the agent | exactly one of three settlements: approve; keep planning, with feedback text; dismiss. It is a blocking question with no timeout and no grant, and the approval policy does not apply to it | an error, which A13 reports as `plan/no-reviewer`; a cancelled item is `plan/review-interrupted` |
 | `question` | `question.Service` | the agent | one item per question, or skip | error for a blocking call, "pending" for a timed one |
-| `authorization` | `authz.Service` | the peer that began the attempt | text, secret text, a selection, or decline | the attempt settles `cancelled` |
 
 **Who may answer.** (1) A carrier registers one answerer per channel; a second registration for a channel fails at load. Each interactive profile mounts the answerer of its carrier. `dsh headless` registers the `cli` answerer only when a controlling terminal can be opened and `--json` is not set ([app-cli.md](app-cli.md), `DH-ADR-CLI-7`); otherwise that run has no answerer and every approval it raises is `unavailable`. The context an answerer is given with `Deliver` is cancelled when the item is withdrawn, and an answerer that returns an error settles the item `unavailable`. (2) The carrier that creates or resumes an agent binds it to its own channel and peer as an effect in the agent's scope, so the binding dies with the agent. (3) Only the bound channel may settle that agent's items. Several browser tabs are views of the one `ui` answerer: all show the item, the first valid answer wins, the others are told who answered. (4) When the bound answerer unloads or its peer disconnects for good, the agent is unbound and its items settle `unavailable`; an owner on the `ui` channel may then claim it explicitly, which is logged. Nothing is transferred automatically. (5) An agent created by another agent is never bound by itself. Every item it raises (approval, consent, question, plan review) is registered for its own session and offered to whoever answers for the root session of its tree, labelled with the child's path; if the root has no binding it settles `unavailable` (owner decision of 2026-11-19; [DH-ADR-SUBAGENT-6](subagent-team.md#dh-adr-subagent-6)). Delegation no longer seeds the approval policy `never` on a child; A12's `childApprovals: deny` restores upstream's automatic refusal. (6) A non-owner peer needs an `interactions: answer` role on the session and can never create a grant. (7) A plugin process, the tool endpoint, the host's control endpoint and the model have no path to `Answer`, to a grant, to a preset or to a secret value. (8) An answer is accepted only from a peer the carrier admitted: a browser session that A18 admitted, which it never does for a process the host itself started for the model, or the stdio client that started the host. An owner cookie is enough; nothing readable from the home makes one ([DH-ADR-HOST-12](host-telemetry.md#dh-adr-host-12)).
 
@@ -227,13 +225,13 @@ A request with no subject can never be granted or matched. Matching runs at stag
 |---|---|---|
 | `approval/request` | none: `Registry.Ask` routes to the bound answerer | An ordered chain is replaced by ownership |
 | `user-questions/request` | none: the same registry | As above |
-| `authorization/settled` | `authz.Settled{Key, Outcome}` | Sent after the record key is released |
+| `authorization/settled` | none: dropped | There is no sign-in flow service ([DH-ADR-41](../design.md#dh-adr-41)) |
 | `commands/change` | `command.Changed{Scope}` | After a registration commits |
 | `credentials/reference-updated` | `secret.ReferenceChanged{Ref, Origin}` | `Origin` is `local` or `foreign` (another process) |
 | `credentials/record-updated` | `secret.RecordChanged{Key, Op}` | Also closes leases of a deleted record |
-| `deepseek-account/signed-out` | `account.SignedOut` | After local removal, before leases close |
-| `deepseek-account/session-expired` | `account.Expired` | After a 401 cleared the grant |
-| `deepseek-account/model-sign-in-required` | none | The attempt record's `llm/sign-in-required` already says it ([llm.md](llm.md)) |
+| `deepseek-account/signed-out` | none: dropped | There is no vendor-account route ([DH-ADR-41](../design.md#dh-adr-41)) |
+| `deepseek-account/session-expired` | none: dropped | As above |
+| `deepseek-account/model-sign-in-required` | none: dropped | As above |
 | `feedback/committed` | none | Nothing is sent because feedback was recorded |
 | `permission-presets/catalog-changed` | `permission.CatalogChanged` | Readers re-read the catalogue |
 | new | `interact.Changed{Audience}`, `grant.Changed{Session}` | A19 pushes the `interaction` fragment; A10 re-reads roots |
@@ -246,10 +244,10 @@ A request with no subject can never be granted or matched. Matching runs at stag
 | `permission.presets` | `UP-CFG-dsh-permission-presets` | `Presets` (the three above), `DefaultPreset` (`workspace-write`); live |
 | `tool.ask-user` | `UP-CFG-dsh-tool-ask-user` | `DefaultTimeout` (-1, wait), `MaxTimeout` (as upstream); the `mode` field is gone |
 | `human.secrets` | `UP-CFG-dsh-credentials-local` | `Backend` (`auto`, `keychain`, `file`), `ProjectEnv` (true), `HomeEnv` (true), `Watch` (true), `Debounce` (100 ms), `LockWait` (30 s). The path is fixed by the home layout (A07) |
-| `account.deepseek` | `UP-CFG-dsh-deepseek-account` | The three origins, timeouts and logout retries as upstream (`packages/account/deepseek-account/src/index.ts:73-86`); `RequestHeaders` values are text or a reference; `Notifications` (false). `desktopPlatform` is gone |
+| none | `UP-CFG-dsh-deepseek-account` | Dropped by [DH-ADR-41](../design.md#dh-adr-41): there is no vendor-account component |
 | `human.feedback` | `UP-CFG-dsh-message-feedback` | `MaxNoteBytes` (8192), `MaxTextBytes` (8192), `MaxEventsPerSession` (1000) |
 
-**Services.** `ctx.approval` to `approval.Key`; `ctx.authorization` to `authz.Key`; `ctx.commands` to `command.Key`; `ctx.credentials` to `secret.Key`; `ctx.deepseekAccount` to `account.Key`; `ctx.deepseekAuth` to `account.AuthKey` (merged into the account package); `ctx.messageFeedback` and `ctx.sessionFeedback` to `feedback.Key` (merged); `ctx.permissionPresets` to `permission.Key`; `ctx.userQuestions` to `question.Key`.
+**Services.** `ctx.approval` to `approval.Key`; `ctx.commands` to `command.Key`; `ctx.credentials` to `secret.Key`; `ctx.messageFeedback` and `ctx.sessionFeedback` to `feedback.Key` (merged); `ctx.permissionPresets` to `permission.Key`; `ctx.userQuestions` to `question.Key`. `ctx.authorization`, `ctx.deepseekAccount` and `ctx.deepseekAuth` are dropped by [DH-ADR-41](../design.md#dh-adr-41): no service obtains, releases or revokes a model-vendor sign-in.
 
 **Persisted data.** All are log-only session events registered with area A01's registry: the nine types [session-store.md](session-store.md) lists as kept, and three new ones marked below.
 
@@ -281,10 +279,8 @@ Projections: `approval` (policy), `grants` (for display only), `permissions` (cu
 | A pending interaction | The registry, for the asker's context; settled once | The bound answerer and its views |
 | An answerer registration; a binding | The carrier's fiber; the agent's scope | The registry |
 | A grant | The live agent of its session; ended at disposal, host stop, revocation or policy change | Stage 4; A10 through `Roots` |
-| A secret value | The store; a lease is released by its holder | A route or flow that names the reference or record |
+| A secret value | The store; a lease is released by its holder | A route or component that names the reference or record |
 | The keychain item (the data key) | Created by the harness for one home; removed only by `dsh secret reset` | Any process of the same user that asks the keychain |
-| A sign-in attempt | The `authz` component, in memory | The peer that began it |
-| A vendor grant record | Shared: the vendor can revoke it; the harness deletes only its local copy | The account service |
 | The anonymous identifier | The `identity` namespace; removed by reset | Senders the user opted in to |
 
 | Situation | What happens | Undone, or left uncertain |
@@ -298,8 +294,6 @@ Projections: `approval` (policy), `grants` (for display only), `permissions` (cu
 | The keychain is missing or locked | `auto` uses the owner-only key file and reports `protection: file`; `keychain` set explicitly fails the component | Nothing is written in a weaker mode silently |
 | The keychain item is lost | Stored values cannot be decrypted: each reads as absent with reason `key-lost`; environment fallbacks still resolve | The user enters keys again |
 | A store write is interrupted | Temporary file, sync, rename, directory sync, under a cross-process lock; the old file stays whole | Nothing partial |
-| A flow returns without committing its record | `authz/not-committed`; nothing is reported as authorised | A record the flow did write stays and is listed |
-| Sign-out | Local delete must succeed; then leases close and in-flight requests end with cause `revoked`; issuer revocation is retried a bounded number of times in memory | **Uncertain:** whether the issuer still honours the old token; the UI says so |
 | A command handler ignores cancellation | After the grace period the run settles `command/aborted` and the handler is tracked as detached | **Uncertain:** its side effects |
 | An upload is declined or the switch is off | Feedback stays recorded locally; nothing is sent | Nothing |
 | A feedback change is handed to another process and its holder dies between reading the request and appending | The request stays unapplied and expires; the next holder of the lease applies a request that has not expired, once, because a request is marked applied in the same transaction as the append | **Uncertain** until it is applied or expires; the form shows "pending" and then the outcome, never a silent loss |
@@ -307,10 +301,10 @@ Projections: `approval` (policy), `grants` (for display only), `permissions` (cu
 ## 7. Decisions
 
 <a id="dh-adr-human-1"></a>
-### DH-ADR-HUMAN-1 One interaction registry, four closed kinds, settled exactly once
+### DH-ADR-HUMAN-1 One interaction registry, three closed kinds, settled exactly once
 
-- **Decision.** Every pending approval, consent, question and sign-in prompt is an item in `interact.Registry`. An item has one audience (an agent or a peer), settles once by compare-and-swap, and reports a late or foreign answer as an error that changes nothing. Pending approvals live in memory only.
-- **Why.** Upstream has three delivery mechanisms and a fourth for sign-in prompts that deliberately avoided a registry (`packages/credentials/authorization/README.md:93`). Peer-addressed items keep "the page that started it" and let a reload re-attach.
+- **Decision.** Every pending approval, consent and question is an item in `interact.Registry`. An item has one audience (an agent or a peer), settles once by compare-and-swap, and reports a late or foreign answer as an error that changes nothing. Pending approvals live in memory only.
+- **Why.** Upstream has three delivery mechanisms, and a fourth for sign-in prompts that deliberately avoided a registry (`packages/credentials/authorization/README.md:93`); this design has no sign-in prompts ([DH-ADR-41](../design.md#dh-adr-41)). Peer-addressed items stay with the page that started them and let a reload re-attach.
 - **Tradeoff.** A registry is a place where an item can leak if the asker's context never ends, so every `Ask` takes a context and the registry settles everything when it unloads. A half-typed answer is not an item's state: it stays in the browser tab that holds it and is lost with it, because a draft is not a decision and storing keystrokes on the host would add a second copy to keep consistent across tabs (a scope boundary, recorded here).
 - **Serves.** [DH-O-7](../design.md#dh-o-7), [DH-O-13](../design.md#dh-o-13); applies [DH-ADR-WIRE-4](../upstream/wire-and-api.md#dh-adr-wire-4). **Verified by.** `DH-T-HUMAN-1`, `DH-E-HUMAN-2`.
 
@@ -374,25 +368,19 @@ Projections: `approval` (policy), `grants` (for display only), `permissions` (cu
 ### DH-ADR-HUMAN-9 Secrets: a redacting type, one store, a keychain-held key over an owner-only file, stored wins, never in the environment
 
 - **Decision.** `secret.Value` and `secret.Store` as in section 6. Resolution order: the managed store, the launch environment snapshot, the project `.env`, the home `.env`; the last three are read-only. The managed store is one file under `<home>/secrets/`, encrypted with a random key (AES-256-GCM from the standard library). The key is one item in the operating-system keychain, reached through `DH-LIB-HUMANKEYRING`; where no keychain works the key is an owner-only file beside the store and `Describe` reports `protection: file`.
-- **Why.** [DH-ADR-SECURITY-6](../upstream/security.md#dh-adr-security-6) asks for a keychain by default. One keychain item per secret does not hold a sign-in grant: the module's own limits are 2,560 bytes on Windows and about 3,000 on macOS (`keyring.go:13-16` of the module). An envelope gives one size-free store, one lock, one enumeration and one watched file on every system.
-- **Tradeoff.** A keychain is not a boundary against an unconfined process of the same user ([../design.md §6](../design.md#6-security-model)); it stops a plain file read and, where A10 hides the secret directory and the keychain service, a confined command ([DH-ADR-SANDBOX-5](sandbox-ssh.md#dh-adr-sandbox-5)). The store therefore holds model and service keys and never an owner credential: browser sessions are hashed rows elsewhere ([DH-ADR-HOST-12](host-telemetry.md#dh-adr-host-12)). Losing the key item loses the stored values. The file is no longer hand-editable; `dsh secret set|unset|list` replaces that. The module is used on Windows and Linux. On macOS it would start `/usr/bin/security` itself with `os/exec`, so there the backend is own code that runs that program through A09's host starter as a trusted launch, and the module is not compiled in. Scope boundary of this record (`credentials.2`): a credential reference is an environment-shaped name (`DEEPSEEK_API_KEY`) in one flat namespace, never a path or a structured key; a credential that has structure, such as a sign-in grant, is a record under `<owner>/<id>` instead. This is a product choice: one namespace lets the same name be set in the launch environment, a `.env` file or the store and resolve the same way, and lets `BuildEnv` remove every name exactly.
+- **Why.** [DH-ADR-SECURITY-6](../upstream/security.md#dh-adr-security-6) asks for a keychain by default. One keychain item per secret does not hold a large structured record, such as an MCP connector's token document (A15): the module's own limits are 2,560 bytes on Windows and about 3,000 on macOS (`keyring.go:13-16` of the module). An envelope gives one size-free store, one lock, one enumeration and one watched file on every system.
+- **Tradeoff.** A keychain is not a boundary against an unconfined process of the same user ([../design.md §6](../design.md#6-security-model)); it stops a plain file read and, where A10 hides the secret directory and the keychain service, a confined command ([DH-ADR-SANDBOX-5](sandbox-ssh.md#dh-adr-sandbox-5)). The store therefore holds model and service keys and never an owner credential: browser sessions are hashed rows elsewhere ([DH-ADR-HOST-12](host-telemetry.md#dh-adr-host-12)). Losing the key item loses the stored values. The file is no longer hand-editable; `dsh secret set|unset|list` replaces that. The module is used on Windows and Linux. On macOS it would start `/usr/bin/security` itself with `os/exec`, so there the backend is own code that runs that program through A09's host starter as a trusted launch, and the module is not compiled in. Scope boundary of this record (`credentials.2`): a credential reference is an environment-shaped name (`DEEPSEEK_API_KEY`) in one flat namespace, never a path or a structured key; a credential that has structure, such as an MCP server's client registration, is a record under `<owner>/<id>` instead. This is a product choice: one namespace lets the same name be set in the launch environment, a `.env` file or the store and resolve the same way, and lets `BuildEnv` remove every name exactly.
 - **Serves.** [DH-O-7](../design.md#dh-o-7), [DH-O-8](../design.md#dh-o-8). **Verified by.** `DH-T-HUMAN-10` to `-13`, `DH-E-HUMAN-3`.
 
 <a id="dh-adr-human-10"></a>
-### DH-ADR-HUMAN-10 A sign-in is an interaction addressed to whoever started it; sign-out is local first and then revokes
+### DH-ADR-HUMAN-10 A sign-in is an interaction addressed to whoever started it; sign-out is local first and then revokes (withdrawn)
 
-- **Decision.** Keep: flows keyed by the record they write, one attempt per key, `authorized` only after the commit was observed, a decline is an outcome. Change: prompts and notices are registry items addressed to the starting peer, so a reload re-attaches; a flow may declare `Revoke`; sign-out deletes the record, closes its leases, then calls `Revoke` with bounded retries held in memory; the service lists each record with whether a flow still claims it.
-- **Why.** These are the three limits upstream records (`packages/credentials/authorization/README.md:148-150`). Pages open in the system browser ([DH-ADR-18](../design.md#dh-adr-18), [../libs/open.md](../libs/open.md)).
-- **Tradeoff.** A host restart still abandons an attempt. A revocation that never succeeds is not retried after a restart, because that would mean keeping the old token.
-- **Serves.** [DH-O-7](../design.md#dh-o-7), [DH-O-8](../design.md#dh-o-8). **Verified by.** `DH-T-HUMAN-14`, `DH-E-HUMAN-4`.
+- **Withdrawn by [DH-ADR-41](../design.md#dh-adr-41)** (2026-12-03). It made a sign-in flow a registry prompt and a sign-out a local delete followed by revocation at the issuer; model providers now arrive authenticated, so the harness has no sign-in flow to run. The ID is kept because code and earlier records cite it.
 
 <a id="dh-adr-human-11"></a>
-### DH-ADR-HUMAN-11 The vendor account: host-only release bound to an origin, no presence-ordered billing, no unasked vendor traffic
+### DH-ADR-HUMAN-11 The vendor account: host-only release bound to an origin, no presence-ordered billing, no unasked vendor traffic (withdrawn)
 
-- **Decision.** Keep the system-browser sign-in with state and PKCE, local cancel as final, and release of the token only as headers for the configured inference origin with redirects refused. No surface returns the token. `account.Authorizer` replaces `deepseekAuth`: a request names the kinds its API accepts and gets the kind of the conversation's route, read from configuration and the logged request header, or else the configured default (`api-key`). It never tries a second kind. Profile and balance are fetched when the user opens the panel. Notification polling and its event reports are one sender of kind `account-notices` at area A18's gate: a setting, off by default, under the off-switch. Desktop embedding is dropped.
-- **Why.** Upstream's `auto` takes whichever credential exists, so signing out silently moves a search call to the API key's bill. Polling and "displayed, clicked, dismissed" reports are data leaving the machine ([DH-ADR-9](../design.md#dh-adr-9)).
-- **Tradeoff.** A user with only a sign-in must set the default kind for tools outside a vendor conversation. Vendor notices are unseen until enabled.
-- **Serves.** [DH-O-8](../design.md#dh-o-8), [DH-O-14](../design.md#dh-o-14), [DH-O-7](../design.md#dh-o-7). **Verified by.** `DH-T-HUMAN-15`, `DH-E-HUMAN-4`.
+- **Withdrawn by [DH-ADR-41](../design.md#dh-adr-41)** (2026-12-03). It defined the vendor-account route: a system-browser sign-in, an account token released only to the vendor's origin, the profile, balance and notices panel, and the `account-notices` sender; a vendor is now reached with its API key only, so none of this exists. The ID is kept because code and earlier records cite it.
 
 <a id="dh-adr-human-12"></a>
 ### DH-ADR-HUMAN-12 The anonymous identifier does not exist until the user opts in to something that sends it
@@ -469,20 +457,20 @@ Projections: `approval` (policy), `grants` (for display only), `permissions` (cu
 - **Serves.** [DH-O-7](../design.md#dh-o-7), [DH-O-8](../design.md#dh-o-8). **Priority.** P0. **Done when.** `DH-T-HUMAN-10` to `DH-T-HUMAN-12` pass.
 
 <a id="dh-d-human-8"></a>
-### DH-D-HUMAN-8 Stored secrets are encrypted under a key in the operating-system keychain, and a person can sign in and out
+### DH-D-HUMAN-8 Stored secrets are encrypted under a key in the operating-system keychain
 
-- **Result and why it matters.** A file read no longer yields a key, and credentials that must be obtained from a person have one flow, one prompt surface and a real sign-out.
-- **How it is implemented.** The keychain backend behind a three-method interface (get, set, delete the data key); backend choice at start with the result reported; `authz.Service` with attempts as registry items; the loopback callback route; `Revoke`; the orphan join.
-- **Components and files.** `internal/human/secret/keychain`, `internal/human/authz`. **Depends on.** [DH-D-HUMAN-7](#dh-d-human-7), [DH-D-HUMAN-1](#dh-d-human-1), `DH-LIB-HUMANKEYRING`, [DH-LIB-OPEN](../libs/open.md); [DH-D-API-1](api.md#dh-d-api-1) (the callback route, declared with A18's `callback` class); [DH-D-EXEC-1](execution.md#dh-d-exec-1) (the host starter, for the macOS backend). Hiding `<home>/secrets` from confined commands is [DH-D-SANDBOX-7](sandbox-ssh.md#dh-d-sandbox-7). Runtime prerequisite: a keychain service, or the fallback is reported.
-- **Serves.** [DH-O-7](../design.md#dh-o-7), [DH-O-8](../design.md#dh-o-8). **Priority.** P1. **Done when.** `DH-T-HUMAN-13` and `DH-T-HUMAN-14` pass, [DH-E-HUMAN-3](#dh-e-human-3) has passed on each of the three systems, and [DH-E-HUMAN-4](#dh-e-human-4) has passed.
+- **Result and why it matters.** A file read no longer yields a key.
+- **How it is implemented.** The keychain backend behind a three-method interface (get, set, delete the data key); backend choice at start with the result reported.
+- **Components and files.** `internal/human/secret/keychain`. **Depends on.** [DH-D-HUMAN-7](#dh-d-human-7), `DH-LIB-HUMANKEYRING`; [DH-D-EXEC-1](execution.md#dh-d-exec-1) (the host starter, for the macOS backend). Hiding `<home>/secrets` from confined commands is [DH-D-SANDBOX-7](sandbox-ssh.md#dh-d-sandbox-7). Runtime prerequisite: a keychain service, or the fallback is reported.
+- **Serves.** [DH-O-7](../design.md#dh-o-7), [DH-O-8](../design.md#dh-o-8). **Priority.** P1. **Done when.** `DH-T-HUMAN-13` passes and [DH-E-HUMAN-3](#dh-e-human-3) has passed on each of the three systems. The sign-in part was withdrawn by [DH-ADR-41](../design.md#dh-adr-41).
 
 <a id="dh-d-human-9"></a>
-### DH-D-HUMAN-9 A user can sign in to the vendor account, and an installation has an identifier only after opting in
+### DH-D-HUMAN-9 An installation has an identifier only after opting in
 
-- **Result and why it matters.** The account can be used instead of a key without the token leaving the host, and a fresh installation identifies itself to nobody.
-- **How it is implemented.** The account flow registered with `authz`; `Release` and `Authorizer`; on-demand profile and balance; optional polling behind the setting; `identity.Service` over a `kv` namespace.
-- **Components and files.** `internal/human/account`, `internal/human/identity`. **Depends on.** [DH-D-HUMAN-8](#dh-d-human-8); [DH-D-UTIL-2](util-test-support.md#dh-d-util-2) (`egress`); [DH-D-HOST-4](host-telemetry.md#dh-d-host-4) (the sharing gate, kind `account-notices`, and the off-switch); [DH-D-STORAGE-1](storage.md#dh-d-storage-1) (`kv`). [DH-D-LLM-5](llm.md#dh-d-llm-5) (the vendor provider, which writes the route kind and the request header record this reads from configuration and the log). Runtime prerequisite: a vendor account.
-- **Serves.** [DH-O-8](../design.md#dh-o-8), [DH-O-14](../design.md#dh-o-14), [DH-O-7](../design.md#dh-o-7). **Priority.** P1. **Done when.** `DH-T-HUMAN-15` and `DH-T-HUMAN-16` pass and [DH-E-HUMAN-4](#dh-e-human-4) has passed.
+- **Result and why it matters.** A fresh installation identifies itself to nobody.
+- **How it is implemented.** `identity.Service` over a `kv` namespace.
+- **Components and files.** `internal/human/identity`. **Depends on.** [DH-D-STORAGE-1](storage.md#dh-d-storage-1) (`kv`); [DH-D-HOST-4](host-telemetry.md#dh-d-host-4) (the off-switch).
+- **Serves.** [DH-O-14](../design.md#dh-o-14). **Priority.** P1. **Done when.** `DH-T-HUMAN-16` passes. The sign-in part was withdrawn by [DH-ADR-41](../design.md#dh-adr-41).
 
 <a id="dh-d-human-10"></a>
 ### DH-D-HUMAN-10 Feedback is saved locally, and nothing is sent until the user has seen exactly what will be
@@ -496,7 +484,7 @@ Projections: `approval` (policy), `grants` (for display only), `permissions` (cu
 
 ### 9.1 Local tests
 
-Unit and composition tests with fakes for the store, the answerers, the keychain and the vendor. They run under the race detector.
+Unit and composition tests with fakes for the store, the answerers and the keychain. They run under the race detector.
 
 | Test ID | Proves | What is asserted |
 |---|---|---|
@@ -513,8 +501,8 @@ Unit and composition tests with fakes for the store, the answerers, the keychain
 | `DH-T-HUMAN-11` | `DH-D-HUMAN-7` | Precedence over the four layers; a stored value wins and `Unset` reveals the fallback; an empty value is refused; a stale revision is refused; two processes modifying one record lose no write; a kill between write and rename leaves the old file; every registered remote handler is enumerated and none returns a value |
 | `DH-T-HUMAN-12` | `DH-D-HUMAN-7` | The child environment built with a store holding three references contains none of them nor any `.env` entry; the process environment is unchanged after `Set`; a tool result containing a released value reaches the log masked; unsetting a reference fires the lease's signal |
 | `DH-T-HUMAN-13` | `DH-D-HUMAN-8` | With a fake keychain: round trip, a missing service falls back and reports `file`, an explicit `keychain` fails closed, a lost key reads as absent with `key-lost`, a tampered file is rejected whole |
-| `DH-T-HUMAN-14` | `DH-D-HUMAN-8` | One attempt per key; a decline settles `cancelled`; a flow that returns without committing is `authz/not-committed`; a reconnecting peer receives the pending prompt again; sign-out deletes, signals leases and retries `Revoke` within its bound; an orphan record is listed as such |
-| `DH-T-HUMAN-15` | `DH-D-HUMAN-9` | A callback with a wrong state or after cancel stores nothing; the token is released only for the configured origin and never after a redirect; the authoriser never tries a second kind; a fresh home makes no request to a recording vendor endpoint; the off-switch stops polling |
+| `DH-T-HUMAN-14` | none | Withdrawn by [DH-ADR-41](../design.md#dh-adr-41): the sign-in flow service (one attempt per record, decline, uncommitted flow, re-delivery to a reconnecting peer, sign-out with revocation, orphan records). |
+| `DH-T-HUMAN-15` | none | Withdrawn by [DH-ADR-41](../design.md#dh-adr-41): the vendor-account route (callback state, origin-bound token release, one credential kind, no unasked vendor traffic, notice polling under the off-switch). |
 | `DH-T-HUMAN-16` | `DH-D-HUMAN-9` | `Current` on a fresh home reports none and creates nothing; `Ensure` fails for a purpose that is off or under the off-switch; two concurrent `Ensure` calls on one database return one value; `Reset` is seen by a second store instance |
 | `DH-T-HUMAN-17` | `DH-D-HUMAN-10` | Record, withdraw, rate, edit with a stale version, list; the actor is on every event; the acknowledgement follows a flush; the cap is enforced; a fork starts with no items; with a fake request table, a change from a non-holder is applied once by the holder, a refused one reports its reason, and one nobody applies expires with a message |
 | `DH-T-HUMAN-18` | `DH-D-HUMAN-10` | Recording calls neither `Preview` nor `Authorise`; "send" is absent when upload is not ready; `Authorise` is called only after confirmation with the previewed value; the export's records equal the previewed records |
@@ -549,13 +537,9 @@ Unit and composition tests with fakes for the store, the answerers, the keychain
 - **Cleanup.** `dsh secret reset`, confirm the keychain item is gone, delete the home. If cleanup fails, record the item name.
 
 <a id="dh-e-human-4"></a>
-#### DH-E-HUMAN-4 Vendor sign-in through the system browser: cancel, reload, complete, sign out
+#### DH-E-HUMAN-4 Vendor sign-in through the system browser: cancel, reload, complete, sign out (withdrawn)
 
-- **Proves.** `DH-D-HUMAN-9`, `DH-D-HUMAN-8`.
-- **Given.** A real vendor account operated by a person; the `web` profile on an empty home on loopback; a recording proxy that logs request hosts only.
-- **When.** 1. Start a sign-in and cancel it locally, then finish the vendor page anyway. 2. Start again, reload the harness tab while the vendor page is open, then finish. 3. Open the account panel. 4. Sign out during a running turn on the account route.
-- **Then.** Before step 1 the proxy saw no vendor host. 1: the home holds no grant and the late callback is refused. 2: the reloaded tab shows the pending sign-in and then "signed in"; the record exists. 3: profile and balance requests happen now and not earlier. 4: the turn ends with cause `revoked`, the record is gone, a logout request reached the vendor, and no request used an API key.
-- **Cleanup.** Sign out at the vendor if step 4 did not run; delete the home.
+- **Withdrawn by [DH-ADR-41](../design.md#dh-adr-41)** (2026-12-03). It had a person sign in to the vendor account through the system browser, open the account panel and sign out during a turn; the harness no longer has a vendor sign-in, so there is nothing to run. The ID is kept because code and earlier records cite it.
 
 <a id="dh-e-human-5"></a>
 #### DH-E-HUMAN-5 The feedback form shows its payload before anything is sent, and offers export
@@ -588,14 +572,14 @@ Nothing here has been run. A scenario that is missing, skipped or blocked is ope
 
 ## 10. Open questions and limitations
 
-**Decided by the owner.** A grant may name one website for browser use only, and web fetch asks every time; a grant is never copied ([DH-ADR-33](../design.md#dh-adr-33)). **Recommended defaults, not confirmed by the owner.** (1) An `sdk` client cannot create a session grant; only a person in the UI or the terminal can. The ACP option of kind `allow_always` is therefore not offered; if the owner allows it, its label is "for this session". (2) A vendor account request names the client as the bare word `dsh`; the client version is added only when the user turned the version on, as for every model request ([DH-ADR-32](../design.md#dh-adr-32)). The user's language is sent only during a sign-in the user started, so that the vendor page is shown in it, and never otherwise.
+**Decided by the owner.** A grant may name one website for browser use only, and web fetch asks every time; a grant is never copied ([DH-ADR-33](../design.md#dh-adr-33)). **Recommended defaults, not confirmed by the owner.** (1) An `sdk` client cannot create a session grant; only a person in the UI or the terminal can. The ACP option of kind `allow_always` is therefore not offered; if the owner allows it, its label is "for this session". (2) Withdrawn with the vendor account by [DH-ADR-41](../design.md#dh-adr-41). It set the client name and language sent by vendor-account requests; what a model request reports about the client is [DH-ADR-32](../design.md#dh-adr-32).
 
-**Settled with other areas.** A stored key is tried with the on-demand route check of [DH-D-LLM-4](llm.md#dh-d-llm-4), and a route's kind comes from `llm.Runtime.Routes()`; this area adds no "test this key" call. Closers for an open approval pair and an unended grant are appended on `session.Created` with `How: resumed` ([core-session.md](core-session.md) §6.2), before any agent accepts work; the cross-process lock is `fsx` ([DH-D-FS-1](filesystem.md#dh-d-fs-1)). The feedback form pages the redacted records through `upload.Uploads.Records`, and the store hands released values to A06's baseline redactor through `Store.Mask`, which prints nothing. Computer use (X4) declares `application` subjects from validated arguments, and its stored permission list has no counterpart. Each kind's payload is a Go struct in `interact` (`ApprovalPayload`, `ConsentPayload`, `QuestionPayload` with its optional plan text, `AuthorizationPayload`), and `interact.Changed` names the actor of a settlement, for "answered by". `account.Service` offers `Notices(ctx)` and `ReportNotice(ctx, id, event)`; the poll interval is the config field `NotificationsInterval` beside `Notifications`. A command line is `/name` followed by raw text or by the fields of the command's argument struct, and a command's title is a message-catalogue key (C1). A compiled-in component may tighten a session (a stricter mode or policy, logged with the actor `component:<name>`), for example an automatic reviewer that unloads; only an owner widens.
+**Settled with other areas.** A stored key is tried with the on-demand route check of [DH-D-LLM-4](llm.md#dh-d-llm-4), and a route's kind comes from `llm.Runtime.Routes()`; this area adds no "test this key" call. Closers for an open approval pair and an unended grant are appended on `session.Created` with `How: resumed` ([core-session.md](core-session.md) §6.2), before any agent accepts work; the cross-process lock is `fsx` ([DH-D-FS-1](filesystem.md#dh-d-fs-1)). The feedback form pages the redacted records through `upload.Uploads.Records`, and the store hands released values to A06's baseline redactor through `Store.Mask`, which prints nothing. Computer use (X4) declares `application` subjects from validated arguments, and its stored permission list has no counterpart. Each kind's payload is a Go struct in `interact` (`ApprovalPayload`, `ConsentPayload`, `QuestionPayload` with its optional plan text), and `interact.Changed` names the actor of a settlement, for "answered by". A command line is `/name` followed by raw text or by the fields of the command's argument struct, and a command's title is a message-catalogue key (C1). A compiled-in component may tighten a session (a stricter mode or policy, logged with the actor `component:<name>`), for example an automatic reviewer that unloads; only an owner widens.
 
-**Unverified.** Whether `github.com/zalando/go-keyring` works with cgo off on all three targets was checked by reading (no file imports `C`), not by building. The vendor's allowed redirect addresses, required client headers and business codes are not in the pinned source. **Carried limits** are listed by group in section 5. They are owned by stage `DH-S-47` of [../impl.md](../impl.md#dh-s-47), except the vendor's business-code wording, which waits for the vendor's list and is owned by `DH-S-35`.
+**Unverified.** Whether `github.com/zalando/go-keyring` works with cgo off on all three targets was checked by reading (no file imports `C`), not by building. The vendor's required client headers and business codes are not in the pinned source. **Carried limits** are listed by group in section 5. They are owned by stage `DH-S-47` of [../impl.md](../impl.md#dh-s-47), except the vendor's business-code wording, which waits for the vendor's list and is owned by `DH-S-35`.
 
 **An upstream inconsistency, for the record.** Upstream's preset README lists two default presets (`packages/interaction/permission-presets/README.md:49`) while the base bundle ships three (`packages/bundle/base/cordis.patch.yml:271-275`); this design follows the bundle.
 
 ## 11. Units dispositioned by this spec
 
-13 packages (11 ported, 2 merged), 54 tech-debt units (34 resolved, 19 carried, 1 not applicable), 1 tool (ported, changed), 11 events (7 ported, 4 replaced), 6 config schemas (ported), 10 services (7 ported, 3 merged), and 8 decision notes (5 ported, 3 replaced). Go items: 13 decisions, 10 deliverables, 18 tests, 6 scenarios, 1 library (`DH-LIB-HUMANKEYRING`: `github.com/zalando/go-keyring` v0.2.8, MIT, verified with `go list -m` and the `LICENSE` file in the module cache on 2026-11-18). Rows are in `trace/fragments/A17.jsonl`.
+13 packages (9 ported, 1 merged, 3 dropped), 54 tech-debt units (37 resolved, 16 carried, 1 not applicable), 1 tool (ported, changed), 11 events (4 ported, 3 replaced, 4 dropped), 6 config schemas (5 ported, 1 dropped), 10 services (5 ported, 2 merged, 3 dropped), and 8 decision notes (4 ported, 2 replaced, 2 dropped). The dropped units are the vendor-account route and the sign-in flow service, withdrawn by [DH-ADR-41](../design.md#dh-adr-41). Go items: 13 decisions (2 withdrawn), 10 deliverables (2 partly withdrawn), 18 tests (2 withdrawn), 7 scenarios (1 withdrawn), 1 library (`DH-LIB-HUMANKEYRING`: `github.com/zalando/go-keyring` v0.2.8, MIT, verified with `go list -m` and the `LICENSE` file in the module cache on 2026-11-18). Rows are in `trace/fragments/A17.jsonl`.
