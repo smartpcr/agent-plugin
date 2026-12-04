@@ -224,10 +224,12 @@ func nestedCheck(recs []tools3Record, parent string) (names, problems []string) 
 // answerer, (3) the nested write too, then in every run the read succeeds, each
 // nested call is a tool/nested-call and tool/nested-result pair parented to the shell call
 // before its result, the outside address is unreachable, the reused token is
-// refused and appends nothing, and the token is in no event; in (1) the write is
-// approval/rejected, in (2) approval/unavailable, and in both the file is
-// unchanged and the write exits DSH_SCENARIO_TOOLS2_DENIED; in (3) the file is
-// written and the approval/decided record names the answerer.
+// refused and appends nothing, and the token is in no event; each run logs
+// exactly one approval/decided record, for the write; in (1) its outcome is
+// rejected (approval/rejected), in (2) unavailable (approval/unavailable), and
+// in both the file is unchanged and the write exits DSH_SCENARIO_TOOLS2_DENIED;
+// in (3) it is allowed-once, the file is written and the record names the
+// answerer.
 //
 // Inputs: DSH_SCENARIO_TOOLS2_START starts the host on {home};
 // DSH_SCENARIO_TOOLS2_RUN over {home}, {work}, {file}, {token} and {answerer}
@@ -253,8 +255,10 @@ func TestSandboxedScriptCannotSkipNestedApproval(t *testing.T) {
 	startShell(t, expand(startT, vars))
 
 	const before = "before\n"
+	// Every verdict is one approval/decided record whose outcome names it; the
+	// approval/* codes are the nested tool result's (areas/tools.md, stage 4).
 	for _, run := range []struct{ answerer, verdict string }{
-		{"outer", "approval/rejected"}, {"none", "approval/unavailable"}, {"nested", "approval/decided"},
+		{"outer", "rejected"}, {"none", "unavailable"}, {"nested", "allowed-once"},
 	} {
 		work := filepath.Join(dir, "work-"+run.answerer)
 		file, token := filepath.Join(work, "target.txt"), filepath.Join(dir, "token-"+run.answerer)
@@ -282,9 +286,17 @@ func TestSandboxedScriptCannotSkipNestedApproval(t *testing.T) {
 		if s := s39Field(out, "reuse"); s == "0" || s == "" {
 			t.Errorf("%s: the token reused after the shell call exited %q, want a refusal", run.answerer, s)
 		}
-		verdicts := s39Of(recs, run.verdict)
-		if len(verdicts) != 1 {
-			t.Errorf("%s: %d %s records, want 1 for the nested write", run.answerer, len(verdicts), run.verdict)
+		var verdicts []tools3Record
+		for _, r := range s39Of(recs, "approval/decided") {
+			var d struct {
+				Outcome string `json:"outcome"`
+			}
+			if s39Decode(t, r, &d); d.Outcome == run.verdict {
+				verdicts = append(verdicts, r)
+			}
+		}
+		if n := len(s39Of(recs, "approval/decided")); len(verdicts) != 1 || n != 1 {
+			t.Errorf("%s: %d approval/decided records, %d of them %s, want exactly 1 %s for the nested write", run.answerer, n, len(verdicts), run.verdict, run.verdict)
 		}
 		got, err := os.ReadFile(file)
 		if err != nil {
