@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -142,6 +143,21 @@ type Engine interface {
 	ToPDF(ctx context.Context, in, out string) error
 	Convert(ctx context.Context, in, out string, f Format, sheet string) error
 	Recalculate(ctx context.Context, in, out string, f Format) error
+}
+
+type runTimeoutKey struct{}
+
+// WithRunTimeout returns ctx carrying office.service's timeout, which bounds each
+// engine run of the job instead of the engine's own default.
+func WithRunTimeout(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, runTimeoutKey{}, d)
+}
+
+// RunTimeout returns the run timeout ctx carries; ok is false when it carries
+// none or a non-positive one.
+func RunTimeout(ctx context.Context) (d time.Duration, ok bool) {
+	d, ok = ctx.Value(runTimeoutKey{}).(time.Duration)
+	return d, ok && d > 0
 }
 
 // EngineKey is the key the LibreOffice provider provides its Engine under.

@@ -234,6 +234,21 @@ func TestFakeSoffice(t *testing.T) {
 		gone(t, record)
 	})
 
+	t.Run("office.service's run timeout replaces the engine's", func(t *testing.T) {
+		e, _, record := engine(t, fakesoffice.Options{Sleep: time.Minute}, soffice.Options{Timeout: time.Minute})
+		e.Probe(t.Context())
+		in := scratch(t, "source.pptx")
+		start := time.Now()
+		err := e.ToPDF(office.WithRunTimeout(t.Context(), 2*time.Second), in, filepath.Join(filepath.Dir(in), "out.pdf"))
+		if herr.Kind(err) != office.ReasonTimeout || !strings.Contains(err.Error(), "within 2s") {
+			t.Fatalf("ToPDF = %v, want %s within 2s", err, office.ReasonTimeout)
+		}
+		if took := time.Since(start); took > 30*time.Second {
+			t.Fatalf("ToPDF took %v, want the 2s run timeout plus the stop ladder", took)
+		}
+		gone(t, record)
+	})
+
 	// Unloading the engine mid-conversion: Close cancels the run, waits for
 	// soffice to be gone, and then refuses new work, so the profiles can go.
 	t.Run("closing cancels and waits for a running conversion", func(t *testing.T) {

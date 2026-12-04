@@ -30,10 +30,12 @@ import (
 // Config is office.service's configuration (document-browser-computer.md §6.2);
 // a zero field is its default.
 type Config struct {
-	MaxConcurrent        int           `json:"maxConcurrent,omitempty"`
-	MaxQueued            int           `json:"maxQueued,omitempty"`
-	MaxReaders           int           `json:"maxReaders,omitempty"`
-	QueueWait            time.Duration `json:"queueWait,omitempty"`
+	MaxConcurrent int           `json:"maxConcurrent,omitempty"`
+	MaxQueued     int           `json:"maxQueued,omitempty"`
+	MaxReaders    int           `json:"maxReaders,omitempty"`
+	QueueWait     time.Duration `json:"queueWait,omitempty"`
+	// Timeout bounds each engine run of a job; zero is the engine's default (60 s).
+	Timeout              time.Duration `json:"timeout,omitempty"`
 	MaxInputBytes        int64         `json:"maxInputBytes,omitempty"`
 	MaxOutputBytes       int64         `json:"maxOutputBytes,omitempty"`
 	MaxSourceBytes       int64         `json:"maxSourceBytes,omitempty"`

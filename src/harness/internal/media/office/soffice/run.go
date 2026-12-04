@@ -200,9 +200,13 @@ func (e *Engine) run(ctx context.Context, op, in, out, convertTo string) error {
 	if err != nil {
 		return office.Unavailable(op, filepath.Base(in), office.Status{Reason: fmt.Sprintf("was found at %q, but no sandbox is available to run it in (%v)", s.Engine.Path, err)})
 	}
+	timeout := e.o.Timeout
+	if d, ok := office.RunTimeout(ctx); ok {
+		timeout = d
+	}
 	tail := subprocess.NewCollector(subprocess.CollectOptions{TailBytes: e.o.TailBytes})
 	r, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: e.o.Env, Launch: launch, Stdout: tail, Stderr: tail},
-		subprocess.RunOptions{Timeout: e.o.Timeout})
+		subprocess.RunOptions{Timeout: timeout})
 	got := tail.Collected()
 	if e.o.Observe != nil {
 		e.o.Observe(Run{Argv: argv, ExitCode: r.ExitCode, Confinement: r.Confinement, Tail: got.Tail, Written: got.Written, Err: err})
@@ -216,7 +220,7 @@ func (e *Engine) run(ctx context.Context, op, in, out, convertTo string) error {
 	case herr.Has(err, subprocess.ReasonDeadline) || herr.Has(err, subprocess.ReasonHardLimit):
 		e.spoil(slot)
 		diag("office: LibreOffice timed out")
-		return herr.Newf(office.ReasonTimeout, "LibreOffice did not %s %q within %v; it was stopped", op, filepath.Base(in), e.o.Timeout)
+		return herr.Newf(office.ReasonTimeout, "LibreOffice did not %s %q within %v; it was stopped", op, filepath.Base(in), timeout)
 	case err != nil && r.Started:
 		e.spoil(slot)
 		diag("office: LibreOffice run ended early")
