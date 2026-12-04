@@ -828,12 +828,29 @@ func TestOfficeDocumentsOnWindows(t *testing.T) {
 		r := startMedia(t, s.Bin, s.Home, "", 0, 0)
 		version := mediaPaths(t, r, os.Getenv("DSH_SCENARIO_MEDIA_PPTX"))
 
-		layer := writeLayer(t, expand(os.Getenv("DSH_SCENARIO_MEDIA_LAYER"), map[string]string{"endpoint": r.m.URL, "soffice": "", "timeout": "0s", "slots": "0"}))
-		st := runDsh(t, time.Minute, nil, s.Bin, "--home", s.Home, "--layer", layer, "status")
-		if out := st.stdout + st.stderr; !strings.Contains(strings.ToLower(out), strings.ToLower(installed)) || !strings.Contains(out, version) {
-			t.Errorf("dsh status does not show the discovered LibreOffice %s at %s:\n%s", version, installed, out)
+		// --layer is launch-only (the CLI refuses it on a command). dsh status
+		// reads a listening host's host.status, and an sdk host writes no
+		// runtime record, so a web host on a fresh home with nothing
+		// configured shows the engine it discovers (its first status read
+		// starts the probe, so the status is polled).
+		webHome := t.TempDir()
+		web := startDshOnTerminal(t, []string{"DSH_HOME=" + webHome}, s.Bin, "--home", webHome, "web", "--port", "0", "--no-open")
+		var shown string
+		for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(2 * time.Second) {
+			st := runDsh(t, time.Minute, nil, s.Bin, "--home", webHome, "status")
+			shown = st.stdout + st.stderr
+			if found := strings.Contains(strings.ToLower(shown), strings.ToLower(installed)) && strings.Contains(shown, version); found || time.Now().After(deadline) {
+				break
+			}
 		}
-		sb := runDsh(t, time.Minute, nil, s.Bin, "--home", s.Home, "--layer", layer, "sandbox", "status")
+		if err := terminate(t, web); err != nil || !web.await(time.Minute) {
+			t.Errorf("the status web host did not stop: %v", err)
+		}
+		if !strings.Contains(strings.ToLower(shown), strings.ToLower(installed)) || !strings.Contains(shown, version) {
+			t.Errorf("dsh status does not show the discovered LibreOffice %s at %s:\n%s", version, installed, shown)
+		}
+		t.Logf("evidence: status %s", strings.TrimSpace(shown))
+		sb := runDsh(t, time.Minute, nil, s.Bin, "--home", s.Home, "sandbox", "status")
 		if v := readVerdict(sb.stdout); v.State != "Partial" || !strings.Contains(strings.ToLower(v.Missing), "network") {
 			t.Errorf("dsh sandbox status reports %s; want Partial with the network ungoverned", v)
 		}

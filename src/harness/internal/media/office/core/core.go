@@ -192,6 +192,12 @@ func (s *Service) Status() office.Status {
 	return statusOf(s.engine())
 }
 
+// Current is the engine's status, probed first when the last probe is older
+// than the engine's reprobe interval (or none ran), as `dsh status` shows it.
+func (s *Service) Current(ctx context.Context) office.Status {
+	return current(ctx, s.engine())
+}
+
 func statusOf(eng office.Engine) office.Status {
 	if eng == nil {
 		return office.Status{State: office.StateMissing, Reason: "is not configured: no office.libreoffice component is loaded"}

@@ -305,13 +305,37 @@ func (e *extHost) open() string {
 	var ws struct {
 		ID string `json:"id"`
 	}
-	s19JSON(t, e.c, "/workspaces", url.Values{"path": {e.s.Workspace}}, &ws)
+	// A host started again on the home (DH-E-EXT-2 (5)) keeps the workspace
+	// the first registered; adding its path again is workspace/exists (409).
+	var listed []storageWorkspaceView
+	if code, body := e.c.call(http.MethodGet, "/workspaces", nil, &listed); code/100 != 2 {
+		t.Fatalf("GET /workspaces answered %d: %s", code, body)
+	}
+	for _, w := range listed {
+		if sameDir(w.Path, e.s.Workspace) {
+			ws.ID = w.ID
+		}
+	}
+	if ws.ID == "" {
+		s19JSON(t, e.c, "/workspaces", url.Values{"path": {e.s.Workspace}}, &ws)
+	}
 	var created struct {
 		Session string `json:"session"`
 	}
 	e.turns++
 	s19JSON(t, e.c, "/sessions", url.Values{"workspace": {ws.ID}, "route": {e.route}, "model": {e.model}, "requestId": {"ext-" + strconv.Itoa(e.h.pid()) + "-" + strconv.Itoa(e.turns)}}, &created)
 	return created.Session
+}
+
+// sameDir reports whether a and b name one directory (a short and a long
+// Windows name included).
+func sameDir(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
 }
 
 // dsh runs one dsh command on the scenario's home; a non-zero exit fails step.
