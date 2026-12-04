@@ -40,9 +40,7 @@ import (
 
 	"github.com/cucumber/godog"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/util/version"
 )
 
 const (
@@ -792,12 +790,12 @@ func (s *cpoState) libreOffice() error {
 		if err != nil {
 			return fmt.Errorf("`%s --version`: %v", path, err)
 		}
-		got, err := soffice.ParseVersion(string(out))
+		got, err := cpoLORelease(string(out))
 		if err != nil {
 			return err
 		}
-		if min, _ := version.Parse(soffice.DefaultMinVersion); got.Compare(min) < 0 {
-			return fmt.Errorf("LibreOffice %v is below the minimum %s", got, soffice.DefaultMinVersion)
+		if slices.Compare(got[:], cpoLOMin[:]) < 0 {
+			return fmt.Errorf("LibreOffice %d.%d.%d is below the minimum %d.%d.%d", got[0], got[1], got[2], cpoLOMin[0], cpoLOMin[1], cpoLOMin[2])
 		}
 		inputs := [][2]string{
 			{"DSH_SCENARIO_MEDIA_LAYER", cpoMediaLayer},
@@ -817,10 +815,8 @@ func (s *cpoState) libreOffice() error {
 				s.env = append(s.env, kv[0]+"="+kv[1])
 			}
 		}
-		for start := time.Now(); cpoStray(pre); time.Sleep(time.Second) {
-			if time.Since(start) > cpoProbeTimeout {
-				return errors.New("provisioning left a soffice process running")
-			}
+		if !cpoUntil(cpoProbeTimeout, time.Second, func() bool { return !cpoStray(pre) }) {
+			return errors.New("provisioning left a soffice process running")
 		}
 		s.soffice = pre
 		return nil
@@ -829,6 +825,52 @@ func (s *cpoState) libreOffice() error {
 }
 
 // cpoStray reports a soffice process outside pre, or a failed enumeration.
+// cpoLOMin is the oldest LibreOffice the product accepts (soffice's
+// DefaultMinVersion); a scenario imports no internal package (DH-D-UTIL-8).
+var cpoLOMin = [3]int{7, 0, 0}
+
+// cpoLOPattern finds the release in `soffice --version` output, as the product
+// does: "LibreOffice 24.2.0.3 420(Build:3)" or "LibreOfficeDev 7.6.1.0.0".
+var cpoLOPattern = regexp.MustCompile(`LibreOffice(?:Dev)?\s+(\d+)\.(\d+)(?:\.(\d+))?`)
+
+// cpoLORelease is the major, minor and patch release in `soffice --version`
+// output; a missing patch is 0.
+func cpoLORelease(out string) ([3]int, error) {
+	m := cpoLOPattern.FindStringSubmatch(out)
+	if m == nil {
+		line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+		return [3]int{}, fmt.Errorf("no LibreOffice release in %q", line)
+	}
+	var r [3]int
+	for i, part := range m[1:] {
+		if part == "" {
+			continue
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return [3]int{}, fmt.Errorf("LibreOffice release %q: %w", m[0], err)
+		}
+		r[i] = n
+	}
+	return r, nil
+}
+
+// cpoUntil checks ok now and then every period until it holds or within
+// passes; it reports whether ok held.
+func cpoUntil(within, every time.Duration, ok func() bool) bool {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	deadline := time.After(within)
+	for !ok() {
+		select {
+		case <-deadline:
+			return ok()
+		case <-tick.C:
+		}
+	}
+	return true
+}
+
 func cpoStray(pre map[int]bool) bool {
 	now, err := cpoSofficePIDs()
 	if err != nil {

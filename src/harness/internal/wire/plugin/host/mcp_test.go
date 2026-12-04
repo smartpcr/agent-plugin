@@ -212,6 +212,8 @@ func TestMCPRestartRacingUnloadLeavesNothing(t *testing.T) {
 	}
 	x.rec.await(t, plugin.StateRunning, 30*time.Second)
 	var wg sync.WaitGroup
+	// A failed assertion still waits for the restarts, so none outlives the test.
+	t.Cleanup(wg.Wait)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -299,8 +301,12 @@ func TestMCPStartMarkEndsWhenTheBridgedToolsRegister(t *testing.T) {
 		err error
 	}
 	out := make(chan resolved, 1)
+	// Cancelled when the test ends, so a Resolve still waiting on the start mark
+	// returns and the goroutine ends with it.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	go func() {
-		v, err := svc.Resolve(context.Background(), tools.Target{})
+		v, err := svc.Resolve(ctx, tools.Target{})
 		out <- resolved{v, err}
 	}()
 	select {
