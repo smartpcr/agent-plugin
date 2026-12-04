@@ -32,6 +32,12 @@
 #              scenarios: one job per DH-S-32 row (implementation-plan Stage 5.1),
 #              "harness-gate acceptance" under DSH_REQUIRE_SCENARIOS=<row>, with the
 #              row's credential column; owner-runtime-key rows run interactively only.
+#   s39        stage DH-S-39 only, dispatch-only, in place of preflight and
+#              scenarios: one job per Linux or Windows half of a DH-S-39 row
+#              (implementation-plan Stage 7.1) on its lane's lab runner, "harness-gate
+#              acceptance --stage DH-S-39" with the row's credential column and the
+#              TEC-3 endpoints from the environment; owner-runtime-key rows run
+#              interactively only, macOS halves are not run (macos-return-stage).
 #   s18        stage DH-S-18 only (implementation-plan Stage 8.1), in place of the
 #              two jobs above: one job per in-scope variant of
 #              docs/stories/harness-DSH-M2/evidence/variants.md, on that variant's
@@ -70,7 +76,7 @@ concurrency:
 
 jobs:
   preflight:
-    if: inputs.stage != 'DH-S-18' && inputs.stage != 'DH-S-23' && inputs.stage != 'DH-S-32'
+    if: inputs.stage != 'DH-S-18' && inputs.stage != 'DH-S-23' && inputs.stage != 'DH-S-32' && inputs.stage != 'DH-S-39'
     runs-on: ubuntu-latest
     outputs:
       count: ${{ steps.preflight.outputs.count }}
@@ -364,6 +370,161 @@ jobs:
           path: ${{ steps.run.outputs.record }}
           if-no-files-found: error
 
+  s39:
+    # Stage 7.1 (impl.md DH-S-39): the Linux and Windows halves of the 44 rows of
+    # e2e-scenarios.md Phase 11, one job per half, dispatch of DH-S-39 only, in place
+    # of preflight and scenarios; macOS halves are recorded "not run
+    # (macos-return-stage)" and have no job. The matrix is acceptance.S39Rows
+    # (TestS39WorkflowRows binds them), with the row's credential column: none,
+    # claude-session (copilot-session on route copilot) or owner-runtime-key, the
+    # D-3 key only where the scenario needs a keyed provider. A half runs on its
+    # lane's lab runner (E1 Windows, E2 WSL) "harness-gate acceptance --stage
+    # DH-S-39": the scored entry, the TEC-3 preflights of the row (their E3..E7
+    # endpoints come from the dsh-m4-acceptance environment's variables; the clean
+    # VM is reached over SSH as DSH_CLEAN_VM), its scenario, then the secret scan.
+    # owner-runtime-key rows are never run by a runner job (D-3): their job starts
+    # nothing, reads no secret and FAILS, so the row stays open.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'DH-S-39'
+    name: "s39 (${{ matrix.scenario }} ${{ matrix.lane }}, ${{ matrix.credential == 'owner-runtime-key' && 'not run: owner interactive' || matrix.credential }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { scenario: DH-E-UTIL-2, step: "39.1", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-SANDBOX-2, step: "39.2", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-HOST-11, step: "39.2", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-HOST-11, step: "39.2", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-SANDBOX-5, step: "39.3", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-SANDBOX-5, step: "39.3", lane: win, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXEC-8, step: "39.3", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXEC-8, step: "39.3", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-HOST-7, step: "39.4", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-HOST-9, step: "39.4", lane: win, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXEC-3, step: "39.5", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXEC-7, step: "39.5", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXEC-4, step: "39.6", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXEC-6, step: "39.6", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-TOOLS-2, step: "39.7", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-TOOLS-2, step: "39.7", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-TOOLS-3, step: "39.7", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-TOOLS-3, step: "39.7", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-TOOLS-4, step: "39.7", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-TOOLS-4, step: "39.7", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-CLI-3, step: "39.7", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-CLI-3, step: "39.7", lane: win, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-STORAGE-3, step: "39.8", lane: wsl, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-STORAGE-3, step: "39.8", lane: win, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-JOBS-1, step: "39.9", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-JOBS-1, step: "39.9", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-PTC-2, step: "39.10", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-PTC-2, step: "39.10", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-PTC-3, step: "39.10", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-PTC-3, step: "39.10", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-PTC-4, step: "39.10", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-PTC-4, step: "39.10", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-UICONV-4, step: "39.11", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-UICONV-4, step: "39.11", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-SDK-2, step: "39.12", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-SDK-2, step: "39.12", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-BOOT-4, step: "39.13", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-BOOT-4, step: "39.13", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-BUNDLE-5, step: "39.14", lane: wsl, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-BUNDLE-5, step: "39.14", lane: win, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-UTIL-1, step: "39.15", lane: wsl, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-UTIL-1, step: "39.15", lane: win, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-CONNECT-1, step: "39.16", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-CONNECT-1, step: "39.16", lane: win, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-CONNECT-5, step: "39.16", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-CONNECT-5, step: "39.16", lane: win, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-CONNECT-6, step: "39.16", lane: wsl, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-CONNECT-6, step: "39.16", lane: win, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-CONNECT-7, step: "39.16", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-CONNECT-7, step: "39.16", lane: win, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXT-1, step: "39.17", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXT-1, step: "39.17", lane: win, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXT-2, step: "39.17", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXT-2, step: "39.17", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXT-4, step: "39.17", lane: wsl, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-EXT-4, step: "39.17", lane: win, credential: claude-session, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-MEDIA-1, step: "39.18", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-MEDIA-2, step: "39.18", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-MEDIA-3, step: "39.18", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-MEDIA-3, step: "39.18", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-SDK-3, step: "39.19", lane: wsl, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-SDK-3, step: "39.19", lane: win, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-ACPSDK-1, step: "39.19", lane: wsl, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-ACPSDK-1, step: "39.19", lane: win, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-PYSDK-1, step: "39.20", lane: wsl, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-PYSDK-1, step: "39.20", lane: win, credential: owner-runtime-key, runner: '["ubuntu-latest"]' }
+          - { scenario: DH-E-PYSDK-2, step: "39.20", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-PYSDK-2, step: "39.20", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-PYSDK-3, step: "39.20", lane: wsl, credential: none, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { scenario: DH-E-PYSDK-3, step: "39.20", lane: win, credential: none, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+    # On route copilot a session row runs as copilot-session, on its lane's runner
+    # labelled dsh-signed-in-copilot in place of dsh-signed-in-claude.
+    runs-on: ${{ fromJSON(inputs.route == 'copilot' && matrix.credential == 'claude-session' && (matrix.lane == 'win' && '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-copilot", "dsh-chrome-cft"]' || '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-copilot", "dsh-chrome-cft"]') || matrix.runner) }}
+    environment: dsh-m4-acceptance
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Owner-runtime-key row (not run; the owner runs it interactively)
+        if: matrix.credential == 'owner-runtime-key'
+        env:
+          ROW: ${{ matrix.scenario }}
+        run: |
+          echo "::error::row $ROW (step ${{ matrix.step }}, lane ${{ matrix.lane }}, credential owner-runtime-key): NOT RUN by a runner job, so it stays open and is not a pass; the owner runs harness-gate acceptance --stage DH-S-39 --lane ${{ matrix.lane }} --scenario $ROW with the key in the tester's shell (D-3)"
+          exit 1
+      - uses: actions/checkout@v4
+        if: matrix.credential != 'owner-runtime-key'
+      - uses: actions/setup-go@v5
+        if: matrix.credential != 'owner-runtime-key'
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: |
+            src/harness/go.sum
+            tools/harness-gate/go.sum
+      # The record is published only when its secret scan passed (M4-C-4, SP-11).
+      - name: Run the half (entry, TEC-3 preflights, scenario, secret scan)
+        id: run
+        if: matrix.credential != 'owner-runtime-key'
+        env:
+          DSH_REQUIRE_SCENARIOS: ${{ matrix.scenario }}
+          ROUTE: ${{ inputs.route || 'claude-code' }}
+          CREDENTIAL: ${{ matrix.credential }}
+          DSH_SSH_HOST_ALIAS: ${{ vars.DSH_SSH_HOST_ALIAS }}
+          DSH_SOFFICE: ${{ vars.DSH_SOFFICE }}
+          DSH_MCP_SERVERS: ${{ vars.DSH_MCP_SERVERS }}
+          DSH_BROWSER: ${{ vars.DSH_BROWSER }}
+          DSH_TLS_PROXY_URL: ${{ vars.DSH_TLS_PROXY_URL }}
+          DSH_EXTRA_CA_CERTS: ${{ vars.DSH_EXTRA_CA_CERTS }}
+          DSH_TLS_PROXY_PROBE_URL: ${{ vars.DSH_TLS_PROXY_PROBE_URL }}
+          DSH_OTLP_COLLECTOR_URL: ${{ vars.DSH_OTLP_COLLECTOR_URL }}
+          DSH_ACP_CLIENT: ${{ vars.DSH_ACP_CLIENT }}
+          DSH_PYTHON: ${{ vars.DSH_PYTHON }}
+          DSH_CLEAN_VM: ${{ vars.DSH_CLEAN_VM }}
+        run: |
+          if [ "$CREDENTIAL" = claude-session ] && [ "$ROUTE" = copilot ]; then CREDENTIAL=copilot-session; fi
+          echo "row $DSH_REQUIRE_SCENARIOS (step ${{ matrix.step }}, lane ${{ matrix.lane }}, credential $CREDENTIAL)"
+          RECORD="artifacts/harness/DH-S-39-$DSH_REQUIRE_SCENARIOS-${{ matrix.lane }}-$GITHUB_SHA.txt"
+          echo "secrets=failed" >> "$GITHUB_OUTPUT"
+          status=0
+          GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-39 --lane ${{ matrix.lane }} --route "$ROUTE" --scenario "$DSH_REQUIRE_SCENARIOS" --evidence "../../$RECORD" || status=$?
+          if [ -f "$RECORD" ] && grep -q '^secrets: passed' "$RECORD" && ! grep -q '^secrets: FAILED' "$RECORD"; then
+            echo "secrets=passed" >> "$GITHUB_OUTPUT"
+            echo "record=$RECORD" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::secret scan did not pass for $DSH_REQUIRE_SCENARIOS (${{ matrix.lane }}); the row record is not uploaded (M4-C-4, SP-11)"
+          fi
+          exit $status
+      - name: Upload the half record
+        if: always() && matrix.credential != 'owner-runtime-key' && steps.run.outputs.secrets == 'passed'
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-dh-s-39-${{ matrix.scenario }}-${{ matrix.lane }}
+          path: ${{ steps.run.outputs.record }}
+          if-no-files-found: error
   s18-rehearsal:
     # Stage 8.2 (impl.md 18.1): DH-E-TOOLCHAIN-2 runs first in S18, once per OS, and
     # its verified binaries (the directory with rehearsal.sha256) go to every s18
