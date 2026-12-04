@@ -12,8 +12,9 @@ package e2e
 //     cross-compiled test binaries inside the WSL distribution. Each backend
 //     writes a checksummed record naming its run id and commit. The proxy row
 //     starts an intercepting proxy with a per-run CA, checks it with the DH-S-39
-//     runner's own tls-proxy preflight, and sends the product's util/egress
-//     clients through it.
+//     runner's own tls-proxy preflight, and runs the release candidate's dsh
+//     (built from src/harness) headless through it: the model route and an MCP
+//     server over HTTP.
 //   - lanes (DSH_E2E_S73_TIER=lanes, the operator's provided machines): the
 //     unmodified harness-gate acceptance runner with --stage DH-S-39 on the WSL
 //     distribution and on this Windows host. It reads the evidence record that
@@ -39,6 +40,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -935,6 +937,7 @@ type tjProxy struct {
 	caFile, via  string
 	mu           sync.Mutex
 	log          []string
+	modelBodies  []string
 	leaves       map[string]*tls.Certificate
 	hits, bypass atomic.Int32
 }
@@ -958,16 +961,89 @@ func tjStartProxy(dir string) (*tjProxy, error) {
 	if err := os.WriteFile(p.caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		return nil, err
 	}
-	p.origin = httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-S73-Via") != p.via {
-			p.bypass.Add(1)
-		} else {
-			p.hits.Add(1)
-		}
-		fmt.Fprintf(rw, "origin %s", r.Host)
-	}))
+	p.origin = httptest.NewTLSServer(http.HandlerFunc(p.serveOrigin))
 	p.srv = httptest.NewServer(p)
 	return p, nil
+}
+
+// serveOrigin answers what the proxy forwards: the scripted model on
+// tjModelHost, the MCP server on tjMCPHost and anything else (the preflight's
+// probe) with a plain body. It counts the requests that came through the proxy
+// (hits) and those that did not (bypass), and keeps each model request body.
+func (p *tjProxy) serveOrigin(rw http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-S73-Via") != p.via {
+		p.bypass.Add(1)
+		http.Error(rw, "not through the proxy", http.StatusForbidden)
+		return
+	}
+	p.hits.Add(1)
+	body, _ := io.ReadAll(r.Body)
+	switch h, _, _ := strings.Cut(r.Host, ":"); h {
+	case tjModelHost:
+		p.mu.Lock()
+		p.modelBodies = append(p.modelBodies, string(body))
+		p.mu.Unlock()
+		tjScriptedModel(rw, r)
+	case tjMCPHost:
+		tjMCPServer(rw, r, body)
+	default:
+		fmt.Fprintf(rw, "origin %s", r.Host)
+	}
+}
+
+// tjScriptedModel is an Anthropic Messages endpoint (the llm.deepseek route's
+// dialect) that answers every request with the text "Done.".
+func tjScriptedModel(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
+		http.NotFound(rw, r)
+		return
+	}
+	rw.Header().Set("content-type", "text/event-stream")
+	ev := func(typ string, data map[string]any) {
+		data["type"] = typ
+		raw, _ := json.Marshal(data)
+		fmt.Fprintf(rw, "event: %s\ndata: %s\n\n", typ, raw)
+	}
+	ev("message_start", map[string]any{"message": map[string]any{"id": "msg_s73", "type": "message", "role": "assistant",
+		"content": []any{}, "usage": map[string]int{"input_tokens": 1, "output_tokens": 0}}})
+	ev("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+	ev("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": "Done."}})
+	ev("content_block_stop", map[string]any{"index": 0})
+	ev("message_delta", map[string]any{"delta": map[string]any{"stop_reason": "end_turn"}, "usage": map[string]int{"output_tokens": 1}})
+	ev("message_stop", map[string]any{})
+}
+
+// tjMCPServer is a streamable-HTTP MCP server listing one tool, echo. Every MCP
+// tool call is asked about (mcp-lsp-web-connector.md sec. 10) and a headless run
+// has no one to answer, so the run proves the session and its tool list.
+func tjMCPServer(rw http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	var msg struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	if err := json.Unmarshal(body, &msg); err != nil {
+		http.Error(rw, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(msg.ID) == 0 {
+		rw.WriteHeader(http.StatusAccepted)
+		return
+	}
+	result := map[string]any{}
+	switch msg.Method {
+	case "initialize":
+		result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}},
+			"serverInfo": map[string]any{"name": "s73", "version": "1"}}
+	case "tools/list":
+		result = map[string]any{"tools": []any{map[string]any{"name": "echo", "description": "Echoes its text.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}}}}}
+	}
+	rw.Header().Set("content-type", "application/json")
+	_ = json.NewEncoder(rw).Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
 }
 
 func (p *tjProxy) Close() { p.srv.Close(); p.origin.Close() }
@@ -1054,86 +1130,73 @@ func (p *tjProxy) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// tjEgressSource is the egress driver, built from src/harness through
-// "go build -overlay" into internal/util/egress/s73drive. It is a launch's
-// egress.Resolve over its environment (S73_CA is ExtraCACerts). Each
-// kind=url argument gets a permitted client of the service, sends one GET and
-// prints "ok <url> <status>" or "fail <url>: <error>". Diagnostics print as
-// "diag: ...".
-const tjEgressSource = `package main
-
-import (
-	"context"
-	"fmt"
-	"io"
-	"net/http"
-	"net/url"
-	"os"
-	"strings"
-	"time"
-
-	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+// tjModelHost and tjMCPHost are the model route's and the MCP server's hosts of
+// the dsh run. They resolve nowhere (.test), so a request that bypassed the
+// proxy cannot reach the origin.
+const (
+	tjModelHost = "model.s73-e2e.test"
+	tjMCPHost   = "mcp.s73-e2e.test"
+	tjMCPTool   = "mcp__s73__echo"
+	tjKeyRef    = "secret://dshtest/s73-model-key"
 )
 
-type permit struct{ kind, dest string }
+var tjHosts = []string{tjModelHost, tjMCPHost}
 
-func (p permit) Kind() string             { return p.kind }
-func (p permit) Destination() string      { return p.dest }
-func (p permit) Context() context.Context { return context.Background() }
-
-func main() {
-	var cas []string
-	if ca := os.Getenv("S73_CA"); ca != "" {
-		cas = []string{ca}
-	}
-	svc, diags, err := egress.Resolve(os.LookupEnv, egress.Config{ExtraCACerts: cas})
-	if err != nil {
-		fmt.Println("error:", err)
-		os.Exit(2)
-	}
-	for _, d := range diags {
-		fmt.Println("diag:", d)
-	}
-	code := 0
-	for _, arg := range os.Args[1:] {
-		kind, target, _ := strings.Cut(arg, "=")
-		u, err := url.Parse(target)
-		if err != nil {
-			fmt.Println("error:", err)
-			os.Exit(2)
-		}
-		c, err := svc.Client(kind, permit{kind, u.Scheme + "://" + u.Host}, egress.Options{Label: "s73-" + kind})
-		if err != nil {
-			fmt.Println("error:", err)
-			os.Exit(2)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		resp, err := c.Do(req)
-		if err != nil {
-			fmt.Printf("fail %s: %v\n", target, err)
-			code = 1
-		} else {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-			fmt.Printf("ok %s %d\n", target, resp.StatusCode)
-		}
-		cancel()
-	}
-	os.Exit(code)
-}
+// tjLayer is the dsh run's configuration layer: the llm.deepseek route on
+// tjModelHost, the MCP server s73 over streamable HTTP on tjMCPHost, both
+// admitted by host.sharing, and, with ca set, the per-run CA as util.egress's
+// extraCACerts.
+func tjLayer(ca string) string {
+	l := `- insert:
+    - id: deepseek
+      name: llm.deepseek
+      config:
+        baseURL: https://` + tjModelHost + `
+        key: ` + tjKeyRef + `
+    - id: human.secrets
+      name: human.secrets
+- id: sharing
+  name: host.sharing
+  merge:
+    kinds:
+      model-request:
+        enabled: true
+        endpoint: https://` + tjModelHost + `
+      mcp:
+        enabled: true
+        endpoint: https://` + tjMCPHost + `
+- id: mcp.fleet
+  name: mcp.fleet
+  merge:
+    servers:
+      s73:
+        url: https://` + tjMCPHost + `/mcp
+- id: cli.headless
+  name: cli.headless
+  merge:
+    route: deepseek-official
+    model: deepseek-chat
+- id: preset.standard
+  name: agent.preset
+  merge:
+    children:
+      shellexec.tools: null
+      fs.tools: null
 `
+	if ca != "" {
+		b, _ := json.Marshal(ca)
+		l += "- id: egress\n  merge:\n    extraCACerts: [" + string(b) + "]\n"
+	}
+	return l
+}
 
-// tjHosts are the model, page and MCP hosts of the egress run. They resolve
-// nowhere (.test), so a request that bypassed the proxy cannot reach the origin.
-var tjHosts = []string{"model.s73-e2e.test", "page.s73-e2e.test", "mcp.s73-e2e.test"}
-
-// tjEgress is one run of the egress driver.
+// tjEgress is one dsh run.
 type tjEgress struct {
 	out   string
 	code  int
 	lines []string // the proxy log lines of the run
 	hits  int32    // the origin requests that came through the proxy during the run
+	model []string // the model request bodies of the run
 }
 
 // proxyReady starts the per-run proxy and checks it with the DH-S-39 runner's
@@ -1165,51 +1228,88 @@ func (w *tjWorld) proxyReady(service string) error {
 	return nil
 }
 
-// egress runs the driver through the proxy with env overriding every proxy name.
-func (w *tjWorld) egress(env ...string) (tjEgress, error) {
-	if w.driver == "" {
-		harness, err := tjHarnessDir()
-		if err != nil {
-			return tjEgress{}, err
-		}
-		src := filepath.Join(w.tmp, "main.go")
-		ov := filepath.Join(w.tmp, "overlay.json")
-		overlay, _ := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(harness, "internal", "util", "egress", "s73drive", "main.go"): src}})
-		w.driver = filepath.Join(w.tmp, "s73drive")
-		if runtime.GOOS == "windows" {
-			w.driver += ".exe"
-		}
-		if err := errors.Join(os.WriteFile(src, []byte(tjEgressSource), 0o600), os.WriteFile(ov, overlay, 0o600)); err != nil {
-			return tjEgress{}, err
-		}
-		cmd := exec.Command("go", "build", "-overlay", ov, "-o", w.driver, "./internal/util/egress/s73drive")
-		cmd.Dir, cmd.Env = harness, psGoEnv()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return tjEgress{}, fmt.Errorf("building the egress driver: %v\n%s", err, out)
-		}
+// dsh builds the release candidate's dsh from src/harness once per scenario,
+// stores the route's key in a fresh home through "dsh secret set" and returns
+// the binary and the isolated environment of its runs.
+func (w *tjWorld) dsh() (string, []string, error) {
+	home := filepath.Join(w.tmp, "home")
+	var env []string
+	for _, n := range []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "DSH_HOME"} {
+		env = append(env, n+"="+filepath.Join(home, strings.ToLower(n)))
 	}
-	base := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	for _, n := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"} {
+		env = append(env, n+"=")
+	}
+	if w.driver != "" {
+		return w.driver, env, nil
+	}
+	harness, err := tjHarnessDir()
+	if err != nil {
+		return "", nil, err
+	}
+	bin := filepath.Join(w.tmp, "dsh")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-o", bin, "./cmd/dsh")
+	cmd.Dir, cmd.Env = harness, psGoEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", nil, fmt.Errorf("building dsh: %v\n%s", err, out)
+	}
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		return "", nil, err
+	}
+	set := exec.Command(bin, "secret", "set", tjKeyRef)
+	set.Dir, set.Env, set.Stdin = w.tmp, append(tjBaseEnv(), env...), strings.NewReader("dshtest-"+hex.EncodeToString(key)+"\n")
+	if out, err := set.CombinedOutput(); err != nil {
+		return "", nil, fmt.Errorf("dsh secret set %s: %v\n%s", tjKeyRef, err, out)
+	}
+	w.driver = bin
+	return bin, env, nil
+}
+
+// tjBaseEnv is this process's environment without any proxy variable.
+func tjBaseEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		return slices.Contains([]string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "S73_CA"}, strings.ToUpper(k))
+		return slices.Contains([]string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}, strings.ToUpper(k))
 	})
-	args := []string{"model=https://" + tjHosts[0] + "/v1/chat/completions", "fetch=https://" + tjHosts[1] + "/page", "mcp=https://" + tjHosts[2] + "/mcp"}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+}
+
+// egress runs "dsh --layer L headless --json --approval-policy never" with
+// tjLayer(ca) and env naming the proxy.
+func (w *tjWorld) egress(name, ca string, env ...string) (tjEgress, error) {
+	bin, home, err := w.dsh()
+	if err != nil {
+		return tjEgress{}, err
+	}
+	layer := filepath.Join(w.tmp, name+".yml")
+	work := filepath.Join(w.tmp, "work-"+name)
+	if err := errors.Join(os.WriteFile(layer, []byte(tjLayer(ca)), 0o600), os.MkdirAll(work, 0o700)); err != nil {
+		return tjEgress{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, w.driver, args...)
-	cmd.Env = append(base, env...)
+	cmd := exec.CommandContext(ctx, bin, "--layer", layer, "headless", "--json", "--approval-policy", "never", "Say Done.")
+	cmd.Dir, cmd.Env = work, append(append(tjBaseEnv(), home...), env...)
+	w.proxy.mu.Lock()
+	bodies := len(w.proxy.modelBodies)
+	w.proxy.mu.Unlock()
 	mark, hits := w.proxy.mark(), w.proxy.hits.Load()
 	out, err := cmd.CombinedOutput()
 	r := tjEgress{out: strings.ReplaceAll(string(out), "\r\n", "\n"), lines: w.proxy.since(mark), hits: w.proxy.hits.Load() - hits}
+	w.proxy.mu.Lock()
+	r.model = slices.Clone(w.proxy.modelBodies[bodies:])
+	w.proxy.mu.Unlock()
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit):
 		r.code = exit.ExitCode()
 	case err != nil:
-		return r, fmt.Errorf("the egress driver: %w\n%s", err, out)
+		return r, fmt.Errorf("dsh headless: %w\n%s", err, out)
 	}
-	if r.code == 2 {
-		return r, fmt.Errorf("the egress driver could not start:\n%s", r.out)
-	}
+	psLogf("dsh run %q exited %d; proxy log:\n%s", name, r.code, strings.Join(r.lines, "\n"))
 	return r, nil
 }
 
@@ -1224,38 +1324,83 @@ func (w *tjWorld) util1Runs() (err error) {
 		return errors.New("no proxy was started")
 	}
 	proxied := []string{"HTTPS_PROXY=" + w.proxy.URL(), "HTTP_PROXY=" + w.proxy.URL(), "NO_PROXY="}
-	if w.through, err = w.egress(append(proxied, "S73_CA="+w.proxy.caFile)...); err != nil {
+	if w.through, err = w.egress("through", w.proxy.caFile, proxied...); err != nil {
 		return err
 	}
-	if w.noCA, err = w.egress(proxied...); err != nil {
+	if w.noCA, err = w.egress("noca", "", proxied...); err != nil {
 		return err
 	}
-	w.pac, err = w.egress("HTTPS_PROXY="+tjPAC, "HTTP_PROXY=", "NO_PROXY=", "S73_CA="+w.proxy.caFile)
+	w.pac, err = w.egress("pac", w.proxy.caFile, "HTTPS_PROXY="+tjPAC, "HTTP_PROXY=", "NO_PROXY=")
 	return err
 }
 
 const tjPAC = "pac+http://pac.s73-e2e.test/proxy.pac"
 
+// tjPermits is the destinations of dsh's own census of the run's outbound
+// permits (the "dsh: audit: outbound permits: N: kind -> origin, ..." line):
+// every kind the run may send to, with its origin when it has one.
+func tjPermits(out string) (map[string]string, error) {
+	for _, l := range strings.Split(out, "\n") {
+		_, rest, ok := strings.Cut(l, "dsh: audit: outbound permits: ")
+		if !ok {
+			continue
+		}
+		_, list, _ := strings.Cut(rest, ": ")
+		m := map[string]string{}
+		for _, e := range strings.Split(list, ", ") {
+			kind, dest, _ := strings.Cut(strings.TrimSpace(e), " -> ")
+			m[kind] = dest
+		}
+		return m, nil
+	}
+	return nil, errors.New("dsh printed no outbound permits audit line")
+}
+
+// everyConnectionLogged: the model route and the MCP server were each reached
+// by a CONNECT and decrypted requests carrying ua; the proxy saw no other host;
+// and every outbound permit of dsh's own census names one of those origins,
+// except web-fetch (origin-less: it connects directly by design, CONNECT-5),
+// which the run never used.
 func (w *tjWorld) everyConnectionLogged(ua string) error {
 	if tjLanesTier() {
 		return errors.Join(w.eachRecordsPassPerBackend(`"DH-E-UTIL-1"`, "pass"), w.serviceReady("tls-proxy", "DH-E-UTIL-1"))
 	}
 	r := w.through
 	var errs []error
-	if r.code != 0 {
-		errs = append(errs, fmt.Errorf("the run through the proxy exited %d:\n%s", r.code, r.out))
+	if r.code != 0 || !strings.Contains(r.out, `"type":"run/result"`) || !strings.Contains(r.out, `"reason":"completed","text":"Done."`) {
+		errs = append(errs, fmt.Errorf("the dsh run through the proxy exited %d without completing with the model's answer:\n%s", r.code, r.out))
 	}
 	for _, h := range tjHosts {
-		if !slices.ContainsFunc(r.lines, func(l string) bool { return strings.HasPrefix(l, "CONNECT "+h+":443") }) {
+		if !slices.ContainsFunc(r.lines, func(l string) bool { return l == "CONNECT "+h+":443" }) {
 			errs = append(errs, fmt.Errorf("the proxy logged no CONNECT to %s", h))
 		}
-		if !slices.ContainsFunc(r.lines, func(l string) bool { return strings.HasPrefix(l, "GET https://"+h+"/") && strings.HasSuffix(l, " "+ua) }) {
+		if !slices.ContainsFunc(r.lines, func(l string) bool {
+			return strings.HasPrefix(l, "POST https://"+h+"/") && strings.HasSuffix(l, " "+ua)
+		}) {
 			errs = append(errs, fmt.Errorf("the proxy decrypted no request to %s with %s", h, ua))
 		}
 	}
 	for _, l := range r.lines {
-		if !slices.ContainsFunc(tjHosts, func(h string) bool { return strings.Contains(l, h) }) {
+		if !slices.ContainsFunc(tjHosts, func(h string) bool {
+			return strings.HasPrefix(l, "CONNECT "+h+":") || strings.Contains(l, " https://"+h+"/")
+		}) {
 			errs = append(errs, fmt.Errorf("a connection to another host: %s", l))
+		} else if !strings.HasPrefix(l, "CONNECT ") && !strings.HasSuffix(l, " "+ua) {
+			errs = append(errs, fmt.Errorf("a request without %s: %s", ua, l))
+		}
+	}
+	permits, err := tjPermits(r.out)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for kind, dest := range permits {
+		switch {
+		case kind == "web-fetch" && dest == "":
+			if strings.Contains(r.out, `"name":"web_fetch"`) {
+				errs = append(errs, errors.New("the run called web_fetch, which connects directly (CONNECT-5)"))
+			}
+		case !slices.ContainsFunc(tjHosts, func(h string) bool { return dest == "https://"+h }):
+			errs = append(errs, fmt.Errorf("dsh may send %s to %q, which is not a host the proxy saw", kind, dest))
 		}
 	}
 	if len(errs) > 0 {
@@ -1264,31 +1409,47 @@ func (w *tjWorld) everyConnectionLogged(ua string) error {
 	return errors.Join(errs...)
 }
 
+// noneBypassed: the origin answered only requests that carried the proxy's
+// per-run mark, one for each request the proxy decrypted, and the model's
+// request offered the MCP server's tool, listed over the proxied MCP session.
 func (w *tjWorld) noneBypassed() error {
 	if tjLanesTier() {
 		return w.subtestPassed("TestAllTrafficGoesThroughInterceptingProxy/through_the_proxy")
 	}
+	var errs []error
 	if n := w.proxy.bypass.Load(); n != 0 {
-		return fmt.Errorf("%d requests reached the origin without passing the proxy", n)
+		errs = append(errs, fmt.Errorf("%d requests reached the origin without passing the proxy", n))
 	}
-	if got, want := int(w.through.hits), len(tjHosts); got != want || strings.Count(w.through.out, "ok https://") != want {
-		return fmt.Errorf("the origin saw %d proxied requests and the run reported %d answers, want %d each:\n%s", got, strings.Count(w.through.out, "ok https://"), want, w.through.out)
+	decrypted := 0
+	for _, l := range w.through.lines {
+		if !strings.HasPrefix(l, "CONNECT ") {
+			decrypted++
+		}
 	}
-	return nil
+	if int(w.through.hits) != decrypted || decrypted == 0 {
+		errs = append(errs, fmt.Errorf("the origin answered %d proxied requests; the proxy decrypted %d", w.through.hits, decrypted))
+	}
+	if !slices.ContainsFunc(w.through.model, func(b string) bool { return strings.Contains(b, `"name":"`+tjMCPTool+`"`) }) {
+		errs = append(errs, fmt.Errorf("no model request offered %s from the MCP session (%d model requests)", tjMCPTool, len(w.through.model)))
+	}
+	return errors.Join(errs...)
 }
 
+// withoutCA: with no extraCACerts dsh refuses the proxy's certificate on every
+// host it connects to, the run fails naming the certificate, and the proxy
+// decrypts nothing.
 func (w *tjWorld) withoutCA() error {
 	if tjLanesTier() {
 		return w.subtestPassed("TestAllTrafficGoesThroughInterceptingProxy/without_the_authority")
 	}
 	r := w.noCA
 	var errs []error
-	if r.code == 0 || strings.Count(r.out, "fail https://") != len(tjHosts) {
-		errs = append(errs, fmt.Errorf("the run without the CA exited %d; want every request to fail:\n%s", r.code, r.out))
+	if r.code == 0 || !strings.Contains(r.out, "tls: failed to verify certificate") {
+		errs = append(errs, fmt.Errorf("the run without the CA exited %d; want a certificate failure:\n%s", r.code, r.out))
 	}
-	for _, l := range strings.Split(r.out, "\n") {
-		if strings.HasPrefix(l, "fail ") && !strings.Contains(strings.ToLower(l), "certificate") {
-			errs = append(errs, fmt.Errorf("not a certificate error: %s", l))
+	for _, h := range tjHosts {
+		if !slices.ContainsFunc(r.lines, func(l string) bool { return strings.HasPrefix(l, "CONNECT "+h+":443: handshake refused") }) {
+			errs = append(errs, fmt.Errorf("dsh did not refuse the proxy's certificate for %s", h))
 		}
 	}
 	for _, l := range r.lines {
@@ -1296,12 +1457,18 @@ func (w *tjWorld) withoutCA() error {
 			errs = append(errs, fmt.Errorf("a request was decrypted without the CA: %s", l))
 		}
 	}
-	if r.hits != 0 {
+	if r.hits != 0 || len(r.model) != 0 {
 		errs = append(errs, fmt.Errorf("%d requests reached the origin without the CA", r.hits))
+	}
+	if len(errs) > 0 {
+		errs = append(errs, fmt.Errorf("proxy log:\n%s", strings.Join(r.lines, "\n")))
 	}
 	return errors.Join(errs...)
 }
 
+// pacRefused: dsh warns about the variable by name with
+// egress/refused-proxy-value, never prints its value, does not use the proxy,
+// and its requests go direct (a local lookup of the unresolvable host).
 func (w *tjWorld) pacRefused(name string) error {
 	if tjLanesTier() {
 		return w.subtestPassed("TestAllTrafficGoesThroughInterceptingProxy/pac+http_is_refused_by_name")
@@ -1309,10 +1476,11 @@ func (w *tjWorld) pacRefused(name string) error {
 	r := w.pac
 	var errs []error
 	if !slices.ContainsFunc(strings.Split(r.out, "\n"), func(l string) bool {
-		n, rest, ok := strings.Cut(strings.TrimPrefix(l, "diag: "), ": ")
-		return ok && strings.HasPrefix(l, "diag: ") && strings.EqualFold(n, name) && strings.HasSuffix(rest, "[egress/refused-proxy-value]")
+		_, msg, ok := strings.Cut(l, `msg="`)
+		n, _, _ := strings.Cut(msg, ": ")
+		return ok && strings.Contains(l, "level=WARN") && strings.EqualFold(n, name) && strings.Contains(msg, "[egress/refused-proxy-value]")
 	}) {
-		errs = append(errs, fmt.Errorf("no egress/refused-proxy-value diagnostic names %s:\n%s", name, r.out))
+		errs = append(errs, fmt.Errorf("dsh printed no egress/refused-proxy-value warning naming %s:\n%s", name, r.out))
 	}
 	if strings.Contains(r.out, tjPAC) || strings.Contains(r.out, "pac.s73-e2e.test") {
 		errs = append(errs, fmt.Errorf("the output prints the variable's value:\n%s", r.out))
@@ -1320,12 +1488,8 @@ func (w *tjWorld) pacRefused(name string) error {
 	if len(r.lines) != 0 {
 		errs = append(errs, fmt.Errorf("with a refused %s the run still used the proxy: %v", name, r.lines))
 	}
-	for _, h := range tjHosts {
-		if !strings.Contains(r.out, "fail https://"+h) || !slices.ContainsFunc(strings.Split(r.out, "\n"), func(l string) bool {
-			return strings.HasPrefix(l, "fail https://"+h) && strings.Contains(l, "lookup "+h)
-		}) {
-			errs = append(errs, fmt.Errorf("%s did not connect directly (a direct lookup of the host): %s", h, r.out))
-		}
+	if r.code == 0 || !strings.Contains(r.out, "lookup "+tjModelHost) {
+		errs = append(errs, fmt.Errorf("the model request did not go direct (a local lookup of %s); exit %d:\n%s", tjModelHost, r.code, r.out))
 	}
 	return errors.Join(errs...)
 }

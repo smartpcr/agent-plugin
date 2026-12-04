@@ -14,9 +14,13 @@ Feature: Tools, jobs, workflows, clients and proxy scenarios (DH-S-39 steps 39.7
   pressing "Allow once" on the same approval at the same instant: one 204, one
   409, and every page drawing the approval settled.
   DH-E-UTIL-1 starts a TLS-intercepting proxy with a per-run CA in this process,
-  checks it with the DH-S-39 runner's own tls-proxy preflight, and runs the
-  product egress service (internal/util/egress) against three hosts that resolve
-  nowhere, so a request that bypassed the proxy cannot succeed.
+  checks it with the DH-S-39 runner's own tls-proxy preflight, builds the release
+  candidate's dsh from src/harness and runs "dsh headless" with HTTPS_PROXY naming
+  the proxy: its llm.deepseek model route and an MCP server over streamable HTTP
+  (mcp.fleet) live on hosts that resolve nowhere, so a request that bypassed the
+  proxy cannot succeed. dsh's own audit of its outbound permits is checked
+  against the proxy log; web_fetch connects directly by design (DH-E-CONNECT-5)
+  and the run does not call it (open question to the operator).
   With DSH_E2E_S73_TIER=lanes the same scenarios run on the operator's machines
   instead: the DH-S-39 preflight over the signed-in model route, two pinned
   Chrome instances and the operator's proxy, then the harness-gate acceptance
