@@ -5,6 +5,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
@@ -116,6 +117,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	// so it loads after the carrier and is looked up on each request.
 	o.PermissionsFrom = func() Permissions {
 		if p, ok := permission.Key.Lookup(ctx); ok && p != nil {
+			return p
+		}
+		return nil
+	}
+	o.Presets = func() *agentpreset.Registry {
+		if p, ok := agentpreset.Key.Lookup(ctx); ok {
 			return p
 		}
 		return nil
