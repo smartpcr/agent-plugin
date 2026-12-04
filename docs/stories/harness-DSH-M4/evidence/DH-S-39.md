@@ -107,6 +107,11 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.2c | DH-E-EXEC-6 runner (step 39.6), `exec_persistent_pwsh_scenario_test.go` | | written; not run (entry refused) |
 | 7.2d | DH-E-SANDBOX-5 runner (step 39.3), `sandbox_owner_boundary_scenario_test.go`; DH-E-HOST-11 runner (step 39.2), `host_telemetry_collector_scenario_test.go`, over the testhook sender `boot/builtin/testhook_sender.go` | | written; not run (entry refused) |
 | 7.2e | Scored attempts of steps 39.1..39.6 on a clean commit | | pending |
+| 7.4 (39.18) | `DH-E-MEDIA-1`, `-2`, `-3` authored (`src/harness/internal/testkit/scenarios/media_office_scenario_test.go`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.17) | `DH-E-EXT-1`, `-2`, `-4` authored (`src/harness/internal/testkit/scenarios/ext_plugin_scenario_test.go`; the plugin is a Python program the test writes) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.16) | `DH-E-CONNECT-1`, `-5`, `-6`, `-7` authored (`src/harness/internal/testkit/scenarios/connect_scenario_test.go`; servers, pages, vendor key and TLS proxy are operator inputs) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.19) | `DH-E-SDK-3`, `DH-E-ACPSDK-1` authored (`src/harness/internal/testkit/scenarios/acp_sdk_scenario_test.go`; the E7 ACP client is an operator input, the test binary taps its stdio) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.20) | `DH-E-PYSDK-1`, `-2`, `-3` and the acceptance-wheel workflow authored (`src/harness/internal/testkit/scenarios/pysdk_wheel_scenario_test.go`: `gh release download` and SHA256SUMS check on the controller, scp to the lane's E7 clean VM, the SHA-256 re-checked there, user-style pip/uv install and every driver run there over ssh, each wheel's file name and SHA-256 appended to `DSH_SCENARIO_PYSDK_RECORD`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 
 ### Stage 7.2 runners (steps 39.1..39.6)
 
@@ -264,6 +269,39 @@ See "Environment inventory (E1..E7)".
 - `go test ./acceptance/` and `go test -race -run 'TestS39|TestSplit' ./acceptance/` in `tools/harness-gate` (`GOWORK=off`): ok.
 - `go test -run 'TestS32|TestS39' .` in `tools/harness-gate`: ok.
 - `go vet` (default tags and `-tags=replay,scenario,bench`) on `. ./acceptance/`: exit 0.
+- Step 39.18 (Stage 7.4): `go -C src/harness vet -tags scenario ./internal/testkit/scenarios/`: exit 0; the project analyzers
+  (`-vettool` harness-gate) report nothing in `media_office_scenario_test.go`; `go -C src/harness test -tags scenario -run TestOffice
+  ./internal/testkit/scenarios/`: ok (no operator inputs, nothing runs). Inputs a scored run sets: `DSH_SCENARIO_MEDIA_LAYER`
+  (over `{endpoint}`, `{soffice}`, `{timeout}`, `{slots}`), `DSH_SCENARIO_MEDIA_ROUTE`, `DSH_SCENARIO_MEDIA_MODEL`, `DSH_SCENARIO_MEDIA_PPTX`,
+  and on Windows `DSH_SCENARIO_MEDIA2_SOFFICE`.
+  MEDIA-1/2 now also check the saved recalculated workbook (A3 = 7 before any other LibreOffice run), the PDF page count
+  against the deck's shown slides, both PNG attachments in the store, and (Linux) each sampled `soffice` process's network
+  namespace and NoNewPrivs.
+- Step 39.17 (Stage 7.4): the same vet, analyzers (nothing reported in `ext_plugin_scenario_test.go`) and `go -C src/harness test
+  -tags scenario -run 'TestPluginFromLocalDirectory|TestPluginFaultsSpareHost|TestMCPPluginDirectory' ./internal/testkit/scenarios/`: ok
+  (skipped: no operator inputs). Inputs a scored run sets: `DSH_SCENARIO_EXT_LAYER` (over `{endpoint}`, `{workspace}`),
+  `DSH_SCENARIO_EXT_ROUTE`, `DSH_SCENARIO_EXT_MODEL`, and for EXT-4 `DSH_SCENARIO_EXT4_MCP` (the operator's stdio MCP server); Python on PATH.
+  Tool-availability checks read only the request's `tools` array; EXT-1 (4) requires the `tool/nested-call` and
+  `tool/nested-result` of `plugin_manager` whose parent is the probe's call; EXT-4 refuses a blank or empty-matching `netFails`.
+  MEDIA-1's confinement check re-reads a process seen only in part, fails a sampler that could not list processes, and
+  fails when no sampled `soffice` was read whole.
+- Step 39.16 (Stage 7.4): the same vet, analyzers (nothing reported in `connect_scenario_test.go`) and `go -C src/harness test
+  -race -tags scenario -run 'TestRealStdioServersSurviveKillAndEdit|TestFetchBypassesProxyAndRefusesPrivate|TestVendorSearchAndNoToolWithoutKey|TestBrowserServerThroughAgentHandle'
+  ./internal/testkit/scenarios/`: ok (skipped: no operator inputs). Inputs a scored run sets: `DSH_SCENARIO_CONNECT_ROUTE`,
+  `DSH_SCENARIO_CONNECT_MODEL`, and per scenario `DSH_SCENARIO_CONNECT{1,5,6,7}_LAYER` and `DSH_SCENARIO_CONNECT{1,5,6,7}`
+  (JSON; fields in each test's doc comment), plus `DSH_SCENARIO_CONNECT6_KEY`. The same run passes the plain unit tests
+  `TestConnectKeyEnvHidesAmbientKey` (an ambient decoy key is cleared for the keyless host), `TestConnectDecodeReadsToolResultText`
+  (text blocks of the real tool-result wire shape) and `TestConnectPendingSkipsEarlierAndDecided` (approvals of earlier turns).
+- Steps 39.19 and 39.20 (Stage 7.4): the same vet, analyzers (nothing reported in `acp_sdk_scenario_test.go` or
+  `pysdk_wheel_scenario_test.go`) and `go -C src/harness test -race -tags scenario -run
+  '^(TestACPClientMCPAndExtraDirectoryThenResume|TestIndependentACPClientDrivesBinary|TestACPActiveNeedsAgentUpdate|TestInstalledWheelDrivesApprovalCancelResume|TestInstallersChooseAndVerifyWheel|TestKilledHostAndClientLeaveHonestSession|TestPysdkReadinessNeedsRunningChild|TestPysdkBoundsAndReapsDriver)$'
+  ./internal/testkit/scenarios/`: ok (the five scenarios skipped: no operator inputs; the three unit tests pass, the PYSDK ones running the driver's tool modes on the local Python). Inputs: `DSH_OWNER_RUNTIME_KEY`, `DSH_SCENARIO_ACP_LAYER`,
+  `DSH_SCENARIO_SDK3`, `DSH_SCENARIO_ACPSDK1_CLIENT`; `DSH_SCENARIO_PYSDK_LAYER`, `_RELEASE`, `_PYTHON` (oldest first,
+  `;`-separated, interpreters on the clean VM), `_RECORD`; `DSH_CLEAN_VM_WSL` (Linux lane) or `DSH_CLEAN_VM_WIN` (Windows
+  lane), the OpenSSH alias the `clean-vm` preflight checks; programs `gh`, `ssh`, `scp` on the controller and (PYSDK-2)
+  `uv` on the VM. The embedded Python driver's install and drive path (stage, `--sums`, pip install, identity, `dsh
+  --version`, `--sha`, flip) was dry-run in local mode against a locally built `win_amd64` wheel: identity verified,
+  handshake build equal to the wheel's, the installed binary equal to the wheel's entry, a flipped byte refused.
 
 ### Run identifiers
 None: the entry refuses every scored run.
@@ -288,3 +326,36 @@ None: nothing ran.
   operator's `DSH_SCENARIO_EXEC3_*`, `_EXEC4_*` and `_EXEC6_*` inputs on the lab runners.
 - Stage 7.2: human review of the job-object, host-takeover and sandbox runners, which touch security
   boundaries.
+- Step 39.18 product gaps the MEDIA scenarios will report on a scored run: `office.service` has no run `timeout`
+  key (document-browser-computer.md sec. 4 lists it; MEDIA-3 sets 5s), and no `dsh status` view shows the
+  LibreOffice path and version (MEDIA-2).
+- Step 39.17 product gaps the EXT scenarios will report on a scored run: no product command runs a plugin conformance
+  suite (EXT-1 (3) drives the protocol exchange itself); `dsh plugin inspect` prints neither the command nor the backend
+  (EXT-1 (1)); the `plugin_manager` listing reports no confinement (EXT-1 (4)); the kit's reference program has no
+  "stop reading input" or "ignore shutdown" switch, so EXT-2 uses the Python program's modes; the guarded rows name
+  `claude-session` for EXT-1/4 while extensions.md's Given is a replayed model, which the scenarios use (scripted endpoint).
+- Office results report no enforcement, so MEDIA-2's "partial / network ungoverned" check fails until the product adds it.
+- Step 39.16 notes for a scored run: no product code registers an MCP entry with `scope: agent`, `expose: none` through
+  a `Handle` (mcp-lsp-web-connector.md sec. 4 gives the seam "no first registrant"; the MCP fleet entry has no scope or
+  expose field), so no test fixture can register one: CONNECT-7 fails until a product follow-up adds the seam (open
+  question); CONNECT-1 kills the server once its wrapper's request log shows the slow
+  call, and edits the entry through `PUT /api/settings/user`; CONNECT-6 sets and removes the key by restarting the host
+  with or without the operator-named variable (the keyless host gets the variable explicitly emptied, so an ambient
+  key does not leak in); the guarded rows name `claude-session`, the scenarios use the scripted endpoint.
+- Human review before merge: `connect_scenario_test.go` handles a vendor credential (`connectKeyEnv`, CONNECT-6
+  `TestVendorSearchAndNoToolWithoutKey`), and `acp_sdk_scenario_test.go`/`pysdk_wheel_scenario_test.go` pass
+  `DSH_OWNER_RUNTIME_KEY` to child processes; none logs or stores a key.
+- Step 39.19 product gaps the ACP scenarios will report: ACP `session/new` refuses `additionalDirectories`, the agent
+  sends no `session/request_permission`, and only stdio `mcpServers` are accepted.
+- Step 39.20 notes: the release carries no checksum file of the bare binaries, so PYSDK-2 compares the installed binary
+  with the entry of the SHA256SUMS-verified wheel; the wire `serverInfo.version` names no build, so the driver reports
+  the build the SDK resolves with `--version` (`client.probe_build`); PYSDK-3's "pending handlers see cancellation" is
+  checked only for handlers in flight at the kill. A PYSDK fault is injected only once the marked sleeping command runs
+  as a process of the host's tree (a `tool/call` event alone precedes approval and launch); the driver gives up after
+  its bound and prints `not-started`. Every controller-side step is time-bounded and killed at test cleanup, and the
+  VM cleanup kills every process of the scenario folder with its tree before removing the folder. That cleanup runs
+  on the scenario's own cleanup stack (before its staging folder is removed and its row written, so a failed cleanup
+  fails the row); `TestPysdkTeardownRunsInScenarioLifecycle` checks it through `scenario.Run`. The owner key
+  reaches the VM driver on its standard input over ssh, never in a command line or a file. ACPSDK-1 kills the client
+  only once the agent has sent a `session/update` for the third prompt and not yet answered it (the tap logs a request
+  before forwarding it).
