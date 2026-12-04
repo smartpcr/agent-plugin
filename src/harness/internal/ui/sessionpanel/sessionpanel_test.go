@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
@@ -47,7 +48,7 @@ func serve(t *testing.T, d sessionpanel.Deps) *httptest.Server {
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return peer{access.OwnerPrincipal()}, true }})
 	f, err := r.Apply("routes", func(ctx *cordis.Context) error {
-		_, err := routes.Handle(ctx, sessionpanel.Route(d))
+		_, err := routes.Handle(ctx, sessionpanel.Routes(d)...)
 		return err
 	})
 	if err != nil {
@@ -126,7 +127,7 @@ func TestPanelFactsAndOmission(t *testing.T) {
 		World:  func() string { return "build-box" },
 		Mode:   func(context.Context, session.ID) (sandbox.Mode, error) { return "custom", nil },
 	}
-	p := ssh.Build(context.Background(), "s1")
+	p := ssh.Build(context.Background(), ui.Req{}, "s1")
 	if len(p.Sections) != 1 || len(p.Sections[0].Rows) != 2 {
 		t.Fatalf("sections %+v, want environment with world and mode", p.Sections)
 	}
@@ -141,7 +142,7 @@ func TestPanelFactsAndOmission(t *testing.T) {
 	}
 
 	empty := sessionpanel.Deps{Mode: func(context.Context, session.ID) (sandbox.Mode, error) { return "", errors.New("no resolver") }}
-	if p := empty.Build(context.Background(), "s1"); len(p.Sections) != 0 {
+	if p := empty.Build(context.Background(), ui.Req{}, "s1"); len(p.Sections) != 0 {
 		t.Errorf("an empty Environment section is kept: %+v", p.Sections)
 	}
 	_, body = get(t, serve(t, empty), "/sessions/s1/panel", "en")

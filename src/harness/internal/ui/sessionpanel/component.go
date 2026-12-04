@@ -5,10 +5,12 @@ import (
 	"errors"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
@@ -34,15 +36,28 @@ func Header(d Deps) shell.Contribution {
 			if sc.Session == "" {
 				return ui.SafeHTML{}, nil
 			}
-			return Toggle(rq, d.Build(ctx, session.ID(sc.Session)))
+			return Toggle(rq, d.Build(ctx, rq, session.ID(sc.Session)))
 		}}
 }
 
-// Component is ui.sessionpanel: Header on ui.shell and Route on host.web. The
-// working directories, the policy resolver and an SSH world's connection are
-// looked up each time the panel is drawn, so a build without one leaves its
-// row out.
+// Component is ui.sessionpanel: it declares Regions and DockedPref, and adds
+// Header on ui.shell and Routes on host.web. The working directories, the
+// policy resolver and an SSH world's connection are looked up each time the
+// panel is drawn, so a build without one leaves its row out.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+	sh, err := shell.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range Regions {
+		if err := sh.Declare(ctx, shell.Region{Name: r.Name, Kind: shell.List, Doc: r.Doc}); err != nil {
+			return err
+		}
+	}
+	docked, err := prefs.Declare(ctx, DockedPref, false)
+	if err != nil {
+		return err
+	}
 	d := Deps{
 		Folder: func(_ context.Context, id session.ID) (string, error) {
 			dirs, ok := workdir.Key.Lookup(ctx)
@@ -77,11 +92,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			}
 			return p.Mode(), nil
 		},
+		Region: func(rc context.Context, rq ui.Req, name, sid string) ui.SafeHTML {
+			return sh.RenderRegion(rc, rq, name, shell.Scope{Session: sid}, ui.SafeHTML{})
+		},
+		Docked: func(rc context.Context, who access.Principal) bool { return docked.Get(rc, who) },
+		SetDocked: func(rc context.Context, who access.Principal, on bool) error {
+			return docked.Set(rc, who, on)
+		},
 		Log: ctx.Logger().Errorf,
-	}
-	sh, err := shell.Key.Get(ctx)
-	if err != nil {
-		return err
 	}
 	if err := sh.Contribute(ctx, Header(d)); err != nil {
 		return err
@@ -90,6 +108,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	_, err = routes.Handle(ctx, Route(d))
+	_, err = routes.Handle(ctx, Routes(d)...)
 	return err
-}, cordis.WithInject(web.Key.Name(), shell.Key.Name()))
+}, cordis.WithInject(web.Key.Name(), shell.Key.Name(), prefs.Key.Name()))

@@ -1,0 +1,285 @@
+package side_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
+)
+
+var (
+	bg    = context.Background()
+	owner = access.OwnerPrincipal()
+	guest = access.Principal{Kind: "peer", ID: "p2"}
+)
+
+func openDB(t *testing.T, path string) *sqlite.Store {
+	t.Helper()
+	db, err := sqlite.Open(bg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(bg) })
+	return db
+}
+
+// Two stores over one storage.db, as two dsh processes on one home, share
+// each person's tabs per session: opening an address already open reveals its
+// tab, a closed slot is reused, MaxTabs is the bound, and another person or
+// session sees none of it.
+func TestStoreSharedAcrossProcesses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "storage.db")
+	a, err := side.Open(bg, openDB(t, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := side.Open(bg, openDB(t, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := a.Open(bg, owner, "s1", "file", "docs/a.md")
+	if err != nil || t1.ID != "t1" {
+		t.Fatalf("first open: %+v %v", t1, err)
+	}
+	if again, err := b.Open(bg, owner, "s1", "file", "docs/a.md"); err != nil || again != t1 {
+		t.Fatalf("the other process opened %+v %v, want the tab revealed %+v", again, err, t1)
+	}
+	if t2, _ := b.Open(bg, owner, "s1", "file", "b.txt"); t2.ID != "t2" {
+		t.Fatalf("second address in %s, want t2", t2.ID)
+	}
+	if st, err := a.Get(bg, owner, "s1"); err != nil || len(st.Tabs) != 2 {
+		t.Fatalf("the first process reads %+v %v, want both tabs", st, err)
+	}
+	for _, other := range []struct {
+		who access.Principal
+		sid session.ID
+	}{{guest, "s1"}, {owner, "s2"}} {
+		if st, _ := a.Get(bg, other.who, other.sid); len(st.Tabs) != 0 {
+			t.Errorf("%v in %s sees %+v", other.who, other.sid, st)
+		}
+	}
+	if left, found, err := a.Close(bg, owner, "s1", "t1"); err != nil || !found || len(left.Tabs) != 1 {
+		t.Fatalf("close t1: %+v %v %v", left, found, err)
+	}
+	if _, found, _ := b.Close(bg, owner, "s1", "t1"); found {
+		t.Errorf("a tab closed in one process closes again in the other")
+	}
+	if t3, _ := b.Open(bg, owner, "s1", "file", "c.go"); t3.ID != "t1" {
+		t.Errorf("a new tab took %s, want the freed slot t1", t3.ID)
+	}
+	for i := 0; i < side.MaxTabs-2; i++ {
+		if _, err := a.Open(bg, owner, "s1", "file", "f"+string(rune('a'+i%26))+"/"+string(rune('a'+i/26))); err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+	}
+	if _, err := a.Open(bg, owner, "s1", "file", "one/too/many"); !errors.Is(err, side.ErrFull) {
+		t.Errorf("tab %d: %v, want ErrFull", side.MaxTabs+1, err)
+	}
+}
+
+// A kind needs a name, Claim and Body and is unique; a feature's kind claims
+// its addresses before the fallback file kind; a kind registered as an effect
+// leaves with its owner.
+func TestRegistry(t *testing.T) {
+	r := &side.Registry{}
+	if _, err := r.Add(side.Kind{Name: "x"}); err == nil {
+		t.Error("a kind without Claim and Body is added")
+	}
+	if _, err := r.Add(side.FileKind); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Add(side.FileKind); err == nil {
+		t.Error("a second kind named file is added")
+	}
+	for addr, want := range map[string]bool{"docs/a.md": true, "a b/c.txt": true, "": false, "/etc/passwd": false,
+		`\\host\share`: false, `C:\x`: false, "https://example.com/a": false} {
+		if _, ok := r.Claim(addr); ok != want {
+			t.Errorf("Claim(%q) = %v, want %v", addr, ok, want)
+		}
+	}
+	f, err := testkit.Tree(t).Apply("feature", func(c *cordis.Context) error {
+		return r.Register(c, side.Kind{Name: "note", Claim: func(a string) bool { return strings.HasPrefix(a, "note:") },
+			Body: func(context.Context, ui.Req, session.ID, string) (ui.SafeHTML, error) { return ui.SafeHTML{}, nil }})
+	})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, ok := r.Claim("note:1"); !ok || k.Name != "note" {
+		t.Errorf("note:1 claimed by %+v %v", k, ok)
+	}
+	f.Dispose()
+	if _, ok := r.Kind("note"); ok {
+		t.Error("an unloaded feature's kind stays registered")
+	}
+}
+
+type peer struct{ p access.Principal }
+
+func (p peer) ID() string                  { return p.p.Kind + ":" + p.p.ID }
+func (p peer) Principal() access.Principal { return p.p }
+func (peer) Context() context.Context      { return bg }
+func (p peer) FormToken() string           { return "form-" + p.ID() }
+
+type sessions struct{}
+
+func (sessions) Resolve(_ context.Context, _ access.From, v string) ([]access.Resource, error) {
+	if v != "s1" {
+		return nil, errors.Join(access.ErrUnknown, errors.New(v))
+	}
+	return []access.Resource{{Kind: access.ResourceSession, ID: v}}, nil
+}
+
+// ui.side mounted on a shell, host.web and storage.db: side.open adds or
+// reveals a tab and goes to the session page selecting it; ?side=<tab> draws
+// the strip and the tab's body in #aside; side.show and side.page draw the
+// same tab alone; side.close selects the tab before; a tab whose kind left is
+// drawn as closed; an address no kind claims is refused.
+func TestSurfaceRoutesAndAside(t *testing.T) {
+	const origin = "http://dsh.test"
+	root, sh := testkit.Tree(t), shell.New()
+	me := peer{owner}
+	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{},
+		Peer: func(*http.Request) (listen.Peer, bool) { return me, true }})
+	for _, err := range []error{
+		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
+		func() error { _, err := web.Key.Provide(root, routes); return err }(),
+		func() error {
+			_, err := kv.DBKey.Provide(root, kv.DB(openDB(t, filepath.Join(t.TempDir(), "storage.db"))))
+			return err
+		}(),
+		sh.Declare(root, shell.Region{Name: shell.RegionAside, Kind: shell.Keyed}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := root.Use(side.Component, cordis.None{})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, target string, form url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, origin+target, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", origin)
+		req.Header.Set("X-DSH-Token", me.FormToken())
+		req.Header.Set("Accept-Language", "en")
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		return rec
+	}
+	open := func(addr, kind string) *httptest.ResponseRecorder {
+		v := url.Values{"_token": {me.FormToken()}, "addr": {addr}}
+		if kind != "" {
+			v.Set("kind", kind)
+		}
+		return do(http.MethodPost, "/sessions/s1/side/tabs", v)
+	}
+	rq := ui.Req{Lang: "en", Principal: ui.Principal{Kind: owner.Kind, ID: owner.ID}}
+	aside := func(who ui.Req, key string) string {
+		return sh.RenderRegion(bg, who, shell.RegionAside, shell.Scope{Session: "s1", Key: key}, ui.SafeHTML{}).String()
+	}
+
+	if body := aside(rq, "t1"); !strings.Contains(body, "Nothing sits beside the conversation yet") || strings.Contains(body, "side-strip") {
+		t.Errorf("with no tab the panel is not the empty state:\n%s", body)
+	}
+	if rec := open("docs/a b.md", ""); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/sessions/s1?side=t1" {
+		t.Fatalf("open: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	if rec := open("src/main.go", "file"); rec.Header().Get("Location") != "/sessions/s1?side=t2" {
+		t.Fatalf("open by kind: %d %v", rec.Code, rec.Header())
+	}
+	if rec := open("docs/a b.md", ""); rec.Header().Get("Location") != "/sessions/s1?side=t1" {
+		t.Errorf("an open address is not revealed: %v", rec.Header())
+	}
+	body := aside(rq, "t2")
+	for _, want := range []string{`<nav class="side-strip" aria-label="Side panel">`, `data-tab="t1"`, `<a href="/sessions/s1?side=t2" aria-current="page">main.go</a>`,
+		`hx-get="/sessions/s1/preview?path=src%2fmain.go"`, `href="/sessions/s1/side/t1"`, `hx-delete="/sessions/s1/side/tabs/t2"`, `aria-label="Close main.go"`, `aria-label="Pop out a b.md"`} {
+		if !strings.Contains(strings.ToLower(body), strings.ToLower(want)) {
+			t.Errorf("#aside for t2 lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Count(body, "aria-current") != 1 {
+		t.Errorf("more than one current tab:\n%s", body)
+	}
+	if other := aside(ui.Req{Lang: "en", Principal: ui.Principal{Kind: guest.Kind, ID: guest.ID}}, "t1"); strings.Contains(other, "side-strip") {
+		t.Errorf("another person sees the owner's tabs:\n%s", other)
+	}
+	if body := aside(rq, "t9"); !strings.Contains(body, "This tab has been closed.") || !strings.Contains(body, `data-tab="t2"`) {
+		t.Errorf("a stale ?side= is not drawn as closed beside the strip:\n%s", body)
+	}
+
+	for target, want := range map[string]string{"/sessions/s1/side?tab=t1": `aria-current="page">a b.md`, "/sessions/s1/side": `aria-current="page">a b.md`, "/sessions/s1/side/t2": "src%2fmain.go"} {
+		rec := do(http.MethodGet, target, nil)
+		if rec.Code != http.StatusOK || !strings.Contains(strings.ToLower(rec.Body.String()), strings.ToLower(want)) {
+			t.Errorf("GET %s: %d, lacks %q:\n%s", target, rec.Code, want, rec.Body)
+		}
+	}
+	if rec := do(http.MethodGet, "/sessions/s1/side/t7", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("the pop-out of a closed tab answers %d", rec.Code)
+	}
+	for _, bad := range [][2]string{{"/etc/passwd", ""}, {"https://example.com/x", ""}, {"a.md", "terminal"}, {"", ""}} {
+		if rec := open(bad[0], bad[1]); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("open %q kind %q answered %d", bad[0], bad[1], rec.Code)
+		}
+	}
+	if rec := do(http.MethodPost, "/sessions/nope/side/tabs", url.Values{"_token": {me.FormToken()}, "addr": {"a.md"}}); rec.Code < 400 {
+		t.Errorf("open on an unknown session answered %d", rec.Code)
+	}
+
+	reg, err := side.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := root.Apply("notes", func(c *cordis.Context) error {
+		return reg.Register(c, side.Kind{Name: "note", Claim: func(a string) bool { return strings.HasPrefix(a, "note:") },
+			Body: func(context.Context, ui.Req, session.ID, string) (ui.SafeHTML, error) { return ui.SafeHTML{}, nil }})
+	})
+	if err == nil {
+		err = g.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := open("note:7", ""); rec.Header().Get("Location") != "/sessions/s1?side=t3" {
+		t.Fatalf("open a note: %d %v", rec.Code, rec.Header())
+	}
+	g.Dispose()
+	if body := aside(rq, "t3"); !strings.Contains(body, "This tab has been closed.") || !strings.Contains(body, ">note:7<") {
+		t.Errorf("a tab whose kind left is not drawn as closed:\n%s", body)
+	}
+
+	for _, step := range []struct{ tab, want string }{{"t2", "/sessions/s1?side=t1"}, {"t1", "/sessions/s1?side=t3"}, {"t3", "/sessions/s1"}} {
+		rec := do(http.MethodDelete, "/sessions/s1/side/tabs/"+step.tab, nil)
+		if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || loc != step.want {
+			t.Errorf("close %s: %d to %q, want %q", step.tab, rec.Code, loc, step.want)
+		}
+	}
+	if rec := do(http.MethodDelete, "/sessions/s1/side/tabs/t1", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("closing a closed tab answers %d", rec.Code)
+	}
+	if body := aside(rq, "t1"); strings.Contains(body, "side-strip") {
+		t.Errorf("tabs remain after closing all:\n%s", body)
+	}
+}

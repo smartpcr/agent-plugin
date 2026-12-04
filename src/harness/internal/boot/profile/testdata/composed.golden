@@ -482,6 +482,10 @@
     "name": "ui.sessionpanel"
   },
   {
+    "id": "ui.side",
+    "name": "ui.side"
+  },
+  {
     "id": "terminal.service",
     "name": "terminal.service"
   },

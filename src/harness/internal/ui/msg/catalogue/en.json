@@ -408,5 +408,14 @@
   "sessionpanel.mode": "Sandbox",
   "sessionpanel.mode.read-only": "Read only",
   "sessionpanel.mode.workspace-write": "Workspace write",
-  "sessionpanel.mode.danger-full-access": "Full access"
+  "sessionpanel.mode.danger-full-access": "Full access",
+  "sessionpanel.dock": "Keep docked",
+  "sessionpanel.undock": "Undock",
+  "side.title": "Side panel",
+  "side.close": "Close %s",
+  "side.popout": "Pop out %s",
+  "side.empty": "Nothing sits beside the conversation yet. Open a file and it lands here.",
+  "side.gone": "This tab has been closed.",
+  "side.full": "Every side tab slot is in use. Close a tab first.",
+  "side.kind.file": "File"
 }

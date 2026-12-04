@@ -193,6 +193,10 @@
     # while H-20 is open (INV-14).
     - id: ui.sessionpanel
       name: ui.sessionpanel
+    # The side panel (DH-D-UISIDE-4): features register tab kinds, a person's
+    # tabs per session are kept in kv ui-side, ?side=<tab> draws one in #aside.
+    - id: ui.side
+      name: ui.side
     # The person's terminals in the browser (DH-D-API-8): a shell per terminal
     # under a session, unconfined like the person's own, reclaimed after 2h
     # unheld and idle; attached over a same-origin WebSocket that restores the

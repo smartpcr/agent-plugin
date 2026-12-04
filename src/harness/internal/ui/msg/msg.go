@@ -366,6 +366,17 @@ const (
 	SessionpanelModeReadOnly   Key = "sessionpanel.mode.read-only"
 	SessionpanelModeWorkspace  Key = "sessionpanel.mode.workspace-write"
 	SessionpanelModeFullAccess Key = "sessionpanel.mode.danger-full-access"
+	SessionpanelDock           Key = "sessionpanel.dock"
+	SessionpanelUndock         Key = "sessionpanel.undock"
+
+	// The side panel (ui/side, DH-D-UISIDE-4).
+	SideTitle    Key = "side.title"
+	SideClose    Key = "side.close"
+	SidePopOut   Key = "side.popout"
+	SideEmpty    Key = "side.empty"
+	SideGone     Key = "side.gone"
+	SideFull     Key = "side.full"
+	SideKindFile Key = "side.kind.file"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -640,7 +651,8 @@ var keys = []Key{
 	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden,
 	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
 	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
-	SessionpanelModeWorkspace, SessionpanelModeFullAccess,
+	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
+	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideKindFile,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

@@ -411,5 +411,14 @@
   "sessionpanel.mode": "沙箱",
   "sessionpanel.mode.read-only": "只读",
   "sessionpanel.mode.workspace-write": "可写工作区",
-  "sessionpanel.mode.danger-full-access": "完全访问"
+  "sessionpanel.mode.danger-full-access": "完全访问",
+  "sessionpanel.dock": "保持停靠",
+  "sessionpanel.undock": "取消停靠",
+  "side.title": "侧边栏",
+  "side.close": "关闭 %s",
+  "side.popout": "在新窗口中显示 %s",
+  "side.empty": "对话旁边还没有内容。打开一个文件，它就会出现在这里。",
+  "side.gone": "此标签页已关闭。",
+  "side.full": "侧边标签页已满。请先关闭一个标签页。",
+  "side.kind.file": "文件"
 }

@@ -1,0 +1,251 @@
+// Package side is the side panel (C154, DH-D-UISIDE-4; ui-sidebar-workspace.md
+// §6.2 "The side panel"): features register tab kinds, and a person opens
+// tabs beside the conversation of a session. The URL names the selected tab
+// (?side=<tab>), and without side= the panel is collapsed.
+//
+// Which tabs a person has open in a session is the State kept per principal
+// and session in the authoritative kv namespace ui-side of the home database,
+// so a reload, a second browser tab and a second dsh process on the same home
+// show the same strip. A tab's id is a slot t1..tMaxTabs, the key of the
+// shell.aside contribution that draws it; a closed tab's slot is reused.
+//
+// A terminal's tab is not stored: it exists while the terminal roster lists
+// the terminal (step 42.6, not built here).
+package side
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strconv"
+	"sync"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+)
+
+const (
+	// Namespace is the kv namespace the tab states are kept in.
+	Namespace = "ui-side"
+	// MaxTabs is the most tabs one person has open in one session
+	// (side.Config.MaxTabs).
+	MaxTabs = 32
+)
+
+// Kind is one sort of side tab a feature registers: Claim says whether an
+// address is the kind's (a file path, a terminal id), Body draws a tab of it.
+// A Fallback kind claims only what no other kind claims.
+type Kind struct {
+	Name     string
+	Title    msg.Key
+	Claim    func(addr string) bool
+	Body     func(ctx context.Context, rq ui.Req, sid session.ID, addr string) (ui.SafeHTML, error)
+	Fallback bool
+}
+
+// Registry holds the registered kinds, in registration order.
+type Registry struct {
+	mu    sync.Mutex
+	kinds []Kind
+}
+
+// Key is the kind registry ui.side provides.
+var Key = cordis.NewServiceKey[*Registry]("ui.side")
+
+// Add registers k until remove is called; a kind's name is unique.
+func (r *Registry) Add(k Kind) (remove func(), err error) {
+	if k.Name == "" || k.Claim == nil || k.Body == nil {
+		return nil, fmt.Errorf("side: kind %q needs a name, Claim and Body", k.Name)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if slices.ContainsFunc(r.kinds, func(x Kind) bool { return x.Name == k.Name }) {
+		return nil, fmt.Errorf("side: kind %q is registered", k.Name)
+	}
+	r.kinds = append(r.kinds, k)
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.kinds = slices.DeleteFunc(r.kinds, func(x Kind) bool { return x.Name == k.Name })
+	}, nil
+}
+
+// Register adds k as an effect of owner: unloading owner removes the kind
+// (stored tabs of it stay, drawn as gone until it returns).
+func (r *Registry) Register(owner *cordis.Context, k Kind) error {
+	_, err := owner.Effect("side kind "+k.Name, func() (cordis.Disposer, error) {
+		remove, err := r.Add(k)
+		if err != nil {
+			return nil, err
+		}
+		return func() error { remove(); return nil }, nil
+	})
+	return err
+}
+
+// Kind is the registered kind name.
+func (r *Registry) Kind(name string) (Kind, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := slices.IndexFunc(r.kinds, func(x Kind) bool { return x.Name == name })
+	if i < 0 {
+		return Kind{}, false
+	}
+	return r.kinds[i], true
+}
+
+// Claim is the first registered kind that claims addr, a Fallback kind only
+// when no other does.
+func (r *Registry) Claim(addr string) (Kind, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, fallback := range []bool{false, true} {
+		for _, k := range r.kinds {
+			if k.Fallback == fallback && k.Claim(addr) {
+				return k, true
+			}
+		}
+	}
+	return Kind{}, false
+}
+
+// Tab is one open side tab: its slot id, its kind and the address it shows.
+type Tab struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Addr string `json:"addr,omitempty"`
+}
+
+// State is the tabs one person has open in one session, in strip order.
+type State struct {
+	Tabs []Tab `json:"tabs,omitempty"`
+}
+
+// Tab is the open tab id.
+func (s State) Tab(id string) (Tab, bool) {
+	i := slices.IndexFunc(s.Tabs, func(t Tab) bool { return t.ID == id })
+	if i < 0 {
+		return Tab{}, false
+	}
+	return s.Tabs[i], true
+}
+
+// ErrFull is an open past MaxTabs.
+var ErrFull = errors.New("side: every tab slot is in use")
+
+// TabID is the id of slot n, 1..MaxTabs.
+func TabID(n int) string { return "t" + strconv.Itoa(n) }
+
+// Store keeps the states. Over storage.db each change runs in one write
+// transaction that first reads what other processes committed.
+type Store struct {
+	ns *kv.Namespace[State] // nil for a memory store
+
+	mu  sync.Mutex
+	mem map[string]State
+}
+
+// Open opens the store over the home database db: the namespace ui-side,
+// created on first use.
+func Open(ctx context.Context, db kv.DB) (*Store, error) {
+	ns, err := kv.Open(ctx, db, kv.Spec[State]{Namespace: Namespace, Version: 1, Authority: kv.Authoritative})
+	if err != nil {
+		return nil, err
+	}
+	return &Store{ns: ns}, nil
+}
+
+// NewMemory is a store that keeps its states in memory only.
+func NewMemory() *Store { return &Store{mem: map[string]State{}} }
+
+// rowKey is the state's row: principal kind, principal id and session, each
+// path-escaped so no part runs into the next.
+func rowKey(who access.Principal, sid session.ID) string {
+	return url.PathEscape(who.Kind) + "/" + url.PathEscape(who.ID) + "/" + url.PathEscape(string(sid))
+}
+
+// Get is who's state in sid, as committed by any process.
+func (s *Store) Get(ctx context.Context, who access.Principal, sid session.ID) (State, error) {
+	key := rowKey(who, sid)
+	if s.ns == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return State{Tabs: slices.Clone(s.mem[key].Tabs)}, nil
+	}
+	if err := s.ns.Fresh(ctx); err != nil {
+		return State{}, err
+	}
+	st, _, err := s.ns.Get(key)
+	return st, err
+}
+
+// change applies fn to who's state in sid in one transaction; fn reports
+// whether to write.
+func (s *Store) change(ctx context.Context, who access.Principal, sid session.ID, fn func(*State) (bool, error)) error {
+	key := rowKey(who, sid)
+	if s.ns == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		st := State{Tabs: slices.Clone(s.mem[key].Tabs)}
+		put, err := fn(&st)
+		if put && err == nil {
+			s.mem[key] = st
+		}
+		return err
+	}
+	return s.ns.Update(ctx, func(tx *kv.Txn[State]) error {
+		st, _, err := tx.Get(key)
+		if err != nil {
+			return err
+		}
+		put, err := fn(&st)
+		if err != nil || !put {
+			return err
+		}
+		if len(st.Tabs) == 0 {
+			return tx.Delete(key)
+		}
+		return tx.Put(key, st)
+	})
+}
+
+// Open reveals the tab of kind showing addr, or adds one in the lowest free
+// slot at the end of the strip.
+func (s *Store) Open(ctx context.Context, who access.Principal, sid session.ID, kind, addr string) (Tab, error) {
+	var out Tab
+	err := s.change(ctx, who, sid, func(st *State) (bool, error) {
+		if i := slices.IndexFunc(st.Tabs, func(t Tab) bool { return t.Kind == kind && t.Addr == addr }); i >= 0 {
+			out = st.Tabs[i]
+			return false, nil
+		}
+		for n := 1; n <= MaxTabs; n++ {
+			if _, used := st.Tab(TabID(n)); !used {
+				out = Tab{ID: TabID(n), Kind: kind, Addr: addr}
+				st.Tabs = append(st.Tabs, out)
+				return true, nil
+			}
+		}
+		return false, ErrFull
+	})
+	return out, err
+}
+
+// Close removes tab id and answers the state left and whether it was open.
+func (s *Store) Close(ctx context.Context, who access.Principal, sid session.ID, id string) (State, bool, error) {
+	var out State
+	var found bool
+	err := s.change(ctx, who, sid, func(st *State) (bool, error) {
+		n := len(st.Tabs)
+		st.Tabs = slices.DeleteFunc(st.Tabs, func(t Tab) bool { return t.ID == id })
+		found = len(st.Tabs) != n
+		out = State{Tabs: slices.Clone(st.Tabs)}
+		return found, nil
+	})
+	return out, found, err
+}

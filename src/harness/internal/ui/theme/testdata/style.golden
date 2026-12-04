@@ -299,6 +299,17 @@
     body:not([data-dock]):not([data-nav="rail"]) #aside { display: none; }
   }
   body[data-aside-fold] #aside { display: none; }
+  /* ui/sessionpanel: a popover at every width; with "keep docked" (data-docked)
+     it sits in the transcript's end gutter only where the centre column holds
+     sessionpanel.DockMin (400 px transcript + 320 px panel). */
+  #header { position: relative; container: sp-header / inline-size; }
+  #main { container: sp-main / inline-size; }
+  @container sp-header (min-width: 720px) {
+    #session-panel[data-docked]:not(:popover-open) { display: block; position: absolute; inset: 100% var(--ui-space-7) auto auto; inline-size: 320px; max-block-size: 70vh; margin: 0; overflow: auto; }
+  }
+  @container sp-main (min-width: 720px) {
+    body:has(#session-panel[data-docked]) #main > * { margin-inline-end: 320px; }
+  }
   .frame-dock { position: fixed; inset-block-start: 0; inset-inline-end: 0; z-index: 21; display: flex; }
   .frame-dock > a { padding: var(--ui-space-3) var(--ui-space-4); color: var(--ui-label-primary); background: var(--ui-bg-secondary); }
   @media (min-width: 768px) {
