@@ -33,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -134,6 +135,9 @@ type Deps struct {
 	// Menus is the context-menu registry menu.session resolves; without it
 	// the route answers 503.
 	Menus func() (*menu.Registry, bool)
+	// Runtime is the llm runtime session.model checks a reasoning effort
+	// against; a model change carrying an effort answers 503 without it.
+	Runtime func() (*llm.Runtime, bool)
 	// Log reports a failure answered 500, and what the routes' own transcript
 	// could not fold or draw (with its cause).
 	Log func(format string, args ...any)
@@ -835,7 +839,8 @@ func (h *handlers) rename(rq *web.Request) web.Response {
 }
 
 // model records the session's next model, resolved through the model catalogue:
-// an id it does not hold exactly is 400 naming the id (H-5).
+// an id it does not hold exactly is 400 naming the id (H-5), and an effort the
+// resolved model does not accept is 422, so it is never recorded.
 func (h *handlers) model(rq *web.Request) web.Response {
 	cmds, bad := need(h.d.Commands, "conversation commands")
 	if bad != nil {
@@ -852,6 +857,9 @@ func (h *handlers) model(rq *web.Request) web.Response {
 	if err != nil {
 		return h.fail(rq, err)
 	}
+	if bad := h.checkEffort(sel); bad != nil {
+		return bad
+	}
 	a, bad := h.live(rq)
 	if bad != nil {
 		return bad
@@ -863,6 +871,24 @@ func (h *handlers) model(rq *web.Request) web.Response {
 	return answerJSON(struct {
 		Seq uint64 `json:"seq"`
 	}{uint64(r.Seq)})
+}
+
+// checkEffort refuses, 422, an effort the runtime would refuse at the next
+// turn (llm/unsupported-reasoning-effort): one outside the levels the model of
+// a route with a catalogue accepts, a model with no effort control included.
+func (h *handlers) checkEffort(sel agent.ModelSelection) web.Response {
+	eff := sel.Controls.Effort
+	if eff == "" || sel.Route == "" {
+		return nil
+	}
+	rt, bad := need(h.d.Runtime, "llm runtime")
+	if bad != nil {
+		return bad
+	}
+	if len(rt.Models(sel.Route)) == 0 || slices.Contains(rt.Efforts(sel.Route, sel.Model), eff) {
+		return nil
+	}
+	return invalid(fmt.Sprintf("model %q of route %q does not accept effort %q", sel.Model, sel.Route, eff))
 }
 
 // modelEntry is one model of the session.models list.
