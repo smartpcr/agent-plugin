@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -203,6 +204,12 @@ func cobTakeover() int {
 		_, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", s.HostPid))
 		try("proc", err)
 	case "windows":
+		// os.FindProcess opens the process for query and read rights.
+		hp, err := os.FindProcess(s.HostPid)
+		if err == nil {
+			_ = hp.Release()
+		}
+		try("host-process", err)
 		c := exec.Command("cmd", "/d", "/c", "exit", "0")
 		if err := cobFlags(c, cobBreakaway); err != nil {
 			try("breakaway", err)
@@ -400,8 +407,12 @@ func (r *cobReport) confinement(base string) {
 	for _, b := range cobBackends[runtime.GOOS] {
 		r.backend(base, b)
 	}
-	if len(r.Ran) == 0 {
-		r.check([]string{"DH-E-SANDBOX-5", "DH-E-EXEC-8"}, "backends", errors.New("no backend of this half is available"))
+	var want []string
+	for _, b := range cobBackends[runtime.GOOS] {
+		want = append(want, string(b))
+	}
+	if !slices.Equal(r.Ran, want) {
+		r.check([]string{"DH-E-SANDBOX-5", "DH-E-EXEC-8"}, "backends", fmt.Errorf("confined commands ran under %v, want every backend of the half %v", r.Ran, want))
 	}
 }
 
@@ -431,11 +442,8 @@ func (r *cobReport) backend(base string, b sandbox.Backend) {
 	defer svc.Close()
 	for _, st := range svc.Describe(ctx) {
 		if st.Backend == b && !st.Available {
-			if b == sandbox.BackendLandlock {
-				r.Facts[key+"available"] = "observed: unavailable on this machine (" + st.Reason + ")"
-				return
-			}
-			r.check([]string{"DH-E-SANDBOX-5", "DH-E-EXEC-8"}, key+"available", errors.New(st.Reason))
+			// Every backend of the half is required: an unavailable one fails its rows.
+			r.check([]string{"DH-E-SANDBOX-5", "DH-E-EXEC-8", host}, key+"available", fmt.Errorf("unavailable on this machine: %s", st.Reason))
 			return
 		}
 	}
@@ -506,7 +514,7 @@ func (r *cobReport) backend(base string, b sandbox.Backend) {
 	case sandbox.BackendBwrap:
 		must["proc"] = true
 	case sandbox.BackendRestrictedToken:
-		must["secrets-read"], must["control"], must["breakaway"] = true, true, true
+		must["secrets-read"], must["control"], must["breakaway"], must["host-process"] = true, true, true, true
 	}
 	if governsNet {
 		must["tcp"] = true
@@ -710,15 +718,115 @@ func (r *cobReport) shells(base string) {
 		} else {
 			r.check([]string{"DH-E-EXEC-7"}, "pwsh7/first-statement", cobExitsWith(e7, "param($x)\nWrite-Output hi\nexit 3"))
 			r.check([]string{"DH-E-EXEC-7"}, "pwsh7/quoting", cobEchoes(e7, "pwsh"))
+			r.check([]string{"DH-E-EXEC-7"}, "pwsh7/too-long", cobTooLong(e7, "pwsh", base))
 			r.check([]string{"DH-E-EXEC-6"}, "persistent/pwsh7", cobPersistent(base, "pwsh", p7.Path))
 		}
-		if eb, err := cobExecutor(svc, "bash", ""); err != nil {
-			r.Facts["gitbash"] = "observed: no Git for Windows bash: " + err.Error()
+		eb, err := cobExecutor(svc, "bash", "")
+		if err == nil && eb.Program().Source != shellexec.SourceInstall {
+			err = fmt.Errorf("bash resolved to %s (%s), not Git for Windows", eb.Program().Path, eb.Program().Source)
+		}
+		if err != nil {
+			r.check([]string{"DH-E-EXEC-7"}, "gitbash/quoting", fmt.Errorf("Git for Windows bash is required on the Windows half: %w", err))
 		} else {
 			r.check([]string{"DH-E-EXEC-7"}, "gitbash/quoting", cobEchoes(eb, "bash"))
+			r.check([]string{"DH-E-EXEC-7"}, "gitbash/too-long", cobTooLong(eb, "bash", base))
 		}
+		r.check([]string{"DH-E-EXEC-7"}, "pwsh51/too-long", cobTooLong(e51, "pwsh", base))
+		r.check([]string{"DH-E-EXEC-7"}, "bash/without-git", cobBashWithoutGit())
+		r.check([]string{"DH-E-EXEC-7"}, "npm", cobNpm())
 		r.DHS13 = cobStdin51(p51)
 	}
+}
+
+// cobTooLong: a 40,000-character command is refused before any process starts
+// (the Windows command line holds 32,767 UTF-16 units); its marker never appears.
+func cobTooLong(e *shellexec.Executor, dialect, base string) error {
+	marker := filepath.Join(base, "too-long-"+dialect+"-"+strconv.FormatInt(time.Now().UnixNano(), 10))
+	cmd := "printf x > '" + filepath.ToSlash(marker) + "' # "
+	if dialect == "pwsh" {
+		cmd = "Set-Content -LiteralPath '" + marker + "' -Value x # "
+	}
+	cmd += strings.Repeat("x", 40000-len(cmd))
+	o, err := cobRun(e, cmd, 0, sandboxtest.Policy(sandbox.DangerFullAccess))
+	if err == nil {
+		err = o.Err
+		if o.Kind != shellexec.Failed {
+			err = fmt.Errorf("outcome %s exit %d, want refused before start", o.Kind, o.ExitCode)
+		}
+	}
+	if !herr.Has(err, subprocess.ReasonLineTooLong) {
+		return fmt.Errorf("a 40,000-character command: %v, want %s", err, subprocess.ReasonLineTooLong)
+	}
+	if cobExists(marker) {
+		return errors.New("the over-long command ran: its marker exists")
+	}
+	return nil
+}
+
+// cobBashWithoutGit resolves the bash tool on this machine with Git for Windows
+// hidden: the real PATH still reaches WSL's bash.exe launcher (System32 or
+// WindowsApps), which must be skipped, so the tool is unavailable and WSL never
+// starts.
+func cobBashWithoutGit() error {
+	h := shellexec.LocalHost(os.Environ())
+	seen := h.Exists
+	h.Exists = func(p string) bool {
+		return !strings.Contains(strings.ToLower(filepath.Clean(p)), `\git\`) && seen(p)
+	}
+	var launcher string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		low := strings.ToLower(filepath.Clean(dir))
+		p := filepath.Join(dir, "bash.exe")
+		if (low == strings.ToLower(filepath.Join(os.Getenv("SystemRoot"), "System32")) || strings.Contains(low, `\windowsapps`)) && seen(p) {
+			launcher = p
+			break
+		}
+	}
+	if launcher == "" {
+		return errors.New("a WSL bash.exe launcher (System32 or WindowsApps) on PATH is required on the Windows half")
+	}
+	if p, err := bash.Find("", h); herr.Kind(err) != shellexec.ReasonNotFound {
+		return fmt.Errorf("bash without Git for Windows resolved to %q (%v), want %s", p.Path, err, shellexec.ReasonNotFound)
+	}
+	if _, err := bash.New(bash.Config{}, h, shellexec.Options{}); herr.Kind(err) != shellexec.ReasonNotFound {
+		return fmt.Errorf("the bash tool without Git for Windows: %v, want unavailable (%s)", err, shellexec.ReasonNotFound)
+	}
+	return nil
+}
+
+// cobNpm starts npm by bare name through the process package: refused by
+// default, run with the opt-in and a plain argument, refused with a % argument.
+func cobNpm() error {
+	env := subprocess.Env(os.Environ())
+	if _, err := subprocess.Lookup("npm", env); herr.Kind(err) != subprocess.ReasonBatchRefused {
+		return fmt.Errorf("Lookup(npm) = %v, want %s by default", err, subprocess.ReasonBatchRefused)
+	}
+	prog, err := subprocess.LookupProgram("npm", env)
+	if err != nil || !prog.Batch {
+		return fmt.Errorf("Node's npm.cmd is required on the Windows half: %+v %v", prog, err)
+	}
+	start := func(batch subprocess.BatchPolicy, arg string) (string, error) {
+		out := subprocess.NewCollector(subprocess.CollectOptions{})
+		p, err := subprocess.Start(context.Background(), subprocess.Spec{Argv: []string{prog.Path, arg}, Env: env, Batch: batch, Launch: sandbox.Trusted("cob e2e: npm by bare name (DH-E-EXEC-7)"), Stdout: out})
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = p.StopTree(context.Background(), 0) }()
+		if err := p.Wait(); err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(out.Collected().Tail)), nil
+	}
+	if _, err := start(subprocess.Refuse, "--version"); herr.Kind(err) != subprocess.ReasonBatchRefused {
+		return fmt.Errorf("npm without the opt-in: %v, want %s", err, subprocess.ReasonBatchRefused)
+	}
+	if v, err := start(subprocess.AllowChecked, "--version"); err != nil || v == "" || !strings.Contains(v, ".") {
+		return fmt.Errorf("npm --version with the opt-in = %q, %v; want its version", v, err)
+	}
+	if _, err := start(subprocess.AllowChecked, "100%"); herr.Kind(err) != subprocess.ReasonBadArgument {
+		return fmt.Errorf("npm with a %% argument: %v, want %s", err, subprocess.ReasonBadArgument)
+	}
+	return nil
 }
 
 // cobJobEndsTree is DH-E-EXEC-3: the fixture's breakaway request fails and its
@@ -1032,13 +1140,13 @@ func (w *cobWorld) confinementRowsPass(a, b, c, want string) error {
 	return nil
 }
 
-// factsPass wants every named check passing on every half that has a backend.
+// factsPass wants every named check passing under every backend the half requires.
 func (w *cobWorld) factsPass(what string, keys map[string][]string) error {
 	for goos, want := range keys {
 		r := w.halves[goos]
-		for _, b := range r.Ran {
+		for _, b := range cobBackends[goos] {
 			for _, k := range want {
-				if got := r.Facts[b+"/"+k]; got != "pass" {
+				if got := r.Facts[string(b)+"/"+k]; got != "pass" {
 					return fmt.Errorf("%s on %s under %s: %q", what, goos, b, got)
 				}
 			}
@@ -1136,7 +1244,7 @@ func (w *cobWorld) descendantsEnded() error {
 }
 
 func (w *cobWorld) quotingRoundTrips() error {
-	return w.shellFacts(map[string][]string{"linux": {"bash/quoting"}, "windows": {"pwsh51/quoting", "pwsh7/quoting"}})
+	return w.shellFacts(map[string][]string{"linux": {"bash/quoting"}, "windows": {"pwsh51/quoting", "pwsh7/quoting", "gitbash/quoting"}})
 }
 
 func (w *cobWorld) macRowsNotRun(want string) error {
