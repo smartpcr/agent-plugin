@@ -424,6 +424,13 @@
     "name": "jobs.goal"
   },
   {
+    "id": "tool.todo",
+    "name": "tool.todo",
+    "config": {
+      "allowParallelInProgress": false
+    }
+  },
+  {
     "id": "ui.docks",
     "name": "ui.docks"
   },

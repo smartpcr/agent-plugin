@@ -126,13 +126,19 @@
     # What the docks steer (DH-D-UICONV-7): plan mode (DH-D-JOBS-9: the logged
     # plan/mode state, the deny-only read-only guard over every tool call and
     # exit_plan_mode with its review card) and the session goal fold and its
-    # compare-and-set service (DH-D-JOBS-7; state only, it starts no work). The
-    # task list reads the todos fold, which ui.docks registers; todo_write
-    # itself (tool.todo) stays optional.
+    # compare-and-set service (DH-D-JOBS-7; state only, it starts no work), and
+    # the model's task list (DH-D-TOOLS-8): todo_write appends todo/write, which
+    # the docks' task list draws. allowParallelInProgress is required with no
+    # default (tools.md §4); the shipped web profile keeps one item in progress
+    # at a time.
     - id: jobs.plan-mode
       name: jobs.plan-mode
     - id: jobs.goal
       name: jobs.goal
+    - id: tool.todo
+      name: tool.todo
+      config:
+        allowParallelInProgress: false
     # The steering region (C153, DH-D-UICONV-7): plan mode, the goal strip and
     # the task list on each session page, read from the log for a stored
     # session and resuming it on a change.
