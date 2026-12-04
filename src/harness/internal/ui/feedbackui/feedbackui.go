@@ -38,8 +38,9 @@ const (
 // whether principal p may call route on session sid. Message reads the
 // assistant message a form names (transcript.Service.AssistantText): a seq
 // that names none is a 404 before the service, so a direct post cannot spend
-// the session's feedback budget on arbitrary or future seqs. Nil skips that
-// check.
+// the session's feedback budget on arbitrary or future seqs. The check is
+// required: with no Message the routes refuse every change (500, a wiring
+// fault) rather than record against an unchecked seq.
 type Deps struct {
 	Service func() (*feedback.Service, bool)
 	Can     func(ctx context.Context, p access.Principal, route, sid string) bool
@@ -266,17 +267,18 @@ func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedb
 	ctx, sid := rq.Context(), rq.Session("sid")
 	svc, ok := d.Service()
 	if !ok || svc == nil {
-		return &web.Problem{Status: http.StatusServiceUnavailable}
+		return &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 5}
 	}
-	if d.Message != nil {
-		_, err := d.Message(ctx, session.ID(sid), event.Seq(seq))
-		switch {
-		case errors.Is(err, remoteimage.ErrNoMessage):
+	if d.Message == nil {
+		d.Log("feedbackui: no assistant-message check wired; refusing a change to %s", sid)
+		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+	}
+	if _, err := d.Message(ctx, session.ID(sid), event.Seq(seq)); err != nil {
+		if errors.Is(err, remoteimage.ErrNoMessage) {
 			return &web.Problem{Status: http.StatusNotFound}
-		case err != nil:
-			d.Log("feedbackui: reading message %d of %s: %v", seq, sid, err)
-			return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 		}
+		d.Log("feedbackui: reading message %d of %s: %v", seq, sid, err)
+		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 	}
 	res, err := do(ctx, svc, session.ID(sid))
 	c, _, cerr := d.control(ctx, rq.Env().Principal, rq.Env().FormToken, sid, seq)
