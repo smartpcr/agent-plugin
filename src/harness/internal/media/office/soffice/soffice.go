@@ -427,7 +427,7 @@ func SandboxPlanner(r sandbox.Resolver, seam sandbox.Service, confinement string
 		if r == nil {
 			return sandbox.Launch{}, herr.New(sandbox.CodeUnavailable, "no sandbox policy resolver is mounted")
 		}
-		req := sandbox.HelperRequest{Kind: HelperKind, WriteRoots: roots}
+		req := sandbox.HelperRequest{Kind: HelperKind, WriteRoots: roots, Owned: true}
 		switch confinement {
 		case ConfinementStrict:
 			req.Require = sandbox.RequireFull

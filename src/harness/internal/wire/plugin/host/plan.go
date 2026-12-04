@@ -27,7 +27,10 @@ func Confined(scope *cordis.Context, stateDir string, e plugin.Entry) func(ctx c
 	req := sandbox.HelperRequest{
 		Kind:       HelperKind,
 		WriteRoots: []string{stateDir},
-		Network:    slices.ContainsFunc(e.Grants, func(c plugin.Capability) bool { return c.Name == plugin.CapNetOutbound }),
+		// stateDir is the per-plugin directory the host creates, not a path
+		// a user or configuration chose.
+		Owned:   true,
+		Network: slices.ContainsFunc(e.Grants, func(c plugin.Capability) bool { return c.Name == plugin.CapNetOutbound }),
 	}
 	return func(ctx context.Context, argv []string) (sandbox.Launch, error) {
 		r, ok := sandbox.ResolverKey.Lookup(scope)
