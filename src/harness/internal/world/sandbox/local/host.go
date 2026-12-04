@@ -49,9 +49,12 @@ type TokenBackend interface {
 }
 
 // dbUser is a backend that keeps state in the home database (the Windows grant
-// journal); the component hands it the database when there is one.
+// journal). The component hands it a lookup of the database, not the database:
+// sandbox.local does not depend on storage.db, which on a host's boot loads after
+// it (storage.db waits for session.store), so the backend looks the database up
+// each time it needs it.
 type dbUser interface {
-	useDB(ctx context.Context, db kv.DB) error
+	useDB(db func() (kv.DB, bool))
 }
 
 // stageRunner runs a probe stage for plan under prefix and returns its ready as
