@@ -21,13 +21,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 	}
 	chain := Platform()
-	if db, ok := kv.DBKey.Lookup(ctx); ok && db != nil {
-		for _, b := range chain {
-			if u, ok := b.(dbUser); ok {
-				if err := u.useDB(ctx.Lifetime(), db); err != nil {
-					return err
-				}
-			}
+	// Looked up on use, not now: storage.db is usually not provided yet when this
+	// loads, and nothing reloads this component when it arrives.
+	lookup := func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }
+	for _, b := range chain {
+		if u, ok := b.(dbUser); ok {
+			u.useDB(lookup)
 		}
 	}
 	svc, err := New(ctx.Lifetime(), cfg, chain)

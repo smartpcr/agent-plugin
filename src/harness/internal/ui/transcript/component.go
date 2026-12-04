@@ -1,15 +1,28 @@
 package transcript
 
 import (
+	"context"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
 // Name is the component's catalogue name.
@@ -32,12 +45,21 @@ var Key = cordis.NewServiceKey[*Service]("ui.transcript")
 
 // Component is ui.transcript: it provides a Service over the tree's session
 // store and storage.db, read on each call, and installs it as the stream
-// hub's renderer as an effect, so unloading it uninstalls it. It is a build
+// hub's renderer as an effect, so unloading it uninstalls it. It registers the
+// remote-image routes (remoteimage.load, remoteimage.image) on host.web. It is a build
 // catalogue item (boot/builtin UI) and the web bundle composes it after
 // host.stream, so host.routes.sessions finds Key in the assembled host.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	t := &tree{ctx: ctx}
-	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf})
+	fb := feedbackui.Deps{Service: func() (*feedback.Service, bool) { return feedback.Key.Lookup(ctx) },
+		Can: feedbackui.AccessCan(func() (access.Service, bool) { return access.Key.Lookup(ctx) }), Log: ctx.Logger().Warnf}
+	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known,
+		Footer: func(env ui.Req, sid string, seq int64) (ui.SafeHTML, error) {
+			return fb.Control(context.Background(), env, sid, seq)
+		},
+		Redraw: func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error) {
+			return fb.Redraw(context.Background(), env, sid, ev)
+		}})
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}
@@ -49,8 +71,24 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		hub.SetRenderer(s)
 		return func() error { hub.SetRenderer(nil); return nil }, nil
 	})
+	if err != nil {
+		return err
+	}
+	routes, err := web.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = routes.Handle(ctx, remoteimage.Routes(remoteimage.Deps{Message: s.AssistantText, Fetch: t.fetch, Log: ctx.Logger().Warnf})...)
+	if err != nil {
+		return err
+	}
+	_, err = routes.Handle(ctx, feedbackui.Routes(fb)...)
+	if err != nil {
+		return err
+	}
+	_, err = routes.Handle(ctx, s.Routes()...)
 	return err
-}, cordis.WithInject(stream.Key.Name()))
+}, cordis.WithInject(stream.Key.Name(), web.Key.Name()))
 
 // tree reads the tree's session store, one query service per store.
 type tree struct {
@@ -72,4 +110,27 @@ func (t *tree) query() (*query.Service, bool) {
 		t.st, t.q = st, query.New(st)
 	}
 	return t.q, true
+}
+
+// fetch is the remote-image fetcher over the tree's egress service and
+// sharing gate, read on each load; none while either is missing.
+func (t *tree) fetch() (remoteimage.Fetch, bool) {
+	e, ok := egress.Key.Lookup(t.ctx)
+	if !ok || e == nil {
+		return nil, false
+	}
+	g, ok := sharing.Key.Lookup(t.ctx)
+	if !ok || g == nil {
+		return nil, false
+	}
+	return remoteimage.Egress(e, httpfetch.GatePermits(g), nil, guard.Policy{}), true
+}
+
+// known is text with the values the tree's secret store has released masked;
+// without a store, text as it is.
+func (t *tree) known(text string) string {
+	if st, ok := secret.Key.Lookup(t.ctx); ok && st != nil {
+		return st.MaskString(text)
+	}
+	return text
 }

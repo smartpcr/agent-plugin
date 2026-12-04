@@ -822,36 +822,36 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ## Stage 8.4: Conversation Controls Feedback and Long Sessions
 
 ### Implementation Steps
-- [ ] 41.3 DH-D-UICHAT-5 (C152): `usertext` view shows mentions as chips and credentials masked.
-- [ ] 41.6 DH-D-UICHAT-8 (C152): rate an answer or leave a remark through C141; nothing is sent (H-15 waiting part unreachable).
-- [ ] 41.7 DH-D-UICONV-5 and 41.8 DH-D-UICONV-7 (C153): remote images load only after a click; plan mode, plan review, goal and task list visible and controllable.
-- [ ] 41.9 DH-D-UICONV-8 (C153): long sessions fetch closed work on demand.
+- [x] 41.3 DH-D-UICHAT-5 (C152): `usertext` view shows mentions as chips and credentials masked.
+- [x] 41.6 DH-D-UICHAT-8 (C152): rate an answer or leave a remark through C141; nothing is sent (H-15 waiting part unreachable).
+- [x] 41.7 DH-D-UICONV-5 and 41.8 DH-D-UICONV-7 (C153): remote images load only after a click; plan mode, plan review, goal and task list visible and controllable.
+- [x] 41.9 DH-D-UICONV-8 (C153): long sessions fetch closed work on demand.
 - [ ] 41.10 close H-8: `ui/transcript` draws sent user text through `usertext`; record `evidence/DH-S-41.md` and set DH-S-41 `built` when gate and browser-lane halves are green.
 
 ### Dependencies
 - phase-browser-ui-at-parity/stage-composer-island-and-completion
 
 ### Test Scenarios
-- [ ] Scenario: Sent text masks credentials -- Given a user message containing a mention and an API-key-shaped string, When the transcript renders it, Then the HTML equals `testdata/ui/usertext.golden` with the key masked (TC-29) [proof: golden; deps: committed transcript golden]
-- [ ] Scenario: Remote image waits for a click -- Given model output with a remote image, When the transcript renders, Then no `img` element has a remote `src` until the click handler runs (TC-30 gate half) [proof: golden; deps: committed card HTML golden]
-- [ ] Scenario: Live stream and plan review in Chromium -- Given the browser lane and a recorded plan-mode session, When the plan review appears and is approved, Then the transcript updates live and plan mode exits (TC-30 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
+- [x] Scenario: Sent text masks credentials -- Given a user message containing a mention and an API-key-shaped string, When the transcript renders it, Then the HTML equals `testdata/ui/usertext.golden` with the key masked (TC-29) [proof: golden; deps: committed transcript golden]
+- [x] Scenario: Remote image waits for a click -- Given model output with a remote image, When the transcript renders, Then no `img` element has a remote `src` until the click handler runs (TC-30 gate half) [proof: golden; deps: committed card HTML golden]
+- [ ] Scenario: Live stream and plan review in Chromium -- Given the browser lane and a recorded plan-mode session, When the plan review appears and is approved, Then the transcript updates live and plan mode exits (TC-30 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`] [status: authored; local pass on a Windows dev workstation with local Chrome (`evidence/DH-S-41.md`, iter-5..7); hosted browser lane pending -- stays open until the hosted lane records a run ID on the evidence commit; Linux/macOS not run]
 
 ## Stage 8.5: Sidebar Files and Previews
 
 ### Implementation Steps
-- [ ] 42.1 DH-D-UISIDE-2 (C154): find, rename, fork, pin, reorder, archive and delete sessions in the sidebar (fork through 23.6).
-- [ ] 42.2 DH-D-UISIDE-3 (C154): rows show waiting, running and unread state.
-- [ ] 42.4 DH-D-UISIDE-5 (C154): browse and search a session's workspace files through the 40.3 routes.
-- [ ] 42.5 DH-D-UISIDE-6 (C154): preview text, Markdown, images, PDF, spreadsheets and office files (office through C142 when LibreOffice is present, typed message otherwise).
+- [x] 42.1 DH-D-UISIDE-2 (C154): find, rename, fork, pin, reorder, archive and delete sessions in the sidebar (fork through 23.6).
+- [x] 42.2 DH-D-UISIDE-3 (C154): rows show waiting, running and unread state.
+- [x] 42.4 DH-D-UISIDE-5 (C154): browse and search a session's workspace files through the 40.3 routes.
+- [x] 42.5 DH-D-UISIDE-6 (C154): preview text, Markdown, images, PDF, spreadsheets and office files (office through C142 when LibreOffice is present, typed message otherwise). Shipped in `internal/ui/preview`; per-kind goldens prove the "Preview HTML per kind" scenario, and in-process tests prove both office paths: `TestOfficeAvailableConverts` (fake C142 service) and `TestOfficeUnavailable` (`office/unavailable`). Conversion with real LibreOffice is proved by Stage 6.7's `service:fake-soffice` scenario, not by this step.
 
 ### Dependencies
 - phase-browser-ui-at-parity/stage-conversation-controls-feedback-and-long-sessions
 - phase-connectors-plugins-credentials-and-operations/stage-office-documents-through-libreoffice
 
 ### Test Scenarios
-- [ ] Scenario: Archive and undo persist -- Given `dsh web` on a temp home with three sessions, When one is archived, undone and another deleted through the API, Then the store shows one deleted and two active after reopen [proof: service:dsh-process; deps: real `dsh web` with modernc SQLite on a temp home]
-- [ ] Scenario: Preview HTML per kind -- Given fixture files of each preview kind, When the preview pages render, Then each equals its golden and the office kind without LibreOffice shows the `unavailable` message [proof: golden; deps: committed preview goldens]
-- [ ] Scenario: Sidebar state in Chromium -- Given the browser lane and a running session, When another session finishes, Then its row shows unread and the running row shows a spinner (TC-31 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
+- [x] Scenario: Archive and undo persist -- Given `dsh web` on a temp home with three sessions, When one is archived, undone and another deleted through the API, Then the store shows one deleted and two active after reopen [proof: service:dsh-process; deps: real `dsh web` with modernc SQLite on a temp home]
+- [x] Scenario: Preview HTML per kind -- Given fixture files of each preview kind, When the preview pages render, Then each equals its golden and the office kind without LibreOffice shows the `unavailable` message [proof: golden; deps: committed preview goldens]
+- [x] Scenario: Sidebar state in Chromium -- Given the browser lane and a running session, When another session finishes, Then its row shows unread and the running row shows a spinner (TC-31 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 
 ## Stage 8.6: Side Panel Terminals and Sidebar Guarded Batch
 

@@ -425,14 +425,16 @@ func assetReport(reqs []browser.Request, origin string) (problems []string, log 
 // webTurnProbe reads the session page: busy while the composer offers Stop
 // (#composer-cancel, ui/composer), and each tool card (ui/toolcard: div.tc with
 // data-call and data-state) with its tool name and its output body's text,
-// which excludes the call's arguments.
+// which excludes the call's arguments. A settled card's output is fetched when
+// opened (DH-D-UICONV-8), so the probe opens it; a later probe reads it.
 const webTurnProbe = `(() => ({
   busy: !!document.getElementById('composer-cancel'),
   cards: [...document.querySelectorAll('div.tc[data-call]')].map((c) => ({
     call: c.dataset.call || '',
     state: c.dataset.state || '',
     name: ((c.querySelector('.tc-name') || {}).textContent || '').trim(),
-    output: (c.querySelector('.tc-output') || {}).textContent || '',
+    output: (c.querySelectorAll('details.tc-output[data-lazy]').forEach((x) => { x.open = true; }),
+      (c.querySelector('.tc-output') || {}).textContent || ''),
   })),
 }))()`
 

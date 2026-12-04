@@ -284,18 +284,36 @@ func (s *Service) state(ctx context.Context, ref agent.Ref) (session.Session, St
 	if !ok || sess == nil {
 		return nil, State{}, herr.Newf(CodeNoSession, "session %s is not live here", ref.Session)
 	}
+	st, err := s.read(ctx, sess)
+	return sess, st, err
+}
+
+func (s *Service) read(ctx context.Context, sess session.ReadSession) (State, error) {
 	snap, err := s.reg.Read(ctx, sess, FoldKey)
 	if err != nil {
-		return nil, State{}, err
+		return State{}, err
 	}
 	st, err := s.h.Get(snap)
 	if err != nil {
-		return nil, State{}, err
+		return State{}, err
 	}
 	if st.Corrupt != "" {
-		return nil, State{}, herr.Newf(CodeStateCorrupt, "%s", st.Corrupt)
+		return State{}, herr.Newf(CodeStateCorrupt, "%s", st.Corrupt)
 	}
-	return sess, st, nil
+	return st, nil
+}
+
+// Stored is the goal of stored session sess, live here or not, as its log
+// holds it: what a page shows before the session is resumed. A session that
+// is not live has no armed agent.
+func (s *Service) Stored(ctx context.Context, sess session.ReadSession, ref agent.Ref) (View, bool, error) {
+	st, err := s.read(ctx, sess)
+	if err != nil || st.Goal == nil {
+		return View{}, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.view(ref, st), true, nil
 }
 
 func (s *Service) view(ref agent.Ref, st State) View {

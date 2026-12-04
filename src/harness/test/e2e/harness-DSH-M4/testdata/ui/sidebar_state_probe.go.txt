@@ -1,0 +1,146 @@
+//go:build scenario
+
+package nav_test
+
+// Overlaid by the Stage 8.5 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/ui/nav with go test -overlay; the source tree is never written.
+// Over the web product's session page with ui.nav loaded (serveSite: the real
+// host/web, sessions routes, shell, stream hub and title service over a sqlite
+// store), the product stylesheet linked, and headless Chromium from
+// DSH_BROWSER, it opens s1 with s2 and s3 running beside it, then finishes
+// s2's turn (its agent stops and its log gains a record). It reports each row
+// as the browser draws it before and after to the file CCF_OUT; the e2e steps
+// make the assertions.
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+)
+
+type sfpRow struct {
+	Present bool   `json:"present"`
+	Status  string `json:"status"`
+	Spinner bool   `json:"spinner"`
+	Spin    string `json:"spin"`
+	Drawn   bool   `json:"drawn"`
+	Still   bool   `json:"still"`
+}
+
+type sfpSidebarOut struct {
+	Reached      []string          `json:"reached"`
+	Before       map[string]sfpRow `json:"before"`
+	After        map[string]sfpRow `json:"after"`
+	Live         bool              `json:"live"`
+	SameDocument bool              `json:"sameDocument"`
+	Finished     bool              `json:"finished"`
+}
+
+func TestE2ESFPSidebarState(t *testing.T) {
+	out := sfpSidebarOut{Before: map[string]sfpRow{}, After: map[string]sfpRow{}}
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("CCF_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing CCF_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+	running, finishing := os.Getenv("SFP_RUNNING"), os.Getenv("SFP_FINISHING")
+	if running == "" || finishing == "" || running == finishing {
+		t.Fatalf("SFP_RUNNING %q and SFP_FINISHING %q name two sessions", running, finishing)
+	}
+
+	s := serveSite(t)
+	bg := context.Background()
+	fake := &agents{running: map[session.ID]bool{}}
+	handles := map[string]session.Handle{}
+	for _, id := range []string{running, finishing} {
+		h, err := s.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: id, Cwd: s.ws.Path}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.Close(bg) })
+		appendRecord(t, h, 0)
+		fake.set(session.ID(id), true)
+		handles[id] = h
+	}
+	f, err := s.root.Apply("agents", func(ctx *cordis.Context) error {
+		if err := s.shell.Declare(ctx, shell.Region{Name: shell.RegionHead, Kind: shell.List}); err != nil {
+			return err
+		}
+		if err := s.shell.Contribute(ctx, shell.Contribution{Region: shell.RegionHead, ID: "theme.stylesheet",
+			Render: func(_ context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+				return theme.Head(rq)
+			}}); err != nil {
+			return err
+		}
+		_, err := agent.Agents.Provide(ctx, fake)
+		return err
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	reach("site")
+
+	b := scenario.OpenBrowser(t, filepath.Join(t.TempDir(), "profile"))
+	reach("browser")
+	if err := b.Navigate(s.srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	row := func(id string) sfpRow {
+		r, _ := scenario.Eval[sfpRow](b, `(() => { const r = document.getElementById('sess-`+id+`');
+			if (!r) return {present: false};
+			const sp = r.querySelector('.nav-spinner');
+			return {present: true, status: r.dataset.status || '', spinner: !!sp, spin: sp ? getComputedStyle(sp).animationName : '',
+				drawn: !!sp && getComputedStyle(sp).display === 'inline-block' && getComputedStyle(sp).borderTopStyle === 'solid',
+				still: matchMedia('(prefers-reduced-motion: reduce)').matches}; })()`)
+		return r
+	}
+	spinning := func(r sfpRow) bool { return r.Status == "running" && r.Spinner && r.Drawn }
+	wait := func(cond func() bool) bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		return scenario.Poll(ctx, cond) == nil
+	}
+	snap := func(into map[string]sfpRow) {
+		for _, id := range []string{running, finishing} {
+			into[id] = row(id)
+		}
+	}
+
+	wait(func() bool { return spinning(row(running)) && spinning(row(finishing)) })
+	snap(out.Before)
+	reach("opened")
+	out.Live = wait(func() bool {
+		st, err := scenario.Eval[string](b, `document.getElementById('ui-state')?.dataset.state || ''`)
+		return err == nil && st == "live"
+	})
+	if !out.Live {
+		t.Fatal("the page's stream never went live")
+	}
+	if _, err := scenario.Eval[bool](b, `window.sfpKept = true`); err != nil {
+		t.Fatal(err)
+	}
+	reach("live")
+
+	fake.set(session.ID(finishing), false)
+	appendRecord(t, handles[finishing], 1)
+	reach("finished-turn")
+	wait(func() bool { r := row(finishing); return r.Status == "unread" && !r.Spinner })
+	snap(out.After)
+	kept, err := scenario.Eval[bool](b, `window.sfpKept === true`)
+	out.SameDocument = err == nil && kept
+	reach("after")
+	out.Finished = true
+}

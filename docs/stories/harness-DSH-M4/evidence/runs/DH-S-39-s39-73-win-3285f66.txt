@@ -1,0 +1,24 @@
+harness-gate evidence record
+commit: 3285f6649df9436e46c69c1d810105bbab12e81c
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate acceptance --root ..\.. --story harness:DSH-M4 --stage DH-S-39 --lane win --scenario DH-E-TOOLS-2,DH-E-TOOLS-3,DH-E-TOOLS-4,DH-E-CLI-3,DH-E-STORAGE-3,DH-E-JOBS-1,DH-E-PTC-2,DH-E-PTC-3,DH-E-PTC-4,DH-E-UICONV-4,DH-E-SDK-2,DH-E-BOOT-4,DH-E-BUNDLE-5,DH-E-UTIL-1 --run s39-73-win-3285f66
+goos/goarch: windows/amd64
+go version: go version go1.27.4 windows/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: C:\Program Files\Go
+cc: gcc
+cc --version: gcc (Rev5, Built by MSYS2 project) 16.1.0
+host os: Microsoft Windows [Version 10.0.28000.3501]
+children: CI=1
+started: 2026-12-04T02:45:50Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/3 entry -- the impl.md entry line of DH-S-39 for a scored run, closure commits cited (D-1, M4-C-1)
+harness-gate: FAIL entry (28ms)
+docs/stories/harness-DSH-M4/evidence/DH-S-36.md:23: row has 5 cells, its table 4 columns
+harness-gate: FAILED at gate entry
+secrets: passed: no key, session token or call token in E:\work\github\ai\agent-plugin\.worktree\stage-7.3-tools-jobs-workflows-clients-and-proxy-scenarios\artifacts\harness\DH-S-39-s39-73-win-3285f66.txt
+--- end of output ---
+ended: 2026-12-04T02:45:50Z
+exit: 1
+sha256: 1674c5506c90f0ad6543d5ce0bf7ed7c54aa3080c59f809372997e80169f011c

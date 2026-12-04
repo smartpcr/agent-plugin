@@ -1,5 +1,5 @@
-<div class="sanitized" hx-disable><p><span class="image-alt">a remote image</span></p>
+<div class="sanitized" hx-disable><p><span class="image-alt">a remote image</span><span class="image-ref">[1]</span></p>
 <p><span class="image-alt">a data image</span></p>
 <p><span class="image-alt"><em>emphasised</em> alt</span></p>
-<p>Inline <span class="image-alt">tiny</span> image.</p>
+<p>Inline <span class="image-alt">tiny</span><span class="image-ref">[2]</span> image.</p>
 </div>

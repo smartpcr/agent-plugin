@@ -335,7 +335,7 @@ What this weakens: a session whose refused record lies before its newest checkpo
 | `workspace/changes` | log-only | `packages/deliverables/workspace-changes/src/types.ts:106` | kept | A08 | |
 | `workspace-root/change` | log-only | `packages/session/working-directory/src/index.ts:67` | kept | A06 | |
 
-Types with no upstream unit are declared by their areas and stored the same way; they have no row above because the table lists upstream units. Among them: `grant/created`, `grant/ended` and `feedback/withdrawn` (A17; `approval/asked` there carries a `kind`, `approval` or `consent`), `subagent/started`, `subagent/settled` and `subagent/dismissed` (A12), `compaction/request` and `compaction/attempt` (A14), `session/title-attempt` and the three `session-upload/*` types (A06), `tool/subcall`, `tool/subresult`, `tool/late-return` and `tool/disclosed` (A03), `llm/retry-abandoned` (A04).
+Types with no upstream unit are declared by their areas and stored the same way; they have no row above because the table lists upstream units. Among them: `grant/created`, `grant/ended` and `feedback/withdrawn` (A17; `approval/asked` there carries a `kind`, `approval` or `consent`), `subagent/started`, `subagent/settled` and `subagent/dismissed` (A12), `compaction/request` and `compaction/attempt` (A14), `session/title-attempt` and the three `session-upload/*` types (A06), `tool/nested-call`, `tool/nested-result`, `tool/late-return` and `tool/disclosed` (A03), `llm/retry-abandoned` (A04).
 
 ### 6.3 Ownership, failure, retry, rollback and cleanup
 

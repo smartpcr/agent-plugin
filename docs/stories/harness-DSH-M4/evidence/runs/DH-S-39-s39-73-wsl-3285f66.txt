@@ -1,0 +1,27 @@
+harness-gate evidence record
+commit: 3285f6649df9436e46c69c1d810105bbab12e81c
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-39 --lane wsl --scenario DH-E-TOOLS-2,DH-E-TOOLS-3,DH-E-TOOLS-4,DH-E-CLI-3,DH-E-STORAGE-3,DH-E-JOBS-1,DH-E-PTC-2,DH-E-PTC-3,DH-E-PTC-4,DH-E-UICONV-4,DH-E-SDK-2,DH-E-BOOT-4,DH-E-BUNDLE-5,DH-E-UTIL-1 --run s39-73-wsl-3285f66
+goos/goarch: linux/amd64
+go version: go version go1.27.4 linux/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: /usr/local/go
+cc: gcc
+cc --version: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+host os: Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64
+wsl distro: Ubuntu-24.04
+os-release: Ubuntu 24.04.5 LTS
+kernel: 6.18.58.1-microsoft-standard-WSL2
+children: CI=1
+started: 2026-12-04T02:46:38Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=/usr/local/go)
+harness-gate: gate 1/3 entry -- the impl.md entry line of DH-S-39 for a scored run, closure commits cited (D-1, M4-C-1)
+harness-gate: FAIL entry (1ms)
+docs/stories/harness-DSH-M4/evidence/DH-S-36.md:23: row has 5 cells, its table 4 columns
+harness-gate: FAILED at gate entry
+secrets: passed: no key, session token or call token in /home/dsh/tmp/s73/artifacts/harness/DH-S-39-s39-73-wsl-3285f66.txt
+--- end of output ---
+ended: 2026-12-04T02:46:38Z
+exit: 1
+sha256: 5416ad29c4338519a6f8477fef02535c0e469964fc72dcf9b890771105781ea5

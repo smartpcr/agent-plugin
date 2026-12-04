@@ -1,0 +1,3 @@
+| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Linux | enabled (DH-E-BUNDLE-5, DH-S-39 record) | DH-S-39 record: DH-E-BUNDLE-5 [Linux (WSL)] `pass` at 0123abc, runs/DH-S-39-r39-wsl.txt |
+| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Windows | enabled (DH-E-BUNDLE-5, DH-S-39 record) | DH-S-39 record: DH-E-BUNDLE-5 [Windows] `pass` at 0123abc, runs/DH-S-39-r39-win.txt |
+| Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |

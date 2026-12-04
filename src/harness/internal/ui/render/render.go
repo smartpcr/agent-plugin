@@ -96,6 +96,35 @@ func (r *Renderer) Markdown(req ui.Req, src string) ui.SafeHTML {
 // Code renders text for req as code with DefaultConfig.
 func Code(req ui.Req, text string) ui.SafeHTML { return standard().Code(req, text) }
 
+// RemoteImages are the addresses of src's remote images with DefaultConfig.
+func RemoteImages(src string) []string { return standard().RemoteImages(src) }
+
+// RemoteImages are the addresses of the remote (http or https) images of src,
+// in the order Markdown numbers their markers: the n-th address is image [n]
+// (DH-ADR-UICONV-5). It reads what Markdown reads, src cut at MaxBytes, and
+// code is not Markdown, so an image in a code block is none.
+func (r *Renderer) RemoteImages(src string) (out []string) {
+	defer func() {
+		if recover() != nil {
+			out = nil
+		}
+	}()
+	in, _ := clip([]byte(src), r.cfg.MaxBytes)
+	doc := r.md.Parser().Parse(text.NewReader(in))
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering && isCode(n) {
+			return ast.WalkSkipChildren, nil
+		}
+		if img, ok := n.(*ast.Image); ok && entering {
+			if u, remote := RemoteAddress(string(img.Destination)); remote {
+				out = append(out, u)
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return out
+}
+
 // Code renders text for req as one escaped code block, never as Markdown: tool
 // arguments and output (ui-conversation.md §6.2). Text past MaxCodeBytes is cut
 // and the "truncated" notice follows; the result passes the same gate.
@@ -116,12 +145,19 @@ func (r *Renderer) html(src []byte) (out []byte, codeCut bool, err error) {
 		}
 	}()
 	doc := r.md.Parser().Parse(text.NewReader(src))
+	ordinal := 0
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering && isCode(n) {
 			if codeLen(n) > r.cfg.MaxCodeBytes {
 				codeCut = true
 			}
 			return ast.WalkSkipChildren, nil
+		}
+		if img, ok := n.(*ast.Image); ok && entering {
+			if _, remote := RemoteAddress(string(img.Destination)); remote {
+				ordinal++
+				img.SetAttributeString(ordinalAttr, ordinal)
+			}
 		}
 		return ast.WalkContinue, nil
 	})

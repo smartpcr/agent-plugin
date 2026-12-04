@@ -11,7 +11,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext"
 )
 
 // The built-in node kinds of M3 (ui-conversation.md §6.3); C80 and C81
@@ -59,7 +62,6 @@ type (
 		Replace bool
 		Earlier earlierBox
 	}
-	userData struct{ Text kit.Data }
 	turnData struct {
 		Turn   int
 		Reason string
@@ -81,14 +83,11 @@ var views = template.Must(kit.Template("transcript").Parse(
 		`{{define "transcript/append"}}<div hx-swap-oob="beforeend:#transcript">{{template "transcript/node" .}}</div>{{end}}` +
 		`{{define "transcript/cursor"}}<div id="stream-cursor" hidden data-after="{{.After}}"{{if .OOB}} hx-swap-oob="true"{{end}}></div>{{end}}` +
 		`{{define "transcript/earlier"}}<div id="transcript-earlier"{{if .OOB}} hx-swap-oob="true"{{end}}>{{with .E}}<a id="transcript-earlier-link" class="transcript-earlier" href="/sessions/{{.Session}}/events?before={{.Before}}" hx-get="/sessions/{{.Session}}/events?before={{.Before}}" hx-target="#transcript" hx-swap="afterbegin">{{t "transcript.earlier"}}</a>{{end}}</div>{{end}}` +
-		// H-8: chips and masked credentials wait for step 41.10; user text is
-		// drawn plain and the held-open part is said once per transcript, beside
-		// the live region and composer, never per message (tech-spec sec. 4.6).
 		`{{define "transcript/page"}}{{template "transcript/earlier" .Earlier}}<section id="transcript" class="transcript" data-session="{{.Session}}">{{range .Nodes}}{{template "transcript/node" .}}{{end}}</section><div id="transcript-live" class="transcript-live"></div>` +
-		`<p class="not-available-yet" id="transcript-chips" data-held-open="H-8">{{t "transcript.chips.not-available-yet"}}</p>{{template "transcript/cursor" .Cursor}}{{end}}` +
+		`{{template "transcript/cursor" .Cursor}}{{end}}` +
 		`{{define "transcript/live"}}<div id="transcript-live" class="transcript-live" hx-swap-oob="true">{{if .Reasoning.Value}}<div class="t-live-reasoning">{{template "kit/data" .Reasoning}}</div>{{end}}{{if .Shown}}<div class="t-assistant t-live">{{.Text.HTML}}</div>{{end}}{{range .Calls}}<div class="t-live-call">{{.HTML}}</div>{{end}}</div>{{end}}` +
 		`{{define "transcript/history"}}<div class="transcript-history" data-session="{{.Session}}"{{if .More}} data-more="true"{{end}}>{{range .Nodes}}{{template "transcript/node" .}}{{end}}</div>{{if .Replace}}{{template "transcript/earlier" .Earlier}}{{end}}{{end}}` +
-		`{{define "transcript/user"}}<div class="t-user">{{template "kit/data" .Text}}</div>{{end}}` +
+		`{{define "transcript/user"}}<div class="t-user">{{.Body.HTML}}</div>{{end}}` +
 		`{{define "transcript/assistant"}}<div class="t-assistant">{{.Body.HTML}}</div>{{end}}` +
 		`{{define "transcript/main"}}{{.Body.HTML}}{{end}}` +
 		`{{define "transcript/turn"}}<div class="t-turn" data-turn="{{.Turn}}"{{with .Reason}} data-reason="{{.}}"{{end}}></div>{{end}}`))
@@ -99,7 +98,7 @@ var (
 	cursorView    = ui.Register[cursorData]("transcript/cursor", views)
 	pageView      = ui.Register[pageData]("transcript/page", views)
 	historyView   = ui.Register[historyData]("transcript/history", views)
-	userView      = ui.Register[userData]("transcript/user", views)
+	userView      = ui.Register[Drawn]("transcript/user", views)
 	assistantView = ui.Register[Drawn]("transcript/assistant", views)
 	turnView      = ui.Register[turnData]("transcript/turn", views)
 	mainView      = ui.Register[Drawn]("transcript/main", views)
@@ -156,7 +155,31 @@ func (s *Service) node(env ui.Req, r Row, oob bool) (n nodeData) {
 			n.Shell, n.Failed = ui.SafeHTML{}, r.Kind
 		}
 	}()
-	n.Shell = d.View(r.Body, env).Shell
+	closed := false
+	if d.Closed != nil {
+		var c Node
+		if c, closed = d.Closed(r.Body, BodyRef{Session: r.Session, Key: r.NodeKey, At: r.Last + 1}, env); closed {
+			n.Shell = c.Shell
+		}
+	}
+	if !closed {
+		n.Shell = d.View(r.Body, env).Shell
+	}
+	// A model message's remote images wait for a click (DH-D-UICONV-5): one
+	// slot each after the message, none of them an <img>.
+	if r.Kind == KindAssistant {
+		if addrs := render.RemoteImages(Text(r)); len(addrs) > 0 {
+			n.Shell = ui.Join(n.Shell, viewOf(remoteimage.Slots(env, r.Session, int64(r.Seq), addrs)))
+		}
+		if s.o.Footer != nil {
+			f, err := s.o.Footer(env, r.Session, int64(r.Seq))
+			if err != nil {
+				s.warn(fmt.Errorf("transcript: the footer of %s: %w", r.NodeKey, err))
+			} else {
+				n.Shell = ui.Join(n.Shell, f)
+			}
+		}
+	}
 	return n
 }
 
@@ -211,7 +234,7 @@ func Ended(r Row) bool {
 	return r.Kind == KindTurn && len(r.Body) > 0 && decode[turnData](r.Body).Reason != ""
 }
 
-func builtins() []NodeDef {
+func builtins(m mask.Masker) []NodeDef {
 	return []NodeDef{
 		{
 			Kind:  KindTurn,
@@ -257,9 +280,11 @@ func builtins() []NodeDef {
 				}
 				return encode(textState{Text: t})
 			},
-			// H-8: sent user text is escaped data, never Markdown.
+			// H-8 closed (step 41.10): sent user text is drawn by the
+			// user-text view, mentions as chips and credentials masked; it is
+			// escaped, never Markdown.
 			View: func(s State, env ui.Req) Node {
-				return Node{Shell: viewOf(userView.HTML(env, userData{Text: kit.Data{Value: decode[textState](s).Text}}))}
+				return Node{Shell: viewOf(userView.HTML(env, Drawn{viewOf(usertext.HTML(env, decode[textState](s).Text, m))}))}
 			},
 		},
 		{

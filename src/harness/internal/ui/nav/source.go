@@ -170,7 +170,7 @@ func (n *Nav) push(sub stream.Subscription, last, next listView) {
 	}
 	for i, g := range next.Groups {
 		for j, r := range g.Rows {
-			if o := last.Groups[i].Rows[j]; o.Status == r.Status && o.Current == r.Current {
+			if o := last.Groups[i].Rows[j]; o.Status == r.Status && o.Current == r.Current && o.Pinned == r.Pinned {
 				continue
 			}
 			r.OOB = true
