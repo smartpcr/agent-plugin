@@ -176,6 +176,13 @@ type takeoverPlatform struct {
 	// streams redirected, so the tool call is denied approval/unavailable and
 	// the session log records that decision (sessionDecisions).
 	noAnswerer bool
+	// prepare runs `dsh sandbox prepare --yes` for the workspace before the host
+	// starts (DH-E-HOST-9): the Windows restricted token grants a write root
+	// other than the session scratch only after its owner has consented, and
+	// nobody can consent during the run, so without it every confined start is
+	// refused sandbox/consent-denied. Its grant is revoked (dsh sandbox cleanup)
+	// after the host has stopped.
+	prepare bool
 }
 
 // takeoverRun is what one run observed.
@@ -220,6 +227,18 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 		t.Fatal(err)
 	}
 	mustShell(t, expand(store, map[string]string{"dsh": bin, "home": home, "protection": protection}))
+	if p.prepare {
+		env := []string{"DSH_HOME=" + home}
+		if r := runDsh(t, 2*time.Minute, env, bin, "--home", home, "sandbox", "prepare", "--yes", work); r.code != 0 {
+			t.Fatalf("%s: dsh sandbox prepare --yes %s exited %d: %s", mode, work, r.code, r.stderr)
+		}
+		// Registered before the host starts, so it runs after the host has stopped.
+		t.Cleanup(func() {
+			if r := runDsh(t, 2*time.Minute, env, bin, "--home", home, "sandbox", "cleanup"); r.code != 0 {
+				t.Errorf("%s: dsh sandbox cleanup exited %d: %s", mode, r.code, r.stderr)
+			}
+		})
+	}
 	model := startScriptedModel(t)
 	layer := writeLayer(t, expand(layerT, map[string]string{"endpoint": model.URL, "mode": mode, "network": network, "workspace": work}))
 	h := startWebHost(t, bin, home, nil, layer)
