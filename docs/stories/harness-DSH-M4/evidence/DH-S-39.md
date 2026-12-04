@@ -291,7 +291,9 @@ None: nothing ran.
   checked only for handlers in flight at the kill. A PYSDK fault is injected only once the marked sleeping command runs
   as a process of the host's tree (a `tool/call` event alone precedes approval and launch); the driver gives up after
   its bound and prints `not-started`. Every controller-side step is time-bounded and killed at test cleanup, and the
-  VM cleanup kills every process of the scenario folder with its tree before removing the folder. The owner key
+  VM cleanup kills every process of the scenario folder with its tree before removing the folder. That cleanup runs
+  on the scenario's own cleanup stack (before its staging folder is removed and its row written, so a failed cleanup
+  fails the row); `TestPysdkTeardownRunsInScenarioLifecycle` checks it through `scenario.Run`. The owner key
   reaches the VM driver on its standard input over ssh, never in a command line or a file. ACPSDK-1 kills the client
   only once the agent has sent a `session/update` for the third prompt and not yet answered it (the tap logs a request
   before forwarding it).

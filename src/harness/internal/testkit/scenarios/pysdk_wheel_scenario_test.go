@@ -488,11 +488,13 @@ func pysdkOver(t *testing.T, vm *pysdkVM, argv ...string) []string {
 // machine and decodes its last line into v.
 func pysdkTry(t *testing.T, vm *pysdkVM, v any, args ...string) error {
 	t.Helper()
-	driver := vm.rel + "/driver.py"
+	// Before --info the driver is found relative to the stage's parent; after
+	// it every path is absolute, so the run does not depend on the stage.
+	driver, dir := vm.rel+"/driver.py", filepath.Dir(vm.stage)
 	if vm.root != "" {
-		driver = vm.path("driver.py")
+		driver, dir = vm.path("driver.py"), os.TempDir()
 	}
-	out, errText, err := pysdkExec(t, pysdkToolWithin, filepath.Dir(vm.stage), "", pysdkOver(t, vm, append([]string{vm.python, "-I", driver}, args...)...)...)
+	out, errText, err := pysdkExec(t, pysdkToolWithin, dir, "", pysdkOver(t, vm, append([]string{vm.python, "-I", driver}, args...)...)...)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if err == nil {
 		err = json.Unmarshal([]byte(lines[len(lines)-1]), v)
@@ -528,11 +530,14 @@ func pysdkStage(t *testing.T, dir, alias, python string) *pysdkVM {
 }
 
 // pysdkShip copies the staged folder to the machine, reads where it landed and
-// what the machine is, and registers the scenario's cleanup there: every
-// process whose command line holds the folder (the driver, the environments'
+// what the machine is, and registers the cleanup there on owner: every process
+// whose command line holds the folder (the driver, the environments'
 // interpreters, the bundled dsh and the marked commands all run from it) is
-// killed with its tree, then the folder is removed.
-func pysdkShip(t *testing.T, vm *pysdkVM) {
+// killed with its tree, then the folder is removed. A scenario passes its
+// *scenario.S as owner: the cleanup then runs on the scenario's stack, before
+// the scenario's temporary folders (the stage among them) are removed and
+// before its row is written, so a failed cleanup fails the row.
+func pysdkShip(t *testing.T, owner testing.TB, vm *pysdkVM) {
 	t.Helper()
 	if vm.alias != "" {
 		if out, errText, err := pysdkExec(t, pysdkCopyWithin, filepath.Dir(vm.stage), "", "scp", "-B", "-q", "-r", vm.rel, vm.alias+":"+vm.rel); err != nil {
@@ -551,16 +556,16 @@ func pysdkShip(t *testing.T, vm *pysdkVM) {
 	default:
 		vm.goarch = m
 	}
-	t.Cleanup(func() {
+	owner.Cleanup(func() {
 		var reaped struct{ Killed []int }
 		if err := pysdkTry(t, vm, &reaped, "--reap", vm.root); err != nil {
-			t.Errorf("reaping the scenario's processes: %v", err)
+			owner.Errorf("reaping the scenario's processes: %v", err)
 		} else if len(reaped.Killed) > 0 {
-			t.Logf("killed processes left on %s: %v", vm.where(), reaped.Killed)
+			owner.Logf("killed processes left on %s: %v", vm.where(), reaped.Killed)
 		}
 		var rm struct{ Removed bool }
 		if err := pysdkTry(t, vm, &rm, "--rmtree", vm.root); err != nil || !rm.Removed {
-			t.Errorf("removing %s on %s: %v", vm.root, vm.where(), err)
+			owner.Errorf("removing %s on %s: %v", vm.root, vm.where(), err)
 		}
 	})
 }
@@ -591,7 +596,7 @@ func pysdkSetup(t *testing.T, s *scenario.S) (*pysdkVM, string, map[string]strin
 	vm := pysdkStage(t, s.TempDir(), need(t, pysdkVMEnv(), "the OpenSSH alias of this lane's E7 clean machine"), pythons[0])
 	local := filepath.Join(vm.stage, "wheels")
 	tag, wheels := pysdkRelease(t, local)
-	pysdkShip(t, vm)
+	pysdkShip(t, s, vm)
 	var there struct{ Sums map[string]string }
 	pysdkTool(t, vm, &there, "--sums", vm.path("wheels"))
 	if !maps.Equal(there.Sums, wheels) {
@@ -1284,7 +1289,7 @@ func pysdkLocal(t *testing.T) *pysdkVM {
 		if py, err := exec.LookPath(name); err == nil {
 			if _, _, err := pysdkExec(t, 30*time.Second, t.TempDir(), "", py, "-c", "import sys; sys.exit(sys.version_info < (3, 9))"); err == nil {
 				vm := pysdkStage(t, t.TempDir(), "", py)
-				pysdkShip(t, vm)
+				pysdkShip(t, t, vm)
 				return vm
 			}
 		}
@@ -1358,5 +1363,38 @@ func TestPysdkBoundsAndReapsDriver(t *testing.T) {
 	}
 	if _, err := os.Stat(stage); !os.IsNotExist(err) {
 		t.Errorf("the cleanup left the folder %s: %v", stage, err)
+	}
+}
+
+// TestPysdkTeardownRunsInScenarioLifecycle checks the cleanup pysdkShip
+// registers for a scenario: staged under s.TempDir() as pysdkSetup does, it
+// kills the folder's process and removes the folder by the time scenario.Run
+// returns, so before the scenario's temporary folders go and its row is written.
+func TestPysdkTeardownRunsInScenarioLifecycle(t *testing.T) {
+	t.Setenv(scenario.ReportEnv, "")
+	py := pysdkLocal(t).python
+	var stage string
+	exited := make(chan error, 1)
+	scenario.Run(t, "DH-E-PYSDK-TEARDOWN-CHECK", scenario.Needs{Deadline: 2 * time.Minute}, func(s *scenario.S) {
+		vm := pysdkStage(t, s.TempDir(), "", py)
+		pysdkShip(t, s, vm)
+		stage = vm.stage
+		cmd := exec.Command(vm.python, "-I", vm.path("driver.py"), "--sleep", "300", acpMarker("left"))
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
+		go func() { exited <- cmd.Wait() }()
+	})
+	if stage == "" {
+		t.Fatal("the scenario did not start its process")
+	}
+	select {
+	case <-exited:
+	case <-time.After(acpGone):
+		t.Errorf("scenario.Run returned with the folder's process still running")
+	}
+	if _, err := os.Stat(stage); !os.IsNotExist(err) {
+		t.Errorf("scenario.Run returned with the folder %s left: %v", stage, err)
 	}
 }
