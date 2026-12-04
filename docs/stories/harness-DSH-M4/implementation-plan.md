@@ -834,7 +834,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ### Test Scenarios
 - [x] Scenario: Sent text masks credentials -- Given a user message containing a mention and an API-key-shaped string, When the transcript renders it, Then the HTML equals `testdata/ui/usertext.golden` with the key masked (TC-29) [proof: golden; deps: committed transcript golden]
 - [x] Scenario: Remote image waits for a click -- Given model output with a remote image, When the transcript renders, Then no `img` element has a remote `src` until the click handler runs (TC-30 gate half) [proof: golden; deps: committed card HTML golden]
-- [x] Scenario: Live stream and plan review in Chromium -- Given the browser lane and a recorded plan-mode session, When the plan review appears and is approved, Then the transcript updates live and plan mode exits (TC-30 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
+- [ ] Scenario: Live stream and plan review in Chromium -- Given the browser lane and a recorded plan-mode session, When the plan review appears and is approved, Then the transcript updates live and plan mode exits (TC-30 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`] [status: authored; local pass on a Windows dev workstation with local Chrome (`evidence/DH-S-41.md`, iter-5..7); hosted browser lane pending -- stays open until the hosted lane records a run ID on the evidence commit; Linux/macOS not run]
 
 ## Stage 8.5: Sidebar Files and Previews
 
