@@ -688,6 +688,11 @@ stages:
     - id: DH-E-EXEC-2
       authored: DH-S-39
       credential: none
+    # Stage 7.2 (impl.md steps 39.5, 39.6) wrote these runners:
+    # exec_job_scenario_test.go (EXEC-3),
+    # exec_persistent_bash_scenario_test.go (EXEC-4) and
+    # exec_persistent_pwsh_scenario_test.go (EXEC-6). EXEC-2 and EXEC-5 are
+    # macOS-only rows, not run (macos-return-stage).
     - id: DH-E-EXEC-3
       authored: DH-S-39
       credential: none
@@ -709,6 +714,9 @@ stages:
     - id: DH-E-EXT-4
       authored: DH-S-39
       credential: claude-session
+    # Stage 7.2 (impl.md step 39.2) wrote its runner,
+    # host_telemetry_collector_scenario_test.go, over the testhook sender
+    # host.testkit-sender (boot/builtin/testhook_sender.go).
     - id: DH-E-HOST-11
       authored: DH-S-39
       credential: none
@@ -745,6 +753,8 @@ stages:
     - id: DH-E-SANDBOX-3
       authored: DH-S-39
       credential: none
+    # Stage 7.2 (impl.md step 39.3) wrote its runner,
+    # sandbox_owner_boundary_scenario_test.go, on the takeover rig.
     - id: DH-E-SANDBOX-5
       authored: DH-S-39
       credential: claude-session
