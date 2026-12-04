@@ -135,10 +135,10 @@ for line in sys.stdin:
 
 // cpoExtLayer registers the EXT route on the runners' scripted endpoint
 // ({endpoint}) with a scenario-local key reference. The web profile mounts
-// human.secrets (its only backends are file, keychain and auto); SCENARIO_EXTKEY
-// is the reference's variable for a store with an environment source.
+// human.secrets, which reads SCENARIO_EXTAUTH from the launch environment after
+// its store; a *KEY* name would be removed by the runners' environment filter.
 const cpoExtLayer = `- insert:
-    - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extkey"}}
+    - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extauth"}}
 - id: sharing
   name: host.sharing
   merge: {kinds: {model-request: {enabled: true, endpoint: "{endpoint}"}}}
@@ -152,7 +152,7 @@ const cpoExtLayer = `- insert:
 // inserted, the soffice path ("" discovers), office.service's run timeout and
 // the slots ("0s" and "0" leave the defaults).
 const cpoMediaLayer = `- insert:
-    - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extkey"}}
+    - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extauth"}}
     - {id: secrets, name: human.secrets}
     - {id: permissions, name: permission.presets}
 - id: sharing
@@ -534,7 +534,7 @@ func (s *cpoState) provisionMCP() error {
 		{"DSH_SCENARIO_EXT_ROUTE", "deepseek-official"},
 		{"DSH_SCENARIO_EXT_MODEL", "deepseek-chat"},
 		{"DSH_SCENARIO_EXT4_MCP", string(ext4)},
-		{"SCENARIO_EXTKEY", "e2e-scripted-endpoint"}, // the scripted endpoint accepts any key
+		{"SCENARIO_EXTAUTH", "e2e-scripted-endpoint"}, // the scripted endpoint accepts any value; *KEY* names never reach dsh
 	} {
 		if os.Getenv(kv[0]) == "" {
 			s.env = append(s.env, kv[0]+"="+kv[1])
@@ -649,7 +649,7 @@ func (s *cpoState) libreOffice() error {
 			{"DSH_SCENARIO_MEDIA_LAYER", cpoMediaLayer},
 			{"DSH_SCENARIO_MEDIA_ROUTE", "deepseek-official"},
 			{"DSH_SCENARIO_MEDIA_MODEL", "deepseek-chat"},
-			{"SCENARIO_EXTKEY", "e2e-scripted-endpoint"}, // the scripted endpoint accepts any key
+			{"SCENARIO_EXTAUTH", "e2e-scripted-endpoint"}, // the scripted endpoint accepts any value; *KEY* names never reach dsh
 		}
 		if os.Getenv("DSH_SCENARIO_MEDIA_PPTX") == "" && runtime.GOOS == "windows" {
 			deck, err := cpoDeck(probe, path)
