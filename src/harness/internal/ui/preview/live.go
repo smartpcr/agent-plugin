@@ -135,3 +135,25 @@ func (l *Live) follow(sub stream.Subscription) {
 func watchable(p string) bool {
 	return p != "" && !filepath.IsAbs(p) && !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "\\")
 }
+
+// retarget makes key the tab's only preview interest: the tab shows one
+// preview in #pv, so the interest of the one it replaced is retired first,
+// which also frees the regions that subscription wrote. An empty key only
+// retires. A tab that cannot list its interests (no stream) watches nothing.
+func retarget(tab interface {
+	Watch(topic, key string) error
+	Unwatch(topic, key string)
+}, key string) {
+	lister, ok := tab.(interface{ Interests() []stream.Interest })
+	if !ok {
+		return
+	}
+	for _, in := range lister.Interests() {
+		if in.Topic == Topic && in.Key != key {
+			tab.Unwatch(Topic, in.Key)
+		}
+	}
+	if key != "" {
+		_ = tab.Watch(Topic, key)
+	}
+}

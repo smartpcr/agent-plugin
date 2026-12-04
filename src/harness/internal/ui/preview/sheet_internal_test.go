@@ -4,11 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // wide is a one-sheet workbook of n shared strings and one row of n cells,
@@ -82,5 +85,45 @@ func TestSheetReadStopsWhenTheRequestEnds(t *testing.T) {
 	}
 	if len(g.out) != 0 {
 		t.Fatalf("rows read after the end: %v", g.out)
+	}
+}
+
+// allocated is the fewest bytes f allocated over a few runs.
+func allocated(f func()) uint64 {
+	least := ^uint64(0)
+	for range 5 {
+		var a, b runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&a)
+		f()
+		runtime.ReadMemStats(&b)
+		least = min(least, b.TotalAlloc-a.TotalAlloc)
+	}
+	return least
+}
+
+// A very wide CSV record is built no wider than the cell bound: beyond what
+// the CSV reader itself allocates for the record, the 20000-field row costs
+// far less than its 20000 cells, and only the bound's cells are kept.
+func TestCSVBuildsNoMoreCellsThanTheBound(t *testing.T) {
+	const fields = 20000
+	data := []byte(strings.Repeat("x,", fields-1) + "x\nnext\n")
+	reader := allocated(func() {
+		r := csv.NewReader(bytes.NewReader(data))
+		r.FieldsPerRecord, r.LazyQuotes, r.ReuseRecord = -1, true, true
+		_, _ = r.Read()
+	})
+	var g grid
+	got := allocated(func() {
+		g = grid{rows: 100, cells: 10}
+		if err := readDelimited(context.Background(), data, ',', &g); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if extra := int64(got) - int64(reader); extra > fields*int64(unsafe.Sizeof(cell{}))/4 {
+		t.Fatalf("reading allocated %d bytes past the CSV reader's %d: the row was built whole", extra, reader)
+	}
+	if !g.cut || len(g.out) != 1 || len(g.out[0]) != 10 {
+		t.Fatalf("grid = cut %v, %d rows, first %d cells", g.cut, len(g.out), len(g.out[0]))
 	}
 }

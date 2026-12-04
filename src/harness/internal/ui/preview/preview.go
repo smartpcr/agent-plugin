@@ -272,9 +272,11 @@ func (d Deps) show(rq *web.Request) web.Response {
 	}
 	// The tab's stream redraws the preview, or offers to, when the file
 	// changes (live.go); a request with no tab still gets its answer.
+	key := ""
 	if watchable(p) {
-		_ = rq.Tab().Watch(Topic, InterestKey(session.ID(sid), kind, p))
+		key = InterestKey(session.ID(sid), kind, p)
 	}
+	retarget(rq.Tab(), key)
 	return web.View(pageView, pg)
 }
 

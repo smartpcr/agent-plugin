@@ -112,8 +112,18 @@ func readDelimited(ctx context.Context, data []byte, comma rune, g *grid) error 
 		if err := ctx.Err(); err != nil {
 			return context.Cause(ctx)
 		}
-		row := make([]cell, len(rec))
-		for i, v := range rec {
+		// The row is built no wider than the grid can still hold, so a very
+		// wide record does not allocate cells the bound would drop.
+		n := min(len(rec), maxCols, g.cells-g.used)
+		if n < len(rec) {
+			g.cut = true
+		}
+		if n <= 0 || len(g.out) == g.rows {
+			g.cut = true
+			return nil
+		}
+		row := make([]cell, n)
+		for i, v := range rec[:n] {
 			row[i] = cell{Value: v}
 		}
 		if !g.add(row) {

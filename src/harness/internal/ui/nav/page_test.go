@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,8 +19,10 @@ import (
 	hostassets "github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -30,9 +34,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 )
 
 type pageOwner struct{}
@@ -321,4 +328,90 @@ func TestRenamingRedrawsTheList(t *testing.T) {
 	if p := s.get(t, "/sessions/s1"); !strings.Contains(p, `aria-current="page">Release notes</a>`) {
 		t.Fatalf("a closed session's page lacks its title:\n%s", p)
 	}
+}
+
+// The workspace browser is reached from the session's sidebar row: followed
+// without script it is a whole shell page (htmx, the stream script, #nav)
+// with the browser in #main, and the tab id the page carries is the one a
+// file row's htmx request names, so the preview it loads is followed live on
+// that tab.
+func TestTheSidebarRowOpensTheWorkspaceBrowser(t *testing.T) {
+	s := serveSite(t)
+	if err := os.WriteFile(filepath.Join(s.ws.Path, "notes.txt"), []byte("hello from the workspace\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := wsfiles.New(local.New(), wsfiles.Config{})
+	d := preview.Deps{
+		Files: func() (*wsfiles.Service, bool) { return svc, true },
+		Dir:   func(session.ID) (string, error) { return s.ws.Path, nil },
+	}
+	f, err := testkit.Tree(t).Apply("preview", func(c *cordis.Context) error {
+		if _, err := s.routes.Handle(c, preview.Routes(d)...); err != nil {
+			return err
+		}
+		return s.hub.Register(c, preview.NewLive(d).Source())
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+
+	link := regexp.MustCompile(`id="sess-s1-files" href="([^"]+)"`).FindStringSubmatch(s.get(t, "/sessions/s1"))
+	if link == nil {
+		t.Fatal("the session page's sidebar row has no files link")
+	}
+	page := s.get(t, link[1])
+	for _, want := range []string{
+		`<script src="` + assets.URL(assets.HTMX) + `"`,
+		`<nav id="nav"`, `id="sess-s1-files"`,
+		`<main id="main"><div class="fb" id="fb">`,
+		`id="fb-row-0" href="/sessions/s1/preview?path=notes.txt" hx-get="/sessions/s1/preview?path=notes.txt" hx-target="#pv"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the files page lacks %q:\n%s", want, page)
+		}
+	}
+	tab := regexp.MustCompile(`X-Dsh-Tab&#34;:&#34;([0-9a-f]{16})&#34;`).FindStringSubmatch(page)
+	if tab == nil {
+		t.Fatalf("the files page carries no tab id:\n%s", page)
+	}
+	req, _ := http.NewRequest(http.MethodGet, s.srv.URL+"/sessions/s1/preview?path=notes.txt", nil)
+	req.Header.Set("HX-Request", "true")
+	req.Header.Set(web.HeaderTab, tab[1])
+	res, err := s.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(b), `data-kind="text"`) || !strings.Contains(string(b), "hello from the workspace") {
+		t.Fatalf("the file row's preview = %d:\n%s", res.StatusCode, b)
+	}
+	st, ok := s.hub.Tab(tab[1], access.OwnerPrincipal())
+	if !ok || len(st.Interests()) == 0 || st.Interests()[len(st.Interests())-1] != (stream.Interest{Topic: preview.Topic, Key: "s1/text/notes.txt"}) {
+		t.Fatalf("the page's tab does not follow the preview: %v %+v", ok, st)
+	}
+}
+
+// The row's menu drives the session and workspace routes: each of its forms
+// names the method and path of the declared route it is for.
+func TestTheRowMenuDrivesTheSessionRoutes(t *testing.T) {
+	s := serveSite(t)
+	page := s.get(t, "/sessions/s1")
+	declared := map[string]string{}
+	for _, r := range append(sessions.Routes(sessions.Deps{}), workspaces.Routes(workspaces.Deps{})...) {
+		declared[r.Method+" "+strings.ReplaceAll(r.Pattern, "{sid}", "s1")] = r.Name
+	}
+	forms := regexp.MustCompile(`<form class="nav-[a-z]+" id="sess-s1-([a-z]+)"[^>]* hx-(put|post|delete)="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	want := map[string]string{"rename": "session.rename", "fork": "session.fork", "pin": "session.pin", "archive": "session.archive", "delete": "session.delete"}
+	for _, f := range forms {
+		got := declared[strings.ToUpper(f[2])+" "+f[3]]
+		if got != want[f[1]] {
+			t.Errorf("menu %s: %s %s is route %q, want %q", f[1], f[2], f[3], got, want[f[1]])
+		}
+		delete(want, f[1])
+	}
+	if len(want) != 0 {
+		t.Fatalf("the row's menu lacks %v:\n%s", want, page)
+	}
+
 }

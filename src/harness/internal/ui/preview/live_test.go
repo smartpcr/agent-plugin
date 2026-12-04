@@ -2,6 +2,7 @@ package preview_test
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
@@ -158,4 +160,90 @@ func TestAPreviewThatCannotFollowSaysSo(t *testing.T) {
 	})
 	w = follow(t, dir, preview.KindText, "../outside.txt")
 	eventually(t, "the stale notice", w, func(raw string) bool { return strings.Contains(raw, `data-stale="true"`) })
+}
+
+// hubTabs is the hub's tab table as rq.Tab reaches it.
+type hubTabs struct{ h stream.Hub }
+
+func (x hubTabs) Tab(id string, p access.Principal) (web.Tab, bool) {
+	t, ok := x.h.Tab(id, p)
+	if !ok {
+		return nil, false
+	}
+	return t, true
+}
+
+func (x hubTabs) NewTab(p access.Principal) web.Tab { return x.h.NewTab(p) }
+
+// A tab shows one preview: opening B after A retires A's interest, so an edit
+// of A no longer draws over B, B's own edits are drawn (the #pv region is not
+// held by A's subscription), and going back to A follows A again.
+func TestSwitchingPreviewsFollowsOnlyTheShownFile(t *testing.T) {
+	dir := fixtures(t)
+	d := deps(dir, nil)
+	svc := wsfiles.New(local.New(), wsfiles.Config{Poll: 5 * time.Millisecond, MaxLines: 3})
+	d.Files = func() (*wsfiles.Service, bool) { return svc, true }
+	hub := stream.New()
+	fiber, err := testkit.Tree(t).Apply("preview", func(c *cordis.Context) error { return hub.Register(c, preview.NewLive(d).Source()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fiber.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	srv := serve(t, d, hubTabs{hub})
+	tab := hub.NewTab(access.OwnerPrincipal())
+	w := &wire{}
+	c, err := hub.Connect(context.Background(), stream.Request{Tab: tab.ID(), Kind: stream.KindShell, Principal: access.OwnerPrincipal(), Writer: w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	open := func(p string) {
+		t.Helper()
+		if resp, body := get(t, srv, show(p), web.HeaderTab, tab.ID()); resp.StatusCode != http.StatusOK {
+			t.Fatalf("show %s = %d\n%s", p, resp.StatusCode, body)
+		}
+	}
+	only := func(key string) {
+		t.Helper()
+		var got []string
+		for _, in := range tab.Interests() {
+			if in.Topic == preview.Topic {
+				got = append(got, in.Key)
+			}
+		}
+		if len(got) != 1 || got[0] != key {
+			t.Fatalf("preview interests = %q, want only %q", got, key)
+		}
+	}
+	text := `id="pv" data-kind="text" hx-swap-oob="true"`
+	md := `id="pv" data-kind="markdown" hx-swap-oob="true"`
+	notes, readme := filepath.Join(dir, "notes.txt"), filepath.Join(dir, "README.md")
+
+	open("notes.txt")
+	only(preview.InterestKey("s1", preview.KindText, "notes.txt"))
+	edit(t, "the notes redraw", w, notes, "first edit of notes\n", func(raw string) bool { return strings.Contains(raw, "first edit of notes") })
+
+	open("README.md")
+	only(preview.InterestKey("s1", preview.KindMarkdown, "README.md"))
+	edit(t, "the README redraw", w, readme, "# README edited after the switch\n", func(raw string) bool {
+		return strings.Contains(raw, md) && strings.Contains(raw, "README edited after the switch")
+	})
+	for i := range 10 {
+		if err := os.WriteFile(notes, []byte("stray edit of notes"+strings.Repeat("\n", i+2)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if strings.Contains(w.raw(), "stray edit of notes") {
+		t.Fatalf("an edit of the file no longer shown was drawn over the preview:\n%s", w.raw())
+	}
+
+	open("notes.txt")
+	only(preview.InterestKey("s1", preview.KindText, "notes.txt"))
+	edit(t, "the notes redraw after switching back", w, notes, "notes followed again\n", func(raw string) bool {
+		i := strings.LastIndex(raw, text)
+		return i >= 0 && i > strings.LastIndex(raw, md) && strings.Contains(raw[i:], "notes followed again")
+	})
 }

@@ -139,6 +139,9 @@ type rowFacts struct {
 	// Head is the session's next seq, its record count.
 	Head             event.Seq
 	Running, Pending bool
+	// Pinned rows lead their group (the listing's order); the row's menu
+	// offers to unpin them.
+	Pinned bool
 }
 
 // facts reads the list's facts now.
@@ -173,7 +176,7 @@ func (n *Nav) facts(ctx context.Context) (snapshot, error) {
 			if e.Header.Origin == "subagent" {
 				continue
 			}
-			r := rowFacts{ID: e.ID, Workspace: gf.Workspace, Title: e.Summary.Preview, Head: e.Events, Pending: pending[e.ID]}
+			r := rowFacts{ID: e.ID, Workspace: gf.Workspace, Title: e.Summary.Preview, Head: e.Events, Pending: pending[e.ID], Pinned: e.Flags.Pinned}
 			if n.d.Title != nil {
 				t, err := n.d.Title(ctx, e.ID, e.Events)
 				n.titleFailed(e.ID, err)
@@ -220,6 +223,11 @@ type (
 		Badge   *kit.Badge
 		Current bool
 		OOB     bool
+		// The row's menu: Name prefills rename, Pinned picks pin or unpin, Token
+		// is the person's form token.
+		Name   string
+		Pinned bool
+		Token  string
 	}
 )
 
@@ -245,7 +253,20 @@ const templates = `{{define "nav.list"}}<div class="nav-list" id="nav-list"{{if 
 <button type="submit" class="k-button" data-variant="secondary" data-size="small">{{t "nav.new-session"}}</button></form>{{end}}
 {{define "nav.row"}}<li class="k-row nav-row" id="{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>
 {{- /**/ -}}
-<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Title}}</a>{{with .Badge}} {{template "kit/badge" .}}{{end}}</li>{{end}}`
+<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Title}}</a>{{with .Badge}} {{template "kit/badge" .}}{{end}}
+{{- /* the session's workspace files and previews (ui/preview) */ -}} <a class="nav-files" id="{{.ID}}-files" href="{{.Href}}/files">{{t "preview.files"}}</a>{{template "nav.menu" .}}</li>{{end}}
+{{- /* the row's actions, over the session and workspace routes (DH-D-UISIDE-2) */ -}}
+{{define "nav.menu"}}<details class="nav-menu" id="{{.ID}}-menu"><summary>{{t "nav.actions"}}</summary>
+{{- /**/ -}}
+<form class="nav-rename" id="{{.ID}}-rename" hx-put="{{.Href}}/title" hx-swap="none">{{template "nav.token" .}}<input type="text" name="title" value="{{.Name}}" required aria-label="{{t "nav.title"}}"><button type="submit" class="k-button" data-size="small">{{t "nav.rename"}}</button></form>
+{{- /**/ -}}
+<form class="nav-fork" id="{{.ID}}-fork" method="post" action="{{.Href}}/fork" hx-post="{{.Href}}/fork" hx-swap="none">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.fork"}}</button></form>
+{{- if .Pinned}}<form class="nav-pin" id="{{.ID}}-pin" hx-delete="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.unpin"}}</button></form>
+{{- else}}<form class="nav-pin" id="{{.ID}}-pin" hx-put="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.pin"}}</button></form>{{end -}}
+<form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-swap="none">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
+{{- /**/ -}}
+<form class="nav-delete" id="{{.ID}}-delete" hx-delete="{{.Href}}" hx-swap="none" hx-confirm="{{t "nav.delete-confirm"}}"><button type="submit" class="k-button" data-variant="danger" data-size="small">{{t "nav.delete"}}</button></form></details>{{end}}
+{{define "nav.token"}}{{if .Token}}<input type="hidden" name="_token" value="{{.Token}}">{{end}}{{end}}`
 
 var plainID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
@@ -293,7 +314,8 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 				f.Unread = n.d.Reads.Unread(who, r.ID, r.Head) && !(r.ID == current && drawn >= uint64(r.Head))
 			}
 			rv := rowView{ID: elemID("sess", string(r.ID)), Session: r.ID, Href: "/sessions/" + url.PathEscape(string(r.ID)),
-				Title: kit.Verbatim(r.Title), Status: StatusOf(f), Current: r.ID == current}
+				Title: kit.Verbatim(r.Title), Status: StatusOf(f), Current: r.ID == current,
+				Name: r.Title, Pinned: r.Pinned, Token: rq.FormToken}
 			if r.Title == "" {
 				rv.Title = kit.Msg(msg.NavUntitled)
 			}

@@ -428,6 +428,15 @@ const (
 	NavUngrouped     Key = "nav.ungrouped"
 	NavUntitled      Key = "nav.untitled"
 	NavNewSession    Key = "nav.new-session"
+	NavActions       Key = "nav.actions"
+	NavTitle         Key = "nav.title"
+	NavRename        Key = "nav.rename"
+	NavFork          Key = "nav.fork"
+	NavPin           Key = "nav.pin"
+	NavUnpin         Key = "nav.unpin"
+	NavArchive       Key = "nav.archive"
+	NavDelete        Key = "nav.delete"
+	NavDeleteConfirm Key = "nav.delete-confirm"
 	NavStatusPending Key = "nav.status.pending"
 	NavStatusRunning Key = "nav.status.running"
 	NavStatusUnread  Key = "nav.status.unread"
@@ -611,6 +620,7 @@ var keys = []Key{
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
+	NavActions, NavTitle, NavRename, NavFork, NavPin, NavUnpin, NavArchive, NavDelete, NavDeleteConfirm,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
 	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,

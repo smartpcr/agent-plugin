@@ -31,7 +31,7 @@ const (
 func fileRoutes(d Deps) []web.Route {
 	sid := access.On(access.Session("sid"))
 	return []web.Route{
-		{Name: RouteFiles, Method: http.MethodGet, Pattern: "/sessions/{sid}/files", Kind: web.Fragment, Access: sid, Handle: d.files},
+		{Name: RouteFiles, Method: http.MethodGet, Pattern: "/sessions/{sid}/files", Kind: web.Page, Access: sid, Handle: d.files},
 		{Name: RouteFilesList, Method: http.MethodGet, Pattern: "/sessions/{sid}/files/list", Kind: web.Fragment, Access: sid, Handle: d.filesList},
 		{Name: RouteFilesSearch, Method: http.MethodGet, Pattern: "/sessions/{sid}/files/search", Kind: web.Fragment, Access: sid, Handle: d.filesSearch},
 	}
@@ -181,7 +181,10 @@ func (d Deps) files(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	return web.View(browserView, browserData{Search: browseOf(rq.Session("sid")).sp + "/files/search", List: l})
+	// A page: the sidebar row links here, so it is drawn inside the shell
+	// (and its htmx), and alone for an htmx request.
+	return web.PageView(browserView, browserData{Search: browseOf(rq.Session("sid")).sp + "/files/search", List: l},
+		ui.Page{Title: rq.Env().T(msg.PreviewFiles)})
 }
 
 func (d Deps) filesList(rq *web.Request) web.Response {

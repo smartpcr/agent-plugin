@@ -96,7 +96,9 @@ func (result) Release()                       {}
 
 var missing = &fakeOffice{st: office.Status{State: office.StateMissing, Reason: "was not found on PATH"}}
 
-func serve(t *testing.T, d preview.Deps) *httptest.Server {
+// serve answers d's routes as the owner; tabs, when given, is the tab table
+// rq.Tab reaches.
+func serve(t *testing.T, d preview.Deps, tabs ...web.Tabs) *httptest.Server {
 	t.Helper()
 	r := cordis.New()
 	r.Loggers().ClearExporters()
@@ -104,6 +106,9 @@ func serve(t *testing.T, d preview.Deps) *httptest.Server {
 	var origin string
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return owner, true }})
+	if len(tabs) > 0 {
+		routes.SetTabs(tabs[0])
+	}
 	f, err := r.Apply("routes", func(ctx *cordis.Context) error {
 		_, err := routes.Handle(ctx, preview.Routes(d)...)
 		return err
