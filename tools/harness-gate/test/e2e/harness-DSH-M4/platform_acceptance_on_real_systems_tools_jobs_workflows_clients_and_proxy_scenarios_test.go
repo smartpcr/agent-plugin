@@ -996,6 +996,8 @@ type tjProxy struct {
 	mu           sync.Mutex
 	log          []string
 	modelBodies  []string
+	listed       chan struct{} // closed once the MCP server answered tools/list
+	listedOnce   sync.Once
 	leaves       map[string]*tls.Certificate
 	hits, bypass atomic.Int32
 }
@@ -1012,7 +1014,7 @@ func tjStartProxy(dir string) (*tjProxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &tjProxy{caKey: key, caFile: filepath.Join(dir, "ca.pem"), via: hex.EncodeToString(der[len(der)-8:]), leaves: map[string]*tls.Certificate{}}
+	p := &tjProxy{caKey: key, caFile: filepath.Join(dir, "ca.pem"), via: hex.EncodeToString(der[len(der)-8:]), leaves: map[string]*tls.Certificate{}, listed: make(chan struct{})}
 	if p.ca, err = x509.ParseCertificate(der); err != nil {
 		return nil, err
 	}
@@ -1040,18 +1042,40 @@ func (p *tjProxy) serveOrigin(rw http.ResponseWriter, r *http.Request) {
 	case tjModelHost:
 		p.mu.Lock()
 		p.modelBodies = append(p.modelBodies, string(body))
+		turn := len(p.modelBodies)
 		p.mu.Unlock()
-		tjScriptedModel(rw, r)
+		offered := strings.Contains(string(body), `"name":"`+tjMCPTool+`"`)
+		if !offered && turn <= tjMaxModelTurns {
+			// dsh bridges an MCP server's tools in the background, so a request
+			// sent before tools/list was answered cannot offer them yet: wait for
+			// the listing and ask for another turn, whose request can.
+			select {
+			case <-p.listed:
+			case <-time.After(30 * time.Second):
+			case <-r.Context().Done():
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		tjScriptedModel(rw, r, !offered && turn < tjMaxModelTurns, turn)
 	case tjMCPHost:
-		tjMCPServer(rw, r, body)
+		if tjMCPServer(rw, r, body) == "tools/list" {
+			p.listedOnce.Do(func() { close(p.listed) })
+		}
 	default:
 		fmt.Fprintf(rw, "origin %s", r.Host)
 	}
 }
 
+// tjMaxModelTurns bounds the turns the scripted model asks for while waiting
+// for a request that offers the MCP server's tool.
+const tjMaxModelTurns = 4
+
 // tjScriptedModel is an Anthropic Messages endpoint (the llm.deepseek route's
-// dialect) that answers every request with the text "Done.".
-func tjScriptedModel(rw http.ResponseWriter, r *http.Request) {
+// dialect). It answers with the text "Done.", or, when another is true, with a
+// call of the MCP tool, so dsh sends one more request (the call itself is
+// refused: every MCP call is asked about, and the run approves nothing).
+func tjScriptedModel(rw http.ResponseWriter, r *http.Request, another bool, turn int) {
 	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
 		http.NotFound(rw, r)
 		return
@@ -1064,6 +1088,15 @@ func tjScriptedModel(rw http.ResponseWriter, r *http.Request) {
 	}
 	ev("message_start", map[string]any{"message": map[string]any{"id": "msg_s73", "type": "message", "role": "assistant",
 		"content": []any{}, "usage": map[string]int{"input_tokens": 1, "output_tokens": 0}}})
+	if another {
+		ev("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "tool_use",
+			"id": fmt.Sprintf("toolu_s73_%d", turn), "name": tjMCPTool, "input": map[string]any{}}})
+		ev("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": `{"text":"s73"}`}})
+		ev("content_block_stop", map[string]any{"index": 0})
+		ev("message_delta", map[string]any{"delta": map[string]any{"stop_reason": "tool_use"}, "usage": map[string]int{"output_tokens": 1}})
+		ev("message_stop", map[string]any{})
+		return
+	}
 	ev("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	ev("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": "Done."}})
 	ev("content_block_stop", map[string]any{"index": 0})
@@ -1074,10 +1107,10 @@ func tjScriptedModel(rw http.ResponseWriter, r *http.Request) {
 // tjMCPServer is a streamable-HTTP MCP server listing one tool, echo. Every MCP
 // tool call is asked about (mcp-lsp-web-connector.md sec. 10) and a headless run
 // has no one to answer, so the run proves the session and its tool list.
-func tjMCPServer(rw http.ResponseWriter, r *http.Request, body []byte) {
+func tjMCPServer(rw http.ResponseWriter, r *http.Request, body []byte) string {
 	if r.Method != http.MethodPost {
 		http.Error(rw, "POST only", http.StatusMethodNotAllowed)
-		return
+		return ""
 	}
 	var msg struct {
 		ID     json.RawMessage `json:"id"`
@@ -1085,11 +1118,11 @@ func tjMCPServer(rw http.ResponseWriter, r *http.Request, body []byte) {
 	}
 	if err := json.Unmarshal(body, &msg); err != nil {
 		http.Error(rw, err.Error(), http.StatusBadRequest)
-		return
+		return ""
 	}
 	if len(msg.ID) == 0 {
 		rw.WriteHeader(http.StatusAccepted)
-		return
+		return ""
 	}
 	result := map[string]any{}
 	switch msg.Method {
@@ -1102,6 +1135,7 @@ func tjMCPServer(rw http.ResponseWriter, r *http.Request, body []byte) {
 	}
 	rw.Header().Set("content-type", "application/json")
 	_ = json.NewEncoder(rw).Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
+	return msg.Method
 }
 
 func (p *tjProxy) Close() { p.srv.Close(); p.origin.Close() }
