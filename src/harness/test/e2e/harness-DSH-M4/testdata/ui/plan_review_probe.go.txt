@@ -1,0 +1,103 @@
+//go:build scenario
+
+package web
+
+// Overlaid by the Stage 8.4 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/web with go test -overlay; the source tree is never
+// written. Over the lane (the built dsh web, the replay model, headless
+// Chromium from DSH_BROWSER) it enters plan mode from the docks, sends
+// CCF_PROMPT, approves the model's exit_plan_mode review and waits for the
+// answer on the live tail; it reports what the page showed at each phase to
+// the file CCF_OUT, and the e2e steps make the assertions.
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+type ccfPlanOut struct {
+	Reached          []string `json:"reached"`
+	PlanBefore       string   `json:"planBefore"`
+	PlanAfterToggle  string   `json:"planAfterToggle"`
+	ReviewButtons    []string `json:"reviewButtons"`
+	ReviewText       string   `json:"reviewText"`
+	PlanAfterApprove string   `json:"planAfterApprove"`
+	CardOpenAfter    bool     `json:"cardOpenAfter"`
+	AnswerShown      bool     `json:"answerShown"`
+	SameDocument     bool     `json:"sameDocument"`
+	Idle             bool     `json:"idle"`
+	Transcript       []string `json:"transcript"`
+	Tripwires        string   `json:"tripwires"`
+	Finished         bool     `json:"finished"`
+}
+
+const ccfCard = `section.ia[data-call="call_plan_1"]`
+
+func TestE2ECCFPlanReview(t *testing.T) {
+	var out ccfPlanOut
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("CCF_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing CCF_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+	plan, answer, prompt := os.Getenv("CCF_PLAN"), os.Getenv("CCF_ANSWER"), os.Getenv("CCF_PROMPT")
+
+	r := startLane(t, laneExitPlan("m1", "call_plan_1", plan), laneText("m2", answer))
+	reach("browser")
+	str := func(expr string) string {
+		v, err := scenario.Eval[string](r.b, `(() => { try { return String(`+expr+`); } catch (_) { return ''; } })()`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	r.open(t)
+	r.waitFor(t, "the plan dock", `!!document.querySelector('#docks-plan') && !!document.querySelector('#docks-plan-toggle')`)
+	out.PlanBefore = str(`document.querySelector('#docks-plan').dataset.active`)
+	reach("opened")
+	if err := r.b.Click("#docks-plan-toggle"); err != nil {
+		t.Fatalf("enter plan mode: %v", err)
+	}
+	r.waitFor(t, "the plan dock, on", `document.querySelector('#docks-plan')?.dataset.active === 'true'`)
+	out.PlanAfterToggle = str(`document.querySelector('#docks-plan').dataset.active`)
+	reach("plan-on")
+
+	r.send(t, prompt)
+	approve := ccfCard + `[data-state="open"] button[id$="-approve"]`
+	r.waitFor(t, "the plan review card", `!!document.querySelector('`+approve+`')`)
+	for _, b := range []string{"approve", "changes", "dismiss"} {
+		if str(`!!document.querySelector('`+ccfCard+` [id$="-`+b+`"]')`) == "true" {
+			out.ReviewButtons = append(out.ReviewButtons, b)
+		}
+	}
+	out.ReviewText = str(`document.querySelector('` + ccfCard + `').textContent`)
+	if _, err := scenario.Eval[bool](r.b, `window.ccfKept = true`); err != nil {
+		t.Fatal(err)
+	}
+	reach("review")
+	if err := r.b.Click(approve); err != nil {
+		t.Fatalf("approve the plan: %v", err)
+	}
+	reach("approved")
+	r.waitFor(t, "plan mode to end on the live docks", `document.querySelector('#docks-plan')?.dataset.active === 'false'`)
+	out.PlanAfterApprove = str(`document.querySelector('#docks-plan').dataset.active`)
+	reach("plan-off")
+	r.waitFor(t, "the answer on the live tail", shows(answer))
+	out.AnswerShown = true
+	r.waitFor(t, "the turn to end", idle)
+	out.Idle = true
+	out.SameDocument = str(`window.ccfKept === true`) == "true"
+	out.CardOpenAfter = str(`!!document.querySelector('`+ccfCard+`[data-state="open"]')`) == "true"
+	out.Transcript = r.transcript(t)
+	reach("answered")
+	if w := r.in.Stop(); !w.Empty() {
+		out.Tripwires = fmt.Sprintf("%+v", w)
+	}
+	out.Finished = true
+}
