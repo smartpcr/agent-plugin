@@ -10,8 +10,8 @@
 | **Area key** | `LLM` (cluster `A04`) |
 | **Upstream packages** | 9, all under `packages/llm`: the contract, two adapters for one vendor, two vendor route plugins, the retry executor, two request-extension packages, the token meter |
 | **Serves outcomes** | [DH-O-8](../design.md#dh-o-8) (owned here); also [DH-O-4](../design.md#dh-o-4), [DH-O-3](../design.md#dh-o-3), [DH-O-14](../design.md#dh-o-14) |
-| **Depends on areas** | A01 and A02 (session events, the driver), A05 (session-log sender), A06 (projection registry), A07 (machine-state tables, attachments), A14 (compaction), A17 (credentials, account, sign-in), A18 (the one off-switch), A21 (config layers), A23 (`egress`, `schema`, the replay provider), C3 (the model picker, [DH-D-UICHAT-7](ui-chat.md#dh-d-uichat-7)) |
-| **Priority** | P0: without one provider, one stream contract and bounded retry there is no agent. Other protocols, the catalogue and the meter are P1. Cloud sign-ins are P2 by [DH-ADR-25](../design.md#dh-adr-25) |
+| **Depends on areas** | A01 and A02 (session events, the driver), A05 (session-log sender), A06 (projection registry), A07 (machine-state tables, attachments), A14 (compaction), A17 (credentials and the secret store), A18 (the one off-switch), A21 (config layers), A23 (`egress`, `schema`, the replay provider), C3 (the model picker, [DH-D-UICHAT-7](ui-chat.md#dh-d-uichat-7)) |
+| **Priority** | P0: without one provider, one stream contract and bounded retry there is no agent. Other protocols, the catalogue and the meter are P1. Cloud credential chains are P2 by [DH-ADR-25](../design.md#dh-adr-25). No route asks a person to sign in to a model vendor ([DH-ADR-41](../design.md#dh-adr-41)) |
 
 ## 1. Purpose
 
@@ -90,8 +90,8 @@ Notes are under `.agents/notes/`; the row label is the note's file name without 
 | `terminal-llm-stream-failures` | The runtime is the one place that turns an adapter failure into a terminal chunk | keep | One failure shape for every consumer; a consumer's own error is never a model failure | [DH-ADR-LLM-2](#dh-adr-llm-2) |
 | `deepseek-llm-api-request-extensions` | A registry of extra body fields for the official route, on by default | change | Kept as a mechanism, but each field is off until the user opts in, per route | [DH-ADR-LLM-7](#dh-adr-llm-7) |
 | `producer-owned-message-sources` | A message's source kind names its producer | keep | The old-format conversion table is not needed ([DH-ADR-2](../design.md#dh-adr-2)) | [DH-D-LLM-1](#dh-d-llm-1) |
-| `account-provider-signout` | Two routes, two credentials, no fallback; sign-out cancels work that uses the account | keep | Falling back would change who is billed | [DH-ADR-LLM-3](#dh-adr-llm-3) |
-| `deepseek-account-remote-model-catalog` | Follow the account listing; gate by client version; cache in memory | keep, change two parts | The last good listing is stored; a refused model is shown as unavailable, not hidden | [DH-ADR-LLM-6](#dh-adr-llm-6) |
+| `account-provider-signout` | Two routes, two credentials, no fallback; sign-out cancels work that uses the account | keep in part | Falling back would change who is billed, so one credential source per route is kept. The account route and its sign-out are withdrawn by [DH-ADR-41](../design.md#dh-adr-41): no route uses a signed-in vendor account | [DH-ADR-LLM-3](#dh-adr-llm-3), [DH-ADR-41](../design.md#dh-adr-41) |
+| `deepseek-account-remote-model-catalog` | Follow the account listing; gate by client version; cache in memory | keep, change two parts | Applied to the API-key route's listing, because the account route is withdrawn ([DH-ADR-41](../design.md#dh-adr-41)). The last good listing is stored; a refused model is shown as unavailable, not hidden | [DH-ADR-LLM-6](#dh-adr-llm-6) |
 | `context-breakdown-system-prompt-state` | Projection state keeps system prompts and a running total only | keep | Bounded projection state is a rule for every Go projection | [DH-ADR-LLM-9](#dh-adr-llm-9) |
 | `pi-ai-system-reminder-fallback` | On a model without mid-conversation system support, later system text becomes a user-role reminder | keep | The rule (the driver adapts, the log stays truthful) holds for any driver | [DH-D-LLM-4](#dh-d-llm-4) |
 | `deepseek-official-model-listing` | Follow the listing only while the catalogue is uncustomised | change | "Customised" was judged by comparing with the built-in list; a keyed overlay removes the comparison | [DH-ADR-LLM-6](#dh-adr-llm-6) |
@@ -119,7 +119,7 @@ Decisions visible only in code or READMEs:
 
 ## 5. Tech debt and its resolution
 
-IDs omit the prefix `UP-DEBT-limit.packages.llm.`; evidence is the package's `README.md` at the line given. "Carried" rows are limits the Go design keeps; the ledger marks them `carried` with a justification.
+IDs omit the prefix `UP-DEBT-limit.packages.llm.`; evidence is the package's `README.md` at the line given. "Carried" rows are limits the Go design keeps; the ledger marks them `carried` with a justification. The `llm-deepseek-account` rows 1 to 6 are listing limits that the API-key route shares, so their resolutions apply to that route; the account route itself is withdrawn by [DH-ADR-41](../design.md#dh-adr-41).
 
 | Debt ID | What it is | Evidence | Resolution in Go |
 |---|---|---|---|
@@ -131,7 +131,7 @@ IDs omit the prefix `UP-DEBT-limit.packages.llm.`; evidence is the package's `RE
 | `llm-deepseek-account.4` | The listing's effort levels are ignored | `:99` | **Carried.** The field that carries them is not read anywhere in the pinned source, so its shape is unknown. Levels come from the catalogue and can be corrected per model in config |
 | `llm-deepseek-account.5` | With no servable model the picker shows a generic empty state | `:100` | A refused model is returned with `Unavailable{reason, minVersion}`, so the picker can say "needs a newer build" ([DH-ADR-LLM-6](#dh-adr-llm-6)) |
 | `llm-deepseek-account.6` | An override cannot remove an update mode | `:101` | Overlay fields take an explicit `none` value ([DH-ADR-LLM-6](#dh-adr-llm-6)) |
-| `llm-deepseek-account.7` | With the plugin disabled, running work is not reported at sign-out and a tool keeps running | `:102` | The logged request header records the credential reference name; sign-out cancels every running agent whose latest header names it, whichever components are loaded ([DH-ADR-LLM-3](#dh-adr-llm-3)) |
+| `llm-deepseek-account.7` | With the plugin disabled, running work is not reported at sign-out and a tool keeps running | `:102` | Withdrawn by [DH-ADR-41](../design.md#dh-adr-41): the harness has no account route and no sign-out, so there is no running work to report at sign-out |
 | `llm-deepseek-api-key.1` | A configured catalogue is not validated remotely | `:86` | An on-demand route check sends one small real request per chosen model and reports the classified result ([DH-D-LLM-4](#dh-d-llm-4)) |
 | `llm-deepseek-api-key.2` | The Models page and the listing disagree; editing drops listed models | `:87` | One resolved model set serves the page, the picker and the request ([DH-ADR-LLM-6](#dh-adr-llm-6)) |
 | `llm-deepseek-api-key.3` | A customised catalogue gets no new listed models | `:88` | Config is an overlay keyed by model id; the listing still contributes ids ([DH-ADR-LLM-6](#dh-adr-llm-6)) |
@@ -148,8 +148,8 @@ IDs omit the prefix `UP-DEBT-limit.packages.llm.`; evidence is the package's `RE
 | `llm-deepseek.7` | Real API checks need a key and several environment flags | `:219` | Scenarios take the key at run time in a separate credentialed workflow, and a skipped scenario is open, never passed ([DH-ADR-TOOLCHAIN-12](../upstream/toolchain.md#dh-adr-toolchain-12), [DH-E-LLM-1](#dh-e-llm-1)) |
 | `llm-pi-ai.1` | The image byte bound counts only base64 image payload | `:257` | The harness encodes the body itself, so the bound is the encoded request size ([DH-D-LLM-5](#dh-d-llm-5)) |
 | `llm-pi-ai.2` | The byte bound has no removal quantum | `:258` | One image policy for all drivers, with byte and count quanta ([DH-D-LLM-5](#dh-d-llm-5)) |
-| `llm-pi-ai.3` | A sign-in is lost on page reload; sign-out does not tell the issuer | `:259` | A pending sign-in is an interaction in the host registry, so a reload re-attaches; sign-out calls the issuer's revocation endpoint where one exists ([DH-D-LLM-10](#dh-d-llm-10)). A host restart still abandons it |
-| `llm-pi-ai.4` | No ChatGPT sign-in, because it needs an installation id | `:260` | OAuth routes are a later component with an opt-in installation id ([DH-D-LLM-10](#dh-d-llm-10)); whether to offer a third party's consumer sign-in is an owner question (section 10) |
+| `llm-pi-ai.3` | A sign-in is lost on page reload; sign-out does not tell the issuer | `:259` | The harness never starts a model-vendor sign-in ([DH-ADR-41](../design.md#dh-adr-41)), so there is no pending sign-in to lose and no grant to revoke. The OAuth component that answered this row, [DH-D-LLM-10](#dh-d-llm-10), is withdrawn |
+| `llm-pi-ai.4` | No ChatGPT sign-in, because it needs an installation id | `:260` | The owner decided that no model-vendor or consumer-subscription sign-in is offered ([DH-ADR-41](../design.md#dh-adr-41)); a vendor is reached with an API key or through the user's own signed-in client. The opt-in installation id stays ([DH-ADR-LLM-7](#dh-adr-llm-7)) |
 | `llm-pi-ai.5` | The library reads environment and credential files itself | `:261` | Drivers get credentials only from the credential service ([DH-ADR-PIAI-1](../libs/earendil-works-pi.md#dh-adr-piai-1)). A cloud component's vendor module reads its own chain; that is stated in [DH-D-LLM-7](#dh-d-llm-7) |
 | `llm-pi-ai.6` | Reset restores an inherited route | `:262` | Layer behaviour made visible: the ownership index shows which layer supplies a route, and the writable layer can `remove` it ([DH-ADR-LOADER-4](../libs/cordis-loader.md#dh-adr-loader-4)) |
 | `llm-pi-ai.7` | Whole-config replacement can drop inherited entries | `:263` | Routes and models merge by key; removal is an explicit operation ([DH-ADR-LOADER-4](../libs/cordis-loader.md#dh-adr-loader-4), [DH-ADR-LLM-6](#dh-adr-llm-6)) |
@@ -208,9 +208,9 @@ All packages are under `src/harness/internal/llm`. Neither `llm/vocab` nor `llm`
 | `llm/transport` | none (library) | used by providers; takes an `egress` client | HTTP call, SSE reader, idle timer, failure facts, request contributions, client identity |
 | `llm/wire/anthropic`, `openaichat`, `openairesp`, `gemini` | none (pure) | `Encode`, `Decode`, `ProjectTools` | One driver per protocol ([DH-ADR-PIAI-1](../libs/earendil-works-pi.md#dh-adr-piai-1)) |
 | `llm/catalog` | none (library) | embedded data, overlay resolution | Model facts as data |
-| `llm/provider/deepseek` | `llm.deepseek.api-key`, `llm.deepseek.account` | inject `llm`, `egress`, credentials (A17), attachments and tables (A07) | The vendor's two routes |
+| `llm/provider/deepseek` | `llm.deepseek.api-key` | inject `llm`, `egress`, credentials (A17), attachments and tables (A07) | The vendor's API-key route. The account route is withdrawn by [DH-ADR-41](../design.md#dh-adr-41) |
 | `llm/provider/keyed` | `llm.routes` | inject `llm`, `egress`, credentials | Any key-authenticated route on any of the four protocols |
-| `llm/provider/bedrock`, `vertex`, `azureentra`, `oauth` | one each, default off | inject `llm`, `egress`, credentials | Cloud sign-ins, later ([DH-ADR-25](../design.md#dh-adr-25)) |
+| `llm/provider/bedrock`, `vertex`, `azureentra` | one each, default off | inject `llm`, `egress`, credentials | Cloud credential chains, later ([DH-ADR-25](../design.md#dh-adr-25)). The `oauth` provider is withdrawn by [DH-ADR-41](../design.md#dh-adr-41) |
 | `llm/retry` | `llm.retry` | injects `agent.Agents`, projections | The retry policy |
 | `llm/meter` | `llm.meter` | provides `meter.Key`; injects projections, optional `llm` | Token measurement |
 
@@ -245,7 +245,7 @@ type Failure struct {
 }
 type Runtime interface {
     Register(owner *cordis.Context, a Adapter, routes ...RouteID) (Registration, error) // any adapter, a test stub included
-    Routes() []RouteInfo // id, protocol, kind (api-key, account, cloud), base address, credential reference name
+    Routes() []RouteInfo // id, protocol, kind (api-key, client, cloud), base address, credential reference name
     Models(ctx context.Context, r RouteID) ([]ModelInfo, error) // cached or embedded listing, with image support per model; never waits for the network
     Prepare(ctx context.Context, r RouteID, model string, c Controls) (Prepared, error)
     Complete(ctx context.Context, req session.Request, sink AttemptSink) (Message, error) // buffered auxiliary call
@@ -269,7 +269,7 @@ type Prepared interface { // what callers hold; the raw Attempt is not reachable
 | Cancelled | `llm/aborted` | Nobody; the turn ends with its cause |
 | Transient | `llm/rate-limit`, `llm/server`, `llm/timeout`, `llm/transport`, `llm/stream-closed`, `llm/malformed-response`, `llm/empty-response` | The retry policy |
 | Repairable | `llm/context-window-exceeded`, `llm/image-offload-required`, `llm/attachment-unreadable` (a stored image the request needs cannot be read; it names the reference) | A repair listener (compaction, area A14; quarantine, area A07), which then asks for one retry |
-| Permanent | `llm/auth`, `llm/quota`, `llm/account-quota`, `llm/invalid-request`, `llm/content-refused`, `llm/missing-credential`, `llm/invalid-credential`, `llm/sign-in-required`, `llm/token-invalid`, `llm/no-route`, `llm/unknown-model`, `llm/model-unsupported`, `llm/client-upgrade-required`, `llm/client-contract` (a signed-in client broke its route's contract, [DH-ADR-LLM-10](#dh-adr-llm-10): a tool ran inside the client, the listing-only MCP server was asked to run one, or the client printed a line the adapter cannot place; added at plan 16.5.3), `llm/unsupported-option`, `llm/unsupported-content`, `llm/unsupported-reasoning-effort`, `llm/request-extension`, `llm/request-headers`, `llm/http-<4xx>` | Nobody; the turn ends and the user is told |
+| Permanent | `llm/auth`, `llm/quota`, `llm/account-quota`, `llm/invalid-request`, `llm/content-refused`, `llm/missing-credential`, `llm/invalid-credential`, `llm/sign-in-required` (a signed-in client route whose client is signed out), `llm/token-invalid` (withdrawn by [DH-ADR-41](../design.md#dh-adr-41): only the vendor-account route returned it; the code stays in the set so logs written before the withdrawal still read), `llm/no-route`, `llm/unknown-model`, `llm/model-unsupported`, `llm/client-upgrade-required`, `llm/client-contract` (a signed-in client broke its route's contract, [DH-ADR-LLM-10](#dh-adr-llm-10): a tool ran inside the client, the listing-only MCP server was asked to run one, or the client printed a line the adapter cannot place; added at plan 16.5.3), `llm/unsupported-option`, `llm/unsupported-content`, `llm/unsupported-reasoning-effort`, `llm/request-extension`, `llm/request-headers`, `llm/http-<4xx>` | Nobody; the turn ends and the user is told |
 
 ### 6.2 Contracts
 
@@ -298,7 +298,7 @@ type Prepared interface { // what callers hold; the raw Attempt is not reachable
 | Go struct | Replaces | Main fields and defaults |
 |---|---|---|
 | `deepseek.APIKeyConfig` | `UP-CFG-dsh-llm-deepseek-api-key` | `BaseURL`, `APIKey` (credential reference, default `DEEPSEEK_API_KEY`), `Reasoning`, `MaxTokens`, `IdleTimeout` 5 min, `Models` (overlay), `Listing` (`follow` on the official origin, else `off`; `Refresh: on-access`), image and Files limits, `Retry`, `Send` |
-| `deepseek.AccountConfig` | `UP-CFG-dsh-llm-deepseek-account` | As above without `APIKey`; the credential is the account sign-in only |
+| `deepseek.AccountConfig` | `UP-CFG-dsh-llm-deepseek-account` | Withdrawn by [DH-ADR-41](../design.md#dh-adr-41): there is no account route, so the upstream schema is not ported and the struct is not built |
 | `keyed.Config` | `UP-CFG-dsh-llm-pi-ai` | `Routes map[RouteID]Route`: `Protocol`, `BaseURL`, `Credential`, `Headers` (text or reference), `Models` (overlay), `Listing` (`offer`), `Switches`, `ExtraBody`, `MaxConcurrent`, `Retry`, `Send`. Empty by default: no route until one is configured |
 | `retry.Config` | `UP-CFG-dsh-llm-retry` | `StepAttemptCap` (default 12). The policy itself stays on each route: `Mode` `bounded` (5 retries, 500 ms to 10 s, jitter 0.1) or `persistent` (`MaxElapsed`, default 30 min) |
 | `transport.Send` (per route) | `UP-CFG-dsh-plugin-package-inventory-deepseek` | `Identity` (`product`, `version`, `full`), `Installation`, `Session`, `Contributions []string`. Everything defaults to the least: section 7 |
@@ -365,10 +365,10 @@ type Prepared interface { // what callers hold; the raw Attempt is not reachable
 
 <a id="dh-adr-llm-3"></a>
 ### DH-ADR-LLM-3 No failure falls back across a trust or billing boundary
-- **Decision.** (a) A route is matched by exact id; there is no default route and `StreamAround` cannot reroute. (b) A route has exactly one credential source and never tries another. (c) A retry repeats the same route, model and credential reference. (d) Redirects are refused, so a credential stays on its configured origin. (e) Replay state is sent only to the route that produced it. (f) Images are sent only as bytes the harness holds; a provider is never given a URL to fetch, and assistant image output is not in the vocabulary. (g) The request header records the credential reference name, and sign-out cancels every running agent whose latest header names it.
+- **Decision.** (a) A route is matched by exact id; there is no default route and `StreamAround` cannot reroute. (b) A route has exactly one credential source and never tries another. (c) A retry repeats the same route, model and credential reference. (d) Redirects are refused, so a credential stays on its configured origin. (e) Replay state is sent only to the route that produced it. (f) Images are sent only as bytes the harness holds; a provider is never given a URL to fetch, and assistant image output is not in the vocabulary. (g) The request header records the credential reference name, so the log shows which credential each request used. The clause by which sign-out cancelled running agents was withdrawn by [DH-ADR-41](../design.md#dh-adr-41), together with the account route it served.
 - **Why.** Each of these is a place where "it kept working" would mean a different account was billed or a different party saw the conversation.
 - **Tradeoff.** Less convenience: a missing key fails instead of using another route; switching routes mid-session loses signed reasoning; an image the user only has as a link must be attached first.
-- **Serves.** [DH-O-8](../design.md#dh-o-8), [DH-O-4](../design.md#dh-o-4). **Verified by.** DH-T-LLM-4, DH-T-LLM-14, [DH-E-LLM-3](#dh-e-llm-3), [DH-E-LLM-6](#dh-e-llm-6).
+- **Serves.** [DH-O-8](../design.md#dh-o-8), [DH-O-4](../design.md#dh-o-4). **Verified by.** DH-T-LLM-4, [DH-E-LLM-3](#dh-e-llm-3), [DH-E-LLM-6](#dh-e-llm-6).
 
 <a id="dh-adr-llm-4"></a>
 ### DH-ADR-LLM-4 Retry is a bounded policy, decided by failure class, outside the adapter
@@ -454,11 +454,11 @@ type Prepared interface { // what callers hold; the raw Attempt is not reachable
 - **Priority.** P1. **Outcome.** [DH-O-8](../design.md#dh-o-8), [DH-O-6](../design.md#dh-o-6), [DH-O-2](../design.md#dh-o-2). **Done when.** DH-T-LLM-6 (which runs the conformance table of [DH-T-PIAI-8](../libs/earendil-works-pi.md#8-verification) over the four drivers), DH-T-LLM-9 and DH-T-LLM-10 pass and [DH-E-LLM-2](#dh-e-llm-2) and [DH-E-LLM-4](#dh-e-llm-4) have passed.
 
 <a id="dh-d-llm-5"></a>
-### DH-D-LLM-5 The vendor provider at parity: listing and gate, images, the account route, opt-in diagnostics
-- **Result and why it matters.** New vendor models appear without a release, images work, a signed-in account can be used instead of a key, and vendor diagnostics can be switched on knowingly.
-- **How it is implemented.** The listing client decodes row by row (one bad row never rejects the listing), applies the version gate and badge validation, stores the last good listing, and notifies `ModelsChanged`. One image policy sizes each request image, enforces the budget on encoded bytes with byte and count quanta, prefers Files references with an upload index scoped by endpoint and credential fingerprint, falls back to inline for the whole request, and uses a time-based cool-down after upload timeouts. `deepseek-account` resolves only the account credential, maps 401 to `llm/token-invalid`, and ends in-flight requests when the credential is revoked. The installation inventory is a contributor that reports the build version, enabled entry ids and plugin manifests.
-- **Components and files.** `internal/llm/provider/deepseek`. **Depends on.** [DH-D-LLM-2](#dh-d-llm-2); [DH-D-HUMAN-9](interaction-credentials.md#dh-d-human-9) for the account service and its sign-in in the system browser; [DH-D-STORAGE-1](storage.md#dh-d-storage-1) and [DH-D-STORAGE-3](storage.md#dh-d-storage-3) for machine-state tables and attachments; [DH-D-HOST-4](host-telemetry.md#dh-d-host-4) for the off-switch; [DH-D-EXT-1](extensions.md#dh-d-ext-1) for plugin manifests. **Used by.** The session-log contributor, [DH-D-STORE-9](session-store.md#dh-d-store-9), which depends on this area and not the reverse.
-- **Priority.** P1. **Outcome.** [DH-O-8](../design.md#dh-o-8), [DH-O-14](../design.md#dh-o-14). **Done when.** DH-T-LLM-12, DH-T-LLM-13 and DH-T-LLM-14 pass and [DH-E-LLM-5](#dh-e-llm-5) and [DH-E-LLM-6](#dh-e-llm-6) have passed.
+### DH-D-LLM-5 The vendor provider at parity: listing and gate, images, opt-in diagnostics
+- **Result and why it matters.** New vendor models appear without a release, images work, and vendor diagnostics can be switched on knowingly. The sign-in part (an account route used instead of a key) was withdrawn by [DH-ADR-41](../design.md#dh-adr-41).
+- **How it is implemented.** The listing client decodes row by row (one bad row never rejects the listing), applies the version gate and badge validation, stores the last good listing, and notifies `ModelsChanged`. One image policy sizes each request image, enforces the budget on encoded bytes with byte and count quanta, prefers Files references with an upload index scoped by endpoint and credential fingerprint, falls back to inline for the whole request, and uses a time-based cool-down after upload timeouts. The installation inventory is a contributor that reports the build version, enabled entry ids and plugin manifests.
+- **Components and files.** `internal/llm/provider/deepseek`. **Depends on.** [DH-D-LLM-2](#dh-d-llm-2); [DH-D-STORAGE-1](storage.md#dh-d-storage-1) and [DH-D-STORAGE-3](storage.md#dh-d-storage-3) for machine-state tables and attachments; [DH-D-HOST-4](host-telemetry.md#dh-d-host-4) for the off-switch; [DH-D-EXT-1](extensions.md#dh-d-ext-1) for plugin manifests. **Used by.** The session-log contributor, [DH-D-STORE-9](session-store.md#dh-d-store-9), which depends on this area and not the reverse.
+- **Priority.** P1. **Outcome.** [DH-O-8](../design.md#dh-o-8), [DH-O-14](../design.md#dh-o-14). **Done when.** DH-T-LLM-12 and DH-T-LLM-13 pass and [DH-E-LLM-5](#dh-e-llm-5) and [DH-E-LLM-6](#dh-e-llm-6) have passed.
 
 <a id="dh-d-llm-6"></a>
 ### DH-D-LLM-6 Token usage and context occupancy from the log
@@ -496,31 +496,29 @@ type Prepared interface { // what callers hold; the raw Attempt is not reachable
 - **Components and files.** `internal/llm/provider/clientroute`, `internal/llm/provider/claudecode`, `internal/llm/provider/copilot`, the hidden listing mode in `cmd/dsh` (and in test binaries, which re-execute themselves as the server), the attempt record's `client` fields (a persisted-format change with a version bump, Rule 6). **Depends on.** [DH-D-LLM-1](#dh-d-llm-1) (runtime and attempt record), [DH-D-LLM-2](#dh-d-llm-2) (the Messages decoder), [DH-D-LLM-3](#dh-d-llm-3) (so "no retry" is a decision of the policy), [DH-D-EXEC-1](execution.md#dh-d-exec-1) with the batch opt-in (plan 16.5.1) and `BuildEnv` with secret names (plan 14.6.4), [DH-D-EXEC-2](execution.md#dh-d-exec-2) (tree stop). Runtime prerequisites: the client installed at or above its floor, and signed in by the user. These are operator facts, not build dependencies: the deliverable builds and its local tests pass without either.
 - **Priority.** P0 (OWNER-2 leaves no other real-model route for M1). The Claude route is required by the M1 definition of done; the Copilot route is built and recorded either way (decisions.md sec. 1.1 item 4). The MCP bridge of DH-ADR-LLM-10 is deferred and is not part of this deliverable. **Outcome.** [DH-O-8](../design.md#dh-o-8), [DH-O-4](../design.md#dh-o-4) at the client boundary. **Done when.** The adapter tests the lead assigns at plan 16.5.5 pass (the shared package and the Claude route: DH-T-LLM-18 to DH-T-LLM-23; the Copilot route: DH-T-LLM-24 to DH-T-LLM-27): they cover `DH-T-CLAUDECODECLI-1` to `-4` and `DH-T-COPILOTCLI-1` to `-4` (a re-executed stand-in client replaying recorded lines: one settlement per attempt, the failure mapping, a too-old version refused before the request, the environment scrub, the invocation digest equal to one rebuilt from the log, a tool call returned unexecuted, cancellation stopping the process tree); and the operator's manual records `DH-E-CLAUDECODECLI-1` and `DH-E-COPILOTCLI-1` (plan 16.5.9) are filed, the Claude one passing.
 
-The four cloud and sign-in deliverables below are later, lower-priority work by [DH-ADR-25](../design.md#dh-adr-25); priority does not weaken their completion criteria. Each is its own provider component that obtains a token or signs a request and then uses the shared transport and an existing driver ([DH-ADR-PIAI-3](../libs/earendil-works-pi.md#dh-adr-piai-3)). Each package is compiled only under a build tag, so the default binary links no vendor module (recommended default, not confirmed by the owner). A vendor module is allowed for authentication only, verified and recorded as a library item when the component is specified; none is named here. All four depend on [DH-D-LLM-4](#dh-d-llm-4), [DH-D-HUMAN-8](interaction-credentials.md#dh-d-human-8) (the credential store and its lock) and [DH-D-HUMAN-1](interaction-credentials.md#dh-d-human-1) (the interaction registry, for a pending sign-in), and need an account on the platform at run time.
+The three cloud deliverables below are later, lower-priority work by [DH-ADR-25](../design.md#dh-adr-25); priority does not weaken their completion criteria. Each is its own provider component that reads a credential already present on the machine through the platform's own credential chain, obtains a token from it or signs a request with it, and then uses the shared transport and an existing driver ([DH-ADR-PIAI-3](../libs/earendil-works-pi.md#dh-adr-piai-3)). None of them starts a sign-in ([DH-ADR-41](../design.md#dh-adr-41)): the user signs in with the platform's own tools outside the harness, and a missing credential fails the call with `llm/missing-credential` before any I/O. Each package is compiled only under a build tag, so the default binary links no vendor module (recommended default, not confirmed by the owner). A vendor module is allowed for authentication only, verified and recorded as a library item when the component is specified; none is named here. All three depend on [DH-D-LLM-4](#dh-d-llm-4) and [DH-D-HUMAN-8](interaction-credentials.md#dh-d-human-8) (the credential store and its lock), and need an account on the platform at run time. A fourth deliverable, the model-vendor OAuth sign-in [DH-D-LLM-10](#dh-d-llm-10), is withdrawn.
 
 <a id="dh-d-llm-7"></a>
 ### DH-D-LLM-7 Bedrock models through the AWS credential chain
 - **Result and why it matters.** A user whose models are reachable only through AWS can use them. **How it is implemented.** The AWS credential chain and request signing over the Messages driver, inside the platform's framing.
-- **Components and files.** `internal/llm/provider/bedrock`, component `llm.bedrock`. **Depends on.** [DH-D-LLM-4](#dh-d-llm-4), [DH-D-HUMAN-8](interaction-credentials.md#dh-d-human-8), [DH-D-HUMAN-1](interaction-credentials.md#dh-d-human-1).
+- **Components and files.** `internal/llm/provider/bedrock`, component `llm.bedrock`. **Depends on.** [DH-D-LLM-4](#dh-d-llm-4), [DH-D-HUMAN-8](interaction-credentials.md#dh-d-human-8).
 - **Priority.** P2. **Outcome.** [DH-O-8](../design.md#dh-o-8). **Done when.** DH-T-LLM-17 passes for this component and [DH-E-LLM-7](#dh-e-llm-7) has passed.
 
 <a id="dh-d-llm-8"></a>
 ### DH-D-LLM-8 Vertex models through Google application-default credentials
 - **Result and why it matters.** A user whose models are reachable only through Google Cloud can use them. **How it is implemented.** Application-default credentials, project and location over the Gemini and Messages drivers.
-- **Components and files.** `internal/llm/provider/vertex`, component `llm.vertex`. **Depends on.** [DH-D-LLM-4](#dh-d-llm-4), [DH-D-HUMAN-8](interaction-credentials.md#dh-d-human-8), [DH-D-HUMAN-1](interaction-credentials.md#dh-d-human-1).
+- **Components and files.** `internal/llm/provider/vertex`, component `llm.vertex`. **Depends on.** [DH-D-LLM-4](#dh-d-llm-4), [DH-D-HUMAN-8](interaction-credentials.md#dh-d-human-8).
 - **Priority.** P2. **Outcome.** [DH-O-8](../design.md#dh-o-8). **Done when.** DH-T-LLM-17 passes for this component and [DH-E-LLM-8](#dh-e-llm-8) has passed.
 
 <a id="dh-d-llm-9"></a>
 ### DH-D-LLM-9 Azure OpenAI deployments through Microsoft Entra ID
 - **Result and why it matters.** A user whose models are reachable only through an Azure deployment can use them. **How it is implemented.** Entra ID tokens, refreshed under a cross-process lock, deployment names and the API version over the Chat Completions and Responses drivers.
-- **Components and files.** `internal/llm/provider/azureentra`, component `llm.azure-entra`. **Depends on.** [DH-D-LLM-4](#dh-d-llm-4), [DH-D-HUMAN-8](interaction-credentials.md#dh-d-human-8), [DH-D-HUMAN-1](interaction-credentials.md#dh-d-human-1).
+- **Components and files.** `internal/llm/provider/azureentra`, component `llm.azure-entra`. **Depends on.** [DH-D-LLM-4](#dh-d-llm-4), [DH-D-HUMAN-8](interaction-credentials.md#dh-d-human-8).
 - **Priority.** P2. **Outcome.** [DH-O-8](../design.md#dh-o-8). **Done when.** DH-T-LLM-17 passes for this component and [DH-E-LLM-9](#dh-e-llm-9) has passed.
 
 <a id="dh-d-llm-10"></a>
-### DH-D-LLM-10 A model vendor's OAuth sign-in
-- **Result and why it matters.** A user who signs in with an issuer instead of a key can use its models. It is built for a vendor only after that vendor's terms are found to permit a third-party client (recommended default, not confirmed by the owner). **How it is implemented.** An OAuth sign-in in the system browser as a pending interaction, a stored refreshable grant under a cross-process lock, revocation on sign-out, over whichever driver the issuer's API speaks.
-- **Components and files.** `internal/llm/provider/oauth`, component `llm.oauth`. **Depends on.** [DH-D-LLM-4](#dh-d-llm-4), [DH-D-HUMAN-8](interaction-credentials.md#dh-d-human-8), [DH-D-HUMAN-1](interaction-credentials.md#dh-d-human-1).
-- **Priority.** P2. **Outcome.** [DH-O-8](../design.md#dh-o-8). **Done when.** DH-T-LLM-17 passes for this component and [DH-E-LLM-10](#dh-e-llm-10) has passed.
+### DH-D-LLM-10 A model vendor's OAuth sign-in (withdrawn)
+- **Withdrawn by [DH-ADR-41](../design.md#dh-adr-41)** (2026-12-03). It was a later component in which a person signed in to a model vendor in the system browser, with a stored refreshable grant and revocation on sign-out; the harness no longer asks a person to sign in to a model vendor, so the component is not built. The ID is kept because code and earlier records cite it.
 
 ## 9. Acceptance
 
@@ -543,10 +541,10 @@ Local tests use fakes, recorded bytes and an in-process HTTP server. They are a 
 | DH-T-LLM-11 | DH-D-LLM-2 | A fresh home sends a fake server only the model request, the credential and `User-Agent: dsh`; each `Send` switch adds exactly its own header or field; the off-switch removes all; a header listener cannot replace the credential or identity |
 | DH-T-LLM-12 | DH-D-LLM-5 | Version gate including pre-releases; a model with no declaration and an unknown id is unavailable; a refused model fails before I/O; one bad row is skipped; the stored listing is served offline; `ModelsChanged` fires on change; badge text rules |
 | DH-T-LLM-13 | DH-D-LLM-5 | Budget on encoded bytes; quanta; an image in a role the protocol cannot carry becomes placeholder text; a Files failure rebuilds the whole request inline; cool-down by time; one replacement after a stale file id |
-| DH-T-LLM-14 | DH-D-LLM-5 | The account route never uses an API key; a 401 invalidates only the token it was sent with; sign-out cancels agents whose latest header names the account credential, also with the provider component disabled, and keeps their inboxes |
+| DH-T-LLM-14 | n/a | Withdrawn by [DH-ADR-41](../design.md#dh-adr-41): it tested that the vendor-account route never used an API key, that a 401 invalidated only the token sent, and that sign-out cancelled the agents using the account credential |
 | DH-T-LLM-15 | DH-D-LLM-6 | Folding from a checkpoint equals folding from zero; disjoint usage buckets; a failed attempt and a retry are each counted once; state size does not grow with message count; a system-prompt replacement is repriced at once; calibration is deterministic |
 | DH-T-LLM-16 | DH-D-LLM-2 | Contributions are prepared after serialisation, merged in name order, accepted only after 2xx; a collision fails the call; a failing contributor is omitted; cancellation stops the wait |
-| DH-T-LLM-17 | DH-D-LLM-7, DH-D-LLM-8, DH-D-LLM-9, DH-D-LLM-10 | With a fake token source or signer, each component streams through the shared transport and an existing driver unchanged; a refresh is serialised under the store lock; no vendor module is imported outside its component |
+| DH-T-LLM-17 | DH-D-LLM-7, DH-D-LLM-8, DH-D-LLM-9 | With a fake token source or signer, each component streams through the shared transport and an existing driver unchanged; a refresh is serialised under the store lock; no vendor module is imported outside its component |
 | DH-T-LLM-18 | DH-D-LLM-12 | The shared client-route package (`llm/provider/clientroute`), against a re-executed test binary: the version probe refuses a missing, unrecognised, too-old, failing or hung client with `llm/client-upgrade-required` (a cancelled caller is `llm/aborted`) and ignores the lines after the first; the locator searches the child's `PATH`, never the host's; the child environment holds no removed name, removal pattern, default-deny name or secret-store name, and an extra entry that would bring one back or override a route setting is refused; the renderer is a pure function (one user message as its text, a longer conversation as a transcript with tool calls and results, no reasoning, images as placeholder text, tools as MCP entries, the system text at the head of the prompt for a client that cannot replace its own); the invocation record writes the attempt directory as `{attempt}`, keeps environment names only, and its digests equal those recomputed; the attempt directory is private and removed; the runner reads bounded lines, keeps a bounded window on standard error, and a cancel stops the client and its grandchild |
 | DH-T-LLM-19 | DH-D-LLM-12 | The listing-only MCP server answers `initialize` (the client's protocol revision when known), `ping` and `tools/list` from the tool schema file, refuses every `tools/call` with `mcp-listing/call-refused` and records it by tool name only, never its arguments, and ends with its input; a bad invocation or schema file is status 2 |
 | DH-T-LLM-20 | DH-D-LLM-12 | The Claude route's invocation (`DH-T-CLAUDECODECLI-1`), with a re-executed stand-in `claude`: Scenario "A client route settles once" (one `assistant/message` with the result's usage; the logged argument list equals the one rebuilt from the log with `{attempt}` and its digest; the request rebuilt from the log at `requestAsOf` renders to the logged standard-input and file digests; both equal what the stand-in received; the client ran in an empty private directory, removed afterwards, after one probe); Scenario "No ambient credential reaches the client" (credentials and provider overrides in the host environment are absent in the client, the route's settings present); the argument list of [../libs/claude-code-cli.md](../libs/claude-code-cli.md) sec. 5.1; a client below the floor, with an unrecognised version line or missing fails `Prepare` with `llm/client-upgrade-required` and never receives the request; a control the client cannot take is refused before the probe |
@@ -605,21 +603,22 @@ The key is supplied at run time through the environment of a credentialed workfl
 - **Cleanup.** Stop the proxy, delete the home and the test authority.
 
 <a id="dh-e-llm-6"></a>
-#### DH-E-LLM-6 The account route, images and sign-out
+#### DH-E-LLM-6 Images are uploaded once and reused on the key route
 - **Proves.** DH-D-LLM-5.
-- **Given.** A real vendor account signed in through the system browser by a person, a valid API key also configured, an image-capable model, one image attached.
-- **When.** Run a turn with the image on `deepseek-account`. Start a second turn that runs a long tool, and sign out while the tool runs.
-- **Then.** The image is uploaded once and referenced by file id; a second turn reuses the id. On sign-out the running turn is cancelled with the signed-out cause, its inbox is kept, no request is made with the API key, and the next request on the route fails with `llm/sign-in-required`.
-- **Cleanup.** Delete the files the run uploaded (the ids in the upload index), sign out, delete the home. If deletion fails, keep the id list.
+- **Given.** A vendor API key supplied at run time to the secret store, an image-capable model, one attached image, a local recording proxy, a fresh home. Whether a real vendor key is available is the open question of OWNER-2 (`m4-provider-credentials`); until it is answered the scenario is open.
+- **When.** Run a turn with the image on the key route `deepseek-official`, then a second turn that reuses the image.
+- **Then.** The image is uploaded once and referenced by file id; the second turn reuses the id; every request the proxy records carries only the route's key.
+- **Cleanup.** Delete the files the run uploaded (the ids in the upload index) and the home. If deletion fails, keep the id list.
+- The account route and sign-out steps of this scenario were withdrawn by [DH-ADR-41](../design.md#dh-adr-41).
 
 <a id="dh-e-llm-7"></a><a id="dh-e-llm-8"></a><a id="dh-e-llm-9"></a><a id="dh-e-llm-10"></a>
-#### DH-E-LLM-7 to DH-E-LLM-10 One scenario per cloud sign-in component
+#### DH-E-LLM-7 to DH-E-LLM-10 One scenario per cloud credential-chain component (DH-E-LLM-10 withdrawn)
 | ID | Proves | Given | When | Then | Cleanup |
 |---|---|---|---|---|---|
 | **DH-E-LLM-7** | DH-D-LLM-7 | A real AWS account with model access; credentials from the standard chain at run time | Run the turn of DH-E-LLM-1 through `llm.bedrock`; then run it with the credentials removed | Signed requests are accepted and streamed; without credentials the call fails with `llm/missing-credential` before I/O and no other route is used | Delete the home; nothing is created in the account |
 | **DH-E-LLM-8** | DH-D-LLM-8 | A real Google Cloud project with application-default credentials at run time | Run the turn of DH-E-LLM-1 through `llm.vertex`; then run it with the credentials removed | Authenticated requests are accepted and streamed; without credentials the call fails with `llm/missing-credential` before I/O and no other route is used | Delete the home; nothing is created in the project |
 | **DH-E-LLM-9** | DH-D-LLM-9 | A real Azure OpenAI deployment and an Entra identity at run time | Run the turn of DH-E-LLM-1 through `llm.azure-entra`; let the token expire once; then run it with the identity removed | Requests are accepted and streamed; the expired token is refreshed once under the lock; without the identity the call fails with `llm/missing-credential` before I/O and no other route is used | Delete the home; nothing is created in the subscription |
-| **DH-E-LLM-10** | DH-D-LLM-10 | A real issuer account; a person completes the sign-in in the system browser | Sign in, reload the page mid-sign-in, run a turn, sign out | The reload re-attaches to the pending sign-in; the turn streams; sign-out revokes the grant at the issuer and the next call fails with `llm/sign-in-required` | Revoke the grant if the run failed before sign-out; delete the home |
+| **DH-E-LLM-10** | n/a | Withdrawn by [DH-ADR-41](../design.md#dh-adr-41): it was a person's OAuth sign-in to a model vendor in the system browser, with a reload mid-sign-in and revocation at sign-out (the withdrawn [DH-D-LLM-10](#dh-d-llm-10)) | n/a | n/a | n/a |
 
 Nothing here has been run. A scenario that is missing, skipped or blocked is open, not passed.
 
@@ -627,10 +626,9 @@ Nothing here has been run. A scenario that is missing, skipped or blocked is ope
 
 **Recommended defaults, not confirmed by the owner.**
 1. The compatibility version a Go build declares to the vendor's version gate is unset until the vendor lists this client ([DH-ADR-LLM-6](#dh-adr-llm-6)).
-2. Sign-in to another company's consumer subscription ([DH-D-LLM-10](#dh-d-llm-10), `llm-pi-ai.4`) stays a later, default-off component, built per vendor only after that vendor's terms are checked and found to permit a third-party client.
-3. The cloud sign-in components ([DH-D-LLM-7](#dh-d-llm-7) to `-10`) are behind a build tag and are not in the default binary, because they link vendor modules and [DH-ADR-PIAI-3](../libs/earendil-works-pi.md#dh-adr-piai-3) assumes an unused platform is not linked. A user who needs one uses the second build.
+2. The cloud credential-chain components ([DH-D-LLM-7](#dh-d-llm-7) to `-9`) are behind a build tag and are not in the default binary, because they link vendor modules and [DH-ADR-PIAI-3](../libs/earendil-works-pi.md#dh-adr-piai-3) assumes an unused platform is not linked. A user who needs one uses the second build.
 
-The client name and version is decided ([DH-ADR-32](../design.md#dh-adr-32), [DH-ADR-LLM-7](#dh-adr-llm-7)).
+The client name and version is decided ([DH-ADR-32](../design.md#dh-adr-32), [DH-ADR-LLM-7](#dh-adr-llm-7)). Sign-in to a model vendor, including another company's consumer subscription (`llm-pi-ai.4`), is decided too: it is not offered, because every model provider arrives authenticated ([DH-ADR-41](../design.md#dh-adr-41), which withdrew [DH-D-LLM-10](#dh-d-llm-10)).
 
 **Unverified facts.** The schema projection table; the field that carries Gemini tool-call signatures; the Responses default for strict mode. Each is settled only by a scenario. The shape of the listing's effort-level field (register entry U-K1-12) is obtained by [DH-E-LLM-5](#dh-e-llm-5), which keeps one real listing; a tolerant read is then added to the catalogue refresh, and until then the embedded catalogue supplies effort levels. `egress` supplies the `User-Agent: dsh` hook and the idle-timer body wrapper `IdleBody` ([DH-D-UTIL-2](util-test-support.md#dh-d-util-2)).
 
@@ -640,13 +638,13 @@ The client name and version is decided ([DH-ADR-32](../design.md#dh-adr-32), [DH
 
 | Unit type | Count | Dispositions |
 |---|---|---|
-| `UP-PKG` | 9 | 6 ported, 3 replaced |
+| `UP-PKG` | 9 | 5 ported, 3 replaced, 1 dropped (`llm-deepseek-account`, by [DH-ADR-41](../design.md#dh-adr-41)) |
 | `UP-DEBT` | 70 | 63 resolved, 3 not-applicable, 4 carried |
 | `UP-EVT` | 4 | 4 replaced by typed keys |
-| `UP-CFG` | 6 | 6 replaced by Go config structs |
+| `UP-CFG` | 6 | 5 replaced by Go config structs, 1 dropped (`dsh-llm-deepseek-account`, by [DH-ADR-41](../design.md#dh-adr-41)) |
 | `UP-SVC` | 3 | 3 replaced by Go service keys |
 | `UP-DEC` (handed over) | 19 | 15 ported, 3 replaced, 1 not-applicable |
 
 The four `carried` rows name their stage in the ledger: three name [DH-S-47](../impl.md#dh-s-47) (known limits and scope boundaries of the core areas) and one names [DH-S-35](../impl.md#dh-s-35) (keychain, vendor account and vendor services).
 
-Rows are in [../trace/fragments/A04.jsonl](../trace/fragments/A04.jsonl). Go items declared: `DH-ADR-LLM-1` to `-10`, `DH-D-LLM-1` to `-12`, `DH-T-LLM-1` to `-27`, `DH-E-LLM-1` to `-10`. `DH-ADR-LLM-10`, `DH-D-LLM-12` and `DH-T-LLM-18` to `-27` were added by plan Stage 16.5 of [the M1 gap-closure plan](../../stories/harness-DSH-M1/gap-closure-plan.md); `DH-E-LLM-3`'s ledger title was changed from "bad key" to "the client is signed out" at the same time (M1-D-CLOSE-4 A).
+Rows are in [../trace/fragments/A04.jsonl](../trace/fragments/A04.jsonl). Go items declared: `DH-ADR-LLM-1` to `-10`, `DH-D-LLM-1` to `-12`, `DH-T-LLM-1` to `-27`, `DH-E-LLM-1` to `-10`. `DH-D-LLM-10`, `DH-T-LLM-14` and `DH-E-LLM-10` are withdrawn by [DH-ADR-41](../design.md#dh-adr-41) and keep their IDs; the three `UP-DEBT` rows that pointed at withdrawn work (`llm-deepseek-account.7`, `llm-pi-ai.3`, `llm-pi-ai.4`) are now not-applicable. `DH-ADR-LLM-10`, `DH-D-LLM-12` and `DH-T-LLM-18` to `-27` were added by plan Stage 16.5 of [the M1 gap-closure plan](../../stories/harness-DSH-M1/gap-closure-plan.md); `DH-E-LLM-3`'s ledger title was changed from "bad key" to "the client is signed out" at the same time (M1-D-CLOSE-4 A).

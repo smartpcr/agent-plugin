@@ -160,7 +160,7 @@ the answer, who gave it and the commit.
 | DH-S-29 | Subagent slots; a child cannot run on a remote machine | I1 Q10, core sec. 6.2 | pending |
 | DH-S-30 | Schedule wake cap, job and goal caps | I1 Q10 | pending |
 | DH-S-33 | MCP prompt templates become commands, subscriptions later; a fetched PDF is saved; search controls are optional; the two web tools keep minimal arguments; vendor command-line plugins get a contract and no first registrant | U-K1-7, U-K1-8, U-K1-9; core sec. 6.2; connector specification | pending |
-| DH-S-35 | No compatibility version is declared to the vendor's gate; the telemetry exporter has no default destination; vendor account requests carry the client version and language during a user-started sign-in (to be reconciled with DH-ADR-32) | I1 Q6; I2 Q13; interaction specification (I2 Q8) | pending |
+| DH-S-35 | No compatibility version is declared to the vendor's gate; the telemetry exporter has no default destination; withdrawn by [DH-ADR-41](../../../harness/design.md#dh-adr-41): vendor account requests carrying the client version and language during a user-started sign-in (there is no such sign-in) | I1 Q6; I2 Q13; interaction specification (I2 Q8) | pending |
 | DH-S-36 | No PDF rasteriser is embedded: page images need LibreOffice | I2 Q12 | pending |
 | DH-S-37 | ACP offers no `session/load` | I3 Q6 | pending |
 | DH-S-41 | A half-typed answer stays in the browser | host sec. 5.3 | pending |

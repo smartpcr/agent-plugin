@@ -4,7 +4,8 @@
 > design is finished as documents ([design.md](design.md), the 39 area specifications
 > under [areas/](areas/), the library specifications indexed in
 > [libs/README.md](libs/README.md)). This plan puts their 395 deliverables and 246
-> real-environment scenarios into 59 stages. Every checkbox below is open. A sentence
+> real-environment scenarios into 59 stages; two of those deliverables and two of those
+> scenarios are withdrawn by [DH-ADR-41](design.md#dh-adr-41) and keep only their IDs. Every checkbox below is open. A sentence
 > that is this plan's own reasoning, and not read from a specification or the ledger,
 > opens with "Inference".
 
@@ -59,7 +60,7 @@ Five statuses are kept apart, for the whole project and for every stage.
 
 | Term | What it is | Why it exists |
 |---|---|---|
-| **Deliverable** | One unit of the Go design with an ID `DH-D-<KEY>-n`, a priority, dependencies and a proof. There are 395 | The unit that is scheduled, built and proven |
+| **Deliverable** | One unit of the Go design with an ID `DH-D-<KEY>-n`, a priority, dependencies and a proof. There are 395; two of them (`DH-D-LLM-10`, `DH-D-UISET-5`) are withdrawn by [DH-ADR-41](design.md#dh-adr-41) and are not built | The unit that is scheduled, built and proven |
 | **Stage** | A numbered group of work, `DH-S-n`, with one stated result, entry conditions and exit evidence. There are 59 | Small enough to review: at most 20 steps |
 | **Step** | One checklist line of a stage. A step is one deliverable, or in a few named cases a small group of one area, a closing step or a batch of scenarios | The unit that is ticked. A step never hides a larger work package |
 | **Build stage** | A stage whose steps build deliverables. It closes on code, local tests, one recorded manual check per step, and its scenarios written and reviewed | Lets work proceed without waiting for every real environment |
@@ -129,7 +130,8 @@ deliverable serving it, the acceptance stages that prove it in a real environmen
 and the kinds of proof. "S 6" is short for stage `DH-S-6`; the stage where the
 outcome first becomes real is linked, and every stage is linked from
 [§5](#5-stage-index). The mapping is computed from the `outcomes` field of the 395
-ledger rows and the stage each deliverable sits in. Every outcome also has local
+ledger rows and the stage each deliverable sits in, leaving out the two deliverables
+withdrawn by [DH-ADR-41](design.md#dh-adr-41). Every outcome also has local
 tests in each of its build stages; the last column names what goes beyond them.
 
 | Outcome | Deliverables | Build stages | Acceptance stages | Proof beyond local tests |
@@ -141,13 +143,13 @@ tests in each of its build stages; the last column names what goes beyond them.
 | [DH-O-5](design.md#dh-o-5) Durable sessions, honest recovery | 57 | first [DH-S-7](#dh-s-7); S 4, 5, 8 to 11, 15, 16, 19, 21, 23, 24, 26, 28 to 31, 38, 42, 44, 49, 50, 54, 56 | [DH-S-17](#dh-s-17), [DH-S-32](#dh-s-32), [DH-S-48](#dh-s-48) | A host killed mid-turn; guarded: two real processes on one home, import, retention |
 | [DH-O-6](design.md#dh-o-6) One guarded tool pipeline | 44 | first [DH-S-10](#dh-s-10); S 4, 6, 8, 11 to 13, 21, 23, 25 to 27, 29 to 31, 33, 34, 36, 52, 55 to 57 | [DH-S-17](#dh-s-17), [DH-S-32](#dh-s-32), [DH-S-39](#dh-s-39) | A sandboxed script that cannot skip approval; a looping script that is bounded |
 | [DH-O-7](design.md#dh-o-7) Confinement, approvals, grants | 92 | first [DH-S-12](#dh-s-12), [DH-S-13](#dh-s-13); S 4, 5, 6, 10, 15, 16, 19, 21, 23 to 31, 33 to 37, 40 to 44, 50, 52 to 55, 57 | [DH-S-18](#dh-s-18), [DH-S-22](#dh-s-22), [DH-S-39](#dh-s-39), [DH-S-48](#dh-s-48), [DH-S-58](#dh-s-58) | One real-system scenario per sandbox backend; a command that tries to become the owner; approvals in two browsers; guarded: Windows grants and cleanup |
-| [DH-O-8](design.md#dh-o-8) Swappable providers, failures as facts | 22 | first [DH-S-9](#dh-s-9); S 4, 5, 6, 11, 23, 25, 35, 41, 43, 51, 57 | [DH-S-17](#dh-s-17), [DH-S-32](#dh-s-32), [DH-S-39](#dh-s-39), [DH-S-58](#dh-s-58) | A bad key causes no retry and no fallback; the same turn on a second protocol; cloud sign-ins |
+| [DH-O-8](design.md#dh-o-8) Swappable providers, failures as facts | 21 | first [DH-S-9](#dh-s-9); S 4, 5, 6, 11, 23, 25, 35, 41, 43, 51, 57 | [DH-S-17](#dh-s-17), [DH-S-32](#dh-s-32), [DH-S-39](#dh-s-39), [DH-S-58](#dh-s-58) | A bad key causes no retry and no fallback; the same turn on a second protocol; cloud sign-ins |
 | [DH-O-9](design.md#dh-o-9) Delegation and scheduling with owners | 38 | first [DH-S-29](#dh-s-29); S 4, 5, 11, 14, 23, 26, 30, 31, 41, 44, 52, 54, 55 | [DH-S-32](#dh-s-32), [DH-S-48](#dh-s-48), [DH-S-58](#dh-s-58) | Children, schedules, goals and workflows across a host kill; guarded: a schedule delivered once by two processes |
 | [DH-O-10](design.md#dh-o-10) Capabilities are seams | 56 | first [DH-S-12](#dh-s-12); S 4, 6, 8, 13, 24, 25, 27, 28, 33, 35, 36, 40, 42, 43, 49, 52 to 55, 57 | [DH-S-18](#dh-s-18), [DH-S-39](#dh-s-39), [DH-S-58](#dh-s-58) | A real LibreOffice, real MCP and language servers, a real computer-use provider; guarded: a real SSH host |
 | [DH-O-11](design.md#dh-o-11) Supervised, least-privilege plugins | 22 | first [DH-S-34](#dh-s-34); S 5, 12, 13, 20, 33, 38, 43, 52 | [DH-S-39](#dh-s-39), [DH-S-58](#dh-s-58) | A real plugin from a local directory, confined; guarded: replace and remove |
-| [DH-O-12](design.md#dh-o-12) Live HTML UI in the browser | 117 | first [DH-S-19](#dh-s-19) to [DH-S-21](#dh-s-21); S 4, 5, 7 to 10, 15, 16, 23, 24, 27, 40 to 45, 50, 51, 53 to 57 | [DH-S-22](#dh-s-22), [DH-S-48](#dh-s-48), [DH-S-58](#dh-s-58) | Real browsers; engine-sensitive scenarios also in Firefox and Safari; the keyless browser lane |
+| [DH-O-12](design.md#dh-o-12) Live HTML UI in the browser | 116 | first [DH-S-19](#dh-s-19) to [DH-S-21](#dh-s-21); S 4, 5, 7 to 10, 15, 16, 23, 24, 27, 40 to 45, 50, 53 to 57 | [DH-S-22](#dh-s-22), [DH-S-48](#dh-s-48), [DH-S-58](#dh-s-58) | Real browsers; engine-sensitive scenarios also in Firefox and Safari; the keyless browser lane |
 | [DH-O-13](design.md#dh-o-13) Driven through versioned protocols | 29 | first [DH-S-15](#dh-s-15), [DH-S-16](#dh-s-16); S 4, 5, 6, 8, 10, 25, 30, 37, 52, 55 | [DH-S-17](#dh-s-17), [DH-S-39](#dh-s-39), [DH-S-58](#dh-s-58) | A Go program, an ACP client and an installed Python wheel each drive the built binary |
-| [DH-O-14](design.md#dh-o-14) Operable and observable | 91 | first [DH-S-1](#dh-s-1) (the toolchain deliverables); most build stages, and [DH-S-46](#dh-s-46), [DH-S-47](#dh-s-47) for the release, the website and the known limits | [DH-S-17](#dh-s-17), [DH-S-18](#dh-s-18), [DH-S-39](#dh-s-39), [DH-S-48](#dh-s-48), [DH-S-58](#dh-s-58) | A release rehearsal on every platform; nothing reaches the network by default; a signed binary on a clean machine |
+| [DH-O-14](design.md#dh-o-14) Operable and observable | 90 | first [DH-S-1](#dh-s-1) (the toolchain deliverables); most build stages, and [DH-S-46](#dh-s-46), [DH-S-47](#dh-s-47) for the release, the website and the known limits | [DH-S-17](#dh-s-17), [DH-S-18](#dh-s-18), [DH-S-39](#dh-s-39), [DH-S-48](#dh-s-48), [DH-S-58](#dh-s-58) | A release rehearsal on every platform; nothing reaches the network by default; a signed binary on a clean machine |
 | [DH-O-15](design.md#dh-o-15) Verifiable quality | 13 | first [DH-S-1](#dh-s-1) (the gate runner, test layers and CI); S 6, 14, 16, 20, 21, 45 | [DH-S-17](#dh-s-17), [DH-S-22](#dh-s-22), [DH-S-48](#dh-s-48) | A required scenario that cannot run fails the job; the browser lane fails when it should |
 | [DH-O-16](design.md#dh-o-16) Complete traceability | 5 | S 16, 45, 46, 47, 57; the traceability check as a gate in [DH-S-1](#dh-s-1); this plan, and [DH-S-47](#dh-s-47), [DH-S-59](#dh-s-59) for the carried rows | [DH-S-48](#dh-s-48), [DH-S-58](#dh-s-58) | `tools/harness-trace verify`: every deliverable is in a stage, every carried row names its stage |
 
@@ -231,7 +233,7 @@ names what stays disabled because a scenario that proves it runs later (rule 9 o
 | <a id="m1"></a>**M1** A turn runs | [DH-S-11](#dh-s-11) is built | A Go test composes the real components and one prompt is answered by the real model API, with tool calls through the guarded pipeline | Nothing is enabled. There is no launcher and no sandbox yet. The run against the real API is a `manual` check, not a scenario |
 | <a id="m2"></a>**M2** First prompt from the command line and the SDK | [DH-S-17](#dh-s-17) and [DH-S-18](#dh-s-18) are closed; the guarded scenarios of [DH-S-16](#dh-s-16) have passed | `dsh headless`, the SDK server on stdio and the Go client against a real model: sessions, tools, approvals, the turn guarantees, crash recovery, deletion, two processes on one home with takeover; bubblewrap and Landlock confinement on Linux | **Nothing is enabled for users.** Team pre-release only, on scratch homes, on Linux. Reasons: stopping is proven only by `DH-E-CLI-1` and `DH-E-CLI-2` ([DH-S-27](#dh-s-27)); no sandbox backend exists on macOS or Windows before [DH-S-27](#dh-s-27); configuration edited by two processes waits for `DH-E-BOOT-2` ([DH-S-21](#dh-s-21)). The `acp` and `sdk-minimal` profiles are P1 ([DH-S-37](#dh-s-37)). Builds are unsigned, from the rehearsal pipeline of [DH-S-1](#dh-s-1) |
 | <a id="m3"></a>**M3** The web UI: a first working harness | [DH-S-22](#dh-s-22) is closed; the guarded scenarios of [DH-S-19](#dh-s-19) and [DH-S-21](#dh-s-21) have passed | `dsh web`: sign-in link, session list, chat, live transcript, tool cards, approvals and session grants in a real browser; configuration edited from several processes | **Nothing is enabled for users yet**; the team uses `dsh web` on Linux. Every deliverable the ledger marks P0 is built. Not done at M3, and so not enabled: the P0 deliverables held open ([§10.3](#103-held-open-dependencies)) and the 44 whose last scenario runs later ([§10.4](#104-scenarios-that-span-stages), S-1), among them stopping (`DH-E-CLI-1`, `-2`, [DH-S-27](#dh-s-27)) and every behaviour on macOS and Windows |
-| <a id="m4"></a>**M4** Parity on the main paths: the first public release | [DH-S-48](#dh-s-48) is closed (which needs [DH-S-39](#dh-s-39), [DH-S-46](#dh-s-46) and [DH-S-47](#dh-s-47)) | More providers, compaction, skills, terminals, the macOS and Windows sandboxes, SSH, subagents, schedules, goals, plan mode, workflows, MCP, plugins, office documents, ACP, the Python SDK, the full UI, several processes on one home | **The first signed public release.** Each feature may be enabled on the platforms its scenarios passed on. Still disabled at M4, because a scenario that proves them runs later: vendor-account sign-in (`DH-E-HUMAN-4`, [DH-S-51](#dh-s-51)); the host-status page's update path (`DH-E-WEBAPP-3`, [DH-S-50](#dh-s-50)); the P1 deliverables held open ([§10.3](#103-held-open-dependencies)); the P1 parts proven only together with P2 work (`DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2`, [DH-S-58](#dh-s-58)). The P2 features (a model-attached plugin, `isolation: worktree`, `dsh update`) are not part of M4 |
+| <a id="m4"></a>**M4** Parity on the main paths: the first public release | [DH-S-48](#dh-s-48) is closed (which needs [DH-S-39](#dh-s-39), [DH-S-46](#dh-s-46) and [DH-S-47](#dh-s-47)) | More providers, compaction, skills, terminals, the macOS and Windows sandboxes, SSH, subagents, schedules, goals, plan mode, workflows, MCP, plugins, office documents, ACP, the Python SDK, the full UI, several processes on one home | **The first signed public release.** Each feature may be enabled on the platforms its scenarios passed on. Still disabled at M4, because a scenario that proves them runs later: the host-status page's update path (`DH-E-WEBAPP-3`, [DH-S-50](#dh-s-50)); the P1 deliverables held open ([§10.3](#103-held-open-dependencies)); the P1 parts proven only together with P2 work (`DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2`, [DH-S-58](#dh-s-58)). The P2 features (a model-attached plugin, `isolation: worktree`, `dsh update`) are not part of M4 |
 | <a id="m5"></a>**M5** Later scope | [DH-S-58](#dh-s-58) and [DH-S-59](#dh-s-59) are closed | Cloud sign-ins, external agent runtimes, browser and computer use, worktrees, hooks, the inspector, live sharing, translation, the upstream session importer, `dsh update` | Every experimental capability stays a default-off entry ([design.md §4.2](design.md#42-go-module-layout)); an operator turns one on per installation. No scenario is placed after M5 |
 
 A sender ([design.md §2](design.md#2-vocabulary)) is never enabled by a milestone. It
@@ -294,7 +296,7 @@ stage delivers the behaviour of each phase.
 |---|---|---|---|
 | **P0** | Needed for a first working harness: one prompt, tools, approvals, the Linux sandbox, the command line, the SDK and the web UI | 140 | [DH-S-1](#dh-s-1) to [DH-S-22](#dh-s-22) |
 | **P1** | Needed for parity with upstream on the main paths | 170 | [DH-S-23](#dh-s-23) to [DH-S-48](#dh-s-48) |
-| **P2** | Later: cloud sign-ins, experimental capabilities, the importer, the updater | 85 | [DH-S-49](#dh-s-49) to [DH-S-59](#dh-s-59) |
+| **P2** | Later: cloud sign-ins, experimental capabilities, the importer, the updater | 83 (85 less the two withdrawn by [DH-ADR-41](design.md#dh-adr-41)) | [DH-S-49](#dh-s-49) to [DH-S-59](#dh-s-59) |
 
 **Priority decides order. It never weakens a completion criterion.** A P2 stage closes
 on the same evidence as a P0 stage: local tests, the coverage floor, a manual check per
@@ -372,7 +374,7 @@ priority that the stage contains.
 | [DH-S-32](#dh-s-32) | Acceptance: the core at parity | acceptance | P1 | 17, 18, 22, 23 to 26, 29 to 31 | 11 |
 | [DH-S-33](#dh-s-33) | MCP servers and web access | build | P1 (1 P2) | 10, 13, 23 | 6 |
 | [DH-S-34](#dh-s-34) | Plugin processes | build | P1 | 23, 25, 33 | 9 |
-| [DH-S-35](#dh-s-35) | Keychain, vendor account and vendor services | build | P1 | 21, 23, 33, 34 | 7 |
+| [DH-S-35](#dh-s-35) | Keychain and vendor services | build | P1 | 23, 33, 34 | 9 |
 | [DH-S-36](#dh-s-36) | Office documents | build | P1 | 13, 23, 25 | 5 |
 | [DH-S-37](#dh-s-37) | Protocol clients: ACP, the Python SDK and the protocol reference | build | P1 | 15, 16, 26, 33 | 8 |
 | [DH-S-38](#dh-s-38) | Operations: admin commands and the cleanup watchdog | build | P1 | 21, 28, 34 | 4 |
@@ -388,8 +390,8 @@ priority that the stage contains.
 | [DH-S-48](#dh-s-48) | Acceptance: the UI at parity, and the release candidate (**M4**) | acceptance | P1 | 39, 46, 47 | 15 |
 | [DH-S-49](#dh-s-49) | Later framework pieces and small tools | build | P2 | 48 | 15 |
 | [DH-S-50](#dh-s-50) | Opt-in senders, uploads, the upstream importer and the updater | build | P2 | 48 | 9 |
-| [DH-S-51](#dh-s-51) | Cloud-platform model sign-ins | build | P2 | 35, 43 | 6 |
-| [DH-S-52](#dh-s-52) | External children, client tools, connectors, language servers and authored plugins | build | P2 | 25, 29, 31, 33, 34, 37, 51 | 14 |
+| [DH-S-51](#dh-s-51) | Cloud-platform model credentials | build | P2 | 35, 43 | 6 (3 withdrawn) |
+| [DH-S-52](#dh-s-52) | External children, client tools, connectors, language servers and authored plugins | build | P2 | 25, 29, 31, 33, 34, 37, 43 | 14 |
 | [DH-S-53](#dh-s-53) | Browser use, computer use and voice | build | P2 | 33, 41 | 7 |
 | [DH-S-54](#dh-s-54) | Worktrees and code-host status | build | P2 | 13, 26, 41, 42, 52 | 8 |
 | [DH-S-55](#dh-s-55) | Hooks, automatic review, webhooks, loops, OAR and agent terminals | build | P2 | 27, 29, 30, 42, 43, 52 | 8 |
@@ -2022,53 +2024,58 @@ uses the plugins page; [DH-S-48](#dh-s-48)), `DH-E-BOOT-3` (step 34.9) and
 plugin directories before and after step 34.9, and H-9 and H-12 struck.
 
 <a id="dh-s-35"></a>
-### DH-S-35: Keychain, vendor account and vendor services
+### DH-S-35: Keychain and vendor services
 
 **Kind and priority.** Build, P1. Paired acceptance stage: [DH-S-39](#dh-s-39).
 
 **Result.** Stored secrets are encrypted under a key in the operating-system
-keychain. A user can sign in to the vendor account. The vendor provider is at parity
-(listing, version gate, images, the account route) and the vendor's search and fetch
-services are providers behind the web seam. One exporter sends telemetry only for a
+keychain. An installation has an identifier only after the user opts in. The vendor
+provider is at parity on its API-key route `deepseek-official` (listing, version gate, images) and the
+vendor's search and fetch services are providers behind the web seam. The harness
+never asks a person to sign in to the vendor ([DH-ADR-41](design.md#dh-adr-41)), and
+the sign-in code built before that decision is removed. One exporter sends telemetry only for a
 user who opted in. Feedback is saved locally and nothing is sent until the user has
 seen it. It matters for [DH-O-14](design.md#dh-o-14): every one of these is a sender
 or holds a credential.
 
-**Entry.** [DH-S-34](#dh-s-34) (plugin manifests), [DH-S-33](#dh-s-33),
-[DH-S-23](#dh-s-23), and [DH-S-21](#dh-s-21) for the guarded scenarios of step 35.7
-(a web host and a sign-in page). External: a vendor account; a recording collector. Facts only a
+**Entry.** [DH-S-34](#dh-s-34) (plugin manifests), [DH-S-33](#dh-s-33) and
+[DH-S-23](#dh-s-23). External: a vendor API key supplied at run time; a recording collector. Facts only a
 run establishes: the keychain module builds without cgo (F-3). Unconfirmed defaults:
 no compatibility version is declared to the vendor's gate; the exporter has no
 default destination ([§9.1](#91-defaults-the-owner-has-not-confirmed)).
 
-**Sequence.** The keychain first, then sign-in, which stores a credential in it.
-Then the vendor provider and the vendor web services. The exporter and feedback are
-independent. **One deliverable is held open:** feedback is built without attaching a
-session upload (H-15).
+**Sequence.** The keychain first, then the opt-in identifier. Then the vendor
+provider and the vendor web services, which read the route's API key from the
+keychain-wrapped store. The exporter and feedback are independent. The removal of the
+sign-in code (35.8) and the re-authored image scenario (35.9) come before the guarded
+batch 35.7 is run. **One deliverable is held open:** feedback is built without
+attaching a session upload (H-15).
 
 **Steps.**
 
 - [ ] **35.1** [DH-D-HUMAN-8](areas/interaction-credentials.md#dh-d-human-8) Stored secrets are encrypted under a key in the operating-system keychain.
-- [ ] **35.2** [DH-D-HUMAN-9](areas/interaction-credentials.md#dh-d-human-9) A user can sign in to the vendor account, and an installation has an identity.
-- [ ] **35.3** [DH-D-LLM-5](areas/llm.md#dh-d-llm-5) The vendor provider at parity: listing and gate, images, the account route.
+- [ ] **35.2** [DH-D-HUMAN-9](areas/interaction-credentials.md#dh-d-human-9) An installation has an identifier only after opting in.
+- [ ] **35.3** [DH-D-LLM-5](areas/llm.md#dh-d-llm-5) The vendor provider at parity: listing and gate, images.
 - [ ] **35.4** [DH-D-CONNECT-8](areas/mcp-lsp-web-connector.md#dh-d-connect-8) The vendor's search and fetch services are providers behind the seam.
 - [ ] **35.5** [DH-D-HOST-5](areas/host-telemetry.md#dh-d-host-5) One exporter sends OpenTelemetry log records, bounded by bytes.
 - [ ] **35.6** [DH-D-HUMAN-10](areas/interaction-credentials.md#dh-d-human-10) Feedback is saved locally, and nothing is sent until the user has seen it (held open: H-15).
-- [ ] **35.7** Guarded scenarios. On scratch homes on Windows, Linux and macOS: [DH-E-STORE-5](areas/session-store.md#dh-e-store-5) (a process that does not hold a session follows it and hands its holder a log-only change, a feedback entry, applied once; it closes [DH-D-STORE-8](areas/session-store.md#dh-d-store-8) and [DH-D-STORE-11](areas/session-store.md#dh-d-store-11)) and [DH-E-HUMAN-3](areas/interaction-credentials.md#dh-e-human-3) (a key stored with `dsh secret set` sits behind a real keychain and reaches neither a child process nor a log; guarded because it writes and removes an item in the user's keychain; proves [DH-D-HUMAN-8](areas/interaction-credentials.md#dh-d-human-8)). With the vendor's test account: [DH-E-LLM-6](areas/llm.md#dh-e-llm-6) (the account route, an image, and sign-out during a tool; guarded because a sign-in grant left at the vendor if cleanup fails is a live credential).
+- [ ] **35.7** Guarded scenarios. On scratch homes on Windows, Linux and macOS: [DH-E-STORE-5](areas/session-store.md#dh-e-store-5) (a process that does not hold a session follows it and hands its holder a log-only change, a feedback entry, applied once; it closes [DH-D-STORE-8](areas/session-store.md#dh-d-store-8) and [DH-D-STORE-11](areas/session-store.md#dh-d-store-11)) and [DH-E-HUMAN-3](areas/interaction-credentials.md#dh-e-human-3) (a key stored with `dsh secret set` sits behind a real keychain and reaches neither a child process nor a log; guarded because it writes and removes an item in the user's keychain; proves [DH-D-HUMAN-8](areas/interaction-credentials.md#dh-d-human-8)). With a vendor API key supplied at run time: [DH-E-LLM-6](areas/llm.md#dh-e-llm-6) (an image uploaded once and reused on the key route `deepseek-official`; guarded because files it uploads stay at the vendor if cleanup fails).
+- [ ] **35.8** [DH-ADR-41](design.md#dh-adr-41) Remove the vendor-account sign-in code built before the decision: the `internal/human/authz` package with its component, registry prompt adapter and `human.authorization` bundle entries; the `account` credential kind, the account route and its revocation leases in `internal/human/account`, `internal/llm/provider/deepseek`, `internal/connect/web/deepseekapi` and `internal/boot/builtin`; and sign-out cancellation of running agents. Keep the keychain-wrapped secret store, `internal/human/identity`, the API-key route and the optional `credential` field of the stored `request/header` event (version 3), so logs written before the removal still load. Update code comments that cite withdrawn IDs.
+- [ ] **35.9** Re-author the scenario code and guarded runner for [DH-E-LLM-6](areas/llm.md#dh-e-llm-6) to its re-scoped text (images on the key route), and drop the `vendor-account` sign-in probe from batch 35.7's preflight. Batch 35.7 keeps its other scenarios.
 
 **Manual checks.** With every sender off, run a turn behind the recording proxy and
 record that only the model request left; turn the exporter on, then use the
 off-switch, and record what the collector received; `manual`.
 
 **Scenarios.** Authored here. Step 35.7 runs here; `DH-E-HOST-11` (the exporter
-against a real collector) runs in [DH-S-39](#dh-s-39); `DH-E-HUMAN-4` opens the account panel of
-[DH-S-51](#dh-s-51) and runs there; `DH-E-LLM-5` opens the model picker and runs in
+against a real collector) runs in [DH-S-39](#dh-s-39); `DH-E-HUMAN-4` is withdrawn by
+[DH-ADR-41](design.md#dh-adr-41) and does not run; `DH-E-LLM-5` opens the model picker and runs in
 [DH-S-48](#dh-s-48); `DH-E-CONNECT-6` runs in [DH-S-39](#dh-s-39). **Unresolved tech
 debt owned by this stage:** `UP-DEBT-limit.packages.llm.llm-deepseek-account.4`
 (reasoning effort levels are not read from the vendor's listing) and
 `UP-DEBT-marker.packages/account/deepseek-account/src/protocol.ts:245` (no wording
 per vendor business code), both under register entry U-K1-12: step 35.3 must keep one
-real listing in [DH-E-LLM-5](areas/llm.md#dh-e-llm-5) and step 35.2 must obtain the
+real listing in [DH-E-LLM-5](areas/llm.md#dh-e-llm-5) and step 35.3 must obtain the
 vendor's code list; neither has a deliverable or a test yet (problem
 [G-4](#105-other-gaps)). Debt-audit item, not carried as unresolved after the
 re-sweep: `UP-DEBT-found.Q3.8` (an answer from the vendor's search can
@@ -2077,7 +2084,10 @@ carry no structured sources): step 35.4 must say what a search returns then, and
 
 **Exit evidence.** The evidence record, with the proxy capture of the manual check,
 the cleanup evidence of step 35.7 (session logs from both processes; the keychain
-listing before and after; the vendor's list of active sign-ins after sign-out), and a statement of what was learned about
+listing before and after; the file ids in the upload index and the vendor's answer to each deletion),
+the evidence of step 35.8 (the catalog and composition goldens without the removed
+components, and a source search showing no sign-in flow, no callback route and no
+account credential kind), and a statement of what was learned about
 the two unresolved rows and the debt-audit item.
 
 <a id="dh-s-36"></a>
@@ -2550,7 +2560,7 @@ review found in the core areas ([debt/carried-core.md](debt/carried-core.md), §
 website, with the decision that states it, and is visible in the product wherever
 the product has a place to show it (a status command, a tool result, a settings
 entry). It matters because a limit an operator discovers by accident is a defect; a
-limit the product states is a contract. This stage owns 178 carried ledger rows: 45
+limit the product states is a contract. This stage owns 177 carried ledger rows: 44
 platform limits and 133 scope boundaries (the per-area counts in the steps are those
 of the first review; the exit-evidence table lists every unit ID as the ledger holds
 it).
@@ -2591,7 +2601,7 @@ and record one limit that was observed as written; `manual`.
 not here: they belong to the build stages of their areas, [DH-S-13](#dh-s-13),
 [DH-S-27](#dh-s-27) and [DH-S-35](#dh-s-35).
 
-**Exit evidence.** The evidence record, with a table of the 178 unit IDs against the
+**Exit evidence.** The evidence record, with a table of the 177 unit IDs against the
 page and, where there is one, the product surface and the test that asserts its text.
 
 <a id="dh-s-48"></a>
@@ -2738,41 +2748,42 @@ consent, the scratch home before and after import, the checksums of the binary
 before and after update, and H-15, H-20 struck.
 
 <a id="dh-s-51"></a>
-### DH-S-51: Cloud-platform model sign-ins
+### DH-S-51: Cloud-platform model credentials
 
 **Kind and priority.** Build, P2. Paired acceptance stage: [DH-S-58](#dh-s-58).
 
-**Result.** Four later provider components exist behind a build tag: Bedrock with
-the AWS credential chain, Vertex with Google application-default credentials, Azure
-with Microsoft Entra ID tokens, and an OAuth sign-in with a stored refreshable grant.
-A person signs in to the vendor account from the settings page
-([DH-ADR-25](design.md#dh-adr-25)).
+**Result.** Three later provider components exist behind a build tag: Bedrock with
+the AWS credential chain, Vertex with Google application-default credentials, and
+Azure with Microsoft Entra ID tokens ([DH-ADR-25](design.md#dh-adr-25)). Each reads
+credentials already on the machine and never starts a sign-in. The OAuth sign-in
+component, consumer-subscription sign-in and the vendor account panel were withdrawn
+by [DH-ADR-41](design.md#dh-adr-41).
 
 **Entry.** [DH-S-35](#dh-s-35), [DH-S-43](#dh-s-43). External: real cloud accounts.
 Unconfirmed defaults: the components are behind a build tag and not in the default
-binary; sign-in to another company's consumer subscription is per vendor whose terms
-permit it ([§9.1](#91-defaults-the-owner-has-not-confirmed)).
+binary ([§9.1](#91-defaults-the-owner-has-not-confirmed)).
 
-**Sequence.** The four components are independent; each adds one credential source
-to the transport of [DH-S-23](#dh-s-23). The account panel is last.
+**Sequence.** The three components are independent; each adds one credential source
+to the transport of [DH-S-23](#dh-s-23).
 
 **Steps.**
 
 - [ ] **51.1** [DH-D-LLM-7](areas/llm.md#dh-d-llm-7) Bedrock provider component.
 - [ ] **51.2** [DH-D-LLM-8](areas/llm.md#dh-d-llm-8) Vertex provider component.
 - [ ] **51.3** [DH-D-LLM-9](areas/llm.md#dh-d-llm-9) Azure provider component.
-- [ ] **51.4** [DH-D-LLM-10](areas/llm.md#dh-d-llm-10) OAuth sign-in provider component with a stored refreshable grant.
-- [ ] **51.5** [DH-D-UISET-5](areas/ui-settings-plugins.md#dh-d-uiset-5) A person signs in to the vendor account, sees profile and balance, signs out.
-- [ ] **51.6** Guarded scenarios, with test accounts: [DH-E-HUMAN-4](areas/interaction-credentials.md#dh-e-human-4) (vendor sign-in through the system browser, the account panel, sign-out during a turn; proves [DH-D-HUMAN-9](areas/interaction-credentials.md#dh-d-human-9) and [DH-D-HUMAN-8](areas/interaction-credentials.md#dh-d-human-8)) and [DH-E-LLM-10](areas/llm.md#dh-e-llm-10) (an OAuth sign-in, a turn and a sign-out at a real issuer). Guarded because a grant left at the vendor or issuer if cleanup fails is a live credential.
+- [ ] **51.4** **Withdrawn by [DH-ADR-41](design.md#dh-adr-41).** Was: [DH-D-LLM-10](areas/llm.md#dh-d-llm-10), an OAuth sign-in provider component with a stored refreshable grant.
+- [ ] **51.5** **Withdrawn by [DH-ADR-41](design.md#dh-adr-41).** Was: [DH-D-UISET-5](areas/ui-settings-plugins.md#dh-d-uiset-5), a person signs in to the vendor account, sees profile and balance, signs out.
+- [ ] **51.6** **Withdrawn by [DH-ADR-41](design.md#dh-adr-41).** Was: the guarded scenarios [DH-E-HUMAN-4](areas/interaction-credentials.md#dh-e-human-4) (vendor sign-in, the account panel, sign-out during a turn) and [DH-E-LLM-10](areas/llm.md#dh-e-llm-10) (an OAuth sign-in at a real issuer); both are withdrawn.
+
+Steps 51.1 to 51.3 remain. With 51.6 withdrawn, this stage runs no guarded scenario.
 
 **Manual checks.** One turn per component with real credentials; record that no
 credential appears in a log or a page; `manual`.
 
-**Scenarios.** Authored here, run in [DH-S-58](#dh-s-58), except step 51.6.
+**Scenarios.** Authored here, run in [DH-S-58](#dh-s-58) (`DH-E-LLM-7`, `-8`, `-9`).
 
 **Exit evidence.** The evidence record, with proof that the default binary does not
-contain the four components, and the list of active sign-ins at the vendor and the
-issuer after step 51.6.
+contain the three components.
 
 <a id="dh-s-52"></a>
 ### DH-S-52: External children, client tools, connectors, language servers and authored plugins
@@ -2789,7 +2800,7 @@ job ([DH-ADR-29](design.md#dh-adr-29)).
 
 **Entry.** [DH-S-29](#dh-s-29), [DH-S-31](#dh-s-31), [DH-S-33](#dh-s-33),
 [DH-S-34](#dh-s-34), [DH-S-37](#dh-s-37), [DH-S-25](#dh-s-25), and
-[DH-S-51](#dh-s-51) for the guarded scenario `DH-E-UISET-5`. External: installed
+[DH-S-43](#dh-s-43) for the guarded scenario `DH-E-UISET-5` (the connections section). External: installed
 Claude Code, Codex, an ACP agent, language servers, a hosted MCP service. Unconfirmed
 defaults: client-declared tools are off until accepted; a connector's skill set comes
 from a local directory only ([§9.1](#91-defaults-the-owner-has-not-confirmed)).
@@ -2814,7 +2825,7 @@ job. The closing step finishes three held-open P1 deliverables.
 - [ ] **52.11** [DH-D-BOOT-10](areas/boot.md#dh-d-boot-10) An agent attaches a plugin to its own session, and to nothing else (the model-facing `plugin_manager` tool, [DH-ADR-30](design.md#dh-adr-30)).
 - [ ] **52.12** [DH-D-BUNDLE-10](areas/bundle-preset.md#dh-d-bundle-10) The creator preset.
 - [ ] **52.13** Close H-16, H-17 and H-18: [DH-D-UISET-7](areas/ui-settings-plugins.md#dh-d-uiset-7) links accounts and connectors; [DH-D-UIWORK-6](areas/ui-work.md#dh-d-uiwork-6) shows a background run's job.
-- [ ] **52.14** Guarded scenarios. With scratch plugin directories and homes: [DH-E-BOOT-5](areas/boot.md#dh-e-boot-5) (an agent attaches a plugin to its own session after an owner consents in a real browser, and the profile does not change; proves [DH-D-BOOT-10](areas/boot.md#dh-d-boot-10)) and [DH-E-EXT-3](areas/extensions.md#dh-e-ext-3) (the model writes a plugin and an owner consents; an approved copy is made and dropped). With test accounts at hosted services: [DH-E-CONNECT-3](areas/mcp-lsp-web-connector.md#dh-e-connect-3) (an authorisation created at a hosted MCP service and revoked) and [DH-E-UISET-5](areas/ui-settings-plugins.md#dh-e-uiset-5) (vendor and MCP accounts linked and signed out from the page).
+- [ ] **52.14** Guarded scenarios. With scratch plugin directories and homes: [DH-E-BOOT-5](areas/boot.md#dh-e-boot-5) (an agent attaches a plugin to its own session after an owner consents in a real browser, and the profile does not change; proves [DH-D-BOOT-10](areas/boot.md#dh-d-boot-10)) and [DH-E-EXT-3](areas/extensions.md#dh-e-ext-3) (the model writes a plugin and an owner consents; an approved copy is made and dropped). With test accounts at hosted services: [DH-E-CONNECT-3](areas/mcp-lsp-web-connector.md#dh-e-connect-3) (an authorisation created at a hosted MCP service and revoked) and [DH-E-UISET-5](areas/ui-settings-plugins.md#dh-e-uiset-5) (an MCP account linked and removed from the connections section, and a web search provider without a credential).
 
 **Manual checks.** Delegate one task to each installed runtime and record what the
 root's log says; stop a background workflow from the jobs list and record that a
@@ -3046,7 +3057,7 @@ person's browser; and the P1 scenarios that also exercise P2 work (sending with
 consent, stopping a background workflow, an SDK child) pass here.
 
 **Entry.** The paired build stages built, their guarded scenarios passed (steps
-50.9, 51.6, 52.14, 54.7, 56.10); [DH-S-48](#dh-s-48) closed. External: all
+50.9, 52.14, 54.7, 56.10; step 51.6 is withdrawn); [DH-S-48](#dh-s-48) closed. External: all
 environments of [§7.1](#71-the-environments). Each needs software or an account the
 team must obtain; a scenario whose environment is not obtained stays open and keeps
 its feature disabled.
@@ -3095,7 +3106,7 @@ review found in the host surface, the user interface and the experimental areas
 ([debt/carried-host-ui-experimental.md](debt/carried-host-ui-experimental.md), §4 and
 §5) is written down for operators in the known-limits pages, with the decision that
 states it, and is visible in the product where there is a place to show it. This
-stage owns 207 carried ledger rows: 58 platform limits and 149 scope boundaries (the
+stage owns 204 carried ledger rows: 56 platform limits and 148 scope boundaries (the
 per-area counts in the steps are those of the first review; the exit-evidence table
 lists every unit ID as the ledger holds it).
 
@@ -3117,7 +3128,7 @@ host first, then UI, then experimental. Nothing here changes behaviour.
 - [ ] **59.6** UI shell and design system ([areas/ui-core.md](areas/ui-core.md), [areas/ui-kit.md](areas/ui-kit.md), 11 rows): an older browser sees a banner naming the minimum ([DH-ADR-39](design.md#dh-adr-39)).
 - [ ] **59.7** Chat and conversation ([areas/ui-chat.md](areas/ui-chat.md), [areas/ui-conversation.md](areas/ui-conversation.md), 8 rows).
 - [ ] **59.8** Sidebar and workspace ([areas/ui-sidebar-workspace.md](areas/ui-sidebar-workspace.md), 19 rows).
-- [ ] **59.9** Settings and work views ([areas/ui-settings-plugins.md](areas/ui-settings-plugins.md), [areas/ui-work.md](areas/ui-work.md), 10 rows).
+- [ ] **59.9** Settings and work views ([areas/ui-settings-plugins.md](areas/ui-settings-plugins.md), [areas/ui-work.md](areas/ui-work.md), 7 rows; three vendor-account rows were resolved by [DH-ADR-41](design.md#dh-adr-41)).
 - [ ] **59.10** Computer use, browser use and voice ([areas/x-cua-browser-voice.md](areas/x-cua-browser-voice.md), 30 rows): each provider says what is missing on this machine.
 - [ ] **59.11** Worktrees and code-host status ([areas/x-forge-worktree.md](areas/x-forge-worktree.md), 21 rows).
 - [ ] **59.12** Hooks, automatic review, webhooks, OAR and agent terminals ([areas/x-hooks-mods-terminal.md](areas/x-hooks-mods-terminal.md), 35 rows): the OAR bridge states that it runs outside the sandbox.
@@ -3129,7 +3140,7 @@ host first, then UI, then experimental. Nothing here changes behaviour.
 
 **Scenarios.** None.
 
-**Exit evidence.** The evidence record, with a table of the 207 unit IDs against the
+**Exit evidence.** The evidence record, with a table of the 204 unit IDs against the
 page and, where there is one, the product surface and the test that asserts its text.
 
 ## 7. Real-environment acceptance
@@ -3154,7 +3165,7 @@ and a manual check are each useful and each recorded. None of them ticks a scena
 | E3 | A real SSH host | A host the team controls with a scratch account, named by address in the job's inputs | Host address, user and private key | The helper is removed and the account's home is compared with its listing from before the run | 38 |
 | E4 | Real external programs: LibreOffice, MCP servers, language servers, a plugin directory | Installed on the test machine by the tester before the run; the scenario's preflight finds each by the same discovery the product uses and records its version | Paths only where discovery is being tested | The scratch harness home and the plugin's state directory are deleted; installed programs stay | 39, 43, 52, 58 |
 | E5 | Real browsers: Chromium-family for every scenario, current Firefox and Safari for the engine-sensitive set ([DH-ADR-39](design.md#dh-adr-39)); a second machine on the network | An automated driver starts each browser against the URL the running host shows. Firefox and Safari runs are a manual checklist until the second driver exists | The launch link, read from the host's own terminal by the scenario | A fresh browser profile per run, deleted afterwards | 21, 22, 27, 32, 35, 39, 42, 43, 48, 50 to 52, 54, 56, 58 |
-| E6 | Accounts and credential stores: a vendor account, an operating-system keychain, cloud accounts, a recording collector, a TLS-intercepting proxy | Test accounts owned by the team; the collector and proxy are started by the scenario on the test machine | Account credentials and tokens; the proxy's certificate is created per run | Sign-out, removal of the keychain entry the run created, deletion of the scratch home | 18, 35, 38, 39, 50 to 52, 58 |
+| E6 | Accounts and credential stores: a vendor API key, an operating-system keychain, cloud accounts, a recording collector, a TLS-intercepting proxy | Test keys and cloud accounts owned by the team; the collector and proxy are started by the scenario on the test machine | The vendor API key, cloud credentials and tokens; the proxy's certificate is created per run | Deletion of files the run uploaded to the vendor, removal of the keychain entry the run created, deletion of the scratch home | 18, 35, 38, 39, 50 to 52, 58 |
 | E7 | Clients and clean machines: an independent ACP client, Python with a wheel installer, a clean machine per platform | Clean virtual machines from a snapshot; the release candidate's assets are downloaded as a user would | Nothing secret | The snapshot is restored | 39, 46, 48 |
 | E8 | Other parties' software: installed Claude Code, Codex, OAR with Node, a computer-use MCP server on a logged-in desktop, an installed Chrome, `gh` and `glab`, a GitHub repository that sends deliveries, the vendor's chat export | Installed and signed in by the tester on a dedicated machine; scratch repositories on the code hosts | The tester's own sign-ins; a webhook secret created per run | Scratch repositories, branches and worktrees are deleted; the desktop session is logged out | 50, 52, 54, 56, 58 |
 
@@ -3185,8 +3196,8 @@ and a manual check are each useful and each recorded. None of them ticks a scena
 
    Parameters supplied at run time, by environment: E1 the provider's key variable
    (for example `DEEPSEEK_API_KEY`) and the route id; E3 the host address, user and
-   key file; E5 the browser channel and profile directory; E6 the test account's
-   credentials and the proxy or collector address; E8 nothing but the tester's own
+   key file; E5 the browser channel and profile directory; E6 the vendor API key or
+   cloud credentials and the proxy or collector address; E8 nothing but the tester's own
    sign-ins already on the machine. Inference: the variable names `DSH_BIN` and
    `DSH_SCENARIO_REPORT` and the flag set are this plan's proposal; the scenario
    helper fixes them when it is built in [DH-S-16](#dh-s-16), and this section is
@@ -3262,6 +3273,8 @@ the same scratch home. **46 scenarios are guarded; the first version of this pla
 are guarded: `DH-E-STORE-5`, `DH-E-STORE-6` and `DH-E-BOOT-5`. None was removed. Every
 scenario that a specification now marks as guarded (`DH-E-CLI-1`, `-2`, `-4`,
 `DH-E-BOOT-2`, `-3`, `DH-E-ELECTRONUPDATER-2`, `DH-E-STORE-1`, `-6`) is in the list.
+Since then [DH-ADR-41](design.md#dh-adr-41) withdrew `DH-E-HUMAN-4` and `DH-E-LLM-10`,
+so **44 guarded scenarios remain to run**.
 
 **Where each runs.** In the first build stage after which everything it needs exists
 (rule 8 of [§1.4](#14-rules-that-hold-for-every-stage)). That is often later than the
@@ -3280,14 +3293,14 @@ deliverable is then built in its own stage and done in the stage named here.
 | `DH-E-SANDBOX-6`, `DH-E-FS-5`, `DH-E-STORAGE-4` | [DH-S-28](#dh-s-28), step 28.3 | Files on a remote host | Remote home listing before and after |
 | `DH-E-JOBS-2` | [DH-S-30](#dh-s-30), step 30.8 | A schedule fired twice, or lost, on a shared home | Schedule rows and both session logs |
 | `DH-E-BOOT-3` | [DH-S-34](#dh-s-34), step 34.9 | A plugin's approved copy and state directory | Listing of the home's plugin directories |
-| `DH-E-STORE-5`, `DH-E-HUMAN-3`, `DH-E-LLM-6` | [DH-S-35](#dh-s-35), step 35.7 | A log-only request applied twice or lost on a shared home; the user's keychain; a sign-in left at the vendor | Session logs from both processes; keychain listing; the vendor's list of sign-ins |
+| `DH-E-STORE-5`, `DH-E-HUMAN-3`, `DH-E-LLM-6` | [DH-S-35](#dh-s-35), step 35.7 | A log-only request applied twice or lost on a shared home; the user's keychain; files left at the vendor | Session logs from both processes; keychain listing; the file ids in the upload index and the vendor's answer to each deletion |
 | `DH-E-CLI-4` | [DH-S-38](#dh-s-38), step 38.4 | Sessions deleted or repaired beside a live host | Scratch home compared; the live host's log |
 | `DH-E-UISIDE-1`, `DH-E-UIKIT-4` | [DH-S-42](#dh-s-42), step 42.8 | Sessions archived, restored and deleted from two tabs and a second process | Scratch homes compared |
 | `DH-E-UISET-1`, `DH-E-STORAGE-5`, `DH-E-UISET-4`, `DH-E-UISET-3` | [DH-S-43](#dh-s-43), step 43.9 | The writable configuration layer shared with a second process; a plugin removed; a stored key deleted | Layer files and secret store compared |
 | `DH-E-ELECTRONBUILDER-2` | [DH-S-46](#dh-s-46), step 46.7 | The harness home on uninstall | Home listing before and after removal |
 | `DH-E-STORE-3`, `DH-E-STORE-4`, `DH-E-VIEW-4`, `DH-E-ELECTRONUPDATER-2`, `DH-E-WEBAPP-3` | [DH-S-50](#dh-s-50), step 50.9 | Sessions written from a foreign format; data sent to a vendor's service; the program file replaced | Home compared; proxy capture before consent; binary checksums |
-| `DH-E-HUMAN-4`, `DH-E-LLM-10` | [DH-S-51](#dh-s-51), step 51.6 | A sign-in grant left at the vendor or an issuer | The account's list of sign-ins |
-| `DH-E-BOOT-5`, `DH-E-EXT-3`, `DH-E-CONNECT-3`, `DH-E-UISET-5` | [DH-S-52](#dh-s-52), step 52.14 | A plugin attached to a session and its approved copy; an authorisation at a hosted service | Listing of the home's plugin directories; the services' lists of authorisations |
+| `DH-E-HUMAN-4`, `DH-E-LLM-10` | Withdrawn by [DH-ADR-41](design.md#dh-adr-41) (was [DH-S-51](#dh-s-51), step 51.6) | None: neither scenario runs | None |
+| `DH-E-BOOT-5`, `DH-E-EXT-3`, `DH-E-CONNECT-3`, `DH-E-UISET-5` | [DH-S-52](#dh-s-52), step 52.14 | A plugin attached to a session and its approved copy; an authorisation at a hosted MCP service | Listing of the home's plugin directories; the services' lists of authorisations |
 | `DH-E-XFORGE-1`, `DH-E-XFORGE-2`, `DH-E-XFORGE-4`, `DH-E-SUBAGENT-7`, `DH-E-XFORGE-3` | [DH-S-54](#dh-s-54), step 54.7 | Worktrees and branches in the user's repository; pull and merge requests at a code host | `git worktree list` and branch lists; requests closed and branches deleted at the code hosts |
 | `DH-E-XINSPECT-4` | [DH-S-56](#dh-s-56), step 56.10 | Sessions written from a foreign export, twice | Session list of the scratch home |
 
@@ -3310,6 +3323,8 @@ the 11 scenarios the areas added in their audit fixes were placed by the same ru
 (246 in all). No scenario needs
 anything built after the stage it is placed in, and no milestone relies on a scenario
 placed after it ([§10.4](#104-scenarios-that-span-stages)). The counts add up to 246.
+Two of them, `DH-E-HUMAN-4` and `DH-E-LLM-10`, are withdrawn by
+[DH-ADR-41](design.md#dh-adr-41): they keep their row and do not run, so 244 run.
 
 | Stage | Count | Scenarios |
 |---|---|---|
@@ -3333,7 +3348,7 @@ placed after it ([§10.4](#104-scenarios-that-span-stages)). The counts add up t
 | [DH-S-46](#dh-s-46) (guarded) | 1 | [DH-E-ELECTRONBUILDER-2](libs/electron-builder.md#dh-e-electronbuilder-2) |
 | [DH-S-48](#dh-s-48) | 40 | [DH-E-API-3](areas/api.md#dh-e-api-3), [DH-E-API-4](areas/api.md#dh-e-api-4), [DH-E-API-5](areas/api.md#dh-e-api-5), [DH-E-BUNDLE-1](areas/bundle-preset.md#dh-e-bundle-1), [DH-E-BUNDLE-2](areas/bundle-preset.md#dh-e-bundle-2), [DH-E-BUNDLE-4](areas/bundle-preset.md#dh-e-bundle-4), [DH-E-ELECTRONBUILDER-1](libs/electron-builder.md#dh-e-electronbuilder-1), [DH-E-EXEC-9](areas/execution.md#dh-e-exec-9), [DH-E-FS-6](areas/filesystem.md#dh-e-fs-6), [DH-E-GOUISTACK-3](libs/go-ui-stack.md#dh-e-gouistack-3), [DH-E-GOUISTACK-4](libs/go-ui-stack.md#dh-e-gouistack-4), [DH-E-HOST-6](areas/host-telemetry.md#dh-e-host-6), [DH-E-JOBS-5](areas/jobs-schedule-goal-plan.md#dh-e-jobs-5), [DH-E-JOBS-6](areas/jobs-schedule-goal-plan.md#dh-e-jobs-6), [DH-E-LEXICAL-1](libs/lexical.md#dh-e-lexical-1), [DH-E-LLM-5](areas/llm.md#dh-e-llm-5), [DH-E-UICHAT-1](areas/ui-chat.md#dh-e-uichat-1), [DH-E-UICHAT-2](areas/ui-chat.md#dh-e-uichat-2), [DH-E-UICHAT-3](areas/ui-chat.md#dh-e-uichat-3), [DH-E-UICHAT-4](areas/ui-chat.md#dh-e-uichat-4), [DH-E-UICONV-2](areas/ui-conversation.md#dh-e-uiconv-2), [DH-E-UICONV-3](areas/ui-conversation.md#dh-e-uiconv-3), [DH-E-UICONV-6](areas/ui-conversation.md#dh-e-uiconv-6), [DH-E-UICONV-7](areas/ui-conversation.md#dh-e-uiconv-7), [DH-E-UICORE-4](areas/ui-core.md#dh-e-uicore-4), [DH-E-UIKIT-3](areas/ui-kit.md#dh-e-uikit-3), [DH-E-UISET-6](areas/ui-settings-plugins.md#dh-e-uiset-6), [DH-E-UISIDE-2](areas/ui-sidebar-workspace.md#dh-e-uiside-2), [DH-E-UISIDE-3](areas/ui-sidebar-workspace.md#dh-e-uiside-3), [DH-E-UISIDE-5](areas/ui-sidebar-workspace.md#dh-e-uiside-5), [DH-E-UIWORK-1](areas/ui-work.md#dh-e-uiwork-1), [DH-E-UIWORK-3](areas/ui-work.md#dh-e-uiwork-3), [DH-E-UIWORK-4](areas/ui-work.md#dh-e-uiwork-4), [DH-E-UIWORK-5](areas/ui-work.md#dh-e-uiwork-5), [DH-E-UTIL-3](areas/util-test-support.md#dh-e-util-3), [DH-E-VIEW-6](areas/session-views.md#dh-e-view-6), [DH-E-WEBAPP-1](areas/app-web.md#dh-e-webapp-1), [DH-E-WEBAPP-2](areas/app-web.md#dh-e-webapp-2), [DH-E-WEBAPP-4](areas/app-web.md#dh-e-webapp-4), [DH-E-WEBAPP-6](areas/app-web.md#dh-e-webapp-6) |
 | [DH-S-50](#dh-s-50) (guarded) | 5 | [DH-E-ELECTRONUPDATER-2](libs/electron-updater.md#dh-e-electronupdater-2), [DH-E-STORE-3](areas/session-store.md#dh-e-store-3), [DH-E-STORE-4](areas/session-store.md#dh-e-store-4), [DH-E-VIEW-4](areas/session-views.md#dh-e-view-4), [DH-E-WEBAPP-3](areas/app-web.md#dh-e-webapp-3) |
-| [DH-S-51](#dh-s-51) (guarded) | 2 | [DH-E-HUMAN-4](areas/interaction-credentials.md#dh-e-human-4), [DH-E-LLM-10](areas/llm.md#dh-e-llm-10) |
+| [DH-S-51](#dh-s-51) (guarded) | 2 withdrawn, 0 to run | Both withdrawn by [DH-ADR-41](design.md#dh-adr-41): [DH-E-HUMAN-4](areas/interaction-credentials.md#dh-e-human-4), [DH-E-LLM-10](areas/llm.md#dh-e-llm-10). This stage runs no guarded scenario |
 | [DH-S-52](#dh-s-52) (guarded) | 4 | [DH-E-BOOT-5](areas/boot.md#dh-e-boot-5), [DH-E-CONNECT-3](areas/mcp-lsp-web-connector.md#dh-e-connect-3), [DH-E-EXT-3](areas/extensions.md#dh-e-ext-3), [DH-E-UISET-5](areas/ui-settings-plugins.md#dh-e-uiset-5) |
 | [DH-S-54](#dh-s-54) (guarded) | 5 | [DH-E-SUBAGENT-7](areas/subagent-team.md#dh-e-subagent-7), [DH-E-XFORGE-1](areas/x-forge-worktree.md#dh-e-xforge-1), [DH-E-XFORGE-2](areas/x-forge-worktree.md#dh-e-xforge-2), [DH-E-XFORGE-3](areas/x-forge-worktree.md#dh-e-xforge-3), [DH-E-XFORGE-4](areas/x-forge-worktree.md#dh-e-xforge-4) |
 | [DH-S-56](#dh-s-56) (guarded) | 1 | [DH-E-XINSPECT-4](areas/x-inspector-timeline.md#dh-e-xinspect-4) |
@@ -3348,7 +3363,7 @@ the owner's decision [DH-ADR-40](design.md#dh-adr-40) and the reviewers' last pa
 29 are no longer debt (26 resolved by the design, 3 not applicable) and 384 rows
 remain `carried`. After the debt audit and the reviewers' final re-sweep, **390
 ledger rows are `carried`: 103 platform limits, 282 scope boundaries and 5
-unresolved**. Each names the stage that owns it; the reviewers set those stages from
+unresolved**. After [DH-ADR-41](design.md#dh-adr-41) (2026-12-03) withdrew the vendor account, 386 are carried: 100 platform limits, 281 scope boundaries and 5 unresolved. Each names the stage that owns it; the reviewers set those stages from
 this plan's stage list.
 
 Three classes must not be confused:
@@ -3362,14 +3377,14 @@ Three classes must not be confused:
 
 | Class | Rows | Owning stage | What "owned" means |
 |---|---|---|---|
-| Platform limits, core areas | 45 | [DH-S-47](#dh-s-47) | Documented for operators; shown by the product where it has a surface; a local test asserts the text |
+| Platform limits, core areas | 44 | [DH-S-47](#dh-s-47) | Documented for operators; shown by the product where it has a surface; a local test asserts the text |
 | Scope boundaries, core areas (one of them from the debt audit, `trace/fragments/Q3.jsonl`) | 133 | [DH-S-47](#dh-s-47) | The same, with the decision that states the boundary |
-| Platform limits, host surface, UI and experimental areas | 58 | [DH-S-59](#dh-s-59) | As above |
-| Scope boundaries, host surface, UI and experimental areas | 149 | [DH-S-59](#dh-s-59) | As above |
+| Platform limits, host surface, UI and experimental areas | 56 | [DH-S-59](#dh-s-59) | As above |
+| Scope boundaries, host surface, UI and experimental areas | 148 | [DH-S-59](#dh-s-59) | As above |
 | Unresolved: `UP-DEBT-limit.packages.shell.pwsh-local.7` (non-ASCII standard input under Windows PowerShell 5.1; U-K1-12) | 1 | [DH-S-13](#dh-s-13) | The build stage of the execution area. Closed by the measurement in `DH-E-EXEC-7` ([DH-S-39](#dh-s-39)), then either a fix in the executor or reclassification as a platform limit |
 | Unresolved: `UP-DEBT-limit.packages.shell.bash-sandbox.2` and `UP-DEBT-limit.packages.sandbox.sandbox.3` (a denied file operation inside a confined command is inferred from its error text, shown only as a hint; U-K1-15) | 2 | [DH-S-27](#dh-s-27) | The build stage of the macOS and Windows backends. Closed per backend by `DH-E-SANDBOX-1` ([DH-S-18](#dh-s-18)), `DH-E-SANDBOX-4` (step 27.9) and `DH-E-SANDBOX-3` ([DH-S-39](#dh-s-39)): each shows whether the backend gives a typed denial report, and the rows become platform limits or the backend reports the denial |
 | Unresolved: `UP-DEBT-limit.packages.llm.llm-deepseek-account.4` (reasoning effort levels are not read from the vendor's listing; U-K1-12) | 1 | [DH-S-35](#dh-s-35) | The build stage of the vendor provider. Needs one real listing kept by `DH-E-LLM-5`, then a tolerant read |
-| Unresolved: `UP-DEBT-marker.packages/account/deepseek-account/src/protocol.ts:245` (no wording per vendor business code; U-K1-12) | 1 | [DH-S-35](#dh-s-35) | The build stage of the vendor account. Needs the vendor's list of codes |
+| Unresolved: `UP-DEBT-marker.packages/account/deepseek-account/src/protocol.ts:245` (no wording per vendor business code; U-K1-12) | 1 | [DH-S-35](#dh-s-35) | The build stage of the vendor provider. Needs the vendor's list of codes |
 
 Three unresolved rows sit under register entry [U-K1-12](debt/carried-core.md)
 ("three facts nobody has obtained yet") and two under U-K1-15 (a fact that depends on
@@ -3448,7 +3463,7 @@ named there.
 | Subagent slots; a child cannot run on a remote machine (I1 Q10, core §6.2) | [DH-S-29](#dh-s-29) |
 | Schedule wake cap, job and goal caps (I1 Q10) | [DH-S-30](#dh-s-30) |
 | MCP prompt templates become commands, subscriptions later; a fetched PDF is saved; search controls are optional (U-K1-7, U-K1-8, U-K1-9); the two web tools keep minimal arguments (core §6.2); vendor command-line plugins get a contract and no first registrant (connector specification, not yet in design.md §9.2) | [DH-S-33](#dh-s-33) |
-| No compatibility version is declared to the vendor's gate (I1 Q6); the telemetry exporter has no default destination (I2 Q13); vendor account requests carry the client version and language during a sign-in the user started, to be reconciled with [DH-ADR-32](design.md#dh-adr-32) (interaction specification, related to I2 Q8) | [DH-S-35](#dh-s-35) |
+| No compatibility version is declared to the vendor's gate (I1 Q6); the telemetry exporter has no default destination (I2 Q13). (Vendor account requests during a sign-in: no longer a default. [DH-ADR-41](design.md#dh-adr-41) withdrew the vendor sign-in, so there are no such requests.) | [DH-S-35](#dh-s-35) |
 | The six failure codes that allow a continuation are fixed, not configurable (API specification) | [DH-S-19](#dh-s-19) |
 | Export carries committed events only, and the quote recogniser has the stated limits (session-views specification) | [DH-S-23](#dh-s-23) |
 | The product installs no per-user service (web-application specification) | [DH-S-45](#dh-s-45) |
@@ -3459,7 +3474,7 @@ named there.
 | A read-only team timeline; starting and renaming a member stay out of scope (U-K2-6) | [DH-S-44](#dh-s-44) |
 | An installable web app manifest without a service worker (I3 Q7) | [DH-S-45](#dh-s-45) |
 | An elision record for an oversized event, if the vendor's endpoint accepts one (U-K1-11) | [DH-S-50](#dh-s-50) |
-| Cloud sign-ins behind a build tag (I1 Q8); consumer-subscription sign-in only where a vendor's terms permit (I1 Q7) | [DH-S-51](#dh-s-51) |
+| Cloud sign-ins behind a build tag (I1 Q8). (Consumer-subscription sign-in, I1 Q7: no longer a default. [DH-ADR-41](design.md#dh-adr-41) withdrew it.) | [DH-S-51](#dh-s-51) |
 | Client-declared tools off until accepted (I3 Q5); a connector's skill set from a local directory only (I2 Q11); a continuable `dsh` child, ACP children later (U-K1-4); Codex and Claude Code children keep no session (core §5.3) | [DH-S-52](#dh-s-52) |
 | A cloud speech endpoint is a sender; no recogniser is downloaded (I5 Q13) | [DH-S-53](#dh-s-53) |
 | A pull request from a background command is linked from the job's record (U-K2-12) | [DH-S-54](#dh-s-54) |
@@ -3662,7 +3677,7 @@ built and not done. At [M5](#m5): none.
 | G-3 | Sandbox backends for macOS (SANDBOX-5) and Windows (SANDBOX-6) are P1, while confined commands are P0 | At M2 and M3 a confined command does not run on macOS or Windows. The owner should confirm that a first working harness may be Linux-only for confined work, or raise the two deliverables |
 | G-4 | The three unresolved debt rows have no deliverable and no local test; two also lack a scenario step that obtains the fact | They are named in [DH-S-13](#dh-s-13) and [DH-S-35](#dh-s-35) and can close only when the area specifications add the missing step |
 | G-5 | Forty-two P0 deliverables are proven by local tests only (for example the cordis and loader changes, the schema package, the test kit) | Accepted by the ledger rule (one test or one scenario). For these, "done" is reached in the build stage; they are exercised in real environments only through the stages that use them |
-| G-6 | The specifications mark some scenarios as guarded in their completion lines, not in the ledger | The plan's list of 46 ([§7.4](#74-guarded-scenarios)) includes every scenario a specification marks, and 38 more by the plan's reading of the scenario text. A `guarded` field in the scenario's ledger row would make the list checkable |
+| G-6 | The specifications mark some scenarios as guarded in their completion lines, not in the ledger | The plan's list of 46 ([§7.4](#74-guarded-scenarios)) includes every scenario a specification marks, and 38 more by the plan's reading of the scenario text; two of those 38 are withdrawn by [DH-ADR-41](design.md#dh-adr-41), so 44 remain. A `guarded` field in the scenario's ledger row would make the list checkable |
 | G-7 | The known-limits pages have a deliverable ID ([DH-D-TOOLCHAIN-10](upstream/toolchain.md#dh-d-toolchain-10)) but no test ID | Their exit evidence is a table of unit IDs against pages and surfaces. The verifier checks only that each carried row names a stage |
 | G-8 | Five scenarios are written in their library specification without an anchor: `DH-E-CHOKIDAR-1`, `DH-E-CHOKIDAR-2`, `DH-E-NODEFS-1`, `DH-E-RIPGREP-1`, `DH-E-RIPGREP-2` | [§7.5](#75-index-of-all-scenarios) links them to the document, not to the scenario. Adding the five anchors fixes it |
 | G-9 | What a scenario needs is written in its Given and When, not in the ledger, so the verifier cannot check that a scenario runs after what it uses (audit finding Q1-1) | The plan re-placed every scenario by reading its Given and When ([§7.5](#75-index-of-all-scenarios)). A `needs` field on scenario rows, listing deliverables beyond `proves`, would let `tools/harness-trace verify` check the order |

@@ -86,7 +86,7 @@ expect far more on the main paths: several key-authenticated providers on four w
 protocols, long sessions that survive context pressure, background jobs and
 terminals, sandboxes on macOS and Windows, a remote world over SSH, subagents and
 teams, schedules, goals, plan mode, workflows, MCP servers, plugins, a keychain, the
-vendor's account services, Office documents, ACP and a Python SDK, admin operations,
+vendor's search and fetch services, Office documents, ACP and a Python SDK, admin operations,
 and a browser UI at parity (composer, sidebar, settings, work views, first run). M4
 must build all of that (170 P1 deliverables plus three pulled forward), prove each
 claim in the environment where the claim is true (Linux with a real model at DH-S-32;
@@ -97,13 +97,13 @@ a feature is switched on **only on the platforms where its scenarios passed**.
 
 ### 1.3 Why it is hard
 
-1. **Breadth.** 225 numbered steps across 26 stages, 170 P1 deliverables, 101
+1. **Breadth.** 227 numbered steps across 26 stages, 170 P1 deliverables, 101
    scenario runs in three acceptance stages (17 + 44 + 40) plus 23 guarded runs
-   inside ten build stages, and 178 published known-limit rows. M1 (about 106 steps, no scenario runs)
+   inside ten build stages, and 177 published known-limit rows. M1 (about 106 steps, no scenario runs)
    was itself a 13-point story whose top risk was size (M4-R-1).
 2. **Evidence lives outside the gate.** The gate host has no services and no keys
    (EN-1, EN-3). Every claim that depends on a real OS, a real model, an SSH host, a
-   vendor account, a browser or a signed artefact can only be ticked by a scenario
+   vendor key, a browser or a signed artefact can only be ticked by a scenario
    run in that environment (EV-4). A missing environment keeps a stage open; it is
    never waved through.
 3. **Platform asymmetry against owner decisions.** impl.md requires macOS runs (27.8,
@@ -184,7 +184,7 @@ stages that produce it.
 | M4-O-7 | Subagents and teams run with lineage, limits and a task board | DH-S-29 | `DH-E-SUBAGENT-1/3/6` (S32) |
 | M4-O-8 | Schedules deliver once; goals and plan mode are enforced (DH-ADR-34) | DH-S-30 | 30.8 guarded |
 | M4-O-9 | A workflow runs as one supervised, sandboxed script | DH-S-31 | `DH-E-PTC-1/5` (S32) |
-| M4-O-10 | MCP servers, web access, plugin processes, keychain and vendor account services work under supervision and egress control | DH-S-33..35 | 34.9, 35.7 guarded; `DH-E-CONNECT-*`, `DH-E-EXT-*` (S39) |
+| M4-O-10 | MCP servers, web access, plugin processes, keychain and vendor services work under supervision and egress control | DH-S-33..35 | 34.9, 35.7 guarded; `DH-E-CONNECT-*`, `DH-E-EXT-*` (S39) |
 | M4-O-11 | Office documents through operator-installed LibreOffice (DH-ADR-20) | DH-S-36 | `DH-E-MEDIA-1..3` (S39) |
 | M4-O-12 | ACP in both directions, a Python SDK and a protocol reference | DH-S-37 | `DH-E-ACPSDK-1`, `DH-E-PYSDK-1..3`, `DH-E-SDK-2/3` (S39) |
 | M4-O-13 | Admin commands and a cleanup watchdog | DH-S-38 | 38.4 guarded; `DH-E-CLI-3` (S39) |
@@ -216,7 +216,7 @@ permission to skip M3 (M4-I-1; decision D-1).
 
 ### 3.2 Stages in scope
 
-Steps are counted from impl.md's `- [ ] **n.m**` lines (225 in total). "Guarded"
+Steps are counted from impl.md's `- [ ] **n.m**` lines (227 in total). "Guarded"
 lists the guarded batch step and its scenarios. "H" lists held-open items closed
 (close) or opened (open) by the stage (impl.md sec. 10.3).
 
@@ -234,7 +234,7 @@ lists the guarded batch step and its scenarios. "H" lists held-open items closed
 | DH-S-32 | Acceptance of the core at parity | 11 | acceptance | Paired builds built and guarded passed; S17, S18, **S22 closed**; E1, E2 (Linux), E5 | -- | -- |
 | DH-S-33 | MCP servers and web access | 6 | build | S23, S13, S10; real MCP servers; a proxy | -- | -- (pulls forward `TOOLS-6`, 33.3) |
 | DH-S-34 | Plugin processes | 9 | build | S33, S25, S23; a conforming local test plugin (DH-ADR-13) | 34.9 `BOOT-3` | close H-9, H-12 (34.8) |
-| DH-S-35 | Keychain, vendor account and vendor services | 7 | build | S34, S33, S23; S21 for 35.7; a vendor account; a recording collector | 35.7 `STORE-5`, `HUMAN-3`, `LLM-6`, `STORE-1` (feedback form, M4-I-7) | open H-15 (`HUMAN-10`) |
+| DH-S-35 | Keychain and vendor services | 9 | build | S34, S33, S23; S21 for 35.7; a vendor API key supplied at run time; a recording collector | 35.7 `STORE-5`, `HUMAN-3`, `LLM-6`, `STORE-1` (feedback form, M4-I-7) | open H-15 (`HUMAN-10`) |
 | DH-S-36 | Office documents | 5 | build | S25, S23, S13; LibreOffice per platform | -- | close H-11 (36.5) |
 | DH-S-37 | ACP, the Python SDK and the protocol reference | 8 | build | S33, S15, S16, S26; an ACP client; Python | -- | -- |
 | DH-S-38 | Admin commands and the cleanup watchdog | 4 | build | S34, S28; S21 for 38.4 | 38.4 `CLI-4` | -- (pulls forward `CORDIS-10` in `src/go`, 38.1) |
@@ -249,7 +249,7 @@ lists the guarded batch step and its scenarios. "H" lists held-open items closed
 | DH-S-47 | Known limits and scope boundaries of the core areas | 16 | release | S46 built; **S32 and S39 closed** | -- | -- |
 | DH-S-48 | Acceptance of the UI at parity, and of the release candidate | 15 | acceptance | S46, S47 built; S47 known-limit pages live on GitHub Pages (M4-DOD-4); guarded of S42, S43, S46 passed; S39 closed; E1, E2, E5, E7; clean Windows machine (macOS excluded, D-2); reference runner | -- | -- |
 
-Totals: 26 stages, 225 steps, 23 guarded scenario runs in ten build stages, 101
+Totals: 26 stages, 227 steps, 23 guarded scenario runs in ten build stages, 101
 acceptance scenario runs (17 in DH-S-32, 44 in DH-S-39, 40 in DH-S-48), twelve
 held-open items closed (H-1..H-6, H-8..H-12, H-22) and five opened (H-15, H-16,
 H-17, H-18, H-20).
@@ -360,7 +360,7 @@ only what each venue may prove.
 | DH-S-48 | 40 (impl.md sec. 7.5 row DH-S-48): API-3..5, BUNDLE-1/2/4, ELECTRONBUILDER-1, EXEC-9, FS-6, GOUISTACK-3/4, HOST-6, JOBS-5/6, LEXICAL-1, LLM-5, UICHAT-1..4, UICONV-2/3/6/7, UICORE-4, UIKIT-3, UISET-6, UISIDE-2/3/5, UIWORK-1/3/4/5, UTIL-3, VIEW-6, WEBAPP-1/2/4/6 | E1, E2, E5, E7; clean Windows machine; reference runner | Chromium-family, Firefox, Safari; clean macOS and Windows | Required: Chromium-family and Firefox on Windows and Linux, clean Windows machine. macOS and Safari rows excluded, recorded `not run (macos-return-stage)` (D-2, M4-C-3) |
 
 E3 (SSH) is needed by guarded 28.3 and the remote steps of DH-S-39 although impl.md
-sec. 7.1 lists only stage 38 for it (M4-I-3). E6 (vendor account, keychain,
+sec. 7.1 lists only stage 38 for it (M4-I-3). E6 (vendor API key, keychain,
 recording collector, TLS proxy) is needed by 35.7 and DH-S-39.
 
 ### 4.3 Scenarios authored in M4 but run later
@@ -375,7 +375,7 @@ built.
 | `DH-E-SUBAGENT-7` | DH-S-29 | step 54.7 |
 | `DH-E-CONNECT-2`, `DH-E-UISET-2`, `DH-E-UIWORK-2`, `DH-E-UISIDE-4` | DH-S-33, -43, -44, -42 | DH-S-58 |
 | `DH-E-CONNECT-3`, `DH-E-EXT-3`, `DH-E-UISET-5` | DH-S-33, -34, -43 | step 52.14 |
-| `DH-E-HUMAN-4` | DH-S-35 | DH-S-51 |
+| `DH-E-HUMAN-4` | Withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41): the vendor-account sign-in scenario; it is not authored or run | -- |
 | `DH-E-WEBAPP-3` | DH-S-45 | step 50.9 |
 | `DH-E-STORE-1` (feedback-component form) | DH-S-23 | Guarded step 35.7, inside M4 (impl.md S23 text; M4-I-7). Counted in the S35 guarded batch of sec. 3.2 |
 
@@ -388,7 +388,7 @@ platform:
 
 | ID | Disabled at M4 | Because | Lifted by (M5 tech-spec sec. 2.3) |
 |---|---|---|---|
-| M4-DIS-1 | Vendor-account sign-in (DH-D-HUMAN-8, -9) | `DH-E-HUMAN-4` runs in DH-S-51 | M5-L-1 |
+| M4-DIS-1 | Withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41): there is no vendor-account sign-in to enable | -- | none |
 | M4-DIS-2 | The host-status page's update path (DH-D-WEBAPP-5) | `DH-E-WEBAPP-3` runs at 50.9 | M5-L-2 |
 | M4-DIS-3 | Held-open P1 parts: DH-D-HUMAN-10 (H-15), DH-D-UISET-7 (H-16, H-17), DH-D-UIWORK-6 (H-18), DH-D-UISIDE-9 (H-20) | Their P2 halves are M5 | M5-L-3 |
 | M4-DIS-4 | P1 parts proven only together with P2 work: DH-D-HOST-4..6, DH-D-UISET-3, DH-D-HUMAN-10, DH-D-UIWORK-4, -6, -7 | `DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2` run in DH-S-58 | M5-L-4 |
@@ -408,7 +408,7 @@ reason (INV-14). Senders stay off until the user opts in, whatever is enabled
 
 | ID | Out of scope | Where it lives |
 |---|---|---|
-| OOS-1 | Every stage from DH-S-49 onward: cloud sign-ins, external runtimes, browser and computer use, worktree isolation, hooks, inspector, live sharing, translation, importer, `dsh update`, S58 batch, S59 limits | M5 story (harness:DSH-M5) |
+| OOS-1 | Every stage from DH-S-49 onward: cloud-platform model credentials, external runtimes, browser and computer use, worktree isolation, hooks, inspector, live sharing, translation, importer, `dsh update`, S58 batch, S59 limits | M5 story (harness:DSH-M5) |
 | OOS-2 | Closing M3 step 22.12 and the M3 milestone | harness:DSH-M3; M4 waits for it (sec. 3.1) |
 | OOS-3 | Running the scenarios of sec. 4.3 whose "Runs in" stage is DH-S-49 or later. `DH-E-STORE-1` (feedback form) is the exception: it runs in M4 at 35.7 | Their M5 stages |
 | OOS-4 | Closing H-15, H-16, H-17, H-18, H-20 | Steps 50.8 and 52.13 |
@@ -502,7 +502,7 @@ delivery and scope risks.
 
 | ID | Risk | L | I | Trigger | Mitigation (before) | Response (after) |
 |---|---|---|---|---|---|---|
-| M4-R-1 | **Size.** 225 steps, 170+3 deliverables, 124 scenario runs and 178+ published rows | H | H | Half of a slice's budget spent before its acceptance stage is built | Decision D-6: three implementation slices (sec. 3.4), each ending at an acceptance stage; four parallel lanes inside them | A slice that overruns is re-planned on its own; never mark a partial stage built; M4 is reached only when DH-S-48 closes |
+| M4-R-1 | **Size.** 227 steps, 170+3 deliverables, 124 scenario runs and 178+ published rows | H | H | Half of a slice's budget spent before its acceptance stage is built | Decision D-6: three implementation slices (sec. 3.4), each ending at an acceptance stage; four parallel lanes inside them | A slice that overruns is re-planned on its own; never mark a partial stage built; M4 is reached only when DH-S-48 closes |
 | M4-R-2 | **M3 never closes.** Step 22.12 stays open, so DH-S-32, -39, -48 cannot be scored | M | H | 22.12 still open when the core lane is built | Build stages proceed (M4-C-1); track 22.12 as a blocking dependency | Escalate to the owner; M4 is reported "built, not reached" |
 | M4-R-3 | **Windows certificate not provisioned in time** (policy settled by D-4) | M | H | DH-S-45 built with no certificate in the protected environment | Request the certificate at story start; build and dry-run the GitHub Release and Pages pipeline unsigned in a draft release | 46.6 stays open; M4 not reached; no unsigned public release |
 | M4-R-4 | **macOS absent from the first public release** (D-2) | H | M | Users on macOS expect a build | Release notes and a DH-S-47 platform row state that macOS is not supported at M4; rows recorded `not run (macos-return-stage)` | If the owner returns macOS, add E2 macOS and Safari runs and macOS signing; nothing else changes |
@@ -510,8 +510,8 @@ delivery and scope risks.
 | M4-R-6 | **cgo creeps in** through pty or keychain modules (F-3) | M | H | A pinned module imports `C` | Choose pure-Go modules up front; cross-compile gate | Replace the module; never ship with cgo |
 | M4-R-7 | **Tool endpoint unreachable inside a backend** (F-4), breaking `dsh tool call` from confined scripts | M | H | `DH-E-SANDBOX-5` fails on a backend | Prove early in S26/S27 local tests per backend | Disable script tool calls on that backend; record a platform limit row |
 | M4-R-8 | **Sandbox weaker than claimed** on Windows (ACL) or a Linux variant | M | H | 27.9 or `DH-E-SANDBOX-2/3` shows an escape | Typed denial reports (M4-C-19); guarded 27.9 | Fail the stage; disable confinement claims on that platform; publish the limit |
-| M4-R-9 | **Third-party credential leak** (vendor account, SSH key, signing key) into a log, record or child env | M | H | Secret scan or redaction test hits | SP-11; secrets supplied at run time; per-run proxy certificate | Rotate; scrub the record; add a regression test |
-| M4-R-10 | **Environment availability** for E1..E7 (SSH host, vendor account, LibreOffice machines, ACP client, clean VMs, reference runner) | H | H | Preflight fails repeatedly | Inventory and request environments at story start using sec. 4.2 | Record `fail (preflight: <service>)` (TEC-5 rule 3); the stage stays open; escalate to the owner, who may only change a list by a recorded decision |
+| M4-R-9 | **Third-party credential leak** (vendor key, SSH key, signing key) into a log, record or child env | M | H | Secret scan or redaction test hits | SP-11; secrets supplied at run time; per-run proxy certificate | Rotate; scrub the record; add a regression test |
+| M4-R-10 | **Environment availability** for E1..E7 (SSH host, vendor key, LibreOffice machines, ACP client, clean VMs, reference runner) | H | H | Preflight fails repeatedly | Inventory and request environments at story start using sec. 4.2 | Record `fail (preflight: <service>)` (TEC-5 rule 3); the stage stays open; escalate to the owner, who may only change a list by a recorded decision |
 | M4-R-11 | **Vendor contract unknowns** (F-8): effort field and business codes; debt `llm-deepseek-account.4`, `protocol.ts:245` have no deliverable (gap G-4) | M | M | Users expect effort selection or specific vendor error texts | Decision D-7: both are carried as DH-S-47 known-limit rows (M4-C-24) | The rows say the mapping is not implemented; no test or scenario claims it works |
 | M4-R-12 | **Browser engine differences** (import-map hash source, F-5; Safari model picker, Q3.3) | M | M | A DH-S-48 run fails in Firefox | Chromium lane as regression only; Firefox checklist early | Disable the affected control on that engine; publish the limit |
 | M4-R-13 | **Unconfirmed defaults surface late** (M4-C-10) and force a persisted-format change after release | M | H | A default is changed after S23's export or fork headers are written | Owner confirmation before each stage | Version the format; a later release migrates; never silently rewrite |
@@ -577,7 +577,7 @@ sections named. No question of this spec is open.
 | "given context in docs\harness ... design and impl doc" | Header source list; sec. 7.1 inherited families; sec. 11 |
 | "i want you to follow impl" | sec. 3.1 entry rule, sec. 3.2 stages as written, M4-C-10, NG-M4-10 |
 | "milestone M4 of dsh" -- parity on the main paths, first public release | sec. 1.2, sec. 2 outcomes, sec. 4.4 enabling rule, M4-DOD-1..10 |
-| "impl.md stages DH-S-23 to DH-S-48" | sec. 3.2 (all 26 stages, 225 steps), sec. 4.2 (101 acceptance runs), sec. 5 (nothing past S48) |
+| "impl.md stages DH-S-23 to DH-S-48" | sec. 3.2 (all 26 stages, 227 steps), sec. 4.2 (101 acceptance runs), sec. 5 (nothing past S48) |
 | "following harness:DSH-M1" | sec. 1.1, sec. 3.1, sec. 7.1, M4-I-1, `m4-entry` |
 | "Its tech spec is docs/stories/harness-DSH-M4/tech-spec.md" | This file |
 | 13 story points | M4-R-1, sec. 3.4 slices (D-6) |
