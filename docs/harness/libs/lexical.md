@@ -371,12 +371,12 @@ the state a reload returns to.
   the fallback. Still unverified, and only a browser can settle it: that every
   supported browser accepts a hash source for an import map, and that an import map
   placed in the page head serves modules imported later on demand.
-- **Lexical's published files, unbundled.** Unverified: whether each package's
-  production ES module imports its siblings only by package name, and whether it loads
-  without a build-time setting. The decision note warns that one entry file "selects its
-  flavor with a top-level await" (`...lexical-editor.md:60`); the island must import
-  the production file directly, not that entry. Nothing was fetched, so file names,
-  sizes and hashes are not recorded.
+- **Lexical's published files, unbundled.** Settled when the files were fetched (stage
+  8.3): each production ES module (`dist/<Name>.prod.mjs`) imports its siblings only by
+  package name, has no top-level await, no `process.env` switch, no `eval` and no
+  dynamic import, so the island imports those files directly and never the
+  `Lexical.mjs` entry that selects a flavour at run time. Section 7.1 records the
+  files, sizes and hashes; `internal/ui/vendor`'s test checks the closure.
 - **Which Lexical release.** 0.49.0 is specified because upstream verified it. It has
   the on-screen-keyboard defect that upstream patched. Whether a later release fixes it
   was not checked. If none does, the island needs its own scroll-into-view workaround,
@@ -384,8 +384,9 @@ the state a reload returns to.
 - **Does Lexical stay inside the policy at run time?** Unverified: whether the library
   writes `style` attributes or `<style>` elements, which `style-src 'self'` would block.
   `DH-E-LEXICAL-1` requires zero policy violations; a violation forces the frame.
-- **Licence.** MIT is stated by the library's repository for Lexical; the licence of
-  `@preact/signals-core` was not read. Both must be recorded when the files are fetched.
+- **Licence.** Settled: every `@lexical/*` 0.49.0 tarball and `lexical` 0.49.0 ship a
+  byte-identical MIT `LICENSE` (SHA-256 `da6d3703…`), vendored once beside the files.
+  `@preact/signals-core` is not vendored (section 7.1), so its licence does not apply.
 - **Attachments as chips: decided.** The owner confirmed that uploads are chips inside
   the text, a fourth chip kind beside file, folder and session references
   ([DH-ADR-21](../design.md#dh-adr-21)). Upstream shows uploads in a rail; this document
@@ -399,6 +400,36 @@ the state a reload returns to.
   from area C1.
 - **Who writes and reviews the island.** It is JavaScript in a Go repository. Area C3
   names the review and browser-test duty.
+
+### 7.1 The vendored files (stage 8.3)
+
+Fetched with `npm pack` at 0.49.0 and copied unmodified from each tarball's `dist/`
+into `src/harness/internal/ui/vendor/files/lexical/`. The manifest is
+`internal/ui/vendor` (`vendor.go`, pinned by `testdata/manifest.golden`); host.assets
+serves each file at `/assets/<first 16 hex of its hash>-<name>`, immutable, and the
+composer registers each module with host.web under its package name as an import-map
+specifier (`web.Script.Library`), so the map and the policy carry the same sha384.
+
+| Specifier | File | Bytes | SHA-256 |
+|---|---|---|---|
+| `lexical` | `Lexical.prod.mjs` | 175,413 | `8144c8c9b0598d7e…` |
+| `@lexical/clipboard` | `LexicalClipboard.prod.mjs` | 11,827 | `7b8ae1f33f982e60…` |
+| `@lexical/dragon` | `LexicalDragon.prod.mjs` | 2,847 | `bae6f7a841461a6d…` |
+| `@lexical/extension` | `LexicalExtension.prod.mjs` | 31,263 | `51d57bb0f70920074…` |
+| `@lexical/history` | `LexicalHistory.prod.mjs` | 5,387 | `a078edba473819a3…` |
+| `@lexical/html` | `LexicalHtml.prod.mjs` | 27,123 | `0b534d4ee9fd703e…` |
+| `@lexical/plain-text` | `LexicalPlainText.prod.mjs` | 3,771 | `11f270bd7efa1b95…` |
+| `@lexical/selection` | `LexicalSelection.prod.mjs` | 10,758 | `a74a8bd8885884e5…` |
+| `@lexical/text` | `LexicalText.prod.mjs` | 3,129 | `7cc4c46a987100d3…` |
+| `@lexical/utils` | `LexicalUtils.prod.mjs` | 13,387 | `5cbfd387c2f2d080…` |
+| (licence) | `LICENSE` (MIT) | 1,088 | `da6d3703ed11cbe4…` |
+
+Ten of the thirteen lockfile packages are vendored: the island imports `lexical`,
+`@lexical/plain-text`, `@lexical/history`, `@lexical/text` and `@lexical/utils`, and
+their production builds import clipboard, dragon, extension, html and selection.
+`@lexical/list`, `@lexical/internal` and `@preact/signals-core` are imported by no
+production build in that closure, so they are not shipped; vendoring a file nobody
+loads would only add audit surface. The full hashes are in the golden file.
 
 ## 8. Verification
 

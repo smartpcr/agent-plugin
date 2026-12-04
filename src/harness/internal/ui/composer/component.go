@@ -73,6 +73,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err := sh.AddIsland(ctx, Island()); err != nil {
 		return err
 	}
+	if _, err := routes.Scripts(ctx, Libraries()...); err != nil {
+		return err
+	}
 	if err := sh.Contribute(ctx, Seat(s, status, sh)); err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor"
 )
 
 // Tag is the composer island's element (ui-chat.md §6.1): an unframed island
@@ -32,6 +33,17 @@ var ModulePath = func() string {
 
 // Module is the island's module bytes, for a test that serves or checks them.
 func Module() []byte { return bytes.Clone(module) }
+
+// Libraries are the vendored modules the island imports (ui/vendor: Lexical),
+// as host.web scripts named by package, so they join the page's import map and
+// its policy with the island.
+func Libraries() []web.Script {
+	var out []web.Script
+	for _, m := range vendor.Modules() {
+		out = append(out, web.Script{Specifier: m.Specifier, URL: m.URL, Integrity: m.Integrity, Library: true})
+	}
+	return out
+}
 
 func serveModule(*web.Request) web.Response {
 	return web.Bytes("text/javascript; charset=utf-8", bytes.NewReader(module), web.CacheControl("public, max-age=31536000, immutable"))

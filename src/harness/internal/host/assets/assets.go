@@ -4,7 +4,7 @@
 // Only GET and HEAD are answered. A path with a dot segment, an encoded or
 // backslash separator, a directory and a miss are 404 and never return file bytes.
 // The content type comes from the harness table (internal/util/mediatype); host/web
-// adds nosniff and the other security headers. The ui/assets tree (C68) is served beside the host's own files under
+// adds nosniff and the other security headers. The ui/assets tree (C68) and the ui/vendor libraries are served beside the host's own files under
 // /assets/<hash>-<name>. A file whose name carries its content hash ("app.3f2a9c1b.js", "<hash>-htmx.min.js") is
 // immutable with a long cache lifetime; any other gets the build hash as its ETag
 // and no-cache, so a matching If-None-Match is 304.
@@ -27,6 +27,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	uiassets "github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype"
 )
 
@@ -69,8 +70,8 @@ func hashed(base string) bool {
 }
 
 // Tree is the file system the mount serves: the host's own files and, beside
-// them, the ui/assets tree under its served names.
-func Tree() fs.FS { return union{Files(), uiassets.Served()} }
+// them, the ui/assets tree and the ui/vendor libraries under their served names.
+func Tree() fs.FS { return union{Files(), uiassets.Served(), vendor.Served()} }
 
 // union opens a name in the first file system that has it.
 type union []fs.FS
@@ -177,6 +178,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	if err := uiassets.Check(); err != nil {
+		return err
+	}
+	if err := vendor.Check(); err != nil {
 		return err
 	}
 	build, err := BuildHash(Files())
