@@ -34,8 +34,18 @@ const (
 	OTLPCollectorEnv = "DSH_OTLP_COLLECTOR_URL"  // E6: the collector's OTLP/HTTP endpoint
 	ACPClientEnv     = "DSH_ACP_CLIENT"          // E7: the ACP client's command line, with an {agent} argument
 	PythonEnv        = "DSH_PYTHON"              // E7: CPython; else python3 or python on PATH
-	CleanVMEnv       = "DSH_CLEAN_VM"            // E7: the OpenSSH config alias of the clean VM (the PYSDK target)
+	CleanVMWSLEnv    = "DSH_CLEAN_VM_WSL"        // E7: the OpenSSH config alias of the Linux clean VM (the wsl PYSDK target)
+	CleanVMWinEnv    = "DSH_CLEAN_VM_WIN"        // E7: the OpenSSH config alias of the Windows clean VM (the win PYSDK target)
 )
+
+// CleanVMEnvFor is the variable naming the clean VM of the lane that runs on goos:
+// E7 is a clean VM per platform, so a win half never reaches the Linux VM.
+func CleanVMEnvFor(goos string) string {
+	if goos == "windows" {
+		return CleanVMWinEnv
+	}
+	return CleanVMWSLEnv
+}
 
 const (
 	s39ProbeURL     = "https://example.com/"
@@ -164,15 +174,16 @@ func (p S39Probe) program(ctx context.Context, name string, alts []string, what 
 const sshExitFailed = 255
 
 // cleanVM checks the E7 clean VM, the machine a PYSDK row installs the wheel on.
-// It is a separate target reached over SSH (CleanVMEnv), so the controller that
-// runs harness-gate keeps its go toolchain while the target is held to having
-// none: the VM must answer "<python> -m pip --version" (python3, else python) and
-// its shell must find no go executable (goOnVM). ssh's own failure (exit 255)
-// fails the check either way.
+// It is a separate target per platform reached over SSH (CleanVMEnvFor the lane's
+// GOOS), so the controller that runs harness-gate keeps its go toolchain while the
+// target is held to having none: the VM must answer "<python> -m pip --version"
+// (python3, else python), be of the lane's platform, and its shell must find no
+// go executable (goOnVM). ssh's own failure (exit 255) fails the check either way.
 func (p S39Probe) cleanVM(ctx context.Context) error {
-	alias := strings.TrimSpace(p.Getenv(CleanVMEnv))
+	env := CleanVMEnvFor(p.GOOS)
+	alias := strings.TrimSpace(p.Getenv(env))
 	if alias == "" {
-		return fmt.Errorf("%s is not set: E7 names the clean VM's OpenSSH host alias (the controller's own PATH is not the clean VM)", CleanVMEnv)
+		return fmt.Errorf("%s is not set: E7 names this lane's clean VM's OpenSSH host alias (the controller's own PATH is not the clean VM)", env)
 	}
 	ssh, err := p.LookPath("ssh")
 	if err != nil {
@@ -199,16 +210,18 @@ func (p S39Probe) cleanVM(ctx context.Context) error {
 	if pip == "" {
 		return fmt.Errorf("clean VM %s: neither python3 nor python answers `-m pip --version`", alias)
 	}
-	return goOnVM(alias, remote)
+	return goOnVM(alias, p.GOOS == "windows", remote)
 }
 
 // goOnVM asks the clean VM's shell to find a go executable, without running it:
-// an installed go whose "go version" fails is still on PATH. A Windows VM is
-// asked "where.exe go" (0 found, 1 not found); a POSIX one, where that program
-// does not exist (127), "command -v go" (0 found, 1 or 127 with nothing printed
+// an installed go whose "go version" fails is still on PATH. It is first asked
+// "where.exe go": a Windows VM answers it (0 found, 1 not found), a POSIX one has
+// no such program (127). The answer also proves the VM's platform, which must be
+// the lane's (windows): a win lane needs the where.exe answer, and a wsl lane
+// needs the 127 and then "command -v go" (0 found, 1 or 127 with nothing printed
 // not found). Any other answer means the search itself failed, which fails the
 // check: absence is only ever a lookup that ran and found nothing.
-func goOnVM(alias string, remote func(...string) ([]byte, int, error)) error {
+func goOnVM(alias string, windows bool, remote func(...string) ([]byte, int, error)) error {
 	ask := func(command ...string) (string, int, error) {
 		out, code, err := remote(command...)
 		switch {
@@ -226,6 +239,10 @@ func goOnVM(alias string, remote func(...string) ([]byte, int, error)) error {
 	switch {
 	case err != nil:
 		return err
+	case (code == 0 || code == 1) && !windows:
+		return fmt.Errorf("clean VM %s answers `where.exe go`, so it is a Windows VM: the wsl lane needs its Linux clean VM (%s)", alias, CleanVMWSLEnv)
+	case code == 127 && windows:
+		return fmt.Errorf("clean VM %s has no where.exe, so it is not a Windows VM: the win lane needs its Windows clean VM (%s)", alias, CleanVMWinEnv)
 	case code == 0:
 		return found(out)
 	case code == 1:
