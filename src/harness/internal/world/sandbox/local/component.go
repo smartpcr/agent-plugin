@@ -22,22 +22,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 	}
 	chain := Platform()
-	if db, ok := homeDB(ctx); ok {
-		for _, b := range chain {
-			if u, ok := b.(dbUser); ok {
-				if err := u.useDB(ctx.Lifetime(), db); err != nil {
-					return err
-				}
-			}
-		}
-	} else {
-		// The home database is optional and may be mounted after this seam
-		// (sdk mounts session.store but not storage.db): a backend that keeps
-		// state there finds it at the first start that needs it.
-		for _, b := range chain {
-			if w, ok := b.(dbWaiter); ok {
-				w.dbLater(func() (kv.DB, bool) { return homeDB(ctx) })
-			}
+	// Looked up on use, not now: the home database is optional and usually not
+	// provided yet when this loads (storage.db waits for session.store; sdk mounts
+	// session.store but not storage.db), and nothing reloads this component when
+	// it arrives.
+	lookup := func() (kv.DB, bool) { return homeDB(ctx) }
+	for _, b := range chain {
+		if u, ok := b.(dbUser); ok {
+			u.useDB(lookup)
 		}
 	}
 	svc, err := New(ctx.Lifetime(), cfg, chain)
