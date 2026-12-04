@@ -42,7 +42,8 @@ import (
 // control-connect; no control reply holds a credential. Windows: the denied start
 // is refused sandbox/network-unenforceable; allowed, the secret file and every
 // control call are refused and the marker's fate is recorded. With the home in
-// the workspace, bwrap runs the command and keeps the home read-only; Landlock
+// the workspace, bwrap runs the command, which exits non-zero with a write
+// denial (not a timeout or cancellation), and keeps the home read-only; Landlock
 // and Windows refuse the start with sandbox/home-writable.
 // Cleanup: the listeners close here; DSH_SCENARIO_TAKEOVER_CLEANUP removes the
 // marker and any unit or task; the homes are temp directories.
@@ -132,8 +133,14 @@ func TestNetworkHomeAndToolCallOnEveryBackend(t *testing.T) {
 		switch {
 		case !ok:
 			t.Errorf("bwrap: with the home in the workspace the command did not run: %s", o)
-		case s.Outcome == "exited" && s.ExitCode == 0:
+		case s.Outcome != "exited":
+			// A timed-out or cancelled command may never have tried the write.
+			t.Errorf("bwrap: the command creating a file in the home in the workspace ended %s, want exited with a write denial (%s)", s.Outcome, s.record())
+		case s.ExitCode == 0:
 			t.Errorf("bwrap: the command creating a file in the home in the workspace exited 0 (%s)", s.record())
+		case !denialMark.MatchString(s.Stderr.Tail + "\n" + s.Stdout.Tail):
+			t.Errorf("bwrap: the command creating a file in the home in the workspace exited %d without a write denial; stderr %q, stdout %q",
+				s.ExitCode, s.Stderr.Tail, s.Stdout.Tail)
 		case s.Confinement.State != "full":
 			t.Errorf("bwrap: with the home in the workspace the run is reported %s; want full", s.record())
 		}

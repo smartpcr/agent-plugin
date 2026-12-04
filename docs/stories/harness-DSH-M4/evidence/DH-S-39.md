@@ -138,11 +138,17 @@ Notes:
 - The open PowerShell 5.1 row of DH-S-13 (debt `L:pwsh-local.7`, non-ASCII standard input) is
   measured by DH-E-EXEC-7's `pwsh51-stdin` leg in step 39.5. It stays open because nothing has run.
   DH-E-EXEC-6 also logs whether 5.1's non-ASCII native output arrives intact.
-- DH-E-EXEC-4's vim leg runs in the same persistent shell as the state, interrupt and dispose legs. The
-  persistent tool has no model-facing raw send, so the raw keystrokes (ESC included) reach vim through its
-  `-s` script input on that shell's terminal. The scenario's "raw send" wording is an open question.
+- DH-E-EXEC-4's raw-send leg (vim) runs on the host's terminal socket (`/api/terminals/{sid}/{id}/socket`),
+  as the operator approved: that socket is the only raw send-and-read surface, and the persistent tool has
+  no model-facing raw send. The leg reads the editor's page, sends insert, ESC and `:w!` as raw keystrokes,
+  checks the written file, then quits and reads the shell's answer.
 - DH-E-HOST-11 sets the switch by saving its `--layer` file with `sharing.off: true`; the host's layer reload
-  applies it live (`cordis.AcceptUpdate`). `_ARGS` must run a profile that reloads its layers.
+  applies it live (`cordis.AcceptUpdate`). `_ARGS` must run a profile that reloads its layers. The sender
+  posts through a loopback relay in the test that forwards to the real collector and timestamps every
+  request reaching it. Before the switch the relay holds one request in flight, so the cancelled request is
+  a known one. The run then checks every arrival across the switch, every record's single outcome, and the
+  collector's file against its contents at the switch. The test sender's request timeout is 30 s, so a held
+  request can end only by the switch.
 - DH-E-SANDBOX-5 runs on the takeover rig. The tool call is checked as reaching the host and waiting
   (approval pending), as in DH-E-HOST-7. The product refuses a root that holds the home with
   `sandbox/unavailable` (`local/protect.go`), but the scenario names `sandbox/home-writable`. The runner

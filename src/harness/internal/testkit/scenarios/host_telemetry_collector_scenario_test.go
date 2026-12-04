@@ -5,14 +5,18 @@ package scenarios
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -30,17 +34,22 @@ var host11Seq = regexp.MustCompile(`"key":"seq","value":\{"intValue":"?(\d+)`)
 // OpenTelemetry Collector with an OTLP/HTTP receiver and a file exporter, and
 // the test-only sender host.testkit-sender (builtin/testhook_sender.go)
 // under a telemetry permit, which emits numbered records on request and logs
-// every OnBatch outcome,
+// every OnBatch outcome, sending through a loopback relay (host11Relay) that
+// forwards to the collector and records every request reaching its boundary,
 // When (1) the kind is on and 1,000 records are emitted; (2) the collector is
-// stopped, 100 more are emitted and it is started again; (3) records stream and
-// the layer is saved with sharing.off true while batches are in flight,
+// stopped, 100 more are emitted and it is started again; (3) the relay holds
+// every request, 50 records are emitted and their request is held in flight,
+// 200 more queue behind it, and the layer is saved with sharing.off true,
 // Then (1) the collector's file holds records 1..1000 and the sender logged
 // delivered for exact, contiguous, non-overlapping ranges covering them; (2) the
 // 100 are logged failed, none delivered, and the file holds none of them; (3)
-// the permit is withdrawn, a batch is logged cancelled, no batch is logged
-// delivered after the withdrawal, a record emitted afterwards is refused, every
-// record in the file was logged delivered, and the file does not grow for
-// host11Quiet after the withdrawal.
+// the permit is withdrawn, the held request's client ends it after the switch
+// and exactly its batch is logged cancelled, a record emitted afterwards is
+// refused, and after host11Quiet: no request reached the relay after the
+// switch or beside the held one, every record has exactly one outcome
+// (1..1000 delivered, 1001..1100 failed, the rest cancelled) with none
+// delivered after the withdrawal, and the collector's file holds exactly the
+// records it held at the switch.
 // Cleanup: the collector is stopped and its file removed; the home is a temp
 // directory.
 //
@@ -50,7 +59,8 @@ var host11Seq = regexp.MustCompile(`"key":"seq","value":\{"intValue":"?(\d+)`)
 // stopping and starting it; DSH_SCENARIO_HOST11_LAYER, a layer over {endpoint},
 // {origin}, {dir} and {off} mounting host.otlplog, host.sharing (off {off},
 // telemetry enabled with endpoint {origin}) and host.testkit-sender (dir
-// {dir}, endpoint {endpoint}); DSH_SCENARIO_HOST11_ARGS, the ";"-separated
+// {dir}, endpoint {endpoint}), where {endpoint} and {origin} are the relay's
+// loopback URL and origin; DSH_SCENARIO_HOST11_ARGS, the ";"-separated
 // arguments that run a host until stopped (for example "web;--no-open;--port;0")
 // under a profile that reloads its layers.
 //
@@ -75,7 +85,8 @@ func TestExporterStopsAtTheSwitch(t *testing.T) {
 
 	bin := dshBinary(t, "testhook")
 	dir, home := t.TempDir(), filepath.Join(t.TempDir(), "home")
-	vars := map[string]string{"endpoint": endpoint, "origin": u.Scheme + "://" + u.Host, "dir": dir, "off": "false"}
+	r := newHost11Relay(t, endpoint)
+	vars := map[string]string{"endpoint": r.url + u.RequestURI(), "origin": r.url, "dir": dir, "off": "false"}
 	layer := writeLayer(t, expand(layerT, vars))
 	h := startDsh(t, []string{"DSH_HOME=" + home}, bin, append([]string{"--home", home, "--layer", layer}, args...)...)
 	s := &host11Sender{t: t, h: h, dir: dir}
@@ -108,56 +119,265 @@ func TestExporterStopsAtTheSwitch(t *testing.T) {
 		}
 	}
 
-	// (3)
-	stream, streamed := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(streamed)
-		for {
-			select {
-			case <-stream:
-				return
-			case <-time.After(50 * time.Millisecond):
-				_ = os.WriteFile(filepath.Join(dir, "emit"), []byte("200"), 0o600)
-			}
-		}
-	}()
-	s.waitLog("a batch delivered while streaming", time.Minute, func(l host11Log) bool { return l.covered("delivered", 1101, 1101) })
-	vars["off"] = "true"
-	saveLikeAnEditor(t, layer, expand(layerT, vars))
-	s.waitLog("the permit withdrawn by the switch", time.Minute, func(l host11Log) bool { return l.has("withdrawn") })
-	close(stream)
-	<-streamed
-	s.waitLog("a batch logged cancelled", time.Minute, func(l host11Log) bool { return len(l.outcomes("cancelled")) > 0 })
-	withdrawnAt := s.log().at("withdrawn")
-	for _, o := range s.log().outcomes("delivered") {
-		if o.at > withdrawnAt {
-			t.Errorf("records %d..%d are logged delivered %s after the switch", o.first, o.last, time.Duration(o.at-withdrawnAt))
+	// (3) The relay holds every request from here on, so the request in flight
+	// at the switch is one the run controls and knows by its records.
+	boundary := host11Seqs(t, file, offset)
+	for n := range boundary {
+		if n > 1000 {
+			t.Errorf("record %d reached the collector's file, but only 1..1000 were delivered", n)
 		}
 	}
-	_ = os.Remove(filepath.Join(dir, "emit"))
+	mark := r.holdAll()
+	s.request(50)
+	held := r.waitHeld(t, mark, time.Minute)
+	if held.records == 0 || held.first != 1101 || held.last < held.first {
+		t.Fatalf("the held request carries %d records %d..%d; want a range starting at 1101", held.records, held.first, held.last)
+	}
+	s.waitLog("records 1101..1150 emitted", time.Minute, func(l host11Log) bool { return l.emittedThrough() >= 1150 })
+	s.request(200)
+	s.waitLog("records 1151..1350 queued behind the held request", time.Minute, func(l host11Log) bool { return l.emittedThrough() >= 1350 })
+	vars["off"] = "true"
+	switchAt := time.Now()
+	saveLikeAnEditor(t, layer, expand(layerT, vars))
+	s.waitLog("the permit withdrawn by the switch", time.Minute, func(l host11Log) bool { return l.has("withdrawn") })
+	ended := r.waitEnded(t, mark, time.Minute)
+	if ended.Before(switchAt) {
+		t.Errorf("the held request %d..%d ended at %s, before the switch at %s", held.first, held.last, ended.Format(time.RFC3339Nano), switchAt.Format(time.RFC3339Nano))
+	}
+	s.waitLog(fmt.Sprintf("the held request %d..%d logged cancelled", held.first, held.last), time.Minute, func(l host11Log) bool {
+		return l.exact("cancelled", held.first, held.last)
+	})
 	before := len(s.log().lines("refused"))
 	s.request(1)
 	s.waitLog("a record emitted after the switch refused", time.Minute, func(l host11Log) bool { return len(l.lines("refused")) > before })
 
-	size := host11Size(t, file)
 	select {
 	case <-h.Process.Exited():
 		t.Fatalf("the host ended with exit %d after the switch:\n%s", h.code(), h.output())
 	case <-time.After(host11Quiet):
 	}
-	if now := host11Size(t, file); now != size {
-		t.Errorf("the collector's file grew from %d to %d bytes in the %s after the switch", size, now, host11Quiet)
-	}
-	delivered := s.log().outcomes("delivered")
-	for n := range host11Seqs(t, file, offset) {
-		if n >= 1001 && n <= 1100 {
-			t.Errorf("record %d, sent while the collector was down, reached its file", n)
+	// Every request that reached the collector's boundary, over the whole run.
+	for i, a := range r.all() {
+		if a.at.After(switchAt) {
+			t.Errorf("records %d..%d reached the collector's boundary %s after the switch", a.first, a.last, a.at.Sub(switchAt))
 		}
-		if !host11In(delivered, n) {
-			t.Errorf("record %d reached the collector's file but no delivered batch holds it", n)
+		if i >= mark && (a.first != held.first || a.last != held.last) {
+			t.Errorf("records %d..%d reached the collector's boundary while %d..%d was in flight", a.first, a.last, held.first, held.last)
+		}
+		if i >= mark && a.forwarded {
+			t.Errorf("records %d..%d were forwarded to the collector while the relay held", a.first, a.last)
+		}
+	}
+	final := s.log()
+	for _, e := range host11Outcomes(final, final.emittedThrough(), final.at("withdrawn")) {
+		t.Error(e)
+	}
+	after := host11Seqs(t, file, offset)
+	for n, c := range after {
+		if boundary[n] != c {
+			t.Errorf("record %d appears %d times in the collector's file, %d at the switch", n, c, boundary[n])
+		}
+	}
+	for n := range boundary {
+		if _, ok := after[n]; !ok {
+			t.Errorf("record %d left the collector's file after the switch", n)
 		}
 	}
 	t.Logf("DH-E-HOST-11 outcome log:\n%s", s.raw())
+}
+
+// host11Outcomes checks every outcome the sender logged over the run and answers
+// what is wrong, nil when nothing is: each
+// record 1..last has exactly one, 1..1000 delivered, 1001..1100 failed and the
+// rest (the held request and those queued behind it) cancelled; no batch is
+// delivered after the withdrawal and no record was renumbered.
+func host11Outcomes(l host11Log, last uint64, withdrawnAt int64) []string {
+	if withdrawnAt == 0 {
+		return []string{"the outcome log has no withdrawn time"}
+	}
+	var errs []string
+	want := func(n uint64) string {
+		switch {
+		case n <= 1000:
+			return "delivered"
+		case n <= 1100:
+			return "failed"
+		}
+		return "cancelled"
+	}
+	got := map[uint64][]string{}
+	for _, st := range []string{"delivered", "failed", "dropped", "cancelled"} {
+		for _, o := range l.outcomes(st) {
+			if st == "delivered" && o.at > withdrawnAt {
+				errs = append(errs, fmt.Sprintf("records %d..%d are logged delivered %s after the withdrawal", o.first, o.last, time.Duration(o.at-withdrawnAt)))
+			}
+			for n := o.first; n <= o.last; n++ {
+				got[n] = append(got[n], st)
+			}
+		}
+	}
+	var bad []string
+	for n := uint64(1); n <= last; n++ {
+		if g := got[n]; len(g) != 1 || g[0] != want(n) {
+			bad = append(bad, fmt.Sprintf("record %d: %v, want [%s]", n, g, want(n)))
+		}
+	}
+	for n := range got {
+		if n > last || n == 0 {
+			bad = append(bad, fmt.Sprintf("record %d: an outcome outside the emitted 1..%d", n, last))
+		}
+	}
+	if len(bad) > 0 {
+		errs = append(errs, fmt.Sprintf("%d records have the wrong outcomes, first: %s", len(bad), strings.Join(bad[:min(len(bad), 10)], "; ")))
+	}
+	if m := l.lines("mismatch"); len(m) > 0 {
+		errs = append(errs, fmt.Sprintf("the sender logged renumbered records: %v", m))
+	}
+	return errs
+}
+
+// host11Relay stands on loopback between the sender and the real collector, so
+// the run sees every request at the collector's boundary with its time and
+// records. It forwards each request until holdAll; from then on it forwards
+// none, holding each until its client ends it.
+type host11Relay struct {
+	target string
+	url    string
+	done   chan struct{}
+
+	mu   sync.Mutex
+	hold bool
+	got  []*host11Arrival
+}
+
+// host11Arrival is one request at the relay. ended is when its client ended a
+// held request; zero while it waits.
+type host11Arrival struct {
+	at, ended   time.Time
+	first, last uint64
+	records     int
+	forwarded   bool
+}
+
+func newHost11Relay(t *testing.T, target string) *host11Relay {
+	t.Helper()
+	r := &host11Relay{target: target, done: make(chan struct{})}
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(r.done) })
+	r.url = srv.URL
+	return r
+}
+
+func (r *host11Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		panic(http.ErrAbortHandler)
+	}
+	a := &host11Arrival{at: time.Now()}
+	plain := body
+	if req.Header.Get("Content-Encoding") == "gzip" {
+		if zr, err := gzip.NewReader(bytes.NewReader(body)); err == nil {
+			plain, _ = io.ReadAll(zr)
+		}
+	}
+	for _, m := range host11Seq.FindAllSubmatch(plain, -1) {
+		n, _ := strconv.ParseUint(string(m[1]), 10, 64)
+		if a.records == 0 || n < a.first {
+			a.first = n
+		}
+		a.last = max(a.last, n)
+		a.records++
+	}
+	r.mu.Lock()
+	hold := r.hold
+	r.got = append(r.got, a)
+	r.mu.Unlock()
+	if hold {
+		select {
+		case <-req.Context().Done():
+		case <-r.done:
+		}
+		r.mu.Lock()
+		a.ended = time.Now()
+		r.mu.Unlock()
+		return
+	}
+	fwd, err := http.NewRequestWithContext(req.Context(), http.MethodPost, r.target, bytes.NewReader(body))
+	if err != nil {
+		panic(http.ErrAbortHandler)
+	}
+	for _, k := range []string{"Content-Type", "Content-Encoding"} {
+		if v := req.Header.Get(k); v != "" {
+			fwd.Header.Set(k, v)
+		}
+	}
+	resp, err := http.DefaultClient.Do(fwd)
+	if err != nil {
+		// The collector is down: the sender sees a broken connection, as it
+		// would without the relay.
+		panic(http.ErrAbortHandler)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	r.mu.Lock()
+	a.forwarded = true
+	r.mu.Unlock()
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(data)
+}
+
+// holdAll makes the relay hold every later request; it answers how many
+// requests arrived before.
+func (r *host11Relay) holdAll() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hold = true
+	return len(r.got)
+}
+
+// all is a copy of every arrival so far, in order.
+func (r *host11Relay) all() []host11Arrival {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]host11Arrival, len(r.got))
+	for i, a := range r.got {
+		out[i] = *a
+	}
+	return out
+}
+
+// waitHeld waits for the first request after mark.
+func (r *host11Relay) waitHeld(t *testing.T, mark int, within time.Duration) host11Arrival {
+	t.Helper()
+	var a host11Arrival
+	if !pollUntil(within, 20*time.Millisecond, func() bool {
+		all := r.all()
+		if len(all) <= mark {
+			return false
+		}
+		a = all[mark]
+		return true
+	}) {
+		t.Fatalf("no request reached the relay within %s of holding", within)
+	}
+	return a
+}
+
+// waitEnded waits for the client to end the first request held after mark.
+func (r *host11Relay) waitEnded(t *testing.T, mark int, within time.Duration) time.Time {
+	t.Helper()
+	var at time.Time
+	if !pollUntil(within, 20*time.Millisecond, func() bool {
+		at = r.all()[mark].ended
+		return !at.IsZero()
+	}) {
+		t.Fatalf("the held request was still open %s after the switch", within)
+	}
+	return at
 }
 
 // host11Quiet is how long the collector's file must not grow after the switch.
@@ -262,6 +482,28 @@ func (l host11Log) lines(head string) []string {
 }
 
 func (l host11Log) has(head string) bool { return len(l.lines(head)) > 0 }
+
+// emittedThrough is the last record the sender logged emitted, 0 when none.
+func (l host11Log) emittedThrough() uint64 {
+	var last uint64
+	for _, line := range l.lines("emitted") {
+		if f := strings.Fields(line); len(f) == 3 {
+			n, _ := strconv.ParseUint(f[2], 10, 64)
+			last = max(last, n)
+		}
+	}
+	return last
+}
+
+// exact reports whether one status outcome is exactly the batch first..last.
+func (l host11Log) exact(status string, first, last uint64) bool {
+	for _, o := range l.outcomes(status) {
+		if o.first == first && o.last == last && o.records == int(last-first+1) {
+			return true
+		}
+	}
+	return false
+}
 
 // at is the unixnano of the first head line, 0 when there is none.
 func (l host11Log) at(head string) int64 {

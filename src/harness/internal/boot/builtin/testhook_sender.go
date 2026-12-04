@@ -58,6 +58,9 @@ var testSender = cordis.Define(TestSenderName, func(ctx *cordis.Context, cfg Tes
 	o := otlplog.Defaults(cfg.Endpoint)
 	o.Scope = otlplog.Scope{Name: TestSenderName}
 	o.FlushInterval = 100 * time.Millisecond
+	// Long enough that a request DH-E-HOST-11 holds at the collector's
+	// boundary ends by the switch's cancellation, not by its own deadline.
+	o.RequestTimeout = 30 * time.Second
 	o.OnBatch = log.outcome
 	ch, err := svc.NewChannel(ctx, permit, o)
 	if err != nil {
