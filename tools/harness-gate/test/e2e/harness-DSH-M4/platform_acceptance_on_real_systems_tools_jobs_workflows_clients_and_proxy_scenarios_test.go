@@ -716,12 +716,14 @@ func tjSSHArgs(target string, args ...string) []string {
 func tjPSQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 // tjRemoteScript is the PowerShell the remote Windows backend runs for u: in
-// its checkout, which must be at head, the same go test the local Windows
-// backend runs, with an inputs unit's dsh and scenario driver built there.
+// its checkout, which must be at head with no local modifications, the same go
+// test the local Windows backend runs, with an inputs unit's dsh and scenario
+// driver built there.
 func tjRemoteScript(repo, head string, u tjUnit, env []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "$ErrorActionPreference = 'Stop'\nSet-Location -LiteralPath %s\n", tjPSQuote(repo))
 	fmt.Fprintf(&b, "$h = (git rev-parse HEAD).Trim()\nif ($h -ne %s) { Write-Output \"the Windows backend's checkout is at $h, not %s\"; exit 3 }\n", tjPSQuote(head), head)
+	b.WriteString("$s = (git status --porcelain --untracked-files=all | Out-String).Trim()\nif ($LASTEXITCODE) { Write-Output \"git status failed in the Windows backend's checkout\"; exit 3 }\nif ($s) { Write-Output \"the Windows backend's checkout has local modifications:\"; Write-Output $s; exit 3 }\n")
 	b.WriteString("Set-Location src/harness\n$env:GOWORK = 'off'; $env:GOFLAGS = ''\n")
 	if u.inputs != "" {
 		b.WriteString("$b = Join-Path ([IO.Path]::GetTempPath()) ('s73-' + [guid]::NewGuid())\n")
@@ -1032,6 +1034,10 @@ func (w *tjWorld) runTwins() error {
 	if err != nil {
 		return err
 	}
+	tree, status, err := tjTree()
+	if err != nil {
+		return err
+	}
 	w.runs = map[string]*tjRun{}
 	var units []tjUnit
 	for _, id := range w.ids {
@@ -1084,7 +1090,10 @@ func (w *tjWorld) runTwins() error {
 		run := &tjRun{runID: "s73-inproc-" + backend + "-" + stamp}
 		run.evidence = filepath.Join(dir, acceptance.S39Stage+"-"+run.runID+".txt")
 		var b strings.Builder
-		fmt.Fprintf(&b, "command: go test (DH-S-39 in-process twins) --run %s\nrun: %s\ncommit: %s\nbackend: %s\n", run.runID, run.runID, head, backend)
+		fmt.Fprintf(&b, "command: go test (DH-S-39 in-process twins) --run %s\nrun: %s\ncommit: %s\ntree: %s\nbackend: %s\n", run.runID, run.runID, head, tree, backend)
+		for _, l := range status {
+			fmt.Fprintf(&b, "status: %s\n", l)
+		}
 		for _, id := range w.ids {
 			verdict := "pass"
 			var parts []string
@@ -1128,14 +1137,93 @@ func tjHead() (string, error) {
 	return strings.TrimSpace(string(head)), nil
 }
 
-// twinRecordsPass checks every backend's record: run id, this commit, checksum,
-// exit 0 and a "row: <id>: ...: pass" line per row.
+// tjTree is this checkout's working-tree state: "clean", or "dirty sha256:<hex>"
+// over its porcelain status and its diff against HEAD, with the status lines.
+// The local backends test the working tree, so a commit alone does not identify
+// the code they ran.
+func tjTree() (string, []string, error) {
+	repo, err := psRepoRoot()
+	if err != nil {
+		return "", nil, err
+	}
+	return tjTreeAt(repo)
+}
+
+func tjTreeAt(repo string) (string, []string, error) {
+	st, err := exec.Command("git", "-C", repo, "status", "--porcelain", "--untracked-files=all").Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("git status --porcelain: %w", err)
+	}
+	text := strings.TrimRight(strings.ReplaceAll(string(st), "\r\n", "\n"), "\n")
+	if text == "" {
+		return "clean", nil, nil
+	}
+	diff, err := exec.Command("git", "-C", repo, "diff", "--binary", "HEAD").Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("git diff HEAD: %w", err)
+	}
+	h := sha256.New()
+	h.Write(st)
+	h.Write(diff)
+	return "dirty sha256:" + hex.EncodeToString(h.Sum(nil)), strings.Split(text, "\n"), nil
+}
+
+// TestS73TreeIdentifiesUncommittedEdits: a commit alone is not the build
+// identity; two different uncommitted edits on one commit are dirty and
+// distinguishable, and only an unmodified checkout is clean.
+func TestS73TreeIdentifiesUncommittedEdits(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, "a.go"), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("package a\n")
+	git("add", "a.go")
+	git("commit", "-q", "-m", "a")
+	if tree, status, err := tjTreeAt(repo); err != nil || tree != "clean" || status != nil {
+		t.Fatalf("committed checkout: %q %q %v, want clean", tree, status, err)
+	}
+	write("package a // one\n")
+	one, status, err := tjTreeAt(repo)
+	if err != nil || !strings.HasPrefix(one, "dirty sha256:") || len(status) != 1 {
+		t.Fatalf("edited checkout: %q %q %v, want dirty with one status line", one, status, err)
+	}
+	write("package a // two\n")
+	if two, _, err := tjTreeAt(repo); err != nil || two == one || !strings.HasPrefix(two, "dirty sha256:") {
+		t.Fatalf("a different edit on the same commit: %q (first %q) %v, want a different dirty hash", two, one, err)
+	}
+	write("package a\n")
+	if err := os.WriteFile(filepath.Join(repo, "new.go"), []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if tree, _, err := tjTreeAt(repo); err != nil || tree == "clean" {
+		t.Fatalf("an untracked file: %q %v, want dirty", tree, err)
+	}
+}
+
+// twinRecordsPass checks every backend's record: run id, this commit, a clean
+// working tree (then and now), checksum, exit 0 and a "row: <id>: ...: pass"
+// line per row.
 func (w *tjWorld) twinRecordsPass(ids []string) error {
 	head, err := tjHead()
 	if err != nil {
 		return err
 	}
 	var errs []error
+	if tree, status, err := tjTree(); err != nil {
+		return err
+	} else if tree != "clean" {
+		errs = append(errs, fmt.Errorf("the checkout is not clean (%s), so commit %s does not identify the code tested:\n  %s", tree, head, strings.Join(status, "\n  ")))
+	}
 	for _, backend := range w.lanes {
 		run, ok := w.runs[backend]
 		if !ok {
@@ -1146,6 +1234,10 @@ func (w *tjWorld) twinRecordsPass(ids []string) error {
 		var bad []string
 		if !slices.Contains(lines, "run: "+run.runID) || !slices.Contains(lines, "commit: "+head) {
 			bad = append(bad, "the run id or commit "+head+" is not recorded")
+		}
+		if !slices.Contains(lines, "tree: clean") {
+			i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "tree: ") })
+			bad = append(bad, "the tested working tree was not clean: "+lines[max(i, 0)])
 		}
 		if body, sum, _ := strings.Cut(run.record, "sha256: "); sha256.Sum256([]byte(body)) != tjHex32(strings.TrimSpace(sum)) {
 			bad = append(bad, "the sha256 does not match")
