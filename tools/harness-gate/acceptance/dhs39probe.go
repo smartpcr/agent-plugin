@@ -133,7 +133,13 @@ func (p S39Probe) checkOwn(ctx context.Context, s Service) error {
 	case ServiceLibreOffice:
 		return p.program(ctx, firstSet(p.Getenv(SofficeEnv), "soffice"), nil, "soffice --version", func(out string) bool { return strings.Contains(out, "LibreOffice") }, "--version")
 	case ServicePythonRuntime:
-		return p.program(ctx, firstSet(p.Getenv(PythonEnv), "python3"), []string{"python"}, "python -m pip --version", func(out string) bool { return strings.HasPrefix(out, "pip ") }, "-m", "pip", "--version")
+		// A set DSH_PYTHON pins the interpreter: when it does not resolve the
+		// check fails rather than substituting whatever python is on PATH.
+		var alts []string
+		if strings.TrimSpace(p.Getenv(PythonEnv)) == "" {
+			alts = []string{"python"}
+		}
+		return p.program(ctx, firstSet(p.Getenv(PythonEnv), "python3"), alts, "python -m pip --version", func(out string) bool { return strings.HasPrefix(out, "pip ") }, "-m", "pip", "--version")
 	case ServiceCleanVM:
 		return p.cleanVM(ctx)
 	case ServiceMCPServers:
