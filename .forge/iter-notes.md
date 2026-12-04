@@ -1,23 +1,25 @@
-## Iteration 16 — Office rows per operator pin 2 (0c0e4709)
+## Iteration 17 — EXT approvals, MEDIA-2 store, MEDIA-3 workload, --no-open (e47466bd)
 
-- MEDIA-3: no persistent soffice needed (pin supersedes earlier note). Runner run timeout now 90s
-  (cold one-line conversion 44–50s on this host), hanging job 100000 rows so it outlasts 90s.
-- MEDIA-2 render route: scripted endpoint answers GET /models with an image-capable listing
-  (id = DSH_SCENARIO_MEDIA_MODEL); MEDIA layer sets llm.deepseek `listing: follow` and inserts
-  llm.catalogue with a deepseek-official entry carrying an image budget.
-- Office gate on 0c0e4709: files/gate-iter16.log (pid in .forge/waiting.json).
-- NEXT: read "office: LibreOffice failed" tail for MEDIA-2 pptx exit 1 (pin: likely sandbox) before
-  touching the deck; plumb sandbox enforcement (Partial/network) into office tool results
-  (soffice run Confinement -> Result -> tools report) — not started.
-- EXT-1/2/4 regression after the 82750afb readiness wait (2m closing-request timeouts) still open:
-  instrument start marks; if a mark never ends, end marks from bridge.publish per plugin or revert
-  the host wiring.
+- EXT runner (pin 3.1/4.1): extHost.turn now answers every approval asked during the turn with
+  allowed-once (boot3TurnPolling poll hook). 82750afb is NOT reverted (pin 4.1).
+- MEDIA-2: cpoMediaLayer mounts storage.attachments (render needs the store).
+- MEDIA-3: 50000 rows x 4 SUMPRODUCT column scans (100000 x 1 crashed soffice 0xC0000409 at ~86s).
+  Unverified whether this outlasts 90s without crashing; see gate-iter17.log.
+- Product (pin 3.4): boot/steps.go launcherOps merges host.launch {open:false} for `web --no-open`;
+  test TestWebNoOpenTurnsLaunchOpenOff (boot/replay_launcher_test.go).
+- Gate (MCP + Office subtests) on e47466bd: session files/gate-iter17.log; .forge/waiting.json.
+- Pre-existing failure (not mine, fails on stash): boot TestFiveProfilesRunAsProcessesAndExitCleanly/sdk.
 
-## Gate result on 0c0e4709 (files/gate-iter16.log, 418s, FAIL; MEDIA-1 pass)
-- MEDIA-2: image refusal GONE (route fix works). Now fails: "office_render: no attachment store is
-  mounted to keep page images" -> NEXT: mount storage.attachments (builtin AttachmentsName,
-  boot/builtin/storage.go:30) in cpoMediaLayer; first check the sdk profile does not already mount
-  it (duplicate id/provider). pptx exit-1 not reached yet in this run.
-- MEDIA-3: 100000 rows crashed soffice with exit 3221226505 (0xC0000409, fail-fast), not a hang.
-  NEXT: go back to 50000 rows (it hung before) and measure that it outlasts 90s, or make the hang
-  come from something else that cannot crash (e.g. a longer dependent chain split across sheets).
+NEXT (in order):
+1. Pin 3.3: in wire/plugin/host/bridge.go declare.Run, map jsonrpc.HasReason(err, jsonrpc.ReasonClosed)
+   (src/sdk/jsonrpc) to a tools.Error whose text carries plugin.ReasonConnectionClosed + "outcome
+   unknown". Test: no invoke helper exists in host tests; build one (registry Resolve + decl Run with
+   tools.Run{CallID, Agent}) and kill the stub mid-call (stubplugin Nested host tool that blocks +
+   ExitAfter). Then EXT-2 step (2) "no new ext2a process within 1m10s" — investigate restart.
+2. Pin 4.3: end the MCP start mark after Bridge.sync's swap/RegisterSet (not at fleet connected), with a
+   unit test delaying Bridge.loop.
+3. Pin 4.4: plugin_manager listing lacks "confinement" for the native plugin on Windows (EXT-1 step 4).
+4. MEDIA-2: pptx exit 1 / CSV no output — dump the host log's "office: LibreOffice failed" tails into
+   the runner failure (none appear in the gate log today) before touching the deck; partial-enforcement
+   reporting plumbing (soffice Confinement -> Result -> tools report).
+5. MEDIA no-soffice check only runs after rows pass (godog skips later steps).
