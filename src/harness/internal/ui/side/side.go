@@ -141,16 +141,35 @@ func (r *Registry) Claim(addr string) (Kind, bool) {
 }
 
 // Tab is one open side tab: its slot id, its kind and the address it shows.
+// Pane is 1 for a tab in the second pane, set on a drawn State from Layout.
 type Tab struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
 	Addr string `json:"addr,omitempty"`
+	Pane int    `json:"pane,omitempty"`
 }
 
-// State is the tabs one person has open in one session, in strip order.
-type State struct {
-	Tabs []Tab `json:"tabs,omitempty"`
+// Place is one tab's place in the layout: its pane, 0 or 1.
+type Place struct {
+	ID   string `json:"id"`
+	Pane int    `json:"pane,omitempty"`
 }
+
+// State is the tabs one person has open in one session, in strip order, and
+// their layout (ui-sidebar-workspace.md §6.2): Split shows the second pane,
+// Layout orders the tabs and names each one's pane. Layout also places tabs
+// that are not stored (a terminal's tab is host state).
+type State struct {
+	Tabs   []Tab   `json:"tabs,omitempty"`
+	Split  bool    `json:"split,omitempty"`
+	Layout []Place `json:"layout,omitempty"`
+}
+
+func (s State) clone() State {
+	return State{Tabs: slices.Clone(s.Tabs), Split: s.Split, Layout: slices.Clone(s.Layout)}
+}
+
+func (s State) empty() bool { return len(s.Tabs) == 0 && len(s.Layout) == 0 && !s.Split }
 
 // Tab is the open tab id.
 func (s State) Tab(id string) (Tab, bool) {
@@ -201,7 +220,7 @@ func (s *Store) Get(ctx context.Context, who access.Principal, sid session.ID) (
 	if s.ns == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return State{Tabs: slices.Clone(s.mem[key].Tabs)}, nil
+		return s.mem[key].clone(), nil
 	}
 	if err := s.ns.Fresh(ctx); err != nil {
 		return State{}, err
@@ -217,10 +236,14 @@ func (s *Store) change(ctx context.Context, who access.Principal, sid session.ID
 	if s.ns == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		st := State{Tabs: slices.Clone(s.mem[key].Tabs)}
+		st := s.mem[key].clone()
 		put, err := fn(&st)
 		if put && err == nil {
-			s.mem[key] = st
+			if st.empty() {
+				delete(s.mem, key)
+			} else {
+				s.mem[key] = st
+			}
 		}
 		return err
 	}
@@ -233,7 +256,7 @@ func (s *Store) change(ctx context.Context, who access.Principal, sid session.ID
 		if err != nil || !put {
 			return err
 		}
-		if len(st.Tabs) == 0 {
+		if st.empty() {
 			return tx.Delete(key)
 		}
 		return tx.Put(key, st)
@@ -338,16 +361,32 @@ func (s *Store) Sweep(ctx context.Context, gone func(context.Context, session.ID
 	return sids, s.Release(ctx, sids...)
 }
 
-// Close removes tab id and answers the state left and whether it was open.
+// Close removes tab id, and its place in the layout, and answers the state
+// left and whether a stored tab id was open. Closing the last tab of the
+// second pane unsplits the panel.
 func (s *Store) Close(ctx context.Context, who access.Principal, sid session.ID, id string) (State, bool, error) {
 	var out State
 	var found bool
 	err := s.change(ctx, who, sid, func(st *State) (bool, error) {
-		n := len(st.Tabs)
+		n, m := len(st.Tabs), len(st.Layout)
 		st.Tabs = slices.DeleteFunc(st.Tabs, func(t Tab) bool { return t.ID == id })
+		st.Layout = slices.DeleteFunc(st.Layout, func(p Place) bool { return p.ID == id })
 		found = len(st.Tabs) != n
-		out = State{Tabs: slices.Clone(st.Tabs)}
-		return found, nil
+		split := st.Split
+		if split && m != len(st.Layout) && !slices.ContainsFunc(st.Layout, func(p Place) bool { return p.Pane == 1 }) {
+			st.Split = false
+		}
+		out = st.clone()
+		return found || m != len(st.Layout) || split != st.Split, nil
 	})
 	return out, found, err
+}
+
+// SetLayout replaces who's layout in sid: split and the tabs' order and
+// panes. The caller checks that every place names an open tab once.
+func (s *Store) SetLayout(ctx context.Context, who access.Principal, sid session.ID, split bool, places []Place) error {
+	return s.change(ctx, who, sid, func(st *State) (bool, error) {
+		st.Split, st.Layout = split, slices.Clone(places)
+		return true, nil
+	})
 }

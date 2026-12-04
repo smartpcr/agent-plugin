@@ -1,6 +1,7 @@
 package side
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"html/template"
@@ -22,10 +23,11 @@ import (
 // The routes (ui-sidebar-workspace.md §6.2), all on the session; looking
 // never wakes it.
 const (
-	RouteShow  = "side.show"
-	RoutePage  = "side.page"
-	RouteOpen  = "side.open"
-	RouteClose = "side.close"
+	RouteShow   = "side.show"
+	RoutePage   = "side.page"
+	RouteOpen   = "side.open"
+	RouteClose  = "side.close"
+	RouteLayout = "side.layout"
 )
 
 // Surface is the side panel over a registry and a store.
@@ -41,26 +43,55 @@ func sessionPath(sid string) string { return "/sessions/" + url.PathEscape(sid) 
 func OpenPath(sid string) string { return sessionPath(sid) + "/side/tabs" }
 
 // Href is the session page with tab id selected in the side panel.
-func Href(sid, id string) string {
+func Href(sid, id string) string { return HrefPanes(sid, id, "") }
+
+// HrefPanes is the session page with tab id selected in the first pane and
+// id2 in the second; without id the panel is collapsed.
+func HrefPanes(sid, id, id2 string) string {
 	if id == "" {
 		return sessionPath(sid)
 	}
-	return sessionPath(sid) + "?side=" + url.QueryEscape(id)
+	q := "?side=" + url.QueryEscape(id)
+	if id2 != "" {
+		q += "&side2=" + url.QueryEscape(id2)
+	}
+	return sessionPath(sid) + q
 }
+
+// LayoutPath is where side.layout puts for session sid.
+func LayoutPath(sid string) string { return sessionPath(sid) + "/side/layout" }
 
 type tabLink struct {
-	ID, Label, Href, Pop, Close string
-	Current                     bool
-	PopLabel, CloseLabel        kit.Text
+	ID, Label, Href, Pop, Close, Target string
+	Current                             bool
+	PopLabel, CloseLabel                kit.Text
+	Move                                *layoutButton
 }
 
-type panelData struct {
-	Session     string
+// pane is one pane of the panel: its strip and the body of its selected tab.
+type pane struct {
+	N           int
+	BodyID      string
 	Tabs        []tabLink
 	Body        ui.SafeHTML
 	Empty, Gone bool
-	News        []newForm
-	Token       string
+}
+
+type panelData struct {
+	Session string
+	Split   bool
+	Panes   []pane
+	News    []newForm
+	Toggle  *layoutButton
+	Token   string
+}
+
+// layoutButton is a form that puts a whole layout to side.layout.
+type layoutButton struct {
+	Action, Token, Label string
+	Order, Second        []string
+	Split                bool
+	Side, Side2          string
 }
 
 // newForm is a kind's "new" button: a post to Action.
@@ -70,20 +101,28 @@ type fileBody struct{ Src, Name string }
 
 var (
 	set = template.Must(kit.Template("side").Parse(
-		`{{define "side/panel"}}<div class="side" id="side" data-session="{{.Session}}">` +
+		`{{define "side/panel"}}<div class="side{{if .Split}} side-split{{end}}" id="side" data-session="{{.Session}}">` +
+			`{{range .Panes}}<section class="side-pane" data-pane="{{.N}}">` +
 			`{{if .Tabs}}<nav class="side-strip" aria-label="{{t "side.title"}}"><ul role="list">{{range .Tabs}}` +
 			`<li class="side-tab" data-tab="{{.ID}}"><a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>` +
 			`<a class="side-popout" href="{{.Pop}}" target="_blank" rel="noopener" aria-label="{{template "kit/text" .PopLabel}}">&#8599;</a>` +
-			`<button type="button" class="side-close" hx-delete="{{.Close}}" hx-target="#side-body" hx-swap="innerHTML" aria-label="{{template "kit/text" .CloseLabel}}">&#215;</button></li>` +
+			`<button type="button" class="side-close" hx-delete="{{.Close}}" hx-target="#{{.Target}}" hx-swap="innerHTML" aria-label="{{template "kit/text" .CloseLabel}}">&#215;</button>` +
+			`{{with .Move}}{{template "side/layout" .}}{{end}}</li>` +
 			`{{end}}</ul></nav>{{end}}` +
-			`{{range .News}}<form class="side-new" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{$.Token}}"><button type="submit">{{.Label}}</button></form>{{end}}` +
-			`<div class="side-body" id="side-body">` +
+			`<div class="side-body" id="{{.BodyID}}">` +
 			`{{if .Empty}}<p class="side-empty">{{t "side.empty"}}</p>{{else if .Gone}}<p class="side-gone">{{t "side.gone"}}</p>{{else}}{{.Body.HTML}}{{end}}` +
-			`</div></div>{{end}}` +
+			`</div></section>{{end}}` +
+			`{{range .News}}<form class="side-new" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{$.Token}}"><button type="submit">{{.Label}}</button></form>{{end}}` +
+			`{{with .Toggle}}{{template "side/layout" .}}{{end}}` +
+			`</div>{{end}}` +
+			`{{define "side/layout"}}<form class="side-layout" hx-put="{{.Action}}"><input type="hidden" name="_token" value="{{.Token}}">` +
+			`{{range .Order}}<input type="hidden" name="order" value="{{.}}">{{end}}{{range .Second}}<input type="hidden" name="second" value="{{.}}">{{end}}` +
+			`<input type="hidden" name="split" value="{{.Split}}"><input type="hidden" name="side" value="{{.Side}}"><input type="hidden" name="side2" value="{{.Side2}}">` +
+			`<button type="submit">{{.Label}}</button></form>{{end}}` +
 			`{{define "side/file"}}<div class="side-file" hx-get="{{.Src}}" hx-trigger="load" hx-swap="innerHTML"><a href="{{.Src}}">{{.Name}}</a></div>{{end}}` +
 			`{{define "side/show"}}{{.Body.HTML}}{{end}}` +
 			`{{define "side/busy"}}<div class="side-busy" role="alertdialog" aria-labelledby="side-busy-text"><p id="side-busy-text">{{t "side.busy" .Label}}</p>` +
-			`<button type="button" class="side-busy-close" hx-delete="{{.Close}}" hx-target="#side-body" hx-swap="innerHTML">{{t "side.busy.close"}}</button>` +
+			`<button type="button" class="side-busy-close" hx-delete="{{.Close}}" hx-target="closest .side-body" hx-swap="innerHTML">{{t "side.busy.close"}}</button>` +
 			` <a class="side-busy-keep" href="{{.Keep}}">{{t "side.busy.keep"}}</a></div>{{end}}` +
 			`{{define "side/page"}}<div class="side side-page">{{.Body.HTML}}</div>{{end}}`))
 	panelView = ui.Register[panelData]("side/panel", set)
@@ -144,7 +183,71 @@ func (s Surface) State(ctx context.Context, who access.Principal, sid session.ID
 			}
 		}
 	}
-	return st, nil
+	return arrange(st), nil
+}
+
+// arrange orders st's tabs by its Layout and gives each its pane; a tab the
+// layout does not place goes after the placed ones, in the first pane.
+func arrange(st State) State {
+	at := make(map[string]int, len(st.Layout))
+	for i, p := range st.Layout {
+		at[p.ID] = i
+	}
+	rank := func(t Tab) int {
+		if i, ok := at[t.ID]; ok {
+			return i
+		}
+		return len(st.Layout)
+	}
+	slices.SortStableFunc(st.Tabs, func(a, b Tab) int { return cmp.Compare(rank(a), rank(b)) })
+	for i := range st.Tabs {
+		if j, ok := at[st.Tabs[i].ID]; ok {
+			st.Tabs[i].Pane = st.Layout[j].Pane
+		}
+	}
+	return st
+}
+
+// paneOf is the pane t is drawn in: its own when split, else the first.
+func paneOf(st State, t Tab) int {
+	if st.Split {
+		return t.Pane
+	}
+	return 0
+}
+
+// selection is the tab each pane shows for ?side=id&side2=id2: id when it is
+// in the first pane (or gone), id2 when it is in the second, else the pane's
+// first tab. An id in the second pane selects it there.
+func selection(st State, id, id2 string) [2]string {
+	in := func(x string, p int) bool {
+		t, ok := st.Tab(x)
+		return ok && paneOf(st, t) == p
+	}
+	first := func(p int) string {
+		for _, t := range st.Tabs {
+			if paneOf(st, t) == p {
+				return t.ID
+			}
+		}
+		return ""
+	}
+	if in(id, 1) {
+		if id2 == "" {
+			id2 = id
+		}
+		id = ""
+	}
+	if id == "" {
+		id = first(0)
+	}
+	if !st.Split {
+		return [2]string{id, ""}
+	}
+	if !in(id2, 1) {
+		id2 = first(1)
+	}
+	return [2]string{id, id2}
 }
 
 // label is a tab's strip label: a feature kind's title and id, a file's name.
@@ -159,31 +262,83 @@ func (s Surface) label(rq ui.Req, t Tab) string {
 	return t.Kind
 }
 
-// Panel draws the strip of who's tabs in sid and the body of tab id: the
-// empty state with no tab, a "closed" notice for a tab or kind that is gone.
+// Panel draws who's tabs in sid: the strip and selected body of each pane
+// (two when split, ?side=id&side2=), the start page in a pane with no tab, a
+// "closed" notice for a tab or kind that is gone, and the layout controls.
 func (s Surface) Panel(ctx context.Context, rq ui.Req, sid, id string) (ui.SafeHTML, error) {
 	st, err := s.State(ctx, principal(rq), session.ID(sid))
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
-	d := panelData{Session: sid, Empty: len(st.Tabs) == 0, Token: rq.FormToken}
+	sel := selection(st, id, rq.Side2)
+	d := panelData{Session: sid, Split: st.Split, Token: rq.FormToken}
 	for _, k := range s.Kinds.All() {
 		if k.New != nil {
 			d.News = append(d.News, newForm{Action: k.New(sid), Label: rq.T(k.NewLabel)})
 		}
 	}
+	var order, second []string
 	for _, t := range st.Tabs {
-		label := s.label(rq, t)
-		d.Tabs = append(d.Tabs, tabLink{ID: t.ID, Label: label, Current: t.ID == id, Href: Href(sid, t.ID),
-			Pop: sessionPath(sid) + "/side/" + url.PathEscape(t.ID), Close: sessionPath(sid) + "/side/tabs/" + url.PathEscape(t.ID),
-			PopLabel: kit.Msg(msg.SidePopOut, label), CloseLabel: kit.Msg(msg.SideClose, label)})
-	}
-	if !d.Empty {
-		body, ok, err := s.body(ctx, rq, sid, st, id)
-		if err != nil {
-			return ui.SafeHTML{}, err
+		order = append(order, t.ID)
+		if t.Pane == 1 {
+			second = append(second, t.ID)
 		}
-		d.Body, d.Gone = body, !ok
+	}
+	layout := func(label string, split bool, second []string, side, side2 string) *layoutButton {
+		return &layoutButton{Action: LayoutPath(sid), Token: rq.FormToken, Label: label, Order: order,
+			Second: second, Split: split, Side: side, Side2: side2}
+	}
+	if len(st.Tabs) > 0 {
+		if st.Split {
+			d.Toggle = layout(rq.T(msg.SideUnsplit), false, second, sel[0], "")
+		} else {
+			d.Toggle = layout(rq.T(msg.SideSplit), true, second, sel[0], "")
+		}
+	}
+	panes := 1
+	if st.Split {
+		panes = 2
+	}
+	for p := range panes {
+		pn := pane{N: p, BodyID: "side-body"}
+		if p == 1 {
+			pn.BodyID = "side-body2"
+		}
+		for _, t := range st.Tabs {
+			if paneOf(st, t) != p {
+				continue
+			}
+			label := s.label(rq, t)
+			link := tabLink{ID: t.ID, Label: label, Current: t.ID == sel[p], Href: HrefPanes(sid, t.ID, sel[1]),
+				Pop: sessionPath(sid) + "/side/" + url.PathEscape(t.ID), Close: sessionPath(sid) + "/side/tabs/" + url.PathEscape(t.ID),
+				Target: pn.BodyID, PopLabel: kit.Msg(msg.SidePopOut, label), CloseLabel: kit.Msg(msg.SideClose, label)}
+			if p == 1 {
+				link.Href = HrefPanes(sid, cmp.Or(sel[0], t.ID), t.ID)
+			}
+			if st.Split {
+				moved := slices.DeleteFunc(slices.Clone(second), func(x string) bool { return x == t.ID })
+				side, side2 := sel[0], t.ID // a selected tab stays selected in its new pane
+				if p == 1 {
+					side, side2 = t.ID, sel[1]
+					if side2 == t.ID {
+						side2 = ""
+					}
+				} else {
+					moved = append(moved, t.ID)
+				}
+				link.Move = layout(rq.T(msg.SideMove, label), true, moved, side, side2)
+			}
+			pn.Tabs = append(pn.Tabs, link)
+		}
+		pn.Empty = len(pn.Tabs) == 0
+		if !pn.Empty {
+			body, ok, err := s.body(ctx, rq, sid, st, sel[p])
+			if err != nil {
+				return ui.SafeHTML{}, err
+			}
+			pn.Body, pn.Gone = body, !ok
+		}
+		d.Panes = append(d.Panes, pn)
 	}
 	return panelView.HTML(rq, d)
 }
@@ -236,7 +391,18 @@ type openForm struct {
 	Kind string `json:"kind,omitempty"`
 }
 
-// Routes are side.show, side.page, side.open and side.close.
+// layoutForm is the whole placement side.layout puts: every placed tab id in
+// order, those of the second pane, whether the panel is split, and the
+// selection to go back to.
+type layoutForm struct {
+	Order  []string `json:"order,omitempty"`
+	Second []string `json:"second,omitempty"`
+	Split  bool     `json:"split,omitempty"`
+	Side   string   `json:"side,omitempty"`
+	Side2  string   `json:"side2,omitempty"`
+}
+
+// Routes are side.show, side.page, side.open, side.close and side.layout.
 func (s Surface) Routes() []web.Route {
 	sid := access.On(access.Session("sid"))
 	tab := access.On(access.Session("sid"), access.Opaque("tab"))
@@ -245,7 +411,43 @@ func (s Surface) Routes() []web.Route {
 		{Name: RoutePage, Method: http.MethodGet, Pattern: "/sessions/{sid}/side/{tab}", Kind: web.Page, Access: tab, Handle: s.page},
 		{Name: RouteOpen, Method: http.MethodPost, Pattern: "/sessions/{sid}/side/tabs", Kind: web.Action, Access: sid, Form: &openForm{}, Handle: s.open},
 		{Name: RouteClose, Method: http.MethodDelete, Pattern: "/sessions/{sid}/side/tabs/{tab}", Kind: web.Action, Access: tab, Handle: s.close},
+		{Name: RouteLayout, Method: http.MethodPut, Pattern: "/sessions/{sid}/side/layout", Kind: web.Action, Access: sid, Form: &layoutForm{}, Handle: s.layout},
 	}
+}
+
+// layout stores the placement; an id that is not an open tab, one placed
+// twice, or a second-pane id not in the order is refused.
+func (s Surface) layout(rq *web.Request) web.Response {
+	f, bad := web.FormAs[*layoutForm](rq)
+	if bad != nil {
+		return bad
+	}
+	sid := rq.Session("sid")
+	st, err := s.State(rq.Context(), rq.Principal(), session.ID(sid))
+	if err != nil {
+		return s.fail(rq, err)
+	}
+	refused := &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest}
+	places := make([]Place, 0, len(f.Order))
+	for i, id := range f.Order {
+		if _, ok := st.Tab(id); !ok || slices.Contains(f.Order[:i], id) {
+			return refused
+		}
+		p := Place{ID: id}
+		if slices.Contains(f.Second, id) {
+			p.Pane = 1
+		}
+		places = append(places, p)
+	}
+	for _, id := range f.Second {
+		if !slices.Contains(f.Order, id) {
+			return refused
+		}
+	}
+	if err := s.Tabs.SetLayout(rq.Context(), rq.Principal(), session.ID(sid), f.Split, places); err != nil {
+		return s.fail(rq, err)
+	}
+	return web.Go(HrefPanes(sid, f.Side, f.Side2))
 }
 
 func (s Surface) fail(rq *web.Request, err error) web.Response {
@@ -342,22 +544,33 @@ func (s Surface) close(rq *web.Request) web.Response {
 		}
 	}
 	left := State{Tabs: slices.DeleteFunc(slices.Clone(before.Tabs), func(x Tab) bool { return x.ID == id })}
-	if !known || k.Tabs == nil {
-		if _, _, err := s.Tabs.Close(rq.Context(), who, session.ID(sid), id); err != nil {
-			return s.fail(rq, err)
+	if _, _, err := s.Tabs.Close(rq.Context(), who, session.ID(sid), id); err != nil {
+		return s.fail(rq, err)
+	}
+	// The other pane keeps what the page showed (htmx names the page).
+	cur := [2]string{}
+	if page, err := url.Parse(rq.Header("HX-Current-URL")); err == nil {
+		cur = [2]string{page.Query().Get("side"), page.Query().Get("side2")}
+	}
+	p := paneOf(before, t)
+	if cur[p] == id || cur[p] == "" {
+		cur[p] = ""
+		for _, x := range before.Tabs {
+			if x.ID == id {
+				break
+			}
+			if paneOf(before, x) == p {
+				cur[p] = x.ID
+			}
+		}
+		if i := slices.IndexFunc(left.Tabs, func(x Tab) bool { return paneOf(before, x) == p }); cur[p] == "" && i >= 0 {
+			cur[p] = left.Tabs[i].ID
 		}
 	}
-	next := ""
-	for _, t := range before.Tabs {
-		if t.ID == id {
-			break
-		}
-		next = t.ID
+	if cur[0] == "" {
+		cur = [2]string{cur[1], ""}
 	}
-	if next == "" && len(left.Tabs) > 0 {
-		next = left.Tabs[0].ID
-	}
-	return web.Go(Href(sid, next))
+	return web.Go(HrefPanes(sid, cur[0], cur[1]))
 }
 
 // confirmed is a close repeated with confirm=1, after the busy question.

@@ -211,53 +211,9 @@ func (sessions) Resolve(_ context.Context, _ access.From, v string) ([]access.Re
 // same tab alone; side.close selects the tab before; a tab whose kind left is
 // drawn as closed; an address no kind claims is refused.
 func TestSurfaceRoutesAndAside(t *testing.T) {
-	const origin = "http://dsh.test"
-	root, sh := testkit.Tree(t), shell.New()
+	root, do, open, aside, _ := mount(t)
 	me := peer{owner}
-	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{},
-		Peer: func(*http.Request) (listen.Peer, bool) { return me, true }})
-	for _, err := range []error{
-		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
-		func() error { _, err := web.Key.Provide(root, routes); return err }(),
-		func() error {
-			_, err := kv.DBKey.Provide(root, kv.DB(openDB(t, filepath.Join(t.TempDir(), "storage.db"))))
-			return err
-		}(),
-		sh.Declare(root, shell.Region{Name: shell.RegionAside, Kind: shell.Keyed}),
-	} {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	f, err := root.Use(side.Component, cordis.None{})
-	if err == nil {
-		err = f.Wait()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	do := func(method, target string, form url.Values) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, origin+target, strings.NewReader(form.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Origin", origin)
-		req.Header.Set("X-DSH-Token", me.FormToken())
-		req.Header.Set("Accept-Language", "en")
-		rec := httptest.NewRecorder()
-		routes.ServeHTTP(rec, req)
-		return rec
-	}
-	open := func(addr, kind string) *httptest.ResponseRecorder {
-		v := url.Values{"_token": {me.FormToken()}, "addr": {addr}}
-		if kind != "" {
-			v.Set("kind", kind)
-		}
-		return do(http.MethodPost, "/sessions/s1/side/tabs", v)
-	}
 	rq := ui.Req{Lang: "en", Principal: ui.Principal{Kind: owner.Kind, ID: owner.ID}}
-	aside := func(who ui.Req, key string) string {
-		return sh.RenderRegion(bg, who, shell.RegionAside, shell.Scope{Session: "s1", Key: key}, ui.SafeHTML{}).String()
-	}
-
 	if body := aside(rq, "t1"); !strings.Contains(body, "Nothing sits beside the conversation yet") || strings.Contains(body, "side-strip") {
 		t.Errorf("with no tab the panel is not the empty state:\n%s", body)
 	}
@@ -366,4 +322,132 @@ func TestSurfaceRoutesAndAside(t *testing.T) {
 	if body := aside(rq, "t1"); strings.Contains(body, "side-strip") {
 		t.Errorf("tabs remain after closing all:\n%s", body)
 	}
+}
+
+// side.layout (ui-sidebar-workspace.md §6.2) stores the order, each tab's pane
+// and the split for another process too; ?side=&side2= select a tab in each
+// pane; an unknown, repeated or unordered id is refused; closing the second
+// pane's last tab unsplits and keeps the first pane's selection.
+func TestLayout(t *testing.T) {
+	_, do, open, aside, path := mount(t)
+	me := peer{owner}
+	rq := ui.Req{Lang: "en", Principal: ui.Principal{Kind: owner.Kind, ID: owner.ID}, FormToken: me.FormToken()}
+	for _, a := range []string{"a.md", "b.md", "c.md"} {
+		if rec := open(a, ""); rec.Code != http.StatusSeeOther {
+			t.Fatalf("open %s: %d", a, rec.Code)
+		}
+	}
+	if body := aside(rq, "t1"); strings.Count(body, `class="side-pane"`) != 1 || !strings.Contains(body, ">Split the side panel</button>") {
+		t.Fatalf("an unsplit panel is not one pane with a split button:\n%s", body)
+	}
+	put := func(v url.Values) *httptest.ResponseRecorder {
+		v.Set("_token", me.FormToken())
+		return do(http.MethodPut, "/sessions/s1/side/layout", v)
+	}
+	for name, v := range map[string]url.Values{
+		"unknown id":   {"order": {"t1", "t9"}},
+		"repeated id":  {"order": {"t1", "t1"}},
+		"second alone": {"order": {"t1"}, "second": {"t2"}},
+	} {
+		if rec := put(v); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: %d, want 422", name, rec.Code)
+		}
+	}
+	rec := put(url.Values{"order": {"t3", "t1", "t2"}, "second": {"t2"}, "split": {"true"}, "side": {"t1"}, "side2": {"t2"}})
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || loc != "/sessions/s1?side=t1&side2=t2" {
+		t.Fatalf("layout: %d to %q %s", rec.Code, loc, rec.Body)
+	}
+	other, err := side.Open(bg, openDB(t, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := other.Get(bg, owner, "s1"); err != nil || !st.Split ||
+		!slices.Equal(st.Layout, []side.Place{{ID: "t3"}, {ID: "t1"}, {ID: "t2", Pane: 1}}) {
+		t.Fatalf("another process reads %+v %v", st, err)
+	}
+	rq.Side2 = "t2"
+	body := aside(rq, "t1")
+	first, second, ok := strings.Cut(body, `data-pane="1"`)
+	if !ok || strings.Index(first, `data-tab="t3"`) > strings.Index(first, `data-tab="t1"`) || strings.Contains(first, `data-tab="t2"`) ||
+		!strings.Contains(first, `aria-current="page">a.md`) || !strings.Contains(second, `aria-current="page">b.md`) ||
+		!strings.Contains(second, `id="side-body2"`) || !strings.Contains(second, `hx-target="#side-body2"`) {
+		t.Fatalf("the split panel is not t3, t1 | t2 with t1 and t2 selected:\n%s", body)
+	}
+	for _, want := range []string{`href="/sessions/s1?side=t3&amp;side2=t2"`, `href="/sessions/s1?side=t1&amp;side2=t2"`,
+		`>Move a.md to the other pane</button>`, `>Show one pane</button>`, `hx-put="/sessions/s1/side/layout"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the split panel lacks %q:\n%s", want, body)
+		}
+	}
+	rq.Side2 = ""
+	if body := aside(rq, "t2"); !strings.Contains(body, `aria-current="page">b.md`) || strings.Count(body, "aria-current") != 2 {
+		t.Errorf("?side= naming a second-pane tab does not select it there:\n%s", body)
+	}
+	rec = do(http.MethodDelete, "/sessions/s1/side/tabs/t2", nil, "HX-Current-URL", "http://dsh.test/sessions/s1?side=t1&side2=t2")
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || loc != "/sessions/s1?side=t1" {
+		t.Fatalf("close the second pane's tab: %d to %q", rec.Code, loc)
+	}
+	if st, _ := other.Get(bg, owner, "s1"); st.Split || !slices.Equal(st.Layout, []side.Place{{ID: "t3"}, {ID: "t1"}}) {
+		t.Errorf("after the close the layout is %+v", st)
+	}
+	if body := aside(rq, "t1"); strings.Count(body, `class="side-pane"`) != 1 || strings.Index(body, `data-tab="t3"`) > strings.Index(body, `data-tab="t1"`) {
+		t.Errorf("the panel is not one pane in the stored order:\n%s", body)
+	}
+}
+
+// mount is ui.side on a shell, host.web and storage.db at path: do sends a
+// request as the owner, open posts side.open, aside draws the keyed aside.
+func mount(t *testing.T) (root *cordis.Context, do func(method, target string, form url.Values, header ...string) *httptest.ResponseRecorder,
+	open func(addr, kind string) *httptest.ResponseRecorder, aside func(who ui.Req, key string) string, path string) {
+	t.Helper()
+	const origin = "http://dsh.test"
+	path = filepath.Join(t.TempDir(), "storage.db")
+	root, sh := testkit.Tree(t), shell.New()
+	me := peer{owner}
+	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{},
+		Peer: func(*http.Request) (listen.Peer, bool) { return me, true }})
+	for _, err := range []error{
+		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
+		func() error { _, err := web.Key.Provide(root, routes); return err }(),
+		func() error {
+			_, err := kv.DBKey.Provide(root, kv.DB(openDB(t, path)))
+			return err
+		}(),
+		sh.Declare(root, shell.Region{Name: shell.RegionAside, Kind: shell.Keyed}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := root.Use(side.Component, cordis.None{})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	do = func(method, target string, form url.Values, header ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, origin+target, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", origin)
+		req.Header.Set("X-DSH-Token", me.FormToken())
+		req.Header.Set("Accept-Language", "en")
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		return rec
+	}
+	open = func(addr, kind string) *httptest.ResponseRecorder {
+		v := url.Values{"_token": {me.FormToken()}, "addr": {addr}}
+		if kind != "" {
+			v.Set("kind", kind)
+		}
+		return do(http.MethodPost, "/sessions/s1/side/tabs", v)
+	}
+	aside = func(who ui.Req, key string) string {
+		return sh.RenderRegion(bg, who, shell.RegionAside, shell.Scope{Session: "s1", Key: key}, ui.SafeHTML{}).String()
+	}
+	return root, do, open, aside, path
 }

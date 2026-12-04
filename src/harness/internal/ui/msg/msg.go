@@ -380,6 +380,9 @@ const (
 	SideBusy     Key = "side.busy"
 	SideBusyGo   Key = "side.busy.close"
 	SideBusyKeep Key = "side.busy.keep"
+	SideSplit    Key = "side.split"
+	SideUnsplit  Key = "side.unsplit"
+	SideMove     Key = "side.move"
 	SideKindFile Key = "side.kind.file"
 
 	// The terminal side tab (ui/term, DH-D-UISIDE-7).
@@ -665,7 +668,7 @@ var keys = []Key{
 	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
 	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
-	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideKindFile,
+	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile,
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,

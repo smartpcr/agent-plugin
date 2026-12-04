@@ -26,22 +26,31 @@ DH-S-42 is **not** `built`, and `test/harness/acceptance-index.yaml` does not ma
 | Step | Deliverable | State |
 | --- | --- | --- |
 | vendor | xterm 6.0.0 and addon-fit 0.11.0 under `internal/ui/vendor/files/xterm`, byte-identical to the registry tarballs; `Family(FamilyXterm)` keeps xterm out of the main import map | built |
-| 42.3 | `internal/ui/side`: kind registry, per-person tabs in kv `ui-side` (a second process reads them fresh), `?side=`, strip, pop-out, open/close routes; roster kinds (`Kind.Tabs`) whose tabs are not stored; ask-first close of a busy tab (`Kind.Busy`); release of a deleted session's tabs for every person (sweep at start and every minute) | partly built: no `side.layout` (`?side2=`, pane/order/split), no live push of side state to open pages |
+| 42.3 | `internal/ui/side`: kind registry, per-person tabs in kv `ui-side` (a second process reads them fresh), `?side=`, strip, pop-out, open/close routes; roster kinds (`Kind.Tabs`) whose tabs are not stored; ask-first close of a busy tab (`Kind.Busy`); release of a deleted session's tabs for every person (sweep at start and every minute); `side.layout` (`PUT /sessions/{sid}/side/layout`: order, pane of each tab, split; unknown, repeated or unordered ids refused with 422) and `?side=<tab>&side2=<tab>` drawing two panes, with split, unsplit and move-to-other-pane controls | partly built: no live push of side state to open pages |
 | 42.6 | `internal/ui/term`: framed `<dsh-terminal>` island (fit, resize message, reconnect, snapshot on attach, host-answered queries muted in the viewer, sizes clamped to `proc.MaxSide`); `term:<id>` tabs are the owner's userterm roster; closing a non-idle terminal asks first | partly built: no read-only state or host-size following for an earlier viewer, no agent-terminal mark (agent terminals are not in the userterm roster) |
 | 42.7 | `internal/ui/sessionpanel`: facts, regions, docking preference; no "open in" control (the test checks that `/panel/open-in` answers 404) | partly built: entry choices (`nav.hidden`, `side.hidden`, More menus) are not built |
 | 42.8 | batch `42.8` in `tools/harness-gate/guarded/batch.go` (`TestBatchOfDHS42`) | registered only: there is no `//dsh:scenario DH-E-UISIDE-1` or `DH-E-UIKIT-4` binding yet, so the runner refuses the batch |
 
 ## Checks run
 
+Passing targeted checks:
+
 | Check | Command | Result |
 | --- | --- | --- |
 | Terminal in a real browser: new terminal, fit, muted queries, typed command, reload restores the screen, close (confirmed when asked) ends it | `go -C src/harness test -tags scenario -run '^TestLaneTerminalSurvivesReload$' ./internal/testkit/web/` (local Chrome) | passed |
-| Side store, routes, sweep across connections and persons | `go -C src/harness test -race ./internal/ui/side` | passed |
+| Side store, routes, sweep, layout (`TestLayout`: two connections, 422 refusals, two panes, close unsplits) | `go -C src/harness test -race ./internal/ui/side` | passed (coverage 83.6%) |
 | Terminal tabs from the roster, busy confirm, owner only | `go -C src/harness test -race ./internal/ui/term` | passed |
-| Packages around them | `go -C src/harness test ./internal/ui/shell ./internal/ui/msg ./internal/ui/preview ./internal/ui/sessionpanel ./internal/ui/vendor ./internal/ui/composer ./internal/host/userterm ./internal/host/routes/terminals ./internal/world/terminal` | passed |
-| Catalogue, composed and census goldens | `go -C src/harness test ./internal/boot/builtin -run 'Catalog\|Composed\|Census'` | passed |
+| Packages around them | `go -C src/harness test ./internal/ui/shell ./internal/ui/msg ./internal/ui/preview ./internal/ui/sessionpanel ./internal/ui/vendor ./internal/ui/composer ./internal/host/web ./internal/host/userterm ./internal/host/routes/terminals ./internal/world/terminal` | passed |
+| Catalogue golden (`catalog.golden`) | `go -C src/harness test ./internal/boot/catalog -run '^TestCatalogListsComponentsByName$'` | passed |
+| Composed golden (`composed.golden`) | `go -C src/harness test ./internal/boot/profile -run '^(TestAdminCompositionIsOffline\|TestWebProfileHasNoGallery)$'` and `go -C src/harness test ./internal/ui/product` | passed |
 | Batch registration | `GOWORK=off go -C tools/harness-gate test ./guarded -run '^TestBatchOfDHS42$'` | passed |
 
+Blocked baseline checks (they fail before this stage's changes too, so they prove nothing about it either way):
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Egress census (`census.golden`) | `go -C src/harness test ./internal/archtest -run '^TestEgressCensus$'` | fails: five pre-existing omissions (`tools/endpoint`, `tools/scriptwire`, `ui/modelpicker`, `ui/nav`, `ui/transcript`), none in a package this stage adds; `ui/side`, `ui/term` and `ui/sessionpanel` are not reported |
+| Whole catalog package | `go -C src/harness test ./internal/boot/catalog` | fails in `TestSourceRules` (pre-existing) |
 ## Scenarios
 
 | Scenario | Venue | Result |
