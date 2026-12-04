@@ -51,9 +51,12 @@ const (
 	// mediaStopLadder bounds the engine's stop of a run past its deadline or
 	// cancelled: the interrupt, the grace and the kill of the process tree.
 	mediaStopLadder = 30 * time.Second
-	// media3Rows sizes the large workbook: each row's formula reads the whole
-	// column, so recalculating it is quadratic and far beyond media3Timeout.
-	media3Rows = 100000
+	// media3Rows sizes the large workbook: each row's formula scans the whole
+	// column media3Scans times, so recalculating it is quadratic and far beyond
+	// media3Timeout. 100000 rows of one scan crashed LibreOffice 26.8.3 (exit
+	// 0xC0000409) before the timeout, so the work is in scans, not rows.
+	media3Rows  = 50000
+	media3Scans = 4
 )
 
 // mediaEngine is the engine named at the end of each Office result text.
@@ -427,12 +430,16 @@ const mediaStale = `<row r="1"><c r="A1"><v>2</v></c></row><row r="2"><c r="A2">
 var mediaStaleCSV = []string{"2", "3", "7"}
 
 // writeLargeXLSX writes the large workbook: media3Rows values and, beside
-// each, a formula counting the whole column's values above it.
+// each, a formula counting the whole column's values against it media3Scans times.
 func writeLargeXLSX(t *testing.T, path string) {
 	t.Helper()
 	var rows strings.Builder
 	for i := 1; i <= media3Rows; i++ {
-		fmt.Fprintf(&rows, `<row r="%d"><c r="A%d"><v>%d</v></c><c r="B%d"><f>SUMPRODUCT((A$1:A$%d&gt;A%d)*1)</f><v>0</v></c></row>`, i, i, (i*7919)%media3Rows, i, media3Rows, i)
+		scans := make([]string, media3Scans)
+		for k := range scans {
+			scans[k] = fmt.Sprintf(`SUMPRODUCT((A$1:A$%d&gt;A%d-%d)*1)`, media3Rows, i, k)
+		}
+		fmt.Fprintf(&rows, `<row r="%d"><c r="A%d"><v>%d</v></c><c r="B%d"><f>%s</f><v>0</v></c></row>`, i, i, (i*7919)%media3Rows, i, strings.Join(scans, "+"))
 	}
 	writeXLSX(t, path, rows.String())
 }

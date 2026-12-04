@@ -246,13 +246,15 @@ const cpoExtLayer = `- insert:
 // holds no tool (core.yml), so the layer gives it the skill tool and the Office
 // tools, which office.active declares once the office skill loads. The runners
 // create sessions with a permissionMode, so the layer opts wire.sdk into presets.
-// office_render returns page images, so the route must accept image input: the
+// office_render returns page images, so the route must accept image input and
+// an attachment store must keep the pages: the
 // route follows the endpoint's model listing (which declares the model's image
 // input) and the catalogue gives the route's entry an image budget.
 const cpoMediaLayer = `- insert:
     - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extauth", listing: follow}}
     - {id: secrets, name: human.secrets}
     - {id: permissions, name: permission.presets}
+    - {id: attachments, name: storage.attachments}
     - id: catalogue
       name: llm.catalogue
       config:

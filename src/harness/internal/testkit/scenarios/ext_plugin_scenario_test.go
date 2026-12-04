@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -322,10 +323,29 @@ func (e *extHost) dsh(step string, args ...string) dshRun {
 }
 
 // turn runs one scripted turn and returns each call's result text by tool name.
+// Plugin tools have unknown effects, so the default policy asks before each
+// call (extensions.md): every approval asked during the turn is answered
+// allowed-once, as an operator at the session would.
 func (e *extHost) turn(calls ...scriptedCall) map[string]string {
 	e.t.Helper()
 	e.turns++
-	out := boot3Turn(e.t, e.c, e.m, "/sessions/"+url.PathEscape(e.session), "ext"+strconv.Itoa(e.turns), calls...)
+	answered := map[string]bool{}
+	for _, ev := range ofType(storedHistory(e.t, e.s, e.s.Home, e.session), "approval/asked") {
+		var a connectAsked
+		if json.Unmarshal(ev.Data, &a) == nil {
+			answered[a.ID] = true
+		}
+	}
+	answer := func() {
+		hist := storedHistory(e.t, e.s, e.s.Home, e.session)
+		for _, a := range connectPending(ofType(hist, "approval/asked"), ofType(hist, "approval/decided"), answered) {
+			answered[a.ID] = true
+			if code, body := e.c.send(http.MethodPost, "/interactions/"+url.PathEscape(a.ID), url.Values{"outcome": {"allowed-once"}}, "application/json"); code/100 != 2 {
+				e.t.Errorf("answering approval %s (%s) answered %d: %s", a.ID, a.Tool, code, body)
+			}
+		}
+	}
+	out := boot3TurnPolling(e.t, e.c, e.m, "/sessions/"+url.PathEscape(e.session), "ext"+strconv.Itoa(e.turns), answer, calls...)
 	for k, v := range out {
 		out[k] = extPlain(v)
 	}
