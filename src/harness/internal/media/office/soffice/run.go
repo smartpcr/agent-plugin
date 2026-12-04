@@ -80,8 +80,8 @@ func (e *Engine) Convert(ctx context.Context, in, out string, f office.Format, s
 	}
 	if f == office.FormatCSV {
 		// The 12th token selects the worksheet by 1-based position. -1 would
-		// export every sheet to <stem>-<sheet>.csv, which is not one result, so
-		// with no sheet named the first is exported to <stem>.csv.
+		// export every sheet, which is not one result, so with no sheet named
+		// the first is exported (as <stem>-<sheet name>.csv; see madeFile).
 		n := 1
 		if sheet != "" {
 			v, err := strconv.Atoi(sheet)
@@ -193,6 +193,15 @@ func (e *Engine) run(ctx context.Context, op, in, out, convertTo string) error {
 		return herr.Wrap(office.ReasonFailed, err, "preparing the output directory")
 	}
 	defer os.RemoveAll(outdir)
+	// LibreOffice stages some outputs (PDF among them) in its temporary
+	// directory, which the sandbox grants only inside the scratch directory:
+	// the host's TMP is not writable from the child.
+	tmp, err := os.MkdirTemp(dir, "tmp-")
+	if err != nil {
+		return herr.Wrap(office.ReasonFailed, err, "preparing the temporary directory")
+	}
+	defer os.RemoveAll(tmp)
+	env := e.o.Env.With("TMP", tmp).With("TEMP", tmp).With("TMPDIR", tmp)
 
 	argv := []string{s.Engine.Path, "--headless", "--norestore", "--nolockcheck",
 		"-env:UserInstallation=" + fileURL(profile), "--convert-to", convertTo, "--outdir", outdir, in}
@@ -205,7 +214,7 @@ func (e *Engine) run(ctx context.Context, op, in, out, convertTo string) error {
 		timeout = d
 	}
 	tail := subprocess.NewCollector(subprocess.CollectOptions{TailBytes: e.o.TailBytes})
-	r, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: e.o.Env, Launch: launch, Stdout: tail, Stderr: tail},
+	r, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: env, Launch: launch, Stdout: tail, Stderr: tail},
 		subprocess.RunOptions{Timeout: timeout})
 	got := tail.Collected()
 	if e.o.Observe != nil {
@@ -233,7 +242,7 @@ func (e *Engine) run(ctx context.Context, op, in, out, convertTo string) error {
 		return herr.Newf(office.ReasonFailed, "LibreOffice exited %d during %s of %q", r.ExitCode, op, filepath.Base(in))
 	}
 	ext, _, _ := strings.Cut(convertTo, ":")
-	made := filepath.Join(outdir, strings.TrimSuffix(filepath.Base(in), filepath.Ext(in))+"."+ext)
+	made := madeFile(outdir, in, ext)
 	if fi, err := os.Lstat(made); err != nil || !fi.Mode().IsRegular() {
 		diag("office: LibreOffice wrote no output")
 		return herr.Newf(office.ReasonFailed, "LibreOffice wrote no %s for %q", ext, filepath.Base(in))
@@ -242,6 +251,27 @@ func (e *Engine) run(ctx context.Context, op, in, out, convertTo string) error {
 		return herr.Wrap(office.ReasonFailed, err, "moving the LibreOffice output")
 	}
 	return nil
+}
+
+// madeFile is the file soffice wrote for in as ext in outdir: <stem>.<ext>,
+// or, for a CSV of a chosen sheet, which LibreOffice 7.2 and later name
+// <stem>-<sheet name>.csv, the one such file.
+func madeFile(outdir, in, ext string) string {
+	stem := strings.TrimSuffix(filepath.Base(in), filepath.Ext(in))
+	made := filepath.Join(outdir, stem+"."+ext)
+	if _, err := os.Lstat(made); err == nil || ext != string(office.FormatCSV) {
+		return made
+	}
+	sheets, _ := filepath.Glob(filepath.Join(outdir, globEscape(stem)+"-*."+ext))
+	if len(sheets) == 1 {
+		return sheets[0]
+	}
+	return made
+}
+
+// globEscape quotes the glob metacharacters of s.
+func globEscape(s string) string {
+	return strings.NewReplacer(`[`, `[[]`, `*`, `[*]`, `?`, `[?]`).Replace(s)
 }
 
 // profile returns slot's profile directory, rebuilt when a killed run left it

@@ -109,6 +109,11 @@ type EngineInfo struct {
 	Provider string `json:"provider"`
 	Path     string `json:"path,omitempty"`
 	Version  string `json:"version,omitempty"`
+	// Enforcement is the sandbox state the engine runs under (full, partial
+	// or unconfined) and Ungoverned the effects, comma-separated, it does not
+	// govern, as the host computed them for the engine's probe run.
+	Enforcement string `json:"enforcement,omitempty"`
+	Ungoverned  string `json:"ungoverned,omitempty"`
 }
 
 // Status is the engine's state as the status view and previews read it, and the

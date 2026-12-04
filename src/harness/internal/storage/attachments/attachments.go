@@ -178,6 +178,21 @@ func (s *Store) Open(ctx context.Context, ref blob.Ref) (io.ReadCloser, error) {
 	return s.blobs.Open(ctx, ref)
 }
 
+// OpenRef opens the object a reference string names (kind:digest, the form a
+// message carries, which has no size): the object's own size is taken from the
+// store and its bytes are still checked against the digest while read.
+func (s *Store) OpenRef(ctx context.Context, r string) (io.ReadCloser, error) {
+	ref, ok := ParseRef(r)
+	if !ok {
+		return nil, herr.Newf(blob.ReasonCorrupt, "attachments: %q is not a stored reference", r)
+	}
+	path, _ := s.blobs.Path(ref)
+	if ref, ok = s.blobs.Lookup(path); !ok {
+		return nil, herr.Newf(blob.ReasonNotFound, "attachments: %s is not stored", r)
+	}
+	return s.blobs.Open(ctx, ref)
+}
+
 // HostPath is the path a file tool reads a stored file by: its named link when
 // present, else the object. It is given only to the filesystem seam.
 func (s *Store) HostPath(fr FileRef) (string, bool) {

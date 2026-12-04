@@ -331,11 +331,7 @@ func deepSeekLister(ctx *cordis.Context, cfg DeepSeekConfig, base *deepseek.Conf
 // default image bound.
 func storedImages(store *attachments.Store) func(context.Context, vocab.Image) ([]byte, error) {
 	return func(ctx context.Context, img vocab.Image) ([]byte, error) {
-		ref, ok := attachments.ParseRef(img.Ref)
-		if !ok {
-			return nil, fmt.Errorf("%q is not an attachment reference", img.Ref)
-		}
-		r, err := store.Open(ctx, ref)
+		r, err := store.OpenRef(ctx, img.Ref)
 		if err != nil {
 			return nil, err
 		}

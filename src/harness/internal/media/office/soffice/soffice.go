@@ -317,7 +317,8 @@ func (e *Engine) probe(ctx context.Context) office.Status {
 		return s
 	}
 	s.Engine.Path = path
-	v, err := e.readVersion(ctx, path)
+	v, conf, err := e.readVersion(ctx, path)
+	s.Engine.Enforcement, s.Engine.Ungoverned = string(conf.State), strings.Join(effectNames(conf.Missing), ", ")
 	var noPlan noPlanError
 	switch {
 	case errors.As(err, &noPlan):
@@ -392,29 +393,30 @@ func trimZeros(s string) string {
 	return s
 }
 
-func (e *Engine) readVersion(ctx context.Context, path string) (version.Version, error) {
+func (e *Engine) readVersion(ctx context.Context, path string) (version.Version, sandbox.Confinement, error) {
 	if err := os.MkdirAll(e.o.Home, 0o700); err != nil {
-		return version.Version{}, err
+		return version.Version{}, sandbox.Confinement{}, err
 	}
 	dir, err := os.MkdirTemp(e.o.Home, "probe-")
 	if err != nil {
-		return version.Version{}, err
+		return version.Version{}, sandbox.Confinement{}, err
 	}
 	defer os.RemoveAll(dir)
 	argv := []string{path, "-env:UserInstallation=" + fileURL(dir), "--version"}
 	launch, err := e.plan(ctx, argv, []string{dir})
 	if err != nil {
-		return version.Version{}, noPlanError{err}
+		return version.Version{}, sandbox.Confinement{}, noPlanError{err}
 	}
 	r, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: e.o.Env, Launch: launch},
 		subprocess.RunOptions{Timeout: probeTimeout, MaxOutput: probeOutput, TailBytes: e.o.TailBytes})
 	if err != nil {
-		return version.Version{}, err
+		return version.Version{}, r.Confinement, err
 	}
 	if r.ExitCode != 0 {
-		return version.Version{}, fmt.Errorf("--version exited %d", r.ExitCode)
+		return version.Version{}, r.Confinement, fmt.Errorf("--version exited %d", r.ExitCode)
 	}
-	return ParseVersion(string(r.Stdout.Bytes) + string(r.Stderr.Bytes))
+	v, err := ParseVersion(string(r.Stdout.Bytes) + string(r.Stderr.Bytes))
+	return v, r.Confinement, err
 }
 
 // SandboxPlanner is the production Planner: the helper policy r issues for kind
@@ -483,4 +485,13 @@ func fileURL(dir string) string {
 		return "file://" + u.EscapedPath()
 	}
 	return u.String()
+}
+
+// effectNames are the names of effects, nil for none.
+func effectNames(es []sandbox.Effect) []string {
+	var out []string
+	for _, e := range es {
+		out = append(out, string(e))
+	}
+	return out
 }
