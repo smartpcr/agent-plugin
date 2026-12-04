@@ -540,3 +540,80 @@ func TestRestrictedTokenGrantsOwnedHelperRootsWithoutConsent(t *testing.T) {
 		t.Fatalf("journal = %+v; want only the owned root's and the scratch's harness grants", rows)
 	}
 }
+
+// Git Bash, the bash tool's program on Windows, starts under a command's token
+// (operator decision msys-shells-under-token): the start runs the launcher's
+// program from the harness's private copy of the msys runtime, so it never
+// opens the namespace the user's own Git Bash made at Medium integrity, and its
+// pipes and subshells work. It writes in its scratch and not beside it: the
+// wider token still leaves every Medium-labelled directory unwritable.
+//
+//dsh:test DH-T-SANDBOX-7
+func TestRestrictedTokenRunsGitBash(t *testing.T) {
+	launcher := filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "bash.exe")
+	if _, err := os.Stat(launcher); err != nil {
+		t.Skipf("Git for Windows is not installed: %v", err)
+	}
+	ctx := context.Background()
+	chain := local.Platform()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "home.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(ctx) })
+	if err := local.UseDB(ctx, chain[0], db); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{reexecEnv + "=1"}
+	if dir := os.Getenv(subprocesstest.CoverDirEnv); dir != "" {
+		env = append(env, subprocesstest.CoverDirEnv+"="+dir)
+	}
+	local.SetProbeEnv(t, env...)
+	harnessHome := t.TempDir()
+	s, err := local.New(ctx, local.Config{Home: harnessHome}, chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	journal, err := winacl.Open(ctx, db, winacl.System{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = journal.Cleanup(ctx) })
+	scratch, err := winacl.System{}.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside := t.TempDir()
+	policy := issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
+		Roots: []mint.Root{{Path: scratch, Source: string(sandbox.SourceScratch)}}})
+	script := `echo hello | tr a-z A-Z > "$1/in"; (cd "$1" && ls) > "$1/listed"; echo no > "$2/out"; exit 0`
+	argv := []string{launcher, "-c", script, "bash", filepath.ToSlash(scratch), filepath.ToSlash(beside)}
+	l, err := s.Prepare(ctx, policy, argv)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	p, err := start(t, l, argv, "SystemRoot="+os.Getenv("SystemRoot"), "TEMP="+scratch, "TMP="+scratch)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := p.Wait(); err != nil || p.ExitCode() != 0 {
+		t.Fatalf("Wait = %v, exit %#x; want Git Bash to run", err, uint32(p.ExitCode()))
+	}
+	if b, err := os.ReadFile(filepath.Join(scratch, "in")); err != nil || string(b) != "HELLO\n" {
+		t.Fatalf("the pipeline wrote %q, %v; want HELLO", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(scratch, "listed")); err != nil || !strings.Contains(string(b), "in") {
+		t.Fatalf("the subshell listed %q, %v", b, err)
+	}
+	if exists(t, filepath.Join(beside, "out")) {
+		t.Fatal("Git Bash wrote beside its scratch")
+	}
+	if c := p.Confinement(); c.Backend != sandbox.BackendRestrictedToken || c.State != sandbox.StatePartial {
+		t.Fatalf("Confinement = %+v; want Partial under the restricted token", c)
+	}
+	copies, err := os.ReadDir(filepath.Join(harnessHome, home.CacheDir, "msys"))
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("private runtimes = %v, %v; want one in the home's cache", copies, err)
+	}
+}
