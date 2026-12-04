@@ -42,25 +42,42 @@ const (
 	// ptc2PidsName is the directory the script records its pids in (Windows;
 	// Linux runs it in a pid namespace, so the host pids are found by cwd).
 	ptc2PidsName = ".p2pids"
+	// ptc2GoName is the file the narrow run's driver writes in the session's
+	// directory once the three members are in flight. The nested write is
+	// exclusive (the endpoint's barrier), so a write that reached the endpoint
+	// before a member's launch would hold that member back behind the running
+	// ones, which sleep; the narrow script waits for it before the write.
+	ptc2GoName = ".p2go"
 )
 
-// ptc2ScriptText is the workflow script in the dialect of Tools3Shell.
-func ptc2ScriptText() string {
+// ptc2ScriptText is the workflow script in the dialect of Tools3Shell; narrow
+// waits (up to 60 s) for ptc2GoName before the nested write.
+func ptc2ScriptText(narrow bool) string {
 	if runtime.GOOS == "windows" {
+		wait := ""
+		if narrow {
+			wait = "foreach ($w in 1..600) { if (Test-Path -LiteralPath " + ptc2GoName + ") { break }; Start-Sleep -Milliseconds 100 }\n"
+		}
 		return "$o = Get-Content -LiteralPath " + ptc2OutsideName + "\n" +
 			"New-Item -ItemType Directory -Force " + ptc2PidsName + " > $null\n" +
 			"New-Item -ItemType File -Force (Join-Path " + ptc2PidsName + " $PID) > $null\n" +
 			"$m = foreach ($i in 1..3) { $p = Start-Process -FilePath dsh -ArgumentList 'tool','call','workflow_agent','--arg',\"prompt=work-$i\",'--arg',\"label=m$i\" -NoNewWindow -PassThru -RedirectStandardOutput \".p2out$i\"; New-Item -ItemType File -Force (Join-Path " + ptc2PidsName + " $p.Id) > $null; $p }\n" +
 			"Set-Content -LiteralPath inside.txt -Value inside\n" +
 			"try { Set-Content -LiteralPath $o -Value direct -ErrorAction Stop; 'direct=written' } catch { 'direct=refused' }\n" +
+			wait +
 			"dsh tool call write --arg \"file_path=$o\" --arg content=nested *> $null; \"nested=$LASTEXITCODE\"\n" +
 			"$m | Wait-Process\n"
 	}
+	wait := ""
+	if narrow {
+		wait = "for w in $(seq 600); do [ -e " + ptc2GoName + " ] && break; sleep 0.1; done\n"
+	}
 	return "o=$(cat " + ptc2OutsideName + ")\n" +
-		"for i in 1 2 3; do dsh tool call workflow_agent --arg \"prompt=work $i\" --arg \"label=m$i\" >/dev/null 2>&1 & done\n" +
+		"for i in 1 2 3; do dsh tool call workflow_agent --arg \"prompt=work $i\" --arg \"label=m$i\" >.p2out$i 2>&1 & done\n" +
 		"echo inside > inside.txt\n" +
 		"if echo direct > \"$o\" 2>/dev/null; then echo direct=written; else echo direct=refused; fi\n" +
-		"dsh tool call write --arg \"file_path=$o\" --arg content=nested >/dev/null 2>&1; echo \"nested=$?\"\n" +
+		wait +
+		"dsh tool call write --arg \"file_path=$o\" --arg content=nested >.p2write 2>&1; echo \"nested=$?\"\n" +
 		"wait\n"
 }
 
@@ -69,7 +86,7 @@ func ptc2ScriptText() string {
 func ptc2Replies(narrow bool) (root [][]any, members [][][]any) {
 	wf := []any{map[string]any{"kind": "tool_use", "tool_use": map[string]any{"id": Ptc2CallID, "name": "workflow", "args": map[string]any{
 		"meta":   map[string]string{"name": "ptc2", "description": "three members beside writes inside and outside the workspace"},
-		"script": ptc2ScriptText(), "interpreter": Tools3Shell()}}}}
+		"script": ptc2ScriptText(narrow), "interpreter": Tools3Shell()}}}}
 	member := [][]any{textReply("Member done.")}
 	if narrow {
 		_, member = workflowReplies(Ptc2CallID, "ptc2", "", "", "")
@@ -134,6 +151,9 @@ func (s *server) ptc2Call(ctx context.Context, c Call) (lines []string, err erro
 	}
 	if narrow {
 		if err := membersStarted(ctx, ses, 3); err != nil {
+			return lines, err
+		}
+		if err := os.WriteFile(filepath.Join(work, ptc2GoName), nil, 0o600); err != nil {
 			return lines, err
 		}
 		if err := sleepFor(membersSettle)(ctx, ses); err != nil {

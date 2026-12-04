@@ -108,3 +108,13 @@ func TestPtc2AnswererRejectsOnlyTheWriteTool(t *testing.T) {
 		}
 	}
 }
+
+func TestPtc2NarrowScriptWaitsForTheMembersBeforeTheExclusiveWrite(t *testing.T) {
+	for _, narrow := range []bool{false, true} {
+		text := ptc2ScriptText(narrow)
+		gate, write := strings.Index(text, ptc2GoName), strings.Index(text, "tool call write")
+		if write < 0 || (gate >= 0) != narrow || (narrow && gate > write) {
+			t.Errorf("narrow=%v: %s at %d, the nested write at %d", narrow, ptc2GoName, gate, write)
+		}
+	}
+}
