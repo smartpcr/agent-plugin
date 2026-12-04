@@ -1,12 +1,10 @@
 package acceptance
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -15,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,13 +26,13 @@ import (
 const (
 	SSHHostAliasEnv  = "DSH_SSH_HOST_ALIAS"      // E3: the OpenSSH config alias of the scratch account
 	SofficeEnv       = "DSH_SOFFICE"             // E4: soffice path; else soffice on PATH
-	MCPServersEnv    = "DSH_MCP_SERVERS"         // E5: stdio command lines of the installed MCP servers, ';'-separated
+	MCPServersEnv    = "DSH_MCP_SERVERS"         // E5: stdio command lines of the installed MCP servers (SplitCommandLines)
 	BrowserEnv       = "DSH_BROWSER"             // E5: the pinned Chrome for Testing
 	TLSProxyEnv      = "DSH_TLS_PROXY_URL"       // E6: the TLS-intercepting proxy
 	ExtraCAEnv       = "DSH_EXTRA_CA_CERTS"      // E6: the proxy's per-run CA (PEM)
 	TLSProbeURLEnv   = "DSH_TLS_PROXY_PROBE_URL" // E6: the page fetched through it; default s39ProbeURL
 	OTLPCollectorEnv = "DSH_OTLP_COLLECTOR_URL"  // E6: the collector's OTLP/HTTP endpoint
-	ACPClientEnv     = "DSH_ACP_CLIENT"          // E7: the ACP client's stdio command line
+	ACPClientEnv     = "DSH_ACP_CLIENT"          // E7: the ACP client's command line, with an {agent} argument
 	PythonEnv        = "DSH_PYTHON"              // E7: CPython; else python3 or python on PATH
 )
 
@@ -52,6 +51,10 @@ type S39Probe struct {
 	Run      CommandRunner
 	// Exchange runs argv with stdin and returns its standard output and exit status.
 	Exchange func(ctx context.Context, argv []string, stdin []byte) ([]byte, int, error)
+	// Start starts argv for a stepwise stdio exchange (the MCP and ACP probes).
+	Start func(argv []string) (*StdioProcess, error)
+	// ACPAgent is the probe agent's command line the ACP client launches.
+	ACPAgent []string
 	// Post sends body to target as application/json and returns the status.
 	Post func(ctx context.Context, target string, body []byte) (int, error)
 	// Fetch gets target through proxy, trusting the system roots and the PEM
@@ -60,8 +63,13 @@ type S39Probe struct {
 	Base  ServiceProbe
 }
 
-// HostS39Probe is S39Probe on this host over base.
+// HostS39Probe is S39Probe on this host over base; the ACP probe agent is this
+// executable's acp-probe-agent subcommand.
 func HostS39Probe(base ServiceProbe) S39Probe {
+	var agent []string
+	if exe, err := os.Executable(); err == nil {
+		agent = []string{exe, ACPAgentCommand}
+	}
 	ex := func(ctx context.Context, argv []string, stdin []byte) ([]byte, int, error) {
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Stdin = bytes.NewReader(stdin)
@@ -77,7 +85,9 @@ func HostS39Probe(base ServiceProbe) S39Probe {
 		Run: func(ctx context.Context, name string, args ...string) ([]byte, int, error) {
 			return ex(ctx, append([]string{name}, args...), nil)
 		},
-		Post: postJSON, Fetch: fetchThroughProxy, Base: base,
+		Start:    func(argv []string) (*StdioProcess, error) { return StartStdio(argv, nil) },
+		ACPAgent: agent,
+		Post:     postJSON, Fetch: fetchThroughProxy, Base: base,
 	}
 }
 
@@ -152,70 +162,118 @@ func (p S39Probe) program(ctx context.Context, name string, alts []string, what 
 	return nil
 }
 
-// rpcResult returns the result object of the JSON-RPC response id among the lines
-// of out, or nil.
-func rpcResult(out []byte, id int) map[string]any {
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		var m struct {
-			ID     *int           `json:"id"`
-			Result map[string]any `json:"result"`
-		}
-		if json.Unmarshal(sc.Bytes(), &m) == nil && m.ID != nil && *m.ID == id && m.Result != nil {
-			return m.Result
-		}
-	}
-	return nil
-}
-
-const mcpProbe = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"dsh-s39-preflight","version":"1"}}}
-{"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/list"}
-`
-
-// mcpServers starts each server of MCPServersEnv over stdio and needs it to list
-// at least one tool.
+// mcpServers runs, for each server of MCPServersEnv, the MCP stdio handshake in
+// order: initialize and its response, notifications/initialized, tools/list and
+// its response (at least one tool); then it closes the server's input and needs
+// it to exit 0 within s39StdioGrace. Every step is bounded by ctx, and the
+// process is reaped on every path.
 func (p S39Probe) mcpServers(ctx context.Context) error {
-	var lines []string
-	for _, l := range strings.Split(p.Getenv(MCPServersEnv), ";") {
-		if l = strings.TrimSpace(l); l != "" {
-			lines = append(lines, l)
-		}
+	lines, err := SplitCommandLines(p.Getenv(MCPServersEnv))
+	if err != nil {
+		return fmt.Errorf("%s: %v", MCPServersEnv, err)
 	}
 	if len(lines) == 0 {
 		return fmt.Errorf("%s lists no MCP server: E5 lists the installed servers' stdio command lines", MCPServersEnv)
 	}
-	for _, l := range lines {
-		argv := strings.Fields(l)
-		out, _, err := p.Exchange(ctx, argv, []byte(mcpProbe))
-		if err != nil {
-			return fmt.Errorf("MCP server %s did not start: %v", argv[0], err)
-		}
-		tools, _ := rpcResult(out, 2)["tools"].([]any)
-		if len(tools) == 0 {
-			return fmt.Errorf("MCP server %s listed no tools (initialize, tools/list)", argv[0])
+	for _, argv := range lines {
+		if err := p.mcpServer(ctx, argv); err != nil {
+			return fmt.Errorf("MCP server %s: %v", argv[0], err)
 		}
 	}
 	return nil
 }
 
-const acpProbe = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}
-`
+const s39StdioGrace = 5 * time.Second
 
-// acpClient is the E7 ACP client's initialize round trip: the command line of
-// ACPClientEnv answers initialize with a protocol version.
-func (p S39Probe) acpClient(ctx context.Context) error {
-	argv := strings.Fields(p.Getenv(ACPClientEnv))
-	if len(argv) == 0 {
-		return fmt.Errorf("%s is not set: E7 names the ACP client's stdio command line", ACPClientEnv)
+func (p S39Probe) mcpServer(ctx context.Context, argv []string) error {
+	proc, err := p.Start(argv)
+	if err != nil {
+		return fmt.Errorf("did not start: %v", err)
 	}
-	out, _, err := p.Exchange(ctx, argv, []byte(acpProbe))
+	defer proc.Kill()
+	if err := proc.Send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"dsh-s39-preflight","version":"1"}}}`); err != nil {
+		return fmt.Errorf("initialize: %v", err)
+	}
+	init, err := proc.Result(ctx, 1)
+	if err != nil {
+		return fmt.Errorf("initialize: %v", err)
+	}
+	if _, ok := init["protocolVersion"]; !ok {
+		return errors.New("initialize answered with no protocolVersion")
+	}
+	if err := proc.Send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`); err != nil {
+		return fmt.Errorf("notifications/initialized: %v", err)
+	}
+	if err := proc.Send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); err != nil {
+		return fmt.Errorf("tools/list: %v", err)
+	}
+	list, err := proc.Result(ctx, 2)
+	if err != nil {
+		return fmt.Errorf("tools/list: %v", err)
+	}
+	if tools, _ := list["tools"].([]any); len(tools) == 0 {
+		return errors.New("listed no tools")
+	}
+	if err := proc.Close(s39StdioGrace); err != nil {
+		return fmt.Errorf("shutdown: %v", err)
+	}
+	return nil
+}
+
+// ACPAgentPlaceholder is the argument of ACPClientEnv the probe replaces with the
+// probe agent's command line, spliced in as separate arguments.
+const ACPAgentPlaceholder = "{agent}"
+
+// acpClient is the E7 ACP client's round trip in the protocol's direction: the
+// client (ACPClientEnv) is started with the probe agent (ACPAgent, the
+// acp-probe-agent subcommand) in place of ACPAgentPlaceholder; it launches the
+// agent and sends initialize, which the agent answers and reports. The client must
+// exit 0 within ctx, and the agent's report must show initialize answered.
+func (p S39Probe) acpClient(ctx context.Context) error {
+	lines, err := SplitCommandLines(p.Getenv(ACPClientEnv))
+	if err != nil {
+		return fmt.Errorf("%s: %v", ACPClientEnv, err)
+	}
+	if len(lines) != 1 || !slices.Contains(lines[0], ACPAgentPlaceholder) {
+		return fmt.Errorf("%s is not one command line with an %s argument: E7 names the ACP client that launches the probe agent", ACPClientEnv, ACPAgentPlaceholder)
+	}
+	if len(p.ACPAgent) == 0 {
+		return errors.New("no ACP probe agent is configured")
+	}
+	report, err := os.CreateTemp("", "dsh-s39-acp-*.txt")
+	if err != nil {
+		return err
+	}
+	report.Close()
+	defer os.Remove(report.Name())
+	agent := append(slices.Clone(p.ACPAgent), "--report", report.Name())
+	var argv []string
+	for _, a := range lines[0] {
+		if a == ACPAgentPlaceholder {
+			argv = append(argv, agent...)
+		} else {
+			argv = append(argv, a)
+		}
+	}
+	proc, err := p.Start(argv)
 	if err != nil {
 		return fmt.Errorf("ACP client %s did not start: %v", argv[0], err)
 	}
-	if _, ok := rpcResult(out, 1)["protocolVersion"]; !ok {
-		return fmt.Errorf("ACP client %s gave no initialize result with a protocolVersion", argv[0])
+	defer proc.Kill()
+	grace := s39ProbeTimeout
+	if d, ok := ctx.Deadline(); ok {
+		grace = time.Until(d)
+	}
+	exitErr := proc.Close(grace)
+	got, err := os.ReadFile(report.Name())
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(got), "initialize answered") {
+		return fmt.Errorf("ACP client %s sent the probe agent no initialize (client: %v)", argv[0], exitErr)
+	}
+	if exitErr != nil {
+		return fmt.Errorf("ACP client %s, after initialize: %v", argv[0], exitErr)
 	}
 	return nil
 }

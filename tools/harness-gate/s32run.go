@@ -47,12 +47,21 @@ import (
 // reads the record so far and every --log: a known key, session token or call token
 // value, or a token-shaped string, fails the run naming file and line (M4-C-4,
 // SP-11). Its verdict is in the record, before the exit line and the checksum.
+//
+// "--stage DH-S-39" runs the DH-S-39 rows the same way (implementation-plan Stage
+// 7.1): acceptance.SelectS39 refuses a macOS-only row, the entry is DH-S-39's, and
+// each row's preflight adds the TEC-3 services of acceptance.HostS39Probe (SSH
+// scratch account, LibreOffice, MCP servers, OS keychain, ACP client, CPython,
+// clean VM, TLS proxy, OTLP collector, two pinned Chrome instances).
 
 // s32Stage is the stage the acceptance runner runs.
 const s32Stage = "DH-S-32"
 
 // s32Deps are what the runner reads from the host; tests replace them.
 type s32Deps struct {
+	// stage is the acceptance stage of the run: s32Stage when empty, or
+	// acceptance.S39Stage.
+	stage  string
 	lookup acceptance.EnvLookup
 	probe  acceptance.ServiceProbe
 	run    func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error
@@ -61,6 +70,28 @@ type s32Deps struct {
 // s32Host is the runner on this host: the tester's shell, the real service probes,
 // and the scenario tests of the ready rows.
 var s32Host = s32Deps{lookup: os.LookupEnv, probe: hostServiceProbe, run: s32Scenarios(signInProbe)}
+
+// s39Host is the DH-S-39 runner on this host (implementation-plan Stage 7.1): the
+// DH-S-32 probes under the TEC-3 preflights of acceptance.HostS39Probe.
+var s39Host = s32Deps{stage: acceptance.S39Stage, lookup: os.LookupEnv, probe: acceptance.HostS39Probe(hostServiceProbe).Check, run: s32ScenariosFor(acceptance.S39Stage, signInProbe)}
+
+// stageName is the acceptance stage d runs.
+func (d s32Deps) stageName() string {
+	if d.stage == "" {
+		return s32Stage
+	}
+	return d.stage
+}
+
+// acceptanceRunners are the stages "harness-gate acceptance" runs, with their row
+// selection and host.
+var acceptanceRunners = map[string]struct {
+	selectRows func(lane string, ids []string) ([]acceptance.AcceptanceRow, error)
+	host       s32Deps
+}{
+	s32Stage:            {acceptance.SelectS32, s32Host},
+	acceptance.S39Stage: {acceptance.SelectS39, s39Host},
+}
 
 // s32SecretEnv are the variables whose values are the run's known secrets, by kind:
 // the owner key (D-3), the model keys and session tokens the signed-in routes
@@ -100,30 +131,32 @@ func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer)
 	var logs multiFlag
 	root, ok := subcommandFlags("acceptance", args, stderr, func(f *flag.FlagSet) {
 		f.StringVar(&story, "story", m4Story, "the story; only "+m4Story)
-		f.StringVar(&stage, "stage", s32Stage, "the acceptance stage; only "+s32Stage)
+		f.StringVar(&stage, "stage", s32Stage, "the acceptance stage: "+s32Stage+" or "+acceptance.S39Stage)
 		f.StringVar(&lane, "lane", "", "the lane whose rows run: "+strings.Join(acceptance.Lanes, " or "))
 		f.StringVar(&route, "route", "claude-code", "the signed-in model route: claude-code or copilot")
-		f.StringVar(&ids, "scenario", "", "comma-separated DH-S-32 rows (default: every row of the lane)")
+		f.StringVar(&ids, "scenario", "", "comma-separated rows of the stage (default: every row of the lane)")
 		f.Var(&logs, "log", "a log of the run the secret scan also reads (repeatable)")
-		f.StringVar(&runID, "run", "", "the acceptance run ID; names the record artifacts/harness/DH-S-32-<run>.txt when --evidence is not given")
+		f.StringVar(&runID, "run", "", "the acceptance run ID; names the record artifacts/harness/<stage>-<run>.txt when --evidence is not given")
 		f.StringVar(&evidence, "evidence", "", "the evidence record to write")
 	})
 	if !ok {
 		return 2
 	}
 	r, err := acceptance.ParseRoute(route)
-	if err == nil && (strings.TrimSpace(story) != m4Story || strings.TrimSpace(stage) != s32Stage) {
-		err = fmt.Errorf("--story %q --stage %q: the acceptance runner runs %s %s only", story, stage, m4Story, s32Stage)
+	stage = strings.TrimSpace(stage)
+	runner, known := acceptanceRunners[stage]
+	if err == nil && (strings.TrimSpace(story) != m4Story || !known) {
+		err = fmt.Errorf("--story %q --stage %q: the acceptance runner runs %s %s or %s only", story, stage, m4Story, s32Stage, acceptance.S39Stage)
 	}
 	var rows []acceptance.AcceptanceRow
 	if err == nil {
-		rows, err = acceptance.SelectS32(lane, acceptance.SplitRequired(ids))
+		rows, err = runner.selectRows(lane, acceptance.SplitRequired(ids))
 	}
 	if err == nil && evidence == "" {
 		if runID = strings.TrimSpace(runID); runID == "" || strings.ContainsAny(runID, `/\`) {
 			err = errors.New("--evidence or --run (a plain ID) is required: an acceptance run is recorded")
 		} else {
-			evidence = filepath.Join(root, "artifacts", "harness", s32Stage+"-"+runID+".txt")
+			evidence = filepath.Join(root, "artifacts", "harness", stage+"-"+runID+".txt")
 		}
 	}
 	if err != nil {
@@ -150,7 +183,7 @@ func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 	record := append([]string{"acceptance"}, args...)
-	return cfg.runS32(ctx, evidence, commit, record, lane, r, rows, logs, s32Host, stdout, stderr)
+	return cfg.runS32(ctx, evidence, commit, record, lane, r, rows, logs, runner.host, stdout, stderr)
 }
 
 // runS32 writes the evidence record of the run. After the gates, whatever they
@@ -171,24 +204,26 @@ func (c *Config) runS32(ctx context.Context, evidence, commit string, record []s
 	return c.runEvidence(ctx, evidence, commit, record, gates, scan, stdout, stderr)
 }
 
-// S32Gates are the entry, preflight and scenarios gates of a DH-S-32 run of rows.
+// S32Gates are the entry, preflight and scenarios gates of a run of rows of
+// d's stage (DH-S-32 or DH-S-39).
 func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance.AcceptanceRow, d s32Deps) []Gate {
+	stage := d.stageName()
 	var ready []string
 	var failed []acceptance.RowPreflight
 	return []Gate{
-		{Name: "entry", Title: "the impl.md entry line of " + s32Stage + " for a scored run, closure commits cited (D-1, M4-C-1)", Run: func(ctx context.Context, w io.Writer) error {
-			if err := scoredEntry(c.Root, s32Stage, w); err != nil {
+		{Name: "entry", Title: "the impl.md entry line of " + stage + " for a scored run, closure commits cited (D-1, M4-C-1)", Run: func(ctx context.Context, w io.Writer) error {
+			if err := scoredEntry(c.Root, stage, w); err != nil {
 				return err
 			}
 			x, err := acceptance.ReadIndex(c.Root)
 			if err != nil {
 				return err
 			}
-			states, err := closure.ReadStageStates(c.Root, x, closure.StageEntryNeeds(s32Stage, ""))
+			states, err := closure.ReadStageStates(c.Root, x, closure.StageEntryNeeds(stage, ""))
 			if err != nil {
 				return err
 			}
-			for _, cite := range closure.ClosureCitations(s32Stage, states) {
+			for _, cite := range closure.ClosureCitations(stage, states) {
 				fmt.Fprintf(w, "entry: %s\n", cite)
 			}
 			return nil
@@ -210,7 +245,7 @@ func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance
 				}
 			}
 			if len(ready) == 0 {
-				return fmt.Errorf("no row passed its preflight; no scenario is started and %s stays open", s32Stage)
+				return fmt.Errorf("no row passed its preflight; no scenario is started and %s stays open", stage)
 			}
 			return nil
 		}},
@@ -225,7 +260,7 @@ func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance
 				errs = append(errs, fmt.Errorf("%s: %s", p.Row.ID, p.Result()))
 			}
 			if len(failed) > 0 {
-				errs = append(errs, fmt.Errorf("%d rows failed their preflight and did not run; %s stays open", len(failed), s32Stage))
+				errs = append(errs, fmt.Errorf("%d rows failed their preflight and did not run; %s stays open", len(failed), stage))
 			}
 			return errors.Join(errs...)
 		}},
@@ -245,6 +280,11 @@ var routeLeg = map[acceptance.Route]string{
 // Index.OnRoute), then runPlan runs them with the route's leg alone
 // (Config.RequiredLeg), so a copilot run never needs or runs a claude-code leg.
 func s32Scenarios(base acceptance.SignInProbe) func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
+	return s32ScenariosFor(s32Stage, base)
+}
+
+// s32ScenariosFor is s32Scenarios for the rows of stage.
+func s32ScenariosFor(stage string, base acceptance.SignInProbe) func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
 	return func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
 		x, scenarios, err := c.acceptance()
 		if err != nil {
@@ -261,7 +301,7 @@ func s32Scenarios(base acceptance.SignInProbe) func(ctx context.Context, c *Conf
 		rc := *c
 		rc.RequiredLeg = routeLeg[route]
 		fmt.Fprintf(w, "scenarios: route %s: %s=%s alone\n", route, routesEnv, rc.RequiredLeg)
-		return rc.runPlan(ctx, w, s32Stage, plan)
+		return rc.runPlan(ctx, w, stage, plan)
 	}
 }
 

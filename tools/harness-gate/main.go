@@ -164,6 +164,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runScenarios(ctx, args[1:], stdout, stderr)
 		case "acceptance":
 			return runAcceptance(ctx, args[1:], stdout, stderr)
+		case acceptance.ACPAgentCommand:
+			return acceptance.RunACPProbeAgent(args[1:], os.Stdin, stdout, stderr)
 		case "variant-run":
 			return runVariantRun(ctx, args[1:], stdout, stderr)
 		case "trace-tests":
