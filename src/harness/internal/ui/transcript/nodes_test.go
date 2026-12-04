@@ -12,13 +12,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext"
 )
 
 // echo is a second, non-exclusive definition of the turn events: it starts and
 // updates a node of its own at the same seqs as the built-in turn node.
 func echo() NodeDef {
-	d := builtins()[0]
+	d := builtins(mask.Masker{})[0]
 	d.Kind = "echo"
 	return d
 }
@@ -167,7 +168,7 @@ func life() NodeDef {
 			return encode(append(texts, text(p.Message)))
 		},
 		View: func(s State, env ui.Req) Node {
-			return Node{Shell: viewOf(userView.HTML(env, userData{Text: kit.Data{Value: strings.Join(decode[[]string](s), "|")}}))}
+			return Node{Shell: viewOf(userView.HTML(env, Drawn{viewOf(usertext.HTML(env, strings.Join(decode[[]string](s), "|"), mask.Masker{}))}))}
 		},
 	}
 }
@@ -196,27 +197,27 @@ func TestStartAndUpdateLifecycle(t *testing.T) {
 // Body is served as of the requesting page's cut, before any page drew the
 // node and after the projection moved past that cut.
 func TestBodyAsOfCut(t *testing.T) {
-	probe := builtins()[0]
+	probe := builtins(mask.Masker{})[0]
 	probe.Kind = "probe"
-	probe.Body = func(s State, _ string, env ui.Req) (ui.SafeHTML, error) {
+	probe.Body = func(s State, _ BodyQuery, env ui.Req) (ui.SafeHTML, error) {
 		return turnView.HTML(env, decode[turnData](s))
 	}
 	r := record(t)
 	r.append(t)(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
 	s := r.svc(r.st, probe)
-	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 1); err != nil || h.String() != `<div class="t-turn" data-turn="1"></div>` {
+	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0, 1); err != nil || h.String() != `<div class="t-turn" data-turn="1"></div>` {
 		t.Fatalf("first access: %q, %v", h, err)
 	}
 	older := ok(s.Page(bg, ui.Req{}, "s1"))
 	r.append(t)(event.TurnEndType.Draft(event.TurnEnd{Turn: 1, Reason: event.Reason{Kind: event.ReasonCompleted}}))
 	newer := ok(s.Page(bg, ui.Req{}, "s1"))
-	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", older.Cursor); err != nil || strings.Contains(h.String(), "data-reason") {
+	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0, older.Cursor); err != nil || strings.Contains(h.String(), "data-reason") {
 		t.Errorf("older page's body: %q, %v", h, err)
 	}
-	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", newer.Cursor); err != nil || !strings.Contains(h.String(), `data-reason="completed"`) {
+	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0, newer.Cursor); err != nil || !strings.Contains(h.String(), `data-reason="completed"`) {
 		t.Errorf("newer page's body: %q, %v", h, err)
 	}
-	if _, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0); err == nil {
+	if _, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0, 0); err == nil {
 		t.Error("a body before the node's start")
 	}
 }

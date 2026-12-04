@@ -29,7 +29,7 @@ The module has its own `go.mod` and is not part of the root `go.work`; run it wi
 | # | gate | what fails it |
 |---|------|---------------|
 | 1 | `gofmt` | any `.go` file not `gofmt`-formatted (`testdata/`, `vendor/`, nested modules skipped) |
-| 2 | `vet` | `go vet ./...`, then the own analyzers through `go vet -vettool=<harness-gate>` (QG-2), each with `-tags=`, `-tags=replay,scenario,bench` and `-tags=e2e` (the e2e layer and the `bench` files are vetted, never run: M1-D-GATE-25 A); then prints `exceptions: N`, the accepted `//lint:ignore` directives of the modules (see [Site exceptions](#site-exceptions-lintignore)) |
+| 2 | `vet` | `go vet ./...`, then the own analyzers through `go vet -vettool=<harness-gate>` (QG-2), each with `-tags=`, `-tags=replay,scenario,bench` and `-tags=e2e` (the e2e layer and the `bench` files are vetted, never run: M1-D-GATE-25 A). A standard `go vet` finding always fails; an own-analyzer finding fails only when it is beyond the [vet baseline](#vet-baseline) (DH-ADR-42). Then it prints `exceptions: N`, the accepted `//lint:ignore` directives of the modules (see [Site exceptions](#site-exceptions-lintignore)) |
 | 3 | `staticcheck` | any finding of the pinned staticcheck (default checks), run per module with `-tags=` and `-tags=replay,scenario,bench` from the binary of the tools module's `tool` line (`go tool -n staticcheck`); the output names the check, for example `SA4000` (M1-G-TOOL-1) |
 | 4 | `modules` | in every product, test and tools module: `go mod tidy -diff` prints anything, or `go mod verify` fails; then a module rule of `modcheck` (RM-1 to RM-4, `src/go` requiring anything) or a pin without a reason comment (RM-10). See [Modules](#modules-modcheck) |
 | 5 | `test` | `go test -tags= -race -shuffle=on -count=1 ./...` per module with `CGO_ENABLED=1` (QG-4); the `replay` and `scenario` layers are excluded |
@@ -876,7 +876,30 @@ an unknown check is a `lintignore` finding and suppresses nothing;
 `//lint:file-ignore` is always a finding. `analyzers.Exceptions` reads every Go
 file of the modules, whatever its build tags, and the vet gate prints the total, for
 example `exceptions: 3 (U1000 1, errdiscard 1, typeassert 1)`. A reasoned directive
-at a site is not an exemption list: nothing outside the code records a violation.
+at a site is not an exemption list: nothing outside the code records a violation,
+except the vet baseline below.
+
+### Vet baseline
+
+`vet-baseline.txt` lists the own-analyzer findings that were on main when the owner
+accepted them (DH-ADR-42, 2026-12-04). Each line is `count<TAB>file<TAB>message`: the
+file may have up to `count` findings with that message, at any line. The vet gate
+prints each finding beyond the list in `file:line:col: message` form, then
+`vet baseline: N new, K known (...), R fixed and removable`, and fails when N is
+not 0. When a file has more findings with one message than its entry allows, all of
+them are printed, because the list does not record lines.
+
+The list only shrinks. After fixing findings, run
+
+```sh
+GOWORK=off go -C tools/harness-gate run . vet-baseline --root ../..
+```
+
+It vets for Linux, macOS and Windows (a lane only sees its own system's files),
+lowers or removes the entries of fixed findings, never adds one, and exits 1 when
+findings beyond the list remain. `--grow` also records them; that accepts new
+violations and needs the owner's approval. A tree without the file has an empty
+list, so the gate is as strict as it was before DH-ADR-42.
 
 `fuzzcheck` decides over a whole package: `go vet` hands it a package together
 with its in-package `_test.go` files. A loader that also yields the package without

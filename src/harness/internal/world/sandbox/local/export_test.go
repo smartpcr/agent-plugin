@@ -62,5 +62,12 @@ func SetProbeEnv(t interface{ Cleanup(func()) }, env ...string) {
 	t.Cleanup(func() { probeEnvExtra = saved })
 }
 
-// UseDB hands b the home database, as the component does.
-func UseDB(ctx context.Context, b Backend, db kv.DB) error { return b.(dbUser).useDB(ctx, db) }
+// UseDB hands b the home database, as the component does through its lookup.
+func UseDB(_ context.Context, b Backend, db kv.DB) error {
+	b.(dbUser).useDB(func() (kv.DB, bool) { return db, true })
+	return nil
+}
+
+// UseDBLookup hands b a lookup of the home database that may find none yet, as
+// the component does before storage is mounted.
+func UseDBLookup(b Backend, db func() (kv.DB, bool)) { b.(dbUser).useDB(db) }

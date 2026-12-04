@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/answerer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -525,6 +527,20 @@ func TestSessionsOrderRoute(t *testing.T) {
 	if got := must(e.reg.Members(bg, w.ID)); len(got) != 2 || got[0] != "s2" || got[1] != "s1" {
 		t.Fatalf("members = %v, want [s2 s1]", got)
 	}
+	// rest=1 is the sidebar's shown order: a member it leaves out (an archived
+	// one) follows it; a foreign or repeated id is still refused.
+	must(0, e.reg.SetArchive(bg, "s2", workspace.ArchiveArchived))
+	if status, body := e.do(t, http.MethodPut, path, url.Values{"ids": {"s1"}, "rest": {"1"}}); status != http.StatusNoContent {
+		t.Fatalf("shown order = %d %s", status, body)
+	}
+	if got := must(e.reg.Members(bg, w.ID)); len(got) != 2 || got[0] != "s1" || got[1] != "s2" {
+		t.Fatalf("members after the shown order = %v, want [s1 s2]", got)
+	}
+	for _, bad := range [][]string{{"s1", "nope"}, {"s1", "s1"}} {
+		if status, body := e.do(t, http.MethodPut, path, url.Values{"ids": bad, "rest": {"1"}}); status != http.StatusUnprocessableEntity {
+			t.Fatalf("shown order %v = %d %s, want 422", bad, status, body)
+		}
+	}
 	if status, _ := e.do(t, http.MethodPut, "/workspaces/ws_missing/sessions/order", url.Values{"ids": {"s1"}}); status != http.StatusNotFound {
 		t.Fatalf("sessions order of an unknown workspace = %d, want 404", status)
 	}
@@ -616,5 +632,71 @@ func TestRefusalsInRequestLanguage(t *testing.T) {
 	}
 	if len(logged) != 1 || !strings.Contains(logged[0], "/etc is not inside an allowed root") {
 		t.Errorf("logged = %q, want the refusal's diagnostic", logged)
+	}
+}
+
+// doHX sends a request as htmx does from the sidebar: same origin, the form
+// token, HX-Request and no JSON in Accept.
+func (e *env) doHX(t *testing.T, method, path string, fields url.Values) (int, http.Header, string) {
+	t.Helper()
+	if fields == nil {
+		fields = url.Values{}
+	}
+	fields.Set(web.TokenField, e.token)
+	req := must(http.NewRequest(method, e.srv.URL+path, strings.NewReader(fields.Encode())))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", e.srv.URL)
+	req.Header.Set("HX-Request", "true")
+	req.Header.Set("Accept", "text/html")
+	resp := must(e.srv.Client().Do(req))
+	defer resp.Body.Close()
+	return resp.StatusCode, resp.Header, string(must(io.ReadAll(resp.Body)))
+}
+
+// The sidebar's archive of a working session (htmx): the 409 notice is
+// followed by a dialog in #dialogs that lists the work and posts stop=1; that
+// form, submitted, archives with an undo notice that removes the dialog; the
+// undo unarchives with a notice in its place.
+func TestTheSidebarArchiveOffersStopAndUndo(t *testing.T) {
+	e := newEnv(t)
+	status, h, body := e.doHX(t, http.MethodPost, "/sessions/s1/archive", nil)
+	if status != http.StatusConflict || h.Get("HX-Retarget") != web.Notices || !strings.Contains(body, "running a turn") {
+		t.Fatalf("htmx archive of a running session = %d %v %s", status, h, body)
+	}
+	dialog := regexp.MustCompile(`<div hx-swap-oob="beforeend:#dialogs"><k-dialog data-island id="stop-7331"><dialog [^>]*role="alertdialog"[^>]*>.*running a turn.*` +
+		`<form class="k-dialog-actions" id="stop-7331-form" method="post" action="/sessions/s1/archive" hx-post="/sessions/s1/archive" hx-target="#notices" hx-swap="beforeend">` +
+		`<input type="hidden" name="_token" value="` + regexp.QuoteMeta(e.token) + `"><input type="hidden" name="stop" value="1">`)
+	if !dialog.MatchString(body) {
+		t.Fatalf("no stop-and-archive dialog after the notice:\n%s", body)
+	}
+	if f := e.flags(t); f.Archive != workspace.ArchiveNone || len(e.fake.stops) != 0 {
+		t.Fatalf("the refused archive left %q and stopped %v", f.Archive, e.fake.stops)
+	}
+
+	// The dialog's form, as the browser posts it.
+	status, _, body = e.doHX(t, http.MethodPost, "/sessions/s1/archive", url.Values{"stop": {"1"}})
+	undo := `<form class="ws-undo" id="archived-7331-undo" hx-delete="/sessions/s1/archive" hx-target="#archived-7331" hx-swap="outerHTML">`
+	if status != http.StatusOK || !strings.Contains(body, `<div class="notice" role="status" id="archived-7331">Session archived. `+undo) ||
+		!strings.Contains(body, `<div id="stop-7331" hx-swap-oob="delete"></div>`) {
+		t.Fatalf("stop and archive = %d\n%s", status, body)
+	}
+	if f := e.flags(t); f.Archive != workspace.ArchiveArchived || len(e.fake.stops) != 1 {
+		t.Fatalf("after stop and archive the session reads %q, stops %v", f.Archive, e.fake.stops)
+	}
+	if err := kit.Lint(`<div id="notices">` + body + `</div><div id="dialogs"></div>`); err != nil {
+		t.Fatal(err)
+	}
+
+	status, _, body = e.doHX(t, http.MethodDelete, "/sessions/s1/archive", nil)
+	if status != http.StatusOK || body != `<div class="notice" role="status" id="archived-7331">Session restored.</div>` {
+		t.Fatalf("undo = %d %q", status, body)
+	}
+	if f := e.flags(t); f.Archive != workspace.ArchiveNone {
+		t.Fatalf("after undo the session reads %q", f.Archive)
+	}
+	// A quiet session archives at once with the notice and no dialog to remove.
+	status, _, body = e.doHX(t, http.MethodPost, "/sessions/s1/archive", nil)
+	if status != http.StatusOK || !strings.Contains(body, undo) || strings.Contains(body, "hx-swap-oob") {
+		t.Fatalf("archive of a quiet session = %d\n%s", status, body)
 	}
 }

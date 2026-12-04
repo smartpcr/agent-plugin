@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -136,6 +137,15 @@ type Plugin struct {
 // Notifier is an OnChange that notifies plugin.StateChanged on ctx.
 func Notifier(ctx *cordis.Context) func(plugin.Descriptor) {
 	return func(d plugin.Descriptor) { plugin.StateChanged.Notify(ctx, d) }
+}
+
+// markStarting marks a plugin's start on a registry that holds step views for
+// starting sources (tools.Starter); the returned func ends it, once.
+func markStarting(svc any) func() {
+	if s, ok := svc.(tools.Starter); ok {
+		return s.Starting()
+	}
+	return func() {}
 }
 
 // Start begins supervising s and returns at once; the first status is starting.

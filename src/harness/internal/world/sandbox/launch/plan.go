@@ -4,10 +4,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
@@ -50,6 +52,13 @@ type Plan struct {
 	Control, Status uintptr
 	// Argv is the command; Argv[0] is an absolute path.
 	Argv []string
+	// Program, when set, is the file the stage runs in place of Argv[0], and
+	// PathFirst the directories it puts first on the command's PATH: a Windows
+	// msys program (Git Bash) run from the harness's private copy of its runtime,
+	// whose namespace the user's own msys processes never share. Argv stays the
+	// command the caller asked for. Confined only; empty runs Argv[0].
+	Program   string
+	PathFirst []string
 	// Keep are the caller's own channels (subprocess.Spec.Extra) as child
 	// numbers: the stage hands them on to the command (subprocess.Become), which
 	// sees them under the same numbers. Nil when there are none.
@@ -75,6 +84,17 @@ func (p Plan) Validate() error {
 		if p.Home != "" && !absClean(p.Home) {
 			return failed("the harness home %q is not an absolute, clean path", p.Home)
 		}
+		if p.Program != "" && !absClean(p.Program) {
+			return failed("the program %q run in place of the command's is not an absolute, clean path", p.Program)
+		}
+		for _, d := range p.PathFirst {
+			if !absClean(d) {
+				return failed("PATH directory %q is not an absolute, clean path", d)
+			}
+		}
+		if len(p.PathFirst) > 0 && p.Program == "" {
+			return failed("PATH directories come only with a program run in place of the command's")
+		}
 	case Unconfined:
 		if p.Backend != sandbox.BackendNone {
 			return failed("an unconfined plan runs under backend none, not %q", p.Backend)
@@ -84,6 +104,9 @@ func (p Plan) Validate() error {
 		}
 		if len(p.Write) > 0 || p.Home != "" {
 			return failed("an unconfined plan has no write roots and no harness home to keep")
+		}
+		if p.Program != "" || len(p.PathFirst) > 0 {
+			return failed("an unconfined plan runs the command's own program")
 		}
 	default:
 		return failed("plan kind %q is neither confined nor unconfined", p.Kind)
@@ -129,6 +152,12 @@ func (p Plan) Args() []string {
 	if p.Home != "" {
 		args = append(args, "--home", p.Home)
 	}
+	if p.Program != "" {
+		args = append(args, "--program", p.Program)
+	}
+	for _, d := range p.PathFirst {
+		args = append(args, "--path-first", d)
+	}
 	args = append(args,
 		"--control-fd", strconv.FormatUint(uint64(p.Control), 10),
 		"--status-fd", strconv.FormatUint(uint64(p.Status), 10))
@@ -173,6 +202,9 @@ func Parse(args []string) (Plan, error) {
 	home := fs.String("home", "", "the harness home kept read-only (confined only)")
 	var write pathFlags
 	fs.Var(&write, "write", "a write root (confined only, repeated)")
+	program := fs.String("program", "", "the file run in place of the command's program (confined only)")
+	var pathFirst pathFlags
+	fs.Var(&pathFirst, "path-first", "a directory put first on the command's PATH (repeated)")
 	control := fs.Uint64("control-fd", 0, "the descriptor the host sends go on")
 	status := fs.Uint64("status-fd", 0, "the descriptor the stage sends ready on")
 	var keep keepFlags
@@ -185,7 +217,7 @@ func Parse(args []string) (Plan, error) {
 	}
 	p := Plan{
 		Kind: Kind(*kind), Backend: sandbox.Backend(*backend), Canary: *canary,
-		Write: []string(write), Home: *home,
+		Write: []string(write), Home: *home, Program: *program, PathFirst: []string(pathFirst),
 		Control: uintptr(*control), Status: uintptr(*status), Argv: fs.Args(), Keep: []uintptr(keep),
 	}
 	if uint64(p.Control) != *control || uint64(p.Status) != *status {
@@ -195,6 +227,46 @@ func Parse(args []string) (Plan, error) {
 		return Plan{}, err
 	}
 	return p, nil
+}
+
+// command is the argv and environment the stage becomes: Argv with Program in
+// place of its program, and env with PathFirst put first on PATH. Without a
+// Program both are as given.
+func (p Plan) command(env []string) ([]string, []string) {
+	if p.Program == "" {
+		return p.Argv, env
+	}
+	argv := slices.Clone(p.Argv)
+	argv[0] = p.Program
+	if len(p.PathFirst) == 0 {
+		return argv, env
+	}
+	first := strings.Join(p.PathFirst, string(os.PathListSeparator))
+	out := make([]string, 0, len(env)+1)
+	found := false
+	for _, kv := range env {
+		name, value, ok := strings.Cut(kv, "=")
+		if ok && !found && pathName(name) {
+			found = true
+			if value != "" {
+				first += string(os.PathListSeparator) + value
+			}
+			kv = name + "=" + first
+		}
+		out = append(out, kv)
+	}
+	if !found {
+		out = append(out, "PATH="+first)
+	}
+	return argv, out
+}
+
+// pathName is whether name is PATH, in any case on Windows.
+func pathName(name string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(name, "PATH")
+	}
+	return name == "PATH"
 }
 
 // String names the plan for a diagnostic.

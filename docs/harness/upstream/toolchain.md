@@ -256,6 +256,7 @@ Existing practice in this repository is the starting point: [ci.yml](../../../.g
 - **Tradeoff.** A rule discovered late must be fixed everywhere in one change, or stay advisory until it is. Own analyzers are code to maintain.
 - **Serves.** [DH-O-15](../design.md#dh-o-15).
 - **Verified by.** `DH-T-TOOLCHAIN-8`.
+- **Amended 2026-12-04 by [DH-ADR-42](../design.md#dh-adr-42).** For the own analyzers only, the vet gate reads `tools/harness-gate/vet-baseline.txt`, a shrink-only list of the findings that were on main when the owner accepted them, and fails only on findings beyond it. "No file of recorded violations exists" still holds for every other check.
 
 > **DC-3 note (M1 story, 2026-11-22; M1-D-GATE-23, plan 13.5.8).** Tech-spec QG-2 asks
 > for "no baseline file and no exemption list". A `//lint:ignore <check> <reason>`

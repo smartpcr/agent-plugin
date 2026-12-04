@@ -40,18 +40,31 @@ type HostBackend interface {
 }
 
 // TokenBackend is a HostBackend whose stage the host creates under a token it
-// builds for each start (Windows). Token returns it and the function that closes
-// it; the service calls it after Prefix, and closes the token when the start is
-// released.
+// builds for each start of argv (Windows). The service calls Token after
+// Prefix, and closes the token when the start is released.
 type TokenBackend interface {
 	HostBackend
-	Token(ctx context.Context, h Host, policy sandbox.Policy, canary string) (uintptr, func(), error)
+	Token(ctx context.Context, h Host, policy sandbox.Policy, canary string, argv []string) (TokenStart, error)
+}
+
+// TokenStart is what a TokenBackend built for one start: the token and the
+// function that closes it and, when the command's program cannot run as it is
+// under the token, the program the stage runs in its place and the directories
+// put first on its PATH (launch.Plan.Program, PathFirst).
+type TokenStart struct {
+	Token     uintptr
+	Release   func()
+	Program   string
+	PathFirst []string
 }
 
 // dbUser is a backend that keeps state in the home database (the Windows grant
-// journal); the component hands it the database when there is one.
+// journal). The component hands it a lookup of the database, not the database:
+// sandbox.local does not depend on storage.db, which on a host's boot loads after
+// it (storage.db waits for session.store), so the backend looks the database up
+// each time it needs it.
 type dbUser interface {
-	useDB(ctx context.Context, db kv.DB) error
+	useDB(db func() (kv.DB, bool))
 }
 
 // stageRunner runs a probe stage for plan under prefix and returns its ready as

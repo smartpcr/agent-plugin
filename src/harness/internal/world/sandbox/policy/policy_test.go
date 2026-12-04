@@ -419,6 +419,10 @@ func TestForHelper(t *testing.T) {
 	if err != nil || p.Mode() != sandbox.WorkspaceWrite || !slices.Equal(p.WriteRoots(), []sandbox.WriteRoot{{Path: w.Scratch, Source: sandbox.SourceHelper}}) || !p.Network() {
 		t.Fatalf("helper with a root: %s %v, %v", p.Mode(), p.WriteRoots(), err)
 	}
+	p, err = r.ForHelper(ctx, sandbox.HelperRequest{Session: sid, Kind: "office", WriteRoots: []string{w.Scratch}, Owned: true})
+	if err != nil || !slices.Equal(p.WriteRoots(), []sandbox.WriteRoot{{Path: w.Scratch, Source: sandbox.SourceHelperOwned}}) {
+		t.Fatalf("helper with an owned root: %v, %v", p.WriteRoots(), err)
+	}
 	if _, err := r.ForHelper(ctx, sandbox.HelperRequest{Session: sid, Kind: "mcp", Unconfined: true}); herr.Kind(err) != sandbox.CodeUnavailable {
 		t.Fatalf("unregistered unconfined helper: %v", err)
 	}

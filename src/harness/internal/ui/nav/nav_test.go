@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -226,7 +228,8 @@ func TestListGolden(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := kit.Lint(string(h.HTML())); err != nil {
+		// The column draws inside the shell, which carries #notices.
+		if err := kit.Lint(string(h.HTML()) + `<div id="notices"></div>`); err != nil {
 			t.Errorf("%s: %v", lang, err)
 		}
 		fmt.Fprintf(&b, "-- %s --\n%s\n", lang, h.HTML())
@@ -368,4 +371,152 @@ func TestListFollowsTheStream(t *testing.T) {
 		i := strings.LastIndex(got, `<div class="nav-list" id="nav-list" hx-swap-oob="true">`)
 		return i >= 0 && strings.Contains(got[i:], `id="sess-a4"`)
 	})
+}
+
+// Pinning a session whose place does not change (b3 keeps its order here)
+// still redraws its row, so its menu offers Unpin, and unpinning offers Pin
+// again: the row's menu is part of what a redraw compares.
+func TestAPinChangeRedrawsTheRowMenu(t *testing.T) {
+	l, r := fixture()
+	n := newNav(l, r, 5*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); n.Watch(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	root := testkit.Tree(t)
+	hub := stream.New()
+	f, err := root.Apply("nav", func(c *cordis.Context) error { return hub.Register(c, n.Source()) })
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	w := &wire{}
+	c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(access.OwnerPrincipal()).ID(),
+		Kind: stream.KindSession, Session: "a1", Journal: journal{make(chan event.Record)},
+		Principal: access.OwnerPrincipal(), Env: ui.Req{Lang: "en"}, Writer: w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	pin := func(on bool) {
+		l.mu.Lock()
+		l.listing.Groups[1].Sessions[2].Flags.Pinned = on
+		l.mu.Unlock()
+	}
+	row := `<li class="k-row nav-row" id="sess-b3" data-status="unread" hx-swap-oob="true">`
+	lastRow := func() string {
+		got := w.String()
+		i := strings.LastIndex(got, row)
+		if i < 0 {
+			return ""
+		}
+		return got[i:]
+	}
+	pin(true)
+	waitFor(t, "b3's row offering Unpin", func() bool { return strings.Contains(lastRow(), `hx-delete="/sessions/b3/pin"`) })
+	pin(false)
+	waitFor(t, "b3's row offering Pin", func() bool { return strings.Contains(lastRow(), `hx-put="/sessions/b3/pin"`) })
+
+	// b3's neighbour b2 is not redrawn by b3's pin, so its move forms are read
+	// when its menu opens: none down while b3 is pinned, one once it is not.
+	s := serveFind(t, n, access.NewService(nil), access.OwnerPrincipal)
+	down := `id="sess-b2-down"`
+	pin(true)
+	waitFor(t, "b2 unable to move below the pinned b3", func() bool { return !strings.Contains(s.get(t, "/nav/moves?sid=b2"), down) })
+	if got := s.get(t, "/nav/moves?sid=b2"); !strings.Contains(got, `id="sess-b2-up"`) {
+		t.Fatalf("b2 cannot move up past b1:\n%s", got)
+	}
+	pin(false)
+	waitFor(t, "b2 able to move below the unpinned b3", func() bool { return strings.Contains(s.get(t, "/nav/moves?sid=b2"), down) })
+	if strings.Contains(w.String(), `name="ids"`) {
+		t.Fatal("a streamed row carries move forms, which go stale when a neighbour changes")
+	}
+}
+
+// bytesPerRun is the bytes fn allocates, averaged over runs after a warm-up.
+func bytesPerRun(runs int, fn func()) float64 {
+	fn()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for i := 0; i < runs; i++ {
+		fn()
+	}
+	runtime.ReadMemStats(&after)
+	return float64(after.TotalAlloc-before.TotalAlloc) / float64(runs)
+}
+
+// group is one workspace of n sessions, every other one pinned in a block
+// before the rest.
+func group(n int) *list {
+	g := query.Group{Workspace: workspace.Workspace{ID: "w1", Path: "/src/alpha", Title: "alpha"}}
+	for i := 0; i < n; i++ {
+		e := entry(fmt.Sprintf("s%05d", i), "w1", "a session", 3)
+		e.Flags.Pinned = i < n/2
+		g.Sessions = append(g.Sessions, e)
+	}
+	return &list{listing: query.Listing{Groups: []query.Group{g}}}
+}
+
+// The list and a find over it cost in proportion to the group, not its square:
+// no row carries the group's order (its move forms are read on opening), and
+// one row's move forms carry the order once per direction.
+func TestTheListAndFindStayLinearInTheGroup(t *testing.T) {
+	render := func(n int) (string, float64, float64) {
+		nv := newNav(group(n), newReads(), time.Hour)
+		rq := ui.Req{Lang: "en", Principal: ownerReq}
+		var html string
+		draw := bytesPerRun(3, func() {
+			h, err := nv.Render(context.Background(), rq, shell.Scope{}, ui.SafeHTML{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			html = string(h.HTML())
+		})
+		s := serveFind(t, nv, access.NewService(nil), access.OwnerPrincipal)
+		find := bytesPerRun(3, func() { s.get(t, "/nav/find?q=zzz") })
+		return html, draw, find
+	}
+	small, drawSmall, findSmall := render(500)
+	large, drawLarge, findLarge := render(1000)
+	if strings.Contains(large, `name="ids"`) {
+		t.Fatal("the list draws move forms per row")
+	}
+	if r := float64(len(large)) / float64(len(small)); r > 2.2 {
+		t.Errorf("doubling the group grew the list %.2fx", r)
+	}
+	if r := drawLarge / drawSmall; r > 2.5 {
+		t.Errorf("doubling the group grew the bytes the list allocates %.2fx (%.0f -> %.0f)", r, drawSmall, drawLarge)
+	}
+	if r := findLarge / findSmall; r > 2.5 {
+		t.Errorf("doubling the group grew the bytes a find allocates %.2fx (%.0f -> %.0f)", r, findSmall, findLarge)
+	}
+	nv := newNav(group(1000), newReads(), time.Hour)
+	moves := serveFind(t, nv, access.NewService(nil), access.OwnerPrincipal).get(t, "/nav/moves?sid=s00700")
+	if c := strings.Count(moves, `name="ids"`); c != 2000 {
+		t.Fatalf("a row's moves carry %d ids, want the order once per direction (2000)", c)
+	}
+	edge := serveFind(t, nv, access.NewService(nil), access.OwnerPrincipal).get(t, "/nav/moves?sid=s00499")
+	if strings.Count(edge, `name="ids"`) != 1000 || strings.Contains(edge, "-down") {
+		t.Fatalf("the last pinned row may move only up, within the pins:\n%.400s", edge)
+	}
+}
+
+// A running row carries the spinner; a row in any other status does not.
+func TestTheRunningRowSpins(t *testing.T) {
+	l, r := fixture()
+	l.pending = nil
+	n := newNav(l, r, time.Hour)
+	html, err := n.Render(context.Background(), ui.Req{Lang: "en", Principal: ownerReq}, shell.Scope{}, ui.SafeHTML{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(html.HTML())
+	for _, sid := range []string{"a1", "a2", "b2"} {
+		if !regexp.MustCompile(`id="sess-` + sid + `" data-status="running"><a [^>]*>[^<]*</a> <span class="nav-spinner" aria-hidden="true"></span>`).MatchString(got) {
+			t.Errorf("running %s has no spinner:\n%s", sid, got)
+		}
+	}
+	if strings.Count(got, "nav-spinner") != 3 {
+		t.Errorf("%d spinners, want 3 (only the running rows):\n%s", strings.Count(got, "nav-spinner"), got)
+	}
 }

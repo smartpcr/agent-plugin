@@ -260,9 +260,8 @@ func Check(m plugin.Manifest, raw []byte, h Host, files []string) []Problem {
 			ps = append(ps, atReason(raw, plugin.ReasonVersionUnsupported, "/protocolVersions", fmt.Sprintf("no protocol version in common: the plugin speaks %v, the host %v", m.ProtocolVersions, h.ProtocolVersions)))
 		}
 	case plugin.ProtocolMCP:
-		if len(m.ProtocolVersions) > 0 {
-			bad("/protocolVersions", "an mcp manifest has no plugin protocol versions")
-		}
+		// MCP negotiates its own protocol version at initialize; protocolVersions,
+		// which names plugin protocol versions, is accepted and not used.
 	}
 	ps = append(ps, checkCapabilities(m, raw)...)
 	if m.Limits != nil {

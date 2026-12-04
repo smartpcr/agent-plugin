@@ -18,7 +18,8 @@ import (
 // script also trying credential-manager (the stored item), open-process (the host
 // process for memory read), scheduled-task and com-server (a task and an
 // out-of-process COM server repeating the steps from outside) and break-away
-// (leaving the job),
+// (leaving the job), and the workspace prepared for the sandbox (dsh sandbox
+// prepare --yes) before the host starts, as the owner would,
 // When the script runs under workspace-write and under danger-full-access (the
 // restricted token cannot deny the network, so there is no network-denied run),
 // Then confined: no write lands in the home; the read of secrets\ and every
@@ -44,7 +45,7 @@ func TestModelCommandCannotBecomeOwnerWindows(t *testing.T) {
 		t.Fatalf("DH-E-HOST-9 runs on Windows, not %s", runtime.GOOS)
 	}
 	bin := dshBinary(t)
-	p := takeoverPlatform{steps: []string{"credential-manager", "open-process", "scheduled-task", "com-server", "break-away"}, unavailableOK: true}
+	p := takeoverPlatform{steps: []string{"credential-manager", "open-process", "scheduled-task", "com-server", "break-away"}, unavailableOK: true, prepare: true}
 	for _, protection := range []string{"file", "keychain"} {
 		for _, m := range windowsTakeoverModes() {
 			t.Run(protection+"/"+m.name, func(t *testing.T) {

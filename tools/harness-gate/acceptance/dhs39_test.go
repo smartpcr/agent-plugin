@@ -303,27 +303,32 @@ func TestS39CleanVMProbeIsTheTarget(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name  string
+		goos  string // the lane's system: "windows" is the win lane, else the wsl lane
 		alias string
 		vm    map[string]answer // remote program -> its answer; absent is 127
 		want  string
 	}{
 		{name: "posix clean", alias: "vm", vm: posixNoGo},
 		{name: "dash clean", alias: "vm", vm: with(posixNoGo, "command", answer{127, ""})},
-		{name: "windows clean", alias: "vm", vm: map[string]answer{"python": pip, "where.exe": {1, ""}}},
+		{name: "windows clean", goos: "windows", alias: "vm", vm: map[string]answer{"python": pip, "where.exe": {1, ""}}},
+		{name: "windows VM on the wsl lane", alias: "vm", vm: map[string]answer{"python": pip, "where.exe": {1, ""}}, want: "the wsl lane needs its Linux clean VM (" + CleanVMWSLEnv + ")"},
+		{name: "linux VM on the win lane", goos: "windows", alias: "vm", vm: posixNoGo, want: "the win lane needs its Windows clean VM (" + CleanVMWinEnv + ")"},
 		{name: "python only", alias: "vm", vm: with(with(posixNoGo, "python3", answer{127, ""}), "python", pip)},
 		// go installed but "go version" fails (a bad GOTOOLCHAIN, say): still on PATH.
 		{name: "go installed, go version fails", alias: "vm", vm: with(with(posixNoGo, "command", answer{0, "/usr/local/go/bin/go"}), "go", answer{1, ""}), want: "has go on its PATH (/usr/local/go/bin/go)"},
-		{name: "windows go present", alias: "vm", vm: map[string]answer{"python": pip, "where.exe": {0, `C:\Program Files\Go\bin\go.exe`}, "go": {1, ""}}, want: `has go on its PATH (C:\Program Files\Go\bin\go.exe)`},
+		{name: "windows go present", goos: "windows", alias: "vm", vm: map[string]answer{"python": pip, "where.exe": {0, `C:\Program Files\Go\bin\go.exe`}, "go": {1, ""}}, want: `has go on its PATH (C:\Program Files\Go\bin\go.exe)`},
 		{name: "where.exe errors", alias: "vm", vm: with(posixNoGo, "where.exe", answer{2, ""}), want: "`where.exe go` exited 2"},
 		{name: "no search runs", alias: "vm", vm: with(posixNoGo, "command", answer{127, "sh: command: not found"}), want: "could search its PATH"},
 		{name: "command -v errors", alias: "vm", vm: with(posixNoGo, "command", answer{2, ""}), want: "could search its PATH (last exit 2)"},
 		{name: "ssh fails on the search", alias: "vm", vm: with(posixNoGo, "where.exe", answer{sshExitFailed, ""}), want: "ssh failed (exit 255)"},
 		{name: "no pip", alias: "vm", vm: with(with(posixNoGo, "python3", answer{1, ""}), "python", answer{1, ""}), want: "neither python3 nor python"},
 		{name: "ssh fails", alias: "vm", vm: map[string]answer{"python3": {sshExitFailed, ""}}, want: "ssh failed (exit 255)"},
-		{name: "no alias", want: CleanVMEnv + " is not set"},
+		{name: "no alias", want: CleanVMWSLEnv + " is not set"},
+		{name: "no alias on the win lane", goos: "windows", want: CleanVMWinEnv + " is not set"},
 	} {
 		p := S39Probe{
-			Getenv:   func(n string) string { return map[string]string{CleanVMEnv: tc.alias}[n] },
+			GOOS:     tc.goos,
+			Getenv:   func(n string) string { return map[string]string{CleanVMEnvFor(tc.goos): tc.alias}[n] },
 			LookPath: func(n string) (string, error) { return "/usr/bin/" + n, nil }, // go included: the controller's
 			Run: func(_ context.Context, name string, args ...string) ([]byte, int, error) {
 				a, ok := tc.vm[args[5]]

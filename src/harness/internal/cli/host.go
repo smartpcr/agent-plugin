@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -155,6 +156,11 @@ func runStatus(st *state, _ *cmdline.Values) error {
 			if err := st.res.Line(line); err != nil {
 				return err
 			}
+			if o := h.Office; o != nil {
+				if err := st.res.Line(officeLine(*o)); err != nil {
+					return err
+				}
+			}
 		}
 		for _, r := range doc.Storage {
 			if err := st.res.Line(fmt.Sprintf("storage\t%s\t%s\t%s: %s", r.Store, r.State, r.Reason, r.Detail)); err != nil {
@@ -169,6 +175,25 @@ func runStatus(st *state, _ *cmdline.Values) error {
 	// is returned, so a JSON result stays one document.
 	_, _ = fmt.Fprintf(st.env.Stderr, "dsh status: %s\n", strings.Join(strings.Fields(failure.Error()), " "))
 	return output.Exit(output.Status(failure))
+}
+
+// officeLine is a host's office engine as `dsh status` prints it: state,
+// engine, path and the enforcement it runs under (DH-E-MEDIA-2).
+func officeLine(o office.Status) string {
+	line := "office\t" + string(o.State)
+	if o.Reason != "" {
+		line += ": LibreOffice " + o.Reason
+	}
+	if e := o.Engine; e.Version != "" || e.Path != "" {
+		line += fmt.Sprintf("\tLibreOffice %s\t%s", e.Version, e.Path)
+	}
+	if e := o.Engine; e.Enforcement != "" {
+		line += "\tenforcement " + e.Enforcement
+		if e.Ungoverned != "" {
+			line += " (" + e.Ungoverned + " ungoverned)"
+		}
+	}
+	return line
 }
 
 // crashDoc is the JSON form of `dsh crash --json`.

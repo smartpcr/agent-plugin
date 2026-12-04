@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -147,6 +148,9 @@ type Status struct {
 	Version   string    `json:"version,omitempty"`
 	Safe      bool      `json:"safe,omitempty"`
 	Work      Work      `json:"work"`
+	// Office is the office engine's status (its state, path, version and
+	// enforcement, DH-E-MEDIA-2); nil when no office service is loaded.
+	Office *office.Status `json:"office,omitempty"`
 }
 
 // StopParams are host.stop's parameters: Ask returns the work summary and stops
@@ -192,6 +196,8 @@ type Options struct {
 	Stop func()
 	// Work summarises running work; nil is none.
 	Work func() Work
+	// Office reads the office service's status; nil, or false, is none.
+	Office func() (office.Status, bool)
 	// Trees names the process tree behind a connection; nil applies no peer rule.
 	Trees listen.Trees
 	// Terminal is the host's terminal; nil has none.
@@ -428,9 +434,15 @@ func (h *Host) Open(printOnly bool) (string, error) {
 
 // Status is host.status.
 func (h *Host) Status() Status {
-	return Status{Origin: h.o.Origin, PID: os.Getpid(), StartedAt: h.started.UTC(),
+	s := Status{Origin: h.o.Origin, PID: os.Getpid(), StartedAt: h.started.UTC(),
 		UptimeMS: time.Since(h.started).Milliseconds(), Profile: h.o.Config.Profile,
 		Version: h.o.Config.Version, Safe: h.o.Safe, Work: h.o.Work()}
+	if h.o.Office != nil {
+		if st, ok := h.o.Office(); ok {
+			s.Office = &st
+		}
+	}
+	return s
 }
 
 // Stop is host.stop: with ask it returns the work summary and stops nothing.

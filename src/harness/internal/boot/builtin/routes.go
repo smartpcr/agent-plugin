@@ -253,9 +253,7 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 		return fmt.Errorf("%s: %w", DeepSeekName, err)
 	}
 	base := deepseek.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr, MaxConcurrent: cfg.MaxConcurrent, Account: acct}
-	if store, ok := attachments.Key.Lookup(ctx); ok && store != nil {
-		base.Images = storedImages(store)
-	}
+	base.Images = mountedImages(ctx)
 	lister, reg, err := deepSeekLister(ctx, cfg, &base)
 	if err != nil {
 		permit.Release()
@@ -329,13 +327,23 @@ func deepSeekLister(ctx *cordis.Context, cfg DeepSeekConfig, base *deepseek.Conf
 // storedImages reads an image block's bytes from the attachment store, which
 // verifies them against their digest; one image is read up to the request's
 // default image bound.
+// mountedImages reads an image from the attachment store mounted when the
+// image is sent. storage.attachments is not injected (a route needs no store),
+// so it may load after the route; looking it up only at boot raced it and left
+// a route that refused every image.
+func mountedImages(ctx *cordis.Context) func(context.Context, vocab.Image) ([]byte, error) {
+	return func(c context.Context, img vocab.Image) ([]byte, error) {
+		store, ok := attachments.Key.Lookup(ctx)
+		if !ok || store == nil {
+			return nil, fmt.Errorf("no attachment store is mounted to read %s", img.Ref)
+		}
+		return storedImages(store)(c, img)
+	}
+}
+
 func storedImages(store *attachments.Store) func(context.Context, vocab.Image) ([]byte, error) {
 	return func(ctx context.Context, img vocab.Image) ([]byte, error) {
-		ref, ok := attachments.ParseRef(img.Ref)
-		if !ok {
-			return nil, fmt.Errorf("%q is not an attachment reference", img.Ref)
-		}
-		r, err := store.Open(ctx, ref)
+		r, err := store.OpenRef(ctx, img.Ref)
 		if err != nil {
 			return nil, err
 		}

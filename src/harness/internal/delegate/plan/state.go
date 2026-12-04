@@ -187,18 +187,25 @@ func (c *Controller) state(ctx context.Context, id session.ID) (session.Session,
 	if !ok || sess == nil {
 		return nil, State{}, herr.Newf(CodeNoSession, "session %s is not live here", id)
 	}
+	st, err := c.Stored(ctx, sess)
+	return sess, st, err
+}
+
+// Stored is the plan state of sess, live here or not, as its log holds it:
+// what a page shows before the session is resumed.
+func (c *Controller) Stored(ctx context.Context, sess session.ReadSession) (State, error) {
 	snap, err := c.reg.Read(ctx, sess, FoldKey)
 	if err != nil {
-		return nil, State{}, err
+		return State{}, err
 	}
 	st, err := c.h.Get(snap)
 	if err != nil {
-		return nil, State{}, err
+		return State{}, err
 	}
 	if st.Corrupt != "" {
-		return nil, State{}, herr.Newf(CodeStateCorrupt, "%s", st.Corrupt)
+		return State{}, herr.Newf(CodeStateCorrupt, "%s", st.Corrupt)
 	}
-	return sess, st, nil
+	return st, nil
 }
 
 // Set appends m to session id at once, open turn or not; a selection that

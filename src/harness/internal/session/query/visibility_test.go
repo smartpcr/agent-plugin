@@ -459,3 +459,59 @@ func TestWorkspaceOfDecidesOnOneRead(t *testing.T) {
 	}
 	sameAsMissing(t, "WorkspaceOf", "s1", lookup("s1"), missing)
 }
+
+// The sidebar's manual order (DH-D-UISIDE-2): ListByProject lists a project's
+// sessions in the workspace's set order (an archived member keeps its place
+// unseen), a session never ordered follows the ordered ones, and the order
+// survives reopening the store.
+func TestListByProjectFollowsTheSetOrderAcrossReopen(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "dsh.db")
+	st := must(sqlite.Open(bg, path))
+	e := newEnvOn(t, st)
+	ws := must(workspace.Open(bg, st))
+	dir := filepath.Join(home, "alpha")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alpha := must(ws.Add(bg, dir))
+	for _, id := range []session.ID{"a1", "a2", "a3"} {
+		e.createIn(t, string(id), alpha.Path, 2)
+		if err := ws.Attach(bg, alpha.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ws.SetArchive(bg, "a2", workspace.ArchiveArchived); err != nil {
+		t.Fatal(err)
+	}
+	listed := func(st *sqlite.Store, ws *workspace.Registry) string {
+		l := must(query.New(st, query.WithWorkspaces(ws)).ListByProject(bg, query.ListOptions{IncludeBlank: true}))
+		var ids []string
+		for _, g := range l.Groups {
+			for _, en := range g.Sessions {
+				ids = append(ids, string(en.ID))
+			}
+		}
+		return fmt.Sprint(ids)
+	}
+	for _, order := range [][]session.ID{{"a1", "a2", "a3"}, {"a3", "a2", "a1"}} {
+		if err := ws.OrderSessions(bg, alpha.ID, order); err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprint([]session.ID{order[0], order[2]}); listed(st, ws) != want {
+			t.Fatalf("ordered %v: listed %s, want %s", order, listed(st, ws), want)
+		}
+	}
+	e.createIn(t, "a0", alpha.Path, 2)
+	if err := ws.Attach(bg, alpha.ID, "a0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	st2 := must(sqlite.Open(bg, path))
+	t.Cleanup(func() { _ = st2.Close(bg) })
+	if got := listed(st2, must(workspace.Open(bg, st2))); got != "[a3 a1 a0]" {
+		t.Fatalf("after reopen listed %s, want [a3 a1 a0]", got)
+	}
+}

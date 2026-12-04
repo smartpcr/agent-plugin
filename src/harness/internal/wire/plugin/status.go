@@ -34,11 +34,12 @@ const (
 	// StageHandshake: the plugin answered initialize with a version or an
 	// identity the host refuses; only a handshake timeout is retried.
 	StageHandshake = "handshake"
-	StageRestart   = "restart" // the restart budget is spent
+	StageRestart   = "restart" // the restart budget is spent (closed)
 )
 
 // Status is one state with its details: Attempt and Next for restarting, Stage
-// for failed, Reason for unavailable and failed, Message for both.
+// for failed and for closed by a spent budget, Reason for unavailable, failed
+// and closed, Message for them.
 type Status struct {
 	State   State         `json:"state"`
 	Attempt int           `json:"attempt,omitempty"`

@@ -362,6 +362,9 @@ func tooLarge(n, limit int64) error {
 	return herr.Newf(ReasonTooLarge, "the body declares %d bytes, more than %d", n, limit)
 }
 
+// Origin is u's origin as the sharing gate's web-fetch origins name it.
+func Origin(u *url.URL) string { return origin(u) }
+
 // origin is u's scheme and host in one canonical form, so the permit asked for
 // and the same-origin redirect check agree however the URL spelled them: lower
 // case, no trailing dot on the host, and no port that is the scheme's default

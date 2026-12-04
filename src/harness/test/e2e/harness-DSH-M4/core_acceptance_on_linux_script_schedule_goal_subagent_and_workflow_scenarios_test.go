@@ -2401,7 +2401,17 @@ const ssgCards = `Array.from(document.querySelectorAll('div.tc')).map((d) => {
     colours: !!d.querySelector('.tc-output [style*="color"], .tc-output [class*="ansi"], .tc-output [class*="fg-"]'), added: n('added'), removed: n('removed') };
 })`
 
+// ssgOutputsOpened opens every closed card output and is true once each one's
+// fetched body is drawn.
+const ssgOutputsOpened = `(() => { const l = [...document.querySelectorAll('div.tc details.tc-output[data-lazy]')];
+  l.forEach((x) => { x.open = true; });
+  return l.every((x) => (x.querySelector('.tc-lazy') || {}).childElementCount > 0); })()`
+
 func (w *ssgWeb) cards() (map[string]ssgCard, error) {
+	// A settled card's output is fetched when it is opened (DH-D-UICONV-8).
+	if err := w.until(time.Minute, "the cards' outputs fetched", ssgOutputsOpened); err != nil {
+		return nil, err
+	}
 	var list []ssgCard
 	if err := w.eval(ssgCards, &list); err != nil {
 		return nil, err
