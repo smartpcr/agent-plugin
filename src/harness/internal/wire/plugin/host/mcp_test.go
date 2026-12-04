@@ -213,6 +213,7 @@ func TestMCPRestartRacingUnloadLeavesNothing(t *testing.T) {
 	x.rec.await(t, plugin.StateRunning, 30*time.Second)
 	var wg sync.WaitGroup
 	wg.Add(1)
+	t.Cleanup(wg.Wait)
 	go func() {
 		defer wg.Done()
 		for range 5 {
@@ -299,8 +300,22 @@ func TestMCPStartMarkEndsWhenTheBridgedToolsRegister(t *testing.T) {
 		err error
 	}
 	out := make(chan resolved, 1)
+	done := make(chan struct{})
+	// t.Context ends before the cleanups run, so a Resolve still waiting returns;
+	// a view it got after the test stopped reading is released.
+	t.Cleanup(func() {
+		<-done
+		select {
+		case r := <-out:
+			if r.err == nil {
+				r.v.Release()
+			}
+		default:
+		}
+	})
 	go func() {
-		v, err := svc.Resolve(context.Background(), tools.Target{})
+		defer close(done)
+		v, err := svc.Resolve(t.Context(), tools.Target{})
 		out <- resolved{v, err}
 	}()
 	select {

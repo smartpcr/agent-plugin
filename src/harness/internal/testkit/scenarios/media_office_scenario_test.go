@@ -5,6 +5,7 @@ package scenarios
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -752,13 +753,13 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 	// fs.changes appends each turn's summary after the turn's end, off the
 	// event stream, so the turns' changes are read from the stored history.
 	var changes []protocol.Event
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
-		if changes = ofType(r.h.history(t, r.session), fs4ChangesType); len(changes) >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the two turns recorded %d %s summaries within a minute, want one each", len(changes), fs4ChangesType)
-		}
+	recorded, endRecorded := context.WithTimeout(t.Context(), time.Minute)
+	defer endRecorded()
+	if err := scenario.Poll(recorded, func() bool {
+		changes = ofType(r.h.history(t, r.session), fs4ChangesType)
+		return len(changes) >= 2
+	}); err != nil {
+		t.Fatalf("the two turns recorded %d %s summaries within a minute, want one each", len(changes), fs4ChangesType)
 	}
 	var files []fs4File
 	for _, c := range changes {
@@ -864,13 +865,13 @@ func TestOfficeDocumentsOnWindows(t *testing.T) {
 		}
 		web := startDshOnTerminal(t, []string{"DSH_HOME=" + webHome}, s.Bin, "--home", webHome, "web", "--port", "0", "--no-open")
 		var shown string
-		for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(2 * time.Second) {
+		showing, endShowing := context.WithTimeout(t.Context(), 3*time.Minute)
+		_ = scenario.Poll(showing, func() bool {
 			st := runDsh(t, time.Minute, nil, s.Bin, "--home", webHome, "status")
 			shown = st.stdout + st.stderr
-			if showsEngine(shown) || time.Now().After(deadline) {
-				break
-			}
-		}
+			return showsEngine(shown)
+		})
+		endShowing()
 		if err := terminate(t, web); err != nil || !web.await(time.Minute) {
 			t.Errorf("the status web host did not stop: %v", err)
 		}
