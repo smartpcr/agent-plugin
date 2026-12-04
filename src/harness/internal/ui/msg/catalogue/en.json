@@ -430,6 +430,7 @@
   "side.unsplit": "Show one pane",
   "side.move": "Move %s to the other pane",
   "side.kind.file": "File",
+  "side.agent": "An agent's terminal is open",
   "term.title": "Terminal",
   "term.new": "New terminal",
   "term.gone": "This terminal has ended. Open a new one.",
@@ -437,5 +438,6 @@
   "term.disconnected": "Disconnected. Reconnecting…",
   "term.ended": "The terminal has ended.",
   "term.control": "Take control",
-  "term.viewer": "Viewing: another page has control."
+  "term.viewer": "Viewing: another page has control.",
+  "term.agent": "Agent terminal (read-only)"
 }

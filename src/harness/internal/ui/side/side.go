@@ -147,6 +147,9 @@ type Tab struct {
 	Kind string `json:"kind"`
 	Addr string `json:"addr,omitempty"`
 	Pane int    `json:"pane,omitempty"`
+	// Mark is set by a kind's Tabs on a tab the side panel's toggle points
+	// at (an agent's terminal, DH-ADR-UISIDE-7); it is never stored.
+	Mark bool `json:"-"`
 }
 
 // Place is one tab's place in the layout: its pane, 0 or 1.

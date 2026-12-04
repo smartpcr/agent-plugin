@@ -15,7 +15,10 @@ which is not merged.
 
 DH-S-42 is **not** `built`, and `test/harness/acceptance-index.yaml` does not mark it built. It is still missing:
 - the implementation gaps listed below;
-- the scenario bodies of the guarded batch 42.8;
+- executable browser drivers for the guarded batch 42.8: the two scenario functions exist, are registered and
+  compile, but each still reads its browser observations from an operator command
+  (`DSH_SCENARIO_UISIDE1_LIVE`, `DSH_SCENARIO_UISIDE1_AFTER`, `DSH_SCENARIO_UIKIT4_UI`) that this repository
+  does not yet implement;
 - the guarded run itself. By the operator's decision, the operator runs it on a machine with pinned Chrome
   (`DSH_BROWSER`) after the batch lands;
 - gate lane runs on the evidence commit;
@@ -26,10 +29,10 @@ DH-S-42 is **not** `built`, and `test/harness/acceptance-index.yaml` does not ma
 | Step | Deliverable | State |
 | --- | --- | --- |
 | vendor | xterm 6.0.0 and addon-fit 0.11.0 under `internal/ui/vendor/files/xterm`, byte-identical to the registry tarballs; `Family(FamilyXterm)` keeps xterm out of the main import map | built |
-| 42.3 | `internal/ui/side`: kind registry, per-person tabs in kv `ui-side` (a second process reads them fresh), `?side=`, strip, pop-out, open/close routes; roster kinds (`Kind.Tabs`) whose tabs are not stored; ask-first close of a busy tab (`Kind.Busy`); release of a deleted session's tabs for every person (sweep at start and every minute); `side.layout` (`PUT /sessions/{sid}/side/layout`: order, pane of each tab, split; unknown, repeated or unordered ids refused with 422) and `?side=<tab>&side2=<tab>` drawing two panes, with split, unsplit and move-to-other-pane controls | partly built: no live push of side state to open pages |
-| 42.6 | `internal/ui/term`: framed `<dsh-terminal>` island (fit, resize message, reconnect, snapshot on attach, host-answered queries muted in the viewer, sizes clamped to `proc.MaxSide`); `term:<id>` tabs are the owner's userterm roster; closing a non-idle terminal asks first | partly built: no read-only state or host-size following for an earlier viewer, no agent-terminal mark (agent terminals are not in the userterm roster) |
+| 42.3 | `internal/ui/side`: kind registry, per-person tabs in kv `ui-side` (a second process reads them fresh), `?side=`, strip, pop-out, open/close routes; roster kinds (`Kind.Tabs`) whose tabs are not stored; ask-first close of a busy tab (`Kind.Busy`); release of a deleted session's tabs for every person (sweep at start and every minute); `side.layout` (`PUT /sessions/{sid}/side/layout`: order, pane of each tab, split; unknown, repeated or unordered ids refused with 422) and `?side=<tab>&side2=<tab>` drawing two panes, with split, unsplit and move-to-other-pane controls; live `side` stream topic (another page's or another process's change redraws `#side`; an unchanged state draws nothing); the header toggle `#side-toggle` | built |
+| 42.6 | `internal/ui/term`: framed `<dsh-terminal>` island (fit, resize message, reconnect, snapshot on attach, host-answered queries muted in the viewer, sizes clamped to `proc.MaxSide`); `term:<id>` tabs are the owner's userterm roster; closing a non-idle terminal asks first; typed control frames (`?ctl=1`): an earlier viewer is read-only, follows the host size and can Take control; an agent's terminal (world terminal of the session not owned by `user:`) is an `aterm:<id>` tab after the user's, showing its screen read-only, never closed from the page, and marks `#side-toggle` (`data-mark="agent-terminal"`, link to that tab), drawn with the page header; an open panel's strip picks the tab up within the `side` topic's 2 s poll |  built; open: full-screen redraw after an owner resize and terminal-socket recovery are not yet exercised in a browser (see Scenarios) |
 | 42.7 | `internal/ui/sessionpanel`: facts, regions, docking preference; no "open in" control (`/panel/open-in` answers 404). Entry choices (DH-ADR-UISIDE-9): `ui/entries` More menu and toggle route; `nav.hidden` (`ui/nav/entries.go`, route `nav.entries`) filters labelled `shell.nav` entries through `Shell.Hide`/`Entries`; `side.hidden` (`ui/side/entries.go`, route `side.entries`) filters the start page's "new" buttons; "Browse plugins"/"Create your plugin" drawn only when routes `plugins.page`/`plugins.create` exist | built |
-| 42.8 | batch `42.8` in `tools/harness-gate/guarded/batch.go` (`TestBatchOfDHS42`); scenario bodies `//dsh:scenario DH-E-UISIDE-1` and `//dsh:scenario DH-E-UIKIT-4` in `internal/testkit/scenarios/ui_side_scenario_test.go` | built; run by the operator after the batch lands |
+| 42.8 | batch `42.8` in `tools/harness-gate/guarded/batch.go` (`TestBatchOfDHS42`); scenario bindings `//dsh:scenario DH-E-UISIDE-1` and `//dsh:scenario DH-E-UIKIT-4` in `internal/testkit/scenarios/ui_side_scenario_test.go` | partly built: bindings registered and compiling; browser drivers (two tabs, second process, UIKIT fast/slow contribution fixtures) not yet written; the operator runs the batch after it lands |
 
 ## Checks run
 
@@ -47,6 +50,8 @@ Passing targeted checks:
 | Split panes, `side2` kept on first draw and on reconnect, side-by-side then stacked geometry, a layout change from another page drawn live | `$env:DSH_BROWSER=<chrome>; go -C src/harness test -tags scenario -run '^TestLaneSidePanesSplit$' ./internal/testkit/web/` | passed |
 | Viewer ownership: a second socket makes the island read-only, it follows a 97x23 host resize, Take control makes it the fitted owner | `go -C src/harness test -tags scenario -run '^TestLaneTerminalSurvivesReload$' ./internal/testkit/web/`; `go -C src/harness test -race ./internal/host/routes/terminals ./internal/host/userterm` (`TestATypedSocketKnowsWhetherItOwnsInput`) | passed |
 | Live side state (`side` topic): another page's change is drawn, an unchanged state is not | `go -C src/harness test -race ./internal/ui/side` (`TestOtherPagesFollowTheSideState`) | passed |
+| Agent terminal in the roster: `aterm:` tab after the user's, screen read-only, toggle marked and pointing at it, guest sees neither, closing the tab leaves the agent's terminal, mark gone once it ends | `go -C src/harness test -race ./internal/ui/term ./internal/world/terminal ./internal/host/userterm` (`TestTerminalTab`) | passed |
+| Session panel in a browser: "keep docked" at 1440 px draws it beside the transcript, not as a popover; at 700 px it is hidden until the toggle opens the overlay; Escape closes it and focus returns to the toggle | `$env:DSH_BROWSER=<chrome>; go -C src/harness test -tags scenario -run '^TestLaneSessionPanelDocksAndCloses$' ./internal/testkit/web/` | passed |
 | Entry choices: hidden entries kept per person, reachable from More, unknown id refused, plugin links conditional | `go -C src/harness test -race ./internal/ui/side ./internal/ui/shell ./internal/ui/nav` (`TestStartPageEntries`, `TestHiddenEntriesLeaveTheRegion`) | passed |
 
 Blocked baseline checks (they fail before this stage's changes too, so they prove nothing about it either way):
@@ -59,7 +64,7 @@ Blocked baseline checks (they fail before this stage's changes too, so they prov
 
 | Scenario | Venue | Result |
 | --- | --- | --- |
-| DH-E-UISIDE-1 (two browser tabs and a second dsh process on scratch homes) | operator, pinned Chrome | not run yet: body authored, the operator runs batch 42.8 after it lands |
-| DH-E-UIKIT-4 (a stale context-menu item fails and says so) | operator, pinned Chrome | not run yet: body authored, the operator runs batch 42.8 after it lands |
-| xterm island survives reload with a full-screen program (`top`) | browser lane | not run as named: the lane test uses a shell and `echo` (Windows has no `top`), and does not yet cover host resize or a network drop |
-| Session panel docking (wide), overlay (narrow), Escape and focus | browser lane | not run: the CSS rules are checked in a unit test, not in a browser |
+| DH-E-UISIDE-1 (two browser tabs and a second dsh process on scratch homes) | operator, pinned Chrome | not run; binding only: its browser driver is still an external operator command, to be replaced by an in-repo driver |
+| DH-E-UIKIT-4 (a stale context-menu item fails and says so) | operator, pinned Chrome | not run; binding only, as above, and the fast/slow contribution fixtures are not yet written |
+| xterm island survives reload with a full-screen program (`top`) | browser lane | partly: the Windows lane restores a shell's `echo` output after reload and covers a viewer following a 97x23 host resize; `top` on the Linux/WSL lane, the owner-resize full-screen redraw and terminal-socket recovery after a network drop (input typed while disconnected not forwarded) are open |
+| Session panel docking (wide), overlay (narrow), Escape and focus | browser lane | passed (`TestLaneSessionPanelDocksAndCloses`) |

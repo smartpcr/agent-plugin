@@ -3,6 +3,7 @@ package term_test
 import (
 	"context"
 	"errors"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -79,7 +81,8 @@ func TestTerminalTab(t *testing.T) {
 		Peer: func(*http.Request) (listen.Peer, bool) { return me, true }})
 	sh := shell.New(shell.WithRoutes(routes))
 	echo := &usertermtest.Echo{}
-	svc := userterm.New(terminal.New(map[string]terminal.Backend{"echo": echo}, terminal.Options{}), userterm.Options{Type: "echo"})
+	terms := terminal.New(map[string]terminal.Backend{"echo": echo}, terminal.Options{})
+	svc := userterm.New(terms, userterm.Options{Type: "echo"})
 	t.Cleanup(func() { _ = svc.CloseAll(bg) })
 	db, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "storage.db"))
 	if err != nil {
@@ -94,6 +97,7 @@ func TestTerminalTab(t *testing.T) {
 		func() error { _, err := kv.DBKey.Provide(root, kv.DB(db)); return err }(),
 		func() error { _, err := userterm.Key.Provide(root, svc); return err }(),
 		sh.Declare(root, shell.Region{Name: shell.RegionAside, Kind: shell.Keyed}),
+		sh.Declare(root, shell.Region{Name: shell.RegionHeader, Kind: shell.List}),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -195,6 +199,49 @@ func TestTerminalTab(t *testing.T) {
 		t.Errorf("a guest's term.new: %d, want 403", rec.Code)
 	}
 	me = peer{access.OwnerPrincipal()}
+
+	// An agent's terminal (its shell tool's, owned by the agent) is in the
+	// roster after the user's, its body the screen without an input, and it
+	// marks the side panel's toggle, which opens on it; a guest sees neither.
+	header := func(rq ui.Req) string {
+		return sh.RenderRegion(bg, rq, shell.RegionHeader, shell.Scope{Session: "s1"}, ui.SafeHTML{}).String()
+	}
+	if h := header(owner); !strings.Contains(h, `id="side-toggle"`) || strings.Contains(h, "data-mark") {
+		t.Errorf("the toggle before an agent terminal:\n%s", h)
+	}
+	ai, err := terms.Open(bg, "echo", terminal.StartRequest{Owner: "s1#1", Session: "s1", Size: proc.Size{Cols: 80, Rows: 24}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := terms.Input("s1#1", ai.ID, []byte("agent-was-here\n")); err != nil {
+		t.Fatal(err)
+	}
+	atab := term.AgentPrefix + ai.ID
+	h := header(owner)
+	if !strings.Contains(h, `data-mark="agent-terminal"`) || !strings.Contains(h, `href="`+html.EscapeString(side.Href("s1", atab))+`"`) {
+		t.Errorf("the toggle does not mark the agent terminal:\n%s", h)
+	}
+	for end := time.Now().Add(10 * time.Second); !strings.Contains(aside(owner, atab), "agent-was-here"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the agent terminal's screen never shows its output:\n%s", aside(owner, atab))
+		}
+	}
+	body = aside(owner, atab)
+	if !strings.Contains(body, "Agent terminal (read-only)") || strings.Contains(body, "dsh-terminal") || !strings.Contains(body, `data-tab="`+atab+`"`) {
+		t.Errorf("the agent terminal's tab:\n%s", body)
+	}
+	if strings.Contains(aside(guest, atab), "agent-was-here") || strings.Contains(header(guest), "data-mark") {
+		t.Error("a guest sees the agent's terminal")
+	}
+	if err := term.Kind(term.Deps{Terms: func() (*userterm.Service, bool) { return svc, true }}).Close(bg, me.p, "s1", atab); err != nil || len(svc.Agents("s1")) != 1 {
+		t.Errorf("closing the agent terminal's tab closed the agent's terminal: %v", err)
+	}
+	if err := terms.Close(bg, "s1#1", ai.ID); err != nil {
+		t.Fatal(err)
+	}
+	if h := header(owner); strings.Contains(h, "data-mark") {
+		t.Errorf("the mark outlives the agent terminal:\n%s", h)
+	}
 
 	// The echo program shows no prompt, so its activity is not idle: closing
 	// asks first and leaves it running; the confirmed close ends it.

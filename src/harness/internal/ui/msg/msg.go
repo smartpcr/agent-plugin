@@ -384,6 +384,7 @@ const (
 	SideUnsplit  Key = "side.unsplit"
 	SideMove     Key = "side.move"
 	SideKindFile Key = "side.kind.file"
+	SideAgent    Key = "side.agent"
 
 	// The terminal side tab (ui/term, DH-D-UISIDE-7).
 	TermTitle        Key = "term.title"
@@ -394,6 +395,7 @@ const (
 	TermEnded        Key = "term.ended"
 	TermControl      Key = "term.control"
 	TermViewer       Key = "term.viewer"
+	TermAgent        Key = "term.agent"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -674,8 +676,8 @@ var keys = []Key{
 	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
 	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
-	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile,
-	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer,
+	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
+	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

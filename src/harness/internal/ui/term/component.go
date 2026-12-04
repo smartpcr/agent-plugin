@@ -33,8 +33,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err := sh.AddIsland(ctx, Island()); err != nil {
 		return err
 	}
-	if err := sh.Contribute(ctx, sf.Aside(Prefix)); err != nil {
-		return err
+	for _, p := range []string{Prefix, AgentPrefix} {
+		if err := sh.Contribute(ctx, sf.Aside(p)); err != nil {
+			return err
+		}
 	}
 	if _, err := routes.Handle(ctx, Routes(d)...); err != nil {
 		return err

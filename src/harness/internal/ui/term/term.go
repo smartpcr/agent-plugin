@@ -105,8 +105,18 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func claim(addr string) bool {
 	id, ok := strings.CutPrefix(addr, Prefix)
+	if !ok {
+		id, ok = strings.CutPrefix(addr, AgentPrefix)
+	}
 	return ok && idPattern.MatchString(id)
 }
+
+// AgentPrefix starts the address of an agent's terminal tab: the roster lists
+// the session's agent terminals after the user's, marked, and their body is
+// the screen, read-only (DH-ADR-UISIDE-7).
+const AgentPrefix = "aterm:"
+
+type agentData struct{ Label, Screen string }
 
 type goneData struct{ New, Token string }
 
@@ -114,9 +124,11 @@ var (
 	set = template.Must(kit.Template("term").Parse(
 		`{{define "term/fallback"}}<p class="term-fallback">{{t "term.noscript"}}</p>{{end}}` +
 			`{{define "term/gone"}}<div class="term-gone"><p>{{t "term.gone"}}</p>` +
-			`<form method="post" action="{{.New}}"><input type="hidden" name="_token" value="{{.Token}}"><button type="submit">{{t "term.new"}}</button></form></div>{{end}}`))
+			`<form method="post" action="{{.New}}"><input type="hidden" name="_token" value="{{.Token}}"><button type="submit">{{t "term.new"}}</button></form></div>{{end}}` +
+			`{{define "term/agent"}}<figure class="term-agent"><figcaption>{{.Label}}</figcaption><pre class="term-agent-screen" tabindex="0">{{.Screen}}</pre></figure>{{end}}`))
 	fallbackView = ui.Register[struct{}]("term/fallback", set)
 	goneView     = ui.Register[goneData]("term/gone", set)
+	agentView    = ui.Register[agentData]("term/agent", set)
 )
 
 // Terms looks up the terminal registry; false while it is not running.
@@ -140,6 +152,15 @@ func isOwner(p ui.Principal) bool { return p.Kind == access.KindOwner }
 func Kind(d Deps) side.Kind {
 	return side.Kind{Name: "term", Title: msg.TermTitle, Claim: claim, New: NewPath, NewLabel: msg.TermNew,
 		Body: func(ctx context.Context, rq ui.Req, sid session.ID, addr string) (ui.SafeHTML, error) {
+			if id, ok := strings.CutPrefix(addr, AgentPrefix); ok {
+				svc, up := d.terms()
+				if up && isOwner(rq.Principal) {
+					if screen, ok := svc.AgentScreen(string(sid), id); ok {
+						return agentView.HTML(rq, agentData{Label: rq.T(msg.TermAgent), Screen: screen})
+					}
+				}
+				return goneView.HTML(rq, goneData{New: NewPath(string(sid)), Token: rq.FormToken})
+			}
 			id := strings.TrimPrefix(addr, Prefix)
 			if !isOwner(rq.Principal) || !d.running(string(sid), id) {
 				return goneView.HTML(rq, goneData{New: NewPath(string(sid)), Token: rq.FormToken})
@@ -163,6 +184,11 @@ func Kind(d Deps) side.Kind {
 			for _, i := range svc.List(string(sid)) {
 				out = append(out, side.Tab{ID: Prefix + i.ID, Addr: Prefix + i.ID})
 			}
+			for _, a := range svc.Agents(string(sid)) {
+				if !a.Exited {
+					out = append(out, side.Tab{ID: AgentPrefix + a.ID, Addr: AgentPrefix + a.ID, Mark: true})
+				}
+			}
 			return out
 		},
 		Busy: func(_ context.Context, who access.Principal, sid session.ID, addr string) bool {
@@ -176,7 +202,7 @@ func Kind(d Deps) side.Kind {
 			})
 		},
 		Close: func(ctx context.Context, who access.Principal, sid session.ID, addr string) error {
-			if !who.IsOwner() {
+			if !who.IsOwner() || strings.HasPrefix(addr, AgentPrefix) {
 				return nil
 			}
 			svc, ok := d.terms()

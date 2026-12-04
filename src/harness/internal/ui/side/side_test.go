@@ -418,6 +418,7 @@ func mount(t *testing.T) (root *cordis.Context, do func(method, target string, f
 			return err
 		}(),
 		sh.Declare(root, shell.Region{Name: shell.RegionAside, Kind: shell.Keyed}),
+		sh.Declare(root, shell.Region{Name: shell.RegionHeader, Kind: shell.List}),
 	} {
 		if err != nil {
 			t.Fatal(err)

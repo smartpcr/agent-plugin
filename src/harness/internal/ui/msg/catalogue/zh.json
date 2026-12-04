@@ -433,6 +433,7 @@
   "side.unsplit": "只显示一个窗格",
   "side.move": "将 %s 移到另一个窗格",
   "side.kind.file": "文件",
+  "side.agent": "智能体的终端已打开",
   "term.title": "终端",
   "term.new": "新建终端",
   "term.gone": "此终端已结束。请新建一个。",
@@ -440,5 +441,6 @@
   "term.disconnected": "连接已断开，正在重新连接…",
   "term.ended": "终端已结束。",
   "term.control": "接管控制",
-  "term.viewer": "仅查看：另一个页面正在控制。"
+  "term.viewer": "仅查看：另一个页面正在控制。",
+  "term.agent": "智能体终端（只读）"
 }

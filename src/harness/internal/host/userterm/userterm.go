@@ -13,10 +13,12 @@ import (
 	"errors"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	hsession "github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
@@ -295,6 +297,40 @@ func (s *Service) List(session string) []Info {
 		}
 	}
 	return out
+}
+
+// AgentTerm is a terminal an agent of the session opened (its shell tool):
+// the page lists it and shows its screen, but never types into it.
+type AgentTerm struct {
+	ID     string `json:"id"`
+	Exited bool   `json:"exited"`
+	owner  terminal.Owner
+}
+
+// Agents is session's agent terminals by id: every terminal the world started
+// for the session that is not the user's.
+func (s *Service) Agents(session string) []AgentTerm {
+	var out []AgentTerm
+	for _, i := range s.terms.OfSession(hsession.ID(session)) {
+		if strings.HasPrefix(string(i.Owner), "user:") {
+			continue
+		}
+		out = append(out, AgentTerm{ID: i.ID, Exited: i.Exited, owner: i.Owner})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// AgentScreen is the screen text of session's agent terminal id; false when
+// the session has no such agent terminal.
+func (s *Service) AgentScreen(session, id string) (string, bool) {
+	for _, a := range s.Agents(session) {
+		if a.ID == id {
+			text, _, err := s.terms.Read(a.owner, id)
+			return text, err == nil
+		}
+	}
+	return "", false
 }
 
 // Attached is one socket's hold on a terminal: its snapshot restores the

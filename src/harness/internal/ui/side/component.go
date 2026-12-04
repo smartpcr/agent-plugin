@@ -54,7 +54,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err := s.Kinds.Register(ctx, FileKind); err != nil {
 		return err
 	}
-	for _, c := range s.Asides() {
+	for _, c := range append(s.Asides(), s.Toggle()) {
 		if err := sh.Contribute(ctx, c); err != nil {
 			return err
 		}

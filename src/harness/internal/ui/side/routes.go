@@ -186,7 +186,7 @@ func (s Surface) State(ctx context.Context, who access.Principal, sid session.ID
 	for _, k := range kinds {
 		if k.Tabs != nil {
 			for _, t := range k.Tabs(ctx, who, sid) {
-				st.Tabs = append(st.Tabs, Tab{ID: t.ID, Kind: k.Name, Addr: t.Addr})
+				st.Tabs = append(st.Tabs, Tab{ID: t.ID, Kind: k.Name, Addr: t.Addr, Mark: t.Mark})
 			}
 		}
 	}
