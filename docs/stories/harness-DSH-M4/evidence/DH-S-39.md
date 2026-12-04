@@ -102,11 +102,69 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.1b | TEC-3 preflights (`acceptance/dhs39.go`, `dhs39probe.go`, `dhs39stdio.go`; runner `s32run.go`) | | package tests pass |
 | 7.1c | E1..E7 inventory (this record) | | operator-owned values pending |
 | 7.1d | 44 runners in `harness-scenarios.yml` with credential column | | `s39` job, 70 halves; `TestS39WorkflowRows` passes |
+| 7.2a | DH-E-EXEC-3 runner (step 39.5), `exec_job_scenario_test.go` | | written; not run (entry refused) |
+| 7.2b | DH-E-EXEC-4 runner (step 39.6), `exec_persistent_bash_scenario_test.go` | | written; not run (entry refused) |
+| 7.2c | DH-E-EXEC-6 runner (step 39.6), `exec_persistent_pwsh_scenario_test.go` | | written; not run (entry refused) |
+| 7.2d | DH-E-SANDBOX-5 runner (step 39.3), `sandbox_owner_boundary_scenario_test.go`; DH-E-HOST-11 runner (step 39.2), `host_telemetry_collector_scenario_test.go`, over the testhook sender `boot/builtin/testhook_sender.go` | | written; not run (entry refused) |
+| 7.2e | Scored attempts of steps 39.1..39.6 on a clean commit | | pending |
 | 7.4 (39.18) | `DH-E-MEDIA-1`, `-2`, `-3` authored (`src/harness/internal/testkit/scenarios/media_office_scenario_test.go`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.17) | `DH-E-EXT-1`, `-2`, `-4` authored (`src/harness/internal/testkit/scenarios/ext_plugin_scenario_test.go`; the plugin is a Python program the test writes) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.16) | `DH-E-CONNECT-1`, `-5`, `-6`, `-7` authored (`src/harness/internal/testkit/scenarios/connect_scenario_test.go`; servers, pages, vendor key and TLS proxy are operator inputs) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.19) | `DH-E-SDK-3`, `DH-E-ACPSDK-1` authored (`src/harness/internal/testkit/scenarios/acp_sdk_scenario_test.go`; the E7 ACP client is an operator input, the test binary taps its stdio) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.20) | `DH-E-PYSDK-1`, `-2`, `-3` and the acceptance-wheel workflow authored (`src/harness/internal/testkit/scenarios/pysdk_wheel_scenario_test.go`: `gh release download` and SHA256SUMS check on the controller, scp to the lane's E7 clean VM, the SHA-256 re-checked there, user-style pip/uv install and every driver run there over ssh, each wheel's file name and SHA-256 appended to `DSH_SCENARIO_PYSDK_RECORD`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+
+### Stage 7.2 runners (steps 39.1..39.6)
+
+Each row of steps 39.1..39.6 and the test that runs it. A runner reads its inputs through `need`, so a
+missing input fails the row and never skips it (DH-E-UTIL-2).
+
+| Scenario | Step | Halves | Test | Inputs |
+| --- | --- | --- | --- | --- |
+| DH-E-UTIL-2 | 39.1 | Linux | `scenario_required_scenario_test.go` (DH-S-16) | as authored |
+| DH-E-SANDBOX-2 | 39.2 | Linux | `sandbox_unavailable_scenario_test.go` | as authored |
+| DH-E-SANDBOX-3 | 39.2 | macOS | none | not run (macos-return-stage) |
+| DH-E-HOST-11 | 39.2 | Linux, Windows | `TestExporterStopsAtTheSwitch` (testhook build) | `DSH_SCENARIO_HOST11_ENDPOINT`, `_FILE`, `_COLLECTOR_STOP`, `_COLLECTOR_START`, `_LAYER` over {endpoint}, {origin}, {dir}, {off}; `_ARGS` |
+| DH-E-SANDBOX-5 | 39.3 | Linux, Windows | `TestNetworkHomeAndToolCallOnEveryBackend` | `DSH_SCENARIO_SANDBOX5_BACKEND` (bwrap, landlock, restricted-token), `_TOUCH` over {path}; `DSH_SCENARIO_TAKEOVER_LAYER`, `_STORE`, `_SCRIPT`, `_COMMAND`, `_CLEANUP` (no `_SIGNIN`, `_PROMPT`, `_PENDING`: no answerer), `DSH_SCENARIO_WEB_ARGS` |
+| DH-E-EXEC-8 | 39.3 | Linux, Windows | `exec_confined_scenario_test.go` | as authored |
+| DH-E-HOST-7 | 39.4 | Linux | `host_takeover_linux_scenario_test.go` | as authored |
+| DH-E-HOST-8 | 39.4 | macOS | none | not run (macos-return-stage) |
+| DH-E-HOST-9 | 39.4 | Windows | `host_takeover_windows_scenario_test.go` | as authored |
+| DH-E-EXEC-2 | 39.5 | macOS | none | not run (macos-return-stage) |
+| DH-E-EXEC-3 | 39.5 | Windows | `TestExecJobObjectEndsTheTree` | `DSH_SCENARIO_EXEC3_LAYER` over {endpoint}, {program}; `_ROUTE`, `_MODEL`, `_PWSH` |
+| DH-E-EXEC-7 | 39.5 | Windows | `exec_windows_shells_scenario_test.go` | as authored |
+| DH-E-EXEC-4 | 39.6 | Linux | `TestExecPersistentBashKeepsStateAndCloses` | `DSH_SCENARIO_EXEC4_LAYER` over {endpoint}, {rundir}; `_ROUTE`, `_MODEL` |
+| DH-E-EXEC-5 | 39.6 | macOS | none | not run (macos-return-stage) |
+| DH-E-EXEC-6 | 39.6 | Windows | `TestExecPersistentPwshOnTheConsoleHost` | `DSH_SCENARIO_EXEC6_LAYER` over {endpoint}, {program}, {rundir}; `_ROUTE`, `_MODEL`, `_PWSH7`, `_PWSH51` |
+
+Notes:
+- The halves follow the scenario definitions and `acceptance.S39Scenarios`: DH-E-SANDBOX-2 is "no backend" on
+  Linux and DH-E-SANDBOX-3 is the macOS Seatbelt row. Stage 7.2 of the plan uses the same mapping
+  (operator decision).
+- The open PowerShell 5.1 row of DH-S-13 (debt `L:pwsh-local.7`, non-ASCII standard input) is
+  measured by DH-E-EXEC-7's `pwsh51-stdin` leg in step 39.5. It stays open because nothing has run.
+  DH-E-EXEC-6 also logs whether 5.1's non-ASCII native output arrives intact.
+- DH-E-EXEC-4's raw-send leg (vim) runs on the host's terminal socket (`/api/terminals/{sid}/{id}/socket`),
+  as the operator approved: that socket is the only raw send-and-read surface, and the persistent tool has
+  no model-facing raw send. The leg reads the editor's page, sends insert, ESC and `:w!` as raw keystrokes,
+  checks the written file, then quits and reads the shell's answer.
+- DH-E-HOST-11 sets the switch by saving its `--layer` file with `sharing.off: true`; the host's layer reload
+  applies it live (`cordis.AcceptUpdate`). `_ARGS` must run a profile that reloads its layers. The sender
+  posts through a loopback relay in the test that forwards to the real collector and timestamps every
+  request reaching it. Before the switch the relay holds one request in flight, so the cancelled request is
+  a known one. The run then checks every arrival across the switch, every record's single outcome, and the
+  collector's file against its contents at the switch. The test sender's request timeout is 30 s, so a held
+  request can end only by the switch.
+- DH-E-SANDBOX-5 runs on the takeover rig with nobody who can answer, as the operator required: no
+  browser is signed in, and every session runs as `dsh headless --json` with its streams redirected. The
+  script's `dsh tool call` must be denied `approval/unavailable`, never pending or allowed. The session's
+  export (`dsh session export`) must hold an `approval/decided` record with outcome `unavailable` and no
+  allowed one. A pending approval alone does not pass. DH-E-HOST-7/9 keep the signed-in rig.
+- A sandbox root that holds the home, or lies inside it, is now refused `sandbox/home-writable`, the code
+  DH-E-SANDBOX-5 names (operator decision; `world/sandbox/sandbox.go` `CodeHomeWritable`,
+  `local/protect.go`). The binary and resolve failures stay `sandbox/unavailable`.
+- The testhook build (stand-in routes, the HOST-11 sender) never ships. The wheel writer (`pywheel`,
+  run by `dsh-acceptance-wheel`) and the release rehearsal (`harness-gate rehearse`, run by `ci.yml`)
+  read each binary's build information and refuse one built with `-tags testhook`.
 
 ## Scenarios
 
@@ -264,6 +322,10 @@ None: nothing ran.
 - The operator-owned E1 and E3..E7 values in the inventory, and the lab runner labels.
 - The `dsh-m4-acceptance` environment variables for the TEC-3 endpoints (operator).
 - Human review of the keychain and TLS-trust probes (`acceptance/dhs39probe.go`).
+- Stage 7.2: the DH-E-SANDBOX-5 and DH-E-HOST-11 runners; the scored attempts of steps 39.1..39.6; the
+  operator's `DSH_SCENARIO_EXEC3_*`, `_EXEC4_*` and `_EXEC6_*` inputs on the lab runners.
+- Stage 7.2: human review of the job-object, host-takeover and sandbox runners, which touch security
+  boundaries.
 - Step 39.18 product gaps the MEDIA scenarios will report on a scored run: `office.service` has no run `timeout`
   key (document-browser-computer.md sec. 4 lists it; MEDIA-3 sets 5s), and no `dsh status` view shows the
   LibreOffice path and version (MEDIA-2).
