@@ -590,6 +590,57 @@ func acpAnswer(frames []acpFrame, i int) int {
 	return -1
 }
 
+// acpActive reports whether the agent is working on the client's n-th
+// session/prompt: the tap logs a request before forwarding it, so the request
+// alone does not show the agent received it. The agent must have sent a
+// session/update for that session after it and not yet answered it.
+func acpActive(frames []acpFrame, n int) bool {
+	prompts := acpRequests(frames, ">", "session/prompt")
+	if len(prompts) < n || acpAnswer(frames, prompts[n-1]) >= 0 {
+		return false
+	}
+	var asked struct{ SessionID string }
+	if json.Unmarshal(frames[prompts[n-1]].Params, &asked) != nil || asked.SessionID == "" {
+		return false
+	}
+	for _, f := range frames[prompts[n-1]+1:] {
+		var update struct{ SessionID string }
+		if f.Dir == "<" && f.Method == "session/update" && json.Unmarshal(f.Params, &update) == nil && update.SessionID == asked.SessionID {
+			return true
+		}
+	}
+	return false
+}
+
+// TestACPActiveNeedsAgentUpdate checks that ACPSDK-1's kill waits for the
+// agent to work on the third prompt, not only for the tap to log it.
+func TestACPActiveNeedsAgentUpdate(t *testing.T) {
+	prompt := func(id, session string) acpFrame {
+		return acpFrame{Dir: ">", ID: id, Method: "session/prompt", Params: json.RawMessage(`{"sessionId":"` + session + `"}`)}
+	}
+	update := func(session string) acpFrame {
+		return acpFrame{Dir: "<", Method: "session/update", Params: json.RawMessage(`{"sessionId":"` + session + `"}`)}
+	}
+	answer := func(id string) acpFrame { return acpFrame{Dir: "<", ID: id, Result: json.RawMessage(`{}`)} }
+	done := []acpFrame{prompt("1", "s"), update("s"), answer("1"), prompt("2", "s"), update("s"), answer("2")}
+	cases := []struct {
+		name   string
+		frames []acpFrame
+		want   bool
+	}{
+		{"two prompts", done, false},
+		{"third only logged", append(slices.Clone(done), prompt("3", "s")), false},
+		{"update for another session", append(slices.Clone(done), prompt("3", "s"), update("x")), false},
+		{"agent updating", append(slices.Clone(done), prompt("3", "s"), update("s")), true},
+		{"already answered", append(slices.Clone(done), prompt("3", "s"), update("s"), answer("3")), false},
+	}
+	for _, c := range cases {
+		if got := acpActive(c.frames, 3); got != c.want {
+			t.Errorf("%s: acpActive = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // acpField decodes the answer at j (-1 is none) into v; an error answer fails.
 func acpField(frames []acpFrame, j int, v any) bool {
 	return j >= 0 && len(frames[j].Error) == 0 && json.Unmarshal(frames[j].Result, v) == nil
@@ -668,8 +719,8 @@ func TestIndependentACPClientDrivesBinary(t *testing.T) {
 
 		// (1) The first client, killed during its third prompt.
 		c1 := run("first")
-		waitUntil(t, 30*time.Minute, "the client's third session/prompt", func() bool {
-			return len(acpRequests(acpFrames(t, c1.log), ">", "session/prompt")) >= 3
+		waitUntil(t, 30*time.Minute, "the agent working on the client's third session/prompt", func() bool {
+			return acpActive(acpFrames(t, c1.log), 3)
 		})
 		dsh := readPid(t, c1.pid, 10*time.Second)
 		tree, err := acpTree(dsh)

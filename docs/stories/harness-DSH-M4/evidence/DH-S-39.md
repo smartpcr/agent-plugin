@@ -106,7 +106,7 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.4 (39.17) | `DH-E-EXT-1`, `-2`, `-4` authored (`src/harness/internal/testkit/scenarios/ext_plugin_scenario_test.go`; the plugin is a Python program the test writes) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.16) | `DH-E-CONNECT-1`, `-5`, `-6`, `-7` authored (`src/harness/internal/testkit/scenarios/connect_scenario_test.go`; servers, pages, vendor key and TLS proxy are operator inputs) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.19) | `DH-E-SDK-3`, `DH-E-ACPSDK-1` authored (`src/harness/internal/testkit/scenarios/acp_sdk_scenario_test.go`; the E7 ACP client is an operator input, the test binary taps its stdio) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
-| 7.4 (39.20) | `DH-E-PYSDK-1`, `-2`, `-3` and the acceptance-wheel workflow authored (`src/harness/internal/testkit/scenarios/pysdk_wheel_scenario_test.go`: `gh release download`, SHA256SUMS check, user-style pip/uv install, each wheel's file name and SHA-256 appended to `DSH_SCENARIO_PYSDK_RECORD`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.20) | `DH-E-PYSDK-1`, `-2`, `-3` and the acceptance-wheel workflow authored (`src/harness/internal/testkit/scenarios/pysdk_wheel_scenario_test.go`: `gh release download` and SHA256SUMS check on the controller, scp to the lane's E7 clean VM, the SHA-256 re-checked there, user-style pip/uv install and every driver run there over ssh, each wheel's file name and SHA-256 appended to `DSH_SCENARIO_PYSDK_RECORD`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 
 ## Scenarios
 
@@ -236,11 +236,14 @@ See "Environment inventory (E1..E7)".
   (text blocks of the real tool-result wire shape) and `TestConnectPendingSkipsEarlierAndDecided` (approvals of earlier turns).
 - Steps 39.19 and 39.20 (Stage 7.4): the same vet, analyzers (nothing reported in `acp_sdk_scenario_test.go` or
   `pysdk_wheel_scenario_test.go`) and `go -C src/harness test -race -tags scenario -run
-  '^(TestACPClientMCPAndExtraDirectoryThenResume|TestIndependentACPClientDrivesBinary|TestInstalledWheelDrivesApprovalCancelResume|TestInstallersChooseAndVerifyWheel|TestKilledHostAndClientLeaveHonestSession)$'
-  ./internal/testkit/scenarios/`: ok (skipped: no operator inputs). Inputs: `DSH_OWNER_RUNTIME_KEY`, `DSH_SCENARIO_ACP_LAYER`,
+  '^(TestACPClientMCPAndExtraDirectoryThenResume|TestIndependentACPClientDrivesBinary|TestACPActiveNeedsAgentUpdate|TestInstalledWheelDrivesApprovalCancelResume|TestInstallersChooseAndVerifyWheel|TestKilledHostAndClientLeaveHonestSession|TestPysdkReadinessNeedsRunningChild|TestPysdkBoundsAndReapsDriver)$'
+  ./internal/testkit/scenarios/`: ok (the five scenarios skipped: no operator inputs; the three unit tests pass, the PYSDK ones running the driver's tool modes on the local Python). Inputs: `DSH_OWNER_RUNTIME_KEY`, `DSH_SCENARIO_ACP_LAYER`,
   `DSH_SCENARIO_SDK3`, `DSH_SCENARIO_ACPSDK1_CLIENT`; `DSH_SCENARIO_PYSDK_LAYER`, `_RELEASE`, `_PYTHON` (oldest first,
-  `;`-separated), `_RECORD`; programs `gh` and (PYSDK-2) `uv`. The embedded Python driver was dry-run against a locally
-  built `win_amd64` wheel installed with pip: identity verified, handshake build equal to the wheel's, a flipped byte refused.
+  `;`-separated, interpreters on the clean VM), `_RECORD`; `DSH_CLEAN_VM_WSL` (Linux lane) or `DSH_CLEAN_VM_WIN` (Windows
+  lane), the OpenSSH alias the `clean-vm` preflight checks; programs `gh`, `ssh`, `scp` on the controller and (PYSDK-2)
+  `uv` on the VM. The embedded Python driver's install and drive path (stage, `--sums`, pip install, identity, `dsh
+  --version`, `--sha`, flip) was dry-run in local mode against a locally built `win_amd64` wheel: identity verified,
+  handshake build equal to the wheel's, the installed binary equal to the wheel's entry, a flipped byte refused.
 
 ### Run identifiers
 None: the entry refuses every scored run.
@@ -285,4 +288,10 @@ None: nothing ran.
 - Step 39.20 notes: the release carries no checksum file of the bare binaries, so PYSDK-2 compares the installed binary
   with the entry of the SHA256SUMS-verified wheel; the wire `serverInfo.version` names no build, so the driver reports
   the build the SDK resolves with `--version` (`client.probe_build`); PYSDK-3's "pending handlers see cancellation" is
-  checked only for handlers in flight at the kill.
+  checked only for handlers in flight at the kill. A PYSDK fault is injected only once the marked sleeping command runs
+  as a process of the host's tree (a `tool/call` event alone precedes approval and launch); the driver gives up after
+  its bound and prints `not-started`. Every controller-side step is time-bounded and killed at test cleanup, and the
+  VM cleanup kills every process of the scenario folder with its tree before removing the folder. The owner key
+  reaches the VM driver on its standard input over ssh, never in a command line or a file. ACPSDK-1 kills the client
+  only once the agent has sent a `session/update` for the third prompt and not yet answered it (the tap logs a request
+  before forwarding it).
