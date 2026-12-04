@@ -274,18 +274,20 @@ func (d Deps) show(rq *web.Request) web.Response {
 	// changes (live.go); a request with no tab still gets its answer.
 	key := ""
 	if watchable(p) {
-		key = InterestKey(session.ID(sid), kind, p)
+		key = InterestKeyAt(session.ID(sid), kind, p, line, col)
 	}
 	retarget(rq.Tab(), key)
 	return web.View(pageView, pg)
 }
 
 // view is what one preview shows: the file, its kind, where a text page
-// starts and which worksheet.
+// starts and which worksheet. nearest starts a text page that no longer
+// reaches its line at the file's last line instead (a live redraw).
 type view struct {
 	path             string
 	kind             Kind
 	line, col, sheet int
+	nearest          bool
 }
 
 // page is the preview of v in session sid, read from root through svc.
@@ -331,6 +333,9 @@ func (d Deps) page(ctx context.Context, env ui.Req, svc *wsfiles.Service, root, 
 		fallthrough
 	default:
 		t, err := svc.Text(ctx, root, p, max(v.line, 1), v.col)
+		if err == nil && v.nearest && len(t.Lines) == 0 && t.Total > 0 && t.From > t.Total {
+			t, err = svc.Text(ctx, root, p, t.Total, 0)
+		}
 		switch {
 		case herr.Has(err, fs.CodeNotText):
 			pg.Message = msg.PreviewNotText
