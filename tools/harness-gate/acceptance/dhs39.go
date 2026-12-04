@@ -152,7 +152,8 @@ func S39Rows() []AcceptanceRow {
 
 // SelectS39 returns the DH-S-39 rows of ids on lane in S39Scenarios order, failing
 // for an id that is not a DH-S-39 scenario or is macOS-only (it is recorded
-// NotRunMacOS, never run). An empty ids selects every row of lane.
+// NotRunMacOS, never run) or has no half on lane: an explicit request is run
+// whole or refused, never cut down. An empty ids selects every row of lane.
 func SelectS39(lane string, ids []string) ([]AcceptanceRow, error) {
 	var bad []string
 	for _, id := range ids {
@@ -161,6 +162,8 @@ func SelectS39(lane string, ids []string) ([]AcceptanceRow, error) {
 			bad = append(bad, id+" is not a DH-S-39 scenario")
 		case s.MacOSOnly():
 			bad = append(bad, id+" is macOS-only: "+NotRunMacOS)
+		case !slices.ContainsFunc(s.Rows(), func(r AcceptanceRow) bool { return r.Lane == lane }):
+			bad = append(bad, fmt.Sprintf("%s has no %s half (run it with --lane of its own half)", id, lane))
 		}
 	}
 	if len(bad) > 0 {

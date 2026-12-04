@@ -34,6 +34,7 @@ const (
 	OTLPCollectorEnv = "DSH_OTLP_COLLECTOR_URL"  // E6: the collector's OTLP/HTTP endpoint
 	ACPClientEnv     = "DSH_ACP_CLIENT"          // E7: the ACP client's command line, with an {agent} argument
 	PythonEnv        = "DSH_PYTHON"              // E7: CPython; else python3 or python on PATH
+	CleanVMEnv       = "DSH_CLEAN_VM"            // E7: the OpenSSH config alias of the clean VM (the PYSDK target)
 )
 
 const (
@@ -107,10 +108,7 @@ func (p S39Probe) Check(ctx context.Context, s Service) error {
 	case ServicePythonRuntime:
 		return p.program(ctx, firstSet(p.Getenv(PythonEnv), "python3"), []string{"python"}, "python -m pip --version", func(out string) bool { return strings.HasPrefix(out, "pip ") }, "-m", "pip", "--version")
 	case ServiceCleanVM:
-		if path, err := p.LookPath("go"); err == nil {
-			return fmt.Errorf("go is on PATH (%s): this is not the E7 clean VM", path)
-		}
-		return nil
+		return p.cleanVM(ctx)
 	case ServiceMCPServers:
 		return p.mcpServers(ctx)
 	case ServiceACPClient:
@@ -158,6 +156,56 @@ func (p S39Probe) program(ctx context.Context, name string, alts []string, what 
 		return fmt.Errorf("`%s` (%s) exited %d", what, path, code)
 	case !ok(strings.TrimSpace(string(out))):
 		return fmt.Errorf("`%s` (%s) printed no expected output", what, path)
+	}
+	return nil
+}
+
+// sshExitFailed is the status ssh exits with when it, not the remote command, failed.
+const sshExitFailed = 255
+
+// cleanVM checks the E7 clean VM, the machine a PYSDK row installs the wheel on.
+// It is a separate target reached over SSH (CleanVMEnv), so the controller that
+// runs harness-gate keeps its go toolchain while the target is held to having
+// none: the VM must answer "<python> -m pip --version" (python3, else python) and
+// must fail "go version". ssh's own failure (exit 255) fails the check either way.
+func (p S39Probe) cleanVM(ctx context.Context) error {
+	alias := strings.TrimSpace(p.Getenv(CleanVMEnv))
+	if alias == "" {
+		return fmt.Errorf("%s is not set: E7 names the clean VM's OpenSSH host alias (the controller's own PATH is not the clean VM)", CleanVMEnv)
+	}
+	ssh, err := p.LookPath("ssh")
+	if err != nil {
+		return fmt.Errorf("ssh is not on PATH, so the clean VM %s cannot be reached", alias)
+	}
+	remote := func(command ...string) ([]byte, int, error) {
+		return p.Run(ctx, ssh, append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias}, command...)...)
+	}
+	pip := ""
+	for _, py := range []string{"python3", "python"} {
+		out, code, err := remote(py, "-m", "pip", "--version")
+		switch {
+		case err != nil:
+			return fmt.Errorf("clean VM %s: %v", alias, err)
+		case code == sshExitFailed:
+			return fmt.Errorf("clean VM %s: ssh failed (exit %d)", alias, code)
+		case code == 0 && strings.HasPrefix(strings.TrimSpace(string(out)), "pip "):
+			pip = py
+		}
+		if pip != "" {
+			break
+		}
+	}
+	if pip == "" {
+		return fmt.Errorf("clean VM %s: neither python3 nor python answers `-m pip --version`", alias)
+	}
+	out, code, err := remote("go", "version")
+	switch {
+	case err != nil:
+		return fmt.Errorf("clean VM %s: %v", alias, err)
+	case code == sshExitFailed:
+		return fmt.Errorf("clean VM %s: ssh failed (exit %d)", alias, code)
+	case code == 0:
+		return fmt.Errorf("clean VM %s has go on its PATH (%s): it is not clean", alias, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

@@ -68,11 +68,18 @@ type StdioProcess struct {
 	exit  chan struct{}
 	err   error
 	once  sync.Once
+	// quit, once closed, turns the reader into a drain: lines nobody will Result
+	// are discarded, so a verbose process never blocks on a full pipe. read is
+	// closed when the reader has seen the end of the output.
+	quit     chan struct{}
+	quitOnce sync.Once
+	read     chan struct{}
 }
 
 // StartStdio starts argv with env (nil inherits this process's environment).
 // Its output is an os.Pipe read by one goroutine, so the process can be reaped at
-// any time without losing what it already wrote.
+// any time without losing what it already wrote. That goroutine never blocks
+// once Close or Kill began, and both wait for it to end.
 func StartStdio(argv []string, env []string) (*StdioProcess, error) {
 	if len(argv) == 0 {
 		return nil, errors.New("empty command line")
@@ -92,15 +99,21 @@ func StartStdio(argv []string, env []string) (*StdioProcess, error) {
 		pr.Close()
 		return nil, err
 	}
-	p := &StdioProcess{cmd: cmd, in: in, lines: make(chan []byte, 16), exit: make(chan struct{})}
+	p := &StdioProcess{cmd: cmd, in: in, lines: make(chan []byte, 16), exit: make(chan struct{}), quit: make(chan struct{}), read: make(chan struct{})}
 	go func() {
+		defer close(p.read)
 		defer pr.Close()
 		defer close(p.lines)
 		sc := bufio.NewScanner(pr)
 		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for sc.Scan() {
-			p.lines <- append([]byte(nil), sc.Bytes()...)
+			select {
+			case p.lines <- append([]byte(nil), sc.Bytes()...):
+			case <-p.quit:
+			}
 		}
+		// An over-long line stops the scanner; the rest is still drained.
+		io.Copy(io.Discard, pr)
 	}()
 	go func() { p.err = cmd.Wait(); close(p.exit) }()
 	return p, nil
@@ -144,9 +157,12 @@ func (p *StdioProcess) Result(ctx context.Context, id int) (map[string]any, erro
 	}
 }
 
-// Close closes the process's input and waits up to grace for it to exit; one that
-// does not is killed. Only an exit of status 0 within grace is nil.
+// Close stops reading (later output is drained, not kept), closes the process's
+// input and waits up to grace for it to exit and its output to end; one that does
+// not exit is killed. Only an exit of status 0, with the output closed, within
+// grace is nil.
 func (p *StdioProcess) Close(grace time.Duration) error {
+	p.stopReading()
 	p.in.Close()
 	t := time.NewTimer(grace)
 	defer t.Stop()
@@ -156,6 +172,11 @@ func (p *StdioProcess) Close(grace time.Duration) error {
 		p.Kill()
 		return fmt.Errorf("did not exit within %s of its input closing; killed", grace)
 	}
+	select {
+	case <-p.read:
+	case <-t.C:
+		return fmt.Errorf("exited, but its output stayed open %s after its input closed (a process it started holds it)", grace)
+	}
 	var exit *exec.ExitError
 	if errors.As(p.err, &exit) {
 		return fmt.Errorf("exited %d", exit.ExitCode())
@@ -163,10 +184,11 @@ func (p *StdioProcess) Close(grace time.Duration) error {
 	return p.err
 }
 
-// Kill ends the process if it still runs and reaps it. It is safe to call twice
-// and after Close.
+// Kill ends the process if it still runs, reaps it and waits up to
+// s39StdioGrace for its output to end. It is safe to call twice and after Close.
 func (p *StdioProcess) Kill() {
 	p.once.Do(func() {
+		p.stopReading()
 		select {
 		case <-p.exit:
 		default:
@@ -174,8 +196,14 @@ func (p *StdioProcess) Kill() {
 			<-p.exit
 		}
 		p.in.Close()
+		select {
+		case <-p.read:
+		case <-time.After(s39StdioGrace):
+		}
 	})
 }
+
+func (p *StdioProcess) stopReading() { p.quitOnce.Do(func() { close(p.quit) }) }
 
 // ACPAgentCommand is the harness-gate subcommand that serves ServeACPProbeAgent.
 const ACPAgentCommand = "acp-probe-agent"

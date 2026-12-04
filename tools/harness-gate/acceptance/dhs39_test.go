@@ -220,6 +220,32 @@ func TestS39MissingSofficeFailsMedia1(t *testing.T) {
 	}
 }
 
+// An explicit selection is run whole or refused: a scenario with no half on the
+// lane fails it, while an empty selection is every row of the lane.
+func TestSelectS39MixedLanes(t *testing.T) {
+	if rows, err := SelectS39(laneWindows, []string{"DH-E-MEDIA-1", "DH-E-EXEC-3"}); err == nil || !strings.Contains(err.Error(), "DH-E-MEDIA-1 has no win half") || rows != nil {
+		t.Errorf("SelectS39(win, MEDIA-1 + EXEC-3) = %v, %v; want refused for MEDIA-1", rows, err)
+	}
+	if _, err := SelectS39(laneWSL, []string{"DH-E-EXEC-3"}); err == nil || !strings.Contains(err.Error(), "DH-E-EXEC-3 has no wsl half") {
+		t.Errorf("SelectS39(wsl, EXEC-3) = %v; want refused", err)
+	}
+	if rows, err := SelectS39(laneWindows, []string{"DH-E-EXEC-3", "DH-E-HOST-11"}); err != nil || len(rows) != 2 {
+		t.Errorf("SelectS39(win, EXEC-3 + HOST-11) = %v, %v; want both win rows", rows, err)
+	}
+	for _, lane := range []string{laneWSL, laneWindows} {
+		rows, err := SelectS39(lane, nil)
+		var want []AcceptanceRow
+		for _, r := range S39Rows() {
+			if r.Lane == lane {
+				want = append(want, r)
+			}
+		}
+		if err != nil || !slices.Equal(rows, want) {
+			t.Errorf("SelectS39(%s, none) = %d rows, %v; want the lane's %d rows", lane, len(rows), err, len(want))
+		}
+	}
+}
+
 // Each TEC-3 preflight fails, naming what is missing, when its program or
 // variable is absent, and passes on a host that has it.
 func TestS39ProbeServices(t *testing.T) {
@@ -231,9 +257,10 @@ func TestS39ProbeServices(t *testing.T) {
 		env:  map[string]string{SSHHostAliasEnv: "scratch", BrowserEnv: "/opt/chrome"},
 	}
 	// The MCP and ACP preflights pass against real processes in
-	// TestS39MCPProbeHelperServer and TestS39ACPProbeClientDrivesProbeAgent.
+	// TestS39MCPProbeHelperServer and TestS39ACPProbeClientDrivesProbeAgent, the
+	// clean VM against its SSH target in TestS39CleanVMProbeIsTheTarget.
 	for _, s := range []Service{ServiceSSHScratch, ServicePythonRuntime, ServiceCleanVM, ServiceOSKeychain, ServiceMCPServers, ServiceACPClient, ServiceChromium} {
-		if err := full.probe(base).Check(ctx, s); err != nil && s != ServiceMCPServers && s != ServiceACPClient {
+		if err := full.probe(base).Check(ctx, s); err != nil && s != ServiceMCPServers && s != ServiceACPClient && s != ServiceCleanVM {
 			t.Errorf("%s on a full host: %v", s, err)
 		}
 		if err := (fakeHost{path: map[string]string{"go": "/usr/bin/go"}}).probe(base).Check(ctx, s); err == nil {
@@ -255,5 +282,40 @@ func TestS39ProbeServices(t *testing.T) {
 	}
 	if err := (S39Probe{Getenv: func(string) string { return "" }}).Check(ctx, ServiceWindowsHost); err == nil {
 		t.Error("windows-host with no base probe passed")
+	}
+}
+
+// The clean-vm preflight reads the VM over SSH, never the controller's PATH: it
+// passes for a VM with pip and no go (falling back from python3 to python), and
+// fails for a VM with go, one without pip, an ssh failure, or no alias.
+func TestS39CleanVMProbeIsTheTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		alias string
+		vm    map[string]int // remote program -> exit status
+		want  string
+	}{
+		{name: "clean", alias: "vm", vm: map[string]int{"python3": 0, "go": 127}},
+		{name: "python only", alias: "vm", vm: map[string]int{"python3": 127, "python": 0, "go": 1}},
+		{name: "go present", alias: "vm", vm: map[string]int{"python3": 0, "go": 0}, want: "has go on its PATH"},
+		{name: "no pip", alias: "vm", vm: map[string]int{"python3": 1, "python": 1, "go": 127}, want: "neither python3 nor python"},
+		{name: "ssh fails", alias: "vm", vm: map[string]int{"python3": sshExitFailed}, want: "ssh failed (exit 255)"},
+		{name: "no alias", want: CleanVMEnv + " is not set"},
+	} {
+		p := S39Probe{
+			Getenv:   func(n string) string { return map[string]string{CleanVMEnv: tc.alias}[n] },
+			LookPath: func(n string) (string, error) { return "/usr/bin/" + n, nil }, // go included: the controller's
+			Run: func(_ context.Context, name string, args ...string) ([]byte, int, error) {
+				code := tc.vm[args[5]]
+				if code == 0 && args[5] != "go" {
+					return []byte("pip 24.0"), 0, nil
+				}
+				return nil, code, nil
+			},
+		}
+		err := p.Check(context.Background(), ServiceCleanVM)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Check = %v, want %q", tc.name, err, tc.want)
+		}
 	}
 }

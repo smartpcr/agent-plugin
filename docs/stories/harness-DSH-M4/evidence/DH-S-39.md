@@ -51,7 +51,7 @@ The entry refuses the run: no DH-S-39 scenario may start, and this record stays 
 | `os-keychain` | CONNECT-6 | write, read back and delete a probe item (`cmdkey` on Windows, `secret-tool` on Linux) |
 | `acp-client` | SDK-3, ACPSDK-1 | the `DSH_ACP_CLIENT` command line, with the probe agent (`harness-gate acp-probe-agent`) in place of `{agent}`, sends initialize to the agent, which answers; the client must exit 0 |
 | `python-runtime` | PYSDK-1..3 | `python -m pip --version` (`DSH_PYTHON`, else python3 or python) |
-| `clean-vm` | PYSDK-1..3 | no `go` on PATH |
+| `clean-vm` | PYSDK-1..3 | over SSH to the VM named by `DSH_CLEAN_VM`: `python3` (else `python`) `-m pip --version` answers and `go version` fails; the controller keeps its own go |
 | `chromium` | UICONV-4 (39.11), CONNECT-7 | `DSH_BROWSER` (pinned Chrome for Testing) set, and two concurrent headless starts, each major >= 150 |
 | `tls-proxy` | BUNDLE-5, UTIL-1, CONNECT-5, CONNECT-6 | a fetch through `DSH_TLS_PROXY_URL` whose chain ends at `DSH_EXTRA_CA_CERTS` (an intercepting proxy) |
 | `otlp-collector` | HOST-11 | `DSH_OTLP_COLLECTOR_URL` accepts an empty OTLP/HTTP logs batch |
@@ -83,8 +83,16 @@ macOS: no machine (D-2); every macOS row reads `not run (macos-return-stage)`.
 `harness-gate acceptance --story harness:DSH-M4 --stage DH-S-39 --lane wsl|win --route claude-code|copilot
 [--scenario IDs] [--log FILE]... --evidence FILE|--run ID` runs gates entry, preflight and scenarios,
 then the secret scan (`TestS39RunnerRecordsPreflightFailure`, `TestS39AcceptanceCommandSelectsRows`). A
-macOS-only ID is refused before anything starts. The `s39` job of `harness-scenarios.yml` is not yet
-written (see Open items).
+macOS-only ID, or an ID with no half on the chosen lane, is refused before anything starts
+(`TestSelectS39MixedLanes`). The clean VM is a separate target reached over SSH, so the controller keeps
+the go toolchain harness-gate needs (`TestS39CleanVMTargetBesideControllerGo`).
+
+The `s39` job of `.github/workflows/harness-scenarios.yml` (dispatch of DH-S-39 only; the hosted preflight
+job skips it) has one matrix row per Linux or Windows half, 70 in all, each with its step, lane and
+credential column, on its lane's lab runner; owner-runtime-key rows start nothing and fail, so they stay
+open for the owner's interactive run (D-3). The TEC-3 endpoints come from the `dsh-m4-acceptance`
+environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is read
+(`TestS39WorkflowRows`).
 
 ## Steps
 
@@ -93,7 +101,7 @@ written (see Open items).
 | 7.1a | Entry confirmation (this record) | | entry refused |
 | 7.1b | TEC-3 preflights (`acceptance/dhs39.go`, `dhs39probe.go`, `dhs39stdio.go`; runner `s32run.go`) | | package tests pass |
 | 7.1c | E1..E7 inventory (this record) | | operator-owned values pending |
-| 7.1d | 44 runners in `harness-scenarios.yml` with credential column | | not written |
+| 7.1d | 44 runners in `harness-scenarios.yml` with credential column | | `s39` job, 70 halves; `TestS39WorkflowRows` passes |
 
 ## Scenarios
 
@@ -216,5 +224,5 @@ None: nothing ran.
 - The entry: DH-S-22 and DH-S-32 closed; guarded batches 27.8, 27.9, 28.3, 34.9, 35.7 and 38.4 passed; the
   DH-S-36 record's table parse error fixed by its owner.
 - The operator-owned E1 and E3..E7 values in the inventory, and the lab runner labels.
-- The `s39` job of `.github/workflows/harness-scenarios.yml` and its row test (Stage 7.1 step 4).
+- The `dsh-m4-acceptance` environment variables for the TEC-3 endpoints (operator).
 - Human review of the keychain and TLS-trust probes (`acceptance/dhs39probe.go`).

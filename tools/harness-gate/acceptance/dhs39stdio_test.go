@@ -23,7 +23,19 @@ const (
 	helperEnv  = "DSH_S39_HELPER"
 	helperExit = "DSH_S39_HELPER_EXIT"
 	helperLog  = "DSH_S39_HELPER_LOG"
+	// helperNoise is a count of filler lines the helper writes to its standard
+	// output just before it exits: more than any pipe or line buffer holds.
+	helperNoise = "DSH_S39_HELPER_NOISE"
 )
+
+// noise writes the helperNoise filler lines to standard output.
+func noise() {
+	n, _ := strconv.Atoi(os.Getenv(helperNoise))
+	line := strings.Repeat("x", 200) + "\n"
+	for range n {
+		io.WriteString(os.Stdout, line)
+	}
+}
 
 func TestMain(m *testing.M) {
 	if role := os.Getenv(helperEnv); role != "" {
@@ -49,7 +61,9 @@ func s39Helper(role string) int {
 	case "acp-silent":
 		return code
 	case "acp-client":
-		return helperACPClient(os.Args[1:], code)
+		code = helperACPClient(os.Args[1:], code)
+		noise()
+		return code
 	}
 	// An MCP server: initialize first, then notifications/initialized before
 	// tools/list; anything out of order is answered with an error. mcp-mute never
@@ -81,6 +95,7 @@ func s39Helper(role string) int {
 	if role == "mcp-hang" {
 		time.Sleep(time.Minute)
 	}
+	noise()
 	return code
 }
 
@@ -164,18 +179,19 @@ func TestS39MCPProbeHelperServer(t *testing.T) {
 	path := spacedHelper(t)
 	servers := `"` + path + `" --stdio; "` + path + `"`
 	for _, tc := range []struct {
-		name, role, exit string
-		timeout          time.Duration
-		want             string
+		name, role, exit, noise string
+		timeout                 time.Duration
+		want                    string
 	}{
 		{name: "ordered exchange", role: "mcp", timeout: 30 * time.Second},
+		{name: "output after the final response", role: "mcp", noise: "5000", timeout: 30 * time.Second},
 		{name: "valid answers then exit 3", role: "mcp", exit: "3", timeout: 30 * time.Second, want: "shutdown: exited 3"},
 		{name: "never answers initialize", role: "mcp-mute", timeout: 2 * time.Second, want: "initialize: no response to request 1"},
 		{name: "never exits", role: "mcp-hang", timeout: 30 * time.Second, want: "did not exit within"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log := filepath.Join(t.TempDir(), "received.log")
-			p := helperProbe(map[string]string{MCPServersEnv: servers}, helperEnv+"="+tc.role, helperExit+"="+tc.exit, helperLog+"="+log)
+			p := helperProbe(map[string]string{MCPServersEnv: servers}, helperEnv+"="+tc.role, helperExit+"="+tc.exit, helperLog+"="+log, helperNoise+"="+tc.noise)
 			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
 			defer cancel()
 			err := p.Check(ctx, ServiceMCPServers)
@@ -217,15 +233,16 @@ func TestS39ACPProbeClientDrivesProbeAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, role, exit, client, want string
+		name, role, exit, noise, client, want string
 	}{
 		{name: "round trip", role: "acp-client", client: `"` + path + `" --agent {agent}`},
+		{name: "verbose client", role: "acp-client", noise: "5000", client: `"` + path + `" {agent}`},
 		{name: "round trip then exit 3", role: "acp-client", exit: "3", client: `"` + path + `" {agent}`, want: "after initialize: exited 3"},
 		{name: "never launches the agent", role: "acp-silent", client: `"` + path + `" {agent}`, want: "sent the probe agent no initialize"},
 		{name: "no agent argument", role: "acp-client", client: `"` + path + `"`, want: "with an {agent} argument"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := helperProbe(map[string]string{ACPClientEnv: tc.client}, helperEnv+"="+tc.role, helperExit+"="+tc.exit)
+			p := helperProbe(map[string]string{ACPClientEnv: tc.client}, helperEnv+"="+tc.role, helperExit+"="+tc.exit, helperNoise+"="+tc.noise)
 			p.ACPAgent = []string{exe}
 			err := p.Check(context.Background(), ServiceACPClient)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
