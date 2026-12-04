@@ -102,10 +102,27 @@ func HostS39Probe(base ServiceProbe) S39Probe {
 	}
 }
 
-// Check is the preflight of service s.
+// Check is the preflight of service s. The s39ProbeTimeout budget bounds only
+// the DH-S-39 services checked here; services passed through to p.Base (for
+// example the model-route completion) keep the caller's context, exactly as
+// DH-S-32 runs them, so a slow cold first completion is not cut short.
 func (p S39Probe) Check(ctx context.Context, s Service) error {
-	ctx, cancel := context.WithTimeout(ctx, s39ProbeTimeout)
-	defer cancel()
+	switch s {
+	case ServiceSSHScratch, ServiceLibreOffice, ServicePythonRuntime, ServiceCleanVM,
+		ServiceMCPServers, ServiceACPClient, ServiceOSKeychain, ServiceOTLPCollector,
+		ServiceTLSProxy, ServiceChromium:
+		ctx, cancel := context.WithTimeout(ctx, s39ProbeTimeout)
+		defer cancel()
+		return p.checkOwn(ctx, s)
+	}
+	if p.Base == nil {
+		return fmt.Errorf("no %s preflight is configured, so it cannot be checked", s)
+	}
+	return p.Base(ctx, s)
+}
+
+// checkOwn is the preflight of one of the DH-S-39 services listed in Check.
+func (p S39Probe) checkOwn(ctx context.Context, s Service) error {
 	switch s {
 	case ServiceSSHScratch:
 		alias := strings.TrimSpace(p.Getenv(SSHHostAliasEnv))
@@ -132,10 +149,7 @@ func (p S39Probe) Check(ctx context.Context, s Service) error {
 	case ServiceChromium:
 		return p.chromiumPair(ctx)
 	}
-	if p.Base == nil {
-		return fmt.Errorf("no %s preflight is configured, so it cannot be checked", s)
-	}
-	return p.Base(ctx, s)
+	return fmt.Errorf("%s is not a DH-S-39 service", s)
 }
 
 func firstSet(v, fallback string) string {
