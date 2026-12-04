@@ -38,20 +38,41 @@ func (owner) Principal() access.Principal { return access.OwnerPrincipal() }
 func (owner) Context() context.Context    { return bg }
 func (owner) FormToken() string           { return "form-p1" }
 
-// live is the activator of a host whose sessions are all live.
-type live struct{}
+// resumer is the host's activator over the session service: a stored session
+// is resumed by opening it, and the handle is closed at cleanup.
+type resumer struct {
+	t        *testing.T
+	sessions session.Service
+	resumed  *int
+}
 
-func (live) Live(context.Context, string) bool    { return true }
-func (live) Resume(context.Context, string) error { return nil }
+func (a resumer) Live(_ context.Context, sid string) bool {
+	_, ok := a.sessions.Get(session.ID(sid))
+	return ok
+}
+
+func (a resumer) Resume(ctx context.Context, sid string) error {
+	if a.Live(ctx, sid) {
+		return nil
+	}
+	h, _, err := a.sessions.Open(ctx, nil, session.ID(sid), session.OpenOptions{})
+	if err != nil {
+		return err
+	}
+	*a.resumed++
+	a.t.Cleanup(func() { _ = h.Close(bg) })
+	return nil
+}
 
 type rig struct {
-	sid    string
-	h      session.Handle
-	deps   docks.Deps
-	routes *web.Routes
-	plan   *plan.Controller
-	goal   *goal.Service
-	q      *query.Service
+	sid     string
+	h       session.Handle
+	deps    docks.Deps
+	routes  *web.Routes
+	plan    *plan.Controller
+	goal    *goal.Service
+	q       *query.Service
+	resumed *int
 }
 
 var env = ui.Req{Lang: "en", FormToken: "form-p1", Principal: ui.Principal{Kind: access.KindOwner}}
@@ -98,11 +119,12 @@ func newRig(t *testing.T) rig {
 	}
 	routes := web.New(web.Config{}, web.Options{Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true },
 		Resolver: access.Stores{Sessions: query.New(st)}})
-	routes.SetActivator(live{})
+	resumed := new(int)
+	routes.SetActivator(resumer{t: t, sessions: sessions, resumed: resumed})
 	if _, err := routes.Handle(testkit.Tree(t), docks.Routes(d)...); err != nil {
 		t.Fatal(err)
 	}
-	return rig{sid: string(h.ID()), h: h, deps: d, routes: routes, plan: pc, goal: gs, q: query.New(st)}
+	return rig{sid: string(h.ID()), h: h, deps: d, routes: routes, plan: pc, goal: gs, q: query.New(st), resumed: resumed}
 }
 
 func (r rig) do(t *testing.T, method, path string, form url.Values) *httptest.ResponseRecorder {
@@ -245,7 +267,7 @@ func TestGoalStripIsVisibleAndControllable(t *testing.T) {
 
 // DH-T-UICONV-22 (task half): the task list is the session's last todo_write,
 // redrawn out of band by its record; any other record redraws nothing; a
-// session not live here draws the region idle.
+// session the store does not hold draws the region idle.
 func TestTaskListFollowsTheLastWrite(t *testing.T) {
 	r := newRig(t)
 	d, err := todo.WriteType.Draft(todo.WritePayload{CallID: "c1", Todos: []todo.Item{
@@ -271,11 +293,52 @@ func TestTaskListFollowsTheLastWrite(t *testing.T) {
 		t.Fatalf("a %s record redraws %q, %v", other.Type(), h, err)
 	}
 	if h, err := r.deps.Region(bg, env, "s-elsewhere"); err != nil || !strings.Contains(h.String(), "docks-idle") {
-		t.Fatalf("a session not live here: %s, %v", h, err)
+		t.Fatalf("a session the store does not hold: %s, %v", h, err)
 	}
 	none := r.deps
 	none.Plan = func() (*plan.Controller, bool) { return nil, false }
 	if h, _ := none.Region(bg, env, r.sid); !strings.Contains(h.String(), "Not available in this build.") {
 		t.Fatalf("without a plan controller: %s", h)
+	}
+}
+
+// A stored session that is not live (a host restarted, a session not yet
+// resumed) shows its steering controls as its log holds them, before any
+// prompt: the dock reads the stored plan and goal, and a change resumes the
+// session once (web.MayResume) and acts on it.
+func TestColdSessionIsSteerableBeforeItsFirstPrompt(t *testing.T) {
+	r := newRig(t)
+	if rec := r.do(t, http.MethodPut, "/goal", url.Values{"objective": {"ship the docks"}}); rec.Code != http.StatusOK {
+		t.Fatalf("goal.edit: %d %s", rec.Code, rec.Body)
+	}
+	if err := r.h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.do(t, http.MethodGet, "/docks", nil); rec.Code != http.StatusOK {
+		t.Fatalf("conversation.docks of the stored session: %d %s", rec.Code, rec.Body)
+	}
+	h, err := r.deps.Region(bg, env, r.sid)
+	s := h.String()
+	switch {
+	case err != nil:
+		t.Fatal(err)
+	case strings.Contains(s, "docks-idle"):
+		t.Fatalf("the stored session's region is idle: %s", s)
+	case !strings.Contains(s, `data-active="false"`) || !strings.Contains(s, `id="docks-plan-toggle"`):
+		t.Fatalf("no plan control on the stored session: %s", s)
+	case !strings.Contains(s, "ship the docks") || !strings.Contains(s, `id="docks-goal-save"`):
+		t.Fatalf("the stored goal is not drawn with its controls: %s", s)
+	case *r.resumed != 0:
+		t.Fatalf("drawing the region resumed the session %d times", *r.resumed)
+	}
+	rec := r.do(t, http.MethodPut, "/plan-mode", url.Values{"active": {"true"}})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-active="true"`) {
+		t.Fatalf("plan.set on the stored session: %d %s", rec.Code, rec.Body)
+	}
+	if *r.resumed != 1 {
+		t.Fatalf("plan.set resumed the session %d times, want once", *r.resumed)
+	}
+	if st, err := r.plan.State(bg, session.ID(r.sid)); err != nil || !st.Active || st.By != plan.ByUI {
+		t.Fatalf("plan state after the resume: %+v, %v", st, err)
 	}
 }

@@ -184,7 +184,7 @@ func Write(ctx context.Context, sessions Sessions, run tools.Run, todos []Item, 
 }
 
 // Read is the todos fold of a live session.
-func Read(ctx context.Context, reg *views.Registry, sess session.Session) (List, error) {
+func Read(ctx context.Context, reg *views.Registry, sess session.ReadSession) (List, error) {
 	h, err := views.Ensure(reg, FoldView())
 	if err != nil {
 		return List{}, err

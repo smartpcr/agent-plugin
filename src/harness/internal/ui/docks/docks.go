@@ -11,6 +11,7 @@ package docks
 
 import (
 	"context"
+	"errors"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -42,14 +44,18 @@ const (
 	Region          = "docks"
 )
 
-// Sessions finds a live session; session.Service is one.
+// Sessions finds a live session and opens a stored one to read; session.Service
+// is one.
 type Sessions interface {
 	Get(id session.ID) (session.Session, bool)
+	OpenRead(ctx context.Context, id session.ID) (session.ReadSession, func(), error)
 }
 
 // Deps are what the region and its routes read, each looked up per call: a
 // missing plan controller or goal service draws that dock as not available in
-// this build; a session not live here draws the region idle. Agent is the
+// this build. A stored session not live here is read from its log and its
+// controls drawn; a change resumes it. A build without sessions, or a session
+// the store does not hold, draws the region idle. Agent is the
 // session's live agent (a goal's arming is per agent); without one, the
 // session's root reference. Can reports whether principal p may call route on
 // session sid.
@@ -153,28 +159,41 @@ func (d Deps) Redraw(ctx context.Context, env ui.Req, sid string, ev event.Event
 
 func (d Deps) region(ctx context.Context, env ui.Req, sid string) (regionData, error) {
 	r := regionData{Session: sid, Path: Path(sid), Token: env.FormToken}
-	var sess session.Session
-	if ss, ok := lookup(d.Sessions); ok {
-		sess, r.Live = ss.Get(session.ID(sid))
-	}
-	if !r.Live || sess == nil {
-		r.Live = false
+	ss, ok := lookup(d.Sessions)
+	if !ok {
 		return r, nil
 	}
+	// A session not live here is read from its log as stored; its controls
+	// are drawn all the same, and a change resumes it (web.MayResume).
+	var sess session.ReadSession
+	if live, ok := ss.Get(session.ID(sid)); ok && live != nil {
+		sess = live
+	} else {
+		rs, release, err := ss.OpenRead(ctx, session.ID(sid))
+		if errors.Is(err, store.ErrNotFound) {
+			return r, nil
+		}
+		if err != nil {
+			return r, err
+		}
+		defer release()
+		sess = rs
+	}
+	r.Live = true
 	p := access.Principal{Kind: env.Principal.Kind, ID: env.Principal.ID}
 	if d.Can != nil {
 		r.CanPlan = d.Can(ctx, p, RoutePlanSet, sid)
 		r.CanGoal = d.Can(ctx, p, RouteGoalEdit, sid)
 	}
 	if c, ok := lookup(d.Plan); ok {
-		st, err := c.State(ctx, session.ID(sid))
+		st, err := c.Stored(ctx, sess)
 		if err != nil {
 			return r, err
 		}
 		r.Plan = planDock{Available: true, Active: st.Active}
 	}
 	if svc, ok := lookup(d.Goal); ok {
-		v, has, err := svc.Get(ctx, d.ref(sid))
+		v, has, err := svc.Stored(ctx, sess, d.ref(sid))
 		if err != nil {
 			return r, err
 		}

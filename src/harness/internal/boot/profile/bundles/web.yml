@@ -123,9 +123,19 @@
       name: ui.interaction.grants
     - id: ui.interaction.questions
       name: ui.interaction.questions
+    # What the docks steer (DH-D-UICONV-7): plan mode (DH-D-JOBS-9: the logged
+    # plan/mode state, the deny-only read-only guard over every tool call and
+    # exit_plan_mode with its review card) and the session goal fold and its
+    # compare-and-set service (DH-D-JOBS-7; state only, it starts no work). The
+    # task list reads the todos fold, which ui.docks registers; todo_write
+    # itself (tool.todo) stays optional.
+    - id: jobs.plan-mode
+      name: jobs.plan-mode
+    - id: jobs.goal
+      name: jobs.goal
     # The steering region (C153, DH-D-UICONV-7): plan mode, the goal strip and
-    # the task list on each session page, over jobs.plan-mode and jobs.goal when
-    # they are mounted (each dock says "not available" otherwise).
+    # the task list on each session page, read from the log for a stored
+    # session and resuming it on a change.
     - id: ui.docks
       name: ui.docks
     # The session routes (C62): the home page, the session list, open, history,

@@ -155,7 +155,16 @@ func (s *Service) node(env ui.Req, r Row, oob bool) (n nodeData) {
 			n.Shell, n.Failed = ui.SafeHTML{}, r.Kind
 		}
 	}()
-	n.Shell = d.View(r.Body, env).Shell
+	closed := false
+	if d.Closed != nil {
+		var c Node
+		if c, closed = d.Closed(r.Body, BodyRef{Session: r.Session, Key: r.NodeKey, At: r.Last + 1}, env); closed {
+			n.Shell = c.Shell
+		}
+	}
+	if !closed {
+		n.Shell = d.View(r.Body, env).Shell
+	}
 	// A model message's remote images wait for a click (DH-D-UICONV-5): one
 	// slot each after the message, none of them an <img>.
 	if r.Kind == KindAssistant {

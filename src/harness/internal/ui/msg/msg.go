@@ -334,6 +334,8 @@ const (
 	ToolcardArguments       Key = "toolcard.arguments"
 	ToolcardOutput          Key = "toolcard.output"
 	ToolcardLinesCut        Key = "toolcard.lines-cut"
+	ToolcardLines           Key = "toolcard.lines"
+	ToolcardMore            Key = "toolcard.more"
 	ToolcardUnknownHint     Key = "toolcard.outcome-unknown.hint"
 	ToolcardWaitingHint     Key = "toolcard.waiting-approval.hint"
 	ToolcardAllowedOnce     Key = "toolcard.decision.allowed-once"
@@ -566,7 +568,7 @@ var keys = []Key{
 	ReviewApprove, ReviewChanges, ReviewChangesLabel, ReviewDismiss,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
-	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
+	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,
 	ToolcardAllowedOnce, ToolcardAllowedByGrant, ToolcardTruncated, ToolcardReturnedLater, ToolcardReturnedFailed, ToolcardTodo,
 	InteractionApproval, InteractionAllowOnce, InteractionAllowSession, InteractionDeny, InteractionAnswer,
 	InteractionSessionWide, InteractionSettled, InteractionAgent, InteractionVia, InteractionCall,

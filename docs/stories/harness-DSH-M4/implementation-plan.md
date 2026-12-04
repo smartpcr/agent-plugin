@@ -825,7 +825,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - [x] 41.3 DH-D-UICHAT-5 (C152): `usertext` view shows mentions as chips and credentials masked.
 - [x] 41.6 DH-D-UICHAT-8 (C152): rate an answer or leave a remark through C141; nothing is sent (H-15 waiting part unreachable).
 - [x] 41.7 DH-D-UICONV-5 and 41.8 DH-D-UICONV-7 (C153): remote images load only after a click; plan mode, plan review, goal and task list visible and controllable.
-- [ ] 41.9 DH-D-UICONV-8 (C153): long sessions fetch closed work on demand.
+- [x] 41.9 DH-D-UICONV-8 (C153): long sessions fetch closed work on demand.
 - [ ] 41.10 close H-8: `ui/transcript` draws sent user text through `usertext`; record `evidence/DH-S-41.md` and set DH-S-41 `built` when gate and browser-lane halves are green.
 
 ### Dependencies

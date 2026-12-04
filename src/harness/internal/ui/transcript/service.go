@@ -766,10 +766,11 @@ func (s *Service) Live(env ui.Req, sid session.ID, tail stream.LiveTail) ui.Safe
 	return must(liveView.HTML(env, d))
 }
 
-// Body is one lazy part of node k of sid as of at, the requesting page's cut
-// (its Cursor): evidence at or after at is ignored, and the projection is
-// folded up to at first, so a body needs no page drawn before it.
-func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKey, part string, at event.Seq) (ui.SafeHTML, error) {
+// Body is one lazy part of node k of sid as of at, the cut its address names,
+// continuing from from: evidence at or after at is ignored, and the projection
+// is folded up to at first, so a body needs no page drawn before it. A node,
+// part or cut that has no such body is ErrNoBody.
+func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKey, part string, from int, at event.Seq) (ui.SafeHTML, error) {
 	q, err := s.query()
 	if err != nil {
 		return ui.SafeHTML{}, err
@@ -781,8 +782,8 @@ func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKe
 		return ui.SafeHTML{}, err
 	}
 	d, found := s.reg.def(r.Kind)
-	if !ok || r.Seq >= at || !found || d.Body == nil {
-		return ui.SafeHTML{}, fmt.Errorf("transcript: node %q of %s has no part %q at %d", k, sid, part, at)
+	if !ok || r.Seq >= at || !found || d.Body == nil || from < 0 {
+		return ui.SafeHTML{}, fmt.Errorf("%w: node %q of %s has no part %q at %d", ErrNoBody, k, sid, part, at)
 	}
 	st, err := s.stateAt(ctx, q, r, at-1)
 	if err != nil {
@@ -791,7 +792,7 @@ func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKe
 	if f, bad := isFailed(st); bad {
 		return ui.SafeHTML{}, fmt.Errorf("transcript: node %q of %s failed at %s seq %d", k, sid, f.Failed, f.Seq)
 	}
-	return d.Body(st, part, env)
+	return d.Body(st, BodyQuery{Part: part, From: from, Ref: BodyRef{Session: string(sid), Key: k, At: at}}, env)
 }
 
 // must is h, or the error drawn as nothing: the views' data is the package's

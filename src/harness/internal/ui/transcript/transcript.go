@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,14 +81,47 @@ type NodeDef struct {
 	Fold func(prev State, ev event.Event) State
 	// View draws a state; no I/O.
 	View func(s State, env ui.Req) Node
-	// Body is an optional lazy body of one part of the node.
-	Body func(s State, part string, env ui.Req) (ui.SafeHTML, error)
+	// Closed, when set and it reports true, draws s closed instead of View: a
+	// summary whose bodies the page fetches from ref through conversation.body
+	// when it is opened (DH-D-UICONV-8), so closed work stays off the page.
+	Closed func(s State, ref BodyRef, env ui.Req) (Node, bool)
+	// Body is an optional lazy body of one part of the node, from q.From on.
+	Body func(s State, q BodyQuery, env ui.Req) (ui.SafeHTML, error)
 	// Preparing, when set, draws a tool call the in-flight attempt is still
 	// streaming in the live tail (the preparing row, ui-conversation.md sec.
 	// 6.2): its name and the argument fields complete so far. The tail uses
 	// the definition of the least kind name that has one.
 	Preparing func(c live.Call, env ui.Req) (ui.SafeHTML, error)
 }
+
+// BodyRef addresses a node's lazy bodies: the node Key of Session as of At.
+// The transcript sets At just past the node's newest evidence, so a body
+// fetched later agrees with the summary drawn, on the page and the stream.
+type BodyRef struct {
+	Session string
+	Key     NodeKey
+	At      event.Seq
+}
+
+// URL is the conversation.body address of part from from on.
+func (b BodyRef) URL(part string, from int) string {
+	q := url.Values{"part": {part}, "at": {strconv.FormatUint(uint64(b.At), 10)}}
+	if from > 0 {
+		q.Set("from", strconv.Itoa(from))
+	}
+	return "/sessions/" + url.PathEscape(b.Session) + "/nodes/" + url.PathEscape(string(b.Key)) + "/body?" + q.Encode()
+}
+
+// BodyQuery is one lazy body asked for: its part, where it continues from
+// (a line, for paged output) and the address of the rest.
+type BodyQuery struct {
+	Part string
+	From int
+	Ref  BodyRef
+}
+
+// ErrNoBody is a body asked of a node that has none of that part at the cut.
+var ErrNoBody = errors.New("transcript: no such body")
 
 // Errors of Register.
 var (

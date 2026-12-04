@@ -165,6 +165,85 @@ func HTML(env ui.Req, f Facts) (ui.SafeHTML, error) {
 	return cardView.HTML(env, cardData{Facts: f, Card: c})
 }
 
+// PartOutput is the lazy body part of a closed card: its output.
+const PartOutput = "output"
+
+type (
+	closedData struct {
+		URL       string
+		Lines     kit.Text
+		Truncated bool
+	}
+	pageData struct {
+		Out  ui.SafeHTML
+		URL  string
+		More kit.Text
+		Has  bool
+	}
+)
+
+var lazy = template.Must(kit.Template("toolcard-lazy").Parse(
+	`{{define "toolcard/closed"}}{{if .Truncated}}<p class="tc-truncated" role="note">{{t "toolcard.truncated"}}</p>{{end}}` +
+		`<details class="tc-output" data-lazy="output"{{if .Truncated}} data-truncated="true"{{end}} hx-get="{{.URL}}" hx-trigger="toggle once" hx-target="find .tc-lazy" hx-swap="innerHTML">` +
+		`<summary>{{t "toolcard.output"}} <span class="tc-lines">{{template "kit/text" .Lines}}</span></summary><div class="tc-lazy" aria-live="polite"></div></details>{{end}}` +
+		`{{define "toolcard/page"}}{{.Out.HTML}}{{if .Has}}<button type="button" class="tc-more" hx-get="{{.URL}}" hx-target="this" hx-swap="outerHTML">{{template "kit/text" .More}}</button>{{end}}{{end}}`))
+
+var (
+	closedView = ui.Register[closedData]("toolcard/closed", lazy)
+	pageView   = ui.Register[pageData]("toolcard/page", lazy)
+)
+
+// Closed is f's card closed (DH-D-UICONV-8): a settled call's output is not
+// drawn; the card says how many lines it has and fetches them from ref when
+// it is opened. A card with no output is not closed.
+func Closed(env ui.Req, f Facts, ref transcript.BodyRef) (ui.SafeHTML, bool, error) {
+	r := f.Result
+	if r == nil || r.Text == "" {
+		return ui.SafeHTML{}, false, nil
+	}
+	bare := f
+	rr := *r
+	rr.Text = ""
+	bare.Result = &rr
+	c, err := Draw(env, bare)
+	if err != nil {
+		return ui.SafeHTML{}, false, err
+	}
+	n := len(lines(shorten(r.Text, f.Cwd, f.Home)))
+	if c.Body, err = closedView.HTML(env, closedData{URL: ref.URL(PartOutput, 0), Lines: kit.Msg(msg.ToolcardLines, n), Truncated: r.Truncated}); err != nil {
+		return ui.SafeHTML{}, false, err
+	}
+	h, err := cardView.HTML(env, cardData{Facts: f, Card: c})
+	return h, err == nil, err
+}
+
+// Body is page q.From of f's output: OutputHeadLines lines and, when more
+// follow, a button fetching the next page in its place.
+func Body(env ui.Req, f Facts, q transcript.BodyQuery) (ui.SafeHTML, error) {
+	if q.Part != PartOutput || f.Result == nil || f.Result.Text == "" {
+		return ui.SafeHTML{}, fmt.Errorf("%w: call %s has no %q", transcript.ErrNoBody, f.Call, q.Part)
+	}
+	all := lines(shorten(f.Result.Text, f.Cwd, f.Home))
+	if q.From >= len(all) {
+		return ui.SafeHTML{}, fmt.Errorf("%w: call %s has %d lines, not %d", transcript.ErrNoBody, f.Call, len(all), q.From)
+	}
+	end := min(q.From+OutputHeadLines, len(all))
+	d := pageData{Out: render.Code(env, strings.Join(all[q.From:end], ""))}
+	if rest := len(all) - end; rest > 0 {
+		d.URL, d.More, d.Has = q.Ref.URL(PartOutput, end), kit.Msg(msg.ToolcardMore, rest), true
+	}
+	return pageView.HTML(env, d)
+}
+
+// lines are s's lines, each with its newline; a final empty line is none.
+func lines(s string) []string {
+	l := strings.SplitAfter(s, "\n")
+	if l[len(l)-1] == "" {
+		l = l[:len(l)-1]
+	}
+	return l
+}
+
 // prettyJSON is s indented when it is a JSON object or array, else s.
 func prettyJSON(s string) string {
 	var b bytes.Buffer
@@ -276,17 +355,31 @@ func Def() transcript.NodeDef {
 			return b
 		},
 		View: func(s transcript.State, env ui.Req) transcript.Node {
-			var f Facts
-			if err := json.Unmarshal(s, &f); err != nil {
-				panic(fmt.Sprintf("toolcard: state: %v", err))
-			}
-			h, err := HTML(env, f)
+			h, err := HTML(env, facts(s))
 			if err != nil {
 				panic(err)
 			}
 			return transcript.Node{Shell: h}
 		},
+		Closed: func(s transcript.State, ref transcript.BodyRef, env ui.Req) (transcript.Node, bool) {
+			h, closed, err := Closed(env, facts(s), ref)
+			if err != nil {
+				panic(err)
+			}
+			return transcript.Node{Shell: h}, closed
+		},
+		Body: func(s transcript.State, q transcript.BodyQuery, env ui.Req) (ui.SafeHTML, error) {
+			return Body(env, facts(s), q)
+		},
 	}
+}
+
+func facts(s transcript.State) Facts {
+	var f Facts
+	if err := json.Unmarshal(s, &f); err != nil {
+		panic(fmt.Sprintf("toolcard: state: %v", err))
+	}
+	return f
 }
 
 // Name is the component's catalogue name.

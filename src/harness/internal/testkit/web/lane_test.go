@@ -572,6 +572,16 @@ func TestLaneSendApproveOnceAndReload(t *testing.T) {
 		t.Fatal("the transcript shows no node")
 	}
 	r.reloadEquals(t, before)
+	// The settled card is closed work (DH-D-UICONV-8): its output is not on
+	// the page until the person opens it, then it is fetched and drawn.
+	card := `.tc[data-call="call_lane_1"]`
+	if has, err := scenario.Eval[bool](r.b, `document.querySelector('`+card+`').textContent.includes('lane hello')`); err != nil || has {
+		t.Fatalf("the closed card carries its output (%v)", err)
+	}
+	if err := r.b.Click(card + ` details.tc-output[data-lazy] > summary`); err != nil {
+		t.Fatalf("open the output: %v", err)
+	}
+	r.waitFor(t, "the card's output fetched on demand", `(document.querySelector('`+card+` .tc-lazy')?.textContent || '').includes('lane hello')`)
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)
 	}

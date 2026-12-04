@@ -228,6 +228,8 @@
   "toolcard.output": "输出",
   "toolcard.todo": "任务：已完成 %d / %d",
   "toolcard.lines-cut": "还有 %d 行未显示。",
+  "toolcard.lines": "%d 行",
+  "toolcard.more": "再显示 %d 行",
   "toolcard.outcome-unknown.hint": "该工具可能仍在运行，也可能已经生效；重复执行前请先核实。",
   "toolcard.waiting-approval.hint": "该请求正在批准区域中等待答复。",
   "toolcard.decision.allowed-once": "已允许一次",

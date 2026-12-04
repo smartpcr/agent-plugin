@@ -199,25 +199,25 @@ func TestStartAndUpdateLifecycle(t *testing.T) {
 func TestBodyAsOfCut(t *testing.T) {
 	probe := builtins(mask.Masker{})[0]
 	probe.Kind = "probe"
-	probe.Body = func(s State, _ string, env ui.Req) (ui.SafeHTML, error) {
+	probe.Body = func(s State, _ BodyQuery, env ui.Req) (ui.SafeHTML, error) {
 		return turnView.HTML(env, decode[turnData](s))
 	}
 	r := record(t)
 	r.append(t)(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
 	s := r.svc(r.st, probe)
-	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 1); err != nil || h.String() != `<div class="t-turn" data-turn="1"></div>` {
+	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0, 1); err != nil || h.String() != `<div class="t-turn" data-turn="1"></div>` {
 		t.Fatalf("first access: %q, %v", h, err)
 	}
 	older := ok(s.Page(bg, ui.Req{}, "s1"))
 	r.append(t)(event.TurnEndType.Draft(event.TurnEnd{Turn: 1, Reason: event.Reason{Kind: event.ReasonCompleted}}))
 	newer := ok(s.Page(bg, ui.Req{}, "s1"))
-	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", older.Cursor); err != nil || strings.Contains(h.String(), "data-reason") {
+	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0, older.Cursor); err != nil || strings.Contains(h.String(), "data-reason") {
 		t.Errorf("older page's body: %q, %v", h, err)
 	}
-	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", newer.Cursor); err != nil || !strings.Contains(h.String(), `data-reason="completed"`) {
+	if h, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0, newer.Cursor); err != nil || !strings.Contains(h.String(), `data-reason="completed"`) {
 		t.Errorf("newer page's body: %q, %v", h, err)
 	}
-	if _, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0); err == nil {
+	if _, err := s.Body(bg, ui.Req{}, "s1", "probe:1", "", 0, 0); err == nil {
 		t.Error("a body before the node's start")
 	}
 }

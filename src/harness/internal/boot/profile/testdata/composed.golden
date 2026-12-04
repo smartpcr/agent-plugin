@@ -416,6 +416,14 @@
     "name": "ui.interaction.questions"
   },
   {
+    "id": "jobs.plan-mode",
+    "name": "jobs.plan-mode"
+  },
+  {
+    "id": "jobs.goal",
+    "name": "jobs.goal"
+  },
+  {
     "id": "ui.docks",
     "name": "ui.docks"
   },

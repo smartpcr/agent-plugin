@@ -11,12 +11,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
-// planLayer mounts what the docks steer (DH-D-UICONV-7): plan mode with its
-// exit_plan_mode review, the goal and the task list.
-const planLayer = "    - id: jobs.plan-mode\n      name: jobs.plan-mode\n" +
-	"    - id: jobs.goal\n      name: jobs.goal\n" +
-	"    - id: tool.todo\n      name: tool.todo\n"
-
 func laneExitPlan(id, call, plan string) vocab.Message {
 	args, _ := json.Marshal(map[string]string{"plan": plan})
 	m, err := vocab.RestoreMessage(id, vocab.RoleAssistant, nil, vocab.ToolUseBlock(call, "exit_plan_mode", args))
@@ -27,20 +21,17 @@ func laneExitPlan(id, call, plan string) vocab.Message {
 }
 
 // TestLaneLiveStreamAndPlanReview is TC-30's browser half ("Live stream and
-// plan review in Chromium", DH-T-UICONV-22): plan mode is entered from the
-// docks, the model's exit_plan_mode is drawn as the plan review card on the
-// live tail, approving it ends plan mode, the docks redraw live with plan mode
-// off, and the answer after the review streams in without a reload.
+// plan review in Chromium", DH-T-UICONV-22) over the shipped web profile: on
+// a stored session not yet live, before its first prompt, plan mode is
+// entered from the docks (which resumes the session); the model's
+// exit_plan_mode is drawn as the plan review card on the live tail, approving
+// it ends plan mode, the docks redraw live with plan mode off, and the answer
+// after the review streams in without a reload.
 func TestLaneLiveStreamAndPlanReview(t *testing.T) {
 	const answer = "Plan approved; starting on the docks."
-	r := startLaneWith(t, planLayer,
-		laneText("m1", "Ready to plan."),
-		laneExitPlan("m2", "call_plan_1", "# Plan\n\nDraw the docks."),
-		laneText("m3", answer))
-	r.open(t)
-	r.send(t, "Hello.")
-	r.waitFor(t, "the first answer", shows("Ready to plan."))
-	r.waitFor(t, "the turn to end", idle)
+	r := startLane(t,
+		laneExitPlan("m1", "call_plan_1", "# Plan\n\nDraw the docks."),
+		laneText("m2", answer))
 	r.open(t)
 	r.waitFor(t, "the plan dock, off", `document.querySelector('#docks-plan')?.dataset.active === 'false' && !!document.querySelector('#docks-plan-toggle')`)
 	if err := r.b.Click("#docks-plan-toggle"); err != nil {

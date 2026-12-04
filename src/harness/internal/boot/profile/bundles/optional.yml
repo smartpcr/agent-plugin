@@ -61,26 +61,12 @@
   reason: >-
     Preset child over jobs.schedule; mounted with it once the shipped presets
     layer lands.
-# jobs.goal (DH-D-JOBS-7, goal.service in the design) is the session goal fold and its compare-and-set
-# service; it holds state only and starts no work.
-- name: jobs.goal
-  owner: A03
-  reason: >-
-    Host-plane service over the session fold registry; mounted with the goal
-    tools and the round driver once the shipped presets layer lands.
 # jobs.goal-rounds (DH-D-JOBS-8, goal.rounds in the design) is the round driver:
 # an armed goal continues round by round through its agent's inbox.
 - name: jobs.goal-rounds
   owner: A03
   reason: >-
     Preset child over jobs.goal; mounted with it once the shipped presets
-    layer lands.
-# jobs.plan-mode (DH-D-JOBS-9, plan.mode in the design) is plan mode: the logged plan/mode state, its
-# per-step capture and the deny-only plan/read-only guard over every tool call.
-- name: jobs.plan-mode
-  owner: A03
-  reason: >-
-    Host-plane guard over the tool pipeline; mounted once the shipped presets
     layer lands.
 # tool.goal (DH-D-JOBS-7) is get_goal, create_goal and update_goal over
 # jobs.goal, and /goal in the command registry.
@@ -249,7 +235,7 @@
     Loop reminders and the loop-detected stop (Stage 2.6, plan 24.5); mounted by a
     layer that wants them, so the shipped logs gain no tool/repeat events by default.
 # The model's task list (DH-D-TOOLS-8): todo_write appends todo/write, folded into
-# todos and drawn in the transcript by ui/toolcard.
+# todos and drawn in the transcript by ui/toolcard and the docks by ui.docks.
 - name: tool.todo
   owner: A03
   reason: >-

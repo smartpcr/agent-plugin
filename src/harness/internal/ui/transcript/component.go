@@ -83,6 +83,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	_, err = routes.Handle(ctx, feedbackui.Routes(fb)...)
+	if err != nil {
+		return err
+	}
+	_, err = routes.Handle(ctx, s.Routes()...)
 	return err
 }, cordis.WithInject(stream.Key.Name(), web.Key.Name()))
 

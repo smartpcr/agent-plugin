@@ -18,8 +18,8 @@ items under Open items stay open.
 | 41.3 | DH-D-UICHAT-5 (C152) | `7c00e505`, `35cc5760` | `ui/mask`, `ui/usertext`: mentions drawn as chips, credentials (format table and store-released values, masked over the whole input) drawn `[redacted]`. Reveal route deferred to a follow-up workstream (operator answer) |
 | 41.6 | DH-D-UICHAT-8 (C152) | `40d6edbe` and the iteration-4 commit | `ui/feedbackui` over `human.feedback` (C141): rate, withdraw, remark; nothing is sent. `human.feedback` is mounted by the `web` profile; a committed feedback record redraws the control out of band on every connection (`transcript.Options.Redraw`). The export/send exit stays unreachable (H-15) |
 | 41.7 | DH-D-UICONV-5 (C153) | `35cc5760`, `40d6edbe` | `ui/remoteimage`: remote images are click-to-load slots; fetch through egress, the web-fetch sharing permit and the public-host guard; raster only, 4 MiB cap, no redirects, same-origin cache |
-| 41.8 | DH-D-UICONV-7 (C153) | the iteration-5 commit | `ui/docks` (mounted by the `web` profile): plan mode control (`plan.set`), goal strip (`goal.edit`/`goal.clear`/`goal.pause`/`goal.resume`, revision-checked, 409 on a stale revision or an illegal transition) and task list from the todo fold, redrawn out of band on plan/goal/todo records (`transcript.Service.AddRedraw`). `ui/interaction` draws `exit_plan_mode`'s question (intent `plan-review`) as the plan review card: approve, request changes, dismiss. Plan mode, goal and todo backends (`jobs.plan-mode`, `jobs.goal`, `tool.todo`) are still mounted only by `optional.yml`; the docks say "Not available in this build." without them (open question) |
-| 41.9 | DH-D-UICONV-8 (C153) | not started | closed work summaries with bodies fetched on demand |
+| 41.8 | DH-D-UICONV-7 (C153) | the iteration-5 commit | `ui/docks` (mounted by the `web` profile): plan mode control (`plan.set`), goal strip (`goal.edit`/`goal.clear`/`goal.pause`/`goal.resume`, revision-checked, 409 on a stale revision or an illegal transition) and task list from the todo fold, redrawn out of band on plan/goal/todo records (`transcript.Service.AddRedraw`). `ui/interaction` draws `exit_plan_mode`'s question (intent `plan-review`) as the plan review card: approve, request changes, dismiss. Iteration 6: the `web` profile mounts `jobs.plan-mode` and `jobs.goal`; the docks read stored sessions that are not live (`OpenRead`, `plan.Controller.Stored`, `goal.Service.Stored`), so a reopened session is steerable before its first prompt (`web.MayResume` resumes it on change). `tool.todo` stays optional (its required `allowParallelInProgress` and prompt-token cost; open question): the task list draws from the todo fold whenever records exist |
+| 41.9 | DH-D-UICONV-8 (C153) | the iteration-6 commit | `conversation.body` (`GET /sessions/{sid}/nodes/{key}/body?part=&from=&at=`, `access.Session("sid")`, fragment): a closed node (`NodeDef.Closed`) is drawn as its summary with a cut `at` = last record + 1; its body is folded as of `at` (cut-consistent; 404 before the cut, for an unknown part/key or past the end; 422 for a bad cut). `ui/toolcard` draws a finished card with its output omitted, behind `<details hx-trigger="toggle once">`, paged by `OutputHeadLines` with a "Show N more lines" button |
 | 41.10 | H-8 closure, stage built | `7c00e505` (H-8 notice removed) | H-8 closed in code; the stage is not built (Open items) |
 
 ## Scenarios
@@ -48,6 +48,9 @@ and the gate does not read this table. "iter-4" is the commit Forge makes of thi
 | Plan review card approves through the real `exit_plan_mode`; plan mode ends by review | Windows | dev workstation | go1.27.4 | iter-5 | passed | `ui/interaction` `TestPlanReviewCardApprovesAndEndsPlanMode`; `ui/transcript` `TestAddedRedrawLeavesWithItsOwner` |
 | Live stream and plan review in Chromium (TC-30 browser half) | Windows | dev workstation | go1.27.4, real `dsh web` (testhook build), Chrome via `DSH_BROWSER` | iter-5 | passed | `testkit/web` `TestLaneLiveStreamAndPlanReview` (docks toggle on, review card live, approve, docks plan off live, answer streamed, same document) |
 | All `TestLane*` browser scenarios | Windows | dev workstation | Chrome via `DSH_BROWSER` | iter-5 | passed | `go test -tags scenario ./internal/testkit/web -run '^TestLane'`: ok (7 tests) |
+| Closed tool output omitted, fetched on expansion, paged, cut-consistent, session-scoped (DH-D-UICONV-8) | Windows | dev workstation | go1.27.4 | iter-6 | passed | `ui/toolcard` `TestClosedCardFetchesItsOutputOnDemand`; `ui/transcript` `TestBodyAsOfCut` |
+| Cold stored session steerable before its first prompt (docks) | Windows | dev workstation | go1.27.4 | iter-6 | passed | `ui/docks` `TestColdSessionIsSteerableBeforeItsFirstPrompt` |
+| Chromium: shipped `web` profile, plan mode on a cold session before any prompt, review card, approve; closed card output fetched on click | Windows | dev workstation | Chrome via `DSH_BROWSER` | iter-6 | passed | `go test -tags scenario ./internal/testkit/web -run '^TestLane'`: ok (all lanes, 68s; `TestLaneLiveStreamAndPlanReview` with no test layer, `TestLaneSendApproveOnceAndReload` lazy output) |
 | All checks | Linux, macOS | | | | not run | |
 
 ## Owner defaults (M4-C-10)
@@ -80,11 +83,12 @@ control with the page's form token and same-origin `Origin`.
 - `go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M3/ -run '^(TestE2E_WebProductPrintsURLOnlyWhenReady|TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product)$'`
 - `go -C src/harness test -race ./internal/ui/docks ./internal/ui/interaction ./internal/delegate/plan ./internal/delegate/goal` (iteration 5)
 - `DSH_BROWSER=<chrome.exe> go -C src/harness test -tags scenario ./internal/testkit/web -run '^TestLane'` (iteration 5)
+- `go -C src/harness test -race ./internal/ui/docks ./internal/ui/toolcard ./internal/ui/transcript/... ./internal/ui/interaction ./internal/ui/feedbackui ./internal/ui/remoteimage ./internal/delegate/plan/... ./internal/delegate/goal/... ./internal/tools/items/todo ./internal/ui/product` and `go -C src/harness test ./internal/boot ./internal/boot/builtin ./internal/boot/profile` (iteration 6)
 - `DSH_REQUIRE_SCENARIOS`: unset. Credential kind: `none`.
 
 ### Run identifiers
 No gate lanes and no hosted browser run yet: the lanes run only on the commit whose records are
-committed as evidence, after 41.8 and 41.9 land.
+committed as evidence, now that 41.8 and 41.9 have landed (next evidence commit).
 
 ### Results
 - build: exit 0.
@@ -94,14 +98,13 @@ committed as evidence, after 41.8 and 41.9 land.
 - Known failures identical on the base, outside this stage: archtest `TestNoHTTPClientOutsideEgress`,
   `TestEgressCensus` (tools/endpoint, tools/scriptwire, ui/modelpicker), `TestOnlyAttachmentsDecodeImages`,
   `TestNoSetenvOutsideTheStarter`; msg `TestEveryKeyHasBothLanguages` (gallery keys); boot/profile
-  `TestBuiltinProfilesCompose` (wire.acp, ui.menu); boot/builtin `TestReleaseStorage6Seed` (seed PNG).
+  `TestBuiltinProfilesCompose` (wire.acp, ui.menu); boot/builtin `TestReleaseStorage6Seed` (seed PNG); ui/interaction `TestLiveAnswerAndDenialRedrawFromTheFold` (inherited, unchanged code).
 
 ### Cleanup evidence
 Tests use `t.TempDir()` homes; the e2e stops its `dsh` process at cleanup.
 
 ### Open items
-- 41.9 closed work fetched on demand.
 - Gate lanes (Windows, WSL) and the hosted browser lane on the evidence commit.
-- Mounting `jobs.plan-mode`, `jobs.goal`, `tool.todo` in the `web` profile (open question; the TC-30 lane inserts them).
+- Mounting `tool.todo` in the `web` profile (open question: needs an `allowParallelInProgress` value and costs prompt tokens).
 - 41.6 export/send exit (H-15, unreachable by design in M4); credential reveal route (follow-up workstream).
 - `stage-status` keeps `DH-S-41: open`, and this record reads open, until the items above close.
