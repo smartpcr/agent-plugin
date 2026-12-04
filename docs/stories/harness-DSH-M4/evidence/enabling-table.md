@@ -14,7 +14,7 @@ refuses to enable it with a message that names the reason (INV-14).
 
 | ID | Disabled at M4 | Because | Lifted by (M5 tech-spec sec. 2.3) |
 |---|---|---|---|
-| M4-DIS-1 | Vendor-account sign-in (DH-D-HUMAN-8, -9) | `DH-E-HUMAN-4` runs in DH-S-51 | M5-L-1 |
+| M4-DIS-1 | Withdrawn by [DH-ADR-41](../../../harness/design.md#dh-adr-41): there is no vendor-account sign-in to enable | -- | none |
 | M4-DIS-2 | The host-status page's update path (DH-D-WEBAPP-5) | `DH-E-WEBAPP-3` runs at 50.9 | M5-L-2 |
 | M4-DIS-3 | Held-open P1 parts: DH-D-HUMAN-10 (H-15), DH-D-UISET-7 (H-16, H-17), DH-D-UIWORK-6 (H-18), DH-D-UISIDE-9 (H-20) | Their P2 halves are M5 | M5-L-3 |
 | M4-DIS-4 | P1 parts proven only together with P2 work: DH-D-HOST-4..6, DH-D-UISET-3, DH-D-HUMAN-10, DH-D-UIWORK-4, -6, -7 | `DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2` run in DH-S-58 | M5-L-4 |
@@ -65,9 +65,9 @@ not listed.
 | Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | Linux | pending |  |
 | Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | Windows | pending |  |
 | Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Keychain, vendor account and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Linux | pending |  |
-| Keychain, vendor account and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Windows | pending |  |
-| Keychain, vendor account and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Keychain and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Linux | pending |  |
+| Keychain and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Windows | pending |  |
+| Keychain and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
 | Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | Linux | pending |  |
 | Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | Windows | pending |  |
 | Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |

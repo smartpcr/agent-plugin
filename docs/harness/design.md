@@ -19,12 +19,13 @@
 > reconciled them and wrote this document. Every item carries a stable ID and is
 > recorded in the **ledger**, the machine-checked list of upstream units, their
 > dispositions and the Go items that answer them ([traceability.md](traceability.md)).
-> Decisions `DH-ADR-1` to `DH-ADR-40` are fixed by the repository owner
+> Decisions `DH-ADR-1` to `DH-ADR-41` are fixed by the repository owner
 > ([§7.1](#71-decisions-fixed-by-the-owner)). `DH-ADR-7` to `-25` record the owner's
 > answers of 2026-11-18 to the former open decisions `OD-n`
 > ([§9](#9-owner-decisions-and-what-is-still-open)) and to the questions the library
 > wave raised; `DH-ADR-26` to `-40` record the answers of 2026-11-19, given after the
-> area specifications were integrated. They override any foundation, library or area
+> area specifications were integrated; `DH-ADR-41` records the answer of 2026-12-03,
+> given during the M4 build. They override any foundation, library or area
 > text that says otherwise. Everything else is a recommendation until the owner adopts
 > it: the 84 foundation decisions in [§7.2](#72-decision-register), the decisions of
 > the area specifications under [areas/](areas/), and the recommended defaults listed
@@ -184,7 +185,7 @@ host and core, `C` areas the web client, `X` areas the experimental features. Th
 | A14 | Request context, compaction and skills | [areas/context-compaction-skill.md](areas/context-compaction-skill.md) |
 | A15 | MCP, language servers, web search and fetch, connectors | [areas/mcp-lsp-web-connector.md](areas/mcp-lsp-web-connector.md) |
 | A16 | Office documents, browser use and computer use | [areas/document-browser-computer.md](areas/document-browser-computer.md) |
-| A17 | Human interaction, approvals, credentials, account, identity, feedback | [areas/interaction-credentials.md](areas/interaction-credentials.md) |
+| A17 | Human interaction, approvals, credentials, identity, feedback | [areas/interaction-credentials.md](areas/interaction-credentials.md) |
 | A18 | Web host services and telemetry | [areas/host-telemetry.md](areas/host-telemetry.md) |
 | A19 | Remote API gateway and controllers | [areas/api.md](areas/api.md) |
 | A20 | Out-of-process SDK, ACP server and the typed RPC contract | [areas/sdk-acp-typert.md](areas/sdk-acp-typert.md) |
@@ -410,7 +411,7 @@ expression language of configuration ([§4.9](#49-configuration-model)).
 | `internal/program`, `internal/delegate` | Programmatic tool calling as a product mode (what the model is taught about the tool command line) and workflows; subagents, external agent runtimes, teams, jobs, schedules, goals, plan mode | A11, A12, A13 |
 | `internal/context/...` | Request context, compaction, skills. `internal/context` is a parent directory only and holds no Go package, so nothing shadows the standard library's `context` | A14 |
 | `internal/connect`, `internal/media` | MCP client (its one importer of the MCP SDK is `internal/connect/mcp/conn`), language servers, web, connectors; documents (LibreOffice as a child process), browser use, computer use (an external MCP provider) | A15, A16 |
-| `internal/human` | Interaction registry, approvals, session grants, credentials, account, identity, feedback | A17 |
+| `internal/human` | Interaction registry, approvals, session grants, credentials, identity, feedback | A17 |
 | `internal/storage` | Key-value tables, attachments, spill, workspace registry, settings | A07 |
 | `internal/host` | The listener, authentication, the control endpoint, launch, the sharing gate and telemetry (A18); `web`, `access`, `stream`, `conversation`, `routes/*`, `userterm`, `wsfiles`, `wsconn` (A19) | A18, A19 |
 | `internal/wire` | `stdio`, `sdkserver`, `acpwire`, `acpserver`, `protoschema`, `tsgen`, `plugin` (the plugin protocol host, inspection and the approved copy). The codec is not here: it is `src/sdk/jsonrpc` | A20, A22 |
@@ -912,7 +913,7 @@ not exist yet.
 
 - **Decision.** Session-log upload to the vendor is off by default. Session-log upload, analytics and telemetry are each a visible setting, each off until the user turns it on. One off-switch covers all of them. Sending feedback shows what will be sent before sending. Answers OD-3 and the owner's further decision "Data leaving the machine".
 - **Why.** The owner chose "Off. Everything that leaves the machine is opt-in." The research found that upstream uploads the session log to the vendor by default ([upstream/decisions-1.md](upstream/decisions-1.md), row 97); that a feedback action uploads the whole session log up to that point; that desktop analytics is on with no user-facing control and attaches account and device identifiers for a signed-in user; and that upstream's disable variable does not cover analytics ([libs/opentelemetry.md](libs/opentelemetry.md)).
-- **Amended 2026-11-19.** [DH-ADR-27](#dh-adr-27) says what the one off-switch stops: senders only. [DH-ADR-32](#dh-adr-32) says that the automatic update check and the client version reported to a model vendor both count as data leaving the machine. The area specifications name ten kinds of sender, each with its own setting: `session-upload`, `session-log-contribution`, `model-request-extras`, `feedback`, `analytics`, `telemetry`, `update-check`, `account-notices`, `translation` and `speech-audio` ([areas/host-telemetry.md](areas/host-telemetry.md)).
+- **Amended 2026-11-19.** [DH-ADR-27](#dh-adr-27) says what the one off-switch stops: senders only. [DH-ADR-32](#dh-adr-32) says that the automatic update check and the client version reported to a model vendor both count as data leaving the machine. The area specifications name nine kinds of sender, each with its own setting: `session-upload`, `session-log-contribution`, `model-request-extras`, `feedback`, `analytics`, `telemetry`, `update-check`, `translation` and `speech-audio` ([areas/host-telemetry.md](areas/host-telemetry.md)). A tenth, `account-notices`, was withdrawn by [DH-ADR-41](#dh-adr-41) on 2026-12-03.
 - **Tradeoff.** No parity with upstream's defaults: the vendor and this project receive nothing from a user who changes no setting. This settles the default that the library specification had left open. Inference: model requests to a provider the user configured are the product's function and are not what this decision switches off.
 - **Scope boundary of this record.** Site marks (the small logos shown beside a link or a connector) come only from a fixed list compiled into the binary ([libs/simple-icons.md](libs/simple-icons.md)); no site icon is fetched from the network, so a site outside the list shows a generic mark. This answers `UP-DEBT-limit.packages.client.ui-primitives.3`.
 - **Serves.** [DH-O-14](#dh-o-14), [DH-O-7](#dh-o-7). **Verified by.** Areas A06, A17 and A18: a test in which a fresh home sends nothing to a recording endpoint, a test that the one off-switch silences every sender, and a real-browser scenario in which the feedback form shows its payload before it is sent.
@@ -1044,6 +1045,7 @@ not exist yet.
 #### DH-ADR-25 Cloud-platform model sign-ins are later components
 
 - **Decision.** Later components. The first plan covers four model wire protocols with API-key authentication (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Gemini API); the cloud sign-in variants (Bedrock, Vertex, Azure Entra, OAuth) are specified as later, lower-priority deliverables.
+- **Amended 2026-12-03 by [DH-ADR-41](#dh-adr-41).** The OAuth variant is withdrawn: the harness never starts a sign-in at a model vendor. Bedrock, Vertex and Azure Entra stay later components; each reads a credential chain already present on the machine and never starts a sign-in.
 - **Why.** The owner chose it; it matches `DH-ADR-PIAI-3` in [libs/earendil-works-pi.md](libs/earendil-works-pi.md). The research: credential chains and request signing are security code that should come from the vendor, and a separate component keeps a vendor module out of a deployment that does not use it.
 - **Tradeoff.** Until a component is built, its platform is reachable only through a key-authenticated endpoint of the same vendor. This is priority, not a drop: the variants stay in scope and keep their completion criteria ([DH-ADR-1](#dh-adr-1)).
 - **Serves.** [DH-O-8](#dh-o-8). **Verified by.** Area A04: each variant is a deliverable with its own tests and real-provider scenario, scheduled after the four protocol drivers.
@@ -1172,6 +1174,14 @@ Each record names the area decision that carries the detail.
 - **Why.** The owner had decided that every carried item is reviewed and sorted into a platform fact, a deliberate product boundary or something genuinely unresolved, and that only the last group stays as debt. The review sorted 413 carried items ([debt/carried-core.md](debt/carried-core.md), [debt/carried-host-ui-experimental.md](debt/carried-host-ui-experimental.md)) and left 26 unresolved entries. The research for the three named ones: on many Linux hosts a command's process tree is not owned by the operating system, so a detached child survives a cancel; subagents share one checkout, so a cancelled child's edits cannot be undone; and a change to a session that another `dsh` process holds is refused. Those were the figures when the owner decided. After the redesigns were carried into the area specifications, the registers record 110 platform limits, 271 scope boundaries each linked to a decision record, 26 units resolved, 3 not applicable and 3 unresolved units in one entry, and the ledger holds 384 rows `carried`; the debt audit then added 4 unresolved units of its own (`UP-DEBT-found.Q3.1`, `.Q3.2`, `.Q3.3`, `.Q3.8`), which the fix pass answered. Current figures are kept in one place, [README.md](README.md).
 - **Tradeoff.** U-K1-1 adds one start-time dependency on a running user service manager. U-K1-3 makes the delegation area depend on the experimental worktree area, and effects outside the checkout still cannot be undone. U-K1-5 adds a table, a consumer in the lease holder and one new failure to describe. The other redesigns are scope the plan must schedule; the labels are in the registers.
 - **Serves.** [DH-O-9](#dh-o-9), [DH-O-5](#dh-o-5), [DH-O-7](#dh-o-7), [DH-O-16](#dh-o-16). **Verified by.** The area specifications that carry each redesign, found by its register label: [areas/execution.md](areas/execution.md) (U-K1-1), [areas/subagent-team.md](areas/subagent-team.md) (U-K1-3), [areas/session-store.md](areas/session-store.md) (U-K1-5); and the registers' own sections 3, where an entry is closed only when a specification names its deliverable and proof.
+
+<a id="dh-adr-41"></a>
+#### DH-ADR-41 Model providers arrive authenticated; the harness never asks a person to sign in to one
+
+- **Decision.** Every model or agent provider the harness uses is authenticated before the harness needs it, in one of three ways: an official client the user signed in to themselves (Claude Code, the GitHub Copilot CLI); an API key held in the secret store; or a cloud credential chain already present on the machine. The harness never starts a sign-in that a person must complete at a model vendor. **Withdrawn:** the vendor-account route `deepseek-account`, with its system-browser sign-in, sign-out, profile, balance and notices; the `authz` sign-in service; and the model-vendor OAuth sign-in component. **Unchanged:** the keychain-wrapped secret store; the opt-in installation identifier; the cloud credential-chain components; MCP connector authorisation (area A15); the user's own `gh` and `glab` sign-ins (area X1); and the owner's browser session for the web UI (area A18).
+- **Why.** The owner decided it on 2026-12-03: "it's assumed all agent providers (claude, copilot) are already authenticated". It matches owner rule OWNER-2, under which real-model checks run only through the user's own signed-in Claude and Copilot clients ([areas/llm.md](areas/llm.md), `DH-ADR-LLM-10`). Only a person at a vendor's login page can prove a sign-in flow, so it could not be enabled at M4 (`M4-DIS-1`). The open sign-in work also held the M4 stage that builds the vendor provider at a review score of 89 for five iterations. With this decision, no harness code receives, stores, refreshes or revokes a model-vendor token.
+- **Tradeoff.** A user who has a vendor account but no API key cannot use that vendor's models through the harness until they create a key. Upstream's account panel (profile, balance, notices) and its sign-out cancellation have no equivalent. This is a recorded exception to [DH-ADR-1](#dh-adr-1). Code that was built for the withdrawn parts before this decision is removed by step 35.8 of [DH-S-35](impl.md#dh-s-35).
+- **Serves.** [DH-O-8](#dh-o-8), [DH-O-7](#dh-o-7). **Verified by.** Step 35.8's exit evidence: no component registers a sign-in flow, a sign-in callback route or an account credential kind (catalog and composition goldens, and a source search); the ledger rows for the withdrawn upstream units are `dropped` and link here.
 
 ### 7.2 Decision register
 
@@ -1500,6 +1510,7 @@ was reviewed, the owner answered fifteen more questions.
 | How far is the code-host UI reduced? | Status only, no host-side writes | [DH-ADR-38](#dh-adr-38) |
 | Which browsers are supported? | Chromium-family fully; current Firefox and Safari with a smaller automated set | [DH-ADR-39](#dh-adr-39) |
 | What happens to the tech debt left after the review? | Three named redesigns; every other unresolved entry gets its recommended redesign | [DH-ADR-40](#dh-adr-40) |
+| Must a person sign in to a model vendor through the harness? (2026-12-03) | No: every model and agent provider is authenticated before the harness needs it; vendor-account sign-in and model-vendor OAuth are withdrawn | [DH-ADR-41](#dh-adr-41) |
 
 <a id="92-recommended-defaults-applied-not-confirmed-by-the-owner"></a>
 ### 9.2 Recommended defaults applied, not confirmed by the owner
@@ -1525,15 +1536,15 @@ and the row was removed (attachments, [DH-ADR-21](#dh-adr-21)).
 | I1 Q2 | Does a fork remember which session it came from? | Yes: two header fields, for display only | [areas/core-session.md](areas/core-session.md) (`DH-ADR-SESSION-11`) |
 | I1 Q3 | The turn budget numbers | 500 steps, 8 attempts per step, no time limit. **Confirmed by the owner on 2026-11-23** for the M1 story (decision M1-D-LOOP-5 in [the M1 decision log](../stories/harness-DSH-M1/decisions.md), `turn-budget-defaults-s11`); the row stays here as the record of where the default came from | [areas/agent-loop.md](areas/agent-loop.md) (`DH-ADR-AGENT-7`) |
 | I1 Q6 | Which compatibility version does a Go build declare to the vendor's version gate? | None, until the vendor lists this client | [areas/llm.md](areas/llm.md) (`DH-D-LLM-5`) |
-| I1 Q7 | Sign-in to another company's consumer subscription | A later, default-off component, per vendor whose terms permit it | [areas/llm.md](areas/llm.md) (`DH-D-LLM-10`) |
-| I1 Q8 | Are the cloud sign-in components in the default binary? | No: behind a build tag | [areas/llm.md](areas/llm.md) (`DH-D-LLM-7` to `-10`) |
+| I1 Q7 | Sign-in to another company's consumer subscription | Withdrawn by [DH-ADR-41](#dh-adr-41): no consumer-subscription or model-vendor OAuth sign-in is built | [areas/llm.md](areas/llm.md) (`DH-D-LLM-10`, withdrawn) |
+| I1 Q8 | Are the cloud credential components in the default binary? | No: behind a build tag. The OAuth component (`DH-D-LLM-10`) was withdrawn by [DH-ADR-41](#dh-adr-41) | [areas/llm.md](areas/llm.md) (`DH-D-LLM-7` to `-9`) |
 | I1 Q9 | "Where is my terminal" in the model's context | Kept at P2, off by default | [areas/context-compaction-skill.md](areas/context-compaction-skill.md) (`DH-ADR-CONTEXT-3`) |
 | I1 Q9 | The text of the four Office skills | Rewritten; upstream's prose is not reused | [areas/context-compaction-skill.md](areas/context-compaction-skill.md) |
 | I1 Q10 | Unmeasured starting values (spill budget, schedule wake cap, job and goal caps, subagent slots, tool defaults) | Accepted as starting values, to revisit when measured | [areas/storage.md](areas/storage.md), [areas/jobs-schedule-goal-plan.md](areas/jobs-schedule-goal-plan.md), [areas/subagent-team.md](areas/subagent-team.md), [areas/tools.md](areas/tools.md) |
 | I2 Q3 | In full-access mode, may a command take over the harness itself? | Yes, and the preset's label says so | [areas/sandbox-ssh.md](areas/sandbox-ssh.md), [areas/interaction-credentials.md](areas/interaction-credentials.md) |
 | I2 Q4 | Is a sandbox that cannot stop "ask a system service to run this" reported as partial? | Yes: `partial`, with the exposure `delegated-execution` | [areas/sandbox-ssh.md](areas/sandbox-ssh.md) (`DH-ADR-SANDBOX-5`) |
 | I2 Q5 | May an SDK client create a session grant? | No: only a person in the UI or the terminal | [areas/interaction-credentials.md](areas/interaction-credentials.md) §6.2 |
-| I2 Q8 (related) | Do vendor account requests carry the client version and language? | Only during a sign-in the user started, never on the harness's own initiative. Under [DH-ADR-32](#dh-adr-32) the version is a setting that is off until turned on; where the two meet, the owner's record governs and the vendor sees the bare word `dsh` | [areas/interaction-credentials.md](areas/interaction-credentials.md) §10, item 2 |
+| I2 Q8 (related) | Do vendor account requests carry the client version and language? | Withdrawn by [DH-ADR-41](#dh-adr-41): there are no vendor account requests, so the question no longer arises. The client version on model requests is governed by [DH-ADR-32](#dh-adr-32): off until turned on, and the vendor sees the bare word `dsh` | [areas/interaction-credentials.md](areas/interaction-credentials.md) §10, item 2 |
 | I2 Q9 | The stream multiplexer's licence (SSH) | `yamux`, MPL-2.0; the MIT alternative is `smux` | [areas/sandbox-ssh.md](areas/sandbox-ssh.md) (`DH-ADR-SANDBOX-7`) |
 | I2 Q11 | May a connector skill set be fetched from the network, pinned by digest? | No: from a local directory or archive only | [areas/mcp-lsp-web-connector.md](areas/mcp-lsp-web-connector.md) (`DH-ADR-CONNECT-10`) |
 | I2 Q12 | Is a PDF rasteriser embedded in the binary? | No: page images need LibreOffice | [areas/document-browser-computer.md](areas/document-browser-computer.md) (`DH-D-MEDIA-3`) |

@@ -1285,7 +1285,7 @@ commands). Gate rows are TC-18..TC-26.
   And the changed source is reported "source-changed" without replacing the running copy
   ```
 
-#### Feature: Keychain, account and vendor driver (TC-21; HUMAN-8/9, LLM-5, CONNECT-8)
+#### Feature: Keychain, identity and vendor driver (TC-21; HUMAN-8/9, LLM-5, CONNECT-8)
 
 - **Scenario:** A stored secret resolves through the fake keychain and never reaches a child
   ```gherkin
@@ -1294,13 +1294,8 @@ commands). Gate rows are TC-18..TC-26.
   When a provider request resolves K and a child process prints its environment
   Then the loopback recorder receives K in the header and the child's output does not contain K
   ```
-- **Scenario:** Vendor sign-out cancels the running turn
-  ```gherkin
-  @TC-21 @proof:service:loopback-http @venue:gate @edge
-  Given a fake vendor account on loopback with an uploaded image id
-  When sign-out happens during a long tool
-  Then the turn is cancelled with the signed-out cause and the next request fails "llm/sign-in-required"
-  ```
+- **Scenario:** Vendor sign-out cancels the running turn (withdrawn)
+  - **Withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41)** (2026-12-03). This gate scenario (`@TC-21 @proof:service:loopback-http @venue:gate @edge`) checked that a vendor sign-out cancelled the running turn; there is no vendor sign-in or sign-out any more, and steps 35.8 and 35.9 remove its code. The title is kept because code and earlier records cite it.
 
 #### Feature: OTLP export and feedback (TC-22; HOST-5, HUMAN-10)
 
@@ -1370,20 +1365,23 @@ Several scenarios name "Windows, Linux and macOS in turn". Each macOS half is re
   - Key Vault `kv-forge-dsh-m4`, entry `dsh-m4-lab-runner-token`, via ADO variable group
     `forge-dsh-m4-lab`.
   - GitHub environment `dsh-m4-guarded`, secret `DSH_LAB_RUNNER_TOKEN`.
-  - No model key and no vendor key are used. LLM-6's vendor sign-in is a person signing
-    in through the system browser and is not a stored secret. Its keyless binding is open
-    question `m4-llm6-guarded-binding`.
+  - No model key is used. LLM-6 needs a vendor API key, supplied at run time to the
+    secret store of the scratch home and never written to the repository, a CI secret or
+    a log. Whether a real vendor key may be used here is open question
+    `m4-llm6-guarded-binding` with `m4-provider-credentials` (D-3).
   - HUMAN-3 plants the value `K` from a per-run random generator; `K` is not a secret.
 - **Pre-test bootstrap**:
   1. Run `harness-gate require --stage <n>`.
   2. Build `$DSH_BIN`.
   3. Run the preflights `os-keychain` (35.7), `model-route-claude-code` (34.9, 38.4,
-     where a real model runs), and `vendor-account` (LLM-6 only).
+     where a real model runs), and `vendor-key` (LLM-6 only: one listing request on
+     route `deepseek-official` with the run-time key). The `vendor-account` sign-in probe was
+     withdrawn by [DH-ADR-41](../../harness/design.md#dh-adr-41).
   4. For 34.9 and 38.4, copy the plugin fixture directory (built from `wire/plugin/kit`)
      outside the home.
 - **Gate provisioning**: not applicable (lab). A missing keychain service on a desktop
-  lane, or a vendor account that is not signed in, records
-  `fail (preflight: os-keychain|vendor-account)`.
+  lane, or a vendor key that is missing or refused, records
+  `fail (preflight: os-keychain|vendor-key)`.
 
 ### Scenarios
 
@@ -1463,20 +1461,22 @@ Several scenarios name "Windows, Linux and macOS in turn". Each macOS half is re
     | macOS                         | (not run)                                                   | not run (macos-return-stage) |
   ```
 
-#### Feature: The account route, images and sign-out (DH-E-LLM-6, batch 35.7)
+#### Feature: Images are uploaded once and reused on the key route (DH-E-LLM-6, batch 35.7)
 
-- **Scenario:** An image is uploaded once and sign-out cancels the turn
+Re-scoped by [DH-ADR-41](../../harness/design.md#dh-adr-41) (2026-12-03): the account
+route, its sign-in and its sign-out steps were withdrawn; step 35.9 re-authors the code.
+
+- **Scenario:** An image is uploaded once and reused on the key route
   ```gherkin
-  @DH-E-LLM-6 @TC-21 @proof:service:vendor-account @venue:guarded
-  Given a vendor account signed in through the system browser by a person, an image-capable model and one attached image
-  And [binding] the credential source fixed by open question m4-llm6-guarded-binding (impl.md also asks for a configured API key, which D-3 does not allow here)
-  When a turn with the image runs on deepseek-account and a second turn reuses it
-  Then the image is uploaded once and both turns reference the same file id
-  When a third turn runs a long tool and the person signs out while it runs
-  Then the turn is cancelled with the signed-out cause and its inbox is kept
-  And no request is made with an API key
-  And the next request on the route fails "llm/sign-in-required"
-  And cleanup deletes every id in the upload index and keeps the list if a delete fails
+  @DH-E-LLM-6 @TC-21 @proof:service:vendor-key @venue:guarded
+  Given a vendor API key supplied at run time to the secret store, an image-capable model, one attached image, a recording proxy and a fresh home
+  And [binding] a real vendor key is used here only once open questions m4-llm6-guarded-binding and m4-provider-credentials allow it (D-3 allows a run-time key only for DH-S-32 and DH-S-39)
+  When a turn with the image runs on route deepseek-official
+  And a second turn reuses the image
+  Then the image is uploaded once and referenced by file id
+  And the second turn reuses the same file id
+  And every request the proxy records carries only the route's key
+  And cleanup deletes the files the run uploaded (the ids in the upload index) and the home, and keeps the id list if a delete fails
   ```
 
 #### Feature: Admin commands beside a live host (DH-E-CLI-4, batch 38.4)
@@ -1935,7 +1935,7 @@ Firefox is a recorded manual checklist (DH-ADR-39). Safari is
 
 Implementation-plan Phase 9, Stages 9.1-9.5 (gate rows); impl.md DH-S-46 (GoReleaser over
 `.goreleaser.dsh.yaml`, `.github/workflows/release.yml`, operator guide) and DH-S-47 (the
-known-limit publication set: the 178 ledger rows with `stage: DH-S-47` plus the 2 D-7
+known-limit publication set: the 177 ledger rows with `stage: DH-S-47` plus the 2 D-7
 vendor-contract rows, 180 unique ids in all; catalogues and the website build). Gate rows
 are TC-36, TC-37 (unsigned rehearsal, publication checks) and TC-38. Signing, the
 guarded 46.7 batch and the two live Pages deployments are Phase 15.
@@ -2058,12 +2058,12 @@ guarded 46.7 batch and the two live Pages deployments are Phase 15.
 
 #### Feature: The known-limit publication set has exactly 180 unique ids (TC-38; D-7, M4-C-24, M4-DOD-5)
 
-- **Scenario:** The publication set is the 178 ledger rows plus the 2 D-7 rows
+- **Scenario:** The publication set is the 177 ledger rows plus the 2 D-7 rows
   ```gherkin
   @TC-38 @proof:golden @venue:gate
   Given the committed merged docs/harness/trace/ledger.jsonl and its fragments
   When the tools/harness-trace publication-set builder runs
-  Then it yields exactly the 178 rows with stage DH-S-47 (45 platform limits, 133 scope boundaries), including UP-DEBT-found.Q3.1 from Q3.jsonl
+  Then it yields exactly the 177 rows with stage DH-S-47 (44 platform limits, 133 scope boundaries), including UP-DEBT-found.Q3.1 from Q3.jsonl
   And it adds exactly the 2 fixed d7Units ids, UP-DEBT-limit.packages.llm.llm-deepseek-account.4 and UP-DEBT-marker.packages/account/deepseek-account/src/protocol.ts:245, under the group "Vendor contract gaps (D-7)"
   And the set has 180 members, 180 unique ids and no duplicate
   And the member list equals testdata/limits/set.golden
@@ -2450,7 +2450,7 @@ result), and a second run checked against those budgets must `pass` before closu
 
 Implementation-plan Stage 10.5. This phase writes the DH-S-48 closure record, the
 per-feature, per-platform enabling table, and the check that M4 is reached. It also
-covers the authoring checks for the ten scenarios that M4 authors but later stages run
+covers the authoring checks for the nine scenarios that M4 authors but later stages run
 (tech-spec sec. 4.3).
 
 ### Setup
@@ -2516,7 +2516,7 @@ covers the authoring checks for the ten scenarios that M4 authors but later stag
     | DH-E-CONNECT-3  | 52.14    |
     | DH-E-EXT-3      | 52.14    |
     | DH-E-UISET-5    | 52.14    |
-    | DH-E-HUMAN-4    | DH-S-51  |
+    # DH-E-HUMAN-4 (was DH-S-51): withdrawn by DH-ADR-41, not authored or run
     | DH-E-WEBAPP-3   | 50.9     |
   ```
 
@@ -2533,5 +2533,5 @@ covers the authoring checks for the ten scenarios that M4 authors but later stag
 | DH-S-32 | 17 | 8 | 17 (UTIL-4 macOS half excluded) |
 | DH-S-39 | 44 | 11 | 40 required, 4 excluded |
 | DH-S-48 | 40 | 16 | 39 required, 1 excluded |
-| Authored only | 10 | 17 | 0 (authoring check only) |
+| Authored only | 9 | 17 | 0 (authoring check only) |
 

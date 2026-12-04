@@ -110,12 +110,12 @@ Upstream's 1,999 tech-debt items are dispositioned as follows:
 
 | Class | Items | Meaning |
 |---|---:|---|
-| Resolved | 1,366 | The design removes the cause. This includes limits that disappear because the feature that had them is not built; such a row names the decision that drops the feature |
+| Resolved | 1,370 | The design removes the cause. This includes limits that disappear because the feature that had them is not built; such a row names the decision that drops the feature |
 | Not applicable | 243 | The item exists only because of JavaScript, Node, npm or the upstream build. A row that is not applicable because a feature is dropped names the decision that drops it |
-| Carried: platform limit | 103 | A fact of a platform or third party that no design removes; documented as a known limit |
-| Carried: scope boundary | 282 | A deliberate product boundary, each stated in the words of a linked decision record |
+| Carried: platform limit | 100 | A fact of a platform or third party that no design removes; documented as a known limit |
+| Carried: scope boundary | 281 | A deliberate product boundary, each stated in the words of a linked decision record |
 | Carried: **unresolved** | **5** | Remaining debt, listed below |
-| **Total** | **1,999** | 390 carried |
+| **Total** | **1,999** | 386 carried |
 
 The five unresolved items each need a vendor fact or a real-environment run, so none can
 be closed on paper:
