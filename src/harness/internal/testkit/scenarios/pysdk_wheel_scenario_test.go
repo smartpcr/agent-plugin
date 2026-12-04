@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -536,9 +537,29 @@ func pysdkStage(t *testing.T, dir, alias, python string) *pysdkVM {
 // killed with its tree, then the folder is removed. A scenario passes its
 // *scenario.S as owner: the cleanup then runs on the scenario's stack, before
 // the scenario's temporary folders (the stage among them) are removed and
-// before its row is written, so a failed cleanup fails the row.
+// before its row is written, so a failed cleanup fails the row. The cleanup is
+// registered before the copy: if the copy or --info fails part way, the folder
+// is removed by its relative path instead (see pysdkUnship).
 func pysdkShip(t *testing.T, owner testing.TB, vm *pysdkVM) {
 	t.Helper()
+	owner.Cleanup(func() {
+		if vm.root == "" {
+			if err := pysdkUnship(t, vm); err != nil {
+				owner.Errorf("removing %s on %s after a failed copy: %v", vm.rel, vm.where(), err)
+			}
+			return
+		}
+		var reaped struct{ Killed []int }
+		if err := pysdkTry(t, vm, &reaped, "--reap", vm.root); err != nil {
+			owner.Errorf("reaping the scenario's processes: %v", err)
+		} else if len(reaped.Killed) > 0 {
+			owner.Logf("killed processes left on %s: %v", vm.where(), reaped.Killed)
+		}
+		var rm struct{ Removed bool }
+		if err := pysdkTry(t, vm, &rm, "--rmtree", vm.root); err != nil || !rm.Removed {
+			owner.Errorf("removing %s on %s: %v", vm.root, vm.where(), err)
+		}
+	})
 	if vm.alias != "" {
 		if out, errText, err := pysdkExec(t, pysdkCopyWithin, filepath.Dir(vm.stage), "", "scp", "-B", "-q", "-r", vm.rel, vm.alias+":"+vm.rel); err != nil {
 			t.Fatalf("copying %s to %s: %v\n%s%s", vm.stage, vm.alias, err, out, errText)
@@ -556,18 +577,41 @@ func pysdkShip(t *testing.T, owner testing.TB, vm *pysdkVM) {
 	default:
 		vm.goarch = m
 	}
-	owner.Cleanup(func() {
-		var reaped struct{ Killed []int }
-		if err := pysdkTry(t, vm, &reaped, "--reap", vm.root); err != nil {
-			owner.Errorf("reaping the scenario's processes: %v", err)
-		} else if len(reaped.Killed) > 0 {
-			owner.Logf("killed processes left on %s: %v", vm.where(), reaped.Killed)
+}
+
+// pysdkUnship removes the folder at vm.rel on the machine when pysdkShip did
+// not learn where it landed (the copy or --info failed). Nothing has run from
+// it yet, so there is nothing to reap. The driver may not have been copied and
+// the platform is unknown, so it tries the driver's --rmtree, then a POSIX
+// shell, then cmd, and succeeds only when one of them reports the folder gone.
+func pysdkUnship(t *testing.T, vm *pysdkVM) error {
+	t.Helper()
+	var rm struct{ Removed bool }
+	err := pysdkTry(t, vm, &rm, "--rmtree", vm.rel)
+	if err == nil && rm.Removed {
+		return nil
+	}
+	if vm.alias == "" {
+		return fmt.Errorf("driver --rmtree: %v (removed %v)", err, rm.Removed)
+	}
+	errs := []string{fmt.Sprintf("driver --rmtree: %v (removed %v)", err, rm.Removed)}
+	if !pysdkSafe.MatchString(vm.rel) {
+		return fmt.Errorf("%s: the folder %q would need quoting", errs[0], vm.rel)
+	}
+	// Built here rather than through pysdkOver: the shell operators are not
+	// words pysdkOver accepts, and a cleanup must not t.Fatal.
+	for _, line := range []string{
+		"rm -rf " + vm.rel + " && test ! -e " + vm.rel,
+		"rmdir /s /q " + vm.rel + " & if exist " + vm.rel + " exit 1",
+	} {
+		argv := []string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", vm.alias, line}
+		out, errText, err := pysdkExec(t, pysdkToolWithin, os.TempDir(), "", argv...)
+		if err == nil {
+			return nil
 		}
-		var rm struct{ Removed bool }
-		if err := pysdkTry(t, vm, &rm, "--rmtree", vm.root); err != nil || !rm.Removed {
-			owner.Errorf("removing %s on %s: %v", vm.root, vm.where(), err)
-		}
-	})
+		errs = append(errs, fmt.Sprintf("%s: %v\n%s%s", line, err, out, errText))
+	}
+	return errors.New(strings.Join(errs, "\n"))
 }
 
 // pysdkPut writes data at sub ("/"-separated) in the staged folder and copies
