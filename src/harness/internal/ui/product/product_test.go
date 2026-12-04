@@ -411,9 +411,9 @@ func TestAuditRefuses(t *testing.T) {
 			}
 			return kept, urls(kept, "app.js", "lib/lib.js")
 		}},
-		{"external URL", "app.js names an external URL", func(tree fstest.MapFS, rows []assets.Row) ([]assets.Row, []string) {
+		{"external URL", "app.js names an external URL", func(tree fstest.MapFS, _ []assets.Row) ([]assets.Row, []string) {
 			tree["app.js"] = &fstest.MapFile{Data: []byte("fetch('https://example.com/x');\n")}
-			rows = rowsOf(t, tree)
+			rows := rowsOf(t, tree)
 			for i := range rows {
 				if strings.HasPrefix(rows[i].Path, "lib/") {
 					rows[i].Source = "upstream lib 1.0"

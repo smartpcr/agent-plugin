@@ -24,7 +24,6 @@
 package proc
 
 import (
-	"context"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -137,14 +136,4 @@ func (p *PTY) inputRefusal() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.refusal("write to")
-}
-
-// closeDeadline is when Close gives up waiting: ctx's deadline when it is earlier
-// than the default grace.
-func closeDeadline(ctx context.Context) time.Time {
-	d := time.Now().Add(DefaultCloseGrace)
-	if cd, ok := ctx.Deadline(); ok && cd.Before(d) {
-		return cd
-	}
-	return d
 }

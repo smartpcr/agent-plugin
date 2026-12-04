@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
@@ -22,39 +21,6 @@ var errListing = errors.New("listing prompts")
 // CommandName is the human command of a server's prompt template
 // (DH-D-CONNECT-10): /mcp:<server>:<prompt>.
 func CommandName(server, prompt string) string { return "mcp:" + server + ":" + prompt }
-
-// commands registers one command per prompt the connected server lists, owner
-// only by default. They belong to the server's generation and are replaced and
-// withdrawn with it. A prompt the registry cannot carry is skipped and reported
-// in warn; the model has no tool that reaches a prompt.
-func (b *Bridge) commands(server string) (hs []*cordis.EffectHandle, warn error) {
-	if b.cmdReg == nil {
-		return nil, nil
-	}
-	sess := b.o.Fleet.Session(server)
-	if sess == nil || !sess.Server().Prompts {
-		return nil, nil
-	}
-	ctx, cancel := context.WithTimeout(b.life, b.o.DiscoverTimeout)
-	defer cancel()
-	ps, err := sess.ListPrompts(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("mcp: %s: %w: %w", server, errListing, err)
-	}
-	for _, p := range ps {
-		c, err := b.command(server, p)
-		if err == nil {
-			var h *cordis.EffectHandle
-			if h, err = b.cmdReg.Register(b.o.Scope, c); err == nil {
-				hs = append(hs, h)
-			}
-		}
-		if err != nil {
-			warn = errors.Join(warn, fmt.Errorf("mcp: %s: prompt %q: %w", server, p.Name, err))
-		}
-	}
-	return hs, warn
-}
 
 // command is p as a command: its declared arguments are the command's string
 // fields, its required ones required, nothing else accepted. Running it asks the

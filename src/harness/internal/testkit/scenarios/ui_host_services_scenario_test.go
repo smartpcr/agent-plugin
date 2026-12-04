@@ -308,7 +308,6 @@ type uiSocket struct {
 	conn net.Conn
 	r    *bufio.Reader
 	buf  strings.Builder
-	end  error
 	code int
 }
 

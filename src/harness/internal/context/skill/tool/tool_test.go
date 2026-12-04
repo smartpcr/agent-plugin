@@ -26,10 +26,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-const (
-	route vocab.RouteID = "r/skill"
-	body                = "REVIEW-BODY: read the diff twice."
-)
+const route vocab.RouteID = "r/skill"
+
+const body = "REVIEW-BODY: read the diff twice."
 
 func must[T any](v T, err error) T {
 	if err != nil {
