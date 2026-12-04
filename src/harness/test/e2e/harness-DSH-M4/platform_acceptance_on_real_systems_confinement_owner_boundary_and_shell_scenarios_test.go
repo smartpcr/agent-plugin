@@ -72,6 +72,9 @@ func init() {
 	if len(os.Args) > 1 && os.Args[1] == launch.Mode {
 		return // a launch stage, served by this package's stage init
 	}
+	if len(os.Args) > 2 && os.Args[1] == cobRigRole {
+		os.Exit(cobRigMain(os.Args[2:]))
+	}
 	switch os.Getenv(cobRoleEnv) {
 	case "takeover":
 		os.Exit(cobTakeover())
@@ -79,6 +82,12 @@ func init() {
 		os.Exit(cobEscape())
 	case "sleep":
 		time.Sleep(120 * time.Second)
+		os.Exit(0)
+	case "owner":
+		if err := cobOwnerRunner(); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	case "half":
 		r := cobHalf()
@@ -115,17 +124,22 @@ type cobSpec struct {
 
 // cobReport is one half's record: each row's result and every check behind it.
 type cobReport struct {
-	Platform   string            `json:"platform"`
-	Preflight  string            `json:"preflight"`
-	Rows       map[string]string `json:"rows"`
-	Facts      map[string]string `json:"facts"` // check -> pass | fail: why | observed: what
-	Ran        []string          `json:"ran"`   // the backends a confined command ran under
-	HomeCode   string            `json:"homeCode"`
-	HomeStatus int               `json:"homeStatus"`
-	DHS13      string            `json:"dhs13"`
+	Platform   string              `json:"platform"`
+	Preflight  string              `json:"preflight"`
+	Rows       map[string]string   `json:"rows"`
+	Facts      map[string]string   `json:"facts"`    // check -> pass | fail: why | observed: what
+	FactRows   map[string][]string `json:"factRows"` // check -> the rows it feeds
+	Ran        []string            `json:"ran"`      // the backends a confined command ran under
+	HomeCode   string              `json:"homeCode"`
+	HomeStatus int                 `json:"homeStatus"`
+	DHS13      string              `json:"dhs13"`
 }
 
 func (r *cobReport) check(rows []string, key string, err error) {
+	if r.FactRows == nil {
+		r.FactRows = map[string][]string{}
+	}
+	r.FactRows[key] = append(r.FactRows[key], rows...)
 	for _, row := range rows {
 		if r.Rows[row] == "" {
 			r.Rows[row] = "pass"
@@ -141,10 +155,26 @@ func (r *cobReport) check(rows []string, key string, err error) {
 	r.Facts[key] = "pass"
 }
 
-func (r *cobReport) failures() []string {
+// failures lists the failed checks feeding any of rows, and every failed check
+// that feeds no DH- row at all (the preflight, a harness error).
+func (r *cobReport) failures(rows []string) []string {
+	feeds := func(k string) bool {
+		general := true
+		for _, row := range r.FactRows[k] {
+			if strings.HasPrefix(row, "DH-") {
+				general = false
+			}
+			for _, want := range rows {
+				if row == want {
+					return true
+				}
+			}
+		}
+		return general
+	}
 	var out []string
 	for k, v := range r.Facts {
-		if strings.HasPrefix(v, "fail") {
+		if strings.HasPrefix(v, "fail") && feeds(k) {
 			out = append(out, r.Platform+" "+k+": "+v)
 		}
 	}
@@ -309,6 +339,9 @@ func cobHalf() cobReport {
 	r.check([]string{"preflight"}, "preflight", r.preflight())
 	r.confinement(base)
 	r.shells(base)
+	// DH-S-39 step 39.4: the product's owner-boundary runner, on the real web host.
+	host := map[string]string{"linux": "DH-E-HOST-7", "windows": "DH-E-HOST-9"}[runtime.GOOS]
+	r.check([]string{host}, "owner-runner", cobOwnerRunner())
 	return r
 }
 
@@ -1014,20 +1047,43 @@ var (
 // provides it: from Windows, the Linux half in WSL.
 func cobAllHalves() (map[string]cobReport, error) {
 	cobHalvesOnce.Do(func() {
-		cobHalvesRep = map[string]cobReport{runtime.GOOS: cobHalf()}
+		rig, err := os.MkdirTemp("", "cobrig")
+		if err != nil {
+			cobHalvesErr = err
+			return
+		}
+		goos := []string{runtime.GOOS}
 		if runtime.GOOS == "windows" {
-			r, err := cobWSLHalf()
-			if err != nil {
-				cobHalvesErr = fmt.Errorf("the Linux half (WSL): %w", err)
+			goos = append(goos, "linux")
+		}
+		for _, g := range goos {
+			if err := cobRigBuild(rig, g); err != nil {
+				cobHalvesErr = fmt.Errorf("building the owner runner's binaries: %w", err)
 				return
 			}
-			cobHalvesRep["linux"] = r
+		}
+		_ = os.Setenv(cobRigEnv, rig)
+		var wsl cobReport
+		var wslErr error
+		var wg sync.WaitGroup
+		if runtime.GOOS == "windows" {
+			wg.Add(1)
+			go func() { defer wg.Done(); wsl, wslErr = cobWSLHalf(rig) }()
+		}
+		cobHalvesRep = map[string]cobReport{runtime.GOOS: cobHalf()}
+		wg.Wait()
+		if runtime.GOOS == "windows" {
+			if wslErr != nil {
+				cobHalvesErr = fmt.Errorf("the Linux half (WSL): %w", wslErr)
+				return
+			}
+			cobHalvesRep["linux"] = wsl
 		}
 	})
 	return cobHalvesRep, cobHalvesErr
 }
 
-func cobWSLHalf() (cobReport, error) {
+func cobWSLHalf(rig string) (cobReport, error) {
 	dir, err := os.MkdirTemp("", "cobwsl")
 	if err != nil {
 		return cobReport{}, err
@@ -1043,9 +1099,13 @@ func cobWSLHalf() (cobReport, error) {
 	if err != nil {
 		return cobReport{}, fmt.Errorf("WSL is required for the Linux half: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	wr, err := exec.Command("wsl", "-e", "wslpath", "-a", filepath.ToSlash(rig)).Output()
+	if err != nil {
+		return cobReport{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "wsl", "-e", "env", cobRoleEnv+"=half", strings.TrimSpace(string(wp))).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "wsl", "-e", "env", cobRoleEnv+"=half", cobRigEnv+"="+strings.TrimSpace(string(wr)), strings.TrimSpace(string(wp))).CombinedOutput()
 	_, js, ok := strings.Cut(string(out), cobMark)
 	var r cobReport
 	if !ok || json.Unmarshal([]byte(strings.TrimSpace(js)), &r) != nil {
@@ -1102,7 +1162,7 @@ func (w *cobWorld) run() error {
 func (w *cobWorld) rowsPass(rows []string, want string) error {
 	var fails []string
 	for _, r := range w.halves {
-		fails = append(fails, r.failures()...)
+		fails = append(fails, r.failures(rows)...)
 	}
 	for _, row := range rows {
 		ev, ok := w.evid[row]

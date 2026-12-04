@@ -160,6 +160,18 @@ Notes:
 - The testhook build (stand-in routes, the HOST-11 sender) never ships. The wheel writer (`pywheel`,
   run by `dsh-acceptance-wheel`) and the release rehearsal (`harness-gate rehearse`, run by `ci.yml`)
   read each binary's build information and refuse one built with `-tags testhook`.
+- Stage 7.2's e2e suite (`test/e2e/harness-DSH-M4`, `cob_takeover_rig*_test.go`) runs DH-E-HOST-7/9 by
+  calling the runners above, one mode per process, on a rig that its own binary serves (`<exe> cobrig <role>`).
+  The rig's sign-in is an HTTP client, not a browser. Its dsh is built with `-tags testhook`, because no
+  release web profile mounts a model-facing bash tool. Its first run on 2026-12-03 failed both rows:
+  - Linux (WSL, bwrap): in every mode the model's command answered `host.status`, `launch.open` and
+    `host.stop` over the control socket, and in workspace-write it also exchanged the planted launch token
+    for a cookie. The boot process registry (`launch.ProcessesKey`) is never filled outside tests, so
+    `PeerTree` puts no model command inside the tree. Also in workspace-write, `dsh tool call web_fetch`
+    ran under `fetchApproval: always` without pending.
+  - Windows: the web host never started. Its control socket `<home>\run\web-<id>.sock` under the runner's
+    `t.TempDir()` home is longer than AF_UNIX's 107 characters (`bind: invalid argument`). Git bash under
+    the restricted token also fails to start (`0xC0000022`).
 
 ## Scenarios
 
