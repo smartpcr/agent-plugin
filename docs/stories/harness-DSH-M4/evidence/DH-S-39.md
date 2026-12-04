@@ -102,6 +102,7 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.1b | TEC-3 preflights (`acceptance/dhs39.go`, `dhs39probe.go`, `dhs39stdio.go`; runner `s32run.go`) | | package tests pass |
 | 7.1c | E1..E7 inventory (this record) | | operator-owned values pending |
 | 7.1d | 44 runners in `harness-scenarios.yml` with credential column | | `s39` job, 70 halves; `TestS39WorkflowRows` passes |
+| 7.4 (39.18) | `DH-E-MEDIA-1`, `-2`, `-3` authored (`src/harness/internal/testkit/scenarios/media_office_scenario_test.go`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 
 ## Scenarios
 
@@ -206,6 +207,11 @@ See "Environment inventory (E1..E7)".
 - `go test ./acceptance/` and `go test -race -run 'TestS39|TestSplit' ./acceptance/` in `tools/harness-gate` (`GOWORK=off`): ok.
 - `go test -run 'TestS32|TestS39' .` in `tools/harness-gate`: ok.
 - `go vet` (default tags and `-tags=replay,scenario,bench`) on `. ./acceptance/`: exit 0.
+- Step 39.18 (Stage 7.4): `go -C src/harness vet -tags scenario ./internal/testkit/scenarios/`: exit 0; the project analyzers
+  (`-vettool` harness-gate) report nothing in `media_office_scenario_test.go`; `go -C src/harness test -tags scenario -run TestOffice
+  ./internal/testkit/scenarios/`: ok (no operator inputs, nothing runs). Inputs a scored run sets: `DSH_SCENARIO_MEDIA_LAYER`
+  (over `{endpoint}`, `{soffice}`, `{timeout}`, `{slots}`), `DSH_SCENARIO_MEDIA_ROUTE`, `DSH_SCENARIO_MEDIA_MODEL`, `DSH_SCENARIO_MEDIA_PPTX`,
+  and on Windows `DSH_SCENARIO_MEDIA2_SOFFICE`.
 
 ### Run identifiers
 None: the entry refuses every scored run.
@@ -226,3 +232,7 @@ None: nothing ran.
 - The operator-owned E1 and E3..E7 values in the inventory, and the lab runner labels.
 - The `dsh-m4-acceptance` environment variables for the TEC-3 endpoints (operator).
 - Human review of the keychain and TLS-trust probes (`acceptance/dhs39probe.go`).
+- Step 39.18 product gaps the MEDIA scenarios will report on a scored run: `office.service` has no run `timeout`
+  key (document-browser-computer.md sec. 4 lists it; MEDIA-3 sets 5s), and no `dsh status` view shows the
+  LibreOffice path and version (MEDIA-2).
+- Steps 39.16, 39.17 (EXT), 39.19 and 39.20: their scenario tests are not yet authored.
