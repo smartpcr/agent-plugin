@@ -117,6 +117,53 @@ func TestTargetTableAndHeaderChecks(t *testing.T) {
 	}
 }
 
+// A binary built with the testhook tag is refused, alone or among other tags,
+// and Write puts none into a wheel; a binary without build information is refused.
+func TestCheckBinaryRefusesTestHookBuilds(t *testing.T) {
+	for _, tags := range []string{"testhook", "e2e,testhook"} {
+		bin := taggedStub(t, tags)
+		data, err := os.ReadFile(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckBinary(target(t, "linux_amd64"), data); err == nil || !strings.Contains(err.Error(), "built with the testhook tag") {
+			t.Errorf("-tags %s: CheckBinary = %v, want the testhook tag refused", tags, err)
+		}
+		if _, err := Write(Options{Target: target(t, "linux_amd64"), Version: "1.0.0", Binary: bin, Sources: sourcesDir, OutDir: t.TempDir()}); err == nil {
+			t.Errorf("-tags %s: Write put a testhook binary into a wheel", tags)
+		}
+	}
+	data, err := os.ReadFile(taggedStub(t, "e2e"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckBinary(target(t, "linux_amd64"), data); err != nil {
+		t.Errorf("-tags e2e: CheckBinary = %v, want it accepted", err)
+	}
+	if err := checkReleaseTags(target(t, "linux_amd64"), []byte("\x7fELF not go")); err == nil {
+		t.Error("checkReleaseTags accepted a binary without build information")
+	}
+}
+
+// taggedStub builds the stub for linux/amd64 with -tags tags.
+func taggedStub(t *testing.T, tags string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range map[string]string{"go.mod": "module stub\n\ngo 1.22\n", "main.go": "package main\n\nfunc main() {}\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "dsh")
+	cmd := exec.Command("go", "build", "-trimpath", "-tags", tags, "-ldflags", "-s -w", "-o", out, ".")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOFLAGS=", "GOWORK=off")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build -tags %s: %v\n%s", tags, err, b)
+	}
+	return out
+}
+
 // For a target the wheel has the expected name and tags, exactly one binary with its
 // executable bit, a RECORD matching the files and metadata without dependencies;
 // the same inputs give the same bytes; the pure wheel carries no binary; an invalid

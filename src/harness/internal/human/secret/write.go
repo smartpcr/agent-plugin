@@ -14,9 +14,9 @@ const (
 	ReasonKeyLost  herr.Reason = "secret/key-lost"
 	// ReasonKeyMissing: the store exists but its key's keychain item does not.
 	ReasonKeyMissing herr.Reason = "secret/key-missing"
-	ReasonCorrupt  herr.Reason = "secret/store-corrupt"
-	ReasonBusy     herr.Reason = "secret/store-busy"
-	ReasonRevoked  herr.Reason = "secret/revoked"
+	ReasonCorrupt    herr.Reason = "secret/store-corrupt"
+	ReasonBusy       herr.Reason = "secret/store-busy"
+	ReasonRevoked    herr.Reason = "secret/revoked"
 )
 
 // Revisions a caller passes to Set.

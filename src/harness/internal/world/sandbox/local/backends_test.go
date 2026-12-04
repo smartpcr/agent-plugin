@@ -273,16 +273,17 @@ func TestPrepareKeepsTheHarnessUnwritable(t *testing.T) {
 		root                string
 		source              sandbox.RootSource
 		landlockOK, bwrapOK bool
+		refusal             herr.Reason
 	}{
-		{"an unrelated root", elsewhere, sandbox.SourceWorkingDirectory, true, true},
-		{"a root holding the home", base, sandbox.SourceWorkingDirectory, false, true},
-		{"a root holding the binary", filepath.Dir(exe), sandbox.SourceGrant, false, true},
-		{"the home itself", home, sandbox.SourceGrant, false, false},
-		{"a config directory of the home", config, sandbox.SourceGrant, false, false},
-		{"a plugin's state directory", state, sandbox.SourceHelper, true, true},
-		{"below an attached plugin's state directory", attached, sandbox.SourceHelper, true, true},
-		{"the session scratch", scratch, sandbox.SourceScratch, true, true},
-		{"a scratch-shaped root that is not the scratch", scratch, sandbox.SourceWorkspace, false, false},
+		{"an unrelated root", elsewhere, sandbox.SourceWorkingDirectory, true, true, ""},
+		{"a root holding the home", base, sandbox.SourceWorkingDirectory, false, true, sandbox.CodeHomeWritable},
+		{"a root holding the binary", filepath.Dir(exe), sandbox.SourceGrant, false, true, sandbox.CodeUnavailable},
+		{"the home itself", home, sandbox.SourceGrant, false, false, sandbox.CodeHomeWritable},
+		{"a config directory of the home", config, sandbox.SourceGrant, false, false, sandbox.CodeHomeWritable},
+		{"a plugin's state directory", state, sandbox.SourceHelper, true, true, ""},
+		{"below an attached plugin's state directory", attached, sandbox.SourceHelper, true, true, ""},
+		{"the session scratch", scratch, sandbox.SourceScratch, true, true, ""},
+		{"a scratch-shaped root that is not the scratch", scratch, sandbox.SourceWorkspace, false, false, sandbox.CodeHomeWritable},
 	} {
 		p := issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Roots: []mint.Root{{Path: tc.root, Source: string(tc.source)}}})
 		for _, b := range []struct {
@@ -294,8 +295,8 @@ func TestPrepareKeepsTheHarnessUnwritable(t *testing.T) {
 			if b.ok && err != nil {
 				t.Errorf("%s under %s: Prepare = %v; want it prepared", tc.name, b.name, err)
 			}
-			if !b.ok && herr.Kind(err) != sandbox.CodeUnavailable {
-				t.Errorf("%s under %s: Prepare = %v, %v; want %s", tc.name, b.name, plan, err, sandbox.CodeUnavailable)
+			if !b.ok && herr.Kind(err) != tc.refusal {
+				t.Errorf("%s under %s: Prepare = %v, %v; want %s", tc.name, b.name, plan, err, tc.refusal)
 			}
 		}
 	}
@@ -344,15 +345,16 @@ func TestPrepareSeesThroughSymlinkedAncestors(t *testing.T) {
 		name                string
 		root                string
 		landlockOK, bwrapOK bool
+		refusal             herr.Reason
 	}{
-		{"a config directory reached through a link to the home", filepath.Join(toHome, "config"), false, false},
-		{"a root reached through a link that holds the home", filepath.Join(toBase, filepath.Base(base)), false, true},
-		{"a root reached through a link that holds the binary", filepath.Join(toExeParent, filepath.Base(filepath.Dir(exe))), false, true},
-		{"a plugin's state directory reached through a link", filepath.Join(toPlugins, "p1", "state"), true, true},
+		{"a config directory reached through a link to the home", filepath.Join(toHome, "config"), false, false, sandbox.CodeHomeWritable},
+		{"a root reached through a link that holds the home", filepath.Join(toBase, filepath.Base(base)), false, true, sandbox.CodeHomeWritable},
+		{"a root reached through a link that holds the binary", filepath.Join(toExeParent, filepath.Base(filepath.Dir(exe))), false, true, sandbox.CodeUnavailable},
+		{"a plugin's state directory reached through a link", filepath.Join(toPlugins, "p1", "state"), true, true, ""},
 		// A root that does not exist yet is judged by its nearest existing
 		// ancestor, resolved, with the rest appended.
-		{"a not-yet-created directory of the home reached through a link", filepath.Join(toHome, "config", "new", "deeper"), false, false},
-		{"a not-yet-created directory below a plugin's state reached through a link", filepath.Join(toPlugins, "p1", "state", "new"), true, true},
+		{"a not-yet-created directory of the home reached through a link", filepath.Join(toHome, "config", "new", "deeper"), false, false, sandbox.CodeHomeWritable},
+		{"a not-yet-created directory below a plugin's state reached through a link", filepath.Join(toPlugins, "p1", "state", "new"), true, true, ""},
 	} {
 		p := issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Roots: []mint.Root{{Path: tc.root, Source: string(sandbox.SourceGrant)}}})
 		for _, b := range []struct {
@@ -364,8 +366,8 @@ func TestPrepareSeesThroughSymlinkedAncestors(t *testing.T) {
 			if b.ok && err != nil {
 				t.Errorf("%s under %s: Prepare = %v; want it prepared", tc.name, b.name, err)
 			}
-			if !b.ok && herr.Kind(err) != sandbox.CodeUnavailable {
-				t.Errorf("%s under %s: Prepare = %v, %v; want %s", tc.name, b.name, plan, err, sandbox.CodeUnavailable)
+			if !b.ok && herr.Kind(err) != tc.refusal {
+				t.Errorf("%s under %s: Prepare = %v, %v; want %s", tc.name, b.name, plan, err, tc.refusal)
 			}
 		}
 	}
