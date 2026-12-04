@@ -399,7 +399,9 @@ func (c *Channel) post(payload []byte) (Status, int) {
 				return Failed, 0
 			}
 			if after, ok := retryAfter(resp.Header.Get("Retry-After"), time.Now()); ok {
-				wait = after
+				// Retry-After may lengthen the wait but never shorten it below
+				// our own backoff; "0" or a past date must not cause a tight loop.
+				wait = max(after, backoff)
 			}
 			c.log.Warn("otlplog: collector busy, retrying", "status", code)
 		}
