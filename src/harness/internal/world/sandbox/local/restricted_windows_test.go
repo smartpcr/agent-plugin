@@ -491,6 +491,38 @@ func TestRestrictedTokenGrantsOwnedHelperRootsWithoutConsent(t *testing.T) {
 		t.Fatalf("owned helper root: Wait = %v, marker %v; want it written", err, exists(t, marker))
 	}
 
+	// A program that loads bcrypt.dll (.NET here, as CPython and LibreOffice
+	// do) starts under the helper's token; a command's token still refuses it.
+	ps := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	scratch, err := winacl.System{}.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name   string
+		source sandbox.RootSource
+		starts bool
+	}{{"helper-owned", sandbox.SourceHelperOwned, true}, {"command scratch", sandbox.SourceScratch, false}} {
+		dir := owned
+		if !row.starts {
+			dir = scratch
+		}
+		argv := []string{ps, "-NoProfile", "-NonInteractive", "-Command", "exit 7"}
+		l, err := s.Prepare(ctx, issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
+			Roots: []mint.Root{{Path: dir, Source: string(row.source)}}}), argv)
+		if err != nil {
+			t.Fatalf("%s: Prepare: %v", row.name, err)
+		}
+		p, err := start(t, l, argv)
+		if err != nil {
+			t.Fatalf("%s: Start: %v", row.name, err)
+		}
+		_ = p.Wait()
+		if (p.ExitCode() == 7) != row.starts {
+			t.Fatalf("%s: powershell exited %#x; want it started=%v", row.name, uint32(p.ExitCode()), row.starts)
+		}
+	}
+
 	configured := t.TempDir()
 	argv = command(t)
 	l, err = s.Prepare(ctx, issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
@@ -502,7 +534,9 @@ func TestRestrictedTokenGrantsOwnedHelperRootsWithoutConsent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Path != owned || rows[0].Owner != winacl.OwnerScratch {
-		t.Fatalf("journal = %+v; want the owned root's one harness grant", rows)
+	if len(rows) != 2 || slices.ContainsFunc(rows, func(g winacl.Grant) bool {
+		return g.Owner != winacl.OwnerScratch || (g.Path != owned && g.Path != scratch)
+	}) {
+		t.Fatalf("journal = %+v; want only the owned root's and the scratch's harness grants", rows)
 	}
 }

@@ -130,6 +130,7 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 	j := b.openJournal(ctx)
 	var want []winacl.Root
 	var sids []string
+	helper := false
 	if len(roots) > 0 || p.Endpoint() != "" {
 		if j == nil {
 			return 0, nil, herr.New(sandbox.CodeUnavailable, "no grant journal (the home database is not open); a write root or the tool endpoint cannot be granted")
@@ -156,6 +157,7 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 			owner := winacl.OwnerRoot
 			if r.Source == sandbox.SourceScratch || r.Source == sandbox.SourceHelperOwned {
 				owner = winacl.OwnerScratch
+				helper = helper || r.Source == sandbox.SourceHelperOwned
 			} else if !granted[sid] {
 				unasked = append(unasked, path)
 			}
@@ -181,7 +183,13 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 			return 0, nil, err
 		}
 	}
-	tok, err := winacl.RestrictedToken(sids)
+	mint := winacl.RestrictedToken
+	if helper {
+		// A helper the harness starts in its own directory (LibreOffice, a
+		// plugin's interpreter) gets the token native runtimes can start under.
+		mint = winacl.HelperToken
+	}
+	tok, err := mint(sids)
 	if err != nil {
 		return 0, nil, herr.Wrap(sandbox.CodeLaunchFailed, err, "build the start's restricted token")
 	}
