@@ -14,7 +14,7 @@
 // with a new request id at the next revision, so revisions never repeat and a
 // tab still holding the sent draft is refused, not written into the next one.
 // Text saved after the sent revision is kept, under a new request id. Uploads
-// listed on the draft are kept through a send, which carries the text only.
+// the send carried are released with it; uploads listed after it are kept.
 package composer
 
 import (
@@ -40,6 +40,10 @@ const Namespace = "draft"
 type Attachment struct {
 	Ref  string `json:"ref"`
 	Name string `json:"name,omitempty"`
+	// Since is the draft revision that first listed the upload: a send read at
+	// revision rev carried every upload with Since <= rev (Hook.Staged), which
+	// Clear releases even when the draft was revised after it. 0 is unknown.
+	Since uint64 `json:"since,omitempty"`
 }
 
 // Draft is the unsent message of one principal in one session.
@@ -240,9 +244,11 @@ func (s *Store) Save(ctx context.Context, who access.Principal, id session.ID, t
 
 // Attach lists a on the draft at its next revision; a reference already listed
 // is not listed twice. It checks no revision: an upload adds to what is there.
+// The attachment's Since is set to the revision that lists it.
 func (s *Store) Attach(ctx context.Context, who access.Principal, id session.ID, a Attachment) (Draft, error) {
 	return s.revise(ctx, who, id, 0, func(d *Draft) {
 		if !slices.ContainsFunc(d.Attachments, func(x Attachment) bool { return x.Ref == a.Ref }) {
+			a.Since = d.Rev + 1
 			d.Attachments = append(d.Attachments, a)
 		}
 	})
@@ -287,19 +293,27 @@ func (s *Store) revise(ctx context.Context, who access.Principal, id session.ID,
 // When the stored draft carries requestID
 // at a later revision (or rev is 0, unknown), it holds text saved after what
 // was sent: that text is kept and only the request id is renewed, so it is
-// sent as a message of its own. A draft with another request id (already
-// renewed, or a newer draft) is left alone. Clear reports whether it emptied
-// the draft's text.
+// sent as a message of its own. The uploads the send carried (listed at or
+// before rev, Attachment.Since) are released all the same, so the next send
+// does not carry them again; uploads listed after rev are kept. A draft with
+// another request id (already renewed, or a newer draft) is left alone. Clear
+// reports whether it emptied the draft's text.
 func (s *Store) Clear(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) (bool, error) {
 	var cleared bool
 	err := s.change(ctx, who, id, func(cur Draft, ok bool) (Draft, op, error) {
 		if !ok || cur.RequestID != requestID {
 			return cur, keep, nil
 		}
-		if rev != 0 && cur.Rev == rev {
+		switch {
+		case rev != 0 && cur.Rev == rev:
 			cleared = true
 			cur.Text = ""
 			cur.Attachments = nil
+		case rev != 0:
+			cur.Attachments = slices.DeleteFunc(cur.Attachments, func(a Attachment) bool { return a.Since != 0 && a.Since <= rev })
+			if len(cur.Attachments) == 0 {
+				cur.Attachments = nil
+			}
 		}
 		cur.RequestID = MintRequestID()
 		cur.Rev++
