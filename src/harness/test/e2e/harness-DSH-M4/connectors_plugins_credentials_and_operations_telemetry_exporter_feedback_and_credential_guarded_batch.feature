@@ -40,25 +40,44 @@ Feature: Telemetry exporter, local feedback and the credential guarded batch
     And the store reopened on the same home lists the same 3 versions
     And no network call was attempted
 
-  # Batch 35.7 is lab-bare-metal (e2e-scenarios.md Phase 10): its venue record
-  # is made by `harness-gate guarded --batch 35.7` on the WSL and Windows lanes,
-  # and DH-E-LLM-6 needs a person signing in to a vendor test account. This gate
-  # run executes the batch's keychain preflight and every scenario of it that is
-  # runnable off the venue on this host's lane, for real: DH-E-STORE-1 in its
-  # feedback form (TestTwoProcessesFileFeedbackAcrossATakeover, the testhook dsh
-  # under dsh-scenario-driver, DSH_REQUIRE_SCENARIOS so a skip fails) and the
-  # DH-E-HUMAN-3 keychain contract through the product's store over this host's
-  # real keychain. It then checks that the evidence record claims no 35.7 pass
-  # without a commit.
-  # proof: service:os-keychain; deps: guarded venue, preflight writes/reads/deletes a probe item; scratch homes
-  @DH-S-35 @DH-E-STORE-1 @DH-E-HUMAN-3
+  # Batch 35.7 is lab-bare-metal (e2e-scenarios.md Phase 10). Its record is made by
+  # `harness-gate guarded --batch 35.7` on the Windows and WSL lane machines
+  # (runner labels forge-lab-hw + dsh-m4-guarded + desktop-keychain, GitHub
+  # environment dsh-m4-guarded, ADO variable group forge-dsh-m4-lab; see
+  # .github/workflows/e2e-connectors-plugins-credentials-and-operations.yml).
+  # The lab job sets DSH_E2E_GUARDED_35_7_LANE. Off the lab that variable is
+  # unset and this scenario alone is skipped, saying so; a lane value that does
+  # not match this OS fails it.
+  # proof: service:os-keychain; service:vendor-account; deps: guarded venue
+  @setup-lab-bare-metal @venue:guarded @DH-S-35 @DH-E-STORE-5 @DH-E-HUMAN-3 @DH-E-LLM-6 @DH-E-STORE-1
   Scenario: Guarded 35.7 on Windows and Linux
+    Given the lab lane opts in to guarded batch 35.7 through DSH_E2E_GUARDED_35_7_LANE
+    When harness-gate guarded --batch 35.7 runs on that lane with the committed 35.7 inputs
+    Then the guarded run exits 0 and its rows name this checkout's commit
+    And "DH-E-STORE-5", "DH-E-HUMAN-3", "DH-E-LLM-6" and "DH-E-STORE-1" each record "passed" on that lane
+    And the record lists the scratch tree before and after and the os-keychain preflight
+    And the record's secret scan passed and no credential value of this environment appears in it
+
+  # The rehearsal always runs on the gate host. It executes the batch for real on
+  # this host's lane: the os-keychain preflight; the batch's authored scenario tests
+  # DH-E-STORE-1 (feedback form), DH-E-STORE-5 and DH-E-HUMAN-3, required, under
+  # the testhook dsh and dsh-scenario-driver with the committed 35.7 inputs; and the
+  # DH-E-HUMAN-3 keychain contract through the product's store. STORE-1 must pass.
+  # STORE-5 and the HUMAN-3 venue form must fail closed on their missing inputs and
+  # must not pass or skip. DH-E-LLM-6 must have no scenario test, since binding
+  # m4-llm6-guarded-binding is open. The evidence must claim no pass.
+  # proof: service:os-keychain; deps: preflight writes/reads/deletes a probe item; scratch homes
+  @DH-S-35 @DH-E-STORE-1 @DH-E-STORE-5 @DH-E-HUMAN-3 @DH-E-LLM-6
+  Scenario: Guarded 35.7 rehearsed on this host's lane
     Given the gate declares batch 35.7 running "DH-E-STORE-5", "DH-E-HUMAN-3", "DH-E-LLM-6" and "DH-E-STORE-1" on the WSL and Windows lanes with the keychain preflight and a secret scan
     And this host is one of the batch's lanes
     And the os-keychain preflight stores, reads back and deletes a probe item on this host's keychain
-    When the batch runs DH-E-STORE-1 in its feedback form as a required scenario on scratch homes
+    When the batch runs DH-E-STORE-1, DH-E-STORE-5 and DH-E-HUMAN-3 as required scenarios on scratch homes with the committed 35.7 inputs
     And the batch runs the DH-E-HUMAN-3 keychain contract on a scratch home over this host's keychain
     Then DH-E-STORE-1 records "pass" on this host's lane
+    And "DH-E-STORE-5" fails closed on this host's lane naming "DSH_SCENARIO_STORE5_START"
+    And "DH-E-HUMAN-3" fails closed on this host's lane naming "DSH_SCENARIO_HUMAN3_SET"
+    And DH-E-LLM-6 has no scenario test, so no run can record it
     And the DH-E-HUMAN-3 keychain contract records "pass" on this host's lane
     And each run logged its scratch listing before and after
     And no planted value, probe value or keychain item value appears in any run record

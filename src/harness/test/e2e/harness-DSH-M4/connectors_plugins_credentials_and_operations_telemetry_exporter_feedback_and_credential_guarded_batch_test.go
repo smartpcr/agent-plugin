@@ -12,10 +12,15 @@ package e2e
 //   - "Feedback saved locally with versions" (service:sqlite-embedded) runs
 //     human.feedback over the modernc SQLite store on a temp home, with the
 //     recording egress provided under egress.Key, and reopens the store.
-//   - "Guarded 35.7 on Windows and Linux" (service:os-keychain) runs the
-//     batch's keychain preflight on this host's real keychain, DH-E-STORE-1 in
-//     its feedback form under dsh-scenario-driver, and the DH-E-HUMAN-3
-//     keychain contract through secret/file over the real keychain.
+//   - "Guarded 35.7 on Windows and Linux" (lab-bare-metal) runs the real
+//     `harness-gate guarded --batch 35.7` on a lab lane that opts in through
+//     DSH_E2E_GUARDED_35_7_LANE and requires all four IDs to pass; off the lab
+//     it is skipped, saying so.
+//   - "Guarded 35.7 rehearsed on this host's lane" (service:os-keychain) always
+//     runs: the keychain preflight on this host's real keychain, the batch's
+//     authored scenario tests (STORE-1 feedback form, STORE-5, HUMAN-3) as
+//     required under dsh-scenario-driver, and the DH-E-HUMAN-3 keychain contract
+//     through secret/file over the real keychain.
 
 import (
 	"bufio"
@@ -210,6 +215,12 @@ type tfbState struct {
 	h3Account   string
 	h3Log       []string
 	h3Err       error
+
+	// guarded 35.7 on the lab lane
+	labLane   string
+	labRecord string
+	labOut    string
+	labErr    error
 }
 
 func (s *tfbState) addOutcome(o otlplog.Outcome) {
@@ -730,9 +741,54 @@ func tfbListing(root string) []string {
 	return names
 }
 
-func (s *tfbState) runsStore1() error {
-	if dl, ok := tfbOuterT.Deadline(); ok && time.Until(dl) < 12*time.Minute {
-		return fmt.Errorf("only %s of the go test deadline remains; the DH-E-STORE-1 run needs 12m: rerun with a larger -timeout", time.Until(dl).Round(time.Second))
+// tfbBatchTests are the batch's authored scenario tests the rehearsal runs as
+// required: STORE-1 in its feedback form, STORE-5 and the HUMAN-3 venue form.
+var tfbBatchTests = map[string]string{
+	"DH-E-STORE-1": "TestTwoProcessesFileFeedbackAcrossATakeover",
+	"DH-E-STORE-5": "TestNonHolderFollowsAndHandsItsHolderAChange",
+	"DH-E-HUMAN-3": "TestStoredKeyStaysInTheKeychain",
+}
+
+// tfbWarm runs one serve, pid and kill cycle of the freshly built driver and dsh
+// on a throwaway home before the required run. A first launch of a new binary
+// can be slow (an on-access scan, a cold page cache) and would otherwise be
+// charged to the scenario's fixed 30 s serve wait (scenariodriver.ServeWait).
+func tfbWarm(bin string, env []string, scratch string) error {
+	driver := filepath.Join(bin, tfbExe("dsh-scenario-driver"))
+	warm := filepath.Join(scratch, "warm-home")
+	ctx, cancel := context.WithTimeout(tfbBG, 3*time.Minute)
+	defer cancel()
+	serve := exec.CommandContext(ctx, driver, "serve", "--home", warm, "--proc", "warm", "--replay", "1")
+	serve.Env, serve.Dir = env, scratch
+	var serveOut bytes.Buffer
+	serve.Stdout, serve.Stderr = &serveOut, &serveOut
+	serve.WaitDelay = 10 * time.Second
+	if err := serve.Start(); err != nil {
+		return fmt.Errorf("warm-up: starting %s serve: %w", driver, err)
+	}
+	defer func() { _ = serve.Process.Kill(); _ = serve.Wait() }()
+	run := func(args ...string) (string, error) {
+		c := exec.CommandContext(ctx, driver, args...)
+		c.Env, c.Dir = env, scratch
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+	var last string
+	for range 3 {
+		out, err := run("pid", "--await-serve", "--home", warm, "--proc", "warm")
+		if err == nil {
+			fmt.Printf("    evidence: warm-up: the built dsh served once on a throwaway home (%s)\n", strings.TrimSpace(out))
+			_, _ = run("kill", "--home", warm, "--proc", "warm")
+			return nil
+		}
+		last = out
+	}
+	return fmt.Errorf("warm-up: the built dsh did not serve within 3 x 30 s on this host:\n%s\nserve: %s", last, serveOut.String())
+}
+
+func (s *tfbState) runsBatch() error {
+	if dl, ok := tfbOuterT.Deadline(); ok && time.Until(dl) < 15*time.Minute {
+		return fmt.Errorf("only %s of the go test deadline remains; the batch run needs 15m: rerun with a larger -timeout", time.Until(dl).Round(time.Second))
 	}
 	bin, err := tfbBuilds()
 	if err != nil {
@@ -752,12 +808,6 @@ func (s *tfbState) runsStore1() error {
 		return err
 	}
 	s.store1Lists[0] = tfbListing(tmp)
-	ctx, cancel := context.WithTimeout(tfbBG, 11*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "test", "-tags", "scenario", "-count=1", "-p", "1", "-v", "-timeout", "10m",
-		"-run", "^TestTwoProcessesFileFeedbackAcrossATakeover$", "./internal/testkit/scenarios/")
-	cmd.Dir = tfbModuleRel
-	cmd.WaitDelay = 30 * time.Second
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
@@ -768,18 +818,36 @@ func (s *tfbState) runsStore1() error {
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp, "DSH_BIN="+filepath.Join(bin, tfbExe("dsh")),
-		"DSH_REQUIRE_SCENARIOS=DH-E-STORE-1", "DSH_SCENARIO_REPORT="+report)
+	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "DSH_BIN="+filepath.Join(bin, tfbExe("dsh")))
+	warmTmp := filepath.Join(scratch, "warm-tmp")
+	if err := os.Mkdir(warmTmp, 0o700); err != nil {
+		return err
+	}
+	if err := tfbWarm(bin, append(slices.Clone(env), "TMP="+warmTmp, "TEMP="+warmTmp, "TMPDIR="+warmTmp), scratch); err != nil {
+		return err
+	}
+	ids := []string{"DH-E-STORE-1", "DH-E-STORE-5", "DH-E-HUMAN-3"}
+	var tests []string
+	for _, id := range ids {
+		tests = append(tests, tfbBatchTests[id])
+	}
+	ctx, cancel := context.WithTimeout(tfbBG, 11*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "test", "-tags", "scenario", "-count=1", "-p", "1", "-v", "-timeout", "10m",
+		"-run", "^("+strings.Join(tests, "|")+")$", "./internal/testkit/scenarios/")
+	cmd.Dir = tfbModuleRel
+	cmd.WaitDelay = 30 * time.Second
+	env = append(env, "TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp,
+		"DSH_REQUIRE_SCENARIOS="+strings.Join(ids, ","), "DSH_SCENARIO_REPORT="+report)
 	cmd.Env = append(env, inputs...)
 	raw, runErr := cmd.CombinedOutput()
 	s.store1Out, s.store1Err = string(raw), runErr
 	s.store1Lists[1] = tfbListing(tmp)
-	fmt.Printf("    [DH-E-STORE-1 feedback form, TestTwoProcessesFileFeedbackAcrossATakeover]\n      %s\n",
+	fmt.Printf("    [batch 35.7 scenario tests: %s]\n      %s\n", strings.Join(tests, ", "),
 		strings.ReplaceAll(strings.TrimRight(s.store1Out, "\n"), "\n", "\n      "))
 	f, err := os.Open(report)
 	if err != nil {
-		return fmt.Errorf("the DH-E-STORE-1 run wrote no report (%v): %w", runErr, err)
+		return fmt.Errorf("the batch run wrote no report (%v): %w", runErr, err)
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -908,9 +976,69 @@ func (s *tfbState) store1Records(want string) error {
 	if verdict != want || rows[0].OS != runtime.GOOS {
 		return fmt.Errorf("DH-E-STORE-1 recorded %q on %s (%s), want %q on %s", verdict, rows[0].OS, rows[0].Reason, want, runtime.GOOS)
 	}
-	if s.store1Err != nil {
-		return fmt.Errorf("DH-E-STORE-1 passed its row but go test failed: %v", s.store1Err)
+	if !strings.Contains(s.store1Out, "--- PASS: "+tfbBatchTests["DH-E-STORE-1"]) {
+		return fmt.Errorf("go test did not report %s passed (go test: %v)", tfbBatchTests["DH-E-STORE-1"], s.store1Err)
 	}
+	for _, m := range regexp.MustCompile(`--- (FAIL|SKIP): (\S+)`).FindAllStringSubmatch(s.store1Out, -1) {
+		if m[1] == "SKIP" || (m[2] != tfbBatchTests["DH-E-STORE-5"] && m[2] != tfbBatchTests["DH-E-HUMAN-3"]) {
+			return fmt.Errorf("the batch run reported %s %s; only the STORE-5 and HUMAN-3 venue forms may fail, and none may skip", m[1], m[2])
+		}
+	}
+	return nil
+}
+
+// failsClosed: a batch scenario whose venue inputs the product cannot supply yet
+// ran as required and failed at its first missing input; it neither passed nor
+// skipped.
+func (s *tfbState) failsClosed(id, input string) error {
+	var rows []tfbRow
+	for _, r := range s.store1Rows {
+		if r.ID == id {
+			rows = append(rows, r)
+		}
+	}
+	if len(rows) != 1 {
+		return fmt.Errorf("the run reported %d %s rows, want 1: %+v", len(rows), id, s.store1Rows)
+	}
+	fmt.Printf("    evidence: row: | %s | %s | rehearsal | required | scratch home | | %s (%s) | |\n", id, rows[0].OS, rows[0].Result, rows[0].Reason)
+	if rows[0].Result != "failed" || !strings.HasPrefix(rows[0].Reason, input+" is not set") {
+		return fmt.Errorf("%s recorded %q (%s); want failed closed at %s", id, rows[0].Result, rows[0].Reason, input)
+	}
+	if !strings.Contains(s.store1Out, "--- FAIL: "+tfbBatchTests[id]) {
+		return fmt.Errorf("go test did not report %s failed", tfbBatchTests[id])
+	}
+	return nil
+}
+
+// llm6NoTest: no scenario test claims DH-E-LLM-6 yet (its keyless binding is open
+// question m4-llm6-guarded-binding), so no run can record it; the scan is proved
+// live by finding the batch's authored IDs.
+func (s *tfbState) llm6NoTest() error {
+	dir := filepath.Join(tfbModuleRel, "internal", "testkit", "scenarios")
+	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil || len(files) == 0 {
+		return fmt.Errorf("no scenario tests under %s: %v", dir, err)
+	}
+	re := regexp.MustCompile(`(?m)^//dsh:scenario(?:-form)?\s+(DH-E-[A-Z0-9]+-\d+)\b`)
+	found := map[string]bool{}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
+			found[m[1]] = true
+		}
+	}
+	for _, id := range []string{"DH-E-STORE-1", "DH-E-STORE-5", "DH-E-HUMAN-3"} {
+		if !found[id] {
+			return fmt.Errorf("the scan found no //dsh:scenario %s; it cannot be trusted", id)
+		}
+	}
+	if found["DH-E-LLM-6"] {
+		return errors.New("a scenario test now claims DH-E-LLM-6: run it in the batch instead of recording it unrun")
+	}
+	fmt.Println("    evidence: DH-E-LLM-6: no //dsh:scenario test (binding m4-llm6-guarded-binding open); not run")
 	return nil
 }
 
@@ -946,9 +1074,9 @@ func (s *tfbState) listingsLogged() error {
 }
 
 func (s *tfbState) secretScan() error {
-	records := map[string]string{"DH-E-STORE-1 run": s.store1Out, "DH-E-HUMAN-3 log": strings.Join(s.h3Log, "\n")}
+	records := map[string]string{"batch run": s.store1Out, "DH-E-HUMAN-3 log": strings.Join(s.h3Log, "\n")}
 	for _, r := range s.store1Rows {
-		records["DH-E-STORE-1 report"] += fmt.Sprintf("%+v\n", r)
+		records["batch report"] += fmt.Sprintf("%+v\n", r)
 	}
 	if s.h3Err != nil {
 		records["DH-E-HUMAN-3 error"] = s.h3Err.Error()
@@ -1011,6 +1139,153 @@ func (s *tfbState) evidenceHonest() error {
 }
 
 // ---------------------------------------------------------------------------
+// Scenario: Guarded 35.7 on Windows and Linux (lab-bare-metal)
+// ---------------------------------------------------------------------------
+
+// tfbLabLaneEnv opts a lab lane machine in; the lab jobs of
+// e2e-connectors-plugins-credentials-and-operations.yml set it.
+const tfbLabLaneEnv = "DSH_E2E_GUARDED_35_7_LANE"
+
+var tfbLaneVariant = map[string]string{"windows": "Windows", "wsl": "Linux (WSL)"}
+
+func (s *tfbState) labOptIn() error {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(tfbLabLaneEnv)))
+	if v == "" {
+		msg := fmt.Sprintf("guarded 35.7 lab scenario: skipped off the lab (%s unset; the forge-lab-hw dsh-m4-guarded lane jobs set it to windows or wsl)", tfbLabLaneEnv)
+		fmt.Println("    " + msg)
+		tfbOuterT.Log(msg)
+		return godog.ErrSkip
+	}
+	want := map[string]string{"windows": "windows", "wsl": "linux"}[v]
+	if want == "" || want != runtime.GOOS {
+		return fmt.Errorf("%s=%q does not name this host's lane (GOOS %s): want windows or wsl", tfbLabLaneEnv, v, runtime.GOOS)
+	}
+	s.labLane = v
+	return nil
+}
+
+// tfbEnvFile reads the committed 35.7 inputs file (NAME='VALUE' lines).
+func tfbEnvFile() (map[string]string, error) {
+	raw, err := os.ReadFile(tfbInputsFile)
+	if err != nil {
+		return nil, err
+	}
+	re := regexp.MustCompile(`^([A-Z_][A-Z0-9_]*)='(.*)'$`)
+	out := map[string]string{}
+	for _, l := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		if m := re.FindStringSubmatch(l); m != nil {
+			out[m[1]] = m[2]
+		}
+	}
+	return out, nil
+}
+
+func (s *tfbState) labRuns() error {
+	if dl, ok := tfbOuterT.Deadline(); ok && time.Until(dl) < 115*time.Minute {
+		return fmt.Errorf("only %s of the go test deadline remains; the guarded batch needs 115m: rerun with -timeout 150m", time.Until(dl).Round(time.Second))
+	}
+	repo, err := filepath.Abs(filepath.Join(tfbModuleRel, "..", ".."))
+	if err != nil {
+		return err
+	}
+	inputs, err := tfbEnvFile()
+	if err != nil {
+		return err
+	}
+	env := os.Environ()
+	for k, v := range inputs {
+		if _, set := os.LookupEnv(k); !set {
+			env = append(env, k+"="+v)
+		}
+	}
+	scratch, err := os.MkdirTemp("", "dsh-s35-lab-")
+	if err != nil {
+		return err
+	}
+	s.tb.Cleanup(func() { tfbRemoveAll(scratch) })
+	record := filepath.Join(scratch, "DH-S-35-"+s.labLane+".md")
+	ctx, cancel := context.WithTimeout(tfbBG, 110*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "run", ".", "guarded", "--root", repo, "--batch", "35.7", "--lane", s.labLane, "--evidence", record)
+	cmd.Dir, cmd.Env, cmd.WaitDelay = filepath.Join(repo, "tools", "harness-gate"), env, 30*time.Second
+	raw, runErr := cmd.CombinedOutput()
+	s.labOut, s.labErr = string(raw), runErr
+	rec, err := os.ReadFile(record)
+	s.labRecord = string(rec)
+	fmt.Printf("    [harness-gate guarded --batch 35.7 --lane %s]\n      %s\n    [record]\n      %s\n", s.labLane,
+		strings.ReplaceAll(strings.TrimRight(s.labOut, "\n"), "\n", "\n      "),
+		strings.ReplaceAll(strings.TrimRight(s.labRecord, "\n"), "\n", "\n      "))
+	if err != nil {
+		return fmt.Errorf("the guarded run wrote no record (%v): %w", runErr, err)
+	}
+	return nil
+}
+
+func (s *tfbState) labExits0() error {
+	if s.labErr != nil {
+		return fmt.Errorf("harness-gate guarded --batch 35.7 failed on the %s lane: %v", s.labLane, s.labErr)
+	}
+	head, err := exec.Command("git", "-C", filepath.Join(tfbModuleRel, "..", ".."), "rev-parse", "HEAD").Output()
+	if err != nil || len(strings.TrimSpace(string(head))) < 7 {
+		return fmt.Errorf("git rev-parse HEAD: %v", err)
+	}
+	sha7 := strings.TrimSpace(string(head))[:7]
+	n := 0
+	for _, l := range strings.Split(s.labRecord, "\n") {
+		if strings.Contains(l, "row: | ") && strings.Contains(l, "| "+tfbLaneVariant[s.labLane]+" |") {
+			n++
+			if !strings.Contains(l, "| "+sha7+" |") {
+				return fmt.Errorf("a row does not name commit %s: %s", sha7, l)
+			}
+		}
+	}
+	if n == 0 {
+		return fmt.Errorf("the record has no %s row", tfbLaneVariant[s.labLane])
+	}
+	return nil
+}
+
+func (s *tfbState) labRows(a, b, c, d, want string) error {
+	for _, id := range []string{a, b, c, d} {
+		re := regexp.MustCompile(`row: \| ` + regexp.QuoteMeta(id) + ` \| ` + regexp.QuoteMeta(tfbLaneVariant[s.labLane]) +
+			` \| guarded \| required \| [^|]* \| [0-9a-f]{7} \| ` + regexp.QuoteMeta(want) + ` \|`)
+		if !re.MatchString(s.labRecord) {
+			return fmt.Errorf("the record has no %q row for %s on %s", want, id, tfbLaneVariant[s.labLane])
+		}
+	}
+	return nil
+}
+
+func (s *tfbState) labListings() error {
+	for _, want := range []string{"scratch before: ", "scratch after: ", "inputs: batch 35.7: the OS keychain stored, read back, deleted and verified gone a probe item"} {
+		if !strings.Contains(s.labRecord, want) {
+			return fmt.Errorf("the record lacks %q", want)
+		}
+	}
+	return nil
+}
+
+func (s *tfbState) labSecrets() error {
+	if !strings.Contains(s.labRecord, "secrets: passed: ") {
+		return errors.New("the record's secret scan did not pass")
+	}
+	n := 0
+	for _, kv := range os.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		uk := strings.ToUpper(k)
+		if len(v) < 8 || !(strings.Contains(uk, "TOKEN") || strings.Contains(uk, "SECRET") || strings.Contains(uk, "PASSWORD") || strings.HasSuffix(uk, "_KEY")) {
+			continue
+		}
+		n++
+		if strings.Contains(s.labRecord, v) || strings.Contains(s.labOut, v) {
+			return fmt.Errorf("secret scan: the value of %s appears in the guarded record or output", k)
+		}
+	}
+	fmt.Printf("    evidence: secret scan: %d credential values of the environment, none in the record\n", n)
+	return nil
+}
+
+// ---------------------------------------------------------------------------
 // Wiring
 // ---------------------------------------------------------------------------
 
@@ -1057,14 +1332,23 @@ func InitializeScenario_connectors_plugins_credentials_and_operations_telemetry_
 	ctx.Step(`^the gate declares batch 35\.7 running "([^"]+)", "([^"]+)", "([^"]+)" and "([^"]+)" on the WSL and Windows lanes with the keychain preflight and a secret scan$`, s.gateDeclares)
 	ctx.Step(`^this host is one of the batch's lanes$`, s.hostIsLane)
 	ctx.Step(`^the os-keychain preflight stores, reads back and deletes a probe item on this host's keychain$`, s.osKeychainPreflight)
-	ctx.Step(`^the batch runs DH-E-STORE-1 in its feedback form as a required scenario on scratch homes$`, s.runsStore1)
+	ctx.Step(`^the batch runs DH-E-STORE-1, DH-E-STORE-5 and DH-E-HUMAN-3 as required scenarios on scratch homes with the committed 35\.7 inputs$`, s.runsBatch)
 	ctx.Step(`^the batch runs the DH-E-HUMAN-3 keychain contract on a scratch home over this host's keychain$`, s.runsHuman3)
 	ctx.Step(`^DH-E-STORE-1 records "([^"]+)" on this host's lane$`, s.store1Records)
+	ctx.Step(`^"([^"]+)" fails closed on this host's lane naming "([^"]+)"$`, s.failsClosed)
+	ctx.Step(`^DH-E-LLM-6 has no scenario test, so no run can record it$`, s.llm6NoTest)
 	ctx.Step(`^the DH-E-HUMAN-3 keychain contract records "([^"]+)" on this host's lane$`, s.human3Records)
 	ctx.Step(`^each run logged its scratch listing before and after$`, s.listingsLogged)
 	ctx.Step(`^no planted value, probe value or keychain item value appears in any run record$`, s.secretScan)
 	ctx.Step(`^no keychain item of the scratch homes is left on this host$`, s.noItemLeft)
 	ctx.Step(`^the DH-S-35 evidence claims no 35\.7 pass without a commit$`, s.evidenceHonest)
+
+	ctx.Step(`^the lab lane opts in to guarded batch 35\.7 through DSH_E2E_GUARDED_35_7_LANE$`, s.labOptIn)
+	ctx.Step(`^harness-gate guarded --batch 35\.7 runs on that lane with the committed 35\.7 inputs$`, s.labRuns)
+	ctx.Step(`^the guarded run exits 0 and its rows name this checkout's commit$`, s.labExits0)
+	ctx.Step(`^"([^"]+)", "([^"]+)", "([^"]+)" and "([^"]+)" each record "([^"]+)" on that lane$`, s.labRows)
+	ctx.Step(`^the record lists the scratch tree before and after and the os-keychain preflight$`, s.labListings)
+	ctx.Step(`^the record's secret scan passed and no credential value of this environment appears in it$`, s.labSecrets)
 }
 
 // TestE2E_connectors_plugins_credentials_and_operations_telemetry_exporter_feedback_and_credential_guarded_batch
