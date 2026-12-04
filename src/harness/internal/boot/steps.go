@@ -229,6 +229,9 @@ func (Real) Tree(ctx context.Context, s *State) error {
 	if _, err := egress.LaunchKey.Provide(root, egress.Lookup(s.Env.Trusted().Func())); err != nil {
 		return err
 	}
+	if _, err := secret.LaunchKey.Provide(root, secret.Lookup(s.Env.Func())); err != nil {
+		return err
+	}
 	// The launch's home (session.store opens its database there) and what
 	// agent.presets resolves its declarations' children in: this tree's catalogue
 	// and evaluator.
