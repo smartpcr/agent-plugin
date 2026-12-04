@@ -67,7 +67,8 @@ Not recorded yet. The guarded run record gives the source commit and the `dsh` b
 ### Exact tests and commands
 - `go -C src/harness test -race -cover ./internal/host/telemetry/otlplog/` (35.5, TC-22).
 - `go -C src/harness test -race -cover ./internal/human/feedback/` (35.6).
-- Batch 35.7, per lane (not run yet): `harness-gate guarded --lane wsl --batch 35.7 --evidence <record>` and`n  `harness-gate guarded --lane windows --batch 35.7 --evidence <record>` (tools module, `GOWORK=off`).
+- Batch 35.7, per lane (not run yet): `harness-gate guarded --lane wsl --batch 35.7 --evidence <record>` and
+  `harness-gate guarded --lane windows --batch 35.7 --evidence <record>` (tools module, `GOWORK=off`).
 
 ### Run identifiers
 None yet.
