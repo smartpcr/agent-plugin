@@ -3,52 +3,50 @@
 package e2e
 
 // Stage 7.4 (DH-S-39 steps 39.16-39.20): the connector, plugin, Office, ACP and
-// Python wheel rows. Live mode (the scenario's operator inputs are set)
-// preflights the service and runs the impl's row runners in a child
-// `go test -tags scenario`, recording each row from DSH_SCENARIO_REPORT. Stand-in
-// mode proves the wiring, that the rows are required-fail (never skip) without
-// inputs, and the product behaviour each row stands on against a local stand-in.
+// Python wheel rows. Each Given is the service's TEC-3 preflight
+// (evidence/DH-S-39.md, "Preflight"); each When runs the impl's row runners
+// (internal/testkit/scenarios, tag scenario) in a child go test under
+// DSH_REQUIRE_SCENARIOS and reads the rows they report; each Then asserts the
+// rows record pass. A service that fails its preflight records its rows
+// `fail (preflight: <service>)` and starts no scenario body, exactly as the
+// acceptance runner does: there is no stand-in, so without the operator's
+// services this suite fails, which is the stage's true state.
 
 import (
-	"archive/zip"
 	"bufio"
-	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/cucumber/godog"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/version"
 )
 
 const (
 	cpoScenariosPkg = "./internal/testkit/scenarios/"
 	cpoVersion      = "v0.4.0-rc.1"
-	cpoStandInPass  = "pass (stand-in: "
+	cpoGrace        = 5 * time.Second
+	cpoProbeTimeout = 2 * time.Minute
 )
 
 // cpoRunners maps each row to its runner in the impl's scenario package.
@@ -70,32 +68,26 @@ var cpoRunners = map[string]string{
 	"DH-E-PYSDK-3":   "TestKilledHostAndClientLeaveHonestSession",
 }
 
-// cpoService describes one acceptance scenario's backing service.
-type cpoService struct {
-	name   string
-	rows   []string
-	units  []string // the impl's unit tests for the scenario's helpers
-	liveOn []string // any of these set means the operator provided the service
-	onOS   map[string][]string
+// cpoRowOS is the lanes of a row that does not run on every one (its runner's
+// scenario.Needs.OS); a row of another lane is that lane's evidence.
+var cpoRowOS = map[string][]string{
+	"DH-E-MEDIA-1": {"linux"}, "DH-E-MEDIA-2": {"windows"}, "DH-E-MEDIA-3": {"linux", "windows"},
+	"DH-E-PYSDK-1": {"linux", "windows"}, "DH-E-PYSDK-2": {"linux", "windows"}, "DH-E-PYSDK-3": {"linux", "windows"},
 }
 
-var cpoServices = map[string]cpoService{
-	"mcp": {name: "mcp-servers",
-		rows:   []string{"DH-E-CONNECT-1", "DH-E-CONNECT-5", "DH-E-CONNECT-6", "DH-E-CONNECT-7", "DH-E-EXT-1", "DH-E-EXT-2", "DH-E-EXT-4"},
-		units:  []string{"TestConnectKeyEnvHidesAmbientKey", "TestConnectDecodeReadsToolResultText", "TestConnectPendingSkipsEarlierAndDecided"},
-		liveOn: []string{"DSH_SCENARIO_CONNECT_ROUTE", "DSH_SCENARIO_EXT_LAYER"}},
-	"office": {name: "libreoffice",
-		rows:   []string{"DH-E-MEDIA-1", "DH-E-MEDIA-2", "DH-E-MEDIA-3"},
-		liveOn: []string{"DSH_SCENARIO_MEDIA_LAYER"},
-		onOS:   map[string][]string{"linux": {"DH-E-MEDIA-1", "DH-E-MEDIA-3"}, "windows": {"DH-E-MEDIA-2", "DH-E-MEDIA-3"}}},
-	"wheel": {name: "clean-vm",
-		rows:   []string{"DH-E-PYSDK-1", "DH-E-PYSDK-2", "DH-E-PYSDK-3"},
-		units:  []string{"TestPysdkReadinessNeedsRunningChild", "TestPysdkBoundsAndReapsDriver", "TestPysdkTeardownRunsInScenarioLifecycle"},
-		liveOn: []string{"DSH_SCENARIO_PYSDK_RELEASE"}},
-	"acp": {name: "acp-client",
-		rows:   []string{"DH-E-SDK-3", "DH-E-ACPSDK-1"},
-		units:  []string{"TestACPActiveNeedsAgentUpdate"},
-		liveOn: []string{"DSH_SCENARIO_ACP_LAYER", "DSH_SCENARIO_ACPSDK1_CLIENT"}},
+func cpoOnLane(row string) bool {
+	lanes, ok := cpoRowOS[row]
+	return !ok || slices.Contains(lanes, runtime.GOOS)
+}
+
+var cpoServices = map[string]struct {
+	name string
+	rows []string
+}{
+	"mcp":    {"mcp-servers", []string{"DH-E-CONNECT-1", "DH-E-CONNECT-5", "DH-E-CONNECT-6", "DH-E-CONNECT-7", "DH-E-EXT-1", "DH-E-EXT-2", "DH-E-EXT-4"}},
+	"office": {"libreoffice", []string{"DH-E-MEDIA-1", "DH-E-MEDIA-2", "DH-E-MEDIA-3"}},
+	"wheel":  {"clean-vm", []string{"DH-E-PYSDK-1", "DH-E-PYSDK-2", "DH-E-PYSDK-3"}},
+	"acp":    {"acp-client", []string{"DH-E-SDK-3", "DH-E-ACPSDK-1"}},
 }
 
 var (
@@ -114,35 +106,8 @@ func cpoExe(name string) string {
 	return name
 }
 
-func cpoPython() string {
-	if runtime.GOOS == "windows" {
-		return "python"
-	}
-	return "python3"
-}
-
-// cpoGoBuild builds pkg (relative to src/harness) into dir.
-func cpoGoBuild(pkg, out string, extra ...string) error {
-	args := append([]string{"build", "-trimpath", "-o", out}, extra...)
-	cmd := exec.Command("go", append(args, pkg)...)
-	cmd.Dir = cpoHarnessDir()
-	cmd.Env = append(cpoChildEnv(), "CGO_ENABLED=0")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("go build %s: %v\n%s", pkg, err, out)
-	}
-	return nil
-}
-
-func cpoBuildDsh() (string, error) {
-	cpoDshOnce.Do(func() {
-		cpoDsh = filepath.Join(cpoTmp, "bin", cpoExe("dsh"))
-		cpoDshErr = cpoGoBuild("./cmd/dsh", cpoDsh, "-ldflags", "-s -w -X main.version="+cpoVersion)
-	})
-	return cpoDsh, cpoDshErr
-}
-
-// cpoChildEnv is the environment for child processes without the knobs that
-// would change what the child go test builds or requires.
+// cpoChildEnv is this environment without the knobs that would change what a
+// child go test builds, requires or where it reports.
 func cpoChildEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -156,39 +121,77 @@ func cpoChildEnv() []string {
 	return env
 }
 
-// cpoStripInputs removes every operator input so the runners see none.
-func cpoStripInputs(env []string) []string {
-	var out []string
-	for _, kv := range env {
+// cpoWithoutInputs is env without any operator input, so no scenario body can start.
+func cpoWithoutInputs(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, "DSH_SCENARIO_") || strings.HasPrefix(k, "DSH_CLEAN_VM_") || k == "DSH_OWNER_RUNTIME_KEY" {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
+		return strings.HasPrefix(k, "DSH_SCENARIO_") || strings.HasPrefix(k, "DSH_CLEAN_VM_") || k == "DSH_OWNER_RUNTIME_KEY"
+	})
 }
 
-// cpoGoTest runs tests of the impl's scenario package; it returns the report rows.
-func cpoGoTest(env []string, tests []string, required []string) ([]scenario.Row, string, error) {
+// cpoGoBuild builds pkg in dir into out.
+func cpoGoBuild(dir, pkg, out string, extra ...string) error {
+	cmd := exec.Command("go", append(append([]string{"build", "-trimpath", "-o", out}, extra...), pkg)...)
+	cmd.Dir = dir
+	cmd.Env = append(cpoChildEnv(), "CGO_ENABLED=0")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("go build %s: %v\n%s", pkg, err, b)
+	}
+	return nil
+}
+
+// cpoBuildDsh builds dsh at a stable path: go build leaves an up-to-date binary
+// untouched, so the child go test's cache, which keys on DSH_BIN and the file it
+// names, stays valid between runs of an unchanged tree.
+func cpoBuildDsh() (string, error) {
+	cpoDshOnce.Do(func() {
+		cpoDsh = filepath.Join(os.TempDir(), "dsh-e2e-stage74", cpoExe("dsh"))
+		cpoDshErr = cpoGoBuild(cpoHarnessDir(), "./cmd/dsh", cpoDsh, "-ldflags", "-s -w -X main.version="+cpoVersion)
+	})
+	return cpoDsh, cpoDshErr
+}
+
+var cpoReportLine = regexp.MustCompile(`(?m)scenario report .*?: (\{"kind":"scenario".*\})\s*$`)
+
+// cpoGoTest runs the runners under DSH_REQUIRE_SCENARIOS=required, without
+// -count=1 (the policy's test-cache workflow). The rows are read from the
+// verbose output, which a cached run replays, so a cache hit reports the same
+// rows as the run it replays.
+func cpoGoTest(env, tests, required []string) (map[string]scenario.Row, string, error) {
 	dsh, err := cpoBuildDsh()
 	if err != nil {
 		return nil, "", err
 	}
-	report := filepath.Join(cpoTmp, fmt.Sprintf("report-%d.jsonl", time.Now().UnixNano()))
-	cmd := exec.Command("go", "test", "-tags", "scenario", "-count=1", "-timeout", "4h", "-run", "^("+strings.Join(tests, "|")+")$", cpoScenariosPkg)
+	cmd := exec.Command("go", "test", "-tags", "scenario", "-v", "-timeout", "4h", "-run", "^("+strings.Join(tests, "|")+")$", cpoScenariosPkg)
 	cmd.Dir = cpoHarnessDir()
-	cmd.Env = append(env, "DSH_BIN="+dsh, "DSH_SCENARIO_REPORT="+report, "DSH_REQUIRE_SCENARIOS="+strings.Join(required, ","))
-	out, runErr := cmd.CombinedOutput()
-	var rows []scenario.Row
-	if f, err := os.Open(report); err == nil {
-		rows, err = scenario.ReadReport(f)
-		f.Close()
-		if err != nil {
-			return nil, string(out), err
+	cmd.Env = append(env, "DSH_BIN="+dsh, "DSH_REQUIRE_SCENARIOS="+strings.Join(required, ","))
+	b, runErr := cmd.CombinedOutput()
+	out := string(b)
+	rows := map[string]scenario.Row{}
+	for _, m := range cpoReportLine.FindAllStringSubmatch(out, -1) {
+		var r scenario.Row
+		if err := json.Unmarshal([]byte(m[1]), &r); err != nil {
+			return nil, out, fmt.Errorf("report line %s: %w", m[1], err)
 		}
+		rows[r.ID] = r
 	}
-	return rows, string(out), runErr
+	return rows, out, runErr
+}
+
+// cpoFailure is the runner's own failure text in out, bounded.
+func cpoFailure(out, runner string) string {
+	i := strings.Index(out, "--- FAIL: "+runner+" ")
+	if i < 0 {
+		return "no failure output"
+	}
+	s := out[i:]
+	if j := strings.Index(s[1:], "\n--- "); j > 0 {
+		s = s[:j+1]
+	}
+	if len(s) > 2000 {
+		s = s[:2000] + "..."
+	}
+	return strings.TrimSpace(s)
 }
 
 // cpoWiring checks the //dsh:scenario directive above each row's runner and
@@ -217,8 +220,7 @@ func cpoWiring(rows []string) error {
 		src.WriteString(strings.ReplaceAll(string(b), "\r\n", "\n"))
 	}
 	for _, row := range rows {
-		want := "//dsh:scenario " + row + "\nfunc " + cpoRunners[row] + "(t *testing.T) {"
-		if !strings.Contains(src.String(), want) {
+		if want := "//dsh:scenario " + row + "\nfunc " + cpoRunners[row] + "(t *testing.T) {"; !strings.Contains(src.String(), want) {
 			return fmt.Errorf("%s: no %q in the scenario package", row, want)
 		}
 		if !strings.Contains(section, "    - id: "+row+"\n") {
@@ -228,509 +230,467 @@ func cpoWiring(rows []string) error {
 	return nil
 }
 
+// ---- stdio preflight helpers (acceptance.SplitCommandLines / StartStdio) ----
+
+// cpoSplit splits ";"-separated command lines; double quotes keep an argument whole.
+func cpoSplit(s string) ([][]string, error) {
+	var out [][]string
+	var cur []string
+	var b strings.Builder
+	inQ, has := false, false
+	flush := func() {
+		if has {
+			cur, has = append(cur, b.String()), false
+			b.Reset()
+		}
+	}
+	for _, r := range s {
+		switch {
+		case r == '"':
+			inQ, has = !inQ, true
+		case inQ:
+			b.WriteRune(r)
+		case r == ';':
+			flush()
+			if len(cur) > 0 {
+				out, cur = append(out, cur), nil
+			}
+		case unicode.IsSpace(r):
+			flush()
+		default:
+			b.WriteRune(r)
+			has = true
+		}
+	}
+	if inQ {
+		return nil, errors.New("an unclosed double quote")
+	}
+	if flush(); len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out, nil
+}
+
+type cpoProc struct {
+	cmd   *exec.Cmd
+	in    io.WriteCloser
+	lines chan string
+}
+
+func cpoStart(argv []string) (*cpoProc, error) {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &cpoProc{cmd: cmd, in: in, lines: make(chan string, 64)}
+	go func() {
+		defer close(p.lines)
+		sc := bufio.NewScanner(out)
+		sc.Buffer(make([]byte, 64<<10), 16<<20)
+		for sc.Scan() {
+			p.lines <- sc.Text()
+		}
+	}()
+	return p, nil
+}
+
+func (p *cpoProc) send(line string) error { _, err := io.WriteString(p.in, line+"\n"); return err }
+
+// result is the result of the response to request id.
+func (p *cpoProc) result(id int, d time.Duration) (map[string]any, error) {
+	timeout := time.After(d)
+	for {
+		select {
+		case l, ok := <-p.lines:
+			if !ok {
+				return nil, fmt.Errorf("closed its output before answering request %d", id)
+			}
+			var m struct {
+				ID     json.RawMessage `json:"id"`
+				Result map[string]any  `json:"result"`
+				Error  any             `json:"error"`
+			}
+			if json.Unmarshal([]byte(l), &m) != nil || string(m.ID) != strconv.Itoa(id) {
+				continue
+			}
+			if m.Error != nil {
+				return nil, fmt.Errorf("request %d answered an error: %v", id, m.Error)
+			}
+			return m.Result, nil
+		case <-timeout:
+			return nil, fmt.Errorf("no response to request %d within %s", id, d)
+		}
+	}
+}
+
+// close closes the input and needs exit 0 within grace; the process is reaped
+// on every path.
+func (p *cpoProc) close(grace time.Duration) error {
+	_ = p.in.Close()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	for open := true; open; {
+		select {
+		case _, open = <-p.lines:
+		case <-timer.C:
+			_ = p.cmd.Process.Kill()
+			_ = p.cmd.Wait()
+			return fmt.Errorf("did not exit within %s of its input closing", grace)
+		}
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- p.cmd.Wait() }()
+	select {
+	case err := <-errc:
+		return err
+	case <-timer.C:
+		_ = p.cmd.Process.Kill()
+		return fmt.Errorf("did not exit within %s of its input closing: %v", grace, <-errc)
+	}
+}
+
+// ---- Givens: the TEC-3 preflights ----
+
 type cpoState struct {
-	svc     cpoService
-	live    bool
+	key     string
+	pre     string // the service's failed preflight; empty when it passed
 	results map[string]string
-	pids    []int    // stand-in soffice processes
-	record  string   // wheel record file
-	wheels  []string // wheel paths the record must list
+	soffice map[int]bool      // soffice processes before the scenario
+	tag     string            // the draft release's tag
+	wheels  map[string]string // wheel file -> SHA-256 verified against SHA256SUMS
 }
 
-func (s *cpoState) use(key string) {
-	s.svc = cpoServices[key]
-	s.results = map[string]string{}
-	for _, k := range s.svc.liveOn {
-		s.live = s.live || os.Getenv(k) != ""
+func (s *cpoState) use(key string, preflight func() error) {
+	s.key, s.results = key, map[string]string{}
+	if err := preflight(); err != nil {
+		s.pre = "preflight: " + cpoServices[key].name + ": " + err.Error()
 	}
 }
 
-func (s *cpoState) failAll(why string) {
-	for _, r := range s.svc.rows {
-		s.results[r] = "fail (" + why + ")"
-	}
-}
-
-// ---- Givens: preflight (live) or stand-in (no operator inputs) ----
-
-func (s *cpoState) mcpAndPlugin(ctx context.Context) error {
-	s.use("mcp")
-	if s.live {
-		if _, err := exec.LookPath(cpoPython()); err != nil {
-			s.failAll("preflight: python-runtime: " + err.Error())
+// cpoPip is the python-runtime preflight: python3 (else python) -m pip --version.
+func cpoPip() error {
+	for _, py := range []string{"python3", "python"} {
+		if _, err := exec.LookPath(py); err != nil {
+			continue
+		}
+		out, err := exec.Command(py, "-m", "pip", "--version").Output()
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if err == nil && strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), "pip ") {
 			return nil
 		}
-		var in struct {
-			Command string   `json:"command"`
-			Args    []string `json:"args"`
-		}
-		if raw := os.Getenv("DSH_SCENARIO_EXT4_MCP"); raw != "" {
-			if err := json.Unmarshal([]byte(raw), &in); err != nil || in.Command == "" {
-				s.failAll("preflight: mcp-servers: DSH_SCENARIO_EXT4_MCP has no command")
-				return nil
-			}
-			if n, err := cpoFleetTools(ctx, append([]string{in.Command}, in.Args...)); err != nil || n == 0 {
-				s.failAll(fmt.Sprintf("preflight: mcp-servers: %d tools, %v", n, err))
-			}
-		}
-		return nil
 	}
-	stub := filepath.Join(cpoTmp, "bin", cpoExe("stub-mcp"))
-	if err := cpoGoBuild(stubmcp.Package, stub); err != nil {
-		return err
-	}
-	if n, err := cpoFleetTools(ctx, []string{stub}); err != nil || n == 0 {
-		return fmt.Errorf("stand-in MCP server listed %d tools: %v", n, err)
-	}
-	return cpoPluginStandIn()
+	return errors.New("python-runtime: neither python3 nor python answers `-m pip --version`")
 }
 
-// cpoFleetTools starts argv as a stdio MCP server in the product fleet, lists
-// its tools, calls echo when offered, and closes it.
-func cpoFleetTools(ctx context.Context, argv []string) (int, error) {
-	f := fleet.New(fleet.Options{Version: "e2e"})
-	defer f.Close(context.Background())
-	c, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	if err := f.Add(c, fleet.Entry{Name: "probe", Argv: argv, Launch: sandbox.Trusted("e2e: operator or stand-in MCP server")}); err != nil {
-		return 0, err
-	}
-	if st, _ := f.Status("probe"); st.State != fleet.Connected {
-		return 0, fmt.Errorf("state %s", st.State)
-	}
-	tools := f.Tools("probe")
-	for _, t := range tools {
-		if t.Name == "echo" {
-			r, err := f.Call(c, "probe", "echo", json.RawMessage(`{"text":"stage 7.4"}`))
-			if err != nil || r.IsError || len(r.Blocks) == 0 || r.Blocks[0].Text != "stage 7.4" {
-				return 0, fmt.Errorf("echo = %+v, %v", r, err)
-			}
-		}
-	}
-	return len(tools), nil
-}
-
-// cpoPluginStandIn lays out the impl's own test plugin (extPluginPy), checks
-// `dsh plugin inspect` and the digest refusal of `dsh plugin add`, then speaks
-// the plugin protocol to it: initialize, tools/list, a call, and a crash.
-func cpoPluginStandIn() error {
-	src, err := os.ReadFile(filepath.Join(cpoHarnessDir(), "internal", "testkit", "scenarios", "ext_plugin_scenario_test.go"))
-	if err != nil {
-		return err
-	}
-	m := regexp.MustCompile("(?s)const extPluginPy = `(.*?)`").FindSubmatch(src)
-	if m == nil {
-		return fmt.Errorf("the test plugin extPluginPy is gone from ext_plugin_scenario_test.go")
-	}
-	dir, ctl := filepath.Join(cpoTmp, "plugin", "ext1"), filepath.Join(cpoTmp, "plugin", "ext1.mode")
-	manifest, _ := json.Marshal(map[string]any{"manifest": 1, "name": "ext1", "version": "1.0.0", "protocol": "plugin", "protocolVersions": []int{1},
-		"run": map[string]any{"command": cpoPython(), "args": []string{"plugin.py", "ext1", ctl}}, "capabilities": []map[string]any{{"name": "tools.offer", "reason": "e2e"}}})
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	for p, b := range map[string][]byte{filepath.Join(dir, "plugin.py"): m[1], filepath.Join(dir, "dsh-plugin.json"): manifest, ctl: nil} {
-		if err := os.WriteFile(p, b, 0o644); err != nil {
-			return err
-		}
-	}
-	dsh, err := cpoBuildDsh()
-	if err != nil {
-		return err
-	}
-	home := filepath.Join(cpoTmp, "plugin-home")
-	out, err := exec.Command(dsh, "--home", home, "plugin", "inspect", dir).CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "ext1 1.0.0 (plugin)") || !strings.Contains(string(out), "requests tools.offer") {
-		return fmt.Errorf("dsh plugin inspect: %v\n%s", err, out)
-	}
-	digest := regexp.MustCompile(`digest (sha256:[0-9a-f]{64})`).FindStringSubmatch(string(out))
-	if digest == nil {
-		return fmt.Errorf("dsh plugin inspect printed no digest:\n%s", out)
-	}
-	bad := "sha256:" + strings.Repeat("0", 64)
-	out, err = exec.Command(dsh, "--home", home, "plugin", "add", "--profile", "headless", "--digest", bad, dir).CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "it is now "+digest[1]) {
-		return fmt.Errorf("dsh plugin add with a stale digest was not refused: %v\n%s", err, out)
-	}
-	return cpoDrivePlugin(dir, ctl)
-}
-
-func cpoDrivePlugin(dir, ctl string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, cpoPython(), "plugin.py", "ext1", ctl)
-	cmd.Dir = dir
-	stdin, _ := cmd.StdinPipe()
-	stdout, _ := cmd.StdoutPipe()
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	rd := bufio.NewReader(stdout)
-	call := func(id int, method string, params any) (map[string]any, error) {
-		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-		if _, err := stdin.Write(append(b, '\n')); err != nil {
-			return nil, err
-		}
-		line, err := rd.ReadBytes('\n')
+// mcpServers: each DSH_MCP_SERVERS command line answers initialize, takes
+// notifications/initialized, lists at least one tool and exits 0 once its input
+// closes; EXT also needs the python runtime its test plugin runs on.
+func (s *cpoState) mcpServers() error {
+	s.use("mcp", func() error {
+		lines, err := cpoSplit(os.Getenv("DSH_MCP_SERVERS"))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", method, err)
+			return fmt.Errorf("DSH_MCP_SERVERS: %v", err)
 		}
-		var r map[string]any
-		return r, json.Unmarshal(line, &r)
-	}
-	r, err := call(1, "initialize", map[string]any{"protocolVersion": 1, "stateDir": dir})
-	if err != nil || fmt.Sprint(r["result"]) != "map[name:ext1 protocolVersion:1 version:1.0.0]" {
-		return fmt.Errorf("plugin initialize = %v, %v", r, err)
-	}
-	r, err = call(2, "tools/list", map[string]any{})
-	if err != nil || strings.Count(fmt.Sprint(r["result"]), "name:") != 3 {
-		return fmt.Errorf("plugin tools/list = %v, %v", r, err)
-	}
-	r, err = call(3, "tools/call", map[string]any{"name": "greet", "arguments": map[string]any{}})
-	if err != nil || !strings.Contains(fmt.Sprint(r["result"]), "greeting from ext1") {
-		return fmt.Errorf("plugin greet = %v, %v", r, err)
-	}
-	// EXT-2's crash fault: the plugin dies, the host (this process) does not.
-	if err := os.WriteFile(ctl, []byte("crash"), 0o644); err != nil {
-		return err
-	}
-	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}})
-	_, _ = stdin.Write(append(b, '\n'))
-	err = cmd.Wait()
-	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 3 {
-		return fmt.Errorf("crash-mode plugin exit = %v, want exit status 3", err)
-	}
+		if len(lines) == 0 {
+			return errors.New("DSH_MCP_SERVERS lists no MCP server: E5 lists the installed servers' stdio command lines")
+		}
+		for _, argv := range lines {
+			if err := cpoMCPServer(argv); err != nil {
+				return fmt.Errorf("MCP server %s: %v", argv[0], err)
+			}
+		}
+		return cpoPip()
+	})
 	return nil
 }
 
-func (s *cpoState) libreOffice(ctx context.Context) error {
-	s.use("office")
-	if s.live {
-		path := "soffice"
-		if runtime.GOOS == "windows" && os.Getenv("DSH_SCENARIO_MEDIA2_SOFFICE") != "" {
-			path = os.Getenv("DSH_SCENARIO_MEDIA2_SOFFICE")
+func cpoMCPServer(argv []string) error {
+	p, err := cpoStart(argv)
+	if err != nil {
+		return fmt.Errorf("did not start: %v", err)
+	}
+	defer func() { _ = p.cmd.Process.Kill() }()
+	if err := p.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"dsh-e2e-preflight","version":"1"}}}`); err != nil {
+		return err
+	}
+	init, err := p.result(1, cpoProbeTimeout)
+	if err != nil {
+		return fmt.Errorf("initialize: %v", err)
+	}
+	if _, ok := init["protocolVersion"]; !ok {
+		return errors.New("initialize answered no protocolVersion")
+	}
+	if err := p.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`); err != nil {
+		return err
+	}
+	if err := p.send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); err != nil {
+		return err
+	}
+	list, err := p.result(2, cpoProbeTimeout)
+	if err != nil {
+		return fmt.Errorf("tools/list: %v", err)
+	}
+	if tools, _ := list["tools"].([]any); len(tools) == 0 {
+		return errors.New("listed no tools")
+	}
+	return p.close(cpoGrace)
+}
+
+// libreOffice: `soffice --version` (DSH_SOFFICE, else PATH; MEDIA-2's input on
+// Windows) prints a LibreOffice release at or above the product's minimum.
+func (s *cpoState) libreOffice() error {
+	s.soffice = cpoSofficePIDs()
+	s.use("office", func() error {
+		path := cmp.Or(os.Getenv("DSH_SOFFICE"), os.Getenv("DSH_SCENARIO_MEDIA2_SOFFICE"))
+		if path == "" {
+			found, err := exec.LookPath("soffice")
+			if err != nil {
+				return errors.New("soffice is not on PATH and DSH_SOFFICE is not set (E4: operator-installed LibreOffice)")
+			}
+			path = found
 		}
 		out, err := exec.Command(path, "--version").CombinedOutput()
-		v := regexp.MustCompile(`LibreOffice (\d+)\.`).FindStringSubmatch(string(out))
-		if err != nil || v == nil {
-			s.failAll(fmt.Sprintf("preflight: libreoffice: %s --version: %v %s", path, err, out))
-		} else if major, _ := strconv.Atoi(v[1]); major < 7 {
-			s.failAll("preflight: libreoffice: " + strings.TrimSpace(string(out)) + " is below the minimum 7.0")
+		if err != nil {
+			return fmt.Errorf("`%s --version`: %v", path, err)
 		}
-		return nil
-	}
-	fake := filepath.Join(cpoTmp, "bin", cpoExe("soffice"))
-	if err := cpoGoBuild(fakesoffice.Package, fake); err != nil {
-		return err
-	}
-	in := filepath.Join(cpoTmp, "office", "in.docx")
-	if err := os.MkdirAll(filepath.Dir(in), 0o755); err != nil {
-		return err
-	}
-	var b bytes.Buffer
-	zw := zip.NewWriter(&b)
-	w, _ := zw.Create("word/document.xml")
-	_, _ = w.Write([]byte("<w:document/>"))
-	_ = zw.Close()
-	if err := os.WriteFile(in, b.Bytes(), 0o600); err != nil {
-		return err
-	}
-	// MEDIA-1/2: probe and convert; MEDIA-3: a hung soffice is killed at the timeout.
-	for i, fo := range []fakesoffice.Options{{}, {Sleep: time.Minute}} {
-		fo.Record = filepath.Join(cpoTmp, "office", fmt.Sprintf("record-%d", i))
-		e, err := soffice.New(soffice.Options{
-			Config: soffice.Config{Path: fake}, Env: subprocess.Env(append(os.Environ(), fo.Env()...)), Locations: []string{},
-			Home: filepath.Join(cpoTmp, "office", fmt.Sprintf("home-%d", i)), Timeout: 5 * time.Second,
-			Plan: soffice.SandboxPlanner(&sandboxtest.Resolver{UnconfinedKinds: []string{soffice.HelperKind}}, nil, soffice.ConfinementOff),
-		})
+		got, err := soffice.ParseVersion(string(out))
 		if err != nil {
 			return err
 		}
-		st := e.Probe(ctx)
-		if st.State != office.StateAvailable || st.Engine.Version != "24.2.0" {
-			e.Close()
-			return fmt.Errorf("probe = %+v, want the stand-in available at 24.2.0 (minimum %s)", st, soffice.DefaultMinVersion)
+		if min, _ := version.Parse(soffice.DefaultMinVersion); got.Compare(min) < 0 {
+			return fmt.Errorf("LibreOffice %v is below the minimum %s", got, soffice.DefaultMinVersion)
 		}
-		out := filepath.Join(cpoTmp, "office", fmt.Sprintf("out-%d.pdf", i))
-		start := time.Now()
-		err = e.ToPDF(ctx, in, out)
-		e.Close()
-		if fo.Sleep == 0 {
-			if got, rerr := os.ReadFile(out); err != nil || rerr != nil || string(got) != fakesoffice.PDF {
-				return fmt.Errorf("ToPDF = %v; output %q %v", err, got, rerr)
-			}
-		} else if err == nil || time.Since(start) > 45*time.Second {
-			return fmt.Errorf("a hung soffice was not stopped at the timeout: %v after %s", err, time.Since(start))
-		}
-		data, _ := os.ReadFile(fo.Record)
-		for _, m := range regexp.MustCompile(`(?m)^start (\d+)`).FindAllStringSubmatch(string(data), -1) {
-			pid, _ := strconv.Atoi(m[1])
-			s.pids = append(s.pids, pid)
-		}
-	}
-	if len(s.pids) < 4 {
-		return fmt.Errorf("the stand-in recorded %d soffice starts, want probe and run for both engines", len(s.pids))
-	}
+		return nil
+	})
 	return nil
 }
 
-func (s *cpoState) wheelOnRelease() error {
-	s.use("wheel")
-	if s.live {
-		for _, p := range []string{"gh", "ssh", "scp"} {
-			if _, err := exec.LookPath(p); err != nil {
-				s.failAll("preflight: clean-vm: " + p + " is not on PATH")
-				return nil
-			}
+// cpoSofficePIDs lists the running soffice processes.
+func cpoSofficePIDs() map[int]bool {
+	pids := map[int]bool{}
+	if runtime.GOOS == "windows" {
+		out, _ := exec.Command("tasklist", "/FO", "CSV", "/NH").Output()
+		for _, m := range regexp.MustCompile(`(?im)^"soffice(?:\.bin|\.exe|\.com)?","(\d+)"`).FindAllStringSubmatch(string(out), -1) {
+			pid, _ := strconv.Atoi(m[1])
+			pids[pid] = true
 		}
-		if os.Getenv("DSH_CLEAN_VM_WSL") == "" && os.Getenv("DSH_CLEAN_VM_WIN") == "" {
-			s.failAll("preflight: clean-vm: neither DSH_CLEAN_VM_WSL nor DSH_CLEAN_VM_WIN is set")
-		}
-		s.record = os.Getenv("DSH_SCENARIO_PYSDK_RECORD")
-		return nil
+		return pids
 	}
-	dsh, err := cpoBuildDsh()
-	if err != nil {
+	out, _ := exec.Command("ps", "-eo", "pid=,comm=").Output()
+	for _, m := range regexp.MustCompile(`(?m)^\s*(\d+)\s+soffice(?:\.bin)?\s*$`).FindAllStringSubmatch(string(out), -1) {
+		pid, _ := strconv.Atoi(m[1])
+		pids[pid] = true
+	}
+	return pids
+}
+
+// wheelOnRelease: python-runtime and clean-vm preflights, then the draft
+// release's wheels and SHA256SUMS fetched and every wheel verified.
+func (s *cpoState) wheelOnRelease(ctx context.Context) error {
+	s.use("wheel", func() error {
+		if err := cpoPip(); err != nil {
+			return err
+		}
+		if err := cpoCleanVM(ctx); err != nil {
+			return err
+		}
+		return s.fetchRelease(ctx)
+	})
+	return nil
+}
+
+// cpoCleanVM reaches this lane's clean VM over SSH: python answers
+// `-m pip --version` and its shell finds no go (acceptance.goOnVM).
+func cpoCleanVM(ctx context.Context) error {
+	env := map[string]string{"linux": "DSH_CLEAN_VM_WSL", "windows": "DSH_CLEAN_VM_WIN"}[runtime.GOOS]
+	alias := strings.TrimSpace(os.Getenv(env))
+	if env == "" || alias == "" {
+		return fmt.Errorf("%s is not set: E7 names this lane's clean VM's OpenSSH alias", cmp.Or(env, "the clean VM of "+runtime.GOOS))
+	}
+	for _, p := range []string{"gh", "ssh", "scp"} {
+		if _, err := exec.LookPath(p); err != nil {
+			return fmt.Errorf("%s is not on PATH", p)
+		}
+	}
+	remote := func(args ...string) (string, int, error) {
+		c, cancel := context.WithTimeout(ctx, cpoProbeTimeout)
+		defer cancel()
+		out, err := exec.CommandContext(c, "ssh", append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias}, args...)...).Output()
+		code := 0
+		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
+			code, err = ee.ExitCode(), nil
+		}
+		if err == nil && code == 255 {
+			err = fmt.Errorf("ssh to %s failed", alias)
+		}
+		return strings.TrimSpace(string(out)), code, err
+	}
+	pip := false
+	for _, py := range []string{"python3", "python"} {
+		out, code, err := remote(py, "-m", "pip", "--version")
+		if err != nil {
+			return err
+		}
+		if pip = code == 0 && strings.HasPrefix(out, "pip "); pip {
+			break
+		}
+	}
+	if !pip {
+		return fmt.Errorf("clean VM %s: neither python3 nor python answers `-m pip --version`", alias)
+	}
+	if runtime.GOOS == "windows" {
+		out, code, err := remote("where.exe", "go")
+		if err == nil && code != 1 {
+			err = fmt.Errorf("clean VM %s: `where.exe go` exited %d (%s): go is reachable or the search failed", alias, code, out)
+		}
 		return err
+	}
+	out, code, err := remote("command", "-v", "go")
+	if err == nil && !((code == 1 || code == 127) && out == "") {
+		err = fmt.Errorf("clean VM %s: `command -v go` exited %d (%s): go is reachable or the search failed", alias, code, out)
+	}
+	return err
+}
+
+func cpoSHA(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// fetchRelease downloads the wheels and SHA256SUMS of DSH_SCENARIO_PYSDK_RELEASE
+// and keeps each wheel's verified SHA-256 for the record check.
+func (s *cpoState) fetchRelease(ctx context.Context) error {
+	var rel struct{ Repo, Tag string }
+	if err := json.Unmarshal([]byte(os.Getenv("DSH_SCENARIO_PYSDK_RELEASE")), &rel); err != nil || rel.Repo == "" || rel.Tag == "" {
+		return fmt.Errorf("DSH_SCENARIO_PYSDK_RELEASE is not {repo, tag}: %v", err)
 	}
 	dir := filepath.Join(cpoTmp, "release")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	out, err := exec.CommandContext(ctx, "gh", "release", "download", rel.Tag, "--repo", rel.Repo, "--pattern", "*.whl", "--pattern", "SHA256SUMS", "--dir", dir, "--clobber").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("gh release download %s %s: %v\n%s", rel.Repo, rel.Tag, err, out)
 	}
-	var sums strings.Builder
-	for _, name := range []string{runtime.GOOS + "_" + runtime.GOARCH, "any"} {
-		tg, err := pywheel.Lookup(name)
+	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if err != nil {
+		return fmt.Errorf("the draft release has no SHA256SUMS: %v", err)
+	}
+	want := map[string]string{}
+	for _, l := range strings.Split(string(sums), "\n") {
+		if f := strings.Fields(l); len(f) == 2 {
+			want[strings.TrimLeft(f[1], "*./")] = strings.ToLower(f[0])
+		}
+	}
+	wheels, _ := filepath.Glob(filepath.Join(dir, "*.whl"))
+	if len(wheels) == 0 {
+		return fmt.Errorf("the draft release %s carries no wheel", rel.Tag)
+	}
+	s.tag, s.wheels = rel.Tag, map[string]string{}
+	for _, w := range wheels {
+		sum, err := cpoSHA(w)
 		if err != nil {
 			return err
 		}
-		bin := dsh
-		if name == "any" {
-			bin = ""
+		if name := filepath.Base(w); want[name] != sum {
+			return fmt.Errorf("%s has SHA-256 %s, SHA256SUMS says %q", name, sum, want[name])
 		}
-		res, err := pywheel.Write(pywheel.Options{Target: tg, Version: cpoVersion, Binary: bin, Sources: filepath.Join(cpoHarnessDir(), "..", "sdk", "python", "dsh_sdk"), OutDir: dir})
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&sums, "%s  ./%s\n", res.SHA256, filepath.Base(res.Path))
-		s.wheels = append(s.wheels, res.Path)
-	}
-	s.record = filepath.Join(dir, "record.txt")
-	return os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(sums.String()), 0o644)
-}
-
-// cpoCleanPy checks the stand-in release on a "clean machine": no Go reachable,
-// every wheel verified against SHA256SUMS and recorded, the platform wheel
-// installed offline, verify_runtime() and the console dsh answering.
-const cpoCleanPy = `import hashlib, os, shutil, subprocess, sys, venv
-rel, record = sys.argv[1], sys.argv[2]
-assert shutil.which("go") is None, "go is reachable on the clean machine"
-sums = {}
-for l in open(os.path.join(rel, "SHA256SUMS")):
-    h, n = l.split()
-    sums[n.lstrip("*./")] = h
-with open(record, "a") as rec:
-    for n, h in sorted(sums.items()):
-        got = hashlib.sha256(open(os.path.join(rel, n), "rb").read()).hexdigest()
-        assert got == h, "%s: %s != SHA256SUMS %s" % (n, got, h)
-        rec.write("e2e-%s clean-standin %s %s\n" % (sys.argv[3], n, got))
-env_dir = os.path.join(rel, "venv")
-venv.create(env_dir, with_pip=True)
-bindir = os.path.join(env_dir, "Scripts" if os.name == "nt" else "bin")
-py = os.path.join(bindir, "python")
-wheel = [n for n in sums if not n.endswith("-any.whl")][0]
-subprocess.check_call([py, "-m", "pip", "install", "-q", "--no-index", "--no-deps", os.path.join(rel, wheel)])
-print(subprocess.check_output([py, "-c", "import dsh_sdk; rt = dsh_sdk.verify_runtime(); print(rt.version, rt.bundled)"], text=True).strip())
-print(subprocess.check_output([os.path.join(bindir, "dsh"), "--version"], text=True).strip())
-`
-
-func (s *cpoState) cleanMachineStandIn() error {
-	py, err := exec.LookPath(cpoPython())
-	if err != nil {
-		return fmt.Errorf("service:python-runtime preflight: %w", err)
-	}
-	script := filepath.Join(cpoTmp, "clean.py")
-	if err := os.WriteFile(script, []byte(cpoCleanPy), 0o644); err != nil {
-		return err
-	}
-	var env []string
-	for _, kv := range cpoStripInputs(cpoChildEnv()) {
-		k, v, _ := strings.Cut(kv, "=")
-		switch strings.ToUpper(k) {
-		case "GOROOT", "GOPATH", "GOBIN", "PYTHONPATH", "VIRTUAL_ENV":
-			continue
-		case "PATH":
-			var keep []string
-			for _, d := range filepath.SplitList(v) {
-				if _, err := os.Stat(filepath.Join(d, cpoExe("go"))); err != nil {
-					keep = append(keep, d)
-				}
-			}
-			kv = k + "=" + strings.Join(keep, string(os.PathListSeparator))
-		}
-		env = append(env, kv)
-	}
-	cmd := exec.Command(py, script, filepath.Dir(s.record), s.record, cpoVersion)
-	cmd.Env = append(env, "PIP_DISABLE_PIP_VERSION_CHECK=1", "PYTHONDONTWRITEBYTECODE=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("clean-machine stand-in: %v\n%s", err, out)
-	}
-	want := strings.TrimPrefix(cpoVersion, "v") + " True"
-	if !strings.Contains(string(out), want) || !strings.Contains(string(out), "dsh "+cpoVersion+" (") {
-		return fmt.Errorf("clean-machine stand-in printed %q, want verify_runtime %q and the console dsh %s", out, want, cpoVersion)
+		s.wheels[filepath.Base(w)] = sum
 	}
 	return nil
 }
 
-// cpoACPPy is an ACP client independent of the repository's Go wrapper.
-const cpoACPPy = `import json, subprocess, sys
-dsh, home, ws = sys.argv[1:4]
-p = subprocess.Popen([dsh, "--home", home, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=ws)
-n = 0
-def call(method, params):
-    global n
-    n += 1
-    p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n").encode()); p.stdin.flush()
-    while True:
-        line = p.stdout.readline()
-        if not line:
-            raise SystemExit("dsh closed stdout during " + method)
-        m = json.loads(line)
-        if m.get("id") == n and "method" not in m:
-            if "error" in m:
-                raise SystemExit("%s: %s" % (method, m["error"]))
-            return m["result"]
-out = {"init": call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})}
-if len(sys.argv) < 5:
-    sid = call("session/new", {"cwd": ws, "mcpServers": []})["sessionId"]
-    out["listed"] = any(s["sessionId"] == sid for s in call("session/list", {})["sessions"])
-    call("session/close", {"sessionId": sid})
-p.stdin.close()
-out["exit"] = p.wait(60)
-print(json.dumps(out))
-`
-
-// cpoACPRoundTrip launches dsh acp as a DH-S-39 acceptance candidate and drives
-// it with the independent client; initOnly stops after initialize (preflight).
-func cpoACPRoundTrip(initOnly bool) error {
-	dsh, err := cpoBuildDsh()
-	if err != nil {
-		return err
-	}
-	base, err := os.MkdirTemp(cpoTmp, "acp-")
-	if err != nil {
-		return err
-	}
-	home, cache, ws := filepath.Join(base, "home"), filepath.Join(base, "cache"), filepath.Join(base, "ws")
-	for _, d := range []string{home, ws, filepath.Join(cache, "dsh", "acceptance")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return err
-		}
-	}
-	ledger, _ := json.Marshal(map[string]string{"run": "e2e", "stage": "DH-S-39", "home": home})
-	if err := os.WriteFile(filepath.Join(cache, "dsh", "acceptance", "runs.jsonl"), append(ledger, '\n'), 0o644); err != nil {
-		return err
-	}
-	script := filepath.Join(base, "client.py")
-	if err := os.WriteFile(script, []byte(cpoACPPy), 0o644); err != nil {
-		return err
-	}
-	args := []string{script, dsh, home, ws}
-	if initOnly {
-		args = append(args, "init-only")
-	}
-	cmd := exec.Command(cpoPython(), args...)
-	cmd.Env = append(cpoChildEnv(), "DSH_ACCEPTANCE_RUN=e2e", "LOCALAPPDATA="+cache, "XDG_CACHE_HOME="+cache)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("ACP client: %v\n%s%s", err, out, stderr.String())
-	}
-	var got struct {
-		Init struct {
-			ProtocolVersion int               `json:"protocolVersion"`
-			Meta            map[string]string `json:"_meta"`
-		} `json:"init"`
-		Listed bool `json:"listed"`
-		Exit   int  `json:"exit"`
-	}
-	// The client's result is its last line; a Python launcher may print before it.
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &got); err != nil {
-		return fmt.Errorf("ACP client printed %q: %v", out, err)
-	}
-	if got.Init.ProtocolVersion != 1 || got.Init.Meta["dsh/status"] != "acceptance-candidate" || got.Exit != 0 || (!initOnly && !got.Listed) {
-		return fmt.Errorf("ACP round trip = %+v, want protocol 1, the acceptance-candidate status, the new session listed and exit 0", got)
-	}
-	return nil
-}
-
+// acpClient: the DSH_ACP_CLIENT command line, with harness-gate's probe agent
+// in place of {agent}, sends initialize, which the agent answers; exit 0.
 func (s *cpoState) acpClient() error {
-	s.use("acp")
-	if s.live {
-		if err := cpoACPRoundTrip(true); err != nil {
-			s.failAll("preflight: acp-client: initialize: " + err.Error())
+	s.use("acp", func() error {
+		lines, err := cpoSplit(os.Getenv("DSH_ACP_CLIENT"))
+		if err != nil {
+			return fmt.Errorf("DSH_ACP_CLIENT (E7: the provided ACP client): %w", err)
 		}
-		return nil
-	}
-	return cpoACPRoundTrip(false)
+		if len(lines) != 1 || !slices.Contains(lines[0], "{agent}") {
+			return errors.New("DSH_ACP_CLIENT is not one command line with an {agent} argument (E7: the provided ACP client)")
+		}
+		gate := filepath.Join(cpoTmp, "bin", cpoExe("harness-gate"))
+		if err := cpoGoBuild(filepath.Join(cpoHarnessDir(), "..", "..", "tools", "harness-gate"), ".", gate); err != nil {
+			return err
+		}
+		report := filepath.Join(cpoTmp, "acp-probe.txt")
+		var argv []string
+		for _, a := range lines[0] {
+			if a == "{agent}" {
+				argv = append(argv, gate, "acp-probe-agent", "--report", report)
+			} else {
+				argv = append(argv, a)
+			}
+		}
+		p, err := cpoStart(argv)
+		if err != nil {
+			return fmt.Errorf("the ACP client did not start: %v", err)
+		}
+		exitErr := p.close(cpoProbeTimeout)
+		if got, _ := os.ReadFile(report); !strings.Contains(string(got), "initialize answered") {
+			return fmt.Errorf("the ACP client sent the probe agent no initialize (client: %v)", exitErr)
+		}
+		return exitErr
+	})
+	return nil
 }
 
-// ---- When: run the rows ----
+// ---- When: the rows run ----
 
+// runRows runs this lane's rows of the scenario's service. A failed preflight
+// starts no body (the acceptance runner's rule): the runners then run with no
+// operator input, and each must still report its required row failed, never
+// skipped, while the row records the preflight failure.
 func (s *cpoState) runRows() error {
-	if err := cpoWiring(s.svc.rows); err != nil {
+	svc := cpoServices[s.key]
+	if err := cpoWiring(svc.rows); err != nil {
 		return fmt.Errorf("wiring: %w", err)
 	}
-	if len(s.results) > 0 {
-		return nil // preflight failed; the rows already record why
-	}
-	rows := s.svc.rows
-	if s.live && s.svc.onOS != nil {
-		rows = s.svc.onOS[runtime.GOOS]
-	}
-	var runners []string
-	for _, r := range rows {
-		runners = append(runners, cpoRunners[r])
-	}
-	if s.live {
-		got, out, _ := cpoGoTest(cpoChildEnv(), runners, rows)
-		for _, r := range rows {
-			s.results[r] = "missing from the report:\n" + out
+	var rows, runners []string
+	for _, r := range svc.rows {
+		if cpoOnLane(r) {
+			rows, runners = append(rows, r), append(runners, cpoRunners[r])
 		}
-		for _, row := range got {
-			if _, ok := s.results[row.ID]; ok {
-				s.results[row.ID] = map[string]string{"passed": "pass", "failed": "fail: ", "skipped": "skip: "}[string(row.Result)] + row.Reason
+	}
+	env := cpoChildEnv()
+	if s.pre != "" {
+		env = cpoWithoutInputs(env)
+	}
+	got, out, runErr := cpoGoTest(env, runners, rows)
+	for _, r := range rows {
+		row, ok := got[r]
+		var res string
+		switch {
+		case !ok:
+			res = fmt.Sprintf("fail (no row reported; child go test: %v)\n%s", runErr, cpoFailure(out, cpoRunners[r]))
+		case row.Result == scenario.Skipped:
+			res = "skip (" + row.Reason + "): a required row may never skip"
+		case row.Result != scenario.Passed:
+			res = "fail (" + cmp.Or(row.Reason, cpoFailure(out, cpoRunners[r])) + ")"
+		case runErr != nil:
+			res = fmt.Sprintf("fail (reported passed, but the child go test failed: %v)\n%s", runErr, cpoFailure(out, cpoRunners[r]))
+		default:
+			res = "pass"
+		}
+		if s.pre != "" {
+			if row.Result != scenario.Failed || !strings.Contains(out, r+": required scenario skipped") {
+				res = "fail (" + s.pre + "); without its inputs the runner did not fail as required: " + res
+			} else {
+				res = "fail (" + s.pre + ")"
 			}
 		}
-		return nil
-	}
-	if len(s.svc.units) > 0 {
-		if _, out, err := cpoGoTest(cpoStripInputs(cpoChildEnv()), s.svc.units, nil); err != nil {
-			return fmt.Errorf("impl unit tests %v: %v\n%s", s.svc.units, err, out)
-		}
-	}
-	got, out, err := cpoGoTest(cpoStripInputs(cpoChildEnv()), runners, rows)
-	if err == nil {
-		return fmt.Errorf("required rows without inputs passed the child go test:\n%s", out)
-	}
-	seen := map[string]scenario.Row{}
-	for _, row := range got {
-		seen[row.ID] = row
-	}
-	for _, r := range rows {
-		row, ok := seen[r]
-		if !ok || string(row.Result) != "failed" || row.Reason == "" || !strings.Contains(out, "required scenario skipped") {
-			return fmt.Errorf("%s without its inputs = %+v, want a required failure, never a skip:\n%s", r, row, out)
-		}
-	}
-	if s.svc.name == "clean-vm" {
-		if err := s.cleanMachineStandIn(); err != nil {
-			return err
-		}
-	}
-	for _, r := range rows {
-		s.results[r] = cpoStandInPass + s.svc.name + ")"
+		s.results[r] = res
 	}
 	return nil
 }
@@ -738,69 +698,62 @@ func (s *cpoState) runRows() error {
 // ---- Thens ----
 
 func (s *cpoState) rowsRecord(list, want string) error {
+	var bad []string
 	ran := 0
 	for _, r := range strings.Split(list, ",") {
 		r = strings.TrimSpace(r)
-		got, ok := s.results[r]
-		if !ok && s.live && s.svc.onOS != nil {
-			continue // the other lane's row
+		if !cpoOnLane(r) {
+			continue // the other lane's evidence
 		}
 		ran++
-		if got == want || (!s.live && strings.HasPrefix(got, cpoStandInPass)) {
-			continue
+		if got := s.results[r]; got != want {
+			bad = append(bad, fmt.Sprintf("%s records %q on %s, want %q", r, cmp.Or(got, "nothing"), runtime.GOOS, want))
 		}
-		return fmt.Errorf("%s records %q on %s, want %q", r, got, runtime.GOOS, want)
 	}
 	if ran == 0 {
-		return fmt.Errorf("none of %s ran on %s", list, runtime.GOOS)
+		return fmt.Errorf("none of %s runs on %s", list, runtime.GOOS)
+	}
+	if len(bad) > 0 {
+		return errors.New(strings.Join(bad, "\n"))
 	}
 	return nil
 }
 
-func (s *cpoState) noSoffice(ctx context.Context) error {
-	if !s.live {
-		c, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		for _, pid := range s.pids {
-			if procwait.Poll(c, func() bool { return !subprocesstest.Alive(pid) }) != nil {
-				return fmt.Errorf("stand-in soffice %d outlived its call", pid)
-			}
+func (s *cpoState) noSoffice() error {
+	var left []int
+	for pid := range cpoSofficePIDs() {
+		if !s.soffice[pid] {
+			left = append(left, pid)
 		}
-		return nil
 	}
-	var out []byte
-	if runtime.GOOS == "windows" {
-		out, _ = exec.Command("tasklist", "/FO", "CSV", "/NH").Output()
-	} else {
-		out, _ = exec.Command("ps", "-eo", "comm").Output()
-	}
-	if regexp.MustCompile(`(?im)^"?soffice(\.bin|\.exe)?"?(,|$)`).Match(out) {
-		return fmt.Errorf("a soffice process remains after 39.18")
+	if len(left) > 0 {
+		slices.Sort(left)
+		return fmt.Errorf("soffice processes %v remain after 39.18", left)
 	}
 	return nil
 }
 
+// recordListsSHA: DSH_SCENARIO_PYSDK_RECORD ("<tag> <machine> <file> <sha256>"
+// lines) lists every wheel of the draft release with the SHA-256 verified
+// against its SHA256SUMS.
 func (s *cpoState) recordListsSHA() error {
-	data, err := os.ReadFile(s.record)
+	if len(s.wheels) == 0 {
+		return fmt.Errorf("no wheel of the draft release was fetched and verified (%s)", cmp.Or(s.pre, "no preflight ran"))
+	}
+	path := os.Getenv("DSH_SCENARIO_PYSDK_RECORD")
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("wheel record %q: %w", s.record, err)
+		return fmt.Errorf("wheel record %q: %w", path, err)
 	}
-	lines := regexp.MustCompile(`(?m)^\S+ \S+ (\S+\.whl) ([0-9a-f]{64})\s*$`).FindAllStringSubmatch(string(data), -1)
-	if len(lines) == 0 {
-		return fmt.Errorf("the record lists no \"<tag> <machine> <wheel> <sha256>\" line:\n%s", data)
-	}
-	listed := map[string]string{}
-	for _, l := range lines {
-		listed[l[1]] = l[2]
-	}
-	for _, w := range s.wheels {
-		b, err := os.ReadFile(w)
-		if err != nil {
-			return err
+	listed := map[string]bool{}
+	for _, l := range regexp.MustCompile(`(?m)^(\S+) \S+ (\S+\.whl) ([0-9a-f]{64})\s*$`).FindAllStringSubmatch(string(data), -1) {
+		if l[1] == s.tag {
+			listed[l[2]+" "+l[3]] = true
 		}
-		sum := sha256.Sum256(b)
-		if got := listed[filepath.Base(w)]; got != hex.EncodeToString(sum[:]) {
-			return fmt.Errorf("the record lists %s as %q, want %x", filepath.Base(w), got, sum)
+	}
+	for name, sum := range s.wheels {
+		if !listed[name+" "+sum] {
+			return fmt.Errorf("the record lists no %s %s %s line", s.tag, name, sum)
 		}
 	}
 	return nil
@@ -808,7 +761,7 @@ func (s *cpoState) recordListsSHA() error {
 
 func InitializeScenario_platform_acceptance_on_real_systems_connector_plugin_office_acp_and_python_scenarios(ctx *godog.ScenarioContext) {
 	s := &cpoState{}
-	ctx.Step(`^operator MCP servers and the test plugin$`, s.mcpAndPlugin)
+	ctx.Step(`^operator MCP servers and the test plugin$`, s.mcpServers)
 	ctx.Step(`^LibreOffice at or above the minimum version$`, s.libreOffice)
 	ctx.Step(`^the acceptance wheel on the draft release$`, s.wheelOnRelease)
 	ctx.Step(`^an ACP-speaking client of E7$`, s.acpClient)

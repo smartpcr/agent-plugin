@@ -1,12 +1,13 @@
 @story-harness:DSH-M4 @phase-platform-acceptance-on-real-systems @stage-connector-plugin-office-acp-and-python-scenarios @setup-inline
 Feature: Connector, plugin, Office, ACP and Python scenarios on real systems (DH-S-39, steps 39.16-39.20)
   The Stage 7.4 runners (internal/testkit/scenarios, build tag scenario) drive the
-  built dsh against operator services. With the operator inputs set, each scenario
-  preflights its service and runs the required rows in a child `go test -tags
-  scenario`, reading the DSH_SCENARIO_REPORT rows. Without them it proves the
-  wiring (directive + DH-S-39 index entry), that the required rows FAIL (never
-  skip) when their inputs are missing, and the product behaviour each row stands
-  on against a local stand-in of the service.
+  built dsh against operator services. Each Given is its service's TEC-3 preflight
+  (evidence/DH-S-39.md); each When runs this lane's required rows in a child
+  `go test -tags scenario` under DSH_REQUIRE_SCENARIOS and reads the rows they
+  report; each Then needs every row to record pass. A failed preflight records its
+  rows `fail (preflight: <service>)` and starts no scenario body (the runners still
+  run without inputs and must report the rows failed, never skipped). There is no
+  stand-in: without the operator's services these scenarios fail.
 
   # [proof: service:mcp-servers; deps: operator-installed servers, preflight starts each and lists its tools]
   Scenario: MCP and plugin scenarios pass
