@@ -52,11 +52,13 @@ const (
 	// cancelled: the interrupt, the grace and the kill of the process tree.
 	mediaStopLadder = 30 * time.Second
 	// media3Rows sizes the large workbook: each row's formula scans the whole
-	// column media3Scans times, so recalculating it is quadratic and far beyond
-	// media3Timeout. 100000 rows of one scan crashed LibreOffice 26.8.3 (exit
-	// 0xC0000409) before the timeout, so the work is in scans, not rows.
-	media3Rows  = 50000
-	media3Scans = 4
+	// column media3Scans times and adds the row above, so recalculating it is
+	// quadratic and, being one dependent chain, runs on one thread far beyond
+	// media3Timeout. Independent rows (100000 x 1 scan, 50000 x 4) are
+	// calculated in parallel and crashed LibreOffice 26.8.3 (exit 0xC0000409)
+	// at about 86 s, before the timeout; the chain of 30000 x 1 ran 120 s whole.
+	media3Rows  = 30000
+	media3Scans = 2
 )
 
 // mediaEngine is the engine named at the end of each Office result text.
@@ -89,6 +91,18 @@ func startMedia(t *testing.T, bin, home, soffice string, timeout time.Duration, 
 	r.h = startSDK(t, bin, nil, []string{"--home", home, "--layer", layer})
 	r.session = r.h.createIn(t, route, r.ws, "workspace-write")
 	r.h.keepExport(t, r.session)
+	// The engine logs each failed LibreOffice run with its output tail; a
+	// failed row shows them, so an exit code names its cause (pin 2.3).
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, line := range strings.Split(r.h.Stderr.String(), "\n") {
+			if strings.Contains(line, "office:") {
+				t.Logf("host log: %s", line)
+			}
+		}
+	})
 	return r
 }
 
@@ -430,7 +444,8 @@ const mediaStale = `<row r="1"><c r="A1"><v>2</v></c></row><row r="2"><c r="A2">
 var mediaStaleCSV = []string{"2", "3", "7"}
 
 // writeLargeXLSX writes the large workbook: media3Rows values and, beside
-// each, a formula counting the whole column's values against it media3Scans times.
+// each, a formula adding the cell above to media3Scans counts of the whole
+// column's values against it.
 func writeLargeXLSX(t *testing.T, path string) {
 	t.Helper()
 	var rows strings.Builder
@@ -438,6 +453,9 @@ func writeLargeXLSX(t *testing.T, path string) {
 		scans := make([]string, media3Scans)
 		for k := range scans {
 			scans[k] = fmt.Sprintf(`SUMPRODUCT((A$1:A$%d&gt;A%d-%d)*1)`, media3Rows, i, k)
+		}
+		if i > 1 {
+			scans = append([]string{fmt.Sprintf("B%d", i-1)}, scans...)
 		}
 		fmt.Fprintf(&rows, `<row r="%d"><c r="A%d"><v>%d</v></c><c r="B%d"><f>%s</f><v>0</v></c></row>`, i, i, (i*7919)%media3Rows, i, strings.Join(scans, "+"))
 	}
