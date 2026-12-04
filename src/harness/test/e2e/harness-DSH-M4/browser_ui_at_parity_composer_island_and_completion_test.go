@@ -141,10 +141,11 @@ type cicState struct {
 	draft      cicDraftOut
 
 	// Chips typed in the Lexical island.
-	info    browser.Info
-	offered string
-	typed   string
-	chips   cicChipsOut
+	info     browser.Info
+	offered  string
+	typed    string
+	chips    cicChipsOut
+	chipsErr error // a probe failure after the pick, reported by undo
 }
 
 func (s *cicState) catalogue(table *godog.Table) error {
@@ -479,17 +480,63 @@ func (s *cicState) lexicalPage(offered string) error {
 	return nil
 }
 
+// typeAndPick runs the whole browser probe (open, type, pick, undo) in one
+// session. A failure before the pick completed fails this step, naming the
+// phase; a failure after it is kept for undo, so each step reports its own.
 func (s *cicState) typeAndPick(typed string) error {
 	if !strings.HasSuffix(typed, "@") {
 		return fmt.Errorf("%q does not end in the mention trigger", typed)
 	}
+	if s.offered == "" {
+		return errors.New("no composer page declared")
+	}
 	s.typed = typed
+	err := cicProbe(cicChipsSource, cicChipsDir, cicChipsFile, cicChipsName,
+		[]string{"CIC_TYPED=" + s.typed, "CIC_OFFERED=" + s.offered, browser.EnvBrowser + "=" + s.info.Path}, &s.chips)
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("the probe stopped after %v, failing at %s: %w", s.chips.Reached, cicChipsPhase(s.chips.Reached), err)
+	if slices.Contains(s.chips.Reached, "picked") {
+		s.chipsErr = err
+		return nil
+	}
+	return err
+}
+
+// undo checks the probe's undo phase, which typeAndPick already ran in the
+// same browser session.
+func (s *cicState) undo() error {
+	if s.chipsErr != nil {
+		return s.chipsErr
+	}
+	if !slices.Contains(s.chips.Reached, "undone") {
+		return fmt.Errorf("the probe stopped after %v, failing at %s", s.chips.Reached, cicChipsPhase(s.chips.Reached))
+	}
 	return nil
 }
 
-func (s *cicState) undo() error {
-	return cicProbe(cicChipsSource, cicChipsDir, cicChipsFile, cicChipsName,
-		[]string{"CIC_TYPED=" + s.typed, "CIC_OFFERED=" + s.offered, browser.EnvBrowser + "=" + s.info.Path}, &s.chips)
+// cicChipsPhase names the scenario step the chips probe was carrying out when
+// it stopped, from the last phase it reported.
+func cicChipsPhase(reached []string) string {
+	last := ""
+	if len(reached) > 0 {
+		last = reached[len(reached)-1]
+	}
+	switch last {
+	case "":
+		return "Given the composer page ... is open (starting the page or the browser)"
+	case "browser":
+		return "Given the composer page ... is open (loading the page and the Lexical island)"
+	case "ready":
+		return "When the user types ... (typing or waiting for the menu to offer the file)"
+	case "menu":
+		return "When the user ... picks the highlighted file with Enter (pressing Enter or settling the pick)"
+	case "picked":
+		return "When ... then presses undo (pressing undo or settling the undone text)"
+	default:
+		return "the end of the probe (after every phase completed)"
+	}
 }
 
 func (s *cicState) oneChip(chip string) error {
