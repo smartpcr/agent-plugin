@@ -1,22 +1,23 @@
+## Iteration 15 — plugin tool readiness wait (82750afb)
 
-## Iteration 14 — EXT diagnosis (gate-iter13 on 34999f0d)
+- Implemented the planned product change: `tools.Starter` (optional face of tools.Service) and
+  `core.Config.StartWait` (default 30s). `registry.Resolve` waits while any start mark is open,
+  bounded by StartWait and the ctx. Plugin host marks starts: native in `Manager.Run` (ended on the
+  first non-starting OnChange, after `bridge.change` filed the tools, or on fail/dispose); MCP in
+  `runMCP` (ended in `mcpEntry.publish` at the first status other than starting/closed, or quit).
+- Tests: `internal/tools/core/starting_test.go` (waits then sees the tool; bound; ctx cancel).
+  `go test -race ./internal/tools/core/ ./internal/wire/plugin/...` green.
+- MCP gate on 82750afb: session files/gate-iter15.log (see result in summary).
+- Still open: EXT-2 closing-request timeout; MEDIA-2 (image model, pptx exit 1, partial-enforcement
+  report); MEDIA-3 needs a warm/persistent soffice (5s budget vs 10–12s cold on this host).
+- Risk to watch: a mark only ends on a settled status; a plugin stuck in `starting` delays every
+  step up to 30s (bounded). Restarts do not re-mark.
 
-- EXT-4 now starts its process (fleet lookup fix). EXT-1 now starts too: plugin_manager lists
-  ext1 `running` with plugin__ext1__probe/slow/greet, yet the same session's calls answer
-  `tools/not-started: ... is not a registered tool` and EXT-4's request offers no mcp__ext4mcp__echo.
-- `tools/core` registry is single (only tools/core provides tools.Key); `registered()` scans
-  every layer, so at call time the plugin's set is NOT registered. The listing's Tools come from the
-  bridge descriptor after a successful RegisterSet, so registration happens — just later.
-- Hypothesis (to verify first): the runner waits only for the plugin's *process* (`extProcs`),
-  then sends the turn at once; the tools register after the protocol handshake/listing, which is
-  slower under the Windows sandbox. The turn's step view is fixed before that.
-- Planned product change (operator: change the product to match the runner): a bounded wait for
-  starting plugins before a step fixes its tool view — plugin.host tracks entries between start and
-  first published generation (bridge.publish / mcpEntry first listing) and offers a readiness wait
-  that the step's view building calls (e.g. up to the plugin start timeout). Needs: tools view
-  builder hook, host tracking, unit tests for both, then rerun MCP subtest.
-- Verify cheaply first: run TestMCPPluginDirectory with a short sleep injected after e.add in a
-  scratch copy of the runner (not committed) — if it passes, the race is confirmed.
-- EXT-2: "no the turn's closing request within 2m0s" — not yet investigated.
-- MEDIA-3: host converts a tiny file in 10–12s even warm/unconfined; runner's fixed 5s budget needs
-  a warm LibreOffice (persistent soffice per slot) — product change, not started.
+## Gate result on 82750afb (files/gate-iter15.log, 560s, FAIL)
+- EXT-1, EXT-2, EXT-4 now all fail "no the turn's closing request within 2m0s" (EXT-1/4 previously
+  got tools/not-started). Suspect: a start mark that never ends (each Resolve then waits the full
+  30s StartWait) or Resolve called under a lock the plugin's RegisterSet->tools.Changed listener needs.
+- NEXT: manual host repro with a debug log of Starting/done and Resolve wait durations; check whether
+  Resolve's caller (agent/driver/toolset.go) holds a session lock; consider ending marks per-plugin
+  from bridge.publish directly, and skipping the wait for scopes the plugin does not serve.
+- If not resolved quickly, revert 82750afb's host wiring (keep core mechanism + tests).
