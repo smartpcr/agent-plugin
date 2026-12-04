@@ -9,6 +9,7 @@ package feedbackui
 
 import (
 	"context"
+	"errors"
 	"html/template"
 	"net/http"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -33,10 +35,15 @@ const (
 
 // Deps are what the control and its routes read. Service answers false while
 // no feedback service is loaded; the control is then absent. Can reports
-// whether principal p may call route on session sid.
+// whether principal p may call route on session sid. Message reads the
+// assistant message a form names (transcript.Service.AssistantText): a seq
+// that names none is a 404 before the service, so a direct post cannot spend
+// the session's feedback budget on arbitrary or future seqs. Nil skips that
+// check.
 type Deps struct {
 	Service func() (*feedback.Service, bool)
 	Can     func(ctx context.Context, p access.Principal, route, sid string) bool
+	Message remoteimage.Message
 	Log     func(string, ...any)
 }
 
@@ -260,6 +267,16 @@ func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedb
 	svc, ok := d.Service()
 	if !ok || svc == nil {
 		return &web.Problem{Status: http.StatusServiceUnavailable}
+	}
+	if d.Message != nil {
+		_, err := d.Message(ctx, session.ID(sid), event.Seq(seq))
+		switch {
+		case errors.Is(err, remoteimage.ErrNoMessage):
+			return &web.Problem{Status: http.StatusNotFound}
+		case err != nil:
+			d.Log("feedbackui: reading message %d of %s: %v", seq, sid, err)
+			return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+		}
 	}
 	res, err := do(ctx, svc, session.ID(sid))
 	c, _, cerr := d.control(ctx, rq.Env().Principal, rq.Env().FormToken, sid, seq)
