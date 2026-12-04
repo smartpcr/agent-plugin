@@ -196,6 +196,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runAckProbe(args[1:], stdout, stderr)
 		case "inputs":
 			return runInputs(args[1:], stdout, stderr)
+		case "vet-baseline":
+			return runVetBaseline(ctx, args[1:], stdout, stderr)
 		}
 	}
 	flags := flag.NewFlagSet("harness-gate", flag.ContinueOnError)

@@ -381,7 +381,8 @@ jobs:
     # lane's lab runner (E1 Windows, E2 WSL) "harness-gate acceptance --stage
     # DH-S-39": the scored entry, the TEC-3 preflights of the row (their E3..E7
     # endpoints come from the dsh-m4-acceptance environment's variables; the clean
-    # VM is reached over SSH as DSH_CLEAN_VM), its scenario, then the secret scan.
+    # VM of the lane is reached over SSH as DSH_CLEAN_VM_WSL or DSH_CLEAN_VM_WIN), its
+    # scenario, then the secret scan.
     # owner-runtime-key rows are never run by a runner job (D-3): their job starts
     # nothing, reads no secret and FAILS, so the row stays open.
     if: github.event_name == 'workflow_dispatch' && inputs.stage == 'DH-S-39'
@@ -503,7 +504,8 @@ jobs:
           DSH_OTLP_COLLECTOR_URL: ${{ vars.DSH_OTLP_COLLECTOR_URL }}
           DSH_ACP_CLIENT: ${{ vars.DSH_ACP_CLIENT }}
           DSH_PYTHON: ${{ vars.DSH_PYTHON }}
-          DSH_CLEAN_VM: ${{ vars.DSH_CLEAN_VM }}
+          DSH_CLEAN_VM_WSL: ${{ vars.DSH_CLEAN_VM_WSL }}
+          DSH_CLEAN_VM_WIN: ${{ vars.DSH_CLEAN_VM_WIN }}
         run: |
           if [ "$CREDENTIAL" = claude-session ] && [ "$ROUTE" = copilot ]; then CREDENTIAL=copilot-session; fi
           echo "row $DSH_REQUIRE_SCENARIOS (step ${{ matrix.step }}, lane ${{ matrix.lane }}, credential $CREDENTIAL)"

@@ -42,16 +42,35 @@ func (b *restrictedBackend) Probe(context.Context, string) (Probe, error) {
 	return Probe{}, herr.New(sandbox.CodeUnavailable, "the restricted-token probe needs the host (ProbeOn)")
 }
 
-// useDB opens the grant journal in the home database.
-func (b *restrictedBackend) useDB(ctx context.Context, db kv.DB) error {
+// useDB keeps the lookup of the home database the grant journal lives in.
+func (b *restrictedBackend) useDB(db func() (kv.DB, bool)) {
+	b.mu.Lock()
+	b.db = db
+	b.mu.Unlock()
+}
+
+// grantJournal is the grant journal in the home database, opened the first time
+// a grant needs it and again when the database was replaced; nil when no home
+// database is provided now.
+func (b *restrictedBackend) grantJournal(ctx context.Context) (*winacl.Journal, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.db == nil {
+		return nil, nil
+	}
+	db, ok := b.db()
+	if !ok || db == nil {
+		return nil, nil
+	}
+	if b.journal != nil && b.journalDB == db {
+		return b.journal, nil
+	}
 	j, err := winacl.Open(ctx, db, b.acl)
 	if err != nil {
-		return err
+		return nil, herr.Wrap(sandbox.CodePreparationFailed, err, "open the grant journal")
 	}
-	b.mu.Lock()
-	b.journal = j
-	b.mu.Unlock()
-	return nil
+	b.journal, b.journalDB = j, db
+	return j, nil
 }
 
 // dbLater records where the home database is found once it is mounted: a
@@ -132,6 +151,10 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 	var sids []string
 	helper := false
 	if len(roots) > 0 || p.Endpoint() != "" {
+		var err error
+		if j, err = b.grantJournal(ctx); err != nil {
+			return 0, nil, err
+		}
 		if j == nil {
 			return 0, nil, herr.New(sandbox.CodeUnavailable, "no grant journal (the home database is not open); a write root or the tool endpoint cannot be granted")
 		}

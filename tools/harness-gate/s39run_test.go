@@ -91,8 +91,8 @@ func TestS39RunnerRecordsPreflightFailure(t *testing.T) {
 
 // The clean VM is a target, not the controller: harness-gate needs go on its own
 // PATH (NewConfig), and a PYSDK row's clean-vm preflight still passes there,
-// because it checks the VM named by DSH_CLEAN_VM over SSH. A VM with go on its
-// PATH, or no DSH_CLEAN_VM, records "fail (preflight: clean-vm)" and the row does
+// because it checks the VM named by DSH_CLEAN_VM_WSL (the wsl lane) over SSH. A VM with go on its
+// PATH, or no DSH_CLEAN_VM_WSL, records "fail (preflight: clean-vm)" and the row does
 // not run.
 func TestS39CleanVMTargetBesideControllerGo(t *testing.T) {
 	controllerGo, err := exec.LookPath("go")
@@ -118,7 +118,7 @@ func TestS39CleanVMTargetBesideControllerGo(t *testing.T) {
 			d := f.deps()
 			d.stage = acceptance.S39Stage
 			d.probe = acceptance.S39Probe{
-				Getenv: func(n string) string { return map[string]string{acceptance.CleanVMEnv: tc.vm}[n] },
+				Getenv: func(n string) string { return map[string]string{acceptance.CleanVMWSLEnv: tc.vm}[n] },
 				LookPath: func(n string) (string, error) {
 					switch n {
 					case "go":
@@ -208,7 +208,7 @@ func TestS39WorkflowRows(t *testing.T) {
 		`run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-39 --lane ${{ matrix.lane }} --route "$ROUTE" --scenario "$DSH_REQUIRE_SCENARIOS"`,
 		"if: matrix.credential != 'owner-runtime-key'",
 	}
-	for _, v := range []string{acceptance.SSHHostAliasEnv, acceptance.SofficeEnv, acceptance.MCPServersEnv, acceptance.BrowserEnv, acceptance.TLSProxyEnv, acceptance.ExtraCAEnv, acceptance.TLSProbeURLEnv, acceptance.OTLPCollectorEnv, acceptance.ACPClientEnv, acceptance.PythonEnv, acceptance.CleanVMEnv} {
+	for _, v := range []string{acceptance.SSHHostAliasEnv, acceptance.SofficeEnv, acceptance.MCPServersEnv, acceptance.BrowserEnv, acceptance.TLSProxyEnv, acceptance.ExtraCAEnv, acceptance.TLSProbeURLEnv, acceptance.OTLPCollectorEnv, acceptance.ACPClientEnv, acceptance.PythonEnv, acceptance.CleanVMWSLEnv, acceptance.CleanVMWinEnv} {
 		musts = append(musts, v+": ${{ vars."+v+" }}")
 	}
 	for _, want := range musts {
