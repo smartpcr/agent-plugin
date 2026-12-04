@@ -125,9 +125,9 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 		}
 	}
 	roots := p.WriteRoots()
-	var j *winacl.Journal
 	var want []winacl.Root
 	var sids []string
+	var j *winacl.Journal
 	helper := false
 	if len(roots) > 0 || p.Endpoint() != "" {
 		var err error

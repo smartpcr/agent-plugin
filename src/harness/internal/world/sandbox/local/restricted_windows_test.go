@@ -454,7 +454,7 @@ func TestRestrictedTokenGrantsOwnedHelperRootsWithoutConsent(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close(ctx) })
 	var mounted bool
-	local.DBLater(chain[0], func() (kv.DB, bool) { return db, mounted })
+	local.UseDBLookup(chain[0], func() (kv.DB, bool) { return db, mounted })
 	env := []string{reexecEnv + "=1"}
 	if dir := os.Getenv(subprocesstest.CoverDirEnv); dir != "" {
 		env = append(env, subprocesstest.CoverDirEnv+"="+dir)

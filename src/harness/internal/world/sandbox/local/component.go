@@ -23,9 +23,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}
 	chain := Platform()
 	// Looked up on use, not now: the home database is usually not provided yet
-	// when this loads (storage.db waits for session.store, and sdk mounts
-	// session.store but not storage.db), and nothing reloads this component
-	// when it arrives.
+	// when this loads (sdk mounts session.store but not storage.db), and nothing
+	// reloads this component when it arrives.
 	lookup := func() (kv.DB, bool) { return homeDB(ctx) }
 	for _, b := range chain {
 		if u, ok := b.(dbUser); ok {
