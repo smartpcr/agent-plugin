@@ -92,6 +92,17 @@ through the SQLite writer.
 | `human2-log` | `--home`, `--session` | Prints `{"decisions":[{call,outcome,channel,principal,grant}...],"grantsCreated":[{id,principal,channel}...],"grantsEnded":[{id,principal,reason}...]}`: every `approval/decided`, `grant/created` and `grant/ended` of the session's log in order, each read through its `internal/human/approval` declaration (`grant/ended` names its principal as a string and no channel; `principal` and `grant` omitted when empty). DH-E-HUMAN-1 and DH-E-HUMAN-7 read their grants from it too. Whether a body ran is the `--marks` file's |
 | `human2-classify` | `--status`, `--body-file` | Reads one answer of the host to `interaction.answer` (its status and the body in the file) and prints `ClassifyHuman2Answer`'s verdict with the language it reads details in: `{"status":N,"code":C,"detail":D,"lang":"en"}`. Exits 2 with a message on stderr on bad flags or an unreadable file. The DH-E-HUMAN-1/7 grant rig classifies its second submissions through it, so it imports no driver package |
 
+## TOOLS-3 verbs (DH-E-TOOLS-3, `tools/harness-gate/inputs/guarded-dh-s-39.env`)
+
+| Verb | Flags | Does |
+|---|---|---|
+| `serve --script tools3` | as `serve`; excludes `--replay` | Writes a keyless `llm.replay` script (`tools3Replies`): the shell tool runs the driver's own `tools3-fixture` with `timeoutMs` 5000 (call `t3-deadline`), then `echo next`, "Done."; the same fixture again (call `t3-cancel`), "Done.". Adds the layer `<proc>.tools3.yml`: inserts `terminal.service` and `shellexec.tools-persistent` (pwsh on Windows, bash elsewhere, found on PATH) and merges `sandbox.policy` `defaultMode: danger-full-access` (the persistent shell does not open under the default read-only mode on Windows). Every approval is answered allowed once |
+| `tools3-call` | `--proc`, `--mode deadline\|cancel`, `--pids <dir>` | Writes `<home>.driver/<proc>.pids` naming `<dir>`, creates a session and runs one turn: `deadline` waits for the turn; `cancel` cancels the turn 1 s after its first `tool/call`. Prints `session=<id>` and `finish=<reason>`. The fixture records its pid and its child's in `<dir>` |
+| `log` | `--proc`, `--session` | Prints every stored event of the session (session/history), one `{"seq","type","time","payload"}` JSON line each |
+| `tools3-fixture` | `--pidsfile <file>` (the file naming the pids directory; `--child` internally) | Ignores Interrupt and SIGTERM, starts one child doing the same, records each pid as a file `<dir>/<pid>` holding its start identity, prints `fixture <pid> running`, sleeps 10 minutes |
+| `tools3-ps <dir>` | positional | Prints `<pid> <command>` for every recorded fixture whose process still runs with the recorded start identity |
+| `tools3-kill <pid>` | positional | Kills the process |
+
 ## State files
 
 Everything the driver keeps sits beside the home, never inside it, in

@@ -3,11 +3,16 @@ Feature: Tools, jobs, workflows, clients and proxy scenarios (DH-S-39 steps 39.7
   Every step runs real product code; nothing is stubbed or skipped. The suite
   has two tiers.
   In the default (in-process) tier the gate host provisions every dependency
-  itself. The backends are this Windows host and its WSL distribution's Linux:
+  itself. The backends are this Windows host and its WSL distribution's Linux
+  (or, from a Linux controller, that host and the Windows host DSH_S73_WINDOWS_SSH
+  names, whose checkout DSH_S73_WINDOWS_REPO must be at the same commit):
   each row's product tests (the code its //dsh:scenario test drives) are built
   from src/harness and run natively on Windows and as a GOOS=linux test binary
   inside WSL, and each backend's run is written as a checksummed record naming
-  its run id, commit and one pass or fail line per row. DH-E-UICONV-4 is the
+  its run id, commit and one pass or fail line per row. DH-E-TOOLS-3 also runs
+  its authored //dsh:scenario test against the release dsh on every backend,
+  through the scenario driver and tools/harness-gate/inputs/guarded-dh-s-39.env.
+  DH-E-UICONV-4 is the
   assembled web host with two tabs of the owner answering one approval at once
   and, on every backend, the real testhook dsh web on the replay model
   with two Chrome instances (on Linux the pinned, checksum-verified Chrome for

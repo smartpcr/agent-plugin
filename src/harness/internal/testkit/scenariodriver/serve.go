@@ -51,6 +51,10 @@ type ServeOptions struct {
 	// Replay, when positive, adds a keyless llm.replay layer of that many
 	// "Done." replies and, when Route is empty, selects it.
 	Replay int
+	// Script, when set, names an authored replay script in place of Replay's
+	// "Done." replies: only Tools3Script (DH-E-TOOLS-3), whose serve also
+	// allows every approval once.
+	Script string
 	// Workspace, when set, is the dsh child's working directory and the cwd of
 	// every session the serve creates (STORE-2); empty is the driver's own.
 	Workspace string
@@ -66,6 +70,8 @@ type server struct {
 	state State
 	cwd   string
 	model *protocol.ModelRoute
+	// script is ServeOptions.Script.
+	script string
 
 	mu       sync.Mutex
 	sessions map[string]*sdk.Session
@@ -119,6 +125,33 @@ func Serve(ctx context.Context, o ServeOptions) error {
 		}
 		argv = append(argv, "--layer", path)
 	}
+	var handlers sdk.Handlers
+	switch o.Script {
+	case "":
+	case Tools3Script:
+		if o.Replay > 0 {
+			return Usagef("serve --script and --replay exclude each other")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		path, err := writeReplies(root, o.Proc, tools3Replies(exe, tools3PidsFile(root, o.Proc)))
+		if err != nil {
+			return err
+		}
+		shell, err := writeTools3Layer(root, o.Proc)
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--layer", path, "--layer", shell)
+		if o.Route == "" {
+			o.Route, o.Model = ReplayRoute, ReplayModel
+		}
+		handlers.Approval = allowOnce
+	default:
+		return Usagef("serve --script knows only %s, not %q", Tools3Script, o.Script)
+	}
 	if o.Replay > 0 {
 		path, err := writeReplay(root, o.Proc, o.Replay)
 		if err != nil {
@@ -162,6 +195,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 	defer func() { _ = hostIn.Close() }()
 	h, err := sdk.Connect(ctx, sdk.Transport{In: hostIn, Out: hostOut}, sdk.Options{
 		ClientInfo: protocol.Implementation{Name: "dsh-scenario-driver", Version: "1"},
+		Handlers:   handlers,
 	})
 	if err != nil {
 		_ = proc.Kill()
@@ -178,7 +212,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	srv := &server{h: h, cwd: cwd, model: o.route(), sessions: map[string]*sdk.Session{}, resuming: map[string]*resumeCall{}, state: State{
+	srv := &server{h: h, cwd: cwd, model: o.route(), script: o.Script, sessions: map[string]*sdk.Session{}, resuming: map[string]*resumeCall{}, state: State{
 		Proc: o.Proc, DriverPid: os.Getpid(), DshPid: proc.Pid(), DshPidStart: subprocess.PidStart(proc.Pid()), Addr: ln.Addr().String(),
 		Token: newToken(), Home: root, StartedAt: time.Now().UTC(),
 	}}
@@ -264,6 +298,10 @@ type Call struct {
 	// Image is a file the prompt carries inline after its text (DH-E-STORAGE-2);
 	// serve reads it, so it is a path on serve's machine.
 	Image string `json:"image,omitempty"`
+	// Mode and Pids are tools3-call's: the mode (deadline or cancel) and the
+	// directory the fixture records its pids under.
+	Mode string `json:"mode,omitempty"`
+	Pids string `json:"pids,omitempty"`
 }
 
 // Reply is serve's answer: Lines on success, or Code and Error on a refusal.
@@ -355,6 +393,10 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 		return s.begin(ctx, c)
 	case "upload-begin":
 		return s.uploadBegin(ctx, c)
+	case "tools3-call":
+		return s.tools3Call(ctx, c)
+	case "log":
+		return s.log(ctx, c)
 	case "prompt":
 		in, err := input(c)
 		if err != nil {

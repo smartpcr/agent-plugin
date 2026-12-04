@@ -18,11 +18,25 @@ const (
 	ReplayModel = "replay"
 )
 
+// textReply is a reply of one text block.
+func textReply(text string) []any {
+	return []any{map[string]any{"kind": "text", "text": map[string]any{"text": text}}}
+}
+
 // writeReplay writes a keyless llm.replay script of n "Done." replies under
 // {home}.driver/{proc}.replay/ and the layer inserting it on route ReplayRoute,
 // returning the layer's path. The STORE templates use it so that no committed
 // file has to name a host path.
 func writeReplay(root, proc string, n int) (string, error) {
+	replies := make([][]any, n)
+	for i := range replies {
+		replies[i] = textReply("Done.")
+	}
+	return writeReplies(root, proc, replies)
+}
+
+// writeReplies is writeReplay of the given replies, each a message's blocks.
+func writeReplies(root, proc string, replies [][]any) (string, error) {
 	dir := filepath.Join(StateDir(root), proc+".replay")
 	for _, d := range []string{StateDir(root), dir, filepath.Join(dir, "script"), filepath.Join(dir, "requests")} {
 		if err := home.EnsurePrivateDir(d); err != nil {
@@ -30,11 +44,11 @@ func writeReplay(root, proc string, n int) (string, error) {
 		}
 	}
 	lines := []string{`{"dsh_export":1}`}
-	for i := range n {
+	for i, blocks := range replies {
 		data, err := json.Marshal(map[string]any{
 			"message": map[string]any{
 				"id": fmt.Sprintf("drv-msg-%d", i), "role": "assistant",
-				"blocks": []any{map[string]any{"kind": "text", "text": map[string]any{"text": "Done."}}},
+				"blocks": blocks,
 			},
 			"request_digest": "authored", "usage": map[string]int{"input": 1, "output": 1},
 		})

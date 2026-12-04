@@ -35,6 +35,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -55,11 +57,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/cucumber/godog"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/inputs"
 )
 
 // tjPreflightSource replaces main.go of harness-gate through "go build -overlay"
@@ -492,10 +496,13 @@ const (
 // tjUnit is one product test run: a src/harness package, an optional -run
 // filter and build tags, and an optional line its verbose output must hold.
 // browser units drive Chrome: on the WSL backend, the pinned Chrome for Testing
-// tjWSLChrome provisions.
+// tjWSLChrome provisions. inputs units are authored //dsh:scenario tests: the
+// release dsh and the scenario driver are built for the backend and put first
+// on PATH (DSH_BIN names dsh), and the committed inputs file (repo-relative)
+// supplies their DSH_SCENARIO_* command templates.
 type tjUnit struct {
-	pkg, run, tags, want string
-	browser              bool
+	pkg, run, tags, want, inputs string
+	browser                      bool
 }
 
 // tjTwins maps each row to the src/harness tests of the code its //dsh:scenario
@@ -507,8 +514,10 @@ type tjUnit struct {
 // (TestS73TwoBrowsersOneApproval in internal/testkit/web) pressing "Allow once"
 // on the same approval at the same instant.
 var tjTwins = map[string][]tjUnit{
-	"DH-E-TOOLS-2":   {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
-	"DH-E-TOOLS-3":   {{pkg: "./internal/tools/core/"}},
+	"DH-E-TOOLS-2": {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
+	"DH-E-TOOLS-3": {{pkg: "./internal/tools/core/"},
+		{pkg: "./internal/testkit/scenarios/", run: "^" + tjTools3 + "$", tags: "scenario", inputs: tjS39Inputs,
+			want: "--- PASS: " + tjTools3 + " "}},
 	"DH-E-TOOLS-4":   {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
 	"DH-E-CLI-3":     {{pkg: "./internal/cli/toolcmd/"}, {pkg: "./internal/cli/output/", run: "^TestStatus"}},
 	"DH-E-STORAGE-3": {{pkg: "./internal/storage/spill/local/"}, {pkg: "./internal/session/store/sqlite/", run: "Spill"}},
@@ -526,7 +535,67 @@ const (
 	tjTabs        = "TestFirstAnswerWinsAcrossTabs"
 	tjSettledCard = "TestDuplicateAnswerShowsTheSettledCard"
 	tjTwoChrome   = "TestS73TwoBrowsersOneApproval"
+	// tjTools3 is DH-E-TOOLS-3's authored scenario test, driven by the release
+	// dsh through the scenario driver's tools3 script.
+	tjTools3    = "TestDeadlineStopsCommandThatIgnoresTermination"
+	tjS39Inputs = "tools/harness-gate/inputs/guarded-dh-s-39.env"
 )
+
+// tjInputsEnv is u's committed inputs file as NAME=VALUE pairs.
+func tjInputsEnv(u tjUnit) ([]string, error) {
+	repo, err := psRepoRoot()
+	if err != nil {
+		return nil, err
+	}
+	f, err := inputs.Load(filepath.Join(repo, filepath.FromSlash(u.inputs)))
+	if err != nil {
+		return nil, err
+	}
+	var env []string
+	for _, name := range f.Names() {
+		v, _ := f.Lookup(name)
+		env = append(env, name+"="+v)
+	}
+	return env, nil
+}
+
+// tjScenarioEnv builds the release dsh and the scenario driver for backend into
+// dir/n and returns the environment of an inputs unit: the inputs file's
+// DSH_SCENARIO_* values, DSH_BIN, and the directory to put first on PATH.
+func tjScenarioEnv(ctx context.Context, backend, dir string, u tjUnit, n int) (env []string, bin string, err error) {
+	harness, err := tjHarnessDir()
+	if err != nil {
+		return nil, "", err
+	}
+	if env, err = tjInputsEnv(u); err != nil {
+		return nil, "", err
+	}
+	bin = filepath.Join(dir, fmt.Sprintf("scn%d", n))
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		return nil, "", err
+	}
+	exe, goEnv := "", psGoEnv()
+	if backend == "wsl" {
+		goEnv = append(goEnv, "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	} else if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+	for _, b := range [][]string{
+		{"build", "-o", filepath.Join(bin, "dsh"+exe), "./cmd/dsh"},
+		{"build", "-tags", "testhook,e2e", "-o", filepath.Join(bin, "dsh-scenario-driver"+exe), "./internal/testkit/scenariodriver/cmd/dsh-scenario-driver"},
+	} {
+		c := exec.CommandContext(ctx, "go", b...)
+		c.Dir, c.Env = harness, goEnv
+		if out, err := c.CombinedOutput(); err != nil {
+			return nil, "", fmt.Errorf("go %s (%s): %v\n%s", strings.Join(b, " "), backend, err, out)
+		}
+	}
+	dsh := filepath.Join(bin, "dsh"+exe)
+	if backend == "wsl" {
+		dsh = psWSLPath(dsh)
+	}
+	return append(env, "DSH_BIN="+dsh), bin, nil
+}
 
 func tjHarnessDir() (string, error) {
 	repo, err := psRepoRoot()
@@ -548,7 +617,10 @@ func tjBudget() (context.Context, context.CancelFunc, error) {
 }
 
 // tjBackends are the backends this host reaches: its own, and from Windows the
-// WSL distribution's Linux. DH-S-39 needs Linux and Windows, so a missing one fails.
+// WSL distribution's Linux; from Linux, the Windows host tjSSHTarget names (the
+// Linux gate host runs only the controller, operator answer
+// is-the-linux-only-gate-host-expected-to-provide). DH-S-39 needs Linux and
+// Windows, so a missing one fails.
 func tjBackends() ([]string, error) {
 	switch runtime.GOOS {
 	case "windows":
@@ -561,9 +633,70 @@ func tjBackends() ([]string, error) {
 		}
 		return []string{"win", "wsl"}, nil
 	case "linux":
-		return nil, errors.New("this Linux host reaches no Windows backend; DH-S-39 needs both: run from Windows with WSL")
+		target, repo := tjSSHTarget()
+		if target == "" || repo == "" {
+			return nil, errors.New("this Linux host is the Linux backend; DH-S-39 needs Windows too: set DSH_S73_WINDOWS_SSH (an ssh destination of the Windows host) and DSH_S73_WINDOWS_REPO (its checkout of this repository at this commit), or run from Windows with WSL")
+		}
+		out, err := exec.Command("ssh", tjSSHArgs(target, "cmd", "/c", "ver")...).CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "Windows") {
+			return nil, fmt.Errorf("the Windows backend %s does not answer over ssh (ver: %q): %v", target, strings.TrimSpace(string(out)), err)
+		}
+		return []string{"linux", "win-ssh"}, nil
 	}
 	return nil, fmt.Errorf("DH-S-39 runs on Linux and Windows, not from %s", runtime.GOOS)
+}
+
+// tjSSHTarget is the remote Windows backend of a Linux controller: the ssh
+// destination and the path of its checkout of this repository.
+func tjSSHTarget() (target, repo string) {
+	return strings.TrimSpace(os.Getenv("DSH_S73_WINDOWS_SSH")), strings.TrimSpace(os.Getenv("DSH_S73_WINDOWS_REPO"))
+}
+
+func tjSSHArgs(target string, args ...string) []string {
+	return append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "--", target}, args...)
+}
+
+// tjPSQuote is s as a PowerShell single-quoted literal.
+func tjPSQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// tjRemoteScript is the PowerShell the remote Windows backend runs for u: in
+// its checkout, which must be at head, the same go test the local Windows
+// backend runs, with an inputs unit's dsh and scenario driver built there.
+func tjRemoteScript(repo, head string, u tjUnit, env []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "$ErrorActionPreference = 'Stop'\nSet-Location -LiteralPath %s\n", tjPSQuote(repo))
+	fmt.Fprintf(&b, "$h = (git rev-parse HEAD).Trim()\nif ($h -ne %s) { Write-Output \"the Windows backend's checkout is at $h, not %s\"; exit 3 }\n", tjPSQuote(head), head)
+	b.WriteString("Set-Location src/harness\n$env:GOWORK = 'off'; $env:GOFLAGS = ''\n")
+	if u.inputs != "" {
+		b.WriteString("$b = Join-Path ([IO.Path]::GetTempPath()) ('s73-' + [guid]::NewGuid())\n")
+		b.WriteString("go build -o \"$b/dsh.exe\" ./cmd/dsh; if ($LASTEXITCODE) { exit $LASTEXITCODE }\n")
+		b.WriteString("go build -tags testhook,e2e -o \"$b/dsh-scenario-driver.exe\" ./internal/testkit/scenariodriver/cmd/dsh-scenario-driver; if ($LASTEXITCODE) { exit $LASTEXITCODE }\n")
+		b.WriteString("$env:PATH = \"$b;$env:PATH\"; $env:DSH_BIN = \"$b\\dsh.exe\"\n")
+		for _, kv := range env {
+			k, v, _ := strings.Cut(kv, "=")
+			fmt.Fprintf(&b, "Set-Item -LiteralPath env:%s -Value %s\n", k, tjPSQuote(v))
+		}
+	}
+	b.WriteString("go test")
+	if u.tags != "" {
+		b.WriteString(" -tags " + tjPSQuote(u.tags))
+	}
+	b.WriteString(" -v")
+	if u.run != "" {
+		b.WriteString(" -run " + tjPSQuote(u.run))
+	}
+	b.WriteString(" " + tjPSQuote(u.pkg) + " 2>&1\nexit $LASTEXITCODE\n")
+	return b.String()
+}
+
+// tjRemoteCommand runs script in PowerShell on the Windows host target.
+func tjRemoteCommand(ctx context.Context, target, script string) *exec.Cmd {
+	u := utf16.Encode([]rune(script))
+	raw := make([]byte, 2*len(u))
+	for i, c := range u {
+		binary.LittleEndian.PutUint16(raw[2*i:], c)
+	}
+	return exec.CommandContext(ctx, "ssh", tjSSHArgs(target, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(raw))...)
 }
 
 func tjWSLArgs(args ...string) []string {
@@ -718,6 +851,17 @@ func tjRunUnit(backend, dir string, u tjUnit, n int) tjUnitRun {
 	if u.tags != "" {
 		build = append(build, "-tags", u.tags)
 	}
+	var scnEnv []string
+	scnBin := ""
+	if u.inputs != "" && backend == "win-ssh" {
+		if scnEnv, err = tjInputsEnv(u); err != nil {
+			return tjUnitRun{why: err.Error()}
+		}
+	} else if u.inputs != "" {
+		if scnEnv, scnBin, err = tjScenarioEnv(ctx, backend, dir, u, n); err != nil {
+			return tjUnitRun{why: err.Error()}
+		}
+	}
 	var cmd *exec.Cmd
 	if backend == "wsl" {
 		bin := filepath.Join(dir, fmt.Sprintf("unit%d.test", n))
@@ -735,22 +879,37 @@ func tjRunUnit(backend, dir string, u tjUnit, n int) tjUnitRun {
 		if err != nil {
 			return tjUnitRun{why: err.Error()}
 		}
+		path := tjWSLGoBin + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+		if scnBin != "" {
+			path = psWSLPath(scnBin) + ":" + path
+		}
 		// dsh builds inside these tests stamp VCS data: git in the distribution
 		// reads this worktree as psLaneExec has it do.
-		env := []string{"/usr/bin/env", "PATH=" + tjWSLGoBin + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "GOTOOLCHAIN=local", "GOFLAGS=",
+		env := []string{"/usr/bin/env", "PATH=" + path, "GOTOOLCHAIN=local", "GOFLAGS=",
 			"GIT_DIR=" + psWSLPath(gitDir), "GIT_WORK_TREE=" + psWSLPath(repo), "GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=core.filemode", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=safe.directory", "GIT_CONFIG_VALUE_1=*"}
+		env = append(env, scnEnv...)
 		if u.browser {
 			env = append(env, "DSH_BROWSER="+tjWSLChromeDir+"/chrome-linux64/chrome", "LD_LIBRARY_PATH="+tjWSLChromeDir+"/lib")
 		}
 		cmd = exec.CommandContext(ctx, "wsl.exe", tjWSLArgs(append(append([]string{"--cd", psWSLPath(filepath.Join(harness, filepath.FromSlash(u.pkg))), "--exec"}, env...), append([]string{psWSLPath(bin)}, args...)...)...)...)
+	} else if backend == "win-ssh" {
+		head, err := tjHead()
+		if err != nil {
+			return tjUnitRun{why: err.Error()}
+		}
+		target, repo := tjSSHTarget()
+		cmd = tjRemoteCommand(ctx, target, tjRemoteScript(repo, head, u, scnEnv))
 	} else {
 		args := append(build, "-v")
 		if u.run != "" {
 			args = append(args, "-run", u.run)
 		}
 		cmd = exec.CommandContext(ctx, "go", append(args, u.pkg)...)
-		cmd.Dir, cmd.Env = harness, psGoEnv()
+		cmd.Dir, cmd.Env = harness, append(psGoEnv(), scnEnv...)
+		if scnBin != "" {
+			cmd.Env = append(cmd.Env, "PATH="+scnBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}
 	}
 	cmd.WaitDelay = 30 * time.Second
 	raw, err := cmd.CombinedOutput()
