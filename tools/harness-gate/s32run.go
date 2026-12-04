@@ -184,16 +184,23 @@ func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 	record := append([]string{"acceptance"}, args...)
-	host := runner.host
-	if stage == acceptance.S39Stage {
-		// DH-E-BUNDLE-5 launches the gated profiles as candidates of this run
-		// (impl.md 39.14); without --run the record's name is the run's ID.
-		if runID = strings.TrimSpace(runID); runID == "" {
-			runID = strings.TrimSuffix(filepath.Base(evidence), filepath.Ext(evidence))
-		}
-		host.run = withCandidate(host.run, candidate.Ledger, stage, runID)
-	}
+	host := stageHost(runner.host, stage, runID, evidence, candidate.Ledger)
 	return cfg.runS32(ctx, evidence, commit, record, lane, r, rows, logs, host, stdout, stderr)
+}
+
+// stageHost is host as the run of stage uses it. A DH-S-39 run, and only a DH-S-39
+// run, runs its scenarios inside an acceptance-candidate run (withCandidate):
+// DH-E-BUNDLE-5 launches the gated profiles as candidates of this run (impl.md
+// 39.14). Without --run the evidence record's base name is the run's ID.
+func stageHost(host s32Deps, stage, runID, evidence string, ledger func() (string, error)) s32Deps {
+	if stage != acceptance.S39Stage {
+		return host
+	}
+	if runID = strings.TrimSpace(runID); runID == "" {
+		runID = strings.TrimSuffix(filepath.Base(evidence), filepath.Ext(evidence))
+	}
+	host.run = withCandidate(host.run, ledger, stage, runID)
+	return host
 }
 
 // withCandidate runs next inside an open acceptance-candidate run (candidate.Within)
