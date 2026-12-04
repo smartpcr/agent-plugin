@@ -133,6 +133,98 @@ for line in sys.stdin:
     sys.stdout.flush()
 `
 
+// cpoMCPServerGo is cpoMCPServerPy as a native program, which DH-E-EXT-4's
+// plugin runs: on Windows a confined plugin starts under the write-restricted
+// token, where CPython cannot initialise (winacl.RestrictedToken: bcrypt.dll
+// needs \Device\CNG, writable only by Everyone, which is kept out of the
+// token), while a Go program starts.
+const cpoMCPServerGo = `package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+)
+
+func main() {
+	name := "cpo"
+	if len(os.Args) > 1 {
+		name = os.Args[1]
+	}
+	obj := func(props map[string]any, req ...string) map[string]any {
+		s := map[string]any{"type": "object", "properties": props}
+		if len(req) > 0 {
+			s["required"] = req
+		}
+		return s
+	}
+	str := map[string]any{"type": "string"}
+	tools := []map[string]any{
+		{"name": "echo", "description": "Echoes text.", "inputSchema": obj(map[string]any{"text": str})},
+		{"name": "fetch", "description": "Fetches a URL.", "inputSchema": obj(map[string]any{"url": str}, "url")},
+	}
+	call := func(tool string, args map[string]any) string {
+		if tool == "echo" {
+			return fmt.Sprintf("%s: %v", name, args["text"])
+		}
+		u, _ := args["url"].(string)
+		r, err := (&http.Client{Timeout: 10 * time.Second}).Get(u)
+		if err != nil {
+			return "fetch error: " + err.Error()
+		}
+		defer r.Body.Close()
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return "fetch error: " + err.Error()
+		}
+		return fmt.Sprintf("fetched %d bytes", len(b))
+	}
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 1<<20), 1<<24)
+	for in.Scan() {
+		var msg struct {
+			ID     json.RawMessage
+			Method string
+			Params struct {
+				ProtocolVersion string
+				Name            string
+				Arguments       map[string]any
+			}
+		}
+		if json.Unmarshal(in.Bytes(), &msg) != nil || msg.ID == nil {
+			continue
+		}
+		var res any
+		switch msg.Method {
+		case "initialize":
+			v := msg.Params.ProtocolVersion
+			if v == "" {
+				v = "2025-06-18"
+			}
+			res = map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": name, "version": "1"}}
+		case "tools/list":
+			res = map[string]any{"tools": tools}
+		case "tools/call":
+			res = map[string]any{"content": []map[string]any{{"type": "text", "text": call(msg.Params.Name, msg.Params.Arguments)}}}
+		case "ping":
+			res = map[string]any{}
+		}
+		out := map[string]any{"jsonrpc": "2.0", "id": msg.ID}
+		if res == nil {
+			out["error"] = map[string]any{"code": -32601, "message": "method not found"}
+		} else {
+			out["result"] = res
+		}
+		b, _ := json.Marshal(out)
+		os.Stdout.Write(append(b, '\n'))
+	}
+}
+`
+
 // cpoExtLayer registers the EXT route on the runners' scripted endpoint
 // ({endpoint}) with a scenario-local key reference. The web profile mounts
 // human.secrets, which reads SCENARIO_EXTAUTH from the launch environment after
@@ -535,7 +627,17 @@ func (s *cpoState) provisionMCP() error {
 	if err := errors.Join(os.WriteFile(server, []byte(cpoMCPServerPy), 0o644), os.WriteFile(layer, []byte(cpoExtLayer), 0o644)); err != nil {
 		return err
 	}
-	ext4, _ := json.Marshal(map[string]any{"command": py, "args": []string{server, "ext4"}, "tool": "echo", "arguments": map[string]any{"text": "ext4"},
+	native := filepath.Join(dir, cpoExe("cpo-mcp"))
+	if err := errors.Join(os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module cpomcp\n\ngo 1.22\n"), 0o644),
+		os.WriteFile(filepath.Join(dir, "main.go"), []byte(cpoMCPServerGo), 0o644)); err != nil {
+		return err
+	}
+	if err := cpoGoBuild(dir, ".", native); err != nil {
+		return err
+	}
+	// A manifest's command is a program name, found on the host's PATH.
+	s.env = append(s.env, "PATH="+dir+string(os.PathListSeparator)+s.getenv("PATH"))
+	ext4, _ := json.Marshal(map[string]any{"command": "cpo-mcp", "args": []string{"ext4"}, "tool": "echo", "arguments": map[string]any{"text": "ext4"},
 		"netTool": "fetch", "netArguments": map[string]any{"url": "http://example.com/"}, "netFails": "fetch error"})
 	for _, kv := range [][2]string{
 		{"DSH_MCP_SERVERS", fmt.Sprintf(`%s "%s" e2e-a; %s "%s" e2e-b`, py, server, py, server)},
