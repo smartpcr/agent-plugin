@@ -150,7 +150,9 @@ const cpoExtLayer = `- insert:
 // cpoMediaLayer is the MEDIA layer template over the sdk profile, which mounts
 // no secret store or permission table: the EXT route on {endpoint}, both
 // inserted, the soffice path ("" discovers), office.service's run timeout and
-// the slots ("0s" and "0" leave the defaults).
+// the slots ("0s" and "0" leave the defaults). The kernel's standard preset
+// holds no tool (core.yml), so the layer gives it the skill tool and the Office
+// tools, which office.active declares once the office skill loads.
 const cpoMediaLayer = `- insert:
     - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extauth"}}
     - {id: secrets, name: human.secrets}
@@ -164,6 +166,9 @@ const cpoMediaLayer = `- insert:
 - id: office.service
   name: office.service
   merge: {maxConcurrent: {slots}, timeout: '{timeout}'}
+- id: preset.standard
+  name: agent.preset
+  merge: {children: {skill.tool: {}, office.tools: {}}}
 `
 
 // cpoDeckFODP is the two-slide deck DH-E-MEDIA-2 reads, converted to .pptx by
