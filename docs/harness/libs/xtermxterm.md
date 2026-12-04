@@ -1,10 +1,11 @@
 # @xterm/xterm and @xterm/addon-fit (the browser terminal widget): Go specification
 
-> **Status: design, not built.** Upstream facts were read at the pinned commit recorded in
+> **Status: vendored (stage 8.6, DH-S-42); the island is not yet built.** Upstream facts were read at the pinned commit recorded in
 > [../README.md](../README.md). Statements that are reasoning and not read from source
 > open with "Inference". Package facts were read on 2026-11-18 from the npm registry
-> manifests of the exact versions and from the xterm.js source at tag 6.0.0. Nothing was
-> downloaded into the repository, built or run in a browser.
+> manifests of the exact versions and from the xterm.js source at tag 6.0.0. The files
+> of §6 were downloaded from the registry tarballs and checked against the registry's
+> published integrity; the island has not yet been run in a browser.
 
 | | |
 |---|---|
@@ -100,6 +101,39 @@ loads without a bundler, and it has no dependencies.
 (focus, shortcuts and resize cross it). Upstream's limitation that a newly opened view
 cannot recover program-set colours from the host snapshot remains unless the host
 snapshot learns to carry them, which is for the terminal area.
+
+## 6. The vendored files (stage 8.6)
+
+Fetched from `https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz` and
+`https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.11.0.tgz`; each tarball's
+SHA-512 equals the registry's `dist.integrity` for that version. The files are copied
+byte for byte into `src/harness/internal/ui/vendor/files/xterm/` (the add-on under
+`xterm/addon-fit/`). The manifest is `internal/ui/vendor` (`vendor.go`, pinned by
+`testdata/manifest.golden`), and host.assets serves each file at
+`/assets/<first 16 hex of its hash>-<name>`, immutable.
+
+| Specifier | File | Bytes | SHA-256 |
+|---|---|---|---|
+| `@xterm/xterm` | `xterm/xterm.mjs` (`lib/xterm.mjs`) | 344,970 | `b336ec65a086c056…` |
+| (stylesheet) | `xterm/xterm.css` (`css/xterm.css`) | 7,112 | `854a7c0fb70e8b1a…` |
+| (licence) | `xterm/LICENSE` (MIT) | 1,261 | `b569f629d00f2626…` |
+| `@xterm/addon-fit` | `xterm/addon-fit/addon-fit.mjs` (`lib/addon-fit.mjs`) | 1,967 | `2d87e1bddc73be91…` |
+| (licence) | `xterm/addon-fit/LICENSE` (MIT) | 1,103 | `e256f01188af527e…` |
+
+- **Families.** `vendor.Family(vendor.FamilyXterm)` names the two xterm modules and
+  `vendor.Family(vendor.FamilyLexical)` the composer's. The main page's import map
+  carries the Lexical family only; the xterm modules are loaded by the terminal frame
+  alone, so a page without a terminal never names them.
+- **Inert strings.** `xterm.mjs` holds three `http:` strings that are never fetched:
+  `http://www.w3.org/1999/xhtml` and `http://www.w3.org/2000/svg` (namespace names) and
+  `http://bellard.org/jslinux/` (a comment). The vendor test removes exactly these
+  before its check for remote addresses; any other `http:` string still fails it.
+- **Source maps.** Both modules end with a `//# sourceMappingURL=` comment, left as
+  published so the bytes match the registry. The maps are not vendored, so a browser's
+  developer tools report them missing; nothing else reads them.
+- **Upgrade.** The add-on reads xterm.js internals, so both are upgraded together:
+  replace the files, update `XtermVersion` and `XtermFitVersion`, and re-record the
+  manifest golden with `-update`.
 
 ## 8. Verification
 

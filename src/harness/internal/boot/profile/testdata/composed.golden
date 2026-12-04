@@ -478,6 +478,10 @@
     "name": "ui.preview"
   },
   {
+    "id": "ui.sessionpanel",
+    "name": "ui.sessionpanel"
+  },
+  {
     "id": "terminal.service",
     "name": "terminal.service"
   },

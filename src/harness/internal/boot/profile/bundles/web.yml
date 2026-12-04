@@ -188,6 +188,11 @@
     # office.service when LibreOffice is present, a typed message otherwise.
     - id: ui.preview
       name: ui.preview
+    # The session panel (C154, DH-D-UISIDE-9): a header toggle and popover with
+    # the Environment rows (folder, where it runs, sandbox mode). No "open in"
+    # while H-20 is open (INV-14).
+    - id: ui.sessionpanel
+      name: ui.sessionpanel
     # The person's terminals in the browser (DH-D-API-8): a shell per terminal
     # under a session, unconfined like the person's own, reclaimed after 2h
     # unheld and idle; attached over a same-origin WebSocket that restores the

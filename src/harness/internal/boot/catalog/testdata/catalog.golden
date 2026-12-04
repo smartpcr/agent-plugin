@@ -116,6 +116,7 @@ ui.menu                     C1    -                         -                   
 ui.nav                      C1    -                         -                                                     -     all
 ui.prefs                    C1    -                         ui.prefs                                              -     all
 ui.preview                  C1    -                         -                                                     -     all
+ui.sessionpanel             C1    -                         -                                                     -     all
 ui.shell                    C1    -                         ui.shell                                              -     all
 ui.theme                    C1    theme.Config              -                                                     -     all
 ui.toolcard                 C1    -                         -                                                     -     all

@@ -400,5 +400,16 @@
   "upload.retry": "重试",
   "upload.failed": "上传失败",
   "upload.cancelled": "已取消",
-  "upload.too-large": "文件过大"
+  "upload.too-large": "文件过大",
+  "sessionpanel.toggle": "会话",
+  "sessionpanel.title": "会话详情",
+  "sessionpanel.environment": "环境",
+  "sessionpanel.folder": "文件夹",
+  "sessionpanel.world": "运行于",
+  "sessionpanel.world.local": "本机",
+  "sessionpanel.world.ssh": "SSH 主机 %s",
+  "sessionpanel.mode": "沙箱",
+  "sessionpanel.mode.read-only": "只读",
+  "sessionpanel.mode.workspace-write": "可写工作区",
+  "sessionpanel.mode.danger-full-access": "完全访问"
 }

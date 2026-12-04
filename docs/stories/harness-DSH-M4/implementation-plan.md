@@ -856,7 +856,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ## Stage 8.6: Side Panel Terminals and Sidebar Guarded Batch
 
 ### Implementation Steps
-- [ ] Vendor `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0 under `internal/ui/vendor` with hashes and `docs/harness/libs/xtermxterm.md`.
+- [x] Vendor `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0 under `internal/ui/vendor` with hashes and `docs/harness/libs/xtermxterm.md`.
 - [ ] 42.3 DH-D-UISIDE-4 and 42.6 DH-D-UISIDE-7 (C154): side panel where features open tabs; terminals beside the conversation that fit and reconnect.
 - [ ] 42.7 DH-D-UISIDE-9 (C154, P2 pulled forward, opens H-20): session facts and entry choices; the "open in" control is absent (INV-14); author `DH-E-UISIDE-4` text.
 - [ ] 42.8 guarded runner: batch `42.8` runs `DH-E-UISIDE-1` and `DH-E-UIKIT-4` on scratch homes; record `evidence/DH-S-42.md` and set DH-S-42 `built`.
@@ -865,7 +865,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - phase-browser-ui-at-parity/stage-sidebar-files-and-previews
 
 ### Test Scenarios
-- [ ] Scenario: No open-in control while H-20 is open -- Given the session panel HTML, When rendered, Then it equals `testdata/ui/sidepanel.golden` and contains no "open in" control or route (TC-31) [proof: golden; deps: committed panel golden]
+- [x] Scenario: No open-in control while H-20 is open -- Given the session panel HTML, When rendered, Then it equals `testdata/ui/sidepanel.golden` and contains no "open in" control or route (TC-31) [proof: golden; deps: committed panel golden]
 - [ ] Scenario: xterm island survives reload -- Given the browser lane and a terminal tab running `top`, When the page reloads, Then the terminal reattaches and shows the restored screen (TC-31 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 - [ ] Scenario: Guarded DH-E-UISIDE-1 with two processes -- Given a scratch home, two browser tabs and a second `dsh` process, When a session is archived, undone and deleted, Then both tabs converge and the scenario records `pass` with a before-and-after listing [proof: service:chromium; deps: guarded venue on an operator machine with pinned Chrome in `DSH_BROWSER`, scratch home, `service:dsh-process` for the second process]
 

@@ -350,6 +350,24 @@ const (
 	PreviewFilesHideHidden   Key = "preview.files.hidden.hide"
 )
 
+// The session panel (Stage 8.6, C154, DH-D-UISIDE-9): its header toggle, its
+// title, the Environment section and its rows (the working folder, where the
+// session runs: this machine or an SSH host, taking its name; and the sandbox
+// mode, one label per mode).
+const (
+	SessionpanelToggle         Key = "sessionpanel.toggle"
+	SessionpanelTitle          Key = "sessionpanel.title"
+	SessionpanelEnvironment    Key = "sessionpanel.environment"
+	SessionpanelFolder         Key = "sessionpanel.folder"
+	SessionpanelWorld          Key = "sessionpanel.world"
+	SessionpanelWorldLocal     Key = "sessionpanel.world.local"
+	SessionpanelWorldSSH       Key = "sessionpanel.world.ssh"
+	SessionpanelMode           Key = "sessionpanel.mode"
+	SessionpanelModeReadOnly   Key = "sessionpanel.mode.read-only"
+	SessionpanelModeWorkspace  Key = "sessionpanel.mode.workspace-write"
+	SessionpanelModeFullAccess Key = "sessionpanel.mode.danger-full-access"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -620,6 +638,9 @@ var keys = []Key{
 	PreviewPDFOpen, PreviewOfficeUnavailable, PreviewChanged, PreviewStale, PreviewReload,
 	PreviewFiles, PreviewFilesRoot, PreviewFilesSearch, PreviewFilesEmpty, PreviewFilesNone, PreviewFilesMore,
 	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden,
+	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
+	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
+	SessionpanelModeWorkspace, SessionpanelModeFullAccess,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,
@@ -641,6 +662,8 @@ var keys = []Key{
 	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
+	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
+	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
 	ComposerAttachments, ComposerStale, ComposerUnsaved, ComposerUnsynced, ComposerModel, ComposerEffort,
 	ComposerModelSelect, ComposerModelApply, KeysComposerSubmit, KeysComposerNewline,

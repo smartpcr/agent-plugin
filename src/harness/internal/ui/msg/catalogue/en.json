@@ -397,5 +397,16 @@
   "upload.retry": "Retry",
   "upload.failed": "Upload failed",
   "upload.cancelled": "Cancelled",
-  "upload.too-large": "Too large"
+  "upload.too-large": "Too large",
+  "sessionpanel.toggle": "Session",
+  "sessionpanel.title": "Session details",
+  "sessionpanel.environment": "Environment",
+  "sessionpanel.folder": "Folder",
+  "sessionpanel.world": "Runs on",
+  "sessionpanel.world.local": "This machine",
+  "sessionpanel.world.ssh": "SSH host %s",
+  "sessionpanel.mode": "Sandbox",
+  "sessionpanel.mode.read-only": "Read only",
+  "sessionpanel.mode.workspace-write": "Workspace write",
+  "sessionpanel.mode.danger-full-access": "Full access"
 }
