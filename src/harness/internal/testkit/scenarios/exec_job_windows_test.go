@@ -17,8 +17,10 @@ import (
 // the child: it asks to start a grandchild (itself again, with
 // exec3GrandchildEnv) in a new process group broken away from its job, records
 // whether the breakaway was granted, falls back to a plain start when it was
-// not so a grandchild exists either way, and both record their pid and console
-// window in the directory and wait to be ended.
+// not so a grandchild exists either way. The child records its own pid before
+// the start and the grandchild's pid from the start itself, then a "ready" time
+// once all of the child's records are written; each process records its console
+// window first thing. Both then wait to be ended.
 const (
 	exec3GrandchildEnv = "DSH_SCENARIO_EXEC3_GRANDCHILD"
 	// exec3Hold bounds the fixture's own life should nothing end it.
@@ -51,45 +53,57 @@ func exec3Fixture(dir string, grandchild bool) int {
 		v, _, _ := isWindowVisible.Call(hwnd)
 		visible = v != 0
 	}
+	// Everything the scenario reads is recorded as early as possible so a short
+	// timeout ends a fully recorded tree: the child records itself before it
+	// starts the grandchild and records the grandchild's pid from the start
+	// itself, not after the grandchild has loaded this test binary.
 	put(name+".console", strconv.FormatBool(visible))
 	if !grandchild {
-		put("breakaway", exec3StartGrandchild())
+		put(name, strconv.Itoa(os.Getpid()))
+		pid, breakaway := exec3StartGrandchild()
+		if pid != 0 {
+			put("grandchild", strconv.Itoa(pid))
+		}
+		put("breakaway", breakaway)
+		put("ready", time.Now().UTC().Format(time.RFC3339Nano))
 	}
-	put(name, strconv.Itoa(os.Getpid()))
 	<-time.After(exec3Hold)
 	return 3
 }
 
 // exec3StartGrandchild starts the grandchild, first asking to break away from
-// the job, and returns "granted" or the refusal; after a refusal the grandchild
-// is started in a new process group only.
-func exec3StartGrandchild() string {
+// the job, and returns its pid (0 if none started) and "granted" or the
+// refusal; after a refusal the grandchild is started in a new process group only.
+func exec3StartGrandchild() (int, string) {
 	self, err := os.Executable()
 	if err != nil {
-		return "fixture: " + err.Error()
+		return 0, "fixture: " + err.Error()
 	}
 	null, err := os.Open(os.DevNull)
 	if err != nil {
-		return "fixture: " + err.Error()
+		return 0, "fixture: " + err.Error()
 	}
 	defer null.Close()
-	start := func(flags uint32) error {
+	start := func(flags uint32) (int, error) {
 		p, err := os.StartProcess(self, []string{self}, &os.ProcAttr{
 			Env:   append(os.Environ(), exec3GrandchildEnv+"=1"),
 			Files: []*os.File{null, null, null},
 			Sys:   &syscall.SysProcAttr{CreationFlags: flags},
 		})
-		if err == nil {
-			_ = p.Release()
+		if err != nil {
+			return 0, err
 		}
-		return err
+		pid := p.Pid
+		_ = p.Release()
+		return pid, nil
 	}
-	err = start(windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_BREAKAWAY_FROM_JOB)
+	pid, err := start(windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_BREAKAWAY_FROM_JOB)
 	if err == nil {
-		return "granted"
+		return pid, "granted"
 	}
-	if fallback := start(windows.CREATE_NEW_PROCESS_GROUP); fallback != nil {
-		return "refused: " + err.Error() + "; fixture: " + fallback.Error()
+	pid, fallback := start(windows.CREATE_NEW_PROCESS_GROUP)
+	if fallback != nil {
+		return 0, "refused: " + err.Error() + "; fixture: " + fallback.Error()
 	}
-	return "refused: " + err.Error()
+	return pid, "refused: " + err.Error()
 }
