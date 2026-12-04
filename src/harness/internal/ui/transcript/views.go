@@ -12,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext"
 )
@@ -155,6 +156,13 @@ func (s *Service) node(env ui.Req, r Row, oob bool) (n nodeData) {
 		}
 	}()
 	n.Shell = d.View(r.Body, env).Shell
+	// A model message's remote images wait for a click (DH-D-UICONV-5): one
+	// slot each after the message, none of them an <img>.
+	if r.Kind == KindAssistant {
+		if addrs := render.RemoteImages(Text(r)); len(addrs) > 0 {
+			n.Shell = ui.Join(n.Shell, viewOf(remoteimage.Slots(env, r.Session, int64(r.Seq), addrs)))
+		}
+	}
 	return n
 }
 

@@ -56,6 +56,17 @@ func TestKnownValuesAreMaskedInGaps(t *testing.T) {
 	}
 }
 
+// A released value spanning a mention and the text around it is masked whole:
+// no part of it is drawn as text, chip label or chip token.
+func TestKnownValueAcrossAChipIsMasked(t *testing.T) {
+	secret := "hello @a.go"
+	m := mask.New(func(s string) string { return strings.ReplaceAll(s, secret, mask.Redacted) })
+	h := must(HTML(ui.Req{Lang: "en"}, "say "+secret+" now", m)).String()
+	if strings.Contains(h, "hello") || strings.Contains(h, "a.go") || !strings.Contains(h, mask.Redacted) {
+		t.Errorf("the released value is drawn:\n%s", h)
+	}
+}
+
 // Text is escaped, never Markdown or markup.
 func TestTextIsEscaped(t *testing.T) {
 	h := must(HTML(ui.Req{Lang: "en"}, `**b** <script>x</script> "q"`, mask.Masker{})).String()

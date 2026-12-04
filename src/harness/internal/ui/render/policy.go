@@ -9,7 +9,7 @@ import (
 
 // classNames are the only class values the gate admits: the ones this package's
 // renderers write (ui-conversation.md §6.2, "Attributes").
-var classNames = regexp.MustCompile(`^(language-[A-Za-z0-9_+#.-]{1,32}|math-inline|math-display|image-alt|` + NoticeClass + `)$`)
+var classNames = regexp.MustCompile(`^(language-[A-Za-z0-9_+#.-]{1,32}|math-inline|math-display|image-alt|image-ref|` + NoticeClass + `)$`)
 
 // policy is the allow-list gate of ui-conversation.md §6.2, built once. It admits
 // the text structure, links and the fixed classes, and nothing else: no id,

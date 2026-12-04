@@ -3,6 +3,7 @@ package render
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -241,5 +242,21 @@ func TestPolicyDropsWhatNoRendererWrites(t *testing.T) {
 		if got := policy().Sanitize(in); got != want {
 			t.Errorf("Sanitize(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Remote images are listed in the order their markers number them: data and
+// relative addresses are none, and an image in code is text.
+func TestRemoteImagesMatchTheMarkers(t *testing.T) {
+	src := "![a](https://x.example/a.png) ![b](data:image/png;base64,AA) ![c](/s/c.png)\n\n" +
+		"```\n![d](https://x.example/d.png)\n```\n\n![e](http://y.example/e.gif)"
+	got := RemoteImages(src)
+	want := []string{"https://x.example/a.png", "http://y.example/e.gif"}
+	if !slices.Equal(got, want) {
+		t.Errorf("RemoteImages = %q, want %q", got, want)
+	}
+	h := Markdown(ui.Req{Lang: "en"}, src).String()
+	if strings.Count(h, `class="image-ref"`) != 2 || !strings.Contains(h, `<span class="image-ref">[2]</span>`) || strings.Contains(h, "<img") {
+		t.Errorf("markers:\n%s", h)
 	}
 }

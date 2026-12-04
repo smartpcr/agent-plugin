@@ -250,6 +250,14 @@ const (
 // The user-text view's text (Stage 8.4, C152): the title of a masked credential.
 const UsertextMasked Key = "usertext.masked"
 
+// A remote image's slot (Stage 8.4, C153): the button that loads it after a
+// click, and why a load failed or was refused.
+const (
+	RemoteimageLoad    Key = "remoteimage.load"
+	RemoteimageFailed  Key = "remoteimage.failed"
+	RemoteimageRefused Key = "remoteimage.refused"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -488,7 +496,7 @@ var keys = []Key{
 	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
-	TranscriptFailed, TranscriptEarlier, UsertextMasked,
+	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,

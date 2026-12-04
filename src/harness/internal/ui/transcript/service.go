@@ -93,6 +93,27 @@ func (s *Service) query() (*query.Service, error) {
 	return nil, ErrUnavailable
 }
 
+// AssistantText is the text of the assistant message committed at seq in sid,
+// as its node holds it; an error when the event there is none.
+func (s *Service) AssistantText(ctx context.Context, sid session.ID, seq event.Seq) (string, error) {
+	q, err := s.query()
+	if err != nil {
+		return "", err
+	}
+	o, err := q.Observe(ctx, sid, query.Window{From: seq, Limit: 1})
+	if err != nil {
+		return "", err
+	}
+	if len(o.Events) != 1 || o.Events[0].Seq != seq {
+		return "", fmt.Errorf("transcript: no event at %d in %s", seq, sid)
+	}
+	p, err := event.AssistantMessage.As(event.Of(o.Events[0]))
+	if err != nil {
+		return "", err
+	}
+	return text(p.Message), nil
+}
+
 func (s *Service) lock(sid string) *sync.Mutex {
 	s.locksMu.Lock()
 	defer s.locksMu.Unlock()

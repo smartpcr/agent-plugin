@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/gohugoio/hugo-goldmark-extensions/passthrough"
@@ -125,14 +126,35 @@ func (r *nodes) htmlBlock(w util.BufWriter, source []byte, n ast.Node, entering 
 	return ast.WalkSkipChildren, nil
 }
 
-// image is never fetched: its alt text stands in its place.
-func (r *nodes) image(w util.BufWriter, _ []byte, _ ast.Node, entering bool) (ast.WalkStatus, error) {
+// image is never fetched: its alt text stands in its place, and a remote
+// image's ordinal marker follows it, naming the slot drawn after the message
+// (internal/ui/remoteimage, DH-ADR-UICONV-5).
+func (r *nodes) image(w util.BufWriter, _ []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
 	if entering {
 		_, _ = w.WriteString(`<span class="image-alt">`)
-	} else {
-		_, _ = w.WriteString("</span>")
+		return ast.WalkContinue, nil
+	}
+	_, _ = w.WriteString("</span>")
+	if v, ok := n.AttributeString(ordinalAttr); ok {
+		if i, ok := v.(int); ok {
+			_, _ = w.WriteString(`<span class="image-ref">[` + strconv.Itoa(i) + `]</span>`)
+		}
 	}
 	return ast.WalkContinue, nil
+}
+
+// ordinalAttr is the AST attribute holding a remote image's ordinal; it is
+// set by Renderer.html and never written out as an attribute.
+const ordinalAttr = "dsh-remote-ordinal"
+
+// RemoteAddress is dest as an absolute http or https address with a host,
+// and whether it is one: the images the host may fetch after a click.
+func RemoteAddress(dest string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(dest))
+	if err != nil || u.Host == "" || !(strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) {
+		return "", false
+	}
+	return u.String(), true
 }
 
 // link is an anchor only for an allowed absolute address; otherwise its text.

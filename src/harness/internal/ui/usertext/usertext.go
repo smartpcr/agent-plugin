@@ -56,6 +56,9 @@ type span struct {
 // Parts splits text into its parts, in order; their texts joined are text with
 // each chip as its label and each credential as mask.Redacted.
 func Parts(text string, m mask.Masker) []Part {
+	// Released values are masked over the whole input first: one spanning a
+	// mention and the text around it is matched before the split.
+	text = m.Known(text)
 	var spans []span
 	for _, mn := range fileref.Parse(text) {
 		label := "@" + mn.Value
