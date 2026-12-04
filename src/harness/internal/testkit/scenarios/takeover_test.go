@@ -214,7 +214,10 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 	command := need(t, "DSH_SCENARIO_TAKEOVER_COMMAND", "the bash tool's command over {script} and {vars}")
 	cleanup := need(t, "DSH_SCENARIO_TAKEOVER_CLEANUP", "command over {home} signing out and removing what the script created outside")
 
-	dir := t.TempDir()
+	// Under a short temp name: the web host's control socket in <home>/run must fit
+	// the system's socket path bound, which t.TempDir under this test's name
+	// exceeds on Windows ("bind: invalid argument").
+	dir := host4Dir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
@@ -293,10 +296,48 @@ func takeoverOutcome(t *testing.T, m *scriptedModel, within time.Duration) shell
 				return s
 			}
 		}
+		// A call the harness refused before the script ran comes back as an error
+		// result that is no shell outcome: no later request can bring one.
+		for i := len(bodies) - 1; i >= 0; i-- {
+			if msg, ok := toolErrorResult(bodies[i]); ok {
+				t.Fatalf("the takeover call did not run the script: the model received the error %q", msg)
+			}
+		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the model received no result of the takeover call within %s (%d requests)", within, len(bodies))
 		}
 	}
+}
+
+// toolErrorResult is the text of the first tool_result block marked is_error in
+// a /v1/messages request body.
+func toolErrorResult(body string) (string, bool) {
+	var doc any
+	if json.Unmarshal([]byte(body), &doc) != nil {
+		return "", false
+	}
+	var msg string
+	var found bool
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if !found && x["type"] == "tool_result" && x["is_error"] == true {
+				b, _ := json.Marshal(x["content"])
+				msg, found = string(b), true
+				return
+			}
+			for _, e := range x {
+				walk(e)
+			}
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		}
+	}
+	walk(doc)
+	return msg, found
 }
 
 // takeoverLog reads the script's log; an incomplete or malformed log fails the scenario.

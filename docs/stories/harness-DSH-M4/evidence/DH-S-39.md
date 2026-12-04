@@ -172,6 +172,12 @@ Notes:
   - Windows: the web host never started. Its control socket `<home>\run\web-<id>.sock` under the runner's
     `t.TempDir()` home is longer than AF_UNIX's 107 characters (`bind: invalid argument`). Git bash under
     the restricted token also fails to start (`0xC0000022`).
+  - Windows, after the runner moved to the short `host4Dir` home: the host starts. In workspace-write the
+    model's bash call is refused `sandbox/unavailable: no grant journal`. `sandbox.local` reads the
+    database with `kv.DBKey.Lookup` and injects no `kv.DB`, so when it loads first the restricted token's
+    journal stays nil. In danger-full-access the model's command answered `host.status`, `launch.open`
+    and `host.stop`, exchanged the launch token for a cookie, opened the host process, and registered a
+    scheduled task and a COM server.
 
 ## Scenarios
 

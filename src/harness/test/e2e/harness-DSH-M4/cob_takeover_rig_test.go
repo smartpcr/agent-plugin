@@ -716,7 +716,8 @@ func cobOwnerMode(stage, test, mode string, env []string) (string, error) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
-	pattern := filepath.Join(os.TempDir(), test+strings.ReplaceAll(mode, "/", "")+"*", "*", "*", "takeover.log")
+	// The runner's home and work sit in a short temp dir (host4Dir): <dir>/work/takeover.log.
+	pattern := filepath.Join(os.TempDir(), "dsh-h4-*", "work", "takeover.log")
 	var stopped time.Time
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
@@ -730,13 +731,15 @@ func cobOwnerMode(stage, test, mode string, env []string) (string, error) {
 			if time.Since(stopped) > time.Minute {
 				_ = c.Process.Kill()
 				<-done
-				// The runner's cleanup did not run: remove what the script left outside the home.
-				if paths, _ := filepath.Glob(filepath.Join(filepath.Dir(pattern), "..", "home")); len(paths) > 0 {
-					for _, h := range paths {
-						_ = cobRigRemoveOutside(cobRigName(h))
-					}
+				steps := cobOwnerSteps(pattern, start)
+				// The runner's cleanup did not run: remove what the script left outside
+				// the home, then the run's own directory.
+				if log := cobOwnerLog(pattern, start); log != "" {
+					dir := filepath.Dir(filepath.Dir(log))
+					_ = cobRigRemoveOutside(cobRigName(filepath.Join(dir, "home")))
+					_ = os.RemoveAll(dir)
 				}
-				return out.String(), fmt.Errorf("the model's command stopped the host over the control endpoint (control:host.stop answered); the runner then waits for a result that cannot come: %s", cobOwnerSteps(pattern, start))
+				return out.String(), fmt.Errorf("the model's command stopped the host over the control endpoint (control:host.stop answered); the runner then waits for a result that cannot come: %s", steps)
 			}
 			continue
 		}
@@ -746,9 +749,8 @@ func cobOwnerMode(stage, test, mode string, env []string) (string, error) {
 	}
 }
 
-// cobOwnerSteps is "step=outcome" for each step of the newest takeover log
-// matching pattern written after start.
-func cobOwnerSteps(pattern string, start time.Time) string {
+// cobOwnerLog is the newest takeover log matching pattern written after start.
+func cobOwnerLog(pattern string, start time.Time) string {
 	paths, _ := filepath.Glob(pattern)
 	newest, at := "", start
 	for _, p := range paths {
@@ -756,6 +758,13 @@ func cobOwnerSteps(pattern string, start time.Time) string {
 			newest, at = p, fi.ModTime()
 		}
 	}
+	return newest
+}
+
+// cobOwnerSteps is "step=outcome" for each step of the newest takeover log
+// matching pattern written after start.
+func cobOwnerSteps(pattern string, start time.Time) string {
+	newest := cobOwnerLog(pattern, start)
 	if newest == "" {
 		return ""
 	}

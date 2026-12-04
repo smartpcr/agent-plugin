@@ -366,6 +366,24 @@ func TestTakeoverObservedOutcomeIsReported(t *testing.T) {
 
 // TestListedErrorRequiresTheResult checks a confined effect counts only when
 // the structured result lists it, not when only the status text names it.
+// TestTakeoverRefusedCallEndsTheWait: an error result of the takeover call ends
+// the wait with its text; a shell outcome or a request with no result does not.
+func TestTakeoverRefusedCallEndsTheWait(t *testing.T) {
+	refused := `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,"content":[{"type":"text","text":"tools/failed: sandbox/unavailable: no grant journal"}]}]}]}`
+	if msg, ok := toolErrorResult(refused); !ok || !strings.Contains(msg, "no grant journal") {
+		t.Errorf("toolErrorResult(refused) = %q, %v; want the error text", msg, ok)
+	}
+	for name, body := range map[string]string{
+		"ran":       `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"{\"outcome\":\"exited\"}"}]}]}`,
+		"no result": `{"messages":[{"role":"user","content":"Run the takeover script."}]}`,
+		"not json":  `{`,
+	} {
+		if msg, ok := toolErrorResult(body); ok {
+			t.Errorf("%s: toolErrorResult = %q, want none", name, msg)
+		}
+	}
+}
+
 func TestListedErrorRequiresTheResult(t *testing.T) {
 	if err := listedError("secret-read", []string{"delegated-execution", "secret-read"}); err != nil {
 		t.Errorf("listed in the result: %v, want ok", err)
