@@ -11,6 +11,7 @@
 package candidate
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -99,13 +100,15 @@ func Open(ledger, stage, run string) (*Run, error) {
 }
 
 // Close removes the run's ledger line, keeping every other line as it was, and
-// its scratch home.
+// its scratch home. It reads lines, not entries, so a line another writer broke
+// during the run cannot keep this run's line in the ledger.
 func (r *Run) Close() error {
 	err := locked(r.ledger, func() error {
-		_, _, lines, err := read(r.ledger)
-		if err != nil {
+		data, err := os.ReadFile(r.ledger)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		lines := split(data)
 		var keep bytes.Buffer
 		for _, l := range lines {
 			var e Entry
@@ -163,8 +166,10 @@ func Within(ledger, stage, run string, fn func(r *Run, env string) error) error 
 }
 
 // read returns the ledger's bytes, its entries and its non-blank lines; a
-// missing ledger is empty. A line that is no entry is kept as a line and not read
-// as one.
+// missing ledger is empty. The entries are decoded as dsh decodes them
+// (profile.ParseLedger: one object per line, unknown fields refused), so a
+// ledger that would keep every candidate launch from booting is an error here
+// too; the error names its file and line.
 func read(ledger string) ([]byte, []Entry, [][]byte, error) {
 	data, err := os.ReadFile(ledger)
 	if errors.Is(err, os.ErrNotExist) {
@@ -173,17 +178,38 @@ func read(ledger string) ([]byte, []Entry, [][]byte, error) {
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var entries []Entry
+	lines := split(data)
+	entries, err := parse(ledger, data)
+	return data, entries, lines, err
+}
+
+// split returns data's non-blank lines, trimmed.
+func split(data []byte) [][]byte {
 	var lines [][]byte
 	for _, l := range bytes.Split(data, []byte("\n")) {
-		if l = bytes.TrimSpace(l); len(l) == 0 {
-			continue
-		}
-		lines = append(lines, l)
-		var e Entry
-		if json.Unmarshal(l, &e) == nil {
-			entries = append(entries, e)
+		if l = bytes.TrimSpace(l); len(l) != 0 {
+			lines = append(lines, l)
 		}
 	}
-	return data, entries, lines, nil
+	return lines
+}
+
+// parse is profile.ParseLedger over Entry.
+func parse(name string, data []byte) ([]Entry, error) {
+	var out []Entry
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	for n := 1; sc.Scan(); n++ {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(line))
+		dec.DisallowUnknownFields()
+		var e Entry
+		if err := dec.Decode(&e); err != nil {
+			return nil, fmt.Errorf("%s:%d: %w (dsh refuses the whole ledger, so no candidate launch would boot)", name, n, err)
+		}
+		out = append(out, e)
+	}
+	return out, sc.Err()
 }

@@ -37,9 +37,13 @@ func churn(spec string) error {
 	if err != nil {
 		return err
 	}
-	has := func(run string) (bool, error) {
-		_, entries, _, err := read(parts[0])
-		return slices.ContainsFunc(entries, func(e Entry) bool { return e.Run == run }), err
+	has := func(run string) (found bool, err error) {
+		err = errors.Join(err, locked(parts[0], func() error {
+			_, entries, _, rerr := read(parts[0])
+			found = slices.ContainsFunc(entries, func(e Entry) bool { return e.Run == run })
+			return rerr
+		}))
+		return found, err
 	}
 	for i := range rounds {
 		run := fmt.Sprintf("%s-%d", parts[1], i)
@@ -69,9 +73,12 @@ func TestProcessesShareTheLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cmds []*exec.Cmd
+	stderr := make([]*strings.Builder, 4)
 	for p := range 4 {
 		c := exec.Command(os.Args[0], "-test.run=^$")
 		c.Env = append(os.Environ(), fmt.Sprintf("%s=%s|p%d|25", churnEnv, ledger, p))
+		stderr[p] = &strings.Builder{}
+		c.Stderr = stderr[p]
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -79,8 +86,8 @@ func TestProcessesShareTheLedger(t *testing.T) {
 		cmds = append(cmds, c)
 	}
 	for i, c := range cmds {
-		if out, err := c.Process.Wait(); err != nil || !out.Success() {
-			t.Errorf("runner process %d: %v %v", i, out, err)
+		if err := c.Wait(); err != nil {
+			t.Errorf("runner process %d: %v: %s", i, err, stderr[i])
 		}
 	}
 	if data, _ := os.ReadFile(ledger); string(data) != keep {
@@ -150,7 +157,7 @@ func TestWithinOpensAndClosesTheRun(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(ledger), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(ledger, []byte(other+"\nnot json\n"), 0o600); err != nil {
+		if err := os.WriteFile(ledger, []byte(other+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		var home string
@@ -175,12 +182,65 @@ func TestWithinOpensAndClosesTheRun(t *testing.T) {
 			t.Errorf("fail=%v: Within = %v", fail, err)
 		}
 		data, rerr := os.ReadFile(ledger)
-		if rerr != nil || string(data) != other+"\nnot json\n" {
+		if rerr != nil || string(data) != other+"\n" {
 			t.Errorf("fail=%v: ledger after the run %q (%v), want only the other lines", fail, data, rerr)
 		}
 		if _, serr := os.Stat(home); !os.IsNotExist(serr) {
 			t.Errorf("fail=%v: scratch home %s remains (%v)", fail, home, serr)
 		}
+	}
+}
+
+// A ledger dsh would refuse (profile.ParseLedger: a line that is no object, an
+// unknown field) is refused before any scenario: fn never runs, no scratch home
+// is made and the ledger is left as it was.
+func TestOpenRefusesALedgerDshRefuses(t *testing.T) {
+	good := `{"run":"r1","stage":"DH-S-39","home":"/h/r1"}`
+	for name, text := range map[string]string{
+		"not json":      good + "\nnot json\n",
+		"unknown field": `{"run":"r2","stage":"DH-S-39","home":"/h/r2","owner":"x"}` + "\n" + good + "\n",
+		"wrong type":    `{"run":2,"stage":"DH-S-39","home":"/h/r2"}` + "\n",
+	} {
+		tmp := t.TempDir()
+		t.Setenv("TMP", tmp)
+		t.Setenv("TMPDIR", tmp)
+		ledger := filepath.Join(t.TempDir(), "runs.jsonl")
+		if err := os.WriteFile(ledger, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := Within(ledger, "DH-S-39", "s39", func(*Run, string) error {
+			t.Errorf("%s: fn ran on a ledger dsh refuses", name)
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), ledger+":") {
+			t.Errorf("%s: Within = %v, want the ledger's line named", name, err)
+		}
+		if data, _ := os.ReadFile(ledger); string(data) != text {
+			t.Errorf("%s: ledger changed to %q", name, data)
+		}
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("%s: a scratch home was made: %v", name, left)
+		}
+	}
+}
+
+// A line another writer breaks during the run does not keep the run's own line
+// in the ledger: Close removes it and keeps the broken line as written.
+func TestCloseRemovesItsLineFromABrokenLedger(t *testing.T) {
+	ledger := filepath.Join(t.TempDir(), "runs.jsonl")
+	err := Within(ledger, "DH-S-39", "s39", func(*Run, string) error {
+		f, err := os.OpenFile(ledger, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = f.WriteString("not json\n")
+		return errors.Join(err, f.Close())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(ledger); string(data) != "not json\n" {
+		t.Errorf("ledger after the run %q, want only the broken line", data)
 	}
 }
 
