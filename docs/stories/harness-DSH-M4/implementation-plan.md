@@ -824,7 +824,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ### Implementation Steps
 - [x] 41.3 DH-D-UICHAT-5 (C152): `usertext` view shows mentions as chips and credentials masked.
 - [x] 41.6 DH-D-UICHAT-8 (C152): rate an answer or leave a remark through C141; nothing is sent (H-15 waiting part unreachable).
-- [ ] 41.7 DH-D-UICONV-5 and 41.8 DH-D-UICONV-7 (C153): remote images load only after a click; plan mode, plan review, goal and task list visible and controllable.
+- [x] 41.7 DH-D-UICONV-5 and 41.8 DH-D-UICONV-7 (C153): remote images load only after a click; plan mode, plan review, goal and task list visible and controllable.
 - [ ] 41.9 DH-D-UICONV-8 (C153): long sessions fetch closed work on demand.
 - [ ] 41.10 close H-8: `ui/transcript` draws sent user text through `usertext`; record `evidence/DH-S-41.md` and set DH-S-41 `built` when gate and browser-lane halves are green.
 
@@ -834,7 +834,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ### Test Scenarios
 - [x] Scenario: Sent text masks credentials -- Given a user message containing a mention and an API-key-shaped string, When the transcript renders it, Then the HTML equals `testdata/ui/usertext.golden` with the key masked (TC-29) [proof: golden; deps: committed transcript golden]
 - [x] Scenario: Remote image waits for a click -- Given model output with a remote image, When the transcript renders, Then no `img` element has a remote `src` until the click handler runs (TC-30 gate half) [proof: golden; deps: committed card HTML golden]
-- [ ] Scenario: Live stream and plan review in Chromium -- Given the browser lane and a recorded plan-mode session, When the plan review appears and is approved, Then the transcript updates live and plan mode exits (TC-30 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
+- [x] Scenario: Live stream and plan review in Chromium -- Given the browser lane and a recorded plan-mode session, When the plan review appears and is approved, Then the transcript updates live and plan mode exits (TC-30 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 
 ## Stage 8.5: Sidebar Files and Previews
 

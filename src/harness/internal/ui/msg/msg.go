@@ -278,6 +278,45 @@ const (
 	FeedbackChanged         Key = "feedback.changed"
 )
 
+// The steering region (DH-D-UICONV-7, Stage 8.4): plan mode, the goal strip
+// and the task list, and the plan review card's three answers.
+const (
+	DocksTitle            Key = "docks.title"
+	DocksIdle             Key = "docks.idle"
+	DocksMissing          Key = "docks.missing"
+	DocksPlan             Key = "docks.plan"
+	DocksPlanOn           Key = "docks.plan.on"
+	DocksPlanOff          Key = "docks.plan.off"
+	DocksPlanEnter        Key = "docks.plan.enter"
+	DocksPlanLeave        Key = "docks.plan.leave"
+	DocksGoal             Key = "docks.goal"
+	DocksGoalNone         Key = "docks.goal.none"
+	DocksGoalRounds       Key = "docks.goal.rounds"
+	DocksGoalBlocked      Key = "docks.goal.blocked"
+	DocksGoalObjective    Key = "docks.goal.objective"
+	DocksGoalMaxRounds    Key = "docks.goal.max-rounds"
+	DocksGoalSave         Key = "docks.goal.save"
+	DocksGoalPause        Key = "docks.goal.pause"
+	DocksGoalResume       Key = "docks.goal.resume"
+	DocksGoalClear        Key = "docks.goal.clear"
+	DocksGoalChanged      Key = "docks.goal.changed"
+	DocksGoalRefused      Key = "docks.goal.refused"
+	DocksGoalInvalid      Key = "docks.goal.invalid"
+	DocksGoalPhaseActive  Key = "docks.goal.phase.active"
+	DocksGoalPhasePaused  Key = "docks.goal.phase.paused"
+	DocksGoalPhaseBlocked Key = "docks.goal.phase.blocked"
+	DocksGoalPhaseDone    Key = "docks.goal.phase.complete"
+	DocksTasks            Key = "docks.tasks"
+	DocksTasksNone        Key = "docks.tasks.none"
+	DocksTaskPending      Key = "docks.task.pending"
+	DocksTaskInProgress   Key = "docks.task.in-progress"
+	DocksTaskCompleted    Key = "docks.task.completed"
+	ReviewApprove         Key = "review.approve"
+	ReviewChanges         Key = "review.changes"
+	ReviewChangesLabel    Key = "review.changes.label"
+	ReviewDismiss         Key = "review.dismiss"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -519,6 +558,12 @@ var keys = []Key{
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
+	DocksTitle, DocksIdle, DocksMissing, DocksPlan, DocksPlanOn, DocksPlanOff, DocksPlanEnter, DocksPlanLeave,
+	DocksGoal, DocksGoalNone, DocksGoalRounds, DocksGoalBlocked, DocksGoalObjective, DocksGoalMaxRounds, DocksGoalSave,
+	DocksGoalPause, DocksGoalResume, DocksGoalClear, DocksGoalChanged, DocksGoalRefused, DocksGoalInvalid,
+	DocksGoalPhaseActive, DocksGoalPhasePaused, DocksGoalPhaseBlocked, DocksGoalPhaseDone,
+	DocksTasks, DocksTasksNone, DocksTaskPending, DocksTaskInProgress, DocksTaskCompleted,
+	ReviewApprove, ReviewChanges, ReviewChangesLabel, ReviewDismiss,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,

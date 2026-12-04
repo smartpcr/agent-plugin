@@ -730,8 +730,12 @@ const laneHostile = "Hostile <script>window.laneXSS = 1</script> " +
 
 // laneInert is the expression true when nothing of laneHostile is live: no
 // script ran, and the transcript holds no script, handler, javascript: link,
-// htmx attribute, form, iframe or data attribute of it.
-const laneInert = `window.laneXSS === undefined && !document.querySelector('#transcript script, #transcript [onerror], #transcript a[href^="javascript:"], #transcript [hx-post], #transcript [hx-get="/lane-x"], #transcript form[action="/lane-x"], #transcript iframe, #transcript [data-lane-hostile]')`
+// htmx attribute, form, iframe or data attribute of it. The only hx-post the
+// transcript may hold is the server's own answer-feedback form
+// (DH-D-UICHAT-8), inside its .fb-control and posting to this session's
+// feedback routes.
+const laneInert = `window.laneXSS === undefined && !document.querySelector('#transcript script, #transcript [onerror], #transcript a[href^="javascript:"], #transcript [hx-get="/lane-x"], #transcript form[action="/lane-x"], #transcript iframe, #transcript [data-lane-hostile]')` +
+	` && ![...document.querySelectorAll('#transcript [hx-post]')].some((e) => !(e.closest('.fb-control') && e.getAttribute('hx-post').startsWith('/sessions/` + laneSession + `/feedback/')))`
 
 // TestLaneHostileOutputIsInert is TC-16s over F7: hostile model text is drawn
 // on the live tail and after a reload as inert text; nothing of it runs or

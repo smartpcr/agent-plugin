@@ -86,6 +86,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
@@ -223,6 +224,7 @@ func UI() []catalog.Item {
 		{Name: interaction.Name, Component: interaction.Component, Provides: []string{interaction.AnswererKey.Name()}},
 		{Name: interaction.GrantsName, Component: interaction.GrantsComponent},
 		{Name: interaction.QuestionsName, Component: interaction.QuestionsComponent, Provides: []string{question.Key.Name()}},
+		{Name: docks.Name, Component: docks.Component},
 	}
 }
 

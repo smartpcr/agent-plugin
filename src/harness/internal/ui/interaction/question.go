@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -36,6 +37,7 @@ type QuestionItem struct {
 	Session session.ID
 	Text    string
 	Choices []string
+	Intent  string
 	State   QuestionState
 	// Deadline is when the asking call stops waiting: the asked event's time
 	// plus its timeout; zero when the log gives neither.
@@ -66,7 +68,7 @@ func (q *Questions) Apply(ev event.Event) {
 		if err != nil {
 			return
 		}
-		it := QuestionItem{Call: a.Call, ID: a.ID, Session: q.sid, Text: a.Question, Choices: a.Choices, State: QuestionOpen}
+		it := QuestionItem{Call: a.Call, ID: a.ID, Session: q.sid, Text: a.Question, Choices: a.Choices, Intent: a.Intent, State: QuestionOpen}
 		if ev.Time() > 0 && a.Timeout > 0 {
 			it.Deadline = time.UnixMilli(ev.Time() + a.Timeout)
 		}
@@ -149,8 +151,11 @@ type questionData struct {
 	Token     string
 	RequestID string
 	Choices   []string
-	OOB       bool
-	Append    bool
+	// Review draws an open plan review (plan.IntentReview) as its three
+	// answers: approve, request changes with what to change, and dismiss.
+	Review bool
+	OOB    bool
+	Append bool
 }
 
 var questionView = ui.Register[questionData]("question/late", views)
@@ -180,6 +185,7 @@ func questionOf(env ui.Req, it QuestionItem, oob bool) questionData {
 	switch it.State {
 	case QuestionOpen:
 		d.Action, d.Live = "/interactions/"+url.PathEscape(it.ID), true
+		d.Review = it.Intent == plan.IntentReview
 	case QuestionPending:
 		d.Action = QuestionPath(it.Session, it.Call)
 		d.RequestID = "qr-" + it.ID
@@ -213,5 +219,5 @@ func lateQuestion(it Item, why human.Reason) (QuestionItem, bool) {
 
 // questionItem is the question item it carries, in state.
 func questionItem(it Item, state QuestionState) QuestionItem {
-	return QuestionItem{Call: it.Call, ID: string(it.ID), Session: it.Session, Text: it.Text, Choices: it.Choices, State: state}
+	return QuestionItem{Call: it.Call, ID: string(it.ID), Session: it.Session, Text: it.Text, Choices: it.Choices, Intent: it.Intent, State: state}
 }

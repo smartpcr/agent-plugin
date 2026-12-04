@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -69,6 +70,45 @@ type Service struct {
 	beforeRead func(sid string)
 	// tails is each tab's live tail of the in-flight attempt.
 	tails *live.Tails
+	// redraws are the components' Redraw funcs (AddRedraw), after o.Redraw.
+	redrawMu sync.Mutex
+	redraws  []*RedrawFunc
+}
+
+// RedrawFunc draws the out-of-band fragments a committed record of sid changes
+// outside the transcript for env's connection; empty draws nothing.
+type RedrawFunc func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error)
+
+// AddRedraw adds fn as an effect of owner, drawn after each streamed record
+// beside Options.Redraw: unloading owner removes it.
+func (s *Service) AddRedraw(owner *cordis.Context, name string, fn RedrawFunc) error {
+	_, err := owner.Effect("transcript redraw "+name, func() (cordis.Disposer, error) {
+		p := &fn
+		s.redrawMu.Lock()
+		s.redraws = append(s.redraws, p)
+		s.redrawMu.Unlock()
+		return func() error {
+			s.redrawMu.Lock()
+			s.redraws = slices.DeleteFunc(s.redraws, func(q *RedrawFunc) bool { return q == p })
+			s.redrawMu.Unlock()
+			return nil
+		}, nil
+	})
+	return err
+}
+
+// redrawers are o.Redraw and the added funcs, in the order they were added.
+func (s *Service) redrawers() []RedrawFunc {
+	s.redrawMu.Lock()
+	defer s.redrawMu.Unlock()
+	out := make([]RedrawFunc, 0, len(s.redraws)+1)
+	if s.o.Redraw != nil {
+		out = append(out, s.o.Redraw)
+	}
+	for _, p := range s.redraws {
+		out = append(out, *p)
+	}
+	return out
 }
 
 var _ stream.Renderer = (*Service)(nil)
@@ -548,12 +588,13 @@ func (s *Service) Events(env ui.Req, evs []stream.Event) ui.SafeHTML {
 	}
 	ctx := context.Background()
 	var parts []ui.SafeHTML
+	redraws := s.redrawers()
 	for _, e := range evs {
 		sid := sessionOf(e)
 		ev := event.Of(e.Record)
 		parts = append(parts, s.fragment(ctx, env, sid, ev)...)
-		if s.o.Redraw != nil {
-			if f, err := s.o.Redraw(env, sid, ev); err != nil {
+		for _, redraw := range redraws {
+			if f, err := redraw(env, sid, ev); err != nil {
 				s.warn(fmt.Errorf("transcript: seq %d of %s redraws nothing: %w", ev.Seq(), sid, err))
 			} else if f.String() != "" {
 				parts = append(parts, f)

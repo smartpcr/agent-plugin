@@ -52,6 +52,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	never 
 github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	never dials: imports net/http only for http.DetectContentType
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	never dials: inbound http.Handler fragments over the plan, goal and todo state of the session log
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	never dials: inbound http.Handler fragments; feedback is recorded in the session log only and nothing is sent
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	never dials: inbound http.Handler fragments

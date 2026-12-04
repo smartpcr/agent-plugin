@@ -123,6 +123,11 @@
       name: ui.interaction.grants
     - id: ui.interaction.questions
       name: ui.interaction.questions
+    # The steering region (C153, DH-D-UICONV-7): plan mode, the goal strip and
+    # the task list on each session page, over jobs.plan-mode and jobs.goal when
+    # they are mounted (each dock says "not available" otherwise).
+    - id: ui.docks
+      name: ui.docks
     # The session routes (C62): the home page, the session list, open, history,
     # prompt, cancel, queue, rename, model, fork, delete, uploads, attachments and
     # completions. session.follow stays with host.stream.

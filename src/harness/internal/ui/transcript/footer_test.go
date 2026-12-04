@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -96,5 +97,38 @@ func TestRecordRedrawsOutOfBand(t *testing.T) {
 	out = svc.Events(env, h.record(t, 3)).String()
 	if strings.Contains(out, `class="foot"`) || !strings.Contains(out, `data-seq="3"`) || len(warns) != 1 {
 		t.Errorf("a failed redraw: warnings %q:\n%s", warns, out)
+	}
+}
+
+// A component adds a redraw beside Options.Redraw (the docks redraw plan,
+// goal and todo records this way): both draw after the record, and unloading
+// the component that added it removes it.
+func TestAddedRedrawLeavesWithItsOwner(t *testing.T) {
+	h := assemble(t, false)
+	h.message(t, "the answer")
+	svc := transcript.New(transcript.Options{
+		Query: func() (*query.Service, bool) { return h.q, true },
+		Redraw: func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error) {
+			return footView.HTML(env, 1)
+		},
+	})
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	f, err := root.Apply("docks", func(c *cordis.Context) error {
+		return svc.AddRedraw(c, "docks", func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error) {
+			return footView.HTML(env, 2)
+		})
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	env := ui.Req{Lang: "en"}
+	out := svc.Events(env, h.record(t, 3)).String()
+	if one, two := strings.Index(out, `<p class="foot">1</p>`), strings.Index(out, `<p class="foot">2</p>`); one < 0 || two < one {
+		t.Fatalf("Options.Redraw at %d, the added redraw at %d:\n%s", one, two, out)
+	}
+	f.Dispose()
+	if out := svc.Events(env, h.record(t, 3)).String(); strings.Contains(out, `<p class="foot">2</p>`) || !strings.Contains(out, `<p class="foot">1</p>`) {
+		t.Fatalf("after its owner unloads:\n%s", out)
 	}
 }
