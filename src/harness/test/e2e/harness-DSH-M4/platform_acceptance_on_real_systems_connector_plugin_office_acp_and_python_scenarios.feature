@@ -6,7 +6,10 @@ Feature: Connector, plugin, Office, ACP and Python scenarios on real systems (DH
   `go test -tags scenario` under DSH_REQUIRE_SCENARIOS and reads the rows they
   report; each Then needs every row to record pass. Without the operator's MCP
   servers (E5) the suite provisions ephemeral stdio MCP servers and the EXT
-  inputs, and the real runners run against them. A failed preflight records its
+  inputs, and the real runners run against them. Without an installed
+  LibreOffice (E4) it downloads the pinned release, checks its published
+  SHA-256, unpacks it into the user cache (no install, no admin), converts a
+  test deck with it and supplies the MEDIA inputs. A failed preflight records its
   rows `fail (preflight: <service>)` and starts no scenario body (the runners still
   run without inputs and must report the rows failed, never skipped). There is no
   stand-in.

@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,12 +134,11 @@ for line in sys.stdin:
 `
 
 // cpoExtLayer registers the EXT route on the runners' scripted endpoint
-// ({endpoint}) with a scenario-local key read from SCENARIO_EXTKEY.
+// ({endpoint}) with a scenario-local key reference. The web profile mounts
+// human.secrets (its only backends are file, keychain and auto); SCENARIO_EXTKEY
+// is the reference's variable for a store with an environment source.
 const cpoExtLayer = `- insert:
     - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extkey"}}
-- id: secrets
-  name: human.secrets
-  merge: {backend: env}
 - id: sharing
   name: host.sharing
   merge: {kinds: {model-request: {enabled: true, endpoint: "{endpoint}"}}}
@@ -146,6 +146,40 @@ const cpoExtLayer = `- insert:
   name: host.conversation
   merge: {route: deepseek-official, models: [deepseek-chat]}
 `
+
+// cpoMediaLayer is the MEDIA layer template over the sdk profile, which mounts
+// no secret store or permission table: the EXT route on {endpoint}, both
+// inserted, the soffice path ("" discovers) and the slots. office.service has
+// no run-timeout key, so {timeout} has no place (a DH-S-39 product gap).
+const cpoMediaLayer = `- insert:
+    - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extkey"}}
+    - {id: secrets, name: human.secrets}
+    - {id: permissions, name: permission.presets}
+- id: sharing
+  name: host.sharing
+  merge: {kinds: {model-request: {enabled: true, endpoint: "{endpoint}"}}}
+- id: office.libreoffice
+  name: office.libreoffice
+  merge: {path: '{soffice}'}
+- id: office.service
+  name: office.service
+  merge: {maxConcurrent: {slots}}
+`
+
+// cpoDeckFODP is the two-slide deck DH-E-MEDIA-2 reads, converted to .pptx by
+// the provisioned LibreOffice.
+const cpoDeckFODP = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.presentation">
+ <office:master-styles><style:master-page style:name="Default"/></office:master-styles>
+ <office:body><office:presentation>
+  <draw:page draw:name="one" draw:master-page-name="Default"><draw:frame svg:x="2cm" svg:y="2cm" svg:width="20cm" svg:height="3cm"><draw:text-box><text:p>Stage 7.4 slide one</text:p></draw:text-box></draw:frame></draw:page>
+  <draw:page draw:name="two" draw:master-page-name="Default"><draw:frame svg:x="2cm" svg:y="2cm" svg:width="20cm" svg:height="3cm"><draw:text-box><text:p>Stage 7.4 slide two</text:p></draw:text-box></draw:frame></draw:page>
+ </office:presentation></office:body>
+</office:document>
+`
+
+// cpoLOVersion is the LibreOffice release provisioned when E4 names none.
+const cpoLOVersion = "26.8.3"
 
 var (
 	cpoTmp      string
@@ -569,23 +603,38 @@ func cpoMCPServer(argv []string) error {
 	return p.close(cpoGrace)
 }
 
-// libreOffice: `soffice --version` (DSH_SOFFICE, else PATH; MEDIA-2's input on
-// Windows) prints a LibreOffice release at or above the product's minimum.
+// libreOffice: `soffice --version` (DSH_SOFFICE, else MEDIA-2's input, else
+// PATH) prints a LibreOffice release at or above the product's minimum. With
+// none named, the libreoffice service is provisioned: the official
+// cpoLOVersion package, verified against its published SHA-256 and unpacked
+// without installing, put first on the rows' PATH so discovery finds it. The
+// MEDIA inputs the operator left unset are supplied: the deck (converted by
+// that soffice), cpoMediaLayer and the EXT route. The soffice baseline is taken
+// before any of it, and provisioning must leave no soffice behind.
 func (s *cpoState) libreOffice() error {
 	s.use("office", func() error {
-		var err error
-		if s.soffice, err = cpoSofficePIDs(); err != nil {
+		pre, err := cpoSofficePIDs()
+		if err != nil {
 			return fmt.Errorf("the soffice baseline: %w", err)
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
 		path := cmp.Or(os.Getenv("DSH_SOFFICE"), os.Getenv("DSH_SCENARIO_MEDIA2_SOFFICE"))
 		if path == "" {
-			found, err := exec.LookPath("soffice")
-			if err != nil {
-				return errors.New("soffice is not on PATH and DSH_SOFFICE is not set (E4: operator-installed LibreOffice)")
-			}
-			path = found
+			path, _ = exec.LookPath("soffice")
 		}
-		out, err := exec.Command(path, "--version").CombinedOutput()
+		if path == "" {
+			if path, err = cpoLibreOffice(ctx); err != nil {
+				return fmt.Errorf("provisioning LibreOffice %s: %w", cpoLOVersion, err)
+			}
+			s.env = append(s.env, "PATH="+filepath.Dir(path)+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if runtime.GOOS == "windows" {
+				s.env = append(s.env, "DSH_SCENARIO_MEDIA2_SOFFICE="+path)
+			}
+		}
+		probe, stop := context.WithTimeout(ctx, cpoProbeTimeout)
+		defer stop()
+		out, err := exec.CommandContext(probe, cpoConsole(path), "--version").CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("`%s --version`: %v", path, err)
 		}
@@ -596,9 +645,181 @@ func (s *cpoState) libreOffice() error {
 		if min, _ := version.Parse(soffice.DefaultMinVersion); got.Compare(min) < 0 {
 			return fmt.Errorf("LibreOffice %v is below the minimum %s", got, soffice.DefaultMinVersion)
 		}
+		inputs := [][2]string{
+			{"DSH_SCENARIO_MEDIA_LAYER", cpoMediaLayer},
+			{"DSH_SCENARIO_MEDIA_ROUTE", "deepseek-official"},
+			{"DSH_SCENARIO_MEDIA_MODEL", "deepseek-chat"},
+			{"SCENARIO_EXTKEY", "e2e-scripted-endpoint"}, // the scripted endpoint accepts any key
+		}
+		if os.Getenv("DSH_SCENARIO_MEDIA_PPTX") == "" && runtime.GOOS == "windows" {
+			deck, err := cpoDeck(probe, path)
+			if err != nil {
+				return fmt.Errorf("making MEDIA-2's deck: %w", err)
+			}
+			inputs = append(inputs, [2]string{"DSH_SCENARIO_MEDIA_PPTX", deck})
+		}
+		for _, kv := range inputs {
+			if os.Getenv(kv[0]) == "" {
+				s.env = append(s.env, kv[0]+"="+kv[1])
+			}
+		}
+		for start := time.Now(); cpoStray(pre); time.Sleep(time.Second) {
+			if time.Since(start) > cpoProbeTimeout {
+				return errors.New("provisioning left a soffice process running")
+			}
+		}
+		s.soffice = pre
 		return nil
 	})
 	return nil
+}
+
+// cpoStray reports a soffice process outside pre, or a failed enumeration.
+func cpoStray(pre map[int]bool) bool {
+	now, err := cpoSofficePIDs()
+	if err != nil {
+		return true
+	}
+	for pid := range now {
+		if !pre[pid] {
+			return true
+		}
+	}
+	return false
+}
+
+// cpoLibreOffice returns the soffice of LibreOffice cpoLOVersion in the user
+// cache, first downloading the official package (DSH_E2E_LIBREOFFICE_BASE
+// overrides the release directory), checking it against the published SHA-256
+// and unpacking it with no install and no administrator: an MSI administrative
+// image on Windows, the deb payloads on Linux.
+func cpoLibreOffice(ctx context.Context) (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(cache, "dsh-e2e-stage74", "libreoffice-"+cpoLOVersion)
+	x := filepath.Join(dir, "x")
+	pattern := filepath.Join(x, "opt", "libreoffice*", "program", "soffice")
+	if runtime.GOOS == "windows" {
+		pattern = filepath.Join(x, "program", "soffice.exe")
+	}
+	if m, _ := filepath.Glob(pattern); len(m) > 0 {
+		return m[0], nil
+	}
+	var sub, file string
+	switch runtime.GOOS {
+	case "windows":
+		sub, file = "win/x86_64", "LibreOffice_"+cpoLOVersion+"_Win_x86-64.msi"
+	case "linux":
+		sub, file = "deb/x86_64", "LibreOffice_"+cpoLOVersion+"_Linux_x86-64_deb.tar.gz"
+	default:
+		return "", fmt.Errorf("no LibreOffice package for %s", runtime.GOOS)
+	}
+	url := cmp.Or(os.Getenv("DSH_E2E_LIBREOFFICE_BASE"), "https://download.documentfoundation.org/libreoffice/stable/"+cpoLOVersion) + "/" + sub + "/" + file
+	pkg, staged := filepath.Join(dir, file), x+".partial"
+	if err := errors.Join(os.RemoveAll(staged), os.MkdirAll(staged, 0o755)); err != nil {
+		return "", err
+	}
+	defer func() { _ = errors.Join(os.Remove(pkg), os.Remove(pkg+".sha256"), os.RemoveAll(staged)) }()
+	if _, err := cpoDownload(ctx, url+".sha256", pkg+".sha256"); err != nil {
+		return "", err
+	}
+	published, _ := os.ReadFile(pkg + ".sha256")
+	want, _, _ := strings.Cut(strings.TrimSpace(string(published)), " ")
+	got, err := cpoDownload(ctx, url, pkg)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(got, want) {
+		return "", fmt.Errorf("%s has SHA-256 %s; %s.sha256 publishes %q", file, got, url, want)
+	}
+	if runtime.GOOS == "windows" {
+		err = cpoRun(ctx, "msiexec", "/a", pkg, "/qn", "TARGETDIR="+staged)
+	} else if err = cpoRun(ctx, "tar", "-xzf", pkg, "-C", staged); err == nil {
+		debs, _ := filepath.Glob(filepath.Join(staged, "*", "DEBS", "*.deb"))
+		if len(debs) == 0 {
+			err = errors.New("the package holds no DEBS/*.deb")
+		}
+		for _, deb := range debs {
+			if err == nil {
+				err = cpoRun(ctx, "dpkg-deb", "-x", deb, staged)
+			}
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(staged, x); err != nil {
+		return "", err
+	}
+	if m, _ := filepath.Glob(pattern); len(m) > 0 {
+		return m[0], nil
+	}
+	return "", fmt.Errorf("unpacking %s left no %s", file, pattern)
+}
+
+// cpoDownload writes url to path and returns its SHA-256.
+func cpoDownload(ctx context.Context, url, path string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), resp.Body)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", fmt.Errorf("GET %s: %w", url, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func cpoRun(ctx context.Context, name string, args ...string) error {
+	if out, err := exec.CommandContext(ctx, name, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+	return nil
+}
+
+// cpoConsole is soffice's console program: on Windows soffice.exe answers
+// --version in a message box that blocks until closed, while its soffice.com
+// sibling writes to the console and waits for the work to finish.
+func cpoConsole(path string) string {
+	if com := strings.TrimSuffix(path, ".exe") + ".com"; runtime.GOOS == "windows" {
+		if _, err := os.Stat(com); err == nil {
+			return com
+		}
+	}
+	return path
+}
+
+// cpoDeck converts cpoDeckFODP to a .pptx with soffice on a profile of its own.
+func cpoDeck(ctx context.Context, path string) (string, error) {
+	dir := filepath.Join(cpoTmp, "office")
+	src := filepath.Join(dir, "deck.fodp")
+	if err := errors.Join(os.MkdirAll(dir, 0o755), os.WriteFile(src, []byte(cpoDeckFODP), 0o644)); err != nil {
+		return "", err
+	}
+	profile := "file:///" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(dir, "profile")), "/")
+	if err := cpoRun(ctx, cpoConsole(path), "--headless", "-env:UserInstallation="+profile, "--convert-to", "pptx", "--outdir", dir, src); err != nil {
+		return "", err
+	}
+	deck := filepath.Join(dir, "deck.pptx")
+	if fi, err := os.Stat(deck); err != nil || fi.Size() == 0 {
+		return "", fmt.Errorf("the conversion wrote no %s: %v", deck, err)
+	}
+	return deck, nil
 }
 
 // cpoSofficePIDs lists the running soffice processes; a failed enumeration is
