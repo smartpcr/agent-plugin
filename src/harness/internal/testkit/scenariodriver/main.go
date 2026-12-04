@@ -26,7 +26,12 @@ const (
 var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "close",
 	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit",
 	"upload-begin", "maintain", "feedback", "feedback-log",
-	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log"}
+	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log",
+	"tools3-call", "log", "tools3-fixture", "tools3-ps", "tools3-kill", "cli3-call", "cli3-run", "cli3-log", "cli3-person",
+	"tools2-run", "tools2-log",
+	"tools4-call", "tools4-second", "tools4-loop",
+	"ptc2-run", "ptc3-run", "ptc3-script", "ptc-log", "ptc4-call", "jobs1-call",
+	"storage3-full", "storage3-lock"}
 
 type multi []string
 
@@ -54,6 +59,38 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if verb == "human6-log" {
 		return human6Main(args[1:], stdout, stderr)
 	}
+	switch verb {
+	case "tools3-fixture":
+		return tools3FixtureMain(args[1:], stderr)
+	case "tools3-ps":
+		return tools3PsMain(args[1:], stdout, stderr)
+	case "tools3-kill":
+		return tools3KillMain(args[1:], stdout, stderr)
+	case "cli3-run":
+		return cli3RunMain(args[1:], stdout, stderr)
+	case "cli3-log":
+		return cli3LogMain(args[1:], stdout, stderr)
+	case "cli3-person":
+		return cli3PersonMain(args[1:], stdout, stderr)
+	case "tools4-loop":
+		return tools4LoopMain(args[1:], stderr)
+	case "tools2-run":
+		return tools2RunMain(args[1:], stdout, stderr)
+	case "tools2-log":
+		return tools2LogMain(args[1:], stdout, stderr)
+	case "ptc2-run":
+		return ptc2RunMain(args[1:], stdout, stderr)
+	case "ptc3-run":
+		return ptc3RunMain(args[1:], stdout, stderr)
+	case "ptc3-script":
+		return ptc3ScriptMain(args[1:], stderr)
+	case "ptc-log":
+		return ptcLogMain(args[1:], stdout, stderr)
+	case "storage3-full":
+		return storage3FullMain(stdout)
+	case "storage3-lock":
+		return storage3LockMain(args[1:], stdout, stderr)
+	}
 	if slices.Contains(Human2Verbs, verb) {
 		return human2Main(verb, args[1:], stdout, stderr)
 	}
@@ -73,6 +110,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	noTurn := fs.Bool("no-turn", false, "resume: take the lease only, run no turn")
 	genJPEG := fs.Int("gen-jpeg", 0, "create, resume, upload-begin: carry the generated 20MP JPEG of this seed (>0) as --image")
 	awaitServe := fs.Bool("await-serve", false, "session verbs: wait up to ServeWait for the serve of --proc to come up, rather than refusing driver/no-serve")
+	script := fs.String("script", "", "serve: an authored replay script ("+Tools3Script+") in place of --replay")
+	mode := fs.String("mode", "", "tools3-call: deadline or cancel; jobs1-call: kill or host-kill")
+	pids := fs.String("pids", "", "tools3-call, jobs1-call: the directory the fixture records its pids under")
+	answerer := fs.String("answerer", "", "serve --script tools2: none serves no approval handler")
 	sent := fs.Bool("sent", false, "create, resume: print image_seen and image_sha256 of the image the requests the verb caused carried")
 	var layers, insert multi
 	fs.Var(&insert, "insert", "serve: a catalogue item to insert ("+ClaudeCodeItem+", over the claude on PATH)")
@@ -124,7 +165,39 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	lines, err := run(ctx, verb, abs, *proc, *session, *text, *image, *bin, *workspace, *route, *model, insert, *replay, layers, *seed, *noTurn, stderr)
+	var lines []string
+	switch verb {
+	case "tools3-call", "jobs1-call":
+		if err = needs(verb, map[string]string{"proc": *proc, "mode": *mode, "pids": *pids}); err == nil {
+			lines, err = Send(ctx, abs, *proc, Call{Verb: verb, Mode: *mode, Pids: *pids})
+		}
+	case "tools4-call", "ptc4-call":
+		if err = needs(verb, map[string]string{"proc": *proc, "pids": *pids}); err == nil {
+			lines, err = Send(ctx, abs, *proc, Call{Verb: verb, Pids: *pids})
+		}
+	case "tools4-second":
+		if err = needs(verb, map[string]string{"proc": *proc}); err == nil {
+			lines, err = Send(ctx, abs, *proc, Call{Verb: verb})
+		}
+	case "cli3-call":
+		if err = needs(verb, map[string]string{"proc": *proc}); err == nil {
+			lines, err = Send(ctx, abs, *proc, Call{Verb: verb})
+		}
+	case "log":
+		if err = needs(verb, map[string]string{"proc": *proc, "session": *session}); err == nil {
+			lines, err = Send(ctx, abs, *proc, Call{Verb: verb, Session: *session})
+		}
+	case "serve":
+		if *script != "" {
+			if err = needs(verb, map[string]string{"proc": *proc}); err == nil {
+				err = Serve(ctx, ServeOptions{Home: abs, Proc: *proc, Bin: *bin, Workspace: *workspace, Layers: layers, Insert: insert, Route: *route, Model: *model, Replay: *replay, Script: *script, Answerer: *answerer, Stderr: stderr})
+			}
+			break
+		}
+		fallthrough
+	default:
+		lines, err = run(ctx, verb, abs, *proc, *session, *text, *image, *bin, *workspace, *route, *model, insert, *replay, layers, *seed, *noTurn, stderr)
+	}
 	if *sent && err == nil {
 		var more []string
 		more, err = SentImage(abs, *proc, before)
