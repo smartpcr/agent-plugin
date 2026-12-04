@@ -656,3 +656,23 @@ func count(t *testing.T, st *sqlite.Store, id session.ID, kind string) int {
 	}
 	return n
 }
+
+// The sidebar deletes a session this host created and holds idle: the route
+// lets it go and the store deletes it, where before it answered 409
+// session/writer-held for every session the host had opened.
+func TestDeletingASessionTheHostHoldsIdle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+	defer cancel()
+	h := conversationHost(t)
+	c := must(h.cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "test-preset",
+		Model: agent.ModelSelection{Route: route, Model: model.ModelName}}))
+	if _, ok := h.reg.Get(c.Session); !ok {
+		t.Fatal("the created session is not held by the host")
+	}
+	if code, body := send(t, h, http.MethodDelete, "/sessions/"+string(c.Session), url.Values{}, false); code != http.StatusNoContent {
+		t.Fatalf("DELETE: %d %s, want 204", code, body)
+	}
+	if _, err := h.st.Stat(ctx, string(c.Session)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the deleted session stats %v, want not found", err)
+	}
+}

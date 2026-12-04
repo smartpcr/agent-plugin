@@ -242,6 +242,10 @@
   .skip:focus { top: var(--ui-space-3); }
   #notices { grid-area: notices; }
   #nav { grid-area: nav; padding: var(--ui-space-5); border-inline-end: 1px solid var(--ui-border-light); color: var(--ui-label-primary); background: var(--ui-bg-secondary); }
+  /* ui/nav: a running row's spinner; still where motion is reduced. */
+  .nav-spinner { display: inline-block; inline-size: 0.75em; block-size: 0.75em; border: 2px solid var(--ui-state-info); border-inline-end-color: transparent; border-radius: var(--ui-radius-full); vertical-align: middle; }
+  @media (prefers-reduced-motion: no-preference) { .nav-spinner { animation: nav-spin 0.8s linear infinite; } }
+  @keyframes nav-spin { to { transform: rotate(360deg); } }
   #header { grid-area: header; display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-5); padding: var(--ui-space-4) var(--ui-space-7); border-bottom: 1px solid var(--ui-border-light); }
   #shell-header { display: flex; align-items: center; gap: var(--ui-space-4); }
   #main { grid-area: main; padding: var(--ui-space-7); min-width: 0; }

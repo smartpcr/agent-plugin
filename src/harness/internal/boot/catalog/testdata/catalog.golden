@@ -106,6 +106,7 @@ tools.repeat-guard          A03   repeat.Config             tools.repeat-guard  
 ui.brand                    C1    brand.Config              ui.brand                                              -     all
 ui.composer                 C1    -                         ui.composer,host.routes.sessions.drafts,ui.complete   -     all
 ui.dirpick                  C1    -                         -                                                     -     all
+ui.docks                    C1    -                         -                                                     -     all
 ui.interaction              C1    -                         ui.interaction.answerer                               -     all
 ui.interaction.grants       C1    -                         -                                                     -     all
 ui.interaction.questions    C1    -                         human.question                                        -     all
@@ -114,6 +115,7 @@ ui.keys                     C1    -                         ui.keys             
 ui.menu                     C1    -                         -                                                     -     all
 ui.nav                      C1    -                         -                                                     -     all
 ui.prefs                    C1    -                         ui.prefs                                              -     all
+ui.preview                  C1    -                         -                                                     -     all
 ui.shell                    C1    -                         ui.shell                                              -     all
 ui.theme                    C1    theme.Config              -                                                     -     all
 ui.toolcard                 C1    -                         -                                                     -     all

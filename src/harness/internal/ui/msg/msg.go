@@ -108,6 +108,12 @@ const (
 	WorkspacesOwnerOnly             Key = "workspaces.owner-only"
 	WorkspacesNotACount             Key = "workspaces.not-a-count"
 	WorkspacesSessionWorking        Key = "workspaces.session-working"
+	WorkspacesArchived              Key = "workspaces.archived"
+	WorkspacesUndo                  Key = "workspaces.undo"
+	WorkspacesRestored              Key = "workspaces.restored"
+	WorkspacesStopTitle             Key = "workspaces.stop-title"
+	WorkspacesStopBody              Key = "workspaces.stop-body"
+	WorkspacesStopArchive           Key = "workspaces.stop-archive"
 	WorkspacesDatabaseBusy          Key = "workspaces.database-busy"
 	WorkspacesInteractionSettled    Key = "workspaces.interaction-settled"
 	WorkspacesNoInteraction         Key = "workspaces.no-interaction"
@@ -317,6 +323,33 @@ const (
 	ReviewDismiss         Key = "review.dismiss"
 )
 
+// The file preview (Stage 8.5, C154): the download link, the next page of a
+// text file, a file that is not text, an over-bound spreadsheet and its cut
+// note (takes the rows shown), the worksheet tabs, the PDF fallback link, and
+// the office panel when no usable LibreOffice is installed.
+const (
+	PreviewDownload          Key = "preview.download"
+	PreviewMore              Key = "preview.more"
+	PreviewNotText           Key = "preview.not-text"
+	PreviewTooLarge          Key = "preview.too-large"
+	PreviewSheets            Key = "preview.sheets"
+	PreviewSheetCut          Key = "preview.sheet.cut"
+	PreviewPDFOpen           Key = "preview.pdf.open"
+	PreviewOfficeUnavailable Key = "preview.office.unavailable"
+	PreviewChanged           Key = "preview.changed"
+	PreviewStale             Key = "preview.stale"
+	PreviewReload            Key = "preview.reload"
+	PreviewFiles             Key = "preview.files"
+	PreviewFilesRoot         Key = "preview.files.root"
+	PreviewFilesSearch       Key = "preview.files.search"
+	PreviewFilesEmpty        Key = "preview.files.empty"
+	PreviewFilesNone         Key = "preview.files.none"
+	PreviewFilesMore         Key = "preview.files.more"
+	PreviewFilesCut          Key = "preview.files.cut"
+	PreviewFilesShowHidden   Key = "preview.files.hidden.show"
+	PreviewFilesHideHidden   Key = "preview.files.hidden.hide"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -401,6 +434,22 @@ const (
 	NavUngrouped     Key = "nav.ungrouped"
 	NavUntitled      Key = "nav.untitled"
 	NavNewSession    Key = "nav.new-session"
+	NavActions       Key = "nav.actions"
+	NavTitle         Key = "nav.title"
+	NavRename        Key = "nav.rename"
+	NavFork          Key = "nav.fork"
+	NavPin           Key = "nav.pin"
+	NavUnpin         Key = "nav.unpin"
+	NavMoveUp        Key = "nav.move-up"
+	NavMoveDown      Key = "nav.move-down"
+	NavArchive       Key = "nav.archive"
+	NavDelete        Key = "nav.delete"
+	NavDeleteConfirm Key = "nav.delete-confirm"
+	NavFind          Key = "nav.find"
+	NavFindNone      Key = "nav.find-none"
+	NavFindMore      Key = "nav.find-more"
+	NavFindNoContent Key = "nav.find-no-content"
+	NavFindPartial   Key = "nav.find-partial"
 	NavStatusPending Key = "nav.status.pending"
 	NavStatusRunning Key = "nav.status.running"
 	NavStatusUnread  Key = "nav.status.unread"
@@ -537,6 +586,7 @@ var keys = []Key{
 	WebStatus413, WebStatus416, WebStatus422, WebStatus429, WebStatus500, WebStatus503,
 	StreamTabMissing, StreamStoreNotLoaded, StreamReconnectTooFast, StreamBadCursor,
 	WorkspacesOwnerOnly, WorkspacesNotACount, WorkspacesSessionWorking, WorkspacesDatabaseBusy,
+	WorkspacesArchived, WorkspacesUndo, WorkspacesRestored, WorkspacesStopTitle, WorkspacesStopBody, WorkspacesStopArchive,
 	WorkspacesInteractionSettled, WorkspacesNoInteraction, WorkspacesNoLiveGrants,
 	WorkspacesNoInteractionRegistry, WorkspacesNoGrantTable, WorkspacesNoLiveSessions,
 	WorkspacesNoWorkspaceRegistry, WorkspacesNoDocuments, WorkspacesNoArchiver, WorkspacesNoDirectoryBrowser, WorkspacesNoMenus,
@@ -566,6 +616,10 @@ var keys = []Key{
 	DocksGoalPhaseActive, DocksGoalPhasePaused, DocksGoalPhaseBlocked, DocksGoalPhaseDone,
 	DocksTasks, DocksTasksNone, DocksTaskPending, DocksTaskInProgress, DocksTaskCompleted,
 	ReviewApprove, ReviewChanges, ReviewChangesLabel, ReviewDismiss,
+	PreviewDownload, PreviewMore, PreviewNotText, PreviewTooLarge, PreviewSheets, PreviewSheetCut,
+	PreviewPDFOpen, PreviewOfficeUnavailable, PreviewChanged, PreviewStale, PreviewReload,
+	PreviewFiles, PreviewFilesRoot, PreviewFilesSearch, PreviewFilesEmpty, PreviewFilesNone, PreviewFilesMore,
+	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,
@@ -580,6 +634,8 @@ var keys = []Key{
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
+	NavActions, NavTitle, NavRename, NavFork, NavPin, NavUnpin, NavMoveUp, NavMoveDown, NavArchive, NavDelete, NavDeleteConfirm,
+	NavFind, NavFindNone, NavFindMore, NavFindNoContent, NavFindPartial,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
 	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,

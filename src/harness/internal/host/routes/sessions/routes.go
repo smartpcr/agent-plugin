@@ -943,10 +943,22 @@ func (h *handlers) fork(rq *web.Request) web.Response {
 }
 
 // delete removes the session; a session whose writer is held is refused 409.
+// The sidebar deletes sessions this host holds idle, so they are let go first
+// (as `dsh session delete` asks over the control socket); one running a turn
+// stays held and the store refuses it.
 func (h *handlers) delete(rq *web.Request) web.Response {
 	st, bad := need(h.d.Store, "session store")
 	if bad != nil {
 		return bad
+	}
+	if h.d.Commands != nil {
+		if cmds, ok := h.d.Commands(); ok {
+			if r, can := cmds.(conversation.Releaser); can {
+				if _, err := r.Release(rq.Context(), sessionOf(rq)); err != nil && !errors.Is(err, conversation.ErrRunning) {
+					return h.fail(rq, err)
+				}
+			}
+		}
 	}
 	if err := st.Delete(rq.Context(), string(sessionOf(rq)), store.DeleteOptions{}); err != nil {
 		return h.fail(rq, err)
