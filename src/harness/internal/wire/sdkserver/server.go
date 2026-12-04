@@ -113,6 +113,11 @@ type Options struct {
 	// permission/unavailable. A create or resume without one keeps the
 	// session's preset (a fresh session's is the table's default).
 	Permissions Permissions
+	// PermissionsFrom, when Permissions is nil, is asked on each request for
+	// the presets service, so one loaded after the server (permission.presets
+	// injects the approval service its carrier provides) is the one a request
+	// sees; it returns nil while none is loaded.
+	PermissionsFrom func() Permissions
 	// Interactions is the interaction registry the server answers approvals and
 	// questions on, as channel sdk (answer.go); nil answers none.
 	Interactions human.Registry
@@ -593,13 +598,14 @@ func (c *Conn) resume(ctx context.Context, p protocol.SessionResumeParams) (prot
 // knownPreset refuses a permissionMode the host cannot apply before any work;
 // "" is none.
 func (s *Server) knownPreset(name string) error {
-	switch {
-	case name == "":
+	if name == "" {
 		return nil
-	case s.o.Permissions == nil:
+	}
+	p := s.permissions()
+	if p == nil {
 		return fail(ReasonPermissionUnavailable, fmt.Sprintf("permissionMode %q: this host serves no permission presets", name))
 	}
-	if _, ok := s.o.Permissions.Lookup(name); !ok {
+	if _, ok := p.Lookup(name); !ok {
 		return fail(ReasonUnknownPreset, fmt.Sprintf("permissionMode %q is not a permission preset", name))
 	}
 	return nil
@@ -612,8 +618,24 @@ func (c *Conn) applyPreset(ctx context.Context, a agent.Agent, name string) erro
 	if name == "" {
 		return nil
 	}
-	_, err := c.s.o.Permissions.Set(ctx, a.Ref(), name, approval.By{Principal: c.by(), Channel: "sdk"})
+	p := c.s.permissions()
+	if p == nil {
+		return fail(ReasonPermissionUnavailable, fmt.Sprintf("permissionMode %q: this host serves no permission presets", name))
+	}
+	_, err := p.Set(ctx, a.Ref(), name, approval.By{Principal: c.by(), Channel: "sdk"})
 	return wire(err)
+}
+
+// permissions is the presets service a request uses: Options.Permissions,
+// else the one PermissionsFrom finds; nil when there is none.
+func (s *Server) permissions() Permissions {
+	if s.o.Permissions != nil {
+		return s.o.Permissions
+	}
+	if s.o.PermissionsFrom != nil {
+		return s.o.PermissionsFrom()
+	}
+	return nil
 }
 
 // drop disposes the owned session id and releases c's claim.
