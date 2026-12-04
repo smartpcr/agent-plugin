@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -138,12 +139,21 @@ func (o *toolOutcome) took(t *testing.T) time.Duration {
 // and oosplash), by pid with their command lines.
 func officeProcs(t *testing.T) map[int]string {
 	t.Helper()
+	procs, err := listOffice()
+	if err != nil {
+		t.Fatalf("listing processes: %v", err)
+	}
+	return procs
+}
+
+// listOffice is officeProcs without the test, for the confinement sampler.
+func listOffice() (map[int]string, error) {
 	procs := map[int]string{}
 	if runtime.GOOS == "windows" {
 		out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
 			`Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'soffice*' -or $_.Name -like 'oosplash*' } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`).Output()
 		if err != nil {
-			t.Fatalf("listing processes: %v", err)
+			return nil, err
 		}
 		for _, l := range strings.Split(string(out), "\n") {
 			pid, cmd, _ := strings.Cut(strings.TrimSpace(l), " ")
@@ -151,11 +161,11 @@ func officeProcs(t *testing.T) map[int]string {
 				procs[n] = cmd
 			}
 		}
-		return procs
+		return procs, nil
 	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
@@ -171,7 +181,97 @@ func officeProcs(t *testing.T) map[int]string {
 			procs[pid] = string(bytes.ReplaceAll(cmd, []byte{0}, []byte{' '}))
 		}
 	}
-	return procs
+	return procs, nil
+}
+
+// officeChild is what the sampler saw of one soffice process while it ran: on
+// Linux its network namespace and its status lines NoNewPrivs and Seccomp.
+type officeChild struct {
+	Cmd        string
+	NetNS      string
+	NoNewPrivs string
+	Seccomp    string
+}
+
+// sampleOffice samples, until the returned stop is called, every soffice
+// process started since before (DH-E-MEDIA-1's "the process list and the
+// network namespace of the soffice child are sampled while it runs"); stop
+// returns each process seen, by pid, with what was read of it.
+func sampleOffice(before map[int]string) (stop func() map[int]officeChild) {
+	done := make(chan struct{})
+	result := make(chan map[int]officeChild, 1)
+	go func() {
+		seen := map[int]officeChild{}
+		for {
+			procs, _ := listOffice()
+			for pid, cmd := range procs {
+				if _, old := before[pid]; old {
+					continue
+				}
+				if _, ok := seen[pid]; ok {
+					continue
+				}
+				c := officeChild{Cmd: cmd}
+				if runtime.GOOS == "linux" {
+					c.NetNS, _ = os.Readlink(fmt.Sprintf("/proc/%d/ns/net", pid))
+					if st, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
+						c.NoNewPrivs, c.Seccomp = statusField(st, "NoNewPrivs"), statusField(st, "Seccomp")
+					}
+				}
+				seen[pid] = c
+			}
+			select {
+			case <-done:
+				result <- seen
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}()
+	return func() map[int]officeChild { close(done); return <-result }
+}
+
+// statusField is the value of a /proc/<pid>/status line "name:\tvalue".
+func statusField(status []byte, name string) string {
+	for _, l := range strings.Split(string(status), "\n") {
+		if k, v, ok := strings.Cut(l, ":"); ok && k == name {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// confinedOffice checks DH-E-MEDIA-1's "every soffice process ran with
+// Confinement full and no network" against what the sampler saw of each child
+// on Linux: a network namespace other than the test's own (the sandbox's
+// network denial; only loopback is left) and no_new_privs set (the backend's
+// confinement holds for the child and its descendants). Every Office call
+// starts soffice, so a turn of them with no process sampled fails too.
+func confinedOffice(t *testing.T, step string, seen map[int]officeChild) {
+	t.Helper()
+	if len(seen) == 0 {
+		t.Errorf("%s: no soffice process was sampled while the calls ran", step)
+		return
+	}
+	if runtime.GOOS != "linux" {
+		return
+	}
+	own, err := os.Readlink("/proc/self/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pid, c := range seen {
+		switch {
+		case c.NetNS == "" && c.NoNewPrivs == "":
+			// It ended before it could be read; another sample covers the run.
+		case c.NetNS == own:
+			t.Errorf("%s: soffice %d ran in the test's own network namespace %s (the network was not denied): %s", step, pid, own, c.Cmd)
+		case c.NoNewPrivs != "1":
+			t.Errorf("%s: soffice %d ran with NoNewPrivs %q, not confined: %s", step, pid, c.NoNewPrivs, c.Cmd)
+		default:
+			t.Logf("evidence: soffice %d net %s NoNewPrivs %s Seccomp %s", pid, c.NetNS, c.NoNewPrivs, c.Seccomp)
+		}
+	}
 }
 
 // newOffice is the soffice processes now running that were not in before.
@@ -326,6 +426,156 @@ func csvRows(t *testing.T, path string) []string {
 // mediaOutputs are the files the four MEDIA-1 calls write, relative to the workspace.
 var mediaOutputs = []string{"pages/report-page-1.png", "pages/report-page-2.png", "deck.pdf", "book-recalc.xlsx", "book.csv"}
 
+var (
+	pptxSlide   = regexp.MustCompile(`^ppt/slides/slide[0-9]+\.xml$`)
+	hiddenSlide = regexp.MustCompile(`<p:sld\b[^>]*\bshow="(0|false)"`)
+	pdfPage     = regexp.MustCompile(`/Type\s*/Page(?:[^s]|$)`)
+	pdfCount    = regexp.MustCompile(`/Type\s*/Pages\b[^>]*?/Count\s+([0-9]+)|/Count\s+([0-9]+)[^>]*?/Type\s*/Pages\b`)
+	xlsxA3      = regexp.MustCompile(`<c r="A3"[^>]*>(?:<f[^>]*>([^<]*)</f>|<f[^>]*/>)?<v>([^<]*)</v>`)
+)
+
+// zipParts reads the parts of the OOXML package at path, by name.
+func zipParts(t *testing.T, path string) map[string][]byte {
+	t.Helper()
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatalf("%s is not an OOXML package: %v", path, err)
+	}
+	defer z.Close()
+	parts := map[string][]byte{}
+	for _, f := range z.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("%s: %s: %v", path, f.Name, err)
+		}
+		var b bytes.Buffer
+		_, err = b.ReadFrom(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("%s: %s: %v", path, f.Name, err)
+		}
+		parts[f.Name] = b.Bytes()
+	}
+	return parts
+}
+
+// deckSlides is the number of shown slides of the deck at path: the pages its
+// PDF must have. A deck with no slide is not a usable input.
+func deckSlides(t *testing.T, path string) int {
+	t.Helper()
+	n := 0
+	for name, b := range zipParts(t, path) {
+		if pptxSlide.MatchString(name) && !hiddenSlide.Match(b) {
+			n++
+		}
+	}
+	if n == 0 {
+		t.Fatalf("the deck DSH_SCENARIO_MEDIA_PPTX has no shown slide")
+	}
+	return n
+}
+
+// pdfPages is the page count of the PDF at path, read from the file itself:
+// its page objects, which must agree with its page tree's /Count. LibreOffice
+// writes no compressed object streams, so both are plain text; a file without
+// the PDF header and end marker fails.
+func pdfPages(t *testing.T, path string) int {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(b, []byte("%PDF-")) || !bytes.Contains(b[max(0, len(b)-1024):], []byte("%%EOF")) {
+		t.Fatalf("%s is not a whole PDF (no %%PDF- header or %%%%EOF end)", path)
+	}
+	n := len(pdfPage.FindAll(b, -1))
+	count := -1
+	for _, m := range pdfCount.FindAllSubmatch(b, -1) {
+		c, _ := strconv.Atoi(string(m[1]) + string(m[2]))
+		count = max(count, c)
+	}
+	if count != n {
+		t.Errorf("%s has %d page objects but its page tree counts %d", path, n, count)
+	}
+	return n
+}
+
+// savedA3 is the formula and the stored value of cell A3 on the first sheet of
+// the workbook at path, read from the file as written, with no engine.
+func savedA3(t *testing.T, path string) (formula, value string) {
+	t.Helper()
+	parts := zipParts(t, path)
+	sheet, ok := parts["xl/worksheets/sheet1.xml"]
+	if !ok {
+		t.Fatalf("%s has no first sheet xl/worksheets/sheet1.xml", path)
+	}
+	m := xlsxA3.FindSubmatch(sheet)
+	if m == nil {
+		t.Fatalf("%s holds no stored value in A3", path)
+	}
+	return string(m[1]), string(m[2])
+}
+
+// imageParts is the image parts of a tool result: their media types and their
+// attachment references ("image:<sha256>").
+func imageParts(t *testing.T, o *toolOutcome) (types, refs []string) {
+	t.Helper()
+	var p struct {
+		Message struct {
+			Blocks []struct {
+				ToolResult *struct {
+					Parts []struct {
+						Image *struct {
+							MediaType string `json:"media_type"`
+							Ref       string `json:"ref"`
+						} `json:"image"`
+					} `json:"parts"`
+				} `json:"tool_result"`
+			} `json:"blocks"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(o.Raw, &p); err != nil {
+		t.Fatalf("%s: unreadable result: %v", o.Name, err)
+	}
+	for _, b := range p.Message.Blocks {
+		if b.ToolResult == nil {
+			continue
+		}
+		for _, part := range b.ToolResult.Parts {
+			if part.Image != nil {
+				types, refs = append(types, part.Image.MediaType), append(refs, part.Image.Ref)
+			}
+		}
+	}
+	return types, refs
+}
+
+// attachmentBytes is the stored object an attachment reference names, found
+// in home's blob store by its digest and verified against it.
+func attachmentBytes(t *testing.T, home, ref string) []byte {
+	t.Helper()
+	kind, digest, ok := strings.Cut(ref, ":")
+	if !ok || len(digest) != 64 {
+		t.Fatalf("attachment reference %q is not <kind>:<sha256>", ref)
+	}
+	var found []byte
+	err := filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() != digest || filepath.Base(filepath.Dir(filepath.Dir(p))) != kind {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err == nil && fmt.Sprintf("%x", sha256.Sum256(b)) == digest {
+			found = b
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if err != nil || found == nil {
+		t.Fatalf("attachment %s is not in the home's store (%v)", ref, err)
+	}
+	return found
+}
+
 // mediaPaths runs the MEDIA-1 calls on r (render two pages of the text
 // document, the deck to PDF, recalculate the workbook, one sheet to CSV) and
 // checks DH-E-MEDIA-1's Then; it returns the engine version the results name.
@@ -342,13 +592,30 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 	}
 	sources := []string{"report.docx", "deck.pptx", "book.xlsx"}
 	before := digests(t, r.ws, sources...)
+	slides := deckSlides(t, filepath.Join(r.ws, "deck.pptx"))
 	procs := officeProcs(t)
 
+	// The render, the deck and the recalculation; the saved workbook is read
+	// before any other engine run could recalculate it on load.
+	stop := sampleOffice(procs)
 	evs, out := r.turn(t, "Render, convert and recalculate the documents.",
 		scriptedCall{Name: "office_render", Tag: "render", Args: map[string]any{"input": "report.docx", "pages": "1-2", "save_dir": "pages"}},
 		scriptedCall{Name: "office_convert", Tag: "deck", Args: map[string]any{"input": "deck.pptx", "format": "pdf", "output": "deck.pdf"}},
-		scriptedCall{Name: "office_recalculate", Tag: "recalc", Args: map[string]any{"input": "book.xlsx", "format": "xlsx", "output": "book-recalc.xlsx"}},
+		scriptedCall{Name: "office_recalculate", Tag: "recalc", Args: map[string]any{"input": "book.xlsx", "format": "xlsx", "output": "book-recalc.xlsx"}})
+	seen := stop()
+	if f, v := savedA3(t, filepath.Join(r.ws, "book-recalc.xlsx")); v != mediaStaleCSV[2] || !strings.Contains(f, "A1*A2+1") {
+		t.Errorf("book-recalc.xlsx stores A3 = %q (formula %q), want %s from A1*A2+1 (the stale 0 recalculated and saved)", v, f, mediaStaleCSV[2])
+	}
+	recalc := digests(t, r.ws, "book-recalc.xlsx")
+
+	// The sheet to CSV, from the saved workbook.
+	stop = sampleOffice(procs)
+	evs2, out2 := r.turn(t, "Export the recalculated sheet as CSV.",
 		scriptedCall{Name: "office_convert", Tag: "csv", Args: map[string]any{"input": "book-recalc.xlsx", "format": "csv", "sheet": "1", "output": "book.csv"}})
+	for pid, c := range stop() {
+		seen[pid] = c
+	}
+	out = append(out, out2...)
 
 	var version string
 	for _, o := range out {
@@ -362,6 +629,13 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 		} else if v != version {
 			t.Errorf("%s names engine %s, an earlier result %s", o.Name, v, version)
 		}
+		if runtime.GOOS == "windows" {
+			// DH-E-MEDIA-2: each result reports enforcement partial with the
+			// network named ungoverned.
+			if low := bytes.ToLower(o.Raw); !bytes.Contains(low, []byte("partial")) || !bytes.Contains(low, []byte("network")) {
+				t.Errorf("%s does not report enforcement partial with the network ungoverned: %s", o.Name, o.Raw)
+			}
+		}
 	}
 	if !bytes.Contains(out[0].Raw, []byte("Rendered 2 of 2 page(s)")) {
 		t.Errorf("the render does not report 2 of 2 pages: %s", out[0].Raw)
@@ -371,32 +645,51 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 			t.Errorf("page image %s is not a PNG: %v", p, err)
 		}
 	}
-	if !regexp.MustCompile(`, [1-9][0-9]* pages`).Match(out[1].Raw) {
-		t.Errorf("the deck's PDF reports no page count: %s", out[1].Raw)
+	types, refs := imageParts(t, out[0])
+	if len(refs) != 2 {
+		t.Errorf("the render's result holds %d image attachments, want 2: %s", len(refs), out[0].Raw)
 	}
-	if b, err := os.ReadFile(filepath.Join(r.ws, "deck.pdf")); err != nil || !bytes.HasPrefix(b, []byte("%PDF")) {
-		t.Errorf("deck.pdf is not a PDF: %v", err)
+	for i, ref := range refs {
+		if b := attachmentBytes(t, r.home, ref); types[i] != "image/png" || !bytes.HasPrefix(b, []byte("\x89PNG")) {
+			t.Errorf("attachment %s (%s) is not a stored PNG", ref, types[i])
+		}
+	}
+	if !bytes.Contains(out[1].Raw, []byte(fmt.Sprintf(", %d pages", slides))) {
+		t.Errorf("the deck's PDF does not report its %d slides as pages: %s", slides, out[1].Raw)
+	}
+	if n := pdfPages(t, filepath.Join(r.ws, "deck.pdf")); n != slides {
+		t.Errorf("deck.pdf has %d pages, want the deck's %d shown slides", n, slides)
 	}
 	if got := csvRows(t, filepath.Join(r.ws, "book.csv")); !slices.Equal(got, mediaStaleCSV) {
 		t.Errorf("the recalculated sheet as CSV is %q, want %q (the stale formula recalculated)", got, mediaStaleCSV)
 	}
+	if !mapsEqual(recalc, digests(t, r.ws, "book-recalc.xlsx")) {
+		t.Error("the CSV export changed book-recalc.xlsx")
+	}
 	noOfficeLeft(t, "the four calls", procs)
+	confinedOffice(t, "the four calls", seen)
+	if left := jobScratch(t, r.home); len(left) != 0 {
+		t.Errorf("job scratch directories remain after the calls: %v", left)
+	}
 	if after := digests(t, r.ws, sources...); !mapsEqual(before, after) {
 		t.Error("a source document changed")
 	}
-	changes := ofType(evs, fs4ChangesType)
-	if len(changes) == 0 {
-		t.Fatalf("the turn recorded no %s", fs4ChangesType)
+	var files []fs4File
+	for _, e := range [][]protocol.Event{evs, evs2} {
+		changes := ofType(e, fs4ChangesType)
+		if len(changes) == 0 {
+			t.Fatalf("a turn recorded no %s", fs4ChangesType)
+		}
+		files = append(files, changesOf(t, changes[len(changes)-1]).Files...)
 	}
-	p := changesOf(t, changes[len(changes)-1])
 	for _, want := range mediaOutputs {
-		if !slices.ContainsFunc(p.Files, func(f fs4File) bool {
+		if !slices.ContainsFunc(files, func(f fs4File) bool {
 			return filepath.ToSlash(f.Path) == want || strings.HasSuffix(filepath.ToSlash(f.Path), "/"+want)
 		}) {
-			t.Errorf("the turn's changes do not list %s: %s", want, describeFiles(p.Files))
+			t.Errorf("the turns' changes do not list %s: %s", want, describeFiles(files))
 		}
 	}
-	t.Logf("evidence: engine LibreOffice %s; changes %s", version, describeFiles(p.Files))
+	t.Logf("evidence: engine LibreOffice %s; deck %d pages; attachments %v; changes %s", version, slides, refs, describeFiles(files))
 	return version
 }
 
@@ -421,12 +714,15 @@ func mapsEqual(a, b map[string][32]byte) bool {
 // workspace,
 // When the model renders two pages of the text document, converts the deck to
 // PDF, recalculates the workbook and exports one sheet to CSV,
-// Then each result is correct (page count, recalculated value, CSV rows, two
-// images), each names the LibreOffice version, no soffice remains, the sources
-// are unchanged and the outputs are in the turn's changes.
+// Then each result is correct (the PDF's own page count equals the deck's
+// shown slides, the saved workbook stores the recalculated A3 before any other
+// engine run, the CSV rows, two PNG image attachments in the home's store),
+// each names the LibreOffice version, every sampled soffice ran in its own
+// network namespace with no_new_privs set, no soffice and no job scratch
+// remains, the sources are unchanged and the outputs are in the turns' changes.
 //
 // Inputs: the common DSH_SCENARIO_MEDIA_* inputs (top of this file) and
-// DSH_SCENARIO_MEDIA_PPTX, the deck.
+// DSH_SCENARIO_MEDIA_PPTX, the deck (its shown slides give the expected pages).
 //
 //dsh:scenario DH-E-MEDIA-1
 func TestOfficeDocumentsOnLinux(t *testing.T) {
@@ -448,9 +744,9 @@ func TestOfficeDocumentsOnLinux(t *testing.T) {
 // When the DH-E-MEDIA-1 calls run; then office.libreoffice.path is set to a
 // path that does not exist and one call is repeated,
 // Then dsh status shows the discovered path and version, the results equal
-// Linux's, the sandbox reports partial enforcement with the network
-// ungoverned; with the wrong path the call answers office/unavailable and no
-// soffice starts.
+// Linux's, the sandbox status and each Office result report partial
+// enforcement with the network ungoverned; with the wrong path the call
+// answers office/unavailable and no soffice starts.
 //
 // Inputs: the common DSH_SCENARIO_MEDIA_* inputs, DSH_SCENARIO_MEDIA_PPTX, and
 // DSH_SCENARIO_MEDIA2_SOFFICE, the path of the installed soffice.exe that

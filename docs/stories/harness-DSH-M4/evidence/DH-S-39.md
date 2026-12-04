@@ -103,6 +103,7 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.1c | E1..E7 inventory (this record) | | operator-owned values pending |
 | 7.1d | 44 runners in `harness-scenarios.yml` with credential column | | `s39` job, 70 halves; `TestS39WorkflowRows` passes |
 | 7.4 (39.18) | `DH-E-MEDIA-1`, `-2`, `-3` authored (`src/harness/internal/testkit/scenarios/media_office_scenario_test.go`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.17) | `DH-E-EXT-1`, `-2`, `-4` authored (`src/harness/internal/testkit/scenarios/ext_plugin_scenario_test.go`; the plugin is a Python program the test writes) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 
 ## Scenarios
 
@@ -212,6 +213,13 @@ See "Environment inventory (E1..E7)".
   ./internal/testkit/scenarios/`: ok (no operator inputs, nothing runs). Inputs a scored run sets: `DSH_SCENARIO_MEDIA_LAYER`
   (over `{endpoint}`, `{soffice}`, `{timeout}`, `{slots}`), `DSH_SCENARIO_MEDIA_ROUTE`, `DSH_SCENARIO_MEDIA_MODEL`, `DSH_SCENARIO_MEDIA_PPTX`,
   and on Windows `DSH_SCENARIO_MEDIA2_SOFFICE`.
+  MEDIA-1/2 now also check the saved recalculated workbook (A3 = 7 before any other LibreOffice run), the PDF page count
+  against the deck's shown slides, both PNG attachments in the store, and (Linux) each sampled `soffice` process's network
+  namespace and NoNewPrivs.
+- Step 39.17 (Stage 7.4): the same vet, analyzers (nothing reported in `ext_plugin_scenario_test.go`) and `go -C src/harness test
+  -tags scenario -run 'TestPluginFromLocalDirectory|TestPluginFaultsSpareHost|TestMCPPluginDirectory' ./internal/testkit/scenarios/`: ok
+  (skipped: no operator inputs). Inputs a scored run sets: `DSH_SCENARIO_EXT_LAYER` (over `{endpoint}`, `{workspace}`),
+  `DSH_SCENARIO_EXT_ROUTE`, `DSH_SCENARIO_EXT_MODEL`, and for EXT-4 `DSH_SCENARIO_EXT4_MCP` (the operator's stdio MCP server); Python on PATH.
 
 ### Run identifiers
 None: the entry refuses every scored run.
@@ -235,4 +243,10 @@ None: nothing ran.
 - Step 39.18 product gaps the MEDIA scenarios will report on a scored run: `office.service` has no run `timeout`
   key (document-browser-computer.md sec. 4 lists it; MEDIA-3 sets 5s), and no `dsh status` view shows the
   LibreOffice path and version (MEDIA-2).
-- Steps 39.16, 39.17 (EXT), 39.19 and 39.20: their scenario tests are not yet authored.
+- Step 39.17 product gaps the EXT scenarios will report on a scored run: no product command runs a plugin conformance
+  suite (EXT-1 (3) drives the protocol exchange itself); `dsh plugin inspect` prints neither the command nor the backend
+  (EXT-1 (1)); the `plugin_manager` listing reports no confinement (EXT-1 (4)); the kit's reference program has no
+  "stop reading input" or "ignore shutdown" switch, so EXT-2 uses the Python program's modes; the guarded rows name
+  `claude-session` for EXT-1/4 while extensions.md's Given is a replayed model, which the scenarios use (scripted endpoint).
+- Office results report no enforcement, so MEDIA-2's "partial / network ungoverned" check fails until the product adds it.
+- Steps 39.16, 39.19 and 39.20: their scenario tests are not yet authored (next iterations).
