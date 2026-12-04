@@ -67,3 +67,7 @@ func UseDB(_ context.Context, b Backend, db kv.DB) error {
 	b.(dbUser).useDB(func() (kv.DB, bool) { return db, true })
 	return nil
 }
+
+// UseDBLookup hands b a lookup of the home database that may find none yet, as
+// the component does before storage is mounted.
+func UseDBLookup(b Backend, db func() (kv.DB, bool)) { b.(dbUser).useDB(db) }

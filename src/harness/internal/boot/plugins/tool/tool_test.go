@@ -37,7 +37,7 @@ type fake struct{}
 
 func (fake) Plugins() []plugin.Descriptor {
 	return []plugin.Descriptor{{ID: "stub", Version: "1.0.0", Trust: "installed", Tools: []string{"plugin__stub__greet"},
-		Granted: []plugin.Capability{{Name: plugin.CapToolsOffer}}, Status: plugin.Status{State: plugin.StateRunning}}}
+		Granted: []plugin.Capability{{Name: plugin.CapToolsOffer}}, Status: plugin.Status{State: plugin.StateRunning}, Confinement: "partial"}}
 }
 func (fake) Run(*cordis.Context, plugin.Entry) (*cordis.EffectHandle, error) { return nil, nil }
 func (fake) Restart(context.Context, plugin.ID) error                        { return nil }
@@ -152,6 +152,8 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 	args, _ := json.Marshal(map[string]string{"action": "inspect", "dir": src})
 	for _, c := range []struct{ args, want string }{
 		{`{"action": "list"}`, `{"id":"off","entry":"plugins:off","layer":"user","disabled":true,"state":"disabled"}`},
+		// DH-E-EXT-1 (4): the running plugin's row reports its confinement.
+		{`{"action": "list"}`, `"tools":["plugin__stub__greet"],"confinement":"partial"}`},
 		{string(args), `"nextStep"`},
 	} {
 		res, err := svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: discard{},

@@ -2,6 +2,7 @@ package local
 
 import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -21,9 +22,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 	}
 	chain := Platform()
-	// Looked up on use, not now: storage.db is usually not provided yet when this
-	// loads, and nothing reloads this component when it arrives.
-	lookup := func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }
+	// Looked up on use, not now: the home database is usually not provided yet
+	// when this loads (sdk mounts session.store but not storage.db), and nothing
+	// reloads this component when it arrives.
+	lookup := func() (kv.DB, bool) { return homeDB(ctx) }
 	for _, b := range chain {
 		if u, ok := b.(dbUser); ok {
 			u.useDB(lookup)
@@ -42,3 +44,17 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	_, err = sandbox.ServiceKey.Provide(ctx, svc)
 	return err
 })
+
+// homeDB is the home database: storage.db when mounted, else the session store
+// it shares (storage.db is that store, not a second connection).
+func homeDB(ctx *cordis.Context) (kv.DB, bool) {
+	if db, ok := kv.DBKey.Lookup(ctx); ok && db != nil {
+		return db, true
+	}
+	if st, ok := session.StoreKey.Lookup(ctx); ok {
+		if db, ok := st.(kv.DB); ok && db != nil {
+			return db, true
+		}
+	}
+	return nil, false
+}

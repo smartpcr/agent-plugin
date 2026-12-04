@@ -175,8 +175,12 @@ func (r *Resolver) ForHelper(ctx context.Context, req sandbox.HelperRequest) (sa
 	s := mint.Spec{Mode: string(sandbox.ReadOnly), Network: req.Network, Require: string(req.Require)}
 	if len(req.WriteRoots) > 0 {
 		s.Mode = string(sandbox.WorkspaceWrite)
+		src := sandbox.SourceHelper
+		if req.Owned {
+			src = sandbox.SourceHelperOwned
+		}
 		for _, p := range req.WriteRoots {
-			s.Roots = append(s.Roots, mint.Root{Path: p, Source: string(sandbox.SourceHelper)})
+			s.Roots = append(s.Roots, mint.Root{Path: p, Source: string(src)})
 		}
 	}
 	return sandbox.Issue(s)

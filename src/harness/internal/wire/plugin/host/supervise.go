@@ -156,12 +156,15 @@ func (p *Plugin) run(ctx context.Context) {
 			continue
 		}
 		if attempt >= p.s.Budget.MaxRestarts {
+			// extensions.md §6.3: an exhausted budget sets closed (its tools
+			// withdrawn as a set); only an operator Restart starts it again.
 			stage := plugin.StageRestart
 			if p.s.Budget.MaxRestarts == 0 && err != nil {
 				stage = plugin.StageStart
 			}
 			p.set(func(d *plugin.Descriptor) {
-				d.Status = plugin.Status{State: plugin.StateFailed, Stage: stage, Reason: plugin.ReasonUnavailable, Message: why}
+				d.Status = plugin.Status{State: plugin.StateClosed, Stage: stage, Reason: plugin.ReasonUnavailable, Message: why}
+				d.Tools, d.Skills = nil, nil
 			})
 			if !p.waitRestart(ctx) {
 				p.closed()

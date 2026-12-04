@@ -432,6 +432,13 @@ func boot3Descends(pid, host int) bool {
 // tool_result content by tool name, read from the turn's closing request.
 func boot3Turn(t *testing.T, c *storageClient, m *scriptedModel, session, n string, calls ...scriptedCall) map[string]string {
 	t.Helper()
+	return boot3TurnPolling(t, c, m, session, n, nil, calls...)
+}
+
+// boot3TurnPolling is boot3Turn calling poll (when not nil) on every check
+// while it waits for the closing request, for example to answer approvals.
+func boot3TurnPolling(t *testing.T, c *storageClient, m *scriptedModel, session, n string, poll func(), calls ...scriptedCall) map[string]string {
+	t.Helper()
 	m.script(calls...)
 	form := url.Values{"text": {"Call the scripted tools."}, "requestId": {"boot3-prompt-" + n}}
 	if code, body := c.send(http.MethodPost, session+"/prompt", form, "application/json"); code/100 != 2 {
@@ -439,6 +446,9 @@ func boot3Turn(t *testing.T, c *storageClient, m *scriptedModel, session, n stri
 	}
 	var last string
 	waitUntil(t, boot3Wait, "the turn's closing request", func() bool {
+		if poll != nil {
+			poll()
+		}
 		m.mu.Lock()
 		id := fmt.Sprintf("toolu_scenario_%06d", m.next)
 		done := len(m.queue) == 0 && len(m.bodies) > 0 && strings.Contains(m.bodies[len(m.bodies)-1], `"tool_use_id":"`+id+`"`)

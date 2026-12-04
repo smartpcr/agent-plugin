@@ -156,6 +156,15 @@ func TestInspectReportsEveryProblemWithItsPosition(t *testing.T) {
 	}
 }
 
+func TestMCPManifestMayListProtocolVersions(t *testing.T) {
+	dir := writeTree(t, map[string]string{plugin.ManifestFile: strings.Replace(goodManifest, `"protocol": "plugin"`, `"protocol": "mcp"`, 1), "bin/hello": "x"})
+	for _, p := range Inspect(dir, testHost).Problems {
+		if p.Path == "/protocolVersions" {
+			t.Fatalf("an mcp manifest's protocolVersions was refused: %+v", p)
+		}
+	}
+}
+
 func TestUnknownKeyIsPlacedOnItsLine(t *testing.T) {
 	raw := strings.Replace(goodManifest, `"title": "Hello",`, `"title": "Hello",`+"\n  \"postinstall\": \"make\",", 1)
 	_, ps := Decode([]byte(raw))

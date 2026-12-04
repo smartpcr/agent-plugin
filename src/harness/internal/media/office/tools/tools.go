@@ -441,6 +441,15 @@ func report(r office.Result) string {
 	if e := r.Engine(); e.Version != "" {
 		fmt.Fprintf(&b, " Engine: LibreOffice %s.", e.Version)
 	}
+	// A run the sandbox confines only partly says so, naming what it leaves
+	// ungoverned (DH-ADR-MEDIA-3: on Windows, the network).
+	if e := r.Engine(); e.Enforcement != "" && e.Enforcement != "full" {
+		fmt.Fprintf(&b, " Sandbox enforcement: %s", e.Enforcement)
+		if e.Ungoverned != "" {
+			fmt.Fprintf(&b, " (%s ungoverned)", e.Ungoverned)
+		}
+		b.WriteString(".")
+	}
 	return b.String()
 }
 
