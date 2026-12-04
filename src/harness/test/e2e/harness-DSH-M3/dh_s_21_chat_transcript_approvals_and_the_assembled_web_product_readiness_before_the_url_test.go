@@ -110,8 +110,8 @@ func TestE2E_WebProductPrintsURLOnlyWhenReady(t *testing.T) {
 
 	// Tech-spec sec. 4.6: the assembled pages draw the held-open parts with the
 	// "not available yet" key, never silently absent. H-22 (General settings)
-	// is noted in the header's appearance menu on every page; H-8 (chips and
-	// masked credentials) under each user message, its text still drawn.
+	// is noted in the header's appearance menu on every page; H-8 is closed
+	// (DH-S-41 step 41.10), so the user message is drawn with no notice.
 	en := msg.Table("en")
 	general := `data-held-open="H-22">` + en[msg.ThemeGeneralNotAvailableYet] + `</p>`
 	if !strings.Contains(string(body), general) {
@@ -129,12 +129,14 @@ func TestE2E_WebProductPrintsURLOnlyWhenReady(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /sessions/%s answered %d:\n%s", wpSession, resp.StatusCode, page)
 	}
-	chips := `<div class="t-user">` + wpUserText + `</div><p class="not-available-yet" data-held-open="H-8">` +
-		en[msg.TranscriptChipsNotAvailableYet] + `</p>`
+	chips := `<div class="t-user">` + wpUserText + `</div></article>`
 	for _, want := range []string{chips, general} {
 		if !strings.Contains(string(page), want) {
 			t.Errorf("the session page does not draw %s:\n%s", want, page)
 		}
+	}
+	if strings.Contains(string(page), `data-held-open="H-8"`) {
+		t.Errorf("the session page still marks H-8 held open:\n%s", page)
 	}
 }
 

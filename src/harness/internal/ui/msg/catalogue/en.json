@@ -160,7 +160,7 @@
   "ui.state.retry": "try again",
   "transcript.failed": "Could not render this item.",
   "transcript.earlier": "Load earlier",
-  "transcript.chips.not-available-yet": "Chips and masked credentials are not available yet.",
+  "usertext.masked": "Credential hidden",
   "toolcard.state.preparing": "preparing",
   "toolcard.state.waiting-approval": "waiting for approval",
   "toolcard.state.running": "running",

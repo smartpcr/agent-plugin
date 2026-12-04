@@ -6,6 +6,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -37,7 +38,7 @@ var Key = cordis.NewServiceKey[*Service]("ui.transcript")
 // host.stream, so host.routes.sessions finds Key in the assembled host.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	t := &tree{ctx: ctx}
-	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf})
+	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known})
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}
@@ -72,4 +73,13 @@ func (t *tree) query() (*query.Service, bool) {
 		t.st, t.q = st, query.New(st)
 	}
 	return t.q, true
+}
+
+// known is text with the values the tree's secret store has released masked;
+// without a store, text as it is.
+func (t *tree) known(text string) string {
+	if st, ok := secret.Key.Lookup(t.ctx); ok && st != nil {
+		return st.MaskString(text)
+	}
+	return text
 }

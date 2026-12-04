@@ -12,13 +12,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext"
 )
 
 // echo is a second, non-exclusive definition of the turn events: it starts and
 // updates a node of its own at the same seqs as the built-in turn node.
 func echo() NodeDef {
-	d := builtins()[0]
+	d := builtins(mask.Masker{})[0]
 	d.Kind = "echo"
 	return d
 }
@@ -167,7 +168,7 @@ func life() NodeDef {
 			return encode(append(texts, text(p.Message)))
 		},
 		View: func(s State, env ui.Req) Node {
-			return Node{Shell: viewOf(userView.HTML(env, userData{Text: kit.Data{Value: strings.Join(decode[[]string](s), "|")}}))}
+			return Node{Shell: viewOf(userView.HTML(env, Drawn{viewOf(usertext.HTML(env, strings.Join(decode[[]string](s), "|"), mask.Masker{}))}))}
 		},
 	}
 }
@@ -196,7 +197,7 @@ func TestStartAndUpdateLifecycle(t *testing.T) {
 // Body is served as of the requesting page's cut, before any page drew the
 // node and after the projection moved past that cut.
 func TestBodyAsOfCut(t *testing.T) {
-	probe := builtins()[0]
+	probe := builtins(mask.Masker{})[0]
 	probe.Kind = "probe"
 	probe.Body = func(s State, _ string, env ui.Req) (ui.SafeHTML, error) {
 		return turnView.HTML(env, decode[turnData](s))

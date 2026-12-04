@@ -163,7 +163,7 @@
   "ui.state.retry": "重试",
   "transcript.failed": "无法显示此项。",
   "transcript.earlier": "加载更早的内容",
-  "transcript.chips.not-available-yet": "标签与凭据遮蔽暂不可用。",
+  "usertext.masked": "凭据已隐藏",
   "toolcard.state.preparing": "准备中",
   "toolcard.state.waiting-approval": "等待批准",
   "toolcard.state.running": "运行中",

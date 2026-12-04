@@ -441,22 +441,17 @@ func (s *awpState) sessionPageChips(sid, text string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET /sessions/%s answered %d:\n%s", sid, resp.StatusCode, page)
 	}
-	// H-8 is said once per transcript, beside the live region, never per
-	// message (#345 review): the user node holds only its text.
+	// H-8 is closed (DH-S-41 step 41.10): the user node draws its text
+	// through the user-text view and no held-open notice is left.
 	html := string(page)
 	user := `<div class="t-user">` + text + `</div></article>`
-	chips := `<div id="transcript-live" class="transcript-live"></div><p class="not-available-yet" id="transcript-chips" data-held-open="H-8">` +
-		msg.Table("en")[msg.TranscriptChipsNotAvailableYet] + `</p>`
-	for _, want := range []string{user, chips, awpGeneralMark()} {
+	for _, want := range []string{user, awpGeneralMark()} {
 		if !strings.Contains(html, want) {
 			return fmt.Errorf("the session page does not draw %s:\n%s", want, page)
 		}
 	}
-	if n := strings.Count(html, `data-held-open="H-8"`); n != 1 {
-		return fmt.Errorf("the session page marks H-8 %d times, want once:\n%s", n, page)
-	}
-	if strings.Index(html, user) > strings.Index(html, chips) {
-		return fmt.Errorf("the session page marks H-8 before the transcript, want after:\n%s", page)
+	if strings.Contains(html, `data-held-open="H-8"`) {
+		return fmt.Errorf("the session page still marks H-8 held open:\n%s", page)
 	}
 	return nil
 }
@@ -558,7 +553,7 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	ctx.Step(`^the answer is the shell page with its nav, header and main regions$`, g0(s.isShellPage))
 	ctx.Step(`^the host log shows the readiness line "([^"]+)" before the launch link$`, g1(s.readinessBeforeLink))
 	ctx.Step(`^the shell page marks H-22 General settings as not available yet$`, g0(s.shellMarksGeneral))
-	ctx.Step(`^the page of session "([^"]+)" draws "([^"]+)" as plain user text and marks H-8 chips as not available yet once, after the transcript$`, g2(s.sessionPageChips))
+	ctx.Step(`^the page of session "([^"]+)" draws "([^"]+)" as user text with no H-8 held-open notice$`, g2(s.sessionPageChips))
 }
 
 func TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product(t *testing.T) {

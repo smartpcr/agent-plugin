@@ -10,7 +10,8 @@
 // §4.6), so the page and the stream draw the same rows: applying the fragments
 // of seqs after a page's cut to that page gives the page at the later cut.
 //
-// H-8 at M3: sent user text is drawn as escaped text (kit.Data); model text
+// H-8 closed at M4 (step 41.10): sent user text is drawn through
+// internal/ui/usertext, mentions as chips and credentials masked; model text
 // goes through internal/ui/render.
 package transcript
 

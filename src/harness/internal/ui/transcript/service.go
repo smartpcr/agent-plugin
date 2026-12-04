@@ -17,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live"
 )
@@ -35,6 +36,10 @@ type Options struct {
 	// Warn reports what the projection could not fold or draw (a failed fold
 	// with its cause, an update before its start); nil drops the reports.
 	Warn func(format string, args ...any)
+	// Known masks the credential values the secret store has released
+	// (secret.Store.MaskString) in sent user text, beside the format table of
+	// internal/ui/mask; nil masks the format table's matches only.
+	Known func(string) string
 }
 
 // ErrUnavailable is a call made while the session query is not loaded.
@@ -62,7 +67,7 @@ var _ stream.Renderer = (*Service)(nil)
 // New is a Service over o with the built-in node kinds registered.
 func New(o Options) *Service {
 	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), tails: &live.Tails{}, locks: map[string]*sync.Mutex{}}
-	for _, d := range builtins() {
+	for _, d := range builtins(mask.New(o.Known)) {
 		if _, err := s.reg.define(d); err != nil {
 			panic(err)
 		}

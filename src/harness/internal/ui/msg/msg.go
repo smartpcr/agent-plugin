@@ -241,13 +241,14 @@ const (
 )
 
 // The transcript's own text (Stage 4.3, C79): the row of a node that could not
-// be drawn, the control that loads earlier nodes, and the notice under a user
-// message that its chips and masked credentials wait for step 41.10 (H-8).
+// be drawn and the control that loads earlier nodes.
 const (
-	TranscriptFailed               Key = "transcript.failed"
-	TranscriptEarlier              Key = "transcript.earlier"
-	TranscriptChipsNotAvailableYet Key = "transcript.chips.not-available-yet"
+	TranscriptFailed  Key = "transcript.failed"
+	TranscriptEarlier Key = "transcript.earlier"
 )
+
+// The user-text view's text (Stage 8.4, C152): the title of a masked credential.
+const UsertextMasked Key = "usertext.masked"
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
@@ -487,7 +488,7 @@ var keys = []Key{
 	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
-	TranscriptFailed, TranscriptEarlier, TranscriptChipsNotAvailableYet,
+	TranscriptFailed, TranscriptEarlier, UsertextMasked,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardUnknownHint, ToolcardWaitingHint,
