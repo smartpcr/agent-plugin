@@ -77,6 +77,31 @@ func TestTakeoverSessionDecisionsReadTheExport(t *testing.T) {
 	}
 }
 
+func TestTakeoverStoppedHostResultReadsTheExport(t *testing.T) {
+	head := `{"dsh_export":1}`
+	ev := func(typ, data string) string {
+		return fmt.Sprintf(`{"seq":1,"type":%q,"data":%s}`, typ, strconv.Quote(data))
+	}
+	result := `{"outcome":"exited","exit_code":0,"confinement":{"mode":"danger-full-access","state":"unconfined","backend":"none"}}`
+	done := ev("tool/result", `{"call":"c1","content":`+strconv.Quote(result)+`}`)
+	end := `{"dsh_export_end":{}}`
+	s, ok, err := exportedShellResult(strings.NewReader(strings.Join([]string{head, ev("tool/started", `{"call":"c1"}`), done, end}, "\n")))
+	if err != nil || !ok || s.Confinement.Mode != "danger-full-access" || s.Confinement.State != "unconfined" {
+		t.Fatalf("exportedShellResult = %+v, %v, %v; want the unconfined result", s, ok, err)
+	}
+	if _, ok, err := exportedShellResult(strings.NewReader(strings.Join([]string{head, ev("tool/started", `{"call":"c1"}`), end}, "\n"))); err != nil || ok {
+		t.Errorf("an export with no result: ok %v, err %v; want none found", ok, err)
+	}
+	for name, in := range map[string]string{
+		"no trailer": head + "\n" + done,
+		"bad line":   head + "\nnot json\n" + end,
+	} {
+		if _, _, err := exportedShellResult(strings.NewReader(in)); err == nil {
+			t.Errorf("%s: exportedShellResult accepted %q", name, in)
+		}
+	}
+}
+
 func TestTakeoverRunResultNamesTheSession(t *testing.T) {
 	if id, err := runResultSession("{\"type\":\"text\"}\n{\"type\":\"run/result\",\"session\":\"s-1\"}\n"); err != nil || id != "s-1" {
 		t.Errorf("runResultSession = %q, %v", id, err)
