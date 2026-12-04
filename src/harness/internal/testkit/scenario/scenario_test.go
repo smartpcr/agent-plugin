@@ -682,13 +682,16 @@ func TestDirectives(t *testing.T) {
 		"var x = 1",
 		"func TestB(t *testing.T) {}",
 		"func TestC(t *testing.T) {}",
+		"// TestD is a further form of DH-E-A-1.",
+		"//dsh:scenario-form DH-E-A-1",
+		"func TestD(t *testing.T) {}",
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "a_test.go"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := Directives(dir)
-	if err != nil || len(got) != 1 || got["TestA"] != "DH-E-A-1" {
-		t.Errorf("Directives = %v, %v; want TestA only", got, err)
+	if err != nil || len(got) != 2 || got["TestA"] != "DH-E-A-1" || got["TestD"] != "DH-E-A-1" {
+		t.Errorf("Directives = %v, %v; want TestA and its form TestD", got, err)
 	}
 	if err := os.Mkdir(filepath.Join(dir, "d_test.go"), 0o700); err != nil {
 		t.Fatal(err)

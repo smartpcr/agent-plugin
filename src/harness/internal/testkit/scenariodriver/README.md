@@ -34,6 +34,8 @@ dsh-scenario-driver <verb> --home <home> [flags]
 | `prompt` | `--proc`, `--session` (empty creates a session), `--text`, `--image <file>` (sent inline after the text as one SDK image block, its type sniffed from its bytes; the serve's dsh needs `storage.attachments`, e.g. a `--layer` inserting it) | `session=`, `message=` |
 | `close` | `--proc`, `--session` | nothing |
 | `kill` | `--proc` | `worker=<pid>` for each delete worker, then `killed=<pid>`, or `killed=none` when no serve is running or its dsh is gone; a worker record is removed only once its process is confirmed gone; a read that the worker's own replacement of the record contends with (a Windows sharing violation) is retried for up to 5 s, and a record that stays unreadable, does not parse or names no pid, or a failed kill, exits 1 and is kept |
+| `feedback` | `--session`, `--text` | `outcome=applied` or `outcome=pending`, `request=<id>`, `item=<remark id>`: records remark `--text` on the session through `human.feedback` from this process, without a serve, live when it holds the session and queued for its holder otherwise (DH-E-STORE-1 feedback form) |
+| `feedback-log` | `--session` | `records=<n>`, `epoch=<lease epoch>`, `holder_pid=<pid, 0 when none>`, then `feedback=<type> <payload>` per feedback event in log order: reads the log from the home's database and refuses a seq gap or duplicate, so the STORE-1 feedback form reads its log without importing product code |
 
 `serve` starts `<bin> --home <home> [--layer L]... --profile sdk` as its child
 over stdio (`src/sdk/sdk`). The other verbs reach it on loopback.

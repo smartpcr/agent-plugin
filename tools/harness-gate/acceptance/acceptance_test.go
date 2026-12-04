@@ -276,6 +276,39 @@ func TestParseScenarioFile(t *testing.T) {
 	}
 }
 
+// A variant (VariantDirective) is kept out of the scenario tests, so the
+// index check and every by-ID lookup see the scenario's one test, and ScanForms
+// returns it alone; a file of variants only still names what it authors.
+func TestScanFormsKeepsVariantsApart(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "m", "s")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	variant := "//go:build scenario\n\npackage s\n\nimport \"testing\"\n\n//dsh:scenario-form DH-E-TOOLCHAIN-2\nfunc TestRehearsalFeedback(t *testing.T) {}\n"
+	for name, src := range map[string]string{"a_scenario_test.go": scenarioFile, "b_scenario_test.go": variant} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirs := []string{filepath.Join(root, "m")}
+	got, err := ScanScenarios(root, dirs)
+	if err != nil || len(got) != 1 || got[0].Test != "TestRehearsal" {
+		t.Errorf("ScanScenarios = %+v, %v; want the scenario test only", got, err)
+	}
+	forms, err := ScanForms(root, dirs)
+	want := []Scenario{{ID: "DH-E-TOOLCHAIN-2", File: "m/s/b_scenario_test.go", Test: "TestRehearsalFeedback"}}
+	if err != nil || !slices.Equal(forms, want) {
+		t.Errorf("ScanForms = %+v, %v; want %+v", forms, err, want)
+	}
+	if err := Check(mustParse(t, goodIndex), got); err != nil && strings.Contains(err.Error(), "authored by 2 tests") {
+		t.Errorf("Check counts the variant: %v", err)
+	}
+	if _, err := ParseScenarioFile("x_scenario_test.go", []byte(strings.Replace(variant, "TestRehearsalFeedback", "helper", 1))); err == nil || !strings.Contains(err.Error(), "//dsh:scenario-form DH-E-TOOLCHAIN-2 is not on a TestXxx function") {
+		t.Errorf("a variant on a non-test: %v", err)
+	}
+}
+
 func TestParseScenarioFileRejects(t *testing.T) {
 	tests := map[string]struct{ src, want string }{
 		"no constraint":    {"package s\n\n//dsh:scenario DH-E-X-1\nfunc TestX(t *testing.T) {}\n", "no //go:build scenario constraint"},

@@ -41,6 +41,10 @@ type live struct {
 	closed  bool
 	cause   error
 	sinceCP int
+	// budget counts, per Spec.Budget group, the records below budgetAt; it is
+	// filled from the log on the first budgeted append. Under mu.
+	budget   map[string]int
+	budgetAt event.Seq
 
 	durable atomic.Uint64
 
@@ -382,6 +386,9 @@ func (s *live) appendWith(ctx context.Context, ds []event.Draft, applies []store
 			single = p
 		}
 		recs[i] = rec
+	}
+	if err := s.checkBudgets(ctx, recs); err != nil {
+		return nil, err
 	}
 	last := recs[len(recs)-1].Seq
 	batch := store.Batch{First: first, Records: recs, Applies: applies}

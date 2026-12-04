@@ -26,6 +26,13 @@ import (
 // *_scenario_test.go file.
 const Directive = "//dsh:scenario"
 
+// VariantDirective marks a further form of an indexed scenario: a test a later
+// stage's batch reruns the scenario as (impl.md 35.7 runs DH-E-STORE-1 in its
+// feedback form). A form is not the scenario's test: ScanScenarios and
+// ParseScenarioFile leave it out, so the index check and every by-ID lookup
+// see one test per ID, and only a batch naming the form (ScanForms) runs it.
+const VariantDirective = "//dsh:scenario-form"
+
 // FileSuffix names the files of the scenario layer; their build constraint is
 // exactly BuildTag (DH-ADR-TOOLCHAIN-4).
 const (
@@ -46,7 +53,18 @@ type Scenario struct {
 // build constraint, without a directive, or with a directive anywhere but on a
 // TestXxx function is an error: an ID the index cannot see is never silently lost.
 func ScanScenarios(root string, dirs []string) ([]Scenario, error) {
-	var out []Scenario
+	out, _, err := scan(root, dirs)
+	return out, err
+}
+
+// ScanForms is ScanScenarios for the tests marked with VariantDirective.
+func ScanForms(root string, dirs []string) ([]Scenario, error) {
+	_, forms, err := scan(root, dirs)
+	return forms, err
+}
+
+func scan(root string, dirs []string) ([]Scenario, []Scenario, error) {
+	var out, forms []Scenario
 	var errs []error
 	for _, dir := range dirs {
 		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -71,75 +89,92 @@ func ScanScenarios(root string, dirs []string) ([]Scenario, error) {
 			if err != nil {
 				return err
 			}
-			found, err := ParseScenarioFile(filepath.ToSlash(rel), src)
+			found, more, err := parseFile(filepath.ToSlash(rel), src)
 			if err != nil {
 				errs = append(errs, err)
 				return nil
 			}
 			out = append(out, found...)
+			forms = append(forms, more...)
 			return nil
 		})
 		if err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return out, errors.Join(errs...)
+	return out, forms, errors.Join(errs...)
 }
 
 // ParseScenarioFile returns the scenario tests src declares; name is the file's
 // slash path, used in the results and errors.
 func ParseScenarioFile(name string, src []byte) ([]Scenario, error) {
+	out, _, err := parseFile(name, src)
+	return out, err
+}
+
+// parseFile is ParseScenarioFile returning the file's forms (VariantDirective)
+// apart; a file of forms only is a scenario file too.
+func parseFile(name string, src []byte) ([]Scenario, []Scenario, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := checkConstraint(name, f); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	attached := map[*ast.Comment]string{}
-	var out []Scenario
+	var out, forms []Scenario
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Doc == nil {
 			continue
 		}
 		for _, c := range fn.Doc.List {
-			id, ok := directiveID(c.Text)
+			id, d, ok := directiveID(c.Text)
 			if !ok {
 				continue
 			}
 			attached[c] = fn.Name.Name
 			if fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
-				return nil, fmt.Errorf("%s: %s %s is not on a TestXxx function", fset.Position(c.Pos()), Directive, id)
+				return nil, nil, fmt.Errorf("%s: %s %s is not on a TestXxx function", fset.Position(c.Pos()), d, id)
 			}
 			if !scenarioPattern.MatchString(id) {
-				return nil, fmt.Errorf("%s: %s %q is not a scenario ID (DH-E-<AREA>-<n>)", fset.Position(c.Pos()), Directive, id)
+				return nil, nil, fmt.Errorf("%s: %s %q is not a scenario ID (DH-E-<AREA>-<n>)", fset.Position(c.Pos()), d, id)
 			}
-			out = append(out, Scenario{ID: id, File: name, Test: fn.Name.Name})
+			s := Scenario{ID: id, File: name, Test: fn.Name.Name}
+			if d == VariantDirective {
+				forms = append(forms, s)
+			} else {
+				out = append(out, s)
+			}
 		}
 	}
 	for _, g := range f.Comments {
 		for _, c := range g.List {
-			if id, ok := directiveID(c.Text); ok {
+			if id, d, ok := directiveID(c.Text); ok {
 				if _, on := attached[c]; !on {
-					return nil, fmt.Errorf("%s: %s %s is not on a TestXxx function", fset.Position(c.Pos()), Directive, id)
+					return nil, nil, fmt.Errorf("%s: %s %s is not on a TestXxx function", fset.Position(c.Pos()), d, id)
 				}
 			}
 		}
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("%s: no %s directive names the scenario this file authors", name, Directive)
+	if len(out) == 0 && len(forms) == 0 {
+		return nil, nil, fmt.Errorf("%s: no %s directive names the scenario this file authors", name, Directive)
 	}
-	return out, nil
+	return out, forms, nil
 }
 
-func directiveID(text string) (string, bool) {
-	rest, ok := strings.CutPrefix(text, Directive)
-	if !ok || (rest != "" && rest[0] != ' ') {
-		return "", false
+// directiveID returns the ID a Directive or VariantDirective comment names, and
+// which of the two it is.
+func directiveID(text string) (string, string, bool) {
+	for _, d := range []string{VariantDirective, Directive} {
+		rest, ok := strings.CutPrefix(text, d)
+		if ok && (rest == "" || rest[0] == ' ') {
+			return strings.TrimSpace(rest), d, true
+		}
 	}
-	return strings.TrimSpace(rest), true
+	return "", "", false
 }
 
 // checkConstraint requires the file's build constraint to be exactly "scenario", so

@@ -362,6 +362,42 @@ func TestGuardedDHS16CarriesEveryStoreInput(t *testing.T) {
 	}
 }
 
+// TestGuardedDHS35CarriesEveryFeedbackFormInput: every input DH-E-STORE-1's
+// feedback form reads (guarded.Inputs) is in guarded-dh-s-35.env exactly once
+// and the file carries no other.
+func TestGuardedDHS35CarriesEveryFeedbackFormInput(t *testing.T) {
+	f, err := Load("guarded-dh-s-35.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	for _, e := range f.Entries {
+		count[e.Name]++
+	}
+	const file = "store_feedback_scenario_test.go"
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "src", "harness", "internal", "testkit", "scenarios", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := guarded.Inputs(file, src, guarded.FeedbackFormTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(want, "DSH_SCENARIO_STORE1_FEEDBACK") || !slices.Contains(want, "DSH_SCENARIO_STORE1_LOG") || len(want) != 8 {
+		t.Fatalf("guarded.Inputs derived %q; want the six STORE1 templates, FEEDBACK and LOG", want)
+	}
+	for _, n := range want {
+		if count[n] != 1 {
+			t.Errorf("%s is in guarded-dh-s-35.env %d times, want once", n, count[n])
+		}
+	}
+	for n := range count {
+		if !slices.Contains(want, n) {
+			t.Errorf("%s is no input the feedback form reads", n)
+		}
+	}
+}
+
 // TestGuardedDHS21CarriesEveryScenarioInput: every HUMAN2 and BOOT2 input
 // DH-E-HUMAN-2 and DH-E-BOOT-2 read (guarded.Inputs) is in guarded-dh-s-21.env
 // exactly once and the file carries no other; BOOT-2 runs on the M3 web profile

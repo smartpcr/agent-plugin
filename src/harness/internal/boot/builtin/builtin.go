@@ -51,6 +51,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
@@ -58,6 +59,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/authz"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	qtool "github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool"
@@ -135,7 +137,9 @@ func Util() []catalog.Item {
 // Host is the host family's items: the sharing gate, and the host plane the web
 // profile mounts (the listener, admission, assets, the route table, the runtime
 // record, access, the stream hub, the conversation commands, the session routes, the workspace routes, the job routes, the settings and
-// credential routes, the session file reader and its routes, and the component inventory).
+// credential routes, the session file reader and its routes, and the component inventory), and the
+// optional OTLP log exporter (host.otlplog), which no profile loads and which
+// has no default destination.
 func Host() []catalog.Item {
 	return []catalog.Item{
 		{Name: sharing.Name, Component: sharing.Component, Config: reflect.TypeFor[sharing.Config]()},
@@ -156,6 +160,7 @@ func Host() []catalog.Item {
 		{Name: userterm.Name, Component: userterm.Component, Config: reflect.TypeFor[userterm.Config](), Provides: []string{userterm.Key.Name()}},
 		{Name: termroutes.Name, Component: termroutes.Component},
 		{Name: inventory.Name, Component: inventory.Component, Provides: []string{inventory.Key.Name()}},
+		otlplog.Item(),
 	}
 }
 
@@ -391,13 +396,14 @@ func Sandbox() []catalog.Item {
 // backend, which `dsh secret set` writes through, and the interaction registry
 // and approval service of a profile whose carrier owns neither (the web
 // profile), and human.authorization, whose sign-in prompts go through the
-// registry.
+// registry, and human.feedback, the session's local feedback.
 func Human() []catalog.Item {
 	return []catalog.Item{
 		{Name: secretfile.Name, Component: secretfile.Component, Config: reflect.TypeFor[secretfile.Config](), Provides: []string{secret.Key.Name()}},
 		{Name: human.Name, Component: human.Component, Provides: []string{human.Key.Name()}},
 		{Name: authz.Name, Component: authz.Component, Config: reflect.TypeFor[authz.Config](), Provides: []string{authz.Key.Name()}},
 		{Name: approval.Name, Component: approval.Component, Provides: []string{approval.Key.Name()}},
+		feedback.CatalogItem(),
 	}
 }
 

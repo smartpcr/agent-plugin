@@ -30,10 +30,12 @@ const (
 	CodeNotCommitted event.Code = "session/not-committed"
 	CodeEmptyGroup   event.Code = "session/empty-group"
 	CodeMoved        event.Code = "session/moved"
-	CodeUnbalanced              = surface.CodeUnbalanced
-	CodeBrokenStore             = surface.CodeBrokenStore
-	CodeNoHeader                = surface.CodeNoHeader
-	CodeNoBuilder               = surface.CodeNoBuilder
+	// CodeOverBudget refuses an append that would pass a Spec.Budget bound.
+	CodeOverBudget  event.Code = "session/over-budget"
+	CodeUnbalanced             = surface.CodeUnbalanced
+	CodeBrokenStore            = surface.CodeBrokenStore
+	CodeNoHeader               = surface.CodeNoHeader
+	CodeNoBuilder              = surface.CodeNoBuilder
 )
 
 // Sentinels for errors.Is. ErrClosed also matches store.ErrClosed's code.
@@ -43,6 +45,7 @@ var (
 	ErrNotCommitted = &event.Error{Code: CodeNotCommitted}
 	ErrEmptyGroup   = &event.Error{Code: CodeEmptyGroup}
 	ErrMoved        = &event.Error{Code: CodeMoved}
+	ErrOverBudget   = &event.Error{Code: CodeOverBudget}
 	ErrUnbalanced   = surface.ErrUnbalanced
 	ErrBrokenStore  = surface.ErrBrokenStore
 	ErrNoHeader     = surface.ErrNoHeader

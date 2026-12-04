@@ -48,6 +48,11 @@ type Spec[T any] struct {
 	Rewrites map[int]RewriteFunc
 	// Validate is the event-local validator, run on every draft and every decode.
 	Validate func(T) error
+	// Budget, when set, names the group an event of the type counts in and the
+	// most events of that group a session may hold, as the payload carries it
+	// (0 is no bound). The session core refuses an append, and a queued
+	// change where it is applied, that would pass the bound (Registry.Budget).
+	Budget func(T) (group string, max int)
 }
 
 // Info describes one declared type.
@@ -75,6 +80,19 @@ type entry struct {
 	info     Info
 	decode   func(Record) (any, error)
 	rewrites map[int]RewriteFunc
+	budget   func(Record) (string, int, error)
+}
+
+// Budget is the group rec counts in and the bound its payload carries (Spec.Budget);
+// "" for a type that declares none, a plugin record or an undeclared type.
+func (r *Registry) Budget(rec Record) (group string, max int, err error) {
+	r.mu.RLock()
+	e, ok := r.types[rec.Type]
+	r.mu.RUnlock()
+	if !ok || e.budget == nil {
+		return "", 0, nil
+	}
+	return e.budget(rec)
 }
 
 // Registry is the static vocabulary of one program. Declarations happen during
@@ -523,13 +541,24 @@ func define[T any](r *Registry, s Spec[T], o declOpts) (*decl[T], error) {
 	if _, dup := r.types[s.Name]; dup {
 		return nil, fmt.Errorf("%w: %w", bad("declared twice"), ErrDuplicate)
 	}
-	r.types[s.Name] = &entry{info: d.info, rewrites: s.Rewrites, decode: func(rec Record) (any, error) {
+	e := &entry{info: d.info, rewrites: s.Rewrites, decode: func(rec Record) (any, error) {
 		v, err := d.Decode(rec)
 		if err != nil {
 			return nil, err
 		}
 		return v, nil
 	}}
+	if s.Budget != nil {
+		e.budget = func(rec Record) (string, int, error) {
+			v, err := d.Decode(rec)
+			if err != nil {
+				return "", 0, err
+			}
+			g, n := s.Budget(v)
+			return g, n, nil
+		}
+	}
+	r.types[s.Name] = e
 	return d, nil
 }
 

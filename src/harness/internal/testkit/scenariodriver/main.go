@@ -25,7 +25,7 @@ const (
 // Verbs lists every verb Main runs; delete-worker is internal to delete-begin.
 var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "close",
 	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit",
-	"upload-begin", "maintain",
+	"upload-begin", "maintain", "feedback", "feedback-log",
 	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log"}
 
 type multi []string
@@ -62,7 +62,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	root := fs.String("home", "", "the harness home")
 	proc := fs.String("proc", "", "the serve to use (session verbs, serve, kill)")
 	session := fs.String("session", "", "the session id")
-	text := fs.String("text", "", "the prompt text (create, resume, begin, prompt)")
+	text := fs.String("text", "", "the prompt text (create, resume, begin, prompt), or the remark (feedback)")
 	image := fs.String("image", "", "create, resume, prompt: an image file the prompt carries inline")
 	bin := fs.String("bin", "", "serve: the dsh binary (default $DSH_BIN)")
 	workspace := fs.String("workspace", "", "serve: the dsh child's and its sessions' working directory")
@@ -245,6 +245,13 @@ func run(ctx context.Context, verb, root, proc, session, text, image, bin, works
 		return []string{"chunk=1", fmt.Sprintf("worker=%d", p.Pid), fmt.Sprintf("deleted=%d", p.Deleted)}, nil
 	case "delete-worker":
 		return nil, DeleteWorker(ctx, root, session)
+	case "feedback":
+		if err := needs(verb, map[string]string{"text": text}); err != nil {
+			return nil, err
+		}
+		return Feedback(ctx, root, session, text)
+	case "feedback-log":
+		return FeedbackLog(ctx, root, session)
 	}
 	return nil, Usagef("no verb %q (verbs: %s)", verb, strings.Join(Verbs, ", "))
 }
