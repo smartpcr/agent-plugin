@@ -1,0 +1,129 @@
+//go:build scenario
+
+package composer_test
+
+// Overlaid by the Stage 8.3 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/ui/composer with go test -overlay; the source tree is never
+// written. It opens the composer page with the vendored Lexical island in a
+// real Chromium (DSH_BROWSER), types CIC_TYPED, picks the highlighted "@"
+// candidate with Enter, then presses undo, and reports what the page and the
+// draft store held after each to the file CIC_OUT; the e2e steps make the
+// assertions.
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
+)
+
+type cicView struct {
+	Chips      []string `json:"chips"`
+	ChipText   []string `json:"chipText"`
+	Value      string   `json:"value"`
+	MenuHidden bool     `json:"menuHidden"`
+	Stored     string   `json:"stored"`
+}
+
+type cicChipsOut struct {
+	Reached  []string `json:"reached"`
+	Offered  string   `json:"offered"`
+	Picked   cicView  `json:"picked"`
+	Undone   cicView  `json:"undone"`
+	Sent     int      `json:"sent"`
+	PageErr  string   `json:"pageErr"`
+	Finished bool     `json:"finished"`
+}
+
+const cicReadView = `(() => {
+	const c = [...document.querySelectorAll('#composer-editor [data-chip]')];
+	const m = document.querySelector('#composer-menu');
+	return JSON.stringify({
+		chips: c.map((e) => e.dataset.chip),
+		chipText: c.map((e) => e.textContent),
+		value: document.querySelector('#composer-text').value,
+		menuHidden: !m || m.hidden,
+	});
+})()`
+
+func TestE2ECICChipsInTheLexicalIsland(t *testing.T) {
+	var out cicChipsOut
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("CIC_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing CIC_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+	typed, offered := os.Getenv("CIC_TYPED"), os.Getenv("CIC_OFFERED")
+
+	store := composer.NewMemory()
+	srv, rg := composerPageWith(t, store, true)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	reach("browser")
+	stored := func() string {
+		d, _ := store.Get(context.Background(), access.OwnerPrincipal(), "s1")
+		return d.Text
+	}
+	read := func() cicView {
+		var v cicView
+		s, err := scenario.Eval[string](b, cicReadView)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(s), &v); err != nil {
+			t.Fatalf("page view %q: %v", s, err)
+		}
+		v.Stored = stored()
+		return v
+	}
+	// settle waits until the page and the store agree on want (or 15 s pass)
+	// and returns what they held then, matching or not.
+	settle := func(want string) cicView {
+		var v cicView
+		within(t, 15*time.Second, func() bool {
+			v = read()
+			return v.Value == want && v.Stored == want
+		})
+		return v
+	}
+
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] #composer-editor[contenteditable="true"]`); err != nil {
+		t.Fatal(err)
+	}
+	reach("ready")
+	if err := b.SendKeys("#composer-editor", typed); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`#composer-menu [role="option"][aria-selected="true"][data-token="` + offered + `"]`); err != nil {
+		t.Fatal(err)
+	}
+	out.Offered = offered
+	reach("menu")
+
+	if err := b.PressChord("Enter"); err != nil {
+		t.Fatal(err)
+	}
+	out.Picked = settle(typed[:len(typed)-1] + offered + " ")
+	out.Sent = len(rg.sent())
+	reach("picked")
+
+	if err := b.PressChord("Ctrl+z"); err != nil {
+		t.Fatal(err)
+	}
+	out.Undone = settle(typed)
+	reach("undone")
+	if err := b.Err(); err != nil {
+		out.PageErr = err.Error()
+	}
+	out.Finished = true
+}
