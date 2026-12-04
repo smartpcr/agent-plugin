@@ -40,9 +40,7 @@ import (
 
 	"github.com/cucumber/godog"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/util/version"
 )
 
 const (
@@ -792,12 +790,8 @@ func (s *cpoState) libreOffice() error {
 		if err != nil {
 			return fmt.Errorf("`%s --version`: %v", path, err)
 		}
-		got, err := soffice.ParseVersion(string(out))
-		if err != nil {
+		if err := scenario.CheckLibreOffice(string(out)); err != nil {
 			return err
-		}
-		if min, _ := version.Parse(soffice.DefaultMinVersion); got.Compare(min) < 0 {
-			return fmt.Errorf("LibreOffice %v is below the minimum %s", got, soffice.DefaultMinVersion)
 		}
 		inputs := [][2]string{
 			{"DSH_SCENARIO_MEDIA_LAYER", cpoMediaLayer},
@@ -817,10 +811,10 @@ func (s *cpoState) libreOffice() error {
 				s.env = append(s.env, kv[0]+"="+kv[1])
 			}
 		}
-		for start := time.Now(); cpoStray(pre); time.Sleep(time.Second) {
-			if time.Since(start) > cpoProbeTimeout {
-				return errors.New("provisioning left a soffice process running")
-			}
+		gone, endGone := context.WithTimeout(ctx, cpoProbeTimeout)
+		defer endGone()
+		if err := scenario.Poll(gone, func() bool { return !cpoStray(pre) }); err != nil {
+			return errors.New("provisioning left a soffice process running")
 		}
 		s.soffice = pre
 		return nil
