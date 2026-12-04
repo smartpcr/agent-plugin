@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
@@ -55,6 +56,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known,
 		Footer: func(env ui.Req, sid string, seq int64) (ui.SafeHTML, error) {
 			return fb.Control(context.Background(), env, sid, seq)
+		},
+		Redraw: func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error) {
+			return fb.Redraw(context.Background(), env, sid, ev)
 		}})
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err

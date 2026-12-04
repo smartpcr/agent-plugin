@@ -372,10 +372,3 @@
   reason: >-
     OTLP/HTTP JSON log exporter under an egress permit; telemetry is off by
     default, so only a layer the user adds inserts it.
-# Local feedback (DH-D-HUMAN-10, C141) records, withdraws and rates feedback in
-# the session log only (INV-14); its carrier controls join with their surface.
-- name: human.feedback
-  owner: A17
-  reason: >-
-    Local feedback service over the session fold registry; mounted by a carrier
-    layer that offers feedback controls, none of which uploads.

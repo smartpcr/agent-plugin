@@ -392,6 +392,10 @@
     "name": "ui.toolcard"
   },
   {
+    "id": "human.feedback",
+    "name": "human.feedback"
+  },
+  {
     "id": "human.interactions",
     "name": "human.interactions"
   },

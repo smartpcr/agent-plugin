@@ -45,6 +45,10 @@ type Options struct {
 	// the answer-feedback control (DH-D-UICHAT-8); nil, or an error, draws
 	// nothing there.
 	Footer func(env ui.Req, sid string, seq int64) (ui.SafeHTML, error)
+	// Redraw draws the out-of-band fragments a committed record of sid
+	// changes outside the transcript's nodes (a footer whose state it
+	// records) for env's connection; nil, or an error, draws nothing more.
+	Redraw func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error)
 }
 
 // ErrUnavailable is a call made while the session query is not loaded.
@@ -546,7 +550,15 @@ func (s *Service) Events(env ui.Req, evs []stream.Event) ui.SafeHTML {
 	var parts []ui.SafeHTML
 	for _, e := range evs {
 		sid := sessionOf(e)
-		parts = append(parts, s.fragment(ctx, env, sid, event.Of(e.Record))...)
+		ev := event.Of(e.Record)
+		parts = append(parts, s.fragment(ctx, env, sid, ev)...)
+		if s.o.Redraw != nil {
+			if f, err := s.o.Redraw(env, sid, ev); err != nil {
+				s.warn(fmt.Errorf("transcript: seq %d of %s redraws nothing: %w", ev.Seq(), sid, err))
+			} else if f.String() != "" {
+				parts = append(parts, f)
+			}
+		}
 		if s.settle(ctx, env, session.ID(sid), e.Record) {
 			parts = append(parts, must(liveView.HTML(env, liveData{})))
 		}

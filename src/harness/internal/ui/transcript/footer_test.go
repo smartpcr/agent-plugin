@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
@@ -57,5 +58,43 @@ func TestFooterFollowsEachAssistantMessage(t *testing.T) {
 	p, err = svc.Page(ctxBG, ui.Req{Lang: "en"}, "s1")
 	if err != nil || strings.Contains(p.Main.String(), `class="foot"`) || len(warns) == 0 {
 		t.Errorf("a failed footer: %v, warnings %q", err, warns)
+	}
+}
+
+// A connection's stream draws, after a record's nodes and before the cursor,
+// what Redraw makes of the record (the feedback control a committed rating
+// changes, DH-T-UICHAT-16); a record it ignores adds nothing, and a Redraw that
+// fails is reported and leaves the record's other fragments drawn.
+func TestRecordRedrawsOutOfBand(t *testing.T) {
+	h := assemble(t, false)
+	h.message(t, "the answer")
+	var warns []string
+	fail := false
+	svc := transcript.New(transcript.Options{
+		Query: func() (*query.Service, bool) { return h.q, true },
+		Warn:  func(f string, a ...any) { warns = append(warns, f) },
+		Redraw: func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error) {
+			if fail {
+				return ui.SafeHTML{}, errors.New("no feedback store")
+			}
+			if sid != "s1" || ev.Type() != event.AssistantMessage.Name() {
+				return ui.SafeHTML{}, nil
+			}
+			return footView.HTML(env, int64(ev.Seq()))
+		},
+	})
+	env := ui.Req{Lang: "en"}
+	out := svc.Events(env, h.record(t, 3)).String()
+	foot, cursor := strings.Index(out, `<p class="foot">3</p>`), strings.Index(out, `id="stream-cursor"`)
+	if node := strings.Index(out, `data-seq="3"`); node < 0 || foot < node || cursor < foot {
+		t.Errorf("record 3 draws its node at %d, the redraw at %d, the cursor at %d:\n%s", node, foot, cursor, out)
+	}
+	if out := svc.Events(env, h.record(t, 2)).String(); strings.Contains(out, `class="foot"`) {
+		t.Errorf("an ignored record redraws:\n%s", out)
+	}
+	fail = true
+	out = svc.Events(env, h.record(t, 3)).String()
+	if strings.Contains(out, `class="foot"`) || !strings.Contains(out, `data-seq="3"`) || len(warns) != 1 {
+		t.Errorf("a failed redraw: warnings %q:\n%s", warns, out)
 	}
 }

@@ -4,7 +4,8 @@
 # runtime record and control endpoint, access, the stream hub, the directory
 # browser, the page shell, the product mark, the stored view state, the keyboard
 # commands, the session list, the appearance, the composer, the transcript and
-# its tool cards, the interaction plane and its approvals and questions, the
+# its tool cards, the local answer feedback, the interaction plane and its
+# approvals and questions, the
 # session routes, the workspace routes, the job, settings, file and terminal
 # routes and the component inventory.
 #
@@ -100,6 +101,11 @@
     # transcript, with honest running, done, failed and refused states.
     - id: ui.toolcard
       name: ui.toolcard
+    # Local feedback (DH-D-HUMAN-10, C141) under each answer's control
+    # (DH-D-UICHAT-8): ratings and remarks are recorded in the session log
+    # only; nothing is sent (INV-14, H-15).
+    - id: human.feedback
+      name: human.feedback
     # The interaction plane of the web profile (interaction-credentials.md §6.1):
     # the interaction registry and the approval service over it, which in the
     # cli and sdk profiles their carriers own. The default policy stays ask, and

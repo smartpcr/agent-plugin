@@ -27,8 +27,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -111,6 +113,11 @@ type awpState struct {
 	client *http.Client
 	resp   *http.Response
 	body   string
+
+	// The answer-feedback control (DH-S-41 step 41.6) of the seeded answer.
+	fbSeq, fbVersion, fbToken string
+	fbCode                    int
+	fbBody                    string
 }
 
 // ---- Scenario 1: composition equals inventory ----
@@ -303,7 +310,9 @@ func (s *awpState) buildDsh() error {
 	return nil
 }
 
-func (s *awpState) seedHome(sid, text string) error {
+// seedHomeAnswered seeds sid with the user message text and, unless answer is
+// empty, the assistant message answer after it.
+func (s *awpState) seedHomeAnswered(sid, text, answer string) error {
 	s.root = temphome.New(s.t).Root()
 	ctx := context.Background()
 	st, err := sqlite.OpenHome(ctx, home.New(s.root))
@@ -329,6 +338,19 @@ func (s *awpState) seedHome(sid, text string) error {
 	}
 	if _, err := h.Append(ctx, draft); err != nil {
 		return fmt.Errorf("append: %w", err)
+	}
+	if answer != "" {
+		m, err := vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.TextBlock(answer))
+		if err != nil {
+			return err
+		}
+		d, err := event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m})
+		if err != nil {
+			return err
+		}
+		if _, err := h.Append(ctx, d); err != nil {
+			return fmt.Errorf("append the answer: %w", err)
+		}
 	}
 	if err := h.Close(ctx); err != nil {
 		return fmt.Errorf("close %s: %w", sid, err)
@@ -456,6 +478,95 @@ func (s *awpState) sessionPageChips(sid, text string) error {
 	return nil
 }
 
+// ---- The answer-feedback control in the shipped product (DH-S-41 step 41.6) ----
+
+var awpControl = regexp.MustCompile(`(?s)<div id="fb-(\d+)" class="fb-control">(.*?)</details>`)
+
+// sessionPage is the body of GET /sessions/<sid> through the launched client.
+func (s *awpState) sessionPage(sid string) (string, error) {
+	resp, err := s.client.Get(s.base() + "/sessions/" + sid)
+	if err != nil {
+		return "", err
+	}
+	page, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET /sessions/%s answered %d:\n%s", sid, resp.StatusCode, page)
+	}
+	return string(page), nil
+}
+
+func (s *awpState) base() string { return strings.TrimSuffix(s.resp.Request.URL.String(), "/") }
+
+func (s *awpState) answerCarriesControl(answer, sid string) error {
+	page, err := s.sessionPage(sid)
+	if err != nil {
+		return err
+	}
+	at := strings.Index(page, answer)
+	m := awpControl.FindStringSubmatchIndex(page)
+	if at < 0 || m == nil || m[0] < at {
+		return fmt.Errorf("the answer %q is not followed by a feedback control:\n%s", answer, page)
+	}
+	control := page[m[0]:m[1]]
+	for _, exit := range []string{"upload", "export", "/send"} {
+		if strings.Contains(control, exit) {
+			return fmt.Errorf("the feedback control offers a %s exit:\n%s", exit, control)
+		}
+	}
+	s.fbSeq = page[m[2]:m[3]]
+	field := func(name string) string {
+		f := regexp.MustCompile(`name="` + name + `" value="([^"]*)"`).FindStringSubmatch(control)
+		if f == nil {
+			return ""
+		}
+		return f[1]
+	}
+	s.fbVersion, s.fbToken = field("version"), field("_token")
+	if s.fbToken == "" || s.fbVersion != "0" || field("seq") != s.fbSeq {
+		return fmt.Errorf("the rating form has token %q, version %q, seq %q (control fb-%s):\n%s", s.fbToken, s.fbVersion, field("seq"), s.fbSeq, control)
+	}
+	return nil
+}
+
+func (s *awpState) rateThroughControl(rating, sid string) error {
+	form := url.Values{"_token": {s.fbToken}, "seq": {s.fbSeq}, "version": {s.fbVersion}, "rating": {rating}}
+	req, err := http.NewRequest(http.MethodPost, s.base()+"/sessions/"+sid+"/feedback/ratings", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", s.base())
+	req.Header.Set("HX-Request", "true")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	s.fbCode, s.fbBody = resp.StatusCode, string(body)
+	return err
+}
+
+func (s *awpState) ratedOnPage(sid, rating string) error {
+	pressed := `value="` + rating + `" aria-pressed="true"`
+	if s.fbCode != http.StatusOK || !strings.Contains(s.fbBody, pressed) || !strings.Contains(s.fbBody, msg.Table("en")[msg.FeedbackKept]) {
+		return fmt.Errorf("rating %q answered %d:\n%s", rating, s.fbCode, s.fbBody)
+	}
+	page, err := s.sessionPage(sid)
+	if err != nil {
+		return err
+	}
+	m := awpControl.FindStringSubmatch(page)
+	if m == nil || m[1] != s.fbSeq || !strings.Contains(m[0], pressed) || !strings.Contains(m[0], `name="version" value="1"`) {
+		return fmt.Errorf("the reloaded page does not draw the answer rated %q at version 1:\n%s", rating, page)
+	}
+	return nil
+}
+
 // ---- helpers ----
 
 // awpSection is the named profile's tree as the golden at path holds it: the
@@ -546,7 +657,10 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	ctx.Step(`^the inventory's plugin part is not available and reads "([^"]+)" in every language$`, g1(s.pluginsNotAvailable))
 
 	ctx.Step(`^the dsh binary built from this checkout into a temp dir$`, g0(s.buildDsh))
-	ctx.Step(`^a temp home holding session "([^"]+)" with the user message "([^"]+)"$`, g2(s.seedHome))
+	ctx.Step(`^a temp home holding session "([^"]+)" with the user message "([^"]+)" and the answer "([^"]+)"$`,
+		func(sid, text, answer string) error {
+			return dcaGuard(func() error { return s.seedHomeAnswered(sid, text, answer) })
+		})
 	ctx.Step(`^"([^"]+)" is started by testkit/launcher on that home$`, g1(s.startDsh))
 	ctx.Step(`^the launch link is printed$`, g0(s.linkPrinted))
 	ctx.Step(`^an immediate GET through the printed link, with no retry, answers 200 at "([^"]+)"$`, g1(s.immediateGet))
@@ -554,6 +668,9 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	ctx.Step(`^the host log shows the readiness line "([^"]+)" before the launch link$`, g1(s.readinessBeforeLink))
 	ctx.Step(`^the shell page marks H-22 General settings as not available yet$`, g0(s.shellMarksGeneral))
 	ctx.Step(`^the page of session "([^"]+)" draws "([^"]+)" as user text with no H-8 held-open notice$`, g2(s.sessionPageChips))
+	ctx.Step(`^the answer "([^"]+)" on the page of session "([^"]+)" carries a rating control with no upload, export or send exit$`, g2(s.answerCarriesControl))
+	ctx.Step(`^that answer is rated "([^"]+)" through its control on session "([^"]+)"$`, g2(s.rateThroughControl))
+	ctx.Step(`^the page of session "([^"]+)" draws the answer rated "([^"]+)" at version 1, kept locally$`, g2(s.ratedOnPage))
 }
 
 func TestE2E_dh_s_21_chat_transcript_approvals_and_the_assembled_web_product_assembled_web_product(t *testing.T) {

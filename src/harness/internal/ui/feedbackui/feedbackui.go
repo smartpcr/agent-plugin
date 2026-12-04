@@ -101,6 +101,36 @@ func (d Deps) Control(ctx context.Context, env ui.Req, sid string, seq int64) (u
 	return controlView.HTML(env, c)
 }
 
+// Redraw is the control a committed rating record of sid redraws out of band
+// in a connection following the session (another tab, or the submitter's
+// stream once a queued rating is applied): the control of the message the
+// record rates, as the log now holds it. Any other record redraws nothing.
+func (d Deps) Redraw(ctx context.Context, env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error) {
+	var seq event.Seq
+	switch ev.Type() {
+	case feedback.MessagePutType.Name():
+		p, err := feedback.MessagePutType.As(ev)
+		if err != nil {
+			return ui.SafeHTML{}, err
+		}
+		seq = p.Seq
+	case feedback.MessageDeleteType.Name():
+		p, err := feedback.MessageDeleteType.As(ev)
+		if err != nil {
+			return ui.SafeHTML{}, err
+		}
+		seq = p.Seq
+	default:
+		return ui.SafeHTML{}, nil
+	}
+	c, ok, err := d.control(ctx, env.Principal, env.FormToken, sid, int64(seq))
+	if err != nil || !ok {
+		return ui.SafeHTML{}, err
+	}
+	c.OOB = true
+	return controlView.HTML(env, c)
+}
+
 // control is the control's data drawn from the session's current rating of seq.
 func (d Deps) control(ctx context.Context, up ui.Principal, token, sid string, seq int64) (controlData, bool, error) {
 	svc, ok := d.Service()

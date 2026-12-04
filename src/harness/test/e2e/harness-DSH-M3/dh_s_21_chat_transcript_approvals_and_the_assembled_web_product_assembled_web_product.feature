@@ -21,7 +21,7 @@ Feature: Assembled web product (Stage 4.12, C84 ui/product, TC-14g, TC-14a, TC-1
 
   Scenario: URL only after readiness
     Given the dsh binary built from this checkout into a temp dir
-    And a temp home holding session "wp-held-open" with the user message "list the sources"
+    And a temp home holding session "wp-held-open" with the user message "list the sources" and the answer "two sources"
     When "dsh web --port 0 --no-open" is started by testkit/launcher on that home
     And the launch link is printed
     Then an immediate GET through the printed link, with no retry, answers 200 at "/"
@@ -29,3 +29,8 @@ Feature: Assembled web product (Stage 4.12, C84 ui/product, TC-14g, TC-14a, TC-1
     And the host log shows the readiness line "dsh: audit: outbound permits:" before the launch link
     And the shell page marks H-22 General settings as not available yet
     And the page of session "wp-held-open" draws "list the sources" as user text with no H-8 held-open notice
+    # DH-S-41 step 41.6: the shipped web profile mounts human.feedback, so the
+    # answer carries its rating control and a rating is kept in the session log.
+    And the answer "two sources" on the page of session "wp-held-open" carries a rating control with no upload, export or send exit
+    When that answer is rated "up" through its control on session "wp-held-open"
+    Then the page of session "wp-held-open" draws the answer rated "up" at version 1, kept locally
