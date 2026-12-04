@@ -278,6 +278,12 @@ func (s *Service) submit(ctx context.Context, id session.ID, res Result) (Result
 		}
 		return res, herr.Wrap(ReasonRefused, err, "feedback: the session's holder did not apply "+res.Item.ID)
 	}
+	// A store without a request table appends directly; its bound refuses the
+	// append with no route, which is still Refused at the session's bound.
+	if errors.Is(err, session.ErrOverBudget) {
+		res.Outcome = Refused
+		return res, herr.Wrap(ReasonFull, err, "feedback: the session held MaxEventsPerSession feedback events where "+res.Item.ID+" was applied")
+	}
 	if err != nil || res.Outcome == Pending {
 		return res, err
 	}
