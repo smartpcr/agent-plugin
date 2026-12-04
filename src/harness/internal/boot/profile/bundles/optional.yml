@@ -363,7 +363,8 @@
   reason: >-
     Preset child offering office_render, office_convert and office_recalculate
     over office.service, declared once a session loads an Office skill; a base
-    preset carries no model-facing row, so a layer adds it to a preset.# The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
+    preset carries no model-facing row, so a layer adds it to a preset.
+# The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.
 - name: host.otlplog
