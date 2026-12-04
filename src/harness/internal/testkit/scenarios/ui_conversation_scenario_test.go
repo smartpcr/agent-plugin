@@ -64,8 +64,12 @@ const uiconvHostile = "Pasted <script>window.uiconvXSS = 1</script> " +
 	`<form action="/uiconv-x" method="post"><button hx-post="/uiconv-x" hx-trigger="load">go</button></form> ` +
 	`<div hx-get="/uiconv-x" hx-trigger="load" data-uiconv-hostile="1">d</div> <iframe src="/uiconv-x"></iframe> uiconv-pasted-end`
 
-// uiconvInert is true when nothing of uiconvHostile is live in the page.
-const uiconvInert = `window.uiconvXSS === undefined && !document.querySelector('#transcript script, #transcript [onerror], #transcript a[href^="javascript:"], #transcript [hx-post], #transcript [hx-get="/uiconv-x"], #transcript form[action="/uiconv-x"], #transcript iframe, #transcript [data-uiconv-hostile]')`
+// uiconvInert is true when nothing of uiconvHostile is live in the page. The
+// only hx-post the transcript may hold is the server's own answer-feedback
+// form (DH-D-UICHAT-8), inside its .fb-control and posting to a session's
+// feedback routes.
+const uiconvInert = `window.uiconvXSS === undefined && !document.querySelector('#transcript script, #transcript [onerror], #transcript a[href^="javascript:"], #transcript [hx-get="/uiconv-x"], #transcript form[action="/uiconv-x"], #transcript iframe, #transcript [data-uiconv-hostile]')` +
+	` && ![...document.querySelectorAll('#transcript [hx-post]')].some((e) => !(e.closest('.fb-control') && /^\/sessions\/[^/]+\/feedback\//.test(e.getAttribute('hx-post'))))`
 
 // uiconvIdle is true when every turn the page shows has ended.
 const uiconvIdle = `(() => { const ts = [...document.querySelectorAll('#transcript .t-turn')]; return ts.length > 0 && ts.every((n) => !!n.dataset.reason) && !!document.querySelector('#composer-send'); })()`
@@ -321,8 +325,12 @@ func runUIConv(t *testing.T) uiconvRun {
 		s, _ = browser.Eval[string](b, `[...document.querySelectorAll('.tc[data-call=`+jsString(uiconvCall)+`] `+sel+` .sanitized')].map((n) => n.textContent).join('\n')`)
 		return s
 	}
-	run.cardOutput, run.cardArgs = cardRegion(".tc-output"), cardRegion(".tc-args")
+	// The transcript as drawn, before the card's output is opened and fetched.
 	run.before = uiconvTranscript(t, b)
+	// The settled card's output is fetched when it is opened (DH-D-UICONV-8).
+	uiconvUntil(t, b, "the card's output fetched", `(() => { const d = document.querySelector('.tc[data-call=`+jsString(uiconvCall)+`] details.tc-output');
+  if (!d) { return true; } d.open = true; return !d.dataset.lazy || (d.querySelector('.tc-lazy') || {}).childElementCount > 0; })()`)
+	run.cardOutput, run.cardArgs = cardRegion(".tc-output"), cardRegion(".tc-args")
 
 	drive.openSession(t, origin, sid)
 	uiconvUntil(t, b, "the reloaded turn", uiconvIdle)

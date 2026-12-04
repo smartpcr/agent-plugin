@@ -164,8 +164,8 @@ func TestCompositionEqualsInventory(t *testing.T) {
 // the "not available yet" catalogue key, never silently absent. H-9 (the
 // inventory's plugin rows) is drawn with the inventory's key, H-22
 // (General settings) in the appearance menu; the booted product draws H-9 in
-// TestCompositionEqualsInventory, H-8 (chips in user text) is the transcript's
-// TestUserTextMarksChipsNotAvailableYet, and TC-14s reads H-8 and H-22 on the
+// TestCompositionEqualsInventory, H-8 is closed (step 41.10: the transcript's
+// TestSentTextMasksCredentials), and TC-14s reads H-22 on the
 // real product's pages. H-5 is closed (step 23.13): a model the catalogue does
 // not hold is 400 naming its id, not a notice. H-6 is closed (step 25.8): skill
 // completions answer the skill catalogue.

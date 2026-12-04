@@ -123,13 +123,19 @@ type Download struct {
 	// Changed says the file changed while it was read; ETag is then empty, as
 	// the bytes match no version.
 	Changed bool
+	// Version is the version of the bytes in Body: the one read, zero when
+	// Changed. A caller that resolved the file earlier compares it to learn
+	// whether these are the bytes it resolved.
+	Version fs.Version
 }
 
-// Hit is a search result: Line 0 is a match on the path itself.
+// Hit is a search result: Line 0 is a match on the path itself, Dir when that
+// path is a directory.
 type Hit struct {
 	Path string `json:"path"`
 	Line int    `json:"line,omitempty"`
 	Text string `json:"text,omitempty"`
+	Dir  bool   `json:"dir,omitempty"`
 }
 
 // SearchOptions are a search's choices.
@@ -388,7 +394,7 @@ func (s *Service) Open(ctx context.Context, root, p string) (Download, error) {
 	}
 	d := Download{Name: path.Base(strings.ReplaceAll(p, "\\", "/")), Body: bytes.NewReader(data), Changed: changed}
 	if !changed {
-		d.ETag = `"` + version(info) + `"`
+		d.ETag, d.Version = `"`+version(info)+`"`, info.Version
 	}
 	return d, nil
 }
@@ -436,7 +442,7 @@ func (s *Service) Search(ctx context.Context, root, q string, o SearchOptions) (
 			if (!o.Hidden && strings.HasPrefix(e.Name, ".")) || slices.ContainsFunc(o.Exclude, func(x string) bool { return x != "" && strings.Contains(rel, x) }) {
 				continue
 			}
-			if strings.Contains(e.Name, q) && !hit(Hit{Path: rel}) {
+			if strings.Contains(e.Name, q) && !hit(Hit{Path: rel, Dir: e.Type == fs.TypeDir}) {
 				return res, nil
 			}
 			switch {

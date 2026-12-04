@@ -173,6 +173,32 @@ func (r *Registry) Members(ctx context.Context, wsID string) ([]session.ID, erro
 	return out, kv.Classify(err)
 }
 
+// Positions is every active session's set position in its workspace's order
+// (OrderSessions); a session never ordered is absent.
+func (r *Registry) Positions(ctx context.Context) (map[session.ID]int, error) {
+	out := map[session.ID]int{}
+	err := r.db.ReadTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT s.id, o.position FROM workspace_session_order o
+			JOIN workspace_sessions m ON m.session = o.session JOIN sessions s ON s.uid = o.session WHERE s.state = 'active'`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				id  session.ID
+				pos int
+			)
+			if err := rows.Scan(&id, &pos); err != nil {
+				return err
+			}
+			out[id] = pos
+		}
+		return rows.Err()
+	})
+	return out, kv.Classify(err)
+}
+
 type member struct {
 	uid int64
 	id  session.ID

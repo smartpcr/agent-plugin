@@ -42,6 +42,9 @@ type Item struct {
 	Tool    string
 	Text    string
 	Choices []string
+	// Intent types a question for its answerer (question.Prompt.Intent):
+	// plan.IntentReview draws the plan review card.
+	Intent string
 	// The approval's context (DH-ADR-UICONV-7): the call and the call that
 	// started it, who asked for it, the policy's reason, what the call shows
 	// and the sandbox mode it asks for.
@@ -74,7 +77,7 @@ func Build(it human.Item) Item {
 		out.Default = human.OutcomeAllowedOnce
 	case human.KindQuestion:
 		p := questionPrompt(it.Payload)
-		out.Text, out.Choices = p.Question, p.Choices
+		out.Text, out.Choices, out.Intent = p.Question, p.Choices, p.Intent
 		out.Options = []Option{{Outcome: human.OutcomeAnswered}, {Outcome: human.OutcomeDenied}}
 		out.Default = human.OutcomeAnswered
 	}

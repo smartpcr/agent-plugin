@@ -8,17 +8,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	hostassets "github.com/smartpcr/agent-plugin/src/harness/internal/host/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -30,9 +35,13 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 )
 
 type pageOwner struct{}
@@ -55,6 +64,9 @@ type site struct {
 	routes *web.Routes
 	s1     session.Handle
 	ws     workspace.Workspace
+	root   *cordis.Context
+	svc    session.Service
+	reg    *workspace.Registry
 }
 
 // appendRecord appends user message i to h.
@@ -98,7 +110,8 @@ func serveSite(t *testing.T) *site {
 	if err := ts.Listen(root); err != nil {
 		t.Fatal(err)
 	}
-	h, err := session.NewService(root, st, session.Config{Folder: folds}).Create(bg, nil,
+	svc := session.NewService(root, st, session.Config{Folder: folds})
+	h, err := svc.Create(bg, nil,
 		session.CreateOptions{Header: session.Header{ID: "s1", Cwd: ws.Path}})
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +122,7 @@ func serveSite(t *testing.T) *site {
 	}
 	q := query.New(st, query.WithWorkspaces(reg))
 	var origin string
-	routes := web.New(web.Config{}, web.Options{Resolver: access.Stores{Sessions: q}, Origin: func() string { return origin },
+	routes := web.New(web.Config{}, web.Options{Resolver: access.Stores{Sessions: q, Workspaces: reg}, Origin: func() string { return origin },
 		Peer: func(*http.Request) (listen.Peer, bool) { return pageOwner{}, true }})
 	s := shell.New()
 	f, err := root.Apply("deps", func(ctx *cordis.Context) error {
@@ -156,7 +169,7 @@ func serveSite(t *testing.T) *site {
 	srv := httptest.NewServer(routes)
 	t.Cleanup(srv.Close)
 	origin = srv.URL
-	return &site{srv: srv, db: st, titles: ts, hub: hub, shell: s, routes: routes, ws: ws, s1: h}
+	return &site{srv: srv, db: st, titles: ts, hub: hub, shell: s, routes: routes, ws: ws, s1: h, root: root, svc: svc, reg: reg}
 }
 
 func (s *site) get(t *testing.T, path string) string {
@@ -320,5 +333,176 @@ func TestRenamingRedrawsTheList(t *testing.T) {
 	}
 	if p := s.get(t, "/sessions/s1"); !strings.Contains(p, `aria-current="page">Release notes</a>`) {
 		t.Fatalf("a closed session's page lacks its title:\n%s", p)
+	}
+}
+
+// The workspace browser is reached from the session's sidebar row: followed
+// without script it is a whole shell page (htmx, the stream script, #nav)
+// with the browser in #main, and the tab id the page carries is the one a
+// file row's htmx request names, so the preview it loads is followed live on
+// that tab.
+func TestTheSidebarRowOpensTheWorkspaceBrowser(t *testing.T) {
+	s := serveSite(t)
+	if err := os.WriteFile(filepath.Join(s.ws.Path, "notes.txt"), []byte("hello from the workspace\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := wsfiles.New(local.New(), wsfiles.Config{})
+	d := preview.Deps{
+		Files: func() (*wsfiles.Service, bool) { return svc, true },
+		Dir:   func(session.ID) (string, error) { return s.ws.Path, nil },
+	}
+	f, err := testkit.Tree(t).Apply("preview", func(c *cordis.Context) error {
+		if _, err := s.routes.Handle(c, preview.Routes(d)...); err != nil {
+			return err
+		}
+		return s.hub.Register(c, preview.NewLive(d).Source())
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+
+	link := regexp.MustCompile(`id="sess-s1-files" href="([^"]+)"`).FindStringSubmatch(s.get(t, "/sessions/s1"))
+	if link == nil {
+		t.Fatal("the session page's sidebar row has no files link")
+	}
+	page := s.get(t, link[1])
+	for _, want := range []string{
+		`<script src="` + assets.URL(assets.HTMX) + `"`,
+		`<nav id="nav"`, `id="sess-s1-files"`,
+		`<main id="main"><div class="fb" id="fb">`,
+		`id="fb-row-0" href="/sessions/s1/preview?path=notes.txt" hx-get="/sessions/s1/preview?path=notes.txt" hx-target="#pv"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the files page lacks %q:\n%s", want, page)
+		}
+	}
+	tab := regexp.MustCompile(`X-Dsh-Tab&#34;:&#34;([0-9a-f]{16})&#34;`).FindStringSubmatch(page)
+	if tab == nil {
+		t.Fatalf("the files page carries no tab id:\n%s", page)
+	}
+	req, _ := http.NewRequest(http.MethodGet, s.srv.URL+"/sessions/s1/preview?path=notes.txt", nil)
+	req.Header.Set("HX-Request", "true")
+	req.Header.Set(web.HeaderTab, tab[1])
+	res, err := s.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(b), `data-kind="text"`) || !strings.Contains(string(b), "hello from the workspace") {
+		t.Fatalf("the file row's preview = %d:\n%s", res.StatusCode, b)
+	}
+	st, ok := s.hub.Tab(tab[1], access.OwnerPrincipal())
+	if !ok || len(st.Interests()) == 0 || st.Interests()[len(st.Interests())-1] != (stream.Interest{Topic: preview.Topic, Key: "s1/text/notes.txt"}) {
+		t.Fatalf("the page's tab does not follow the preview: %v %+v", ok, st)
+	}
+}
+
+// The row's menu drives the session and workspace routes: each of its forms
+// names the method and path of the declared route it is for.
+func TestTheRowMenuDrivesTheSessionRoutes(t *testing.T) {
+	s := serveSite(t)
+	page := s.get(t, "/sessions/s1")
+	declared := map[string]string{}
+	for _, r := range append(sessions.Routes(sessions.Deps{}), workspaces.Routes(workspaces.Deps{})...) {
+		declared[r.Method+" "+strings.ReplaceAll(r.Pattern, "{sid}", "s1")] = r.Name
+	}
+	forms := regexp.MustCompile(`<form class="nav-[a-z]+" id="sess-s1-([a-z]+)"[^>]* hx-(put|post|delete)="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	want := map[string]string{"rename": "session.rename", "fork": "session.fork", "pin": "session.pin", "archive": "session.archive", "delete": "session.delete"}
+	for _, f := range forms {
+		got := declared[strings.ToUpper(f[2])+" "+f[3]]
+		if got != want[f[1]] {
+			t.Errorf("menu %s: %s %s is route %q, want %q", f[1], f[2], f[3], got, want[f[1]])
+		}
+		delete(want, f[1])
+	}
+	if len(want) != 0 {
+		t.Fatalf("the row's menu lacks %v:\n%s", want, page)
+	}
+
+}
+
+// Reordering in the sidebar (DH-D-UISIDE-2): the first row's "move down" form,
+// sent as htmx sends it to the real workspace.sessions-order route, swaps the
+// two rows of the workspace, and the list drawn next shows the new order.
+func TestMovingARowReordersTheSidebar(t *testing.T) {
+	s := serveSite(t)
+	bg := context.Background()
+	h2, err := s.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s2", Cwd: s.ws.Path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h2.Close(bg) })
+	appendRecord(t, h2, 0)
+	for _, id := range []session.ID{"s1", "s2"} {
+		if err := s.reg.Attach(bg, s.ws.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := testkit.Tree(t).Apply("workspaces", func(c *cordis.Context) error {
+		_, err := s.routes.Handle(c, workspaces.Routes(workspaces.Deps{
+			Workspaces: func(context.Context) (*workspace.Registry, error) { return s.reg, nil },
+		})...)
+		return err
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	rows := regexp.MustCompile(`<li class="k-row nav-row[^"]*" id="sess-(s[12])"`)
+	order := func(page string) string {
+		var ids []string
+		for _, m := range rows.FindAllStringSubmatch(page, -1) {
+			ids = append(ids, m[1])
+		}
+		return strings.Join(ids, " ")
+	}
+	var page string
+	deadline := time.Now().Add(10 * time.Second)
+	for page = s.get(t, "/sessions/s1"); len(strings.Fields(order(page))) != 2 && time.Now().Before(deadline); page = s.get(t, "/sessions/s1") {
+		time.Sleep(50 * time.Millisecond)
+	}
+	before := order(page)
+	if before != "s1 s2" && before != "s2 s1" {
+		t.Fatalf("the workspace lists %q:\n%s", before, page)
+	}
+	first := strings.Fields(before)[0]
+	// The row's menu reads its move forms when it opens.
+	// The slot loads them, so no htmx target or swap on <details> reaches the action forms.
+	open := `<details class="nav-menu" id="sess-` + first + `-menu"><summary>`
+	slot := `<div class="nav-moves" id="sess-` + first + `-moves" hx-get="/nav/moves?sid=` + first + `" hx-trigger="toggle from:closest details"></div>`
+	if !strings.Contains(page, open) || !strings.Contains(page, slot) || strings.Contains(page, `name="ids"`) {
+		t.Fatalf("the row's menu does not read its moves on opening:\n%s", page)
+	}
+	moves := s.get(t, "/nav/moves?sid="+first)
+	form := regexp.MustCompile(`id="sess-` + first + `-down" hx-put="([^"]+)"[^>]*>(.*?)</form>`).FindStringSubmatch(moves)
+	if form == nil || strings.Contains(moves, `-up"`) {
+		t.Fatalf("the first row's moves are not just move-down:\n%s", moves)
+	}
+	if err := kit.Lint(moves); err != nil {
+		t.Fatal(err)
+	}
+	fields := url.Values{}
+	for _, in := range regexp.MustCompile(`<input type="hidden" name="([a-z_]+)" value="([^"]*)">`).FindAllStringSubmatch(form[2], -1) {
+		fields.Add(in[1], in[2])
+	}
+	req, _ := http.NewRequest(http.MethodPut, s.srv.URL+form[1], strings.NewReader(fields.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", s.srv.URL)
+	req.Header.Set("HX-Request", "true")
+	res, err := s.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		t.Fatalf("move down %v: %d %s", fields, res.StatusCode, b)
+	}
+	want := strings.Join([]string{strings.Fields(before)[1], first}, " ")
+	for page = s.get(t, "/sessions/s1"); order(page) != want && time.Now().Before(deadline); page = s.get(t, "/sessions/s1") {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := order(page); got != want {
+		t.Fatalf("after moving %s down the list is %q, want %q", first, got, want)
 	}
 }

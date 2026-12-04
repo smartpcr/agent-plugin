@@ -1,0 +1,27 @@
+<div id="fb-3" class="fb-control">
+<form class="fb-rate" method="post" action="/sessions/s-fb/feedback/ratings" hx-post="/sessions/s-fb/feedback/ratings" hx-target="#fb-3" hx-swap="outerHTML">
+<input type="hidden" name="_token" value="form-p1">
+<input type="hidden" name="seq" value="3">
+<input type="hidden" name="version" value="0">
+<button type="submit" name="rating" value="up" aria-pressed="false">Helpful</button>
+<button type="submit" name="rating" value="down" aria-pressed="false">Not helpful</button>
+<label class="fb-note">Note (optional) <textarea name="note" maxlength="8192">
+</textarea>
+</label>
+</form>
+<details class="fb-remark">
+<summary>Leave a remark</summary>
+<form method="post" action="/sessions/s-fb/feedback/remarks" hx-post="/sessions/s-fb/feedback/remarks" hx-target="#fb-3" hx-swap="outerHTML">
+<input type="hidden" name="_token" value="form-p1">
+<input type="hidden" name="seq" value="3">
+<select name="category">
+<option value="general" selected>General</option>
+<option value="bug">Bug</option>
+<option value="idea">Idea</option>
+</select>
+<textarea name="text" required maxlength="8192">
+</textarea>
+<button type="submit">Save remark</button>
+</form>
+</details>
+</div>

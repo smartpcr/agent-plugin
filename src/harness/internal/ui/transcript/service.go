@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -17,6 +18,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live"
 )
@@ -35,6 +38,18 @@ type Options struct {
 	// Warn reports what the projection could not fold or draw (a failed fold
 	// with its cause, an update before its start); nil drops the reports.
 	Warn func(format string, args ...any)
+	// Known masks the credential values the secret store has released
+	// (secret.Store.MaskString) in sent user text, beside the format table of
+	// internal/ui/mask; nil masks the format table's matches only.
+	Known func(string) string
+	// Footer draws what follows an assistant message at seq in sid for env:
+	// the answer-feedback control (DH-D-UICHAT-8); nil, or an error, draws
+	// nothing there.
+	Footer func(env ui.Req, sid string, seq int64) (ui.SafeHTML, error)
+	// Redraw draws the out-of-band fragments a committed record of sid
+	// changes outside the transcript's nodes (a footer whose state it
+	// records) for env's connection; nil, or an error, draws nothing more.
+	Redraw func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error)
 }
 
 // ErrUnavailable is a call made while the session query is not loaded.
@@ -55,6 +70,45 @@ type Service struct {
 	beforeRead func(sid string)
 	// tails is each tab's live tail of the in-flight attempt.
 	tails *live.Tails
+	// redraws are the components' Redraw funcs (AddRedraw), after o.Redraw.
+	redrawMu sync.Mutex
+	redraws  []*RedrawFunc
+}
+
+// RedrawFunc draws the out-of-band fragments a committed record of sid changes
+// outside the transcript for env's connection; empty draws nothing.
+type RedrawFunc func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error)
+
+// AddRedraw adds fn as an effect of owner, drawn after each streamed record
+// beside Options.Redraw: unloading owner removes it.
+func (s *Service) AddRedraw(owner *cordis.Context, name string, fn RedrawFunc) error {
+	_, err := owner.Effect("transcript redraw "+name, func() (cordis.Disposer, error) {
+		p := &fn
+		s.redrawMu.Lock()
+		s.redraws = append(s.redraws, p)
+		s.redrawMu.Unlock()
+		return func() error {
+			s.redrawMu.Lock()
+			s.redraws = slices.DeleteFunc(s.redraws, func(q *RedrawFunc) bool { return q == p })
+			s.redrawMu.Unlock()
+			return nil
+		}, nil
+	})
+	return err
+}
+
+// redrawers are o.Redraw and the added funcs, in the order they were added.
+func (s *Service) redrawers() []RedrawFunc {
+	s.redrawMu.Lock()
+	defer s.redrawMu.Unlock()
+	out := make([]RedrawFunc, 0, len(s.redraws)+1)
+	if s.o.Redraw != nil {
+		out = append(out, s.o.Redraw)
+	}
+	for _, p := range s.redraws {
+		out = append(out, *p)
+	}
+	return out
 }
 
 var _ stream.Renderer = (*Service)(nil)
@@ -62,7 +116,7 @@ var _ stream.Renderer = (*Service)(nil)
 // New is a Service over o with the built-in node kinds registered.
 func New(o Options) *Service {
 	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), tails: &live.Tails{}, locks: map[string]*sync.Mutex{}}
-	for _, d := range builtins() {
+	for _, d := range builtins(mask.New(o.Known)) {
 		if _, err := s.reg.define(d); err != nil {
 			panic(err)
 		}
@@ -86,6 +140,28 @@ func (s *Service) query() (*query.Service, error) {
 		}
 	}
 	return nil, ErrUnavailable
+}
+
+// AssistantText is the text of the assistant message committed at seq in sid,
+// as its node holds it. No event at seq, or one that is not an assistant
+// message, is remoteimage.ErrNoMessage; a failed read is its own error.
+func (s *Service) AssistantText(ctx context.Context, sid session.ID, seq event.Seq) (string, error) {
+	q, err := s.query()
+	if err != nil {
+		return "", err
+	}
+	o, err := q.Observe(ctx, sid, query.Window{From: seq, Limit: 1})
+	if err != nil {
+		return "", err
+	}
+	if len(o.Events) != 1 || o.Events[0].Seq != seq {
+		return "", fmt.Errorf("transcript: no event at %d in %s: %w", seq, sid, remoteimage.ErrNoMessage)
+	}
+	p, err := event.AssistantMessage.As(event.Of(o.Events[0]))
+	if err != nil {
+		return "", fmt.Errorf("transcript: event %d in %s: %v: %w", seq, sid, err, remoteimage.ErrNoMessage)
+	}
+	return text(p.Message), nil
 }
 
 func (s *Service) lock(sid string) *sync.Mutex {
@@ -512,9 +588,18 @@ func (s *Service) Events(env ui.Req, evs []stream.Event) ui.SafeHTML {
 	}
 	ctx := context.Background()
 	var parts []ui.SafeHTML
+	redraws := s.redrawers()
 	for _, e := range evs {
 		sid := sessionOf(e)
-		parts = append(parts, s.fragment(ctx, env, sid, event.Of(e.Record))...)
+		ev := event.Of(e.Record)
+		parts = append(parts, s.fragment(ctx, env, sid, ev)...)
+		for _, redraw := range redraws {
+			if f, err := redraw(env, sid, ev); err != nil {
+				s.warn(fmt.Errorf("transcript: seq %d of %s redraws nothing: %w", ev.Seq(), sid, err))
+			} else if f.String() != "" {
+				parts = append(parts, f)
+			}
+		}
 		if s.settle(ctx, env, session.ID(sid), e.Record) {
 			parts = append(parts, must(liveView.HTML(env, liveData{})))
 		}
@@ -681,10 +766,11 @@ func (s *Service) Live(env ui.Req, sid session.ID, tail stream.LiveTail) ui.Safe
 	return must(liveView.HTML(env, d))
 }
 
-// Body is one lazy part of node k of sid as of at, the requesting page's cut
-// (its Cursor): evidence at or after at is ignored, and the projection is
-// folded up to at first, so a body needs no page drawn before it.
-func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKey, part string, at event.Seq) (ui.SafeHTML, error) {
+// Body is one lazy part of node k of sid as of at, the cut its address names,
+// continuing from from: evidence at or after at is ignored, and the projection
+// is folded up to at first, so a body needs no page drawn before it. A node,
+// part or cut that has no such body is ErrNoBody.
+func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKey, part string, from int, at event.Seq) (ui.SafeHTML, error) {
 	q, err := s.query()
 	if err != nil {
 		return ui.SafeHTML{}, err
@@ -696,8 +782,8 @@ func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKe
 		return ui.SafeHTML{}, err
 	}
 	d, found := s.reg.def(r.Kind)
-	if !ok || r.Seq >= at || !found || d.Body == nil {
-		return ui.SafeHTML{}, fmt.Errorf("transcript: node %q of %s has no part %q at %d", k, sid, part, at)
+	if !ok || r.Seq >= at || !found || d.Body == nil || from < 0 {
+		return ui.SafeHTML{}, fmt.Errorf("%w: node %q of %s has no part %q at %d", ErrNoBody, k, sid, part, at)
 	}
 	st, err := s.stateAt(ctx, q, r, at-1)
 	if err != nil {
@@ -706,7 +792,7 @@ func (s *Service) Body(ctx context.Context, env ui.Req, sid session.ID, k NodeKe
 	if f, bad := isFailed(st); bad {
 		return ui.SafeHTML{}, fmt.Errorf("transcript: node %q of %s failed at %s seq %d", k, sid, f.Failed, f.Seq)
 	}
-	return d.Body(st, part, env)
+	return d.Body(st, BodyQuery{Part: part, From: from, Ref: BodyRef{Session: string(sid), Key: k, At: at}}, env)
 }
 
 // must is h, or the error drawn as nothing: the views' data is the package's
