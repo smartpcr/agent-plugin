@@ -154,6 +154,7 @@ func Dial(ctx context.Context, spec Spec) (*Session, error) {
 	if spec.Revision != "" {
 		opts = append(opts, client.WithProtocolVersion(spec.Revision))
 		if !mcp.IsModernProtocol(spec.Revision) {
+			//lint:ignore SA1019 a server pinned to a revision before 2026-07-28 still needs the initialize handshake, the case the option is kept for
 			opts = append(opts, client.WithLegacyProtocolOnly())
 		}
 	}

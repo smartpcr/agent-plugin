@@ -66,7 +66,7 @@ func newRig(t *testing.T, replies ...otlpsink.Reply) *rig {
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
 		sharing.Telemetry: {Enabled: true, Endpoint: sink.Origin()},
 	}}, nil)
-	p, err := gate.PermitFor(nil, sharing.Telemetry)
+	p, err := gate.PermitFor(t.Context(), sharing.Telemetry)
 	if err != nil {
 		t.Fatalf("permit: %v", err)
 	}

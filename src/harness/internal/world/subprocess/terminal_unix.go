@@ -7,8 +7,6 @@ import (
 	"os/exec"
 	"syscall"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 )
@@ -54,69 +52,6 @@ func ttyAttr(cmd *exec.Cmd, a *syscall.SysProcAttr) *syscall.SysProcAttr {
 	a.Setctty = true
 	a.Ctty = 0
 	return a
-}
-
-// sessionOf reports whether the attributes a start the child as a session leader.
-func sessionOf(a *syscall.SysProcAttr) bool { return a != nil && a.Setsid }
-
-// sessionProc is a live process of a session and its process group.
-type sessionProc struct{ pid, pgid int }
-
-// signalSession sends sig to every live process of the session leader leads, and
-// to each process group among them, so a job a shell put in a group of its own
-// (a background job, a foreground command that ignores SIGINT) is reached. A
-// signal other than SIGKILL is followed by SIGCONT so a stopped job acts on it. A
-// process forked while the list was read is caught by the next pass; passes end
-// when one finds nothing it had not signalled.
-func signalSession(leader int, sig syscall.Signal) error {
-	pids, groups := map[int]bool{}, map[int]bool{}
-	for range 8 {
-		procs, err := sessionProcs(leader)
-		if err != nil {
-			return err
-		}
-		fresh := false
-		for _, p := range procs {
-			if p.pgid > 0 && !groups[p.pgid] {
-				groups[p.pgid], fresh = true, true
-				_ = syscall.Kill(-p.pgid, sig)
-				if sig != syscall.SIGKILL {
-					_ = syscall.Kill(-p.pgid, syscall.SIGCONT)
-				}
-			}
-			if !pids[p.pid] {
-				pids[p.pid], fresh = true, true
-				_ = syscall.Kill(p.pid, sig)
-			}
-		}
-		if !fresh {
-			return nil
-		}
-	}
-	return nil
-}
-
-// sessionLeft reports whether no live process of the leader's session is left.
-// The kernel does not reuse the leader's pid while a member of its session runs.
-func sessionLeft(leader int) (bool, error) {
-	procs, err := sessionProcs(leader)
-	return len(procs) == 0, err
-}
-
-// sessionMembers is the live processes of the leader's session, for describe.
-func sessionMembers(leader int) []int {
-	procs, _ := sessionProcs(leader)
-	out := make([]int, 0, len(procs))
-	for _, p := range procs {
-		out = append(out, p.pid)
-	}
-	return out
-}
-
-// sessionMember reports whether pid runs in the leader's session.
-func sessionMember(leader, pid int) bool {
-	sid, err := unix.Getsid(pid)
-	return err == nil && sid == leader
 }
 
 func signalTerminal(t *Terminal, sig TermSignal) error {

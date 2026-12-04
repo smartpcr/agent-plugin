@@ -41,10 +41,11 @@ import (
 
 var bg = context.Background()
 
+const route vocab.RouteID = "r/compact"
+
 const (
-	route  vocab.RouteID = "r/compact"
-	sessID               = "s-compact"
-	window               = 8000
+	sessID = "s-compact"
+	window = 8000
 )
 
 func must[T any](v T, err error) T {
