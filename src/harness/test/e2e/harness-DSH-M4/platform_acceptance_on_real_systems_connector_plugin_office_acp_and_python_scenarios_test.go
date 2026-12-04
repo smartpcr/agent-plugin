@@ -246,10 +246,19 @@ const cpoExtLayer = `- insert:
 // holds no tool (core.yml), so the layer gives it the skill tool and the Office
 // tools, which office.active declares once the office skill loads. The runners
 // create sessions with a permissionMode, so the layer opts wire.sdk into presets.
+// office_render returns page images, so the route must accept image input: the
+// route follows the endpoint's model listing (which declares the model's image
+// input) and the catalogue gives the route's entry an image budget.
 const cpoMediaLayer = `- insert:
-    - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extauth"}}
+    - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extauth", listing: follow}}
     - {id: secrets, name: human.secrets}
     - {id: permissions, name: permission.presets}
+    - id: catalogue
+      name: llm.catalogue
+      config:
+        default: deepseek-official
+        entries:
+          - {id: deepseek-official, route: deepseek-official, model: deepseek-chat, wire: anthropic-messages, displayName: DeepSeek scripted, contextWindow: 128000, images: {maxImages: 8, maxBytes: 8388608, maxEdge: 4096}}
 - id: wire.sdk
   name: wire.sdk
   merge: {permissionPresets: true}

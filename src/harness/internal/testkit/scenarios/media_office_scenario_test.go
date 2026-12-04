@@ -43,14 +43,17 @@ import (
 const (
 	// mediaTurn bounds one scripted turn of Office calls.
 	mediaTurn = 10 * time.Minute
-	// media3Timeout is DH-E-MEDIA-3's configured run timeout.
-	media3Timeout = 5 * time.Second
+	// media3Timeout is DH-E-MEDIA-3's configured run timeout. The small job
+	// runs on the profile the timeout spoiled, so it starts cold: the timeout
+	// must hold a cold conversion of a one-line document, measured at 44-50 s
+	// on the gate host with LibreOffice 26.8.3 (operator pin, 2026-12-04).
+	media3Timeout = 90 * time.Second
 	// mediaStopLadder bounds the engine's stop of a run past its deadline or
 	// cancelled: the interrupt, the grace and the kill of the process tree.
 	mediaStopLadder = 30 * time.Second
 	// media3Rows sizes the large workbook: each row's formula reads the whole
 	// column, so recalculating it is quadratic and far beyond media3Timeout.
-	media3Rows = 50000
+	media3Rows = 100000
 )
 
 // mediaEngine is the engine named at the end of each Office result text.
@@ -822,7 +825,7 @@ func TestOfficeDocumentsOnWindows(t *testing.T) {
 // (document-browser-computer.md §8; DH-D-MEDIA-1, DH-D-MEDIA-2; step 39.18 on
 // E4 Linux and Windows with service:libreoffice).
 //
-// Given LibreOffice installed, office.service's run timeout 5s and
+// Given LibreOffice installed, office.service's run timeout media3Timeout and
 // maxConcurrent 1, and a workbook large enough to exceed it,
 // When the large workbook is recalculated and immediately afterwards a small
 // document is converted on the same slot; separately, a recalculation of the
