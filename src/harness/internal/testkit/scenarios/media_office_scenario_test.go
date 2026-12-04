@@ -51,15 +51,23 @@ const (
 	// mediaStopLadder bounds the engine's stop of a run past its deadline or
 	// cancelled: the interrupt, the grace and the kill of the process tree.
 	mediaStopLadder = 30 * time.Second
-	// media3Rows sizes the large workbook: each row's formula scans the whole
-	// column media3Scans times and adds the row above, so recalculating it is
-	// quadratic and, being one dependent chain, runs on one thread far beyond
-	// media3Timeout. Independent rows (100000 x 1 scan, 50000 x 4) are
-	// calculated in parallel and crashed LibreOffice 26.8.3 (exit 0xC0000409)
-	// at about 86 s, before the timeout; the chain of 30000 x 1 ran 120 s whole.
-	media3Rows  = 30000
-	media3Scans = 2
 )
+
+// media3Rows sizes the large workbook: each row's formula scans the whole
+// column media3Scans times and adds the row above, so recalculating it is
+// quadratic and, being one dependent chain, runs on one thread far beyond
+// media3Timeout. Independent rows (100000 x 1 scan, 50000 x 4) are
+// calculated in parallel and crashed LibreOffice 26.8.3 on Windows (exit
+// 0xC0000409) at about 86 s, before the timeout; there the chain of 30000 x 1
+// ran 120 s whole. On Linux (WSL 2, the same release) 30000 x 2 ran 25 s whole,
+// so Linux gets twice the rows and three times the scans, about twelve times
+// the work.
+var media3Rows, media3Scans = func() (int, int) {
+	if runtime.GOOS == "linux" {
+		return 60000, 6
+	}
+	return 30000, 2
+}()
 
 // mediaEngine is the engine named at the end of each Office result text.
 var mediaEngine = regexp.MustCompile(`Engine: LibreOffice ([0-9][0-9.]*[0-9])`)
@@ -114,7 +122,15 @@ func (r *mediaRig) turn(t *testing.T, what string, calls ...scriptedCall) ([]pro
 	evs := r.h.runPrompt(t, r.session, what, mediaTurn)
 	out := toolOutcomes(t, evs)
 	if len(out) != len(calls)+1 || out[0].Name != "skill" || out[0].IsError {
-		t.Fatalf("%s: the turn made %d calls (first %v), want the office skill then %d Office calls", what, len(out), mediaNames(out), len(calls))
+		last := "none"
+		if len(out) > 0 {
+			last = string(out[len(out)-1].Raw)
+		}
+		var ended []string
+		for _, e := range ofType(evs, "turn/end", "assistant/attempt") {
+			ended = append(ended, e.Type+" "+string(e.Data))
+		}
+		t.Fatalf("%s: the turn made %d calls (first %v), want the office skill then %d Office calls; the last answered %s; then %v", what, len(out), mediaNames(out), len(calls), last, ended)
 	}
 	for i, o := range out[1:] {
 		if o.Name != calls[i].Name {
