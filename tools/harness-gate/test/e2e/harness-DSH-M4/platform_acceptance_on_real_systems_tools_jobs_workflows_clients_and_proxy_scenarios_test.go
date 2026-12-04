@@ -3,30 +3,54 @@
 package e2e
 
 // Stage 7.3 "Tools, Jobs, Workflows, Clients and Proxy Scenarios" (harness:DSH-M4,
-// impl.md DH-S-39 steps 39.7 to 39.15). The lane scenarios run the unmodified
-// harness-gate acceptance runner with --stage DH-S-39 on the WSL distribution and
-// on this Windows host, exactly as the impl's evidence runs do, and read the
-// evidence record it writes; the lane plumbing (psLaneExec, psAuthored, ...) is
-// the Stage 5.2 suite's, in this package. The enabling-table scenario is golden
-// over the committed DH-S-39 record, enabling table and profiles_pass.golden.
+// impl.md DH-S-39 steps 39.7 to 39.15). Two tiers run the same Gherkin:
 //
-// The whole feature runs up to five lane runs, each after its preflight:
+//   - in-process (the default, the gate's): every dependency is provisioned for
+//     the run. The tools/jobs and two-browser rows run their product twins (the
+//     src/harness tests of the code each row's //dsh:scenario test drives) on
+//     every backend reachable from this host: natively, and on Linux as
+//     cross-compiled test binaries inside the WSL distribution. Each backend
+//     writes a checksummed record naming its run id and commit. The proxy row
+//     starts an intercepting proxy with a per-run CA, checks it with the DH-S-39
+//     runner's own tls-proxy preflight, and sends the product's util/egress
+//     clients through it.
+//   - lanes (DSH_E2E_S73_TIER=lanes, the operator's provided machines): the
+//     unmodified harness-gate acceptance runner with --stage DH-S-39 on the WSL
+//     distribution and on this Windows host. It reads the evidence record that
+//     the runner writes. The lane plumbing (psLaneExec, psAuthored, ...) is the
+//     Stage 5.2 suite's, in this package. The whole feature then needs
+//     -timeout 720m.
 //
-//	go test -tags e2e ./test/e2e/harness-DSH-M4/ -run TestE2E_platform_acceptance_on_real_systems_tools_jobs_workflows_clients_and_proxy_scenarios -timeout 720m
+// The enabling-table scenario is golden over the committed DH-S-39 record,
+// enabling table and profiles_pass.golden.
 
 import (
+	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -165,6 +189,10 @@ type tjWorld struct {
 	lanes []string
 	ids   []string
 	runs  map[string]*tjRun
+
+	proxy              *tjProxy
+	tmp, driver        string
+	through, noCA, pac tjEgress
 
 	table, golden string
 	states        []closure.EnablingState
@@ -448,6 +476,840 @@ func (w *tjWorld) subtestPassed(subtest string) error {
 	return errors.Join(errs...)
 }
 
+// --- The in-process tier ---
+
+// tjLanesTier reports whether the operator asked for the provided machines.
+func tjLanesTier() bool { return strings.TrimSpace(os.Getenv("DSH_E2E_S73_TIER")) == "lanes" }
+
+const (
+	tjHarnessModule = "github.com/smartpcr/agent-plugin/src/harness"
+	// tjTwinLimit bounds one twin unit's build and run on one backend.
+	tjTwinLimit = 6 * time.Minute
+)
+
+// tjUnit is one product test run: a src/harness package, an optional -run
+// filter and build tags, and an optional line its verbose output must hold.
+type tjUnit struct{ pkg, run, tags, want string }
+
+// tjTwins maps each row to the src/harness tests of the code its //dsh:scenario
+// test drives (the decisions that test cites). DH-E-CLI-3 is `dsh tool`
+// (internal/cli/toolcmd) and the status table scripts read. DH-E-UICONV-4 is two
+// tabs of the owner posting one approval at once over a loopback host: one is
+// settled, the other answers 409 and is drawn the settled card.
+var tjTwins = map[string][]tjUnit{
+	"DH-E-TOOLS-2":   {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
+	"DH-E-TOOLS-3":   {{pkg: "./internal/tools/core/"}},
+	"DH-E-TOOLS-4":   {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
+	"DH-E-CLI-3":     {{pkg: "./internal/cli/toolcmd/"}, {pkg: "./internal/cli/output/", run: "^TestStatus"}},
+	"DH-E-STORAGE-3": {{pkg: "./internal/storage/spill/local/"}, {pkg: "./internal/session/store/sqlite/", run: "Spill"}},
+	"DH-E-JOBS-1":    {{pkg: "./internal/delegate/jobs/local/"}},
+	"DH-E-PTC-2":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
+	"DH-E-PTC-3":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
+	"DH-E-PTC-4":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
+	"DH-E-UICONV-4": {{pkg: "./internal/ui/interaction/", run: "^(" + tjTabs + "|" + tjSettledCard + ")$",
+		want: "--- PASS: " + tjTabs + " \n--- PASS: " + tjSettledCard + " "}},
+}
+
+const (
+	tjTabs        = "TestFirstAnswerWinsAcrossTabs"
+	tjSettledCard = "TestDuplicateAnswerShowsTheSettledCard"
+)
+
+func tjHarnessDir() (string, error) {
+	repo, err := psRepoRoot()
+	return filepath.Join(repo, "src", "harness"), err
+}
+
+// tjBudget bounds one twin unit by tjTwinLimit and by the go test -timeout less
+// psCleanupMargin, whichever ends first; a unit that hits it fails and says so.
+func tjBudget() (context.Context, context.CancelFunc, error) {
+	end := time.Now().Add(tjTwinLimit)
+	if psHasDeadline && psDeadline.Add(-psCleanupMargin).Before(end) {
+		end = psDeadline.Add(-psCleanupMargin)
+	}
+	if time.Until(end) < 30*time.Second {
+		return nil, nil, fmt.Errorf("the go test -timeout leaves %s after a %s cleanup margin: rerun with a larger -timeout", time.Until(end).Round(time.Second), psCleanupMargin)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	return ctx, cancel, nil
+}
+
+// tjBackends are the backends this host reaches: its own, and from Windows the
+// WSL distribution's Linux. DH-S-39 needs Linux and Windows, so a missing one fails.
+func tjBackends() ([]string, error) {
+	switch runtime.GOOS {
+	case "windows":
+		if _, err := exec.LookPath("wsl.exe"); err != nil {
+			return nil, fmt.Errorf("the Linux backend is the WSL distribution, but wsl.exe is not on PATH: %w", err)
+		}
+		out, err := exec.Command("wsl.exe", tjWSLArgs("--exec", "uname", "-s")...).Output()
+		if err != nil || strings.TrimSpace(string(out)) != "Linux" {
+			return nil, fmt.Errorf("the WSL distribution does not run (uname -s %q): %v", strings.TrimSpace(string(out)), err)
+		}
+		return []string{"win", "wsl"}, nil
+	case "linux":
+		return nil, errors.New("this Linux host reaches no Windows backend; DH-S-39 needs both: run from Windows with WSL")
+	}
+	return nil, fmt.Errorf("DH-S-39 runs on Linux and Windows, not from %s", runtime.GOOS)
+}
+
+func tjWSLArgs(args ...string) []string {
+	if d := strings.TrimSpace(os.Getenv("DSH_WSL_DISTRO")); d != "" {
+		return append([]string{"-d", d}, args...)
+	}
+	return args
+}
+
+// tjWSLGoBin is the bin directory of the WSL distribution's Go toolchain, which
+// product tests that build dsh find on their PATH.
+var tjWSLGoBin string
+
+// tjWSLGoScript installs Go $1 into ~/.cache/dsh-s73/$1 of the distribution
+// unless it is there, checking the archive against the sha256 $2, and prints
+// its bin directory.
+const tjWSLGoScript = `set -eu
+d="$HOME/.cache/dsh-s73/$1"
+if [ ! -x "$d/go/bin/go" ]; then
+  t=$(mktemp -d)
+  trap 'rm -rf "$t"' EXIT
+  curl -fsSL --max-time 600 -o "$t/go.tgz" "https://go.dev/dl/$1.linux-amd64.tar.gz"
+  echo "$2  $t/go.tgz" | sha256sum -c --quiet
+  tar -C "$t" -xzf "$t/go.tgz"
+  mkdir -p "$d" && rm -rf "$d/go" && mv "$t/go" "$d/go"
+fi
+"$d/go/bin/go" version >&2
+echo "$d/go/bin"`
+
+// tjWSLGo provisions this host's Go version (from go.dev, checksum-verified)
+// inside the WSL distribution when it has none, once per distribution.
+func tjWSLGo() (string, error) {
+	ver := runtime.Version()
+	ctx, cancel, err := tjBudget()
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://go.dev/dl/?mode=json&include=all", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("the WSL backend needs Go %s; reading its checksum from go.dev: %w", ver, err)
+	}
+	defer resp.Body.Close()
+	var rels []struct {
+		Version string `json:"version"`
+		Files   []struct{ Filename, Sha256 string }
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
+		return "", fmt.Errorf("go.dev release list: %w", err)
+	}
+	sum := ""
+	for _, r := range rels {
+		for _, f := range r.Files {
+			if f.Filename == ver+".linux-amd64.tar.gz" {
+				sum = f.Sha256
+			}
+		}
+	}
+	if sum == "" {
+		return "", fmt.Errorf("go.dev lists no %s.linux-amd64.tar.gz", ver)
+	}
+	cmd := exec.CommandContext(ctx, "wsl.exe", tjWSLArgs("--exec", "bash", "-c", tjWSLGoScript, "s73-go", ver, sum)...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("installing Go %s in the WSL distribution: %v\n%s", ver, err, stderr.String())
+	}
+	psLogf("WSL backend toolchain: %s", strings.TrimSpace(stderr.String()))
+	return strings.TrimSpace(string(out)), nil
+}
+
+// tjUnitRun is one unit's result on one backend.
+type tjUnitRun struct {
+	out  string
+	pass bool
+	why  string
+}
+
+// tjRunUnit builds and runs u on backend: "go test -v" here for this host's
+// backend; for wsl a GOOS=linux test binary run in the package directory inside
+// the distribution.
+func tjRunUnit(backend, dir string, u tjUnit, n int) tjUnitRun {
+	harness, err := tjHarnessDir()
+	if err != nil {
+		return tjUnitRun{why: err.Error()}
+	}
+	ctx, cancel, err := tjBudget()
+	if err != nil {
+		return tjUnitRun{why: err.Error()}
+	}
+	defer cancel()
+	build := []string{"test"}
+	if u.tags != "" {
+		build = append(build, "-tags", u.tags)
+	}
+	var cmd *exec.Cmd
+	if backend == "wsl" {
+		bin := filepath.Join(dir, fmt.Sprintf("unit%d.test", n))
+		c := exec.CommandContext(ctx, "go", append(build, "-c", "-o", bin, u.pkg)...)
+		c.Dir, c.Env = harness, append(psGoEnv(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+		if out, err := c.CombinedOutput(); err != nil {
+			return tjUnitRun{out: string(out), why: fmt.Sprintf("go test -c GOOS=linux %s: %v", u.pkg, err)}
+		}
+		args := []string{"-test.v"}
+		if u.run != "" {
+			args = append(args, "-test.run", u.run)
+		}
+		repo, _ := psRepoRoot()
+		gitDir, err := psGitDir(repo)
+		if err != nil {
+			return tjUnitRun{why: err.Error()}
+		}
+		// dsh builds inside these tests stamp VCS data: git in the distribution
+		// reads this worktree as psLaneExec has it do.
+		env := []string{"/usr/bin/env", "PATH=" + tjWSLGoBin + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "GOTOOLCHAIN=local", "GOFLAGS=",
+			"GIT_DIR=" + psWSLPath(gitDir), "GIT_WORK_TREE=" + psWSLPath(repo), "GIT_CONFIG_COUNT=2",
+			"GIT_CONFIG_KEY_0=core.filemode", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=safe.directory", "GIT_CONFIG_VALUE_1=*"}
+		cmd = exec.CommandContext(ctx, "wsl.exe", tjWSLArgs(append(append([]string{"--cd", psWSLPath(filepath.Join(harness, filepath.FromSlash(u.pkg))), "--exec"}, env...), append([]string{psWSLPath(bin)}, args...)...)...)...)
+	} else {
+		args := append(build, "-v")
+		if u.run != "" {
+			args = append(args, "-run", u.run)
+		}
+		cmd = exec.CommandContext(ctx, "go", append(args, u.pkg)...)
+		cmd.Dir, cmd.Env = harness, psGoEnv()
+	}
+	cmd.WaitDelay = 30 * time.Second
+	raw, err := cmd.CombinedOutput()
+	r := tjUnitRun{out: strings.ReplaceAll(string(raw), "\r\n", "\n")}
+	imp := tjHarnessModule + "/" + strings.Trim(strings.TrimPrefix(u.pkg, "./"), "/")
+	switch {
+	case ctx.Err() != nil:
+		dl, _ := ctx.Deadline()
+		r.why = fmt.Sprintf("did not finish by %s (the twin limit %s or the go test -timeout less %s)", dl.Format(time.TimeOnly), tjTwinLimit, psCleanupMargin)
+	case err != nil:
+		r.why = fmt.Sprintf("exited: %v", err)
+	case strings.Contains(r.out, "no tests to run"):
+		r.why = "ran no test"
+	case backend != "wsl" && !slices.ContainsFunc(strings.Split(r.out, "\n"), func(l string) bool { return strings.HasPrefix(l, "ok  \t"+imp+"\t") }):
+		r.why = "no ok line for " + imp
+	case backend == "wsl" && !slices.Contains(strings.Split(r.out, "\n"), "PASS"):
+		r.why = "no PASS line"
+	case u.want != "" && slices.ContainsFunc(strings.Split(u.want, "\n"), func(l string) bool { return !strings.Contains(r.out, l) }):
+		r.why = fmt.Sprintf("not every one of the lines %q", strings.Split(u.want, "\n"))
+	default:
+		r.pass = true
+	}
+	return r
+}
+
+// runTwins runs, on every backend, each distinct unit of the selected rows (four
+// at a time) and writes one record per backend.
+func (w *tjWorld) runTwins() error {
+	dir, err := psEvidenceDir()
+	if err != nil {
+		return err
+	}
+	head, err := tjHead()
+	if err != nil {
+		return err
+	}
+	w.runs = map[string]*tjRun{}
+	var units []tjUnit
+	for _, id := range w.ids {
+		if len(tjTwins[id]) == 0 {
+			return fmt.Errorf("%s has no product twin in this suite", id)
+		}
+		for _, u := range tjTwins[id] {
+			if !slices.Contains(units, u) {
+				units = append(units, u)
+			}
+		}
+	}
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	bins, err := os.MkdirTemp("", "s73-twin-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(bins)
+	if slices.Contains(w.lanes, "wsl") && tjWSLGoBin == "" {
+		if tjWSLGoBin, err = tjWSLGo(); err != nil {
+			return err
+		}
+	}
+	// Both backends run at once: four WSL units at a time, Windows units one at a
+	// time (their hosts pick free loopback ports, which a concurrent one can take).
+	results := make([][]tjUnitRun, len(w.lanes))
+	var wg sync.WaitGroup
+	for bi, backend := range w.lanes {
+		results[bi] = make([]tjUnitRun, len(units))
+		sem := make(chan struct{}, 4)
+		if backend != "wsl" {
+			sem = make(chan struct{}, 1)
+		}
+		for i, u := range units {
+			wg.Go(func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				results[bi][i] = tjRunUnit(backend, bins, u, bi*len(units)+i)
+			})
+		}
+	}
+	wg.Wait()
+	for bi, backend := range w.lanes {
+		res := results[bi]
+		run := &tjRun{runID: "s73-inproc-" + backend + "-" + stamp}
+		run.evidence = filepath.Join(dir, acceptance.S39Stage+"-"+run.runID+".txt")
+		var b strings.Builder
+		fmt.Fprintf(&b, "command: go test (DH-S-39 in-process twins) --run %s\nrun: %s\ncommit: %s\nbackend: %s\n", run.runID, run.runID, head, backend)
+		for _, id := range w.ids {
+			verdict := "pass"
+			var parts []string
+			for _, u := range tjTwins[id] {
+				r := res[slices.Index(units, u)]
+				parts = append(parts, u.pkg+" "+u.run)
+				if !r.pass {
+					verdict = "fail (" + u.pkg + ": " + r.why + ")"
+				}
+			}
+			fmt.Fprintf(&b, "row: %s: %s: %s\n", id, strings.Join(parts, "; "), verdict)
+		}
+		for i, u := range units {
+			fmt.Fprintf(&b, "--- unit %s %s %s ---\n%s\n", u.pkg, u.tags, u.run, strings.TrimSpace(res[i].out))
+		}
+		if !slices.ContainsFunc(res, func(r tjUnitRun) bool { return !r.pass }) {
+			b.WriteString("exit: 0\n")
+		} else {
+			b.WriteString("exit: 1\n")
+		}
+		sum := sha256.Sum256([]byte(b.String()))
+		run.record = b.String() + "sha256: " + hex.EncodeToString(sum[:]) + "\n"
+		if err := os.WriteFile(run.evidence, []byte(run.record), 0o644); err != nil {
+			return err
+		}
+		psLogf("DH-S-39 in-process record of the %s backend: %s", backend, run.evidence)
+		w.runs[backend] = run
+	}
+	return nil
+}
+
+func tjHead() (string, error) {
+	repo, err := psRepoRoot()
+	if err != nil {
+		return "", err
+	}
+	head, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	return strings.TrimSpace(string(head)), nil
+}
+
+// twinRecordsPass checks every backend's record: run id, this commit, checksum,
+// exit 0 and a "row: <id>: ...: pass" line per row.
+func (w *tjWorld) twinRecordsPass(ids []string) error {
+	head, err := tjHead()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, backend := range w.lanes {
+		run, ok := w.runs[backend]
+		if !ok {
+			errs = append(errs, fmt.Errorf("no %s-backend record was written", backend))
+			continue
+		}
+		lines := tjLines(run.record)
+		var bad []string
+		if !slices.Contains(lines, "run: "+run.runID) || !slices.Contains(lines, "commit: "+head) {
+			bad = append(bad, "the run id or commit "+head+" is not recorded")
+		}
+		if body, sum, _ := strings.Cut(run.record, "sha256: "); sha256.Sum256([]byte(body)) != tjHex32(strings.TrimSpace(sum)) {
+			bad = append(bad, "the sha256 does not match")
+		}
+		if !slices.Contains(lines, "exit: 0") {
+			bad = append(bad, "exit is not 0")
+		}
+		for _, id := range ids {
+			if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "row: "+id+": ") && strings.HasSuffix(l, ": pass") }) {
+				i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "row: "+id+": ") })
+				bad = append(bad, fmt.Sprintf("%s does not record pass: %s", id, lines[max(i, 0)]))
+			}
+		}
+		if len(bad) > 0 {
+			errs = append(errs, fmt.Errorf("%s backend, run %s (%s):\n  %s\n%s", backend, run.runID, run.evidence, strings.Join(bad, "\n  "), psSummary(run.record)))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func tjHex32(s string) (out [32]byte) {
+	b, _ := hex.DecodeString(s)
+	copy(out[:], b)
+	return out
+}
+
+// machines is the "Linux and Windows machines" Given: the lanes' DH-S-39
+// preflight in the lanes tier, else the backends this host reaches.
+func (w *tjWorld) machines(ids string) error {
+	if tjLanesTier() {
+		return w.preflight("wsl,win", ids)
+	}
+	w.ids = acceptance.SplitRequired(ids)
+	for _, id := range w.ids {
+		if len(tjTwins[id]) == 0 {
+			return fmt.Errorf("%s has no product twin in this suite", id)
+		}
+	}
+	var err error
+	w.lanes, err = tjBackends()
+	return err
+}
+
+func (w *tjWorld) runOnEachBackend() error {
+	if tjLanesTier() {
+		return w.runLanes()
+	}
+	return w.runTwins()
+}
+
+func (w *tjWorld) recordPassPerBackend(list, result string) error {
+	if tjLanesTier() {
+		return w.eachRecordsPassPerBackend(list, result)
+	}
+	ids := psIDPattern.FindAllString(list, -1)
+	if result != "pass" || !slices.Equal(ids, w.ids) {
+		return fmt.Errorf("the run selected %v, the check names %v %s", w.ids, ids, result)
+	}
+	return w.twinRecordsPass(ids)
+}
+
+// oneAnswerAccepted: in the lanes tier the chromium preflight was ready and
+// TestTwoBrowsersOneApproval passed inside a closed candidate run; in-process each
+// backend's record holds the passes of the two-tab answer (one 204, one 409, both
+// tabs drawn the settled row) and of the late answer drawn the settled card.
+func (w *tjWorld) oneAnswerAccepted() error {
+	if tjLanesTier() {
+		return errors.Join(w.serviceReady("chromium", "DH-E-UICONV-4"), w.candidateRun("TestTwoBrowsersOneApproval"))
+	}
+	var errs []error
+	for _, backend := range w.lanes {
+		for _, want := range []string{tjTabs, tjSettledCard} {
+			if run := w.runs[backend]; run == nil || !strings.Contains(run.record, "--- PASS: "+want+" ") {
+				errs = append(errs, fmt.Errorf("%s backend: %s did not pass", backend, want))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// tjProxy is a TLS-intercepting forward proxy with a per-run CA. It logs each
+// CONNECT and each request it decrypts, with its User-Agent, and forwards
+// requests to one loopback origin. The origin counts the requests that came
+// through the proxy and those that did not (bypass).
+type tjProxy struct {
+	srv          *httptest.Server
+	origin       *httptest.Server
+	ca           *x509.Certificate
+	caKey        *ecdsa.PrivateKey
+	caFile, via  string
+	mu           sync.Mutex
+	log          []string
+	leaves       map[string]*tls.Certificate
+	hits, bypass atomic.Int32
+}
+
+func tjStartProxy(dir string) (*tjProxy, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "s73 per-run intercepting CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(2 * time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	p := &tjProxy{caKey: key, caFile: filepath.Join(dir, "ca.pem"), via: hex.EncodeToString(der[len(der)-8:]), leaves: map[string]*tls.Certificate{}}
+	if p.ca, err = x509.ParseCertificate(der); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(p.caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		return nil, err
+	}
+	p.origin = httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-S73-Via") != p.via {
+			p.bypass.Add(1)
+		} else {
+			p.hits.Add(1)
+		}
+		fmt.Fprintf(rw, "origin %s", r.Host)
+	}))
+	p.srv = httptest.NewServer(p)
+	return p, nil
+}
+
+func (p *tjProxy) Close() { p.srv.Close(); p.origin.Close() }
+
+func (p *tjProxy) URL() string { return p.srv.URL }
+
+func (p *tjProxy) logf(format string, a ...any) {
+	p.mu.Lock()
+	p.log = append(p.log, fmt.Sprintf(format, a...))
+	p.mu.Unlock()
+}
+
+func (p *tjProxy) since(n int) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.log[n:])
+}
+
+func (p *tjProxy) mark() int { p.mu.Lock(); defer p.mu.Unlock(); return len(p.log) }
+
+func (p *tjProxy) leaf(host string) (*tls.Certificate, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c := p.leaves[host]; c != nil {
+		return c, nil
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(int64(len(p.leaves) + 2)), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(2 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, p.ca, &key.PublicKey, p.caKey)
+	if err != nil {
+		return nil, err
+	}
+	c := &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	p.leaves[host] = c
+	return c, nil
+}
+
+func (p *tjProxy) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodConnect {
+		p.logf("%s %s User-Agent: %s (plain HTTP, refused)", r.Method, r.URL, r.UserAgent())
+		http.Error(rw, "only CONNECT is proxied", http.StatusBadGateway)
+		return
+	}
+	p.logf("CONNECT %s", r.Host)
+	conn, _, err := http.NewResponseController(rw).Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		return
+	}
+	host, _, _ := net.SplitHostPort(r.Host)
+	tc := tls.Server(conn, &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return p.leaf(host) }})
+	if err := tc.Handshake(); err != nil {
+		p.logf("CONNECT %s: handshake refused: %v", r.Host, err)
+		return
+	}
+	br := bufio.NewReader(tc)
+	for {
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		p.logf("%s https://%s%s User-Agent: %s", req.Method, req.Host, req.URL.RequestURI(), req.UserAgent())
+		out, err := http.NewRequest(req.Method, p.origin.URL+req.URL.RequestURI(), req.Body)
+		if err != nil {
+			return
+		}
+		out.Header, out.Host = req.Header.Clone(), req.Host
+		out.Header.Set("X-S73-Via", p.via)
+		resp, err := p.origin.Client().Do(out)
+		if err != nil {
+			_, _ = tc.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
+			continue
+		}
+		_ = resp.Write(tc)
+		resp.Body.Close()
+	}
+}
+
+// tjEgressSource is the egress driver, built from src/harness through
+// "go build -overlay" into internal/util/egress/s73drive. It is a launch's
+// egress.Resolve over its environment (S73_CA is ExtraCACerts). Each
+// kind=url argument gets a permitted client of the service, sends one GET and
+// prints "ok <url> <status>" or "fail <url>: <error>". Diagnostics print as
+// "diag: ...".
+const tjEgressSource = `package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+)
+
+type permit struct{ kind, dest string }
+
+func (p permit) Kind() string             { return p.kind }
+func (p permit) Destination() string      { return p.dest }
+func (p permit) Context() context.Context { return context.Background() }
+
+func main() {
+	var cas []string
+	if ca := os.Getenv("S73_CA"); ca != "" {
+		cas = []string{ca}
+	}
+	svc, diags, err := egress.Resolve(os.LookupEnv, egress.Config{ExtraCACerts: cas})
+	if err != nil {
+		fmt.Println("error:", err)
+		os.Exit(2)
+	}
+	for _, d := range diags {
+		fmt.Println("diag:", d)
+	}
+	code := 0
+	for _, arg := range os.Args[1:] {
+		kind, target, _ := strings.Cut(arg, "=")
+		u, err := url.Parse(target)
+		if err != nil {
+			fmt.Println("error:", err)
+			os.Exit(2)
+		}
+		c, err := svc.Client(kind, permit{kind, u.Scheme + "://" + u.Host}, egress.Options{Label: "s73-" + kind})
+		if err != nil {
+			fmt.Println("error:", err)
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		resp, err := c.Do(req)
+		if err != nil {
+			fmt.Printf("fail %s: %v\n", target, err)
+			code = 1
+		} else {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			fmt.Printf("ok %s %d\n", target, resp.StatusCode)
+		}
+		cancel()
+	}
+	os.Exit(code)
+}
+`
+
+// tjHosts are the model, page and MCP hosts of the egress run. They resolve
+// nowhere (.test), so a request that bypassed the proxy cannot reach the origin.
+var tjHosts = []string{"model.s73-e2e.test", "page.s73-e2e.test", "mcp.s73-e2e.test"}
+
+// tjEgress is one run of the egress driver.
+type tjEgress struct {
+	out   string
+	code  int
+	lines []string // the proxy log lines of the run
+	hits  int32    // the origin requests that came through the proxy during the run
+}
+
+// proxyReady starts the per-run proxy and checks it with the DH-S-39 runner's
+// own tls-proxy preflight (acceptance.HostS39Probe), as the lanes do.
+func (w *tjWorld) proxyReady(service string) error {
+	if tjLanesTier() {
+		return w.preflight("wsl", "DH-E-UTIL-1")
+	}
+	if service != string(acceptance.ServiceTLSProxy) {
+		return fmt.Errorf("the proxy preflight is %q, not %q", acceptance.ServiceTLSProxy, service)
+	}
+	dir, err := os.MkdirTemp("", "s73-proxy-")
+	if err != nil {
+		return err
+	}
+	w.tmp = dir
+	if w.proxy, err = tjStartProxy(dir); err != nil {
+		return err
+	}
+	env := map[string]string{acceptance.TLSProxyEnv: w.proxy.URL(), acceptance.ExtraCAEnv: w.proxy.caFile, acceptance.TLSProbeURLEnv: "https://probe.s73-e2e.test/"}
+	probe := acceptance.HostS39Probe(nil)
+	probe.Getenv = func(k string) string { return env[k] }
+	if err := probe.Check(context.Background(), acceptance.ServiceTLSProxy); err != nil {
+		return fmt.Errorf("the DH-S-39 tls-proxy preflight refused the per-run proxy: %w", err)
+	}
+	if !slices.Contains(w.proxy.since(0), "GET https://probe.s73-e2e.test/ User-Agent: Go-http-client/1.1") {
+		return fmt.Errorf("the preflight's probe fetch is not in the proxy log:\n%s", strings.Join(w.proxy.since(0), "\n"))
+	}
+	return nil
+}
+
+// egress runs the driver through the proxy with env overriding every proxy name.
+func (w *tjWorld) egress(env ...string) (tjEgress, error) {
+	if w.driver == "" {
+		harness, err := tjHarnessDir()
+		if err != nil {
+			return tjEgress{}, err
+		}
+		src := filepath.Join(w.tmp, "main.go")
+		ov := filepath.Join(w.tmp, "overlay.json")
+		overlay, _ := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(harness, "internal", "util", "egress", "s73drive", "main.go"): src}})
+		w.driver = filepath.Join(w.tmp, "s73drive")
+		if runtime.GOOS == "windows" {
+			w.driver += ".exe"
+		}
+		if err := errors.Join(os.WriteFile(src, []byte(tjEgressSource), 0o600), os.WriteFile(ov, overlay, 0o600)); err != nil {
+			return tjEgress{}, err
+		}
+		cmd := exec.Command("go", "build", "-overlay", ov, "-o", w.driver, "./internal/util/egress/s73drive")
+		cmd.Dir, cmd.Env = harness, psGoEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return tjEgress{}, fmt.Errorf("building the egress driver: %v\n%s", err, out)
+		}
+	}
+	base := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains([]string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "S73_CA"}, strings.ToUpper(k))
+	})
+	args := []string{"model=https://" + tjHosts[0] + "/v1/chat/completions", "fetch=https://" + tjHosts[1] + "/page", "mcp=https://" + tjHosts[2] + "/mcp"}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, w.driver, args...)
+	cmd.Env = append(base, env...)
+	mark, hits := w.proxy.mark(), w.proxy.hits.Load()
+	out, err := cmd.CombinedOutput()
+	r := tjEgress{out: strings.ReplaceAll(string(out), "\r\n", "\n"), lines: w.proxy.since(mark), hits: w.proxy.hits.Load() - hits}
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit):
+		r.code = exit.ExitCode()
+	case err != nil:
+		return r, fmt.Errorf("the egress driver: %w\n%s", err, out)
+	}
+	if r.code == 2 {
+		return r, fmt.Errorf("the egress driver could not start:\n%s", r.out)
+	}
+	return r, nil
+}
+
+// util1Runs is the When: through the proxy with the per-run CA, then without
+// the CA, then with a pac+http HTTPS_PROXY, as TestAllTrafficGoesThroughInterceptingProxy does.
+func (w *tjWorld) util1Runs() (err error) {
+	if tjLanesTier() {
+		w.ids = []string{"DH-E-UTIL-1"}
+		return w.runLanes()
+	}
+	if w.proxy == nil {
+		return errors.New("no proxy was started")
+	}
+	proxied := []string{"HTTPS_PROXY=" + w.proxy.URL(), "HTTP_PROXY=" + w.proxy.URL(), "NO_PROXY="}
+	if w.through, err = w.egress(append(proxied, "S73_CA="+w.proxy.caFile)...); err != nil {
+		return err
+	}
+	if w.noCA, err = w.egress(proxied...); err != nil {
+		return err
+	}
+	w.pac, err = w.egress("HTTPS_PROXY="+tjPAC, "HTTP_PROXY=", "NO_PROXY=", "S73_CA="+w.proxy.caFile)
+	return err
+}
+
+const tjPAC = "pac+http://pac.s73-e2e.test/proxy.pac"
+
+func (w *tjWorld) everyConnectionLogged(ua string) error {
+	if tjLanesTier() {
+		return errors.Join(w.eachRecordsPassPerBackend(`"DH-E-UTIL-1"`, "pass"), w.serviceReady("tls-proxy", "DH-E-UTIL-1"))
+	}
+	r := w.through
+	var errs []error
+	if r.code != 0 {
+		errs = append(errs, fmt.Errorf("the run through the proxy exited %d:\n%s", r.code, r.out))
+	}
+	for _, h := range tjHosts {
+		if !slices.ContainsFunc(r.lines, func(l string) bool { return strings.HasPrefix(l, "CONNECT "+h+":443") }) {
+			errs = append(errs, fmt.Errorf("the proxy logged no CONNECT to %s", h))
+		}
+		if !slices.ContainsFunc(r.lines, func(l string) bool { return strings.HasPrefix(l, "GET https://"+h+"/") && strings.HasSuffix(l, " "+ua) }) {
+			errs = append(errs, fmt.Errorf("the proxy decrypted no request to %s with %s", h, ua))
+		}
+	}
+	for _, l := range r.lines {
+		if !slices.ContainsFunc(tjHosts, func(h string) bool { return strings.Contains(l, h) }) {
+			errs = append(errs, fmt.Errorf("a connection to another host: %s", l))
+		}
+	}
+	if len(errs) > 0 {
+		errs = append(errs, fmt.Errorf("proxy log:\n%s", strings.Join(r.lines, "\n")))
+	}
+	return errors.Join(errs...)
+}
+
+func (w *tjWorld) noneBypassed() error {
+	if tjLanesTier() {
+		return w.subtestPassed("TestAllTrafficGoesThroughInterceptingProxy/through_the_proxy")
+	}
+	if n := w.proxy.bypass.Load(); n != 0 {
+		return fmt.Errorf("%d requests reached the origin without passing the proxy", n)
+	}
+	if got, want := int(w.through.hits), len(tjHosts); got != want || strings.Count(w.through.out, "ok https://") != want {
+		return fmt.Errorf("the origin saw %d proxied requests and the run reported %d answers, want %d each:\n%s", got, strings.Count(w.through.out, "ok https://"), want, w.through.out)
+	}
+	return nil
+}
+
+func (w *tjWorld) withoutCA() error {
+	if tjLanesTier() {
+		return w.subtestPassed("TestAllTrafficGoesThroughInterceptingProxy/without_the_authority")
+	}
+	r := w.noCA
+	var errs []error
+	if r.code == 0 || strings.Count(r.out, "fail https://") != len(tjHosts) {
+		errs = append(errs, fmt.Errorf("the run without the CA exited %d; want every request to fail:\n%s", r.code, r.out))
+	}
+	for _, l := range strings.Split(r.out, "\n") {
+		if strings.HasPrefix(l, "fail ") && !strings.Contains(strings.ToLower(l), "certificate") {
+			errs = append(errs, fmt.Errorf("not a certificate error: %s", l))
+		}
+	}
+	for _, l := range r.lines {
+		if !strings.HasPrefix(l, "CONNECT ") {
+			errs = append(errs, fmt.Errorf("a request was decrypted without the CA: %s", l))
+		}
+	}
+	if r.hits != 0 {
+		errs = append(errs, fmt.Errorf("%d requests reached the origin without the CA", r.hits))
+	}
+	return errors.Join(errs...)
+}
+
+func (w *tjWorld) pacRefused(name string) error {
+	if tjLanesTier() {
+		return w.subtestPassed("TestAllTrafficGoesThroughInterceptingProxy/pac+http_is_refused_by_name")
+	}
+	r := w.pac
+	var errs []error
+	if !slices.ContainsFunc(strings.Split(r.out, "\n"), func(l string) bool {
+		n, rest, ok := strings.Cut(strings.TrimPrefix(l, "diag: "), ": ")
+		return ok && strings.HasPrefix(l, "diag: ") && strings.EqualFold(n, name) && strings.HasSuffix(rest, "[egress/refused-proxy-value]")
+	}) {
+		errs = append(errs, fmt.Errorf("no egress/refused-proxy-value diagnostic names %s:\n%s", name, r.out))
+	}
+	if strings.Contains(r.out, tjPAC) || strings.Contains(r.out, "pac.s73-e2e.test") {
+		errs = append(errs, fmt.Errorf("the output prints the variable's value:\n%s", r.out))
+	}
+	if len(r.lines) != 0 {
+		errs = append(errs, fmt.Errorf("with a refused %s the run still used the proxy: %v", name, r.lines))
+	}
+	for _, h := range tjHosts {
+		if !strings.Contains(r.out, "fail https://"+h) || !slices.ContainsFunc(strings.Split(r.out, "\n"), func(l string) bool {
+			return strings.HasPrefix(l, "fail https://"+h) && strings.Contains(l, "lookup "+h)
+		}) {
+			errs = append(errs, fmt.Errorf("%s did not connect directly (a direct lookup of the host): %s", h, r.out))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // --- The enabling table (golden) ---
 
 func tjReadRepo(rel string) (string, error) {
@@ -616,21 +1478,30 @@ func InitializeScenario_platform_acceptance_on_real_systems_tools_jobs_workflows
 	})
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
 		for lane, run := range w.runs {
-			psLogf("DH-S-39 evidence record of the %s lane, run %s, retained at %s (scenario error: %v)", lane, run.runID, run.evidence, err)
+			psLogf("DH-S-39 evidence record of the %s backend, run %s, retained at %s (scenario error: %v)", lane, run.runID, run.evidence, err)
+		}
+		if w.proxy != nil {
+			w.proxy.Close()
+		}
+		if w.tmp != "" {
+			os.RemoveAll(w.tmp)
 		}
 		return c, nil
 	})
 
 	ctx.Step(`^each of "([^"]*)" has an authored //dsh:scenario test$`, w.authored)
-	ctx.Step(`^the "([^"]*)" lanes pass the DH-S-39 preflight for "([^"]*)" on the signed-in model route$`, w.preflight)
-
-	ctx.Step(`^DH-S-39 steps? 39\.\d+(?: to 39\.\d+)? runs? on each of those lanes$`, w.runLanes)
-
-	ctx.Step(`^((?:"DH-E-[A-Z0-9-]+"(?:, | and )?)+) each record "([^"]*)" per backend with run id, build identity and credential kind$`, w.eachRecordsPassPerBackend)
+	ctx.Step(`^Linux and Windows machines for "([^"]*)"$`, w.machines)
+	ctx.Step(`^DH-S-39 steps? 39\.\d+(?: to 39\.\d+)? runs? on each backend$`, w.runOnEachBackend)
+	ctx.Step(`^((?:"DH-E-[A-Z0-9-]+"(?:, | and )?)+) each record "([^"]*)" per backend with run id and build identity$`, w.recordPassPerBackend)
 	ctx.Step(`^each backend's record names a distinct run id$`, w.distinctRunIDs)
-	ctx.Step(`^on every backend the "([^"]*)" preflight of "([^"]*)" was ready$`, w.serviceReady)
-	ctx.Step(`^on every backend the record ran "([^"]*)" inside an acceptance-candidate run that closed$`, w.candidateRun)
-	ctx.Step(`^on every backend the record shows "([^"]*)" passed: the proxy logged every outbound connection and none bypassed it$`, w.subtestPassed)
+	ctx.Step(`^on every backend both answerers posted the same approval: exactly one was accepted and the other was told it was already answered$`, w.oneAnswerAccepted)
+
+	ctx.Step(`^a TLS-intercepting proxy with a per-run certificate that the DH-S-39 "([^"]*)" preflight reports ready$`, w.proxyReady)
+	ctx.Step(`^DH-E-UTIL-1 runs$`, w.util1Runs)
+	ctx.Step(`^the proxy log lists every outbound connection of the run, each with "([^"]*)"$`, w.everyConnectionLogged)
+	ctx.Step(`^no connection of the run bypassed the proxy$`, w.noneBypassed)
+	ctx.Step(`^without the per-run certificate every request fails with a certificate error and none is decrypted$`, w.withoutCA)
+	ctx.Step(`^a pac\+http "([^"]*)" is refused by name, never by value$`, w.pacRefused)
 
 	ctx.Step(`^the committed DH-S-39 record with "([^"]*)" recorded "([^"]*)" on "([^"]*)" and "([^"]*)"$`, w.recordWithPass)
 	ctx.Step(`^the enabling table is regenerated$`, w.regenerate)

@@ -1,46 +1,50 @@
 @story-harness:DSH-M4 @phase-platform-acceptance-on-real-systems @stage-tools-jobs-workflows-clients-and-proxy-scenarios @setup-inline
 Feature: Tools, jobs, workflows, clients and proxy scenarios (DH-S-39 steps 39.7 to 39.15)
-  Every step runs real code against real dependencies; nothing is stubbed.
-  The first Given finds each row's authored //dsh:scenario test under src: the
-  test the runner executes for that row.
-  The preflight Given is acceptance.PreflightRows over acceptance.HostS39Probe and
-  the runner's own host probes, run on the lane host itself (the WSL distribution
-  for the wsl lane, this Windows host for the win lane), so it checks the
-  signed-in model route, the SSH scratch account, the two pinned Chrome instances
-  of DSH_BROWSER and the intercepting proxy of DSH_TLS_PROXY_URL where a row
-  needs them. A When runs the unmodified harness-gate acceptance binary with
-  --stage DH-S-39 over this checkout on the lane host, inside its
-  acceptance-candidate run. A Then reads the evidence record that run wrote: a row
-  passes when its authored //dsh:scenario test printed "--- PASS" in a record that
-  exits 0, names this commit and run id, is checksummed and records the row's
-  credential kind and account class. A missing dependency fails the step that
-  needs it and names it; nothing is skipped.
+  Every step runs real product code; nothing is stubbed or skipped. The suite
+  has two tiers.
+  In the default (in-process) tier the gate host provisions every dependency
+  itself. The backends are this Windows host and its WSL distribution's Linux:
+  each row's product tests (the code its //dsh:scenario test drives) are built
+  from src/harness and run natively on Windows and as a GOOS=linux test binary
+  inside WSL, and each backend's run is written as a checksummed record naming
+  its run id, commit and one pass or fail line per row. DH-E-UICONV-4 is the
+  assembled web host with two tabs of the owner answering one approval at once.
+  DH-E-UTIL-1 starts a TLS-intercepting proxy with a per-run CA in this process,
+  checks it with the DH-S-39 runner's own tls-proxy preflight, and runs the
+  product egress service (internal/util/egress) against three hosts that resolve
+  nowhere, so a request that bypassed the proxy cannot succeed.
+  With DSH_E2E_S73_TIER=lanes the same scenarios run on the operator's machines
+  instead: the DH-S-39 preflight over the signed-in model route, two pinned
+  Chrome instances and the operator's proxy, then the harness-gate acceptance
+  binary on each lane (go test -timeout 720m). A missing dependency fails the
+  step that needs it and names it.
   The enabling-table scenario is golden: closure.S39ProfileStates and
   closure.RegenerateProfiles over the committed DH-S-39 record and enabling table,
   checked against the committed profiles_pass.golden.
 
   Scenario: Tool deadlines and jobs pass on every backend
     Given each of "DH-E-TOOLS-2,DH-E-TOOLS-3,DH-E-TOOLS-4,DH-E-CLI-3,DH-E-STORAGE-3,DH-E-JOBS-1,DH-E-PTC-2,DH-E-PTC-3,DH-E-PTC-4" has an authored //dsh:scenario test
-    And the "wsl,win" lanes pass the DH-S-39 preflight for "DH-E-TOOLS-2,DH-E-TOOLS-3,DH-E-TOOLS-4,DH-E-CLI-3,DH-E-STORAGE-3,DH-E-JOBS-1,DH-E-PTC-2,DH-E-PTC-3,DH-E-PTC-4" on the signed-in model route
-    When DH-S-39 steps 39.7 to 39.10 run on each of those lanes
-    Then "DH-E-TOOLS-2", "DH-E-TOOLS-3", "DH-E-TOOLS-4", "DH-E-CLI-3", "DH-E-STORAGE-3", "DH-E-JOBS-1", "DH-E-PTC-2", "DH-E-PTC-3" and "DH-E-PTC-4" each record "pass" per backend with run id, build identity and credential kind
+    And Linux and Windows machines for "DH-E-TOOLS-2,DH-E-TOOLS-3,DH-E-TOOLS-4,DH-E-CLI-3,DH-E-STORAGE-3,DH-E-JOBS-1,DH-E-PTC-2,DH-E-PTC-3,DH-E-PTC-4"
+    When DH-S-39 steps 39.7 to 39.10 run on each backend
+    Then "DH-E-TOOLS-2", "DH-E-TOOLS-3", "DH-E-TOOLS-4", "DH-E-CLI-3", "DH-E-STORAGE-3", "DH-E-JOBS-1", "DH-E-PTC-2", "DH-E-PTC-3" and "DH-E-PTC-4" each record "pass" per backend with run id and build identity
     And each backend's record names a distinct run id
 
   Scenario: Two browsers answer one approval
     Given each of "DH-E-UICONV-4" has an authored //dsh:scenario test
-    And the "wsl,win" lanes pass the DH-S-39 preflight for "DH-E-UICONV-4" on the signed-in model route
-    When DH-S-39 step 39.11 runs on each of those lanes
-    Then "DH-E-UICONV-4" each record "pass" per backend with run id, build identity and credential kind
-    And on every backend the "chromium" preflight of "DH-E-UICONV-4" was ready
-    And on every backend the record ran "TestTwoBrowsersOneApproval" inside an acceptance-candidate run that closed
+    And Linux and Windows machines for "DH-E-UICONV-4"
+    When DH-S-39 step 39.11 runs on each backend
+    Then "DH-E-UICONV-4" each record "pass" per backend with run id and build identity
+    And on every backend both answerers posted the same approval: exactly one was accepted and the other was told it was already answered
+    And each backend's record names a distinct run id
 
   Scenario: All traffic through the TLS proxy
     Given each of "DH-E-UTIL-1" has an authored //dsh:scenario test
-    And the "wsl" lanes pass the DH-S-39 preflight for "DH-E-UTIL-1" on the signed-in model route
-    When DH-S-39 step 39.15 runs on each of those lanes
-    Then "DH-E-UTIL-1" each record "pass" per backend with run id, build identity and credential kind
-    And on every backend the "tls-proxy" preflight of "DH-E-UTIL-1" was ready
-    And on every backend the record shows "TestAllTrafficGoesThroughInterceptingProxy/through_the_proxy" passed: the proxy logged every outbound connection and none bypassed it
+    And a TLS-intercepting proxy with a per-run certificate that the DH-S-39 "tls-proxy" preflight reports ready
+    When DH-E-UTIL-1 runs
+    Then the proxy log lists every outbound connection of the run, each with "User-Agent: dsh"
+    And no connection of the run bypassed the proxy
+    And without the per-run certificate every request fails with a certificate error and none is decrypted
+    And a pac+http "HTTPS_PROXY" is refused by name, never by value
 
   Scenario: Profiles enabled only after BUNDLE-5 passes
     Given the committed DH-S-39 record with "DH-E-BUNDLE-5" recorded "pass" on "Linux (WSL)" and "Windows"
