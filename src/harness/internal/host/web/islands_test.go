@@ -308,3 +308,23 @@ func TestFramedIslandHasItsOwnFrameRoute(t *testing.T) {
 		t.Errorf("unloaded framed island still drawn: %q", h)
 	}
 }
+
+// A vendored library module may be named by its npm package name, scoped or
+// not, and only when marked Library; an island module keeps the bare-tag rule,
+// and a library name with a path, a scheme, markup or upper case is refused.
+func TestScriptLibrarySpecifier(t *testing.T) {
+	sri := ui.Integrity([]byte("lib"))
+	for spec, ok := range map[string]bool{
+		"lexical": true, "@lexical/plain-text": true, "@lexical/utils": true,
+		"": false, "@lexical/utils/x": false, "a/b/c": false, "https://cdn": false, "data:x": false,
+		"@Lexical/utils": false, "@lexical/<b>": false, "../lexical": false, "@/x": false,
+	} {
+		err := web.Script{Specifier: spec, URL: "/assets/l.mjs", Integrity: sri, Library: true}.Check()
+		if (err == nil) != ok {
+			t.Errorf("library %q: %v, want accepted %v", spec, err, ok)
+		}
+	}
+	if err := (web.Script{Specifier: "@lexical/utils", URL: "/assets/l.mjs", Integrity: sri}).Check(); err == nil {
+		t.Error("a scoped specifier not marked Library was accepted")
+	}
+}

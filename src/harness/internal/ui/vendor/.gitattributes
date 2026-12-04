@@ -1,0 +1,2 @@
+# Vendored files are byte-identical to their releases (DH-ADR-LEXICAL-2): no end-of-line conversion.
+files/** -text

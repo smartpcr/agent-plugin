@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
@@ -113,6 +114,27 @@ func (a storeAttachments) Open(ctx context.Context, id session.ID, ref string) (
 		return "", nil, err
 	}
 	return "", body, nil
+}
+
+// Images reads each of refs as Open does and answers those whose bytes sniff
+// as one of attachments.ImageTypes (each stored through admission) as images.
+func (a storeAttachments) Images(ctx context.Context, id session.ID, refs []string) ([]vocab.Image, error) {
+	var out []vocab.Image
+	for _, ref := range refs {
+		_, body, err := a.Open(ctx, id, ref)
+		if err != nil {
+			return nil, err
+		}
+		head, err := readHead(body, sniffBytes)
+		_ = body.Close()
+		if err != nil {
+			return nil, herr.Wrap(blob.ReasonReadFailed, err, "routes/sessions: read the attachment "+ref)
+		}
+		if t := http.DetectContentType(head); slices.Contains(attachments.ImageTypes, t) {
+			out = append(out, vocab.Image{MediaType: t, Ref: ref})
+		}
+	}
+	return out, nil
 }
 
 // attachmentProblem is the answer to an attachment store's refusal, nil for an

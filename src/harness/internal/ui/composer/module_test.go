@@ -84,3 +84,31 @@ func TestModuleRouteOwnerOrOperator(t *testing.T) {
 	allowed("operator")
 	denied("guest")
 }
+
+// The composer's libraries register with host.web under their package names:
+// the page's import map then resolves every specifier a vendored module imports
+// to its served URL, with the same sha384 the policy admits (DH-T-UICHAT-2).
+//
+//dsh:test DH-T-UICHAT-2
+func TestLibrariesJoinTheImportMap(t *testing.T) {
+	routes := web.New(web.Config{}, web.Options{Origin: func() string { return "http://dsh.test" }})
+	root := testkit.Tree(t)
+	f, err := root.Apply("libraries", func(ctx *cordis.Context) error {
+		_, err := routes.Scripts(ctx, composer.Libraries()...)
+		return err
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	m, policy := routes.ImportMap(), routes.Policy()
+	for _, spec := range []string{"lexical", "@lexical/plain-text", "@lexical/history", "@lexical/text", "@lexical/utils"} {
+		url := m.Imports()[spec]
+		sri := m.Integrity()[url]
+		if !strings.HasPrefix(url, "/assets/") || sri == "" || !strings.Contains(policy, "'"+sri+"'") {
+			t.Errorf("%s: map %q / %q, policy %s", spec, url, sri, policy)
+		}
+	}
+	if !strings.Contains(policy, "'"+m.Hash()+"'") {
+		t.Errorf("policy does not admit the import map: %s", policy)
+	}
+}
