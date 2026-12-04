@@ -330,6 +330,18 @@ const (
 	PreviewSheetCut          Key = "preview.sheet.cut"
 	PreviewPDFOpen           Key = "preview.pdf.open"
 	PreviewOfficeUnavailable Key = "preview.office.unavailable"
+	PreviewChanged           Key = "preview.changed"
+	PreviewStale             Key = "preview.stale"
+	PreviewReload            Key = "preview.reload"
+	PreviewFiles             Key = "preview.files"
+	PreviewFilesRoot         Key = "preview.files.root"
+	PreviewFilesSearch       Key = "preview.files.search"
+	PreviewFilesEmpty        Key = "preview.files.empty"
+	PreviewFilesNone         Key = "preview.files.none"
+	PreviewFilesMore         Key = "preview.files.more"
+	PreviewFilesCut          Key = "preview.files.cut"
+	PreviewFilesShowHidden   Key = "preview.files.hidden.show"
+	PreviewFilesHideHidden   Key = "preview.files.hidden.hide"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -582,7 +594,9 @@ var keys = []Key{
 	DocksTasks, DocksTasksNone, DocksTaskPending, DocksTaskInProgress, DocksTaskCompleted,
 	ReviewApprove, ReviewChanges, ReviewChangesLabel, ReviewDismiss,
 	PreviewDownload, PreviewMore, PreviewNotText, PreviewTooLarge, PreviewSheets, PreviewSheetCut,
-	PreviewPDFOpen, PreviewOfficeUnavailable,
+	PreviewPDFOpen, PreviewOfficeUnavailable, PreviewChanged, PreviewStale, PreviewReload,
+	PreviewFiles, PreviewFilesRoot, PreviewFilesSearch, PreviewFilesEmpty, PreviewFilesNone, PreviewFilesMore,
+	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

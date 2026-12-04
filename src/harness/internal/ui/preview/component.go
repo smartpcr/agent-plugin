@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
@@ -25,6 +26,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
+	hub, err := stream.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
 	d := Deps{
 		Files:  func() (*wsfiles.Service, bool) { return wsfiles.Key.Lookup(ctx) },
 		Office: func() (office.Service, bool) { return office.Key.Lookup(ctx) },
@@ -42,5 +47,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		Log: ctx.Logger().Errorf,
 	}
 	_, err = routes.Handle(ctx, Routes(d)...)
-	return err
-}, cordis.WithInject(web.Key.Name()))
+	if err != nil {
+		return err
+	}
+	return hub.Register(ctx, NewLive(d).Source())
+}, cordis.WithInject(web.Key.Name(), stream.Key.Name()))

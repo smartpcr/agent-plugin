@@ -12,6 +12,8 @@ package preview
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"html/template"
 	"io"
 	"net/http"
@@ -123,18 +125,18 @@ type Deps struct {
 	Log func(format string, args ...any)
 }
 
-// Routes are preview.show and preview.pdf, both on the session; looking at a
-// file never wakes the session.
+// Routes are preview.show, preview.pdf and the file browser's (files.go), all
+// on the session; looking at a file never wakes the session.
 func Routes(d Deps) []web.Route {
 	if d.Log == nil {
 		d.Log = func(string, ...any) {}
 	}
 	d.Limits = d.Limits.withDefaults()
 	sid := access.On(access.Session("sid"))
-	return []web.Route{
+	return append([]web.Route{
 		{Name: RouteShow, Method: http.MethodGet, Pattern: "/sessions/{sid}/preview", Kind: web.Fragment, Access: sid, Handle: d.show},
 		{Name: RoutePDF, Method: http.MethodGet, Pattern: "/sessions/{sid}/preview/pdf", Kind: web.Download, Access: sid, Handle: d.pdf},
-	}
+	}, fileRoutes(d)...)
 }
 
 type (
@@ -144,7 +146,8 @@ type (
 		Download string
 		Text     *textBody
 		Markdown ui.SafeHTML
-		Image    bool
+		Image    string
+		OOB      bool
 		PDF      string
 		Sheet    *sheetBody
 		Office   *officeBody
@@ -161,14 +164,15 @@ type (
 )
 
 var views = template.Must(kit.Template("preview").Parse(
-	`{{define "preview/page"}}<section class="pv" id="pv" data-kind="{{.Kind}}">` +
-		`<header class="pv-head"><h2 class="pv-title">{{.Name}}</h2><a class="pv-download" id="pv-download" href="{{.Download}}" download>{{t "preview.download"}}</a></header>` +
+	`{{define "preview/page"}}<section class="pv" id="pv" data-kind="{{.Kind}}"{{if .OOB}} hx-swap-oob="true"{{end}}>` +
+		`<header class="pv-head"><h2 class="pv-title">{{.Name}}</h2><a class="pv-download" id="pv-download" href="{{.Download}}" download>{{t "preview.download"}}</a>` +
+		`<p class="pv-changed" id="pv-changed" role="status" hidden></p></header>` +
 		`<div class="pv-body">` +
 		`{{with .Message}}<p class="pv-message" role="status">{{t .}}</p>{{end}}` +
 		`{{with .Text}}<ol class="pv-lines" start="{{.From}}">{{range .Lines}}<li value="{{.N}}"{{if .Cut}} data-cut{{end}}>{{.Text}}</li>{{end}}</ol>` +
 		`{{with .More}}<a class="pv-more" id="pv-more" href="{{.}}" hx-get="{{.}}" hx-target="#pv" hx-swap="outerHTML">{{t "preview.more"}}</a>{{end}}{{end}}` +
 		`{{if not .Markdown.IsZero}}<div class="pv-markdown">{{.Markdown.HTML}}</div>{{end}}` +
-		`{{if .Image}}<img class="pv-image" src="{{.Download}}" alt="{{.Name}}">{{end}}` +
+		`{{with .Image}}<img class="pv-image" src="{{.}}" alt="{{$.Name}}">{{end}}` +
 		`{{with .PDF}}<dsh-pdf class="pv-pdf" src="{{.}}"><a href="{{.}}" download>{{t "preview.pdf.open"}}</a></dsh-pdf>{{end}}` +
 		`{{with .Sheet}}{{template "preview/sheet" .}}{{end}}` +
 		`{{with .Office}}<div class="pv-unavailable" role="status" data-reason="{{.Code}}"><p>{{t "preview.office.unavailable"}}</p>` +
@@ -177,14 +181,26 @@ var views = template.Must(kit.Template("preview").Parse(
 		`{{define "preview/sheet"}}{{if gt (len .Sheets) 1}}<nav class="pv-sheets" aria-label="{{t "preview.sheets"}}">` +
 		`{{range .Sheets}}<a id="{{.ID}}" href="{{.Href}}" hx-get="{{.Href}}" hx-target="#pv" hx-swap="outerHTML"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>{{end}}` +
 		`<table class="pv-sheet"><tbody>{{range .Rows}}<tr>{{range .}}<td{{with .Formula}} title="={{.}}"{{end}}>{{.Value}}</td>{{end}}</tr>{{end}}</tbody></table>` +
-		`{{if .Cut}}<p class="pv-cut" role="status">{{t "preview.sheet.cut" .Shown}}</p>{{end}}{{end}}`))
+		`{{if .Cut}}<p class="pv-cut" role="status">{{t "preview.sheet.cut" .Shown}}</p>{{end}}{{end}}` +
+		`{{define "preview/changed"}}<p class="pv-changed" id="pv-changed" role="status" hx-swap-oob="true"` +
+		`{{with .Problem}} data-problem="{{.}}"{{end}}{{if .Stale}} data-stale="true"{{end}}>` +
+		`{{if .Stale}}{{t "preview.stale"}}{{else}}{{t "preview.changed"}}{{end}} ` +
+		`<a class="pv-reload" id="pv-reload" href="{{.Reload}}" hx-get="{{.Reload}}" hx-target="#pv" hx-swap="outerHTML">{{t "preview.reload"}}</a></p>{{end}}`))
 
-var pageView = ui.Register[pageData]("preview/page", views)
+var (
+	pageView    = ui.Register[pageData]("preview/page", views)
+	changedView = ui.Register[changedData]("preview/changed", views)
+)
 
 func q(rq *web.Request, name string) string { u := rq.URL(); return u.Query().Get(name) }
 
 // href is the address at p with the query v.
-func href(p string, v url.Values) string { return p + "?" + v.Encode() }
+func href(p string, v url.Values) string {
+	if len(v) == 0 {
+		return p
+	}
+	return p + "?" + v.Encode()
+}
 
 // open is the file reader and the session's directory, fenced as the 40.3
 // routes fence them: the owner's named reads follow the filesystem backend's
@@ -247,16 +263,46 @@ func (d Deps) show(rq *web.Request) web.Response {
 		}
 		kind = as
 	}
-	info, bad := d.stat(rq, svc, root, p)
-	if bad != nil {
-		return bad
+	if p == "" {
+		return &web.Problem{Status: http.StatusBadRequest, Detail: "path names the file to preview"}
 	}
-	ctx, sp := rq.Context(), "/sessions/"+url.PathEscape(sid)
+	pg, err := d.page(rq.Context(), rq.Env(), svc, root, sid, view{path: p, kind: kind, line: line, col: col, sheet: sheet})
+	if err != nil {
+		return d.fail(rq, err)
+	}
+	// The tab's stream redraws the preview, or offers to, when the file
+	// changes (live.go); a request with no tab still gets its answer.
+	if watchable(p) {
+		_ = rq.Tab().Watch(Topic, InterestKey(session.ID(sid), kind, p))
+	}
+	return web.View(pageView, pg)
+}
+
+// view is what one preview shows: the file, its kind, where a text page
+// starts and which worksheet.
+type view struct {
+	path             string
+	kind             Kind
+	line, col, sheet int
+}
+
+// page is the preview of v in session sid, read from root through svc.
+func (d Deps) page(ctx context.Context, env ui.Req, svc *wsfiles.Service, root, sid string, v view) (pageData, error) {
+	p, kind := v.path, v.kind
+	info, err := svc.Stat(ctx, root, p)
+	if err == nil && info.Type != fs.TypeFile {
+		err = herr.Newf(fs.CodeNotRegularFile, "%s is not a file", p)
+	}
+	if err != nil {
+		return pageData{}, err
+	}
+	sp := "/sessions/" + url.PathEscape(sid)
 	pg := pageData{Kind: kind, Name: path.Base(slashed(p)),
 		Download: href("/api/files/"+url.PathEscape(sid)+"/download", url.Values{"path": {p}})}
 	switch kind {
 	case KindImage:
-		pg.Image = true
+		// The version in the address makes a redrawn image load the new bytes.
+		pg.Image = href("/api/files/"+url.PathEscape(sid)+"/download", url.Values{"path": {p}, "v": {stamp(info.Version)}})
 	case KindPDF:
 		pg.PDF = pg.Download
 	case KindOffice:
@@ -264,17 +310,17 @@ func (d Deps) show(rq *web.Request) web.Response {
 			pg.PDF = href(sp+"/preview/pdf", url.Values{"path": {p}})
 		}
 	case KindSheet:
-		body, key, err := d.sheet(ctx, svc, root, p, sheet, func(i int) string {
+		body, key, err := d.sheet(ctx, svc, root, p, v.sheet, func(i int) string {
 			return href(sp+"/preview", url.Values{"path": {p}, "sheet": {strconv.Itoa(i)}})
 		})
 		if err != nil {
-			return d.fail(rq, err)
+			return pageData{}, err
 		}
 		pg.Sheet, pg.Message = body, key
 	case KindMarkdown:
 		if info.Size <= d.Limits.MarkdownMaxBytes {
 			if src, ok := d.whole(ctx, svc, root, p); ok {
-				pg.Markdown = render.Markdown(rq.Env(), src)
+				pg.Markdown = render.Markdown(env, src)
 				break
 			}
 		}
@@ -282,12 +328,12 @@ func (d Deps) show(rq *web.Request) web.Response {
 		pg.Kind = KindText
 		fallthrough
 	default:
-		t, err := svc.Text(ctx, root, p, line, col)
+		t, err := svc.Text(ctx, root, p, max(v.line, 1), v.col)
 		switch {
 		case herr.Has(err, fs.CodeNotText):
 			pg.Message = msg.PreviewNotText
 		case err != nil:
-			return d.fail(rq, err)
+			return pageData{}, err
 		default:
 			pg.Text = &textBody{From: t.From, Lines: t.Lines}
 			if t.More {
@@ -299,7 +345,13 @@ func (d Deps) show(rq *web.Request) web.Response {
 			}
 		}
 	}
-	return web.View(pageView, pg)
+	return pg, nil
+}
+
+// stamp is a short token of version v for a cache-busting address.
+func stamp(v fs.Version) string {
+	sum := sha256.Sum256(append([]byte(v.Meta), v.Digest[:]...))
+	return hex.EncodeToString(sum[:6])
 }
 
 // whole is the file p read in one piece as UTF-8 text without NUL bytes;
@@ -370,7 +422,10 @@ func (d Deps) pdf(rq *web.Request) web.Response {
 			if dl.Changed {
 				return nil, fs.Version{}, herr.Newf(office.ReasonSourceChanged, "%s changed while it was read", p)
 			}
-			return io.NopCloser(dl.Body), info.Version, nil
+			// The version of the bytes read, not the one resolved by the Stat
+			// above: the service compares the two and refuses a replaced file
+			// rather than caching new bytes under the old version.
+			return io.NopCloser(dl.Body), dl.Version, nil
 		}}
 	res, err := d.office().PDF(rq.Context(), src)
 	if err != nil {

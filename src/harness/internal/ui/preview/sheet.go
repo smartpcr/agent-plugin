@@ -61,11 +61,11 @@ func (d Deps) sheet(ctx context.Context, svc *wsfiles.Service, root, p string, i
 	var names []string
 	switch ext(p) {
 	case ".xlsx":
-		names, err = readXLSX(data, index, d.Limits.SheetMaxBytes, &lim)
+		names, err = readXLSX(ctx, data, index, d.Limits.SheetMaxBytes, &lim)
 	case ".tsv":
-		err = readDelimited(data, '\t', &lim)
+		err = readDelimited(ctx, data, '\t', &lim)
 	default:
-		err = readDelimited(data, ',', &lim)
+		err = readDelimited(ctx, data, ',', &lim)
 	}
 	if err != nil {
 		return nil, "", err
@@ -98,7 +98,7 @@ func (g *grid) add(row []cell) bool {
 	return true
 }
 
-func readDelimited(data []byte, comma rune, g *grid) error {
+func readDelimited(ctx context.Context, data []byte, comma rune, g *grid) error {
 	r := csv.NewReader(bytes.NewReader(data))
 	r.Comma, r.FieldsPerRecord, r.LazyQuotes, r.ReuseRecord = comma, -1, true, true
 	for {
@@ -108,6 +108,9 @@ func readDelimited(data []byte, comma rune, g *grid) error {
 		}
 		if err != nil {
 			return herr.Newf(reasonBadSheet, "%v", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return context.Cause(ctx)
 		}
 		row := make([]cell, len(rec))
 		for i, v := range rec {
@@ -119,7 +122,10 @@ func readDelimited(data []byte, comma rune, g *grid) error {
 	}
 }
 
-// The parts of an XLSX package the reader decodes (ECMA-376 SpreadsheetML).
+// The parts of an XLSX package the reader decodes whole (ECMA-376
+// SpreadsheetML): the workbook and its relationships are small. Shared strings
+// and worksheet rows are streamed token by token so the cell bound limits what
+// is held, not only what is drawn.
 type (
 	xWorkbook struct {
 		Sheets []struct {
@@ -140,20 +146,12 @@ type (
 		T string `xml:"t"`
 		R []xRun `xml:"r"`
 	}
-	xShared struct {
-		SI []xString `xml:"si"`
-	}
-	xSheet struct {
-		Rows []struct {
-			R int `xml:"r,attr"`
-			C []struct {
-				Ref string  `xml:"r,attr"`
-				T   string  `xml:"t,attr"`
-				F   string  `xml:"f"`
-				V   string  `xml:"v"`
-				IS  xString `xml:"is"`
-			} `xml:"c"`
-		} `xml:"sheetData>row"`
+	xCell struct {
+		Ref string  `xml:"r,attr"`
+		T   string  `xml:"t,attr"`
+		F   string  `xml:"f"`
+		V   string  `xml:"v"`
+		IS  xString `xml:"is"`
 	}
 )
 
@@ -168,48 +166,113 @@ func (s xString) text() string {
 	return b.String()
 }
 
+// xlsx is an opened XLSX package whose parts are read at most limit bytes.
+type xlsx struct {
+	parts map[string]*zip.File
+	limit int64
+}
+
+func (x xlsx) open(name string, need bool) (io.ReadCloser, error) {
+	f, ok := x.parts[name]
+	if !ok {
+		if need {
+			return nil, herr.Newf(reasonBadSheet, "the package has no %s", name)
+		}
+		return nil, nil
+	}
+	if f.UncompressedSize64 > uint64(x.limit) {
+		return nil, herr.Newf(reasonBadSheet, "%s is over %d bytes", name, x.limit)
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, herr.Newf(reasonBadSheet, "%s: %v", name, err)
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(rc, x.limit), rc}, nil
+}
+
+func (x xlsx) decode(name string, v any) error {
+	rc, err := x.open(name, true)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	if err := xml.NewDecoder(rc).Decode(v); err != nil {
+		return herr.Newf(reasonBadSheet, "%s: %v", name, err)
+	}
+	return nil
+}
+
+// each calls fn on every element named local under the decoder, stopping
+// when fn answers false or ctx ends; fn decodes or skips the element.
+func each(ctx context.Context, name string, dec *xml.Decoder, local string, fn func(xml.StartElement) (bool, error)) error {
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return herr.Newf(reasonBadSheet, "%s: %v", name, err)
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != local {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return context.Cause(ctx)
+		}
+		more, err := fn(se)
+		if err != nil {
+			return herr.Newf(reasonBadSheet, "%s: %v", name, err)
+		}
+		if !more {
+			return nil
+		}
+	}
+}
+
+// shared reads at most n shared strings; a cell naming one past them is drawn
+// empty and marks the grid cut.
+func (x xlsx) shared(ctx context.Context, n int) ([]string, error) {
+	const name = "xl/sharedStrings.xml"
+	rc, err := x.open(name, false)
+	if rc == nil || err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	var out []string
+	dec := xml.NewDecoder(rc)
+	err = each(ctx, name, dec, "si", func(se xml.StartElement) (bool, error) {
+		var s xString
+		if err := dec.DecodeElement(&s, &se); err != nil {
+			return false, err
+		}
+		out = append(out, s.text())
+		return len(out) < n, nil
+	})
+	return out, err
+}
+
 // readXLSX reads the worksheet names of the workbook data and the saved
-// values of worksheet index into g; each part is read at most limit bytes.
-func readXLSX(data []byte, index int, limit int64, g *grid) ([]string, error) {
+// values of worksheet index into g; each part is read at most limit bytes and
+// reading stops when g is full or ctx ends.
+func readXLSX(ctx context.Context, data []byte, index int, limit int64, g *grid) ([]string, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, herr.Newf(reasonBadSheet, "not an XLSX package: %v", err)
 	}
-	parts := map[string]*zip.File{}
+	x := xlsx{parts: map[string]*zip.File{}, limit: limit}
 	for _, f := range zr.File {
-		parts[f.Name] = f
-	}
-	part := func(name string, v any, need bool) error {
-		f, ok := parts[name]
-		if !ok {
-			if need {
-				return herr.Newf(reasonBadSheet, "the package has no %s", name)
-			}
-			return nil
-		}
-		if f.UncompressedSize64 > uint64(limit) {
-			return herr.Newf(reasonBadSheet, "%s is over %d bytes", name, limit)
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return herr.Newf(reasonBadSheet, "%s: %v", name, err)
-		}
-		defer rc.Close()
-		if err := xml.NewDecoder(io.LimitReader(rc, limit)).Decode(v); err != nil {
-			return herr.Newf(reasonBadSheet, "%s: %v", name, err)
-		}
-		return nil
+		x.parts[f.Name] = f
 	}
 	var wb xWorkbook
 	var rels xRels
-	var shared xShared
-	if err := part("xl/workbook.xml", &wb, true); err != nil {
+	if err := x.decode("xl/workbook.xml", &wb); err != nil {
 		return nil, err
 	}
-	if err := part("xl/_rels/workbook.xml.rels", &rels, true); err != nil {
-		return nil, err
-	}
-	if err := part("xl/sharedStrings.xml", &shared, false); err != nil {
+	if err := x.decode("xl/_rels/workbook.xml.rels", &rels); err != nil {
 		return nil, err
 	}
 	names := make([]string, len(wb.Sheets))
@@ -230,21 +293,80 @@ func readXLSX(data []byte, index int, limit int64, g *grid) ([]string, error) {
 	} else {
 		target = path.Clean("xl/" + target)
 	}
-	var ws xSheet
-	if err := part(target, &ws, true); err != nil {
+	shared, err := x.shared(ctx, g.cells)
+	if err != nil {
 		return names, err
 	}
+	rc, err := x.open(target, true)
+	if err != nil {
+		return names, err
+	}
+	defer rc.Close()
+	dec := xml.NewDecoder(rc)
 	next := 1
-	for _, r := range ws.Rows {
-		// Empty rows between stored ones are drawn, so row numbers hold.
-		for ; r.R > next; next++ {
-			if !g.add(nil) {
-				return names, nil
+	err = each(ctx, target, dec, "row", func(se xml.StartElement) (bool, error) {
+		if g.used >= g.cells {
+			// The cell budget is spent: the rest of the sheet is not read.
+			g.cut = true
+			return false, nil
+		}
+		r := 0
+		for _, a := range se.Attr {
+			if a.Name.Local == "r" {
+				r, _ = strconv.Atoi(a.Value)
 			}
 		}
-		var row []cell
-		for i, c := range r.C {
+		// Empty rows between stored ones are drawn, so row numbers hold.
+		for ; r > next; next++ {
+			if !g.add(nil) {
+				return false, nil
+			}
+		}
+		next++
+		row, err := g.row(dec, shared)
+		if err != nil {
+			return false, err
+		}
+		return g.add(row), nil
+	})
+	return names, err
+}
+
+// row reads the cells of the row element dec is in, holding at most the
+// cells g has left; the rest are skipped unread.
+func (g *grid) row(dec *xml.Decoder, shared []string) ([]cell, error) {
+	var row []cell
+	held, i := 0, 0
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.EndElement:
+			if t.Name.Local == "row" {
+				return row, nil
+			}
+		case xml.StartElement:
+			if t.Name.Local != "c" {
+				if err := dec.Skip(); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if g.used+held >= g.cells {
+				g.cut = true
+				if err := dec.Skip(); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			var c xCell
+			if err := dec.DecodeElement(&c, &t); err != nil {
+				return nil, err
+			}
 			col := column(c.Ref, i)
+			i++
 			if col >= maxCols {
 				g.cut = true
 				continue
@@ -255,8 +377,13 @@ func readXLSX(data []byte, index int, limit int64, g *grid) ([]string, error) {
 			v := c.V
 			switch c.T {
 			case "s":
-				if n, err := strconv.Atoi(c.V); err == nil && n >= 0 && n < len(shared.SI) {
-					v = shared.SI[n].text()
+				v = ""
+				if n, err := strconv.Atoi(c.V); err == nil && n >= 0 {
+					if n < len(shared) {
+						v = shared[n]
+					} else {
+						g.cut = true
+					}
 				}
 			case "inlineStr":
 				v = c.IS.text()
@@ -264,13 +391,9 @@ func readXLSX(data []byte, index int, limit int64, g *grid) ([]string, error) {
 				v = map[string]string{"1": "TRUE", "0": "FALSE"}[c.V]
 			}
 			row[col] = cell{Value: v, Formula: c.F}
+			held++
 		}
-		if !g.add(row) {
-			return names, nil
-		}
-		next++
 	}
-	return names, nil
 }
 
 // column is the 0-based column of the cell reference ref ("C7" is 2); a cell

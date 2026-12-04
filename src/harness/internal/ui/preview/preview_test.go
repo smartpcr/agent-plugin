@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 )
 
@@ -53,6 +55,9 @@ type fakeOffice struct {
 	st   office.Status
 	pdf  string
 	srcs []office.Source
+	// before runs between resolving the source and opening it.
+	before func()
+	pdfs   int
 }
 
 func (f *fakeOffice) Status() office.Status { return f.st }
@@ -62,11 +67,20 @@ func (f *fakeOffice) PDF(ctx context.Context, src office.Source) (office.Result,
 		return nil, errors.New("office/unavailable")
 	}
 	f.srcs = append(f.srcs, src)
-	rc, _, err := src.Open(ctx)
+	if f.before != nil {
+		f.before()
+	}
+	rc, ver, err := src.Open(ctx)
 	if err != nil {
 		return nil, err
 	}
 	_ = rc.Close()
+	// As media/office/core: bytes whose version is not the resolved one are
+	// refused, never converted (nor cached) under the old version.
+	if !src.Version.IsZero() && !ver.Same(src.Version) {
+		return nil, herr.Newf(office.ReasonSourceChanged, "changed after it was resolved")
+	}
+	f.pdfs++
 	return result{f.pdf}, nil
 }
 
@@ -202,6 +216,8 @@ func fixtures(t *testing.T) string {
 	return root
 }
 
+var stampRE = regexp.MustCompile(`v=[0-9a-f]{12}`)
+
 func show(p string, extra ...string) string {
 	v := url.Values{"path": {p}}
 	for i := 0; i+1 < len(extra); i += 2 {
@@ -237,7 +253,8 @@ func TestPreviewGoldenPerKind(t *testing.T) {
 			if err := kit.Lint(body); err != nil {
 				t.Errorf("lint: %v", err)
 			}
-			golden.Assert(t, "kind/"+c.name, body)
+			// An image's address carries its file's version, which holds the mtime.
+			golden.Assert(t, "kind/"+c.name, stampRE.ReplaceAllString(body, "v=STAMP"))
 		})
 	}
 }
@@ -280,6 +297,27 @@ func TestOfficeAvailableConverts(t *testing.T) {
 	}
 	if resp, _ := get(t, srv, "/sessions/s1/preview/pdf?path=notes.txt"); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("pdf of text = %d", resp.StatusCode)
+	}
+}
+
+// A document replaced between the route's Stat and the service's Open is
+// refused as office/source-changed: the new bytes carry their own version, so
+// they are never converted or cached under the version first resolved.
+func TestOfficeReplacedBeforeOpenIsRefused(t *testing.T) {
+	root := fixtures(t)
+	off := &fakeOffice{st: office.Status{State: office.StateAvailable}, pdf: "%PDF-stale"}
+	off.before = func() {
+		if err := os.WriteFile(filepath.Join(root, "letter.docx"), []byte("PK\x03\x04a different, longer document"), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+	srv := serve(t, deps(root, off))
+	resp, body := get(t, srv, "/sessions/s1/preview/pdf?path=letter.docx", "Accept", "application/json")
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, `"reason":"office/source-changed"`) {
+		t.Fatalf("pdf = %d %s", resp.StatusCode, body)
+	}
+	if off.pdfs != 0 || len(off.srcs) != 1 || off.srcs[0].Version.IsZero() {
+		t.Fatalf("converted %d of %+v", off.pdfs, off.srcs)
 	}
 }
 
