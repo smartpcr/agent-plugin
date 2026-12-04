@@ -61,6 +61,10 @@ type Attachments interface {
 	Save(ctx context.Context, id session.ID, name string, r io.Reader) (Attachment, error)
 	// Open is upload ref of session id: its name and its bytes.
 	Open(ctx context.Context, id session.ID, ref string) (string, io.ReadCloser, error)
+	// Images reads refs as session id's uploads, in order: each must be one
+	// it uploaded (else not found), and each image among them is answered as
+	// the image a message carries; any other file is not.
+	Images(ctx context.Context, id session.ID, refs []string) ([]vocab.Image, error)
 }
 
 // FileSource is the candidates of completions/file: the session workspace's
@@ -83,10 +87,13 @@ func InboxQueue() Queue { return inboxQueue{} }
 // sent: an admitted prompt clears the draft that carried its request id at the
 // revision it posted (0 when it posted none), so the next draft mints a new id
 // and text saved after that revision is kept; each uploaded file is listed on
-// the draft by reference.
+// the draft by reference. Staged is what the draft carrying requestID at rev
+// lists, none when the stored draft is another: the uploads a send at that
+// revision takes with it.
 type Drafts interface {
 	Sent(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) error
 	Attached(ctx context.Context, who access.Principal, id session.ID, ref, name string) error
+	Staged(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) ([]Attachment, error)
 }
 
 type inboxQueue struct{}
@@ -662,7 +669,11 @@ func (h *handlers) prompt(rq *web.Request) web.Response {
 	if f.Continue == 1 {
 		r, err = cmds.Continue(rq.Context(), conversation.ContinueRequest{Session: sessionOf(rq), RequestID: f.RequestID, By: by})
 	} else {
-		r, err = cmds.Prompt(rq.Context(), conversation.PromptRequest{Session: sessionOf(rq), RequestID: f.RequestID, Text: f.Text, Steer: f.Steer, By: by})
+		text, images, abad := h.admit(rq, f)
+		if abad != nil {
+			return abad
+		}
+		r, err = cmds.Prompt(rq.Context(), conversation.PromptRequest{Session: sessionOf(rq), RequestID: f.RequestID, Text: text, Images: images, Steer: f.Steer, By: by})
 	}
 	if err != nil {
 		return h.fail(rq, err)

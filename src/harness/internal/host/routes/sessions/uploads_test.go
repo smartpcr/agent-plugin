@@ -10,13 +10,16 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
@@ -27,8 +30,9 @@ import (
 
 const uploadOrigin = "http://dsh.test"
 
-// uploadRig is session s1's routes over a real attachment store.
-func uploadRig(t *testing.T) (*web.Routes, *attachments.Store, *recordingDrafts) {
+// uploadRig is session s1's routes over a real attachment store, its prompts
+// recorded.
+func uploadRig(t *testing.T) (*web.Routes, *attachments.Store, *recordingDrafts, *promptCommands) {
 	t.Helper()
 	r := root(t)
 	st, _ := seed(t, r, "reply")
@@ -39,13 +43,17 @@ func uploadRig(t *testing.T) (*web.Routes, *attachments.Store, *recordingDrafts)
 	as := must(attachments.New(must(blob.New(l)), attachments.Config{MaxFileBytes: 1 << 20}))
 	owners := must(sessions.OpenOwners(bg, st))
 	drafts := &recordingDrafts{}
+	cmds := &promptCommands{}
 	q := query.New(st)
 	d := sessions.Deps{
+		Commands:    func() (conversation.Commands, bool) { return cmds, true },
 		Query:       func() (*query.Service, bool) { return q, true },
 		Attachments: func() (sessions.Attachments, bool) { return sessions.StoreAttachments(as, owners), true },
 		Drafts:      func() (sessions.Drafts, bool) { return drafts, true },
 	}
-	return table(t, r, d, access.Stores{Sessions: q}, func() string { return uploadOrigin }), as, drafts
+	routes := table(t, r, d, access.Stores{Sessions: q}, func() string { return uploadOrigin })
+	routes.SetActivator(sessions.Activator(d))
+	return routes, as, drafts, cmds
 }
 
 type file struct {
@@ -99,7 +107,7 @@ func pngOf(t *testing.T, w, h int) []byte {
 //
 //dsh:test DH-T-UICORE-14
 func TestUploadOneChipPerFileThroughAdmission(t *testing.T) {
-	routes, _, drafts := uploadRig(t)
+	routes, _, drafts, _ := uploadRig(t)
 	text := bytes.Repeat([]byte("plan "), 200)
 	rec := postUpload(routes, []file{{"plan.txt", text}, {"dot.png", pngOf(t, 4, 4)}}, false)
 	if rec.Code != http.StatusOK {
@@ -174,14 +182,101 @@ func TestAttachmentRefsAreScopedToTheUploadingSession(t *testing.T) {
 	}
 }
 
-// recordingDrafts records the refs Attached lists.
+// recordingDrafts records the refs Attached lists and the sends Sent clears;
+// Staged answers staged for the draft at stagedID and stagedRev.
 type recordingDrafts struct {
-	mu   sync.Mutex
-	refs []string
+	mu        sync.Mutex
+	refs      []string
+	sent      []string
+	staged    []sessions.Attachment
+	stagedID  string
+	stagedRev uint64
 }
 
-func (*recordingDrafts) Sent(context.Context, access.Principal, session.ID, string, uint64) error {
+func (d *recordingDrafts) Sent(_ context.Context, _ access.Principal, _ session.ID, requestID string, _ uint64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.sent = append(d.sent, requestID)
 	return nil
+}
+
+func (d *recordingDrafts) Staged(_ context.Context, _ access.Principal, _ session.ID, requestID string, rev uint64) ([]sessions.Attachment, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if requestID != d.stagedID || rev != d.stagedRev {
+		return nil, nil
+	}
+	return d.staged, nil
+}
+
+// promptCommands records each admitted prompt.
+type promptCommands struct {
+	conversation.Commands
+	mu  sync.Mutex
+	got []conversation.PromptRequest
+}
+
+func (c *promptCommands) Prompt(_ context.Context, r conversation.PromptRequest) (conversation.Receipt, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.got = append(c.got, r)
+	return conversation.Receipt{Session: r.Session, Message: r.RequestID, Seq: 1}, nil
+}
+
+func postPrompt(routes *web.Routes, fields url.Values) *httptest.ResponseRecorder {
+	fields.Set(web.TokenField, "form-p1")
+	req := httptest.NewRequest(http.MethodPost, "/sessions/s1/prompt", strings.NewReader(fields.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", uploadOrigin)
+	req.Header.Set("Accept", "application/json")
+	rec := httptest.NewRecorder()
+	routes.ServeHTTP(rec, req)
+	return rec
+}
+
+// A send carries its attachments: an image chip in the text goes as an image
+// of the message, an upload listed on the draft at the sent revision (a form
+// without script writes no chip) goes too, a file as its token; only then is
+// the draft cleared. A ref the session never uploaded refuses the send and
+// leaves the draft alone.
+//
+//dsh:test DH-T-UICHAT-2
+func TestPromptCarriesItsAttachments(t *testing.T) {
+	routes, _, drafts, cmds := uploadRig(t)
+	rec := postUpload(routes, []file{{"dot.png", pngOf(t, 4, 4)}, {"plan.txt", []byte("the plan")}, {"b.png", pngOf(t, 2, 2)}}, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	var up struct{ Attachments []sessions.Attachment }
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil {
+		t.Fatal(err)
+	}
+	dot, plan, b := up.Attachments[0], up.Attachments[1], up.Attachments[2]
+	drafts.stagedID, drafts.stagedRev = "r1", 4
+	drafts.staged = []sessions.Attachment{dot, plan, b}
+	text := "look [dot.png](dsh-attachment:" + dot.Ref + ")"
+	if rec := postPrompt(routes, url.Values{"requestId": {"r1"}, "rev": {"4"}, "text": {text}}); rec.Code != http.StatusOK {
+		t.Fatalf("prompt: %d %s", rec.Code, rec.Body)
+	}
+	got := cmds.got[0]
+	wantText := text + "\n[plan.txt](dsh-attachment:" + plan.Ref + ")"
+	if got.Text != wantText || len(got.Images) != 2 || got.Images[0] != (vocab.Image{MediaType: "image/png", Ref: dot.Ref}) || got.Images[1].Ref != b.Ref {
+		t.Fatalf("sent %q with %+v, want %q with dot.png and b.png", got.Text, got.Images, wantText)
+	}
+	if len(drafts.sent) != 1 {
+		t.Fatalf("draft cleared %d times, want once", len(drafts.sent))
+	}
+	// Another revision's staged uploads are not this send's.
+	if rec := postPrompt(routes, url.Values{"requestId": {"r1"}, "rev": {"5"}, "text": {"hi"}}); rec.Code != http.StatusOK || cmds.got[1].Text != "hi" || len(cmds.got[1].Images) != 0 {
+		t.Fatalf("send at another revision: %d, %+v", rec.Code, cmds.got[1])
+	}
+	foreign := "[x](dsh-attachment:file:" + strings.Repeat("0", 64) + ")"
+	if rec := postPrompt(routes, url.Values{"requestId": {"r2"}, "rev": {"1"}, "text": {foreign}}); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown ref: %d %s, want 422", rec.Code, rec.Body)
+	}
+	if len(cmds.got) != 2 || len(drafts.sent) != 2 {
+		t.Fatalf("a refused send was admitted (%d) or cleared its draft (%d)", len(cmds.got), len(drafts.sent))
+	}
 }
 
 func (d *recordingDrafts) Attached(_ context.Context, _ access.Principal, _ session.ID, ref, _ string) error {

@@ -84,6 +84,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		},
 		Runtime: func() (*llm.Runtime, bool) { return llm.RuntimeKey.Lookup(ctx) },
 		Agents:  func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
+		Sessions: func() (modelpicker.Reader, bool) {
+			sv, ok := session.Key.Lookup(ctx)
+			if !ok || sv == nil {
+				return nil, false
+			}
+			return sv, true
+		},
 	})...); err != nil {
 		return err
 	}
@@ -127,6 +134,20 @@ func (h Hook) Sent(ctx context.Context, who access.Principal, id session.ID, req
 func (h Hook) Attached(ctx context.Context, who access.Principal, id session.ID, ref, name string) error {
 	_, err := h.S.Attach(ctx, who, id, Attachment{Ref: ref, Name: name})
 	return err
+}
+
+// Staged is what the draft carrying requestID at rev lists; none when the
+// stored draft is another.
+func (h Hook) Staged(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) ([]sessions.Attachment, error) {
+	d, err := h.S.Get(ctx, who, id)
+	if err != nil || d.RequestID != requestID || d.Rev != rev {
+		return nil, err
+	}
+	out := make([]sessions.Attachment, 0, len(d.Attachments))
+	for _, a := range d.Attachments {
+		out = append(out, sessions.Attachment{Ref: a.Ref, Name: a.Name})
+	}
+	return out, nil
 }
 
 // waitingWindow is the page size Running reads the log in, backwards from its

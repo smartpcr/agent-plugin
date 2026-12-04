@@ -551,6 +551,77 @@ func TestComposerChipsInTheLexicalIsland(t *testing.T) {
 	}
 }
 
+// A draft's chips come back from its text on a reload: a command picked as the
+// first word and an attachment's chip. Deleting the attachment's chip takes the
+// upload off the draft, so the next reload lists it no more, and the command
+// chip stays one token while the text after it is edited (DH-D-UICHAT-2).
+func TestComposerChipsAfterAReload(t *testing.T) {
+	store := composer.NewMemory()
+	who := access.OwnerPrincipal()
+	if err := (composer.Hook{S: store}).Attached(context.Background(), who, "s1", "att-a.txt", "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := store.Get(context.Background(), who, "s1")
+	if _, err := store.Save(context.Background(), who, "s1", "/review [a.txt](dsh-attachment:att-a.txt) more", d.Rev, d.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := composerPageWith(t, store, true)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	eval := func(js string) bool {
+		t.Helper()
+		ok, err := scenario.Eval[bool](b, js)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	holds := func(what, js string) {
+		t.Helper()
+		if !within(t, 10*time.Second, func() bool { return eval(js) }) {
+			v, _ := scenario.Eval[string](b, `[...document.querySelectorAll('#composer-editor [data-chip]')].map((c) => c.dataset.chip).join(',') + ' | ' + document.querySelector('#composer-text').value`)
+			t.Fatalf("%s: the composer holds %q", what, v)
+		}
+	}
+	open := func() {
+		t.Helper()
+		if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.WaitVisible(`dsh-composer[data-ready="yes"] #composer-editor[contenteditable="true"]`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chips := func(want ...string) string {
+		return `(() => { const c = [...document.querySelectorAll('#composer-editor [data-chip]')].map((c) => c.dataset.chip); return JSON.stringify(c) === '["` + strings.Join(want, `","`) + `"]'; })()`
+	}
+	open()
+	holds("restored", chips("/review", "[a.txt](dsh-attachment:att-a.txt)"))
+	// The caret at the end: five Backspaces take " more", the sixth the chip.
+	eval(`(() => { const e = document.querySelector('#composer-editor'); e.focus(); const s = getSelection(); s.selectAllChildren(e); s.collapseToEnd(); return true; })()`)
+	for range 6 {
+		if err := b.PressChord("Backspace"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holds("chip deleted", `document.querySelector('#composer-text').value === '/review ' && !document.querySelector('#composer-attachments li')`)
+	if !within(t, 15*time.Second, func() bool {
+		d, _ = store.Get(context.Background(), who, "s1")
+		return d.Text == "/review " && len(d.Attachments) == 0
+	}) {
+		t.Fatalf("stored draft %+v, want the text without the chip and no attachment", d)
+	}
+	open()
+	holds("reloaded", chips("/review")+` && !document.querySelector('#composer-attachments li')`)
+	eval(`(() => { const e = document.querySelector('#composer-editor'); e.focus(); const s = getSelection(); s.selectAllChildren(e); s.collapseToEnd(); return true; })()`)
+	if err := b.SendKeys("#composer-editor", "now"); err != nil {
+		t.Fatal(err)
+	}
+	holds("edited after the command", chips("/review")+` && document.querySelector('#composer-text').value === '/review now'`)
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The composer's <dsh-upload> in a real Chromium (DH-D-UICORE-8,
 // DH-T-UICORE-14 browser half): on a draft with no attachments, a file pasted
 // in the message is posted to session.upload with the form token while Send

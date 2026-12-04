@@ -8,6 +8,8 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 )
@@ -67,31 +69,58 @@ func (h *handlers) completionMenu(rq *web.Request, trigger rune) web.Response {
 	return answerJSON(out)
 }
 
+// CommandList is the registered commands (human/command.Registry.List) visible
+// to a session: its live agent's scope, else the global layer; false while no
+// command registry is mounted.
+type CommandList func(sid session.ID) ([]command.Command, bool)
+
 // CompletionSources are the host's "/" and "@" sources over the session
-// routes' own backends, each looked up when asked: the skills a user may
-// invoke (Commands), the files under the session's working directory (Files)
-// and the other sessions the principal may list (Sessions; the session's own
-// subagents under Subagents).
-func CompletionSources(skills func() (SkillSource, bool), files func() (FileSource, bool), q func() (*query.Service, bool)) []complete.Source {
-	return []complete.Source{skillSource{skills}, fileSource{files}, sessionSource{q}}
+// routes' own backends, each looked up when asked: the registered commands and
+// the skills a user may invoke (Commands), the files under the session's
+// working directory (Files) and the other sessions the principal may list
+// (Sessions; the session's own subagents under Subagents).
+func CompletionSources(commands CommandList, skills func() (SkillSource, bool), files func() (FileSource, bool), q func() (*query.Service, bool)) []complete.Source {
+	return []complete.Source{slashSource{commands, skills}, fileSource{files}, sessionSource{q}}
 }
 
-type skillSource struct{ get func() (SkillSource, bool) }
+// slashSource is the "/" menu: the registered commands, then the skills a user
+// may invoke under names no command takes, ranked together. It fails only when
+// neither catalogue answers; an owner-only command is offered to the owner only.
+type slashSource struct {
+	commands CommandList
+	skills   func() (SkillSource, bool)
+}
 
-func (skillSource) Trigger() rune { return complete.Command }
-func (skillSource) Group() string { return complete.GroupCommands }
-func (s skillSource) Candidates(ctx context.Context, q complete.Query) ([]complete.Candidate, error) {
-	src, ok := s.get()
-	if !ok || src == nil {
-		return nil, errors.New("routes/sessions: no skill catalogue")
+func (slashSource) Trigger() rune { return complete.Command }
+func (slashSource) Group() string { return complete.GroupCommands }
+func (s slashSource) Candidates(ctx context.Context, q complete.Query) ([]complete.Candidate, error) {
+	var all []complete.Candidate
+	taken := map[string]bool{}
+	var cmds []command.Command
+	haveCmds := false
+	if s.commands != nil {
+		cmds, haveCmds = s.commands(q.Session)
 	}
-	found, err := src.Skills(ctx, q.Session, "")
-	if err != nil {
-		return nil, err
+	for _, c := range cmds {
+		if c.OwnerOnly && !q.Principal.IsOwner() {
+			continue
+		}
+		taken[c.Name] = true
+		all = append(all, complete.Candidate{Kind: complete.KindCommand, Token: "/" + c.Name, Label: c.Name, Detail: c.Summary})
 	}
-	all := make([]complete.Candidate, 0, len(found))
-	for _, c := range found {
-		all = append(all, complete.Candidate{Kind: complete.KindSkill, Token: "/" + c.Name, Label: c.Name, Detail: string(c.Source)})
+	src, ok := s.skills()
+	if ok && src != nil {
+		found, err := src.Skills(ctx, q.Session, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range found {
+			if !taken[c.Name] {
+				all = append(all, complete.Candidate{Kind: complete.KindSkill, Token: "/" + c.Name, Label: c.Name, Detail: string(c.Source)})
+			}
+		}
+	} else if !haveCmds {
+		return nil, errors.New("routes/sessions: no command registry and no skill catalogue")
 	}
 	return complete.Rank(all, strings.TrimPrefix(q.Text, "/"), func(c complete.Candidate) string { return c.Label }), nil
 }
@@ -132,24 +161,48 @@ func (s sessionSource) Candidates(ctx context.Context, q complete.Query) ([]comp
 	if !ok || svc == nil {
 		return nil, errors.New("routes/sessions: no session query")
 	}
-	p, err := svc.List(ctx, query.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
 	var all []complete.Candidate
-	for _, e := range p.Entries {
-		if e.ID == q.Session || !q.Sessions.Allows(string(e.ID)) {
-			continue
+	needle := strings.ToLower(q.Text)
+	o := query.ListOptions{Limit: query.MaxLimit}
+	// Page newest first until enough rows match, the listing ends or the
+	// registry's deadline (ctx) cuts it: an older match is still offered when
+	// the newer sessions do not match or may not be listed.
+	for pages := 0; pages < maxSessionPages && len(all) < maxSessionMatches; pages++ {
+		p, err := svc.List(ctx, o)
+		if err != nil {
+			if len(all) > 0 && ctx.Err() != nil {
+				break
+			}
+			return nil, err
 		}
-		label := sessionLabel(e.Summary.Preview, string(e.ID))
-		c := complete.Candidate{Kind: complete.KindSession, Token: SessionLink(label, string(e.ID)), Label: label, Detail: string(e.ID)}
-		if e.Header.Origin == "subagent" && e.Header.Creator == string(q.Session) {
-			c.Kind, c.Group = complete.KindSubagent, complete.GroupSubagents
+		for _, e := range p.Entries {
+			if e.ID == q.Session || !q.Sessions.Allows(string(e.ID)) {
+				continue
+			}
+			label := sessionLabel(e.Summary.Preview, string(e.ID))
+			if needle != "" && !strings.Contains(strings.ToLower(label+" "+string(e.ID)), needle) {
+				continue
+			}
+			c := complete.Candidate{Kind: complete.KindSession, Token: SessionLink(label, string(e.ID)), Label: label, Detail: string(e.ID)}
+			if e.Header.Origin == "subagent" && e.Header.Creator == string(q.Session) {
+				c.Kind, c.Group = complete.KindSubagent, complete.GroupSubagents
+			}
+			all = append(all, c)
 		}
-		all = append(all, c)
+		if p.Next == "" {
+			break
+		}
+		o.Cursor = p.Next
 	}
 	return complete.Rank(all, q.Text, func(c complete.Candidate) string { return c.Label + " " + c.Detail }), nil
 }
+
+// A session mention search reads at most maxSessionPages pages of
+// query.MaxLimit and stops once maxSessionMatches sessions match.
+const (
+	maxSessionPages   = 50
+	maxSessionMatches = 100
+)
 
 // maxSessionLabel bounds a session mention's label, in runes.
 const maxSessionLabel = 40

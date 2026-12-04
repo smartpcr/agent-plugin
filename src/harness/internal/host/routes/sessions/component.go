@@ -9,8 +9,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
@@ -121,7 +123,25 @@ func TreeSources(ctx *cordis.Context) []complete.Source {
 		}
 		return WorkspaceFiles(st), true
 	}
-	return CompletionSources(treeSkills(ctx), files, t.query)
+	return CompletionSources(TreeCommands(ctx), treeSkills(ctx), files, t.query)
+}
+
+// TreeCommands lists the commands of ctx's tree's registry (command.Key) at
+// the session's live agent's scope, or the global layer when none is live.
+func TreeCommands(ctx *cordis.Context) CommandList {
+	return func(sid session.ID) ([]command.Command, bool) {
+		reg, ok := command.Key.Lookup(ctx)
+		if !ok || reg == nil {
+			return nil, false
+		}
+		k := scope.Key{}
+		if agents, ok := agent.Agents.Lookup(ctx); ok && agents != nil {
+			if a, ok := agents.Get(sid); ok {
+				k = a.ScopeKey()
+			}
+		}
+		return reg.List(k), true
+	}
 }
 
 // tree reads the services of the component's tree on each request; the

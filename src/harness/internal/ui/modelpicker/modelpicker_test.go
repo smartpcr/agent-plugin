@@ -1,13 +1,17 @@
 package modelpicker_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker"
 )
@@ -82,5 +86,40 @@ func TestPicker(t *testing.T) {
 	}
 	if !p.Missing || p.Chosen != "" || !strings.Contains(h.String(), `<option value="" selected>Select model</option>`) {
 		t.Fatalf("missing: %+v %s", p, h)
+	}
+}
+
+// A session with no live agent (a host restarted since) shows the choice its
+// log holds, effort included, not the catalogue's default; a session that
+// chose nothing shows none.
+func TestPickerReadsADormantSessionsChoice(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	defer root.Dispose()
+	svc := session.NewService(root, memstore.New(), session.Config{})
+	for _, id := range []session.ID{"chose", "fresh"} {
+		h, err := svc.Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: string(id)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == "chose" {
+			m, err := agent.OpenModel(ctx, h, agent.ModelOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Select(ctx, agent.ModelSelection{Route: "claude-code", Model: "sonnet", Controls: vocab.Controls{Effort: "high"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := h.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := modelpicker.Build(catalogue(t), levels, modelpicker.Stored(ctx, svc, "chose"), "")
+	if p.Chosen != "cc/sonnet" || p.Effort != "high" || !p.Groups[1].Options[0].Current {
+		t.Fatalf("dormant session's picker %+v, want cc/sonnet at high effort", p)
+	}
+	if sel := modelpicker.Stored(ctx, svc, "fresh"); sel.Route != "" {
+		t.Fatalf("a session that chose nothing reads %+v", sel)
 	}
 }

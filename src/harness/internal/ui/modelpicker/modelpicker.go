@@ -8,6 +8,7 @@ package modelpicker
 
 import (
 	"context"
+	"errors"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 )
@@ -127,11 +129,19 @@ func HTML(env ui.Req, p Picker) (ui.SafeHTML, error) { return formView.HTML(env,
 
 // Deps are what the picker reads on each request; a nil or missing one draws
 // a picker without it (no catalogue: no models; no runtime: no efforts; no
-// live agent: nothing marked current).
+// live agent and no session service: nothing marked current).
 type Deps struct {
 	Catalogue func() (*llm.Catalogue, bool)
 	Runtime   func() (*llm.Runtime, bool)
 	Agents    func() (agent.Registry, bool)
+	// Sessions reads a session with no live agent, so the picker marks the
+	// selection its log holds rather than the catalogue's default.
+	Sessions func() (Reader, bool)
+}
+
+// Reader opens a stored session read-only (session.Service.OpenRead).
+type Reader interface {
+	OpenRead(ctx context.Context, id session.ID) (session.ReadSession, func(), error)
 }
 
 // Routes are model.picker: GET /sessions/{sid}/model, ?model= choosing the
@@ -141,7 +151,7 @@ func Routes(d Deps) []web.Route {
 		Access: access.On(access.Session("sid")), Handle: func(rq *web.Request) web.Response {
 			id := session.ID(rq.Session("sid"))
 			u := rq.URL()
-			p := Build(lookup(d.Catalogue), efforts(lookup(d.Runtime)), current(rq.Context(), lookup(d.Agents), id), u.Query().Get("model"))
+			p := Build(lookup(d.Catalogue), efforts(lookup(d.Runtime)), current(rq.Context(), lookup(d.Agents), lookup(d.Sessions), id), u.Query().Get("model"))
 			p.Session, p.Token = id, rq.Peer().FormToken()
 			return web.View(formView, p)
 		}}}
@@ -166,18 +176,47 @@ func efforts(rt *llm.Runtime) func(vocab.RouteID, string) []string {
 	return rt.Efforts
 }
 
-// current is the live agent's next selection, zero when there is none.
-func current(ctx context.Context, agents agent.Registry, id session.ID) agent.ModelSelection {
-	if agents == nil {
+// current is the live agent's next selection; with no live agent, the one
+// session id's log holds (Stored); zero when there is none.
+func current(ctx context.Context, agents agent.Registry, sessions Reader, id session.ID) agent.ModelSelection {
+	if agents != nil {
+		if a, ok := agents.Get(id); ok {
+			sel, _, err := agent.CurrentModel(ctx, a)
+			if err != nil {
+				return agent.ModelSelection{}
+			}
+			return sel
+		}
+	}
+	if sessions == nil {
 		return agent.ModelSelection{}
 	}
-	a, ok := agents.Get(id)
-	if !ok {
+	return Stored(ctx, sessions, id)
+}
+
+// Stored is the selection session id's next step would run with as its log
+// holds it, read without resuming it: a recorded choice not yet used, else
+// the latest request's. Zero when the log holds neither or cannot be read.
+func Stored(ctx context.Context, sessions Reader, id session.ID) agent.ModelSelection {
+	rs, release, err := sessions.OpenRead(ctx, id)
+	if err != nil {
 		return agent.ModelSelection{}
 	}
-	sel, _, err := agent.CurrentModel(ctx, a)
+	defer release()
+	m, err := agent.OpenModel(ctx, readOnly{rs}, agent.ModelOptions{})
+	if err != nil {
+		return agent.ModelSelection{}
+	}
+	sel, _, err := m.Current(ctx)
 	if err != nil {
 		return agent.ModelSelection{}
 	}
 	return sel
+}
+
+// readOnly is a stored session as the model fold's log; nothing is appended.
+type readOnly struct{ session.ReadSession }
+
+func (readOnly) Append(context.Context, event.Draft) (event.Receipt, error) {
+	return event.Receipt{}, errors.New("modelpicker: a stored session is read only")
 }

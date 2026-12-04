@@ -217,8 +217,10 @@ func (s *Store) Get(ctx context.Context, who access.Principal, id session.ID) (D
 // and answers the draft at its next revision. A save over another revision, or
 // over a draft cleared (sent) since it was read, fails with a *StaleError
 // holding what is stored now. A requestID other than "" must also be the stored
-// draft's, so a save read from a sent draft never lands in the next one.
-func (s *Store) Save(ctx context.Context, who access.Principal, id session.ID, text string, ifRev uint64, requestID string) (Draft, error) {
+// draft's, so a save read from a sent draft never lands in the next one. The
+// attachments named in detach (their chips taken out of the text) are no
+// longer listed, in the same write.
+func (s *Store) Save(ctx context.Context, who access.Principal, id session.ID, text string, ifRev uint64, requestID string, detach ...string) (Draft, error) {
 	var out Draft
 	err := s.change(ctx, who, id, func(cur Draft, ok bool) (Draft, op, error) {
 		if !ok || cur.Rev != ifRev || (requestID != "" && cur.RequestID != requestID) {
@@ -228,6 +230,7 @@ func (s *Store) Save(ctx context.Context, who access.Principal, id session.ID, t
 			return cur, keep, &StaleError{Draft: cur}
 		}
 		cur.Text = text
+		cur.Attachments = slices.DeleteFunc(cur.Attachments, func(a Attachment) bool { return slices.Contains(detach, a.Ref) })
 		cur.Rev++
 		out = cur
 		return cur, put, nil
@@ -278,9 +281,9 @@ func (s *Store) revise(ctx context.Context, who access.Principal, id session.ID,
 
 // Clear empties the draft's text once the send carrying requestID at revision
 // rev was admitted: the row is kept with a newly minted request id at the next
-// revision, its attachments released with the text: the island writes each
-// upload into the sent text as an attachment token ("[name](dsh-attachment:<ref>)",
-// ui-chat.md DH-ADR-21), so the send at the draft's own revision carried them.
+// revision, its attachments released with the text: the send at the draft's
+// own revision carried them (session.prompt admits the attachment tokens in
+// its text and the uploads this draft lists at that revision, Hook.Staged).
 // When the stored draft carries requestID
 // at a later revision (or rev is 0, unknown), it holds text saved after what
 // was sent: that text is kept and only the request id is renewed, so it is

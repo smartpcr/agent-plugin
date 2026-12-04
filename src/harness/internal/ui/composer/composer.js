@@ -248,10 +248,13 @@ export default class Composer extends HTMLElement {
     this.inflight = text;
     this.keep();
     const body = new URLSearchParams({ _token: f._token.value, text, rev: f.rev.value, requestId: f.requestId.value });
+    const gone = this.editor ? this.editor.gone(text) : [];
+    if (gone.length) body.set('detach', gone.map((li) => li.dataset.ref).join(' '));
     const done = (async () => {
       const r = await fetch(this.form.dataset.draft, { method: 'PUT', body, keepalive: leaving, credentials: 'same-origin', headers: { Accept: 'application/json' } });
       if (r.ok) {
         const d = await r.json();
+        for (const li of gone) li.remove();
         this.ghost = null;
         this.stored = text;
         this.set(d.rev, d.requestId);
@@ -316,6 +319,11 @@ export default class Composer extends HTMLElement {
 // the caret steps over it, Backspace takes it whole, and its text is what the
 // message carries.
 const CHIP = /@?\[[^\]\n]*\]\(dsh-(?:session|attachment):[^)\s]+\)|(?<=^|\s)@[^\s@[]+/g;
+// COMMAND is a command chip: "/name" (an MCP prompt "/mcp:server:prompt") as
+// the message's first word, the only place a command is read.
+const COMMAND = /^\/(?:[a-z][a-z0-9-]{0,31}|mcp:[A-Za-z0-9_-]{1,64}:[A-Za-z0-9][A-Za-z0-9_.-]{0,63})(?=\s|$)/;
+// token is the tail of an upload's attachment chip, "](dsh-attachment:<ref>)".
+const token = (li) => '](dsh-attachment:' + li.dataset.ref + ')';
 // TRIGGER is a "/" or "@" word ending at the caret.
 const TRIGGER = /(^|\s)([/@])([^\s@]*)$/;
 const MENU_DELAY = 120;
@@ -418,11 +426,17 @@ class Editor {
     host.addEventListener('keyup', this.onKeyUp, true);
     const list = host.querySelector('#composer-attachments');
     if (list) {
+      // A listed upload whose chip is in the text is the chip's: taking the
+      // chip out takes it off the draft (gone).
+      for (const li of list.querySelectorAll('li[data-ref]')) {
+        if (text.value.includes(token(li))) li.dataset.chip = 'yes';
+      }
       this.watch = new MutationObserver((rs) => {
         for (const r of rs) {
           for (const li of r.addedNodes) {
             if (li instanceof HTMLElement && li.dataset.ref) {
-              this.insert('[' + (li.textContent || li.dataset.ref).replace(/[[\]\n]/g, '') + '](dsh-attachment:' + li.dataset.ref + ')');
+              li.dataset.chip = 'yes';
+              this.insert('[' + (li.textContent || li.dataset.ref).replace(/[[\]\n]/g, '') + token(li));
             }
           }
         }
@@ -430,6 +444,13 @@ class Editor {
       this.watch.observe(list, { childList: true });
     }
     this.fill(text.value, text.value.length, true);
+  }
+
+  // gone is the listed uploads whose chip text no longer holds.
+  gone(text) {
+    const list = this.host.querySelector('#composer-attachments');
+    if (!list) return [];
+    return [...list.querySelectorAll('li[data-ref][data-chip]')].filter((li) => !text.includes(token(li)));
   }
 
   close() {
@@ -458,10 +479,16 @@ class Editor {
       value.split('\n').forEach((line, i) => {
         if (i) p.append(L.$createLineBreakNode());
         let last = 0;
-        for (const m of line.matchAll(CHIP)) {
-          if (m.index > last) p.append(L.$createTextNode(line.slice(last, m.index)));
+        const cmd = i === 0 && COMMAND.exec(line);
+        if (cmd) {
+          p.append(new this.Chip(cmd[0]).setMode('token'));
+          last = cmd[0].length;
+        }
+        for (const m of line.slice(last).matchAll(CHIP)) {
+          const at = m.index + (cmd ? cmd[0].length : 0);
+          if (at > last) p.append(L.$createTextNode(line.slice(last, at)));
           p.append(new this.Chip(m[0]).setMode('token'));
-          last = m.index + m[0].length;
+          last = at + m[0].length;
         }
         if (last < line.length) p.append(L.$createTextNode(line.slice(last)));
       });
