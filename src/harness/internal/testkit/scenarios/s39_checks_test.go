@@ -28,19 +28,19 @@ func TestNestedCheckReadsTheParentField(t *testing.T) {
 		want int // problems
 	}{
 		{"paired under the shell call", s39Recs(
-			`tool/subcall {"call_id":"c1","parent":"sh1","name":"read","arguments":{}}`,
-			`tool/subresult {"call_id":"c1","parent":"sh1","is_error":false}`,
+			`tool/nested-call {"call_id":"c1","parent":"sh1","name":"read","arguments":{}}`,
+			`tool/nested-result {"call_id":"c1","parent":"sh1","is_error":false}`,
 			`tool/result {"call_id":"sh1"}`), 0},
 		{"another parent", s39Recs(
-			`tool/subcall {"call_id":"c1","parent":"sh2","name":"read"}`,
-			`tool/subresult {"call_id":"c1","parent":"sh2"}`), 2},
-		{"no subresult", s39Recs(
-			`tool/subcall {"call_id":"c1","parent":"sh1","name":"read"}`,
+			`tool/nested-call {"call_id":"c1","parent":"sh2","name":"read"}`,
+			`tool/nested-result {"call_id":"c1","parent":"sh2"}`), 2},
+		{"no nested result", s39Recs(
+			`tool/nested-call {"call_id":"c1","parent":"sh1","name":"read"}`,
 			`tool/result {"call_id":"sh1"}`), 1},
 		{"after the shell result", s39Recs(
 			`tool/result {"call_id":"sh1"}`,
-			`tool/subcall {"call_id":"c1","parent":"sh1","name":"read"}`,
-			`tool/subresult {"call_id":"c1","parent":"sh1"}`), 2},
+			`tool/nested-call {"call_id":"c1","parent":"sh1","name":"read"}`,
+			`tool/nested-result {"call_id":"c1","parent":"sh1"}`), 2},
 	}
 	for _, c := range cases {
 		names, problems := nestedCheck(c.recs, "sh1")

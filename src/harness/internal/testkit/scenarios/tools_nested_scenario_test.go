@@ -154,7 +154,7 @@ type nestedCall struct {
 }
 
 // nestedPairs fails the scenario for each problem nestedCheck finds and returns
-// the subcalls' tool names in order.
+// the nested calls' tool names in order.
 func nestedPairs(t *testing.T, what string, recs []tools3Record, parent string) []string {
 	t.Helper()
 	names, problems := nestedCheck(recs, parent)
@@ -164,16 +164,16 @@ func nestedPairs(t *testing.T, what string, recs []tools3Record, parent string) 
 	return names
 }
 
-// nestedCheck checks every tool/subcall of recs has its tool/subresult, both
+// nestedCheck checks every tool/nested-call of recs has its tool/nested-result, both
 // parented to the shell call parent and logged before parent's tool/result, and
-// returns the subcalls' tool names in order with each problem found.
+// returns the nested calls' tool names in order with each problem found.
 func nestedCheck(recs []tools3Record, parent string) (names, problems []string) {
 	bad := func(f string, a ...any) { problems = append(problems, fmt.Sprintf(f, a...)) }
 	open := map[string]string{}
 	ended := false
 	for _, r := range recs {
 		switch r.Type {
-		case "tool/subcall", "tool/subresult":
+		case "tool/nested-call", "tool/nested-result":
 			var p nestedCall
 			if err := json.Unmarshal([]byte(r.Payload), &p); err != nil {
 				bad("decoding the %s payload at seq %d: %v", r.Type, r.Seq, err)
@@ -185,13 +185,13 @@ func nestedCheck(recs []tools3Record, parent string) (names, problems []string) 
 			if ended {
 				bad("%s at seq %d comes after the shell call's result", r.Type, r.Seq)
 			}
-			if r.Type == "tool/subcall" {
+			if r.Type == "tool/nested-call" {
 				open[p.CallID] = p.Name
 				names = append(names, p.Name)
 			} else if _, ok := open[p.CallID]; ok {
 				delete(open, p.CallID)
 			} else {
-				bad("tool/subresult at seq %d has no tool/subcall", r.Seq)
+				bad("tool/nested-result at seq %d has no tool/nested-call", r.Seq)
 			}
 		case "tool/result":
 			var p tools3ResultPayload
@@ -204,7 +204,7 @@ func nestedCheck(recs []tools3Record, parent string) (names, problems []string) 
 	}
 	ids := slices.Sorted(maps.Keys(open))
 	for _, id := range ids {
-		bad("tool/subcall %s (%s) has no tool/subresult", id, open[id])
+		bad("tool/nested-call %s (%s) has no tool/nested-result", id, open[id])
 	}
 	return names, problems
 }
@@ -222,7 +222,7 @@ func nestedCheck(recs []tools3Record, parent string) (names, problems []string) 
 // to {token} and, after the shell call has ended, a helper reuses that token.
 // When it runs with an answerer that approves (1) the outer call only, (2) no
 // answerer, (3) the nested write too, then in every run the read succeeds, each
-// nested call is a tool/subcall and tool/subresult pair parented to the shell call
+// nested call is a tool/nested-call and tool/nested-result pair parented to the shell call
 // before its result, the outside address is unreachable, the reused token is
 // refused and appends nothing, and the token is in no event; in (1) the write is
 // approval/rejected, in (2) approval/unavailable, and in both the file is
@@ -330,7 +330,7 @@ const tools4Limit = 50
 // nested pairs are logged and later attempts are refused with tools/limit (the
 // script prints "limit" for each), the second session is answered while the loop
 // runs, the outer result is tools/timeout, no process of the run remains and no
-// tool/subcall lacks its tool/subresult.
+// tool/nested-call lacks its tool/nested-result.
 //
 // Inputs: DSH_SCENARIO_TOOLS4_START starts the host on {home};
 // DSH_SCENARIO_TOOLS4_LOOP over {home} and {pids} runs the looping turn in a new

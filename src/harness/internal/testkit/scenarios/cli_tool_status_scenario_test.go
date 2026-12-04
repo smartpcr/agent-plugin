@@ -58,7 +58,7 @@ func TestScriptsSeeDocumentedToolStatuses(t *testing.T) {
 		t.Errorf("%d nested calls logged, want one per `dsh tool call` (3)", n)
 	}
 	denials := 0
-	for _, r := range s39Of(recs, "tool/subresult") {
+	for _, r := range s39Of(recs, "tool/nested-result") {
 		if strings.Contains(r.Payload, "denied") {
 			denials++
 		}
