@@ -833,20 +833,32 @@ func TestOfficeDocumentsOnWindows(t *testing.T) {
 		// runtime record, so a web host on a fresh home with nothing
 		// configured shows the engine it discovers (its first status read
 		// starts the probe, so the status is polled).
-		webHome := t.TempDir()
+		// The home is short: t.TempDir's path is too long for the control
+		// socket's address, so the host would never be reachable.
+		webHome, err := os.MkdirTemp("", "m2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(webHome) })
+		// Discovery may pick soffice.com, the console launcher beside
+		// soffice.exe; the installation is its program directory.
+		installDir := strings.ToLower(filepath.Dir(installed)) + string(filepath.Separator)
+		showsEngine := func(out string) bool {
+			return strings.Contains(strings.ToLower(out), installDir+"soffice.") && strings.Contains(out, "LibreOffice "+version)
+		}
 		web := startDshOnTerminal(t, []string{"DSH_HOME=" + webHome}, s.Bin, "--home", webHome, "web", "--port", "0", "--no-open")
 		var shown string
 		for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(2 * time.Second) {
 			st := runDsh(t, time.Minute, nil, s.Bin, "--home", webHome, "status")
 			shown = st.stdout + st.stderr
-			if found := strings.Contains(strings.ToLower(shown), strings.ToLower(installed)) && strings.Contains(shown, version); found || time.Now().After(deadline) {
+			if showsEngine(shown) || time.Now().After(deadline) {
 				break
 			}
 		}
 		if err := terminate(t, web); err != nil || !web.await(time.Minute) {
 			t.Errorf("the status web host did not stop: %v", err)
 		}
-		if !strings.Contains(strings.ToLower(shown), strings.ToLower(installed)) || !strings.Contains(shown, version) {
+		if !showsEngine(shown) {
 			t.Errorf("dsh status does not show the discovered LibreOffice %s at %s:\n%s", version, installed, shown)
 		}
 		t.Logf("evidence: status %s", strings.TrimSpace(shown))
