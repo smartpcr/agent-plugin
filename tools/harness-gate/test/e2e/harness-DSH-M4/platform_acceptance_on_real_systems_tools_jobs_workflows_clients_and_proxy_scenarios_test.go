@@ -491,15 +491,19 @@ const (
 
 // tjUnit is one product test run: a src/harness package, an optional -run
 // filter and build tags, and an optional line its verbose output must hold.
-// only, when set, is the one backend the unit runs on.
-type tjUnit struct{ pkg, run, tags, want, only string }
+// browser units drive Chrome: on the WSL backend, the pinned Chrome for Testing
+// tjWSLChrome provisions.
+type tjUnit struct {
+	pkg, run, tags, want string
+	browser              bool
+}
 
 // tjTwins maps each row to the src/harness tests of the code its //dsh:scenario
 // test drives (the decisions that test cites). DH-E-CLI-3 is `dsh tool`
 // (internal/cli/toolcmd) and the status table scripts read. DH-E-UICONV-4 is two
 // tabs of the owner posting one approval at once over a loopback host: one is
-// settled, the other answers 409 and is drawn the settled card; on the Windows
-// backend it is also two real Chrome instances on the testhook dsh web
+// settled, the other answers 409 and is drawn the settled card; and on every
+// backend two real Chrome instances on the testhook dsh web
 // (TestS73TwoBrowsersOneApproval in internal/testkit/web) pressing "Allow once"
 // on the same approval at the same instant.
 var tjTwins = map[string][]tjUnit{
@@ -514,7 +518,7 @@ var tjTwins = map[string][]tjUnit{
 	"DH-E-PTC-4":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
 	"DH-E-UICONV-4": {{pkg: "./internal/ui/interaction/", run: "^(" + tjTabs + "|" + tjSettledCard + ")$",
 		want: "--- PASS: " + tjTabs + " \n--- PASS: " + tjSettledCard + " "},
-		{pkg: "./internal/testkit/web/", run: "^" + tjTwoChrome + "$", tags: "scenario", only: "win",
+		{pkg: "./internal/testkit/web/", run: "^" + tjTwoChrome + "$", tags: "scenario", browser: true,
 			want: "--- PASS: " + tjTwoChrome + " "}},
 }
 
@@ -633,6 +637,63 @@ func tjWSLGo() (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// tjChromeVersion is the pinned Chrome for Testing of the WSL backend's browser
+// units, and tjChromeSHA256 the sha256 of its linux64 archive.
+const (
+	tjChromeVersion = "158.0.8127.107"
+	tjChromeSHA256  = "6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7"
+)
+
+// tjWSLChromeDir is the directory tjWSLChrome provisioned: chrome-linux64/ and
+// lib/, the shared libraries Chrome needs that the distribution lacks.
+var tjWSLChromeDir string
+
+// tjWSLChromeScript installs Chrome for Testing $1 into
+// ~/.cache/dsh-s73/chrome-$1 of the distribution unless it is there, checking
+// the archive against the sha256 $2, with libnss3, libnspr4 and libasound2
+// unpacked beside it from the distribution's own signed archive (a private,
+// freshly updated package index, so neither root nor a current system index is
+// needed), and prints the directory.
+const tjWSLChromeScript = `set -eu
+d="$HOME/.cache/dsh-s73/chrome-$1"
+if [ ! -x "$d/chrome-linux64/chrome" ]; then
+  t=$(mktemp -d)
+  trap 'rm -rf "$t"' EXIT
+  curl -fsSL --max-time 600 -o "$t/chrome.zip" "https://storage.googleapis.com/chrome-for-testing-public/$1/linux64/chrome-linux64.zip"
+  echo "$2  $t/chrome.zip" | sha256sum -c --quiet
+  mkdir -p "$t/lists/partial" "$t/cache/archives/partial"
+  o="-o Dir::State::Lists=$t/lists -o Dir::Cache=$t/cache -o Debug::NoLocking=1"
+  apt-get $o -q update >&2
+  (cd "$t" && apt-get $o download libnss3 libnspr4 >&2 && { apt-get $o download libasound2t64 >&2 || apt-get $o download libasound2 >&2; })
+  mkdir -p "$t/root"
+  for f in "$t"/*.deb; do dpkg -x "$f" "$t/root"; done
+  python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$t/chrome.zip" "$t"
+  chmod +x "$t/chrome-linux64/chrome" "$t/chrome-linux64/chrome_crashpad_handler"
+  mkdir -p "$d" && rm -rf "$d/chrome-linux64" "$d/lib"
+  mv "$t/root/usr/lib/x86_64-linux-gnu" "$d/lib" && mv "$t/chrome-linux64" "$d/chrome-linux64"
+fi
+LD_LIBRARY_PATH="$d/lib" "$d/chrome-linux64/chrome" --version >&2
+echo "$d"`
+
+// tjWSLChrome provisions the pinned Chrome for Testing inside the WSL
+// distribution, once per distribution.
+func tjWSLChrome() (string, error) {
+	ctx, cancel, err := tjBudget()
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "wsl.exe", tjWSLArgs("--exec", "bash", "-c", tjWSLChromeScript, "s73-chrome", tjChromeVersion, tjChromeSHA256)...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("installing Chrome for Testing %s in the WSL distribution: %v\n%s", tjChromeVersion, err, stderr.String())
+	}
+	psLogf("WSL backend browser: %s", strings.TrimSpace(stderr.String()))
+	return strings.TrimSpace(string(out)), nil
+}
+
 // tjUnitRun is one unit's result on one backend.
 type tjUnitRun struct {
 	out  string
@@ -679,6 +740,9 @@ func tjRunUnit(backend, dir string, u tjUnit, n int) tjUnitRun {
 		env := []string{"/usr/bin/env", "PATH=" + tjWSLGoBin + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "GOTOOLCHAIN=local", "GOFLAGS=",
 			"GIT_DIR=" + psWSLPath(gitDir), "GIT_WORK_TREE=" + psWSLPath(repo), "GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=core.filemode", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=safe.directory", "GIT_CONFIG_VALUE_1=*"}
+		if u.browser {
+			env = append(env, "DSH_BROWSER="+tjWSLChromeDir+"/chrome-linux64/chrome", "LD_LIBRARY_PATH="+tjWSLChromeDir+"/lib")
+		}
 		cmd = exec.CommandContext(ctx, "wsl.exe", tjWSLArgs(append(append([]string{"--cd", psWSLPath(filepath.Join(harness, filepath.FromSlash(u.pkg))), "--exec"}, env...), append([]string{psWSLPath(bin)}, args...)...)...)...)
 	} else {
 		args := append(build, "-v")
@@ -746,6 +810,11 @@ func (w *tjWorld) runTwins() error {
 			return err
 		}
 	}
+	if slices.Contains(w.lanes, "wsl") && tjWSLChromeDir == "" && slices.ContainsFunc(units, func(u tjUnit) bool { return u.browser }) {
+		if tjWSLChromeDir, err = tjWSLChrome(); err != nil {
+			return err
+		}
+	}
 	// Both backends run at once: four WSL units at a time, Windows units one at a
 	// time (their hosts pick free loopback ports, which a concurrent one can take).
 	results := make([][]tjUnitRun, len(w.lanes))
@@ -757,10 +826,6 @@ func (w *tjWorld) runTwins() error {
 			sem = make(chan struct{}, 1)
 		}
 		for i, u := range units {
-			if u.only != "" && u.only != backend {
-				results[bi][i] = tjUnitRun{pass: true, out: "not run: this unit runs on the " + u.only + " backend only"}
-				continue
-			}
 			wg.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
@@ -779,9 +844,6 @@ func (w *tjWorld) runTwins() error {
 			verdict := "pass"
 			var parts []string
 			for _, u := range tjTwins[id] {
-				if u.only != "" && u.only != backend {
-					continue
-				}
 				r := res[slices.Index(units, u)]
 				parts = append(parts, u.pkg+" "+u.run)
 				if !r.pass {
@@ -903,20 +965,16 @@ func (w *tjWorld) recordPassPerBackend(list, result string) error {
 // oneAnswerAccepted: in the lanes tier the chromium preflight was ready and
 // TestTwoBrowsersOneApproval passed inside a closed candidate run; in-process each
 // backend's record holds the passes of the two-tab answer (one 204, one 409, both
-// tabs drawn the settled row) and of the late answer drawn the settled card,
-// and the Windows record holds the pass of two real Chrome instances answering
-// one approval at once (one 204, one 409, every page drawing it settled).
+// tabs drawn the settled row), of the late answer drawn the settled card, and of
+// two real Chrome instances answering one approval at once (one 204, one 409,
+// every page drawing it settled).
 func (w *tjWorld) oneAnswerAccepted() error {
 	if tjLanesTier() {
 		return errors.Join(w.serviceReady("chromium", "DH-E-UICONV-4"), w.candidateRun("TestTwoBrowsersOneApproval"))
 	}
 	var errs []error
 	for _, backend := range w.lanes {
-		want := []string{tjTabs, tjSettledCard}
-		if backend == "win" {
-			want = append(want, tjTwoChrome)
-		}
-		for _, want := range want {
+		for _, want := range []string{tjTabs, tjSettledCard, tjTwoChrome} {
 			if run := w.runs[backend]; run == nil || !strings.Contains(run.record, "--- PASS: "+want+" ") {
 				errs = append(errs, fmt.Errorf("%s backend: %s did not pass", backend, want))
 			}

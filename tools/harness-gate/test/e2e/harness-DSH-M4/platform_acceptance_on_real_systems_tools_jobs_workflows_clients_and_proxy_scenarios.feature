@@ -9,8 +9,9 @@ Feature: Tools, jobs, workflows, clients and proxy scenarios (DH-S-39 steps 39.7
   inside WSL, and each backend's run is written as a checksummed record naming
   its run id, commit and one pass or fail line per row. DH-E-UICONV-4 is the
   assembled web host with two tabs of the owner answering one approval at once
-  and, on the Windows backend, the real testhook dsh web on the replay model
-  with two Chrome instances (own processes and profiles, signed in as the owner)
+  and, on every backend, the real testhook dsh web on the replay model
+  with two Chrome instances (on Linux the pinned, checksum-verified Chrome for
+  Testing the suite provisions in the WSL user cache) (own processes and profiles, signed in as the owner)
   pressing "Allow once" on the same approval at the same instant: one 204, one
   409, and every page drawing the approval settled.
   DH-E-UTIL-1 starts a TLS-intercepting proxy with a per-run CA in this process,
