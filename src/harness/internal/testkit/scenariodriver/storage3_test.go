@@ -118,3 +118,43 @@ func TestPtc2NarrowScriptWaitsForTheMembersBeforeTheExclusiveWrite(t *testing.T)
 		}
 	}
 }
+
+// jobs1Result is a user message carrying one tool_result for id.
+func jobs1Result(id, text string) json.RawMessage {
+	raw, _ := json.Marshal([]any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": text}})
+	return raw
+}
+
+func TestJobs1ModelStopsWhenTheShellStartsNoJob(t *testing.T) {
+	m := &jobs1Model{command: "fixture"}
+	prompt, _ := json.Marshal(Jobs1PromptKill)
+	if id, name, in, _ := m.next(prompt); id != jobs1ShellKill || name != Tools3Shell() || in["background"] != true {
+		t.Fatalf("first reply %q %q %v, want the background shell call", id, name, in)
+	}
+	if id, _, _, text := m.next(jobs1Result(jobs1ShellKill, `{"outcome":"timed-out"}`)); id != "" || !strings.Contains(text, "no background job") {
+		t.Fatalf("after a result naming no job: tool %q, text %q; want text saying no job was started", id, text)
+	}
+}
+
+func TestJobs1ModelReadsThenKillsTheJobTheResultNames(t *testing.T) {
+	m := &jobs1Model{command: "fixture"}
+	_, name, in, _ := m.next(jobs1Result(jobs1ShellKill, `{"job_id":"shell-0a1b"}`))
+	if name != "job_output" || in["job_id"] != "shell-0a1b" {
+		t.Fatalf("after the job's result: %q %v, want job_output of shell-0a1b", name, in)
+	}
+	if _, name, in, _ = m.next(jobs1Result(jobs1Output, "out")); name != "job_kill" || in["job_id"] != "shell-0a1b" {
+		t.Fatalf("after job_output: %q %v, want job_kill of shell-0a1b", name, in)
+	}
+}
+
+func TestJobs1ModelAnswersTheResumeAndHostKillPrompts(t *testing.T) {
+	m := &jobs1Model{command: "fixture"}
+	resume, _ := json.Marshal([]any{map[string]any{"type": "text", "text": Jobs1PromptResume}})
+	if id, _, _, text := m.next(resume); id != "" || text == "" {
+		t.Fatalf("resume: tool %q, text %q; want text only", id, text)
+	}
+	hostKill, _ := json.Marshal(Jobs1PromptHostKill)
+	if id, _, _, _ := m.next(hostKill); id != jobs1ShellHostKill {
+		t.Fatalf("host-kill prompt: tool %q, want %s", id, jobs1ShellHostKill)
+	}
+}

@@ -530,7 +530,9 @@ var tjTwins = map[string][]tjUnit{
 	"DH-E-STORAGE-3": {{pkg: "./internal/storage/spill/local/"}, {pkg: "./internal/session/store/sqlite/", run: "Spill"},
 		{pkg: "./internal/testkit/scenarios/", run: "^" + tjStorage3 + "$", tags: "scenario", inputs: tjS39Inputs,
 			want: "--- PASS: " + tjStorage3 + " "}},
-	"DH-E-JOBS-1": {{pkg: "./internal/delegate/jobs/local/"}},
+	"DH-E-JOBS-1": {{pkg: "./internal/delegate/jobs/local/"},
+		{pkg: "./internal/testkit/scenarios/", run: "^" + tjJobs1 + "$", tags: "scenario", inputs: tjS39Inputs,
+			want: "--- PASS: " + tjJobs1 + " "}},
 	"DH-E-PTC-2": {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"},
 		{pkg: "./internal/testkit/scenarios/", run: "^" + tjPtc2 + "$", tags: "scenario", inputs: tjS39Inputs,
 			want: "--- PASS: " + tjPtc2 + " "}},
@@ -569,6 +571,10 @@ const (
 	// release dsh through the scenario driver's storage3 script (a scripted
 	// Anthropic-dialect endpoint on the release llm.deepseek route).
 	tjStorage3 = "TestFiveMegabyteOutputBoundedAndRecoverable"
+	// tjJobs1 is DH-E-JOBS-1's authored scenario test, driven by the release
+	// dsh through the scenario driver's jobs1 script (the same scripted
+	// endpoint; host killed, then resumed).
+	tjJobs1 = "TestBackgroundJobAcrossHostKill"
 	// tjPtc3 is DH-E-PTC-3's authored scenario test, driven by the release dsh
 	// through the scenario driver's ptc3-run.
 	tjPtc3 = "TestWorkflowCancelAndBudget"

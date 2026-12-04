@@ -102,6 +102,38 @@ func storage3Serve(root, proc, workspace, bin string) (layer string, stop func()
 			return "", nil, fmt.Errorf("dsh sandbox prepare %s: %w\n%s", workspace, err, out)
 		}
 	}
+	model, stop, err := loopbackModel(l, storage3Model{spill: l.Spill()})
+	if err != nil {
+		return "", nil, err
+	}
+	shell, err := exec.LookPath(Tools3Shell())
+	if err != nil {
+		stop()
+		return "", nil, err
+	}
+	text := model + "- insert:\n" +
+		"    - id: terminal.service\n      name: terminal.service\n" +
+		"    - id: storage.spill\n      name: storage.spill\n" +
+		"    - id: storage.spill.policy\n      name: storage.spill.policy\n" +
+		"    - id: s3.shell\n      name: shellexec.tools-persistent\n      config:\n        backend: " + Tools3Shell() + "\n        path: " + strconv.Quote(shell) + "\n" +
+		"    - id: s3.fs\n      name: fs.tools\n" +
+		"- id: sandbox.policy\n  merge:\n    defaultMode: workspace-write\n" +
+		// The restricted-token backend keeps its grant journal in the home
+		// database, which it finds only when it loads after storage.db.
+		"- id: sandbox.local\n  inject: [storage.db]\n"
+	layer = filepath.Join(StateDir(root), proc+".storage3.yml")
+	if err := writeFile(layer, []byte(text)); err != nil {
+		stop()
+		return "", nil, err
+	}
+	return layer, stop, nil
+}
+
+// loopbackModel serves h as the Anthropic Messages endpoint of route
+// Storage3Route on loopback, with the route's key (a fresh dshtest- token) set
+// in home l's secret store. It returns the layer steps mounting the route over
+// it and allowing model requests to it, and stop, which closes it.
+func loopbackModel(l home.Layout, h http.Handler) (steps string, stop func(), err error) {
 	ref, err := secret.Parse(storage3KeyRef)
 	if err != nil {
 		return "", nil, err
@@ -113,35 +145,15 @@ func storage3Serve(root, proc, workspace, bin string) (layer string, stop func()
 	if err != nil {
 		return "", nil, err
 	}
-	hs := &http.Server{Handler: storage3Model{spill: l.Spill()}}
+	hs := &http.Server{Handler: h}
 	go func() { _ = hs.Serve(ln) }()
-	stop = func() { _ = hs.Close() }
-	base := "http://" + ln.Addr().String()
-	shell, err := exec.LookPath(Tools3Shell())
-	if err != nil {
-		stop()
-		return "", nil, err
-	}
-	text := "- insert:\n" +
-		"    - id: deepseek\n      name: llm.deepseek\n      config:\n        baseURL: " + strconv.Quote(base) + "\n        key: " + storage3KeyRef + "\n" +
+	base := strconv.Quote("http://" + ln.Addr().String())
+	steps = "- insert:\n" +
+		"    - id: deepseek\n      name: llm.deepseek\n      config:\n        baseURL: " + base + "\n        key: " + storage3KeyRef + "\n" +
 		"    - id: human.secrets\n      name: human.secrets\n" +
 		"    - id: storage.db\n      name: storage.db\n" +
-		"    - id: terminal.service\n      name: terminal.service\n" +
-		"    - id: storage.spill\n      name: storage.spill\n" +
-		"    - id: storage.spill.policy\n      name: storage.spill.policy\n" +
-		"    - id: s3.shell\n      name: shellexec.tools-persistent\n      config:\n        backend: " + Tools3Shell() + "\n        path: " + strconv.Quote(shell) + "\n" +
-		"    - id: s3.fs\n      name: fs.tools\n" +
-		"- id: sharing\n  merge:\n    kinds:\n      model-request:\n        enabled: true\n        endpoint: " + strconv.Quote(base) + "\n" +
-		"- id: sandbox.policy\n  merge:\n    defaultMode: workspace-write\n" +
-		// The restricted-token backend keeps its grant journal in the home
-		// database, which it finds only when it loads after storage.db.
-		"- id: sandbox.local\n  inject: [storage.db]\n"
-	layer = filepath.Join(StateDir(root), proc+".storage3.yml")
-	if err := writeFile(layer, []byte(text)); err != nil {
-		stop()
-		return "", nil, err
-	}
-	return layer, stop, nil
+		"- id: sharing\n  merge:\n    kinds:\n      model-request:\n        enabled: true\n        endpoint: " + base + "\n"
+	return steps, func() { _ = hs.Close() }, nil
 }
 
 // storage3Model is the loopback Anthropic Messages endpoint.

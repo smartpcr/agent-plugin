@@ -30,7 +30,7 @@ var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "clo
 	"tools3-call", "log", "tools3-fixture", "tools3-ps", "tools3-kill", "cli3-call", "cli3-run", "cli3-log", "cli3-person",
 	"tools2-run", "tools2-log",
 	"tools4-call", "tools4-second", "tools4-loop",
-	"ptc2-run", "ptc3-run", "ptc3-script", "ptc-log", "ptc4-call",
+	"ptc2-run", "ptc3-run", "ptc3-script", "ptc-log", "ptc4-call", "jobs1-call",
 	"storage3-full", "storage3-lock"}
 
 type multi []string
@@ -111,8 +111,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	genJPEG := fs.Int("gen-jpeg", 0, "create, resume, upload-begin: carry the generated 20MP JPEG of this seed (>0) as --image")
 	awaitServe := fs.Bool("await-serve", false, "session verbs: wait up to ServeWait for the serve of --proc to come up, rather than refusing driver/no-serve")
 	script := fs.String("script", "", "serve: an authored replay script ("+Tools3Script+") in place of --replay")
-	mode := fs.String("mode", "", "tools3-call: deadline or cancel")
-	pids := fs.String("pids", "", "tools3-call: the directory the fixture records its pids under")
+	mode := fs.String("mode", "", "tools3-call: deadline or cancel; jobs1-call: kill or host-kill")
+	pids := fs.String("pids", "", "tools3-call, jobs1-call: the directory the fixture records its pids under")
 	answerer := fs.String("answerer", "", "serve --script tools2: none serves no approval handler")
 	sent := fs.Bool("sent", false, "create, resume: print image_seen and image_sha256 of the image the requests the verb caused carried")
 	var layers, insert multi
@@ -167,7 +167,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	var lines []string
 	switch verb {
-	case "tools3-call":
+	case "tools3-call", "jobs1-call":
 		if err = needs(verb, map[string]string{"proc": *proc, "mode": *mode, "pids": *pids}); err == nil {
 			lines, err = Send(ctx, abs, *proc, Call{Verb: verb, Mode: *mode, Pids: *pids})
 		}

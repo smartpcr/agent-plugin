@@ -257,6 +257,26 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			o.Route, o.Model = Storage3Route, Storage3Model
 		}
 		handlers.Approval = allowOnce
+	case Jobs1Script:
+		if o.Replay > 0 {
+			return Usagef("serve --script and --replay exclude each other")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		layers, stop, err := jobs1Serve(root, o.Proc, exe)
+		if err != nil {
+			return err
+		}
+		defer stop()
+		for _, l := range layers {
+			argv = append(argv, "--layer", l)
+		}
+		if o.Route == "" {
+			o.Route, o.Model = Storage3Route, Storage3Model
+		}
+		handlers.Approval = allowOnce
 	case Cli3Script:
 		if o.Replay > 0 {
 			return Usagef("serve --script and --replay exclude each other")
@@ -302,7 +322,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			handlers.Approval = tools2Answerer(answer)
 		}
 	default:
-		return Usagef("serve --script knows only %s, %s, %s, %s, %s, %s, %s, %s and %s, not %q", Tools3Script, Cli3Script, Tools2Script, Tools4Script, Ptc2Script, Ptc2NarrowScript, Ptc3Script, Ptc4Script, Storage3Script, o.Script)
+		return Usagef("serve --script knows only %s, %s, %s, %s, %s, %s, %s, %s, %s and %s, not %q", Tools3Script, Cli3Script, Tools2Script, Tools4Script, Ptc2Script, Ptc2NarrowScript, Ptc3Script, Ptc4Script, Storage3Script, Jobs1Script, o.Script)
 	}
 	if o.Answerer != "" && o.Script != Tools2Script {
 		return Usagef("serve --answerer needs --script %s", Tools2Script)
@@ -565,6 +585,8 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 		return s.ptc3Call(ctx, c)
 	case "ptc4-call":
 		return s.ptc4Call(ctx, c)
+	case "jobs1-call":
+		return s.jobs1Call(ctx, c)
 	case "tools4-second":
 		return s.tools4Second(ctx, c)
 	case "log":
