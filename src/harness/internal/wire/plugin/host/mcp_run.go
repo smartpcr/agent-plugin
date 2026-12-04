@@ -7,6 +7,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
 
@@ -26,9 +27,11 @@ func (m *Manager) runMCP(owner *cordis.Context, s Spec) (*cordis.EffectHandle, e
 		return m.idle(owner, s.Manifest, s.Entry, s.Code, plugin.Status{State: plugin.StateUnavailable,
 			Reason: plugin.ReasonCapabilityDenied, Message: plugin.CapToolsOffer + " is not granted; an mcp plugin offers only tools"})
 	}
-	svc, err := fleet.Key.Get(owner)
-	if err != nil {
-		return nil, plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s speaks mcp and no MCP fleet runs in this scope: %v", id, err))
+	// plugin.entry does not inject the fleet (a native plugin needs none), so
+	// the fleet is looked up, not got: a checked Get from an entry always fails.
+	svc, ok := fleet.Key.Lookup(owner)
+	if !ok {
+		return nil, plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s speaks mcp and no MCP fleet runs in this scope", id))
 	}
 	notify := Notifier(owner)
 	mask := s.Mask
@@ -61,8 +64,25 @@ func (m *Manager) runMCP(owner *cordis.Context, s Spec) (*cordis.EffectHandle, e
 			}
 		})
 		published := make(chan struct{})
+		toolSvc, _ := tools.Key.Lookup(owner)
+		started := markStarting(toolSvc)
+		x.started = started
+		var listening *cordis.EffectHandle
+		if toolSvc != nil {
+			x.listed = catalogued(toolSvc)
+			// The bridge registers the tools after the fleet reports the entry
+			// connected; a registration change publishes again (settled).
+			listening, _ = tools.Changed.On(owner, func(*cordis.Context, tools.ChangedArgs) error {
+				x.poke()
+				return nil
+			})
+		}
 		go func() { x.publish(template); close(published) }()
 		quit := func() {
+			started()
+			if listening != nil {
+				listening.Dispose()
+			}
 			unwatch()
 			end()
 			<-published

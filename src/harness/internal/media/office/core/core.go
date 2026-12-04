@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 )
@@ -30,10 +31,12 @@ import (
 // Config is office.service's configuration (document-browser-computer.md §6.2);
 // a zero field is its default.
 type Config struct {
-	MaxConcurrent        int           `json:"maxConcurrent,omitempty"`
-	MaxQueued            int           `json:"maxQueued,omitempty"`
-	MaxReaders           int           `json:"maxReaders,omitempty"`
-	QueueWait            time.Duration `json:"queueWait,omitempty"`
+	MaxConcurrent int           `json:"maxConcurrent,omitempty"`
+	MaxQueued     int           `json:"maxQueued,omitempty"`
+	MaxReaders    int           `json:"maxReaders,omitempty"`
+	QueueWait     time.Duration `json:"queueWait,omitempty"`
+	// Timeout bounds each engine run of a job; zero is the engine's default (60 s).
+	Timeout              time.Duration `json:"timeout,omitempty"`
 	MaxInputBytes        int64         `json:"maxInputBytes,omitempty"`
 	MaxOutputBytes       int64         `json:"maxOutputBytes,omitempty"`
 	MaxSourceBytes       int64         `json:"maxSourceBytes,omitempty"`
@@ -46,6 +49,16 @@ type Config struct {
 	// from; nil is the platform's system and per-user font directories.
 	FontDirs []string `json:"fontDirs,omitempty"`
 }
+
+// configJSON is Config without its methods, so its encoding is the fields'.
+type configJSON Config
+
+// MarshalJSON writes each duration as its text, "60s" (schema.Marshal).
+func (c Config) MarshalJSON() ([]byte, error) { return schema.Marshal(configJSON(c)) }
+
+// UnmarshalJSON reads each duration from its text, as a layer writes it
+// (queueWait: 2m, timeout: 5s); a number there is refused.
+func (c *Config) UnmarshalJSON(b []byte) error { return schema.Unmarshal(b, (*configJSON)(c)) }
 
 const mib = 1 << 20
 
@@ -177,6 +190,12 @@ func (s *Service) Close() error {
 // Status is the engine's status; missing when no engine is loaded.
 func (s *Service) Status() office.Status {
 	return statusOf(s.engine())
+}
+
+// Current is the engine's status, probed first when the last probe is older
+// than the engine's reprobe interval (or none ran), as `dsh status` shows it.
+func (s *Service) Current(ctx context.Context) office.Status {
+	return current(ctx, s.engine())
 }
 
 func statusOf(eng office.Engine) office.Status {

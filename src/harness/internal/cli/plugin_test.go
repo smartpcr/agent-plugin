@@ -51,6 +51,10 @@ func TestPluginCommandsManageAProfile(t *testing.T) {
 	if r.status != output.OK || json.Unmarshal([]byte(r.stdout), &rep) != nil || rep.Digest == "" {
 		t.Fatalf("inspect: %+v", r)
 	}
+	// The text report names the start command and the confining backend.
+	if r = dsh("inspect", src); r.status != output.OK || !strings.Contains(r.stdout, "command ./bin/hello") || !strings.Contains(r.stdout, "\nbackend ") {
+		t.Fatalf("inspect lacks the command or the backend: %+v", r)
+	}
 	if r = dsh("add", "--profile", "web", "--grant", "tools.offer", src); r.status != output.Usage {
 		t.Fatalf("add without --digest: %+v", r)
 	}

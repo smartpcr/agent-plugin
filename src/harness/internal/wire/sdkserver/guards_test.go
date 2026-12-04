@@ -239,6 +239,23 @@ func TestPermissionModeIsApplied(t *testing.T) {
 	bare.refused("session/create", protocol.SessionCreateParams{Model: model, PermissionMode: permission.PresetReadOnly}, sdkserver.ReasonPermissionUnavailable)
 }
 
+// A presets service that loads after the server (as permission.presets does
+// on the sdk profile) is found per request through PermissionsFrom.
+func TestPermissionsLoadedAfterTheServerAreApplied(t *testing.T) {
+	r := newRig(t)
+	k := newKnobs()
+	var loaded sdkserver.Permissions
+	r.o.PermissionsFrom = func() sdkserver.Permissions { return loaded }
+	cl := connect(t, r.server())
+	model := &protocol.ModelRoute{Provider: string(route), Model: fakemodel.ModelName}
+
+	cl.refused("session/create", protocol.SessionCreateParams{Model: model, PermissionMode: permission.PresetReadOnly}, sdkserver.ReasonPermissionUnavailable)
+	loaded = must(permission.New(permission.DefaultConfig(), permission.Deps{Sessions: r.svc, Sandbox: k, Approval: k}))
+	if m := k.modeOf(t, cl.createWith(protocol.SessionCreateParams{PermissionMode: permission.PresetReadOnly})); m != sandbox.ReadOnly {
+		t.Fatalf("a preset loaded after the server created mode %s", m)
+	}
+}
+
 // gated holds each permission Set until the test releases it, failing it with
 // the error released.
 type gated struct {

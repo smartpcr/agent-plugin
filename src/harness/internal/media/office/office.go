@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -108,6 +109,11 @@ type EngineInfo struct {
 	Provider string `json:"provider"`
 	Path     string `json:"path,omitempty"`
 	Version  string `json:"version,omitempty"`
+	// Enforcement is the sandbox state the engine runs under (full, partial
+	// or unconfined) and Ungoverned the effects, comma-separated, it does not
+	// govern, as the host computed them for the engine's probe run.
+	Enforcement string `json:"enforcement,omitempty"`
+	Ungoverned  string `json:"ungoverned,omitempty"`
 }
 
 // Status is the engine's state as the status view and previews read it, and the
@@ -142,6 +148,21 @@ type Engine interface {
 	ToPDF(ctx context.Context, in, out string) error
 	Convert(ctx context.Context, in, out string, f Format, sheet string) error
 	Recalculate(ctx context.Context, in, out string, f Format) error
+}
+
+type runTimeoutKey struct{}
+
+// WithRunTimeout returns ctx carrying office.service's timeout, which bounds each
+// engine run of the job instead of the engine's own default.
+func WithRunTimeout(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, runTimeoutKey{}, d)
+}
+
+// RunTimeout returns the run timeout ctx carries; ok is false when it carries
+// none or a non-positive one.
+func RunTimeout(ctx context.Context) (d time.Duration, ok bool) {
+	d, ok = ctx.Value(runTimeoutKey{}).(time.Duration)
+	return d, ok && d > 0
 }
 
 // EngineKey is the key the LibreOffice provider provides its Engine under.

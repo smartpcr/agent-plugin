@@ -40,12 +40,22 @@ type HostBackend interface {
 }
 
 // TokenBackend is a HostBackend whose stage the host creates under a token it
-// builds for each start (Windows). Token returns it and the function that closes
-// it; the service calls it after Prefix, and closes the token when the start is
-// released.
+// builds for each start of argv (Windows). The service calls Token after
+// Prefix, and closes the token when the start is released.
 type TokenBackend interface {
 	HostBackend
-	Token(ctx context.Context, h Host, policy sandbox.Policy, canary string) (uintptr, func(), error)
+	Token(ctx context.Context, h Host, policy sandbox.Policy, canary string, argv []string) (TokenStart, error)
+}
+
+// TokenStart is what a TokenBackend built for one start: the token and the
+// function that closes it and, when the command's program cannot run as it is
+// under the token, the program the stage runs in its place and the directories
+// put first on its PATH (launch.Plan.Program, PathFirst).
+type TokenStart struct {
+	Token     uintptr
+	Release   func()
+	Program   string
+	PathFirst []string
 }
 
 // dbUser is a backend that keeps state in the home database (the Windows grant

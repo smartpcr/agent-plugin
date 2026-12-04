@@ -186,6 +186,15 @@ func TestCopyRequestImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A message's reference has no size; OpenRef reads the stored object by it.
+	if r, err := s.OpenRef(bg, b.Ref.String()); err != nil {
+		t.Fatalf("OpenRef(%s): %v", b.Ref, err)
+	} else if got, err := io.ReadAll(r); r.Close() != nil || err != nil || string(got) != "png b" {
+		t.Fatalf("OpenRef(%s) read %q, %v", b.Ref, got, err)
+	}
+	if _, err := s.OpenRef(bg, "file:"+strings.Repeat("0", 64)); err == nil {
+		t.Fatal("OpenRef of an unstored reference succeeded")
+	}
 	user, err := vocab.NewMessage(vocab.RoleUser, vocab.ImageBlock("image/png", a.Ref.String()), vocab.TextBlock("look"))
 	if err != nil {
 		t.Fatal(err)

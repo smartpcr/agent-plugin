@@ -104,37 +104,44 @@ func (b *restrictedBackend) Prefix(Host, sandbox.Policy, string) ([]string, erro
 // winacl.Connect rights (connect to the socket, nothing else), so a confined
 // script can call tools back. The home's secrets/ and run/ are sealed first
 // (winacl.SealHome): the start can neither read the store nor connect to a
-// socket there.
-func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy, _ string) (uintptr, func(), error) {
+// socket there. An msys program (Git Bash) runs from the harness's private copy
+// of its runtime under winacl.MsysToken (msysStart, operator decision
+// `msys-shells-under-token`): under the command token it cannot start.
+func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy, _ string, argv []string) (TokenStart, error) {
 	if !p.Network() {
-		return 0, nil, herr.New(sandbox.CodeNetworkUnenforceable,
+		return TokenStart{}, herr.New(sandbox.CodeNetworkUnenforceable,
 			"the policy denies the network, which a Windows restricted token cannot enforce; it was not started")
 	}
 	if err := b.placeEndpoint(h, p); err != nil {
-		return 0, nil, err
+		return TokenStart{}, err
+	}
+	program, pathFirst, msys, err := msysStart(h, argv)
+	if err != nil {
+		return TokenStart{}, err
 	}
 	if h.Home != "" {
 		if err := winacl.SealHome(filepath.Join(h.Home, home.SecretsDir), filepath.Join(h.Home, home.RunDir)); err != nil {
-			return 0, nil, herr.Wrap(sandbox.CodePreparationFailed, err, "seal the harness home")
+			return TokenStart{}, herr.Wrap(sandbox.CodePreparationFailed, err, "seal the harness home")
 		}
 	}
 	roots := p.WriteRoots()
 	var want []winacl.Root
 	var sids []string
 	var j *winacl.Journal
+	helper := false
 	if len(roots) > 0 || p.Endpoint() != "" {
 		var err error
 		if j, err = b.grantJournal(ctx); err != nil {
-			return 0, nil, err
+			return TokenStart{}, err
 		}
 		if j == nil {
-			return 0, nil, herr.New(sandbox.CodeUnavailable, "no grant journal (the home database is not open); a write root or the tool endpoint cannot be granted")
+			return TokenStart{}, herr.New(sandbox.CodeUnavailable, "no grant journal (the home database is not open); a write root or the tool endpoint cannot be granted")
 		}
 	}
 	if len(roots) > 0 {
 		rows, err := j.Rows(ctx)
 		if err != nil {
-			return 0, nil, herr.Wrap(sandbox.CodePreparationFailed, err, "read the grant journal")
+			return TokenStart{}, herr.Wrap(sandbox.CodePreparationFailed, err, "read the grant journal")
 		}
 		granted := map[string]bool{}
 		for _, g := range rows {
@@ -146,12 +153,13 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 		for _, r := range roots {
 			path, err := b.acl.Canonical(r.Path)
 			if err != nil {
-				return 0, nil, herr.Wrap(sandbox.CodePreparationFailed, err, "resolve write root "+r.Path)
+				return TokenStart{}, herr.Wrap(sandbox.CodePreparationFailed, err, "resolve write root "+r.Path)
 			}
 			sid := winacl.RootSID(path)
 			owner := winacl.OwnerRoot
-			if r.Source == sandbox.SourceScratch {
+			if r.Source == sandbox.SourceScratch || r.Source == sandbox.SourceHelperOwned {
 				owner = winacl.OwnerScratch
+				helper = helper || r.Source == sandbox.SourceHelperOwned
 			} else if !granted[sid] {
 				unasked = append(unasked, path)
 			}
@@ -159,7 +167,7 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 			sids = append(sids, sid)
 		}
 		if len(unasked) > 0 {
-			return 0, nil, herr.Newf(sandbox.CodeConsentDenied,
+			return TokenStart{}, herr.Newf(sandbox.CodeConsentDenied,
 				"write root %s has never been granted to the sandbox and nobody can consent to changing its access list here; run `dsh sandbox prepare` for it first. Nothing was changed",
 				strings.Join(unasked, ", "))
 		}
@@ -167,21 +175,30 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 	if ep := p.Endpoint(); ep != "" {
 		path, err := b.acl.Canonical(ep)
 		if err != nil {
-			return 0, nil, herr.Wrap(sandbox.CodePreparationFailed, err, "resolve the tool endpoint "+ep)
+			return TokenStart{}, herr.Wrap(sandbox.CodePreparationFailed, err, "resolve the tool endpoint "+ep)
 		}
 		want = append(want, winacl.Root{Path: path, Owner: winacl.OwnerEndpoint})
 		sids = append(sids, winacl.RootSID(path))
 	}
 	if len(want) > 0 {
 		if _, err := j.Apply(ctx, want); err != nil {
-			return 0, nil, err
+			return TokenStart{}, err
 		}
 	}
-	tok, err := winacl.RestrictedToken(sids)
-	if err != nil {
-		return 0, nil, herr.Wrap(sandbox.CodeLaunchFailed, err, "build the start's restricted token")
+	mint := winacl.RestrictedToken
+	switch {
+	case msys:
+		mint = winacl.MsysToken
+	case helper:
+		// A helper the harness starts in its own directory (LibreOffice, a
+		// plugin's interpreter) gets the token native runtimes can start under.
+		mint = winacl.HelperToken
 	}
-	return uintptr(tok), func() { _ = tok.Close() }, nil
+	tok, err := mint(sids)
+	if err != nil {
+		return TokenStart{}, herr.Wrap(sandbox.CodeLaunchFailed, err, "build the start's restricted token")
+	}
+	return TokenStart{Token: uintptr(tok), Release: func() { _ = tok.Close() }, Program: program, PathFirst: pathFirst}, nil
 }
 
 // placeEndpoint refuses (sandbox/invalid-root), before any label or access list

@@ -39,6 +39,24 @@ type tracker struct {
 	// abandon are abandonAfter and abandon then.
 	deadline, after time.Duration
 	abandon         func(string)
+
+	// s is the scenario Run is running for the test, nil outside its body:
+	// Start hands it the session, so the session stops among the scenario's
+	// cleanups, before its home is removed.
+	s *S
+}
+
+// running is the scenario Run is running for the test, if any.
+func (tr *tracker) running() *S {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.s
+}
+
+func (tr *tracker) setRunning(s *S) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.s = s
 }
 
 var (
