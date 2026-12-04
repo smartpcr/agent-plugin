@@ -12,8 +12,8 @@ refuses to enable it with a message that names the reason (INV-14).
 
 The three `acp` and `sdk-minimal` rows are regenerated from the DH-E-BUNDLE-5 rows of
 [DH-S-39.md](DH-S-39.md) (`closure.S39ProfileStates`, `closure.RegenerateProfiles`; step 39.14): a
-platform is enabled only by one `pass` row carrying its commit and the `owner-runtime-key` credential,
-and `TestS39CommittedProfileRows` fails when this table and that record disagree. The boot reads the same
+platform is enabled only by one `pass` row carrying its commit, the `owner-runtime-key` credential and
+its run record, and `TestS39CommittedProfileRows` fails when this table and that record disagree. The boot reads the same
 decision from `profile.Recorded()`, which `TestRecordedFollowsEnablingTable` holds equal to these rows.
 
 ## Disabled at M4 regardless of platform (tech-spec sec. 4.4)

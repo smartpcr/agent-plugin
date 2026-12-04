@@ -65,10 +65,7 @@ func S39ProfileStates(rec *Record) ([]EnablingState, error) {
 		switch why := bundle5Blocker(r, ok); {
 		case why == "":
 			st.State = fmt.Sprintf("enabled (%s, %s record)", ProfilesScenario, acceptance.S39Stage)
-			st.Reason = fmt.Sprintf("%s record: %s [%s] `pass` at %s", acceptance.S39Stage, ProfilesScenario, r.Get("variant"), r.Get("commit"))
-			if a := r.Get("artifacts"); a != "" {
-				st.Reason += ", " + a
-			}
+			st.Reason = fmt.Sprintf("%s record: %s [%s] `pass` at %s, %s", acceptance.S39Stage, ProfilesScenario, r.Get("variant"), r.Get("commit"), r.Get("artifacts"))
 		default:
 			st.State = fmt.Sprintf("disabled (%s: %s)", ProfilesScenario, why)
 			st.Reason = fmt.Sprintf("%s record: no `pass` of %s on %s; %s open (M4-DOD-3)", acceptance.S39Stage, ProfilesScenario, p.cell, acceptance.S39Stage)
@@ -94,6 +91,11 @@ func bundle5Blocker(r Row, ok bool) string {
 	env := strings.ToLower(r.Get("environment"))
 	if !strings.Contains(env, string(acceptance.CredentialOwnerKey)) {
 		return fmt.Sprintf("pass without the %s credential (%q); replay never passes it (M4-C-20)", acceptance.CredentialOwnerKey, r.Get("environment"))
+	}
+	// The closure's own evidence rule: a pass with no environment, commit or
+	// run record is not evidence, so it cannot enable a platform either.
+	if b := evidenceBlockers(rowName(r), r); len(b) > 0 {
+		return "pass with incomplete evidence: " + strings.Join(b, "; ")
 	}
 	return ""
 }

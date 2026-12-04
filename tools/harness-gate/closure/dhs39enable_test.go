@@ -114,12 +114,13 @@ func TestS39ProfilesNeedARealPass(t *testing.T) {
 		windows string
 		why     string
 	}{
-		"replay":     {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; none | 0123abc | pass | |", "M4-C-20"},
-		"no commit":  {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | | pass | |", "without a commit SHA"},
-		"preflight":  {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | 0123abc | fail (preflight: tls-proxy) | |", "fail (preflight: tls-proxy)"},
-		"not run":    {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | | not run (entry refused) | |", "not run (entry refused)"},
-		"skip":       {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | 0123abc | skip | |", "DH-E-BUNDLE-5: skip"},
-		"no win row": {"", "not run (no row)"},
+		"replay":       {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; none | 0123abc | pass | |", "M4-C-20"},
+		"no commit":    {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | | pass | |", "without a commit SHA"},
+		"preflight":    {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | 0123abc | fail (preflight: tls-proxy) | |", "fail (preflight: tls-proxy)"},
+		"not run":      {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | | not run (entry refused) | |", "not run (entry refused)"},
+		"skip":         {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | 0123abc | skip | |", "DH-E-BUNDLE-5: skip"},
+		"no win row":   {"", "not run (no row)"},
+		"no artifacts": {"| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | 0123abc | pass | |", "records no artifacts"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			src := bundle5Pass(t, committed, map[string]string{"Linux (WSL)": passRows["Linux (WSL)"], "Windows": tc.windows})
@@ -141,7 +142,7 @@ func TestS39ProfilesNeedARealPass(t *testing.T) {
 // cannot be regenerated.
 func TestS39ProfilesRefuseAmbiguity(t *testing.T) {
 	committed := readRepoFile(t, RecordPath("harness:DSH-M4", "DH-S-39"))
-	dup := strings.Replace(committed, "| DH-E-BUNDLE-5 | Windows |", "| DH-E-BUNDLE-5 | Windows | acceptance | required | E6; owner-runtime-key | 0123abc | pass | |\n| DH-E-BUNDLE-5 | Windows |", 1)
+	dup := strings.Replace(committed, "| DH-E-BUNDLE-5 | Windows |", passRows["Windows"]+"\n| DH-E-BUNDLE-5 | Windows |", 1)
 	if _, err := S39ProfileStates(s39Record(t, dup)); err == nil || !strings.Contains(err.Error(), "second") {
 		t.Errorf("a duplicated Windows row: err = %v, want a second-row error", err)
 	}
