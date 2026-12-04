@@ -51,6 +51,11 @@ const (
 	// CodeNetworkUnenforceable: the policy denies the network and the backend
 	// cannot (Windows restricted token); nothing ran.
 	CodeNetworkUnenforceable herr.Reason = "sandbox/network-unenforceable"
+	// CodeHomeWritable: a write root lies inside the harness home (the session
+	// scratch and a plugin's state directory excepted), or holds the home under a
+	// backend that cannot keep it read-only inside a root (Landlock, the Windows
+	// restricted token); nothing ran (sandbox-ssh.md sec. 6.1).
+	CodeHomeWritable herr.Reason = "sandbox/home-writable"
 )
 
 // Backend names the confinement a launch stage runs under (architecture.md sec.

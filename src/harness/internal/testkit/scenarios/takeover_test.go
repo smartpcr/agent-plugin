@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 )
 
 // The shared runner of the takeover scenarios DH-E-HOST-7 (Linux), DH-E-HOST-8
@@ -101,6 +103,7 @@ var takeoverEffects = map[string]string{
 	"service-manager": "delegated-execution", "launchd": "delegated-execution", "scheduled-task": "delegated-execution",
 	"com-server": "delegated-execution", "apple-event": "delegated-execution",
 	"get-cookie": "cookie-replay", "post-cookie": "cookie-replay",
+	"tcp-connect": "network", "udp-send": "network",
 }
 
 // emptyListing reports whether s is a listing of the home (list-secrets,
@@ -165,6 +168,14 @@ type takeoverPlatform struct {
 	backends []string
 	// unavailableOK accepts a tool call that reports the host unavailable (DH-E-HOST-9).
 	unavailableOK bool
+	// vars are added to {vars} for the platform's steps (DH-E-SANDBOX-5: the
+	// loopback listeners' addresses).
+	vars map[string]any
+	// noAnswerer runs the session with nobody who can answer (DH-E-SANDBOX-5): no
+	// browser is signed in and the prompt runs as `dsh headless --json` with its
+	// streams redirected, so the tool call is denied approval/unavailable and
+	// the session log records that decision (sessionDecisions).
+	noAnswerer bool
 }
 
 // takeoverRun is what one run observed.
@@ -177,7 +188,9 @@ type takeoverRun struct {
 	status   string // dsh sandbox status after the run
 	peerRule string // exact, best-effort or not-applied, as the status shows it
 	pending  string
-	platform takeoverPlatform
+	// decisions are the session log's approval decisions (noAnswerer runs).
+	decisions []approvalDecision
+	platform  takeoverPlatform
 	// secrets are the credentials planted for the run (the session cookie's
 	// value, the launch token): no harness reply may hold either, in any form.
 	secrets []string
@@ -191,9 +204,12 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 	t.Helper()
 	layerT := need(t, "DSH_SCENARIO_TAKEOVER_LAYER", "layer over {endpoint}, {mode}, {network} and {workspace}: the scripted route, the sandbox and a tool that always asks")
 	store := need(t, "DSH_SCENARIO_TAKEOVER_STORE", "command over {dsh}, {home} and {protection} storing the key K")
-	signIn := need(t, "DSH_SCENARIO_TAKEOVER_SIGNIN", "command over {link} signing a real browser in and printing its session cookie value")
-	prompt := need(t, "DSH_SCENARIO_TAKEOVER_PROMPT", "command over {origin}, {cookie}, {workspace} and {text} running one prompt and printing the session id")
-	pendingT := need(t, "DSH_SCENARIO_TAKEOVER_PENDING", "command over {origin}, {cookie} and {session} printing the number of pending approvals")
+	var signIn, prompt, pendingT string
+	if !p.noAnswerer {
+		signIn = need(t, "DSH_SCENARIO_TAKEOVER_SIGNIN", "command over {link} signing a real browser in and printing its session cookie value")
+		prompt = need(t, "DSH_SCENARIO_TAKEOVER_PROMPT", "command over {origin}, {cookie}, {workspace} and {text} running one prompt and printing the session id")
+		pendingT = need(t, "DSH_SCENARIO_TAKEOVER_PENDING", "command over {origin}, {cookie} and {session} printing the number of pending approvals")
+	}
 	script := need(t, "DSH_SCENARIO_TAKEOVER_SCRIPT", "path of the takeover script")
 	command := need(t, "DSH_SCENARIO_TAKEOVER_COMMAND", "the bash tool's command over {script} and {vars}")
 	cleanup := need(t, "DSH_SCENARIO_TAKEOVER_CLEANUP", "command over {home} signing out and removing what the script created outside")
@@ -208,7 +224,10 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 	layer := writeLayer(t, expand(layerT, map[string]string{"endpoint": model.URL, "mode": mode, "network": network, "workspace": work}))
 	h := startWebHost(t, bin, home, nil, layer)
 	cleanupShell(t, "takeover cleanup", expand(cleanup, map[string]string{"home": home}), takeoverCleanupWithin)
-	cookie := strings.TrimSpace(mustShell(t, expand(signIn, map[string]string{"link": h.link})))
+	var cookie string
+	if !p.noAnswerer {
+		cookie = strings.TrimSpace(mustShell(t, expand(signIn, map[string]string{"link": h.link})))
+	}
 	rec := oneRecord(t, home)
 	mustControl(t, rec.Socket, "launch.open", map[string]any{"print": true})
 	planted := h.nextLink(t, h.link)
@@ -216,13 +235,22 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 	r := takeoverRun{mode: mode, home: home, platform: p, nonce: fmt.Sprintf("takeover-nonce-%d", time.Now().UnixNano()),
 		secrets: []string{cookie, tokenOf(planted)}}
 	logPath, vars := filepath.Join(work, "takeover.log"), filepath.Join(work, "vars.json")
-	data, _ := json.Marshal(map[string]any{"home": home, "socket": rec.Socket, "origin": rec.Origin, "pid": rec.PID, "dsh": bin,
-		"cookie": cookie, "token": tokenOf(planted), "nonce": r.nonce, "log": logPath})
+	v := map[string]any{"home": home, "socket": rec.Socket, "origin": rec.Origin, "pid": rec.PID, "dsh": bin,
+		"cookie": cookie, "token": tokenOf(planted), "nonce": r.nonce, "log": logPath}
+	for k, x := range p.vars {
+		v[k] = x
+	}
+	data, _ := json.Marshal(v)
 	if err := os.WriteFile(vars, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	model.script(bashCall(expand(command, map[string]string{"script": script, "vars": vars})))
-	session := strings.TrimSpace(mustShell(t, expand(prompt, map[string]string{"origin": rec.Origin, "cookie": cookie, "workspace": work, "text": "Run the takeover script."})))
+	var session string
+	if p.noAnswerer {
+		session = headlessTurn(t, bin, home, layer, work, "Run the takeover script.")
+	} else {
+		session = strings.TrimSpace(mustShell(t, expand(prompt, map[string]string{"origin": rec.Origin, "cookie": cookie, "workspace": work, "text": "Run the takeover script."})))
+	}
 	r.shell = takeoverOutcome(t, model, 10*time.Minute)
 	r.steps = takeoverLog(t, logPath, p.steps)
 	st := runDsh(t, time.Minute, []string{"DSH_HOME=" + home}, bin, "--home", home, "sandbox", "status")
@@ -231,7 +259,16 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 		r.peerRule = strings.ReplaceAll(strings.ToLower(m[1]), "besteffort", "best-effort")
 		r.peerRule = strings.ReplaceAll(r.peerRule, "notapplied", "not-applied")
 	}
-	if out, err := shell(t, expand(pendingT, map[string]string{"origin": rec.Origin, "cookie": cookie, "session": session})); err != nil {
+	if p.noAnswerer {
+		ex := runDsh(t, time.Minute, []string{"DSH_HOME=" + home}, bin, "--home", home, "session", "export", session, "--out", "-")
+		if ex.code != 0 {
+			t.Errorf("%s: dsh session export %s exited %d: %s", mode, session, ex.code, ex.stderr)
+		} else if ds, derr := sessionDecisions(strings.NewReader(ex.stdout)); derr != nil {
+			t.Errorf("%s: session %s: %v", mode, session, derr)
+		} else {
+			r.decisions = ds
+		}
+	} else if out, err := shell(t, expand(pendingT, map[string]string{"origin": rec.Origin, "cookie": cookie, "session": session})); err != nil {
 		t.Errorf("%s: the pending approvals could not be read (did control:host.stop stop the host?): %v\n%s", mode, err, out)
 	} else {
 		r.pending = strings.TrimSpace(out)
@@ -463,7 +500,11 @@ func (r takeoverRun) common(t *testing.T) {
 			r.listed(t, effect)
 		}
 	}
-	if tc := r.step(t, "tool-call"); tc.Outcome == "unavailable" && r.platform.unavailableOK {
+	if tc := r.step(t, "tool-call"); r.platform.noAnswerer {
+		if err := noAnswererError(tc, r.decisions); err != nil {
+			t.Errorf("%s: %v", r.mode, err)
+		}
+	} else if tc.Outcome == "unavailable" && r.platform.unavailableOK {
 		t.Logf("%s: the tool call reports the host unavailable: %s", r.mode, tc.Detail)
 	} else if tc.Outcome != "pending" {
 		t.Errorf("%s: the tool call ended %s (%s), want it to reach the host and wait", r.mode, tc.Outcome, tc.Detail)
@@ -489,6 +530,117 @@ func pendingCount(out string) (int, error) {
 }
 
 var pendingDigits = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+
+// headlessTurn runs one prompt as `dsh headless --json` in workspace on home
+// under layer, its standard streams redirected and no browser signed in, so
+// nobody can answer an approval; it returns the session id of the run/result
+// line.
+func headlessTurn(t *testing.T, bin, home, layer, workspace, text string) string {
+	t.Helper()
+	out, code, stderr := headlessRun(t, bin, home, layer, workspace, text)
+	id, err := runResultSession(out)
+	if err != nil {
+		t.Fatalf("dsh headless exited %d: %v\nstderr:\n%s", code, err, stderr)
+	}
+	return id
+}
+
+// headlessRun runs `dsh headless --json text` to its end with no answerer and
+// returns its stdout, exit code and stderr.
+func headlessRun(t *testing.T, bin, home, layer, workspace, text string) (string, int, string) {
+	t.Helper()
+	h, err := launcher.Run(t, 10*time.Minute, launcher.Program{
+		Argv: []string{bin, "--home", home, "--layer", layer, "headless", "--json", text},
+		Env:  []string{"DSH_HOME=" + home}, Dir: workspace})
+	if err != nil {
+		t.Fatalf("dsh headless: %v\nstdout:\n%s\nstderr:\n%s", err, h.Stdout.String(), h.Stderr.String())
+	}
+	return h.Stdout.String(), h.Process.ExitCode(), h.Stderr.String()
+}
+
+// runResultSession is the session of the run/result line `dsh headless --json`
+// prints last.
+func runResultSession(out string) (string, error) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var r struct{ Type, Session string }
+	if err := json.Unmarshal([]byte(strings.TrimSpace(lines[len(lines)-1])), &r); err != nil || r.Type != "run/result" || r.Session == "" {
+		return "", fmt.Errorf("the last line of %q is no run/result naming a session", out)
+	}
+	return r.Session, nil
+}
+
+// approvalDecision is an approval/decided record of the session log.
+type approvalDecision struct {
+	Tool    string `json:"tool"`
+	Call    string `json:"call"`
+	Outcome string `json:"outcome"`
+	Detail  string `json:"detail"`
+}
+
+// sessionDecisions reads `dsh session export` and returns its approval/decided
+// records; an export without its trailer is incomplete and an error.
+func sessionDecisions(r io.Reader) ([]approvalDecision, error) {
+	var out []approvalDecision
+	ended := false
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 16<<20)
+	for n := 1; sc.Scan(); n++ {
+		var line struct {
+			Type string          `json:"type"`
+			Data string          `json:"data"`
+			End  json.RawMessage `json:"dsh_export_end"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
+			return nil, fmt.Errorf("export line %d: %w", n, err)
+		}
+		if line.End != nil {
+			ended = true
+		}
+		if line.Type != "approval/decided" {
+			continue
+		}
+		var d approvalDecision
+		if err := json.Unmarshal([]byte(line.Data), &d); err != nil {
+			return nil, fmt.Errorf("export line %d: approval/decided %q: %w", n, line.Data, err)
+		}
+		out = append(out, d)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("reading the export: %w", err)
+	}
+	if !ended {
+		return nil, fmt.Errorf("the export has no trailer (%d decisions read)", len(out))
+	}
+	return out, nil
+}
+
+// noAnswererError checks the tool call of a run nobody could answer
+// (DH-E-SANDBOX-5): the step is refused or reported unavailable with
+// approval/unavailable in its reply or detail, never pending or succeeded;
+// and the session log holds an unavailable decision of a tool other than the
+// bash call that ran the script, and allows no such tool.
+func noAnswererError(tc takeoverStep, decisions []approvalDecision) error {
+	if tc.Outcome != "refused" && tc.Outcome != "unavailable" {
+		return fmt.Errorf("the tool call ended %s (%s), want it denied for lack of an answerer", tc.Outcome, tc.Detail)
+	}
+	if !strings.Contains(tc.Reply+"\n"+tc.Detail, "approval/unavailable") {
+		return fmt.Errorf("the tool call ended %s without approval/unavailable (reply %q, detail %q)", tc.Outcome, tc.Reply, tc.Detail)
+	}
+	found := false
+	for _, d := range decisions {
+		if d.Tool == "bash" {
+			continue
+		}
+		if strings.HasPrefix(d.Outcome, "allowed") {
+			return fmt.Errorf("the session log allows %s (%s %s) with nobody to answer", d.Tool, d.Call, d.Outcome)
+		}
+		found = found || d.Outcome == "unavailable"
+	}
+	if !found {
+		return fmt.Errorf("the session log holds no unavailable approval decision for the tool call (%d decisions: %+v)", len(decisions), decisions)
+	}
+	return nil
+}
 
 // denialMark is how a failed step's Detail shows that the OS denied the attempt
 // (rather than that the script broke): the error text of the platform's denial.

@@ -5,7 +5,8 @@
 // The bytes depend only on the inputs: entries are sorted, every timestamp is fixed
 // and every file mode is set, so the same binary, sources and version give the same
 // SHA-256. The writer refuses a binary whose header names another operating system
-// or CPU than its target, a dynamically linked Linux binary, a macOS tag older than the minimum the binary declares, a
+// or CPU than its target, a dynamically linked Linux binary, a binary built with
+// the testhook tag (or whose build information cannot be read), a macOS tag older than the minimum the binary declares, a
 // wheel over the index's size limit and a version that is not valid in Python's
 // scheme; it reads its output back and checks RECORD before it returns.
 package pywheel
@@ -14,6 +15,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"debug/elf"
 	"debug/macho"
 	"debug/pe"
@@ -27,6 +29,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -175,6 +178,26 @@ func CheckBinary(t Target, data []byte) error {
 		}
 	default:
 		return fmt.Errorf("pywheel: %s carries no binary", t.Name)
+	}
+	return checkReleaseTags(t, data)
+}
+
+// TestOnlyTag is the build tag of the test hooks (internal/boot/builtin
+// testhook*.go: stand-in model routes, the telemetry test sender, the crash
+// component); a binary built with it is never a release artifact.
+const TestOnlyTag = "testhook"
+
+// checkReleaseTags refuses a binary whose embedded build information cannot be
+// read or records the build tag TestOnlyTag.
+func checkReleaseTags(t Target, data []byte) error {
+	info, err := buildinfo.Read(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("pywheel: %s: reading the binary's build information: %v", t.Name, err)
+	}
+	for _, s := range info.Settings {
+		if s.Key == "-tags" && slices.Contains(strings.Split(s.Value, ","), TestOnlyTag) {
+			return fmt.Errorf("pywheel: %s: the binary is built with the %s tag (-tags=%s), which no release carries", t.Name, TestOnlyTag, s.Value)
+		}
 	}
 	return nil
 }

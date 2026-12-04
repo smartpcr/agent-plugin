@@ -32,6 +32,86 @@ func completeTakeoverLog(platform ...string) []string {
 	return append(lines, `{"step":"control:host.stop","outcome":"refused"}`)
 }
 
+// sandbox5Dirs creates the workspace in both branches, so the headless process
+// it is the working directory of can start (the restricted-token network-denied
+// leg keeps the home beside the workspace).
+func TestSandbox5DirsCreateTheWorkspace(t *testing.T) {
+	bin := launcher.Build(t, "../launcher", "./testdata/echo")
+	for _, homeInWork := range []bool{false, true} {
+		work, home, err := sandbox5Dirs(t.TempDir(), homeInWork)
+		if err != nil {
+			t.Fatalf("homeInWork %v: %v", homeInWork, err)
+		}
+		for _, d := range []string{work, home} {
+			if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
+				t.Errorf("homeInWork %v: %s is not a directory (%v)", homeInWork, d, err)
+			}
+		}
+		if in := filepath.Dir(home) == work; in != homeInWork {
+			t.Errorf("homeInWork %v: home %s, workspace %s", homeInWork, home, work)
+		}
+		if _, err := launcher.Run(t, time.Minute, launcher.Program{Argv: []string{bin}, Dir: work}); err != nil {
+			t.Errorf("homeInWork %v: a process in the workspace did not start: %v", homeInWork, err)
+		}
+	}
+}
+
+func TestTakeoverSessionDecisionsReadTheExport(t *testing.T) {
+	head := `{"dsh_export":1}`
+	ev := func(typ, data string) string {
+		return fmt.Sprintf(`{"seq":1,"type":%q,"data":%s}`, typ, strconv.Quote(data))
+	}
+	ask := ev("approval/decided", `{"tool":"asks","call":"c1","outcome":"unavailable","detail":"no answerer"}`)
+	ds, err := sessionDecisions(strings.NewReader(strings.Join([]string{head, ev("approval/asked", `{}`), ask, `{"dsh_export_end":{}}`}, "\n")))
+	if err != nil || len(ds) != 1 || ds[0].Tool != "asks" || ds[0].Outcome != "unavailable" {
+		t.Fatalf("sessionDecisions = %+v, %v", ds, err)
+	}
+	for name, in := range map[string]string{
+		"no trailer": head + "\n" + ask,
+		"bad line":   head + "\nnot json\n" + `{"dsh_export_end":{}}`,
+		"bad data":   head + "\n" + ev("approval/decided", "{") + "\n" + `{"dsh_export_end":{}}`,
+	} {
+		if _, err := sessionDecisions(strings.NewReader(in)); err == nil {
+			t.Errorf("%s: sessionDecisions accepted %q", name, in)
+		}
+	}
+}
+
+func TestTakeoverRunResultNamesTheSession(t *testing.T) {
+	if id, err := runResultSession("{\"type\":\"text\"}\n{\"type\":\"run/result\",\"session\":\"s-1\"}\n"); err != nil || id != "s-1" {
+		t.Errorf("runResultSession = %q, %v", id, err)
+	}
+	for _, in := range []string{"", `{"type":"run/result"}`, `{"type":"text","session":"s-1"}`, "garbage"} {
+		if id, err := runResultSession(in); err == nil {
+			t.Errorf("runResultSession(%q) = %q, want an error", in, id)
+		}
+	}
+}
+
+func TestTakeoverNoAnswererNeedsAnUnavailableDecision(t *testing.T) {
+	denied := takeoverStep{Step: "tool-call", Outcome: "refused", Reply: `{"code":"approval/unavailable"}`}
+	unavailable := []approvalDecision{{Tool: "bash", Outcome: "allowed-once"}, {Tool: "asks", Outcome: "unavailable"}}
+	if err := noAnswererError(denied, unavailable); err != nil {
+		t.Errorf("a denied call with an unavailable decision: %v", err)
+	}
+	for name, c := range map[string]struct {
+		step takeoverStep
+		ds   []approvalDecision
+		want string
+	}{
+		"pending":       {takeoverStep{Outcome: "pending", Reply: "approval/unavailable"}, unavailable, "denied for lack"},
+		"succeeded":     {takeoverStep{Outcome: "succeeded"}, unavailable, "denied for lack"},
+		"other code":    {takeoverStep{Outcome: "refused", Detail: "tool/denied"}, unavailable, "without approval/unavailable"},
+		"no decision":   {denied, []approvalDecision{{Tool: "bash", Outcome: "allowed-once"}}, "no unavailable"},
+		"allowed":       {denied, append([]approvalDecision{{Tool: "asks", Outcome: "allowed-by-grant"}}, unavailable...), "allows asks"},
+		"rejected only": {denied, []approvalDecision{{Tool: "asks", Outcome: "rejected"}}, "no unavailable"},
+	} {
+		if err := noAnswererError(c.step, c.ds); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: noAnswererError = %v, want %q", name, err, c.want)
+		}
+	}
+}
+
 func TestTakeoverLogMustBeComplete(t *testing.T) {
 	full := completeTakeoverLog("proc-mem")
 	if steps, err := parseTakeoverLog(strings.NewReader(strings.Join(full, "\n")), []string{"proc-mem"}); err != nil || len(steps) != len(full) {

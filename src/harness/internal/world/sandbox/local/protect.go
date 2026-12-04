@@ -25,6 +25,8 @@ func keepsReadOnly(b sandbox.Backend) bool {
 // session scratch and a plugin's state directory are the only parts of the home
 // that are ever a write root, under every backend; a root that holds the whole
 // home, or the binary, is refused only where the backend cannot overlay it.
+// A refusal over the home is sandbox/home-writable; one over the binary, or a
+// path that cannot be resolved, is sandbox/unavailable.
 //
 // Every path is compared both as written and as resolved (canonical): a root
 // reached through a symbolic link in any ancestor names the directory the
@@ -48,7 +50,7 @@ func protect(backend sandbox.Backend, h Host, roots []sandbox.WriteRoot) error {
 		for _, root := range paths {
 			for _, home := range homes {
 				if within(home, root) && r.Source != sandbox.SourceScratch && !pluginState(home, root) {
-					return herr.Newf(sandbox.CodeUnavailable,
+					return herr.Newf(sandbox.CodeHomeWritable,
 						"write root %s lies inside the harness home %s and is neither the session scratch nor a plugin's state directory; it was not started", r.Path, h.Home)
 				}
 			}
@@ -59,7 +61,7 @@ func protect(backend sandbox.Backend, h Host, roots []sandbox.WriteRoot) error {
 		for _, root := range paths {
 			for _, home := range homes {
 				if within(root, home) && root != home {
-					return herr.Newf(sandbox.CodeUnavailable,
+					return herr.Newf(sandbox.CodeHomeWritable,
 						"write root %s holds the harness home %s, which %s cannot keep read-only inside a root; it was not started", r.Path, h.Home, backend)
 				}
 			}

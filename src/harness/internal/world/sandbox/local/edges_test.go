@@ -432,8 +432,8 @@ func TestProtectJudgesRootsNotCreatedYet(t *testing.T) {
 		t.Fatalf("Prepare of a root not created yet = %v (write %q), %v; want it prepared with write [%s]", plan, plan.Write, err, fresh)
 	}
 	inHome := filepath.Join(home, "config", "new", "deeper")
-	if _, _, err := local.PreparedPrefix(context.Background(), s, sandboxtest.Policy(sandbox.WorkspaceWrite, inHome), command(t)); herr.Kind(err) != sandbox.CodeUnavailable {
-		t.Fatalf("Prepare of a root not created yet inside the home = %v; want %s", err, sandbox.CodeUnavailable)
+	if _, _, err := local.PreparedPrefix(context.Background(), s, sandboxtest.Policy(sandbox.WorkspaceWrite, inHome), command(t)); herr.Kind(err) != sandbox.CodeHomeWritable {
+		t.Fatalf("Prepare of a root not created yet inside the home = %v; want %s", err, sandbox.CodeHomeWritable)
 	}
 }
 

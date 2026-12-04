@@ -268,6 +268,7 @@ var codes = map[herr.Reason]int{
 	"sandbox/consent-denied":           Denied,
 	"sandbox/escalation-rejected":      Denied,
 	"sandbox/exec-failed":              Failed,
+	"sandbox/home-writable":            Denied,
 	"sandbox/invalid-mode":             Invalid,
 	"sandbox/invalid-root":             Invalid,
 	"sandbox/launch-failed":            Failed,
