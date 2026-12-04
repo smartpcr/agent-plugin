@@ -340,6 +340,8 @@ func cicProbe(source, dir, file, name string, extra []string, out any) error {
 
 // --- Draft survives host restart --------------------------------------------------
 
+// dshWeb builds dsh only; starting it and signing in run inside the probe
+// (restart), whose error names this Given when that phase fails.
 func (s *cicState) dshWeb() error {
 	h, err := cicHarnessDir()
 	if err != nil {
@@ -357,6 +359,8 @@ func (s *cicState) dshWeb() error {
 	return nil
 }
 
+// savedDraft records the draft; the probe (restart) creates the session,
+// uploads and saves it, and its error names this Given when that phase fails.
 func (s *cicState) savedDraft(prefix, attachment string) error {
 	s.prefix, s.attachment = prefix, attachment
 	return nil
@@ -366,8 +370,41 @@ func (s *cicState) restart() error {
 	if s.bin == "" || s.attachment == "" {
 		return errors.New("no dsh built or no draft declared")
 	}
-	return cicProbe(cicDraftSource, cicDraftDir, cicDraftFile, cicDraftName,
+	err := cicProbe(cicDraftSource, cicDraftDir, cicDraftFile, cicDraftName,
 		[]string{"DSH_BIN=" + s.bin, "CIC_PREFIX=" + s.prefix, "CIC_ATTACHMENT=" + s.attachment}, &s.draft)
+	if err != nil {
+		return fmt.Errorf("the probe stopped after %v, failing at %s: %w", s.draft.Reached, cicDraftPhase(s.draft.Reached), err)
+	}
+	return nil
+}
+
+// cicDraftPhase names the scenario step the draft probe was carrying out when
+// it stopped, from the last phase it reported: the probe also performs the
+// Given steps' start, sign-in, upload and save, so a failure there must not
+// read as a failure of the restart.
+func cicDraftPhase(reached []string) string {
+	last := ""
+	if len(reached) > 0 {
+		last = reached[len(reached)-1]
+	}
+	switch last {
+	case "":
+		return `Given "dsh web" on a fresh temporary home with the owner signed in (starting the first host or signing in)`
+	case "started":
+		return "Given a session whose saved draft ... (creating the workspace or session)"
+	case "session":
+		return "Given a session whose saved draft ... (uploading the attachment)"
+	case "uploaded":
+		return "Given a session whose saved draft ... (saving or reading back the draft)"
+	case "saved":
+		return "When the host is stopped (stopping the first host)"
+	case "stopped":
+		return "When the host is started again (starting the second host or signing in afresh)"
+	case "restarted":
+		return "Then the draft read by a client signed in afresh (reading the draft after the restart)"
+	default:
+		return "the end of the probe (after every phase completed)"
+	}
 }
 
 func (s *cicState) differentProcess() error {
