@@ -5,6 +5,7 @@ package scenarios
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // Fixtures for the DH-S-39 scenarios' log checks, over payloads shaped as the
@@ -103,6 +104,26 @@ func TestBoot4NamedNeedsEntryLabelAndDump(t *testing.T) {
 	for _, c := range cases {
 		if got := boot4Named(c.text, "probe1", "watch-marker", true); len(got) != c.want {
 			t.Errorf("%q: %q, want %d problems", c.text, got, c.want)
+		}
+	}
+}
+
+func TestBoot4ExitNeeds124WithinTheBound(t *testing.T) {
+	limit := 7 * time.Second
+	cases := []struct {
+		name string
+		code int
+		took time.Duration
+		want int
+	}{
+		{"watchdog exit in time", 124, 6 * time.Second, 0},
+		{"watchdog exit too late", 124, 9 * time.Second, 1},
+		{"clean exit", 0, time.Second, 1},
+		{"killed late", -1, 30 * time.Second, 2},
+	}
+	for _, c := range cases {
+		if got := boot4Exit(c.code, c.took, limit); len(got) != c.want {
+			t.Errorf("%s: %q, want %d problems", c.name, got, c.want)
 		}
 	}
 }

@@ -139,7 +139,9 @@ the scenario runs them through the Stage 6.8 acceptance-candidate path. `harness
 DH-S-39` opens the candidate run itself (`tools/harness-gate/candidate`, `withCandidate` in `s32run.go`):
 before the scenarios start it appends `{run, stage, home}` to `<user cache dir>/dsh/acceptance/runs.jsonl`
 with a fresh scratch home and sets `DSH_ACCEPTANCE_RUN` (the `--run` id, else the evidence file's name) in
-the scenarios' environment; after them it removes its own line and the home, keeping every other line. A
+the scenarios' environment; after them it removes its own line and the home, keeping every other line. Each
+read-check-write of the ledger holds `runs.jsonl.lock` exclusively (flock / LockFileEx), so runners on one
+machine never share an ID or drop or restore each other's lines. A
 taken id or a ledger it cannot write starts no scenario. The boot therefore reads `acceptance-candidate`
 and never writes the table. `TestGatedProfilesSendOnlyModelRequests` reads that ledger as a file
 (scenarioimport: no product import), refuses a run that is not DH-S-39's, launches both profiles on its

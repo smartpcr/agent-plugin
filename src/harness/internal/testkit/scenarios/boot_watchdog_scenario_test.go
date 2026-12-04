@@ -96,17 +96,30 @@ func TestStuckCleanupIsNamedAndTheProcessEnds(t *testing.T) {
 	}
 	s39Step(t, "the other entries serve", expand(servingT, v))
 
-	// (3)
+	// (3) One deadline covers delivering the signal and the host's exit: the
+	// helper runs alongside, so a helper that blocks while the host exits late
+	// cannot move the start of the bound.
+	limit := bound + 2*time.Second
 	sent := time.Now()
-	s39Step(t, "send the termination signal", expand(termT, v))
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+	term := startShell(t, expand(termT, v))
 	select {
 	case <-host.done:
-	case <-time.After(bound + 2*time.Second):
-		t.Fatalf("the host did not exit within %s of the termination signal", bound+2*time.Second)
+	case <-deadline.C:
+		t.Fatalf("the host did not exit within %s of sending the termination signal", limit)
 	}
 	took := time.Since(sent)
-	if code := s39Exit(host.err); code != 124 {
-		t.Errorf("after the termination signal the host exited %d after %s, want 124 (%v)", code, took, host.err)
+	for _, p := range boot4Exit(s39Exit(host.err), took, limit) {
+		t.Errorf("after the termination signal %s (%v)", p, host.err)
+	}
+	select {
+	case <-term.done:
+		if term.err != nil {
+			t.Errorf("sending the termination signal: %v\n%s", term.err, term.out)
+		}
+	case <-deadline.C:
+		t.Errorf("the termination helper was still running %s after it started", limit)
 	}
 	stderr, err := os.ReadFile(v["stderr"])
 	if err != nil {
@@ -119,6 +132,19 @@ func TestStuckCleanupIsNamedAndTheProcessEnds(t *testing.T) {
 
 // boot4GoroutineDump matches a goroutine header of runtime.Stack's dump.
 var boot4GoroutineDump = regexp.MustCompile(`(?m)^goroutine \d+ \[`)
+
+// boot4Exit is what keeps an exit with code, took after the signal was sent,
+// from being the watchdog's: status 124 within limit (the bound plus two seconds).
+func boot4Exit(code int, took, limit time.Duration) []string {
+	var out []string
+	if code != 124 {
+		out = append(out, fmt.Sprintf("the host exited %d, want 124", code))
+	}
+	if took > limit {
+		out = append(out, fmt.Sprintf("the host exited %s after the signal was sent, past the %s bound", took, limit))
+	}
+	return out
+}
 
 // boot4Named is what text fails to say of the stuck cleanup: a line naming both
 // the entry id and the effect label, and with dump a goroutine dump.

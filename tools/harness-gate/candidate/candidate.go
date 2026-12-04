@@ -53,34 +53,46 @@ func Open(ledger, stage, run string) (*Run, error) {
 	if run = strings.TrimSpace(run); run == "" || strings.ContainsAny(run, `/\`) || strings.ContainsFunc(run, func(r rune) bool { return r <= ' ' }) {
 		return nil, fmt.Errorf("acceptance run %q: a candidate run needs a plain ID", run)
 	}
-	entries, _, err := read(ledger)
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(ledger), 0o700); err != nil {
 		return nil, err
 	}
-	for _, e := range entries {
-		if e.Run == run {
-			return nil, fmt.Errorf("acceptance run %s is already in the ledger %s (home %s): remove it or choose another --run", run, ledger, e.Home)
+	var r *Run
+	err := locked(ledger, func() error {
+		data, entries, _, err := read(ledger)
+		if err != nil {
+			return err
 		}
-	}
-	home, err := os.MkdirTemp("", "dsh-acceptance-"+run+"-")
+		for _, e := range entries {
+			if e.Run == run {
+				return fmt.Errorf("acceptance run %s is already in the ledger %s (home %s): remove it or choose another --run", run, ledger, e.Home)
+			}
+		}
+		home, err := os.MkdirTemp("", "dsh-acceptance-"+run+"-")
+		if err != nil {
+			return err
+		}
+		r = &Run{Entry: Entry{Run: run, Stage: stage, Home: home}, ledger: ledger}
+		line, err := json.Marshal(r.Entry)
+		// A last line without its newline is still an entry (profile.ParseLedger):
+		// it is ended first, so the new entry is a line of its own.
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
+		var f *os.File
+		if err == nil {
+			f, err = os.OpenFile(ledger, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		}
+		if err == nil {
+			_, err = f.Write(append(line, '\n'))
+			err = errors.Join(err, f.Close())
+		}
+		if err != nil {
+			_ = os.RemoveAll(home)
+			r = nil
+		}
+		return err
+	})
 	if err != nil {
-		return nil, err
-	}
-	r := &Run{Entry: Entry{Run: run, Stage: stage, Home: home}, ledger: ledger}
-	line, err := json.Marshal(r.Entry)
-	if err == nil {
-		err = os.MkdirAll(filepath.Dir(ledger), 0o700)
-	}
-	var f *os.File
-	if err == nil {
-		f, err = os.OpenFile(ledger, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	}
-	if err == nil {
-		_, err = f.Write(append(line, '\n'))
-		err = errors.Join(err, f.Close())
-	}
-	if err != nil {
-		_ = os.RemoveAll(home)
 		return nil, fmt.Errorf("opening acceptance run %s in %s: %w", run, ledger, err)
 	}
 	return r, nil
@@ -89,8 +101,11 @@ func Open(ledger, stage, run string) (*Run, error) {
 // Close removes the run's ledger line, keeping every other line as it was, and
 // its scratch home.
 func (r *Run) Close() error {
-	_, lines, err := read(r.ledger)
-	if err == nil {
+	err := locked(r.ledger, func() error {
+		_, _, lines, err := read(r.ledger)
+		if err != nil {
+			return err
+		}
 		var keep bytes.Buffer
 		for _, l := range lines {
 			var e Entry
@@ -100,12 +115,36 @@ func (r *Run) Close() error {
 			keep.Write(l)
 			keep.WriteByte('\n')
 		}
-		tmp := r.ledger + ".tmp"
-		if err = os.WriteFile(tmp, keep.Bytes(), 0o600); err == nil {
-			err = os.Rename(tmp, r.ledger)
+		tmp, err := os.CreateTemp(filepath.Dir(r.ledger), filepath.Base(r.ledger)+".*.tmp")
+		if err != nil {
+			return err
 		}
-	}
+		_, err = tmp.Write(keep.Bytes())
+		if err = errors.Join(err, tmp.Close()); err == nil {
+			err = os.Rename(tmp.Name(), r.ledger)
+		}
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+		return err
+	})
 	return errors.Join(err, os.RemoveAll(r.Home))
+}
+
+// locked runs fn holding the ledger's lock file (<ledger>.lock) exclusively, so
+// a read, its check and its write are one step for every runner process on the
+// machine: no two open one ID, and no rewrite drops or restores another's line.
+// The operating system releases the lock when its holder ends.
+func locked(ledger string, fn func() error) error {
+	f, err := os.OpenFile(ledger+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := lockFile(f); err != nil {
+		return fmt.Errorf("locking %s: %w", f.Name(), err)
+	}
+	return fn()
 }
 
 // Within runs fn inside an open run of stage named run in ledger, handing it the
@@ -123,15 +162,16 @@ func Within(ledger, stage, run string, fn func(r *Run, env string) error) error 
 	return err
 }
 
-// read returns the ledger's entries and its non-blank lines; a missing ledger is
-// empty. A line that is no entry is kept as a line and not read as one.
-func read(ledger string) ([]Entry, [][]byte, error) {
+// read returns the ledger's bytes, its entries and its non-blank lines; a
+// missing ledger is empty. A line that is no entry is kept as a line and not read
+// as one.
+func read(ledger string) ([]byte, []Entry, [][]byte, error) {
 	data, err := os.ReadFile(ledger)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var entries []Entry
 	var lines [][]byte
@@ -145,5 +185,5 @@ func read(ledger string) ([]Entry, [][]byte, error) {
 			entries = append(entries, e)
 		}
 	}
-	return entries, lines, nil
+	return data, entries, lines, nil
 }
