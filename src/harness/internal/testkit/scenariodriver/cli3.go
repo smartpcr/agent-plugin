@@ -179,18 +179,24 @@ func cli3Run(root, workspace string, stderr io.Writer) (lines []string, err erro
 
 // cli3LogMain is `cli3-log --home H --session S`: the log cli3-run saved.
 func cli3LogMain(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("cli3-log", flag.ContinueOnError)
+	return savedLogMain("cli3-log", cli3LogFile, args, stdout, stderr)
+}
+
+// savedLogMain is `<verb> --home H --session S`: it prints the log file
+// names for the session.
+func savedLogMain(verb string, file func(root, session string) string, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	root := fs.String("home", "", "the harness home")
 	session := fs.String("session", "", "the session id")
 	if err := fs.Parse(args); err != nil || *root == "" || *session == "" || fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "usage: cli3-log --home H --session S")
+		fmt.Fprintf(stderr, "usage: %s --home H --session S\n", verb)
 		return ExitUsage
 	}
 	abs, err := filepath.Abs(*root)
 	if err == nil {
 		var raw []byte
-		if raw, err = os.ReadFile(cli3LogFile(abs, *session)); err == nil {
+		if raw, err = os.ReadFile(file(abs, *session)); err == nil {
 			_, err = stdout.Write(raw)
 		}
 	}
@@ -259,7 +265,7 @@ func cli3Output(data []byte) (string, error) {
 		Output *string `json:"output"`
 	}
 	if err := json.Unmarshal([]byte(ev.Message.Blocks[0].ToolResult.Parts[0].Text.Text), &res); err != nil || res.Output == nil {
-		return "", Refusef("driver/failed", "the shell call's result is not a shell outcome with output: %v", err)
+		return "", Refusef("driver/failed", "the shell call's result is not a shell outcome with output (%v): %.400s", err, ev.Message.Blocks[0].ToolResult.Parts[0].Text.Text)
 	}
 	return *res.Output, nil
 }

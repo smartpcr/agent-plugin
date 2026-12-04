@@ -515,7 +515,9 @@ type tjUnit struct {
 // (TestS73TwoBrowsersOneApproval in internal/testkit/web) pressing "Allow once"
 // on the same approval at the same instant.
 var tjTwins = map[string][]tjUnit{
-	"DH-E-TOOLS-2": {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
+	"DH-E-TOOLS-2": {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"},
+		{pkg: "./internal/testkit/scenarios/", run: "^" + tjTools2 + "$", tags: "scenario", inputs: tjS39Inputs,
+			want: "--- PASS: " + tjTools2 + " "}},
 	"DH-E-TOOLS-3": {{pkg: "./internal/tools/core/"},
 		{pkg: "./internal/testkit/scenarios/", run: "^" + tjTools3 + "$", tags: "scenario", inputs: tjS39Inputs,
 			want: "--- PASS: " + tjTools3 + " "}},
@@ -543,7 +545,10 @@ const (
 	tjTools3 = "TestDeadlineStopsCommandThatIgnoresTermination"
 	// tjCli3 is DH-E-CLI-3's authored scenario test, driven by the release dsh
 	// through the scenario driver's cli3 script and cli3-person.
-	tjCli3      = "TestScriptsSeeDocumentedToolStatuses"
+	tjCli3 = "TestScriptsSeeDocumentedToolStatuses"
+	// tjTools2 is DH-E-TOOLS-2's authored scenario test, driven by the release
+	// dsh through the scenario driver's tools2 script.
+	tjTools2    = "TestSandboxedScriptCannotSkipNestedApproval"
 	tjS39Inputs = "tools/harness-gate/inputs/guarded-dh-s-39.env"
 )
 

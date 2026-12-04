@@ -27,7 +27,8 @@ var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "clo
 	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit",
 	"upload-begin", "maintain", "feedback", "feedback-log",
 	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log",
-	"tools3-call", "log", "tools3-fixture", "tools3-ps", "tools3-kill", "cli3-call", "cli3-run", "cli3-log", "cli3-person"}
+	"tools3-call", "log", "tools3-fixture", "tools3-ps", "tools3-kill", "cli3-call", "cli3-run", "cli3-log", "cli3-person",
+	"tools2-run", "tools2-log"}
 
 type multi []string
 
@@ -68,6 +69,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return cli3LogMain(args[1:], stdout, stderr)
 	case "cli3-person":
 		return cli3PersonMain(args[1:], stdout, stderr)
+	case "tools2-run":
+		return tools2RunMain(args[1:], stdout, stderr)
+	case "tools2-log":
+		return tools2LogMain(args[1:], stdout, stderr)
 	}
 	if slices.Contains(Human2Verbs, verb) {
 		return human2Main(verb, args[1:], stdout, stderr)
@@ -91,6 +96,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	script := fs.String("script", "", "serve: an authored replay script ("+Tools3Script+") in place of --replay")
 	mode := fs.String("mode", "", "tools3-call: deadline or cancel")
 	pids := fs.String("pids", "", "tools3-call: the directory the fixture records its pids under")
+	answerer := fs.String("answerer", "", "serve --script tools2: none serves no approval handler")
 	sent := fs.Bool("sent", false, "create, resume: print image_seen and image_sha256 of the image the requests the verb caused carried")
 	var layers, insert multi
 	fs.Var(&insert, "insert", "serve: a catalogue item to insert ("+ClaudeCodeItem+", over the claude on PATH)")
@@ -159,7 +165,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	case "serve":
 		if *script != "" {
 			if err = needs(verb, map[string]string{"proc": *proc}); err == nil {
-				err = Serve(ctx, ServeOptions{Home: abs, Proc: *proc, Bin: *bin, Workspace: *workspace, Layers: layers, Insert: insert, Route: *route, Model: *model, Replay: *replay, Script: *script, Stderr: stderr})
+				err = Serve(ctx, ServeOptions{Home: abs, Proc: *proc, Bin: *bin, Workspace: *workspace, Layers: layers, Insert: insert, Route: *route, Model: *model, Replay: *replay, Script: *script, Answerer: *answerer, Stderr: stderr})
 			}
 			break
 		}

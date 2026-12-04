@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -55,6 +56,9 @@ type ServeOptions struct {
 	// "Done." replies: only Tools3Script (DH-E-TOOLS-3), whose serve also
 	// allows every approval once.
 	Script string
+	// Answerer is Tools2Script's: "none" serves no approval handler, else the
+	// handler answers as each tools2-call's answerer.
+	Answerer string
 	// Workspace, when set, is the dsh child's working directory and the cwd of
 	// every session the serve creates (STORE-2); empty is the driver's own.
 	Workspace string
@@ -72,6 +76,8 @@ type server struct {
 	model *protocol.ModelRoute
 	// script is ServeOptions.Script.
 	script string
+	// answer is Tools2Script's current answerer; nil when the serve has none.
+	answer *atomic.Pointer[string]
 
 	mu       sync.Mutex
 	sessions map[string]*sdk.Session
@@ -126,6 +132,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 		argv = append(argv, "--layer", path)
 	}
 	var handlers sdk.Handlers
+	var answer *atomic.Pointer[string]
 	switch o.Script {
 	case "":
 	case Tools3Script:
@@ -170,8 +177,34 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			o.Route, o.Model = ReplayRoute, ReplayModel
 		}
 		handlers.Approval = allowOnce
+	case Tools2Script:
+		if o.Replay > 0 {
+			return Usagef("serve --script and --replay exclude each other")
+		}
+		if o.Answerer != "" && o.Answerer != Tools2None {
+			return Usagef("serve --answerer is %s or absent, not %q", Tools2None, o.Answerer)
+		}
+		path, err := writeReplies(root, o.Proc, tools2Replies())
+		if err != nil {
+			return err
+		}
+		shell, err := writeTools2Layer(root, o.Proc)
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--layer", path, "--layer", shell)
+		if o.Route == "" {
+			o.Route, o.Model = ReplayRoute, ReplayModel
+		}
+		if o.Answerer == "" {
+			answer = &atomic.Pointer[string]{}
+			handlers.Approval = tools2Answerer(answer)
+		}
 	default:
-		return Usagef("serve --script knows only %s and %s, not %q", Tools3Script, Cli3Script, o.Script)
+		return Usagef("serve --script knows only %s, %s and %s, not %q", Tools3Script, Cli3Script, Tools2Script, o.Script)
+	}
+	if o.Answerer != "" && o.Script != Tools2Script {
+		return Usagef("serve --answerer needs --script %s", Tools2Script)
 	}
 	if o.Replay > 0 {
 		path, err := writeReplay(root, o.Proc, o.Replay)
@@ -233,7 +266,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	srv := &server{h: h, cwd: cwd, model: o.route(), script: o.Script, sessions: map[string]*sdk.Session{}, resuming: map[string]*resumeCall{}, state: State{
+	srv := &server{h: h, cwd: cwd, model: o.route(), script: o.Script, answer: answer, sessions: map[string]*sdk.Session{}, resuming: map[string]*resumeCall{}, state: State{
 		Proc: o.Proc, DriverPid: os.Getpid(), DshPid: proc.Pid(), DshPidStart: subprocess.PidStart(proc.Pid()), Addr: ln.Addr().String(),
 		Token: newToken(), Home: root, StartedAt: time.Now().UTC(),
 	}}
@@ -323,6 +356,9 @@ type Call struct {
 	// directory the fixture records its pids under.
 	Mode string `json:"mode,omitempty"`
 	Pids string `json:"pids,omitempty"`
+	// Work and File are tools2-call's: the run's work directory and target file.
+	Work string `json:"work,omitempty"`
+	File string `json:"file,omitempty"`
 }
 
 // Reply is serve's answer: Lines on success, or Code and Error on a refusal.
@@ -418,6 +454,8 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 		return s.tools3Call(ctx, c)
 	case "cli3-call":
 		return s.cli3Call(ctx, c)
+	case "tools2-call":
+		return s.tools2Call(ctx, c)
 	case "log":
 		return s.log(ctx, c)
 	case "prompt":
