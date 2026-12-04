@@ -152,7 +152,7 @@ func extPython() string {
 func extPlugin(t *testing.T, s *scenario.S, name string, caps []map[string]any) (dir, ctl string) {
 	t.Helper()
 	dir = filepath.Join(s.TempDir(), name)
-	ctl = filepath.Join(s.TempDir(), name+".mode")
+	ctl = filepath.Join(extCtlDir(t, s), name+".mode")
 	manifest := map[string]any{"manifest": 1, "name": name, "version": "1.0.0", "protocol": "plugin", "protocolVersions": []int{1},
 		"run": map[string]any{"command": extPython(), "args": []string{"plugin.py", name, ctl}}, "capabilities": caps}
 	raw, _ := json.Marshal(manifest)
@@ -165,6 +165,30 @@ func extPlugin(t *testing.T, s *scenario.S, name string, caps []map[string]any) 
 		}
 	}
 	return dir, ctl
+}
+
+// extCtlDir is a directory for the plugins' control files that a confined
+// plugin can read. On Linux a workspace-write sandbox mounts a private /tmp, so
+// a file under the scenario's temporary directory is invisible to the plugin;
+// there the directory is in the user cache instead.
+func extCtlDir(t *testing.T, s *scenario.S) string {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return s.TempDir()
+	}
+	cache, err := os.UserCacheDir()
+	if err == nil {
+		err = os.MkdirAll(cache, 0o755)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(cache, "dsh-ext-ctl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 // extMode sets a plugin's mode through its control file.
@@ -774,7 +798,18 @@ func TestPluginFaultsSpareHost(t *testing.T) {
 		e.start()
 		waitUntil(t, extWait, "(5) ext2b's process", runB)
 		if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
-			if p, err := os.FindProcess(e.h.pid()); err == nil {
+			pid := e.h.pid()
+			// On Linux e.h is the scenario's pty host; dsh leads a session of
+			// its own under it and outlives the pty host's kill, so the process
+			// killed is dsh's, the one its status names.
+			if runtime.GOOS == "linux" {
+				m := regexp.MustCompile(`\tprocess (\d+)\t`).FindStringSubmatch(e.dsh("5", "status").stdout)
+				if m == nil {
+					t.Fatal("(5) dsh status names no host process")
+				}
+				pid, _ = strconv.Atoi(m[1])
+			}
+			if p, err := os.FindProcess(pid); err == nil {
 				_ = p.Kill()
 			}
 			e.h.await(time.Minute)

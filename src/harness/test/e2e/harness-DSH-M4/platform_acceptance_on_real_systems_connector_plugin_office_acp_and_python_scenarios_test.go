@@ -805,7 +805,7 @@ func (s *cpoState) libreOffice() error {
 			{"DSH_SCENARIO_MEDIA_MODEL", "deepseek-chat"},
 			{"SCENARIO_EXTAUTH", "e2e-scripted-endpoint"}, // the scripted endpoint accepts any value; *KEY* names never reach dsh
 		}
-		if os.Getenv("DSH_SCENARIO_MEDIA_PPTX") == "" && runtime.GOOS == "windows" {
+		if os.Getenv("DSH_SCENARIO_MEDIA_PPTX") == "" {
 			deck, err := cpoDeck(probe, path)
 			if err != nil {
 				return fmt.Errorf("making MEDIA-2's deck: %w", err)
@@ -1342,6 +1342,22 @@ func InitializeScenario_platform_acceptance_on_real_systems_connector_plugin_off
 
 func TestE2E_platform_acceptance_on_real_systems_connector_plugin_office_acp_and_python_scenarios(t *testing.T) {
 	cpoTmp = t.TempDir()
+	// On Linux a workspace-write sandbox mounts a private /tmp: the provisioned
+	// MCP servers a plugin entry starts must live where a confined process sees
+	// them, so the suite's files go to the user cache there.
+	if runtime.GOOS == "linux" {
+		cache, err := os.UserCacheDir()
+		if err == nil {
+			err = os.MkdirAll(cache, 0o755)
+		}
+		if err == nil {
+			cpoTmp, err = os.MkdirTemp(cache, "dsh-e2e-cpo-")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(cpoTmp) })
+	}
 	cpoDeadline, _ = t.Deadline()
 	suite := godog.TestSuite{
 		Name:                "platform_acceptance_on_real_systems_connector_plugin_office_acp_and_python_scenarios",
