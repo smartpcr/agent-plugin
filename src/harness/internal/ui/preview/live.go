@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -15,22 +16,47 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-// Topic is an open preview's interest, keyed InterestKey(sid, kind, path).
-// When the file changes, a light preview (text, Markdown, image) is drawn
-// again in place; a heavier one (PDF, sheet, office) keeps what it shows and
-// says the file changed, with a reload link (ui-sidebar-workspace.md §6.2).
-// A file no watch or poll can follow any more is marked stale.
+// Topic is an open preview's interest, keyed InterestKeyAt(sid, kind, path,
+// line, col). When the file changes, a light preview (text, Markdown, image)
+// is drawn again in place, from the page the reader was on; a heavier one
+// (PDF, sheet, office) keeps what it shows and says the file changed, with a
+// reload link (ui-sidebar-workspace.md §6.2). A file no watch or poll can
+// follow any more is marked stale.
 const Topic = "preview"
 
-// InterestKey is the key of the kind preview of p in session sid.
+// InterestKey is the key of the kind preview of p in session sid, from its
+// first line.
 func InterestKey(sid session.ID, kind Kind, p string) string {
-	return string(sid) + "/" + string(kind) + "/" + p
+	return InterestKeyAt(sid, kind, p, 1, 0)
 }
 
-func splitKey(key string) (session.ID, Kind, string, bool) {
+// InterestKeyAt is the key of the kind preview of p in session sid whose page
+// starts at line and col. A page that starts anywhere but the top carries its
+// start in the kind segment (<kind>@<line>:<col>), since the path may hold
+// any character; a first page's key is InterestKey's.
+func InterestKeyAt(sid session.ID, kind Kind, p string, line, col int) string {
+	k := string(kind)
+	if line > 1 || col > 0 {
+		k += "@" + strconv.Itoa(max(line, 1)) + ":" + strconv.Itoa(max(col, 0))
+	}
+	return string(sid) + "/" + k + "/" + p
+}
+
+// at is where a followed page starts.
+type at struct{ line, col int }
+
+func splitKey(key string) (session.ID, Kind, at, string, bool) {
 	sid, rest, ok := strings.Cut(key, "/")
 	kind, p, ok2 := strings.Cut(rest, "/")
-	return session.ID(sid), Kind(kind), p, ok && ok2 && sid != "" && p != ""
+	pos, good := at{line: 1}, ok && ok2 && sid != "" && p != ""
+	if k, start, has := strings.Cut(kind, "@"); has {
+		ls, cs, ok3 := strings.Cut(start, ":")
+		line, err1 := strconv.Atoi(ls)
+		col, err2 := strconv.Atoi(cs)
+		kind, pos = k, at{line: line, col: col}
+		good = good && ok3 && err1 == nil && err2 == nil && line >= 1 && col >= 0
+	}
+	return session.ID(sid), Kind(kind), pos, p, good
 }
 
 // redraws are the kinds drawn again when their file changes.
@@ -57,7 +83,7 @@ func NewLive(d Deps) *Live {
 func (l *Live) Source() stream.Source {
 	return stream.Source{Topic: Topic, Class: stream.State, Access: access.On(access.Session("sid")),
 		Resources: func(_ context.Context, key string) ([]access.Resource, error) {
-			sid, _, _, ok := splitKey(key)
+			sid, _, _, _, ok := splitKey(key)
 			if !ok {
 				return nil, errBadKey
 			}
@@ -73,10 +99,11 @@ func (l *Live) Source() stream.Source {
 }
 
 // follow waits for changes of the previewed file; the route drew the first
-// page, so nothing is drawn until the file changes.
+// page, so nothing is drawn until the file changes. A redraw starts where
+// that page did, or at the file's last line when it no longer reaches there.
 func (l *Live) follow(sub stream.Subscription) {
 	ctx := sub.Context()
-	sid, kind, p, _ := splitKey(sub.Key())
+	sid, kind, pos, p, _ := splitKey(sub.Key())
 	notice := changedData{Reload: href("/sessions/"+url.PathEscape(string(sid))+"/preview", url.Values{"path": {p}, "as": {string(kind)}})}
 	tell := func(c changedData) {
 		sub.Replace("#pv-changed", func() (ui.SafeHTML, error) { return changedView.HTML(sub.Env(), c) })
@@ -116,7 +143,7 @@ func (l *Live) follow(sub stream.Subscription) {
 			tell(notice)
 			continue
 		}
-		pg, err := l.d.page(ctx, sub.Env(), svc, root, string(sid), view{path: p, kind: kind, line: 1})
+		pg, err := l.d.page(ctx, sub.Env(), svc, root, string(sid), view{path: p, kind: kind, line: pos.line, col: pos.col, nearest: true})
 		if err != nil {
 			c := notice
 			if c.Problem = string(herr.Kind(err)); c.Problem == "" {
