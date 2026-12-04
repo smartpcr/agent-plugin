@@ -1,0 +1,4 @@
+<section class="pv" id="pv" data-kind="markdown"><header class="pv-head"><h2 class="pv-title">README.md</h2><a class="pv-download" id="pv-download" href="/api/files/s1/download?path=README.md" download>Download</a></header><div class="pv-body"><div class="pv-markdown"><div class="sanitized" hx-disable><h1>Title</h1>
+<p>Some <em>text</em> and <code>code</code>.</p>
+<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>
+</div></div></div></section>

@@ -317,6 +317,21 @@ const (
 	ReviewDismiss         Key = "review.dismiss"
 )
 
+// The file preview (Stage 8.5, C154): the download link, the next page of a
+// text file, a file that is not text, an over-bound spreadsheet and its cut
+// note (takes the rows shown), the worksheet tabs, the PDF fallback link, and
+// the office panel when no usable LibreOffice is installed.
+const (
+	PreviewDownload          Key = "preview.download"
+	PreviewMore              Key = "preview.more"
+	PreviewNotText           Key = "preview.not-text"
+	PreviewTooLarge          Key = "preview.too-large"
+	PreviewSheets            Key = "preview.sheets"
+	PreviewSheetCut          Key = "preview.sheet.cut"
+	PreviewPDFOpen           Key = "preview.pdf.open"
+	PreviewOfficeUnavailable Key = "preview.office.unavailable"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -566,6 +581,8 @@ var keys = []Key{
 	DocksGoalPhaseActive, DocksGoalPhasePaused, DocksGoalPhaseBlocked, DocksGoalPhaseDone,
 	DocksTasks, DocksTasksNone, DocksTaskPending, DocksTaskInProgress, DocksTaskCompleted,
 	ReviewApprove, ReviewChanges, ReviewChangesLabel, ReviewDismiss,
+	PreviewDownload, PreviewMore, PreviewNotText, PreviewTooLarge, PreviewSheets, PreviewSheetCut,
+	PreviewPDFOpen, PreviewOfficeUnavailable,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

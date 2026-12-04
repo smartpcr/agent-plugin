@@ -474,6 +474,10 @@
     "name": "host.routes.files"
   },
   {
+    "id": "ui.preview",
+    "name": "ui.preview"
+  },
+  {
     "id": "terminal.service",
     "name": "terminal.service"
   },

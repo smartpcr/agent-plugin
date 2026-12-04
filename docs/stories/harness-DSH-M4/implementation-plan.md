@@ -850,7 +850,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 
 ### Test Scenarios
 - [ ] Scenario: Archive and undo persist -- Given `dsh web` on a temp home with three sessions, When one is archived, undone and another deleted through the API, Then the store shows one deleted and two active after reopen [proof: service:dsh-process; deps: real `dsh web` with modernc SQLite on a temp home]
-- [ ] Scenario: Preview HTML per kind -- Given fixture files of each preview kind, When the preview pages render, Then each equals its golden and the office kind without LibreOffice shows the `unavailable` message [proof: golden; deps: committed preview goldens]
+- [x] Scenario: Preview HTML per kind -- Given fixture files of each preview kind, When the preview pages render, Then each equals its golden and the office kind without LibreOffice shows the `unavailable` message [proof: golden; deps: committed preview goldens]
 - [ ] Scenario: Sidebar state in Chromium -- Given the browser lane and a running session, When another session finishes, Then its row shows unread and the running row shows a spinner (TC-31 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 
 ## Stage 8.6: Side Panel Terminals and Sidebar Guarded Batch

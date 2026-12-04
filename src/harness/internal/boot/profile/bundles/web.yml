@@ -183,6 +183,11 @@
       name: host.wsfiles
     - id: host.routes.files
       name: host.routes.files
+    # The file preview (C154, DH-D-UISIDE-6): text, Markdown, image, PDF,
+    # spreadsheet and office pages over host.wsfiles; office through
+    # office.service when LibreOffice is present, a typed message otherwise.
+    - id: ui.preview
+      name: ui.preview
     # The person's terminals in the browser (DH-D-API-8): a shell per terminal
     # under a session, unconfined like the person's own, reclaimed after 2h
     # unheld and idle; attached over a same-origin WebSocket that restores the
