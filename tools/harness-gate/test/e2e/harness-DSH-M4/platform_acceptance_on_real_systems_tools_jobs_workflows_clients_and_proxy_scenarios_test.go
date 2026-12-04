@@ -1494,18 +1494,22 @@ func (w *tjWorld) dsh() (string, []string, error) {
 	if w.driver != "" {
 		return w.driver, env, nil
 	}
-	harness, err := tjHarnessDir()
-	if err != nil {
-		return "", nil, err
-	}
-	bin := filepath.Join(w.tmp, "dsh")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	cmd := exec.Command("go", "build", "-o", bin, "./cmd/dsh")
-	cmd.Dir, cmd.Env = harness, psGoEnv()
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", nil, fmt.Errorf("building dsh: %v\n%s", err, out)
+	// In the namespace observer's run (s73_netns_test.go) dsh is prebuilt.
+	bin := os.Getenv("DSH_S73_DSH")
+	if bin == "" {
+		harness, err := tjHarnessDir()
+		if err != nil {
+			return "", nil, err
+		}
+		bin = filepath.Join(w.tmp, "dsh")
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		cmd := exec.Command("go", "build", "-o", bin, "./cmd/dsh")
+		cmd.Dir, cmd.Env = harness, psGoEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", nil, fmt.Errorf("building dsh: %v\n%s", err, out)
+		}
 	}
 	key := make([]byte, 16)
 	if _, err := rand.Read(key); err != nil {
@@ -1660,13 +1664,20 @@ func (w *tjWorld) everyConnectionLogged(ua string) error {
 	return errors.Join(errs...)
 }
 
-// noneBypassed: the origin answered only requests that carried the proxy's
-// per-run mark, one for each request the proxy decrypted, and the model's
-// request offered the MCP server's tool, listed over the proxied MCP session.
+// noneBypassed: the proxy and origin checks of noneBypassedProxy, and the
+// independent observer: on the Linux backend, in a network namespace whose only
+// route out is a counted device, the same run sends no packet out (netnsEgress).
 func (w *tjWorld) noneBypassed() error {
 	if tjLanesTier() {
 		return w.subtestPassed("TestAllTrafficGoesThroughInterceptingProxy/through_the_proxy")
 	}
+	return errors.Join(w.noneBypassedProxy(), w.netnsEgress())
+}
+
+// noneBypassedProxy: the origin answered only requests that carried the proxy's
+// per-run mark, one for each request the proxy decrypted, and the model's
+// request offered the MCP server's tool, listed over the proxied MCP session.
+func (w *tjWorld) noneBypassedProxy() error {
 	var errs []error
 	if n := w.proxy.bypass.Load(); n != 0 {
 		errs = append(errs, fmt.Errorf("%d requests reached the origin without passing the proxy", n))
