@@ -149,8 +149,8 @@ const cpoExtLayer = `- insert:
 
 // cpoMediaLayer is the MEDIA layer template over the sdk profile, which mounts
 // no secret store or permission table: the EXT route on {endpoint}, both
-// inserted, the soffice path ("" discovers) and the slots. office.service has
-// no run-timeout key, so {timeout} has no place (a DH-S-39 product gap).
+// inserted, the soffice path ("" discovers), office.service's run timeout and
+// the slots ("0s" and "0" leave the defaults).
 const cpoMediaLayer = `- insert:
     - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extkey"}}
     - {id: secrets, name: human.secrets}
@@ -163,7 +163,7 @@ const cpoMediaLayer = `- insert:
   merge: {path: '{soffice}'}
 - id: office.service
   name: office.service
-  merge: {maxConcurrent: {slots}}
+  merge: {maxConcurrent: {slots}, timeout: '{timeout}'}
 `
 
 // cpoDeckFODP is the two-slide deck DH-E-MEDIA-2 reads, converted to .pptx by
