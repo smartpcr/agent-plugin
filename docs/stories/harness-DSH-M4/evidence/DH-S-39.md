@@ -102,10 +102,73 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.1b | TEC-3 preflights (`acceptance/dhs39.go`, `dhs39probe.go`, `dhs39stdio.go`; runner `s32run.go`) | | package tests pass |
 | 7.1c | E1..E7 inventory (this record) | | operator-owned values pending |
 | 7.1d | 44 runners in `harness-scenarios.yml` with credential column | | `s39` job, 70 halves; `TestS39WorkflowRows` passes |
+| 7.2a | DH-E-EXEC-3 runner (step 39.5), `exec_job_scenario_test.go` | | written; not run (entry refused) |
+| 7.2b | DH-E-EXEC-4 runner (step 39.6), `exec_persistent_bash_scenario_test.go` | | written; not run (entry refused) |
+| 7.2c | DH-E-EXEC-6 runner (step 39.6), `exec_persistent_pwsh_scenario_test.go` | | written; not run (entry refused) |
+| 7.2d | DH-E-SANDBOX-5 runner (step 39.3), `sandbox_owner_boundary_scenario_test.go`; DH-E-HOST-11 runner (step 39.2), `host_telemetry_collector_scenario_test.go`, over the testhook sender `boot/builtin/testhook_sender.go` | | written; not run (entry refused) |
+| 7.2e | Scored attempts of steps 39.1..39.6 on a clean commit | | pending |
 | 7.3a | 39.7 TOOLS-2/3/4, CLI-3; 39.8 STORAGE-3 on Linux and Windows | | attempted at `3285f66` on both lanes: entry refused |
 | 7.3b | 39.9 JOBS-1; 39.10 PTC-2/3/4 | | attempted at `3285f66` on both lanes: entry refused |
 | 7.3c | 39.11 UICONV-4; 39.12 SDK-2; 39.13 BOOT-4 | | attempted at `3285f66` on both lanes: entry refused |
 | 7.3d | 39.14 BUNDLE-5 and its enabling-table rows (`closure/dhs39enable.go`); 39.15 UTIL-1 | | rows regenerated: disabled (no pass); package tests pass |
+| 7.4 (39.18) | `DH-E-MEDIA-1`, `-2`, `-3` authored (`src/harness/internal/testkit/scenarios/media_office_scenario_test.go`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.17) | `DH-E-EXT-1`, `-2`, `-4` authored (`src/harness/internal/testkit/scenarios/ext_plugin_scenario_test.go`; the plugin is a Python program the test writes) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.16) | `DH-E-CONNECT-1`, `-5`, `-6`, `-7` authored (`src/harness/internal/testkit/scenarios/connect_scenario_test.go`; servers, pages, vendor key and TLS proxy are operator inputs) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.19) | `DH-E-SDK-3`, `DH-E-ACPSDK-1` authored (`src/harness/internal/testkit/scenarios/acp_sdk_scenario_test.go`; the E7 ACP client is an operator input, the test binary taps its stdio) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.20) | `DH-E-PYSDK-1`, `-2`, `-3` and the acceptance-wheel workflow authored (`src/harness/internal/testkit/scenarios/pysdk_wheel_scenario_test.go`: `gh release download` and SHA256SUMS check on the controller, scp to the lane's E7 clean VM, the SHA-256 re-checked there, user-style pip/uv install and every driver run there over ssh, each wheel's file name and SHA-256 appended to `DSH_SCENARIO_PYSDK_RECORD`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+
+### Stage 7.2 runners (steps 39.1..39.6)
+
+Each row of steps 39.1..39.6 and the test that runs it. A runner reads its inputs through `need`, so a
+missing input fails the row and never skips it (DH-E-UTIL-2).
+
+| Scenario | Step | Halves | Test | Inputs |
+| --- | --- | --- | --- | --- |
+| DH-E-UTIL-2 | 39.1 | Linux | `scenario_required_scenario_test.go` (DH-S-16) | as authored |
+| DH-E-SANDBOX-2 | 39.2 | Linux | `sandbox_unavailable_scenario_test.go` | as authored |
+| DH-E-SANDBOX-3 | 39.2 | macOS | none | not run (macos-return-stage) |
+| DH-E-HOST-11 | 39.2 | Linux, Windows | `TestExporterStopsAtTheSwitch` (testhook build) | `DSH_SCENARIO_HOST11_ENDPOINT`, `_FILE`, `_COLLECTOR_STOP`, `_COLLECTOR_START`, `_LAYER` over {endpoint}, {origin}, {dir}, {off}; `_ARGS` |
+| DH-E-SANDBOX-5 | 39.3 | Linux, Windows | `TestNetworkHomeAndToolCallOnEveryBackend` | `DSH_SCENARIO_SANDBOX5_BACKEND` (bwrap, landlock, restricted-token), `_TOUCH` over {path}; `DSH_SCENARIO_TAKEOVER_LAYER`, `_STORE`, `_SCRIPT`, `_COMMAND`, `_CLEANUP` (no `_SIGNIN`, `_PROMPT`, `_PENDING`: no answerer), `DSH_SCENARIO_WEB_ARGS` |
+| DH-E-EXEC-8 | 39.3 | Linux, Windows | `exec_confined_scenario_test.go` | as authored |
+| DH-E-HOST-7 | 39.4 | Linux | `host_takeover_linux_scenario_test.go` | as authored |
+| DH-E-HOST-8 | 39.4 | macOS | none | not run (macos-return-stage) |
+| DH-E-HOST-9 | 39.4 | Windows | `host_takeover_windows_scenario_test.go` | as authored |
+| DH-E-EXEC-2 | 39.5 | macOS | none | not run (macos-return-stage) |
+| DH-E-EXEC-3 | 39.5 | Windows | `TestExecJobObjectEndsTheTree` | `DSH_SCENARIO_EXEC3_LAYER` over {endpoint}, {program}; `_ROUTE`, `_MODEL`, `_PWSH` |
+| DH-E-EXEC-7 | 39.5 | Windows | `exec_windows_shells_scenario_test.go` | as authored |
+| DH-E-EXEC-4 | 39.6 | Linux | `TestExecPersistentBashKeepsStateAndCloses` | `DSH_SCENARIO_EXEC4_LAYER` over {endpoint}, {rundir}; `_ROUTE`, `_MODEL` |
+| DH-E-EXEC-5 | 39.6 | macOS | none | not run (macos-return-stage) |
+| DH-E-EXEC-6 | 39.6 | Windows | `TestExecPersistentPwshOnTheConsoleHost` | `DSH_SCENARIO_EXEC6_LAYER` over {endpoint}, {program}, {rundir}; `_ROUTE`, `_MODEL`, `_PWSH7`, `_PWSH51` |
+
+Notes:
+- The halves follow the scenario definitions and `acceptance.S39Scenarios`: DH-E-SANDBOX-2 is "no backend" on
+  Linux and DH-E-SANDBOX-3 is the macOS Seatbelt row. Stage 7.2 of the plan uses the same mapping
+  (operator decision).
+- The open PowerShell 5.1 row of DH-S-13 (debt `L:pwsh-local.7`, non-ASCII standard input) is
+  measured by DH-E-EXEC-7's `pwsh51-stdin` leg in step 39.5. It stays open because nothing has run.
+  DH-E-EXEC-6 also logs whether 5.1's non-ASCII native output arrives intact.
+- DH-E-EXEC-4's raw-send leg (vim) runs on the host's terminal socket (`/api/terminals/{sid}/{id}/socket`),
+  as the operator approved: that socket is the only raw send-and-read surface, and the persistent tool has
+  no model-facing raw send. The leg reads the editor's page, sends insert, ESC and `:w!` as raw keystrokes,
+  checks the written file, then quits and reads the shell's answer.
+- DH-E-HOST-11 sets the switch by saving its `--layer` file with `sharing.off: true`; the host's layer reload
+  applies it live (`cordis.AcceptUpdate`). `_ARGS` must run a profile that reloads its layers. The sender
+  posts through a loopback relay in the test that forwards to the real collector and timestamps every
+  request reaching it. Before the switch the relay holds one request in flight, so the cancelled request is
+  a known one. The run then checks every arrival across the switch, every record's single outcome, and the
+  collector's file against its contents at the switch. The test sender's request timeout is 30 s, so a held
+  request can end only by the switch.
+- DH-E-SANDBOX-5 runs on the takeover rig with nobody who can answer, as the operator required: no
+  browser is signed in, and every session runs as `dsh headless --json` with its streams redirected. The
+  script's `dsh tool call` must be denied `approval/unavailable`, never pending or allowed. The session's
+  export (`dsh session export`) must hold an `approval/decided` record with outcome `unavailable` and no
+  allowed one. A pending approval alone does not pass. DH-E-HOST-7/9 keep the signed-in rig.
+- A sandbox root that holds the home, or lies inside it, is now refused `sandbox/home-writable`, the code
+  DH-E-SANDBOX-5 names (operator decision; `world/sandbox/sandbox.go` `CodeHomeWritable`,
+  `local/protect.go`). The binary and resolve failures stay `sandbox/unavailable`.
+- The testhook build (stand-in routes, the HOST-11 sender) never ships. The wheel writer (`pywheel`,
+  run by `dsh-acceptance-wheel`) and the release rehearsal (`harness-gate rehearse`, run by `ci.yml`)
+  read each binary's build information and refuse one built with `-tags testhook`.
 
 ## Stage 7.3: tools, jobs, workflows, clients and proxy (39.7 .. 39.15)
 
@@ -275,6 +338,40 @@ See "Environment inventory (E1..E7)".
   --scenario DH-E-TOOLS-2,DH-E-TOOLS-3,DH-E-TOOLS-4,DH-E-CLI-3,DH-E-STORAGE-3,DH-E-JOBS-1,DH-E-PTC-2,DH-E-PTC-3,DH-E-PTC-4,DH-E-UICONV-4,DH-E-SDK-2,DH-E-BOOT-4,DH-E-BUNDLE-5,DH-E-UTIL-1
   --run s39-73-<lane>-3285f66`: exit 1 at gate entry (records under `runs/`).
 
+- Step 39.18 (Stage 7.4): `go -C src/harness vet -tags scenario ./internal/testkit/scenarios/`: exit 0; the project analyzers
+  (`-vettool` harness-gate) report nothing in `media_office_scenario_test.go`; `go -C src/harness test -tags scenario -run TestOffice
+  ./internal/testkit/scenarios/`: ok (no operator inputs, nothing runs). Inputs a scored run sets: `DSH_SCENARIO_MEDIA_LAYER`
+  (over `{endpoint}`, `{soffice}`, `{timeout}`, `{slots}`), `DSH_SCENARIO_MEDIA_ROUTE`, `DSH_SCENARIO_MEDIA_MODEL`, `DSH_SCENARIO_MEDIA_PPTX`,
+  and on Windows `DSH_SCENARIO_MEDIA2_SOFFICE`.
+  MEDIA-1/2 now also check the saved recalculated workbook (A3 = 7 before any other LibreOffice run), the PDF page count
+  against the deck's shown slides, both PNG attachments in the store, and (Linux) each sampled `soffice` process's network
+  namespace and NoNewPrivs.
+- Step 39.17 (Stage 7.4): the same vet, analyzers (nothing reported in `ext_plugin_scenario_test.go`) and `go -C src/harness test
+  -tags scenario -run 'TestPluginFromLocalDirectory|TestPluginFaultsSpareHost|TestMCPPluginDirectory' ./internal/testkit/scenarios/`: ok
+  (skipped: no operator inputs). Inputs a scored run sets: `DSH_SCENARIO_EXT_LAYER` (over `{endpoint}`, `{workspace}`),
+  `DSH_SCENARIO_EXT_ROUTE`, `DSH_SCENARIO_EXT_MODEL`, and for EXT-4 `DSH_SCENARIO_EXT4_MCP` (the operator's stdio MCP server); Python on PATH.
+  Tool-availability checks read only the request's `tools` array; EXT-1 (4) requires the `tool/nested-call` and
+  `tool/nested-result` of `plugin_manager` whose parent is the probe's call; EXT-4 refuses a blank or empty-matching `netFails`.
+  MEDIA-1's confinement check re-reads a process seen only in part, fails a sampler that could not list processes, and
+  fails when no sampled `soffice` was read whole.
+- Step 39.16 (Stage 7.4): the same vet, analyzers (nothing reported in `connect_scenario_test.go`) and `go -C src/harness test
+  -race -tags scenario -run 'TestRealStdioServersSurviveKillAndEdit|TestFetchBypassesProxyAndRefusesPrivate|TestVendorSearchAndNoToolWithoutKey|TestBrowserServerThroughAgentHandle'
+  ./internal/testkit/scenarios/`: ok (skipped: no operator inputs). Inputs a scored run sets: `DSH_SCENARIO_CONNECT_ROUTE`,
+  `DSH_SCENARIO_CONNECT_MODEL`, and per scenario `DSH_SCENARIO_CONNECT{1,5,6,7}_LAYER` and `DSH_SCENARIO_CONNECT{1,5,6,7}`
+  (JSON; fields in each test's doc comment), plus `DSH_SCENARIO_CONNECT6_KEY`. The same run passes the plain unit tests
+  `TestConnectKeyEnvHidesAmbientKey` (an ambient decoy key is cleared for the keyless host), `TestConnectDecodeReadsToolResultText`
+  (text blocks of the real tool-result wire shape) and `TestConnectPendingSkipsEarlierAndDecided` (approvals of earlier turns).
+- Steps 39.19 and 39.20 (Stage 7.4): the same vet, analyzers (nothing reported in `acp_sdk_scenario_test.go` or
+  `pysdk_wheel_scenario_test.go`) and `go -C src/harness test -race -tags scenario -run
+  '^(TestACPClientMCPAndExtraDirectoryThenResume|TestIndependentACPClientDrivesBinary|TestACPActiveNeedsAgentUpdate|TestInstalledWheelDrivesApprovalCancelResume|TestInstallersChooseAndVerifyWheel|TestKilledHostAndClientLeaveHonestSession|TestPysdkReadinessNeedsRunningChild|TestPysdkBoundsAndReapsDriver)$'
+  ./internal/testkit/scenarios/`: ok (the five scenarios skipped: no operator inputs; the three unit tests pass, the PYSDK ones running the driver's tool modes on the local Python). Inputs: `DSH_OWNER_RUNTIME_KEY`, `DSH_SCENARIO_ACP_LAYER`,
+  `DSH_SCENARIO_SDK3`, `DSH_SCENARIO_ACPSDK1_CLIENT`; `DSH_SCENARIO_PYSDK_LAYER`, `_RELEASE`, `_PYTHON` (oldest first,
+  `;`-separated, interpreters on the clean VM), `_RECORD`; `DSH_CLEAN_VM_WSL` (Linux lane) or `DSH_CLEAN_VM_WIN` (Windows
+  lane), the OpenSSH alias the `clean-vm` preflight checks; programs `gh`, `ssh`, `scp` on the controller and (PYSDK-2)
+  `uv` on the VM. The embedded Python driver's install and drive path (stage, `--sums`, pip install, identity, `dsh
+  --version`, `--sha`, flip) was dry-run in local mode against a locally built `win_amd64` wheel: identity verified,
+  handshake build equal to the wheel's, the installed binary equal to the wheel's entry, a flipped byte refused.
+
 ### Run identifiers
 Stage 7.3 attempts at `3285f66`: `s39-73-win-3285f66` (sha256 `1674c5506c90f0ad6543d5ce0bf7ed7c54aa3080c59f809372997e80169f011c`)
 and `s39-73-wsl-3285f66` (sha256 `5416ad29c4338519a6f8477fef02535c0e469964fc72dcf9b890771105781ea5`),
@@ -296,6 +393,10 @@ None: nothing ran.
 - The operator-owned E1 and E3..E7 values in the inventory, and the lab runner labels.
 - The `dsh-m4-acceptance` environment variables for the TEC-3 endpoints (operator).
 - Human review of the keychain and TLS-trust probes (`acceptance/dhs39probe.go`).
+- Stage 7.2: the DH-E-SANDBOX-5 and DH-E-HOST-11 runners; the scored attempts of steps 39.1..39.6; the
+  operator's `DSH_SCENARIO_EXEC3_*`, `_EXEC4_*` and `_EXEC6_*` inputs on the lab runners.
+- Stage 7.2: human review of the job-object, host-takeover and sandbox runners, which touch security
+  boundaries.
 - Stage 7.3: all nine scenarios of 7.3 are authored (table above) and take their machine-specific
   commands as `DSH_SCENARIO_*` inputs, which the lab runners must supply; their log checks are pinned by
   fixtures over the product's payload shapes (`testkit/scenarios/s39_checks_test.go`).
@@ -304,3 +405,36 @@ None: nothing ran.
 - `main` at `3285f66`: the `tools/harness-gate` root and `acceptance` test packages do not build
   (`acceptance.CleanVMEnv` undefined in `s39run_test.go` and `acceptance/dhs39_test.go` after its rename to
   `CleanVMEnvFor`), and `closure.TestM4StageEntriesMatchImpl` fails on DH-S-35; both predate Stage 7.3.
+- Step 39.18 product gaps the MEDIA scenarios will report on a scored run: `office.service` has no run `timeout`
+  key (document-browser-computer.md sec. 4 lists it; MEDIA-3 sets 5s), and no `dsh status` view shows the
+  LibreOffice path and version (MEDIA-2).
+- Step 39.17 product gaps the EXT scenarios will report on a scored run: no product command runs a plugin conformance
+  suite (EXT-1 (3) drives the protocol exchange itself); `dsh plugin inspect` prints neither the command nor the backend
+  (EXT-1 (1)); the `plugin_manager` listing reports no confinement (EXT-1 (4)); the kit's reference program has no
+  "stop reading input" or "ignore shutdown" switch, so EXT-2 uses the Python program's modes; the guarded rows name
+  `claude-session` for EXT-1/4 while extensions.md's Given is a replayed model, which the scenarios use (scripted endpoint).
+- Office results report no enforcement, so MEDIA-2's "partial / network ungoverned" check fails until the product adds it.
+- Step 39.16 notes for a scored run: no product code registers an MCP entry with `scope: agent`, `expose: none` through
+  a `Handle` (mcp-lsp-web-connector.md sec. 4 gives the seam "no first registrant"; the MCP fleet entry has no scope or
+  expose field), so no test fixture can register one: CONNECT-7 fails until a product follow-up adds the seam (open
+  question); CONNECT-1 kills the server once its wrapper's request log shows the slow
+  call, and edits the entry through `PUT /api/settings/user`; CONNECT-6 sets and removes the key by restarting the host
+  with or without the operator-named variable (the keyless host gets the variable explicitly emptied, so an ambient
+  key does not leak in); the guarded rows name `claude-session`, the scenarios use the scripted endpoint.
+- Human review before merge: `connect_scenario_test.go` handles a vendor credential (`connectKeyEnv`, CONNECT-6
+  `TestVendorSearchAndNoToolWithoutKey`), and `acp_sdk_scenario_test.go`/`pysdk_wheel_scenario_test.go` pass
+  `DSH_OWNER_RUNTIME_KEY` to child processes; none logs or stores a key.
+- Step 39.19 product gaps the ACP scenarios will report: ACP `session/new` refuses `additionalDirectories`, the agent
+  sends no `session/request_permission`, and only stdio `mcpServers` are accepted.
+- Step 39.20 notes: the release carries no checksum file of the bare binaries, so PYSDK-2 compares the installed binary
+  with the entry of the SHA256SUMS-verified wheel; the wire `serverInfo.version` names no build, so the driver reports
+  the build the SDK resolves with `--version` (`client.probe_build`); PYSDK-3's "pending handlers see cancellation" is
+  checked only for handlers in flight at the kill. A PYSDK fault is injected only once the marked sleeping command runs
+  as a process of the host's tree (a `tool/call` event alone precedes approval and launch); the driver gives up after
+  its bound and prints `not-started`. Every controller-side step is time-bounded and killed at test cleanup, and the
+  VM cleanup kills every process of the scenario folder with its tree before removing the folder. That cleanup runs
+  on the scenario's own cleanup stack (before its staging folder is removed and its row written, so a failed cleanup
+  fails the row); `TestPysdkTeardownRunsInScenarioLifecycle` checks it through `scenario.Run`. The owner key
+  reaches the VM driver on its standard input over ssh, never in a command line or a file. ACPSDK-1 kills the client
+  only once the agent has sent a `session/update` for the third prompt and not yet answered it (the tap logs a request
+  before forwarding it).
