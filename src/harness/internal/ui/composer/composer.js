@@ -149,11 +149,19 @@ export default class Composer extends HTMLElement {
         return;
       }
       let r;
-      const body = new FormData(form, by);
       // Chips taken out since the last save go with the message as detached,
-      // so a Send before the autosave does not carry them.
+      // so a Send before the autosave does not carry them. The field is the
+      // form's own, so the browser's post below (no fetch answer) says it too.
       const gone = own && this.editor ? this.editor.gone(this.text.value) : [];
-      if (gone.length) body.set('detach', gone.map((li) => li.dataset.ref).join(' '));
+      let field = form.querySelector('input[name="detach"]');
+      if (gone.length && !field) {
+        field = document.createElement('input');
+        field.type = 'hidden';
+        field.name = 'detach';
+        form.append(field);
+      }
+      if (field) field.value = gone.map((li) => li.dataset.ref).join(' ');
+      const body = new FormData(form, by);
       try {
         r = await fetch(form.action, { method: 'POST', body, credentials: 'same-origin' });
       } catch (_) {

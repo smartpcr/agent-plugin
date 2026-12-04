@@ -654,7 +654,10 @@ func TestComposerUnfinishedCommandAfterAReload(t *testing.T) {
 	}) {
 		t.Fatalf("stored draft %+v, want the picked command", d)
 	}
-	holds("saved", `document.querySelector('form.composer-form').dataset.rev === '`+strconv.FormatUint(d.Rev, 10)+`'`)
+	holds("saved", `(() => { const c = document.querySelector('dsh-composer'); return !c.dirty && !c.saving && !c.syncing && document.querySelector('form.composer-form').dataset.rev === '`+strconv.FormatUint(d.Rev, 10)+`'; })()`)
+	if d2, _ := store.Get(context.Background(), who, "s1"); d2.Rev != d.Rev {
+		t.Fatalf("draft moved on to %+v after the page settled at %+v", d2, d)
+	}
 	if _, err := store.Save(context.Background(), who, "s1", "/rev more", d.Rev, d.RequestID); err != nil {
 		t.Fatal(err)
 	}
@@ -672,8 +675,23 @@ func TestComposerUnfinishedCommandAfterAReload(t *testing.T) {
 
 // Taking an attachment's chip out and sending at once, before the autosave,
 // sends the message with the upload detached, so it does not go with it.
+// Where fetch gets no answer the browser posts the form itself, and that
+// post says the same.
 func TestComposerSendRightAfterAChipIsDeleted(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		t.Run(map[bool]string{false: "fetch", true: "native"}[fallback], func(t *testing.T) {
+			sendRightAfterAChipIsDeleted(t, fallback)
+		})
+	}
+}
+
+func sendRightAfterAChipIsDeleted(t *testing.T, fallback bool) {
 	b, _, rg, holds, _, _ := chipRig(t, "hi [a.txt](dsh-attachment:att-a.txt)")
+	if fallback {
+		if _, err := scenario.Eval[bool](b, `(() => { const f = window.fetch; window.fetch = (u, o) => (o && o.method === 'POST' && String(u).endsWith('/prompt') ? Promise.reject(new TypeError('offline')) : f(u, o)); return true; })()`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := b.PressChord("Backspace"); err != nil {
 		t.Fatal(err)
 	}
