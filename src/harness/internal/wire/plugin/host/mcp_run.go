@@ -26,9 +26,11 @@ func (m *Manager) runMCP(owner *cordis.Context, s Spec) (*cordis.EffectHandle, e
 		return m.idle(owner, s.Manifest, s.Entry, s.Code, plugin.Status{State: plugin.StateUnavailable,
 			Reason: plugin.ReasonCapabilityDenied, Message: plugin.CapToolsOffer + " is not granted; an mcp plugin offers only tools"})
 	}
-	svc, err := fleet.Key.Get(owner)
-	if err != nil {
-		return nil, plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s speaks mcp and no MCP fleet runs in this scope: %v", id, err))
+	// plugin.entry does not inject the fleet (a native plugin needs none), so
+	// the fleet is looked up, not got: a checked Get from an entry always fails.
+	svc, ok := fleet.Key.Lookup(owner)
+	if !ok {
+		return nil, plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s speaks mcp and no MCP fleet runs in this scope", id))
 	}
 	notify := Notifier(owner)
 	mask := s.Mask

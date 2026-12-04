@@ -131,6 +131,26 @@ func TestToolOnlyPluginRunsAsAnMCPFleetEntry(t *testing.T) {
 	eventually(t, "the withdrawal", func() bool { return !slices.Contains(declared(t, svc), tool) })
 }
 
+// plugin.entry injects no fleet: an mcp plugin run from a component that does
+// not declare the fleet still finds it and starts.
+func TestMCPPluginRunsFromAComponentWithoutTheFleetInject(t *testing.T) {
+	x := newMCPFixture(t, toolsOffer)
+	done := make(chan error, 1)
+	f, err := x.root.Apply("entry", func(ctx *cordis.Context) error {
+		_, err := x.mgr.Run(ctx, x.entry)
+		done <- err
+		return err
+	}, tools.Key.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Dispose()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	x.rec.await(t, plugin.StateRunning, 30*time.Second)
+}
+
 // Without tools.offer a tool-only plugin has nothing the host may expose: it is
 // listed unavailable (capability denied), no fleet entry starts and no tool is
 // declared.
