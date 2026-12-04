@@ -152,11 +152,15 @@ const cpoExtLayer = `- insert:
 // inserted, the soffice path ("" discovers), office.service's run timeout and
 // the slots ("0s" and "0" leave the defaults). The kernel's standard preset
 // holds no tool (core.yml), so the layer gives it the skill tool and the Office
-// tools, which office.active declares once the office skill loads.
+// tools, which office.active declares once the office skill loads. The runners
+// create sessions with a permissionMode, so the layer opts wire.sdk into presets.
 const cpoMediaLayer = `- insert:
     - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extauth"}}
     - {id: secrets, name: human.secrets}
     - {id: permissions, name: permission.presets}
+- id: wire.sdk
+  name: wire.sdk
+  merge: {permissionPresets: true}
 - id: sharing
   name: host.sharing
   merge: {kinds: {model-request: {enabled: true, endpoint: "{endpoint}"}}}
