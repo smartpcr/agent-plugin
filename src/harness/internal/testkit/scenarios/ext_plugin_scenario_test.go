@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
 // The DH-E-EXT real-environment scenarios of Stage 7.4 step 39.17
@@ -268,6 +270,8 @@ type extHost struct {
 	session  string
 	turns    int
 	baseline []int
+	// env is added to the host's environment (DH-E-CONNECT's proxy).
+	env []string
 }
 
 // startExt reads the EXT layer inputs and starts the web host with a session.
@@ -285,9 +289,16 @@ func startExt(t *testing.T, s *scenario.S) *extHost {
 func (e *extHost) start() {
 	t := e.t
 	t.Helper()
-	h := startDshOnTerminal(t, []string{"DSH_HOME=" + e.s.Home}, e.s.Bin, "--home", e.s.Home, "--layer", e.layer, "web", "--port", "0", "--no-open")
+	h := startDshOnTerminal(t, append([]string{"DSH_HOME=" + e.s.Home}, e.env...), e.s.Bin, "--home", e.s.Home, "--layer", e.layer, "web", "--port", "0", "--no-open")
 	t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
 	e.h, e.c = h, storageSignIn(t, t.Context(), storageLaunchLink(t, h, extWait))
+	e.session = e.open()
+}
+
+// open creates one more session on the running host and returns its id.
+func (e *extHost) open() string {
+	t := e.t
+	t.Helper()
 	var ws struct {
 		ID string `json:"id"`
 	}
@@ -295,8 +306,9 @@ func (e *extHost) start() {
 	var created struct {
 		Session string `json:"session"`
 	}
-	s19JSON(t, e.c, "/sessions", url.Values{"workspace": {ws.ID}, "route": {e.route}, "model": {e.model}, "requestId": {"ext-" + strconv.Itoa(h.pid())}}, &created)
-	e.session = created.Session
+	e.turns++
+	s19JSON(t, e.c, "/sessions", url.Values{"workspace": {ws.ID}, "route": {e.route}, "model": {e.model}, "requestId": {"ext-" + strconv.Itoa(e.h.pid()) + "-" + strconv.Itoa(e.turns)}}, &created)
+	return created.Session
 }
 
 // dsh runs one dsh command on the scenario's home; a non-zero exit fails step.
@@ -320,14 +332,78 @@ func (e *extHost) turn(calls ...scriptedCall) map[string]string {
 	return out
 }
 
-// lastRequest is the newest request body the model received.
-func (e *extHost) lastRequest() string {
+// offered is the tool names the newest model request declares in its tools
+// array (not its history, which still names earlier calls).
+func (e *extHost) offered() []string {
 	e.m.mu.Lock()
-	defer e.m.mu.Unlock()
-	if len(e.m.bodies) == 0 {
-		return ""
+	body := ""
+	if len(e.m.bodies) > 0 {
+		body = e.m.bodies[len(e.m.bodies)-1]
 	}
-	return e.m.bodies[len(e.m.bodies)-1]
+	e.m.mu.Unlock()
+	return extOffered(e.t, body)
+}
+
+// extOffered decodes a Messages request's tools array into its tool names.
+func extOffered(t *testing.T, body string) []string {
+	t.Helper()
+	var req struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatalf("the model request does not decode: %v", err)
+	}
+	names := make([]string, 0, len(req.Tools))
+	for _, tl := range req.Tools {
+		names = append(names, tl.Name)
+	}
+	return names
+}
+
+// extOffers reports whether names holds one that starts with prefix.
+func extOffers(names []string, prefix string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, prefix) })
+}
+
+// extNested checks the log holds outer's tool/call with a tool/nested-call of
+// inner and its tool/nested-result, both naming that call as their parent.
+func extNested(evs []protocol.Event, outer, inner string) error {
+	var parents []string
+	for _, ev := range ofType(evs, "tool/call") {
+		var p struct {
+			CallID string `json:"call_id"`
+			Name   string `json:"name"`
+		}
+		if json.Unmarshal(ev.Data, &p) == nil && p.Name == outer {
+			parents = append(parents, p.CallID)
+		}
+	}
+	if len(parents) == 0 {
+		return fmt.Errorf("the log holds no tool/call of %s", outer)
+	}
+	nested := map[string]bool{}
+	for _, ev := range ofType(evs, "tool/nested-call") {
+		var p struct {
+			CallID string `json:"call_id"`
+			Parent string `json:"parent"`
+			Name   string `json:"name"`
+		}
+		if json.Unmarshal(ev.Data, &p) == nil && p.Name == inner && slices.Contains(parents, p.Parent) {
+			nested[p.CallID] = true
+		}
+	}
+	for _, ev := range ofType(evs, "tool/nested-result") {
+		var p struct {
+			CallID string `json:"call_id"`
+			Parent string `json:"parent"`
+		}
+		if json.Unmarshal(ev.Data, &p) == nil && nested[p.CallID] && slices.Contains(parents, p.Parent) {
+			return nil
+		}
+	}
+	return fmt.Errorf("the log holds no tool/nested-call of %s with its tool/nested-result under %s's call %v (nested starts: %d)", inner, outer, parents, len(nested))
 }
 
 // listed is the host's plugin_manager list, read by the model in a turn.
@@ -515,17 +591,8 @@ func TestPluginFromLocalDirectory(t *testing.T) {
 		if _, err := os.Stat(outside); err == nil || !strings.Contains(got, "outside: failed") {
 			t.Errorf("(4) the write outside the state directory was not refused (stat: %v): %s", err, got)
 		}
-		calls := map[string]bool{}
-		for _, ev := range ofType(storedHistory(t, s, s.Home, e.session), "tool/call") {
-			var p struct {
-				Name string `json:"name"`
-			}
-			if json.Unmarshal(ev.Data, &p) == nil {
-				calls[p.Name] = true
-			}
-		}
-		if !calls["plugin__ext1__probe"] || !calls["plugin_manager"] {
-			t.Errorf("(4) the log does not hold probe with its nested plugin_manager call: %v", calls)
+		if err := extNested(storedHistory(t, s, s.Home, e.session), "plugin__ext1__probe", "plugin_manager"); err != nil {
+			t.Errorf("(4) %v", err)
 		}
 		if l := e.listed(); !strings.Contains(l, `"confinement"`) {
 			t.Errorf("(4) the host reports no confinement for the plugin: %s", l)
@@ -546,7 +613,7 @@ func TestPluginFromLocalDirectory(t *testing.T) {
 		e.dsh("6", "plugin", "disable", "--profile", "web", "plugins:ext1")
 		waitUntil(t, extWait, "(6) no plugin process", func() bool { return !running() })
 		e.listed()
-		if strings.Contains(e.lastRequest(), "plugin__ext1__probe") {
+		if slices.Contains(e.offered(), "plugin__ext1__probe") {
 			t.Error("(6) the next request still offers plugin__ext1__probe")
 		}
 		e.dsh("cleanup", "plugin", "remove", "--purge", "--profile", "web", "plugins:ext1")
@@ -644,7 +711,7 @@ func TestPluginFaultsSpareHost(t *testing.T) {
 		} else if b, _ := os.ReadFile(f); strings.Count(string(b), "crash") != 11 {
 			t.Errorf("(3) ext2a started %d times in crash mode, want 11 (one start and ten restarts)", strings.Count(string(b), "crash"))
 		}
-		if body := e.lastRequest(); strings.Contains(body, "plugin__ext2a__") || !strings.Contains(body, "plugin__ext2b__greet") {
+		if tools := e.offered(); extOffers(tools, "plugin__ext2a__") || !slices.Contains(tools, "plugin__ext2b__greet") {
 			t.Error("(3) the closed plugin's tools are not removed as a set (or ext2b's went too)")
 		}
 		extMode(t, ctlA, "")
@@ -703,10 +770,13 @@ func TestMCPPluginDirectory(t *testing.T) {
 			NetArguments map[string]any `json:"netArguments"`
 			NetFails     string         `json:"netFails"`
 		}
-		if err := json.Unmarshal([]byte(os.Getenv("DSH_SCENARIO_EXT4_MCP")), &in); err != nil || in.Command == "" || in.Tool == "" || in.NetTool == "" {
+		if err := json.Unmarshal([]byte(os.Getenv("DSH_SCENARIO_EXT4_MCP")), &in); err != nil || in.Command == "" || in.Tool == "" || in.NetTool == "" || strings.TrimSpace(in.NetFails) == "" {
 			t.Fatalf("DSH_SCENARIO_EXT4_MCP is not {command, args, tool, arguments, netTool, netArguments, netFails}: %v", err)
 		}
-		fails := regexp.MustCompile(in.NetFails)
+		fails, err := regexp.Compile(in.NetFails)
+		if err != nil || fails.MatchString("") {
+			t.Fatalf("DSH_SCENARIO_EXT4_MCP netFails must be a valid expression that does not match an empty answer: %v", err)
+		}
 		dir := filepath.Join(s.TempDir(), "ext4mcp")
 		raw, _ := json.Marshal(map[string]any{"manifest": 1, "name": "ext4mcp", "version": "1.0.0", "protocol": "mcp", "protocolVersions": []int{1},
 			"run": map[string]any{"command": in.Command, "args": in.Args}, "capabilities": []map[string]any{{"name": "tools.offer", "reason": "offers the server's tools"}}})
@@ -737,15 +807,24 @@ func TestMCPPluginDirectory(t *testing.T) {
 		e.add("approve", "plugins:ext4mcp", dir, servers, "tools.offer")
 
 		name := "mcp__ext4mcp__" + in.Tool
+		e.m.mu.Lock()
+		seen := len(e.m.bodies)
+		e.m.mu.Unlock()
 		res := e.turn(scriptedCall{Name: name, Args: in.Arguments, Tag: "call"},
 			scriptedCall{Name: "mcp__ext4mcp__" + in.NetTool, Args: in.NetArguments, Tag: "net"})
-		if !strings.Contains(e.lastRequest(), `"`+name+`"`) {
+		e.m.mu.Lock()
+		offeredAt := e.m.bodies[seen]
+		e.m.mu.Unlock()
+		if !slices.Contains(extOffered(t, offeredAt), name) {
 			t.Errorf("the request does not offer %s", name)
 		}
 		if got := res[name]; got == "" || strings.Contains(got, `"is_error":true`) {
 			t.Errorf("%s answered %q", name, got)
 		}
-		net := res["mcp__ext4mcp__"+in.NetTool]
+		net, ok := res["mcp__ext4mcp__"+in.NetTool]
+		if !ok || net == "" {
+			t.Errorf("the network call left no result")
+		}
 		if runtime.GOOS == "windows" {
 			t.Logf("the network is not governed on Windows; the connection answered %q", net)
 		} else if !fails.MatchString(net) {
@@ -755,7 +834,7 @@ func TestMCPPluginDirectory(t *testing.T) {
 		e.dsh("disable", "plugin", "disable", "--profile", "web", "plugins:ext4mcp")
 		waitUntil(t, extWait, "no server process", func() bool { return !servers() })
 		e.listed()
-		if strings.Contains(e.lastRequest(), "mcp__ext4mcp__") {
+		if extOffers(e.offered(), "mcp__ext4mcp__") {
 			t.Error("after disabling the request still offers the server's tools")
 		}
 		e.dsh("cleanup", "plugin", "remove", "--purge", "--profile", "web", "plugins:ext4mcp")

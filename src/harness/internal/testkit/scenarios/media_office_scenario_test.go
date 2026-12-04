@@ -196,19 +196,29 @@ type officeChild struct {
 // sampleOffice samples, until the returned stop is called, every soffice
 // process started since before (DH-E-MEDIA-1's "the process list and the
 // network namespace of the soffice child are sampled while it runs"); stop
-// returns each process seen, by pid, with what was read of it.
-func sampleOffice(before map[int]string) (stop func() map[int]officeChild) {
+// returns each process seen, by pid, with what was read of it, and the first
+// error listing the processes (a sampler that could not look is no evidence).
+// A process read only in part (it was starting or ending) is read again at
+// each sample while it lives.
+func sampleOffice(before map[int]string) (stop func() (map[int]officeChild, error)) {
+	type sample struct {
+		seen map[int]officeChild
+		err  error
+	}
 	done := make(chan struct{})
-	result := make(chan map[int]officeChild, 1)
+	result := make(chan sample, 1)
 	go func() {
-		seen := map[int]officeChild{}
+		s := sample{seen: map[int]officeChild{}}
 		for {
-			procs, _ := listOffice()
+			procs, err := listOffice()
+			if err != nil && s.err == nil {
+				s.err = err
+			}
 			for pid, cmd := range procs {
 				if _, old := before[pid]; old {
 					continue
 				}
-				if _, ok := seen[pid]; ok {
+				if c, ok := s.seen[pid]; ok && (runtime.GOOS != "linux" || c.usable()) {
 					continue
 				}
 				c := officeChild{Cmd: cmd}
@@ -218,18 +228,23 @@ func sampleOffice(before map[int]string) (stop func() map[int]officeChild) {
 						c.NoNewPrivs, c.Seccomp = statusField(st, "NoNewPrivs"), statusField(st, "Seccomp")
 					}
 				}
-				seen[pid] = c
+				if prev, ok := s.seen[pid]; !ok || c.usable() || (prev.NetNS == "" && prev.NoNewPrivs == "") {
+					s.seen[pid] = c
+				}
 			}
 			select {
 			case <-done:
-				result <- seen
+				result <- s
 				return
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
 	}()
-	return func() map[int]officeChild { close(done); return <-result }
+	return func() (map[int]officeChild, error) { close(done); s := <-result; return s.seen, s.err }
 }
+
+// usable reports whether both the network namespace and NoNewPrivs were read.
+func (c officeChild) usable() bool { return c.NetNS != "" && c.NoNewPrivs != "" }
 
 // statusField is the value of a /proc/<pid>/status line "name:\tvalue".
 func statusField(status []byte, name string) string {
@@ -247,8 +262,11 @@ func statusField(status []byte, name string) string {
 // network denial; only loopback is left) and no_new_privs set (the backend's
 // confinement holds for the child and its descendants). Every Office call
 // starts soffice, so a turn of them with no process sampled fails too.
-func confinedOffice(t *testing.T, step string, seen map[int]officeChild) {
+func confinedOffice(t *testing.T, step string, seen map[int]officeChild, sampleErr error) {
 	t.Helper()
+	if sampleErr != nil {
+		t.Errorf("%s: the soffice processes could not be listed while the calls ran: %v", step, sampleErr)
+	}
 	if len(seen) == 0 {
 		t.Errorf("%s: no soffice process was sampled while the calls ran", step)
 		return
@@ -257,20 +275,29 @@ func confinedOffice(t *testing.T, step string, seen map[int]officeChild) {
 		return
 	}
 	own, err := os.Readlink("/proc/self/ns/net")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || own == "" {
+		t.Fatalf("reading the test's own network namespace: %v", err)
 	}
+	usable := 0
 	for pid, c := range seen {
 		switch {
-		case c.NetNS == "" && c.NoNewPrivs == "":
-			// It ended before it could be read; another sample covers the run.
+		case !c.usable():
+			// Read only in part every time it was sampled; it is no evidence
+			// either way, and at least one other observation must cover the run.
+			t.Logf("%s: soffice %d was never read whole (net %q, NoNewPrivs %q): %s", step, pid, c.NetNS, c.NoNewPrivs, c.Cmd)
 		case c.NetNS == own:
+			usable++
 			t.Errorf("%s: soffice %d ran in the test's own network namespace %s (the network was not denied): %s", step, pid, own, c.Cmd)
 		case c.NoNewPrivs != "1":
+			usable++
 			t.Errorf("%s: soffice %d ran with NoNewPrivs %q, not confined: %s", step, pid, c.NoNewPrivs, c.Cmd)
 		default:
+			usable++
 			t.Logf("evidence: soffice %d net %s NoNewPrivs %s Seccomp %s", pid, c.NetNS, c.NoNewPrivs, c.Seccomp)
 		}
+	}
+	if usable == 0 {
+		t.Errorf("%s: none of the %d sampled soffice processes was read whole; their confinement is not established", step, len(seen))
 	}
 }
 
@@ -602,7 +629,7 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 		scriptedCall{Name: "office_render", Tag: "render", Args: map[string]any{"input": "report.docx", "pages": "1-2", "save_dir": "pages"}},
 		scriptedCall{Name: "office_convert", Tag: "deck", Args: map[string]any{"input": "deck.pptx", "format": "pdf", "output": "deck.pdf"}},
 		scriptedCall{Name: "office_recalculate", Tag: "recalc", Args: map[string]any{"input": "book.xlsx", "format": "xlsx", "output": "book-recalc.xlsx"}})
-	seen := stop()
+	seen, sampleErr := stop()
 	if f, v := savedA3(t, filepath.Join(r.ws, "book-recalc.xlsx")); v != mediaStaleCSV[2] || !strings.Contains(f, "A1*A2+1") {
 		t.Errorf("book-recalc.xlsx stores A3 = %q (formula %q), want %s from A1*A2+1 (the stale 0 recalculated and saved)", v, f, mediaStaleCSV[2])
 	}
@@ -612,8 +639,12 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 	stop = sampleOffice(procs)
 	evs2, out2 := r.turn(t, "Export the recalculated sheet as CSV.",
 		scriptedCall{Name: "office_convert", Tag: "csv", Args: map[string]any{"input": "book-recalc.xlsx", "format": "csv", "sheet": "1", "output": "book.csv"}})
-	for pid, c := range stop() {
+	more, err2 := stop()
+	for pid, c := range more {
 		seen[pid] = c
+	}
+	if sampleErr == nil {
+		sampleErr = err2
 	}
 	out = append(out, out2...)
 
@@ -667,7 +698,7 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 		t.Error("the CSV export changed book-recalc.xlsx")
 	}
 	noOfficeLeft(t, "the four calls", procs)
-	confinedOffice(t, "the four calls", seen)
+	confinedOffice(t, "the four calls", seen, sampleErr)
 	if left := jobScratch(t, r.home); len(left) != 0 {
 		t.Errorf("job scratch directories remain after the calls: %v", left)
 	}

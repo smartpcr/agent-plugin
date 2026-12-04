@@ -104,6 +104,7 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.1d | 44 runners in `harness-scenarios.yml` with credential column | | `s39` job, 70 halves; `TestS39WorkflowRows` passes |
 | 7.4 (39.18) | `DH-E-MEDIA-1`, `-2`, `-3` authored (`src/harness/internal/testkit/scenarios/media_office_scenario_test.go`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.17) | `DH-E-EXT-1`, `-2`, `-4` authored (`src/harness/internal/testkit/scenarios/ext_plugin_scenario_test.go`; the plugin is a Python program the test writes) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.16) | `DH-E-CONNECT-1`, `-5`, `-6`, `-7` authored (`src/harness/internal/testkit/scenarios/connect_scenario_test.go`; servers, pages, vendor key and TLS proxy are operator inputs) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 
 ## Scenarios
 
@@ -220,6 +221,15 @@ See "Environment inventory (E1..E7)".
   -tags scenario -run 'TestPluginFromLocalDirectory|TestPluginFaultsSpareHost|TestMCPPluginDirectory' ./internal/testkit/scenarios/`: ok
   (skipped: no operator inputs). Inputs a scored run sets: `DSH_SCENARIO_EXT_LAYER` (over `{endpoint}`, `{workspace}`),
   `DSH_SCENARIO_EXT_ROUTE`, `DSH_SCENARIO_EXT_MODEL`, and for EXT-4 `DSH_SCENARIO_EXT4_MCP` (the operator's stdio MCP server); Python on PATH.
+  Tool-availability checks read only the request's `tools` array; EXT-1 (4) requires the `tool/nested-call` and
+  `tool/nested-result` of `plugin_manager` whose parent is the probe's call; EXT-4 refuses a blank or empty-matching `netFails`.
+  MEDIA-1's confinement check re-reads a process seen only in part, fails a sampler that could not list processes, and
+  fails when no sampled `soffice` was read whole.
+- Step 39.16 (Stage 7.4): the same vet, analyzers (nothing reported in `connect_scenario_test.go`) and `go -C src/harness test
+  -race -tags scenario -run 'TestRealStdioServersSurviveKillAndEdit|TestFetchBypassesProxyAndRefusesPrivate|TestVendorSearchAndNoToolWithoutKey|TestBrowserServerThroughAgentHandle'
+  ./internal/testkit/scenarios/`: ok (skipped: no operator inputs). Inputs a scored run sets: `DSH_SCENARIO_CONNECT_ROUTE`,
+  `DSH_SCENARIO_CONNECT_MODEL`, and per scenario `DSH_SCENARIO_CONNECT{1,5,6,7}_LAYER` and `DSH_SCENARIO_CONNECT{1,5,6,7}`
+  (JSON; fields in each test's doc comment), plus `DSH_SCENARIO_CONNECT6_KEY`.
 
 ### Run identifiers
 None: the entry refuses every scored run.
@@ -249,4 +259,10 @@ None: nothing ran.
   "stop reading input" or "ignore shutdown" switch, so EXT-2 uses the Python program's modes; the guarded rows name
   `claude-session` for EXT-1/4 while extensions.md's Given is a replayed model, which the scenarios use (scripted endpoint).
 - Office results report no enforcement, so MEDIA-2's "partial / network ungoverned" check fails until the product adds it.
-- Steps 39.16, 39.19 and 39.20: their scenario tests are not yet authored (next iterations).
+- Step 39.16 notes for a scored run: no product code registers an MCP entry with `expose: none` through a `Handle`
+  (mcp-lsp-web-connector.md sec. 4 gives the seam "no first registrant"), so CONNECT-7 needs the operator's fixture seam
+  provider in its layer and fails without one; CONNECT-1 kills the server once its wrapper's request log shows the slow
+  call, and edits the entry through `PUT /api/settings/user`; CONNECT-6 sets and removes the key by restarting the host
+  with or without the operator-named variable; the guarded rows name `claude-session`, the scenarios use the scripted endpoint.
+- Steps 39.19 and 39.20: their scenario tests are not yet authored (next iterations: SDK-3 and ACPSDK-1, then the
+  acceptance-wheel workflow and PYSDK-1..3).
