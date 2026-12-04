@@ -33,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -41,6 +42,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -60,6 +62,10 @@ type Attachments interface {
 	Save(ctx context.Context, id session.ID, name string, r io.Reader) (Attachment, error)
 	// Open is upload ref of session id: its name and its bytes.
 	Open(ctx context.Context, id session.ID, ref string) (string, io.ReadCloser, error)
+	// Images reads refs as session id's uploads, in order: each must be one
+	// it uploaded (else not found), and each image among them is answered as
+	// the image a message carries; any other file is not.
+	Images(ctx context.Context, id session.ID, refs []string) ([]vocab.Image, error)
 }
 
 // FileSource is the candidates of completions/file: the session workspace's
@@ -82,10 +88,13 @@ func InboxQueue() Queue { return inboxQueue{} }
 // sent: an admitted prompt clears the draft that carried its request id at the
 // revision it posted (0 when it posted none), so the next draft mints a new id
 // and text saved after that revision is kept; each uploaded file is listed on
-// the draft by reference.
+// the draft by reference. Staged is what the draft carrying requestID at rev
+// lists, none when the stored draft is another: the uploads a send at that
+// revision takes with it.
 type Drafts interface {
 	Sent(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) error
 	Attached(ctx context.Context, who access.Principal, id session.ID, ref, name string) error
+	Staged(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) ([]Attachment, error)
 }
 
 type inboxQueue struct{}
@@ -112,7 +121,10 @@ type Deps struct {
 	Files       func() (FileSource, bool)
 	// Skills answers completions/skill; a lookup that finds nothing answers 503.
 	Skills func() (SkillSource, bool)
-	Queue  func() (Queue, bool)
+	// Complete is the registry the "/" and "@" menus (completions/command and
+	// completions/mention) are composed by; without it they answer 503.
+	Complete func() (*complete.Registry, bool)
+	Queue    func() (Queue, bool)
 	// Transcript draws the session page and its history; without it (nil, or a
 	// lookup that finds nothing) the routes fold the session over Query on
 	// each request, keeping nothing between requests.
@@ -123,6 +135,9 @@ type Deps struct {
 	// Menus is the context-menu registry menu.session resolves; without it
 	// the route answers 503.
 	Menus func() (*menu.Registry, bool)
+	// Runtime is the llm runtime session.model checks a reasoning effort
+	// against; a model change carrying an effort answers 503 without it.
+	Runtime func() (*llm.Runtime, bool)
 	// Log reports a failure answered 500, and what the routes' own transcript
 	// could not fold or draw (with its cause).
 	Log func(format string, args ...any)
@@ -149,6 +164,9 @@ type (
 		Continue int `json:"continue,omitempty" dsh:"min=0,max=1"`
 		// Rev is the composer draft's revision the text was read at.
 		Rev uint64 `json:"rev,omitempty"`
+		// Detach lists, space-separated, staged uploads whose chip was taken out
+		// of the text since the last draft save: they are not sent.
+		Detach string `json:"detach,omitempty"`
 	}
 	// queueForm revises a queued message: new text, a move to steering, or
 	// both; one of them is required.
@@ -165,6 +183,8 @@ type (
 	modelForm struct {
 		Route string `json:"route,omitempty"`
 		Model string `json:"model,omitempty"`
+		// Effort is the reasoning-effort level; "" leaves the route's default.
+		Effort string `json:"effort,omitempty"`
 	}
 	forkForm struct {
 		// Seq is the event the fork copies through; 0 is the last completed turn.
@@ -656,7 +676,11 @@ func (h *handlers) prompt(rq *web.Request) web.Response {
 	if f.Continue == 1 {
 		r, err = cmds.Continue(rq.Context(), conversation.ContinueRequest{Session: sessionOf(rq), RequestID: f.RequestID, By: by})
 	} else {
-		r, err = cmds.Prompt(rq.Context(), conversation.PromptRequest{Session: sessionOf(rq), RequestID: f.RequestID, Text: f.Text, Steer: f.Steer, By: by})
+		text, images, abad := h.admit(rq, f)
+		if abad != nil {
+			return abad
+		}
+		r, err = cmds.Prompt(rq.Context(), conversation.PromptRequest{Session: sessionOf(rq), RequestID: f.RequestID, Text: text, Images: images, Steer: f.Steer, By: by})
 	}
 	if err != nil {
 		return h.fail(rq, err)
@@ -815,7 +839,8 @@ func (h *handlers) rename(rq *web.Request) web.Response {
 }
 
 // model records the session's next model, resolved through the model catalogue:
-// an id it does not hold exactly is 400 naming the id (H-5).
+// an id it does not hold exactly is 400 naming the id (H-5), and an effort the
+// resolved model does not accept is 422, so it is never recorded.
 func (h *handlers) model(rq *web.Request) web.Response {
 	cmds, bad := need(h.d.Commands, "conversation commands")
 	if bad != nil {
@@ -828,9 +853,12 @@ func (h *handlers) model(rq *web.Request) web.Response {
 	if f.Route == "" && f.Model == "" {
 		return invalid("a model change needs route or model")
 	}
-	sel, err := cmds.ResolveModel(agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model})
+	sel, err := cmds.ResolveModel(agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model, Controls: vocab.Controls{Effort: f.Effort}})
 	if err != nil {
 		return h.fail(rq, err)
+	}
+	if bad := h.checkEffort(sel); bad != nil {
+		return bad
 	}
 	a, bad := h.live(rq)
 	if bad != nil {
@@ -843,6 +871,24 @@ func (h *handlers) model(rq *web.Request) web.Response {
 	return answerJSON(struct {
 		Seq uint64 `json:"seq"`
 	}{uint64(r.Seq)})
+}
+
+// checkEffort refuses, 422, an effort the runtime would refuse at the next
+// turn (llm/unsupported-reasoning-effort): one outside the levels the model of
+// a route with a catalogue accepts, a model with no effort control included.
+func (h *handlers) checkEffort(sel agent.ModelSelection) web.Response {
+	eff := sel.Controls.Effort
+	if eff == "" || sel.Route == "" {
+		return nil
+	}
+	rt, bad := need(h.d.Runtime, "llm runtime")
+	if bad != nil {
+		return bad
+	}
+	if len(rt.Models(sel.Route)) == 0 || slices.Contains(rt.Efforts(sel.Route, sel.Model), eff) {
+		return nil
+	}
+	return invalid(fmt.Sprintf("model %q of route %q does not accept effort %q", sel.Model, sel.Route, eff))
 }
 
 // modelEntry is one model of the session.models list.
@@ -1001,6 +1047,10 @@ func (h *handlers) complete(rq *web.Request) web.Response {
 			return h.fail(rq, err)
 		}
 		return web.View(ui.CompletionsPlaceholder(), ui.Completions{Kind: kind, Items: items})
+	case CompletionCommand:
+		return h.completionMenu(rq, complete.Command)
+	case CompletionMention:
+		return h.completionMenu(rq, complete.Mention)
 	}
 	return &web.Problem{Status: http.StatusNotFound, Detail: "no completions of kind " + strconv.Quote(kind)}
 }

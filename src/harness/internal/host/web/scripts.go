@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -16,12 +17,20 @@ import (
 // (htmx, the stream script) when Specifier is "", else an ES module the import map
 // names by Specifier, an island's tag. URL is a local path; Integrity is the
 // sha384 subresource integrity of its bytes. The page policy admits each by that
-// hash, and the import map carries the same value for each module.
+// hash, and the import map carries the same value for each module. Library marks
+// a vendored library module (ui/vendor) that other modules import by its npm
+// package name: only then may Specifier be a scoped name such as
+// "@lexical/utils"; an island's specifier stays a bare tag.
 type Script struct {
 	Specifier string
 	URL       string
 	Integrity string
+	Library   bool
 }
+
+// packageName is an npm package name, optionally scoped: lowercase, no path
+// beyond the one scope separator, no URL scheme.
+var packageName = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$`)
 
 // script is one registered Script and the Scripts call that added it.
 type script struct {
@@ -42,7 +51,9 @@ func (s Script) Check() error {
 		return fmt.Errorf("script %q: URL %q is not a local path", s.Specifier, s.URL)
 	case !validIntegrity(s.Integrity):
 		return fmt.Errorf("script %s: integrity %q is not sha384-<base64 of 48 bytes>", s.URL, s.Integrity)
-	case s.Specifier != "" && strings.ContainsAny(s.Specifier, " \t\"'<>/:"):
+	case s.Library && !packageName.MatchString(s.Specifier):
+		return fmt.Errorf("script %s: library specifier %q is not an npm package name", s.URL, s.Specifier)
+	case !s.Library && s.Specifier != "" && strings.ContainsAny(s.Specifier, " \t\"'<>/:"):
 		return fmt.Errorf("script %s: specifier %q is not a bare name", s.URL, s.Specifier)
 	}
 	return nil

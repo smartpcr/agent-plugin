@@ -83,6 +83,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction"
@@ -214,7 +215,7 @@ func UI() []catalog.Item {
 		{Name: keys.Name, Component: keys.Component, Provides: []string{keys.Key.Name()}},
 		{Name: keyhelp.Name, Component: keyhelp.Component},
 		{Name: menu.Name, Component: menu.Component},
-		{Name: composer.Name, Component: composer.Component, Provides: []string{composer.Key.Name(), sessions.DraftsKey.Name()}},
+		{Name: composer.Name, Component: composer.Component, Provides: []string{composer.Key.Name(), sessions.DraftsKey.Name(), complete.Key.Name()}},
 		{Name: dirpick.Name, Component: dirpick.Component},
 		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config]()},
 		{Name: transcript.Name, Component: transcript.Component, Config: reflect.TypeFor[transcript.Config](), Provides: []string{transcript.Key.Name()}},

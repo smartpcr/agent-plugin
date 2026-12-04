@@ -209,6 +209,36 @@ func TestAttachmentsListedByReference(t *testing.T) {
 	}
 }
 
+// Taking an attachment's chip out of the text takes it off the draft in the
+// same save, so a reload lists it no more; what the draft lists is staged for
+// a send only at the draft's own request id and revision.
+//
+//dsh:test DH-T-UICHAT-2
+func TestChipRemovalDetachesOnSave(t *testing.T) {
+	s := composer.NewMemory()
+	h := composer.Hook{S: s}
+	for _, ref := range []string{"file:a", "file:b"} {
+		if err := h.Attached(bg, owner, sid, ref, ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, _ := s.Get(bg, owner, sid)
+	d, err := s.Save(bg, owner, sid, "only [b](dsh-attachment:file:b)", d.Rev, d.RequestID, "file:a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get(bg, owner, sid); len(got.Attachments) != 1 || got.Attachments[0].Ref != "file:b" || got.Rev != d.Rev {
+		t.Fatalf("after the save %+v, want file:b alone at rev %d", got, d.Rev)
+	}
+	staged, err := h.Staged(bg, owner, sid, d.RequestID, d.Rev)
+	if err != nil || len(staged) != 1 || staged[0].Ref != "file:b" {
+		t.Fatalf("staged %+v, %v; want file:b", staged, err)
+	}
+	if staged, _ := h.Staged(bg, owner, sid, d.RequestID, d.Rev-1); len(staged) != 0 {
+		t.Fatalf("staged at an older revision: %+v", staged)
+	}
+}
+
 // The composer is plain forms that work without script (TC-08g): a multipart
 // form to /sessions/{sid}/prompt with _token and the draft's request id and,
 // while a turn runs, the waiting message and a cancel form.

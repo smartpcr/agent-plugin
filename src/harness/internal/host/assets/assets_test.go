@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	uiassets "github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor"
 )
 
 var files = fstest.MapFS{
@@ -203,6 +204,21 @@ func TestComponentMountsEmbeddedFiles(t *testing.T) {
 			if r.Path == p && r.Hash != uiassets.Sum(b) {
 				t.Errorf("GET %s served bytes that differ from its manifest row", uiassets.URL(p))
 			}
+		}
+	}
+	for _, r := range vendor.Manifest() {
+		if r.Specifier == "" {
+			continue
+		}
+		resp, err := c.Get(origin + vendor.URL(r.Path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/javascript; charset=utf-8" ||
+			resp.Header.Get("Cache-Control") != assets.Immutable || uiassets.Sum(b) != r.Hash {
+			t.Errorf("GET %s = %d %v (%v)", vendor.URL(r.Path), resp.StatusCode, resp.Header, err)
 		}
 	}
 	if resp, err := c.Get(origin + "/assets/" + uiassets.Stream); err != nil || resp.StatusCode != 404 {
