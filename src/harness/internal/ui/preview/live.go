@@ -104,7 +104,15 @@ func (l *Live) Source() stream.Source {
 func (l *Live) follow(sub stream.Subscription) {
 	ctx := sub.Context()
 	sid, kind, pos, p, _ := splitKey(sub.Key())
-	notice := changedData{Reload: href("/sessions/"+url.PathEscape(string(sid))+"/preview", url.Values{"path": {p}, "as": {string(kind)}})}
+	// The reload link loads the page the reader was on, not the first one.
+	reload := url.Values{"path": {p}, "as": {string(kind)}}
+	if pos.line > 1 || pos.col > 0 {
+		reload.Set("line", strconv.Itoa(pos.line))
+		if pos.col > 0 {
+			reload.Set("col", strconv.Itoa(pos.col))
+		}
+	}
+	notice := changedData{Reload: href("/sessions/"+url.PathEscape(string(sid))+"/preview", reload)}
 	tell := func(c changedData) {
 		sub.Replace("#pv-changed", func() (ui.SafeHTML, error) { return changedView.HTML(sub.Env(), c) })
 	}
