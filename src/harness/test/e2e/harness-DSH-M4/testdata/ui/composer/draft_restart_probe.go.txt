@@ -1,0 +1,116 @@
+//go:build scenario
+
+package scenarios
+
+// Overlaid by the Stage 8.3 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/scenarios with go test -overlay; the source tree is never
+// written. It drives the built dsh web on a temporary home as
+// TestDraftSurvivesHostRestart does, and reports what it saw before and after
+// the restart to the file CIC_OUT; the e2e steps make the assertions.
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+type cicDraft struct {
+	Rev       string   `json:"rev"`
+	RequestID string   `json:"requestId"`
+	Text      string   `json:"text"`
+	Refs      []string `json:"refs"`
+}
+
+type cicOut struct {
+	Reached []string `json:"reached"`
+	Session string   `json:"session"`
+	Ref     string   `json:"ref"`
+	Saved   string   `json:"saved"`
+	PIDs    []int    `json:"pids"`
+	Stopped bool     `json:"stopped"`
+	Before  cicDraft `json:"before"`
+	After   cicDraft `json:"after"`
+}
+
+func TestE2ECICDraftRestart(t *testing.T) {
+	var out cicOut
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("CIC_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing CIC_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+	seen := func(d draftSeen) cicDraft {
+		return cicDraft{Rev: d.rev, RequestID: d.requestID, Text: d.text, Refs: d.refs}
+	}
+	scenario.Run(t, "DH-T-UICHAT-5", scenario.Needs{Bin: true, Deadline: 10 * time.Minute}, func(s *scenario.S) {
+		args := []string{"--home", s.Home, "--layer", writeLayer(t, s19NoOpen), "web"}
+		start := func() (*dshHost, *storageClient) {
+			h := startDshOnTerminal(t, []string{"DSH_HOME=" + s.Home}, s.Bin, args...)
+			s.Cleanup(func() {
+				_ = terminate(t, h)
+				h.await(time.Minute)
+			})
+			c := storageSignIn(t, s.Context(), storageLaunchLink(t, h, 2*time.Minute))
+			out.PIDs = append(out.PIDs, h.pid())
+			return h, c
+		}
+
+		h, c := start()
+		reach("started")
+		var ws storageWorkspaceView
+		if code, body := c.call(http.MethodPost, "/workspaces", url.Values{"path": {s.Workspace}}, &ws); code != http.StatusOK || ws.ID == "" {
+			t.Fatalf("POST /workspaces answered %d: %s", code, body)
+		}
+		var created struct {
+			Session string `json:"session"`
+		}
+		if code, body := c.call(http.MethodPost, "/sessions", url.Values{"workspace": {ws.ID}, "requestId": {"e2e-cic-draft-1"}}, &created); code != http.StatusOK || created.Session == "" {
+			t.Fatalf("POST /sessions answered %d: %s", code, body)
+		}
+		out.Session = created.Session
+		reach("session")
+
+		var up struct {
+			Attachments []struct{ Ref, Name string } `json:"attachments"`
+		}
+		code, body := uploadFile(t, c, out.Session, os.Getenv("CIC_ATTACHMENT"), []byte("kept across the restart by the e2e suite\n"))
+		if code != http.StatusOK {
+			t.Fatalf("upload answered %d: %s", code, body)
+		}
+		if err := json.Unmarshal(body, &up); err != nil || len(up.Attachments) != 1 || up.Attachments[0].Ref == "" {
+			t.Fatalf("upload answered %s (%v), want one attachment", body, err)
+		}
+		out.Ref = up.Attachments[0].Ref
+		reach("uploaded")
+
+		out.Saved = os.Getenv("CIC_PREFIX") + "[" + os.Getenv("CIC_ATTACHMENT") + "](dsh-attachment:" + out.Ref + ")"
+		d := readDraft(t, c, out.Session)
+		if code, body := c.call(http.MethodPut, "/sessions/"+out.Session+"/draft",
+			url.Values{"text": {out.Saved}, "rev": {d.rev}, "requestId": {d.requestID}}, nil); code != http.StatusOK {
+			t.Fatalf("PUT draft answered %d: %s", code, body)
+		}
+		out.Before = seen(readDraft(t, c, out.Session))
+		reach("saved")
+
+		if err := terminate(t, h); err != nil {
+			t.Fatalf("stopping the host: %v", err)
+		}
+		if !h.await(time.Minute) {
+			t.Fatal("the host did not stop within a minute")
+		}
+		out.Stopped = true
+		reach("stopped")
+
+		_, c = start()
+		reach("restarted")
+		out.After = seen(readDraft(t, c, out.Session))
+		reach("read")
+	})
+}

@@ -212,14 +212,14 @@ func rootOnly(id session.ID, hdr session.Header, a agent.Agent) (agent.Agent, er
 	return a, nil
 }
 
-// Prompt admits r.Text with the request id as the message id. A repeat, racing
+// Prompt admits r.Text and r.Images with the request id as the message id. A repeat, racing
 // the first send, after its claim or after a store reopen, appends nothing and
 // answers the first receipt with Duplicate set.
 func (c *commands) Prompt(ctx context.Context, r PromptRequest) (Receipt, error) {
 	if r.RequestID == "" {
 		return Receipt{}, errorf(CodeInvalid, "a prompt carries a request id")
 	}
-	if strings.TrimSpace(r.Text) == "" {
+	if strings.TrimSpace(r.Text) == "" && len(r.Images) == 0 {
 		return Receipt{}, errorf(CodeInvalid, "a prompt has content")
 	}
 	a, err := c.live(ctx, r.Session)
@@ -230,7 +230,7 @@ func (c *commands) Prompt(ctx context.Context, r PromptRequest) (Receipt, error)
 	if r.Steer {
 		list = agent.ListNextStep
 	}
-	m := agent.InboxMessage{ID: r.RequestID, Source: agent.SourceUser, By: r.By, Text: r.Text}
+	m := agent.InboxMessage{ID: r.RequestID, Source: agent.SourceUser, By: r.By, Text: r.Text, Images: r.Images}
 	rec, err := send(ctx, a, list, m)
 	if !errors.Is(err, agent.ErrClosing) {
 		return rec, err

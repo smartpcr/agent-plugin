@@ -9,13 +9,16 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
@@ -61,13 +64,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 		Agents:     func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
 		Workspaces: t.workspaces,
 		Files:      func() (FileSource, bool) { return FilesKey.Lookup(ctx) },
-		Skills: func() (SkillSource, bool) {
-			if _, ok := skill.Key.Lookup(ctx); !ok {
-				return nil, false
-			}
-			return CatalogueSkills(func() (session.Service, bool) { return session.Key.Lookup(ctx) },
-				func() (skill.Registry, bool) { return skill.Key.Lookup(ctx) }), true
-		},
+		Skills:     treeSkills(ctx),
+		Complete:   func() (*complete.Registry, bool) { return complete.Key.Lookup(ctx) },
 		Queue:      func() (Queue, bool) { return QueueKey.Lookup(ctx) },
 		Transcript: func() (*transcript.Service, bool) { return transcript.Key.Lookup(ctx) },
 		Drafts:     func() (Drafts, bool) { return DraftsKey.Lookup(ctx) },
@@ -98,6 +96,53 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 	})
 	return err
 }, cordis.WithInject(web.Key.Name()))
+
+// treeSkills is the skill catalogue of ctx's tree as a SkillSource.
+func treeSkills(ctx *cordis.Context) func() (SkillSource, bool) {
+	return func() (SkillSource, bool) {
+		if _, ok := skill.Key.Lookup(ctx); !ok {
+			return nil, false
+		}
+		return CatalogueSkills(func() (session.Service, bool) { return session.Key.Lookup(ctx) },
+			func() (skill.Registry, bool) { return skill.Key.Lookup(ctx) }), true
+	}
+}
+
+// TreeSources are CompletionSources over the services of ctx's tree, looked up
+// when asked: the skill catalogue, the file source at FilesKey or else the
+// session store's working directories (WorkspaceFiles), and the session query.
+func TreeSources(ctx *cordis.Context) []complete.Source {
+	t := &tree{ctx: ctx}
+	st := func() (store.Store, bool) { return session.StoreKey.Lookup(ctx) }
+	files := func() (FileSource, bool) {
+		if f, ok := FilesKey.Lookup(ctx); ok && f != nil {
+			return f, true
+		}
+		if _, ok := st(); !ok {
+			return nil, false
+		}
+		return WorkspaceFiles(st), true
+	}
+	return CompletionSources(TreeCommands(ctx), treeSkills(ctx), files, t.query)
+}
+
+// TreeCommands lists the commands of ctx's tree's registry (command.Key) at
+// the session's live agent's scope, or the global layer when none is live.
+func TreeCommands(ctx *cordis.Context) CommandList {
+	return func(sid session.ID) ([]command.Command, bool) {
+		reg, ok := command.Key.Lookup(ctx)
+		if !ok || reg == nil {
+			return nil, false
+		}
+		k := scope.Key{}
+		if agents, ok := agent.Agents.Lookup(ctx); ok && agents != nil {
+			if a, ok := agents.Get(sid); ok {
+				k = a.ScopeKey()
+			}
+		}
+		return reg.List(k), true
+	}
+}
 
 // tree reads the services of the component's tree on each request; the
 // workspace registry is opened once per database.

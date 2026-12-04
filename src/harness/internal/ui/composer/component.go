@@ -6,12 +6,16 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
@@ -70,13 +74,48 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err := routes.Handle(ctx, Routes(s, status, sh, ctx.Logger().Errorf)...); err != nil {
 		return err
 	}
+	if _, err := routes.Handle(ctx, modelpicker.Routes(modelpicker.Deps{
+		Catalogue: func() (*llm.Catalogue, bool) {
+			c, ok := conversation.Key.Lookup(ctx)
+			if !ok || c == nil || c.Catalogue() == nil {
+				return nil, false
+			}
+			return c.Catalogue(), true
+		},
+		Runtime: func() (*llm.Runtime, bool) { return llm.RuntimeKey.Lookup(ctx) },
+		Agents:  func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
+		Sessions: func() (modelpicker.Reader, bool) {
+			sv, ok := session.Key.Lookup(ctx)
+			if !ok || sv == nil {
+				return nil, false
+			}
+			return sv, true
+		},
+		Log: ctx.Logger().Errorf,
+	})...); err != nil {
+		return err
+	}
 	if err := sh.AddIsland(ctx, Island()); err != nil {
+		return err
+	}
+	if _, err := routes.Scripts(ctx, Libraries()...); err != nil {
 		return err
 	}
 	if err := sh.Contribute(ctx, Seat(s, status, sh)); err != nil {
 		return err
 	}
 	if _, err := sessions.DraftsKey.Provide(ctx, Hook{s}); err != nil {
+		return err
+	}
+	// The "/" and "@" menus of the island: the registry, with the host's own
+	// sources (skills, files, sessions) registered for this component's life.
+	cr := complete.New(complete.DefaultConfig)
+	for _, src := range sessions.TreeSources(ctx) {
+		if err := cr.Register(ctx, src); err != nil {
+			return err
+		}
+	}
+	if _, err := complete.Key.Provide(ctx, cr); err != nil {
 		return err
 	}
 	_, err = Key.Provide(ctx, s)
@@ -96,6 +135,20 @@ func (h Hook) Sent(ctx context.Context, who access.Principal, id session.ID, req
 func (h Hook) Attached(ctx context.Context, who access.Principal, id session.ID, ref, name string) error {
 	_, err := h.S.Attach(ctx, who, id, Attachment{Ref: ref, Name: name})
 	return err
+}
+
+// Staged is what the draft carrying requestID at rev lists; none when the
+// stored draft is another.
+func (h Hook) Staged(ctx context.Context, who access.Principal, id session.ID, requestID string, rev uint64) ([]sessions.Attachment, error) {
+	d, err := h.S.Get(ctx, who, id)
+	if err != nil || d.RequestID != requestID || d.Rev != rev {
+		return nil, err
+	}
+	out := make([]sessions.Attachment, 0, len(d.Attachments))
+	for _, a := range d.Attachments {
+		out = append(out, sessions.Attachment{Ref: a.Ref, Name: a.Name})
+	}
+	return out, nil
 }
 
 // waitingWindow is the page size Running reads the log in, backwards from its
