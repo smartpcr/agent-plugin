@@ -14,6 +14,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint"
@@ -436,5 +437,72 @@ func TestRestrictedTokenRefusesAMisplacedEndpoint(t *testing.T) {
 	}
 	if _, err := s.Prepare(ctx, ok, command(t)); err != nil {
 		t.Errorf("an endpoint outside the home and the roots: %v", err)
+	}
+}
+
+// A helper root the harness made itself (an Office run directory, a plugin's
+// state) needs no `dsh sandbox prepare`: it is granted and journalled as the
+// harness's own, like the scratch. A helper root from configuration is still
+// refused sandbox/consent-denied. A backend loaded before the home database
+// opens its journal at the first start once the database is there.
+func TestRestrictedTokenGrantsOwnedHelperRootsWithoutConsent(t *testing.T) {
+	ctx := context.Background()
+	chain := local.Platform()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "home.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(ctx) })
+	var mounted bool
+	local.DBLater(chain[0], func() (kv.DB, bool) { return db, mounted })
+	env := []string{reexecEnv + "=1"}
+	if dir := os.Getenv(subprocesstest.CoverDirEnv); dir != "" {
+		env = append(env, subprocesstest.CoverDirEnv+"="+dir)
+	}
+	local.SetProbeEnv(t, env...)
+	s := newService(t, chain...)
+	owned, err := winacl.System{}.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedPolicy := issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
+		Roots: []mint.Root{{Path: owned, Source: string(sandbox.SourceHelperOwned)}}})
+	if l, err := s.Prepare(ctx, ownedPolicy, command(t)); herr.Kind(err) != sandbox.CodeUnavailable || l.Valid() {
+		t.Fatalf("before the database: Prepare = %v, %v; want sandbox/unavailable", l, err)
+	}
+	mounted = true
+	journal, err := winacl.Open(ctx, db, winacl.System{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = journal.Cleanup(ctx) })
+
+	marker := filepath.Join(owned, "marker")
+	argv := []string{command(t)[0], markerRole, marker}
+	l, err := s.Prepare(ctx, ownedPolicy, argv)
+	if err != nil {
+		t.Fatalf("owned helper root: Prepare: %v", err)
+	}
+	p, err := start(t, l, argv)
+	if err != nil {
+		t.Fatalf("owned helper root: Start: %v", err)
+	}
+	if err := p.Wait(); err != nil || !exists(t, marker) {
+		t.Fatalf("owned helper root: Wait = %v, marker %v; want it written", err, exists(t, marker))
+	}
+
+	configured := t.TempDir()
+	argv = command(t)
+	l, err = s.Prepare(ctx, issue(t, mint.Spec{Mode: string(sandbox.WorkspaceWrite), Network: true,
+		Roots: []mint.Root{{Path: configured, Source: string(sandbox.SourceHelper)}}}), argv)
+	if herr.Kind(err) != sandbox.CodeConsentDenied || l.Valid() {
+		t.Fatalf("configured helper root: Prepare = %v, %v; want sandbox/consent-denied", l, err)
+	}
+	rows, err := journal.Rows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Path != owned || rows[0].Owner != winacl.OwnerScratch {
+		t.Fatalf("journal = %+v; want the owned root's one harness grant", rows)
 	}
 }

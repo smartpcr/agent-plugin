@@ -126,6 +126,11 @@ const (
 	SourceEscalation       RootSource = "escalation"
 	SourceScratch          RootSource = "scratch"
 	SourceHelper           RootSource = "helper"
+	// SourceHelperOwned: a helper's write root the requesting compiled-in
+	// component created for that helper and removes itself (a LibreOffice job's
+	// scratch, a plugin's state directory). Like the session scratch, it is the
+	// harness's own, so the Windows backend grants it without asking.
+	SourceHelperOwned RootSource = "helper-owned"
 )
 
 // WriteRoot is one directory a policy lets a call write below.
@@ -302,6 +307,10 @@ type HelperRequest struct {
 	// Unconfined is honoured only for a helper kind a compiled-in component
 	// registered with a reason.
 	Unconfined bool
+	// Owned says the write roots are directories the requesting component
+	// created for this helper and removes itself; they are minted
+	// SourceHelperOwned. Roots from configuration are never Owned.
+	Owned bool
 }
 
 // Resolver is the one place that turns mode, working directory, workspace and

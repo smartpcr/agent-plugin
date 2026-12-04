@@ -2,6 +2,7 @@ package local
 
 import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -21,12 +22,21 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 	}
 	chain := Platform()
-	if db, ok := kv.DBKey.Lookup(ctx); ok && db != nil {
+	if db, ok := homeDB(ctx); ok {
 		for _, b := range chain {
 			if u, ok := b.(dbUser); ok {
 				if err := u.useDB(ctx.Lifetime(), db); err != nil {
 					return err
 				}
+			}
+		}
+	} else {
+		// The home database is optional and may be mounted after this seam
+		// (sdk mounts session.store but not storage.db): a backend that keeps
+		// state there finds it at the first start that needs it.
+		for _, b := range chain {
+			if w, ok := b.(dbWaiter); ok {
+				w.dbLater(func() (kv.DB, bool) { return homeDB(ctx) })
 			}
 		}
 	}
@@ -43,3 +53,17 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	_, err = sandbox.ServiceKey.Provide(ctx, svc)
 	return err
 })
+
+// homeDB is the home database: storage.db when mounted, else the session store
+// it shares (storage.db is that store, not a second connection).
+func homeDB(ctx *cordis.Context) (kv.DB, bool) {
+	if db, ok := kv.DBKey.Lookup(ctx); ok && db != nil {
+		return db, true
+	}
+	if st, ok := session.StoreKey.Lookup(ctx); ok {
+		if db, ok := st.(kv.DB); ok && db != nil {
+			return db, true
+		}
+	}
+	return nil, false
+}

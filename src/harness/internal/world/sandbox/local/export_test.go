@@ -64,3 +64,7 @@ func SetProbeEnv(t interface{ Cleanup(func()) }, env ...string) {
 
 // UseDB hands b the home database, as the component does.
 func UseDB(ctx context.Context, b Backend, db kv.DB) error { return b.(dbUser).useDB(ctx, db) }
+
+// DBLater tells b where the home database will be, as the component does when
+// none is mounted at load.
+func DBLater(b Backend, db func() (kv.DB, bool)) { b.(dbWaiter).dbLater(db) }

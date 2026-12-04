@@ -28,6 +28,7 @@ type restrictedBackend struct {
 
 	mu      sync.Mutex
 	journal *winacl.Journal
+	later   func() (kv.DB, bool)
 }
 
 // RestrictedToken is the Windows backend.
@@ -51,6 +52,36 @@ func (b *restrictedBackend) useDB(ctx context.Context, db kv.DB) error {
 	b.journal = j
 	b.mu.Unlock()
 	return nil
+}
+
+// dbLater records where the home database is found once it is mounted: a
+// sandbox.local loaded before it opens the grant journal at the first start
+// that needs one, rather than never.
+func (b *restrictedBackend) dbLater(db func() (kv.DB, bool)) {
+	b.mu.Lock()
+	b.later = db
+	b.mu.Unlock()
+}
+
+// openJournal is the grant journal, opened from the later database when none
+// was given at load; nil while there is still none.
+func (b *restrictedBackend) openJournal(ctx context.Context) *winacl.Journal {
+	b.mu.Lock()
+	j, later := b.journal, b.later
+	b.mu.Unlock()
+	if j != nil || later == nil {
+		return j
+	}
+	db, ok := later()
+	if !ok || db == nil {
+		return nil
+	}
+	if err := b.useDB(ctx, db); err != nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.journal
 }
 
 // ProbeOn runs a probe stage under a token with no roots: it may write nowhere,
@@ -96,9 +127,7 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 		}
 	}
 	roots := p.WriteRoots()
-	b.mu.Lock()
-	j := b.journal
-	b.mu.Unlock()
+	j := b.openJournal(ctx)
 	var want []winacl.Root
 	var sids []string
 	if len(roots) > 0 || p.Endpoint() != "" {
@@ -125,7 +154,7 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 			}
 			sid := winacl.RootSID(path)
 			owner := winacl.OwnerRoot
-			if r.Source == sandbox.SourceScratch {
+			if r.Source == sandbox.SourceScratch || r.Source == sandbox.SourceHelperOwned {
 				owner = winacl.OwnerScratch
 			} else if !granted[sid] {
 				unasked = append(unasked, path)
