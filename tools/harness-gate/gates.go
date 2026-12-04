@@ -419,12 +419,15 @@ func goFiles(mod string) ([]string, error) {
 }
 
 // vetGate runs the standard go vet checks, then the project's own analyzers through
-// "go vet -vettool" (QG-2). No baseline or exemption file is read. Each runs three
-// times (vetTagSets): without build tags, with every LayerTags tag and BenchTag, and
-// with the e2e tag, so replay-, scenario-, bench- and e2e-tagged files are compiled
-// and analyzed even though the gate never runs them. Vetting needs no credentials. Last it prints "exceptions: N", the accepted //lint:ignore
-// directives of every Go file of the modules, of the own analyzers and staticcheck
-// alike (analyzers.Exceptions; DH-ADR-TOOLCHAIN-8).
+// "go vet -vettool" (QG-2). Each runs three times (vetTagSets): without build tags,
+// with every LayerTags tag and BenchTag, and with the e2e tag, so replay-,
+// scenario-, bench- and e2e-tagged files are compiled and analyzed even though the
+// gate never runs them. Vetting needs no credentials. Any finding of the standard
+// checks fails. The own analyzers' findings are compared with the vet baseline
+// (VetBaselinePath; DH-ADR-42), and only findings beyond it fail. Last it prints
+// "exceptions: N", the accepted //lint:ignore directives of every Go file of the
+// modules, of the own analyzers and staticcheck alike (analyzers.Exceptions;
+// DH-ADR-TOOLCHAIN-8).
 func (c *Config) vetGate(ctx context.Context, w io.Writer) error {
 	var errs []error
 	for _, mod := range c.Modules {
@@ -432,10 +435,12 @@ func (c *Config) vetGate(ctx context.Context, w io.Writer) error {
 			if err := c.goStep(ctx, w, mod, c.env(), "vet", tags, "./..."); err != nil {
 				errs = append(errs, err)
 			}
-			if err := c.goStep(ctx, w, mod, c.env(vetToolEnv+"=1"), "vet", tags, "-vettool="+c.VetTool, "./..."); err != nil {
-				errs = append(errs, err)
-			}
 		}
+	}
+	findings, ownErrs := c.ownVetFindings(ctx, w)
+	errs = append(errs, ownErrs...)
+	if err := c.checkVetBaseline(w, findings); err != nil {
+		errs = append(errs, err)
 	}
 	if err := c.printExceptions(w); err != nil {
 		errs = append(errs, err)
@@ -870,7 +875,11 @@ func (c *Config) goStep(ctx context.Context, w io.Writer, dir string, env []stri
 // goStep.
 func (c *Config) step(ctx context.Context, w io.Writer, dir string, env []string, label, name string, args ...string) error {
 	out, err := c.command(ctx, dir, env, name, args...)
-	step := label
+	return c.report(ctx, w, dir, label, out, err)
+}
+
+// report logs the result of a step that ran in dir and printed out; see goStep.
+func (c *Config) report(ctx context.Context, w io.Writer, dir, step, out string, err error) error {
 	if err == nil {
 		fmt.Fprintf(w, "ok   %s: %s\n", c.rel(dir), step)
 		return nil
