@@ -102,6 +102,11 @@ through the SQLite writer.
 | `tools3-fixture` | `--pidsfile <file>` (the file naming the pids directory; `--child` internally) | Ignores Interrupt and SIGTERM, starts one child doing the same, records each pid as a file `<dir>/<pid>` holding its start identity, prints `fixture <pid> running`, sleeps 10 minutes |
 | `tools3-ps <dir>` | positional | Prints `<pid> <command>` for every recorded fixture whose process still runs with the recorded start identity |
 | `tools3-kill <pid>` | positional | Kills the process |
+| `serve --script cli3` | as `serve`; excludes `--replay` | The tools3 layer plus inserts of `program.mode` (hosts: the persistent shell), `fs.tools`, `web.service`, `web.fetch.http` and `tool.web` (`<proc>.cli3.yml`). Writes the script `<home>.driver/<proc>.cli3.ps1\|.sh`: `dsh tool call glob` with no match (`--pick /parts/0/text/text`), `web_fetch` of the metadata address (policy-denied), an unknown tool, each followed by `status=<exit>`, then `picked=<text>`. The model's one shell call (`c3-script`) runs that file, then "Done.". Every approval is answered allowed once |
+| `cli3-call` | `--proc` | Runs the script turn in a new session; prints `session=`, `shell=c3-script` and the lines of the shell outcome's `output` (refused when the result is not a shell outcome) |
+| `cli3-run` | `--home`, `--workspace` | Starts its own `serve --proc c3 --script cli3`, sends `cli3-call`, saves the session's log (as `log` prints it) to `<home>.driver/cli3.<session>.log`, stops the serve and prints the call's lines |
+| `cli3-log` | `--home`, `--session` | Prints the log `cli3-run` saved |
+| `cli3-person` | `--home` | Runs `dsh tool call s73_person` and `dsh tool list` with no `DSH_TOOL_*` and every proxy variable on a counting loopback listener; on Linux inside `unshare -rn` with lo and a dummy `d0` holding the default routes, after a calibration dial that must move their packet counters. Prints `call=`, `list=` and `connections=` (listener accepts plus lo/d0 packets sent) |
 
 ## State files
 

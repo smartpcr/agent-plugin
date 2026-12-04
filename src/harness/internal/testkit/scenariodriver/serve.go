@@ -149,8 +149,29 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			o.Route, o.Model = ReplayRoute, ReplayModel
 		}
 		handlers.Approval = allowOnce
+	case Cli3Script:
+		if o.Replay > 0 {
+			return Usagef("serve --script and --replay exclude each other")
+		}
+		file := cli3ScriptFile(root, o.Proc)
+		if err := writeFile(file, []byte(cli3ScriptText())); err != nil {
+			return err
+		}
+		path, err := writeReplies(root, o.Proc, cli3Replies(file))
+		if err != nil {
+			return err
+		}
+		shell, err := writeCli3Layer(root, o.Proc)
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--layer", path, "--layer", shell)
+		if o.Route == "" {
+			o.Route, o.Model = ReplayRoute, ReplayModel
+		}
+		handlers.Approval = allowOnce
 	default:
-		return Usagef("serve --script knows only %s, not %q", Tools3Script, o.Script)
+		return Usagef("serve --script knows only %s and %s, not %q", Tools3Script, Cli3Script, o.Script)
 	}
 	if o.Replay > 0 {
 		path, err := writeReplay(root, o.Proc, o.Replay)
@@ -395,6 +416,8 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 		return s.uploadBegin(ctx, c)
 	case "tools3-call":
 		return s.tools3Call(ctx, c)
+	case "cli3-call":
+		return s.cli3Call(ctx, c)
 	case "log":
 		return s.log(ctx, c)
 	case "prompt":

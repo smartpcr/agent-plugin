@@ -27,7 +27,7 @@ var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "clo
 	"fork", "images", "large", "delete", "delete-begin", "requests", "kill", "fs3-edit",
 	"upload-begin", "maintain", "feedback", "feedback-log",
 	"human2-sdk", "human2-web", "human2-log", "human2-classify", "human6-log",
-	"tools3-call", "log", "tools3-fixture", "tools3-ps", "tools3-kill"}
+	"tools3-call", "log", "tools3-fixture", "tools3-ps", "tools3-kill", "cli3-call", "cli3-run", "cli3-log", "cli3-person"}
 
 type multi []string
 
@@ -62,6 +62,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return tools3PsMain(args[1:], stdout, stderr)
 	case "tools3-kill":
 		return tools3KillMain(args[1:], stdout, stderr)
+	case "cli3-run":
+		return cli3RunMain(args[1:], stdout, stderr)
+	case "cli3-log":
+		return cli3LogMain(args[1:], stdout, stderr)
+	case "cli3-person":
+		return cli3PersonMain(args[1:], stdout, stderr)
 	}
 	if slices.Contains(Human2Verbs, verb) {
 		return human2Main(verb, args[1:], stdout, stderr)
@@ -141,6 +147,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	case "tools3-call":
 		if err = needs(verb, map[string]string{"proc": *proc, "mode": *mode, "pids": *pids}); err == nil {
 			lines, err = Send(ctx, abs, *proc, Call{Verb: verb, Mode: *mode, Pids: *pids})
+		}
+	case "cli3-call":
+		if err = needs(verb, map[string]string{"proc": *proc}); err == nil {
+			lines, err = Send(ctx, abs, *proc, Call{Verb: verb})
 		}
 	case "log":
 		if err = needs(verb, map[string]string{"proc": *proc, "session": *session}); err == nil {

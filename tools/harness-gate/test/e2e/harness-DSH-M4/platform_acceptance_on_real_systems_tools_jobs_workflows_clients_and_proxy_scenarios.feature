@@ -9,8 +9,9 @@ Feature: Tools, jobs, workflows, clients and proxy scenarios (DH-S-39 steps 39.7
   each row's product tests (the code its //dsh:scenario test drives) are built
   from src/harness and run natively on Windows and as a GOOS=linux test binary
   inside WSL, and each backend's run is written as a checksummed record naming
-  its run id, commit and one pass or fail line per row. DH-E-TOOLS-3 also runs
-  its authored //dsh:scenario test against the release dsh on every backend,
+  its run id, commit and one pass or fail line per row. DH-E-TOOLS-3 and
+  DH-E-CLI-3 also run their authored //dsh:scenario tests against the release
+  dsh on every backend,
   through the scenario driver and tools/harness-gate/inputs/guarded-dh-s-39.env.
   DH-E-UICONV-4 is the
   assembled web host with two tabs of the owner answering one approval at once

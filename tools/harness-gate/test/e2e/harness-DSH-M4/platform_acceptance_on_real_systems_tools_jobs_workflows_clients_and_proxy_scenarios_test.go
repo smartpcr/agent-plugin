@@ -507,7 +507,8 @@ type tjUnit struct {
 
 // tjTwins maps each row to the src/harness tests of the code its //dsh:scenario
 // test drives (the decisions that test cites). DH-E-CLI-3 is `dsh tool`
-// (internal/cli/toolcmd) and the status table scripts read. DH-E-UICONV-4 is two
+// (internal/cli/toolcmd) and the status table scripts read, and its authored
+// test on the release dsh. DH-E-UICONV-4 is two
 // tabs of the owner posting one approval at once over a loopback host: one is
 // settled, the other answers 409 and is drawn the settled card; and on every
 // backend two real Chrome instances on the testhook dsh web
@@ -518,8 +519,10 @@ var tjTwins = map[string][]tjUnit{
 	"DH-E-TOOLS-3": {{pkg: "./internal/tools/core/"},
 		{pkg: "./internal/testkit/scenarios/", run: "^" + tjTools3 + "$", tags: "scenario", inputs: tjS39Inputs,
 			want: "--- PASS: " + tjTools3 + " "}},
-	"DH-E-TOOLS-4":   {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
-	"DH-E-CLI-3":     {{pkg: "./internal/cli/toolcmd/"}, {pkg: "./internal/cli/output/", run: "^TestStatus"}},
+	"DH-E-TOOLS-4": {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
+	"DH-E-CLI-3": {{pkg: "./internal/cli/toolcmd/"}, {pkg: "./internal/cli/output/", run: "^TestStatus"},
+		{pkg: "./internal/testkit/scenarios/", run: "^" + tjCli3 + "$", tags: "scenario", inputs: tjS39Inputs,
+			want: "--- PASS: " + tjCli3 + " "}},
 	"DH-E-STORAGE-3": {{pkg: "./internal/storage/spill/local/"}, {pkg: "./internal/session/store/sqlite/", run: "Spill"}},
 	"DH-E-JOBS-1":    {{pkg: "./internal/delegate/jobs/local/"}},
 	"DH-E-PTC-2":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
@@ -537,7 +540,10 @@ const (
 	tjTwoChrome   = "TestS73TwoBrowsersOneApproval"
 	// tjTools3 is DH-E-TOOLS-3's authored scenario test, driven by the release
 	// dsh through the scenario driver's tools3 script.
-	tjTools3    = "TestDeadlineStopsCommandThatIgnoresTermination"
+	tjTools3 = "TestDeadlineStopsCommandThatIgnoresTermination"
+	// tjCli3 is DH-E-CLI-3's authored scenario test, driven by the release dsh
+	// through the scenario driver's cli3 script and cli3-person.
+	tjCli3      = "TestScriptsSeeDocumentedToolStatuses"
 	tjS39Inputs = "tools/harness-gate/inputs/guarded-dh-s-39.env"
 )
 
