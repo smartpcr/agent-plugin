@@ -765,3 +765,34 @@ func TestLegacyReportWriterKeepsEarlierRows(t *testing.T) {
 		t.Errorf("verify = %d, want 0: the earlier row was lost", code)
 	}
 }
+
+// A program Start launches in Run's body stops among the scenario's cleanups,
+// before the scenario's home goes; registered on the test it would still run,
+// holding its files, while the home was removed.
+func TestStartInRunStopsBeforeTheScenarioHome(t *testing.T) {
+	bin := launcher.Build(t, "../launcher", "./testdata/echo")
+	p := filepath.Join(t.TempDir(), "report.jsonl")
+	exited := false
+	t.Run("run", func(t *testing.T) {
+		t.Setenv(ReportEnv, p)
+		t.Setenv(RequireEnv, "")
+		t.Setenv(BinEnv, "")
+		Run(t, "DH-E-T-4", Needs{}, func(s *S) {
+			var sess *launcher.Session
+			s.Cleanup(func() {
+				select {
+				case <-sess.Process.Exited():
+					exited = true
+				default:
+				}
+			})
+			sess = Start(t, launcher.Program{Argv: []string{bin}})
+		})
+	})
+	if !exited {
+		t.Error("the program still ran when the scenario's cleanups ended")
+	}
+	if row := one(t, p); row.Result != Passed {
+		t.Errorf("row = %+v, want passed", row)
+	}
+}

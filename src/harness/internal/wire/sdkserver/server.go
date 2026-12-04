@@ -26,6 +26,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
@@ -113,6 +114,14 @@ type Options struct {
 	// permission/unavailable. A create or resume without one keeps the
 	// session's preset (a fresh session's is the table's default).
 	Permissions Permissions
+	// PermissionsFrom, when Permissions is nil, is asked on each request for
+	// the presets service, so one loaded after the server (permission.presets
+	// injects the approval service its carrier provides) is the one a request
+	// sees; it returns nil while none is loaded.
+	PermissionsFrom func() Permissions
+	// Presets returns the agent preset registry each created or resumed session is
+	// bound to (presetSetup); nil, or a nil result, binds none.
+	Presets func() *agentpreset.Registry
 	// Interactions is the interaction registry the server answers approvals and
 	// questions on, as channel sdk (answer.go); nil answers none.
 	Interactions human.Registry
@@ -503,8 +512,10 @@ func (c *Conn) create(ctx context.Context, p protocol.SessionCreateParams) (prot
 	if err := c.s.claim(id, c); err != nil {
 		return protocol.SessionCreateResult{}, err
 	}
+	preset := c.s.presetID(orElse(p.AgentPreset, d.AgentPreset))
 	h, err := c.s.o.Agents.Create(c.owner, agent.CreateOptions{
-		Session: id, Preset: orElse(p.AgentPreset, d.AgentPreset), Cwd: orElse(p.Cwd, d.Cwd), Model: sel,
+		Session: id, Preset: preset, Cwd: orElse(p.Cwd, d.Cwd), Model: sel,
+		Setup: c.s.presetSetup(ctx, preset, agentpreset.CauseCreate),
 	})
 	if err != nil {
 		c.s.release(id, c)
@@ -593,13 +604,14 @@ func (c *Conn) resume(ctx context.Context, p protocol.SessionResumeParams) (prot
 // knownPreset refuses a permissionMode the host cannot apply before any work;
 // "" is none.
 func (s *Server) knownPreset(name string) error {
-	switch {
-	case name == "":
+	if name == "" {
 		return nil
-	case s.o.Permissions == nil:
+	}
+	p := s.permissions()
+	if p == nil {
 		return fail(ReasonPermissionUnavailable, fmt.Sprintf("permissionMode %q: this host serves no permission presets", name))
 	}
-	if _, ok := s.o.Permissions.Lookup(name); !ok {
+	if _, ok := p.Lookup(name); !ok {
 		return fail(ReasonUnknownPreset, fmt.Sprintf("permissionMode %q is not a permission preset", name))
 	}
 	return nil
@@ -612,8 +624,24 @@ func (c *Conn) applyPreset(ctx context.Context, a agent.Agent, name string) erro
 	if name == "" {
 		return nil
 	}
-	_, err := c.s.o.Permissions.Set(ctx, a.Ref(), name, approval.By{Principal: c.by(), Channel: "sdk"})
+	p := c.s.permissions()
+	if p == nil {
+		return fail(ReasonPermissionUnavailable, fmt.Sprintf("permissionMode %q: this host serves no permission presets", name))
+	}
+	_, err := p.Set(ctx, a.Ref(), name, approval.By{Principal: c.by(), Channel: "sdk"})
 	return wire(err)
+}
+
+// permissions is the presets service a request uses: Options.Permissions,
+// else the one PermissionsFrom finds; nil when there is none.
+func (s *Server) permissions() Permissions {
+	if s.o.Permissions != nil {
+		return s.o.Permissions
+	}
+	if s.o.PermissionsFrom != nil {
+		return s.o.PermissionsFrom()
+	}
+	return nil
 }
 
 // drop disposes the owned session id and releases c's claim.
@@ -648,7 +676,8 @@ func (c *Conn) resumeClaimed(ctx context.Context, id session.ID, sel agent.Model
 	if hdr.Origin == "subagent" {
 		return nil, fail(protocol.ReasonSubagentSession, fmt.Sprintf("session %q is a subagent's; resume its root %q", id, hdr.Creator))
 	}
-	h, err := c.s.o.Agents.Resume(c.owner, agent.CreateOptions{Session: id, Model: sel})
+	h, err := c.s.o.Agents.Resume(c.owner, agent.CreateOptions{Session: id, Model: sel,
+		Setup: c.s.presetSetup(ctx, "", agentpreset.CauseResume)})
 	if err != nil {
 		return nil, wire(err)
 	}

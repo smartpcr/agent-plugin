@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -478,5 +479,20 @@ func TestNoEngine(t *testing.T) {
 	}
 	if _, err := New(Options{Dir: "relative"}); err == nil {
 		t.Fatal("New accepted a relative run directory")
+	}
+}
+
+// A layer writes office.service's durations as text (timeout: 5s); decoding it
+// as a number-only time.Duration failed the entry, and with it office.tools.
+func TestConfigDurationsAreText(t *testing.T) {
+	var c Config
+	if err := json.Unmarshal([]byte(`{"maxConcurrent":1,"timeout":"5s","queueWait":"2m"}`), &c); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if c.Timeout != 5*time.Second || c.QueueWait != 2*time.Minute || c.MaxConcurrent != 1 {
+		t.Fatalf("decoded %+v", c)
+	}
+	if err := json.Unmarshal([]byte(`{"timeout":"soon"}`), &c); err == nil {
+		t.Fatal(`timeout "soon" decoded, want an error`)
 	}
 }

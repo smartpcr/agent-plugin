@@ -234,6 +234,7 @@ func Run(t testing.TB, id string, needs Needs, body func(s *S)) {
 	defer func() {
 		if s != nil {
 			failed := t.Failed()
+			track(t).setRunning(nil)
 			s.cleanup()
 			if !failed && t.Failed() && row.Result != Failed {
 				row.Result, row.Reason = Failed, "a cleanup of the scenario failed"
@@ -256,6 +257,7 @@ func Run(t testing.TB, id string, needs Needs, body func(s *S)) {
 		t.Skipf("%s: %s", id, reason)
 	}
 	s = &S{TB: t, ID: id}
+	track(t).setRunning(s)
 	if needs.Bin {
 		s.Bin = os.Getenv(BinEnv)
 		sum, err := digest(s.Bin)
@@ -468,7 +470,12 @@ func Built(t testing.TB, p string) string {
 // at cleanup), so a host scenario gets the same isolation as a Run body.
 func Start(t testing.TB, p launcher.Program) *launcher.Session {
 	t.Helper()
-	track(t)
+	// In Run's body the session belongs to the scenario: it stops in the
+	// scenario's cleanups, before its home is removed. Registered on t it
+	// would stop only after Run returned, with the home (dsh.db) still open.
+	if s := track(t).running(); s != nil && s.TB == t {
+		return launcher.Start(s, p)
+	}
 	return launcher.Start(t, p)
 }
 

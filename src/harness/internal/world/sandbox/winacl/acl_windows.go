@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	//lint:ignore typeassert DeleteAce and CreateRestrictedToken are called through LazyProc.Call with unsafe.Pointer arguments, reading an ACL's AclSize and an ACE's SID (GetAce) needs unsafe.Pointer, and SetTokenInformation takes TOKEN_MANDATORY_LABEL and TOKEN_DEFAULT_DACL as a *byte sized by unsafe.Sizeof
@@ -307,6 +308,9 @@ var (
 	procDeleteAce             = advapi32.NewProc("DeleteAce")
 )
 
+// worldSID is Everyone (S-1-1-0).
+const worldSID = "S-1-1-0"
+
 const (
 	disableMaxPrivilege = 0x1
 	fileDeleteChild     = 0x40
@@ -325,6 +329,25 @@ const (
 // As a restricting SID Everyone would let the start write any Low-labelled
 // object that grants Everyone write, outside every granted root.
 func RestrictedToken(sids []string) (windows.Token, error) {
+	return restrictedToken(sids, false)
+}
+
+// HelperToken is RestrictedToken with Everyone also a restricting SID, for a
+// helper program the harness itself starts in a directory it made (LibreOffice,
+// a plugin's interpreter). Native runtimes such as CPython and LibreOffice load
+// bcrypt.dll, whose initialisation opens \Device\CNG for write, and without
+// Everyone they cannot start at all (STATUS_DLL_INIT_FAILED). The cost is the
+// one RestrictedToken names: the start may also write a Low-labelled object
+// that grants Everyone write. Objects labelled Medium or above, the user's
+// files among them, stay unwritable; commands never get this token.
+func HelperToken(sids []string) (windows.Token, error) {
+	return restrictedToken(sids, true)
+}
+
+func restrictedToken(sids []string, everyone bool) (windows.Token, error) {
+	if everyone {
+		sids = append(slices.Clone(sids), worldSID)
+	}
 	var cur windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(),
 		windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_DEFAULT, &cur); err != nil {

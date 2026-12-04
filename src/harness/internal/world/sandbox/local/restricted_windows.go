@@ -26,12 +26,9 @@ type restrictedBackend struct {
 	stage func(ctx context.Context, h Host, plan launch.Plan, policy sandbox.Policy, prefix []string, token uintptr) (Probe, error)
 	acl   winacl.ACL
 
-	mu sync.Mutex
-	// db looks up the home database (useDB); journal is the grant journal
-	// opened in journalDB, the database db returned when it was opened.
-	db        func() (kv.DB, bool)
-	journal   *winacl.Journal
-	journalDB kv.DB
+	mu      sync.Mutex
+	journal *winacl.Journal
+	later   func() (kv.DB, bool)
 }
 
 // RestrictedToken is the Windows backend.
@@ -74,6 +71,36 @@ func (b *restrictedBackend) grantJournal(ctx context.Context) (*winacl.Journal, 
 	}
 	b.journal, b.journalDB = j, db
 	return j, nil
+}
+
+// dbLater records where the home database is found once it is mounted: a
+// sandbox.local loaded before it opens the grant journal at the first start
+// that needs one, rather than never.
+func (b *restrictedBackend) dbLater(db func() (kv.DB, bool)) {
+	b.mu.Lock()
+	b.later = db
+	b.mu.Unlock()
+}
+
+// openJournal is the grant journal, opened from the later database when none
+// was given at load; nil while there is still none.
+func (b *restrictedBackend) openJournal(ctx context.Context) *winacl.Journal {
+	b.mu.Lock()
+	j, later := b.journal, b.later
+	b.mu.Unlock()
+	if j != nil || later == nil {
+		return j
+	}
+	db, ok := later()
+	if !ok || db == nil {
+		return nil
+	}
+	if err := b.useDB(ctx, db); err != nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.journal
 }
 
 // ProbeOn runs a probe stage under a token with no roots: it may write nowhere,
@@ -119,9 +146,10 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 		}
 	}
 	roots := p.WriteRoots()
+	j := b.openJournal(ctx)
 	var want []winacl.Root
 	var sids []string
-	var j *winacl.Journal
+	helper := false
 	if len(roots) > 0 || p.Endpoint() != "" {
 		var err error
 		if j, err = b.grantJournal(ctx); err != nil {
@@ -150,8 +178,9 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 			}
 			sid := winacl.RootSID(path)
 			owner := winacl.OwnerRoot
-			if r.Source == sandbox.SourceScratch {
+			if r.Source == sandbox.SourceScratch || r.Source == sandbox.SourceHelperOwned {
 				owner = winacl.OwnerScratch
+				helper = helper || r.Source == sandbox.SourceHelperOwned
 			} else if !granted[sid] {
 				unasked = append(unasked, path)
 			}
@@ -177,7 +206,13 @@ func (b *restrictedBackend) Token(ctx context.Context, h Host, p sandbox.Policy,
 			return 0, nil, err
 		}
 	}
-	tok, err := winacl.RestrictedToken(sids)
+	mint := winacl.RestrictedToken
+	if helper {
+		// A helper the harness starts in its own directory (LibreOffice, a
+		// plugin's interpreter) gets the token native runtimes can start under.
+		mint = winacl.HelperToken
+	}
+	tok, err := mint(sids)
 	if err != nil {
 		return 0, nil, herr.Wrap(sandbox.CodeLaunchFailed, err, "build the start's restricted token")
 	}

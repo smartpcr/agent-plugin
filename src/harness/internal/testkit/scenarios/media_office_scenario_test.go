@@ -43,15 +43,31 @@ import (
 const (
 	// mediaTurn bounds one scripted turn of Office calls.
 	mediaTurn = 10 * time.Minute
-	// media3Timeout is DH-E-MEDIA-3's configured run timeout.
-	media3Timeout = 5 * time.Second
+	// media3Timeout is DH-E-MEDIA-3's configured run timeout. The small job
+	// runs on the profile the timeout spoiled, so it starts cold: the timeout
+	// must hold a cold conversion of a one-line document, measured at 44-50 s
+	// on the gate host with LibreOffice 26.8.3 (operator pin, 2026-12-04).
+	media3Timeout = 90 * time.Second
 	// mediaStopLadder bounds the engine's stop of a run past its deadline or
 	// cancelled: the interrupt, the grace and the kill of the process tree.
 	mediaStopLadder = 30 * time.Second
-	// media3Rows sizes the large workbook: each row's formula reads the whole
-	// column, so recalculating it is quadratic and far beyond media3Timeout.
-	media3Rows = 50000
 )
+
+// media3Rows sizes the large workbook: each row's formula scans the whole
+// column media3Scans times and adds the row above, so recalculating it is
+// quadratic and, being one dependent chain, runs on one thread far beyond
+// media3Timeout. Independent rows (100000 x 1 scan, 50000 x 4) are
+// calculated in parallel and crashed LibreOffice 26.8.3 on Windows (exit
+// 0xC0000409) at about 86 s, before the timeout; there the chain of 30000 x 1
+// ran 120 s whole. On Linux (WSL 2, the same release) 30000 x 2 ran 25 s whole,
+// so Linux gets twice the rows and three times the scans, about twelve times
+// the work.
+var media3Rows, media3Scans = func() (int, int) {
+	if runtime.GOOS == "linux" {
+		return 60000, 6
+	}
+	return 30000, 2
+}()
 
 // mediaEngine is the engine named at the end of each Office result text.
 var mediaEngine = regexp.MustCompile(`Engine: LibreOffice ([0-9][0-9.]*[0-9])`)
@@ -83,6 +99,18 @@ func startMedia(t *testing.T, bin, home, soffice string, timeout time.Duration, 
 	r.h = startSDK(t, bin, nil, []string{"--home", home, "--layer", layer})
 	r.session = r.h.createIn(t, route, r.ws, "workspace-write")
 	r.h.keepExport(t, r.session)
+	// The engine logs each failed LibreOffice run with its output tail; a
+	// failed row shows them, so an exit code names its cause (pin 2.3).
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, line := range strings.Split(r.h.Stderr.String(), "\n") {
+			if strings.Contains(line, "office:") {
+				t.Logf("host log: %s", line)
+			}
+		}
+	})
 	return r
 }
 
@@ -94,7 +122,15 @@ func (r *mediaRig) turn(t *testing.T, what string, calls ...scriptedCall) ([]pro
 	evs := r.h.runPrompt(t, r.session, what, mediaTurn)
 	out := toolOutcomes(t, evs)
 	if len(out) != len(calls)+1 || out[0].Name != "skill" || out[0].IsError {
-		t.Fatalf("%s: the turn made %d calls (first %v), want the office skill then %d Office calls", what, len(out), mediaNames(out), len(calls))
+		last := "none"
+		if len(out) > 0 {
+			last = string(out[len(out)-1].Raw)
+		}
+		var ended []string
+		for _, e := range ofType(evs, "turn/end", "assistant/attempt") {
+			ended = append(ended, e.Type+" "+string(e.Data))
+		}
+		t.Fatalf("%s: the turn made %d calls (first %v), want the office skill then %d Office calls; the last answered %s; then %v", what, len(out), mediaNames(out), len(calls), last, ended)
 	}
 	for i, o := range out[1:] {
 		if o.Name != calls[i].Name {
@@ -424,12 +460,20 @@ const mediaStale = `<row r="1"><c r="A1"><v>2</v></c></row><row r="2"><c r="A2">
 var mediaStaleCSV = []string{"2", "3", "7"}
 
 // writeLargeXLSX writes the large workbook: media3Rows values and, beside
-// each, a formula counting the whole column's values above it.
+// each, a formula adding the cell above to media3Scans counts of the whole
+// column's values against it.
 func writeLargeXLSX(t *testing.T, path string) {
 	t.Helper()
 	var rows strings.Builder
 	for i := 1; i <= media3Rows; i++ {
-		fmt.Fprintf(&rows, `<row r="%d"><c r="A%d"><v>%d</v></c><c r="B%d"><f>SUMPRODUCT((A$1:A$%d&gt;A%d)*1)</f><v>0</v></c></row>`, i, i, (i*7919)%media3Rows, i, media3Rows, i)
+		scans := make([]string, media3Scans)
+		for k := range scans {
+			scans[k] = fmt.Sprintf(`SUMPRODUCT((A$1:A$%d&gt;A%d-%d)*1)`, media3Rows, i, k)
+		}
+		if i > 1 {
+			scans = append([]string{fmt.Sprintf("B%d", i-1)}, scans...)
+		}
+		fmt.Fprintf(&rows, `<row r="%d"><c r="A%d"><v>%d</v></c><c r="B%d"><f>%s</f><v>0</v></c></row>`, i, i, (i*7919)%media3Rows, i, strings.Join(scans, "+"))
 	}
 	writeXLSX(t, path, rows.String())
 }
@@ -625,7 +669,7 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 	// The render, the deck and the recalculation; the saved workbook is read
 	// before any other engine run could recalculate it on load.
 	stop := sampleOffice(procs)
-	evs, out := r.turn(t, "Render, convert and recalculate the documents.",
+	_, out := r.turn(t, "Render, convert and recalculate the documents.",
 		scriptedCall{Name: "office_render", Tag: "render", Args: map[string]any{"input": "report.docx", "pages": "1-2", "save_dir": "pages"}},
 		scriptedCall{Name: "office_convert", Tag: "deck", Args: map[string]any{"input": "deck.pptx", "format": "pdf", "output": "deck.pdf"}},
 		scriptedCall{Name: "office_recalculate", Tag: "recalc", Args: map[string]any{"input": "book.xlsx", "format": "xlsx", "output": "book-recalc.xlsx"}})
@@ -637,7 +681,7 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 
 	// The sheet to CSV, from the saved workbook.
 	stop = sampleOffice(procs)
-	evs2, out2 := r.turn(t, "Export the recalculated sheet as CSV.",
+	_, out2 := r.turn(t, "Export the recalculated sheet as CSV.",
 		scriptedCall{Name: "office_convert", Tag: "csv", Args: map[string]any{"input": "book-recalc.xlsx", "format": "csv", "sheet": "1", "output": "book.csv"}})
 	more, err2 := stop()
 	for pid, c := range more {
@@ -705,13 +749,20 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 	if after := digests(t, r.ws, sources...); !mapsEqual(before, after) {
 		t.Error("a source document changed")
 	}
-	var files []fs4File
-	for _, e := range [][]protocol.Event{evs, evs2} {
-		changes := ofType(e, fs4ChangesType)
-		if len(changes) == 0 {
-			t.Fatalf("a turn recorded no %s", fs4ChangesType)
+	// fs.changes appends each turn's summary after the turn's end, off the
+	// event stream, so the turns' changes are read from the stored history.
+	var changes []protocol.Event
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
+		if changes = ofType(r.h.history(t, r.session), fs4ChangesType); len(changes) >= 2 {
+			break
 		}
-		files = append(files, changesOf(t, changes[len(changes)-1]).Files...)
+		if time.Now().After(deadline) {
+			t.Fatalf("the two turns recorded %d %s summaries within a minute, want one each", len(changes), fs4ChangesType)
+		}
+	}
+	var files []fs4File
+	for _, c := range changes {
+		files = append(files, changesOf(t, c).Files...)
 	}
 	for _, want := range mediaOutputs {
 		if !slices.ContainsFunc(files, func(f fs4File) bool {
@@ -793,12 +844,41 @@ func TestOfficeDocumentsOnWindows(t *testing.T) {
 		r := startMedia(t, s.Bin, s.Home, "", 0, 0)
 		version := mediaPaths(t, r, os.Getenv("DSH_SCENARIO_MEDIA_PPTX"))
 
-		layer := writeLayer(t, expand(os.Getenv("DSH_SCENARIO_MEDIA_LAYER"), map[string]string{"endpoint": r.m.URL, "soffice": "", "timeout": "0s", "slots": "0"}))
-		st := runDsh(t, time.Minute, nil, s.Bin, "--home", s.Home, "--layer", layer, "status")
-		if out := st.stdout + st.stderr; !strings.Contains(strings.ToLower(out), strings.ToLower(installed)) || !strings.Contains(out, version) {
-			t.Errorf("dsh status does not show the discovered LibreOffice %s at %s:\n%s", version, installed, out)
+		// --layer is launch-only (the CLI refuses it on a command). dsh status
+		// reads a listening host's host.status, and an sdk host writes no
+		// runtime record, so a web host on a fresh home with nothing
+		// configured shows the engine it discovers (its first status read
+		// starts the probe, so the status is polled).
+		// The home is short: t.TempDir's path is too long for the control
+		// socket's address, so the host would never be reachable.
+		webHome, err := os.MkdirTemp("", "m2")
+		if err != nil {
+			t.Fatal(err)
 		}
-		sb := runDsh(t, time.Minute, nil, s.Bin, "--home", s.Home, "--layer", layer, "sandbox", "status")
+		t.Cleanup(func() { _ = os.RemoveAll(webHome) })
+		// Discovery may pick soffice.com, the console launcher beside
+		// soffice.exe; the installation is its program directory.
+		installDir := strings.ToLower(filepath.Dir(installed)) + string(filepath.Separator)
+		showsEngine := func(out string) bool {
+			return strings.Contains(strings.ToLower(out), installDir+"soffice.") && strings.Contains(out, "LibreOffice "+version)
+		}
+		web := startDshOnTerminal(t, []string{"DSH_HOME=" + webHome}, s.Bin, "--home", webHome, "web", "--port", "0", "--no-open")
+		var shown string
+		for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(2 * time.Second) {
+			st := runDsh(t, time.Minute, nil, s.Bin, "--home", webHome, "status")
+			shown = st.stdout + st.stderr
+			if showsEngine(shown) || time.Now().After(deadline) {
+				break
+			}
+		}
+		if err := terminate(t, web); err != nil || !web.await(time.Minute) {
+			t.Errorf("the status web host did not stop: %v", err)
+		}
+		if !showsEngine(shown) {
+			t.Errorf("dsh status does not show the discovered LibreOffice %s at %s:\n%s", version, installed, shown)
+		}
+		t.Logf("evidence: status %s", strings.TrimSpace(shown))
+		sb := runDsh(t, time.Minute, nil, s.Bin, "--home", s.Home, "sandbox", "status")
 		if v := readVerdict(sb.stdout); v.State != "Partial" || !strings.Contains(strings.ToLower(v.Missing), "network") {
 			t.Errorf("dsh sandbox status reports %s; want Partial with the network ungoverned", v)
 		}
@@ -822,7 +902,7 @@ func TestOfficeDocumentsOnWindows(t *testing.T) {
 // (document-browser-computer.md §8; DH-D-MEDIA-1, DH-D-MEDIA-2; step 39.18 on
 // E4 Linux and Windows with service:libreoffice).
 //
-// Given LibreOffice installed, office.service's run timeout 5s and
+// Given LibreOffice installed, office.service's run timeout media3Timeout and
 // maxConcurrent 1, and a workbook large enough to exceed it,
 // When the large workbook is recalculated and immediately afterwards a small
 // document is converted on the same slot; separately, a recalculation of the

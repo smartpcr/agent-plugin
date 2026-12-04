@@ -57,3 +57,38 @@ func TestHeadlessReplayInsertsOnlyTheReplay(t *testing.T) {
 		}
 	}
 }
+
+// `dsh web --no-open` merges host.launch {open:false} at boot, beside the
+// address flags' host.listen patch, so the host never opens the system browser;
+// without it, or after "--", host.launch is left alone.
+func TestWebNoOpenTurnsLaunchOpenOff(t *testing.T) {
+	def, err := profile.Lookup(profile.Web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := func(words ...string) map[string]string {
+		ops, err := launcherOps(def, launch.Data{Cwd: t.TempDir(), OS: runtime.GOOS, Words: words})
+		if err != nil {
+			t.Fatalf("launcherOps(%q): %v", words, err)
+		}
+		out := map[string]string{}
+		for _, op := range ops {
+			if op.Kind != loader.OpMerge {
+				t.Fatalf("launcherOps(%q) op %+v, want merges only", words, op)
+			}
+			out[op.ID] = string(op.Patch)
+		}
+		return out
+	}
+	if got := merged("--port", "0", "--no-open"); got["host.launch"] != `{"open":false}` || got["host.listen"] != `{"port":0}` {
+		t.Errorf("--port 0 --no-open merges %v, want host.launch {open:false} and host.listen {port:0}", got)
+	}
+	if got := merged("--no-open"); len(got) != 1 || got["host.launch"] != `{"open":false}` {
+		t.Errorf("--no-open merges %v, want only host.launch {open:false}", got)
+	}
+	for _, words := range [][]string{{"--port", "0"}, {"--", "--no-open"}} {
+		if got := merged(words...); got["host.launch"] != "" {
+			t.Errorf("%q merges host.launch %s, want it left alone", words, got["host.launch"])
+		}
+	}
+}

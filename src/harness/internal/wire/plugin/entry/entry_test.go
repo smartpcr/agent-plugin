@@ -301,3 +301,53 @@ func TestSafeModeDisablesPlugins(t *testing.T) {
 		t.Fatal("a disabled plugin registered tools")
 	}
 }
+
+// extensions.md "connection closed" (DH-E-EXT-2): a plugin that dies while the
+// host waits on its tools/call answers plugin/connection-closed with the
+// outcome unknown, not the transport's raw jsonrpc/closed. The stub's greet
+// blocks on a nested host call while ExitAfter crashes it mid-call.
+func TestPluginKilledMidCallAnswersConnectionClosed(t *testing.T) {
+	greeting := filepath.Join(t.TempDir(), "greeting.txt")
+	if err := os.WriteFile(greeting, []byte("hello from stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, false, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: greeting, Nested: "echo_parent", ExitAfter: 3 * time.Second})
+	entered := make(chan struct{}, 1)
+	if _, err := r.svc.Register(r.root, tools.Dynamic(tools.DynamicSpec{Name: "echo_parent", Description: "Blocks.", Origin: "test",
+		Schema: json.RawMessage(`{"type":"object"}`), Reach: tools.ReachDirect,
+		Run: func(ctx context.Context, _ json.RawMessage, _ tools.Run) (json.RawMessage, error) {
+			entered <- struct{}{}
+			select {
+			case <-ctx.Done():
+			case <-time.After(30 * time.Second):
+			}
+			return json.Marshal("too-late")
+		}})); err != nil {
+		t.Fatal(err)
+	}
+	f, err := r.root.Use(entry.Component, r.entry)
+	wait(t)(f, err)
+	defer f.Dispose()
+	tool := host.ToolName("stub", "greet")
+	eventually(t, tool+" registered", func() bool { return slices.Contains(r.declared(t), tool) })
+
+	v, err := r.svc.Resolve(context.Background(), tools.Target{Agent: ag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: &log{},
+		Calls: []tools.CallRequest{{ID: "c1", Name: tool, Arguments: `{}`}}})
+	v.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	default:
+		t.Fatal("the plugin died before its call reached the host: the call was not in flight")
+	}
+	got := res.Results[0]
+	if !got.IsError || !strings.Contains(got.Text, plugin.ReasonConnectionClosed) || !strings.Contains(got.Text, "outcome is unknown") {
+		t.Fatalf("result %+v, want %s with the outcome unknown", got, plugin.ReasonConnectionClosed)
+	}
+}

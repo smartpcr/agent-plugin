@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 )
 
 // ToolPrefix starts the name of every plugin tool: plugin__<id>__<raw>.
@@ -331,7 +332,7 @@ func (b *bridge) declare(t proto.Tool) *tools.Declaration {
 				Session: string(run.Agent.Session), Agent: run.Agent.String(),
 			}, &res)
 			if err != nil {
-				return nil, &tools.Error{Code: tools.CodeFailed, Msg: fmt.Sprintf("plugin %s: %v", b.id, err)}
+				return nil, callFailure(b.id, err)
 			}
 			if res.IsError {
 				return nil, &tools.Error{Code: tools.CodeFailed, Msg: render(res)}
@@ -339,6 +340,18 @@ func (b *bridge) declare(t proto.Tool) *tools.Declaration {
 			return json.Marshal(render(res))
 		},
 	})
+}
+
+// callFailure is the tool error of a tools/call that failed in the session. A
+// connection that closed while the call was in flight ends it
+// plugin/connection-closed: the plugin may or may not have acted, so the
+// outcome is unknown (extensions.md sec. 6.2).
+func callFailure(id plugin.ID, err error) *tools.Error {
+	if jsonrpc.HasReason(err, jsonrpc.ReasonClosed) || jsonrpc.HasReason(err, jsonrpc.ReasonWriteStalled) {
+		return &tools.Error{Code: tools.CodeFailed, Msg: fmt.Sprintf("plugin %s: %s: the connection closed during the call; its outcome is unknown (%v)",
+			id, plugin.ReasonConnectionClosed, err)}
+	}
+	return &tools.Error{Code: tools.CodeFailed, Msg: fmt.Sprintf("plugin %s: %v", id, err)}
 }
 
 // render is a plugin result as the model reads it: text as it is, a file by

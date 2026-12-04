@@ -234,6 +234,21 @@ func TestFakeSoffice(t *testing.T) {
 		gone(t, record)
 	})
 
+	t.Run("office.service's run timeout replaces the engine's", func(t *testing.T) {
+		e, _, record := engine(t, fakesoffice.Options{Sleep: time.Minute}, soffice.Options{Timeout: time.Minute})
+		e.Probe(t.Context())
+		in := scratch(t, "source.pptx")
+		start := time.Now()
+		err := e.ToPDF(office.WithRunTimeout(t.Context(), 2*time.Second), in, filepath.Join(filepath.Dir(in), "out.pdf"))
+		if herr.Kind(err) != office.ReasonTimeout || !strings.Contains(err.Error(), "within 2s") {
+			t.Fatalf("ToPDF = %v, want %s within 2s", err, office.ReasonTimeout)
+		}
+		if took := time.Since(start); took > 30*time.Second {
+			t.Fatalf("ToPDF took %v, want the 2s run timeout plus the stop ladder", took)
+		}
+		gone(t, record)
+	})
+
 	// Unloading the engine mid-conversion: Close cancels the run, waits for
 	// soffice to be gone, and then refuses new work, so the profiles can go.
 	t.Run("closing cancels and waits for a running conversion", func(t *testing.T) {
@@ -515,5 +530,36 @@ func TestSandboxPlannerRefusesWithoutASandbox(t *testing.T) {
 	soffice.SandboxPlanner(r, nil, soffice.ConfinementStrict)(t.Context(), argv, roots)
 	if h := r.Helpers(); len(h) != 1 || h[0].Kind != soffice.HelperKind || h[0].Require != sandbox.RequireFull || h[0].Network || !slices.Equal(h[0].WriteRoots, roots) {
 		t.Fatalf("asked for %+v", h)
+	}
+}
+
+// netlessSeam is a backend that cannot deny the network, as the Windows
+// restricted token: it refuses a network-denied policy and prepares any other.
+type netlessSeam struct{ noSeam }
+
+func (netlessSeam) Prepare(_ context.Context, p sandbox.Policy, _ []string) (sandbox.Launch, error) {
+	if !p.Network() {
+		return sandbox.Launch{}, herr.New(sandbox.CodeNetworkUnenforceable, "the policy denies the network")
+	}
+	return sandbox.Launch{}, nil
+}
+
+// required runs soffice with the network the backend cannot deny allowed, every
+// other confinement kept; strict keeps the refusal.
+func TestSandboxPlannerRequiredRunsWhereTheNetworkCannotBeDenied(t *testing.T) {
+	argv, roots := []string{"/x/soffice"}, []string{t.TempDir()}
+	r := &sandboxtest.Resolver{}
+	if _, err := soffice.SandboxPlanner(r, netlessSeam{}, soffice.ConfinementRequired)(t.Context(), argv, roots); err != nil {
+		t.Fatalf("required = %v, want a plan with the network allowed", err)
+	}
+	if h := r.Helpers(); len(h) != 2 || h[0].Network || !h[1].Network || h[1].Unconfined || !slices.Equal(h[1].WriteRoots, roots) {
+		t.Fatalf("required asked for %+v, want the denied request then the same one with the network", h)
+	}
+	strict := &sandboxtest.Resolver{}
+	if _, err := soffice.SandboxPlanner(strict, netlessSeam{}, soffice.ConfinementStrict)(t.Context(), argv, roots); herr.Kind(err) != sandbox.CodeNetworkUnenforceable {
+		t.Fatalf("strict = %v, want %s", err, sandbox.CodeNetworkUnenforceable)
+	}
+	if h := strict.Helpers(); len(h) != 1 || h[0].Network {
+		t.Fatalf("strict asked for %+v, want one network-denied request", h)
 	}
 }

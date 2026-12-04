@@ -57,6 +57,12 @@ type dbUser interface {
 	useDB(db func() (kv.DB, bool))
 }
 
+// dbWaiter is a dbUser that can open its state later, from a database mounted
+// after the component loaded: db is asked at the first start that needs it.
+type dbWaiter interface {
+	dbLater(db func() (kv.DB, bool))
+}
+
 // stageRunner runs a probe stage for plan under prefix and returns its ready as
 // a Probe. The command is never started: the decision refuses every ready.
 type stageRunner func(ctx context.Context, h Host, plan launch.Plan, policy sandbox.Policy, prefix []string) (Probe, error)

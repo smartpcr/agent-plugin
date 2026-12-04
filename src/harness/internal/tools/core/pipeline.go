@@ -75,7 +75,13 @@ type Config struct {
 	// ForceExclusive names tools the operator runs exclusive whatever their
 	// declared Overlap.
 	ForceExclusive []string
+	// StartWait bounds how long Resolve waits for starting tool sources
+	// (tools.Starter) to publish; zero is DefaultStartWait.
+	StartWait time.Duration
 }
+
+// DefaultStartWait is how long a step's view waits for a starting plugin.
+const DefaultStartWait = 30 * time.Second
 
 // ByApproval names the approval service in a Result's By.
 const ByApproval = "human.approval"
