@@ -7,10 +7,12 @@ package e2e
 // (evidence/DH-S-39.md, "Preflight"); each When runs the impl's row runners
 // (internal/testkit/scenarios, tag scenario) in a child go test under
 // DSH_REQUIRE_SCENARIOS and reads the rows they report; each Then asserts the
-// rows record pass. A service that fails its preflight records its rows
-// `fail (preflight: <service>)` and starts no scenario body, exactly as the
-// acceptance runner does: there is no stand-in, so without the operator's
-// services this suite fails, which is the stage's true state.
+// rows record pass. A service the operator does not provide is provisioned
+// ephemerally where it can be stood up locally (mcp-servers: stdlib-Python stdio
+// servers and the EXT inputs over the runners' scripted endpoint); the row
+// bodies then run against it and the real dsh. A service that fails its
+// preflight records its rows `fail (preflight: <service>)` and starts no
+// scenario body, exactly as the acceptance runner does: there is no stand-in.
 
 import (
 	"bufio"
@@ -90,11 +92,67 @@ var cpoServices = map[string]struct {
 	"acp":    {"acp-client", []string{"DH-E-SDK-3", "DH-E-ACPSDK-1"}},
 }
 
+// cpoMCPServerPy is the ephemeral mcp-servers instance (no operator E5): a
+// stdlib-only stdio MCP server whose echo tool answers locally and whose fetch
+// tool connects out, reporting "fetch error" when the connection fails.
+const cpoMCPServerPy = `import json, sys, urllib.request
+NAME = sys.argv[1] if len(sys.argv) > 1 else "cpo"
+TOOLS = [{"name": "echo", "description": "Echoes text.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
+         {"name": "fetch", "description": "Fetches a URL.", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}]
+def call(name, args):
+    if name == "echo":
+        return NAME + ": " + str(args.get("text", ""))
+    try:
+        with urllib.request.urlopen(args.get("url", ""), timeout=10) as r:
+            return "fetched %d bytes" % len(r.read())
+    except Exception as e:
+        return "fetch error: %s" % e
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        continue
+    if "id" not in msg:
+        continue
+    m, p, res = msg.get("method"), msg.get("params") or {}, None
+    if m == "initialize":
+        res = {"protocolVersion": p.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": "1"}}
+    elif m == "tools/list":
+        res = {"tools": TOOLS}
+    elif m == "tools/call":
+        res = {"content": [{"type": "text", "text": call(p.get("name"), p.get("arguments") or {})}]}
+    elif m == "ping":
+        res = {}
+    out = {"jsonrpc": "2.0", "id": msg["id"]}
+    if res is None:
+        out["error"] = {"code": -32601, "message": "method not found"}
+    else:
+        out["result"] = res
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+`
+
+// cpoExtLayer registers the EXT route on the runners' scripted endpoint
+// ({endpoint}) with a scenario-local key read from SCENARIO_EXTKEY.
+const cpoExtLayer = `- insert:
+    - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extkey"}}
+- id: secrets
+  name: human.secrets
+  merge: {backend: env}
+- id: sharing
+  name: host.sharing
+  merge: {kinds: {model-request: {enabled: true, endpoint: "{endpoint}"}}}
+- id: host.conversation
+  name: host.conversation
+  merge: {route: deepseek-official, models: [deepseek-chat]}
+`
+
 var (
-	cpoTmp     string
-	cpoDshOnce sync.Once
-	cpoDsh     string
-	cpoDshErr  error
+	cpoTmp      string
+	cpoDeadline time.Time // the e2e test binary's deadline; zero when none
+	cpoDshOnce  sync.Once
+	cpoDsh      string
+	cpoDshErr   error
 )
 
 func cpoHarnessDir() string { d, _ := filepath.Abs(filepath.Join("..", "..", "..")); return d }
@@ -162,7 +220,17 @@ func cpoGoTest(env, tests, required []string) (map[string]scenario.Row, string, 
 	if err != nil {
 		return nil, "", err
 	}
-	cmd := exec.Command("go", "test", "-tags", "scenario", "-v", "-timeout", "4h", "-run", "^("+strings.Join(tests, "|")+")$", cpoScenariosPkg)
+	// The child must end before this binary's deadline, or a timeout panic here
+	// would drop every sibling stage's result in the shared e2e package. Whole
+	// minutes keep the flag, and so the child's cache key, stable between runs.
+	timeout := 4 * time.Hour
+	if !cpoDeadline.IsZero() {
+		timeout = min(timeout, (time.Until(cpoDeadline) - 90*time.Second).Truncate(time.Minute))
+		if timeout < time.Minute {
+			return nil, "", fmt.Errorf("under a minute is left before the e2e test's deadline (%s)", cpoDeadline.Format(time.TimeOnly))
+		}
+	}
+	cmd := exec.Command("go", "test", "-tags", "scenario", "-v", "-timeout", timeout.String(), "-run", "^("+strings.Join(tests, "|")+")$", cpoScenariosPkg)
 	cmd.Dir = cpoHarnessDir()
 	cmd.Env = append(env, "DSH_BIN="+dsh, "DSH_REQUIRE_SCENARIOS="+strings.Join(required, ","))
 	b, runErr := cmd.CombinedOutput()
@@ -178,15 +246,16 @@ func cpoGoTest(env, tests, required []string) (map[string]scenario.Row, string, 
 	return rows, out, runErr
 }
 
-// cpoFailure is the runner's own failure text in out, bounded.
+// cpoFailure is the runner's own log in out, from its "=== RUN" line to its
+// "--- FAIL" line, bounded.
 func cpoFailure(out, runner string) string {
-	i := strings.Index(out, "--- FAIL: "+runner+" ")
+	i := strings.Index(out, "=== RUN   "+runner+"\n")
 	if i < 0 {
 		return "no failure output"
 	}
 	s := out[i:]
-	if j := strings.Index(s[1:], "\n--- "); j > 0 {
-		s = s[:j+1]
+	if j := strings.Index(s, "--- FAIL: "+runner+" "); j > 0 {
+		s = s[:j]
 	}
 	if len(s) > 2000 {
 		s = s[:2000] + "..."
@@ -366,6 +435,7 @@ type cpoState struct {
 	soffice map[int]bool      // soffice processes before the scenario
 	tag     string            // the draft release's tag
 	wheels  map[string]string // wheel file -> SHA-256 verified against SHA256SUMS
+	env     []string          // inputs of the ephemeral service provisioned for the rows
 }
 
 func (s *cpoState) use(key string, preflight func() error) {
@@ -375,8 +445,19 @@ func (s *cpoState) use(key string, preflight func() error) {
 	}
 }
 
-// cpoPip is the python-runtime preflight: python3 (else python) -m pip --version.
-func cpoPip() error {
+// getenv is k from the provisioned inputs, else from the operator's environment.
+func (s *cpoState) getenv(k string) string {
+	for _, kv := range slices.Backward(s.env) {
+		if v, ok := strings.CutPrefix(kv, k+"="); ok {
+			return v
+		}
+	}
+	return os.Getenv(k)
+}
+
+// cpoPython is the python-runtime preflight: python3 (else python) -m pip
+// --version; it returns the program name that answered.
+func cpoPython() (string, error) {
 	for _, py := range []string{"python3", "python"} {
 		if _, err := exec.LookPath(py); err != nil {
 			continue
@@ -384,18 +465,62 @@ func cpoPip() error {
 		out, err := exec.Command(py, "-m", "pip", "--version").Output()
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		if err == nil && strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), "pip ") {
-			return nil
+			return py, nil
 		}
 	}
-	return errors.New("python-runtime: neither python3 nor python answers `-m pip --version`")
+	return "", errors.New("python-runtime: neither python3 nor python answers `-m pip --version`")
 }
 
-// mcpServers: each DSH_MCP_SERVERS command line answers initialize, takes
-// notifications/initialized, lists at least one tool and exits 0 once its input
-// closes; EXT also needs the python runtime its test plugin runs on.
+func cpoPip() error { _, err := cpoPython(); return err }
+
+// provisionMCP stands up the mcp-servers service when the operator names no
+// server (E5 unset): two instances of cpoMCPServerPy and the EXT inputs over
+// the runners' scripted endpoint, so the row bodies run against real stdio
+// servers and the real dsh. Inputs the operator set are kept. CONNECT-1/5/6/7
+// read per-row inputs (the operator's servers, a public page, a vendor key)
+// that are not provisioned: those runners report their rows failed.
+func (s *cpoState) provisionMCP() error {
+	py, err := cpoPython()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(cpoTmp, "mcp")
+	server, layer := filepath.Join(dir, "cpo_mcp.py"), filepath.Join(dir, "ext-layer.yml")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := errors.Join(os.WriteFile(server, []byte(cpoMCPServerPy), 0o644), os.WriteFile(layer, []byte(cpoExtLayer), 0o644)); err != nil {
+		return err
+	}
+	ext4, _ := json.Marshal(map[string]any{"command": py, "args": []string{server, "ext4"}, "tool": "echo", "arguments": map[string]any{"text": "ext4"},
+		"netTool": "fetch", "netArguments": map[string]any{"url": "http://example.com/"}, "netFails": "fetch error"})
+	for _, kv := range [][2]string{
+		{"DSH_MCP_SERVERS", fmt.Sprintf(`%s "%s" e2e-a; %s "%s" e2e-b`, py, server, py, server)},
+		{"DSH_SCENARIO_EXT_LAYER", layer},
+		{"DSH_SCENARIO_EXT_ROUTE", "deepseek-official"},
+		{"DSH_SCENARIO_EXT_MODEL", "deepseek-chat"},
+		{"DSH_SCENARIO_EXT4_MCP", string(ext4)},
+		{"SCENARIO_EXTKEY", "e2e-scripted-endpoint"}, // the scripted endpoint accepts any key
+	} {
+		if os.Getenv(kv[0]) == "" {
+			s.env = append(s.env, kv[0]+"="+kv[1])
+		}
+	}
+	return nil
+}
+
+// mcpServers: each DSH_MCP_SERVERS command line (the operator's, else the
+// provisioned ones) answers initialize, takes notifications/initialized, lists
+// at least one tool and exits 0 once its input closes; EXT also needs the
+// python runtime its test plugin runs on.
 func (s *cpoState) mcpServers() error {
 	s.use("mcp", func() error {
-		lines, err := cpoSplit(os.Getenv("DSH_MCP_SERVERS"))
+		if os.Getenv("DSH_MCP_SERVERS") == "" {
+			if err := s.provisionMCP(); err != nil {
+				return fmt.Errorf("provisioning an ephemeral MCP server: %w", err)
+			}
+		}
+		lines, err := cpoSplit(s.getenv("DSH_MCP_SERVERS"))
 		if err != nil {
 			return fmt.Errorf("DSH_MCP_SERVERS: %v", err)
 		}
@@ -447,8 +572,11 @@ func cpoMCPServer(argv []string) error {
 // libreOffice: `soffice --version` (DSH_SOFFICE, else PATH; MEDIA-2's input on
 // Windows) prints a LibreOffice release at or above the product's minimum.
 func (s *cpoState) libreOffice() error {
-	s.soffice = cpoSofficePIDs()
 	s.use("office", func() error {
+		var err error
+		if s.soffice, err = cpoSofficePIDs(); err != nil {
+			return fmt.Errorf("the soffice baseline: %w", err)
+		}
 		path := cmp.Or(os.Getenv("DSH_SOFFICE"), os.Getenv("DSH_SCENARIO_MEDIA2_SOFFICE"))
 		if path == "" {
 			found, err := exec.LookPath("soffice")
@@ -473,23 +601,30 @@ func (s *cpoState) libreOffice() error {
 	return nil
 }
 
-// cpoSofficePIDs lists the running soffice processes.
-func cpoSofficePIDs() map[int]bool {
+// cpoSofficePIDs lists the running soffice processes; a failed enumeration is
+// an error, never an empty list.
+func cpoSofficePIDs() (map[int]bool, error) {
 	pids := map[int]bool{}
 	if runtime.GOOS == "windows" {
-		out, _ := exec.Command("tasklist", "/FO", "CSV", "/NH").Output()
+		out, err := exec.Command("tasklist", "/FO", "CSV", "/NH").Output()
+		if err != nil || !strings.Contains(string(out), `"`) {
+			return nil, fmt.Errorf("tasklist listed no process: %v", err)
+		}
 		for _, m := range regexp.MustCompile(`(?im)^"soffice(?:\.bin|\.exe|\.com)?","(\d+)"`).FindAllStringSubmatch(string(out), -1) {
 			pid, _ := strconv.Atoi(m[1])
 			pids[pid] = true
 		}
-		return pids
+		return pids, nil
 	}
-	out, _ := exec.Command("ps", "-eo", "pid=,comm=").Output()
+	out, err := exec.Command("ps", "-eo", "pid=,comm=").Output()
+	if err != nil || strings.TrimSpace(string(out)) == "" {
+		return nil, fmt.Errorf("ps listed no process: %v", err)
+	}
 	for _, m := range regexp.MustCompile(`(?m)^\s*(\d+)\s+soffice(?:\.bin)?\s*$`).FindAllStringSubmatch(string(out), -1) {
 		pid, _ := strconv.Atoi(m[1])
 		pids[pid] = true
 	}
-	return pids
+	return pids, nil
 }
 
 // wheelOnRelease: python-runtime and clean-vm preflights, then the draft
@@ -666,6 +801,8 @@ func (s *cpoState) runRows() error {
 	env := cpoChildEnv()
 	if s.pre != "" {
 		env = cpoWithoutInputs(env)
+	} else {
+		env = append(env, s.env...)
 	}
 	got, out, runErr := cpoGoTest(env, runners, rows)
 	for _, r := range rows {
@@ -720,8 +857,15 @@ func (s *cpoState) rowsRecord(list, want string) error {
 }
 
 func (s *cpoState) noSoffice() error {
+	if s.soffice == nil {
+		return fmt.Errorf("no soffice baseline was taken (%s)", cmp.Or(s.pre, "no preflight ran"))
+	}
+	now, err := cpoSofficePIDs()
+	if err != nil {
+		return err
+	}
 	var left []int
-	for pid := range cpoSofficePIDs() {
+	for pid := range now {
 		if !s.soffice[pid] {
 			left = append(left, pid)
 		}
@@ -775,6 +919,7 @@ func InitializeScenario_platform_acceptance_on_real_systems_connector_plugin_off
 
 func TestE2E_platform_acceptance_on_real_systems_connector_plugin_office_acp_and_python_scenarios(t *testing.T) {
 	cpoTmp = t.TempDir()
+	cpoDeadline, _ = t.Deadline()
 	suite := godog.TestSuite{
 		Name:                "platform_acceptance_on_real_systems_connector_plugin_office_acp_and_python_scenarios",
 		ScenarioInitializer: InitializeScenario_platform_acceptance_on_real_systems_connector_plugin_office_acp_and_python_scenarios,
