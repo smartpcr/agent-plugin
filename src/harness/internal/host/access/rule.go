@@ -113,7 +113,7 @@ func (r Rule) Reason() string { return r.reason }
 type FromKind int
 
 const (
-	fromNone FromKind = iota
+	_ FromKind = iota
 	// FromSession resolves the parameter as a session id.
 	FromSession
 	// FromWorkspace resolves the parameter as a workspace id.

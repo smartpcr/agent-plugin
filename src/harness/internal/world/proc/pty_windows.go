@@ -272,3 +272,13 @@ func (p *PTY) Close(ctx context.Context) error {
 	p.released = true
 	return nil
 }
+
+// closeDeadline is when Close gives up waiting: ctx's deadline when it is earlier
+// than the default grace.
+func closeDeadline(ctx context.Context) time.Time {
+	d := time.Now().Add(DefaultCloseGrace)
+	if cd, ok := ctx.Deadline(); ok && cd.Before(d) {
+		return cd
+	}
+	return d
+}

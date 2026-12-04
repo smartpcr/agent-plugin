@@ -127,7 +127,10 @@ func (l *Live) follow(sub stream.Subscription) {
 	}
 	var changes <-chan struct{}
 	if svc != nil && err == nil && root != "" && watchable(p) {
-		changes, err = svc.Watch(ctx, root, p)
+		// A watch that fails leaves changes nil: the preview is drawn stale.
+		if c, werr := svc.Watch(ctx, root, p); werr == nil {
+			changes = c
+		}
 	}
 	if changes == nil {
 		notice.Stale = true

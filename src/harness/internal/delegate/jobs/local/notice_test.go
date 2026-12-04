@@ -63,9 +63,10 @@ func testModelNotifiedOnJobFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := notices(t, a.Agent(), 1)
+	notices(t, a.Agent(), 1)
 	clock.Advance(20 * time.Millisecond) // a duplicate would have arrived by now
-	if got = notices(t, a.Agent(), 1); len(got) != 1 || got[0].ID != NoticeID(id) {
+	got := notices(t, a.Agent(), 1)
+	if len(got) != 1 || got[0].ID != NoticeID(id) {
 		t.Fatalf("notices %+v, want one %s", got, NoticeID(id))
 	}
 	if !strings.Contains(got[0].Text, "finished: completed") || !strings.Contains(got[0].Text, "built ok") {

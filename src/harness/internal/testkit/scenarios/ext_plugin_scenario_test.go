@@ -284,17 +284,16 @@ func extPlain(s string) string {
 // extHost is a web host over the scenario's layer with one session on the
 // scripted model.
 type extHost struct {
-	t        *testing.T
-	s        *scenario.S
-	m        *scriptedModel
-	layer    string
-	route    string
-	model    string
-	h        *dshHost
-	c        *storageClient
-	session  string
-	turns    int
-	baseline []int
+	t       *testing.T
+	s       *scenario.S
+	m       *scriptedModel
+	layer   string
+	route   string
+	model   string
+	h       *dshHost
+	c       *storageClient
+	session string
+	turns   int
 	// env is added to the host's environment (DH-E-CONNECT's proxy).
 	env []string
 }
