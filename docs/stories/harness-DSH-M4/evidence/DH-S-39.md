@@ -105,6 +105,8 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.4 (39.18) | `DH-E-MEDIA-1`, `-2`, `-3` authored (`src/harness/internal/testkit/scenarios/media_office_scenario_test.go`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.17) | `DH-E-EXT-1`, `-2`, `-4` authored (`src/harness/internal/testkit/scenarios/ext_plugin_scenario_test.go`; the plugin is a Python program the test writes) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.16) | `DH-E-CONNECT-1`, `-5`, `-6`, `-7` authored (`src/harness/internal/testkit/scenarios/connect_scenario_test.go`; servers, pages, vendor key and TLS proxy are operator inputs) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.19) | `DH-E-SDK-3`, `DH-E-ACPSDK-1` authored (`src/harness/internal/testkit/scenarios/acp_sdk_scenario_test.go`; the E7 ACP client is an operator input, the test binary taps its stdio) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.4 (39.20) | `DH-E-PYSDK-1`, `-2`, `-3` and the acceptance-wheel workflow authored (`src/harness/internal/testkit/scenarios/pysdk_wheel_scenario_test.go`: `gh release download`, SHA256SUMS check, user-style pip/uv install, each wheel's file name and SHA-256 appended to `DSH_SCENARIO_PYSDK_RECORD`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 
 ## Scenarios
 
@@ -229,7 +231,16 @@ See "Environment inventory (E1..E7)".
   -race -tags scenario -run 'TestRealStdioServersSurviveKillAndEdit|TestFetchBypassesProxyAndRefusesPrivate|TestVendorSearchAndNoToolWithoutKey|TestBrowserServerThroughAgentHandle'
   ./internal/testkit/scenarios/`: ok (skipped: no operator inputs). Inputs a scored run sets: `DSH_SCENARIO_CONNECT_ROUTE`,
   `DSH_SCENARIO_CONNECT_MODEL`, and per scenario `DSH_SCENARIO_CONNECT{1,5,6,7}_LAYER` and `DSH_SCENARIO_CONNECT{1,5,6,7}`
-  (JSON; fields in each test's doc comment), plus `DSH_SCENARIO_CONNECT6_KEY`.
+  (JSON; fields in each test's doc comment), plus `DSH_SCENARIO_CONNECT6_KEY`. The same run passes the plain unit tests
+  `TestConnectKeyEnvHidesAmbientKey` (an ambient decoy key is cleared for the keyless host), `TestConnectDecodeReadsToolResultText`
+  (text blocks of the real tool-result wire shape) and `TestConnectPendingSkipsEarlierAndDecided` (approvals of earlier turns).
+- Steps 39.19 and 39.20 (Stage 7.4): the same vet, analyzers (nothing reported in `acp_sdk_scenario_test.go` or
+  `pysdk_wheel_scenario_test.go`) and `go -C src/harness test -race -tags scenario -run
+  '^(TestACPClientMCPAndExtraDirectoryThenResume|TestIndependentACPClientDrivesBinary|TestInstalledWheelDrivesApprovalCancelResume|TestInstallersChooseAndVerifyWheel|TestKilledHostAndClientLeaveHonestSession)$'
+  ./internal/testkit/scenarios/`: ok (skipped: no operator inputs). Inputs: `DSH_OWNER_RUNTIME_KEY`, `DSH_SCENARIO_ACP_LAYER`,
+  `DSH_SCENARIO_SDK3`, `DSH_SCENARIO_ACPSDK1_CLIENT`; `DSH_SCENARIO_PYSDK_LAYER`, `_RELEASE`, `_PYTHON` (oldest first,
+  `;`-separated), `_RECORD`; programs `gh` and (PYSDK-2) `uv`. The embedded Python driver was dry-run against a locally
+  built `win_amd64` wheel installed with pip: identity verified, handshake build equal to the wheel's, a flipped byte refused.
 
 ### Run identifiers
 None: the entry refuses every scored run.
@@ -259,10 +270,19 @@ None: nothing ran.
   "stop reading input" or "ignore shutdown" switch, so EXT-2 uses the Python program's modes; the guarded rows name
   `claude-session` for EXT-1/4 while extensions.md's Given is a replayed model, which the scenarios use (scripted endpoint).
 - Office results report no enforcement, so MEDIA-2's "partial / network ungoverned" check fails until the product adds it.
-- Step 39.16 notes for a scored run: no product code registers an MCP entry with `expose: none` through a `Handle`
-  (mcp-lsp-web-connector.md sec. 4 gives the seam "no first registrant"), so CONNECT-7 needs the operator's fixture seam
-  provider in its layer and fails without one; CONNECT-1 kills the server once its wrapper's request log shows the slow
+- Step 39.16 notes for a scored run: no product code registers an MCP entry with `scope: agent`, `expose: none` through
+  a `Handle` (mcp-lsp-web-connector.md sec. 4 gives the seam "no first registrant"; the MCP fleet entry has no scope or
+  expose field), so no test fixture can register one: CONNECT-7 fails until a product follow-up adds the seam (open
+  question); CONNECT-1 kills the server once its wrapper's request log shows the slow
   call, and edits the entry through `PUT /api/settings/user`; CONNECT-6 sets and removes the key by restarting the host
-  with or without the operator-named variable; the guarded rows name `claude-session`, the scenarios use the scripted endpoint.
-- Steps 39.19 and 39.20: their scenario tests are not yet authored (next iterations: SDK-3 and ACPSDK-1, then the
-  acceptance-wheel workflow and PYSDK-1..3).
+  with or without the operator-named variable (the keyless host gets the variable explicitly emptied, so an ambient
+  key does not leak in); the guarded rows name `claude-session`, the scenarios use the scripted endpoint.
+- Human review before merge: `connect_scenario_test.go` handles a vendor credential (`connectKeyEnv`, CONNECT-6
+  `TestVendorSearchAndNoToolWithoutKey`), and `acp_sdk_scenario_test.go`/`pysdk_wheel_scenario_test.go` pass
+  `DSH_OWNER_RUNTIME_KEY` to child processes; none logs or stores a key.
+- Step 39.19 product gaps the ACP scenarios will report: ACP `session/new` refuses `additionalDirectories`, the agent
+  sends no `session/request_permission`, and only stdio `mcpServers` are accepted.
+- Step 39.20 notes: the release carries no checksum file of the bare binaries, so PYSDK-2 compares the installed binary
+  with the entry of the SHA256SUMS-verified wheel; the wire `serverInfo.version` names no build, so the driver reports
+  the build the SDK resolves with `--version` (`client.probe_build`); PYSDK-3's "pending handlers see cancellation" is
+  checked only for handlers in flight at the kill.
