@@ -64,6 +64,26 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	}
 	r.waitFor(t, "the terminal reattached with its screen", `!!`+laneTermFrame+` && `+laneTermCount+` >= 2`)
 
+	// A later attach of the same terminal (another page) takes input: the
+	// island becomes a read-only viewer that follows the host's grid, and
+	// "Take control" makes it the owner again, fitted to its pane.
+	island := `(` + laneTermFrame + `)?.querySelector('dsh-terminal')`
+	if _, err := scenario.Eval[bool](r.b, `(() => { const el = `+island+`; const u = new URL(el.socketPath, location.href); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; u.searchParams.set('ctl', '1'); const ws = new WebSocket(u); ws.binaryType = 'arraybuffer'; window.laneOther = ws; ws.onmessage = (e) => { const b = new Uint8Array(e.data); if (b[0] === 1) { window.laneOtherCtl = JSON.parse(new TextDecoder().decode(b.subarray(1))); } }; return true; })()`); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "the island a viewer", `window.laneOtherCtl?.owner === true && `+island+`?.dataset.owner === 'false' && `+island+`.term.options.disableStdin === true && !`+island+`.control.hidden`)
+	if _, err := scenario.Eval[bool](r.b, `(window.laneOther.send(new Uint8Array([1, 0, 97, 0, 23])), true)`); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "the viewer at the host's 97x23", island+`?.term.cols === 97 && `+island+`.term.rows === 23`)
+	if _, err := scenario.Eval[bool](r.b, `(`+island+`.control.click(), true)`); err != nil {
+		t.Fatalf("take control: %v", err)
+	}
+	r.waitFor(t, "the island the owner again, fitted", `window.laneOtherCtl?.owner === false && `+island+`?.dataset.owner === 'true' && !`+island+`.term.options.disableStdin && (() => { const el = `+island+`; const p = el.fit.proposeDimensions(); return !!p && p.cols === el.term.cols && p.rows === el.term.rows && el.control.hidden; })()`)
+	if _, err := scenario.Eval[bool](r.b, `(window.laneOther.close(), true)`); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := r.b.Click(`#aside .side-tab[data-tab^="term:"] .side-close`); err != nil {
 		t.Fatalf("close the tab: %v", err)
 	}

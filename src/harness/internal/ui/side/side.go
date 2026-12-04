@@ -193,6 +193,29 @@ type Store struct {
 
 	mu  sync.Mutex
 	mem map[string]State
+
+	sigMu sync.Mutex
+	sig   chan struct{} // closed and replaced at each change this process makes
+}
+
+// Changed is closed at the next change this process makes to any state
+// (another process's changes are found by reading, side.Poll).
+func (s *Store) Changed() <-chan struct{} {
+	s.sigMu.Lock()
+	defer s.sigMu.Unlock()
+	if s.sig == nil {
+		s.sig = make(chan struct{})
+	}
+	return s.sig
+}
+
+func (s *Store) notify() {
+	s.sigMu.Lock()
+	defer s.sigMu.Unlock()
+	if s.sig != nil {
+		close(s.sig)
+		s.sig = nil
+	}
 }
 
 // Open opens the store over the home database db: the namespace ui-side,
@@ -232,6 +255,7 @@ func (s *Store) Get(ctx context.Context, who access.Principal, sid session.ID) (
 // change applies fn to who's state in sid in one transaction; fn reports
 // whether to write.
 func (s *Store) change(ctx context.Context, who access.Principal, sid session.ID, fn func(*State) (bool, error)) error {
+	defer s.notify()
 	key := rowKey(who, sid)
 	if s.ns == nil {
 		s.mu.Lock()
@@ -328,6 +352,7 @@ func (s *Store) Release(ctx context.Context, sids ...session.ID) error {
 	if len(sids) == 0 {
 		return nil
 	}
+	defer s.notify()
 	if s.ns == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()

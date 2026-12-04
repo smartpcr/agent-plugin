@@ -35,6 +35,9 @@ type Surface struct {
 	Kinds *Registry
 	Tabs  *Store
 	Log   func(format string, args ...any)
+	// Entries keeps each person's hidden start-page entries; nil draws them
+	// all with no More menu.
+	Entries *Entries
 }
 
 func sessionPath(sid string) string { return "/sessions/" + url.PathEscape(sid) }
@@ -81,9 +84,11 @@ type panelData struct {
 	Session string
 	Split   bool
 	Panes   []pane
-	News    []newForm
+	News    []ui.SafeHTML
+	More    ui.SafeHTML
 	Toggle  *layoutButton
 	Token   string
+	OOB     bool // drawn into a stream event: the root swaps itself
 }
 
 // layoutButton is a form that puts a whole layout to side.layout.
@@ -95,13 +100,13 @@ type layoutButton struct {
 }
 
 // newForm is a kind's "new" button: a post to Action.
-type newForm struct{ Action, Label string }
+type newForm struct{ Action, Label, Token string }
 
 type fileBody struct{ Src, Name string }
 
 var (
 	set = template.Must(kit.Template("side").Parse(
-		`{{define "side/panel"}}<div class="side{{if .Split}} side-split{{end}}" id="side" data-session="{{.Session}}">` +
+		`{{define "side/panel"}}<div class="side{{if .Split}} side-split{{end}}" id="side" data-session="{{.Session}}"{{if .OOB}} hx-swap-oob="true"{{end}}>` +
 			`{{range .Panes}}<section class="side-pane" data-pane="{{.N}}">` +
 			`{{if .Tabs}}<nav class="side-strip" aria-label="{{t "side.title"}}"><ul role="list">{{range .Tabs}}` +
 			`<li class="side-tab" data-tab="{{.ID}}"><a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>` +
@@ -112,7 +117,7 @@ var (
 			`<div class="side-body" id="{{.BodyID}}">` +
 			`{{if .Empty}}<p class="side-empty">{{t "side.empty"}}</p>{{else if .Gone}}<p class="side-gone">{{t "side.gone"}}</p>{{else}}{{.Body.HTML}}{{end}}` +
 			`</div></section>{{end}}` +
-			`{{range .News}}<form class="side-new" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{$.Token}}"><button type="submit">{{.Label}}</button></form>{{end}}` +
+			`{{range .News}}{{.HTML}}{{end}}{{.More.HTML}}` +
 			`{{with .Toggle}}{{template "side/layout" .}}{{end}}` +
 			`</div>{{end}}` +
 			`{{define "side/layout"}}<form class="side-layout" hx-put="{{.Action}}"><input type="hidden" name="_token" value="{{.Token}}">` +
@@ -120,6 +125,7 @@ var (
 			`<input type="hidden" name="split" value="{{.Split}}"><input type="hidden" name="side" value="{{.Side}}"><input type="hidden" name="side2" value="{{.Side2}}">` +
 			`<button type="submit">{{.Label}}</button></form>{{end}}` +
 			`{{define "side/file"}}<div class="side-file" hx-get="{{.Src}}" hx-trigger="load" hx-swap="innerHTML"><a href="{{.Src}}">{{.Name}}</a></div>{{end}}` +
+			`{{define "side/new"}}<form class="side-new" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{.Token}}"><button type="submit">{{.Label}}</button></form>{{end}}` +
 			`{{define "side/show"}}{{.Body.HTML}}{{end}}` +
 			`{{define "side/busy"}}<div class="side-busy" role="alertdialog" aria-labelledby="side-busy-text"><p id="side-busy-text">{{t "side.busy" .Label}}</p>` +
 			`<button type="button" class="side-busy-close" hx-delete="{{.Close}}" hx-target="closest .side-body" hx-swap="innerHTML">{{t "side.busy.close"}}</button>` +
@@ -130,6 +136,7 @@ var (
 	showView  = ui.Register[wrapped]("side/show", set)
 	pageView  = ui.Register[wrapped]("side/page", set)
 	busyView  = ui.Register[busyData]("side/busy", set)
+	newView   = ui.Register[newForm]("side/new", set)
 )
 
 // busyData asks before a busy tab is closed: Close repeats the close
@@ -266,16 +273,25 @@ func (s Surface) label(rq ui.Req, t Tab) string {
 // (two when split, ?side=id&side2=), the start page in a pane with no tab, a
 // "closed" notice for a tab or kind that is gone, and the layout controls.
 func (s Surface) Panel(ctx context.Context, rq ui.Req, sid, id string) (ui.SafeHTML, error) {
+	return s.panel(ctx, rq, sid, id, false)
+}
+
+// panel is Panel; oob draws it to replace #side from a stream event.
+func (s Surface) panel(ctx context.Context, rq ui.Req, sid, id string, oob bool) (ui.SafeHTML, error) {
 	st, err := s.State(ctx, principal(rq), session.ID(sid))
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
 	sel := selection(st, id, rq.Side2)
-	d := panelData{Session: sid, Split: st.Split, Token: rq.FormToken}
-	for _, k := range s.Kinds.All() {
-		if k.New != nil {
-			d.News = append(d.News, newForm{Action: k.New(sid), Label: rq.T(k.NewLabel)})
+	d := panelData{Session: sid, Split: st.Split, Token: rq.FormToken, OOB: oob}
+	es := s.newEntries(ctx, rq, sid)
+	for _, e := range es {
+		if !e.Hidden {
+			d.News = append(d.News, e.HTML)
 		}
+	}
+	if d.More, err = s.more(rq, es); err != nil {
+		return ui.SafeHTML{}, err
 	}
 	var order, second []string
 	for _, t := range st.Tabs {

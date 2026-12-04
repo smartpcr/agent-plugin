@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -22,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
 )
@@ -409,6 +411,8 @@ func mount(t *testing.T) (root *cordis.Context, do func(method, target string, f
 	for _, err := range []error{
 		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
 		func() error { _, err := web.Key.Provide(root, routes); return err }(),
+		func() error { _, err := stream.Key.Provide(root, stream.New()); return err }(),
+		func() error { _, err := prefs.Key.Provide(root, prefs.NewMemory()); return err }(),
 		func() error {
 			_, err := kv.DBKey.Provide(root, kv.DB(openDB(t, path)))
 			return err

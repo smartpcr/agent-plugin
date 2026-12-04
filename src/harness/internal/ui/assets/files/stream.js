@@ -82,11 +82,9 @@
 
   function streamURL() {
     const q = new URLSearchParams({ tab });
-    // The shell event draws the keyed aside for the page's side tab.
-    const side = new URLSearchParams(location.search).get('side');
-    if (side) {
-      q.set('side', side);
-    }
+    // The shell event draws the side panel's selected tabs.
+    const sp = new URLSearchParams(location.search);
+    for (const k of ['side', 'side2']) if (sp.get(k)) q.set(k, sp.get(k));
     if (!session) {
       return '/events?' + q;
     }

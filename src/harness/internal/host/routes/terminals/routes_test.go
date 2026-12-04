@@ -264,6 +264,60 @@ func TestASupersededSocketIsAViewer(t *testing.T) {
 	}
 }
 
+// awaitControl reads a typed socket's frames until the Control want.
+func awaitControl(t *testing.T, c *wsconn.Conn, want terminals.Control) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		p, err := c.Receive(ctx)
+		if err != nil {
+			t.Fatalf("waiting for the control %+v: %v", want, err)
+		}
+		if len(p) == 0 || (p[0] != terminals.FrameOutput && p[0] != terminals.FrameControl) {
+			t.Fatalf("an untyped frame %q", p)
+		}
+		if p[0] == terminals.FrameControl {
+			var ctl terminals.Control
+			if err := json.Unmarshal(p[1:], &ctl); err != nil {
+				t.Fatal(err)
+			}
+			if ctl == want {
+				return
+			}
+		}
+	}
+}
+
+// TestATypedSocketKnowsWhetherItOwnsInput: a ?ctl=1 socket is told it owns
+// input, that a later attach took it, and the size the owner set, which a
+// viewer follows.
+func TestATypedSocketKnowsWhetherItOwnsInput(t *testing.T) {
+	e := newEnv(t)
+	if status, body := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusOK {
+		t.Fatalf("create = %d %s", status, body)
+	}
+	typed := func() *wsconn.Conn {
+		c, _, err := e.dial(t, "/api/terminals/s1/t1/socket?ctl=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+	first := typed()
+	awaitControl(t, first, terminals.Control{Owner: true, Cols: 80, Rows: 24})
+	second := typed()
+	awaitControl(t, second, terminals.Control{Owner: true, Cols: 80, Rows: 24})
+	awaitControl(t, first, terminals.Control{Owner: false, Cols: 80, Rows: 24})
+	if err := second.Send(context.Background(), []byte{terminals.MsgResize, 0, 97, 0, 23}); err != nil {
+		t.Fatal(err)
+	}
+	awaitControl(t, first, terminals.Control{Owner: false, Cols: 97, Rows: 23})
+	_ = second.Close() // the owner goes: the viewer takes over
+	awaitControl(t, first, terminals.Control{Owner: true, Cols: 97, Rows: 23})
+}
+
 func TestACrossOriginAttachIsRefused(t *testing.T) {
 	e := newEnv(t)
 	if status, body := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusOK {

@@ -20,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -92,6 +93,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err := routes.Handle(ctx, n.Routes()...); err != nil {
 		return err
 	}
+	if err := moreEntries(ctx, s, routes); err != nil {
+		return err
+	}
 	_, err = ctx.Effect("watch", func() (cordis.Disposer, error) {
 		wctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
@@ -99,7 +103,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return func() error { cancel(); <-done; return nil }, nil
 	})
 	return err
-}, cordis.WithInject(shell.Key.Name(), stream.Key.Name(), kv.DBKey.Name(), web.Key.Name()))
+}, cordis.WithInject(shell.Key.Name(), stream.Key.Name(), kv.DBKey.Name(), web.Key.Name(), prefs.Key.Name()))
 
 // tree reads the session store of the component's tree on each read, grouped by
 // the home database's workspace registry, opened once.

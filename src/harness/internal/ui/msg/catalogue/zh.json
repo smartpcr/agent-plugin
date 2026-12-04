@@ -276,6 +276,11 @@
   "nav.unpin": "取消置顶",
   "nav.move-up": "上移",
   "nav.move-down": "下移",
+  "nav.more": "更多",
+  "nav.hide": "隐藏 %s",
+  "nav.show": "显示 %s",
+  "nav.plugins": "浏览插件",
+  "nav.create-plugin": "创建你的插件",
   "nav.archive": "归档",
   "nav.delete": "删除",
   "nav.find": "查找会话",
@@ -434,5 +439,6 @@
   "term.noscript": "终端需要 JavaScript。",
   "term.disconnected": "连接已断开，正在重新连接…",
   "term.ended": "终端已结束。",
-  "term.control": "接管控制"
+  "term.control": "接管控制",
+  "term.viewer": "仅查看：另一个页面正在控制。"
 }

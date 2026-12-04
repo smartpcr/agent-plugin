@@ -95,6 +95,14 @@ type record struct {
 	// closing: a Close or Reclaim claimed it; no attach may take a hold. failed:
 	// that close failed and the record waits for a retry.
 	closing, failed bool
+	// changed closes, and is replaced, when the owner or the size changes.
+	changed chan struct{}
+}
+
+// bump tells the attachments the owner or the size changed; s.mu is held.
+func (r *record) bump() {
+	close(r.changed)
+	r.changed = make(chan struct{})
 }
 
 // owner is the live attachment generation that owns input; s.mu is held.
@@ -221,7 +229,7 @@ func (s *Service) open(ctx context.Context, k key, size proc.Size, done chan str
 		}
 		return Info{}, err
 	}
-	r := &record{term: ti.ID, live: map[uint64]bool{}, seq: ti.Seq, quiet: s.opts.Now()}
+	r := &record{term: ti.ID, live: map[uint64]bool{}, seq: ti.Seq, quiet: s.opts.Now(), changed: make(chan struct{})}
 	s.mu.Lock()
 	if s.shutdown {
 		s.mu.Unlock()
@@ -320,6 +328,7 @@ func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
 	r.gen++
 	gen := r.gen
 	r.live[gen] = true
+	r.bump()
 	s.mu.Unlock()
 	a, err := s.terms.Attach(owner(session), r.term, limit)
 	if err != nil {
@@ -328,6 +337,7 @@ func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
 		if len(r.live) == 0 {
 			r.quiet = s.opts.Now()
 		}
+		r.bump()
 		s.mu.Unlock()
 		return nil, err
 	}
@@ -361,7 +371,29 @@ func (a *Attached) Resize(size proc.Size) error {
 	if err := a.owning(); err != nil {
 		return err
 	}
-	return a.s.terms.Resize(owner(a.k.session), a.r.term, size)
+	if err := a.s.terms.Resize(owner(a.k.session), a.r.term, size); err != nil {
+		return err
+	}
+	a.s.mu.Lock()
+	a.r.bump()
+	a.s.mu.Unlock()
+	return nil
+}
+
+// Changed is closed when the owner or the size next changes; ask again for
+// the change after.
+func (a *Attached) Changed() <-chan struct{} {
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	return a.r.changed
+}
+
+// View is whether this attachment owns input now, and the terminal's size.
+func (a *Attached) View() (owner bool, size proc.Size) {
+	if ti, ok := a.s.world(a.k, a.r); ok {
+		size = ti.Size
+	}
+	return a.Owns(), size
 }
 
 // Release ends the hold and the attachment; it is safe to call twice.
@@ -373,6 +405,7 @@ func (a *Attached) Release() {
 		if len(a.r.live) == 0 {
 			a.r.quiet = a.s.opts.Now()
 		}
+		a.r.bump()
 		a.s.mu.Unlock()
 	})
 }

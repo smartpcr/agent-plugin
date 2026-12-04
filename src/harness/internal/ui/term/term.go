@@ -150,6 +150,7 @@ func Kind(d Deps) side.Kind {
 					"disconnected": rq.T(msg.TermDisconnected),
 					"ended":        rq.T(msg.TermEnded),
 					"control":      rq.T(msg.TermControl),
+					"viewer":       rq.T(msg.TermViewer),
 				},
 			}}), nil
 		},

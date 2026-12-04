@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -21,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/term"
@@ -87,6 +89,8 @@ func TestTerminalTab(t *testing.T) {
 	for _, err := range []error{
 		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
 		func() error { _, err := web.Key.Provide(root, routes); return err }(),
+		func() error { _, err := stream.Key.Provide(root, stream.New()); return err }(),
+		func() error { _, err := prefs.Key.Provide(root, prefs.NewMemory()); return err }(),
 		func() error { _, err := kv.DBKey.Provide(root, kv.DB(db)); return err }(),
 		func() error { _, err := userterm.Key.Provide(root, svc); return err }(),
 		sh.Declare(root, shell.Region{Name: shell.RegionAside, Kind: shell.Keyed}),

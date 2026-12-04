@@ -252,6 +252,11 @@
   #aside { grid-area: aside; }
   #aside:not(:empty) { width: clamp(var(--frame-aside-min), var(--frame-aside-share), var(--frame-aside-max)); padding: var(--ui-space-5); border-inline-start: 1px solid var(--ui-border-light); }
   /* The terminal tab's frame fills the side pane's width; xterm fits it. */
+  /* ui/side: a split panel draws its two panes side by side, each half the
+     panel, and stacks them when the panel is too narrow for two. */
+  .side-split { display: flex; flex-wrap: wrap; gap: var(--ui-space-4); align-items: flex-start; }
+  .side-split > .side-pane { flex: 1 1 16rem; min-width: 0; overflow: auto; }
+  .side-split > :not(.side-pane) { flex-basis: 100%; }
   dsh-terminal { display: block; }
   dsh-terminal > iframe:not([hidden]) { display: block; width: 100%; height: min(32rem, 70vh); border: 0; }
   .brand { display: inline-flex; align-items: center; gap: var(--ui-space-3); color: var(--ui-label-primary); text-decoration: none; }

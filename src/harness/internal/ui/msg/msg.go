@@ -393,6 +393,7 @@ const (
 	TermDisconnected Key = "term.disconnected"
 	TermEnded        Key = "term.ended"
 	TermControl      Key = "term.control"
+	TermViewer       Key = "term.viewer"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -487,6 +488,11 @@ const (
 	NavUnpin         Key = "nav.unpin"
 	NavMoveUp        Key = "nav.move-up"
 	NavMoveDown      Key = "nav.move-down"
+	NavMore          Key = "nav.more"
+	NavHide          Key = "nav.hide"
+	NavShow          Key = "nav.show"
+	NavPlugins       Key = "nav.plugins"
+	NavCreatePlugin  Key = "nav.create-plugin"
 	NavArchive       Key = "nav.archive"
 	NavDelete        Key = "nav.delete"
 	NavDeleteConfirm Key = "nav.delete-confirm"
@@ -669,7 +675,7 @@ var keys = []Key{
 	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile,
-	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl,
+	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,
@@ -684,7 +690,7 @@ var keys = []Key{
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
-	NavActions, NavTitle, NavRename, NavFork, NavPin, NavUnpin, NavMoveUp, NavMoveDown, NavArchive, NavDelete, NavDeleteConfirm,
+	NavActions, NavTitle, NavRename, NavFork, NavPin, NavUnpin, NavMoveUp, NavMoveDown, NavMore, NavHide, NavShow, NavPlugins, NavCreatePlugin, NavArchive, NavDelete, NavDeleteConfirm,
 	NavFind, NavFindNone, NavFindMore, NavFindNoContent, NavFindPartial,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,

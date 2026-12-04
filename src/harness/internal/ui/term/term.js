@@ -5,7 +5,10 @@
 // the translated labels. The socket sends the screen snapshot first, then the
 // output; this island sends input (byte 0, then the bytes typed) and its size
 // (byte 1, then columns and rows as big-endian uint16). The latest attachment
-// owns input, so "Take control" attaches again. An unexpected close shows
+// owns input; the socket (opened with ctl=1) frames its messages: byte 0 then
+// output, or byte 1 then {owner, cols, rows}, sent first and at each change.
+// An owner fits the pane and sends its size; a viewer is read-only, follows the
+// host's grid and offers "Take control", which attaches again. An unexpected close shows
 // "disconnected" and reattaches with growing delays; the next snapshot redraws
 // the screen. Keys pressed while disconnected are dropped. The host answers
 // the program's terminal queries itself, so this island's xterm does not:
@@ -15,6 +18,7 @@ import { FitAddon } from '__FIT__';
 
 const delays = [250, 500, 1000, 2000, 4000, 8000];
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 // The host's size limit (proc.MaxSide).
 const maxSize = 32767;
 // Window reports (CSI Ps t) that xterm answers.
@@ -69,6 +73,7 @@ export default class DshTerminal extends HTMLElement {
     this.control.type = 'button';
     this.control.className = 'term-control';
     this.control.textContent = this.labels.control || 'Take control';
+    this.control.hidden = true;
     this.control.addEventListener('click', () => this.connect());
     bar.append(this.status, this.control);
     this.screen = document.createElement('div');
@@ -80,8 +85,8 @@ export default class DshTerminal extends HTMLElement {
     this.term.loadAddon(this.fit);
     mute(this.term);
     this.term.open(this.screen);
-    this.term.onData((s) => this.send(0, encoder.encode(s)));
-    this.term.onResize(() => this.sendSize());
+    this.term.onData((s) => this.owner && this.send(0, encoder.encode(s)));
+    this.term.onResize(() => this.owner && this.sendSize());
     this.sizer = new ResizeObserver(() => this.refit());
     this.sizer.observe(this.screen);
     this.connect();
@@ -115,14 +120,15 @@ export default class DshTerminal extends HTMLElement {
   }
 
   refit() {
-    if (this.screen.clientWidth === 0 || this.screen.clientHeight === 0) {
-      return; // hidden: keep the host's size
+    if (!this.owner || this.screen.clientWidth === 0 || this.screen.clientHeight === 0) {
+      return false; // a viewer, or hidden: keep the host's size
     }
     try {
       this.fit.fit();
     } catch {
       // not laid out yet
     }
+    return true;
   }
 
   sendSize() {
@@ -135,7 +141,24 @@ export default class DshTerminal extends HTMLElement {
 
   show(state) {
     this.dataset.state = state;
-    this.status.textContent = state === 'connected' ? '' : (this.labels[state] || state);
+    const label = state === 'connected' ? (this.owner ? '' : (this.labels.viewer || 'viewer')) : (this.labels[state] || state);
+    this.status.textContent = label;
+  }
+
+  // govern applies the host's word on who owns input and the size.
+  govern(ctl) {
+    this.owner = !!ctl.owner;
+    this.dataset.owner = String(this.owner);
+    this.term.options.disableStdin = !this.owner;
+    this.control.hidden = this.owner;
+    this.show(this.dataset.state || 'connected');
+    if (this.owner && this.refit()) {
+      if (this.term.cols !== ctl.cols || this.term.rows !== ctl.rows) {
+        this.sendSize();
+      }
+    } else if (ctl.cols > 0 && ctl.rows > 0 && (this.term.cols !== ctl.cols || this.term.rows !== ctl.rows)) {
+      this.term.resize(ctl.cols, ctl.rows);
+    }
   }
 
   connect() {
@@ -147,6 +170,7 @@ export default class DshTerminal extends HTMLElement {
     }
     const u = new URL(this.socketPath, location.href);
     u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    u.searchParams.set('ctl', '1');
     const ws = new WebSocket(u);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
@@ -155,10 +179,15 @@ export default class DshTerminal extends HTMLElement {
       // The snapshot that follows is the whole screen.
       this.term.reset();
       this.show('connected');
-      this.refit();
-      this.sendSize();
     };
-    ws.onmessage = (e) => this.term.write(new Uint8Array(e.data));
+    ws.onmessage = (e) => {
+      const b = new Uint8Array(e.data);
+      if (b[0] === 1) {
+        this.govern(JSON.parse(decoder.decode(b.subarray(1))));
+      } else {
+        this.term.write(b.subarray(1));
+      }
+    };
     ws.onclose = (e) => {
       if (this.ws !== ws) {
         return;

@@ -157,6 +157,18 @@ type Contribution struct {
 	Priority   int
 	Match      func(ui.Req, Scope) bool
 	Render     func(ctx context.Context, rq ui.Req, s Scope, inner ui.SafeHTML) (ui.SafeHTML, error)
+	// Label names an entry of a List region a person may hide (Hide); an
+	// unlabelled contribution is always drawn.
+	Label ui.MsgKey
+}
+
+// Entry is one labelled contribution of a List region as drawn for a request,
+// and whether the person hid it (DH-ADR-UISIDE-9).
+type Entry struct {
+	ID     string
+	Label  ui.MsgKey
+	Hidden bool
+	HTML   ui.SafeHTML
 }
 
 // Shell is the region registry, the composition epoch and the page layout.
@@ -200,6 +212,13 @@ type Shell interface {
 	Islands() []PlacedIsland
 	// RenderIsland draws a registered island with its fallback; nothing otherwise.
 	RenderIsland(ctx context.Context, rq ui.Req, tag string, s Scope) ui.SafeHTML
+	// Hide sets, as an effect of owner, the ids of List region name's labelled
+	// entries a request's person hid: RenderRegion leaves them out. One owner
+	// filters a region at a time.
+	Hide(owner *cordis.Context, name string, hidden func(ctx context.Context, rq ui.Req) []string) error
+	// Entries are region name's labelled entries for rq, in order, each drawn
+	// and marked whether it is hidden.
+	Entries(ctx context.Context, rq ui.Req, name string, sc Scope) []Entry
 }
 
 // Declared is one declared region and the fiber whose effect declared it.
@@ -248,6 +267,7 @@ type shell struct {
 	giveUp  int
 	product string // the <title>'s product name; "" draws shell.product
 	look    func(ctx context.Context, rq ui.Req) Look
+	hidden  map[string]func(ctx context.Context, rq ui.Req) []string // List region -> its hidden ids
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -283,7 +303,7 @@ func WithRoutes(r *web.Routes) Option { return func(s *shell) { s.routes = r } }
 
 // New returns an empty shell.
 func New(opts ...Option) Shell {
-	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{}, islands: map[string]*PlacedIsland{},
+	s := &shell{regions: map[string]Region{}, owners: map[string]*cordis.Fiber{}, placed: map[string]*placed{}, islands: map[string]*PlacedIsland{}, hidden: map[string]func(context.Context, ui.Req) []string{},
 		tabID: newTabID, log: func(string, ...any) {}, giveUp: web.DefaultReconnectGiveUp, changed: make(chan struct{})}
 	for _, o := range opts {
 		o(s)
@@ -512,33 +532,10 @@ func (r Region) admits(c Contribution) error {
 }
 
 func (s *shell) RenderRegion(ctx context.Context, rq ui.Req, name string, sc Scope, inner ui.SafeHTML) ui.SafeHTML {
-	s.mu.Lock()
-	r, ok := s.regions[name]
-	var items []item
-	if ok {
-		for _, it := range s.placed[name].items {
-			items = append(items, it)
-		}
-	}
-	s.mu.Unlock()
+	r, items, ok := s.sorted(name)
 	if !ok {
 		return ui.SafeHTML{}
 	}
-	phase := func(p string) int { return max(slices.Index(r.Phases, p), 0) }
-	sort.Slice(items, func(i, j int) bool {
-		a, b := items[i], items[j]
-		if r.Kind == One {
-			if pa, pb := phase(a.Phase), phase(b.Phase); pa != pb {
-				return pa < pb
-			}
-			if a.Priority != b.Priority {
-				return a.Priority < b.Priority
-			}
-		} else if a.Order != b.Order {
-			return a.Order < b.Order
-		}
-		return a.seq < b.seq
-	})
 	switch r.Kind {
 	case One:
 		for _, it := range items {
@@ -547,8 +544,12 @@ func (s *shell) RenderRegion(ctx context.Context, rq ui.Req, name string, sc Sco
 			}
 		}
 	case List:
+		hidden := s.hiddenIn(ctx, rq, name)
 		parts := make([]ui.SafeHTML, 0, len(items))
 		for _, it := range items {
+			if it.Label != "" && slices.Contains(hidden, it.ID) {
+				continue
+			}
 			parts = append(parts, s.draw(ctx, rq, sc, it, ui.SafeHTML{}, false))
 		}
 		return ui.Join(parts...)
@@ -787,3 +788,95 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	})
 	return err
 }, cordis.WithInject(web.Key.Name(), access.Key.Name(), stream.Key.Name()))
+
+// sorted is region name and its contributions in drawing order.
+func (s *shell) sorted(name string) (Region, []item, bool) {
+	s.mu.Lock()
+	r, ok := s.regions[name]
+	var items []item
+	if ok {
+		for _, it := range s.placed[name].items {
+			items = append(items, it)
+		}
+	}
+	s.mu.Unlock()
+	if !ok {
+		return r, nil, false
+	}
+	phase := func(p string) int { return max(slices.Index(r.Phases, p), 0) }
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if r.Kind == One {
+			if pa, pb := phase(a.Phase), phase(b.Phase); pa != pb {
+				return pa < pb
+			}
+			if a.Priority != b.Priority {
+				return a.Priority < b.Priority
+			}
+		} else if a.Order != b.Order {
+			return a.Order < b.Order
+		}
+		return a.seq < b.seq
+	})
+	return r, items, true
+}
+
+func (s *shell) Hide(owner *cordis.Context, name string, hidden func(ctx context.Context, rq ui.Req) []string) error {
+	_, err := owner.Effect("hide "+name, func() (cordis.Disposer, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		r, ok := s.regions[name]
+		switch {
+		case !ok:
+			return nil, fmt.Errorf("shell: region %q is not declared", name)
+		case r.Kind != List:
+			return nil, fmt.Errorf("shell: only a List region hides entries, not %q", name)
+		case s.hidden[name] != nil:
+			return nil, fmt.Errorf("shell: region %q already hides entries", name)
+		}
+		s.hidden[name] = hidden
+		s.bumpLocked()
+		return func() error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			delete(s.hidden, name)
+			s.bumpLocked()
+			return nil
+		}, nil
+	})
+	return err
+}
+
+// hiddenIn are the ids region name hides for rq; a failing list hides nothing.
+func (s *shell) hiddenIn(ctx context.Context, rq ui.Req, name string) (out []string) {
+	s.mu.Lock()
+	f := s.hidden[name]
+	s.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			s.log("shell: the hidden list of %s failed: %v", name, p)
+			out = nil
+		}
+	}()
+	return f(ctx, rq)
+}
+
+func (s *shell) Entries(ctx context.Context, rq ui.Req, name string, sc Scope) []Entry {
+	r, items, ok := s.sorted(name)
+	if !ok || r.Kind != List {
+		return nil
+	}
+	hidden := s.hiddenIn(ctx, rq, name)
+	var out []Entry
+	for _, it := range items {
+		if it.Label == "" {
+			continue
+		}
+		out = append(out, Entry{ID: it.ID, Label: it.Label, Hidden: slices.Contains(hidden, it.ID),
+			HTML: s.draw(ctx, rq, sc, it, ui.SafeHTML{}, false)})
+	}
+	return out
+}

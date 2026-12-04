@@ -6,10 +6,13 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -18,7 +21,8 @@ const Name = "ui.side"
 
 // Component is ui.side: it opens the tab store over the home database,
 // provides the kind registry under Key with FileKind registered, contributes
-// Asides to ui.shell and adds Routes on host.web. A sweep releases the tabs
+// Asides to ui.shell, adds Routes and the start page's entry choices
+// (side.hidden) on host.web and registers the side stream topic (live.go). A sweep releases the tabs
 // of deleted sessions at start and then every SweepEvery.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	db, err := kv.DBKey.Get(ctx)
@@ -37,7 +41,16 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	s := &Surface{Kinds: &Registry{}, Tabs: tabs, Log: ctx.Logger().Errorf}
+	hub, err := stream.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	hidden, err := prefs.Declare(ctx, HiddenPref, []string{})
+	if err != nil {
+		return err
+	}
+	s := &Surface{Kinds: &Registry{}, Tabs: tabs, Log: ctx.Logger().Errorf,
+		Entries: &Entries{List: entries.List{Get: hidden.Get, Set: hidden.Set}, Links: func() (string, string) { return entries.Links(routes) }}}
 	if err := s.Kinds.Register(ctx, FileKind); err != nil {
 		return err
 	}
@@ -46,7 +59,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return err
 		}
 	}
-	if _, err := routes.Handle(ctx, s.Routes()...); err != nil {
+	if _, err := routes.Handle(ctx, append(s.Routes(), s.entriesRoute())...); err != nil {
+		return err
+	}
+	if err := hub.Register(ctx, s.Source()); err != nil {
 		return err
 	}
 	if _, err := ctx.Effect(Name+"/sweep", func() (cordis.Disposer, error) {
@@ -80,7 +96,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	_, err = Key.Provide(ctx, s)
 	return err
-}, cordis.WithInject(kv.DBKey.Name(), web.Key.Name(), shell.Key.Name()))
+}, cordis.WithInject(kv.DBKey.Name(), web.Key.Name(), shell.Key.Name(), stream.Key.Name(), prefs.Key.Name()))
 
 // SweepEvery is how often the tabs of deleted sessions are released.
 const SweepEvery = time.Minute
