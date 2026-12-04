@@ -50,8 +50,11 @@ var host11Seq = regexp.MustCompile(`"key":"seq","value":\{"intValue":"?(\d+)`)
 // (1..1000 delivered, 1001..1100 failed, the rest cancelled) with none
 // delivered after the withdrawal, and the collector's file holds exactly the
 // records it held at the switch.
-// Cleanup: the collector is stopped and its file removed; the home is a temp
-// directory.
+// Cleanup: the collector ends as the preflight found it, running and answering
+// (host11Restore starts it again if the run left it down, for example after a
+// failure between stopping and starting it); its file is kept, because it holds
+// the operator's earlier content and every run reads only past the offset it
+// recorded at the start; the home is a temp directory.
 //
 // Inputs: DSH_SCENARIO_HOST11_ENDPOINT, the collector's OTLP/HTTP logs URL
 // (plain http on loopback, or https); DSH_SCENARIO_HOST11_FILE, its file
@@ -79,8 +82,7 @@ func TestExporterStopsAtTheSwitch(t *testing.T) {
 	if err := host11Post(endpoint); err != nil {
 		t.Fatalf("preflight: the collector refused an empty batch: %v", err)
 	}
-	cleanupShell(t, "stopping the collector", stopC, cleanupShellWithin)
-	t.Cleanup(func() { _ = os.Remove(file) })
+	host11Restore(t, endpoint, startC)
 	offset := host11Size(t, file)
 
 	bin := dshBinary(t, "testhook")
@@ -564,6 +566,25 @@ func host11Post(endpoint string) error {
 		return fmt.Errorf("answered %s", resp.Status)
 	}
 	return nil
+}
+
+// host11Restore registers a cleanup returning the collector to the running state
+// the preflight required: when it does not answer at endpoint, startC is run and
+// the cleanup waits up to cleanupShellWithin for it to answer, failing the test
+// when it does not, so a later run's preflight finds it up.
+func host11Restore(t *testing.T, endpoint, startC string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if host11Post(endpoint) == nil {
+			return
+		}
+		if h, err := shellTree(t, startC, cleanupShellWithin); err != nil {
+			t.Errorf("restarting the collector: %v\n%s%s", err, h.Stdout.String(), h.Stderr.String())
+		}
+		if !pollUntil(cleanupShellWithin, time.Second, func() bool { return host11Post(endpoint) == nil }) {
+			t.Errorf("the collector did not answer within %s of %q; restart it before the next run", cleanupShellWithin, startC)
+		}
+	})
 }
 
 // host11Size is the size of file, 0 when it does not exist yet.
