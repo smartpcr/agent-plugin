@@ -329,7 +329,7 @@ const (
 // As a restricting SID Everyone would let the start write any Low-labelled
 // object that grants Everyone write, outside every granted root.
 func RestrictedToken(sids []string) (windows.Token, error) {
-	return restrictedToken(sids, false)
+	return restrictedToken(sids, false, false)
 }
 
 // HelperToken is RestrictedToken with Everyone also a restricting SID, for a
@@ -339,12 +339,28 @@ func RestrictedToken(sids []string) (windows.Token, error) {
 // Everyone they cannot start at all (STATUS_DLL_INIT_FAILED). The cost is the
 // one RestrictedToken names: the start may also write a Low-labelled object
 // that grants Everyone write. Objects labelled Medium or above, the user's
-// files among them, stay unwritable; commands never get this token.
+// files among them, stay unwritable. A command gets it only within MsysToken,
+// when its program is an msys program.
 func HelperToken(sids []string) (windows.Token, error) {
-	return restrictedToken(sids, true)
+	return restrictedToken(sids, true, false)
 }
 
-func restrictedToken(sids []string, everyone bool) (windows.Token, error) {
+// MsysToken is HelperToken with the user also a restricting SID, for an msys
+// program (Git Bash and the tools beside it) run from the harness's private copy
+// of its runtime (operator decision `msys-shells-under-token`). The msys runtime
+// creates its namespace, shared memory and signal pipes with access lists that
+// grant only Everyone, or only the user and SYSTEM; without both as restricting
+// SIDs it cannot start (NtCreateDirectoryObject 0xC0000022, "couldn't create
+// signal pipe"). The cost: such a start may also write any Low-labelled object
+// that the user may write, which includes AppData\LocalLow, the write roots
+// granted to other starts and the tool endpoint directories. Low integrity still
+// keeps every Medium-labelled object, the user's files and registry among them,
+// unwritable.
+func MsysToken(sids []string) (windows.Token, error) {
+	return restrictedToken(sids, true, true)
+}
+
+func restrictedToken(sids []string, everyone, user bool) (windows.Token, error) {
 	if everyone {
 		sids = append(slices.Clone(sids), worldSID)
 	}
@@ -354,6 +370,13 @@ func restrictedToken(sids []string, everyone bool) (windows.Token, error) {
 		return 0, err
 	}
 	defer cur.Close()
+	if user {
+		u, err := cur.GetTokenUser()
+		if err != nil {
+			return 0, err
+		}
+		sids = append(slices.Clone(sids), u.User.Sid.String())
+	}
 	var restrict []windows.SIDAndAttributes
 	for _, s := range sids {
 		sid, err := windows.StringToSid(s)
