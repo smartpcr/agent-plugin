@@ -314,9 +314,11 @@ func cpoExe(name string) string {
 }
 
 // cpoChildEnv is this environment without the knobs that would change what a
-// child go test builds, requires or where it reports.
+// child go test builds, requires or where it reports. Children build without
+// VCS stamping: a worktree's .git names a Windows path that git under WSL
+// cannot open (VCS status exit 128), and no row reads the stamp.
 func cpoChildEnv() []string {
-	var env []string
+	env := []string{"GOFLAGS=-buildvcs=false"}
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch strings.ToUpper(k) {
@@ -622,6 +624,21 @@ func cpoPython() (string, error) {
 
 func cpoPip() error { _, err := cpoPython(); return err }
 
+// cpoInterpreter is the runtime the MCP server and the EXT test plugin run on:
+// python3 (else python) that runs its standard library. They import nothing
+// else, so pip is not required.
+func cpoInterpreter() (string, error) {
+	for _, py := range []string{"python3", "python"} {
+		if _, err := exec.LookPath(py); err != nil {
+			continue
+		}
+		if out, err := exec.Command(py, "-c", "import json, sys; print(sys.executable)").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+			return py, nil
+		}
+	}
+	return "", errors.New("python-runtime: neither python3 nor python runs `-c 'import json, sys'`")
+}
+
 // provisionMCP stands up the mcp-servers service when the operator names no
 // server (E5 unset): two instances of cpoMCPServerPy and the EXT inputs over
 // the runners' scripted endpoint, so the row bodies run against real stdio
@@ -629,7 +646,7 @@ func cpoPip() error { _, err := cpoPython(); return err }
 // read per-row inputs (the operator's servers, a public page, a vendor key)
 // that are not provisioned: those runners report their rows failed.
 func (s *cpoState) provisionMCP() error {
-	py, err := cpoPython()
+	py, err := cpoInterpreter()
 	if err != nil {
 		return err
 	}
@@ -702,7 +719,8 @@ func (s *cpoState) mcpServers() error {
 				return fmt.Errorf("MCP server %s: %v", argv[0], err)
 			}
 		}
-		return cpoPip()
+		_, err = cpoInterpreter()
+		return err
 	})
 	return nil
 }
@@ -841,7 +859,7 @@ func cpoLibreOffice(ctx context.Context) (string, error) {
 		pattern = filepath.Join(x, "program", "soffice.exe")
 	}
 	if m, _ := filepath.Glob(pattern); len(m) > 0 {
-		return m[0], nil
+		return m[0], cpoNSS(ctx, filepath.Dir(m[0]))
 	}
 	var sub, file string
 	switch runtime.GOOS {
@@ -890,9 +908,57 @@ func cpoLibreOffice(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if m, _ := filepath.Glob(pattern); len(m) > 0 {
-		return m[0], nil
+		return m[0], cpoNSS(ctx, filepath.Dir(m[0]))
 	}
 	return "", fmt.Errorf("unpacking %s left no %s", file, pattern)
+}
+
+// cpoNSS supplies the NSS and NSPR libraries the official Linux packages link
+// against but do not ship (libssl3.so, libnss3.so, libnspr4.so, ...) when the
+// system has none: the distribution's libnss3 and libnspr4 packages are fetched
+// with `apt-get download` (no root) and their libraries copied into program,
+// which soffice.bin's RUNPATH ($ORIGIN) searches.
+func cpoNSS(ctx context.Context, program string) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(program, "libssl3.so")); err == nil {
+		return nil
+	}
+	if out, err := exec.CommandContext(ctx, "ldconfig", "-p").Output(); err == nil && strings.Contains(string(out), "libssl3.so ") {
+		return nil
+	}
+	tmp, err := os.MkdirTemp("", "cpo-nss")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	get := exec.CommandContext(ctx, "apt-get", "download", "libnss3", "libnspr4")
+	get.Dir = tmp
+	if out, err := get.CombinedOutput(); err != nil {
+		return fmt.Errorf("LibreOffice needs NSS (libssl3.so): apt-get download libnss3 libnspr4: %v\n%s", err, out)
+	}
+	debs, _ := filepath.Glob(filepath.Join(tmp, "*.deb"))
+	root := filepath.Join(tmp, "x")
+	for _, deb := range debs {
+		if err := cpoRun(ctx, "dpkg-deb", "-x", deb, root); err != nil {
+			return err
+		}
+	}
+	libs, _ := filepath.Glob(filepath.Join(root, "usr", "lib", "*", "lib*.so"))
+	if len(libs) == 0 {
+		return errors.New("libnss3 and libnspr4 hold no libraries")
+	}
+	for _, lib := range libs {
+		b, err := os.ReadFile(lib)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(program, filepath.Base(lib)), b, 0o755)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // cpoDownload writes url to path and returns its SHA-256.
