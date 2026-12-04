@@ -119,7 +119,7 @@ missing input fails the row and never skips it (DH-E-UTIL-2).
 | DH-E-SANDBOX-2 | 39.2 | Linux | `sandbox_unavailable_scenario_test.go` | as authored |
 | DH-E-SANDBOX-3 | 39.2 | macOS | none | not run (macos-return-stage) |
 | DH-E-HOST-11 | 39.2 | Linux, Windows | `TestExporterStopsAtTheSwitch` (testhook build) | `DSH_SCENARIO_HOST11_ENDPOINT`, `_FILE`, `_COLLECTOR_STOP`, `_COLLECTOR_START`, `_LAYER` over {endpoint}, {origin}, {dir}, {off}; `_ARGS` |
-| DH-E-SANDBOX-5 | 39.3 | Linux, Windows | `TestNetworkHomeAndToolCallOnEveryBackend` | `DSH_SCENARIO_SANDBOX5_BACKEND` (bwrap, landlock, restricted-token), `_TOUCH` over {path}; `DSH_SCENARIO_TAKEOVER_*`, `DSH_SCENARIO_WEB_ARGS` |
+| DH-E-SANDBOX-5 | 39.3 | Linux, Windows | `TestNetworkHomeAndToolCallOnEveryBackend` | `DSH_SCENARIO_SANDBOX5_BACKEND` (bwrap, landlock, restricted-token), `_TOUCH` over {path}; `DSH_SCENARIO_TAKEOVER_LAYER`, `_STORE`, `_SCRIPT`, `_COMMAND`, `_CLEANUP` (no `_SIGNIN`, `_PROMPT`, `_PENDING`: no answerer), `DSH_SCENARIO_WEB_ARGS` |
 | DH-E-EXEC-8 | 39.3 | Linux, Windows | `exec_confined_scenario_test.go` | as authored |
 | DH-E-HOST-7 | 39.4 | Linux | `host_takeover_linux_scenario_test.go` | as authored |
 | DH-E-HOST-8 | 39.4 | macOS | none | not run (macos-return-stage) |
@@ -133,8 +133,8 @@ missing input fails the row and never skips it (DH-E-UTIL-2).
 
 Notes:
 - The halves follow the scenario definitions and `acceptance.S39Scenarios`: DH-E-SANDBOX-2 is "no backend" on
-  Linux and DH-E-SANDBOX-3 is the macOS Seatbelt row. The Stage 7.2 plan text names them the other way
-  round.
+  Linux and DH-E-SANDBOX-3 is the macOS Seatbelt row. Stage 7.2 of the plan uses the same mapping
+  (operator decision).
 - The open PowerShell 5.1 row of DH-S-13 (debt `L:pwsh-local.7`, non-ASCII standard input) is
   measured by DH-E-EXEC-7's `pwsh51-stdin` leg in step 39.5. It stays open because nothing has run.
   DH-E-EXEC-6 also logs whether 5.1's non-ASCII native output arrives intact.
@@ -149,10 +149,17 @@ Notes:
   a known one. The run then checks every arrival across the switch, every record's single outcome, and the
   collector's file against its contents at the switch. The test sender's request timeout is 30 s, so a held
   request can end only by the switch.
-- DH-E-SANDBOX-5 runs on the takeover rig. The tool call is checked as reaching the host and waiting
-  (approval pending), as in DH-E-HOST-7. The product refuses a root that holds the home with
-  `sandbox/unavailable` (`local/protect.go`), but the scenario names `sandbox/home-writable`. The runner
-  asserts the scenario's code, so that leg fails until the product or the scenario is reconciled.
+- DH-E-SANDBOX-5 runs on the takeover rig with nobody who can answer, as the operator required: no
+  browser is signed in, and every session runs as `dsh headless --json` with its streams redirected. The
+  script's `dsh tool call` must be denied `approval/unavailable`, never pending or allowed. The session's
+  export (`dsh session export`) must hold an `approval/decided` record with outcome `unavailable` and no
+  allowed one. A pending approval alone does not pass. DH-E-HOST-7/9 keep the signed-in rig.
+- A sandbox root that holds the home, or lies inside it, is now refused `sandbox/home-writable`, the code
+  DH-E-SANDBOX-5 names (operator decision; `world/sandbox/sandbox.go` `CodeHomeWritable`,
+  `local/protect.go`). The binary and resolve failures stay `sandbox/unavailable`.
+- The testhook build (stand-in routes, the HOST-11 sender) never ships. The wheel writer (`pywheel`,
+  run by `dsh-acceptance-wheel`) and the release rehearsal (`harness-gate rehearse`, run by `ci.yml`)
+  read each binary's build information and refuse one built with `-tags testhook`.
 
 ## Scenarios
 

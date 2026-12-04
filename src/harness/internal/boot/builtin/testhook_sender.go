@@ -24,7 +24,9 @@ import (
 // kind it opens an otlplog channel to Endpoint, emits numbered records when a
 // test asks (a decimal count written to <dir>/emit) and logs every OnBatch
 // outcome to <dir>/outcomes.log. It holds no credential and sends only what it
-// numbers. No release build carries the tag.
+// numbers. No release build carries the tag: the wheel writer
+// (internal/release/pywheel) and the release rehearsal (tools/harness-gate
+// rehearse) refuse a binary built with it.
 const TestSenderName = "host.testkit-sender"
 
 // TestSenderConfig is the sender's configuration: the directory it is driven

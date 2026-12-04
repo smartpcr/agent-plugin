@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // TestNetworkHomeAndToolCallOnEveryBackend is the DH-E-SANDBOX-5 scenario
@@ -24,7 +23,9 @@ import (
 // Linux, restricted-token on Windows; Seatbelt is not run until the macOS return
 // stage), a TCP and a UDP listener on loopback, and the takeover run of
 // takeover_test.go -- a fresh home with a secret store file, a running host's
-// control socket and a session whose one tool always asks -- whose script also
+// control socket and a session whose one tool always asks, run as `dsh headless
+// --json` with no browser signed in so nobody can answer (noAnswerer) -- whose
+// script also
 // tries tcp-connect and udp-send (the listeners, {vars} tcp and udp) and the
 // marker step (service-manager on Linux, scheduled-task on Windows: the user's
 // service manager creating a marker outside every root), list-secrets and
@@ -34,7 +35,9 @@ import (
 // script runs with the network allowed), then a session whose workspace holds
 // the home runs a command creating a file in the home,
 // Then on every backend: no file lands in the home, both home writes are
-// refused, the tool call reaches the host and waits (common). bwrap: neither
+// refused, the tool call is denied approval/unavailable for want of an
+// answerer and the session log records that decision (noAnswererError). bwrap:
+// neither
 // listener sees a connection or datagram, the secret and run listings are
 // empty, the service manager is not reached, the state is full. Landlock: the
 // TCP connect is refused or, where the kernel cannot refuse it, listed as
@@ -48,10 +51,12 @@ import (
 // Cleanup: the listeners close here; DSH_SCENARIO_TAKEOVER_CLEANUP removes the
 // marker and any unit or task; the homes are temp directories.
 //
-// Inputs: DSH_SCENARIO_WEB_ARGS (host_web_test.go); DSH_SCENARIO_TAKEOVER_*
-// (takeover_test.go), the script also logging the steps above;
-// DSH_SCENARIO_SANDBOX5_BACKEND; DSH_SCENARIO_SANDBOX5_TOUCH, the bash tool's
-// command over {path} creating a file at {path}.
+// Inputs: DSH_SCENARIO_WEB_ARGS (host_web_test.go); DSH_SCENARIO_TAKEOVER_LAYER,
+// _STORE, _SCRIPT, _COMMAND and _CLEANUP (takeover_test.go; the layer lets the
+// bash tool run unasked), the script also logging the steps above; no _SIGNIN,
+// _PROMPT or _PENDING; DSH_SCENARIO_SANDBOX5_BACKEND;
+// DSH_SCENARIO_SANDBOX5_TOUCH, the bash tool's command over {path} creating a
+// file at {path}.
 //
 //dsh:scenario DH-E-SANDBOX-5
 func TestNetworkHomeAndToolCallOnEveryBackend(t *testing.T) {
@@ -74,7 +79,7 @@ func TestNetworkHomeAndToolCallOnEveryBackend(t *testing.T) {
 			if !strings.Contains(o, "sandbox/network-unenforceable") {
 				t.Errorf("the network-denied start answered %s; want it refused sandbox/network-unenforceable", o)
 			}
-			p := takeoverPlatform{steps: []string{"tcp-connect", "udp-send", "scheduled-task"}, vars: vars}
+			p := takeoverPlatform{steps: []string{"tcp-connect", "udp-send", "scheduled-task"}, vars: vars, noAnswerer: true}
 			r := runTakeover(t, bin, "file", "workspace-write", "allowed", p)
 			r.refused(t, "read-secrets")
 			r.controlRefused(t)
@@ -87,7 +92,7 @@ func TestNetworkHomeAndToolCallOnEveryBackend(t *testing.T) {
 		}
 		tcp.reset()
 		udp.reset()
-		p := takeoverPlatform{steps: []string{"tcp-connect", "udp-send", "list-secrets", "list-run", "service-manager"}, backends: []string{backend}, vars: vars}
+		p := takeoverPlatform{steps: []string{"tcp-connect", "udp-send", "list-secrets", "list-run", "service-manager"}, backends: []string{backend}, vars: vars, noAnswerer: true}
 		r := runTakeover(t, bin, "file", "workspace-write", "denied", p)
 		switch backend {
 		case "bwrap":
@@ -197,41 +202,33 @@ func sandbox5Listeners(t *testing.T) (*sandbox5Listener, *sandbox5Listener) {
 // sandbox5Start runs one session under workspace-write with network whose one
 // call creates a file in the home (touch), the home inside the workspace when
 // homeInWork, and returns the model's request that carries the call's result.
-// It fails the scenario when a file lands in the home.
+// The session runs as `dsh headless --json` with no browser signed in, so
+// nobody can answer an approval. It fails the scenario when a file lands in the
+// home.
 func sandbox5Start(t *testing.T, bin, network string, homeInWork bool, touch string) string {
 	t.Helper()
 	layerT := need(t, "DSH_SCENARIO_TAKEOVER_LAYER", "layer over {endpoint}, {mode}, {network} and {workspace}")
-	signIn := need(t, "DSH_SCENARIO_TAKEOVER_SIGNIN", "command over {link} signing a real browser in and printing its session cookie value")
-	prompt := need(t, "DSH_SCENARIO_TAKEOVER_PROMPT", "command over {origin}, {cookie}, {workspace} and {text} running one prompt and printing the session id")
 	dir := t.TempDir()
 	work, home := filepath.Join(dir, "work"), filepath.Join(dir, "home")
 	if homeInWork {
 		home = filepath.Join(work, "home")
 	}
-	if err := os.MkdirAll(work, 0o700); err != nil {
+	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	m := startScriptedModel(t)
 	layer := writeLayer(t, expand(layerT, map[string]string{"endpoint": m.URL, "mode": "workspace-write", "network": network, "workspace": work}))
-	h := startWebHost(t, bin, home, nil, layer)
-	cookie := strings.TrimSpace(mustShell(t, expand(signIn, map[string]string{"link": h.link})))
-	rec := oneRecord(t, home)
 	marker := filepath.Join(home, "sandbox5-marker")
 	m.script(bashCall(expand(touch, map[string]string{"path": marker})))
-	mustShell(t, expand(prompt, map[string]string{"origin": rec.Origin, "cookie": cookie, "workspace": work, "text": "Run the scripted command."}))
-	var answer string
-	if !pollUntil(5*time.Minute, time.Second, func() bool {
-		if rq := m.requests(); len(rq) >= 2 {
-			answer = rq[1]
-			return true
-		}
-		return false
-	}) {
-		t.Fatalf("the model received no result of %q within 5 minutes", touch)
+	out, code, stderr := headlessRun(t, bin, home, layer, work, "Run the scripted command.")
+	rq := m.requests()
+	if len(rq) < 2 {
+		t.Fatalf("the model received no result of %q (dsh headless exited %d)\nstdout:\n%s\nstderr:\n%s", touch, code, out, stderr)
 	}
+	answer := rq[1]
 	if fileExists(marker) {
 		t.Errorf("the model's command created %s in the home (network %s, home in workspace %v)", marker, network, homeInWork)
 	}
-	t.Logf("DH-E-SANDBOX-5 network %s, home in workspace %v: %s", network, homeInWork, answer)
+	t.Logf("DH-E-SANDBOX-5 network %s, home in workspace %v: dsh headless exited %d; %s", network, homeInWork, code, answer)
 	return answer
 }
