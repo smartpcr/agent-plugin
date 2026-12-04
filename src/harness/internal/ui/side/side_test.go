@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
@@ -92,6 +93,60 @@ func TestStoreSharedAcrossProcesses(t *testing.T) {
 	}
 	if _, err := a.Open(bg, owner, "s1", "file", "one/too/many"); !errors.Is(err, side.ErrFull) {
 		t.Errorf("tab %d: %v, want ErrFull", side.MaxTabs+1, err)
+	}
+}
+
+// A deleted session's tabs are released for every person, also when it was
+// deleted through another connection; a live session keeps its tabs, and a
+// failed read of the session store keeps them too.
+func TestSweepReleasesDeletedSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "storage.db")
+	db := openDB(t, path)
+	a, err := side.Open(bg, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{"s1", "s2"} {
+		w, err := db.Create(bg, store.Header{ID: sid}, store.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(bg); err != nil {
+			t.Fatal(err)
+		}
+		for _, who := range []access.Principal{owner, guest} {
+			if _, err := a.Open(bg, who, session.ID(sid), "file", "a.md"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if gone, err := a.Sweep(bg, side.Deleted(db)); err != nil || len(gone) != 0 {
+		t.Fatalf("a sweep with every session live released %v %v", gone, err)
+	}
+	other := openDB(t, path)
+	if err := other.Delete(bg, "s1", store.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if gone, _ := a.Sweep(bg, func(context.Context, session.ID) bool { return false }); len(gone) != 0 {
+		t.Fatalf("a failed read released %v", gone)
+	}
+	if gone, err := a.Sweep(bg, side.Deleted(db)); err != nil || !slices.Equal(gone, []session.ID{"s1"}) {
+		t.Fatalf("sweep released %v %v, want [s1]", gone, err)
+	}
+	b, err := side.Open(bg, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, who := range []access.Principal{owner, guest} {
+		if st, _ := b.Get(bg, who, "s1"); len(st.Tabs) != 0 {
+			t.Errorf("%v keeps tabs of deleted s1: %+v", who, st)
+		}
+		if st, _ := b.Get(bg, who, "s2"); len(st.Tabs) != 1 {
+			t.Errorf("%v lost the tabs of live s2: %+v", who, st)
+		}
+	}
+	if sids, _ := b.Sessions(bg); !slices.Equal(sids, []session.ID{"s2"}) {
+		t.Errorf("sessions with tabs: %v, want [s2]", sids)
 	}
 }
 

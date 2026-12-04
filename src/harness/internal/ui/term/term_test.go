@@ -119,19 +119,20 @@ func TestTerminalTab(t *testing.T) {
 		return sh.RenderRegion(bg, rq, shell.RegionAside, shell.Scope{Session: "s1", Key: key}, ui.SafeHTML{}).String()
 	}
 
-	if body := aside(owner, "t1"); !strings.Contains(body, `action="/sessions/s1/terminals/new"`) || !strings.Contains(body, ">New terminal</button>") {
+	if body := aside(owner, "term:"); !strings.Contains(body, `action="/sessions/s1/terminals/new"`) || !strings.Contains(body, ">New terminal</button>") {
 		t.Errorf("the empty panel has no New terminal button:\n%s", body)
 	}
 	rec := do(http.MethodPost, "/sessions/s1/terminals/new", url.Values{"_token": {me.FormToken()}})
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/sessions/s1?side=t1" {
-		t.Fatalf("term.new: %d %v %s", rec.Code, rec.Header(), rec.Body)
-	}
 	list := svc.List("s1")
 	if len(list) != 1 || list[0].Cols != 80 || list[0].Rows != 24 {
 		t.Fatalf("roster after term.new: %+v", list)
 	}
 	id := list[0].ID
-	body := aside(owner, "t1")
+	tab := "term:" + id
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != side.Href("s1", tab) {
+		t.Fatalf("term.new: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	body := aside(owner, tab)
 	for _, want := range []string{"<dsh-terminal", `data-frame="/ui/frames/dsh-terminal"`, term.Socket("s1", id), ">Terminal " + id + "</a>", "The terminal needs JavaScript."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the terminal tab lacks %q:\n%s", want, body)
@@ -149,9 +150,38 @@ func TestTerminalTab(t *testing.T) {
 		t.Errorf("the frame does not link xterm.css:\n%s", b)
 	}
 
+	// The tabs are the roster, not stored: a terminal made elsewhere has a
+	// tab, a stored terminal tab is ignored, and nothing was stored.
+	if _, err := svc.Create(bg, "s1", "made-elsewhere", proc.Size{Cols: 80, Rows: 24}); err != nil {
+		t.Fatal(err)
+	}
+	sf, err := side.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := sf.Tabs.Get(bg, me.p, "s1"); err != nil || len(st.Tabs) != 0 {
+		t.Errorf("term.new stored a tab: %+v %v", st, err)
+	}
+	if _, err := sf.Tabs.Open(bg, me.p, "s1", "term", "term:stale"); err != nil {
+		t.Fatal(err)
+	}
+	body = aside(owner, tab)
+	if !strings.Contains(body, ">Terminal made-elsewhere</a>") || strings.Contains(body, "stale") {
+		t.Errorf("the strip is not the roster:\n%s", body)
+	}
+	if err := svc.Close(bg, "s1", "made-elsewhere"); err != nil {
+		t.Fatal(err)
+	}
+	if body := aside(owner, tab); strings.Contains(body, "made-elsewhere") {
+		t.Errorf("a closed terminal keeps its tab:\n%s", body)
+	}
+
 	guest := ui.Req{Lang: "en", FormToken: "tok", Principal: ui.Principal{Kind: "peer", ID: "p2"}}
+	if body := aside(guest, tab); strings.Contains(body, id) {
+		t.Errorf("a guest sees the owner's terminal tab:\n%s", body)
+	}
 	if b := term.Kind(term.Deps{Shell: sh}).Body; b != nil {
-		h, err := b(bg, guest, "s1", "term:"+id)
+		h, err := b(bg, guest, "s1", tab)
 		if err != nil || strings.Contains(h.String(), "dsh-terminal") || !strings.Contains(h.String(), "This terminal has ended") {
 			t.Errorf("a guest's terminal tab: %v\n%s", err, h)
 		}
@@ -162,30 +192,18 @@ func TestTerminalTab(t *testing.T) {
 	}
 	me = peer{access.OwnerPrincipal()}
 
-	// A terminal that ended outside the tab draws "ended" with a new button.
-	if _, err := svc.Create(bg, "s1", "gone", proc.Size{Cols: 80, Rows: 24}); err != nil {
-		t.Fatal(err)
+	// The echo program shows no prompt, so its activity is not idle: closing
+	// asks first and leaves it running; the confirmed close ends it.
+	closeURL := "/sessions/s1/side/tabs/" + url.PathEscape(tab)
+	rec = do(http.MethodDelete, closeURL, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Close anyway") || !strings.Contains(rec.Body.String(), `hx-delete="`+closeURL+`?confirm=1"`) {
+		t.Fatalf("closing a busy terminal did not ask: %d %s", rec.Code, rec.Body)
 	}
-	sf, err := side.Key.Get(root)
-	if err != nil {
-		t.Fatal(err)
+	if len(svc.List("s1")) != 1 {
+		t.Fatalf("the question closed the terminal: %+v", svc.List("s1"))
 	}
-	t2, err := sf.Tabs.Open(bg, me.p, "s1", "term", "term:gone")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Close(bg, "s1", "gone"); err != nil {
-		t.Fatal(err)
-	}
-	if body := aside(owner, t2.ID); strings.Contains(body, "<dsh-terminal") || !strings.Contains(body, "This terminal has ended") {
-		t.Errorf("an ended terminal's tab:\n%s", body)
-	}
-	if rec := do(http.MethodDelete, "/sessions/s1/side/tabs/"+t2.ID, nil); rec.Code != http.StatusSeeOther {
-		t.Errorf("closing an ended terminal's tab: %d %s", rec.Code, rec.Body)
-	}
-
-	if rec := do(http.MethodDelete, "/sessions/s1/side/tabs/t1", nil); rec.Code != http.StatusSeeOther {
-		t.Fatalf("close the terminal tab: %d %s", rec.Code, rec.Body)
+	if rec := do(http.MethodDelete, closeURL+"?confirm=1", nil); rec.Code != http.StatusSeeOther {
+		t.Fatalf("the confirmed close: %d %s", rec.Code, rec.Body)
 	}
 	if left := svc.List("s1"); len(left) != 0 {
 		t.Errorf("closing the tab left the terminal running: %+v", left)

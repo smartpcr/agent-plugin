@@ -76,6 +76,9 @@ type Info struct {
 	// Failed: closing its program failed; the record stays and the close is
 	// retried at each sweep (api.md, "A terminal's cleanup fails").
 	Failed bool `json:"failed,omitempty"`
+	// Activity is the world's reading of what runs: "idle" at a prompt,
+	// "busy", or "unknown".
+	Activity string `json:"activity,omitempty"`
 }
 
 // idPattern is a client-chosen terminal id.
@@ -247,7 +250,7 @@ func (s *Service) info(k key, r *record) (Info, error) {
 	s.mu.Lock()
 	holds, failed := len(r.live), r.failed
 	s.mu.Unlock()
-	return Info{ID: k.id, Cols: ti.Size.Cols, Rows: ti.Size.Rows, Holds: holds, Exited: ti.Exited, Failed: failed}, nil
+	return Info{ID: k.id, Cols: ti.Size.Cols, Rows: ti.Size.Rows, Holds: holds, Exited: ti.Exited, Failed: failed, Activity: string(ti.Activity)}, nil
 }
 
 func (s *Service) lookup(session, id string) (key, *record, error) {

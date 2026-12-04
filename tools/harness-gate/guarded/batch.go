@@ -127,8 +127,9 @@ var Batches = map[string]Batch{
 	},
 	// Stage 8.6: the sidebar and the device keymap in a real Chrome (DSH_BROWSER)
 	// on scratch homes: two browser tabs and a second dsh process converge on
-	// one session's archive, undo and delete (DH-E-UISIDE-1); shortcuts rebound
-	// on this device (DH-E-UIKIT-4). The operator's pinned Chrome runs it.
+	// one session's archive, undo and delete (DH-E-UISIDE-1); a context menu
+	// left open while its target changes fails its stale item and says so
+	// (DH-E-UIKIT-4). The operator's pinned Chrome runs it after it lands.
 	"42.8": {
 		Step: "42.8", Story: M4Story, Stage: "DH-S-42",
 		IDs:         []string{"DH-E-UISIDE-1", "DH-E-UIKIT-4"},

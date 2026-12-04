@@ -1,0 +1,52 @@
+# DH-S-42 evidence
+
+Closure status: open
+
+This is the evidence record of impl.md DH-S-42 for story `harness:DSH-M4`. It holds **Stage 8.6** of the
+implementation plan:
+- vendoring xterm;
+- 42.3, the side panel;
+- 42.6, terminals;
+- 42.7, the session panel and entry choices;
+- 42.8, the guarded batch of DH-E-UISIDE-1 and DH-E-UIKIT-4.
+
+The work is on branch `ws/harness-DSH-M4/phase-browser-ui-at-parity-stage-side-panel-terminals-and-sidebar-guarded-batch`,
+which is not merged.
+
+DH-S-42 is **not** `built`, and `test/harness/acceptance-index.yaml` does not mark it built. It is still missing:
+- the implementation gaps listed below;
+- the scenario bodies of the guarded batch 42.8;
+- the guarded run itself. By the operator's decision, the operator runs it on a machine with pinned Chrome
+  (`DSH_BROWSER`) after the batch lands;
+- gate lane runs on the evidence commit;
+- reviewer approval.
+
+## Steps
+
+| Step | Deliverable | State |
+| --- | --- | --- |
+| vendor | xterm 6.0.0 and addon-fit 0.11.0 under `internal/ui/vendor/files/xterm`, byte-identical to the registry tarballs; `Family(FamilyXterm)` keeps xterm out of the main import map | built |
+| 42.3 | `internal/ui/side`: kind registry, per-person tabs in kv `ui-side` (a second process reads them fresh), `?side=`, strip, pop-out, open/close routes; roster kinds (`Kind.Tabs`) whose tabs are not stored; ask-first close of a busy tab (`Kind.Busy`); release of a deleted session's tabs for every person (sweep at start and every minute) | partly built: no `side.layout` (`?side2=`, pane/order/split), no live push of side state to open pages |
+| 42.6 | `internal/ui/term`: framed `<dsh-terminal>` island (fit, resize message, reconnect, snapshot on attach, host-answered queries muted in the viewer, sizes clamped to `proc.MaxSide`); `term:<id>` tabs are the owner's userterm roster; closing a non-idle terminal asks first | partly built: no read-only state or host-size following for an earlier viewer, no agent-terminal mark (agent terminals are not in the userterm roster) |
+| 42.7 | `internal/ui/sessionpanel`: facts, regions, docking preference; no "open in" control (the test checks that `/panel/open-in` answers 404) | partly built: entry choices (`nav.hidden`, `side.hidden`, More menus) are not built |
+| 42.8 | batch `42.8` in `tools/harness-gate/guarded/batch.go` (`TestBatchOfDHS42`) | registered only: there is no `//dsh:scenario DH-E-UISIDE-1` or `DH-E-UIKIT-4` binding yet, so the runner refuses the batch |
+
+## Checks run
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Terminal in a real browser: new terminal, fit, muted queries, typed command, reload restores the screen, close (confirmed when asked) ends it | `go -C src/harness test -tags scenario -run '^TestLaneTerminalSurvivesReload$' ./internal/testkit/web/` (local Chrome) | passed |
+| Side store, routes, sweep across connections and persons | `go -C src/harness test -race ./internal/ui/side` | passed |
+| Terminal tabs from the roster, busy confirm, owner only | `go -C src/harness test -race ./internal/ui/term` | passed |
+| Packages around them | `go -C src/harness test ./internal/ui/shell ./internal/ui/msg ./internal/ui/preview ./internal/ui/sessionpanel ./internal/ui/vendor ./internal/ui/composer ./internal/host/userterm ./internal/host/routes/terminals ./internal/world/terminal` | passed |
+| Catalogue, composed and census goldens | `go -C src/harness test ./internal/boot/builtin -run 'Catalog\|Composed\|Census'` | passed |
+| Batch registration | `GOWORK=off go -C tools/harness-gate test ./guarded -run '^TestBatchOfDHS42$'` | passed |
+
+## Scenarios
+
+| Scenario | Venue | Result |
+| --- | --- | --- |
+| DH-E-UISIDE-1 (two browser tabs and a second dsh process on scratch homes) | operator, pinned Chrome | not run: no scenario body yet |
+| DH-E-UIKIT-4 (a stale context-menu item fails and says so) | operator, pinned Chrome | not run: no scenario body yet |
+| xterm island survives reload with a full-screen program (`top`) | browser lane | not run as named: the lane test uses a shell and `echo` (Windows has no `top`), and does not yet cover host resize or a network drop |
+| Session panel docking (wide), overlay (narrow), Escape and focus | browser lane | not run: the CSS rules are checked in a unit test, not in a browser |

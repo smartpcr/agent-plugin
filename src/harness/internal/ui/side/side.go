@@ -9,9 +9,14 @@
 // show the same strip. A tab's id is a slot t1..tMaxTabs, the key of the
 // shell.aside contribution that draws it; a closed tab's slot is reused.
 //
-// A terminal's tab (ui/term) is stored like any other, its address
-// "term:<id>"; its body asks the terminal roster whether the terminal still
-// runs, and closing the tab ends the terminal (Kind.Close).
+// A kind with Tabs, the terminal kind (ui/term), stores none: its tabs exist
+// while host state does (the terminal roster), each id its address
+// ("term:<id>"), drawn through the kind's own prefix aside (Surface.Aside).
+// Closing such a tab ends the terminal (Kind.Close), asking first when the
+// kind says it is Busy.
+//
+// A state is released when its session is deleted (Store.Release), in this
+// process or, found by Sweep, in another.
 package side
 
 import (
@@ -21,6 +26,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -44,7 +50,9 @@ const (
 // A Fallback kind claims only what no other kind claims. New, optional, is
 // the path a "new" button posts to in the panel (labelled NewLabel); Close,
 // optional, runs before a tab of the kind is closed, and a failure keeps the
-// tab so the close can be retried.
+// tab so the close can be retried. Tabs, optional, are the kind's tabs that
+// host state makes (never stored), each with its address as id; Busy,
+// optional, says a close must be confirmed first.
 type Kind struct {
 	Name     string
 	Title    msg.Key
@@ -54,6 +62,8 @@ type Kind struct {
 	New      func(sid string) string
 	NewLabel msg.Key
 	Close    func(ctx context.Context, who access.Principal, sid session.ID, addr string) error
+	Tabs     func(ctx context.Context, who access.Principal, sid session.ID) []Tab
+	Busy     func(ctx context.Context, who access.Principal, sid session.ID, addr string) bool
 }
 
 // Registry holds the registered kinds, in registration order.
@@ -249,6 +259,83 @@ func (s *Store) Open(ctx context.Context, who access.Principal, sid session.ID, 
 		return false, ErrFull
 	})
 	return out, err
+}
+
+// sidOf is the session of a row key; "" for a malformed key.
+func sidOf(key string) session.ID {
+	parts := strings.Split(key, "/")
+	if len(parts) != 3 {
+		return ""
+	}
+	sid, err := url.PathUnescape(parts[2])
+	if err != nil {
+		return ""
+	}
+	return session.ID(sid)
+}
+
+// Sessions are the sessions some principal has a state in.
+func (s *Store) Sessions(ctx context.Context) ([]session.ID, error) {
+	var keys []string
+	if s.ns == nil {
+		s.mu.Lock()
+		for k := range s.mem {
+			keys = append(keys, k)
+		}
+		s.mu.Unlock()
+	} else {
+		if err := s.ns.Fresh(ctx); err != nil {
+			return nil, err
+		}
+		keys = s.ns.Keys()
+	}
+	var out []session.ID
+	for _, k := range keys {
+		if sid := sidOf(k); sid != "" && !slices.Contains(out, sid) {
+			out = append(out, sid)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// Release deletes every principal's state in the sessions sids: they were
+// deleted (ui-sidebar-workspace.md §6.3).
+func (s *Store) Release(ctx context.Context, sids ...session.ID) error {
+	if len(sids) == 0 {
+		return nil
+	}
+	if s.ns == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for k := range s.mem {
+			if slices.Contains(sids, sidOf(k)) {
+				delete(s.mem, k)
+			}
+		}
+		return nil
+	}
+	return s.ns.Update(ctx, func(tx *kv.Txn[State]) error {
+		for _, k := range tx.Keys() {
+			if slices.Contains(sids, sidOf(k)) {
+				if err := tx.Delete(k); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// Sweep releases the states of every session gone reports deleted, as a
+// session deleted by another process is found, and answers them.
+func (s *Store) Sweep(ctx context.Context, gone func(context.Context, session.ID) bool) ([]session.ID, error) {
+	sids, err := s.Sessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sids = slices.DeleteFunc(sids, func(sid session.ID) bool { return !gone(ctx, sid) })
+	return sids, s.Release(ctx, sids...)
 }
 
 // Close removes tab id and answers the state left and whether it was open.

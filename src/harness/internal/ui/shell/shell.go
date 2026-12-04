@@ -142,7 +142,8 @@ func (a *afterWrite) run() {
 // Contribution is one thing a component places in a region. Order sorts a List
 // (and nests a Wrap, lowest outermost); a One region shows the first of its
 // contributions, by phase then ascending Priority, whose Match accepts the scope;
-// a Keyed region shows the one whose Key is the scope's. Render draws it; inner
+// a Keyed region shows the one whose Key is the scope's, or else one whose Key
+// ends in ":" and starts the scope's ("term:" draws "term:3"). Render draws it; inner
 // is what a Wrap contribution wraps, and a nil Render passes inner through.
 //
 // A One region has one writer (architecture.md rule 5): only the component that
@@ -554,6 +555,11 @@ func (s *shell) RenderRegion(ctx context.Context, rq ui.Req, name string, sc Sco
 	case Keyed:
 		for _, it := range items {
 			if it.Key == sc.Key {
+				return s.draw(ctx, rq, sc, it, ui.SafeHTML{}, false)
+			}
+		}
+		for _, it := range items {
+			if strings.HasSuffix(it.Key, ":") && len(sc.Key) > len(it.Key) && strings.HasPrefix(sc.Key, it.Key) {
 				return s.draw(ctx, rq, sc, it, ui.SafeHTML{}, false)
 			}
 		}

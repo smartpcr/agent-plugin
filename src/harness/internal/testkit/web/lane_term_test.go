@@ -20,8 +20,10 @@ const laneTermCount = `((` + laneTermFrame + `)?.querySelector('.xterm-rows')?.t
 // TestLaneTerminalSurvivesReload is DH-D-UISIDE-7 in the browser: the side
 // panel's "New terminal" opens a terminal of the session in a tab beside the
 // conversation; the framed xterm island fits its pane and attaches; a command
-// typed into it runs; after a reload the island reattaches and the snapshot
-// restores the screen; closing the tab ends the terminal. No tripwire fires.
+// typed into it runs; the program's terminal queries get no answer from
+// the island (the host answers them); after a reload the island reattaches and the snapshot
+// restores the screen; closing the tab (confirmed, when the shell is not
+// seen idle) ends the terminal. No tripwire fires.
 func TestLaneTerminalSurvivesReload(t *testing.T) {
 	r := startLane(t)
 	if err := r.b.Viewport(1440, 900); err != nil {
@@ -36,9 +38,18 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	if err := r.b.Click("#aside form.side-new button"); err != nil {
 		t.Fatalf("new terminal: %v", err)
 	}
-	r.waitFor(t, "the attached terminal", `/[?&]side=t1\b/.test(location.search) && !!`+laneTermFrame)
+	r.waitFor(t, "the attached terminal", `/[?&]side=term(%3A|:)/.test(location.search) && !!`+laneTermFrame)
 	if fit, err := scenario.Eval[bool](r.b, `(() => { const el = (`+laneTermFrame+`).querySelector('dsh-terminal'); const p = el.fit.proposeDimensions(); return !!p && p.cols === el.term.cols && p.rows === el.term.rows; })()`); err != nil || !fit {
 		t.Errorf("the terminal does not fit its pane (%v)", err)
+	}
+	// Status, cursor, attribute, mode, version, window, setting and color
+	// queries written to the screen produce no input.
+	if _, err := scenario.Eval[bool](r.b, `(() => { const term = (`+laneTermFrame+`).querySelector('dsh-terminal').term; const got = []; const d = term.onData((s) => got.push(s)); window.laneReplies = undefined; term.write('\x1b[6n\x1b[5n\x1b[c\x1b[>c\x1b[?25$p\x1b[>q\x1b[14t\x1b]11;?\x07\x1bP$qm\x1b\\', () => setTimeout(() => { d.dispose(); window.laneReplies = JSON.stringify(got); }, 50)); return true; })()`); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "the queries written", `window.laneReplies !== undefined`)
+	if got, err := scenario.Eval[string](r.b, `window.laneReplies`); err != nil || got != "[]" {
+		t.Errorf("the island answered terminal queries: %s %v", got, err)
 	}
 	// xterm's own input path (onData, then the socket), as a key typed into it:
 	// CDP's synthetic key events reach xterm twice (keydown text and keypress).
@@ -53,8 +64,14 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	}
 	r.waitFor(t, "the terminal reattached with its screen", `!!`+laneTermFrame+` && `+laneTermCount+` >= 2`)
 
-	if err := r.b.Click(`#aside .side-tab[data-tab="t1"] .side-close`); err != nil {
+	if err := r.b.Click(`#aside .side-tab[data-tab^="term:"] .side-close`); err != nil {
 		t.Fatalf("close the tab: %v", err)
+	}
+	r.waitFor(t, "the question or the closed tab", `!!document.querySelector('#aside .side-busy-close') || !document.querySelector('#aside .side-tab')`)
+	if asked, _ := scenario.Eval[bool](r.b, `!!document.querySelector('#aside .side-busy-close')`); asked {
+		if err := r.b.Click(`#aside .side-busy-close`); err != nil {
+			t.Fatalf("confirm the close: %v", err)
+		}
 	}
 	r.waitFor(t, "the panel without the tab", `!document.querySelector('#aside .side-tab') && !document.querySelector('#aside dsh-terminal')`)
 	if _, err := scenario.Eval[bool](r.b, `(window.laneTerms = undefined, fetch('/api/terminals/`+laneSession+`', {credentials: 'same-origin'}).then((x) => x.text()).then((s) => { window.laneTerms = s; }, (e) => { window.laneTerms = 'failed: ' + e; }), true)`); err != nil {

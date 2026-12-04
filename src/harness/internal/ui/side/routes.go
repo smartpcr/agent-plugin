@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -73,7 +74,7 @@ var (
 			`{{if .Tabs}}<nav class="side-strip" aria-label="{{t "side.title"}}"><ul role="list">{{range .Tabs}}` +
 			`<li class="side-tab" data-tab="{{.ID}}"><a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>` +
 			`<a class="side-popout" href="{{.Pop}}" target="_blank" rel="noopener" aria-label="{{template "kit/text" .PopLabel}}">&#8599;</a>` +
-			`<button type="button" class="side-close" hx-delete="{{.Close}}" aria-label="{{template "kit/text" .CloseLabel}}">&#215;</button></li>` +
+			`<button type="button" class="side-close" hx-delete="{{.Close}}" hx-target="#side-body" hx-swap="innerHTML" aria-label="{{template "kit/text" .CloseLabel}}">&#215;</button></li>` +
 			`{{end}}</ul></nav>{{end}}` +
 			`{{range .News}}<form class="side-new" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{$.Token}}"><button type="submit">{{.Label}}</button></form>{{end}}` +
 			`<div class="side-body" id="side-body">` +
@@ -81,12 +82,20 @@ var (
 			`</div></div>{{end}}` +
 			`{{define "side/file"}}<div class="side-file" hx-get="{{.Src}}" hx-trigger="load" hx-swap="innerHTML"><a href="{{.Src}}">{{.Name}}</a></div>{{end}}` +
 			`{{define "side/show"}}{{.Body.HTML}}{{end}}` +
+			`{{define "side/busy"}}<div class="side-busy" role="alertdialog" aria-labelledby="side-busy-text"><p id="side-busy-text">{{t "side.busy" .Label}}</p>` +
+			`<button type="button" class="side-busy-close" hx-delete="{{.Close}}" hx-target="#side-body" hx-swap="innerHTML">{{t "side.busy.close"}}</button>` +
+			` <a class="side-busy-keep" href="{{.Keep}}">{{t "side.busy.keep"}}</a></div>{{end}}` +
 			`{{define "side/page"}}<div class="side side-page">{{.Body.HTML}}</div>{{end}}`))
 	panelView = ui.Register[panelData]("side/panel", set)
 	fileView  = ui.Register[fileBody]("side/file", set)
 	showView  = ui.Register[wrapped]("side/show", set)
 	pageView  = ui.Register[wrapped]("side/page", set)
+	busyView  = ui.Register[busyData]("side/busy", set)
 )
+
+// busyData asks before a busy tab is closed: Close repeats the close
+// confirmed, Keep goes back to the tab.
+type busyData struct{ Label, Close, Keep string }
 
 // wrapped carries a drawn fragment into a template.
 type wrapped struct{ Body ui.SafeHTML }
@@ -117,10 +126,43 @@ func principal(rq ui.Req) access.Principal {
 	return access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
 }
 
+// State is who's tabs in sid: the stored ones, then each kind's Tabs (a
+// stored tab of a kind that has Tabs is not drawn; its tabs are host state).
+func (s Surface) State(ctx context.Context, who access.Principal, sid session.ID) (State, error) {
+	st, err := s.Tabs.Get(ctx, who, sid)
+	if err != nil {
+		return State{}, err
+	}
+	kinds := s.Kinds.All()
+	st.Tabs = slices.DeleteFunc(st.Tabs, func(t Tab) bool {
+		return slices.ContainsFunc(kinds, func(k Kind) bool { return k.Name == t.Kind && k.Tabs != nil })
+	})
+	for _, k := range kinds {
+		if k.Tabs != nil {
+			for _, t := range k.Tabs(ctx, who, sid) {
+				st.Tabs = append(st.Tabs, Tab{ID: t.ID, Kind: k.Name, Addr: t.Addr})
+			}
+		}
+	}
+	return st, nil
+}
+
+// label is a tab's strip label: a feature kind's title and id, a file's name.
+func (s Surface) label(rq ui.Req, t Tab) string {
+	if k, ok := s.Kinds.Kind(t.Kind); ok && !k.Fallback {
+		_, id, _ := strings.Cut(t.Addr, ":")
+		return strings.TrimSpace(rq.T(k.Title) + " " + id)
+	}
+	if t.Addr != "" {
+		return path.Base(t.Addr)
+	}
+	return t.Kind
+}
+
 // Panel draws the strip of who's tabs in sid and the body of tab id: the
 // empty state with no tab, a "closed" notice for a tab or kind that is gone.
 func (s Surface) Panel(ctx context.Context, rq ui.Req, sid, id string) (ui.SafeHTML, error) {
-	st, err := s.Tabs.Get(ctx, principal(rq), session.ID(sid))
+	st, err := s.State(ctx, principal(rq), session.ID(sid))
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
@@ -131,15 +173,7 @@ func (s Surface) Panel(ctx context.Context, rq ui.Req, sid, id string) (ui.SafeH
 		}
 	}
 	for _, t := range st.Tabs {
-		label := t.Addr
-		if k, ok := s.Kinds.Kind(t.Kind); ok && !k.Fallback {
-			_, id, _ := strings.Cut(t.Addr, ":")
-			label = strings.TrimSpace(rq.T(k.Title) + " " + id)
-		} else if label != "" {
-			label = path.Base(label)
-		} else {
-			label = t.Kind
-		}
+		label := s.label(rq, t)
 		d.Tabs = append(d.Tabs, tabLink{ID: t.ID, Label: label, Current: t.ID == id, Href: Href(sid, t.ID),
 			Pop: sessionPath(sid) + "/side/" + url.PathEscape(t.ID), Close: sessionPath(sid) + "/side/tabs/" + url.PathEscape(t.ID),
 			PopLabel: kit.Msg(msg.SidePopOut, label), CloseLabel: kit.Msg(msg.SideClose, label)})
@@ -166,6 +200,18 @@ func (s Surface) body(ctx context.Context, rq ui.Req, sid string, st State, id s
 	}
 	b, err := k.Body(ctx, rq, session.ID(sid), t.Addr)
 	return b, err == nil, err
+}
+
+// Aside is the shell.aside contribution of a kind whose Tabs are ids
+// starting prefix ("term:"): ?side=term:3 draws Panel for tab term:3.
+func (s Surface) Aside(prefix string) shell.Contribution {
+	return shell.Contribution{Region: shell.RegionAside, ID: "ui.side/" + prefix, Key: prefix,
+		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			if sc.Session == "" {
+				return ui.SafeHTML{}, nil
+			}
+			return s.Panel(ctx, rq, sc.Session, sc.Key)
+		}}
 }
 
 // Asides are the shell.aside contributions, one per tab slot: ?side=t3 on a
@@ -214,7 +260,7 @@ func (s Surface) show(rq *web.Request) web.Response {
 	u := rq.URL()
 	id := u.Query().Get("tab")
 	if id == "" {
-		if st, err := s.Tabs.Get(rq.Context(), rq.Principal(), session.ID(rq.Session("sid"))); err != nil {
+		if st, err := s.State(rq.Context(), rq.Principal(), session.ID(rq.Session("sid"))); err != nil {
 			return s.fail(rq, err)
 		} else if len(st.Tabs) > 0 {
 			id = st.Tabs[0].ID
@@ -229,7 +275,7 @@ func (s Surface) show(rq *web.Request) web.Response {
 
 func (s Surface) page(rq *web.Request) web.Response {
 	sid := rq.Session("sid")
-	st, err := s.Tabs.Get(rq.Context(), rq.Principal(), session.ID(sid))
+	st, err := s.State(rq.Context(), rq.Principal(), session.ID(sid))
 	if err != nil {
 		return s.fail(rq, err)
 	}
@@ -257,6 +303,9 @@ func (s Surface) open(rq *web.Request) web.Response {
 		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest}
 	}
 	sid := rq.Session("sid")
+	if k.Tabs != nil {
+		return web.Go(Href(sid, f.Addr)) // host state makes its tab
+	}
 	t, err := s.Tabs.Open(rq.Context(), rq.Principal(), session.ID(sid), k.Name, f.Addr)
 	if errors.Is(err, ErrFull) {
 		return &web.Problem{Status: http.StatusConflict, Key: msg.SideFull}
@@ -269,26 +318,34 @@ func (s Surface) open(rq *web.Request) web.Response {
 
 // close removes the tab and goes back to the session page with the tab
 // before it selected (the first, when it led), or the panel collapsed when
-// none is left.
+// none is left. A tab its kind calls Busy is not closed without confirm=1:
+// the answer asks first.
 func (s Surface) close(rq *web.Request) web.Response {
 	sid, id := rq.Session("sid"), rq.Param("tab")
-	before, err := s.Tabs.Get(rq.Context(), rq.Principal(), session.ID(sid))
+	who := rq.Principal()
+	before, err := s.State(rq.Context(), who, session.ID(sid))
 	if err != nil {
 		return s.fail(rq, err)
 	}
-	if t, ok := before.Tab(id); ok {
-		if k, ok := s.Kinds.Kind(t.Kind); ok && k.Close != nil {
-			if err := k.Close(rq.Context(), rq.Principal(), session.ID(sid), t.Addr); err != nil {
-				return s.fail(rq, err)
-			}
-		}
-	}
-	left, found, err := s.Tabs.Close(rq.Context(), rq.Principal(), session.ID(sid), id)
-	if err != nil {
-		return s.fail(rq, err)
-	}
+	t, found := before.Tab(id)
 	if !found {
 		return &web.Problem{Status: http.StatusNotFound, Key: msg.SideGone}
+	}
+	k, known := s.Kinds.Kind(t.Kind)
+	if known && k.Busy != nil && !confirmed(rq) && k.Busy(rq.Context(), who, session.ID(sid), t.Addr) {
+		u := sessionPath(sid) + "/side/tabs/" + url.PathEscape(id) + "?confirm=1"
+		return web.View(busyView, busyData{Label: s.label(rq.Env(), t), Close: u, Keep: Href(sid, id)})
+	}
+	if known && k.Close != nil {
+		if err := k.Close(rq.Context(), who, session.ID(sid), t.Addr); err != nil {
+			return s.fail(rq, err)
+		}
+	}
+	left := State{Tabs: slices.DeleteFunc(slices.Clone(before.Tabs), func(x Tab) bool { return x.ID == id })}
+	if !known || k.Tabs == nil {
+		if _, _, err := s.Tabs.Close(rq.Context(), who, session.ID(sid), id); err != nil {
+			return s.fail(rq, err)
+		}
 	}
 	next := ""
 	for _, t := range before.Tabs {
@@ -301,4 +358,10 @@ func (s Surface) close(rq *web.Request) web.Response {
 		next = left.Tabs[0].ID
 	}
 	return web.Go(Href(sid, next))
+}
+
+// confirmed is a close repeated with confirm=1, after the busy question.
+func confirmed(rq *web.Request) bool {
+	u := rq.URL()
+	return u.Query().Get("confirm") == "1"
 }

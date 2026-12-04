@@ -34,6 +34,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
 // Tag is the island's element.
@@ -133,8 +134,9 @@ func isOwner(p ui.Principal) bool { return p.Kind == access.KindOwner }
 
 // Kind is the terminal side kind: a tab of a running terminal of the
 // session draws the island; a tab of one that ended, or for a caller who is
-// not the owner, draws "ended" with a button that opens a new one. Closing
-// the tab closes the terminal.
+// not the owner, draws "ended" with a button that opens a new one. The tabs
+// are not stored: they are the roster's terminals, the owner's only. Closing
+// a tab closes the terminal, after a question when it is not idle.
 func Kind(d Deps) side.Kind {
 	return side.Kind{Name: "term", Title: msg.TermTitle, Claim: claim, New: NewPath, NewLabel: msg.TermNew,
 		Body: func(ctx context.Context, rq ui.Req, sid session.ID, addr string) (ui.SafeHTML, error) {
@@ -150,6 +152,27 @@ func Kind(d Deps) side.Kind {
 					"control":      rq.T(msg.TermControl),
 				},
 			}}), nil
+		},
+		Tabs: func(_ context.Context, who access.Principal, sid session.ID) []side.Tab {
+			svc, ok := d.terms()
+			if !ok || !who.IsOwner() {
+				return nil
+			}
+			var out []side.Tab
+			for _, i := range svc.List(string(sid)) {
+				out = append(out, side.Tab{ID: Prefix + i.ID, Addr: Prefix + i.ID})
+			}
+			return out
+		},
+		Busy: func(_ context.Context, who access.Principal, sid session.ID, addr string) bool {
+			svc, ok := d.terms()
+			if !ok || !who.IsOwner() {
+				return false
+			}
+			id := strings.TrimPrefix(addr, Prefix)
+			return slices.ContainsFunc(svc.List(string(sid)), func(i userterm.Info) bool {
+				return i.ID == id && !i.Exited && i.Activity != string(terminal.Idle)
+			})
 		},
 		Close: func(ctx context.Context, who access.Principal, sid session.ID, addr string) error {
 			if !who.IsOwner() {
@@ -210,16 +233,7 @@ func (d Deps) open(rq *web.Request) web.Response {
 	if _, err := svc.Create(rq.Context(), sid, id, proc.Size{Cols: 80, Rows: 24}); err != nil {
 		return d.fail(rq, err)
 	}
-	t, err := d.Side.Tabs.Open(rq.Context(), rq.Principal(), session.ID(sid), "term", Prefix+id)
-	if errors.Is(err, side.ErrFull) {
-		_ = svc.Close(rq.Context(), sid, id)
-		return &web.Problem{Status: http.StatusConflict, Key: msg.SideFull}
-	}
-	if err != nil {
-		_ = svc.Close(rq.Context(), sid, id)
-		return d.fail(rq, err)
-	}
-	return web.Go(side.Href(sid, t.ID))
+	return web.Go(side.Href(sid, Prefix+id))
 }
 
 func (d Deps) fail(rq *web.Request, err error) web.Response {

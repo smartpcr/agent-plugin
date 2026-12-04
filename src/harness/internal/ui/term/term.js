@@ -7,12 +7,39 @@
 // (byte 1, then columns and rows as big-endian uint16). The latest attachment
 // owns input, so "Take control" attaches again. An unexpected close shows
 // "disconnected" and reattaches with growing delays; the next snapshot redraws
-// the screen. Keys pressed while disconnected are dropped.
+// the screen. Keys pressed while disconnected are dropped. The host answers
+// the program's terminal queries itself, so this island's xterm does not:
+// mute swallows every query whose answer xterm would type as input.
 import { Terminal } from '__XTERM__';
 import { FitAddon } from '__FIT__';
 
 const delays = [250, 500, 1000, 2000, 4000, 8000];
 const encoder = new TextEncoder();
+// The host's size limit (proc.MaxSide).
+const maxSize = 32767;
+// Window reports (CSI Ps t) that xterm answers.
+const windowReports = new Set([11, 13, 14, 15, 16, 18, 19, 20, 21]);
+
+// mute registers handlers that consume the queries xterm would otherwise
+// answer through onData: status and cursor reports, device attributes, mode
+// and setting requests, the version, window reports and color queries.
+export function mute(term) {
+  const p = term.parser;
+  const quiet = () => true;
+  for (const id of [
+    { final: 'n' }, { prefix: '?', final: 'n' },
+    { final: 'c' }, { prefix: '>', final: 'c' }, { prefix: '=', final: 'c' },
+    { intermediates: '$', final: 'p' }, { prefix: '?', intermediates: '$', final: 'p' },
+    { prefix: '>', final: 'q' },
+  ]) {
+    p.registerCsiHandler(id, quiet);
+  }
+  p.registerCsiHandler({ final: 't' }, (params) => windowReports.has(params[0]));
+  p.registerDcsHandler({ intermediates: '$', final: 'q' }, quiet);
+  for (const n of [4, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]) {
+    p.registerOscHandler(n, (data) => data.split(';').includes('?'));
+  }
+}
 
 export default class DshTerminal extends HTMLElement {
   connectedCallback() {
@@ -51,6 +78,7 @@ export default class DshTerminal extends HTMLElement {
     this.term = new Terminal({ scrollback: 1000 });
     this.fit = new FitAddon();
     this.term.loadAddon(this.fit);
+    mute(this.term);
     this.term.open(this.screen);
     this.term.onData((s) => this.send(0, encoder.encode(s)));
     this.term.onResize(() => this.sendSize());
@@ -100,8 +128,8 @@ export default class DshTerminal extends HTMLElement {
   sendSize() {
     const b = new Uint8Array(4);
     const v = new DataView(b.buffer);
-    v.setUint16(0, Math.max(1, Math.min(this.term.cols, 65535)));
-    v.setUint16(2, Math.max(1, Math.min(this.term.rows, 65535)));
+    v.setUint16(0, Math.max(1, Math.min(this.term.cols, maxSize)));
+    v.setUint16(2, Math.max(1, Math.min(this.term.rows, maxSize)));
     this.send(1, b);
   }
 
