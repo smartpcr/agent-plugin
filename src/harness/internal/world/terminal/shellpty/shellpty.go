@@ -126,8 +126,12 @@ func (b *Backend) launchArgs() []string {
 
 const pwshBootstrap = `[Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ` +
 	`Remove-Module PSReadLine -ErrorAction SilentlyContinue; ` +
-	pwshCtrlC +
-	`function global:prompt { "$([char]27)]133;D$([char]7)` + PwshPrompt + `" }`
+	pwshCtrlC + pwshPromptFn
+
+// pwshPromptFn is the controlled prompt. __dsh_run defines it again after each
+// command, so a command that redefines prompt does not hide completion
+// (DH-ADR-EXEC-6).
+const pwshPromptFn = `function global:prompt { "$([char]27)]133;D$([char]7)` + PwshPrompt + `" }`
 
 // pwshCtrlC clears the "ignore Ctrl+C" flag Windows hands down from a process
 // started in a new process group, so the Ctrl-C byte interrupts a command
@@ -153,7 +157,8 @@ const pwshRun = `function global:__dsh_run([string]$__dsh_n) { ` +
 	`catch { $_ | Out-Host; $__dsh_s = 1 }; ` +
 	`try { [IO.File]::Delete($__dsh_f) } catch { }; foreach ($__dsh_k in $__dsh_v) { [Environment]::SetEnvironmentVariable($__dsh_k, $null) }; ` +
 	`Write-Host ([Environment]::NewLine + '` + EndTag + `' + $__dsh_n + ' ' + $__dsh_s + ' ' + (Get-Location).ProviderPath); ` +
-	`Remove-Variable __dsh_* -ErrorAction SilentlyContinue; Remove-Variable __dsh_ok -Scope Global -ErrorAction SilentlyContinue }`
+	`Remove-Variable __dsh_* -ErrorAction SilentlyContinue; Remove-Variable __dsh_ok -Scope Global -ErrorAction SilentlyContinue; ` +
+	pwshPromptFn + ` }`
 
 // bashRun is exported to bash as a function (BASH_FUNC___dsh_run%%), which
 // --norc does not stop. The file is sourced, so cd, exports and functions persist.
