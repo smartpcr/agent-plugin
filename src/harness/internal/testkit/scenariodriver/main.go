@@ -30,7 +30,7 @@ var Verbs = []string{"serve", "pid", "create", "resume", "begin", "prompt", "clo
 	"tools3-call", "log", "tools3-fixture", "tools3-ps", "tools3-kill", "cli3-call", "cli3-run", "cli3-log", "cli3-person",
 	"tools2-run", "tools2-log",
 	"tools4-call", "tools4-second", "tools4-loop",
-	"ptc3-run", "ptc3-script", "ptc-log"}
+	"ptc3-run", "ptc3-script", "ptc-log", "ptc4-call"}
 
 type multi []string
 
@@ -164,7 +164,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		if err = needs(verb, map[string]string{"proc": *proc, "mode": *mode, "pids": *pids}); err == nil {
 			lines, err = Send(ctx, abs, *proc, Call{Verb: verb, Mode: *mode, Pids: *pids})
 		}
-	case "tools4-call":
+	case "tools4-call", "ptc4-call":
 		if err = needs(verb, map[string]string{"proc": *proc, "pids": *pids}); err == nil {
 			lines, err = Send(ctx, abs, *proc, Call{Verb: verb, Pids: *pids})
 		}

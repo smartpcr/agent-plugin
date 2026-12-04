@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
@@ -25,8 +24,8 @@ import (
 // ignores the polite stop request, starts a background child of its own (the
 // tools3 fixture, which starts one more) and two members that wait (each
 // member's one reply is a long shell sleep), under a 20 second budget. The
-// turn is cancelled ptc3CancelAfter into the call ("cancel") or runs until the
-// budget ends ("budget").
+// turn is cancelled once both members are in flight ("cancel", membersInFlight)
+// or runs until the budget ends ("budget").
 const (
 	// Ptc3Script is serve --script's value for DH-E-PTC-3.
 	Ptc3Script = "ptc3"
@@ -35,8 +34,6 @@ const (
 	// ptc3Budget is the workflow engine's defaultRuntime, 20 s in nanoseconds (a
 	// time.Duration in its JSON config).
 	ptc3Budget = "20000000000"
-	// ptc3CancelAfter is how long into the workflow call "cancel" cancels.
-	ptc3CancelAfter = 5 * time.Second
 	// ptc3SleepMs is each member's shell sleep budget: well past the run's.
 	ptc3SleepMs = 120000
 )
@@ -56,7 +53,13 @@ func Ptc3Command(exe, pidsFile, dsh string) string {
 // persistent shell the members sleep in) plus the workflow components, the
 // engine's default budget ptc3Budget.
 func writePtc3Layer(root, proc string) (string, error) {
-	shell, err := writeTools3Layer(root, proc+".p3")
+	return writePtcLayer(root, proc, "ptc3", ptc3Budget)
+}
+
+// writePtcLayer is writePtc3Layer with the engine's default budget (a
+// time.Duration in nanoseconds) and the layer's name given.
+func writePtcLayer(root, proc, name, budget string) (string, error) {
+	shell, err := writeTools3Layer(root, proc+"."+name)
 	if err != nil {
 		return "", err
 	}
@@ -66,10 +69,10 @@ func writePtc3Layer(root, proc string) (string, error) {
 	}
 	layer := string(raw) + "- insert:\n" +
 		"    - id: subagents\n      name: subagent.manager\n" +
-		"    - id: workflow.engine\n      name: workflow.engine\n      config:\n        defaultRuntime: " + ptc3Budget + "\n" +
+		"    - id: workflow.engine\n      name: workflow.engine\n      config:\n        defaultRuntime: " + budget + "\n" +
 		"    - id: workflow.agent\n      name: workflow.agent\n" +
 		"    - id: workflow.tools\n      name: workflow.tools\n"
-	path := filepath.Join(StateDir(root), proc+".ptc3.yml")
+	path := filepath.Join(StateDir(root), proc+"."+name+".yml")
 	return path, writeFile(path, []byte(layer))
 }
 
@@ -77,16 +80,23 @@ func writePtc3Layer(root, proc string) (string, error) {
 // root's workflow call, then "Done." (the budget run; the cancelled turn asks
 // nothing more), and each member's one long sleep.
 func ptc3Replies(exe, pidsFile, dsh string) (root, member [][]any) {
+	wf, member := workflowReplies(Ptc3CallID, "ptc3", exe, pidsFile, dsh)
+	return [][]any{wf, textReply("Done.")}, member
+}
+
+// workflowReplies are the workflow call id running Ptc3Command (named name)
+// and each member's one long sleep.
+func workflowReplies(id, name, exe, pidsFile, dsh string) (wf []any, member [][]any) {
 	sleep := "sleep 600"
 	if runtime.GOOS == "windows" {
 		sleep = "Start-Sleep -Seconds 600"
 	}
-	wf := []any{map[string]any{"kind": "tool_use", "tool_use": map[string]any{"id": Ptc3CallID, "name": "workflow", "args": map[string]any{
-		"meta":   map[string]string{"name": "ptc3", "description": "two members that wait, beside a child that ignores the stop request"},
+	wf = []any{map[string]any{"kind": "tool_use", "tool_use": map[string]any{"id": id, "name": "workflow", "args": map[string]any{
+		"meta":   map[string]string{"name": name, "description": "two members that wait, beside a child that ignores the stop request"},
 		"script": Ptc3Command(exe, pidsFile, dsh), "interpreter": Tools3Shell()}}}}
 	sleeper := []any{map[string]any{"kind": "tool_use", "tool_use": map[string]any{"id": "p3-sleep", "name": Tools3Shell(),
 		"args": map[string]any{"command": sleep, "timeoutMs": ptc3SleepMs}}}}
-	return [][]any{wf, textReply("Done.")}, [][]any{sleeper}
+	return wf, [][]any{sleeper}
 }
 
 // ptc3ScriptMain is the workflow's script: it ignores the polite stop request,
@@ -139,7 +149,7 @@ func ptc3ScriptMain(args []string, stderr io.Writer) int {
 }
 
 // ptc3Call creates a session and runs the workflow turn in c.Mode: "budget"
-// waits for the turn; "cancel" cancels it ptc3CancelAfter into the call.
+// waits for the turn; "cancel" cancels it once both members are in flight.
 func (s *server) ptc3Call(ctx context.Context, c Call) ([]string, error) {
 	if s.script != Ptc3Script {
 		return nil, Refusef("driver/no-script", "proc %s was not served with --script %s", s.state.Proc, Ptc3Script)
@@ -147,7 +157,7 @@ func (s *server) ptc3Call(ctx context.Context, c Call) ([]string, error) {
 	if c.Mode != "budget" && c.Mode != "cancel" {
 		return nil, Usagef("ptc3-call --mode is budget or cancel, not %q", c.Mode)
 	}
-	return s.fixtureTurn(ctx, c.Pids, c.Mode == "cancel", ptc3CancelAfter, "Run the workflow.")
+	return s.fixtureTurn(ctx, c.Pids, c.Mode == "cancel", membersInFlight, "Run the workflow.")
 }
 
 func ptc3LogFile(root, session string) string {
@@ -207,7 +217,25 @@ func ptc3Run(root, pids, mode string, stderr io.Writer) (lines []string, err err
 	return lines, errors.Join(err, lerr)
 }
 
-// ptcLogMain is `ptc-log --home H --session S`: the log ptc3-run saved.
+// ptcLogMain is `ptc-log --home H --session S`: the log ptc3-run saved, or,
+// when no run saved one, the session's log read from the home's database
+// (PTC-4 reads it with no host running).
 func ptcLogMain(args []string, stdout, stderr io.Writer) int {
-	return savedLogMain("ptc-log", ptc3LogFile, args, stdout, stderr)
+	fs := flag.NewFlagSet("ptc-log", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	root := fs.String("home", "", "the harness home")
+	session := fs.String("session", "", "the session id")
+	if err := fs.Parse(args); err != nil || *root == "" || *session == "" || fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "usage: ptc-log --home H --session S")
+		return ExitUsage
+	}
+	abs, err := filepath.Abs(*root)
+	if err == nil {
+		err = ptcLog(abs, *session, stdout)
+	}
+	if err != nil {
+		fmt.Fprintf(stdout, "error: driver/failed: %v\n", err)
+		return ExitRefused
+	}
+	return ExitOK
 }

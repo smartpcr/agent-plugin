@@ -116,9 +116,11 @@ through the SQLite writer.
 | `tools4-second` | `--proc` | Waits (up to 30 s) until the running loop has recorded its pid, then runs a new session's turn and prints `session=`, `finish=` and `answered` |
 | `tools4-loop` | none | The looping script: records its pid under `./.t4pids`, then runs `dsh tool call read` on `./.t4target` forever, appending `limit` to `./.t4limits` on each exit 7 |
 | `serve --script ptc3` | as `serve`; excludes `--replay` | The tools3 shell layer plus the workflow components (`<proc>.ptc3.yml`, the engine's `defaultRuntime` 20 s); every approval allowed once. Replies: one `workflow` call (`p3-workflow`) whose script runs `ptc3-script`, then "Done."; each member (child-1, child-2) one long shell sleep |
-| `ptc3-run` | `--home`, `--pids`, `--mode cancel\|budget` | Starts its own `serve --script ptc3` (proc `p3`), runs the turn in a new session (cancel: cancels it 5 s into the workflow call), saves the log to `<home>.driver/ptc.<session>.log`, stops the serve and prints `session=` and `finish=` |
+| `ptc3-run` | `--home`, `--pids`, `--mode cancel\|budget` | Starts its own `serve --script ptc3` (proc `p3`), runs the turn in a new session (cancel: cancels it once the log holds both members' `workflow/member-start`, plus 2 s), saves the log to `<home>.driver/ptc.<session>.log`, stops the serve and prints `session=` and `finish=` |
 | `ptc3-script` | `--pidsfile`, `--dsh` | The workflow's script: ignores the polite stop request, records its pid under the directory `--pidsfile` names, starts `tools3-fixture` and two `dsh tool call workflow_agent` members, and waits for them |
-| `ptc-log` | `--home`, `--session` | Prints the log `ptc3-run` saved |
+| `ptc-log` | `--home`, `--session` | Prints the log `ptc3-run` saved or, when there is none, the session's log read from the home's database (no host needed) |
+| `serve --script ptc4` | as `serve`; excludes `--replay` | The `ptc3` layer with `defaultRuntime` 10 min (`<proc>.ptc4.yml`). Replies: one `workflow` call (`p4-workflow`) running `ptc3-script` and each member's long sleep; once `ptc4-call` has returned on this home (`<proc>.ptc4.ran`), only one text reply, for the resume |
+| `ptc4-call` | `--proc`, `--pids` | Starts the workflow turn in a new session and returns once both members are in flight (as `ptc3-run`'s cancel), printing `session=` and `workflow=p4-workflow`; the turn goes on until the host is killed |
 
 ## State files
 

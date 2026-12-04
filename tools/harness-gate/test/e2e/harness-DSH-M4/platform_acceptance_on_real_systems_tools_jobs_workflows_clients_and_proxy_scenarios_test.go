@@ -533,7 +533,9 @@ var tjTwins = map[string][]tjUnit{
 	"DH-E-PTC-3": {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"},
 		{pkg: "./internal/testkit/scenarios/", run: "^" + tjPtc3 + "$", tags: "scenario", inputs: tjS39Inputs,
 			want: "--- PASS: " + tjPtc3 + " "}},
-	"DH-E-PTC-4": {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
+	"DH-E-PTC-4": {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"},
+		{pkg: "./internal/testkit/scenarios/", run: "^" + tjPtc4 + "$", tags: "scenario", inputs: tjS39Inputs,
+			want: "--- PASS: " + tjPtc4 + " "}},
 	"DH-E-UICONV-4": {{pkg: "./internal/ui/interaction/", run: "^(" + tjTabs + "|" + tjSettledCard + ")$",
 		want: "--- PASS: " + tjTabs + " \n--- PASS: " + tjSettledCard + " "},
 		{pkg: "./internal/testkit/web/", run: "^" + tjTwoChrome + "$", tags: "scenario", browser: true,
@@ -558,7 +560,10 @@ const (
 	tjTools4 = "TestLoopingScriptIsBounded"
 	// tjPtc3 is DH-E-PTC-3's authored scenario test, driven by the release dsh
 	// through the scenario driver's ptc3-run.
-	tjPtc3      = "TestWorkflowCancelAndBudget"
+	tjPtc3 = "TestWorkflowCancelAndBudget"
+	// tjPtc4 is DH-E-PTC-4's authored scenario test, driven by the release dsh
+	// through the scenario driver's ptc4 script (host killed, then resumed).
+	tjPtc4      = "TestWorkflowHostKilledDuringRun"
 	tjS39Inputs = "tools/harness-gate/inputs/guarded-dh-s-39.env"
 )
 

@@ -197,6 +197,31 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			o.Route, o.Model = ReplayRoute, ReplayModel
 		}
 		handlers.Approval = allowOnce
+	case Ptc4Script:
+		if o.Replay > 0 {
+			return Usagef("serve --script and --replay exclude each other")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		replies, members, err := ptc4Replies(root, o.Proc, exe, bin)
+		if err != nil {
+			return err
+		}
+		path, err := writeReplies(root, o.Proc, replies, members...)
+		if err != nil {
+			return err
+		}
+		layer, err := writePtcLayer(root, o.Proc, "ptc4", ptc4Budget)
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--layer", path, "--layer", layer)
+		if o.Route == "" {
+			o.Route, o.Model = ReplayRoute, ReplayModel
+		}
+		handlers.Approval = allowOnce
 	case Cli3Script:
 		if o.Replay > 0 {
 			return Usagef("serve --script and --replay exclude each other")
@@ -242,7 +267,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			handlers.Approval = tools2Answerer(answer)
 		}
 	default:
-		return Usagef("serve --script knows only %s, %s, %s, %s and %s, not %q", Tools3Script, Cli3Script, Tools2Script, Tools4Script, Ptc3Script, o.Script)
+		return Usagef("serve --script knows only %s, %s, %s, %s, %s and %s, not %q", Tools3Script, Cli3Script, Tools2Script, Tools4Script, Ptc3Script, Ptc4Script, o.Script)
 	}
 	if o.Answerer != "" && o.Script != Tools2Script {
 		return Usagef("serve --answerer needs --script %s", Tools2Script)
@@ -501,6 +526,8 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 		return s.tools4Call(ctx, c)
 	case "ptc3-call":
 		return s.ptc3Call(ctx, c)
+	case "ptc4-call":
+		return s.ptc4Call(ctx, c)
 	case "tools4-second":
 		return s.tools4Second(ctx, c)
 	case "log":

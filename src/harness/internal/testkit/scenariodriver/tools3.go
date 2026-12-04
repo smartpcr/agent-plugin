@@ -118,13 +118,25 @@ func (s *server) tools3Call(ctx context.Context, c Call) ([]string, error) {
 	if c.Mode != "deadline" && c.Mode != "cancel" {
 		return nil, Usagef("tools3-call --mode is deadline or cancel, not %q", c.Mode)
 	}
-	return s.fixtureTurn(ctx, c.Pids, c.Mode == "cancel", tools3CancelAfter, "Run the fixture.")
+	return s.fixtureTurn(ctx, c.Pids, c.Mode == "cancel", sleepFor(tools3CancelAfter), "Run the fixture.")
+}
+
+// sleepFor is fixtureTurn's ready that waits d.
+func sleepFor(d time.Duration) func(context.Context, *sdk.Session) error {
+	return func(ctx context.Context, _ *sdk.Session) error {
+		select {
+		case <-time.After(d):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // fixtureTurn records pidsDir in the serve's pids file, creates a session and
-// runs one turn of text: it waits for the turn, or (cancel) cancels it after
-// into the first tool call and waits until the session is idle.
-func (s *server) fixtureTurn(ctx context.Context, pidsDir string, cancel bool, after time.Duration, text string) ([]string, error) {
+// runs one turn of text: it waits for the turn, or (cancel) cancels it once
+// ready returns after the first tool call and waits until the session is idle.
+func (s *server) fixtureTurn(ctx context.Context, pidsDir string, cancel bool, ready func(context.Context, *sdk.Session) error, text string) ([]string, error) {
 	pids, err := filepath.Abs(pidsDir)
 	if err != nil {
 		return nil, err
@@ -162,10 +174,8 @@ func (s *server) fixtureTurn(ctx context.Context, pidsDir string, cancel bool, a
 			return lines, fmt.Errorf("no tool call within %s: %w", TurnWait, ctx.Err())
 		}
 	}
-	select {
-	case <-time.After(after):
-	case <-ctx.Done():
-		return lines, ctx.Err()
+	if err := ready(ctx, ses); err != nil {
+		return lines, err
 	}
 	if err := ses.Cancel(ctx, sdk.CancelOptions{Scope: "turn"}); err != nil {
 		return lines, err
