@@ -4,9 +4,12 @@ package scenarios
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -141,32 +144,46 @@ func s39Says(rec tools3Record, words ...string) bool {
 	return true
 }
 
-// nestedCall is the part of a tool/subcall or tool/subresult payload the
-// scenarios read (tools.md DH-D-TOOLS-4).
+// nestedCall is the part of a nested call's start or result payload the scenarios
+// read: the fields of internal/tools/script.go NestedCall and NestedResult
+// (tools.md DH-D-TOOLS-4), whose parent is "parent".
 type nestedCall struct {
 	CallID   string `json:"call_id"`
-	ParentID string `json:"parent_call_id"`
+	ParentID string `json:"parent"`
 	Name     string `json:"name"`
 }
 
-// nestedPairs checks every tool/subcall of recs has its tool/subresult, both
-// parented to the shell call parent and logged before parent's tool/result, and
-// returns the subcalls' tool names in order.
+// nestedPairs fails the scenario for each problem nestedCheck finds and returns
+// the subcalls' tool names in order.
 func nestedPairs(t *testing.T, what string, recs []tools3Record, parent string) []string {
 	t.Helper()
+	names, problems := nestedCheck(recs, parent)
+	for _, p := range problems {
+		t.Errorf("%s: %s", what, p)
+	}
+	return names
+}
+
+// nestedCheck checks every tool/subcall of recs has its tool/subresult, both
+// parented to the shell call parent and logged before parent's tool/result, and
+// returns the subcalls' tool names in order with each problem found.
+func nestedCheck(recs []tools3Record, parent string) (names, problems []string) {
+	bad := func(f string, a ...any) { problems = append(problems, fmt.Sprintf(f, a...)) }
 	open := map[string]string{}
-	var names []string
 	ended := false
 	for _, r := range recs {
 		switch r.Type {
 		case "tool/subcall", "tool/subresult":
 			var p nestedCall
-			s39Decode(t, r, &p)
+			if err := json.Unmarshal([]byte(r.Payload), &p); err != nil {
+				bad("decoding the %s payload at seq %d: %v", r.Type, r.Seq, err)
+				continue
+			}
 			if p.ParentID != parent {
-				t.Errorf("%s: %s at seq %d is parented to %q, not the shell call %q", what, r.Type, r.Seq, p.ParentID, parent)
+				bad("%s at seq %d is parented to %q, not the shell call %q", r.Type, r.Seq, p.ParentID, parent)
 			}
 			if ended {
-				t.Errorf("%s: %s at seq %d comes after the shell call's result", what, r.Type, r.Seq)
+				bad("%s at seq %d comes after the shell call's result", r.Type, r.Seq)
 			}
 			if r.Type == "tool/subcall" {
 				open[p.CallID] = p.Name
@@ -174,18 +191,22 @@ func nestedPairs(t *testing.T, what string, recs []tools3Record, parent string) 
 			} else if _, ok := open[p.CallID]; ok {
 				delete(open, p.CallID)
 			} else {
-				t.Errorf("%s: tool/subresult at seq %d has no tool/subcall", what, r.Seq)
+				bad("tool/subresult at seq %d has no tool/subcall", r.Seq)
 			}
 		case "tool/result":
 			var p tools3ResultPayload
-			s39Decode(t, r, &p)
+			if err := json.Unmarshal([]byte(r.Payload), &p); err != nil {
+				bad("decoding the tool/result payload at seq %d: %v", r.Seq, err)
+				continue
+			}
 			ended = ended || p.CallID == parent
 		}
 	}
-	for id, name := range open {
-		t.Errorf("%s: tool/subcall %s (%s) has no tool/subresult", what, id, name)
+	ids := slices.Sorted(maps.Keys(open))
+	for _, id := range ids {
+		bad("tool/subcall %s (%s) has no tool/subresult", id, open[id])
 	}
-	return names
+	return names, problems
 }
 
 // TestSandboxedScriptCannotSkipNestedApproval: a sandboxed script calls a tool

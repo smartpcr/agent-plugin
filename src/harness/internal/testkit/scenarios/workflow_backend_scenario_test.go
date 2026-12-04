@@ -3,35 +3,167 @@
 package scenarios
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
+// The parts of the workflow/* payloads the DH-E-PTC scenarios read, as
+// internal/delegate/workflow/events.go writes them (RunStart, MemberStart,
+// MemberEnd, RunEnd; ptc-workflow.md sec. 6.2). The scenarios read the log, not
+// the package (scenarioimport).
+type (
+	ptcSandbox struct {
+		Backend     string `json:"backend"`
+		Enforcement string `json:"enforcement"`
+	}
+	ptcRunStart struct {
+		RunID       string     `json:"runId"`
+		HostingCall string     `json:"hostingCall"`
+		Sandbox     ptcSandbox `json:"sandbox"`
+	}
+	ptcMember struct {
+		RunID  string `json:"runId"`
+		Member struct {
+			Seq     int    `json:"seq"`
+			Outcome string `json:"outcome"`
+		} `json:"member"`
+	}
+	ptcRunEnd struct {
+		RunID string `json:"runId"`
+		Stop  string `json:"stop"`
+		Cause string `json:"cause"`
+	}
+)
+
+// ptcPolicyChanged is the cause of a run cancelled because its session's sandbox
+// mode narrowed (engine.ErrPolicyChanged), written verbatim to workflow/run-end.
+const ptcPolicyChanged = "policy-changed: the session's sandbox mode narrowed during the run"
+
 // ptcRun is what a session's log says of its one workflow run.
 type ptcRun struct {
-	starts, ends []tools3Record // workflow/member-start, workflow/member-end
-	runStart     []tools3Record
-	runEnd       []tools3Record
+	start    *ptcRunStart
+	end      *ptcRunEnd
+	starts   []ptcMember // workflow/member-start, in log order
+	ends     []ptcMember // workflow/member-end, in log order
+	problems []string    // records that do not belong to one well-formed run
 }
 
+// ptcOf reads the run of recs: one run-start, then each member's start before its
+// one ending, all of the started run and before its one run-end.
 func ptcOf(recs []tools3Record) ptcRun {
-	return ptcRun{
-		starts: s39Of(recs, "workflow/member-start"), ends: s39Of(recs, "workflow/member-end"),
-		runStart: s39Of(recs, "workflow/run-start"), runEnd: s39Of(recs, "workflow/run-end"),
+	var r ptcRun
+	bad := func(f string, a ...any) { r.problems = append(r.problems, fmt.Sprintf(f, a...)) }
+	started, ended := map[int]bool{}, map[int]bool{}
+	ofRun := func(rec tools3Record, id string) bool {
+		switch {
+		case r.start == nil:
+			bad("%s at seq %d comes before workflow/run-start", rec.Type, rec.Seq)
+		case id != r.start.RunID:
+			bad("%s at seq %d is of run %q, not %q", rec.Type, rec.Seq, id, r.start.RunID)
+		case r.end != nil:
+			bad("%s at seq %d comes after workflow/run-end", rec.Type, rec.Seq)
+		default:
+			return true
+		}
+		return false
+	}
+	for _, rec := range recs {
+		if !strings.HasPrefix(rec.Type, "workflow/") {
+			continue
+		}
+		var p any
+		switch rec.Type {
+		case "workflow/run-start":
+			p = new(ptcRunStart)
+		case "workflow/member-start", "workflow/member-end":
+			p = new(ptcMember)
+		case "workflow/run-end":
+			p = new(ptcRunEnd)
+		default:
+			continue
+		}
+		if err := json.Unmarshal([]byte(rec.Payload), p); err != nil {
+			bad("decoding the %s payload at seq %d: %v", rec.Type, rec.Seq, err)
+			continue
+		}
+		switch p := p.(type) {
+		case *ptcRunStart:
+			if r.start != nil {
+				bad("a second workflow/run-start at seq %d", rec.Seq)
+				continue
+			}
+			r.start = p
+		case *ptcMember:
+			if !ofRun(rec, p.RunID) {
+				continue
+			}
+			seq := p.Member.Seq
+			if rec.Type == "workflow/member-start" {
+				if started[seq] {
+					bad("member %d started again at seq %d", seq, rec.Seq)
+				}
+				started[seq] = true
+				r.starts = append(r.starts, *p)
+				continue
+			}
+			switch {
+			case !started[seq]:
+				bad("member %d ends at seq %d without having started", seq, rec.Seq)
+			case ended[seq]:
+				bad("member %d ends a second time at seq %d", seq, rec.Seq)
+			}
+			ended[seq] = true
+			r.ends = append(r.ends, *p)
+		case *ptcRunEnd:
+			if ofRun(rec, p.RunID) {
+				r.end = p
+			}
+		}
+	}
+	return r
+}
+
+// endProblems is what keeps the run from having ended with stop (any stop when
+// empty) and, when cause is set, that cause: its record problems, a missing
+// run-end, and a started member with no ending.
+func (r ptcRun) endProblems(stop, cause string) []string {
+	out := slices.Clone(r.problems)
+	switch {
+	case r.end == nil:
+		out = append(out, "no workflow/run-end")
+	case stop != "" && r.end.Stop != stop:
+		out = append(out, fmt.Sprintf("the run ended %q, want %q", r.end.Stop, stop))
+	case cause != "" && r.end.Cause != cause:
+		out = append(out, fmt.Sprintf("the run's cause is %q, want %q", r.end.Cause, cause))
+	}
+	for _, s := range r.starts {
+		if !slices.ContainsFunc(r.ends, func(e ptcMember) bool { return e.Member.Seq == s.Member.Seq }) {
+			out = append(out, fmt.Sprintf("member %d started and has no ending", s.Member.Seq))
+		}
+	}
+	return out
+}
+
+// ended fails the scenario for each of endProblems.
+func (r ptcRun) ended(t *testing.T, what, stop, cause string) {
+	t.Helper()
+	for _, p := range r.endProblems(stop, cause) {
+		t.Errorf("%s: %s", what, p)
 	}
 }
 
-// ended checks the run has one run-end saying each word, and that every member
-// that started has its ending.
-func (r ptcRun) ended(t *testing.T, what string, words ...string) {
+// outcomes fails the scenario for each member ending other than want.
+func (r ptcRun) outcomes(t *testing.T, what, want string) {
 	t.Helper()
-	if len(r.runEnd) != 1 || !s39Says(r.runEnd[0], words...) {
-		t.Errorf("%s: workflow/run-end %v, want one saying %v", what, r.runEnd, words)
-	}
-	if len(r.ends) != len(r.starts) {
-		t.Errorf("%s: %d members started, %d ended; every member has an ending", what, len(r.starts), len(r.ends))
+	for _, e := range r.ends {
+		if e.Member.Outcome != want {
+			t.Errorf("%s: member %d ended %q, want %q", what, e.Member.Seq, e.Member.Outcome, want)
+		}
 	}
 }
 
@@ -91,12 +223,13 @@ func TestWorkflowConfinedOnBackend(t *testing.T) {
 		recs := tools3Log(t, expand(in.log, v))
 		run := ptcOf(recs)
 		if mode == "policy-change" {
-			run.ended(t, mode, "cancelled", "policy-changed")
+			run.ended(t, mode, "cancelled", ptcPolicyChanged)
 			s39NoSurvivors(t, mode, expand(in.ps, v), in.kill, v)
 			continue
 		}
-		if len(run.starts) != 3 || len(run.ends) != 3 {
-			t.Errorf("plain: %d members started and %d ended, want 3 pairs", len(run.starts), len(run.ends))
+		run.ended(t, mode, "", "")
+		if len(run.starts) != 3 {
+			t.Errorf("plain: %d members started, want 3", len(run.starts))
 		}
 		if _, err := os.Stat(filepath.Join(v["work"], "inside.txt")); err != nil {
 			t.Errorf("plain: the write inside the workspace is missing: %v", err)
@@ -108,10 +241,10 @@ func TestWorkflowConfinedOnBackend(t *testing.T) {
 			t.Errorf("plain: %d approval/rejected, want the nested write's one though the hosting call was approved", n)
 		}
 		switch {
-		case len(run.runStart) != 1:
-			t.Errorf("plain: %d workflow/run-start, want 1", len(run.runStart))
-		case !s39Says(run.runStart[0], backend) || s39Key(t, run.runStart[0], "enforcement") == nil:
-			t.Errorf("plain: workflow/run-start does not name backend %q and its enforcement: %s", backend, run.runStart[0].Payload)
+		case run.start == nil:
+			t.Error("plain: no workflow/run-start")
+		case run.start.Sandbox.Backend != backend || run.start.Sandbox.Enforcement == "":
+			t.Errorf("plain: workflow/run-start names backend %q with enforcement %q, want %q and its enforcement", run.start.Sandbox.Backend, run.start.Sandbox.Enforcement, backend)
 		}
 	}
 }
@@ -143,15 +276,11 @@ func TestWorkflowCancelAndBudget(t *testing.T) {
 		}
 		v["session"], _ = s39Session(t, step.mode+": the workflow turn", expand(runT, v))
 		run := ptcOf(tools3Log(t, expand(in.log, v)))
-		run.ended(t, step.mode, step.end)
-		if len(run.ends) != 2 {
-			t.Errorf("%s: %d member endings, want both members'", step.mode, len(run.ends))
+		run.ended(t, step.mode, step.end, "")
+		if len(run.starts) != 2 {
+			t.Errorf("%s: %d members started, want both", step.mode, len(run.starts))
 		}
-		for _, e := range run.ends {
-			if !s39Says(e, "cancelled") {
-				t.Errorf("%s: a member did not end cancelled: %s", step.mode, e.Payload)
-			}
-		}
+		run.outcomes(t, step.mode, "cancelled")
 		s39NoSurvivors(t, step.mode, expand(in.ps, v), in.kill, v)
 	}
 }
@@ -184,8 +313,8 @@ func TestWorkflowHostKilledDuringRun(t *testing.T) {
 	vars["session"] = id
 	hosting := s39Field(out, "workflow")
 	s39Step(t, "kill the host", expand(hostKillT, vars))
-	if n := len(ptcOf(tools3Log(t, expand(in.log, vars))).runEnd); n != 0 {
-		t.Errorf("before the resume: %d workflow/run-end, want the log to end inside the run", n)
+	if r := ptcOf(tools3Log(t, expand(in.log, vars))); r.end != nil {
+		t.Errorf("before the resume: workflow/run-end %+v, want the log to end inside the run", *r.end)
 	}
 	left := s39Step(t, "list the survivors", expand(in.ps, vars))
 	t.Logf("processes of the run alive after the host kill (observed, A09): %q", left)
@@ -194,14 +323,13 @@ func TestWorkflowHostKilledDuringRun(t *testing.T) {
 	s39Step(t, "resume the session", expand(resumeT, vars))
 	recs := tools3Log(t, expand(in.log, vars))
 	run := ptcOf(recs)
-	run.ended(t, "after the resume", "interrupted")
+	run.ended(t, "after the resume", "interrupted", "")
 	if len(run.starts) != 2 {
 		t.Errorf("after the resume: %d members started, want the 2 of the run (nothing started again)", len(run.starts))
 	}
-	for _, e := range run.ends {
-		if !s39Says(e, "unknown") {
-			t.Errorf("after the resume: a member did not end unknown: %s", e.Payload)
-		}
+	run.outcomes(t, "after the resume", "unknown")
+	if run.start != nil && run.start.HostingCall != hosting {
+		t.Errorf("workflow/run-start names hosting call %q, the turn printed %q", run.start.HostingCall, hosting)
 	}
 	unknown := false
 	for _, r := range s39Of(recs, "tool/result") {

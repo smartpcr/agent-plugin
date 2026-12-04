@@ -130,17 +130,24 @@ DH-S-32 are not closed (see "Entry confirmation"). The 28 Linux and Windows rows
 | 39.10 | DH-E-PTC-2, -3, -4 | `testkit/scenarios/workflow_backend_scenario_test.go` | none | ssh-scratch-account (PTC-2) |
 | 39.11 | DH-E-UICONV-4 | `testkit/scenarios/uiconv_approval_scenario_test.go` | none | chromium (two instances) |
 | 39.12 | DH-E-SDK-2 | `testkit/scenarios/sdk_client_loss_scenario_test.go` | none | - |
-| 39.13 | DH-E-BOOT-4 | none yet (index: authored DH-S-39) | none | - |
+| 39.13 | DH-E-BOOT-4 | `testkit/scenarios/boot_watchdog_scenario_test.go` | none | - |
 | 39.14 | DH-E-BUNDLE-5 | `testkit/scenarios/bundle_profiles_scenario_test.go` | owner-runtime-key | tls-proxy |
 | 39.15 | DH-E-UTIL-1 | `testkit/scenarios/egress_proxy_scenario_test.go` | owner-runtime-key | tls-proxy |
 
 **39.14 and the enabling table.** `acp` and `sdk-minimal` are gated on DH-E-BUNDLE-5 (`profile.Gate`);
-the scenario runs them through the Stage 6.8 acceptance-candidate path: the runner's ledger names the
-run, `DSH_ACCEPTANCE_RUN` carries its id and its scratch home is the launch's home, so the boot reads
-`acceptance-candidate` and never writes the table; `TestGatedProfilesSendOnlyModelRequests` looks the run
-up in the ledger (`profile.ReadLedger`), refuses one that is not DH-S-39's, launches both profiles on its
-home and asserts each reports `acceptance-candidate`, the proxy log holds model requests only, and
-`sdk-minimal` offers exactly the persistent shell and `read_image` and refuses the outside write. The three profile rows of
+the scenario runs them through the Stage 6.8 acceptance-candidate path. `harness-gate acceptance --stage
+DH-S-39` opens the candidate run itself (`tools/harness-gate/candidate`, `withCandidate` in `s32run.go`):
+before the scenarios start it appends `{run, stage, home}` to `<user cache dir>/dsh/acceptance/runs.jsonl`
+with a fresh scratch home and sets `DSH_ACCEPTANCE_RUN` (the `--run` id, else the evidence file's name) in
+the scenarios' environment; after them it removes its own line and the home, keeping every other line. A
+taken id or a ledger it cannot write starts no scenario. The boot therefore reads `acceptance-candidate`
+and never writes the table. `TestGatedProfilesSendOnlyModelRequests` reads that ledger as a file
+(scenarioimport: no product import), refuses a run that is not DH-S-39's, launches both profiles on its
+home and asserts each reports `acceptance-candidate`; every proxy-log line during each profile's run names
+exactly a model host (parsed by `egressHost`, compared whole by `egressAllowed`, so a model host in a path,
+query, user part or longer host name fails); `sdk-minimal` offers exactly the persistent shell and
+`read_image`; and the outside write was attempted and refused (`outside=` non-zero) with no file left (a
+stat error other than not-found fails). The three profile rows of
 [enabling-table.md](enabling-table.md) are regenerated from this record's two DH-E-BUNDLE-5 rows
 (`closure.S39ProfileStates`, `closure.RegenerateProfiles`): a platform is enabled only by one `pass` row
 with its commit, `owner-runtime-key` in its Environment cell and its run record in Artifacts (the
@@ -285,9 +292,9 @@ None: nothing ran.
 - The operator-owned E1 and E3..E7 values in the inventory, and the lab runner labels.
 - The `dsh-m4-acceptance` environment variables for the TEC-3 endpoints (operator).
 - Human review of the keychain and TLS-trust probes (`acceptance/dhs39probe.go`).
-- Stage 7.3: DH-E-BOOT-4 (39.13) has no scenario test yet; the runner's preflight would refuse its rows
-  even past the entry. The other eight scenarios of 7.3 are authored (table above) and take their
-  machine-specific commands as `DSH_SCENARIO_*` inputs, which the lab runners must supply.
+- Stage 7.3: all nine scenarios of 7.3 are authored (table above) and take their machine-specific
+  commands as `DSH_SCENARIO_*` inputs, which the lab runners must supply; their log checks are pinned by
+  fixtures over the product's payload shapes (`testkit/scenarios/s39_checks_test.go`).
 - Stage 7.3: the DH-S-36 record's table parse error (line 23) stops the entry gate before it reads any
   state; it is DH-S-36's to fix.
 - `main` at `3285f66`: the `tools/harness-gate` root and `acceptance` test packages do not build

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/candidate"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
@@ -183,7 +184,41 @@ func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 	record := append([]string{"acceptance"}, args...)
-	return cfg.runS32(ctx, evidence, commit, record, lane, r, rows, logs, runner.host, stdout, stderr)
+	host := runner.host
+	if stage == acceptance.S39Stage {
+		// DH-E-BUNDLE-5 launches the gated profiles as candidates of this run
+		// (impl.md 39.14); without --run the record's name is the run's ID.
+		if runID = strings.TrimSpace(runID); runID == "" {
+			runID = strings.TrimSuffix(filepath.Base(evidence), filepath.Ext(evidence))
+		}
+		host.run = withCandidate(host.run, candidate.Ledger, stage, runID)
+	}
+	return cfg.runS32(ctx, evidence, commit, record, lane, r, rows, logs, host, stdout, stderr)
+}
+
+// withCandidate runs next inside an open acceptance-candidate run (candidate.Within)
+// of stage named run: the scenarios see DSH_ACCEPTANCE_RUN, and the run's ledger
+// line and scratch home are removed after them. A run that cannot be opened starts
+// no scenario.
+func withCandidate(next func(context.Context, *Config, io.Writer, acceptance.Route, []string) error, ledger func() (string, error), stage, run string) func(context.Context, *Config, io.Writer, acceptance.Route, []string) error {
+	return func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
+		path, err := ledger()
+		opened := false
+		if err == nil {
+			err = candidate.Within(path, stage, run, func(r *candidate.Run, env string) error {
+				opened = true
+				fmt.Fprintf(w, "scenarios: acceptance-candidate run %s of %s on scratch home %s (ledger %s)\n", r.Run, stage, r.Home, path)
+				rc := *c
+				rc.Environ = setEnv(c.Environ, env)
+				return next(ctx, &rc, w, route, ids)
+			})
+		}
+		if !opened {
+			return fmt.Errorf("no scenario is started: %w", err)
+		}
+		fmt.Fprintf(w, "scenarios: acceptance-candidate run %s closed\n", run)
+		return err
+	}
 }
 
 // runS32 writes the evidence record of the run. After the gates, whatever they
