@@ -333,7 +333,7 @@ func (c *Channel) send(batch []queued) {
 		payload = z.Bytes()
 	}
 	out.Status, out.Rejected = c.post(payload)
-	// The collector's count is untrusted; never let it exceed the batch.
+	// The collector's count is untrusted; it cannot reject more than we sent.
 	out.Rejected = min(out.Rejected, out.Records)
 	c.finish(out)
 }
@@ -401,8 +401,7 @@ func (c *Channel) post(payload []byte) (Status, int) {
 				return Failed, 0
 			}
 			if after, ok := retryAfter(resp.Header.Get("Retry-After"), time.Now()); ok {
-				// Retry-After may lengthen the wait but never shorten it below
-				// our own backoff; "0" or a past date must not cause a tight loop.
+				// Never retry faster than our own backoff, even on Retry-After: 0.
 				wait = max(after, backoff)
 			}
 			c.log.Warn("otlplog: collector busy, retrying", "status", code)
