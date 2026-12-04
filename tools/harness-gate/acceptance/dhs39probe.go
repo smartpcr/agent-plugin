@@ -364,38 +364,69 @@ func (p S39Probe) acpClient(ctx context.Context) error {
 // keychain writes, reads and deletes a probe item in the lane user's keychain:
 // Windows Credential Manager through cmdkey, the Secret Service through
 // secret-tool (which needs a session bus under WSL).
+//
+// The delete runs whenever the write succeeded, so a failed read-back does not
+// leave the probe item behind.
 func (p S39Probe) keychain(ctx context.Context) error {
-	type step struct {
-		what  string
-		argv  []string
-		stdin string
-		want  string
-	}
-	steps := []step{
-		{"write", []string{"secret-tool", "store", "--label=" + keychainProbe, "service", keychainProbe}, keychainProbe, ""},
-		{"read", []string{"secret-tool", "lookup", "service", keychainProbe}, "", keychainProbe},
-		{"delete", []string{"secret-tool", "clear", "service", keychainProbe}, "", ""},
-	}
+	write := []string{"secret-tool", "store", "--label=" + keychainProbe, "service", keychainProbe}
+	writeStdin := keychainProbe
+	read := []string{"secret-tool", "lookup", "service", keychainProbe}
+	readBack := func(out string) bool { return strings.Contains(out, keychainProbe) }
+	del := []string{"secret-tool", "clear", "service", keychainProbe}
 	if p.GOOS == "windows" {
-		steps = []step{
-			{"write", []string{"cmdkey", "/generic:" + keychainProbe, "/user:dsh", "/pass:" + keychainProbe}, "", ""},
-			{"read", []string{"cmdkey", "/list:" + keychainProbe}, "", keychainProbe},
-			{"delete", []string{"cmdkey", "/delete:" + keychainProbe}, "", ""},
-		}
+		write = []string{"cmdkey", "/generic:" + keychainProbe, "/user:dsh", "/pass:" + keychainProbe}
+		writeStdin = ""
+		read = []string{"cmdkey", "/list:" + keychainProbe}
+		readBack = cmdkeyListed
+		del = []string{"cmdkey", "/delete:" + keychainProbe}
 	}
-	if _, err := p.LookPath(steps[0].argv[0]); err != nil {
-		return fmt.Errorf("%s is not on PATH, so the keychain probe item cannot be written", steps[0].argv[0])
+	if _, err := p.LookPath(write[0]); err != nil {
+		return fmt.Errorf("%s is not on PATH, so the keychain probe item cannot be written", write[0])
 	}
-	for _, s := range steps {
-		out, code, err := p.Exchange(ctx, s.argv, []byte(s.stdin))
+	run := func(what string, argv []string, stdin string) ([]byte, error) {
+		out, code, err := p.Exchange(ctx, argv, []byte(stdin))
 		if err != nil || code != 0 {
-			return fmt.Errorf("the keychain probe item could not %s (%s exited %d: %v)", s.what, s.argv[0], code, err)
+			return out, fmt.Errorf("the keychain probe item could not %s (%s exited %d: %v)", what, argv[0], code, err)
 		}
-		if s.want != "" && !strings.Contains(string(out), s.want) {
-			return fmt.Errorf("the keychain probe item read back other than written (%s)", s.argv[0])
+		return out, nil
+	}
+	if _, err := run("write", write, writeStdin); err != nil {
+		return err
+	}
+	out, readErr := run("read", read, "")
+	if readErr == nil && !readBack(string(out)) {
+		readErr = fmt.Errorf("the keychain probe item read back other than written (%s)", read[0])
+	}
+	_, delErr := run("delete", del, "")
+	if readErr != nil {
+		if delErr != nil {
+			return fmt.Errorf("%v; cleanup: %v", readErr, delErr)
+		}
+		return readErr
+	}
+	return delErr
+}
+
+// cmdkeyListed reports whether `cmdkey /list:<probe>` output shows the stored
+// probe entry. cmdkey exits 0 and echoes the probe name in its header even when
+// nothing matches (printing "* NONE *"), so the header alone proves nothing: the
+// entry's own "Target: LegacyGeneric:target=<probe>" and "User: dsh" lines must
+// be present.
+func cmdkeyListed(out string) bool {
+	if strings.Contains(out, "* NONE *") {
+		return false
+	}
+	var target, user bool
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasSuffix(line, "target="+keychainProbe) {
+			target = true
+		}
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "User:" && f[1] == "dsh" {
+			user = true
 		}
 	}
-	return nil
+	return target && user
 }
 
 // collector posts an empty OTLP/HTTP logs batch to OTLPCollectorEnv and needs 2xx.
