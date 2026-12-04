@@ -1,0 +1,147 @@
+// <dsh-terminal>, the terminal side tab's framed island (DH-D-UISIDE-7,
+// ui-sidebar-workspace.md §6.2 "Terminal"). It runs in its own frame, whose
+// policy alone admits xterm's inline styles. Its initialization (data-init,
+// from the frame loader) carries the socket path of A19's terminal.attach and
+// the translated labels. The socket sends the screen snapshot first, then the
+// output; this island sends input (byte 0, then the bytes typed) and its size
+// (byte 1, then columns and rows as big-endian uint16). The latest attachment
+// owns input, so "Take control" attaches again. An unexpected close shows
+// "disconnected" and reattaches with growing delays; the next snapshot redraws
+// the screen. Keys pressed while disconnected are dropped.
+import { Terminal } from '__XTERM__';
+import { FitAddon } from '__FIT__';
+
+const delays = [250, 500, 1000, 2000, 4000, 8000];
+const encoder = new TextEncoder();
+
+export default class DshTerminal extends HTMLElement {
+  connectedCallback() {
+    if (this.term) {
+      return;
+    }
+    let init = {};
+    try {
+      init = JSON.parse(this.dataset.init || '{}') || {};
+    } catch {
+      init = {};
+    }
+    const data = init.data || {};
+    this.socketPath = data.socket || '';
+    this.labels = data.labels || {};
+    this.tries = 0;
+    document.documentElement.style.height = '100%';
+    document.body.style.cssText = 'margin:0;height:100%';
+    this.style.cssText = 'display:flex;flex-direction:column;height:100%';
+    this.replaceChildren();
+    const bar = document.createElement('div');
+    bar.className = 'term-bar';
+    this.status = document.createElement('span');
+    this.status.className = 'term-status';
+    this.status.setAttribute('role', 'status');
+    this.control = document.createElement('button');
+    this.control.type = 'button';
+    this.control.className = 'term-control';
+    this.control.textContent = this.labels.control || 'Take control';
+    this.control.addEventListener('click', () => this.connect());
+    bar.append(this.status, this.control);
+    this.screen = document.createElement('div');
+    this.screen.className = 'term-screen';
+    this.screen.style.cssText = 'flex:1;min-height:0';
+    this.append(bar, this.screen);
+    this.term = new Terminal({ scrollback: 1000 });
+    this.fit = new FitAddon();
+    this.term.loadAddon(this.fit);
+    this.term.open(this.screen);
+    this.term.onData((s) => this.send(0, encoder.encode(s)));
+    this.term.onResize(() => this.sendSize());
+    this.sizer = new ResizeObserver(() => this.refit());
+    this.sizer.observe(this.screen);
+    this.connect();
+  }
+
+  disconnectedCallback() {
+    clearTimeout(this.retry);
+    if (this.sizer) {
+      this.sizer.disconnect();
+    }
+    this.drop();
+  }
+
+  drop() {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onclose = null;
+      ws.close();
+    }
+  }
+
+  send(kind, bytes) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const p = new Uint8Array(bytes.length + 1);
+    p[0] = kind;
+    p.set(bytes, 1);
+    this.ws.send(p);
+  }
+
+  refit() {
+    if (this.screen.clientWidth === 0 || this.screen.clientHeight === 0) {
+      return; // hidden: keep the host's size
+    }
+    try {
+      this.fit.fit();
+    } catch {
+      // not laid out yet
+    }
+  }
+
+  sendSize() {
+    const b = new Uint8Array(4);
+    const v = new DataView(b.buffer);
+    v.setUint16(0, Math.max(1, Math.min(this.term.cols, 65535)));
+    v.setUint16(2, Math.max(1, Math.min(this.term.rows, 65535)));
+    this.send(1, b);
+  }
+
+  show(state) {
+    this.dataset.state = state;
+    this.status.textContent = state === 'connected' ? '' : (this.labels[state] || state);
+  }
+
+  connect() {
+    clearTimeout(this.retry);
+    this.drop();
+    if (!this.socketPath) {
+      this.show('ended');
+      return;
+    }
+    const u = new URL(this.socketPath, location.href);
+    u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(u);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    ws.onopen = () => {
+      this.tries = 0;
+      // The snapshot that follows is the whole screen.
+      this.term.reset();
+      this.show('connected');
+      this.refit();
+      this.sendSize();
+    };
+    ws.onmessage = (e) => this.term.write(new Uint8Array(e.data));
+    ws.onclose = (e) => {
+      if (this.ws !== ws) {
+        return;
+      }
+      this.ws = null;
+      if (e.code === 1000) {
+        this.show('ended');
+        return;
+      }
+      this.show('disconnected');
+      this.retry = setTimeout(() => this.connect(), delays[Math.min(this.tries++, delays.length - 1)]);
+    };
+  }
+}

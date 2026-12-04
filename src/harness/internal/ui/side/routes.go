@@ -36,6 +36,9 @@ type Surface struct {
 
 func sessionPath(sid string) string { return "/sessions/" + url.PathEscape(sid) }
 
+// OpenPath is where side.open posts for session sid.
+func OpenPath(sid string) string { return sessionPath(sid) + "/side/tabs" }
+
 // Href is the session page with tab id selected in the side panel.
 func Href(sid, id string) string {
 	if id == "" {
@@ -55,7 +58,12 @@ type panelData struct {
 	Tabs        []tabLink
 	Body        ui.SafeHTML
 	Empty, Gone bool
+	News        []newForm
+	Token       string
 }
+
+// newForm is a kind's "new" button: a post to Action.
+type newForm struct{ Action, Label string }
 
 type fileBody struct{ Src, Name string }
 
@@ -66,7 +74,9 @@ var (
 			`<li class="side-tab" data-tab="{{.ID}}"><a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>` +
 			`<a class="side-popout" href="{{.Pop}}" target="_blank" rel="noopener" aria-label="{{template "kit/text" .PopLabel}}">&#8599;</a>` +
 			`<button type="button" class="side-close" hx-delete="{{.Close}}" aria-label="{{template "kit/text" .CloseLabel}}">&#215;</button></li>` +
-			`{{end}}</ul></nav>{{end}}<div class="side-body" id="side-body">` +
+			`{{end}}</ul></nav>{{end}}` +
+			`{{range .News}}<form class="side-new" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{$.Token}}"><button type="submit">{{.Label}}</button></form>{{end}}` +
+			`<div class="side-body" id="side-body">` +
 			`{{if .Empty}}<p class="side-empty">{{t "side.empty"}}</p>{{else if .Gone}}<p class="side-gone">{{t "side.gone"}}</p>{{else}}{{.Body.HTML}}{{end}}` +
 			`</div></div>{{end}}` +
 			`{{define "side/file"}}<div class="side-file" hx-get="{{.Src}}" hx-trigger="load" hx-swap="innerHTML"><a href="{{.Src}}">{{.Name}}</a></div>{{end}}` +
@@ -114,13 +124,19 @@ func (s Surface) Panel(ctx context.Context, rq ui.Req, sid, id string) (ui.SafeH
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
-	d := panelData{Session: sid, Empty: len(st.Tabs) == 0}
+	d := panelData{Session: sid, Empty: len(st.Tabs) == 0, Token: rq.FormToken}
+	for _, k := range s.Kinds.All() {
+		if k.New != nil {
+			d.News = append(d.News, newForm{Action: k.New(sid), Label: rq.T(k.NewLabel)})
+		}
+	}
 	for _, t := range st.Tabs {
 		label := t.Addr
-		if label != "" {
+		if k, ok := s.Kinds.Kind(t.Kind); ok && !k.Fallback {
+			_, id, _ := strings.Cut(t.Addr, ":")
+			label = strings.TrimSpace(rq.T(k.Title) + " " + id)
+		} else if label != "" {
 			label = path.Base(label)
-		} else if k, ok := s.Kinds.Kind(t.Kind); ok {
-			label = rq.T(k.Title)
 		} else {
 			label = t.Kind
 		}
@@ -259,6 +275,13 @@ func (s Surface) close(rq *web.Request) web.Response {
 	before, err := s.Tabs.Get(rq.Context(), rq.Principal(), session.ID(sid))
 	if err != nil {
 		return s.fail(rq, err)
+	}
+	if t, ok := before.Tab(id); ok {
+		if k, ok := s.Kinds.Kind(t.Kind); ok && k.Close != nil {
+			if err := k.Close(rq.Context(), rq.Principal(), session.ID(sid), t.Addr); err != nil {
+				return s.fail(rq, err)
+			}
+		}
 	}
 	left, found, err := s.Tabs.Close(rq.Context(), rq.Principal(), session.ID(sid), id)
 	if err != nil {

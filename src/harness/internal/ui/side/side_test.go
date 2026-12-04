@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
 )
@@ -248,13 +250,25 @@ func TestSurfaceRoutesAndAside(t *testing.T) {
 		t.Errorf("open on an unknown session answered %d", rec.Code)
 	}
 
-	reg, err := side.Key.Get(root)
+	sf, err := side.Key.Get(root)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var closed []string
+	failClose := true
 	g, err := root.Apply("notes", func(c *cordis.Context) error {
-		return reg.Register(c, side.Kind{Name: "note", Claim: func(a string) bool { return strings.HasPrefix(a, "note:") },
-			Body: func(context.Context, ui.Req, session.ID, string) (ui.SafeHTML, error) { return ui.SafeHTML{}, nil }})
+		return sf.Kinds.Register(c, side.Kind{Name: "note", Title: msg.SideKindFile, Claim: func(a string) bool { return strings.HasPrefix(a, "note:") },
+			Body:     func(context.Context, ui.Req, session.ID, string) (ui.SafeHTML, error) { return ui.SafeHTML{}, nil },
+			New:      func(sid string) string { return "/sessions/" + sid + "/notes/new" },
+			NewLabel: msg.SideTitle,
+			Close: func(_ context.Context, who access.Principal, sid session.ID, addr string) error {
+				if failClose {
+					failClose = false
+					return errors.New("cleanup failed")
+				}
+				closed = append(closed, string(sid)+"/"+addr+"/"+who.ID)
+				return nil
+			}})
 	})
 	if err == nil {
 		err = g.Wait()
@@ -262,11 +276,26 @@ func TestSurfaceRoutesAndAside(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if rec := open("note:6", ""); rec.Header().Get("Location") != "/sessions/s1?side=t3" {
+		t.Fatalf("open a note: %d %v", rec.Code, rec.Header())
+	}
+	body = aside(rq, "t3")
+	for _, want := range []string{`aria-current="page">File 6</a>`, `<form class="side-new" method="post" action="/sessions/s1/notes/new"><input type="hidden" name="_token" value=""><button type="submit">Side panel</button></form>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("#aside for a note lacks %q:\n%s", want, body)
+		}
+	}
+	if rec := do(http.MethodDelete, "/sessions/s1/side/tabs/t3", nil); rec.Code != http.StatusInternalServerError || !strings.Contains(aside(rq, "t3"), `data-tab="t3"`) {
+		t.Errorf("a failed kind close answered %d and did not keep the tab", rec.Code)
+	}
+	if rec := do(http.MethodDelete, "/sessions/s1/side/tabs/t3", nil); rec.Code != http.StatusSeeOther || !slices.Equal(closed, []string{"s1/note:6/" + owner.ID}) {
+		t.Errorf("the retried close answered %d, kind closed %q", rec.Code, closed)
+	}
 	if rec := open("note:7", ""); rec.Header().Get("Location") != "/sessions/s1?side=t3" {
 		t.Fatalf("open a note: %d %v", rec.Code, rec.Header())
 	}
 	g.Dispose()
-	if body := aside(rq, "t3"); !strings.Contains(body, "This tab has been closed.") || !strings.Contains(body, ">note:7<") {
+	if body := aside(rq, "t3"); !strings.Contains(body, "This tab has been closed.") || !strings.Contains(body, ">note:7<") || strings.Contains(body, "side-new") {
 		t.Errorf("a tab whose kind left is not drawn as closed:\n%s", body)
 	}
 

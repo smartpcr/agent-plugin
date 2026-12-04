@@ -9,8 +9,9 @@
 // show the same strip. A tab's id is a slot t1..tMaxTabs, the key of the
 // shell.aside contribution that draws it; a closed tab's slot is reused.
 //
-// A terminal's tab is not stored: it exists while the terminal roster lists
-// the terminal (step 42.6, not built here).
+// A terminal's tab (ui/term) is stored like any other, its address
+// "term:<id>"; its body asks the terminal roster whether the terminal still
+// runs, and closing the tab ends the terminal (Kind.Close).
 package side
 
 import (
@@ -40,13 +41,19 @@ const (
 
 // Kind is one sort of side tab a feature registers: Claim says whether an
 // address is the kind's (a file path, a terminal id), Body draws a tab of it.
-// A Fallback kind claims only what no other kind claims.
+// A Fallback kind claims only what no other kind claims. New, optional, is
+// the path a "new" button posts to in the panel (labelled NewLabel); Close,
+// optional, runs before a tab of the kind is closed, and a failure keeps the
+// tab so the close can be retried.
 type Kind struct {
 	Name     string
 	Title    msg.Key
 	Claim    func(addr string) bool
 	Body     func(ctx context.Context, rq ui.Req, sid session.ID, addr string) (ui.SafeHTML, error)
 	Fallback bool
+	New      func(sid string) string
+	NewLabel msg.Key
+	Close    func(ctx context.Context, who access.Principal, sid session.ID, addr string) error
 }
 
 // Registry holds the registered kinds, in registration order.
@@ -55,8 +62,16 @@ type Registry struct {
 	kinds []Kind
 }
 
-// Key is the kind registry ui.side provides.
-var Key = cordis.NewServiceKey[*Registry]("ui.side")
+// Key is the side panel ui.side provides: its kind registry, where a feature
+// registers its kind, and its tab store, where a feature's route opens a tab.
+var Key = cordis.NewServiceKey[*Surface]("ui.side")
+
+// All is every registered kind, in registration order.
+func (r *Registry) All() []Kind {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.kinds)
+}
 
 // Add registers k until remove is called; a kind's name is unique.
 func (r *Registry) Add(k Kind) (remove func(), err error) {

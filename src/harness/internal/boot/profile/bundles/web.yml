@@ -207,6 +207,10 @@
       name: host.userterm
     - id: host.routes.terminals
       name: host.routes.terminals
+    # The terminal side tab (DH-D-UISIDE-7): <dsh-terminal>, a framed xterm
+    # island that fits its pane and reattaches after a drop or a reload.
+    - id: ui.term
+      name: ui.term
     # The component inventory (C69, DH-D-HOST-10): the composed components and the
     # routes, regions and sources each holds, re-listed on every swap. Plugin rows
     # read "not available yet" until EXT-4 (H-9).

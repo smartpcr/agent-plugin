@@ -348,6 +348,7 @@ const (
 	PreviewFilesCut          Key = "preview.files.cut"
 	PreviewFilesShowHidden   Key = "preview.files.hidden.show"
 	PreviewFilesHideHidden   Key = "preview.files.hidden.hide"
+	PreviewFilesBeside       Key = "preview.files.beside"
 )
 
 // The session panel (Stage 8.6, C154, DH-D-UISIDE-9): its header toggle, its
@@ -377,6 +378,15 @@ const (
 	SideGone     Key = "side.gone"
 	SideFull     Key = "side.full"
 	SideKindFile Key = "side.kind.file"
+
+	// The terminal side tab (ui/term, DH-D-UISIDE-7).
+	TermTitle        Key = "term.title"
+	TermNew          Key = "term.new"
+	TermGone         Key = "term.gone"
+	TermNoScript     Key = "term.noscript"
+	TermDisconnected Key = "term.disconnected"
+	TermEnded        Key = "term.ended"
+	TermControl      Key = "term.control"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -648,11 +658,12 @@ var keys = []Key{
 	PreviewDownload, PreviewMore, PreviewNotText, PreviewTooLarge, PreviewSheets, PreviewSheetCut,
 	PreviewPDFOpen, PreviewOfficeUnavailable, PreviewChanged, PreviewStale, PreviewReload,
 	PreviewFiles, PreviewFilesRoot, PreviewFilesSearch, PreviewFilesEmpty, PreviewFilesNone, PreviewFilesMore,
-	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden,
+	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden, PreviewFilesBeside,
 	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
 	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideKindFile,
+	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

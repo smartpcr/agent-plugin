@@ -241,6 +241,7 @@
   "preview.files.cut": "此文件夹中的条目多于列出的条目。",
   "preview.files.hidden.show": "显示隐藏文件",
   "preview.files.hidden.hide": "隐藏隐藏文件",
+  "preview.files.beside": "在对话旁打开 %s",
   "toolcard.state.preparing": "准备中",
   "toolcard.state.waiting-approval": "等待批准",
   "toolcard.state.running": "运行中",
@@ -420,5 +421,12 @@
   "side.empty": "对话旁边还没有内容。打开一个文件，它就会出现在这里。",
   "side.gone": "此标签页已关闭。",
   "side.full": "侧边标签页已满。请先关闭一个标签页。",
-  "side.kind.file": "文件"
+  "side.kind.file": "文件",
+  "term.title": "终端",
+  "term.new": "新建终端",
+  "term.gone": "此终端已结束。请新建一个。",
+  "term.noscript": "终端需要 JavaScript。",
+  "term.disconnected": "连接已断开，正在重新连接…",
+  "term.ended": "终端已结束。",
+  "term.control": "接管控制"
 }

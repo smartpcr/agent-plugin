@@ -498,6 +498,10 @@
     "name": "host.routes.terminals"
   },
   {
+    "id": "ui.term",
+    "name": "ui.term"
+  },
+  {
     "id": "host.inventory",
     "name": "host.inventory"
   }

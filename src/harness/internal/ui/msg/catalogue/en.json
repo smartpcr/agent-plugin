@@ -238,6 +238,7 @@
   "preview.files.cut": "This folder has more entries than are listed.",
   "preview.files.hidden.show": "Show hidden files",
   "preview.files.hidden.hide": "Hide hidden files",
+  "preview.files.beside": "Open %s beside the conversation",
   "toolcard.state.preparing": "preparing",
   "toolcard.state.waiting-approval": "waiting for approval",
   "toolcard.state.running": "running",
@@ -417,5 +418,12 @@
   "side.empty": "Nothing sits beside the conversation yet. Open a file and it lands here.",
   "side.gone": "This tab has been closed.",
   "side.full": "Every side tab slot is in use. Close a tab first.",
-  "side.kind.file": "File"
+  "side.kind.file": "File",
+  "term.title": "Terminal",
+  "term.new": "New terminal",
+  "term.gone": "This terminal has ended. Open a new one.",
+  "term.noscript": "The terminal needs JavaScript.",
+  "term.disconnected": "Disconnected. Reconnecting…",
+  "term.ended": "The terminal has ended.",
+  "term.control": "Take control"
 }

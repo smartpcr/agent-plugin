@@ -30,7 +30,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	s := Surface{Kinds: &Registry{}, Tabs: tabs, Log: ctx.Logger().Errorf}
+	s := &Surface{Kinds: &Registry{}, Tabs: tabs, Log: ctx.Logger().Errorf}
 	if err := s.Kinds.Register(ctx, FileKind); err != nil {
 		return err
 	}
@@ -42,6 +42,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err := routes.Handle(ctx, s.Routes()...); err != nil {
 		return err
 	}
-	_, err = Key.Provide(ctx, s.Kinds)
+	_, err = Key.Provide(ctx, s)
 	return err
 }, cordis.WithInject(kv.DBKey.Name(), web.Key.Name(), shell.Key.Name()))

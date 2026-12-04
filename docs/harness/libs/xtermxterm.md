@@ -1,11 +1,11 @@
 # @xterm/xterm and @xterm/addon-fit (the browser terminal widget): Go specification
 
-> **Status: vendored (stage 8.6, DH-S-42); the island is not yet built.** Upstream facts were read at the pinned commit recorded in
+> **Status: vendored and built (stage 8.6, DH-S-42): the `<dsh-terminal>` island is `internal/ui/term`, a framed island (style-src 'unsafe-inline') on a `term:<id>` side tab.** Upstream facts were read at the pinned commit recorded in
 > [../README.md](../README.md). Statements that are reasoning and not read from source
 > open with "Inference". Package facts were read on 2026-11-18 from the npm registry
 > manifests of the exact versions and from the xterm.js source at tag 6.0.0. The files
 > of §6 were downloaded from the registry tarballs and checked against the registry's
-> published integrity; the island has not yet been run in a browser.
+> published integrity; the island runs in the browser lane (`TestLaneTerminalSurvivesReload`: fit, input, reload reattach, close).
 
 | | |
 |---|---|

@@ -97,6 +97,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/term"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
@@ -231,6 +232,7 @@ func UI() []catalog.Item {
 		{Name: preview.Name, Component: preview.Component},
 		{Name: sessionpanel.Name, Component: sessionpanel.Component},
 		{Name: side.Name, Component: side.Component, Provides: []string{side.Key.Name()}},
+		{Name: term.Name, Component: term.Component},
 	}
 }
 
