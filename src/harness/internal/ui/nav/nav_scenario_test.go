@@ -5,6 +5,7 @@ package nav_test
 import (
 	"context"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +13,9 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
@@ -182,5 +185,129 @@ func TestSidebarStateFollowsARunFinishingInABrowser(t *testing.T) {
 	})
 	if c, err := row("s3"); err != nil || !c.spinning() {
 		t.Fatalf("s3 after s2 finished = %+v %v, want still running with its spinner", c, err)
+	}
+}
+
+// In a real Chromium, every action in a row's menu reaches its route: opening
+// the menu loads the move forms, and rename, fork, pin, move and delete each
+// send their request (no htmx:targetError from an inherited target), the move
+// reordering the workspace (DH-D-UISIDE-2).
+func TestTheRowMenuActionsSendTheirRequestsInABrowser(t *testing.T) {
+	s := serveSite(t)
+	bg := context.Background()
+	h2, err := s.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s2", Cwd: s.ws.Path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h2.Close(bg) })
+	appendRecord(t, h2, 0)
+	for _, id := range []session.ID{"s1", "s2"} {
+		if err := s.reg.Attach(bg, s.ws.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := s.root.Apply("workspaces", func(c *cordis.Context) error {
+		_, err := s.routes.Handle(c, workspaces.Routes(workspaces.Deps{
+			Workspaces: func(context.Context) (*workspace.Registry, error) { return s.reg, nil },
+		})...)
+		return err
+	})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	rows := regexp.MustCompile(`<li class="k-row nav-row[^"]*" id="sess-(s[12])"`)
+	order := func() string {
+		var ids []string
+		for _, m := range rows.FindAllStringSubmatch(s.get(t, "/sessions/s1"), -1) {
+			ids = append(ids, m[1])
+		}
+		return strings.Join(ids, " ")
+	}
+	b := scenario.OpenBrowser(t, filepath.Join(t.TempDir(), "profile"))
+	wait := func(what string, cond func() bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		if err := scenario.Poll(ctx, cond); err != nil {
+			t.Fatalf("%s: never; evidence %+v", what, b.Evidence())
+		}
+	}
+	var before string
+	wait("both rows listed", func() bool { before = order(); return len(strings.Fields(before)) == 2 })
+	first, second := strings.Fields(before)[0], strings.Fields(before)[1]
+	if err := b.Navigate(s.srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`#sess-` + first + `-menu summary`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scenario.Eval[bool](b, `(() => { window.seen = []; window.errs = []; window.confirm = () => true;
+		document.addEventListener('htmx:beforeRequest', e => seen.push('send ' + e.detail.elt.id));
+		document.addEventListener('htmx:afterRequest', e => seen.push('done ' + e.detail.elt.id + ' ' + e.detail.xhr.status));
+		document.addEventListener('htmx:targetError', e => errs.push(e.target.id || e.target.tagName));
+		return true; })()`); err != nil {
+		t.Fatal(err)
+	}
+	seen := func() []string {
+		v, _ := scenario.Eval[[]string](b, `window.seen || []`)
+		return v
+	}
+	sent := func(id string) bool {
+		for _, e := range seen() {
+			if strings.HasPrefix(e, "done "+id+" ") {
+				return true
+			}
+		}
+		return false
+	}
+	// act clicks a menu action and waits for its answer, then for its redraw
+	// (settled) to land, so the next click is not on a row the stream replaces.
+	act := func(row, form string, settled func() bool) {
+		t.Helper()
+		if _, err := scenario.Eval[bool](b, `(() => { const d = document.getElementById('sess-`+row+`-menu'); if (!d.open) d.querySelector('summary').click(); return true; })()`); err != nil {
+			t.Fatal(err)
+		}
+		sel := `#sess-` + row + `-` + form + ` button`
+		if err := b.WaitVisible(sel); err != nil {
+			t.Fatalf("%s: %v; seen %v", sel, err, seen())
+		}
+		// A person clicks once htmx has taken the form over (initHash), not in
+		// the instant after the move forms are swapped in.
+		wait(form+" of "+row+" processed by htmx", func() bool {
+			ok, err := scenario.Eval[bool](b, `!!(document.getElementById('sess-`+row+`-`+form+`') || {})['htmx-internal-data']?.initHash`)
+			return err == nil && ok
+		})
+		if err := b.Click(sel); err != nil {
+			t.Fatal(err)
+		}
+		wait("the "+form+" request of "+row+" answered (seen "+strings.Join(seen(), ", ")+")", func() bool { return sent("sess-" + row + "-" + form) })
+		if settled != nil {
+			wait("the page redrawn after "+form+" of "+row, settled)
+		}
+	}
+	dom := func(js string) bool {
+		ok, err := scenario.Eval[bool](b, js)
+		return err == nil && ok
+	}
+	act(first, "down", func() bool {
+		return order() == second+" "+first && dom(`[...document.querySelectorAll('#nav-list .nav-row')].map(r => r.id).join(' ') === 'sess-`+second+` sess-`+first+`'`)
+	})
+	// Rename, fork and delete answer 503 here (no resumer): what matters is
+	// that htmx sent them to their routes.
+	act(first, "rename", nil)
+	act(first, "fork", nil)
+	act(first, "pin", func() bool {
+		return dom(`document.getElementById('sess-` + first + `-pin')?.hasAttribute('hx-delete') === true`)
+	})
+	act(second, "delete", nil)
+	if errs, err := scenario.Eval[[]string](b, `window.errs`); err != nil || len(errs) != 0 {
+		t.Fatalf("htmx target errors %v %v; seen %v", errs, err, seen())
+	}
+	for _, e := range seen() {
+		for _, form := range []string{"down", "pin"} {
+			if strings.HasPrefix(e, "done sess-"+first+"-"+form+" ") && !strings.HasPrefix(e, "done sess-"+first+"-"+form+" 2") {
+				t.Fatalf("the %s answered %s; seen %v", form, e, seen())
+			}
+		}
 	}
 }

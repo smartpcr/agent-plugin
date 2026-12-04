@@ -283,15 +283,16 @@ const templates = `{{define "nav.side"}}
 <a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Title}}</a>{{if .Spinning}} <span class="nav-spinner" aria-hidden="true"></span>{{end}}{{with .Badge}} {{template "kit/badge" .}}{{end}}
 {{- /* the session's workspace files and previews (ui/preview) */ -}} <a class="nav-files" id="{{.ID}}-files" href="{{.Href}}/files">{{t "preview.files"}}</a>{{template "nav.menu" .}}</li>{{end}}
 {{- /* the row's actions, over the session and workspace routes (DH-D-UISIDE-2) */ -}}
-{{- /* the move forms carry the group's whole order, so they are read when the menu opens (nav.moves), never drawn per row */ -}}
-{{define "nav.menu"}}<details class="nav-menu" id="{{.ID}}-menu" hx-get="/nav/moves?sid={{.Session}}" hx-trigger="toggle" hx-target="find .nav-moves" hx-swap="innerHTML"><summary>{{t "nav.actions"}}</summary>
+{{- /* the move forms carry the group's whole order, so they are read when the menu opens (nav.moves), never drawn per row.
+     The slot itself loads them: htmx targets and swaps inherit, so no attribute on <details> may reach the action forms. */ -}}
+{{define "nav.menu"}}<details class="nav-menu" id="{{.ID}}-menu"><summary>{{t "nav.actions"}}</summary>
 {{- /**/ -}}
 <form class="nav-rename" id="{{.ID}}-rename" hx-put="{{.Href}}/title" hx-swap="none">{{template "nav.token" .}}<input type="text" name="title" value="{{.Name}}" required aria-label="{{t "nav.title"}}"><button type="submit" class="k-button" data-size="small">{{t "nav.rename"}}</button></form>
 {{- /**/ -}}
 <form class="nav-fork" id="{{.ID}}-fork" method="post" action="{{.Href}}/fork" hx-post="{{.Href}}/fork" hx-swap="none">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.fork"}}</button></form>
 {{- if .Pinned}}<form class="nav-pin" id="{{.ID}}-pin" hx-delete="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.unpin"}}</button></form>
 {{- else}}<form class="nav-pin" id="{{.ID}}-pin" hx-put="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.pin"}}</button></form>{{end -}}
-{{- /**/ -}}<div class="nav-moves" id="{{.ID}}-moves"></div><form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
+{{- /**/ -}}<div class="nav-moves" id="{{.ID}}-moves" hx-get="/nav/moves?sid={{.Session}}" hx-trigger="toggle from:closest details"></div><form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
 {{- /**/ -}}
 <form class="nav-delete" id="{{.ID}}-delete" hx-delete="{{.Href}}" hx-swap="none" hx-confirm="{{t "nav.delete-confirm"}}"><button type="submit" class="k-button" data-variant="danger" data-size="small">{{t "nav.delete"}}</button></form></details>{{end}}
 {{define "nav.moves"}}{{template "nav.move" .Up}}{{template "nav.move" .Down}}{{end}}

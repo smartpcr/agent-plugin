@@ -467,8 +467,10 @@ func TestMovingARowReordersTheSidebar(t *testing.T) {
 	}
 	first := strings.Fields(before)[0]
 	// The row's menu reads its move forms when it opens.
-	open := `<details class="nav-menu" id="sess-` + first + `-menu" hx-get="/nav/moves?sid=` + first + `" hx-trigger="toggle" hx-target="find .nav-moves" hx-swap="innerHTML">`
-	if !strings.Contains(page, open) || strings.Contains(page, `name="ids"`) {
+	// The slot loads them, so no htmx target or swap on <details> reaches the action forms.
+	open := `<details class="nav-menu" id="sess-` + first + `-menu"><summary>`
+	slot := `<div class="nav-moves" id="sess-` + first + `-moves" hx-get="/nav/moves?sid=` + first + `" hx-trigger="toggle from:closest details"></div>`
+	if !strings.Contains(page, open) || !strings.Contains(page, slot) || strings.Contains(page, `name="ids"`) {
 		t.Fatalf("the row's menu does not read its moves on opening:\n%s", page)
 	}
 	moves := s.get(t, "/nav/moves?sid="+first)
