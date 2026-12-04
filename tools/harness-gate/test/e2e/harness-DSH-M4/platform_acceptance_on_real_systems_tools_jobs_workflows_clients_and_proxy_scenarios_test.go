@@ -489,13 +489,17 @@ const (
 
 // tjUnit is one product test run: a src/harness package, an optional -run
 // filter and build tags, and an optional line its verbose output must hold.
-type tjUnit struct{ pkg, run, tags, want string }
+// only, when set, is the one backend the unit runs on.
+type tjUnit struct{ pkg, run, tags, want, only string }
 
 // tjTwins maps each row to the src/harness tests of the code its //dsh:scenario
 // test drives (the decisions that test cites). DH-E-CLI-3 is `dsh tool`
 // (internal/cli/toolcmd) and the status table scripts read. DH-E-UICONV-4 is two
 // tabs of the owner posting one approval at once over a loopback host: one is
-// settled, the other answers 409 and is drawn the settled card.
+// settled, the other answers 409 and is drawn the settled card; on the Windows
+// backend it is also two real Chrome instances on the testhook dsh web
+// (TestS73TwoBrowsersOneApproval in internal/testkit/web) pressing "Allow once"
+// on the same approval at the same instant.
 var tjTwins = map[string][]tjUnit{
 	"DH-E-TOOLS-2":   {{pkg: "./internal/tools/"}, {pkg: "./internal/world/shellexec/tools/"}},
 	"DH-E-TOOLS-3":   {{pkg: "./internal/tools/core/"}},
@@ -507,12 +511,15 @@ var tjTwins = map[string][]tjUnit{
 	"DH-E-PTC-3":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
 	"DH-E-PTC-4":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
 	"DH-E-UICONV-4": {{pkg: "./internal/ui/interaction/", run: "^(" + tjTabs + "|" + tjSettledCard + ")$",
-		want: "--- PASS: " + tjTabs + " \n--- PASS: " + tjSettledCard + " "}},
+		want: "--- PASS: " + tjTabs + " \n--- PASS: " + tjSettledCard + " "},
+		{pkg: "./internal/testkit/web/", run: "^" + tjTwoChrome + "$", tags: "scenario", only: "win",
+			want: "--- PASS: " + tjTwoChrome + " "}},
 }
 
 const (
 	tjTabs        = "TestFirstAnswerWinsAcrossTabs"
 	tjSettledCard = "TestDuplicateAnswerShowsTheSettledCard"
+	tjTwoChrome   = "TestS73TwoBrowsersOneApproval"
 )
 
 func tjHarnessDir() (string, error) {
@@ -748,6 +755,10 @@ func (w *tjWorld) runTwins() error {
 			sem = make(chan struct{}, 1)
 		}
 		for i, u := range units {
+			if u.only != "" && u.only != backend {
+				results[bi][i] = tjUnitRun{pass: true, out: "not run: this unit runs on the " + u.only + " backend only"}
+				continue
+			}
 			wg.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
@@ -766,6 +777,9 @@ func (w *tjWorld) runTwins() error {
 			verdict := "pass"
 			var parts []string
 			for _, u := range tjTwins[id] {
+				if u.only != "" && u.only != backend {
+					continue
+				}
 				r := res[slices.Index(units, u)]
 				parts = append(parts, u.pkg+" "+u.run)
 				if !r.pass {
@@ -887,14 +901,20 @@ func (w *tjWorld) recordPassPerBackend(list, result string) error {
 // oneAnswerAccepted: in the lanes tier the chromium preflight was ready and
 // TestTwoBrowsersOneApproval passed inside a closed candidate run; in-process each
 // backend's record holds the passes of the two-tab answer (one 204, one 409, both
-// tabs drawn the settled row) and of the late answer drawn the settled card.
+// tabs drawn the settled row) and of the late answer drawn the settled card,
+// and the Windows record holds the pass of two real Chrome instances answering
+// one approval at once (one 204, one 409, every page drawing it settled).
 func (w *tjWorld) oneAnswerAccepted() error {
 	if tjLanesTier() {
 		return errors.Join(w.serviceReady("chromium", "DH-E-UICONV-4"), w.candidateRun("TestTwoBrowsersOneApproval"))
 	}
 	var errs []error
 	for _, backend := range w.lanes {
-		for _, want := range []string{tjTabs, tjSettledCard} {
+		want := []string{tjTabs, tjSettledCard}
+		if backend == "win" {
+			want = append(want, tjTwoChrome)
+		}
+		for _, want := range want {
 			if run := w.runs[backend]; run == nil || !strings.Contains(run.record, "--- PASS: "+want+" ") {
 				errs = append(errs, fmt.Errorf("%s backend: %s did not pass", backend, want))
 			}

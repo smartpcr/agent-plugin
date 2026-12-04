@@ -8,7 +8,11 @@ Feature: Tools, jobs, workflows, clients and proxy scenarios (DH-S-39 steps 39.7
   from src/harness and run natively on Windows and as a GOOS=linux test binary
   inside WSL, and each backend's run is written as a checksummed record naming
   its run id, commit and one pass or fail line per row. DH-E-UICONV-4 is the
-  assembled web host with two tabs of the owner answering one approval at once.
+  assembled web host with two tabs of the owner answering one approval at once
+  and, on the Windows backend, the real testhook dsh web on the replay model
+  with two Chrome instances (own processes and profiles, signed in as the owner)
+  pressing "Allow once" on the same approval at the same instant: one 204, one
+  409, and every page drawing the approval settled.
   DH-E-UTIL-1 starts a TLS-intercepting proxy with a per-run CA in this process,
   checks it with the DH-S-39 runner's own tls-proxy preflight, and runs the
   product egress service (internal/util/egress) against three hosts that resolve
