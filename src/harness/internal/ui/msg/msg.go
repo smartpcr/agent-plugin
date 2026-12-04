@@ -108,6 +108,12 @@ const (
 	WorkspacesOwnerOnly             Key = "workspaces.owner-only"
 	WorkspacesNotACount             Key = "workspaces.not-a-count"
 	WorkspacesSessionWorking        Key = "workspaces.session-working"
+	WorkspacesArchived              Key = "workspaces.archived"
+	WorkspacesUndo                  Key = "workspaces.undo"
+	WorkspacesRestored              Key = "workspaces.restored"
+	WorkspacesStopTitle             Key = "workspaces.stop-title"
+	WorkspacesStopBody              Key = "workspaces.stop-body"
+	WorkspacesStopArchive           Key = "workspaces.stop-archive"
 	WorkspacesDatabaseBusy          Key = "workspaces.database-busy"
 	WorkspacesInteractionSettled    Key = "workspaces.interaction-settled"
 	WorkspacesNoInteraction         Key = "workspaces.no-interaction"
@@ -437,6 +443,9 @@ const (
 	NavArchive       Key = "nav.archive"
 	NavDelete        Key = "nav.delete"
 	NavDeleteConfirm Key = "nav.delete-confirm"
+	NavFind          Key = "nav.find"
+	NavFindNone      Key = "nav.find-none"
+	NavFindMore      Key = "nav.find-more"
 	NavStatusPending Key = "nav.status.pending"
 	NavStatusRunning Key = "nav.status.running"
 	NavStatusUnread  Key = "nav.status.unread"
@@ -573,6 +582,7 @@ var keys = []Key{
 	WebStatus413, WebStatus416, WebStatus422, WebStatus429, WebStatus500, WebStatus503,
 	StreamTabMissing, StreamStoreNotLoaded, StreamReconnectTooFast, StreamBadCursor,
 	WorkspacesOwnerOnly, WorkspacesNotACount, WorkspacesSessionWorking, WorkspacesDatabaseBusy,
+	WorkspacesArchived, WorkspacesUndo, WorkspacesRestored, WorkspacesStopTitle, WorkspacesStopBody, WorkspacesStopArchive,
 	WorkspacesInteractionSettled, WorkspacesNoInteraction, WorkspacesNoLiveGrants,
 	WorkspacesNoInteractionRegistry, WorkspacesNoGrantTable, WorkspacesNoLiveSessions,
 	WorkspacesNoWorkspaceRegistry, WorkspacesNoDocuments, WorkspacesNoArchiver, WorkspacesNoDirectoryBrowser, WorkspacesNoMenus,
@@ -621,6 +631,7 @@ var keys = []Key{
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
 	NavActions, NavTitle, NavRename, NavFork, NavPin, NavUnpin, NavArchive, NavDelete, NavDeleteConfirm,
+	NavFind, NavFindNone, NavFindMore,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
 	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,

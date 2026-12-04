@@ -207,8 +207,10 @@ type (
 		OOB bool
 	}
 	groupView struct {
-		ID        string
-		Title     kit.Text
+		ID    string
+		Title kit.Text
+		// Name is the workspace's title as typed, for find.
+		Name      string
 		Workspace string
 		Token     string
 		RequestID string
@@ -229,17 +231,36 @@ type (
 		Pinned bool
 		Token  string
 	}
+	// sideView is the column: the find field and its results, then the list.
+	sideView struct{ List listView }
 )
+
+// Spinning reports a row drawn with the running spinner (DH-D-UISIDE-3).
+func (r rowView) Spinning() bool { return r.Status == Running }
 
 var (
 	set   = template.Must(kit.Template("nav").Parse(templates))
 	views = struct {
-		List ui.View[listView]
-		Row  ui.View[rowView]
-	}{List: ui.Register[listView]("nav.list", set), Row: ui.Register[rowView]("nav.row", set)}
+		Side  ui.View[sideView]
+		List  ui.View[listView]
+		Row   ui.View[rowView]
+		Found ui.View[foundView]
+	}{Side: ui.Register[sideView]("nav.side", set), List: ui.Register[listView]("nav.list", set),
+		Row: ui.Register[rowView]("nav.row", set), Found: ui.Register[foundView]("nav.found", set)}
 )
 
-const templates = `{{define "nav.list"}}<div class="nav-list" id="nav-list"{{if .OOB}} hx-swap-oob="true"{{end}}>
+const templates = `{{define "nav.side"}}
+{{- /* the find field sits outside #nav-list, so a list redraw keeps what is typed */ -}}
+<form class="nav-find" id="nav-find" role="search" action="/nav/find" hx-get="/nav/find" hx-target="#nav-found" hx-trigger="input changed delay:250ms, search, submit">
+{{- /**/ -}}
+<input type="search" id="nav-q" name="q" maxlength="200" autocomplete="off" aria-label="{{t "nav.find"}}" placeholder="{{t "nav.find"}}"></form>
+{{- /**/ -}}
+<div class="nav-found" id="nav-found" aria-live="polite"></div>{{template "nav.list" .List}}{{end}}
+{{define "nav.found"}}{{if .Query}}{{if .Rows}}<ul class="k-list nav-found-rows" aria-label="{{t "nav.find"}}">{{range .Rows}}<li class="k-row" id="found-{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}>
+{{- /**/ -}}
+<a id="found-{{.ID}}-link" href="{{.Href}}">{{template "kit/text" .Title}}</a>{{with .Badge}} {{template "kit/badge" .}}{{end}} <span class="nav-found-ws">{{template "kit/text" .Group}}</span></li>{{end}}</ul>
+{{- else}}<p class="k-list-empty">{{t "nav.find-none"}}</p>{{end}}{{if .More}}<p class="nav-truncated" role="status">{{t "nav.find-more"}}</p>{{end}}{{end}}{{end}}
+{{define "nav.list"}}<div class="nav-list" id="nav-list"{{if .OOB}} hx-swap-oob="true"{{end}}>
 {{- range .Groups}}{{template "nav.group" .}}{{else}}<p class="k-list-empty">{{t "nav.empty"}}</p>{{end -}}
 {{if .Truncated}}<p class="nav-truncated" role="status">{{t "nav.truncated"}}</p>{{end}}</div>{{end}}
 {{define "nav.group"}}<section class="nav-group" id="{{.ID}}" aria-labelledby="{{.ID}}-title"><div class="nav-group-head"><h2 class="nav-group-title" id="{{.ID}}-title">{{template "kit/text" .Title}}</h2>
@@ -253,7 +274,7 @@ const templates = `{{define "nav.list"}}<div class="nav-list" id="nav-list"{{if 
 <button type="submit" class="k-button" data-variant="secondary" data-size="small">{{t "nav.new-session"}}</button></form>{{end}}
 {{define "nav.row"}}<li class="k-row nav-row" id="{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>
 {{- /**/ -}}
-<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Title}}</a>{{with .Badge}} {{template "kit/badge" .}}{{end}}
+<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Title}}</a>{{if .Spinning}} <span class="nav-spinner" aria-hidden="true"></span>{{end}}{{with .Badge}} {{template "kit/badge" .}}{{end}}
 {{- /* the session's workspace files and previews (ui/preview) */ -}} <a class="nav-files" id="{{.ID}}-files" href="{{.Href}}/files">{{t "preview.files"}}</a>{{template "nav.menu" .}}</li>{{end}}
 {{- /* the row's actions, over the session and workspace routes (DH-D-UISIDE-2) */ -}}
 {{define "nav.menu"}}<details class="nav-menu" id="{{.ID}}-menu"><summary>{{t "nav.actions"}}</summary>
@@ -263,7 +284,7 @@ const templates = `{{define "nav.list"}}<div class="nav-list" id="nav-list"{{if 
 <form class="nav-fork" id="{{.ID}}-fork" method="post" action="{{.Href}}/fork" hx-post="{{.Href}}/fork" hx-swap="none">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.fork"}}</button></form>
 {{- if .Pinned}}<form class="nav-pin" id="{{.ID}}-pin" hx-delete="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.unpin"}}</button></form>
 {{- else}}<form class="nav-pin" id="{{.ID}}-pin" hx-put="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.pin"}}</button></form>{{end -}}
-<form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-swap="none">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
+<form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
 {{- /**/ -}}
 <form class="nav-delete" id="{{.ID}}-delete" hx-delete="{{.Href}}" hx-swap="none" hx-confirm="{{t "nav.delete-confirm"}}"><button type="submit" class="k-button" data-variant="danger" data-size="small">{{t "nav.delete"}}</button></form></details>{{end}}
 {{define "nav.token"}}{{if .Token}}<input type="hidden" name="_token" value="{{.Token}}">{{end}}{{end}}`
@@ -301,7 +322,7 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 		}
 		gv := groupView{Title: kit.Msg(msg.NavUngrouped), Workspace: g.Workspace, Token: rq.FormToken}
 		if g.Workspace != "" {
-			gv.ID, gv.Title, gv.RequestID = elemID("ws", g.Workspace), kit.Verbatim(g.Title), n.d.RequestID()
+			gv.ID, gv.Title, gv.Name, gv.RequestID = elemID("ws", g.Workspace), kit.Verbatim(g.Title), g.Title, n.d.RequestID()
 		} else {
 			gv.ID = "ws_ungrouped"
 		}
@@ -353,5 +374,5 @@ func (n *Nav) Render(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHT
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
-	return views.List.HTML(rq, n.model(ctx, rq, sid, sc.Cursor, s))
+	return views.Side.HTML(rq, sideView{List: n.model(ctx, rq, sid, sc.Cursor, s)})
 }

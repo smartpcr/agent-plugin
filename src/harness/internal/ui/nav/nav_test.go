@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -226,7 +227,8 @@ func TestListGolden(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := kit.Lint(string(h.HTML())); err != nil {
+		// The column draws inside the shell, which carries #notices.
+		if err := kit.Lint(string(h.HTML()) + `<div id="notices"></div>`); err != nil {
 			t.Errorf("%s: %v", lang, err)
 		}
 		fmt.Fprintf(&b, "-- %s --\n%s\n", lang, h.HTML())
@@ -368,4 +370,68 @@ func TestListFollowsTheStream(t *testing.T) {
 		i := strings.LastIndex(got, `<div class="nav-list" id="nav-list" hx-swap-oob="true">`)
 		return i >= 0 && strings.Contains(got[i:], `id="sess-a4"`)
 	})
+}
+
+// Pinning a session whose place does not change (b3 keeps its order here)
+// still redraws its row, so its menu offers Unpin, and unpinning offers Pin
+// again: the row's menu is part of what a redraw compares.
+func TestAPinChangeRedrawsTheRowMenu(t *testing.T) {
+	l, r := fixture()
+	n := newNav(l, r, 5*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); n.Watch(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	root := testkit.Tree(t)
+	hub := stream.New()
+	f, err := root.Apply("nav", func(c *cordis.Context) error { return hub.Register(c, n.Source()) })
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	w := &wire{}
+	c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(access.OwnerPrincipal()).ID(),
+		Kind: stream.KindSession, Session: "a1", Journal: journal{make(chan event.Record)},
+		Principal: access.OwnerPrincipal(), Env: ui.Req{Lang: "en"}, Writer: w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	pin := func(on bool) {
+		l.mu.Lock()
+		l.listing.Groups[1].Sessions[2].Flags.Pinned = on
+		l.mu.Unlock()
+	}
+	row := `<li class="k-row nav-row" id="sess-b3" data-status="unread" hx-swap-oob="true">`
+	lastRow := func() string {
+		got := w.String()
+		i := strings.LastIndex(got, row)
+		if i < 0 {
+			return ""
+		}
+		return got[i:]
+	}
+	pin(true)
+	waitFor(t, "b3's row offering Unpin", func() bool { return strings.Contains(lastRow(), `hx-delete="/sessions/b3/pin"`) })
+	pin(false)
+	waitFor(t, "b3's row offering Pin", func() bool { return strings.Contains(lastRow(), `hx-put="/sessions/b3/pin"`) })
+}
+
+// A running row carries the spinner; a row in any other status does not.
+func TestTheRunningRowSpins(t *testing.T) {
+	l, r := fixture()
+	l.pending = nil
+	n := newNav(l, r, time.Hour)
+	html, err := n.Render(context.Background(), ui.Req{Lang: "en", Principal: ownerReq}, shell.Scope{}, ui.SafeHTML{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(html.HTML())
+	for _, sid := range []string{"a1", "a2", "b2"} {
+		if !regexp.MustCompile(`id="sess-` + sid + `" data-status="running"><a [^>]*>[^<]*</a> <span class="nav-spinner" aria-hidden="true"></span>`).MatchString(got) {
+			t.Errorf("running %s has no spinner:\n%s", sid, got)
+		}
+	}
+	if strings.Count(got, "nav-spinner") != 3 {
+		t.Errorf("%d spinners, want 3 (only the running rows):\n%s", strings.Count(got, "nav-spinner"), got)
+	}
 }

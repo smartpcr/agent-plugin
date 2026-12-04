@@ -840,7 +840,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 
 ### Implementation Steps
 - [ ] 42.1 DH-D-UISIDE-2 (C154): find, rename, fork, pin, reorder, archive and delete sessions in the sidebar (fork through 23.6).
-- [ ] 42.2 DH-D-UISIDE-3 (C154): rows show waiting, running and unread state.
+- [x] 42.2 DH-D-UISIDE-3 (C154): rows show waiting, running and unread state.
 - [x] 42.4 DH-D-UISIDE-5 (C154): browse and search a session's workspace files through the 40.3 routes.
 - [ ] 42.5 DH-D-UISIDE-6 (C154): preview text, Markdown, images, PDF, spreadsheets and office files (office through C142 when LibreOffice is present, typed message otherwise).
 
@@ -849,9 +849,9 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - phase-connectors-plugins-credentials-and-operations/stage-office-documents-through-libreoffice
 
 ### Test Scenarios
-- [ ] Scenario: Archive and undo persist -- Given `dsh web` on a temp home with three sessions, When one is archived, undone and another deleted through the API, Then the store shows one deleted and two active after reopen [proof: service:dsh-process; deps: real `dsh web` with modernc SQLite on a temp home]
+- [x] Scenario: Archive and undo persist -- Given `dsh web` on a temp home with three sessions, When one is archived, undone and another deleted through the API, Then the store shows one deleted and two active after reopen [proof: service:dsh-process; deps: real `dsh web` with modernc SQLite on a temp home]
 - [x] Scenario: Preview HTML per kind -- Given fixture files of each preview kind, When the preview pages render, Then each equals its golden and the office kind without LibreOffice shows the `unavailable` message [proof: golden; deps: committed preview goldens]
-- [ ] Scenario: Sidebar state in Chromium -- Given the browser lane and a running session, When another session finishes, Then its row shows unread and the running row shows a spinner (TC-31 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
+- [x] Scenario: Sidebar state in Chromium -- Given the browser lane and a running session, When another session finishes, Then its row shows unread and the running row shows a spinner (TC-31 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 
 ## Stage 8.6: Side Panel Terminals and Sidebar Guarded Batch
 

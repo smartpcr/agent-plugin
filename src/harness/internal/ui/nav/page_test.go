@@ -62,6 +62,9 @@ type site struct {
 	routes *web.Routes
 	s1     session.Handle
 	ws     workspace.Workspace
+	root   *cordis.Context
+	svc    session.Service
+	reg    *workspace.Registry
 }
 
 // appendRecord appends user message i to h.
@@ -105,7 +108,8 @@ func serveSite(t *testing.T) *site {
 	if err := ts.Listen(root); err != nil {
 		t.Fatal(err)
 	}
-	h, err := session.NewService(root, st, session.Config{Folder: folds}).Create(bg, nil,
+	svc := session.NewService(root, st, session.Config{Folder: folds})
+	h, err := svc.Create(bg, nil,
 		session.CreateOptions{Header: session.Header{ID: "s1", Cwd: ws.Path}})
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +167,7 @@ func serveSite(t *testing.T) *site {
 	srv := httptest.NewServer(routes)
 	t.Cleanup(srv.Close)
 	origin = srv.URL
-	return &site{srv: srv, db: st, titles: ts, hub: hub, shell: s, routes: routes, ws: ws, s1: h}
+	return &site{srv: srv, db: st, titles: ts, hub: hub, shell: s, routes: routes, ws: ws, s1: h, root: root, svc: svc, reg: reg}
 }
 
 func (s *site) get(t *testing.T, path string) string {

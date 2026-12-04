@@ -327,10 +327,14 @@ func (h handlers) archive(rq *web.Request) web.Response {
 		return fbad
 	}
 	stop := af.Stop == 1
-	if err := a.Archive(rq.Context(), session.ID(rq.Session("sid")), workspace.ArchiveOptions{Stop: stop}); err != nil {
+	sid := session.ID(rq.Session("sid"))
+	if err := a.Archive(rq.Context(), sid, workspace.ArchiveOptions{Stop: stop}); err != nil {
+		if active := (*workspace.ActiveError)(nil); errors.As(err, &active) {
+			return working(rq, sid, active)
+		}
 		return h.fail(rq, err)
 	}
-	return web.NoContent()
+	return archived(rq, sid, stop)
 }
 
 func (h handlers) unarchive(rq *web.Request) web.Response {
@@ -338,10 +342,11 @@ func (h handlers) unarchive(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	if err := a.Unarchive(rq.Context(), session.ID(rq.Param("sid"))); err != nil {
+	sid := session.ID(rq.Param("sid"))
+	if err := a.Unarchive(rq.Context(), sid); err != nil {
 		return h.fail(rq, err)
 	}
-	return web.NoContent()
+	return restored(rq, sid)
 }
 
 func (h handlers) pin(pinned bool) func(*web.Request) web.Response {
@@ -555,11 +560,7 @@ func (h handlers) refuse(rq *web.Request, r refusal, err error) web.Response {
 func (h handlers) fail(rq *web.Request, err error) web.Response {
 	var active *workspace.ActiveError
 	if errors.As(err, &active) {
-		work := make([]string, len(active.Activity))
-		for i, a := range active.Activity {
-			work[i] = a.Provider + ": " + a.Detail
-		}
-		return &web.Problem{Status: http.StatusConflict, Key: msg.WorkspacesSessionWorking, Args: []any{strings.Join(work, "; ")}}
+		return working(rq, "", active)
 	}
 	if r, ok := humanRefusal(err); ok {
 		return h.refuse(rq, r, err)
