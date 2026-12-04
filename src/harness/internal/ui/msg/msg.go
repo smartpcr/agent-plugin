@@ -417,6 +417,10 @@ const (
 	ComposerStale       Key = "composer.stale"
 	ComposerUnsaved     Key = "composer.unsaved"
 	ComposerUnsynced    Key = "composer.unsynced"
+	ComposerModel       Key = "composer.model"
+	ComposerEffort      Key = "composer.effort"
+	ComposerModelSelect Key = "composer.modelSelect"
+	ComposerModelApply  Key = "composer.modelApply"
 	KeysComposerSubmit  Key = "keys.composer.submit"
 	KeysComposerNewline Key = "keys.composer.newline"
 )

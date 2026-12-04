@@ -43,6 +43,23 @@ export default class Composer extends HTMLElement {
     window.addEventListener('pagehide', this.onLeave);
     this.restore();
     this.dataset.ready = 'yes';
+    this.mount(form);
+  }
+
+  // mount lays the Lexical editor (DH-ADR-21) over the form's textarea, which
+  // stays the form's field: every edit is mirrored into it (and its input
+  // event saves the draft as before), and text typed into it, or a line break
+  // ui.keys puts there, is drawn back as the editor's. Without the vendored
+  // modules in the page's import map the textarea is the composer.
+  async mount(form) {
+    let lib;
+    try {
+      lib = await Promise.all([import('lexical'), import('@lexical/plain-text'), import('@lexical/history')]);
+    } catch (_) {
+      return;
+    }
+    if (this.form !== form || this.editor) return;
+    this.editor = new Editor(this, lib);
   }
 
   disconnectedCallback() {
@@ -54,6 +71,8 @@ export default class Composer extends HTMLElement {
     this.removeEventListener('dsh:upload-busy', this.onBusy);
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onLeave);
+    if (this.editor) this.editor.close();
+    this.editor = null;
     this.form = null;
   }
 
@@ -289,5 +308,381 @@ export default class Composer extends HTMLElement {
     const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
     const g = doc.querySelector('form.composer-form');
     if (g && this.form) this.set(g.elements.rev.value, g.elements.requestId.value);
+  }
+}
+// A chip is a reference in the text (ui-chat.md §1, DH-ADR-21): a file
+// "@path", a session "@[label](dsh-session:id)", an attachment
+// "[name](dsh-attachment:ref)" or a picked command "/name". It is one token:
+// the caret steps over it, Backspace takes it whole, and its text is what the
+// message carries.
+const CHIP = /@?\[[^\]\n]*\]\(dsh-(?:session|attachment):[^)\s]+\)|(?<=^|\s)@[^\s@[]+/g;
+// TRIGGER is a "/" or "@" word ending at the caret.
+const TRIGGER = /(^|\s)([/@])([^\s@]*)$/;
+const MENU_DELAY = 120;
+
+let chipClass = null;
+function chipOf(L) {
+  if (chipClass) return chipClass;
+  chipClass = class Chip extends L.TextNode {
+    static getType() { return 'dsh-chip'; }
+    static clone(n) { return new Chip(n.__text, n.__key); }
+    static importJSON(j) { return new Chip(j.text).setMode('token'); }
+    exportJSON() { return { ...super.exportJSON(), type: 'dsh-chip', version: 1 }; }
+    createDOM(config) {
+      const el = super.createDOM(config);
+      el.classList.add('composer-chip');
+      el.dataset.chip = this.__text;
+      return el;
+    }
+    updateDOM(prev, el, config) {
+      const redraw = super.updateDOM(prev, el, config);
+      el.classList.add('composer-chip');
+      el.dataset.chip = this.__text;
+      return redraw;
+    }
+    isTextEntity() { return true; }
+    canInsertTextBefore() { return false; }
+    canInsertTextAfter() { return false; }
+  };
+  return chipClass;
+}
+
+// Editor is the composer's Lexical editor: plain text in one paragraph (a new
+// line is a line break) with chips, undo history, the "/" and "@" menu
+// (session.complete), and a chip for each attachment uploaded while it is up.
+// The input method's composition is Lexical's own; nothing is mirrored or
+// offered until it ends.
+class Editor {
+  constructor(host, [L, P, H]) {
+    this.host = host;
+    this.L = L;
+    this.Chip = chipOf(L);
+    const text = host.text;
+    this.root = document.createElement('div');
+    this.root.id = 'composer-editor';
+    this.root.className = 'k-input composer-editor';
+    this.root.contentEditable = 'true';
+    this.root.setAttribute('role', 'textbox');
+    this.root.setAttribute('aria-multiline', 'true');
+    this.root.setAttribute('aria-autocomplete', 'list');
+    this.root.setAttribute('aria-expanded', 'false');
+    const label = text.labels && text.labels[0];
+    if (label) this.root.setAttribute('aria-label', label.textContent);
+    this.menu = document.createElement('ul');
+    this.menu.id = 'composer-menu';
+    this.menu.className = 'composer-menu';
+    this.menu.setAttribute('role', 'listbox');
+    this.menu.hidden = true;
+    this.root.setAttribute('aria-controls', this.menu.id);
+    text.after(this.root, this.menu);
+    // The textarea stays the form's field with a box (ui.keys writes a line
+    // break there, and a driver may type into it), unseen and out of Tab.
+    Object.assign(text.style, { position: 'absolute', width: '1px', height: '1px', opacity: '0', overflow: 'hidden', pointerEvents: 'none' });
+    text.tabIndex = -1;
+    this.items = [];
+    this.active = -1;
+    this.want = null;
+    this.asked = null;
+    this.editor = L.createEditor({ namespace: 'dsh-composer', nodes: [this.Chip], onError: (e) => { throw e; } });
+    this.editor.setRootElement(this.root);
+    const on = (cmd, fn) => this.editor.registerCommand(cmd, fn, L.COMMAND_PRIORITY_HIGH);
+    this.offs = [
+      P.registerPlainText(this.editor),
+      H.registerHistory(this.editor, H.createEmptyHistoryState(), 300),
+      on(L.INSERT_PARAGRAPH_COMMAND, () => {
+        const s = L.$getSelection();
+        if (L.$isRangeSelection(s)) s.insertLineBreak();
+        return true;
+      }),
+      // Enter with the menu open picks; otherwise it is ui.keys' (composer.submit
+      // or whatever the key is bound to), so plain text's own handling is skipped.
+      on(L.KEY_ENTER_COMMAND, (e) => (this.open() ? this.key(e, () => { this.swallow = !!e; this.pick(this.active); }) : true)),
+      on(L.KEY_TAB_COMMAND, (e) => this.open() && this.key(e, () => this.pick(this.active))),
+      on(L.KEY_ARROW_DOWN_COMMAND, (e) => this.open() && this.key(e, () => this.move(1))),
+      on(L.KEY_ARROW_UP_COMMAND, (e) => this.open() && this.key(e, () => this.move(-1))),
+      on(L.KEY_ESCAPE_COMMAND, (e) => this.open() && this.key(e, () => this.shut())),
+      this.editor.registerUpdateListener(({ editorState }) => this.updated(editorState)),
+    ];
+    this.onText = () => { if (!this.mirroring) this.fill(text.value, text.selectionEnd, false); };
+    text.addEventListener('input', this.onText);
+    // The Enter that picked from the menu inserts nothing, even where its
+    // keypress outlives the keydown it was prevented on (a driven key).
+    this.onBefore = (e) => {
+      if (this.swallow && e.target === this.root && /^insert(Paragraph|LineBreak)$/.test(e.inputType)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    };
+    this.onKeyUp = (e) => { if (e.key === 'Enter') this.swallow = false; };
+    host.addEventListener('beforeinput', this.onBefore, true);
+    host.addEventListener('keyup', this.onKeyUp, true);
+    const list = host.querySelector('#composer-attachments');
+    if (list) {
+      this.watch = new MutationObserver((rs) => {
+        for (const r of rs) {
+          for (const li of r.addedNodes) {
+            if (li instanceof HTMLElement && li.dataset.ref) {
+              this.insert('[' + (li.textContent || li.dataset.ref).replace(/[[\]\n]/g, '') + '](dsh-attachment:' + li.dataset.ref + ')');
+            }
+          }
+        }
+      });
+      this.watch.observe(list, { childList: true });
+    }
+    this.fill(text.value, text.value.length, true);
+  }
+
+  close() {
+    this.shut();
+    if (this.abort) this.abort.abort();
+    for (const off of this.offs) off();
+    if (this.watch) this.watch.disconnect();
+    this.host.text.removeEventListener('input', this.onText);
+    this.host.removeEventListener('beforeinput', this.onBefore, true);
+    this.host.removeEventListener('keyup', this.onKeyUp, true);
+    this.editor.setRootElement(null);
+  }
+
+  // fill draws value as the editor's text, its chips as chips, the caret at
+  // caret; the DOM caret moves only while the editor has focus.
+  fill(value, caret, initial) {
+    const L = this.L;
+    const tag = [];
+    if (initial) tag.push(L.HISTORY_MERGE_TAG);
+    if (document.activeElement !== this.root) tag.push(L.SKIP_DOM_SELECTION_TAG);
+    this.editor.update(() => {
+      const root = L.$getRoot();
+      root.clear();
+      const p = L.$createParagraphNode();
+      root.append(p);
+      value.split('\n').forEach((line, i) => {
+        if (i) p.append(L.$createLineBreakNode());
+        let last = 0;
+        for (const m of line.matchAll(CHIP)) {
+          if (m.index > last) p.append(L.$createTextNode(line.slice(last, m.index)));
+          p.append(new this.Chip(m[0]).setMode('token'));
+          last = m.index + m[0].length;
+        }
+        if (last < line.length) p.append(L.$createTextNode(line.slice(last)));
+      });
+      let at = 0;
+      for (const n of p.getChildren()) {
+        const len = n.getTextContentSize();
+        if (caret <= at + len) {
+          if (L.$isTextNode(n) && !(n instanceof this.Chip)) n.select(caret - at, caret - at);
+          else {
+            const i = n.getIndexWithinParent() + (caret > at ? 1 : 0);
+            p.select(i, i);
+          }
+          return;
+        }
+        at += len;
+      }
+      p.selectEnd();
+    }, { tag });
+  }
+
+  // insert puts token as a chip at the caret, or at the end.
+  insert(token) {
+    const L = this.L;
+    this.editor.update(() => {
+      let s = L.$getSelection();
+      if (!L.$isRangeSelection(s)) {
+        L.$getRoot().selectEnd();
+        s = L.$getSelection();
+      }
+      s.insertNodes([new this.Chip(token).setMode('token'), L.$createTextNode(' ')]);
+    }, { tag: L.HISTORY_PUSH_TAG });
+  }
+
+  // updated mirrors the text and caret into the textarea, its input event
+  // saving the draft, and offers completions for a word being typed.
+  updated(state) {
+    if (this.editor.isComposing()) return;
+    const L = this.L;
+    let value = '';
+    let caret = null;
+    let t = null;
+    state.read(() => {
+      value = L.$getRoot().getTextContent();
+      caret = this.offset();
+      if (document.activeElement === this.root) t = this.trigger();
+    });
+    const text = this.host.text;
+    if (text.value !== value) {
+      this.mirroring = true;
+      text.value = value;
+      if (caret !== null) text.setSelectionRange(caret, caret);
+      text.dispatchEvent(new Event('input', { bubbles: true }));
+      this.mirroring = false;
+    } else if (caret !== null && document.activeElement !== text) {
+      text.setSelectionRange(caret, caret);
+    }
+    this.suggest(t);
+  }
+
+  // offset is the caret's place in the text.
+  offset() {
+    const L = this.L;
+    const s = L.$getSelection();
+    const p = L.$getRoot().getFirstChild();
+    if (!L.$isRangeSelection(s) || !p) return null;
+    const f = s.focus;
+    const node = f.getNode();
+    let at = 0;
+    if (f.type === 'element') {
+      for (const c of node.getChildren().slice(0, f.offset)) at += c.getTextContentSize();
+      return node.is(p) ? at : null;
+    }
+    for (const c of p.getChildren()) {
+      if (c.is(node)) return at + f.offset;
+      at += c.getTextContentSize();
+    }
+    return null;
+  }
+
+  // trigger is the "/" or "@" word before a collapsed caret: a command only as
+  // the message's first word.
+  trigger() {
+    const L = this.L;
+    const s = L.$getSelection();
+    if (!L.$isRangeSelection(s) || !s.isCollapsed()) return null;
+    const n = s.anchor.getNode();
+    if (!L.$isTextNode(n) || n instanceof this.Chip) return null;
+    const m = TRIGGER.exec(n.getTextContent().slice(0, s.anchor.offset));
+    if (!m) return null;
+    const start = m.index + m[1].length;
+    if (m[2] === '/' && (start !== 0 || n.getPreviousSibling() !== null)) return null;
+    return { key: n.getKey(), start, end: s.anchor.offset, kind: m[2] === '/' ? 'command' : 'mention', q: m[3] };
+  }
+
+  suggest(t) {
+    if (!t) {
+      if (this.want) this.shut();
+      return;
+    }
+    const id = t.kind + ':' + t.q;
+    this.want = t;
+    if (id === this.asked) return;
+    this.asked = id;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.ask(t.kind, t.q, id), MENU_DELAY);
+  }
+
+  // ask reads session.complete's menu (ui/complete) for q.
+  async ask(kind, q, id) {
+    if (this.abort) this.abort.abort();
+    const ac = new AbortController();
+    this.abort = ac;
+    const base = this.host.form.dataset.draft.replace(/\/draft$/, '');
+    let d;
+    try {
+      const r = await fetch(base + '/completions/' + kind + '?q=' + encodeURIComponent(q), { credentials: 'same-origin', signal: ac.signal, headers: { Accept: 'application/json' } });
+      if (!r.ok) throw new Error('completions: ' + r.status);
+      d = await r.json();
+    } catch (_) {
+      if (this.asked === id) this.draw([]);
+      return;
+    }
+    if (this.asked === id) this.draw(d.groups || []);
+  }
+
+  draw(groups) {
+    this.menu.replaceChildren();
+    this.items = [];
+    for (const g of groups) {
+      const cs = g.candidates || [];
+      if (!g.failed && !cs.length) continue;
+      const head = document.createElement('li');
+      head.setAttribute('role', 'presentation');
+      head.className = 'composer-menu-group';
+      head.textContent = g.name;
+      if (g.failed) head.dataset.failed = 'yes';
+      this.menu.append(head);
+      for (const c of cs) {
+        const i = this.items.length;
+        const li = document.createElement('li');
+        li.id = 'composer-option-' + i;
+        li.setAttribute('role', 'option');
+        li.dataset.token = c.token;
+        if (c.drill) li.dataset.drill = 'yes';
+        li.textContent = c.label;
+        if (c.detail) {
+          const small = document.createElement('small');
+          small.textContent = ' ' + c.detail;
+          li.append(small);
+        }
+        li.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          this.pick(i);
+        });
+        this.menu.append(li);
+        this.items.push(c);
+      }
+    }
+    this.menu.hidden = this.items.length === 0;
+    this.root.setAttribute('aria-expanded', String(!this.menu.hidden));
+    this.select(this.items.length ? 0 : -1);
+  }
+
+  open() { return !this.menu.hidden && this.items.length > 0; }
+
+  key(e, act) {
+    if (e) e.preventDefault();
+    act();
+    return true;
+  }
+
+  select(i) {
+    this.active = i;
+    this.menu.querySelectorAll('[role=option]').forEach((li, j) => li.setAttribute('aria-selected', String(j === i)));
+    if (i >= 0) this.root.setAttribute('aria-activedescendant', 'composer-option-' + i);
+    else this.root.removeAttribute('aria-activedescendant');
+  }
+
+  move(d) {
+    const n = this.items.length;
+    this.select((this.active + d + n) % n);
+  }
+
+  shut() {
+    clearTimeout(this.timer);
+    this.want = null;
+    this.asked = null;
+    this.items = [];
+    this.menu.hidden = true;
+    this.menu.replaceChildren();
+    this.root.setAttribute('aria-expanded', 'false');
+    this.select(-1);
+  }
+
+  // pick puts candidate i over the word typed: a folder as text, so the menu
+  // goes on into it; anything else as a chip and a space. It is one step of
+  // the history, so undo takes the chip back out.
+  pick(i) {
+    const c = this.items[i];
+    const t = this.want;
+    if (!c || !t) return;
+    this.shut();
+    const L = this.L;
+    this.editor.update(() => {
+      const n = L.$getNodeByKey(t.key);
+      if (!L.$isTextNode(n)) return;
+      const s = n.getTextContent();
+      const before = s.slice(0, t.start);
+      const after = s.slice(t.end);
+      if (c.drill) {
+        n.setTextContent(before + c.token + after);
+        n.select(before.length + c.token.length, before.length + c.token.length);
+        return;
+      }
+      const chip = new this.Chip(c.token).setMode('token');
+      const rest = L.$createTextNode(after.startsWith(' ') ? after : ' ' + after);
+      n.insertAfter(chip);
+      chip.insertAfter(rest);
+      rest.select(1, 1);
+      if (before) n.setTextContent(before);
+      else n.remove();
+    }, { tag: L.HISTORY_PUSH_TAG });
   }
 }

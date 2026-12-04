@@ -278,9 +278,10 @@ func (s *Store) revise(ctx context.Context, who access.Principal, id session.ID,
 
 // Clear empties the draft's text once the send carrying requestID at revision
 // rev was admitted: the row is kept with a newly minted request id at the next
-// revision. Its attachments are kept: session.prompt carries the text only, so
-// an upload listed on the draft has not been sent and stays listed until a
-// send carries it or it is detached. When the stored draft carries requestID
+// revision, its attachments released with the text: the island writes each
+// upload into the sent text as an attachment token ("[name](dsh-attachment:<ref>)",
+// ui-chat.md DH-ADR-21), so the send at the draft's own revision carried them.
+// When the stored draft carries requestID
 // at a later revision (or rev is 0, unknown), it holds text saved after what
 // was sent: that text is kept and only the request id is renewed, so it is
 // sent as a message of its own. A draft with another request id (already
@@ -295,6 +296,7 @@ func (s *Store) Clear(ctx context.Context, who access.Principal, id session.ID, 
 		if rev != 0 && cur.Rev == rev {
 			cleared = true
 			cur.Text = ""
+			cur.Attachments = nil
 		}
 		cur.RequestID = MintRequestID()
 		cur.Rev++

@@ -431,6 +431,19 @@ their production builds import clipboard, dragon, extension, html and selection.
 production build in that closure, so they are not shipped; vendoring a file nobody
 loads would only add audit surface. The full hashes are in the golden file.
 
+### 7.2 How the island uses them (stage 8.3)
+
+`ui/composer/composer.js` imports `lexical`, `@lexical/plain-text` and
+`@lexical/history` dynamically; when the import fails, the plain `#composer-text`
+textarea stays the editor. Once mounted, the textarea stays the form's field,
+hidden and kept equal to the editor in both directions, so the draft save, Send
+and the keyboard commands work unchanged. A reference (`@path`,
+`[label](dsh-session:…)`, `[name](dsh-attachment:…)`) is a token-mode text node
+(`dsh-chip`): one unit for the caret, Backspace and undo. Each pick from the `/`
+or `@` menu (`GET /sessions/{sid}/completions/{command|mention}`) is its own
+history step. While an input method is composing, nothing is mirrored and
+Enter does not pick or send.
+
 ## 8. Verification
 
 Local tests cover the host side. Everything that happens inside the editor

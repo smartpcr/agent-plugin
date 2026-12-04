@@ -41,6 +41,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -112,7 +113,10 @@ type Deps struct {
 	Files       func() (FileSource, bool)
 	// Skills answers completions/skill; a lookup that finds nothing answers 503.
 	Skills func() (SkillSource, bool)
-	Queue  func() (Queue, bool)
+	// Complete is the registry the "/" and "@" menus (completions/command and
+	// completions/mention) are composed by; without it they answer 503.
+	Complete func() (*complete.Registry, bool)
+	Queue    func() (Queue, bool)
 	// Transcript draws the session page and its history; without it (nil, or a
 	// lookup that finds nothing) the routes fold the session over Query on
 	// each request, keeping nothing between requests.
@@ -165,6 +169,8 @@ type (
 	modelForm struct {
 		Route string `json:"route,omitempty"`
 		Model string `json:"model,omitempty"`
+		// Effort is the reasoning-effort level; "" leaves the route's default.
+		Effort string `json:"effort,omitempty"`
 	}
 	forkForm struct {
 		// Seq is the event the fork copies through; 0 is the last completed turn.
@@ -828,7 +834,7 @@ func (h *handlers) model(rq *web.Request) web.Response {
 	if f.Route == "" && f.Model == "" {
 		return invalid("a model change needs route or model")
 	}
-	sel, err := cmds.ResolveModel(agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model})
+	sel, err := cmds.ResolveModel(agent.ModelSelection{Route: vocab.RouteID(f.Route), Model: f.Model, Controls: vocab.Controls{Effort: f.Effort}})
 	if err != nil {
 		return h.fail(rq, err)
 	}
@@ -1001,6 +1007,10 @@ func (h *handlers) complete(rq *web.Request) web.Response {
 			return h.fail(rq, err)
 		}
 		return web.View(ui.CompletionsPlaceholder(), ui.Completions{Kind: kind, Items: items})
+	case CompletionCommand:
+		return h.completionMenu(rq, complete.Command)
+	case CompletionMention:
+		return h.completionMenu(rq, complete.Mention)
 	}
 	return &web.Problem{Status: http.StatusNotFound, Detail: "no completions of kind " + strconv.Quote(kind)}
 }

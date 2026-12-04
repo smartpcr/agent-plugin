@@ -84,6 +84,13 @@ func TestModelRoutesServeTheCatalogue(t *testing.T) {
 	if cont := must(h.cmds.Continuation(bg, c.Session)); cont.Model.Route != route || cont.Model.Model != "other" {
 		t.Errorf("selection after PUT = %+v, want %s other", cont.Model, route)
 	}
+	// The picker's effort field rides with the model (DH-D-UICHAT-7).
+	if code, body := send(t, h, http.MethodPut, path, url.Values{"model": {"vendor/model-a"}, "effort": {"high"}}, false); code != http.StatusOK {
+		t.Fatalf("PUT model vendor/model-a with effort: %d %s", code, body)
+	}
+	if cont := must(h.cmds.Continuation(bg, c.Session)); cont.Model.Model != model.ModelName || cont.Model.Controls.Effort != "high" {
+		t.Errorf("selection after PUT with effort = %+v, want %s at high", cont.Model, model.ModelName)
+	}
 }
 
 // Without the model catalogue the list is empty and has no default.

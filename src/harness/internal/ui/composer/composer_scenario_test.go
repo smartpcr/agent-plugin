@@ -162,6 +162,14 @@ func registry(t *testing.T) *keys.Registry {
 // the #ui-keys table of registry. The prompt route is a stand-in that records
 // each post's fields and answers 303 to the session page.
 func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) {
+	return composerPageWith(t, store, false)
+}
+
+// composerPageWith is composerPage; with lexical the vendored Lexical modules
+// join the page's import map, so the island mounts its editor, and GET
+// /sessions/s1/completions/mention answers one file (session.complete's
+// shape; host/routes/sessions tests the route itself).
+func composerPageWith(t *testing.T, store *composer.Store, lexical bool) (*httptest.Server, *rig) {
 	bg := context.Background()
 	root := scenario.Tree(t)
 	st, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db"))
@@ -197,7 +205,11 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 		if _, err := access.Key.Provide(ctx, access.NewService(ctx)); err != nil {
 			return err
 		}
-		if _, err := routes.Scripts(ctx, append(shell.PageScripts(), keys.Script())...); err != nil {
+		scripts := append(shell.PageScripts(), keys.Script())
+		if lexical {
+			scripts = append(scripts, composer.Libraries()...)
+		}
+		if _, err := routes.Scripts(ctx, scripts...); err != nil {
 			return err
 		}
 		if err := s.Declare(ctx, shell.Region{Name: shell.RegionHead, Kind: shell.List}); err != nil {
@@ -275,6 +287,11 @@ func composerPage(t *testing.T, store *composer.Store) (*httptest.Server, *rig) 
 		if r.Method == http.MethodGet && r.URL.Path == "/sessions/s1" {
 			n.leave()
 			<-n.held()
+		}
+		if lexical && r.Method == http.MethodGet && r.URL.Path == "/sessions/s1/completions/mention" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"trigger":"mention","groups":[{"name":"files","candidates":[{"kind":"file","token":"@src/main.go","label":"src/main.go"}]}]}`))
+			return
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/sessions/s1/prompt" {
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
@@ -465,6 +482,70 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	}
 	// The send's redirect loads a page; close only once it has.
 	ready()
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DH-D-UICHAT-2 and -3 (TC-29 browser half, DH-ADR-21): in the Lexical island, "@"
+// opens the mention menu; Enter picks the file as a chip in the text (and does
+// not send), the textarea and the saved draft carry its token, and undo takes
+// the chip back out, leaving the "@" typed.
+func TestComposerChipsInTheLexicalIsland(t *testing.T) {
+	store := composer.NewMemory()
+	srv, n := composerPageWith(t, store, true)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	eval := func(js string) bool {
+		t.Helper()
+		ok, err := scenario.Eval[bool](b, js)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	stored := func(want string) {
+		t.Helper()
+		var d composer.Draft
+		if !within(t, 15*time.Second, func() bool {
+			d, _ = store.Get(context.Background(), access.OwnerPrincipal(), "s1")
+			return d.Text == want
+		}) {
+			t.Fatalf("stored draft %q, want %q", d.Text, want)
+		}
+	}
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] #composer-editor[contenteditable="true"]`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SendKeys("#composer-editor", "see @"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`#composer-menu [role="option"][aria-selected="true"][data-token="@src/main.go"]`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PressChord("Enter"); err != nil {
+		t.Fatal(err)
+	}
+	chip := `(() => { const c = document.querySelectorAll('#composer-editor [data-chip]'); return c.length === 1 && c[0].dataset.chip === '@src/main.go' && c[0].textContent === '@src/main.go' && document.querySelector('#composer-menu').hidden && document.querySelector('#composer-text').value === 'see @src/main.go '; })()`
+	if !within(t, 10*time.Second, func() bool { return eval(chip) }) {
+		v, _ := scenario.Eval[string](b, `document.querySelector('#composer-editor').innerText + ' | ' + document.querySelector('#composer-text').value`)
+		t.Fatalf("after picking the file the composer holds %q, want one chip @src/main.go", v)
+	}
+	stored("see @src/main.go ")
+	if got := n.sent(); len(got) != 0 {
+		t.Fatalf("Enter on the menu sent %v", got)
+	}
+	if err := b.PressChord("Ctrl+z"); err != nil {
+		t.Fatal(err)
+	}
+	gone := `(() => !document.querySelector('#composer-editor [data-chip]') && document.querySelector('#composer-text').value === 'see @')()`
+	if !within(t, 10*time.Second, func() bool { return eval(gone) }) {
+		v, _ := scenario.Eval[string](b, `document.querySelector('#composer-editor').innerText + ' | ' + document.querySelector('#composer-text').value`)
+		t.Fatalf("after undo the composer holds %q, want the chip gone and %q", v, "see @")
+	}
+	stored("see @")
 	if err := b.Err(); err != nil {
 		t.Fatal(err)
 	}

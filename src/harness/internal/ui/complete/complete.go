@@ -64,6 +64,9 @@ type Query struct {
 	Text      string
 	Drill     string
 	Limit     int
+	// Sessions is what sessions the principal may list; a source of other
+	// sessions offers only those it allows.
+	Sessions access.Filter
 }
 
 // Candidate is one menu row. Token is the canonical text the composer inserts

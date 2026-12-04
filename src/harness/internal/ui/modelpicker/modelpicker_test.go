@@ -1,0 +1,86 @@
+package modelpicker_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker"
+)
+
+func catalogue(t *testing.T) *llm.Catalogue {
+	t.Helper()
+	entry := func(id, route, model, name string) llm.Entry {
+		return llm.Entry{ID: vocab.RouteID(id), Route: vocab.RouteID(route), Model: model, Wire: llm.WireAnthropic, DisplayName: name, ContextWindow: 1000}
+	}
+	c, err := llm.NewCatalogue("ds/chat",
+		entry("ds/chat", string(modelpicker.VendorRoute), "deepseek-chat", "DeepSeek Chat"),
+		entry("ds/reasoner", string(modelpicker.VendorRoute), "deepseek-reasoner", "DeepSeek Reasoner"),
+		entry("cc/sonnet", "claude-code", "sonnet", "Sonnet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// Every route advertises efforts here; the picker must still offer none for
+// the vendor route.
+func levels(vocab.RouteID, string) []string { return []string{"low", "high"} }
+
+// DH-T-UICHAT-15 (D-7): the picker groups by route and marks the current
+// choice; the vendor route draws no effort selector, another route draws its
+// advertised levels with the current one selected; a selection the catalogue
+// does not hold shows "Select model".
+func TestPicker(t *testing.T) {
+	cat := catalogue(t)
+	cur := agent.ModelSelection{Route: modelpicker.VendorRoute, Model: "deepseek-reasoner"}
+
+	p := modelpicker.Build(cat, levels, cur, "")
+	var routes []string
+	for _, g := range p.Groups {
+		routes = append(routes, g.Route)
+	}
+	if !slices.Equal(routes, []string{string(modelpicker.VendorRoute), "claude-code"}) || p.Chosen != "ds/reasoner" ||
+		!p.Groups[0].Options[1].Current || p.Groups[0].Options[0].Current || p.Efforts != nil || p.Missing {
+		t.Fatalf("vendor current: %+v", p)
+	}
+	p.Session = "s1"
+	h, err := modelpicker.HTML(ui.Req{Lang: "en"}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := h.String(); strings.Contains(s, `name="effort"`) || !strings.Contains(s, `<option value="ds/reasoner" selected data-current="yes">DeepSeek Reasoner</option>`) ||
+		!strings.Contains(s, `hx-put="/sessions/s1/model"`) {
+		t.Fatalf("vendor form: %s", s)
+	}
+
+	// Choosing another route's model draws its levels.
+	p = modelpicker.Build(cat, levels, agent.ModelSelection{Route: "claude-code", Model: "sonnet", Controls: vocab.Controls{Effort: "high"}}, "")
+	if p.Chosen != "cc/sonnet" || !slices.Equal(p.Efforts, []string{"low", "high"}) || p.Effort != "high" {
+		t.Fatalf("claude-code current: %+v", p)
+	}
+	h, err = modelpicker.HTML(ui.Req{Lang: "en"}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := h.String(); !strings.Contains(s, `<select class="k-input" id="model-picker-effort" name="effort">`) || !strings.Contains(s, `<option value="high" selected>high</option>`) {
+		t.Fatalf("claude-code form: %s", s)
+	}
+	if p = modelpicker.Build(cat, levels, cur, "ds/chat"); p.Chosen != "ds/chat" || p.Efforts != nil {
+		t.Fatalf("vendor chosen: %+v", p)
+	}
+
+	// A stored selection gone from the catalogue.
+	p = modelpicker.Build(cat, levels, agent.ModelSelection{Route: "gone"}, "")
+	h, err = modelpicker.HTML(ui.Req{Lang: "en"}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Missing || p.Chosen != "" || !strings.Contains(h.String(), `<option value="" selected>Select model</option>`) {
+		t.Fatalf("missing: %+v %s", p, h)
+	}
+}
