@@ -51,7 +51,7 @@ func mcpEntryFor(owner *cordis.Context, s Spec) (fleet.Entry, error) {
 	if err != nil {
 		return fleet.Entry{}, err
 	}
-	prep := Confined(owner, s.StateDir, s.Entry.Grants)
+	prep := Confined(owner, s.StateDir, s.Entry)
 	// Every launch the fleet makes (the first, its own restarts, an operator's)
 	// runs from the approved copy, checked against the recorded digest first;
 	// the state directory stays the only writable root.

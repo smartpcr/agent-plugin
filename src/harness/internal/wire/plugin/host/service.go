@@ -221,7 +221,7 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 			}
 		}
 		s := spec
-		s.Prepare = Confined(owner, state, e.Grants)
+		s.Prepare = Confined(owner, state, e)
 		s.Handlers = map[string]jsonrpc.Handler{
 			plugin.MethodCallTool:     b.callTool,
 			plugin.MethodSubscribe:    b.subscribeHandler(true),
