@@ -203,27 +203,31 @@ func stageHost(host s32Deps, stage, runID, evidence string, ledger func() (strin
 	return host
 }
 
-// withCandidate runs next inside an open acceptance-candidate run (candidate.Within)
-// of stage named run: the scenarios see DSH_ACCEPTANCE_RUN, and the run's ledger
-// line and scratch home are removed after them. A run that cannot be opened starts
-// no scenario.
+// withCandidate runs next inside an open acceptance-candidate run of stage named
+// run: the scenarios see DSH_ACCEPTANCE_RUN, and the run's ledger line and scratch
+// home are removed after them. A run that cannot be opened starts no scenario. The
+// run is reported closed only when its close succeeded; otherwise the leftover
+// ledger and scratch home are named so the operator can remove them before the
+// same run ID is used again.
 func withCandidate(next func(context.Context, *Config, io.Writer, acceptance.Route, []string) error, ledger func() (string, error), stage, run string) func(context.Context, *Config, io.Writer, acceptance.Route, []string) error {
 	return func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
 		path, err := ledger()
-		opened := false
-		if err == nil {
-			err = candidate.Within(path, stage, run, func(r *candidate.Run, env string) error {
-				opened = true
-				fmt.Fprintf(w, "scenarios: acceptance-candidate run %s of %s on scratch home %s (ledger %s)\n", r.Run, stage, r.Home, path)
-				rc := *c
-				rc.Environ = setEnv(c.Environ, env)
-				return next(ctx, &rc, w, route, ids)
-			})
-		}
-		if !opened {
+		if err != nil {
 			return fmt.Errorf("no scenario is started: %w", err)
 		}
-		fmt.Fprintf(w, "scenarios: acceptance-candidate run %s closed\n", run)
+		r, err := candidate.Open(path, stage, run)
+		if err != nil {
+			return fmt.Errorf("no scenario is started: %w", err)
+		}
+		fmt.Fprintf(w, "scenarios: acceptance-candidate run %s of %s on scratch home %s (ledger %s)\n", r.Run, stage, r.Home, path)
+		rc := *c
+		rc.Environ = setEnv(c.Environ, candidate.RunEnv+"="+r.Run)
+		err = next(ctx, &rc, w, route, ids)
+		if cerr := r.Close(); cerr != nil {
+			fmt.Fprintf(w, "scenarios: acceptance-candidate run %s NOT closed: remove its line from ledger %s and its scratch home %s before reusing the run ID: %v\n", r.Run, path, r.Home, cerr)
+			return errors.Join(err, fmt.Errorf("closing acceptance run %s: %w", r.Run, cerr))
+		}
+		fmt.Fprintf(w, "scenarios: acceptance-candidate run %s closed\n", r.Run)
 		return err
 	}
 }
