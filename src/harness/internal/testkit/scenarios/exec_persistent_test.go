@@ -4,6 +4,9 @@ package scenarios
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,12 +110,18 @@ func closeSession(t *testing.T, h *sdkHost, session string) time.Duration {
 // directories under parent (the configured runDir; the tool makes a dsh-run-*
 // directory in it). That directory is search-only (mode 0300) so a shell cannot
 // list another call's files; the scenario owns it, so it makes it listable for
-// the read and puts the mode back. A missing parent has none.
-func commandFiles(t *testing.T, parent string) []string {
+// the read and puts the mode back. A missing parent, or a run directory removed
+// between the listing and its read (the close racing the poll), has none; any
+// other error is returned, so a directory that could not be inspected never
+// counts as clean.
+func commandFiles(t *testing.T, parent string) ([]string, error) {
 	t.Helper()
 	runs, err := os.ReadDir(parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("listing %s: %w", parent, err)
 	}
 	var left []string
 	for _, run := range runs {
@@ -121,25 +130,53 @@ func commandFiles(t *testing.T, parent string) []string {
 			left = append(left, dir)
 			continue
 		}
-		fi, err := os.Stat(dir)
-		if err != nil {
+		entries, err := listSearchOnly(dir)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
-		}
-		if err := os.Chmod(dir, 0o700); err != nil {
-			t.Errorf("making %s listable: %v", dir, err)
-			continue
-		}
-		entries, err := os.ReadDir(dir)
-		if err := os.Chmod(dir, fi.Mode().Perm()); err != nil {
-			t.Errorf("restoring the mode of %s: %v", dir, err)
 		}
 		if err != nil {
-			t.Errorf("listing %s: %v", dir, err)
-			continue
+			return nil, err
 		}
 		for _, e := range entries {
 			left = append(left, filepath.Join(dir, e.Name()))
 		}
 	}
-	return left
+	return left, nil
+}
+
+// listSearchOnly lists dir after making it listable, and puts its mode back.
+func listSearchOnly(dir string) ([]fs.DirEntry, error) {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("reading the mode of %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("making %s listable: %w", dir, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if rerr := os.Chmod(dir, fi.Mode().Perm()); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		return nil, fmt.Errorf("restoring the mode of %s: %w", dir, rerr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("listing %s: %w", dir, err)
+	}
+	return entries, nil
+}
+
+// noCommandFilesWithin polls runDir until no command file is left, failing the
+// scenario when files remain at the deadline or the directory cannot be read.
+func noCommandFilesWithin(t *testing.T, what, runDir string, within time.Duration) {
+	t.Helper()
+	var left []string
+	var err error
+	if !pollUntil(within, 200*time.Millisecond, func() bool {
+		left, err = commandFiles(t, runDir)
+		return err == nil && len(left) == 0
+	}) {
+		if err != nil {
+			t.Errorf("%s: the run directory %s could not be inspected: %v", what, runDir, err)
+			return
+		}
+		t.Errorf("%s: command files left in %s: %v", what, runDir, left)
+	}
 }

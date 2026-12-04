@@ -714,6 +714,9 @@ stages:
     - id: DH-E-EXT-4
       authored: DH-S-39
       credential: claude-session
+    # Stage 7.2 (impl.md step 39.2) wrote its runner,
+    # host_telemetry_collector_scenario_test.go, over the testhook sender
+    # host.testkit-sender (boot/builtin/testhook_sender.go).
     - id: DH-E-HOST-11
       authored: DH-S-39
       credential: none
@@ -750,6 +753,8 @@ stages:
     - id: DH-E-SANDBOX-3
       authored: DH-S-39
       credential: none
+    # Stage 7.2 (impl.md step 39.3) wrote its runner,
+    # sandbox_owner_boundary_scenario_test.go, on the takeover rig.
     - id: DH-E-SANDBOX-5
       authored: DH-S-39
       credential: claude-session

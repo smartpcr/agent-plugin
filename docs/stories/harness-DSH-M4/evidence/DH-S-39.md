@@ -105,7 +105,7 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.2a | DH-E-EXEC-3 runner (step 39.5), `exec_job_scenario_test.go` | | written; not run (entry refused) |
 | 7.2b | DH-E-EXEC-4 runner (step 39.6), `exec_persistent_bash_scenario_test.go` | | written; not run (entry refused) |
 | 7.2c | DH-E-EXEC-6 runner (step 39.6), `exec_persistent_pwsh_scenario_test.go` | | written; not run (entry refused) |
-| 7.2d | DH-E-SANDBOX-5 and DH-E-HOST-11 runners (steps 39.2, 39.3) | | pending |
+| 7.2d | DH-E-SANDBOX-5 runner (step 39.3), `sandbox_owner_boundary_scenario_test.go`; DH-E-HOST-11 runner (step 39.2), `host_telemetry_collector_scenario_test.go`, over the testhook sender `boot/builtin/testhook_sender.go` | | written; not run (entry refused) |
 | 7.2e | Scored attempts of steps 39.1..39.6 on a clean commit | | pending |
 
 ### Stage 7.2 runners (steps 39.1..39.6)
@@ -118,8 +118,8 @@ missing input fails the row and never skips it (DH-E-UTIL-2).
 | DH-E-UTIL-2 | 39.1 | Linux | `scenario_required_scenario_test.go` (DH-S-16) | as authored |
 | DH-E-SANDBOX-2 | 39.2 | Linux | `sandbox_unavailable_scenario_test.go` | as authored |
 | DH-E-SANDBOX-3 | 39.2 | macOS | none | not run (macos-return-stage) |
-| DH-E-HOST-11 | 39.2 | Linux, Windows | pending (7.2d) | |
-| DH-E-SANDBOX-5 | 39.3 | Linux, Windows | pending (7.2d) | |
+| DH-E-HOST-11 | 39.2 | Linux, Windows | `TestExporterStopsAtTheSwitch` (testhook build) | `DSH_SCENARIO_HOST11_ENDPOINT`, `_FILE`, `_COLLECTOR_STOP`, `_COLLECTOR_START`, `_LAYER` over {endpoint}, {origin}, {dir}, {off}; `_ARGS` |
+| DH-E-SANDBOX-5 | 39.3 | Linux, Windows | `TestNetworkHomeAndToolCallOnEveryBackend` | `DSH_SCENARIO_SANDBOX5_BACKEND` (bwrap, landlock, restricted-token), `_TOUCH` over {path}; `DSH_SCENARIO_TAKEOVER_*`, `DSH_SCENARIO_WEB_ARGS` |
 | DH-E-EXEC-8 | 39.3 | Linux, Windows | `exec_confined_scenario_test.go` | as authored |
 | DH-E-HOST-7 | 39.4 | Linux | `host_takeover_linux_scenario_test.go` | as authored |
 | DH-E-HOST-8 | 39.4 | macOS | none | not run (macos-return-stage) |
@@ -138,8 +138,15 @@ Notes:
 - The open PowerShell 5.1 row of DH-S-13 (debt `L:pwsh-local.7`, non-ASCII standard input) is
   measured by DH-E-EXEC-7's `pwsh51-stdin` leg in step 39.5. It stays open because nothing has run.
   DH-E-EXEC-6 also logs whether 5.1's non-ASCII native output arrives intact.
-- DH-E-EXEC-4's raw-send leg (vim) runs on the host's terminal socket (`/api/terminals/{sid}/{id}/socket`).
-  That socket is the only raw send-and-read surface; the persistent tool has no model-facing raw send.
+- DH-E-EXEC-4's vim leg runs in the same persistent shell as the state, interrupt and dispose legs. The
+  persistent tool has no model-facing raw send, so the raw keystrokes (ESC included) reach vim through its
+  `-s` script input on that shell's terminal. The scenario's "raw send" wording is an open question.
+- DH-E-HOST-11 sets the switch by saving its `--layer` file with `sharing.off: true`; the host's layer reload
+  applies it live (`cordis.AcceptUpdate`). `_ARGS` must run a profile that reloads its layers.
+- DH-E-SANDBOX-5 runs on the takeover rig. The tool call is checked as reaching the host and waiting
+  (approval pending), as in DH-E-HOST-7. The product refuses a root that holds the home with
+  `sandbox/unavailable` (`local/protect.go`), but the scenario names `sandbox/home-writable`. The runner
+  asserts the scenario's code, so that leg fails until the product or the scenario is reconciled.
 
 ## Scenarios
 

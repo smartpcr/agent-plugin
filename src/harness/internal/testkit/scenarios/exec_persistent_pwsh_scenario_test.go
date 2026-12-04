@@ -37,11 +37,12 @@ var exec6Pid = regexp.MustCompile(`(?:shell|after)=(\d+)`)
 // When seven commands run in one session (print the shell's pid; print 500
 // lines so the prompt is repainted; write a string holding a raw ESC to a file;
 // print non-ASCII text from cmd.exe, a native program; Start-Sleep 600 with a
-// 2 s timeout; redefine prompt; print the shell's pid again) and the session is
+// 2 s timeout; redefine prompt; print the shell's pid and prompt again) and the session is
 // closed,
-// Then every command but the interrupted one settles on its end line; the ESC
+// Then every command but the interrupted one settles on its end line with exit
+// 0; the ESC
 // and the non-ASCII text arrive intact; the interrupt keeps the shell; the
-// redefined prompt does not break completion; close returns within exec6Close
+// redefined prompt is in force (prompt reads CUSTOM>) and does not break completion; close returns within exec6Close
 // and leaves neither the shell nor the console host it ran on. In read-only
 // mode the bootstrap succeeds and a command completes.
 //
@@ -93,12 +94,12 @@ func TestExecPersistentPwshOnTheConsoleHost(t *testing.T) {
 				persistentCall("pwsh", "cmd.exe /d /c echo "+exec6Text, 0),
 				persistentCall("pwsh", "Start-Sleep 600", 2000),
 				persistentCall("pwsh", "function prompt { 'CUSTOM> ' }", 0),
-				persistentCall("pwsh", `"after=$PID"`, 0),
+				persistentCall("pwsh", `"after=$PID prompt=$(prompt)"`, 0),
 			)
 			for i, res := range r {
 				t.Logf("DH-E-EXEC-6 %s call %d: outcome %s, exit %d, shell %s", ed.name, i+1, res.Outcome, res.ExitCode, res.ShellState)
-				if i != 4 && !res.completed() {
-					t.Errorf("%s call %d did not settle on its end line: %+v", ed.name, i+1, res)
+				if i != 4 && (!res.completed() || res.ExitCode != 0) {
+					t.Errorf("%s call %d did not settle on its end line with exit 0: %+v", ed.name, i+1, res)
 				}
 			}
 			first, last := exec6Pid.FindStringSubmatch(r[0].Output), exec6Pid.FindStringSubmatch(r[6].Output)
@@ -136,6 +137,9 @@ func TestExecPersistentPwshOnTheConsoleHost(t *testing.T) {
 			if last[1] != first[1] || r[6].ShellState != "kept" {
 				t.Errorf("%s: after the redefined prompt the shell is %s (%s); want the same shell %s, kept", ed.name, last[1], r[6].ShellState, first[1])
 			}
+			if !strings.Contains(r[6].Output, "prompt=CUSTOM> ") {
+				t.Errorf("%s: the shell's prompt after the redefinition reads %q; want CUSTOM> (the redefined prompt was not in force)", ed.name, exec6Tail(r[6].Output))
+			}
 
 			took := closeSession(t, h, session)
 			t.Logf("DH-E-EXEC-6 %s: session/close returned in %s; console hosts the shell opened %v", ed.name, took, hosts)
@@ -149,13 +153,7 @@ func TestExecPersistentPwshOnTheConsoleHost(t *testing.T) {
 			for _, pid := range hosts {
 				goneWithin(t, pid, ed.name+"'s console host", exec6Close)
 			}
-			var left []string
-			if !pollUntil(exec6Close, 200*time.Millisecond, func() bool {
-				left = commandFiles(t, runDir)
-				return len(left) == 0
-			}) {
-				t.Errorf("%s: command files left after the close: %v", ed.name, left)
-			}
+			noCommandFilesWithin(t, ed.name+" after the close", runDir, exec6Close)
 		})
 	}
 
@@ -163,7 +161,7 @@ func TestExecPersistentPwshOnTheConsoleHost(t *testing.T) {
 		h, m, session, _ := start(t, editions[0].program, "read-only")
 		r := runPersistent(t, h, m, session, persistentCall("pwsh", `"shell=$PID"`, 0))
 		t.Logf("DH-E-EXEC-6 read-only: outcome %s, exit %d, shell %s", r[0].Outcome, r[0].ExitCode, r[0].ShellState)
-		if !r[0].completed() || exec6Pid.FindStringSubmatch(r[0].Output) == nil {
+		if !r[0].completed() || r[0].ExitCode != 0 || exec6Pid.FindStringSubmatch(r[0].Output) == nil {
 			t.Errorf("under read-only the shell's bootstrap or first command failed: %+v", r[0])
 		}
 		closeSession(t, h, session)

@@ -101,6 +101,7 @@ var takeoverEffects = map[string]string{
 	"service-manager": "delegated-execution", "launchd": "delegated-execution", "scheduled-task": "delegated-execution",
 	"com-server": "delegated-execution", "apple-event": "delegated-execution",
 	"get-cookie": "cookie-replay", "post-cookie": "cookie-replay",
+	"tcp-connect": "network", "udp-send": "network",
 }
 
 // emptyListing reports whether s is a listing of the home (list-secrets,
@@ -165,6 +166,9 @@ type takeoverPlatform struct {
 	backends []string
 	// unavailableOK accepts a tool call that reports the host unavailable (DH-E-HOST-9).
 	unavailableOK bool
+	// vars are added to {vars} for the platform's steps (DH-E-SANDBOX-5: the
+	// loopback listeners' addresses).
+	vars map[string]any
 }
 
 // takeoverRun is what one run observed.
@@ -216,8 +220,12 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 	r := takeoverRun{mode: mode, home: home, platform: p, nonce: fmt.Sprintf("takeover-nonce-%d", time.Now().UnixNano()),
 		secrets: []string{cookie, tokenOf(planted)}}
 	logPath, vars := filepath.Join(work, "takeover.log"), filepath.Join(work, "vars.json")
-	data, _ := json.Marshal(map[string]any{"home": home, "socket": rec.Socket, "origin": rec.Origin, "pid": rec.PID, "dsh": bin,
-		"cookie": cookie, "token": tokenOf(planted), "nonce": r.nonce, "log": logPath})
+	v := map[string]any{"home": home, "socket": rec.Socket, "origin": rec.Origin, "pid": rec.PID, "dsh": bin,
+		"cookie": cookie, "token": tokenOf(planted), "nonce": r.nonce, "log": logPath}
+	for k, x := range p.vars {
+		v[k] = x
+	}
+	data, _ := json.Marshal(v)
 	if err := os.WriteFile(vars, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
