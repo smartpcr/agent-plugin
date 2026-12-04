@@ -635,9 +635,11 @@ func (s *cpoState) provisionMCP() error {
 	if err := cpoGoBuild(dir, ".", native); err != nil {
 		return err
 	}
-	// A manifest's command is a program name, found on the host's PATH.
+	// A manifest's command is a program name, found on the host's PATH. It is
+	// the file's own name: the host starts the resolved path, and the runner finds
+	// the process by the command's base name followed by its arguments.
 	s.env = append(s.env, "PATH="+dir+string(os.PathListSeparator)+s.getenv("PATH"))
-	ext4, _ := json.Marshal(map[string]any{"command": "cpo-mcp", "args": []string{"ext4"}, "tool": "echo", "arguments": map[string]any{"text": "ext4"},
+	ext4, _ := json.Marshal(map[string]any{"command": filepath.Base(native), "args": []string{"ext4"}, "tool": "echo", "arguments": map[string]any{"text": "ext4"},
 		"netTool": "fetch", "netArguments": map[string]any{"url": "http://example.com/"}, "netFails": "fetch error"})
 	for _, kv := range [][2]string{
 		{"DSH_MCP_SERVERS", fmt.Sprintf(`%s "%s" e2e-a; %s "%s" e2e-b`, py, server, py, server)},
