@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -115,6 +116,22 @@ func TestPtc2NarrowScriptWaitsForTheMembersBeforeTheExclusiveWrite(t *testing.T)
 		gate, write := strings.Index(text, ptc2GoName), strings.Index(text, "tool call write")
 		if write < 0 || (gate >= 0) != narrow || (narrow && gate > write) {
 			t.Errorf("narrow=%v: %s at %d, the nested write at %d", narrow, ptc2GoName, gate, write)
+		}
+	}
+}
+
+func TestPtc2PolicyChangeLayerServesPermissionPresets(t *testing.T) {
+	for _, narrow := range []bool{false, true} {
+		path, err := writePtc2Layer(filepath.Join(t.TempDir(), "home"), "p2", narrow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(raw), ptc2PresetsLayer); got != narrow {
+			t.Errorf("narrow=%v: the layer opts wire.sdk into permission presets = %v", narrow, got)
 		}
 	}
 }

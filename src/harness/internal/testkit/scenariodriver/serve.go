@@ -231,7 +231,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 		if err != nil {
 			return err
 		}
-		layer, err := writePtc2Layer(root, o.Proc)
+		layer, err := writePtc2Layer(root, o.Proc, o.Script == Ptc2NarrowScript)
 		if err != nil {
 			return err
 		}

@@ -94,8 +94,15 @@ func ptc2Replies(narrow bool) (root [][]any, members [][][]any) {
 	return [][]any{wf, textReply("Done.")}, [][][]any{member, member, member}
 }
 
-// writePtc2Layer is tools2's layer plus the workflow components.
-func writePtc2Layer(root, proc string) (string, error) {
+// ptc2PresetsLayer opts wire.sdk into serving permission presets (off by
+// default) and mounts permission.presets (the shipped table), so the narrow
+// run's session/resume permissionMode switches the live session.
+const ptc2PresetsLayer = "- id: wire.sdk\n  merge:\n    permissionPresets: true\n" +
+	"- insert:\n    - id: p2.presets\n      name: permission.presets\n"
+
+// writePtc2Layer is tools2's layer plus the workflow components and, for
+// narrow, ptc2PresetsLayer.
+func writePtc2Layer(root, proc string, narrow bool) (string, error) {
 	base, err := writeTools2Layer(root, proc+".ptc2")
 	if err != nil {
 		return "", err
@@ -104,8 +111,12 @@ func writePtc2Layer(root, proc string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	text := string(raw) + ptcComponents(ptc4Budget)
+	if narrow {
+		text += ptc2PresetsLayer
+	}
 	path := filepath.Join(StateDir(root), proc+".ptc2.yml")
-	return path, writeFile(path, []byte(string(raw)+ptcComponents(ptc4Budget)))
+	return path, writeFile(path, []byte(text))
 }
 
 // ptc2Answerer rejects the write tool (the nested write outside the write
