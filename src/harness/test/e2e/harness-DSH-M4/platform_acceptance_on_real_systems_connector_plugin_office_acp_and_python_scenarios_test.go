@@ -249,12 +249,15 @@ const cpoExtLayer = `- insert:
 // office_render returns page images, so the route must accept image input and
 // an attachment store must keep the pages: the
 // route follows the endpoint's model listing (which declares the model's image
-// input) and the catalogue gives the route's entry an image budget.
+// input) and the catalogue gives the route's entry an image budget. fs.changes
+// is optional (bundles/optional.yml), so the layer inserts it: MEDIA-2 reads
+// each turn's written files from its workspace/changes events.
 const cpoMediaLayer = `- insert:
     - {id: ds, name: llm.deepseek, config: {baseURL: "{endpoint}", key: "secret://scenario/extauth", listing: follow}}
     - {id: secrets, name: human.secrets}
     - {id: permissions, name: permission.presets}
     - {id: attachments, name: storage.attachments}
+    - {id: changes, name: fs.changes}
     - id: catalogue
       name: llm.catalogue
       config:
@@ -648,8 +651,17 @@ func (s *cpoState) provisionMCP() error {
 	}
 	// A manifest's command is a program name, found on the host's PATH. It is
 	// the file's own name: the host starts the resolved path, and the runner finds
-	// the process by the command's base name followed by its arguments.
-	s.env = append(s.env, "PATH="+dir+string(os.PathListSeparator)+s.getenv("PATH"))
+	// the process by the command's base name followed by its arguments. The
+	// interpreter's own directory goes first: on Windows "python" otherwise
+	// resolves to the Store alias (WindowsApps), a packaged-app activation that
+	// leaves the host's job object, so the host can never stop a plugin's tree
+	// (EXT-2: stopping-unconfirmed, no restart, its code directory held).
+	path := dir
+	if real, err := exec.Command(py, "-c", "import sys; print(sys.executable)").Output(); err == nil && strings.TrimSpace(string(real)) != "" {
+		py = strings.TrimSpace(string(real))
+		path += string(os.PathListSeparator) + filepath.Dir(py)
+	}
+	s.env = append(s.env, "PATH="+path+string(os.PathListSeparator)+s.getenv("PATH"))
 	ext4, _ := json.Marshal(map[string]any{"command": filepath.Base(native), "args": []string{"ext4"}, "tool": "echo", "arguments": map[string]any{"text": "ext4"},
 		"netTool": "fetch", "netArguments": map[string]any{"url": "http://example.com/"}, "netFails": "fetch error"})
 	for _, kv := range [][2]string{

@@ -66,7 +66,7 @@ func TestConfinedPlanEachStart(t *testing.T) {
 	s := spec(t, root, m, e, code, host.Budget{MaxRestarts: 1, InitialDelay: 10 * time.Millisecond})
 	s.Launch, s.Prepare = sandbox.Launch{}, host.Confined(root, s.StateDir, e)
 	launch(t, s, nil)
-	rec.await(t, plugin.StateFailed, 60*time.Second)
+	rec.await(t, plugin.StateClosed, 60*time.Second)
 
 	helpers := res.Helpers()
 	if len(helpers) != 2 {

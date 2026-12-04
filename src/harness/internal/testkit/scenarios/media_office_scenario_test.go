@@ -653,7 +653,7 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 	// The render, the deck and the recalculation; the saved workbook is read
 	// before any other engine run could recalculate it on load.
 	stop := sampleOffice(procs)
-	evs, out := r.turn(t, "Render, convert and recalculate the documents.",
+	_, out := r.turn(t, "Render, convert and recalculate the documents.",
 		scriptedCall{Name: "office_render", Tag: "render", Args: map[string]any{"input": "report.docx", "pages": "1-2", "save_dir": "pages"}},
 		scriptedCall{Name: "office_convert", Tag: "deck", Args: map[string]any{"input": "deck.pptx", "format": "pdf", "output": "deck.pdf"}},
 		scriptedCall{Name: "office_recalculate", Tag: "recalc", Args: map[string]any{"input": "book.xlsx", "format": "xlsx", "output": "book-recalc.xlsx"}})
@@ -665,7 +665,7 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 
 	// The sheet to CSV, from the saved workbook.
 	stop = sampleOffice(procs)
-	evs2, out2 := r.turn(t, "Export the recalculated sheet as CSV.",
+	_, out2 := r.turn(t, "Export the recalculated sheet as CSV.",
 		scriptedCall{Name: "office_convert", Tag: "csv", Args: map[string]any{"input": "book-recalc.xlsx", "format": "csv", "sheet": "1", "output": "book.csv"}})
 	more, err2 := stop()
 	for pid, c := range more {
@@ -733,13 +733,20 @@ func mediaPaths(t *testing.T, r *mediaRig, deck string) string {
 	if after := digests(t, r.ws, sources...); !mapsEqual(before, after) {
 		t.Error("a source document changed")
 	}
-	var files []fs4File
-	for _, e := range [][]protocol.Event{evs, evs2} {
-		changes := ofType(e, fs4ChangesType)
-		if len(changes) == 0 {
-			t.Fatalf("a turn recorded no %s", fs4ChangesType)
+	// fs.changes appends each turn's summary after the turn's end, off the
+	// event stream, so the turns' changes are read from the stored history.
+	var changes []protocol.Event
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
+		if changes = ofType(r.h.history(t, r.session), fs4ChangesType); len(changes) >= 2 {
+			break
 		}
-		files = append(files, changesOf(t, changes[len(changes)-1]).Files...)
+		if time.Now().After(deadline) {
+			t.Fatalf("the two turns recorded %d %s summaries within a minute, want one each", len(changes), fs4ChangesType)
+		}
+	}
+	var files []fs4File
+	for _, c := range changes {
+		files = append(files, changesOf(t, c).Files...)
 	}
 	for _, want := range mediaOutputs {
 		if !slices.ContainsFunc(files, func(f fs4File) bool {
