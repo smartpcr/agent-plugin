@@ -291,7 +291,9 @@ func (e *extHost) start() {
 	t := e.t
 	t.Helper()
 	h := startDshOnTerminal(t, append([]string{"DSH_HOME=" + e.s.Home}, e.env...), e.s.Bin, "--home", e.s.Home, "--layer", e.layer, "web", "--port", "0", "--no-open")
-	t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
+	// The host stops among the scenario's cleanups, before its home (dsh.db)
+	// is removed; t's cleanups run only after scenario.Run returned.
+	e.s.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
 	e.h, e.c = h, storageSignIn(t, t.Context(), storageLaunchLink(t, h, extWait))
 	e.session = e.open()
 }

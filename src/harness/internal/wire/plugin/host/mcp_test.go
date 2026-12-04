@@ -238,3 +238,97 @@ func eventually(t *testing.T, what string, ok func() bool) {
 		}
 	}
 }
+
+// lateFleet is a fleet whose entries connect at once and whose bridge has not
+// registered their tools yet: the test files them when it chooses, as a slow
+// Bridge.loop would.
+type lateFleet struct {
+	mu    sync.Mutex
+	names map[string]bool
+	tools []string
+}
+
+func (f *lateFleet) Register(_ context.Context, e fleet.Entry) (func(context.Context) error, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.names == nil {
+		f.names = map[string]bool{}
+	}
+	f.names[e.Name] = true
+	return func(context.Context) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.names, e.Name)
+		return nil
+	}, nil
+}
+
+func (f *lateFleet) Status(name string) (fleet.Status, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.names[name] {
+		return fleet.Status{}, false
+	}
+	return fleet.Status{State: fleet.Connected}, true
+}
+
+func (f *lateFleet) ToolNames(string) []string { return slices.Clone(f.tools) }
+
+func (f *lateFleet) Watch(func(string, fleet.Status)) func() { return func() {} }
+
+// The fleet reports an mcp plugin's entry connected before the MCP bridge
+// registers its tools on its own goroutine: a step resolved in between waits
+// for the registration (the start mark ends on it), not only for the
+// connection, so the step view holds the plugin's tools.
+func TestMCPStartMarkEndsWhenTheBridgedToolsRegister(t *testing.T) {
+	entry := newMCPFixture(t, toolsOffer).entry
+	root, svc, rec := scoped(t, nil)
+	const tool = "mcp__echoer__echo"
+	if err := second(fleet.Key.Provide(root, fleet.Service(&lateFleet{tools: []string{tool}}))); err != nil {
+		t.Fatal(err)
+	}
+	h, err := host.NewManager(t.TempDir(), false, "0.0.0-test").Run(root, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Dispose()
+	rec.await(t, plugin.StateRunning, 30*time.Second)
+
+	type resolved struct {
+		v   tools.StepView
+		err error
+	}
+	out := make(chan resolved, 1)
+	go func() {
+		v, err := svc.Resolve(context.Background(), tools.Target{})
+		out <- resolved{v, err}
+	}()
+	select {
+	case r := <-out:
+		if r.err == nil {
+			r.v.Release()
+		}
+		t.Fatalf("a step resolved while the bridge had not registered %s (err %v)", tool, r.err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	type in struct{}
+	echo := tools.Define(tools.Spec[in, string]{Name: tool, Description: "Echoes.",
+		Run: func(context.Context, in, tools.Run) (string, error) { return "", nil }})
+	reg, err := svc.RegisterSet(root, []*tools.Declaration{echo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Dispose()
+	select {
+	case r := <-out:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		defer r.v.Release()
+		if _, ok := r.v.Lookup(tool); !ok {
+			t.Fatalf("the step view lacks %s registered by the late bridge", tool)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the step did not resolve after the bridge registered the tools")
+	}
+}

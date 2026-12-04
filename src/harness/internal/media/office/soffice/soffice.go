@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -409,6 +410,7 @@ func (e *Engine) readVersion(ctx context.Context, path string) (version.Version,
 	}
 	r, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: e.o.Env, Launch: launch},
 		subprocess.RunOptions{Timeout: probeTimeout, MaxOutput: probeOutput, TailBytes: e.o.TailBytes})
+	r.Confinement = networkAllowed(launch, r.Confinement)
 	if err != nil {
 		return version.Version{}, r.Confinement, err
 	}
@@ -485,6 +487,20 @@ func fileURL(dir string) string {
 		return "file://" + u.EscapedPath()
 	}
 	return u.String()
+}
+
+// networkAllowed is c with the network named ungoverned when l's policy lets
+// the start reach the network (SandboxPlanner's retry on a backend that cannot
+// deny it): the confinement then holds, but the network is not governed, so a
+// full start is partial.
+func networkAllowed(l sandbox.Launch, c sandbox.Confinement) sandbox.Confinement {
+	if !l.Policy().Network() || c.State == "" || c.State == sandbox.StateUnconfined || slices.Contains(c.Missing, sandbox.EffectNetwork) {
+		return c
+	}
+	c = c.Clone()
+	c.State = sandbox.StatePartial
+	c.Missing = append([]sandbox.Effect{sandbox.EffectNetwork}, c.Missing...)
+	return c
 }
 
 // effectNames are the names of effects, nil for none.

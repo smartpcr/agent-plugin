@@ -67,9 +67,22 @@ func (m *Manager) runMCP(owner *cordis.Context, s Spec) (*cordis.EffectHandle, e
 		toolSvc, _ := tools.Key.Lookup(owner)
 		started := markStarting(toolSvc)
 		x.started = started
+		var listening *cordis.EffectHandle
+		if toolSvc != nil {
+			x.listed = catalogued(toolSvc)
+			// The bridge registers the tools after the fleet reports the entry
+			// connected; a registration change publishes again (settled).
+			listening, _ = tools.Changed.On(owner, func(*cordis.Context, tools.ChangedArgs) error {
+				x.poke()
+				return nil
+			})
+		}
 		go func() { x.publish(template); close(published) }()
 		quit := func() {
 			started()
+			if listening != nil {
+				listening.Dispose()
+			}
 			unwatch()
 			end()
 			<-published

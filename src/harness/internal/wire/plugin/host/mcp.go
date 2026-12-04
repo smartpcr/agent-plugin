@@ -10,6 +10,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -33,6 +34,9 @@ type mcpEntry struct {
 	end     context.CancelFunc
 	kick    chan struct{}
 	started func() // ends the start mark (tools.Starter) at the first settled status
+	// listed reports whether the tool registry catalogues every name; nil
+	// treats every name as listed (no registry in the scope).
+	listed func(names []string) bool
 
 	mu     sync.Mutex // serialises up and down
 	gen    int
@@ -202,9 +206,43 @@ func (x *mcpEntry) publish(template plugin.Descriptor) {
 		x.r.d = d.Clone()
 		x.m.mu.Unlock()
 		x.notify(d)
-		if st := d.Status.State; st != plugin.StateStarting && st != plugin.StateClosed && x.started != nil {
+		if x.settled(d) && x.started != nil {
 			x.started()
 		}
+	}
+}
+
+// settled reports whether d ends the start mark: a status other than starting
+// or closed and, when running, every tool the fleet reports registered. The
+// fleet reports an entry connected before the MCP bridge registers its tools
+// (its own goroutine), so a step view fixed in between would miss them; a
+// tools/changed notification pokes publish again.
+func (x *mcpEntry) settled(d plugin.Descriptor) bool {
+	switch d.Status.State {
+	case plugin.StateStarting, plugin.StateClosed:
+		return false
+	case plugin.StateRunning:
+		return x.listed == nil || x.listed(d.Tools)
+	}
+	return true
+}
+
+// catalogued is a listed func over svc's catalogue.
+func catalogued(svc tools.Service) func([]string) bool {
+	return func(names []string) bool {
+		if len(names) == 0 {
+			return true
+		}
+		have := map[string]bool{}
+		for _, e := range svc.Catalogue() {
+			have[e.Name] = true
+		}
+		for _, n := range names {
+			if !have[n] {
+				return false
+			}
+		}
+		return true
 	}
 }
 
