@@ -405,7 +405,7 @@ var M4StageEntries = map[string]StageEntry{
 		Guarded: []string{"23.14", "30.8"}, Closed: stages(17, 18, 22)},
 	"DH-S-33": {Stage: "DH-S-33", Kind: BuildStage, Built: stages(23, 13, 10)},
 	"DH-S-34": {Stage: "DH-S-34", Kind: BuildStage, Built: stages(33, 25, 23)},
-	"DH-S-35": {Stage: "DH-S-35", Kind: BuildStage, Built: stages(34, 33, 23), StepNeeds: map[string][]string{"35.7": stages(21)}},
+	"DH-S-35": {Stage: "DH-S-35", Kind: BuildStage, Built: stages(34, 33, 23)},
 	"DH-S-36": {Stage: "DH-S-36", Kind: BuildStage, Built: stages(25, 23, 13)},
 	"DH-S-37": {Stage: "DH-S-37", Kind: BuildStage, Built: stages(33, 15, 16, 26)},
 	"DH-S-38": {Stage: "DH-S-38", Kind: BuildStage, Built: stages(34, 28), StepNeeds: map[string][]string{"38.4": stages(21)}},
