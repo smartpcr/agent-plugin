@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -63,6 +64,21 @@ func s39Helper(role string) int {
 	case "acp-client":
 		code = helperACPClient(os.Args[1:], code)
 		noise()
+		return code
+	case "orphan":
+		// Starts a hold child that inherits this process's standard output, logs
+		// the child's pid and exits at once: the output outlives the process.
+		exe, _ := os.Executable()
+		child := exec.Command(exe)
+		child.Env = append(os.Environ(), helperEnv+"=hold")
+		child.Stdout = os.Stdout
+		if child.Start() != nil {
+			return 95
+		}
+		fmt.Fprintln(log, child.Process.Pid)
+		return code
+	case "hold":
+		time.Sleep(time.Minute)
 		return code
 	}
 	// An MCP server: initialize first, then notifications/initialized before
@@ -247,6 +263,50 @@ func TestS39ACPProbeClientDrivesProbeAgent(t *testing.T) {
 			err := p.Check(context.Background(), ServiceACPClient)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("Check = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A process that exits while a process it started still holds its standard
+// output: Close reports the output stayed open, and Close and Kill both close the
+// output and return with the reader ended, no goroutine or pipe handle left
+// behind for the life of that descendant.
+func TestS39StdioOutputHeldByDescendant(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kill := range []bool{false, true} {
+		t.Run(fmt.Sprintf("kill=%v", kill), func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "pid.log")
+			p, err := StartStdio([]string{exe}, append(os.Environ(), helperEnv+"=orphan", helperLog+"="+log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				data, _ := os.ReadFile(log)
+				if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+					if h, err := os.FindProcess(pid); err == nil {
+						h.Kill()
+						h.Release()
+					}
+				}
+			})
+			<-p.exit // the parent is gone; only its descendant holds the output
+			start := time.Now()
+			if kill {
+				p.Kill()
+			} else if err := p.Close(time.Second); err == nil || !strings.Contains(err.Error(), "output stayed open") {
+				t.Fatalf("Close = %v, want the output reported held", err)
+			}
+			select {
+			case <-p.read:
+			default:
+				t.Fatal("cleanup returned with the reader still waiting on the held output")
+			}
+			if d := time.Since(start); d > s39StdioGrace+10*time.Second {
+				t.Errorf("cleanup took %s", d)
 			}
 		})
 	}

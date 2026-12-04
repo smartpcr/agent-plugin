@@ -51,7 +51,7 @@ The entry refuses the run: no DH-S-39 scenario may start, and this record stays 
 | `os-keychain` | CONNECT-6 | write, read back and delete a probe item (`cmdkey` on Windows, `secret-tool` on Linux) |
 | `acp-client` | SDK-3, ACPSDK-1 | the `DSH_ACP_CLIENT` command line, with the probe agent (`harness-gate acp-probe-agent`) in place of `{agent}`, sends initialize to the agent, which answers; the client must exit 0 |
 | `python-runtime` | PYSDK-1..3 | `python -m pip --version` (`DSH_PYTHON`, else python3 or python) |
-| `clean-vm` | PYSDK-1..3 | over SSH to the VM named by `DSH_CLEAN_VM`: `python3` (else `python`) `-m pip --version` answers and `go version` fails; the controller keeps its own go |
+| `clean-vm` | PYSDK-1..3 | over SSH to the VM named by `DSH_CLEAN_VM`: `python3` (else `python`) `-m pip --version` answers and the VM's shell finds no go executable (`where.exe go` exits 1 on Windows; `command -v go` exits 1 or 127 printing nothing on POSIX; a go that is installed but whose `go version` fails still fails, and a search that cannot run fails); the controller keeps its own go |
 | `chromium` | UICONV-4 (39.11), CONNECT-7 | `DSH_BROWSER` (pinned Chrome for Testing) set, and two concurrent headless starts, each major >= 150 |
 | `tls-proxy` | BUNDLE-5, UTIL-1, CONNECT-5, CONNECT-6 | a fetch through `DSH_TLS_PROXY_URL` whose chain ends at `DSH_EXTRA_CA_CERTS` (an intercepting proxy) |
 | `otlp-collector` | HOST-11 | `DSH_OTLP_COLLECTOR_URL` accepts an empty OTLP/HTTP logs batch |

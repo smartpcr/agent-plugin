@@ -167,7 +167,8 @@ const sshExitFailed = 255
 // It is a separate target reached over SSH (CleanVMEnv), so the controller that
 // runs harness-gate keeps its go toolchain while the target is held to having
 // none: the VM must answer "<python> -m pip --version" (python3, else python) and
-// must fail "go version". ssh's own failure (exit 255) fails the check either way.
+// its shell must find no go executable (goOnVM). ssh's own failure (exit 255)
+// fails the check either way.
 func (p S39Probe) cleanVM(ctx context.Context) error {
 	alias := strings.TrimSpace(p.Getenv(CleanVMEnv))
 	if alias == "" {
@@ -198,16 +199,50 @@ func (p S39Probe) cleanVM(ctx context.Context) error {
 	if pip == "" {
 		return fmt.Errorf("clean VM %s: neither python3 nor python answers `-m pip --version`", alias)
 	}
-	out, code, err := remote("go", "version")
+	return goOnVM(alias, remote)
+}
+
+// goOnVM asks the clean VM's shell to find a go executable, without running it:
+// an installed go whose "go version" fails is still on PATH. A Windows VM is
+// asked "where.exe go" (0 found, 1 not found); a POSIX one, where that program
+// does not exist (127), "command -v go" (0 found, 1 or 127 with nothing printed
+// not found). Any other answer means the search itself failed, which fails the
+// check: absence is only ever a lookup that ran and found nothing.
+func goOnVM(alias string, remote func(...string) ([]byte, int, error)) error {
+	ask := func(command ...string) (string, int, error) {
+		out, code, err := remote(command...)
+		switch {
+		case err != nil:
+			return "", 0, fmt.Errorf("clean VM %s: %v", alias, err)
+		case code == sshExitFailed:
+			return "", 0, fmt.Errorf("clean VM %s: ssh failed (exit %d)", alias, code)
+		}
+		return strings.TrimSpace(string(out)), code, nil
+	}
+	found := func(path string) error {
+		return fmt.Errorf("clean VM %s has go on its PATH (%s): it is not clean", alias, path)
+	}
+	out, code, err := ask("where.exe", "go")
 	switch {
 	case err != nil:
-		return fmt.Errorf("clean VM %s: %v", alias, err)
-	case code == sshExitFailed:
-		return fmt.Errorf("clean VM %s: ssh failed (exit %d)", alias, code)
+		return err
 	case code == 0:
-		return fmt.Errorf("clean VM %s has go on its PATH (%s): it is not clean", alias, strings.TrimSpace(string(out)))
+		return found(out)
+	case code == 1:
+		return nil
+	case code != 127:
+		return fmt.Errorf("clean VM %s: `where.exe go` exited %d, so whether go is on its PATH is unknown", alias, code)
 	}
-	return nil
+	out, code, err = ask("command", "-v", "go")
+	switch {
+	case err != nil:
+		return err
+	case code == 0 && out != "":
+		return found(out)
+	case (code == 1 || code == 127) && out == "":
+		return nil
+	}
+	return fmt.Errorf("clean VM %s: neither `where.exe go` nor `command -v go` could search its PATH (last exit %d)", alias, code)
 }
 
 // mcpServers runs, for each server of MCPServersEnv, the MCP stdio handshake in

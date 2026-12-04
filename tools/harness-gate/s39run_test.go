@@ -135,10 +135,12 @@ func TestS39CleanVMTargetBesideControllerGo(t *testing.T) {
 					cmd := args[5:]
 					remote = append(remote, args[4:])
 					switch {
-					case cmd[0] == "go" && tc.vmHasGo:
-						return []byte("go version go1.27.4 linux/amd64"), 0, nil
-					case cmd[0] == "go":
-						return nil, 127, nil
+					case cmd[0] == "command" && tc.vmHasGo:
+						return []byte("/usr/local/go/bin/go"), 0, nil
+					case cmd[0] == "command":
+						return nil, 1, nil
+					case cmd[0] == "where.exe":
+						return nil, 127, nil // a POSIX VM has no where.exe
 					}
 					return []byte("pip 24.0 from /usr/lib/python3"), 0, nil
 				},
@@ -150,7 +152,7 @@ func TestS39CleanVMTargetBesideControllerGo(t *testing.T) {
 				if len(f.ran) != 1 || !slices.Equal(f.ran[0], []string{"DH-E-PYSDK-2"}) {
 					t.Fatalf("ran %q, want DH-E-PYSDK-2 with go on the controller:\n%s", f.ran, out.String())
 				}
-				if want := [][]string{{"e7-clean", "python3", "-m", "pip", "--version"}, {"e7-clean", "go", "version"}}; !slices.EqualFunc(remote, want, slices.Equal) {
+				if want := [][]string{{"e7-clean", "python3", "-m", "pip", "--version"}, {"e7-clean", "where.exe", "go"}, {"e7-clean", "command", "-v", "go"}}; !slices.EqualFunc(remote, want, slices.Equal) {
 					t.Errorf("ssh ran %q on the target, want %q", remote, want)
 				}
 				return

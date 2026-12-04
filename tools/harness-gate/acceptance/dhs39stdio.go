@@ -70,10 +70,13 @@ type StdioProcess struct {
 	once  sync.Once
 	// quit, once closed, turns the reader into a drain: lines nobody will Result
 	// are discarded, so a verbose process never blocks on a full pipe. read is
-	// closed when the reader has seen the end of the output.
+	// closed when the reader has ended. out is the pipe's read end, owned here so
+	// cleanup can close it when a process the child started still holds the write
+	// end; closing it ends the reader's pending read.
 	quit     chan struct{}
 	quitOnce sync.Once
 	read     chan struct{}
+	out      *os.File
 }
 
 // StartStdio starts argv with env (nil inherits this process's environment).
@@ -99,7 +102,7 @@ func StartStdio(argv []string, env []string) (*StdioProcess, error) {
 		pr.Close()
 		return nil, err
 	}
-	p := &StdioProcess{cmd: cmd, in: in, lines: make(chan []byte, 16), exit: make(chan struct{}), quit: make(chan struct{}), read: make(chan struct{})}
+	p := &StdioProcess{cmd: cmd, in: in, lines: make(chan []byte, 16), exit: make(chan struct{}), quit: make(chan struct{}), read: make(chan struct{}), out: pr}
 	go func() {
 		defer close(p.read)
 		defer pr.Close()
@@ -175,7 +178,8 @@ func (p *StdioProcess) Close(grace time.Duration) error {
 	select {
 	case <-p.read:
 	case <-t.C:
-		return fmt.Errorf("exited, but its output stayed open %s after its input closed (a process it started holds it)", grace)
+		p.release()
+		return fmt.Errorf("exited, but its output stayed open %s after its input closed (a process it started holds it); output closed", grace)
 	}
 	var exit *exec.ExitError
 	if errors.As(p.err, &exit) {
@@ -185,7 +189,9 @@ func (p *StdioProcess) Close(grace time.Duration) error {
 }
 
 // Kill ends the process if it still runs, reaps it and waits up to
-// s39StdioGrace for its output to end. It is safe to call twice and after Close.
+// s39StdioGrace for its output to end, then closes the output and waits for the
+// reader: it returns with no goroutine or handle of p left. It is safe to call
+// twice and after Close.
 func (p *StdioProcess) Kill() {
 	p.once.Do(func() {
 		p.stopReading()
@@ -199,8 +205,16 @@ func (p *StdioProcess) Kill() {
 		select {
 		case <-p.read:
 		case <-time.After(s39StdioGrace):
+			p.release()
 		}
 	})
+}
+
+// release closes the output pipe under a reader still waiting on it, because a
+// descendant of the process holds its write end, and waits for the reader to end.
+func (p *StdioProcess) release() {
+	p.out.Close()
+	<-p.read
 }
 
 func (p *StdioProcess) stopReading() { p.quitOnce.Do(func() { close(p.quit) }) }
