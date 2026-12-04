@@ -1,0 +1,45 @@
+scenario | step | env | credential | halves and preflights | extra services
+DH-E-UTIL-1 | 39.15 | E6 | owner-runtime-key | wsl: linux-wsl, owner-runtime-key, tls-proxy; win: windows-host, owner-runtime-key, tls-proxy | tls-proxy
+DH-E-STORAGE-3 | 39.8 | E1, E2 | owner-runtime-key | wsl: linux-wsl, owner-runtime-key; win: windows-host, owner-runtime-key | none
+DH-E-TOOLS-3 | 39.7 | E1, E2 | none | wsl: linux-wsl; win: windows-host | none
+DH-E-SANDBOX-2 | 39.2 | E2 | none | wsl: linux-wsl | none
+DH-E-EXEC-7 | 39.5 | E1 | none | win: windows-host | none
+DH-E-EXEC-8 | 39.3 | E1, E2, E3 | none | wsl: linux-wsl, ssh-scratch-account; win: windows-host, ssh-scratch-account | ssh-scratch-account
+DH-E-HOST-7 | 39.4 | E2 | claude-session | wsl: linux-wsl, model-route-claude-code | none
+DH-E-HOST-8 | 39.4 | - | - | macOS: not run (macos-return-stage) | not run (macos-return-stage)
+DH-E-HOST-9 | 39.4 | E1 | claude-session | win: windows-host, model-route-claude-code | none
+DH-E-SDK-2 | 39.12 | E1, E2 | none | wsl: linux-wsl; win: windows-host | none
+DH-E-UTIL-2 | 39.1 | E6 | claude-session | wsl: linux-wsl, model-route-claude-code | none
+DH-E-UICONV-4 | 39.11 | E1, E2, E5 | none | wsl: linux-wsl, chromium; win: windows-host, chromium | chromium
+DH-E-ACPSDK-1 | 39.19 | E7 | owner-runtime-key | wsl: linux-wsl, owner-runtime-key, acp-client; win: windows-host, owner-runtime-key, acp-client | acp-client
+DH-E-BOOT-4 | 39.13 | E1, E2 | none | wsl: linux-wsl; win: windows-host | none
+DH-E-BUNDLE-5 | 39.14 | E6 | owner-runtime-key | wsl: linux-wsl, owner-runtime-key, tls-proxy; win: windows-host, owner-runtime-key, tls-proxy | tls-proxy
+DH-E-CLI-3 | 39.7 | E1, E2 | claude-session | wsl: linux-wsl, model-route-claude-code; win: windows-host, model-route-claude-code | none
+DH-E-CONNECT-1 | 39.16 | E5 | claude-session | wsl: linux-wsl, model-route-claude-code, mcp-servers; win: windows-host, model-route-claude-code, mcp-servers | mcp-servers
+DH-E-CONNECT-5 | 39.16 | E6 | claude-session | wsl: linux-wsl, model-route-claude-code, tls-proxy; win: windows-host, model-route-claude-code, tls-proxy | tls-proxy
+DH-E-CONNECT-6 | 39.16 | E6 | owner-runtime-key | wsl: linux-wsl, owner-runtime-key, tls-proxy, os-keychain; win: windows-host, owner-runtime-key, tls-proxy, os-keychain | tls-proxy, os-keychain
+DH-E-CONNECT-7 | 39.16 | E5 | claude-session | wsl: linux-wsl, model-route-claude-code, chromium, mcp-servers; win: windows-host, model-route-claude-code, chromium, mcp-servers | chromium, mcp-servers
+DH-E-EXEC-2 | 39.5 | - | - | macOS: not run (macos-return-stage) | not run (macos-return-stage)
+DH-E-EXEC-3 | 39.5 | E1 | none | win: windows-host | none
+DH-E-EXEC-4 | 39.6 | E2 | none | wsl: linux-wsl | none
+DH-E-EXEC-5 | 39.6 | - | - | macOS: not run (macos-return-stage) | not run (macos-return-stage)
+DH-E-EXEC-6 | 39.6 | E1 | none | win: windows-host | none
+DH-E-EXT-1 | 39.17 | E1, E2 | claude-session | wsl: linux-wsl, model-route-claude-code; win: windows-host, model-route-claude-code | none
+DH-E-EXT-2 | 39.17 | E1, E2 | none | wsl: linux-wsl; win: windows-host | none
+DH-E-EXT-4 | 39.17 | E1, E2 | claude-session | wsl: linux-wsl, model-route-claude-code; win: windows-host, model-route-claude-code | none
+DH-E-HOST-11 | 39.2 | E6 | none | wsl: linux-wsl, otlp-collector; win: windows-host, otlp-collector | otlp-collector
+DH-E-JOBS-1 | 39.9 | E1, E2 | none | wsl: linux-wsl; win: windows-host | none
+DH-E-MEDIA-1 | 39.18 | E4 | none | wsl: linux-wsl, libreoffice | libreoffice
+DH-E-MEDIA-2 | 39.18 | E4 | none | win: windows-host, libreoffice; macOS: not run (macos-return-stage) | libreoffice
+DH-E-MEDIA-3 | 39.18 | E4 | none | wsl: linux-wsl, libreoffice; win: windows-host, libreoffice | libreoffice
+DH-E-PTC-2 | 39.10 | E1, E2, E3 | none | wsl: linux-wsl, ssh-scratch-account; win: windows-host, ssh-scratch-account | ssh-scratch-account
+DH-E-PTC-3 | 39.10 | E1, E2 | none | wsl: linux-wsl; win: windows-host | none
+DH-E-PTC-4 | 39.10 | E1, E2 | none | wsl: linux-wsl; win: windows-host | none
+DH-E-PYSDK-1 | 39.20 | E7 | owner-runtime-key | wsl: linux-wsl, owner-runtime-key, clean-vm, python-runtime; win: windows-host, owner-runtime-key, clean-vm, python-runtime | clean-vm, python-runtime
+DH-E-PYSDK-2 | 39.20 | E7 | none | wsl: linux-wsl, clean-vm, python-runtime; win: windows-host, clean-vm, python-runtime | clean-vm, python-runtime
+DH-E-PYSDK-3 | 39.20 | E7 | none | wsl: linux-wsl, clean-vm, python-runtime; win: windows-host, clean-vm, python-runtime | clean-vm, python-runtime
+DH-E-SANDBOX-3 | 39.2 | - | - | macOS: not run (macos-return-stage) | not run (macos-return-stage)
+DH-E-SANDBOX-5 | 39.3 | E1, E2 | claude-session | wsl: linux-wsl, model-route-claude-code; win: windows-host, model-route-claude-code | none
+DH-E-SDK-3 | 39.19 | E7 | owner-runtime-key | wsl: linux-wsl, owner-runtime-key, acp-client; win: windows-host, owner-runtime-key, acp-client | acp-client
+DH-E-TOOLS-2 | 39.7 | E1, E2, E3 | none | wsl: linux-wsl, ssh-scratch-account; win: windows-host, ssh-scratch-account | ssh-scratch-account
+DH-E-TOOLS-4 | 39.7 | E1, E2 | none | wsl: linux-wsl; win: windows-host | none
