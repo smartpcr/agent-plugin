@@ -90,11 +90,20 @@ func (s *server) ptc4Call(ctx context.Context, c Call) ([]string, error) {
 // members' workflow/member-start, plus membersSettle so that both are inside
 // their sleep; a run that ends first is refused.
 func membersInFlight(ctx context.Context, ses *sdk.Session) error {
-	for started := 0; started < 2; {
+	if err := membersStarted(ctx, ses, 2); err != nil {
+		return err
+	}
+	return sleepFor(membersSettle)(ctx, ses)
+}
+
+// membersStarted returns once ses's log holds n workflow/member-start records;
+// a run that ends first is refused.
+func membersStarted(ctx context.Context, ses *sdk.Session, n int) error {
+	for started := 0; started < n; {
 		select {
 		case <-time.After(200 * time.Millisecond):
 		case <-ctx.Done():
-			return fmt.Errorf("%d of 2 members started: %w", started, ctx.Err())
+			return fmt.Errorf("%d of %d members started: %w", started, n, ctx.Err())
 		}
 		evs, err := ses.History(ctx, -1, 0)
 		if err != nil {
@@ -103,14 +112,14 @@ func membersInFlight(ctx context.Context, ses *sdk.Session) error {
 		started = 0
 		for _, e := range evs {
 			if e.Type == "workflow/run-end" {
-				return Refusef("driver/failed", "the run ended before both members were in flight: %s", e.Data)
+				return Refusef("driver/failed", "the run ended before %d members were in flight: %s", n, e.Data)
 			}
 			if e.Type == "workflow/member-start" {
 				started++
 			}
 		}
 	}
-	return sleepFor(membersSettle)(ctx, ses)
+	return nil
 }
 
 // storeLog is session id's log read from the home's database, in the log

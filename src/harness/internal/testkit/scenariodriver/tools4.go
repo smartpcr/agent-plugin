@@ -254,7 +254,11 @@ func copyExe(path string) error {
 
 // tools4HostPids adds to found each /proc process running tools4-loop whose
 // working directory is cwd, with its start identity.
-func tools4HostPids(cwd string, found map[int]string) {
+func tools4HostPids(cwd string, found map[int]string) { hostPids(cwd, "tools4-loop", found) }
+
+// hostPids adds to found each /proc process whose working directory is cwd
+// and, when match is not empty, whose command line contains match.
+func hostPids(cwd, match string, found map[int]string) {
 	entries, _ := os.ReadDir("/proc")
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
@@ -268,7 +272,7 @@ func tools4HostPids(cwd string, found map[int]string) {
 		if wd, err := os.Readlink(filepath.Join(dir, "cwd")); err != nil || wd != cwd {
 			continue
 		}
-		if cmd, err := os.ReadFile(filepath.Join(dir, "cmdline")); err != nil || !strings.Contains(string(cmd), "tools4-loop") {
+		if cmd, err := os.ReadFile(filepath.Join(dir, "cmdline")); err != nil || !strings.Contains(string(cmd), match) {
 			continue
 		}
 		if start := subprocess.PidStart(pid); start != "" {

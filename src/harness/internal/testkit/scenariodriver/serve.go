@@ -222,6 +222,41 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			o.Route, o.Model = ReplayRoute, ReplayModel
 		}
 		handlers.Approval = allowOnce
+	case Ptc2Script, Ptc2NarrowScript:
+		if o.Replay > 0 {
+			return Usagef("serve --script and --replay exclude each other")
+		}
+		replies, members := ptc2Replies(o.Script == Ptc2NarrowScript)
+		path, err := writeReplies(root, o.Proc, replies, members...)
+		if err != nil {
+			return err
+		}
+		layer, err := writePtc2Layer(root, o.Proc)
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--layer", path, "--layer", layer)
+		if o.Route == "" {
+			o.Route, o.Model = ReplayRoute, ReplayModel
+		}
+		handlers.Approval = ptc2Answerer
+	case Storage3Script:
+		if o.Replay > 0 {
+			return Usagef("serve --script and --replay exclude each other")
+		}
+		if o.Workspace == "" {
+			o.Workspace = Storage3Workspace(root)
+		}
+		layer, stop, err := storage3Serve(root, o.Proc, o.Workspace, bin)
+		if err != nil {
+			return err
+		}
+		defer stop()
+		argv = append(argv, "--layer", layer)
+		if o.Route == "" {
+			o.Route, o.Model = Storage3Route, Storage3Model
+		}
+		handlers.Approval = allowOnce
 	case Cli3Script:
 		if o.Replay > 0 {
 			return Usagef("serve --script and --replay exclude each other")
@@ -267,7 +302,7 @@ func Serve(ctx context.Context, o ServeOptions) error {
 			handlers.Approval = tools2Answerer(answer)
 		}
 	default:
-		return Usagef("serve --script knows only %s, %s, %s, %s, %s and %s, not %q", Tools3Script, Cli3Script, Tools2Script, Tools4Script, Ptc3Script, Ptc4Script, o.Script)
+		return Usagef("serve --script knows only %s, %s, %s, %s, %s, %s, %s, %s and %s, not %q", Tools3Script, Cli3Script, Tools2Script, Tools4Script, Ptc2Script, Ptc2NarrowScript, Ptc3Script, Ptc4Script, Storage3Script, o.Script)
 	}
 	if o.Answerer != "" && o.Script != Tools2Script {
 		return Usagef("serve --answerer needs --script %s", Tools2Script)
@@ -524,6 +559,8 @@ func (s *server) do(ctx context.Context, c Call) ([]string, error) {
 		return s.tools2Call(ctx, c)
 	case "tools4-call":
 		return s.tools4Call(ctx, c)
+	case "ptc2-call":
+		return s.ptc2Call(ctx, c)
 	case "ptc3-call":
 		return s.ptc3Call(ctx, c)
 	case "ptc4-call":

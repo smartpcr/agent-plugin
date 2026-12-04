@@ -67,13 +67,19 @@ func writePtcLayer(root, proc, name, budget string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	layer := string(raw) + "- insert:\n" +
+	layer := string(raw) + ptcComponents(budget)
+	path := filepath.Join(StateDir(root), proc+"."+name+".yml")
+	return path, writeFile(path, []byte(layer))
+}
+
+// ptcComponents is the layer step inserting the workflow components, the
+// engine's default budget given (a time.Duration in nanoseconds).
+func ptcComponents(budget string) string {
+	return "- insert:\n" +
 		"    - id: subagents\n      name: subagent.manager\n" +
 		"    - id: workflow.engine\n      name: workflow.engine\n      config:\n        defaultRuntime: " + budget + "\n" +
 		"    - id: workflow.agent\n      name: workflow.agent\n" +
 		"    - id: workflow.tools\n      name: workflow.tools\n"
-	path := filepath.Join(StateDir(root), proc+"."+name+".yml")
-	return path, writeFile(path, []byte(layer))
 }
 
 // ptc3Replies are one run's replies, as ptc3-run serves each run afresh: the
@@ -177,7 +183,7 @@ func ptc3RunMain(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: ptc3-run --home H --pids P --mode cancel|budget")
 		return ExitUsage
 	}
-	lines, err := ptc3Run(*root, *pids, *mode, stderr)
+	lines, err := ownServeTurn(*root, "p3", Ptc3Script, Call{Verb: "ptc3-call", Mode: *mode, Pids: *pids}, stderr)
 	for _, l := range lines {
 		fmt.Fprintln(stdout, l)
 	}
@@ -188,19 +194,20 @@ func ptc3RunMain(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-func ptc3Run(root, pids, mode string, stderr io.Writer) (lines []string, err error) {
+// ownServeTurn starts its own `serve --script script` of proc on root, sends
+// c, saves the session's log for ptc-log, stops the serve and returns c's lines.
+func ownServeTurn(root, proc, script string, c Call, stderr io.Writer) (lines []string, err error) {
 	if root, err = filepath.Abs(root); err != nil {
 		return nil, err
 	}
-	const proc = "p3"
-	stop, err := scriptServe(root, proc, []string{"--script", Ptc3Script}, stderr)
+	stop, err := scriptServe(root, proc, []string{"--script", script}, stderr)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, stop()) }()
 	ctx, cancel := context.WithTimeout(context.Background(), TurnWait)
 	defer cancel()
-	lines, err = Send(ctx, root, proc, Call{Verb: "ptc3-call", Mode: mode, Pids: pids})
+	lines, err = Send(ctx, root, proc, c)
 	session := ""
 	for _, l := range lines {
 		if v, ok := strings.CutPrefix(l, "session="); ok {

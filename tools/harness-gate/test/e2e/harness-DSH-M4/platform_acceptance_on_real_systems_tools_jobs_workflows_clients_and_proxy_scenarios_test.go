@@ -527,9 +527,13 @@ var tjTwins = map[string][]tjUnit{
 	"DH-E-CLI-3": {{pkg: "./internal/cli/toolcmd/"}, {pkg: "./internal/cli/output/", run: "^TestStatus"},
 		{pkg: "./internal/testkit/scenarios/", run: "^" + tjCli3 + "$", tags: "scenario", inputs: tjS39Inputs,
 			want: "--- PASS: " + tjCli3 + " "}},
-	"DH-E-STORAGE-3": {{pkg: "./internal/storage/spill/local/"}, {pkg: "./internal/session/store/sqlite/", run: "Spill"}},
-	"DH-E-JOBS-1":    {{pkg: "./internal/delegate/jobs/local/"}},
-	"DH-E-PTC-2":     {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"}},
+	"DH-E-STORAGE-3": {{pkg: "./internal/storage/spill/local/"}, {pkg: "./internal/session/store/sqlite/", run: "Spill"},
+		{pkg: "./internal/testkit/scenarios/", run: "^" + tjStorage3 + "$", tags: "scenario", inputs: tjS39Inputs,
+			want: "--- PASS: " + tjStorage3 + " "}},
+	"DH-E-JOBS-1": {{pkg: "./internal/delegate/jobs/local/"}},
+	"DH-E-PTC-2": {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"},
+		{pkg: "./internal/testkit/scenarios/", run: "^" + tjPtc2 + "$", tags: "scenario", inputs: tjS39Inputs,
+			want: "--- PASS: " + tjPtc2 + " "}},
 	"DH-E-PTC-3": {{pkg: "./internal/delegate/workflow/engine/"}, {pkg: "./internal/delegate/workflow/tools/"},
 		{pkg: "./internal/testkit/scenarios/", run: "^" + tjPtc3 + "$", tags: "scenario", inputs: tjS39Inputs,
 			want: "--- PASS: " + tjPtc3 + " "}},
@@ -558,6 +562,13 @@ const (
 	// tjTools4 is DH-E-TOOLS-4's authored scenario test, driven by the release
 	// dsh through the scenario driver's tools4 script.
 	tjTools4 = "TestLoopingScriptIsBounded"
+	// tjPtc2 is DH-E-PTC-2's authored scenario test, driven by the release dsh
+	// through the scenario driver's ptc2-run.
+	tjPtc2 = "TestWorkflowConfinedOnBackend"
+	// tjStorage3 is DH-E-STORAGE-3's authored scenario test, driven by the
+	// release dsh through the scenario driver's storage3 script (a scripted
+	// Anthropic-dialect endpoint on the release llm.deepseek route).
+	tjStorage3 = "TestFiveMegabyteOutputBoundedAndRecoverable"
 	// tjPtc3 is DH-E-PTC-3's authored scenario test, driven by the release dsh
 	// through the scenario driver's ptc3-run.
 	tjPtc3 = "TestWorkflowCancelAndBudget"
@@ -619,6 +630,10 @@ func tjScenarioEnv(ctx context.Context, backend, dir string, u tjUnit, n int) (e
 	dsh := filepath.Join(bin, "dsh"+exe)
 	if backend == "wsl" {
 		dsh = psWSLPath(dsh)
+	}
+	if backend == "win" || backend == "win-ssh" {
+		// The inputs name the Linux sandbox backend; Windows confines with its own.
+		env = append(env, "DSH_SCENARIO_PTC2_BACKEND=restricted-token")
 	}
 	return append(env, "DSH_BIN="+dsh), bin, nil
 }
