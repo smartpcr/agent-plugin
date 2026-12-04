@@ -444,7 +444,18 @@ func SandboxPlanner(r sandbox.Resolver, seam sandbox.Service, confinement string
 		if seam == nil {
 			return sandbox.Launch{}, herr.New(sandbox.CodeUnavailable, "no sandbox seam is mounted, so LibreOffice cannot run confined")
 		}
-		return seam.Prepare(ctx, p, argv)
+		l, err := seam.Prepare(ctx, p, argv)
+		// required runs with what the backend governs: one that cannot deny the
+		// network (Windows) runs soffice with it allowed, every other confinement
+		// kept (DH-ADR-MEDIA-3, "on Windows so is its network"); strict refuses.
+		if err != nil && confinement != ConfinementStrict && herr.Kind(err) == sandbox.CodeNetworkUnenforceable {
+			req.Network = true
+			if p, err = r.ForHelper(ctx, req); err != nil {
+				return sandbox.Launch{}, err
+			}
+			return seam.Prepare(ctx, p, argv)
+		}
+		return l, err
 	}
 }
 

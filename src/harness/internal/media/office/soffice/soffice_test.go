@@ -532,3 +532,34 @@ func TestSandboxPlannerRefusesWithoutASandbox(t *testing.T) {
 		t.Fatalf("asked for %+v", h)
 	}
 }
+
+// netlessSeam is a backend that cannot deny the network, as the Windows
+// restricted token: it refuses a network-denied policy and prepares any other.
+type netlessSeam struct{ noSeam }
+
+func (netlessSeam) Prepare(_ context.Context, p sandbox.Policy, _ []string) (sandbox.Launch, error) {
+	if !p.Network() {
+		return sandbox.Launch{}, herr.New(sandbox.CodeNetworkUnenforceable, "the policy denies the network")
+	}
+	return sandbox.Launch{}, nil
+}
+
+// required runs soffice with the network the backend cannot deny allowed, every
+// other confinement kept; strict keeps the refusal.
+func TestSandboxPlannerRequiredRunsWhereTheNetworkCannotBeDenied(t *testing.T) {
+	argv, roots := []string{"/x/soffice"}, []string{t.TempDir()}
+	r := &sandboxtest.Resolver{}
+	if _, err := soffice.SandboxPlanner(r, netlessSeam{}, soffice.ConfinementRequired)(t.Context(), argv, roots); err != nil {
+		t.Fatalf("required = %v, want a plan with the network allowed", err)
+	}
+	if h := r.Helpers(); len(h) != 2 || h[0].Network || !h[1].Network || h[1].Unconfined || !slices.Equal(h[1].WriteRoots, roots) {
+		t.Fatalf("required asked for %+v, want the denied request then the same one with the network", h)
+	}
+	strict := &sandboxtest.Resolver{}
+	if _, err := soffice.SandboxPlanner(strict, netlessSeam{}, soffice.ConfinementStrict)(t.Context(), argv, roots); herr.Kind(err) != sandbox.CodeNetworkUnenforceable {
+		t.Fatalf("strict = %v, want %s", err, sandbox.CodeNetworkUnenforceable)
+	}
+	if h := strict.Helpers(); len(h) != 1 || h[0].Network {
+		t.Fatalf("strict asked for %+v, want one network-denied request", h)
+	}
+}

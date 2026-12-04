@@ -3,13 +3,11 @@ package soffice
 import (
 	"log/slog"
 	"os"
-	"path/filepath"
 	"reflect"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -21,8 +19,9 @@ const Name = "office.libreoffice"
 // It starts nothing at boot; the first operation probes. Every status change is
 // notified as office.StatusChanged on this fiber. Each soffice start is
 // confined as a helper by the policy resolver and the sandbox seam, with the
-// configured confinement. Slot profiles live under the launch's run directory
-// (a temporary directory without a home); on unload the runs still in flight
+// configured confinement. Slot profiles live in a fresh directory under the
+// system temporary directory, never inside the harness home, since each is a
+// write root and the sandbox refuses one inside the home (DH-ADR-SANDBOX-5); on unload the runs still in flight
 // are cancelled and awaited, then the profiles are removed.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	res, err := sandbox.ResolverKey.Get(ctx)
@@ -33,7 +32,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	dir, err := runDir(ctx, "libreoffice-")
+	dir, err := os.MkdirTemp("", "libreoffice-")
 	if err != nil {
 		return err
 	}
@@ -58,19 +57,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	_, err = office.EngineKey.Provide(ctx, e)
 	return err
 }, cordis.WithInject(sandbox.ResolverKey.Name(), sandbox.ServiceKey.Name()))
-
-// runDir makes a fresh directory for this process under the home's run
-// directory, or under the system temporary directory without a home.
-func runDir(ctx *cordis.Context, prefix string) (string, error) {
-	parent := os.TempDir()
-	if l, ok := home.Key.Lookup(ctx); ok {
-		parent = filepath.Join(l.Run(), "office")
-		if err := os.MkdirAll(parent, 0o700); err != nil {
-			return "", err
-		}
-	}
-	return os.MkdirTemp(parent, prefix)
-}
 
 // Item is the office.libreoffice catalogue item.
 func Item() catalog.Item {

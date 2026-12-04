@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 )
@@ -48,6 +49,16 @@ type Config struct {
 	// from; nil is the platform's system and per-user font directories.
 	FontDirs []string `json:"fontDirs,omitempty"`
 }
+
+// configJSON is Config without its methods, so its encoding is the fields'.
+type configJSON Config
+
+// MarshalJSON writes each duration as its text, "60s" (schema.Marshal).
+func (c Config) MarshalJSON() ([]byte, error) { return schema.Marshal(configJSON(c)) }
+
+// UnmarshalJSON reads each duration from its text, as a layer writes it
+// (queueWait: 2m, timeout: 5s); a number there is refused.
+func (c *Config) UnmarshalJSON(b []byte) error { return schema.Unmarshal(b, (*configJSON)(c)) }
 
 const mib = 1 << 20
 
