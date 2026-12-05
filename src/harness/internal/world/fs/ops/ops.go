@@ -257,6 +257,23 @@ func (s *Service) Open(ctx context.Context, c Call, r fs.Ref) (io.ReadCloser, fs
 	return rc, in, nil
 }
 
+// Peek opens r for reading as Open does but notifies nothing: a person's
+// viewer reading a file must not count as the model having read it, so a
+// later write's staleness check still asks the model to read it first. At most
+// limit bytes are read when the provider can bound a read (fs.BoundedOpener);
+// the Info's Size is the whole file's and its digest is set only when the
+// whole file was read.
+func (s *Service) Peek(ctx context.Context, c Call, r fs.Ref, limit int64) (io.ReadCloser, fs.Info, error) {
+	r, err := s.ref(c, r)
+	if err != nil {
+		return nil, fs.Info{}, err
+	}
+	if b, ok := s.provider.(fs.BoundedOpener); ok {
+		return b.OpenBounded(ctx, r, "", limit)
+	}
+	return s.provider.Open(ctx, r)
+}
+
 // ReadDir lists the directory r.
 func (s *Service) ReadDir(ctx context.Context, c Call, r fs.Ref, limit int) ([]fs.DirEntry, bool, error) {
 	r, err := s.ref(c, r)

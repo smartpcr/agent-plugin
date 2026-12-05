@@ -906,7 +906,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ## Stage 8.9: Work Views
 
 ### Implementation Steps
-- [ ] 44.1 DH-D-UIWORK-1 (C156): read, page, search and link into a turn's step record in `internal/ui/work`.
+- [x] 44.1 DH-D-UIWORK-1 (C156): read, page, search and link into a turn's step record in `internal/ui/work`.
 - [ ] 44.2 DH-D-UIWORK-4 and 44.3 DH-D-UIWORK-5 (C156): subagent tree with end reasons; team board beside the conversation (read-only timeline, owner default).
 - [ ] 44.4 DH-D-UIWORK-6 (C156, opens H-18): workflow node with members and end, without the background-run job id; author `DH-E-UIWORK-2` text.
 - [ ] 44.5 DH-D-UIWORK-7, 44.6 DH-D-UIWORK-8 and 44.7 DH-D-UIWORK-9: jobs list with stop, changed and presented files, schedules create/edit/pause/run/delete.

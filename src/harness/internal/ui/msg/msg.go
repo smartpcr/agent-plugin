@@ -398,6 +398,198 @@ const (
 	TermAgent        Key = "term.agent"
 )
 
+// The workflow-run node (ui/work/run, DH-D-UIWORK-6): its label, the state of
+// a run in flight, each stop reason, each member outcome, the group of members
+// without a phase and the incomplete-cleanup note (taking the survivor count).
+const (
+	WorkRunTitle             Key = "work.run.title"
+	WorkRunStarting          Key = "work.run.state.starting"
+	WorkRunRunning           Key = "work.run.state.running"
+	WorkRunStopping          Key = "work.run.state.stopping"
+	WorkRunCompleted         Key = "work.run.stop.completed"
+	WorkRunFailed            Key = "work.run.stop.failed"
+	WorkRunCancelled         Key = "work.run.stop.cancelled"
+	WorkRunTimeout           Key = "work.run.stop.timeout"
+	WorkRunInterrupted       Key = "work.run.stop.interrupted"
+	WorkRunMembers           Key = "work.run.members"
+	WorkRunNoPhase           Key = "work.run.phase.none"
+	WorkRunMemberRunning     Key = "work.run.member.running"
+	WorkRunMemberCompleted   Key = "work.run.member.completed"
+	WorkRunMemberFailed      Key = "work.run.member.failed"
+	WorkRunMemberCancelled   Key = "work.run.member.cancelled"
+	WorkRunMemberUnknown     Key = "work.run.member.unknown"
+	WorkRunCleanupIncomplete Key = "work.run.cleanup-incomplete"
+	WorkRunStop              Key = "work.run.cancel"
+)
+
+// The Background jobs section (DH-D-UIWORK-7).
+const (
+	WorkJobsTitle         Key = "work.jobs.title"
+	WorkJobsFinished      Key = "work.jobs.finished"
+	WorkJobsStop          Key = "work.jobs.stop"
+	WorkJobsUnknown       Key = "work.jobs.unknown"
+	WorkJobsRunning       Key = "work.jobs.running-count"
+	WorkJobsLive          Key = "work.jobs.status.running"
+	WorkJobsStopping      Key = "work.jobs.status.stopping"
+	WorkJobsCompleted     Key = "work.jobs.status.completed"
+	WorkJobsKilled        Key = "work.jobs.status.killed"
+	WorkJobsFailed        Key = "work.jobs.status.failed"
+	WorkJobsOutput        Key = "work.jobs.output"
+	WorkJobsOutputLossy   Key = "work.jobs.output.lossy"
+	WorkJobsOutputSpills  Key = "work.jobs.output.spills"
+	WorkJobsOutputEarlier Key = "work.jobs.output.earlier"
+	WorkJobsOutputLater   Key = "work.jobs.output.later"
+	WorkJobsOutputEmpty   Key = "work.jobs.output.empty"
+)
+
+// The trajectory view (DH-D-UIWORK-1): its record kinds and states, the
+// position, duration, usage and failed-attempt labels, the paging and search
+// controls and the inspector's range and paging.
+const (
+	WorkTrajTitle          Key = "work.trajectory.title"
+	WorkTrajKindUser       Key = "work.trajectory.kind.user"
+	WorkTrajKindAssistant  Key = "work.trajectory.kind.assistant"
+	WorkTrajKindTool       Key = "work.trajectory.kind.tool"
+	WorkTrajKindSystem     Key = "work.trajectory.kind.system"
+	WorkTrajKindContext    Key = "work.trajectory.kind.context"
+	WorkTrajKindCompaction Key = "work.trajectory.kind.compaction"
+	WorkTrajKind           Key = "work.trajectory.kind"
+	WorkTrajKindAll        Key = "work.trajectory.kind.all"
+	WorkTrajRunning        Key = "work.trajectory.state.running"
+	WorkTrajDone           Key = "work.trajectory.state.done"
+	WorkTrajFailed         Key = "work.trajectory.state.failed"
+	WorkTrajInterrupted    Key = "work.trajectory.state.interrupted"
+	WorkTrajStep           Key = "work.trajectory.step"
+	WorkTrajDuration       Key = "work.trajectory.duration"
+	WorkTrajTokens         Key = "work.trajectory.tokens"
+	WorkTrajFailedAttempts Key = "work.trajectory.failed-attempts"
+	WorkTrajInspect        Key = "work.trajectory.inspect"
+	WorkTrajEarlier        Key = "work.trajectory.earlier"
+	WorkTrajNewer          Key = "work.trajectory.newer"
+	WorkTrajQuery          Key = "work.trajectory.query"
+	WorkTrajSearch         Key = "work.trajectory.search"
+	WorkTrajHits           Key = "work.trajectory.hits"
+	WorkTrajCut            Key = "work.trajectory.cut"
+	WorkTrajSearchMore     Key = "work.trajectory.search-more"
+	WorkTrajEmpty          Key = "work.trajectory.empty"
+	WorkTrajRange          Key = "work.trajectory.range"
+	WorkTrajPageEarlier    Key = "work.trajectory.page-earlier"
+	WorkTrajPageLater      Key = "work.trajectory.page-later"
+)
+
+// The Shared tasks board and the team's message timeline (DH-D-UIWORK-5).
+const (
+	WorkTreeTitle            Key = "work.tree.title"
+	WorkTreeRunningCount     Key = "work.tree.running-count"
+	WorkTreeRuns             Key = "work.tree.runs"
+	WorkTreeCleanupFailed    Key = "work.tree.cleanup-failed"
+	WorkTreeStop             Key = "work.tree.stop"
+	WorkTreeStateRunning     Key = "work.tree.state.running"
+	WorkTreeStateCompleted   Key = "work.tree.state.completed"
+	WorkTreeStateAborted     Key = "work.tree.state.aborted"
+	WorkTreeStateError       Key = "work.tree.state.error"
+	WorkTreeStateStartFailed Key = "work.tree.state.start-failed"
+	WorkTreeStateInterrupted Key = "work.tree.state.interrupted"
+	WorkFilesTitle           Key = "work.files.title"
+	WorkFilesChanged         Key = "work.files.changed"
+	WorkFilesPresented       Key = "work.files.presented"
+	WorkFilesReview          Key = "work.files.review"
+	WorkFilesPreview         Key = "work.files.preview"
+	WorkFilesDownload        Key = "work.files.download"
+	WorkFilesMore            Key = "work.files.more"
+	WorkFilesEarlier         Key = "work.files.earlier"
+	WorkFilesKeptCopy        Key = "work.files.kept-copy"
+	WorkFilesSourceChanged   Key = "work.files.source.changed"
+	WorkFilesSourceMissing   Key = "work.files.source.missing"
+	WorkFilesSourceNotFile   Key = "work.files.source.not-file"
+	WorkFilesNoPreview       Key = "work.files.no-preview"
+	WorkFilesCut             Key = "work.files.cut"
+	WorkFilesUnrecorded      Key = "work.files.unrecorded"
+	WorkFilesAdded           Key = "work.files.status.added"
+	WorkFilesModified        Key = "work.files.status.modified"
+	WorkFilesDeleted         Key = "work.files.status.deleted"
+	WorkFilesTypeChanged     Key = "work.files.status.type"
+	WorkPresetTitle          Key = "work.preset.title"
+	WorkPresetUse            Key = "work.preset.use"
+	WorkPresetLocked         Key = "work.preset.locked"
+	WorkPresetBroken         Key = "work.preset.broken"
+	WorkBoardTitle           Key = "work.board.title"
+	WorkBoardTurnOn          Key = "work.board.turn-on"
+	WorkBoardTurnOff         Key = "work.board.turn-off"
+	WorkBoardConfirm         Key = "work.board.confirm"
+	WorkBoardSubject         Key = "work.board.subject"
+	WorkBoardDescription     Key = "work.board.description"
+	WorkBoardCreate          Key = "work.board.create"
+	WorkBoardEmpty           Key = "work.board.empty"
+	WorkBoardPending         Key = "work.board.status.pending"
+	WorkBoardInProgress      Key = "work.board.status.in_progress"
+	WorkBoardCompleted       Key = "work.board.status.completed"
+	WorkBoardBlocked         Key = "work.board.blocked"
+	WorkBoardUnowned         Key = "work.board.unowned"
+	WorkBoardAdvisory        Key = "work.board.advisory"
+	WorkBoardComplete        Key = "work.board.op.complete"
+	WorkBoardRelease         Key = "work.board.op.release"
+	WorkBoardReopen          Key = "work.board.op.reopen"
+	WorkBoardDelete          Key = "work.board.op.delete"
+	WorkBoardReassign        Key = "work.board.op.reassign"
+	WorkBoardTimeline        Key = "work.board.timeline"
+	WorkBoardUnread          Key = "work.board.unread"
+	WorkBoardPartial         Key = "work.board.partial"
+	WorkBoardNoMessages      Key = "work.board.no-messages"
+	WorkBoardOpen            Key = "work.board.open"
+	WorkBoardOlder           Key = "work.board.older"
+)
+
+// The schedules page and editor (DH-D-UIWORK-9).
+const (
+	WorkSchedTitle         Key = "work.schedules.title"
+	WorkSchedNew           Key = "work.schedules.new"
+	WorkSchedFilter        Key = "work.schedules.filter"
+	WorkSchedAll           Key = "work.schedules.all"
+	WorkSchedActive        Key = "work.schedules.status.active"
+	WorkSchedPaused        Key = "work.schedules.status.paused"
+	WorkSchedEnded         Key = "work.schedules.status.ended"
+	WorkSchedInvalidStatus Key = "work.schedules.status.invalid"
+	WorkSchedSearch        Key = "work.schedules.search"
+	WorkSchedEmpty         Key = "work.schedules.empty"
+	WorkSchedMore          Key = "work.schedules.more"
+	WorkSchedNoteElapsed   Key = "work.schedules.note.elapsed"
+	WorkSchedNoteGap       Key = "work.schedules.note.gap"
+	WorkSchedNoteOverlap   Key = "work.schedules.note.overlap"
+	WorkSchedPreview       Key = "work.schedules.preview"
+	WorkSchedUnavailable   Key = "work.schedules.unavailable"
+	WorkSchedNext          Key = "work.schedules.next"
+	WorkSchedByModel       Key = "work.schedules.by-model"
+	WorkSchedPause         Key = "work.schedules.op.pause"
+	WorkSchedResume        Key = "work.schedules.op.resume"
+	WorkSchedDelete        Key = "work.schedules.delete"
+	WorkSchedDeleted       Key = "work.schedules.deleted"
+	WorkSchedFieldTitle    Key = "work.schedules.field.title"
+	WorkSchedFieldPrompt   Key = "work.schedules.field.prompt"
+	WorkSchedFieldKind     Key = "work.schedules.field.kind"
+	WorkSchedFieldMinutes  Key = "work.schedules.field.minutes"
+	WorkSchedFieldAt       Key = "work.schedules.field.at"
+	WorkSchedFieldClock    Key = "work.schedules.field.clock"
+	WorkSchedFieldDays     Key = "work.schedules.field.days"
+	WorkSchedFieldZone     Key = "work.schedules.field.zone"
+	WorkSchedFieldExpr     Key = "work.schedules.field.expr"
+	WorkSchedFieldTarget   Key = "work.schedules.field.target"
+	WorkSchedFieldSession  Key = "work.schedules.field.session"
+	WorkSchedKindAfter     Key = "work.schedules.kind.after"
+	WorkSchedKindEvery     Key = "work.schedules.kind.every"
+	WorkSchedKindAt        Key = "work.schedules.kind.at"
+	WorkSchedKindDaily     Key = "work.schedules.kind.daily"
+	WorkSchedKindWeekly    Key = "work.schedules.kind.weekly"
+	WorkSchedKindCron      Key = "work.schedules.kind.cron"
+	WorkSchedKindRRule     Key = "work.schedules.kind.rrule"
+	WorkSchedTargetSession Key = "work.schedules.target.session"
+	WorkSchedTargetNewOnce Key = "work.schedules.target.new_once"
+	WorkSchedTargetNew     Key = "work.schedules.target.new"
+	WorkSchedSave          Key = "work.schedules.save"
+	WorkSchedConflict      Key = "work.schedules.conflict"
+	WorkSchedInvalid       Key = "work.schedules.invalid"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -856,6 +1048,22 @@ var keys = []Key{
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
+	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,
+	WorkRunTimeout, WorkRunInterrupted, WorkRunMembers, WorkRunNoPhase, WorkRunMemberRunning, WorkRunMemberCompleted,
+	WorkRunMemberFailed, WorkRunMemberCancelled, WorkRunMemberUnknown, WorkRunCleanupIncomplete, WorkRunStop,
+	WorkJobsTitle, WorkJobsFinished, WorkJobsStop, WorkJobsUnknown, WorkJobsRunning, WorkJobsLive, WorkJobsStopping,
+	WorkJobsCompleted, WorkJobsKilled, WorkJobsFailed, WorkJobsOutput, WorkJobsOutputLossy, WorkJobsOutputSpills,
+	WorkJobsOutputEarlier, WorkJobsOutputLater, WorkJobsOutputEmpty,
+	WorkTrajTitle, WorkTrajKindUser, WorkTrajKindAssistant, WorkTrajKindTool, WorkTrajKindSystem, WorkTrajKindContext,
+	WorkTrajKindCompaction, WorkTrajKind, WorkTrajKindAll, WorkTrajRunning, WorkTrajDone, WorkTrajFailed, WorkTrajInterrupted,
+	WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
+	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajCut, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
+	WorkTrajPageLater,
+	WorkTreeTitle, WorkTreeRunningCount, WorkTreeRuns, WorkTreeCleanupFailed, WorkTreeStop, WorkTreeStateRunning, WorkTreeStateCompleted, WorkTreeStateAborted, WorkTreeStateError, WorkTreeStateStartFailed, WorkTreeStateInterrupted,
+	WorkFilesTitle, WorkFilesChanged, WorkFilesPresented, WorkFilesReview, WorkFilesPreview, WorkFilesDownload, WorkFilesMore, WorkFilesEarlier, WorkFilesKeptCopy, WorkFilesSourceChanged, WorkFilesSourceMissing, WorkFilesSourceNotFile, WorkFilesNoPreview, WorkFilesCut, WorkFilesUnrecorded, WorkFilesAdded, WorkFilesModified, WorkFilesDeleted, WorkFilesTypeChanged,
+	WorkPresetTitle, WorkPresetUse, WorkPresetLocked, WorkPresetBroken,
+	WorkBoardTitle, WorkBoardTurnOn, WorkBoardTurnOff, WorkBoardConfirm, WorkBoardSubject, WorkBoardDescription, WorkBoardCreate, WorkBoardEmpty, WorkBoardPending, WorkBoardInProgress, WorkBoardCompleted, WorkBoardBlocked, WorkBoardUnowned, WorkBoardAdvisory, WorkBoardComplete, WorkBoardRelease, WorkBoardReopen, WorkBoardDelete, WorkBoardReassign, WorkBoardTimeline, WorkBoardUnread, WorkBoardPartial, WorkBoardNoMessages, WorkBoardOpen, WorkBoardOlder,
+	WorkSchedTitle, WorkSchedNew, WorkSchedFilter, WorkSchedAll, WorkSchedActive, WorkSchedPaused, WorkSchedEnded, WorkSchedInvalidStatus, WorkSchedSearch, WorkSchedEmpty, WorkSchedMore, WorkSchedNoteElapsed, WorkSchedNoteGap, WorkSchedNoteOverlap, WorkSchedPreview, WorkSchedUnavailable, WorkSchedNext, WorkSchedByModel, WorkSchedPause, WorkSchedResume, WorkSchedDelete, WorkSchedDeleted, WorkSchedFieldTitle, WorkSchedFieldPrompt, WorkSchedFieldKind, WorkSchedFieldMinutes, WorkSchedFieldAt, WorkSchedFieldClock, WorkSchedFieldDays, WorkSchedFieldZone, WorkSchedFieldExpr, WorkSchedFieldTarget, WorkSchedFieldSession, WorkSchedKindAfter, WorkSchedKindEvery, WorkSchedKindAt, WorkSchedKindDaily, WorkSchedKindWeekly, WorkSchedKindCron, WorkSchedKindRRule, WorkSchedTargetSession, WorkSchedTargetNewOnce, WorkSchedTargetNew, WorkSchedSave, WorkSchedConflict, WorkSchedInvalid,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

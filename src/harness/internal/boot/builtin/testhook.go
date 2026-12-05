@@ -208,10 +208,14 @@ var testStuck = cordis.Define(TestStuckName, func(ctx *cordis.Context, cfg TestS
 
 // TestJobName is the catalogue name of the testhook job tool item: it registers
 // the job kind testkit and the tool testkit_job, whose body starts a job of
-// that kind that runs 60 seconds unless stopped, writes JobStarted and the job
+// that kind that runs 60 seconds unless stopped (writing a tick line every JobTick), writes JobStarted and the job
 // id on standard error and returns, so a built-binary test can kill the host
 // while a job runs (DH-D-JOBS-2). No shipped tool starts a job yet.
 const TestJobName = "tools.testkit-job"
+
+// JobTick is how often the testkit job writes a line "tick N" to its output,
+// so a view of its output sees bytes arrive while it runs.
+const JobTick = 500 * time.Millisecond
 
 // JobStarted is the line testkit_job writes on standard error, followed by the
 // job id, once its job is admitted.
@@ -234,12 +238,19 @@ var testJob = cordis.Define(TestJobName, func(ctx *cordis.Context, _ struct{}) e
 		Effects: []tools.Effect{tools.EffectNone},
 		Run: func(c context.Context, _ sleepIn, r tools.Run) (sleepOut, error) {
 			id, err := jr.Start(c, jobs.Spec{Kind: "testkit", Label: "sleep 60", Owner: r.Agent,
-				Run: func(jc context.Context, _ jobs.Handle) jobs.Outcome {
-					select {
-					case <-jc.Done():
-						return jobs.Outcome{Status: jobs.StatusFailed, Detail: "stopped"}
-					case <-time.After(time.Minute):
-						return jobs.Outcome{Status: jobs.StatusCompleted}
+				Run: func(jc context.Context, h jobs.Handle) jobs.Outcome {
+					end := time.After(time.Minute)
+					tick := time.NewTicker(JobTick)
+					defer tick.Stop()
+					for n := 1; ; n++ {
+						select {
+						case <-jc.Done():
+							return jobs.Outcome{Status: jobs.StatusFailed, Detail: "stopped"}
+						case <-end:
+							return jobs.Outcome{Status: jobs.StatusCompleted}
+						case <-tick.C:
+							h.Append(jobs.Stdout, fmt.Appendf(nil, "tick %d\n", n))
+						}
 					}
 				}})
 			if err != nil {
