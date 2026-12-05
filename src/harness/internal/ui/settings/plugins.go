@@ -3,11 +3,15 @@ package settings
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"html/template"
+	"io/fs"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/loader"
@@ -192,7 +196,7 @@ func (d Deps) plugins(ctx context.Context, env ui.Req, m PluginManager) pluginsD
 		granted := []plugin.Capability(nil)
 		if rec := info.Record; rec != nil {
 			row.Version, row.Dir, granted = rec.Version, rec.Dir, rec.Grants
-			row.Changed = rec.Dir != "" && manifest.SourceChanged(rec.Dir, rec.Digest)
+			row.Changed = rec.Dir != "" && sourceChanged(rec.Dir, rec.Digest)
 		}
 		if pd := info.Plugin; pd != nil {
 			row.Name, row.Version, row.Status, row.Running, granted = string(pd.ID), pd.Version, pd.Status.String(), pd.Pid != 0, pd.Granted
@@ -208,7 +212,8 @@ func (d Deps) plugins(ctx context.Context, env ui.Req, m PluginManager) pluginsD
 
 // PluginsTopic is the topic the plugins section's tab watches (key
 // PluginsKey), and pluginsInterval how often its source re-reads the plugins:
-// each status, exit and restart, and whether a recorded directory changed.
+// each status, exit and restart, and (through sourceChanged's cache) whether a
+// recorded directory changed.
 const (
 	PluginsTopic    = "settings.plugins"
 	PluginsKey      = "plugins"
@@ -217,36 +222,178 @@ const (
 
 // PluginsSource is the plugins section's live interest over d: each watching
 // tab's section is redrawn when what it shows moves, so a plugin's exit,
-// restart and changed source appear on the open page.
+// restart and changed source appear on the open page. One poller per source
+// lists the plugins for every watching tab; it runs only while a tab watches.
 func PluginsSource(d Deps) stream.Source {
+	f := &pluginsFan{d: d, subs: map[*pluginsWatch]struct{}{}}
 	return stream.Source{Topic: PluginsTopic, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {
 			if sub.Key() == "" {
 				return nil
 			}
-			go followPlugins(sub, d)
+			f.join(sub)
 			return nil
 		}}
 }
 
-func followPlugins(sub stream.Subscription, d Deps) {
-	ctx := sub.Context()
+// pluginsFan shares one listing loop across the tabs watching the section.
+type pluginsFan struct {
+	d    Deps
+	mu   sync.Mutex
+	subs map[*pluginsWatch]struct{}
+	stop context.CancelFunc
+	kick chan struct{}
+}
+
+// pluginsWatch is one watching tab; last and drawn are touched only by the
+// loop that draws it.
+type pluginsWatch struct {
+	sub   stream.Subscription
+	last  pluginsData
+	drawn bool
+}
+
+func (f *pluginsFan) join(sub stream.Subscription) {
+	w := &pluginsWatch{sub: sub}
+	f.mu.Lock()
+	f.subs[w] = struct{}{}
+	if f.stop == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		f.stop, f.kick = cancel, make(chan struct{}, 1)
+		go f.loop(ctx, f.kick)
+	}
+	select {
+	case f.kick <- struct{}{}: // the new tab is drawn now, not on the next tick
+	default:
+	}
+	f.mu.Unlock()
+	go func() {
+		<-sub.Context().Done()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.subs, w)
+		if len(f.subs) == 0 && f.stop != nil {
+			f.stop()
+			f.stop, f.kick = nil, nil
+		}
+	}()
+}
+
+func (f *pluginsFan) loop(ctx context.Context, kick <-chan struct{}) {
 	t := time.NewTicker(pluginsInterval)
 	defer t.Stop()
-	var last pluginsData
-	for drawn := false; ; drawn = true {
-		m := d.plugins(ctx, sub.Env(), nil)
-		m.OOB = true
-		if !drawn || !reflect.DeepEqual(last, m) {
-			last = m
-			sub.Replace("#"+PluginRowsRegion, func() (ui.SafeHTML, error) { return pluginRowsView.HTML(sub.Env(), m) })
-		}
+	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-kick:
+		}
+		data := f.d.plugins(ctx, ui.Req{}, nil)
+		f.mu.Lock()
+		watching := make([]*pluginsWatch, 0, len(f.subs))
+		for w := range f.subs {
+			watching = append(watching, w)
+		}
+		f.mu.Unlock()
+		for _, w := range watching {
+			if w.sub.Context().Err() != nil {
+				continue
+			}
+			env := w.sub.Env()
+			m := data
+			m.Token, m.OOB = env.FormToken, true
+			if w.drawn && reflect.DeepEqual(w.last, m) {
+				continue
+			}
+			w.last, w.drawn = m, true
+			w.sub.Replace("#"+PluginRowsRegion, func() (ui.SafeHTML, error) { return pluginRowsView.HTML(env, m) })
 		}
 	}
+}
+
+// How often a recorded directory is looked at for a change. The directory is
+// only stat-walked (names, sizes, modes and times, no bytes read) at most every
+// sourceStatEvery, and its full digest is recomputed only when that walk moved
+// or sourceRehashEvery passed, so a large directory open on the page does not
+// cost a full hash per tick.
+const (
+	sourceStatEvery   = 5 * time.Second
+	sourceRehashEvery = 5 * time.Minute
+	sourceForgetAfter = 10 * time.Minute
+)
+
+type sourceKey struct{ dir, digest string }
+
+type sourceCheck struct {
+	mu                    sync.Mutex
+	stamp                 uint64
+	changed, known        bool
+	statted, hashed, used time.Time
+}
+
+var sourceChecks = struct {
+	sync.Mutex
+	m map[sourceKey]*sourceCheck
+}{m: map[sourceKey]*sourceCheck{}}
+
+// sourceChanged is manifest.SourceChanged for dir against the approved
+// digest, cached per (dir, digest).
+func sourceChanged(dir, digest string) bool {
+	now := time.Now()
+	k := sourceKey{dir, digest}
+	sourceChecks.Lock()
+	c := sourceChecks.m[k]
+	if c == nil {
+		c = &sourceCheck{}
+		sourceChecks.m[k] = c
+	}
+	c.used = now
+	for key, old := range sourceChecks.m {
+		if old != c && old.mu.TryLock() {
+			if now.Sub(old.used) > sourceForgetAfter {
+				delete(sourceChecks.m, key)
+			}
+			old.mu.Unlock()
+		}
+	}
+	sourceChecks.Unlock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.known && now.Sub(c.statted) < sourceStatEvery {
+		return c.changed
+	}
+	stamp := dirStamp(dir)
+	c.statted = now
+	if c.known && stamp == c.stamp && now.Sub(c.hashed) < sourceRehashEvery {
+		return c.changed
+	}
+	c.changed = manifest.SourceChanged(dir, digest)
+	c.stamp, c.hashed, c.known = stamp, now, true
+	return c.changed
+}
+
+// dirStamp is a fingerprint of dir's tree from metadata alone.
+func dirStamp(dir string) uint64 {
+	h := fnv.New64a()
+	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			fmt.Fprintf(h, "%s\x00err\x00", p)
+			return nil
+		}
+		info, err := e.Info()
+		if err != nil {
+			fmt.Fprintf(h, "%s\x00err\x00", p)
+			return nil
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00%d\x00", p, info.Size(), info.Mode(), info.ModTime().UnixNano())
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(h, "\x00walk\x00%v", err)
+	}
+	return h.Sum64()
 }
 
 func (d Deps) openPlugins() PluginManager {
