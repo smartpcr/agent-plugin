@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -802,7 +803,14 @@ type Edit struct {
 	Revision  string
 	Ops       []loader.Op
 	Overwrite bool
+	// Clear lists fields whose values the writable layer's own merges set; they
+	// are taken out of those merges (a merge left empty is dropped) before Ops are
+	// appended, so the value of the layers below shows again.
+	Clear []Clear
 }
+
+// Clear names a config field of an entry: Path is "config.<field>[.<field>...]".
+type Clear struct{ ID, Path string }
 
 // Candidate checks the tree the edit would give, against the layers on disk now,
 // without writing anything. A stale revision is ReasonStale.
@@ -828,7 +836,7 @@ func (s *Service) candidate(snap *Snapshot, edit Edit) (*Snapshot, error) {
 	writable := -1
 	for i := range layers {
 		if layers[i].Writable {
-			layers[i].Ops = append(append([]loader.Op{}, layers[i].Ops...), edit.Ops...)
+			layers[i].Ops = append(cleared(layers[i].Ops, edit.Clear), edit.Ops...)
 			writable = i
 			break
 		}
@@ -842,6 +850,68 @@ func (s *Service) candidate(snap *Snapshot, edit Edit) (*Snapshot, error) {
 		return nil, herr.Wrap(ReasonShadowed, &ShadowedError{Fields: shadowed}, "edit shadowed")
 	}
 	return next, nil
+}
+
+// cleared is a copy of ops with each field of clear taken out of the merges of
+// its entry; a merge left empty is dropped.
+func cleared(ops []loader.Op, clear []Clear) []loader.Op {
+	out := make([]loader.Op, 0, len(ops))
+	for _, op := range ops {
+		if op.Kind == loader.OpMerge && op.Valid() {
+			patch, changed := op.Patch, false
+			for _, c := range clear {
+				steps := strings.Split(c.Path, ".")
+				if c.ID != op.ID || steps[0] != "config" {
+					continue
+				}
+				if len(steps) == 1 {
+					patch, changed = nil, true
+					break
+				}
+				if n, err := loader.JSON.Decode("", patch); err == nil && unset(n, steps[1:]) {
+					patch, changed = n.JSON(), true
+					if len(n.Fields) == 0 {
+						patch = nil
+						break
+					}
+				}
+			}
+			if changed {
+				if patch == nil {
+					continue
+				}
+				op = loader.Op{Kind: op.Kind, ID: op.ID, Name: op.Name, Patch: patch, Pos: op.Pos}
+			}
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
+// unset takes the field at steps out of the object n, and any object holding it
+// that it leaves empty; it reports whether n changed.
+func unset(n *loader.Node, steps []string) bool {
+	if n == nil || n.Kind != loader.ObjectNode {
+		return false
+	}
+	for i, f := range n.Fields {
+		if f.Key != steps[0] {
+			continue
+		}
+		if len(steps) > 1 {
+			if !unset(f.Value, steps[1:]) {
+				return false
+			}
+			if len(f.Value.Fields) > 0 {
+				n.Raw = nil
+				return true
+			}
+		}
+		n.Fields = slices.Delete(n.Fields, i, i+1)
+		n.Raw = nil
+		return true
+	}
+	return false
 }
 
 // shadows lists the fields ops write that, in the composed tree, a layer above the

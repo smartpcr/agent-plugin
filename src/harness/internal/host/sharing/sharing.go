@@ -132,10 +132,12 @@ type Setting struct {
 }
 
 // Config is the gate's configuration (`sharing.Config`): the off-switch and one
-// setting per kind. A kind absent from Kinds is off.
+// setting per kind. A kind absent from Kinds is off. Both are live (the
+// settings page's sharing section, DH-D-UISET-3, writes them without a
+// restart; the component accepts the update in place).
 type Config struct {
-	Off   bool             `json:"off"`
-	Kinds map[Kind]Setting `json:"kinds,omitempty"`
+	Off   bool             `json:"off" dsh:"live"`
+	Kinds map[Kind]Setting `json:"kinds,omitempty" dsh:"live"`
 }
 
 // State is a kind's state as the audit and the settings page show it.

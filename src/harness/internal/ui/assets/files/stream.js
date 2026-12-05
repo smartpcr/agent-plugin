@@ -250,38 +250,25 @@
   }
 
   // drafts saves unsent text under root; its result restores it to a replaced
-  // field whose stored value the server kept.
+  // field the server kept, or one data-keep-draft (marked data-conflict).
   function drafts(root) {
     const saved = [];
     for (const el of root.querySelectorAll('textarea, input:not([type]), input[type=text], input[type=search]')) {
-      if (el.value === el.defaultValue) {
-        continue;
-      }
-      let key = '';
-      if (el.id) {
-        key = '#' + CSS.escape(el.id);
-      } else if (el.name) {
-        key = (el.form && el.form.id ? '#' + CSS.escape(el.form.id) + ' ' : '') + '[name="' + CSS.escape(el.name) + '"]';
-      }
-      if (key) {
-        saved.push({ key, el, value: el.value, def: el.defaultValue, focused: el === document.activeElement,
-          start: el.selectionStart, end: el.selectionEnd });
-      }
+      if (el.value === el.defaultValue) continue;
+      const key = el.id ? '#' + CSS.escape(el.id) : el.name
+        ? (el.form && el.form.id ? '#' + CSS.escape(el.form.id) + ' ' : '') + '[name="' + CSS.escape(el.name) + '"]' : '';
+      if (key) saved.push({ key, el, value: el.value, def: el.defaultValue, focused: el === document.activeElement,
+        start: el.selectionStart, end: el.selectionEnd });
     }
     return () => {
       for (const s of saved) {
         const now = document.querySelector(s.key);
-        if (!now || now === s.el || now.defaultValue !== s.def) {
-          continue;
-        }
+        if (!now || now === s.el || now.defaultValue !== s.def && !now.hasAttribute('data-keep-draft')) continue;
+        now.toggleAttribute('data-conflict', now.defaultValue !== s.def);
         now.value = s.value;
         if (s.focused) {
           now.focus();
-          try {
-            now.setSelectionRange(s.start, s.end);
-          } catch (e) {
-            // a field without a selection
-          }
+          try { now.setSelectionRange(s.start, s.end); } catch (e) {} // a field without a selection
         }
       }
     };

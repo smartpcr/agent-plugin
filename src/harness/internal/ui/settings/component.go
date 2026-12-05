@@ -5,6 +5,8 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -17,7 +19,8 @@ const Name = "ui.settings"
 
 // Component is ui.settings: it registers the settings page on host.web and
 // provides its live cards as the settings interest's view, reading the live
-// settings form and the appearance preferences of its tree on each draw.
+// settings form, the appearance preferences and the sharing gate of its tree on
+// each draw; the sharing section's live interest is registered on host.stream.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	routes, err := web.Key.Get(ctx)
 	if err != nil {
@@ -32,11 +35,19 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			}
 			return p.Section(c, rq)
 		},
-		Keymap: keyhelp.KeymapRoutePattern,
+		Keymap:  keyhelp.KeymapRoutePattern,
+		Sharing: func() (*sharing.Gate, bool) { return sharing.Key.Lookup(ctx) },
+	}
+	hub, err := stream.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if err := hub.Register(ctx, SharingSource(d)); err != nil {
+		return err
 	}
 	if _, err := routes.Handle(ctx, Route(d)); err != nil {
 		return err
 	}
 	_, err = settingroutes.ViewKey.Provide(ctx, Cards)
 	return err
-}, cordis.WithInject(web.Key.Name()))
+}, cordis.WithInject(web.Key.Name(), stream.Key.Name()))

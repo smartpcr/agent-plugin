@@ -851,6 +851,34 @@ func TestApplyRefusesShadowedEdit(t *testing.T) {
 	}
 }
 
+// Clear takes a field out of the writable layer's merges, so the value the
+// entry's insert gives shows again; the merge's other fields and the layer's
+// comments stay, and a merge left empty is dropped from the file.
+func TestApplyClearTakesFieldsOutOfMerges(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	_, cs := boot(t, h, p)
+	merge := loader.Op{Kind: loader.OpMerge, ID: "probe", Patch: json.RawMessage(`{"level":"debug","port":4}`)}
+	if _, err := cs.Apply(context.Background(), config.Edit{Revision: cs.Revision(), Ops: []loader.Op{merge}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Apply(context.Background(), config.Edit{Revision: cs.Revision(), Clear: []config.Clear{{ID: "probe", Path: "config.level"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cs.Effective("probe"); string(got) != `{"level":"info","port":4}` {
+		t.Errorf("after clearing level, effective = %s, want the inserted level and the merged port", got)
+	}
+	if _, err := cs.Apply(context.Background(), config.Edit{Revision: cs.Revision(), Clear: []config.Clear{{ID: "other", Path: "config.port"}, {ID: "probe", Path: "config.port"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cs.Effective("probe"); string(got) != `{"level":"info"}` {
+		t.Errorf("after clearing port, effective = %s", got)
+	}
+	data, _ := os.ReadFile(profile.LayerPath(h.root, h.def.Name))
+	if !strings.Contains(string(data), "# written by dsh; comments stay") || strings.Contains(string(data), "merge") {
+		t.Errorf("the layer keeps an empty merge or lost its comment:\n%s", data)
+	}
+}
+
 // Effective is the config the component runs with: its defaults and evaluated
 // expressions from the running fiber, and, without one, the literal config resolved
 // through the component's schema.

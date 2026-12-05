@@ -576,6 +576,47 @@ const (
 	SettingsLiveSave     Key = "settings.live.save"
 	SettingsLiveComputed Key = "settings.live.computed"
 	SettingsLiveSecret   Key = "settings.live.secret"
+	SettingsLiveReset    Key = "settings.live.reset"
+	SettingsLiveConflict Key = "settings.live.conflict"
+	SettingsLiveTrue     Key = "settings.live.true"
+	SettingsLiveFalse    Key = "settings.live.false"
+	SettingsLiveSharing  Key = "settings.live.sharing"
+)
+
+// The settings page's data sharing section (step 43.3, DH-D-UISET-3): the
+// off-switch, a sender's four states and switch, and what is not switched here.
+const (
+	SettingsSharing           Key = "settings.sharing"
+	SettingsSharingNone       Key = "settings.sharing.none"
+	SettingsSharingOff        Key = "settings.sharing.off"
+	SettingsSharingOffHelp    Key = "settings.sharing.off.help"
+	SettingsSharingLocked     Key = "settings.sharing.locked"
+	SettingsSharingSenders    Key = "settings.sharing.senders"
+	SettingsSharingTurnOn     Key = "settings.sharing.turn-on"
+	SettingsSharingTurnOff    Key = "settings.sharing.turn-off"
+	SettingsSharingReadOnly   Key = "settings.sharing.read-only"
+	SettingsSharingStateOn    Key = "settings.sharing.state.on"
+	SettingsSharingStateOff   Key = "settings.sharing.state.off"
+	SettingsSharingStateUnav  Key = "settings.sharing.state.unavailable"
+	SettingsSharingStateStop  Key = "settings.sharing.state.stopped"
+	SettingsSharingUnswitched Key = "settings.sharing.unswitched"
+	SettingsSharingUnModel    Key = "settings.sharing.unswitched.model"
+	SettingsSharingUnUpdate   Key = "settings.sharing.unswitched.update"
+	SettingsSharingUnShare    Key = "settings.sharing.unswitched.share"
+	SettingsSharingUnCodeHost Key = "settings.sharing.unswitched.code-host"
+)
+
+// The label and help of each shipped live field, keyed
+// "settings.field.<component>.<path>" and its ".help" (DH-T-UISET-2).
+const (
+	SettingsFieldPersonaPrefix     Key = "settings.field.tools.prompt.config.personaPrefix"
+	SettingsFieldPersonaPrefixHelp Key = "settings.field.tools.prompt.config.personaPrefix.help"
+	SettingsFieldPersonaSuffix     Key = "settings.field.tools.prompt.config.personaSuffix"
+	SettingsFieldPersonaSuffixHelp Key = "settings.field.tools.prompt.config.personaSuffix.help"
+	SettingsFieldSharingOff        Key = "settings.field.host.sharing.config.off"
+	SettingsFieldSharingOffHelp    Key = "settings.field.host.sharing.config.off.help"
+	SettingsFieldSharingKinds      Key = "settings.field.host.sharing.config.kinds"
+	SettingsFieldSharingKindsHelp  Key = "settings.field.host.sharing.config.kinds.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -723,6 +764,13 @@ var keys = []Key{
 	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
 	SettingsKeys, SettingsKeysOpen, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
 	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
+	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
+	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,
+	SettingsSharingSenders, SettingsSharingTurnOn, SettingsSharingTurnOff, SettingsSharingReadOnly,
+	SettingsSharingStateOn, SettingsSharingStateOff, SettingsSharingStateUnav, SettingsSharingStateStop,
+	SettingsSharingUnswitched, SettingsSharingUnModel, SettingsSharingUnUpdate, SettingsSharingUnShare, SettingsSharingUnCodeHost,
+	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
+	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
 	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,

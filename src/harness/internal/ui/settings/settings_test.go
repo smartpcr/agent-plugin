@@ -3,12 +3,15 @@ package settings_test
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,20 +19,24 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
@@ -70,16 +77,36 @@ func appearance(t *testing.T) func(context.Context, ui.Req) (ui.SafeHTML, error)
 }
 
 // fixed is a live settings form with every kind of field, so the cards' golden
-// holds an editable, a computed and a secret field and the pending notice.
+// holds each control (text, bool, number, JSON), a computed and a secret field,
+// the localized label of a shipped field and the pending notice.
 var fixed = &form.Form{Revision: "r-1", Pending: true, Entries: []form.Entry{
 	{ID: "prompt", Name: "tools.prompt", Fields: []form.Field{
-		{Path: "config.personaPrefix", Value: json.RawMessage(`"Be brief."`), Layer: "user"},
+		{Path: "config.personaPrefix", Value: json.RawMessage(`"Be brief."`), Layer: "user", Kind: "string"},
 		{Path: "config.personaSuffix", Value: json.RawMessage(`"<end>"`), Layer: "default", Computed: true},
 	}},
 	{ID: "probe", Name: "x.probe", Fields: []form.Field{
 		{Path: "config.key", Value: json.RawMessage(`"<set>"`), Layer: "user", Secret: true},
+		{Path: "config.loud", Value: json.RawMessage(`true`), Layer: "default", Kind: "boolean"},
+		{Path: "config.retries", Value: json.RawMessage(`3`), Layer: "user", Kind: "integer"},
+		{Path: "config.tags", Value: json.RawMessage(`["a","b"]`), Layer: "user", Kind: "array"},
 	}},
+	{ID: "sharing", Name: sharing.Name, Fields: sharingFields},
 }}
+
+// sharingFields are the sharing entry's live fields: telemetry and analytics
+// opted in, web fetches turned off.
+var sharingFields = []form.Field{
+	{Path: "config.off", Value: json.RawMessage(`false`), Layer: "default", Kind: "boolean"},
+	{Path: "config.kinds", Value: json.RawMessage(`{"analytics":{"enabled":true},"telemetry":{"enabled":true,"endpoint":"https://t.example"},"web-fetch":{"enabled":false}}`), Layer: "user", Kind: "object"},
+}
+
+// optedIn is the gate of sharingFields.
+func optedIn(lookup func(string) (string, bool)) *sharing.Gate {
+	return sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
+		sharing.Analytics: {Enabled: true}, sharing.Telemetry: {Enabled: true, Endpoint: "https://t.example"}, sharing.WebFetch: {}}}, lookup)
+}
+
+func envOff(name string) (string, bool) { return "1", name == sharing.EnvOff }
 
 // TC-32 (settings half): each settings page equals its golden in every
 // language, and the General section holds the appearance controls, which post
@@ -110,6 +137,15 @@ func TestSettingsPagesEqualGoldens(t *testing.T) {
 			t.Fatal(err)
 		}
 		golden.Assert(t, "live-"+lang, live.String()+"\n"+off.String()+"\n")
+		var b strings.Builder
+		for _, g := range []*sharing.Gate{optedIn(nil), optedIn(envOff), nil} {
+			h, err := settings.SharingCards(rq, g, fixed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.WriteString(h.String() + "\n")
+		}
+		golden.Assert(t, "sharing-"+lang, b.String())
 	}
 }
 
@@ -127,7 +163,7 @@ func TestCardsHoldSecretsAndComputedFieldsReadOnly(t *testing.T) {
 	if strings.Contains(s, `id="live-prompt-config-personaSuffix-value" name="value"`) {
 		t.Errorf("the computed field is editable:\n%s", s)
 	}
-	if !strings.Contains(s, `<textarea id="live-prompt-config-personaPrefix-value" name="value"`) {
+	if !strings.Contains(s, `<input type="text" id="live-prompt-config-personaPrefix-value" name="value" value="Be brief."`) {
 		t.Errorf("the editable field has no value input:\n%s", s)
 	}
 }
@@ -221,13 +257,37 @@ func TestCardWriteRedrawsEveryOpenTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	one, two := openTab(t, hub), openTab(t, hub)
-	card := `<textarea id="live-probe-config-level-value" name="value"`
+	card := `<input type="text" id="live-probe-config-level-value" name="value"`
 	for _, w := range []*wire{one, two} {
 		eventually(t, "the cards' baseline", w, func(raw string) bool {
 			return strings.Contains(raw, `<div class="settings-live" id="settings-form-user"`) && strings.Contains(raw, card)
 		})
 	}
 
+	srv, owner := serve(t, settingroutes.Routes(settingroutes.Deps{Form: lookup, Changed: live.Changed})...)
+	h, err := settings.Cards(ui.Req{Lang: "en", FormToken: owner.FormToken()}, settingroutes.Layer, mustDescribe(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := versionRE.FindStringSubmatch(h.String())
+	if m == nil || !strings.Contains(h.String(), `hx-put="/api/settings/user"`) || !strings.Contains(h.String(), `name="as" value="text"`) {
+		t.Fatalf("the cards carry no version, write route or text marker:\n%s", h)
+	}
+	// The text input posts its plain text; the route stores it as a string.
+	fields := url.Values{web.TokenField: {owner.FormToken()}, "id": {"probe"}, "path": {"config.level"}, "as": {"text"}, "value": {"debug"}}
+	if code, b := send(t, srv, http.MethodPut, "/api/settings/user", fields, map[string]string{"If-Match": m[1]}); code != http.StatusOK {
+		t.Fatalf("PUT from the card = %d %s", code, b)
+	}
+	for _, w := range []*wire{one, two} {
+		eventually(t, "the cards redrawn with the new value", w, func(raw string) bool {
+			return strings.Contains(raw, card) && strings.Contains(raw, `name="value" value="debug"`)
+		})
+	}
+}
+
+// serve is an httptest server of routes, answering as the owner.
+func serve(t *testing.T, rs ...web.Route) (*httptest.Server, peer) {
+	t.Helper()
 	r := cordis.New()
 	r.Loggers().ClearExporters()
 	t.Cleanup(r.Dispose)
@@ -236,7 +296,7 @@ func TestCardWriteRedrawsEveryOpenTab(t *testing.T) {
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin },
 		Peer: func(*http.Request) (listen.Peer, bool) { return owner, true }})
 	rf, err := r.Apply("routes", func(ctx *cordis.Context) error {
-		_, err := routes.Handle(ctx, settingroutes.Routes(settingroutes.Deps{Form: lookup, Changed: live.Changed})...)
+		_, err := routes.Handle(ctx, rs...)
 		return err
 	})
 	if err != nil {
@@ -249,40 +309,35 @@ func TestCardWriteRedrawsEveryOpenTab(t *testing.T) {
 	srv := httptest.NewServer(routes)
 	t.Cleanup(srv.Close)
 	origin = srv.URL
+	return srv, owner
+}
 
-	h, err := settings.Cards(ui.Req{Lang: "en", FormToken: owner.FormToken()}, settingroutes.Layer, mustDescribe(t, f))
-	if err != nil {
-		t.Fatal(err)
+// send sends a request as htmx does (urlencoded fields, when any, and the
+// given headers) and returns its status and body.
+func send(t *testing.T, srv *httptest.Server, method, target string, fields url.Values, header map[string]string) (int, string) {
+	t.Helper()
+	var body io.Reader
+	if fields != nil {
+		body = strings.NewReader(fields.Encode())
 	}
-	m := versionRE.FindStringSubmatch(h.String())
-	if m == nil || !strings.Contains(h.String(), `hx-put="/api/settings/user"`) {
-		t.Fatalf("the cards carry no version or write route:\n%s", h)
-	}
-	fields := url.Values{web.TokenField: {owner.FormToken()}, "id": {"probe"}, "path": {"config.level"}, "value": {`"debug"`}}
-	req, err := http.NewRequest(http.MethodPut, srv.URL+"/api/settings/user", strings.NewReader(fields.Encode()))
+	req, err := http.NewRequest(method, srv.URL+target, body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", srv.URL)
 	req.Header.Set("HX-Request", "true")
-	req.Header.Set("If-Match", m[1])
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
 	resp, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT from the card = %d %s", resp.StatusCode, b)
-	}
-	for _, w := range []*wire{one, two} {
-		eventually(t, "the cards redrawn with the new value", w, func(raw string) bool {
-			return strings.Contains(raw, card) && strings.Contains(raw, `spellcheck="false">&#34;debug&#34;</textarea>`)
-		})
-	}
+	return resp.StatusCode, string(b)
 }
-
 func mustDescribe(t *testing.T, f *form.Service) *form.Form {
 	t.Helper()
 	d, err := f.Describe()
@@ -332,5 +387,312 @@ func TestPageIsTheOwners(t *testing.T) {
 		if resp.StatusCode != c.code || !strings.Contains(string(b), c.want) {
 			t.Errorf("%s GET %s = %d, want %d with %s:\n%s", c.who.p.Kind, c.path, resp.StatusCode, c.code, c.want, b)
 		}
+	}
+}
+
+// newLayeredForm is the live settings form over the probe component, inserted
+// with level "info" by a read-only base layer under an empty writable one.
+func newLayeredForm(t *testing.T) *form.Service {
+	t.Helper()
+	component := cordis.Define("x.probe", func(*cordis.Context, probeConfig) error { return nil })
+	cat, err := catalog.Build([]catalog.Item{{Name: "x.probe", Component: component, Config: reflect.TypeFor[probeConfig]()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := temphome.Dir(t)
+	writable := profile.LayerPath(home, "probe")
+	temphome.Write(t, writable, "")
+	cs, err := config.NewService(config.ServiceOptions{Catalog: cat, Stack: func(read config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
+		base, issues, err := profile.ParseLayer("base", "base.yml", []byte("- insert:\n    - id: probe\n      name: x.probe\n      config:\n        level: info\n"))
+		if err != nil {
+			return nil, nil, err
+		}
+		data, err := read(writable)
+		if err != nil {
+			return nil, nil, err
+		}
+		top, more, err := profile.ParseLayer(profile.ProfileLabel, writable, data)
+		if err != nil {
+			return nil, nil, err
+		}
+		top.Path, top.Writable = writable, true
+		return []loader.Layer{base, top}, append(issues, more...), nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return form.New(cs, cat)
+}
+
+var (
+	resetRE   = regexp.MustCompile(`id="live-probe-config-level-reset" hx-delete="([^"]+)" hx-params="none" hx-headers="([^"]+)"`)
+	versionOf = func(t *testing.T, f *form.Service) string { t.Helper(); return mustDescribe(t, f).Revision }
+)
+
+func level(t *testing.T, f *form.Service) form.Field {
+	t.Helper()
+	for _, e := range mustDescribe(t, f).Entries {
+		for _, fd := range e.Fields {
+			if e.ID == "probe" && fd.Path == "config.level" {
+				return fd
+			}
+		}
+	}
+	t.Fatal("no probe level field")
+	return form.Field{}
+}
+
+// DH-D-UISET-1: a field's Reset, sent as its button sends it (the id and path in
+// its URL, the token and If-Match in its headers, no body), removes the user's
+// value so the value of the layer below comes back.
+func TestResetRestoresTheInheritedValue(t *testing.T) {
+	f := newLayeredForm(t)
+	srv, owner := serve(t, settingroutes.Routes(settingroutes.Deps{Form: func() (*form.Service, bool) { return f, true }})...)
+	put := url.Values{web.TokenField: {owner.FormToken()}, "id": {"probe"}, "path": {"config.level"}, "as": {"text"}, "value": {"debug"}}
+	if code, b := send(t, srv, http.MethodPut, "/api/settings/user", put, map[string]string{"If-Match": versionOf(t, f)}); code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", code, b)
+	}
+	if got := level(t, f); string(got.Value) != `"debug"` || got.Layer != profile.ProfileLabel {
+		t.Fatalf("after saving level = %s from %s, want \"debug\" from %s", got.Value, got.Layer, profile.ProfileLabel)
+	}
+
+	h, err := settings.Cards(ui.Req{Lang: "en", FormToken: owner.FormToken()}, settingroutes.Layer, mustDescribe(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := resetRE.FindStringSubmatch(h.String())
+	if m == nil {
+		t.Fatalf("the card has no Reset of its field:\n%s", h)
+	}
+	var header map[string]string
+	if err := json.Unmarshal([]byte(html.UnescapeString(m[2])), &header); err != nil {
+		t.Fatalf("Reset headers %s: %v", m[2], err)
+	}
+	if header[web.HeaderToken] != owner.FormToken() || header["If-Match"] == "" {
+		t.Fatalf("Reset headers %v carry no token or If-Match", header)
+	}
+	if code, b := send(t, srv, http.MethodDelete, html.UnescapeString(m[1]), nil, header); code != http.StatusOK {
+		t.Fatalf("Reset = %d %s", code, b)
+	}
+	if got := level(t, f); string(got.Value) != `"info"` || got.Layer != "base" {
+		t.Errorf("after Reset level = %s from %s, want \"info\" from base", got.Value, got.Layer)
+	}
+
+	// A reset naming no field is refused, the token still required.
+	if code, b := send(t, srv, http.MethodDelete, "/api/settings/user", nil, map[string]string{web.HeaderToken: owner.FormToken(), "If-Match": versionOf(t, f)}); code != http.StatusUnprocessableEntity {
+		t.Errorf("Reset naming no field = %d %s, want 422", code, b)
+	}
+	if code, _ := send(t, srv, http.MethodDelete, "/api/settings/user?id=probe&path=config.level", nil, map[string]string{"If-Match": versionOf(t, f)}); code != http.StatusForbidden {
+		t.Errorf("Reset without the token = %d, want 403", code)
+	}
+}
+
+var rowRE = regexp.MustCompile(`<li id="sharing-([a-z-]+)" data-kind="[a-z-]+" data-state="([a-z]+)">`)
+
+// DH-T-UISET-8: the sharing section lists exactly the gate's senders, in its
+// order, each with the gate's state; a sender whose setting no live field holds
+// is read-only, and the senders the section does not switch are listed too.
+//
+//dsh:test DH-T-UISET-8
+func TestSharingListsEveryKindOfTheGate(t *testing.T) {
+	g := optedIn(nil)
+	h, err := settings.SharingCards(ui.Req{Lang: "en"}, g, fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := rowRE.FindAllStringSubmatch(h.String(), -1)
+	senders := g.Senders()
+	if len(rows) != len(senders) {
+		t.Fatalf("%d rows for %d senders:\n%s", len(rows), len(senders), h)
+	}
+	want := map[sharing.Kind]string{sharing.Analytics: "unavailable", sharing.Telemetry: "on"}
+	for i, st := range senders {
+		state := want[st.Kind]
+		if state == "" {
+			state = "off"
+		}
+		if rows[i][1] != string(st.Kind) || rows[i][2] != state || string(st.State) != state {
+			t.Errorf("row %d = %s %s, gate %s %s, want %s", i, rows[i][1], rows[i][2], st.Kind, st.State, state)
+		}
+		if !strings.Contains(h.String(), `id="sharing-`+string(st.Kind)+`-switch-toggle" role="switch" aria-checked="`+strconv.FormatBool(state != "off")+`"`) {
+			t.Errorf("%s has no switch showing %s", st.Kind, state)
+		}
+	}
+	for _, id := range []string{"sharing-unswitched-model", "sharing-unswitched-update", "sharing-unswitched-share", "sharing-unswitched-code-host"} {
+		if !strings.Contains(h.String(), `id="`+id+`"`) {
+			t.Errorf("the section does not list %s", id)
+		}
+	}
+	bare, err := settings.SharingCards(ui.Req{Lang: "en"}, g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(bare.String(), `-switch-read-only"`); n != len(senders)+1 || strings.Contains(bare.String(), "<form") {
+		t.Errorf("without a live form %d switches are read-only, want %d and no form:\n%s", n, len(senders)+1, bare)
+	}
+}
+
+// NG-M4-8: on a fresh home every sender that needs an opt-in shows off with its
+// switch off; the per-origin web fetch is on but reaches only opted-in origins.
+func TestSharingIsOffUntilOptIn(t *testing.T) {
+	fresh := &form.Form{Revision: "r-0", Entries: []form.Entry{{ID: "sharing", Name: sharing.Name, Fields: []form.Field{
+		{Path: "config.off", Value: json.RawMessage(`false`), Layer: "default", Kind: "boolean"},
+		{Path: "config.kinds", Value: json.RawMessage(`null`), Layer: "default", Kind: "object"}}}}}
+	h, err := settings.SharingCards(ui.Req{Lang: "en"}, sharing.New(sharing.Config{}, nil), fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range rowRE.FindAllStringSubmatch(h.String(), -1) {
+		if want := map[bool]string{true: "on", false: "off"}[sharing.PerOrigin(sharing.Kind(m[1]))]; m[2] != want {
+			t.Errorf("fresh home: %s is %s, want %s", m[1], m[2], want)
+		}
+	}
+	if !strings.Contains(h.String(), `id="sharing-telemetry-switch-toggle" role="switch" aria-checked="false"`) {
+		t.Errorf("fresh home: the telemetry switch is not off:\n%s", h)
+	}
+}
+
+// The environment's off-switch locks the section: the reason is shown, the
+// off-switch cannot be turned back, and every sender shows stopped.
+func TestSharingLockedByTheEnvironment(t *testing.T) {
+	h, err := settings.SharingCards(ui.Req{Lang: "en"}, optedIn(envOff), fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := h.String()
+	for _, want := range []string{`data-off="true" data-locked="true"`, `id="sharing-off-locked"`, `id="sharing-off-switch-toggle" role="switch" aria-checked="true" disabled`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("locked section has no %s:\n%s", want, s)
+		}
+	}
+	for _, m := range rowRE.FindAllStringSubmatch(s, -1) {
+		if m[2] != "stopped" {
+			t.Errorf("%s is %s under the environment's off-switch, want stopped", m[1], m[2])
+		}
+	}
+}
+
+// The Live section does not offer the sharing fields; it links to the sharing
+// section, the one place they are switched.
+func TestLiveLinksToSharing(t *testing.T) {
+	h, err := settings.Cards(ui.Req{Lang: "en"}, settingroutes.Layer, fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.String(), `id="live-sharing-link" href="/settings?section=sharing"`) || strings.Contains(h.String(), "live-sharing-config-") {
+		t.Errorf("the Live section offers the sharing fields or no link:\n%s", h)
+	}
+}
+
+// switchFields are the fields and headers the switch elem posts, read from h.
+func switchFields(t *testing.T, h, elem string) (url.Values, map[string]string) {
+	t.Helper()
+	start := strings.Index(h, `<form class="settings-switch" id="`+elem+`"`)
+	if start < 0 {
+		t.Fatalf("no switch %s:\n%s", elem, h)
+	}
+	part := h[start:]
+	part = part[:strings.Index(part, "</form>")]
+	fields := url.Values{}
+	for _, m := range regexp.MustCompile(`name="([^"]+)" value="([^"]*)"`).FindAllStringSubmatch(part, -1) {
+		fields.Set(m[1], html.UnescapeString(m[2]))
+	}
+	var header map[string]string
+	m := regexp.MustCompile(`hx-headers="([^"]+)"`).FindStringSubmatch(part)
+	if m == nil || json.Unmarshal([]byte(html.UnescapeString(m[1])), &header) != nil {
+		t.Fatalf("switch %s has no headers: %s", elem, part)
+	}
+	return fields, header
+}
+
+// DH-D-UISET-3: a sender's switch, posted as its form posts it, opts the kind in
+// through the settings route (a field below the live kinds), and the off-switch
+// writes the gate's off; the gate built from the result agrees.
+//
+//dsh:test DH-T-UISET-9
+func TestSharingSwitchesWriteTheGateSettings(t *testing.T) {
+	cat, err := catalog.Build([]catalog.Item{{Name: sharing.Name, Component: sharing.Component, Config: reflect.TypeFor[sharing.Config]()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := temphome.Dir(t)
+	def := profile.Definition{Name: "probe"}
+	temphome.Write(t, profile.LayerPath(home, def.Name), "- insert:\n    - id: sharing\n      name: host.sharing\n      config:\n        off: false\n")
+	cs, err := config.NewService(config.ServiceOptions{Catalog: cat, Stack: func(read config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
+		return profile.Stack(def, profile.Sources{Home: home, Read: profile.ReadFile(read)})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := form.New(cs, cat)
+	srv, owner := serve(t, settingroutes.Routes(settingroutes.Deps{Form: func() (*form.Service, bool) { return f, true }})...)
+	gate := func() *sharing.Gate {
+		t.Helper()
+		raw, ok := cs.Effective("sharing")
+		var cfg sharing.Config
+		if !ok || json.Unmarshal(raw, &cfg) != nil {
+			t.Fatalf("sharing effective config %s", raw)
+		}
+		return sharing.New(cfg, nil)
+	}
+	flip := func(elem string) {
+		t.Helper()
+		h, err := settings.SharingCards(ui.Req{Lang: "en", FormToken: owner.FormToken()}, gate(), mustDescribe(t, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields, header := switchFields(t, h.String(), elem)
+		if code, b := send(t, srv, http.MethodPut, "/api/settings/user", fields, header); code != http.StatusOK {
+			t.Fatalf("%s = %d %s", elem, code, b)
+		}
+	}
+	flip("sharing-feedback-switch")
+	for _, st := range gate().Senders() {
+		if (st.Kind == sharing.Feedback) != (st.Reason != sharing.ReasonDisabled) && !sharing.PerOrigin(st.Kind) {
+			t.Errorf("after opting feedback in, %s is %s (%s)", st.Kind, st.State, st.Reason)
+		}
+	}
+	flip("sharing-off-switch")
+	if off, locked := gate().Off(); !off || locked {
+		t.Errorf("after the off-switch, off = %v locked = %v", off, locked)
+	}
+	flip("sharing-off-switch")
+	flip("sharing-feedback-switch")
+	if off, _ := gate().Off(); off || gate().Senders()[slices.IndexFunc(gate().Senders(), func(s sharing.Status) bool { return s.Kind == sharing.Feedback })].Reason != sharing.ReasonDisabled {
+		t.Errorf("turning both back did not restore off-switch off and feedback disabled")
+	}
+}
+
+// DH-D-UISET-2: every live field a shipped component declares has a label and a
+// help line in each language, so the Live cards never fall back to its path.
+func TestShippedLiveFieldsAreLabelled(t *testing.T) {
+	cat, err := builtin.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, item := range cat.Items() {
+		if item.Config == nil {
+			continue
+		}
+		typ, err := schema.ForType(item.Config)
+		if err != nil {
+			continue
+		}
+		var live []string
+		for fd := range typ.Fields() {
+			if !fd.Live || slices.ContainsFunc(live, func(p string) bool { return strings.HasPrefix(fd.Path, p+"/") }) {
+				continue
+			}
+			live = append(live, fd.Path)
+			n++
+			key := msg.Key("settings.field." + item.Name + ".config" + strings.ReplaceAll(fd.Path, "/", "."))
+			if !msg.Has(key) || !msg.Has(key+".help") {
+				t.Errorf("live field %s has no label or help in every language", key)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no shipped live field found")
 	}
 }
