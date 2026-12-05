@@ -3,6 +3,8 @@ package local_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -142,23 +144,59 @@ func TestFenceHoldsThroughASwappedLink(t *testing.T) {
 	// The swapper moves the real R/sub aside and puts a link to O in its place,
 	// then removes the link and moves the directory back. It never deletes a
 	// tree through a name that may be a link.
+	//
+	// Windows refuses to rename a directory while a file below it is open, and
+	// a write holds R/sub's files open from staging through its two flushes.
+	// Where flushing is slow (the windows-latest runner) the writer holds R/sub
+	// almost all the time, so a move tried at a random moment nearly always
+	// fails: the swapper spent its whole attempt budget failing to move R/sub
+	// and the test hung to the package timeout (both CI dumps: the writer in
+	// FlushFileBuffers, the swapper in MoveFileEx). After starved failed moves
+	// in a row the swapper asks the writer to wait, between two writes, for one
+	// move; making and removing the link still race the writes, and so do the
+	// moves that succeed on their own.
+	const starved = 16
 	keep := filepath.Join(r, "sub.keep")
+	pause := make(chan chan struct{})
+	writing := make(chan struct{})
 	var done atomic.Bool
-	var swapErrs, linked int
+	var swapErrs, linked, assisted int
+	var restoreErr error
 	var wg sync.WaitGroup
 	t.Cleanup(wg.Wait) // joins the swapper (QG-5)
+	// Runs before wg.Wait: a writer that stopped early (t.Fatal) never takes
+	// another pause, so the swapper must not wait for it.
+	t.Cleanup(func() { close(writing) })
+	moveAside := func(failed int) error {
+		if failed < starved {
+			return os.Rename(sub, keep)
+		}
+		resume := make(chan struct{})
+		defer close(resume)
+		select {
+		case pause <- resume:
+			assisted++
+		case <-writing:
+		}
+		return os.Rename(sub, keep)
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		defer done.Store(true)
+		failed := 0
 		for attempt := 0; linked < swaps && attempt < 500*swaps; attempt++ {
-			if err := os.Rename(sub, keep); err != nil {
+			if err := moveAside(failed); err != nil {
 				swapErrs++
+				failed++
 				continue
 			}
+			failed = 0
 			if _, err := makeLink(o, sub); err != nil {
 				swapErrs++
-				restore(sub, keep)
+				if restoreErr = restore(sub, keep); restoreErr != nil {
+					return
+				}
 				continue
 			}
 			linked++
@@ -168,13 +206,20 @@ func TestFenceHoldsThroughASwappedLink(t *testing.T) {
 					panic("cannot remove the link R/sub")
 				}
 			}
-			restore(sub, keep)
+			if restoreErr = restore(sub, keep); restoreErr != nil {
+				return
+			}
 		}
 	}()
 
 	counts := map[string]int{}
 	target := fs.Ref{Path: filepath.Join(sub, "f")}
 	for i := 0; !done.Load() || i == 0; i++ {
+		select {
+		case resume := <-pause:
+			<-resume // the swapper moves R/sub aside while no write holds it
+		default:
+		}
 		_, err := seam.Write(ctx, target, []byte("x"), fs.NoGuard, p)
 		switch code := herr.Kind(err); {
 		case err == nil:
@@ -196,7 +241,10 @@ func TestFenceHoldsThroughASwappedLink(t *testing.T) {
 	if leaked(t, o) {
 		t.Fatal("a file appeared under the outside directory O")
 	}
-	t.Logf("swaps=%d linked=%d swapErrors=%d writes=%v", swaps, linked, swapErrs, counts)
+	t.Logf("swaps=%d linked=%d swapErrors=%d assistedMoves=%d writes=%v", swaps, linked, swapErrs, assisted, counts)
+	if restoreErr != nil {
+		t.Fatalf("the swapper stopped after %d links: %v", linked, restoreErr)
+	}
 	if linked < swaps {
 		t.Fatalf("the swapper made only %d of %d links; the race was not fully exercised", linked, swaps)
 	}
@@ -227,14 +275,35 @@ func leaked(t *testing.T, dir string) bool {
 }
 
 // restore moves the directory keep back to dir; if dir was made again meanwhile
-// (a write re-created it), keep, a real directory, is removed instead.
-func restore(dir, keep string) {
-	if os.Rename(keep, dir) == nil {
-		return
+// (a write re-created it) or a write still holds a file in keep, keep, a real
+// directory, is removed instead. It returns only once keep is gone, retrying
+// while a write holds it: the swapper always moves R/sub aside to the same name,
+// so a keep left behind would make every later move fail (Windows will not
+// rename a directory over another), and the swapper would spin on that rename
+// for all of its attempts without making another link. It gives up, with an
+// error that fails the test, only after 10000 tries.
+func restore(dir, keep string) error {
+	var err error
+	for range 10000 {
+		if err = os.Rename(keep, dir); err == nil {
+			return nil
+		}
+		fi, lerr := os.Lstat(keep)
+		switch {
+		case errors.Is(lerr, os.ErrNotExist):
+			return nil
+		case lerr != nil:
+			err = lerr
+		case !fi.IsDir():
+			return fmt.Errorf("%s is a %v, not the directory moved aside", keep, fi.Mode().Type())
+		default:
+			if err = os.RemoveAll(keep); err == nil {
+				return nil
+			}
+		}
+		runtime.Gosched() // let the write holding keep finish
 	}
-	if fi, err := os.Lstat(keep); err == nil && fi.IsDir() {
-		_ = os.RemoveAll(keep)
-	}
+	return fmt.Errorf("cannot move %s back or remove it: %w", keep, err)
 }
 
 // TestOpenBoundedWithinNeverReadsOutside: R/sub is a link to the outside

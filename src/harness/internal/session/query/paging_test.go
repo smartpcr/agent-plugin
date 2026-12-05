@@ -51,13 +51,16 @@ func newTemplate(t *testing.T) template {
 
 // seedHome stores n copies of tp in st, "h00000" the oldest: copy i is created
 // at base + i slots and its records are moved to that time, so the copies'
-// prompt order is the reverse of their index. Each copy is one Seed and one
-// UpsertDerived of the template's rows, as the session service would have left
-// it. It returns the ids, newest prompt first.
+// prompt order is the reverse of their index. Each copy is the template's log
+// and rows, as the session service would have left it (what a Seed and an
+// UpsertDerived of the template's rows store). The copies are stored by one
+// SeedAll: a synced commit per copy is what made a 10,000-session home take
+// minutes on a Windows runner's disk. It returns the ids, newest prompt first.
 func seedHome(t *testing.T, st *sqlite.Store, tp template, n int, base time.Time) []string {
 	t.Helper()
 	shift := base.UnixMilli() - tp.recs[0].Time
 	ids := make([]string, n)
+	seeds := make([]sqlite.Seeded, n)
 	for i := range n {
 		id := fmt.Sprintf("h%05d", i)
 		at := base.Add(time.Duration(i) * homeSlot)
@@ -65,13 +68,11 @@ func seedHome(t *testing.T, st *sqlite.Store, tp template, n int, base time.Time
 		for j := range recs {
 			recs[j].Time += shift + at.UnixMilli() - base.UnixMilli()
 		}
-		if err := st.Seed(bg, store.Header{ID: id, CreatedAt: at}, recs); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := st.UpsertDerived(bg, id, tp.cps); err != nil {
-			t.Fatal(err)
-		}
+		seeds[i] = sqlite.Seeded{Header: store.Header{ID: id, CreatedAt: at}, Records: recs, Rows: tp.cps}
 		ids[n-1-i] = id
+	}
+	if err := st.SeedAll(bg, seeds); err != nil {
+		t.Fatal(err)
 	}
 	return ids
 }

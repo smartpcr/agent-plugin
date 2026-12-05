@@ -16,8 +16,8 @@ const canProbeStdin = true
 
 // readingTerminal reports whether process group pgid is provably blocked
 // reading its terminal (execution.md sec. 6.1, stdin_wait): every live member
-// is asleep, and one sleeps in read(2) on a descriptor that is its controlling
-// terminal. Anything /proc does not show (another user's process, a ptrace
+// is asleep, and one sleeps reading (readCalls) a descriptor that is its
+// controlling terminal. Anything /proc does not show (another user's process, a ptrace
 // restriction) is not proof.
 func readingTerminal(pgid int) bool {
 	ents, err := os.ReadDir("/proc")
@@ -54,8 +54,13 @@ func readingTerminal(pgid int) bool {
 	return reading
 }
 
-// readsTTY reports whether pid sleeps in read(2) on its controlling terminal,
-// whose device is tty as /proc/<pid>/stat encodes it.
+// readCalls are the system calls whose first argument is the descriptor they
+// read from: read(2) and readv(2), and splice(2) and copy_file_range(2), which a
+// newer cat(1) blocks in on its terminal (coreutils 9 on Ubuntu 24.04).
+var readCalls = map[int64]bool{unix.SYS_READ: true, unix.SYS_READV: true, unix.SYS_SPLICE: true, unix.SYS_COPY_FILE_RANGE: true}
+
+// readsTTY reports whether pid sleeps reading (readCalls) its controlling
+// terminal, whose device is tty as /proc/<pid>/stat encodes it.
 func readsTTY(pid int, tty uint64) bool {
 	if tty == 0 {
 		return false
@@ -68,7 +73,7 @@ func readsTTY(pid int, tty uint64) bool {
 	if len(f) < 2 {
 		return false
 	}
-	if nr, err := strconv.ParseInt(f[0], 10, 64); err != nil || nr != unix.SYS_READ {
+	if nr, err := strconv.ParseInt(f[0], 10, 64); err != nil || !readCalls[nr] {
 		return false
 	}
 	fd, err := strconv.ParseUint(strings.TrimPrefix(f[1], "0x"), 16, 64)

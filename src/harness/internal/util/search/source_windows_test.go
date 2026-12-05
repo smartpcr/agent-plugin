@@ -4,6 +4,8 @@ package search
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -58,4 +60,32 @@ func TestDirSourceReleasesHandles(t *testing.T) {
 	if len(paths) != 2 || paths[0] != "a/b/four.txt" || paths[1] != "d/three.txt" {
 		t.Fatalf("after replacing a: %q", paths)
 	}
+}
+
+// TestFileReparsePointGoesToRoot: a name that is a reparse point but not a
+// directory (a symbolic link to a file, here an AF_UNIX socket, which needs no
+// symlink privilege) fails the directory open as not-a-directory before its
+// reparse point is seen. DirSource must still hand such a name to os.Root, so
+// listing it, and searching with it as the root, give the reference's answer
+// (the case the windows-latest runner, which can make file symlinks, hit with
+// Root "linkfile.md" in TestDifferentialContractCases).
+func TestFileReparsePointGoesToRoot(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"README.md": "needle\n"})
+	ln, err := net.Listen("unix", filepath.Join(dir, "sock"))
+	if err != nil {
+		t.Fatalf("cannot make an AF_UNIX socket file: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	fi, err := os.Lstat(filepath.Join(dir, "sock"))
+	if err != nil || fi.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("sock is %v, %v; want a socket reparse point", fi, err)
+	}
+	p := pairOf(t, dir)
+	got, gerr := p.changed.ReadDir("sock")
+	want, werr := p.ref.ReadDir("sock")
+	if fmt.Sprint(gerr) != fmt.Sprint(werr) || entryNames(got) != entryNames(want) {
+		t.Fatalf("ReadDir(sock) = %s, %v; reference %s, %v", entryNames(got), gerr, entryNames(want), werr)
+	}
+	p.filesBoth(t, FilesQuery{Root: "sock"})
+	p.grepBoth(t, GrepQuery{Pattern: "needle", Root: "sock"})
 }

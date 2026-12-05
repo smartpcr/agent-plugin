@@ -3,13 +3,14 @@
 package winacl
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"syscall"
-	//lint:ignore typeassert DeleteAce and CreateRestrictedToken are called through LazyProc.Call with unsafe.Pointer arguments, reading an ACL's AclSize and an ACE's SID (GetAce) needs unsafe.Pointer, and SetTokenInformation takes TOKEN_MANDATORY_LABEL and TOKEN_DEFAULT_DACL as a *byte sized by unsafe.Sizeof
+	//lint:ignore typeassert DeleteAce and CreateRestrictedToken are called through LazyProc.Call with unsafe.Pointer arguments, reading an ACL's AclSize, an ACE's SID (GetAce) and an ACE's body needs unsafe.Pointer, and SetTokenInformation takes TOKEN_MANDATORY_LABEL and TOKEN_DEFAULT_DACL as a *byte sized by unsafe.Sizeof
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -111,10 +112,25 @@ func Preflight(path string) error {
 
 // Descriptor is the SDDL of the directory's access list and label. A null
 // label list is written as none: NTFS keeps a label list once one was set,
-// and a null one means the same (no label, Medium by default).
+// and a null one means the same (no label, Medium by default). The owner and
+// group are left out: asked for neither, GetNamedSecurityInfo still returns
+// them for a directory whose access list is not auto-inherited.
 func (System) Descriptor(path string) (string, error) {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, descInfo)
 	if err != nil {
+		return "", fmt.Errorf("read the descriptor of %s: %w", path, err)
+	}
+	abs, err := sd.ToAbsolute()
+	if err != nil {
+		return "", fmt.Errorf("read the descriptor of %s: %w", path, err)
+	}
+	if err := abs.SetOwner(nil, false); err != nil {
+		return "", err
+	}
+	if err := abs.SetGroup(nil, false); err != nil {
+		return "", err
+	}
+	if sd, err = abs.ToSelfRelative(); err != nil {
 		return "", fmt.Errorf("read the descriptor of %s: %w", path, err)
 	}
 	s := sd.String()
@@ -213,14 +229,18 @@ func (System) Grant(path, sid, rights string) error {
 
 // Revoke removes every explicit allow and deny entry for sid, leaving all
 // other entries, inherited or added since, as they are and the list's
-// protection unchanged. A directory journalled with no access list gets a null
-// one back once nothing else is in it. With dropLabel the label is written from
-// original, so a directory that had none has none.
+// protection unchanged. A list holding no entry for sid (a grant journalled but
+// never made) is not written. A directory journalled with no access list gets
+// a null one back once nothing else is in it. With dropLabel the label is
+// written from original, so a directory that had none has none. Last, a list
+// that original had in the form before auto-inheritance gets that form back
+// (keepForm).
 func (System) Revoke(path, sid, original string, dropLabel bool) error {
 	s, err := windows.StringToSid(sid)
 	if err != nil {
 		return err
 	}
+	orig, perr := windows.SecurityDescriptorFromString(original)
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Errorf("read the access list of %s: %w", path, err)
@@ -229,23 +249,36 @@ func (System) Revoke(path, sid, original string, dropLabel bool) error {
 	if err != nil {
 		return err
 	}
-	dacl, err := without(cur, s)
+	dacl, removed, err := without(cur, s)
 	if err != nil {
 		return fmt.Errorf("remove %s from the access list of %s: %w", sid, path, err)
 	}
-	if strings.HasPrefix(original, "D:NO_ACCESS_CONTROL") && dacl != nil && dacl.AceCount == 0 {
+	null := strings.Contains(original, "D:NO_ACCESS_CONTROL") && dacl != nil && dacl.AceCount == 0
+	if null {
 		dacl = nil
 	}
-	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
-		return fmt.Errorf("revoke %s on %s: %w", sid, path, err)
+	if removed || null {
+		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+			return fmt.Errorf("revoke %s on %s: %w", sid, path, err)
+		}
 	}
-	if !dropLabel {
+	if perr != nil {
+		if dropLabel {
+			return fmt.Errorf("parse the journalled descriptor of %s: %w", path, perr)
+		}
 		return nil
 	}
-	orig, err := windows.SecurityDescriptorFromString(original)
-	if err != nil {
-		return fmt.Errorf("parse the journalled descriptor of %s: %w", path, err)
+	if dropLabel {
+		if err := putBackLabel(path, original, orig); err != nil {
+			return err
+		}
 	}
+	return keepForm(path, orig)
+}
+
+// putBackLabel writes on path the label of orig, the journalled descriptor
+// (original as text), or removes path's label when original had none.
+func putBackLabel(path, original string, orig *windows.SECURITY_DESCRIPTOR) error {
 	if HasLabel(original) {
 		// Written as the original was set, so its inheritance flags match.
 		sacl, _, err := orig.SACL()
@@ -273,12 +306,94 @@ func (System) Revoke(path, sid, original string, dropLabel bool) error {
 	return nil
 }
 
-// without is a copy of acl lacking the explicit allow and deny entries for sid.
-// A null list stays null.
-func without(acl *windows.ACL, sid *windows.SID) (*windows.ACL, error) {
-	if acl == nil {
-		return nil, nil
+// keepForm writes orig's access list back on path when the two differ only in
+// Windows' auto-inheritance form. A list neither auto-inherited nor protected
+// (written by an older API or tool, as the GitHub Windows runner's TEMP hands
+// it down) is converted by any write through SetNamedSecurityInfo, the
+// grant's included: the entries matching what the parent hands down are
+// marked inherited and the list auto-inherited. Access is unchanged, but the
+// directory would from then on follow changes of its parent, which it did not.
+// When nothing else changed since, the original list goes back as it was, by a
+// write that does no inheritance processing; a list with entries added or
+// removed since keeps the new form. Subdirectories the grant's propagation
+// converted are not journalled and keep the auto-inherited form.
+func keepForm(path string, orig *windows.SECURITY_DESCRIPTOR) error {
+	ctl, _, err := orig.Control()
+	if err != nil {
+		return err
 	}
+	if ctl&windows.SE_DACL_PRESENT == 0 || ctl&(windows.SE_DACL_AUTO_INHERITED|windows.SE_DACL_PROTECTED) != 0 {
+		return nil
+	}
+	want, _, err := orig.DACL()
+	if err != nil || want == nil {
+		return err
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the access list of %s: %w", path, err)
+	}
+	now, _, err := sd.Control()
+	if err != nil {
+		return err
+	}
+	cur, _, err := sd.DACL()
+	if err != nil || cur == nil || now&windows.SE_DACL_AUTO_INHERITED == 0 || now&windows.SE_DACL_PROTECTED != 0 {
+		return err
+	}
+	if same, err := sameEntries(cur, want); err != nil || !same {
+		return err
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.WRITE_DAC|windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return fmt.Errorf("open %s to put back the form of its access list: %w", path, err)
+	}
+	defer windows.CloseHandle(h)
+	if err := windows.SetKernelObjectSecurity(h, windows.DACL_SECURITY_INFORMATION, orig); err != nil {
+		return fmt.Errorf("put back the form of the access list of %s: %w", path, err)
+	}
+	return nil
+}
+
+// sameEntries reports whether a and b hold the same entries in the same order,
+// each marked inherited or not.
+func sameEntries(a, b *windows.ACL) (bool, error) {
+	if a.AceCount != b.AceCount {
+		return false, nil
+	}
+	for i := uint32(0); i < uint32(a.AceCount); i++ {
+		var x, y *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(a, i, &x); err != nil {
+			return false, err
+		}
+		if err := windows.GetAce(b, i, &y); err != nil {
+			return false, err
+		}
+		if x.Header.AceType != y.Header.AceType || x.Header.AceSize != y.Header.AceSize ||
+			x.Header.AceFlags&^windows.INHERITED_ACE != y.Header.AceFlags&^windows.INHERITED_ACE {
+			return false, nil
+		}
+		// The entry's body follows its four-byte header.
+		n := int(x.Header.AceSize) - 4
+		if n > 0 && !bytes.Equal(unsafe.Slice((*byte)(unsafe.Add(unsafe.Pointer(x), 4)), n), unsafe.Slice((*byte)(unsafe.Add(unsafe.Pointer(y), 4)), n)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// without is a copy of acl lacking the explicit allow and deny entries for sid,
+// and whether it held any. A null list stays null.
+func without(acl *windows.ACL, sid *windows.SID) (*windows.ACL, bool, error) {
+	if acl == nil {
+		return nil, false, nil
+	}
+	removed := false
 	size := int(*(*uint16)(unsafe.Add(unsafe.Pointer(acl), 2))) // ACL.AclSize
 	buf := make([]uint64, (size+7)/8)
 	out := (*windows.ACL)(unsafe.Pointer(&buf[0]))
@@ -286,7 +401,7 @@ func without(acl *windows.ACL, sid *windows.SID) (*windows.ACL, error) {
 	for i := int(out.AceCount) - 1; i >= 0; i-- {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(out, uint32(i), &ace); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		t := ace.Header.AceType
 		if ace.Header.AceFlags&windows.INHERITED_ACE != 0 || (t != windows.ACCESS_ALLOWED_ACE_TYPE && t != windows.ACCESS_DENIED_ACE_TYPE) {
@@ -296,10 +411,11 @@ func without(acl *windows.ACL, sid *windows.SID) (*windows.ACL, error) {
 			continue
 		}
 		if r, _, err := procDeleteAce.Call(uintptr(unsafe.Pointer(out)), uintptr(i)); r == 0 {
-			return nil, err
+			return nil, false, err
 		}
+		removed = true
 	}
-	return out, nil
+	return out, removed, nil
 }
 
 var (
