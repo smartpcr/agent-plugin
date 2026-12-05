@@ -74,6 +74,22 @@ func initialRule(t Trees) PeerRule {
 	return BestEffort
 }
 
+// Expected is the peer rule a host's listener starts with on this machine, as
+// initialRule computes it with the boot tree's registry: not applied where the
+// process behind a local connection cannot be named, exact where the tree owner
+// keeps every descendant (a job object, a writable control group), best effort
+// on the process-group rung. A running listener only ever lowers it, when a
+// peer cannot be named.
+func Expected() PeerRule {
+	if !subprocess.PeersNamed() {
+		return NotApplied
+	}
+	if ownerExact() {
+		return Exact
+	}
+	return BestEffort
+}
+
 // ownerExact reports whether this machine's tree owner keeps every descendant in
 // its tree (a job object or a writable control group) rather than a best-effort
 // process group. Tests replace it to pin the capability.
