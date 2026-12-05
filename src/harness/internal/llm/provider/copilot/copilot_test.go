@@ -254,7 +254,7 @@ func TestCopilotSettlesOnce(t *testing.T) {
 	if !ok {
 		t.Fatal("the stand-in did not run")
 	}
-	if !slices.Equal(clientroute.Placeholder(got.Args, got.Cwd), inv.Args) {
+	if !slices.Equal(r.receivedArgs(got), inv.Args) {
 		t.Fatalf("received args %q, logged %q", got.Args, inv.Args)
 	}
 	if i := slices.Index(got.Args, "--session-id"); i < 0 || got.Args[i+1] != inv.SessionID {
@@ -608,7 +608,7 @@ func TestCopilotBatchShim(t *testing.T) {
 		if !ok || !strings.EqualFold(inv.Program, "copilot.cmd") || r.probes() != 1 {
 			t.Fatalf("tools %v: the shim did not start the stand-in (ran %v, program %q, probes %d)", tools, ok, inv.Program, r.probes())
 		}
-		if !slices.Equal(clientroute.Placeholder(got.Args, got.Cwd), inv.Args) {
+		if !slices.Equal(r.receivedArgs(got), inv.Args) {
 			t.Fatalf("tools %v: received args %q, logged %q", tools, got.Args, inv.Args)
 		}
 		if tools && !slices.Equal(got.Tools, []string{"probe"}) {
@@ -689,4 +689,18 @@ func TestCopilotStartsUnderAHelperPlan(t *testing.T) {
 		t.Fatal("the client was started without a helper plan")
 	}
 	var _ sandbox.Resolver = refused.cfg.Sandbox
+}
+
+// receivedArgs is the stand-in's arguments with its attempt directory written as
+// the placeholder. The stand-in reports its working directory with symlinks
+// resolved (macOS's /var is /private/var), while the arguments name the directory
+// as the route made it under cfg.TempDir, so that spelling is restored first.
+func (r *rig) receivedArgs(got seen) []string {
+	dir := got.Cwd
+	if root, err := filepath.EvalSymlinks(r.cfg.TempDir); err == nil {
+		if rel, err := filepath.Rel(root, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			dir = filepath.Join(r.cfg.TempDir, rel)
+		}
+	}
+	return clientroute.Placeholder(got.Args, dir)
 }

@@ -31,7 +31,10 @@ services:
     environment:
       GOWORK: "off"
       CGO_ENABLED: "1"
-      GOFLAGS: "-mod=readonly"
+      # The checkout is mounted read-only and owned by the runner's user, so git
+      # refuses it as root: without -buildvcs=false the launcher's go build of
+      # cmd/dsh fails stamping version control.
+      GOFLAGS: "-mod=readonly -buildvcs=false"
       DSH_E2E_STORE_HOME: /dsh-home
       DSH_HOME: ""
     volumes:
