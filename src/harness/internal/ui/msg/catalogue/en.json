@@ -467,5 +467,11 @@
   "work.jobs.status.stopping": "Stopping",
   "work.jobs.status.completed": "Completed",
   "work.jobs.status.killed": "Cancelled",
-  "work.jobs.status.failed": "Failed"
+  "work.jobs.status.failed": "Failed",
+  "work.jobs.output": "Output",
+  "work.jobs.output.lossy": "Earlier output was dropped from the buffer; showing from byte %d.",
+  "work.jobs.output.spills": "Spilled to:",
+  "work.jobs.output.earlier": "Earlier output",
+  "work.jobs.output.later": "Later output",
+  "work.jobs.output.empty": "No output yet."
 }
