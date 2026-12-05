@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
@@ -46,14 +47,28 @@ var liveViews = template.Must(ui.Template("settings.live").Parse(
 
 var formView = ui.Register[formData]("settings.form", liveViews)
 
+// View draws the form of layer for a tab in place of the plain listing: the
+// settings page (ui/settings, C155) provides its editable cards under ViewKey.
+// What it draws must be the element FormRegion(layer), marked hx-swap-oob.
+type View func(env ui.Req, layer string, f *form.Form) (ui.SafeHTML, error)
+
+// ViewKey is the settings page's View; without one an open form is drawn as the
+// plain listing.
+var ViewKey = cordis.NewServiceKey[View]("host.routes.settings.view")
+
 // Live serves the settings interest.
 type Live struct {
 	form     func() (*form.Service, bool)
 	interval time.Duration
+	view     func() (View, bool)
 
 	mu sync.Mutex
 	ch chan struct{}
 }
+
+// SetView makes v, looked up at each draw, draw the open forms; call it before
+// Source is registered.
+func (l *Live) SetView(v func() (View, bool)) { l.view = v }
 
 // NewLive is the interest over the form f returns, compared every interval
 // (zero is Interval).
@@ -98,9 +113,17 @@ func (l *Live) follow(sub stream.Subscription) {
 	drawn := false
 	for {
 		changed := l.changed()
-		if d, ok := l.model(sub.Key()); ok && (!drawn || !reflect.DeepEqual(last, d)) {
+		if d, desc, ok := l.model(sub.Key()); ok && (!drawn || !reflect.DeepEqual(last, d)) {
 			last, drawn = d, true
-			sub.Replace("#"+d.ID, func() (ui.SafeHTML, error) { return formView.HTML(sub.Env(), d) })
+			layer := sub.Key()
+			sub.Replace("#"+d.ID, func() (ui.SafeHTML, error) {
+				if l.view != nil {
+					if v, ok := l.view(); ok && v != nil {
+						return v(sub.Env(), layer, desc)
+					}
+				}
+				return formView.HTML(sub.Env(), d)
+			})
 		}
 		select {
 		case <-ctx.Done():
@@ -113,17 +136,17 @@ func (l *Live) follow(sub stream.Subscription) {
 
 // model is the form of layer as Describe reads it: secret fields carry only
 // their presence marker.
-func (l *Live) model(layer string) (formData, bool) {
+func (l *Live) model(layer string) (formData, *form.Form, bool) {
 	if l.form == nil || layer != Layer {
-		return formData{}, false
+		return formData{}, nil, false
 	}
 	f, ok := l.form()
 	if !ok || f == nil {
-		return formData{}, false
+		return formData{}, nil, false
 	}
 	desc, err := f.Describe()
 	if err != nil {
-		return formData{}, false
+		return formData{}, nil, false
 	}
 	d := formData{ID: FormRegion(layer), Version: desc.Revision, Pending: desc.Pending, Fields: []fieldData{}}
 	for _, e := range desc.Entries {
@@ -131,7 +154,7 @@ func (l *Live) model(layer string) (formData, bool) {
 			d.Fields = append(d.Fields, fieldData{Entry: e.ID, Path: fd.Path, Value: compact(fd.Value), Layer: fd.Layer, Secret: fd.Secret, Computed: fd.Computed})
 		}
 	}
-	return d, true
+	return d, desc, true
 }
 
 func compact(v json.RawMessage) string {

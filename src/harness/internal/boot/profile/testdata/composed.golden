@@ -466,6 +466,10 @@
     "name": "human.authorization"
   },
   {
+    "id": "ui.settings",
+    "name": "ui.settings"
+  },
+  {
     "id": "host.wsfiles",
     "name": "host.wsfiles"
   },

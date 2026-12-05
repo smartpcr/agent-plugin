@@ -540,21 +540,42 @@ const (
 )
 
 // The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
-// the text size and font choices, the button that applies them, and the notice
-// that the General settings section waits for step 43.2 (H-22).
+// the text size and font choices, the button that applies them, and the link to
+// the General settings section (step 43.2, closing H-22).
 const (
-	ThemeGeneralNotAvailableYet Key = "theme.general.not-available-yet"
-	ThemeMenu                   Key = "theme.menu"
-	ThemeScheme                 Key = "theme.scheme"
-	ThemeLight                  Key = "theme.light"
-	ThemeDark                   Key = "theme.dark"
-	ThemeSystem                 Key = "theme.system"
-	ThemeSize                   Key = "theme.size"
-	ThemeFont                   Key = "theme.font"
-	ThemeFontSystem             Key = "theme.font.system"
-	ThemeFontSerif              Key = "theme.font.serif"
-	ThemeFontMono               Key = "theme.font.mono"
-	ThemeApply                  Key = "theme.apply"
+	ThemeGeneral    Key = "theme.general"
+	ThemeMenu       Key = "theme.menu"
+	ThemeScheme     Key = "theme.scheme"
+	ThemeLight      Key = "theme.light"
+	ThemeDark       Key = "theme.dark"
+	ThemeSystem     Key = "theme.system"
+	ThemeSize       Key = "theme.size"
+	ThemeFont       Key = "theme.font"
+	ThemeFontSystem Key = "theme.font.system"
+	ThemeFontSerif  Key = "theme.font.serif"
+	ThemeFontMono   Key = "theme.font.mono"
+	ThemeApply      Key = "theme.apply"
+)
+
+// The settings page (Stage 8.7, C155): its title and section list, the General
+// section's rows, and the live settings cards with their states.
+const (
+	SettingsTitle        Key = "settings.title"
+	SettingsSections     Key = "settings.sections"
+	SettingsGeneral      Key = "settings.general"
+	SettingsLive         Key = "settings.live"
+	SettingsLayer        Key = "settings.general.layer"
+	SettingsLayerNone    Key = "settings.general.layer.none"
+	SettingsKeys         Key = "settings.general.keys"
+	SettingsKeysOpen     Key = "settings.general.keys.open"
+	SettingsLiveNone     Key = "settings.live.none"
+	SettingsLiveOff      Key = "settings.live.off"
+	SettingsLivePending  Key = "settings.live.pending"
+	SettingsLiveValue    Key = "settings.live.value"
+	SettingsLiveFrom     Key = "settings.live.from"
+	SettingsLiveSave     Key = "settings.live.save"
+	SettingsLiveComputed Key = "settings.live.computed"
+	SettingsLiveSecret   Key = "settings.live.secret"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -698,7 +719,10 @@ var keys = []Key{
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
 	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
-	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
+	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneral,
+	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
+	SettingsKeys, SettingsKeysOpen, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
+	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
 	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,

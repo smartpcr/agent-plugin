@@ -439,12 +439,14 @@ func (s *awpState) readinessBeforeLink(line string) error {
 }
 
 func awpGeneralMark() string {
-	return `data-held-open="H-22">` + msg.Table("en")[msg.ThemeGeneralNotAvailableYet] + `</p>`
+	return `href="/settings?section=general">` + msg.Table("en")[msg.ThemeGeneral] + `</a>`
 }
 
+// shellMarksGeneral: H-22 is closed (DH-S-43 step 43.2), so the shell page
+// links the General settings section and marks nothing held open for it.
 func (s *awpState) shellMarksGeneral() error {
-	if want := awpGeneralMark(); !strings.Contains(s.body, want) {
-		return fmt.Errorf("GET / does not mark H-22 (%s):\n%s", want, s.body)
+	if want := awpGeneralMark(); !strings.Contains(s.body, want) || strings.Contains(s.body, `data-held-open="H-22"`) {
+		return fmt.Errorf("GET / does not link General settings (%s):\n%s", want, s.body)
 	}
 	return nil
 }
@@ -666,7 +668,7 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	ctx.Step(`^an immediate GET through the printed link, with no retry, answers 200 at "([^"]+)"$`, g1(s.immediateGet))
 	ctx.Step(`^the answer is the shell page with its nav, header and main regions$`, g0(s.isShellPage))
 	ctx.Step(`^the host log shows the readiness line "([^"]+)" before the launch link$`, g1(s.readinessBeforeLink))
-	ctx.Step(`^the shell page marks H-22 General settings as not available yet$`, g0(s.shellMarksGeneral))
+	ctx.Step(`^the shell page links the General settings section, H-22 closed at DH-S-43$`, g0(s.shellMarksGeneral))
 	ctx.Step(`^the page of session "([^"]+)" draws "([^"]+)" as user text with no H-8 held-open notice$`, g2(s.sessionPageChips))
 	ctx.Step(`^the answer "([^"]+)" on the page of session "([^"]+)" carries a rating control with no upload, export or send exit$`, g2(s.answerCarriesControl))
 	ctx.Step(`^that answer is rated "([^"]+)" through its control on session "([^"]+)"$`, g2(s.rateThroughControl))

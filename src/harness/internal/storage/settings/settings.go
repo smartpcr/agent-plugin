@@ -110,6 +110,10 @@ func New(cfg *config.Service, cat config.Catalog) *Service {
 // validated reload runs, and the settings routes (DH-D-API-7) read it per request.
 var Key = cordis.NewServiceKey[*Service]("storage.settings")
 
+// Writable is the path of the layer an edit is written to (the user's settings
+// file), or "" when the running tree has none.
+func (s *Service) Writable() string { return s.config.Current().Writable() }
+
 // Describe lists every entry with live fields at its effective value: what the
 // running component resolved from the accepted tree (config.Service.Effective),
 // never a draft on disk that was rejected or not yet reloaded, with the owning

@@ -162,11 +162,11 @@ func TestCompositionEqualsInventory(t *testing.T) {
 
 // Tech-spec sec. 4.6: what M3 builds but holds open is visibly disabled with
 // the "not available yet" catalogue key, never silently absent. H-9 (the
-// inventory's plugin rows) is drawn with the inventory's key, H-22
-// (General settings) in the appearance menu; the booted product draws H-9 in
-// TestCompositionEqualsInventory, H-8 is closed (step 41.10: the transcript's
-// TestSentTextMasksCredentials), and TC-14s reads H-22 on the
-// real product's pages. H-5 is closed (step 23.13): a model the catalogue does
+// inventory's plugin rows) is drawn with the inventory's key; the booted
+// product draws H-9 in TestCompositionEqualsInventory. H-22 is closed (step
+// 43.2): the appearance menu links the General settings section, which TC-14s
+// reads on the real product's pages. H-8 is closed (step 41.10: the transcript's
+// TestSentTextMasksCredentials). H-5 is closed (step 23.13): a model the catalogue does
 // not hold is 400 naming its id, not a notice. H-6 is closed (step 25.8): skill
 // completions answer the skill catalogue.
 //
@@ -191,8 +191,9 @@ func TestHeldOpenPartsReadNotAvailableYet(t *testing.T) {
 	if model.Status != http.StatusBadRequest || !strings.Contains(model.Detail.En, "vendor/model-") {
 		t.Errorf("H-5 answers %d %q, want 400 naming the id", model.Status, model.Detail.En)
 	}
-	// H-22: the General settings section waits for step 43.2; the appearance
-	// menu every page's header carries says so in every language.
+	// H-22 is closed (step 43.2): the appearance menu every page's header
+	// carries links the General settings section, in every language, and marks
+	// nothing held open.
 	p, err := theme.Define(prefs.NewMemory(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -202,9 +203,10 @@ func TestHeldOpenPartsReadNotAvailableYet(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := msg.Table(lang)[msg.ThemeGeneralNotAvailableYet]
-		if text == "" || !strings.Contains(menu.String(), `data-held-open="H-22">`+text+`</p>`) {
-			t.Errorf("%s: the appearance menu does not mark H-22 (%q):\n%s", lang, text, menu)
+		text := msg.Table(lang)[msg.ThemeGeneral]
+		link := `<a class="theme-general" id="theme-general" href="/settings?section=general">` + text + `</a>`
+		if text == "" || !strings.Contains(menu.String(), link) || strings.Contains(menu.String(), `data-held-open="H-22"`) {
+			t.Errorf("%s: the appearance menu does not link General settings (%q):\n%s", lang, link, menu)
 		}
 	}
 }

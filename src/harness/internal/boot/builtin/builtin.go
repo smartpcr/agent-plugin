@@ -95,6 +95,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
+	uisettings "github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/term"
@@ -222,7 +223,8 @@ func UI() []catalog.Item {
 		{Name: menu.Name, Component: menu.Component},
 		{Name: composer.Name, Component: composer.Component, Provides: []string{composer.Key.Name(), sessions.DraftsKey.Name(), complete.Key.Name()}},
 		{Name: dirpick.Name, Component: dirpick.Component},
-		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config]()},
+		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config](), Provides: []string{theme.Key.Name()}},
+		{Name: uisettings.Name, Component: uisettings.Component, Provides: []string{settingroutes.ViewKey.Name()}},
 		{Name: transcript.Name, Component: transcript.Component, Config: reflect.TypeFor[transcript.Config](), Provides: []string{transcript.Key.Name()}},
 		{Name: toolcard.Name, Component: toolcard.Component},
 		{Name: interaction.Name, Component: interaction.Component, Provides: []string{interaction.AnswererKey.Name()}},
