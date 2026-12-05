@@ -524,6 +524,9 @@ type Found struct {
 	Hits    []Record
 	Before  event.Seq
 	Stopped bool
+	// Cut is set when a hit came from a window holding part of a step
+	// longer than MaxStepEvents: its call or result may be shown apart.
+	Cut bool
 }
 
 // Search reads back from event end (the head when 0) one window at a time,
@@ -542,7 +545,7 @@ func (r Reader) Search(ctx context.Context, sid session.ID, end event.Seq, q, ki
 	for n := 1; err == nil; n++ {
 		for i := len(w.Records) - 1; i >= 0 && len(f.Hits) < SearchMaxHits; i-- {
 			if Match(w.Records[i], q, kind) {
-				f.Hits = append(f.Hits, w.Records[i])
+				f.Hits, f.Cut = append(f.Hits, w.Records[i]), f.Cut || w.Cut
 			}
 		}
 		if !w.Earlier {

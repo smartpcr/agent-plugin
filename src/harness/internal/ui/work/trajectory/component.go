@@ -195,7 +195,7 @@ func (w Window) chunk(sid session.ID, focus string, earlier, newer bool) chunk {
 }
 
 func (f Found) chunk(sid session.ID, q, kind string) chunk {
-	c := chunk{Rows: rows(sid, f.Hits, ""), Hits: len(f.Hits), Search: true, More: f.Stopped}
+	c := chunk{Rows: rows(sid, f.Hits, ""), Hits: len(f.Hits), Search: true, More: f.Stopped, Cut: f.Cut, Bound: MaxStepEvents}
 	if f.Stopped {
 		v := url.Values{"before": {strconv.FormatInt(int64(f.Before), 10)}, "q": {q}, "kind": {kind}}
 		c.SearchMore = Path(sid) + "/rows?" + v.Encode()

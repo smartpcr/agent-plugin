@@ -121,6 +121,7 @@ ui.schedule                 C1    -                         -                   
 ui.sessionpanel             C1    -                         -                                                                   -     all
 ui.shell                    C1    -                         ui.shell                                                            -     all
 ui.side                     C1    -                         ui.side                                                             -     all
+ui.subagents                C1    -                         -                                                                   -     all
 ui.team                     C1    -                         -                                                                   -     all
 ui.term                     C1    -                         -                                                                   -     all
 ui.theme                    C1    theme.Config              -                                                                   -     all

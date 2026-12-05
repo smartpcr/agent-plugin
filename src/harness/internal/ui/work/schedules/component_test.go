@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
@@ -33,6 +34,7 @@ type rig struct {
 	routes *web.Routes
 	svc    *schedule.Service
 	who    access.Principal
+	now    time.Time
 }
 
 // newRig mounts the routes over a schedule service on a real home database.
@@ -53,7 +55,13 @@ func newRig(t *testing.T) *rig {
 	c := cordis.New()
 	c.Loggers().ClearExporters()
 	t.Cleanup(c.Dispose)
-	d := schedules.Deps{Service: func() (*schedule.Service, bool) { return r.svc, r.svc != nil }, Log: t.Logf}
+	d := schedules.Deps{Service: func() (*schedule.Service, bool) { return r.svc, r.svc != nil }, Log: t.Logf,
+		Now: func() time.Time {
+			if r.now.IsZero() {
+				return time.Now()
+			}
+			return r.now
+		}}
 	if _, err := r.routes.Handle(c.Root(), schedules.Routes(d)...); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +174,7 @@ func TestScheduleCreateEditPauseResumeDelete(t *testing.T) {
 	}
 
 	if rec := r.send(http.MethodPost, "/schedules/"+string(s.ID)+"/pause", url.Values{"revision": {rev(s.Revision)}}); rec.Code != http.StatusConflict ||
-		!strings.Contains(rec.Body.String(), `id="schedules" aria-live="polite" hx-swap-oob="true"`) {
+		!regexp.MustCompile(`id="schedules"[^>]* hx-swap-oob="true"`).MatchString(rec.Body.String()) {
 		t.Fatalf("a stale pause: %d %s", rec.Code, rec.Body)
 	}
 	rec = r.send(http.MethodPost, "/schedules/"+string(s.ID)+"/pause", url.Values{"revision": {rev(cur.Revision)}})
@@ -203,5 +211,145 @@ func TestScheduleListUnavailable(t *testing.T) {
 	rec := r.get("/schedules")
 	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `class="ws-unavailable" role="alert"`) || strings.Contains(body, "No schedules.") {
 		t.Fatalf("the page without a service: %d\n%s", rec.Code, body)
+	}
+}
+
+func (r *rig) create(t *testing.T, title string, tm schedule.Timing) schedule.Schedule {
+	t.Helper()
+	s, err := r.svc.Store().Create(t.Context(), schedule.Caller{}, schedule.CreateRequest{Title: title, Prompt: "p",
+		Timing: tm, Target: schedule.Target{Kind: schedule.TargetNewOnce}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// TestScheduleChangeNeedsRevision refuses a pause, resume or delete that
+// names no revision, or revision 0 (which the store reads as unconditional),
+// and leaves the schedule as it was.
+func TestScheduleChangeNeedsRevision(t *testing.T) {
+	r := newRig(t)
+	s := r.create(t, "standup", schedule.Timing{Kind: schedule.KindEvery, Ms: 120_000})
+	for _, rev := range []url.Values{{}, {"revision": {"0"}}} {
+		for _, c := range []struct{ method, path string }{
+			{http.MethodPost, "/schedules/" + string(s.ID) + "/pause"},
+			{http.MethodPost, "/schedules/" + string(s.ID) + "/resume"},
+			{http.MethodDelete, "/schedules/" + string(s.ID)},
+		} {
+			if rec := r.send(c.method, c.path, rev); rec.Code != http.StatusUnprocessableEntity {
+				t.Errorf("%s %s with %v: %d %s", c.method, c.path, rev, rec.Code, rec.Body)
+			}
+		}
+	}
+	if got := r.only(t); got.Status != schedule.StatusActive || got.Revision != s.Revision {
+		t.Fatalf("a change without a revision moved the schedule: %+v", got)
+	}
+}
+
+// TestIntervalKeepsSecondsOnEdit edits the title of a 90-second interval
+// through the form the editor draws: the interval stays 90 seconds; a
+// changed minutes field sets whole minutes.
+func TestIntervalKeepsSecondsOnEdit(t *testing.T) {
+	r := newRig(t)
+	s := r.create(t, "poll", schedule.Timing{Kind: schedule.KindEvery, Ms: 90_000})
+	page := r.get("/schedules/" + string(s.ID)).Body.String()
+	if !strings.Contains(page, `name="ms" value="90000"`) || !strings.Contains(page, `name="minutes" min="1" value="1"`) {
+		t.Fatalf("the editor does not carry the exact interval:\n%s", page)
+	}
+	form := url.Values{"title": {"poll faster"}, "prompt": {"p"}, "kind": {"every"}, "minutes": {"1"}, "ms": {"90000"},
+		"revision": {strconv.FormatInt(s.Revision, 10)}}
+	if rec := r.send(http.MethodPut, "/schedules/"+string(s.ID), form); rec.Code != http.StatusNoContent {
+		t.Fatalf("update: %d %s", rec.Code, rec.Body)
+	}
+	got := r.only(t)
+	if got.Title != "poll faster" || got.Timing.Ms != 90_000 {
+		t.Fatalf("a title edit changed the interval: %+v", got.Timing)
+	}
+	form.Set("minutes", "2")
+	form.Set("revision", strconv.FormatInt(got.Revision, 10))
+	if rec := r.send(http.MethodPut, "/schedules/"+string(s.ID), form); rec.Code != http.StatusNoContent {
+		t.Fatalf("update: %d %s", rec.Code, rec.Body)
+	}
+	if got := r.only(t); got.Timing.Ms != 120_000 {
+		t.Fatalf("minutes 2 stored %d ms", got.Timing.Ms)
+	}
+}
+
+// TestListReadsPastTheFirstWindow lists more schedules than one store window:
+// a search finds a match past it, and the unfiltered page continues there.
+func TestListReadsPastTheFirstWindow(t *testing.T) {
+	r := newRig(t)
+	for i := range schedules.PageLimit + 30 {
+		r.create(t, "filler "+strconv.Itoa(i), schedule.Timing{Kind: schedule.KindEvery, Ms: 120_000})
+	}
+	needle := r.create(t, "the needle", schedule.Timing{Kind: schedule.KindEvery, Ms: 120_000})
+	if got := r.get("/schedules?q=needle").Body.String(); !strings.Contains(got, `data-schedule="`+string(needle.ID)+`"`) || strings.Contains(got, "No schedules.") {
+		t.Fatalf("the search misses a match past the first window:\n%s", got)
+	}
+	first := r.get("/schedules").Body.String()
+	if n := strings.Count(first, `class="ws-row"`); n != schedules.PageLimit || !strings.Contains(first, `id="schedules-more" data-size="sm" href="/schedules?from=100"`) {
+		t.Fatalf("the first page: %d rows\n%s", n, first)
+	}
+	next := r.get("/schedules?from=100").Body.String()
+	if n := strings.Count(next, `class="ws-row"`); n != 31 || !strings.Contains(next, string(needle.ID)) || strings.Contains(next, `id="schedules-more"`) {
+		t.Fatalf("the next page: %d rows\n%s", n, next)
+	}
+}
+
+// TestOpenListFollowsChanges is the open page's poll: nothing while the
+// store's revision is the one drawn, the list redrawn when another writer
+// (here the service, as a firing or another process would) moved it.
+func TestOpenListFollowsChanges(t *testing.T) {
+	r := newRig(t)
+	s := r.create(t, "standup", schedule.Timing{Kind: schedule.KindEvery, Ms: 120_000})
+	page := r.get("/schedules").Body.String()
+	m := regexp.MustCompile(`data-rev="(\d+)" hx-get="(/schedules/rows[^"]*)" hx-trigger="every 5s"`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("the list does not poll:\n%s", page)
+	}
+	poll := strings.ReplaceAll(m[2], "&amp;", "&")
+	if rec := r.get(poll); rec.Code != http.StatusNoContent {
+		t.Fatalf("an unchanged poll: %d %s", rec.Code, rec.Body)
+	}
+	if _, _, err := r.svc.Edit(t.Context(), schedule.Caller{}, schedule.EditRequest{ID: s.ID, Action: schedule.ActionPause, ExpectedRevision: s.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	rec := r.get(poll)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `data-status="paused"`) || strings.Contains(body, "Next run: ") ||
+		strings.Contains(body, `data-rev="`+m[1]+`"`) {
+		t.Fatalf("a poll after a foreign pause: %d\n%s", rec.Code, body)
+	}
+}
+
+// TestPreviewExplainsTheDraft checks a draft before it is saved, on a fixed
+// clock: a cron rule across New York's spring change skips the missing
+// 02:30 and shows the next three in the rule's zone; an invalid rule answers
+// why; nothing is stored.
+func TestPreviewExplainsTheDraft(t *testing.T) {
+	r := newRig(t)
+	r.now = time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC)
+	form := url.Values{"title": {"t"}, "prompt": {"p"}, "kind": {"cron"}, "expr": {"30 2 * * *"}, "zone": {"America/New_York"}}
+	rec := r.send(http.MethodPost, "/schedules/preview", form)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `id="schedule-preview"`) {
+		t.Fatalf("preview: %d %s", rec.Code, body)
+	}
+	for _, want := range []string{`datetime="2026-03-09T06:30:00Z">2026-03-09 02:30 EDT`, `datetime="2026-03-10T06:30:00Z"`, `datetime="2026-03-11T06:30:00Z"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "2026-03-08") {
+		t.Errorf("preview shows the skipped spring-forward day:\n%s", body)
+	}
+	form.Set("expr", "61 * * * *")
+	if body := r.send(http.MethodPost, "/schedules/preview", form).Body.String(); !strings.Contains(body, `class="ws-field-error"`) || strings.Contains(body, "<time") {
+		t.Errorf("an invalid rule's preview:\n%s", body)
+	}
+	if ss, _ := r.svc.Store().List(t.Context(), schedule.Caller{}, schedule.Query{}); len(ss) != 0 {
+		t.Fatalf("a preview stored %v", ss)
+	}
+	if page := r.get("/schedules/new").Body.String(); !strings.Contains(page, `hx-post="/schedules/preview" hx-trigger="change"`) {
+		t.Errorf("the editor does not ask for a preview on change:\n%s", page)
 	}
 }

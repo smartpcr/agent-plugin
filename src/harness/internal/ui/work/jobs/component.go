@@ -20,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work"
 )
 
 // Name is the component's catalogue name.
@@ -289,10 +290,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	reg := func() (jobreg.Registry, bool) { return jobreg.Key.Lookup(ctx) }
-	for _, c := range Contributions(reg) {
-		if err := sh.Contribute(ctx, c); err != nil {
-			return err
-		}
+	if err := work.Contribute(ctx, sh, Contributions(reg)); err != nil {
+		return err
 	}
 	routes, err := web.Key.Get(ctx)
 	if err != nil {

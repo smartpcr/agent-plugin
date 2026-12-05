@@ -203,6 +203,11 @@
     # (work.job.stop, the job registry's Kill with the user's reason).
     - id: ui.jobs
       name: ui.jobs
+    # The Subagents section (DH-D-UIWORK-4): the root's delegation ledger as a
+    # nested tree with how each member's latest run ended, and Stop on a
+    # running member (session.cancel on the child).
+    - id: ui.subagents
+      name: ui.subagents
     - id: ui.team
       name: ui.team
     # The schedules page and editor (DH-D-UIWORK-9): list, create, edit,

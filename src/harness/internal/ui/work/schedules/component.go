@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,10 @@ const PageLimit = 100
 // read (never an empty list in its place).
 type Page struct {
 	List
+	// More is the store offset the next page starts at, 0 when there is none;
+	// Rev is the store revision the list was read at, the poll's baseline.
+	More        int
+	Rev         int64
 	Token       string
 	Unavailable string
 	Notice      string
@@ -48,6 +53,7 @@ type Draft struct {
 	Prompt   string   `json:"prompt"`
 	Kind     string   `json:"kind" dsh:"enum=after|every|at|daily|weekly|cron|rrule"`
 	Minutes  int64    `json:"minutes,omitempty"`
+	Ms       int64    `json:"ms,omitempty"`
 	At       string   `json:"at,omitempty"`
 	Clock    string   `json:"clock,omitempty"`
 	Days     []string `json:"days,omitempty"`
@@ -63,7 +69,13 @@ func (d Draft) Timing() schedule.Timing {
 	t := schedule.Timing{Kind: schedule.Kind(d.Kind)}
 	switch t.Kind {
 	case schedule.KindAfter, schedule.KindEvery:
+		// Ms is the stored interval the form was drawn from, kept exact while
+		// the minutes shown for it are unchanged: an edit of another field
+		// does not round a 90-second interval to a minute.
 		t.Ms = d.Minutes * time.Minute.Milliseconds()
+		if d.Ms > 0 && d.Ms/time.Minute.Milliseconds() == d.Minutes {
+			t.Ms = d.Ms
+		}
 	case schedule.KindAt:
 		t.At = strings.TrimSpace(d.At)
 	case schedule.KindDaily, schedule.KindWeekly:
@@ -82,7 +94,7 @@ func (d Draft) Timing() schedule.Timing {
 // DraftOf is the editor's values for s.
 func DraftOf(s schedule.Schedule) Draft {
 	t := s.Timing
-	return Draft{Title: s.Title, Prompt: s.Prompt, Kind: string(t.Kind), Minutes: t.Ms / time.Minute.Milliseconds(),
+	return Draft{Title: s.Title, Prompt: s.Prompt, Kind: string(t.Kind), Minutes: t.Ms / time.Minute.Milliseconds(), Ms: t.Ms,
 		At: t.At, Clock: t.Clock, Days: t.Days, Zone: t.Zone, Expr: t.Expr, Target: string(s.Target.Kind),
 		Session: s.Target.Session, Revision: s.Revision}
 }
@@ -100,6 +112,7 @@ type Editor struct {
 	Error    string
 	Conflict bool
 	Invalid  string
+	Preview  Preview
 	Token    string
 	OOB      bool
 }
@@ -132,7 +145,38 @@ var (
 	statuses = []schedule.Status{schedule.StatusActive, schedule.StatusPaused, schedule.StatusEnded, schedule.StatusInvalid}
 )
 
-const list = `{{define "work/schedules/list"}}<section class="ws-list" id="schedules" aria-live="polite"{{if .OOB}} hx-swap-oob="true"{{end}}>` +
+// RowsPath is the list's poll: it answers 204 while the store's revision is
+// the one the list was drawn at.
+const RowsPath = Path + "/rows"
+
+// PollEvery is how often an open list asks whether the store changed.
+const PollEvery = "5s"
+
+// query is the list's query string for f starting at from, with since when
+// it is a poll's.
+func query(f Filter, from int, since int64) string {
+	v := url.Values{}
+	if f.Status != "" {
+		v.Set("status", string(f.Status))
+	}
+	if f.Q != "" {
+		v.Set("q", f.Q)
+	}
+	if from > 0 {
+		v.Set("from", strconv.Itoa(from))
+	}
+	if since > 0 {
+		v.Set("since", strconv.FormatInt(since, 10))
+	}
+	if len(v) == 0 {
+		return ""
+	}
+	return "?" + v.Encode()
+}
+
+const list = `{{define "work/schedules/list"}}<section class="ws-list" id="schedules" aria-live="polite" data-rev="{{.Rev}}"` +
+	` hx-get="` + RowsPath + `{{query .Filter .Filter.From .Rev}}" hx-trigger="every ` + PollEvery + `" hx-swap="outerHTML" data-route="schedule.rows"` +
+	`{{if .OOB}} hx-swap-oob="true"{{end}}>` +
 	`{{with .Notice}}<p class="ws-notice" role="status">{{.}}</p>{{end}}` +
 	`{{if .Unavailable}}<p class="ws-unavailable" role="alert">{{t "work.schedules.unavailable" .Unavailable}}</p>` +
 	`{{else if .Rows}}<ul class="ws-rows">{{range .Rows}}{{$id := .ID}}` +
@@ -147,7 +191,8 @@ const list = `{{define "work/schedules/list"}}<section class="ws-list" id="sched
 	`{{if .CanDelete}}<form class="ws-op" hx-delete="{{link .ID}}" hx-target="#schedules" hx-swap="outerHTML" data-route="schedule.delete">` +
 	`<input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="revision" value="{{.Revision}}">` +
 	`<button type="submit" id="schedule-{{.ID}}-delete" class="k-button" data-variant="danger" data-size="sm">{{t "work.schedules.delete"}}</button></form>{{end}}` +
-	`</li>{{end}}</ul>{{else}}<p class="ws-empty">{{t "work.schedules.empty"}}</p>{{end}}</section>{{end}}` +
+	`</li>{{end}}</ul>{{else}}<p class="ws-empty">{{t "work.schedules.empty"}}</p>{{end}}` +
+	`{{if .More}}<p><a class="k-button" id="schedules-more" data-size="sm" href="` + Path + `{{query .Filter .More 0}}">{{t "work.schedules.more"}}</a></p>{{end}}</section>{{end}}` +
 	`{{define "work/schedules/op"}}<form class="ws-op" hx-post="{{link .Row.ID}}/{{.Op}}" hx-target="#schedules" hx-swap="outerHTML" data-route="schedule.{{.Op}}">` +
 	`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="revision" value="{{.Row.Revision}}">` +
 	`<button type="submit" id="schedule-{{.Row.ID}}-{{.Op}}" class="k-button" data-size="sm">{{t (key "op" .Op)}}</button></form>{{end}}`
@@ -166,10 +211,11 @@ const editor = `{{define "work/schedules/editor"}}<section class="ws-editor" id=
 	`{{if .Conflict}}<p class="ws-conflict" role="alert">{{t "work.schedules.conflict" .Draft.Revision}}</p>{{end}}` +
 	`{{if and .Error (eq .Field "")}}<p class="ws-error" role="alert">{{.Error}}</p>{{end}}` +
 	`<form class="ws-form" {{if .ID}}hx-put{{else}}hx-post{{end}}="{{.Action}}" hx-target="#schedule-form" hx-swap="outerHTML" data-route="schedule.{{if .ID}}update{{else}}create{{end}}">` +
-	`<input type="hidden" name="_token" value="{{.Token}}">{{if .ID}}<input type="hidden" name="revision" value="{{.Draft.Revision}}">{{end}}` +
+	`<input type="hidden" name="_token" value="{{.Token}}">{{if .ID}}<input type="hidden" name="revision" value="{{.Draft.Revision}}">{{end}}{{if .Draft.Ms}}<input type="hidden" name="ms" value="{{.Draft.Ms}}">{{end}}` +
 	`<label>{{t "work.schedules.field.title"}} <input type="text" name="title" value="{{.Draft.Title}}" required></label>{{template "work/schedules/err" (field . "title")}}` +
 	`<label>{{t "work.schedules.field.prompt"}} <textarea name="prompt" required>{{.Draft.Prompt}}</textarea></label>{{template "work/schedules/err" (field . "prompt")}}` +
-	`<fieldset class="ws-timing"><legend>{{t "work.schedules.field.kind"}}</legend><select name="kind">` +
+	`<fieldset class="ws-timing" hx-post="` + PreviewPath + `" hx-trigger="change" hx-include="closest form" hx-target="#schedule-preview" hx-swap="outerHTML" data-route="schedule.preview">` +
+	`<legend>{{t "work.schedules.field.kind"}}</legend><select name="kind">` +
 	`{{range kinds}}<option value="{{.}}"{{if eq . $.Draft.Kind}} selected{{end}}>{{t (key "kind" .)}}</option>{{end}}</select>` +
 	`<label>{{t "work.schedules.field.minutes"}} <input type="number" name="minutes" min="1"{{if .Draft.Minutes}} value="{{.Draft.Minutes}}"{{end}}></label>` +
 	`<label>{{t "work.schedules.field.at"}} <input type="text" name="at" value="{{.Draft.At}}" placeholder="2026-03-02T09:00:00+01:00"></label>` +
@@ -177,12 +223,50 @@ const editor = `{{define "work/schedules/editor"}}<section class="ws-editor" id=
 	`<span class="ws-days">{{t "work.schedules.field.days"}}{{range weekdays}} <label><input type="checkbox" name="days" value="{{.}}"{{if $.Day .}} checked{{end}}>{{.}}</label>{{end}}</span>` +
 	`<label>{{t "work.schedules.field.zone"}} <input type="text" name="zone" value="{{.Draft.Zone}}" placeholder="Europe/Berlin"></label>` +
 	`<label>{{t "work.schedules.field.expr"}} <input type="text" name="expr" value="{{.Draft.Expr}}"></label>` +
-	`{{template "work/schedules/err" (field . "timing")}}</fieldset>` +
+	`{{template "work/schedules/err" (field . "timing")}}{{template "work/schedules/preview" .Preview}}</fieldset>` +
 	`{{if not .ID}}<label>{{t "work.schedules.field.target"}} <select name="target">{{range targets}}<option value="{{.}}"{{if eq . $.Draft.Target}} selected{{end}}>{{t (key "target" .)}}</option>{{end}}</select></label>` +
 	`<label>{{t "work.schedules.field.session"}} <input type="text" name="session" value="{{.Draft.Session}}"></label>{{template "work/schedules/err" (field . "target")}}{{end}}` +
 	`{{if not .NextAt.IsZero}}<p class="ws-next">{{t "work.schedules.next" (when .NextAt)}}</p>{{end}}` +
 	`<button type="submit" id="schedule-save" class="k-button">{{t "work.schedules.save"}}</button></form>{{end}}</section>{{end}}` +
-	`{{define "work/schedules/err"}}{{if .}}<p class="ws-field-error" role="alert">{{.}}</p>{{end}}{{end}}`
+	`{{define "work/schedules/err"}}{{if .}}<p class="ws-field-error" role="alert">{{.}}</p>{{end}}{{end}}` +
+	`{{define "work/schedules/preview"}}<div class="ws-preview" id="schedule-preview" aria-live="polite">` +
+	`{{if .Error}}<p class="ws-field-error" role="alert">{{.Error}}</p>{{else if .Times}}<p>{{t "work.schedules.preview"}}</p>` +
+	`<ul>{{range .Times}}<li><time datetime="{{.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.Format "2006-01-02 15:04 MST"}}</time></li>{{end}}</ul>{{end}}</div>{{end}}`
+
+// PreviewPath is the editor's draft check: the rule's next occurrences, or
+// why it would be refused, before anything is saved.
+const PreviewPath = Path + "/preview"
+
+// PreviewCount is how many occurrences a preview shows.
+const PreviewCount = 3
+
+// Preview is the draft check's answer: the next occurrences in the rule's
+// zone, or the refusal.
+type Preview struct {
+	Times []time.Time
+	Error string
+}
+
+// PreviewOf checks d's timing as a save at now would and lists its next
+// occurrences in its zone (UTC when it has none).
+func PreviewOf(d Draft, now time.Time) Preview {
+	ts, err := d.Timing().Preview(now, PreviewCount)
+	if err != nil {
+		var se *schedule.Error
+		if errors.As(err, &se) {
+			return Preview{Error: se.Msg}
+		}
+		return Preview{Error: err.Error()}
+	}
+	loc := time.UTC
+	if z, err := time.LoadLocation(strings.TrimSpace(d.Zone)); err == nil && d.Zone != "" {
+		loc = z
+	}
+	for i := range ts {
+		ts[i] = ts[i].In(loc)
+	}
+	return Preview{Times: ts}
+}
 
 var (
 	set = template.Must(kit.Template("work/schedules").Funcs(template.FuncMap{
@@ -193,6 +277,7 @@ var (
 		"targets":  func() []string { return targets },
 		"weekdays": func() []string { return weekdays },
 		"statuses": func() []schedule.Status { return statuses },
+		"query":    query,
 		"op": func(p Page, r Row, op string) any {
 			return struct {
 				Row       Row
@@ -206,15 +291,25 @@ var (
 			return ""
 		},
 	}).Parse(list + page + editor))
-	pageView   = ui.Register[Page]("work/schedules/page", set)
-	listView   = ui.Register[Page]("work/schedules/list", set)
-	editorView = ui.Register[Editor]("work/schedules/editor", set)
+	pageView    = ui.Register[Page]("work/schedules/page", set)
+	listView    = ui.Register[Page]("work/schedules/list", set)
+	editorView  = ui.Register[Editor]("work/schedules/editor", set)
+	previewView = ui.Register[Preview]("work/schedules/preview", set)
 )
 
-// Deps are what the routes read: the schedule service, looked up each time.
+// Deps are what the routes read: the schedule service, looked up each time,
+// and the clock a preview reads (time.Now when nil).
 type Deps struct {
 	Service func() (*schedule.Service, bool)
 	Log     func(string, ...any)
+	Now     func() time.Time
+}
+
+func (d Deps) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
 }
 
 // caller is the owner principal of rq as the schedule service's caller.
@@ -228,13 +323,50 @@ func (d Deps) Load(ctx context.Context, by schedule.Caller, f Filter, token stri
 		p.Unavailable = "the schedule service is not running"
 		return p
 	}
-	ss, err := svc.Store().List(ctx, by, schedule.Query{Status: f.Status, Limit: PageLimit})
+	// The revision is read first: a write landing during the scan shows as a
+	// newer revision on the next poll rather than being missed.
+	rev, err := svc.Store().Revision(ctx)
+	if err != nil {
+		p.Unavailable = err.Error()
+		return p
+	}
+	ss, more, err := scan(ctx, svc.Store(), by, f)
 	if err != nil {
 		p.Unavailable = err.Error()
 		return p
 	}
 	p.List = Build(ss, f)
+	p.More, p.Rev = more, rev
 	return p
+}
+
+// ScanLimit bounds the rows one page reads from the store, matching or not.
+var ScanLimit = 10 * PageLimit
+
+// scan reads the store from f.From in PageLimit windows until PageLimit rows
+// match f or ScanLimit rows are read. more is the offset the next page starts
+// at, 0 when the store has no more rows.
+func scan(ctx context.Context, st *schedule.Store, by schedule.Caller, f Filter) (out []schedule.Schedule, more int, err error) {
+	offset, read := max(f.From, 0), 0
+	for read < ScanLimit {
+		batch, err := st.List(ctx, by, schedule.Query{Status: f.Status, Limit: PageLimit, Offset: offset})
+		if err != nil {
+			return nil, 0, err
+		}
+		for i, s := range batch {
+			if len(Build([]schedule.Schedule{s}, f).Rows) == 0 {
+				continue
+			}
+			if out = append(out, s); len(out) == PageLimit {
+				return out, offset + i + 1, nil
+			}
+		}
+		offset, read = offset+len(batch), read+len(batch)
+		if len(batch) < PageLimit {
+			return out, 0, nil
+		}
+	}
+	return out, offset, nil
 }
 
 // fieldOf is the editor field a service refusal names, by the wording of the
@@ -297,7 +429,8 @@ func (d Deps) service(rq *web.Request) (*schedule.Service, web.Response) {
 func (d Deps) filter(rq *web.Request) Filter {
 	u := rq.URL()
 	q := u.Query()
-	return Filter{Status: schedule.Status(q.Get("status")), Q: q.Get("q")}
+	from, _ := strconv.Atoi(q.Get("from"))
+	return Filter{Status: schedule.Status(q.Get("status")), Q: q.Get("q"), From: max(from, 0)}
 }
 
 func htmx(rq *web.Request) bool { return rq.Header("HX-Request") == "true" }
@@ -340,6 +473,11 @@ func (d Deps) edit(rq *web.Request, action schedule.Action) web.Response {
 		return refused
 	}
 	f := rq.Form().(*revForm)
+	// The store reads revision 0 as unconditional; a browser change is always
+	// compare-and-set on the revision its row was drawn from.
+	if f.Revision <= 0 {
+		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "a change names the revision it edits"}
+	}
 	_, n, err := svc.Edit(rq.Context(), caller(rq), schedule.EditRequest{ID: schedule.ID(rq.Param("id")),
 		Action: action, ExpectedRevision: f.Revision})
 	p := d.Load(rq.Context(), caller(rq), d.filter(rq), rq.Env().FormToken)
@@ -366,6 +504,20 @@ type revForm struct {
 	Revision int64 `json:"revision,omitempty"`
 }
 
+// rows answers the open list's poll: nothing while the store's revision is the
+// one named by since, so an idle page costs one counter read; the list
+// redrawn when a firing, an edit here or another process's write moved it.
+func (d Deps) rows(rq *web.Request) web.Response {
+	u := rq.URL()
+	since, _ := strconv.ParseInt(u.Query().Get("since"), 10, 64)
+	if svc, ok := d.Service(); ok && svc != nil && since > 0 {
+		if rev, err := svc.Store().Revision(rq.Context()); err == nil && rev == since {
+			return web.NoContent()
+		}
+	}
+	return web.View(listView, d.Load(rq.Context(), caller(rq), d.filter(rq), rq.Env().FormToken))
+}
+
 // Routes are the schedules page, the editor and its saves, and pause, resume
 // and delete, the owner's only (DH-D-UIWORK-9). Each mutation is
 // compare-and-set on the revision the form was drawn from.
@@ -382,6 +534,20 @@ func Routes(d Deps) []web.Route {
 				}
 				p := d.Load(rq.Context(), caller(rq), d.filter(rq), rq.Env().FormToken)
 				return web.PageView(pageView, p, ui.Page{Title: rq.Env().T(msg.WorkSchedTitle)})
+			}},
+		{Name: "schedule.rows", Method: http.MethodGet, Pattern: RowsPath, Kind: web.Fragment, Access: owner,
+			Handle: func(rq *web.Request) web.Response {
+				if !rq.Principal().IsOwner() {
+					return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "schedules are the owner's"}
+				}
+				return d.rows(rq)
+			}},
+		{Name: "schedule.preview", Method: http.MethodPost, Pattern: PreviewPath, Kind: web.Action, Access: owner, Form: &Draft{},
+			Handle: func(rq *web.Request) web.Response {
+				if _, refused := d.service(rq); refused != nil {
+					return refused
+				}
+				return web.View(previewView, PreviewOf(*rq.Form().(*Draft), d.now()))
 			}},
 		{Name: "schedule.new", Method: http.MethodGet, Pattern: Path + "/new", Kind: web.Page, Access: owner,
 			Handle: func(rq *web.Request) web.Response {

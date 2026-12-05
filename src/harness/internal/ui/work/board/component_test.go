@@ -352,3 +352,28 @@ func TestUnreadableTreeFailsWithoutActing(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenBoardFollowsAgentChanges is the open section's poll: nothing while
+// the board is as drawn; redrawn with the task once an agent of the tree
+// creates one, with no action in the browser.
+func TestOpenBoardFollowsAgentChanges(t *testing.T) {
+	a := mount(t, tree{})
+	if rec := a.send(http.MethodPut, "/sessions/lead/team-mode", url.Values{"on": {"true"}}); rec.Code != http.StatusOK {
+		t.Fatalf("mode on: %d %s", rec.Code, rec.Body)
+	}
+	m := regexp.MustCompile(`hx-get="(/sessions/lead/board\?since=[^"]+)" hx-trigger="every 5s"`).FindStringSubmatch(a.draw(t, "lead"))
+	if m == nil {
+		t.Fatalf("the open board does not poll:\n%s", a.draw(t, "lead"))
+	}
+	if rec := a.get(m[1]); rec.Code != http.StatusNoContent {
+		t.Fatalf("an unchanged poll: %d %s", rec.Code, rec.Body)
+	}
+	b, _ := a.deps.Board()
+	if _, err := b.Create(t.Context(), "lead", team.Actor{Agent: "rev"}, team.New{Subject: "written by rev"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := a.get(m[1])
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "written by rev") || strings.Contains(body, m[1]) {
+		t.Fatalf("a poll after the agent's change: %d\n%s", rec.Code, body)
+	}
+}

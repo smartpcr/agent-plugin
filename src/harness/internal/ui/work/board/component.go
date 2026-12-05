@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
 )
 
@@ -100,6 +102,8 @@ type Section struct {
 	Requested bool
 	Token     string
 	OOB       bool
+	// Version is the fingerprint the section was drawn at.
+	Version string
 }
 
 // Load is the section of sid's tree.
@@ -113,8 +117,21 @@ func (d Deps) Load(ctx context.Context, sid session.ID, token string) (Section, 
 	if err := d.read(ctx, root, func(r session.ReadSession) (err error) { st, err = team.ReadBoard(ctx, r); return }); err != nil {
 		return Section{}, err
 	}
-	return Section{Board: Build(root, st, ms), Session: sid, Members: ms, Requested: st.Requested, Token: token}, nil
+	return Section{Board: Build(root, st, ms), Session: sid, Members: ms, Requested: st.Requested, Token: token,
+		Version: version(st, ms)}, nil
 }
+
+// version fingerprints what the section draws: the board's mode and task
+// revisions, the request flag and the members. An open section polls with it
+// and is redrawn only when it moved, by the owner or any agent of the tree.
+func version(st team.State, ms []subagent.Member) string {
+	h := fnv.New64a()
+	fmt.Fprintf(h, "%v|%v|%+v|%+v", st.On, st.Requested, st.Tasks, ms)
+	return strconv.FormatUint(h.Sum64(), 36)
+}
+
+// PollEvery is how often an open board asks whether it changed.
+const PollEvery = "5s"
 
 func (s Section) base() string { return "/sessions/" + url.PathEscape(string(s.Session)) }
 
@@ -280,7 +297,8 @@ func (d Deps) Messages(ctx context.Context, sid session.ID, before *Entry) (Time
 }
 
 const section = `{{define "work/board/section"}}<section class="sp-section work-board" id="{{.DOMID}}" aria-label="{{t "work.board.title"}}"` +
-	` hx-target="this" hx-swap="outerHTML"{{if .OOB}} hx-swap-oob="true"{{end}}>` +
+	` hx-target="this" hx-swap="outerHTML"{{if .OOB}} hx-swap-oob="true"{{end}}` +
+	` hx-get="{{.Refresh}}?since={{.Version}}" hx-trigger="every ` + PollEvery + `" data-version="{{.Version}}">` +
 	`<h3 class="sp-section-title">{{t "work.board.title"}}</h3>` +
 	`<form class="wb-mode" hx-put="{{.Mode}}" data-route="board.mode"><input type="hidden" name="_token" value="{{.Token}}">` +
 	`<input type="hidden" name="on" value="{{if .On}}false{{else}}true{{end}}">` +
@@ -435,6 +453,9 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 				if err != nil {
 					return fail(rq, log, err)
 				}
+				if u := rq.URL(); u.Query().Get("since") == s.Version {
+					return web.NoContent()
+				}
 				return web.View(sectionView, s)
 			}},
 		{Name: "board.mode", Method: http.MethodPut, Pattern: "/sessions/{sid}/team-mode", Kind: web.Action, Access: rule, Form: &modeForm{},
@@ -527,10 +548,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	for _, c := range Contributions(d) {
-		if err := sh.Contribute(ctx, c); err != nil {
-			return err
-		}
+	if err := work.Contribute(ctx, sh, Contributions(d)); err != nil {
+		return err
 	}
 	routes, err := web.Key.Get(ctx)
 	if err != nil {

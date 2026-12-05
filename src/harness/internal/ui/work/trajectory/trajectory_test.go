@@ -543,8 +543,18 @@ func TestOverlongStepSaysItIsCut(t *testing.T) {
 	if code, body := serve(t, r)(trajectory.Path("s1")); code != http.StatusOK || !strings.Contains(body, `class="traj-cut"`) || !strings.Contains(body, "longer than 6 events") {
 		t.Errorf("the page does not say the step is cut (%d):\n%s", code, body)
 	}
+	// A search hit from the cut step keeps the qualification.
+	if f, err := r.Search(ctx, "s1", 0, "built at last", ""); err != nil || len(f.Hits) == 0 || !f.Cut {
+		t.Errorf("a search hit inside the cut step: %+v, %v", f, err)
+	}
+	if code, body := serve(t, r)(trajectory.Path("s1") + "/rows?q=built+at+last"); code != http.StatusOK || !strings.Contains(body, `class="traj-cut"`) {
+		t.Errorf("the search results do not say the step is cut (%d):\n%s", code, body)
+	}
 
 	whole := reader(steps(t, 6), 9)
+	if f, err := whole.Search(ctx, "s1", 0, "", "tool"); err != nil || len(f.Hits) == 0 || f.Cut {
+		t.Errorf("a search over whole steps: hits %d, cut %v, %v", len(f.Hits), f.Cut, err)
+	}
 	w, err = whole.Tail(ctx, "s1")
 	for pages := 0; err == nil; pages++ {
 		if pages > 20 {

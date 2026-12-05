@@ -479,31 +479,42 @@ const (
 
 // The Shared tasks board and the team's message timeline (DH-D-UIWORK-5).
 const (
-	WorkBoardTitle       Key = "work.board.title"
-	WorkBoardTurnOn      Key = "work.board.turn-on"
-	WorkBoardTurnOff     Key = "work.board.turn-off"
-	WorkBoardConfirm     Key = "work.board.confirm"
-	WorkBoardSubject     Key = "work.board.subject"
-	WorkBoardDescription Key = "work.board.description"
-	WorkBoardCreate      Key = "work.board.create"
-	WorkBoardEmpty       Key = "work.board.empty"
-	WorkBoardPending     Key = "work.board.status.pending"
-	WorkBoardInProgress  Key = "work.board.status.in_progress"
-	WorkBoardCompleted   Key = "work.board.status.completed"
-	WorkBoardBlocked     Key = "work.board.blocked"
-	WorkBoardUnowned     Key = "work.board.unowned"
-	WorkBoardAdvisory    Key = "work.board.advisory"
-	WorkBoardComplete    Key = "work.board.op.complete"
-	WorkBoardRelease     Key = "work.board.op.release"
-	WorkBoardReopen      Key = "work.board.op.reopen"
-	WorkBoardDelete      Key = "work.board.op.delete"
-	WorkBoardReassign    Key = "work.board.op.reassign"
-	WorkBoardTimeline    Key = "work.board.timeline"
-	WorkBoardUnread      Key = "work.board.unread"
-	WorkBoardPartial     Key = "work.board.partial"
-	WorkBoardNoMessages  Key = "work.board.no-messages"
-	WorkBoardOpen        Key = "work.board.open"
-	WorkBoardOlder       Key = "work.board.older"
+	WorkTreeTitle            Key = "work.tree.title"
+	WorkTreeRunningCount     Key = "work.tree.running-count"
+	WorkTreeRuns             Key = "work.tree.runs"
+	WorkTreeCleanupFailed    Key = "work.tree.cleanup-failed"
+	WorkTreeStop             Key = "work.tree.stop"
+	WorkTreeStateRunning     Key = "work.tree.state.running"
+	WorkTreeStateCompleted   Key = "work.tree.state.completed"
+	WorkTreeStateAborted     Key = "work.tree.state.aborted"
+	WorkTreeStateError       Key = "work.tree.state.error"
+	WorkTreeStateStartFailed Key = "work.tree.state.start-failed"
+	WorkTreeStateInterrupted Key = "work.tree.state.interrupted"
+	WorkBoardTitle           Key = "work.board.title"
+	WorkBoardTurnOn          Key = "work.board.turn-on"
+	WorkBoardTurnOff         Key = "work.board.turn-off"
+	WorkBoardConfirm         Key = "work.board.confirm"
+	WorkBoardSubject         Key = "work.board.subject"
+	WorkBoardDescription     Key = "work.board.description"
+	WorkBoardCreate          Key = "work.board.create"
+	WorkBoardEmpty           Key = "work.board.empty"
+	WorkBoardPending         Key = "work.board.status.pending"
+	WorkBoardInProgress      Key = "work.board.status.in_progress"
+	WorkBoardCompleted       Key = "work.board.status.completed"
+	WorkBoardBlocked         Key = "work.board.blocked"
+	WorkBoardUnowned         Key = "work.board.unowned"
+	WorkBoardAdvisory        Key = "work.board.advisory"
+	WorkBoardComplete        Key = "work.board.op.complete"
+	WorkBoardRelease         Key = "work.board.op.release"
+	WorkBoardReopen          Key = "work.board.op.reopen"
+	WorkBoardDelete          Key = "work.board.op.delete"
+	WorkBoardReassign        Key = "work.board.op.reassign"
+	WorkBoardTimeline        Key = "work.board.timeline"
+	WorkBoardUnread          Key = "work.board.unread"
+	WorkBoardPartial         Key = "work.board.partial"
+	WorkBoardNoMessages      Key = "work.board.no-messages"
+	WorkBoardOpen            Key = "work.board.open"
+	WorkBoardOlder           Key = "work.board.older"
 )
 
 // The schedules page and editor (DH-D-UIWORK-9).
@@ -518,6 +529,8 @@ const (
 	WorkSchedInvalidStatus Key = "work.schedules.status.invalid"
 	WorkSchedSearch        Key = "work.schedules.search"
 	WorkSchedEmpty         Key = "work.schedules.empty"
+	WorkSchedMore          Key = "work.schedules.more"
+	WorkSchedPreview       Key = "work.schedules.preview"
 	WorkSchedUnavailable   Key = "work.schedules.unavailable"
 	WorkSchedNext          Key = "work.schedules.next"
 	WorkSchedByModel       Key = "work.schedules.by-model"
@@ -842,8 +855,9 @@ var keys = []Key{
 	WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
 	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajCut, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
 	WorkTrajPageLater,
+	WorkTreeTitle, WorkTreeRunningCount, WorkTreeRuns, WorkTreeCleanupFailed, WorkTreeStop, WorkTreeStateRunning, WorkTreeStateCompleted, WorkTreeStateAborted, WorkTreeStateError, WorkTreeStateStartFailed, WorkTreeStateInterrupted,
 	WorkBoardTitle, WorkBoardTurnOn, WorkBoardTurnOff, WorkBoardConfirm, WorkBoardSubject, WorkBoardDescription, WorkBoardCreate, WorkBoardEmpty, WorkBoardPending, WorkBoardInProgress, WorkBoardCompleted, WorkBoardBlocked, WorkBoardUnowned, WorkBoardAdvisory, WorkBoardComplete, WorkBoardRelease, WorkBoardReopen, WorkBoardDelete, WorkBoardReassign, WorkBoardTimeline, WorkBoardUnread, WorkBoardPartial, WorkBoardNoMessages, WorkBoardOpen, WorkBoardOlder,
-	WorkSchedTitle, WorkSchedNew, WorkSchedFilter, WorkSchedAll, WorkSchedActive, WorkSchedPaused, WorkSchedEnded, WorkSchedInvalidStatus, WorkSchedSearch, WorkSchedEmpty, WorkSchedUnavailable, WorkSchedNext, WorkSchedByModel, WorkSchedPause, WorkSchedResume, WorkSchedDelete, WorkSchedDeleted, WorkSchedFieldTitle, WorkSchedFieldPrompt, WorkSchedFieldKind, WorkSchedFieldMinutes, WorkSchedFieldAt, WorkSchedFieldClock, WorkSchedFieldDays, WorkSchedFieldZone, WorkSchedFieldExpr, WorkSchedFieldTarget, WorkSchedFieldSession, WorkSchedKindAfter, WorkSchedKindEvery, WorkSchedKindAt, WorkSchedKindDaily, WorkSchedKindWeekly, WorkSchedKindCron, WorkSchedKindRRule, WorkSchedTargetSession, WorkSchedTargetNewOnce, WorkSchedTargetNew, WorkSchedSave, WorkSchedConflict, WorkSchedInvalid,
+	WorkSchedTitle, WorkSchedNew, WorkSchedFilter, WorkSchedAll, WorkSchedActive, WorkSchedPaused, WorkSchedEnded, WorkSchedInvalidStatus, WorkSchedSearch, WorkSchedEmpty, WorkSchedMore, WorkSchedPreview, WorkSchedUnavailable, WorkSchedNext, WorkSchedByModel, WorkSchedPause, WorkSchedResume, WorkSchedDelete, WorkSchedDeleted, WorkSchedFieldTitle, WorkSchedFieldPrompt, WorkSchedFieldKind, WorkSchedFieldMinutes, WorkSchedFieldAt, WorkSchedFieldClock, WorkSchedFieldDays, WorkSchedFieldZone, WorkSchedFieldExpr, WorkSchedFieldTarget, WorkSchedFieldSession, WorkSchedKindAfter, WorkSchedKindEvery, WorkSchedKindAt, WorkSchedKindDaily, WorkSchedKindWeekly, WorkSchedKindCron, WorkSchedKindRRule, WorkSchedTargetSession, WorkSchedTargetNewOnce, WorkSchedTargetNew, WorkSchedSave, WorkSchedConflict, WorkSchedInvalid,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

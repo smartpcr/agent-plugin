@@ -89,6 +89,25 @@ func (t Timing) accept(now time.Time) (Timing, recur.Rule, time.Time, error) {
 	return t, r, next, nil
 }
 
+// Preview checks t as acceptance at now would and returns its first n
+// occurrences after now: the editor's explanation of a draft before it is
+// saved. It reads no clock and stores nothing.
+func (t Timing) Preview(now time.Time, n int) ([]time.Time, error) {
+	_, r, next, err := t.accept(now)
+	if err != nil {
+		return nil, err
+	}
+	out := []time.Time{next}
+	for len(out) < n {
+		at, ok := r.Next(out[len(out)-1])
+		if !ok {
+			break
+		}
+		out = append(out, at)
+	}
+	return out, nil
+}
+
 // Rule is t as a recurrence rule of package recur. It is pure: the same
 // timing gives the same rule on every process (whose zone data may differ,
 // DH-ADR-JOBS-6).

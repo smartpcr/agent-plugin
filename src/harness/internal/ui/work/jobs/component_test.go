@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -150,12 +151,25 @@ type app struct {
 	routes *web.Routes
 	hub    stream.Hub
 	who    access.Principal
+	// declare declares the session panel's regions, as ui.sessionpanel does.
+	declare func() error
 }
 
 func mount(t *testing.T, reg *registry) *app {
 	t.Helper()
+	return mountWith(t, reg, true)
+}
+
+// mountWith is mount; without panel the session panel's regions are not
+// declared before ui.jobs mounts, and the returned app's declare declares them.
+func mountWith(t *testing.T, reg *registry, panel bool) *app {
+	t.Helper()
 	root, sh, hub := testkit.Tree(t), shell.New(), stream.New()
 	a := &app{sh: sh, hub: hub, who: access.OwnerPrincipal()}
+	a.declare = func() error {
+		return errors.Join(sh.Declare(root, shell.Region{Name: sessionpanel.RegionSection, Kind: shell.List}),
+			sh.Declare(root, shell.Region{Name: sessionpanel.RegionIndicator, Kind: shell.List}))
+	}
 	a.routes = web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return peer{a.who}, true }})
 	for _, err := range []error{
@@ -163,8 +177,12 @@ func mount(t *testing.T, reg *registry) *app {
 		func() error { _, err := web.Key.Provide(root, a.routes); return err }(),
 		func() error { _, err := stream.Key.Provide(root, hub); return err }(),
 		func() error { _, err := jobreg.Key.Provide(root, jobreg.Registry(reg)); return err }(),
-		sh.Declare(root, shell.Region{Name: sessionpanel.RegionSection, Kind: shell.List}),
-		sh.Declare(root, shell.Region{Name: sessionpanel.RegionIndicator, Kind: shell.List}),
+		func() error {
+			if panel {
+				return a.declare()
+			}
+			return nil
+		}(),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -208,6 +226,32 @@ func (a *app) get(path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	a.routes.ServeHTTP(rec, req)
 	return rec
+}
+
+// TestSectionWaitsForThePanel mounts ui.jobs before the session panel has
+// declared its regions, as in the web profile, where ui.sessionpanel waits on
+// ui.prefs: ui.jobs still loads, and once the regions are declared its section
+// and running count are drawn (DH-D-UIWORK-7).
+func TestSectionWaitsForThePanel(t *testing.T) {
+	reg := &registry{views: []jobreg.View{
+		{ID: "j1", Kind: "shell", Label: "npm test", Owner: agent.Ref{Session: "s1"}, Status: jobreg.StatusRunning, Started: time.Unix(10, 0)},
+	}}
+	a := mountWith(t, reg, false)
+	owner := access.OwnerPrincipal()
+	if err := a.declare(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		body, ind := a.draw(owner, sessionpanel.RegionSection), a.draw(owner, sessionpanel.RegionIndicator)
+		if strings.Contains(body, `data-job="j1" data-status="running"`) && strings.Contains(ind, `id="wj-count"`) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the panel's regions are declared, but the section is not drawn:\n%s\nindicator:\n%s", body, ind)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // TestJobsSectionStopsAJob mounts ui.jobs with a registry holding a running

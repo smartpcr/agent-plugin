@@ -41,6 +41,8 @@ type Filter struct {
 	Status schedule.Status
 	Q      string
 	Target session.ID
+	// From is the store offset the page starts at.
+	From int
 }
 
 // List is the schedules page.
