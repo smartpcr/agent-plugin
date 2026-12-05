@@ -48,6 +48,7 @@ type sgdKeyOut struct {
 	RefHolders       []string `json:"refHolders"`
 	HolderHasRoute   bool     `json:"holderHasRoute"`
 	PlaintextFiles   []string `json:"plaintextFiles"`
+	UnreadableFiles  []string `json:"unreadableFiles"`
 	StoreExists      bool     `json:"storeExists"`
 	StoreHoldsKey    bool     `json:"storeHoldsKey"`
 	StoreKeyFile     bool     `json:"storeKeyFile"`
@@ -197,22 +198,34 @@ func TestE2ESGDProviderKeychain(t *testing.T) {
 
 	// The settings layers hold the reference; no file of the home holds the key.
 	out.Ref = "secret://work/api-key"
-	out.RefHolders, out.PlaintextFiles = []string{}, []string{}
+	out.RefHolders, out.PlaintextFiles, out.UnreadableFiles = []string{}, []string{}, []string{}
 	out.HolderHasRoute = true
+	// Only the database and its journal companions may be held open (and so be
+	// unreadable, on Windows) while dsh runs; any other unreadable file is
+	// reported as a plaintext holder so "no file carries the key" cannot pass
+	// without having read it.
+	lockable := map[string]bool{
+		home.DBName: true, home.DBName + "-wal": true, home.DBName + "-shm": true, home.DBName + "-journal": true,
+	}
 	err = filepath.WalkDir(dshHome, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
+		rel, _ := filepath.Rel(dshHome, p)
+		rel = filepath.ToSlash(rel)
 		b, err := os.ReadFile(p)
 		if err != nil {
-			return nil // a locked database file; the store files are read below
+			out.UnreadableFiles = append(out.UnreadableFiles, rel)
+			if !lockable[rel] {
+				out.PlaintextFiles = append(out.PlaintextFiles, "unreadable, not a database file: "+rel+": "+err.Error())
+			}
+			return nil
 		}
-		rel, _ := filepath.Rel(dshHome, p)
 		if strings.Contains(string(b), key) {
-			out.PlaintextFiles = append(out.PlaintextFiles, filepath.ToSlash(rel))
+			out.PlaintextFiles = append(out.PlaintextFiles, rel)
 		}
 		if strings.HasSuffix(p, ".yml") && strings.Contains(string(b), out.Ref) {
-			out.RefHolders = append(out.RefHolders, filepath.ToSlash(rel))
+			out.RefHolders = append(out.RefHolders, rel)
 			out.HolderHasRoute = out.HolderHasRoute && strings.Contains(string(b), "name: llm.openai-chat")
 		}
 		return nil
