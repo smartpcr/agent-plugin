@@ -155,6 +155,31 @@ func newNav(l *list, r *reads, interval time.Duration) *nav.Nav {
 
 var ownerReq = ui.Principal{Kind: access.KindOwner}
 
+// A row names its session menu (data-menu) only while "session" has context-menu
+// contributions, so with none a right-click keeps the browser's menu.
+func TestARowNamesItsMenuOnlyWhenOneIsContributed(t *testing.T) {
+	l, r := fixture()
+	for _, has := range []bool{false, true} {
+		n := nav.New(nav.Deps{
+			Sessions: func() (nav.Lister, bool) { return l, true },
+			Access:   func() (access.Service, bool) { return access.NewService(nil), true },
+			Reads:    r,
+			Menus:    func(kind string) bool { return has && kind == "session" },
+		})
+		h, err := n.Render(context.Background(), ui.Req{Lang: "en", Principal: ownerReq}, shell.Scope{}, ui.SafeHTML{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(h.HTML())
+		if want := `<a href="/sessions/a1" data-menu="/sessions/a1/menus/session">`; strings.Contains(got, want) != has {
+			t.Errorf("with session menus %v, the row %q present: %v\n%s", has, want, !has, got)
+		}
+		if !has && strings.Contains(got, "data-menu") {
+			t.Errorf("with no session menus a row names a menu:\n%s", got)
+		}
+	}
+}
+
 // A title that fails to read is logged once per distinct failure, not every
 // poll, and its row falls back to the preview; a good read draws the title and
 // forgets the failure, so the next one is logged again.

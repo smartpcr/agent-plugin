@@ -19,6 +19,7 @@ import (
 	sviews "github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
@@ -78,7 +79,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		},
 		Reads: reads,
 		Title: t.title,
-		Log:   ctx.Logger().Warnf,
+		Menus: func(kind string) bool {
+			r, ok := menu.RegistryKey.Lookup(ctx)
+			return ok && r != nil && r.Has(kind)
+		},
+		Log: ctx.Logger().Warnf,
 	})
 	if err := s.Contribute(ctx, shell.Contribution{Region: shell.RegionNav, ID: ContributionID, Render: n.Render}); err != nil {
 		return err

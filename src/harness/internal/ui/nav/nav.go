@@ -62,6 +62,10 @@ type Deps struct {
 	// missing title: it is logged and the row falls back the same way.
 	Title func(ctx context.Context, sid session.ID, head event.Seq) (string, error)
 	Reads Reads
+	// Menus reports a context-menu kind with contributions (ui/menu): a row
+	// names its session menu (data-menu, DH-D-UIKIT-7) only when "session" has
+	// one, so a right-click elsewhere keeps the browser's menu.
+	Menus func(kind string) bool
 	// RequestID is the requestId a new-session form carries; random by default.
 	RequestID func() string
 	// Interval is how often the facts are read for a change; DefaultInterval
@@ -230,6 +234,8 @@ type (
 		Name   string
 		Pinned bool
 		Token  string
+		// Menu is the row's context-menu address, "" when it has none.
+		Menu string
 	}
 	// sideView is the column: the find field and its results, then the list.
 	sideView struct{ List listView }
@@ -280,7 +286,7 @@ const templates = `{{define "nav.side"}}
 <button type="submit" class="k-button" data-variant="secondary" data-size="small">{{t "nav.new-session"}}</button></form>{{end}}
 {{define "nav.row"}}<li class="k-row nav-row" id="{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>
 {{- /**/ -}}
-<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Title}}</a>{{if .Spinning}} <span class="nav-spinner" aria-hidden="true"></span>{{end}}{{with .Badge}} {{template "kit/badge" .}}{{end}}
+<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}{{with .Menu}} data-menu="{{.}}"{{end}}>{{template "kit/text" .Title}}</a>{{if .Spinning}} <span class="nav-spinner" aria-hidden="true"></span>{{end}}{{with .Badge}} {{template "kit/badge" .}}{{end}}
 {{- /* the session's workspace files and previews (ui/preview) */ -}} <a class="nav-files" id="{{.ID}}-files" href="{{.Href}}/files">{{t "preview.files"}}</a>{{template "nav.menu" .}}</li>{{end}}
 {{- /* the row's actions, over the session and workspace routes (DH-D-UISIDE-2) */ -}}
 {{- /* the move forms carry the group's whole order, so they are read when the menu opens (nav.moves), never drawn per row.
@@ -319,6 +325,7 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 	sessions, workspaces := n.filters(ctx, rq)
 	who := reading.Principal(rq.Principal.Kind, rq.Principal.ID)
 	out := listView{Truncated: s.Truncated}
+	menus := n.d.Menus != nil && n.d.Menus("session")
 	for _, g := range s.Groups {
 		if g.Workspace != "" && !workspaces.Allows(g.Workspace) {
 			continue
@@ -342,6 +349,9 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 				Name: r.Title, Pinned: r.Pinned, Token: rq.FormToken}
 			if r.Title == "" {
 				rv.Title = kit.Msg(msg.NavUntitled)
+			}
+			if menus {
+				rv.Menu = rv.Href + "/menus/session"
 			}
 			rv.Badge = rv.Status.badge()
 			gv.Rows = append(gv.Rows, rv)
