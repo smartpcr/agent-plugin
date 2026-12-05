@@ -387,6 +387,11 @@ func TestStopAndFailingExitTogetherEndCancelled(t *testing.T) {
 		r.sup.entered, r.sup.release = make(chan struct{}), make(chan struct{})
 		ctx, cancel := context.WithCancelCause(context.Background())
 		started := make(chan workflow.Run, 1)
+		// release lets the held launch go, now or when the test ends early,
+		// so the starting goroutine never outlives the test.
+		var once sync.Once
+		release := func() { once.Do(func() { close(r.sup.release) }) }
+		t.Cleanup(release)
 		go func() {
 			run, err := r.e.Start(ctx, r.req())
 			if err != nil {
@@ -397,7 +402,7 @@ func TestStopAndFailingExitTogetherEndCancelled(t *testing.T) {
 		<-r.sup.entered
 		cancel(errors.New("user stop"))
 		r.tree.exit(1)
-		close(r.sup.release)
+		release()
 		res := settled(t, <-started)
 		if res.Stop != workflow.StopCancelled || res.Code != workflow.CodeCancelled || res.Cause != "user stop" {
 			t.Fatalf("try %d: result %+v, want cancelled by the user stop", i, res)
@@ -488,6 +493,11 @@ func TestStopDuringLaunchSettlesCancelled(t *testing.T) {
 	r.sup.err = context.Canceled
 	ctx, cancel := context.WithCancelCause(context.Background())
 	started := make(chan workflow.Run, 1)
+	// release lets the held launch go, now or when the test ends early, so
+	// the starting goroutine never outlives the test.
+	var once sync.Once
+	release := func() { once.Do(func() { close(r.sup.release) }) }
+	t.Cleanup(release)
 	go func() {
 		run, err := r.e.Start(ctx, r.req())
 		if err != nil {
@@ -497,7 +507,7 @@ func TestStopDuringLaunchSettlesCancelled(t *testing.T) {
 	}()
 	<-r.sup.entered
 	cancel(errors.New("user stop"))
-	close(r.sup.release)
+	release()
 	res := settled(t, <-started)
 	if res.Stop != workflow.StopCancelled || res.Code != workflow.CodeCancelled || res.Cause != "user stop" {
 		t.Fatalf("result %+v, want cancelled by the user stop", res)
