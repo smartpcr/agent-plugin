@@ -318,21 +318,21 @@ func (s *Service) Agents(session string) []AgentTerm {
 		if strings.HasPrefix(string(i.Owner), "user:") {
 			continue
 		}
-		_, seq, _ := s.terms.Read(i.Owner, i.ID)
-		out = append(out, AgentTerm{ID: i.ID, Exited: i.Exited, Seq: seq, owner: i.Owner})
+		out = append(out, AgentTerm{ID: i.ID, Exited: i.Exited, Seq: i.Seq, owner: i.Owner})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
 // AgentScreen is the screen text of session's agent terminal id; false when
-// the session has no such agent terminal.
+// the session has no such agent terminal. Only the requested screen is read.
 func (s *Service) AgentScreen(session, id string) (string, bool) {
-	for _, a := range s.Agents(session) {
-		if a.ID == id {
-			text, _, err := s.terms.Read(a.owner, id)
-			return text, err == nil
+	for _, i := range s.terms.OfSession(hsession.ID(session)) {
+		if i.ID != id || strings.HasPrefix(string(i.Owner), "user:") {
+			continue
 		}
+		text, _, err := s.terms.Read(i.Owner, id)
+		return text, err == nil
 	}
 	return "", false
 }
