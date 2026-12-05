@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
@@ -114,31 +113,45 @@ func TestLaneAttentionSurvivesASwap(t *testing.T) {
 // TestLaneAttentionKeptAcrossARedraw: a stream that redraws shell.notices, as
 // every live stream does on connect, keeps the every-page dsh-notify and the
 // attention stream it holds; a page opens that stream once (DH-ADR-WEBAPP-7).
+// It holds with moveBefore and without it, where htmx keeps the element by
+// taking it out of the page and putting it back (a browser before moveBefore).
 func TestLaneAttentionKeptAcrossARedraw(t *testing.T) {
-	a := startLane(t)
-	if err := a.b.BeforeEachDocument(streamsKept); err != nil {
-		t.Fatal(err)
-	}
-	a.open(t)
-	a.waitFor(t, "the tab to hold the attention stream", leading+` && window.laneStreams.some((s) => s.url.includes('attention') && s.readyState === 1)`)
-	if _, err := scenario.Eval[bool](a.b, `(() => {
+	for _, c := range []struct{ name, setup string }{
+		{"moveBefore", `typeof Element.prototype.moveBefore === 'function'`},
+		{"withoutMoveBefore", `(Element.prototype.moveBefore = undefined, true)`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := startLane(t)
+			if err := a.b.BeforeEachDocument(streamsKept); err != nil {
+				t.Fatal(err)
+			}
+			a.open(t)
+			a.waitFor(t, "the tab to hold the attention stream", leading+` && window.laneStreams.some((s) => s.url.includes('attention') && s.readyState === 1)`)
+			if ok, err := scenario.Eval[bool](a.b, c.setup); err != nil || !ok {
+				t.Fatalf("setting up %s: %v %v", c.name, ok, err)
+			}
+			if _, err := scenario.Eval[bool](a.b, `(() => {
   window.laneHolder = document.querySelector('dsh-notify[data-leading]');
   const drawn = document.querySelector('#shell-notices').cloneNode(true);
   delete drawn.querySelector('dsh-notify').dataset.leading;
   htmx.swap('#shell-notices', drawn.outerHTML, { swapStyle: 'outerHTML' });
   return true;
 })()`); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(loadQuiet)
-	got, err := scenario.Eval[string](a.b, `(() => {
+				t.Fatal(err)
+			}
+			if _, err := scenario.Eval[bool](a.b, quiet); err != nil {
+				t.Fatalf("wait for the page to be quiet: %v", err)
+			}
+			got, err := scenario.Eval[string](a.b, `(() => {
   const att = window.laneStreams.filter((s) => s.url.includes('attention'));
-  return [document.querySelector('dsh-notify[data-leading]') === window.laneHolder, att.length, att.map((s) => s.laneTries + ':' + s.readyState).join(' ')].join(' ');
+  return [document.querySelector('dsh-notify[data-leading]') === window.laneHolder, window.laneHolder.isConnected, att.length, att.map((s) => s.laneTries + ':' + s.readyState).join(' ')].join(' ');
 })()`)
-	if err != nil || got != "true 1 1:1" {
-		t.Fatalf("after the redraw: holder kept, attention streams, tries:state = %q, want \"true 1 1:1\" (%v)", got, err)
+			if err != nil || got != "true true 1 1:1" {
+				t.Fatalf("after the redraw: holder kept and connected, attention streams, tries:state = %q, want \"true true 1 1:1\" (%v)", got, err)
+			}
+			heldAlone(t, a)
+		})
 	}
-	heldAlone(t, a)
 }
 
 // TestLaneAttentionGrantRacingASwap: the lock is granted to the element a swap

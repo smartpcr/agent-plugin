@@ -584,9 +584,9 @@ func (s *Service) Attention(c context.Context, rq ui.Req) (ui.SafeHTML, error) {
 		if err != nil {
 			return ui.SafeHTML{}, err
 		}
-		return attendView.HTML(rq, h)
+		return attendView.HTML(rq, attendData{h})
 	}
-	return attendView.HTML(rq, s.d.Shell.RenderIsland(c, rq, NotifyTag, shell.Scope{Data: d}))
+	return attendView.HTML(rq, attendData{s.d.Shell.RenderIsland(c, rq, NotifyTag, shell.Scope{Data: d})})
 }
 
 // browser is the "this browser" fragment, drawn from this browser's cookie.

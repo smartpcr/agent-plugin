@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -264,6 +265,20 @@ func TestLaneSpeedBudgets(t *testing.T) {
 // without a user action.
 const loadQuiet = time.Second
 
+// quiet is a page expression resolving once the page has requested nothing
+// new (no resource, stream or stream retry) for loadQuiet, timed in the page.
+var quiet = fmt.Sprintf(`new Promise((done) => {
+  const count = () => performance.getEntriesByType('resource').length + (window.laneStreams || []).reduce((n, s) => n + 1 + s.laneTries, 0);
+  let last = count(), since = performance.now();
+  const tick = () => {
+    const n = count();
+    if (n !== last) { last = n; since = performance.now(); }
+    if (performance.now() - since >= %d) { done(true); return; }
+    setTimeout(tick, 50);
+  };
+  tick();
+})`, loadQuiet.Milliseconds())
+
 // recordedAsset is a path of the host's fingerprinted assets.
 var recordedAsset = regexp.MustCompile(`^/(assets|ui/[a-z]+)/[0-9a-f]{16}-[^/]+$`)
 
@@ -289,7 +304,9 @@ type pageLoad struct {
 func (r *laneRun) firstLoad(t *testing.T, doc string) {
 	t.Helper()
 	r.waitFor(t, "both streams open", `window.laneStreams.filter((s) => s.readyState === 1).length >= 2`)
-	time.Sleep(loadQuiet)
+	if _, err := scenario.Eval[bool](r.b, quiet); err != nil {
+		t.Fatalf("wait for the page to be quiet: %v", err)
+	}
 	got, err := scenario.Eval[pageLoad](r.b, `({
   streams: window.laneStreams.map((s) => ({ path: new URL(s.url).pathname, tries: s.laneTries })),
   resources: performance.getEntriesByType('resource').map((e) => ({ path: new URL(e.name).pathname, initiator: e.initiatorType })),

@@ -166,9 +166,14 @@ export default class extends HTMLElement {
   // element as it is: its lock and stream are not given up.
   connectedMoveCallback() {}
 
+  // Without moveBefore htmx keeps the instance by taking it out and putting it
+  // back within the same swap; only an element still detached once that task's
+  // work is done was removed, and gives its lock and stream up.
   disconnectedCallback() {
-    if (this.stop) {
-      this.stop.abort();
-    }
+    queueMicrotask(() => {
+      if (!this.isConnected && this.stop) {
+        this.stop.abort();
+      }
+    });
   }
 }
