@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -330,8 +332,17 @@ func (s *pcpState) rowPassedBuilt(id, result string) error {
 	if err := s.rowPassed(id, result); err != nil {
 		return err
 	}
-	if s.rows[id].Build == "" {
-		return fmt.Errorf("the %s row names no binary under test", id)
+	if s.dsh == "" {
+		return errors.New("no dsh was built")
+	}
+	// scenario.Bin records the SHA-256 of DSH_BIN, which pcpDriver sets to s.dsh.
+	b, err := os.ReadFile(s.dsh)
+	if err != nil {
+		return fmt.Errorf("reading the built dsh: %w", err)
+	}
+	sum := sha256.Sum256(b)
+	if want, got := hex.EncodeToString(sum[:]), s.rows[id].Build; got != want {
+		return fmt.Errorf("the %s row ran against build %q, not the built dsh %s (%s)", id, got, s.dsh, want)
 	}
 	return nil
 }
