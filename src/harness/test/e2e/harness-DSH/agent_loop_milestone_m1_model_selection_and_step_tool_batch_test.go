@@ -504,6 +504,12 @@ func (s *msbState) registerTouch(name, arg string) error {
 		Name: name, Description: "Writes a keyed resource.",
 		Overlap: func(in msbKeyIn) tools.Overlap { return tools.Writes(in.Key) },
 		Run: func(ctx context.Context, in msbKeyIn, _ tools.Run) (string, error) {
+			if in.ID == "2" {
+				// Deferred calls run last in, first out: deferred before act.end, the
+				// gate opens only once call 2's end is recorded, so call 1 cannot
+				// record its end first.
+				defer close(gate)
+			}
 			act.start(in.ID)
 			defer act.end(in.ID)
 			switch in.ID {
@@ -515,7 +521,6 @@ func (s *msbState) registerTouch(name, arg string) error {
 					return "", errors.New("call 2 never finished")
 				}
 			case "2":
-				defer close(gate)
 				select {
 				case <-started:
 				case <-time.After(msbWait):
