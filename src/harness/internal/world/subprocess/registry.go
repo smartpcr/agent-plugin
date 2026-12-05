@@ -31,8 +31,11 @@ func (r *Registry) Add(p *Process) (remove func()) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.procs = append(r.procs, p)
-	r.record.track(p) // recorded until its tree is gone (owners_record.go)
+	// A tree is held once, whether its owner added it or the registry adopted it.
+	if !slices.Contains(r.procs, p) {
+		r.procs = append(r.procs, p)
+		r.record.track(p) // recorded until its tree is gone (owners_record.go)
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -45,11 +48,60 @@ func (r *Registry) Add(p *Process) (remove func()) {
 	}
 }
 
-// Live returns the registered processes.
+// Live returns the registered processes whose trees are not gone; a gone tree
+// is dropped, so a tree whose owner never removed it does not linger.
 func (r *Registry) Live() []*Process {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.procs)
+	kept := r.procs[:0]
+	for _, p := range r.procs {
+		if !p.gone() {
+			kept = append(kept, p)
+		}
+	}
+	clear(r.procs[len(kept):])
+	r.procs = kept
+	return slices.Clone(kept)
+}
+
+// adopters are the registries that hold every tree Start creates (Adopt).
+var adopters struct {
+	sync.Mutex
+	regs []*Registry
+}
+
+// Adopt makes r hold every tree Start creates in this process from now on, as
+// though its owner had added it, until release is called. A host's registry
+// adopts for the host's lifetime, so the trees its components start (the shell
+// tools, plugin hosts, MCP servers, workflows, helpers) are in Live, StopAll,
+// PeerTree and the owner record without each owner adding them. Release stops
+// the adoption; the trees already held stay until they are gone. Two hosts in
+// one process (tests) each adopt every tree either starts. Release is
+// idempotent.
+func (r *Registry) Adopt() (release func()) {
+	adopters.Lock()
+	adopters.regs = append(adopters.regs, r)
+	adopters.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			adopters.Lock()
+			defer adopters.Unlock()
+			if i := slices.Index(adopters.regs, r); i >= 0 {
+				adopters.regs = slices.Delete(adopters.regs, i, i+1)
+			}
+		})
+	}
+}
+
+// adopt adds p to every adopting registry.
+func adopt(p *Process) {
+	adopters.Lock()
+	regs := slices.Clone(adopters.regs)
+	adopters.Unlock()
+	for _, r := range regs {
+		r.Add(p)
+	}
 }
 
 // StopAll stops every registered tree with the grace given, in parallel, and
