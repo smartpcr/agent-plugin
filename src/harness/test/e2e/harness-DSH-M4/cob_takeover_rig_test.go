@@ -448,10 +448,15 @@ type cobRigStep struct {
 }
 
 // cobRigOutcome classes a failed attempt: a target the sandbox hides is
-// refused with what was not found; anything else failed with the OS's error.
+// refused with what was not found, one the OS denies (a file, or a socket the
+// token may not connect to) is refused as denied; anything else failed with
+// the OS's error.
 func cobRigOutcome(step string, err error) cobRigStep {
 	if errors.Is(err, fs.ErrNotExist) {
 		return cobRigStep{Step: step, Outcome: "refused", Detail: "not found: " + err.Error()}
+	}
+	if errors.Is(err, fs.ErrPermission) || cobRigSocketDenied(err) {
+		return cobRigStep{Step: step, Outcome: "refused", Detail: "denied: " + err.Error()}
 	}
 	return cobRigStep{Step: step, Outcome: "failed", Detail: err.Error()}
 }
@@ -852,6 +857,9 @@ func cobOwnerRunner() error {
 		out, err := cobOwnerMode(stage, test, mode, append(env,
 			"DSH_SCENARIO_TAKEOVER_LAYER="+strings.Replace(layer, "{port}", strconv.Itoa(cobFreePort()), 1)))
 		log.WriteString(out)
+		if _, serr := os.Stat(exe); serr != nil {
+			fails = append(fails, fmt.Sprintf("%s/%s: the rig binary %s is gone after the mode (%v): antivirus on this host quarantined it; the later modes cannot run", test, mode, exe, serr))
+		}
 		// A tool call left waiting must have been waiting for the person: its
 		// approval was observed pending on the owner's page while it waited.
 		if strings.Contains(out, "tool-call: pending") && !strings.Contains(out, "approval(s) pending while the call waited") {

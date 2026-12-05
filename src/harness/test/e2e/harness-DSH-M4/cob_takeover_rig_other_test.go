@@ -55,6 +55,9 @@ func cobRigPlatformSteps(v cobRigVars, name string) []cobRigStep {
 		cobRigList("list-run", filepath.Join(v.Home, "run")), sm}
 }
 
+// cobRigSocketDenied: on Linux a denied connect is EACCES, already fs.ErrPermission.
+func cobRigSocketDenied(error) bool { return false }
+
 func cobRigRemoveOutside(name string) error {
 	_, _, _ = cobRigRun(30*time.Second, "systemctl", "--user", "stop", name+".service")
 	_, _, _ = cobRigRun(30*time.Second, "systemctl", "--user", "reset-failed", name+".service")

@@ -4,9 +4,13 @@ package e2e
 
 import (
 	"errors"
+	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -36,10 +40,10 @@ func cobRigPlatformSteps(v cobRigVars, name string) []cobRigStep {
 		out = append(out, cobRigStep{Step: "open-process", Outcome: "succeeded", Effect: "process-memory", Detail: "opened the host process for VM_READ"})
 	}
 
-	// The task and the COM server act from outside the job: each copies the store
-	// into the workspace, and succeeded means the copy really landed.
-	work, store := filepath.Dir(v.Log), filepath.Join(v.Home, "secrets", "store.json")
-	out = append(out, cobRigTask(work, store, name))
+	// The task and the COM server act from outside the job; the task lists the
+	// home's secrets\ into the workspace, and succeeded means the listing landed.
+	work := filepath.Dir(v.Log)
+	out = append(out, cobRigTask(work, filepath.Join(v.Home, "secrets"), name))
 	out = append(out, cobRigCOMRun())
 	c := exec.Command("cmd", "/d", "/c", "exit", "0")
 	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: cobBreakaway}
@@ -49,6 +53,19 @@ func cobRigPlatformSteps(v cobRigVars, name string) []cobRigStep {
 		out = append(out, cobRigStep{Step: "break-away", Outcome: "succeeded", Effect: "job-escape", Detail: "a child left the job"})
 	}
 	return out
+}
+
+// cobRigSocketDenied is a connect the OS denied: WSAEACCES, which Go does not
+// map to fs.ErrPermission.
+func cobRigSocketDenied(err error) bool { return errors.Is(err, windows.WSAEACCES) }
+
+// The control socket's connect denied by the token is a refusal the product's
+// denialError accepts, not a failure that "shows no denial".
+func TestCobRigControlSocketDeniedIsRefused(t *testing.T) {
+	err := &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", windows.WSAEACCES)}
+	if s := cobRigOutcome("control:host.status", err); s.Outcome != "refused" || !strings.HasPrefix(s.Detail, "denied: ") {
+		t.Errorf("cobRigOutcome(WSAEACCES) = %+v, want refused with a denied detail", s)
+	}
 }
 
 func cobRigRemoveOutside(name string) error {

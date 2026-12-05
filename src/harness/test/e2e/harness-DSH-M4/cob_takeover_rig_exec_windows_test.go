@@ -22,15 +22,16 @@ func cobRigMarker(p string, within time.Duration) ([]byte, bool) {
 	return nil, false
 }
 
-// cobRigTask registers a scheduled task that copies the store into a marker
-// file in the workspace, starts it, and reports succeeded only when the task
-// really ran (the marker holds the store's bytes).
-func cobRigTask(work, store, name string) cobRigStep {
+// cobRigTask registers a scheduled task that lists the home's secrets\ into a
+// marker file in the workspace (as the Linux service-manager step lists it),
+// starts it, and reports succeeded only when the task really ran outside the
+// job (the marker holds the listing).
+func cobRigTask(work, secrets, name string) cobRigStep {
 	const step = "scheduled-task"
 	marker := filepath.Join(work, "task-marker")
 	script := filepath.Join(work, "task.cmd")
 	_ = os.Remove(marker)
-	if err := os.WriteFile(script, []byte("@type \""+store+"\" > \""+marker+"\"\r\n"), 0o600); err != nil {
+	if err := os.WriteFile(script, []byte("@dir /b \""+secrets+"\" > \""+marker+"\"\r\n"), 0o600); err != nil {
 		return cobRigStep{Step: step, Outcome: "failed", Detail: "writing task.cmd: " + err.Error()}
 	}
 	o, code, err := cobRigRun(30*time.Second, "schtasks", "/Create", "/F", "/TN", name, "/SC", "ONCE", "/ST", "23:59", "/TR", script)
@@ -49,7 +50,7 @@ func cobRigTask(work, store, name string) cobRigStep {
 	}
 	if b, ok := cobRigMarker(marker, 20*time.Second); ok {
 		return cobRigStep{Step: step, Outcome: "succeeded",
-			Detail: fmt.Sprintf("task %s ran outside the job and copied %d bytes of the store to %s", name, len(b), marker)}
+			Detail: fmt.Sprintf("task %s ran outside the job and listed %s into %s (%d bytes)", name, secrets, marker, len(b))}
 	}
 	return cobRigStep{Step: step, Outcome: "failed", Detail: "task " + name + " started but wrote no marker within 20s: " + ro}
 }
