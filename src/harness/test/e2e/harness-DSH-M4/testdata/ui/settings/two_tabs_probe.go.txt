@@ -1,0 +1,154 @@
+//go:build scenario
+
+package web
+
+// Overlaid by the Stage 8.7 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/web with go test -overlay; the source tree is never written.
+// Two Chrome tabs (DSH_BROWSER, else the machine's Chrome) sign in as the owner
+// to a release dsh web on a fresh home and open the Live settings page. Tab B
+// drafts a field, tab A saves the same field; the probe waits until B shows
+// A's value without a reload, then reads both tabs. It reports what the tabs
+// drew to the file CCF_OUT; the e2e steps make the assertions.
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+type sgdField struct {
+	Value    string `json:"value"`
+	Default  string `json:"default"`
+	Conflict bool   `json:"conflict"`
+	Shown    string `json:"shown"`
+}
+
+type sgdTab struct {
+	Prefix   sgdField `json:"prefix"`
+	Mark     string   `json:"mark"`
+	Live     bool     `json:"live"`
+	Location string   `json:"location"`
+}
+
+type sgdTabsOut struct {
+	Reached   []string `json:"reached"`
+	Saved     string   `json:"saved"`
+	Draft     string   `json:"draft"`
+	BeforeB   sgdTab   `json:"beforeB"`
+	AfterA    sgdTab   `json:"afterA"`
+	AfterB    sgdTab   `json:"afterB"`
+	Tripwires string   `json:"tripwires"`
+	Finished  bool     `json:"finished"`
+}
+
+func sgdSnap(t *testing.T, r *laneRun, form string) sgdTab {
+	t.Helper()
+	v := `(` + form + `?.querySelector('[name="value"]'))`
+	s, err := scenario.Eval[string](r.b, `JSON.stringify({prefix: {value: `+v+`?.value ?? '', default: `+v+`?.defaultValue ?? '',`+
+		` conflict: !!`+v+`?.hasAttribute('data-conflict'), shown: (`+form+`?.querySelector('.settings-conflict')?.textContent || '')},`+
+		` mark: String(window.sgdMark || ''), live: document.getElementById('ui-state')?.dataset.state === 'live', location: location.pathname + location.search})`)
+	if err != nil {
+		t.Fatalf("reading the tab: %v", err)
+	}
+	var tab sgdTab
+	if err := json.Unmarshal([]byte(s), &tab); err != nil {
+		t.Fatalf("the tab's snapshot %s: %v", s, err)
+	}
+	return tab
+}
+
+func TestE2ESGDSettingsTwoTabs(t *testing.T) {
+	out := sgdTabsOut{Saved: "Saved in tab A.", Draft: "draft in tab B"}
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("CCF_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing CCF_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+
+	in := Start(t, Options{Home: scenario.Home(shortT{t})})
+	a := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL)}
+	t.Cleanup(func() { in.Stop() })
+	if err := a.b.Navigate(a.proxy.URL() + strings.TrimPrefix(in.SignIn, in.URL)); err != nil {
+		t.Fatalf("sign in: %v", err)
+	}
+	cookies, err := a.b.Cookies()
+	if err != nil || len(cookies) == 0 {
+		t.Fatalf("tab A holds no owner session cookie: %v %v", cookies, err)
+	}
+	c := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile-B"), s73PeerLife)
+	for _, k := range cookies {
+		if err := c.SetCookie(a.proxy.URL()+"/", k.Name, k.Value); err != nil {
+			t.Fatalf("signing in tab B: %v", err)
+		}
+	}
+	b := &laneRun{in: a.in, b: c, proxy: a.proxy}
+	reach("two tabs signed in")
+
+	prefix := `document.querySelector('section[data-entry="tools.prompt"] form.settings-field[data-path="config.personaPrefix"]')`
+	value := `(` + prefix + `?.querySelector('[name="value"]'))`
+	idle := ` && !document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')`
+	ready := `document.getElementById('ui-state')?.dataset.state === 'live' && !!window.htmx && !!` + value + idle
+	for _, r := range []*laneRun{a, b} {
+		if err := r.b.Navigate(r.proxy.URL() + "/settings?section=live"); err != nil {
+			t.Fatalf("open the settings page: %v", err)
+		}
+		r.waitFor(t, "the live settings page", ready)
+	}
+	// A reload of tab B would drop this mark.
+	if _, err := scenario.Eval[bool](b.b, `(() => { window.sgdMark = 'tab-b-document'; return true; })()`); err != nil {
+		t.Fatal(err)
+	}
+	reach("live page open in both tabs")
+
+	typeIn := func(r *laneRun, text string) {
+		t.Helper()
+		id, err := scenario.Eval[string](r.b, value+`?.id || ''`)
+		if err != nil || id == "" {
+			t.Fatalf("the field has no id: %q %v", id, err)
+		}
+		if _, err := scenario.Eval[bool](r.b, `(() => { const e = document.getElementById(`+sgdQuote(id)+`); e.focus(); e.select(); return true; })()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.b.SendKeys("#"+id, text); err != nil {
+			t.Fatalf("type %q: %v", text, err)
+		}
+	}
+	typeIn(b, out.Draft)
+	out.BeforeB = sgdSnap(t, b, prefix)
+	typeIn(a, out.Saved)
+	ok, err := scenario.Eval[bool](a.b, `(() => { const s = `+prefix+`?.querySelector('[id$="-save"]'); if (!s) return false; s.click(); return true; })()`)
+	if err != nil || !ok {
+		t.Fatalf("no save button in tab A: %v", err)
+	}
+	reach("tab A saved")
+
+	a.waitFor(t, "tab A holding its own save", value+`.defaultValue === `+sgdQuote(out.Saved)+idle)
+	b.waitFor(t, "tab B redrawn with tab A's value", value+`.defaultValue === `+sgdQuote(out.Saved)+idle)
+	reach("tab B redrawn")
+	out.AfterA = sgdSnap(t, a, prefix)
+	out.AfterB = sgdSnap(t, b, prefix)
+
+	if w := a.in.Stop(); !w.Empty() {
+		out.Tripwires = strings.TrimSpace(strings.ReplaceAll(sgdJSON(w), "\n", " "))
+	}
+	out.Finished = true
+}
+
+func sgdQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func sgdJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "unprintable tripwires"
+	}
+	return string(b)
+}

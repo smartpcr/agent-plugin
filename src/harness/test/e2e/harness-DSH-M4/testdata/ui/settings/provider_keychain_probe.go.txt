@@ -1,0 +1,254 @@
+//go:build scenario
+
+package scenarios
+
+// Overlaid by the Stage 8.7 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/scenarios with go test -overlay; the source tree is never
+// written. It starts dsh web, built with the testhook tag from this checkout,
+// on a scratch home whose secret store keeps its data key in the fake keychain
+// directory (keychain.TestHookEnv), turns model requests on through the Data
+// sharing section's own forms, adds a provider and saves its key through the
+// providers section's routes, then reads the home, the fake keychain and the
+// secret wrapper back. It reports what it saw to the file CCF_OUT -- never the
+// key itself -- and the e2e steps make the assertions.
+
+import (
+	"context"
+	"encoding/json"
+	"html"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+)
+
+type sgdKeyOut struct {
+	Reached          []string `json:"reached"`
+	FreshConsentOff  bool     `json:"freshConsentOff"`
+	FreshAddDisabled bool     `json:"freshAddDisabled"`
+	ConsentOn        bool     `json:"consentOn"`
+	AddOutcome       string   `json:"addOutcome"`
+	ProviderShown    bool     `json:"providerShown"`
+	KeyOutcome       string   `json:"keyOutcome"`
+	KeyShownSet      bool     `json:"keyShownSet"`
+	ReloadShowsSet   bool     `json:"reloadShowsSet"`
+	CredConfigured   bool     `json:"credConfigured"`
+	CredCarriesKey   bool     `json:"credCarriesKey"`
+	Ref              string   `json:"ref"`
+	RefHolders       []string `json:"refHolders"`
+	HolderHasRoute   bool     `json:"holderHasRoute"`
+	PlaintextFiles   []string `json:"plaintextFiles"`
+	StoreExists      bool     `json:"storeExists"`
+	StoreHoldsKey    bool     `json:"storeHoldsKey"`
+	StoreKeyFile     bool     `json:"storeKeyFile"`
+	RingItems        int      `json:"ringItems"`
+	Resolved         bool     `json:"resolved"`
+	ResolveErr       string   `json:"resolveErr"`
+	AnswersCarryKey  bool     `json:"answersCarryKey"`
+	Answers          int      `json:"answers"`
+	Finished         bool     `json:"finished"`
+}
+
+func TestE2ESGDProviderKeychain(t *testing.T) {
+	const key = "sk-e2e-sgd-provider-Qz71"
+	out := sgdKeyOut{}
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("CCF_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing CCF_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	// A short home: the control socket's path must fit a Unix socket address.
+	root, err := os.MkdirTemp("", "dshe-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	dshHome, ring := filepath.Join(root, "home"), filepath.Join(root, "ring")
+	layer := s19NoOpen + "- id: secrets\n  merge:\n    backend: keychain\n"
+	h := startDshOnTerminal(t, []string{"DSH_HOME=" + dshHome, keychain.TestHookEnv + "=" + ring}, dshBinary(t, "testhook"),
+		"--home", dshHome, "--layer", writeLayer(t, layer), "web")
+	t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
+	c := storageSignIn(t, ctx, storageLaunchLink(t, h, 2*time.Minute))
+	reach("signed in")
+
+	var answers []string
+	write := func(method, path string, form url.Values, version string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, c.origin+path, strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", c.origin)
+		req.Header.Set("X-DSH-Token", c.token)
+		req.Header.Set("HX-Request", "true")
+		req.Header.Set("If-Match", version)
+		code, body := c.do(req, method+" "+path, "text/html")
+		answers = append(answers, string(body))
+		if code != http.StatusOK {
+			t.Fatalf("%s %s answered %d", method, path, code)
+		}
+		return string(body)
+	}
+	page := func() string {
+		t.Helper()
+		code, body := c.send(http.MethodGet, "/settings?section=providers", nil, "text/html")
+		answers = append(answers, string(body))
+		if code != http.StatusOK {
+			t.Fatalf("the providers section answered %d", code)
+		}
+		return string(body)
+	}
+	versionOf := func(body string) string {
+		t.Helper()
+		m := providerVersion.FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("the providers section carries no settings version:\n%s", body)
+		}
+		return m[1]
+	}
+	outcomeOf := func(body string) string {
+		if m := providerOutcome.FindStringSubmatch(body); m != nil {
+			return m[1]
+		}
+		return ""
+	}
+
+	fresh := page()
+	out.FreshConsentOff = strings.Contains(fresh, `id="providers-consent" data-on="false"`)
+	out.FreshAddDisabled = strings.Contains(fresh, `id="provider-add-save" disabled`)
+	reach("fresh page")
+
+	// The Data sharing section's endpoint field and switch, posted as the page posts them.
+	submit := func(elem, value string) {
+		t.Helper()
+		code, body := c.send(http.MethodGet, "/settings?section=sharing", nil, "text/html")
+		start := strings.Index(string(body), ` id="`+elem+`" hx-put="`)
+		if code != http.StatusOK || start < 0 {
+			t.Fatalf("the sharing section (%d) has no form %s:\n%s", code, elem, body)
+		}
+		part := string(body[start:])
+		part = part[:strings.Index(part, "</form>")]
+		fields := url.Values{}
+		for _, m := range formField.FindAllStringSubmatch(part, -1) {
+			fields.Set(m[1], html.UnescapeString(m[2]))
+		}
+		if value != "" {
+			fields.Set("value", value)
+		}
+		var headers map[string]string
+		action := regexp.MustCompile(`hx-put="([^"]+)"`).FindStringSubmatch(part)
+		hm := regexp.MustCompile(`hx-headers="([^"]+)"`).FindStringSubmatch(part)
+		if action == nil || hm == nil || json.Unmarshal([]byte(html.UnescapeString(hm[1])), &headers) != nil {
+			t.Fatalf("form %s has no action or headers: %s", elem, part)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.origin+html.UnescapeString(action[1]), strings.NewReader(fields.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", c.origin)
+		req.Header.Set("HX-Request", "true")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		if code, b := c.do(req, elem, ""); code != http.StatusOK {
+			t.Fatalf("%s answered %d:\n%s", elem, code, b)
+		}
+	}
+	submit("sharing-model-request-endpoint-form", "http://127.0.0.1:9/v1")
+	submit("sharing-model-request-switch", "")
+	first := page()
+	out.ConsentOn = strings.Contains(first, `id="providers-consent" data-on="true"`)
+	reach("model requests on")
+
+	added := write(http.MethodPost, "/providers", url.Values{"name": {"llm.openai-chat"}, "id": {"work"},
+		"baseURL": {"http://127.0.0.1:9/v1"}, "models": {"m-1\nm-2"}}, versionOf(first))
+	out.AddOutcome = outcomeOf(added)
+	out.ProviderShown = strings.Contains(added, `id="provider-work"`)
+	reach("provider added")
+
+	saved := write(http.MethodPut, "/providers/work/key", url.Values{"key": {key}, "rev": {secret.RevisionAbsent}}, versionOf(added))
+	out.KeyOutcome = outcomeOf(saved)
+	out.KeyShownSet = strings.Contains(saved, `data-provider="work" data-key="set"`)
+	out.ReloadShowsSet = strings.Contains(page(), `data-provider="work" data-key="set"`)
+	reach("key saved")
+
+	// The credential route describes the key by presence and a masked preview
+	// (which may end in its last characters), never the key itself.
+	_, cred := c.send(http.MethodGet, "/api/credentials/work/api-key", nil, "application/json")
+	out.CredCarriesKey = strings.Contains(string(cred), key)
+	out.CredConfigured = strings.Contains(string(cred), `"configured":true`)
+
+	// The settings layers hold the reference; no file of the home holds the key.
+	out.Ref = "secret://work/api-key"
+	out.RefHolders, out.PlaintextFiles = []string{}, []string{}
+	out.HolderHasRoute = true
+	err = filepath.WalkDir(dshHome, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil // a locked database file; the store files are read below
+		}
+		rel, _ := filepath.Rel(dshHome, p)
+		if strings.Contains(string(b), key) {
+			out.PlaintextFiles = append(out.PlaintextFiles, filepath.ToSlash(rel))
+		}
+		if strings.HasSuffix(p, ".yml") && strings.Contains(string(b), out.Ref) {
+			out.RefHolders = append(out.RefHolders, filepath.ToSlash(rel))
+			out.HolderHasRoute = out.HolderHasRoute && strings.Contains(string(b), "name: llm.openai-chat")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := home.New(dshHome).Secrets()
+	raw, err := os.ReadFile(filepath.Join(secrets, file.StoreFileName))
+	out.StoreExists = err == nil
+	out.StoreHoldsKey = strings.Contains(string(raw), key)
+	_, err = os.Stat(filepath.Join(secrets, file.KeyFileName))
+	out.StoreKeyFile = err == nil
+	items, _ := filepath.Glob(filepath.Join(ring, "*"))
+	out.RingItems = len(items)
+	reach("home read")
+
+	// The key round-trips through the wrapper over the same fake keychain item.
+	r, err := secret.Parse(out.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := secret.NewStore(file.New(secrets, file.Options{Keys: keychain.Key(providerRing{ring}, secrets)}))
+	v, _, err := store.Resolve(ctx, r)
+	if err != nil {
+		out.ResolveErr = err.Error()
+	} else {
+		out.Resolved = v.Reveal() == key
+	}
+	reach("resolved")
+
+	out.Answers = len(answers)
+	for _, a := range append(answers, html.UnescapeString(strings.Join(answers, "\n"))) {
+		if strings.Contains(a, key) || strings.Contains(a, key[len(key)-4:]) {
+			out.AnswersCarryKey = true
+		}
+	}
+	out.Finished = true
+}
