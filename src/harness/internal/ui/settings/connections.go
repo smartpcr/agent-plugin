@@ -48,7 +48,10 @@ type webKind struct {
 	// Detail say why none is usable.
 	Auto, Reason, Detail string
 	// Pinned is the configured provider; "" is automatic.
-	Pinned    string
+	Pinned string
+	// Editable is set when the settings form holds this kind's live provider
+	// field; only then is its provider choice drawn.
+	Editable  bool
 	Providers []webProvider
 }
 
@@ -79,7 +82,7 @@ var connectionsView = ui.Register[connectionsData]("settings.connections", templ
 		`<p id="web-{{.Kind}}-auto">{{t "settings.connections.web.auto"}} {{if .Auto}}<code>{{.Auto}}</code>{{else}}<code>{{.Reason}}</code> {{.Detail}}{{end}}</p>`+
 		`<ul role="list">{{range .Providers}}<li id="web-{{$k.Kind}}-{{.ID}}" data-provider="{{.ID}}" data-usable="{{if .Usable}}true{{else}}false{{end}}"><code>{{.ID}}</code>{{if .Label}} {{.Label}}{{end}}`+
 		`{{if not .Usable}} · <code>{{.Reason}}</code> {{.Detail}}{{end}}</li>{{else}}<li>{{t "settings.connections.web.none"}}</li>{{end}}</ul>`+
-		`{{if $.Revision}}<form class="settings-field" id="web-{{.Kind}}-form" hx-put="/settings/connections" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
+		`{{if and $.Revision .Editable}}<form class="settings-field" id="web-{{.Kind}}-form" hx-put="/settings/connections" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
 		`<input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="revision" value="{{$.Revision}}"><input type="hidden" name="kind" value="{{.Kind}}">`+
 		`<label for="web-{{.Kind}}-provider">{{t "settings.connections.web.provider"}}</label> <select id="web-{{.Kind}}-provider" name="provider">`+
 		`<option value=""{{if not .Pinned}} selected{{end}}>{{t "settings.connections.web.automatic"}}</option>`+
@@ -97,7 +100,7 @@ func ConnectionCards(ctx context.Context, env ui.Req, d Deps) (ui.SafeHTML, erro
 
 func (d Deps) connections(ctx context.Context, env ui.Req) connectionsData {
 	c := connectionsData{ID: ConnectionsRegion, MCPOff: true, WebOff: true, Token: env.FormToken}
-	pinned := map[string]string{}
+	pinned, editable := map[string]string{}, map[string]bool{}
 	if f := d.form(); f != nil {
 		if desc, err := f.Describe(); err == nil {
 			for _, kind := range []connweb.Kind{connweb.KindSearch, connweb.KindFetch} {
@@ -106,6 +109,7 @@ func (d Deps) connections(ctx context.Context, env ui.Req) connectionsData {
 					var s string
 					_ = json.Unmarshal(v, &s)
 					pinned[string(kind)] = s
+					editable[string(kind)] = true
 				}
 			}
 		}
@@ -134,7 +138,7 @@ func (d Deps) connections(ctx context.Context, env ui.Req) connectionsData {
 	}
 	c.WebOff = false
 	for _, kind := range []connweb.Kind{connweb.KindSearch, connweb.KindFetch} {
-		k := webKind{Kind: string(kind), Pinned: pinned[string(kind)]}
+		k := webKind{Kind: string(kind), Pinned: pinned[string(kind)], Editable: editable[string(kind)]}
 		if a := svc.Check(ctx, kind, ""); a.Usable {
 			k.Auto = a.Provider
 		} else {
