@@ -99,10 +99,7 @@
   function connect() {
     clearTimeout(timer);
     if (es) return;
-    if (navigator.onLine === false) {
-      show('offline');
-      return;
-    }
+    if (navigator.onLine === false) return show('offline');
     opened = false;
     const url = streamURL();
     attempt = { href: new URL(url, location.href).href, start: now() };
@@ -111,35 +108,23 @@
     src.onopen = () => {
       if (es === src) {
         opened = true;
-        if (pendingReset) {
-          reset();
-        } else { show('live'); }
+        if (pendingReset) reset(); else show('live');
       }
     };
-    src.onerror = () => {
-      if (es === src) failed();
-    };
+    src.onerror = () => { if (es === src) failed(); };
     for (const name of applied) {
       src.addEventListener(name, (e) => {
         if (es === src) {
           seen(e);
-          if (pendingReset) {
-            held.push([e.data, name, e.lastEventId]);
-          } else { apply(e.data, name === 'shell'); }
+          if (pendingReset) held.push([e.data, name, e.lastEventId]); else apply(e.data, name === 'shell');
         }
       });
     }
     src.addEventListener('reset', (e) => {
-      if (es === src) {
-        seen(e);
-        reset();
-      }
+      if (es === src) { seen(e); reset(); }
     });
     src.addEventListener('park', () => {
-      if (es === src) {
-        close();
-        show('parked');
-      }
+      if (es === src) { close(); show('parked'); }
     });
   }
 
@@ -157,22 +142,14 @@
   // stalled once spent. The EventSource is closed so it never retries itself.
   function failed() {
     close();
-    if (navigator.onLine === false) {
-      show('offline');
-      return;
-    }
-    if (retries >= giveUp) {
-      show('stalled');
-      return;
-    }
+    if (navigator.onLine === false) return show('offline');
+    if (retries >= giveUp) return show('stalled');
     const planned = delays[retries];
     retries++;
     show('reconnecting');
     // An unopened stream is refused unless its timing shows otherwise.
     const status = opened ? 0 : refusal(attempt);
-    if (status < 0) {
-      waiting = { attempt, planned, at: now() };
-    }
+    if (status < 0) waiting = { attempt, planned, at: now() };
     timer = setTimeout(connect, status !== 0 ? Math.max(planned, longest) : planned);
   }
 
@@ -181,7 +158,7 @@
   }
 
   // refused is 1 for a refused (429, 503) stream's timing entry, else 0; with
-  // status 0 (Chromium), an answer that never opened is one.
+  // status 0 (Chromium), any answer.
   function refused(e) {
     if (e.responseStatus) return e.responseStatus === 429 || e.responseStatus === 503 ? 1 : 0;
     return e.responseStart > 0 ? 1 : 0;
@@ -194,8 +171,7 @@
     return entry ? refused(entry) : -1;
   }
 
-  // Timing may report after the error: showing no refusal, it cuts the longest
-  // delay set to the planned one.
+  // Timing reported after the error showing no refusal cuts the delay to plan.
   function observe() {
     if (typeof window.PerformanceObserver !== 'function') return;
     try {
@@ -211,7 +187,7 @@
         }
       }).observe({ type: 'resource' });
     } catch (e) {
-      // no resource timing: a stream that never opened waits the longest delay
+      // no resource timing: an unopened stream waits the longest delay
     }
   }
 
@@ -223,13 +199,20 @@
     const q = e.detail.successful && e.target.dataset.discard;
     if (q) for (const el of document.querySelectorAll(q)) { el.value = dv(el); el.removeAttribute('data-conflict'); }
   });
+  // A swap into a data-drafts region keeps its drafts, as a redraw does.
+  let kept = 0;
+  document.addEventListener('htmx:beforeSwap', (e) => {
+    const t = e.detail.target;
+    kept = e.detail.shouldSwap && t && t.closest('[data-drafts]') ? drafts(t) : 0;
+  });
+  document.addEventListener('htmx:afterSwap', () => { if (kept) kept(); kept = 0; });
 
   // drafts saves unsent edits under root; its result restores one to a replaced
-  // field the server kept (or set to the draft: this tab's save), or one
+  // field (not data-fresh) the server kept or set to the draft, or one
   // data-keep-draft, marked data-conflict while a value it never had is stored.
   function drafts(root) {
     const saved = [];
-    for (const el of root.querySelectorAll('textarea, select, input:not([type]), input[type=text], input[type=search], input[type=number]')) {
+    for (const el of root.querySelectorAll('textarea, select, input:not([type]), input[type=text], input[type=search], input[type=number], input[type=url]')) {
       if (el.value === dv(el)) continue;
       const key = el.id ? '#' + CSS.escape(el.id) : el.name
         ? (el.form && el.form.id ? '#' + CSS.escape(el.form.id) + ' ' : '') + '[name="' + CSS.escape(el.name) + '"]' : '';
@@ -240,7 +223,7 @@
       for (const s of saved) {
         const now = document.querySelector(s.key);
         const d = now && dv(now);
-        if (!now || now === s.el || d !== s.def && d !== s.value && !now.hasAttribute('data-keep-draft')) continue;
+        if (!now || now === s.el || now.hasAttribute('data-fresh') || d !== s.def && d !== s.value && !now.hasAttribute('data-keep-draft')) continue;
         now.toggleAttribute('data-conflict', (s.c || d !== s.def) && d !== s.value);
         now.value = s.value;
         if (s.f) {
@@ -277,11 +260,7 @@
     pendingReset = true;
     show('reset');
     const main = document.getElementById('main');
-    if (!main) {
-      pendingReset = false;
-      show('live');
-      return;
-    }
+    if (!main) { pendingReset = false; return show('live'); }
     fetch(location.pathname + location.search, {
       headers: { 'HX-Request': 'true', 'X-Dsh-Tab': tab }, credentials: 'same-origin', cache: 'no-store',
       signal: ctl ? ctl.signal : undefined
@@ -329,44 +308,22 @@
       });
   }
 
-  if (retry) {
-    retry.addEventListener('click', () => {
-      if (state === 'stalled') {
-        show('reconnecting');
-        connect();
-      }
-    });
-  }
+  if (retry) retry.addEventListener('click', () => { if (state === 'stalled') { show('reconnecting'); connect(); } });
   window.addEventListener('focus', () => {
-    if (state === 'parked') {
-      retries = 0;
-      show('reconnecting');
-      connect();
-    }
+    if (state === 'parked') { retries = 0; show('reconnecting'); connect(); }
   });
   window.addEventListener('offline', () => {
-    if (state !== 'stalled' && state !== 'parked' && state !== 'stopped') {
-      close();
-      show('offline');
-    }
+    if (state !== 'stalled' && state !== 'parked' && state !== 'stopped') { close(); show('offline'); }
   });
   window.addEventListener('online', () => {
-    if (state === 'offline') {
-      retries = 0;
-      show('reconnecting');
-      connect();
-    }
+    if (state === 'offline') { retries = 0; show('reconnecting'); connect(); }
   });
   window.addEventListener('pagehide', () => {
     close();
     show('stopped');
   });
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted && state === 'stopped') {
-      retries = 0;
-      show('connecting');
-      connect();
-    }
+    if (e.persisted && state === 'stopped') { retries = 0; show('connecting'); connect(); }
   });
 
   observe();

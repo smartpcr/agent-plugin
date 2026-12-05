@@ -392,6 +392,8 @@
   "settings.sharing.read-only": "此处没有切换此类型的设置。",
   "settings.sharing.destination": "发送到",
   "settings.sharing.destination.none": "未配置目标地址。",
+  "settings.sharing.endpoint": "目标地址",
+  "settings.sharing.endpoint.save": "保存目标地址",
   "settings.sharing.destination.origins": "仅发送到你选择加入的来源：",
   "settings.sharing.destination.no-origin": "仅发送到你选择加入的来源；目前未选择任何来源。",
   "settings.sharing.state.on": "已开启",

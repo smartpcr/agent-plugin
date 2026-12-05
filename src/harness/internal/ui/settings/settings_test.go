@@ -656,10 +656,11 @@ func TestLiveLinksToSharing(t *testing.T) {
 	}
 }
 
-// switchFields are the fields and headers the switch elem posts, read from h.
+// switchFields are the fields and headers the form elem (a switch or a field)
+// posts, read from h.
 func switchFields(t *testing.T, h, elem string) (url.Values, map[string]string) {
 	t.Helper()
-	start := strings.Index(h, `<form class="settings-switch" id="`+elem+`"`)
+	start := strings.Index(h, ` id="`+elem+`" hx-put="`)
 	if start < 0 {
 		t.Fatalf("no switch %s:\n%s", elem, h)
 	}
@@ -707,17 +708,21 @@ func TestSharingSwitchesWriteTheGateSettings(t *testing.T) {
 		}
 		return sharing.New(cfg, nil)
 	}
-	flip := func(elem string) {
+	post := func(elem, value string) {
 		t.Helper()
 		h, err := settings.SharingCards(ui.Req{Lang: "en", FormToken: owner.FormToken()}, gate(), mustDescribe(t, f))
 		if err != nil {
 			t.Fatal(err)
 		}
 		fields, header := switchFields(t, h.String(), elem)
+		if value != "" {
+			fields.Set("value", value)
+		}
 		if code, b := send(t, srv, http.MethodPut, "/api/settings/user", fields, header); code != http.StatusOK {
 			t.Fatalf("%s = %d %s", elem, code, b)
 		}
 	}
+	flip := func(elem string) { t.Helper(); post(elem, "") }
 	flip("sharing-feedback-switch")
 	for _, st := range gate().Senders() {
 		if (st.Kind == sharing.Feedback) != (st.Reason != sharing.ReasonDisabled) && !sharing.PerOrigin(st.Kind) {
@@ -732,6 +737,28 @@ func TestSharingSwitchesWriteTheGateSettings(t *testing.T) {
 	flip("sharing-feedback-switch")
 	if off, _ := gate().Off(); off || gate().Senders()[slices.IndexFunc(gate().Senders(), func(s sharing.Status) bool { return s.Kind == sharing.Feedback })].Reason != sharing.ReasonDisabled {
 		t.Errorf("turning both back did not restore off-switch off and feedback disabled")
+	}
+
+	// On a home with no endpoint, model requests switched on have nowhere to go;
+	// the row's endpoint field sets one, and they are on (the providers page's
+	// precondition, DH-D-UISET-4).
+	modelRequests := func() sharing.Status {
+		return gate().Senders()[slices.IndexFunc(gate().Senders(), func(s sharing.Status) bool { return s.Kind == sharing.ModelRequest })]
+	}
+	flip("sharing-model-request-switch")
+	if st := modelRequests(); st.State != sharing.StateUnavailable {
+		t.Errorf("model requests switched on with no endpoint are %s, want unavailable", st.State)
+	}
+	post("sharing-model-request-endpoint-form", "https://gw.example/v1")
+	if st := modelRequests(); st.State != sharing.StateOn || st.Endpoint != "https://gw.example/v1" {
+		t.Errorf("after the endpoint field, model requests are %s to %q", st.State, st.Endpoint)
+	}
+	h, err := settings.SharingCards(ui.Req{Lang: "en"}, gate(), mustDescribe(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.String(), `<input type="url" id="sharing-model-request-endpoint" name="value" value="https://gw.example/v1"`) {
+		t.Errorf("the endpoint field does not show the stored endpoint:\n%s", h)
 	}
 }
 

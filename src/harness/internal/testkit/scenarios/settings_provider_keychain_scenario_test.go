@@ -5,6 +5,7 @@ package scenarios
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"html"
 	"io/fs"
@@ -48,18 +49,20 @@ func (r providerRing) Set(string, string, string) error { return errors.New("rea
 func (r providerRing) Delete(string, string) error      { return errors.New("read only") }
 
 var (
-	providerVersion = regexp.MustCompile(`id="settings-providers" data-version="([^"]+)"`)
+	providerVersion = regexp.MustCompile(`id="settings-providers"[^>]* data-version="([^"]+)"`)
 	providerOutcome = regexp.MustCompile(`data-outcome="([a-z]+)"`)
+	formField       = regexp.MustCompile(`name="([^"]+)" value="([^"]*)"`)
 )
 
 // TestSettingsProviderKeyThroughTheKeychain is the provider half of Stage 8.7
 // (DH-D-UISET-4, C155 over C136; implementation-plan.md 43.4).
 //
 // Given dsh web, built with the testhook tag from this checkout, on a scratch
-// home whose secret store keeps its data key in a fake keychain directory, and
-// model requests opted in,
-// When the signed-in owner adds a provider and saves its key through the
-// settings page's provider routes,
+// fresh home whose secret store keeps its data key in a fake keychain
+// directory, with no sharing configured,
+// When the signed-in owner sets the model-request endpoint and switches model
+// requests on with the Data sharing section's own forms, then adds a provider
+// and saves its key through the settings page's provider routes,
 // Then the settings layer holds the route with only the key's secret
 // reference, no file of the home holds the key, the store's data key is the
 // one keychain item, the key resolves back through the secret wrapper over
@@ -76,8 +79,7 @@ func TestSettingsProviderKeyThroughTheKeychain(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	dshHome, ring := filepath.Join(root, "home"), filepath.Join(root, "ring")
-	layer := s19NoOpen + "- id: secrets\n  merge:\n    backend: keychain\n" +
-		"- id: sharing\n  merge:\n    kinds:\n      model-request:\n        enabled: true\n        endpoint: http://127.0.0.1:9/v1\n"
+	layer := s19NoOpen + "- id: secrets\n  merge:\n    backend: keychain\n"
 	h := startDshOnTerminal(t, []string{"DSH_HOME=" + dshHome, keychain.TestHookEnv + "=" + ring}, dshBinary(t, "testhook"),
 		"--home", dshHome, "--layer", writeLayer(t, layer), "web")
 	t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
@@ -125,6 +127,51 @@ func TestSettingsProviderKeyThroughTheKeychain(t *testing.T) {
 		}
 		return ""
 	}
+
+	// Fresh home: model requests are off, so the page's add button is disabled; the
+	// sharing section's endpoint field and switch, posted as they post, turn
+	// them on (DH-D-UISET-3/4).
+	if body := page(); !strings.Contains(body, `id="providers-consent" data-on="false"`) || !strings.Contains(body, `id="provider-add-save" disabled`) {
+		t.Fatalf("a fresh home shows model requests on or lets a provider be added:\n%s", body)
+	}
+	submit := func(elem, value string) {
+		t.Helper()
+		code, body := c.send(http.MethodGet, "/settings?section=sharing", nil, "text/html")
+		start := strings.Index(string(body), ` id="`+elem+`" hx-put="`)
+		if code != http.StatusOK || start < 0 {
+			t.Fatalf("the sharing section (%d) has no form %s:\n%s", code, elem, body)
+		}
+		part := string(body[start:])
+		part = part[:strings.Index(part, "</form>")]
+		fields := url.Values{}
+		for _, m := range formField.FindAllStringSubmatch(part, -1) {
+			fields.Set(m[1], html.UnescapeString(m[2]))
+		}
+		if value != "" {
+			fields.Set("value", value)
+		}
+		var headers map[string]string
+		action := regexp.MustCompile(`hx-put="([^"]+)"`).FindStringSubmatch(part)
+		hm := regexp.MustCompile(`hx-headers="([^"]+)"`).FindStringSubmatch(part)
+		if action == nil || hm == nil || json.Unmarshal([]byte(html.UnescapeString(hm[1])), &headers) != nil {
+			t.Fatalf("form %s has no action or headers: %s", elem, part)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.origin+html.UnescapeString(action[1]), strings.NewReader(fields.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", c.origin)
+		req.Header.Set("HX-Request", "true")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		if code, b := c.do(req, elem, ""); code != http.StatusOK {
+			t.Fatalf("%s answered %d:\n%s", elem, code, b)
+		}
+	}
+	submit("sharing-model-request-endpoint-form", "http://127.0.0.1:9/v1")
+	submit("sharing-model-request-switch", "")
 
 	first := page()
 	if !strings.Contains(first, `id="providers-consent" data-on="true"`) {

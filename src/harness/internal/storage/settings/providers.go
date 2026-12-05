@@ -77,9 +77,10 @@ func (s *Service) Providers() []Provider {
 }
 
 // AddProvider inserts a keyed route of protocol name with tree id id into the
-// writable layer, made against revision: its base URL, its models and, as its
-// key, only the reference KeyRef(id). The key itself is stored apart, through
-// the secret store; this writes no secret.
+// writable layer, made against revision: its base URL, its models, id as its
+// route id (so two routes of one protocol do not collide) and, as its key, only
+// the reference KeyRef(id). The key itself is stored apart, through the secret
+// store; this writes no secret.
 func (s *Service) AddProvider(ctx context.Context, revision, name, id, baseURL string, models []string) Result {
 	if !slices.Contains(ProviderNames, name) {
 		return refuse(id, "not a provider protocol: "+name)
@@ -96,7 +97,7 @@ func (s *Service) AddProvider(ctx context.Context, revision, name, id, baseURL s
 	if bad := checkModels(id, models); bad != nil {
 		return *bad
 	}
-	cfg, err := json.Marshal(map[string]any{"baseURL": baseURL, "key": KeyRef(id), "models": models})
+	cfg, err := json.Marshal(map[string]any{"route": id, "baseURL": baseURL, "key": KeyRef(id), "models": models})
 	if err != nil {
 		return refuse(id, err.Error())
 	}

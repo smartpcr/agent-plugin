@@ -190,7 +190,12 @@ var views = template.Must(ui.Template("settings").Parse(
 		`<p class="settings-help">{{.About}}</p>` +
 		`<p class="settings-destination" id="sharing-{{.Kind}}-destination">{{if .PerOrigin}}{{if .Origins}}{{t "settings.sharing.destination.origins"}}{{range .Origins}} <code>{{.}}</code>{{end}}` +
 		`{{else}}{{t "settings.sharing.destination.no-origin"}}{{end}}{{else if .Endpoint}}{{t "settings.sharing.destination"}} <code>{{.Endpoint}}</code>` +
-		`{{else}}{{t "settings.sharing.destination.none"}}{{end}}</p>{{template "settings.switch" .Switch}}</li>{{end}}</ul></section>` +
+		`{{else}}{{t "settings.sharing.destination.none"}}{{end}}</p>` +
+		`{{with .EndpointField}}<form class="settings-field" id="{{.Elem}}-form" hx-put="{{.Action}}" hx-headers="{{.Headers}}" hx-swap="none" data-path="{{.Path}}">` +
+		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="id" value="{{.Entry}}"><input type="hidden" name="path" value="{{.Path}}"><input type="hidden" name="as" value="text">` +
+		`<label for="{{.Elem}}">{{t "settings.sharing.endpoint"}}</label> <input type="url" id="{{.Elem}}" name="value" value="{{.Value}}" spellcheck="false" data-keep-draft>` +
+		`<button type="submit" class="k-button" data-size="sm" id="{{.Elem}}-save">{{t "settings.sharing.endpoint.save"}}</button></form>{{end}}` +
+		`{{template "settings.switch" .Switch}}</li>{{end}}</ul></section>` +
 		`<section class="settings-card" id="sharing-unswitched" aria-labelledby="sharing-unswitched-title"><h2 id="sharing-unswitched-title">{{t "settings.sharing.unswitched"}}</h2><ul>` +
 		`<li id="sharing-unswitched-model">{{t "settings.sharing.unswitched.model"}}</li><li id="sharing-unswitched-update">{{t "settings.sharing.unswitched.update"}}</li>` +
 		`<li id="sharing-unswitched-share">{{t "settings.sharing.unswitched.share"}}</li><li id="sharing-unswitched-code-host">{{t "settings.sharing.unswitched.code-host"}}</li></ul></section>` +
@@ -266,6 +271,8 @@ const (
 type switchData struct {
 	Elem, Action, Headers, Token, Entry, Path string
 	On, Editable, Disabled                    bool
+	// Value is a text field's stored value.
+	Value string
 }
 
 type senderRow struct {
@@ -277,6 +284,9 @@ type senderRow struct {
 	Endpoint  string
 	PerOrigin bool
 	Origins   []string
+	// EndpointField sets the endpoint of a kind that sends to one, when its
+	// address is a live field of the writable layer; nil otherwise.
+	EndpointField *switchData
 }
 
 type sharingData struct {
@@ -334,6 +344,12 @@ func sharingModel(env ui.Req, g *sharing.Gate, f *form.Form) sharingData {
 		row.Switch.Entry, row.Switch.Path, v, row.Switch.Editable = address(f, st.Setting)
 		// A per-origin kind is on until its setting turns it off.
 		row.Switch.On = string(v) == "true" || v == nil && sharing.PerOrigin(st.Kind)
+		if ep := sw; !row.PerOrigin {
+			ep.Elem = "sharing-" + string(st.Kind) + "-endpoint"
+			if ep.Entry, ep.Path, _, ep.Editable = address(f, st.EndpointSetting); ep.Editable {
+				ep.Value, row.EndpointField = st.Endpoint, &ep
+			}
+		}
 		d.Rows = append(d.Rows, row)
 	}
 	return d

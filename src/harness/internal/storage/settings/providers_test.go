@@ -15,6 +15,7 @@ import (
 )
 
 type keyedConfig struct {
+	Route   string   `json:"route,omitempty"`
 	BaseURL string   `json:"baseURL,omitempty"`
 	Key     string   `json:"key,omitempty"`
 	Models  []string `json:"models"`
@@ -70,8 +71,8 @@ func TestProviderAddEditRemove(t *testing.T) {
 		t.Fatalf("add = %+v", res)
 	}
 	text := read(t, f.profile)
-	if !strings.Contains(text, "secret://work/api-key") || !strings.Contains(text, "name: llm.openai-chat") {
-		t.Errorf("writable layer = %q, want an insert holding the key reference", text)
+	if !strings.Contains(text, "secret://work/api-key") || !strings.Contains(text, "name: llm.openai-chat") || !strings.Contains(text, "route: work") {
+		t.Errorf("writable layer = %q, want an insert holding the key reference and its route id", text)
 	}
 	p, ok := provider(t, f, "work")
 	if !ok || !p.Editable || p.Key != settings.KeyRef("work") || p.BaseURL != "https://gw.example/v1" || len(p.Models) != 2 {

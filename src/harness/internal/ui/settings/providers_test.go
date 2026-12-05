@@ -28,6 +28,7 @@ import (
 )
 
 type keyedConfig struct {
+	Route   string   `json:"route,omitempty"`
 	BaseURL string   `json:"baseURL,omitempty"`
 	Key     string   `json:"key,omitempty"`
 	Models  []string `json:"models"`
@@ -41,6 +42,7 @@ type providerEnv struct {
 	page    func() string
 	cards   func(lang string) string
 	send    func(method, target string, fields map[string]string) string
+	raw     func(method, target string, fields map[string]string) (int, string)
 }
 
 // newProviders serves the providers section over keyed probe components: the
@@ -95,14 +97,18 @@ func newProviders(t *testing.T) *providerEnv {
 		}
 		return body
 	}
-	e.send = func(method, target string, fields map[string]string) string {
+	e.raw = func(method, target string, fields map[string]string) (int, string) {
 		t.Helper()
 		v := map[string][]string{}
 		for k, f := range fields {
 			v[k] = []string{f}
 		}
 		hdr := map[string]string{"If-Match": mustDescribe(t, e.form).Revision, web.HeaderToken: owner.FormToken()}
-		code, body := send(t, srv, method, target, v, hdr)
+		return send(t, srv, method, target, v, hdr)
+	}
+	e.send = func(method, target string, fields map[string]string) string {
+		t.Helper()
+		code, body := e.raw(method, target, fields)
 		if code != http.StatusOK {
 			t.Fatalf("%s %s = %d:\n%s", method, target, code, body)
 		}
@@ -208,8 +214,22 @@ func TestProvidersAddKeyModelsRemove(t *testing.T) {
 	if outcome(b) != "failed" || strings.Contains(keyRE.FindString(b), "value=") {
 		t.Errorf("a stale key was not refused with an empty input:\n%s", b)
 	}
-	if b := keep(e.send(http.MethodPut, "/providers/work/key", map[string]string{"key": " "})); outcome(b) != "failed" {
+	info, err := e.secrets.Describe(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := keep(e.send(http.MethodPut, "/providers/work/key", map[string]string{"key": " ", "rev": info.Revision})); outcome(b) != "failed" {
 		t.Errorf("an empty key was not refused:\n%s", b)
+	}
+	// A key write naming no revision is refused before any write: it cannot
+	// replace the stored key unseen.
+	for _, fields := range []map[string]string{{"key": known + "-3"}, {"key": known + "-3", "rev": " "}} {
+		if code, b := e.raw(http.MethodPut, "/providers/work/key", fields); code != http.StatusPreconditionFailed {
+			t.Errorf("a key write without a revision = %d:\n%s", code, b)
+		}
+	}
+	if v, _, err := e.secrets.Resolve(ctx, ref); err != nil || v.Reveal() != known {
+		t.Errorf("a key write without a revision replaced the stored key: %v", err)
 	}
 
 	if b := keep(e.send(http.MethodPut, "/providers/work/models", map[string]string{"models": "m-3, m-4"})); outcome(b) != "saved" || !strings.Contains(b, "m-3\nm-4</textarea>") {

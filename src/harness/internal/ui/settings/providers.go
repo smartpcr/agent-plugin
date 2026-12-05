@@ -55,12 +55,16 @@ type providersData struct {
 	// Outcome is the answer of the write that drew the section: "saved",
 	// "failed" or "stale"; Problem says why a write failed.
 	Outcome, Problem string
-	// Add re-fills the add form after a refused add.
-	Add struct{ Name, ID, BaseURL, Models string }
+	// Add re-fills the add form after a refused add; Fresh, after an applied
+	// one, marks its fields so the page keeps no draft of them.
+	Add struct {
+		Name, ID, BaseURL, Models string
+		Fresh                     bool
+	}
 }
 
 var providersView = ui.Register[providersData]("settings.providers", template.Must(views.Parse(
-	`{{define "settings.providers"}}<div class="settings-providers" id="{{.ID}}"{{if .Version}} data-version="{{.Version}}"{{end}}{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>`+
+	`{{define "settings.providers"}}<div class="settings-providers" id="{{.ID}}" data-drafts{{if .Version}} data-version="{{.Version}}"{{end}}{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>`+
 		`{{if .Off}}<p class="settings-none">{{t "settings.providers.off"}}</p>{{else}}`+
 		`{{if eq .Outcome "saved"}}<p class="settings-note" id="providers-outcome" role="status">{{t "settings.providers.saved"}}</p>`+
 		`{{else if eq .Outcome "stale"}}<p class="settings-note" id="providers-outcome" role="alert">{{t "settings.providers.stale"}}</p>`+
@@ -88,10 +92,10 @@ var providersView = ui.Register[providersData]("settings.providers", template.Mu
 		`<section class="settings-card" id="provider-add" aria-labelledby="provider-add-title"><h2 id="provider-add-title">{{t "settings.providers.add"}}</h2>`+
 		`<form class="settings-field" id="provider-add-form" hx-post="/providers" hx-headers="{{.Headers}}" hx-target="#{{.ID}}" hx-swap="outerHTML">`+
 		`<input type="hidden" name="_token" value="{{.Token}}">`+
-		`<label for="provider-add-name">{{t "settings.providers.protocol"}}</label> <select id="provider-add-name" name="name">{{range .Protocols}}<option value="{{.}}"{{if eq . $.Add.Name}} selected{{end}}>{{.}}</option>{{end}}</select>`+
-		`<label for="provider-add-id">{{t "settings.providers.id"}}</label> <input type="text" id="provider-add-id" name="id" value="{{.Add.ID}}" spellcheck="false" required>`+
-		`<label for="provider-add-base-url">{{t "settings.providers.base-url"}}</label> <input type="url" id="provider-add-base-url" name="baseURL" value="{{.Add.BaseURL}}" spellcheck="false">`+
-		`<label for="provider-add-models">{{t "settings.providers.models"}}</label> <textarea id="provider-add-models" name="models" rows="3" spellcheck="false">{{.Add.Models}}</textarea>`+
+		`<label for="provider-add-name">{{t "settings.providers.protocol"}}</label> <select id="provider-add-name" name="name"{{if .Add.Fresh}} data-fresh{{end}}>{{range .Protocols}}<option value="{{.}}"{{if eq . $.Add.Name}} selected{{end}}>{{.}}</option>{{end}}</select>`+
+		`<label for="provider-add-id">{{t "settings.providers.id"}}</label> <input type="text" id="provider-add-id" name="id" value="{{.Add.ID}}" spellcheck="false" required{{if .Add.Fresh}} data-fresh{{end}}>`+
+		`<label for="provider-add-base-url">{{t "settings.providers.base-url"}}</label> <input type="url" id="provider-add-base-url" name="baseURL" value="{{.Add.BaseURL}}" spellcheck="false"{{if .Add.Fresh}} data-fresh{{end}}>`+
+		`<label for="provider-add-models">{{t "settings.providers.models"}}</label> <textarea id="provider-add-models" name="models" rows="3" spellcheck="false"{{if .Add.Fresh}} data-fresh{{end}}>{{.Add.Models}}</textarea>`+
 		`<p class="settings-help" id="provider-add-help">{{t "settings.providers.add.help"}}</p>`+
 		`<button type="submit" class="k-button" data-size="sm" id="provider-add-save"{{if not .ConsentOn}} disabled{{end}}>{{t "settings.providers.add.save"}}</button></form></section>`+
 		`{{end}}</div>{{end}}`)))
@@ -259,6 +263,9 @@ func (d Deps) addProvider(rq *web.Request) web.Response {
 		return bad
 	}
 	res := svc.AddProvider(rq.Context(), rev, v.Name, v.ID, strings.TrimSpace(v.BaseURL), splitModels(v.Models))
+	if res.Status == form.Applied {
+		return d.answer(rq, "saved", "", func(p *providersData) { p.Add.Fresh = true })
+	}
 	return d.result(rq, res, refill)
 }
 
@@ -278,12 +285,17 @@ func (d Deps) setModels(rq *web.Request) web.Response {
 	return d.result(rq, svc.SetModels(rq.Context(), rev, rq.Param(providerParam), splitModels(v.Models)), nil)
 }
 
-// setKey stores the key of a provider under the reference its route names; the
-// value is never echoed, and a refused key leaves the input empty.
+// setKey stores the key of a provider under the reference its route names,
+// made against the key's revision the form was drawn with: a write naming no
+// revision is refused, so no key is replaced unseen. The value is never echoed,
+// and a refused key leaves the input empty.
 func (d Deps) setKey(rq *web.Request) web.Response {
 	v, bad := web.FormAs[*providerKeyForm](rq)
 	if bad != nil {
 		return bad
+	}
+	if strings.TrimSpace(v.Rev) == secret.AnyRevision {
+		return &web.Problem{Status: http.StatusPreconditionFailed, Detail: "a key write names the key's revision it was made against in rev"}
 	}
 	key := strings.TrimSpace(v.Key)
 	if key == "" {
@@ -293,7 +305,7 @@ func (d Deps) setKey(rq *web.Request) web.Response {
 	if problem != "" {
 		return d.answer(rq, "failed", problem, nil)
 	}
-	if _, err := d.secrets().Set(rq.Context(), ref, secret.NewValue(key), v.Rev); err != nil {
+	if _, err := d.secrets().Set(rq.Context(), ref, secret.NewValue(key), strings.TrimSpace(v.Rev)); err != nil {
 		return d.answer(rq, "failed", secretProblem(err), nil)
 	}
 	return d.answer(rq, "saved", "", nil)
