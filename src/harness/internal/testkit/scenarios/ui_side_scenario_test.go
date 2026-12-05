@@ -303,13 +303,6 @@ func sideAct(t *testing.T, b *scenario.Browser, sid, form, title string) {
 	sideEval[bool](t, b, id+`.requestSubmit(), true`)
 }
 
-// sideFetch sends method to url from tab b with its form token and resolves to
-// the status.
-func sideFetch(t *testing.T, b *scenario.Browser, method, url string) int {
-	t.Helper()
-	return sideEval[int](t, b, fmt.Sprintf(`fetch(%s, { method: %s, headers: { 'X-DSH-Token': `+chromiumToken+`, 'Accept': 'application/json' } }).then((r) => r.status)`, jsString(url), jsString(method)))
-}
-
 // TestTwoTabsAndAProcessKeepOneSessionList is the DH-E-UISIDE-1 scenario
 // (docs/harness/areas/ui-sidebar-workspace.md): two browser tabs and a second
 // process keep one session list, across a host restart.

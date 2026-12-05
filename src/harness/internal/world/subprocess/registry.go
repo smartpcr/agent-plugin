@@ -100,16 +100,6 @@ func (r *Registry) Adopt() (release func()) {
 	}
 }
 
-// adopt adds p to every adopting registry.
-func adopt(p *Process) {
-	adopters.Lock()
-	regs := slices.Clone(adopters.regs)
-	adopters.Unlock()
-	for _, r := range regs {
-		r.Add(p)
-	}
-}
-
 // StopAll stops every registered tree with the grace given, in parallel, and
 // returns the joined failures. Each tree is removed once it is gone. With no grace
 // every tree is killed first, even one whose StopTree another caller is running.
