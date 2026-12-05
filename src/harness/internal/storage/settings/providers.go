@@ -136,29 +136,41 @@ func (s *Service) AddFirstProvider(ctx context.Context, revision, name, id, base
 		return *bad
 	}
 	ops := []loader.Op{op}
-	if conv, ok := s.routelessConversation(); ok {
-		route, _ := json.Marshal(id)
-		list, _ := json.Marshal(models)
-		for _, f := range []struct {
-			path  string
-			value json.RawMessage
-		}{{"config.route", route}, {"config.models", list}} {
-			m, err := mergeOp(conv, f.path, f.value)
-			if err != nil {
-				return refuse(id, err.Error())
-			}
-			ops = append(ops, m)
+	if conv, route, ok := s.conversation(); ok && route == "" {
+		follow, err := pointConversation(conv, id, models)
+		if err != nil {
+			return refuse(id, err.Error())
 		}
+		ops = append(ops, follow...)
 	}
 	return s.edit(ctx, config.Edit{Revision: revision, Ops: ops})
 }
 
-// routelessConversation is the id of the running ConversationEntry, ok when
-// there is one and it names no route.
-func (s *Service) routelessConversation() (string, bool) {
+// pointConversation is the merge of route and models onto the conversation
+// entry conv.
+func pointConversation(conv, route string, models []string) ([]loader.Op, error) {
+	r, _ := json.Marshal(route)
+	list, _ := json.Marshal(models)
+	ops := make([]loader.Op, 0, 2)
+	for _, f := range []struct {
+		path  string
+		value json.RawMessage
+	}{{"config.route", r}, {"config.models", list}} {
+		m, err := mergeOp(conv, f.path, f.value)
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, m)
+	}
+	return ops, nil
+}
+
+// conversation is the id and route of the running ConversationEntry, ok when
+// there is one and its config reads.
+func (s *Service) conversation() (id, route string, ok bool) {
 	snap := s.config.Current()
 	if snap == nil || snap.Report == nil {
-		return "", false
+		return "", "", false
 	}
 	for _, pe := range snap.Report.Entries() {
 		if pe.Group || pe.ID == "" || pe.Name != ConversationEntry {
@@ -166,17 +178,17 @@ func (s *Service) routelessConversation() (string, bool) {
 		}
 		raw, ok := s.config.Effective(pe.ID)
 		if !ok {
-			return "", false
+			return "", "", false
 		}
 		var cfg struct {
 			Route string `json:"route"`
 		}
 		if len(raw) > 0 && json.Unmarshal(raw, &cfg) != nil {
-			return "", false
+			return "", "", false
 		}
-		return pe.ID, cfg.Route == ""
+		return pe.ID, cfg.Route, true
 	}
-	return "", false
+	return "", "", false
 }
 
 // providerOp is the insert of a keyed route AddProvider writes, or why not.
@@ -243,7 +255,9 @@ func (s *Service) routeTaken(id string) string {
 	return ""
 }
 
-// SetModels replaces the models of the provider id the writable layer inserted.
+// SetModels replaces the models of the provider id the writable layer inserted,
+// and, in the same edit, the conversation's when it runs on id's route, so its
+// default model stays one the route serves.
 func (s *Service) SetModels(ctx context.Context, revision, id string, models []string) Result {
 	if bad := s.ownProvider(id); bad != nil {
 		return *bad
@@ -259,16 +273,44 @@ func (s *Service) SetModels(ctx context.Context, revision, id string, models []s
 	if err != nil {
 		return refuse(id, err.Error())
 	}
-	return s.edit(ctx, config.Edit{Revision: revision, Ops: []loader.Op{op}})
+	ops := []loader.Op{op}
+	if conv, route, ok := s.conversation(); ok && route != "" && route == s.routeOf(id) {
+		follow, err := pointConversation(conv, route, models)
+		if err != nil {
+			return refuse(id, err.Error())
+		}
+		ops = append(ops, follow...)
+	}
+	return s.edit(ctx, config.Edit{Revision: revision, Ops: ops})
 }
 
-// RemoveProvider removes the provider id the writable layer inserted. Its key
-// stays in the secret store; deleting it is the caller's separate step.
+// RemoveProvider removes the provider id the writable layer inserted and, in the
+// same edit, takes the conversation off id's route when it runs on it, so no
+// default names a route that is gone. Its key stays in the secret store;
+// deleting it is the caller's separate step.
 func (s *Service) RemoveProvider(ctx context.Context, revision, id string) Result {
 	if bad := s.ownProvider(id); bad != nil {
 		return *bad
 	}
-	return s.edit(ctx, config.Edit{Revision: revision, Ops: []loader.Op{{Kind: loader.OpRemove, ID: id}}})
+	ops := []loader.Op{{Kind: loader.OpRemove, ID: id}}
+	if conv, route, ok := s.conversation(); ok && route != "" && route == s.routeOf(id) {
+		follow, err := pointConversation(conv, "", nil)
+		if err != nil {
+			return refuse(id, err.Error())
+		}
+		ops = append(ops, follow...)
+	}
+	return s.edit(ctx, config.Edit{Revision: revision, Ops: ops})
+}
+
+// routeOf is the route provider id serves ("" when there is no such provider).
+func (s *Service) routeOf(id string) string {
+	for _, p := range s.Providers() {
+		if p.ID == id {
+			return p.Route
+		}
+	}
+	return ""
 }
 
 // ownProvider refuses an id that is not a provider the writable layer inserted:

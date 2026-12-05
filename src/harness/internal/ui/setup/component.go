@@ -141,7 +141,7 @@ type KeyStore interface {
 // the provider to the writable settings layer, made the conversation's route
 // when it has none (form.Service.AddFirstProvider). When the add is refused the
 // key is removed again, only at the revision this save wrote, so a refused save
-// stores nothing; a removal that fails says the key is still stored.
+// stores nothing; a removal that fails names the key still stored (Refusal.Left).
 func SaveProvider(ctx context.Context, svc *form.Service, store KeyStore, cr Credential) error {
 	id, err := freeID(ctx, svc, store, cr.Provider)
 	if err != nil {
@@ -159,8 +159,7 @@ func SaveProvider(ctx context.Context, svc *form.Service, store KeyStore, cr Cre
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackWithin)
 		defer cancel()
 		if err := store.UnsetIf(c, ref, rev); err != nil {
-			return &Refusal{Why: why + "; the key stored for it could not be removed again (" + secretProblem(err) +
-				"): remove " + ref.String() + " from the secret store"}
+			return &Refusal{Why: why + "; its key could not be removed again: " + secretProblem(err), Left: ref.String()}
 		}
 		return &Refusal{Why: why}
 	}

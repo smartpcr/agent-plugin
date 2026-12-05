@@ -1,5 +1,10 @@
+brand/app.webmanifest	1982de8adaf95156a7a3200ac7398d7603b6e5fe6f874ab65fc49ead1a018dec	622	1	MIT	/assets/1982de8adaf95156-app.webmanifest	dsh: drawn for this project
+brand/apple-touch-icon.png	3209ea55ff3c8389996c3e4f3527d1f3a2c68e76292891f11a59e7b2b36c1108	1210	1	MIT	/assets/3209ea55ff3c8389-apple-touch-icon.png	dsh: drawn for this project
 brand/favicon-dark.svg	7edb73c8f7756e8642894a4c8d41991ee1f08bd819c552ec29a0c2ff6f3fa5c1	260	1	MIT	/assets/7edb73c8f7756e86-favicon-dark.svg	dsh: drawn for this project
 brand/favicon.svg	758d7365aca0dfeb09b14fbe86114b36ffacf1af59a403502bcd50e9ec7d5b3a	260	1	MIT	/assets/758d7365aca0dfeb-favicon.svg	dsh: drawn for this project
+brand/icon-192.png	8c73d9d6c8753b007b6b6e14ad74059ffedb7cce9631a8540074906c401fbd11	1935	1	MIT	/assets/8c73d9d6c8753b00-icon-192.png	dsh: drawn for this project
+brand/icon-512.png	bb581af5e5ee8cda3afd09b88edc53b0e5833c23d230a4e699e384d7630fa40b	6366	1	MIT	/assets/bb581af5e5ee8cda-icon-512.png	dsh: drawn for this project
+brand/icon-maskable-512.png	ebbdc2b9ff7cdfb2c280bbc399a0142667b40ff75cee9385819d6ac64b4bfa8f	3180	1	MIT	/assets/ebbdc2b9ff7cdfb2-icon-maskable-512.png	dsh: drawn for this project
 frame.js	c8bee8ccf043eaf181094cbca13f7cd746761736a60c136b5b130aeedfa52d10	1946	1	MIT	/assets/c8bee8ccf043eaf1-frame.js	dsh
 htmx/htmx.min.js	cd460a9dea4403923c6bbd47fe690ade53df278ea3c230bdaab5914186965ff4	52183	2.0.11	0BSD	/assets/cd460a9dea440392-htmx.min.js	https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz dist/htmx.min.js, allowEval default set to false
 htmx/LICENSE	d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38	642	2.0.11	0BSD	/assets/d3d2456f76414f24-LICENSE	https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz LICENSE

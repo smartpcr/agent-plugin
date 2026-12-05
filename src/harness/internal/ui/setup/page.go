@@ -130,6 +130,10 @@ func (s *Service) save(rq *web.Request) web.Response {
 		return refuse(msg.SetupFailed, "no credential store is running")
 	}
 	if err := s.d.Save(rq.Context(), c); err != nil {
+		if r := (*Refusal)(nil); errors.As(err, &r) && r.Left != "" {
+			s.log("setup: a %s provider was not added (%s) and its key is still stored at %s", c.Provider, r.Why, r.Left)
+			return refuse(msg.SetupKeyLeft, r.Why, r.Left)
+		}
 		s.log("setup: a credential for %s was not stored: %s", c.Provider, safeReason(err))
 		if errors.Is(err, ErrNoConsent) {
 			return refuse(msg.SetupNeedsConsent)

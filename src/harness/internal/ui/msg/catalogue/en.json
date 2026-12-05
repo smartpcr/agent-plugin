@@ -590,6 +590,7 @@
   "setup.unchecked": "Whether a model can be called could not be checked; see the host log.",
   "setup.needs-consent": "Turn model requests on in Data sharing first; nothing was stored.",
   "setup.failed": "The key was not stored: %s.",
+  "setup.key-left": "The provider was not added (%s), but its key is still stored: remove %s from the secret store.",
   "setup.key-empty": "Paste the provider's API key; nothing was stored.",
   "setup.key-env": "That looks like an environment line (NAME=value); paste only the key. Nothing was stored.",
   "setup.model-empty": "Name the model to call; nothing was stored.",

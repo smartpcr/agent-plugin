@@ -1,9 +1,15 @@
 package brand_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"image/png"
 	"io/fs"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -234,5 +240,109 @@ func TestComponentContributes(t *testing.T) {
 	b.Dispose()
 	if page := title("en"); !strings.Contains(page, "<title>T · dsh</title>") {
 		t.Errorf("after unload the title is not dsh:\n%s", page)
+	}
+}
+
+// The web app manifest (DH-D-WEBAPP-4): standalone, with start and scope
+// relative to its own address so they stay inside any path prefix; its icons,
+// the touch icon included, are the sizes their PNG headers state; the head
+// links the manifest and the touch icon; and no embedded script registers a
+// service worker.
+//
+//dsh:test DH-T-WEBAPP-7
+func TestWebAppManifest(t *testing.T) {
+	tree := assets.Files()
+	b, err := fs.ReadFile(tree, assets.WebManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Name, ID, Display string
+		StartURL          string `json:"start_url"`
+		Scope             string
+		Icons             []struct{ Src, Sizes, Type, Purpose string }
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Name != "dsh" || m.Display != "standalone" || m.StartURL != "../" || m.Scope != "../" || m.ID != "../" {
+		t.Errorf("manifest = %+v, want dsh, standalone, start, scope and id ../", m)
+	}
+
+	// The manifest is served under the assets mount; its relative addresses
+	// resolve to the root under it, and under a path prefix to the prefix.
+	for _, prefix := range []string{"", "/dsh"} {
+		base, err := url.Parse("http://h" + prefix + assets.URL(assets.WebManifest))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := base.ResolveReference(&url.URL{Path: m.StartURL}).Path; got != prefix+"/" {
+			t.Errorf("under %q start_url resolves to %s", prefix, got)
+		}
+		for _, ic := range m.Icons {
+			if got := base.ResolveReference(&url.URL{Path: ic.Src}).Path; !strings.HasPrefix(got, prefix+assets.Mount) {
+				t.Errorf("under %q icon %s resolves to %s, outside the mount", prefix, ic.Src, got)
+			}
+		}
+	}
+
+	pngSize := func(p string) int {
+		t.Helper()
+		b, err := fs.ReadFile(tree, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := png.DecodeConfig(bytes.NewReader(b))
+		if err != nil || c.Width != c.Height {
+			t.Fatalf("%s: %+v, %v; want a square PNG", p, c, err)
+		}
+		return c.Width
+	}
+	want := map[string]struct {
+		size    int
+		purpose string
+	}{assets.Icon192: {192, "any"}, assets.Icon512: {512, "any"}, assets.IconMaskable: {512, "maskable"}}
+	if len(m.Icons) != len(want) {
+		t.Errorf("manifest lists %d icons, want %d", len(m.Icons), len(want))
+	}
+	for p, w := range want {
+		i := slices.IndexFunc(m.Icons, func(ic struct{ Src, Sizes, Type, Purpose string }) bool {
+			return assets.Mount+ic.Src == assets.URL(p)
+		})
+		if i < 0 {
+			t.Errorf("manifest does not list %s at %s", p, assets.URL(p))
+			continue
+		}
+		ic := m.Icons[i]
+		if got := pngSize(p); got != w.size || ic.Sizes != fmt.Sprintf("%dx%d", got, got) || ic.Type != "image/png" || ic.Purpose != w.purpose {
+			t.Errorf("%s: %d pixels, manifest says %+v; want %d and %s", p, got, ic, w.size, w.purpose)
+		}
+	}
+	if got := pngSize(assets.TouchIcon); got != 180 {
+		t.Errorf("touch icon is %d pixels, want 180", got)
+	}
+
+	head, err := brand.Head(ui.Req{Lang: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{`<link rel="manifest" href="` + assets.URL(assets.WebManifest) + `">`,
+		`<link rel="apple-touch-icon" href="` + assets.URL(assets.TouchIcon) + `">`} {
+		if !strings.Contains(head.String(), link) {
+			t.Errorf("<head> = %s, want %s", head, link)
+		}
+	}
+
+	for _, r := range assets.Manifest() {
+		if path.Ext(r.Path) != ".js" {
+			continue
+		}
+		b, err := fs.ReadFile(tree, r.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "serviceWorker") {
+			t.Errorf("%s names serviceWorker: the product registers no service worker", r.Path)
+		}
 	}
 }

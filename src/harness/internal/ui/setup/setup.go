@@ -97,8 +97,9 @@ type Credential struct {
 }
 
 // Refusal is a save refused with a reason the person can act on. Its text never
-// carries the key.
-type Refusal struct{ Why string }
+// carries the key. Left is the reference of a key the refused save stored and
+// could not remove again; empty when the save stored nothing.
+type Refusal struct{ Why, Left string }
 
 func (r *Refusal) Error() string { return r.Why }
 

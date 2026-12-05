@@ -593,6 +593,7 @@
   "setup.unchecked": "无法检查是否有可调用的模型；请查看主机日志。",
   "setup.needs-consent": "请先在“数据共享”中开启模型请求；未存储任何内容。",
   "setup.failed": "密钥未存储：%s。",
+  "setup.key-left": "未添加提供方（%s），但其密钥仍已存储：请从密钥存储中删除 %s。",
   "setup.key-empty": "请粘贴提供方的 API 密钥；未存储任何内容。",
   "setup.key-env": "这看起来是环境变量行（NAME=value）；请只粘贴密钥。未存储任何内容。",
   "setup.model-empty": "请填写要调用的模型；未存储任何内容。",

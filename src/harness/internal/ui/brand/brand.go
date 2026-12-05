@@ -124,11 +124,19 @@ var views = template.Must(ui.Template("brand").Parse(
 	`{{define "brand.header"}}<a class="brand" href="{{.Home}}" aria-label="{{t .HomeKey .Name}}">` +
 		`<svg class="brand-mark" width="{{.Size}}" height="{{.Size}}" aria-hidden="true" focusable="false"><use href="{{.MarkHref}}"></use></svg>` +
 		`<span class="brand-name">{{.Name}}</span></a>{{end}}` +
-		`{{define "brand.head"}}{{range .}}<link rel="icon" type="image/svg+xml" href="{{.Href}}"{{with .Media}} media="{{.}}"{{end}}>{{end}}{{end}}`))
+		`{{define "brand.head"}}{{range .Icons}}<link rel="icon" type="image/svg+xml" href="{{.Href}}"{{with .Media}} media="{{.}}"{{end}}>{{end}}` +
+		`<link rel="manifest" href="{{.Manifest}}"><link rel="apple-touch-icon" href="{{.Touch}}">{{end}}`))
+
+// head is the data of the head view: the favicon set, the web app manifest
+// (DH-D-WEBAPP-4) and Apple's touch icon.
+type head struct {
+	Icons           []favicon
+	Manifest, Touch string
+}
 
 var (
 	headerView = ui.Register[header]("brand.header", views)
-	headView   = ui.Register[[]favicon]("brand.head", views)
+	headView   = ui.Register[head]("brand.head", views)
 )
 
 // Header draws id's mark and name for rq: a link home, named in rq's language.
@@ -139,8 +147,11 @@ func Header(rq ui.Req, id Identity) (ui.SafeHTML, error) {
 	return headerView.HTML(rq, header{Identity: id, Home: Home, HomeKey: msg.BrandHome, Size: MarkSize})
 }
 
-// Head draws the favicon set's links.
-func Head(rq ui.Req) (ui.SafeHTML, error) { return headView.HTML(rq, Favicons()) }
+// Head draws the favicon set's links and the install links: the web app
+// manifest and the touch icon.
+func Head(rq ui.Req) (ui.SafeHTML, error) {
+	return headView.HTML(rq, head{Icons: Favicons(), Manifest: assets.URL(assets.WebManifest), Touch: assets.URL(assets.TouchIcon)})
+}
 
 // Component provides the identity its Config names, names the product in every
 // page's <title>, and places the mark and name in the shell's #header and the

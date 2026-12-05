@@ -1,0 +1,30 @@
+{
+  "background_color": "#1f2937",
+  "display": "standalone",
+  "icons": [
+    {
+      "src": "8c73d9d6c8753b00-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "bb581af5e5ee8cda-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "ebbdc2b9ff7cdfb2-icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "id": "../",
+  "name": "dsh",
+  "scope": "../",
+  "short_name": "dsh",
+  "start_url": "../",
+  "theme_color": "#1f2937"
+}

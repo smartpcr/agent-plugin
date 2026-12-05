@@ -29,6 +29,10 @@ var shellUpdate = func() func() bool {
 // shellTab is each page's random tab id (X-Dsh-Tab), replaced by TAB.
 var shellTab = regexp.MustCompile(`(X-Dsh-Tab&#34;:&#34;)[0-9a-f]+`)
 
+// shellEpoch is the connection indicator's composition epoch, a count of the
+// host's composition changes that depends on start-up timing, replaced by EPOCH.
+var shellEpoch = regexp.MustCompile(`(<div id="ui-state" [^>]*data-epoch=")[0-9]+"`)
+
 // shellGolden compares got with testdata/<name>.golden, or records it.
 func shellGolden(t *testing.T, name string, got []byte) {
 	t.Helper()
@@ -67,7 +71,7 @@ func shellGolden(t *testing.T, name string, got []byte) {
 // When the first-run page /setup and, after "set up later", the home page / are
 // rendered in English,
 // Then each page's HTML, with the sign-in's form token replaced by TOKEN, and
-// its random tab id by TAB, and the Content-Security-Policy header, the same on both, equal their committed
+// its random tab id by TAB, its composition epoch by EPOCH, and the Content-Security-Policy header, the same on both, equal their committed
 // goldens.
 // Cleanup: the host stops and the scratch home is removed.
 func TestWebappShellGolden(t *testing.T) {
@@ -98,7 +102,8 @@ func TestWebappShellGolden(t *testing.T) {
 			t.Fatalf("GET %s: the page carries no form token to normalise", path)
 		}
 		b = bytes.ReplaceAll(b, []byte(c.token), []byte("TOKEN"))
-		return shellTab.ReplaceAll(b, []byte("${1}TAB")), resp.Header.Get("Content-Security-Policy")
+		b = shellEpoch.ReplaceAll(shellTab.ReplaceAll(b, []byte("${1}TAB")), []byte(`${1}EPOCH"`))
+		return b, resp.Header.Get("Content-Security-Policy")
 	}
 	setupPage, csp := get("/setup")
 	if code, body := c.send(http.MethodPost, "/setup/later", nil, "text/html"); code/100 != 2 && code/100 != 3 {

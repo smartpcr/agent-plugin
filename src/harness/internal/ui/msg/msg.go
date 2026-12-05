@@ -1040,6 +1040,7 @@ const (
 	SetupUnchecked    Key = "setup.unchecked"
 	SetupNeedsConsent Key = "setup.needs-consent"
 	SetupFailed       Key = "setup.failed"
+	SetupKeyLeft      Key = "setup.key-left"
 	SetupKeyEmpty     Key = "setup.key-empty"
 	SetupKeyEnv       Key = "setup.key-env"
 	SetupModelEmpty   Key = "setup.model-empty"
@@ -1176,7 +1177,7 @@ var keys = []Key{
 	UploadCancel, UploadRetry, UploadFailed, UploadCancelled, UploadTooLarge,
 	SetupTitle, SetupNone, SetupPrivacy, SetupPrivacyLink, SetupProvider, SetupKey, SetupKeyHelp, SetupBaseURL,
 	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupUnchecked, SetupNeedsConsent, SetupFailed,
-	SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
+	SetupKeyLeft, SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
 }
 
 // Keys are the typed keys, in declaration order.

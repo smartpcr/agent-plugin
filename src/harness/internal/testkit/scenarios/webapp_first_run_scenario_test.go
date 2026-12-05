@@ -3,16 +3,21 @@
 package scenarios
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"html"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -33,8 +38,10 @@ type setupAnswer struct {
 // Then it answers 303 to /setup; a save while model requests are off stores
 // nothing (DH-ADR-9); once the owner switches model requests on with the Data
 // sharing section's own forms, saving a provider and its key through the setup
-// form opens the session view, / serves it, and after a restart on the same
-// home / still serves it. No answer carries the key.
+// form opens the session view, / serves it, a session started with no model
+// answers through the saved provider and, once its models are edited in
+// Settings, the next one asks for the edited model; after a restart on the
+// same home / still serves the session view. No answer carries the key.
 // Cleanup: the hosts stop and the scratch directories are removed.
 func TestWebappFirstRun(t *testing.T) {
 	const key = "sk-scenario-first-run-Q7m2"
@@ -99,7 +106,8 @@ func TestWebappFirstRun(t *testing.T) {
 		t.Fatalf("the setup page (%d) lacks the form, the consent state or the notice:\n%s", a.code, a.body)
 	}
 	stand, authorized := uisetStandIn(t, key)
-	credential := url.Values{"provider": {"llm.openai-chat"}, "key": {key}, "baseURL": {stand.URL + "/v1"}, "model": {"m-1"}}
+	front, models := modelRecorder(t, stand.URL)
+	credential := url.Values{"provider": {"llm.openai-chat"}, "key": {key}, "baseURL": {front.URL + "/v1"}, "model": {"m-1"}}
 	if a := raw(c, http.MethodPost, "/setup/credential", credential); a.code != http.StatusUnprocessableEntity || !strings.Contains(a.body, "Data sharing") {
 		t.Fatalf("a save with model requests off answered %d:\n%s", a.code, a.body)
 	}
@@ -107,7 +115,7 @@ func TestWebappFirstRun(t *testing.T) {
 		t.Fatalf("a refused save opened the session view: %d", a.code)
 	}
 
-	sharingOn(t, ctx, c, stand.URL+"/v1")
+	sharingOn(t, ctx, c, front.URL+"/v1")
 	if a := raw(c, http.MethodPost, "/setup/credential", credential); a.code/100 != 2 || a.to != "/" {
 		t.Fatalf("the save answered %d %q, want the session view:\n%s", a.code, a.to, a.body)
 	}
@@ -130,27 +138,41 @@ func TestWebappFirstRun(t *testing.T) {
 		ID string `json:"id"`
 	}
 	s19JSON(t, c, "/workspaces", url.Values{"path": {dir}}, &ws)
-	var created struct {
-		Session string `json:"session"`
+	answer := func(request string) {
+		t.Helper()
+		var created struct {
+			Session string `json:"session"`
+		}
+		s19JSON(t, c, "/sessions", url.Values{"workspace": {ws.ID}, "requestId": {request}}, &created)
+		sessionPath := "/sessions/" + url.PathEscape(created.Session)
+		if code, body := c.send(http.MethodPost, sessionPath+"/prompt", url.Values{"text": {"first run hello"}, "requestId": {request + "-1"}}, "application/json"); code/100 != 2 {
+			t.Fatalf("the prompt of %s answered %d: %s", request, code, body)
+		}
+		var page string
+		if !pollUntil(2*time.Minute, 500*time.Millisecond, func() bool {
+			_, b := c.send(http.MethodGet, sessionPath, nil, "text/html")
+			page = string(b)
+			answers = append(answers, page)
+			return strings.Contains(page, "uiset3 done")
+		}) {
+			t.Fatalf("the answer of %s never reached the session page:\n%s", request, page)
+		}
 	}
-	s19JSON(t, c, "/sessions", url.Values{"workspace": {ws.ID}, "requestId": {"first-run"}}, &created)
-	sessionPath := "/sessions/" + url.PathEscape(created.Session)
-	if code, body := c.send(http.MethodPost, sessionPath+"/prompt", url.Values{"text": {"first run hello"}, "requestId": {"first-run-1"}}, "application/json"); code/100 != 2 {
-		t.Fatalf("the first prompt answered %d: %s", code, body)
-	}
-	var page string
-	if !pollUntil(2*time.Minute, 500*time.Millisecond, func() bool {
-		_, b := c.send(http.MethodGet, sessionPath, nil, "text/html")
-		page = string(b)
-		answers = append(answers, page)
-		return strings.Contains(page, "uiset3 done")
-	}) {
-		t.Fatalf("the first answer never reached the session page:\n%s", page)
-	}
+	answer("first-run")
 	if authorized() == 0 {
 		t.Fatal("the stand-in saw no request carrying the saved key")
 	}
+	if seen := models(); len(seen) == 0 || seen[len(seen)-1] != "m-1" {
+		t.Fatalf("the first answer asked for the models %q, want m-1", seen)
+	}
 
+	// Editing the provider's models in Settings moves the default with them: the
+	// next session started with no model asks for the new one.
+	putSettingsForm(t, ctx, c, "providers", "provider-openai-chat-1-models-form", url.Values{"models": {"m-2"}})
+	answer("after-edit")
+	if seen := models(); seen[len(seen)-1] != "m-2" {
+		t.Fatalf("after the edit the answer asked for the models %q, want m-2 last", seen)
+	}
 	// The choice persists: a new host on the same home serves the session view.
 	if err := terminate(t, h); err != nil {
 		t.Fatalf("stopping the first host: %v", err)
@@ -180,41 +202,71 @@ var (
 // with the Data sharing section's own forms, posted as they post.
 func sharingOn(t *testing.T, ctx context.Context, c *storageClient, endpoint string) {
 	t.Helper()
-	submit := func(elem, value string) {
-		t.Helper()
-		code, body := c.send(http.MethodGet, "/settings?section=sharing", nil, "text/html")
-		start := strings.Index(string(body), ` id="`+elem+`" hx-put="`)
-		if code != http.StatusOK || start < 0 {
-			t.Fatalf("the sharing section (%d) has no form %s", code, elem)
-		}
-		part := string(body[start:])
-		part = part[:strings.Index(part, "</form>")]
-		fields := url.Values{}
-		for _, m := range sharingField.FindAllStringSubmatch(part, -1) {
-			fields.Set(m[1], html.UnescapeString(m[2]))
-		}
-		if value != "" {
-			fields.Set("value", value)
-		}
-		var headers map[string]string
-		action, hm := sharingAction.FindStringSubmatch(part), sharingHeaders.FindStringSubmatch(part)
-		if action == nil || hm == nil || json.Unmarshal([]byte(html.UnescapeString(hm[1])), &headers) != nil {
-			t.Fatalf("form %s has no action or headers: %s", elem, part)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.origin+html.UnescapeString(action[1]), strings.NewReader(fields.Encode()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Origin", c.origin)
-		req.Header.Set("HX-Request", "true")
-		for k, v := range headers {
-			req.Header.Set(k, v)
-		}
-		if code, b := c.do(req, elem, ""); code != http.StatusOK {
-			t.Fatalf("%s answered %d:\n%s", elem, code, b)
-		}
+	putSettingsForm(t, ctx, c, "sharing", "sharing-model-request-endpoint-form", url.Values{"value": {endpoint}})
+	putSettingsForm(t, ctx, c, "sharing", "sharing-model-request-switch", nil)
+}
+
+// putSettingsForm submits the form elem of the settings section as the page
+// posts it: its hidden fields, set over them, to its hx-put with its hx-headers.
+func putSettingsForm(t *testing.T, ctx context.Context, c *storageClient, section, elem string, set url.Values) {
+	t.Helper()
+	code, body := c.send(http.MethodGet, "/settings?section="+section, nil, "text/html")
+	start := strings.Index(string(body), ` id="`+elem+`" hx-put="`)
+	if code != http.StatusOK || start < 0 {
+		t.Fatalf("the %s section (%d) has no form %s", section, code, elem)
 	}
-	submit("sharing-model-request-endpoint-form", endpoint)
-	submit("sharing-model-request-switch", "")
+	part := string(body[start:])
+	part = part[:strings.Index(part, "</form>")]
+	fields := url.Values{}
+	for _, m := range sharingField.FindAllStringSubmatch(part, -1) {
+		fields.Set(m[1], html.UnescapeString(m[2]))
+	}
+	for k, v := range set {
+		fields[k] = v
+	}
+	var headers map[string]string
+	action, hm := sharingAction.FindStringSubmatch(part), sharingHeaders.FindStringSubmatch(part)
+	if action == nil || hm == nil || json.Unmarshal([]byte(html.UnescapeString(hm[1])), &headers) != nil {
+		t.Fatalf("form %s has no action or headers: %s", elem, part)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.origin+html.UnescapeString(action[1]), strings.NewReader(fields.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", c.origin)
+	req.Header.Set("HX-Request", "true")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	if code, b := c.do(req, elem, ""); code != http.StatusOK {
+		t.Fatalf("%s answered %d:\n%s", elem, code, b)
+	}
+}
+
+// modelRecorder fronts the stand-in at next and records the model each request
+// body names.
+func modelRecorder(t *testing.T, next string) (*httptest.Server, func() []string) {
+	target, err := url.Parse(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var seen []string
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model string `json:"model"`
+		}
+		if json.Unmarshal(body, &req) == nil && req.Model != "" {
+			mu.Lock()
+			seen = append(seen, req.Model)
+			mu.Unlock()
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(seen) }
 }

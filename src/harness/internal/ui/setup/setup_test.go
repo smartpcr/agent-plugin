@@ -441,7 +441,7 @@ func TestSaveProviderRollbackIsTruthful(t *testing.T) {
 		fs := &flakyStore{Store: store, afterSet: cancel}
 		err := setup.SaveProvider(ctx, svc, fs, refused)
 		var r *setup.Refusal
-		if !errors.As(err, &r) || strings.Contains(r.Why, "could not be removed") {
+		if !errors.As(err, &r) || r.Left != "" || strings.Contains(r.Why, "could not be removed") {
 			t.Fatalf("refusal = %v", err)
 		}
 		if len(fs.unsetDone) != 1 || fs.unsetDone[0] != nil {
@@ -457,7 +457,7 @@ func TestSaveProviderRollbackIsTruthful(t *testing.T) {
 		fs := &flakyStore{Store: store, unsetErr: herr.New(secret.ReasonBusy, "locked")}
 		err := setup.SaveProvider(context.Background(), svc, fs, refused)
 		var r *setup.Refusal
-		if !errors.As(err, &r) || !strings.Contains(r.Why, "could not be removed") || !strings.Contains(r.Why, ref.String()) ||
+		if !errors.As(err, &r) || !strings.Contains(r.Why, "could not be removed") || r.Left != ref.String() ||
 			strings.Contains(r.Why, fakeKey) {
 			t.Fatalf("refusal = %v; want the key named as still stored, by reference only", err)
 		}
@@ -465,6 +465,30 @@ func TestSaveProviderRollbackIsTruthful(t *testing.T) {
 			t.Fatalf("the refusal says the key is stored, the store says %+v %v", info, err)
 		}
 	})
+}
+
+// A refused save whose key could not be removed again says so, in the answer
+// and in the log, naming the key's reference and never the key: neither claims
+// the key was not stored.
+func TestSaveThatLeftItsKeySaysSo(t *testing.T) {
+	w := newWorld()
+	w.consent.Store(true)
+	ref := "secret://gemini-1/api-key"
+	w.fail = &setup.Refusal{Why: "the settings refused the provider; its key could not be removed again: the secret store is busy", Left: ref}
+	s := setup.New(w.deps())
+	srv := serve(t, owner, s.Routes()...)
+	a := send(t, srv, owner, http.MethodPost, setup.CredentialPath, url.Values{"provider": {"llm.gemini"}, "key": {fakeKey}, "model": {"g"}}, true)
+	logs := strings.Join(w.logs, "\n")
+	if a.status != http.StatusUnprocessableEntity || !strings.Contains(a.body, "still stored") || !strings.Contains(a.body, ref) ||
+		strings.Contains(a.body, "not stored") {
+		t.Fatalf("got %d %s, want 422 naming %s as still stored", a.status, a.body, ref)
+	}
+	if !strings.Contains(logs, "still stored at "+ref) || strings.Contains(logs, "not stored") {
+		t.Fatalf("logs = %q", w.logs)
+	}
+	if strings.Contains(a.body, fakeKey) || strings.Contains(logs, fakeKey) {
+		t.Fatal("the key reached an answer or a log")
+	}
 }
 
 // An unreadable readiness is not drawn as ready: the notice says it could not

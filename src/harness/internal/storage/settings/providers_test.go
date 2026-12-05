@@ -156,4 +156,25 @@ func TestAddFirstProviderPointsTheConversation(t *testing.T) {
 	if _, ok := provider(t, f, "second"); !ok {
 		t.Fatal("the second provider is not listed")
 	}
+
+	// The conversation follows its provider's models and drops a removed route;
+	// another provider's edit leaves it alone.
+	if r := f.form.SetModels(ctx, f.config.Revision(), "second", []string{"g-3"}); r.Status != settings.Applied {
+		t.Fatalf("set second's models = %+v", r)
+	}
+	if c := conv(); c.Route != "first" || !reflect.DeepEqual(c.Models, []string{"m-1"}) {
+		t.Fatalf("another provider's edit moved the conversation: %+v", c)
+	}
+	if r := f.form.SetModels(ctx, f.config.Revision(), "first", []string{"m-2", "m-3"}); r.Status != settings.Applied {
+		t.Fatalf("set first's models = %+v", r)
+	}
+	if c := conv(); c.Route != "first" || !reflect.DeepEqual(c.Models, []string{"m-2", "m-3"}) {
+		t.Fatalf("the conversation kept models its route no longer serves: %+v", c)
+	}
+	if r := f.form.RemoveProvider(ctx, f.config.Revision(), "first"); r.Status != settings.Applied {
+		t.Fatalf("remove first = %+v", r)
+	}
+	if c := conv(); c.Route != "" || len(c.Models) != 0 {
+		t.Fatalf("the conversation still names the removed route: %+v", c)
+	}
 }
