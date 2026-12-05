@@ -39,10 +39,12 @@ The release's per-feature, per-platform enabling table is [enabling-table.md](en
   row per `acceptance.S39Rows` row (70 required) plus the five macOS rows, recorded
   `not run (macos-return-stage)` and excluded. `closure.S39Ready` admits it only with every required row
   `pass` with its run id and commit; a failed or unrun row keeps DH-S-39 open (M4-DOD-3). The status line
-  reads `Closure status: closed at <commit>`; a later commit touching the Python client (37.3, 37.4), the
-  wheel tool (37.5) or the binary lookup (37.6) reopens step 39.20 and DH-S-39 with it (M4-C-12;
-  `closure.S39Reopens`, measured by `git diff <commit> HEAD`). A change confined to the Go binary, such as
-  the 46.6 Windows signature, does not. Rerunning 39.20 and moving the status line's commit clears it.
+  reads `Closure status: closed at <commit>`; a commit after the 39.20 rows' recorded commits touching the
+  Python client (37.3, 37.4), the wheel tool (37.5) or the binary lookup (37.6) reopens step 39.20 and
+  DH-S-39 with it (M4-C-12; `closure.S39Reopens`, read commit by commit with `git log --name-only
+  <commit>..HEAD`, so a reverted change still counts). A change confined to the Go binary, such as the 46.6
+  Windows signature, does not. Only rerunning DH-E-PYSDK-1..3 on both lanes at a later commit clears it;
+  moving the status line's commit does not.
 
 ## Slices (D-6)
 

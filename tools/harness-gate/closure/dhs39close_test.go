@@ -1,7 +1,9 @@
 package closure
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -241,5 +243,114 @@ func TestDHS39CommittedClosureRecord(t *testing.T) {
 	}
 	if n := len(acceptance.S39Rows()); n != 70 {
 		t.Errorf("acceptance.S39Rows has %d rows; the record is written for 70", n)
+	}
+}
+
+// stubS39ChangedSinceBy replaces S39ChangedSince with one returning byCommit[commit]
+// and failing on a commit it does not list.
+func stubS39ChangedSinceBy(t *testing.T, byCommit map[string][]string) {
+	t.Helper()
+	prev := S39ChangedSince
+	S39ChangedSince = func(_, commit string) ([]string, error) {
+		changed, ok := byCommit[commit]
+		if !ok {
+			return nil, fmt.Errorf("unexpected commit %q", commit)
+		}
+		return changed, nil
+	}
+	t.Cleanup(func() { S39ChangedSince = prev })
+}
+
+// rerunWheelRows records the step-39.20 rows of src on the lanes in lanes (the
+// OS cell prefix) as rerun at commit sha.
+func rerunWheelRows(src, sha string, lanes ...string) string {
+	lines := strings.Split(src, "\n")
+	for i, l := range lines {
+		if !strings.HasPrefix(l, "| DH-E-PYSDK-") {
+			continue
+		}
+		for _, lane := range lanes {
+			if strings.Contains(l, "| 39.20 | "+lane) {
+				lines[i] = strings.ReplaceAll(l, "0123abcd", sha)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Freshness is measured from the 39.20 runs' commits: moving only the status line
+// past a Python change does not clear the reopen; rerunning PYSDK-1..3 on both lanes
+// at the later commit does, and a rerun on one lane only does not (M4-C-12).
+func TestDHS39ReopenNeedsFreshWheelRuns(t *testing.T) {
+	src := readS39Fixture(t)
+	python := []string{"src/sdk/python/dsh_sdk/session.py"}
+	stubS39ChangedSinceBy(t, map[string][]string{"0123abcd": python, "fedcba98": nil})
+
+	moved := strings.Replace(src, "closed at 0123abcd", "closed at fedcba98", 1)
+	if st := s39States(t, moved); st.Closed || len(st.OpenSteps) != 1 || !containsAll(st.OpenSteps[0], "39.20 reopened", "session.py (37.4)") {
+		t.Errorf("status line moved past the python change, runs unchanged: state %+v, want 39.20 reopened", st)
+	}
+	if st := s39States(t, rerunWheelRows(moved, "fedcba98", "Linux")); st.Closed {
+		t.Errorf("39.20 rerun on Linux only: state %+v, want the Windows half to keep 39.20 reopened", st)
+	}
+	if st := s39States(t, rerunWheelRows(moved, "fedcba98", "Linux", "Windows")); !st.Closed || len(st.OpenSteps) != 0 {
+		t.Errorf("39.20 rerun on both lanes at fedcba98: state %+v, want closed", st)
+	}
+	if got := s39WheelCommits(parseS39(t, "DH-S-39.md", src)); len(got) != 1 || got[0] != "0123abcd" {
+		t.Errorf("s39WheelCommits = %q, want [0123abcd]", got)
+	}
+	// No 39.20 run commit to measure from: 39.20 reopens.
+	if got, err := s39Reopened(".", "0123abcd", &Record{}); err != nil || len(got) != 1 || !strings.Contains(got[0], "no run commit") {
+		t.Errorf("s39Reopened with no 39.20 rows = %q, %v; want 39.20 reopened", got, err)
+	}
+}
+
+// A Python-client change followed by its revert leaves no endpoint diff, but each
+// commit is read on its own, so the reverted change still reopens 39.20 (M4-C-12).
+func TestS39ChangedSinceSeesRevertedChange(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("src/sdk/python/dsh_sdk/session.py", "x = 1\n")
+	write("README.md", "base\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	base := git("rev-parse", "HEAD")
+	write("src/sdk/python/dsh_sdk/session.py", "x = 2\n")
+	git("commit", "-q", "-am", "change the python client")
+	git("revert", "--no-edit", "HEAD")
+	write("README.md", "later\n")
+	git("commit", "-q", "-am", "unrelated")
+
+	if d := git("diff", "--name-only", base, "HEAD", "--", "src/sdk/python"); d != "" {
+		t.Fatalf("endpoint diff of the python client = %q, want empty (the change was reverted)", d)
+	}
+	changed, err := S39ChangedSince(dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := S39Reopens(changed); len(r) != 1 || r[0].By["src/sdk/python/dsh_sdk/session.py"] != "37.4" {
+		t.Errorf("S39ChangedSince(%s) = %q: reopens %+v, want 39.20 by session.py (37.4)", base, changed, r)
+	}
+	if n := strings.Count(strings.Join(changed, "\n"), "session.py"); n != 1 {
+		t.Errorf("S39ChangedSince lists session.py %d times, want once", n)
 	}
 }

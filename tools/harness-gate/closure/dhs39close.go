@@ -170,13 +170,13 @@ func (r S39Reopen) String() string {
 	for _, p := range slices.Sorted(maps.Keys(r.By)) {
 		by = append(by, fmt.Sprintf("%s (%s)", p, r.By[p]))
 	}
-	return fmt.Sprintf("%s reopened by a change after the %s closure to %s; rerun DH-E-PYSDK-1..3 against a fresh acceptance wheel (M4-C-12)",
+	return fmt.Sprintf("%s reopened by a commit after its %s runs that changes %s; rerun DH-E-PYSDK-1..3 against a fresh acceptance wheel and record their commit (M4-C-12)",
 		r.Step, acceptance.S39Stage, strings.Join(by, ", "))
 }
 
-// S39Reopens returns the DH-S-39 steps reopened by changed, the repository paths a
-// diff after the DH-S-39 closure commit touches: step 39.20 when any of them belongs
-// to 37.3..37.6 (s39WheelOwners), nothing otherwise.
+// S39Reopens returns the DH-S-39 steps reopened by changed, the repository paths the
+// commits after the step-39.20 runs touch: step 39.20 when any of them belongs to
+// 37.3..37.6 (s39WheelOwners), nothing otherwise.
 func S39Reopens(changed []string) []S39Reopen {
 	by := map[string]string{}
 	for _, p := range changed {
@@ -194,29 +194,67 @@ func S39Reopens(changed []string) []S39Reopen {
 	return []S39Reopen{{Step: S39WheelStep, By: by}}
 }
 
-// S39ChangedSince lists the repository paths the commits after commit, up to HEAD,
-// change in the repository at root. ReadStageStates reads it for a closed DH-S-39;
-// tests replace it.
+// S39ChangedSince lists every repository path that any commit after commit, up to
+// HEAD, changes in the repository at root: each commit is read on its own (git log,
+// not an endpoint diff), so a change a later commit reverts is still listed, and a
+// merge lists what it brings in over its first parent. ReadStageStates reads it for a
+// closed DH-S-39; tests replace it.
 var S39ChangedSince = func(root, commit string) ([]string, error) {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("git", "-C", root, "diff", "--name-only", "--no-renames", commit, "HEAD", "--")
+	cmd := exec.Command("git", "-C", root, "log", "--format=", "--name-only", "--no-renames",
+		"--diff-merges=first-parent", commit+"..HEAD", "--")
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git diff --name-only %s HEAD: %v: %s", commit, err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("git log --name-only %s..HEAD: %v: %s", commit, err, strings.TrimSpace(stderr.String()))
 	}
-	return strings.Fields(stdout.String()), nil
+	seen := map[string]bool{}
+	var out []string
+	for _, l := range strings.Split(stdout.String(), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !seen[l] {
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	return out, nil
 }
 
-// s39Reopened is the steps of a closed DH-S-39 whose closure commit is closedAt that
-// the commits since reopen (M4-C-12). A closure that cites no commit cannot be
-// compared, so it reopens 39.20.
-func s39Reopened(root, closedAt string) ([]string, error) {
+// s39WheelCommits are the distinct commits of the step-39.20 rows (DH-E-PYSDK-1..3 on
+// each lane) of rec's ClosureRecord: the commits whose acceptance wheel those runs
+// proved. Freshness is measured from them, not from the status line, so only a rerun
+// recorded at a later commit clears a reopened 39.20 (M4-C-12).
+func s39WheelCommits(rec *Record) []string {
+	var out []string
+	if t := rec.Extra[S39ClosureHeading]; t != nil {
+		for _, r := range t.Rows {
+			if r.Get("step") != S39WheelStep || normalOS(r.Get("os")) == "macos" {
+				continue
+			}
+			if c := strings.Trim(r.Get("commit"), "` "); !slices.Contains(out, c) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// s39Reopened is the steps of closed DH-S-39 record rec, whose status line cites
+// closedAt, that the commits since its step-39.20 runs reopen (M4-C-12). A closure
+// that cites no commit, or that has no 39.20 run commit to measure from, reopens 39.20.
+func s39Reopened(root, closedAt string, rec *Record) ([]string, error) {
 	if closedAt == "" {
 		return []string{S39WheelStep + " reopened: the " + acceptance.S39Stage + " status line cites no closure commit to compare later changes with (M4-C-12)"}, nil
 	}
-	changed, err := S39ChangedSince(root, closedAt)
-	if err != nil {
-		return nil, fmt.Errorf("%s: reading the changes since its closure commit %s (M4-C-12): %w", acceptance.S39Stage, closedAt, err)
+	commits := s39WheelCommits(rec)
+	if len(commits) == 0 || slices.ContainsFunc(commits, func(c string) bool { return !shaPattern.MatchString(c) }) {
+		return []string{fmt.Sprintf("%s reopened: its ClosureRecord rows cite no run commit (%q) to measure later changes from (M4-C-12)", S39WheelStep, commits)}, nil
+	}
+	var changed []string
+	for _, c := range commits {
+		paths, err := S39ChangedSince(root, c)
+		if err != nil {
+			return nil, fmt.Errorf("%s: reading the changes since its %s run commit %s (M4-C-12): %w", acceptance.S39Stage, S39WheelStep, c, err)
+		}
+		changed = append(changed, paths...)
 	}
 	var out []string
 	for _, r := range S39Reopens(changed) {

@@ -386,13 +386,16 @@ records credential `none`, is rejected as a replay pass (M4-C-20). The macOS row
 for the entries of DH-S-46, DH-S-47 and DH-S-48 only when this table holds, whatever the status line says.
 
 **Reopening 39.20 (M4-C-12).** Once closed, the status line cites the closure commit (`Closure status: closed
-at <sha>`). `closure.ReadStageStates` lists the paths changed by every commit after it (`closure.S39ChangedSince`,
-`git diff --name-only <sha> HEAD`); a change to the Python client or its generator (37.3, 37.4:
+at <sha>`). Freshness is measured from the Commit cells of the 39.20 rows (DH-E-PYSDK-1..3 on each lane), not
+from the status line: `closure.ReadStageStates` lists every path changed by each commit after each of them
+(`closure.S39ChangedSince`, `git log --name-only <commit>..HEAD`, so a change a later commit reverts still
+counts); a change to the Python client or its generator (37.3, 37.4:
 `src/sdk/python/`, `protoschema/pygen*`, `protoschema/testdata/pysdk/`), the wheel tool (37.5:
 `internal/release/pywheel/`, `.github/workflows/dsh-acceptance-wheel.yml`) or the binary lookup (37.6:
 `dsh_sdk/runtime.py`, `dsh_sdk/launcher.py`) reopens step 39.20 (`closure.S39Reopens`), and DH-S-39 reads open
-with that step until DH-E-PYSDK-1..3 rerun against a fresh acceptance wheel and the status line cites the new
-commit. A change confined to the embedded Go binary, such as the 46.6 Windows signature, does not reopen it.
+with that step until DH-E-PYSDK-1..3 rerun on both lanes against a fresh acceptance wheel and their rows cite
+the later commit; moving the status line alone does not clear it. A change confined to the embedded Go binary,
+such as the 46.6 Windows signature, does not reopen it.
 
 No row has passed: every scored run is refused at gate `entry` (see "Entry confirmation"), so each of the 70
 required rows records `not run (entry refused)` and DH-S-39 stays **open**. No row is filled from a replay run
@@ -541,6 +544,7 @@ See "Environment inventory (E1..E7)".
   handshake build equal to the wheel's, the installed binary equal to the wheel's entry, a flipped byte refused.
 - Stage 7.5: `go test ./closure/` in `tools/harness-gate` (`GOWORK=off`): ok
   (`TestDHS39ClosureNeedsEveryRequiredRow`, `TestDHS39PythonChangeReopens3920`, `TestS39ChangedSinceReadsGit`,
+  `TestDHS39ReopenNeedsFreshWheelRuns`, `TestS39ChangedSinceSeesRevertedChange`,
   `TestDHS39CommittedClosureRecord`, `TestS39CommittedProfileRows`); `go vet ./closure/`: exit 0.
 
 ### Run identifiers

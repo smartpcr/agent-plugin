@@ -614,8 +614,9 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 		var reopened []string
 		if st.Closed && stage == acceptance.S39Stage {
 			// A later change to the Python client, the wheel tool or the binary lookup
-			// reopens step 39.20 (M4-C-12): DH-S-39 is not closed until it reruns.
-			if reopened, err = s39Reopened(root, st.ClosedAt); err != nil {
+			// after the 39.20 runs' commits reopens step 39.20 (M4-C-12): DH-S-39 is not
+			// closed until those runs are recorded again at a later commit.
+			if reopened, err = s39Reopened(root, st.ClosedAt, rec); err != nil {
 				return nil, err
 			}
 			if len(reopened) > 0 {
