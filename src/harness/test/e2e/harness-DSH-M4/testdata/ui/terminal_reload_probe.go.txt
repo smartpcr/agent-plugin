@@ -1,0 +1,134 @@
+//go:build scenario
+
+package web
+
+// Overlaid by the Stage 8.6 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/web with go test -overlay; the source tree is never written.
+// Over the keyless browser lane (startLane: the built testhook dsh web behind
+// the lane proxy, headless Chromium from DSH_BROWSER) it opens the side panel,
+// starts a terminal, runs a full-screen process table in it (top on POSIX; on
+// Windows, which has no top, a PowerShell loop drawing a PID table on the
+// alternate screen), reloads the page and reads the island again. It reports
+// what the browser drew to the file CCF_OUT; the e2e steps make the
+// assertions.
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+type stsScreen struct {
+	Attached  bool   `json:"attached"`
+	Alternate bool   `json:"alternate"`
+	ShowsPID  bool   `json:"showsPID"`
+	Rows      string `json:"rows"`
+}
+
+type stsTermOut struct {
+	Reached   []string  `json:"reached"`
+	Program   string    `json:"program"`
+	Before    stsScreen `json:"before"`
+	After     stsScreen `json:"after"`
+	Reloaded  bool      `json:"reloaded"`
+	Tripwires string    `json:"tripwires"`
+	Finished  bool      `json:"finished"`
+}
+
+// stsTop is the command line typed into the lane's shell (bash on POSIX, pwsh
+// on Windows) and the name it is reported under.
+func stsTop() (string, string) {
+	if runtime.GOOS == "windows" {
+		return `$e=[char]27; [Console]::Write("$e[?1049h"); try { while ($true) { [Console]::Write("$e[H$e[2J"); [Console]::WriteLine("dshtop   PID NAME"); Get-Process | Sort-Object Id | Select-Object -First 8 | ForEach-Object { [Console]::WriteLine("dshtop " + $_.Id + " " + $_.ProcessName) }; Start-Sleep -Milliseconds 700 } } finally { [Console]::Write("$e[?1049l") }`, "pwsh process table"
+	}
+	if _, err := exec.LookPath("top"); err != nil {
+		return "", ""
+	}
+	return `TERM=xterm-256color top -d 1`, "top"
+}
+
+func TestE2ESTSTerminalReload(t *testing.T) {
+	out := stsTermOut{}
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("CCF_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing CCF_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+	cmd, name := stsTop()
+	if cmd == "" {
+		t.Fatal("top is not on PATH")
+	}
+	out.Program = name
+
+	r := startLane(t)
+	if err := r.b.Viewport(1440, 900); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	reach("session page")
+	r.waitFor(t, "the side panel's toggle", laneReady+`!!document.querySelector('#side-toggle')`)
+	if err := r.b.Click("#side-toggle"); err != nil {
+		t.Fatalf("open the side panel: %v", err)
+	}
+	r.waitFor(t, "the side panel's New terminal button", `!!document.querySelector('#aside form.side-new button')`)
+	if err := r.b.Click("#aside form.side-new button"); err != nil {
+		t.Fatalf("new terminal: %v", err)
+	}
+	r.waitFor(t, "the attached terminal", `/[?&]side=term(%3A|:)/.test(location.search) && !!`+laneTermFrame)
+	reach("terminal attached")
+
+	island := `(` + laneTermFrame + `)?.querySelector('dsh-terminal')`
+	if _, err := scenario.Eval[bool](r.b, `(`+island+`.term.input(`+"`"+cmd+"`"+` + '\r', true), true)`); err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
+	drawn := `(() => { const el = ` + island + `; return !!el && el.term.buffer.active.type === 'alternate' && ` + laneScreenCount("PID") + ` >= 1; })()`
+	r.waitFor(t, name+" drawn on the alternate screen", drawn)
+	out.Before = stsRead(t, r)
+	reach(name + " running")
+
+	if err := r.b.Reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	out.Reloaded = true
+	reach("reloaded")
+	r.waitFor(t, "the terminal reattached", `!!`+laneTermFrame)
+	reach("reattached")
+	r.waitFor(t, name+" restored on the alternate screen", drawn)
+	out.After = stsRead(t, r)
+	reach("restored")
+
+	quit := `'q'`
+	if runtime.GOOS == "windows" {
+		quit = `'\x03'`
+	}
+	if _, err := scenario.Eval[bool](r.b, `(`+island+`.term.input(`+quit+`, true), true)`); err != nil {
+		t.Fatalf("end %s: %v", name, err)
+	}
+	r.waitFor(t, name+" ended, back on the normal screen", island+`?.term.buffer.active.type === 'normal'`)
+	reach(name + " ended")
+	if w := r.in.Stop(); !w.Empty() {
+		out.Tripwires = fmt.Sprintf("%+v", w)
+	}
+	out.Finished = true
+}
+
+// stsRead is the island's screen as the browser draws it now.
+func stsRead(t *testing.T, r *laneRun) stsScreen {
+	t.Helper()
+	s, err := scenario.Eval[string](r.b, `JSON.stringify((() => { const d = `+laneTermFrame+`; const el = d && d.querySelector('dsh-terminal'); const rows = (d?.querySelector('.xterm-rows')?.textContent || ''); return { attached: !!el, alternate: !!el && el.term.buffer.active.type === 'alternate', showsPID: rows.includes('PID'), rows: rows.slice(0, 2000) }; })())`)
+	if err != nil {
+		t.Fatalf("read the island: %v", err)
+	}
+	var sc stsScreen
+	if err := json.Unmarshal([]byte(s), &sc); err != nil {
+		t.Fatalf("read the island %s: %v", s, err)
+	}
+	return sc
+}

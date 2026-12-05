@@ -1,0 +1,138 @@
+//go:build scenario
+
+package scenarios
+
+// Overlaid by the Stage 8.6 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/scenarios with go test -overlay; the source tree is never
+// written. It runs the archive, undo and delete path of DH-E-UISIDE-1
+// (docs/harness/areas/ui-sidebar-workspace.md) under scenario.Run, so its row
+// is written to DSH_SCENARIO_REPORT: the built dsh web (DSH_BIN) on the
+// scenario's scratch home, Chromium from DSH_BROWSER with tabs A and B signed in
+// as the owner, and a second dsh process on the same home that stores a
+// session (export, then import under a new id). A archives that session, A
+// undoes the archive from its notice, B deletes it; after each action both tabs
+// must show the change without a reload. The listings of both tabs before and
+// after, and what was seen, go to the file CCF_OUT; the e2e steps make the
+// assertions.
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+type stsSideOut struct {
+	Reached      []string `json:"reached"`
+	Third        string   `json:"third"`
+	BeforeA      string   `json:"beforeA"`
+	BeforeB      string   `json:"beforeB"`
+	ArchivedA    bool     `json:"archivedA"`
+	ArchivedB    bool     `json:"archivedB"`
+	UndoneA      bool     `json:"undoneA"`
+	UndoneB      bool     `json:"undoneB"`
+	DeletedA     bool     `json:"deletedA"`
+	DeletedB     bool     `json:"deletedB"`
+	AfterA       string   `json:"afterA"`
+	AfterB       string   `json:"afterB"`
+	DeletedPage  int      `json:"deletedPage"`
+	SameDocument bool     `json:"sameDocument"`
+	Finished     bool     `json:"finished"`
+}
+
+func TestE2ESTSUISideArchiveUndoDelete(t *testing.T) {
+	out := stsSideOut{}
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("CCF_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing CCF_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+	scenario.Run(t, "DH-E-UISIDE-1", scenario.Needs{Bin: true, Deadline: 10 * time.Minute}, func(s *scenario.S) {
+		c := newChromium(t)
+		link, _ := sideHost(t, s, s.Bin)
+		w1, w2 := filepath.Join(s.TempDir(), "w1"), filepath.Join(s.TempDir(), "w2")
+		for _, d := range []string{w1, w2} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		origin := c.signIn(t, link)
+		sideAwait(t, c.active(t), "the signed-in page", `location.origin === `+jsString(origin)+` && document.readyState === 'complete'`)
+		s1 := sideNewSession(t, c, origin, w1)
+		a := c.active(t)
+		s2 := sideNewSession(t, c, origin, w2)
+		sideOpen(t, a, origin, s1)
+		b := c.tab(t)
+		c.openSession(t, origin, s1)
+		sideAwait(t, a, "both sessions in A", sideRow(s1)+` && `+sideRow(s2))
+		sideAwait(t, b, "both sessions in B", sideRow(s1)+` && `+sideRow(s2))
+		reach("two tabs")
+
+		// Each tab's document is marked; a reload would drop the mark.
+		for _, tab := range [2]string{"A", "B"} {
+			x := a
+			if tab == "B" {
+				x = b
+			}
+			sideEval[bool](t, x, `(window.stsDoc = `+jsString(tab)+`, true)`)
+		}
+
+		// A second dsh process on the same home stores a third session.
+		file := filepath.Join(s.TempDir(), "s2.dshx")
+		out.Third = "uiside1-e2e-third"
+		for _, args := range [][]string{{"session", "export", s2, "--out", file}, {"session", "import", "--id", out.Third, file}} {
+			if r := runDsh(t, time.Minute, []string{"DSH_HOME=" + s.Home}, s.Bin, append([]string{"--home", s.Home}, args...)...); r.code != 0 {
+				t.Fatalf("the second process: dsh %v exited %d: %s", args, r.code, r.stderr)
+			}
+		}
+		sideAwait(t, a, "the second process's session in A", sideRow(out.Third))
+		sideAwait(t, b, "the second process's session in B", sideRow(out.Third))
+		out.BeforeA, out.BeforeB = sideEval[string](t, a, sideRows), sideEval[string](t, b, sideRows)
+		reach("second process")
+
+		// A archives the third session: gone from both lists, an undo notice in A.
+		hx := hex.EncodeToString([]byte(out.Third))
+		sideAct(t, a, out.Third, "archive", "")
+		sideAwait(t, a, "the undo notice in A", `document.getElementById('archived-`+hx+`-do')`)
+		sideAwait(t, a, "the archive in A", `!`+sideRow(out.Third))
+		out.ArchivedA = true
+		sideAwait(t, b, "A's archive in B", `!`+sideRow(out.Third))
+		out.ArchivedB = true
+		reach("archived")
+
+		// A undoes it from the notice: back in both lists.
+		if err := a.Click("#archived-" + hx + "-do"); err != nil {
+			t.Fatalf("undo: %v", err)
+		}
+		sideAwait(t, a, "the undone archive in A", sideRow(out.Third))
+		out.UndoneA = true
+		sideAwait(t, b, "the undone archive in B", sideRow(out.Third))
+		out.UndoneB = true
+		reach("undone")
+
+		// B deletes it: gone from both lists, and its page is not found.
+		sideAct(t, b, out.Third, "delete", "")
+		sideAwait(t, b, "the delete in B", `!`+sideRow(out.Third))
+		out.DeletedB = true
+		sideAwait(t, a, "B's delete in A", `!`+sideRow(out.Third))
+		out.DeletedA = true
+		out.DeletedPage = sideEval[int](t, a, `fetch('/sessions/`+out.Third+`', { headers: { Accept: 'text/html' } }).then((r) => r.status)`)
+		reach("deleted")
+
+		// The lists settle to the same rows in both tabs.
+		waitUntil(t, sideWithin, "the two tabs' lists to agree", func() bool {
+			out.AfterA, out.AfterB = sideEval[string](t, a, sideRows), sideEval[string](t, b, sideRows)
+			return out.AfterA == out.AfterB && !strings.Contains(out.AfterA, out.Third)
+		})
+		out.SameDocument = sideEval[string](t, a, `window.stsDoc || ''`) == "A" && sideEval[string](t, b, `window.stsDoc || ''`) == "B"
+		reach("converged")
+		out.Finished = true
+	})
+}
