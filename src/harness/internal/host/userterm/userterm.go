@@ -304,7 +304,10 @@ func (s *Service) List(session string) []Info {
 type AgentTerm struct {
 	ID     string `json:"id"`
 	Exited bool   `json:"exited"`
-	owner  terminal.Owner
+	// Seq is the output seq its screen reflects: it grows as the agent's
+	// program writes.
+	Seq   uint64 `json:"seq"`
+	owner terminal.Owner
 }
 
 // Agents is session's agent terminals by id: every terminal the world started
@@ -315,7 +318,8 @@ func (s *Service) Agents(session string) []AgentTerm {
 		if strings.HasPrefix(string(i.Owner), "user:") {
 			continue
 		}
-		out = append(out, AgentTerm{ID: i.ID, Exited: i.Exited, owner: i.Owner})
+		_, seq, _ := s.terms.Read(i.Owner, i.ID)
+		out = append(out, AgentTerm{ID: i.ID, Exited: i.Exited, Seq: seq, owner: i.Owner})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out

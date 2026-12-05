@@ -3,8 +3,11 @@
 package web
 
 import (
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
@@ -16,6 +19,26 @@ const laneTermFrame = `(() => { const f = document.querySelector('#aside dsh-ter
 // laneTermCount is the expression of how often the terminal's screen shows
 // the lane's marker.
 const laneTermCount = `((` + laneTermFrame + `)?.querySelector('.xterm-rows')?.textContent || '').split('lanemark').length - 1`
+
+// laneScreenCount is the expression of how often the terminal's screen shows
+// word.
+func laneScreenCount(word string) string {
+	return `((` + laneTermFrame + `)?.querySelector('.xterm-rows')?.textContent || '').split('` + word + `').length - 1`
+}
+
+// laneFullScreen is a command line of the lane's shell (bash on POSIX, pwsh on
+// Windows) that runs a full-screen program: it switches to the alternate
+// screen and, whenever the terminal's size changes, clears it and writes
+// lanefull=<cols>x<rows> on the last row, until interrupted; then it leaves
+// the alternate screen.
+func laneFullScreen() string {
+	if runtime.GOOS == "windows" {
+		return `$e=[char]27; [Console]::Write("$e[?1049h"); $s=''; try { while ($true) { $w=[Console]::WindowWidth; $h=[Console]::WindowHeight; $n="$($w)x$($h)"; if ($n -ne $s) { $s=$n; [Console]::Write("$e[2J$e[$($h);1Hlane" + "full=$n") }; Start-Sleep -Milliseconds 100 } } finally { [Console]::Write("$e[?1049l") }`
+	}
+	return `trap 'printf "\\033[?1049l"; exit' INT; printf '\\033[?1049h'; s=; while :; do n="$(tput cols)x$(tput lines)"; if [ "$n" != "$s" ]; then s=$n; printf '\\033[2J\\033[%d;1Hlane%s' "$(tput lines)" "full=$n"; fi; sleep 0.1; done`
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
 
 // TestLaneTerminalSurvivesReload is DH-D-UISIDE-7 in the browser: the side
 // panel's "New terminal" opens a terminal of the session in a tab beside the
@@ -30,10 +53,15 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.open(t)
-	if err := r.b.Navigate(r.proxy.URL() + "/sessions/" + laneSession + "?side=t1"); err != nil {
+	// A fresh session's header toggle opens the empty panel: its start page.
+	if err := r.b.Navigate(r.proxy.URL() + "/sessions/" + laneSession); err != nil {
 		t.Fatal(err)
 	}
-	r.waitFor(t, "the side panel's New terminal button", `!!document.querySelector('#aside form.side-new button')`)
+	r.waitFor(t, "the side panel's toggle", laneReady+`!!document.querySelector('#side-toggle') && !document.querySelector('#aside .side-tab')`)
+	if err := r.b.Click("#side-toggle"); err != nil {
+		t.Fatalf("open the side panel: %v", err)
+	}
+	r.waitFor(t, "the side panel's New terminal button", `/[?&]side=t1/.test(location.search) && !!document.querySelector('#aside form.side-new button')`)
 	// A mouse click, as a person's: nothing (the header's toolbar) may cover it.
 	if err := r.b.Click("#aside form.side-new button"); err != nil {
 		t.Fatalf("new terminal: %v", err)
@@ -84,16 +112,73 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The network drops the terminal's socket and stays down: the island
+	// shows it disconnected, and what is typed meanwhile is dropped, never
+	// sent later. Back up, the island reattaches by itself and takes input.
+	r.proxy.HoldSockets()
+	if n := r.proxy.CutSockets(); n == 0 {
+		t.Fatal("no terminal socket open at the proxy")
+	}
+	r.waitFor(t, "the island disconnected", `(() => { const f = document.querySelector('#aside dsh-terminal > iframe:not([hidden])'); return f?.contentDocument?.querySelector('dsh-terminal')?.dataset.state === 'disconnected'; })()`)
+	if _, err := scenario.Eval[bool](r.b, `(() => { const f = document.querySelector('#aside dsh-terminal > iframe:not([hidden])'); f.contentDocument.querySelector('dsh-terminal').term.input('echo lanegone\r', true); return true; })()`); err != nil {
+		t.Fatalf("type while disconnected: %v", err)
+	}
+	r.proxy.ReleaseSockets()
+	r.waitFor(t, "the island reattached", `!!`+laneTermFrame+` && `+island+`?.dataset.owner === 'true'`)
+	if _, err := scenario.Eval[bool](r.b, `(`+island+`.term.input('echo laneback\r', true), true)`); err != nil {
+		t.Fatalf("type after the reconnect: %v", err)
+	}
+	r.waitFor(t, "the command after the reconnect", laneScreenCount("laneback")+` >= 2`)
+	if n, err := scenario.Eval[int](r.b, laneScreenCount("lanegone")); err != nil || n != 0 {
+		t.Errorf("keys typed while disconnected reached the shell (%d, %v)", n, err)
+	}
+
+	// A full-screen program on the alternate screen draws its size on its
+	// last row: resizing the owner's pane resizes the terminal and the
+	// program redraws at the new size; a reload restores its screen.
+	if _, err := scenario.Eval[bool](r.b, `(`+island+`.term.input(`+"`"+laneFullScreen()+"`"+` + '\r', true), true)`); err != nil {
+		t.Fatalf("start the full-screen program: %v", err)
+	}
+	drawn := `(() => { const el = ` + island + `; return !!el && el.term.buffer.active.type === 'alternate' && ((` + laneTermFrame + `)?.querySelector('.xterm-rows')?.textContent || '').includes('lanefull=' + el.term.cols + 'x' + el.term.rows); })()`
+	r.waitFor(t, "the full-screen program drawn at the pane's size", drawn)
+	before, err := scenario.Eval[int](r.b, island+`.term.cols`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The owner's pane narrows and shortens (as a split or a dragged edge does).
+	if _, err := scenario.Eval[bool](r.b, `(() => { const el = document.querySelector('#aside dsh-terminal'); el.style.width = '420px'; el.style.height = '300px'; el.style.flex = 'none'; return true; })()`); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "the program redrawn at the owner's new size", island+`.term.cols !== `+itoa(before)+` && `+drawn)
+	if err := r.b.Reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	r.waitFor(t, "the full-screen program restored after the reload", `!!`+laneTermFrame+` && `+drawn)
+	if _, err := scenario.Eval[bool](r.b, `(`+island+`.term.input('\x03', true), true)`); err != nil {
+		t.Fatalf("interrupt the program: %v", err)
+	}
+	r.waitFor(t, "the program interrupted, back on the normal screen", island+`?.term.buffer.active.type === 'normal'`)
+
 	if err := r.b.Click(`#aside .side-tab[data-tab^="term:"] .side-close`); err != nil {
 		t.Fatalf("close the tab: %v", err)
 	}
-	r.waitFor(t, "the question or the closed tab", `!!document.querySelector('#aside .side-busy-close') || !document.querySelector('#aside .side-tab')`)
-	if asked, _ := scenario.Eval[bool](r.b, `!!document.querySelector('#aside .side-busy-close')`); asked {
-		if err := r.b.Click(`#aside .side-busy-close`); err != nil {
-			t.Fatalf("confirm the close: %v", err)
+	// The question (the shell is not seen idle) may come at once or after
+	// the panel's refresh: answer it whenever it shows, until the tab is gone.
+	gone := `!document.querySelector('#aside .side-tab') && !document.querySelector('#aside dsh-terminal')`
+	for deadline := time.Now().Add(time.Minute); ; {
+		if ok, _ := scenario.Eval[bool](r.b, gone); ok {
+			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatal("closing the tab left it in the panel")
+		}
+		if asked, _ := scenario.Eval[bool](r.b, `!!document.querySelector('#aside .side-busy-close')`); asked {
+			if err := r.b.Click(`#aside .side-busy-close`); err != nil {
+				t.Logf("confirm the close: %v", err)
+			}
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
-	r.waitFor(t, "the panel without the tab", `!document.querySelector('#aside .side-tab') && !document.querySelector('#aside dsh-terminal')`)
 	if _, err := scenario.Eval[bool](r.b, `(window.laneTerms = undefined, fetch('/api/terminals/`+laneSession+`', {credentials: 'same-origin'}).then((x) => x.text()).then((s) => { window.laneTerms = s; }, (e) => { window.laneTerms = 'failed: ' + e; }), true)`); err != nil {
 		t.Fatal(err)
 	}

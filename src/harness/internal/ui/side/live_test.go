@@ -2,15 +2,21 @@ package side_test
 
 import (
 	"context"
+	"html/template"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
 )
 
@@ -27,6 +33,19 @@ func (w *wire) Write(p []byte) (int, error) {
 }
 
 func (w *wire) Flush() error { return nil }
+
+// views are the view events written so far that carry want.
+func (w *wire) views(want string) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []string
+	for _, block := range strings.Split(w.buf.String(), "\n\n") {
+		if strings.HasPrefix(block, "event: "+stream.EventView+"\n") && strings.Contains(block, want) {
+			out = append(out, block)
+		}
+	}
+	return out
+}
 
 // panels are the #side redraws written so far.
 func (w *wire) panels() []string {
@@ -123,4 +142,91 @@ func stay(t *testing.T, d time.Duration, cond func() bool, what string) {
 			t.Fatal(what)
 		}
 	}
+}
+
+var screenView = ui.Register[string]("side_test/screen",
+	template.Must(kit.Template("side_test-screen").Parse(`{{define "side_test/screen"}}<pre>{{.}}</pre>{{end}}`)))
+
+// TestTheToggleAndAnAgentScreenFollow: an agent's terminal (a kind's marked
+// tab with a Rev) that begins while a page shows no panel redraws that page's
+// header toggle, marked and opening on it, without opening the panel; with
+// the tab shown, new output (a new Rev) redraws its body alone, and the end
+// of the terminal takes the mark away again (DH-ADR-UISIDE-7).
+func TestTheToggleAndAnAgentScreenFollow(t *testing.T) {
+	old := side.Poll
+	side.Poll = 20 * time.Millisecond
+	t.Cleanup(func() { side.Poll = old })
+	root, _, _, _, _ := mount(t)
+	sf, err := side.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	running, screen, rev := false, "first output", "1"
+	set := func(r bool, sc, rv string) { mu.Lock(); running, screen, rev = r, sc, rv; mu.Unlock() }
+	f, err := root.Apply("agents", func(c *cordis.Context) error {
+		return sf.Kinds.Register(c, side.Kind{Name: "agent", Title: msg.SideKindFile, Claim: func(a string) bool { return strings.HasPrefix(a, "agent:") },
+			Body: func(context.Context, ui.Req, session.ID, string) (ui.SafeHTML, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return screenView.HTML(ui.Req{Lang: "en"}, screen)
+			},
+			Tabs: func(context.Context, access.Principal, session.ID) []side.Tab {
+				mu.Lock()
+				defer mu.Unlock()
+				if !running {
+					return nil
+				}
+				return []side.Tab{{ID: "agent:1", Addr: "agent:1", Mark: true, Rev: rev}}
+			}})
+	})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, ok := stream.Key.Lookup(root)
+	if !ok {
+		t.Fatal("no stream hub")
+	}
+	connect := func(env ui.Req) *wire {
+		w := &wire{}
+		c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(owner).ID(), Kind: stream.KindSession,
+			Session: "s1", Journal: journal{make(chan event.Record)}, Principal: owner, Env: env, Writer: w})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		return w
+	}
+	bare := connect(ui.Req{Lang: "en"})
+	stay(t, 5*side.Poll, func() bool { return len(bare.views(`id="side-toggle"`)) > 0 }, "an unchanged toggle was drawn again")
+
+	set(true, "first output", "1")
+	waitUntil(t, "the marked toggle", func() bool {
+		v := bare.views(`id="side-toggle"`)
+		return len(v) == 1 && strings.Contains(v[0], `data-mark="agent-terminal"`) && strings.Contains(v[0], `hx-swap-oob="true"`) &&
+			strings.Contains(v[0], `href="/sessions/s1?side=agent%3A1"`)
+	})
+	if n := len(bare.panels()); n != 0 {
+		t.Errorf("a page without the side panel was given one %d times", n)
+	}
+
+	shown := connect(ui.Req{Lang: "en", Side: "agent:1"})
+	stay(t, 5*side.Poll, func() bool { return len(shown.views(`id="side-live-agent-1"`)) > 0 }, "an unchanged screen was drawn again")
+	set(true, "later output", "2")
+	waitUntil(t, "the screen's later output", func() bool {
+		v := shown.views(`id="side-live-agent-1"`)
+		return len(v) == 1 && strings.Contains(v[0], "later output") && strings.Contains(v[0], `hx-swap-oob="true"`)
+	})
+	if n := len(shown.panels()); n != 0 {
+		t.Errorf("new output redrew the whole panel %d times", n)
+	}
+
+	set(false, "", "")
+	waitUntil(t, "the toggle without its mark", func() bool {
+		v := bare.views(`id="side-toggle"`)
+		return len(v) == 2 && !strings.Contains(v[1], "data-mark") && strings.Contains(v[1], `href="/sessions/s1?side=t1"`)
+	})
 }

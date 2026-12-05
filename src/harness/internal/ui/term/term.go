@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -186,7 +187,7 @@ func Kind(d Deps) side.Kind {
 			}
 			for _, a := range svc.Agents(string(sid)) {
 				if !a.Exited {
-					out = append(out, side.Tab{ID: AgentPrefix + a.ID, Addr: AgentPrefix + a.ID, Mark: true})
+					out = append(out, side.Tab{ID: AgentPrefix + a.ID, Addr: AgentPrefix + a.ID, Mark: true, Rev: strconv.FormatUint(a.Seq, 10)})
 				}
 			}
 			return out

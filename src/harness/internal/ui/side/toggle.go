@@ -4,7 +4,6 @@ import (
 	"context"
 	"html/template"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
@@ -45,25 +44,28 @@ func (s Surface) Toggle() shell.Contribution {
 }
 
 func (s Surface) toggle(ctx context.Context, rq ui.Req, sid string, oob bool) (ui.SafeHTML, error) {
-	d := toggleData{Href: Href(sid, ""), Label: rq.T(msg.SideTitle), OOB: oob}
-	if id := s.marked(ctx, principal(rq), session.ID(sid)); id != "" {
-		d.Href, d.Mark = Href(sid, id), rq.T(msg.SideAgent)
-	} else if st, err := s.State(ctx, principal(rq), session.ID(sid)); err == nil && len(st.Tabs) > 0 {
-		d.Href = Href(sid, st.Tabs[0].ID)
+	d := toggleData{Href: Href(sid, TabID(1)), Label: rq.T(msg.SideTitle), OOB: oob}
+	if st, err := s.State(ctx, principal(rq), session.ID(sid)); err == nil {
+		var mark string
+		d.Href, mark = toggleOf(st, sid)
+		if mark != "" {
+			d.Mark = rq.T(msg.SideAgent)
+		}
 	}
 	return toggleView.HTML(rq, d)
 }
 
-// marked is the first marked tab of who in sid; "" for none.
-func (s Surface) marked(ctx context.Context, who access.Principal, sid session.ID) string {
-	st, err := s.State(ctx, who, sid)
-	if err != nil {
-		return ""
-	}
+// toggleOf is where the toggle of st opens the panel and its marked tab ("" for
+// none): the first marked tab, else the first tab, else an empty slot, whose
+// panel is the start page (an empty id would close the panel).
+func toggleOf(st State, sid string) (href, mark string) {
 	for _, t := range st.Tabs {
 		if t.Mark {
-			return t.ID
+			return Href(sid, t.ID), t.ID
 		}
 	}
-	return ""
+	if len(st.Tabs) > 0 {
+		return Href(sid, st.Tabs[0].ID), ""
+	}
+	return Href(sid, TabID(1)), ""
 }

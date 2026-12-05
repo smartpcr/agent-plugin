@@ -150,6 +150,10 @@ type Tab struct {
 	// Mark is set by a kind's Tabs on a tab the side panel's toggle points
 	// at (an agent's terminal, DH-ADR-UISIDE-7); it is never stored.
 	Mark bool `json:"-"`
+	// Rev is set by a kind's Tabs on a tab whose body changes while it is
+	// shown (an agent's terminal screen): a new Rev draws the body again
+	// (live.go). It is never stored.
+	Rev string `json:"-"`
 }
 
 // Place is one tab's place in the layout: its pane, 0 or 1.

@@ -186,7 +186,7 @@ func (s Surface) State(ctx context.Context, who access.Principal, sid session.ID
 	for _, k := range kinds {
 		if k.Tabs != nil {
 			for _, t := range k.Tabs(ctx, who, sid) {
-				st.Tabs = append(st.Tabs, Tab{ID: t.ID, Kind: k.Name, Addr: t.Addr, Mark: t.Mark})
+				st.Tabs = append(st.Tabs, Tab{ID: t.ID, Kind: k.Name, Addr: t.Addr, Mark: t.Mark, Rev: t.Rev})
 			}
 		}
 	}
@@ -370,6 +370,9 @@ func (s Surface) body(ctx context.Context, rq ui.Req, sid string, st State, id s
 		return ui.SafeHTML{}, false, nil
 	}
 	b, err := k.Body(ctx, rq, session.ID(sid), t.Addr)
+	if err == nil && t.Rev != "" {
+		b, err = liveView.HTML(rq, liveData{ID: LiveID(t.ID), Body: b})
+	}
 	return b, err == nil, err
 }
 
