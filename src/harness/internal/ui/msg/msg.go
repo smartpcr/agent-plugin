@@ -419,6 +419,21 @@ const (
 	WorkRunMemberCancelled   Key = "work.run.member.cancelled"
 	WorkRunMemberUnknown     Key = "work.run.member.unknown"
 	WorkRunCleanupIncomplete Key = "work.run.cleanup-incomplete"
+	WorkRunStop              Key = "work.run.cancel"
+)
+
+// The Background jobs section (DH-D-UIWORK-7).
+const (
+	WorkJobsTitle     Key = "work.jobs.title"
+	WorkJobsFinished  Key = "work.jobs.finished"
+	WorkJobsStop      Key = "work.jobs.stop"
+	WorkJobsUnknown   Key = "work.jobs.unknown"
+	WorkJobsRunning   Key = "work.jobs.running-count"
+	WorkJobsLive      Key = "work.jobs.status.running"
+	WorkJobsStopping  Key = "work.jobs.status.stopping"
+	WorkJobsCompleted Key = "work.jobs.status.completed"
+	WorkJobsKilled    Key = "work.jobs.status.killed"
+	WorkJobsFailed    Key = "work.jobs.status.failed"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -703,7 +718,9 @@ var keys = []Key{
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,
 	WorkRunTimeout, WorkRunInterrupted, WorkRunMembers, WorkRunNoPhase, WorkRunMemberRunning, WorkRunMemberCompleted,
-	WorkRunMemberFailed, WorkRunMemberCancelled, WorkRunMemberUnknown, WorkRunCleanupIncomplete,
+	WorkRunMemberFailed, WorkRunMemberCancelled, WorkRunMemberUnknown, WorkRunCleanupIncomplete, WorkRunStop,
+	WorkJobsTitle, WorkJobsFinished, WorkJobsStop, WorkJobsUnknown, WorkJobsRunning, WorkJobsLive, WorkJobsStopping,
+	WorkJobsCompleted, WorkJobsKilled, WorkJobsFailed,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

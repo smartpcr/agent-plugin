@@ -101,6 +101,11 @@
     # transcript, with honest running, done, failed and refused states.
     - id: ui.toolcard
       name: ui.toolcard
+    # The workflow-run node (C156, DH-D-UIWORK-6): one transcript node per run,
+    # its members by phase and its end; a run in flight carries the turn's Stop
+    # (session.cancel). No background-run job id while H-18 is open.
+    - id: ui.workflow-run
+      name: ui.workflow-run
     # Local feedback (DH-D-HUMAN-10, C141) under each answer's control
     # (DH-D-UICHAT-8): ratings and remarks are recorded in the session log
     # only; nothing is sent (INV-14, H-15).
@@ -193,6 +198,11 @@
     # while H-20 is open (INV-14).
     - id: ui.sessionpanel
       name: ui.sessionpanel
+    # The Background jobs section (C156, DH-D-UIWORK-7): the session's jobs in
+    # the session panel with a running count, and the owner's Stop
+    # (work.job.stop, the job registry's Kill with the user's reason).
+    - id: ui.jobs
+      name: ui.jobs
     # The side panel (DH-D-UISIDE-4): features register tab kinds, a person's
     # tabs per session are kept in kv ui-side, ?side=<tab> draws one in #aside.
     - id: ui.side

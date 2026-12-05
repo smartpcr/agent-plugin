@@ -392,6 +392,10 @@
     "name": "ui.toolcard"
   },
   {
+    "id": "ui.workflow-run",
+    "name": "ui.workflow-run"
+  },
+  {
     "id": "human.feedback",
     "name": "human.feedback"
   },
@@ -480,6 +484,10 @@
   {
     "id": "ui.sessionpanel",
     "name": "ui.sessionpanel"
+  },
+  {
+    "id": "ui.jobs",
+    "name": "ui.jobs"
   },
   {
     "id": "ui.side",

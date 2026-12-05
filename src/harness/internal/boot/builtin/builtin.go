@@ -101,6 +101,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
+	workjobs "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs"
+	workrun "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
@@ -225,12 +227,14 @@ func UI() []catalog.Item {
 		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config]()},
 		{Name: transcript.Name, Component: transcript.Component, Config: reflect.TypeFor[transcript.Config](), Provides: []string{transcript.Key.Name()}},
 		{Name: toolcard.Name, Component: toolcard.Component},
+		{Name: workrun.Name, Component: workrun.Component},
 		{Name: interaction.Name, Component: interaction.Component, Provides: []string{interaction.AnswererKey.Name()}},
 		{Name: interaction.GrantsName, Component: interaction.GrantsComponent},
 		{Name: interaction.QuestionsName, Component: interaction.QuestionsComponent, Provides: []string{question.Key.Name()}},
 		{Name: docks.Name, Component: docks.Component},
 		{Name: preview.Name, Component: preview.Component},
 		{Name: sessionpanel.Name, Component: sessionpanel.Component},
+		{Name: workjobs.Name, Component: workjobs.Component},
 		{Name: side.Name, Component: side.Component, Provides: []string{side.Key.Name()}},
 		{Name: term.Name, Component: term.Component},
 	}

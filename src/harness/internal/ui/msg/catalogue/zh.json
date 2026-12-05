@@ -459,5 +459,16 @@
   "work.run.member.failed": "失败",
   "work.run.member.cancelled": "已取消",
   "work.run.member.unknown": "结果未知",
-  "work.run.cleanup-incomplete": "清理未完成：可能遗留 %d 项"
+  "work.run.cleanup-incomplete": "清理未完成：可能遗留 %d 项",
+  "work.run.cancel": "停止",
+  "work.jobs.title": "后台任务",
+  "work.jobs.finished": "已结束",
+  "work.jobs.stop": "停止",
+  "work.jobs.unknown": "状态未知",
+  "work.jobs.running-count": "%d 个任务运行中",
+  "work.jobs.status.running": "运行中",
+  "work.jobs.status.stopping": "正在停止",
+  "work.jobs.status.completed": "已完成",
+  "work.jobs.status.killed": "已取消",
+  "work.jobs.status.failed": "失败"
 }

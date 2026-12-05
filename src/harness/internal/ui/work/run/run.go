@@ -61,6 +61,10 @@ type Node struct {
 	CleanupIncomplete bool
 	Survivors         int
 	Phases            []Phase
+	// Stop is the session.cancel path of the run's session while it runs,
+	// with the peer's form Token; "" draws no Stop. Build leaves both empty.
+	Stop  string
+	Token string
 }
 
 var stateKeys = map[string]msg.Key{
@@ -121,6 +125,9 @@ var (
 			`<summary class="wr-head"><span class="wr-label">{{t "work.run.title"}}</span> <span class="wr-name">{{.Name}}</span> ` +
 			`<span class="wr-state" data-state="{{.State}}">{{if .StateKey}}{{t .StateKey}}{{else}}{{.State}}{{end}}</span>` +
 			`{{if .Code}} <code class="wr-code">{{.Code}}</code>{{end}}</summary>` +
+			`{{if .Stop}}<form class="wr-stop" method="post" action="{{.Stop}}" data-route="session.cancel" hx-post="{{.Stop}}" hx-swap="none">` +
+			`<input type="hidden" name="_token" value="{{.Token}}"><button type="submit" id="run-{{.ID}}-stop" class="k-button" data-variant="danger" data-size="sm">` +
+			`<span class="k-button-label">{{t "work.run.cancel"}}</span></button></form>{{end}}` +
 			`{{if .CleanupIncomplete}}<p class="wr-cleanup">{{t "work.run.cleanup-incomplete" .Survivors}}</p>{{end}}` +
 			`{{if .Phases}}<section class="wr-members" aria-label="{{t "work.run.members"}}">{{range .Phases}}<div class="wr-phase">` +
 			`<h4 class="wr-phase-title">{{if .Title}}{{.Title}}{{else}}{{t "work.run.phase.none"}}{{end}}</h4><ul>` +

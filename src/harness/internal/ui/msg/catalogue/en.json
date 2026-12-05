@@ -456,5 +456,16 @@
   "work.run.member.failed": "Failed",
   "work.run.member.cancelled": "Cancelled",
   "work.run.member.unknown": "Outcome unknown",
-  "work.run.cleanup-incomplete": "Cleanup incomplete: %d item(s) may be left"
+  "work.run.cleanup-incomplete": "Cleanup incomplete: %d item(s) may be left",
+  "work.run.cancel": "Stop",
+  "work.jobs.title": "Background jobs",
+  "work.jobs.finished": "Finished",
+  "work.jobs.stop": "Stop",
+  "work.jobs.unknown": "Status unknown",
+  "work.jobs.running-count": "%d job(s) running",
+  "work.jobs.status.running": "Running",
+  "work.jobs.status.stopping": "Stopping",
+  "work.jobs.status.completed": "Completed",
+  "work.jobs.status.killed": "Cancelled",
+  "work.jobs.status.failed": "Failed"
 }
