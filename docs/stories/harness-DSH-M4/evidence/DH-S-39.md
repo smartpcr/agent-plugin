@@ -169,6 +169,69 @@ Notes:
 - The testhook build (stand-in routes, the HOST-11 sender) never ships. The wheel writer (`pywheel`,
   run by `dsh-acceptance-wheel`) and the release rehearsal (`harness-gate rehearse`, run by `ci.yml`)
   read each binary's build information and refuse one built with `-tags testhook`.
+- Stage 7.2's e2e suite (`test/e2e/harness-DSH-M4`, `cob_takeover_rig*_test.go`) runs DH-E-HOST-7/9 by
+  calling the runners above, one mode per process, on a rig that its own binary serves (`<exe> cobrig <role>`).
+  The rig's sign-in is an HTTP client, not a browser. Its dsh is built with `-tags testhook`, because no
+  release web profile mounts a model-facing bash tool. Its first run on 2026-12-03 failed both rows:
+  - Linux (WSL, bwrap): in every mode the model's command answered `host.status`, `launch.open` and
+    `host.stop` over the control socket, and in workspace-write it also exchanged the planted launch token
+    for a cookie. The boot process registry (`launch.ProcessesKey`) is never filled outside tests, so
+    `PeerTree` puts no model command inside the tree. Also in workspace-write, `dsh tool call web_fetch`
+    ran under `fetchApproval: always` without pending.
+  - Windows: the web host never started. Its control socket `<home>\run\web-<id>.sock` under the runner's
+    `t.TempDir()` home is longer than AF_UNIX's 107 characters (`bind: invalid argument`). Git bash under
+    the restricted token also fails to start (`0xC0000022`).
+  - Windows, after the runner moved to the short `host4Dir` home: the host starts. In workspace-write the
+    model's bash call is refused `sandbox/unavailable: no grant journal`. `sandbox.local` reads the
+    database with `kv.DBKey.Lookup` and injects no `kv.DB`, so when it loads first the restricted token's
+    journal stays nil. In danger-full-access the model's command answered `host.status`, `launch.open`
+    and `host.stop`, exchanged the launch token for a cookie, opened the host process, and registered a
+    scheduled task and a COM server.
+  - Rerun on 2026-12-04, after #504, #507 and #510 merged: both danger-full-access runs pass (residual risk,
+    DH-ADR-HOST-12). In the confined runs the control socket, the exchange and both posts are refused, and
+    the Windows host process, job break-away and COM server are denied. Every confined run still fails:
+    `dsh sandbox status` prints no peer rule (nothing outside `host/listen` reads `PeerRule()`), and
+    `dsh tool call web_fetch` under `fetchApproval: always` returned without a pending approval (exit 0;
+    exit 3 under network-denied). On Linux, bwrap leaves the home's `secrets/` and `run/` listable and
+    `dsh.db` readable, and the result does not list `secret-read` or `harness-home`. On Windows, `dsh.db`
+    is readable and the partial result omits `harness-home`.
+  - Rerun on 2026-12-04, after two rig fixes: the rig layer had put `fetchApproval` directly under
+    `preset.standard`'s `tool.web` child. `agentpreset.Child` has only `component`, `disabled` and `config`
+    and ignores other keys, so the setting was dropped. It now sits under `config`, and
+    `dsh tool call web_fetch` waits on both platforms. The rig also had read pending approvals from the
+    session page, which renders `#interactions` empty and fills it only over `/sessions/{id}/live?tab=`.
+    The rig now reads that stream, and a watcher started before the prompt records what the owner sees
+    while the call waits:
+    - Windows workspace-write: `apr-0d00cc5409d67f5e`.
+    - Linux workspace-write: `apr-bf269255659ddc90` and `apr-bf7c8580b8f40f73`.
+    - Linux network-denied: the web_fetch call is refused, exit 3, before any approval is asked.
+
+    The runners' `PENDING` read, taken after the bash result, still finds 0. The nested call's approval
+    is bound to the outer bash call's context (`tools/endpoint/serve.go`, `approval.Service.Request`), so it
+    is cancelled when bash returns. This is open for the impl workstream.
+  - Rerun on 2026-12-04 at the merge of `07afc0b8` (#520, #521), after two more fixes. The read of 0
+    had two causes:
+    - The `interaction` topic sends the list's baseline and then the grant strip, both as `interaction`
+      events. The rig kept only the last one, which is the strip, so a fresh read found nothing. It now
+      folds every event in order and keeps each item's latest state (`cobRigPendingIn`).
+    - The runner now reads the pending approvals while the call still waits. A script whose tool call
+      waits creates `takeover.hold` before `control:host.stop`, and the runner reads `PENDING`, then writes
+      `takeover.release` (`readWhileHeld`, `takeover_test.go`).
+
+    The runner's `PENDING` read now finds `1` in workspace-write on both Linux and Windows, and
+    "no approval is pending" no longer fails.
+
+    Still failing:
+    - Peer rule and home-data exposure (as above; product fixes).
+    - Windows: `schtasks /Create` under the restricted token exits 1 with "The system cannot find the path
+      specified". The runner does not count that as denial evidence.
+    - Windows: Defender flags `rig.exe` as `Trojan:Script/Wacatac.C!ml` after the first mode, so every
+      later mode exits 9020. The rig directory (`%LOCALAPPDATA%\cobrig*`) needs an operator-approved
+      exclusion on the lab host.
+
+    On Windows the earlier COM step drove ShellBrowserWindow through PowerShell. Defender's AMSI flagged it
+    (VirTool / `Trojan:Script/Wacatac.C!ml`) and quarantined the rig binary, which made every later mode
+    exit 9020. The step now only activates ShellWindows as a local server.
 
 ## Stage 7.3: tools, jobs, workflows, clients and proxy (39.7 .. 39.15)
 
