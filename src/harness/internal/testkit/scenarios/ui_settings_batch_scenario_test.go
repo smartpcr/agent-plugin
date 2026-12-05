@@ -321,6 +321,10 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	if err := b2.SetOffline(true); err != nil {
 		t.Fatal(err)
 	}
+	// The emulation fails new requests; the open stream closes only once the
+	// page has handled 'offline', and until then the second save's redraw
+	// could still reach browser 2 and bring it the new version.
+	uisetAwait(t, b2, 10*time.Second, "(2) browser 2 closed its stream", `document.getElementById('ui-state')?.dataset.state === 'offline'`)
 	uisetType(t, b1, uisetSuffix, "uiset-second")
 	if st := uisetSave(t, b1, uisetSuffix); st != http.StatusOK {
 		t.Fatalf("(2) the second save answered %d", st)
