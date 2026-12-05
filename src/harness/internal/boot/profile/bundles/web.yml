@@ -182,6 +182,11 @@
     # signs nobody in.
     - id: human.authorization
       name: human.authorization
+    # The settings page (C155, DH-D-UISET-1/2): the General section with the
+    # appearance controls (closing H-22) and the live settings as cards that
+    # write through the settings routes above and follow their live interest.
+    - id: ui.settings
+      name: ui.settings
     # The session file reader (DH-D-API-9): bounded list, preview, search and
     # download inside a session's working directory, and its routes.
     - id: host.wsfiles

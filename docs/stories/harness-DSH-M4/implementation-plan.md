@@ -872,10 +872,10 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ## Stage 8.7: Settings General Data and Provider Pages
 
 ### Implementation Steps
-- [ ] 43.1 DH-D-UISET-1 (C155): live settings of any component editable in `internal/ui/settings` through the 40.1 routes.
-- [ ] 43.2 DH-D-UISET-2 and close H-22: General section with everyday preferences and the UIKIT-3 appearance controls.
-- [ ] 43.3 DH-D-UISET-3 (C155): one page listing every kind of data that can leave the machine (senders off until opt-in, NG-M4-8).
-- [ ] 43.4 DH-D-UISET-4 (C155): add a model provider, store its key through C136 and edit its models.
+- [x] 43.1 DH-D-UISET-1 (C155): live settings of any component editable in `internal/ui/settings` through the 40.1 routes.
+- [x] 43.2 DH-D-UISET-2 and close H-22: General section with everyday preferences and the UIKIT-3 appearance controls.
+- [x] 43.3 DH-D-UISET-3 (C155): one page listing every kind of data that can leave the machine (senders off until opt-in, NG-M4-8).
+- [x] 43.4 DH-D-UISET-4 (C155): add a model provider, store its key through C136 and edit its models.
 
 ### Dependencies
 - phase-browser-ui-at-parity/stage-side-panel-terminals-and-sidebar-guarded-batch
@@ -883,9 +883,9 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - phase-connectors-plugins-credentials-and-operations/stage-mcp-client-and-server-fleet
 
 ### Test Scenarios
-- [ ] Scenario: Settings pages render stable -- Given the settings pages, When rendered, Then each equals its golden and the General section contains the appearance controls (TC-32) [proof: golden; deps: committed settings goldens]
-- [ ] Scenario: Provider key stored through the keychain wrapper -- Given `dsh web` on a temp home with the fake keychain, When a provider and key are added via the page API, Then the settings layer stores only a secret reference and the key round-trips through the wrapper [proof: service:dsh-process; deps: real `dsh web`, fake keychain seam, temp home]
-- [ ] Scenario: Live edit in Chromium -- Given the browser lane and two tabs, When a setting is edited in one tab, Then the other updates live (TC-32 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
+- [x] Scenario: Settings pages render stable -- Given the settings pages, When rendered, Then each equals its golden and the General section contains the appearance controls (TC-32) [proof: golden; deps: committed settings goldens]
+- [x] Scenario: Provider key stored through the keychain wrapper -- Given `dsh web` on a temp home with the fake keychain, When a provider and key are added via the page API, Then the settings layer stores only a secret reference and the key round-trips through the wrapper [proof: service:dsh-process; deps: real `dsh web`, fake keychain seam, temp home]
+- [x] Scenario: Live edit in Chromium -- Given the browser lane and two tabs, When a setting is edited in one tab, Then the other updates live (TC-32 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 
 ## Stage 8.8: Plugin Connection Permission and Skill Pages
 

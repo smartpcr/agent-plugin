@@ -98,3 +98,82 @@ func TestReleaseKeyedRouteAnswersThroughALayer(t *testing.T) {
 		})
 	}
 }
+
+// Two routes of one protocol, added by the settings page (each with its entry id
+// as its route id and its own key), mount side by side in a real runtime:
+// neither is refused as a duplicate, and the headless run reaches the one it
+// names, with that route's key. Both go to the one consented model-request
+// endpoint; the egress permit names no other.
+func TestReleaseKeyedRoutesOfOneProtocolStayDistinct(t *testing.T) {
+	p := model.NewProvider(t, model.ChatText("pong"))
+	root := t.TempDir()
+	layer := filepath.Join(root, "keyed.yml")
+	writeFile(t, layer, fmt.Sprintf(`- insert:
+    - id: work
+      name: %[2]s
+      config:
+        route: work
+        baseURL: %[1]s
+        key: secret://work/api-key
+        models: [gpt-test]
+    - id: home
+      name: %[2]s
+      config:
+        route: home
+        baseURL: %[1]s
+        key: secret://home/api-key
+        models: [gpt-test]
+    - id: human.secrets
+      name: human.secrets
+- id: sharing
+  name: host.sharing
+  merge:
+    kinds:
+      model-request:
+        enabled: true
+        endpoint: %[1]s
+- id: cli.headless
+  name: cli.headless
+  merge:
+    route: home
+    model: gpt-test
+- id: preset.standard
+  name: agent.preset
+  merge:
+    children:
+      shellexec.tools: null
+      fs.tools: null
+`, jsonQuote(t, p.URL+"/v1"), builtin.OpenAIChatName))
+	workdir := filepath.Join(root, "work")
+	writeFile(t, filepath.Join(workdir, "README.md"), "x\n")
+	layout := home.New(filepath.Join(root, "dsh_home"))
+	if err := home.Ensure(layout); err != nil {
+		t.Fatal(err)
+	}
+	store := secret.NewStore(file.New(layout.Secrets(), file.Options{}))
+	for _, id := range []string{"work", "home"} {
+		ref, err := secret.Parse("secret://" + id + "/api-key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Set(context.Background(), ref, secret.NewValue("dshtest-"+id+"-key"), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out := headlessRun(t, workdir, layer, releaseHome(root), "ping")
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, `"text":"pong"`) {
+		t.Errorf("the run did not answer through route home:\n%s", out)
+	}
+	if n := len(p.Seen()); n != 1 {
+		t.Errorf("the provider got %d requests, want 1", n)
+	}
+	if at := p.KeyAt("dshtest-home-key"); !slices.Equal(at, []string{"Authorization"}) {
+		t.Errorf("route home's key travelled in %v, want only Authorization", at)
+	}
+	if at := p.KeyAt("dshtest-work-key"); len(at) != 0 {
+		t.Errorf("route work's key travelled in %v on a run of route home", at)
+	}
+}

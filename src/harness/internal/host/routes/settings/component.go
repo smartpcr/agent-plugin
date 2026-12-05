@@ -25,6 +25,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	lookup := func() (*form.Service, bool) { return form.Key.Lookup(ctx) }
 	live := NewLive(lookup, 0)
+	live.SetView(func() (View, bool) { return ViewKey.Lookup(ctx) })
 	if _, err = routes.Handle(ctx, Routes(Deps{
 		Form:    lookup,
 		Secrets: func() (*secret.Store, bool) { return secret.Key.Lookup(ctx) },

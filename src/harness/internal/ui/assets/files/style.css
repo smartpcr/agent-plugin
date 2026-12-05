@@ -332,6 +332,9 @@
     body:not([data-main-front]):has(#aside:not(:empty)) #main { display: none; }
     body[data-main-front] #aside { display: none; }
   }
+  /* A kept draft whose setting another tab changed shows the accepted value. */
+  .settings-conflict { display: none; color: var(--ui-label-secondary); font-size: var(--ui-text-sm); }
+  .settings-field:has([data-conflict]) .settings-conflict { display: block; }
 }
 
 @layer user {

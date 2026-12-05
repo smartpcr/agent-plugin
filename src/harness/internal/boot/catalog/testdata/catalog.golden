@@ -121,12 +121,13 @@ ui.preset                   C1    -                         -                   
 ui.preview                  C1    -                         -                                                                   -     all
 ui.schedule                 C1    -                         -                                                                   -     all
 ui.sessionpanel             C1    -                         -                                                                   -     all
+ui.settings                 C1    -                         host.routes.settings.view                                           -     all
 ui.shell                    C1    -                         ui.shell                                                            -     all
 ui.side                     C1    -                         ui.side                                                             -     all
 ui.subagents                C1    -                         -                                                                   -     all
 ui.team                     C1    -                         -                                                                   -     all
 ui.term                     C1    -                         -                                                                   -     all
-ui.theme                    C1    theme.Config              -                                                                   -     all
+ui.theme                    C1    theme.Config              ui.theme                                                            -     all
 ui.toolcard                 C1    -                         -                                                                   -     all
 ui.trajectory               C1    -                         -                                                                   -     all
 ui.transcript               C1    transcript.Config         ui.transcript                                                       -     all

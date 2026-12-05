@@ -44,12 +44,16 @@ type (
 	settingForm struct {
 		ID   string `json:"id" dsh:"min=1"`
 		Path string `json:"path" dsh:"min=1"`
-		// Value is the field's JSON value.
-		Value string `json:"value" dsh:"min=1"`
+		// Value is the field's JSON value, or with As "text" the text of a
+		// string field (a plain text input), which may be empty.
+		Value string `json:"value"`
+		As    string `json:"as,omitempty" dsh:"enum=json|text"`
 	}
+	// clearForm names the field to reset in the body, or (a DELETE from the
+	// page, whose htmx puts its fields in the URL) in the query.
 	clearForm struct {
-		ID   string `json:"id" dsh:"min=1"`
-		Path string `json:"path" dsh:"min=1"`
+		ID   string `json:"id,omitempty"`
+		Path string `json:"path,omitempty"`
 	}
 	credentialForm struct {
 		Value string `json:"value" dsh:"min=1"`
@@ -124,10 +128,14 @@ func (h handlers) put(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	if !json.Valid([]byte(v.Value)) {
+	value := json.RawMessage(v.Value)
+	if v.As == "text" {
+		value, _ = json.Marshal(v.Value)
+	}
+	if !json.Valid(value) {
 		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "value is not JSON"}
 	}
-	return h.apply(rq, v.ID, v.Path, json.RawMessage(v.Value))
+	return h.apply(rq, v.ID, v.Path, value)
 }
 
 func (h handlers) clear(rq *web.Request) web.Response {
@@ -135,7 +143,16 @@ func (h handlers) clear(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	return h.apply(rq, v.ID, v.Path, json.RawMessage("null"))
+	id, path := v.ID, v.Path
+	if id == "" && path == "" {
+		u := rq.URL()
+		q := u.Query()
+		id, path = q.Get("id"), q.Get("path")
+	}
+	if id == "" || path == "" {
+		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "name the setting's id and path"}
+	}
+	return h.apply(rq, id, path, json.RawMessage("null"))
 }
 
 func (h handlers) apply(rq *web.Request, id, path string, value json.RawMessage) web.Response {

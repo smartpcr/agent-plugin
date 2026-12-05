@@ -728,21 +728,122 @@ const (
 )
 
 // The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
-// the text size and font choices, the button that applies them, and the notice
-// that the General settings section waits for step 43.2 (H-22).
+// the text size and font choices, the button that applies them, and the link to
+// the General settings section (step 43.2, closing H-22).
 const (
-	ThemeGeneralNotAvailableYet Key = "theme.general.not-available-yet"
-	ThemeMenu                   Key = "theme.menu"
-	ThemeScheme                 Key = "theme.scheme"
-	ThemeLight                  Key = "theme.light"
-	ThemeDark                   Key = "theme.dark"
-	ThemeSystem                 Key = "theme.system"
-	ThemeSize                   Key = "theme.size"
-	ThemeFont                   Key = "theme.font"
-	ThemeFontSystem             Key = "theme.font.system"
-	ThemeFontSerif              Key = "theme.font.serif"
-	ThemeFontMono               Key = "theme.font.mono"
-	ThemeApply                  Key = "theme.apply"
+	ThemeGeneral    Key = "theme.general"
+	ThemeMenu       Key = "theme.menu"
+	ThemeScheme     Key = "theme.scheme"
+	ThemeLight      Key = "theme.light"
+	ThemeDark       Key = "theme.dark"
+	ThemeSystem     Key = "theme.system"
+	ThemeSize       Key = "theme.size"
+	ThemeFont       Key = "theme.font"
+	ThemeFontSystem Key = "theme.font.system"
+	ThemeFontSerif  Key = "theme.font.serif"
+	ThemeFontMono   Key = "theme.font.mono"
+	ThemeApply      Key = "theme.apply"
+)
+
+// The settings page (Stage 8.7, C155): its title and section list, the General
+// section's rows, and the live settings cards with their states.
+const (
+	SettingsTitle        Key = "settings.title"
+	SettingsSections     Key = "settings.sections"
+	SettingsGeneral      Key = "settings.general"
+	SettingsLive         Key = "settings.live"
+	SettingsLayer        Key = "settings.general.layer"
+	SettingsLayerNone    Key = "settings.general.layer.none"
+	SettingsKeys         Key = "settings.general.keys"
+	SettingsKeysOpen     Key = "settings.general.keys.open"
+	SettingsLiveNone     Key = "settings.live.none"
+	SettingsLiveOff      Key = "settings.live.off"
+	SettingsLivePending  Key = "settings.live.pending"
+	SettingsLiveValue    Key = "settings.live.value"
+	SettingsLiveFrom     Key = "settings.live.from"
+	SettingsLiveSave     Key = "settings.live.save"
+	SettingsLiveComputed Key = "settings.live.computed"
+	SettingsLiveSecret   Key = "settings.live.secret"
+	SettingsLiveReset    Key = "settings.live.reset"
+	SettingsLiveConflict Key = "settings.live.conflict"
+	SettingsLiveTrue     Key = "settings.live.true"
+	SettingsLiveFalse    Key = "settings.live.false"
+	SettingsLiveSharing  Key = "settings.live.sharing"
+)
+
+// The settings page's data sharing section (step 43.3, DH-D-UISET-3): the
+// off-switch, a sender's four states and switch, and what is not switched here.
+const (
+	SettingsSharing           Key = "settings.sharing"
+	SettingsSharingNone       Key = "settings.sharing.none"
+	SettingsSharingOff        Key = "settings.sharing.off"
+	SettingsSharingOffHelp    Key = "settings.sharing.off.help"
+	SettingsSharingLocked     Key = "settings.sharing.locked"
+	SettingsSharingSenders    Key = "settings.sharing.senders"
+	SettingsSharingTurnOn     Key = "settings.sharing.turn-on"
+	SettingsSharingTurnOff    Key = "settings.sharing.turn-off"
+	SettingsSharingReadOnly   Key = "settings.sharing.read-only"
+	SettingsSharingDest       Key = "settings.sharing.destination"
+	SettingsSharingNoDest     Key = "settings.sharing.destination.none"
+	SettingsSharingOrigins    Key = "settings.sharing.destination.origins"
+	SettingsSharingNoOrigin   Key = "settings.sharing.destination.no-origin"
+	SettingsSharingEndpoint   Key = "settings.sharing.endpoint"
+	SettingsSharingEndpointOK Key = "settings.sharing.endpoint.save"
+	SettingsSharingStateOn    Key = "settings.sharing.state.on"
+	SettingsSharingStateOff   Key = "settings.sharing.state.off"
+	SettingsSharingStateUnav  Key = "settings.sharing.state.unavailable"
+	SettingsSharingStateStop  Key = "settings.sharing.state.stopped"
+	SettingsSharingUnswitched Key = "settings.sharing.unswitched"
+	SettingsSharingUnModel    Key = "settings.sharing.unswitched.model"
+	SettingsSharingUnUpdate   Key = "settings.sharing.unswitched.update"
+	SettingsSharingUnShare    Key = "settings.sharing.unswitched.share"
+	SettingsSharingUnCodeHost Key = "settings.sharing.unswitched.code-host"
+)
+
+// The settings page's model providers section (step 43.4, DH-D-UISET-4): the
+// providers, each one's write-only key form and models, and adding one.
+const (
+	SettingsProviders            Key = "settings.providers"
+	SettingsProvidersOff         Key = "settings.providers.off"
+	SettingsProvidersNone        Key = "settings.providers.none"
+	SettingsProvidersConsent     Key = "settings.providers.consent"
+	SettingsProvidersConsentGo   Key = "settings.providers.consent.change"
+	SettingsProvidersBaseURL     Key = "settings.providers.base-url"
+	SettingsProvidersVendor      Key = "settings.providers.vendor-default"
+	SettingsProvidersFrom        Key = "settings.providers.from"
+	SettingsProvidersKey         Key = "settings.providers.key"
+	SettingsProvidersKeySet      Key = "settings.providers.key.set"
+	SettingsProvidersKeyUnset    Key = "settings.providers.key.unset"
+	SettingsProvidersKeyHelp     Key = "settings.providers.key.help"
+	SettingsProvidersKeySave     Key = "settings.providers.key.save"
+	SettingsProvidersModels      Key = "settings.providers.models"
+	SettingsProvidersModelsSave  Key = "settings.providers.models.save"
+	SettingsProvidersRemove      Key = "settings.providers.remove"
+	SettingsProvidersRemoveKey   Key = "settings.providers.remove.key"
+	SettingsProvidersReadOnly    Key = "settings.providers.read-only"
+	SettingsProvidersAdd         Key = "settings.providers.add"
+	SettingsProvidersProtocol    Key = "settings.providers.protocol"
+	SettingsProvidersID          Key = "settings.providers.id"
+	SettingsProvidersAddSave     Key = "settings.providers.add.save"
+	SettingsProvidersAddHelp     Key = "settings.providers.add.help"
+	SettingsProvidersSaved       Key = "settings.providers.saved"
+	SettingsProvidersFailed      Key = "settings.providers.failed"
+	SettingsProvidersStale       Key = "settings.providers.stale"
+	SettingsProvidersNeedConsent Key = "settings.providers.needs-consent"
+	SettingsProvidersKeyEmpty    Key = "settings.providers.key.empty"
+)
+
+// The label and help of each shipped live field, keyed
+// "settings.field.<component>.<path>" and its ".help" (DH-T-UISET-2).
+const (
+	SettingsFieldPersonaPrefix     Key = "settings.field.tools.prompt.config.personaPrefix"
+	SettingsFieldPersonaPrefixHelp Key = "settings.field.tools.prompt.config.personaPrefix.help"
+	SettingsFieldPersonaSuffix     Key = "settings.field.tools.prompt.config.personaSuffix"
+	SettingsFieldPersonaSuffixHelp Key = "settings.field.tools.prompt.config.personaSuffix.help"
+	SettingsFieldSharingOff        Key = "settings.field.host.sharing.config.off"
+	SettingsFieldSharingOffHelp    Key = "settings.field.host.sharing.config.off.help"
+	SettingsFieldSharingKinds      Key = "settings.field.host.sharing.config.kinds"
+	SettingsFieldSharingKindsHelp  Key = "settings.field.host.sharing.config.kinds.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -902,7 +1003,19 @@ var keys = []Key{
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
 	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
-	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
+	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneral,
+	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
+	SettingsKeys, SettingsKeysOpen, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
+	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
+	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
+	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,
+	SettingsSharingSenders, SettingsSharingTurnOn, SettingsSharingTurnOff, SettingsSharingReadOnly,
+	SettingsSharingDest, SettingsSharingNoDest, SettingsSharingOrigins, SettingsSharingNoOrigin, SettingsSharingEndpoint, SettingsSharingEndpointOK,
+	SettingsSharingStateOn, SettingsSharingStateOff, SettingsSharingStateUnav, SettingsSharingStateStop,
+	SettingsSharingUnswitched, SettingsSharingUnModel, SettingsSharingUnUpdate, SettingsSharingUnShare, SettingsSharingUnCodeHost,
+	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
+	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
+	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
 	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,

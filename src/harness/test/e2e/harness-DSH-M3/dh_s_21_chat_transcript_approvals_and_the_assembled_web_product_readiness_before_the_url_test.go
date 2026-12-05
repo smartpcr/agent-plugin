@@ -110,12 +110,13 @@ func TestE2E_WebProductPrintsURLOnlyWhenReady(t *testing.T) {
 
 	// Tech-spec sec. 4.6: the assembled pages draw the held-open parts with the
 	// "not available yet" key, never silently absent. H-22 (General settings)
-	// is noted in the header's appearance menu on every page; H-8 is closed
-	// (DH-S-41 step 41.10), so the user message is drawn with no notice.
+	// is closed (DH-S-43 step 43.2): the header's appearance menu links the
+	// General settings section on every page; H-8 is closed (DH-S-41 step
+	// 41.10), so the user message is drawn with no notice.
 	en := msg.Table("en")
-	general := `data-held-open="H-22">` + en[msg.ThemeGeneralNotAvailableYet] + `</p>`
-	if !strings.Contains(string(body), general) {
-		t.Errorf("GET / does not mark H-22 (%s):\n%s", general, body)
+	general := `href="/settings?section=general">` + en[msg.ThemeGeneral] + `</a>`
+	if !strings.Contains(string(body), general) || strings.Contains(string(body), `data-held-open="H-22"`) {
+		t.Errorf("GET / does not link General settings (%s):\n%s", general, body)
 	}
 	resp, err = client.Get(strings.TrimSuffix(resp.Request.URL.String(), "/") + "/sessions/" + wpSession)
 	if err != nil {
