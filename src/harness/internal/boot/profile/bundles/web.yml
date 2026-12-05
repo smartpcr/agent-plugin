@@ -188,6 +188,15 @@
     # office.service when LibreOffice is present, a typed message otherwise.
     - id: ui.preview
       name: ui.preview
+    # The session panel (C154, DH-D-UISIDE-9): a header toggle and popover with
+    # the Environment rows (folder, where it runs, sandbox mode). No "open in"
+    # while H-20 is open (INV-14).
+    - id: ui.sessionpanel
+      name: ui.sessionpanel
+    # The side panel (DH-D-UISIDE-4): features register tab kinds, a person's
+    # tabs per session are kept in kv ui-side, ?side=<tab> draws one in #aside.
+    - id: ui.side
+      name: ui.side
     # The person's terminals in the browser (DH-D-API-8): a shell per terminal
     # under a session, unconfined like the person's own, reclaimed after 2h
     # unheld and idle; attached over a same-origin WebSocket that restores the
@@ -198,6 +207,10 @@
       name: host.userterm
     - id: host.routes.terminals
       name: host.routes.terminals
+    # The terminal side tab (DH-D-UISIDE-7): <dsh-terminal>, a framed xterm
+    # island that fits its pane and reattaches after a drop or a reload.
+    - id: ui.term
+      name: ui.term
     # The component inventory (C69, DH-D-HOST-10): the composed components and the
     # routes, regions and sources each holds, re-listed on every swap. Plugin rows
     # read "not available yet" until EXT-4 (H-9).

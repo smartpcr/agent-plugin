@@ -106,6 +106,7 @@ tools.repeat-guard          A03   repeat.Config             tools.repeat-guard  
 ui.brand                    C1    brand.Config              ui.brand                                                            -     all
 ui.composer                 C1    -                         ui.composer,host.routes.sessions.drafts,ui.complete                 -     all
 ui.dirpick                  C1    -                         -                                                                   -     all
+ui.docks                    C1    -                         -                                                                   -     all
 ui.interaction              C1    -                         ui.interaction.answerer                                             -     all
 ui.interaction.grants       C1    -                         -                                                                   -     all
 ui.interaction.questions    C1    -                         human.question                                                      -     all
@@ -114,7 +115,11 @@ ui.keys                     C1    -                         ui.keys             
 ui.menu                     C1    -                         -                                                                   -     all
 ui.nav                      C1    -                         -                                                                   -     all
 ui.prefs                    C1    -                         ui.prefs                                                            -     all
+ui.preview                  C1    -                         -                                                                   -     all
+ui.sessionpanel             C1    -                         -                                                                   -     all
 ui.shell                    C1    -                         ui.shell                                                            -     all
+ui.side                     C1    -                         ui.side                                                             -     all
+ui.term                     C1    -                         -                                                                   -     all
 ui.theme                    C1    theme.Config              -                                                                   -     all
 ui.toolcard                 C1    -                         -                                                                   -     all
 ui.transcript               C1    transcript.Config         ui.transcript                                                       -     all
@@ -124,7 +129,7 @@ web.fetch.http              A15   httpfetch.Config          -                   
 web.service                 A15   web.Config                web                                                                 -     all
 web.vendor.api              A15   deepseekapi.Config        -                                                                   -     all
 wire.acp                    A20   -                         -                                                                   -     all
-wire.sdk                    A20   -                         human.interactions,human.approval,human.command,schedule.activator  -     all
+wire.sdk                    A20   sdkserver.Config          human.interactions,human.approval,human.command,schedule.activator  -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                                          -     all
 workflow.agent              A11   struct {}                 -                                                                   -     all
 workflow.engine             A11   engine.Config             workflow.engine                                                     -     all

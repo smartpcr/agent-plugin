@@ -62,6 +62,8 @@ type Req struct {
 	// Side is the side tab the URL selects (?side=<tab>, ui-sidebar-workspace.md), the key the shell's keyed
 	// aside draws; "" names none.
 	Side string
+	// Side2 is the side tab the URL selects in the second pane (?side2=<tab>).
+	Side2 string
 	// FormToken is the peer's form token, which a state-changing form carries as
 	// its _token field.
 	FormToken string

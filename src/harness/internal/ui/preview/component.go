@@ -10,6 +10,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
 )
 
 // Name is the component's catalogue name.
@@ -43,6 +44,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 				return "", err
 			}
 			return a.Path()
+		},
+		Beside: func(sid string) string {
+			if sf, ok := side.Key.Lookup(ctx); ok && sf != nil {
+				return side.OpenPath(sid)
+			}
+			return ""
 		},
 		Log: ctx.Logger().Errorf,
 	}

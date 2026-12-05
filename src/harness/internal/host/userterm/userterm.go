@@ -13,10 +13,12 @@ import (
 	"errors"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	hsession "github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
@@ -76,6 +78,9 @@ type Info struct {
 	// Failed: closing its program failed; the record stays and the close is
 	// retried at each sweep (api.md, "A terminal's cleanup fails").
 	Failed bool `json:"failed,omitempty"`
+	// Activity is the world's reading of what runs: "idle" at a prompt,
+	// "busy", or "unknown".
+	Activity string `json:"activity,omitempty"`
 }
 
 // idPattern is a client-chosen terminal id.
@@ -92,6 +97,14 @@ type record struct {
 	// closing: a Close or Reclaim claimed it; no attach may take a hold. failed:
 	// that close failed and the record waits for a retry.
 	closing, failed bool
+	// changed closes, and is replaced, when the owner or the size changes.
+	changed chan struct{}
+}
+
+// bump tells the attachments the owner or the size changed; s.mu is held.
+func (r *record) bump() {
+	close(r.changed)
+	r.changed = make(chan struct{})
 }
 
 // owner is the live attachment generation that owns input; s.mu is held.
@@ -218,7 +231,7 @@ func (s *Service) open(ctx context.Context, k key, size proc.Size, done chan str
 		}
 		return Info{}, err
 	}
-	r := &record{term: ti.ID, live: map[uint64]bool{}, seq: ti.Seq, quiet: s.opts.Now()}
+	r := &record{term: ti.ID, live: map[uint64]bool{}, seq: ti.Seq, quiet: s.opts.Now(), changed: make(chan struct{})}
 	s.mu.Lock()
 	if s.shutdown {
 		s.mu.Unlock()
@@ -247,7 +260,7 @@ func (s *Service) info(k key, r *record) (Info, error) {
 	s.mu.Lock()
 	holds, failed := len(r.live), r.failed
 	s.mu.Unlock()
-	return Info{ID: k.id, Cols: ti.Size.Cols, Rows: ti.Size.Rows, Holds: holds, Exited: ti.Exited, Failed: failed}, nil
+	return Info{ID: k.id, Cols: ti.Size.Cols, Rows: ti.Size.Rows, Holds: holds, Exited: ti.Exited, Failed: failed, Activity: string(ti.Activity)}, nil
 }
 
 func (s *Service) lookup(session, id string) (key, *record, error) {
@@ -286,6 +299,44 @@ func (s *Service) List(session string) []Info {
 	return out
 }
 
+// AgentTerm is a terminal an agent of the session opened (its shell tool):
+// the page lists it and shows its screen, but never types into it.
+type AgentTerm struct {
+	ID     string `json:"id"`
+	Exited bool   `json:"exited"`
+	// Seq is the output seq its screen reflects: it grows as the agent's
+	// program writes.
+	Seq   uint64 `json:"seq"`
+	owner terminal.Owner
+}
+
+// Agents is session's agent terminals by id: every terminal the world started
+// for the session that is not the user's.
+func (s *Service) Agents(session string) []AgentTerm {
+	var out []AgentTerm
+	for _, i := range s.terms.OfSession(hsession.ID(session)) {
+		if strings.HasPrefix(string(i.Owner), "user:") {
+			continue
+		}
+		out = append(out, AgentTerm{ID: i.ID, Exited: i.Exited, Seq: i.Seq, owner: i.Owner})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// AgentScreen is the screen text of session's agent terminal id; false when
+// the session has no such agent terminal. Only the requested screen is read.
+func (s *Service) AgentScreen(session, id string) (string, bool) {
+	for _, i := range s.terms.OfSession(hsession.ID(session)) {
+		if i.ID != id || strings.HasPrefix(string(i.Owner), "user:") {
+			continue
+		}
+		text, _, err := s.terms.Read(i.Owner, id)
+		return text, err == nil
+	}
+	return "", false
+}
+
 // Attached is one socket's hold on a terminal: its snapshot restores the
 // screen, then its chunks follow in order. Only the latest live attachment
 // types and resizes (api.md, Terminals); when it goes, the latest remaining one
@@ -317,6 +368,7 @@ func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
 	r.gen++
 	gen := r.gen
 	r.live[gen] = true
+	r.bump()
 	s.mu.Unlock()
 	a, err := s.terms.Attach(owner(session), r.term, limit)
 	if err != nil {
@@ -325,6 +377,7 @@ func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
 		if len(r.live) == 0 {
 			r.quiet = s.opts.Now()
 		}
+		r.bump()
 		s.mu.Unlock()
 		return nil, err
 	}
@@ -358,7 +411,29 @@ func (a *Attached) Resize(size proc.Size) error {
 	if err := a.owning(); err != nil {
 		return err
 	}
-	return a.s.terms.Resize(owner(a.k.session), a.r.term, size)
+	if err := a.s.terms.Resize(owner(a.k.session), a.r.term, size); err != nil {
+		return err
+	}
+	a.s.mu.Lock()
+	a.r.bump()
+	a.s.mu.Unlock()
+	return nil
+}
+
+// Changed is closed when the owner or the size next changes; ask again for
+// the change after.
+func (a *Attached) Changed() <-chan struct{} {
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	return a.r.changed
+}
+
+// View is whether this attachment owns input now, and the terminal's size.
+func (a *Attached) View() (owner bool, size proc.Size) {
+	if ti, ok := a.s.world(a.k, a.r); ok {
+		size = ti.Size
+	}
+	return a.Owns(), size
 }
 
 // Release ends the hold and the attachment; it is safe to call twice.
@@ -370,6 +445,7 @@ func (a *Attached) Release() {
 		if len(a.r.live) == 0 {
 			a.r.quiet = a.s.opts.Now()
 		}
+		a.r.bump()
 		a.s.mu.Unlock()
 	})
 }

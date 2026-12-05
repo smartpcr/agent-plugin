@@ -52,13 +52,33 @@ func TestManifestCoversTheTree(t *testing.T) {
 	m := vendor.ImportMap()
 	imports, integrity := m.Imports(), m.Integrity()
 	mods := vendor.Modules()
-	if len(imports) != len(mods) || len(mods) != 10 {
-		t.Fatalf("import map names %d modules, %d registered, want 10", len(imports), len(mods))
+	if len(imports) != len(mods) || len(mods) != 12 {
+		t.Fatalf("import map names %d modules, %d registered, want 12", len(imports), len(mods))
 	}
 	for _, mod := range mods {
 		if imports[mod.Specifier] != mod.URL || integrity[mod.URL] != mod.Integrity || !strings.HasPrefix(mod.Integrity, "sha384-") {
 			t.Errorf("%s: map %q / %q, want %q / %q", mod.Specifier, imports[mod.Specifier], integrity[mod.URL], mod.URL, mod.Integrity)
 		}
+	}
+}
+
+// Each island registers its own family alone: the composer's Lexical modules
+// and the terminal's xterm modules split Modules between them, in order.
+func TestFamiliesSplitTheModules(t *testing.T) {
+	lex, xt := vendor.Family(vendor.FamilyLexical), vendor.Family(vendor.FamilyXterm)
+	if len(lex) != 10 || len(xt) != 2 {
+		t.Fatalf("lexical %d, xterm %d modules, want 10 and 2", len(lex), len(xt))
+	}
+	if got, want := append(append([]vendor.Module(nil), lex...), xt...), vendor.Modules(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("families %v, modules %v", got, want)
+	}
+	for _, m := range xt {
+		if !strings.HasPrefix(m.Specifier, "@xterm/") {
+			t.Errorf("xterm family holds %s", m.Specifier)
+		}
+	}
+	if len(vendor.Family("lex")) != 0 {
+		t.Error("a family matches a path prefix that is not a whole segment")
 	}
 }
 
@@ -68,6 +88,11 @@ var staticImport = regexp.MustCompile(`(?:\bfrom|\bimport)\s*["']([^"']+)["']`)
 
 // dynamicImport matches import( that is not a property access ("o.$import(").
 var dynamicImport = regexp.MustCompile(`(?:^|[^.\w$])import\s*\(`)
+
+// inertURLs are the http:// strings xterm.js 6.0.0 and its fit add-on carry
+// that nothing fetches: a credit in a licence comment and the XHTML and SVG
+// namespace names passed to createElementNS. Any other http:// fails.
+var inertURLs = []string{"http://bellard.org/jslinux/", "http://www.w3.org/1999/xhtml", "http://www.w3.org/2000/svg"}
 
 // Every bare specifier a vendored module imports resolves through the map to
 // another vendored module, so the island loads the closure and nothing is
@@ -90,6 +115,9 @@ func TestModulesFormAClosure(t *testing.T) {
 			if _, ok := imports[m[1]]; !ok {
 				t.Errorf("%s imports %q, which no vendored module provides", r.Path, m[1])
 			}
+		}
+		for _, inert := range inertURLs {
+			src = strings.ReplaceAll(src, inert, "")
 		}
 		for _, banned := range []string{"process.env", "eval(", "new Function(", "http://", "https://cdn"} {
 			if strings.Contains(src, banned) {

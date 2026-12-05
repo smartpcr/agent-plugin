@@ -140,6 +140,8 @@ func TestRegionsRender(t *testing.T) {
 			s.Contribute(c, shell.Contribution{Region: "list", ID: "c", Order: 3, Render: failing}),
 			s.Contribute(c, shell.Contribution{Region: "keyed", ID: "k1", Key: "k1", Render: text("k1")}),
 			s.Contribute(c, shell.Contribution{Region: "keyed", ID: "k2", Key: "k2", Render: text("k2")}),
+			s.Contribute(c, shell.Contribution{Region: "keyed", ID: "kp", Key: "k:", Render: text("kp")}),
+			s.Contribute(c, shell.Contribution{Region: "keyed", ID: "kx", Key: "k:x", Render: text("kx")}),
 			s.Contribute(c, shell.Contribution{Region: "wrap", ID: "inner", Order: 2, Render: text("inner")}),
 			s.Contribute(c, shell.Contribution{Region: "wrap", ID: "outer", Order: 1, Render: text("outer")}),
 			s.Contribute(c, shell.Contribution{Region: "wrap", ID: "broken", Order: 3, Render: failing}),
@@ -164,6 +166,8 @@ func TestRegionsRender(t *testing.T) {
 		{"list", shell.Scope{}, `a()b()<div class="unavailable" data-contribution="c">`},
 		{"keyed", shell.Scope{Key: "k2"}, "k2()"},
 		{"keyed", shell.Scope{Key: "k3"}, ""},
+		{"keyed", shell.Scope{Key: "k:7"}, "kp()"},
+		{"keyed", shell.Scope{Key: "k:x"}, "kx()"},
 		{"wrap", shell.Scope{}, "outer(inner(owner))"},
 		{"undeclared", shell.Scope{}, ""},
 	} {

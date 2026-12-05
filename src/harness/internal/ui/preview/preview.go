@@ -121,6 +121,10 @@ type Deps struct {
 	// Office is the office service; false reads as no LibreOffice.
 	Office func() (office.Service, bool)
 	Limits Limits
+	// Beside, optional, is the path side.open posts to for a session (ui/side):
+	// a file row of the browser then opens the file in a side tab. An empty
+	// path draws no such control.
+	Beside func(sid string) string
 	// Log reports a failure answered 500.
 	Log func(format string, args ...any)
 }

@@ -246,11 +246,19 @@
   .nav-spinner { display: inline-block; inline-size: 0.75em; block-size: 0.75em; border: 2px solid var(--ui-state-info); border-inline-end-color: transparent; border-radius: var(--ui-radius-full); vertical-align: middle; }
   @media (prefers-reduced-motion: no-preference) { .nav-spinner { animation: nav-spin 0.8s linear infinite; } }
   @keyframes nav-spin { to { transform: rotate(360deg); } }
-  #header { grid-area: header; display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-5); padding: var(--ui-space-4) var(--ui-space-7); border-bottom: 1px solid var(--ui-border-light); }
-  #shell-header { display: flex; align-items: center; gap: var(--ui-space-4); }
+  #header { grid-area: header; display: flex; flex-wrap: wrap; min-width: 0; align-items: center; justify-content: space-between; gap: var(--ui-space-5); padding: var(--ui-space-4) var(--ui-space-7); border-bottom: 1px solid var(--ui-border-light); }
+  #shell-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-4); }
   #main { grid-area: main; padding: var(--ui-space-7); min-width: 0; }
   #aside { grid-area: aside; }
   #aside:not(:empty) { width: clamp(var(--frame-aside-min), var(--frame-aside-share), var(--frame-aside-max)); padding: var(--ui-space-5); border-inline-start: 1px solid var(--ui-border-light); }
+  /* The terminal tab's frame fills the side pane's width; xterm fits it. */
+  /* ui/side: a split panel draws its two panes side by side, each half the
+     panel, and stacks them when the panel is too narrow for two. */
+  .side-split { display: flex; flex-wrap: wrap; gap: var(--ui-space-4); align-items: flex-start; }
+  .side-split > .side-pane { flex: 1 1 16rem; min-width: 0; overflow: auto; }
+  .side-split > :not(.side-pane) { flex-basis: 100%; }
+  dsh-terminal { display: block; }
+  dsh-terminal > iframe:not([hidden]) { display: block; width: 100%; height: min(32rem, 70vh); border: 0; }
   .brand { display: inline-flex; align-items: center; gap: var(--ui-space-3); color: var(--ui-label-primary); text-decoration: none; }
   .brand-mark { width: 24px; height: 24px; }
   .brand-name { font-weight: var(--ui-weight-bold); }
@@ -299,6 +307,17 @@
     body:not([data-dock]):not([data-nav="rail"]) #aside { display: none; }
   }
   body[data-aside-fold] #aside { display: none; }
+  /* ui/sessionpanel: a popover at every width; with "keep docked" (data-docked)
+     it sits in the transcript's end gutter only where the centre column holds
+     sessionpanel.DockMin (400 px transcript + 320 px panel). */
+  #header { position: relative; container: sp-header / inline-size; }
+  #main { container: sp-main / inline-size; }
+  @container sp-header (min-width: 720px) {
+    #session-panel[data-docked]:not(:popover-open) { display: block; position: absolute; inset: 100% var(--ui-space-7) auto auto; inline-size: 320px; max-block-size: 70vh; margin: 0; overflow: auto; }
+  }
+  @container sp-main (min-width: 720px) {
+    body:has(#session-panel[data-docked]) #main > * { margin-inline-end: 320px; }
+  }
   .frame-dock { position: fixed; inset-block-start: 0; inset-inline-end: 0; z-index: 21; display: flex; }
   .frame-dock > a { padding: var(--ui-space-3) var(--ui-space-4); color: var(--ui-label-primary); background: var(--ui-bg-secondary); }
   @media (min-width: 768px) {

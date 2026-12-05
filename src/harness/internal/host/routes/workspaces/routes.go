@@ -523,7 +523,7 @@ func (h handlers) menu(rq *web.Request) web.Response {
 	if !reg.Has(kind) {
 		return &web.Problem{Status: http.StatusNotFound, Detail: "no menu of kind " + strconv.Quote(kind)}
 	}
-	items, omitted := reg.Resolve(rq.Context(), rq.Principal(), menu.Target{Kind: kind, Workspace: string(rq.Workspace("wid")), Ref: refOf(rq)})
+	items, omitted := reg.Resolve(rq.Context(), rq.Principal(), menu.Target{Kind: kind, Workspace: string(rq.Workspace("wid")), Ref: refOf(rq), Token: rq.Env().FormToken})
 	return web.View(menu.Views.Context, menu.Context{ID: "context-menu", Label: kit.Msg(msg.KitMoreActions), Items: items, Omitted: omitted})
 }
 

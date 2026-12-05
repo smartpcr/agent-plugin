@@ -53,11 +53,15 @@ github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	never 
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	never dials: inbound http.Handler fragments over the plan, goal and todo state of the session log
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries	never dials: inbound http.Handler toggle route for hidden entries
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	never dials: inbound http.Handler fragments; feedback is recorded in the session log only and nothing is sent
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	never dials: inbound http.Handler fragments over host.wsfiles and office.service
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	never dials: inbound http.Handler fragment and #header contribution
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	never dials: inbound http.Handler side-tab routes and #aside contributions
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	never dials: inbound http.Handler terminal island module and term.new routes
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	supplied by egress: a remote image the user clicked to load is fetched through egress.Service.Client under the per-origin web-fetch sharing permit (httpfetch.GatePermits), with the web/guard dial guard, public addresses only and no redirect followed; builds no client of its own
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	never dials: inbound http.Handler fragments

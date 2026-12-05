@@ -44,8 +44,8 @@ func TestSessionMenus(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, `role="menu"`) || !strings.Contains(body, "Open main.go") || !strings.Contains(body, `href="/files/main.go"`) {
 		t.Fatalf("file menu: %d %s", code, body)
 	}
-	if tg := seen.Load().(menu.Target); tg.Session != "s1" || tg.Kind != "file" || tg.Ref != "main.go" {
-		t.Fatalf("contribution saw %+v", tg)
+	if tg := seen.Load().(menu.Target); tg.Session != "s1" || tg.Kind != "file" || tg.Ref != "main.go" || tg.Token == "" {
+		t.Fatalf("contribution saw %+v, want the page's form token among it", tg)
 	}
 	if code, body = get("/sessions/s1/menus/other"); code != http.StatusNotFound {
 		t.Fatalf("unknown kind: %d %s", code, body)
@@ -107,8 +107,8 @@ func TestRouteAllowsFiltersMenuItems(t *testing.T) {
 	reg := menu.NewRegistry(menu.RegistryOptions{Allows: allows})
 	if _, err := reg.Add(menu.Contribution{ID: "c", Kind: "file", Resolve: func(context.Context, access.Principal, menu.Target) ([]menu.Item, error) {
 		return []menu.Item{
-			{ID: "cancel", Label: kit.Verbatim("Cancel"), Do: &kit.Request{Route: "session.cancel", Path: "/sessions/s1/cancel"}},
-			{ID: "gone", Label: kit.Verbatim("Gone"), Do: &kit.Request{Route: "session.nope", Path: "/sessions/s1/nope"}},
+			{ID: "cancel", Label: kit.Verbatim("Cancel"), Do: &kit.Request{Route: "session.cancel", Path: "/sessions/s1/cancel", Token: "t"}},
+			{ID: "gone", Label: kit.Verbatim("Gone"), Do: &kit.Request{Route: "session.nope", Path: "/sessions/s1/nope", Token: "t"}},
 		}, nil
 	}}); err != nil {
 		t.Fatal(err)
