@@ -203,6 +203,8 @@
     # (work.job.stop, the job registry's Kill with the user's reason).
     - id: ui.jobs
       name: ui.jobs
+    - id: ui.team
+      name: ui.team
     # The trajectory (DH-D-UIWORK-1): a session's records by turn and step,
     # read in step-aligned windows, searched, linked by record and turn, and
     # one record's text paged in the inspector; a link in the session header.

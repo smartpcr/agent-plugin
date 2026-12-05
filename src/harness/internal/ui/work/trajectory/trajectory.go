@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -141,8 +142,12 @@ func Fold(recs []store.Record, mask func(string) string) []Record {
 					out[i].State = StateInterrupted
 				}
 			}
-		case event.SystemMessage.Name(), event.DeveloperMessage.Name():
+		case event.SystemMessage.Name():
 			if p, err := event.SystemMessage.Decode(rec); err == nil {
+				add(rec, KindSystem, rec.Type, text(p.Message))
+			}
+		case event.DeveloperMessage.Name():
+			if p, err := event.DeveloperMessage.Decode(rec); err == nil {
 				add(rec, KindSystem, rec.Type, text(p.Message))
 			}
 		case event.UserMessage.Name():
@@ -226,14 +231,26 @@ func compact(p string) string {
 // (the cursor of the earlier window; Earlier false at the log's start) and
 // the next event to read (the cursor of the newer window; More false at the
 // head). Turns is how many turns the session has.
+//
+// At the head the newest step may still be open: Records[Open:] are its
+// records and Next is its first event, so the next read folds that step again
+// whole and a call drawn running is replaced by itself settled, never joined
+// by its result as a record of its own. Open is len(Records) otherwise.
 type Window struct {
 	Records []Record
+	Open    int
 	From    event.Seq
 	Next    event.Seq
 	Earlier bool
 	More    bool
 	Turns   int
 }
+
+// Closed are the window's records of steps that will not change.
+func (w Window) Closed() []Record { return w.Records[:w.Open] }
+
+// Live are the records of the open step at the head.
+func (w Window) Live() []Record { return w.Records[w.Open:] }
 
 // boundary is whether rec opens a turn or a step: a window starts and ends on
 // one, so a step's call and its result are read together.
@@ -243,6 +260,10 @@ func boundary(rec store.Record) bool {
 
 // PageRecords is the default window, in events.
 const PageRecords = 200
+
+// MaxStepEvents bounds how far past its limit a window reads to keep one step
+// whole; only a step longer than this is cut.
+const MaxStepEvents = 20 * query.MaxWindow
 
 // ErrUnavailable is the error while no session store is composed.
 var ErrUnavailable = errors.New("trajectory: the session store is not running")
@@ -286,24 +307,69 @@ func (r Reader) Tail(ctx context.Context, sid session.ID) (Window, error) {
 	return r.Before(ctx, sid, o.Head)
 }
 
-// Before is the window that ends just before event end and starts on a step
-// (at the log's start, or anywhere when one step fills the whole window).
+// span is the events [from, to), read query.MaxWindow at a time, and the last
+// observation.
+func (r Reader) span(ctx context.Context, sid session.ID, from, to event.Seq) ([]store.Record, query.Observation, error) {
+	var (
+		out []store.Record
+		o   query.Observation
+	)
+	for from < to {
+		var err error
+		if o, err = r.observe(ctx, sid, from, int(min(int64(to-from), query.MaxWindow))); err != nil {
+			return nil, o, err
+		}
+		if len(o.Events) == 0 {
+			break
+		}
+		out = append(out, o.Events...)
+		from = o.Events[len(o.Events)-1].Seq + 1
+	}
+	return out, o, nil
+}
+
+// stepStart is the last turn or step opening at or before at, read back a
+// bounded part at a time; false past MaxStepEvents. The log's start opens one.
+func (r Reader) stepStart(ctx context.Context, sid session.ID, at event.Seq) (event.Seq, bool, error) {
+	end := at + 1
+	for end > 0 && int64(at+1-end) < MaxStepEvents {
+		from := event.Seq(max(0, int64(end)-query.MaxWindow))
+		evs, _, err := r.span(ctx, sid, from, end)
+		if err != nil {
+			return 0, false, err
+		}
+		for i := len(evs) - 1; i >= 0; i-- {
+			if boundary(evs[i]) {
+				return evs[i].Seq, true, nil
+			}
+		}
+		end = from
+	}
+	return 0, end == 0, nil
+}
+
+// Before is the window that ends just before event end and starts on a step:
+// the first step that opens within the limit, or, when one step is longer
+// than the limit, that step's opening, read back further (DH-D-UIWORK-1: a
+// call and its result never straddle a page).
 func (r Reader) Before(ctx context.Context, sid session.ID, end event.Seq) (Window, error) {
 	from := event.Seq(max(0, int64(end)-int64(r.limit())))
 	if end <= from {
 		o, err := r.head(ctx, sid)
 		return r.window(nil, from, from, o), err
 	}
-	o, err := r.observe(ctx, sid, from, int(end-from))
+	evs, o, err := r.span(ctx, sid, from, end)
 	if err != nil {
 		return Window{}, err
 	}
-	evs := o.Events
 	if from > 0 {
-		for i := range evs {
-			if boundary(evs[i]) {
-				evs = evs[i:]
-				break
+		if i := slices.IndexFunc(evs, boundary); i >= 0 {
+			evs = evs[i:]
+		} else if s, ok, err := r.stepStart(ctx, sid, from-1); err != nil {
+			return Window{}, err
+		} else if ok {
+			if evs, o, err = r.span(ctx, sid, s, end); err != nil {
+				return Window{}, err
 			}
 		}
 	}
@@ -311,7 +377,7 @@ func (r Reader) Before(ctx context.Context, sid session.ID, end event.Seq) (Wind
 }
 
 // After is the window from event start, which ends before a step opens unless
-// it reaches the head.
+// it reaches the head; a step longer than the limit is read on to its end.
 func (r Reader) After(ctx context.Context, sid session.ID, start event.Seq) (Window, error) {
 	o, err := r.observe(ctx, sid, start, r.limit())
 	if err != nil {
@@ -319,11 +385,25 @@ func (r Reader) After(ctx context.Context, sid session.ID, start event.Seq) (Win
 	}
 	evs, next := o.Events, o.Next
 	if o.More {
+		cut := -1
 		for i := len(evs) - 1; i > 0; i-- {
 			if boundary(evs[i]) {
-				evs, next = evs[:i], evs[i].Seq
+				cut = i
 				break
 			}
+		}
+		if cut > 0 {
+			evs, next = evs[:cut], evs[cut].Seq
+		}
+		for cut < 0 && o.More && len(evs) < MaxStepEvents {
+			if o, err = r.observe(ctx, sid, next, query.MaxWindow); err != nil {
+				return Window{}, err
+			}
+			if i := slices.IndexFunc(o.Events, boundary); i >= 0 {
+				evs, next, cut = append(evs, o.Events[:i]...), o.Events[i].Seq, i
+				break
+			}
+			evs, next = append(evs, o.Events...), o.Next
 		}
 	}
 	return r.window(evs, start, next, o), nil
@@ -332,26 +412,34 @@ func (r Reader) After(ctx context.Context, sid session.ID, start event.Seq) (Win
 // At is the window that holds event seq, read from the step that opens it:
 // the target of a record or a turn link.
 func (r Reader) At(ctx context.Context, sid session.ID, seq event.Seq) (Window, error) {
-	from := event.Seq(max(0, int64(seq)-int64(r.limit())/2))
-	o, err := r.observe(ctx, sid, from, int(seq-from)+1)
+	from, ok, err := r.stepStart(ctx, sid, seq)
 	if err != nil {
 		return Window{}, err
 	}
-	for i := len(o.Events) - 1; i >= 0; i-- {
-		if boundary(o.Events[i]) {
-			from = o.Events[i].Seq
-			break
-		}
+	if !ok {
+		from = event.Seq(max(0, int64(seq)-int64(r.limit())/2))
 	}
 	return r.After(ctx, sid, from)
 }
 
 func (r Reader) window(evs []store.Record, from, next event.Seq, o query.Observation) Window {
-	w := Window{Records: Fold(evs, r.Mask), From: from, Next: next, Turns: len(o.Views.Turns.Turns)}
+	w := Window{From: from, Next: next, Turns: len(o.Views.Turns.Turns)}
 	if len(evs) > 0 {
 		w.From = evs[0].Seq
 	}
 	w.Earlier, w.More = w.From > 0, w.Next < o.Head
+	open := len(evs)
+	if !w.More {
+		for i := len(evs) - 1; i >= 0; i-- {
+			if boundary(evs[i]) {
+				open, w.Next = i, evs[i].Seq
+				break
+			}
+		}
+	}
+	w.Records = Fold(evs[:open], r.Mask)
+	w.Open = len(w.Records)
+	w.Records = append(w.Records, Fold(evs[open:], r.Mask)...)
 	return w
 }
 

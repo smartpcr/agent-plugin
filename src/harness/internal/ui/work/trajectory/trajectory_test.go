@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -51,9 +52,8 @@ func must[T any](t *testing.T) func(T, error) T {
 	}
 }
 
-// steps is a session s1 of one turn: a prompt holding a released secret, then
-// n steps of an answer and a shell call (the third one failing).
-func steps(t *testing.T, n int) *query.Service {
+// open is an empty session s1 and a writer of its log.
+func open(t *testing.T) (*query.Service, func(event.Draft, error)) {
 	t.Helper()
 	r := cordis.New()
 	r.Loggers().ClearExporters()
@@ -65,30 +65,43 @@ func steps(t *testing.T, n int) *query.Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = h.Close(t.Context()) })
-	d := must[event.Draft](t)
-	msg := must[vocab.Message](t)
-	put := func(dr event.Draft) {
+	return query.New(st), func(dr event.Draft, err error) {
 		t.Helper()
-		if _, err := h.Append(t.Context(), dr); err != nil {
+		if err == nil {
+			_, err = h.Append(t.Context(), dr)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	put(d(event.TurnStartType.Draft(event.TurnStart{Turn: 1})))
-	put(d(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("fix the build, token hunter2")))})))
+}
+
+// steps is a session s1 of one turn: a prompt holding a released secret, then
+// n steps of an answer and a shell call (the third one failing).
+func steps(t *testing.T, n int) *query.Service {
+	t.Helper()
+	q, put := open(t)
+	msg := must[vocab.Message](t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("fix the build, token hunter2")))}))
 	for i := 1; i <= n; i++ {
 		call := fmt.Sprintf("c%d", i)
 		args := fmt.Sprintf(`{"command":"make %d"}`, i)
-		put(d(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: i})))
-		put(d(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
+		put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: i}))
+		put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
 			Message: msg(vocab.NewMessage(vocab.RoleAssistant, vocab.TextBlock(fmt.Sprintf("thinking about step %d", i)),
 				vocab.ToolUseBlock(call, "shell", []byte(args)))),
-			Usage: &vocab.Usage{Total: 10 * i}, Timing: &event.Timing{Start: 1000, End: 1250}})))
-		put(d(event.ToolCall.Draft(event.ToolCallPayload{CallID: call, Name: "shell", Arguments: args})))
-		res := msg(vocab.RestoreMessage("r"+call, vocab.RoleTool, nil, vocab.ToolResultBlock(call, i == 3, vocab.TextPart(fmt.Sprintf("out %d", i)))))
-		put(d(event.ToolResult.Draft(event.Append(), event.ToolResultPayload{Message: res, CallID: call, IsError: i == 3})))
-		put(d(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: i})))
+			Usage: &vocab.Usage{Total: 10 * i}, Timing: &event.Timing{Start: 1000, End: 1250}}))
+		put(event.ToolCall.Draft(event.ToolCallPayload{CallID: call, Name: "shell", Arguments: args}))
+		put(result(t, call, fmt.Sprintf("out %d", i), i == 3))
+		put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: i}))
 	}
-	return query.New(st)
+	return q
+}
+
+func result(t *testing.T, call, out string, failed bool) (event.Draft, error) {
+	res := must[vocab.Message](t)(vocab.RestoreMessage("r"+call, vocab.RoleTool, nil, vocab.ToolResultBlock(call, failed, vocab.TextPart(out))))
+	return event.ToolResult.Draft(event.Append(), event.ToolResultPayload{Message: res, CallID: call, IsError: failed})
 }
 
 func reader(q *query.Service, limit int) trajectory.Reader {
@@ -287,5 +300,161 @@ func TestSearchGoesOn(t *testing.T) {
 	if _, body := get("/sessions/s1/trajectory/rows?q=shell&kind=tool"); !strings.Contains(body, `class="traj-search-more"`) ||
 		!strings.Contains(body, "before="+fmt.Sprint(f.Before)) {
 		t.Errorf("a stopped search offers no way on:\n%s", body)
+	}
+}
+
+// TestOpenStepSettlesInPlace: a call drawn running at the head sits inside the
+// follower, whose next read folds that step again, so the call comes back
+// once, settled with its own name and arguments, ahead of the newer step,
+// never as a second record holding only the result (DH-D-UIWORK-1: the open
+// step is a state region).
+func TestOpenStepSettlesInPlace(t *testing.T) {
+	q, put := open(t)
+	msg := must[vocab.Message](t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("go")))}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
+	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
+		Message: msg(vocab.NewMessage(vocab.RoleAssistant, vocab.ToolUseBlock("c1", "shell", []byte(`{"command":"make 1"}`))))}))
+	put(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "shell", Arguments: `{"command":"make 1"}`}))
+	get := serve(t, reader(q, 50))
+	_, page := get("/sessions/s1/trajectory")
+	more := strings.Index(page, `id="traj-more"`)
+	call := strings.Index(page, `data-kind="tool" data-state="running"`)
+	if more < 0 || call < more {
+		t.Fatalf("the running call is not inside the follower:\n%s", page)
+	}
+	next := page[strings.Index(page[more:], `hx-get="`)+more+len(`hx-get="`):]
+	next = strings.ReplaceAll(next[:strings.Index(next, `"`)], "&amp;", "&")
+
+	put(result(t, "c1", "built", false))
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 2}))
+	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleAssistant, vocab.TextBlock("all done")))}))
+	_, rows := get(next)
+	if n := strings.Count(rows, `data-kind="tool"`); n != 1 {
+		t.Fatalf("the follow-on holds %d tool records, want the call once:\n%s", n, rows)
+	}
+	tool, follower := strings.Index(rows, `data-kind="tool" data-state="done"`), strings.Index(rows, `id="traj-more"`)
+	if tool < 0 || follower < tool || !strings.Contains(rows, `<span class="traj-title">shell</span>`) || !strings.Contains(rows, "make 1") {
+		t.Errorf("the call is not drawn settled with its name and arguments before the follower:\n%s", rows)
+	}
+	if done := strings.Index(rows, "all done"); done < follower {
+		t.Errorf("the newer, open step is not inside the follower:\n%s", rows)
+	}
+}
+
+// TestLongStepStaysWhole: with a window of four events, a step of eight calls
+// whose results come after all of them is read whole both ways, and a
+// developer message is folded and found (DH-D-UIWORK-1 paging).
+func TestLongStepStaysWhole(t *testing.T) {
+	q, put := open(t)
+	msg := must[vocab.Message](t)
+	put(event.DeveloperMessage.Draft(event.Append(), event.MessagePayload{Message: msg(vocab.NewMessage(vocab.RoleDeveloper, vocab.TextBlock("prefer small diffs")))}))
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("go")))}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
+	var uses []vocab.Block
+	for i := 1; i <= 8; i++ {
+		uses = append(uses, vocab.ToolUseBlock(fmt.Sprintf("c%d", i), "shell", []byte(`{}`)))
+	}
+	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleAssistant, uses...))}))
+	for i := 1; i <= 8; i++ {
+		put(event.ToolCall.Draft(event.ToolCallPayload{CallID: fmt.Sprintf("c%d", i), Name: "shell", Arguments: `{}`}))
+	}
+	for i := 1; i <= 8; i++ {
+		put(result(t, fmt.Sprintf("c%d", i), fmt.Sprintf("out %d", i), false))
+	}
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 2}))
+	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleAssistant, vocab.TextBlock("done")))}))
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 2}))
+
+	r, ctx := reader(q, 4), t.Context()
+	check := func(label string, recs []trajectory.Record) {
+		t.Helper()
+		tools := 0
+		for _, rec := range recs {
+			if rec.Kind == trajectory.KindTool {
+				tools++
+				if rec.Title != "shell" || rec.State != trajectory.StateDone || !strings.Contains(rec.Text, "out ") {
+					t.Errorf("%s: a call read apart from its result: %+v", label, rec)
+				}
+			}
+		}
+		if tools != 8 {
+			t.Errorf("%s: %d tool records, want 8", label, tools)
+		}
+	}
+	var back []trajectory.Record
+	w, err := r.Tail(ctx, "s1")
+	for pages := 0; err == nil; pages++ {
+		if pages > 20 {
+			t.Fatal("paging back does not end")
+		}
+		back = append(append([]trajectory.Record(nil), w.Records...), back...)
+		if !w.Earlier {
+			break
+		}
+		w, err = r.Before(ctx, "s1", w.From)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("backward", back)
+	var fwd []trajectory.Record
+	w, err = r.After(ctx, "s1", 0)
+	for pages := 0; err == nil; pages++ {
+		if pages > 20 {
+			t.Fatal("paging forward does not end")
+		}
+		fwd = append(fwd, w.Records...)
+		if !w.More {
+			break
+		}
+		w, err = r.After(ctx, "s1", w.Next)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("forward", fwd)
+	if fwd[0].Kind != trajectory.KindSystem || fwd[0].Title != "developer/message" || fwd[0].Text != "prefer small diffs" {
+		t.Errorf("the developer message is not the first record: %+v", fwd[0])
+	}
+	if f, err := r.Search(ctx, "s1", 0, "SMALL DIFFS", ""); err != nil || len(f.Hits) != 1 || f.Hits[0].Title != "developer/message" {
+		t.Errorf("search for the developer message: %+v %v", f, err)
+	}
+}
+
+// TestInspectorPagesToTheEnd: an offset at or past the end is the empty last
+// page, and paging multibyte text a few bytes at a time cuts on characters
+// and loses nothing.
+func TestInspectorPagesToTheEnd(t *testing.T) {
+	defer func(n int) { trajectory.InspectorPageBytes = n }(trajectory.InspectorPageBytes)
+	trajectory.InspectorPageBytes = 2
+	rec := trajectory.Record{ID: "tool:4", Kind: trajectory.KindTool, Text: "日本語ok"}
+	for _, from := range []int{len(rec.Text), len(rec.Text) + 7} {
+		in := trajectory.Inspect("s1", rec, from)
+		if in.Text != "" || in.From != len(rec.Text) || in.Later != "" || in.Earlier == "" {
+			t.Errorf("from %d: %+v", from, in)
+		}
+	}
+	if in := trajectory.Inspect("s1", rec, 1); in.From != 0 || in.Text != "日" {
+		t.Errorf("from inside a character: %+v", in)
+	}
+	var got strings.Builder
+	for from, n := 0, 0; ; n++ {
+		if n > 20 {
+			t.Fatal("paging does not end")
+		}
+		in := trajectory.Inspect("s1", rec, from)
+		got.WriteString(in.Text)
+		if in.Later == "" {
+			break
+		}
+		from = must[int](t)(strconv.Atoi(in.Later[strings.LastIndex(in.Later, "=")+1:]))
+	}
+	if got.String() != rec.Text {
+		t.Errorf("pages joined: %q, want %q", got.String(), rec.Text)
 	}
 }

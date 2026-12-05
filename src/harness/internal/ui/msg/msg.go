@@ -476,6 +476,35 @@ const (
 	WorkTrajPageLater      Key = "work.trajectory.page-later"
 )
 
+// The Shared tasks board and the team's message timeline (DH-D-UIWORK-5).
+const (
+	WorkBoardTitle       Key = "work.board.title"
+	WorkBoardTurnOn      Key = "work.board.turn-on"
+	WorkBoardTurnOff     Key = "work.board.turn-off"
+	WorkBoardConfirm     Key = "work.board.confirm"
+	WorkBoardSubject     Key = "work.board.subject"
+	WorkBoardDescription Key = "work.board.description"
+	WorkBoardCreate      Key = "work.board.create"
+	WorkBoardEmpty       Key = "work.board.empty"
+	WorkBoardPending     Key = "work.board.status.pending"
+	WorkBoardInProgress  Key = "work.board.status.in_progress"
+	WorkBoardCompleted   Key = "work.board.status.completed"
+	WorkBoardBlocked     Key = "work.board.blocked"
+	WorkBoardUnowned     Key = "work.board.unowned"
+	WorkBoardAdvisory    Key = "work.board.advisory"
+	WorkBoardComplete    Key = "work.board.op.complete"
+	WorkBoardRelease     Key = "work.board.op.release"
+	WorkBoardReopen      Key = "work.board.op.reopen"
+	WorkBoardDelete      Key = "work.board.op.delete"
+	WorkBoardReassign    Key = "work.board.op.reassign"
+	WorkBoardTimeline    Key = "work.board.timeline"
+	WorkBoardUnread      Key = "work.board.unread"
+	WorkBoardPartial     Key = "work.board.partial"
+	WorkBoardNoMessages  Key = "work.board.no-messages"
+	WorkBoardOpen        Key = "work.board.open"
+	WorkBoardOlder       Key = "work.board.older"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -767,6 +796,7 @@ var keys = []Key{
 	WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
 	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
 	WorkTrajPageLater,
+	WorkBoardTitle, WorkBoardTurnOn, WorkBoardTurnOff, WorkBoardConfirm, WorkBoardSubject, WorkBoardDescription, WorkBoardCreate, WorkBoardEmpty, WorkBoardPending, WorkBoardInProgress, WorkBoardCompleted, WorkBoardBlocked, WorkBoardUnowned, WorkBoardAdvisory, WorkBoardComplete, WorkBoardRelease, WorkBoardReopen, WorkBoardDelete, WorkBoardReassign, WorkBoardTimeline, WorkBoardUnread, WorkBoardPartial, WorkBoardNoMessages, WorkBoardOpen, WorkBoardOlder,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

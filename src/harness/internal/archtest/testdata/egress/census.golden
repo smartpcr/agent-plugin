@@ -65,6 +65,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	never dials: inbou
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	supplied by egress: a remote image the user clicked to load is fetched through egress.Service.Client under the per-origin web-fetch sharing permit (httpfetch.GatePermits), with the web/guard dial guard, public addresses only and no redirect followed; builds no client of its own
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board	never dials: inbound http.Handler board and team.messages routes and the session-panel board over the team board and session logs
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	never dials: inbound http.Handler work.job.stop route and session-panel contributions over the job registry
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	never dials: inbound http.Handler trajectory routes over the session store
 github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	the supplier: the one owner of outbound clients, proxy policy, extra certificate authorities and the dial guard (DH-D-UTIL-2)

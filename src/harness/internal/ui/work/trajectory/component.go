@@ -65,7 +65,10 @@ type row struct {
 // chunk is a run of rows with the controls that page around it: Earlier
 // loads the window before it in place of its own link, Newer the one after.
 type chunk struct {
-	Rows         []row
+	Rows []row
+	// Live are the open step's rows at the head, drawn inside the follower
+	// that replaces itself (and them) with each read.
+	Live         []row
 	Earlier      string
 	Newer        string
 	Follow       bool
@@ -128,7 +131,9 @@ const chunkTpl = `{{define "work/trajectory/chunk"}}` +
 	`{{if .Rows}}<ol class="traj-list">{{range .Rows}}{{template "work/trajectory/row" .}}{{end}}</ol>{{else if .Empty}}<p class="traj-empty">{{t "work.trajectory.empty"}}</p>{{end}}` +
 	`{{if .More}}<a class="traj-search-more" href="{{.SearchMore}}" hx-get="{{.SearchMore}}" hx-target="this" hx-swap="outerHTML">{{t "work.trajectory.search-more"}}</a>{{end}}` +
 	`{{if .Newer}}<div id="traj-more" class="traj-more" hx-get="{{.Newer}}" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop"` +
-	` hx-trigger="{{if .Follow}}every 5s{{else}}click{{end}}"><a href="{{.Newer}}">{{t "work.trajectory.newer"}}</a></div>{{end}}{{end}}`
+	` hx-trigger="{{if .Follow}}every 5s{{else}}click{{end}}">` +
+	`{{if .Live}}<ol class="traj-list traj-live" aria-live="polite">{{range .Live}}{{template "work/trajectory/row" .}}{{end}}</ol>{{end}}` +
+	`<a href="{{.Newer}}">{{t "work.trajectory.newer"}}</a></div>{{end}}{{end}}`
 
 var (
 	set = template.Must(kit.Template("work/trajectory").Funcs(template.FuncMap{
@@ -168,11 +173,12 @@ func rows(sid session.ID, recs []Record, focus string) []row {
 }
 
 func (w Window) chunk(sid session.ID, focus string, earlier, newer bool) chunk {
-	c := chunk{Rows: rows(sid, w.Records, focus), Empty: earlier && newer}
+	c := chunk{Rows: rows(sid, w.Records, focus), Empty: earlier && newer && len(w.Records) == 0}
 	if earlier && w.Earlier {
 		c.Earlier = Path(sid) + "/rows?before=" + strconv.FormatInt(int64(w.From), 10)
 	}
 	if newer {
+		c.Rows, c.Live = c.Rows[:w.Open], c.Rows[w.Open:]
 		c.Newer, c.Follow = Path(sid)+"/rows?after="+strconv.FormatInt(int64(w.Next), 10), !w.More
 	}
 	return c
@@ -341,16 +347,21 @@ func Routes(r Reader, log func(string, ...any)) []web.Route {
 }
 
 // Inspect is the page of rec's text from byte from (rounded down to a
-// character), at most InspectorPageBytes long, with its neighbours' links.
+// character; at or past the end, the empty page at the end), at most
+// InspectorPageBytes long, with its neighbours' links.
 func Inspect(sid session.ID, rec Record, from int) inspector {
 	t := rec.Text
 	from = min(from, len(t))
-	for from > 0 && !utf8.RuneStart(t[from]) {
+	for from > 0 && from < len(t) && !utf8.RuneStart(t[from]) {
 		from--
 	}
 	to := min(len(t), from+InspectorPageBytes)
-	for to < len(t) && !utf8.RuneStart(t[to]) {
+	for to > from && to < len(t) && !utf8.RuneStart(t[to]) {
 		to--
+	}
+	if to == from && from < len(t) {
+		_, n := utf8.DecodeRuneInString(t[from:])
+		to = from + n
 	}
 	in := inspector{Record: rec, From: from, To: to, Total: len(t), Text: t[from:to]}
 	base := inspectPath(sid, rec.ID) + "?from="

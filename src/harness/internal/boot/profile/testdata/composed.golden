@@ -490,6 +490,10 @@
     "name": "ui.jobs"
   },
   {
+    "id": "ui.team",
+    "name": "ui.team"
+  },
+  {
     "id": "ui.trajectory",
     "name": "ui.trajectory"
   },
