@@ -11,6 +11,13 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -88,6 +95,9 @@ func (s *Service) AddProvider(ctx context.Context, revision, name, id, baseURL s
 	if !providerID.MatchString(id) {
 		return refuse(id, "an id is a lowercase letter, then lowercase letters, digits and dashes (at most 40)")
 	}
+	if why := s.routeTaken(id); why != "" {
+		return refuse(id, why)
+	}
 	if baseURL != "" {
 		u, err := url.Parse(baseURL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
@@ -103,6 +113,42 @@ func (s *Service) AddProvider(ctx context.Context, revision, name, id, baseURL s
 	}
 	return s.edit(ctx, config.Edit{Revision: revision, Ops: []loader.Op{{Kind: loader.OpInsert,
 		Entries: []loader.EntryOptions{{ID: id, Name: name, Config: cfg}}}}})
+}
+
+// builtinRoutes are the route ids the shipped route items register: the keyed
+// vendors' defaults (taken by a keyed entry without a route) and the client
+// routes. A new provider's id is its route id, so it must not be one of them.
+var builtinRoutes = []vocab.RouteID{openaichat.RouteID, openairesp.RouteID, gemini.RouteID,
+	claudecode.RouteID, copilot.RouteID, deepseek.RouteID}
+
+// routeTaken is why id cannot be a new route id ("" when it can): it is a
+// built-in route's id, or another entry of the tree (in any layer) resolves its
+// route to it. Registering it would fail the reload with llm.ErrDuplicateRoute
+// and leave the writable layer holding an entry the tree cannot start.
+func (s *Service) routeTaken(id string) string {
+	if slices.Contains(builtinRoutes, vocab.RouteID(id)) {
+		return fmt.Sprintf("%q is a built-in route id; pick another id", id)
+	}
+	snap := s.config.Current()
+	if snap == nil || snap.Report == nil {
+		return ""
+	}
+	for _, pe := range snap.Report.Entries() {
+		if pe.Group || pe.ID == "" {
+			continue
+		}
+		raw, ok := s.config.Effective(pe.ID)
+		if !ok {
+			continue
+		}
+		var cfg struct {
+			Route string `json:"route"`
+		}
+		if json.Unmarshal(raw, &cfg) == nil && cfg.Route == id {
+			return fmt.Sprintf("the entry %q already uses the route %q; pick another id", pe.ID, id)
+		}
+	}
+	return ""
 }
 
 // SetModels replaces the models of the provider id the writable layer inserted.
