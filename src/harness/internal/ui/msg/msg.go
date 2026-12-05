@@ -840,31 +840,40 @@ const (
 // The settings page's plugins section (step 43.5, DH-D-UISET-6): the installed
 // plugins and the inspect-then-add flow over a local directory.
 const (
-	SettingsPlugins             Key = "settings.plugins"
-	SettingsPluginsOff          Key = "settings.plugins.off"
-	SettingsPluginsNone         Key = "settings.plugins.none"
-	SettingsPluginsState        Key = "settings.plugins.state"
-	SettingsPluginsStopped      Key = "settings.plugins.stopped"
-	SettingsPluginsOffLaunch    Key = "settings.plugins.off-launch"
-	SettingsPluginsDisabled     Key = "settings.plugins.disabled"
-	SettingsPluginsGranted      Key = "settings.plugins.granted"
-	SettingsPluginsGrantedNone  Key = "settings.plugins.granted.none"
-	SettingsPluginsProtected    Key = "settings.plugins.protected"
-	SettingsPluginsAdd          Key = "settings.plugins.add"
-	SettingsPluginsDir          Key = "settings.plugins.dir"
-	SettingsPluginsDirHelp      Key = "settings.plugins.dir.help"
-	SettingsPluginsInspect      Key = "settings.plugins.inspect"
-	SettingsPluginsProtocol     Key = "settings.plugins.protocol"
-	SettingsPluginsCommand      Key = "settings.plugins.command"
-	SettingsPluginsDigest       Key = "settings.plugins.digest"
-	SettingsPluginsFiles        Key = "settings.plugins.files"
-	SettingsPluginsRequests     Key = "settings.plugins.requests"
-	SettingsPluginsRequestsNone Key = "settings.plugins.requests.none"
-	SettingsPluginsAddHelp      Key = "settings.plugins.add.help"
-	SettingsPluginsAddSave      Key = "settings.plugins.add.save"
-	SettingsPluginsAdded        Key = "settings.plugins.added"
-	SettingsPluginsFailed       Key = "settings.plugins.failed"
-	SettingsPluginsChanged      Key = "settings.plugins.changed"
+	SettingsPlugins              Key = "settings.plugins"
+	SettingsPluginsOff           Key = "settings.plugins.off"
+	SettingsPluginsNone          Key = "settings.plugins.none"
+	SettingsPluginsState         Key = "settings.plugins.state"
+	SettingsPluginsStopped       Key = "settings.plugins.stopped"
+	SettingsPluginsOffLaunch     Key = "settings.plugins.off-launch"
+	SettingsPluginsDisabled      Key = "settings.plugins.disabled"
+	SettingsPluginsGranted       Key = "settings.plugins.granted"
+	SettingsPluginsGrantedNone   Key = "settings.plugins.granted.none"
+	SettingsPluginsProtected     Key = "settings.plugins.protected"
+	SettingsPluginsAdd           Key = "settings.plugins.add"
+	SettingsPluginsDir           Key = "settings.plugins.dir"
+	SettingsPluginsDirHelp       Key = "settings.plugins.dir.help"
+	SettingsPluginsInspect       Key = "settings.plugins.inspect"
+	SettingsPluginsProtocol      Key = "settings.plugins.protocol"
+	SettingsPluginsCommand       Key = "settings.plugins.command"
+	SettingsPluginsDigest        Key = "settings.plugins.digest"
+	SettingsPluginsFiles         Key = "settings.plugins.files"
+	SettingsPluginsRequests      Key = "settings.plugins.requests"
+	SettingsPluginsRequestsNone  Key = "settings.plugins.requests.none"
+	SettingsPluginsAddHelp       Key = "settings.plugins.add.help"
+	SettingsPluginsAddSave       Key = "settings.plugins.add.save"
+	SettingsPluginsAdded         Key = "settings.plugins.added"
+	SettingsPluginsFailed        Key = "settings.plugins.failed"
+	SettingsPluginsChanged       Key = "settings.plugins.changed"
+	SettingsPluginsApproved      Key = "settings.plugins.approved"
+	SettingsPluginsRestarted     Key = "settings.plugins.restarted"
+	SettingsPluginsRemoved       Key = "settings.plugins.removed"
+	SettingsPluginsReview        Key = "settings.plugins.review"
+	SettingsPluginsReviewHelp    Key = "settings.plugins.review.help"
+	SettingsPluginsRestart       Key = "settings.plugins.restart"
+	SettingsPluginsRemove        Key = "settings.plugins.remove"
+	SettingsPluginsRemoveConfirm Key = "settings.plugins.remove.confirm"
+	SettingsPluginsRef           Key = "settings.plugins.ref"
 )
 
 // The settings page's connections section (step 43.6, DH-D-UISET-7): MCP
@@ -901,6 +910,11 @@ const (
 	SettingsPermissionsSwitch      Key = "settings.permissions.switch"
 	SettingsPermissionsSwitched    Key = "settings.permissions.switched"
 	SettingsPermissionsFailed      Key = "settings.permissions.failed"
+	SettingsPermissionsSaved       Key = "settings.permissions.saved"
+	SettingsPermissionsUnread      Key = "settings.permissions.unread"
+	SettingsPermissionsPresetRO    Key = "settings.permissions.preset.read-only"
+	SettingsPermissionsPresetWW    Key = "settings.permissions.preset.workspace-write"
+	SettingsPermissionsPresetDFA   Key = "settings.permissions.preset.danger-full-access"
 	SettingsSkills                 Key = "settings.skills"
 	SettingsSkillsOff              Key = "settings.skills.off"
 	SettingsSkillsNone             Key = "settings.skills.none"
@@ -1103,13 +1117,15 @@ var keys = []Key{
 	SettingsPluginsDir, SettingsPluginsDirHelp, SettingsPluginsInspect, SettingsPluginsProtocol, SettingsPluginsCommand,
 	SettingsPluginsDigest, SettingsPluginsFiles, SettingsPluginsRequests, SettingsPluginsRequestsNone, SettingsPluginsAddHelp,
 	SettingsPluginsAddSave, SettingsPluginsAdded, SettingsPluginsFailed, SettingsPluginsChanged,
+	SettingsPluginsApproved, SettingsPluginsRestarted, SettingsPluginsRemoved, SettingsPluginsReview, SettingsPluginsReviewHelp, SettingsPluginsRestart, SettingsPluginsRemove, SettingsPluginsRemoveConfirm, SettingsPluginsRef,
 	SettingsConnections, SettingsConnectionsMCP, SettingsConnectionsMCPOff, SettingsConnectionsMCPNone, SettingsConnectionsMCPTools,
 	SettingsConnectionsMCPUnlist, SettingsConnectionsWeb, SettingsConnectionsWebOff, SettingsConnectionsWebSearch,
 	SettingsConnectionsWebFetch, SettingsConnectionsWebAuto, SettingsConnectionsWebNone, SettingsConnectionsHeld,
 	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
 	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
 	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,
-	SettingsPermissionsFailed, SettingsSkills, SettingsSkillsOff, SettingsSkillsNone, SettingsSkillsSource,
+	SettingsPermissionsFailed, SettingsPermissionsSaved, SettingsPermissionsUnread, SettingsPermissionsPresetRO, SettingsPermissionsPresetWW, SettingsPermissionsPresetDFA,
+	SettingsSkills, SettingsSkillsOff, SettingsSkillsNone, SettingsSkillsSource,
 	SettingsSkillsShadowed, SettingsSkillsDisabled, SettingsSkillsSkipped, SettingsSkillsProviders, SettingsSkillsIncomplete,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
 	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,

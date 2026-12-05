@@ -20,7 +20,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
-	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
@@ -136,7 +135,8 @@ func (e *permEnv) current(t *testing.T) string {
 
 var (
 	permOutcomeRE = regexp.MustCompile(`id="settings-permissions" data-outcome="([a-z]+)"`)
-	revisionRE    = regexp.MustCompile(`&#34;If-Match&#34;:&#34;[0-9a-f]+&#34;`)
+	revisionRE    = regexp.MustCompile(`name="revision" value="([0-9a-f]+)"`)
+	defOutcomeRE  = regexp.MustCompile(`id="permissions-default" data-preset="([a-z-]+)" data-outcome="([a-z]+)"`)
 )
 
 func outcomeOf(body string) string {
@@ -176,7 +176,7 @@ func TestPermissionsSectionEqualsGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The revision hashes the temp home's layer path; the golden holds its place.
-		golden.Assert(t, "permissions-"+lang, revisionRE.ReplaceAllString(h.String(), "&#34;If-Match&#34;:&#34;REV&#34;"))
+		golden.Assert(t, "permissions-"+lang, revisionRE.ReplaceAllString(h.String(), `name="revision" value="REV"`))
 	}
 	h, _ := settings.PermissionCards(context.Background(), ui.Req{Lang: "en"}, e.deps)
 	s := h.String()
@@ -197,14 +197,16 @@ func TestPermissionsSectionEqualsGolden(t *testing.T) {
 
 // TestSessionSwitchLeavesTheDefaultAndEndsGrants is DH-D-UISET-8: the owner's
 // switch of a running session moves that session alone and ends its grants;
-// the default for new sessions is untouched. Then a default edit through the
-// settings routes moves the default alone, and auto, custom or a preset the
-// table lacks is refused as the default.
+// the default for new sessions is untouched. Then the default card saves two
+// different defaults in a row as a browser does, each against the revision
+// the previous answer drew, never re-reading the page; that moves the default
+// alone. Auto, custom or a preset the table lacks is refused as the default,
+// and a save against an old revision is refused and redrawn at the current
+// one.
 func TestSessionSwitchLeavesTheDefaultAndEndsGrants(t *testing.T) {
 	e := newPermEnv(t)
 	owner := peer{access.OwnerPrincipal()}
-	srv := serveAs(t, owner, append(settings.PermissionRoutes(e.deps),
-		settingroutes.Routes(settingroutes.Deps{Form: func() (*form.Service, bool) { return e.form, true }})...)...)
+	srv := serveAs(t, owner, settings.PermissionRoutes(e.deps)...)
 	if cur := e.current(t); cur != permission.PresetWorkspaceWrite {
 		t.Fatalf("pinned preset %q", cur)
 	}
@@ -235,31 +237,125 @@ func TestSessionSwitchLeavesTheDefaultAndEndsGrants(t *testing.T) {
 		t.Errorf("a switch of a session that is not running = %d %s", code, outcomeOf(body))
 	}
 
-	putDefault := func(value string) int {
+	page, err := settings.PermissionCards(context.Background(), ui.Req{Lang: "en", FormToken: owner.FormToken()}, e.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawn := revisionRE.FindStringSubmatch(page.String())
+	if drawn == nil {
+		t.Fatalf("the default card carries no revision:\n%s", page)
+	}
+	rev, first := drawn[1], drawn[1]
+	// save answers the default card for value posted against the revision
+	// the last answer drew, and takes the revision that answer draws.
+	save := func(value, at string) (string, string, string) {
 		t.Helper()
-		_, rev := e.storedDefault(t)
-		code, _ := send(t, srv, http.MethodPut, "/api/settings/user",
-			url.Values{web.TokenField: {owner.FormToken()}, "id": {"permissions"}, "path": {"config.defaultPreset"}, "as": {"text"}, "value": {value}},
-			map[string]string{"If-Match": rev})
-		return code
+		code, body := send(t, srv, http.MethodPut, settings.PermissionsPath,
+			url.Values{web.TokenField: {owner.FormToken()}, "revision": {at}, "preset": {value}}, nil)
+		m, o := revisionRE.FindStringSubmatch(body), defOutcomeRE.FindStringSubmatch(body)
+		if code != http.StatusOK || m == nil || o == nil || strings.Contains(body, `id="permissions-sessions"`) {
+			t.Fatalf("default save %q = %d, not the default card alone:\n%s", value, code, body)
+		}
+		return m[1], o[1], o[2]
 	}
-	if code := putDefault(permission.PresetDangerFullAccess); code != http.StatusOK {
-		t.Fatalf("default edit = %d", code)
-	}
-	if def, _ := e.storedDefault(t); def != permission.PresetDangerFullAccess {
-		t.Errorf("the default reads %q after its edit", def)
+	for _, value := range []string{permission.PresetDangerFullAccess, permission.PresetReadOnly} {
+		next, shown, outcome := save(value, rev)
+		if outcome != "saved" || shown != value || next == rev {
+			t.Fatalf("default save %q: outcome %q, card shows %q, revision moved %v", value, outcome, shown, next != rev)
+		}
+		if def, stored := e.storedDefault(t); def != value || stored != next {
+			t.Errorf("the default reads %q at %s after saving %q; the card drew %s", def, stored, value, next)
+		}
+		rev = next
 	}
 	if cur := e.current(t); cur != permission.PresetReadOnly {
 		t.Errorf("a default edit moved the running session to %q", cur)
 	}
 	for _, bad := range []string{permission.Auto, permission.Custom, "nope"} {
-		if code := putDefault(bad); code == http.StatusOK {
-			t.Errorf("default %q was accepted", bad)
+		next, shown, outcome := save(bad, rev)
+		if outcome != "failed" || shown != permission.PresetReadOnly || next != rev {
+			t.Errorf("default %q: outcome %q, card shows %q", bad, outcome, shown)
 		}
-		if def, _ := e.storedDefault(t); def != permission.PresetDangerFullAccess {
+		if def, _ := e.storedDefault(t); def != permission.PresetReadOnly {
 			t.Errorf("a refused default %q left %q", bad, def)
 		}
 	}
+	next, _, outcome := save(permission.PresetWorkspaceWrite, first)
+	if outcome != "failed" || next != rev {
+		t.Errorf("a save against the first revision: outcome %q, redrawn at the current revision %v", outcome, next == rev)
+	}
+	if def, _ := e.storedDefault(t); def != permission.PresetReadOnly {
+		t.Errorf("a stale save wrote %q", def)
+	}
+}
+
+// failingCurrent is the permission service with one session's preset unreadable.
+type failingCurrent struct{ *permission.Service }
+
+func (failingCurrent) Current(context.Context, session.ID) (string, error) {
+	return "", errors.New("session store unreachable")
+}
+
+// A session whose preset cannot be read stays listed with the reason, not
+// hidden behind "no session is running".
+func TestUnreadablePresetIsShownNotHidden(t *testing.T) {
+	e := newPermEnv(t)
+	e.deps.Permissions = func() (settings.PermissionService, bool) { return failingCurrent{e.svc}, true }
+	h, err := settings.PermissionCards(context.Background(), ui.Req{Lang: "en"}, e.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := h.String()
+	if strings.Contains(s, `id="permissions-sessions-none"`) || !strings.Contains(s, `id="permission-s-perm"`) ||
+		!strings.Contains(s, `id="permission-s-perm-problem" role="alert">The session&#39;s preset could not be read: session store unreachable`) {
+		t.Fatalf("the unreadable session is not listed with its reason:\n%s", s)
+	}
+}
+
+// DH-T-UISET-20: a shipped preset is explained in the page's language, an
+// operator's preset (and a shipped name the operator re-described) in the
+// operator's own words; the session switch shows them as the default card does
+// (whose catalogue text the zh golden holds).
+func TestPresetTextIsCatalogueOrOperatorVerbatim(t *testing.T) {
+	cfg := permission.DefaultConfig()
+	cfg.Presets[0].Description = "Lecture seule, texte de l'opérateur"
+	cfg.Presets = append(cfg.Presets, permission.Preset{Name: "review", Mode: sandbox.ReadOnly, Approval: approval.PolicyAsk, Description: "Team review: reads only <b>"})
+	svc := presetsOnly{cfg}
+	d := settings.Deps{Permissions: func() (settings.PermissionService, bool) { return svc, true },
+		Agents: func() []agent.Ref { return []agent.Ref{permRef} }}
+	h, err := settings.PermissionCards(context.Background(), ui.Req{Lang: "zh"}, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := h.String()
+	for _, want := range []string{
+		`<code>workspace-write</code> <small>workspace-write · ask</small> 可在写入根目录内写入；超出范围需询问</label>`,
+		`<code>read-only</code> <small>read-only · ask</small> Lecture seule, texte de l&#39;opérateur</label>`,
+		`<code>review</code> <small>read-only · ask</small> Team review: reads only &lt;b&gt;</label>`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the session switch has no %s:\n%s", want, s)
+		}
+	}
+}
+
+// presetsOnly is a permission table without sessions behind it.
+type presetsOnly struct{ cfg permission.Config }
+
+func (p presetsOnly) Presets() []permission.Preset { return p.cfg.Presets }
+func (p presetsOnly) Default() permission.Preset {
+	for _, pr := range p.cfg.Presets {
+		if pr.Name == p.cfg.DefaultPreset {
+			return pr
+		}
+	}
+	return permission.Preset{}
+}
+func (presetsOnly) Current(context.Context, session.ID) (string, error) {
+	return permission.PresetWorkspaceWrite, nil
+}
+func (presetsOnly) Set(context.Context, agent.Ref, string, approval.By) (permission.Preset, error) {
+	return permission.Preset{}, errors.New("not here")
 }
 
 // A session switch is the owner's: another principal is refused and the

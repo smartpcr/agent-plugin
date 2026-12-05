@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
@@ -25,8 +26,13 @@ import (
 // and runs nothing, listing every capability the manifest requests, all
 // unticked, with the digest of the bytes shown; the add then passes exactly the
 // ticked subset and that digest to plugins.Manager, which refuses a directory
-// whose bytes changed since. No route installs from a registry, reads an index
-// or updates a plugin (DH-T-UISET-17).
+// whose bytes changed since. A ticked credential.use names the secret reference
+// the credential is read from; the grant record refuses one left unmapped and a
+// mapping whose credential is not granted. An installed plugin is re-approved
+// the same way (its recorded directory inspected again, the ticked capabilities
+// granted at the digest shown), restarted, or removed with its approved copy
+// kept. No route installs from a registry, reads an index or updates a plugin
+// (DH-T-UISET-17).
 
 // PluginsRegion is the element every plugin form replaces with its answer.
 const PluginsRegion = "settings-plugins"
@@ -35,6 +41,9 @@ const PluginsRegion = "settings-plugins"
 const (
 	PluginsPath       = "/plugins"
 	PluginInspectPath = PluginsPath + "/inspect"
+	// PluginParam names an installed plugin in <PluginsPath>/{plugin}/grant,
+	// /restart and /remove.
+	PluginParam = "plugin"
 )
 
 // PluginManager is what the section needs of boot/plugins.Manager; the section
@@ -43,22 +52,32 @@ type PluginManager interface {
 	List(ctx context.Context) ([]plugins.Info, error)
 	Inspect(ctx context.Context, dir string) (manifest.Report, error)
 	Add(ctx context.Context, dir, digest string, grants []plugin.Capability, o plugins.AddOptions) (plugins.Result, error)
+	Grant(ctx context.Context, id, digest string, grants []plugin.Capability) (plugins.Result, error)
+	Restart(ctx context.Context, id string) (plugins.Result, error)
+	Remove(ctx context.Context, id string, purge bool) (plugins.Result, error)
 	Close(ctx context.Context) error
 }
 
 type pluginRow struct {
 	ID, Name, Layer, Version, Status, Off string
-	Disabled, Protected, Running          bool
-	Granted                               []string
+	// Dir is the recorded directory a re-approval inspects again.
+	Dir                          string
+	Disabled, Protected, Running bool
+	Granted                      []string
 }
 
 type capabilityRow struct {
 	// Key is the value its checkbox posts: the capability's name, and for
 	// credential.use the credential it names after a colon.
 	Key, Name, Reason, Detail string
+	// Credential is the credential a credential.use request names, whose
+	// secret reference the add form asks for.
+	Credential string
 }
 
 type pluginReport struct {
+	// For is the installed plugin a re-approval grants to; "" for an add.
+	For                                                               string
 	Dir, Name, Version, Title, Description, Protocol, Command, Digest string
 	Files                                                             int
 	Bytes                                                             int64
@@ -74,7 +93,8 @@ type pluginsData struct {
 	// Dir re-fills the directory field; Report is the inspection to approve.
 	Dir    string
 	Report *pluginReport
-	// Outcome is "added", "inspected" or "failed"; Problem says why it failed.
+	// Outcome is "added", "approved", "restarted", "removed", "inspected" or
+	// "failed"; Problem says why it failed.
 	Outcome, Problem string
 }
 
@@ -82,12 +102,23 @@ var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(vie
 	`{{define "settings.plugins"}}<div class="settings-plugins" id="{{.ID}}"{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>`+
 		`{{if .Off}}<p class="settings-none" id="plugins-off">{{t "settings.plugins.off"}}</p>{{else}}`+
 		`{{if eq .Outcome "added"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.added"}}</p>`+
+		`{{else if eq .Outcome "approved"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.approved"}}</p>`+
+		`{{else if eq .Outcome "restarted"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.restarted"}}</p>`+
+		`{{else if eq .Outcome "removed"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.removed"}}</p>`+
 		`{{else if eq .Outcome "failed"}}<p class="settings-note" id="plugins-outcome" role="alert">{{t "settings.plugins.failed"}} {{.Problem}}</p>{{end}}`+
 		`{{range .Rows}}<section class="settings-card" id="plugin-{{.ID}}" data-plugin="{{.ID}}" data-state="{{.Status}}" aria-labelledby="plugin-{{.ID}}-title">`+
 		`<h2 id="plugin-{{.ID}}-title">{{.Name}}{{if .Version}} <small>{{.Version}}</small>{{end}}</h2>`+
 		`<p class="settings-help">{{t "settings.plugins.state"}} {{if .Status}}<code>{{.Status}}</code>{{else}}{{t "settings.plugins.stopped"}}{{end}}{{if .Off}} · {{t "settings.plugins.off-launch"}}{{end}}{{if .Disabled}} · {{t "settings.plugins.disabled"}}{{end}} · {{t "settings.providers.from"}} <code>{{.Layer}}</code></p>`+
 		`<p class="settings-help" id="plugin-{{.ID}}-grants">{{t "settings.plugins.granted"}} {{range $i, $g := .Granted}}{{if $i}}, {{end}}<code>{{$g}}</code>{{else}}{{t "settings.plugins.granted.none"}}{{end}}</p>`+
-		`{{if .Protected}}<p class="settings-note">{{t "settings.plugins.protected"}}</p>{{end}}</section>`+
+		`{{if .Protected}}<p class="settings-note">{{t "settings.plugins.protected"}}</p>{{else}}<div class="settings-actions" id="plugin-{{.ID}}-actions">`+
+		`{{if .Dir}}<form class="settings-inline" id="plugin-{{.ID}}-review-form" hx-post="/plugins/inspect" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
+		`<input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="dir" value="{{.Dir}}"><input type="hidden" name="plugin" value="{{.ID}}">`+
+		`<button type="submit" class="k-button" data-size="sm" id="plugin-{{.ID}}-review">{{t "settings.plugins.review"}}</button></form>{{end}}`+
+		`<form class="settings-inline" id="plugin-{{.ID}}-restart-form" hx-post="/plugins/{{.ID}}/restart" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
+		`<input type="hidden" name="_token" value="{{$.Token}}"><button type="submit" class="k-button" data-size="sm" id="plugin-{{.ID}}-restart">{{t "settings.plugins.restart"}}</button></form>`+
+		`<form class="settings-inline" id="plugin-{{.ID}}-remove-form" hx-post="/plugins/{{.ID}}/remove" hx-target="#{{$.ID}}" hx-swap="outerHTML" hx-confirm="{{t "settings.plugins.remove.confirm"}}">`+
+		`<input type="hidden" name="_token" value="{{$.Token}}"><button type="submit" class="k-button" data-size="sm" data-variant="danger" id="plugin-{{.ID}}-remove">{{t "settings.plugins.remove"}}</button></form>`+
+		`</div>{{end}}</section>`+
 		`{{else}}<p class="settings-none" id="plugins-none">{{t "settings.plugins.none"}}</p>{{end}}`+
 		`<section class="settings-card" id="plugin-add" aria-labelledby="plugin-add-title"><h2 id="plugin-add-title">{{t "settings.plugins.add"}}</h2>`+
 		`<form class="settings-field" id="plugin-inspect-form" hx-post="/plugins/inspect" hx-target="#{{.ID}}" hx-swap="outerHTML">`+
@@ -101,12 +132,14 @@ var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(vie
 		`<dl class="settings-facts"><dt>{{t "settings.plugins.protocol"}}</dt><dd><code>{{.Protocol}}</code></dd><dt>{{t "settings.plugins.command"}}</dt><dd><code>{{.Command}}</code></dd>`+
 		`<dt>{{t "settings.plugins.digest"}}</dt><dd><code id="plugin-report-digest">{{.Digest}}</code></dd><dt>{{t "settings.plugins.files"}}</dt><dd>{{.Files}} · {{.Bytes}} B</dd></dl>`+
 		`{{range .Problems}}<p class="settings-note" role="alert" data-problem>{{.}}</p>{{end}}`+
-		`{{if .OK}}<form class="settings-field" id="plugin-add-form" hx-post="/plugins" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
+		`{{if .OK}}<form class="settings-field" id="plugin-add-form" hx-post="{{if .For}}/plugins/{{.For}}/grant{{else}}/plugins{{end}}" hx-target="#{{$.ID}}" hx-swap="outerHTML"{{if .For}} data-plugin="{{.For}}"{{end}}>`+
 		`<input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="dir" value="{{.Dir}}"><input type="hidden" name="digest" value="{{.Digest}}">`+
 		`<fieldset id="plugin-capabilities"><legend>{{t "settings.plugins.requests"}}</legend>`+
 		`{{range $i, $c := .Capabilities}}<label class="settings-capability"><input type="checkbox" id="plugin-cap-{{$i}}" name="grant" value="{{$c.Key}}"> <code>{{$c.Name}}</code>{{if $c.Detail}} <small>{{$c.Detail}}</small>{{end}}{{if $c.Reason}} {{$c.Reason}}{{end}}</label>`+
+		`{{if and $c.Credential (not $.Report.For)}}<label class="settings-field" for="plugin-ref-{{$i}}">{{t "settings.plugins.ref"}} <code>{{$c.Credential}}</code></label>`+
+		`<input type="hidden" name="refFor" value="{{$c.Credential}}"><input type="text" id="plugin-ref-{{$i}}" name="ref" spellcheck="false" autocomplete="off" placeholder="secret://owner/name">{{end}}`+
 		`{{else}}<p class="settings-help" id="plugin-capabilities-none">{{t "settings.plugins.requests.none"}}</p>{{end}}</fieldset>`+
-		`<p class="settings-help" id="plugin-add-help">{{t "settings.plugins.add.help"}}</p>`+
+		`<p class="settings-help" id="plugin-add-help">{{if .For}}{{t "settings.plugins.review.help"}}{{else}}{{t "settings.plugins.add.help"}}{{end}}</p>`+
 		`<button type="submit" class="k-button" data-size="sm" id="plugin-add-save">{{t "settings.plugins.add.save"}}</button></form>{{end}}</div>{{end}}`+
 		`</section>{{end}}</div>{{end}}`)))
 
@@ -137,7 +170,7 @@ func (d Deps) plugins(ctx context.Context, env ui.Req, m PluginManager) pluginsD
 		row := pluginRow{ID: id, Name: id, Layer: info.Layer, Disabled: info.Disabled, Protected: info.Protected, Off: info.Off}
 		granted := []plugin.Capability(nil)
 		if rec := info.Record; rec != nil {
-			row.Version, granted = rec.Version, rec.Grants
+			row.Version, row.Dir, granted = rec.Version, rec.Dir, rec.Grants
 		}
 		if pd := info.Plugin; pd != nil {
 			row.Name, row.Version, row.Status, row.Running, granted = string(pd.ID), pd.Version, pd.Status.String(), pd.Pid != 0, pd.Granted
@@ -197,7 +230,11 @@ func report(rep manifest.Report) *pluginReport {
 		r.Name, r.Version, r.Title, r.Description, r.Protocol = string(m.Name), m.Version, m.Title, m.Description, m.Protocol
 		r.Command = strings.Join(append([]string{m.Run.Command}, m.Run.Args...), " ")
 		for _, c := range m.Capabilities {
-			r.Capabilities = append(r.Capabilities, capabilityRow{Key: capabilityKey(c), Name: c.Name, Reason: c.Reason, Detail: params(c)})
+			row := capabilityRow{Key: capabilityKey(c), Name: c.Name, Reason: c.Reason, Detail: params(c)}
+			if c.Name == plugin.CapCredentialUse && c.Parameters != nil {
+				row.Credential = c.Parameters.Name
+			}
+			r.Capabilities = append(r.Capabilities, row)
 		}
 	}
 	return r
@@ -213,21 +250,96 @@ func capabilityKey(c plugin.Capability) string {
 type (
 	pluginInspectForm struct {
 		Dir string `json:"dir" dsh:"min=1"`
+		// Plugin is the installed plugin a re-approval inspects: its recorded
+		// directory is read, not Dir.
+		Plugin string `json:"plugin,omitempty"`
 	}
 	pluginAddForm struct {
 		Dir    string   `json:"dir" dsh:"min=1"`
 		Digest string   `json:"digest" dsh:"min=1"`
 		Grant  []string `json:"grant,omitempty"`
+		// RefFor and Ref pair each credential.use request with the secret
+		// reference typed for it; an empty Ref maps nothing.
+		RefFor []string `json:"refFor,omitempty"`
+		Ref    []string `json:"ref,omitempty"`
+	}
+	pluginGrantForm struct {
+		Digest string   `json:"digest" dsh:"min=1"`
+		Grant  []string `json:"grant,omitempty"`
 	}
 )
 
-// PluginRoutes are the plugin section's two writes over d: inspect, which
-// reads a directory and runs nothing, and add. Both are the owner's.
+// PluginRoutes are the plugin section's writes over d: inspect, which reads a
+// directory and runs nothing, add, and an installed plugin's re-approval,
+// restart and removal. All are the owner's.
 func PluginRoutes(d Deps) []web.Route {
+	one := access.On(access.Opaque(PluginParam))
+	at := PluginsPath + "/{" + PluginParam + "}"
 	return []web.Route{
 		{Name: "plugin.inspect", Method: http.MethodPost, Pattern: PluginInspectPath, Kind: web.Action, Access: access.Owner(), Form: &pluginInspectForm{}, Handle: owner(d.inspectPlugin)},
 		{Name: "plugin.add", Method: http.MethodPost, Pattern: PluginsPath, Kind: web.Action, Access: access.Owner(), Form: &pluginAddForm{}, Handle: owner(d.addPlugin)},
+		{Name: "plugin.grant", Method: http.MethodPost, Pattern: at + "/grant", Kind: web.Action, Access: one, Form: &pluginGrantForm{}, Handle: owner(d.grantPlugin)},
+		{Name: "plugin.restart", Method: http.MethodPost, Pattern: at + "/restart", Kind: web.Action, Access: one, Handle: owner(d.restartPlugin)},
+		{Name: "plugin.remove", Method: http.MethodPost, Pattern: at + "/remove", Kind: web.Action, Access: one, Handle: owner(d.removePlugin)},
 	}
+}
+
+// entryID is the plugins group entry of the installed plugin id.
+func entryID(id string) string { return plugins.Group + loader.Separator + id }
+
+// recorded is the directory the installed plugin id was approved from.
+func recorded(ctx context.Context, m PluginManager, id string) (string, bool) {
+	list, err := m.List(ctx)
+	if err != nil {
+		return "", false
+	}
+	for _, info := range list {
+		if info.ID == entryID(id) && info.Name == plugins.EntryName && info.Record != nil {
+			return info.Record.Dir, true
+		}
+	}
+	return "", false
+}
+
+// requested is each ticked key as the manifest of rep requests it; a key the
+// manifest does not request is refused.
+func requested(rep manifest.Report, keys []string) ([]plugin.Capability, error) {
+	var grants []plugin.Capability
+	for _, key := range keys {
+		i := -1
+		if rep.Manifest != nil {
+			i = slices.IndexFunc(rep.Manifest.Capabilities, func(c plugin.Capability) bool { return capabilityKey(c) == key })
+		}
+		if i < 0 {
+			return nil, fmt.Errorf("%q is not a capability the manifest requests", key)
+		}
+		grants = append(grants, plugin.CloneGrants(rep.Manifest.Capabilities[i:i+1])...)
+	}
+	return grants, nil
+}
+
+// references maps each credential to the reference typed for it. A malformed
+// reference is refused without quoting it: a value may have been pasted where
+// a reference belongs.
+func references(names, refs []string) (map[string]string, error) {
+	if len(names) != len(refs) {
+		return nil, fmt.Errorf("%d credential references for %d credentials", len(refs), len(names))
+	}
+	var out map[string]string
+	for i, name := range names {
+		ref := strings.TrimSpace(refs[i])
+		if ref == "" {
+			continue
+		}
+		if _, err := secret.Parse(ref); err != nil {
+			return nil, fmt.Errorf("credential %s: %w", name, err)
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[name] = ref
+	}
+	return out, nil
 }
 
 func (d Deps) pluginAnswer(rq *web.Request, m PluginManager, fill func(*pluginsData)) web.Response {
@@ -248,15 +360,25 @@ func (d Deps) inspectPlugin(rq *web.Request) web.Response {
 		return d.pluginAnswer(rq, nil, nil)
 	}
 	defer closeManager(m)
-	dir := strings.TrimSpace(v.Dir)
+	dir, id := strings.TrimSpace(v.Dir), strings.TrimSpace(v.Plugin)
+	if id != "" {
+		rec, ok := recorded(rq.Context(), m, id)
+		if !ok {
+			return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome, p.Problem = "failed", "plugin "+id+" is not installed" })
+		}
+		dir = rec
+	}
 	rep, err := m.Inspect(rq.Context(), dir)
 	return d.pluginAnswer(rq, m, func(p *pluginsData) {
-		p.Dir = dir
+		if id == "" {
+			p.Dir = dir
+		}
 		if err != nil {
 			p.Outcome, p.Problem = "failed", err.Error()
 			return
 		}
 		p.Outcome, p.Report = "inspected", report(rep)
+		p.Report.For = id
 	})
 }
 
@@ -290,19 +412,92 @@ func (d Deps) addPlugin(rq *web.Request) web.Response {
 	if rep.Digest != v.Digest {
 		return failed(rq.Env().T(msg.SettingsPluginsChanged), true)
 	}
-	var grants []plugin.Capability
-	for _, key := range v.Grant {
-		i := -1
-		if rep.Manifest != nil {
-			i = slices.IndexFunc(rep.Manifest.Capabilities, func(c plugin.Capability) bool { return capabilityKey(c) == key })
-		}
-		if i < 0 {
-			return failed(fmt.Sprintf("%q is not a capability the manifest requests", key), true)
-		}
-		grants = append(grants, plugin.CloneGrants(rep.Manifest.Capabilities[i:i+1])...)
+	grants, gerr := requested(rep, v.Grant)
+	if gerr != nil {
+		return failed(gerr.Error(), true)
 	}
-	if _, err := m.Add(rq.Context(), dir, v.Digest, grants, plugins.AddOptions{}); err != nil {
+	refs, rerr := references(v.RefFor, v.Ref)
+	if rerr != nil {
+		return failed(rerr.Error(), true)
+	}
+	if _, err := m.Add(rq.Context(), dir, v.Digest, grants, plugins.AddOptions{Credentials: refs}); err != nil {
 		return failed(err.Error(), true)
 	}
 	return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome = "added" })
+}
+
+// grantPlugin re-approves the installed plugin: its recorded directory is
+// inspected again and the ticked capabilities are granted at the digest the
+// report showed. Changed bytes write nothing and answer with the new report.
+func (d Deps) grantPlugin(rq *web.Request) web.Response {
+	v, bad := web.FormAs[*pluginGrantForm](rq)
+	if bad != nil {
+		return bad
+	}
+	m := d.openPlugins()
+	if m == nil {
+		return d.pluginAnswer(rq, nil, nil)
+	}
+	defer closeManager(m)
+	id := rq.Param(PluginParam)
+	var rep manifest.Report
+	inspected := false
+	failed := func(problem string) web.Response {
+		return d.pluginAnswer(rq, m, func(p *pluginsData) {
+			p.Outcome, p.Problem = "failed", problem
+			if inspected {
+				p.Report = report(rep)
+				p.Report.For = id
+			}
+		})
+	}
+	dir, ok := recorded(rq.Context(), m, id)
+	if !ok {
+		return failed("plugin " + id + " is not installed")
+	}
+	rep, err := m.Inspect(rq.Context(), dir)
+	if err != nil {
+		return failed(err.Error())
+	}
+	inspected = true
+	if rep.Digest != v.Digest {
+		return failed(rq.Env().T(msg.SettingsPluginsChanged))
+	}
+	grants, err := requested(rep, v.Grant)
+	if err != nil {
+		return failed(err.Error())
+	}
+	if _, err := m.Grant(rq.Context(), entryID(id), v.Digest, grants); err != nil {
+		return failed(err.Error())
+	}
+	return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome = "approved" })
+}
+
+// restartPlugin asks for a fresh start of the installed plugin.
+func (d Deps) restartPlugin(rq *web.Request) web.Response {
+	return d.pluginOp(rq, "restarted", func(ctx context.Context, m PluginManager, id string) error {
+		_, err := m.Restart(ctx, id)
+		return err
+	})
+}
+
+// removePlugin removes the installed plugin's entry; its approved copy and
+// state are kept and the operator's directory is never touched.
+func (d Deps) removePlugin(rq *web.Request) web.Response {
+	return d.pluginOp(rq, "removed", func(ctx context.Context, m PluginManager, id string) error {
+		_, err := m.Remove(ctx, id, false)
+		return err
+	})
+}
+
+func (d Deps) pluginOp(rq *web.Request, outcome string, op func(context.Context, PluginManager, string) error) web.Response {
+	m := d.openPlugins()
+	if m == nil {
+		return d.pluginAnswer(rq, nil, nil)
+	}
+	defer closeManager(m)
+	if err := op(rq.Context(), m, entryID(rq.Param(PluginParam))); err != nil {
+		return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome, p.Problem = "failed", err.Error() })
+	}
+	return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome = outcome })
 }
