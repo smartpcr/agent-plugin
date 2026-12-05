@@ -1,8 +1,6 @@
-// k-context (DH-D-UIKIT-7): the page's context menu. A right-click, the
-// ContextMenu key or Shift+F10 on an element with data-menu (an address drawn
-// with the page, so the target cannot change under the pointer), or a click on
-// its "more actions" link, fetches that menu and shows it at the pointer or
-// below the element. Text fields and untargeted elements keep the browser's
+// k-context (DH-D-UIKIT-7): a right-click, ContextMenu or Shift+F10 on an element
+// with data-menu (a menu address), or a click on its "more actions" link, shows
+// that menu at the pointer or below the element. Text fields keep the browser's
 // menu. Escape, Tab, a click outside or a used item closes it.
 const FIELD = 'input,textarea,select,[contenteditable=""],[contenteditable="true"]';
 export default class extends HTMLElement {
@@ -11,8 +9,6 @@ export default class extends HTMLElement {
       return;
     }
     this.wired = true;
-    // Every listener goes with the element: a host a partial navigation
-    // replaced stops answering, and one put back listens once again.
     this.ac = new AbortController();
     const o = { signal: this.ac.signal };
     const d = document;
@@ -39,7 +35,7 @@ export default class extends HTMLElement {
     }, o);
     d.addEventListener('pointerdown', (e) => this.hidden || this.contains(e.target) || this.close(), o);
     this.addEventListener('keydown', (e) => this.key(e), o);
-    this.addEventListener('submit', () => setTimeout(() => this.close()), o);
+    this.addEventListener('submit', () => setTimeout(() => this.close(0, 1)), o);
     this.addEventListener('click', (e) => {
       if (e.target.closest('a[role="menuitem"]')) {
         setTimeout(() => this.close());
@@ -93,12 +89,14 @@ export default class extends HTMLElement {
     this.style.setProperty('--k-y', Math.max(0, Math.min(y, innerHeight - this.offsetHeight)) + 'px');
     (this.items()[0] || m).focus();
   }
-  close(back) {
+  // keep: a used form stays for its answer. Focus: the target, or its redraw.
+  close(back, keep) {
     this.seq = (this.seq || 0) + 1;
     this.hidden = true;
-    this.replaceChildren();
-    if (back && this.from && this.from.isConnected) {
-      this.from.focus();
+    keep || this.replaceChildren();
+    const f = this.from;
+    if (back && f) {
+      (f.isConnected ? f : document.querySelector('[data-menu="' + CSS.escape(f.dataset.menu) + '"]'))?.focus();
     }
   }
   key(e) {
