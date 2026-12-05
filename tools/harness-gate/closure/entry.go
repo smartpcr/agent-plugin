@@ -565,8 +565,10 @@ func StageEntryNeeds(stage, step string) []string {
 
 // ReadStageStates derives the StageState of each stage from the evidence records
 // under root and the acceptance index x (M4-C-1):
-//   - closed when its record's status line reads closed (for DH-S-32, and its
-//     ClosureRecord passes S32Ready);
+//   - closed when its record's status line reads closed (for DH-S-32 and DH-S-39,
+//     and its ClosureRecord passes S32Ready or S39Ready; a closed DH-S-39 whose
+//     step 39.20 a later commit reopens (M4-C-12, S39Reopens) is not closed and
+//     lists that step open);
 //   - built when closed, when built-through has reached it, or when its story is
 //     known to the gate, it is a build stage, and its record passes ready --built;
 //   - open steps from its story's obligations (Obligations.OpenSteps). A missing
@@ -583,7 +585,7 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 			return nil, fmt.Errorf("%s is not a stage of harness:DSH-M1..M4", stage)
 		}
 		var extra []string
-		if stage == s32Stage {
+		if stage == s32Stage || stage == acceptance.S39Stage {
 			extra = append(extra, S32ClosureHeading)
 		}
 		rec, err := readDocument(root, RecordPath(story, stage), extra...)
@@ -599,10 +601,26 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 			// M4-C-20); a status line alone does not admit DH-S-39 or DH-S-47.
 			st.Closed = len(S32Ready(rec)) == 0
 		}
+		if st.Closed && stage == acceptance.S39Stage {
+			// Likewise DH-S-39, on its ClosureRecord of every required row (M4-DOD-3).
+			st.Closed = len(S39Ready(rec)) == 0
+		}
 		if st.Closed {
 			st.ClosedAt, _ = strings.CutPrefix(rec.StatusValue, "closed at ")
 			if st.ClosedAt == "closed" {
 				st.ClosedAt = ""
+			}
+		}
+		var reopened []string
+		if st.Closed && stage == acceptance.S39Stage {
+			// A later change to the Python client, the wheel tool or the binary lookup
+			// after the 39.20 runs' commits reopens step 39.20 (M4-C-12): DH-S-39 is not
+			// closed until those runs are recorded again at a later commit.
+			if reopened, err = s39Reopened(root, st.ClosedAt, rec); err != nil {
+				return nil, err
+			}
+			if len(reopened) > 0 {
+				st.Closed, st.ClosedAt = false, ""
 			}
 		}
 		st.Built = st.Closed || n <= through
@@ -616,6 +634,7 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 			entry, _ := x.Stage(stage)
 			st.OpenSteps = s.Obligations[stage].OpenSteps(entry, rec)
 		}
+		st.OpenSteps = append(st.OpenSteps, reopened...)
 		out[stage] = st
 	}
 	return out, nil
