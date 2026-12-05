@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
@@ -30,6 +31,10 @@ const (
 
 // KeyedConfig is the configuration of a keyed route item.
 type KeyedConfig struct {
+	// Route is the route's id; empty is the vendor's (openai-chat, ...). Two
+	// items of one protocol need distinct ids, as the runtime serves each id
+	// once: a provider added on the settings page takes its entry id.
+	Route string `json:"route,omitempty"`
 	// BaseURL overrides the vendor's API root (a gateway or a loopback test
 	// server).
 	BaseURL string `json:"baseURL,omitempty"`
@@ -93,7 +98,7 @@ func keyedComponent(name string, build keyedRoute) *cordis.Component {
 			permit.Release()
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		route, err := build(keyed.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr,
+		route, err := build(keyed.Config{ID: vocab.RouteID(cfg.Route), BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr,
 			Models: models, MaxConcurrent: cfg.MaxConcurrent})
 		if err != nil {
 			permit.Release()

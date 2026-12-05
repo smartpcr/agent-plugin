@@ -27,7 +27,7 @@ Feature: Assembled web product (Stage 4.12, C84 ui/product, TC-14g, TC-14a, TC-1
     Then an immediate GET through the printed link, with no retry, answers 200 at "/"
     And the answer is the shell page with its nav, header and main regions
     And the host log shows the readiness line "dsh: audit: outbound permits:" before the launch link
-    And the shell page marks H-22 General settings as not available yet
+    And the shell page links the General settings section, H-22 closed at DH-S-43
     And the page of session "wp-held-open" draws "list the sources" as user text with no H-8 held-open notice
     # DH-S-41 step 41.6: the shipped web profile mounts human.feedback, so the
     # answer carries its rating control and a rating is kept in the session log.

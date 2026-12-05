@@ -52,6 +52,10 @@ type Field struct {
 	Layer    string          `json:"layer,omitempty"`
 	Computed bool            `json:"computed,omitempty"`
 	Secret   bool            `json:"secret,omitempty"`
+	// Kind is the JSON type of the field's shape ("string", "boolean",
+	// "integer", "number", "object", "array"), "" when the shape names none; a
+	// form picks its control by it.
+	Kind string `json:"kind,omitempty"`
 }
 
 // Entry is one entry of the tree with live fields.
@@ -110,6 +114,10 @@ func New(cfg *config.Service, cat config.Catalog) *Service {
 // validated reload runs, and the settings routes (DH-D-API-7) read it per request.
 var Key = cordis.NewServiceKey[*Service]("storage.settings")
 
+// Writable is the path of the layer an edit is written to (the user's settings
+// file), or "" when the running tree has none.
+func (s *Service) Writable() string { return s.config.Current().Writable() }
+
 // Describe lists every entry with live fields at its effective value: what the
 // running component resolved from the accepted tree (config.Service.Effective),
 // never a draft on disk that was rejected or not yet reloaded, with the owning
@@ -140,7 +148,7 @@ func (s *Service) Describe() (*Form, error) {
 		running, known := s.config.Effective(pe.ID)
 		entry := Entry{ID: pe.ID, Name: pe.Name}
 		for _, f := range fields {
-			field := Field{Path: f.path, Secret: f.secret, Value: json.RawMessage("null")}
+			field := Field{Path: f.path, Secret: f.secret, Kind: f.kind, Value: json.RawMessage("null")}
 			if ex, err := snap.Report.Explain(pe.ID, f.path); err == nil {
 				field.Layer = ex.Layer
 				field.Computed = holdsExpr(ex.Value)
@@ -191,8 +199,9 @@ func valueAt(config json.RawMessage, path string) (json.RawMessage, bool) {
 	return v, true
 }
 
-// Apply sets the entry's live field to value (JSON; null clears it in the writable
-// layer), made against revision. It first checks the candidate, so a field error
+// Apply sets the entry's live field to value (JSON; null resets it: the writable
+// layer's own setting of it is taken out, so the value below shows again, or the
+// default when the writable layer inserted the entry), made against revision. It first checks the candidate, so a field error
 // names the field and a shadowed edit is refused, then applies it through
 // config.Service.Apply with the same operation and revision.
 func (s *Service) Apply(ctx context.Context, revision, id, path string, value json.RawMessage) Result {
@@ -209,7 +218,10 @@ func (s *Service) Apply(ctx context.Context, revision, id, path string, value js
 	if name == "" {
 		return failed(herr.Newf(ReasonNotLive, "%s: no such entry", id), loader.Issue{Path: id, Message: "no such entry"})
 	}
-	if !slices.ContainsFunc(s.liveFields(name), func(f liveField) bool { return f.path == path }) {
+	// A path inside a live field ("config.kinds.telemetry.enabled" below the live
+	// "config.kinds") edits that field: a live field's own fields are edited
+	// through it.
+	if !slices.ContainsFunc(s.liveFields(name), func(f liveField) bool { return f.path == path || strings.HasPrefix(path, f.path+".") }) {
 		return failed(herr.Newf(ReasonNotLive, "%s.%s is not a live setting", id, path), loader.Issue{Path: id + "." + path, Message: "not a live setting"})
 	}
 	op, err := mergeOp(id, path, value)
@@ -217,18 +229,29 @@ func (s *Service) Apply(ctx context.Context, revision, id, path string, value js
 		return failed(err, loader.Issue{Path: id + "." + path, Message: err.Error()})
 	}
 	edit := config.Edit{Revision: revision, Ops: []loader.Op{op}}
+	if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+		edit = s.reset(revision, id, path, op)
+	}
+	return s.edit(ctx, edit)
+}
+
+// reset is the edit resetting id's field at path: the writable layer's merges of
+// it are cleared, and op (a null merge) is kept only when the writable layer still
+// supplies the field, having inserted the entry.
+func (s *Service) reset(revision, id, path string, op loader.Op) config.Edit {
+	edit := config.Edit{Revision: revision, Clear: []config.Clear{{ID: id, Path: path}}}
 	cand, err := s.config.Candidate(edit)
-	if err != nil {
-		return classify(err)
+	if err != nil || cand.Report == nil {
+		edit.Ops = []loader.Op{op}
+		return edit
 	}
-	if !cand.Report.OK() {
-		return Result{Status: Failed, Issues: cand.Report.Issues, Err: herr.Wrap(config.ReasonRejected, cand.Report.Err(), "edit rejected")}
+	label, _ := cand.Report.Index.Owner(id, path)
+	for _, l := range cand.Layers {
+		if l.Writable && l.Label == label {
+			edit.Ops = []loader.Op{op}
+		}
 	}
-	rev, err := s.config.Apply(ctx, edit)
-	if err != nil {
-		return classify(err)
-	}
-	return Result{Status: Applied, Revision: rev}
+	return edit
 }
 
 func failed(err error, issue loader.Issue) Result {
@@ -283,6 +306,7 @@ func mergeOp(id, path string, value json.RawMessage) (loader.Op, error) {
 type liveField struct {
 	path   string
 	secret bool
+	kind   string
 }
 
 // liveFields lists the fields of name's config type tagged dsh:"live", nested
@@ -308,7 +332,7 @@ func (s *Service) liveFields(name string) []liveField {
 			continue
 		}
 		live = append(live, f.Path)
-		out = append(out, liveField{path: "config" + dotted(f.Path), secret: f.Secret})
+		out = append(out, liveField{path: "config" + dotted(f.Path), secret: f.Secret, kind: f.Kind})
 	}
 	return out
 }
