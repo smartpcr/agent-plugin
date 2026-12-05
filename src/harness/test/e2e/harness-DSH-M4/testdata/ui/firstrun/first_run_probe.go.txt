@@ -1,0 +1,168 @@
+//go:build scenario
+
+package scenarios
+
+// Overlaid by the Stage 8.10 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/scenarios with go test -overlay; the source tree is never
+// written. It starts dsh web, built with the testhook tag from this checkout,
+// on the empty home WFR_HOME, signs in through the launch link over loopback
+// and walks first run: / with redirects not followed, /setup, a save refused
+// while model requests are off, model requests switched on in Data sharing,
+// the first-run save of WFR_PROVIDER with WFR_KEY and WFR_MODEL, then / and
+// /setup; it restarts dsh web on the same home and asks for / again. It
+// reports what each answer was to the file WFR_OUT, never the key itself; the
+// e2e steps make the assertions.
+
+import (
+	"context"
+	"encoding/json"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+type wfrAnswer struct {
+	Code int    `json:"code"`
+	To   string `json:"to"`
+}
+
+type wfrFirstRunOut struct {
+	Reached         []string  `json:"reached"`
+	EmptyRoot       wfrAnswer `json:"emptyRoot"`
+	SetupPage       wfrAnswer `json:"setupPage"`
+	SetupForm       bool      `json:"setupForm"`
+	SetupConsentOff bool      `json:"setupConsentOff"`
+	SetupNotice     bool      `json:"setupNotice"`
+	Refused         wfrAnswer `json:"refused"`
+	RefusedNames    bool      `json:"refusedNamesSharing"`
+	RootAfterRefuse wfrAnswer `json:"rootAfterRefuse"`
+	Saved           wfrAnswer `json:"saved"`
+	Root            wfrAnswer `json:"root"`
+	RootNotice      bool      `json:"rootNotice"`
+	RootChat        bool      `json:"rootChat"`
+	SetupAfter      wfrAnswer `json:"setupAfter"`
+	RestartRoot     wfrAnswer `json:"restartRoot"`
+	RestartChat     bool      `json:"restartChat"`
+	Answers         int       `json:"answers"`
+	AnswersCarryKey bool      `json:"answersCarryKey"`
+	Finished        bool      `json:"finished"`
+}
+
+func TestE2EWFRFirstRun(t *testing.T) {
+	var out wfrFirstRunOut
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("WFR_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing WFR_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+	dshHome, key := os.Getenv("WFR_HOME"), os.Getenv("WFR_KEY")
+	provider, model, endpoint := os.Getenv("WFR_PROVIDER"), os.Getenv("WFR_MODEL"), os.Getenv("WFR_ENDPOINT")
+	if dshHome == "" || key == "" || provider == "" || model == "" || endpoint == "" {
+		t.Fatal("WFR_HOME, WFR_KEY, WFR_PROVIDER, WFR_MODEL and WFR_ENDPOINT are required")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
+	defer cancel()
+
+	start := func() (*dshHost, *storageClient) {
+		t.Helper()
+		h := startDshOnTerminal(t, []string{"DSH_HOME=" + dshHome}, dshBinary(t, "testhook"),
+			"--home", dshHome, "--layer", writeLayer(t, s19NoOpen), "web")
+		t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
+		return h, storageSignIn(t, ctx, storageLaunchLink(t, h, 2*time.Minute))
+	}
+	var answers []string
+	type got struct {
+		wfrAnswer
+		body string
+	}
+	raw := func(c *storageClient, method, path string, form url.Values) got {
+		t.Helper()
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.origin+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Accept-Language", "en")
+		if method != http.MethodGet {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", c.origin)
+			req.Header.Set("X-DSH-Token", c.token)
+			req.Header.Set("HX-Request", "true")
+		}
+		noFollow := *c.http
+		noFollow.Timeout = time.Minute
+		noFollow.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		resp, err := noFollow.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed", method, path) // err quotes the URL
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		to := resp.Header.Get("HX-Redirect")
+		if to == "" {
+			to = resp.Header.Get("Location")
+		}
+		answers = append(answers, string(b))
+		return got{wfrAnswer{resp.StatusCode, to}, string(b)}
+	}
+	chat := func(body string) bool {
+		return strings.Contains(body, `id="product-status"`) && strings.Contains(body, `id="ui-state"`) && !strings.Contains(body, `id="setup-form"`)
+	}
+
+	h, c := start()
+	reach("signed-in")
+	out.EmptyRoot = raw(c, http.MethodGet, "/", nil).wfrAnswer
+	reach("empty-root")
+	sp := raw(c, http.MethodGet, "/setup", nil)
+	out.SetupPage = sp.wfrAnswer
+	out.SetupForm = strings.Contains(sp.body, `id="setup-form"`)
+	out.SetupConsentOff = strings.Contains(sp.body, `data-consent="off"`)
+	out.SetupNotice = strings.Contains(sp.body, `id="setup-notice"`)
+	reach("setup")
+
+	credential := url.Values{"provider": {provider}, "key": {key}, "baseURL": {endpoint}, "model": {model}}
+	rf := raw(c, http.MethodPost, "/setup/credential", credential)
+	out.Refused, out.RefusedNames = rf.wfrAnswer, strings.Contains(rf.body, "Data sharing")
+	out.RootAfterRefuse = raw(c, http.MethodGet, "/", nil).wfrAnswer
+	reach("refused")
+
+	sharingOn(t, ctx, c, endpoint)
+	reach("sharing-on")
+	out.Saved = raw(c, http.MethodPost, "/setup/credential", credential).wfrAnswer
+	reach("saved")
+	root := raw(c, http.MethodGet, "/", nil)
+	out.Root, out.RootNotice, out.RootChat = root.wfrAnswer, strings.Contains(root.body, `id="setup-notice"`), chat(root.body)
+	out.SetupAfter = raw(c, http.MethodGet, "/setup", nil).wfrAnswer
+	reach("chat")
+
+	if err := terminate(t, h); err != nil {
+		t.Fatalf("stopping the first host: %v", err)
+	}
+	if !h.await(time.Minute) {
+		t.Fatal("the first host did not stop")
+	}
+	reach("stopped")
+	_, again := start()
+	rr := raw(again, http.MethodGet, "/", nil)
+	out.RestartRoot, out.RestartChat = rr.wfrAnswer, chat(rr.body)
+	reach("restarted")
+
+	out.Answers = len(answers)
+	for _, a := range answers {
+		if strings.Contains(a, key) || strings.Contains(html.UnescapeString(a), key) {
+			out.AnswersCarryKey = true
+		}
+	}
+	out.Finished = true
+}
