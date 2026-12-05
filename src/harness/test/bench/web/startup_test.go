@@ -132,7 +132,7 @@ func TestBudgetLaunchToURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log(r)
-	if !r.Pass {
+	if !r.Pass && !raceEnabled { // -race: measure() explains
 		t.Fatalf("over budget: %v", r)
 	}
 }

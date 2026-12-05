@@ -55,7 +55,10 @@ func fresh(q *query.Service) *transcript.Service {
 
 // measure runs step Samples times, each on a fresh service, and judges the
 // samples against the compiled budget named name; a run that errs or a
-// median above the limit fails t.
+// median above the limit fails t. Under -race (the test gate's run, kept to
+// catch races in the measured code) the steps and every content check still
+// run, but the median is only logged: the race detector slows the code several
+// times, so the ceiling is enforced by the uninstrumented budget gate alone.
 func measure(t *testing.T, q *query.Service, name string, step func(*transcript.Service) error) Report {
 	t.Helper()
 	b, ok := Find(name)
@@ -76,7 +79,7 @@ func measure(t *testing.T, q *query.Service, name string, step func(*transcript.
 		t.Fatal(err)
 	}
 	t.Log(r.String())
-	if !r.Pass {
+	if !r.Pass && !raceEnabled {
 		t.Fatalf("over budget: %s", r)
 	}
 	return r
