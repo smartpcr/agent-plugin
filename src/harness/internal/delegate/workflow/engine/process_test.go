@@ -176,13 +176,15 @@ func TestProcessCancelStopsTheTree(t *testing.T) {
 // although Processes was given no grace of its own.
 func TestProcessStopKeepsTheEngineGrace(t *testing.T) {
 	const grace = 800 * time.Millisecond
-	e, log, rec := processEngineWith(t, &narration{}, grace)
+	n := &narration{}
+	e, log, rec := processEngineWith(t, n, grace)
 	run, err := e.Start(context.Background(), processReq(log, rec, "ignore-stop\nerr up\nhang\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the script running", func() bool { return run.Info().State == workflow.StateRunning })
-	time.Sleep(100 * time.Millisecond) // let the script install its signal mask
+	// The script writes "up" only after it ignores the polite signals: a stop
+	// sent before that ends it at once (a race build starts slowly).
+	waitFor(t, "the script ignoring the polite stop", func() bool { return slices.Contains(n.get(), "up") })
 	began := time.Now()
 	if err := e.Cancel(context.Background(), owner, run.Info().ID, errors.New("the user stopped it")); err != nil {
 		t.Fatal(err)
