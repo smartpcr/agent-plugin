@@ -48,6 +48,11 @@ func (s *State) shutdown(status int, budget time.Duration) int {
 	if s.Host == nil {
 		return status
 	}
+	// After the forced stop, on every return: the owner record is ended, so no
+	// tree released later writes run/owners.json behind the shutdown.
+	if reg := s.Host.Processes(); reg != nil {
+		defer reg.Close()
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -143,11 +148,13 @@ func goroutines() []byte {
 // to the live state of each when no cleanup is in flight (a fiber still waiting for
 // an acquisition).
 type tree struct {
-	root   *cordis.Context
-	svc    atomic.Pointer[loader.Service]
-	procs  *subprocess.Registry
-	dog    *watchdog.Watchdog
-	remove func()
+	root  *cordis.Context
+	svc   atomic.Pointer[loader.Service]
+	procs *subprocess.Registry
+	// unadopt ends procs' adoption of the trees Start creates (Unload).
+	unadopt func()
+	dog     *watchdog.Watchdog
+	remove  func()
 
 	mu     sync.Mutex
 	fibers map[*cordis.Fiber][]string // effect labels when last active
@@ -191,6 +198,9 @@ func newTree(log func(string), limit time.Duration, options ...cordis.TreeOption
 
 func (t *tree) Unload() {
 	t.root.Dispose()
+	if t.unadopt != nil {
+		t.unadopt()
+	}
 	t.dog.Close()
 	if t.remove != nil {
 		t.remove()

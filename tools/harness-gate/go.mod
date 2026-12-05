@@ -16,16 +16,16 @@ require (
 	// .github/actionlint.yaml): v1.7.12, the newest release, verified to build and run
 	// on the go1.27.4 floor; MIT. Test code only, plus the actionlint tool line below.
 	github.com/rhysd/actionlint v1.7.12
+	// The ledger lock of candidate/ (flock, LockFileEx) that serializes concurrent
+	// acceptance runners; already in the build list through x/tools; BSD-3-Clause,
+	// maintained by the Go team.
+	golang.org/x/sys v0.50.0
 	// The analysis framework of the own analyzers (analyzers/: go/analysis,
 	// unitchecker for "go vet -vettool", analysistest for their fixtures, QG-2);
 	// BSD-3-Clause, maintained by the Go team. v0.53.0 is also the floor the tools
 	// below require (govulncheck v1.10.0 requires v0.53.0, staticcheck v0.8.2 v0.51.0),
 	// so the analyzers and the linters share one version.
 	golang.org/x/tools v0.53.0
-	// The ledger lock of candidate/ (flock, LockFileEx) that serializes concurrent
-	// acceptance runners; already in the build list through x/tools; BSD-3-Clause,
-	// maintained by the Go team.
-	golang.org/x/sys v0.50.0
 	// The embedded-shell half of TestWorkflowsLint (G10/K21, operator answer
 	// workflow-lint-tool A): syntax.Parser over every bash/sh run: script on every host;
 	// v3.14.1, the newest release, verified to build and run on the go1.27.4 floor;
