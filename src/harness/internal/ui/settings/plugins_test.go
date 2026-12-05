@@ -394,6 +394,45 @@ func TestCredentialGrantNeedsItsReference(t *testing.T) {
 	}
 }
 
+// A new version requesting a new credential is re-approved from the page: the
+// re-approval form asks for the credential's reference, ticking credential.use
+// without one is refused and writes nothing, and with one the record is
+// widened at the new digest with the mapping.
+func TestReapprovalMapsANewCredential(t *testing.T) {
+	e := newPluginEnv(t)
+	e.added(t, url.Values{"grant": {"tools.offer"}})
+	writePlugin(t, e.src, strings.Replace(credManifest, `"1.0.0"`, `"1.1.0"`, 1))
+	_, h := e.post(settings.PluginInspectPath, url.Values{"dir": {"ignored"}, "plugin": {"hello"}})
+	action, sent := renderedForm(t, h, "plugin-add-form")
+	if action != "/plugins/hello/grant" || sent.Get("refFor") != "api" || !strings.Contains(h, `name="ref"`) {
+		t.Fatalf("the re-approval form offers no reference for the new credential:\n%s", h)
+	}
+	sent.Set("grant", "credential.use:api")
+	before := e.layerText(t)
+	sent.Set("ref", "")
+	code, h := e.post(action, sent)
+	if code != http.StatusOK || !strings.Contains(h, `data-outcome="failed"`) || !strings.Contains(h, "mapped to no reference") {
+		t.Fatalf("an unmapped re-approval = %d:\n%s", code, h)
+	}
+	if e.layerText(t) != before {
+		t.Fatal("a refused re-approval wrote the record")
+	}
+	sent.Set("ref", "secret://hello/api")
+	code, h = e.post(action, sent)
+	if code != http.StatusOK || !strings.Contains(h, `data-outcome="approved"`) {
+		t.Fatalf("re-approval with the reference = %d:\n%s", code, h)
+	}
+	layer := e.layerText(t)
+	for _, want := range []string{"secret://hello/api", "credential.use", "tools.offer", "1.1.0", sent.Get("digest")} {
+		if !strings.Contains(layer, want) {
+			t.Fatalf("the record has no %s:\n%s", want, layer)
+		}
+	}
+	if e.opened != e.closed {
+		t.Fatalf("opened %d managers, closed %d", e.opened, e.closed)
+	}
+}
+
 var (
 	formRE   = regexp.MustCompile(`(?s)<form [^>]*>.*?</form>`)
 	actionRE = regexp.MustCompile(`hx-(?:post|put)="([^"]+)"`)

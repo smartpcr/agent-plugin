@@ -62,7 +62,8 @@ type PluginManager interface {
 	List(ctx context.Context) ([]plugins.Info, error)
 	Inspect(ctx context.Context, dir string) (manifest.Report, error)
 	Add(ctx context.Context, dir, digest string, grants []plugin.Capability, o plugins.AddOptions) (plugins.Result, error)
-	Grant(ctx context.Context, id, digest string, grants []plugin.Capability) (plugins.Result, error)
+	// GrantWith re-approves with the credential mapping the form typed.
+	GrantWith(ctx context.Context, id, digest string, grants []plugin.Capability, credentials map[string]string) (plugins.Result, error)
 	Restart(ctx context.Context, id string) (plugins.Result, error)
 	Remove(ctx context.Context, id string, purge bool) (plugins.Result, error)
 	Close(ctx context.Context) error
@@ -86,7 +87,8 @@ type capabilityRow struct {
 	// credential.use the credential it names after a colon.
 	Key, Name, Reason, Detail string
 	// Credential is the credential a credential.use request names, whose
-	// secret reference the add form asks for.
+	// secret reference the add and re-approval forms ask for; on a
+	// re-approval an empty reference keeps the one the record maps.
 	Credential string
 }
 
@@ -157,7 +159,7 @@ var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(vie
 		`<input type="hidden" name="_token" value="{{$.Token}}">{{if not .For}}<input type="hidden" name="dir" value="{{.Dir}}">{{end}}<input type="hidden" name="digest" value="{{.Digest}}">`+
 		`<fieldset id="plugin-capabilities"><legend>{{t "settings.plugins.requests"}}</legend>`+
 		`{{range $i, $c := .Capabilities}}<label class="settings-capability"><input type="checkbox" id="plugin-cap-{{$i}}" name="grant" value="{{$c.Key}}"> <code>{{$c.Name}}</code>{{if $c.Detail}} <small>{{$c.Detail}}</small>{{end}}{{if $c.Reason}} {{$c.Reason}}{{end}}</label>`+
-		`{{if and $c.Credential (not $.Report.For)}}<label class="settings-field" for="plugin-ref-{{$i}}">{{t "settings.plugins.ref"}} <code>{{$c.Credential}}</code></label>`+
+		`{{if $c.Credential}}<label class="settings-field" for="plugin-ref-{{$i}}">{{t "settings.plugins.ref"}} <code>{{$c.Credential}}</code></label>`+
 		`<input type="hidden" name="refFor" value="{{$c.Credential}}"><input type="text" id="plugin-ref-{{$i}}" name="ref" spellcheck="false" autocomplete="off" placeholder="secret://owner/name">{{end}}`+
 		`{{else}}<p class="settings-help" id="plugin-capabilities-none">{{t "settings.plugins.requests.none"}}</p>{{end}}</fieldset>`+
 		`<p class="settings-help" id="plugin-add-help">{{if .For}}{{t "settings.plugins.review.help"}}{{else}}{{t "settings.plugins.add.help"}}{{end}}</p>`+
@@ -479,6 +481,10 @@ type (
 	pluginGrantForm struct {
 		Digest string   `json:"digest" dsh:"min=1"`
 		Grant  []string `json:"grant,omitempty"`
+		// RefFor and Ref map a credential.use the re-approval grants, as on
+		// the add form; an empty Ref keeps the record's mapping.
+		RefFor []string `json:"refFor,omitempty"`
+		Ref    []string `json:"ref,omitempty"`
 	}
 )
 
@@ -641,7 +647,9 @@ func (d Deps) addPlugin(rq *web.Request) web.Response {
 
 // grantPlugin re-approves the installed plugin: its recorded directory is
 // inspected again and the ticked capabilities are granted at the digest the
-// report showed. Changed bytes write nothing and answer with the new report.
+// report showed, with the secret reference typed for each credential.use (a
+// new version may request a credential the record does not map yet). Changed
+// bytes write nothing and answer with the new report.
 func (d Deps) grantPlugin(rq *web.Request) web.Response {
 	v, bad := web.FormAs[*pluginGrantForm](rq)
 	if bad != nil {
@@ -680,7 +688,11 @@ func (d Deps) grantPlugin(rq *web.Request) web.Response {
 	if err != nil {
 		return failed(err.Error())
 	}
-	if _, err := m.Grant(rq.Context(), entryID(id), v.Digest, grants); err != nil {
+	refs, err := references(v.RefFor, v.Ref)
+	if err != nil {
+		return failed(err.Error())
+	}
+	if _, err := m.GrantWith(rq.Context(), entryID(id), v.Digest, grants, refs); err != nil {
 		return failed(err.Error())
 	}
 	return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome = "approved" })
