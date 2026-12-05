@@ -230,6 +230,15 @@ func (d Deps) setWebProvider(rq *web.Request) web.Response {
 			problem = rq.Env().T(msg.SettingsProvidersStale)
 		case form.Overridden:
 			problem = "the " + res.Layer + " layer overrides this setting"
+		case form.Failed:
+			msgs := make([]string, 0, len(res.Issues))
+			for _, i := range res.Issues {
+				msgs = append(msgs, i.Error())
+			}
+			problem = strings.Join(msgs, "; ")
+			if problem == "" && res.Err != nil {
+				problem = res.Err.Error()
+			}
 		default:
 			if res.Err != nil {
 				problem = res.Err.Error()
