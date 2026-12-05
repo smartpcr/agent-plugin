@@ -2,6 +2,7 @@ package closure
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"os/exec"
@@ -198,8 +199,14 @@ func S39Reopens(changed []string) []S39Reopen {
 // HEAD, changes in the repository at root: each commit is read on its own (git log,
 // not an endpoint diff), so a change a later commit reverts is still listed, and a
 // merge lists what it brings in over its first parent. ReadStageStates reads it for a
-// closed DH-S-39; tests replace it.
+// closed DH-S-39; tests replace it. A commit that the checkout does not have (a
+// shallow clone, a squash-merged and deleted branch) or that HEAD does not descend
+// from returns an error wrapping ErrS39CommitNotInHistory; only a failure to run git
+// itself returns any other error.
 var S39ChangedSince = func(root, commit string) ([]string, error) {
+	if err := s39CommitInHistory(root, commit); err != nil {
+		return nil, err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd := exec.Command("git", "-C", root, "log", "--format=", "--name-only", "--no-renames",
 		"--diff-merges=first-parent", commit+"..HEAD", "--")
@@ -216,6 +223,46 @@ var S39ChangedSince = func(root, commit string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// ErrS39CommitNotInHistory marks a 39.20 run commit that is unknown to the checkout
+// or is not an ancestor of HEAD, so the changes since it cannot be measured.
+var ErrS39CommitNotInHistory = errors.New("not in HEAD's history")
+
+// s39CommitInHistory reports, as ErrS39CommitNotInHistory, a commit that the
+// repository at root lacks or that HEAD does not descend from.
+func s39CommitInHistory(root, commit string) error {
+	run := func(args ...string) (int, string, error) {
+		var stderr bytes.Buffer
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode(), strings.TrimSpace(stderr.String()), nil
+		}
+		return 0, "", err
+	}
+	// --verify --quiet exits 1 for a missing object, 128 when git itself fails.
+	code, msg, err := run("rev-parse", "--verify", "--quiet", commit+"^{commit}")
+	switch {
+	case err != nil:
+		return fmt.Errorf("git rev-parse --verify %s: %v", commit, err)
+	case code == 1:
+		return fmt.Errorf("commit %s is unknown to the checkout: %w", commit, ErrS39CommitNotInHistory)
+	case code != 0:
+		return fmt.Errorf("git rev-parse --verify %s: exit %d: %s", commit, code, msg)
+	}
+	code, msg, err = run("merge-base", "--is-ancestor", commit, "HEAD")
+	switch {
+	case err != nil:
+		return fmt.Errorf("git merge-base --is-ancestor %s HEAD: %v", commit, err)
+	case code == 1:
+		return fmt.Errorf("commit %s is not an ancestor of HEAD: %w", commit, ErrS39CommitNotInHistory)
+	case code != 0:
+		return fmt.Errorf("git merge-base --is-ancestor %s HEAD: exit %d: %s", commit, code, msg)
+	}
+	return nil
 }
 
 // s39WheelCommits are the distinct commits of the step-39.20 rows (DH-E-PYSDK-1..3 on
@@ -251,6 +298,9 @@ func s39Reopened(root, closedAt string, rec *Record) ([]string, error) {
 	var changed []string
 	for _, c := range commits {
 		paths, err := S39ChangedSince(root, c)
+		if errors.Is(err, ErrS39CommitNotInHistory) {
+			return []string{fmt.Sprintf("%s reopened: run commit %s is not in HEAD's history (%v), so later changes cannot be measured from it (M4-C-12)", S39WheelStep, c, err)}, nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: reading the changes since its %s run commit %s (M4-C-12): %w", acceptance.S39Stage, S39WheelStep, c, err)
 		}
