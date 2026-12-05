@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -478,5 +480,59 @@ func TestJobOutputPages(t *testing.T) {
 	a.who = access.Principal{Kind: "peer", ID: "p2"}
 	if rec := a.get("/sessions/s1/jobs/j1/output"); rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
 		t.Errorf("a non-owner's read answered %d", rec.Code)
+	}
+}
+
+// TestOpenOutputFollowsTheJob is an open row's tail: it asks again while it
+// is shown, gets the same poll back while nothing was written, then the bytes
+// written after the first fetch, the new tail once they outgrow a page, and a
+// last page with no poll when the job ends.
+func TestOpenOutputFollowsTheJob(t *testing.T) {
+	old := jobs.PageBytes
+	jobs.PageBytes = 8
+	t.Cleanup(func() { jobs.PageBytes = old })
+	reg := &registry{
+		views: []jobreg.View{{ID: "j1", Kind: "shell", Owner: agent.Ref{Session: "s1"}, Status: jobreg.StatusRunning, Started: time.Unix(10, 0)}},
+		out:   map[jobreg.ID]string{"j1": "hello"},
+	}
+	a := mount(t, reg)
+	poll := regexp.MustCompile(`hx-get="([^"]+)" hx-trigger="intersect delay:2s" hx-target="this" hx-swap="outerHTML"`)
+	follow := func(body string) string {
+		t.Helper()
+		m := poll.FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("the tail of a running job does not follow it while open:\n%s", body)
+		}
+		return html.UnescapeString(m[1])
+	}
+	write := func(s string, st jobreg.Status) {
+		reg.mu.Lock()
+		defer reg.mu.Unlock()
+		reg.out["j1"] += s
+		reg.views[0].Status = st
+	}
+	next := follow(a.get("/sessions/s1/jobs/j1/output").Body.String())
+	if next != "/sessions/s1/jobs/j1/output?from=0&seen=5" {
+		t.Fatalf("follow path %q", next)
+	}
+	if rec := a.get(next); rec.Code != http.StatusOK || follow(rec.Body.String()) != next {
+		t.Fatalf("a poll with nothing new does not arm the same poll: %d %s", rec.Code, rec.Body)
+	}
+	write("!!", jobreg.StatusRunning)
+	rec := a.get(next)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "hello!!") {
+		t.Fatalf("bytes written after the fetch: %d\n%s", rec.Code, body)
+	}
+	next = follow(rec.Body.String())
+	write(" world", jobreg.StatusRunning)
+	rec = a.get(next)
+	if body := rec.Body.String(); !strings.Contains(body, `data-from="5" data-to="13"`) || !strings.Contains(body, "!! world") {
+		t.Fatalf("output past a page does not jump to the tail:\n%s", body)
+	}
+	next = follow(rec.Body.String())
+	write(".", jobreg.StatusCompleted)
+	rec = a.get(next)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "world.") || strings.Contains(body, "hx-trigger") {
+		t.Fatalf("the ended job's last page: %d\n%s", rec.Code, body)
 	}
 }

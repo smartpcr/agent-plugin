@@ -3,6 +3,7 @@ package tree_test
 import (
 	"context"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -111,7 +112,8 @@ func begin(run, child, creator string, depth int) subagent.Started {
 // TestSectionShowsTheTreeAndHowEachRunEnded draws the root's ledger in the
 // session panel: members nested under their creators, a distinct label per
 // ending with its diagnostic, Stop (session.cancel on the member) only on a
-// running one, and a poll only while one runs (DH-D-UIWORK-4).
+// running one, and a poll that keeps running after every member settled
+// (DH-D-UIWORK-4).
 func TestSectionShowsTheTreeAndHowEachRunEnded(t *testing.T) {
 	r := newRig(t)
 	r.log(t, begin("r1", "rev", "lead", 1), begin("r2", "deep", "rev", 2), begin("r3", "bad", "lead", 1),
@@ -124,7 +126,7 @@ func TestSectionShowsTheTreeAndHowEachRunEnded(t *testing.T) {
 	if !regexp.MustCompile(`(?s)id="tree-node-rev"[^>]*>.*<ul class="wt-level"><li class="wt-node" id="tree-node-deep"[^>]*data-depth="2"`).MatchString(body) {
 		t.Errorf("deep is not nested under its creator rev:\n%s", body)
 	}
-	for _, want := range []string{`id="tree-lead"`, `hx-get="/sessions/lead/tree" hx-trigger="every 5s"`, `2 running`,
+	for _, want := range []string{`id="tree-lead"`, `hx-get="/sessions/lead/tree?since=`, `hx-trigger="every 5s"`, `2 running`,
 		`id="tree-node-bad" data-session="bad" data-state="error"`, `>Failed<`, `model refused`, `Cleanup failed`,
 		`action="/sessions/rev/cancel" data-route="session.cancel"`, `id="tree-deep-stop"`, `name="_token" value="form-` + r.who.ID + `"`} {
 		if !strings.Contains(body, want) {
@@ -143,8 +145,8 @@ func TestSectionShowsTheTreeAndHowEachRunEnded(t *testing.T) {
 			t.Errorf("after settling, the section lacks %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "hx-trigger") || strings.Contains(body, "/cancel") {
-		t.Errorf("a settled tree still polls or offers Stop:\n%s", body)
+	if strings.Contains(body, "/cancel") || !strings.Contains(body, `hx-trigger="every 5s"`) {
+		t.Errorf("a settled tree offers Stop or stops polling:\n%s", body)
 	}
 
 	r.who = access.Principal{Kind: "guest", ID: "g1"}
@@ -153,8 +155,8 @@ func TestSectionShowsTheTreeAndHowEachRunEnded(t *testing.T) {
 	}
 }
 
-// TestSectionAbsentWithoutSubagents: a session that never delegated, or a
-// build with no subagent runtime, draws no section.
+// TestSectionAbsentWithoutSubagents: a session that never delegated draws a
+// hidden placeholder that polls; a build with no subagent runtime draws none.
 func TestSectionAbsentWithoutSubagents(t *testing.T) {
 	r := newRig(t)
 	draw := func(d tree.Deps) string {
@@ -166,8 +168,8 @@ func TestSectionAbsentWithoutSubagents(t *testing.T) {
 		}
 		return h.String()
 	}
-	if got := draw(r.deps); got != "" {
-		t.Errorf("a tree with no member draws %q", got)
+	if got := draw(r.deps); !strings.Contains(got, `id="tree-lead"`) || !strings.Contains(got, " hidden>") || !strings.Contains(got, `hx-trigger="every 5s"`) {
+		t.Errorf("a tree with no member is not a hidden polling placeholder: %q", got)
 	}
 	r.log(t, begin("r1", "rev", "lead", 1))
 	if got := draw(r.deps); !strings.Contains(got, `id="tree-node-rev"`) {
@@ -177,5 +179,39 @@ func TestSectionAbsentWithoutSubagents(t *testing.T) {
 	none.Tree = func() (subagent.Runtime, bool) { return nil, false }
 	if got := draw(none); got != "" {
 		t.Errorf("a build without a runtime draws %q", got)
+	}
+}
+
+// TestOpenTreeFindsNewChildren follows the section's own poll, as the page
+// does: an empty tree answers 204 until the first child starts, and a settled
+// tree, which still polls, shows a child started after every member ended.
+func TestOpenTreeFindsNewChildren(t *testing.T) {
+	r := newRig(t)
+	poll := func(body string) string {
+		t.Helper()
+		m := regexp.MustCompile(`hx-get="([^"]+)"`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("the section does not poll:\n%s", body)
+		}
+		return html.UnescapeString(m[1])
+	}
+	first := r.get("/sessions/lead/tree").Body.String()
+	if rec := r.get(poll(first)); rec.Code != http.StatusNoContent {
+		t.Fatalf("an unchanged empty tree answers %d, want 204", rec.Code)
+	}
+	r.log(t, begin("r1", "rev", "lead", 1))
+	rec := r.get(poll(first))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="tree-node-rev"`) || strings.Contains(rec.Body.String(), " hidden>") {
+		t.Fatalf("the first child does not appear: %d\n%s", rec.Code, rec.Body)
+	}
+	r.log(t, subagent.Settled{Run: "r1", Child: "rev", Stop: subagent.StopCompleted})
+	settled := r.get(poll(rec.Body.String())).Body.String()
+	if !strings.Contains(settled, `data-running="0"`) {
+		t.Fatalf("the tree did not settle:\n%s", settled)
+	}
+	r.log(t, begin("r2", "late", "lead", 1))
+	rec = r.get(poll(settled))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="tree-node-late"`) || !strings.Contains(rec.Body.String(), `id="tree-late-stop"`) {
+		t.Fatalf("a child started after the tree settled does not appear: %d\n%s", rec.Code, rec.Body)
 	}
 }

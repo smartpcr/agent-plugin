@@ -490,6 +490,10 @@
     "name": "ui.jobs"
   },
   {
+    "id": "ui.files",
+    "name": "ui.files"
+  },
+  {
     "id": "ui.subagents",
     "name": "ui.subagents"
   },

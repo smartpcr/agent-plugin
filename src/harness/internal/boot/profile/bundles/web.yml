@@ -203,6 +203,11 @@
     # (work.job.stop, the job registry's Kill with the user's reason).
     - id: ui.jobs
       name: ui.jobs
+    # The Files section (DH-D-UIWORK-8): the files recent turns changed
+    # (workspace/changes) with a patch review, and the files the model
+    # presented (deliver/present) with a preview and a download.
+    - id: ui.files
+      name: ui.files
     # The Subagents section (DH-D-UIWORK-4): the root's delegation ledger as a
     # nested tree with how each member's latest run ended, and Stop on a
     # running member (session.cancel on the child).

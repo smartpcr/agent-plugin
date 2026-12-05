@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"html/template"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
@@ -27,7 +29,8 @@ const Name = "ui.subagents"
 // SectionOrder places the tree above the board (30) in the session panel.
 const SectionOrder = 25
 
-// PollEvery is how often an open tree with a running member is read again.
+// PollEvery is how often an open section asks whether the ledger moved; the
+// poll answers 204 while it did not, so an idle tree costs one ledger read.
 const PollEvery = "5s"
 
 // Deps are the services the section reads, each looked up when used.
@@ -49,6 +52,16 @@ func (s Section) DOMID() string { return "tree-" + string(s.Root) }
 
 // Read is the section's own path, tree.read.
 func (s Section) Read() string { return "/sessions/" + url.PathEscape(string(s.Session)) + "/tree" }
+
+// Version fingerprints the tree as drawn, without the form token.
+func (s Section) Version() string {
+	h := fnv.New64a()
+	fmt.Fprintf(h, "%+v", s.Tree)
+	return strconv.FormatUint(h.Sum64(), 36)
+}
+
+// Poll is tree.read with the version the section was drawn at.
+func (s Section) Poll() string { return s.Read() + "?since=" + s.Version() }
 
 // errNone is a build with no subagent runtime: no section, not an error.
 var errNone = errors.New("no subagent runtime")
@@ -95,7 +108,7 @@ type level struct {
 }
 
 const section = `{{define "work/tree/section"}}<section class="sp-section work-tree" id="{{.DOMID}}" aria-label="{{t "work.tree.title"}}" data-running="{{.Running}}"` +
-	`{{if .Running}} hx-get="{{.Read}}" hx-trigger="every ` + PollEvery + `" hx-target="this" hx-swap="outerHTML" data-route="tree.read"{{end}}>` +
+	` hx-get="{{.Poll}}" hx-trigger="every ` + PollEvery + `" hx-target="this" hx-swap="outerHTML" data-route="tree.read"{{if not .Members}} hidden{{end}}>` +
 	`<h3 class="sp-section-title">{{t "work.tree.title"}}{{if .Running}} <span class="wt-running">{{t "work.tree.running-count" .Running}}</span>{{end}}</h3>` +
 	`{{template "work/tree/level" (level .Members .Token)}}</section>{{end}}` +
 	`{{define "work/tree/level"}}{{if .Nodes}}<ul class="wt-level">{{range .Nodes}}` +
@@ -123,8 +136,9 @@ var (
 
 func owner(p ui.Principal) bool { return access.Principal{Kind: p.Kind, ID: p.ID}.IsOwner() }
 
-// Contributions is the section, drawn for the owner on a session page whose
-// tree has a member; a session that never delegated shows no section.
+// Contributions is the section, drawn for the owner on a session page. A tree
+// with no member is a hidden placeholder that still polls, so the first child,
+// like a child started after every member settled, appears without a reload.
 func Contributions(d Deps) []shell.Contribution {
 	return []shell.Contribution{{Region: sessionpanel.RegionSection, ID: Name, Order: SectionOrder,
 		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
@@ -132,7 +146,7 @@ func Contributions(d Deps) []shell.Contribution {
 				return ui.SafeHTML{}, nil
 			}
 			s, err := d.Load(ctx, session.ID(sc.Session), rq.FormToken)
-			if errors.Is(err, errNone) || err == nil && len(s.Members) == 0 {
+			if errors.Is(err, errNone) {
 				return ui.SafeHTML{}, nil
 			}
 			if err != nil {
@@ -162,6 +176,9 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 					log("ui/work/tree: route %q (request %s): %v", rq.Route(), rq.RequestID(), err)
 				}
 				return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+			}
+			if u := rq.URL(); u.Query().Get("since") == s.Version() {
+				return web.NoContent()
 			}
 			return web.View(sectionView, s)
 		}}}

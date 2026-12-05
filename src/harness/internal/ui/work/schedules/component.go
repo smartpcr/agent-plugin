@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -188,12 +189,12 @@ const list = `{{define "work/schedules/list"}}<section class="ws-list" id="sched
 	`{{if .TargetLink}} <a class="ws-target" href="{{.TargetLink}}">{{t (key "target" (print .Target))}}</a>{{end}}` +
 	`{{if .CanPause}}{{template "work/schedules/op" (op $ . "pause")}}{{end}}` +
 	`{{if .CanResume}}{{template "work/schedules/op" (op $ . "resume")}}{{end}}` +
-	`{{if .CanDelete}}<form class="ws-op" hx-delete="{{link .ID}}" hx-target="#schedules" hx-swap="outerHTML" data-route="schedule.delete">` +
+	`{{if .CanDelete}}<form class="ws-op" hx-delete="{{link .ID}}{{query $.Filter $.Filter.From 0}}" hx-target="#schedules" hx-swap="outerHTML" data-route="schedule.delete">` +
 	`<input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="revision" value="{{.Revision}}">` +
 	`<button type="submit" id="schedule-{{.ID}}-delete" class="k-button" data-variant="danger" data-size="sm">{{t "work.schedules.delete"}}</button></form>{{end}}` +
 	`</li>{{end}}</ul>{{else}}<p class="ws-empty">{{t "work.schedules.empty"}}</p>{{end}}` +
 	`{{if .More}}<p><a class="k-button" id="schedules-more" data-size="sm" href="` + Path + `{{query .Filter .More 0}}">{{t "work.schedules.more"}}</a></p>{{end}}</section>{{end}}` +
-	`{{define "work/schedules/op"}}<form class="ws-op" hx-post="{{link .Row.ID}}/{{.Op}}" hx-target="#schedules" hx-swap="outerHTML" data-route="schedule.{{.Op}}">` +
+	`{{define "work/schedules/op"}}<form class="ws-op" hx-post="{{link .Row.ID}}/{{.Op}}{{.Query}}" hx-target="#schedules" hx-swap="outerHTML" data-route="schedule.{{.Op}}">` +
 	`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="revision" value="{{.Row.Revision}}">` +
 	`<button type="submit" id="schedule-{{.Row.ID}}-{{.Op}}" class="k-button" data-size="sm">{{t (key "op" .Op)}}</button></form>{{end}}`
 
@@ -280,9 +281,9 @@ var (
 		"query":    query,
 		"op": func(p Page, r Row, op string) any {
 			return struct {
-				Row       Row
-				Op, Token string
-			}{r, op, p.Token}
+				Row              Row
+				Op, Token, Query string
+			}{r, op, p.Token, query(p.Filter, p.Filter.From, 0)}
 		},
 		"field": func(e Editor, f string) string {
 			if e.Field == f {
@@ -500,6 +501,12 @@ func (d Deps) edit(rq *web.Request, action schedule.Action) web.Response {
 	return web.View(listView, p)
 }
 
+// sameTiming reports whether t is the stored rule of id as the editor draws it.
+func sameTiming(rq *web.Request, svc *schedule.Service, id schedule.ID, t schedule.Timing) bool {
+	cur, err := svc.Store().Get(rq.Context(), caller(rq), id)
+	return err == nil && reflect.DeepEqual(DraftOf(cur).Timing(), t)
+}
+
 type revForm struct {
 	Revision int64 `json:"revision,omitempty"`
 }
@@ -598,9 +605,13 @@ func Routes(d Deps) []web.Route {
 					return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "a save names the revision it edits"}
 				}
 				id := schedule.ID(rq.Param("id"))
-				t := f.Timing()
-				_, _, err := svc.Edit(rq.Context(), caller(rq), schedule.EditRequest{ID: id, Action: schedule.ActionUpdate,
-					ExpectedRevision: f.Revision, Title: &f.Title, Prompt: &f.Prompt, Timing: &t})
+				req := schedule.EditRequest{ID: id, Action: schedule.ActionUpdate, ExpectedRevision: f.Revision, Title: &f.Title, Prompt: &f.Prompt}
+				// The store re-accepts any timing it is given: a new anchor and next
+				// run, the claim reset. A save that leaves the rule as drawn keeps them.
+				if t := f.Timing(); !sameTiming(rq, svc, id, t) {
+					req.Timing = &t
+				}
+				_, _, err := svc.Edit(rq.Context(), caller(rq), req)
 				return d.save(rq, svc, id, f, err)
 			}},
 		{Name: "schedule.pause", Method: http.MethodPost, Pattern: Path + "/{id}/pause", Kind: web.Action, Access: byID,

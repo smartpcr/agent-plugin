@@ -107,6 +107,7 @@ ui.brand                    C1    brand.Config              ui.brand            
 ui.composer                 C1    -                         ui.composer,host.routes.sessions.drafts,ui.complete                 -     all
 ui.dirpick                  C1    -                         -                                                                   -     all
 ui.docks                    C1    -                         -                                                                   -     all
+ui.files                    C1    -                         -                                                                   -     all
 ui.interaction              C1    -                         ui.interaction.answerer                                             -     all
 ui.interaction.grants       C1    -                         -                                                                   -     all
 ui.interaction.questions    C1    -                         human.question                                                      -     all

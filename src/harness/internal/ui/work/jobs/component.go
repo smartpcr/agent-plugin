@@ -61,7 +61,8 @@ var statusKeys = map[jobreg.Status]msg.Key{
 
 // A row's output is fetched when it is first opened (no stream for what nobody
 // watches, DH-D-UIWORK-7) and kept across the section's redraws (hx-preserve),
-// so an open panel stays open while the job's status changes around it.
+// so an open panel stays open while the job's status changes around it. Its
+// tail then follows the job while the row is open (Output.Follow).
 const row = `{{define "work/jobs/row"}}<li class="wj-row" id="job-{{.Row.ID}}" data-job="{{.Row.ID}}" data-status="{{if .Row.Unknown}}unknown{{else}}{{.Row.Status}}{{end}}">` +
 	`<span class="wj-label">{{if .Row.Label}}{{.Row.Label}}{{else}}{{.Row.Kind}}{{end}}</span> ` +
 	`<span class="wj-status">{{if .Row.Unknown}}{{t "work.jobs.unknown"}}{{else}}{{t (status .Row.Status)}}{{end}}</span>` +
@@ -122,12 +123,25 @@ type Output struct {
 	Status           jobreg.Status
 	Earlier, Later   string
 	HasEarlier, More bool
+	// Follow is set on the tail of a live job: the page asks it again while
+	// its row is open, so bytes written after the first fetch show up.
+	Follow string
 }
+
+// FollowEvery is how often an open tail asks for new output.
+const FollowEvery = "2s"
+
+// Writing reports whether status s can still write output.
+func Writing(s jobreg.Status) bool { return s == jobreg.StatusRunning || s == jobreg.StatusStopping }
 
 // PageBytes is the most output one page shows.
 var PageBytes int64 = 16 << 10
 
-const output = `{{define "work/jobs/output"}}<div class="wj-output-page" data-job="{{.Job}}" data-from="{{.From}}" data-to="{{.To}}" data-written="{{.Written}}">` +
+const output = `{{define "work/jobs/output"}}<div class="wj-output-page" data-job="{{.Job}}" data-from="{{.From}}" data-to="{{.To}}" data-written="{{.Written}}"` +
+	// The poll is armed by the page being shown (intersect): a collapsed row's
+	// page is not rendered, so it asks nothing until reopened. Each answer is a
+	// new page that arms it again; an ended job's last page carries no poll.
+	`{{if .Follow}} hx-get="{{.Follow}}" hx-trigger="intersect delay:` + FollowEvery + `" hx-target="this" hx-swap="outerHTML"{{end}}>` +
 	`{{if .Lossy}}<p class="wj-lossy" role="note">{{t "work.jobs.output.lossy" .From}}</p>{{end}}` +
 	`{{if .Spills}}<p class="wj-spills">{{t "work.jobs.output.spills"}}{{range .Spills}} <code>{{.}}</code>{{end}}</p>{{end}}` +
 	`{{if .HasEarlier}}<a class="wj-earlier" href="{{.Earlier}}" hx-get="{{.Earlier}}" hx-target="closest .wj-output-body" hx-swap="innerHTML">{{t "work.jobs.output.earlier"}}</a>{{end}}` +
@@ -162,6 +176,9 @@ func ReadOutput(r jobreg.Registry, sid session.ID, id jobreg.ID, from int64) (Ou
 	}
 	if o.More = o.To < o.Written; o.More {
 		o.Later = base + strconv.FormatInt(o.To, 10)
+	}
+	if !o.More && Writing(o.Status) {
+		o.Follow = base + strconv.FormatInt(o.From, 10) + "&seen=" + strconv.FormatInt(o.Written, 10)
 	}
 	return o, nil
 }
@@ -270,9 +287,20 @@ func Routes(reg func() (jobreg.Registry, bool), log func(string, ...any)) []web.
 					}
 					from = n
 				}
-				o, err := ReadOutput(r, session.ID(rq.Session("sid")), jobreg.ID(rq.Param("id")), from)
+				sid, id := session.ID(rq.Session("sid")), jobreg.ID(rq.Param("id"))
+				o, err := ReadOutput(r, sid, id, from)
 				if err != nil {
 					return fail(rq, log, err)
+				}
+				if q := u.Query().Get("seen"); q != "" {
+					// A follow poll: output that outgrew the page jumps to the
+					// new tail, as tail -f. Nothing new is still a page, as
+					// its swap arms the next poll.
+					if o.More {
+						if o, err = ReadOutput(r, sid, id, -1); err != nil {
+							return fail(rq, log, err)
+						}
+					}
 				}
 				return web.View(outputView, o)
 			}},

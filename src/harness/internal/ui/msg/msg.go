@@ -490,6 +490,19 @@ const (
 	WorkTreeStateError       Key = "work.tree.state.error"
 	WorkTreeStateStartFailed Key = "work.tree.state.start-failed"
 	WorkTreeStateInterrupted Key = "work.tree.state.interrupted"
+	WorkFilesTitle           Key = "work.files.title"
+	WorkFilesChanged         Key = "work.files.changed"
+	WorkFilesPresented       Key = "work.files.presented"
+	WorkFilesReview          Key = "work.files.review"
+	WorkFilesPreview         Key = "work.files.preview"
+	WorkFilesDownload        Key = "work.files.download"
+	WorkFilesNoPreview       Key = "work.files.no-preview"
+	WorkFilesCut             Key = "work.files.cut"
+	WorkFilesUnrecorded      Key = "work.files.unrecorded"
+	WorkFilesAdded           Key = "work.files.status.added"
+	WorkFilesModified        Key = "work.files.status.modified"
+	WorkFilesDeleted         Key = "work.files.status.deleted"
+	WorkFilesTypeChanged     Key = "work.files.status.type"
 	WorkBoardTitle           Key = "work.board.title"
 	WorkBoardTurnOn          Key = "work.board.turn-on"
 	WorkBoardTurnOff         Key = "work.board.turn-off"
@@ -856,6 +869,7 @@ var keys = []Key{
 	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajCut, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
 	WorkTrajPageLater,
 	WorkTreeTitle, WorkTreeRunningCount, WorkTreeRuns, WorkTreeCleanupFailed, WorkTreeStop, WorkTreeStateRunning, WorkTreeStateCompleted, WorkTreeStateAborted, WorkTreeStateError, WorkTreeStateStartFailed, WorkTreeStateInterrupted,
+	WorkFilesTitle, WorkFilesChanged, WorkFilesPresented, WorkFilesReview, WorkFilesPreview, WorkFilesDownload, WorkFilesNoPreview, WorkFilesCut, WorkFilesUnrecorded, WorkFilesAdded, WorkFilesModified, WorkFilesDeleted, WorkFilesTypeChanged,
 	WorkBoardTitle, WorkBoardTurnOn, WorkBoardTurnOff, WorkBoardConfirm, WorkBoardSubject, WorkBoardDescription, WorkBoardCreate, WorkBoardEmpty, WorkBoardPending, WorkBoardInProgress, WorkBoardCompleted, WorkBoardBlocked, WorkBoardUnowned, WorkBoardAdvisory, WorkBoardComplete, WorkBoardRelease, WorkBoardReopen, WorkBoardDelete, WorkBoardReassign, WorkBoardTimeline, WorkBoardUnread, WorkBoardPartial, WorkBoardNoMessages, WorkBoardOpen, WorkBoardOlder,
 	WorkSchedTitle, WorkSchedNew, WorkSchedFilter, WorkSchedAll, WorkSchedActive, WorkSchedPaused, WorkSchedEnded, WorkSchedInvalidStatus, WorkSchedSearch, WorkSchedEmpty, WorkSchedMore, WorkSchedPreview, WorkSchedUnavailable, WorkSchedNext, WorkSchedByModel, WorkSchedPause, WorkSchedResume, WorkSchedDelete, WorkSchedDeleted, WorkSchedFieldTitle, WorkSchedFieldPrompt, WorkSchedFieldKind, WorkSchedFieldMinutes, WorkSchedFieldAt, WorkSchedFieldClock, WorkSchedFieldDays, WorkSchedFieldZone, WorkSchedFieldExpr, WorkSchedFieldTarget, WorkSchedFieldSession, WorkSchedKindAfter, WorkSchedKindEvery, WorkSchedKindAt, WorkSchedKindDaily, WorkSchedKindWeekly, WorkSchedKindCron, WorkSchedKindRRule, WorkSchedTargetSession, WorkSchedTargetNewOnce, WorkSchedTargetNew, WorkSchedSave, WorkSchedConflict, WorkSchedInvalid,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,

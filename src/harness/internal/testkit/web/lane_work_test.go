@@ -4,8 +4,10 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"runtime"
 	"testing"
+	"time"
 
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/llm/vocab builds the replay recording's assistant messages (vocab.RestoreMessage, ToolUseBlock) the lane answers with
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -22,6 +24,9 @@ const laneWorkInsert = "    - id: tools.testkit-job\n      name: tools.testkit-j
 	"    - id: workflow.engine\n      name: workflow.engine\n" +
 	"    - id: workflow.tools\n      name: workflow.tools\n" +
 	"- id: preset.standard\n  merge:\n    children:\n      tool.jobs: {}\n"
+
+// laneJobTick is how often testkit_job writes a tick line (builtin.JobTick).
+const laneJobTick = 500 * time.Millisecond
 
 // laneToolUse is an assistant message calling tool name with args.
 func laneToolUse(id, call, name string, args any) vocab.Message {
@@ -102,6 +107,35 @@ func TestLaneStopsAJobAndAWorkflow(t *testing.T) {
 	q, _ := json.Marshal(job)
 	row := `document.querySelector('#sp-jobs li.wj-row[data-job=' + JSON.stringify(` + string(q) + `) + ']')`
 	r.keep(t)
+
+	// Its output, opened: lines the job writes after the first fetch arrive
+	// while the row is open, and nothing is asked while it is closed.
+	summary := `#sp-jobs li.wj-row[data-job="` + job + `"] details.wj-output > summary`
+	lastTick := `(() => { const m = [...((` + row + `?.querySelector('.wj-output-text')?.textContent) || '').matchAll(/tick (\d+)/g)]; return m.length ? +m[m.length-1][1] : 0; })()`
+	if err := r.b.Click(summary); err != nil {
+		t.Fatalf("open the job's output: %v", err)
+	}
+	r.waitFor(t, "the job's first output", lastTick+` > 0`)
+	first, err := scenario.Eval[int](r.b, lastTick)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "output written after the first fetch", fmt.Sprintf(`%s >= %d`, lastTick, first+3))
+	if err := r.b.Click(summary); err != nil {
+		t.Fatalf("close the job's output: %v", err)
+	}
+	closed, err := scenario.Eval[int](r.b, lastTick)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(6 * laneJobTick)
+	if now, err := scenario.Eval[int](r.b, lastTick); err != nil || now != closed {
+		t.Fatalf("the closed output still followed the job: tick %d, then %d (%v)", closed, now, err)
+	}
+	if err := r.b.Click(summary); err != nil {
+		t.Fatalf("reopen the job's output: %v", err)
+	}
+	r.waitFor(t, "the reopened output following again", fmt.Sprintf(`%s > %d`, lastTick, closed+1))
 	if err := r.b.Click(`#sp-jobs li.wj-row[data-job="` + job + `"] form.wj-stop button`); err != nil {
 		t.Fatalf("stop the job: %v", err)
 	}

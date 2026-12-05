@@ -102,6 +102,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	workboard "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board"
+	workfiles "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files"
 	workjobs "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs"
 	workrun "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run"
 	worksched "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules"
@@ -239,6 +240,7 @@ func UI() []catalog.Item {
 		{Name: preview.Name, Component: preview.Component},
 		{Name: sessionpanel.Name, Component: sessionpanel.Component},
 		{Name: workjobs.Name, Component: workjobs.Component},
+		{Name: workfiles.Name, Component: workfiles.Component},
 		{Name: worktree.Name, Component: worktree.Component},
 		{Name: workboard.Name, Component: workboard.Component},
 		{Name: worksched.Name, Component: worksched.Component},

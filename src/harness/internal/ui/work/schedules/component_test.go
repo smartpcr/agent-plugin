@@ -2,6 +2,7 @@ package schedules_test
 
 import (
 	"context"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -247,11 +248,15 @@ func TestScheduleChangeNeedsRevision(t *testing.T) {
 }
 
 // TestIntervalKeepsSecondsOnEdit edits the title of a 90-second interval
-// through the form the editor draws: the interval stays 90 seconds; a
-// changed minutes field sets whole minutes.
+// through the form the editor draws, on a store clock that moved on since the
+// schedule was made: the interval stays 90 seconds and its anchor and next run
+// stay where they were; a changed minutes field sets whole minutes.
 func TestIntervalKeepsSecondsOnEdit(t *testing.T) {
 	r := newRig(t)
+	clock := time.Date(2026, 5, 1, 9, 0, 0, 0, time.UTC)
+	r.svc.Store().Now = func() time.Time { return clock }
 	s := r.create(t, "poll", schedule.Timing{Kind: schedule.KindEvery, Ms: 90_000})
+	clock = clock.Add(40 * time.Second)
 	page := r.get("/schedules/" + string(s.ID)).Body.String()
 	if !strings.Contains(page, `name="ms" value="90000"`) || !strings.Contains(page, `name="minutes" min="1" value="1"`) {
 		t.Fatalf("the editor does not carry the exact interval:\n%s", page)
@@ -262,16 +267,16 @@ func TestIntervalKeepsSecondsOnEdit(t *testing.T) {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	got := r.only(t)
-	if got.Title != "poll faster" || got.Timing.Ms != 90_000 {
-		t.Fatalf("a title edit changed the interval: %+v", got.Timing)
+	if got.Title != "poll faster" || got.Timing.Ms != 90_000 || got.Timing.Anchor != s.Timing.Anchor || !got.NextAt.Equal(s.NextAt) {
+		t.Fatalf("a title edit changed the timing: %+v next %v, was %+v next %v", got.Timing, got.NextAt, s.Timing, s.NextAt)
 	}
 	form.Set("minutes", "2")
 	form.Set("revision", strconv.FormatInt(got.Revision, 10))
 	if rec := r.send(http.MethodPut, "/schedules/"+string(s.ID), form); rec.Code != http.StatusNoContent {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
-	if got := r.only(t); got.Timing.Ms != 120_000 {
-		t.Fatalf("minutes 2 stored %d ms", got.Timing.Ms)
+	if got := r.only(t); got.Timing.Ms != 120_000 || !got.NextAt.Equal(clock.Add(2*time.Minute)) {
+		t.Fatalf("minutes 2 stored %d ms, next %v", got.Timing.Ms, got.NextAt)
 	}
 }
 
@@ -351,5 +356,31 @@ func TestPreviewExplainsTheDraft(t *testing.T) {
 	}
 	if page := r.get("/schedules/new").Body.String(); !strings.Contains(page, `hx-post="/schedules/preview" hx-trigger="change"`) {
 		t.Errorf("the editor does not ask for a preview on change:\n%s", page)
+	}
+}
+
+// TestActionKeepsTheListQuery pauses a row on a searched continuation page:
+// the action posts the page's query, and the list it answers is that page,
+// not the unfiltered first one.
+func TestActionKeepsTheListQuery(t *testing.T) {
+	r := newRig(t)
+	for i := range schedules.PageLimit + 5 {
+		r.create(t, "match "+strconv.Itoa(i), schedule.Timing{Kind: schedule.KindEvery, Ms: 120_000})
+	}
+	r.create(t, "other", schedule.Timing{Kind: schedule.KindEvery, Ms: 120_000})
+	page := html.UnescapeString(r.get("/schedules?q=match&from=100").Body.String())
+	m := regexp.MustCompile(`hx-post="(/schedules/([^/"]+)/pause\?[^"]*)"`).FindStringSubmatch(page)
+	if m == nil || !strings.Contains(m[1], "q=match") || !strings.Contains(m[1], "from=100") {
+		t.Fatalf("the pause does not carry the page's query:\n%s", page)
+	}
+	s, err := r.svc.Store().Get(t.Context(), schedule.Caller{}, schedule.ID(m[2]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := r.send(http.MethodPost, m[1], url.Values{"revision": {strconv.FormatInt(s.Revision, 10)}})
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Count(body, `class="ws-row"`) != 5 || strings.Contains(body, ">other<") ||
+		!strings.Contains(body, `data-schedule="`+m[2]+`" data-status="paused"`) {
+		t.Fatalf("the pause answered %d with another page:\n%s", rec.Code, body)
 	}
 }

@@ -66,6 +66,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	supplied by
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board	never dials: inbound http.Handler board and team.messages routes and the session-panel board over the team board and session logs
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files	never dials: inbound http.Handler files routes and the session-panel Files section over the session logs, the patch blobs and the attachment store
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	never dials: inbound http.Handler work.job.stop route and session-panel contributions over the job registry
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules	never dials: inbound http.Handler schedule routes and the nav link over the schedule service
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	never dials: inbound http.Handler trajectory routes over the session store
