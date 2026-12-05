@@ -15,10 +15,12 @@ which is not merged.
 
 DH-S-42 is **not** `built`, and `test/harness/acceptance-index.yaml` does not mark it built. It is still missing:
 - the implementation gaps listed below;
-- executable browser drivers for the guarded batch 42.8: the two scenario functions exist, are registered and
-  compile, but each still reads its browser observations from an operator command
-  (`DSH_SCENARIO_UISIDE1_LIVE`, `DSH_SCENARIO_UISIDE1_AFTER`, `DSH_SCENARIO_UIKIT4_UI`) that this repository
-  does not yet implement;
+- complete browser drivers for the guarded batch 42.8. The operator commands are gone: both scenarios now drive
+  Chromium in the repository (`ui_side_scenario_test.go`), and UIKIT-4 has the testhook fast/slow menu fixture
+  `ui.testkit-menus` (`boot/builtin/testhook_menus.go`). The steps that need a replayed running or failing turn, the
+  session row's context menu (rows carry no `data-menu`) and the shortcut help are reported by the drivers as
+  "not driven yet", so both scenarios stay failing and open. A local run of DH-E-UISIDE-1 shows that live
+  cross-tab rows work, then stops at its third-session step: the page refuses a second workspace on the same path;
 - the guarded run itself. By the operator's decision, the operator runs it on a machine with pinned Chrome
   (`DSH_BROWSER`) after the batch lands;
 - gate lane runs on the evidence commit;
@@ -66,7 +68,7 @@ Blocked baseline checks (they fail before this stage's changes too, so they prov
 
 | Scenario | Venue | Result |
 | --- | --- | --- |
-| DH-E-UISIDE-1 (two browser tabs and a second dsh process on scratch homes) | operator, pinned Chrome | not run; binding only: its browser driver is still an external operator command, to be replaced by an in-repo driver |
-| DH-E-UIKIT-4 (a stale context-menu item fails and says so) | operator, pinned Chrome | not run; binding only, as above, and the fast/slow contribution fixtures are not yet written |
+| DH-E-UISIDE-1 (two browser tabs and a second dsh process on scratch homes) | operator, pinned Chrome | not run as a batch. The in-repo driver (`TestTwoTabsAndAProcessKeepOneSessionList`) drives two tabs, rename/move/pin, archive and undo, a second `dsh session import` process, a restart, delete returning 404, and the docked and overlay panel. Turn-dependent steps are reported as not driven. A local run on Windows got past sign-in and two-tab live rows, then failed at the third session (same-path workspace refused) |
+| DH-E-UIKIT-4 (a stale context-menu item fails and says so) | operator, pinned Chrome | not run. The in-repo driver (`TestContextMenuAndShortcuts`) and the testhook fixture `ui.testkit-menus` cover the fast item, the omitted-slow row, the text field keeping the browser menu, and a stale item answering 404 after another tab deletes the session. The row right-click and Shift+F10 steps and the shortcut help are reported as not driven |
 | xterm island survives reload with a full-screen program (`top`) | browser lane | passed on the Windows lane (`TestLaneTerminalSurvivesReload`): the lane proxy drops the terminal socket and holds the network down; what is typed meanwhile never reaches the shell, and the island reattaches by itself and takes input. A full-screen program on the alternate screen (`laneFullScreen`: pwsh on Windows, bash on POSIX, which redraws its size on its last row) redraws at the new size after the owner's pane shrinks and is restored after a reload. `top` itself is not run: the lane's program stands in for it. The same lane on Linux/WSL runs the bash form |
 | Session panel docking (wide), overlay (narrow), Escape and focus | browser lane | passed (`TestLaneSessionPanelDocksAndCloses`) |
