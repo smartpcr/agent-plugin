@@ -939,8 +939,8 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - phase-core-session-and-context-parity/stage-provider-held-open-closure-and-storage-guarded-batch
 
 ### Test Scenarios
-- [ ] Scenario: First-run redirects on an empty home -- Given `dsh web` on an empty temp home, When `/` is requested, Then it redirects to first run, and after a provider is chosen the state persists and `/` serves the chat (TC-34) [proof: service:dsh-process; deps: real `dsh web` on a temp home, loopback client]
-- [ ] Scenario: Shell HTML and CSP header stable -- Given the product shell, When rendered, Then HTML and the `Content-Security-Policy` header equal their goldens (TC-35) [proof: golden; deps: committed shell goldens]
+- [x] Scenario: First-run redirects on an empty home -- Given `dsh web` on an empty temp home, When `/` is requested, Then it redirects to first run, and after a provider is chosen the state persists and `/` serves the chat (TC-34) [proof: service:dsh-process; deps: real `dsh web` on a temp home, loopback client]
+- [x] Scenario: Shell HTML and CSP header stable -- Given the product shell, When rendered, Then HTML and the `Content-Security-Policy` header equal their goldens (TC-35) [proof: golden; deps: committed shell goldens]
 - [ ] Scenario: CSP-violation-free load in Chromium -- Given the browser lane, When the shell loads and the first-run flow completes, Then the recorder logs zero CSP violations (TC-35 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 
 # Phase 9: Signed Release and Known Limits

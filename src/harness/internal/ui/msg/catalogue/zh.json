@@ -590,6 +590,7 @@
   "setup.later": "稍后设置",
   "setup.notice": "目前还没有可调用的模型。",
   "setup.notice.link": "设置模型",
+  "setup.unchecked": "无法检查是否有可调用的模型；请查看主机日志。",
   "setup.needs-consent": "请先在“数据共享”中开启模型请求；未存储任何内容。",
   "setup.failed": "密钥未存储：%s。",
   "setup.key-empty": "请粘贴提供方的 API 密钥；未存储任何内容。",

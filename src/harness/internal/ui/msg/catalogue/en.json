@@ -587,6 +587,7 @@
   "setup.later": "Set up later",
   "setup.notice": "No model can be called yet.",
   "setup.notice.link": "Set up a model",
+  "setup.unchecked": "Whether a model can be called could not be checked; see the host log.",
   "setup.needs-consent": "Turn model requests on in Data sharing first; nothing was stored.",
   "setup.failed": "The key was not stored: %s.",
   "setup.key-empty": "Paste the provider's API key; nothing was stored.",

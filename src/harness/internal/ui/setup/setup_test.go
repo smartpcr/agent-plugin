@@ -2,6 +2,7 @@ package setup_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // fakeKey is the key every test pastes; no answer or log line may carry it.
@@ -117,6 +119,7 @@ type world struct {
 	consent atomic.Bool
 	saves   atomic.Int32
 	fail    error
+	unread  error
 	logs    []string
 }
 
@@ -125,6 +128,9 @@ func (w *world) deps() setup.Deps {
 		Routes: func(context.Context) ([]setup.Route, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
+			if w.unread != nil {
+				return nil, w.unread
+			}
 			rs := []setup.Route{{ID: "deepseek-official", Models: []string{"deepseek-chat"}, Key: "secret://deepseek/api-key"}}
 			if w.served {
 				rs = append(rs, setup.Route{ID: "openai-chat-1", Models: []string{"gpt-x"}, Key: "secret://openai-chat-1/api-key"})
@@ -392,5 +398,92 @@ func TestSetupIsTheOwners(t *testing.T) {
 	}
 	if st, _ := s.State(context.Background()); st.Open() {
 		t.Fatal("a guest deferred setup")
+	}
+}
+
+// flakyStore is a secret store whose Set runs afterSet once it stored, and
+// whose UnsetIf records whether its context was already done and fails with
+// unsetErr when set.
+type flakyStore struct {
+	*secret.Store
+	afterSet  func()
+	unsetErr  error
+	unsetDone []error
+}
+
+func (s *flakyStore) Set(ctx context.Context, r secret.Ref, v secret.Value, rev string) (string, error) {
+	got, err := s.Store.Set(ctx, r, v, rev)
+	if err == nil && s.afterSet != nil {
+		s.afterSet()
+	}
+	return got, err
+}
+
+func (s *flakyStore) UnsetIf(ctx context.Context, r secret.Ref, rev string) error {
+	s.unsetDone = append(s.unsetDone, ctx.Err())
+	if s.unsetErr != nil {
+		return s.unsetErr
+	}
+	return s.Store.UnsetIf(ctx, r, rev)
+}
+
+// A refused add removes the stored key on a context of its own, so a request
+// cancelled after the key was stored still leaves none; a removal that fails
+// says the key is still stored and where, without the key.
+func TestSaveProviderRollbackIsTruthful(t *testing.T) {
+	refused := setup.Credential{Provider: "llm.openai-chat", Key: fakeKey, BaseURL: "ftp://bad.example", Model: "gpt-x"}
+	ref := secret.MustParse(form.KeyRef("openai-chat-1"))
+
+	t.Run("request cancelled after the key was stored", func(t *testing.T) {
+		svc, store := realStores(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fs := &flakyStore{Store: store, afterSet: cancel}
+		err := setup.SaveProvider(ctx, svc, fs, refused)
+		var r *setup.Refusal
+		if !errors.As(err, &r) || strings.Contains(r.Why, "could not be removed") {
+			t.Fatalf("refusal = %v", err)
+		}
+		if len(fs.unsetDone) != 1 || fs.unsetDone[0] != nil {
+			t.Fatalf("the removal ran on a done context: %v", fs.unsetDone)
+		}
+		if info, err := store.Describe(context.Background(), ref); err != nil || info.Configured {
+			t.Fatalf("the cancelled save left its key: %+v %v", info, err)
+		}
+	})
+
+	t.Run("removal fails", func(t *testing.T) {
+		svc, store := realStores(t)
+		fs := &flakyStore{Store: store, unsetErr: herr.New(secret.ReasonBusy, "locked")}
+		err := setup.SaveProvider(context.Background(), svc, fs, refused)
+		var r *setup.Refusal
+		if !errors.As(err, &r) || !strings.Contains(r.Why, "could not be removed") || !strings.Contains(r.Why, ref.String()) ||
+			strings.Contains(r.Why, fakeKey) {
+			t.Fatalf("refusal = %v; want the key named as still stored, by reference only", err)
+		}
+		if info, err := store.Describe(context.Background(), ref); err != nil || !info.Configured {
+			t.Fatalf("the refusal says the key is stored, the store says %+v %v", info, err)
+		}
+	})
+}
+
+// An unreadable readiness is not drawn as ready: the notice says it could not
+// be checked, the error is logged, and its text stays out of the page.
+func TestUnreadableReadinessIsShown(t *testing.T) {
+	w := newWorld()
+	w.unread = errors.New("probe: routes unreadable " + fakeKey)
+	s := setup.New(w.deps())
+	h, err := s.Notice(context.Background(), ui.Req{Lang: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := h.String()
+	if !strings.Contains(got, `data-state="unchecked"`) || !strings.Contains(got, `href="`+setup.Path+`"`) || strings.Contains(got, "unreadable") {
+		t.Fatalf("notice = %s", got)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.logs) != 1 || !strings.Contains(w.logs[0], "cannot be read") {
+		t.Fatalf("logs = %q", w.logs)
 	}
 }

@@ -409,11 +409,16 @@ func query1(rq *web.Request, name string) string {
 }
 
 // home lists the sessions the owner sees through the placeholder; while no
-// model is usable and setup was not deferred it answers 303 to setup.
+// model is usable and setup was not deferred it answers 303 to setup. A
+// readiness that cannot be read is logged and the page served: the setup
+// notice the shell draws then says so.
 func (h *handlers) home(rq *web.Request) web.Response {
 	if h.d.Setup != nil {
 		if r, ok := h.d.Setup(); ok && r != nil {
-			if st, err := r.State(rq.Context()); err == nil && !st.Open() {
+			switch st, err := r.State(rq.Context()); {
+			case err != nil:
+				h.log("routes/sessions: route %q (request %s): whether a model is usable cannot be read: %v", rq.Route(), rq.RequestID(), err)
+			case !st.Open():
 				return web.Go(setup.Path)
 			}
 		}

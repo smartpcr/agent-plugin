@@ -206,20 +206,34 @@ func TestHomeRedirectsToSetup(t *testing.T) {
 	st, _ := seed(t, r, "reply")
 	q := query.New(st)
 	for _, c := range []struct {
-		name  string
-		setup func() (setup.Readiness, bool)
-		want  int
+		name   string
+		setup  func() (setup.Readiness, bool)
+		want   int
+		logged bool
 	}{
-		{"not ready", func() (setup.Readiness, bool) { return readiness{}, true }, http.StatusSeeOther},
-		{"ready", func() (setup.Readiness, bool) { return readiness{st: setup.State{Ready: true}}, true }, http.StatusOK},
-		{"deferred", func() (setup.Readiness, bool) { return readiness{st: setup.State{Deferred: true}}, true }, http.StatusOK},
-		{"unreadable", func() (setup.Readiness, bool) { return readiness{err: errors.New("boom")}, true }, http.StatusOK},
-		{"no setup component", func() (setup.Readiness, bool) { return nil, false }, http.StatusOK},
-		{"no lookup", nil, http.StatusOK},
+		{"not ready", func() (setup.Readiness, bool) { return readiness{}, true }, http.StatusSeeOther, false},
+		{"ready", func() (setup.Readiness, bool) { return readiness{st: setup.State{Ready: true}}, true }, http.StatusOK, false},
+		{"deferred", func() (setup.Readiness, bool) { return readiness{st: setup.State{Deferred: true}}, true }, http.StatusOK, false},
+		{"unreadable", func() (setup.Readiness, bool) { return readiness{err: errors.New("boom")}, true }, http.StatusOK, true},
+		{"no setup component", func() (setup.Readiness, bool) { return nil, false }, http.StatusOK, false},
+		{"no lookup", nil, http.StatusOK, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			routes := table(t, r, sessions.Deps{Query: func() (*query.Service, bool) { return q, true }, Setup: c.setup},
-				access.Stores{Sessions: q}, nil)
+			var mu sync.Mutex
+			var logged []string
+			routes := table(t, r, sessions.Deps{Query: func() (*query.Service, bool) { return q, true }, Setup: c.setup,
+				Log: func(format string, args ...any) {
+					mu.Lock()
+					defer mu.Unlock()
+					logged = append(logged, fmt.Sprintf(format, args...))
+				}}, access.Stores{Sessions: q}, nil)
+			defer func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if got := slices.ContainsFunc(logged, func(l string) bool { return strings.Contains(l, "boom") }); got != c.logged {
+					t.Errorf("readiness error logged = %v, want %v: %q", got, c.logged, logged)
+				}
+			}()
 			rec := httptest.NewRecorder()
 			routes.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 			if rec.Code != c.want {

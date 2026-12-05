@@ -115,30 +115,96 @@ func (s *Service) Providers() []Provider {
 // the reference KeyRef(id). The key itself is stored apart, through the secret
 // store; this writes no secret.
 func (s *Service) AddProvider(ctx context.Context, revision, name, id, baseURL string, models []string) Result {
+	op, bad := s.providerOp(name, id, baseURL, models)
+	if bad != nil {
+		return *bad
+	}
+	return s.edit(ctx, config.Edit{Revision: revision, Ops: []loader.Op{op}})
+}
+
+// ConversationEntry is the name of the entry whose route and models are the
+// conversation's one provider when no model catalogue is mounted.
+const ConversationEntry = "host.conversation"
+
+// AddFirstProvider is AddProvider that, in the same edit, makes the new route
+// and its models the conversation's (ConversationEntry) when the running tree's
+// conversation names no route yet, so a session started with no model of its
+// own runs on it. A conversation already on a route is left alone.
+func (s *Service) AddFirstProvider(ctx context.Context, revision, name, id, baseURL string, models []string) Result {
+	op, bad := s.providerOp(name, id, baseURL, models)
+	if bad != nil {
+		return *bad
+	}
+	ops := []loader.Op{op}
+	if conv, ok := s.routelessConversation(); ok {
+		route, _ := json.Marshal(id)
+		list, _ := json.Marshal(models)
+		for _, f := range []struct {
+			path  string
+			value json.RawMessage
+		}{{"config.route", route}, {"config.models", list}} {
+			m, err := mergeOp(conv, f.path, f.value)
+			if err != nil {
+				return refuse(id, err.Error())
+			}
+			ops = append(ops, m)
+		}
+	}
+	return s.edit(ctx, config.Edit{Revision: revision, Ops: ops})
+}
+
+// routelessConversation is the id of the running ConversationEntry, ok when
+// there is one and it names no route.
+func (s *Service) routelessConversation() (string, bool) {
+	snap := s.config.Current()
+	if snap == nil || snap.Report == nil {
+		return "", false
+	}
+	for _, pe := range snap.Report.Entries() {
+		if pe.Group || pe.ID == "" || pe.Name != ConversationEntry {
+			continue
+		}
+		raw, ok := s.config.Effective(pe.ID)
+		if !ok {
+			return "", false
+		}
+		var cfg struct {
+			Route string `json:"route"`
+		}
+		if len(raw) > 0 && json.Unmarshal(raw, &cfg) != nil {
+			return "", false
+		}
+		return pe.ID, cfg.Route == ""
+	}
+	return "", false
+}
+
+// providerOp is the insert of a keyed route AddProvider writes, or why not.
+func (s *Service) providerOp(name, id, baseURL string, models []string) (loader.Op, *Result) {
+	no := func(r Result) (loader.Op, *Result) { return loader.Op{}, &r }
 	if !slices.Contains(ProviderNames, name) {
-		return refuse(id, "not a provider protocol: "+name)
+		return no(refuse(id, "not a provider protocol: "+name))
 	}
 	if !providerID.MatchString(id) {
-		return refuse(id, "an id is a lowercase letter, then lowercase letters, digits and dashes (at most 40)")
+		return no(refuse(id, "an id is a lowercase letter, then lowercase letters, digits and dashes (at most 40)"))
 	}
 	if why := s.routeTaken(id); why != "" {
-		return refuse(id, why)
+		return no(refuse(id, why))
 	}
 	if baseURL != "" {
 		u, err := url.Parse(baseURL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-			return refuse(id, "the base URL is an http or https address without credentials")
+			return no(refuse(id, "the base URL is an http or https address without credentials"))
 		}
 	}
 	if bad := checkModels(id, models); bad != nil {
-		return *bad
+		return no(*bad)
 	}
 	cfg, err := json.Marshal(map[string]any{"route": id, "baseURL": baseURL, "key": KeyRef(id), "models": models})
 	if err != nil {
-		return refuse(id, err.Error())
+		return no(refuse(id, err.Error()))
 	}
-	return s.edit(ctx, config.Edit{Revision: revision, Ops: []loader.Op{{Kind: loader.OpInsert,
-		Entries: []loader.EntryOptions{{ID: id, Name: name, Config: cfg}}}}})
+	return loader.Op{Kind: loader.OpInsert, Entries: []loader.EntryOptions{{ID: id, Name: name, Config: cfg}}}, nil
 }
 
 // builtinRoutes are the route ids the shipped route items register: the keyed

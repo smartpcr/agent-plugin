@@ -98,7 +98,8 @@ func TestWebappFirstRun(t *testing.T) {
 		!strings.Contains(a.body, `data-consent="off"`) || !strings.Contains(a.body, `id="setup-notice"`) {
 		t.Fatalf("the setup page (%d) lacks the form, the consent state or the notice:\n%s", a.code, a.body)
 	}
-	credential := url.Values{"provider": {"llm.openai-chat"}, "key": {key}, "baseURL": {"http://127.0.0.1:9/v1"}, "model": {"m-1"}}
+	stand, authorized := uisetStandIn(t, key)
+	credential := url.Values{"provider": {"llm.openai-chat"}, "key": {key}, "baseURL": {stand.URL + "/v1"}, "model": {"m-1"}}
 	if a := raw(c, http.MethodPost, "/setup/credential", credential); a.code != http.StatusUnprocessableEntity || !strings.Contains(a.body, "Data sharing") {
 		t.Fatalf("a save with model requests off answered %d:\n%s", a.code, a.body)
 	}
@@ -106,7 +107,7 @@ func TestWebappFirstRun(t *testing.T) {
 		t.Fatalf("a refused save opened the session view: %d", a.code)
 	}
 
-	sharingOn(t, ctx, c)
+	sharingOn(t, ctx, c, stand.URL+"/v1")
 	if a := raw(c, http.MethodPost, "/setup/credential", credential); a.code/100 != 2 || a.to != "/" {
 		t.Fatalf("the save answered %d %q, want the session view:\n%s", a.code, a.to, a.body)
 	}
@@ -116,6 +117,38 @@ func TestWebappFirstRun(t *testing.T) {
 	}
 	if a := raw(c, http.MethodGet, "/setup", nil); a.code != http.StatusSeeOther || a.to != "/" {
 		t.Fatalf("a ready product's /setup answered %d %q", a.code, a.to)
+	}
+
+	// The first answer: a session started with no model of its own, as the
+	// product's new-session form starts one, runs on the saved provider, and
+	// its answer comes back through the stand-in, which takes only the key.
+	dir := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var ws struct {
+		ID string `json:"id"`
+	}
+	s19JSON(t, c, "/workspaces", url.Values{"path": {dir}}, &ws)
+	var created struct {
+		Session string `json:"session"`
+	}
+	s19JSON(t, c, "/sessions", url.Values{"workspace": {ws.ID}, "requestId": {"first-run"}}, &created)
+	sessionPath := "/sessions/" + url.PathEscape(created.Session)
+	if code, body := c.send(http.MethodPost, sessionPath+"/prompt", url.Values{"text": {"first run hello"}, "requestId": {"first-run-1"}}, "application/json"); code/100 != 2 {
+		t.Fatalf("the first prompt answered %d: %s", code, body)
+	}
+	var page string
+	if !pollUntil(2*time.Minute, 500*time.Millisecond, func() bool {
+		_, b := c.send(http.MethodGet, sessionPath, nil, "text/html")
+		page = string(b)
+		answers = append(answers, page)
+		return strings.Contains(page, "uiset3 done")
+	}) {
+		t.Fatalf("the first answer never reached the session page:\n%s", page)
+	}
+	if authorized() == 0 {
+		t.Fatal("the stand-in saw no request carrying the saved key")
 	}
 
 	// The choice persists: a new host on the same home serves the session view.
@@ -145,7 +178,7 @@ var (
 
 // sharingOn sets the model-request endpoint and switches model requests on
 // with the Data sharing section's own forms, posted as they post.
-func sharingOn(t *testing.T, ctx context.Context, c *storageClient) {
+func sharingOn(t *testing.T, ctx context.Context, c *storageClient, endpoint string) {
 	t.Helper()
 	submit := func(elem, value string) {
 		t.Helper()
@@ -182,6 +215,6 @@ func sharingOn(t *testing.T, ctx context.Context, c *storageClient) {
 			t.Fatalf("%s answered %d:\n%s", elem, code, b)
 		}
 	}
-	submit("sharing-model-request-endpoint-form", "http://127.0.0.1:9/v1")
+	submit("sharing-model-request-endpoint-form", endpoint)
 	submit("sharing-model-request-switch", "")
 }

@@ -50,12 +50,14 @@ var views = template.Must(ui.Template("setup").Parse(
 		`<label for="setup-base-url">{{t "setup.base-url"}}</label> <input type="url" id="setup-base-url" name="baseURL" value="{{.BaseURL}}" spellcheck="false">` +
 		`<label for="setup-model">{{t "setup.model"}}</label> <input type="text" id="setup-model" name="model" value="{{.Model}}" spellcheck="false" required>` +
 		`<button type="submit" class="k-button" id="setup-save">{{t "setup.save"}}</button></form>{{end}}` +
-		`{{define "setup.notice"}}<p class="notice" id="setup-notice" role="status">{{t "setup.notice"}} <a id="setup-notice-link" href="{{.}}">{{t "setup.notice.link"}}</a></p>{{end}}`))
+		`{{define "setup.notice"}}<p class="notice" id="setup-notice" role="status">{{t "setup.notice"}} <a id="setup-notice-link" href="{{.}}">{{t "setup.notice.link"}}</a></p>{{end}}` +
+		`{{define "setup.unchecked"}}<p class="notice" id="setup-notice" role="alert" data-state="unchecked">{{t "setup.unchecked"}} <a id="setup-notice-link" href="{{.}}">{{t "setup.notice.link"}}</a></p>{{end}}`))
 
 var (
-	pageView   = ui.Register[page]("setup.page", views)
-	formView   = ui.Register[page]("setup.form", views)
-	noticeView = ui.Register[string]("setup.notice", views)
+	pageView      = ui.Register[page]("setup.page", views)
+	formView      = ui.Register[page]("setup.form", views)
+	noticeView    = ui.Register[string]("setup.notice", views)
+	uncheckedView = ui.Register[string]("setup.unchecked", views)
 )
 
 func (s *Service) page(ctx context.Context, env ui.Req, st State) page {
@@ -181,10 +183,16 @@ func (s *Service) log(format string, args ...any) {
 }
 
 // Notice is the one notice every page carries while no model is usable: a link
-// to setup. It draws nothing once a model is usable.
+// to setup. It draws nothing once a model is usable. A readiness that cannot be
+// read is logged and drawn as a notice that says so, linking to setup; the
+// answer never carries the error's text.
 func (s *Service) Notice(ctx context.Context, rq ui.Req) (ui.SafeHTML, error) {
 	st, err := s.State(ctx)
-	if err != nil || st.Ready {
+	if err != nil {
+		s.log("setup: whether a model is usable cannot be read: %v", err)
+		return uncheckedView.HTML(rq, Path)
+	}
+	if st.Ready {
 		return ui.SafeHTML{}, nil
 	}
 	return noticeView.HTML(rq, Path)

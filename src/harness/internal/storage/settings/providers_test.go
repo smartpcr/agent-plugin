@@ -1,6 +1,7 @@
 package settings_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,9 +22,15 @@ type keyedConfig struct {
 	Models  []string `json:"models"`
 }
 
+type convConfig struct {
+	Route  string   `json:"route,omitempty"`
+	Models []string `json:"models,omitempty"`
+}
+
 func providerFixture(t *testing.T) *fixture {
 	t.Helper()
-	var items []catalog.Item
+	items := []catalog.Item{{Name: settings.ConversationEntry, Config: reflect.TypeFor[convConfig](),
+		Component: cordis.Define(settings.ConversationEntry, func(*cordis.Context, convConfig) error { return nil })}}
 	for _, name := range settings.ProviderNames {
 		items = append(items, catalog.Item{Name: name, Config: reflect.TypeFor[keyedConfig](),
 			Component: cordis.Define(name, func(*cordis.Context, keyedConfig) error { return nil })})
@@ -36,6 +43,7 @@ func providerFixture(t *testing.T) *fixture {
 	def := profile.Definition{Name: "probe"}
 	f.profile, f.user = profile.LayerPath(f.home, def.Name), profile.UserLayerPath(f.home)
 	temphome.Write(t, f.user, "- insert:\n    - id: shipped\n      name: llm.gemini\n      config:\n        models: [g-1]\n")
+	temphome.Write(t, f.profile, "- insert:\n    - id: conv\n      name: "+settings.ConversationEntry+"\n")
 	cs, err := config.NewService(config.ServiceOptions{Catalog: cat, Stack: func(read config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
 		return profile.Stack(def, profile.Sources{Home: f.home, Read: profile.ReadFile(read)})
 	}})
@@ -108,5 +116,44 @@ func TestProviderAddEditRemove(t *testing.T) {
 	}
 	if _, ok := provider(t, f, "work"); ok {
 		t.Error("the removed provider is still listed")
+	}
+}
+
+// DH-D-WEBAPP-3: the first provider added through setup becomes the
+// conversation's route and models in the same edit, so a session asking for no
+// model runs on it; a conversation already on a route is left alone, and a
+// refused add changes neither.
+func TestAddFirstProviderPointsTheConversation(t *testing.T) {
+	ctx := t.Context()
+	f := providerFixture(t)
+	conv := func() convConfig {
+		t.Helper()
+		raw, ok := f.config.Effective("conv")
+		var c convConfig
+		if !ok || (len(raw) > 0 && json.Unmarshal(raw, &c) != nil) {
+			t.Fatalf("the conversation entry is not running: %s", raw)
+		}
+		return c
+	}
+	if r := f.form.AddFirstProvider(ctx, f.config.Revision(), "llm.openai-chat", "Bad Id", "", []string{"m-1"}); r.Status == settings.Applied {
+		t.Fatal("a bad id was applied")
+	}
+	if c := conv(); c.Route != "" {
+		t.Fatalf("a refused add pointed the conversation at %q", c.Route)
+	}
+	if r := f.form.AddFirstProvider(ctx, f.config.Revision(), "llm.openai-chat", "first", "", []string{"m-1"}); r.Status != settings.Applied {
+		t.Fatalf("first add = %+v", r)
+	}
+	if c := conv(); c.Route != "first" || !reflect.DeepEqual(c.Models, []string{"m-1"}) {
+		t.Fatalf("conversation after the first add = %+v", c)
+	}
+	if r := f.form.AddFirstProvider(ctx, f.config.Revision(), "llm.gemini", "second", "", []string{"g-2"}); r.Status != settings.Applied {
+		t.Fatalf("second add = %+v", r)
+	}
+	if c := conv(); c.Route != "first" {
+		t.Fatalf("a second add moved the conversation to %q", c.Route)
+	}
+	if _, ok := provider(t, f, "second"); !ok {
+		t.Fatal("the second provider is not listed")
 	}
 }

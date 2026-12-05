@@ -1037,6 +1037,7 @@ const (
 	SetupLater        Key = "setup.later"
 	SetupNotice       Key = "setup.notice"
 	SetupNoticeLink   Key = "setup.notice.link"
+	SetupUnchecked    Key = "setup.unchecked"
 	SetupNeedsConsent Key = "setup.needs-consent"
 	SetupFailed       Key = "setup.failed"
 	SetupKeyEmpty     Key = "setup.key-empty"
@@ -1174,7 +1175,7 @@ var keys = []Key{
 	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
 	UploadCancel, UploadRetry, UploadFailed, UploadCancelled, UploadTooLarge,
 	SetupTitle, SetupNone, SetupPrivacy, SetupPrivacyLink, SetupProvider, SetupKey, SetupKeyHelp, SetupBaseURL,
-	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupNeedsConsent, SetupFailed,
+	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupUnchecked, SetupNeedsConsent, SetupFailed,
 	SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
 }
 

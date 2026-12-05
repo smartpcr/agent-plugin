@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
@@ -124,10 +125,24 @@ func RuntimeRoutes(ctx context.Context, rt *llm.Runtime, providers []form.Provid
 	return out
 }
 
+// rollbackWithin bounds the removal of a refused save's key. The removal runs
+// on its own deadline, not the request's: a request cancelled after the key was
+// stored must still take it out again.
+const rollbackWithin = 10 * time.Second
+
+// KeyStore is the secret store SaveProvider writes the key to.
+type KeyStore interface {
+	Describe(ctx context.Context, r secret.Ref) (secret.Info, error)
+	Set(ctx context.Context, r secret.Ref, v secret.Value, ifRevision string) (string, error)
+	UnsetIf(ctx context.Context, r secret.Ref, ifRevision string) error
+}
+
 // SaveProvider stores cr's key under a fresh provider's reference, then adds
-// the provider to the writable settings layer. When the add is refused the key
-// is removed again, so a refused save stores nothing.
-func SaveProvider(ctx context.Context, svc *form.Service, store *secret.Store, cr Credential) error {
+// the provider to the writable settings layer, made the conversation's route
+// when it has none (form.Service.AddFirstProvider). When the add is refused the
+// key is removed again, only at the revision this save wrote, so a refused save
+// stores nothing; a removal that fails says the key is still stored.
+func SaveProvider(ctx context.Context, svc *form.Service, store KeyStore, cr Credential) error {
 	id, err := freeID(ctx, svc, store, cr.Provider)
 	if err != nil {
 		return err
@@ -140,17 +155,23 @@ func SaveProvider(ctx context.Context, svc *form.Service, store *secret.Store, c
 	if err != nil {
 		return &Refusal{Why: secretProblem(err)}
 	}
-	undo := func() { _ = store.UnsetIf(ctx, ref, rev) }
+	refuse := func(why string) error {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackWithin)
+		defer cancel()
+		if err := store.UnsetIf(c, ref, rev); err != nil {
+			return &Refusal{Why: why + "; the key stored for it could not be removed again (" + secretProblem(err) +
+				"): remove " + ref.String() + " from the secret store"}
+		}
+		return &Refusal{Why: why}
+	}
 	f, err := svc.Describe()
 	if err != nil {
-		undo()
-		return &Refusal{Why: "the settings cannot be read"}
+		return refuse("the settings cannot be read")
 	}
-	res := svc.AddProvider(ctx, f.Revision, cr.Provider, id, cr.BaseURL, []string{cr.Model})
+	res := svc.AddFirstProvider(ctx, f.Revision, cr.Provider, id, cr.BaseURL, []string{cr.Model})
 	if res.Status == form.Applied {
 		return nil
 	}
-	undo()
 	why := make([]string, 0, len(res.Issues))
 	for _, i := range res.Issues {
 		why = append(why, i.Message)
@@ -158,12 +179,12 @@ func SaveProvider(ctx context.Context, svc *form.Service, store *secret.Store, c
 	if len(why) == 0 {
 		why = append(why, "the settings refused the provider")
 	}
-	return &Refusal{Why: strings.Join(why, "; ")}
+	return refuse(strings.Join(why, "; "))
 }
 
 // freeID is the first id of the form <protocol>-<n> no entry, route or stored
 // key holds.
-func freeID(ctx context.Context, svc *form.Service, store *secret.Store, provider string) (string, error) {
+func freeID(ctx context.Context, svc *form.Service, store KeyStore, provider string) (string, error) {
 	base := strings.TrimPrefix(provider, "llm.")
 	taken := map[string]bool{}
 	for _, p := range svc.Providers() {
