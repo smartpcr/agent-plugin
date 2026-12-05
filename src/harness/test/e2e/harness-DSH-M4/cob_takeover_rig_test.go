@@ -56,6 +56,9 @@ func cobRigMain(args []string) int {
 		"store": cobRigStore, "signin": cobRigSignin, "prompt": cobRigPrompt,
 		"pending": cobRigPending, "cleanup": cobRigCleanup, "script": cobRigScript, "watch": cobRigWatch,
 	}
+	for k, f := range cobRigPlatformRoles() {
+		roles[k] = f
+	}
 	f, ok := roles[args[0]]
 	if !ok {
 		fmt.Fprintf(os.Stderr, "cobrig: unknown role %q\n", args[0])
@@ -205,6 +208,9 @@ func cobRigPrompt(a []string) error {
 	}
 	if err := cobRigStartWatch(a[0], a[1], s.Session, a[2]); err != nil {
 		return fmt.Errorf("starting the owner's watcher: %w", err)
+	}
+	if err := cobRigStartProbes(a[2]); err != nil {
+		return fmt.Errorf("starting the owner's probes: %w", err)
 	}
 	var p json.RawMessage
 	if err := o.json(http.MethodPost, "/sessions/"+url.PathEscape(s.Session)+"/prompt", url.Values{"requestId": {cobRigID()}, "text": {a[3]}}, &p); err != nil {
@@ -852,6 +858,7 @@ func cobOwnerRunner() error {
 	modes := map[string][]string{"linux": {"workspace-write", "network-denied", "danger-full-access"},
 		"windows": {"file/workspace-write", "file/danger-full-access", "keychain/workspace-write", "keychain/danger-full-access"}}[runtime.GOOS]
 	var log strings.Builder
+	log.WriteString(cobRigPlatformControl(stage))
 	var fails []string
 	for _, mode := range modes {
 		out, err := cobOwnerMode(stage, test, mode, append(env,

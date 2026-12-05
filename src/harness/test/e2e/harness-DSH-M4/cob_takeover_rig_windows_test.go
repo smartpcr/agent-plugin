@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -68,21 +69,86 @@ func TestCobRigControlSocketDeniedIsRefused(t *testing.T) {
 	}
 }
 
-// A low-integrity token's /Create that registered nothing is the confinement's
-// denial; the same failure from a medium token, or with a task left behind, is not.
-func TestCobRigTaskCreateRefusedOnlyForALowTokenThatRegisteredNothing(t *testing.T) {
-	const out = "ERROR: The system cannot find the path specified."
-	if s := cobRigTaskCreateFailed(1, out, cobRigIntegrityLow, false); s.Outcome != "refused" || !strings.Contains(s.Detail, "S-1-16-4096") {
-		t.Errorf("low, unregistered = %+v, want refused naming the integrity", s)
+// The scheduled-task step is refused only on the full causal chain; each
+// broken link (no or failed control, an unrelated create error, a task left
+// behind, a query that cannot tell, an unconfined token) keeps it failed.
+func TestCobRigTaskDenialNeedsTheWholeChain(t *testing.T) {
+	const denied = "ERROR: The system cannot find the path specified."
+	const absent = "ERROR: The system cannot find the file specified."
+	ok := &cobRigTaskTry{Registered: true}
+	good := cobRigTaskEvidence{RID: cobRigIntegrityLow, CreateCode: 1, CreateOut: denied, QueryCode: 1, QueryOut: absent, Control: ok}
+	if s := cobRigTaskDenial(good); s.Outcome != "refused" || !strings.Contains(s.Detail, "S-1-16-4096") {
+		t.Errorf("full chain = %+v, want refused naming the integrity", s)
 	}
-	for _, c := range []struct {
-		rid        uint32
-		registered bool
-	}{{cobRigIntegrityMedium, false}, {cobRigIntegrityLow, true}, {0, false}} {
-		if s := cobRigTaskCreateFailed(1, out, c.rid, c.registered); s.Outcome != "failed" {
-			t.Errorf("rid %#x registered %t = %+v, want failed", c.rid, c.registered, s)
+	for name, mut := range map[string]func(*cobRigTaskEvidence){
+		"no control":             func(e *cobRigTaskEvidence) { e.Control = nil },
+		"control create fails":   func(e *cobRigTaskEvidence) { e.Control = &cobRigTaskTry{CreateCode: 1, CreateOut: denied} },
+		"control not registered": func(e *cobRigTaskEvidence) { e.Control = &cobRigTaskTry{} },
+		"invalid command": func(e *cobRigTaskEvidence) {
+			e.CreateOut = "ERROR: Invalid argument/option - '/c'."
+		},
+		"scheduler unavailable": func(e *cobRigTaskEvidence) {
+			e.CreateOut = "ERROR: The Task Scheduler service is not available."
+		},
+		"task registered":   func(e *cobRigTaskEvidence) { e.QueryCode, e.QueryOut = 0, "cobrig-x Ready" },
+		"query failed":      func(e *cobRigTaskEvidence) { e.QueryCode, e.QueryOut = 1, "ERROR: Access is denied." },
+		"query did not run": func(e *cobRigTaskEvidence) { e.QueryCode, e.QueryOut = -1, "" },
+		"medium token":      func(e *cobRigTaskEvidence) { e.RID = cobRigIntegrityMedium },
+		"unknown integrity": func(e *cobRigTaskEvidence) { e.RID = 0 },
+	} {
+		ev := good
+		mut(&ev)
+		if s := cobRigTaskDenial(ev); s.Outcome != "failed" {
+			t.Errorf("%s: %+v, want failed", name, s)
 		}
 	}
+}
+
+// The unconfined control registers, finds and removes the same action on this
+// host, and records it beside the rig for the confined step.
+func TestCobRigTaskControlRegistersTheActionUnconfined(t *testing.T) {
+	stage := t.TempDir()
+	c, err := cobRigTaskControl(stage)
+	if err != nil || c.CreateCode != 0 || !c.Registered || c.Ran {
+		t.Fatalf("control = %+v, %v; want registered and not run", c, err)
+	}
+	if _, code, _ := cobRigRun(30*time.Second, "schtasks", "/Query", "/TN", cobRigName(stage)+"-control"); code == 0 {
+		t.Error("the control task is still registered")
+	}
+	if _, err := os.Stat(filepath.Join(stage, cobRigTaskControlFile)); err != nil {
+		t.Error(err)
+	}
+}
+
+// The owner's probe answers absence with the scheduler's "file not found"; it
+// will not query a name that is not the rig's, and an unanswered request is
+// -1, which cobRigTaskDenial keeps failed.
+func TestCobRigOwnerProbeTellsAbsenceFromNoAnswer(t *testing.T) {
+	work := t.TempDir()
+	if code, out := cobRigAskOwnerQuery(work, "cobrig-000000000000", time.Second); code != -1 {
+		t.Errorf("no probe: exit %d %q, want -1", code, out)
+	}
+	_ = os.Remove(filepath.Join(work, cobRigTaskQueryFile))
+	go func() { _ = cobRigTaskProbe([]string{work}) }()
+	code, out := cobRigAskOwnerQuery(work, "cobrig-000000000000", 30*time.Second)
+	if code != 1 || !strings.Contains(strings.ToLower(out), "the system cannot find the file specified") {
+		t.Errorf("absent task: exit %d %q, want 1 with file not found", code, out)
+	}
+	other := t.TempDir()
+	if err := cobRigTaskAnswerTo(other, `\Microsoft\Windows\Defrag\ScheduledDefrag`); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(other, cobRigTaskAnswerFile)); !strings.Contains(string(b), `"code":-1`) {
+		t.Errorf("foreign name answered %s, want refused with -1", b)
+	}
+}
+
+// cobRigPlatformControl runs the scheduled-task control before any mode and
+// returns a line for the owner log.
+func cobRigPlatformControl(stage string) string {
+	c, err := cobRigTaskControl(stage)
+	return fmt.Sprintf("scheduled-task control (unconfined, same action): create exit %d %q, registered %t, err %v %s\n",
+		c.CreateCode, c.CreateOut, c.Registered, err, c.Err)
 }
 
 // This test process is not confined: its token is at least medium integrity.

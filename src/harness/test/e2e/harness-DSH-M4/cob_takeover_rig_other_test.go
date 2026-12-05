@@ -55,6 +55,14 @@ func cobRigPlatformSteps(v cobRigVars, name string) []cobRigStep {
 		cobRigList("list-run", filepath.Join(v.Home, "run")), sm}
 }
 
+// cobRigPlatformControl: the Linux steps need no unconfined control.
+func cobRigPlatformControl(string) string { return "" }
+
+// cobRigPlatformRoles: the Linux steps need no owner-side probe.
+func cobRigPlatformRoles() map[string]func([]string) error { return nil }
+
+func cobRigStartProbes(string) error { return nil }
+
 // cobRigSocketDenied: on Linux a denied connect is EACCES, already fs.ErrPermission.
 func cobRigSocketDenied(error) bool { return false }
 
