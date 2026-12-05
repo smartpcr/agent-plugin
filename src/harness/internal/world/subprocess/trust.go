@@ -55,6 +55,11 @@ type Tree struct {
 	Owner OwnerKind
 }
 
+// PeersNamed reports whether this system can name the process behind a local
+// connection (a Unix socket's peer, a loopback TCP connection's owner); where it
+// cannot, PeerTree always fails with subprocess/peer-unknown.
+func PeersNamed() bool { return peersNamed }
+
 // peerPid names the process behind a local connection: the peer credentials of
 // a Unix socket, the owner of the other end of a loopback TCP connection. It is
 // per system (peer_*.go); the trust tests replace it with a fake lookup.
