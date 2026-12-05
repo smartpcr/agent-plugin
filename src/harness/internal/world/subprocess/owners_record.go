@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -185,9 +186,11 @@ func (r *ownerRecord) track(p *Process) {
 	}()
 }
 
-// close ends the record at the host's shutdown: it removes this host's entries
-// in one last change, waiting for a change in flight, and makes every later
-// change a no-op, so no write races the removal of the home that follows.
+// close ends the record at the host's shutdown: in one last change, waiting for
+// a change in flight, it removes this host's entries whose tree is gone and
+// keeps those of trees still running (a forced or overrun shutdown leaves them),
+// so the next host reports them as leftovers. Every later change is a no-op, so
+// no write races the removal of the home that follows.
 func (r *ownerRecord) close() {
 	if r == nil {
 		return
@@ -198,7 +201,7 @@ func (r *ownerRecord) close() {
 		return
 	}
 	r.closed = true
-	clear(r.live)
+	maps.DeleteFunc(r.live, func(p *Process, _ ownerEntry) bool { return p.gone() })
 	r.publish()
 }
 
