@@ -95,6 +95,9 @@ type page struct {
 	Section  string
 	Sections []navItem
 	Body     ui.SafeHTML
+	// Watch is the request a live section sends once loaded, so its tab watches
+	// the section's topic: a page's own render has no tab to watch from yet.
+	Watch string
 }
 
 type general struct {
@@ -139,7 +142,7 @@ var views = template.Must(ui.Template("settings").Parse(
 	`{{define "settings.page"}}<div class="settings" id="settings" data-section="{{.Section}}">` +
 		`<nav class="settings-nav" id="settings-nav" aria-label="{{t "settings.sections"}}"><ul>` +
 		`{{range .Sections}}<li><a id="settings-nav-{{.ID}}" href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{t .Key}}</a></li>{{end}}</ul></nav>` +
-		`<div class="settings-section" id="settings-section-{{.Section}}">{{.Body.HTML}}</div></div>{{end}}` +
+		`<div class="settings-section" id="settings-section-{{.Section}}">{{.Body.HTML}}</div>{{if .Watch}}<span id="settings-watch" hidden hx-get="{{.Watch}}" hx-trigger="load" hx-swap="none"></span>{{end}}</div>{{end}}` +
 		`{{define "settings.general"}}{{.Appearance.HTML}}` +
 		`<section class="settings-card" id="general-layer" aria-labelledby="general-layer-title"><h2 id="general-layer-title">{{t "settings.general.layer"}}</h2>` +
 		`{{if .Layer}}<p><code id="general-layer-path">{{.Layer}}</code></p>{{else}}<p class="settings-none">{{t "settings.general.layer.none"}}</p>{{end}}</section>` +
@@ -156,13 +159,13 @@ var views = template.Must(ui.Template("settings").Parse(
 		`{{if .Secret}}<p class="settings-note" id="{{.Elem}}-value">{{t "settings.live.secret"}}</p>` +
 		`{{else if .Computed}}<output id="{{.Elem}}-value">{{.Value}}</output><p class="settings-note">{{t "settings.live.computed"}}</p>` +
 		`{{else}}{{if eq .Control "text"}}<input type="hidden" name="as" value="text"><input type="text" id="{{.Elem}}-value" name="value" value="{{.Text}}" aria-describedby="{{.Elem}}-help" spellcheck="false" data-keep-draft>` +
-		`{{else if eq .Control "number"}}<input type="number" id="{{.Elem}}-value" name="value" value="{{.Value}}" aria-describedby="{{.Elem}}-help" step="any">` +
-		`{{else if eq .Control "bool"}}<select id="{{.Elem}}-value" name="value" aria-describedby="{{.Elem}}-help"><option value="true"{{if .On}} selected{{end}}>{{t "settings.live.true"}}</option><option value="false"{{if not .On}} selected{{end}}>{{t "settings.live.false"}}</option></select>` +
+		`{{else if eq .Control "number"}}<input type="number" id="{{.Elem}}-value" name="value" value="{{.Value}}" aria-describedby="{{.Elem}}-help" step="any" data-keep-draft>` +
+		`{{else if eq .Control "bool"}}<select id="{{.Elem}}-value" name="value" aria-describedby="{{.Elem}}-help" data-keep-draft><option value="true"{{if .On}} selected{{end}}>{{t "settings.live.true"}}</option><option value="false"{{if not .On}} selected{{end}}>{{t "settings.live.false"}}</option></select>` +
 		`{{else}}<textarea id="{{.Elem}}-value" name="value" rows="1" aria-describedby="{{.Elem}}-help" spellcheck="false" data-keep-draft>{{.Value}}</textarea>{{end}}` +
 		`<p class="settings-help" id="{{.Elem}}-help">{{if .Help}}{{t .Help}} · {{end}}{{if eq .Control "json"}}{{t "settings.live.value"}} · {{end}}{{t "settings.live.from"}} <code>{{.Layer}}</code></p>` +
 		`<p class="settings-conflict" id="{{.Elem}}-value-conflict" role="status">{{t "settings.live.conflict"}} <code>{{if eq .Control "text"}}{{.Text}}{{else}}{{.Value}}{{end}}</code></p>` +
 		`<button type="submit" class="k-button" data-size="sm" id="{{.Elem}}-save">{{t "settings.live.save"}}</button>` +
-		`<button type="button" class="k-button" data-size="sm" data-variant="ghost" id="{{.Elem}}-reset" hx-delete="{{.Reset}}" hx-params="none" hx-headers="{{$.ResetHeaders}}">{{t "settings.live.reset"}}</button>{{end}}</form>{{end}}{{end}}</section>` +
+		`<button type="button" class="k-button" data-size="sm" data-variant="ghost" id="{{.Elem}}-reset" hx-delete="{{.Reset}}" hx-params="none" hx-headers="{{$.ResetHeaders}}" data-discard="#{{.Elem}}-value">{{t "settings.live.reset"}}</button>{{end}}</form>{{end}}{{end}}</section>` +
 		`{{else}}<p class="settings-none">{{t "settings.live.none"}}</p>{{end}}{{end}}</div>{{end}}` +
 		`{{define "settings.switch"}}{{if .Editable}}<form class="settings-switch" id="{{.Elem}}" hx-put="{{.Action}}" hx-headers="{{.Headers}}" hx-swap="none" data-path="{{.Path}}">` +
 		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="id" value="{{.Entry}}"><input type="hidden" name="path" value="{{.Path}}">` +
@@ -176,7 +179,10 @@ var views = template.Must(ui.Template("settings").Parse(
 		`{{if .Locked}}<p class="settings-note" id="sharing-off-locked" role="note">{{t "settings.sharing.locked"}}</p>{{end}}{{template "settings.switch" .OffSwitch}}</section>` +
 		`<section class="settings-card" id="sharing-senders" aria-labelledby="sharing-senders-title"><h2 id="sharing-senders-title">{{t "settings.sharing.senders"}}</h2><ul class="settings-senders">` +
 		`{{range .Rows}}<li id="sharing-{{.Kind}}" data-kind="{{.Kind}}" data-state="{{.State}}"><code>{{.Kind}}</code> <span class="settings-state" id="sharing-{{.Kind}}-state">{{t .StateKey}}</span>` +
-		`<p class="settings-help">{{.About}}</p>{{template "settings.switch" .Switch}}</li>{{end}}</ul></section>` +
+		`<p class="settings-help">{{.About}}</p>` +
+		`<p class="settings-destination" id="sharing-{{.Kind}}-destination">{{if .PerOrigin}}{{if .Origins}}{{t "settings.sharing.destination.origins"}}{{range .Origins}} <code>{{.}}</code>{{end}}` +
+		`{{else}}{{t "settings.sharing.destination.no-origin"}}{{end}}{{else if .Endpoint}}{{t "settings.sharing.destination"}} <code>{{.Endpoint}}</code>` +
+		`{{else}}{{t "settings.sharing.destination.none"}}{{end}}</p>{{template "settings.switch" .Switch}}</li>{{end}}</ul></section>` +
 		`<section class="settings-card" id="sharing-unswitched" aria-labelledby="sharing-unswitched-title"><h2 id="sharing-unswitched-title">{{t "settings.sharing.unswitched"}}</h2><ul>` +
 		`<li id="sharing-unswitched-model">{{t "settings.sharing.unswitched.model"}}</li><li id="sharing-unswitched-update">{{t "settings.sharing.unswitched.update"}}</li>` +
 		`<li id="sharing-unswitched-share">{{t "settings.sharing.unswitched.share"}}</li><li id="sharing-unswitched-code-host">{{t "settings.sharing.unswitched.code-host"}}</li></ul></section>` +
@@ -258,6 +264,11 @@ type senderRow struct {
 	Kind, About, State string
 	StateKey           msg.Key
 	Switch             switchData
+	// Endpoint is the kind's destination ("" when none is configured); a
+	// per-origin kind sends only to the Origins opted in.
+	Endpoint  string
+	PerOrigin bool
+	Origins   []string
 }
 
 type sharingData struct {
@@ -301,7 +312,12 @@ func sharingModel(env ui.Req, g *sharing.Gate, f *form.Form) sharingData {
 		}
 	}
 	for _, st := range g.Senders() {
-		row := senderRow{Kind: string(st.Kind), About: st.About, State: string(st.State), StateKey: stateKeys[st.State], Switch: sw}
+		row := senderRow{Kind: string(st.Kind), About: st.About, State: string(st.State), StateKey: stateKeys[st.State], Switch: sw,
+			Endpoint: st.Endpoint, PerOrigin: sharing.PerOrigin(st.Kind)}
+		if row.PerOrigin {
+			_, _, o, _ := address(f, strings.TrimSuffix(st.Setting, ".enabled")+".origins")
+			_ = json.Unmarshal(o, &row.Origins)
+		}
 		if st.StoppedBySwitch() {
 			row.State, row.StateKey = "stopped", msg.SettingsSharingStateStop
 		}
@@ -467,6 +483,9 @@ func model(ctx context.Context, rq ui.Req, d Deps, section string) (page, error)
 		return page{}, err
 	}
 	p := page{Section: section, Body: body}
+	if section == Live || section == Sharing {
+		p.Watch = Href(section) + "&watch=1"
+	}
 	for _, s := range Sections {
 		p.Sections = append(p.Sections, navItem{ID: s, Href: Href(s), Key: sectionKeys[s], Current: s == section})
 	}
@@ -509,6 +528,9 @@ func Route(d Deps) web.Route {
 				_ = rq.Tab().Watch(settingroutes.Topic, settingroutes.Layer)
 			case Sharing:
 				_ = rq.Tab().Watch(SharingTopic, SharingKey)
+			}
+			if u.Query().Get("watch") != "" {
+				return web.NoContent()
 			}
 			env := rq.Env()
 			p, err := model(rq.Context(), env, d, section)

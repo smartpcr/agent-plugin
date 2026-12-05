@@ -879,6 +879,52 @@ func TestApplyClearTakesFieldsOutOfMerges(t *testing.T) {
 	}
 }
 
+// Clear passes the guards an edit does: clearing a field an expression of the
+// writable layer computes needs Overwrite, and clearing one a higher layer
+// shadows is refused; neither refusal changes the file.
+func TestApplyClearIsGuardedAsAnEdit(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	path := profile.LayerPath(h.root, h.def.Name)
+	temphome.Write(t, path, profileText+"- id: probe\n  merge:\n    level: !expr '\"warn\"'\n    port: 4\n")
+	cs, err := config.NewService(config.ServiceOptions{Stack: h.stack, Catalog: p.cat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	unchanged := func(what string) {
+		t.Helper()
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Fatalf("a refused %s changed the file:\n%s", what, after)
+		}
+	}
+	for _, c := range []config.Clear{{ID: "probe", Path: "config.level"}, {ID: "probe", Path: "config"}} {
+		if _, err := cs.Apply(context.Background(), config.Edit{Revision: cs.Revision(), Clear: []config.Clear{c}}); !hasReason(err, config.ReasonComputed) ||
+			!strings.Contains(err.Error(), "probe.config.level") {
+			t.Fatalf("clear %s = %v, want computed", c.Path, err)
+		}
+		unchanged("clear of a computed field")
+	}
+	if _, err := cs.Apply(context.Background(), config.Edit{Revision: cs.Revision(), Clear: []config.Clear{{ID: "probe", Path: "config.level"}}, Overwrite: true}); err != nil {
+		t.Fatalf("overwriting clear: %v", err)
+	}
+	if got, _ := cs.Effective("probe"); string(got) != `{"level":"info","port":4}` {
+		t.Errorf("after the overwriting clear, effective = %s", got)
+	}
+
+	temphome.Write(t, profile.UserLayerPath(h.root), "- id: probe\n  merge:\n    port: 5\n")
+	if err := cs.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	before, _ = os.ReadFile(path)
+	_, err = cs.Apply(context.Background(), config.Edit{Revision: cs.Revision(), Clear: []config.Clear{{ID: "probe", Path: "config.port"}}})
+	var se *config.ShadowedError
+	if !hasReason(err, config.ReasonShadowed) || !errors.As(err, &se) || len(se.Fields) != 1 ||
+		se.Fields[0] != (config.Shadow{Field: "probe.config.port", Layer: "user"}) {
+		t.Fatalf("clear of a shadowed field = %v, want shadowed by user", err)
+	}
+	unchanged("clear of a shadowed field")
+}
+
 // Effective is the config the component runs with: its defaults and evaluated
 // expressions from the running fiber, and, without one, the literal config resolved
 // through the component's schema.

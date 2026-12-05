@@ -220,8 +220,12 @@ func eventually(t *testing.T, what string, w *wire, cond func(string) bool) {
 	}
 }
 
-// openTab opens a stream for a tab watching the user layer's form on hub.
-func openTab(t *testing.T, hub stream.Hub) *wire {
+var watchRE = regexp.MustCompile(`<span id="settings-watch" hidden hx-get="([^"]+)" hx-trigger="load" hx-swap="none">`)
+
+// openTab opens a stream for a new tab of hub and has it watch the Live
+// section as the page does: the page's render has no tab yet, so its
+// settings-watch element sends the watch request, naming the tab, once loaded.
+func openTab(t *testing.T, hub stream.Hub, srv *httptest.Server) *wire {
 	t.Helper()
 	tab := hub.NewTab(access.OwnerPrincipal())
 	w := &wire{}
@@ -231,8 +235,13 @@ func openTab(t *testing.T, hub stream.Hub) *wire {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
-	if err := tab.Watch(settingroutes.Topic, settingroutes.Layer); err != nil {
-		t.Fatal(err)
+	code, page := send(t, srv, http.MethodGet, settings.Href(settings.Live), nil, nil)
+	m := watchRE.FindStringSubmatch(page)
+	if code != http.StatusOK || m == nil {
+		t.Fatalf("the Live page = %d with no watch request:\n%s", code, page)
+	}
+	if code, b := send(t, srv, http.MethodGet, html.UnescapeString(m[1]), nil, map[string]string{web.HeaderTab: tab.ID()}); code != http.StatusNoContent {
+		t.Fatalf("the watch request = %d %s", code, b)
 	}
 	return w
 }
@@ -256,7 +265,9 @@ func TestCardWriteRedrawsEveryOpenTab(t *testing.T) {
 	if err := fiber.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	one, two := openTab(t, hub), openTab(t, hub)
+	srv, owner := serveTabs(t, hubTabs{hub}, append(settingroutes.Routes(settingroutes.Deps{Form: lookup, Changed: live.Changed}),
+		settings.Route(settings.Deps{Form: lookup}))...)
+	one, two := openTab(t, hub, srv), openTab(t, hub, srv)
 	card := `<input type="text" id="live-probe-config-level-value" name="value"`
 	for _, w := range []*wire{one, two} {
 		eventually(t, "the cards' baseline", w, func(raw string) bool {
@@ -264,7 +275,6 @@ func TestCardWriteRedrawsEveryOpenTab(t *testing.T) {
 		})
 	}
 
-	srv, owner := serve(t, settingroutes.Routes(settingroutes.Deps{Form: lookup, Changed: live.Changed})...)
 	h, err := settings.Cards(ui.Req{Lang: "en", FormToken: owner.FormToken()}, settingroutes.Layer, mustDescribe(t, f))
 	if err != nil {
 		t.Fatal(err)
@@ -288,6 +298,24 @@ func TestCardWriteRedrawsEveryOpenTab(t *testing.T) {
 // serve is an httptest server of routes, answering as the owner.
 func serve(t *testing.T, rs ...web.Route) (*httptest.Server, peer) {
 	t.Helper()
+	return serveTabs(t, nil, rs...)
+}
+
+// hubTabs is hub's tab table as host.stream installs it on the routes.
+type hubTabs struct{ h stream.Hub }
+
+func (w hubTabs) Tab(id string, p access.Principal) (web.Tab, bool) {
+	if tab, ok := w.h.Tab(id, p); ok {
+		return tab, true
+	}
+	return nil, false
+}
+
+func (w hubTabs) NewTab(p access.Principal) web.Tab { return w.h.NewTab(p) }
+
+// serveTabs is serve with tabs, when not nil, as the routes' tab table.
+func serveTabs(t *testing.T, tabs web.Tabs, rs ...web.Route) (*httptest.Server, peer) {
+	t.Helper()
 	r := cordis.New()
 	r.Loggers().ClearExporters()
 	t.Cleanup(r.Dispose)
@@ -295,6 +323,9 @@ func serve(t *testing.T, rs ...web.Route) (*httptest.Server, peer) {
 	owner := peer{access.OwnerPrincipal()}
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin },
 		Peer: func(*http.Request) (listen.Peer, bool) { return owner, true }})
+	if tabs != nil {
+		routes.SetTabs(tabs)
+	}
 	rf, err := r.Apply("routes", func(ctx *cordis.Context) error {
 		_, err := routes.Handle(ctx, rs...)
 		return err
@@ -529,6 +560,47 @@ func TestSharingListsEveryKindOfTheGate(t *testing.T) {
 	}
 	if n := strings.Count(bare.String(), `-switch-read-only"`); n != len(senders)+1 || strings.Contains(bare.String(), "<form") {
 		t.Errorf("without a live form %d switches are read-only, want %d and no form:\n%s", n, len(senders)+1, bare)
+	}
+}
+
+// The contract has each sender name its destination before any opt-in: the
+// configured endpoint, "no destination is configured", or for a per-origin kind
+// the origins opted in (or that none is).
+//
+//dsh:test DH-T-UISET-8
+func TestSharingNamesEachDestination(t *testing.T) {
+	dest := func(h ui.SafeHTML, k sharing.Kind) string {
+		t.Helper()
+		m := regexp.MustCompile(`<p class="settings-destination" id="sharing-` + string(k) + `-destination">(.*?)</p>`).FindStringSubmatch(h.String())
+		if m == nil {
+			t.Fatalf("%s names no destination:\n%s", k, h)
+		}
+		return m[1]
+	}
+	h, err := settings.SharingCards(ui.Req{Lang: "en"}, optedIn(nil), fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dest(h, sharing.Telemetry); got != `Sends to <code>https://t.example</code>` {
+		t.Errorf("telemetry destination = %q", got)
+	}
+	if got := dest(h, sharing.Analytics); got != `No destination is configured.` {
+		t.Errorf("analytics destination = %q", got)
+	}
+	if got := dest(h, sharing.WebFetch); got != `Sends only to origins you opt in; none is opted in.` {
+		t.Errorf("web-fetch destination = %q", got)
+	}
+	withOrigins := &form.Form{Revision: "r-1", Entries: []form.Entry{{ID: "sharing", Name: sharing.Name, Fields: []form.Field{
+		{Path: "config.kinds", Value: json.RawMessage(`{"web-fetch":{"enabled":true,"origins":["https://a.example","https://b.example"]}}`), Layer: "user", Kind: "object"}}}}}
+	g := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.WebFetch: {Enabled: true, Origins: []string{"https://a.example", "https://b.example"}}}}, nil)
+	if h, err = settings.SharingCards(ui.Req{Lang: "zh"}, g, withOrigins); err != nil {
+		t.Fatal(err)
+	}
+	if got := dest(h, sharing.WebFetch); got != `仅发送到你选择加入的来源： <code>https://a.example</code> <code>https://b.example</code>` {
+		t.Errorf("web-fetch destination = %q", got)
+	}
+	if got := dest(h, sharing.Telemetry); got != `未配置目标地址。` {
+		t.Errorf("telemetry destination = %q", got)
 	}
 }
 

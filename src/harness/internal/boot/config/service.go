@@ -826,8 +826,10 @@ func (s *Service) candidate(snap *Snapshot, edit Edit) (*Snapshot, error) {
 	if edit.Revision != snap.Revision {
 		return nil, herr.Newf(ReasonStale, "layers changed since revision %s (now %s): read again and retry", short(edit.Revision), short(snap.Revision))
 	}
+	// A clear is guarded as the merge of null into its field it amounts to.
+	guarded := append(slices.Clip(edit.Ops), clearOps(edit.Clear)...)
 	if !edit.Overwrite {
-		if computed := snap.Report.computed(edit.Ops); len(computed) > 0 {
+		if computed := snap.Report.computed(guarded); len(computed) > 0 {
 			return nil, herr.Newf(ReasonComputed, "computed by an expression, so the edit must say to overwrite it: %s", strings.Join(computed, ", "))
 		}
 	}
@@ -846,10 +848,29 @@ func (s *Service) candidate(snap *Snapshot, edit Edit) (*Snapshot, error) {
 	}
 	next := &Snapshot{Revision: snap.Revision, Layers: layers, files: snap.files, docs: snap.docs}
 	next.Report = s.check(layers, snap.docs)
-	if shadowed := shadows(next.Report.Index, layers, writable, edit.Ops); len(shadowed) > 0 {
+	if shadowed := shadows(next.Report.Index, layers, writable, guarded); len(shadowed) > 0 {
 		return nil, herr.Wrap(ReasonShadowed, &ShadowedError{Fields: shadowed}, "edit shadowed")
 	}
 	return next, nil
+}
+
+// clearOps is each config field of clear as a merge writing null to it, for the
+// guards an edit passes: {"a":{"b":null}} for config.a.b, null for config.
+func clearOps(clear []Clear) []loader.Op {
+	ops := make([]loader.Op, 0, len(clear))
+	for _, c := range clear {
+		steps := strings.Split(c.Path, ".")
+		if steps[0] != "config" {
+			continue
+		}
+		var v any
+		for i := len(steps) - 1; i > 0; i-- {
+			v = map[string]any{steps[i]: v}
+		}
+		patch, _ := json.Marshal(v)
+		ops = append(ops, loader.Op{Kind: loader.OpMerge, ID: c.ID, Patch: patch})
+	}
+	return ops
 }
 
 // cleared is a copy of ops with each field of clear taken out of the merges of

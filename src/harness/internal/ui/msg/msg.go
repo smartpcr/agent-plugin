@@ -595,6 +595,10 @@ const (
 	SettingsSharingTurnOn     Key = "settings.sharing.turn-on"
 	SettingsSharingTurnOff    Key = "settings.sharing.turn-off"
 	SettingsSharingReadOnly   Key = "settings.sharing.read-only"
+	SettingsSharingDest       Key = "settings.sharing.destination"
+	SettingsSharingNoDest     Key = "settings.sharing.destination.none"
+	SettingsSharingOrigins    Key = "settings.sharing.destination.origins"
+	SettingsSharingNoOrigin   Key = "settings.sharing.destination.no-origin"
 	SettingsSharingStateOn    Key = "settings.sharing.state.on"
 	SettingsSharingStateOff   Key = "settings.sharing.state.off"
 	SettingsSharingStateUnav  Key = "settings.sharing.state.unavailable"
@@ -767,6 +771,7 @@ var keys = []Key{
 	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
 	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,
 	SettingsSharingSenders, SettingsSharingTurnOn, SettingsSharingTurnOff, SettingsSharingReadOnly,
+	SettingsSharingDest, SettingsSharingNoDest, SettingsSharingOrigins, SettingsSharingNoOrigin,
 	SettingsSharingStateOn, SettingsSharingStateOff, SettingsSharingStateUnav, SettingsSharingStateStop,
 	SettingsSharingUnswitched, SettingsSharingUnModel, SettingsSharingUnUpdate, SettingsSharingUnShare, SettingsSharingUnCodeHost,
 	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
