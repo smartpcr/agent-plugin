@@ -408,12 +408,27 @@ func (s *wfrState) cspStrict() error {
 	if !s.shellRan {
 		return errors.New("the shell was not rendered")
 	}
+	return wfrCSPStrict(s.shell.Home.CSP)
+}
+
+// wfrCSPStrict checks that policy denies by default and lets script run only from
+// 'self' or a sha384 hash. Directive names are case-insensitive, and a duplicate is
+// rejected because browsers silently apply only the first. Under CSP3,
+// script-src-elem, script-src-attr, worker-src and child-src (worker-src's fallback)
+// override script-src for their own targets, so each present one must pass the same
+// allow-list (or be exactly 'none').
+func wfrCSPStrict(policy string) error {
 	dirs := map[string][]string{}
-	for _, d := range strings.Split(s.shell.Home.CSP, ";") {
+	for _, d := range strings.Split(policy, ";") {
 		f := strings.Fields(d)
-		if len(f) > 0 {
-			dirs[f[0]] = f[1:]
+		if len(f) == 0 {
+			continue
 		}
+		name := strings.ToLower(f[0])
+		if _, dup := dirs[name]; dup {
+			return fmt.Errorf("the policy repeats %s; browsers ignore all but the first", name)
+		}
+		dirs[name] = f[1:]
 	}
 	if !slices.Equal(dirs["default-src"], []string{"'none'"}) {
 		return fmt.Errorf("default-src is %q, want 'none'", dirs["default-src"])
@@ -422,9 +437,28 @@ func (s *wfrState) cspStrict() error {
 	if !ok || !slices.Contains(script, "'self'") {
 		return fmt.Errorf("script-src is %q, want 'self' and hashes", script)
 	}
-	for _, v := range script {
+	if err := wfrScriptSources("script-src", script); err != nil {
+		return err
+	}
+	for _, name := range []string{"script-src-elem", "script-src-attr", "worker-src", "child-src"} {
+		srcs, ok := dirs[name]
+		if !ok || slices.Equal(srcs, []string{"'none'"}) {
+			continue
+		}
+		if len(srcs) == 0 {
+			return fmt.Errorf("%s is empty", name)
+		}
+		if err := wfrScriptSources(name, srcs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func wfrScriptSources(name string, srcs []string) error {
+	for _, v := range srcs {
 		if v != "'self'" && !strings.HasPrefix(v, "'sha384-") {
-			return fmt.Errorf("script-src allows %s", v)
+			return fmt.Errorf("%s allows %s", name, v)
 		}
 	}
 	return nil
