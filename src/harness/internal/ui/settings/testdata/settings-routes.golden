@@ -9,4 +9,5 @@ POST /plugins/{plugin}/restart plugin.restart
 POST /plugins/{plugin}/remove plugin.remove
 PUT /settings/permissions permission.default
 POST /settings/permissions/{sid} permission.set
+PUT /settings/connections web.provider
 GET /settings ui.settings

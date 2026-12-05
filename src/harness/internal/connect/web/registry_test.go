@@ -65,6 +65,23 @@ func TestSelection(t *testing.T) {
 	}
 }
 
+// Reconfigure moves the pinned provider in place: the registered providers
+// stay, and the next selection follows the new pin, or automatic when unset.
+func TestReconfigureKeepsProvidersAndMovesThePin(t *testing.T) {
+	ctx := context.Background()
+	r := web.New(web.Config{})
+	_, _ = r.RegisterSearch(fake{id: "a", usable: true})
+	_, _ = r.RegisterSearch(fake{id: "b", usable: true})
+	r.Reconfigure(web.Config{SearchProvider: "b"})
+	if got := r.Check(ctx, web.KindSearch, ""); !got.Usable || got.Provider != "b" {
+		t.Errorf("pinned to b = %+v", got)
+	}
+	r.Reconfigure(web.Config{})
+	if got := r.Check(ctx, web.KindSearch, ""); got.Reason != web.ReasonProviderAmbiguous {
+		t.Errorf("back to automatic over two = %+v", got)
+	}
+}
+
 // Every control the request set is reported applied or ignored; an uncoded
 // provider error becomes web/provider-error; an unusable provider is not called.
 func TestSearchResultShape(t *testing.T) {

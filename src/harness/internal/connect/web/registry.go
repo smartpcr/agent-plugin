@@ -18,9 +18,10 @@ type Preference struct {
 // Config is web.service's configuration.
 type Config struct {
 	// SearchProvider and FetchProvider pin the provider; unset, selection follows
-	// SearchPreference and then the only registered provider.
-	SearchProvider string `json:"searchProvider,omitempty"`
-	FetchProvider  string `json:"fetchProvider,omitempty"`
+	// SearchPreference and then the only registered provider. Both are live:
+	// the settings page's Connections section changes them in place.
+	SearchProvider string `json:"searchProvider,omitempty" dsh:"live"`
+	FetchProvider  string `json:"fetchProvider,omitempty" dsh:"live"`
 	// SearchPreference is the per-route preference list for search.
 	SearchPreference []Preference `json:"searchPreference,omitempty"`
 }
@@ -37,6 +38,13 @@ var _ Service = (*Registry)(nil)
 
 // New returns an empty registry.
 func New(cfg Config) *Registry { return &Registry{cfg: cfg} }
+
+// Reconfigure makes cfg the selection's configuration from the next call on.
+func (r *Registry) Reconfigure(cfg Config) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cfg = cfg
+}
 
 type provider interface {
 	Info() ProviderInfo

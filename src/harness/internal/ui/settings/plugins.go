@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -64,6 +66,11 @@ type pluginRow struct {
 	Dir                          string
 	Disabled, Protected, Running bool
 	Granted                      []string
+	// Changed: the recorded directory's bytes no longer match the approved
+	// digest; the approved copy keeps running until a re-approval.
+	Changed  bool
+	Restarts int
+	LastExit string
 }
 
 type capabilityRow struct {
@@ -109,6 +116,8 @@ var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(vie
 		`{{range .Rows}}<section class="settings-card" id="plugin-{{.ID}}" data-plugin="{{.ID}}" data-state="{{.Status}}" aria-labelledby="plugin-{{.ID}}-title">`+
 		`<h2 id="plugin-{{.ID}}-title">{{.Name}}{{if .Version}} <small>{{.Version}}</small>{{end}}</h2>`+
 		`<p class="settings-help">{{t "settings.plugins.state"}} {{if .Status}}<code>{{.Status}}</code>{{else}}{{t "settings.plugins.stopped"}}{{end}}{{if .Off}} · {{t "settings.plugins.off-launch"}}{{end}}{{if .Disabled}} · {{t "settings.plugins.disabled"}}{{end}} · {{t "settings.providers.from"}} <code>{{.Layer}}</code></p>`+
+		`{{if or .LastExit .Restarts}}<p class="settings-help" id="plugin-{{.ID}}-exit">{{if .LastExit}}{{t "settings.plugins.exit"}} <code>{{.LastExit}}</code>{{end}}{{if .Restarts}} · {{t "settings.plugins.restarts" .Restarts}}{{end}}</p>{{end}}`+
+		`{{if .Changed}}<p class="settings-note" id="plugin-{{.ID}}-changed" role="status">{{t "settings.plugins.source-changed"}}</p>{{end}}`+
 		`<p class="settings-help" id="plugin-{{.ID}}-grants">{{t "settings.plugins.granted"}} {{range $i, $g := .Granted}}{{if $i}}, {{end}}<code>{{$g}}</code>{{else}}{{t "settings.plugins.granted.none"}}{{end}}</p>`+
 		`{{if .Protected}}<p class="settings-note">{{t "settings.plugins.protected"}}</p>{{else}}<div class="settings-actions" id="plugin-{{.ID}}-actions">`+
 		`{{if .Dir}}<form class="settings-inline" id="plugin-{{.ID}}-review-form" hx-post="/plugins/inspect" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
@@ -171,9 +180,11 @@ func (d Deps) plugins(ctx context.Context, env ui.Req, m PluginManager) pluginsD
 		granted := []plugin.Capability(nil)
 		if rec := info.Record; rec != nil {
 			row.Version, row.Dir, granted = rec.Version, rec.Dir, rec.Grants
+			row.Changed = rec.Dir != "" && manifest.SourceChanged(rec.Dir, rec.Digest)
 		}
 		if pd := info.Plugin; pd != nil {
 			row.Name, row.Version, row.Status, row.Running, granted = string(pd.ID), pd.Version, pd.Status.String(), pd.Pid != 0, pd.Granted
+			row.Restarts, row.LastExit = pd.Restarts, pd.LastExit
 		}
 		for _, g := range granted {
 			row.Granted = append(row.Granted, grantText(g))
@@ -181,6 +192,48 @@ func (d Deps) plugins(ctx context.Context, env ui.Req, m PluginManager) pluginsD
 		p.Rows = append(p.Rows, row)
 	}
 	return p
+}
+
+// PluginsTopic is the topic the plugins section's tab watches (key
+// PluginsKey), and pluginsInterval how often its source re-reads the plugins:
+// each status, exit and restart, and whether a recorded directory changed.
+const (
+	PluginsTopic    = "settings.plugins"
+	PluginsKey      = "plugins"
+	pluginsInterval = time.Second
+)
+
+// PluginsSource is the plugins section's live interest over d: each watching
+// tab's section is redrawn when what it shows moves, so a plugin's exit,
+// restart and changed source appear on the open page.
+func PluginsSource(d Deps) stream.Source {
+	return stream.Source{Topic: PluginsTopic, Class: stream.State, Access: access.Owner(),
+		Open: func(sub stream.Subscription) error {
+			if sub.Key() == "" {
+				return nil
+			}
+			go followPlugins(sub, d)
+			return nil
+		}}
+}
+
+func followPlugins(sub stream.Subscription, d Deps) {
+	ctx := sub.Context()
+	t := time.NewTicker(pluginsInterval)
+	defer t.Stop()
+	var last pluginsData
+	for drawn := false; ; drawn = true {
+		m := d.plugins(ctx, sub.Env(), nil)
+		if !drawn || !reflect.DeepEqual(last, m) {
+			last = m
+			sub.Replace("#"+PluginsRegion, func() (ui.SafeHTML, error) { return pluginsView.HTML(sub.Env(), m) })
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 func (d Deps) openPlugins() PluginManager {

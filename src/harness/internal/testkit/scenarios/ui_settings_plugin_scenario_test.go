@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,8 +29,9 @@ var uisetDigestRE = regexp.MustCompile(`id="plugin-report" data-digest="(sha256:
 // built dsh serves its assembled web routes on a scratch home; the page
 // inspects a stub-plugin directory outside the home and runs nothing; the add,
 // granting tools.offer alone at the inspected digest, starts the approved
-// copy (never the operator's directory) as a process of the running host;
-// the page lists it with that one grant; remove stops it and leaves the
+// copy (never the operator's directory) as a process of the running host on
+// Linux, and on Windows, whose backend cannot enforce the confinement, runs
+// nothing; the page lists it with that one grant; remove stops it and leaves the
 // operator's directory byte-identical. Its row is DH-S-43-plugin-add, not a
 // guarded DH-E record.
 func TestSettingsPluginAddRunsOnlyTheApprovedCopy(t *testing.T) {
@@ -52,22 +54,12 @@ func TestSettingsPluginAddRunsOnlyTheApprovedCopy(t *testing.T) {
 		env := []string{"DSH_HOME=" + s.Home}
 		layer := writeLayer(t, s19NoOpen)
 		h := startDshOnTerminal(t, env, s.Bin, "--home", s.Home, "--layer", layer, "web", "--port", "0", "--no-open")
-		t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
+		var stopped sync.Once
+		stop := func() { stopped.Do(func() { _ = terminate(t, h); h.await(time.Minute) }) }
+		t.Cleanup(stop)
 		t.Cleanup(func() {
 			if t.Failed() {
 				t.Logf("host output:\n%s", h.output())
-				b, _ := os.ReadFile(layer)
-				t.Logf("layer %s:\n%s", layer, b)
-				_ = filepath.WalkDir(s.Home, func(p string, d os.DirEntry, err error) error {
-					if err == nil && !d.IsDir() {
-						b, _ := os.ReadFile(p)
-						if !strings.HasSuffix(p, ".yml") && !strings.HasSuffix(p, ".yaml") {
-							b = nil
-						}
-						t.Logf("%s:\n%s", p, b)
-					}
-					return nil
-				})
 			}
 		})
 		c := storageSignIn(t, t.Context(), storageLaunchLink(t, h, boot3Wait))
@@ -101,34 +93,36 @@ func TestSettingsPluginAddRunsOnlyTheApprovedCopy(t *testing.T) {
 			t.Errorf("(1) inspect copied the directory into the home: %v", err)
 		}
 
-		// (2) Add granting tools.offer at the inspected digest: the approved copy runs.
+		// (2) Add granting tools.offer at the inspected digest: on Linux the
+		// approved copy runs under the host. On Windows the backend cannot
+		// enforce the plugin's confinement, so without an accepted unenforced
+		// start (DH-E-EXT-1 (4), which this page does not offer) it never runs.
 		page = html("2", http.MethodPost, "/plugins", url.Values{"dir": {dir}, "digest": {m[1]}, "grant": {"tools.offer"}})
-		t.Logf("add answered:\n%s", page)
 		if !strings.Contains(page, `data-outcome="added"`) {
 			t.Fatalf("(2) the add did not answer added:\n%s", page)
 		}
-		var running map[int]string
-		for end := time.Now().Add(boot3Wait); len(running) == 0; time.Sleep(time.Second) {
-			if running = procs(); len(running) > 0 {
-				break
-			}
-			if time.Now().After(end) {
-				all, _ := extProcs("stub-plugin")
-				_, pg := c.send(http.MethodGet, "/settings?section=plugins", nil, "text/html")
-				crash, _ := os.ReadFile(filepath.Join(s.Home, "run", "crash.txt"))
-				lr := dshIn(t, s, time.Minute, env, "plugin", "list", "--profile", "web", "--json")
-				t.Logf("list: %s %s", lr.stdout, lr.stderr)
-				t.Logf("page: %s\ncrash: %s", regexp.MustCompile(`<section class="settings-card" id="plugin-stub".*?</p><p`).Find(pg), crash)
-				t.Fatalf("(2) no stub plugin process within %v (any stub: %v); layer:\n%s\nhost:\n%s", boot3Wait, all, boot3Layer(t, s.Home), h.output())
-			}
-		}
-		for pid, cmd := range running {
-			if strings.Contains(cmd, "uiset-src") {
-				t.Errorf("(2) process %d runs the operator's directory, not the approved copy: %s", pid, cmd)
-			}
+		if pl := boot3Layer(t, s.Home); !strings.Contains(pl, m[1]) || !strings.Contains(pl, "tools.offer") || strings.Contains(pl, "tools.call") {
+			t.Errorf("(2) the profile layer does not hold one entry with the digest and the one grant:\n%s", pl)
 		}
 		if _, err := os.Stat(filepath.Join(s.Home, "plugins", "stub")); err != nil {
 			t.Errorf("(2) no approved copy in the home: %v", err)
+		}
+		if runtime.GOOS == "windows" {
+			<-time.After(20 * time.Second)
+			if p := procs(); len(p) != 0 {
+				t.Errorf("(2) on Windows the plugin started though its confinement was not accepted unenforced: %v", p)
+			}
+		} else {
+			var running map[int]string
+			waitUntil(t, boot3Wait, "(2) the approved stub plugin running under the host", func() bool {
+				running = procs()
+				return len(running) > 0
+			})
+			for pid, cmd := range running {
+				if strings.Contains(cmd, "uiset-src") {
+					t.Errorf("(2) process %d runs the operator's directory, not the approved copy: %s", pid, cmd)
+				}
+			}
 		}
 
 		// (3) The page lists the plugin with the one grant.
@@ -150,6 +144,9 @@ func TestSettingsPluginAddRunsOnlyTheApprovedCopy(t *testing.T) {
 		if !pidAlive(t, h.pid()) {
 			t.Error("the host exited")
 		}
+		// Stopped here, before the scenario removes its home: Windows cannot
+		// delete the database the host still holds open.
+		stop()
 	})
 }
 

@@ -227,6 +227,18 @@ func TestProvidersAddKeyModelsRemove(t *testing.T) {
 	if b := keep(e.send(http.MethodPut, "/providers/work/key", map[string]string{"key": " ", "rev": info.Revision})); outcome(b) != "failed" {
 		t.Errorf("an empty key was not refused:\n%s", b)
 	}
+	// A pasted environment line is refused with an empty input; the stored key
+	// stays, shown only by its masked preview.
+	b = keep(e.send(http.MethodPut, "/providers/work/key", map[string]string{"key": "OPENAI_API_KEY=" + known + "-env", "rev": info.Revision}))
+	if outcome(b) != "failed" || !strings.Contains(b, "NAME=value") || strings.Contains(keyRE.FindString(b), "value=") || strings.Contains(b, known) {
+		t.Errorf("a NAME=value key was not refused with an empty input:\n%s", b)
+	}
+	if !strings.Contains(b, `<code id="provider-work-key-preview">`+info.Preview+`</code>`) {
+		t.Errorf("the row does not show the key's masked preview %q:\n%s", info.Preview, b)
+	}
+	if v, _, err := e.secrets.Resolve(ctx, ref); err != nil || v.Reveal() != known {
+		t.Errorf("a NAME=value key replaced the stored key: %v", err)
+	}
 	// A key write naming no revision is refused before any write: it cannot
 	// replace the stored key unseen.
 	for _, fields := range []map[string]string{{"key": known + "-3"}, {"key": known + "-3", "rev": " "}} {

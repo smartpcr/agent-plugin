@@ -14,11 +14,13 @@ The work is on branch `ws/harness-DSH-M4/phase-browser-ui-at-parity-stage-plugin
 which is not merged.
 
 DH-S-43 is **not** `built`, and `test/harness/acceptance-index.yaml` keeps it `open`. It is still missing:
-- the plugin page's source-changed banner and live status on an open page (DH-E-UISET-4 needs them);
-- web provider selection on the connections page;
-- a `dsh web` plus stub-plugin process proof of the add flow;
 - browser drivers for the four batch scenarios: no `//dsh:scenario` binding for them exists yet, so the batch
-  starts no scenario;
+  starts no scenario. DH-E-UISET-1 edits tool parallelism and DH-E-STORAGE-5 edits `maxInlineTokens`, and
+  neither field is live (`dsh:"live"`) in the tree, so those two need the owning areas to make them live or a
+  substituted live field; DH-E-UISET-3 waits on open question `m4-uiset3-key`; DH-E-UISET-4's page behaviour
+  now exists and its driver is next;
+- on Windows the browser add flow cannot accept an unenforced start (DH-E-EXT-1 (4)), so an added plugin does
+  not run there (the process scenario asserts exactly that);
 - the guarded run itself. By the operator's decision, the operator runs it on a machine with pinned Chrome
   (`DSH_BROWSER`) and a signed-in route (DH-E-UISET-4 needs `claude-session`) after the batch lands;
 - gate lane runs on the evidence commit;
@@ -30,9 +32,9 @@ H-16 and H-17 stay open: account linking and connectors have no control and no r
 
 | Step | Deliverable | State |
 | --- | --- | --- |
-| 43.5 | `internal/ui/settings/plugins.go`: section Plugins, routes `plugin.inspect` (`POST /plugins/inspect`) and `plugin.add` (`POST /plugins`), both the owner's; the requested capabilities are listed unticked; the add re-inspects and refuses a changed digest or an unrequested grant; nothing runs before approval. Each installed plugin can be reviewed again (re-inspects its recorded directory; `plugin.grant`, `POST /plugins/{plugin}/grant`, digest-bound), restarted (`plugin.restart`) and removed (`plugin.remove`, keeps the approved copy and the operator's directory), all the owner's; a ticked `credential.use` takes a `secret://` reference, and an unmapped, malformed or ungranted mapping is refused with nothing written | built; open: source-change banner, live status |
-| 43.6 | `internal/ui/settings/connections.go`: MCP server health and each web provider's availability, read-only; no account-linking or connector control or route (`settings-routes.golden`) | built; open: provider selection |
-| 43.7 | `internal/ui/settings/permissions.go`: section Permissions. The new-session preset is the live setting `permission.presets` `config.defaultPreset` (now `dsh:"live"`), edited through route `permission.default` (`PUT /settings/permissions`, the owner's, through the settings form with its revision), which redraws only the default card at the new revision so the next save from the same page succeeds and session drafts stay; it offers every preset but `auto`; the config check still refuses `auto`, `custom` and unknown names. Each running session has a switch over every preset (route `permission.set`, `POST /settings/permissions/{sid}`, the owner's, attributed to channel `ui`), which ends that session's grants and leaves the default. A session whose preset cannot be read stays listed with the error. Shipped presets show catalogue text in both languages; an operator preset shows its own text verbatim | built |
+| 43.5 | `internal/ui/settings/plugins.go`: section Plugins, routes `plugin.inspect` (`POST /plugins/inspect`) and `plugin.add` (`POST /plugins`), both the owner's; the requested capabilities are listed unticked; the add re-inspects and refuses a changed digest or an unrequested grant; nothing runs before approval. Each installed plugin can be reviewed again (re-inspects its recorded directory; `plugin.grant`, `POST /plugins/{plugin}/grant`, digest-bound), restarted (`plugin.restart`) and removed (`plugin.remove`, keeps the approved copy and the operator's directory), all the owner's; a ticked `credential.use` takes a `secret://` reference, and an unmapped, malformed or ungranted mapping is refused with nothing written Each card shows the last exit and the automatic restart count, and a banner when the recorded directory's bytes no longer match the approved digest (the approved copy keeps running). The open page follows status, exits, restarts and source changes through topic `settings.plugins` (polled every second) | built |
+| 43.6 | `internal/ui/settings/connections.go`: MCP server health and each web provider's availability with its reason; the owner picks the search and fetch provider (or automatic) among the registered ones through route `web.provider` (`PUT /settings/connections`), which writes `web.service`'s live `searchProvider`/`fetchProvider` at the page's revision; the registry takes the change in place (`Reconfigure`). No account-linking or connector control or route (`settings-routes.golden`) | built |
+| 43.7 | `internal/ui/settings/permissions.go`: section Permissions. The new-session preset is the live setting `permission.presets` `config.defaultPreset` (now `dsh:"live"`), edited through route `permission.default` (`PUT /settings/permissions`, the owner's, through the settings form with its revision), which redraws only the default card at the new revision so the next save from the same page succeeds and session drafts stay; it offers every preset but `auto`; the config check still refuses `auto`, `custom` and unknown names. Each running session has a switch over every preset (route `permission.set`, `POST /settings/permissions/{sid}`, the owner's, attributed to channel `ui`), which ends that session's grants and leaves the default. Every browser write of a setting (this route, `web.provider` and the generic `/api/settings/{layer}`) is audited as one warning line: who, channel, entry, path, before, after (a secret as `(secret)`) and outcome (`storage/settings/audit.go`). A session whose preset cannot be read stays listed with the error. Shipped presets show catalogue text in both languages; an operator preset shows its own text verbatim | built |
 | 43.8 | `internal/ui/settings/skills.go`: section Skills. For each running session, the skills its folder resolves to through `context/skill`, each with class and provider; then shadowed (by which class), disabled and refused definitions; then each source's state | built (read-only; a per-skill switch is open) |
 | 43.9 | batch `43.9` in `tools/harness-gate/guarded/batch.go` (`TestBatchOfDHS43`), Windows lane, "scratch homes, pinned Chrome and a signed-in route" | partly built: registration only; drivers and run open |
 
@@ -46,13 +48,19 @@ H-16 and H-17 stay open: account linking and connectors have no control and no r
 | Race run of the touched packages | `go -C src/harness test -race ./internal/ui/settings/ ./internal/ui/msg/ ./internal/human/permission/ ./internal/boot/plugins/ ./internal/storage/settings/` | passed |
 | Skills per session with source and why unusable | `go -C src/harness test ./internal/ui/settings/ -run TestSkills` | passed |
 | Catalogue keys, permission config, settings form, skill registry | `go -C src/harness test ./internal/ui/msg/ ./internal/human/permission/ ./internal/storage/settings/ ./internal/context/skill/ ./internal/host/routes/settings/` | passed |
+| Provider choice saved, back to automatic, unregistered provider, wrong kind and stale revision refused, audited, guest 403; registry reconfigured in place; INV-14 limited to linking/connector controls | `go -C src/harness test ./internal/ui/settings/ ./internal/connect/web/ -run 'Provider\|Reconfigure\|NoAccountLinking'` | passed |
+| Source-changed banner, exit and restart reach the open page's stream; no redraw while nothing moves | `go -C src/harness test ./internal/ui/settings/ -run TestSourceChangeAndStatusReachTheOpenPage` | passed |
+| Settings writes audited (generic route), secrets never named | `go -C src/harness test ./internal/host/routes/settings/ -run 'Audit'` | passed |
+| Race run of this iteration's packages | `go -C src/harness test -race ./internal/ui/settings/ ./internal/ui/msg/ ./internal/connect/web/ ./internal/host/routes/settings/ ./internal/storage/settings/` | passed |
+| Built `dsh web` plus stub plugin: inspect runs nothing, the add runs only the approved copy (Linux) or nothing (Windows, no accepted unenforced start), remove stops it and leaves the directory byte-identical | `DSH_BIN=<built dsh> go -C src/harness test -tags scenario ./internal/testkit/scenarios/ -run TestSettingsPluginAddRunsOnlyTheApprovedCopy` | passed on Windows 11 and on WSL Ubuntu 24.04 |
 | Batch registration | `GOWORK=off go -C tools/harness-gate test ./guarded/ -run '^TestBatchOfDHS4'` | passed |
 
 Failures that also occur on HEAD (checked on a `git archive HEAD` export), so they say nothing about this stage:
 `boot` `TestFiveProfilesRunAsProcessesAndExitCleanly/sdk`, `boot/builtin` `TestReleaseStorage6Seed`, `boot/catalog`
 `TestSourceRules`, `boot/launch` `TestEnvPrecedence` and `TestSystemProxyFrozenAsLaunchSource`, `boot/profile`
 `TestBuiltinProfilesCompose`, `guarded` `TestBatchACLRoots`, `ui/product` `TestCompositionEqualsInventory` (route
-`files.read` collides with `preview.files`).
+`files.read` collides with `preview.files`). Also failing with no dependency on this stage's packages: `ui/feedbackui` (two rating tests), `ui/interaction`
+`TestLiveAnswerAndDenialRedrawFromTheFold`, `ui/term` `TestTerminalTab`, `host/diag` `TestGoWithoutAnAppExitsFatal`.
 
 ## Scenarios
 
@@ -60,5 +68,6 @@ Failures that also occur on HEAD (checked on a `git archive HEAD` export), so th
 | --- | --- | --- |
 | DH-E-UISET-1 (a live setting from two browsers and a second process) | operator, pinned Chrome | not run; no driver |
 | DH-E-STORAGE-5 | operator, pinned Chrome | not run; no driver |
-| DH-E-UISET-4 (plugin add, approve, change) | operator, pinned Chrome, signed-in route | not run; no driver; source-change banner and live status open |
+| DH-E-UISET-4 (plugin add, approve, change) | operator, pinned Chrome, signed-in route | not run; no driver |
+| DH-S-43-plugin-add (process proof of the add flow) | scenario build, both lanes | passed |
 | DH-E-UISET-3 | operator, pinned Chrome | not run; no driver |

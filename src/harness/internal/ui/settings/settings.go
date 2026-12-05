@@ -186,7 +186,10 @@ type liveData struct {
 	// ResetHeaders carry the form token as well, a DELETE having no body.
 	ResetHeaders string
 	Off, Pending bool
-	Entries      []liveEntry
+	// Issues are why the draft on disk is not applied, each naming its file,
+	// line and column.
+	Issues  []string
+	Entries []liveEntry
 }
 
 var views = template.Must(ui.Template("settings").Parse(
@@ -202,6 +205,7 @@ var views = template.Must(ui.Template("settings").Parse(
 		`{{define "settings.live"}}<div class="settings-live" id="{{.ID}}" hx-swap-oob="true"{{if .Version}} data-version="{{.Version}}"{{end}}{{if .Pending}} data-pending="true"{{end}}>` +
 		`{{if .Off}}<p class="settings-none">{{t "settings.live.off"}}</p>{{else}}` +
 		`{{if .Pending}}<p class="settings-pending" role="status">{{t "settings.live.pending"}}</p>{{end}}` +
+		`{{range .Issues}}<p class="settings-issue" role="alert"><code>{{.}}</code></p>{{end}}` +
 		`{{range .Entries}}<section class="settings-card" data-entry="{{.ID}}" aria-labelledby="live-{{.ID}}-title"><h2 id="live-{{.ID}}-title">{{.ID}} <small>{{.Name}}</small></h2>` +
 		`{{if .Link}}<p class="settings-note"><a id="live-{{.ID}}-link" href="{{.Link}}">{{t "settings.live.sharing"}}</a></p>{{else}}` +
 		`{{range .Fields}}<form class="settings-field" id="{{.Elem}}" hx-put="{{$.Action}}" hx-headers="{{$.Headers}}" hx-swap="none" data-path="{{.Path}}" data-layer="{{.Layer}}" data-control="{{.Control}}">` +
@@ -267,6 +271,9 @@ func cards(env ui.Req, layer string, f *form.Form) liveData {
 	h, _ := json.Marshal(map[string]string{"If-Match": f.Revision})
 	rh, _ := json.Marshal(map[string]string{"If-Match": f.Revision, web.HeaderToken: env.FormToken})
 	d.Version, d.Headers, d.ResetHeaders, d.Pending = f.Revision, string(h), string(rh), f.Pending
+	for _, i := range f.Issues {
+		d.Issues = append(d.Issues, i.Error())
+	}
 	for _, e := range f.Entries {
 		le := liveEntry{ID: e.ID, Name: e.Name}
 		if e.Name == sharing.Name {
@@ -550,7 +557,7 @@ func model(ctx context.Context, rq ui.Req, d Deps, section string) (page, error)
 		return page{}, err
 	}
 	p := page{Section: section, Body: body}
-	if section == Live || section == Sharing {
+	if section == Live || section == Sharing || section == Plugins {
 		p.Watch = Href(section) + "&watch=1"
 	}
 	for _, s := range Sections {
@@ -605,6 +612,8 @@ func Route(d Deps) web.Route {
 				_ = rq.Tab().Watch(settingroutes.Topic, settingroutes.Layer)
 			case Sharing:
 				_ = rq.Tab().Watch(SharingTopic, SharingKey)
+			case Plugins:
+				_ = rq.Tab().Watch(PluginsTopic, PluginsKey)
 			}
 			if u.Query().Get("watch") != "" {
 				return web.NoContent()

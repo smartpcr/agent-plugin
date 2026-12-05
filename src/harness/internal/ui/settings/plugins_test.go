@@ -9,13 +9,19 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -412,4 +418,108 @@ func renderedForm(t *testing.T, h, id string) (string, url.Values) {
 	}
 	t.Fatalf("no form %s in:\n%s", id, h)
 	return "", nil
+}
+
+// statusManager is a manager whose listing reports hello as the plugin host
+// does, with the status, exit and restarts the test sets.
+type statusManager struct {
+	settings.PluginManager
+	mu   *sync.Mutex
+	desc *plugin.Descriptor
+}
+
+func (m statusManager) List(ctx context.Context) ([]plugins.Info, error) {
+	list, err := m.PluginManager.List(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range list {
+		if list[i].ID == "plugins:hello" {
+			d := *m.desc
+			list[i].Plugin = &d
+		}
+	}
+	return list, err
+}
+
+// watching is a subscription to the plugins topic whose region redraws arrive
+// on drawn.
+type watching struct {
+	ctx   context.Context
+	drawn chan string
+}
+
+func (w watching) Context() context.Context   { return w.ctx }
+func (watching) Principal() access.Principal  { return access.OwnerPrincipal() }
+func (watching) Env() ui.Req                  { return ui.Req{Lang: "en", FormToken: "form-owner"} }
+func (watching) Key() string                  { return settings.PluginsKey }
+func (watching) Session() session.ID          { return "" }
+func (watching) Delivered() (event.Seq, bool) { return 0, false }
+func (watching) Notify(stream.Event)          {}
+func (w watching) Replace(region string, render func() (ui.SafeHTML, error)) {
+	h, err := render()
+	if region != "#"+settings.PluginsRegion || err != nil {
+		h = ui.SafeHTML{}
+	}
+	w.drawn <- h.String()
+}
+
+// TestSourceChangeAndStatusReachTheOpenPage is DH-E-UISET-4's "a file in the
+// directory changes: the source-changed banner appears and the old copy keeps
+// running" and "the exit and restart are shown", on the page's own stream: the
+// open section is redrawn when the recorded directory's bytes move (the
+// record is untouched) and when the plugin exits and restarts, and not while
+// nothing moves.
+func TestSourceChangeAndStatusReachTheOpenPage(t *testing.T) {
+	e := newPluginEnv(t)
+	e.added(t, url.Values{"grant": {"tools.offer"}})
+	var mu sync.Mutex
+	desc := &plugin.Descriptor{ID: "hello", Version: "1.0.0", Status: plugin.Status{State: plugin.StateRunning}, Pid: 4242}
+	inner := e.d.Plugins
+	d := settings.Deps{Plugins: func() (settings.PluginManager, bool) {
+		m, ok := inner()
+		return statusManager{m, &mu, desc}, ok
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := watching{ctx: ctx, drawn: make(chan string, 8)}
+	if err := settings.PluginsSource(d).Open(w); err != nil {
+		t.Fatal(err)
+	}
+	next := func(step string) string {
+		t.Helper()
+		select {
+		case h := <-w.drawn:
+			return h
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the open section was not redrawn", step)
+			return ""
+		}
+	}
+	if h := next("open"); !strings.Contains(h, `data-state="running"`) || strings.Contains(h, `id="plugin-hello-changed"`) || strings.Contains(h, `id="plugin-hello-exit"`) {
+		t.Fatalf("first draw:\n%s", h)
+	}
+	select {
+	case h := <-w.drawn:
+		t.Fatalf("redrawn while nothing moved:\n%s", h)
+	case <-time.After(2500 * time.Millisecond):
+	}
+
+	record := e.layerText(t)
+	writePlugin(t, e.src, strings.Replace(helloManifest, `"1.0.0"`, `"1.0.1"`, 1))
+	if h := next("source changed"); !strings.Contains(h, `id="plugin-hello-changed"`) || !strings.Contains(h, `data-state="running"`) {
+		t.Fatalf("after the directory changed:\n%s", h)
+	}
+	if e.layerText(t) != record {
+		t.Fatal("a changed directory touched the approved record")
+	}
+
+	mu.Lock()
+	desc.Status, desc.LastExit, desc.Restarts, desc.Pid = plugin.Status{State: plugin.StateRestarting, Attempt: 1}, "exit status 9", 1, 0
+	mu.Unlock()
+	h := next("exited")
+	if !strings.Contains(h, `data-state="restarting (attempt 1, next in 0s)"`) || !strings.Contains(h, `id="plugin-hello-exit"`) ||
+		!strings.Contains(h, "exit status 9") || !strings.Contains(h, "1 automatic restarts") {
+		t.Fatalf("after the exit:\n%s", h)
+	}
+	cancel()
 }

@@ -32,7 +32,9 @@ type formData struct {
 	ID      string
 	Version string
 	Pending bool
-	Fields  []fieldData
+	// Issues redraw an open form when the draft on disk fails differently.
+	Issues []string
+	Fields []fieldData
 }
 
 type fieldData struct {
@@ -149,6 +151,9 @@ func (l *Live) model(layer string) (formData, *form.Form, bool) {
 		return formData{}, nil, false
 	}
 	d := formData{ID: FormRegion(layer), Version: desc.Revision, Pending: desc.Pending, Fields: []fieldData{}}
+	for _, i := range desc.Issues {
+		d.Issues = append(d.Issues, i.Error())
+	}
 	for _, e := range desc.Entries {
 		for _, fd := range e.Fields {
 			d.Fields = append(d.Fields, fieldData{Entry: e.ID, Path: fd.Path, Value: compact(fd.Value), Layer: fd.Layer, Secret: fd.Secret, Computed: fd.Computed})

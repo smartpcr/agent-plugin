@@ -835,6 +835,7 @@ const (
 	SettingsProvidersStale       Key = "settings.providers.stale"
 	SettingsProvidersNeedConsent Key = "settings.providers.needs-consent"
 	SettingsProvidersKeyEmpty    Key = "settings.providers.key.empty"
+	SettingsProvidersKeyEnv      Key = "settings.providers.key.assignment"
 )
 
 // The settings page's plugins section (step 43.5, DH-D-UISET-6): the installed
@@ -893,6 +894,11 @@ const (
 	SettingsConnectionsWebAuto   Key = "settings.connections.web.auto"
 	SettingsConnectionsWebNone   Key = "settings.connections.web.none"
 	SettingsConnectionsHeld      Key = "settings.connections.held"
+	SettingsConnectionsWebProv   Key = "settings.connections.web.provider"
+	SettingsConnectionsWebAutoC  Key = "settings.connections.web.automatic"
+	SettingsConnectionsWebSave   Key = "settings.connections.web.save"
+	SettingsConnectionsWebSaved  Key = "settings.connections.web.saved"
+	SettingsConnectionsWebFailed Key = "settings.connections.web.failed"
 )
 
 // The permissions section (DH-D-UISET-8) and the skills section (DH-D-UISET-9).
@@ -929,16 +935,23 @@ const (
 // The label and help of each shipped live field, keyed
 // "settings.field.<component>.<path>" and its ".help" (DH-T-UISET-2).
 const (
-	SettingsFieldPersonaPrefix     Key = "settings.field.tools.prompt.config.personaPrefix"
-	SettingsFieldPersonaPrefixHelp Key = "settings.field.tools.prompt.config.personaPrefix.help"
-	SettingsFieldPersonaSuffix     Key = "settings.field.tools.prompt.config.personaSuffix"
-	SettingsFieldPersonaSuffixHelp Key = "settings.field.tools.prompt.config.personaSuffix.help"
-	SettingsFieldSharingOff        Key = "settings.field.host.sharing.config.off"
-	SettingsFieldSharingOffHelp    Key = "settings.field.host.sharing.config.off.help"
-	SettingsFieldSharingKinds      Key = "settings.field.host.sharing.config.kinds"
-	SettingsFieldSharingKindsHelp  Key = "settings.field.host.sharing.config.kinds.help"
-	SettingsFieldDefaultPreset     Key = "settings.field.permission.presets.config.defaultPreset"
-	SettingsFieldDefaultPresetHelp Key = "settings.field.permission.presets.config.defaultPreset.help"
+	SettingsFieldPersonaPrefix      Key = "settings.field.tools.prompt.config.personaPrefix"
+	SettingsFieldPersonaPrefixHelp  Key = "settings.field.tools.prompt.config.personaPrefix.help"
+	SettingsFieldPersonaSuffix      Key = "settings.field.tools.prompt.config.personaSuffix"
+	SettingsFieldPersonaSuffixHelp  Key = "settings.field.tools.prompt.config.personaSuffix.help"
+	SettingsFieldSharingOff         Key = "settings.field.host.sharing.config.off"
+	SettingsFieldSharingOffHelp     Key = "settings.field.host.sharing.config.off.help"
+	SettingsFieldSharingKinds       Key = "settings.field.host.sharing.config.kinds"
+	SettingsFieldSharingKindsHelp   Key = "settings.field.host.sharing.config.kinds.help"
+	SettingsFieldDefaultPreset      Key = "settings.field.permission.presets.config.defaultPreset"
+	SettingsFieldDefaultPresetHelp  Key = "settings.field.permission.presets.config.defaultPreset.help"
+	SettingsPluginsSourceChanged    Key = "settings.plugins.source-changed"
+	SettingsPluginsExit             Key = "settings.plugins.exit"
+	SettingsPluginsRestarts         Key = "settings.plugins.restarts"
+	SettingsFieldSearchProvider     Key = "settings.field.web.service.config.searchProvider"
+	SettingsFieldSearchProviderHelp Key = "settings.field.web.service.config.searchProvider.help"
+	SettingsFieldFetchProvider      Key = "settings.field.web.service.config.fetchProvider"
+	SettingsFieldFetchProviderHelp  Key = "settings.field.web.service.config.fetchProvider.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -1111,7 +1124,7 @@ var keys = []Key{
 	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
 	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
 	SettingsFieldDefaultPreset, SettingsFieldDefaultPresetHelp,
-	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty,
+	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty, SettingsProvidersKeyEnv,
 	SettingsPlugins, SettingsPluginsOff, SettingsPluginsNone, SettingsPluginsState, SettingsPluginsStopped, SettingsPluginsOffLaunch,
 	SettingsPluginsDisabled, SettingsPluginsGranted, SettingsPluginsGrantedNone, SettingsPluginsProtected, SettingsPluginsAdd,
 	SettingsPluginsDir, SettingsPluginsDirHelp, SettingsPluginsInspect, SettingsPluginsProtocol, SettingsPluginsCommand,
@@ -1121,6 +1134,9 @@ var keys = []Key{
 	SettingsConnections, SettingsConnectionsMCP, SettingsConnectionsMCPOff, SettingsConnectionsMCPNone, SettingsConnectionsMCPTools,
 	SettingsConnectionsMCPUnlist, SettingsConnectionsWeb, SettingsConnectionsWebOff, SettingsConnectionsWebSearch,
 	SettingsConnectionsWebFetch, SettingsConnectionsWebAuto, SettingsConnectionsWebNone, SettingsConnectionsHeld,
+	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
+	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
+	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
 	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
 	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
 	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,
