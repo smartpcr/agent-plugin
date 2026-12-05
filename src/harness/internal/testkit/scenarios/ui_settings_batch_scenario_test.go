@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -98,7 +99,8 @@ func uisetAwait(t *testing.T, b *browser.Browser, within time.Duration, what, co
 		last = err
 		return err == nil && ok
 	}) {
-		t.Fatalf("%s: %s did not hold within %s (last error: %v)", what, cond, within, last)
+		page, _ := browser.Eval[string](b, `(document.querySelector('main') || document.body).innerHTML.slice(0, 6000)`)
+		t.Fatalf("%s: %s did not hold within %s (last error: %v); the page:\n%s", what, cond, within, last, page)
 	}
 }
 
@@ -147,6 +149,8 @@ func uisetType(t *testing.T, b *browser.Browser, path, value string) {
 // of the request it sent (0 when none was answered within 30s).
 func uisetSubmit(t *testing.T, b *browser.Browser, sel, method string) int64 {
 	t.Helper()
+	// A form htmx has not processed yet (just swapped in) would submit natively.
+	uisetAwait(t, b, 10*time.Second, "the form "+sel+" is wired", `(f => f && (!f.matches('[hx-post],[hx-put],[hx-delete]') || f['htmx-internal-data']))(document.querySelector(`+jsString(sel)+`))`)
 	from := len(b.Evidence().Requests)
 	if !uisetEval[bool](t, b, `(() => { const f = document.querySelector(`+jsString(sel)+`); if (!f) return false; f.requestSubmit(); return true })()`) {
 		t.Fatalf("the page has no form %s", sel)
@@ -196,7 +200,7 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	env := []string{"DSH_HOME=" + s.Home}
 	layers := []string{writeLayer(t, s19NoOpen)}
 	if overlay {
-		layers = append(layers, writeLayer(t, "- id: tools.prompt\n  merge:\n    config:\n      personaPrefix: from-the-overlay\n"))
+		layers = append(layers, writeLayer(t, "- id: tools.prompt\n  merge:\n    personaPrefix: from-the-overlay\n"))
 	}
 	a := uisetWeb(t, s.Home, env, s.Bin, layers...)
 	bh := uisetWeb(t, s.Home, env, s.Bin, layers...)
@@ -209,10 +213,25 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 		t.Fatalf("the General section names no settings file:\n%s", c1.html(t))
 	}
 	file := m[1]
+	// The permission table is optional: a hand edit of the settings file puts
+	// it in the tree so its live default is on the page.
+	seed := "- insert:\n    - id: permissions\n      name: permission.presets\n      config:\n        defaultPreset: workspace-write\n"
+	if old, err := os.ReadFile(file); err == nil && strings.TrimSpace(string(old)) != "[]" {
+		seed = string(old) + seed
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	b1 := c1.active(t)
 	uisetGo(t, b1, o1, "live")
 	o2 := uisetPage(t, c2, bh.link, "live")
 	b2 := c2.active(t)
+	for _, b := range []*browser.Browser{b1, b2} {
+		uisetAwait(t, b, 15*time.Second, "the hand-inserted permission table is live", uisetControl(uisetPreset))
+	}
 
 	// (1) A save applies without a restart and reaches B within its poll.
 	uisetType(t, b1, uisetSuffix, "uiset-first")
@@ -388,7 +407,8 @@ func TestProviderKeyNeverLeavesTheStore(t *testing.T) {
 	scenario.Run(t, "DH-E-UISET-3", scenario.Needs{Bin: true, Deadline: 20 * time.Minute}, func(s *scenario.S) {
 		key := fmt.Sprintf("sk-uiset3-canary-%d", time.Now().UnixNano())
 		stand, authorized := uisetStandIn(t, key)
-		host := uisetWeb(t, s.Home, []string{"DSH_HOME=" + s.Home}, s.Bin, writeLayer(t, s19NoOpen))
+		host := uisetWeb(t, s.Home, []string{"DSH_HOME=" + s.Home}, s.Bin, writeLayer(t, s19NoOpen+"- id: dirbrowse.local\n  merge:\n    roots: ["+strconv.Quote(s.Workspace)+"]\n"))
+		defer host.stop()
 		c := newChromium(t)
 		origin := uisetPage(t, c, host.link, "sharing")
 		b := c.active(t)
@@ -433,9 +453,33 @@ func TestProviderKeyNeverLeavesTheStore(t *testing.T) {
 		setKey("OPENAI_API_KEY=" + key)
 		uisetAwait(t, b, 15*time.Second, "(2) the refusal", `document.querySelector('#providers-outcome[role=alert]') && document.querySelector('#provider-work-key').value === ''`)
 
-		// (3) A turn on the route runs through the stored key.
+		// (3) A turn on the route runs through the stored key. [binding] The
+		// conversation's route is a hand edit of the settings file: the page
+		// refuses a provider id another entry's route names, so it is pointed
+		// at the route only once the page has added it, and back before removal.
+		visit("general")
+		m := uisetLayerPath.FindStringSubmatch(c.html(t))
+		if m == nil {
+			t.Fatal("the General section names no settings file")
+		}
+		file := m[1]
+		conv := "- id: host.conversation\n  merge:\n    route: work\n    models: [m-1]\n"
+		if err := os.WriteFile(file, []byte(uisetRead(t, file)+conv), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		capture()
-		sid := c.newSessionOn(t, origin, s.Workspace, "work", "m-1")
+		if err := b.Navigate(origin + "/"); err != nil {
+			t.Fatal(err)
+		}
+		ws := uisetWorkspace(t, c, s.Workspace)
+		var sid, last string
+		if !uisetPoll(t, 30*time.Second, func() bool {
+			sid, last = uisetTrySession(t, c, ws, "work", "m-1")
+			return sid != ""
+		}) {
+			t.Fatalf("(3) no session on route work: %s", last)
+		}
+		c.openSession(t, origin, sid)
 		c.prompt(t, "uiset3 hello")
 		uisetAwait(t, c.active(t), 2*time.Minute, "(3) the turn's answer", `document.body.innerText.includes('uiset3 done')`)
 		if authorized() == 0 {
@@ -444,6 +488,9 @@ func TestProviderKeyNeverLeavesTheStore(t *testing.T) {
 		_ = sid
 
 		// (4) Remove the route with its key.
+		if err := os.WriteFile(file, []byte(strings.Replace(uisetRead(t, file), conv, "", 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		visit("providers")
 		uisetEval[bool](t, b, `(() => { document.querySelector('#provider-work-delete-key').checked = true; return true })()`)
 		uisetSubmit(t, b, "#provider-work-remove-form", http.MethodDelete)
@@ -506,9 +553,14 @@ func TestPluginManagedFromTheSettingsPage(t *testing.T) {
 		env := []string{"DSH_HOME=" + s.Home, "HTTPS_PROXY=" + recorder.URL, "HTTP_PROXY=" + recorder.URL, "NO_PROXY=127.0.0.1,localhost"}
 		route := layerInput(t, "DSH_SCENARIO_UISET4_LAYER", "a layer naming the signed-in route", map[string]string{"workspace": s.Workspace})
 		host := uisetWeb(t, s.Home, env, s.Bin, writeLayer(t, s19NoOpen), writeLayer(t, route))
+		defer host.stop()
 		c := newChromium(t)
 		origin := uisetPage(t, c, host.link, "plugins")
 		b := c.active(t)
+		// Remove asks through hx-confirm; every document of the tab accepts it.
+		if err := b.BeforeEachDocument(`window.confirm = () => true; window.__ev = []; (() => { const a = EventSource.prototype.addEventListener; EventSource.prototype.addEventListener = function (n, f, ...r) { return a.call(this, n, (e) => { window.__ev.push(n + " " + Date.now() + " " + String(e.data).slice(0, 400)); return f(e) }, ...r) } })()`); err != nil {
+			t.Fatal(err)
+		}
 		uisetEval[bool](t, b, `(() => { window.confirm = () => true; return true })()`)
 
 		// (1) Inspect: both requests shown unticked, no process.
@@ -551,6 +603,7 @@ func TestPluginManagedFromTheSettingsPage(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "greeting.txt"), []byte("changed "+version), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("DEBUG messages: %d", len(b.Evidence().Messages)); for _, mm := range b.Evidence().Messages { t.Logf("DEBUG msg %.300v", mm) }; nb := len(b.Evidence().Messages); hold(t, 8*time.Second); t.Logf("DEBUG before %d after %v", nb, b.Evidence().Messages[nb:])
 		uisetAwait(t, b, 30*time.Second, "(3) the source-changed banner", `document.querySelector('#plugin-stub-changed')`)
 		if runs && !maps.Equal(procs(), first) {
 			t.Errorf("(3) the running copy changed with its source: %v, was %v", procs(), first)
@@ -602,4 +655,38 @@ func killPid(pid int) error {
 		return err
 	}
 	return p.Kill()
+}
+
+// uisetWorkspace adds dir as a workspace from the signed-in page; its id.
+func uisetWorkspace(t *testing.T, c *chromium, dir string) string {
+	t.Helper()
+	ws := uisetEval[string](t, c.active(t), `(async (dir) => {
+  const h = { 'X-DSH-Token': `+chromiumToken+`, 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' };
+  const r = await fetch('/workspaces', { method: 'POST', headers: h, body: 'path=' + encodeURIComponent(dir) });
+  const text = await r.text();
+  try { const w = JSON.parse(text); if (w.id) return w.id; } catch (e) {}
+  return 'refused: ' + r.status + ' ' + text;
+})(`+jsString(dir)+`)`)
+	if ws == "" || strings.HasPrefix(ws, "refused: ") {
+		t.Fatalf("adding workspace %s: %s", dir, ws)
+	}
+	return ws
+}
+
+// uisetTrySession starts a session in workspace ws on route and model from the
+// signed-in page, returning its id, or "" and the host's answer.
+func uisetTrySession(t *testing.T, c *chromium, ws, route, model string) (string, string) {
+	t.Helper()
+	sid := uisetEval[string](t, c.active(t), fmt.Sprintf(`(async (ws, route, model) => {
+  const h = { 'X-DSH-Token': `+chromiumToken+`, 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' };
+  const r = await fetch('/sessions', { method: 'POST', headers: h,
+    body: 'workspace=' + encodeURIComponent(ws) + '&route=' + encodeURIComponent(route) + '&model=' + encodeURIComponent(model) + '&requestId=uiset3-' + Date.now() });
+  const text = await r.text();
+  try { const s = JSON.parse(text); if (s.session) return s.session; } catch (e) {}
+  return 'refused: ' + r.status + ' ' + text;
+})(%s, %s, %s)`, jsString(ws), jsString(route), jsString(model)))
+	if sid == "" || strings.HasPrefix(sid, "refused: ") {
+		return "", sid
+	}
+	return sid, ""
 }
