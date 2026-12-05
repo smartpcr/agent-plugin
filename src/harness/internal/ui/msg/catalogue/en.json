@@ -439,5 +439,22 @@
   "term.ended": "The terminal has ended.",
   "term.control": "Take control",
   "term.viewer": "Viewing: another page has control.",
-  "term.agent": "Agent terminal (read-only)"
+  "term.agent": "Agent terminal (read-only)",
+  "work.run.title": "Workflow",
+  "work.run.state.starting": "Starting",
+  "work.run.state.running": "Running",
+  "work.run.state.stopping": "Stopping",
+  "work.run.stop.completed": "Completed",
+  "work.run.stop.failed": "Failed",
+  "work.run.stop.cancelled": "Cancelled",
+  "work.run.stop.timeout": "Timed out",
+  "work.run.stop.interrupted": "Interrupted: the host ended during the run",
+  "work.run.members": "Members",
+  "work.run.phase.none": "Without a phase",
+  "work.run.member.running": "Running",
+  "work.run.member.completed": "Completed",
+  "work.run.member.failed": "Failed",
+  "work.run.member.cancelled": "Cancelled",
+  "work.run.member.unknown": "Outcome unknown",
+  "work.run.cleanup-incomplete": "Cleanup incomplete: %d item(s) may be left"
 }

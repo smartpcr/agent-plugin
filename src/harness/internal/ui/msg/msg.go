@@ -398,6 +398,29 @@ const (
 	TermAgent        Key = "term.agent"
 )
 
+// The workflow-run node (ui/work/run, DH-D-UIWORK-6): its label, the state of
+// a run in flight, each stop reason, each member outcome, the group of members
+// without a phase and the incomplete-cleanup note (taking the survivor count).
+const (
+	WorkRunTitle             Key = "work.run.title"
+	WorkRunStarting          Key = "work.run.state.starting"
+	WorkRunRunning           Key = "work.run.state.running"
+	WorkRunStopping          Key = "work.run.state.stopping"
+	WorkRunCompleted         Key = "work.run.stop.completed"
+	WorkRunFailed            Key = "work.run.stop.failed"
+	WorkRunCancelled         Key = "work.run.stop.cancelled"
+	WorkRunTimeout           Key = "work.run.stop.timeout"
+	WorkRunInterrupted       Key = "work.run.stop.interrupted"
+	WorkRunMembers           Key = "work.run.members"
+	WorkRunNoPhase           Key = "work.run.phase.none"
+	WorkRunMemberRunning     Key = "work.run.member.running"
+	WorkRunMemberCompleted   Key = "work.run.member.completed"
+	WorkRunMemberFailed      Key = "work.run.member.failed"
+	WorkRunMemberCancelled   Key = "work.run.member.cancelled"
+	WorkRunMemberUnknown     Key = "work.run.member.unknown"
+	WorkRunCleanupIncomplete Key = "work.run.cleanup-incomplete"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -678,6 +701,9 @@ var keys = []Key{
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
+	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,
+	WorkRunTimeout, WorkRunInterrupted, WorkRunMembers, WorkRunNoPhase, WorkRunMemberRunning, WorkRunMemberCompleted,
+	WorkRunMemberFailed, WorkRunMemberCancelled, WorkRunMemberUnknown, WorkRunCleanupIncomplete,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

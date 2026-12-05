@@ -442,5 +442,22 @@
   "term.ended": "终端已结束。",
   "term.control": "接管控制",
   "term.viewer": "仅查看：另一个页面正在控制。",
-  "term.agent": "智能体终端（只读）"
+  "term.agent": "智能体终端（只读）",
+  "work.run.title": "工作流",
+  "work.run.state.starting": "正在启动",
+  "work.run.state.running": "运行中",
+  "work.run.state.stopping": "正在停止",
+  "work.run.stop.completed": "已完成",
+  "work.run.stop.failed": "失败",
+  "work.run.stop.cancelled": "已取消",
+  "work.run.stop.timeout": "已超时",
+  "work.run.stop.interrupted": "已中断：运行期间宿主已结束",
+  "work.run.members": "成员",
+  "work.run.phase.none": "无阶段",
+  "work.run.member.running": "运行中",
+  "work.run.member.completed": "已完成",
+  "work.run.member.failed": "失败",
+  "work.run.member.cancelled": "已取消",
+  "work.run.member.unknown": "结果未知",
+  "work.run.cleanup-incomplete": "清理未完成：可能遗留 %d 项"
 }
