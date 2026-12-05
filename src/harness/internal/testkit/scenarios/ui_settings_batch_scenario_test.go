@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -19,9 +20,12 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport profile.UserLayerPath places the probe bundle (uisetProbes) beside the user layer the built dsh reads; a copy of that path rule here could drift from it
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	//lint:ignore scenarioimport the batch 43.9 drivers drive headless Chromium through the browser lane's driver (impl.md Stage 5.1), as host_browser_test.go does; it reaches no product internals
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	//lint:ignore scenarioimport the testkit probe entries of a testhook build are the "start count is unchanged" evidence (see [binding] below); it reaches no product internals
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
@@ -108,17 +112,13 @@ func uisetAwait(t *testing.T, b *browser.Browser, within time.Duration, what, co
 	}
 }
 
+// uisetPoll reports whether cond holds within the bound, polling it with the
+// scenario helper (procwait) rather than sleeping (QG-4); it stops early when
+// the test ends.
 func uisetPoll(t *testing.T, within time.Duration, cond func() bool) bool {
-	end := time.Now().Add(within)
-	for {
-		if cond() {
-			return true
-		}
-		if time.Now().After(end) || t.Context().Err() != nil {
-			return false
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	ctx, cancel := context.WithTimeout(t.Context(), within)
+	defer cancel()
+	return scenario.Poll(ctx, cond) == nil
 }
 
 func uisetEval[T any](t *testing.T, b *browser.Browser, expr string) T {
