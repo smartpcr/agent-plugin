@@ -35,6 +35,9 @@ type Form struct {
 	// as waiting and offers session.cancel.
 	Running bool
 	Waiting string
+	// Controls are composer.controls drawn in place (Controls); none loads
+	// model.picker into the region.
+	Controls ui.SafeHTML
 }
 
 // Upload is the upload control around the attachment form (DH-D-UICORE-8): a
@@ -64,9 +67,10 @@ var views = template.Must(kit.Template("composer").Parse(shell.UploadTemplate +
 	`<p class="composer-strip" role="status" data-stale="{{t "composer.stale"}}" data-unsaved="{{t "composer.unsaved"}}" data-unsynced="{{t "composer.unsynced"}}"></p>` +
 	`<button type="submit" id="composer-send" class="k-button" data-variant="primary" data-size="md" data-command="composer.submit composer.send"><span class="k-button-label">{{t "composer.send"}}</span></button></form>` +
 	// composer.controls (ui-chat.md §3): the per-session controls beside Send,
-	// outside the message form since each is a form of its own. The model and
-	// effort picker (model.picker) loads into it.
-	`<div class="composer-controls" id="composer-controls" data-region="composer.controls" hx-get="{{.Path "model"}}" hx-trigger="load" hx-swap="innerHTML"></div>` +
+	// outside the message form since each is a form of its own: the model and
+	// effort picker (model.picker), drawn in place, or loaded when not drawn.
+	`{{if .Controls.IsZero}}<div class="composer-controls" id="composer-controls" data-region="composer.controls" hx-get="{{.Path "model"}}" hx-trigger="load" hx-swap="innerHTML"></div>` +
+	`{{else}}<div class="composer-controls" id="composer-controls" data-region="composer.controls">{{.Controls.HTML}}</div>{{end}}` +
 	// A separate multipart form (forms do not nest): without script the
 	// browser posts the files to session.upload, which lists them on the
 	// draft and answers 303 back to the session page. With script the

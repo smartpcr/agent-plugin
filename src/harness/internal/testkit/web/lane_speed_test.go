@@ -5,6 +5,8 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,8 +128,10 @@ func TestLaneSpeedBudgets(t *testing.T) {
 	first, last := strings.TrimSpace(reply[0]), strings.TrimSpace(reply[len(reply)-1])
 	for run := range bench.Samples {
 		r := startLaneSeeded(t, benchPace, seed, laneText("m1", strings.Join(reply, "")))
-		if err := r.b.BeforeEachDocument(benchProbe); err != nil {
-			t.Fatal(err)
+		for _, probe := range []string{benchProbe, streamsKept} {
+			if err := r.b.BeforeEachDocument(probe); err != nil {
+				t.Fatal(err)
+			}
 		}
 		stall := time.Duration(0)
 		stalls := func() {
@@ -148,7 +152,7 @@ func TestLaneSpeedBudgets(t *testing.T) {
 		if ok, err := scenario.Eval[bool](r.b, `PerformanceObserver.supportedEntryTypes.includes('longtask')`); err != nil || !ok {
 			t.Fatalf("this browser does not observe long tasks (%v)", err)
 		}
-		r.firstLoad(t)
+		r.firstLoad(t, "/sessions/"+benchSession)
 
 		slowest, pages := time.Duration(0), 0
 		for {
@@ -256,11 +260,68 @@ func TestLaneSpeedBudgets(t *testing.T) {
 	}
 }
 
-// firstLoad logs what the opened page requested.
-func (r *laneRun) firstLoad(t *testing.T) {
+// loadQuiet is how long the opened page is watched for a request it makes
+// without a user action.
+const loadQuiet = time.Second
+
+// recordedAsset is a path of the host's fingerprinted assets.
+var recordedAsset = regexp.MustCompile(`^/(assets|ui/[a-z]+)/[0-9a-f]{16}-[^/]+$`)
+
+// pageLoad is what the opened page requested: its EventSources, each with the
+// requests it made, and the Resource Timing entries.
+type pageLoad struct {
+	Streams []struct {
+		Path  string `json:"path"`
+		Tries int    `json:"tries"`
+	} `json:"streams"`
+	Resources []struct {
+		Path      string `json:"path"`
+		Initiator string `json:"initiator"`
+	} `json:"resources"`
+	Documents int `json:"documents"`
+}
+
+// firstLoad judges the request budget of the opened session page doc
+// (DH-ADR-WEBAPP-7): one document, the recorded assets, two streams (the
+// session's and the attention stream, each opened once) and no request
+// afterwards without a user action. It is judged in the page, so a request
+// of the document navigated from is not counted.
+func (r *laneRun) firstLoad(t *testing.T, doc string) {
 	t.Helper()
-	got, err := scenario.Eval[[]string](r.b, `performance.getEntriesByType('resource').map((e) => new URL(e.name).pathname + ' ' + e.initiatorType)`)
-	t.Logf("first load: %q %v", got, err)
+	r.waitFor(t, "both streams open", `window.laneStreams.filter((s) => s.readyState === 1).length >= 2`)
+	time.Sleep(loadQuiet)
+	got, err := scenario.Eval[pageLoad](r.b, `({
+  streams: window.laneStreams.map((s) => ({ path: new URL(s.url).pathname, tries: s.laneTries })),
+  resources: performance.getEntriesByType('resource').map((e) => ({ path: new URL(e.name).pathname, initiator: e.initiatorType })),
+  documents: performance.getEntriesByType('navigation').length,
+})`)
+	if err != nil {
+		t.Fatalf("read the first load: %v", err)
+	}
+	if got.Documents != 1 {
+		t.Errorf("first load: %d documents, want 1", got.Documents)
+	}
+	var live []string
+	for _, s := range got.Streams {
+		live = append(live, s.Path)
+		if s.Tries != 1 {
+			t.Errorf("first load: stream %s requested %d times, want once", s.Path, s.Tries)
+		}
+	}
+	slices.Sort(live)
+	if want := []string{"/events/attention", doc + "/live"}; !slices.Equal(live, want) {
+		t.Errorf("first load: streams %q, want %q", live, want)
+	}
+	seen := map[string]bool{}
+	for _, e := range got.Resources {
+		if !recordedAsset.MatchString(e.Path) || e.Initiator == "xmlhttprequest" || e.Initiator == "fetch" || seen[e.Path] {
+			t.Errorf("first load: %s (%s) is not in the budget", e.Path, e.Initiator)
+		}
+		seen[e.Path] = true
+	}
+	if t.Failed() {
+		t.Logf("first load: %+v", got)
+	}
 }
 
 // TestLaneBenchProbeWaitsForAFrame: the probe's reply time is the first

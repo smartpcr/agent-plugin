@@ -34,6 +34,7 @@ var views = template.Must(ui.Template("product").Parse(
 		`{{define "product.notify"}}{{if .Attend}}<span data-attention-stream="{{.Stream}}" data-sessions="/sessions/" hidden></span>{{else}}<p id="notify-state" data-notify="{{if .On}}on{{else}}off{{end}}">{{if .On}}{{t "product.notify.on"}}{{else}}{{t "product.notify.off"}}{{end}}</p>` +
 		`<button type="button" class="k-button" data-notify-toggle hidden>{{if .On}}{{t "product.notify.turn-off"}}{{else}}{{t "product.notify.turn-on"}}{{end}}</button>` +
 		`<button type="button" class="k-button" data-variant="ghost" data-notify-test data-title="{{t "product.notify.test-title"}}" hidden>{{t "product.notify.test"}}</button>{{end}}{{end}}` +
+		`{{define "product.attend"}}<div id="dsh-attention" hx-preserve="true">{{.HTML}}</div>{{end}}` +
 		`{{define "product.browser"}}<section class="settings-card" id="this-browser" data-src="` + BrowserPath + `" aria-labelledby="this-browser-title"><h2 id="this-browser-title">{{t "product.browser"}}</h2>` +
 		`{{.Island.HTML}}{{if .Hint}}<p id="install-hint">{{t "product.install-hint"}}</p>{{end}}` +
 		`{{template "product.stop.entry" .}}` +
@@ -48,4 +49,5 @@ var (
 	goneView     = ui.Register[string]("product.gone", views)
 	notifyView   = ui.Register[browserData]("product.notify", views)
 	browserView  = ui.Register[browserData]("product.browser", views)
+	attendView   = ui.Register[ui.SafeHTML]("product.attend", views)
 )

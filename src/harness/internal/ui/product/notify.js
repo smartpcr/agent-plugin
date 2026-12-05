@@ -113,7 +113,9 @@ export default class extends HTMLElement {
       const stop = new AbortController();
       this.stop = stop;
       addEventListener('pagehide', () => stop.abort(), { once: true });
-      navigator.locks.request('dsh-attention', { signal: stop.signal }, () => new Promise((release) => {
+      // A lock granted after the abort (a swap or pagehide raced the grant)
+      // is given straight back.
+      navigator.locks.request('dsh-attention', { signal: stop.signal }, () => stop.signal.aborted || new Promise((release) => {
         const es = new EventSource(att.dataset.attentionStream);
         this.dataset.leading = '';
         stop.signal.addEventListener('abort', () => {
@@ -159,6 +161,10 @@ export default class extends HTMLElement {
     lead();
     addEventListener('pageshow', (e) => e.persisted && this.isConnected && lead());
   }
+
+  // A move (htmx keeping the every-page instance across a swap) keeps the
+  // element as it is: its lock and stream are not given up.
+  connectedMoveCallback() {}
 
   disconnectedCallback() {
     if (this.stop) {

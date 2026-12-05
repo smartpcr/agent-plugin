@@ -49,6 +49,10 @@ var budgets = [...]Budget{
 	{Name: "typing-while-streaming", Ceiling: 1250 * time.Millisecond},
 	{Name: "longest-stall", Ceiling: 250 * time.Millisecond},
 	{Name: "resume-baseline", Ceiling: 125 * time.Millisecond},
+	// launch-to-url has no upstream ceiling: it is set from the first
+	// measurement (fresh homes after one untimed launch, medians 0.44-0.95s on
+	// a shared development machine), with headroom for a loaded runner.
+	{Name: "launch-to-url", Ceiling: 3 * time.Second},
 }
 
 // Budgets returns a copy of the compiled budgets.
@@ -62,6 +66,43 @@ func Find(name string) (Budget, bool) {
 		}
 	}
 	return Budget{}, false
+}
+
+// Cap is a size ceiling: a size above Max bytes fails. A size is the same on
+// every run, so one measurement is judged.
+type Cap struct {
+	Name string
+	Max  int64
+}
+
+// Over reports whether n bytes break c; a cap left at zero is broken by any
+// size, so a gate cannot pass by being unset.
+func (c Cap) Over(n int64) bool { return c.Max <= 0 || n > c.Max }
+
+// caps have no upstream ceiling; each is set from its first measurement with
+// headroom, and raising one needs a recorded reason (DH-ADR-WEBAPP-7).
+var caps = [...]Cap{
+	// Every file the UI packages embed (internal/ui/...): measured 946,073.
+	{Name: "embedded-ui-bytes", Max: 1_152 << 10},
+	// The project's own scripts among them, no vendored library or htmx:
+	// measured 107,353.
+	{Name: "first-party-script-bytes", Max: 128 << 10},
+	// The live baseline of the 100,000-delta message: its 688,890 bytes of
+	// text and 160 of markup measured.
+	{Name: "resume-baseline-bytes", Max: 768 << 10},
+}
+
+// Caps returns a copy of the compiled caps.
+func Caps() []Cap { return slices.Clone(caps[:]) }
+
+// FindCap returns the compiled cap named name.
+func FindCap(name string) (Cap, bool) {
+	for _, c := range caps {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return Cap{}, false
 }
 
 // Turn is one entry of the synthetic session.

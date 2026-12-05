@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
@@ -38,12 +39,18 @@ const notes = `[...document.querySelectorAll('output[data-test-note]')].filter((
 const leading = `!!document.querySelector('dsh-notify[data-leading]')`
 
 // streamsKept keeps every EventSource a page opens as window.laneStreams, so
-// a test can deliver on the attention stream itself.
+// a test can deliver on the attention stream itself; each counts its requests
+// as laneTries, the first and every reconnection.
 const streamsKept = `(() => {
   const ES = window.EventSource;
   window.laneStreams = [];
   window.EventSource = class extends ES {
-    constructor(...a) { super(...a); window.laneStreams.push(this); }
+    constructor(...a) {
+      super(...a);
+      this.laneTries = 1;
+      this.addEventListener('error', () => this.readyState === ES.CONNECTING && this.laneTries++);
+      window.laneStreams.push(this);
+    }
   };
 })()`
 
@@ -77,6 +84,119 @@ func TestLaneAttentionOverlappingDeliveryNotifiesOnce(t *testing.T) {
 	want := []string{"apr-overlap|An approval is waiting", "remembered:apr-overlap"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("overlapping delivery showed and remembered %q, want %q", got, want)
+	}
+}
+
+// TestLaneAttentionSurvivesASwap: a swap that draws the every-page dsh-notify
+// anew removes the element holding the attention lock. The removed element
+// gives the lock and its stream up, so the one drawn in its place leads,
+// rather than waiting behind a detached holder no page shows.
+func TestLaneAttentionSurvivesASwap(t *testing.T) {
+	a := startLane(t)
+	if err := a.b.BeforeEachDocument(attentionStub); err != nil {
+		t.Fatal(err)
+	}
+	a.open(t)
+	a.waitFor(t, "the tab to hold the attention stream", leading)
+	if _, err := scenario.Eval[bool](a.b, `(() => {
+  const old = document.querySelector('dsh-notify[data-leading]');
+  const drawn = old.cloneNode(true);
+  delete drawn.dataset.leading;
+  old.replaceWith(drawn);
+  return true;
+})()`); err != nil {
+		t.Fatal(err)
+	}
+	a.waitFor(t, "the element drawn in its place to lead", leading)
+	heldAlone(t, a)
+}
+
+// TestLaneAttentionKeptAcrossARedraw: a stream that redraws shell.notices, as
+// every live stream does on connect, keeps the every-page dsh-notify and the
+// attention stream it holds; a page opens that stream once (DH-ADR-WEBAPP-7).
+func TestLaneAttentionKeptAcrossARedraw(t *testing.T) {
+	a := startLane(t)
+	if err := a.b.BeforeEachDocument(streamsKept); err != nil {
+		t.Fatal(err)
+	}
+	a.open(t)
+	a.waitFor(t, "the tab to hold the attention stream", leading+` && window.laneStreams.some((s) => s.url.includes('attention') && s.readyState === 1)`)
+	if _, err := scenario.Eval[bool](a.b, `(() => {
+  window.laneHolder = document.querySelector('dsh-notify[data-leading]');
+  const drawn = document.querySelector('#shell-notices').cloneNode(true);
+  delete drawn.querySelector('dsh-notify').dataset.leading;
+  htmx.swap('#shell-notices', drawn.outerHTML, { swapStyle: 'outerHTML' });
+  return true;
+})()`); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(loadQuiet)
+	got, err := scenario.Eval[string](a.b, `(() => {
+  const att = window.laneStreams.filter((s) => s.url.includes('attention'));
+  return [document.querySelector('dsh-notify[data-leading]') === window.laneHolder, att.length, att.map((s) => s.laneTries + ':' + s.readyState).join(' ')].join(' ');
+})()`)
+	if err != nil || got != "true 1 1:1" {
+		t.Fatalf("after the redraw: holder kept, attention streams, tries:state = %q, want \"true 1 1:1\" (%v)", got, err)
+	}
+	heldAlone(t, a)
+}
+
+// TestLaneAttentionGrantRacingASwap: the lock is granted to the element a swap
+// removes while that grant is on its way, after the abort it can no longer
+// cancel (a stub holds the grant back until the swap is done). The removed
+// element gives the lock straight back, so the one drawn in its place leads.
+func TestLaneAttentionGrantRacingASwap(t *testing.T) {
+	a := startLane(t)
+	held := `(() => {
+  const request = navigator.locks.request.bind(navigator.locks);
+  window.laneGrants = [];
+  navigator.locks.request = (name, o, cb) => request(name, o, (l) => window.laneHold
+    ? new Promise((r) => window.laneGrants.push(() => r(cb(l))))
+    : cb(l));
+})()`
+	for _, s := range []string{attentionStub, held} {
+		if err := a.b.BeforeEachDocument(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.open(t)
+	a.waitFor(t, "the tab to hold the attention stream", leading)
+	if _, err := scenario.Eval[bool](a.b, `(() => {
+  window.laneHold = true;
+  const old = document.querySelector('dsh-notify[data-leading]');
+  const drawn = old.cloneNode(true);
+  delete drawn.dataset.leading;
+  old.replaceWith(drawn);
+  return true;
+})()`); err != nil {
+		t.Fatal(err)
+	}
+	// The old element's lock is released; the new element's grant is held back.
+	a.waitFor(t, "the lock granted to the element drawn in its place", `window.laneGrants.length === 1`)
+	if _, err := scenario.Eval[bool](a.b, `(() => {
+  window.laneHold = false;
+  const drawn = document.querySelector('dsh-notify');
+  drawn.replaceWith(drawn.cloneNode(true));
+  window.laneGrants.pop()();
+  return true;
+})()`); err != nil {
+		t.Fatal(err)
+	}
+	a.waitFor(t, "the element drawn last to lead", leading)
+	heldAlone(t, a)
+}
+
+// heldAlone waits for the attention lock to be held once with nothing waiting.
+func heldAlone(t *testing.T, a *laneRun) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), laneWait)
+	defer cancel()
+	var locks string
+	if scenario.Poll(ctx, func() bool {
+		locks, _ = scenario.Eval[string](a.b, `navigator.locks.query().then((q) => q.held.length + '/' + q.pending.length)`)
+		return locks == "1/0"
+	}) != nil {
+		t.Fatalf("held/pending attention locks %q, want 1/0", locks)
 	}
 }
 

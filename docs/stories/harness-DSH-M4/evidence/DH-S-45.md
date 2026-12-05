@@ -4,7 +4,7 @@ Closure status: open
 
 This is the evidence record for impl.md DH-S-45 in story `harness:DSH-M4`. It covers implementation-plan Stage 8.10: the web product's first run, its status, stop and host-gone notice, and the speed gate.
 
-DH-S-45 is **not** `built`. The speed gate (45.4, DH-E-WEBAPP-6) is still open. Every DH-E-WEBAPP-6 measurement is now authored and within its ceiling locally, but three things are missing. The lane's tripwire still flags one `#transcript-live` out-of-band frame on the trajectory page. The request budget is logged, not judged. The reference-runner calibration has not run. Attention is done: `ui.interaction` feeds `/events/attention` with waiting approvals and questions, their settlement and finished turns; one tab per browser holds the stream whatever the choice, shows the notifications while `dsh-notify` is on, and every tab's title carries a marker while something waits. The gate lanes have not run on the evidence commit.
+DH-S-45 is **not** `built`. The speed gate (45.4, DH-E-WEBAPP-6) is still open. Every DH-E-WEBAPP-6 measurement, the request budget and the startup and size caps are authored and within their limits locally, and the lane passes with its tripwire clean. What is missing is the reference-runner calibration, which has not run. Attention is done: `ui.interaction` feeds `/events/attention` with waiting approvals and questions, their settlement and finished turns; one tab per browser holds the stream whatever the choice (an element a swap removes gives the lock up, and a grant that races the abort is given straight back: `TestLaneAttentionSurvivesASwap`, `TestLaneAttentionGrantRacingASwap`), shows the notifications while `dsh-notify` is on, and every tab's title carries a marker while something waits. The stream's connect baseline redraws `#shell-notices`, so the island sits in a preserved `#dsh-attention` holder and `dsh-notify` keeps its stream across the move (`connectedMoveCallback`; `TestLaneAttentionKeptAcrossARedraw` counts one attention stream, connected once). The gate lanes have not run on the evidence commit.
 
 ## Steps
 
@@ -34,14 +34,23 @@ Local medians against their ceilings:
 | whole-reply | 2.19 s | 4.484 s; the floor is 1.92 s |
 | typing-while-streaming | 214 ms | 1.25 s |
 | longest-stall | 0 ms | 250 ms |
-| resume-baseline (`TestBudgetResumeBaseline`, 100,000 deltas, 689 KB, no race detector) | 25 ms | 125 ms |
+| resume-baseline (`TestBudgetResumeBaseline`, 100,000 deltas, no race detector) | 18-27 ms | 125 ms |
+| launch-to-url (`TestBudgetLaunchToURL`, fresh home, after one untimed launch) | 0.44-0.95 s | 3 s (first measurement) |
 
-The trajectory page used to replay the whole log over its stream (25 out-of-band errors), so it now draws at the head (`ui.Page.Cursor`).
+Size caps, set from the first measurement (`bench.Caps`, `TestBudgetEmbeddedUIBytes`, `TestBudgetResumeBaseline`):
+
+| Size | Measured | Cap |
+| --- | --- | --- |
+| embedded-ui-bytes (every file `internal/ui/...` embeds) | 946,073 B | 1,179,648 B |
+| first-party-script-bytes (`.js`, no vendored library, no htmx) | 107,353 B | 131,072 B |
+| resume-baseline-bytes (the live baseline of 100,000 deltas) | 689,050 B | 786,432 B |
+
+Request budget (DH-ADR-WEBAPP-7): `firstLoad` in `TestLaneSpeedBudgets` waits for both streams and 1 s of quiet, then asserts, in the page, exactly one navigation, exactly the `/events/attention` and `{session}/live` streams each connected once, and every other request a fingerprinted recorded asset (`/assets/...` or `/ui/{component}/...`), none fetched twice and none an XHR or fetch. The model picker that used to load by `hx-trigger="load"` is drawn inline by the composer (`composer.Picker`, `TestComposerDrawsTheModelPickerInPlace`); with the old wiring the lane fails on `/sessions/{sid}/model (xmlhttprequest)`.
+
+The trajectory page used to replay the whole log over its stream (25 out-of-band errors), so it now draws at the head (`ui.Page.Cursor`). It also holds hidden `#transcript`, `#transcript-live` and `#stream-cursor` targets, so the live-tail baseline every session stream sends lands out of sight instead of failing the lane's tripwire.
 
 Still open:
 
-- one `#transcript-live` baseline frame the trajectory page has no target for, which fails the lane's tripwire;
-- the request-budget assertion, which is logged only;
 - the reference-runner calibration. |
 | 45.5 | DH-D-WEBAPP-8 duty checklist, guide | done | `TestDesktopDuties` and `docs/guide/{install-and-start,coming-from-desktop,service-manager}.md`. |
 
@@ -52,6 +61,8 @@ Still open:
 | First-run redirects on an empty home (TC-34) | Windows, local | passed: `go test -tags scenario -count=2 -run '^TestWebapp(FirstRun\|ShellGolden)$' ./internal/testkit/scenarios/` |
 | Shell HTML and CSP header stable, host-gone wording and release parity (TC-35 golden, DH-T-WEBAPP-11) | Windows, local | passed: the same command, two runs in one process |
 | CSP-violation-free load in Chromium (TC-35 browser) | Windows, local Chrome via `DSH_BROWSER` | passed: `TestLaneFirstRunWithoutCSPViolations` |
-| Speed budgets (DH-T-WEBAPP-13) | Windows, local | passed: `go test -race ./test/bench/web/` |
+| Speed budgets and caps (DH-T-WEBAPP-13) | Windows, local | passed: `go test -run '^TestBudget' -v ./test/bench/web/` (no race detector; timings are judged uninstrumented) |
+| Speed budgets under the race detector | Windows, local | not a timing record: `go test -race ./test/bench/web/` fails `TestBudgetResumeBaseline` (samples 194.8, 203.1 and 228.9 ms against 125 ms) because instrumentation multiplies the cost about 8 times; the ceiling is unchanged and the race check of the code it measures is the `-race` run of `ui/transcript`, `ui/work/trajectory` and `llm/replay` |
+| Request budget and speed lane in Chromium | Windows, local Chrome via `DSH_BROWSER` | passed: `go test -tags scenario -run '^TestLaneSpeedBudgets$' ./internal/testkit/web/` |
 | Product unit tests | Windows, local | passed except `TestCompositionEqualsInventory`. That test fails because of an existing clash between the `ui.files` and `preview.files` routes that this stage did not cause. |
 | All rows | Linux (WSL), macOS | not run (lanes start on the evidence commit only) |

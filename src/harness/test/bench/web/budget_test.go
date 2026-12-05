@@ -63,6 +63,12 @@ func TestBudgetZeroFails(t *testing.T) {
 	if _, err := Judge(b, []time.Duration{time.Second}); !errors.Is(err, ErrSamples) {
 		t.Fatalf("one sample judged: %v", err)
 	}
+	if !(Cap{Name: "unset"}).Over(0) {
+		t.Fatal("a zero cap passed")
+	}
+	if c := (Cap{Name: "c", Max: 10}); c.Over(10) || !c.Over(11) {
+		t.Fatal("a cap is not judged at its limit")
+	}
 }
 
 // TestBudgetEnvironmentCannotLoosen: the compiled budgets are the ones the
@@ -72,6 +78,7 @@ func TestBudgetEnvironmentCannotLoosen(t *testing.T) {
 	want := map[string]time.Duration{
 		"open-session": 1125, "load-earlier-page": 875, "first-trajectory-view": 650, "enter-to-first-reply": 2750,
 		"whole-reply": 4484, "typing-while-streaming": 1250, "longest-stall": 250, "resume-baseline": 125,
+		"launch-to-url": 3000,
 	}
 	before := Budgets()
 	for _, b := range before {
@@ -83,9 +90,20 @@ func TestBudgetEnvironmentCannotLoosen(t *testing.T) {
 	if len(before) != len(want) {
 		t.Fatalf("%d budgets, want %d", len(before), len(want))
 	}
+	wantCaps := map[string]int64{"embedded-ui-bytes": 1_179_648, "first-party-script-bytes": 131_072, "resume-baseline-bytes": 786_432}
+	caps := Caps()
+	for _, c := range caps {
+		if wantCaps[c.Name] != c.Max {
+			t.Errorf("%s cap %d, want %d", c.Name, c.Max, wantCaps[c.Name])
+		}
+		t.Setenv("DSH_CAP_"+strings.ToUpper(strings.ReplaceAll(c.Name, "-", "_")), "999999999")
+	}
+	if len(caps) != len(wantCaps) {
+		t.Fatalf("%d caps, want %d", len(caps), len(wantCaps))
+	}
 	t.Setenv("DSH_BENCH_SCALE", "100")
-	if !slices.Equal(Budgets(), before) {
-		t.Fatal("a variable changed a budget")
+	if !slices.Equal(Budgets(), before) || !slices.Equal(Caps(), caps) {
+		t.Fatal("a variable changed a budget or a cap")
 	}
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {

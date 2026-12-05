@@ -214,5 +214,9 @@ func TestBudgetResumeBaseline(t *testing.T) {
 	if last := fmt.Sprintf("d%d ", ResumeDeltas-1); !strings.Contains(got, strings.TrimSpace(last)) || !strings.Contains(got, "d0 ") {
 		t.Fatalf("the baseline lacks the first or the last delta (%d bytes):\n%.300s", len(got), got)
 	}
-	t.Logf("the baseline of %d deltas is %d bytes", ResumeDeltas, len(got))
+	c, ok := FindCap("resume-baseline-bytes")
+	if !ok || c.Over(int64(len(got))) {
+		t.Fatalf("the baseline of %d deltas is %d bytes, over the %d-byte cap", ResumeDeltas, len(got), c.Max)
+	}
+	t.Logf("the baseline of %d deltas is %d bytes (cap %d)", ResumeDeltas, len(got), c.Max)
 }

@@ -574,13 +574,19 @@ type browserData struct {
 const AttentionPath = "/events/attention"
 
 // Attention is the every-page <dsh-notify> in shell.notices: hidden, it turns
-// the attention stream's events into notifications (DH-D-WEBAPP-4).
+// the attention stream's events into notifications (DH-D-WEBAPP-4). It is
+// kept (hx-preserve) when a stream redraws shell.notices, so the stream it
+// holds is not opened again (DH-ADR-WEBAPP-7).
 func (s *Service) Attention(c context.Context, rq ui.Req) (ui.SafeHTML, error) {
 	d := browserData{Attend: true, Stream: AttentionPath}
 	if s.d.Shell == nil {
-		return notifyView.HTML(rq, d)
+		h, err := notifyView.HTML(rq, d)
+		if err != nil {
+			return ui.SafeHTML{}, err
+		}
+		return attendView.HTML(rq, h)
 	}
-	return s.d.Shell.RenderIsland(c, rq, NotifyTag, shell.Scope{Data: d}), nil
+	return attendView.HTML(rq, s.d.Shell.RenderIsland(c, rq, NotifyTag, shell.Scope{Data: d}))
 }
 
 // browser is the "this browser" fragment, drawn from this browser's cookie.
