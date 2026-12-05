@@ -18,6 +18,10 @@
 // (host/sharing): the off-switch, every sender the gate lists with its state
 // and its own switch, and what is not switched there. It is the only place a
 // sharing switch is offered; the Live section links to it.
+//
+// The Model providers section (DH-D-UISET-4) lists the keyed model routes,
+// adds one with only its key's secret reference in the settings, stores its key
+// through the secret store from a write-only input, and edits its models.
 package settings
 
 import (
@@ -36,6 +40,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -49,15 +54,16 @@ const (
 
 // The sections, in the order the page lists them.
 const (
-	General = "general"
-	Sharing = "sharing"
-	Live    = "live"
+	General   = "general"
+	Sharing   = "sharing"
+	Providers = "providers"
+	Live      = "live"
 )
 
 // Sections are the section ids, in page order; the first is the default.
-var Sections = []string{General, Sharing, Live}
+var Sections = []string{General, Sharing, Providers, Live}
 
-var sectionKeys = map[string]msg.Key{General: msg.SettingsGeneral, Sharing: msg.SettingsSharing, Live: msg.SettingsLive}
+var sectionKeys = map[string]msg.Key{General: msg.SettingsGeneral, Sharing: msg.SettingsSharing, Providers: msg.SettingsProviders, Live: msg.SettingsLive}
 
 // Href is the page's address showing section.
 func Href(section string) string { return RoutePath + "?section=" + section }
@@ -83,6 +89,8 @@ type Deps struct {
 	Keymap string
 	// Sharing is the launch's sharing gate (host/sharing.Key).
 	Sharing func() (*sharing.Gate, bool)
+	// Secrets is the secret store provider keys are written to (C136).
+	Secrets func() (*secret.Store, bool)
 }
 
 type navItem struct {
@@ -498,6 +506,8 @@ func sectionBody(ctx context.Context, rq ui.Req, d Deps, section string) (ui.Saf
 		return Cards(rq, settingroutes.Layer, d.describe())
 	case Sharing:
 		return SharingCards(rq, d.gate(), d.describe())
+	case Providers:
+		return ProviderCards(ctx, rq, d)
 	}
 	g := general{Keymap: d.Keymap}
 	if d.Form != nil {

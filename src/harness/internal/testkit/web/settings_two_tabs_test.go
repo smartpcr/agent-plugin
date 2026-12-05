@@ -20,8 +20,9 @@ func settingsField(path string) string {
 // two tabs): two Chrome tabs signed in as the owner on the Live settings page.
 // A setting saved in tab A redraws in tab B over the live stream; B's unsaved
 // draft of another field survives the redraw, and its draft of the same field
-// is kept beside the accepted value (data-conflict) rather than lost. A's own
-// save is no conflict, and B's Reset drops its draft for the inherited value.
+// is kept beside the accepted value (data-conflict) rather than lost, and stays
+// marked through a later redraw for another field. A's own save is no
+// conflict, and B's Reset drops its draft for the inherited value.
 func TestLaneSettingsLiveEditTwoTabs(t *testing.T) {
 	// No session is needed: a plain release dsh web on a fresh home.
 	in := Start(t, Options{Home: scenario.Home(shortT{t})})
@@ -89,6 +90,15 @@ func TestLaneSettingsLiveEditTwoTabs(t *testing.T) {
 		value(prefix)+`.defaultValue === `+q("Saved in A.")+` && `+value(prefix)+`.value === "prefix draft" && `+value(prefix)+`.hasAttribute('data-conflict')`+
 			` && getComputedStyle(`+prefix+`.querySelector('.settings-conflict')).display !== 'none' && `+prefix+`.querySelector('.settings-conflict').textContent.includes(`+q("Saved in A.")+`)`)
 	b.waitFor(t, "tab B's draft of the other field kept", value(suffix)+`.value === "suffix draft" && !`+value(suffix)+`.hasAttribute('data-conflict')`)
+
+	// A saves the other field: B's redraw leaves the opening's value unchanged,
+	// and its unresolved conflict stays marked and shown.
+	typeIn(a, suffix, "Closed in A.")
+	click(a, suffix, "save")
+	b.waitFor(t, "tab B redrawn with A's other value, the opening's conflict still shown",
+		value(suffix)+`.defaultValue === `+q("Closed in A.")+` && `+value(suffix)+`.value === "suffix draft" && `+value(suffix)+`.hasAttribute('data-conflict')`+
+			` && `+value(prefix)+`.value === "prefix draft" && `+value(prefix)+`.hasAttribute('data-conflict')`+
+			` && getComputedStyle(`+prefix+`.querySelector('.settings-conflict')).display !== 'none'`)
 
 	// B resets the opening: its draft goes and both tabs show the inherited value.
 	click(b, prefix, "reset")

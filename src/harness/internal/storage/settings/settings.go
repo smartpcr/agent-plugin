@@ -232,18 +232,7 @@ func (s *Service) Apply(ctx context.Context, revision, id, path string, value js
 	if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 		edit = s.reset(revision, id, path, op)
 	}
-	cand, err := s.config.Candidate(edit)
-	if err != nil {
-		return classify(err)
-	}
-	if !cand.Report.OK() {
-		return Result{Status: Failed, Issues: cand.Report.Issues, Err: herr.Wrap(config.ReasonRejected, cand.Report.Err(), "edit rejected")}
-	}
-	rev, err := s.config.Apply(ctx, edit)
-	if err != nil {
-		return classify(err)
-	}
-	return Result{Status: Applied, Revision: rev}
+	return s.edit(ctx, edit)
 }
 
 // reset is the edit resetting id's field at path: the writable layer's merges of

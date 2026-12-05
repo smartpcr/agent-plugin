@@ -610,6 +610,39 @@ const (
 	SettingsSharingUnCodeHost Key = "settings.sharing.unswitched.code-host"
 )
 
+// The settings page's model providers section (step 43.4, DH-D-UISET-4): the
+// providers, each one's write-only key form and models, and adding one.
+const (
+	SettingsProviders            Key = "settings.providers"
+	SettingsProvidersOff         Key = "settings.providers.off"
+	SettingsProvidersNone        Key = "settings.providers.none"
+	SettingsProvidersConsent     Key = "settings.providers.consent"
+	SettingsProvidersConsentGo   Key = "settings.providers.consent.change"
+	SettingsProvidersBaseURL     Key = "settings.providers.base-url"
+	SettingsProvidersVendor      Key = "settings.providers.vendor-default"
+	SettingsProvidersFrom        Key = "settings.providers.from"
+	SettingsProvidersKey         Key = "settings.providers.key"
+	SettingsProvidersKeySet      Key = "settings.providers.key.set"
+	SettingsProvidersKeyUnset    Key = "settings.providers.key.unset"
+	SettingsProvidersKeyHelp     Key = "settings.providers.key.help"
+	SettingsProvidersKeySave     Key = "settings.providers.key.save"
+	SettingsProvidersModels      Key = "settings.providers.models"
+	SettingsProvidersModelsSave  Key = "settings.providers.models.save"
+	SettingsProvidersRemove      Key = "settings.providers.remove"
+	SettingsProvidersRemoveKey   Key = "settings.providers.remove.key"
+	SettingsProvidersReadOnly    Key = "settings.providers.read-only"
+	SettingsProvidersAdd         Key = "settings.providers.add"
+	SettingsProvidersProtocol    Key = "settings.providers.protocol"
+	SettingsProvidersID          Key = "settings.providers.id"
+	SettingsProvidersAddSave     Key = "settings.providers.add.save"
+	SettingsProvidersAddHelp     Key = "settings.providers.add.help"
+	SettingsProvidersSaved       Key = "settings.providers.saved"
+	SettingsProvidersFailed      Key = "settings.providers.failed"
+	SettingsProvidersStale       Key = "settings.providers.stale"
+	SettingsProvidersNeedConsent Key = "settings.providers.needs-consent"
+	SettingsProvidersKeyEmpty    Key = "settings.providers.key.empty"
+)
+
 // The label and help of each shipped live field, keyed
 // "settings.field.<component>.<path>" and its ".help" (DH-T-UISET-2).
 const (
@@ -776,6 +809,7 @@ var keys = []Key{
 	SettingsSharingUnswitched, SettingsSharingUnModel, SettingsSharingUnUpdate, SettingsSharingUnShare, SettingsSharingUnCodeHost,
 	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
 	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
+	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
 	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,

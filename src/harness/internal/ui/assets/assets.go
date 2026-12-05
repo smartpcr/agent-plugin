@@ -136,7 +136,7 @@ var manifest = []Row{
 	{Path: KitPanes, Hash: "b8bf40f91f69e6687aba142a62051147d7b6facdd3641cf4940a3a1cdcc7f2e2", Bytes: 4093, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTabs, Hash: "8c38078b7af394537685753c64db5768b67b79601a8c6326c1701dd0ec782b73", Bytes: 1929, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTip, Hash: "1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1", Bytes: 1932, Source: "dsh", Version: "1", Licence: "MIT"},
-	{Path: Stream, Hash: "97e811fb5b0607eafcffe42add600d327fd0b9f27d1d2b39c53039bc000b9aca", Bytes: 16353, Source: "dsh", Version: "7", Licence: "MIT"},
+	{Path: Stream, Hash: "b2fbf2c7e2f6775076563678aec4928b7f269bc4e37365601a1a6f3b28b48ee6", Bytes: 16381, Source: "dsh", Version: "8", Licence: "MIT"},
 	{Path: Style, Hash: "a100d0fc8fd1ece054282b5d021df4efa0810805f0d34152d01da69964f94f9c", Bytes: 20414, Source: "dsh", Version: "3", Licence: "MIT"},
 	{Path: Upload, Hash: "0d5b2bb8b9628928db29b37a87eb3df590e91b248c56fd60de312f948cc4c2d0", Bytes: 5364, Source: "dsh", Version: "1", Licence: "MIT"},
 }

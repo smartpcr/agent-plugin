@@ -8,6 +8,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
@@ -37,6 +38,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		},
 		Keymap:  keyhelp.KeymapRoutePattern,
 		Sharing: func() (*sharing.Gate, bool) { return sharing.Key.Lookup(ctx) },
+		Secrets: func() (*secret.Store, bool) { return secret.Key.Lookup(ctx) },
 	}
 	hub, err := stream.Key.Get(ctx)
 	if err != nil {
@@ -45,8 +47,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err := hub.Register(ctx, SharingSource(d)); err != nil {
 		return err
 	}
-	if _, err := routes.Handle(ctx, Route(d)); err != nil {
-		return err
+	for _, r := range append([]web.Route{Route(d)}, ProviderRoutes(d)...) {
+		if _, err := routes.Handle(ctx, r); err != nil {
+			return err
+		}
 	}
 	_, err = settingroutes.ViewKey.Provide(ctx, Cards)
 	return err

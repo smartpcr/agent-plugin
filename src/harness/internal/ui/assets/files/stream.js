@@ -226,14 +226,14 @@
 
   // drafts saves unsent edits under root; its result restores one to a replaced
   // field the server kept (or set to the draft: this tab's save), or one
-  // data-keep-draft, marked data-conflict as another value was stored.
+  // data-keep-draft, marked data-conflict while a value it never had is stored.
   function drafts(root) {
     const saved = [];
     for (const el of root.querySelectorAll('textarea, select, input:not([type]), input[type=text], input[type=search], input[type=number]')) {
       if (el.value === dv(el)) continue;
       const key = el.id ? '#' + CSS.escape(el.id) : el.name
         ? (el.form && el.form.id ? '#' + CSS.escape(el.form.id) + ' ' : '') + '[name="' + CSS.escape(el.name) + '"]' : '';
-      if (key) saved.push({ key, el, value: el.value, def: dv(el), focused: el === document.activeElement,
+      if (key) saved.push({ key, el, value: el.value, def: dv(el), c: el.hasAttribute('data-conflict'), f: el === document.activeElement,
         start: el.selectionStart, end: el.selectionEnd });
     }
     return () => {
@@ -241,11 +241,11 @@
         const now = document.querySelector(s.key);
         const d = now && dv(now);
         if (!now || now === s.el || d !== s.def && d !== s.value && !now.hasAttribute('data-keep-draft')) continue;
-        now.toggleAttribute('data-conflict', d !== s.def && d !== s.value);
+        now.toggleAttribute('data-conflict', (s.c || d !== s.def) && d !== s.value);
         now.value = s.value;
-        if (s.focused) {
+        if (s.f) {
           now.focus();
-          try { now.setSelectionRange(s.start, s.end); } catch (e) {} // a field without a selection
+          try { now.setSelectionRange(s.start, s.end); } catch (e) {} // no selection
         }
       }
     };
