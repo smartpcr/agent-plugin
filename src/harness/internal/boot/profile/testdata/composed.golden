@@ -478,6 +478,14 @@
     "name": "ui.preview"
   },
   {
+    "id": "ui.sessionpanel",
+    "name": "ui.sessionpanel"
+  },
+  {
+    "id": "ui.side",
+    "name": "ui.side"
+  },
+  {
     "id": "terminal.service",
     "name": "terminal.service"
   },
@@ -488,6 +496,10 @@
   {
     "id": "host.routes.terminals",
     "name": "host.routes.terminals"
+  },
+  {
+    "id": "ui.term",
+    "name": "ui.term"
   },
   {
     "id": "host.inventory",

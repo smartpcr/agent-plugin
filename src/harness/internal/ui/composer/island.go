@@ -34,12 +34,12 @@ var ModulePath = func() string {
 // Module is the island's module bytes, for a test that serves or checks them.
 func Module() []byte { return bytes.Clone(module) }
 
-// Libraries are the vendored modules the island imports (ui/vendor: Lexical),
-// as host.web scripts named by package, so they join the page's import map and
-// its policy with the island.
+// Libraries are the vendored modules the island imports (ui/vendor's Lexical
+// family), as host.web scripts named by package, so they join the page's
+// import map and its policy with the island.
 func Libraries() []web.Script {
 	var out []web.Script
-	for _, m := range vendor.Modules() {
+	for _, m := range vendor.Family(vendor.FamilyLexical) {
 		out = append(out, web.Script{Specifier: m.Specifier, URL: m.URL, Integrity: m.Integrity, Library: true})
 	}
 	return out

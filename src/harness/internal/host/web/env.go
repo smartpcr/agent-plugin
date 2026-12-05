@@ -34,7 +34,7 @@ func envOf(req *http.Request) ui.Req {
 	lang := resolveLang(req)
 	return ui.Req{Lang: lang, Dir: ui.DirOf(lang), Zone: resolveZone(req), Theme: resolveTheme(req),
 		Tab: tabOf(req), Platform: platformOf(req), Partial: isHTMX(req),
-		Side: req.URL.Query().Get("side")}
+		Side: req.URL.Query().Get("side"), Side2: req.URL.Query().Get("side2")}
 }
 
 // cookieValue is the value of req's cookie name; "" without one.

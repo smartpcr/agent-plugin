@@ -348,6 +348,54 @@ const (
 	PreviewFilesCut          Key = "preview.files.cut"
 	PreviewFilesShowHidden   Key = "preview.files.hidden.show"
 	PreviewFilesHideHidden   Key = "preview.files.hidden.hide"
+	PreviewFilesBeside       Key = "preview.files.beside"
+)
+
+// The session panel (Stage 8.6, C154, DH-D-UISIDE-9): its header toggle, its
+// title, the Environment section and its rows (the working folder, where the
+// session runs: this machine or an SSH host, taking its name; and the sandbox
+// mode, one label per mode).
+const (
+	SessionpanelToggle         Key = "sessionpanel.toggle"
+	SessionpanelTitle          Key = "sessionpanel.title"
+	SessionpanelEnvironment    Key = "sessionpanel.environment"
+	SessionpanelFolder         Key = "sessionpanel.folder"
+	SessionpanelWorld          Key = "sessionpanel.world"
+	SessionpanelWorldLocal     Key = "sessionpanel.world.local"
+	SessionpanelWorldSSH       Key = "sessionpanel.world.ssh"
+	SessionpanelMode           Key = "sessionpanel.mode"
+	SessionpanelModeReadOnly   Key = "sessionpanel.mode.read-only"
+	SessionpanelModeWorkspace  Key = "sessionpanel.mode.workspace-write"
+	SessionpanelModeFullAccess Key = "sessionpanel.mode.danger-full-access"
+	SessionpanelDock           Key = "sessionpanel.dock"
+	SessionpanelUndock         Key = "sessionpanel.undock"
+
+	// The side panel (ui/side, DH-D-UISIDE-4).
+	SideTitle    Key = "side.title"
+	SideClose    Key = "side.close"
+	SidePopOut   Key = "side.popout"
+	SideEmpty    Key = "side.empty"
+	SideGone     Key = "side.gone"
+	SideFull     Key = "side.full"
+	SideBusy     Key = "side.busy"
+	SideBusyGo   Key = "side.busy.close"
+	SideBusyKeep Key = "side.busy.keep"
+	SideSplit    Key = "side.split"
+	SideUnsplit  Key = "side.unsplit"
+	SideMove     Key = "side.move"
+	SideKindFile Key = "side.kind.file"
+	SideAgent    Key = "side.agent"
+
+	// The terminal side tab (ui/term, DH-D-UISIDE-7).
+	TermTitle        Key = "term.title"
+	TermNew          Key = "term.new"
+	TermGone         Key = "term.gone"
+	TermNoScript     Key = "term.noscript"
+	TermDisconnected Key = "term.disconnected"
+	TermEnded        Key = "term.ended"
+	TermControl      Key = "term.control"
+	TermViewer       Key = "term.viewer"
+	TermAgent        Key = "term.agent"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -442,6 +490,11 @@ const (
 	NavUnpin         Key = "nav.unpin"
 	NavMoveUp        Key = "nav.move-up"
 	NavMoveDown      Key = "nav.move-down"
+	NavMore          Key = "nav.more"
+	NavHide          Key = "nav.hide"
+	NavShow          Key = "nav.show"
+	NavPlugins       Key = "nav.plugins"
+	NavCreatePlugin  Key = "nav.create-plugin"
 	NavArchive       Key = "nav.archive"
 	NavDelete        Key = "nav.delete"
 	NavDeleteConfirm Key = "nav.delete-confirm"
@@ -619,7 +672,12 @@ var keys = []Key{
 	PreviewDownload, PreviewMore, PreviewNotText, PreviewTooLarge, PreviewSheets, PreviewSheetCut,
 	PreviewPDFOpen, PreviewOfficeUnavailable, PreviewChanged, PreviewStale, PreviewReload,
 	PreviewFiles, PreviewFilesRoot, PreviewFilesSearch, PreviewFilesEmpty, PreviewFilesNone, PreviewFilesMore,
-	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden,
+	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden, PreviewFilesBeside,
+	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
+	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
+	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
+	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
+	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,
@@ -634,13 +692,15 @@ var keys = []Key{
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
-	NavActions, NavTitle, NavRename, NavFork, NavPin, NavUnpin, NavMoveUp, NavMoveDown, NavArchive, NavDelete, NavDeleteConfirm,
+	NavActions, NavTitle, NavRename, NavFork, NavPin, NavUnpin, NavMoveUp, NavMoveDown, NavMore, NavHide, NavShow, NavPlugins, NavCreatePlugin, NavArchive, NavDelete, NavDeleteConfirm,
 	NavFind, NavFindNone, NavFindMore, NavFindNoContent, NavFindPartial,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
 	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
+	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
+	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
 	ComposerAttachments, ComposerStale, ComposerUnsaved, ComposerUnsynced, ComposerModel, ComposerEffort,
 	ComposerModelSelect, ComposerModelApply, KeysComposerSubmit, KeysComposerNewline,

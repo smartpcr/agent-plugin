@@ -54,6 +54,9 @@ type (
 		Cut bool
 		// More: the search stopped before it saw everything.
 		More bool
+		// Beside, when set, is where a file row's "open beside" form posts
+		// (side.open), with the form token Token.
+		Beside, Token string
 	}
 	fileLink struct{ ID, Name, Href, Get string }
 	fileRow  struct {
@@ -61,6 +64,9 @@ type (
 		Dir, Hidden bool
 		Line        int
 		Text        string
+		// Addr is the file's path for side.open and BesideLabel its button's
+		// name; empty draws no form.
+		Addr, BesideLabel string
 	}
 )
 
@@ -76,6 +82,7 @@ var browserViews = template.Must(kit.Template("preview.files").Parse(
 		`{{with .Toggle}}<a class="fb-hidden" id="{{.ID}}" href="{{.Href}}" hx-get="{{.Get}}" hx-target="#fb-list" hx-swap="outerHTML">{{.Name}}</a>{{end}}` +
 		`{{if .Rows}}<ul class="fb-rows">{{range .Rows}}<li class="fb-row" data-type="{{if .Dir}}dir{{else}}file{{end}}"{{if .Hidden}} data-hidden="true"{{end}}>` +
 		`<a id="{{.ID}}" href="{{.Href}}" hx-get="{{.Get}}" hx-target="{{if .Dir}}#fb-list{{else}}#pv{{end}}" hx-swap="outerHTML">{{.Name}}</a>` +
+		`{{if and $.Beside .Addr}}<form class="fb-side" method="post" action="{{$.Beside}}"><input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="addr" value="{{.Addr}}"><button type="submit" class="fb-side-open" aria-label="{{.BesideLabel}}">&#8677;</button></form>{{end}}` +
 		`{{if .Line}} <span class="fb-line">{{.Line}}</span> <code class="fb-text">{{.Text}}</code>{{end}}</li>{{end}}</ul>` +
 		`{{else}}<p class="fb-empty" role="status">{{t .Empty}}</p>{{end}}` +
 		`{{if .Cut}}<p class="fb-cut" role="status">{{t "preview.files.cut"}}</p>{{end}}` +
@@ -159,6 +166,9 @@ func (d Deps) level(rq *web.Request) (listData, web.Response) {
 		toggle.Name = rq.Env().T(msg.PreviewFilesHideHidden)
 	}
 	out.Toggle = &toggle
+	if d.Beside != nil {
+		out.Beside, out.Token = d.Beside(rq.Session("sid")), rq.Env().FormToken
+	}
 	for _, e := range l.Entries {
 		if e.Hidden && !hidden {
 			continue
@@ -169,6 +179,9 @@ func (d Deps) level(rq *web.Request) (listData, web.Response) {
 			r.fileLink = b.dir(p, hidden)
 		} else {
 			r.fileLink = b.file(p, 0)
+			if out.Beside != "" && !strings.HasPrefix(p, "/") {
+				r.Addr, r.BesideLabel = p, rq.Env().T(msg.PreviewFilesBeside, e.Name)
+			}
 		}
 		r.ID, r.Name = "fb-row-"+strconv.Itoa(len(out.Rows)), e.Name
 		out.Rows = append(out.Rows, r)

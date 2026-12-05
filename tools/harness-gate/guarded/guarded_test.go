@@ -223,6 +223,30 @@ func TestBatchOfDHS35(t *testing.T) {
 	}
 }
 
+// Batch 42.8 runs DH-E-UISIDE-1 and DH-E-UIKIT-4, indexed under DH-S-42, on
+// the Windows lane with the operator's pinned Chrome.
+func TestBatchOfDHS42(t *testing.T) {
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := x.Required("DH-S-42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBatch("42.8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"DH-E-UISIDE-1", "DH-E-UIKIT-4"}
+	if run, err := b.Select(ids); err != nil || !slices.Equal(run, want) || !slices.Equal(b.Lanes, []Lane{Windows}) || b.Stage != "DH-S-42" || b.Story != M4Story {
+		t.Errorf("batch 42.8 = %+v: run %v, %v; want %v of DH-S-42 on Windows", b, run, err, want)
+	}
+	if _, err := b.Select([]string{"DH-E-UIKIT-4"}); err == nil || !strings.Contains(err.Error(), "DH-E-UISIDE-1") {
+		t.Errorf("Select without DH-E-UISIDE-1 indexed: %v", err)
+	}
+}
+
 // Batch 30.8 runs DH-E-JOBS-2, indexed under DH-S-30, on the WSL lane alone.
 func TestBatchOfDHS30(t *testing.T) {
 	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))

@@ -2,7 +2,9 @@
 // list and close a session's user terminals over host/userterm, and attach to
 // one over a same-origin WebSocket. An attach sends the screen snapshot, then
 // each numbered chunk in order; only the latest live attachment's input and
-// resize reach the terminal, an earlier socket stays a viewer. The socket closes when the terminal ends (1000), when
+// resize reach the terminal, an earlier socket stays a viewer. A socket opened
+// with ?ctl=1 is told whether it owns input and the terminal's size, at once and
+// at each change (FrameControl). The socket closes when the terminal ends (1000), when
 // the peer or the host goes, or with 1011 on a message that is neither input
 // nor a resize. It imports no other route package (archtest rule 7).
 package terminals
@@ -31,6 +33,23 @@ const (
 	// MsgResize is followed by the columns and rows, each a big-endian uint16.
 	MsgResize byte = 1
 )
+
+// The first byte of a server message to a socket that opened with ?ctl=1; an
+// untyped socket gets the output alone.
+const (
+	// FrameOutput is followed by output bytes.
+	FrameOutput byte = 0
+	// FrameControl is followed by a Control as JSON.
+	FrameControl byte = 1
+)
+
+// Control tells a typed socket whether it owns input and the terminal's size,
+// first and again at each change: a viewer follows the host's grid.
+type Control struct {
+	Owner bool `json:"owner"`
+	Cols  int  `json:"cols"`
+	Rows  int  `json:"rows"`
+}
 
 // Deps are what the routes read on each request.
 type Deps struct {
@@ -119,6 +138,8 @@ func (h handlers) attach(rq *web.Request, svc *userterm.Service) web.Response {
 	if err != nil {
 		return h.fail(rq, err)
 	}
+	u := rq.URL()
+	typed := u.Query().Get("ctl") == "1"
 	return web.Upgrade(func(w http.ResponseWriter, req *http.Request) {
 		defer a.Release()
 		c, err := wsconn.Accept(w, req, wsconn.Limits{})
@@ -130,7 +151,7 @@ func (h handlers) attach(rq *web.Request, svc *userterm.Service) web.Response {
 		pumped := make(chan struct{})
 		go func() {
 			defer close(pumped)
-			pump(a.Attachment, down, stop)
+			pump(a, down, stop, typed)
 		}()
 		_ = c.Run(rq.Context(), func(p []byte) error { return message(a, p) }, down)
 		close(stop)
@@ -140,9 +161,14 @@ func (h handlers) attach(rq *web.Request, svc *userterm.Service) web.Response {
 }
 
 // pump sends the snapshot, then each chunk, and closes down when the terminal
-// ends or the viewer is dropped for falling behind (the client reattaches).
-func pump(a *terminal.Attachment, down chan<- []byte, stop <-chan struct{}) {
+// ends or the viewer is dropped for falling behind (the client reattaches). A
+// typed socket's output is framed, and it is sent a Control first and at each
+// change of the owner or the size.
+func pump(a *userterm.Attached, down chan<- []byte, stop <-chan struct{}, typed bool) {
 	send := func(p []byte) bool {
+		if typed {
+			p = append([]byte{FrameOutput}, p...)
+		}
 		select {
 		case down <- p:
 			return true
@@ -150,22 +176,42 @@ func pump(a *terminal.Attachment, down chan<- []byte, stop <-chan struct{}) {
 			return false
 		}
 	}
+	var changed <-chan struct{} // nil, so never ready, for an untyped socket
+	control := func() bool {
+		changed = a.Changed()
+		owner, size := a.View()
+		b, _ := json.Marshal(Control{Owner: owner, Cols: size.Cols, Rows: size.Rows})
+		select {
+		case down <- append([]byte{FrameControl}, b...):
+			return true
+		case <-stop:
+			return false
+		}
+	}
+	if typed && !control() {
+		return
+	}
 	if len(a.Snapshot.Bytes) > 0 && !send(a.Snapshot.Bytes) {
 		return
 	}
-	for ev := range a.C {
-		if ev.Exit {
-			break
-		}
+out:
+	for {
 		select {
 		case <-stop:
 			return
-		default:
+		case <-changed:
+			if !control() {
+				return
+			}
+		case ev, ok := <-a.C:
+			if !ok || ev.Exit {
+				break out
+			}
+			if !send(ev.Bytes) {
+				return
+			}
+			a.Ack(len(ev.Bytes))
 		}
-		if !send(ev.Bytes) {
-			return
-		}
-		a.Ack(len(ev.Bytes))
 	}
 	select {
 	case <-stop:

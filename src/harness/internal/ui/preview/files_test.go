@@ -150,6 +150,40 @@ func TestFileBrowserRefusals(t *testing.T) {
 	}
 }
 
+// A level's file rows carry an "open beside" form that posts the file's path
+// to side.open when the side panel is mounted; directory rows and a host
+// without the panel draw none.
+func TestFileBrowserOpensBeside(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "docs", "a b.md"), []byte("# A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := wsfiles.New(local.New(), wsfiles.Config{})
+	for _, beside := range []string{"/sessions/s1/side/tabs", ""} {
+		d := deps(root, missing)
+		d.Files = func() (*wsfiles.Service, bool) { return svc, true }
+		d.Beside = func(sid string) string {
+			if sid != "s1" {
+				t.Errorf("Beside(%q)", sid)
+			}
+			return beside
+		}
+		srv := serve(t, d)
+		_, top := get(t, srv, "/sessions/s1/files/list")
+		_, docs := get(t, srv, "/sessions/s1/files/list?dir=docs")
+		want := `<form class="fb-side" method="post" action="/sessions/s1/side/tabs"><input type="hidden" name="_token" value="form-"><input type="hidden" name="addr" value="docs/a b.md"><button type="submit" class="fb-side-open" aria-label="Open a b.md beside the conversation">&#8677;</button></form>`
+		if got := strings.Contains(docs, want); got != (beside != "") {
+			t.Errorf("beside %q: the file row's form drawn %v:\n%s", beside, got, docs)
+		}
+		if strings.Contains(top, "fb-side") {
+			t.Errorf("a directory row has an open-beside form:\n%s", top)
+		}
+	}
+}
+
 // A level holding more entries than the host lists ends with the cut marker;
 // which entries were kept is the provider's order, so only the count is fixed.
 func TestFileBrowserMarksACutLevel(t *testing.T) {

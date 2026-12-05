@@ -223,6 +223,9 @@ type laneProxy struct {
 
 	resetNext atomic.Bool
 	snap      *snapHold
+
+	sockets  map[io.Closer]struct{}
+	sockGate chan struct{}
 }
 
 // snapHold is the next refetch of the lane session's page, held at the proxy:
@@ -241,7 +244,7 @@ func newLaneProxy(t *testing.T, target string) *laneProxy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &laneProxy{target: target, streams: map[*laneStream]struct{}{}}
+	p := &laneProxy{target: target, streams: map[*laneStream]struct{}{}, sockets: map[io.Closer]struct{}{}}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(u)
@@ -263,6 +266,11 @@ func newLaneProxy(t *testing.T, target string) *laneProxy {
 		ModifyResponse: func(resp *http.Response) error {
 			if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, target) {
 				resp.Header.Set("Location", p.URL()+strings.TrimPrefix(loc, target))
+			}
+			if c, ok := resp.Body.(io.Closer); ok && resp.StatusCode == http.StatusSwitchingProtocols {
+				p.mu.Lock()
+				p.sockets[c] = struct{}{}
+				p.mu.Unlock()
 			}
 			if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 				s := &laneStream{rc: resp.Body, drop: lane.drop}
@@ -293,6 +301,18 @@ func newLaneProxy(t *testing.T, target string) *laneProxy {
 			_, _ = w.Write(rec.Body.Bytes())
 			return
 		}
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			p.mu.Lock()
+			gate := p.sockGate
+			p.mu.Unlock()
+			if gate != nil {
+				select {
+				case <-gate:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
 		if isStream(r) {
 			p.mu.Lock()
 			gate := p.gate
@@ -314,7 +334,9 @@ func newLaneProxy(t *testing.T, target string) *laneProxy {
 		// The browser is closed later (Start's cleanup ran first, so it runs
 		// last): end its open streams, or Close waits for them.
 		p.Release()
+		p.ReleaseSockets()
 		p.Cut()
+		p.CutSockets()
 		p.srv.CloseClientConnections()
 		p.srv.Close()
 	})
@@ -402,6 +424,39 @@ func (p *laneProxy) Cut() int {
 		delete(p.streams, s)
 	}
 	return n
+}
+
+// CutSockets drops every open WebSocket at the proxy, as a lost network
+// does: the dsh side of each is closed, so the browser sees an abnormal close.
+func (p *laneProxy) CutSockets() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := len(p.sockets)
+	for c := range p.sockets {
+		_ = c.Close()
+		delete(p.sockets, c)
+	}
+	return n
+}
+
+// HoldSockets keeps every WebSocket the page opens from here on waiting at
+// the proxy, as a network that is still down does, until ReleaseSockets.
+func (p *laneProxy) HoldSockets() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sockGate == nil {
+		p.sockGate = make(chan struct{})
+	}
+}
+
+// ReleaseSockets lets held and later WebSockets through.
+func (p *laneProxy) ReleaseSockets() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sockGate != nil {
+		close(p.sockGate)
+		p.sockGate = nil
+	}
 }
 
 // laneStream is a live stream's body; with drop set it withholds the first

@@ -15,6 +15,13 @@
 // html, selection). @lexical/internal, @lexical/list and @preact/signals-core
 // are in the lockfile but no production build imports them, so they are not
 // vendored.
+//
+// The xterm family (docs/harness/libs/xtermxterm.md, DH-LIB-XTERMJS) is the
+// terminal island's: @xterm/xterm's ES module and stylesheet and
+// @xterm/addon-fit's ES module, each with its package's licence. Neither
+// module imports anything. A family is the first segment of its rows' paths;
+// an island registers only its own family's modules (Family), so one island's
+// libraries never join another's import map.
 package vendor
 
 import (
@@ -74,6 +81,30 @@ func lexical(p, specifier, tarball, file, hash string, n int64) Row {
 		Version: LexicalVersion, Licence: "MIT"}, Specifier: specifier}
 }
 
+// The vendored xterm.js releases (DH-LIB-XTERMJS): the add-on reads
+// xterm.js internals, so the two are always upgraded together.
+const (
+	XtermVersion    = "6.0.0"
+	XtermFitVersion = "0.11.0"
+)
+
+// The xterm family's paths in the tree.
+const (
+	Xterm           = "xterm/xterm.mjs"
+	XtermCSS        = "xterm/xterm.css"
+	XtermLicence    = "xterm/LICENSE"
+	XtermFit        = "xterm/addon-fit/addon-fit.mjs"
+	XtermFitLicence = "xterm/addon-fit/LICENSE"
+)
+
+// xterm is the row of one xterm family file, from the tarball of package pkg
+// ("xterm" or "addon-fit") at version.
+func xterm(p, specifier, pkg, version, file, hash string, n int64) Row {
+	return Row{Row: assets.Row{Path: p, Hash: hash, Bytes: n,
+		Source:  "https://registry.npmjs.org/@xterm/" + pkg + "/-/" + pkg + "-" + version + ".tgz " + file,
+		Version: version, Licence: "MIT"}, Specifier: specifier}
+}
+
 // manifest is the tree's manifest; Check holds every row to its bytes, so a
 // changed file must change its row, and a file without a row fails.
 var manifest = []Row{
@@ -100,7 +131,23 @@ var manifest = []Row{
 	// One text for the family: every @lexical package ships a byte-identical LICENSE.
 	lexical(LexicalLicence, "", "lexical/-/lexical", "package/LICENSE",
 		"da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93", 1088),
+	xterm(Xterm, "@xterm/xterm", "xterm", XtermVersion, "package/lib/xterm.mjs",
+		"b336ec65a086c056d4804b3d4c2347da5663d3f23c3f25be866467bd8857ad59", 344970),
+	xterm(XtermCSS, "", "xterm", XtermVersion, "package/css/xterm.css",
+		"854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6", 7112),
+	xterm(XtermLicence, "", "xterm", XtermVersion, "package/LICENSE",
+		"b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd", 1261),
+	xterm(XtermFit, "@xterm/addon-fit", "addon-fit", XtermFitVersion, "package/lib/addon-fit.mjs",
+		"2d87e1bddc73be9111de8beee5370c3bb7aac9c94e18e6f245f02ca741ef1769", 1967),
+	xterm(XtermFitLicence, "", "addon-fit", XtermFitVersion, "package/LICENSE",
+		"e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f", 1103),
 }
+
+// The families of the tree: the first segment of their rows' paths.
+const (
+	FamilyLexical = "lexical"
+	FamilyXterm   = "xterm"
+)
 
 // Manifest is a copy of the tree's manifest, in path order.
 func Manifest() []Row { return append([]Row(nil), manifest...) }
@@ -127,6 +174,7 @@ func URL(p string) string {
 // Module is one vendored ES module as the import map names it.
 type Module struct {
 	Specifier, URL, Integrity string
+	path                      string
 }
 
 // modules are the manifest's modules, their integrity read once.
@@ -140,7 +188,7 @@ var modules = func() []Module {
 		if err != nil {
 			continue // Check reports it
 		}
-		out = append(out, Module{Specifier: r.Specifier, URL: r.URL(), Integrity: ui.Integrity(b)})
+		out = append(out, Module{Specifier: r.Specifier, URL: r.URL(), Integrity: ui.Integrity(b), path: r.Path})
 	}
 	return out
 }()
@@ -149,6 +197,18 @@ var modules = func() []Module {
 // specifier, served URL and sha384 integrity, which an island registers with
 // host.web so they join the page's import map and its policy together.
 func Modules() []Module { return append([]Module(nil), modules...) }
+
+// Family is the modules of one family (FamilyLexical, FamilyXterm) in
+// manifest order: what an island that loads that library registers.
+func Family(name string) []Module {
+	var out []Module
+	for _, m := range modules {
+		if strings.HasPrefix(m.path, name+"/") {
+			out = append(out, m)
+		}
+	}
+	return out
+}
 
 // ImportMap is the import map of Modules alone, for a test or a page that
 // loads nothing else.
