@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
@@ -60,8 +61,71 @@ type sgdKeyOut struct {
 	Finished         bool     `json:"finished"`
 }
 
+// sgdHolderHasRoute reports whether the layer text holds the provider entry
+// with tree id id as posted: of protocol name, its config.key the reference
+// ref, and its config.baseURL and config.models those posted. Every entry with
+// that id must match, and at least one must exist. The layer's shape around
+// the entry is not assumed: the whole document is searched.
+func sgdHolderHasRoute(file string, text []byte, id, name, ref, baseURL string, models []string) bool {
+	doc, err := yamlx.Parse(file, text, yamlx.WithTag("!expr"))
+	if err != nil {
+		return false
+	}
+	str := func(v yamlx.Value, key string) (string, bool) {
+		f, ok := v.Get(key)
+		return f.Text, ok && f.Kind == yamlx.String
+	}
+	matches := func(entry yamlx.Value) bool {
+		if n, ok := str(entry, "name"); !ok || n != name {
+			return false
+		}
+		cfg, ok := entry.Get("config")
+		if !ok || cfg.Kind != yamlx.Map {
+			return false
+		}
+		if k, ok := str(cfg, "key"); !ok || k != ref {
+			return false
+		}
+		if u, ok := str(cfg, "baseURL"); !ok || u != baseURL {
+			return false
+		}
+		ms, ok := cfg.Get("models")
+		if !ok || ms.Kind != yamlx.Seq || len(ms.Items) != len(models) {
+			return false
+		}
+		for i, m := range ms.Items {
+			if m.Kind != yamlx.String || m.Text != models[i] {
+				return false
+			}
+		}
+		return true
+	}
+	found, all := 0, true
+	var walk func(v yamlx.Value)
+	walk = func(v yamlx.Value) {
+		switch v.Kind {
+		case yamlx.Seq:
+			for _, item := range v.Items {
+				walk(item)
+			}
+		case yamlx.Map:
+			if got, ok := str(v, "id"); ok && got == id {
+				found++
+				all = all && matches(v)
+			}
+			for _, f := range v.Fields {
+				walk(f.Value)
+			}
+		}
+	}
+	walk(doc.Value())
+	return found > 0 && all
+}
+
 func TestE2ESGDProviderKeychain(t *testing.T) {
 	const key = "sk-e2e-sgd-provider-Qz71"
+	const providerID, providerName, providerBaseURL = "work", "llm.openai-chat", "http://127.0.0.1:9/v1"
+	providerModels := []string{"m-1", "m-2"}
 	out := sgdKeyOut{}
 	defer func() {
 		b, _ := json.Marshal(out)
@@ -178,8 +242,8 @@ func TestE2ESGDProviderKeychain(t *testing.T) {
 	out.ConsentOn = strings.Contains(first, `id="providers-consent" data-on="true"`)
 	reach("model requests on")
 
-	added := write(http.MethodPost, "/providers", url.Values{"name": {"llm.openai-chat"}, "id": {"work"},
-		"baseURL": {"http://127.0.0.1:9/v1"}, "models": {"m-1\nm-2"}}, versionOf(first))
+	added := write(http.MethodPost, "/providers", url.Values{"name": {providerName}, "id": {providerID},
+		"baseURL": {providerBaseURL}, "models": {strings.Join(providerModels, "\n")}}, versionOf(first))
 	out.AddOutcome = outcomeOf(added)
 	out.ProviderShown = strings.Contains(added, `id="provider-work"`)
 	reach("provider added")
@@ -226,7 +290,8 @@ func TestE2ESGDProviderKeychain(t *testing.T) {
 		}
 		if strings.HasSuffix(p, ".yml") && strings.Contains(string(b), out.Ref) {
 			out.RefHolders = append(out.RefHolders, rel)
-			out.HolderHasRoute = out.HolderHasRoute && strings.Contains(string(b), "name: llm.openai-chat")
+			out.HolderHasRoute = out.HolderHasRoute &&
+				sgdHolderHasRoute(rel, b, providerID, providerName, out.Ref, providerBaseURL, providerModels)
 		}
 		return nil
 	})
