@@ -86,6 +86,9 @@ type ownerRecord struct {
 	mu   sync.Mutex
 	live map[*Process]ownerEntry
 	err  error
+	// closed is set once the host's shutdown ended the record (close): no
+	// change is made after it, so nothing holds owners.lock past the host.
+	closed bool
 }
 
 // openRecord reads the record in runDir, keeps the entries of running hosts,
@@ -163,16 +166,40 @@ func (r *ownerRecord) track(p *Process) {
 		Kind: p.report.Kind, Cgroup: ownerCgroup(p.owner), Started: time.Now().UTC().Truncate(time.Second),
 	}
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
 	r.live[p] = e
 	r.publish()
 	r.mu.Unlock()
 	go func() {
 		<-p.releasedC
 		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.closed {
+			return
+		}
 		delete(r.live, p)
 		r.publish()
-		r.mu.Unlock()
 	}()
+}
+
+// close ends the record at the host's shutdown: it removes this host's entries
+// in one last change, waiting for a change in flight, and makes every later
+// change a no-op, so no write races the removal of the home that follows.
+func (r *ownerRecord) close() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	r.closed = true
+	clear(r.live)
+	r.publish()
 }
 
 // publish writes this host's live entries in place of those the file holds for

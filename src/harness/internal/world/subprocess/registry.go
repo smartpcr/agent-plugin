@@ -48,6 +48,12 @@ func (r *Registry) Add(p *Process) (remove func()) {
 	}
 }
 
+// Close ends the owner record at the host's shutdown, after the forced stop:
+// this host's entries are removed in one last change and the record is not
+// changed again, so a tree released later does not write it. The registry's
+// trees stay; Live and StopAll keep working. Close is idempotent.
+func (r *Registry) Close() { r.record.close() }
+
 // Live returns the registered processes whose trees are not gone; a gone tree
 // is dropped, so a tree whose owner never removed it does not linger.
 func (r *Registry) Live() []*Process {

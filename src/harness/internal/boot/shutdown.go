@@ -48,6 +48,11 @@ func (s *State) shutdown(status int, budget time.Duration) int {
 	if s.Host == nil {
 		return status
 	}
+	// After the forced stop, on every return: the owner record is ended, so no
+	// tree released later writes run/owners.json behind the shutdown.
+	if reg := s.Host.Processes(); reg != nil {
+		defer reg.Close()
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
