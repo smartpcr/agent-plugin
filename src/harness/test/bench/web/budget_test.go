@@ -17,7 +17,8 @@ import (
 // bytes, and they hold the counts the budgets were set for (DH-T-WEBAPP-13).
 func TestBudgetWorkloadIsByteIdentical(t *testing.T) {
 	a, b := Session(), Session()
-	if !bytes.Equal(a, b) || Digest() != Digest() {
+	da, db := Digest(), Digest()
+	if !bytes.Equal(a, b) || da != db {
 		t.Fatal("the synthetic session differs between runs")
 	}
 	kinds := map[string]int{}

@@ -1,0 +1,96 @@
+//go:build scenario
+
+package scenarios
+
+// Overlaid by the Stage 8.10 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/scenarios with go test -overlay; the source tree is never
+// written. It starts dsh web as shipped (no test tags), built from this
+// checkout, on a scratch empty home, signs in through the launch link and
+// renders /setup and, after "set up later", / in English. Each page is
+// normalised as the stage's golden test normalises it (the form token by
+// TOKEN, and with the package's own shellTab, shellEpoch and shellRelease
+// patterns) and reported, with each page's Content-Security-Policy header, to
+// the file WFR_OUT; the e2e steps compare them with the committed goldens.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+type wfrPage struct {
+	Path       string `json:"path"`
+	Code       int    `json:"code"`
+	At         string `json:"at"`
+	TokenFound bool   `json:"tokenFound"`
+	HTML       string `json:"html"`
+	CSP        string `json:"csp"`
+}
+
+type wfrShellOut struct {
+	Reached  []string `json:"reached"`
+	Setup    wfrPage  `json:"setup"`
+	Later    int      `json:"later"`
+	Home     wfrPage  `json:"home"`
+	Finished bool     `json:"finished"`
+}
+
+func TestE2EWFRShell(t *testing.T) {
+	var out wfrShellOut
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("WFR_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing WFR_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	root, err := os.MkdirTemp("", "wfrs-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	home := filepath.Join(root, "home")
+	h := startDshOnTerminal(t, []string{"DSH_HOME=" + home}, dshBinary(t), "--home", home, "--layer", writeLayer(t, s19NoOpen), "web")
+	t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
+	c := storageSignIn(t, ctx, storageLaunchLink(t, h, 2*time.Minute))
+	reach("signed-in")
+
+	get := func(path string) wfrPage {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.origin+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Accept-Language", "en")
+		resp, err := c.http.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s failed", path) // err quotes the URL
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		p := wfrPage{Path: path, Code: resp.StatusCode, At: resp.Request.URL.Path, CSP: resp.Header.Get("Content-Security-Policy")}
+		p.TokenFound = c.token != "" && bytes.Contains(b, []byte(c.token))
+		if c.token != "" {
+			b = bytes.ReplaceAll(b, []byte(c.token), []byte("TOKEN"))
+		}
+		b = shellEpoch.ReplaceAll(shellTab.ReplaceAll(b, []byte("${1}TAB")), []byte(`${1}EPOCH"`))
+		p.HTML = string(shellRelease.ReplaceAll(b, []byte(`${1}RELEASE"`)))
+		return p
+	}
+	out.Setup = get("/setup")
+	reach("setup")
+	out.Later, _ = c.send(http.MethodPost, "/setup/later", nil, "text/html")
+	reach("later")
+	out.Home = get("/")
+	reach("home")
+	out.Finished = true
+}
