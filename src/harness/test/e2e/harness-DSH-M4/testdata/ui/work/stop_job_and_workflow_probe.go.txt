@@ -1,0 +1,162 @@
+//go:build scenario
+
+package web
+
+// Overlaid by the Stage 8.9 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/web with go test -overlay; the source tree is never written.
+// Chrome (DSH_BROWSER, else the machine's Chrome) opens the lane session of a
+// testhook dsh web whose replayed model starts a background job (testkit_job)
+// and then a foreground workflow that would run for minutes. The person stops
+// the job from its row in the docked panel's Background jobs section, then
+// the workflow from the Stop on its node in the transcript. The probe reports
+// what the views drew before and after each stop to the file CCF_OUT; the e2e
+// steps make the assertions.
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+type wveRow struct {
+	Status  string `json:"status"`
+	HasStop bool   `json:"hasStop"`
+	Reason  string `json:"reason"`
+}
+
+type wveNode struct {
+	State      string `json:"state"`
+	LabelState string `json:"labelState"`
+	HasStop    bool   `json:"hasStop"`
+	Count      int    `json:"count"`
+	Text       string `json:"text"`
+}
+
+type wveOut struct {
+	Reached       []string `json:"reached"`
+	Job           string   `json:"job"`
+	JobBefore     wveRow   `json:"jobBefore"`
+	JobAfter      wveRow   `json:"jobAfter"`
+	RunningAfter  int      `json:"runningAfter"`
+	NodeBefore    wveNode  `json:"nodeBefore"`
+	NodeAfter     wveNode  `json:"nodeAfter"`
+	KeptAfterJob  bool     `json:"keptAfterJob"`
+	KeptAfterNode bool     `json:"keptAfterNode"`
+	Tripwires     string   `json:"tripwires"`
+	Finished      bool     `json:"finished"`
+}
+
+func wveEval[T any](t *testing.T, r *laneRun, expr string) T {
+	t.Helper()
+	v, err := scenario.Eval[T](r.b, expr)
+	if err != nil {
+		t.Fatalf("evaluate %s: %v", expr, err)
+	}
+	return v
+}
+
+func wveJSON[T any](t *testing.T, r *laneRun, expr string) T {
+	t.Helper()
+	var v T
+	s := wveEval[string](t, r, expr)
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		t.Fatalf("snapshot %s: %v", s, err)
+	}
+	return v
+}
+
+// wveLongWorkflow is the lane's long workflow, or a bash one when the suite
+// asks for it (WVE_WORKFLOW_INTERPRETER=bash): on Windows pwsh cannot start
+// under the sandbox's restricted token, so the suite runs Git's bash instead.
+func wveLongWorkflow(id, call string) vocab.Message {
+	if os.Getenv("WVE_WORKFLOW_INTERPRETER") != "bash" {
+		return laneLongWorkflow(id, call)
+	}
+	return laneToolUse(id, call, "workflow", map[string]any{
+		"meta":        map[string]string{"name": "lane-long", "description": "runs until it is stopped"},
+		"script":      "sleep 600\n",
+		"interpreter": "bash",
+	})
+}
+
+func TestE2EWVEStopJobAndWorkflow(t *testing.T) {
+	var out wveOut
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("CCF_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing CCF_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+
+	const started = "The job is running in the background."
+	r := startLaneWith(t, laneWorkInsert,
+		laneToolUse("m1", "call_wve_job", "testkit_job", map[string]any{}),
+		laneText("m2", started),
+		wveLongWorkflow("m3", "call_wve_wf"))
+	if err := r.b.Viewport(1440, 900); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	r.waitFor(t, "the panel's keep-docked form", laneReady+`!!document.querySelector('#session-panel form.sp-dock')`)
+	if code := wveEval[int](t, r, `(async () => { const f = document.querySelector('#session-panel form.sp-dock'); return (await fetch(f.action, {method: 'POST', body: new URLSearchParams(new FormData(f)), credentials: 'same-origin', redirect: 'manual'})).status; })()`); code >= 400 {
+		t.Fatalf("keep docked: %d", code)
+	}
+	r.open(t)
+	r.waitFor(t, "the docked panel", laneReady+`document.getElementById('session-panel')?.hasAttribute('data-docked')`)
+	reach("session open with the panel docked")
+
+	// The job.
+	r.send(t, "Start the background job.")
+	r.waitFor(t, "the model's answer after starting the job", shows(started)+` && `+idle)
+	running := `#sp-jobs li.wj-row[data-status="running"]`
+	r.waitFor(t, "the running job's row with its Stop", `!!document.querySelector('`+running+` form.wj-stop button')`)
+	out.Job = wveEval[string](t, r, `document.querySelector('`+running+`').dataset.job`)
+	if out.Job == "" {
+		t.Fatal("the running row names no job")
+	}
+	q, _ := json.Marshal(out.Job)
+	row := `document.querySelector('#sp-jobs li.wj-row[data-job=' + JSON.stringify(` + string(q) + `) + ']')`
+	rowSnap := `(() => { const n = ` + row + `; return JSON.stringify({status: n?.dataset.status || '', hasStop: !!n?.querySelector('form.wj-stop button'), reason: n?.querySelector('.wj-reason')?.textContent || ''}); })()`
+	out.JobBefore = wveJSON[wveRow](t, r, rowSnap)
+	r.keep(t)
+	reach("job running")
+	if err := r.b.Click(`#sp-jobs li.wj-row[data-job="` + out.Job + `"] form.wj-stop button`); err != nil {
+		t.Fatalf("stop the job: %v", err)
+	}
+	r.waitFor(t, "the job's row to settle", `(() => { const n = `+row+`; return !!n && n.dataset.status !== 'running' && n.dataset.status !== 'stopping' && !!n.querySelector('.wj-reason'); })()`)
+	out.JobAfter = wveJSON[wveRow](t, r, rowSnap)
+	out.RunningAfter = wveEval[int](t, r, `document.querySelectorAll('`+running+`').length`)
+	out.KeptAfterJob = wveEval[bool](t, r, `window.laneKept === true`)
+	reach("job stopped")
+
+	// The workflow.
+	r.send(t, "Run the long workflow.")
+	node := `#transcript details.wr[data-node="workflow-run"]`
+	r.waitFor(t, "the running workflow's node with its Stop", `!!document.querySelector('`+node+`[data-state="running"] form.wr-stop button')`)
+	nodeSnap := `(() => { const n = document.querySelector('` + node + `'); return JSON.stringify({state: n?.dataset.state || '', labelState: n?.querySelector('.wr-state')?.dataset.state || '', hasStop: !!n?.querySelector('form.wr-stop button'), count: document.querySelectorAll('` + node + `').length, text: (n?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 600)}); })()`
+	out.NodeBefore = wveJSON[wveNode](t, r, nodeSnap)
+	r.keep(t)
+	reach("workflow running")
+	if err := r.b.Click(node + `[data-state="running"] form.wr-stop button`); err != nil {
+		t.Fatalf("stop the workflow: %v", err)
+	}
+	r.waitFor(t, "the workflow's node to settle", `(() => { const n = document.querySelector('`+node+`'); return !!n && !['starting', 'running', 'stopping'].includes(n.dataset.state); })()`)
+	r.waitFor(t, "the cancelled turn to end", idle)
+	out.NodeAfter = wveJSON[wveNode](t, r, nodeSnap)
+	out.KeptAfterNode = wveEval[bool](t, r, `window.laneKept === true`)
+	reach("workflow stopped")
+
+	if w := r.in.Stop(); !w.Empty() {
+		b, err := json.Marshal(w)
+		if err != nil {
+			b = []byte("unprintable tripwires")
+		}
+		out.Tripwires = strings.TrimSpace(string(b))
+	}
+	out.Finished = true
+}

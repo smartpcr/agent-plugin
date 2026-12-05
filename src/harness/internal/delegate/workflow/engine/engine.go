@@ -307,6 +307,12 @@ func (e *Engine) Start(ctx context.Context, req workflow.Request) (workflow.Run,
 	tree, err := e.opt.Supervisor.Launch(ctx, Launch{Run: id, Argv: append(slices.Clone(in.Argv), script), Dir: req.Dir,
 		Env: env, Policy: req.Policy, MaxStdout: e.cfg.MaxStdoutBytes, Narrate: r.narrate, Grace: e.cfg.Grace})
 	if err != nil {
+		// A stop during the start (the sandbox plan honours ctx) is a cancel,
+		// not a start failure.
+		if ctx.Err() != nil {
+			r.settle(workflow.StopCancelled, workflow.CodeCancelled, context.Cause(ctx), workflow.Cleanup{State: workflow.CleanupComplete})
+			return r, nil
+		}
 		r.settle(workflow.StopFailed, workflow.CodeStartFailed, err, workflow.Cleanup{State: workflow.CleanupComplete})
 		return r, nil
 	}
