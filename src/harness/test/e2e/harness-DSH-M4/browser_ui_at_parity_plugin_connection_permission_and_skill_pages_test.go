@@ -474,7 +474,10 @@ func (s *pcpState) batchRun(batch string) error {
 	if runtime.GOOS == "windows" {
 		scratch = filepath.VolumeName(root) + `\`
 	}
-	cmd := exec.Command("go", "test", "-overlay", overlay, "-run", "^TestE2EPCPBatch439$", "-v", "-timeout", "60m", ".")
+	// -count=1: the probe shells out to git, go build and the scenario tests,
+	// none of which Go's test cache tracks, so a cached pass would replay an
+	// old batch (the guarded gate runs its scenarios with -count=1 too).
+	cmd := exec.Command("go", "test", "-count=1", "-overlay", overlay, "-run", "^TestE2EPCPBatch439$", "-v", "-timeout", "60m", ".")
 	cmd.Dir = gate
 	cmd.Env = append(cpoChildEnv(), "GOWORK=off", "PCP_LANE="+lane, "PCP_ROOT="+root, "PCP_SCRATCH="+scratch)
 	b, runErr := cmd.CombinedOutput()
