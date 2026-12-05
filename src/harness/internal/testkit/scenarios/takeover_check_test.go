@@ -311,6 +311,43 @@ func TestTakeoverPendingCountIsANumber(t *testing.T) {
 	}
 }
 
+// The pending read runs only while the script holds, and the script is
+// released after it, or when the runner stops watching without a hold.
+func TestTakeoverPendingIsReadDuringTheHold(t *testing.T) {
+	work := t.TempDir()
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = os.WriteFile(filepath.Join(work, takeoverHoldFile), nil, 0o600)
+	}()
+	out, err, ok := readWhileHeld(work, make(chan struct{}), func() (string, error) {
+		if _, serr := os.Stat(filepath.Join(work, takeoverReleaseFile)); serr == nil {
+			t.Error("the script was released before the pending read")
+		}
+		return "1", nil
+	})
+	if !ok || err != nil || out != "1" {
+		t.Errorf("readWhileHeld = %q, %v, %v, want the read during the hold", out, err, ok)
+	}
+	if _, serr := os.Stat(filepath.Join(work, takeoverReleaseFile)); serr != nil {
+		t.Errorf("the script was not released after the read: %v", serr)
+	}
+}
+
+func TestTakeoverNoHoldMeansNoReadButARelease(t *testing.T) {
+	work := t.TempDir()
+	done := make(chan struct{})
+	close(done)
+	if _, _, ok := readWhileHeld(work, done, func() (string, error) {
+		t.Error("read without a hold")
+		return "", nil
+	}); ok {
+		t.Error("readWhileHeld reported a hold the script never made")
+	}
+	if _, serr := os.Stat(filepath.Join(work, takeoverReleaseFile)); serr != nil {
+		t.Errorf("no release for a late hold: %v", serr)
+	}
+}
+
 // TestTakeoverCleanupRunsAfterTheTestContextEnds registers the cleanup in a
 // subtest and checks it ran once the subtest's context was canceled.
 func TestTakeoverCleanupRunsAfterTheTestContextEnds(t *testing.T) {

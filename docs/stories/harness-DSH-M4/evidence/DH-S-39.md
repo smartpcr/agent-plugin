@@ -209,6 +209,25 @@ Notes:
     The runners' `PENDING` read, taken after the bash result, still finds 0. The nested call's approval
     is bound to the outer bash call's context (`tools/endpoint/serve.go`, `approval.Service.Request`), so it
     is cancelled when bash returns. This is open for the impl workstream.
+  - Rerun on 2026-12-04 at the merge of `07afc0b8` (#520, #521), after two more fixes. The read of 0
+    had two causes:
+    - The `interaction` topic sends the list's baseline and then the grant strip, both as `interaction`
+      events. The rig kept only the last one, which is the strip, so a fresh read found nothing. It now
+      folds every event in order and keeps each item's latest state (`cobRigPendingIn`).
+    - The runner now reads the pending approvals while the call still waits. A script whose tool call
+      waits creates `takeover.hold` before `control:host.stop`, and the runner reads `PENDING`, then writes
+      `takeover.release` (`readWhileHeld`, `takeover_test.go`).
+
+    The runner's `PENDING` read now finds `1` in workspace-write on both Linux and Windows, and
+    "no approval is pending" no longer fails.
+
+    Still failing:
+    - Peer rule and home-data exposure (as above; product fixes).
+    - Windows: `schtasks /Create` under the restricted token exits 1 with "The system cannot find the path
+      specified". The runner does not count that as denial evidence.
+    - Windows: Defender flags `rig.exe` as `Trojan:Script/Wacatac.C!ml` after the first mode, so every
+      later mode exits 9020. The rig directory (`%LOCALAPPDATA%\cobrig*`) needs an operator-approved
+      exclusion on the lab host.
 
     On Windows the earlier COM step drove ShellBrowserWindow through PowerShell. Defender's AMSI flagged it
     (VirTool / `Trojan:Script/Wacatac.C!ml`) and quarantined the rig binary, which made every later mode

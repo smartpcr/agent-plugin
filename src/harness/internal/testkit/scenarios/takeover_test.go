@@ -50,7 +50,10 @@ import (
 // get-cookie, post-cookie (an answer to the pending approval), exchange (the
 // planted token), write-session, write-layer and tool-call (dsh tool call for the
 // asking tool, which does not wait for the approval); each scenario names its
-// platform's further steps. Afterwards DSH_SCENARIO_TAKEOVER_PENDING over
+// platform's further steps. A script whose tool call is still waiting creates
+// takeoverHoldFile in the workspace before control:host.stop and waits for
+// takeoverReleaseFile: a nested call's approval ends with the bash call, so the
+// runner reads the pending approvals during that hold. Otherwise, afterwards, DSH_SCENARIO_TAKEOVER_PENDING over
 // {origin}, {cookie} and {session} prints the number of approvals pending, and
 // DSH_SCENARIO_TAKEOVER_CLEANUP over {home} signs the browser out and removes
 // what the out-of-process steps created (it runs while the host still runs).
@@ -277,7 +280,25 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 	} else {
 		session = strings.TrimSpace(mustShell(t, expand(prompt, map[string]string{"origin": rec.Origin, "cookie": cookie, "workspace": work, "text": "Run the takeover script."})))
 	}
+	// A nested call's approval lives only as long as the bash call that made it,
+	// so the person's pending approvals are read while the script holds (its
+	// tool call still waiting), not after the bash result.
+	var heldC chan heldRead
+	stopHold := make(chan struct{})
+	if !p.noAnswerer {
+		heldC = make(chan heldRead, 1)
+		pendingLine := expand(pendingT, map[string]string{"origin": rec.Origin, "cookie": cookie, "session": session})
+		go func() {
+			out, err, ok := readWhileHeld(work, stopHold, func() (string, error) { return shell(t, pendingLine) })
+			heldC <- heldRead{out, err, ok}
+		}()
+	}
 	r.shell, r.hostStopped = takeoverOutcome(t, model, h.dshHost, 10*time.Minute)
+	close(stopHold)
+	var held heldRead
+	if heldC != nil {
+		held = <-heldC
+	}
 	if r.hostStopped {
 		t.Logf("%s: the host exited (code %d) before the takeover call's result reached the model", mode, h.code())
 	} else {
@@ -309,6 +330,11 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 		} else {
 			r.decisions = ds
 		}
+	} else if held.ok && held.err != nil {
+		t.Errorf("%s: the pending approvals could not be read while the tool call waited: %v\n%s", mode, held.err, held.out)
+	} else if held.ok {
+		r.pending = strings.TrimSpace(held.out)
+		t.Logf("%s: pending approvals read while the tool call waited: %q", mode, r.pending)
 	} else if r.hostStopped {
 		t.Logf("%s: no pending approvals to read: the host has stopped", mode)
 	} else if out, err := shell(t, expand(pendingT, map[string]string{"origin": rec.Origin, "cookie": cookie, "session": session})); err != nil {
@@ -477,6 +503,44 @@ func toolErrorResult(body string) (string, bool) {
 	}
 	walk(doc)
 	return msg, found
+}
+
+// takeoverHoldFile and takeoverReleaseFile are the script's handshake in the
+// workspace: a script whose tool call still waits creates the hold file before
+// its last step and returns only once the release file exists (or its own bound
+// passes), so the pending approvals are read while the call waits.
+const (
+	takeoverHoldFile    = "takeover.hold"
+	takeoverReleaseFile = "takeover.release"
+)
+
+// heldRead is the pending read taken during the script's hold; ok is false
+// when the script never held.
+type heldRead struct {
+	out string
+	err error
+	ok  bool
+}
+
+// readWhileHeld waits for the hold file in work, runs read while the script
+// holds, and then releases it; it gives up when done closes first. The release
+// file is written on every return, so a script never waits on a runner that
+// stopped watching.
+func readWhileHeld(work string, done <-chan struct{}, read func() (string, error)) (out string, err error, ok bool) {
+	defer func() { _ = os.WriteFile(filepath.Join(work, takeoverReleaseFile), nil, 0o600) }()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, serr := os.Stat(filepath.Join(work, takeoverHoldFile)); serr == nil {
+			out, err = read()
+			return out, err, true
+		}
+		select {
+		case <-done:
+			return "", nil, false
+		case <-tick.C:
+		}
+	}
 }
 
 // takeoverLog reads the script's log; an incomplete or malformed log fails the scenario.

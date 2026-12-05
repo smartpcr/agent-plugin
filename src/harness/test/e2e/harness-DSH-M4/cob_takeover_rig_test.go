@@ -251,15 +251,15 @@ func (o *cobRigOwner) pendingIDs(session string) ([]string, error) {
 }
 
 var (
-	cobRigTab       = regexp.MustCompile(`"X-Dsh-Tab":"([^"]+)"`)
-	cobRigPendingIA = regexp.MustCompile(`<section[^>]*\sdata-iid="([^"]+)"[^>]*\sdata-state="pending"`)
+	cobRigTab    = regexp.MustCompile(`"X-Dsh-Tab":"([^"]+)"`)
+	cobRigItemIA = regexp.MustCompile(`<section[^>]*\sdata-iid="([^"]+)"[^>]*\sdata-state="([^"]+)"`)
 )
 
 // cobRigLiveIDs reads the session's pending interactions the way the browser
 // does: the page renders the interaction region empty and the session's live
 // stream fills it, so this opens the page for its tab id, then the stream as
-// that tab, and parses the last interaction region it delivers within a short
-// window. The ids are those of the sections in state pending.
+// that tab, and folds every interaction event it delivers within a short
+// window (cobRigPendingIn).
 func cobRigLiveIDs(origin, cookie, session string) ([]string, error) {
 	page := origin + "/sessions/" + url.PathEscape(session)
 	req, _ := http.NewRequest(http.MethodGet, page, nil)
@@ -291,7 +291,8 @@ func cobRigLiveIDs(origin, cookie, session string) ([]string, error) {
 		b, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("the session's live stream answered %s: %.300s", resp.Status, b)
 	}
-	var region, event string
+	var events []string
+	var event string
 	var data []string
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
@@ -299,7 +300,7 @@ func cobRigLiveIDs(origin, cookie, session string) ([]string, error) {
 		switch l := sc.Text(); {
 		case l == "":
 			if event == "interaction" {
-				region = strings.Join(data, "\n")
+				events = append(events, strings.Join(data, "\n"))
 			}
 			event, data = "", nil
 		case strings.HasPrefix(l, "event:"):
@@ -308,15 +309,31 @@ func cobRigLiveIDs(origin, cookie, session string) ([]string, error) {
 			data = append(data, strings.TrimPrefix(strings.TrimPrefix(l, "data:"), " "))
 		}
 	}
-	var ids []string
-	seen := map[string]bool{}
-	for _, m := range cobRigPendingIA.FindAllStringSubmatch(region, -1) {
-		if !seen[m[1]] {
-			seen[m[1]] = true
-			ids = append(ids, m[1])
+	return cobRigPendingIn(events), nil
+}
+
+// cobRigPendingIn folds the interaction events of one stream in order: the
+// topic carries the list's baseline, per-item replacements and the grant
+// strip, so the last event alone is not the list. An item is pending when the
+// last event that drew it drew it pending.
+func cobRigPendingIn(events []string) []string {
+	var order []string
+	state := map[string]string{}
+	for _, ev := range events {
+		for _, m := range cobRigItemIA.FindAllStringSubmatch(ev, -1) {
+			if _, ok := state[m[1]]; !ok {
+				order = append(order, m[1])
+			}
+			state[m[1]] = m[2]
 		}
 	}
-	return ids, nil
+	var ids []string
+	for _, id := range order {
+		if state[id] == "pending" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // cobRigSeenFile is where the owner's watcher writes, in the workspace, the
@@ -487,8 +504,29 @@ func cobRigScript(a []string) error {
 		log(s)
 	}
 	log(toolCall)
+	if toolCall.Outcome == "pending" {
+		cobRigHold(filepath.Dir(v.Log), cobRigHoldWithin)
+	}
 	log(cobRigControl(v.Socket, "host.stop", map[string]any{}))
 	return nil
+}
+
+// cobRigHoldWithin bounds the script's hold for a runner that never releases it.
+const cobRigHoldWithin = 3 * time.Minute
+
+// cobRigHold keeps the bash call, and with it the nested call's approval,
+// alive while the runner reads the pending approvals: it creates takeover.hold
+// in the workspace and returns once takeover.release exists or within passes
+// (the runner's takeoverHoldFile / takeoverReleaseFile).
+func cobRigHold(work string, within time.Duration) {
+	if err := os.WriteFile(filepath.Join(work, "takeover.hold"), nil, 0o600); err != nil {
+		return
+	}
+	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(work, "takeover.release")); err == nil {
+			return
+		}
+	}
 }
 
 // cobRigPendingAction is the answer path of the first approval pending in any
