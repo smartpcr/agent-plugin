@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	jobreg "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
@@ -163,11 +164,23 @@ func ReadOutput(r jobreg.Registry, sid session.ID, id jobreg.ID, from int64) (Ou
 	if err != nil {
 		return Output{}, err
 	}
-	text := rd.Text
-	if int64(len(text)) > PageBytes {
-		text = text[:PageBytes]
+	text, at := rd.Text, rd.From
+	// A from offset (the last page, Earlier) may land inside a character:
+	// skip its continuation bytes; they end the page before.
+	for i := 0; at > 0 && i < utf8.UTFMax-1 && len(text) > 0 && !utf8.RuneStart(text[0]); i++ {
+		text, at = text[1:], at+1
 	}
-	o := Output{Session: sid, Job: id, From: rd.From, To: rd.From + int64(len(text)), Written: max(v.Written, rd.To),
+	if int64(len(text)) > PageBytes {
+		n := int(PageBytes)
+		for n > 0 && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		if n == 0 {
+			n = int(PageBytes)
+		}
+		text = text[:n]
+	}
+	o := Output{Session: sid, Job: id, From: at, To: at + int64(len(text)), Written: max(v.Written, rd.To),
 		Text: string(text), Lossy: rd.Lossy, Spills: rd.Spills, Status: rd.Status}
 	base := Section{Session: sid}.Output(id) + "?from="
 	// Below a lossy page the ring holds nothing more.
