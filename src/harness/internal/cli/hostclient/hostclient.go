@@ -320,6 +320,7 @@ func Explain(l home.Layout, f Found, now time.Time) Notice {
 	}
 	n := Notice{Origin: r.Origin, PID: r.PID}
 	n.Report, _ = diag.UncleanReport(l.Reports(), u, now)
+	diag.NoteExplained(n.Report)
 	if n.Report != "" {
 		retire(f)
 	}

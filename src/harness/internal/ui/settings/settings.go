@@ -109,6 +109,9 @@ type Deps struct {
 	Appearance func(context.Context, ui.Req) (ui.SafeHTML, error)
 	// Keymap is the keymap page's path, or "" when none is mounted.
 	Keymap string
+	// Browser is the "this browser" card's fragment (ui.product), loaded into
+	// the General section; "" draws none.
+	Browser string
 	// Sharing is the launch's sharing gate (host/sharing.Key).
 	Sharing func() (*sharing.Gate, bool)
 	// Secrets is the secret store provider keys are written to (C136).
@@ -155,6 +158,7 @@ type general struct {
 	Appearance ui.SafeHTML
 	Layer      string
 	Keymap     string
+	Browser    string
 }
 
 type liveField struct {
@@ -201,7 +205,8 @@ var views = template.Must(ui.Template("settings").Parse(
 		`<section class="settings-card" id="general-layer" aria-labelledby="general-layer-title"><h2 id="general-layer-title">{{t "settings.general.layer"}}</h2>` +
 		`{{if .Layer}}<p><code id="general-layer-path">{{.Layer}}</code></p>{{else}}<p class="settings-none">{{t "settings.general.layer.none"}}</p>{{end}}</section>` +
 		`{{if .Keymap}}<section class="settings-card" id="general-keys" aria-labelledby="general-keys-title"><h2 id="general-keys-title">{{t "settings.general.keys"}}</h2>` +
-		`<p><a id="general-keys-open" href="{{.Keymap}}">{{t "settings.general.keys.open"}}</a></p></section>{{end}}{{end}}` +
+		`<p><a id="general-keys-open" href="{{.Keymap}}">{{t "settings.general.keys.open"}}</a></p></section>{{end}}` +
+		`{{if .Browser}}<div id="general-browser" hx-get="{{.Browser}}" hx-trigger="load" hx-swap="outerHTML"></div>{{end}}{{end}}` +
 		`{{define "settings.live"}}<div class="settings-live" id="{{.ID}}" hx-swap-oob="true"{{if .Version}} data-version="{{.Version}}"{{end}}{{if .Pending}} data-pending="true"{{end}}>` +
 		`{{if .Off}}<p class="settings-none">{{t "settings.live.off"}}</p>{{else}}` +
 		`{{if .Pending}}<p class="settings-pending" role="status">{{t "settings.live.pending"}}</p>{{end}}` +
@@ -583,7 +588,7 @@ func sectionBody(ctx context.Context, rq ui.Req, d Deps, section string) (ui.Saf
 	case Skills:
 		return SkillCards(ctx, rq, d)
 	}
-	g := general{Keymap: d.Keymap}
+	g := general{Keymap: d.Keymap, Browser: d.Browser}
 	if d.Form != nil {
 		if svc, ok := d.Form(); ok && svc != nil {
 			g.Layer = svc.Writable()

@@ -1046,6 +1046,36 @@ const (
 	SetupModelEmpty   Key = "setup.model-empty"
 )
 
+// The web product's status, about page, stop and "this browser" card
+// (DH-D-WEBAPP-4/5, ui.product).
+const (
+	ProductUnclean        Key = "product.unclean"
+	ProductSafe           Key = "product.safe"
+	ProductPlain          Key = "product.plain"
+	ProductAbout          Key = "product.about"
+	ProductAboutRelease   Key = "product.about.release"
+	ProductAboutCommit    Key = "product.about.commit"
+	ProductAboutProfile   Key = "product.about.profile"
+	ProductAboutHome      Key = "product.about.home"
+	ProductAboutOrigin    Key = "product.about.origin"
+	ProductAboutMode      Key = "product.about.mode"
+	ProductStop           Key = "product.stop"
+	ProductStopUnknown    Key = "product.stop.unknown"
+	ProductStopRunning    Key = "product.stop.running"
+	ProductStopIdle       Key = "product.stop.idle"
+	ProductStopConfirm    Key = "product.stop.confirm"
+	ProductStopping       Key = "product.stopping"
+	ProductBrowser        Key = "product.browser"
+	ProductNotifyOn       Key = "product.notify.on"
+	ProductNotifyOff      Key = "product.notify.off"
+	ProductNotifyTurnOn   Key = "product.notify.turn-on"
+	ProductNotifyTurnOff  Key = "product.notify.turn-off"
+	ProductNotifyTest     Key = "product.notify.test"
+	ProductNotifyTestText Key = "product.notify.test-title"
+	ProductInstallHint    Key = "product.install-hint"
+	ProductSignOut        Key = "product.sign-out"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -1178,6 +1208,10 @@ var keys = []Key{
 	SetupTitle, SetupNone, SetupPrivacy, SetupPrivacyLink, SetupProvider, SetupKey, SetupKeyHelp, SetupBaseURL,
 	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupUnchecked, SetupNeedsConsent, SetupFailed,
 	SetupKeyLeft, SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
+	ProductUnclean, ProductSafe, ProductPlain, ProductAbout, ProductAboutRelease, ProductAboutCommit, ProductAboutProfile,
+	ProductAboutHome, ProductAboutOrigin, ProductAboutMode, ProductStop, ProductStopUnknown, ProductStopRunning,
+	ProductStopIdle, ProductStopConfirm, ProductStopping, ProductBrowser, ProductNotifyOn, ProductNotifyOff,
+	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
 }
 
 // Keys are the typed keys, in declaration order.

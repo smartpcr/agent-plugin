@@ -94,6 +94,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
 	uisettings "github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup"
@@ -235,6 +236,7 @@ func UI() []catalog.Item {
 		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config](), Provides: []string{theme.Key.Name()}},
 		{Name: uisettings.Name, Component: uisettings.Component, Provides: []string{settingroutes.ViewKey.Name()}},
 		{Name: setup.Name, Component: setup.Component, Config: reflect.TypeFor[setup.Config](), Provides: []string{setup.Key.Name()}},
+		{Name: product.Name, Component: product.Component, Config: reflect.TypeFor[product.Config]()},
 		{Name: transcript.Name, Component: transcript.Component, Config: reflect.TypeFor[transcript.Config](), Provides: []string{transcript.Key.Name()}},
 		{Name: toolcard.Name, Component: toolcard.Component},
 		{Name: workrun.Name, Component: workrun.Component},

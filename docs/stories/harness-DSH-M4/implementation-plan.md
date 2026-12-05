@@ -929,11 +929,18 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 
 ### Implementation Steps
 - [x] 45.1 DH-D-WEBAPP-3 (C157): first run from an empty home to a first answer.
-- [ ] 45.2 DH-D-WEBAPP-4 (C157): the UI's own window and attention requests (manifest without service worker, no per-user service, owner defaults).
+- [x] 45.2 DH-D-WEBAPP-4 (C157): the UI's own window and attention requests (manifest without service worker, no per-user service, owner defaults).
   - [x] Manifest half: `app.webmanifest` with drawn 192/512/maskable-512 and 180 touch icons (`ui/assets/gen_icons.go`), head links on every page, manifest icons counted by the product audit (`TestWebAppManifest`, `TestManifestIconsAreReferenced`, DH-T-WEBAPP-7).
-  - [ ] Attention half: the "this browser" fragment, `dsh-notify` and owner defaults (DH-T-WEBAPP-8).
+  - [x] Attention half: the "this browser" card at `/settings/this-browser` (loaded by Settings > General) with the `<dsh-notify>` island and its browser-local `dsh-notify` cookie, the install hint and this browser's sign-out; owner defaults `ui.product` `stopFromUI`/`installHint` (`TestThisBrowserFollowsItsCookie`, DH-T-WEBAPP-8).
 - [ ] 45.3 DH-D-WEBAPP-5 (C157): truthful host status, stop and host-gone page; the update path stays disabled (M4-DIS-2); author `DH-E-WEBAPP-3` text.
+  - [x] Host status: `#product-status` in the shell notices and `/about` (release, commit, profile, home, origin, mode; unclean exit named by its crash report through `diag.Explained`; safe mode; plain HTTP off loopback); no update path (`TestStatusRows`, `TestNoUpdatePath`, DH-T-WEBAPP-9).
+  - [x] Stop: `GET /host/stop` names the running work (`unknown` after 2 s), `POST /host/stop` stops once through `host.launch` after the answer is delivered; owner only, off with `stopFromUI: false` (`TestStopAsk`, `TestStopJoins`, DH-T-WEBAPP-10).
+  - [ ] Host-gone page: launch and recovery wording in en and zh, checked on the assembled profile (DH-T-WEBAPP-11).
+  - [x] `DH-E-WEBAPP-3` text: authored in `docs/harness/areas/app-web.md` (Given, When, Then, Cleanup); it runs at 50.9.
 - [ ] 45.4 DH-D-WEBAPP-7 and 45.5 DH-D-WEBAPP-8: speed budgets as a gate (`TestBudget*`) and the desktop-duty checklist with the user guide update; record `evidence/DH-S-45.md` and set DH-S-45 `built`; mark slice M4-SL-3 build half complete.
+  - [x] Speed gate: `test/bench/web` with the compiled DH-ADR-WEBAPP-7 ceilings, the byte-identical 240-turn workload and median-of-3 reports (`TestBudget*`, DH-T-WEBAPP-13); the browser measurement against them is `DH-E-WEBAPP-6` (48.15).
+  - [ ] Desktop-duty checklist test (DH-T-WEBAPP-14) and the user guide update.
+  - [ ] `evidence/DH-S-45.md`, DH-S-45 `built`, M4-SL-3 build half.
 
 ### Dependencies
 - phase-browser-ui-at-parity/stage-plugin-connection-permission-and-skill-pages
@@ -943,7 +950,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ### Test Scenarios
 - [x] Scenario: First-run redirects on an empty home -- Given `dsh web` on an empty temp home, When `/` is requested, Then it redirects to first run, and after a provider is chosen the state persists and `/` serves the chat (TC-34) [proof: service:dsh-process; deps: real `dsh web` on a temp home, loopback client]
 - [x] Scenario: Shell HTML and CSP header stable -- Given the product shell, When rendered, Then HTML and the `Content-Security-Policy` header equal their goldens (TC-35) [proof: golden; deps: committed shell goldens]
-- [ ] Scenario: CSP-violation-free load in Chromium -- Given the browser lane, When the shell loads and the first-run flow completes, Then the recorder logs zero CSP violations (TC-35 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
+- [x] Scenario: CSP-violation-free load in Chromium -- Given the browser lane, When the shell loads and the first-run flow completes, Then the recorder logs zero CSP violations (TC-35 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 
 # Phase 9: Signed Release and Known Limits
 

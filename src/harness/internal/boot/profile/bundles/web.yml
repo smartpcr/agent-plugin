@@ -192,6 +192,10 @@
     # provider's key in the secret store and adds the provider to settings.
     - id: ui.setup
       name: ui.setup
+    # The product's own pages (C157, DH-D-WEBAPP-4/5): #product-status, /about,
+    # the stop page and the "this browser" card with its notification choice.
+    - id: ui.product
+      name: ui.product
     # The session file reader (DH-D-API-9): bounded list, preview, search and
     # download inside a session's working directory, and its routes.
     - id: host.wsfiles

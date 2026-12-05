@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
@@ -119,6 +120,10 @@ func TestListStaleAndExplain(t *testing.T) {
 	}
 	if line := n.Line(); !strings.Contains(line, n.Report) || !strings.Contains(line, "--safe") || !strings.Contains(line, "process 4242") {
 		t.Errorf("notice = %q", line)
+	}
+	// The page's unclean-exit row (ui.product) names the same report.
+	if got, ok := diag.Explained(); !ok || got != n.Report {
+		t.Errorf("diag.Explained = %q %v, want %s", got, ok, n.Report)
 	}
 	if again := hostclient.Explain(l, a.Stale[0], time.Now().Add(2*time.Second)); again.Report != n.Report {
 		t.Errorf("second notice names %s, want the first report %s", again.Report, n.Report)

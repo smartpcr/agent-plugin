@@ -171,10 +171,19 @@ func TestAddFirstProviderPointsTheConversation(t *testing.T) {
 	if c := conv(); c.Route != "first" || !reflect.DeepEqual(c.Models, []string{"m-2", "m-3"}) {
 		t.Fatalf("the conversation kept models its route no longer serves: %+v", c)
 	}
+	// Removing the conversation's provider moves it onto a remaining provider
+	// that lists a model, so a usable product stays usable: second, then the
+	// user layer's shipped gemini on its vendor route.
 	if r := f.form.RemoveProvider(ctx, f.config.Revision(), "first"); r.Status != settings.Applied {
 		t.Fatalf("remove first = %+v", r)
 	}
-	if c := conv(); c.Route != "" || len(c.Models) != 0 {
-		t.Fatalf("the conversation still names the removed route: %+v", c)
+	if c := conv(); c.Route != "second" || !reflect.DeepEqual(c.Models, []string{"g-3"}) {
+		t.Fatalf("after removing first the conversation = %+v, want second's route and models", c)
+	}
+	if r := f.form.RemoveProvider(ctx, f.config.Revision(), "second"); r.Status != settings.Applied {
+		t.Fatalf("remove second = %+v", r)
+	}
+	if c := conv(); c.Route != "gemini" || !reflect.DeepEqual(c.Models, []string{"g-1"}) {
+		t.Fatalf("after removing second the conversation = %+v, want shipped's gemini route", c)
 	}
 }
