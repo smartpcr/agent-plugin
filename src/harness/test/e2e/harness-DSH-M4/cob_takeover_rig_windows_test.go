@@ -151,6 +151,17 @@ func cobRigPlatformControl(stage string) string {
 		c.CreateCode, c.CreateOut, c.Registered, err, c.Err)
 }
 
+// A label that is not a mandatory-label SID, or whose RID does not parse,
+// reads as unknown (0), which cobRigTaskDenial keeps failed.
+func TestCobRigIntegrityOfRejectsNonLabels(t *testing.T) {
+	for in, want := range map[string]uint32{"S-1-16-4096": cobRigIntegrityLow, "S-1-16-8192": cobRigIntegrityMedium,
+		"S-1-5-32-544": 0, "S-1-16-": 0, "S-1-16-x": 0, "S-1-16-99999999999": 0, "": 0} {
+		if got := cobRigIntegrityOf(in); got != want {
+			t.Errorf("cobRigIntegrityOf(%q) = %#x, want %#x", in, got, want)
+		}
+	}
+}
+
 // This test process is not confined: its token is at least medium integrity.
 func TestCobRigIntegrityOfAnUnconfinedProcessIsAtLeastMedium(t *testing.T) {
 	if rid := cobRigIntegrityRID(); rid < cobRigIntegrityMedium {

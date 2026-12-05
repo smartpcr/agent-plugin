@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -239,11 +240,22 @@ func cobRigIntegrityRID() uint32 {
 	if err := windows.GetTokenInformation(t, windows.TokenIntegrityLevel, &b[0], n, &n); err != nil {
 		return 0
 	}
-	sid := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&b[0])).Label.Sid
-	if c := sid.SubAuthorityCount(); c > 0 {
-		return sid.SubAuthority(uint32(c - 1))
+	// The label is read as its string form (ConvertSidToStringSid) rather than
+	// through SID.SubAuthority, whose pointer arithmetic fails -race's checkptr.
+	return cobRigIntegrityOf((*windows.Tokenmandatorylabel)(unsafe.Pointer(&b[0])).Label.Sid.String())
+}
+
+// cobRigIntegrityOf is the RID of a mandatory label "S-1-16-<rid>", or 0.
+func cobRigIntegrityOf(label string) uint32 {
+	rid, ok := strings.CutPrefix(label, "S-1-16-")
+	if !ok {
+		return 0
 	}
-	return 0
+	n, err := strconv.ParseUint(rid, 10, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(n)
 }
 
 // cobRigTaskEvidence is what a failed confined registration is classed on.
