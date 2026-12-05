@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
 )
 
 // Module is the import path of the module whose ./cmd/dsh is built.
@@ -82,7 +83,16 @@ func Main(m *testing.M) { os.Exit(Run(m)) }
 // Run runs the tests of m, then removes every binary Path built, and returns the
 // tests' status (1 when the removal fails); a TestMain with more to do after the
 // tests calls it in place of Main.
+//
+// A test that boots a tree in process re-executes the test binary
+// (os.Executable) as the sandbox stage whenever sandbox.local probes or launches
+// a confined command. Run serves that stage first, as cmd/dsh does
+// (launch.ServeIfAsked), so the re-execution neither runs the package's tests
+// again nor leaves the probe waiting out its launch timeout.
 func Run(m *testing.M) int {
+	if code, ok := launch.ServeIfAsked(os.Args[1:], os.Stderr); ok {
+		return code
+	}
 	mu.Lock()
 	inMain = true
 	mu.Unlock()
