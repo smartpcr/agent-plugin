@@ -1,0 +1,445 @@
+package trajectory
+
+import (
+	"context"
+	"errors"
+	"html/template"
+	"net/http"
+	"net/url"
+	"strconv"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+)
+
+// Name is the component's catalogue name.
+const Name = "ui.trajectory"
+
+// HeaderOrder places the trajectory link in the session header.
+const HeaderOrder = 60
+
+// The route names.
+const (
+	RouteOpen   = "trajectory.open"
+	RouteRows   = "trajectory.rows"
+	RouteRecord = "trajectory.record"
+)
+
+// InspectorPageBytes is the most of a record's text one inspector page shows;
+// ExcerptRunes the most a row shows.
+var (
+	InspectorPageBytes = 256 << 10
+	ExcerptRunes       = 240
+)
+
+// Path is the trajectory page of session sid.
+func Path(sid session.ID) string { return "/sessions/" + url.PathEscape(string(sid)) + "/trajectory" }
+
+// RecordLink is the page opened at record id, scrolled to it.
+func RecordLink(sid session.ID, r Record) string {
+	return Path(sid) + "?record=" + url.QueryEscape(r.ID) + "#" + r.Anchor()
+}
+
+// MessageLink is the page opened at the agent messages that event seq (an
+// inbox splice) brought into sid's conversation.
+func MessageLink(sid session.ID, seq event.Seq) string {
+	return RecordLink(sid, Record{ID: KindUser + ":" + strconv.FormatInt(int64(seq), 10), Seq: seq})
+}
+
+func inspectPath(sid session.ID, id string) string {
+	return Path(sid) + "/records/" + url.PathEscape(id)
+}
+
+type row struct {
+	Record
+	Link, Inspect string
+	Focus         bool
+}
+
+// chunk is a run of rows with the controls that page around it: Earlier
+// loads the window before it in place of its own link, Newer the one after.
+type chunk struct {
+	Rows []row
+	// Live are the open step's rows at the head, drawn inside the follower
+	// that replaces itself (and them) with each read.
+	Live         []row
+	Earlier      string
+	Newer        string
+	Follow       bool
+	Hits         int
+	Search, More bool
+	SearchMore   string
+	Empty        bool
+	// Cut is a window holding part of a step longer than Bound events.
+	Cut   bool
+	Bound int
+}
+
+type pageData struct {
+	Session session.ID
+	Rows, Q string
+	Kind    string
+	Kinds   []string
+	Chunk   chunk
+}
+
+type inspector struct {
+	Record
+	From, To, Total int
+	Text            string
+	Earlier, Later  string
+	Back            string
+}
+
+var (
+	kindKeys = map[string]msg.Key{KindUser: msg.WorkTrajKindUser, KindAssistant: msg.WorkTrajKindAssistant, KindTool: msg.WorkTrajKindTool,
+		KindSystem: msg.WorkTrajKindSystem, KindContext: msg.WorkTrajKindContext, KindCompaction: msg.WorkTrajKindCompaction}
+	stateKeys = map[string]msg.Key{StateRunning: msg.WorkTrajRunning, StateDone: msg.WorkTrajDone,
+		StateFailed: msg.WorkTrajFailed, StateInterrupted: msg.WorkTrajInterrupted}
+)
+
+func excerpt(s string) string {
+	if utf8.RuneCountInString(s) <= ExcerptRunes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == ExcerptRunes {
+			return s[:i] + "…"
+		}
+		n++
+	}
+	return s
+}
+
+const rowTpl = `{{define "work/trajectory/row"}}<li class="traj-rec" id="{{.Anchor}}" data-record="{{.ID}}" data-kind="{{.Kind}}" data-state="{{.State}}"{{if .Focus}} aria-current="true"{{end}}>` +
+	`<a class="traj-pos" href="{{.Link}}">{{t "work.trajectory.step" .Turn .Step}}</a> ` +
+	`<span class="traj-kind">{{t (kind .Kind)}}</span>{{if .Title}} <span class="traj-title">{{.Title}}</span>{{end}} ` +
+	`<span class="traj-state">{{t (state .State)}}</span>` +
+	`{{if .HasDur}} <span class="traj-dur">{{t "work.trajectory.duration" .Dur}}</span>{{end}}` +
+	`{{if .Usage}} <span class="traj-usage">{{t "work.trajectory.tokens" .Usage.Total}}</span>{{end}}` +
+	`{{if .Failed}} <span class="traj-attempts">{{t "work.trajectory.failed-attempts" .Failed}}</span>{{end}}` +
+	`{{if .Text}}<p class="traj-excerpt">{{excerpt .Text}}</p>{{end}}` +
+	`<a class="traj-inspect" href="{{.Inspect}}" hx-get="{{.Inspect}}" hx-target="#traj-open" hx-swap="innerHTML">{{t "work.trajectory.inspect"}}</a></li>{{end}}`
+
+const chunkTpl = `{{define "work/trajectory/chunk"}}` +
+	`{{if .Earlier}}<a class="traj-earlier" href="{{.Earlier}}" hx-get="{{.Earlier}}" hx-target="this" hx-swap="outerHTML">{{t "work.trajectory.earlier"}}</a>{{end}}` +
+	`{{if .Search}}<p class="traj-hits" role="status">{{t "work.trajectory.hits" .Hits}}</p>{{end}}` +
+	`{{if .Cut}}<p class="traj-cut" role="note">{{t "work.trajectory.cut" .Bound}}</p>{{end}}` +
+	`{{if .Rows}}<ol class="traj-list">{{range .Rows}}{{template "work/trajectory/row" .}}{{end}}</ol>{{else if .Empty}}<p class="traj-empty">{{t "work.trajectory.empty"}}</p>{{end}}` +
+	`{{if .More}}<a class="traj-search-more" href="{{.SearchMore}}" hx-get="{{.SearchMore}}" hx-target="this" hx-swap="outerHTML">{{t "work.trajectory.search-more"}}</a>{{end}}` +
+	`{{if .Newer}}<div id="traj-more" class="traj-more" hx-get="{{.Newer}}" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop"` +
+	` hx-trigger="{{if .Follow}}every 5s{{else}}click{{end}}">` +
+	`{{if .Live}}<ol class="traj-list traj-live" aria-live="polite">{{range .Live}}{{template "work/trajectory/row" .}}{{end}}</ol>{{end}}` +
+	`<a href="{{.Newer}}">{{t "work.trajectory.newer"}}</a></div>{{end}}{{end}}`
+
+var (
+	set = template.Must(kit.Template("work/trajectory").Funcs(template.FuncMap{
+		"kind":    func(k string) msg.Key { return kindKeys[k] },
+		"state":   func(s string) msg.Key { return stateKeys[s] },
+		"excerpt": excerpt,
+	}).Parse(rowTpl + chunkTpl +
+		`{{define "work/trajectory/page"}}<section class="traj" id="traj" data-session="{{.Session}}" aria-label="{{t "work.trajectory.title"}}">` +
+		`<h2 class="traj-heading">{{t "work.trajectory.title"}}</h2>` +
+		`<form class="traj-search" role="search" method="get" action="{{.Rows}}" hx-get="{{.Rows}}" hx-target="#traj-rows" hx-swap="innerHTML">` +
+		`<input type="search" name="q" value="{{.Q}}" aria-label="{{t "work.trajectory.query"}}" placeholder="{{t "work.trajectory.query"}}"> ` +
+		`<select name="kind" aria-label="{{t "work.trajectory.kind"}}"><option value="">{{t "work.trajectory.kind.all"}}</option>` +
+		`{{range .Kinds}}<option value="{{.}}"{{if eq . $.Kind}} selected{{end}}>{{t (kind .)}}</option>{{end}}</select> ` +
+		`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "work.trajectory.search"}}</span></button></form>` +
+		`<div id="traj-rows" class="traj-rows">{{template "work/trajectory/chunk" .Chunk}}</div>` +
+		`<aside id="traj-open" class="traj-open" aria-live="polite"></aside></section>{{end}}` +
+		`{{define "work/trajectory/inspector"}}<article class="traj-inspector" data-record="{{.ID}}">` +
+		`<h3><span class="traj-kind">{{t (kind .Kind)}}</span>{{if .Title}} <span class="traj-title">{{.Title}}</span>{{end}}</h3>` +
+		`<p class="traj-range">{{t "work.trajectory.range" .From .To .Total}}</p>` +
+		`{{if .Earlier}}<a class="traj-page-earlier" href="{{.Earlier}}" hx-get="{{.Earlier}}" hx-target="#traj-open" hx-swap="innerHTML">{{t "work.trajectory.page-earlier"}}</a>{{end}}` +
+		`<pre class="traj-body">{{.Text}}</pre>` +
+		`{{if .Later}}<a class="traj-page-later" href="{{.Later}}" hx-get="{{.Later}}" hx-target="#traj-open" hx-swap="innerHTML">{{t "work.trajectory.page-later"}}</a>{{end}}` +
+		`</article>{{end}}` +
+		`{{define "work/trajectory/link"}}<a class="traj-link" href="{{.}}" data-route="trajectory.open">{{t "work.trajectory.title"}}</a>{{end}}`))
+	pageView      = ui.Register[pageData]("work/trajectory/page", set)
+	chunkView     = ui.Register[chunk]("work/trajectory/chunk", set)
+	inspectorView = ui.Register[inspector]("work/trajectory/inspector", set)
+	linkView      = ui.Register[string]("work/trajectory/link", set)
+)
+
+func rows(sid session.ID, recs []Record, focus string) []row {
+	out := make([]row, len(recs))
+	for i, r := range recs {
+		out[i] = row{Record: r, Link: RecordLink(sid, r), Inspect: inspectPath(sid, r.ID), Focus: r.ID == focus}
+	}
+	return out
+}
+
+func (w Window) chunk(sid session.ID, focus string, earlier, newer bool) chunk {
+	c := chunk{Rows: rows(sid, w.Records, focus), Empty: earlier && newer && len(w.Records) == 0, Cut: w.Cut, Bound: MaxStepEvents}
+	if earlier && w.Earlier {
+		c.Earlier = Path(sid) + "/rows?before=" + strconv.FormatInt(int64(w.From), 10)
+	}
+	if newer {
+		c.Rows, c.Live = c.Rows[:w.Open], c.Rows[w.Open:]
+		c.Newer, c.Follow = Path(sid)+"/rows?after="+strconv.FormatInt(int64(w.Next), 10), !w.More
+	}
+	return c
+}
+
+func (f Found) chunk(sid session.ID, q, kind string) chunk {
+	c := chunk{Rows: rows(sid, f.Hits, ""), Hits: len(f.Hits), Search: true, More: f.Stopped, Cut: f.Cut, Bound: MaxStepEvents}
+	if f.Stopped {
+		v := url.Values{"before": {strconv.FormatInt(int64(f.Before), 10)}, "q": {q}, "kind": {kind}}
+		c.SearchMore = Path(sid) + "/rows?" + v.Encode()
+	}
+	return c
+}
+
+func seqParam(v url.Values, name string) (event.Seq, bool, *web.Problem) {
+	s := v.Get(name)
+	if s == "" {
+		return 0, false, nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 {
+		return 0, false, &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: name + " is an event position"}
+	}
+	return event.Seq(n), true, nil
+}
+
+func kindParam(v url.Values) (string, *web.Problem) {
+	k := v.Get("kind")
+	if _, ok := kindKeys[k]; k != "" && !ok {
+		return "", &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "no such record kind"}
+	}
+	return k, nil
+}
+
+func fail(rq *web.Request, log func(string, ...any), err error) web.Response {
+	switch {
+	case errors.Is(err, ErrUnavailable):
+		return &web.Problem{Status: http.StatusServiceUnavailable, Detail: "the session store is not running", RetryAfter: 1}
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrDeleted):
+		return &web.Problem{Status: http.StatusNotFound, Detail: "no such session"}
+	}
+	if log != nil {
+		log("ui/work/trajectory: route %q (request %s): %v", rq.Route(), rq.RequestID(), err)
+	}
+	return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+}
+
+// Routes are trajectory.open (the page: the tail, or the window that holds
+// ?record=, ?turn= or ?at=), trajectory.rows (the window ?before= or ?after=
+// a position, or the records that match ?q= and ?kind=, newest first) and
+// trajectory.record (one record's text, a page from byte ?from=), each under
+// the session's access rule: whoever may read the session may read its
+// trajectory.
+func Routes(r Reader, log func(string, ...any)) []web.Route {
+	rule := access.On(access.Session("sid"))
+	return []web.Route{
+		{Name: RouteOpen, Method: http.MethodGet, Pattern: "/sessions/{sid}/trajectory", Kind: web.Page, Access: rule,
+			Handle: func(rq *web.Request) web.Response {
+				sid, u := session.ID(rq.Session("sid")), rq.URL()
+				v := u.Query()
+				kind, bad := kindParam(v)
+				if bad != nil {
+					return bad
+				}
+				focus := v.Get("record")
+				at, hasAt, bad := seqParam(v, "at")
+				if bad != nil {
+					return bad
+				}
+				if s, ok := SeqOf(focus); focus != "" {
+					if !ok {
+						return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "record is <kind>:<position>"}
+					}
+					at, hasAt = s, true
+				} else if t := v.Get("turn"); t != "" {
+					n, err := strconv.Atoi(t)
+					if err != nil || n < 0 {
+						return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "turn is a number"}
+					}
+					s, found, err := r.TurnStart(rq.Context(), sid, n)
+					if err != nil {
+						return fail(rq, log, err)
+					}
+					if !found {
+						return &web.Problem{Status: http.StatusNotFound, Detail: "no such turn"}
+					}
+					at, hasAt = s, true
+				}
+				var (
+					w   Window
+					err error
+				)
+				if hasAt {
+					w, err = r.At(rq.Context(), sid, at)
+				} else {
+					w, err = r.Tail(rq.Context(), sid)
+				}
+				if err != nil {
+					return fail(rq, log, err)
+				}
+				d := pageData{Session: sid, Rows: Path(sid) + "/rows", Q: v.Get("q"), Kind: kind, Kinds: Kinds, Chunk: w.chunk(sid, focus, true, true)}
+				return web.PageView(pageView, d, ui.Page{Title: rq.Env().T(msg.WorkTrajTitle), Session: string(sid)})
+			}},
+		{Name: RouteRows, Method: http.MethodGet, Pattern: "/sessions/{sid}/trajectory/rows", Kind: web.Fragment, Access: rule,
+			Handle: func(rq *web.Request) web.Response {
+				sid, u := session.ID(rq.Session("sid")), rq.URL()
+				v := u.Query()
+				kind, bad := kindParam(v)
+				if bad != nil {
+					return bad
+				}
+				before, hasBefore, bad := seqParam(v, "before")
+				if bad != nil {
+					return bad
+				}
+				after, hasAfter, bad := seqParam(v, "after")
+				if bad != nil {
+					return bad
+				}
+				if q := v.Get("q"); q != "" || kind != "" {
+					f, err := r.Search(rq.Context(), sid, before, q, kind)
+					if err != nil {
+						return fail(rq, log, err)
+					}
+					return web.View(chunkView, f.chunk(sid, q, kind))
+				}
+				var (
+					w   Window
+					err error
+				)
+				switch {
+				case hasAfter:
+					w, err = r.After(rq.Context(), sid, after)
+				case hasBefore:
+					w, err = r.Before(rq.Context(), sid, before)
+				default:
+					w, err = r.Tail(rq.Context(), sid)
+				}
+				if err != nil {
+					return fail(rq, log, err)
+				}
+				return web.View(chunkView, w.chunk(sid, "", !hasAfter, !hasBefore))
+			}},
+		{Name: RouteRecord, Method: http.MethodGet, Pattern: "/sessions/{sid}/trajectory/records/{rid}", Kind: web.Fragment,
+			Access: access.On(access.Session("sid"), access.Opaque("rid")),
+			Handle: func(rq *web.Request) web.Response {
+				sid, id, u := session.ID(rq.Session("sid")), rq.Param("rid"), rq.URL()
+				from := 0
+				if s := u.Query().Get("from"); s != "" {
+					n, err := strconv.Atoi(s)
+					if err != nil || n < 0 {
+						return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "from is a byte offset"}
+					}
+					from = n
+				}
+				rec, ok, err := r.Find(rq.Context(), sid, id)
+				if err != nil {
+					return fail(rq, log, err)
+				}
+				if !ok {
+					return &web.Problem{Status: http.StatusNotFound, Detail: "no such record"}
+				}
+				return web.View(inspectorView, Inspect(sid, rec, from))
+			}},
+	}
+}
+
+// Inspect is the page of rec's text from byte from (rounded down to a
+// character; at or past the end, the empty page at the end), at most
+// InspectorPageBytes long, with its neighbours' links.
+func Inspect(sid session.ID, rec Record, from int) inspector {
+	t := rec.Text
+	from = min(from, len(t))
+	for from > 0 && from < len(t) && !utf8.RuneStart(t[from]) {
+		from--
+	}
+	to := min(len(t), from+InspectorPageBytes)
+	for to > from && to < len(t) && !utf8.RuneStart(t[to]) {
+		to--
+	}
+	if to == from && from < len(t) {
+		_, n := utf8.DecodeRuneInString(t[from:])
+		to = from + n
+	}
+	in := inspector{Record: rec, From: from, To: to, Total: len(t), Text: t[from:to]}
+	base := inspectPath(sid, rec.ID) + "?from="
+	if from > 0 {
+		in.Earlier = base + strconv.Itoa(max(0, from-InspectorPageBytes))
+	}
+	if to < len(t) {
+		in.Later = base + strconv.Itoa(to)
+	}
+	return in
+}
+
+// HeaderLink is the session header's link to its trajectory.
+func HeaderLink() shell.Contribution {
+	return shell.Contribution{Region: shell.RegionHeader, ID: Name, Order: HeaderOrder,
+		Render: func(_ context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			if sc.Session == "" {
+				return ui.SafeHTML{}, nil
+			}
+			return linkView.HTML(rq, Path(session.ID(sc.Session)))
+		}}
+}
+
+// Component is ui.trajectory: the trajectory routes over the tree's session
+// store, read through one query service per store, with the secret store's
+// released values masked, and the header link on a session page.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
+	src := &source{ctx: ctx}
+	r := Reader{Query: src.query, Mask: src.mask}
+	sh, err := shell.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if err := sh.Contribute(ctx, HeaderLink()); err != nil {
+		return err
+	}
+	routes, err := web.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = routes.Handle(ctx, Routes(r, ctx.Logger().Errorf)...)
+	return err
+}, cordis.WithInject(web.Key.Name(), shell.Key.Name()))
+
+type source struct {
+	ctx *cordis.Context
+
+	mu sync.Mutex
+	st store.Store
+	q  *query.Service
+}
+
+func (s *source) query() (*query.Service, bool) {
+	st, ok := session.StoreKey.Lookup(s.ctx)
+	if !ok || st == nil {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.q == nil || s.st != st {
+		s.st, s.q = st, query.New(st)
+	}
+	return s.q, true
+}
+
+func (s *source) mask(text string) string {
+	if st, ok := secret.Key.Lookup(s.ctx); ok && st != nil {
+		return st.MaskString(text)
+	}
+	return text
+}

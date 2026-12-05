@@ -311,3 +311,30 @@ func TestWriteThroughAFinalLinkFencesAndAnnouncesTheLinkedFile(t *testing.T) {
 		}
 	})
 }
+
+// TestPeekIsNotTheModelsRead is a person's viewer reading a file: the bytes
+// and digest come back, and no observation is recorded, so the model's next
+// write still needs its own read.
+func TestPeekIsNotTheModelsRead(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, fstest.NewMemFS(), sandbox.WorkspaceWrite)
+	if _, err := r.ops.Write(ctx, call, fs.Ref{Path: "a.txt"}, []byte("abc"), fs.NoGuard); err != nil {
+		t.Fatal(err)
+	}
+	before := len(r.rec.got())
+	rc, in, err := r.ops.Peek(ctx, ops.Call{Session: sess}, fs.Ref{Path: "a.txt", NoFollowFinal: true}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(data) != "abc" || !in.Version.HasDigest || in.Type != fs.TypeFile {
+		t.Fatalf("peek = %q %+v", data, in)
+	}
+	if got := r.rec.got(); len(got) != before {
+		t.Fatalf("peek recorded %q", got[before:])
+	}
+	if _, _, err := r.ops.Peek(ctx, ops.Call{}, fs.Ref{Path: "a.txt"}, 3); err == nil {
+		t.Fatal("a peek without a session was served")
+	}
+}

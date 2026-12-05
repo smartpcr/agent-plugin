@@ -392,6 +392,10 @@
     "name": "ui.toolcard"
   },
   {
+    "id": "ui.workflow-run",
+    "name": "ui.workflow-run"
+  },
+  {
     "id": "human.feedback",
     "name": "human.feedback"
   },
@@ -484,6 +488,34 @@
   {
     "id": "ui.sessionpanel",
     "name": "ui.sessionpanel"
+  },
+  {
+    "id": "ui.jobs",
+    "name": "ui.jobs"
+  },
+  {
+    "id": "ui.files",
+    "name": "ui.files"
+  },
+  {
+    "id": "ui.preset",
+    "name": "ui.preset"
+  },
+  {
+    "id": "ui.subagents",
+    "name": "ui.subagents"
+  },
+  {
+    "id": "ui.team",
+    "name": "ui.team"
+  },
+  {
+    "id": "ui.schedule",
+    "name": "ui.schedule"
+  },
+  {
+    "id": "ui.trajectory",
+    "name": "ui.trajectory"
   },
   {
     "id": "ui.side",
