@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
@@ -313,25 +314,31 @@ func TestTakeoverPendingCountIsANumber(t *testing.T) {
 }
 
 // The pending read runs only while the script holds, and the script is
-// released after it, or when the runner stops watching without a hold.
+// released after it, or when the runner stops watching without a hold. The
+// hold comes after a few of the runner's ticks, on the bubble's virtual clock.
 func TestTakeoverPendingIsReadDuringTheHold(t *testing.T) {
-	work := t.TempDir()
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		_ = os.WriteFile(filepath.Join(work, takeoverHoldFile), nil, 0o600)
-	}()
-	out, err, ok := readWhileHeld(work, make(chan struct{}), func() (string, error) {
-		if _, serr := os.Stat(filepath.Join(work, takeoverReleaseFile)); serr == nil {
-			t.Error("the script was released before the pending read")
+	synctest.Test(t, func(t *testing.T) {
+		work := t.TempDir()
+		held := make(chan struct{})
+		go func() {
+			defer close(held)
+			<-time.After(300 * time.Millisecond)
+			_ = os.WriteFile(filepath.Join(work, takeoverHoldFile), nil, 0o600)
+		}()
+		t.Cleanup(func() { <-held })
+		out, err, ok := readWhileHeld(work, make(chan struct{}), func() (string, error) {
+			if _, serr := os.Stat(filepath.Join(work, takeoverReleaseFile)); serr == nil {
+				t.Error("the script was released before the pending read")
+			}
+			return "1", nil
+		})
+		if !ok || err != nil || out != "1" {
+			t.Errorf("readWhileHeld = %q, %v, %v, want the read during the hold", out, err, ok)
 		}
-		return "1", nil
+		if _, serr := os.Stat(filepath.Join(work, takeoverReleaseFile)); serr != nil {
+			t.Errorf("the script was not released after the read: %v", serr)
+		}
 	})
-	if !ok || err != nil || out != "1" {
-		t.Errorf("readWhileHeld = %q, %v, %v, want the read during the hold", out, err, ok)
-	}
-	if _, serr := os.Stat(filepath.Join(work, takeoverReleaseFile)); serr != nil {
-		t.Errorf("the script was not released after the read: %v", serr)
-	}
 }
 
 func TestTakeoverNoHoldMeansNoReadButARelease(t *testing.T) {

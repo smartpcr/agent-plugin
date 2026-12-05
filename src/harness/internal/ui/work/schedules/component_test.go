@@ -63,7 +63,7 @@ func newRig(t *testing.T) *rig {
 			}
 			return r.now
 		}}
-	if _, err := r.routes.Handle(c.Root(), schedules.Routes(d)...); err != nil {
+	if _, err := r.routes.Handle(c, schedules.Routes(d)...); err != nil {
 		t.Fatal(err)
 	}
 	return r

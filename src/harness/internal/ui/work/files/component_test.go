@@ -102,7 +102,7 @@ func mount(t *testing.T) *app {
 	reg := cordis.New()
 	reg.Loggers().ClearExporters()
 	t.Cleanup(reg.Dispose)
-	if _, err := a.routes.Handle(reg.Root(), files.Routes(a.deps, t.Logf)...); err != nil {
+	if _, err := a.routes.Handle(reg, files.Routes(a.deps, t.Logf)...); err != nil {
 		t.Fatal(err)
 	}
 	return a

@@ -5,7 +5,6 @@ package web
 import (
 	"testing"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -41,7 +40,7 @@ func TestLaneSessionPanelDocksAndCloses(t *testing.T) {
 		t.Fatalf("toggle: %v", err)
 	}
 	r.waitFor(t, "the overlay", panel+`.matches(':popover-open') && `+panel+`.getBoundingClientRect().width > 0`)
-	if err := r.b.Press(browser.KeyEscape); err != nil {
+	if err := r.b.PressChord("Escape"); err != nil {
 		t.Fatal(err)
 	}
 	r.waitFor(t, "Escape closing the overlay", `!`+panel+`.matches(':popover-open') && getComputedStyle(`+panel+`).display === 'none'`)

@@ -227,7 +227,11 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 				if !live {
 					return &web.Problem{Status: http.StatusConflict, Detail: "the session has no live agent"}
 				}
-				_, err := reg.Select(rq.Context(), t, rq.Form().(*selectForm).Preset)
+				f, bad := web.FormAs[*selectForm](rq)
+				if bad != nil {
+					return bad
+				}
+				_, err := reg.Select(rq.Context(), t, f.Preset)
 				var pe *agentpreset.Error
 				switch {
 				case errors.Is(err, agentpreset.ErrLocked):

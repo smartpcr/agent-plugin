@@ -194,13 +194,18 @@ func (peer) Context() context.Context      { return context.Background() }
 func (p peer) FormToken() string           { return "form-" + p.p.ID }
 
 type wire struct {
-	mu  sync.Mutex
-	buf strings.Builder
+	mu    sync.Mutex
+	buf   strings.Builder
+	wrote chan struct{} // closed by the next Write; nil until a waiter asks
 }
 
 func (w *wire) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.wrote != nil {
+		close(w.wrote)
+		w.wrote = nil
+	}
 	return w.buf.Write(p)
 }
 
@@ -212,14 +217,31 @@ func (w *wire) raw() string {
 	return w.buf.String()
 }
 
+// next is what the stream wrote so far and a channel the next write closes.
+func (w *wire) next() (string, <-chan struct{}) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.wrote == nil {
+		w.wrote = make(chan struct{})
+	}
+	return w.buf.String(), w.wrote
+}
+
+// eventually checks cond on what w wrote, again after each write, until it
+// holds or 5 seconds pass.
 func eventually(t *testing.T, what string, w *wire, cond func(string) bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond(w.raw()) {
-		if time.Now().After(deadline) {
+	deadline := time.After(5 * time.Second)
+	for {
+		raw, wrote := w.next()
+		if cond(raw) {
+			return
+		}
+		select {
+		case <-wrote:
+		case <-deadline:
 			t.Fatalf("timed out waiting for %s; the stream wrote:\n%s", what, w.raw())
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -410,6 +432,7 @@ func TestPageIsTheOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 		srv := httptest.NewServer(routes)
+		t.Cleanup(srv.Close) // closes it when a check below ends the test early; a second Close is a no-op
 		resp, err := srv.Client().Get(srv.URL + c.path)
 		if err != nil {
 			t.Fatal(err)

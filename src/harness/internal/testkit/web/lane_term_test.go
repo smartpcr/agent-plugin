@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"runtime"
 	"strconv"
 	"strings"
@@ -165,19 +166,20 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 	// The question (the shell is not seen idle) may come at once or after
 	// the panel's refresh: answer it whenever it shows, until the tab is gone.
 	gone := `!document.querySelector('#aside .side-tab') && !document.querySelector('#aside dsh-terminal')`
-	for deadline := time.Now().Add(time.Minute); ; {
+	closing, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if scenario.Poll(closing, func() bool {
 		if ok, _ := scenario.Eval[bool](r.b, gone); ok {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("closing the tab left it in the panel")
+			return true
 		}
 		if asked, _ := scenario.Eval[bool](r.b, `!!document.querySelector('#aside .side-busy-close')`); asked {
 			if err := r.b.Click(`#aside .side-busy-close`); err != nil {
 				t.Logf("confirm the close: %v", err)
 			}
 		}
-		time.Sleep(250 * time.Millisecond)
+		return false
+	}) != nil {
+		t.Fatal("closing the tab left it in the panel")
 	}
 	if _, err := scenario.Eval[bool](r.b, `(window.laneTerms = undefined, fetch('/api/terminals/`+laneSession+`', {credentials: 'same-origin'}).then((x) => x.text()).then((s) => { window.laneTerms = s; }, (e) => { window.laneTerms = 'failed: ' + e; }), true)`); err != nil {
 		t.Fatal(err)

@@ -72,7 +72,7 @@ func newRig(t *testing.T) *rig {
 	}}
 	r.routes = web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: resolver{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return peer{r.who}, true }})
-	if _, err := r.routes.Handle(c.Root(), tree.Routes(r.deps, t.Logf)...); err != nil {
+	if _, err := r.routes.Handle(c, tree.Routes(r.deps, t.Logf)...); err != nil {
 		t.Fatal(err)
 	}
 	return r
