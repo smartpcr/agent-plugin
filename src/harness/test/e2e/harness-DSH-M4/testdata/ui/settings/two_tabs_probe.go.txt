@@ -25,6 +25,7 @@ type sgdField struct {
 	Default  string `json:"default"`
 	Conflict bool   `json:"conflict"`
 	Shown    string `json:"shown"`
+	Visible  bool   `json:"visible"`
 }
 
 type sgdTab struct {
@@ -48,9 +49,13 @@ type sgdTabsOut struct {
 func sgdSnap(t *testing.T, r *laneRun, form string) sgdTab {
 	t.Helper()
 	v := `(` + form + `?.querySelector('[name="value"]'))`
-	s, err := scenario.Eval[string](r.b, `JSON.stringify({prefix: {value: `+v+`?.value ?? '', default: `+v+`?.defaultValue ?? '',`+
-		` conflict: !!`+v+`?.hasAttribute('data-conflict'), shown: (`+form+`?.querySelector('.settings-conflict')?.textContent || '')},`+
-		` mark: String(window.sgdMark || ''), live: document.getElementById('ui-state')?.dataset.state === 'live', location: location.pathname + location.search})`)
+	// The notice element is always in the form; only a rendered one counts as
+	// shown, so its text is reported only while it is visible.
+	notice := `(` + form + `?.querySelector('.settings-conflict'))`
+	visible := `((el) => !!el && !el.hidden && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')(` + notice + `)`
+	s, err := scenario.Eval[string](r.b, `(() => { const vis = `+visible+`; return JSON.stringify({prefix: {value: `+v+`?.value ?? '', default: `+v+`?.defaultValue ?? '',`+
+		` conflict: !!`+v+`?.hasAttribute('data-conflict'), visible: vis, shown: vis ? (`+notice+`?.textContent || '') : ''},`+
+		` mark: String(window.sgdMark || ''), live: document.getElementById('ui-state')?.dataset.state === 'live', location: location.pathname + location.search}); })()`)
 	if err != nil {
 		t.Fatalf("reading the tab: %v", err)
 	}
