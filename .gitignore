@@ -6,6 +6,9 @@
 # Go source, not build output: the Python wheel writer (DH-D-PYSDK-3).
 !src/harness/internal/release/
 artifacts/
+# Windows builds of dsh and the tools (go build in a module directory leaves
+# dsh.exe there; one was committed by mistake). Tracked files are unaffected.
+*.exe
 
 # Rider / Visual Studio
 .idea/
