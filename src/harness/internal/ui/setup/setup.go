@@ -25,6 +25,10 @@ import (
 // Name is the catalogue name of Component.
 const Name = "ui.setup"
 
+// NoticeOrder places the setup notice in shell.notices: ahead of the product
+// status, and by order rather than load sequence, so the page is stable.
+const NoticeOrder = 10
+
 // Key is the product's readiness; the root route reads it.
 var Key = cordis.NewServiceKey[Readiness]("ui.setup")
 

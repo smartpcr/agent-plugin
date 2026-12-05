@@ -43,16 +43,17 @@ var labels = map[State]msg.Key{
 	Offline: msg.StateOffline, Stopped: msg.StateStopped,
 }
 
-// Indicator is what #ui-state is drawn from: the state shown, the shell's
-// composition epoch, the reconnect plan the script reads and whether it is hidden
+// Indicator is what #ui-state is drawn from: the state shown, the release of
+// the binary that drew the page (ui-core.md §6.2), the shell's composition epoch, the reconnect plan the script reads and whether it is hidden
 // (a page drawn for script: the stream script reveals it when it starts, so a
 // page without script never claims a connection).
 type Indicator struct {
-	State  State
-	Epoch  uint64
-	GiveUp int
-	Plan   string
-	Hidden bool
+	State   State
+	Release string
+	Epoch   uint64
+	GiveUp  int
+	Plan    string
+	Hidden  bool
 }
 
 // NewIndicator is the indicator for giveUp attempts in state s, its plan from
@@ -73,7 +74,7 @@ type indicatorData struct {
 }
 
 var views = template.Must(ui.Template("assets").Parse(`{{define "assets.state"}}` +
-	`<div id="ui-state" role="status" aria-live="polite" aria-label="{{t "ui.state.label"}}" data-state="{{.State}}" data-epoch="{{.Epoch}}"` +
+	`<div id="ui-state" role="status" aria-live="polite" aria-label="{{t "ui.state.label"}}" data-state="{{.State}}"{{with .Release}} data-release="{{.}}"{{end}} data-epoch="{{.Epoch}}"` +
 	` data-reconnect-delays="{{.Plan}}" data-reconnect-give-up="{{.GiveUp}}"{{if .Hidden}} hidden{{end}}>` +
 	`{{range .Items}}<span class="ui-state-label" data-ui-state="{{.State}}"{{if not .Current}} hidden{{end}}>{{t .Label}}</span>{{end}}` +
 	`<button type="button" class="ui-state-retry" data-ui-retry{{if ne .State "stalled"}} hidden{{end}}>{{t "ui.state.retry"}}</button>` +

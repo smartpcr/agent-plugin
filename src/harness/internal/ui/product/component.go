@@ -9,20 +9,28 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	harness "github.com/smartpcr/agent-plugin/src/harness"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // Name is the catalogue name of Component.
@@ -71,6 +79,34 @@ type Status struct {
 	Safe bool
 	// Plain is a listener other machines reach without TLS.
 	Plain bool
+	// PeerRule is how the listener tells a process the host started (A18);
+	// Exposed are the effects the sandbox leaves open on this machine (A10).
+	PeerRule string
+	Exposed  []string
+}
+
+// Work is what a stop ends: running commands and agents, queued input,
+// running background jobs and armed schedules (DH-T-WEBAPP-10).
+type Work struct{ Commands, Agents, Queued, Jobs, Schedules int }
+
+// Total is every part of w added up.
+func (w Work) Total() int { return w.Commands + w.Agents + w.Queued + w.Jobs + w.Schedules }
+
+// Parts are w's nonzero parts, in a fixed order, each with its message.
+func (w Work) Parts() []Row {
+	var rows []Row
+	for _, p := range []struct {
+		id  string
+		key msg.Key
+		n   int
+	}{{"commands", msg.ProductStopRunning, w.Commands}, {"agents", msg.ProductStopAgents, w.Agents},
+		{"queued", msg.ProductStopQueued, w.Queued}, {"jobs", msg.ProductStopJobs, w.Jobs},
+		{"schedules", msg.ProductStopSchedules, w.Schedules}} {
+		if p.n > 0 {
+			rows = append(rows, Row{ID: p.id, Key: p.key, N: p.n})
+		}
+	}
+	return rows
 }
 
 // Row is one notice of Status: its id, message and argument.
@@ -78,19 +114,20 @@ type Row struct {
 	ID  string
 	Key msg.Key
 	Arg string
+	N   int
 }
 
 // Rows are s's notices, in a fixed order; a healthy local host has none.
 func (s Status) Rows() []Row {
 	var rows []Row
 	if s.Unclean != "" {
-		rows = append(rows, Row{"unclean", msg.ProductUnclean, s.Unclean})
+		rows = append(rows, Row{ID: "unclean", Key: msg.ProductUnclean, Arg: s.Unclean})
 	}
 	if s.Safe {
-		rows = append(rows, Row{"safe", msg.ProductSafe, ""})
+		rows = append(rows, Row{ID: "safe", Key: msg.ProductSafe})
 	}
 	if s.Plain {
-		rows = append(rows, Row{"plain", msg.ProductPlain, s.Origin})
+		rows = append(rows, Row{ID: "plain", Key: msg.ProductPlain, Arg: s.Origin})
 	}
 	return rows
 }
@@ -100,21 +137,79 @@ type Deps struct {
 	Config Config
 	Status func() Status
 	// Ask is host.stop in its ask-first mode; nil reports no work.
-	Ask func() launch.Work
+	Ask func() Work
 	// Stop is A24's one stop function (host.stop); nil offers no stop.
 	Stop func() error
 	// After is the clock the ask waits on; nil is time.After.
 	After func(time.Duration) <-chan time.Time
 	// Shell draws the notify island; nil draws its fallback alone.
 	Shell shell.Shell
+	// Exposed is the sandbox exposure list /about shows; nil shows none.
+	Exposed func() []string
 	// Log reports a stop that failed; nil drops it.
 	Log func(string, ...any)
 }
 
-// Service serves the routes; one stop runs per process.
+// Service serves the routes. One stop runs at a time: a request while it runs
+// joins it, and a stop that failed is reported and may be asked again.
 type Service struct {
-	d    Deps
-	once sync.Once
+	d        Deps
+	mu       sync.Mutex
+	stopping bool
+	failed   error
+	changed  chan struct{}
+}
+
+// Topic is the stream source that keeps #product-status current.
+const Topic = "product"
+
+// Changed is product.Changed: it closes when the status changed (update
+// status, restart pending or listener mode), so #product-status is redrawn on
+// every open stream without navigation.
+func (s *Service) Changed() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changed
+}
+
+// Notify raises product.Changed.
+func (s *Service) Notify() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
+// Source is the "product" topic (class State): each stream's always-on
+// subscription draws #product-status whole on connect and replaces it whole on
+// each product.Changed.
+func (s *Service) Source() stream.Source {
+	return stream.Source{Topic: Topic, Class: stream.State, Access: access.Owner(),
+		Open: func(sub stream.Subscription) error {
+			if sub.Key() != "" {
+				return nil
+			}
+			draw := func() {
+				sub.Replace("#product-status", func() (ui.SafeHTML, error) { return s.Notice(sub.Context(), sub.Env()) })
+			}
+			changed := s.Changed()
+			draw()
+			go func() {
+				for {
+					select {
+					case <-sub.Context().Done():
+						return
+					case <-changed:
+						if sub.Context().Err() != nil {
+							return
+						}
+						changed = s.Changed()
+						draw()
+					}
+				}
+			}()
+			return nil
+		}}
 }
 
 // New is the service over d.
@@ -125,7 +220,7 @@ func New(d Deps) *Service {
 	if d.Log == nil {
 		d.Log = func(string, ...any) {}
 	}
-	return &Service{d: d}
+	return &Service{d: d, changed: make(chan struct{})}
 }
 
 // Component is ui.product: the routes, #product-status in shell.notices and
@@ -140,13 +235,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	s := New(Deps{Config: cfg, Status: func() Status { return TreeStatus(ctx) }, Shell: sh, Log: ctx.Logger().Warnf,
-		Ask: func() launch.Work {
-			if h, ok := launch.Key.Lookup(ctx); ok && h != nil {
-				r, _ := h.Stop(true)
-				return r.Work
-			}
-			return launch.Work{}
-		},
+		Ask: func() Work { return TreeWork(ctx) }, Exposed: func() []string { return exposed(ctx) },
 		Stop: func() error {
 			h, ok := launch.Key.Lookup(ctx)
 			if !ok || h == nil {
@@ -158,14 +247,49 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err := routes.Handle(ctx, s.Routes()...); err != nil {
 		return err
 	}
+	hub, err := stream.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if err := hub.Register(ctx, s.Source()); err != nil {
+		return err
+	}
+	if _, err := Key.Provide(ctx, s); err != nil {
+		return err
+	}
 	if err := sh.AddIsland(ctx, s.Island()); err != nil {
 		return err
 	}
-	return sh.Contribute(ctx, shell.Contribution{Region: shell.RegionNotices, ID: "product.status",
+	if err := sh.Contribute(ctx, shell.Contribution{Region: shell.RegionNotices, ID: "product.gone", Order: setup.NoticeOrder + 20,
+		Render: func(c context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			return s.Gone(c, rq)
+		}}); err != nil {
+		return err
+	}
+	return sh.Contribute(ctx, shell.Contribution{Region: shell.RegionNotices, ID: "product.status", Order: setup.NoticeOrder + 10,
 		Render: func(c context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			return s.Notice(c, rq)
 		}})
-}, cordis.WithInject(web.Key.Name(), shell.Key.Name()))
+}, cordis.WithInject(web.Key.Name(), shell.Key.Name(), stream.Key.Name()))
+
+// Launch is the command that starts this profile's host again, the word C1's
+// "host not reachable" names (ui-core.md §6.3 conn, DH-T-WEBAPP-11).
+func Launch(profile string) string {
+	if profile == "" {
+		return "dsh"
+	}
+	return "dsh " + profile
+}
+
+// Gone is #product-gone: "host not reachable" with this profile's launch word,
+// in the page from the start, shown by the stylesheet only while #ui-state is
+// reconnecting or stalled (the host cannot draw it once it is gone).
+func (s *Service) Gone(_ context.Context, rq ui.Req) (ui.SafeHTML, error) {
+	return goneView.HTML(rq, Launch(s.d.Status().Profile))
+}
+
+// Key is ui.product's service: Notify raises product.Changed.
+var Key = cordis.NewServiceKey[*Service]("product.service")
 
 // Notice is #product-status: every row of the current Status, drawn whole, so
 // a page's baseline is complete and a redraw replaces it.
@@ -191,17 +315,80 @@ func TreeStatus(ctx *cordis.Context) Status {
 		s.Plain = l.Mode() == listen.Remote && !l.Secure()
 	}
 	s.Unclean, _ = diag.Explained()
+	if l, ok := listen.Key.Lookup(ctx); ok && l != nil {
+		s.PeerRule = string(l.PeerRule())
+	}
 	return s
+}
+
+// exposed is the sandbox exposure list of this machine (A10), probed once per
+// load: what the backends govern does not change while the host runs.
+func exposed(ctx *cordis.Context) []string {
+	sb, ok := sandbox.ServiceKey.Lookup(ctx)
+	if !ok || sb == nil {
+		return nil
+	}
+	probeOnce.Do(func() {
+		for _, e := range sandbox.Expect(sb.Describe(context.Background())).Exposed {
+			probed = append(probed, string(e))
+		}
+	})
+	return probed
+}
+
+var (
+	probeOnce sync.Once
+	probed    []string
+)
+
+// TreeWork is the work a stop ends now: the launch's running commands, the
+// running agents and their queued input, the jobs not settled and the active
+// schedules with a next run. Each part reads its service when it is loaded.
+func TreeWork(ctx *cordis.Context) Work {
+	var w Work
+	if h, ok := launch.Key.Lookup(ctx); ok && h != nil {
+		r, _ := h.Stop(true)
+		w.Commands = r.Work.Commands
+	}
+	if reg, ok := agent.Agents.Lookup(ctx); ok && reg != nil {
+		for _, a := range reg.List() {
+			if a.Status() == agent.StatusRunning {
+				w.Agents++
+			}
+			if in, ok := agent.InboxOf(a); ok {
+				w.Queued += len(in.Pending(agent.ListNextStep)) + len(in.Pending(agent.ListNextTurn))
+			}
+		}
+	}
+	if reg, ok := jobs.Key.Lookup(ctx); ok && reg != nil {
+		for _, v := range reg.List(jobs.Caller{Principal: true}) {
+			if v.Settled == nil {
+				w.Jobs++
+			}
+		}
+	}
+	if svc, ok := schedule.Key.Lookup(ctx); ok && svc != nil {
+		list, err := svc.Store().List(context.Background(), schedule.Caller{}, schedule.Query{All: true, Status: schedule.StatusActive})
+		if err != nil {
+			ctx.Logger().Warnf("product: schedules: %v", err)
+		}
+		for _, sc := range list {
+			if !sc.NextAt.IsZero() {
+				w.Schedules++
+			}
+		}
+	}
+	return w
 }
 
 // Routes are product.about, product.stop.ask, product.stop, product.browser
 // and product.notify.module. Nothing here downloads or replaces the binary.
 func (s *Service) Routes() []web.Route {
 	return []web.Route{
-		{Name: "product.about", Method: http.MethodGet, Pattern: AboutPath, Kind: web.Page, Access: access.Admitted(), Handle: s.about},
+		{Name: "product.about", Method: http.MethodGet, Pattern: AboutPath, Kind: web.Page, Access: access.Owner(), Handle: owner(s.about)},
 		{Name: "product.stop.ask", Method: http.MethodGet, Pattern: StopPath, Kind: web.Fragment, Access: access.Owner(), Handle: owner(s.ask)},
 		{Name: "product.stop", Method: http.MethodPost, Pattern: StopPath, Kind: web.Action, Access: access.Owner(), Handle: owner(s.stop)},
-		{Name: "product.browser", Method: http.MethodGet, Pattern: BrowserPath, Kind: web.Fragment, Access: access.Admitted(), Handle: s.browser},
+		{Name: "product.browser", Method: http.MethodGet, Pattern: BrowserPath, Kind: web.Fragment, Access: access.Owner(), Handle: owner(s.browser)},
 		{Name: "product.notify.module", Method: http.MethodGet, Pattern: NotifyModulePath, Kind: web.Download, Access: access.On(),
 			Handle: func(*web.Request) web.Response {
 				return web.Bytes("text/javascript; charset=utf-8", bytes.NewReader(notifyModule), web.CacheControl("public, max-age=31536000, immutable"))
@@ -212,61 +399,82 @@ func (s *Service) Routes() []web.Route {
 func owner(next func(*web.Request) web.Response) func(*web.Request) web.Response {
 	return func(rq *web.Request) web.Response {
 		if !rq.Principal().IsOwner() {
-			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "stopping the host is the owner's"}
+			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "this page is the owner's"}
 		}
 		return next(rq)
 	}
 }
 
+type aboutData struct {
+	Status
+	Notices string
+}
+
 func (s *Service) about(rq *web.Request) web.Response {
-	return web.PageView(aboutView, s.d.Status(), ui.Page{Title: rq.Env().T(msg.ProductAbout)})
+	st := s.d.Status()
+	if s.d.Exposed != nil {
+		st.Exposed = s.d.Exposed()
+	}
+	return web.PageView(aboutView, aboutData{Status: st, Notices: strings.TrimSpace(harness.Notices)},
+		ui.Page{Title: rq.Env().T(msg.ProductAbout)})
 }
 
 // inspect is the work summary, or false when none came within AskWait.
-func (s *Service) inspect() (launch.Work, bool) {
+func (s *Service) inspect() (Work, bool) {
 	if s.d.Ask == nil {
-		return launch.Work{}, true
+		return Work{}, true
 	}
-	got := make(chan launch.Work, 1)
+	got := make(chan Work, 1)
 	go func() { got <- s.d.Ask() }()
 	select {
 	case w := <-got:
 		return w, true
 	case <-s.d.After(AskWait):
-		return launch.Work{}, false
+		return Work{}, false
 	}
 }
 
 type askData struct {
-	Work           launch.Work
+	Work           Work
 	Known, CanStop bool
 	Token, Headers string
+	// Failed is the last stop's failure, "" when none failed.
+	Failed string
 }
 
 func (s *Service) ask(rq *web.Request) web.Response {
 	w, known := s.inspect()
 	env := rq.Env()
-	return web.View(askView, askData{Work: w, Known: known, CanStop: on(s.d.Config.StopFromUI) && s.d.Stop != nil,
-		Token: env.FormToken, Headers: tokenHeaders(env.FormToken)})
+	d := askData{Work: w, Known: known, CanStop: on(s.d.Config.StopFromUI) && s.d.Stop != nil,
+		Token: env.FormToken, Headers: tokenHeaders(env.FormToken)}
+	s.mu.Lock()
+	if s.failed != nil {
+		d.Failed = s.failed.Error()
+	}
+	s.mu.Unlock()
+	return web.View(askView, d)
 }
 
-// stop calls the stop function once; a second request joins the first. The
-// stop runs after the answer reached the browser where the layout can say so,
-// else on its own goroutine: the listener drains answers in flight.
+// stop calls the stop function. A request while a stop runs, or after one
+// succeeded, joins it; a stop that failed answers with the failure and the form
+// again, so the owner can retry. The stop function only asks the process to end
+// (launch.App.Stop); the listener drains the answer in flight.
 func (s *Service) stop(rq *web.Request) web.Response {
 	if !on(s.d.Config.StopFromUI) || s.d.Stop == nil {
 		return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "this host is not stopped from the page"}
 	}
-	s.once.Do(func() {
-		run := func() {
-			if err := s.d.Stop(); err != nil {
-				s.d.Log("product: stop: %v", err)
-			}
-		}
-		if !web.AfterDelivery(rq.Context(), run) {
-			go run()
-		}
-	})
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return web.View(stoppingView, "")
+	}
+	err := s.d.Stop()
+	s.stopping, s.failed = err == nil, err
+	s.mu.Unlock()
+	if err != nil {
+		s.d.Log("product: stop: %v", err)
+		return s.ask(rq)
+	}
 	return web.View(stoppingView, "")
 }
 

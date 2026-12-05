@@ -1052,6 +1052,7 @@ const (
 	ProductUnclean        Key = "product.unclean"
 	ProductSafe           Key = "product.safe"
 	ProductPlain          Key = "product.plain"
+	ProductGone           Key = "product.gone"
 	ProductAbout          Key = "product.about"
 	ProductAboutRelease   Key = "product.about.release"
 	ProductAboutCommit    Key = "product.about.commit"
@@ -1063,6 +1064,15 @@ const (
 	ProductStopUnknown    Key = "product.stop.unknown"
 	ProductStopRunning    Key = "product.stop.running"
 	ProductStopIdle       Key = "product.stop.idle"
+	ProductStopAgents     Key = "product.stop.agents"
+	ProductStopQueued     Key = "product.stop.queued"
+	ProductStopJobs       Key = "product.stop.jobs"
+	ProductStopSchedules  Key = "product.stop.schedules"
+	ProductStopFailed     Key = "product.stop.failed"
+	ProductAboutPeerRule  Key = "product.about.peer-rule"
+	ProductAboutExposed   Key = "product.about.exposed"
+	ProductAboutExposedNo Key = "product.about.exposed-none"
+	ProductAboutNotices   Key = "product.about.notices"
 	ProductStopConfirm    Key = "product.stop.confirm"
 	ProductStopping       Key = "product.stopping"
 	ProductBrowser        Key = "product.browser"
@@ -1208,10 +1218,12 @@ var keys = []Key{
 	SetupTitle, SetupNone, SetupPrivacy, SetupPrivacyLink, SetupProvider, SetupKey, SetupKeyHelp, SetupBaseURL,
 	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupUnchecked, SetupNeedsConsent, SetupFailed,
 	SetupKeyLeft, SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
-	ProductUnclean, ProductSafe, ProductPlain, ProductAbout, ProductAboutRelease, ProductAboutCommit, ProductAboutProfile,
+	ProductUnclean, ProductSafe, ProductPlain, ProductGone, ProductAbout, ProductAboutRelease, ProductAboutCommit, ProductAboutProfile,
 	ProductAboutHome, ProductAboutOrigin, ProductAboutMode, ProductStop, ProductStopUnknown, ProductStopRunning,
 	ProductStopIdle, ProductStopConfirm, ProductStopping, ProductBrowser, ProductNotifyOn, ProductNotifyOff,
 	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
+	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductAboutPeerRule,
+	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
 }
 
 // Keys are the typed keys, in declaration order.

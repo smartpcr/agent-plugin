@@ -119,7 +119,7 @@ ui.nav                      C1    -                         -                   
 ui.prefs                    C1    -                         ui.prefs                                                            -     all
 ui.preset                   C1    -                         -                                                                   -     all
 ui.preview                  C1    -                         -                                                                   -     all
-ui.product                  C1    product.Config            -                                                                   -     all
+ui.product                  C1    product.Config            product.service                                                     -     all
 ui.schedule                 C1    -                         -                                                                   -     all
 ui.sessionpanel             C1    -                         -                                                                   -     all
 ui.settings                 C1    -                         host.routes.settings.view                                           -     all

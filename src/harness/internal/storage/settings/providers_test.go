@@ -1,8 +1,10 @@
 package settings_test
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,7 +102,7 @@ func TestProviderAddEditRemove(t *testing.T) {
 		"bad id":      f.form.AddProvider(ctx, f.config.Revision(), "llm.gemini", "Bad Id", "", []string{"x"}),
 		"protocol":    f.form.AddProvider(ctx, f.config.Revision(), "x.probe", "other", "", []string{"x"}),
 		"url creds":   f.form.AddProvider(ctx, f.config.Revision(), "llm.gemini", "other", "https://u:p@h/", []string{"x"}),
-		"remove ship": f.form.RemoveProvider(ctx, f.config.Revision(), "shipped"),
+		"remove ship": f.form.RemoveProvider(ctx, f.config.Revision(), "shipped", allKeyed),
 		"stale":       f.form.AddProvider(ctx, "stale", "llm.gemini", "other", "", []string{"x"}),
 	} {
 		if r.Status == settings.Applied {
@@ -111,7 +113,7 @@ func TestProviderAddEditRemove(t *testing.T) {
 		t.Errorf("refused edits changed the layer:\n%s", after)
 	}
 
-	if res := f.form.RemoveProvider(ctx, f.config.Revision(), "work"); res.Status != settings.Applied {
+	if res := f.form.RemoveProvider(ctx, f.config.Revision(), "work", allKeyed); res.Status != settings.Applied {
 		t.Fatalf("remove = %+v", res)
 	}
 	if _, ok := provider(t, f, "work"); ok {
@@ -174,16 +176,59 @@ func TestAddFirstProviderPointsTheConversation(t *testing.T) {
 	// Removing the conversation's provider moves it onto a remaining provider
 	// that lists a model, so a usable product stays usable: second, then the
 	// user layer's shipped gemini on its vendor route.
-	if r := f.form.RemoveProvider(ctx, f.config.Revision(), "first"); r.Status != settings.Applied {
+	if r := f.form.RemoveProvider(ctx, f.config.Revision(), "first", allKeyed); r.Status != settings.Applied {
 		t.Fatalf("remove first = %+v", r)
 	}
 	if c := conv(); c.Route != "second" || !reflect.DeepEqual(c.Models, []string{"g-3"}) {
 		t.Fatalf("after removing first the conversation = %+v, want second's route and models", c)
 	}
-	if r := f.form.RemoveProvider(ctx, f.config.Revision(), "second"); r.Status != settings.Applied {
+	if r := f.form.RemoveProvider(ctx, f.config.Revision(), "second", allKeyed); r.Status != settings.Applied {
 		t.Fatalf("remove second = %+v", r)
 	}
 	if c := conv(); c.Route != "gemini" || !reflect.DeepEqual(c.Models, []string{"g-1"}) {
 		t.Fatalf("after removing second the conversation = %+v, want shipped's gemini route", c)
+	}
+}
+
+// allKeyed resolves every key reference.
+func allKeyed(context.Context, string) bool { return true }
+
+// A removed conversation provider hands over only to a provider whose key
+// resolves: an uncredentialed provider listed first is skipped, so readiness
+// and the conversation agree; with no resolving key the conversation drops its
+// route rather than name one it cannot call.
+func TestRemoveProviderSkipsAnUnkeyedProvider(t *testing.T) {
+	ctx := t.Context()
+	f := providerFixture(t)
+	conv := func() convConfig {
+		t.Helper()
+		raw, _ := f.config.Effective("conv")
+		var c convConfig
+		if len(raw) > 0 && json.Unmarshal(raw, &c) != nil {
+			t.Fatalf("conversation: %s", raw)
+		}
+		return c
+	}
+	for _, p := range []struct{ name, id, model string }{{"llm.openai-chat", "first", "m-1"}, {"llm.openai-chat", "nokey", "n-1"}} {
+		if r := f.form.AddFirstProvider(ctx, f.config.Revision(), p.name, p.id, "", []string{p.model}); r.Status != settings.Applied {
+			t.Fatalf("add %s = %+v", p.id, r)
+		}
+	}
+	if c := conv(); c.Route != "first" {
+		t.Fatalf("conversation = %+v, want first", c)
+	}
+	var asked []string
+	keyed := func(_ context.Context, ref string) bool {
+		asked = append(asked, ref)
+		return ref != settings.KeyRef("nokey")
+	}
+	if r := f.form.RemoveProvider(ctx, f.config.Revision(), "first", keyed); r.Status != settings.Applied {
+		t.Fatalf("remove first = %+v", r)
+	}
+	if c := conv(); c.Route != "gemini" || !reflect.DeepEqual(c.Models, []string{"g-1"}) {
+		t.Fatalf("conversation = %+v (asked %v), want the keyed gemini route, not nokey", c, asked)
+	}
+	if !slices.Contains(asked, settings.KeyRef("nokey")) {
+		t.Errorf("nokey's key was never checked: %v", asked)
 	}
 }

@@ -287,9 +287,10 @@ func (s *Service) SetModels(ctx context.Context, revision, id string, models []s
 // RemoveProvider removes the provider id the writable layer inserted and, in the
 // same edit, moves the conversation off id's route when it runs on it, so no
 // default names a route that is gone: onto the first remaining provider that
-// lists a model, or onto no route when none does. Its key stays in the secret
-// store; deleting it is the caller's separate step.
-func (s *Service) RemoveProvider(ctx context.Context, revision, id string) Result {
+// lists a model and whose key resolves (keyed, as setup.State decides a model is
+// usable; a nil keyed resolves none), or onto no route when none does. Its key
+// stays in the secret store; deleting it is the caller's separate step.
+func (s *Service) RemoveProvider(ctx context.Context, revision, id string, keyed func(ctx context.Context, ref string) bool) Result {
 	if bad := s.ownProvider(id); bad != nil {
 		return *bad
 	}
@@ -297,7 +298,8 @@ func (s *Service) RemoveProvider(ctx context.Context, revision, id string) Resul
 	if conv, route, ok := s.conversation(); ok && route != "" && route == s.routeOf(id) {
 		next, models := "", []string(nil)
 		for _, p := range s.Providers() {
-			if p.ID != id && p.Route != route && len(p.Models) > 0 {
+			usable := p.KeyUsed() == "" || keyed != nil && keyed(ctx, p.KeyUsed())
+			if p.ID != id && p.Route != route && len(p.Models) > 0 && usable {
 				next, models = p.Route, p.Models
 				break
 			}

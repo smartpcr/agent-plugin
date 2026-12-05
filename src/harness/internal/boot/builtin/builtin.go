@@ -236,7 +236,7 @@ func UI() []catalog.Item {
 		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config](), Provides: []string{theme.Key.Name()}},
 		{Name: uisettings.Name, Component: uisettings.Component, Provides: []string{settingroutes.ViewKey.Name()}},
 		{Name: setup.Name, Component: setup.Component, Config: reflect.TypeFor[setup.Config](), Provides: []string{setup.Key.Name()}},
-		{Name: product.Name, Component: product.Component, Config: reflect.TypeFor[product.Config]()},
+		{Name: product.Name, Component: product.Component, Config: reflect.TypeFor[product.Config](), Provides: []string{product.Key.Name()}},
 		{Name: transcript.Name, Component: transcript.Component, Config: reflect.TypeFor[transcript.Config](), Provides: []string{transcript.Key.Name()}},
 		{Name: toolcard.Name, Component: toolcard.Component},
 		{Name: workrun.Name, Component: workrun.Component},

@@ -200,6 +200,18 @@ func (d Deps) secrets() *secret.Store {
 	return s
 }
 
+// keyed reports whether a key reference resolves in the secret store, as setup
+// decides a model is usable.
+func (d Deps) keyed(ctx context.Context, ref string) bool {
+	store := d.secrets()
+	r, err := secret.Parse(ref)
+	if store == nil || err != nil {
+		return false
+	}
+	info, err := store.Describe(ctx, r)
+	return err == nil && info.Configured
+}
+
 type (
 	providerAddForm struct {
 		Name    string `json:"name" dsh:"min=1"`
@@ -378,7 +390,7 @@ func (d Deps) removeProvider(rq *web.Request) web.Response {
 			deleteKey = deleteKey || row.ID == id && row.DeleteKey
 		}
 	}
-	res := svc.RemoveProvider(rq.Context(), rev, id)
+	res := svc.RemoveProvider(rq.Context(), rev, id, d.keyed)
 	if res.Status != form.Applied || !deleteKey {
 		return d.result(rq, res, nil)
 	}

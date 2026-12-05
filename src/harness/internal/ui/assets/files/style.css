@@ -265,6 +265,9 @@
   .unavailable { color: var(--ui-label-secondary); font-size: var(--ui-text-sm); }
   #ui-state { position: fixed; inset-block-end: var(--ui-space-5); inset-inline-end: var(--ui-space-5); padding: var(--ui-space-3) var(--ui-space-5); border-radius: var(--ui-radius-md); color: var(--ui-label-inverse); background: var(--ui-bg-inverse); }
   .ui-state-label { font-size: var(--ui-text-sm); }
+/* "Host not reachable" with the launch word (a product's [data-host-gone] in #notices) shows only while the stream is down. */
+[data-host-gone] { display: none; }
+body:has(#ui-state[data-state="reconnecting"], #ui-state[data-state="stalled"]) [data-host-gone] { display: block; }
   .theme-menu { position: relative; }
   .theme-menu > summary { cursor: pointer; list-style: none; padding: var(--ui-space-2) var(--ui-space-4); border-radius: var(--ui-radius-full); color: var(--ui-label-secondary); }
   .theme-menu > summary::-webkit-details-marker { display: none; }
