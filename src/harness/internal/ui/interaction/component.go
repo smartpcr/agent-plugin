@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
@@ -56,7 +57,7 @@ func Source(reg human.Registry, a *Answerer, grants GrantSource) stream.Source {
 func SessionSource(reg human.Registry, a *Answerer, grants GrantSource, feed QuestionFeed, log func(format string, args ...any)) stream.Source {
 	return stream.Source{Topic: stream.EventInteraction, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {
-			if sub.Key() != "" {
+			if sub.Key() != "" || stream.Attention(sub) {
 				return nil
 			}
 			d := &drawer{reg: reg, a: a, sub: sub, drawn: map[human.ID]*slot{}, shown: map[human.ID]QuestionState{}, log: log}
@@ -141,7 +142,11 @@ type rooter interface {
 // session own: its root's, so a subagent's request is listed in the root
 // session's region; own when the chain has no root.
 func (d *drawer) root(ref agent.Ref, own session.ID) session.ID {
-	if r, ok := d.reg.(rooter); ok {
+	return rootOf(d.reg, ref, own)
+}
+
+func rootOf(reg human.Registry, ref agent.Ref, own session.ID) session.ID {
+	if r, ok := reg.(rooter); ok {
 		if ref, ok := r.Root(ref); ok {
 			return ref.Session
 		}
@@ -525,7 +530,7 @@ func Seat() shell.Contribution {
 // Component is ui.interaction: it registers a fresh Answerer as the human
 // registry's "ui" answerer and its Source with the stream hub, reading grants
 // from the approval service and the live agents when they are loaded, and its
-// Seat on ui.shell. Unloading it settles the items it holds unavailable.
+// Seat on ui.shell, and its AttentionSource, titled by session.title when it is loaded. Unloading it settles the items it holds unavailable.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	reg, err := human.Key.Get(ctx)
 	if err != nil {
@@ -562,14 +567,44 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		}
 		return svc.OpenRead(rctx, sid)
 	}
-	return hub.Register(ctx, SessionSource(reg, a, func() (*approval.Grants, agent.Registry, bool) {
+	if err := hub.Register(ctx, SessionSource(reg, a, func() (*approval.Grants, agent.Registry, bool) {
 		svc, ok := approval.Key.Lookup(ctx)
 		if !ok || svc == nil || svc.Grants() == nil {
 			return nil, nil, false
 		}
 		agents, ok := agent.Agents.Lookup(ctx)
 		return svc.Grants(), agents, ok && agents != nil
-	}, feed, ctx.Logger().Errorf))
+	}, feed, ctx.Logger().Errorf)); err != nil {
+		return err
+	}
+	att := NewAttention(reg, a, func(rctx context.Context, sid session.ID) string {
+		svc, ok := title.Key.Lookup(ctx)
+		if !ok || svc == nil {
+			return ""
+		}
+		t, err := svc.Get(rctx, sid)
+		if err != nil {
+			return ""
+		}
+		return t.Text
+	})
+	// A root session's turn/end is a finished turn the browser may be told of;
+	// a subagent's turns are part of its root's, and the closer written when a
+	// log the host died in is reopened finished nothing now.
+	if _, err := session.Committed.On(ctx, func(_ *cordis.Context, ca session.CommittedArgs) error {
+		if ca.Event.Type() != event.TurnEndType.Name() || ca.Session.Header().Origin != "" {
+			return nil
+		}
+		end, err := event.TurnEndType.As(ca.Event)
+		if err != nil || end.Reason.Kind == event.ReasonInterrupted {
+			return nil
+		}
+		go att.TurnEnded(ca.Session.ID(), end.Turn)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return hub.Register(ctx, att.Source())
 }, cordis.WithInject(human.Key.Name(), stream.Key.Name(), shell.Key.Name()))
 
 // AnswererKey is the "ui" answerer ui.interaction registers, so question.reply

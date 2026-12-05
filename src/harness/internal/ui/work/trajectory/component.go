@@ -159,7 +159,11 @@ var (
 		`{{range .Kinds}}<option value="{{.}}"{{if eq . $.Kind}} selected{{end}}>{{t (kind .)}}</option>{{end}}</select> ` +
 		`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "work.trajectory.search"}}</span></button></form>` +
 		`<div id="traj-rows" class="traj-rows">{{template "work/trajectory/chunk" .Chunk}}</div>` +
-		`<aside id="traj-open" class="traj-open" aria-live="polite"></aside></section>{{end}}` +
+		`<aside id="traj-open" class="traj-open" aria-live="polite"></aside></section>` +
+		// The session stream draws the transcript (rows, live tail, cursor) into
+		// any session page; this page shows none of it but holds their targets,
+		// so a frame lands out of sight rather than failing for want of one.
+		`<div class="traj-stream" hidden><section id="transcript"></section><div id="transcript-live"></div><div id="stream-cursor"></div></div>{{end}}` +
 		`{{define "work/trajectory/inspector"}}<article class="traj-inspector" data-record="{{.ID}}">` +
 		`<h3><span class="traj-kind">{{t (kind .Kind)}}</span>{{if .Title}} <span class="traj-title">{{.Title}}</span>{{end}}</h3>` +
 		`<p class="traj-range">{{t "work.trajectory.range" .From .To .Total}}</p>` +
@@ -277,10 +281,11 @@ func Routes(r Reader, log func(string, ...any)) []web.Route {
 					}
 					at, hasAt = s, true
 				}
-				var (
-					w   Window
-					err error
-				)
+				head, err := r.head(rq.Context(), sid)
+				if err != nil {
+					return fail(rq, log, err)
+				}
+				var w Window
 				if hasAt {
 					w, err = r.At(rq.Context(), sid, at)
 				} else {
@@ -290,7 +295,9 @@ func Routes(r Reader, log func(string, ...any)) []web.Route {
 					return fail(rq, log, err)
 				}
 				d := pageData{Session: sid, Rows: Path(sid) + "/rows", Q: v.Get("q"), Kind: kind, Kinds: Kinds, Chunk: w.chunk(sid, focus, true, true)}
-				return web.PageView(pageView, d, ui.Page{Title: rq.Env().T(msg.WorkTrajTitle), Session: string(sid)})
+				// The page's stream goes on from the head it was drawn at: replayed
+				// from the log's start, its transcript frames have no target here.
+				return web.PageView(pageView, d, ui.Page{Title: rq.Env().T(msg.WorkTrajTitle), Session: string(sid), Cursor: uint64(head.Head)})
 			}},
 		{Name: RouteRows, Method: http.MethodGet, Pattern: "/sessions/{sid}/trajectory/rows", Kind: web.Fragment, Access: rule,
 			Handle: func(rq *web.Request) web.Response {

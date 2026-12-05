@@ -419,8 +419,8 @@ func TestContinueAfterAContinuableFailure(t *testing.T) {
 	}
 }
 
-// Without the model catalogue, a model the one configured provider does not
-// offer is refused model-unavailable. (Skill completions, H-6, are answered by
+// Without the model catalogue, no selection is the one configured provider's
+// first model, and a model it does not offer is refused model-unavailable. (Skill completions, H-6, are answered by
 // host/routes/sessions from the skill catalogue: TestCompletions there.)
 func TestHeldOpenModelAndSkill(t *testing.T) {
 	r := newRig(t, dbPath(t))
@@ -428,6 +428,9 @@ func TestHeldOpenModelAndSkill(t *testing.T) {
 		t.Fatal("a catalogue without llm.catalogue")
 	}
 	offered := agent.ModelSelection{Route: route, Model: model.ModelName}
+	if got, err := r.cmds.ResolveModel(agent.ModelSelection{}); err != nil || got.Route != offered.Route || got.Model != offered.Model {
+		t.Errorf("no selection = %+v, %v; want the configured provider's first model", got, err)
+	}
 	if got, err := r.cmds.ResolveModel(offered); err != nil || got.Route != offered.Route || got.Model != offered.Model {
 		t.Errorf("offered model = %+v, %v; want itself", got, err)
 	}

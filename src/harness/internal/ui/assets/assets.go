@@ -72,6 +72,15 @@ const (
 	// tile, and on a light one for a dark browser scheme.
 	Favicon     = "brand/favicon.svg"
 	FaviconDark = "brand/favicon-dark.svg"
+	// WebManifest is the web app manifest (DH-D-WEBAPP-4): standalone display,
+	// start and scope relative to its own address, no service worker. It lists
+	// Icon192, Icon512 and IconMaskable by their served names; gen_icons.go
+	// draws them and writes it. TouchIcon is Apple's 180-pixel touch icon.
+	WebManifest  = "brand/app.webmanifest"
+	TouchIcon    = "brand/apple-touch-icon.png"
+	Icon192      = "brand/icon-192.png"
+	Icon512      = "brand/icon-512.png"
+	IconMaskable = "brand/icon-maskable-512.png"
 	// Keys is the keymap dispatcher ui.keys adds to every page: a key performs
 	// the command #ui-keys binds it to in the focused element's scope.
 	Keys = "keys.js"
@@ -116,8 +125,13 @@ const HTMXVersion = "2.0.11"
 // manifest is the tree's manifest, one row per file; TestManifestCoversTheTree
 // checks each row against the bytes, so an edited file must update its row.
 var manifest = []Row{
+	{Path: WebManifest, Hash: "1982de8adaf95156a7a3200ac7398d7603b6e5fe6f874ab65fc49ead1a018dec", Bytes: 622, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: TouchIcon, Hash: "3209ea55ff3c8389996c3e4f3527d1f3a2c68e76292891f11a59e7b2b36c1108", Bytes: 1210, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: FaviconDark, Hash: "7edb73c8f7756e8642894a4c8d41991ee1f08bd819c552ec29a0c2ff6f3fa5c1", Bytes: 260, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Favicon, Hash: "758d7365aca0dfeb09b14fbe86114b36ffacf1af59a403502bcd50e9ec7d5b3a", Bytes: 260, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: Icon192, Hash: "8c73d9d6c8753b007b6b6e14ad74059ffedb7cce9631a8540074906c401fbd11", Bytes: 1935, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: Icon512, Hash: "bb581af5e5ee8cda3afd09b88edc53b0e5833c23d230a4e699e384d7630fa40b", Bytes: 6366, Source: drawn, Version: "1", Licence: "MIT"},
+	{Path: IconMaskable, Hash: "ebbdc2b9ff7cdfb2c280bbc399a0142667b40ff75cee9385819d6ac64b4bfa8f", Bytes: 3180, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Frame, Hash: "c8bee8ccf043eaf181094cbca13f7cd746761736a60c136b5b130aeedfa52d10", Bytes: 1946, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: HTMX, Hash: "cd460a9dea4403923c6bbd47fe690ade53df278ea3c230bdaab5914186965ff4", Bytes: 52183,
 		Source:  "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz dist/htmx.min.js, allowEval default set to false",
@@ -137,7 +151,7 @@ var manifest = []Row{
 	{Path: KitTabs, Hash: "8c38078b7af394537685753c64db5768b67b79601a8c6326c1701dd0ec782b73", Bytes: 1929, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTip, Hash: "1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1", Bytes: 1932, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "ac0722501322e3898eabe916ef1bf4706325a11eacf232b319ce521cb0898e15", Bytes: 16381, Source: "dsh", Version: "9", Licence: "MIT"},
-	{Path: Style, Hash: "a100d0fc8fd1ece054282b5d021df4efa0810805f0d34152d01da69964f94f9c", Bytes: 20414, Source: "dsh", Version: "3", Licence: "MIT"},
+	{Path: Style, Hash: "ea6707831c71fb9404ff4971a960e44900b72c8f237732a40c2051fb878379dc", Bytes: 20904, Source: "dsh", Version: "3", Licence: "MIT"},
 	{Path: Upload, Hash: "0d5b2bb8b9628928db29b37a87eb3df590e91b248c56fd60de312f948cc4c2d0", Bytes: 5364, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 

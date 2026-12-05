@@ -692,6 +692,7 @@ func (s *subscription) Principal() access.Principal { return s.c.rq.Principal }
 func (s *subscription) Env() ui.Req                 { return s.c.rq.Env }
 func (s *subscription) Key() string                 { return s.key }
 func (s *subscription) Session() session.ID         { return s.c.rq.Session }
+func (s *subscription) OnAttention() bool           { return s.c.rq.Kind == KindAttention }
 
 func (s *subscription) Delivered() (event.Seq, bool) {
 	s.c.mu.Lock()

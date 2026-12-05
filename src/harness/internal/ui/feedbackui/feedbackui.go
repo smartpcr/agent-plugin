@@ -103,11 +103,37 @@ var controlView = ui.Register[controlData]("feedback/control", views)
 // env's principal; empty when no feedback service is loaded or the principal
 // may neither rate nor remark.
 func (d Deps) Control(ctx context.Context, env ui.Req, sid string, seq int64) (ui.SafeHTML, error) {
-	c, ok, err := d.control(ctx, env.Principal, env.FormToken, sid, seq)
-	if err != nil || !ok {
-		return ui.SafeHTML{}, err
+	return d.Controls(ctx, env, sid)(seq)
+}
+
+// Controls draws Control of each assistant message of sid it is given, for
+// one render: the session's ratings are read at the first call and drawn by
+// every later one, so a page of many messages folds the session once.
+func (d Deps) Controls(ctx context.Context, env ui.Req, sid string) func(seq int64) (ui.SafeHTML, error) {
+	var (
+		items   []feedback.Item
+		listErr error
+		read    bool
+	)
+	list := func(svc *feedback.Service) ([]feedback.Item, error) {
+		if !read {
+			items, listErr = svc.List(ctx, session.ID(sid))
+			read = true
+		}
+		return items, listErr
 	}
-	return controlView.HTML(env, c)
+	return func(seq int64) (ui.SafeHTML, error) {
+		c, ok, err := d.control(ctx, env.Principal, env.FormToken, sid, seq, list)
+		if err != nil || !ok {
+			return ui.SafeHTML{}, err
+		}
+		return controlView.HTML(env, c)
+	}
+}
+
+// listed reads the session's ratings afresh on each call.
+func listed(ctx context.Context, sid string) func(*feedback.Service) ([]feedback.Item, error) {
+	return func(svc *feedback.Service) ([]feedback.Item, error) { return svc.List(ctx, session.ID(sid)) }
 }
 
 // Redraw is the control a committed rating record of sid redraws out of band
@@ -132,7 +158,7 @@ func (d Deps) Redraw(ctx context.Context, env ui.Req, sid string, ev event.Event
 	default:
 		return ui.SafeHTML{}, nil
 	}
-	c, ok, err := d.control(ctx, env.Principal, env.FormToken, sid, int64(seq))
+	c, ok, err := d.control(ctx, env.Principal, env.FormToken, sid, int64(seq), listed(ctx, sid))
 	if err != nil || !ok {
 		return ui.SafeHTML{}, err
 	}
@@ -140,8 +166,9 @@ func (d Deps) Redraw(ctx context.Context, env ui.Req, sid string, ev event.Event
 	return controlView.HTML(env, c)
 }
 
-// control is the control's data drawn from the session's current rating of seq.
-func (d Deps) control(ctx context.Context, up ui.Principal, token, sid string, seq int64) (controlData, bool, error) {
+// control is the control's data drawn from the session's current rating of
+// seq, as list reads the session's items.
+func (d Deps) control(ctx context.Context, up ui.Principal, token, sid string, seq int64, list func(*feedback.Service) ([]feedback.Item, error)) (controlData, bool, error) {
 	svc, ok := d.Service()
 	if !ok || svc == nil {
 		return controlData{}, false, nil
@@ -157,7 +184,7 @@ func (d Deps) control(ctx context.Context, up ui.Principal, token, sid string, s
 	for _, v := range feedback.Categories {
 		c.Categories = append(c.Categories, category{Value: v, Label: msg.Key("feedback.category." + v)})
 	}
-	items, err := svc.List(ctx, session.ID(sid))
+	items, err := list(svc)
 	if err != nil {
 		return controlData{}, false, err
 	}
@@ -281,7 +308,7 @@ func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedb
 		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 	}
 	res, err := do(ctx, svc, session.ID(sid))
-	c, _, cerr := d.control(ctx, rq.Env().Principal, rq.Env().FormToken, sid, seq)
+	c, _, cerr := d.control(ctx, rq.Env().Principal, rq.Env().FormToken, sid, seq, listed(ctx, sid))
 	if cerr != nil {
 		d.Log("feedbackui: reading %s: %v", sid, cerr)
 		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}

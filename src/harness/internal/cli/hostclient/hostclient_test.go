@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -120,8 +122,33 @@ func TestListStaleAndExplain(t *testing.T) {
 	if line := n.Line(); !strings.Contains(line, n.Report) || !strings.Contains(line, "--safe") || !strings.Contains(line, "process 4242") {
 		t.Errorf("notice = %q", line)
 	}
+	// The page's unclean-exit row (ui.product) names the same report.
+	if got, ok := diag.Explained(); !ok || got != n.Report {
+		t.Errorf("diag.Explained = %q %v, want %s", got, ok, n.Report)
+	}
 	if again := hostclient.Explain(l, a.Stale[0], time.Now().Add(2*time.Second)); again.Report != n.Report {
 		t.Errorf("second notice names %s, want the first report %s", again.Report, n.Report)
+	}
+}
+
+// Two dead hosts explained by one launch, the first with a report and the second
+// without one: the page's unclean-exit row still names the first report.
+//
+//dsh:test DH-T-CLI-7
+func TestExplainKeepsReportPastUnreportedHost(t *testing.T) {
+	l := temphome.New(t)
+	n := hostclient.Explain(l, found(origin, hostclient.Stale, 5151), time.Now())
+	if n.Report == "" {
+		t.Fatal("first notice has no report")
+	}
+	// A home whose reports directory is a file cannot take a report.
+	broken := home.New(t.TempDir())
+	temphome.Write(t, broken.Reports(), "not a directory")
+	if m := hostclient.Explain(broken, found("http://127.0.0.1:4000", hostclient.Stale, 5252), time.Now()); m.Report != "" {
+		t.Fatalf("second notice has report %s, want none", m.Report)
+	}
+	if got, ok := diag.Explained(); !ok || got != n.Report {
+		t.Errorf("diag.Explained = %q %v, want %s", got, ok, n.Report)
 	}
 }
 

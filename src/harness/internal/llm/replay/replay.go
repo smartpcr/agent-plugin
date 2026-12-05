@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -85,6 +86,34 @@ type Config struct {
 	// Requests, when set, is a directory that receives each live request's
 	// canonical form as NNN.json in attempt order, for the runner to compare.
 	Requests string `json:"requests,omitempty"`
+	// Pace, when set, streams each text and reasoning block as Deltas pieces
+	// of near-equal length, one every Every, as a provider would; unset, a
+	// block is one delta, at once. The web speed gate replays its reply at
+	// 120 deltas every 16ms (DH-ADR-WEBAPP-7).
+	Pace *Pace `json:"pace,omitempty"`
+}
+
+// Pace is Config.Pace: Every is a Go duration ("16ms"), Deltas at least 1.
+type Pace struct {
+	Every  string `json:"every"`
+	Deltas int    `json:"deltas"`
+}
+
+// pace is a checked Pace.
+type pace struct {
+	every  time.Duration
+	deltas int
+}
+
+func (c *Pace) check() (pace, error) {
+	if c == nil {
+		return pace{deltas: 1}, nil
+	}
+	every, err := time.ParseDuration(c.Every)
+	if err != nil || every < 0 || c.Deltas < 1 {
+		return pace{}, fmt.Errorf("replay: pace {every %q, deltas %d}: want a duration of 0 or more and 1 or more deltas", c.Every, c.Deltas)
+	}
+	return pace{every: every, deltas: c.Deltas}, nil
 }
 
 // ScenarioFile is the manifest of a scenario directory.
@@ -281,6 +310,7 @@ type Player struct {
 	requests string
 	check    bool
 	lineage  Lineage
+	pace     pace
 
 	mu      sync.Mutex
 	scripts map[string]*script
@@ -294,7 +324,7 @@ func NewPlayer(turns []Turn, mode, requests string) *Player {
 // NewTreePlayer plays s in mode, serving each attempt from the script of the
 // session lineage names; a nil lineage serves every attempt from the root's.
 func NewTreePlayer(s Script, mode, requests string, lineage Lineage) *Player {
-	p := &Player{requests: requests, check: mode != ModeRefresh, lineage: lineage, scripts: map[string]*script{"": {turns: s.Root}}}
+	p := &Player{requests: requests, check: mode != ModeRefresh, lineage: lineage, pace: pace{deltas: 1}, scripts: map[string]*script{"": {turns: s.Root}}}
 	for name, turns := range s.Children {
 		p.scripts[name] = &script{turns: turns}
 	}
@@ -344,7 +374,11 @@ func (p *Player) Listen(_ *cordis.Context, req llm.StreamRequest, _ func() (llm.
 	if got := req.Request.Digest(); p.check && strings.HasPrefix(t.Digest, "sha256:") && t.Digest != got {
 		return nil, herr.Newf(RequestMismatch, "attempt %d%s sent request %s, the recording answered %s; re-record the scenario or fix the change", n, of(name), got, t.Digest)
 	}
-	return llm.Serve{Stream: t.Stream(), ServedBy: ServedBy}, nil
+	ctx := req.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return llm.Serve{Stream: t.Paced(ctx, p.pace.deltas, p.pace.every), ServedBy: ServedBy}, nil
 }
 
 func of(name string) string {
@@ -445,6 +479,26 @@ func SessionLineage(svc session.Service) Lineage {
 // the usage, then the finish (the recorded failure, else tool_calls when the
 // message calls a tool, else stop).
 func (t Turn) Stream() iter.Seq2[vocab.Chunk, error] {
+	return t.Paced(context.Background(), 1, 0)
+}
+
+// Paced is Stream with each text and reasoning block split into deltas
+// pieces of near-equal length (fewer when the block is shorter), each sent
+// every after the one before it; ctx ending stops the stream with its error.
+func (t Turn) Paced(ctx context.Context, deltas int, every time.Duration) iter.Seq2[vocab.Chunk, error] {
+	wait := func() error {
+		if every <= 0 {
+			return nil
+		}
+		tm := time.NewTimer(every)
+		defer tm.Stop()
+		select {
+		case <-tm.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return func(yield func(vocab.Chunk, error) bool) {
 		finish := vocab.Finish{Reason: vocab.FinishStop}
 		if t.Message != nil {
@@ -452,17 +506,26 @@ func (t Turn) Stream() iter.Seq2[vocab.Chunk, error] {
 				if !yield(vocab.BlockStart{Index: i, Kind: b.Kind}, nil) {
 					return
 				}
-				var delta vocab.Chunk
+				var text string
+				var delta func(string) vocab.Chunk
 				switch {
 				case b.Text != nil:
-					delta = vocab.TextDelta{Index: i, Text: b.Text.Text}
+					text, delta = b.Text.Text, func(s string) vocab.Chunk { return vocab.TextDelta{Index: i, Text: s} }
 				case b.Reasoning != nil:
-					delta = vocab.ReasoningDelta{Index: i, Text: b.Reasoning.Text}
+					text, delta = b.Reasoning.Text, func(s string) vocab.Chunk { return vocab.ReasoningDelta{Index: i, Text: s} }
 				case b.ToolUse != nil:
 					finish.Reason = vocab.FinishToolCalls
 				}
-				if delta != nil && !yield(delta, nil) {
-					return
+				if delta != nil {
+					for _, piece := range split(text, deltas) {
+						if err := wait(); err != nil {
+							yield(nil, err)
+							return
+						}
+						if !yield(delta(piece), nil) {
+							return
+						}
+					}
 				}
 				if !yield(vocab.BlockEnd{Index: i, Block: b}, nil) {
 					return
@@ -477,6 +540,22 @@ func (t Turn) Stream() iter.Seq2[vocab.Chunk, error] {
 		}
 		yield(finish, nil)
 	}
+}
+
+// split cuts s into n pieces of near-equal rune length, leaving out empty
+// ones; an empty s is one empty piece, as an unpaced block is one delta.
+func split(s string, n int) []string {
+	r := []rune(s)
+	if n <= 1 || len(r) == 0 {
+		return []string{s}
+	}
+	out := make([]string, 0, n)
+	for k := range n {
+		if piece := string(r[k*len(r)/n : (k+1)*len(r)/n]); piece != "" {
+			out = append(out, piece)
+		}
+	}
+	return out
 }
 
 // stub is the adapter of the stub route; the replay serves every attempt
@@ -521,7 +600,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 		return SessionLineage(svc)(c, id)
 	}
+	pc, err := cfg.Pace.check()
+	if err != nil {
+		return err
+	}
 	p := NewTreePlayer(s, cfg.Mode, cfg.Requests, lineage)
+	p.pace = pc
 	if cfg.Route != "" {
 		model := cfg.Model
 		if model == "" {

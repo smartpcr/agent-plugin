@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -265,6 +266,7 @@ type shell struct {
 	tabID   func() string
 	log     func(format string, args ...any)
 	giveUp  int
+	release string // the binary's release, #ui-state's data-release
 	product string // the <title>'s product name; "" draws shell.product
 	look    func(ctx context.Context, rq ui.Req) Look
 	hidden  map[string]func(ctx context.Context, rq ui.Req) []string // List region -> its hidden ids
@@ -296,6 +298,11 @@ func WithLog(log func(format string, args ...any)) Option { return func(s *shell
 // shows stalled (web.Config.ReconnectGiveUp, architecture.md F5); by default
 // web.DefaultReconnectGiveUp. Component takes the route table's.
 func WithReconnectGiveUp(n int) Option { return func(s *shell) { s.giveUp = n } }
+
+// WithRelease names the release of the running binary on #ui-state, so a page
+// can tell when another release answers (ui-core.md §6.2); Component takes the
+// launch data's.
+func WithRelease(r string) Option { return func(s *shell) { s.release = r } }
 
 // WithRoutes is the route table islands register their modules on; without it
 // AddIsland fails. Component takes the mounted table.
@@ -687,6 +694,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	sc := Scope{Session: p.Session, Cursor: p.Cursor, written: written}
 	aside := Scope{Session: p.Session, Key: rq.Side, Cursor: p.Cursor, written: written}
 	ind := assets.NewIndicator(assets.Connecting, s.Epoch(), s.giveUp)
+	ind.Release = s.release
 	ind.Hidden = true
 	state, err := ind.HTML(rq)
 	if err != nil {
@@ -764,7 +772,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	log := ctx.Logger()
 	cfg := routes.Config()
-	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp), WithRoutes(routes))
+	var release string
+	if d, ok := bootlaunch.DataKey.Lookup(ctx); ok {
+		release = d.Version
+	}
+	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp), WithRoutes(routes), WithRelease(release))
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}

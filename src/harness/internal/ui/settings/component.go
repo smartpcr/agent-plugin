@@ -23,6 +23,7 @@ import (
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
@@ -49,6 +50,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return p.Section(c, rq)
 		},
 		Keymap:  keyhelp.KeymapRoutePattern,
+		Browser: product.BrowserPath,
 		Sharing: func() (*sharing.Gate, bool) { return sharing.Key.Lookup(ctx) },
 		Secrets: func() (*secret.Store, bool) { return secret.Key.Lookup(ctx) },
 		Plugins: func() (PluginManager, bool) {

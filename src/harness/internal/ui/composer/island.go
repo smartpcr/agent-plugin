@@ -74,7 +74,7 @@ func Element(ctx context.Context, sh shell.Shell, env ui.Req, f Form) ui.SafeHTM
 // Seat is the composer's place beneath a session page's view (shell.RegionMain),
 // after the interaction region: the request's principal's draft of the page's
 // session drawn as Element. A page of no session draws none.
-func Seat(s *Store, status Status, sh shell.Shell) shell.Contribution {
+func Seat(s *Store, status Status, controls Controls, sh shell.Shell) shell.Contribution {
 	return shell.Contribution{Region: shell.RegionMain, ID: Name, Order: 20,
 		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			if sc.Session == "" {
@@ -85,6 +85,7 @@ func Seat(s *Store, status Status, sh shell.Shell) shell.Contribution {
 			if err != nil {
 				return ui.SafeHTML{}, err
 			}
+			f.Controls = controls.draw(ctx, rq, f)
 			return Element(ctx, sh, rq, f), nil
 		}}
 }

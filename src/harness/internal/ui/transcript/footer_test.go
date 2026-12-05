@@ -18,21 +18,27 @@ var footView = ui.Register[int64]("transcript-test/foot",
 	template.Must(ui.Template("transcript-test").Parse(`{{define "transcript-test/foot"}}<p class="foot">{{.}}</p>{{end}}`)))
 
 // The footer (the answer-feedback control's place, DH-D-UICHAT-8) is drawn
-// inside each assistant message's node and under no other node; a footer that
+// inside each assistant message's node and under no other node; its state is
+// read once per render, however many messages the page draws; a footer that
 // fails draws nothing and is reported.
 func TestFooterFollowsEachAssistantMessage(t *testing.T) {
 	h := assemble(t, false)
 	h.message(t, "the answer")
+	h.message(t, "another answer")
 	var warns []string
 	fail := false
+	renders := 0
 	svc := transcript.New(transcript.Options{
 		Query: func() (*query.Service, bool) { return h.q, true },
 		Warn:  func(f string, a ...any) { warns = append(warns, f) },
-		Footer: func(env ui.Req, sid string, seq int64) (ui.SafeHTML, error) {
-			if fail {
-				return ui.SafeHTML{}, errors.New("no feedback store")
+		Footer: func(env ui.Req, sid string) func(int64) (ui.SafeHTML, error) {
+			renders++
+			return func(seq int64) (ui.SafeHTML, error) {
+				if fail {
+					return ui.SafeHTML{}, errors.New("no feedback store")
+				}
+				return footView.HTML(env, seq)
 			}
-			return footView.HTML(env, seq)
 		},
 	})
 	p, err := svc.Page(ctxBG, ui.Req{Lang: "en"}, "s1")
@@ -51,8 +57,11 @@ func TestFooterFollowsEachAssistantMessage(t *testing.T) {
 			t.Errorf("%s node %s: footer drawn %v", n[1], n[2], has)
 		}
 	}
-	if assistants == 0 || strings.Count(page, `class="foot"`) != assistants {
+	if assistants < 2 || strings.Count(page, `class="foot"`) != assistants {
 		t.Errorf("%d assistant nodes, %d footers:\n%s", assistants, strings.Count(page, `class="foot"`), page)
+	}
+	if renders != 1 {
+		t.Errorf("a page of %d assistant messages read the footer state %d times, want once", assistants, renders)
 	}
 
 	fail = true

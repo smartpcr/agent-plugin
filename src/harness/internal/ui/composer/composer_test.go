@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
@@ -14,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker"
 )
 
 var bg = context.Background()
@@ -275,5 +277,44 @@ func TestComposerGoldens(t *testing.T) {
 			}
 			golden.Assert(t, c.name+"-"+lang, html+"\n")
 		}
+	}
+}
+
+type unreadable struct{}
+
+func (unreadable) OpenRead(context.Context, session.ID) (session.ReadSession, func(), error) {
+	return nil, nil, errors.New("unreadable")
+}
+
+// A page draws the model picker in composer.controls, so it asks for nothing
+// once loaded (DH-ADR-WEBAPP-7); a picker that cannot be drawn is loaded.
+func TestComposerDrawsTheModelPickerInPlace(t *testing.T) {
+	cat, err := llm.NewCatalogue("m1", llm.Entry{ID: "m1", Route: "r", Model: "m1", Wire: llm.WireAnthropic, DisplayName: "Model One", ContextWindow: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := modelpicker.Deps{Catalogue: func() (*llm.Catalogue, bool) { return cat, true }}
+	env := ui.Req{Lang: ui.Langs[0]}
+	f := composer.Form{Session: sid, Token: "tok"}
+	f.Controls = composer.Picker(d)(context.Background(), env, sid, "tok")
+	out, err := composer.HTML(env, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	if strings.Contains(html, `hx-trigger="load"`) || !strings.Contains(html, `id="model-picker"`) || !strings.Contains(html, "Model One") {
+		t.Errorf("picker not drawn in place: %s", html)
+	}
+	fail := composer.Picker(modelpicker.Deps{Sessions: func() (modelpicker.Reader, bool) { return unreadable{}, true }})
+	if h := fail(context.Background(), env, sid, "tok"); !h.IsZero() {
+		t.Errorf("unreadable selection drawn: %s", h)
+	}
+	f.Controls = ui.SafeHTML{}
+	out, err = composer.HTML(env, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `hx-get="/sessions/s1/model" hx-trigger="load"`) {
+		t.Errorf("no picker load without controls: %s", out)
 	}
 }

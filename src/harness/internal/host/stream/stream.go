@@ -112,6 +112,14 @@ type Subscription interface {
 	Notify(ev Event)
 }
 
+// Attention reports whether sub is on the tab-less attention stream (GET
+// /events/attention), the one stream per browser that carries EventAttention.
+// A subscription without an OnAttention method is on no attention stream.
+func Attention(sub Subscription) bool {
+	a, ok := sub.(interface{ OnAttention() bool })
+	return ok && a.OnAttention()
+}
+
 // Registered is one registered source's topic and the fiber whose effect
 // registered it.
 type Registered struct {

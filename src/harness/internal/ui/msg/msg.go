@@ -1022,6 +1022,74 @@ const (
 	UploadTooLarge  Key = "upload.too-large"
 )
 
+// The first-run setup page and its notice (DH-D-WEBAPP-3, ui.setup).
+const (
+	SetupTitle        Key = "setup.title"
+	SetupNone         Key = "setup.none"
+	SetupPrivacy      Key = "setup.privacy"
+	SetupPrivacyLink  Key = "setup.privacy.link"
+	SetupProvider     Key = "setup.provider"
+	SetupKey          Key = "setup.key"
+	SetupKeyHelp      Key = "setup.key.help"
+	SetupBaseURL      Key = "setup.base-url"
+	SetupModel        Key = "setup.model"
+	SetupSave         Key = "setup.save"
+	SetupLater        Key = "setup.later"
+	SetupNotice       Key = "setup.notice"
+	SetupNoticeLink   Key = "setup.notice.link"
+	SetupUnchecked    Key = "setup.unchecked"
+	SetupNeedsConsent Key = "setup.needs-consent"
+	SetupFailed       Key = "setup.failed"
+	SetupKeyLeft      Key = "setup.key-left"
+	SetupKeyEmpty     Key = "setup.key-empty"
+	SetupKeyEnv       Key = "setup.key-env"
+	SetupModelEmpty   Key = "setup.model-empty"
+)
+
+// The web product's status, about page, stop and "this browser" card
+// (DH-D-WEBAPP-4/5, ui.product).
+const (
+	ProductUnclean        Key = "product.unclean"
+	ProductSafe           Key = "product.safe"
+	ProductPlain          Key = "product.plain"
+	ProductGone           Key = "product.gone"
+	ProductAbout          Key = "product.about"
+	ProductAboutRelease   Key = "product.about.release"
+	ProductAboutCommit    Key = "product.about.commit"
+	ProductAboutProfile   Key = "product.about.profile"
+	ProductAboutHome      Key = "product.about.home"
+	ProductAboutOrigin    Key = "product.about.origin"
+	ProductAboutMode      Key = "product.about.mode"
+	ProductStop           Key = "product.stop"
+	ProductStopUnknown    Key = "product.stop.unknown"
+	ProductStopRunning    Key = "product.stop.running"
+	ProductStopIdle       Key = "product.stop.idle"
+	ProductStopAgents     Key = "product.stop.agents"
+	ProductStopQueued     Key = "product.stop.queued"
+	ProductStopJobs       Key = "product.stop.jobs"
+	ProductStopSchedules  Key = "product.stop.schedules"
+	ProductStopFailed     Key = "product.stop.failed"
+	ProductStopUnread     Key = "product.stop.unread"
+	AttentionApproval     Key = "attention.approval"
+	AttentionQuestion     Key = "attention.question"
+	AttentionTurn         Key = "attention.turn"
+	ProductAboutPeerRule  Key = "product.about.peer-rule"
+	ProductAboutExposed   Key = "product.about.exposed"
+	ProductAboutExposedNo Key = "product.about.exposed-none"
+	ProductAboutNotices   Key = "product.about.notices"
+	ProductStopConfirm    Key = "product.stop.confirm"
+	ProductStopping       Key = "product.stopping"
+	ProductBrowser        Key = "product.browser"
+	ProductNotifyOn       Key = "product.notify.on"
+	ProductNotifyOff      Key = "product.notify.off"
+	ProductNotifyTurnOn   Key = "product.notify.turn-on"
+	ProductNotifyTurnOff  Key = "product.notify.turn-off"
+	ProductNotifyTest     Key = "product.notify.test"
+	ProductNotifyTestText Key = "product.notify.test-title"
+	ProductInstallHint    Key = "product.install-hint"
+	ProductSignOut        Key = "product.sign-out"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -1151,6 +1219,15 @@ var keys = []Key{
 	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,
 	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
 	UploadCancel, UploadRetry, UploadFailed, UploadCancelled, UploadTooLarge,
+	SetupTitle, SetupNone, SetupPrivacy, SetupPrivacyLink, SetupProvider, SetupKey, SetupKeyHelp, SetupBaseURL,
+	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupUnchecked, SetupNeedsConsent, SetupFailed,
+	SetupKeyLeft, SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
+	ProductUnclean, ProductSafe, ProductPlain, ProductGone, ProductAbout, ProductAboutRelease, ProductAboutCommit, ProductAboutProfile,
+	ProductAboutHome, ProductAboutOrigin, ProductAboutMode, ProductStop, ProductStopUnknown, ProductStopRunning,
+	ProductStopIdle, ProductStopConfirm, ProductStopping, ProductBrowser, ProductNotifyOn, ProductNotifyOff,
+	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
+	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
+	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
 }
 
 // Keys are the typed keys, in declaration order.

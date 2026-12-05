@@ -47,6 +47,7 @@ var table = []entry{
 	{"text/yaml", []string{".yaml", ".yml"}},
 	{"application/toml", []string{".toml"}},
 	{"application/json", []string{".json", ".map"}},
+	{"application/manifest+json", []string{".webmanifest"}},
 	{"application/x-ndjson", []string{".jsonl", ".ndjson"}},
 	{"application/pdf", []string{".pdf"}},
 	{"application/zip", []string{".zip"}},

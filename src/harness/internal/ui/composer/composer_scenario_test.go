@@ -233,7 +233,7 @@ func composerPageWith(t *testing.T, store *composer.Store, lexical bool) (*httpt
 		if err := s.AddIsland(ctx, shell.UploadIsland()); err != nil {
 			return err
 		}
-		if _, err := routes.Handle(ctx, composer.Routes(store, nil, s, t.Logf)...); err != nil {
+		if _, err := routes.Handle(ctx, composer.Routes(store, nil, nil, s, t.Logf)...); err != nil {
 			return err
 		}
 		_, err := routes.Handle(ctx, page, keyhelp.KeymapRoute(reg))
