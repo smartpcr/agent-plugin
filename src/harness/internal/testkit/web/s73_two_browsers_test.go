@@ -10,8 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
+
+// s73PeerLife bounds each peer browser (scenario.OpenBrowserWithin): far above
+// the few minutes a run takes, so it only stops a stuck page.
+const s73PeerLife = 10 * time.Minute
 
 // TestS73TwoBrowsersOneApproval is DH-E-UICONV-4's browser leg (DH-S-39 7.3):
 // two Chrome instances signed in as the owner and attached to one session both
@@ -27,13 +31,7 @@ func TestS73TwoBrowsersOneApproval(t *testing.T) {
 		t.Fatalf("browser A holds no owner session cookie: %v %v", cookies, err)
 	}
 	peer := func(name string) *laneRun {
-		ctx, cancel := context.WithCancel(context.Background())
-		c, err := browser.New(ctx, filepath.Join(t.TempDir(), "profile-"+name))
-		if err != nil {
-			cancel()
-			t.Fatalf("Chrome %s: %v", name, err)
-		}
-		t.Cleanup(func() { _ = c.Close(); cancel() })
+		c := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile-"+name), s73PeerLife)
 		// Launch tokens are one-time: the second browser carries the owner's
 		// session cookie, as a person signing in on another machine would.
 		for _, k := range cookies {
@@ -51,7 +49,7 @@ func TestS73TwoBrowsersOneApproval(t *testing.T) {
 	const pending = `section.ia[data-state="pending"] button[value="allowed-once"]`
 	iid := func(r *laneRun, who string) string {
 		r.waitFor(t, "the pending approval in browser "+who, "!!document.querySelector('"+pending+"')")
-		s, err := browser.Eval[string](r.b, "document.querySelector('section.ia[data-state=\"pending\"]')?.dataset.iid || ''")
+		s, err := scenario.Eval[string](r.b, "document.querySelector('section.ia[data-state=\"pending\"]')?.dataset.iid || ''")
 		if err != nil || s == "" {
 			t.Fatalf("browser %s's pending card names no interaction: %q %v", who, s, err)
 		}
@@ -74,14 +72,15 @@ func TestS73TwoBrowsersOneApproval(t *testing.T) {
 	}
 	start := make(chan struct{})
 	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
 	for i, r := range runs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start
-			ok, err := browser.Eval[bool](r.b, click)
+			ok, err := scenario.Eval[bool](r.b, click)
 			if err != nil || !ok {
-				state, _ := browser.Eval[string](r.b, "(document.querySelector('#ui-state')?.dataset.state || '') + ' | ' + Array.from(document.querySelectorAll('section.ia')).map(s => s.outerHTML.slice(0, 300)).join(' || ')")
+				state, _ := scenario.Eval[string](r.b, "(document.querySelector('#ui-state')?.dataset.state || '') + ' | ' + Array.from(document.querySelectorAll('section.ia')).map(s => s.outerHTML.slice(0, 300)).join(' || ')")
 				errs[i] = "browser " + names[i] + " found no pending approval to answer (" + errString(err) + "); page: " + state
 			}
 		}()
@@ -94,18 +93,23 @@ func TestS73TwoBrowsersOneApproval(t *testing.T) {
 		}
 	}
 	status := func(i int) int64 {
-		deadline := time.Now().Add(laneWait)
-		for time.Now().Before(deadline) {
+		var url string
+		var code int64
+		answered, stop := context.WithTimeout(t.Context(), laneWait)
+		defer stop()
+		if err := scenario.Poll(answered, func() bool {
 			for _, q := range runs[i].b.Evidence().Requests[from[i]:] {
 				if q.Method == "POST" && strings.Contains(q.URL, "/interactions/"+id) && q.Status != 0 {
-					t.Logf("browser %s: POST %s answered %d", names[i], q.URL, q.Status)
-					return q.Status
+					url, code = q.URL, q.Status
+					return true
 				}
 			}
-			time.Sleep(50 * time.Millisecond)
+			return false
+		}); err != nil {
+			t.Fatalf("browser %s's answer got no response in %v", names[i], laneWait)
 		}
-		t.Fatalf("browser %s's answer got no response in %v", names[i], laneWait)
-		return 0
+		t.Logf("browser %s: POST %s answered %d", names[i], url, code)
+		return code
 	}
 	got := []int64{status(0), status(1)}
 	accepted, refused := 0, 0
@@ -130,7 +134,7 @@ func TestS73TwoBrowsersOneApproval(t *testing.T) {
 	a.waitFor(t, "the turn to end", idle)
 	for i, r := range append(runs, a) {
 		who := append(names, "A")[i]
-		n, err := browser.Eval[int](r.b, "document.querySelectorAll('.tc[data-call=\"call_s73_1\"]').length")
+		n, err := scenario.Eval[int](r.b, "document.querySelectorAll('.tc[data-call=\"call_s73_1\"]').length")
 		if err != nil || n != 1 {
 			t.Errorf("browser %s draws the read's tool card %d times (%v), want once", who, n, err)
 		}
