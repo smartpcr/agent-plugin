@@ -103,6 +103,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	workjobs "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs"
 	workrun "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run"
+	worktraj "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
@@ -235,6 +236,7 @@ func UI() []catalog.Item {
 		{Name: preview.Name, Component: preview.Component},
 		{Name: sessionpanel.Name, Component: sessionpanel.Component},
 		{Name: workjobs.Name, Component: workjobs.Component},
+		{Name: worktraj.Name, Component: worktraj.Component},
 		{Name: side.Name, Component: side.Component, Provides: []string{side.Key.Name()}},
 		{Name: term.Name, Component: term.Component},
 	}

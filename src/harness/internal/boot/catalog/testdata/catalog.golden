@@ -123,6 +123,7 @@ ui.side                     C1    -                         ui.side             
 ui.term                     C1    -                         -                                                                   -     all
 ui.theme                    C1    theme.Config              -                                                                   -     all
 ui.toolcard                 C1    -                         -                                                                   -     all
+ui.trajectory               C1    -                         -                                                                   -     all
 ui.transcript               C1    transcript.Config         ui.transcript                                                       -     all
 ui.workflow-run             C1    -                         -                                                                   -     all
 util.egress                 A23   egress.Config             egress                                                              -     all

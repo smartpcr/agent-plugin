@@ -442,6 +442,40 @@ const (
 	WorkJobsOutputEmpty   Key = "work.jobs.output.empty"
 )
 
+// The trajectory view (DH-D-UIWORK-1): its record kinds and states, the
+// position, duration, usage and failed-attempt labels, the paging and search
+// controls and the inspector's range and paging.
+const (
+	WorkTrajTitle          Key = "work.trajectory.title"
+	WorkTrajKindUser       Key = "work.trajectory.kind.user"
+	WorkTrajKindAssistant  Key = "work.trajectory.kind.assistant"
+	WorkTrajKindTool       Key = "work.trajectory.kind.tool"
+	WorkTrajKindSystem     Key = "work.trajectory.kind.system"
+	WorkTrajKindContext    Key = "work.trajectory.kind.context"
+	WorkTrajKindCompaction Key = "work.trajectory.kind.compaction"
+	WorkTrajKind           Key = "work.trajectory.kind"
+	WorkTrajKindAll        Key = "work.trajectory.kind.all"
+	WorkTrajRunning        Key = "work.trajectory.state.running"
+	WorkTrajDone           Key = "work.trajectory.state.done"
+	WorkTrajFailed         Key = "work.trajectory.state.failed"
+	WorkTrajInterrupted    Key = "work.trajectory.state.interrupted"
+	WorkTrajStep           Key = "work.trajectory.step"
+	WorkTrajDuration       Key = "work.trajectory.duration"
+	WorkTrajTokens         Key = "work.trajectory.tokens"
+	WorkTrajFailedAttempts Key = "work.trajectory.failed-attempts"
+	WorkTrajInspect        Key = "work.trajectory.inspect"
+	WorkTrajEarlier        Key = "work.trajectory.earlier"
+	WorkTrajNewer          Key = "work.trajectory.newer"
+	WorkTrajQuery          Key = "work.trajectory.query"
+	WorkTrajSearch         Key = "work.trajectory.search"
+	WorkTrajHits           Key = "work.trajectory.hits"
+	WorkTrajSearchMore     Key = "work.trajectory.search-more"
+	WorkTrajEmpty          Key = "work.trajectory.empty"
+	WorkTrajRange          Key = "work.trajectory.range"
+	WorkTrajPageEarlier    Key = "work.trajectory.page-earlier"
+	WorkTrajPageLater      Key = "work.trajectory.page-later"
+)
+
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
 // the arguments and output disclosures, the cut-lines note, the approval
 // decision that let a call run, the logged-truncation note and the warnings of
@@ -728,6 +762,11 @@ var keys = []Key{
 	WorkJobsTitle, WorkJobsFinished, WorkJobsStop, WorkJobsUnknown, WorkJobsRunning, WorkJobsLive, WorkJobsStopping,
 	WorkJobsCompleted, WorkJobsKilled, WorkJobsFailed, WorkJobsOutput, WorkJobsOutputLossy, WorkJobsOutputSpills,
 	WorkJobsOutputEarlier, WorkJobsOutputLater, WorkJobsOutputEmpty,
+	WorkTrajTitle, WorkTrajKindUser, WorkTrajKindAssistant, WorkTrajKindTool, WorkTrajKindSystem, WorkTrajKindContext,
+	WorkTrajKindCompaction, WorkTrajKind, WorkTrajKindAll, WorkTrajRunning, WorkTrajDone, WorkTrajFailed, WorkTrajInterrupted,
+	WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
+	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
+	WorkTrajPageLater,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

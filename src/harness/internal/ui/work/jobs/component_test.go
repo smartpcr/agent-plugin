@@ -336,7 +336,6 @@ func TestOpenPanelFollowsTheJobs(t *testing.T) {
 		defer reg.mu.Unlock()
 		return reg.notify != nil
 	})
-	time.Sleep(20 * time.Millisecond) // the follower takes its baseline
 	reg.start("j9", "s2", "elsewhere")
 	reg.start("j7", "s1", "go test ./...")
 	eventually(t, "the started job", w, func(raw string) bool {
@@ -353,6 +352,33 @@ func TestOpenPanelFollowsTheJobs(t *testing.T) {
 	eventually(t, "the stopped job", w, func(raw string) bool {
 		return strings.Contains(raw, `data-job="j7" data-status="killed"`) &&
 			strings.Contains(raw, `id="wj-count" data-mark="jobs" hx-swap-oob="true" hidden>`)
+	})
+}
+
+// TestStreamOpensOnTheCurrentJobs: a job that starts after the page drew an
+// empty panel but before its stream opened (its event woke nobody) is drawn
+// as soon as the stream opens, with no later event or poll to reveal it.
+func TestStreamOpensOnTheCurrentJobs(t *testing.T) {
+	old := jobs.Poll
+	jobs.Poll = time.Hour
+	t.Cleanup(func() { jobs.Poll = old })
+	reg := &registry{}
+	a := mount(t, reg)
+	owner := access.OwnerPrincipal()
+	if body := a.draw(owner, sessionpanel.RegionSection); !strings.Contains(body, `id="sp-jobs" hidden`) {
+		t.Fatalf("with no job the section is not a hidden placeholder: %q", body)
+	}
+	reg.start("j3", "s1", "make")
+	w := &wire{}
+	c, err := a.hub.Connect(context.Background(), stream.Request{Tab: a.hub.NewTab(owner).ID(), Kind: stream.KindSession,
+		Session: "s1", Journal: journal{make(chan event.Record)}, Principal: owner, Env: env(owner), Writer: w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	eventually(t, "the job that started before the stream", w, func(raw string) bool {
+		return strings.Contains(raw, `data-job="j3" data-status="running"`) &&
+			strings.Contains(raw, `id="wj-count" data-mark="jobs" hx-swap-oob="true" title="1 job(s) running">1<`)
 	})
 }
 

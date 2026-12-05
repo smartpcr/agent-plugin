@@ -72,29 +72,31 @@ func (l *Live) follow(sub stream.Subscription) {
 		}
 		return Build(r.List(jobreg.Caller{Session: sid})), true
 	}
-	// The page was drawn from the registry just before the stream opened: what
-	// it read then is the baseline, so an unchanged list draws nothing.
-	last, _ := read()
+	// The page was drawn before the stream opened, and a job may have started
+	// or settled in between, with nobody yet listening: the first read is
+	// drawn as it is, so the panel is current from here on; after that only a
+	// change is drawn.
+	var last List
+	drawn := false
 	t := time.NewTicker(Poll)
 	defer t.Stop()
 	for {
+		// Taken before the read, so a change during it still wakes the loop.
 		changed := l.changed()
+		if next, ok := read(); ok && (!drawn || !reflect.DeepEqual(next, last)) {
+			s := Section{List: next, Session: sid, Token: rq.FormToken, OOB: true}
+			if !drawn || s.Running() != last.running() {
+				sub.Replace("#wj-count", func() (ui.SafeHTML, error) { return IndicatorHTML(rq, s) })
+			}
+			last, drawn = next, true
+			sub.Replace("#sp-jobs", func() (ui.SafeHTML, error) { return SectionHTML(rq, s) })
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-changed:
 		case <-t.C:
 		}
-		next, ok := read()
-		if !ok || reflect.DeepEqual(next, last) {
-			continue
-		}
-		s := Section{List: next, Session: sid, Token: rq.FormToken, OOB: true}
-		if s.Running() != last.running() {
-			sub.Replace("#wj-count", func() (ui.SafeHTML, error) { return IndicatorHTML(rq, s) })
-		}
-		last = next
-		sub.Replace("#sp-jobs", func() (ui.SafeHTML, error) { return SectionHTML(rq, s) })
 	}
 }
 

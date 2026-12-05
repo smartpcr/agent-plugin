@@ -66,6 +66,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	supplied by
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	never dials: inbound http.Handler work.job.stop route and session-panel contributions over the job registry
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	never dials: inbound http.Handler trajectory routes over the session store
 github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	the supplier: the one owner of outbound clients, proxy policy, extra certificate authorities and the dial guard (DH-D-UTIL-2)
 github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	local only: dials the session bus over a unix socket on Linux
 github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	never dials: reads the peer process of an accepted local connection (net.Conn, net.Addr)

@@ -203,6 +203,11 @@
     # (work.job.stop, the job registry's Kill with the user's reason).
     - id: ui.jobs
       name: ui.jobs
+    # The trajectory (DH-D-UIWORK-1): a session's records by turn and step,
+    # read in step-aligned windows, searched, linked by record and turn, and
+    # one record's text paged in the inspector; a link in the session header.
+    - id: ui.trajectory
+      name: ui.trajectory
     # The side panel (DH-D-UISIDE-4): features register tab kinds, a person's
     # tabs per session are kept in kv ui-side, ?side=<tab> draws one in #aside.
     - id: ui.side
