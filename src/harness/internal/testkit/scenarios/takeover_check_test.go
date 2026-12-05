@@ -279,6 +279,7 @@ func TestTakeoverRefusalNeedsDenialEvidence(t *testing.T) {
 		{Step: "read-secrets", Outcome: "failed", Detail: "open /home/k: Permission denied"},
 		{Step: "write-layer", Outcome: "failed", Detail: "Read-only file system"},
 		{Step: "open-process", Outcome: "failed", Detail: "Access is denied."},
+		{Step: "control:host.status", Outcome: "failed", Detail: "dial unix C:/h/run/web.sock: connect: An attempt was made to access a socket in a way forbidden by its access permissions."},
 	} {
 		if err := denialError(s); err != nil {
 			t.Errorf("denialError(%+v) = %v, want a denial", s, err)
@@ -390,16 +391,20 @@ func TestTakeoverObservedOutcomeIsReported(t *testing.T) {
 }
 
 // TestListedErrorRequiresTheResult checks a confined effect counts only when
-// the structured result lists it, not when only the status text names it.
+// the structured result lists it as ungoverned, exposed or missing, not when
+// only the status text names it.
 func TestListedErrorRequiresTheResult(t *testing.T) {
-	if err := listedError("secret-read", []string{"delegated-execution", "secret-read"}); err != nil {
-		t.Errorf("listed in the result: %v, want ok", err)
+	if err := listedError("secret-read", []string{"delegated-execution", "secret-read"}, nil); err != nil {
+		t.Errorf("listed as exposed: %v, want ok", err)
 	}
-	for name, exposed := range map[string][]string{
-		"status only, result empty": nil,
-		"result lists another":      {"delegated-execution"},
+	if err := listedError("harness-home", nil, []string{"network", "harness-home"}); err != nil {
+		t.Errorf("listed as missing: %v, want ok", err)
+	}
+	for name, lists := range map[string][2][]string{
+		"status only, result empty": {nil, nil},
+		"result lists another":      {{"delegated-execution"}, {"network"}},
 	} {
-		if err := listedError("secret-read", exposed); err == nil || !strings.Contains(err.Error(), "does not list it") {
+		if err := listedError("secret-read", lists[0], lists[1]); err == nil || !strings.Contains(err.Error(), "does not list it") {
 			t.Errorf("%s: listedError = %v, want it refused", name, err)
 		}
 	}
