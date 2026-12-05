@@ -285,7 +285,7 @@ func (s *pmcState) staleDraftAt3() error {
 		Origin: func() string { return s.origin },
 		Peer:   func(*http.Request) (listen.Peer, bool) { return pmcOwner{}, true }})
 	f := pmcMust(r.Apply("composer", func(ctx *cordis.Context) error {
-		_, err := routes.Handle(ctx, composer.Routes(s.drafts, nil, nil, s.t.Logf)...)
+		_, err := routes.Handle(ctx, composer.Routes(s.drafts, nil, nil, nil, s.t.Logf)...)
 		return err
 	}))
 	pmcCheck(f.Wait())
@@ -417,7 +417,7 @@ func (s *pmcState) loopbackHost() error {
 		if err != nil {
 			return err
 		}
-		_, err = routes.Handle(c, composer.Routes(drafts, nil, nil, s.t.Logf)...)
+		_, err = routes.Handle(c, composer.Routes(drafts, nil, nil, nil, s.t.Logf)...)
 		return err
 	}, web.Key.Name())).Wait())
 	var svcAuth auth.Service
