@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -839,16 +840,30 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		if err != nil {
 			r.opts.Log("web: route %q (request %s): view: %v", e.route.Name, rq.requestID, err)
 			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
+			if v.then != nil {
+				v.then(false)
+			}
 			return
 		}
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		h.Set("Cache-Control", "no-store")
 		h.Add("Vary", "HX-Request")
+		if v.then != nil {
+			// The length ends the answer at its last byte, so the flush below
+			// hands the browser all of it before then runs.
+			h.Set("Content-Length", strconv.Itoa(len(body)))
+		}
 		w.WriteHeader(http.StatusOK)
-		if d == nil {
+		if d == nil && v.then == nil {
 			_, _ = io.WriteString(w, body)
-		} else if deliver(w, body) {
-			d.run()
+		} else {
+			ok := deliver(w, body)
+			if ok {
+				d.run()
+			}
+			if v.then != nil {
+				v.then(ok)
+			}
 		}
 	case noContent:
 		for _, c := range v.cookies {

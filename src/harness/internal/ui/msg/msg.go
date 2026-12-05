@@ -1069,6 +1069,9 @@ const (
 	ProductStopJobs       Key = "product.stop.jobs"
 	ProductStopSchedules  Key = "product.stop.schedules"
 	ProductStopFailed     Key = "product.stop.failed"
+	ProductStopUnread     Key = "product.stop.unread"
+	AttentionApproval     Key = "attention.approval"
+	AttentionQuestion     Key = "attention.question"
 	ProductAboutPeerRule  Key = "product.about.peer-rule"
 	ProductAboutExposed   Key = "product.about.exposed"
 	ProductAboutExposedNo Key = "product.about.exposed-none"
@@ -1222,7 +1225,7 @@ var keys = []Key{
 	ProductAboutHome, ProductAboutOrigin, ProductAboutMode, ProductStop, ProductStopUnknown, ProductStopRunning,
 	ProductStopIdle, ProductStopConfirm, ProductStopping, ProductBrowser, ProductNotifyOn, ProductNotifyOff,
 	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
-	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductAboutPeerRule,
+	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
 }
 

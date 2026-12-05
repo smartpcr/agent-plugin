@@ -3,6 +3,7 @@ package product_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
@@ -24,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 type peer struct{ p access.Principal }
@@ -159,6 +162,43 @@ func TestStatusRows(t *testing.T) {
 	}
 }
 
+// app-web.md §6.1: #product-status names the peer rule and the sandbox
+// exposures beside its rows, in the page and in the stream's replacement, as
+// /about does; no exposure is said as none.
+func TestStatusNamesPeerRuleAndExposures(t *testing.T) {
+	s := product.New(product.Deps{Status: func() product.Status { return product.Status{PeerRule: "best-effort"} },
+		Exposed: func() []string { return []string{"network", "fs-write"} }})
+	h, err := s.Notice(context.Background(), ui.Req{Lang: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := watching{ctx: ctx, drawn: make(chan string, 1)}
+	if err := s.Source().Open(w); err != nil {
+		t.Fatal(err)
+	}
+	streamed := <-w.drawn
+	_, about := get(t, serve(t, own, s), own, http.MethodGet, product.AboutPath, "", nil)
+	for name, b := range map[string]string{"notice": h.String(), "stream": streamed} {
+		for _, want := range []string{`data-product-fact="peer-rule">Peer rule: <code>best-effort</code>`, `data-exposed="network"`, `data-exposed="fs-write"`} {
+			if !strings.Contains(b, want) {
+				t.Errorf("%s lacks %q: %s", name, want, b)
+			}
+		}
+		if strings.Contains(b, "data-product-row") {
+			t.Errorf("%s: facts are drawn as notices: %s", name, b)
+		}
+	}
+	if !strings.Contains(about, `id="about-peer-rule">best-effort<`) || !strings.Contains(about, `data-exposed="network"`) {
+		t.Errorf("/about lost the facts: %s", about)
+	}
+	s = product.New(product.Deps{Status: func() product.Status { return product.Status{PeerRule: "pid"} }, Exposed: func() []string { return nil }})
+	if h, _ := s.Notice(context.Background(), ui.Req{Lang: "en"}); !strings.Contains(h.String(), `data-product-fact="exposed">Sandbox exposures: none<`) {
+		t.Errorf("no exposures is not said: %s", h)
+	}
+}
+
 // DH-T-WEBAPP-11, unit half: the "host not reachable" notice names this
 // profile's launch word in English and Chinese, and is in the page hidden by
 // the stylesheet, not by script, so it shows when the host cannot answer.
@@ -193,13 +233,15 @@ func TestStopAsk(t *testing.T) {
 	t.Cleanup(func() { close(block) })
 	cases := []struct {
 		name  string
-		ask   func() product.Work
+		ask   func() (product.Work, error)
 		after func(time.Duration) <-chan time.Time
 		want  string
 	}{
-		{"idle", func() product.Work { return product.Work{} }, never, `data-work="0"`},
-		{"commands", func() product.Work { return product.Work{Commands: 3} }, never, `data-work="3"`},
-		{"no answer", func() product.Work { <-block; return product.Work{} }, fired, `data-work="unknown"`},
+		{"idle", func() (product.Work, error) { return product.Work{}, nil }, never, `data-work="0"`},
+		{"commands", func() (product.Work, error) { return product.Work{Commands: 3}, nil }, never, `data-work="3"`},
+		{"no answer", func() (product.Work, error) { <-block; return product.Work{}, nil }, fired, `data-work="unknown"`},
+		{"unread", func() (product.Work, error) { return product.Work{Jobs: 2}, errors.New("schedules: store closed") },
+			never, `data-work="unknown">The running work could not be read (schedules: store closed)`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -210,7 +252,7 @@ func TestStopAsk(t *testing.T) {
 			}
 		})
 	}
-	s := product.New(product.Deps{Ask: func() product.Work { return product.Work{} }})
+	s := product.New(product.Deps{Ask: func() (product.Work, error) { return product.Work{}, nil }})
 	if code, _ := get(t, serve(t, guest, s), guest, http.MethodGet, product.StopPath, "", nil); code != http.StatusForbidden {
 		t.Errorf("a guest's ask = %d, want 403", code)
 	}
@@ -311,7 +353,7 @@ func TestAboutNamesPeerRuleExposuresAndNotices(t *testing.T) {
 // schedules beside commands, each part on its own line.
 func TestStopAskListsAllWork(t *testing.T) {
 	w := product.Work{Agents: 1, Queued: 2, Jobs: 3, Schedules: 4}
-	s := product.New(product.Deps{Ask: func() product.Work { return w }, Stop: func() error { return nil }})
+	s := product.New(product.Deps{Ask: func() (product.Work, error) { return w, nil }, Stop: func() error { return nil }})
 	_, b := get(t, serve(t, own, s), own, http.MethodGet, product.StopPath, "", nil)
 	if !strings.Contains(b, `data-work="10"`) || strings.Contains(b, `data-work-part="commands"`) {
 		t.Fatalf("total or commands wrong: %s", b)
@@ -323,27 +365,34 @@ func TestStopAskListsAllWork(t *testing.T) {
 	}
 }
 
-// DH-T-WEBAPP-10: a stop that failed says so, shows the form again, and the
-// next request stops again; once a stop succeeded later requests join it.
+// DH-T-WEBAPP-10: a stop that failed is logged, and the stopping notice asks
+// again and then draws the failure and the form; the next request stops again;
+// once a stop succeeded later requests join it.
 func TestStopFailureIsRetried(t *testing.T) {
 	var calls atomic.Int32
-	fail := true
+	var fail atomic.Bool
+	fail.Store(true)
+	var logged atomic.Value
 	s := product.New(product.Deps{Stop: func() error {
 		calls.Add(1)
-		if fail {
+		if fail.Load() {
 			return errors.New("no stop function")
 		}
 		return nil
-	}})
+	}, Log: func(f string, a ...any) { logged.Store(fmt.Sprintf(f, a...)) }})
 	srv := serve(t, own, s)
 	_, b := get(t, srv, own, http.MethodPost, product.StopPath, "", url.Values{})
+	if !strings.Contains(b, `id="host-stopping"`) || !strings.Contains(b, `hx-get="`+product.StopPath+`"`) {
+		t.Fatalf("the stop answer is not the stopping notice that asks again: %s", b)
+	}
+	_, b = get(t, srv, own, http.MethodGet, product.StopPath, "", nil)
 	if !strings.Contains(b, `id="host-stop-failed"`) || !strings.Contains(b, "no stop function") || !strings.Contains(b, `id="host-stop-confirm"`) || strings.Contains(b, `id="host-stopping"`) {
-		t.Fatalf("failed stop answer: %s", b)
+		t.Fatalf("the ask after a failed stop: %s", b)
 	}
-	if _, b = get(t, srv, own, http.MethodGet, product.StopPath, "", nil); !strings.Contains(b, `id="host-stop-failed"`) {
-		t.Errorf("the ask forgets the failure: %s", b)
+	if l, _ := logged.Load().(string); !strings.Contains(l, "no stop function") {
+		t.Errorf("the failure was not logged: %q", l)
 	}
-	fail = false
+	fail.Store(false)
 	for range 2 {
 		if _, b = get(t, srv, own, http.MethodPost, product.StopPath, "", url.Values{}); !strings.Contains(b, `id="host-stopping"`) {
 			t.Fatalf("retry: %s", b)
@@ -351,6 +400,120 @@ func TestStopFailureIsRetried(t *testing.T) {
 	}
 	if n := calls.Load(); n != 2 {
 		t.Errorf("stop called %d times, want 2 (one failure, one success, then joined)", n)
+	}
+	if _, b = get(t, srv, own, http.MethodGet, product.StopPath, "", nil); !strings.Contains(b, `id="host-stopping"`) {
+		t.Errorf("the ask while a stop runs is not the stopping notice: %s", b)
+	}
+}
+
+// app-web.md §6.2 product.stop: the response is written before unload begins.
+// The stop function blocks until this client has read the whole answer; were it
+// called before the answer was written, it would wait out its bound and say so.
+func TestStopAnswersBeforeItStops(t *testing.T) {
+	read := make(chan struct{})
+	early := make(chan bool, 1)
+	s := product.New(product.Deps{Stop: func() error {
+		select {
+		case <-read:
+			early <- false
+		case <-time.After(5 * time.Second):
+			early <- true
+		}
+		return nil
+	}})
+	srv := serve(t, own, s)
+	req, err := http.NewRequest(http.MethodPost, srv.URL+product.StopPath, strings.NewReader(url.Values{web.TokenField: {own.FormToken()}}.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", srv.URL)
+	req.Header.Set(web.HeaderToken, own.FormToken())
+	req.Header.Set("HX-Request", "true")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || !strings.Contains(string(b), `id="host-stopping"`) || resp.ContentLength != int64(len(b)) {
+		t.Fatalf("answer %d (length %d) %q: %v", len(b), resp.ContentLength, b, err)
+	}
+	close(read)
+	if <-early {
+		t.Fatal("the stop began before the browser held its answer")
+	}
+}
+
+// app-web.md §6.2: the stop is reachable from the page: /about and Settings >
+// General's "this browser" card carry an owner entry that loads the
+// confirmation into the page; with StopFromUI off neither draws it.
+func TestStopEntryLoadsTheConfirmation(t *testing.T) {
+	stop := func() error { return nil }
+	srv := serve(t, own, product.New(product.Deps{Stop: stop, Status: func() product.Status { return product.Status{} }}))
+	for _, p := range []string{product.AboutPath, product.BrowserPath} {
+		_, b := get(t, srv, own, http.MethodGet, p, "", nil)
+		if !strings.Contains(b, `id="host-stop-open"`) || !strings.Contains(b, `hx-get="`+product.StopPath+`" hx-target="#host-stop-slot"`) || !strings.Contains(b, `id="host-stop-slot"`) {
+			t.Errorf("%s has no stop entry: %s", p, b)
+		}
+	}
+	off := false
+	srv = serve(t, own, product.New(product.Deps{Config: product.Config{StopFromUI: &off}, Stop: stop, Status: func() product.Status { return product.Status{} }}))
+	for _, p := range []string{product.AboutPath, product.BrowserPath} {
+		if _, b := get(t, srv, own, http.MethodGet, p, "", nil); strings.Contains(b, "host-stop-open") {
+			t.Errorf("%s offers a stop the config turned off", p)
+		}
+	}
+}
+
+// DH-T-WEBAPP-10: a schedule store that cannot be read makes the work unknown
+// with the store's error, not a partial count shown as known.
+func TestArmedSchedulesFailingStore(t *testing.T) {
+	n, err := product.ArmedSchedules(func(context.Context, schedule.Caller, schedule.Query) ([]schedule.Schedule, error) {
+		return []schedule.Schedule{{NextAt: time.Now()}}, errors.New("database is locked")
+	})
+	if err == nil || !strings.Contains(err.Error(), "database is locked") || n != 0 {
+		t.Fatalf("ArmedSchedules = %d, %v", n, err)
+	}
+	n, err = product.ArmedSchedules(func(context.Context, schedule.Caller, schedule.Query) ([]schedule.Schedule, error) {
+		return []schedule.Schedule{{NextAt: time.Now()}, {}, {NextAt: time.Now()}}, nil
+	})
+	if err != nil || n != 2 {
+		t.Fatalf("ArmedSchedules = %d, %v, want 2", n, err)
+	}
+}
+
+// exposing is a sandbox whose one backend leaves what open.
+type exposing struct {
+	sandbox.Service
+	what  sandbox.Effect
+	calls *atomic.Int32
+}
+
+func (e exposing) Describe(context.Context) []sandbox.Status {
+	e.calls.Add(1)
+	return []sandbox.Status{{Backend: sandbox.BackendBwrap, Available: true, Governed: sandbox.Effects, Exposed: []sandbox.Effect{e.what}}}
+}
+
+// A10: the exposure list is probed once per load of ui.product, not once per
+// process: a second composition over another sandbox sees its own exposures.
+func TestExposuresArePerLoad(t *testing.T) {
+	var calls atomic.Int32
+	first := product.MemoExposed(func() (sandbox.Service, bool) { return exposing{what: sandbox.EffectHarnessHome, calls: &calls}, true })
+	second := product.MemoExposed(func() (sandbox.Service, bool) {
+		return exposing{what: sandbox.EffectDelegatedExecution, calls: &calls}, true
+	})
+	for range 2 {
+		if a, b := first(), second(); !reflect.DeepEqual(a, []string{"harness-home"}) || !reflect.DeepEqual(b, []string{"delegated-execution"}) {
+			t.Fatalf("first=%v second=%v", a, b)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Errorf("probed %d times, want once per load", calls.Load())
+	}
+	none := product.MemoExposed(func() (sandbox.Service, bool) { return nil, false })
+	if got := none(); got != nil {
+		t.Errorf("no sandbox = %v", got)
 	}
 }
 
@@ -403,14 +566,17 @@ func TestProductSourceReplacesStatusOnChanged(t *testing.T) {
 			return ""
 		}
 	}
-	if d := next(); !strings.HasPrefix(d, `#product-status=<div id="product-status"`) || strings.Contains(d, "data-product-row") {
+	if d := next(); !strings.HasPrefix(d, `#product-status=<div id="product-status"`) || strings.Contains(d, "data-product-row") || !strings.Contains(d, `hx-swap-oob="true"`) {
 		t.Fatalf("baseline = %s", d)
+	}
+	if h, _ := s.Notice(context.Background(), ui.Req{Lang: "en"}); strings.Contains(h.String(), "hx-swap-oob") {
+		t.Errorf("the page's own #product-status is drawn out of band: %s", h)
 	}
 	mu.Lock()
 	st.Safe = true
 	mu.Unlock()
 	s.Notify()
-	if d := next(); !strings.Contains(d, `data-product-row="safe"`) {
+	if d := next(); !strings.Contains(d, `data-product-row="safe"`) || !strings.Contains(d, `hx-swap-oob="true"`) {
 		t.Fatalf("after Changed = %s", d)
 	}
 	cancel()

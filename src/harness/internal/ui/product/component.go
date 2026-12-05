@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -136,8 +137,9 @@ func (s Status) Rows() []Row {
 type Deps struct {
 	Config Config
 	Status func() Status
-	// Ask is host.stop in its ask-first mode; nil reports no work.
-	Ask func() Work
+	// Ask is host.stop in its ask-first mode; nil reports no work. An error
+	// leaves the work unknown, and is shown with it.
+	Ask func() (Work, error)
 	// Stop is A24's one stop function (host.stop); nil offers no stop.
 	Stop func() error
 	// After is the clock the ask waits on; nil is time.After.
@@ -190,7 +192,7 @@ func (s *Service) Source() stream.Source {
 				return nil
 			}
 			draw := func() {
-				sub.Replace("#product-status", func() (ui.SafeHTML, error) { return s.Notice(sub.Context(), sub.Env()) })
+				sub.Replace("#product-status", func() (ui.SafeHTML, error) { return s.render(sub.Env(), true) })
 			}
 			changed := s.Changed()
 			draw()
@@ -235,7 +237,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	s := New(Deps{Config: cfg, Status: func() Status { return TreeStatus(ctx) }, Shell: sh, Log: ctx.Logger().Warnf,
-		Ask: func() Work { return TreeWork(ctx) }, Exposed: func() []string { return exposed(ctx) },
+		Ask: func() (Work, error) { return TreeWork(ctx) }, Exposed: MemoExposed(func() (sandbox.Service, bool) { return sandbox.ServiceKey.Lookup(ctx) }),
 		Stop: func() error {
 			h, ok := launch.Key.Lookup(ctx)
 			if !ok || h == nil {
@@ -258,6 +260,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	if err := sh.AddIsland(ctx, s.Island()); err != nil {
+		return err
+	}
+	if err := sh.Contribute(ctx, shell.Contribution{Region: shell.RegionNotices, ID: "product.attention", Order: setup.NoticeOrder + 30,
+		Render: func(c context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			return s.Attention(c, rq)
+		}}); err != nil {
 		return err
 	}
 	if err := sh.Contribute(ctx, shell.Contribution{Region: shell.RegionNotices, ID: "product.gone", Order: setup.NoticeOrder + 20,
@@ -294,7 +302,27 @@ var Key = cordis.NewServiceKey[*Service]("product.service")
 // Notice is #product-status: every row of the current Status, drawn whole, so
 // a page's baseline is complete and a redraw replaces it.
 func (s *Service) Notice(_ context.Context, rq ui.Req) (ui.SafeHTML, error) {
-	return statusView.HTML(rq, s.d.Status())
+	return s.render(rq, false)
+}
+
+// statusData is #product-status's data; OOB marks a stream's replacement, which
+// the page applies out of band (stream.js swaps nothing else).
+type statusData struct {
+	Status
+	OOB bool
+}
+
+func (s *Service) render(rq ui.Req, oob bool) (ui.SafeHTML, error) {
+	return statusView.HTML(rq, statusData{Status: s.status(), OOB: oob})
+}
+
+// status is the current Status with the sandbox's exposures.
+func (s *Service) status() Status {
+	st := s.d.Status()
+	if s.d.Exposed != nil {
+		st.Exposed = s.d.Exposed()
+	}
+	return st
 }
 
 var errNoHost = errors.New("product: no host.launch is loaded")
@@ -321,30 +349,39 @@ func TreeStatus(ctx *cordis.Context) Status {
 	return s
 }
 
-// exposed is the sandbox exposure list of this machine (A10), probed once per
-// load: what the backends govern does not change while the host runs.
-func exposed(ctx *cordis.Context) []string {
-	sb, ok := sandbox.ServiceKey.Lookup(ctx)
-	if !ok || sb == nil {
-		return nil
-	}
-	probeOnce.Do(func() {
+// MemoExposed is the sandbox exposure list of this machine (A10) of the
+// service lookup finds, probed once per MemoExposed (one per load of ui.product):
+// what the backends govern does not change while the host runs. No service yet
+// is not remembered.
+func MemoExposed(lookup func() (sandbox.Service, bool)) func() []string {
+	var (
+		mu     sync.Mutex
+		done   bool
+		probed []string
+	)
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		if done {
+			return probed
+		}
+		sb, ok := lookup()
+		if !ok || sb == nil {
+			return nil
+		}
 		for _, e := range sandbox.Expect(sb.Describe(context.Background())).Exposed {
 			probed = append(probed, string(e))
 		}
-	})
-	return probed
+		done = true
+		return probed
+	}
 }
-
-var (
-	probeOnce sync.Once
-	probed    []string
-)
 
 // TreeWork is the work a stop ends now: the launch's running commands, the
 // running agents and their queued input, the jobs not settled and the active
-// schedules with a next run. Each part reads its service when it is loaded.
-func TreeWork(ctx *cordis.Context) Work {
+// schedules with a next run. Each part reads its service when it is loaded. A
+// part that cannot be read is an error: the work is then not known.
+func TreeWork(ctx *cordis.Context) (Work, error) {
 	var w Work
 	if h, ok := launch.Key.Lookup(ctx); ok && h != nil {
 		r, _ := h.Stop(true)
@@ -368,17 +405,28 @@ func TreeWork(ctx *cordis.Context) Work {
 		}
 	}
 	if svc, ok := schedule.Key.Lookup(ctx); ok && svc != nil {
-		list, err := svc.Store().List(context.Background(), schedule.Caller{}, schedule.Query{All: true, Status: schedule.StatusActive})
+		n, err := ArmedSchedules(svc.Store().List)
 		if err != nil {
-			ctx.Logger().Warnf("product: schedules: %v", err)
+			return w, err
 		}
-		for _, sc := range list {
-			if !sc.NextAt.IsZero() {
-				w.Schedules++
-			}
+		w.Schedules = n
+	}
+	return w, nil
+}
+
+// ArmedSchedules counts the active schedules with a next run that list returns.
+func ArmedSchedules(list func(context.Context, schedule.Caller, schedule.Query) ([]schedule.Schedule, error)) (int, error) {
+	all, err := list(context.Background(), schedule.Caller{}, schedule.Query{All: true, Status: schedule.StatusActive})
+	if err != nil {
+		return 0, fmt.Errorf("schedules: %w", err)
+	}
+	n := 0
+	for _, sc := range all {
+		if !sc.NextAt.IsZero() {
+			n++
 		}
 	}
-	return w
+	return n, nil
 }
 
 // Routes are product.about, product.stop.ask, product.stop, product.browser
@@ -408,29 +456,38 @@ func owner(next func(*web.Request) web.Response) func(*web.Request) web.Response
 type aboutData struct {
 	Status
 	Notices string
+	CanStop bool
 }
 
 func (s *Service) about(rq *web.Request) web.Response {
-	st := s.d.Status()
-	if s.d.Exposed != nil {
-		st.Exposed = s.d.Exposed()
-	}
-	return web.PageView(aboutView, aboutData{Status: st, Notices: strings.TrimSpace(harness.Notices)},
+	return web.PageView(aboutView, aboutData{Status: s.status(), Notices: strings.TrimSpace(harness.Notices), CanStop: s.canStop()},
 		ui.Page{Title: rq.Env().T(msg.ProductAbout)})
 }
 
-// inspect is the work summary, or false when none came within AskWait.
-func (s *Service) inspect() (Work, bool) {
+// inspect is the work summary, or false when none came within AskWait or it
+// could not be read (with why).
+func (s *Service) inspect() (Work, bool, error) {
 	if s.d.Ask == nil {
-		return Work{}, true
+		return Work{}, true, nil
 	}
-	got := make(chan Work, 1)
-	go func() { got <- s.d.Ask() }()
+	type answer struct {
+		w   Work
+		err error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		w, err := s.d.Ask()
+		got <- answer{w, err}
+	}()
 	select {
-	case w := <-got:
-		return w, true
+	case a := <-got:
+		if a.err != nil {
+			s.d.Log("product: stop: the work is unknown: %v", a.err)
+			return Work{}, false, a.err
+		}
+		return a.w, true, nil
 	case <-s.d.After(AskWait):
-		return Work{}, false
+		return Work{}, false, nil
 	}
 }
 
@@ -440,13 +497,25 @@ type askData struct {
 	Token, Headers string
 	// Failed is the last stop's failure, "" when none failed.
 	Failed string
+	// Unread is why the work could not be read, "" when it was or timed out.
+	Unread string
 }
 
+// ask is the confirmation, or the stopping notice while a stop runs.
 func (s *Service) ask(rq *web.Request) web.Response {
-	w, known := s.inspect()
+	s.mu.Lock()
+	stopping := s.stopping
+	s.mu.Unlock()
+	if stopping {
+		return web.View(stoppingView, "")
+	}
+	w, known, err := s.inspect()
 	env := rq.Env()
-	d := askData{Work: w, Known: known, CanStop: on(s.d.Config.StopFromUI) && s.d.Stop != nil,
+	d := askData{Work: w, Known: known, CanStop: s.canStop(),
 		Token: env.FormToken, Headers: tokenHeaders(env.FormToken)}
+	if err != nil {
+		d.Unread = err.Error()
+	}
 	s.mu.Lock()
 	if s.failed != nil {
 		d.Failed = s.failed.Error()
@@ -455,39 +524,69 @@ func (s *Service) ask(rq *web.Request) web.Response {
 	return web.View(askView, d)
 }
 
-// stop calls the stop function. A request while a stop runs, or after one
-// succeeded, joins it; a stop that failed answers with the failure and the form
-// again, so the owner can retry. The stop function only asks the process to end
-// (launch.App.Stop); the listener drains the answer in flight.
+func (s *Service) canStop() bool { return on(s.d.Config.StopFromUI) && s.d.Stop != nil }
+
+// stop answers "stopping" and calls the stop function only once that answer
+// has reached the browser whole, so the response is written before unload
+// begins. A request while a stop runs joins it. A stop whose answer was not
+// delivered is not started; a stop that failed is logged, and the stopping
+// notice, which asks again shortly, then draws the failure and the form, so the
+// owner can retry.
 func (s *Service) stop(rq *web.Request) web.Response {
-	if !on(s.d.Config.StopFromUI) || s.d.Stop == nil {
+	if !s.canStop() {
 		return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "this host is not stopped from the page"}
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.stopping {
-		s.mu.Unlock()
 		return web.View(stoppingView, "")
 	}
-	err := s.d.Stop()
-	s.stopping, s.failed = err == nil, err
-	s.mu.Unlock()
-	if err != nil {
-		s.d.Log("product: stop: %v", err)
-		return s.ask(rq)
-	}
-	return web.View(stoppingView, "")
+	s.stopping, s.failed = true, nil
+	return web.ViewThen(stoppingView, "", func(delivered bool) {
+		var err error
+		if delivered {
+			err = s.d.Stop()
+		} else {
+			err = errNotDelivered
+		}
+		if err != nil {
+			s.d.Log("product: stop: %v", err)
+			s.mu.Lock()
+			s.stopping, s.failed = false, err
+			s.mu.Unlock()
+		}
+	})
 }
 
+var errNotDelivered = errors.New("the stopping answer did not reach the browser; nothing was stopped")
+
 type browserData struct {
-	On, Hint                bool
+	On, Hint, CanStop       bool
 	Token, Headers, SignOut string
 	Island                  ui.SafeHTML
+	// Attend draws the every-page instance, which holds the attention stream
+	// at Stream for this browser while dsh-notify is on.
+	Attend bool
+	Stream string
+}
+
+// AttentionPath is the attention stream the every-page <dsh-notify> opens.
+const AttentionPath = "/events/attention"
+
+// Attention is the every-page <dsh-notify> in shell.notices: hidden, it turns
+// the attention stream's events into notifications (DH-D-WEBAPP-4).
+func (s *Service) Attention(c context.Context, rq ui.Req) (ui.SafeHTML, error) {
+	d := browserData{Attend: true, Stream: AttentionPath}
+	if s.d.Shell == nil {
+		return notifyView.HTML(rq, d)
+	}
+	return s.d.Shell.RenderIsland(c, rq, NotifyTag, shell.Scope{Data: d}), nil
 }
 
 // browser is the "this browser" fragment, drawn from this browser's cookie.
 func (s *Service) browser(rq *web.Request) web.Response {
 	env := rq.Env()
-	d := browserData{On: notifyOn(rq.Header("Cookie")), Hint: on(s.d.Config.InstallHint), Token: env.FormToken,
+	d := browserData{On: notifyOn(rq.Header("Cookie")), Hint: on(s.d.Config.InstallHint), CanStop: s.canStop(), Token: env.FormToken,
 		Headers: tokenHeaders(env.FormToken), SignOut: auth.SignOutPath}
 	sc := shell.Scope{Data: d}
 	if s.d.Shell != nil {

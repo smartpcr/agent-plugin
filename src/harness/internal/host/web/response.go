@@ -24,6 +24,8 @@ type Response interface{ response() }
 type viewResponse struct {
 	render func(ui.Req) (ui.SafeHTML, error)
 	page   ui.Page // the title and session a Page route's layout draws around render
+	// then runs once the answer was written whole and flushed, or failed to be.
+	then func(delivered bool)
 }
 
 type noContent struct{ cookies []*http.Cookie }
@@ -70,6 +72,15 @@ func View[T any](v ui.View[T], data T) Response {
 func PageView[T any](v ui.View[T], data T, p ui.Page) Response {
 	p.Main = ui.SafeHTML{}
 	return viewResponse{render: func(env ui.Req) (ui.SafeHTML, error) { return v.HTML(env, data) }, page: p}
+}
+
+// ViewThen is View that calls then once the answer has been written whole (with
+// its Content-Length) and flushed to the connection, with true; or with false
+// when rendering, writing or flushing it failed. then runs on the request's
+// goroutine before the handler returns, so what it starts (a stop of the host)
+// begins only after the browser holds the whole answer.
+func ViewThen[T any](v ui.View[T], data T, then func(delivered bool)) Response {
+	return viewResponse{render: func(env ui.Req) (ui.SafeHTML, error) { return v.HTML(env, data) }, then: then}
 }
 
 // NoContent answers 204, setting cookies: a sign-out expires its session cookie.
