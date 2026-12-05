@@ -204,6 +204,11 @@ func (Real) Tree(ctx context.Context, s *State) error {
 	root := t.root
 	procs := openProcesses(ctx, s)
 	t.procs = procs
+	// Every tree started while the tree is live is the host's: the shell tools,
+	// plugin hosts, MCP servers and workflows start theirs without adding them,
+	// so the registry adopts them (Live for the work summary, StopAll for the
+	// forced stop, PeerTree, the owner record), until Unload.
+	t.unadopt = procs.Adopt()
 	s.Host = t
 	if s.Diag != nil {
 		if _, err := diag.Key.Provide(root, s.Diag); err != nil {
