@@ -38,10 +38,32 @@ var providerID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 type Provider struct {
 	ID, Name, BaseURL string
 	// Key is the key's secret reference ("secret://..."), "" for the vendor's.
-	Key      string
+	Key string
+	// Route is the route id the entry registers: its configured one, or the
+	// vendor's default.
+	Route    string
 	Models   []string
 	Layer    string
 	Editable bool
+}
+
+// vendorDefaults are each keyed protocol's default route id and key reference.
+var vendorDefaults = map[string]struct {
+	route vocab.RouteID
+	key   string
+}{
+	"llm.openai-chat":      {openaichat.RouteID, openaichat.KeyRef.String()},
+	"llm.openai-responses": {openairesp.RouteID, openairesp.KeyRef.String()},
+	"llm.gemini":           {gemini.RouteID, gemini.KeyRef.String()},
+}
+
+// KeyUsed is the secret reference p's route resolves its key from: its own, or
+// the vendor's default.
+func (p Provider) KeyUsed() string {
+	if p.Key != "" {
+		return p.Key
+	}
+	return vendorDefaults[p.Name].key
 }
 
 // KeyRef is the secret reference a provider added here stores its key under.
@@ -67,12 +89,16 @@ func (s *Service) Providers() []Provider {
 		p := Provider{ID: pe.ID, Name: pe.Name}
 		if raw, ok := s.config.Effective(pe.ID); ok {
 			var cfg struct {
+				Route   string   `json:"route"`
 				BaseURL string   `json:"baseURL"`
 				Key     string   `json:"key"`
 				Models  []string `json:"models"`
 			}
 			_ = json.Unmarshal(raw, &cfg)
-			p.BaseURL, p.Key, p.Models = cfg.BaseURL, cfg.Key, cfg.Models
+			p.Route, p.BaseURL, p.Key, p.Models = cfg.Route, cfg.BaseURL, cfg.Key, cfg.Models
+		}
+		if p.Route == "" {
+			p.Route = string(vendorDefaults[pe.Name].route)
 		}
 		if snap.Report.Index != nil {
 			p.Layer, _ = snap.Report.Index.Owner(pe.ID, "")

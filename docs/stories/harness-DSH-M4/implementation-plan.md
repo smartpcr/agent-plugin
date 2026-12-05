@@ -928,7 +928,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ## Stage 8.10: Web Product First Run and Speed Gate
 
 ### Implementation Steps
-- [ ] 45.1 DH-D-WEBAPP-3 (C157): first run from an empty home to a first answer.
+- [x] 45.1 DH-D-WEBAPP-3 (C157): first run from an empty home to a first answer.
 - [ ] 45.2 DH-D-WEBAPP-4 (C157): the UI's own window and attention requests (manifest without service worker, no per-user service, owner defaults).
 - [ ] 45.3 DH-D-WEBAPP-5 (C157): truthful host status, stop and host-gone page; the update path stays disabled (M4-DIS-2); author `DH-E-WEBAPP-3` text.
 - [ ] 45.4 DH-D-WEBAPP-7 and 45.5 DH-D-WEBAPP-8: speed budgets as a gate (`TestBudget*`) and the desktop-duty checklist with the user guide update; record `evidence/DH-S-45.md` and set DH-S-45 `built`; mark slice M4-SL-3 build half complete.

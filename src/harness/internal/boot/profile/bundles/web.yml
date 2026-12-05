@@ -187,6 +187,11 @@
     # write through the settings routes above and follow their live interest.
     - id: ui.settings
       name: ui.settings
+    # First run (C157, DH-D-WEBAPP-3): while no model route is usable and the
+    # owner did not defer, the home page redirects to /setup, which stores a
+    # provider's key in the secret store and adds the provider to settings.
+    - id: ui.setup
+      name: ui.setup
     # The session file reader (DH-D-API-9): bounded list, preview, search and
     # download inside a session's working directory, and its routes.
     - id: host.wsfiles

@@ -474,6 +474,10 @@
     "name": "ui.settings"
   },
   {
+    "id": "ui.setup",
+    "name": "ui.setup"
+  },
+  {
     "id": "host.wsfiles",
     "name": "host.wsfiles"
   },

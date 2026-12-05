@@ -51,6 +51,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
@@ -185,6 +186,49 @@ func TestTranscriptDrawsSafeText(t *testing.T) {
 		if !strings.Contains(body, `<div class="t-user">hello</div>`) || !strings.Contains(body, `data-seq="1"`) {
 			t.Errorf("GET %s does not draw the transcript nodes:\n%s", path, body)
 		}
+	}
+}
+
+// readiness is a fixed setup.Readiness.
+type readiness struct {
+	st  setup.State
+	err error
+}
+
+func (r readiness) State(context.Context) (setup.State, error) { return r.st, r.err }
+func (readiness) Defer()                                       {}
+
+// DH-T-WEBAPP-5: the home page sends the browser to setup while no model is
+// usable and setup was not deferred; ready, deferred, unreadable or absent
+// readiness serves the home page.
+func TestHomeRedirectsToSetup(t *testing.T) {
+	r := root(t)
+	st, _ := seed(t, r, "reply")
+	q := query.New(st)
+	for _, c := range []struct {
+		name  string
+		setup func() (setup.Readiness, bool)
+		want  int
+	}{
+		{"not ready", func() (setup.Readiness, bool) { return readiness{}, true }, http.StatusSeeOther},
+		{"ready", func() (setup.Readiness, bool) { return readiness{st: setup.State{Ready: true}}, true }, http.StatusOK},
+		{"deferred", func() (setup.Readiness, bool) { return readiness{st: setup.State{Deferred: true}}, true }, http.StatusOK},
+		{"unreadable", func() (setup.Readiness, bool) { return readiness{err: errors.New("boom")}, true }, http.StatusOK},
+		{"no setup component", func() (setup.Readiness, bool) { return nil, false }, http.StatusOK},
+		{"no lookup", nil, http.StatusOK},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			routes := table(t, r, sessions.Deps{Query: func() (*query.Service, bool) { return q, true }, Setup: c.setup},
+				access.Stores{Sessions: q}, nil)
+			rec := httptest.NewRecorder()
+			routes.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			if rec.Code != c.want {
+				t.Fatalf("GET / = %d, want %d: %s", rec.Code, c.want, rec.Body.String())
+			}
+			if c.want == http.StatusSeeOther && rec.Header().Get("Location") != setup.Path {
+				t.Fatalf("GET / goes to %q, want %q", rec.Header().Get("Location"), setup.Path)
+			}
+		})
 	}
 }
 

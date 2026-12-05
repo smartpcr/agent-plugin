@@ -1022,6 +1022,28 @@ const (
 	UploadTooLarge  Key = "upload.too-large"
 )
 
+// The first-run setup page and its notice (DH-D-WEBAPP-3, ui.setup).
+const (
+	SetupTitle        Key = "setup.title"
+	SetupNone         Key = "setup.none"
+	SetupPrivacy      Key = "setup.privacy"
+	SetupPrivacyLink  Key = "setup.privacy.link"
+	SetupProvider     Key = "setup.provider"
+	SetupKey          Key = "setup.key"
+	SetupKeyHelp      Key = "setup.key.help"
+	SetupBaseURL      Key = "setup.base-url"
+	SetupModel        Key = "setup.model"
+	SetupSave         Key = "setup.save"
+	SetupLater        Key = "setup.later"
+	SetupNotice       Key = "setup.notice"
+	SetupNoticeLink   Key = "setup.notice.link"
+	SetupNeedsConsent Key = "setup.needs-consent"
+	SetupFailed       Key = "setup.failed"
+	SetupKeyEmpty     Key = "setup.key-empty"
+	SetupKeyEnv       Key = "setup.key-env"
+	SetupModelEmpty   Key = "setup.model-empty"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -1151,6 +1173,9 @@ var keys = []Key{
 	DirpickTitle, DirpickCrumbs, DirpickRoots, DirpickPath, DirpickGo, DirpickFolders, DirpickParent,
 	DirpickEmpty, DirpickMore, DirpickAdd, DirpickName, DirpickCreate, DirpickOpen,
 	UploadCancel, UploadRetry, UploadFailed, UploadCancelled, UploadTooLarge,
+	SetupTitle, SetupNone, SetupPrivacy, SetupPrivacyLink, SetupProvider, SetupKey, SetupKeyHelp, SetupBaseURL,
+	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupNeedsConsent, SetupFailed,
+	SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
 }
 
 // Keys are the typed keys, in declaration order.
