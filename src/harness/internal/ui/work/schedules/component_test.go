@@ -374,16 +374,19 @@ func TestPreviewExplainsTheDraft(t *testing.T) {
 		t.Errorf("an elapsed-time rule's preview:\n%s", body)
 	}
 	// An RRULE in a named zone, and a zone whose change is half an hour, are
-	// explained the same way.
+	// explained the same way, and their occurrences shown in the rule's zone
+	// (an RRULE names it only in its DTSTART, not in the zone field).
 	r.now = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	rrule := url.Values{"title": {"t"}, "prompt": {"p"}, "kind": {"rrule"}, "expr": {"DTSTART;TZID=America/New_York:20260101T023000\nRRULE:FREQ=DAILY"}}
-	if body := r.send(http.MethodPost, "/schedules/preview", rrule).Body.String(); !strings.Contains(body, `data-note="gap">02:30 does not exist on 2026-03-08: that occurrence is skipped.`) {
-		t.Errorf("an RRULE's preview lacks its gap:\n%s", body)
+	if body := r.send(http.MethodPost, "/schedules/preview", rrule).Body.String(); !strings.Contains(body, `data-note="gap">02:30 does not exist on 2026-03-08: that occurrence is skipped.`) ||
+		!strings.Contains(body, `datetime="2026-03-02T07:30:00Z">2026-03-02 02:30 EST (-05:00)`) || strings.Contains(body, "UTC (+00:00)") {
+		t.Errorf("an RRULE's preview lacks its gap or its zone:\n%s", body)
 	}
 	r.now = time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	howe := url.Values{"title": {"t"}, "prompt": {"p"}, "kind": {"daily"}, "clock": {"02:15"}, "zone": {"Australia/Lord_Howe"}}
-	if body := r.send(http.MethodPost, "/schedules/preview", howe).Body.String(); !strings.Contains(body, `data-note="gap">02:15 does not exist on 2026-10-04: that occurrence is skipped.`) {
-		t.Errorf("a half-hour change's preview lacks its gap:\n%s", body)
+	if body := r.send(http.MethodPost, "/schedules/preview", howe).Body.String(); !strings.Contains(body, `data-note="gap">02:15 does not exist on 2026-10-04: that occurrence is skipped.`) ||
+		!strings.Contains(body, `datetime="2026-09-01T15:45:00Z">2026-09-02 02:15 &#43;1030 (&#43;10:30)`) {
+		t.Errorf("a half-hour change's preview lacks its gap or its zone:\n%s", body)
 	}
 	r.now = time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC)
 	form.Set("expr", "61 * * * *")

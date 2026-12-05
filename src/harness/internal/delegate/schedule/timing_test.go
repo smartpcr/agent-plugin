@@ -82,3 +82,30 @@ func TestNotesExplainEveryWallRule(t *testing.T) {
 		}
 	}
 }
+
+// TestLocationIsTheRulesZone: the zone occurrences are read in comes from the
+// parsed rule, so an RRULE's DTSTART TZID counts though Zone is empty; an
+// every rule has none of its own, nor has an invalid rule.
+func TestLocationIsTheRulesZone(t *testing.T) {
+	for _, c := range []struct {
+		timing schedule.Timing
+		want   string
+	}{
+		{schedule.Timing{Kind: schedule.KindRRule, Expr: "DTSTART;TZID=America/New_York:20260101T023000\nRRULE:FREQ=DAILY"}, "America/New_York"},
+		{schedule.Timing{Kind: schedule.KindRRule, Expr: "DTSTART:20260101T023000Z\nRRULE:FREQ=DAILY"}, "UTC"},
+		{schedule.Timing{Kind: schedule.KindDaily, Clock: "02:15", Zone: "Australia/Lord_Howe"}, "Australia/Lord_Howe"},
+		{schedule.Timing{Kind: schedule.KindCron, Expr: "30 2 * * *", Zone: "Europe/Berlin"}, "Europe/Berlin"},
+		{schedule.Timing{Kind: schedule.KindEvery, Ms: 3600000, Zone: "Europe/Berlin"}, ""},
+		{schedule.Timing{Kind: schedule.KindRRule, Expr: "not a rule"}, ""},
+	} {
+		loc, ok := c.timing.Location()
+		if got := ""; ok {
+			got = loc.String()
+			if got != c.want {
+				t.Errorf("%+v: zone %q, want %q", c.timing, got, c.want)
+			}
+		} else if c.want != "" {
+			t.Errorf("%+v: no zone, want %q", c.timing, c.want)
+		}
+	}
+}

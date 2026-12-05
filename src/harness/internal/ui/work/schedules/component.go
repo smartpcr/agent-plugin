@@ -252,7 +252,8 @@ type Preview struct {
 }
 
 // PreviewOf checks d's timing as a save at now would and lists its next
-// occurrences in its zone (UTC when it has none).
+// occurrences in the zone the parsed rule names (an RRULE's TZID included);
+// an every rule, which has none, in d's Zone (UTC when it has none).
 func PreviewOf(d Draft, now time.Time) Preview {
 	ts, err := d.Timing().Preview(now, PreviewCount)
 	if err != nil {
@@ -262,14 +263,18 @@ func PreviewOf(d Draft, now time.Time) Preview {
 		}
 		return Preview{Error: err.Error()}
 	}
-	loc := time.UTC
-	if z, err := time.LoadLocation(strings.TrimSpace(d.Zone)); err == nil && d.Zone != "" {
-		loc = z
+	t := d.Timing()
+	loc, ok := t.Location()
+	if !ok {
+		loc = time.UTC
+		if z, err := time.LoadLocation(strings.TrimSpace(d.Zone)); err == nil && d.Zone != "" {
+			loc = z
+		}
 	}
 	for i := range ts {
 		ts[i] = ts[i].In(loc)
 	}
-	return Preview{Times: ts, Notes: d.Timing().Notes(now, loc)}
+	return Preview{Times: ts, Notes: t.Notes(now, loc)}
 }
 
 var (

@@ -134,6 +134,26 @@ type Note struct {
 	Shift time.Duration
 }
 
+// Location is the zone t's occurrences are read in, as the parsed rule names
+// it: Zone for daily, weekly and cron, an RRULE's DTSTART TZID (UTC for a Z
+// or floating DTSTART), UTC for after and at. ok is false for an every rule,
+// whose occurrences count elapsed time and have no zone of their own, and for
+// an invalid rule.
+func (t Timing) Location() (*time.Location, bool) {
+	if t.Kind == KindEvery {
+		return nil, false
+	}
+	r, err := t.Rule()
+	if err != nil {
+		return nil, false
+	}
+	z, why := caltime.LoadZone(r.Zone())
+	if why != caltime.OK {
+		return nil, false
+	}
+	return z, true
+}
+
 // NoteHorizon bounds how far ahead Notes looks for the zone's next change.
 const NoteHorizon = 366 * 24 * time.Hour
 
@@ -148,12 +168,8 @@ func (t Timing) Notes(now time.Time, view *time.Location) []Note {
 	loc := view
 	switch t.Kind {
 	case KindDaily, KindWeekly, KindCron, KindRRule:
-		r, err := t.Rule()
-		if err != nil {
-			return nil
-		}
-		z, why := caltime.LoadZone(r.Zone())
-		if why != caltime.OK {
+		z, ok := t.Location()
+		if !ok {
 			return nil
 		}
 		loc = z
