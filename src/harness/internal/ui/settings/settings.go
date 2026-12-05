@@ -28,6 +28,11 @@
 // capabilities it requests. The Connections section (DH-D-UISET-7) shows the
 // MCP servers and the web providers, each with why it is unusable; account
 // linking and connectors are held open (H-16, H-17) and have no control.
+//
+// The Permissions section (DH-D-UISET-8) sets the preset new sessions are
+// pinned to and switches each running session's preset; the Skills section
+// (DH-D-UISET-9) lists each running session's skills with their source and why
+// one is unusable.
 package settings
 
 import (
@@ -41,14 +46,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -67,14 +75,17 @@ const (
 	Providers   = "providers"
 	Plugins     = "plugins"
 	Connections = "connections"
+	Permissions = "permissions"
+	Skills      = "skills"
 	Live        = "live"
 )
 
 // Sections are the section ids, in page order; the first is the default.
-var Sections = []string{General, Sharing, Providers, Plugins, Connections, Live}
+var Sections = []string{General, Sharing, Providers, Plugins, Connections, Permissions, Skills, Live}
 
 var sectionKeys = map[string]msg.Key{General: msg.SettingsGeneral, Sharing: msg.SettingsSharing, Providers: msg.SettingsProviders,
-	Plugins: msg.SettingsPlugins, Connections: msg.SettingsConnections, Live: msg.SettingsLive}
+	Plugins: msg.SettingsPlugins, Connections: msg.SettingsConnections, Permissions: msg.SettingsPermissions,
+	Skills: msg.SettingsSkills, Live: msg.SettingsLive}
 
 // Href is the page's address showing section.
 func Href(section string) string { return RoutePath + "?section=" + section }
@@ -109,6 +120,17 @@ type Deps struct {
 	MCP func() ([]mcp.ServerHealth, bool)
 	// Web is the web search and fetch service (connect/web.Key).
 	Web func() (connweb.Service, bool)
+	// Permissions is the permission preset service (human/permission.Key).
+	Permissions func() (PermissionService, bool)
+	// Agents are the running agents (agent.Agents), whose sessions the
+	// permissions and skills sections list.
+	Agents func() []agent.Ref
+	// Grants counts an agent's live session grants (approval.Grants).
+	Grants func(agent.Ref) int
+	// Skills is the skill registry (context/skill.Key).
+	Skills func() (skill.Registry, bool)
+	// Folder is a session's working directory (session/workdir).
+	Folder func(context.Context, session.ID) (string, error)
 }
 
 type navItem struct {
@@ -546,6 +568,10 @@ func sectionBody(ctx context.Context, rq ui.Req, d Deps, section string) (ui.Saf
 		return PluginCards(ctx, rq, d)
 	case Connections:
 		return ConnectionCards(ctx, rq, d)
+	case Permissions:
+		return PermissionCards(ctx, rq, d)
+	case Skills:
+		return SkillCards(ctx, rq, d)
 	}
 	g := general{Keymap: d.Keymap}
 	if d.Form != nil {

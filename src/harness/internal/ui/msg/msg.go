@@ -694,6 +694,32 @@ const (
 	SettingsConnectionsHeld      Key = "settings.connections.held"
 )
 
+// The permissions section (DH-D-UISET-8) and the skills section (DH-D-UISET-9).
+const (
+	SettingsPermissions            Key = "settings.permissions"
+	SettingsPermissionsOff         Key = "settings.permissions.off"
+	SettingsPermissionsDefault     Key = "settings.permissions.default"
+	SettingsPermissionsDefaultHelp Key = "settings.permissions.default.help"
+	SettingsPermissionsDefaultRO   Key = "settings.permissions.default.read-only"
+	SettingsPermissionsSave        Key = "settings.permissions.save"
+	SettingsPermissionsSessions    Key = "settings.permissions.sessions"
+	SettingsPermissionsNoSessions  Key = "settings.permissions.sessions.none"
+	SettingsPermissionsCurrent     Key = "settings.permissions.current"
+	SettingsPermissionsGrants      Key = "settings.permissions.grants"
+	SettingsPermissionsSwitch      Key = "settings.permissions.switch"
+	SettingsPermissionsSwitched    Key = "settings.permissions.switched"
+	SettingsPermissionsFailed      Key = "settings.permissions.failed"
+	SettingsSkills                 Key = "settings.skills"
+	SettingsSkillsOff              Key = "settings.skills.off"
+	SettingsSkillsNone             Key = "settings.skills.none"
+	SettingsSkillsSource           Key = "settings.skills.source"
+	SettingsSkillsShadowed         Key = "settings.skills.shadowed"
+	SettingsSkillsDisabled         Key = "settings.skills.disabled"
+	SettingsSkillsSkipped          Key = "settings.skills.skipped"
+	SettingsSkillsProviders        Key = "settings.skills.providers"
+	SettingsSkillsIncomplete       Key = "settings.skills.incomplete"
+)
+
 // The label and help of each shipped live field, keyed
 // "settings.field.<component>.<path>" and its ".help" (DH-T-UISET-2).
 const (
@@ -705,6 +731,8 @@ const (
 	SettingsFieldSharingOffHelp    Key = "settings.field.host.sharing.config.off.help"
 	SettingsFieldSharingKinds      Key = "settings.field.host.sharing.config.kinds"
 	SettingsFieldSharingKindsHelp  Key = "settings.field.host.sharing.config.kinds.help"
+	SettingsFieldDefaultPreset     Key = "settings.field.permission.presets.config.defaultPreset"
+	SettingsFieldDefaultPresetHelp Key = "settings.field.permission.presets.config.defaultPreset.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -860,6 +888,7 @@ var keys = []Key{
 	SettingsSharingUnswitched, SettingsSharingUnModel, SettingsSharingUnUpdate, SettingsSharingUnShare, SettingsSharingUnCodeHost,
 	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
 	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
+	SettingsFieldDefaultPreset, SettingsFieldDefaultPresetHelp,
 	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty,
 	SettingsPlugins, SettingsPluginsOff, SettingsPluginsNone, SettingsPluginsState, SettingsPluginsStopped, SettingsPluginsOffLaunch,
 	SettingsPluginsDisabled, SettingsPluginsGranted, SettingsPluginsGrantedNone, SettingsPluginsProtected, SettingsPluginsAdd,
@@ -869,6 +898,11 @@ var keys = []Key{
 	SettingsConnections, SettingsConnectionsMCP, SettingsConnectionsMCPOff, SettingsConnectionsMCPNone, SettingsConnectionsMCPTools,
 	SettingsConnectionsMCPUnlist, SettingsConnectionsWeb, SettingsConnectionsWebOff, SettingsConnectionsWebSearch,
 	SettingsConnectionsWebFetch, SettingsConnectionsWebAuto, SettingsConnectionsWebNone, SettingsConnectionsHeld,
+	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
+	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
+	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,
+	SettingsPermissionsFailed, SettingsSkills, SettingsSkillsOff, SettingsSkillsNone, SettingsSkillsSource,
+	SettingsSkillsShadowed, SettingsSkillsDisabled, SettingsSkillsSkipped, SettingsSkillsProviders, SettingsSkillsIncomplete,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
 	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,

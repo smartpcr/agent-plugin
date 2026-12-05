@@ -4,4 +4,5 @@ PUT /providers/{route}/key provider.key
 DELETE /providers/{route} provider.remove
 POST /plugins/inspect plugin.inspect
 POST /plugins plugin.add
+POST /settings/permissions/{sid} permission.set
 GET /settings ui.settings

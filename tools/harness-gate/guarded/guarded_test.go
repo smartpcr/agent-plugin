@@ -247,6 +247,31 @@ func TestBatchOfDHS42(t *testing.T) {
 	}
 }
 
+// Batch 43.9 runs the four settings scenarios indexed under DH-S-43, in the
+// order impl.md names them, on the Windows lane alone; a run missing any of
+// them is refused.
+func TestBatchOfDHS43(t *testing.T) {
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := x.Required("DH-S-43")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBatch("43.9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"DH-E-UISET-1", "DH-E-STORAGE-5", "DH-E-UISET-4", "DH-E-UISET-3"}
+	if run, err := b.Select(ids); err != nil || !slices.Equal(run, want) || !slices.Equal(b.Lanes, []Lane{Windows}) || b.Stage != "DH-S-43" || b.Story != M4Story {
+		t.Errorf("batch 43.9 = %+v: run %v, %v; want %v of DH-S-43 on Windows", b, run, err, want)
+	}
+	if _, err := b.Select([]string{"DH-E-UISET-1", "DH-E-STORAGE-5", "DH-E-UISET-3"}); err == nil || !strings.Contains(err.Error(), "DH-E-UISET-4") {
+		t.Errorf("Select without DH-E-UISET-4 indexed: %v", err)
+	}
+}
+
 // Batch 30.8 runs DH-E-JOBS-2, indexed under DH-S-30, on the WSL lane alone.
 func TestBatchOfDHS30(t *testing.T) {
 	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))

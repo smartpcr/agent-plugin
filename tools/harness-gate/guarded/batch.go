@@ -136,6 +136,18 @@ var Batches = map[string]Batch{
 		Lanes:       []Lane{Windows},
 		Environment: "scratch homes and pinned Chrome",
 	},
+	// Stage 8.8: the settings scenarios in pinned Chrome on scratch homes: a
+	// live setting edited from two browsers and a second process resolved by
+	// the version rule (DH-E-UISET-1), the settings store under that race
+	// (DH-E-STORAGE-5), the plugin page's add, approve and change flow against
+	// a signed-in route (DH-E-UISET-4, claude-session) and the providers page
+	// (DH-E-UISET-3). The operator's pinned Chrome runs it after it lands.
+	"43.9": {
+		Step: "43.9", Story: M4Story, Stage: "DH-S-43",
+		IDs:         []string{"DH-E-UISET-1", "DH-E-STORAGE-5", "DH-E-UISET-4", "DH-E-UISET-3"},
+		Lanes:       []Lane{Windows},
+		Environment: "scratch homes, pinned Chrome and a signed-in route",
+	},
 	// Stage 6.6: the credential scenarios on scratch homes over the real OS
 	// keychain and a vendor test account, and DH-E-STORE-1 again in its feedback
 	// form (M4-I-7); the record is secret-scanned (e2e-scenarios.md batch 35.7).

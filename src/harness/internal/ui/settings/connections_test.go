@@ -107,7 +107,7 @@ func TestNoAccountLinkingControlWhileHeld(t *testing.T) {
 		t.Fatalf("the held note is missing:\n%s", h)
 	}
 	var list strings.Builder
-	routes := append(append(settings.ProviderRoutes(d), settings.PluginRoutes(d)...), settings.Route(d))
+	routes := append(append(append(settings.ProviderRoutes(d), settings.PluginRoutes(d)...), settings.PermissionRoutes(d)...), settings.Route(d))
 	for _, r := range routes {
 		line := r.Method + " " + r.Pattern + " " + r.Name
 		if linkingRE.MatchString(line) {

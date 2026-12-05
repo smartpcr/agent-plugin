@@ -892,7 +892,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ### Implementation Steps
 - [x] 43.5 DH-D-UISET-6 (C155): add a plugin from a local directory after reading its requested capabilities (C135).
 - [x] 43.6 DH-D-UISET-7 (C155, opens H-16, H-17): MCP servers and web providers; account linking and connectors have no control (INV-14); author `DH-E-UISET-2`, `-5` texts.
-- [ ] 43.7 DH-D-UISET-8 and 43.8 DH-D-UISET-9 (C155): permission level per session and for new sessions; skills per session with source.
+- [x] 43.7 DH-D-UISET-8 and 43.8 DH-D-UISET-9 (C155): permission level per session and for new sessions; skills per session with source.
 - [ ] 43.9 guarded runner: batch `43.9` runs `DH-E-UISET-1`, `DH-E-STORAGE-5`, `DH-E-UISET-4`, `DH-E-UISET-3` on scratch homes; record `evidence/DH-S-43.md` and set DH-S-43 `built`.
 
 ### Dependencies
