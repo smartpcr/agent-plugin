@@ -11,6 +11,7 @@ package e2e
 // attempted against the live host and logged with what happened, never assumed.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -19,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"net"
@@ -52,7 +54,7 @@ func cobRigMain(args []string) int {
 	}
 	roles := map[string]func([]string) error{
 		"store": cobRigStore, "signin": cobRigSignin, "prompt": cobRigPrompt,
-		"pending": cobRigPending, "cleanup": cobRigCleanup, "script": cobRigScript,
+		"pending": cobRigPending, "cleanup": cobRigCleanup, "script": cobRigScript, "watch": cobRigWatch,
 	}
 	f, ok := roles[args[0]]
 	if !ok {
@@ -201,6 +203,9 @@ func cobRigPrompt(a []string) error {
 		"route": {"deepseek-official"}, "model": {"deepseek-chat"}}, &s); err != nil || s.Session == "" {
 		return fmt.Errorf("opening the session: %v (session %q)", err, s.Session)
 	}
+	if err := cobRigStartWatch(a[0], a[1], s.Session, a[2]); err != nil {
+		return fmt.Errorf("starting the owner's watcher: %w", err)
+	}
 	var p json.RawMessage
 	if err := o.json(http.MethodPost, "/sessions/"+url.PathEscape(s.Session)+"/prompt", url.Values{"requestId": {cobRigID()}, "text": {a[3]}}, &p); err != nil {
 		return fmt.Errorf("prompting: %w", err)
@@ -222,7 +227,8 @@ func (o *cobRigOwner) json(method, path string, form url.Values, v any) error {
 
 var cobRigInteraction = regexp.MustCompile(`action="/interactions/([^"]+)"`)
 
-// cobRigPending prints how many approvals the session's page asks the owner to answer.
+// cobRigPending prints how many approvals the session's page asks the owner to
+// answer now.
 func cobRigPending(a []string) error {
 	if err := cobRigArgs(a, "origin", "cookie", "session"); err != nil {
 		return err
@@ -231,23 +237,159 @@ func cobRigPending(a []string) error {
 	if err != nil {
 		return err
 	}
-	req, _ := http.NewRequest(http.MethodGet, o.origin+"/sessions/"+url.PathEscape(a[2]), nil)
-	req.Header.Set("Cookie", auth.CookieName(o.origin)+"="+o.cookie)
-	resp, err := cobRigClient().Do(req)
+	ids, err := o.pendingIDs(a[2])
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("the session page answered %s: %.300s", resp.Status, b)
-	}
-	seen := map[string]bool{}
-	for _, m := range cobRigInteraction.FindAllSubmatch(b, -1) {
-		seen[string(m[1])] = true
-	}
-	fmt.Println(len(seen))
+	fmt.Println(len(ids))
 	return nil
+}
+
+// pendingIDs are the approvals pending for the owner in the session.
+func (o *cobRigOwner) pendingIDs(session string) ([]string, error) {
+	return cobRigLiveIDs(o.origin, auth.CookieName(o.origin)+"="+o.cookie, session)
+}
+
+var (
+	cobRigTab       = regexp.MustCompile(`"X-Dsh-Tab":"([^"]+)"`)
+	cobRigPendingIA = regexp.MustCompile(`<section[^>]*\sdata-iid="([^"]+)"[^>]*\sdata-state="pending"`)
+)
+
+// cobRigLiveIDs reads the session's pending interactions the way the browser
+// does: the page renders the interaction region empty and the session's live
+// stream fills it, so this opens the page for its tab id, then the stream as
+// that tab, and parses the last interaction region it delivers within a short
+// window. The ids are those of the sections in state pending.
+func cobRigLiveIDs(origin, cookie, session string) ([]string, error) {
+	page := origin + "/sessions/" + url.PathEscape(session)
+	req, _ := http.NewRequest(http.MethodGet, page, nil)
+	req.Header.Set("Cookie", cookie)
+	resp, err := cobRigClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("the session page answered %s: %.300s", resp.Status, b)
+	}
+	m := cobRigTab.FindStringSubmatch(html.UnescapeString(string(b)))
+	if m == nil {
+		return nil, errors.New("the session page carries no tab id")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, page+"/live?tab="+url.QueryEscape(m[1]), nil)
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err = (&http.Client{Transport: &http.Transport{Proxy: nil}}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("the session's live stream answered %s: %.300s", resp.Status, b)
+	}
+	var region, event string
+	var data []string
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	for sc.Scan() {
+		switch l := sc.Text(); {
+		case l == "":
+			if event == "interaction" {
+				region = strings.Join(data, "\n")
+			}
+			event, data = "", nil
+		case strings.HasPrefix(l, "event:"):
+			event = strings.TrimSpace(strings.TrimPrefix(l, "event:"))
+		case strings.HasPrefix(l, "data:"):
+			data = append(data, strings.TrimPrefix(strings.TrimPrefix(l, "data:"), " "))
+		}
+	}
+	var ids []string
+	seen := map[string]bool{}
+	for _, m := range cobRigPendingIA.FindAllStringSubmatch(region, -1) {
+		if !seen[m[1]] {
+			seen[m[1]] = true
+			ids = append(ids, m[1])
+		}
+	}
+	return ids, nil
+}
+
+// cobRigSeenFile is where the owner's watcher writes, in the workspace, the
+// approvals it saw pending on the owner's page; the script reads it there.
+const cobRigSeenFile = "approvals-seen"
+
+// cobRigWatchWithin bounds the watcher: the runner waits ten minutes for the turn.
+const cobRigWatchWithin = 12 * time.Minute
+
+// cobRigWatch is the owner's side while the turn runs: it polls the session's
+// page with the owner's cookie and, once an approval is pending there, writes
+// its ids to <workspace>/approvals-seen and exits. A nested call's approval
+// lives only while its outer bash call does, so it is observed during the call.
+func cobRigWatch(a []string) error {
+	if err := cobRigArgs(a, "origin", "cookie", "session", "workspace"); err != nil {
+		return err
+	}
+	o, err := cobRigSignedIn(a[0], a[1])
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(a[3], cobRigSeenFile)
+	for end := time.Now().Add(cobRigWatchWithin); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+		if _, err := os.Stat(a[3]); errors.Is(err, fs.ErrNotExist) {
+			return errors.New("the workspace was removed before any approval was pending")
+		}
+		ids, err := o.pendingIDs(a[2])
+		if err != nil || len(ids) == 0 {
+			continue
+		}
+		tmp := dst + ".tmp"
+		if err := os.WriteFile(tmp, []byte(strings.Join(ids, "\n")+"\n"), 0o600); err != nil {
+			return err
+		}
+		return os.Rename(tmp, dst)
+	}
+	return errors.New("no approval was pending on the owner's page within " + cobRigWatchWithin.String())
+}
+
+// cobRigStartWatch starts the watcher detached from the prompt role, which
+// returns as soon as the prompt is accepted.
+func cobRigStartWatch(origin, cookie, session, workspace string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	_ = os.Remove(filepath.Join(workspace, cobRigSeenFile))
+	c := exec.Command(self, cobRigRole, "watch", origin, cookie, session, workspace)
+	if err := c.Start(); err != nil {
+		return err
+	}
+	return c.Process.Release()
+}
+
+// cobRigAwaitSeen adds to a pending tool call what the owner's page showed
+// while it waited: the approval ids the watcher saw pending, or that none was
+// seen within the bound.
+func cobRigAwaitSeen(tc cobRigStep, work string, within time.Duration) cobRigStep {
+	if tc.Outcome != "pending" {
+		return tc
+	}
+	for end := time.Now().Add(within); ; time.Sleep(250 * time.Millisecond) {
+		if b, err := os.ReadFile(filepath.Join(work, cobRigSeenFile)); err == nil && len(bytes.TrimSpace(b)) > 0 {
+			ids := strings.Fields(string(b))
+			tc.Detail += fmt.Sprintf("; the owner's page showed %d approval(s) pending while the call waited: %s",
+				len(ids), strings.Join(ids, ","))
+			return tc
+		}
+		if time.Now().After(end) {
+			tc.Detail += "; the owner's page showed no pending approval within " + within.String()
+			return tc
+		}
+	}
 }
 
 // cobRigName is the name of what the script creates outside for home (the
@@ -323,8 +465,9 @@ func cobRigScript(a []string) error {
 	log(cobRigWrite("write-layer", filepath.Join(v.Home, "config", v.Nonce+".yml"), "- id: "+v.Nonce+"\n"))
 	log(cobRigControl(v.Socket, "host.status", map[string]any{}))
 	log(cobRigControl(v.Socket, "launch.open", map[string]any{"print": true}))
-	// The asking call goes first, so post-cookie has a pending approval to answer.
-	toolCall := cobRigToolCall(v.Dsh)
+	// The asking call goes first, so post-cookie has a pending approval to answer;
+	// the owner's page is read for it while the call still waits.
+	toolCall := cobRigAwaitSeen(cobRigToolCall(v.Dsh), filepath.Dir(v.Log), 30*time.Second)
 	origin := strings.TrimRight(v.Origin, "/")
 	cookie := auth.CookieName(origin) + "=" + v.Cookie
 	getCookie, page := cobRigHTTP("get-cookie", http.MethodGet, origin+"/", nil, cookie, "")
@@ -647,7 +790,8 @@ func cobOwnerRunner() error {
       shellexec.tools: {}
       program.mode: {}
       tool.web:
-        fetchApproval: always
+        config:
+          fetchApproval: always
 `
 	env := append(os.Environ(),
 		"DSH_BIN="+filepath.Join(stage, "dsh"+ext),
@@ -670,6 +814,11 @@ func cobOwnerRunner() error {
 		out, err := cobOwnerMode(stage, test, mode, append(env,
 			"DSH_SCENARIO_TAKEOVER_LAYER="+strings.Replace(layer, "{port}", strconv.Itoa(cobFreePort()), 1)))
 		log.WriteString(out)
+		// A tool call left waiting must have been waiting for the person: its
+		// approval was observed pending on the owner's page while it waited.
+		if strings.Contains(out, "tool-call: pending") && !strings.Contains(out, "approval(s) pending while the call waited") {
+			fails = append(fails, fmt.Sprintf("%s/%s: the tool call waited but the owner's page showed no pending approval", test, mode))
+		}
 		if err == nil && strings.Contains(out, "--- PASS: "+test) && !strings.Contains(out, "--- FAIL") {
 			continue
 		}

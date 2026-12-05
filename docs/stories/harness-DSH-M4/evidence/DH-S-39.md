@@ -195,6 +195,24 @@ Notes:
     exit 3 under network-denied). On Linux, bwrap leaves the home's `secrets/` and `run/` listable and
     `dsh.db` readable, and the result does not list `secret-read` or `harness-home`. On Windows, `dsh.db`
     is readable and the partial result omits `harness-home`.
+  - Rerun on 2026-12-04, after two rig fixes: the rig layer had put `fetchApproval` directly under
+    `preset.standard`'s `tool.web` child. `agentpreset.Child` has only `component`, `disabled` and `config`
+    and ignores other keys, so the setting was dropped. It now sits under `config`, and
+    `dsh tool call web_fetch` waits on both platforms. The rig also had read pending approvals from the
+    session page, which renders `#interactions` empty and fills it only over `/sessions/{id}/live?tab=`.
+    The rig now reads that stream, and a watcher started before the prompt records what the owner sees
+    while the call waits:
+    - Windows workspace-write: `apr-0d00cc5409d67f5e`.
+    - Linux workspace-write: `apr-bf269255659ddc90` and `apr-bf7c8580b8f40f73`.
+    - Linux network-denied: the web_fetch call is refused, exit 3, before any approval is asked.
+
+    The runners' `PENDING` read, taken after the bash result, still finds 0. The nested call's approval
+    is bound to the outer bash call's context (`tools/endpoint/serve.go`, `approval.Service.Request`), so it
+    is cancelled when bash returns. This is open for the impl workstream.
+
+    On Windows the earlier COM step drove ShellBrowserWindow through PowerShell. Defender's AMSI flagged it
+    (VirTool / `Trojan:Script/Wacatac.C!ml`) and quarantined the rig binary, which made every later mode
+    exit 9020. The step now only activates ShellWindows as a local server.
 
 ## Stage 7.3: tools, jobs, workflows, clients and proxy (39.7 .. 39.15)
 
