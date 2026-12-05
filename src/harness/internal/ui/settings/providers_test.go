@@ -43,6 +43,8 @@ type providerEnv struct {
 	cards   func(lang string) string
 	send    func(method, target string, fields map[string]string) string
 	raw     func(method, target string, fields map[string]string) (int, string)
+	// ifMatch, when set, replaces the current revision a write is made against.
+	ifMatch string
 }
 
 // newProviders serves the providers section over keyed probe components: the
@@ -103,7 +105,11 @@ func newProviders(t *testing.T) *providerEnv {
 		for k, f := range fields {
 			v[k] = []string{f}
 		}
-		hdr := map[string]string{"If-Match": mustDescribe(t, e.form).Revision, web.HeaderToken: owner.FormToken()}
+		rev := e.ifMatch
+		if rev == "" {
+			rev = mustDescribe(t, e.form).Revision
+		}
+		hdr := map[string]string{"If-Match": rev, web.HeaderToken: owner.FormToken()}
 		return send(t, srv, method, target, v, hdr)
 	}
 	e.send = func(method, target string, fields map[string]string) string {
@@ -232,9 +238,19 @@ func TestProvidersAddKeyModelsRemove(t *testing.T) {
 		t.Errorf("a key write without a revision replaced the stored key: %v", err)
 	}
 
-	if b := keep(e.send(http.MethodPut, "/providers/work/models", map[string]string{"models": "m-3, m-4"})); outcome(b) != "saved" || !strings.Contains(b, "m-3\nm-4</textarea>") {
+	// The answer to its own save drops the models draft (data-fresh); a stale
+	// answer, showing models another tab saved, keeps it (data-keep-draft) for
+	// the page to mark as a conflict beside the stored models.
+	before := mustDescribe(t, e.form).Revision
+	if b := keep(e.send(http.MethodPut, "/providers/work/models", map[string]string{"models": "m-3, m-4"})); outcome(b) != "saved" || !strings.Contains(b, "data-keep-draft data-fresh>m-3\nm-4</textarea>") {
 		t.Errorf("models = %s", b)
 	}
+	e.ifMatch = before
+	if b := keep(e.send(http.MethodPut, "/providers/work/models", map[string]string{"models": "m-5"})); outcome(b) != "stale" ||
+		!strings.Contains(b, "data-keep-draft>m-3\nm-4</textarea>") || !strings.Contains(b, `id="provider-work-models-conflict"`) {
+		t.Errorf("a stale models write does not keep its draft beside the stored models:\n%s", b)
+	}
+	e.ifMatch = ""
 	if b := keep(e.send(http.MethodPut, "/providers/shipped/models", map[string]string{"models": "x"})); outcome(b) != "failed" {
 		t.Errorf("another layer's provider's models were edited:\n%s", b)
 	}

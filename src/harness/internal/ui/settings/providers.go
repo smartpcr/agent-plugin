@@ -61,6 +61,11 @@ type providersData struct {
 		Name, ID, BaseURL, Models string
 		Fresh                     bool
 	}
+	// FreshModels names the provider whose models this answer saved: its
+	// field drops the draft just stored. Any other answer keeps a models draft
+	// (data-keep-draft), marked as a conflict when the stored models it shows
+	// came from elsewhere (another tab's save, seen through a stale answer).
+	FreshModels string
 }
 
 var providersView = ui.Register[providersData]("settings.providers", template.Must(views.Parse(
@@ -81,7 +86,8 @@ var providersView = ui.Register[providersData]("settings.providers", template.Mu
 		`<button type="submit" class="k-button" data-size="sm" id="provider-{{.ID}}-key-save">{{t "settings.providers.key.save"}}</button></form>{{end}}`+
 		`{{if .Editable}}<form class="settings-field" id="provider-{{.ID}}-models-form" hx-put="/providers/{{.ID}}/models" hx-headers="{{$.Headers}}" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
 		`<input type="hidden" name="_token" value="{{$.Token}}"><label for="provider-{{.ID}}-models">{{t "settings.providers.models"}}</label>`+
-		`<textarea id="provider-{{.ID}}-models" name="models" rows="3" spellcheck="false">{{.Models}}</textarea>`+
+		`<textarea id="provider-{{.ID}}-models" name="models" rows="3" spellcheck="false" data-keep-draft{{if eq $.FreshModels .ID}} data-fresh{{end}}>{{.Models}}</textarea>`+
+		`<p class="settings-conflict" id="provider-{{.ID}}-models-conflict" role="status">{{t "settings.live.conflict"}} <code>{{.Models}}</code></p>`+
 		`<button type="submit" class="k-button" data-size="sm" id="provider-{{.ID}}-models-save">{{t "settings.providers.models.save"}}</button></form>`+
 		`<form class="settings-field" id="provider-{{.ID}}-remove-form" hx-delete="/providers/{{.ID}}" hx-params="deleteKey" hx-headers="{{$.Headers}}" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
 		`{{if .DeleteKey}}<label><input type="checkbox" id="provider-{{.ID}}-delete-key" name="deleteKey" value="1"> {{t "settings.providers.remove.key"}}</label> {{end}}`+
@@ -282,7 +288,12 @@ func (d Deps) setModels(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	return d.result(rq, svc.SetModels(rq.Context(), rev, rq.Param(providerParam), splitModels(v.Models)), nil)
+	id := rq.Param(providerParam)
+	res := svc.SetModels(rq.Context(), rev, id, splitModels(v.Models))
+	if res.Status == form.Applied {
+		return d.answer(rq, "saved", "", func(p *providersData) { p.FreshModels = id })
+	}
+	return d.result(rq, res, nil)
 }
 
 // setKey stores the key of a provider under the reference its route names,

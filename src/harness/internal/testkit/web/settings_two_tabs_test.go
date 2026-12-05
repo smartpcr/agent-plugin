@@ -77,6 +77,9 @@ func TestLaneSettingsLiveEditTwoTabs(t *testing.T) {
 		}
 	}
 	q := strconv.Quote
+	// htmx readies swapped-in forms when they settle; a click before that
+	// would not go through htmx, so waits before a click also wait for idle.
+	idle := ` && !document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')`
 
 	// B drafts both fields; A saves the opening.
 	typeIn(b, suffix, "suffix draft")
@@ -90,6 +93,7 @@ func TestLaneSettingsLiveEditTwoTabs(t *testing.T) {
 		value(prefix)+`.defaultValue === `+q("Saved in A.")+` && `+value(prefix)+`.value === "prefix draft" && `+value(prefix)+`.hasAttribute('data-conflict')`+
 			` && getComputedStyle(`+prefix+`.querySelector('.settings-conflict')).display !== 'none' && `+prefix+`.querySelector('.settings-conflict').textContent.includes(`+q("Saved in A.")+`)`)
 	b.waitFor(t, "tab B's draft of the other field kept", value(suffix)+`.value === "suffix draft" && !`+value(suffix)+`.hasAttribute('data-conflict')`)
+	a.waitFor(t, "tab A idle before its next save", `true`+idle)
 
 	// A saves the other field: B's redraw leaves the opening's value unchanged,
 	// and its unresolved conflict stays marked and shown.
@@ -98,7 +102,7 @@ func TestLaneSettingsLiveEditTwoTabs(t *testing.T) {
 	b.waitFor(t, "tab B redrawn with A's other value, the opening's conflict still shown",
 		value(suffix)+`.defaultValue === `+q("Closed in A.")+` && `+value(suffix)+`.value === "suffix draft" && `+value(suffix)+`.hasAttribute('data-conflict')`+
 			` && `+value(prefix)+`.value === "prefix draft" && `+value(prefix)+`.hasAttribute('data-conflict')`+
-			` && getComputedStyle(`+prefix+`.querySelector('.settings-conflict')).display !== 'none'`)
+			` && getComputedStyle(`+prefix+`.querySelector('.settings-conflict')).display !== 'none'`+idle)
 
 	// B resets the opening: its draft goes and both tabs show the inherited value.
 	click(b, prefix, "reset")

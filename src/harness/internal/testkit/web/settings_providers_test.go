@@ -17,7 +17,8 @@ import (
 // protocol are added, and the add form comes back empty after each. A refused
 // models edit keeps the typed models beside the stored ones; a save of another
 // provider keeps the other unsaved models and add-form drafts, while an unsaved
-// key is never carried over.
+// key is never carried over. A save made stale by another tab's models keeps
+// its draft, marked as a conflict beside the accepted models.
 func TestLaneSettingsProvidersFromAFreshHome(t *testing.T) {
 	in := Start(t, Options{Home: scenario.Home(shortT{t})})
 	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL)}
@@ -90,7 +91,32 @@ func TestLaneSettingsProvidersFromAFreshHome(t *testing.T) {
 	click("provider-work-models-save")
 	wait("work's models saved, the other drafts kept, the key cleared", el("provider-work-models")+`.defaultValue === 'work-2' && `+el("provider-work-models")+`.value === 'work-2'`+
 		` && `+el("provider-home-models")+`.defaultValue === 'home-1' && `+el("provider-home-models")+`.value === 'home-draft'`+
-		` && `+el("provider-add-id")+`.value === 'draft-id' && `+el("provider-home-key")+`.value === ''`)
+		` && `+el("provider-add-id")+`.value === 'draft-id' && `+el("provider-home-key")+`.value === ''`+
+		` && !`+el("provider-work-models")+`.hasAttribute('data-conflict') && !`+el("provider-home-models")+`.hasAttribute('data-conflict')`)
+
+	// Another tab saves home's models (a request made with this page's
+	// headers, its answer not swapped in); this tab's save of its home draft is
+	// then stale, and its answer shows the other tab's models. The draft is
+	// kept, marked as a conflict beside the accepted models.
+	if ok, err := scenario.Eval[bool](r.b, `(async () => {
+		const f = `+el("provider-home-models-form")+`;
+		const body = new URLSearchParams({_token: f.querySelector('[name=_token]').value, models: 'remote-model'});
+		const res = await fetch('/providers/home/models', {method: 'PUT', headers: JSON.parse(f.getAttribute('hx-headers')), body});
+		return res.ok && (await res.text()).includes('data-outcome="saved"');
+	})()`); err != nil || !ok {
+		t.Fatalf("the other tab's models save: %v", err)
+	}
+	click("provider-home-models-save")
+	wait("the stale save's draft kept as a conflict beside the other tab's models", el("settings-providers")+`.dataset.outcome === 'stale'`+
+		` && `+el("provider-home-models")+`.defaultValue === 'remote-model' && `+el("provider-home-models")+`.value === 'home-draft'`+
+		` && `+el("provider-home-models")+`.hasAttribute('data-conflict')`+
+		` && getComputedStyle(`+el("provider-home-models-conflict")+`).display !== 'none' && `+el("provider-home-models-conflict")+`.textContent.includes('remote-model')`+
+		` && `+el("provider-add-id")+`.value === 'draft-id'`)
+	// Saving the kept draft over the accepted models settles the conflict.
+	click("provider-home-models-save")
+	wait("the kept draft saved and the conflict settled", el("settings-providers")+`.dataset.outcome === 'saved'`+
+		` && `+el("provider-home-models")+`.defaultValue === 'home-draft' && `+el("provider-home-models")+`.value === 'home-draft'`+
+		` && !`+el("provider-home-models")+`.hasAttribute('data-conflict')`)
 
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)
