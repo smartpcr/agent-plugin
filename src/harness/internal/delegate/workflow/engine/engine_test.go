@@ -379,6 +379,32 @@ func TestHostingCallEndCancelsRun(t *testing.T) {
 	}
 }
 
+// TestStopAndFailingExitTogetherEndCancelled: a stop that makes the tree
+// exit nonzero ends the run cancelled even when the loop sees both at once.
+func TestStopAndFailingExitTogetherEndCancelled(t *testing.T) {
+	for i := 0; i < 32; i++ {
+		r := newRig(t)
+		r.sup.entered, r.sup.release = make(chan struct{}), make(chan struct{})
+		ctx, cancel := context.WithCancelCause(context.Background())
+		started := make(chan workflow.Run, 1)
+		go func() {
+			run, err := r.e.Start(ctx, r.req())
+			if err != nil {
+				t.Error(err)
+			}
+			started <- run
+		}()
+		<-r.sup.entered
+		cancel(errors.New("user stop"))
+		r.tree.exit(1)
+		close(r.sup.release)
+		res := settled(t, <-started)
+		if res.Stop != workflow.StopCancelled || res.Code != workflow.CodeCancelled || res.Cause != "user stop" {
+			t.Fatalf("try %d: result %+v, want cancelled by the user stop", i, res)
+		}
+	}
+}
+
 func TestSurvivorsMakeCleanupIncomplete(t *testing.T) {
 	r := newRig(t)
 	r.tree.goneOnKill = false
@@ -451,6 +477,30 @@ func TestLaunchFailureSettlesFailed(t *testing.T) {
 	}
 	if got := r.log.types(); !slices.Equal(got, []string{"workflow/run-start", "workflow/run-end"}) {
 		t.Fatalf("events %v", got)
+	}
+}
+
+// TestStopDuringLaunchSettlesCancelled: a launch cut short because the
+// hosting call was stopped ends the run cancelled, not start-failed.
+func TestStopDuringLaunchSettlesCancelled(t *testing.T) {
+	r := newRig(t)
+	r.sup.entered, r.sup.release = make(chan struct{}), make(chan struct{})
+	r.sup.err = context.Canceled
+	ctx, cancel := context.WithCancelCause(context.Background())
+	started := make(chan workflow.Run, 1)
+	go func() {
+		run, err := r.e.Start(ctx, r.req())
+		if err != nil {
+			t.Error(err)
+		}
+		started <- run
+	}()
+	<-r.sup.entered
+	cancel(errors.New("user stop"))
+	close(r.sup.release)
+	res := settled(t, <-started)
+	if res.Stop != workflow.StopCancelled || res.Code != workflow.CodeCancelled || res.Cause != "user stop" {
+		t.Fatalf("result %+v, want cancelled by the user stop", res)
 	}
 }
 

@@ -125,9 +125,16 @@ func (r *run) loop(ctx context.Context) {
 	)
 	select {
 	case <-r.tree.Exited():
-		if r.tree.ExitCode() == 0 {
+		// A stop and the exit it provokes can be ready together; a run that
+		// was asked to stop before it was seen to fail ends cancelled.
+		switch {
+		case r.tree.ExitCode() == 0:
 			stop = workflow.StopCompleted
-		} else {
+		case ctx.Err() != nil:
+			stop, code, cause = workflow.StopCancelled, workflow.CodeCancelled, context.Cause(ctx)
+		case closed(r.cancelC):
+			stop, code, cause = workflow.StopCancelled, workflow.CodeCancelled, r.cause
+		default:
 			stop, code = workflow.StopFailed, workflow.CodeFailed
 		}
 	case <-budget:
