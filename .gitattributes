@@ -7,3 +7,9 @@
 *.snupkg binary
 *.png binary
 *.ico binary
+# Test fixtures that must stay byte-exact. object-streams.pdf has no NUL byte,
+# so text=auto could otherwise take it for text and rewrite its line endings.
+*.pdf binary
+*.jpg binary
+*.jpeg binary
+*.jpg.golden binary
