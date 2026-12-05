@@ -42,10 +42,11 @@ type Options struct {
 	// (secret.Store.MaskString) in sent user text, beside the format table of
 	// internal/ui/mask; nil masks the format table's matches only.
 	Known func(string) string
-	// Footer draws what follows an assistant message at seq in sid for env:
-	// the answer-feedback control (DH-D-UICHAT-8); nil, or an error, draws
-	// nothing there.
-	Footer func(env ui.Req, sid string, seq int64) (ui.SafeHTML, error)
+	// Footer is called once per session a render draws, and what it returns
+	// draws what follows each assistant message at seq in sid for env: the
+	// answer-feedback control (DH-D-UICHAT-8), whose state is so read once per
+	// render, not once per message. nil, or an error, draws nothing there.
+	Footer func(env ui.Req, sid string) func(seq int64) (ui.SafeHTML, error)
 	// Redraw draws the out-of-band fragments a committed record of sid
 	// changes outside the transcript's nodes (a footer whose state it
 	// records) for env's connection; nil, or an error, draws nothing more.
@@ -622,7 +623,7 @@ func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event
 	broken := func(err error) []ui.SafeHTML {
 		s.warn(fmt.Errorf("transcript: seq %d of %s not drawn: %w", n, sid, err))
 		r := Row{Session: sid, NodeKey: failedKey(n), Kind: failedKind, Seq: n, Last: n, Body: failedState(ev, err)}
-		return []ui.SafeHTML{must(appendView.HTML(env, s.node(env, r, false)))}
+		return []ui.SafeHTML{must(appendView.HTML(env, s.node(env, r, false, nil)))}
 	}
 	q, err := s.query()
 	if err != nil {
@@ -652,6 +653,7 @@ func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event
 		return broken(err)
 	}
 	var out []ui.SafeHTML
+	foot := s.footer(env, sid)
 	for i, m := range ms {
 		r, ok := got[i].r, got[i].ok
 		// A start draws its node's first element; an update replaces it. A
@@ -665,9 +667,9 @@ func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event
 		}
 		r.Last = min(r.Last, n)
 		if r.Seq == n {
-			out = append(out, must(appendView.HTML(env, s.node(env, r, false))))
+			out = append(out, must(appendView.HTML(env, s.node(env, r, false, foot))))
 		} else {
-			out = append(out, must(nodeView.HTML(env, s.node(env, r, true))))
+			out = append(out, must(nodeView.HTML(env, s.node(env, r, true, foot))))
 		}
 	}
 	return out

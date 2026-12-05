@@ -6,6 +6,9 @@
 export default class extends HTMLElement {
   connectedCallback() {
     if (this.wired || !('Notification' in window)) {
+      if (this.lead) {
+        this.lead();
+      }
       return;
     }
     this.wired = true;
@@ -100,9 +103,15 @@ export default class extends HTMLElement {
     }
     mark();
     // A page left keeps nothing: pagehide gives the lock up (a cached page
-    // would hold it), and a page restored from the cache asks again.
+    // would hold it), and a page restored from the cache asks again. So does
+    // an element a swap removes: detached, it would hold the lock (and its
+    // stream) while the element drawn in its place waits behind it.
     const lead = () => {
+      if (this.stop && !this.stop.signal.aborted) {
+        return;
+      }
       const stop = new AbortController();
+      this.stop = stop;
       addEventListener('pagehide', () => stop.abort(), { once: true });
       navigator.locks.request('dsh-attention', { signal: stop.signal }, () => new Promise((release) => {
         const es = new EventSource(att.dataset.attentionStream);
@@ -129,8 +138,14 @@ export default class extends HTMLElement {
           if (i.dataset.kind !== 'turn') {
             wait([...rest, id]);
           }
-          if (on() && !list('dsh-notified').includes(id) && !(await seen(i.dataset.session))) {
-            localStorage.setItem('dsh-notified', JSON.stringify([...list('dsh-notified'), id].slice(-100)));
+          // The id is claimed before the visibility question is awaited, so
+          // the same item delivered again meanwhile (a reconnection) finds it
+          // told; an item a visible tab shows counts as told.
+          if (!on() || list('dsh-notified').includes(id)) {
+            return;
+          }
+          localStorage.setItem('dsh-notified', JSON.stringify([...list('dsh-notified'), id].slice(-100)));
+          if (!(await seen(i.dataset.session))) {
             const n = new Notification(i.textContent || 'dsh', { body: i.dataset.body, tag: id });
             n.onclick = () => {
               window.focus();
@@ -140,7 +155,14 @@ export default class extends HTMLElement {
         });
       })).catch(() => {});
     };
+    this.lead = lead;
     lead();
-    addEventListener('pageshow', (e) => e.persisted && lead());
+    addEventListener('pageshow', (e) => e.persisted && this.isConnected && lead());
+  }
+
+  disconnectedCallback() {
+    if (this.stop) {
+      this.stop.abort();
+    }
   }
 }

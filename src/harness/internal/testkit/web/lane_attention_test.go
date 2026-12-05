@@ -37,6 +37,49 @@ const notes = `[...document.querySelectorAll('output[data-test-note]')].filter((
 
 const leading = `!!document.querySelector('dsh-notify[data-leading]')`
 
+// streamsKept keeps every EventSource a page opens as window.laneStreams, so
+// a test can deliver on the attention stream itself.
+const streamsKept = `(() => {
+  const ES = window.EventSource;
+  window.laneStreams = [];
+  window.EventSource = class extends ES {
+    constructor(...a) { super(...a); window.laneStreams.push(this); }
+  };
+})()`
+
+// TestLaneAttentionOverlappingDeliveryNotifiesOnce: the holder is told the
+// same waiting item twice while the first telling still awaits the question
+// whether a visible tab shows its session (a reconnection replays what
+// waits). It shows one notification and remembers the item once.
+func TestLaneAttentionOverlappingDeliveryNotifiesOnce(t *testing.T) {
+	a := startLane(t)
+	for _, s := range []string{attentionStub, streamsKept, `document.cookie = 'dsh-notify=on; path=/; samesite=strict'`} {
+		if err := a.b.BeforeEachDocument(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.open(t)
+	a.waitFor(t, "the tab to hold the attention stream", leading+` && window.laneStreams.some((s) => s.url.includes('attention') && s.readyState === 1)`)
+	item := `<i data-attention="apr-overlap" data-session="` + laneSession + `" data-kind="approval" data-body="An approval is waiting">T</i>`
+	q, _ := json.Marshal(item)
+	got, err := scenario.Eval[[]string](a.b, `(async () => {
+  const es = window.laneStreams.find((s) => s.url.includes('attention'));
+  const tell = () => es.dispatchEvent(new MessageEvent('attention', { data: `+string(q)+` }));
+  tell();
+  es.dispatchEvent(new Event('open'));
+  tell();
+  await new Promise((r) => setTimeout(r, 1000));
+  return [...`+notes+`, ...JSON.parse(localStorage.getItem('dsh-notified') || '[]').filter((i) => i === 'apr-overlap').map((i) => 'remembered:' + i)];
+})()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apr-overlap|An approval is waiting", "remembered:apr-overlap"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("overlapping delivery showed and remembered %q, want %q", got, want)
+	}
+}
+
 // TestLaneAttentionNotifies is DH-D-WEBAPP-4's browser leg. One tab of the
 // browser holds the attention stream whatever the choice; notifications are
 // turned on through Settings > General in a page loaded while they were off,
@@ -129,6 +172,8 @@ func TestLaneAttentionNotifies(t *testing.T) {
 		for i, r := range []*laneRun{a, b} {
 			s, err := scenario.Eval[string](r.b, `location.href + ' ' + document.visibilityState + ' ' + [...document.querySelectorAll('dsh-notify')].map((n) => n.outerHTML).join(' ')`)
 			t.Logf("tab %d: %s %v", i, s, err)
+			locks, err := scenario.Eval[string](r.b, `navigator.locks.query().then((q) => JSON.stringify(q))`)
+			t.Logf("tab %d locks: %s %v", i, locks, err)
 		}
 		t.Fatalf("after the hand-over %d tabs hold the attention stream, having handled %d events; want 1 and at least 1", l, h)
 	}

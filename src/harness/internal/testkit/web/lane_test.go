@@ -166,6 +166,38 @@ func seedLaneSession(t *testing.T, root, wd string) {
 	if err != nil {
 		t.Fatalf("create %s: %v", laneSession, err)
 	}
+	pickReplay(t, h)
+}
+
+// selectReplay journals the replay route as the next model of sid, a session
+// already on the home at root, so a send there is answered by the replay.
+func selectReplay(t *testing.T, root string, sid session.ID) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := sqlite.OpenHome(ctx, home.New(root))
+	if err != nil {
+		t.Fatalf("open storage.db: %v", err)
+	}
+	defer func() {
+		if err := st.Close(ctx); err != nil {
+			t.Errorf("close storage.db: %v", err)
+		}
+	}()
+	r := cordis.New()
+	r.Loggers().ClearExporters()
+	defer r.Dispose()
+	h, _, err := session.NewService(r, st, session.Config{}).Open(ctx, nil, sid, session.OpenOptions{})
+	if err != nil {
+		t.Fatalf("open %s: %v", sid, err)
+	}
+	pickReplay(t, h)
+}
+
+// pickReplay journals the replay route as h's next model, as a Select, and
+// closes h.
+func pickReplay(t *testing.T, h session.Handle) {
+	t.Helper()
+	ctx := context.Background()
 	d, err := agent.SelectionType.Draft(agent.SelectionRecord{Selection: agent.ModelSelection{Route: "replay", Model: "replay"}, Source: agent.SourceSelect})
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +206,7 @@ func seedLaneSession(t *testing.T, root, wd string) {
 		t.Fatalf("select the replay model: %v", err)
 	}
 	if err := h.Close(ctx); err != nil {
-		t.Fatalf("close %s: %v", laneSession, err)
+		t.Fatalf("close the session: %v", err)
 	}
 }
 
@@ -565,7 +597,8 @@ func (r *laneRun) waitFor(t *testing.T, what, expr string) {
 	}) == nil {
 		return
 	}
-	t.Fatalf("waited %v for %s (%v); transcript: %q", laneWait, what, last, r.transcript(t))
+	locks, _ := scenario.Eval[string](r.b, `navigator.locks.query().then((q) => JSON.stringify(q))`)
+	t.Fatalf("waited %v for %s (%v); locks %s; transcript: %q", laneWait, what, last, locks, r.transcript(t))
 }
 
 // shows is the expression true when the transcript shows text.

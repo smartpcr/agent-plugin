@@ -3,11 +3,14 @@ package replay_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
@@ -206,6 +209,50 @@ func TestTurnStreamOpensFillsAndClosesEachBlock(t *testing.T) {
 			break
 		}
 	}
+}
+
+// TestPacedStreamSplitsEachBlockOverTime: a paced text block arrives as the
+// asked number of pieces, one every interval, which together are the block's
+// text; a context ending mid-stream ends it with the context's error.
+func TestPacedStreamSplitsEachBlockOverTime(t *testing.T) {
+	text := strings.Repeat("delta of the paced reply. ", 12)
+	m := must(vocab.RestoreMessage("m1", vocab.RoleAssistant, nil, vocab.TextBlock(text)))
+	turn := replay.Turn{Message: &m}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var pieces []string
+		for c, err := range turn.Paced(bg, 12, 16*time.Millisecond) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d, ok := c.(vocab.TextDelta); ok {
+				pieces = append(pieces, d.Text)
+			}
+		}
+		if len(pieces) != 12 || strings.Join(pieces, "") != text || pieces[0] != "delta of the paced reply. " {
+			t.Errorf("pieces %q", pieces)
+		}
+		if took := time.Since(start); took != 12*16*time.Millisecond {
+			t.Errorf("the paced block took %v, want 12 x 16ms", took)
+		}
+
+		ctx, cancel := context.WithCancel(bg)
+		defer cancel()
+		var got []vocab.Chunk
+		var stop error
+		for c, err := range turn.Paced(ctx, 12, 16*time.Millisecond) {
+			if err != nil {
+				stop = err
+				break
+			}
+			if got = append(got, c); len(got) == 3 {
+				cancel()
+			}
+		}
+		if len(got) != 3 || !errors.Is(stop, context.Canceled) {
+			t.Errorf("after the cancel: %d chunks, %v", len(got), stop)
+		}
+	})
 }
 
 func listen(p *replay.Player, req session.Request) (llm.StreamDecision, error) {

@@ -2,12 +2,15 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
@@ -184,4 +187,32 @@ func TestBudgetSlowestEarlierPage(t *testing.T) {
 		_, err := s.History(ctx, en, benchSession, window(slowest))
 		return err
 	})
+}
+
+// ResumeDeltas is the unfinished message a reconnect rebuilds in the resume
+// budget: upstream's active-stream-reconnect gate (DH-ADR-WEBAPP-7).
+const ResumeDeltas = 100_000
+
+// TestBudgetResumeBaseline measures resume-baseline: the host rendering the
+// live baseline a reconnecting tab is sent while a message of ResumeDeltas
+// deltas is still streaming, each time for a tab the service has never drawn,
+// judged on the median of three against the compiled ceiling. The baseline
+// must hold the whole message so far, its last delta included.
+func TestBudgetResumeBaseline(t *testing.T) {
+	frames := make([]agent.StreamFrame, ResumeDeltas)
+	for i := range frames {
+		frames[i] = agent.StreamFrame{Session: benchSession, Turn: Turns + 1, Kind: agent.FrameChunk, Seq: i, Text: fmt.Sprintf("d%d ", i)}
+	}
+	tail := stream.LiveTail{Session: benchSession, Turn: Turns + 1, Frames: frames, Baseline: true}
+	var got string
+	tab := 0
+	measure(t, seeded(t), "resume-baseline", func(s *transcript.Service) error {
+		tab++
+		got = s.Live(ui.Req{Lang: "en", Tab: "resume-" + strconv.Itoa(tab)}, benchSession, tail).String()
+		return nil
+	})
+	if last := fmt.Sprintf("d%d ", ResumeDeltas-1); !strings.Contains(got, strings.TrimSpace(last)) || !strings.Contains(got, "d0 ") {
+		t.Fatalf("the baseline lacks the first or the last delta (%d bytes):\n%.300s", len(got), got)
+	}
+	t.Logf("the baseline of %d deltas is %d bytes", ResumeDeltas, len(got))
 }

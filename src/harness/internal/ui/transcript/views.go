@@ -114,10 +114,25 @@ func Main() ui.View[Drawn] { return mainView }
 
 func (s *Service) nodes(env ui.Req, rows []Row) []nodeData {
 	out := make([]nodeData, 0, len(rows))
+	feet := map[string]func(int64) (ui.SafeHTML, error){}
 	for _, r := range rows {
-		out = append(out, s.node(env, r, false))
+		foot, ok := feet[r.Session]
+		if !ok {
+			foot = s.footer(env, r.Session)
+			feet[r.Session] = foot
+		}
+		out = append(out, s.node(env, r, false, foot))
 	}
 	return out
+}
+
+// footer draws the footers of sid's assistant messages in one render; nil
+// draws none.
+func (s *Service) footer(env ui.Req, sid string) func(int64) (ui.SafeHTML, error) {
+	if s.o.Footer == nil {
+		return nil
+	}
+	return s.o.Footer(env, sid)
 }
 
 // domID is node key k as an element id: "t-" and k with every byte but
@@ -136,9 +151,10 @@ func domID(k NodeKey) string {
 	return b.String()
 }
 
-// node is r drawn by its definition; a failed fold, a kind no longer
-// registered or a View that panics is the one "could not render" row.
-func (s *Service) node(env ui.Req, r Row, oob bool) (n nodeData) {
+// node is r drawn by its definition, an assistant message followed by what
+// foot draws for it; a failed fold, a kind no longer registered or a View that
+// panics is the one "could not render" row.
+func (s *Service) node(env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTML, error)) (n nodeData) {
 	n = nodeData{ID: domID(r.NodeKey), Kind: r.Kind, Seq: int64(r.Seq), Turn: int64(r.Turn), OOB: oob}
 	if f, ok := isFailed(r.Body); ok {
 		n.Failed = f.Failed
@@ -171,8 +187,8 @@ func (s *Service) node(env ui.Req, r Row, oob bool) (n nodeData) {
 		if addrs := render.RemoteImages(Text(r)); len(addrs) > 0 {
 			n.Shell = ui.Join(n.Shell, viewOf(remoteimage.Slots(env, r.Session, int64(r.Seq), addrs)))
 		}
-		if s.o.Footer != nil {
-			f, err := s.o.Footer(env, r.Session, int64(r.Seq))
+		if foot != nil {
+			f, err := foot(int64(r.Seq))
 			if err != nil {
 				s.warn(fmt.Errorf("transcript: the footer of %s: %w", r.NodeKey, err))
 			} else {
