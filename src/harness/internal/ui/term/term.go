@@ -203,8 +203,12 @@ func Kind(d Deps) side.Kind {
 			})
 		},
 		Close: func(ctx context.Context, who access.Principal, sid session.ID, addr string) error {
-			if !who.IsOwner() || strings.HasPrefix(addr, AgentPrefix) {
+			if !who.IsOwner() {
 				return nil
+			}
+			// The agent owns its terminal; refuse rather than let the tab reappear.
+			if strings.HasPrefix(addr, AgentPrefix) {
+				return errors.New("term: an agent terminal closes only when its agent exits")
 			}
 			svc, ok := d.terms()
 			if !ok {
