@@ -9,8 +9,9 @@
 // output, or byte 1 then {owner, cols, rows}, sent first and at each change.
 // An owner fits the pane and sends its size; a viewer is read-only, follows the
 // host's grid and offers "Take control", which attaches again. An unexpected close shows
-// "disconnected" and reattaches with growing delays; the next snapshot redraws
-// the screen. Keys pressed while disconnected are dropped. The host answers
+// "disconnected" and reattaches with growing delays, in the role it had: a
+// viewer reattaches with view=1, so it never takes input from the owner; only
+// "Take control" claims it. The next snapshot redraws the screen. Keys pressed while disconnected are dropped. The host answers
 // the program's terminal queries itself, so this island's xterm does not:
 // mute swallows every query whose answer xterm would type as input.
 import { Terminal } from '__XTERM__';
@@ -74,7 +75,7 @@ export default class DshTerminal extends HTMLElement {
     this.control.className = 'term-control';
     this.control.textContent = this.labels.control || 'Take control';
     this.control.hidden = true;
-    this.control.addEventListener('click', () => this.connect());
+    this.control.addEventListener('click', () => this.connect(false));
     bar.append(this.status, this.control);
     this.screen = document.createElement('div');
     this.screen.className = 'term-screen';
@@ -89,7 +90,7 @@ export default class DshTerminal extends HTMLElement {
     this.term.onResize(() => this.owner && this.sendSize());
     this.sizer = new ResizeObserver(() => this.refit());
     this.sizer.observe(this.screen);
-    this.connect();
+    this.connect(false);
   }
 
   disconnectedCallback() {
@@ -161,9 +162,12 @@ export default class DshTerminal extends HTMLElement {
     }
   }
 
-  connect() {
+  // connect attaches; view attaches as a viewer, which leaves a live owner in
+  // control.
+  connect(view) {
     clearTimeout(this.retry);
     this.drop();
+    this.viewing = view;
     if (!this.socketPath) {
       this.show('ended');
       return;
@@ -171,6 +175,9 @@ export default class DshTerminal extends HTMLElement {
     const u = new URL(this.socketPath, location.href);
     u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
     u.searchParams.set('ctl', '1');
+    if (view) {
+      u.searchParams.set('view', '1');
+    }
     const ws = new WebSocket(u);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
@@ -198,7 +205,9 @@ export default class DshTerminal extends HTMLElement {
         return;
       }
       this.show('disconnected');
-      this.retry = setTimeout(() => this.connect(), delays[Math.min(this.tries++, delays.length - 1)]);
+      // Reattach in the role last held; before any control frame, as asked.
+      const view = this.owner === undefined ? this.viewing : !this.owner;
+      this.retry = setTimeout(() => this.connect(view), delays[Math.min(this.tries++, delays.length - 1)]);
     };
   }
 }
