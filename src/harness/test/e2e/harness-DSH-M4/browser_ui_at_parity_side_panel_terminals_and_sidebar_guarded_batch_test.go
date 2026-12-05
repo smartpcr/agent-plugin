@@ -16,16 +16,8 @@ import (
 
 	"github.com/cucumber/godog"
 
-	"github.com/smartpcr/agent-plugin/src/go/cordis"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // Stage 8.6 (implementation-plan.md), side panel terminals and sidebar guarded
@@ -113,7 +105,7 @@ type stsState struct {
 	body     string
 
 	// Browser scenarios.
-	info   browser.Info
+	info   scenario.BrowserInfo
 	term   stsTermOut
 	side   stsSideOut
 	report string
@@ -121,52 +113,15 @@ type stsState struct {
 
 // --- No open-in control while H-20 is open ----------------------------------------
 
-// stsPeer admits every request as the owner.
-type stsPeer struct{}
-
-func (stsPeer) ID() string                  { return "p1" }
-func (stsPeer) Principal() access.Principal { return access.OwnerPrincipal() }
-func (stsPeer) Context() context.Context    { return context.Background() }
-func (stsPeer) FormToken() string           { return "form-p1" }
-
-// stsSessions resolves one session id; any other is unknown.
-type stsSessions struct{ id string }
-
-func (r stsSessions) Resolve(_ context.Context, _ access.From, v string) ([]access.Resource, error) {
-	if v != r.id {
-		return nil, fmt.Errorf("%w: session %q", access.ErrUnknown, v)
-	}
-	return []access.Resource{{Kind: access.ResourceSession, ID: v}}, nil
-}
-
 // panelServed serves sessionpanel.Routes over host/web for a local session in
-// /home/ada/src/<dsh> in workspace-write mode.
+// /home/ada/src/<dsh> in workspace-write mode (scenario.ServeSessionPanel).
 func (s *stsState) panelServed(sid string) error {
-	root := cordis.New()
-	root.Loggers().ClearExporters()
-	s.cleanups = append(s.cleanups, root.Dispose)
-	deps := sessionpanel.Deps{
-		Folder: func(context.Context, session.ID) (string, error) { return "/home/ada/src/<dsh>", nil },
-		World:  func() string { return "" },
-		Mode:   func(context.Context, session.ID) (sandbox.Mode, error) { return sandbox.WorkspaceWrite, nil },
-	}
-	var origin string
-	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: stsSessions{sid},
-		Peer: func(*http.Request) (listen.Peer, bool) { return stsPeer{}, true }})
-	f, err := root.Apply("routes", func(ctx *cordis.Context) error {
-		_, err := routes.Handle(ctx, sessionpanel.Routes(deps)...)
-		return err
-	})
+	srv, stop, err := scenario.ServeSessionPanel(sid, "/home/ada/src/<dsh>")
 	if err != nil {
 		return err
 	}
-	s.cleanups = append(s.cleanups, f.Dispose)
-	if err := f.Wait(); err != nil {
-		return err
-	}
-	s.srv = httptest.NewServer(routes)
-	s.cleanups = append(s.cleanups, s.srv.Close)
-	origin = s.srv.URL
+	s.cleanups = append(s.cleanups, stop)
+	s.srv = srv
 	return nil
 }
 
@@ -230,9 +185,9 @@ func (s *stsState) routeAnswers(path string, want int) error {
 func (s *stsState) preflight() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	info, err := browser.Preflight(ctx)
+	info, err := scenario.BrowserPreflight(ctx)
 	if err != nil {
-		return fmt.Errorf("the scenario needs Chromium (set %s): %w", browser.EnvBrowser, err)
+		return fmt.Errorf("the scenario needs Chromium (set %s): %w", scenario.BrowserEnv, err)
 	}
 	s.info = info
 	return nil
@@ -252,7 +207,7 @@ func (s *stsState) terminalRunningTop() error {
 		return err
 	}
 	err := ccfProbe(stsTermSource, stsTermDir, stsTermFile, stsTermName,
-		[]string{browser.EnvBrowser + "=" + s.info.Path}, &s.term)
+		[]string{scenario.BrowserEnv + "=" + s.info.Path}, &s.term)
 	if err != nil {
 		return fmt.Errorf("the terminal probe stopped after %v: %w", s.term.Reached, err)
 	}
@@ -317,7 +272,7 @@ func (s *stsState) twoTabsAndProcess() error {
 
 func (s *stsState) archivedUndoneDeleted() error {
 	err := ccfProbe(stsSideSource, stsSideDir, stsSideFile, stsSideName, []string{
-		browser.EnvBrowser + "=" + s.info.Path,
+		scenario.BrowserEnv + "=" + s.info.Path,
 		scenario.BinEnv + "=" + stsBin,
 		scenario.ReportEnv + "=" + s.report,
 		scenario.RequireEnv + "=DH-E-UISIDE-1",

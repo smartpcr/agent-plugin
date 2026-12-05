@@ -491,7 +491,10 @@ func (d Deps) edit(rq *web.Request, action schedule.Action) web.Response {
 	if refused != nil {
 		return refused
 	}
-	f := rq.Form().(*revForm)
+	f, bad := web.FormAs[*revForm](rq)
+	if bad != nil {
+		return bad
+	}
 	// The store reads revision 0 as unconditional; a browser change is always
 	// compare-and-set on the revision its row was drawn from.
 	if f.Revision <= 0 {
@@ -572,7 +575,11 @@ func Routes(d Deps) []web.Route {
 				if _, refused := d.service(rq); refused != nil {
 					return refused
 				}
-				return web.View(previewView, PreviewOf(*rq.Form().(*Draft), d.now()))
+				f, bad := web.FormAs[*Draft](rq)
+				if bad != nil {
+					return bad
+				}
+				return web.View(previewView, PreviewOf(*f, d.now()))
 			}},
 		{Name: "schedule.new", Method: http.MethodGet, Pattern: Path + "/new", Kind: web.Page, Access: owner,
 			Handle: func(rq *web.Request) web.Response {
@@ -604,7 +611,11 @@ func Routes(d Deps) []web.Route {
 				if refused != nil {
 					return refused
 				}
-				f := *rq.Form().(*Draft)
+				fp, bad := web.FormAs[*Draft](rq)
+				if bad != nil {
+					return bad
+				}
+				f := *fp
 				_, err := svc.Store().Create(rq.Context(), caller(rq), schedule.CreateRequest{Title: f.Title, Prompt: f.Prompt,
 					Timing: f.Timing(), Target: schedule.Target{Kind: schedule.TargetKind(f.Target), Session: strings.TrimSpace(f.Session)}})
 				if err == nil {
@@ -618,7 +629,11 @@ func Routes(d Deps) []web.Route {
 				if refused != nil {
 					return refused
 				}
-				f := *rq.Form().(*Draft)
+				fp, bad := web.FormAs[*Draft](rq)
+				if bad != nil {
+					return bad
+				}
+				f := *fp
 				if f.Revision <= 0 {
 					return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "a save names the revision it edits"}
 				}

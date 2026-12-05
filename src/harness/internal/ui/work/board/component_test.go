@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,7 +79,17 @@ func mount(t *testing.T, rt tree) *app {
 	c.Loggers().ClearExporters()
 	t.Cleanup(c.Dispose)
 	st := memstore.New()
-	sess := session.NewService(c, st, session.Config{})
+	// Each append is stamped at least a millisecond after the last, so the
+	// timeline's newest-first order never rests on two messages sharing a time.
+	var mu sync.Mutex
+	var last int64
+	tick := func() int64 {
+		mu.Lock()
+		defer mu.Unlock()
+		last = max(last+1, time.Now().UnixMilli())
+		return last
+	}
+	sess := session.NewService(c, st, session.Config{Clock: tick})
 	a := &app{held: map[session.ID]session.Session{}, who: access.OwnerPrincipal()}
 	for _, id := range []session.ID{"lead", "rev"} {
 		h, err := sess.Create(t.Context(), nil, session.CreateOptions{Header: session.Header{ID: string(id)}})
@@ -100,10 +111,9 @@ func mount(t *testing.T, rt tree) *app {
 	reg := cordis.New()
 	reg.Loggers().ClearExporters()
 	t.Cleanup(reg.Dispose)
-	root := reg.Root()
 	q := query.New(st)
 	traj := trajectory.Routes(trajectory.Reader{Query: func() (*query.Service, bool) { return q, true }, Mask: a.deps.Mask}, t.Logf)
-	if _, err := a.routes.Handle(root, append(board.Routes(a.deps, t.Logf), traj...)...); err != nil {
+	if _, err := a.routes.Handle(reg, append(board.Routes(a.deps, t.Logf), traj...)...); err != nil {
 		t.Fatal(err)
 	}
 	return a
@@ -244,7 +254,6 @@ func TestTimelineReadsTheTreesMessages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(3 * time.Millisecond)
 	}
 	put("rev", "m1", "lead", "please review, token hunter2")
 	put("lead", "m2", "rev", "looks good")

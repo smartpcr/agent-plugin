@@ -38,6 +38,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/otlpsink"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -81,7 +82,7 @@ func init() {
 	case "escape":
 		os.Exit(cobEscape())
 	case "sleep":
-		time.Sleep(120 * time.Second)
+		cobLinger()
 		os.Exit(0)
 	case "owner":
 		if err := cobOwnerRunner(); err != nil {
@@ -253,7 +254,7 @@ func cobTakeover() int {
 }
 
 // cobEscape is DH-E-EXEC-3's fixture: it asks to break away from its job,
-// starts a grandchild in a new process group, records both and sleeps.
+// starts a grandchild in a new process group, records both and lingers.
 func cobEscape() int {
 	dir := os.Getenv(cobDirEnv)
 	res := "ok"
@@ -270,8 +271,16 @@ func cobEscape() int {
 	}
 	_ = os.WriteFile(filepath.Join(dir, "breakaway"), []byte(res), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "pids"), []byte(fmt.Sprintf("%d %d", os.Getpid(), gc.Process.Pid)), 0o600)
-	time.Sleep(120 * time.Second)
+	cobLinger()
 	return 0
+}
+
+// cobLinger keeps a fixture process (the escape fixture, its grandchild)
+// alive past the command's timeout, so what ends it is the job closing at the
+// timeout (cobJobEndsTree), not the fixture finishing. There is no event to
+// wait for: the bound only ends a process the job failed to end.
+func cobLinger() {
+	<-time.After(120 * time.Second)
 }
 
 // cobFlags sets Windows process-creation flags (syscall.SysProcAttr has the
@@ -1413,15 +1422,13 @@ func (o *cobOutcomes) get() []otlplog.Outcome {
 	return append([]otlplog.Outcome(nil), o.all...)
 }
 
+// cobWait polls done, a fact about another process or the network (a file a
+// fixture writes, a process ending, a delivery), until it holds or within
+// passes, and reports whether it held.
 func cobWait(within time.Duration, done func() bool) bool {
-	deadline := time.Now().Add(within)
-	for !done() {
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	return true
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	return procwait.Poll(ctx, done) == nil
 }
 
 func (w *cobWorld) collectorPreflight() error {
@@ -1521,8 +1528,30 @@ func (w *cobWorld) offSwitchMidRun() error {
 	if w.file != "" {
 		settle = 10 * time.Second // the collector's batch and file flush intervals
 	}
-	time.Sleep(settle)
+	// Nothing should arrive after the switch, so the window is waited out
+	// unless a record shows up in it first; noRecordAfterSwitch reports it.
+	_ = cobWait(settle, w.recordAfterSwitch)
 	return nil
+}
+
+// recordAfterSwitch reports whether anything of this run reached the relay,
+// the collector or the collector's file after the switch.
+func (w *cobWorld) recordAfterSwitch() bool {
+	w.relay.mu.Lock()
+	late := slices.ContainsFunc(w.relay.forwards, func(at time.Time) bool { return !at.Before(w.switchAt) }) ||
+		slices.ContainsFunc(w.relay.arrived, func(at time.Time) bool { return at.After(w.switchAt) })
+	w.relay.mu.Unlock()
+	if late {
+		return true
+	}
+	if w.sink != nil {
+		for _, q := range w.sink.Requests() {
+			if !q.At.Before(w.switchAt) && len(q.Records) > 0 {
+				return true
+			}
+		}
+	}
+	return w.file != "" && w.collected(w.fileAt) > 0
 }
 
 // collected counts this run's distinct records in the provided collector's

@@ -495,12 +495,18 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 			}},
 		{Name: "board.mode", Method: http.MethodPut, Pattern: "/sessions/{sid}/team-mode", Kind: web.Action, Access: rule, Form: &modeForm{},
 			Handle: func(rq *web.Request) web.Response {
-				f := rq.Form().(*modeForm)
+				f, bad := web.FormAs[*modeForm](rq)
+				if bad != nil {
+					return bad
+				}
 				return act(rq, func(r ready, root session.ID) error { return r.b.SetMode(rq.Context(), root, r.a, f.On, f.Confirm) })
 			}},
 		{Name: "board.create", Method: http.MethodPost, Pattern: "/sessions/{sid}/board/tasks", Kind: web.Action, Access: rule, Form: &createForm{},
 			Handle: func(rq *web.Request) web.Response {
-				f := rq.Form().(*createForm)
+				f, bad := web.FormAs[*createForm](rq)
+				if bad != nil {
+					return bad
+				}
 				return act(rq, func(r ready, root session.ID) error {
 					_, err := r.b.Create(rq.Context(), root, r.a, team.New{Subject: strings.TrimSpace(f.Subject), Description: f.Description})
 					return err
@@ -509,7 +515,10 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 		{Name: "board.update", Method: http.MethodPut, Pattern: "/sessions/{sid}/board/tasks/{tid}", Kind: web.Action,
 			Access: access.On(access.Session("sid"), access.Opaque("tid")), Form: &updateForm{},
 			Handle: func(rq *web.Request) web.Response {
-				f := rq.Form().(*updateForm)
+				f, bad := web.FormAs[*updateForm](rq)
+				if bad != nil {
+					return bad
+				}
 				return act(rq, func(r ready, root session.ID) error {
 					_, err := r.b.Update(rq.Context(), root, r.a, team.Update{ID: rq.Param("tid"), Op: team.Op(f.Op),
 						ExpectedRevision: f.Revision, Owner: session.ID(f.Owner)})

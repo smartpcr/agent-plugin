@@ -115,7 +115,7 @@ func newRig(t *testing.T) *rig {
 	r.routes = web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: resolver{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return peer{r.who}, true }})
 	r.routes.SetActivator(live{})
-	if _, err := r.routes.Handle(root.Root(), preset.Routes(d, t.Logf)...); err != nil {
+	if _, err := r.routes.Handle(root, preset.Routes(d, t.Logf)...); err != nil {
 		t.Fatal(err)
 	}
 	return r

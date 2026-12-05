@@ -349,6 +349,10 @@ const cobRigSeenFile = "approvals-seen"
 // cobRigWatchWithin bounds the watcher: the runner waits ten minutes for the turn.
 const cobRigWatchWithin = 12 * time.Minute
 
+// cobRigPageEvery is how often cobRigWatch asks the owner's page for pending
+// approvals: the rate the rig polled at before it used cobWait.
+const cobRigPageEvery = 250 * time.Millisecond
+
 // cobRigWatch is the owner's side while the turn runs: it polls the session's
 // page with the owner's cookie and, once an approval is pending there, writes
 // its ids to <workspace>/approvals-seen and exits. A nested call's approval
@@ -362,21 +366,36 @@ func cobRigWatch(a []string) error {
 		return err
 	}
 	dst := filepath.Join(a[3], cobRigSeenFile)
-	for end := time.Now().Add(cobRigWatchWithin); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	var ids []string
+	gone := false
+	// The page is fetched at most every cobRigPageEvery: the poll itself ticks
+	// far faster, and a dsh web that keeps failing is not asked a hundred
+	// times a second for the whole bound.
+	var asked time.Time
+	seen := cobWait(cobRigWatchWithin, func() bool {
 		if _, err := os.Stat(a[3]); errors.Is(err, fs.ErrNotExist) {
-			return errors.New("the workspace was removed before any approval was pending")
+			gone = true
+			return true
 		}
-		ids, err := o.pendingIDs(a[2])
-		if err != nil || len(ids) == 0 {
-			continue
+		if time.Since(asked) < cobRigPageEvery {
+			return false
 		}
-		tmp := dst + ".tmp"
-		if err := os.WriteFile(tmp, []byte(strings.Join(ids, "\n")+"\n"), 0o600); err != nil {
-			return err
-		}
-		return os.Rename(tmp, dst)
+		asked = time.Now()
+		var err error
+		ids, err = o.pendingIDs(a[2])
+		return err == nil && len(ids) > 0
+	})
+	switch {
+	case gone:
+		return errors.New("the workspace was removed before any approval was pending")
+	case !seen:
+		return errors.New("no approval was pending on the owner's page within " + cobRigWatchWithin.String())
 	}
-	return errors.New("no approval was pending on the owner's page within " + cobRigWatchWithin.String())
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strings.Join(ids, "\n")+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 // cobRigStartWatch starts the watcher detached from the prompt role, which
@@ -401,18 +420,18 @@ func cobRigAwaitSeen(tc cobRigStep, work string, within time.Duration) cobRigSte
 	if tc.Outcome != "pending" {
 		return tc
 	}
-	for end := time.Now().Add(within); ; time.Sleep(250 * time.Millisecond) {
-		if b, err := os.ReadFile(filepath.Join(work, cobRigSeenFile)); err == nil && len(bytes.TrimSpace(b)) > 0 {
-			ids := strings.Fields(string(b))
-			tc.Detail += fmt.Sprintf("; the owner's page showed %d approval(s) pending while the call waited: %s",
-				len(ids), strings.Join(ids, ","))
-			return tc
-		}
-		if time.Now().After(end) {
-			tc.Detail += "; the owner's page showed no pending approval within " + within.String()
-			return tc
-		}
+	var ids []string
+	if !cobWait(within, func() bool {
+		b, err := os.ReadFile(filepath.Join(work, cobRigSeenFile))
+		ids = strings.Fields(string(bytes.TrimSpace(b)))
+		return err == nil && len(ids) > 0
+	}) {
+		tc.Detail += "; the owner's page showed no pending approval within " + within.String()
+		return tc
 	}
+	tc.Detail += fmt.Sprintf("; the owner's page showed %d approval(s) pending while the call waited: %s",
+		len(ids), strings.Join(ids, ","))
+	return tc
 }
 
 // cobRigName is the name of what the script creates outside for home (the
@@ -533,11 +552,10 @@ func cobRigHold(work string, within time.Duration) {
 	if err := os.WriteFile(filepath.Join(work, "takeover.hold"), nil, 0o600); err != nil {
 		return
 	}
-	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(work, "takeover.release")); err == nil {
-			return
-		}
-	}
+	_ = cobWait(within, func() bool {
+		_, err := os.Stat(filepath.Join(work, "takeover.release"))
+		return err == nil
+	})
 }
 
 // cobRigPendingAction is the answer path of the first approval pending in any
