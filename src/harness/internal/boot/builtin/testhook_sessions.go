@@ -60,14 +60,13 @@ var testSessions = cordis.Define(TestSessionsName, func(ctx *cordis.Context, cfg
 
 func testSession(ctx context.Context, cmds conversation.Commands, cfg TestSessionsConfig, prompt string) (string, error) {
 	sel := agent.ModelSelection{Route: vocab.RouteID(cfg.Route), Model: model.ModelName}
-	// The route's item may load after this one: a route not available yet is
-	// asked for again for a while.
+	// The route's item, and the agent factory that fills the session's seat, may
+	// load after this one: either not available yet is asked for again for a while.
 	var c conversation.Created
 	var err error
 	for deadline := time.Now().Add(30 * time.Second); ; {
 		c, err = cmds.Create(ctx, conversation.CreateRequest{Workspace: cfg.Workspace, Model: sel})
-		var ce *conversation.Error
-		if err == nil || !errors.As(err, &ce) || ce.Code != conversation.CodeModelUnavailable || time.Now().After(deadline) {
+		if err == nil || !notLoadedYet(err) || time.Now().After(deadline) {
 			break
 		}
 		select {
@@ -83,6 +82,13 @@ func testSession(ctx context.Context, cmds conversation.Commands, cfg TestSessio
 		return "", err
 	}
 	return string(c.Session), nil
+}
+
+// notLoadedYet reports whether err is a create refused only because an entry it
+// needs has not loaded yet: the route's model, or the agent factory.
+func notLoadedYet(err error) bool {
+	var ce *conversation.Error
+	return errors.As(err, &ce) && ce.Code == conversation.CodeModelUnavailable || errors.Is(err, agent.ErrNoFactory)
 }
 
 func init() {

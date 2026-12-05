@@ -300,9 +300,9 @@ func directives(dir string) (map[string]string, map[string]time.Duration, error)
 // the tests through dshbin.Run, then, when DSH_SCENARIO_REPORT and
 // DSH_REQUIRE_SCENARIOS are set, checks the report for the required IDs this
 // package declares (Check), so a required scenario that did not pass, or did not
-// run, fails the test binary. While the tests run, DSH_SCENARIO_REPORT names the
-// detail file beside the report (DetailSuffix), so a scenario's own detail output
-// never truncates the rows.
+// run, fails the test binary. While the tests run, Need reads DSH_SCENARIO_REPORT
+// as the detail file beside the report (DetailSuffix), so a scenario's own detail
+// output never truncates the rows.
 func Main(m *testing.M) {
 	found, limits, err := directives(".")
 	if err != nil {
@@ -314,11 +314,7 @@ func Main(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "scenario: %v\n", err)
 		os.Exit(1)
 	}
-	report, err := separate()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "scenario: %v\n", err)
-		os.Exit(1)
-	}
+	report := separate()
 	os.Exit(verify(dshbin.Run(m), report, os.Getenv(RequireEnv), found))
 }
 

@@ -94,14 +94,25 @@ type fakeTree struct {
 	launch                      engine.Launch
 }
 
+// exit ends the whole tree: the interpreter exits with code and no process is
+// left. Gone closes before Exited, so whoever sees the exit also sees the tree
+// gone, as a tree whose interpreter left nothing behind is; closing Exited
+// first let the run's loop wake on the exit and find the tree not yet gone, and
+// interrupt it.
 func (f *fakeTree) exit(code int) {
+	f.gOne.Do(func() { close(f.gone) })
+	f.exitLeaving(code)
+}
+
+// exitLeaving ends the interpreter alone: Exited closes with code, and the
+// tree is not gone (a descendant is left) until a rung or exit ends it.
+func (f *fakeTree) exitLeaving(code int) {
 	f.once.Do(func() {
 		f.mu.Lock()
 		f.code = code
 		f.mu.Unlock()
 		close(f.exited)
 	})
-	f.gOne.Do(func() { close(f.gone) })
 }
 
 func (f *fakeTree) Exited() <-chan struct{} { return f.exited }
@@ -338,6 +349,29 @@ func TestExitEndsRunAndRevokes(t *testing.T) {
 		if got := r.rec.get(); !slices.Equal(got, []string{"revoke", "close"}) {
 			t.Fatalf("exit %d: ladder %v, want only the revoke and the release", tc.exit, got)
 		}
+	}
+}
+
+// An interpreter that exits by itself while the tree is not gone (a descendant
+// is left, or the gone watch has not seen the tree empty yet) still has its
+// tree stopped: the ladder interrupts it, and the run ends completed with the
+// interpreter's own status. This is the window TestExitEndsRunAndRevokes's fake
+// once opened by closing Exited before Gone.
+func TestExitLeavingTreeInterruptsIt(t *testing.T) {
+	r := newRig(t)
+	r.tree.stdout = "{\"ok\":true}"
+	r.tree.exitOnInterrupt = true
+	run, err := r.e.Start(context.Background(), r.req())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.tree.exitLeaving(0)
+	res := settled(t, run)
+	if res.Stop != workflow.StopCompleted || res.ExitCode != 0 || res.Cleanup.State != workflow.CleanupComplete {
+		t.Fatalf("result %+v, want completed with exit 0 and the tree cleaned up", res)
+	}
+	if got := r.rec.get(); !slices.Equal(got, []string{"revoke", "interrupt", "close"}) {
+		t.Fatalf("ladder %v, want [revoke interrupt close]", got)
 	}
 }
 

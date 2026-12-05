@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -71,7 +70,7 @@ func Tools3Command(exe, pidsFile string) string {
 // presets to ask for it per session, and the scenario is about the deadline,
 // not the confinement.
 func writeTools3Layer(root, proc string) (string, error) {
-	shell, err := exec.LookPath(Tools3Shell())
+	shell, err := lookPath(Tools3Shell())
 	if err != nil {
 		return "", err
 	}
@@ -252,7 +251,13 @@ func tools3FixtureMain(args []string, stderr io.Writer) int {
 	if !*child {
 		exe, err := os.Executable()
 		if err == nil {
-			err = exec.Command(exe, "tools3-fixture", "--pidsfile", *pidsFile, "--child").Start()
+			// The child outlives this call and is never stopped by it: the
+			// harness under test must stop the whole tree.
+			_, err = subprocess.Start(context.Background(), subprocess.Spec{
+				Argv:   []string{exe, "tools3-fixture", "--pidsfile", *pidsFile, "--child"},
+				Env:    hostEnv(),
+				Launch: driverLaunch("the tools3 fixture's child"),
+			})
 		}
 		if err != nil {
 			fmt.Fprintln(stderr, err)

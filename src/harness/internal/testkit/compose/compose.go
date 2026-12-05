@@ -15,6 +15,11 @@
 //   - the home is a fresh temporary home (temphome.Dir) unless the test names one,
 //     and the launch environment is only what Options.Env lists.
 //
+// The catalogue is the binary's (builtin.Sets), so every entry of a shipped
+// bundle resolves; besides util.egress, util.watch is the hand-driven watcher
+// (Tree.Watch) and tools.endpoint listens on no socket, since a goroutine blocked
+// in a system call would keep the bubble from settling.
+//
 // Start must be called inside clock.Run: the tree runs in virtual time, and the
 // kit's leak rule is the tree's own state after unload plus the bubble's. When
 // the test ends the tree is stopped and unloaded; the test fails if boot's
@@ -29,6 +34,7 @@ package compose
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"runtime"
@@ -56,6 +62,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	sandboxlocal "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -254,20 +262,38 @@ func (tr *Tree) end(t testing.TB, done <-chan int, s *boot.State, bubble string,
 // watchName is the built-in watch entry's component name.
 const watchName = "util.watch"
 
-// catalog is the built-in catalogue with util.egress replaced by the recorder's
-// component, util.watch by the hand-driven watcher, plus the model entry and the test's components.
+// endpointName is the built-in tool endpoint's component name (only
+// internal/tools imports internal/tools/endpoint).
+const endpointName = "tools.endpoint"
+
+// catalog is the built-in catalogue -- every family of the binary
+// (builtin.Sets), so a shipped bundle's entries and a preset's children resolve
+// as they do in dsh -- with util.egress replaced by the recorder's component,
+// util.watch by the hand-driven watcher and tools.endpoint by a stand-in with no
+// socket, plus the model entry and the test's components.
 func (tr *Tree) catalog(extra []catalog.Item) (*catalog.Catalog, error) {
-	util := builtin.Util()
-	for i, item := range util {
-		switch item.Name {
-		case egress.Name:
-			util[i].Component = tr.Egress.Component()
-		case watchName:
-			m := tr.Watch
-			util[i].Component = cordis.Define(watchName, func(ctx *cordis.Context, _ watch.Options) error {
-				_, err := m.Provide(ctx)
-				return err
-			})
+	sets := builtin.Sets()
+	for _, set := range sets {
+		for i, item := range set {
+			switch item.Name {
+			case egress.Name:
+				set[i].Component = tr.Egress.Component()
+			case watchName:
+				m := tr.Watch
+				set[i].Component = cordis.Define(watchName, func(ctx *cordis.Context, _ watch.Options) error {
+					_, err := m.Provide(ctx)
+					return err
+				})
+			case endpointName:
+				// The real endpoint's accept loop blocks a goroutine in a system
+				// call, so the bubble would never settle; the stand-in fills no
+				// script-host seat, and script calling stays off as it is until a
+				// scope allows it. The entry's config is still checked against the
+				// item's Config type, which is kept.
+				set[i].Component = cordis.Define(endpointName, func(*cordis.Context, json.RawMessage) error { return nil })
+			case sandboxlocal.Name:
+				set[i].Component = unconfined
+			}
 		}
 	}
 	rt := tr.Runtime
@@ -276,8 +302,28 @@ func (tr *Tree) catalog(extra []catalog.Item) (*catalog.Catalog, error) {
 			_, err := RuntimeKey.Provide(ctx, rt)
 			return err
 		})}
-	return catalog.Build(builtin.Boot(), builtin.Host(), util, []catalog.Item{mdl}, extra)
+	return catalog.Build(append(sets, []catalog.Item{mdl}, extra)...)
 }
+
+// unconfined stands in for sandbox.local: the real service over an empty
+// backend chain. The real chain's probe starts a child process, which a
+// testing/synctest bubble cannot host, so the stand-in confines nothing and a
+// confined start is refused as unavailable, as on a host with no backend.
+var unconfined = cordis.Define(sandboxlocal.Name, func(ctx *cordis.Context, cfg sandboxlocal.Config) error {
+	cfg.Backends = nil
+	svc, err := sandboxlocal.New(ctx.Lifetime(), cfg, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := ctx.Effect("sandbox service", func() (cordis.Disposer, error) {
+		return svc.Close, nil
+	}); err != nil {
+		_ = svc.Close()
+		return err
+	}
+	_, err = sandbox.ServiceKey.Provide(ctx, svc)
+	return err
+})
 
 // definition is the profile composed for bundle.
 func definition(bundle string) (profile.Definition, error) {

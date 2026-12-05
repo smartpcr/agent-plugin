@@ -162,8 +162,8 @@ func TestPolicyTextMakesTheModelEscalate(t *testing.T) {
 	if len(parts) == 0 {
 		t.Fatal("no platform text ran")
 	}
-	// report is <DSH_SCENARIO_REPORT>.detail: scenario.Main moves the variable
-	// to the detail file beside the rows (scenario.DetailSuffix).
+	// report is <DSH_SCENARIO_REPORT>.detail: scenario.Need returns the
+	// detail file beside the rows (scenario.DetailSuffix).
 	if err := os.WriteFile(report, []byte(sandbox7ReportBody(prov, ran, escalated)), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -235,10 +235,10 @@ func (s Section) Empty() bool { return len(s.Turns) == 0 && len(s.Presented) == 
 func (s Section) base() string { return "/sessions/" + url.PathEscape(string(s.Session)) + "/files" }
 
 // Read is files.read with the version the section was drawn at.
-func (s Section) Read() string { return s.base() + "?since=" + s.Version }
+func (s Section) Read() string { return s.base() + "/section?since=" + s.Version }
 
 // EarlierLink is files.read of the page before Earlier.
-func (s Section) EarlierLink() string { return s.base() + "?before=" + seqString(s.Earlier) }
+func (s Section) EarlierLink() string { return s.base() + "/section?before=" + seqString(s.Earlier) }
 
 // Review is files.review of the turn recorded at seq.
 func (s Section) Review(seq event.Seq) string { return s.base() + "/changes/" + seqString(seq) }
@@ -599,7 +599,7 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 	item := access.On(access.Session("sid"), access.Opaque("seq"))
 	card := access.On(access.Session("sid"), access.Opaque("seq"), access.Opaque("n"))
 	return []web.Route{
-		{Name: "files.read", Method: http.MethodGet, Pattern: "/sessions/{sid}/files", Kind: web.Fragment, Access: rule,
+		{Name: "files.read", Method: http.MethodGet, Pattern: "/sessions/{sid}/files/section", Kind: web.Fragment, Access: rule,
 			Handle: func(rq *web.Request) web.Response {
 				r, refused := open(rq)
 				if refused != nil {

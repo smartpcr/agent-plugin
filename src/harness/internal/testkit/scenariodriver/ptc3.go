@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -134,15 +133,30 @@ func ptc3ScriptMain(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return ExitRefused
 	}
-	if err := exec.Command(exe, "tools3-fixture", "--pidsfile", *pidsFile).Start(); err != nil {
+	bin, err := lookPath(*dsh)
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return ExitRefused
 	}
-	var members []*exec.Cmd
+	// Neither the fixture nor a member is stopped by this script: their start
+	// contexts never end, and the harness under test must stop them all.
+	if _, err := subprocess.Start(context.Background(), subprocess.Spec{
+		Argv:   []string{exe, "tools3-fixture", "--pidsfile", *pidsFile},
+		Env:    hostEnv(),
+		Launch: driverLaunch("the tools3 fixture a workflow script leaves running"),
+	}); err != nil {
+		fmt.Fprintln(stderr, err)
+		return ExitRefused
+	}
+	var members []*subprocess.Process
 	for i := 1; i <= 2; i++ {
-		m := exec.Command(*dsh, "tool", "call", "workflow_agent", "--arg", "prompt=wait "+strconv.Itoa(i), "--arg", "label=m"+strconv.Itoa(i))
-		m.Stdout, m.Stderr = stderr, stderr
-		if err := m.Start(); err != nil {
+		m, err := subprocess.Start(context.Background(), subprocess.Spec{
+			Argv:   []string{bin, "tool", "call", "workflow_agent", "--arg", "prompt=wait " + strconv.Itoa(i), "--arg", "label=m" + strconv.Itoa(i)},
+			Env:    hostEnv(),
+			Stdout: stderr, Stderr: stderr,
+			Launch: driverLaunch("a workflow member a workflow script calls"),
+		})
+		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return ExitRefused
 		}

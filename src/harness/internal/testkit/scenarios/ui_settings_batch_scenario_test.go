@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -19,10 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -87,7 +85,7 @@ func uisetPage(t *testing.T, c *chromium, link, section string) string {
 	return origin
 }
 
-func uisetGo(t *testing.T, b *browser.Browser, origin, section string) {
+func uisetGo(t *testing.T, b *scenario.Browser, origin, section string) {
 	t.Helper()
 	if err := b.Navigate(origin + "/settings?section=" + section); err != nil {
 		t.Fatalf("opening the %s section: %v", section, err)
@@ -95,35 +93,40 @@ func uisetGo(t *testing.T, b *browser.Browser, origin, section string) {
 	uisetAwait(t, b, 30*time.Second, "the "+section+" section", `document.querySelector('#settings-section-`+section+`') && document.readyState === 'complete'`)
 }
 
-func uisetAwait(t *testing.T, b *browser.Browser, within time.Duration, what, cond string) {
+func uisetAwait(t *testing.T, b *scenario.Browser, within time.Duration, what, cond string) {
 	t.Helper()
 	var last error
 	if !uisetPoll(t, within, func() bool {
-		ok, err := browser.Eval[bool](b, "!!("+cond+")")
+		ok, err := scenario.Eval[bool](b, "!!("+cond+")")
 		last = err
 		return err == nil && ok
 	}) {
-		page, _ := browser.Eval[string](b, `(document.querySelector('main') || document.body).innerHTML.slice(0, 6000)`)
+		page, _ := scenario.Eval[string](b, `(document.querySelector('main') || document.body).innerHTML.slice(0, 6000)`)
 		t.Fatalf("%s: %s did not hold within %s (last error: %v); the page:\n%s", what, cond, within, last, page)
 	}
 }
 
+// uisetPollEvery is how often uisetPoll checks its condition: some conditions
+// call every host's control, so they are not asked on every poll tick.
+const uisetPollEvery = 100 * time.Millisecond
+
+// uisetPoll reports whether cond holds within within (scenario.Poll).
 func uisetPoll(t *testing.T, within time.Duration, cond func() bool) bool {
-	end := time.Now().Add(within)
-	for {
-		if cond() {
-			return true
-		}
-		if time.Now().After(end) || t.Context().Err() != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), within)
+	defer cancel()
+	var asked time.Time
+	return scenario.Poll(ctx, func() bool {
+		if time.Since(asked) < uisetPollEvery {
 			return false
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		asked = time.Now()
+		return cond()
+	}) == nil
 }
 
-func uisetEval[T any](t *testing.T, b *browser.Browser, expr string) T {
+func uisetEval[T any](t *testing.T, b *scenario.Browser, expr string) T {
 	t.Helper()
-	v, err := browser.Eval[T](b, expr)
+	v, err := scenario.Eval[T](b, expr)
 	if err != nil {
 		t.Fatalf("evaluating %s: %v", expr, err)
 	}
@@ -135,13 +138,13 @@ func uisetControl(path string) string {
 	return `document.querySelector('form.settings-field[data-path="` + path + `"] [name=value]')`
 }
 
-func uisetValue(t *testing.T, b *browser.Browser, path string) string {
+func uisetValue(t *testing.T, b *scenario.Browser, path string) string {
 	t.Helper()
 	return uisetEval[string](t, b, `(`+uisetControl(path)+` || {value: ''}).value`)
 }
 
 // uisetType replaces the draft of path's field with value, as typing does.
-func uisetType(t *testing.T, b *browser.Browser, path, value string) {
+func uisetType(t *testing.T, b *scenario.Browser, path, value string) {
 	t.Helper()
 	if !uisetEval[bool](t, b, `(() => { const i = `+uisetControl(path)+`; if (!i) return false; i.value = `+jsString(value)+
 		`; i.dispatchEvent(new Event('input', {bubbles: true})); return true })()`) {
@@ -151,7 +154,7 @@ func uisetType(t *testing.T, b *browser.Browser, path, value string) {
 
 // uisetSubmit submits form sel the way its button does and returns the status
 // of the request it sent (0 when none was answered within 30s).
-func uisetSubmit(t *testing.T, b *browser.Browser, sel, method string) int64 {
+func uisetSubmit(t *testing.T, b *scenario.Browser, sel, method string) int64 {
 	t.Helper()
 	// A form htmx has not processed yet (just swapped in) would submit natively.
 	uisetAwait(t, b, 10*time.Second, "the form "+sel+" is wired", `(f => f && (!f.matches('[hx-post],[hx-put],[hx-delete]') || f['htmx-internal-data']))(document.querySelector(`+jsString(sel)+`))`)
@@ -172,13 +175,13 @@ func uisetSubmit(t *testing.T, b *browser.Browser, sel, method string) int64 {
 	return status
 }
 
-func uisetSave(t *testing.T, b *browser.Browser, path string) int64 {
+func uisetSave(t *testing.T, b *scenario.Browser, path string) int64 {
 	t.Helper()
 	return uisetSubmit(t, b, `form.settings-field[data-path="`+path+`"]`, http.MethodPut)
 }
 
 // uisetFetch is the body the signed-in tab b reads at path.
-func uisetFetch(t *testing.T, b *browser.Browser, path string) string {
+func uisetFetch(t *testing.T, b *scenario.Browser, path string) string {
 	t.Helper()
 	return uisetEval[string](t, b, `fetch(`+jsString(path)+`, {credentials: 'same-origin'}).then(r => r.text())`)
 }
@@ -192,7 +195,7 @@ func uisetRead(t *testing.T, path string) string {
 	return string(b)
 }
 
-func uisetNotice(t *testing.T, b *browser.Browser) string {
+func uisetNotice(t *testing.T, b *scenario.Browser) string {
 	t.Helper()
 	return uisetEval[string](t, b, `(document.querySelector('#notices') || {innerText: ''}).innerText`)
 }
@@ -201,13 +204,7 @@ func uisetNotice(t *testing.T, b *browser.Browser) string {
 // reports them (a testhook build reads both).
 func uisetProbes(t *testing.T, home string) {
 	t.Helper()
-	bundle := filepath.Join(filepath.Dir(profile.UserLayerPath(home)), probe.BundleFile)
-	for _, d := range []string{filepath.Join(home, probe.ControlDir), filepath.Dir(bundle)} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(bundle, []byte(probe.Bundle), 0o600); err != nil {
+	if err := scenario.MountProbes(home); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -223,7 +220,7 @@ func uisetStarts(t *testing.T, home string, hosts int) map[string]int {
 	var last string
 	ok := uisetPoll(t, 30*time.Second, func() bool {
 		got, last = map[string]int{}, ""
-		addrs, _ := filepath.Glob(filepath.Join(home, probe.ControlDir, "*.addr"))
+		addrs, _ := filepath.Glob(filepath.Join(home, scenario.ProbeControlDir, "*.addr"))
 		for _, a := range addrs {
 			addr, err1 := os.ReadFile(a)
 			tok, err2 := os.ReadFile(strings.TrimSuffix(a, ".addr") + ".token")
@@ -231,7 +228,7 @@ func uisetStarts(t *testing.T, home string, hosts int) map[string]int {
 				return false
 			}
 			req, _ := http.NewRequest(http.MethodGet, string(addr)+"/inspect", nil)
-			req.Header.Set(probe.TokenHeader, string(tok))
+			req.Header.Set(scenario.ProbeTokenHeader, string(tok))
 			resp, err := client.Do(req)
 			if err != nil {
 				return false
@@ -290,7 +287,7 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	uisetGo(t, b1, o1, "live")
 	o2 := uisetPage(t, c2, bh.link, "live")
 	b2 := c2.active(t)
-	for _, b := range []*browser.Browser{b1, b2} {
+	for _, b := range []*scenario.Browser{b1, b2} {
 		uisetAwait(t, b, 15*time.Second, "the hand-inserted permission table is live", uisetControl(uisetPreset))
 	}
 	starts := uisetStarts(t, s.Home, 2)
@@ -395,7 +392,7 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	if err := os.WriteFile(file, []byte(before+"- id: [unclosed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, b := range []*browser.Browser{b1, b2} {
+	for _, b := range []*scenario.Browser{b1, b2} {
 		uisetAwait(t, b, 15*time.Second, "(5) the page names the broken file", `[...document.querySelectorAll('.settings-issue')].some(e => e.innerText.includes(`+jsString(filepath.Base(file))+`))`)
 		if issue := uisetEval[string](t, b, `document.querySelector('.settings-issue').innerText`); !uisetPosition.MatchString(issue) {
 			t.Errorf("(5) the issue names no line and column: %q", issue)
@@ -407,7 +404,7 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	if err := os.WriteFile(file, []byte(strings.Replace(before, "uiset-draft", "uiset-fixed", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, b := range []*browser.Browser{b1, b2} {
+	for _, b := range []*scenario.Browser{b1, b2} {
 		uisetAwait(t, b, 15*time.Second, "(5) the correction applies", `!document.querySelector('.settings-issue') && `+uisetControl(uisetSuffix)+`?.value === 'uiset-fixed'`)
 	}
 	restarted("(5)")

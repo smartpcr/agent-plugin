@@ -34,6 +34,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
@@ -458,10 +459,18 @@ func TestMovingARowReordersTheSidebar(t *testing.T) {
 		}
 		return strings.Join(ids, " ")
 	}
+	// The list is the snapshot the watcher last read (every Interval), so it
+	// may still hold one or both sessions outside the workspace, where a row
+	// has no moves: wait until both rows are in the workspace's group (no
+	// ungrouped group is left).
+	wait, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
 	var page string
-	deadline := time.Now().Add(10 * time.Second)
-	for page = s.get(t, "/sessions/s1"); len(strings.Fields(order(page))) != 2 && time.Now().Before(deadline); page = s.get(t, "/sessions/s1") {
-		time.Sleep(50 * time.Millisecond)
+	if err := procwait.Poll(wait, func() bool {
+		page = s.get(t, "/sessions/s1")
+		return len(strings.Fields(order(page))) == 2 && !strings.Contains(page, `id="ws_ungrouped"`)
+	}); err != nil {
+		t.Fatalf("the workspace never lists both sessions: %v\n%s", err, page)
 	}
 	before := order(page)
 	if before != "s1 s2" && before != "s2 s1" {
@@ -501,9 +510,10 @@ func TestMovingARowReordersTheSidebar(t *testing.T) {
 		t.Fatalf("move down %v: %d %s", fields, res.StatusCode, b)
 	}
 	want := strings.Join([]string{strings.Fields(before)[1], first}, " ")
-	for page = s.get(t, "/sessions/s1"); order(page) != want && time.Now().Before(deadline); page = s.get(t, "/sessions/s1") {
-		time.Sleep(50 * time.Millisecond)
-	}
+	_ = procwait.Poll(wait, func() bool {
+		page = s.get(t, "/sessions/s1")
+		return order(page) == want
+	})
 	if got := order(page); got != want {
 		t.Fatalf("after moving %s down the list is %q, want %q", first, got, want)
 	}

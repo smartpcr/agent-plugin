@@ -30,7 +30,7 @@ import (
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings"
 )
@@ -111,7 +111,7 @@ type pcpState struct {
 	cleanup  []func()
 
 	dsh    string
-	rows   map[string]scenario.Row
+	rows   map[string]pcpRow
 	out    string
 	runErr error
 	info   browser.Info
@@ -306,16 +306,35 @@ func (s *pcpState) noLinkingRoute() error {
 
 func pcpHarnessDir() string { return cpoHarnessDir() }
 
+// pcpRow is the part of a scenario report row (testkit/scenario.Row) this suite
+// reads. The suite renders harness internals in process, so it is not a
+// scenario file and does not import the scenario helper (DH-D-UTIL-8); the
+// scenario drivers it checks run in a child go test.
+type pcpRow struct {
+	Result     string
+	Reason     string
+	Build      string
+	OS         string
+	DurationMS int64
+}
+
+// pcpPassed is the only result a scenario row counts as evidence for.
+const pcpPassed = "passed"
+
 // pcpDriver runs one bound scenario driver in a child go test with its row on
 // DSH_REQUIRE_SCENARIOS: an unmet need or a skip fails the row, never passes it.
 func (s *pcpState) pcpDriver(test, id string) error {
 	env := cpoWithoutInputs(cpoChildEnv())
-	s.rows, s.out, s.runErr = cpoGoTest(env, []string{test}, []string{id})
+	rows, out, runErr := cpoGoTest(env, []string{test}, []string{id})
+	s.rows, s.out, s.runErr = map[string]pcpRow{}, out, runErr
+	for k, r := range rows {
+		s.rows[k] = pcpRow{Result: string(r.Result), Reason: r.Reason, Build: r.Build, OS: r.OS, DurationMS: r.DurationMS}
+	}
 	row, ok := s.rows[id]
 	if !ok {
 		return fmt.Errorf("%s recorded no %s row (%v):\n%s", test, id, s.runErr, pcpTail(s.out))
 	}
-	if row.Result != scenario.Passed || s.runErr != nil {
+	if row.Result != pcpPassed || s.runErr != nil {
 		return fmt.Errorf("%s recorded %s (%s), run error %v:\n%s", id, row.Result, row.Reason, s.runErr, cpoFailure(s.out, test))
 	}
 	return nil
@@ -352,7 +371,7 @@ func (s *pcpState) rowPassed(id, result string) error {
 	if !ok {
 		return fmt.Errorf("no %s row was recorded", id)
 	}
-	if string(row.Result) != result {
+	if row.Result != result {
 		return fmt.Errorf("%s recorded %s (%s), want %s", id, row.Result, row.Reason, result)
 	}
 	if row.OS == "" || row.DurationMS <= 0 {
@@ -420,45 +439,56 @@ const pcpLockStale = 75 * time.Minute
 // pcpLock serializes guarded-batch runs of this suite on one machine (two
 // checkouts, or the evaluator beside the generator): each starts headless
 // Chrome instances bounded by the browser kit's 10s start and dsh processes on
-// scratch homes, and two at once starve each other. It waits for the other
-// run's release; the returned func releases.
+// scratch homes, and two at once starve each other. It polls the lock file,
+// which the other run's process holds, until that run releases it, the file
+// goes stale or this test's deadline passes; the returned func releases.
 func pcpLock() (func(), error) {
 	path := filepath.Join(os.TempDir(), "dsh-e2e-pcp-batch-439.lock")
 	end := time.Now().Add(pcpLockStale)
 	if !cpoDeadline.IsZero() && cpoDeadline.Before(end) {
 		end = cpoDeadline
 	}
-	for {
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	var release func()
+	var openErr error
+	err := procwait.Poll(ctx, func() bool {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
 			fmt.Fprintf(f, "pid %d at %s\n", os.Getpid(), time.Now().Format(time.RFC3339))
 			_ = f.Close()
-			return func() { _ = os.Remove(path) }, nil
+			release = func() { _ = os.Remove(path) }
+			return true
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return nil, err
+			openErr = err
+			return true
 		}
 		if fi, serr := os.Stat(path); serr == nil && time.Since(fi.ModTime()) > pcpLockStale {
 			_ = os.Remove(path)
-			continue
 		}
-		if time.Now().After(end) {
-			b, _ := os.ReadFile(path)
-			return nil, fmt.Errorf("another guarded batch 43.9 run holds %s (%s) past this test's deadline", path, strings.TrimSpace(string(b)))
-		}
-		time.Sleep(5 * time.Second)
+		return false
+	})
+	if openErr != nil {
+		return nil, openErr
 	}
+	if err != nil {
+		b, _ := os.ReadFile(path)
+		return nil, fmt.Errorf("another guarded batch 43.9 run holds %s (%s) past this test's deadline: %w", path, strings.TrimSpace(string(b)), err)
+	}
+	return release, nil
 }
 
+// pcpRemoveAllWithin bounds pcpRemoveAll's retries.
+const pcpRemoveAllWithin = 10 * time.Second
+
 // pcpRemoveAll removes a scratch tree, retrying while the dsh processes a
-// scenario stopped release their files (Windows holds them briefly).
+// scenario stopped release their files (Windows holds them briefly), for up to
+// pcpRemoveAllWithin; a tree still held then is left behind.
 func pcpRemoveAll(dir string) {
-	for i := 0; i < 10; i++ {
-		if os.RemoveAll(dir) == nil {
-			return
-		}
-		time.Sleep(time.Second)
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), pcpRemoveAllWithin)
+	defer cancel()
+	_ = procwait.Poll(ctx, func() bool { return os.RemoveAll(dir) == nil })
 }
 
 // pcpWarmChrome launches the Chrome the preflight will resolve once, headless

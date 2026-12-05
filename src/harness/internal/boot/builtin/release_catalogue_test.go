@@ -128,11 +128,14 @@ func TestReleaseSDKCatalogueAndInlineImage(t *testing.T) {
 		t.Fatalf("Create(vendor/model-a): %v\nstderr:\n%s", err, stderr.String())
 	}
 	data := noisePNG(t, 2<<20)
-	if _, err := s.Prompt(ctx, sdk.Input{Content: []protocol.ContentBlock{
+	// Run, not Prompt: Prompt returns on admission, and the Close below then
+	// disposed the turn wherever it had got to, so whether the stored log held
+	// the turn's user message (a second row citing the image) was a race.
+	if _, err := s.Run(ctx, sdk.Input{Content: []protocol.ContentBlock{
 		{Type: "text", Text: "describe the image"},
 		{Type: "image", MimeType: "image/png", Name: "big.png", Data: base64.StdEncoding.EncodeToString(data)},
 	}}); err != nil {
-		t.Fatalf("Prompt with a %d-byte inline PNG: %v\nstderr:\n%s", len(data), err, stderr.String())
+		t.Fatalf("Run with a %d-byte inline PNG: %v\nstderr:\n%s", len(data), err, stderr.String())
 	}
 	if err := c.Close(ctx); err != nil {
 		t.Logf("close: %v", err)
@@ -154,14 +157,23 @@ func TestReleaseSDKCatalogueAndInlineImage(t *testing.T) {
 	if len(objects) != 1 || !strings.Contains(objects[0], digest) {
 		t.Errorf("the blob store holds %v, want the one object %s", objects, digest)
 	}
+	// The finished turn cites the one blob from exactly two rows, each by
+	// reference: the inbox's admission of the message and the turn's user
+	// message. No row carries the image's bytes inline.
+	inline := base64.StdEncoding.EncodeToString(data[:96])
 	var refs []string
 	for _, line := range sessionLog(t, home.New(h.Root()), s.ID) {
+		if strings.Contains(line, inline) {
+			t.Errorf("a stored row carries the image inline: %.300s", line)
+		}
 		if strings.Contains(line, digest) {
 			refs = append(refs, line)
 		}
 	}
-	if len(refs) != 1 || !strings.Contains(refs[0], "image/png") {
-		t.Errorf("the session's stored rows referencing blob %s are %q, want one image row", digest, refs)
+	ref := `\"media_type\":\"image/png\",\"ref\":\"file:` + digest + `\"`
+	if len(refs) != 2 || !strings.Contains(refs[0], `"type":"agent/inbox/spliced"`) || !strings.Contains(refs[1], `"type":"user/message"`) ||
+		!strings.Contains(refs[0], ref) || !strings.Contains(refs[1], ref) {
+		t.Errorf("the session's stored rows referencing blob %s are %q, want its inbox admission and its user message, each citing it as an image/png ref", digest, refs)
 	}
 }
 

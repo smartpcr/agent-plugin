@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -115,8 +114,18 @@ func tools4LoopMain(args []string, stderr io.Writer) int {
 		return ExitRefused
 	}
 	for {
-		var exit *exec.ExitError
-		if err := exec.Command("dsh", "tool", "call", "read", "--arg", "file_path="+target).Run(); errors.As(err, &exit) && exit.ExitCode() == output.Limit {
+		// dsh is looked up on each attempt, as a shell would, so a refused lookup
+		// is one more failed attempt the loop ignores.
+		dsh, err := lookPath("dsh")
+		if err != nil {
+			continue
+		}
+		res, err := driverRun(context.Background(), subprocess.Spec{
+			Launch: driverLaunch("the tools4 loop's dsh tool call"),
+			Argv:   []string{dsh, "tool", "call", "read", "--arg", "file_path=" + target},
+			Stdout: subprocess.Discard, Stderr: subprocess.Discard,
+		})
+		if err == nil && res.ExitCode == output.Limit {
 			if f, err := os.OpenFile(tools4LimitsName, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 				_, _ = f.WriteString("limit\n")
 				_ = f.Close()

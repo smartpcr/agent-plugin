@@ -228,7 +228,7 @@ func UI() []catalog.Item {
 		{Name: nav.Name, Component: nav.Component},
 		{Name: keys.Name, Component: keys.Component, Provides: []string{keys.Key.Name()}},
 		{Name: keyhelp.Name, Component: keyhelp.Component},
-		{Name: menu.Name, Component: menu.Component},
+		{Name: menu.Name, Component: menu.Component, Provides: []string{menu.RegistryKey.Name()}},
 		{Name: composer.Name, Component: composer.Component, Provides: []string{composer.Key.Name(), sessions.DraftsKey.Name(), complete.Key.Name()}},
 		{Name: dirpick.Name, Component: dirpick.Component},
 		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config](), Provides: []string{theme.Key.Name()}},
@@ -453,7 +453,7 @@ func Wire() []catalog.Item {
 	return []catalog.Item{
 		{Name: stdio.Name, Component: stdio.Component, Config: reflect.TypeFor[stdio.Settings](), Provides: []string{stdio.Key.Name()}},
 		{Name: sdkserver.Name, Component: sdkserver.Component, Config: reflect.TypeFor[sdkserver.Config](), Provides: []string{human.Key.Name(), approval.Key.Name(), command.Key.Name(), schedule.ActivatorKey.Name()}},
-		{Name: acpserver.Name, Component: acpserver.Component},
+		{Name: acpserver.Name, Component: acpserver.Component, Provides: []string{human.Key.Name(), approval.Key.Name()}},
 	}
 }
 

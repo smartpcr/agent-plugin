@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -23,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
 // DH-E-STORAGE-3 (TestFiveMegabyteOutputBoundedAndRecoverable): the release
@@ -98,15 +98,22 @@ func storage3Serve(root, proc, workspace, bin string) (layer string, stop func()
 	if runtime.GOOS == "windows" {
 		// The restricted-token backend writes only to roots their owner granted
 		// beforehand; this is that owner's consent, as an operator gives it.
-		if out, err := exec.Command(bin, "--home", root, "sandbox", "prepare", "--yes", workspace).CombinedOutput(); err != nil {
-			return "", nil, fmt.Errorf("dsh sandbox prepare %s: %w\n%s", workspace, err, out)
+		res, err := driverRun(context.Background(), subprocess.Spec{
+			Launch: driverLaunch("dsh sandbox prepare of a scenario workspace"),
+			Argv:   []string{bin, "--home", root, "sandbox", "prepare", "--yes", workspace},
+		})
+		if err == nil && res.ExitCode != 0 {
+			err = fmt.Errorf("exit status %d", res.ExitCode)
+		}
+		if err != nil {
+			return "", nil, fmt.Errorf("dsh sandbox prepare %s: %w\n%s", workspace, err, combined(res))
 		}
 	}
 	model, stop, err := loopbackModel(l, storage3Model{spill: l.Spill()})
 	if err != nil {
 		return "", nil, err
 	}
-	shell, err := exec.LookPath(Tools3Shell())
+	shell, err := lookPath(Tools3Shell())
 	if err != nil {
 		stop()
 		return "", nil, err
@@ -306,9 +313,19 @@ func storage3LockMain(args []string, stdout, stderr io.Writer) int {
 			if *unlock {
 				argv = []string{*dir, "/remove:d", "*" + u.Uid}
 			}
-			var out []byte
-			if out, err = exec.Command("icacls", argv...).CombinedOutput(); err != nil {
-				err = fmt.Errorf("icacls %s: %w\n%s", strings.Join(argv, " "), err, out)
+			var icacls string
+			if icacls, err = lookPath("icacls"); err == nil {
+				var res subprocess.Result
+				res, err = driverRun(context.Background(), subprocess.Spec{
+					Launch: driverLaunch("icacls on a scenario directory"),
+					Argv:   append([]string{icacls}, argv...),
+				})
+				if err == nil && res.ExitCode != 0 {
+					err = fmt.Errorf("exit status %d", res.ExitCode)
+				}
+				if err != nil {
+					err = fmt.Errorf("icacls %s: %w\n%s", strings.Join(argv, " "), err, combined(res))
+				}
 			}
 		}
 	}

@@ -91,6 +91,15 @@ func TestModelRoutesServeTheCatalogue(t *testing.T) {
 	if cont := must(h.cmds.Continuation(bg, c.Session)); cont.Model.Model != model.ModelName || cont.Model.Controls.Effort != "high" {
 		t.Errorf("selection after PUT with effort = %+v, want %s at high", cont.Model, model.ModelName)
 	}
+	// An effort the model does not take is refused before anything is recorded.
+	code, body = send(t, h, http.MethodPut, path, url.Values{"model": {"vendor/model-a"}, "effort": {"extreme"}}, false)
+	var refused struct{ Detail string }
+	if _ = json.Unmarshal([]byte(body), &refused); code != http.StatusUnprocessableEntity || !strings.Contains(refused.Detail, strconv.Quote("extreme")) {
+		t.Errorf("PUT model vendor/model-a with effort extreme: %d %s, want 422 naming the effort", code, body)
+	}
+	if cont := must(h.cmds.Continuation(bg, c.Session)); cont.Model.Controls.Effort != "high" {
+		t.Errorf("a refused effort was recorded: %+v", cont.Model)
+	}
 }
 
 // Without the model catalogue the list is empty and has no default.

@@ -1,8 +1,12 @@
 package shellpty_test
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,7 +55,7 @@ func TestBashReadinessNeedsTheForeground(t *testing.T) {
 	}
 
 	if r := send("cat\r", 10*time.Second); r.Ready != terminal.StdinWait {
-		t.Fatalf("cat waiting for input = %s %q; want %s", r.Ready, r.Text, terminal.StdinWait)
+		t.Fatalf("cat waiting for input = %s %q; want %s\nwhat /proc shows of this test's descendants:\n%s", r.Ready, r.Text, terminal.StdinWait, descendants())
 	}
 	interrupt()
 
@@ -64,4 +68,65 @@ func TestBashReadinessNeedsTheForeground(t *testing.T) {
 	if r := send("echo hi\r", 10*time.Second); r.Ready != terminal.Prompt {
 		t.Fatalf("echo = %s %q; want %s", r.Ready, r.Text, terminal.Prompt)
 	}
+}
+
+// descendants is what the stdin_wait probe reads for every process descended
+// from this test (the shell and its job), and the ptrace setting that governs
+// it, so a failure says which part of the proof was missing: a member not
+// asleep, a read of /proc/<pid>/syscall refused, or a read on another
+// descriptor than the terminal.
+func descendants() string {
+	var b strings.Builder
+	if v, err := os.ReadFile("/proc/sys/kernel/yama/ptrace_scope"); err == nil {
+		fmt.Fprintf(&b, "  yama ptrace_scope %s\n", bytes.TrimSpace(v))
+	}
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return b.String() + "  /proc: " + err.Error()
+	}
+	parent := map[int]int{}
+	stats := map[int]string{}
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		st, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			continue
+		}
+		i := bytes.LastIndexByte(st, ')')
+		if i < 0 {
+			continue
+		}
+		f := strings.Fields(string(st[i+1:]))
+		if len(f) < 5 {
+			continue
+		}
+		ppid, _ := strconv.Atoi(f[1])
+		parent[pid] = ppid
+		// comm, state, ppid, pgrp, session, tty_nr
+		stats[pid] = string(st[:i+1]) + " " + strings.Join(f[:5], " ")
+	}
+	self := os.Getpid()
+	for pid := range stats {
+		p := parent[pid]
+		for n := 0; n < 64 && p > 1 && p != self; n++ {
+			p = parent[p]
+		}
+		if p != self || pid == self {
+			continue
+		}
+		sc, err := os.ReadFile(fmt.Sprintf("/proc/%d/syscall", pid))
+		syscall := strings.TrimSpace(string(sc))
+		if err != nil {
+			syscall = err.Error()
+		}
+		fd0, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/0", pid))
+		if err != nil {
+			fd0 = err.Error()
+		}
+		fmt.Fprintf(&b, "  %s; syscall %s; fd 0 %s\n", stats[pid], syscall, fd0)
+	}
+	return b.String()
 }

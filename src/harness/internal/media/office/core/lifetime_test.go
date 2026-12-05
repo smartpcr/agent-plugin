@@ -142,10 +142,11 @@ func TestCloseWaitsForSourcePreparation(t *testing.T) {
 	s := newService(t, Config{}, e)
 	body := docx(t, 1, 0, "slow")
 	reading, release := make(chan struct{}), make(chan struct{})
+	g := &gated{r: bytes.NewReader(body), gate: release}
 	slow := office.Source{Key: "slow.docx", Ext: office.FormatDOCX, Size: int64(len(body)),
 		Open: func(context.Context) (io.ReadCloser, fs.Version, error) {
 			close(reading)
-			return io.NopCloser(&gated{r: bytes.NewReader(body), gate: release}), fs.Version{}, nil
+			return g, fs.Version{}, nil
 		}}
 	answered := make(chan error, 1)
 	spawn(t, func() { _, err := s.PDF(context.Background(), slow); answered <- err })
@@ -155,13 +156,14 @@ func TestCloseWaitsForSourcePreparation(t *testing.T) {
 	until(t, s.locked(func() bool { return s.closed }))
 	close(release)
 	<-closed
-	select {
-	case err := <-answered:
-		if err == nil {
-			t.Fatal("a call prepared during shutdown succeeded")
-		}
-	default:
+	// The call closes its source before it leaves admission, so Close returns
+	// after it; the caller's answer is sent after PDF returns and may still be
+	// on its way, so it is awaited rather than polled.
+	if !g.closed.Load() {
 		t.Fatal("Close returned while a caller was still preparing its source")
+	}
+	if err := <-answered; err == nil {
+		t.Fatal("a call prepared during shutdown succeeded")
 	}
 	cached, _ := os.ReadDir(filepath.Join(s.dir, "cache"))
 	if e.count() != 0 || len(cached) != 0 || !scratchless(s) {
@@ -192,13 +194,14 @@ func TestCloseCancelsAndWaitsForTheProbe(t *testing.T) {
 		t.Fatal("the probing call is not counted as admitted")
 	}
 	s.Close()
-	select {
-	case err := <-answered:
-		if err == nil {
-			t.Fatal("a call probed during shutdown succeeded")
-		}
-	default:
+	// The probe returns before the call leaves admission, so Close returns
+	// after it; the caller's answer is sent after PDF returns and may still be
+	// on its way, so it is awaited rather than polled.
+	if e.probed.Load() != e.currents.Load() {
 		t.Fatal("Close returned while a probe was still running")
+	}
+	if err := <-answered; err == nil {
+		t.Fatal("a call probed during shutdown succeeded")
 	}
 	if e.count() != 0 || opens.Load() != 0 {
 		t.Fatalf("after a cancelled probe: engine ran %d times, source opened %d times", e.count(), opens.Load())
@@ -210,18 +213,24 @@ func TestCloseCancelsAndWaitsForTheProbe(t *testing.T) {
 	}
 }
 
-// gated reads nothing until gate closes.
+// gated reads nothing until gate closes, and records its Close.
 type gated struct {
-	r    io.Reader
-	gate chan struct{}
+	r      io.Reader
+	gate   chan struct{}
+	closed atomic.Bool
 }
 
 func (g *gated) Read(p []byte) (int, error) { <-g.gate; return g.r.Read(p) }
+func (g *gated) Close() error               { g.closed.Store(true); return nil }
 
-// rasterizer blocks until its context ends.
-type rasterizer struct{ started chan struct{} }
+// rasterizer blocks until its context ends and records that it returned.
+type rasterizer struct {
+	started  chan struct{}
+	returned atomic.Bool
+}
 
 func (r *rasterizer) Images(ctx context.Context, _, _ string, _ []int, _ int, _ office.ImageLimits) ([]office.Image, error) {
+	defer r.returned.Store(true)
 	r.started <- struct{}{}
 	<-ctx.Done()
 	return nil, context.Cause(ctx)
@@ -252,13 +261,14 @@ func TestCloseCancelsAndWaitsForRasterising(t *testing.T) {
 		t.Fatal("rasterising is not an admitted call holding a run token")
 	}
 	s.Close()
-	select {
-	case err := <-answered:
-		if err == nil {
-			t.Fatal("rasterising during shutdown succeeded")
-		}
-	default:
+	// Rasterising returns before the call leaves admission, so Close returns
+	// after it. Images releases the PDF it held and the caller sends its answer
+	// after that, so both are awaited rather than polled.
+	if !r.returned.Load() {
 		t.Fatal("Close returned while rasterising")
+	}
+	if err := <-answered; err == nil {
+		t.Fatal("rasterising during shutdown succeeded")
 	}
 	if len(s.runs) != 0 {
 		t.Fatal("the run token was not given back")

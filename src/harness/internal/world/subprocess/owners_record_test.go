@@ -238,26 +238,35 @@ func TestOwnerRecordFollowsTheRegistry(t *testing.T) {
 	}
 }
 
-// Closing the registry at the host's shutdown removes this host's entries from
-// the record at once and ends it: a tree released afterwards does not write
-// run/owners.json, so the home can be removed as soon as the shutdown returns
-// (an in-process boot's test removed its home while a late write held
+// Closing the registry at the host's shutdown ends the record in one last
+// change: this host's entries of trees that are gone are removed, and the entry
+// of a tree still running stays, so the next host reports what a forced or
+// overrun shutdown left behind (#523). After it a tree released later does not
+// write run/owners.json, so the home can be removed as soon as the shutdown
+// returns (an in-process boot's test removed its home while a late write held
 // run/owners.lock).
 //
 //dsh:test DH-T-EXEC-5
 func TestClosingTheRegistryEndsTheOwnerRecord(t *testing.T) {
 	runDir := t.TempDir()
 	reg, _ := openAsNextHost(t, runDir)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	g := subprocesstest.Start(t, subprocesstest.Spec(t, subprocesstest.RoleStubborn))
+	if err := g.StopTree(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	reg.Add(g) // gone already: whether its release or Close comes first, its entry ends
 	p := subprocesstest.Start(t, subprocesstest.Spec(t, subprocesstest.RoleStubborn))
 	reg.Add(p)
-	if got := readRecord(t, runDir); len(got) != 1 {
+	if got := readRecord(t, runDir); !slices.ContainsFunc(got, func(e recordEntry) bool { return e.Pid == p.Pid() }) {
 		t.Fatalf("record while the tree runs = %+v; want its entry", got)
 	}
 
 	reg.Close()
 	reg.Close()
-	if got := readRecord(t, runDir); len(got) != 0 {
-		t.Fatalf("record after Close = %+v; want this host's entries removed", got)
+	if got := readRecord(t, runDir); len(got) != 1 || got[0].Pid != p.Pid() || got[0].Host != os.Getpid() {
+		t.Fatalf("record after Close = %+v; want only the entry of the running tree %d, the gone tree %d removed", got, p.Pid(), g.Pid())
 	}
 	before, err := os.Stat(filepath.Join(runDir, subprocess.OwnersFile))
 	if err != nil {
@@ -266,8 +275,6 @@ func TestClosingTheRegistryEndsTheOwnerRecord(t *testing.T) {
 	if live := reg.Live(); !slices.Contains(live, p) {
 		t.Fatalf("Live after Close = %v; the registry keeps its trees", live)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
 	if err := reg.StopAll(ctx, 0); err != nil {
 		t.Fatalf("StopAll after Close: %v", err)
 	}

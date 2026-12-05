@@ -366,8 +366,8 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 			Dir:       spec.Dir,
 			Env:       spec.Env.block(),
 			Stdin:     stdin,
-			Stdout:    outputOf(spec.Stdout, os.Stdout),
-			Stderr:    outputOf(spec.Stderr, os.Stderr),
+			Stdout:    outputOf(spec.Stdout, func() *os.File { return os.Stdout }),
+			Stderr:    outputOf(spec.Stderr, func() *os.File { return os.Stderr }),
 			WaitDelay: waitDelay,
 		}
 		setCmdLine(cmd, l.cmdLine)

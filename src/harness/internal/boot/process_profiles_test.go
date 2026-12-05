@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,15 @@ func TestFiveProfilesRunAsProcessesAndExitCleanly(t *testing.T) {
 					env = append(env, v+"="+val)
 				}
 			}
+			// The helper's user home is a fresh directory beside its harness home,
+			// never the test user's: the standard preset the sdk profile binds its
+			// sessions to mounts context.instructions, which reads ~/.agents and
+			// fails the preset when the user's home is unknown.
+			userHome := filepath.Join(filepath.Dir(homeDir), "user")
+			if err := os.MkdirAll(userHome, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			env = append(env, "HOME="+userHome, "USERPROFILE="+userHome)
 			if dir := os.Getenv(subprocesstest.CoverDirEnv); dir != "" {
 				env = append(env, subprocesstest.CoverDirEnv+"="+dir)
 			}

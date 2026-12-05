@@ -59,24 +59,38 @@ func provider(t *testing.T, rec *egresstest.Recorder, cfg httpfetch.Config) *htt
 // TestHostileRedirectRefused is the stage 6.2 scenario "Hostile redirect refused"
 // (TC-19, DH-T-CONNECT-17): a page that redirects to the metadata address fails
 // web/forbidden-address at the redirect hop, and no request reaches it -- neither
-// as a literal nor as a name that resolves to it.
+// as a literal nor as a name that resolves to it. A name is another origin, so
+// the hop ends the call with web/redirect-blocked naming its target before the
+// name is resolved (§6.2 "Fetch safety" step 5): the name is never looked up,
+// and a new call for it would face the destination-class check of its own.
 func TestHostileRedirectRefused(t *testing.T) {
-	for name, target := range map[string]string{
-		"literal": "http://169.254.169.254/latest/meta-data/",
-		"name":    "http://metadata.test/latest/meta-data/",
+	for name, tc := range map[string]struct {
+		target string
+		reason herr.Reason
+		names  []string // what the refusal must name
+	}{
+		"literal": {"http://169.254.169.254/latest/meta-data/", guard.ReasonForbiddenAddress, []string{"redirect hop", "169.254.169.254"}},
+		"name":    {"http://metadata.test/latest/meta-data/", httpfetch.ReasonRedirectBlocked, []string{"another origin", "http://metadata.test/latest/meta-data/"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, target, http.StatusFound)
+				http.Redirect(w, r, tc.target, http.StatusFound)
 			})
 			rec := egresstest.New(t, srv.URL)
 			rec.Host("metadata.test", "169.254.169.254")
 			_, err := provider(t, rec, httpfetch.Config{}).Fetch(context.Background(), web.FetchRequest{URL: srv.URL + "/page"})
-			if herr.Kind(err) != guard.ReasonForbiddenAddress {
-				t.Fatalf("Fetch = %v, want %s", err, guard.ReasonForbiddenAddress)
+			if herr.Kind(err) != tc.reason {
+				t.Fatalf("Fetch = %v, want %s", err, tc.reason)
 			}
-			if !strings.Contains(err.Error(), "redirect hop") || !strings.Contains(err.Error(), "169.254.169.254") {
-				t.Errorf("the refusal does not name the hop and the address: %v", err)
+			for _, s := range tc.names {
+				if !strings.Contains(err.Error(), s) {
+					t.Errorf("the refusal does not name %q: %v", s, err)
+				}
+			}
+			for _, l := range rec.Lookups() {
+				if l.Name == "metadata.test" {
+					t.Errorf("the refused hop's name was resolved: %+v", l)
+				}
 			}
 			if n := srv.hits.Load(); n != 1 {
 				t.Errorf("the first server saw %d requests, want 1", n)

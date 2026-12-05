@@ -5,7 +5,6 @@ package builtin
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -55,11 +54,16 @@ var testRoute = cordis.Define(TestRouteName, func(ctx *cordis.Context, cfg TestR
 	if err != nil {
 		return err
 	}
+	// The test kit builds the fixture's client (archtest.HTTPClients exempts
+	// internal/testkit, never this package): a nil round tripper is the standard
+	// transport, and the loopback URL is never proxied.
+	adapter := model.NewAdapter(nil)
+	adapter.URL = cfg.URL
 	_, err = ctx.Effect("llm.testkit-route.register", func() (cordis.Disposer, error) {
 		reg, err := rt.Register(TestRouteName, llm.Route{
 			ID:      vocab.RouteID(cfg.ID),
 			Models:  []llm.Model{{Name: model.ModelName}},
-			Adapter: &model.Adapter{Client: &http.Client{}, URL: cfg.URL},
+			Adapter: adapter,
 		})
 		if err != nil {
 			return nil, err

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -19,6 +18,8 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 	"github.com/smartpcr/agent-plugin/src/sdk/sdk"
 )
@@ -90,7 +91,7 @@ func tools2ScriptText() string {
 // default to workspace-write with the network denied, script calling is on
 // for the shell and fs.tools serves read and write.
 func writeTools2Layer(root, proc string) (string, error) {
-	shell, err := exec.LookPath(Tools3Shell())
+	shell, err := lookPath(Tools3Shell())
 	if err != nil {
 		return "", err
 	}
@@ -309,31 +310,73 @@ func tools2Run(root, answerer, work, file, token string, stderr io.Writer) (line
 // tools2Reuse runs dsh tool call read on file with the script's endpoint and
 // token, after its shell call has ended, and returns the exit status.
 func tools2Reuse(ctx context.Context, endpoint, token, file string, stderr io.Writer) (int, error) {
-	bin := os.Getenv("DSH_BIN")
-	if bin == "" {
-		var err error
-		if bin, err = exec.LookPath("dsh"); err != nil {
-			return 0, Usagef("tools2-run needs $DSH_BIN or dsh on PATH: %v", err)
-		}
+	bin, err := dshBin("tools2-run")
+	if err != nil {
+		return 0, err
 	}
-	var env []string
+	var env subprocess.Env
 	for _, kv := range os.Environ() {
 		if k, _, _ := strings.Cut(kv, "="); !strings.HasPrefix(strings.ToUpper(k), "DSH_TOOL_") {
 			env = append(env, kv)
 		}
 	}
-	cmd := exec.CommandContext(ctx, bin, "tool", "call", "read", "--arg", "file_path="+file)
-	cmd.Env = append(env, "DSH_TOOL_ENDPOINT="+endpoint, "DSH_TOOL_TOKEN="+token)
-	cmd.Stdout, cmd.Stderr = stderr, stderr
-	err := cmd.Run()
-	var ee *exec.ExitError
-	switch {
-	case err == nil:
-		return 0, nil
-	case errors.As(err, &ee):
-		return ee.ExitCode(), nil
+	res, err := driverRun(ctx, subprocess.Spec{
+		Launch: driverLaunch("dsh tool call, reusing a script's ended call token"),
+		Argv:   []string{bin, "tool", "call", "read", "--arg", "file_path=" + file},
+		Env:    env.With("DSH_TOOL_ENDPOINT", endpoint).With("DSH_TOOL_TOKEN", token),
+		Stdout: stderr, Stderr: stderr,
+	})
+	if err != nil {
+		return 0, err
 	}
-	return 0, err
+	return res.ExitCode, nil
+}
+
+// The driver starts programs through the starter (internal/world/subprocess,
+// DH-D-EXEC-1) like every other harness package: its own serve, the dsh calls a
+// scenario makes, the system tools it runs, and the fixture processes a script
+// leaves behind. Each is the driver's own trusted child (sandbox.Trusted), and
+// each gets the driver's whole environment, as an os/exec child did: the
+// scenario sets that environment up (DSH_BIN, a script's DSH_TOOL_ENDPOINT and
+// token, the proxy variables), so the harness filter of BuildEnv, which drops
+// every DSH_ name, does not apply to it.
+
+// hostEnv is the driver's whole environment, which its children inherit.
+func hostEnv() subprocess.Env { return subprocess.Env(os.Environ()) }
+
+// lookPath resolves name on the driver's PATH to an absolute path, as the starter
+// requires of Argv[0].
+func lookPath(name string) (string, error) { return subprocess.Lookup(name, hostEnv()) }
+
+// dshBin is the dsh a driver verb calls: $DSH_BIN, else dsh on PATH.
+func dshBin(verb string) (string, error) {
+	if bin := os.Getenv("DSH_BIN"); bin != "" {
+		return bin, nil
+	}
+	bin, err := lookPath("dsh")
+	if err != nil {
+		return "", Usagef("%s needs $DSH_BIN or dsh on PATH: %v", verb, err)
+	}
+	return bin, nil
+}
+
+// driverLaunch is the sandbox plan of a program the driver starts: its own
+// trusted child, for why.
+func driverLaunch(why string) sandbox.Launch { return sandbox.Trusted("scenario driver: " + why) }
+
+// driverRun runs spec, one of the driver's own commands, to completion: a nil
+// Env is the driver's whole environment, a nil stream is captured, and any exit
+// code is a result, not an error (subprocess.Run).
+func driverRun(ctx context.Context, spec subprocess.Spec) (subprocess.Result, error) {
+	if spec.Env == nil {
+		spec.Env = hostEnv()
+	}
+	return subprocess.Run(ctx, spec, subprocess.RunOptions{})
+}
+
+// combined is a finished run's standard output followed by its standard error.
+func combined(res subprocess.Result) []byte {
+	return append(append([]byte(nil), res.Stdout.Bytes...), res.Stderr.Bytes...)
 }
 
 // scriptServe starts `serve --home root --proc proc <flags>` and returns once
@@ -343,22 +386,25 @@ func scriptServe(root, proc string, flags []string, stderr io.Writer) (func() er
 	if err != nil {
 		return nil, err
 	}
-	serve := exec.Command(exe, append([]string{"serve", "--home", root, "--proc", proc}, flags...)...)
-	serve.Stdout, serve.Stderr = stderr, stderr
-	if err := serve.Start(); err != nil {
+	// The serve outlives this call, so its start context never ends; stop ends it.
+	serve, err := subprocess.Start(context.Background(), subprocess.Spec{
+		Argv:   append([]string{exe, "serve", "--home", root, "--proc", proc}, flags...),
+		Env:    hostEnv(),
+		Stdout: stderr, Stderr: stderr,
+		Launch: driverLaunch("its own serve of a scenario home"),
+	})
+	if err != nil {
 		return nil, err
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- serve.Wait() }()
 	stop := func() error {
 		if _, kerr := Kill(root, proc); kerr != nil {
-			_ = serve.Process.Kill()
+			_ = serve.Kill()
 		}
 		select {
-		case <-exited:
+		case <-serve.Exited():
 			return nil
 		case <-time.After(30 * time.Second):
-			_ = serve.Process.Kill()
+			_ = serve.Kill()
 			return fmt.Errorf("the %s serve did not stop within 30s", proc)
 		}
 	}
@@ -367,8 +413,8 @@ func scriptServe(root, proc string, flags []string, stderr io.Writer) (func() er
 			return stop, nil
 		}
 		select {
-		case werr := <-exited:
-			return nil, fmt.Errorf("the %s serve exited before it came up: %v", proc, werr)
+		case <-serve.Exited():
+			return nil, fmt.Errorf("the %s serve exited before it came up: %v", proc, serve.Wait())
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
