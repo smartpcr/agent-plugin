@@ -15,13 +15,20 @@ which is not merged.
 
 DH-S-43 is **not** `built`, and `test/harness/acceptance-index.yaml` keeps it `open`. It is still missing:
 - the guarded run of the four batch drivers. They are bound (`internal/testkit/scenarios/ui_settings_batch_scenario_test.go`:
-  `//dsh:scenario DH-E-UISET-1`, `DH-E-STORAGE-5`, `DH-E-UISET-3`, `DH-E-UISET-4`) and pass locally on Windows
-  with Chrome. Substitutions, each an open question: DH-E-UISET-1 edits the live `permission.presets`
-  `config.defaultPreset` and DH-E-STORAGE-5 edits the live `personaPrefix`, because tool parallelism and
-  `maxInlineTokens` are not live in the tree. DH-E-UISET-3 names its route by a hand edit of `host.conversation`
+  `//dsh:scenario DH-E-UISET-1`, `DH-E-STORAGE-5`, `DH-E-UISET-3`, `DH-E-UISET-4`); they are implemented
+  but not yet run in the guarded venue. UISET-1, STORAGE-5 and UISET-3 pass locally on Windows with Chrome,
+  and UISET-1 and STORAGE-5 also on WSL Ubuntu 24.04. Substitutions, each an open question, because tool parallelism and `maxInlineTokens` are not live in
+  the tree: DH-E-UISET-1 and DH-E-STORAGE-5 share one course (`uisetLive`). Both save the live `tools.prompt`
+  `config.personaSuffix` (steps (1) and (2)), and step (5) fixes a broken file and checks it again. Step (3)'s refused value is a
+  `permission.presets` `config.defaultPreset` that no preset table holds (422). STORAGE-5 also refuses a save of
+  `config.personaPrefix`, which its launch layer sets (409, the overlay). DH-E-UISET-3 names its route by a hand edit of `host.conversation`
   after the add, because a launch layer naming the route makes the add refuse the id
-  (`storage/settings/providers.go` `routeTaken`). DH-E-UISET-4's process and tool steps run only where an
-  unenforced start is accepted (Linux); on Windows they check the page alone;
+  (`storage/settings/providers.go` `routeTaken`). DH-E-UISET-4 runs on Linux only (`Needs.OS`), because its
+  process, tool and restart steps need a plugin that starts, and Windows refuses an unenforced start; on
+  Windows it records `skipped` (a failure when required), never `passed`. Batch 43.9 runs on the WSL and the
+  Windows lane; `OnlyOn` binds DH-E-UISET-4 to the WSL lane, so the Windows lane neither starts nor requires
+  it and names it in its log (`TestBatchOfDHS43`, `TestGuardedBatch439RequiresUISET4OnWSLOnly`). The full
+  UISET-4 course has not run anywhere: it needs a signed-in route on Linux;
 - on Windows the browser add flow cannot accept an unenforced start (DH-E-EXT-1 (4)), so an added plugin does
   not run there (the process scenario asserts exactly that);
 - the guarded run itself. By the operator's decision, the operator runs it on a machine with pinned Chrome
@@ -39,7 +46,7 @@ H-16 and H-17 stay open: account linking and connectors have no control and no r
 | 43.6 | `internal/ui/settings/connections.go`: MCP server health and each web provider's availability with its reason; the owner picks the search and fetch provider (or automatic) among the registered ones through route `web.provider` (`PUT /settings/connections`), which writes `web.service`'s live `searchProvider`/`fetchProvider` at the page's revision; the registry takes the change in place (`Reconfigure`). No account-linking or connector control or route (`settings-routes.golden`) | built |
 | 43.7 | `internal/ui/settings/permissions.go`: section Permissions. The new-session preset is the live setting `permission.presets` `config.defaultPreset` (now `dsh:"live"`), edited through route `permission.default` (`PUT /settings/permissions`, the owner's, through the settings form with its revision), which redraws only the default card at the new revision so the next save from the same page succeeds and session drafts stay; it offers every preset but `auto`; the config check still refuses `auto`, `custom` and unknown names. Each running session has a switch over every preset (route `permission.set`, `POST /settings/permissions/{sid}`, the owner's, attributed to channel `ui`), which ends that session's grants and leaves the default. Every browser write of a setting (this route, `web.provider` and the generic `/api/settings/{layer}`) is audited as one warning line: who, channel, entry, path, before, after (a secret as `(secret)`) and outcome (`storage/settings/audit.go`). A session whose preset cannot be read stays listed with the error. Shipped presets show catalogue text in both languages; an operator preset shows its own text verbatim | built |
 | 43.8 | `internal/ui/settings/skills.go`: section Skills. For each running session, the skills its folder resolves to through `context/skill`, each with class and provider; then shadowed (by which class), disabled and refused definitions; then each source's state | built (read-only; a per-skill switch is open) |
-| 43.9 | batch `43.9` in `tools/harness-gate/guarded/batch.go` (`TestBatchOfDHS43`), Windows lane, "scratch homes, pinned Chrome and a signed-in route" | built: drivers `TestLiveSettingFromTwoBrowsers` (UISET-1, two browsers and a second process on one home), `TestSettingsEditChangesARunningHost` (STORAGE-5), `TestProviderKeyNeverLeavesTheStore` (UISET-3), `TestPluginManagedFromTheSettingsPage` (UISET-4; inputs `DSH_SCENARIO_UISET4_LAYER`, `_ROUTE`, `_MODEL`, `_HOST`); the process proof is `//dsh:scenario-form DH-E-UISET-4`. The guarded run is the operator's |
+| 43.9 | batch `43.9` in `tools/harness-gate/guarded/batch.go` (`TestBatchOfDHS43`), WSL and Windows lanes, DH-E-UISET-4 on the WSL lane only (`OnlyOn`), "scratch homes, pinned Chrome and a signed-in route" | built: drivers `TestLiveSettingFromTwoBrowsers` (UISET-1, two browsers and a second process on one home; the host is a `testhook` build whose probe components report their start counts, and the count must not move across any edit), `TestSettingsEditChangesARunningHost` (STORAGE-5), `TestProviderKeyNeverLeavesTheStore` (UISET-3), `TestPluginManagedFromTheSettingsPage` (UISET-4, Linux only; inputs `DSH_SCENARIO_UISET4_LAYER`, `_ROUTE`, `_MODEL`, `_HOST`; one finished and one denied tool card; the review form and its ticks survive a streamed exit; the new digest runs as a new process); the process proof is `//dsh:scenario-form DH-E-UISET-4`. The guarded run is the operator's |
 
 ## Checks run
 
@@ -56,12 +63,17 @@ H-16 and H-17 stay open: account linking and connectors have no control and no r
 | Settings writes audited (generic route), secrets never named | `go -C src/harness test ./internal/host/routes/settings/ -run 'Audit'` | passed |
 | Race run of this iteration's packages | `go -C src/harness test -race ./internal/ui/settings/ ./internal/ui/msg/ ./internal/connect/web/ ./internal/host/routes/settings/ ./internal/storage/settings/` | passed |
 | Built `dsh web` plus stub plugin: inspect runs nothing, the add runs only the approved copy (Linux) or nothing (Windows, no accepted unenforced start), remove stops it and leaves the directory byte-identical | `DSH_BIN=<built dsh> go -C src/harness test -tags scenario ./internal/testkit/scenarios/ -run TestSettingsPluginAddRunsOnlyTheApprovedCopy` | passed on Windows 11 and on WSL Ubuntu 24.04 |
-| The four batch drivers, the process proof and the keychain provider scenario, built `dsh`, local Chrome; UISET-4 with placeholder inputs (a `[]` layer, route and model `none`, host `none.invalid`) | `go -C src/harness build -o <tmp>/dsh.exe ./cmd/dsh`; `DSH_BIN=<tmp>/dsh.exe go -C src/harness test -tags scenario ./internal/testkit/scenarios/ -run '^(TestLiveSettingFromTwoBrowsers\|TestSettingsEditChangesARunningHost\|TestProviderKeyNeverLeavesTheStore\|TestPluginManagedFromTheSettingsPage\|TestSettingsPluginAddRunsOnlyTheApprovedCopy\|TestSettingsProviderKeyThroughTheKeychain)$' -v` | passed on Windows 11 (`ok … 191.232s`); reports DH-E-UISET-1, DH-E-STORAGE-5, DH-E-UISET-3, DH-E-UISET-4 and DH-S-43-plugin-add `passed` |
+| Current: the four batch drivers, the open-review and process proofs and the keychain provider scenario, built `dsh`, local Chrome | `go -C src/harness build -o <tmp>/dsh.exe ./cmd/dsh`; `DSH_BIN=<tmp>/dsh.exe go -C src/harness test -tags scenario ./internal/testkit/scenarios/ -run '^(TestLiveSettingFromTwoBrowsers\|TestSettingsEditChangesARunningHost\|TestProviderKeyNeverLeavesTheStore\|TestPluginManagedFromTheSettingsPage\|TestPluginReviewKeepsItsTicks\|TestSettingsPluginAddRunsOnlyTheApprovedCopy\|TestSettingsProviderKeyThroughTheKeychain)$' -v` | Windows 11 (`ok … 119.527s`): UISET-1, STORAGE-5, UISET-3, `TestPluginReviewKeepsItsTicks`, DH-S-43-plugin-add and the keychain scenario passed; DH-E-UISET-4 `skipped` (Linux only). WSL Ubuntu 24.04 (`ok … 28.097s`, selector `^(TestLiveSettingFromTwoBrowsers\|TestSettingsEditChangesARunningHost\|TestPluginReviewKeepsItsTicks\|TestSettingsPluginAddRunsOnlyTheApprovedCopy)$`): all four passed |
+| Historical, partial: an earlier iteration's DH-E-UISET-4 run on Windows, before the driver became Linux-only, with placeholder inputs (a `[]` layer, route and model `none`, host `none.invalid`) | the same build, `-run '^TestPluginManagedFromTheSettingsPage$'` | passed then (`ok … 191.232s`), but it covered only the page steps; it is not a result of the current driver, which records `skipped` on Windows |
+| An open review keeps its report, digest and ticks while the stream redraws the rows under it (crash on Linux, restart status on Windows); the approval then applies | `DSH_BIN=<built dsh> go -C src/harness test -tags scenario ./internal/testkit/scenarios/ -run '^TestPluginReviewKeepsItsTicks$'` | passed on Windows 11 and on WSL Ubuntu 24.04 (row DH-S-43-plugin-review) |
+| UISET-1 and STORAGE-5 with probe start counts unchanged across every edit (`testhook` build) | `DSH_BIN=<built dsh> go -C src/harness test -tags scenario ./internal/testkit/scenarios/ -run '^(TestLiveSettingFromTwoBrowsers\|TestSettingsEditChangesARunningHost)$'` | passed on Windows 11 and on WSL Ubuntu 24.04 (Linux: `DSH_BROWSER` Chrome 158, `GOFLAGS=-buildvcs=false`) |
+| DH-E-UISET-4 on Windows | `go -C src/harness test -tags scenario ./internal/testkit/scenarios/ -run '^TestPluginManagedFromTheSettingsPage$'` | `skipped` ("runs on linux, not windows") |
 | Plugin rows redraw out of band on the open page (found by the UISET-4 driver: the stream frame had no `hx-swap-oob`, so htmx dropped it) | `go -C src/harness test -race ./internal/ui/settings/ -run 'Plugin\|Live\|Source'` | passed |
 | A provider row shows the key's mask alone, never its last characters (the keychain scenario forbids them in any answer) | `go -C src/harness test ./internal/ui/settings/ -run Provider` | passed |
 | Build and scenario vet | `go -C src/harness build ./...`; `go -C src/harness vet -tags scenario ./internal/testkit/scenarios/` | passed |
 | Scenario index: this stage's files name what they author | `GOWORK=off go -C tools/harness-gate test . -run TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` | fails on 17 files outside this stage (also on `origin/main`); none of this stage's files is listed |
 | Batch registration | `GOWORK=off go -C tools/harness-gate test ./guarded/ -run '^TestBatchOfDHS4'` | passed |
+| Batch 43.9 on both lanes, DH-E-UISET-4 on the WSL lane only: `OnlyOn` checked by `Select`; the Windows lane's require list and plan leave UISET-4 out and name it | `GOWORK=off go -C tools/harness-gate test ./guarded/ -run '^TestBatchOfDHS43$'`; `GOWORK=off go -C tools/harness-gate test . -run '^TestGuardedBatch439RequiresUISET4OnWSLOnly$'` | passed |
 
 Failures that also occur on HEAD (checked on a `git archive HEAD` export), so they say nothing about this stage:
 `boot` `TestFiveProfilesRunAsProcessesAndExitCleanly/sdk`, `boot/builtin` `TestReleaseStorage6Seed`, `boot/catalog`
@@ -74,8 +86,9 @@ Failures that also occur on HEAD (checked on a `git archive HEAD` export), so th
 
 | Scenario | Venue | Result |
 | --- | --- | --- |
-| DH-E-UISET-1 (a live setting from two browsers and a second process) | operator, pinned Chrome | driver bound; passed locally (Windows, Chrome); guarded run pending |
-| DH-E-STORAGE-5 | operator, pinned Chrome | driver bound; passed locally (Windows, Chrome); guarded run pending |
-| DH-E-UISET-4 (plugin add, approve, change) | operator, pinned Chrome, signed-in route | driver bound; Windows page path passed locally with placeholder inputs; signed-in route and Linux process steps not run |
+| DH-E-UISET-1 (a live setting from two browsers and a second process) | operator, pinned Chrome | driver bound; passed locally (Windows and WSL, Chrome) with probe start counts; guarded run pending |
+| DH-E-STORAGE-5 | operator, pinned Chrome | driver bound; passed locally (Windows and WSL, Chrome) with probe start counts; guarded run pending |
+| DH-E-UISET-4 (plugin add, approve, change) | operator, batch 43.9's WSL lane only (`OnlyOn`), pinned Chrome, signed-in route | driver bound, Linux only; not run (needs a signed-in route on Linux); records `skipped` on Windows |
+| DH-S-43-plugin-review (open review survives the rows' stream) | scenario build, both lanes | passed |
 | DH-S-43-plugin-add (process proof of the add flow) | scenario build, both lanes | passed |
 | DH-E-UISET-3 | operator, pinned Chrome | driver bound; passed locally (Windows, Chrome); guarded run pending |

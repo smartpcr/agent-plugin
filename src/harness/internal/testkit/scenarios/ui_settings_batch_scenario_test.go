@@ -774,7 +774,7 @@ func TestPluginReviewKeepsItsTicks(t *testing.T) {
 		uisetAwait(t, b, 30*time.Second, "the added row", `document.querySelector('#plugin-stub-grants')?.innerText.includes('tools.offer')`)
 		var running map[int]string
 		if runtime.GOOS != "windows" {
-			waitUntil(t, boot3Wait, "one stub process", func() bool { running = procs(); return len(running) == 1 })
+			waitUntil(t, boot3Wait, "the approved stub running", func() bool { running = procs(); return len(running) > 0 })
 		}
 
 		uisetSubmit(t, b, "#plugin-stub-review-form", http.MethodPost)

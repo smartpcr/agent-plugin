@@ -489,6 +489,13 @@ func TestSourceChangeAndStatusReachTheOpenPage(t *testing.T) {
 		t.Helper()
 		select {
 		case h := <-w.drawn:
+			// The rows alone: an open inspection, its digest and the owner's
+			// ticks live outside them and must survive every frame.
+			for _, kept := range []string{`id="plugin-report"`, `id="plugin-capabilities"`, `id="plugin-add-form"`, `name="grant"`, `name="digest"`} {
+				if strings.Contains(h, kept) {
+					t.Fatalf("%s: the frame redraws %s, which an open review owns:\n%s", step, kept, h)
+				}
+			}
 			return h
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s: the open section was not redrawn", step)
