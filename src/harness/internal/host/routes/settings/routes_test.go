@@ -3,6 +3,7 @@ package settings_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -262,5 +263,51 @@ func TestGuestIsRefused(t *testing.T) {
 	}
 	if status, _ := e.do(t, http.MethodPut, "/api/credentials/deepseek/api-key", secret.RevisionAbsent, url.Values{"value": {"x"}}); status != http.StatusForbidden {
 		t.Fatalf("guest PUT = %d, want 403", status)
+	}
+}
+
+// Every write through the settings route is audited with who made it, the
+// field, its value before and after and the outcome, applied or refused; a
+// guest's refused request never reaches the form and records nothing.
+func TestSettingsWritesAreAudited(t *testing.T) {
+	f := newForm(t)
+	var audit []string
+	rec := func(format string, args ...any) { audit = append(audit, fmt.Sprintf(format, args...)) }
+	e := newEnv(t, settings.Deps{Form: func() (*form.Service, bool) { return f, true }, Audit: rec}, owner)
+	_, body := e.do(t, http.MethodGet, "/api/settings/user", "", nil)
+	read := decode(t, body).Version
+	put := func(v string) {
+		e.do(t, http.MethodPut, "/api/settings/user", read, url.Values{"id": {"probe"}, "path": {"config.level"}, "value": {`"` + v + `"`}})
+	}
+	put("debug")
+	put("warn")
+	if len(audit) != 2 {
+		t.Fatalf("audit = %q, want two records", audit)
+	}
+	who := "audit: settings: " + owner.Principal().Kind
+	if id := owner.Principal().ID; id != "" {
+		who += ":" + id
+	}
+	who += " via web set probe config.level from "
+	if !strings.HasPrefix(audit[0], who) || !strings.HasSuffix(audit[0], `to "debug": applied`) {
+		t.Errorf("first record = %q", audit[0])
+	}
+	if !strings.HasPrefix(audit[1], who+`"debug" to "warn": stale`) {
+		t.Errorf("second record = %q", audit[1])
+	}
+
+	audit = nil
+	g := newEnv(t, settings.Deps{Form: func() (*form.Service, bool) { return f, true }, Audit: rec}, guest)
+	g.do(t, http.MethodPut, "/api/settings/user", read, url.Values{"id": {"probe"}, "path": {"config.level"}, "value": {`"x"`}})
+	if len(audit) != 0 {
+		t.Errorf("a refused guest write was audited as an edit: %q", audit)
+	}
+}
+
+// A secret field's values never reach the audit record.
+func TestAuditNeverNamesASecret(t *testing.T) {
+	line := form.Edit{By: "owner", Channel: "web", ID: "p", Path: "config.key", Before: []byte(`"old-sk"`), After: []byte(`"new-sk"`), Secret: true, Result: form.Result{Status: form.Applied}}.Audit()
+	if strings.Contains(line, "sk") || !strings.Contains(line, "(secret)") {
+		t.Errorf("audit = %q", line)
 	}
 }

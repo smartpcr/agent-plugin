@@ -2,6 +2,7 @@ package settings_test
 
 import (
 	"context"
+	"html"
 	"net/http"
 	"net/url"
 	"os"
@@ -235,9 +236,11 @@ func TestPluginsSectionWithoutAManager(t *testing.T) {
 func (e *pluginEnv) added(t *testing.T, fields url.Values) string {
 	t.Helper()
 	_, h := e.post(settings.PluginInspectPath, url.Values{"dir": {e.src}})
-	fields.Set("dir", e.src)
-	fields.Set("digest", digestRE.FindStringSubmatch(h)[1])
-	code, h := e.post(settings.PluginsPath, fields)
+	action, sent := renderedForm(t, h, "plugin-add-form")
+	for k, v := range fields {
+		sent[k] = v
+	}
+	code, h := e.post(action, sent)
 	if code != http.StatusOK || !strings.Contains(h, `data-outcome="added"`) {
 		t.Fatalf("add = %d:\n%s", code, h)
 	}
@@ -268,7 +271,13 @@ func TestInstalledPluginIsReapprovedRestartedAndRemoved(t *testing.T) {
 		t.Fatalf("re-approval inspection = %d:\n%s", code, h)
 	}
 	digest := digestRE.FindStringSubmatch(h)[1]
-	code, h = e.post("/plugins/hello/grant", url.Values{"digest": {digest}, "grant": {"tools.call"}})
+	// Submit exactly what the rendered re-approval form carries, as the browser does.
+	action, sent := renderedForm(t, h, "plugin-add-form")
+	if action != "/plugins/hello/grant" || sent.Has("dir") {
+		t.Fatalf("the re-approval form posts %v to %s, want no dir and /plugins/hello/grant", sent, action)
+	}
+	sent.Set("grant", "tools.call")
+	code, h = e.post(action, sent)
 	if code != http.StatusOK || !strings.Contains(h, `data-outcome="approved"`) || !strings.Contains(h, `<code>tools.call (read_file)</code>`) {
 		t.Fatalf("re-approval = %d:\n%s", code, h)
 	}
@@ -377,4 +386,30 @@ func TestCredentialGrantNeedsItsReference(t *testing.T) {
 	if layer := e.layerText(t); !strings.Contains(layer, "secret://hello/api") || !strings.Contains(layer, "credential.use") {
 		t.Fatalf("the record carries no mapping:\n%s", layer)
 	}
+}
+
+var (
+	formRE   = regexp.MustCompile(`(?s)<form [^>]*>.*?</form>`)
+	actionRE = regexp.MustCompile(`hx-(?:post|put)="([^"]+)"`)
+	hiddenRE = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`)
+)
+
+// renderedForm is the action and hidden fields (the form token left to post)
+// of the form with id in h, as a browser would submit it with nothing ticked.
+func renderedForm(t *testing.T, h, id string) (string, url.Values) {
+	t.Helper()
+	for _, f := range formRE.FindAllString(h, -1) {
+		if !strings.Contains(f[:strings.IndexByte(f, '>')], `id="`+id+`"`) {
+			continue
+		}
+		fields := url.Values{}
+		for _, m := range hiddenRE.FindAllStringSubmatch(f, -1) {
+			if m[1] != web.TokenField {
+				fields.Add(m[1], html.UnescapeString(m[2]))
+			}
+		}
+		return html.UnescapeString(actionRE.FindStringSubmatch(f)[1]), fields
+	}
+	t.Fatalf("no form %s in:\n%s", id, h)
+	return "", nil
 }

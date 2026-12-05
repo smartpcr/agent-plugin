@@ -30,6 +30,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		Form:    lookup,
 		Secrets: func() (*secret.Store, bool) { return secret.Key.Lookup(ctx) },
 		Log:     ctx.Logger().Errorf,
+		Audit:   ctx.Logger().Warnf,
 		Changed: live.Changed,
 	})...); err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -205,6 +206,8 @@ func TestPermissionsSectionEqualsGolden(t *testing.T) {
 // one.
 func TestSessionSwitchLeavesTheDefaultAndEndsGrants(t *testing.T) {
 	e := newPermEnv(t)
+	var audit []string
+	e.deps.Audit = func(format string, args ...any) { audit = append(audit, fmt.Sprintf(format, args...)) }
 	owner := peer{access.OwnerPrincipal()}
 	srv := serveAs(t, owner, settings.PermissionRoutes(e.deps)...)
 	if cur := e.current(t); cur != permission.PresetWorkspaceWrite {
@@ -287,6 +290,32 @@ func TestSessionSwitchLeavesTheDefaultAndEndsGrants(t *testing.T) {
 	if def, _ := e.storedDefault(t); def != permission.PresetReadOnly {
 		t.Errorf("a stale save wrote %q", def)
 	}
+	// Every browser save of the default is audited: who, before, after, outcome.
+	who := "audit: settings: " + attributedName(owner) + " via ui set "
+	want := []string{
+		`config.defaultPreset from "workspace-write" to "danger-full-access": applied`,
+		`config.defaultPreset from "danger-full-access" to "read-only": applied`,
+		`config.defaultPreset from "read-only" to "auto": failed`,
+		`config.defaultPreset from "read-only" to "custom": failed`,
+		`config.defaultPreset from "read-only" to "nope": failed`,
+		`config.defaultPreset from "read-only" to "workspace-write": stale`,
+	}
+	if len(audit) != len(want) {
+		t.Fatalf("audit = %q, want %d records", audit, len(want))
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(audit[i], who) || !strings.HasSuffix(audit[i], w) {
+			t.Errorf("audit[%d] = %q, want %q ... %q", i, audit[i], who, w)
+		}
+	}
+}
+
+func attributedName(p peer) string {
+	pr := p.Principal()
+	if pr.ID != "" {
+		return pr.Kind + ":" + pr.ID
+	}
+	return pr.Kind
 }
 
 // failingCurrent is the permission service with one session's preset unreadable.

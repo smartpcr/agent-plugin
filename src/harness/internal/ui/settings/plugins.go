@@ -133,7 +133,7 @@ var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(vie
 		`<dt>{{t "settings.plugins.digest"}}</dt><dd><code id="plugin-report-digest">{{.Digest}}</code></dd><dt>{{t "settings.plugins.files"}}</dt><dd>{{.Files}} · {{.Bytes}} B</dd></dl>`+
 		`{{range .Problems}}<p class="settings-note" role="alert" data-problem>{{.}}</p>{{end}}`+
 		`{{if .OK}}<form class="settings-field" id="plugin-add-form" hx-post="{{if .For}}/plugins/{{.For}}/grant{{else}}/plugins{{end}}" hx-target="#{{$.ID}}" hx-swap="outerHTML"{{if .For}} data-plugin="{{.For}}"{{end}}>`+
-		`<input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="dir" value="{{.Dir}}"><input type="hidden" name="digest" value="{{.Digest}}">`+
+		`<input type="hidden" name="_token" value="{{$.Token}}">{{if not .For}}<input type="hidden" name="dir" value="{{.Dir}}">{{end}}<input type="hidden" name="digest" value="{{.Digest}}">`+
 		`<fieldset id="plugin-capabilities"><legend>{{t "settings.plugins.requests"}}</legend>`+
 		`{{range $i, $c := .Capabilities}}<label class="settings-capability"><input type="checkbox" id="plugin-cap-{{$i}}" name="grant" value="{{$c.Key}}"> <code>{{$c.Name}}</code>{{if $c.Detail}} <small>{{$c.Detail}}</small>{{end}}{{if $c.Reason}} {{$c.Reason}}{{end}}</label>`+
 		`{{if and $c.Credential (not $.Report.For)}}<label class="settings-field" for="plugin-ref-{{$i}}">{{t "settings.plugins.ref"}} <code>{{$c.Credential}}</code></label>`+

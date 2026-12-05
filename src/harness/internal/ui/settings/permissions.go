@@ -281,7 +281,12 @@ func (d Deps) setDefaultPermission(rq *web.Request) web.Response {
 		problem = rq.Env().T(msg.SettingsPermissionsDefaultRO)
 	} else {
 		value, _ := json.Marshal(strings.TrimSpace(v.Preset))
+		before, _ := desc.Field(id, path)
 		res := f.Apply(rq.Context(), v.Revision, id, path, value)
+		if d.Audit != nil {
+			by := attributed(rq)
+			d.Audit("%s", form.Edit{By: by.Principal, Channel: by.Channel, ID: id, Path: path, Before: before.Value, After: value, Result: res}.Audit())
+		}
 		switch res.Status {
 		case form.Applied:
 			outcome = "saved"

@@ -96,6 +96,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			}
 			return a.Path()
 		},
+		Audit: ctx.Logger().Warnf,
 	}
 	hub, err := stream.Key.Get(ctx)
 	if err != nil {

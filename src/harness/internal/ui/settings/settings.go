@@ -131,6 +131,9 @@ type Deps struct {
 	Skills func() (skill.Registry, bool)
 	// Folder is a session's working directory (session/workdir).
 	Folder func(context.Context, session.ID) (string, error)
+	// Audit records every browser edit of the default permission (who, the
+	// preset before and after, the outcome); nil records none.
+	Audit func(format string, args ...any)
 }
 
 type navItem struct {
