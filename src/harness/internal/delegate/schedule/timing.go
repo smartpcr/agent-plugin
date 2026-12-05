@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -139,18 +138,22 @@ type Note struct {
 const NoteHorizon = 366 * 24 * time.Hour
 
 // Notes explains the next clock change after now of the zone t's occurrences
-// are read in: the rule's own zone for daily, weekly and cron; view for
-// every, whose occurrences count elapsed time. A wall time in a spring gap is
-// skipped and one in an autumn overlap fires once; an every rule's local time
-// shifts. Notes is nil when the zone does not change within NoteHorizon, the
-// rule meets no wall time the change affects, or t is not a valid rule. It
+// are read in: the rule's own zone for daily, weekly, cron and rrule; view
+// for every, whose occurrences count elapsed time. A wall time in a spring gap
+// is skipped and one in an autumn overlap fires once; an every rule's local
+// time shifts. Notes is nil when the zone does not change within NoteHorizon,
+// the rule meets no wall time the change affects, or t is not a valid rule. It
 // reads no clock.
 func (t Timing) Notes(now time.Time, view *time.Location) []Note {
 	loc := view
 	switch t.Kind {
-	case KindDaily, KindWeekly, KindCron:
-		z, err := time.LoadLocation(t.Zone)
+	case KindDaily, KindWeekly, KindCron, KindRRule:
+		r, err := t.Rule()
 		if err != nil {
+			return nil
+		}
+		z, why := caltime.LoadZone(r.Zone())
+		if why != caltime.OK {
 			return nil
 		}
 		loc = z
@@ -175,34 +178,53 @@ func (t Timing) Notes(now time.Time, view *time.Location) []Note {
 	if t.Kind == KindEvery {
 		return []Note{{Kind: NoteElapsed, At: at, Shift: shift}}
 	}
-	// The same rule on the clock before the change, which never changes: its
-	// occurrence inside the gap (or the overlap's first pass) is the wall time
-	// the change affects. Etc/GMT zones carry whole hours, signs inverted.
-	if before%3600 != 0 {
-		return nil
-	}
-	shadow := t
-	switch h := -before / 3600; {
-	case h > 0:
-		shadow.Zone = "Etc/GMT+" + strconv.Itoa(h)
-	case h < 0:
-		shadow.Zone = "Etc/GMT" + strconv.Itoa(h)
-	default:
-		shadow.Zone = "Etc/GMT"
-	}
-	r, err := shadow.Rule()
+	// The same rule read in UTC, which never changes, gives its wall times as
+	// UTC instants, whatever the zone's offsets (half hours included). The
+	// change's gap, or the overlap's first pass, is a span of wall time on the
+	// clock before it; the rule's wall time inside that span is the one the
+	// change affects.
+	shadow, err := t.inUTC()
 	if err != nil {
 		return nil
 	}
-	lo, hi, kind := end, end.Add(shift), NoteGap
+	w := end.In(time.FixedZone("", before))
+	wall := time.Date(w.Year(), w.Month(), w.Day(), w.Hour(), w.Minute(), w.Second(), w.Nanosecond(), time.UTC)
+	lo, hi, kind := wall, wall.Add(shift), NoteGap
 	if shift < 0 {
-		lo, hi, kind = end.Add(shift), end, NoteOverlap
+		lo, hi, kind = wall.Add(shift), wall, NoteOverlap
 	}
-	hit, ok := r.Next(lo.Add(-time.Nanosecond))
+	hit, ok := shadow.Next(lo.Add(-time.Nanosecond))
 	if !ok || !hit.Before(hi) {
 		return nil
 	}
-	return []Note{{Kind: kind, At: at, Clock: hit.In(time.FixedZone("", before)).Format("15:04"), Shift: shift}}
+	return []Note{{Kind: kind, At: at, Clock: hit.Format("15:04"), Shift: shift}}
+}
+
+// inUTC is t's wall-time rule with its zone replaced by UTC: the same wall
+// times, on a clock with no change. An rrule's DTSTART;TZID=zone:value
+// becomes DTSTART:valueZ.
+func (t Timing) inUTC() (recur.Rule, error) {
+	s := t
+	switch t.Kind {
+	case KindDaily, KindWeekly, KindCron:
+		s.Zone = "UTC"
+		return s.Rule()
+	case KindRRule:
+		lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(t.Expr, "\r\n", "\n")), "\n")
+		if len(lines) != 2 {
+			return nil, Errorf(CodeInvalid, "timing rrule: not two lines")
+		}
+		head, value, ok := strings.Cut(strings.TrimSpace(lines[0]), ":")
+		if !ok || !strings.HasPrefix(head, "DTSTART;TZID=") {
+			return nil, Errorf(CodeInvalid, "timing rrule: DTSTART names no zone")
+		}
+		r, rj := recur.Parse("DTSTART:"+strings.TrimSpace(value)+"Z\n"+lines[1], false)
+		if rj != nil {
+			return nil, rj
+		}
+		return r, nil
+	}
+	return nil, Errorf(CodeInvalid, "timing %s: not a wall-time rule", t.Kind)
 }
 
 // Rule is t as a recurrence rule of package recur. It is pure: the same

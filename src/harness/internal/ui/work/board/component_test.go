@@ -398,3 +398,35 @@ func TestBoardPollKeepsTheDraftUnlessTheModeFlips(t *testing.T) {
 		t.Fatalf("a poll across a mode flip does not bring the create form:\n%d %s", rec.Code, body)
 	}
 }
+
+// TestReassignDraftOutlivesOtherChanges is the owner select's draft: its id,
+// which a redraw keeps (hx-preserve), stays the same while only another task
+// changes, and changes once its own task does, so a stale choice is not kept.
+func TestReassignDraftOutlivesOtherChanges(t *testing.T) {
+	a := mount(t, tree{})
+	if rec := a.send(http.MethodPut, "/sessions/lead/team-mode", url.Values{"on": {"true"}}); rec.Code != http.StatusOK {
+		t.Fatalf("mode on: %d %s", rec.Code, rec.Body)
+	}
+	b, _ := a.deps.Board()
+	first, err := b.Create(t.Context(), "lead", team.Actor{Agent: "lead"}, team.New{Subject: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pick := regexp.MustCompile(`<select name="owner" id="(task-` + first.ID + `-owner-[^"]+)" hx-preserve="true"`)
+	before := pick.FindStringSubmatch(a.draw(t, "lead"))
+	if before == nil {
+		t.Fatalf("the owner select is not kept across redraws:\n%s", a.draw(t, "lead"))
+	}
+	if _, err := b.Create(t.Context(), "lead", team.Actor{Agent: "rev"}, team.New{Subject: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if now := pick.FindStringSubmatch(a.draw(t, "lead")); now == nil || now[1] != before[1] {
+		t.Fatalf("another task's change replaces the owner select: %q then %q", before[1], now)
+	}
+	if _, err := b.Update(t.Context(), "lead", team.Actor{Agent: "rev"}, team.Update{ID: first.ID, Op: team.OpClaim, ExpectedRevision: first.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if now := pick.FindStringSubmatch(a.draw(t, "lead")); now == nil || now[1] == before[1] {
+		t.Fatalf("its own task's change keeps the stale owner select %q: %q", before[1], now)
+	}
+}

@@ -373,6 +373,18 @@ func TestPreviewExplainsTheDraft(t *testing.T) {
 		!strings.Contains(body, "2026-11-01 07:00 EST (-05:00)") {
 		t.Errorf("an elapsed-time rule's preview:\n%s", body)
 	}
+	// An RRULE in a named zone, and a zone whose change is half an hour, are
+	// explained the same way.
+	r.now = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	rrule := url.Values{"title": {"t"}, "prompt": {"p"}, "kind": {"rrule"}, "expr": {"DTSTART;TZID=America/New_York:20260101T023000\nRRULE:FREQ=DAILY"}}
+	if body := r.send(http.MethodPost, "/schedules/preview", rrule).Body.String(); !strings.Contains(body, `data-note="gap">02:30 does not exist on 2026-03-08: that occurrence is skipped.`) {
+		t.Errorf("an RRULE's preview lacks its gap:\n%s", body)
+	}
+	r.now = time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	howe := url.Values{"title": {"t"}, "prompt": {"p"}, "kind": {"daily"}, "clock": {"02:15"}, "zone": {"Australia/Lord_Howe"}}
+	if body := r.send(http.MethodPost, "/schedules/preview", howe).Body.String(); !strings.Contains(body, `data-note="gap">02:15 does not exist on 2026-10-04: that occurrence is skipped.`) {
+		t.Errorf("a half-hour change's preview lacks its gap:\n%s", body)
+	}
 	r.now = time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC)
 	form.Set("expr", "61 * * * *")
 	if body := r.send(http.MethodPost, "/schedules/preview", form).Body.String(); !strings.Contains(body, `class="ws-field-error"`) || strings.Contains(body, "<time") {

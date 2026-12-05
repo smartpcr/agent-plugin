@@ -159,6 +159,17 @@ func (s Section) Others(c Card) []subagent.Member {
 	return slices.DeleteFunc(slices.Clone(s.Members), func(m subagent.Member) bool { return m.Session == c.Owner })
 }
 
+// Pick is the id of c's owner select. A redraw keeps the select the owner
+// is choosing in (hx-preserve) while the id is the same, so it names the
+// task's revision and the choices: a change to either draws a fresh one.
+func (s Section) Pick(c Card) string {
+	h := fnv.New64a()
+	for _, m := range s.Others(c) {
+		fmt.Fprintf(h, "%s\x00%s\x00", m.Session, m.Name)
+	}
+	return "task-" + c.ID + "-owner-" + strconv.Itoa(c.Revision) + "-" + strconv.FormatUint(h.Sum64(), 36)
+}
+
 // ops are the one-click operations of a card; reassign has its own form.
 func ops(c Card) []team.Op {
 	switch c.Status {
@@ -337,7 +348,7 @@ const section = `{{define "work/board/section"}}<section class="sp-section work-
 	`<button type="submit" class="k-button" data-size="sm" id="task-{{$c.ID}}-{{.}}"><span class="k-button-label">{{t (op .)}}</span></button></form>{{end}}` +
 	`{{with $.Others $c}}<form class="wb-op" hx-put="{{$.Task $c.ID}}" hx-target="#{{$.DOMID}}" data-route="board.update"><input type="hidden" name="_token" value="{{$.Token}}">` +
 	`<input type="hidden" name="op" value="reassign"><input type="hidden" name="revision" value="{{$c.Revision}}">` +
-	`<select name="owner" aria-label="{{t "work.board.op.reassign"}}">{{range .}}<option value="{{.Session}}">{{if .Name}}{{.Name}}{{else}}{{.Session}}{{end}}</option>{{end}}</select>` +
+	`<select name="owner" id="{{$.Pick $c}}" hx-preserve="true" aria-label="{{t "work.board.op.reassign"}}">{{range .}}<option value="{{.Session}}">{{if .Name}}{{.Name}}{{else}}{{.Session}}{{end}}</option>{{end}}</select>` +
 	`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "work.board.op.reassign"}}</span></button></form>{{end}}` +
 	`</li>{{end}}</ul>{{end}}{{end}}</div>{{if .Flip}}{{template "work/board/create" .}}{{end}}{{end}}`
 

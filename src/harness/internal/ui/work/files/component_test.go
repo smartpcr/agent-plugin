@@ -2,11 +2,16 @@ package files_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +30,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 )
 
 const origin = "http://dsh.test"
@@ -52,6 +59,8 @@ type app struct {
 	blobs  *blob.Store
 	att    *attachments.Store
 	who    access.Principal
+	// root holds the presented files' sources.
+	root string
 }
 
 const patch = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-x\n+token=hunter2\n" +
@@ -85,6 +94,9 @@ func mount(t *testing.T) *app {
 		Attachments: func() (*attachments.Store, bool) { return a.att, true },
 		Mask:        func(s string) string { return strings.ReplaceAll(s, "hunter2", "******") },
 	}
+	a.root = t.TempDir()
+	src := ops.New(c, local.New(), nil, ops.Options{})
+	a.deps.Source = func() (files.Source, bool) { return src, true }
 	a.routes = web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: resolver{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return peer{a.who}, true }})
 	reg := cordis.New()
@@ -131,9 +143,21 @@ func (a *app) presented(t *testing.T, name, body string) event.Seq {
 	if err != nil {
 		t.Fatal(err)
 	}
+	path := a.source(t, name, body)
+	sum := sha256.Sum256([]byte(body))
 	d, err := present.Type.Draft(present.Payload{CallID: "call-1", Files: []present.File{
-		{Path: "out/" + name, SHA256: strings.Repeat("0", 64), Size: int64(len(body)), Copy: fr.Ref.String(), Name: fr.Name}}})
+		{Path: path, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body)), Copy: fr.Ref.String(), Name: fr.Name}}})
 	return a.append(t, d, err)
+}
+
+// source writes the presented file name's source and answers its path.
+func (a *app) source(t *testing.T, name, body string) string {
+	t.Helper()
+	path := filepath.Join(a.root, name)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func (a *app) get(path string) *httptest.ResponseRecorder {
@@ -352,4 +376,66 @@ func TestEarlierFilesStayReachable(t *testing.T) {
 	if seen["first.txt"] != 1 {
 		t.Errorf("the first presentation shown %d times (%v)", seen["first.txt"], seen)
 	}
+}
+
+// TestPresentedFileComparesItsSource is a presented file edited, deleted and
+// replaced outside the session: the card says which at the next poll, the
+// plain download serves the file as it is now, and the kept copy stays the
+// presented bytes.
+func TestPresentedFileComparesItsSource(t *testing.T) {
+	a := mount(t)
+	ps := a.presented(t, "report.txt", "v1\n")
+	path := filepath.Join(a.root, "report.txt")
+	card := regexp.MustCompile(`<li class="wf-card"[^>]*data-origin="([^"]*)"[^>]*>(.*?)</li>`)
+	since := regexp.MustCompile(`hx-get="(/sessions/s1/files\?since=[^"]+)"`)
+	cur := fmt.Sprintf("/sessions/s1/files/presented/%d/0/download", ps)
+	look := func(want string, links ...string) string {
+		t.Helper()
+		page := a.draw(t)
+		m := card.FindStringSubmatch(page)
+		if m == nil || m[1] != want {
+			t.Fatalf("card origin = %v, want %q:\n%s", m, want, page)
+		}
+		for _, l := range []string{"wf-download", "wf-copy", "wf-source"} {
+			if strings.Contains(m[2], `class="`+l+`"`) != slices.Contains(links, l) {
+				t.Fatalf("%s card: %s shown = %v, want %v:\n%s", want, l, !slices.Contains(links, l), slices.Contains(links, l), m[2])
+			}
+		}
+		return html.UnescapeString(since.FindStringSubmatch(page)[1])
+	}
+	body := func(p string, code int, want string) {
+		t.Helper()
+		rec := a.get(p)
+		if rec.Code != code || (code == http.StatusOK && rec.Body.String() != want) {
+			t.Fatalf("%s = %d %q, want %d %q", p, rec.Code, rec.Body, code, want)
+		}
+	}
+	poll := look("same", "wf-download")
+	body(cur, http.StatusOK, "v1\n")
+	if rec := a.get(poll); rec.Code != http.StatusNoContent {
+		t.Fatalf("an unchanged poll = %d", rec.Code)
+	}
+	if err := os.WriteFile(path, []byte("v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := a.get(poll); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-origin="changed"`) {
+		t.Fatalf("the poll after an edit = %d:\n%s", rec.Code, rec.Body)
+	}
+	if page := a.draw(t); !strings.Contains(page, "Changed since presented") {
+		t.Fatalf("no changed note:\n%s", page)
+	}
+	look("changed", "wf-download", "wf-copy", "wf-source")
+	body(cur, http.StatusOK, "v2\n")
+	body(cur+"?copy=1", http.StatusOK, "v1\n")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	look("missing", "wf-copy", "wf-source")
+	body(cur, http.StatusNotFound, "")
+	body(cur+"?copy=1", http.StatusOK, "v1\n")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	look("not-file", "wf-copy", "wf-source")
+	body(cur, http.StatusConflict, "")
 }

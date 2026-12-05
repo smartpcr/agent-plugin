@@ -197,6 +197,22 @@ func TestLaneBoardKeepsTheDraft(t *testing.T) {
 	if ok, err := scenario.Eval[bool](r.b, `(() => { const i = `+create+`?.querySelector('input[name=subject]'); return !!i && i.value === "`+draft+`" && document.activeElement === i; })()`); err != nil || !ok {
 		t.Fatalf("the background redraw lost the owner's draft (%v)", err)
 	}
+	// The reassignment draft: the owner chooses a new owner on one card (an
+	// option added here, as this tree has no other member to offer) and keeps
+	// focus on it while another task changes; the redraw keeps the very same
+	// select, with its choice and its focus.
+	pick := `document.querySelector('section.work-board .wb-card select[name=owner]')`
+	r.waitFor(t, "a card's owner select", `!!`+pick)
+	if _, err := scenario.Eval[bool](r.b, `(() => { const s = `+pick+`; s.add(new Option("chosen", "chosen")); s.value = "chosen"; s.dataset.draft = "kept"; s.focus(); return true; })()`); err != nil {
+		t.Fatalf("choose an owner: %v", err)
+	}
+	if code, err := scenario.Eval[int](r.b, `(async () => { const f = `+create+`; const b = new URLSearchParams({_token: f.querySelector('input[name=_token]').value, subject: 'second change', description: ''}); return (await fetch(f.getAttribute('hx-post'), {method: 'POST', body: b, headers: {'HX-Request': 'true'}, credentials: 'same-origin'})).status; })()`); err != nil || code >= 400 {
+		t.Fatalf("change the board again: %d %v", code, err)
+	}
+	r.waitFor(t, "the poll's redrawn cards", `[...document.querySelectorAll('section.work-board .wb-card .wb-subject')].some(s => s.textContent === 'second change')`)
+	if ok, err := scenario.Eval[bool](r.b, `(() => { const s = document.querySelector('section.work-board .wb-card select[data-draft=kept]'); return !!s && s.value === "chosen" && document.activeElement === s && !!s.closest('form.wb-op'); })()`); err != nil || !ok {
+		t.Fatalf("the background redraw lost the owner's reassignment choice (%v)", err)
+	}
 	r.kept(t, "the board's poll")
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)

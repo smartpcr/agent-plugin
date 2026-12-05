@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -21,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -39,7 +41,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 )
 
 // Name is the component's catalogue name.
@@ -70,6 +74,119 @@ type Deps struct {
 	Attachments func() (*attachments.Store, bool)
 	// Mask hides the secret store's released values; nil leaves text alone.
 	Mask func(string) string
+	// Source reads a presented file's path now; without it a card offers only
+	// the kept copy.
+	Source func() (Source, bool)
+	// Sums, when set, keeps the digest of each source by its metadata, so a
+	// poll reads a file again only after it changed.
+	Sums *Sums
+}
+
+// Source is the filesystem seam as the views use it: a stat, and a read that
+// records no observation (ops.Service.Peek), since a person looking at a file
+// is not the model reading it.
+type Source interface {
+	Stat(ctx context.Context, c ops.Call, r fs.Ref) (fs.Info, error)
+	Peek(ctx context.Context, c ops.Call, r fs.Ref, limit int64) (io.ReadCloser, fs.Info, error)
+}
+
+// Sums is the digest of each source read, keyed by its target and metadata.
+type Sums struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+// maxSums bounds Sums; past it the map starts again.
+const maxSums = 512
+
+func (s *Sums) get(k string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.m[k]
+	return v, ok
+}
+
+func (s *Sums) put(k, v string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil || len(s.m) >= maxSums {
+		s.m = map[string]string{}
+	}
+	s.m[k] = v
+}
+
+// Origin is how a presented file's source compares with what was presented.
+type Origin string
+
+// The origins. OriginSame serves the current file; every other one offers
+// the kept copy.
+const (
+	OriginSame    Origin = "same"
+	OriginChanged Origin = "changed"
+	OriginMissing Origin = "missing"
+	OriginNotFile Origin = "not-file"
+	// OriginUnknown is a source that could not be read: no seam, or an error.
+	OriginUnknown Origin = "unknown"
+)
+
+// ref is the presented path as present resolved it: the final link unfollowed.
+func ref(f present.File) fs.Ref { return fs.Ref{Path: f.Path, NoFollowFinal: true} }
+
+// origin compares f's source now with its recorded digest. A stat decides a
+// missing file, a non-regular one and a size change; otherwise the content is
+// read, once per metadata token when Sums is set.
+func (d Deps) origin(ctx context.Context, sid session.ID, f present.File) Origin {
+	if d.Source == nil {
+		return OriginUnknown
+	}
+	src, ok := d.Source()
+	if !ok || src == nil {
+		return OriginUnknown
+	}
+	c := ops.Call{Session: sid}
+	in, err := src.Stat(ctx, c, ref(f))
+	switch {
+	case err != nil:
+		return OriginUnknown
+	case !in.Exists:
+		return OriginMissing
+	case in.Type != fs.TypeFile:
+		return OriginNotFile
+	case in.Size != f.Size:
+		return OriginChanged
+	}
+	key := string(in.Target.Key) + "\x00" + in.Version.Meta
+	sum, ok := d.Sums.get(key)
+	if !ok || in.Version.Meta == "" {
+		rc, got, err := src.Peek(ctx, c, ref(f), f.Size)
+		if err != nil {
+			if herr.Kind(err) == fs.CodeNotFound {
+				return OriginMissing
+			}
+			if herr.Kind(err) == fs.CodeNotRegularFile {
+				return OriginNotFile
+			}
+			return OriginUnknown
+		}
+		_ = rc.Close()
+		if !got.Version.HasDigest {
+			return OriginUnknown
+		}
+		sum = hex.EncodeToString(got.Version.Digest[:])
+		if got.Version.Meta == in.Version.Meta {
+			d.Sums.put(key, sum)
+		}
+	}
+	if sum != f.SHA256 {
+		return OriginChanged
+	}
+	return OriginSame
 }
 
 // Turn is one workspace/changes event: the turn's files and its patch.
@@ -85,6 +202,16 @@ func (t Turn) HasHunks() bool { _, ok := t.HunksRef(); return ok }
 type Presented struct {
 	Seq   event.Seq
 	Files []present.File
+	// Origins is each file's source now, in Files' order.
+	Origins []Origin
+}
+
+// Origin is file n's source now.
+func (p Presented) Origin(n int) Origin {
+	if n < len(p.Origins) {
+		return p.Origins[n]
+	}
+	return OriginUnknown
 }
 
 // Section is the Files section of the page's session, or, with Before set, a
@@ -126,8 +253,11 @@ func (s Section) Preview(seq event.Seq, n int) string {
 	return s.base() + "/presented/" + seqString(seq) + "/" + strconv.Itoa(n)
 }
 
-// Download is files.download of file n of the presentation at seq.
+// Download is files.download of the current file n of the presentation at seq.
 func (s Section) Download(seq event.Seq, n int) string { return s.Preview(seq, n) + "/download" }
+
+// Copy is files.download of the kept copy of file n of the presentation at seq.
+func (s Section) Copy(seq event.Seq, n int) string { return s.Download(seq, n) + "?copy=1" }
 
 func seqString(seq event.Seq) string { return strconv.FormatUint(uint64(seq), 10) }
 
@@ -213,6 +343,15 @@ func (d Deps) load(ctx context.Context, sid session.ID, before event.Seq) (Secti
 		s.Turns = s.Turns[:KeepTurns]
 		s.Presented = slices.DeleteFunc(s.Presented, func(p Presented) bool { return p.Seq < cut })
 		s.Earlier = cut
+	}
+	// The origins are in the version, so an edit outside the session redraws
+	// its card at the next poll.
+	for i := range s.Presented {
+		p := &s.Presented[i]
+		p.Origins = make([]Origin, len(p.Files))
+		for n, f := range p.Files {
+			p.Origins[n] = d.origin(ctx, sid, f)
+		}
 	}
 	h := fnv.New64a()
 	fmt.Fprintf(h, "%d|%+v|%+v", n, s.Turns, s.Presented)
@@ -329,6 +468,9 @@ func (f *pathFilter) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// originKeys label a card whose source differs; the same or unknown source has none.
+var originKeys = map[Origin]msg.Key{OriginChanged: msg.WorkFilesSourceChanged, OriginMissing: msg.WorkFilesSourceMissing, OriginNotFile: msg.WorkFilesSourceNotFile}
+
 var statusKeys = map[string]msg.Key{"A": msg.WorkFilesAdded, "M": msg.WorkFilesModified, "D": msg.WorkFilesDeleted, "T": msg.WorkFilesTypeChanged}
 
 const templates = `{{define "work/files/section"}}<section class="sp-section work-files" id="files-{{.Session}}" aria-label="{{t "work.files.title"}}"` +
@@ -345,9 +487,11 @@ const templates = `{{define "work/files/section"}}<section class="sp-section wor
 	`{{if not .Binary}} <span class="wf-lines">+{{.Added}} −{{.Deleted}}</span>{{end}}` +
 	`{{if and $t.HasHunks (not .Uncompared)}} <a class="wf-review-file" href="{{$.ReviewFile $t.Seq .Path}}" hx-get="{{$.ReviewFile $t.Seq .Path}}" hx-target="#files-view-{{$.Session}}" hx-swap="innerHTML">{{t "work.files.review"}}</a>{{end}}</li>{{end}}</ul></div>{{end}}` +
 	`{{if .Presented}}<h4 class="wf-presented-title">{{t "work.files.presented"}}</h4><ul class="wf-cards">{{range .Presented}}{{$p := .}}{{range $i, $f := .Files}}` +
-	`<li class="wf-card" id="files-card-{{$p.Seq}}-{{$i}}"><span class="wf-name">{{$f.Name}}</span> <code class="wf-path">{{$f.Path}}</code> <span class="wf-size">{{$f.Size}} B</span>` +
+	`{{$o := print ($p.Origin $i)}}<li class="wf-card" id="files-card-{{$p.Seq}}-{{$i}}" data-origin="{{$o}}"><span class="wf-name">{{$f.Name}}</span> <code class="wf-path">{{$f.Path}}</code> <span class="wf-size">{{$f.Size}} B</span>` +
 	` <a class="wf-preview" href="{{$.Preview $p.Seq $i}}" hx-get="{{$.Preview $p.Seq $i}}" hx-target="#files-view-{{$.Session}}" hx-swap="innerHTML">{{t "work.files.preview"}}</a>` +
-	` <a class="wf-download" href="{{$.Download $p.Seq $i}}" download="{{$f.Name}}">{{t "work.files.download"}}</a></li>{{end}}{{end}}</ul>{{end}}` +
+	`{{with origin $o}} <span class="wf-source" role="status">{{t .}}</span>{{end}}` +
+	`{{if or (eq $o "same") (eq $o "changed")}} <a class="wf-download" href="{{$.Download $p.Seq $i}}" download="{{$f.Name}}">{{t "work.files.download"}}</a>{{end}}` +
+	`{{if ne $o "same"}} <a class="wf-copy" href="{{$.Copy $p.Seq $i}}" download="{{$f.Name}}">{{t "work.files.kept-copy"}}</a>{{end}}</li>{{end}}{{end}}</ul>{{end}}` +
 	`{{if .Earlier}}<a class="wf-earlier" href="{{.EarlierLink}}" hx-get="{{.EarlierLink}}" hx-target="#files-view-{{.Session}}" hx-swap="innerHTML">{{t "work.files.earlier"}}</a>{{end}}{{end}}` +
 	`{{define "work/files/text"}}<div class="wf-text">{{with .Title}}<p class="wf-text-title"><code>{{.}}</code></p>{{end}}` +
 	`{{if .Binary}}<p class="wf-binary">{{t "work.files.no-preview"}}{{with .Link}} <a href="{{.}}">{{t "work.files.download"}}</a>{{end}}</p>` +
@@ -361,7 +505,8 @@ var (
 			}
 			return msg.WorkFilesModified
 		},
-		"show": func() int64 { return ShowBytes },
+		"show":   func() int64 { return ShowBytes },
+		"origin": func(o string) msg.Key { return originKeys[Origin(o)] },
 	}).Parse(templates))
 	sectionView = ui.Register[Section]("work/files/section", set)
 	earlierView = ui.Register[Section]("work/files/earlier", set)
@@ -547,7 +692,7 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 					return fail(rq, log, err)
 				}
 				t.Title = f.Path
-				t.Link = Section{Session: r.sid}.Download(r.seq, mustAtoi(rq.Param("n")))
+				t.Link = Section{Session: r.sid}.Copy(r.seq, mustAtoi(rq.Param("n")))
 				return web.View(textView, t)
 			}},
 		{Name: "files.download", Method: http.MethodGet, Pattern: "/sessions/{sid}/files/presented/{seq}/{n}/download", Kind: web.Download, Access: card,
@@ -556,16 +701,48 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 				if refused != nil {
 					return refused
 				}
-				_, body, bad := file(rq, r)
+				f, body, bad := file(rq, r)
 				if bad != nil {
 					return bad
 				}
-				return web.Bytes("application/octet-stream", body, web.CacheControl("no-store"))
+				if u := rq.URL(); u.Query().Get("copy") != "" {
+					return web.Bytes("application/octet-stream", body, web.CacheControl("no-store"))
+				}
+				_ = body.Close()
+				return d.current(rq, r.sid, f, log)
 			}},
 	}
 }
 
 func mustAtoi(s string) int { n, _ := strconv.Atoi(s); return n }
+
+// current is the download of f's source as it is now: one bounded read through
+// the seam, of a regular file only. A missing, non-regular or oversized source
+// is refused, pointing at the kept copy.
+func (d Deps) current(rq *web.Request, sid session.ID, f present.File, log func(string, ...any)) web.Response {
+	var src Source
+	if d.Source != nil {
+		src, _ = d.Source()
+	}
+	if src == nil {
+		return &web.Problem{Status: http.StatusServiceUnavailable, Detail: "the filesystem is not running; download the kept copy", RetryAfter: 1}
+	}
+	limit := attachments.DefaultConfig.MaxFileBytes
+	rc, in, err := src.Peek(rq.Context(), ops.Call{Session: sid}, ref(f), limit)
+	switch {
+	case herr.Kind(err) == fs.CodeNotFound:
+		return &web.Problem{Status: http.StatusNotFound, Detail: "the source is missing; download the kept copy"}
+	case herr.Kind(err) == fs.CodeNotRegularFile:
+		return &web.Problem{Status: http.StatusConflict, Detail: "the source is no longer a regular file; download the kept copy"}
+	case err != nil:
+		return fail(rq, log, err)
+	}
+	if in.Type != fs.TypeFile || in.Size > limit {
+		_ = rc.Close()
+		return &web.Problem{Status: http.StatusConflict, Detail: "the source cannot be served; download the kept copy"}
+	}
+	return web.Bytes("application/octet-stream", rc, web.CacheControl("no-store"))
+}
 
 // Component is ui.files: the Files section of the session panel and its
 // review, preview and download routes.
@@ -579,6 +756,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return nil, false
 		},
 		Attachments: func() (*attachments.Store, bool) { return attachments.Key.Lookup(ctx) },
+		Source: func() (Source, bool) {
+			if o, ok := ops.Key.Lookup(ctx); ok && o != nil {
+				return o, true
+			}
+			return nil, false
+		},
+		Sums: &Sums{},
 		Mask: func(s string) string {
 			if st, ok := secret.Key.Lookup(ctx); ok && st != nil {
 				return st.MaskString(s)
