@@ -1,24 +1,20 @@
 package web
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/go/cordis"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
@@ -29,56 +25,12 @@ const benchSession = session.ID("bench-240")
 func seeded(t *testing.T) *query.Service {
 	t.Helper()
 	ctx := context.Background()
-	r := cordis.New()
-	r.Loggers().ClearExporters()
-	t.Cleanup(r.Dispose)
 	st, err := sqlite.OpenHome(ctx, temphome.New(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close(ctx) })
-	h, err := session.NewService(r, st, session.Config{}).Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: string(benchSession), Cwd: t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	put := func(d event.Draft, err error) {
-		t.Helper()
-		if err == nil {
-			_, err = h.Append(ctx, d)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	sc := bufio.NewScanner(bytes.NewReader(Session()))
-	sc.Buffer(nil, 1<<20)
-	turn := 0
-	for sc.Scan() {
-		var tn Turn
-		if err := json.Unmarshal(sc.Bytes(), &tn); err != nil {
-			t.Fatal(err)
-		}
-		id := fmt.Sprintf("m%03d", tn.N)
-		if tn.Role == "user" {
-			turn++
-			put(event.TurnStartType.Draft(event.TurnStart{Turn: turn}))
-			m, err := vocab.RestoreMessage(id, vocab.RoleUser, nil, vocab.TextBlock(tn.Text))
-			if err != nil {
-				t.Fatal(err)
-			}
-			put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m}))
-			continue
-		}
-		// A tool result is drawn as the answer that quotes it: the page
-		// measures the same bytes either way.
-		m, err := vocab.RestoreMessage(id, vocab.RoleAssistant, nil, vocab.TextBlock(tn.Text))
-		if err != nil {
-			t.Fatal(err)
-		}
-		put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m}))
-		put(event.TurnEndType.Draft(event.TurnEnd{Turn: turn, Reason: event.Reason{Kind: event.ReasonCompleted}}))
-	}
-	if err := sc.Err(); err != nil {
+	if err := Seed(ctx, st, string(benchSession), t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	return query.New(st)
@@ -87,7 +39,15 @@ func seeded(t *testing.T) *query.Service {
 // fresh is a transcript service with nothing folded yet: every open folds the
 // whole log, as the first open after a start does.
 func fresh(q *query.Service) *transcript.Service {
-	return transcript.New(transcript.Options{Query: func() (*query.Service, bool) { return q, true }})
+	s := transcript.New(transcript.Options{Query: func() (*query.Service, bool) { return q, true }})
+	// The assembled host's ui.toolcard registers these: a tool entry is
+	// measured as the card it is drawn as.
+	for _, d := range []transcript.NodeDef{toolcard.Def(), toolcard.TodoDef()} {
+		if _, err := s.Define(d); err != nil {
+			panic(err)
+		}
+	}
+	return s
 }
 
 // measure runs step Samples times, each on a fresh service, and judges the
@@ -134,8 +94,8 @@ func TestBudgetOpenSessionPage(t *testing.T) {
 		main = p.Main.String()
 		return err
 	})
-	if !earlier.MatchString(main) || !bytes.Contains([]byte(main), []byte("read_file src/pkg40/")) {
-		t.Fatalf("the page of the 240-turn session lacks its newest node or its load-earlier control:\n%.400s", main)
+	if !earlier.MatchString(main) || !strings.Contains(main, `data-call="`+Call(Turns)+`"`) {
+		t.Fatalf("the page of the 240-turn session lacks its newest tool card or its load-earlier control:\n%.400s", main)
 	}
 }
 
@@ -160,7 +120,68 @@ func TestBudgetLoadEarlierPage(t *testing.T) {
 		got = h.String()
 		return err
 	})
-	if got == "" || bytes.Contains([]byte(got), []byte("read_file src/pkg40/")) {
-		t.Fatalf("the earlier window is empty or repeats the opening page:\n%.400s", got)
+	if !strings.Contains(got, `data-call="`) || strings.Contains(got, `data-call="`+Call(Turns)+`"`) {
+		t.Fatalf("the earlier window draws no tool card or repeats the opening page:\n%.400s", got)
 	}
+}
+
+var nodeSeq = regexp.MustCompile(`data-seq="(\d+)"`)
+
+// TestBudgetSlowestEarlierPage walks every earlier window of the 240-turn
+// session back to its first turn, as repeated "load earlier" clicks ask for
+// them, finds the slowest to draw, and judges that window on the median of
+// three fresh draws against the load-earlier-page ceiling: the budget holds for
+// every page, not only the one before the opening page.
+func TestBudgetSlowestEarlierPage(t *testing.T) {
+	q := seeded(t)
+	ctx, en := context.Background(), ui.Req{Lang: "en"}
+	p, err := fresh(q).Page(ctx, en, benchSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := earlier.FindStringSubmatch(p.Main.String())
+	if m == nil {
+		t.Fatal("the opening page has no load-earlier control")
+	}
+	window := func(before int64) transcript.Window {
+		return transcript.Window{Mode: transcript.Before, Seq: event.Seq(before), Limit: query.DefaultWindow}
+	}
+	before, _ := strconv.ParseInt(m[1], 10, 64)
+	var slowest int64
+	var worst time.Duration
+	pages := 0
+	for {
+		s := fresh(q)
+		start := time.Now()
+		h, err := s.History(ctx, en, benchSession, window(before))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d > worst {
+			worst, slowest = d, before
+		}
+		pages++
+		got := h.String()
+		next := before
+		for _, sm := range nodeSeq.FindAllStringSubmatch(got, -1) {
+			if n, _ := strconv.ParseInt(sm[1], 10, 64); n < next {
+				next = n
+			}
+		}
+		if !strings.Contains(got, `data-more="true"`) {
+			break
+		}
+		if next >= before || pages > Turns {
+			t.Fatalf("load earlier before=%d does not move back (next %d)", before, next)
+		}
+		before = next
+	}
+	if pages < 2 {
+		t.Fatalf("the 240-turn session has %d earlier page(s); want the walk to cross several", pages)
+	}
+	t.Logf("walked %d earlier pages; slowest before=%d took %s", pages, slowest, worst)
+	measure(t, q, "load-earlier-page", func(s *transcript.Service) error {
+		_, err := s.History(ctx, en, benchSession, window(slowest))
+		return err
+	})
 }

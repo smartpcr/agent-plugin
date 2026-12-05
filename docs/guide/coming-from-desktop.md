@@ -11,7 +11,7 @@ records what is lost.
 | Keep it in the tray; close the window and work continues | Close tabs freely; the host keeps running in its terminal. Run `dsh web` again to reopen |
 | Quit, and get asked about running work | **Stop the host** in the UI lists running commands, agents, queued messages, jobs and armed schedules first. Ctrl+C in the terminal also stops it |
 | Welcome window with an API key form | The setup page on first run; **Set up later** works the same |
-| Desktop notifications | **Settings > General > This browser**: allow notifications for this browser |
+| Desktop notifications | **Settings > General > This browser**: allow notifications for this browser. You are notified when an approval or a question is waiting, and when a reply finishes; the click opens the session. While something waits, every tab's title starts with ● |
 | Install from a disk image or installer | Unpack one binary and put it on `PATH`; deleting it uninstalls |
 | In-application update | Not offered in this release. Replace the binary and restart |
 | Native folder and save dialogs | The host's directory browser and your browser's downloads |

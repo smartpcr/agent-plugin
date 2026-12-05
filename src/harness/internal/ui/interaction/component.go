@@ -595,7 +595,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}, feed, ctx.Logger().Errorf)); err != nil {
 		return err
 	}
-	return hub.Register(ctx, AttentionSource(reg, a, func(rctx context.Context, sid session.ID) string {
+	att := NewAttention(reg, a, func(rctx context.Context, sid session.ID) string {
 		svc, ok := title.Key.Lookup(ctx)
 		if !ok || svc == nil {
 			return ""
@@ -605,7 +605,24 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return ""
 		}
 		return t.Text
-	}))
+	})
+	// A root session's turn/end is a finished turn the browser may be told of;
+	// a subagent's turns are part of its root's, and the closer written when a
+	// log the host died in is reopened finished nothing now.
+	if _, err := session.Committed.On(ctx, func(_ *cordis.Context, ca session.CommittedArgs) error {
+		if ca.Event.Type() != event.TurnEndType.Name() || ca.Session.Header().Origin != "" {
+			return nil
+		}
+		end, err := event.TurnEndType.As(ca.Event)
+		if err != nil || end.Reason.Kind == event.ReasonInterrupted {
+			return nil
+		}
+		go att.TurnEnded(ca.Session.ID(), end.Turn)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return hub.Register(ctx, att.Source())
 }, cordis.WithInject(human.Key.Name(), stream.Key.Name(), shell.Key.Name()))
 
 // AnswererKey is the "ui" answerer ui.interaction registers, so question.reply

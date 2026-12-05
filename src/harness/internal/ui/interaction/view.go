@@ -139,7 +139,7 @@ var views = template.Must(kit.Template("interaction").Parse(
 		`{{if .Grants}}<ul>{{range .Grants}}<li data-grant="{{.ID}}"><span>{{template "kit/data" .Label}}</span> ` +
 		`<button type="button" id="grant-{{.ID}}-revoke" hx-delete="{{.Action}}" hx-headers="{{$.Headers}}" hx-swap="none">{{t "grant.revoke"}}</button></li>{{end}}</ul>` +
 		`{{else}}<p>{{t "grant.none"}}</p>{{end}}</section>{{end}}` +
-		`{{define "interaction/attention"}}<i data-attention="{{.ID}}" data-session="{{.Session}}" data-kind="{{.Kind}}" data-body="{{t .Body}}">{{.Title}}</i>{{end}}` +
+		`{{define "interaction/attention"}}<i data-attention="{{.ID}}" data-session="{{.Session}}"{{if .Settled}} data-settled></i>{{else}} data-kind="{{.Kind}}" data-body="{{t .Body}}">{{.Title}}</i>{{end}}{{end}}` +
 		`{{define "interaction/seat"}}{{if .}}<div id="` + StripID + `"></div>{{end}}<div id="` + Container + `" class="interactions"></div>{{end}}`))
 
 var (

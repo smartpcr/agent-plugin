@@ -24,8 +24,9 @@ import (
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/host/web serves the product pages through the product's own web server and layout
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/shell draws the page and its notices region the product status lives in
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/product is the component under test, loaded as the profile loads it
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/shell draws the page and its notices region the product status lives in
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -111,13 +112,13 @@ func TestProductInABrowser(t *testing.T) {
 	}
 	await("the status in the page", is(`!!document.querySelector('#product-status') && !document.querySelector('[data-product-row]')`))
 
-	// Raise product.Changed until the open stream carries it (the stream may
-	// still be connecting): the element in the page must change in place.
+	// Raise product.Changed on each poll until the open stream carries it (the
+	// stream may still be connecting): the element in the page must change in
+	// place.
 	t.Cleanup(func() { diag.NoteExplained("") })
 	diag.NoteExplained("/h/reports/dsh-report-scenario.txt")
 	await("#product-status replaced by product.Changed", func() bool {
 		s.Notify()
-		time.Sleep(50 * time.Millisecond)
 		return is(`(document.querySelector('#product-status [data-product-row="unclean"]')?.textContent || '').includes('dsh-report-scenario.txt')`)()
 	})
 	if n, _ := scenario.Eval[float64](b, `document.querySelectorAll('#product-status').length`); n != 1 {

@@ -262,9 +262,11 @@ func TestStopAsk(t *testing.T) {
 // "stopping"; StopFromUI false and a guest stop nothing (403).
 func TestStopJoins(t *testing.T) {
 	var calls atomic.Int32
-	s := product.New(product.Deps{Stop: func() error { calls.Add(1); return nil }})
+	stopped := make(chan struct{}, 4)
+	s := product.New(product.Deps{Stop: func() error { calls.Add(1); stopped <- struct{}{}; return nil }})
 	srv := serve(t, own, s)
 	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
 	for range 4 {
 		wg.Add(1)
 		go func() {
@@ -275,8 +277,12 @@ func TestStopJoins(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	for deadline := time.Now().Add(2 * time.Second); calls.Load() == 0 && time.Now().Before(deadline); {
-		time.Sleep(5 * time.Millisecond)
+	// The first request started the stop before any other was answered, so
+	// the others joined it; the stop runs once its answer is delivered.
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delivered stop never called the stop function")
 	}
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("stop called %d times, want 1", n)
@@ -292,7 +298,7 @@ func TestStopJoins(t *testing.T) {
 	if code, _ := get(t, serve(t, guest, s), guest, http.MethodPost, product.StopPath, "", url.Values{}); code != http.StatusForbidden {
 		t.Errorf("guest stop: %d, want 403", code)
 	}
-	time.Sleep(20 * time.Millisecond)
+	// A refused stop is answered 403 before any stop is scheduled.
 	if none.Load() != 0 {
 		t.Error("a refused stop called the stop function")
 	}

@@ -51,15 +51,17 @@ export default class extends HTMLElement {
     }
   }
 
-  // attend is the every-page instance: while dsh-notify is on and permission
-  // granted, the one tab holding the dsh-attention lock opens the attention
-  // stream and shows each waiting item once, unless a visible tab shows its
-  // session; a click opens that session.
+  // attend is the every-page instance. The one tab holding the dsh-attention
+  // lock opens the attention stream whatever the choice, so turning
+  // notifications on takes effect at once in every open page: each event is
+  // shown, once, while dsh-notify is on and permission granted, unless a
+  // visible tab shows its session; a click opens that session. Every tab's
+  // title carries a marker while an approval or a question waits.
   attend(att) {
-    const on = () => /(^|;\s*)dsh-notify=on(;|$)/.test(document.cookie) && Notification.permission === 'granted';
-    if (!on() || !navigator.locks) {
+    if (!navigator.locks) {
       return;
     }
+    const on = () => /(^|;\s*)dsh-notify=on(;|$)/.test(document.cookie) && Notification.permission === 'granted';
     const page = att.dataset.sessions;
     const shows = (sid) => document.visibilityState === 'visible' && location.pathname === page + sid;
     const bc = 'BroadcastChannel' in window ? new BroadcastChannel('dsh-notify') : null;
@@ -77,7 +79,26 @@ export default class extends HTMLElement {
       bc.addEventListener('message', h);
       bc.postMessage({ ask: sid });
     });
-    const told = () => JSON.parse(localStorage.getItem('dsh-notified') || '[]');
+    const list = (k) => JSON.parse(localStorage.getItem(k) || '[]');
+    // The marker: the waiting ids are shared through localStorage, whose
+    // storage event redraws the other tabs; the page's own title is kept.
+    const mark = () => {
+      const base = document.title.replace(/^\u25CF /, '');
+      const want = (list('dsh-waiting').length ? '\u25CF ' : '') + base;
+      if (document.title !== want) {
+        document.title = want;
+      }
+    };
+    const wait = (ids) => {
+      localStorage.setItem('dsh-waiting', JSON.stringify(ids));
+      mark();
+    };
+    addEventListener('storage', (e) => e.key === 'dsh-waiting' && mark());
+    const title = document.querySelector('title');
+    if (title) {
+      new MutationObserver(mark).observe(title, { childList: true, characterData: true, subtree: true });
+    }
+    mark();
     // A page left keeps nothing: pagehide gives the lock up (a cached page
     // would hold it), and a page restored from the cache asks again.
     const lead = () => {
@@ -91,17 +112,31 @@ export default class extends HTMLElement {
           delete this.dataset.leading;
           release();
         });
+        // Each (re)connection tells every waiting item again.
+        es.addEventListener('open', () => wait([]));
         es.addEventListener('attention', async (e) => {
           const i = new DOMParser().parseFromString(e.data, 'text/html').querySelector('[data-attention]');
-          if (i && on() && !told().includes(i.dataset.attention) && !(await seen(i.dataset.session))) {
-            localStorage.setItem('dsh-notified', JSON.stringify([...told(), i.dataset.attention].slice(-100)));
-            const n = new Notification(i.textContent || 'dsh', { body: i.dataset.body, tag: i.dataset.attention });
+          this.dataset.heard = (+this.dataset.heard || 0) + 1;
+          if (!i) {
+            return;
+          }
+          const id = i.dataset.attention;
+          const rest = list('dsh-waiting').filter((w) => w !== id);
+          if ('settled' in i.dataset) {
+            wait(rest);
+            return;
+          }
+          if (i.dataset.kind !== 'turn') {
+            wait([...rest, id]);
+          }
+          if (on() && !list('dsh-notified').includes(id) && !(await seen(i.dataset.session))) {
+            localStorage.setItem('dsh-notified', JSON.stringify([...list('dsh-notified'), id].slice(-100)));
+            const n = new Notification(i.textContent || 'dsh', { body: i.dataset.body, tag: id });
             n.onclick = () => {
               window.focus();
               location.assign(page + i.dataset.session);
             };
           }
-          this.dataset.heard = (+this.dataset.heard || 0) + 1;
         });
       })).catch(() => {});
     };

@@ -618,6 +618,7 @@
   "product.stop.failed": "主机没有停止：%s。请重试。",
   "attention.approval": "有一项批准在等待",
   "attention.question": "有一个问题在等待",
+  "attention.turn": "一条回复已完成",
   "product.stop.unread": "无法读取正在运行的工作（%s）；停止可能会中断进行中的工作。",
   "product.about.peer-rule": "对端规则",
   "product.about.exposed": "沙箱暴露项",

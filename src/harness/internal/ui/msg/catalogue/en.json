@@ -615,6 +615,7 @@
   "product.stop.failed": "The host did not stop: %s. Try again.",
   "attention.approval": "An approval is waiting",
   "attention.question": "A question is waiting",
+  "attention.turn": "A reply has finished",
   "product.stop.unread": "The running work could not be read (%s); stopping may end work in progress.",
   "product.about.peer-rule": "Peer rule",
   "product.about.exposed": "Sandbox exposures",

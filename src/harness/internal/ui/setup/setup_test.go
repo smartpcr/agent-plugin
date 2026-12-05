@@ -152,8 +152,7 @@ func (w *world) deps() setup.Deps {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.keys["secret://openai-chat-1/api-key"] = c.Key
-			go func() { // the tree reloads after the write
-				time.Sleep(20 * time.Millisecond)
+			go func() { // the tree reloads after the write, once Save returns
 				w.mu.Lock()
 				w.served = true
 				w.mu.Unlock()

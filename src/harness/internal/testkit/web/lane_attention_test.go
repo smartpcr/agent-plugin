@@ -4,8 +4,9 @@ package web
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
@@ -30,20 +31,27 @@ const attentionStub = `(() => {
   Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get: () => window.laneVisible ? 'visible' : 'hidden' });
 })()`
 
-// TestLaneAttentionNotifies is DH-D-WEBAPP-4's browser leg: with dsh-notify on,
-// one tab of the browser holds the attention stream; an approval waiting in a
-// session no visible tab shows is one notification, in that tab alone, naming
-// the kind; clicking it opens the session, and the tab still open takes the
-// stream over without telling the same approval twice.
+// notes lists the notifications a page showed as "tag|body", leaving out the
+// untagged test notification the Settings switch sends when it turns on.
+const notes = `[...document.querySelectorAll('output[data-test-note]')].filter((n) => n.dataset.testNote).map((n) => n.dataset.testNote + '|' + n.dataset.body)`
+
+const leading = `!!document.querySelector('dsh-notify[data-leading]')`
+
+// TestLaneAttentionNotifies is DH-D-WEBAPP-4's browser leg. One tab of the
+// browser holds the attention stream whatever the choice; notifications are
+// turned on through Settings > General in a page loaded while they were off,
+// and take effect there at once. An approval waiting in a session no visible
+// tab shows is one notification, in the holder alone, and marks every tab's
+// title until it settles; clicking it opens the session, and the tab still
+// open takes the stream over without telling the same approval twice. The
+// finished turn is told once more, as a finished reply.
 func TestLaneAttentionNotifies(t *testing.T) {
 	a := startLane(t, laneRead("m1", "call_att_1", "note.txt"), laneText("m2", laneAnswer))
 	if err := a.b.BeforeEachDocument(attentionStub); err != nil {
 		t.Fatal(err)
 	}
 	a.open(t)
-	if err := a.b.SetCookie(a.proxy.URL()+"/", "dsh-notify", "on"); err != nil {
-		t.Fatal(err)
-	}
+	a.waitFor(t, "the session tab to hold the attention stream", leading)
 	tab, err := a.b.NewTab()
 	if err != nil {
 		t.Fatal(err)
@@ -51,18 +59,33 @@ func TestLaneAttentionNotifies(t *testing.T) {
 	if err := tab.BeforeEachDocument(attentionStub); err != nil {
 		t.Fatal(err)
 	}
-	if err := tab.Navigate(a.proxy.URL() + "/"); err != nil {
+	if err := tab.Navigate(a.proxy.URL() + "/settings?section=general"); err != nil {
 		t.Fatal(err)
 	}
 	b := &laneRun{in: a.in, b: tab, proxy: a.proxy, work: a.work, home: a.home}
-	b.waitFor(t, "the home tab to hold the attention stream", `!!document.querySelector('dsh-notify[data-leading]')`)
-	// The session tab loaded before the choice was on; reloaded, it waits on
-	// the lock the home tab holds.
-	a.open(t)
-	a.waitFor(t, "the session tab's notify island", `!!document.querySelector('dsh-notify[data-island]')`)
-	if lead, err := scenario.Eval[bool](a.b, `!!document.querySelector('dsh-notify[data-leading]')`); err != nil || lead {
+	toggle := `#this-browser [data-notify-toggle]`
+	b.waitFor(t, "the this-browser switch", `!!document.querySelector('`+toggle+`:not([hidden])')`)
+	if lead, err := scenario.Eval[bool](b.b, leading); err != nil || lead {
 		t.Fatalf("a second tab holds the attention stream (%v)", err)
 	}
+	// Reloaded, the session tab gives the lock to the Settings tab.
+	a.open(t)
+	b.waitFor(t, "the Settings tab to take the attention stream over", leading)
+	if lead, err := scenario.Eval[bool](a.b, leading); err != nil || lead {
+		t.Fatalf("both tabs hold the attention stream (%v)", err)
+	}
+	titleA, errA := scenario.Eval[string](a.b, `document.title`)
+	titleB, errB := scenario.Eval[string](b.b, `document.title`)
+	if errA != nil || errB != nil || titleA == "" || titleB == "" {
+		t.Fatalf("tab titles %q %q (%v %v)", titleA, titleB, errA, errB)
+	}
+
+	// Turned on in the page loaded with notifications off, with no reload.
+	if err := b.b.Click(toggle); err != nil {
+		t.Fatalf("turn notifications on: %v", err)
+	}
+	b.waitFor(t, "the dsh-notify choice", `document.cookie.includes('dsh-notify=on')`)
+	b.waitFor(t, "the same page still holding the stream", leading)
 
 	a.send(t, "What does the note say?")
 	a.waitFor(t, "the pending approval", `!!document.querySelector('section.ia[data-state="pending"]')`)
@@ -70,16 +93,22 @@ func TestLaneAttentionNotifies(t *testing.T) {
 	if err != nil || iid == "" {
 		t.Fatalf("the pending card names no interaction: %q %v", iid, err)
 	}
-	b.waitFor(t, "the notification", `!!document.querySelector('output[data-test-note]')`)
-	note, err := scenario.Eval[[]string](b.b, `[...document.querySelectorAll('output[data-test-note]')].map((n) => n.dataset.testNote + '|' + n.dataset.body)`)
+	b.waitFor(t, "the notification", notes+`.length > 0`)
+	note, err := scenario.Eval[[]string](b.b, notes)
 	if err != nil || len(note) != 1 || note[0] != iid+"|An approval is waiting" {
 		t.Fatalf("notifications %q (%v), want one for %s", note, err, iid)
 	}
-	if n, err := scenario.Eval[int](a.b, `document.querySelectorAll('output[data-test-note]').length`); err != nil || n != 0 {
+	if n, err := scenario.Eval[int](a.b, notes+`.length`); err != nil || n != 0 {
 		t.Fatalf("the session tab showed %d notifications (%v)", n, err)
 	}
+	marked := func(title string) string {
+		q, _ := json.Marshal("\u25CF " + title)
+		return `document.title === ` + string(q)
+	}
+	a.waitFor(t, "the waiting marker on the session tab", marked(titleA))
+	b.waitFor(t, "the waiting marker on the Settings tab", marked(titleB))
 
-	if _, err := scenario.Eval[bool](b.b, `(document.querySelector('output[data-test-note]').click(), true)`); err != nil {
+	if _, err := scenario.Eval[bool](b.b, `([...document.querySelectorAll('output[data-test-note]')].find((n) => n.dataset.testNote).click(), true)`); err != nil {
 		t.Fatalf("click the notification: %v", err)
 	}
 	b.waitFor(t, "the session opened from the notification", `location.pathname === '/sessions/`+laneSession+`'`)
@@ -97,25 +126,41 @@ func TestLaneAttentionNotifies(t *testing.T) {
 	defer cancel()
 	if scenario.Poll(ctx, func() bool { l, h := heard(); return l == 1 && h >= 1 }) != nil {
 		l, h := heard()
-		for _, r := range []*laneRun{a, b} {
-			_, _ = scenario.Eval[bool](r.b, `(navigator.locks.query().then((q) => { window.laneLocks = JSON.stringify(q); }), true)`)
-		}
-		time.Sleep(time.Second)
 		for i, r := range []*laneRun{a, b} {
-			s, err := scenario.Eval[string](r.b, `location.href + ' ' + document.visibilityState + ' ' + document.querySelectorAll('dsh-notify').length + ' ' + [...document.querySelectorAll('dsh-notify')].map((n) => n.outerHTML).join(' ') + ' locks=' + window.laneLocks`)
+			s, err := scenario.Eval[string](r.b, `location.href + ' ' + document.visibilityState + ' ' + [...document.querySelectorAll('dsh-notify')].map((n) => n.outerHTML).join(' ')`)
 			t.Logf("tab %d: %s %v", i, s, err)
 		}
 		t.Fatalf("after the hand-over %d tabs hold the attention stream, having handled %d events; want 1 and at least 1", l, h)
 	}
 	for _, r := range []*laneRun{a, b} {
-		if n, err := scenario.Eval[int](r.b, `document.querySelectorAll('output[data-test-note]').length`); err != nil || n != 0 {
+		if n, err := scenario.Eval[int](r.b, notes+`.length`); err != nil || n != 0 {
 			t.Fatalf("the approval was told again after the hand-over: %d (%v)", n, err)
 		}
 	}
+	a.waitFor(t, "the marker kept across the hand-over", marked(titleA))
+
 	if err := a.b.Click(`section.ia[data-state="pending"] button[value="allowed-once"]`); err != nil {
 		t.Fatalf("allow once: %v", err)
 	}
 	a.waitFor(t, "the answer", shows(laneAnswer))
+	// Settled, the marker goes and each tab keeps its own title.
+	q, _ := json.Marshal(titleA)
+	a.waitFor(t, "the marker cleared on the session tab", `document.title === `+string(q))
+	b.waitFor(t, "the marker cleared on the other tab", `!document.title.startsWith('\u25CF') && document.title !== ''`)
+	// The finished turn is one notification, in the holder alone.
+	turn := `.filter((n) => n.startsWith('` + laneSession + `/turn/'))`
+	var holder, other *laneRun = a, b
+	if lead, _ := scenario.Eval[bool](b.b, leading); lead {
+		holder, other = b, a
+	}
+	holder.waitFor(t, "the finished-turn notification", notes+turn+`.length > 0`)
+	got, err := scenario.Eval[[]string](holder.b, notes+turn)
+	if err != nil || len(got) != 1 || !strings.HasSuffix(got[0], "|A reply has finished") {
+		t.Fatalf("finished-turn notifications %q (%v), want one", got, err)
+	}
+	if n, err := scenario.Eval[int](other.b, notes+`.length`); err != nil || n != 0 {
+		t.Fatalf("the tab without the stream showed %d notifications (%v)", n, err)
+	}
 	if w := a.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)
 	}

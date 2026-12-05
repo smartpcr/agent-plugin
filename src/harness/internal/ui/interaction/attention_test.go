@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
@@ -37,16 +37,16 @@ func (s *attentionSub) told() []stream.Event {
 	return append([]stream.Event(nil), s.events...)
 }
 
+// wait lets every goroutine of the test's bubble run until it blocks, then
+// wants exactly n events told.
 func (s *attentionSub) wait(t *testing.T, n int) []stream.Event {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		if got := s.told(); len(got) >= n {
-			return got
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("told %d attention events, want %d: %+v", len(s.told()), n, s.told())
-		}
+	synctest.Wait()
+	got := s.told()
+	if len(got) != n {
+		t.Fatalf("told %d attention events, want %d: %+v", len(got), n, got)
 	}
+	return got
 }
 
 // The attention stream is told each item waiting in the browser once: the
@@ -55,6 +55,10 @@ func (s *attentionSub) wait(t *testing.T, n int) []stream.Event {
 // is told nothing, and the interaction region is not drawn on the attention
 // stream.
 func TestAttentionTellsEachWaitingItemOnce(t *testing.T) {
+	synctest.Test(t, attentionTellsEachWaitingItemOnce)
+}
+
+func attentionTellsEachWaitingItemOnce(t *testing.T) {
 	reg, a := &pendingOnly{}, interaction.NewAnswerer()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -63,7 +67,8 @@ func TestAttentionTellsEachWaitingItemOnce(t *testing.T) {
 	reg.set(first)
 	_ = a.Deliver(ctx, first)
 	titles := func(_ context.Context, sid session.ID) string { return "Title of " + string(sid) + " <b>" }
-	src := interaction.AttentionSource(reg, a, titles)
+	att := interaction.NewAttention(reg, a, titles)
+	src := att.Source()
 
 	other := &attentionSub{fakeSub: fakeSub{ctx: ctx, pending: map[string]func() (ui.SafeHTML, error){}, calls: map[string]int{}}}
 	if err := src.Open(other); err != nil {
@@ -93,12 +98,39 @@ func TestAttentionTellsEachWaitingItemOnce(t *testing.T) {
 		t.Errorf("the arriving question is told as:\n%s", h)
 	}
 	a.Touch()
-	time.Sleep(50 * time.Millisecond)
-	if n := len(sub.told()); n != 2 {
-		t.Errorf("told %d events, want each item once: %+v", n, sub.told())
+	sub.wait(t, 2)
+
+	// The approval stops waiting: the stream is told it settled (for the
+	// tab-title marker), with no title or kind to notify.
+	reg.set(second)
+	a.Touch()
+	got = sub.wait(t, 3)
+	if h := string(got[2].Data.HTML()); h != `<i data-attention="apr-1" data-session="s-1" data-settled></i>` {
+		t.Errorf("the settled approval is told as:\n%s", h)
 	}
+	// A finished turn is told once per turn, by session and turn number.
+	att.TurnEnded("s-1", 4)
+	got = sub.wait(t, 4)
+	if h := string(got[3].Data.HTML()); !strings.Contains(h, `data-attention="s-1/turn/4"`) || !strings.Contains(h, `data-kind="turn"`) ||
+		!strings.Contains(h, `data-body="A reply has finished"`) || !strings.Contains(h, `>Title of s-1 &lt;b&gt;</i>`) {
+		t.Errorf("the finished turn is told as:\n%s", h)
+	}
+	a.Touch()
+	sub.wait(t, 4)
 	if n := len(other.told()); n != 0 {
 		t.Errorf("a stream other than the attention stream was told %d events", n)
+	}
+	// A closed stream is told no more turns.
+	closed, stop := context.WithCancel(t.Context())
+	gone := &attentionSub{on: true, fakeSub: fakeSub{ctx: closed, pending: map[string]func() (ui.SafeHTML, error){}, calls: map[string]int{}}}
+	if err := src.Open(gone); err != nil {
+		t.Fatal(err)
+	}
+	gone.wait(t, 1)
+	stop()
+	att.TurnEnded("s-1", 5)
+	if n := len(gone.told()); n != 1 {
+		t.Errorf("a closed attention stream was told %d events, want only its opening item", n)
 	}
 
 	draw := &attentionSub{on: true, fakeSub: fakeSub{ctx: ctx, pending: map[string]func() (ui.SafeHTML, error){}, calls: map[string]int{}}}

@@ -42,11 +42,16 @@ optional bundles off, put `--safe` before `web`: `dsh --safe web`.
 - **About** (`/about`, owner only) shows the release, the home, the address, the
   peer rule, the sandbox exposures and the third-party notices.
 - **Settings > General > This browser** turns on notifications for this browser,
-  sends a test, and signs this browser out.
+  sends a test, and signs this browser out. With notifications on, one tab of
+  this browser tells you when an approval or a question is waiting; clicking
+  the notification opens its session. You are also told when a reply finishes.
+  A session already showing in a visible tab is not notified. Turning
+  notifications on takes effect in tabs that are already open. While an
+  approval or a question waits, every tab's title starts with ●.
 
 ## Stop
 
-Use **Stop the host** in the UI, or press Ctrl+C in the terminal that runs
+Use **Stop the host** on **About** or in **Settings > General > This browser**, or press Ctrl+C in the terminal that runs
 `dsh web`. Before stopping, the UI lists the work a stop would end: running
 commands and agents, queued messages, background jobs and armed schedules. If
 the stop fails, the page says why and you can try again.

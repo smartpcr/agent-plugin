@@ -83,6 +83,13 @@ func startLane(t *testing.T, replies ...vocab.Message) *laneRun {
 // layer's insert list, mounted beside the lane's own items.
 func startLaneWith(t *testing.T, insert string, replies ...vocab.Message) *laneRun {
 	t.Helper()
+	return startLaneSeeded(t, insert, nil, replies...)
+}
+
+// startLaneSeeded is startLaneWith with seed, when not nil, run on the home at
+// root, beside the lane's session in wd, before the host starts.
+func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, wd string), replies ...vocab.Message) *laneRun {
+	t.Helper()
 	short := shortT{t}
 	work := short.TempDir()
 	wd, lock := filepath.Join(work, "workspace"), filepath.Join(work, "lock")
@@ -99,6 +106,9 @@ func startLaneWith(t *testing.T, insert string, replies ...vocab.Message) *laneR
 	}
 	root := scenario.Home(short)
 	seedLaneSession(t, root, wd)
+	if seed != nil {
+		seed(t, root, wd)
+	}
 	layer := filepath.Join(work, "tools.yml")
 	text := "- insert:\n" +
 		"    - id: fs.local\n      name: fs.local\n      config:\n        lockDir: " + strconv.Quote(lock) + "\n" +
