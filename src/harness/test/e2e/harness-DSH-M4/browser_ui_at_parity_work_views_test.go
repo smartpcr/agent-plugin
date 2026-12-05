@@ -147,7 +147,9 @@ func (s *wveState) folds() error {
 	for i, mk := range []func() (event.Event, error){
 		func() (event.Event, error) { return start(1, "r1", "s-lead", "root", "lead", 1) },
 		func() (event.Event, error) { return start(2, "r2", "s-help", "s-lead", "helper", 2) },
-		func() (event.Event, error) { return settle(3, "r2", "s-help", subagent.StopCompleted, "", subagent.CleanupOK) },
+		func() (event.Event, error) {
+			return settle(3, "r2", "s-help", subagent.StopCompleted, "", subagent.CleanupOK)
+		},
 		func() (event.Event, error) { return start(4, "r3", "s-orph", "s-vanished", "orphan", 2) },
 		func() (event.Event, error) {
 			return settle(5, "r3", "s-orph", subagent.StopAborted, "stopped by the owner", subagent.CleanupFailed)
@@ -174,7 +176,9 @@ func (s *wveState) folds() error {
 	}
 	var evs []event.Event
 	for i, mk := range []func(seq int) (event.Event, error){
-		func(seq int) (event.Event, error) { return wveEvent(seq, team.ModeType, team.Mode{On: true, Actor: actor}) },
+		func(seq int) (event.Event, error) {
+			return wveEvent(seq, team.ModeType, team.Mode{On: true, Actor: actor})
+		},
 		func(seq int) (event.Event, error) {
 			return wveEvent(seq, team.TaskType, task("b1", team.StatusPending, "", "b2"))
 		},

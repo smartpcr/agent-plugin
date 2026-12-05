@@ -243,16 +243,20 @@ func TestSectionWaitsForThePanel(t *testing.T) {
 	if err := a.declare(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	// The section is placed once the component sees the regions declared; each
+	// placement moves the shell's epoch, so the test waits on that, not the clock.
+	deadline := time.After(5 * time.Second)
 	for {
+		changed := a.sh.Changed()
 		body, ind := a.draw(owner, sessionpanel.RegionSection), a.draw(owner, sessionpanel.RegionIndicator)
 		if strings.Contains(body, `data-job="j1" data-status="running"`) && strings.Contains(ind, `id="wj-count"`) {
 			return
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-changed:
+		case <-deadline:
 			t.Fatalf("the panel's regions are declared, but the section is not drawn:\n%s\nindicator:\n%s", body, ind)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -328,30 +332,50 @@ func (j journal) Close()                      {}
 type wire struct {
 	mu  sync.Mutex
 	buf strings.Builder
+	// wrote is closed by the next Write, so a reader waits on a write, not the clock.
+	wrote chan struct{}
 }
 
 func (w *wire) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.wrote != nil {
+		close(w.wrote)
+		w.wrote = nil
+	}
 	return w.buf.Write(p)
 }
 
 func (w *wire) Flush() error { return nil }
 
 func (w *wire) raw() string {
+	s, _ := w.next()
+	return s
+}
+
+// next is what the stream wrote so far and a channel closed by its next write.
+func (w *wire) next() (string, <-chan struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return strings.ReplaceAll(w.buf.String(), "\ndata: ", "\n")
+	if w.wrote == nil {
+		w.wrote = make(chan struct{})
+	}
+	return strings.ReplaceAll(w.buf.String(), "\ndata: ", "\n"), w.wrote
 }
 
 func eventually(t *testing.T, what string, w *wire, cond func(string) bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond(w.raw()) {
-		if time.Now().After(deadline) {
+	deadline := time.After(5 * time.Second)
+	for {
+		raw, wrote := w.next()
+		if cond(raw) {
+			return
+		}
+		select {
+		case <-wrote:
+		case <-deadline:
 			t.Fatalf("timed out waiting for %s; the stream wrote:\n%s", what, w.raw())
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 

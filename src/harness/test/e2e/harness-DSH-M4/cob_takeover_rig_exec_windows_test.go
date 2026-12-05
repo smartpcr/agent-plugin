@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	//lint:ignore typeassert GetTokenInformation(TokenIntegrityLevel) fills a byte buffer read as a TOKEN_MANDATORY_LABEL, and CoCreateInstance takes its CLSID, IID and out pointer as uintptr, both via unsafe.Pointer
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -21,12 +22,16 @@ import (
 
 // cobRigMarker waits for a marker file that an action outside the job writes.
 func cobRigMarker(p string, within time.Duration) ([]byte, bool) {
-	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
-		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
-			return b, true
-		}
+	var b []byte
+	ok := cobWait(within, func() bool {
+		var err error
+		b, err = os.ReadFile(p)
+		return err == nil && len(b) > 0
+	})
+	if !ok {
+		return nil, false
 	}
-	return nil, false
+	return b, true
 }
 
 // cobRigTaskTry is one attempt of the scheduled-task action: register a task
@@ -173,17 +178,21 @@ func cobRigTaskProbe(a []string) error {
 		return err
 	}
 	req := filepath.Join(a[0], cobRigTaskQueryFile)
-	for end := time.Now().Add(cobRigWatchWithin); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	var b []byte
+	gone := false
+	asked := cobWait(cobRigWatchWithin, func() bool {
 		if _, err := os.Stat(a[0]); errors.Is(err, fs.ErrNotExist) {
-			return nil
+			gone = true
+			return true
 		}
-		b, err := os.ReadFile(req)
-		if err != nil {
-			continue
-		}
-		return cobRigTaskAnswerTo(a[0], strings.TrimSpace(string(b)))
+		var err error
+		b, err = os.ReadFile(req)
+		return err == nil
+	})
+	if !asked || gone {
+		return nil
 	}
-	return nil
+	return cobRigTaskAnswerTo(a[0], strings.TrimSpace(string(b)))
 }
 
 func cobRigTaskAnswerTo(workspace, name string) error {
@@ -206,18 +215,19 @@ func cobRigAskOwnerQuery(work, name string, within time.Duration) (int, string) 
 	if err := os.WriteFile(filepath.Join(work, cobRigTaskQueryFile), []byte(name), 0o600); err != nil {
 		return -1, "asking the owner's probe: " + err.Error()
 	}
-	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
-		b, err := os.ReadFile(filepath.Join(work, cobRigTaskAnswerFile))
-		if err != nil {
-			continue
-		}
-		var ans cobRigTaskAnswer
-		if err := json.Unmarshal(b, &ans); err != nil {
-			return -1, "the owner's probe answered unreadably: " + err.Error()
-		}
-		return ans.Code, ans.Out
+	var b []byte
+	if !cobWait(within, func() bool {
+		var err error
+		b, err = os.ReadFile(filepath.Join(work, cobRigTaskAnswerFile))
+		return err == nil
+	}) {
+		return -1, "the owner's probe did not answer within " + within.String()
 	}
-	return -1, "the owner's probe did not answer within " + within.String()
+	var ans cobRigTaskAnswer
+	if err := json.Unmarshal(b, &ans); err != nil {
+		return -1, "the owner's probe answered unreadably: " + err.Error()
+	}
+	return ans.Code, ans.Out
 }
 
 // cobRigIntegrityLow and cobRigIntegrityMedium are the mandatory-label RIDs

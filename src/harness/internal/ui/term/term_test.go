@@ -213,6 +213,12 @@ func TestTerminalTab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A viewer of the agent's terminal is the signal: the pump hands it each
+	// chunk after the screen took it, so the screen is read again on each.
+	att, err := terms.Attach("s1#1", ai.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := terms.Input("s1#1", ai.ID, []byte("agent-was-here\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -221,11 +227,18 @@ func TestTerminalTab(t *testing.T) {
 	if !strings.Contains(h, `data-mark="agent-terminal"`) || !strings.Contains(h, `href="`+html.EscapeString(side.Href("s1", atab))+`"`) {
 		t.Errorf("the toggle does not mark the agent terminal:\n%s", h)
 	}
-	for end := time.Now().Add(10 * time.Second); !strings.Contains(aside(owner, atab), "agent-was-here"); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(end) {
+	for end := time.After(10 * time.Second); !strings.Contains(aside(owner, atab), "agent-was-here"); {
+		select {
+		case ev, ok := <-att.C:
+			if !ok {
+				t.Fatalf("the agent terminal's viewer ended before its screen showed its output:\n%s", aside(owner, atab))
+			}
+			att.Ack(len(ev.Bytes))
+		case <-end:
 			t.Fatalf("the agent terminal's screen never shows its output:\n%s", aside(owner, atab))
 		}
 	}
+	att.Close()
 	body = aside(owner, atab)
 	if !strings.Contains(body, "Agent terminal (read-only)") || strings.Contains(body, "dsh-terminal") || !strings.Contains(body, `data-tab="`+atab+`"`) {
 		t.Errorf("the agent terminal's tab:\n%s", body)

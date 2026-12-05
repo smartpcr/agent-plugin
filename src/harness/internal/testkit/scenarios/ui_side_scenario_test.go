@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -109,7 +108,7 @@ func sideLayer(url string) string {
 }
 
 // sideSend types prompt into the composer of the session tab b shows and sends it.
-func sideSend(t *testing.T, b *browser.Browser, prompt string) {
+func sideSend(t *testing.T, b *scenario.Browser, prompt string) {
 	t.Helper()
 	sideAwait(t, b, "the composer", `!!document.querySelector('#composer-send') && `+uiconvLive)
 	if err := b.SendKeys("#composer-text", prompt); err != nil {
@@ -123,11 +122,11 @@ func sideSend(t *testing.T, b *browser.Browser, prompt string) {
 // sideHolds polls cond in tab b like sideAwait, but reports a condition that
 // never holds as a failed check and goes on, so one missing behaviour does not
 // hide the later steps.
-func sideHolds(t *testing.T, b *browser.Browser, what, cond string) bool {
+func sideHolds(t *testing.T, b *scenario.Browser, what, cond string) bool {
 	t.Helper()
 	deadline := time.Now().Add(sideWithin)
 	for time.Now().Before(deadline) {
-		if ok, err := browser.Eval[bool](b, "!!("+cond+")"); err == nil && ok {
+		if ok, err := scenario.Eval[bool](b, "!!("+cond+")"); err == nil && ok {
 			return true
 		}
 		hold(t, 250*time.Millisecond)
@@ -142,18 +141,18 @@ func sideStatus(sid string) string { return `(` + sideRow(sid) + `?.dataset.stat
 // sideVisible waits until the element sel is laid out inside tab b's viewport,
 // failing with where it is otherwise: chromedp's clicks wait for a visible node
 // without a bound, so a hidden target would hang the scenario.
-func sideVisible(t *testing.T, b *browser.Browser, sel string) {
+func sideVisible(t *testing.T, b *scenario.Browser, sel string) {
 	t.Helper()
 	cond := `(() => { const e = document.querySelector(` + jsString(sel) + `); if (!e) return false; const r = e.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth && getComputedStyle(e).visibility !== 'hidden'; })()`
 	deadline := time.Now().Add(sideWithin)
 	for time.Now().Before(deadline) {
-		if ok, err := browser.Eval[bool](b, cond); err == nil && ok {
+		if ok, err := scenario.Eval[bool](b, cond); err == nil && ok {
 			return
 		}
 		hold(t, 250*time.Millisecond)
 	}
-	where, _ := browser.Eval[string](b, `(() => { const e = document.querySelector(`+jsString(sel)+`); if (!e) return 'absent'; const r = e.getBoundingClientRect();
+	where, _ := scenario.Eval[string](b, `(() => { const e = document.querySelector(`+jsString(sel)+`); if (!e) return 'absent'; const r = e.getBoundingClientRect();
   return JSON.stringify({ rect: [r.left, r.top, r.width, r.height], viewport: [innerWidth, innerHeight], display: getComputedStyle(e).display, visibility: getComputedStyle(e).visibility }); })()`)
 	t.Fatalf("%s is not visible within %v: %s", sel, sideWithin, where)
 }
@@ -163,7 +162,20 @@ func sideVisible(t *testing.T, b *browser.Browser, sel string) {
 func sideDo(t *testing.T, what string, do func() error) {
 	t.Helper()
 	done := make(chan error, 1)
-	go func() { done <- do() }()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- do()
+	}()
+	// The interaction has returned unless it outlived sideWithin; then the
+	// browsers' close, a later cleanup, ends it, and this one reports it.
+	t.Cleanup(func() {
+		select {
+		case <-finished:
+		case <-time.After(sideWithin):
+			t.Errorf("%s was still running %v after the scenario ended", what, sideWithin)
+		}
+	})
 	select {
 	case err := <-done:
 		if err != nil {
@@ -175,7 +187,7 @@ func sideDo(t *testing.T, what string, do func() error) {
 }
 
 // sideOpen opens session sid in tab b, whichever tab is the newest.
-func sideOpen(t *testing.T, b *browser.Browser, origin, sid string) {
+func sideOpen(t *testing.T, b *scenario.Browser, origin, sid string) {
 	t.Helper()
 	var err error
 	waitUntil(t, 15*time.Second, "opening "+sid, func() bool {
@@ -191,11 +203,11 @@ func sideOpen(t *testing.T, b *browser.Browser, origin, sid string) {
 }
 
 // sideAwait polls the JavaScript condition cond in tab b until it holds.
-func sideAwait(t *testing.T, b *browser.Browser, what, cond string) {
+func sideAwait(t *testing.T, b *scenario.Browser, what, cond string) {
 	t.Helper()
 	var last error
 	waitUntil(t, sideWithin, what+" ("+cond+")", func() bool {
-		ok, err := browser.Eval[bool](b, "!!("+cond+")")
+		ok, err := scenario.Eval[bool](b, "!!("+cond+")")
 		last = err
 		return err == nil && ok
 	})
@@ -203,9 +215,9 @@ func sideAwait(t *testing.T, b *browser.Browser, what, cond string) {
 }
 
 // sideEval evaluates expr in tab b, failing the scenario on an error.
-func sideEval[T any](t *testing.T, b *browser.Browser, expr string) T {
+func sideEval[T any](t *testing.T, b *scenario.Browser, expr string) T {
 	t.Helper()
-	v, err := browser.Eval[T](b, expr)
+	v, err := scenario.Eval[T](b, expr)
 	if err != nil {
 		t.Fatalf("evaluating %s: %v", expr, err)
 	}
@@ -270,7 +282,7 @@ const sideRows = `[...document.querySelectorAll('#nav-list .nav-row')].map((r) =
 // sideAct submits the row action form of session sid in tab b as a click on
 // its button does once htmx has taken the form over: the row's menu is
 // opened, a title is typed when given and the form is submitted.
-func sideAct(t *testing.T, b *browser.Browser, sid, form, title string) {
+func sideAct(t *testing.T, b *scenario.Browser, sid, form, title string) {
 	t.Helper()
 	sideEval[bool](t, b, `(() => { window.confirm = () => true; const d = document.getElementById('sess-`+sid+`-menu'); if (!d.open) d.querySelector('summary').click(); return true; })()`)
 	id := `document.getElementById('sess-` + sid + `-` + form + `')`
@@ -293,7 +305,7 @@ func sideAct(t *testing.T, b *browser.Browser, sid, form, title string) {
 
 // sideFetch sends method to url from tab b with its form token and resolves to
 // the status.
-func sideFetch(t *testing.T, b *browser.Browser, method, url string) int {
+func sideFetch(t *testing.T, b *scenario.Browser, method, url string) int {
 	t.Helper()
 	return sideEval[int](t, b, fmt.Sprintf(`fetch(%s, { method: %s, headers: { 'X-DSH-Token': `+chromiumToken+`, 'Accept': 'application/json' } }).then((r) => r.status)`, jsString(url), jsString(method)))
 }
@@ -388,7 +400,7 @@ func TestTwoTabsAndAProcessKeepOneSessionList(t *testing.T) {
 		}
 		sideAct(t, b, s1, "rename", "uiside1 renamed")
 		sideAwait(t, a, "B's rename in A", sideRow(s1)+`?.querySelector('a')?.textContent.trim() === 'uiside1 renamed'`)
-		order := func(x *browser.Browser, sid string) int {
+		order := func(x *scenario.Browser, sid string) int {
 			return sideEval[int](t, x, `[...`+sideRow(sid)+`.parentElement.children].indexOf(`+sideRow(sid)+`)`)
 		}
 		before, dir, step := order(b, s1), "down", 1
@@ -449,9 +461,9 @@ func TestTwoTabsAndAProcessKeepOneSessionList(t *testing.T) {
 		const rows = `[...document.querySelectorAll('#nav-list .nav-row')]`
 		sideEval[bool](t, a, rows+`[0].querySelector('a').focus(), true`)
 		for _, k := range []struct{ key, want string }{
-			{browser.KeyArrowDown, rows + `[1]`},
-			{browser.KeyEnd, rows + `.at(-1)`},
-			{browser.KeyHome, rows + `[0]`},
+			{keyArrowDown, rows + `[1]`},
+			{keyEnd, rows + `.at(-1)`},
+			{keyHome, rows + `[0]`},
 		} {
 			if err := a.Press(k.key); err != nil {
 				t.Fatal(err)
@@ -461,7 +473,7 @@ func TestTwoTabsAndAProcessKeepOneSessionList(t *testing.T) {
 			}
 		}
 		const groupRows = `document.activeElement?.closest('.nav-group')?.querySelector('.nav-rows')`
-		for _, k := range []struct{ key, shown string }{{browser.KeyArrowLeft, "false"}, {browser.KeyArrowRight, "true"}} {
+		for _, k := range []struct{ key, shown string }{{keyArrowLeft, "false"}, {keyArrowRight, "true"}} {
 			if err := a.Press(k.key); err != nil {
 				t.Fatal(err)
 			}
@@ -473,7 +485,7 @@ func TestTwoTabsAndAProcessKeepOneSessionList(t *testing.T) {
 			t.Fatal(err)
 		}
 		sideAwait(t, a, "the search results", `document.querySelector('#nav-found .nav-found-rows a')`)
-		if err := a.Press(browser.KeyArrowDown); err != nil {
+		if err := a.Press(keyArrowDown); err != nil {
 			t.Fatal(err)
 		}
 		if !sideEval[bool](t, a, `document.activeElement === document.querySelector('#nav-found .nav-found-rows a')`) {
@@ -530,7 +542,7 @@ func TestTwoTabsAndAProcessKeepOneSessionList(t *testing.T) {
 			t.Fatal(err)
 		}
 		sideAwait(t, a, "the overlay", panel+`.matches(':popover-open')`)
-		if err := a.Press(browser.KeyEscape); err != nil {
+		if err := a.Press(keyEscape); err != nil {
 			t.Fatal(err)
 		}
 		sideAwait(t, a, "Escape closing the overlay", `!`+panel+`.matches(':popover-open') && document.activeElement?.id === 'session-panel-toggle'`)
@@ -614,7 +626,7 @@ func TestContextMenuAndShortcuts(t *testing.T) {
 		if !strings.Contains(omitted, "testkit-archive=") || !strings.Contains(omitted, "testkit-slow") || strings.Contains(omitted, "testkit-late") {
 			t.Errorf("the menu items %q: want the fast item and a row naming testkit-slow, not its item", items)
 		}
-		if err := a.Press(browser.KeyEscape); err != nil {
+		if err := a.Press(keyEscape); err != nil {
 			t.Fatal(err)
 		}
 		sideAwait(t, a, "Escape closing the menu", menu+`.hidden && document.activeElement === document.querySelector('`+row+`')`)

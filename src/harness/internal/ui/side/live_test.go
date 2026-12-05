@@ -22,14 +22,29 @@ import (
 
 // wire is a stream's browser end: what the hub wrote.
 type wire struct {
-	mu  sync.Mutex
-	buf strings.Builder
+	mu    sync.Mutex
+	buf   strings.Builder
+	wrote chan struct{} // closed by the next Write; nil until a waiter asks
 }
 
 func (w *wire) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.wrote != nil {
+		close(w.wrote)
+		w.wrote = nil
+	}
 	return w.buf.Write(p)
+}
+
+// next is a channel the hub's next write to w closes.
+func (w *wire) next() <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.wrote == nil {
+		w.wrote = make(chan struct{})
+	}
+	return w.wrote
 }
 
 func (w *wire) Flush() error { return nil }
@@ -97,12 +112,12 @@ func TestOtherPagesFollowTheSideState(t *testing.T) {
 	}
 	shown := connect(ui.Req{Lang: "en", Side: "t2"})
 	bare := connect(ui.Req{Lang: "en"})
-	stay(t, 5*side.Poll, func() bool { return len(shown.panels()) > 0 }, "an unchanged state was drawn again")
+	stay(t, shown, 5*side.Poll, func() bool { return len(shown.panels()) > 0 }, "an unchanged state was drawn again")
 
 	if rec := open("c.md", ""); rec.Code != http.StatusSeeOther {
 		t.Fatalf("open c.md: %d", rec.Code)
 	}
-	waitUntil(t, "the redraw for the new tab", func() bool {
+	waitUntil(t, shown, "the redraw for the new tab", func() bool {
 		p := shown.panels()
 		return len(p) == 1 && strings.Contains(p[0], `hx-swap-oob="true"`) && strings.Contains(p[0], `data-tab="t3"`) &&
 			strings.Contains(p[0], `aria-current="page">b.md`)
@@ -115,31 +130,48 @@ func TestOtherPagesFollowTheSideState(t *testing.T) {
 	if err := other.SetLayout(bg, owner, "s1", true, []side.Place{{ID: "t1"}, {ID: "t2"}, {ID: "t3", Pane: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, "the redraw for another process's split", func() bool {
+	waitUntil(t, shown, "the redraw for another process's split", func() bool {
 		p := shown.panels()
 		return len(p) == 2 && strings.Contains(p[1], "side-split") && strings.Contains(p[1], `data-pane="1"`)
 	})
-	stay(t, 5*side.Poll, func() bool { return len(shown.panels()) != 2 }, "an unchanged state was drawn again")
+	stay(t, shown, 5*side.Poll, func() bool { return len(shown.panels()) != 2 }, "an unchanged state was drawn again")
 	if n := len(bare.panels()); n != 0 {
 		t.Errorf("a page without the side panel was given one %d times", n)
 	}
 }
 
-func waitUntil(t *testing.T, what string, cond func() bool) {
+// waitUntil checks cond, a fact about what the hub wrote to w, at once and
+// after each write to w, failing when it does not hold within 5 seconds.
+func waitUntil(t *testing.T, w *wire, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
+	deadline := time.After(5 * time.Second)
+	for {
+		wrote := w.next()
+		if cond() {
+			return
+		}
+		select {
+		case <-wrote:
+		case <-deadline:
 			t.Fatalf("timed out waiting for %s", what)
 		}
 	}
 }
 
-// stay fails when cond turns true within d.
-func stay(t *testing.T, d time.Duration, cond func() bool, what string) {
+// stay fails when cond, a fact about what the hub wrote to w, turns true
+// within d: it is checked at once and after each write to w.
+func stay(t *testing.T, w *wire, d time.Duration, cond func() bool, what string) {
 	t.Helper()
-	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	end := time.After(d)
+	for {
+		wrote := w.next()
 		if cond() {
 			t.Fatal(what)
+		}
+		select {
+		case <-wrote:
+		case <-end:
+			return
 		}
 	}
 }
@@ -201,10 +233,10 @@ func TestTheToggleAndAnAgentScreenFollow(t *testing.T) {
 		return w
 	}
 	bare := connect(ui.Req{Lang: "en"})
-	stay(t, 5*side.Poll, func() bool { return len(bare.views(`id="side-toggle"`)) > 0 }, "an unchanged toggle was drawn again")
+	stay(t, bare, 5*side.Poll, func() bool { return len(bare.views(`id="side-toggle"`)) > 0 }, "an unchanged toggle was drawn again")
 
 	set(true, "first output", "1")
-	waitUntil(t, "the marked toggle", func() bool {
+	waitUntil(t, bare, "the marked toggle", func() bool {
 		v := bare.views(`id="side-toggle"`)
 		return len(v) == 1 && strings.Contains(v[0], `data-mark="agent-terminal"`) && strings.Contains(v[0], `hx-swap-oob="true"`) &&
 			strings.Contains(v[0], `href="/sessions/s1?side=agent%3A1"`)
@@ -214,9 +246,9 @@ func TestTheToggleAndAnAgentScreenFollow(t *testing.T) {
 	}
 
 	shown := connect(ui.Req{Lang: "en", Side: "agent:1"})
-	stay(t, 5*side.Poll, func() bool { return len(shown.views(`id="side-live-agent-1"`)) > 0 }, "an unchanged screen was drawn again")
+	stay(t, shown, 5*side.Poll, func() bool { return len(shown.views(`id="side-live-agent-1"`)) > 0 }, "an unchanged screen was drawn again")
 	set(true, "later output", "2")
-	waitUntil(t, "the screen's later output", func() bool {
+	waitUntil(t, shown, "the screen's later output", func() bool {
 		v := shown.views(`id="side-live-agent-1"`)
 		return len(v) == 1 && strings.Contains(v[0], "later output") && strings.Contains(v[0], `hx-swap-oob="true"`)
 	})
@@ -225,7 +257,7 @@ func TestTheToggleAndAnAgentScreenFollow(t *testing.T) {
 	}
 
 	set(false, "", "")
-	waitUntil(t, "the toggle without its mark", func() bool {
+	waitUntil(t, bare, "the toggle without its mark", func() bool {
 		v := bare.views(`id="side-toggle"`)
 		return len(v) == 2 && !strings.Contains(v[1], "data-mark") && strings.Contains(v[1], `href="/sessions/s1?side=t1"`)
 	})

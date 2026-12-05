@@ -129,7 +129,10 @@ func TestCobRigOwnerProbeTellsAbsenceFromNoAnswer(t *testing.T) {
 		t.Errorf("no probe: exit %d %q, want -1", code, out)
 	}
 	_ = os.Remove(filepath.Join(work, cobRigTaskQueryFile))
-	go func() { _ = cobRigTaskProbe([]string{work}) }()
+	probed := make(chan struct{})
+	go func() { defer close(probed); _ = cobRigTaskProbe([]string{work}) }()
+	// A probe that got no request exits once its workspace is gone.
+	t.Cleanup(func() { _ = os.RemoveAll(work); <-probed })
 	code, out := cobRigAskOwnerQuery(work, "cobrig-000000000000", 30*time.Second)
 	if code != 1 || !strings.Contains(strings.ToLower(out), "the system cannot find the file specified") {
 		t.Errorf("absent task: exit %d %q, want 1 with file not found", code, out)

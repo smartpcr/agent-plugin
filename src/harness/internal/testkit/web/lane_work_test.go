@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"runtime"
@@ -128,7 +129,16 @@ func TestLaneStopsAJobAndAWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(6 * laneJobTick)
+	// Watch the closed output for six of the job's ticks: a tick past closed
+	// within them is a closed output still following the job.
+	window, cancel := context.WithTimeout(t.Context(), 6*laneJobTick)
+	defer cancel()
+	if scenario.Poll(window, func() bool {
+		now, err := scenario.Eval[int](r.b, lastTick)
+		return err == nil && now != closed
+	}) == nil {
+		t.Error("the closed output followed the job within six of its ticks")
+	}
 	if now, err := scenario.Eval[int](r.b, lastTick); err != nil || now != closed {
 		t.Fatalf("the closed output still followed the job: tick %d, then %d (%v)", closed, now, err)
 	}
