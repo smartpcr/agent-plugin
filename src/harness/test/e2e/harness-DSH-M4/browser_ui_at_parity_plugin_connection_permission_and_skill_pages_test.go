@@ -402,7 +402,60 @@ func (s *pcpState) removedUnchanged() error {
 	return pcpDriverHolds(pcpPluginFile, `"(4) no stub plugin process"`, `"(4) the operator's directory changed"`)
 }
 
+// pcpLockStale is past the batch's own 60m go test -timeout: a lock file older
+// than it was left by a run that died without releasing it.
+const pcpLockStale = 75 * time.Minute
+
+// pcpLock serializes guarded-batch runs of this suite on one machine (two
+// checkouts, or the evaluator beside the generator): each starts headless
+// Chrome instances bounded by the browser kit's 10s start and dsh processes on
+// scratch homes, and two at once starve each other. It waits for the other
+// run's release; the returned func releases.
+func pcpLock() (func(), error) {
+	path := filepath.Join(os.TempDir(), "dsh-e2e-pcp-batch-439.lock")
+	end := time.Now().Add(pcpLockStale)
+	if !cpoDeadline.IsZero() && cpoDeadline.Before(end) {
+		end = cpoDeadline
+	}
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			fmt.Fprintf(f, "pid %d at %s\n", os.Getpid(), time.Now().Format(time.RFC3339))
+			_ = f.Close()
+			return func() { _ = os.Remove(path) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if fi, serr := os.Stat(path); serr == nil && time.Since(fi.ModTime()) > pcpLockStale {
+			_ = os.Remove(path)
+			continue
+		}
+		if time.Now().After(end) {
+			b, _ := os.ReadFile(path)
+			return nil, fmt.Errorf("another guarded batch 43.9 run holds %s (%s) past this test's deadline", path, strings.TrimSpace(string(b)))
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
+// pcpRemoveAll removes a scratch tree, retrying while the dsh processes a
+// scenario stopped release their files (Windows holds them briefly).
+func pcpRemoveAll(dir string) {
+	for i := 0; i < 10; i++ {
+		if os.RemoveAll(dir) == nil {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 func (s *pcpState) preflight() error {
+	release, err := pcpLock()
+	if err != nil {
+		return err
+	}
+	s.cleanup = append(s.cleanup, release)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	info, err := browser.Preflight(ctx)
@@ -469,11 +522,17 @@ func (s *pcpState) batchRun(batch string) error {
 	s.head = strings.TrimSpace(string(head))
 	// A scenario's control socket lives under its scratch home and AF_UNIX caps
 	// the path near 108 bytes; a long %TEMP% on Windows exceeds it, so the
-	// batch's scratch tree goes under the checkout's volume root there.
-	scratch := ""
+	// batch's scratch tree goes under a directory of this run's own on the
+	// checkout's volume root there, removed when the scenario ends.
+	base := ""
 	if runtime.GOOS == "windows" {
-		scratch = filepath.VolumeName(root) + `\`
+		base = filepath.VolumeName(root) + `\`
 	}
+	scratch, err := os.MkdirTemp(base, "pcpe2e")
+	if err != nil {
+		return err
+	}
+	s.cleanup = append(s.cleanup, func() { pcpRemoveAll(scratch) })
 	// -count=1: the probe shells out to git, go build and the scenario tests,
 	// none of which Go's test cache tracks, so a cached pass would replay an
 	// old batch (the guarded gate runs its scenarios with -count=1 too).
@@ -582,8 +641,9 @@ func InitializeScenario_browser_ui_at_parity_plugin_connection_permission_and_sk
 		return c, nil
 	})
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
-		for _, f := range s.cleanup {
-			f()
+		// Last in, first out: the batch's scratch tree goes before the lock is released.
+		for i := len(s.cleanup) - 1; i >= 0; i-- {
+			s.cleanup[i]()
 		}
 		return c, err
 	})
