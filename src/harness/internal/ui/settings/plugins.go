@@ -39,6 +39,10 @@ import (
 // PluginsRegion is the element every plugin form replaces with its answer.
 const PluginsRegion = "settings-plugins"
 
+// PluginRowsRegion is the element of the plugin cards inside it, which the
+// section's stream redraws.
+const PluginRowsRegion = "plugins-rows"
+
 // The plugin routes (ui-settings-plugins.md §6.2).
 const (
 	PluginsPath       = "/plugins"
@@ -103,16 +107,12 @@ type pluginsData struct {
 	// Outcome is "added", "approved", "restarted", "removed", "inspected" or
 	// "failed"; Problem says why it failed.
 	Outcome, Problem string
+	// OOB marks the rows a stream frame redraws in place (hx-swap-oob).
+	OOB bool
 }
 
 var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(views.Parse(
-	`{{define "settings.plugins"}}<div class="settings-plugins" id="{{.ID}}"{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>`+
-		`{{if .Off}}<p class="settings-none" id="plugins-off">{{t "settings.plugins.off"}}</p>{{else}}`+
-		`{{if eq .Outcome "added"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.added"}}</p>`+
-		`{{else if eq .Outcome "approved"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.approved"}}</p>`+
-		`{{else if eq .Outcome "restarted"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.restarted"}}</p>`+
-		`{{else if eq .Outcome "removed"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.removed"}}</p>`+
-		`{{else if eq .Outcome "failed"}}<p class="settings-note" id="plugins-outcome" role="alert">{{t "settings.plugins.failed"}} {{.Problem}}</p>{{end}}`+
+	`{{define "settings.plugins.rows"}}<div class="settings-plugin-rows" id="plugins-rows"{{if .OOB}} hx-swap-oob="true"{{end}}>`+
 		`{{range .Rows}}<section class="settings-card" id="plugin-{{.ID}}" data-plugin="{{.ID}}" data-state="{{.Status}}" aria-labelledby="plugin-{{.ID}}-title">`+
 		`<h2 id="plugin-{{.ID}}-title">{{.Name}}{{if .Version}} <small>{{.Version}}</small>{{end}}</h2>`+
 		`<p class="settings-help">{{t "settings.plugins.state"}} {{if .Status}}<code>{{.Status}}</code>{{else}}{{t "settings.plugins.stopped"}}{{end}}{{if .Off}} · {{t "settings.plugins.off-launch"}}{{end}}{{if .Disabled}} · {{t "settings.plugins.disabled"}}{{end}} · {{t "settings.providers.from"}} <code>{{.Layer}}</code></p>`+
@@ -128,7 +128,15 @@ var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(vie
 		`<form class="settings-inline" id="plugin-{{.ID}}-remove-form" hx-post="/plugins/{{.ID}}/remove" hx-target="#{{$.ID}}" hx-swap="outerHTML" hx-confirm="{{t "settings.plugins.remove.confirm"}}">`+
 		`<input type="hidden" name="_token" value="{{$.Token}}"><button type="submit" class="k-button" data-size="sm" data-variant="danger" id="plugin-{{.ID}}-remove">{{t "settings.plugins.remove"}}</button></form>`+
 		`</div>{{end}}</section>`+
-		`{{else}}<p class="settings-none" id="plugins-none">{{t "settings.plugins.none"}}</p>{{end}}`+
+		`{{else}}<p class="settings-none" id="plugins-none">{{t "settings.plugins.none"}}</p>{{end}}</div>{{end}}`+
+		`{{define "settings.plugins"}}<div class="settings-plugins" id="{{.ID}}"{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>`+
+		`{{if .Off}}<p class="settings-none" id="plugins-off">{{t "settings.plugins.off"}}</p>{{else}}`+
+		`{{if eq .Outcome "added"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.added"}}</p>`+
+		`{{else if eq .Outcome "approved"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.approved"}}</p>`+
+		`{{else if eq .Outcome "restarted"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.restarted"}}</p>`+
+		`{{else if eq .Outcome "removed"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.removed"}}</p>`+
+		`{{else if eq .Outcome "failed"}}<p class="settings-note" id="plugins-outcome" role="alert">{{t "settings.plugins.failed"}} {{.Problem}}</p>{{end}}`+
+		`{{template "settings.plugins.rows" .}}`+
 		`<section class="settings-card" id="plugin-add" aria-labelledby="plugin-add-title"><h2 id="plugin-add-title">{{t "settings.plugins.add"}}</h2>`+
 		`<form class="settings-field" id="plugin-inspect-form" hx-post="/plugins/inspect" hx-target="#{{.ID}}" hx-swap="outerHTML">`+
 		`<input type="hidden" name="_token" value="{{.Token}}"><label for="plugin-dir">{{t "settings.plugins.dir"}}</label> `+
@@ -151,6 +159,10 @@ var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(vie
 		`<p class="settings-help" id="plugin-add-help">{{if .For}}{{t "settings.plugins.review.help"}}{{else}}{{t "settings.plugins.add.help"}}{{end}}</p>`+
 		`<button type="submit" class="k-button" data-size="sm" id="plugin-add-save">{{t "settings.plugins.add.save"}}</button></form>{{end}}</div>{{end}}`+
 		`</section>{{end}}</div>{{end}}`)))
+
+// pluginRowsView is the plugin cards alone: what the section's stream redraws,
+// leaving an open inspection and the add form as they are.
+var pluginRowsView = ui.Register[pluginsData]("settings.plugins.rows", views)
 
 // PluginCards draws the plugins section for env over d.
 func PluginCards(ctx context.Context, env ui.Req, d Deps) (ui.SafeHTML, error) {
@@ -224,9 +236,10 @@ func followPlugins(sub stream.Subscription, d Deps) {
 	var last pluginsData
 	for drawn := false; ; drawn = true {
 		m := d.plugins(ctx, sub.Env(), nil)
+		m.OOB = true
 		if !drawn || !reflect.DeepEqual(last, m) {
 			last = m
-			sub.Replace("#"+PluginsRegion, func() (ui.SafeHTML, error) { return pluginsView.HTML(sub.Env(), m) })
+			sub.Replace("#"+PluginRowsRegion, func() (ui.SafeHTML, error) { return pluginRowsView.HTML(sub.Env(), m) })
 		}
 		select {
 		case <-ctx.Done():

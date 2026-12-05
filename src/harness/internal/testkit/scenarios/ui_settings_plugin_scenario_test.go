@@ -33,7 +33,9 @@ var uisetDigestRE = regexp.MustCompile(`id="plugin-report" data-digest="(sha256:
 // Linux, and on Windows, whose backend cannot enforce the confinement, runs
 // nothing; the page lists it with that one grant; remove stops it and leaves the
 // operator's directory byte-identical. Its row is DH-S-43-plugin-add, not a
-// guarded DH-E record.
+// guarded DH-E record: it is a further form of DH-E-UISET-4's add flow.
+//
+//dsh:scenario-form DH-E-UISET-4
 func TestSettingsPluginAddRunsOnlyTheApprovedCopy(t *testing.T) {
 	scenario.Run(t, "DH-S-43-plugin-add", scenario.Needs{
 		Bin: true, OS: []string{"linux", "windows"}, Deadline: 15 * time.Minute,

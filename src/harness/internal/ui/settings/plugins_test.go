@@ -457,7 +457,7 @@ func (watching) Delivered() (event.Seq, bool) { return 0, false }
 func (watching) Notify(stream.Event)          {}
 func (w watching) Replace(region string, render func() (ui.SafeHTML, error)) {
 	h, err := render()
-	if region != "#"+settings.PluginsRegion || err != nil {
+	if region != "#"+settings.PluginRowsRegion || err != nil {
 		h = ui.SafeHTML{}
 	}
 	w.drawn <- h.String()
@@ -495,7 +495,8 @@ func TestSourceChangeAndStatusReachTheOpenPage(t *testing.T) {
 			return ""
 		}
 	}
-	if h := next("open"); !strings.Contains(h, `data-state="running"`) || strings.Contains(h, `id="plugin-hello-changed"`) || strings.Contains(h, `id="plugin-hello-exit"`) {
+	// A frame swaps out of band: htmx applies a stream frame only by its root.
+	if h := next("open"); !strings.HasPrefix(h, `<div class="settings-plugin-rows" id="plugins-rows" hx-swap-oob="true">`) || strings.Contains(h, `id="plugin-add"`) || !strings.Contains(h, `data-state="running"`) || strings.Contains(h, `id="plugin-hello-changed"`) || strings.Contains(h, `id="plugin-hello-exit"`) {
 		t.Fatalf("first draw:\n%s", h)
 	}
 	select {

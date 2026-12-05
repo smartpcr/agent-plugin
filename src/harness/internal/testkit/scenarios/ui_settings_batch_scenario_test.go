@@ -19,8 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -33,8 +35,10 @@ import (
 // are not live fields in this build (tools/core MaxParallel, boot/builtin
 // storage maxInlineTokens): the drivers edit tools.prompt's live persona text
 // instead, the "below the minimum" value is a default permission preset no
-// preset table holds, and "no component restart" is each host's process and the
-// live section's not-pending state.
+// preset table holds. "The probe's start count is unchanged" is read from the
+// testkit probe entries (testkit/probe) of a testhook build: both hosts serve
+// their probe report, and every probe's start count must stay what it was once
+// the hosts were up, through every applied, refused and broken edit.
 
 const (
 	uisetSuffix = "config.personaSuffix"
@@ -193,17 +197,74 @@ func uisetNotice(t *testing.T, b *browser.Browser) string {
 	return uisetEval[string](t, b, `(document.querySelector('#notices') || {innerText: ''}).innerText`)
 }
 
+// uisetProbes readies home for the testkit probe entries and the control that
+// reports them (a testhook build reads both).
+func uisetProbes(t *testing.T, home string) {
+	t.Helper()
+	bundle := filepath.Join(filepath.Dir(profile.UserLayerPath(home)), probe.BundleFile)
+	for _, d := range []string{filepath.Join(home, probe.ControlDir), filepath.Dir(bundle)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(bundle, []byte(probe.Bundle), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var uisetProbeLine = regexp.MustCompile(`(?m)^(probe\d+) pid=(\d+) starts=(\d+) config=`)
+
+// uisetStarts is every probe's start count, keyed "<pid> <probe>", over the
+// controls of the hosts on home; it waits until hosts*2 probes report.
+func uisetStarts(t *testing.T, home string, hosts int) map[string]int {
+	t.Helper()
+	client := &http.Client{Timeout: 10 * time.Second}
+	var got map[string]int
+	var last string
+	ok := uisetPoll(t, 30*time.Second, func() bool {
+		got, last = map[string]int{}, ""
+		addrs, _ := filepath.Glob(filepath.Join(home, probe.ControlDir, "*.addr"))
+		for _, a := range addrs {
+			addr, err1 := os.ReadFile(a)
+			tok, err2 := os.ReadFile(strings.TrimSuffix(a, ".addr") + ".token")
+			if err1 != nil || err2 != nil {
+				return false
+			}
+			req, _ := http.NewRequest(http.MethodGet, string(addr)+"/inspect", nil)
+			req.Header.Set(probe.TokenHeader, string(tok))
+			resp, err := client.Do(req)
+			if err != nil {
+				return false
+			}
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			last += string(b)
+			for _, m := range uisetProbeLine.FindAllStringSubmatch(string(b), -1) {
+				n, _ := strconv.Atoi(m[3])
+				got[m[2]+" "+m[1]] = n
+			}
+		}
+		return len(got) == hosts*2
+	})
+	if !ok {
+		t.Fatalf("the probe reports of %d hosts on %s: %v\n%s", hosts, home, got, last)
+	}
+	return got
+}
+
 // uisetLive is the shared course of DH-E-UISET-1 and DH-E-STORAGE-5: two hosts
 // A and B on one home, browser 1 on A and browser 2 on B; when overlay is set,
 // both hosts carry a launch layer that sets the persona prefix.
 func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	env := []string{"DSH_HOME=" + s.Home}
 	layers := []string{writeLayer(t, s19NoOpen)}
+	bin := scenario.BinTagged(t, "testhook")
+	uisetProbes(t, s.Home)
 	if overlay {
 		layers = append(layers, writeLayer(t, "- id: tools.prompt\n  merge:\n    personaPrefix: from-the-overlay\n"))
 	}
-	a := uisetWeb(t, s.Home, env, s.Bin, layers...)
-	bh := uisetWeb(t, s.Home, env, s.Bin, layers...)
+	a := uisetWeb(t, s.Home, env, bin, layers...)
+	bh := uisetWeb(t, s.Home, env, bin, layers...)
 	defer a.stop()
 	defer bh.stop()
 	c1, c2 := newChromium(t), newChromium(t)
@@ -232,6 +293,13 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	for _, b := range []*browser.Browser{b1, b2} {
 		uisetAwait(t, b, 15*time.Second, "the hand-inserted permission table is live", uisetControl(uisetPreset))
 	}
+	starts := uisetStarts(t, s.Home, 2)
+	restarted := func(step string) {
+		t.Helper()
+		if now := uisetStarts(t, s.Home, 2); !maps.Equal(now, starts) {
+			t.Errorf("%s: a probe entry restarted: starts %v, were %v", step, now, starts)
+		}
+	}
 
 	// (1) A save applies without a restart and reaches B within its poll.
 	uisetType(t, b1, uisetSuffix, "uiset-first")
@@ -246,6 +314,7 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	if strings.Count(uisetRead(t, file), "merge:") != 1 {
 		t.Errorf("(1) the settings file holds other than one merge op:\n%s", uisetRead(t, file))
 	}
+	restarted("(1)")
 
 	// (2) Browser 2's draft against an old version is refused, kept, then saved.
 	uisetType(t, b2, uisetSuffix, "uiset-draft")
@@ -268,6 +337,7 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 		t.Errorf("(2) browser 2's second save answered %d", st)
 	}
 	uisetAwait(t, b1, 10*time.Second, "(2) A shows browser 2's value", uisetControl(uisetSuffix)+`?.value === 'uiset-draft'`)
+	restarted("(2)")
 
 	// (3) A value no preset table holds is refused beside the field; the file is unchanged.
 	before := uisetRead(t, file)
@@ -290,6 +360,7 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	if uisetRead(t, file) != before {
 		t.Errorf("(3) a refused save changed %s", file)
 	}
+	restarted("(3)")
 
 	// (4) Browser 1 in Chinese: every label of the section's chrome is Chinese.
 	if !overlay {
@@ -328,6 +399,7 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	for _, b := range []*browser.Browser{b1, b2} {
 		uisetAwait(t, b, 15*time.Second, "(5) the correction applies", `!document.querySelector('.settings-issue') && `+uisetControl(uisetSuffix)+`?.value === 'uiset-fixed'`)
 	}
+	restarted("(5)")
 	for _, h := range []uisetHost{a, bh} {
 		if !pidAlive(t, h.h.pid()) {
 			t.Errorf("host %d exited", h.h.pid())
@@ -344,7 +416,7 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 //
 //dsh:scenario DH-E-UISET-1
 func TestLiveSettingFromTwoBrowsers(t *testing.T) {
-	scenario.Run(t, "DH-E-UISET-1", scenario.Needs{Bin: true, Deadline: 20 * time.Minute}, func(s *scenario.S) { uisetLive(t, s, false) })
+	scenario.Run(t, "DH-E-UISET-1", scenario.Needs{Deadline: 20 * time.Minute}, func(s *scenario.S) { uisetLive(t, s, false) })
 }
 
 // TestSettingsEditChangesARunningHost is DH-E-STORAGE-5 (TC-32): with a launch
@@ -353,7 +425,7 @@ func TestLiveSettingFromTwoBrowsers(t *testing.T) {
 //
 //dsh:scenario DH-E-STORAGE-5
 func TestSettingsEditChangesARunningHost(t *testing.T) {
-	scenario.Run(t, "DH-E-STORAGE-5", scenario.Needs{Bin: true, Deadline: 20 * time.Minute}, func(s *scenario.S) { uisetLive(t, s, true) })
+	scenario.Run(t, "DH-E-STORAGE-5", scenario.Needs{Deadline: 20 * time.Minute}, func(s *scenario.S) { uisetLive(t, s, true) })
 }
 
 // uisetStandIn is a loopback OpenAI-compatible endpoint that answers only
@@ -445,8 +517,8 @@ func TestProviderKeyNeverLeavesTheStore(t *testing.T) {
 		}
 		setKey(key)
 		uisetAwait(t, b, 15*time.Second, "(1) the stored key", `document.querySelector('#provider-work[data-key=set]')`)
-		if p := uisetEval[string](t, b, `(document.querySelector('#provider-work-key-preview') || {innerText: ''}).innerText`); p != "****"+key[len(key)-4:] {
-			t.Errorf("(1) the row's preview is %q, want the masked last four", p)
+		if p := uisetEval[string](t, b, `(document.querySelector('#provider-work-key-preview') || {innerText: ''}).innerText`); p != "****" {
+			t.Errorf("(1) the row's preview is %q, want the mask alone", p)
 		}
 
 		// (2) A pasted NAME=value is refused and the field drawn empty.
@@ -529,15 +601,18 @@ func TestProviderKeyNeverLeavesTheStore(t *testing.T) {
 // signed-in route (D-3), named by DSH_SCENARIO_UISET4_LAYER (a layer template;
 // {workspace} expands), DSH_SCENARIO_UISET4_ROUTE and DSH_SCENARIO_UISET4_MODEL,
 // and DSH_SCENARIO_UISET4_HOST is the route's host, the one destination the
-// outbound recorder may see. On Windows, whose backend cannot enforce the
-// plugin's confinement, the page's add starts no process (DH-E-EXT-1 (4) is not
-// offered on the page): the driver checks that instead of the process and tool
-// steps.
+// outbound recorder may see. The scenario runs on Linux only: on Windows,
+// whose backend cannot enforce the plugin's confinement, the page's add starts
+// no process (DH-E-EXT-1 (4) is not offered on the page), so the process, tool
+// and restart steps cannot run and the row there is skipped, never passed. That
+// refusal has its own proof (TestSettingsPluginAddRunsOnlyTheApprovedCopy), and
+// the open review surviving the rows' redraw is TestPluginReviewKeepsItsTicks
+// on both systems.
 //
 //dsh:scenario DH-E-UISET-4
 func TestPluginManagedFromTheSettingsPage(t *testing.T) {
 	inputs := []string{"DSH_SCENARIO_UISET4_LAYER", "DSH_SCENARIO_UISET4_ROUTE", "DSH_SCENARIO_UISET4_MODEL", "DSH_SCENARIO_UISET4_HOST"}
-	scenario.Run(t, "DH-E-UISET-4", scenario.Needs{Bin: true, Env: inputs, OS: []string{"linux", "windows"}, Deadline: 30 * time.Minute}, func(s *scenario.S) {
+	scenario.Run(t, "DH-E-UISET-4", scenario.Needs{Bin: true, Env: inputs, OS: []string{"linux"}, Deadline: 30 * time.Minute}, func(s *scenario.S) {
 		version := fmt.Sprintf("1.0.%d", time.Now().UnixNano()%1_000_000)
 		dir := filepath.Join(s.TempDir(), "uiset4-src")
 		uisetStub(t, dir, launcher.Build(t, ".", stubPluginPackage), version)
@@ -548,7 +623,6 @@ func TestPluginManagedFromTheSettingsPage(t *testing.T) {
 			}
 			return p
 		}
-		runs := runtime.GOOS != "windows"
 		recorder := startUtil4Proxy(t)
 		env := []string{"DSH_HOME=" + s.Home, "HTTPS_PROXY=" + recorder.URL, "HTTP_PROXY=" + recorder.URL, "NO_PROXY=127.0.0.1,localhost"}
 		route := layerInput(t, "DSH_SCENARIO_UISET4_LAYER", "a layer naming the signed-in route", map[string]string{"workspace": s.Workspace})
@@ -558,7 +632,7 @@ func TestPluginManagedFromTheSettingsPage(t *testing.T) {
 		origin := uisetPage(t, c, host.link, "plugins")
 		b := c.active(t)
 		// Remove asks through hx-confirm; every document of the tab accepts it.
-		if err := b.BeforeEachDocument(`window.confirm = () => true; window.__ev = []; (() => { const a = EventSource.prototype.addEventListener; EventSource.prototype.addEventListener = function (n, f, ...r) { return a.call(this, n, (e) => { window.__ev.push(n + " " + Date.now() + " " + String(e.data).slice(0, 400)); return f(e) }, ...r) } })()`); err != nil {
+		if err := b.BeforeEachDocument(`window.confirm = () => true`); err != nil {
 			t.Fatal(err)
 		}
 		uisetEval[bool](t, b, `(() => { window.confirm = () => true; return true })()`)
@@ -584,52 +658,66 @@ func TestPluginManagedFromTheSettingsPage(t *testing.T) {
 		uisetSubmit(t, b, "#plugin-add-form", http.MethodPost)
 		uisetAwait(t, b, 30*time.Second, "(2) the row with one grant", `document.querySelector('#plugin-stub-grants')?.innerText.includes('tools.offer') && !document.querySelector('#plugin-stub-grants').innerText.includes('tools.call')`)
 		var first map[int]string
-		if runs {
-			waitUntil(t, boot3Wait, "(2) one stub process", func() bool { first = procs(); return len(first) == 1 })
-			sid := c.newSessionOn(t, origin, s.Workspace, os.Getenv("DSH_SCENARIO_UISET4_ROUTE"), os.Getenv("DSH_SCENARIO_UISET4_MODEL"))
-			c.prompt(t, "Call the stub plugin's greet tool once, then its relay tool once, then stop.")
-			uisetAwait(t, c.active(t), 5*time.Minute, "(2) one call succeeded and one was denied",
-				`document.querySelector('.tc[data-state=finished]') && document.querySelector('.tc[data-state=denied], .tc[data-state=failed]') && !document.querySelector('.tc[data-state=running]')`)
-			_ = sid
-			uisetGo(t, b, origin, "plugins")
-		} else {
-			hold(t, 20*time.Second)
-			if p := procs(); len(p) != 0 {
-				t.Errorf("(2) on Windows the plugin started unaccepted: %v", p)
-			}
-		}
+		waitUntil(t, boot3Wait, "(2) one stub process", func() bool { first = procs(); return len(first) == 1 })
+		c.newSessionOn(t, origin, s.Workspace, os.Getenv("DSH_SCENARIO_UISET4_ROUTE"), os.Getenv("DSH_SCENARIO_UISET4_MODEL"))
+		c.prompt(t, "Call the stub plugin's greet tool once, then its relay tool once, then stop.")
+		uisetAwait(t, c.active(t), 5*time.Minute, "(2) one call succeeded and one was denied",
+			`document.querySelectorAll('.tc[data-state=finished]').length === 1 && document.querySelectorAll('.tc[data-state=denied], .tc[data-state=failed]').length === 1 && !document.querySelector('.tc[data-state=running]')`)
+		uisetGo(t, b, origin, "plugins")
 
 		// (3) A changed source: the banner, and the old copy keeps running.
 		if err := os.WriteFile(filepath.Join(dir, "greeting.txt"), []byte("changed "+version), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("DEBUG messages: %d", len(b.Evidence().Messages)); for _, mm := range b.Evidence().Messages { t.Logf("DEBUG msg %.300v", mm) }; nb := len(b.Evidence().Messages); hold(t, 8*time.Second); t.Logf("DEBUG before %d after %v", nb, b.Evidence().Messages[nb:])
 		uisetAwait(t, b, 30*time.Second, "(3) the source-changed banner", `document.querySelector('#plugin-stub-changed')`)
-		if runs && !maps.Equal(procs(), first) {
+		if !maps.Equal(procs(), first) {
 			t.Errorf("(3) the running copy changed with its source: %v, was %v", procs(), first)
 		}
 		changed := boot3Tree(t, dir)
 
-		// (4) Review, approve, restart, kill: the new digest runs, exit and restart shown.
+		// (4) Review with tools.offer ticked; the old copy crashes under the open
+		// review, whose redrawn rows leave the review and its tick as they were.
+		// Approve and restart: the new digest runs; kill it: exit and restart shown.
 		uisetSubmit(t, b, "#plugin-stub-review-form", http.MethodPost)
 		uisetAwait(t, b, 30*time.Second, "(4) the review", `document.querySelector('#plugin-add-form[data-plugin=stub]')`)
 		uisetEval[bool](t, b, `(() => { document.querySelector('#plugin-capabilities input[value="tools.offer"]').checked = true; return true })()`)
+		digest := uisetEval[string](t, b, `document.querySelector('#plugin-report').dataset.digest`)
+		for pid := range first {
+			if err := killPid(pid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		uisetAwait(t, b, time.Minute, "(4) the old copy's exit under the open review", `document.querySelector('#plugin-stub-exit')`)
+		if !uisetEval[bool](t, b, `document.querySelector('#plugin-report')?.dataset.digest === `+jsString(digest)+
+			` && document.querySelector('#plugin-capabilities input[value="tools.offer"]').checked`) {
+			t.Fatal("(4) the rows' redraw lost the open review or its tick")
+		}
 		uisetSubmit(t, b, "#plugin-add-form", http.MethodPost)
-		uisetAwait(t, b, 30*time.Second, "(4) approved", `document.querySelector('#plugins-outcome')?.parentElement && !document.querySelector('#plugin-stub-changed')`)
+		uisetAwait(t, b, 30*time.Second, "(4) approved", `document.querySelector('#settings-plugins[data-outcome=approved]') && !document.querySelector('#plugin-stub-changed')`)
 		uisetSubmit(t, b, "#plugin-stub-restart-form", http.MethodPost)
-		if runs {
-			var second map[int]string
-			waitUntil(t, boot3Wait, "(4) the new copy running", func() bool {
-				second = procs()
-				return len(second) == 1 && !maps.Equal(second, first)
-			})
-			for pid := range second {
-				if err := killPid(pid); err != nil {
-					t.Fatal(err)
+		old := map[string]bool{}
+		for _, cmd := range first {
+			old[cmd] = true
+		}
+		var second map[int]string
+		waitUntil(t, boot3Wait, "(4) the new digest's copy running", func() bool {
+			second = procs()
+			for _, cmd := range second {
+				if old[cmd] {
+					return false
 				}
 			}
-			uisetAwait(t, b, time.Minute, "(4) the exit and restart shown", `document.querySelector('#plugin-stub-exit')`)
+			return len(second) == 1
+		})
+		hold(t, 2*time.Second)
+		shown := uisetEval[string](t, b, `(document.querySelector('#plugin-stub-exit') || {innerText: ''}).innerText`)
+		for pid := range second {
+			if err := killPid(pid); err != nil {
+				t.Fatal(err)
+			}
 		}
+		uisetAwait(t, b, time.Minute, "(4) the new copy's exit and restart shown",
+			`(document.querySelector('#plugin-stub-exit')?.innerText ?? '') !== '' && document.querySelector('#plugin-stub-exit').innerText !== `+jsString(shown))
 
 		// (5) Remove: no process, the directory byte-identical, no other destination.
 		uisetSubmit(t, b, "#plugin-stub-remove-form", http.MethodPost)
@@ -644,6 +732,77 @@ func TestPluginManagedFromTheSettingsPage(t *testing.T) {
 				t.Errorf("(5) the recorder saw %q, not the model route", seen)
 			}
 		}
+		host.stop()
+	})
+}
+
+// TestPluginReviewKeepsItsTicks: an owner reviewing an installed plugin, with
+// a capability ticked, keeps the report, its digest and the tick while the
+// section's stream redraws the plugin rows under it (the running copy crashes
+// on Linux; on Windows, where nothing starts, the waiting status moves every
+// second); the approval then applies at the reviewed digest. The report element
+// is the same node throughout and the rows element is a new one, so the frame
+// replaced the rows alone. Its row is DH-S-43-plugin-review, a check of step
+// 43.5 beside DH-E-UISET-4, not a guarded DH-E record.
+func TestPluginReviewKeepsItsTicks(t *testing.T) {
+	scenario.Run(t, "DH-S-43-plugin-review", scenario.Needs{Bin: true, OS: []string{"linux", "windows"}, Deadline: 15 * time.Minute}, func(s *scenario.S) {
+		version := fmt.Sprintf("1.1.%d", time.Now().UnixNano()%1_000_000)
+		dir := filepath.Join(s.TempDir(), "review-src")
+		uisetStub(t, dir, launcher.Build(t, ".", stubPluginPackage), version)
+		procs := func() map[int]string {
+			p, err := extProcs("stub-plugin", "-version", version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		host := uisetWeb(t, s.Home, []string{"DSH_HOME=" + s.Home}, s.Bin, writeLayer(t, s19NoOpen))
+		defer host.stop()
+		c := newChromium(t)
+		uisetPage(t, c, host.link, "plugins")
+		b := c.active(t)
+		if err := b.BeforeEachDocument(`window.confirm = () => true`); err != nil {
+			t.Fatal(err)
+		}
+		uisetEval[bool](t, b, `(() => { window.confirm = () => true; return true })()`)
+
+		uisetEval[bool](t, b, `(() => { document.querySelector('#plugin-dir').value = `+jsString(dir)+`; return true })()`)
+		uisetSubmit(t, b, "#plugin-inspect-form", http.MethodPost)
+		uisetAwait(t, b, 30*time.Second, "the report", `document.querySelector('#plugin-report')`)
+		uisetEval[bool](t, b, `(() => { document.querySelector('#plugin-capabilities input[value="tools.offer"]').checked = true; return true })()`)
+		uisetSubmit(t, b, "#plugin-add-form", http.MethodPost)
+		uisetAwait(t, b, 30*time.Second, "the added row", `document.querySelector('#plugin-stub-grants')?.innerText.includes('tools.offer')`)
+		var running map[int]string
+		if runtime.GOOS != "windows" {
+			waitUntil(t, boot3Wait, "one stub process", func() bool { running = procs(); return len(running) == 1 })
+		}
+
+		uisetSubmit(t, b, "#plugin-stub-review-form", http.MethodPost)
+		uisetAwait(t, b, 30*time.Second, "the review", `document.querySelector('#plugin-add-form[data-plugin=stub]')`)
+		uisetEval[bool](t, b, `(() => { document.querySelector('#plugin-capabilities input[value="tools.call"]').checked = true;
+		  window.uisetReport = document.querySelector('#plugin-report'); window.uisetRows = document.querySelector('#plugins-rows');
+		  window.uisetCard = document.querySelector('#plugin-stub').outerHTML; return true })()`)
+		digest := uisetEval[string](t, b, `window.uisetReport.dataset.digest`)
+		for pid := range running {
+			if err := killPid(pid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		uisetAwait(t, b, time.Minute, "the rows redrawn under the open review",
+			`document.querySelector('#plugins-rows') !== window.uisetRows && document.querySelector('#plugin-stub').outerHTML !== window.uisetCard`)
+		if !uisetEval[bool](t, b, `document.querySelector('#plugin-report') === window.uisetReport && window.uisetReport.dataset.digest === `+jsString(digest)+
+			` && document.querySelector('#plugin-capabilities input[value="tools.call"]').checked && !document.querySelector('#plugin-capabilities input[value="tools.offer"]').checked`) {
+			t.Fatalf("the rows' redraw replaced the open review or changed its ticks:\n%s", uisetEval[string](t, b, `document.querySelector('main').innerHTML`))
+		}
+
+		uisetSubmit(t, b, "#plugin-add-form", http.MethodPost)
+		uisetAwait(t, b, 30*time.Second, "approved at the reviewed digest", `document.querySelector('#settings-plugins[data-outcome=approved]')`)
+		if g := uisetEval[string](t, b, `document.querySelector('#plugin-stub-grants').innerText`); !strings.Contains(g, "tools.call") || !strings.Contains(g, "tools.offer") {
+			t.Errorf("the approval left grants %q, want tools.offer kept and tools.call added", g)
+		}
+		uisetSubmit(t, b, "#plugin-stub-remove-form", http.MethodPost)
+		uisetAwait(t, b, 30*time.Second, "removed", `!document.querySelector('#plugin-stub')`)
+		waitUntil(t, boot3Wait, "no stub process", func() bool { return len(procs()) == 0 })
 		host.stop()
 	})
 }

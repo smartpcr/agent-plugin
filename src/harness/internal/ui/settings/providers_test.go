@@ -233,8 +233,8 @@ func TestProvidersAddKeyModelsRemove(t *testing.T) {
 	if outcome(b) != "failed" || !strings.Contains(b, "NAME=value") || strings.Contains(keyRE.FindString(b), "value=") || strings.Contains(b, known) {
 		t.Errorf("a NAME=value key was not refused with an empty input:\n%s", b)
 	}
-	if !strings.Contains(b, `<code id="provider-work-key-preview">`+info.Preview+`</code>`) {
-		t.Errorf("the row does not show the key's masked preview %q:\n%s", info.Preview, b)
+	if !strings.Contains(b, `<code id="provider-work-key-preview">****</code>`) || strings.Contains(b, known[len(known)-4:]) {
+		t.Errorf("the row does not show the key's mask alone (store preview %q):\n%s", info.Preview, b)
 	}
 	if v, _, err := e.secrets.Resolve(ctx, ref); err != nil || v.Reveal() != known {
 		t.Errorf("a NAME=value key replaced the stored key: %v", err)

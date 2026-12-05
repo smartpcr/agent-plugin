@@ -151,7 +151,7 @@ func (d Deps) providers(ctx context.Context, env ui.Req) providersData {
 			if info, err := store.Describe(ctx, ref); err == nil {
 				row.KeySet, row.KeyRev = info.Configured, info.Revision
 				if info.Configured {
-					row.KeyPreview = info.Preview
+					row.KeyPreview = maskOnly(info.Preview)
 				}
 				row.DeleteKey = pv.Editable && pv.Key == form.KeyRef(pv.ID) && info.Revision != "" &&
 					info.Revision != secret.RevisionAbsent && sharedBy(all, pv.Key) == 1
@@ -160,6 +160,12 @@ func (d Deps) providers(ctx context.Context, env ui.Req) providersData {
 		p.Rows = append(p.Rows, row)
 	}
 	return p
+}
+
+// maskOnly keeps the mask of the store's preview and drops the characters it
+// reveals: no character of a key reaches a browser answer.
+func maskOnly(preview string) string {
+	return preview[:len(preview)-len(strings.TrimLeft(preview, "*"))]
 }
 
 func sharedBy(all []form.Provider, ref string) int {
