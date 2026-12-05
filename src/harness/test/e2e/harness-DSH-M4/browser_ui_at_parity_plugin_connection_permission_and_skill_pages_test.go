@@ -497,10 +497,27 @@ func (s *pcpState) batchRun(batch string) error {
 	return nil
 }
 
+// pcpScenarioLog keeps what a failing batch needs read: the gate lines, each
+// scenario test's verdict and the lines the scenario tests logged.
+func pcpScenarioLog(out string) string {
+	var b strings.Builder
+	for _, l := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "harness-gate:") || strings.HasPrefix(t, "--- ") || strings.HasPrefix(t, "row:") ||
+			regexp.MustCompile(`^\w+_test\.go:\d+: `).MatchString(t) && !strings.Contains(t, "chromium open") {
+			if len(t) > 600 {
+				t = t[:600] + "..."
+			}
+			b.WriteString(t + "\n")
+		}
+	}
+	return b.String()
+}
+
 func (s *pcpState) batchPassed(batch string) error {
 	v := s.batch
 	if v.Failed != "" || v.Err != "" || s.runErr != nil {
-		return fmt.Errorf("batch %s failed at gate %q: %s (%v)\n%s", batch, v.Failed, v.Err, s.runErr, pcpTail(s.out))
+		return fmt.Errorf("batch %s failed at gate %q: %s (%v)\n%s", batch, v.Failed, v.Err, s.runErr, pcpScenarioLog(s.out))
 	}
 	if want := []string{"plan", "inputs", "build", "preflight", "scenarios"}; !reflect.DeepEqual(v.Gates, want) {
 		return fmt.Errorf("batch %s ran gates %v, want %v", batch, v.Gates, want)
