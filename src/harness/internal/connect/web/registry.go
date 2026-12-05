@@ -18,9 +18,10 @@ type Preference struct {
 // Config is web.service's configuration.
 type Config struct {
 	// SearchProvider and FetchProvider pin the provider; unset, selection follows
-	// SearchPreference and then the only registered provider.
-	SearchProvider string `json:"searchProvider,omitempty"`
-	FetchProvider  string `json:"fetchProvider,omitempty"`
+	// SearchPreference and then the only registered provider. Both are live:
+	// the settings page's Connections section changes them in place.
+	SearchProvider string `json:"searchProvider,omitempty" dsh:"live"`
+	FetchProvider  string `json:"fetchProvider,omitempty" dsh:"live"`
 	// SearchPreference is the per-route preference list for search.
 	SearchPreference []Preference `json:"searchPreference,omitempty"`
 }
@@ -37,6 +38,13 @@ var _ Service = (*Registry)(nil)
 
 // New returns an empty registry.
 func New(cfg Config) *Registry { return &Registry{cfg: cfg} }
+
+// Reconfigure makes cfg the selection's configuration from the next call on.
+func (r *Registry) Reconfigure(cfg Config) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cfg = cfg
+}
 
 type provider interface {
 	Info() ProviderInfo
@@ -160,6 +168,30 @@ func checked(ctx context.Context, p provider, route string) Availability {
 		a.Reason = ReasonProviderUnavailable
 	}
 	return a
+}
+
+// Providers is every registered provider of kind, in registration order, each
+// with its own availability on route, whether or not the selection would
+// choose it.
+func (r *Registry) Providers(ctx context.Context, kind Kind, route string) []ProviderStatus {
+	r.mu.Lock()
+	var list []provider
+	switch kind {
+	case KindSearch:
+		for _, p := range r.search {
+			list = append(list, p)
+		}
+	case KindFetch:
+		for _, p := range r.fetch {
+			list = append(list, p)
+		}
+	}
+	r.mu.Unlock()
+	out := make([]ProviderStatus, 0, len(list))
+	for _, p := range list {
+		out = append(out, ProviderStatus{Info: p.Info(), Availability: checked(ctx, p, route)})
+	}
+	return out
 }
 
 func unusable(a Availability) error {

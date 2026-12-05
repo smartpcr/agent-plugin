@@ -35,6 +35,10 @@ type Deps struct {
 	Secrets func() (*secret.Store, bool)
 	// Log reports a failure answered 500.
 	Log func(format string, args ...any)
+	// Audit records every edit of a setting these routes attempted (who, the
+	// field, its value before and after, the outcome; a secret's values never
+	// named); nil records none.
+	Audit func(format string, args ...any)
 	// Changed wakes the open forms after a write these routes applied; nil
 	// leaves them to their next comparison.
 	Changed func()
@@ -76,6 +80,16 @@ func Routes(d Deps) []web.Route {
 }
 
 type handlers struct{ d Deps }
+
+// Actor names rq's principal as an audit record does: its kind, and its id
+// when it has one.
+func Actor(rq *web.Request) string {
+	p := rq.Principal()
+	if p.ID != "" {
+		return p.Kind + ":" + p.ID
+	}
+	return p.Kind
+}
 
 // owner keeps configuration and credentials to the owner whatever a registered
 // access policy allows.
@@ -164,7 +178,14 @@ func (h handlers) apply(rq *web.Request, id, path string, value json.RawMessage)
 	if bad != nil {
 		return bad
 	}
+	var before form.Field
+	if desc, err := f.Describe(); err == nil {
+		before, _ = desc.Field(id, path)
+	}
 	res := f.Apply(rq.Context(), version, id, path, value)
+	if h.d.Audit != nil {
+		h.d.Audit("%s", form.Edit{By: Actor(rq), Channel: "web", ID: id, Path: path, Before: before.Value, After: value, Secret: before.Secret, Result: res}.Audit())
+	}
 	switch res.Status {
 	case form.Applied:
 		if h.d.Changed != nil {

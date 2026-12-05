@@ -65,10 +65,13 @@ func (p Preset) matches(mode sandbox.Mode, policy approval.Policy) bool {
 }
 
 // Config is permission.presets: the preset table, in the order Current matches
-// it, and the preset a fresh session is pinned to.
+// it, and the preset a fresh session is pinned to. DefaultPreset is a live
+// setting (the settings page's new-session preset, DH-D-UISET-8): an edit is
+// validated like any other layer, so it cannot name custom, auto or a preset
+// the table lacks, and it changes only the sessions created after it.
 type Config struct {
 	Presets       []Preset `json:"presets,omitempty"`
-	DefaultPreset string   `json:"defaultPreset,omitempty"`
+	DefaultPreset string   `json:"defaultPreset,omitempty" dsh:"live"`
 }
 
 // UnmarshalJSON decodes a layer onto c with presets replacing c's table

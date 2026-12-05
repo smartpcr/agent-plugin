@@ -189,3 +189,17 @@ type Service interface {
 	// Check answers whether kind is usable on route, naming the provider.
 	Check(ctx context.Context, kind Kind, route string) Availability
 }
+
+// ProviderStatus is one registered provider and its availability.
+type ProviderStatus struct {
+	Info         ProviderInfo `json:"info"`
+	Availability Availability `json:"availability"`
+}
+
+// Lister is a Service that lists its providers (Registry does): a status
+// surface shows each with the reason it is unusable.
+type Lister interface {
+	Providers(ctx context.Context, kind Kind, route string) []ProviderStatus
+}
+
+var _ Lister = (*Registry)(nil)

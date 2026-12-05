@@ -2,17 +2,29 @@ package settings
 
 import (
 	"context"
+	"errors"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
 
 // Name is the catalogue name of Component.
@@ -39,15 +51,67 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		Keymap:  keyhelp.KeymapRoutePattern,
 		Sharing: func() (*sharing.Gate, bool) { return sharing.Key.Lookup(ctx) },
 		Secrets: func() (*secret.Store, bool) { return secret.Key.Lookup(ctx) },
+		Plugins: func() (PluginManager, bool) {
+			live, ok := plugins.LiveKey.Lookup(ctx)
+			data, hasData := launch.DataKey.Lookup(ctx)
+			if !ok || live.Config == nil || !hasData || data.Home == "" {
+				return nil, false
+			}
+			svc, _ := plugin.Key.Lookup(ctx)
+			return plugins.New(live.Config, plugins.Local{Home: data.Home, Service: svc}, plugins.Options{Required: live.Required}), true
+		},
+		MCP: func() ([]mcp.ServerHealth, bool) { return MCPServers(mcp.HealthKey.Lookup(ctx)) },
+		Web: func() (connweb.Service, bool) { return connweb.Key.Lookup(ctx) },
+		Permissions: func() (PermissionService, bool) {
+			svc, ok := permission.Key.Lookup(ctx)
+			return svc, ok && svc != nil
+		},
+		Agents: func() []agent.Ref {
+			reg, ok := agent.Agents.Lookup(ctx)
+			if !ok || reg == nil {
+				return nil
+			}
+			var refs []agent.Ref
+			for _, a := range reg.List() {
+				refs = append(refs, a.Ref())
+			}
+			return refs
+		},
+		Grants: func(ref agent.Ref) int {
+			svc, ok := approval.Key.Lookup(ctx)
+			if !ok || svc == nil || svc.Grants() == nil {
+				return 0
+			}
+			return len(svc.Grants().List(ref))
+		},
+		Skills: func() (skill.Registry, bool) { return skill.Key.Lookup(ctx) },
+		Folder: func(_ context.Context, id session.ID) (string, error) {
+			dirs, ok := workdir.Key.Lookup(ctx)
+			if !ok {
+				return "", errors.New("ui/settings: no working-directory service")
+			}
+			a, err := dirs.Access(id)
+			if err != nil {
+				return "", err
+			}
+			return a.Path()
+		},
+		Audit: ctx.Logger().Warnf,
 	}
 	hub, err := stream.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
+	if err := hub.Register(ctx, PluginsSource(d)); err != nil {
+		return err
+	}
 	if err := hub.Register(ctx, SharingSource(d)); err != nil {
 		return err
 	}
-	for _, r := range append([]web.Route{Route(d)}, ProviderRoutes(d)...) {
+	all := append([]web.Route{Route(d)}, ProviderRoutes(d)...)
+	all = append(all, PluginRoutes(d)...)
+	all = append(all, ConnectionRoutes(d)...)
+	for _, r := range append(all, PermissionRoutes(d)...) {
 		if _, err := routes.Handle(ctx, r); err != nil {
 			return err
 		}

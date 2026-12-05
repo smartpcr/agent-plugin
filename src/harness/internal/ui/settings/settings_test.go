@@ -78,20 +78,23 @@ func appearance(t *testing.T) func(context.Context, ui.Req) (ui.SafeHTML, error)
 
 // fixed is a live settings form with every kind of field, so the cards' golden
 // holds each control (text, bool, number, JSON), a computed and a secret field,
-// the localized label of a shipped field and the pending notice.
-var fixed = &form.Form{Revision: "r-1", Pending: true, Entries: []form.Entry{
-	{ID: "prompt", Name: "tools.prompt", Fields: []form.Field{
-		{Path: "config.personaPrefix", Value: json.RawMessage(`"Be brief."`), Layer: "user", Kind: "string"},
-		{Path: "config.personaSuffix", Value: json.RawMessage(`"<end>"`), Layer: "default", Computed: true},
-	}},
-	{ID: "probe", Name: "x.probe", Fields: []form.Field{
-		{Path: "config.key", Value: json.RawMessage(`"<set>"`), Layer: "user", Secret: true},
-		{Path: "config.loud", Value: json.RawMessage(`true`), Layer: "default", Kind: "boolean"},
-		{Path: "config.retries", Value: json.RawMessage(`3`), Layer: "user", Kind: "integer"},
-		{Path: "config.tags", Value: json.RawMessage(`["a","b"]`), Layer: "user", Kind: "array"},
-	}},
-	{ID: "sharing", Name: sharing.Name, Fields: sharingFields},
-}}
+// the localized label of a shipped field, the pending notice and the issue
+// naming the file, line and column of the draft that failed.
+var fixed = &form.Form{Revision: "r-1", Pending: true,
+	Issues: []loader.Issue{{Pos: loader.Position{File: "user.yml", Line: 3, Column: 7}, Message: "mapping values are not allowed here"}},
+	Entries: []form.Entry{
+		{ID: "prompt", Name: "tools.prompt", Fields: []form.Field{
+			{Path: "config.personaPrefix", Value: json.RawMessage(`"Be brief."`), Layer: "user", Kind: "string"},
+			{Path: "config.personaSuffix", Value: json.RawMessage(`"<end>"`), Layer: "default", Computed: true},
+		}},
+		{ID: "probe", Name: "x.probe", Fields: []form.Field{
+			{Path: "config.key", Value: json.RawMessage(`"<set>"`), Layer: "user", Secret: true},
+			{Path: "config.loud", Value: json.RawMessage(`true`), Layer: "default", Kind: "boolean"},
+			{Path: "config.retries", Value: json.RawMessage(`3`), Layer: "user", Kind: "integer"},
+			{Path: "config.tags", Value: json.RawMessage(`["a","b"]`), Layer: "user", Kind: "array"},
+		}},
+		{ID: "sharing", Name: sharing.Name, Fields: sharingFields},
+	}}
 
 // sharingFields are the sharing entry's live fields: telemetry and analytics
 // opted in, web fetches turned off.

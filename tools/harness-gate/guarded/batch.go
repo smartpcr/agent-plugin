@@ -31,6 +31,11 @@ type Batch struct {
 	// form has no scenario test starts no scenario.
 	Forms map[string]string
 	Lanes []Lane
+	// OnlyOn maps an ID that one of the batch's lanes alone can run to that
+	// lane; every other lane neither starts nor requires it. 43.9 runs
+	// DH-E-UISET-4 on WSL alone: its plugin must start, and Windows refuses an
+	// unenforced start, so a Windows run could only skip it.
+	OnlyOn map[string]Lane
 	// Environment is the Environment cell of the batch's rows.
 	Environment string
 	// MacOS is set when impl.md names a macOS run of the batch: its macOS rows are
@@ -136,6 +141,21 @@ var Batches = map[string]Batch{
 		Lanes:       []Lane{Windows},
 		Environment: "scratch homes and pinned Chrome",
 	},
+	// Stage 8.8: the settings scenarios in pinned Chrome on scratch homes: a
+	// live setting edited from two browsers and a second process resolved by
+	// the version rule (DH-E-UISET-1), the settings store under that race
+	// (DH-E-STORAGE-5), the plugin page's add, approve and change flow against
+	// a signed-in route (DH-E-UISET-4, claude-session) and the providers page
+	// (DH-E-UISET-3). The operator's pinned Chrome runs it after it lands. The
+	// plugin's process, tool and restart steps need a plugin that starts, which
+	// only Linux confines: DH-E-UISET-4 runs on the WSL lane alone.
+	"43.9": {
+		Step: "43.9", Story: M4Story, Stage: "DH-S-43",
+		IDs:         []string{"DH-E-UISET-1", "DH-E-STORAGE-5", "DH-E-UISET-4", "DH-E-UISET-3"},
+		Lanes:       []Lane{WSL, Windows},
+		OnlyOn:      map[string]Lane{"DH-E-UISET-4": WSL},
+		Environment: "scratch homes, pinned Chrome and a signed-in route",
+	},
 	// Stage 6.6: the credential scenarios on scratch homes over the real OS
 	// keychain and a vendor test account, and DH-E-STORE-1 again in its feedback
 	// form (M4-I-7); the record is secret-scanned (e2e-scenarios.md batch 35.7).
@@ -201,7 +221,21 @@ func (b Batch) Select(indexed []string) ([]string, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("batch %s runs %s, which %s does not index", b.Step, strings.Join(missing, ", "), b.Stage)
 	}
+	for id, lane := range b.OnlyOn {
+		if !slices.Contains(b.IDs, id) || !b.RunsOn(lane) {
+			return nil, fmt.Errorf("batch %s runs %s on the %s lane alone, but its scenarios are %v on lanes %v", b.Step, id, lane, b.IDs, b.Lanes)
+		}
+	}
 	return slices.Clone(b.IDs), nil
+}
+
+// On is run, the batch's selected IDs, less those OnlyOn gives another lane:
+// what lane starts and requires.
+func (b Batch) On(lane Lane, run []string) []string {
+	return slices.DeleteFunc(slices.Clone(run), func(id string) bool {
+		only, ok := b.OnlyOn[id]
+		return ok && only != lane
+	})
 }
 
 // Lend checks each Borrowed ID: the batch runs it, and stageIDs (a stage's

@@ -835,19 +835,123 @@ const (
 	SettingsProvidersStale       Key = "settings.providers.stale"
 	SettingsProvidersNeedConsent Key = "settings.providers.needs-consent"
 	SettingsProvidersKeyEmpty    Key = "settings.providers.key.empty"
+	SettingsProvidersKeyEnv      Key = "settings.providers.key.assignment"
+)
+
+// The settings page's plugins section (step 43.5, DH-D-UISET-6): the installed
+// plugins and the inspect-then-add flow over a local directory.
+const (
+	SettingsPlugins              Key = "settings.plugins"
+	SettingsPluginsOff           Key = "settings.plugins.off"
+	SettingsPluginsNone          Key = "settings.plugins.none"
+	SettingsPluginsState         Key = "settings.plugins.state"
+	SettingsPluginsStopped       Key = "settings.plugins.stopped"
+	SettingsPluginsOffLaunch     Key = "settings.plugins.off-launch"
+	SettingsPluginsDisabled      Key = "settings.plugins.disabled"
+	SettingsPluginsGranted       Key = "settings.plugins.granted"
+	SettingsPluginsGrantedNone   Key = "settings.plugins.granted.none"
+	SettingsPluginsProtected     Key = "settings.plugins.protected"
+	SettingsPluginsAdd           Key = "settings.plugins.add"
+	SettingsPluginsDir           Key = "settings.plugins.dir"
+	SettingsPluginsDirHelp       Key = "settings.plugins.dir.help"
+	SettingsPluginsInspect       Key = "settings.plugins.inspect"
+	SettingsPluginsProtocol      Key = "settings.plugins.protocol"
+	SettingsPluginsCommand       Key = "settings.plugins.command"
+	SettingsPluginsDigest        Key = "settings.plugins.digest"
+	SettingsPluginsFiles         Key = "settings.plugins.files"
+	SettingsPluginsRequests      Key = "settings.plugins.requests"
+	SettingsPluginsRequestsNone  Key = "settings.plugins.requests.none"
+	SettingsPluginsAddHelp       Key = "settings.plugins.add.help"
+	SettingsPluginsAddSave       Key = "settings.plugins.add.save"
+	SettingsPluginsAdded         Key = "settings.plugins.added"
+	SettingsPluginsFailed        Key = "settings.plugins.failed"
+	SettingsPluginsChanged       Key = "settings.plugins.changed"
+	SettingsPluginsApproved      Key = "settings.plugins.approved"
+	SettingsPluginsRestarted     Key = "settings.plugins.restarted"
+	SettingsPluginsRemoved       Key = "settings.plugins.removed"
+	SettingsPluginsReview        Key = "settings.plugins.review"
+	SettingsPluginsReviewHelp    Key = "settings.plugins.review.help"
+	SettingsPluginsRestart       Key = "settings.plugins.restart"
+	SettingsPluginsRemove        Key = "settings.plugins.remove"
+	SettingsPluginsRemoveConfirm Key = "settings.plugins.remove.confirm"
+	SettingsPluginsRef           Key = "settings.plugins.ref"
+)
+
+// The settings page's connections section (step 43.6, DH-D-UISET-7): MCP
+// servers and web providers, and the note that account linking and connectors
+// are held open (H-16, H-17).
+const (
+	SettingsConnections          Key = "settings.connections"
+	SettingsConnectionsMCP       Key = "settings.connections.mcp"
+	SettingsConnectionsMCPOff    Key = "settings.connections.mcp.off"
+	SettingsConnectionsMCPNone   Key = "settings.connections.mcp.none"
+	SettingsConnectionsMCPTools  Key = "settings.connections.mcp.tools"
+	SettingsConnectionsMCPUnlist Key = "settings.connections.mcp.unlisted"
+	SettingsConnectionsWeb       Key = "settings.connections.web"
+	SettingsConnectionsWebOff    Key = "settings.connections.web.off"
+	SettingsConnectionsWebSearch Key = "settings.connections.web.search"
+	SettingsConnectionsWebFetch  Key = "settings.connections.web.fetch"
+	SettingsConnectionsWebAuto   Key = "settings.connections.web.auto"
+	SettingsConnectionsWebNone   Key = "settings.connections.web.none"
+	SettingsConnectionsHeld      Key = "settings.connections.held"
+	SettingsConnectionsWebProv   Key = "settings.connections.web.provider"
+	SettingsConnectionsWebAutoC  Key = "settings.connections.web.automatic"
+	SettingsConnectionsWebSave   Key = "settings.connections.web.save"
+	SettingsConnectionsWebSaved  Key = "settings.connections.web.saved"
+	SettingsConnectionsWebFailed Key = "settings.connections.web.failed"
+)
+
+// The permissions section (DH-D-UISET-8) and the skills section (DH-D-UISET-9).
+const (
+	SettingsPermissions            Key = "settings.permissions"
+	SettingsPermissionsOff         Key = "settings.permissions.off"
+	SettingsPermissionsDefault     Key = "settings.permissions.default"
+	SettingsPermissionsDefaultHelp Key = "settings.permissions.default.help"
+	SettingsPermissionsDefaultRO   Key = "settings.permissions.default.read-only"
+	SettingsPermissionsSave        Key = "settings.permissions.save"
+	SettingsPermissionsSessions    Key = "settings.permissions.sessions"
+	SettingsPermissionsNoSessions  Key = "settings.permissions.sessions.none"
+	SettingsPermissionsCurrent     Key = "settings.permissions.current"
+	SettingsPermissionsGrants      Key = "settings.permissions.grants"
+	SettingsPermissionsSwitch      Key = "settings.permissions.switch"
+	SettingsPermissionsSwitched    Key = "settings.permissions.switched"
+	SettingsPermissionsFailed      Key = "settings.permissions.failed"
+	SettingsPermissionsSaved       Key = "settings.permissions.saved"
+	SettingsPermissionsUnread      Key = "settings.permissions.unread"
+	SettingsPermissionsPresetRO    Key = "settings.permissions.preset.read-only"
+	SettingsPermissionsPresetWW    Key = "settings.permissions.preset.workspace-write"
+	SettingsPermissionsPresetDFA   Key = "settings.permissions.preset.danger-full-access"
+	SettingsSkills                 Key = "settings.skills"
+	SettingsSkillsOff              Key = "settings.skills.off"
+	SettingsSkillsNone             Key = "settings.skills.none"
+	SettingsSkillsSource           Key = "settings.skills.source"
+	SettingsSkillsShadowed         Key = "settings.skills.shadowed"
+	SettingsSkillsDisabled         Key = "settings.skills.disabled"
+	SettingsSkillsSkipped          Key = "settings.skills.skipped"
+	SettingsSkillsProviders        Key = "settings.skills.providers"
+	SettingsSkillsIncomplete       Key = "settings.skills.incomplete"
 )
 
 // The label and help of each shipped live field, keyed
 // "settings.field.<component>.<path>" and its ".help" (DH-T-UISET-2).
 const (
-	SettingsFieldPersonaPrefix     Key = "settings.field.tools.prompt.config.personaPrefix"
-	SettingsFieldPersonaPrefixHelp Key = "settings.field.tools.prompt.config.personaPrefix.help"
-	SettingsFieldPersonaSuffix     Key = "settings.field.tools.prompt.config.personaSuffix"
-	SettingsFieldPersonaSuffixHelp Key = "settings.field.tools.prompt.config.personaSuffix.help"
-	SettingsFieldSharingOff        Key = "settings.field.host.sharing.config.off"
-	SettingsFieldSharingOffHelp    Key = "settings.field.host.sharing.config.off.help"
-	SettingsFieldSharingKinds      Key = "settings.field.host.sharing.config.kinds"
-	SettingsFieldSharingKindsHelp  Key = "settings.field.host.sharing.config.kinds.help"
+	SettingsFieldPersonaPrefix      Key = "settings.field.tools.prompt.config.personaPrefix"
+	SettingsFieldPersonaPrefixHelp  Key = "settings.field.tools.prompt.config.personaPrefix.help"
+	SettingsFieldPersonaSuffix      Key = "settings.field.tools.prompt.config.personaSuffix"
+	SettingsFieldPersonaSuffixHelp  Key = "settings.field.tools.prompt.config.personaSuffix.help"
+	SettingsFieldSharingOff         Key = "settings.field.host.sharing.config.off"
+	SettingsFieldSharingOffHelp     Key = "settings.field.host.sharing.config.off.help"
+	SettingsFieldSharingKinds       Key = "settings.field.host.sharing.config.kinds"
+	SettingsFieldSharingKindsHelp   Key = "settings.field.host.sharing.config.kinds.help"
+	SettingsFieldDefaultPreset      Key = "settings.field.permission.presets.config.defaultPreset"
+	SettingsFieldDefaultPresetHelp  Key = "settings.field.permission.presets.config.defaultPreset.help"
+	SettingsPluginsSourceChanged    Key = "settings.plugins.source-changed"
+	SettingsPluginsExit             Key = "settings.plugins.exit"
+	SettingsPluginsRestarts         Key = "settings.plugins.restarts"
+	SettingsFieldSearchProvider     Key = "settings.field.web.service.config.searchProvider"
+	SettingsFieldSearchProviderHelp Key = "settings.field.web.service.config.searchProvider.help"
+	SettingsFieldFetchProvider      Key = "settings.field.web.service.config.fetchProvider"
+	SettingsFieldFetchProviderHelp  Key = "settings.field.web.service.config.fetchProvider.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -1019,7 +1123,26 @@ var keys = []Key{
 	SettingsSharingUnswitched, SettingsSharingUnModel, SettingsSharingUnUpdate, SettingsSharingUnShare, SettingsSharingUnCodeHost,
 	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
 	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
-	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty,
+	SettingsFieldDefaultPreset, SettingsFieldDefaultPresetHelp,
+	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty, SettingsProvidersKeyEnv,
+	SettingsPlugins, SettingsPluginsOff, SettingsPluginsNone, SettingsPluginsState, SettingsPluginsStopped, SettingsPluginsOffLaunch,
+	SettingsPluginsDisabled, SettingsPluginsGranted, SettingsPluginsGrantedNone, SettingsPluginsProtected, SettingsPluginsAdd,
+	SettingsPluginsDir, SettingsPluginsDirHelp, SettingsPluginsInspect, SettingsPluginsProtocol, SettingsPluginsCommand,
+	SettingsPluginsDigest, SettingsPluginsFiles, SettingsPluginsRequests, SettingsPluginsRequestsNone, SettingsPluginsAddHelp,
+	SettingsPluginsAddSave, SettingsPluginsAdded, SettingsPluginsFailed, SettingsPluginsChanged,
+	SettingsPluginsApproved, SettingsPluginsRestarted, SettingsPluginsRemoved, SettingsPluginsReview, SettingsPluginsReviewHelp, SettingsPluginsRestart, SettingsPluginsRemove, SettingsPluginsRemoveConfirm, SettingsPluginsRef,
+	SettingsConnections, SettingsConnectionsMCP, SettingsConnectionsMCPOff, SettingsConnectionsMCPNone, SettingsConnectionsMCPTools,
+	SettingsConnectionsMCPUnlist, SettingsConnectionsWeb, SettingsConnectionsWebOff, SettingsConnectionsWebSearch,
+	SettingsConnectionsWebFetch, SettingsConnectionsWebAuto, SettingsConnectionsWebNone, SettingsConnectionsHeld,
+	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
+	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
+	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
+	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
+	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
+	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,
+	SettingsPermissionsFailed, SettingsPermissionsSaved, SettingsPermissionsUnread, SettingsPermissionsPresetRO, SettingsPermissionsPresetWW, SettingsPermissionsPresetDFA,
+	SettingsSkills, SettingsSkillsOff, SettingsSkillsNone, SettingsSkillsSource,
+	SettingsSkillsShadowed, SettingsSkillsDisabled, SettingsSkillsSkipped, SettingsSkillsProviders, SettingsSkillsIncomplete,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
 	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,

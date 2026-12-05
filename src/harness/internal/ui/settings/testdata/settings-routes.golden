@@ -1,0 +1,13 @@
+POST /providers provider.add
+PUT /providers/{route}/models provider.models
+PUT /providers/{route}/key provider.key
+DELETE /providers/{route} provider.remove
+POST /plugins/inspect plugin.inspect
+POST /plugins plugin.add
+POST /plugins/{plugin}/grant plugin.grant
+POST /plugins/{plugin}/restart plugin.restart
+POST /plugins/{plugin}/remove plugin.remove
+PUT /settings/permissions permission.default
+POST /settings/permissions/{sid} permission.set
+PUT /settings/connections web.provider
+GET /settings ui.settings

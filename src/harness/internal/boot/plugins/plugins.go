@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -145,6 +146,9 @@ type Info struct {
 	// SafeHosts are the process ids of the running --safe launches that have the
 	// entry off.
 	SafeHosts []int `json:"safeHosts,omitempty"`
+	// Record is a plugin entry's approved grant record as composed, running or
+	// not; it is left out of the JSON listing the model-facing tool answers.
+	Record *plugin.Entry `json:"-"`
 }
 
 // The Info.Off states: safe mode disables the plugins group for a --safe launch
@@ -335,6 +339,12 @@ func List(cfg Config, running []plugin.Descriptor, required []string) []Info {
 			if d, ok := byID[plugin.ID(e.ID)]; ok && e.Name == EntryName {
 				info.Plugin = &d
 			}
+			if e.Name == EntryName {
+				var rec plugin.Entry
+				if json.Unmarshal(e.Config, &rec) == nil {
+					info.Record = &rec
+				}
+			}
 			out = append(out, info)
 			walk(id+loader.Separator, e.Children)
 		}
@@ -508,6 +518,15 @@ func (m *Manager) Purge(ctx context.Context, name string) (Result, error) {
 // version, runs them once it restarts. Every grant kept or added is checked
 // against the manifest at digest; one override writes the record.
 func (m *Manager) Grant(ctx context.Context, id, digest string, grants []plugin.Capability) (Result, error) {
+	return m.GrantWith(ctx, id, digest, grants, nil)
+}
+
+// GrantWith is Grant that also maps credentials, each a manifest credential
+// entry to the operator's credential reference: a credential.use granted here
+// for a credential the record does not map yet needs its reference, and a
+// mapping given for one already mapped replaces it. The record is refused
+// unless every granted credential is mapped and every mapping is granted.
+func (m *Manager) GrantWith(ctx context.Context, id, digest string, grants []plugin.Capability, credentials map[string]string) (Result, error) {
 	return m.operate("grant", id, func() (Result, error) {
 		snap := m.cfg.Desired()
 		e, rec, err := m.record(snap, id)
@@ -548,6 +567,13 @@ func (m *Manager) Grant(ctx context.Context, id, digest string, grants []plugin.
 			if bare {
 				rec.Grants = widen(rec.Grants, g)
 			}
+		}
+		if len(credentials) > 0 {
+			rec.Credentials = maps.Clone(rec.Credentials)
+			if rec.Credentials == nil {
+				rec.Credentials = map[string]string{}
+			}
+			maps.Copy(rec.Credentials, credentials)
 		}
 		if err := rec.Validate(rep.Manifest, digest); err != nil {
 			return Result{}, herr.Wrap(ReasonInvalid, err, "grant record refused")

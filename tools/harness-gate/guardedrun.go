@@ -324,13 +324,9 @@ func (g *guardedRun) require(c *Config, w io.Writer) error {
 	fmt.Fprintf(w, "require: harness-gate require --stage %s: %s\n", g.stage, strings.Join(ids, ","))
 	var run []string
 	if g.batch != nil {
-		if run, err = g.batch.Select(ids); err != nil {
-			return fmt.Errorf("no scenario is started: %w", err)
+		if run, err = g.batchRun(ids, x.Required, w); err != nil {
+			return err
 		}
-		if err := g.batch.Lend(x.Required); err != nil {
-			return fmt.Errorf("no scenario is started: %w", err)
-		}
-		fmt.Fprintf(w, "require: batch %s runs %s on the %s lane\n", g.batch.Step, strings.Join(run, ","), g.lane)
 	} else {
 		run, g.out = guarded.Select(g.lane, ids)
 	}
@@ -363,6 +359,27 @@ func (g *guardedRun) require(c *Config, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "require: %s=%s\n", acceptance.RequireEnv, strings.Join(run, ","))
 	return nil
+}
+
+// batchRun is what the batch starts and requires on g's lane, from ids, the
+// stage's required IDs: the batch's selection less each ID OnlyOn binds to
+// another lane, which it names.
+func (g *guardedRun) batchRun(ids []string, stageIDs func(string) ([]string, error), w io.Writer) ([]string, error) {
+	all, err := g.batch.Select(ids)
+	if err != nil {
+		return nil, fmt.Errorf("no scenario is started: %w", err)
+	}
+	if err := g.batch.Lend(stageIDs); err != nil {
+		return nil, fmt.Errorf("no scenario is started: %w", err)
+	}
+	run := g.batch.On(g.lane, all)
+	for _, id := range all {
+		if !slices.Contains(run, id) {
+			fmt.Fprintf(w, "require: %s runs on the %s lane only, not on the %s lane\n", id, g.batch.OnlyOn[id], g.lane)
+		}
+	}
+	fmt.Fprintf(w, "require: batch %s runs %s on the %s lane\n", g.batch.Step, strings.Join(run, ","), g.lane)
+	return run, nil
 }
 
 // pickScenario is the scenario test of id, or, when the batch runs id in a

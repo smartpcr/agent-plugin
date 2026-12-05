@@ -247,6 +247,47 @@ func TestBatchOfDHS42(t *testing.T) {
 	}
 }
 
+// Batch 43.9 runs the four settings scenarios indexed under DH-S-43, in the
+// order impl.md names them, on both lanes, except DH-E-UISET-4, which only the
+// WSL lane starts and requires (its plugin never starts on Windows); a run
+// missing any of them is refused, and so is a lane-bound ID the batch lacks.
+func TestBatchOfDHS43(t *testing.T) {
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := x.Required("DH-S-43")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBatch("43.9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"DH-E-UISET-1", "DH-E-STORAGE-5", "DH-E-UISET-4", "DH-E-UISET-3"}
+	run, err := b.Select(ids)
+	if err != nil || !slices.Equal(run, want) || !slices.Equal(b.Lanes, []Lane{WSL, Windows}) || b.Stage != "DH-S-43" || b.Story != M4Story {
+		t.Errorf("batch 43.9 = %+v: run %v, %v; want %v of DH-S-43 on WSL and Windows", b, run, err, want)
+	}
+	if got := b.On(WSL, run); !slices.Equal(got, want) {
+		t.Errorf("the WSL lane runs %v, want %v", got, want)
+	}
+	if got := b.On(Windows, run); !slices.Equal(got, []string{"DH-E-UISET-1", "DH-E-STORAGE-5", "DH-E-UISET-3"}) {
+		t.Errorf("the Windows lane runs %v, want all but DH-E-UISET-4", got)
+	}
+	if !slices.Equal(run, want) {
+		t.Errorf("On changed the selection it was given: %v", run)
+	}
+	bad := b
+	bad.OnlyOn = map[string]Lane{"DH-E-UISET-9": WSL}
+	if _, err := bad.Select(ids); err == nil || !strings.Contains(err.Error(), "DH-E-UISET-9") {
+		t.Errorf("Select with a lane-bound ID the batch does not run: %v", err)
+	}
+	if _, err := b.Select([]string{"DH-E-UISET-1", "DH-E-STORAGE-5", "DH-E-UISET-3"}); err == nil || !strings.Contains(err.Error(), "DH-E-UISET-4") {
+		t.Errorf("Select without DH-E-UISET-4 indexed: %v", err)
+	}
+}
+
 // Batch 30.8 runs DH-E-JOBS-2, indexed under DH-S-30, on the WSL lane alone.
 func TestBatchOfDHS30(t *testing.T) {
 	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))

@@ -14,9 +14,14 @@ const Name = "web.service"
 var Key = cordis.NewServiceKey[Service]("web")
 
 // Component is web.service: an empty Registry over its Config, provided under
-// Key. Providers (web.fetch.http, a search connector) register into it.
+// Key. Providers (web.fetch.http, a search connector) register into it. A
+// changed Config is taken in place, keeping the registered providers.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, c Config) error {
-	_, err := Key.Provide(ctx, Service(New(c)))
+	r := New(c)
+	if _, err := cordis.AcceptUpdate(ctx, r.Reconfigure); err != nil {
+		return err
+	}
+	_, err := Key.Provide(ctx, Service(r))
 	return err
 })
 

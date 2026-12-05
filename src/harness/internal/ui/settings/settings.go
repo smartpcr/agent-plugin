@@ -22,6 +22,17 @@
 // The Model providers section (DH-D-UISET-4) lists the keyed model routes,
 // adds one with only its key's secret reference in the settings, stores its key
 // through the secret store from a write-only input, and edits its models.
+//
+// The Plugins section (DH-D-UISET-6) lists the installed plugins and adds one
+// from a local directory after its inspection, with the ticked subset of the
+// capabilities it requests. The Connections section (DH-D-UISET-7) shows the
+// MCP servers and the web providers, each with why it is unusable; account
+// linking and connectors are held open (H-16, H-17) and have no control.
+//
+// The Permissions section (DH-D-UISET-8) sets the preset new sessions are
+// pinned to and switches each running session's preset; the Skills section
+// (DH-D-UISET-9) lists each running session's skills with their source and why
+// one is unusable.
 package settings
 
 import (
@@ -35,12 +46,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -54,16 +70,22 @@ const (
 
 // The sections, in the order the page lists them.
 const (
-	General   = "general"
-	Sharing   = "sharing"
-	Providers = "providers"
-	Live      = "live"
+	General     = "general"
+	Sharing     = "sharing"
+	Providers   = "providers"
+	Plugins     = "plugins"
+	Connections = "connections"
+	Permissions = "permissions"
+	Skills      = "skills"
+	Live        = "live"
 )
 
 // Sections are the section ids, in page order; the first is the default.
-var Sections = []string{General, Sharing, Providers, Live}
+var Sections = []string{General, Sharing, Providers, Plugins, Connections, Permissions, Skills, Live}
 
-var sectionKeys = map[string]msg.Key{General: msg.SettingsGeneral, Sharing: msg.SettingsSharing, Providers: msg.SettingsProviders, Live: msg.SettingsLive}
+var sectionKeys = map[string]msg.Key{General: msg.SettingsGeneral, Sharing: msg.SettingsSharing, Providers: msg.SettingsProviders,
+	Plugins: msg.SettingsPlugins, Connections: msg.SettingsConnections, Permissions: msg.SettingsPermissions,
+	Skills: msg.SettingsSkills, Live: msg.SettingsLive}
 
 // Href is the page's address showing section.
 func Href(section string) string { return RoutePath + "?section=" + section }
@@ -91,6 +113,27 @@ type Deps struct {
 	Sharing func() (*sharing.Gate, bool)
 	// Secrets is the secret store provider keys are written to (C136).
 	Secrets func() (*secret.Store, bool)
+	// Plugins opens the running tree's plugin manager (boot/plugins); the
+	// section closes it after each request.
+	Plugins func() (PluginManager, bool)
+	// MCP is the health of the configured MCP servers (connect/mcp.HealthKey).
+	MCP func() ([]mcp.ServerHealth, bool)
+	// Web is the web search and fetch service (connect/web.Key).
+	Web func() (connweb.Service, bool)
+	// Permissions is the permission preset service (human/permission.Key).
+	Permissions func() (PermissionService, bool)
+	// Agents are the running agents (agent.Agents), whose sessions the
+	// permissions and skills sections list.
+	Agents func() []agent.Ref
+	// Grants counts an agent's live session grants (approval.Grants).
+	Grants func(agent.Ref) int
+	// Skills is the skill registry (context/skill.Key).
+	Skills func() (skill.Registry, bool)
+	// Folder is a session's working directory (session/workdir).
+	Folder func(context.Context, session.ID) (string, error)
+	// Audit records every browser edit of the default permission (who, the
+	// preset before and after, the outcome); nil records none.
+	Audit func(format string, args ...any)
 }
 
 type navItem struct {
@@ -143,7 +186,10 @@ type liveData struct {
 	// ResetHeaders carry the form token as well, a DELETE having no body.
 	ResetHeaders string
 	Off, Pending bool
-	Entries      []liveEntry
+	// Issues are why the draft on disk is not applied, each naming its file,
+	// line and column.
+	Issues  []string
+	Entries []liveEntry
 }
 
 var views = template.Must(ui.Template("settings").Parse(
@@ -159,6 +205,7 @@ var views = template.Must(ui.Template("settings").Parse(
 		`{{define "settings.live"}}<div class="settings-live" id="{{.ID}}" hx-swap-oob="true"{{if .Version}} data-version="{{.Version}}"{{end}}{{if .Pending}} data-pending="true"{{end}}>` +
 		`{{if .Off}}<p class="settings-none">{{t "settings.live.off"}}</p>{{else}}` +
 		`{{if .Pending}}<p class="settings-pending" role="status">{{t "settings.live.pending"}}</p>{{end}}` +
+		`{{range .Issues}}<p class="settings-issue" role="alert"><code>{{.}}</code></p>{{end}}` +
 		`{{range .Entries}}<section class="settings-card" data-entry="{{.ID}}" aria-labelledby="live-{{.ID}}-title"><h2 id="live-{{.ID}}-title">{{.ID}} <small>{{.Name}}</small></h2>` +
 		`{{if .Link}}<p class="settings-note"><a id="live-{{.ID}}-link" href="{{.Link}}">{{t "settings.live.sharing"}}</a></p>{{else}}` +
 		`{{range .Fields}}<form class="settings-field" id="{{.Elem}}" hx-put="{{$.Action}}" hx-headers="{{$.Headers}}" hx-swap="none" data-path="{{.Path}}" data-layer="{{.Layer}}" data-control="{{.Control}}">` +
@@ -224,6 +271,9 @@ func cards(env ui.Req, layer string, f *form.Form) liveData {
 	h, _ := json.Marshal(map[string]string{"If-Match": f.Revision})
 	rh, _ := json.Marshal(map[string]string{"If-Match": f.Revision, web.HeaderToken: env.FormToken})
 	d.Version, d.Headers, d.ResetHeaders, d.Pending = f.Revision, string(h), string(rh), f.Pending
+	for _, i := range f.Issues {
+		d.Issues = append(d.Issues, i.Error())
+	}
 	for _, e := range f.Entries {
 		le := liveEntry{ID: e.ID, Name: e.Name}
 		if e.Name == sharing.Name {
@@ -507,7 +557,7 @@ func model(ctx context.Context, rq ui.Req, d Deps, section string) (page, error)
 		return page{}, err
 	}
 	p := page{Section: section, Body: body}
-	if section == Live || section == Sharing {
+	if section == Live || section == Sharing || section == Plugins {
 		p.Watch = Href(section) + "&watch=1"
 	}
 	for _, s := range Sections {
@@ -524,6 +574,14 @@ func sectionBody(ctx context.Context, rq ui.Req, d Deps, section string) (ui.Saf
 		return SharingCards(rq, d.gate(), d.describe())
 	case Providers:
 		return ProviderCards(ctx, rq, d)
+	case Plugins:
+		return PluginCards(ctx, rq, d)
+	case Connections:
+		return ConnectionCards(ctx, rq, d)
+	case Permissions:
+		return PermissionCards(ctx, rq, d)
+	case Skills:
+		return SkillCards(ctx, rq, d)
 	}
 	g := general{Keymap: d.Keymap}
 	if d.Form != nil {
@@ -554,6 +612,8 @@ func Route(d Deps) web.Route {
 				_ = rq.Tab().Watch(settingroutes.Topic, settingroutes.Layer)
 			case Sharing:
 				_ = rq.Tab().Watch(SharingTopic, SharingKey)
+			case Plugins:
+				_ = rq.Tab().Watch(PluginsTopic, PluginsKey)
 			}
 			if u.Query().Get("watch") != "" {
 				return web.NoContent()

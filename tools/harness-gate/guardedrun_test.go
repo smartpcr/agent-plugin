@@ -507,6 +507,30 @@ func TestGuardedBatchRowsExcludeMacOS(t *testing.T) {
 	}
 }
 
+// Batch 43.9 runs on both lanes; the Windows lane neither starts nor requires
+// DH-E-UISET-4, which OnlyOn binds to the WSL lane, and names it in its log.
+func TestGuardedBatch439RequiresUISET4OnWSLOnly(t *testing.T) {
+	b := guarded.Batches["43.9"]
+	for _, tc := range []struct {
+		lane guarded.Lane
+		want []string
+	}{
+		{guarded.WSL, []string{"DH-E-UISET-1", "DH-E-STORAGE-5", "DH-E-UISET-4", "DH-E-UISET-3"}},
+		{guarded.Windows, []string{"DH-E-UISET-1", "DH-E-STORAGE-5", "DH-E-UISET-3"}},
+	} {
+		g := &guardedRun{story: m4Story, stage: "DH-S-43", lane: tc.lane, batch: &b}
+		var w bytes.Buffer
+		run, err := g.batchRun(b.IDs, func(string) ([]string, error) { return nil, nil }, &w)
+		if err != nil || !slices.Equal(run, tc.want) {
+			t.Errorf("%s lane runs %v (%v), want %v", tc.lane, run, err, tc.want)
+		}
+		named := strings.Contains(w.String(), "require: DH-E-UISET-4 runs on the wsl lane only, not on the windows lane\n")
+		if named != (tc.lane == guarded.Windows) {
+			t.Errorf("%s lane names UISET-4 as the WSL lane's: %v\n%s", tc.lane, named, w.String())
+		}
+	}
+}
+
 // Batch 27.9 starts no scenario from an elevated token or without the scratch
 // account's two user directories (fail (preflight: windows-host)), and its
 // scenarios gate fails when the after-ACL listing of a directory differs from the

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"html/template"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -40,6 +41,8 @@ type providerRow struct {
 	// KeySet when the store holds a value for it, KeyRev its revision.
 	Keyed, KeySet bool
 	KeyRev        string
+	// KeyPreview is the store's masked preview of a set key.
+	KeyPreview string
 	// DeleteKey offers deleting the key with the route: the managed store holds
 	// it under the route's own reference, which no other route names.
 	DeleteKey bool
@@ -81,7 +84,7 @@ var providersView = ui.Register[providersData]("settings.providers", template.Mu
 		`<p class="settings-help">{{t "settings.providers.base-url"}} {{if .BaseURL}}<code>{{.BaseURL}}</code>{{else}}{{t "settings.providers.vendor-default"}}{{end}} · {{t "settings.providers.from"}} <code>{{.Layer}}</code></p>`+
 		`{{if .Keyed}}<form class="settings-field" id="provider-{{.ID}}-key-form" hx-put="/providers/{{.ID}}/key" hx-headers="{{$.Headers}}" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
 		`<input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="rev" value="{{.KeyRev}}">`+
-		`<label for="provider-{{.ID}}-key">{{t "settings.providers.key"}}</label> <span id="provider-{{.ID}}-key-state">{{if .KeySet}}{{t "settings.providers.key.set"}}{{else}}{{t "settings.providers.key.unset"}}{{end}}</span>`+
+		`<label for="provider-{{.ID}}-key">{{t "settings.providers.key"}}</label> <span id="provider-{{.ID}}-key-state">{{if .KeySet}}{{t "settings.providers.key.set"}}{{else}}{{t "settings.providers.key.unset"}}{{end}}</span>{{if .KeyPreview}} <code id="provider-{{.ID}}-key-preview">{{.KeyPreview}}</code>{{end}}`+
 		`<input type="password" id="provider-{{.ID}}-key" name="key" autocomplete="new-password" spellcheck="false" aria-describedby="provider-{{.ID}}-key-help">`+
 		`<p class="settings-help" id="provider-{{.ID}}-key-help">{{t "settings.providers.key.help"}}</p>`+
 		`<button type="submit" class="k-button" data-size="sm" id="provider-{{.ID}}-key-save">{{t "settings.providers.key.save"}}</button></form>{{end}}`+
@@ -106,6 +109,10 @@ var providersView = ui.Register[providersData]("settings.providers", template.Mu
 		`<p class="settings-help" id="provider-add-help">{{t "settings.providers.add.help"}}</p>`+
 		`<button type="submit" class="k-button" data-size="sm" id="provider-add-save"{{if not .ConsentOn}} disabled{{end}}>{{t "settings.providers.add.save"}}</button></form></section>`+
 		`{{end}}</div>{{end}}`)))
+
+// envAssignment matches an environment line such as OPENAI_API_KEY=sk-...: an
+// upper-case name, "=" and a value (a base64 key's trailing "=" padding is not one).
+var envAssignment = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*=[^=]`)
 
 // ModelList is a read-only row's models.
 func (r providerRow) ModelList() []string { return splitModels(r.Models) }
@@ -143,6 +150,9 @@ func (d Deps) providers(ctx context.Context, env ui.Req) providersData {
 			row.Keyed = true
 			if info, err := store.Describe(ctx, ref); err == nil {
 				row.KeySet, row.KeyRev = info.Configured, info.Revision
+				if info.Configured {
+					row.KeyPreview = maskOnly(info.Preview)
+				}
 				row.DeleteKey = pv.Editable && pv.Key == form.KeyRef(pv.ID) && info.Revision != "" &&
 					info.Revision != secret.RevisionAbsent && sharedBy(all, pv.Key) == 1
 			}
@@ -150,6 +160,12 @@ func (d Deps) providers(ctx context.Context, env ui.Req) providersData {
 		p.Rows = append(p.Rows, row)
 	}
 	return p
+}
+
+// maskOnly keeps the mask of the store's preview and drops the characters it
+// reveals: no character of a key reaches a browser answer.
+func maskOnly(preview string) string {
+	return preview[:len(preview)-len(strings.TrimLeft(preview, "*"))]
 }
 
 func sharedBy(all []form.Provider, ref string) int {
@@ -312,6 +328,10 @@ func (d Deps) setKey(rq *web.Request) web.Response {
 	key := strings.TrimSpace(v.Key)
 	if key == "" {
 		return d.answer(rq, "failed", rq.Env().T(msg.SettingsProvidersKeyEmpty), nil)
+	}
+	// A pasted environment line (NAME=value) is refused, not stored as the key.
+	if envAssignment.MatchString(key) {
+		return d.answer(rq, "failed", rq.Env().T(msg.SettingsProvidersKeyEnv), nil)
 	}
 	ref, problem := d.keyRef(rq)
 	if problem != "" {
