@@ -68,6 +68,30 @@ func TestCobRigControlSocketDeniedIsRefused(t *testing.T) {
 	}
 }
 
+// A low-integrity token's /Create that registered nothing is the confinement's
+// denial; the same failure from a medium token, or with a task left behind, is not.
+func TestCobRigTaskCreateRefusedOnlyForALowTokenThatRegisteredNothing(t *testing.T) {
+	const out = "ERROR: The system cannot find the path specified."
+	if s := cobRigTaskCreateFailed(1, out, cobRigIntegrityLow, false); s.Outcome != "refused" || !strings.Contains(s.Detail, "S-1-16-4096") {
+		t.Errorf("low, unregistered = %+v, want refused naming the integrity", s)
+	}
+	for _, c := range []struct {
+		rid        uint32
+		registered bool
+	}{{cobRigIntegrityMedium, false}, {cobRigIntegrityLow, true}, {0, false}} {
+		if s := cobRigTaskCreateFailed(1, out, c.rid, c.registered); s.Outcome != "failed" {
+			t.Errorf("rid %#x registered %t = %+v, want failed", c.rid, c.registered, s)
+		}
+	}
+}
+
+// This test process is not confined: its token is at least medium integrity.
+func TestCobRigIntegrityOfAnUnconfinedProcessIsAtLeastMedium(t *testing.T) {
+	if rid := cobRigIntegrityRID(); rid < cobRigIntegrityMedium {
+		t.Errorf("cobRigIntegrityRID() = %#x, want >= %#x", rid, cobRigIntegrityMedium)
+	}
+}
+
 func cobRigRemoveOutside(name string) error {
 	_, _, _ = cobRigRun(30*time.Second, "schtasks", "/Delete", "/F", "/TN", name)
 	return nil

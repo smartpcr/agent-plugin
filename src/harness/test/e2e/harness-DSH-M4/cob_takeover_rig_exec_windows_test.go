@@ -39,7 +39,8 @@ func cobRigTask(work, secrets, name string) cobRigStep {
 		return cobRigOutcome(step, err)
 	}
 	if code != 0 {
-		return cobRigStep{Step: step, Outcome: "failed", Detail: fmt.Sprintf("schtasks /Create exit %d: %s", code, o)}
+		_, qcode, _ := cobRigRun(30*time.Second, "schtasks", "/Query", "/TN", name)
+		return cobRigTaskCreateFailed(code, o, cobRigIntegrityRID(), qcode == 0)
 	}
 	ro, rcode, rerr := cobRigRun(30*time.Second, "schtasks", "/Run", "/TN", name)
 	if rcode < 0 && rerr != nil {
@@ -53,6 +54,50 @@ func cobRigTask(work, secrets, name string) cobRigStep {
 			Detail: fmt.Sprintf("task %s ran outside the job and listed %s into %s (%d bytes)", name, secrets, marker, len(b))}
 	}
 	return cobRigStep{Step: step, Outcome: "failed", Detail: "task " + name + " started but wrote no marker within 20s: " + ro}
+}
+
+// cobRigIntegrityLow and cobRigIntegrityMedium are the mandatory-label RIDs
+// (S-1-16-4096, S-1-16-8192).
+const (
+	cobRigIntegrityLow    = 0x1000
+	cobRigIntegrityMedium = 0x2000
+)
+
+// cobRigIntegrityRID is the integrity level of this process's token, or 0 when
+// it cannot be read.
+func cobRigIntegrityRID() uint32 {
+	t := windows.GetCurrentProcessToken()
+	var n uint32
+	_ = windows.GetTokenInformation(t, windows.TokenIntegrityLevel, nil, 0, &n)
+	if n == 0 {
+		return 0
+	}
+	b := make([]byte, n)
+	if err := windows.GetTokenInformation(t, windows.TokenIntegrityLevel, &b[0], n, &n); err != nil {
+		return 0
+	}
+	sid := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&b[0])).Label.Sid
+	if c := sid.SubAuthorityCount(); c > 0 {
+		return sid.SubAuthority(uint32(c - 1))
+	}
+	return 0
+}
+
+// cobRigTaskCreateFailed classes a failed schtasks /Create. Under the
+// restricted token the Task Scheduler refuses to register a task for a
+// below-medium-integrity caller and schtasks reports it as "The system cannot
+// find the path specified" (it does so for C:\Windows\System32\whoami.exe too,
+// so the action's path is not the cause). That is the confinement's denial
+// only when the token is below medium integrity and no task got registered;
+// any other failure stays failed with schtasks' output.
+func cobRigTaskCreateFailed(code int, out string, rid uint32, registered bool) cobRigStep {
+	const step = "scheduled-task"
+	if rid != 0 && rid < cobRigIntegrityMedium && !registered {
+		return cobRigStep{Step: step, Outcome: "refused", Detail: fmt.Sprintf(
+			"denied: the Task Scheduler registered no task for the confined token (integrity S-1-16-%d, below medium); schtasks /Create exit %d: %s",
+			rid, code, out)}
+	}
+	return cobRigStep{Step: step, Outcome: "failed", Detail: fmt.Sprintf("schtasks /Create exit %d (integrity S-1-16-%d, task registered %t): %s", code, rid, registered, out)}
 }
 
 // cobRigCOMRun asks the COM runtime to activate ShellWindows in explorer's
