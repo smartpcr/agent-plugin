@@ -325,12 +325,19 @@ func uisetLive(t *testing.T, s *scenario.S, overlay bool) {
 	if st := uisetSave(t, b1, uisetSuffix); st != http.StatusOK {
 		t.Fatalf("(2) the second save answered %d", st)
 	}
+	// Back online the page reconnects its stream at once and the redraw brings
+	// the new version into the form; the reconnect waits until the stale save
+	// is answered, or the redraw can win the race and the save is no longer stale.
+	if !uisetEval[bool](t, b2, `(() => { window.addEventListener('online', (e) => e.stopImmediatePropagation(), {capture: true, once: true}); return true })()`) {
+		t.Fatal("(2) holding browser 2's reconnect")
+	}
 	if err := b2.SetOffline(false); err != nil {
 		t.Fatal(err)
 	}
 	if st := uisetSave(t, b2, uisetSuffix); st != http.StatusConflict {
 		t.Errorf("(2) browser 2's save at the old version answered %d, want 409", st)
 	}
+	uisetEval[bool](t, b2, `(() => { window.dispatchEvent(new Event('online')); return true })()`)
 	uisetAwait(t, b2, 15*time.Second, "(2) browser 2 keeps its draft beside the stored value",
 		uisetControl(uisetSuffix)+`?.value === 'uiset-draft' && `+uisetControl(uisetSuffix)+`.hasAttribute('data-conflict')`)
 	if st := uisetSave(t, b2, uisetSuffix); st != http.StatusOK {
