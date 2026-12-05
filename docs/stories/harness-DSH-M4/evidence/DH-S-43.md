@@ -17,16 +17,19 @@ DH-S-43 is **not** `built`, and `test/harness/acceptance-index.yaml` keeps it `o
 - the guarded run of the four batch drivers. They are bound (`internal/testkit/scenarios/ui_settings_batch_scenario_test.go`:
   `//dsh:scenario DH-E-UISET-1`, `DH-E-STORAGE-5`, `DH-E-UISET-3`, `DH-E-UISET-4`); they are implemented
   but not yet run in the guarded venue. UISET-1, STORAGE-5 and UISET-3 pass locally on Windows with Chrome,
-  and UISET-1 and STORAGE-5 also on WSL Ubuntu 24.04. Substitutions, each an open question, because tool parallelism and `maxInlineTokens` are not live in
-  the tree: DH-E-UISET-1 and DH-E-STORAGE-5 share one course (`uisetLive`). Both save the live `tools.prompt`
+  and UISET-1 and STORAGE-5 also on WSL Ubuntu 24.04. The substitutions below were approved by the operator for M4
+  (decisions `m4-uiset-live-target` and `live-field-substitution`), because tool parallelism and `maxInlineTokens` are not live in
+  the tree (`tools/core/pipeline.go` `MaxParallel`, `boot/builtin/storage.go` `MaxInlineTokens`); making them live belongs to
+  their owning areas, not this stage: DH-E-UISET-1 and DH-E-STORAGE-5 share one course (`uisetLive`). Both save the live `tools.prompt`
   `config.personaSuffix` (steps (1) and (2)), and step (5) fixes a broken file and checks it again. Step (3)'s refused value is a
   `permission.presets` `config.defaultPreset` that no preset table holds (422). STORAGE-5 also refuses a save of
   `config.personaPrefix`, which its launch layer sets (409, the overlay). DH-E-UISET-3 names its route by a hand edit of `host.conversation`
   after the add, because a launch layer naming the route makes the add refuse the id
-  (`storage/settings/providers.go` `routeTaken`). DH-E-UISET-4 runs on Linux only (`Needs.OS`), because its
+  (`storage/settings/providers.go` `routeTaken`); by the operator's decision (`m4-routetaken`,
+  `route-taken-false-positive`) the workaround stays and `routeTaken` is fixed in its owning workstream. DH-E-UISET-4 runs on Linux only (`Needs.OS`), because its
   process, tool and restart steps need a plugin that starts, and Windows refuses an unenforced start; on
   Windows it records `skipped` (a failure when required), never `passed`. Batch 43.9 runs on the WSL and the
-  Windows lane; `OnlyOn` binds DH-E-UISET-4 to the WSL lane, so the Windows lane neither starts nor requires
+  Windows lane; `OnlyOn` binds DH-E-UISET-4 to the WSL lane (approved by the operator: `m4-uiset4-wsl-venue`, `uiset4-venue`), so the Windows lane neither starts nor requires
   it and names it in its log (`TestBatchOfDHS43`, `TestGuardedBatch439RequiresUISET4OnWSLOnly`). The full
   UISET-4 course has not run anywhere: it needs a signed-in route on Linux;
 - on Windows the browser add flow cannot accept an unenforced start (DH-E-EXT-1 (4)), so an added plugin does
@@ -37,6 +40,19 @@ DH-S-43 is **not** `built`, and `test/harness/acceptance-index.yaml` keeps it `o
 - reviewer approval. The approval-, grant- and permission-sensitive files wait for human review on the pull request.
 
 H-16 and H-17 stay open: account linking and connectors have no control and no route (INV-14).
+
+## Operator decisions
+
+| Decision | Answer | Where it applies |
+| --- | --- | --- |
+| `m4-uiset-live-target`, `live-field-substitution` | accept the `personaSuffix` substitution for M4 | DH-E-UISET-1 and DH-E-STORAGE-5 drivers (`uisetLive`) |
+| `m4-uiset4-wsl-venue`, `uiset4-venue` | approve the `OnlyOn` WSL venue for DH-E-UISET-4 | batch 43.9 (`TestBatchOfDHS43`) |
+| `m4-routetaken`, `route-taken-false-positive` | keep the hand-edit workaround; fix `routeTaken` in its owning workstream | DH-E-UISET-3 driver |
+| `guarded-43-9-runner` | the operator runs batch 43.9 after it lands | step 43.9 |
+| `plugin-grant-review` | approve the add flow as implemented (inspect, approve only ticked capabilities at the inspected digest, owner-only routes) | step 43.5 |
+| per-session switch | approve: owner-only, per session, channel `ui`, ends that session's grants | step 43.7 |
+| default preset from the browser | approve: owner/operator only, every write audited (`storage/settings/audit.go`) | step 43.7 |
+| `q4` (item 9) | deferred to a follow-up | outside this stage |
 
 ## Steps
 
