@@ -238,8 +238,9 @@ func fail(rq *web.Request, log func(string, ...any), err error) web.Response {
 	return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 }
 
-// Routes are work.job.stop and work.job.output, the owner's only, each as the
-// session's caller so another session's job is not found. Stop from the panel
+// Routes are work.job.stop and work.job.output, the owner's only, each checked
+// as the session's caller so another session's job is not found; the stop
+// itself is a principal kill so the model is still told. Stop from the panel
 // (htmx) answers no content: the live source redraws the row; a plain form
 // goes back to the page. Output is one page of the job's output, the tail
 // without from=.
@@ -263,7 +264,13 @@ func Routes(reg func() (jobreg.Registry, bool), log func(string, ...any)) []web.
 				if refused != nil {
 					return refused
 				}
-				if _, err := r.Kill(jobreg.ID(rq.Param("id")), jobreg.Caller{Session: session.ID(rq.Session("sid"))}, UserReason); err != nil {
+				id, sid := jobreg.ID(rq.Param("id")), session.ID(rq.Session("sid"))
+				if _, err := r.Get(id, jobreg.Caller{Session: sid}); err != nil {
+					return fail(rq, log, err)
+				}
+				// A person's stop is a principal kill: an agent-caller kill marks the
+				// job owner-killed and suppresses the model's completion notice.
+				if _, err := r.Kill(id, jobreg.Caller{Session: sid, Principal: true}, UserReason); err != nil {
 					return fail(rq, log, err)
 				}
 				if rq.Header("HX-Request") == "true" {
