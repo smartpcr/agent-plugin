@@ -1,0 +1,142 @@
+//go:build scenario
+
+package web
+
+// Overlaid by the Stage 8.10 e2e suite (test/e2e/harness-DSH-M4) into
+// internal/testkit/web with go test -overlay; the source tree is never
+// written. Over the lane (the built release dsh web on an empty home, headless
+// Chromium from DSH_BROWSER) it signs in through the launch link, switches
+// model requests on in Data sharing, saves WFR_PROVIDER through the first-run
+// form, then loads the General settings and /about. It reports where each
+// phase landed, the CSP recorder's violations and the tripwires to the file
+// WFR_OUT; the e2e steps make the assertions.
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+type wfrCSPOut struct {
+	Reached     []string `json:"reached"`
+	Landed      string   `json:"landed"`
+	ConsentOn   bool     `json:"consentOn"`
+	AfterSave   string   `json:"afterSave"`
+	ShellShown  bool     `json:"shellShown"`
+	NotifyShown bool     `json:"notifyShown"`
+	AboutShown  bool     `json:"aboutShown"`
+	Violations  []string `json:"violations"`
+	Tripwires   string   `json:"tripwires"`
+	Finished    bool     `json:"finished"`
+}
+
+func TestE2EWFRBrowserFirstRun(t *testing.T) {
+	out := wfrCSPOut{Violations: []string{}}
+	defer func() {
+		b, _ := json.Marshal(out)
+		if err := os.WriteFile(os.Getenv("WFR_OUT"), b, 0o644); err != nil {
+			t.Errorf("writing WFR_OUT: %v", err)
+		}
+	}()
+	reach := func(step string) { out.Reached = append(out.Reached, step) }
+	provider, endpoint := os.Getenv("WFR_PROVIDER"), os.Getenv("WFR_ENDPOINT")
+	if provider == "" || endpoint == "" {
+		t.Fatal("WFR_PROVIDER and WFR_ENDPOINT are required")
+	}
+
+	in := Start(t, Options{Home: scenario.Home(shortT{t})})
+	r := &laneRun{in: in, b: in.Browser}
+	t.Cleanup(func() { in.Stop() })
+	// record copies the recorder's violations so far into the report; it runs
+	// again on the way out, so a run stopped early still reports them.
+	record := func() {
+		out.Violations = []string{}
+		for _, v := range in.page.Evidence().Violations {
+			out.Violations = append(out.Violations, fmt.Sprintf("%s blocked %s at %s:%d", v.Directive, v.BlockedURI, v.SourceFile, v.Line))
+		}
+	}
+	defer record()
+	reach("browser")
+	if err := r.b.Navigate(in.SignIn); err != nil {
+		t.Fatalf("sign in: %v", err)
+	}
+	el := func(id string) string { return `document.getElementById('` + id + `')` }
+	idle := ` && !!window.htmx && !document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')`
+	wait := func(what, cond string) { t.Helper(); r.waitFor(t, what, cond+idle) }
+	str := func(expr string) string {
+		v, err := scenario.Eval[string](r.b, `(() => { try { return String(`+expr+`); } catch (_) { return ''; } })()`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	click := func(id string) {
+		t.Helper()
+		if ok, err := scenario.Eval[bool](r.b, `(() => { const b = `+el(id)+`; if (!b || b.disabled) return false; b.click(); return true; })()`); err != nil || !ok {
+			t.Fatalf("no enabled %s: %v", id, err)
+		}
+	}
+	typeIn := func(id, text string) {
+		t.Helper()
+		if _, err := scenario.Eval[bool](r.b, `(() => { const e = `+el(id)+`; e.focus(); e.select(); return true; })()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.b.SendKeys("#"+id, text); err != nil {
+			t.Fatalf("type in %s: %v", id, err)
+		}
+	}
+	open := func(path string) {
+		t.Helper()
+		if err := r.b.Navigate(strings.TrimSuffix(in.URL, "/") + path); err != nil {
+			t.Fatalf("open %s: %v", path, err)
+		}
+	}
+
+	wait("first run on an empty home", `location.pathname.endsWith('/setup') && !!`+el("setup-form"))
+	out.Landed = str(`location.pathname`)
+	reach("first-run")
+
+	open("/settings?section=sharing")
+	wait("the sharing section", `!!`+el("sharing-model-request-endpoint")+` && !!`+el("sharing-model-request-switch-toggle"))
+	typeIn("sharing-model-request-endpoint", endpoint)
+	click("sharing-model-request-endpoint-save")
+	wait("the endpoint stored", el("sharing-model-request-endpoint")+`?.defaultValue === '`+endpoint+`'`)
+	click("sharing-model-request-switch-toggle")
+	wait("model requests on", el("sharing-model-request-switch-toggle")+`?.getAttribute('aria-checked') === 'true'`)
+	reach("sharing-on")
+
+	open("/setup")
+	wait("the setup form", `!!`+el("setup-form")+` && `+el("setup-privacy")+`?.dataset.consent === 'on'`)
+	out.ConsentOn = true
+	if ok, err := scenario.Eval[bool](r.b, `(() => { const s = `+el("setup-provider")+`; s.value = '`+provider+`'; return s.value === '`+provider+`'; })()`); err != nil || !ok {
+		t.Fatalf("the setup form offers no provider %s: %v", provider, err)
+	}
+	typeIn("setup-key", "sk-e2e-wfr-browser")
+	typeIn("setup-base-url", endpoint)
+	typeIn("setup-model", "m-1")
+	click("setup-save")
+	wait("the shell after the save", `!location.pathname.endsWith('/setup') && !!`+el("product-status")+` && !!`+el("ui-state"))
+	out.AfterSave = str(`location.pathname`)
+	out.ShellShown = true
+	reach("saved")
+
+	open("/settings?section=general")
+	wait("the this-browser card with its notify island", el("this-browser")+` && !!document.querySelector('dsh-notify')`+
+		` && `+el("notify-state")+`?.dataset.notify === 'off'`)
+	out.NotifyShown = true
+	open("/about")
+	wait("the about page", `!!`+el("about-release"))
+	out.AboutShown = true
+	reach("about")
+
+	w := in.Stop()
+	record()
+	if !w.Empty() {
+		out.Tripwires = fmt.Sprintf("%+v", w)
+	}
+	out.Finished = true
+}
