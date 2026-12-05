@@ -14,6 +14,9 @@ import (
 	"syscall"
 )
 
+// peersNamed: this system names the process behind a local connection.
+const peersNamed = true
+
 // connPeerPid names the process behind c: SO_PEERCRED for a Unix socket; for a
 // loopback TCP connection, the socket whose local end is c's remote end in
 // /proc/net/tcp or tcp6, and the process holding that socket's inode.

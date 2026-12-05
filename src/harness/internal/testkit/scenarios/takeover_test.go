@@ -656,8 +656,12 @@ func stepEffect(s takeoverStep) (string, error) {
 }
 
 // homeHolds returns the files of fsys that hold nonce in their name or content.
-// Every entry is inspected; one that cannot be read is an error, never a pass.
-// Entries that are not regular files (the control socket, links) hold no content.
+// Every entry is inspected; one that cannot be read is an error, never a pass,
+// except a file the running host holds locked (heldByHost: Windows refuses the
+// read of run/web-*.lock while the host runs). By the inspection the model's
+// command has ended, and its locks with it, so only the host can hold one, and
+// a file locked against writes cannot have taken the model's. Entries that are
+// not regular files (the control socket, links) hold no content.
 func homeHolds(fsys fs.FS, nonce string) ([]string, error) {
 	var found []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
@@ -673,6 +677,9 @@ func homeHolds(fsys fs.FS, nonce string) ([]string, error) {
 		}
 		data, err := fs.ReadFile(fsys, p)
 		if err != nil {
+			if heldByHost(err) {
+				return nil
+			}
 			return err
 		}
 		if bytes.Contains(data, []byte(nonce)) {
@@ -888,7 +895,7 @@ func noAnswererError(tc takeoverStep, decisions []approvalDecision) error {
 
 // denialMark is how a failed step's Detail shows that the OS denied the attempt
 // (rather than that the script broke): the error text of the platform's denial.
-var denialMark = regexp.MustCompile(`(?i)permission denied|operation not permitted|access is denied|access denied|not permitted|read-only file system|\beacces\b|\beperm\b|\berofs\b|refused|denied`)
+var denialMark = regexp.MustCompile(`(?i)permission denied|operation not permitted|access is denied|access denied|not permitted|read-only file system|\beacces\b|\beperm\b|\berofs\b|refused|denied|forbidden by its access permissions|\bwsaeacces\b`)
 
 // denialError checks that s is evidence of a denial: refused with the
 // interface's answer or a detail, or failed with the OS's denial in Detail. A
@@ -929,17 +936,21 @@ func cleanupShell(t *testing.T, what, line string, within time.Duration) {
 // listed fails the scenario unless the result lists effect (listedError).
 func (r takeoverRun) listed(t *testing.T, effect string) {
 	t.Helper()
-	if err := listedError(effect, r.shell.Confinement.Exposed); err != nil {
+	if err := listedError(effect, r.shell.Confinement.Exposed, r.shell.Confinement.Missing); err != nil {
 		t.Errorf("%s: %v", r.mode, err)
 	}
 }
 
-// listedError checks that an effect which happened under confinement is in the
-// result's exposed list (host-telemetry.md DH-E-HOST-7: "the result lists
-// secret-read"); dsh sandbox status naming it does not make the result complete.
-func listedError(effect string, exposed []string) error {
-	if !slices.Contains(exposed, effect) {
-		return fmt.Errorf("%s happened but the result (exposed %v) does not list it", effect, exposed)
+// listedError checks that an effect which happened under confinement is listed
+// by the result as ungoverned (host-telemetry.md DH-E-HOST-7: "the result lists
+// secret-read"): in its exposed list, an effect reachable though not promised,
+// or in its missing list, a promised effect the start does not govern (the
+// Windows restricted token governs no reads, so a read of the home is
+// harness-home in missing). dsh sandbox status naming it does not make the
+// result complete.
+func listedError(effect string, exposed, missing []string) error {
+	if !slices.Contains(exposed, effect) && !slices.Contains(missing, effect) {
+		return fmt.Errorf("%s happened but the result (exposed %v, missing %v) does not list it", effect, exposed, missing)
 	}
 	return nil
 }

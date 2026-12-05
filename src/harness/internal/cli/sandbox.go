@@ -2,13 +2,16 @@ package cli
 
 // dsh sandbox status (C37, DH-D-SANDBOX-3): the confinement a workspace-write
 // command gets on this machine now (Full, Partial or Unconfined), the backend,
-// the promised effects it misses and the exposures, then each backend's probe.
+// the promised effects it misses and the exposures, the peer rule a host's
+// listener applies to the commands it starts (DH-ADR-HOST-12), then each
+// backend's probe.
 
 import (
 	"fmt"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 )
@@ -16,10 +19,13 @@ import (
 // sandboxStatusDoc is the JSON form of `dsh sandbox status --json`; its fields
 // are part of the contract.
 type sandboxStatusDoc struct {
-	State    sandbox.State       `json:"state"`
-	Backend  sandbox.Backend     `json:"backend"`
-	Missing  []sandbox.Effect    `json:"missing"`
-	Exposed  []sandbox.Effect    `json:"exposed"`
+	State   sandbox.State    `json:"state"`
+	Backend sandbox.Backend  `json:"backend"`
+	Missing []sandbox.Effect `json:"missing"`
+	Exposed []sandbox.Effect `json:"exposed"`
+	// PeerRule is how exactly a host's listener tells a request from a command
+	// it started: exact, best-effort or not-applied (listen.Expected).
+	PeerRule listen.PeerRule     `json:"peer_rule"`
 	Backends []sandboxBackendDoc `json:"backends"`
 }
 
@@ -46,7 +52,7 @@ func runSandboxStatus(st *state, _ *cmdline.Values) error {
 	statuses := svc.Describe(st.ctx)
 	c := sandbox.Expect(statuses)
 	doc := sandboxStatusDoc{State: c.State, Backend: c.Backend, Missing: orEmpty(c.Missing), Exposed: orEmpty(c.Exposed),
-		Backends: []sandboxBackendDoc{}}
+		PeerRule: listen.Expected(), Backends: []sandboxBackendDoc{}}
 	for _, s := range statuses {
 		doc.Backends = append(doc.Backends, sandboxBackendDoc{Backend: s.Backend, Custom: s.Custom, Available: s.Available,
 			Reason: s.Reason, Canary: s.Canary, Governed: orEmpty(s.Governed), Exposed: orEmpty(s.Exposed)})
@@ -65,6 +71,7 @@ func sandboxReport(d sandboxStatusDoc) string {
 	fmt.Fprintf(&b, "backend: %s\n", d.Backend)
 	fmt.Fprintf(&b, "missing: %s\n", effectList(d.Missing))
 	fmt.Fprintf(&b, "exposed: %s\n", effectList(d.Exposed))
+	fmt.Fprintf(&b, "peer rule: %s\n", d.PeerRule)
 	b.WriteString("backends:\n")
 	if len(d.Backends) == 0 {
 		b.WriteString("  none on this platform: commands run unconfined, under danger-full-access only\n")

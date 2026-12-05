@@ -23,6 +23,9 @@ const tcpTableOwnerPIDAll = 5
 
 var procGetExtendedTcpTable = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetExtendedTcpTable")
 
+// peersNamed: this system names the process behind a local connection.
+const peersNamed = true
+
 // connPeerPid names the process behind c: SIO_AF_UNIX_GETPEERPID for a Unix
 // socket; for a loopback TCP connection, the owner of the row whose local end is
 // c's remote end in the extended TCP table.

@@ -7,6 +7,9 @@ import (
 	"net"
 )
 
+// peersNamed: this system cannot name the process behind a connection.
+const peersNamed = false
+
 // connPeerPid cannot name a peer here without native code; PeerTree reports
 // that it cannot answer (execution.md sec. 11).
 func connPeerPid(net.Conn) (int, error) {
