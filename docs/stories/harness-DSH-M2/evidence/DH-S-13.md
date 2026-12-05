@@ -345,3 +345,9 @@ Not yet recorded: the before-and-after comparison the stage names, or what was r
 ### Open items
 
 Unresolved debt `UP-DEBT-limit.packages.shell.pwsh-local.7` (non-ASCII standard input under Windows PowerShell 5.1) closes with DH-E-EXEC-7 in DH-S-39. Built-not-done until DH-S-39: SANDBOX-2, SANDBOX-3, EXEC-4, EXEC-8, EXEC-9; CONTEXT-2 until DH-S-32 (DH-E-CONTEXT-1).
+
+Measured in DH-S-39 step 39.6 (the Stage 7.2 e2e suite, `harness-DSH-M4` `cobStdin51`): Windows PowerShell 5.1 started with console input code page 65001 reads the text `zß✓` (U+007A U+00DF U+2713) on standard input and prints its code points.
+
+| Scenario | Check | Result | Where measured |
+| --- | --- | --- | --- |
+| DH-E-EXEC-7 | pwsh51-stdin | intact | Windows half, `chcp 65001` then `powershell.exe -EncodedCommand` |
