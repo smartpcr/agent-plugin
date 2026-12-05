@@ -46,6 +46,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -138,6 +139,10 @@ type Deps struct {
 	// Runtime is the llm runtime session.model checks a reasoning effort
 	// against; a model change carrying an effort answers 503 without it.
 	Runtime func() (*llm.Runtime, bool)
+	// Setup is the product's readiness (ui.setup): while it is neither ready
+	// nor deferred the home page sends the browser to setup. nil, or a lookup
+	// that finds nothing, never redirects.
+	Setup func() (setup.Readiness, bool)
 	// Log reports a failure answered 500, and what the routes' own transcript
 	// could not fold or draw (with its cause).
 	Log func(format string, args ...any)
@@ -403,8 +408,21 @@ func query1(rq *web.Request, name string) string {
 	return u.Query().Get(name)
 }
 
-// home lists the sessions the owner sees through the placeholder.
+// home lists the sessions the owner sees through the placeholder; while no
+// model is usable and setup was not deferred it answers 303 to setup. A
+// readiness that cannot be read is logged and the page served: the setup
+// notice the shell draws then says so.
 func (h *handlers) home(rq *web.Request) web.Response {
+	if h.d.Setup != nil {
+		if r, ok := h.d.Setup(); ok && r != nil {
+			switch st, err := r.State(rq.Context()); {
+			case err != nil:
+				h.log("routes/sessions: route %q (request %s): whether a model is usable cannot be read: %v", rq.Route(), rq.RequestID(), err)
+			case !st.Open():
+				return web.Go(setup.Path)
+			}
+		}
+	}
 	q, bad := need(h.d.Query, "session query")
 	if bad != nil {
 		return bad

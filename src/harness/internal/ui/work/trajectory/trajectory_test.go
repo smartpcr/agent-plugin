@@ -3,6 +3,7 @@ package trajectory_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
 )
 
@@ -113,6 +115,14 @@ func reader(q *query.Service, limit int) trajectory.Reader {
 
 func serve(t *testing.T, r trajectory.Reader) func(path string) (int, string) {
 	t.Helper()
+	get := navigate(t, r)
+	return func(path string) (int, string) { return get(path, true) }
+}
+
+// navigate is serve that also draws full navigations (htmx false), through a
+// layout writing the body's session cursor around the page.
+func navigate(t *testing.T, r trajectory.Reader) func(path string, htmx bool) (int, string) {
+	t.Helper()
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: sessions{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return peer{access.OwnerPrincipal()}, true }})
 	f, err := testkit.Tree(t).Use(cordis.Define("t", func(ctx *cordis.Context, _ cordis.None) error {
@@ -125,9 +135,15 @@ func serve(t *testing.T, r trajectory.Reader) func(path string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return func(path string) (int, string) {
+	routes.SetLayout(func(_ context.Context, w io.Writer, _ ui.Req, p ui.Page) error {
+		_, err := fmt.Fprintf(w, `<body data-session="%s" data-cursor="%d">%s</body>`, p.Session, p.Cursor, p.Main)
+		return err
+	})
+	return func(path string, htmx bool) (int, string) {
 		req := httptest.NewRequest(http.MethodGet, origin+path, nil)
-		req.Header.Set("HX-Request", "true")
+		if htmx {
+			req.Header.Set("HX-Request", "true")
+		}
 		rec := httptest.NewRecorder()
 		routes.ServeHTTP(rec, req)
 		return rec.Code, rec.Body.String()
@@ -224,6 +240,24 @@ func TestTrajectoryRoutes(t *testing.T) {
 	}
 	if strings.Contains(page, "fix the build") {
 		t.Errorf("the tail holds the first step:\n%s", page)
+	}
+	// The page's stream goes on from the head it was drawn at, not from the
+	// log's start: a replay's transcript frames have no target here.
+	q, ok := r.Query()
+	if !ok {
+		t.Fatal("no query")
+	}
+	head, herr := q.Observe(t.Context(), "s1", query.Window{Limit: 1})
+	if herr != nil || head.Head < 2 {
+		t.Fatalf("head: %+v %v", head.Head, herr)
+	}
+	_, doc := navigate(t, r)("/sessions/s1/trajectory", false)
+	if !strings.Contains(doc, fmt.Sprintf(`<body data-session="s1" data-cursor="%d">`, head.Head)) {
+		t.Errorf("the page is not drawn at the head %d:\n%.300s", head.Head, doc)
+	}
+	// The session stream's transcript frames need their targets, out of sight.
+	if !strings.Contains(doc, `<div class="traj-stream" hidden><section id="transcript"></section><div id="transcript-live"></div><div id="stream-cursor"></div></div>`) {
+		t.Errorf("the page holds no hidden transcript targets:\n%s", doc)
 	}
 
 	_, hits := get("/sessions/s1/trajectory/rows?q=" + url.QueryEscape("OUT 3"))

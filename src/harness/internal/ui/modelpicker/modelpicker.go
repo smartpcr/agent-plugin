@@ -153,18 +153,28 @@ func Routes(d Deps) []web.Route {
 		Access: access.On(access.Session("sid")), Handle: func(rq *web.Request) web.Response {
 			id := session.ID(rq.Session("sid"))
 			u := rq.URL()
-			cur, err := current(rq.Context(), lookup(d.Agents), lookup(d.Sessions), id)
+			p, err := d.Picker(rq.Context(), id, rq.Peer().FormToken(), u.Query().Get("model"))
 			if err != nil {
-				// A selection that cannot be read is not drawn as none chosen.
-				if d.Log != nil {
-					d.Log("modelpicker: session %s: %v", id, err)
-				}
 				return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 			}
-			p := Build(lookup(d.Catalogue), efforts(lookup(d.Runtime)), cur, u.Query().Get("model"))
-			p.Session, p.Token = id, rq.Peer().FormToken()
 			return web.View(formView, p)
 		}}}
+}
+
+// Picker is the picker of session id whose form token is token, chosen as
+// Build takes it. A selection that cannot be read is an error (logged), not
+// drawn as none chosen.
+func (d Deps) Picker(ctx context.Context, id session.ID, token, chosen string) (Picker, error) {
+	cur, err := current(ctx, lookup(d.Agents), lookup(d.Sessions), id)
+	if err != nil {
+		if d.Log != nil {
+			d.Log("modelpicker: session %s: %v", id, err)
+		}
+		return Picker{}, err
+	}
+	p := Build(lookup(d.Catalogue), efforts(lookup(d.Runtime)), cur, chosen)
+	p.Session, p.Token = id, token
+	return p, nil
 }
 
 func lookup[T any](get func() (T, bool)) T {

@@ -231,7 +231,8 @@ func Loads(page string) ([]string, error) {
 //   - each vendored file (a row whose source is not this project's) has a
 //     licence file beside it whose row matches its embedded bytes and names
 //     the same licence as the vendored row;
-//   - each file is referenced by a page or, as a licence, by the manifest;
+//   - each file is referenced by a page, by the icons of a web app manifest
+//     (.webmanifest) a page links, or, as a licence, by the manifest;
 //   - no file is a source map or names one, and no body contains https:// or
 //     an http:// other than an XML file's xmlns or xmlns:prefix attribute
 //     whose value is one of NamespaceURIs (namesExternalURL);
@@ -298,6 +299,29 @@ func Audit(tree fs.FS, rows []assets.Row, pages ...string) error {
 				continue
 			}
 			referenced[p] = true
+		}
+	}
+	// A web app manifest a page links loads its icons, by addresses relative to
+	// its own.
+	for _, r := range rows {
+		if !referenced[r.Path] || path.Ext(r.Path) != ".webmanifest" {
+			continue
+		}
+		var m struct {
+			Icons []struct {
+				Src string `json:"src"`
+			} `json:"icons"`
+		}
+		if err := json.Unmarshal(files[r.Path], &m); err != nil {
+			fail("web app manifest %s does not parse: %v", r.Path, err)
+			continue
+		}
+		for _, icon := range m.Icons {
+			if p, ok := byURL[path.Join(path.Dir(r.URL()), icon.Src)]; ok {
+				referenced[p] = true
+			} else {
+				fail("web app manifest %s loads %s, which no manifest row names", r.Path, icon.Src)
+			}
 		}
 	}
 	for _, r := range rows {

@@ -316,6 +316,22 @@ func ReportOf(dir string, pid int, since time.Time) string {
 	return ""
 }
 
+// explained is the report of the last dead host this process's launch explained.
+var explained atomic.Pointer[string]
+
+// NoteExplained records that this process's launch explained a dead host whose
+// report is path, so the page can name it (ui.product, DH-D-WEBAPP-5).
+func NoteExplained(path string) { explained.Store(&path) }
+
+// Explained is the report NoteExplained recorded; false when none was.
+func Explained() (string, bool) {
+	p := explained.Load()
+	if p == nil {
+		return "", false
+	}
+	return *p, true
+}
+
 // Unclean describes a host that ended without a clean stop: its runtime record was
 // left behind with a free lock.
 type Unclean struct {

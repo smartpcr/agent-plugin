@@ -324,6 +324,25 @@ func TestStrayAssetFails(t *testing.T) {
 	}
 }
 
+// An icon is referenced when a web app manifest a page links lists it by its
+// served name; a manifest listing an address no row names fails.
+//
+//dsh:test DH-T-WEBAPP-7
+func TestManifestIconsAreReferenced(t *testing.T) {
+	icon := []byte("png")
+	iconRow := assets.Row{Path: "i.png", Hash: assets.Sum(icon), Bytes: int64(len(icon)), Source: "dsh", Version: "1", Licence: "MIT"}
+	served := strings.TrimPrefix(iconRow.URL(), assets.Mount)
+	for _, c := range []struct{ src, want string }{{served, ""}, {"missing.png", "loads missing.png, which no manifest row names"}} {
+		m := []byte(`{"icons":[{"src":"` + c.src + `"}]}`)
+		tree := fstest.MapFS{"i.png": {Data: icon}, "app.webmanifest": {Data: m}}
+		mRow := assets.Row{Path: "app.webmanifest", Hash: assets.Sum(m), Bytes: int64(len(m)), Source: "dsh", Version: "1", Licence: "MIT"}
+		err := product.Audit(tree, []assets.Row{mRow, iconRow}, `<link rel="manifest" href="`+mRow.URL()+`">`)
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("icon %s: audit = %v, want %q", c.src, err, c.want)
+		}
+	}
+}
+
 // Loads reads what a browser or the island loaders fetch: the load attributes,
 // whatever their spelling, and import map addresses; never text, comments or
 // navigation.

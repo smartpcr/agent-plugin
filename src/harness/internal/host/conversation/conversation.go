@@ -318,6 +318,14 @@ func (c *commands) Catalogue() *llm.Catalogue {
 
 func (c *commands) ResolveModel(sel agent.ModelSelection) (agent.ModelSelection, error) {
 	if sel.Route == "" && sel.Model == "" {
+		// Without a catalogue the one configured provider is the default: a
+		// session asking for no model of its own runs on it.
+		if c.Catalogue() == nil && c.cfg.Route != "" {
+			sel.Route = c.cfg.Route
+			if len(c.cfg.Models) > 0 {
+				sel.Model = c.cfg.Models[0]
+			}
+		}
 		return sel, nil
 	}
 	cat := c.Catalogue()

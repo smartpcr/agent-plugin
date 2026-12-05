@@ -40,7 +40,7 @@ func TestComposerSendIsOneMessage(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = routes.Handle(c, composer.Routes(drafts, nil, nil, t.Logf)...)
+		_, err = routes.Handle(c, composer.Routes(drafts, nil, nil, nil, t.Logf)...)
 		return err
 	}, web.Key.Name())).Wait())
 	c := must(h.cmds.Create(ctx, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "test-preset",

@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -30,6 +31,11 @@ const (
 // message it is answering.
 type Status func(ctx context.Context, id session.ID) (running bool, waiting string)
 
+// Controls draws composer.controls of session id for env whose form token is
+// token, so a page carries them and asks for nothing after it loads
+// (DH-ADR-WEBAPP-7). None leaves the region to load model.picker itself.
+type Controls func(ctx context.Context, env ui.Req, id session.ID, token string) ui.SafeHTML
+
 // draftForm is a draft save: the text, the revision it was read at and,
 // optionally, the request id of the draft it was read from and the refs of
 // attachments whose chips were taken out of the text, space-separated.
@@ -41,15 +47,15 @@ type draftForm struct {
 }
 
 // Routes are composer.view, composer.draft and composer.module over s. status
-// may be nil: the form is then drawn idle. With sh, composer.view draws the
+// may be nil: the form is then drawn idle; controls may be nil (Controls). With sh, composer.view draws the
 // form inside the registered island (Island); without it, or before the
 // island is registered, the plain form.
-func Routes(s *Store, status Status, sh shell.Shell, log func(string, ...any)) []web.Route {
+func Routes(s *Store, status Status, controls Controls, sh shell.Shell, log func(string, ...any)) []web.Route {
 	if log == nil {
 		log = func(string, ...any) {}
 	}
 	sid := access.On(access.Session("sid"))
-	h := routes{s: s, status: status, sh: sh, log: log}
+	h := routes{s: s, status: status, controls: controls, sh: sh, log: log}
 	return []web.Route{
 		{Name: RouteView, Method: http.MethodGet, Pattern: "/sessions/{sid}/composer", Kind: web.Fragment, Access: sid, Handle: h.view},
 		{Name: RouteDraft, Method: http.MethodPut, Pattern: "/sessions/{sid}/draft", Kind: web.Action, Access: sid, Form: &draftForm{}, Handle: h.save},
@@ -58,10 +64,11 @@ func Routes(s *Store, status Status, sh shell.Shell, log func(string, ...any)) [
 }
 
 type routes struct {
-	s      *Store
-	status Status
-	sh     shell.Shell
-	log    func(string, ...any)
+	s        *Store
+	status   Status
+	controls Controls
+	sh       shell.Shell
+	log      func(string, ...any)
 }
 
 // NewForm is the composer of the request's session for its principal: the
@@ -83,12 +90,21 @@ func formOf(ctx context.Context, s *Store, status Status, who access.Principal, 
 	return f, nil
 }
 
+// draw is c's controls of f; none for a nil c.
+func (c Controls) draw(ctx context.Context, env ui.Req, f Form) ui.SafeHTML {
+	if c == nil {
+		return ui.SafeHTML{}
+	}
+	return c(ctx, env, f.Session, f.Token)
+}
+
 // view draws the composer for the request's principal.
 func (h routes) view(rq *web.Request) web.Response {
 	f, err := NewForm(rq, h.s, h.status)
 	if err != nil {
 		return h.fail(err)
 	}
+	f.Controls = h.controls.draw(rq.Context(), rq.Env(), f)
 	if h.sh != nil {
 		if el := Element(rq.Context(), h.sh, rq.Env(), f); el.String() != "" {
 			return web.View(elementView, element{El: el})

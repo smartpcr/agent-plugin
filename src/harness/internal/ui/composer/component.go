@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker"
@@ -71,10 +72,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		}
 		return Running(c, agents, id)
 	}
-	if _, err := routes.Handle(ctx, Routes(s, status, sh, ctx.Logger().Errorf)...); err != nil {
-		return err
-	}
-	if _, err := routes.Handle(ctx, modelpicker.Routes(modelpicker.Deps{
+	picker := modelpicker.Deps{
 		Catalogue: func() (*llm.Catalogue, bool) {
 			c, ok := conversation.Key.Lookup(ctx)
 			if !ok || c == nil || c.Catalogue() == nil {
@@ -92,7 +90,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return sv, true
 		},
 		Log: ctx.Logger().Errorf,
-	})...); err != nil {
+	}
+	controls := Picker(picker)
+	if _, err := routes.Handle(ctx, Routes(s, status, controls, sh, ctx.Logger().Errorf)...); err != nil {
+		return err
+	}
+	if _, err := routes.Handle(ctx, modelpicker.Routes(picker)...); err != nil {
 		return err
 	}
 	if err := sh.AddIsland(ctx, Island()); err != nil {
@@ -101,7 +104,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err := routes.Scripts(ctx, Libraries()...); err != nil {
 		return err
 	}
-	if err := sh.Contribute(ctx, Seat(s, status, sh)); err != nil {
+	if err := sh.Contribute(ctx, Seat(s, status, controls, sh)); err != nil {
 		return err
 	}
 	if _, err := sessions.DraftsKey.Provide(ctx, Hook{s}); err != nil {
@@ -121,6 +124,25 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	_, err = Key.Provide(ctx, s)
 	return err
 }, cordis.WithInject(kv.DBKey.Name(), web.Key.Name(), keys.Key.Name(), shell.Key.Name()))
+
+// Picker is composer.controls as d's model picker; a picker that cannot be
+// drawn is left to load (its route then answers the failure).
+func Picker(d modelpicker.Deps) Controls {
+	return func(ctx context.Context, env ui.Req, id session.ID, token string) ui.SafeHTML {
+		p, err := d.Picker(ctx, id, token, "")
+		if err != nil {
+			return ui.SafeHTML{}
+		}
+		h, err := modelpicker.HTML(env, p)
+		if err != nil {
+			if d.Log != nil {
+				d.Log("composer: model picker: %v", err)
+			}
+			return ui.SafeHTML{}
+		}
+		return h
+	}
+}
 
 // Hook is s as the session routes' drafts.
 type Hook struct{ S *Store }

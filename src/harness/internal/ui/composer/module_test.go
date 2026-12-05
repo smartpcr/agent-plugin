@@ -49,7 +49,7 @@ func TestModuleRouteOwnerOrOperator(t *testing.T) {
 		}})
 	root := testkit.Tree(t)
 	f, err := root.Apply("routes", func(ctx *cordis.Context) error {
-		_, err := routes.Handle(ctx, composer.Routes(composer.NewMemory(), nil, nil, t.Logf)...)
+		_, err := routes.Handle(ctx, composer.Routes(composer.NewMemory(), nil, nil, nil, t.Logf)...)
 		return err
 	})
 	if err != nil || f.Wait() != nil {
