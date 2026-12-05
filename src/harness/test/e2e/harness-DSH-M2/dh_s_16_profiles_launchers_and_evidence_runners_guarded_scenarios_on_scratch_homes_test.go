@@ -311,12 +311,15 @@ func gshOverlay(requests string, blocks ...map[string]any) (string, error) {
 
 // gshFSOverlay is the layer of one FS-3 run: llm.replay over the script, and
 // the real edit tool (fs.tools over fs.ops, fs.local and sandbox.policy) in
-// the workspace ws, guarded by the lock directory both processes share.
+// the workspace ws, guarded by the lock directory both processes share. The core
+// bundle already holds fs.local, sandbox.policy and fs.ops, and an insert of an
+// id the profile holds is skipped, so the layer merges its settings into
+// fs.local and sandbox.policy instead of inserting them.
 func gshFSOverlay(ws, locks string, blocks []map[string]any) (string, error) {
-	return gshLayer("", "    - id: fs.local\n      name: fs.local\n      config:\n        lockDir: "+strconv.Quote(locks)+
-		"\n    - id: wd\n      name: session.testkit-workdir\n      config:\n        root: "+strconv.Quote(ws)+
-		"\n    - id: sandbox.policy\n      name: sandbox.policy\n      config:\n        defaultMode: workspace-write"+
-		"\n    - id: fs.ops\n      name: fs.ops\n    - id: fs.tools\n      name: fs.tools\n", blocks)
+	return gshLayer("", "    - id: wd\n      name: session.testkit-workdir\n      config:\n        root: "+strconv.Quote(ws)+
+		"\n    - id: fs.tools\n      name: fs.tools\n"+
+		"- id: fs.local\n  name: fs.local\n  merge:\n    lockDir: "+strconv.Quote(locks)+"\n"+
+		"- id: sandbox.policy\n  name: sandbox.policy\n  merge:\n    defaultMode: workspace-write\n", blocks)
 }
 
 func gshLayer(requests, items string, blocks []map[string]any) (string, error) {
