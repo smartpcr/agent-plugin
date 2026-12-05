@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -46,10 +48,16 @@ import (
 //     child go test against the dsh built here (DSH_BIN), on a temp home, with
 //     the stub plugin built from this checkout. The row must be on
 //     DSH_REQUIRE_SCENARIOS, so a missing need fails it, and must read passed.
-//   - Guarded DH-E-UISET-1 (service:chromium): batch 43.9 must run the ID on
-//     this machine's lane, then the bound driver TestLiveSettingFromTwoBrowsers
-//     runs under DSH_REQUIRE_SCENARIOS with two Chrome instances on two testhook
-//     dsh processes over one scratch home; its row must read passed.
+//   - Guarded DH-E-UISET-1 (service:chromium): guarded batch 43.9 is executed
+//     on this machine's lane by testdata/ui/settings/batch_439_probe.go.txt,
+//     overlaid into tools/harness-gate, through the guarded run's own plan,
+//     inputs, build, preflight and scenarios gates; the scenarios gate runs
+//     TestLiveSettingFromTwoBrowsers (two Chrome instances on two testhook dsh
+//     processes over one scratch home) under DSH_REQUIRE_SCENARIOS, and the
+//     batch's DH-E-UISET-1 row must read passed. Left out are the entry gate,
+//     which admits step 43.9 only once DH-S-43's entry stages are built, and
+//     require's repo-wide index check, which fails on other stages' files on
+//     main too; both are printed, not gated, and are the stage close's.
 //
 // A missing Chrome or a failed build fails the scenario; nothing here skips.
 
@@ -105,6 +113,9 @@ type pcpState struct {
 	out    string
 	runErr error
 	info   browser.Info
+	lane   string // the batch's Variant cell for this machine's lane
+	head   string
+	batch  pcpBatchVerdict
 }
 
 // --- No account-linking control -------------------------------------------------------
@@ -402,39 +413,133 @@ func (s *pcpState) preflight() error {
 	return nil
 }
 
-// batchRuns checks the guarded batch's registration in tools/harness-gate (its
-// own module): the batch's lanes and their require lists, DH-E-UISET-1 on both.
-func (s *pcpState) batchRuns(batch, id string) error {
-	if batch != "43.9" || id != "DH-E-UISET-1" {
-		return fmt.Errorf("this suite checks batch 43.9 with DH-E-UISET-1, not %s with %s", batch, id)
-	}
-	gate := filepath.Join(pcpHarnessDir(), "..", "..", "tools", "harness-gate")
-	cmd := exec.Command("go", "test", "-run", "^TestBatchOfDHS43$", "./guarded/")
-	cmd.Dir = gate
-	cmd.Env = append(cpoChildEnv(), "GOWORK=off")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("batch %s registration: %v\n%s", batch, err, b)
-	}
-	src, err := os.ReadFile(filepath.Join(gate, "guarded", "batch.go"))
-	if err != nil {
-		return err
-	}
-	if !regexp.MustCompile(`"` + regexp.QuoteMeta(batch) + `":\s*\{[^}]*` + regexp.QuoteMeta(`"`+id+`"`)).Match(src) {
-		return fmt.Errorf("batch %s does not name %s", batch, id)
-	}
-	return pcpDriverHolds(pcpBatchFile, "//dsh:scenario "+id+"\nfunc "+pcpLiveDriver)
+// pcpBatchVerdict is the PCP-BATCH line batch_439_probe.go.txt prints last.
+type pcpBatchVerdict struct {
+	Lane   string   `json:"lane"`
+	Gates  []string `json:"gates"`
+	Failed string   `json:"failed"`
+	Err    string   `json:"err"`
+	Rows   []string `json:"rows"`
 }
 
-func (s *pcpState) liveEdited() error {
+// batchRun executes guarded batch 43.9 on this machine's lane: the probe in
+// testdata/ui/settings is overlaid into tools/harness-gate (its own module;
+// the source tree is untouched) and drives the guarded run's own plan, inputs,
+// build, preflight and scenarios gates, the last running the batch's scenario
+// tests (DH-E-UISET-1's TestLiveSettingFromTwoBrowsers among them) under
+// DSH_REQUIRE_SCENARIOS and printing one "row:" per required ID.
+func (s *pcpState) batchRun(batch string) error {
+	if batch != "43.9" {
+		return fmt.Errorf("this suite runs batch 43.9, not %s", batch)
+	}
 	if s.info.Path == "" {
 		return errors.New("no browser passed the preflight")
 	}
-	return s.pcpDriver(pcpLiveDriver, "DH-E-UISET-1")
+	lane, variant := "wsl", "Linux (WSL)"
+	if runtime.GOOS == "windows" {
+		lane, variant = "windows", "Windows"
+	}
+	s.lane = variant
+	root, err := filepath.Abs(filepath.Join(pcpHarnessDir(), "..", ".."))
+	if err != nil {
+		return err
+	}
+	gate := filepath.Join(root, "tools", "harness-gate")
+	probe, err := filepath.Abs(filepath.Join("testdata", "ui", "settings", "batch_439_probe.go.txt"))
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "pcp-overlay-")
+	if err != nil {
+		return err
+	}
+	s.cleanup = append(s.cleanup, func() { _ = os.RemoveAll(dir) })
+	ov, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(gate, "zz_e2e_pcp_batch_test.go"): probe}})
+	if err != nil {
+		return err
+	}
+	overlay := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(overlay, ov, 0o600); err != nil {
+		return err
+	}
+	head, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	s.head = strings.TrimSpace(string(head))
+	// A scenario's control socket lives under its scratch home and AF_UNIX caps
+	// the path near 108 bytes; a long %TEMP% on Windows exceeds it, so the
+	// batch's scratch tree goes under the checkout's volume root there.
+	scratch := ""
+	if runtime.GOOS == "windows" {
+		scratch = filepath.VolumeName(root) + `\`
+	}
+	cmd := exec.Command("go", "test", "-overlay", overlay, "-run", "^TestE2EPCPBatch439$", "-v", "-timeout", "60m", ".")
+	cmd.Dir = gate
+	cmd.Env = append(cpoChildEnv(), "GOWORK=off", "PCP_LANE="+lane, "PCP_ROOT="+root, "PCP_SCRATCH="+scratch)
+	b, runErr := cmd.CombinedOutput()
+	s.out = strings.ReplaceAll(string(b), "\r\n", "\n")
+	i := strings.LastIndex(s.out, "\nPCP-BATCH ")
+	if i < 0 {
+		return fmt.Errorf("batch %s printed no verdict (%v):\n%s", batch, runErr, pcpTail(s.out))
+	}
+	line := s.out[i+len("\nPCP-BATCH "):]
+	if j := strings.IndexByte(line, '\n'); j >= 0 {
+		line = line[:j]
+	}
+	if err := json.Unmarshal([]byte(line), &s.batch); err != nil {
+		return fmt.Errorf("batch %s verdict %q: %w", batch, line, err)
+	}
+	s.runErr = runErr
+	return nil
 }
 
-func (s *pcpState) rowPassedTesthook(id, result string) error {
-	if err := s.rowPassed(id, result); err != nil {
-		return err
+func (s *pcpState) batchPassed(batch string) error {
+	v := s.batch
+	if v.Failed != "" || v.Err != "" || s.runErr != nil {
+		return fmt.Errorf("batch %s failed at gate %q: %s (%v)\n%s", batch, v.Failed, v.Err, s.runErr, pcpTail(s.out))
+	}
+	if want := []string{"plan", "inputs", "build", "preflight", "scenarios"}; !reflect.DeepEqual(v.Gates, want) {
+		return fmt.Errorf("batch %s ran gates %v, want %v", batch, v.Gates, want)
+	}
+	if !regexp.MustCompile(`(?m)^harness-gate: PASSED all 5 gates$`).MatchString(s.out) {
+		return fmt.Errorf("batch %s did not print that all 5 gates passed:\n%s", batch, pcpTail(s.out))
+	}
+	return nil
+}
+
+// batchRecords finds id's row in the rows the batch printed, | ID | variant |
+// guarded | required | environment | sha7 | result | |, and checks it names
+// this lane and this checkout's commit and reads result.
+func (s *pcpState) batchRecords(id, result string) error {
+	for _, r := range s.batch.Rows {
+		c := strings.Split(strings.TrimPrefix(r, "row: "), "|")
+		if len(c) < 9 || strings.TrimSpace(c[1]) != id {
+			continue
+		}
+		cell := func(i int) string { return strings.TrimSpace(c[i]) }
+		if cell(2) != s.lane || cell(3) != "guarded" || cell(4) != "required" {
+			return fmt.Errorf("%s's row is not a required guarded row on the %s lane: %s", id, s.lane, r)
+		}
+		if len(s.head) < 7 || cell(6) != s.head[:7] {
+			return fmt.Errorf("%s's row names commit %q, not %.7s: %s", id, cell(6), s.head, r)
+		}
+		if cell(7) != result {
+			return fmt.Errorf("%s's row records %q, want %q: %s", id, cell(7), result, r)
+		}
+		if !strings.Contains(s.out, "--- PASS: "+pcpLiveDriver+" ") {
+			return fmt.Errorf("the batch's output has no passing %s:\n%s", pcpLiveDriver, pcpTail(s.out))
+		}
+		return pcpDriverHolds(pcpBatchFile, "//dsh:scenario "+id+"\nfunc "+pcpLiveDriver)
+	}
+	return fmt.Errorf("batch 43.9 recorded no row for %s: %v", id, s.batch.Rows)
+}
+
+// testhookBuild checks the batch's build gate built dsh from this checkout with
+// the testhook tag the driver needs and the scenarios ran against it (DSH_BIN).
+func (s *pcpState) testhookBuild() error {
+	if !regexp.MustCompile(`(?m)^ok +src/harness: go build -tags testhook -o \S+ ./cmd/dsh$`).MatchString(s.out) {
+		return fmt.Errorf("the batch's build gate did not build dsh with -tags testhook:\n%s", pcpTail(s.out))
 	}
 	return pcpDriverHolds(pcpBatchFile, `bin := scenario.BinTagged(t, "testhook")`)
 }
@@ -480,9 +585,10 @@ func InitializeScenario_browser_ui_at_parity_plugin_connection_permission_and_sk
 	ctx.Step(`^removal stopped the plugin and left the operator's directory byte-identical$`, s.removedUnchanged)
 
 	ctx.Step(`^Chromium from DSH_BROWSER, else the machine's Chrome, passes the browser preflight$`, s.preflight)
-	ctx.Step(`^guarded batch "([^"]*)" runs "([^"]*)" on this machine's lane$`, s.batchRuns)
-	ctx.Step(`^a live setting is edited from two browsers on two dsh processes over one scratch home$`, s.liveEdited)
-	ctx.Step(`^the run records "([^"]*)" as "([^"]*)" against a testhook build$`, s.rowPassedTesthook)
+	ctx.Step(`^guarded batch "([^"]*)" runs on this machine's lane through the guarded run's plan, inputs, build, preflight and scenarios gates$`, s.batchRun)
+	ctx.Step(`^batch "([^"]*)" passes every gate it ran$`, s.batchPassed)
+	ctx.Step(`^the batch records "([^"]*)" as "([^"]*)" on this lane at this commit$`, s.batchRecords)
+	ctx.Step(`^the scenarios ran against the dsh the batch built from this checkout with the testhook tag$`, s.testhookBuild)
 	ctx.Step(`^the stale save from the second browser was refused and its draft kept, then saved$`, s.staleRefused)
 	ctx.Step(`^no running component restarted across any edit$`, s.noRestart)
 }

@@ -1,0 +1,148 @@
+package main
+
+// This file is overlaid into tools/harness-gate by the Stage 8.8 e2e suite
+// (go test -overlay; the source tree is untouched). It runs guarded batch 43.9
+// on PCP_LANE through the guarded run's own gates (guardedRun.gates): the
+// batch half of require (the batch's selection, OnlyOn and each ID's scenario
+// test), inputs, build (dsh from this checkout, DSH_BIN), preflight and
+// scenarios (go test -tags scenario -count=1 -p 1 of the plan under
+// DSH_REQUIRE_SCENARIOS on scratch homes, one row per required ID read from
+// DSH_SCENARIO_REPORT). Left out: the entry gate, which admits step 43.9 once
+// the stages DH-S-43's impl.md entry line names are built, and require's
+// repo-wide index check and requirements-built check, which are printed but
+// not gated (the first fails on other stages' files, on main too; both are the
+// stage close's business). Everything the gates print, the "row:" lines
+// included, goes to standard output, and the last line is PCP-BATCH followed
+// by a JSON verdict.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/guarded"
+)
+
+type pcpBatchOut struct {
+	Lane   string   `json:"lane"`
+	Gates  []string `json:"gates"`
+	Failed string   `json:"failed"`
+	Err    string   `json:"err"`
+	Rows   []string `json:"rows"`
+}
+
+func TestE2EPCPBatch439(t *testing.T) {
+	out := pcpBatchOut{}
+	defer func() {
+		b, _ := json.Marshal(out)
+		fmt.Printf("\nPCP-BATCH %s\n", b)
+	}()
+	lane, err := guarded.ParseLane(os.Getenv("PCP_LANE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Lane = string(lane)
+	b, err := guarded.ParseBatch("43.9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewConfig(os.Getenv("PCP_ROOT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Environ = setEnv(c.Environ, "CI=1")
+	head, err := exec.Command("git", "-C", c.Root, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PCP_SCRATCH, when set, is a short base: a scenario's control socket lives
+	// under its scratch home and AF_UNIX caps the path near 108 bytes, which a
+	// long %TEMP% on Windows exceeds.
+	scratch, err := os.MkdirTemp(os.Getenv("PCP_SCRATCH"), "pcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &guardedRun{story: b.Story, lane: lane, stage: b.Stage, batch: &b,
+		commit: strings.TrimSpace(string(head)), scratch: scratch, probe: signInProbe}
+	gates := g.gates(c)
+	if len(gates) != 6 || gates[0].Name != "entry" || gates[1].Name != "require" {
+		t.Fatalf("the guarded run's gates are not entry, require, ...: %v", gates)
+	}
+	var log strings.Builder
+	w := io.MultiWriter(os.Stdout, &log)
+	// The batch half of the require gate, as guardedRun.require plans it: the
+	// stage's index entry, the batch's selection on this lane and each ID's
+	// scenario test (or the form the batch names). The repo-wide index check and
+	// the requirements' built state are printed, not gated: the first fails on
+	// files of other stages (on main too), the second is the stage close's.
+	plan := Gate{Name: "plan", Title: "batch 43.9's plan on the lane (guardedRun.require's batch half)", Run: func(ctx context.Context, w io.Writer) error {
+		x, err := acceptance.ReadIndex(c.Root)
+		if err != nil {
+			return err
+		}
+		// The scan reports each unparseable file and still returns every other
+		// file's scenarios; an error naming a file the batch runs fails the plan.
+		scenarios, scanErr := acceptance.ScanScenarios(c.Root, c.Modules)
+		ids, err := x.Required(g.stage)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "require: harness-gate require --stage %s: %s\n", g.stage, strings.Join(ids, ","))
+		run, err := g.batchRun(ids, x.Required, w)
+		if err != nil {
+			return err
+		}
+		if scanErr != nil {
+			fmt.Fprintf(w, "require: informational, files of other stages (on main too): %v\n", strings.ReplaceAll(scanErr.Error(), "\n", "; "))
+		} else if err := acceptance.Check(x, scenarios); err != nil {
+			fmt.Fprintf(w, "require: informational, the repo-wide index check: %v\n", strings.ReplaceAll(err.Error(), "\n", "; "))
+		}
+		if err := g.requiresBuilt(c, x, run); err != nil {
+			fmt.Fprintf(w, "require: informational, the stage close's: %v\n", strings.ReplaceAll(err.Error(), "\n", "; "))
+		}
+		var forms []acceptance.Scenario
+		if len(g.batch.Forms) > 0 {
+			forms, _ = acceptance.ScanForms(c.Root, c.Modules)
+		}
+		for _, id := range run {
+			sc, err := pickScenario(scenarios, forms, id, g.batch.Forms[id])
+			if err != nil {
+				return err
+			}
+			if scanErr != nil && strings.Contains(scanErr.Error(), sc.File+":") {
+				return fmt.Errorf("%s's file %s does not scan: %w", id, sc.File, scanErr)
+			}
+			g.plan.Scenarios = append(g.plan.Scenarios, sc)
+			fmt.Fprintf(w, "require: %s  %s (%s)\n", id, sc.Test, sc.File)
+		}
+		if len(g.plan.Scenarios) == 0 {
+			return fmt.Errorf("batch %s plans no scenario on the %s lane", g.batch.Step, g.lane)
+		}
+		fmt.Fprintf(w, "require: %s=%s\n", acceptance.RequireEnv, strings.Join(run, ","))
+		return nil
+	}}
+	gates = append([]Gate{plan}, gates[2:]...)
+	results := Run(context.Background(), w, gates)
+	for _, r := range results {
+		out.Gates = append(out.Gates, r.Name)
+		if !r.Passed() {
+			out.Failed, out.Err = r.Name, r.Err.Error()
+		}
+	}
+	for _, l := range strings.Split(log.String(), "\n") {
+		if strings.HasPrefix(l, "row: ") {
+			out.Rows = append(out.Rows, strings.TrimSpace(l))
+		}
+	}
+	if out.Failed == "" {
+		_ = os.RemoveAll(scratch)
+	} else {
+		t.Errorf("batch 43.9 failed at gate %s (scratch kept: %s): %s", out.Failed, scratch, out.Err)
+	}
+}

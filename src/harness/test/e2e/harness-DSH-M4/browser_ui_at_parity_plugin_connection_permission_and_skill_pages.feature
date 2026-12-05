@@ -28,8 +28,9 @@ Feature: Plugin, connection, permission and skill pages (Stage 8.8, DH-S-43)
   # proof: service:chromium (DSH_BROWSER, else the machine's Chrome), scratch home
   Scenario: Guarded DH-E-UISET-1 from two browsers and a process
     Given Chromium from DSH_BROWSER, else the machine's Chrome, passes the browser preflight
-    And guarded batch "43.9" runs "DH-E-UISET-1" on this machine's lane
-    When a live setting is edited from two browsers on two dsh processes over one scratch home
-    Then the run records "DH-E-UISET-1" as "passed" against a testhook build
+    When guarded batch "43.9" runs on this machine's lane through the guarded run's plan, inputs, build, preflight and scenarios gates
+    Then batch "43.9" passes every gate it ran
+    And the batch records "DH-E-UISET-1" as "passed" on this lane at this commit
+    And the scenarios ran against the dsh the batch built from this checkout with the testhook tag
     And the stale save from the second browser was refused and its draft kept, then saved
     And no running component restarted across any edit
