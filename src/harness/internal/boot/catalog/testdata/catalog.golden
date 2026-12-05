@@ -117,6 +117,7 @@ ui.menu                     C1    -                         -                   
 ui.nav                      C1    -                         -                                                                   -     all
 ui.prefs                    C1    -                         ui.prefs                                                            -     all
 ui.preview                  C1    -                         -                                                                   -     all
+ui.schedule                 C1    -                         -                                                                   -     all
 ui.sessionpanel             C1    -                         -                                                                   -     all
 ui.shell                    C1    -                         ui.shell                                                            -     all
 ui.side                     C1    -                         ui.side                                                             -     all

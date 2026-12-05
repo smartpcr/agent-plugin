@@ -205,6 +205,10 @@
       name: ui.jobs
     - id: ui.team
       name: ui.team
+    # The schedules page and editor (DH-D-UIWORK-9): list, create, edit,
+    # pause, resume and delete, compare-and-set on the row's revision.
+    - id: ui.schedule
+      name: ui.schedule
     # The trajectory (DH-D-UIWORK-1): a session's records by turn and step,
     # read in step-aligned windows, searched, linked by record and turn, and
     # one record's text paged in the inspector; a link in the session header.

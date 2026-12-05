@@ -52,6 +52,12 @@ func RecordLink(sid session.ID, r Record) string {
 	return Path(sid) + "?record=" + url.QueryEscape(r.ID) + "#" + r.Anchor()
 }
 
+// MessageLink is the page opened at the agent messages that event seq (an
+// inbox splice) brought into sid's conversation.
+func MessageLink(sid session.ID, seq event.Seq) string {
+	return RecordLink(sid, Record{ID: KindUser + ":" + strconv.FormatInt(int64(seq), 10), Seq: seq})
+}
+
 func inspectPath(sid session.ID, id string) string {
 	return Path(sid) + "/records/" + url.PathEscape(id)
 }
@@ -76,6 +82,9 @@ type chunk struct {
 	Search, More bool
 	SearchMore   string
 	Empty        bool
+	// Cut is a window holding part of a step longer than Bound events.
+	Cut   bool
+	Bound int
 }
 
 type pageData struct {
@@ -128,6 +137,7 @@ const rowTpl = `{{define "work/trajectory/row"}}<li class="traj-rec" id="{{.Anch
 const chunkTpl = `{{define "work/trajectory/chunk"}}` +
 	`{{if .Earlier}}<a class="traj-earlier" href="{{.Earlier}}" hx-get="{{.Earlier}}" hx-target="this" hx-swap="outerHTML">{{t "work.trajectory.earlier"}}</a>{{end}}` +
 	`{{if .Search}}<p class="traj-hits" role="status">{{t "work.trajectory.hits" .Hits}}</p>{{end}}` +
+	`{{if .Cut}}<p class="traj-cut" role="note">{{t "work.trajectory.cut" .Bound}}</p>{{end}}` +
 	`{{if .Rows}}<ol class="traj-list">{{range .Rows}}{{template "work/trajectory/row" .}}{{end}}</ol>{{else if .Empty}}<p class="traj-empty">{{t "work.trajectory.empty"}}</p>{{end}}` +
 	`{{if .More}}<a class="traj-search-more" href="{{.SearchMore}}" hx-get="{{.SearchMore}}" hx-target="this" hx-swap="outerHTML">{{t "work.trajectory.search-more"}}</a>{{end}}` +
 	`{{if .Newer}}<div id="traj-more" class="traj-more" hx-get="{{.Newer}}" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop"` +
@@ -173,7 +183,7 @@ func rows(sid session.ID, recs []Record, focus string) []row {
 }
 
 func (w Window) chunk(sid session.ID, focus string, earlier, newer bool) chunk {
-	c := chunk{Rows: rows(sid, w.Records, focus), Empty: earlier && newer && len(w.Records) == 0}
+	c := chunk{Rows: rows(sid, w.Records, focus), Empty: earlier && newer && len(w.Records) == 0, Cut: w.Cut, Bound: MaxStepEvents}
 	if earlier && w.Earlier {
 		c.Earlier = Path(sid) + "/rows?before=" + strconv.FormatInt(int64(w.From), 10)
 	}

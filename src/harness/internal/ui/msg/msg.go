@@ -469,6 +469,7 @@ const (
 	WorkTrajQuery          Key = "work.trajectory.query"
 	WorkTrajSearch         Key = "work.trajectory.search"
 	WorkTrajHits           Key = "work.trajectory.hits"
+	WorkTrajCut            Key = "work.trajectory.cut"
 	WorkTrajSearchMore     Key = "work.trajectory.search-more"
 	WorkTrajEmpty          Key = "work.trajectory.empty"
 	WorkTrajRange          Key = "work.trajectory.range"
@@ -503,6 +504,51 @@ const (
 	WorkBoardNoMessages  Key = "work.board.no-messages"
 	WorkBoardOpen        Key = "work.board.open"
 	WorkBoardOlder       Key = "work.board.older"
+)
+
+// The schedules page and editor (DH-D-UIWORK-9).
+const (
+	WorkSchedTitle         Key = "work.schedules.title"
+	WorkSchedNew           Key = "work.schedules.new"
+	WorkSchedFilter        Key = "work.schedules.filter"
+	WorkSchedAll           Key = "work.schedules.all"
+	WorkSchedActive        Key = "work.schedules.status.active"
+	WorkSchedPaused        Key = "work.schedules.status.paused"
+	WorkSchedEnded         Key = "work.schedules.status.ended"
+	WorkSchedInvalidStatus Key = "work.schedules.status.invalid"
+	WorkSchedSearch        Key = "work.schedules.search"
+	WorkSchedEmpty         Key = "work.schedules.empty"
+	WorkSchedUnavailable   Key = "work.schedules.unavailable"
+	WorkSchedNext          Key = "work.schedules.next"
+	WorkSchedByModel       Key = "work.schedules.by-model"
+	WorkSchedPause         Key = "work.schedules.op.pause"
+	WorkSchedResume        Key = "work.schedules.op.resume"
+	WorkSchedDelete        Key = "work.schedules.delete"
+	WorkSchedDeleted       Key = "work.schedules.deleted"
+	WorkSchedFieldTitle    Key = "work.schedules.field.title"
+	WorkSchedFieldPrompt   Key = "work.schedules.field.prompt"
+	WorkSchedFieldKind     Key = "work.schedules.field.kind"
+	WorkSchedFieldMinutes  Key = "work.schedules.field.minutes"
+	WorkSchedFieldAt       Key = "work.schedules.field.at"
+	WorkSchedFieldClock    Key = "work.schedules.field.clock"
+	WorkSchedFieldDays     Key = "work.schedules.field.days"
+	WorkSchedFieldZone     Key = "work.schedules.field.zone"
+	WorkSchedFieldExpr     Key = "work.schedules.field.expr"
+	WorkSchedFieldTarget   Key = "work.schedules.field.target"
+	WorkSchedFieldSession  Key = "work.schedules.field.session"
+	WorkSchedKindAfter     Key = "work.schedules.kind.after"
+	WorkSchedKindEvery     Key = "work.schedules.kind.every"
+	WorkSchedKindAt        Key = "work.schedules.kind.at"
+	WorkSchedKindDaily     Key = "work.schedules.kind.daily"
+	WorkSchedKindWeekly    Key = "work.schedules.kind.weekly"
+	WorkSchedKindCron      Key = "work.schedules.kind.cron"
+	WorkSchedKindRRule     Key = "work.schedules.kind.rrule"
+	WorkSchedTargetSession Key = "work.schedules.target.session"
+	WorkSchedTargetNewOnce Key = "work.schedules.target.new_once"
+	WorkSchedTargetNew     Key = "work.schedules.target.new"
+	WorkSchedSave          Key = "work.schedules.save"
+	WorkSchedConflict      Key = "work.schedules.conflict"
+	WorkSchedInvalid       Key = "work.schedules.invalid"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -794,9 +840,10 @@ var keys = []Key{
 	WorkTrajTitle, WorkTrajKindUser, WorkTrajKindAssistant, WorkTrajKindTool, WorkTrajKindSystem, WorkTrajKindContext,
 	WorkTrajKindCompaction, WorkTrajKind, WorkTrajKindAll, WorkTrajRunning, WorkTrajDone, WorkTrajFailed, WorkTrajInterrupted,
 	WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
-	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
+	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajCut, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
 	WorkTrajPageLater,
 	WorkBoardTitle, WorkBoardTurnOn, WorkBoardTurnOff, WorkBoardConfirm, WorkBoardSubject, WorkBoardDescription, WorkBoardCreate, WorkBoardEmpty, WorkBoardPending, WorkBoardInProgress, WorkBoardCompleted, WorkBoardBlocked, WorkBoardUnowned, WorkBoardAdvisory, WorkBoardComplete, WorkBoardRelease, WorkBoardReopen, WorkBoardDelete, WorkBoardReassign, WorkBoardTimeline, WorkBoardUnread, WorkBoardPartial, WorkBoardNoMessages, WorkBoardOpen, WorkBoardOlder,
+	WorkSchedTitle, WorkSchedNew, WorkSchedFilter, WorkSchedAll, WorkSchedActive, WorkSchedPaused, WorkSchedEnded, WorkSchedInvalidStatus, WorkSchedSearch, WorkSchedEmpty, WorkSchedUnavailable, WorkSchedNext, WorkSchedByModel, WorkSchedPause, WorkSchedResume, WorkSchedDelete, WorkSchedDeleted, WorkSchedFieldTitle, WorkSchedFieldPrompt, WorkSchedFieldKind, WorkSchedFieldMinutes, WorkSchedFieldAt, WorkSchedFieldClock, WorkSchedFieldDays, WorkSchedFieldZone, WorkSchedFieldExpr, WorkSchedFieldTarget, WorkSchedFieldSession, WorkSchedKindAfter, WorkSchedKindEvery, WorkSchedKindAt, WorkSchedKindDaily, WorkSchedKindWeekly, WorkSchedKindCron, WorkSchedKindRRule, WorkSchedTargetSession, WorkSchedTargetNewOnce, WorkSchedTargetNew, WorkSchedSave, WorkSchedConflict, WorkSchedInvalid,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,

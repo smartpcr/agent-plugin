@@ -494,6 +494,10 @@
     "name": "ui.team"
   },
   {
+    "id": "ui.schedule",
+    "name": "ui.schedule"
+  },
+  {
     "id": "ui.trajectory",
     "name": "ui.trajectory"
   },

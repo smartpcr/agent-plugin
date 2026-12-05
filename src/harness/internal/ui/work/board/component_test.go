@@ -2,6 +2,7 @@ package board_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,9 +21,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
 )
 
 const origin = "http://dsh.test"
@@ -48,9 +51,13 @@ func (resolver) Resolve(_ context.Context, _ access.From, v string) ([]access.Re
 type tree struct {
 	subagent.Runtime
 	ghost bool
+	err   error
 }
 
 func (t tree) Tree(context.Context, session.ID) ([]subagent.Member, error) {
+	if t.err != nil {
+		return nil, t.err
+	}
 	ms := []subagent.Member{{Session: "lead", Name: "Lead"}, {Session: "rev", Name: "Reviewer", Creator: "lead", Depth: 1}}
 	if t.ghost {
 		ms = append(ms, subagent.Member{Session: "ghost", Name: "Ghost", Creator: "lead", Depth: 1})
@@ -70,7 +77,8 @@ func mount(t *testing.T, rt tree) *app {
 	c := cordis.New()
 	c.Loggers().ClearExporters()
 	t.Cleanup(c.Dispose)
-	sess := session.NewService(c, memstore.New(), session.Config{})
+	st := memstore.New()
+	sess := session.NewService(c, st, session.Config{})
 	a := &app{held: map[session.ID]session.Session{}, who: access.OwnerPrincipal()}
 	for _, id := range []session.ID{"lead", "rev"} {
 		h, err := sess.Create(t.Context(), nil, session.CreateOptions{Header: session.Header{ID: string(id)}})
@@ -93,7 +101,9 @@ func mount(t *testing.T, rt tree) *app {
 	reg.Loggers().ClearExporters()
 	t.Cleanup(reg.Dispose)
 	root := reg.Root()
-	if _, err := a.routes.Handle(root, board.Routes(a.deps, t.Logf)...); err != nil {
+	q := query.New(st)
+	traj := trajectory.Routes(trajectory.Reader{Query: func() (*query.Service, bool) { return q, true }, Mask: a.deps.Mask}, t.Logf)
+	if _, err := a.routes.Handle(root, append(board.Routes(a.deps, t.Logf), traj...)...); err != nil {
 		t.Fatal(err)
 	}
 	return a
@@ -260,8 +270,15 @@ func TestTimelineReadsTheTreesMessages(t *testing.T) {
 	if thanks < 0 || good < 0 || thanks > good || strings.Contains(body, "please review") {
 		t.Errorf("the first page is not the two newest, newest first:\n%s", body)
 	}
-	if !strings.Contains(body, `href="/sessions/rev/trajectory?at=`) || !strings.Contains(body, `<span class="wt-from">Reviewer</span> → <span class="wt-to">Lead</span>`) {
-		t.Errorf("an entry lacks its link or its names:\n%s", body)
+	if !strings.Contains(body, `<span class="wt-from">Reviewer</span> → <span class="wt-to">Lead</span>`) {
+		t.Errorf("an entry lacks its names:\n%s", body)
+	}
+	link := regexp.MustCompile(`class="wt-link" href="(/sessions/lead/trajectory[^"#]*)#([^"]+)"`).FindStringSubmatch(body)
+	if link == nil {
+		t.Fatalf("the message to Lead has no link into Lead's trajectory:\n%s", body)
+	}
+	if opened := a.get(strings.ReplaceAll(link[1], "&amp;", "&")).Body.String(); !regexp.MustCompile(`(?s)id="` + link[2] + `"[^>]*aria-current="true".*?looks good`).MatchString(opened) {
+		t.Errorf("the link does not open the message in the recipient's trajectory:\n%s", opened)
 	}
 	m := regexp.MustCompile(`class="wt-older" href="([^"]+)"`).FindStringSubmatch(body)
 	if m == nil {
@@ -273,5 +290,65 @@ func TestTimelineReadsTheTreesMessages(t *testing.T) {
 	}
 	if rec := a.get("/sessions/rev/team/messages?before=nope"); rec.Code != http.StatusBadRequest {
 		t.Errorf("a bad cursor answered %d", rec.Code)
+	}
+}
+
+// TestTimelinePagesInsideOneSplice: a page that ends among the messages of
+// one splice leaves the rest to the next page, none lost or repeated.
+func TestTimelinePagesInsideOneSplice(t *testing.T) {
+	a := mount(t, tree{})
+	var in []agent.InboxMessage
+	for i := 1; i <= 3; i++ {
+		in = append(in, agent.InboxMessage{ID: fmt.Sprintf("m%d", i), Source: subagent.SourceAgentMessage, By: "lead", Text: fmt.Sprintf("note %d", i)})
+	}
+	d, err := agent.SplicedType.Draft(agent.Splice{List: agent.ListNextStep, Inserted: in})
+	if err == nil {
+		_, err = a.held["rev"].Append(t.Context(), d)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := board.TimelinePage
+	board.TimelinePage = 2
+	t.Cleanup(func() { board.TimelinePage = old })
+	seen := map[string]int{}
+	path := "/sessions/rev/team/messages"
+	for pages := 0; path != ""; pages++ {
+		if pages > 3 {
+			t.Fatal("paging does not end")
+		}
+		body := a.get(path).Body.String()
+		for _, m := range regexp.MustCompile(`note \d`).FindAllString(body, -1) {
+			seen[m]++
+		}
+		path = ""
+		if m := regexp.MustCompile(`class="wt-older" href="([^"]+)"`).FindStringSubmatch(body); m != nil {
+			path = strings.ReplaceAll(m[1], "&amp;", "&")
+		}
+	}
+	if len(seen) != 3 || seen["note 1"] != 1 || seen["note 2"] != 1 || seen["note 3"] != 1 {
+		t.Errorf("the splice's messages over the pages: %v", seen)
+	}
+}
+
+// TestUnreadableTreeFailsWithoutActing: when the runtime cannot read the
+// session's tree, the board, its actions and the timeline fail; nothing is
+// drawn or done on the session's own board in its place.
+func TestUnreadableTreeFailsWithoutActing(t *testing.T) {
+	a := mount(t, tree{err: errors.New("ledger gone")})
+	if _, err := a.deps.Load(t.Context(), "rev", "tok"); err == nil {
+		t.Error("the section loads a board for a tree it cannot read")
+	}
+	if rec := a.send(http.MethodPut, "/sessions/rev/team-mode", url.Values{"on": {"true"}}); rec.Code != http.StatusInternalServerError {
+		t.Errorf("switching on an unreadable tree answered %d:\n%s", rec.Code, rec.Body)
+	}
+	if rec := a.get("/sessions/rev/team/messages"); rec.Code != http.StatusInternalServerError {
+		t.Errorf("the timeline of an unreadable tree answered %d", rec.Code)
+	}
+	for _, id := range []session.ID{"rev", "lead"} {
+		st, err := team.ReadBoard(t.Context(), a.held[id])
+		if err != nil || st.On {
+			t.Errorf("board of %s after the refused switch: %+v, %v", id, st, err)
+		}
 	}
 }

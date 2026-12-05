@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -203,6 +205,23 @@ func Fold(recs []store.Record, mask func(string) string) []Record {
 			if called && rec.Time >= r.Start {
 				r.Dur, r.HasDur = rec.Time-r.Start, true
 			}
+		case agent.SplicedType.Name():
+			// A message another agent of the tree sent arrives in the inbox
+			// before a step claims it: the record the timeline links to.
+			sp, err := agent.SplicedType.Decode(rec)
+			if err != nil {
+				continue
+			}
+			var from, body []string
+			for _, in := range sp.Inserted {
+				if in.Source == subagent.SourceAgentMessage {
+					from = append(from, in.By)
+					body = append(body, in.Text)
+				}
+			}
+			if len(body) > 0 {
+				add(rec, KindUser, strings.Join(slices.Compact(from), ", "), strings.Join(body, "\n\n"))
+			}
 		default:
 			switch {
 			case strings.HasPrefix(rec.Type, "compaction/"):
@@ -236,6 +255,9 @@ func compact(p string) string {
 // records and Next is its first event, so the next read folds that step again
 // whole and a call drawn running is replaced by itself settled, never joined
 // by its result as a record of its own. Open is len(Records) otherwise.
+//
+// Cut is set when the window holds part of a step longer than MaxStepEvents:
+// its calls and results may then be read apart, and the page says so.
 type Window struct {
 	Records []Record
 	Open    int
@@ -244,6 +266,7 @@ type Window struct {
 	Earlier bool
 	More    bool
 	Turns   int
+	Cut     bool
 }
 
 // Closed are the window's records of steps that will not change.
@@ -262,8 +285,8 @@ func boundary(rec store.Record) bool {
 const PageRecords = 200
 
 // MaxStepEvents bounds how far past its limit a window reads to keep one step
-// whole; only a step longer than this is cut.
-const MaxStepEvents = 20 * query.MaxWindow
+// whole; a step longer than this is cut, and its windows are marked Cut.
+var MaxStepEvents = 20 * query.MaxWindow
 
 // ErrUnavailable is the error while no session store is composed.
 var ErrUnavailable = errors.New("trajectory: the session store is not running")
@@ -332,8 +355,12 @@ func (r Reader) span(ctx context.Context, sid session.ID, from, to event.Seq) ([
 // bounded part at a time; false past MaxStepEvents. The log's start opens one.
 func (r Reader) stepStart(ctx context.Context, sid session.ID, at event.Seq) (event.Seq, bool, error) {
 	end := at + 1
-	for end > 0 && int64(at+1-end) < MaxStepEvents {
-		from := event.Seq(max(0, int64(end)-query.MaxWindow))
+	for end > 0 {
+		left := MaxStepEvents - int(at+1-end)
+		if left <= 0 {
+			break
+		}
+		from := event.Seq(max(0, int64(end)-int64(min(query.MaxWindow, left))))
 		evs, _, err := r.span(ctx, sid, from, end)
 		if err != nil {
 			return 0, false, err
@@ -362,6 +389,7 @@ func (r Reader) Before(ctx context.Context, sid session.ID, end event.Seq) (Wind
 	if err != nil {
 		return Window{}, err
 	}
+	cut := false
 	if from > 0 {
 		if i := slices.IndexFunc(evs, boundary); i >= 0 {
 			evs = evs[i:]
@@ -371,9 +399,13 @@ func (r Reader) Before(ctx context.Context, sid session.ID, end event.Seq) (Wind
 			if evs, o, err = r.span(ctx, sid, s, end); err != nil {
 				return Window{}, err
 			}
+		} else {
+			cut = true
 		}
 	}
-	return r.window(evs, from, end, o), nil
+	w := r.window(evs, from, end, o)
+	w.Cut = cut
+	return w, nil
 }
 
 // After is the window from event start, which ends before a step opens unless
@@ -384,6 +416,7 @@ func (r Reader) After(ctx context.Context, sid session.ID, start event.Seq) (Win
 		return Window{}, err
 	}
 	evs, next := o.Events, o.Next
+	bounded := false
 	if o.More {
 		cut := -1
 		for i := len(evs) - 1; i > 0; i-- {
@@ -396,7 +429,7 @@ func (r Reader) After(ctx context.Context, sid session.ID, start event.Seq) (Win
 			evs, next = evs[:cut], evs[cut].Seq
 		}
 		for cut < 0 && o.More && len(evs) < MaxStepEvents {
-			if o, err = r.observe(ctx, sid, next, query.MaxWindow); err != nil {
+			if o, err = r.observe(ctx, sid, next, min(query.MaxWindow, MaxStepEvents-len(evs))); err != nil {
 				return Window{}, err
 			}
 			if i := slices.IndexFunc(o.Events, boundary); i >= 0 {
@@ -405,8 +438,14 @@ func (r Reader) After(ctx context.Context, sid session.ID, start event.Seq) (Win
 			}
 			evs, next = append(evs, o.Events...), o.Next
 		}
+		bounded = cut < 0 && o.More
 	}
-	return r.window(evs, start, next, o), nil
+	w := r.window(evs, start, next, o)
+	// The window holds part of a step when it stops in one that runs past the
+	// bound, or starts inside one (the rest of a cut step); before any turn
+	// the log's events open none.
+	w.Cut = bounded || start > 0 && len(evs) > 0 && !boundary(evs[0]) && w.Turns > 0
+	return w, nil
 }
 
 // At is the window that holds event seq, read from the step that opens it:
@@ -419,7 +458,9 @@ func (r Reader) At(ctx context.Context, sid session.ID, seq event.Seq) (Window, 
 	if !ok {
 		from = event.Seq(max(0, int64(seq)-int64(r.limit())/2))
 	}
-	return r.After(ctx, sid, from)
+	w, err := r.After(ctx, sid, from)
+	w.Cut = w.Cut || !ok
+	return w, err
 }
 
 func (r Reader) window(evs []store.Record, from, next event.Seq, o query.Observation) Window {
@@ -516,17 +557,19 @@ func (r Reader) Search(ctx context.Context, sid session.ID, end event.Seq, q, ki
 	return Found{}, err
 }
 
-// Find is record id, folded from its first event on, or false.
+// Find is record id, folded as the window that holds it folds it: the whole
+// step, read across query windows, so the inspector and the list agree on
+// every record a step's length lets them read whole; or false.
 func (r Reader) Find(ctx context.Context, sid session.ID, id string) (Record, bool, error) {
 	seq, ok := SeqOf(id)
 	if !ok {
 		return Record{}, false, nil
 	}
-	o, err := r.observe(ctx, sid, seq, query.MaxWindow)
+	w, err := r.At(ctx, sid, seq)
 	if err != nil {
 		return Record{}, false, err
 	}
-	for _, rec := range Fold(o.Events, r.Mask) {
+	for _, rec := range w.Records {
 		if rec.ID == id {
 			return rec, true, nil
 		}

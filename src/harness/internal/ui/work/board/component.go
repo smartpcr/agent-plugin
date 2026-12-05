@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -53,16 +54,23 @@ type Deps struct {
 	Mask func(string) string
 }
 
-// members is sid's tree, the root first; the session alone without a runtime.
-func (d Deps) members(ctx context.Context, sid session.ID) []subagent.Member {
+// members is sid's tree, the root first. The session stands alone only when no
+// subagent runtime is composed; a runtime that cannot read the tree is an
+// error, never a different root to draw or act on.
+func (d Deps) members(ctx context.Context, sid session.ID) ([]subagent.Member, error) {
 	if d.Tree != nil {
 		if rt, ok := d.Tree(); ok && rt != nil {
-			if ms, err := rt.Tree(ctx, sid); err == nil && len(ms) > 0 {
-				return ms
+			ms, err := rt.Tree(ctx, sid)
+			if err != nil {
+				return nil, fmt.Errorf("reading the tree of %q: %w", sid, err)
 			}
+			if len(ms) == 0 {
+				return nil, fmt.Errorf("the tree of %q is empty", sid)
+			}
+			return ms, nil
 		}
 	}
-	return []subagent.Member{{Session: sid}}
+	return []subagent.Member{{Session: sid}}, nil
 }
 
 // read calls fn with id's log, held or opened for reading.
@@ -96,7 +104,10 @@ type Section struct {
 
 // Load is the section of sid's tree.
 func (d Deps) Load(ctx context.Context, sid session.ID, token string) (Section, error) {
-	ms := d.members(ctx, sid)
+	ms, err := d.members(ctx, sid)
+	if err != nil {
+		return Section{}, err
+	}
 	root := ms[0].Session
 	var st team.State
 	if err := d.read(ctx, root, func(r session.ReadSession) (err error) { st, err = team.ReadBoard(ctx, r); return }); err != nil {
@@ -131,22 +142,26 @@ func ops(c Card) []team.Op {
 }
 
 // Entry is one agent-to-agent message: when it reached To's inbox, who sent
-// it, its text and the trajectory link to it.
+// it, its text and the link to it in To's trajectory.
 type Entry struct {
 	At       time.Time
 	Seq      event.Seq
 	From, To string
 	Text     string
 	Link     string
-	// recipient is To's session, the cursor's last tie-break.
+	// recipient is To's session and index the message's place in its splice:
+	// the cursor's tie-breaks, so a page may end inside one splice.
 	recipient session.ID
+	index     int
 }
 
 func (e Entry) cursor() string {
-	return strconv.FormatInt(e.At.UnixMilli(), 10) + "." + strconv.FormatInt(int64(e.Seq), 10) + "." + string(e.recipient)
+	return strconv.FormatInt(e.At.UnixMilli(), 10) + "." + strconv.FormatInt(int64(e.Seq), 10) + "." +
+		strconv.Itoa(e.index) + "." + string(e.recipient)
 }
 
-// after reports whether e sorts newer than o (time, then seq, then recipient).
+// after reports whether e sorts newer than o: time, then seq, then recipient,
+// then the later place in one splice.
 func (e Entry) after(o Entry) bool {
 	if c := e.At.Compare(o.At); c != 0 {
 		return c > 0
@@ -154,7 +169,10 @@ func (e Entry) after(o Entry) bool {
 	if e.Seq != o.Seq {
 		return e.Seq > o.Seq
 	}
-	return e.recipient > o.recipient
+	if e.recipient != o.recipient {
+		return e.recipient > o.recipient
+	}
+	return e.index > o.index
 }
 
 // Timeline is one page of the tree's messages, newest first: Unread names a
@@ -171,27 +189,32 @@ type Timeline struct {
 }
 
 func parseCursor(c string) (Entry, bool) {
-	p := strings.SplitN(c, ".", 3)
-	if len(p) != 3 {
+	p := strings.SplitN(c, ".", 4)
+	if len(p) != 4 {
 		return Entry{}, false
 	}
 	ms, err1 := strconv.ParseInt(p[0], 10, 64)
 	seq, err2 := strconv.ParseInt(p[1], 10, 64)
-	if err1 != nil || err2 != nil {
+	i, err3 := strconv.Atoi(p[2])
+	if err1 != nil || err2 != nil || err3 != nil || i < 0 {
 		return Entry{}, false
 	}
-	return Entry{At: time.UnixMilli(ms), Seq: event.Seq(seq), recipient: session.ID(p[2])}, true
+	return Entry{At: time.UnixMilli(ms), Seq: event.Seq(seq), index: i, recipient: session.ID(p[3])}, true
 }
 
 // Messages is the page of sid's tree's messages older than before (all when
-// nil), read from the last ScanEvents events of each member's log.
-func (d Deps) Messages(ctx context.Context, sid session.ID, before *Entry) Timeline {
+// nil), read from the last ScanEvents events of each member's log; an error
+// when the tree cannot be read.
+func (d Deps) Messages(ctx context.Context, sid session.ID, before *Entry) (Timeline, error) {
 	tl := Timeline{Session: sid, Messages: Section{Session: sid}.Messages()}
 	mask := d.Mask
 	if mask == nil {
 		mask = func(s string) string { return s }
 	}
-	ms := d.members(ctx, sid)
+	ms, err := d.members(ctx, sid)
+	if err != nil {
+		return Timeline{}, err
+	}
 	name := func(id string) string {
 		if i := slices.IndexFunc(ms, func(m subagent.Member) bool { return string(m.Session) == id }); i >= 0 && ms[i].Name != "" {
 			return ms[i].Name
@@ -218,13 +241,14 @@ func (d Deps) Messages(ctx context.Context, sid session.ID, before *Entry) Timel
 					if err != nil {
 						continue
 					}
-					for _, in := range sp.Inserted {
+					link := trajectory.MessageLink(m.Session, ev.Seq())
+					for i, in := range sp.Inserted {
 						if in.Source != subagent.SourceAgentMessage {
 							continue
 						}
 						text := strings.TrimPrefix(in.Text, "Message from agent "+in.By+":\n")
 						all = append(all, Entry{At: time.UnixMilli(ev.Time()), Seq: ev.Seq(), From: name(in.By), To: name(string(m.Session)),
-							recipient: m.Session, Text: mask(text), Link: trajectory.Path(m.Session) + "?at=" + strconv.FormatInt(int64(ev.Seq()), 10)})
+							recipient: m.Session, index: i, Text: mask(text), Link: link})
 					}
 				}
 				at = int64(evs[len(evs)-1].Seq()) + 1
@@ -252,7 +276,7 @@ func (d Deps) Messages(ctx context.Context, sid session.ID, before *Entry) Timel
 		tl.Next = all[len(all)-1].cursor()
 	}
 	tl.Entries, tl.Empty = all, len(all) == 0
-	return tl
+	return tl, nil
 }
 
 const section = `{{define "work/board/section"}}<section class="sp-section work-board" id="{{.DOMID}}" aria-label="{{t "work.board.title"}}"` +
@@ -381,8 +405,11 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 		if r.b == nil {
 			return &web.Problem{Status: http.StatusServiceUnavailable, Detail: "the team board is not running", RetryAfter: 1}
 		}
-		root := d.members(rq.Context(), r.sid)[0].Session
-		if err := fn(r, root); err != nil {
+		ms, err := d.members(rq.Context(), r.sid)
+		if err != nil {
+			return fail(rq, log, err)
+		}
+		if err := fn(r, ms[0].Session); err != nil {
 			var te *team.Error
 			if errors.As(err, &te) && (te.Code == team.CodeStale || te.Code == team.CodeConfirm) {
 				p := &web.Problem{Status: http.StatusConflict, Reason: string(te.Code), Detail: te.Msg}
@@ -448,7 +475,11 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 					}
 					before = &e
 				}
-				return web.View(timelineView, d.Messages(rq.Context(), r.sid, before))
+				tl, err := d.Messages(rq.Context(), r.sid, before)
+				if err != nil {
+					return fail(rq, log, err)
+				}
+				return web.View(timelineView, tl)
 			}},
 	}
 }
@@ -467,6 +498,10 @@ func fail(rq *web.Request, log func(string, ...any), err error) web.Response {
 		case team.CodeUnavailable, team.CodeNotReady:
 			return &web.Problem{Status: http.StatusServiceUnavailable, Reason: string(te.Code), Detail: te.Msg, RetryAfter: 1}
 		}
+	}
+	var se *subagent.Error
+	if errors.As(err, &se) && (se.Code == subagent.CodeLedger || se.Code == subagent.CodeBoundary) {
+		return &web.Problem{Status: http.StatusServiceUnavailable, Reason: string(se.Code), Detail: "the session's tree cannot be read", RetryAfter: 1}
 	}
 	if log != nil {
 		log("ui/work/board: route %q (request %s): %v", rq.Route(), rq.RequestID(), err)

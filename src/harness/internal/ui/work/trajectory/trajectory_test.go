@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -456,5 +458,130 @@ func TestInspectorPagesToTheEnd(t *testing.T) {
 	}
 	if got.String() != rec.Text {
 		t.Errorf("pages joined: %q, want %q", got.String(), rec.Text)
+	}
+}
+
+// longStep is session s1 of one turn whose one step calls c1 and n other
+// tools, reads their results, then c1's.
+func longStep(t *testing.T, n int) *query.Service {
+	t.Helper()
+	q, put := open(t)
+	msg := must[vocab.Message](t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
+	uses := []vocab.Block{vocab.ToolUseBlock("c1", "shell", []byte(`{}`))}
+	for i := range n {
+		uses = append(uses, vocab.ToolUseBlock(fmt.Sprintf("f%d", i), "read", []byte(`{}`)))
+	}
+	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleAssistant, uses...))}))
+	put(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "shell", Arguments: `{}`}))
+	for i := range n {
+		put(event.ToolCall.Draft(event.ToolCallPayload{CallID: fmt.Sprintf("f%d", i), Name: "read", Arguments: `{}`}))
+	}
+	for i := range n {
+		put(result(t, fmt.Sprintf("f%d", i), "read", false))
+	}
+	put(result(t, "c1", "built at last", false))
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}))
+	return q
+}
+
+// TestInspectorReadsTheStepTheListReads: a result more than one query window
+// after its call is settled the same in the list and in the inspector
+// (record lookup reads the whole step, not one window from the call).
+func TestInspectorReadsTheStepTheListReads(t *testing.T) {
+	r, ctx := reader(longStep(t, query.MaxWindow/2+20), 0), t.Context()
+	w, err := r.Tail(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed trajectory.Record
+	for _, rec := range w.Records {
+		if rec.Call == "c1" {
+			listed = rec
+		}
+	}
+	if listed.State != trajectory.StateDone || !strings.Contains(listed.Text, "built at last") || w.Cut {
+		t.Fatalf("the list does not read c1 settled: %+v (cut %v)", listed, w.Cut)
+	}
+	found, ok, err := r.Find(ctx, "s1", listed.ID)
+	if err != nil || !ok || found.State != listed.State || found.Text != listed.Text || found.Last != listed.Last {
+		t.Fatalf("the inspector reads %+v (%v, %v), the list %+v", found, ok, err, listed)
+	}
+	code, body := serve(t, r)(trajectory.Path("s1") + "/records/" + url.PathEscape(listed.ID))
+	if code != http.StatusOK || !strings.Contains(body, "built at last") {
+		t.Errorf("the inspector route answered %d:\n%s", code, body)
+	}
+}
+
+// TestOverlongStepSaysItIsCut: a step longer than MaxStepEvents is shown in
+// parts each marked cut, on the page as a note; whole steps are never marked.
+func TestOverlongStepSaysItIsCut(t *testing.T) {
+	defer func(n int) { trajectory.MaxStepEvents = n }(trajectory.MaxStepEvents)
+	trajectory.MaxStepEvents = 6
+	r, ctx := reader(longStep(t, 12), 4), t.Context()
+	cut := 0
+	w, err := r.Tail(ctx, "s1")
+	for pages := 0; err == nil; pages++ {
+		if pages > 20 {
+			t.Fatal("paging back does not end")
+		}
+		if w.Cut {
+			cut++
+		}
+		if !w.Earlier {
+			break
+		}
+		w, err = r.Before(ctx, "s1", w.From)
+	}
+	if err != nil || cut == 0 {
+		t.Fatalf("no window of the overlong step is marked cut (%v)", err)
+	}
+	if w, err := r.At(ctx, "s1", 9); err != nil || !w.Cut {
+		t.Errorf("the window at an event deep in the step: cut %v, %v", w.Cut, err)
+	}
+	if code, body := serve(t, r)(trajectory.Path("s1")); code != http.StatusOK || !strings.Contains(body, `class="traj-cut"`) || !strings.Contains(body, "longer than 6 events") {
+		t.Errorf("the page does not say the step is cut (%d):\n%s", code, body)
+	}
+
+	whole := reader(steps(t, 6), 9)
+	w, err = whole.Tail(ctx, "s1")
+	for pages := 0; err == nil; pages++ {
+		if pages > 20 {
+			t.Fatal("paging back does not end")
+		}
+		if w.Cut {
+			t.Errorf("a window of whole steps is marked cut: %+v", w)
+		}
+		if !w.Earlier {
+			break
+		}
+		w, err = whole.Before(ctx, "s1", w.From)
+	}
+}
+
+// TestAgentMessageIsARecord: a message another agent sent, spliced into the
+// inbox, is an input record from its sender at the link the team timeline
+// gives it.
+func TestAgentMessageIsARecord(t *testing.T) {
+	q, put := open(t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(agent.SplicedType.Draft(agent.Splice{List: agent.ListNextStep, Inserted: []agent.InboxMessage{
+		{ID: "m1", Source: subagent.SourceAgentMessage, By: "lead", Text: "Message from agent lead:\nplease review, token hunter2"},
+		{ID: "u1", Source: "user", Text: "not an agent"}}}))
+	r := reader(q, 0)
+	w, err := r.Tail(t.Context(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.Records) != 1 || w.Records[0].Kind != trajectory.KindUser || w.Records[0].Title != "lead" ||
+		!strings.Contains(w.Records[0].Text, "please review, token ********") || strings.Contains(w.Records[0].Text, "not an agent") {
+		t.Fatalf("the spliced agent message is not one masked record from lead: %+v", w.Records)
+	}
+	link := trajectory.MessageLink("s1", w.Records[0].Seq)
+	code, body := serve(t, r)(strings.SplitN(link, "#", 2)[0])
+	if code != http.StatusOK || !strings.Contains(body, `id="`+w.Records[0].Anchor()+`"`) || !strings.Contains(body, `aria-current="true"`) ||
+		!strings.Contains(body, "please review") {
+		t.Errorf("the message link does not open the message (%d):\n%s", code, body)
 	}
 }
