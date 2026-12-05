@@ -320,8 +320,10 @@ func Explain(l home.Layout, f Found, now time.Time) Notice {
 	}
 	n := Notice{Origin: r.Origin, PID: r.PID}
 	n.Report, _ = diag.UncleanReport(l.Reports(), u, now)
-	diag.NoteExplained(n.Report)
+	// Only a written report is noted, so a later dead host without one does not
+	// hide the report an earlier one of this launch named (DH-D-WEBAPP-5).
 	if n.Report != "" {
+		diag.NoteExplained(n.Report)
 		retire(f)
 	}
 	return n
