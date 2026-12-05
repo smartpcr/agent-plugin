@@ -121,7 +121,7 @@ func S32Ready(rec *Record) []string {
 			add("%s: %s is required on %s, not %q", name, id, s32OS(row), r.Get("os"))
 			continue
 		}
-		out = append(out, s32RowBlockers(name, row, r)...)
+		out = append(out, closureRowBlockers(s32Stage, name, row, r)...)
 	}
 	for _, row := range acceptance.S32Rows {
 		if seen[key{row.ID, s32OS(row)}] == 0 {
@@ -134,21 +134,22 @@ func S32Ready(rec *Record) []string {
 	return out
 }
 
-// s32RowBlockers judges one required row: passed on a real run, never replay
-// (M4-C-20), with the credential kind its column allows, a run id and a commit.
-func s32RowBlockers(name string, row acceptance.AcceptanceRow, r Row) []string {
+// closureRowBlockers judges one required ClosureRecord row of stage (DH-S-32 or
+// DH-S-39): passed on a real run, never replay (M4-C-20), with the credential kind
+// its column allows, a run id and a commit.
+func closureRowBlockers(stage, name string, row acceptance.AcceptanceRow, r Row) []string {
 	result, run, cred := r.Get("result"), r.Get("run id"), acceptance.Credential(strings.ToLower(r.Get("credential")))
 	if !passedResult(result) {
 		why, _ := judge(result, r, false)
 		if why == "" {
 			why = fmt.Sprintf("result %q is not pass", result)
 		}
-		return []string{fmt.Sprintf("%s: %s; a required row that is not pass keeps %s open (M4-DOD-3)", name, why, s32Stage)}
+		return []string{fmt.Sprintf("%s: %s; a required row that is not pass keeps %s open (M4-DOD-3)", name, why, stage)}
 	}
 	var out []string
-	// Only a real-model row is held to a real run: the keyless DH-E-UICONV-5 row is
-	// indexed evidence: replay and runs a replayed turn by design (M4-C-20 forbids
-	// replay standing in for a real model, not a prescribed replay fixture).
+	// Only a real-model row is held to a real run: a keyless row (DH-E-UICONV-5 of
+	// DH-S-32, the no-model rows of DH-S-39) may run a replayed turn by design
+	// (M4-C-20 forbids replay standing in for a real model, not a prescribed fixture).
 	realModel := row.Credential != acceptance.CredentialNone
 	if realModel && (ReplayRunID(run) || cred == acceptance.CredentialNone) {
 		out = append(out, fmt.Sprintf("%s: replay pass rejected: run %q is an llm/replay run (credential %q); replay never passes a real-model row (M4-C-20)", name, run, r.Get("credential")))

@@ -116,6 +116,9 @@ environment's variables (`DSH_SSH_HOST_ALIAS` .. `DSH_CLEAN_VM`); no secret is r
 | 7.4 (39.16) | `DH-E-CONNECT-1`, `-5`, `-6`, `-7` authored (`src/harness/internal/testkit/scenarios/connect_scenario_test.go`; servers, pages, vendor key and TLS proxy are operator inputs) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.19) | `DH-E-SDK-3`, `DH-E-ACPSDK-1` authored (`src/harness/internal/testkit/scenarios/acp_sdk_scenario_test.go`; the E7 ACP client is an operator input, the test binary taps its stdio) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
 | 7.4 (39.20) | `DH-E-PYSDK-1`, `-2`, `-3` and the acceptance-wheel workflow authored (`src/harness/internal/testkit/scenarios/pysdk_wheel_scenario_test.go`: `gh release download` and SHA256SUMS check on the controller, scp to the lane's E7 clean VM, the SHA-256 re-checked there, user-style pip/uv install and every driver run there over ssh, each wheel's file name and SHA-256 appended to `DSH_SCENARIO_PYSDK_RECORD`) | | compiles under `-tags scenario`; indexed once under DH-S-39; not run (entry refused) |
+| 7.5a | ClosureRecord (this record) and its check `closure.S39Ready` (`tools/harness-gate/closure/dhs39close.go`) | | 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
+| 7.5b | Enabling-table rows from the DH-S-32 and DH-S-39 records; index stage status DH-S-33..DH-S-39 | | S39-proven rows `disabled (...: not run (entry refused))`; DH-S-33..DH-S-39 `open` |
+| 7.5c | Slice M4-SL-2 and the 39.20 reopen (`closure.S39Reopens`, M4-C-12) | | M4-SL-2 open (DH-S-39 not closed); reopen check tested |
 
 ### Stage 7.2 runners (steps 39.1..39.6)
 
@@ -371,6 +374,111 @@ the GOOS to `profile.recorded`.
 | DH-E-PYSDK-3 | Linux (WSL) | acceptance | required | E7; none | | not run (entry refused) | |
 | DH-E-PYSDK-3 | Windows | acceptance | required | E7; none | | not run (entry refused) | |
 
+## ClosureRecord
+
+Stage 7.5 (M4-DOD-3, M4-C-12). One row per `acceptance.S39Rows` row (the Linux half on the WSL lane, the
+Windows half on the Windows lane), plus one macOS row for each of the four macOS-only scenarios and for the
+macOS half of DH-E-MEDIA-2. `closure.S39Ready` reads this table: DH-S-39 is `closed` only when all 70 required
+rows read `pass` from a real run with its run id and commit; a failed, preflight-failed (`fail (preflight:
+<service>)`) or unrun row keeps it open, and a real-model row whose run id names an `llm/replay` run, or that
+records credential `none`, is rejected as a replay pass (M4-C-20). The macOS rows read only
+`not run (macos-return-stage)` and are excluded (D-2, M4-C-3). `closure.ReadStageStates` counts DH-S-39 closed
+for the entries of DH-S-46, DH-S-47 and DH-S-48 only when this table holds, whatever the status line says.
+
+**Reopening 39.20 (M4-C-12).** Once closed, the status line cites the closure commit (`Closure status: closed
+at <sha>`). Freshness is measured from the Commit cells of the 39.20 rows (DH-E-PYSDK-1..3 on each lane), not
+from the status line: `closure.ReadStageStates` lists every path changed by each commit after each of them
+(`closure.S39ChangedSince`, `git log --name-only <commit>..HEAD`, so a change a later commit reverts still
+counts); a change to the Python client or its generator (37.3, 37.4:
+`src/sdk/python/`, `protoschema/pygen*`, `protoschema/testdata/pysdk/`), the wheel tool (37.5:
+`internal/release/pywheel/`, `.github/workflows/dsh-acceptance-wheel.yml`) or the binary lookup (37.6:
+`dsh_sdk/runtime.py`, `dsh_sdk/launcher.py`) reopens step 39.20 (`closure.S39Reopens`), and DH-S-39 reads open
+with that step until DH-E-PYSDK-1..3 rerun on both lanes against a fresh acceptance wheel and their rows cite
+the later commit; moving the status line alone does not clear it. A change confined to the embedded Go binary,
+such as the 46.6 Windows signature, does not reopen it.
+
+No row has passed: every scored run is refused at gate `entry` (see "Entry confirmation"), so each of the 70
+required rows records `not run (entry refused)` and DH-S-39 stays **open**. No row is filled from a replay run
+(M4-C-20). The run ids are the Stage 7.3 attempts at `3285f66`; the other rows had no run.
+
+| Scenario | Step | OS | Credential | Run id | Commit | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| DH-E-UTIL-2 | 39.1 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-SANDBOX-2 | 39.2 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-SANDBOX-3 | 39.2 | macOS | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-HOST-11 | 39.2 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-HOST-11 | 39.2 | Windows | none | none | -- | not run (entry refused) |
+| DH-E-SANDBOX-5 | 39.3 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-SANDBOX-5 | 39.3 | Windows | claude-session | none | -- | not run (entry refused) |
+| DH-E-EXEC-8 | 39.3 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-EXEC-8 | 39.3 | Windows | none | none | -- | not run (entry refused) |
+| DH-E-HOST-7 | 39.4 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-HOST-8 | 39.4 | macOS | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-HOST-9 | 39.4 | Windows | claude-session | none | -- | not run (entry refused) |
+| DH-E-EXEC-2 | 39.5 | macOS | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-EXEC-3 | 39.5 | Windows | none | none | -- | not run (entry refused) |
+| DH-E-EXEC-7 | 39.5 | Windows | none | none | -- | not run (entry refused) |
+| DH-E-EXEC-4 | 39.6 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-EXEC-5 | 39.6 | macOS | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-EXEC-6 | 39.6 | Windows | none | none | -- | not run (entry refused) |
+| DH-E-TOOLS-2 | 39.7 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-TOOLS-2 | 39.7 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-TOOLS-3 | 39.7 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-TOOLS-3 | 39.7 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-TOOLS-4 | 39.7 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-TOOLS-4 | 39.7 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-CLI-3 | 39.7 | Linux (WSL) | claude-session | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-CLI-3 | 39.7 | Windows | claude-session | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-STORAGE-3 | 39.8 | Linux (WSL) | owner-runtime-key | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-STORAGE-3 | 39.8 | Windows | owner-runtime-key | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-JOBS-1 | 39.9 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-JOBS-1 | 39.9 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-PTC-2 | 39.10 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-PTC-2 | 39.10 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-PTC-3 | 39.10 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-PTC-3 | 39.10 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-PTC-4 | 39.10 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-PTC-4 | 39.10 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-UICONV-4 | 39.11 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-UICONV-4 | 39.11 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-SDK-2 | 39.12 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-SDK-2 | 39.12 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-BOOT-4 | 39.13 | Linux (WSL) | none | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-BOOT-4 | 39.13 | Windows | none | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-BUNDLE-5 | 39.14 | Linux (WSL) | owner-runtime-key | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-BUNDLE-5 | 39.14 | Windows | owner-runtime-key | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-UTIL-1 | 39.15 | Linux (WSL) | owner-runtime-key | `s39-73-wsl-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-UTIL-1 | 39.15 | Windows | owner-runtime-key | `s39-73-win-3285f66` | 3285f66 | not run (entry refused) |
+| DH-E-CONNECT-1 | 39.16 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-CONNECT-1 | 39.16 | Windows | claude-session | none | -- | not run (entry refused) |
+| DH-E-CONNECT-5 | 39.16 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-CONNECT-5 | 39.16 | Windows | claude-session | none | -- | not run (entry refused) |
+| DH-E-CONNECT-6 | 39.16 | Linux (WSL) | owner-runtime-key | none | -- | not run (entry refused) |
+| DH-E-CONNECT-6 | 39.16 | Windows | owner-runtime-key | none | -- | not run (entry refused) |
+| DH-E-CONNECT-7 | 39.16 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-CONNECT-7 | 39.16 | Windows | claude-session | none | -- | not run (entry refused) |
+| DH-E-EXT-1 | 39.17 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-EXT-1 | 39.17 | Windows | claude-session | none | -- | not run (entry refused) |
+| DH-E-EXT-2 | 39.17 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-EXT-2 | 39.17 | Windows | none | none | -- | not run (entry refused) |
+| DH-E-EXT-4 | 39.17 | Linux (WSL) | claude-session | none | -- | not run (entry refused) |
+| DH-E-EXT-4 | 39.17 | Windows | claude-session | none | -- | not run (entry refused) |
+| DH-E-MEDIA-1 | 39.18 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-MEDIA-2 | 39.18 | Windows | none | none | -- | not run (entry refused) |
+| DH-E-MEDIA-2 | 39.18 | macOS | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-MEDIA-3 | 39.18 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-MEDIA-3 | 39.18 | Windows | none | none | -- | not run (entry refused) |
+| DH-E-SDK-3 | 39.19 | Linux (WSL) | owner-runtime-key | none | -- | not run (entry refused) |
+| DH-E-SDK-3 | 39.19 | Windows | owner-runtime-key | none | -- | not run (entry refused) |
+| DH-E-ACPSDK-1 | 39.19 | Linux (WSL) | owner-runtime-key | none | -- | not run (entry refused) |
+| DH-E-ACPSDK-1 | 39.19 | Windows | owner-runtime-key | none | -- | not run (entry refused) |
+| DH-E-PYSDK-1 | 39.20 | Linux (WSL) | owner-runtime-key | none | -- | not run (entry refused) |
+| DH-E-PYSDK-1 | 39.20 | Windows | owner-runtime-key | none | -- | not run (entry refused) |
+| DH-E-PYSDK-2 | 39.20 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-PYSDK-2 | 39.20 | Windows | none | none | -- | not run (entry refused) |
+| DH-E-PYSDK-3 | 39.20 | Linux (WSL) | none | none | -- | not run (entry refused) |
+| DH-E-PYSDK-3 | 39.20 | Windows | none | none | -- | not run (entry refused) |
+
 ## Owner defaults (M4-C-10)
 
 | Default | Raised in | Text (impl.md sec. 9.1) | Confirmed | By | Commit |
@@ -434,6 +542,10 @@ See "Environment inventory (E1..E7)".
   `uv` on the VM. The embedded Python driver's install and drive path (stage, `--sums`, pip install, identity, `dsh
   --version`, `--sha`, flip) was dry-run in local mode against a locally built `win_amd64` wheel: identity verified,
   handshake build equal to the wheel's, the installed binary equal to the wheel's entry, a flipped byte refused.
+- Stage 7.5: `go test ./closure/` in `tools/harness-gate` (`GOWORK=off`): ok
+  (`TestDHS39ClosureNeedsEveryRequiredRow`, `TestDHS39PythonChangeReopens3920`, `TestS39ChangedSinceReadsGit`,
+  `TestDHS39ReopenNeedsFreshWheelRuns`, `TestS39ChangedSinceSeesRevertedChange`,
+  `TestDHS39CommittedClosureRecord`, `TestS39CommittedProfileRows`); `go vet ./closure/`: exit 0.
 
 ### Run identifiers
 Stage 7.3 attempts at `3285f66`: `s39-73-win-3285f66` (sha256 `1674c5506c90f0ad6543d5ce0bf7ed7c54aa3080c59f809372997e80169f011c`)
@@ -442,7 +554,8 @@ credential kind `none` (no scenario started). Neither is a scored run.
 
 ### Results
 No row has run. 70 Linux and Windows halves read `not run (entry refused)`; 5 macOS rows read
-`not run (macos-return-stage)`. DH-S-39 is open.
+`not run (macos-return-stage)`. DH-S-39 is open: its ClosureRecord has 0 of 70 required rows `pass`
+(`closure.S39Ready`), so slice M4-SL-2 is open and DH-S-46..DH-S-48 are refused at entry.
 
 ### Manual checks
 None yet.
