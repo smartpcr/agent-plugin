@@ -22,6 +22,12 @@
 // The Model providers section (DH-D-UISET-4) lists the keyed model routes,
 // adds one with only its key's secret reference in the settings, stores its key
 // through the secret store from a write-only input, and edits its models.
+//
+// The Plugins section (DH-D-UISET-6) lists the installed plugins and adds one
+// from a local directory after its inspection, with the ticked subset of the
+// capabilities it requests. The Connections section (DH-D-UISET-7) shows the
+// MCP servers and the web providers, each with why it is unusable; account
+// linking and connectors are held open (H-16, H-17) and have no control.
 package settings
 
 import (
@@ -35,6 +41,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
@@ -54,16 +62,19 @@ const (
 
 // The sections, in the order the page lists them.
 const (
-	General   = "general"
-	Sharing   = "sharing"
-	Providers = "providers"
-	Live      = "live"
+	General     = "general"
+	Sharing     = "sharing"
+	Providers   = "providers"
+	Plugins     = "plugins"
+	Connections = "connections"
+	Live        = "live"
 )
 
 // Sections are the section ids, in page order; the first is the default.
-var Sections = []string{General, Sharing, Providers, Live}
+var Sections = []string{General, Sharing, Providers, Plugins, Connections, Live}
 
-var sectionKeys = map[string]msg.Key{General: msg.SettingsGeneral, Sharing: msg.SettingsSharing, Providers: msg.SettingsProviders, Live: msg.SettingsLive}
+var sectionKeys = map[string]msg.Key{General: msg.SettingsGeneral, Sharing: msg.SettingsSharing, Providers: msg.SettingsProviders,
+	Plugins: msg.SettingsPlugins, Connections: msg.SettingsConnections, Live: msg.SettingsLive}
 
 // Href is the page's address showing section.
 func Href(section string) string { return RoutePath + "?section=" + section }
@@ -91,6 +102,13 @@ type Deps struct {
 	Sharing func() (*sharing.Gate, bool)
 	// Secrets is the secret store provider keys are written to (C136).
 	Secrets func() (*secret.Store, bool)
+	// Plugins opens the running tree's plugin manager (boot/plugins); the
+	// section closes it after each request.
+	Plugins func() (PluginManager, bool)
+	// MCP is the health of the configured MCP servers (connect/mcp.HealthKey).
+	MCP func() ([]mcp.ServerHealth, bool)
+	// Web is the web search and fetch service (connect/web.Key).
+	Web func() (connweb.Service, bool)
 }
 
 type navItem struct {
@@ -524,6 +542,10 @@ func sectionBody(ctx context.Context, rq ui.Req, d Deps, section string) (ui.Saf
 		return SharingCards(rq, d.gate(), d.describe())
 	case Providers:
 		return ProviderCards(ctx, rq, d)
+	case Plugins:
+		return PluginCards(ctx, rq, d)
+	case Connections:
+		return ConnectionCards(ctx, rq, d)
 	}
 	g := general{Keymap: d.Keymap}
 	if d.Form != nil {

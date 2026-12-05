@@ -145,6 +145,9 @@ type Info struct {
 	// SafeHosts are the process ids of the running --safe launches that have the
 	// entry off.
 	SafeHosts []int `json:"safeHosts,omitempty"`
+	// Record is a plugin entry's approved grant record as composed, running or
+	// not; it is left out of the JSON listing the model-facing tool answers.
+	Record *plugin.Entry `json:"-"`
 }
 
 // The Info.Off states: safe mode disables the plugins group for a --safe launch
@@ -334,6 +337,12 @@ func List(cfg Config, running []plugin.Descriptor, required []string) []Info {
 			info.Layer, _ = cfg.Owner(id)
 			if d, ok := byID[plugin.ID(e.ID)]; ok && e.Name == EntryName {
 				info.Plugin = &d
+			}
+			if e.Name == EntryName {
+				var rec plugin.Entry
+				if json.Unmarshal(e.Config, &rec) == nil {
+					info.Record = &rec
+				}
 			}
 			out = append(out, info)
 			walk(id+loader.Separator, e.Children)

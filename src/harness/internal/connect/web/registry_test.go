@@ -91,3 +91,23 @@ func TestSearchResultShape(t *testing.T) {
 		t.Errorf("unusable = %v", err)
 	}
 }
+
+// Providers lists every registered provider of a kind with its own
+// availability, even while the selection is ambiguous (DH-T-UISET-19's menus).
+func TestProvidersListEachWithItsReason(t *testing.T) {
+	ctx := context.Background()
+	r := web.New(web.Config{})
+	_, _ = r.RegisterSearch(fake{id: "a", usable: true})
+	_, _ = r.RegisterSearch(fake{id: "b"})
+	got := r.Providers(ctx, web.KindSearch, "")
+	if len(got) != 2 || got[0].Info.ID != "a" || !got[0].Availability.Usable || got[0].Availability.Provider != "a" ||
+		got[1].Info.ID != "b" || got[1].Availability.Usable || got[1].Availability.Reason != web.ReasonProviderUnavailable {
+		t.Errorf("search providers = %+v", got)
+	}
+	if a := r.Check(ctx, web.KindSearch, ""); a.Reason != web.ReasonProviderAmbiguous {
+		t.Errorf("selection = %+v, want ambiguous", a)
+	}
+	if got := r.Providers(ctx, web.KindFetch, ""); len(got) != 0 {
+		t.Errorf("fetch providers = %+v, want none", got)
+	}
+}

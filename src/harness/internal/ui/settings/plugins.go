@@ -1,0 +1,308 @@
+package settings
+
+import (
+	"context"
+	"fmt"
+	"html/template"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/loader"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
+)
+
+// The plugins section (DH-D-UISET-6, C135): every installed plugin with its
+// state, supplying layer and granted capabilities, and the way to add one from
+// a local directory. Adding is two steps: the inspection reads the directory
+// and runs nothing, listing every capability the manifest requests, all
+// unticked, with the digest of the bytes shown; the add then passes exactly the
+// ticked subset and that digest to plugins.Manager, which refuses a directory
+// whose bytes changed since. No route installs from a registry, reads an index
+// or updates a plugin (DH-T-UISET-17).
+
+// PluginsRegion is the element every plugin form replaces with its answer.
+const PluginsRegion = "settings-plugins"
+
+// The plugin routes (ui-settings-plugins.md §6.2).
+const (
+	PluginsPath       = "/plugins"
+	PluginInspectPath = PluginsPath + "/inspect"
+)
+
+// PluginManager is what the section needs of boot/plugins.Manager; the section
+// closes each one it opens.
+type PluginManager interface {
+	List(ctx context.Context) ([]plugins.Info, error)
+	Inspect(ctx context.Context, dir string) (manifest.Report, error)
+	Add(ctx context.Context, dir, digest string, grants []plugin.Capability, o plugins.AddOptions) (plugins.Result, error)
+	Close(ctx context.Context) error
+}
+
+type pluginRow struct {
+	ID, Name, Layer, Version, Status, Off string
+	Disabled, Protected, Running          bool
+	Granted                               []string
+}
+
+type capabilityRow struct {
+	// Key is the value its checkbox posts: the capability's name, and for
+	// credential.use the credential it names after a colon.
+	Key, Name, Reason, Detail string
+}
+
+type pluginReport struct {
+	Dir, Name, Version, Title, Description, Protocol, Command, Digest string
+	Files                                                             int
+	Bytes                                                             int64
+	Capabilities                                                      []capabilityRow
+	Problems                                                          []string
+	OK                                                                bool
+}
+
+type pluginsData struct {
+	ID, Token string
+	Off       bool
+	Rows      []pluginRow
+	// Dir re-fills the directory field; Report is the inspection to approve.
+	Dir    string
+	Report *pluginReport
+	// Outcome is "added", "inspected" or "failed"; Problem says why it failed.
+	Outcome, Problem string
+}
+
+var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(views.Parse(
+	`{{define "settings.plugins"}}<div class="settings-plugins" id="{{.ID}}"{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>`+
+		`{{if .Off}}<p class="settings-none" id="plugins-off">{{t "settings.plugins.off"}}</p>{{else}}`+
+		`{{if eq .Outcome "added"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.added"}}</p>`+
+		`{{else if eq .Outcome "failed"}}<p class="settings-note" id="plugins-outcome" role="alert">{{t "settings.plugins.failed"}} {{.Problem}}</p>{{end}}`+
+		`{{range .Rows}}<section class="settings-card" id="plugin-{{.ID}}" data-plugin="{{.ID}}" data-state="{{.Status}}" aria-labelledby="plugin-{{.ID}}-title">`+
+		`<h2 id="plugin-{{.ID}}-title">{{.Name}}{{if .Version}} <small>{{.Version}}</small>{{end}}</h2>`+
+		`<p class="settings-help">{{t "settings.plugins.state"}} {{if .Status}}<code>{{.Status}}</code>{{else}}{{t "settings.plugins.stopped"}}{{end}}{{if .Off}} · {{t "settings.plugins.off-launch"}}{{end}}{{if .Disabled}} · {{t "settings.plugins.disabled"}}{{end}} · {{t "settings.providers.from"}} <code>{{.Layer}}</code></p>`+
+		`<p class="settings-help" id="plugin-{{.ID}}-grants">{{t "settings.plugins.granted"}} {{range $i, $g := .Granted}}{{if $i}}, {{end}}<code>{{$g}}</code>{{else}}{{t "settings.plugins.granted.none"}}{{end}}</p>`+
+		`{{if .Protected}}<p class="settings-note">{{t "settings.plugins.protected"}}</p>{{end}}</section>`+
+		`{{else}}<p class="settings-none" id="plugins-none">{{t "settings.plugins.none"}}</p>{{end}}`+
+		`<section class="settings-card" id="plugin-add" aria-labelledby="plugin-add-title"><h2 id="plugin-add-title">{{t "settings.plugins.add"}}</h2>`+
+		`<form class="settings-field" id="plugin-inspect-form" hx-post="/plugins/inspect" hx-target="#{{.ID}}" hx-swap="outerHTML">`+
+		`<input type="hidden" name="_token" value="{{.Token}}"><label for="plugin-dir">{{t "settings.plugins.dir"}}</label> `+
+		`<input type="text" id="plugin-dir" name="dir" value="{{.Dir}}" spellcheck="false" required aria-describedby="plugin-dir-help">`+
+		`<p class="settings-help" id="plugin-dir-help">{{t "settings.plugins.dir.help"}}</p>`+
+		`<button type="submit" class="k-button" data-size="sm" id="plugin-inspect">{{t "settings.plugins.inspect"}}</button></form>`+
+		`{{with .Report}}<div class="settings-report" id="plugin-report" data-digest="{{.Digest}}">`+
+		`<h3 id="plugin-report-title">{{if .Name}}{{.Name}} <small>{{.Version}}</small>{{else}}<code>{{.Dir}}</code>{{end}}</h3>`+
+		`{{if .Title}}<p>{{.Title}}</p>{{end}}{{if .Description}}<p class="settings-help">{{.Description}}</p>{{end}}`+
+		`<dl class="settings-facts"><dt>{{t "settings.plugins.protocol"}}</dt><dd><code>{{.Protocol}}</code></dd><dt>{{t "settings.plugins.command"}}</dt><dd><code>{{.Command}}</code></dd>`+
+		`<dt>{{t "settings.plugins.digest"}}</dt><dd><code id="plugin-report-digest">{{.Digest}}</code></dd><dt>{{t "settings.plugins.files"}}</dt><dd>{{.Files}} · {{.Bytes}} B</dd></dl>`+
+		`{{range .Problems}}<p class="settings-note" role="alert" data-problem>{{.}}</p>{{end}}`+
+		`{{if .OK}}<form class="settings-field" id="plugin-add-form" hx-post="/plugins" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
+		`<input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="dir" value="{{.Dir}}"><input type="hidden" name="digest" value="{{.Digest}}">`+
+		`<fieldset id="plugin-capabilities"><legend>{{t "settings.plugins.requests"}}</legend>`+
+		`{{range $i, $c := .Capabilities}}<label class="settings-capability"><input type="checkbox" id="plugin-cap-{{$i}}" name="grant" value="{{$c.Key}}"> <code>{{$c.Name}}</code>{{if $c.Detail}} <small>{{$c.Detail}}</small>{{end}}{{if $c.Reason}} {{$c.Reason}}{{end}}</label>`+
+		`{{else}}<p class="settings-help" id="plugin-capabilities-none">{{t "settings.plugins.requests.none"}}</p>{{end}}</fieldset>`+
+		`<p class="settings-help" id="plugin-add-help">{{t "settings.plugins.add.help"}}</p>`+
+		`<button type="submit" class="k-button" data-size="sm" id="plugin-add-save">{{t "settings.plugins.add.save"}}</button></form>{{end}}</div>{{end}}`+
+		`</section>{{end}}</div>{{end}}`)))
+
+// PluginCards draws the plugins section for env over d.
+func PluginCards(ctx context.Context, env ui.Req, d Deps) (ui.SafeHTML, error) {
+	return pluginsView.HTML(env, d.plugins(ctx, env, nil))
+}
+
+// plugins is the section's data, listed through m when one is open.
+func (d Deps) plugins(ctx context.Context, env ui.Req, m PluginManager) pluginsData {
+	p := pluginsData{ID: PluginsRegion, Token: env.FormToken}
+	if m == nil {
+		if m = d.openPlugins(); m == nil {
+			p.Off = true
+			return p
+		}
+		defer closeManager(m)
+	}
+	list, err := m.List(ctx)
+	if err != nil {
+		p.Outcome, p.Problem = "failed", err.Error()
+	}
+	for _, info := range list {
+		if info.Group || info.Name != plugins.EntryName || !strings.HasPrefix(info.ID, plugins.Group+loader.Separator) {
+			continue
+		}
+		id := strings.TrimPrefix(info.ID, plugins.Group+loader.Separator)
+		row := pluginRow{ID: id, Name: id, Layer: info.Layer, Disabled: info.Disabled, Protected: info.Protected, Off: info.Off}
+		granted := []plugin.Capability(nil)
+		if rec := info.Record; rec != nil {
+			row.Version, granted = rec.Version, rec.Grants
+		}
+		if pd := info.Plugin; pd != nil {
+			row.Name, row.Version, row.Status, row.Running, granted = string(pd.ID), pd.Version, pd.Status.String(), pd.Pid != 0, pd.Granted
+		}
+		for _, g := range granted {
+			row.Granted = append(row.Granted, grantText(g))
+		}
+		p.Rows = append(p.Rows, row)
+	}
+	return p
+}
+
+func (d Deps) openPlugins() PluginManager {
+	if d.Plugins == nil {
+		return nil
+	}
+	m, ok := d.Plugins()
+	if !ok {
+		return nil
+	}
+	return m
+}
+
+func closeManager(m PluginManager) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = m.Close(ctx)
+}
+
+func grantText(c plugin.Capability) string {
+	if p := params(c); p != "" {
+		return c.Name + " (" + p + ")"
+	}
+	return c.Name
+}
+
+// params is the text of c's parameters: its tools, event types or credential.
+func params(c plugin.Capability) string {
+	if p := c.Parameters; p != nil {
+		switch {
+		case len(p.Tools) > 0:
+			return strings.Join(p.Tools, ", ")
+		case len(p.Types) > 0:
+			return strings.Join(p.Types, ", ")
+		}
+		return p.Name
+	}
+	return ""
+}
+
+func report(rep manifest.Report) *pluginReport {
+	r := &pluginReport{Dir: rep.Dir, Digest: rep.Digest, Files: rep.Files, Bytes: rep.Bytes, OK: rep.OK()}
+	for _, pb := range rep.Problems {
+		r.Problems = append(r.Problems, pb.String())
+	}
+	if m := rep.Manifest; m != nil {
+		r.Name, r.Version, r.Title, r.Description, r.Protocol = string(m.Name), m.Version, m.Title, m.Description, m.Protocol
+		r.Command = strings.Join(append([]string{m.Run.Command}, m.Run.Args...), " ")
+		for _, c := range m.Capabilities {
+			r.Capabilities = append(r.Capabilities, capabilityRow{Key: capabilityKey(c), Name: c.Name, Reason: c.Reason, Detail: params(c)})
+		}
+	}
+	return r
+}
+
+func capabilityKey(c plugin.Capability) string {
+	if c.Name == plugin.CapCredentialUse && c.Parameters != nil {
+		return c.Name + ":" + c.Parameters.Name
+	}
+	return c.Name
+}
+
+type (
+	pluginInspectForm struct {
+		Dir string `json:"dir" dsh:"min=1"`
+	}
+	pluginAddForm struct {
+		Dir    string   `json:"dir" dsh:"min=1"`
+		Digest string   `json:"digest" dsh:"min=1"`
+		Grant  []string `json:"grant,omitempty"`
+	}
+)
+
+// PluginRoutes are the plugin section's two writes over d: inspect, which
+// reads a directory and runs nothing, and add. Both are the owner's.
+func PluginRoutes(d Deps) []web.Route {
+	return []web.Route{
+		{Name: "plugin.inspect", Method: http.MethodPost, Pattern: PluginInspectPath, Kind: web.Action, Access: access.Owner(), Form: &pluginInspectForm{}, Handle: owner(d.inspectPlugin)},
+		{Name: "plugin.add", Method: http.MethodPost, Pattern: PluginsPath, Kind: web.Action, Access: access.Owner(), Form: &pluginAddForm{}, Handle: owner(d.addPlugin)},
+	}
+}
+
+func (d Deps) pluginAnswer(rq *web.Request, m PluginManager, fill func(*pluginsData)) web.Response {
+	p := d.plugins(rq.Context(), rq.Env(), m)
+	if fill != nil {
+		fill(&p)
+	}
+	return web.View(pluginsView, p)
+}
+
+func (d Deps) inspectPlugin(rq *web.Request) web.Response {
+	v, bad := web.FormAs[*pluginInspectForm](rq)
+	if bad != nil {
+		return bad
+	}
+	m := d.openPlugins()
+	if m == nil {
+		return d.pluginAnswer(rq, nil, nil)
+	}
+	defer closeManager(m)
+	dir := strings.TrimSpace(v.Dir)
+	rep, err := m.Inspect(rq.Context(), dir)
+	return d.pluginAnswer(rq, m, func(p *pluginsData) {
+		p.Dir = dir
+		if err != nil {
+			p.Outcome, p.Problem = "failed", err.Error()
+			return
+		}
+		p.Outcome, p.Report = "inspected", report(rep)
+	})
+}
+
+// addPlugin adds the directory at the digest the report showed with the
+// ticked capabilities, each as the manifest requests it. A capability the
+// manifest does not request is refused before the manager is asked; a changed
+// directory writes nothing and answers with its new report, all unticked.
+func (d Deps) addPlugin(rq *web.Request) web.Response {
+	v, bad := web.FormAs[*pluginAddForm](rq)
+	if bad != nil {
+		return bad
+	}
+	m := d.openPlugins()
+	if m == nil {
+		return d.pluginAnswer(rq, nil, nil)
+	}
+	defer closeManager(m)
+	dir := strings.TrimSpace(v.Dir)
+	rep, err := m.Inspect(rq.Context(), dir)
+	failed := func(problem string, withReport bool) web.Response {
+		return d.pluginAnswer(rq, m, func(p *pluginsData) {
+			p.Dir, p.Outcome, p.Problem = dir, "failed", problem
+			if withReport && err == nil {
+				p.Report = report(rep)
+			}
+		})
+	}
+	if err != nil {
+		return failed(err.Error(), false)
+	}
+	if rep.Digest != v.Digest {
+		return failed(rq.Env().T(msg.SettingsPluginsChanged), true)
+	}
+	var grants []plugin.Capability
+	for _, key := range v.Grant {
+		i := -1
+		if rep.Manifest != nil {
+			i = slices.IndexFunc(rep.Manifest.Capabilities, func(c plugin.Capability) bool { return capabilityKey(c) == key })
+		}
+		if i < 0 {
+			return failed(fmt.Sprintf("%q is not a capability the manifest requests", key), true)
+		}
+		grants = append(grants, plugin.CloneGrants(rep.Manifest.Capabilities[i:i+1])...)
+	}
+	if _, err := m.Add(rq.Context(), dir, v.Digest, grants, plugins.AddOptions{}); err != nil {
+		return failed(err.Error(), true)
+	}
+	return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome = "added" })
+}

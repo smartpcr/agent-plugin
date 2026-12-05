@@ -162,6 +162,30 @@ func checked(ctx context.Context, p provider, route string) Availability {
 	return a
 }
 
+// Providers is every registered provider of kind, in registration order, each
+// with its own availability on route, whether or not the selection would
+// choose it.
+func (r *Registry) Providers(ctx context.Context, kind Kind, route string) []ProviderStatus {
+	r.mu.Lock()
+	var list []provider
+	switch kind {
+	case KindSearch:
+		for _, p := range r.search {
+			list = append(list, p)
+		}
+	case KindFetch:
+		for _, p := range r.fetch {
+			list = append(list, p)
+		}
+	}
+	r.mu.Unlock()
+	out := make([]ProviderStatus, 0, len(list))
+	for _, p := range list {
+		out = append(out, ProviderStatus{Info: p.Info(), Availability: checked(ctx, p, route)})
+	}
+	return out
+}
+
 func unusable(a Availability) error {
 	return herr.Newf(a.Reason, "provider %q is not usable: %s", a.Provider, a.Detail)
 }

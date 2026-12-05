@@ -4,6 +4,10 @@ import (
 	"context"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
@@ -13,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
 
 // Name is the catalogue name of Component.
@@ -39,6 +44,17 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		Keymap:  keyhelp.KeymapRoutePattern,
 		Sharing: func() (*sharing.Gate, bool) { return sharing.Key.Lookup(ctx) },
 		Secrets: func() (*secret.Store, bool) { return secret.Key.Lookup(ctx) },
+		Plugins: func() (PluginManager, bool) {
+			live, ok := plugins.LiveKey.Lookup(ctx)
+			data, hasData := launch.DataKey.Lookup(ctx)
+			if !ok || live.Config == nil || !hasData || data.Home == "" {
+				return nil, false
+			}
+			svc, _ := plugin.Key.Lookup(ctx)
+			return plugins.New(live.Config, plugins.Local{Home: data.Home, Service: svc}, plugins.Options{Required: live.Required}), true
+		},
+		MCP: func() ([]mcp.ServerHealth, bool) { return MCPServers(mcp.HealthKey.Lookup(ctx)) },
+		Web: func() (connweb.Service, bool) { return connweb.Key.Lookup(ctx) },
 	}
 	hub, err := stream.Key.Get(ctx)
 	if err != nil {
@@ -47,7 +63,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err := hub.Register(ctx, SharingSource(d)); err != nil {
 		return err
 	}
-	for _, r := range append([]web.Route{Route(d)}, ProviderRoutes(d)...) {
+	all := append([]web.Route{Route(d)}, ProviderRoutes(d)...)
+	for _, r := range append(all, PluginRoutes(d)...) {
 		if _, err := routes.Handle(ctx, r); err != nil {
 			return err
 		}

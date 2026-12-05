@@ -645,6 +645,55 @@ const (
 	SettingsProvidersKeyEmpty    Key = "settings.providers.key.empty"
 )
 
+// The settings page's plugins section (step 43.5, DH-D-UISET-6): the installed
+// plugins and the inspect-then-add flow over a local directory.
+const (
+	SettingsPlugins             Key = "settings.plugins"
+	SettingsPluginsOff          Key = "settings.plugins.off"
+	SettingsPluginsNone         Key = "settings.plugins.none"
+	SettingsPluginsState        Key = "settings.plugins.state"
+	SettingsPluginsStopped      Key = "settings.plugins.stopped"
+	SettingsPluginsOffLaunch    Key = "settings.plugins.off-launch"
+	SettingsPluginsDisabled     Key = "settings.plugins.disabled"
+	SettingsPluginsGranted      Key = "settings.plugins.granted"
+	SettingsPluginsGrantedNone  Key = "settings.plugins.granted.none"
+	SettingsPluginsProtected    Key = "settings.plugins.protected"
+	SettingsPluginsAdd          Key = "settings.plugins.add"
+	SettingsPluginsDir          Key = "settings.plugins.dir"
+	SettingsPluginsDirHelp      Key = "settings.plugins.dir.help"
+	SettingsPluginsInspect      Key = "settings.plugins.inspect"
+	SettingsPluginsProtocol     Key = "settings.plugins.protocol"
+	SettingsPluginsCommand      Key = "settings.plugins.command"
+	SettingsPluginsDigest       Key = "settings.plugins.digest"
+	SettingsPluginsFiles        Key = "settings.plugins.files"
+	SettingsPluginsRequests     Key = "settings.plugins.requests"
+	SettingsPluginsRequestsNone Key = "settings.plugins.requests.none"
+	SettingsPluginsAddHelp      Key = "settings.plugins.add.help"
+	SettingsPluginsAddSave      Key = "settings.plugins.add.save"
+	SettingsPluginsAdded        Key = "settings.plugins.added"
+	SettingsPluginsFailed       Key = "settings.plugins.failed"
+	SettingsPluginsChanged      Key = "settings.plugins.changed"
+)
+
+// The settings page's connections section (step 43.6, DH-D-UISET-7): MCP
+// servers and web providers, and the note that account linking and connectors
+// are held open (H-16, H-17).
+const (
+	SettingsConnections          Key = "settings.connections"
+	SettingsConnectionsMCP       Key = "settings.connections.mcp"
+	SettingsConnectionsMCPOff    Key = "settings.connections.mcp.off"
+	SettingsConnectionsMCPNone   Key = "settings.connections.mcp.none"
+	SettingsConnectionsMCPTools  Key = "settings.connections.mcp.tools"
+	SettingsConnectionsMCPUnlist Key = "settings.connections.mcp.unlisted"
+	SettingsConnectionsWeb       Key = "settings.connections.web"
+	SettingsConnectionsWebOff    Key = "settings.connections.web.off"
+	SettingsConnectionsWebSearch Key = "settings.connections.web.search"
+	SettingsConnectionsWebFetch  Key = "settings.connections.web.fetch"
+	SettingsConnectionsWebAuto   Key = "settings.connections.web.auto"
+	SettingsConnectionsWebNone   Key = "settings.connections.web.none"
+	SettingsConnectionsHeld      Key = "settings.connections.held"
+)
+
 // The label and help of each shipped live field, keyed
 // "settings.field.<component>.<path>" and its ".help" (DH-T-UISET-2).
 const (
@@ -812,6 +861,14 @@ var keys = []Key{
 	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
 	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
 	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty,
+	SettingsPlugins, SettingsPluginsOff, SettingsPluginsNone, SettingsPluginsState, SettingsPluginsStopped, SettingsPluginsOffLaunch,
+	SettingsPluginsDisabled, SettingsPluginsGranted, SettingsPluginsGrantedNone, SettingsPluginsProtected, SettingsPluginsAdd,
+	SettingsPluginsDir, SettingsPluginsDirHelp, SettingsPluginsInspect, SettingsPluginsProtocol, SettingsPluginsCommand,
+	SettingsPluginsDigest, SettingsPluginsFiles, SettingsPluginsRequests, SettingsPluginsRequestsNone, SettingsPluginsAddHelp,
+	SettingsPluginsAddSave, SettingsPluginsAdded, SettingsPluginsFailed, SettingsPluginsChanged,
+	SettingsConnections, SettingsConnectionsMCP, SettingsConnectionsMCPOff, SettingsConnectionsMCPNone, SettingsConnectionsMCPTools,
+	SettingsConnectionsMCPUnlist, SettingsConnectionsWeb, SettingsConnectionsWebOff, SettingsConnectionsWebSearch,
+	SettingsConnectionsWebFetch, SettingsConnectionsWebAuto, SettingsConnectionsWebNone, SettingsConnectionsHeld,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
 	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
