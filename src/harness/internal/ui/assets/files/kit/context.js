@@ -87,6 +87,7 @@ export default class extends HTMLElement {
       m.textContent = this.dataset.failed || '';
     }
     this.replaceChildren(m);
+    window.htmx?.process(this);
     this.hidden = false;
     this.style.setProperty('--k-x', Math.max(0, Math.min(x, innerWidth - this.offsetWidth)) + 'px');
     this.style.setProperty('--k-y', Math.max(0, Math.min(y, innerHeight - this.offsetHeight)) + 'px');

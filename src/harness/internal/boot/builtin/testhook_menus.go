@@ -36,7 +36,7 @@ var testMenus = cordis.Define(TestMenusName, func(ctx *cordis.Context, _ struct{
 	if err := reg.Register(ctx, menu.Contribution{ID: TestMenusFast, Kind: "session", Order: 1,
 		Resolve: func(_ context.Context, _ access.Principal, t menu.Target) ([]menu.Item, error) {
 			return []menu.Item{{ID: TestMenusItem, Label: kit.Verbatim("testkit archive"),
-				Do: &kit.Request{Route: "session.archive", Path: "/sessions/" + string(t.Session) + "/archive", Swap: "none"}}}, nil
+				Do: &kit.Request{Route: "session.archive", Path: "/sessions/" + string(t.Session) + "/archive", Token: t.Token, Swap: "none"}}}, nil
 		}}); err != nil {
 		return err
 	}

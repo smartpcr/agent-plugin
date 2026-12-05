@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
@@ -237,8 +238,12 @@ type (
 		// Menu is the row's context-menu address, "" when it has none.
 		Menu string
 	}
-	// sideView is the column: the find field and its results, then the list.
-	sideView struct{ List listView }
+	// sideView is the column: the find field and its results, the list, then
+	// the context-menu host when rows name a menu.
+	sideView struct {
+		List    listView
+		Context ui.SafeHTML
+	}
 )
 
 // Spinning reports a row drawn with the running spinner (DH-D-UISIDE-3).
@@ -263,7 +268,7 @@ const templates = `{{define "nav.side"}}
 {{- /**/ -}}
 <input type="search" id="nav-q" name="q" maxlength="200" autocomplete="off" aria-label="{{t "nav.find"}}" placeholder="{{t "nav.find"}}"></form>
 {{- /**/ -}}
-<div class="nav-found" id="nav-found" aria-live="polite"></div>{{template "nav.list" .List}}{{end}}
+<div class="nav-found" id="nav-found" aria-live="polite"></div>{{template "nav.list" .List}}{{.Context.HTML}}{{end}}
 {{define "nav.found"}}{{if .Query}}{{if or .Rows .Hits}}<ul class="k-list nav-found-rows" aria-label="{{t "nav.find"}}">{{range .Rows}}<li class="k-row" id="found-{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}>
 {{- /**/ -}}
 <a id="found-{{.ID}}-link" href="{{.Href}}">{{template "kit/text" .Title}}</a>{{with .Badge}} {{template "kit/badge" .}}{{end}} <span class="nav-found-ws">{{template "kit/text" .Group}}</span></li>{{end}}
@@ -401,5 +406,19 @@ func (n *Nav) Render(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHT
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
-	return views.Side.HTML(rq, sideView{List: n.model(ctx, rq, sid, sc.Cursor, s)})
+	return views.Side.HTML(rq, sideView{List: n.model(ctx, rq, sid, sc.Cursor, s), Context: n.contextHost(rq)})
+}
+
+// contextHost is the page's one k-context host (ui/menu), which opens a row's
+// session menu, drawn only while rows name one.
+func (n *Nav) contextHost(rq ui.Req) ui.SafeHTML {
+	if n.d.Menus == nil || !n.d.Menus("session") {
+		return ui.SafeHTML{}
+	}
+	h, err := menu.Views.ContextHost.HTML(rq, menu.ContextHost{})
+	if err != nil {
+		n.d.Log("ui/nav: the context menu host: %v", err)
+		return ui.SafeHTML{}
+	}
+	return h
 }

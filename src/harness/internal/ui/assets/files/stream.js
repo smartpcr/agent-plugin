@@ -425,9 +425,9 @@
 })();
 
 // The island loader (C68, DH-D-UICORE-4, F-5): an island keeps its fallback
-// (M3-C-4) until shown, then its tag is imported (import map, sha384); a framed
-// one gets a hidden iframe that says ready, gets init first, then says mounted
-// (shown) or failed. A failure is retried when the island is next seen.
+// (M3-C-4) until shown (a hidden one: at once), then its tag is imported; a
+// framed one gets a hidden iframe that says ready, gets init first, then says
+// mounted (shown) or failed. A failure retries when next seen.
 (() => {
   'use strict';
 
@@ -530,7 +530,7 @@
     for (const el of found) {
       if (!seen.has(el)) {
         seen.add(el);
-        if (watch) {
+        if (watch && !el.hidden) {
           watch.observe(el);
         } else {
           show(el);

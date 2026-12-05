@@ -139,6 +139,41 @@ func sideHolds(t *testing.T, b *browser.Browser, what, cond string) bool {
 // sideStatus is the expression of session sid's row status ("" for none).
 func sideStatus(sid string) string { return `(` + sideRow(sid) + `?.dataset.status || '')` }
 
+// sideVisible waits until the element sel is laid out inside tab b's viewport,
+// failing with where it is otherwise: chromedp's clicks wait for a visible node
+// without a bound, so a hidden target would hang the scenario.
+func sideVisible(t *testing.T, b *browser.Browser, sel string) {
+	t.Helper()
+	cond := `(() => { const e = document.querySelector(` + jsString(sel) + `); if (!e) return false; const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth && getComputedStyle(e).visibility !== 'hidden'; })()`
+	deadline := time.Now().Add(sideWithin)
+	for time.Now().Before(deadline) {
+		if ok, err := browser.Eval[bool](b, cond); err == nil && ok {
+			return
+		}
+		hold(t, 250*time.Millisecond)
+	}
+	where, _ := browser.Eval[string](b, `(() => { const e = document.querySelector(`+jsString(sel)+`); if (!e) return 'absent'; const r = e.getBoundingClientRect();
+  return JSON.stringify({ rect: [r.left, r.top, r.width, r.height], viewport: [innerWidth, innerHeight], display: getComputedStyle(e).display, visibility: getComputedStyle(e).visibility }); })()`)
+	t.Fatalf("%s is not visible within %v: %s", sel, sideWithin, where)
+}
+
+// sideDo runs the browser interaction what, failing the scenario when it errs
+// or does not return within sideWithin instead of hanging it.
+func sideDo(t *testing.T, what string, do func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- do() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	case <-time.After(sideWithin):
+		t.Fatalf("%s did not return within %v", what, sideWithin)
+	}
+}
+
 // sideOpen opens session sid in tab b, whichever tab is the newest.
 func sideOpen(t *testing.T, b *browser.Browser, origin, sid string) {
 	t.Helper()
@@ -252,6 +287,7 @@ func sideAct(t *testing.T, b *browser.Browser, sid, form, title string) {
 	if title != "" {
 		sideEval[bool](t, b, id+`.querySelector('input[name=title]').value = `+jsString(title)+`, true`)
 	}
+	sideEval[bool](t, b, `document.body.addEventListener('htmx:afterRequest', (e) => { window.sideLast = e.detail.xhr ? e.detail.xhr.status + ' ' + e.detail.xhr.responseText.slice(0, 300) : 'no answer'; }, { once: true }), true`)
 	sideEval[bool](t, b, id+`.requestSubmit(), true`)
 }
 
@@ -523,8 +559,8 @@ const uikit4Layer = "- insert:\n    - id: testkit-menus\n      name: ui.testkit-
 // chord holds after the reload and sends in the second tab, and the default
 // sends again after the restore.
 //
-// The shortcut help has no search field, so searching it by a key is reported
-// as not driven and the scenario stays open (DH-S-42.md).
+// The shortcut help is opened as htmx opens it and searched by the send chord's
+// key; while it has no search field that check fails (DH-S-42.md).
 // Cleanup: the device bindings are cleared, the host is stopped and
 // scenario.Run removes the home.
 //
@@ -551,17 +587,25 @@ func TestContextMenuAndShortcuts(t *testing.T) {
 		sid2 := sideNewSession(t, c, origin, dir2)
 		c.openSession(t, origin, sid)
 		a := c.active(t)
-		row := `#sess-` + sid + ` > a`
+		// A desktop width, where the session list is laid out beside the
+		// transcript rather than folded away.
+		if err := a.Viewport(1440, 900); err != nil {
+			t.Fatal(err)
+		}
+		row := `#sess-` + sid + ` > a[data-menu]`
 		sideAwait(t, a, "the row naming its session menu", `document.querySelector('`+row+`')?.dataset.menu === '/sessions/`+sid+`/menus/session'`)
+		sideEval[bool](t, a, `document.querySelector('`+row+`').scrollIntoView({ block: 'center' }), true`)
+		sideVisible(t, a, row)
 		const menu = `document.querySelector('k-context')`
 
 		// Right-click the row: the fast contribution's items and a row naming
 		// the slow one, within the resolve timeout.
 		start := time.Now()
-		if err := a.RightClick(row); err != nil {
-			t.Fatal(err)
+		sideDo(t, "right-clicking the session row", func() error { return a.RightClick(row) })
+		if !sideHolds(t, a, "the row's menu", `!!`+menu+` && !`+menu+`.hidden && !!document.getElementById('testkit-archive')`) {
+			t.Fatalf("the menu host after the right-click: %s", sideEval[string](t, a, `(async () => { const k = `+menu+`, r = await fetch(document.querySelector('`+row+`').dataset.menu, { headers: { Accept: 'text/html', 'HX-Request': 'true' } });
+  return JSON.stringify({ host: !!k, defined: !!customElements.get('k-context'), hidden: k?.hidden, html: (k?.innerHTML || '').slice(0, 300), menu: r.status, body: (await r.text()).slice(0, 1500) }); })()`))
 		}
-		sideAwait(t, a, "the row's menu", `!`+menu+`.hidden && !!document.getElementById('testkit-archive')`)
 		if took := time.Since(start); took > 4*500*time.Millisecond {
 			t.Errorf("the menu took %v, want within the resolve timeout", took)
 		}
@@ -576,9 +620,8 @@ func TestContextMenuAndShortcuts(t *testing.T) {
 		sideAwait(t, a, "Escape closing the menu", menu+`.hidden && document.activeElement === document.querySelector('`+row+`')`)
 
 		// Shift+F10 on the focused row: the menu placed at the row.
-		if err := a.PressChord("Shift+F10"); err != nil {
-			t.Fatal(err)
-		}
+		sideEval[bool](t, a, `document.querySelector('`+row+`').focus(), true`)
+		sideDo(t, "Shift+F10 on the row", func() error { return a.PressChord("Shift+F10") })
 		sideAwait(t, a, "the keyboard-opened menu", `!`+menu+`.hidden && !!document.getElementById('testkit-archive')`)
 		if !sideEval[bool](t, a, `(() => { const k = `+menu+`, r = document.querySelector('`+row+`').getBoundingClientRect();
   const x = parseFloat(k.style.getPropertyValue('--k-x')), y = parseFloat(k.style.getPropertyValue('--k-y'));
@@ -594,15 +637,18 @@ func TestContextMenuAndShortcuts(t *testing.T) {
 		// B deletes the session; A uses the item of the menu still open: a
 		// notice says so and nothing changes.
 		b := c.tab(t)
-		c.openSession(t, origin, sid)
+		c.openSession(t, origin, sid2)
 		sideAct(t, b, sid, "delete", "")
-		sideAwait(t, b, "the session deleted", `!`+sideRow(sid))
+		if !sideHolds(t, b, "the session deleted", `!`+sideRow(sid)) {
+			t.Fatalf("B's delete answered: %s", sideEval[string](t, b, `String(window.sideLast || 'nothing')`))
+		}
 		sideAwait(t, a, "A's menu still open", `!`+menu+`.hidden && !!document.getElementById('testkit-archive')`)
 		notices := sideEval[int](t, a, `document.getElementById('notices')?.children.length || 0`)
-		if err := a.Click("#testkit-archive"); err != nil {
-			t.Fatal(err)
+		sideVisible(t, a, "#testkit-archive")
+		sideDo(t, "clicking the stale menu item", func() error { return a.Click("#testkit-archive") })
+		if !sideHolds(t, a, "the stale item's notice", `(document.getElementById('notices')?.children.length || 0) > `+fmt.Sprint(notices)+` && document.getElementById('notices').lastElementChild.textContent.trim() !== ''`) {
+			t.Fatalf("after the stale item A is at %s with notices %s", sideEval[string](t, a, `location.href`), sideEval[string](t, a, `(document.getElementById('notices')?.outerHTML || 'none').slice(0, 600)`))
 		}
-		sideAwait(t, a, "the stale item's notice", `(document.getElementById('notices')?.children.length || 0) > `+fmt.Sprint(notices)+` && document.getElementById('notices').lastElementChild.textContent.trim() !== ''`)
 		t.Logf("the stale item's notice: %s", sideEval[string](t, a, `document.getElementById('notices').lastElementChild.textContent.trim()`))
 		if n := sideEval[int](t, b, `fetch(location.origin + '/sessions/`+sid+`').then((r) => r.status)`); n != 404 {
 			t.Errorf("after the stale item the session answers %d, want still 404", n)
@@ -623,9 +669,8 @@ func TestContextMenuAndShortcuts(t *testing.T) {
 		free := sideEval[string](t, a, `(() => { const s = `+send+`, l = window.dshKeys.list(); return ['Alt+Shift+Y', 'Alt+Shift+J', 'Alt+Shift+Q'].find((k) => !l.some((c) => c.scope === s.scope && c.chord === k)) || ''; })()`)
 		record := func(chord string) {
 			t.Helper()
-			if err := a.Click("#keymap-composer-send-record"); err != nil {
-				t.Fatal(err)
-			}
+			sideVisible(t, a, "#keymap-composer-send-record")
+			sideDo(t, "pressing Record", func() error { return a.Click("#keymap-composer-send-record") })
 			sideAwait(t, a, "recording", `document.getElementById('keymap-composer-send-record').getAttribute('aria-pressed') === 'true'`)
 			if err := a.PressChord(chord); err != nil {
 				t.Fatal(err)
@@ -659,15 +704,28 @@ func TestContextMenuAndShortcuts(t *testing.T) {
 		if sends(def) {
 			t.Errorf("the default chord %s still sends after the rebinding", def)
 		}
-		if err := a.Click("#keymap-composer-send-reset"); err != nil {
-			t.Fatal(err)
-		}
+		sideVisible(t, a, "#keymap-composer-send-reset")
+		sideDo(t, "pressing Use the default here", func() error { return a.Click("#keymap-composer-send-reset") })
 		sideAwait(t, a, "the default restored", send+`.chord === `+jsString(def)+` && !`+send+`.device`)
 		if !sends(def) {
 			t.Errorf("the default chord %s does not send after the restore", def)
 		}
 		sideEval[bool](t, a, `localStorage.removeItem('dsh.keys'), true`)
 
-		t.Errorf("not driven yet: searching the shortcut help by a key: the help (ui/keyhelp, /ui/shortcuts) has no search field (DH-S-42.md)")
+		// The shortcut help, searched by a key: GET /ui/shortcuts (ui.shortcuts)
+		// drawn into #dialogs as htmx draws it; typing the send chord's last key
+		// into its search field leaves only the rows whose keys hold it, the
+		// send command's among them.
+		sideOpen(t, a, origin, sid2)
+		sideEval[bool](t, a, `htmx.ajax('GET', '/ui/shortcuts', { target: '#dialogs', swap: 'beforeend' }), true`)
+		sideAwait(t, a, "the shortcut help", `document.querySelector('#shortcuts tr[data-command="composer.send"]')`)
+		key := def[strings.LastIndex(def, "+")+1:]
+		const search = `#shortcuts input[type=search]`
+		if !sideHolds(t, a, "the shortcut help's search field", `document.querySelector('`+search+`')`) {
+			return
+		}
+		sideDo(t, "typing a key into the shortcut search", func() error { return a.SendKeys(search, key) })
+		sideHolds(t, a, "the shortcut help searched by "+key, `(() => { const rows = [...document.querySelectorAll('#shortcuts tbody tr')].filter((r) => r.offsetParent !== null);
+  return rows.length > 0 && rows.some((r) => r.dataset.command === 'composer.send') && rows.every((r) => [...r.querySelectorAll('kbd kbd')].some((k) => k.textContent.trim().toLowerCase() === `+jsString(strings.ToLower(key))+`)); })()`)
 	})
 }

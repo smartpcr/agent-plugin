@@ -177,6 +177,9 @@ func TestARowNamesItsMenuOnlyWhenOneIsContributed(t *testing.T) {
 		if !has && strings.Contains(got, "data-menu") {
 			t.Errorf("with no session menus a row names a menu:\n%s", got)
 		}
+		if strings.Contains(got, "<k-context") != has {
+			t.Errorf("with session menus %v, the k-context host present: %v\n%s", has, !has, got)
+		}
 	}
 }
 
