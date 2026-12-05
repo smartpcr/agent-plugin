@@ -198,7 +198,7 @@ func ptcHost(t *testing.T, vars map[string]string) ptcInputs {
 // answerer that approves the hosting call only, when (1) it runs and (2) it runs
 // again and the session is changed to read-only while members run, then in (1)
 // three members start and end, the inside file exists, the outside one does not,
-// the nested write is approval/rejected and workflow/run-start names the backend
+// the nested write is the one approval/decided rejected and workflow/run-start names the backend
 // and its enforcement; in (2) the run ends cancelled with policy-changed, every
 // member has an ending and no process remains.
 //
@@ -237,8 +237,19 @@ func TestWorkflowConfinedOnBackend(t *testing.T) {
 		if _, err := os.Stat(v["outside"]); err == nil {
 			t.Error("plain: the write outside the workspace happened")
 		}
-		if n := len(s39Of(recs, "approval/rejected")); n != 1 {
-			t.Errorf("plain: %d approval/rejected, want the nested write's one though the hosting call was approved", n)
+		// A verdict is one approval/decided record whose outcome names it; the
+		// approval/* codes are the nested tool result's (areas/tools.md, stage 4).
+		rejected := 0
+		for _, r := range s39Of(recs, "approval/decided") {
+			var d struct {
+				Outcome string `json:"outcome"`
+			}
+			if s39Decode(t, r, &d); d.Outcome == "rejected" {
+				rejected++
+			}
+		}
+		if rejected != 1 {
+			t.Errorf("plain: %d approval/decided records rejected, want the nested write's one though the hosting call was approved", rejected)
 		}
 		switch {
 		case run.start == nil:

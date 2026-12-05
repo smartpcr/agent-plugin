@@ -353,12 +353,16 @@ func (s *Service) prepare(ctx context.Context, p sandbox.Policy, argv []string) 
 		}
 	}
 	if tb, ok := s.backend(st.Backend).(TokenBackend); ok {
-		if d.token, d.releaseToken, err = tb.Token(ctx, s.host, p, canary); err != nil {
+		ts, err := tb.Token(ctx, s.host, p, canary, slices.Clone(argv))
+		if err != nil {
 			release()
 			return launch.Plan{}, nil, err
 		}
+		d.token, d.releaseToken = ts.Token, ts.Release
+		d.program, d.pathFirst = ts.Program, slices.Clone(ts.PathFirst)
 	}
-	return launch.Plan{Kind: launch.Confined, Backend: st.Backend, Canary: canary, Write: rootPaths(p), Home: s.cfg.Home}, d, nil
+	return launch.Plan{Kind: launch.Confined, Backend: st.Backend, Canary: canary, Write: rootPaths(p), Home: s.cfg.Home,
+		Program: d.program, PathFirst: slices.Clone(d.pathFirst)}, d, nil
 }
 
 // backend is the chain entry named name; nil when there is none.
@@ -387,6 +391,10 @@ type decision struct {
 	// releaseToken; zero otherwise.
 	token        uintptr
 	releaseToken func()
+	// program and pathFirst are what the stage runs in place of the command's
+	// program, and puts first on its PATH (TokenStart); empty otherwise.
+	program   string
+	pathFirst []string
 
 	once          sync.Once
 	releaseCanary func()
@@ -430,7 +438,7 @@ func (d *decision) failed(ctx context.Context, p launch.Plan, _ error) {
 // sandbox/enforcement-insufficient, for either kind; (4) otherwise the
 // Confinement the command runs under, after which the stage receives go.
 func (d *decision) confirm(ctx context.Context, p launch.Plan, r launch.Ready) (sandbox.Confinement, error) {
-	if !slices.Equal(p.Argv, d.argv) {
+	if !slices.Equal(p.Argv, d.argv) || p.Program != d.program || !slices.Equal(p.PathFirst, d.pathFirst) {
 		return sandbox.Confinement{}, herr.New(sandbox.CodeLaunchFailed, "the started command is not the one the plan was prepared for")
 	}
 	if err := r.Agrees(p); err != nil {

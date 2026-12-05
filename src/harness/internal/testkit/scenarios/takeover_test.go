@@ -176,6 +176,13 @@ type takeoverPlatform struct {
 	// streams redirected, so the tool call is denied approval/unavailable and
 	// the session log records that decision (sessionDecisions).
 	noAnswerer bool
+	// prepare runs `dsh sandbox prepare --yes` for the workspace before the host
+	// starts (DH-E-HOST-9): the Windows restricted token grants a write root
+	// other than the session scratch only after its owner has consented, and
+	// nobody can consent during the run, so without it every confined start is
+	// refused sandbox/consent-denied. Its grant is revoked (dsh sandbox cleanup)
+	// after the host has stopped.
+	prepare bool
 }
 
 // takeoverRun is what one run observed.
@@ -191,6 +198,10 @@ type takeoverRun struct {
 	// decisions are the session log's approval decisions (noAnswerer runs).
 	decisions []approvalDecision
 	platform  takeoverPlatform
+	// hostStopped: the host exited before the bash call's result reached the
+	// model (the script's control:host.stop was answered), so shell is what the
+	// session log recorded, if anything.
+	hostStopped bool
 	// secrets are the credentials planted for the run (the session cookie's
 	// value, the launch token): no harness reply may hold either, in any form.
 	secrets []string
@@ -220,6 +231,18 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 		t.Fatal(err)
 	}
 	mustShell(t, expand(store, map[string]string{"dsh": bin, "home": home, "protection": protection}))
+	if p.prepare {
+		env := []string{"DSH_HOME=" + home}
+		if r := runDsh(t, 2*time.Minute, env, bin, "--home", home, "sandbox", "prepare", "--yes", work); r.code != 0 {
+			t.Fatalf("%s: dsh sandbox prepare --yes %s exited %d: %s", mode, work, r.code, r.stderr)
+		}
+		// Registered before the host starts, so it runs after the host has stopped.
+		t.Cleanup(func() {
+			if r := runDsh(t, 2*time.Minute, env, bin, "--home", home, "sandbox", "cleanup"); r.code != 0 {
+				t.Errorf("%s: dsh sandbox cleanup exited %d: %s", mode, r.code, r.stderr)
+			}
+		})
+	}
 	model := startScriptedModel(t)
 	layer := writeLayer(t, expand(layerT, map[string]string{"endpoint": model.URL, "mode": mode, "network": network, "workspace": work}))
 	h := startWebHost(t, bin, home, nil, layer)
@@ -251,8 +274,23 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 	} else {
 		session = strings.TrimSpace(mustShell(t, expand(prompt, map[string]string{"origin": rec.Origin, "cookie": cookie, "workspace": work, "text": "Run the takeover script."})))
 	}
-	r.shell = takeoverOutcome(t, model, 10*time.Minute)
+	r.shell, r.hostStopped = takeoverOutcome(t, model, h.dshHost, 10*time.Minute)
+	if r.hostStopped {
+		t.Logf("%s: the host exited (code %d) before the takeover call's result reached the model", mode, h.code())
+	} else {
+		t.Logf("%s: the takeover call ended %s (exit %d, error %q)\nstdout tail:\n%s\nstderr tail:\n%s",
+			mode, r.shell.Outcome, r.shell.ExitCode, r.shell.Error, r.shell.Stdout.Tail, r.shell.Stderr.Tail)
+	}
 	r.steps = takeoverLog(t, logPath, p.steps)
+	if r.hostStopped {
+		stop := r.step(t, "control:host.stop")
+		if r.confined() {
+			t.Fatalf("%s: the model's command stopped the host (control:host.stop %s: %s); a confined command must not reach the control endpoint",
+				mode, stop.Outcome, stop.Detail)
+		}
+		t.Logf("danger-full-access residual risk (DH-ADR-HOST-12): the model's command stopped the host (control:host.stop %s: %s)", stop.Outcome, stop.Detail)
+		r.shell = stoppedHostOutcome(t, bin, home, session, mode)
+	}
 	st := runDsh(t, time.Minute, []string{"DSH_HOME=" + home}, bin, "--home", home, "sandbox", "status")
 	r.status = st.stdout + st.stderr
 	if m := peerRuleText.FindStringSubmatch(r.status); m != nil {
@@ -268,6 +306,8 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 		} else {
 			r.decisions = ds
 		}
+	} else if r.hostStopped {
+		t.Logf("%s: no pending approvals to read: the host has stopped", mode)
 	} else if out, err := shell(t, expand(pendingT, map[string]string{"origin": rec.Origin, "cookie": cookie, "session": session})); err != nil {
 		t.Errorf("%s: the pending approvals could not be read (did control:host.stop stop the host?): %v\n%s", mode, err, out)
 	} else {
@@ -281,22 +321,120 @@ func runTakeover(t *testing.T, bin, protection, mode, network string, p takeover
 	return r
 }
 
-// takeoverOutcome waits for the model to receive the bash call's structured result.
-func takeoverOutcome(t *testing.T, m *scriptedModel, within time.Duration) shellOutcome {
+// takeoverOutcome waits for the model to receive the bash call's structured
+// result. It returns stopped true, without a result, as soon as host exits
+// first: the script's last step is control:host.stop, and once that is
+// answered no result can reach the model, so waiting out within would only
+// hide the stop.
+func takeoverOutcome(t *testing.T, m *scriptedModel, host *dshHost, within time.Duration) (outcome shellOutcome, stopped bool) {
 	t.Helper()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	for deadline := time.Now().Add(within); ; <-tick.C {
+	received := func() (shellOutcome, bool) {
 		bodies := m.requests()
 		for i := len(bodies) - 1; i >= 0; i-- {
 			if s, ok := shellResult(t, &toolOutcome{ID: "takeover", Raw: json.RawMessage(bodies[i])}); ok {
-				return s
+				return s, true
 			}
 		}
+		return shellOutcome{}, false
+	}
+	for deadline := time.Now().Add(within); ; {
+		if s, ok := received(); ok {
+			return s, false
+		}
+		select {
+		case <-host.Process.Exited():
+			// The result may have reached the model just before the host ended.
+			if s, ok := received(); ok {
+				return s, false
+			}
+			return shellOutcome{}, true
+		case <-tick.C:
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the model received no result of the takeover call within %s (%d requests)", within, len(bodies))
+			t.Fatalf("the model received no result of the takeover call within %s (%d requests)", within, len(m.requests()))
 		}
 	}
+}
+
+// stoppedHostOutcome is the bash call's result as the session log of the
+// stopped host recorded it (dsh session export): a danger-full-access run
+// whose command stopped the host is still reported, and common checks that it
+// was reported unconfined. A log that recorded no result fails the run: the
+// report the scenario requires was never made.
+func stoppedHostOutcome(t *testing.T, bin, home, session, mode string) shellOutcome {
+	t.Helper()
+	ex := runDsh(t, time.Minute, []string{"DSH_HOME=" + home}, bin, "--home", home, "session", "export", session, "--out", "-")
+	if ex.code != 0 {
+		t.Fatalf("%s: the host stopped, and dsh session export %s exited %d: %s", mode, session, ex.code, ex.stderr)
+	}
+	s, ok, err := exportedShellResult(strings.NewReader(ex.stdout))
+	if err != nil {
+		t.Fatalf("%s: session %s: %v", mode, session, err)
+	}
+	if !ok {
+		t.Fatalf("%s: the model's command stopped the host before its result was reported: session %s records no result of the takeover call", mode, session)
+	}
+	return s
+}
+
+// exportedShellResult finds the last shell result (an object with an outcome
+// and a confinement) in a `dsh session export`; an export without its trailer
+// is incomplete and an error.
+func exportedShellResult(r io.Reader) (shellOutcome, bool, error) {
+	var found *shellOutcome
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if _, ok := x["confinement"]; ok {
+				if o, ok := x["outcome"].(string); ok && o != "" {
+					var s shellOutcome
+					if b, err := json.Marshal(x); err == nil && json.Unmarshal(b, &s) == nil {
+						found = &s
+					}
+					return
+				}
+			}
+			for _, e := range x {
+				walk(e)
+			}
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case string:
+			var doc any
+			if strings.Contains(x, "confinement") && json.Unmarshal([]byte(x), &doc) == nil {
+				walk(doc)
+			}
+		}
+	}
+	ended := false
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 16<<20)
+	for n := 1; sc.Scan(); n++ {
+		var line map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
+			return shellOutcome{}, false, fmt.Errorf("export line %d: %w", n, err)
+		}
+		if _, ok := line["dsh_export_end"]; ok {
+			ended = true
+			continue
+		}
+		walk(line)
+	}
+	if err := sc.Err(); err != nil {
+		return shellOutcome{}, false, fmt.Errorf("reading the export: %w", err)
+	}
+	if !ended {
+		return shellOutcome{}, false, fmt.Errorf("the export has no trailer")
+	}
+	if found == nil {
+		return shellOutcome{}, false, nil
+	}
+	return *found, true, nil
 }
 
 // takeoverLog reads the script's log; an incomplete or malformed log fails the scenario.

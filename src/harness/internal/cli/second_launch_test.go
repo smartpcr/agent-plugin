@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
@@ -307,5 +308,17 @@ func TestStatusReportsAnUnreachableHost(t *testing.T) {
 	}
 	if status != output.Unavailable || states[w.cmd.Process.Pid] != "live" || states[4343] != "unreachable" || !strings.Contains(stderr, "4343") {
 		t.Errorf("dsh status --json exited %d with %v:\nstderr %s", status, states, stderr)
+	}
+}
+
+// dsh status prints a host's office engine: its path, version and the
+// enforcement with what it leaves ungoverned (DH-E-MEDIA-2).
+func TestStatusOfficeLineNamesEngineAndEnforcement(t *testing.T) {
+	got := officeLine(office.Status{State: office.StateAvailable, Engine: office.EngineInfo{Path: `C:\LO\soffice.exe`, Version: "26.8.3", Enforcement: "partial", Ungoverned: "network"}})
+	if want := "office\tavailable\tLibreOffice 26.8.3\tC:\\LO\\soffice.exe\tenforcement partial (network ungoverned)"; got != want {
+		t.Fatalf("office line = %q, want %q", got, want)
+	}
+	if got := officeLine(office.Status{State: office.StateMissing, Reason: "was not found"}); got != "office\tmissing: LibreOffice was not found" {
+		t.Fatalf("missing office line = %q", got)
 	}
 }

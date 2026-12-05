@@ -22,8 +22,9 @@ type handleCache struct {
 // dirHandle is one open directory. list serialises its listings, which share the
 // handle's enumeration position.
 type dirHandle struct {
-	h    uintptr
-	key  string
+	h   uintptr
+	key string
+	//lint:ignore U1000 serialises the listings of source_windows.go; the cache is built on every system, its listings only on Windows
 	list sync.Mutex
 	refs int
 	gone bool // out of the cache: close at the last release

@@ -238,6 +238,57 @@ func TestOwnerRecordFollowsTheRegistry(t *testing.T) {
 	}
 }
 
+// Closing the registry at the host's shutdown removes this host's entries from
+// the record at once and ends it: a tree released afterwards does not write
+// run/owners.json, so the home can be removed as soon as the shutdown returns
+// (an in-process boot's test removed its home while a late write held
+// run/owners.lock).
+//
+//dsh:test DH-T-EXEC-5
+func TestClosingTheRegistryEndsTheOwnerRecord(t *testing.T) {
+	runDir := t.TempDir()
+	reg, _ := openAsNextHost(t, runDir)
+	p := subprocesstest.Start(t, subprocesstest.Spec(t, subprocesstest.RoleStubborn))
+	reg.Add(p)
+	if got := readRecord(t, runDir); len(got) != 1 {
+		t.Fatalf("record while the tree runs = %+v; want its entry", got)
+	}
+
+	reg.Close()
+	reg.Close()
+	if got := readRecord(t, runDir); len(got) != 0 {
+		t.Fatalf("record after Close = %+v; want this host's entries removed", got)
+	}
+	before, err := os.Stat(filepath.Join(runDir, subprocess.OwnersFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live := reg.Live(); !slices.Contains(live, p) {
+		t.Fatalf("Live after Close = %v; the registry keeps its trees", live)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := reg.StopAll(ctx, 0); err != nil {
+		t.Fatalf("StopAll after Close: %v", err)
+	}
+	if err := p.TreeGone(ctx); err != nil {
+		t.Fatal(err)
+	}
+	q := subprocesstest.Start(t, subprocesstest.Spec(t, subprocesstest.RoleStubborn))
+	reg.Add(q)
+	t.Cleanup(func() { _ = q.StopTree(context.Background(), 0) })
+	after, err := os.Stat(filepath.Join(runDir, subprocess.OwnersFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.ModTime().Equal(before.ModTime()) || after.Size() != before.Size() {
+		t.Fatalf("owners.json changed after Close (%v %d -> %v %d)", before.ModTime(), before.Size(), after.ModTime(), after.Size())
+	}
+	if err := os.RemoveAll(runDir); err != nil {
+		t.Fatalf("removing the run directory after Close: %v", err)
+	}
+}
+
 // The leftover report (the leftover-report row of DH-T-EXEC-5): an entry whose
 // host no longer runs (here its pid is a running process with another start
 // identity, as after pid reuse) is reported with its live members and kept for

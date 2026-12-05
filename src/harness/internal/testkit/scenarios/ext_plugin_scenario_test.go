@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -151,7 +152,7 @@ func extPython() string {
 func extPlugin(t *testing.T, s *scenario.S, name string, caps []map[string]any) (dir, ctl string) {
 	t.Helper()
 	dir = filepath.Join(s.TempDir(), name)
-	ctl = filepath.Join(s.TempDir(), name+".mode")
+	ctl = filepath.Join(extCtlDir(t, s), name+".mode")
 	manifest := map[string]any{"manifest": 1, "name": name, "version": "1.0.0", "protocol": "plugin", "protocolVersions": []int{1},
 		"run": map[string]any{"command": extPython(), "args": []string{"plugin.py", name, ctl}}, "capabilities": caps}
 	raw, _ := json.Marshal(manifest)
@@ -164,6 +165,30 @@ func extPlugin(t *testing.T, s *scenario.S, name string, caps []map[string]any) 
 		}
 	}
 	return dir, ctl
+}
+
+// extCtlDir is a directory for the plugins' control files that a confined
+// plugin can read. On Linux a workspace-write sandbox mounts a private /tmp, so
+// a file under the scenario's temporary directory is invisible to the plugin;
+// there the directory is in the user cache instead.
+func extCtlDir(t *testing.T, s *scenario.S) string {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return s.TempDir()
+	}
+	cache, err := os.UserCacheDir()
+	if err == nil {
+		err = os.MkdirAll(cache, 0o755)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(cache, "dsh-ext-ctl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 // extMode sets a plugin's mode through its control file.
@@ -259,17 +284,16 @@ func extPlain(s string) string {
 // extHost is a web host over the scenario's layer with one session on the
 // scripted model.
 type extHost struct {
-	t        *testing.T
-	s        *scenario.S
-	m        *scriptedModel
-	layer    string
-	route    string
-	model    string
-	h        *dshHost
-	c        *storageClient
-	session  string
-	turns    int
-	baseline []int
+	t       *testing.T
+	s       *scenario.S
+	m       *scriptedModel
+	layer   string
+	route   string
+	model   string
+	h       *dshHost
+	c       *storageClient
+	session string
+	turns   int
 	// env is added to the host's environment (DH-E-CONNECT's proxy).
 	env []string
 }
@@ -290,7 +314,9 @@ func (e *extHost) start() {
 	t := e.t
 	t.Helper()
 	h := startDshOnTerminal(t, append([]string{"DSH_HOME=" + e.s.Home}, e.env...), e.s.Bin, "--home", e.s.Home, "--layer", e.layer, "web", "--port", "0", "--no-open")
-	t.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
+	// The host stops among the scenario's cleanups, before its home (dsh.db)
+	// is removed; t's cleanups run only after scenario.Run returned.
+	e.s.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
 	e.h, e.c = h, storageSignIn(t, t.Context(), storageLaunchLink(t, h, extWait))
 	e.session = e.open()
 }
@@ -302,13 +328,37 @@ func (e *extHost) open() string {
 	var ws struct {
 		ID string `json:"id"`
 	}
-	s19JSON(t, e.c, "/workspaces", url.Values{"path": {e.s.Workspace}}, &ws)
+	// A host started again on the home (DH-E-EXT-2 (5)) keeps the workspace
+	// the first registered; adding its path again is workspace/exists (409).
+	var listed []storageWorkspaceView
+	if code, body := e.c.call(http.MethodGet, "/workspaces", nil, &listed); code/100 != 2 {
+		t.Fatalf("GET /workspaces answered %d: %s", code, body)
+	}
+	for _, w := range listed {
+		if sameDir(w.Path, e.s.Workspace) {
+			ws.ID = w.ID
+		}
+	}
+	if ws.ID == "" {
+		s19JSON(t, e.c, "/workspaces", url.Values{"path": {e.s.Workspace}}, &ws)
+	}
 	var created struct {
 		Session string `json:"session"`
 	}
 	e.turns++
 	s19JSON(t, e.c, "/sessions", url.Values{"workspace": {ws.ID}, "route": {e.route}, "model": {e.model}, "requestId": {"ext-" + strconv.Itoa(e.h.pid()) + "-" + strconv.Itoa(e.turns)}}, &created)
 	return created.Session
+}
+
+// sameDir reports whether a and b name one directory (a short and a long
+// Windows name included).
+func sameDir(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
 }
 
 // dsh runs one dsh command on the scenario's home; a non-zero exit fails step.
@@ -322,10 +372,29 @@ func (e *extHost) dsh(step string, args ...string) dshRun {
 }
 
 // turn runs one scripted turn and returns each call's result text by tool name.
+// Plugin tools have unknown effects, so the default policy asks before each
+// call (extensions.md): every approval asked during the turn is answered
+// allowed-once, as an operator at the session would.
 func (e *extHost) turn(calls ...scriptedCall) map[string]string {
 	e.t.Helper()
 	e.turns++
-	out := boot3Turn(e.t, e.c, e.m, "/sessions/"+url.PathEscape(e.session), "ext"+strconv.Itoa(e.turns), calls...)
+	answered := map[string]bool{}
+	for _, ev := range ofType(storedHistory(e.t, e.s, e.s.Home, e.session), "approval/asked") {
+		var a connectAsked
+		if json.Unmarshal(ev.Data, &a) == nil {
+			answered[a.ID] = true
+		}
+	}
+	answer := func() {
+		hist := storedHistory(e.t, e.s, e.s.Home, e.session)
+		for _, a := range connectPending(ofType(hist, "approval/asked"), ofType(hist, "approval/decided"), answered) {
+			answered[a.ID] = true
+			if code, body := e.c.send(http.MethodPost, "/interactions/"+url.PathEscape(a.ID), url.Values{"outcome": {"allowed-once"}}, "application/json"); code/100 != 2 {
+				e.t.Errorf("answering approval %s (%s) answered %d: %s", a.ID, a.Tool, code, body)
+			}
+		}
+	}
+	out := boot3TurnPolling(e.t, e.c, e.m, "/sessions/"+url.PathEscape(e.session), "ext"+strconv.Itoa(e.turns), answer, calls...)
 	for k, v := range out {
 		out[k] = extPlain(v)
 	}
@@ -728,7 +797,18 @@ func TestPluginFaultsSpareHost(t *testing.T) {
 		e.start()
 		waitUntil(t, extWait, "(5) ext2b's process", runB)
 		if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
-			if p, err := os.FindProcess(e.h.pid()); err == nil {
+			pid := e.h.pid()
+			// On Linux e.h is the scenario's pty host; dsh leads a session of
+			// its own under it and outlives the pty host's kill, so the process
+			// killed is dsh's, the one its status names.
+			if runtime.GOOS == "linux" {
+				m := regexp.MustCompile(`\tprocess (\d+)\t`).FindStringSubmatch(e.dsh("5", "status").stdout)
+				if m == nil {
+					t.Fatal("(5) dsh status names no host process")
+				}
+				pid, _ = strconv.Atoi(m[1])
+			}
+			if p, err := os.FindProcess(pid); err == nil {
 				_ = p.Kill()
 			}
 			e.h.await(time.Minute)

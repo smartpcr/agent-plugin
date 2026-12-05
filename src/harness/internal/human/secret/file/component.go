@@ -39,7 +39,8 @@ type Config struct {
 
 // Component is human.secrets: the process's secret store in the launch's home
 // (home.Key), provided under secret.Key, with its key where Config.Backend says
-// (DH-D-HUMAN-8). It reads and writes only when a holder asks; loading it
+// (DH-D-HUMAN-8). A reference the store lacks falls through to the launch
+// environment snapshot (secret.LaunchKey) when boot provides one. It reads and writes only when a holder asks; loading it
 // creates nothing, though "keychain" and "auto" probe the keychain with an item
 // they delete again.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
@@ -51,7 +52,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return fmt.Errorf("human.secrets: %w", err)
 	}
-	store := secret.NewStore(New(layout.Secrets(), Options{Keys: keys}))
+	sources := []secret.Source{New(layout.Secrets(), Options{Keys: keys})}
+	if env, ok := secret.LaunchKey.Lookup(ctx); ok && env != nil {
+		sources = append(sources, secret.EnvSource(env))
+	}
+	store := secret.NewStore(sources...)
 	if _, err := secret.Key.Provide(ctx, store); err != nil {
 		return err
 	}

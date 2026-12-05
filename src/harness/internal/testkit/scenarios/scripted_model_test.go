@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"testing"
 )
@@ -98,7 +99,28 @@ func (m *scriptedModel) requests() []string {
 	return append([]string(nil), m.bodies...)
 }
 
+// listedModels are the model names the endpoint's /models listing declares
+// image-capable, for a route that follows the listing (llm.deepseek listing:
+// follow): DSH_SCENARIO_MEDIA_MODEL, which DH-E-MEDIA-1/2 render pages for.
+func listedModels() []string {
+	if m := os.Getenv("DSH_SCENARIO_MEDIA_MODEL"); m != "" {
+		return []string{m}
+	}
+	return []string{"scripted"}
+}
+
 func (m *scriptedModel) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/models" {
+		var rows []map[string]any
+		for _, id := range listedModels() {
+			rows = append(rows, map[string]any{"id": id, "api_capabilities": map[string]any{"anthropic_messages": map[string]any{}},
+				"input_modalities": []string{"text", "image"}, "output_modalities": []string{"text"},
+				"context_window": 128000, "max_output_tokens": 8192})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": rows})
+		return
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
 		http.NotFound(w, r)
 		return

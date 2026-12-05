@@ -2,6 +2,7 @@ package subprocess_test
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -20,8 +21,8 @@ import (
 // untrusted plan.
 var modelStarted = sandbox.Untrusted("subprocess test: a fixture standing for a model-started command")
 
-// dialTree starts a RoleDial child under launch, registers it, and returns it
-// with the host's end of its connection.
+// dialTree starts a RoleDial child under launch, registers it with reg (none
+// when reg is nil), and returns it with the host's end of its connection.
 func dialTree(t *testing.T, reg *subprocess.Registry, ln net.Listener, launch sandbox.Launch) (*subprocess.Process, net.Conn, int) {
 	t.Helper()
 	spec := subprocesstest.Spec(t, subprocesstest.RoleDial, ln.Addr().Network(), ln.Addr().String())
@@ -30,7 +31,9 @@ func dialTree(t *testing.T, reg *subprocess.Registry, ln net.Listener, launch sa
 	spec.Stdout = w
 	p := subprocesstest.Start(t, spec)
 	t.Cleanup(func() { _ = out.Close() })
-	reg.Add(p)
+	if reg != nil {
+		reg.Add(p)
+	}
 	line, err := bufio.NewReader(out).ReadString('\n')
 	var pid int
 	if _, serr := fmt.Sscanf(line, "dialed %d", &pid); err != nil || serr != nil {
@@ -112,6 +115,38 @@ func TestPeerTreeOfADialingTree(t *testing.T) {
 			t.Cleanup(func() { _ = back.Close() })
 			if tree, err := reg.PeerTree(back); err != nil || tree.Trust != subprocess.Outside || tree.Peer != os.Getpid() {
 				t.Fatalf("PeerTree of the host's own connection = %+v, %v; want outside", tree, err)
+			}
+		})
+	}
+}
+
+// A tree no owner registered is still named: Start tracks every tree it creates,
+// so a host whose registry is empty refuses a command started for the model
+// (here, one that dials it) as Untrusted rather than serving it as Outside, and
+// still serves the host's own helper as Trusted. Once the command's tree is gone
+// its pid is Outside again.
+//
+//dsh:test DH-T-EXEC-17
+func TestPeerTreeKnowsTreesNoOwnerRegistered(t *testing.T) {
+	for _, ln := range listeners(t) {
+		t.Run(ln.Addr().Network(), func(t *testing.T) {
+			empty := subprocess.NewRegistry()
+			p, c, pid := dialTree(t, nil, ln, modelStarted)
+			if tree, err := empty.PeerTree(c); err != nil || tree.Trust != subprocess.Untrusted || tree.Root != p.Pid() || tree.Peer != pid {
+				t.Fatalf("PeerTree of an unregistered model command = %+v, %v; want untrusted, root %d", tree, err, p.Pid())
+			}
+			helper, hc, _ := dialTree(t, nil, ln, subprocesstest.Launch)
+			if tree, err := empty.PeerTree(hc); err != nil || tree.Trust != subprocess.Trusted || tree.Root != helper.Pid() {
+				t.Fatalf("PeerTree of an unregistered helper = %+v, %v; want trusted", tree, err)
+			}
+			if err := p.StopTree(context.Background(), time.Second); err != nil {
+				t.Fatalf("StopTree: %v", err)
+			}
+			if err := p.TreeGone(context.Background()); err != nil {
+				t.Fatalf("TreeGone: %v", err)
+			}
+			if tree, err := empty.PeerTree(c); err == nil && tree.Trust == subprocess.Untrusted {
+				t.Fatalf("PeerTree after the tree is gone = %+v; want it no longer untrusted", tree)
 			}
 		})
 	}

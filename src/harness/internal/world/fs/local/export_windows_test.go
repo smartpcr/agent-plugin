@@ -87,3 +87,6 @@ func (c *Captured) Dirs() []string {
 
 // Classify runs the real classify for err against the captured record.
 func (c *Captured) Classify(err error) error { return classify(err, c.what, c.rec) }
+
+// pin pins pol's roots for a test as a mutation does, resolving each root.
+func pin(pol sandbox.Policy) *pinned { return pinRoots(pol, false) }

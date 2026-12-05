@@ -21,6 +21,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
@@ -94,6 +97,39 @@ func bootDeepSeek(t *testing.T, v *listingVendor, db kv.DB, cfg DeepSeekConfig) 
 		err = f.Wait()
 	}
 	return root, rt, err
+}
+
+// The route reads images from the attachment store mounted when they are sent,
+// so a store that loads after the route still serves them.
+func TestDeepSeekImagesFromALaterStore(t *testing.T) {
+	root := testkit.Tree(t)
+	images := mountedImages(root)
+	if _, err := images(context.Background(), vocab.Image{Ref: "file:none"}); err == nil || !strings.Contains(err.Error(), "no attachment store") {
+		t.Fatalf("with no store mounted: %v", err)
+	}
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := blob.New(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := attachments.New(blobs, attachments.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := store.SaveFile(context.Background(), "page.png", strings.NewReader("\x89PNG page"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := attachments.Key.Provide(root, store); err != nil {
+		t.Fatal(err)
+	}
+	b, err := images(context.Background(), vocab.Image{Ref: ref.Ref.String()})
+	if err != nil || string(b) != "\x89PNG page" {
+		t.Fatalf("after the store mounted: %q, %v", b, err)
+	}
 }
 
 // A custom origin is never asked for a listing unless the route is configured

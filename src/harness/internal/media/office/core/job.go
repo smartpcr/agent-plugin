@@ -126,6 +126,9 @@ func (s *Service) execute(ctx context.Context, key, op, name, in string, ext off
 	defer func() { <-s.runs }()
 
 	out := filepath.Join(filepath.Dir(in), "result."+string(t.Format))
+	if s.cfg.Timeout > 0 {
+		ctx = office.WithRunTimeout(ctx, s.cfg.Timeout)
+	}
 	switch {
 	case eng == nil:
 		err = copyFile(in, out)

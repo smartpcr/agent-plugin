@@ -6,12 +6,14 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -63,6 +65,27 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if procs, ok := bootlaunch.ProcessesKey.Lookup(ctx); ok && procs != nil {
 		o.Trees = procs
 		o.Work = func() Work { return Work{Commands: len(procs.Live())} }
+	}
+	// The office service is looked up per call: it may load after this. A
+	// service that can probe is asked to in the background (one probe at a
+	// time; host.status answers within the client's call timeout), so a
+	// status read soon after names an engine no operation has run yet
+	// (DH-E-MEDIA-2).
+	var probing atomic.Bool
+	o.Office = func() (office.Status, bool) {
+		s, ok := office.Key.Lookup(ctx)
+		if !ok || s == nil {
+			return office.Status{}, false
+		}
+		if p, can := s.(interface {
+			Current(context.Context) office.Status
+		}); can && probing.CompareAndSwap(false, true) {
+			go func() {
+				defer probing.Store(false)
+				p.Current(ctx.Lifetime())
+			}()
+		}
+		return s.Status(), true
 	}
 	// The conversation commands are looked up per call: they may load after this.
 	o.Release = func(rctx context.Context, id string) (bool, error) {

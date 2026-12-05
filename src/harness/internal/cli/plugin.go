@@ -18,6 +18,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 )
 
 func pluginCommand() *command {
@@ -208,11 +210,29 @@ func runPluginInspect(st *state, v *cmdline.Values) error {
 		return rep.Err()
 	}
 	m := rep.Manifest
-	lines := []string{fmt.Sprintf("%s %s (%s)", m.Name, m.Version, m.Protocol), "digest " + rep.Digest}
+	lines := []string{fmt.Sprintf("%s %s (%s)", m.Name, m.Version, m.Protocol), "digest " + rep.Digest,
+		"command " + strings.Join(append([]string{m.Run.Command}, m.Run.Args...), " ")}
 	for _, c := range m.Capabilities {
 		lines = append(lines, "requests "+c.Name+": "+c.Reason)
 	}
-	return st.res.Line(strings.Join(lines, "\n"))
+	return st.res.Line(strings.Join(append(lines, pluginBackend(st)), "\n"))
+}
+
+// pluginBackend is the report's line naming the sandbox backend that would
+// confine the plugin on this machine, as dsh sandbox status probes it; the
+// plugin itself is not run.
+func pluginBackend(st *state) string {
+	t, err := st.openAdmin()
+	if err != nil {
+		return "backend unknown: " + err.Error()
+	}
+	defer t.close(st.env.Stderr)
+	svc, err := adminService(t, local.Name, sandbox.ServiceKey)
+	if err != nil {
+		return "backend unknown: " + err.Error()
+	}
+	c := sandbox.Expect(svc.Describe(st.ctx))
+	return fmt.Sprintf("backend %s (%s)", c.Backend, c.State)
 }
 
 func runPluginAdd(st *state, v *cmdline.Values) (err error) {

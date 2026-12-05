@@ -424,6 +424,8 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 		p.waitErr = err
 		close(p.exited)
 	}()
+	track(p)
+	adopt(p)
 	if ctx.Done() != nil {
 		go p.watch(ctx)
 	}

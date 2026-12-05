@@ -11,7 +11,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office/raster"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 )
 
 // Name is the component's catalogue name.
@@ -22,9 +21,10 @@ const Name = "office.service"
 // office.EngineKey when one is loaded and with page images through that
 // engine's per-page export (office/raster). Without an engine every operation
 // that needs one answers office/unavailable and a PDF source still renders.
-// Its run directory (job scratch and the cache) is under the launch's run
-// directory, or the system temporary directory without a home; unloading
-// cancels and waits for every call, then removes it.
+// Its run directory (job scratch and the cache) is a fresh directory under the
+// system temporary directory, never inside the harness home: LibreOffice writes
+// into the job scratch, and a sandbox write root inside the home is refused
+// (DH-ADR-SANDBOX-5). Unloading cancels and waits for every call, then removes it.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	// The engine is optional, and Cordis tracks only required injections, so it
 	// is looked up at each call rather than once here: an engine loaded after
@@ -39,14 +39,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	o.Rasterizer = r
-	parent := os.TempDir()
-	if l, ok := home.Key.Lookup(ctx); ok {
-		parent = filepath.Join(l.Run(), "office")
-		if err := os.MkdirAll(parent, 0o700); err != nil {
-			return err
-		}
-	}
-	dir, err := os.MkdirTemp(parent, "service-")
+	dir, err := os.MkdirTemp("", "service-")
 	if err != nil {
 		return err
 	}

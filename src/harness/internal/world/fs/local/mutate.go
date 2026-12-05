@@ -67,9 +67,7 @@ type pinned struct {
 	roots map[string]string // as issued -> canonical
 }
 
-func pin(pol sandbox.Policy) *pinned { return pinRoots(pol, false) }
-
-// pinRoots is pin; a fixed root is taken as issued, never resolved (FixedRoots).
+// pinRoots pins the policy's roots; a fixed root is taken as issued, never resolved (FixedRoots).
 func pinRoots(pol sandbox.Policy, fixed bool) *pinned {
 	c := &pinned{pol: pol, roots: map[string]string{}}
 	for _, r := range pol.WriteRoots() {

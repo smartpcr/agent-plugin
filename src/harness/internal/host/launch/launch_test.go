@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
@@ -323,6 +324,25 @@ func TestNoCredential(t *testing.T) {
 	reply = call(t, sock, "session.list", "")
 	if !strings.Contains(string(reply["error"]), "method-not-found") {
 		t.Fatalf("unknown method = %v", reply)
+	}
+}
+
+// host.status carries the office engine's status, so `dsh status` shows its
+// path, version and enforcement (DH-E-MEDIA-2); none is loaded, none is shown.
+func TestStatusOffice(t *testing.T) {
+	want := office.Status{State: office.StateAvailable, Engine: office.EngineInfo{Provider: "libreoffice", Path: `C:\LO\program\soffice.exe`, Version: "26.8.3", Enforcement: "partial", Ungoverned: "network"}}
+	h := start(t, temphome.New(t).Run(), launch.Options{Office: func() (office.Status, bool) { return want, true }})
+	reply := call(t, h.Paths().Socket, launch.MethodStatus, "")
+	var st launch.Status
+	if err := json.Unmarshal(reply["result"], &st); err != nil {
+		t.Fatalf("status reply %v: %v", reply, err)
+	}
+	if st.Office == nil || st.Office.Engine != want.Engine || st.Office.State != want.State {
+		t.Fatalf("status office = %+v, want %+v", st.Office, want)
+	}
+	none := start(t, temphome.New(t).Run(), launch.Options{Office: func() (office.Status, bool) { return office.Status{}, false }})
+	if s := none.Status(); s.Office != nil {
+		t.Fatalf("no office service, status office = %+v", s.Office)
 	}
 }
 

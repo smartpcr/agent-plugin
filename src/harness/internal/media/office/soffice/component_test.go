@@ -44,6 +44,9 @@ func TestComponentsWithoutLibreOffice(t *testing.T) {
 	t.Cleanup(root.Dispose)
 	layout := home.New(t.TempDir())
 	must(t, home.Ensure(layout))
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
 	_, err := home.Key.Provide(root, layout)
 	must(t, err)
 	_, err = sandbox.ResolverKey.Provide(root, sandbox.Resolver(&sandboxtest.Resolver{}))
@@ -101,14 +104,17 @@ func TestComponentsWithoutLibreOffice(t *testing.T) {
 		t.Fatalf("Images = %v, want %s through the engine's page export", err, office.ReasonUnavailable)
 	}
 
-	dirs, err := filepath.Glob(filepath.Join(layout.Run(), "office", "*"))
+	if inHome, _ := filepath.Glob(filepath.Join(layout.Root(), "*", "office", "*")); len(inHome) != 0 {
+		t.Fatalf("run directories %v are inside the harness home, where a sandbox write root is refused", inHome)
+	}
+	dirs, err := filepath.Glob(filepath.Join(tmp, "*"))
 	must(t, err)
 	if len(dirs) != 2 {
 		t.Fatalf("run directories %v, want the engine's and the service's", dirs)
 	}
 	service.Dispose()
 	engine.Dispose()
-	if left, _ := os.ReadDir(filepath.Join(layout.Run(), "office")); len(left) != 0 {
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
 		t.Fatalf("unloading left %d run directories", len(left))
 	}
 }

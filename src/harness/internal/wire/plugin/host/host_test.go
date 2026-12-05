@@ -180,16 +180,16 @@ func (r *recorder) snapshot() []plugin.Descriptor {
 }
 
 // TC-20: the stub in crash mode with a restart budget of 2 crashes three times:
-// two restarts occur, the third crash leaves it failed, and plugin.StateChanged
+// two restarts occur, the third crash leaves it closed (extensions.md §6.3), and plugin.StateChanged
 // records each step.
-func TestCrashRestartedWithinBudgetThenFailed(t *testing.T) {
+func TestCrashRestartedWithinBudgetThenClosed(t *testing.T) {
 	m, e, code := approved(t, stubplugin.Options{Name: "stub", Version: "1.0.0", ExitAfter: 300 * time.Millisecond})
 	root := testkit.Tree(t)
 	rec := listen(t, root)
 	p := start(t, root, m, e, code, host.Budget{MaxRestarts: 2, InitialDelay: 50 * time.Millisecond, MaxDelay: time.Second})
 
-	got := rec.await(t, plugin.StateFailed, 90*time.Second)
-	want := []string{"starting", "running", "restarting", "starting", "running", "restarting", "starting", "running", "failed"}
+	got := rec.await(t, plugin.StateClosed, 90*time.Second)
+	want := []string{"starting", "running", "restarting", "starting", "running", "restarting", "starting", "running", "closed"}
 	if !slices.Equal(states(got), want) {
 		t.Fatalf("plugin.StateChanged recorded %v, want %v", states(got), want)
 	}
@@ -203,30 +203,30 @@ func TestCrashRestartedWithinBudgetThenFailed(t *testing.T) {
 	}
 	last := got[len(got)-1]
 	if last.Status.Stage != plugin.StageRestart || last.Restarts != 2 || last.Pid != 0 {
-		t.Errorf("failed descriptor = %+v; want stage restart after 2 restarts and no process", last)
+		t.Errorf("closed descriptor = %+v; want stage restart after 2 restarts and no process", last)
 	}
 	if !strings.Contains(last.LastExit, "code 3") || !strings.Contains(last.LastExit, "crashing as asked") {
 		t.Errorf("last exit = %q; want the crash's code and stderr", last.LastExit)
 	}
-	if d := p.Descriptor(); d.Status.State != plugin.StateFailed || p.Session() != nil {
+	if d := p.Descriptor(); d.Status.State != plugin.StateClosed || len(d.Tools) != 0 || p.Session() != nil {
 		t.Errorf("after the budget: %+v, session %v", d, p.Session())
 	}
 }
 
-// An operator restart revives a failed plugin with a fresh budget; Close ends it
-// closed with its tree gone.
+// An operator restart revives a plugin its spent budget closed, with a fresh
+// budget; Close ends it closed with its tree gone.
 func TestOperatorRestartAfterFailureThenClose(t *testing.T) {
 	m, e, code := approved(t, stubplugin.Options{Name: "stub", Version: "1.0.0", ExitAfter: 200 * time.Millisecond})
 	root := testkit.Tree(t)
 	rec := listen(t, root)
 	p := start(t, root, m, e, code, host.Budget{MaxRestarts: 0, InitialDelay: 10 * time.Millisecond})
-	rec.await(t, plugin.StateFailed, 60*time.Second)
+	rec.await(t, plugin.StateClosed, 60*time.Second)
 	rec.mu.Lock()
 	rec.got = nil
 	rec.mu.Unlock()
 	p.Restart()
-	got := rec.await(t, plugin.StateFailed, 60*time.Second)
-	if want := []string{"starting", "running", "failed"}; !slices.Equal(states(got), want) {
+	got := rec.await(t, plugin.StateClosed, 60*time.Second)
+	if want := []string{"starting", "running", "closed"}; !slices.Equal(states(got), want) {
 		t.Fatalf("after the operator restart: %v, want %v", states(got), want)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -329,9 +329,9 @@ func TestHungPluginIsStopped(t *testing.T) {
 	s := spec(t, root, m, e, code, host.Budget{MaxRestarts: 0, InitialDelay: 10 * time.Millisecond})
 	s.PingInterval, s.PingTimeout = 100*time.Millisecond, 100*time.Millisecond
 	launch(t, s, nil)
-	got := rec.await(t, plugin.StateFailed, 30*time.Second)
+	got := rec.await(t, plugin.StateClosed, 30*time.Second)
 	last := got[len(got)-1]
-	if !slices.Equal(states(got), []string{"starting", "running", "failed"}) || !strings.Contains(last.LastExit, "hung") {
+	if !slices.Equal(states(got), []string{"starting", "running", "closed"}) || !strings.Contains(last.LastExit, "hung") {
 		t.Fatalf("recorded %v, last %+v (exit %q)", states(got), last.Status, last.LastExit)
 	}
 }

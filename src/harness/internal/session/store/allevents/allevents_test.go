@@ -29,6 +29,7 @@ import (
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"

@@ -36,7 +36,7 @@ func (s *seam) Prepare(_ context.Context, p sandbox.Policy, argv []string) (sand
 // unconfined.
 func TestConfinedRefusesWithoutSandbox(t *testing.T) {
 	root := testkit.Tree(t)
-	prepare := host.Confined(root, t.TempDir(), nil)
+	prepare := host.Confined(root, t.TempDir(), plugin.Entry{})
 	if _, err := prepare(context.Background(), []string{"x"}); herr.Kind(err) != sandbox.CodeUnavailable {
 		t.Fatalf("no resolver: %v", err)
 	}
@@ -64,9 +64,9 @@ func TestConfinedPlanEachStart(t *testing.T) {
 	}
 	rec := listen(t, root)
 	s := spec(t, root, m, e, code, host.Budget{MaxRestarts: 1, InitialDelay: 10 * time.Millisecond})
-	s.Launch, s.Prepare = sandbox.Launch{}, host.Confined(root, s.StateDir, e.Grants)
+	s.Launch, s.Prepare = sandbox.Launch{}, host.Confined(root, s.StateDir, e)
 	launch(t, s, nil)
-	rec.await(t, plugin.StateFailed, 60*time.Second)
+	rec.await(t, plugin.StateClosed, 60*time.Second)
 
 	helpers := res.Helpers()
 	if len(helpers) != 2 {
@@ -83,5 +83,42 @@ func TestConfinedPlanEachStart(t *testing.T) {
 		if p.Mode() != sandbox.WorkspaceWrite || !p.Network() || len(p.WriteRoots()) != 1 || sm.argv[i][0] == "" {
 			t.Errorf("plan %d: mode %s, network %v, roots %v, argv %v", i, p.Mode(), p.Network(), p.WriteRoots(), sm.argv[i])
 		}
+	}
+}
+
+// netlessSeam cannot deny the network, as the Windows restricted token: it
+// refuses a network-denied policy and plans any other.
+type netlessSeam struct{ seam }
+
+func (s *netlessSeam) Prepare(ctx context.Context, p sandbox.Policy, argv []string) (sandbox.Launch, error) {
+	if !p.Network() {
+		return sandbox.Launch{}, herr.New(sandbox.CodeNetworkUnenforceable, "the policy denies the network")
+	}
+	return s.seam.Prepare(ctx, p, argv)
+}
+
+// Where the network denial cannot be enforced a plugin without acceptUnenforced
+// is refused; one with it is planned once more with the network allowed
+// (DH-D-EXT-4).
+func TestConfinedNetworkUnenforceableNeedsAcceptUnenforced(t *testing.T) {
+	root := testkit.Tree(t)
+	res, sm := &sandboxtest.Resolver{}, &netlessSeam{}
+	if _, err := sandbox.ResolverKey.Provide(root, sandbox.Resolver(res)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sandbox.ServiceKey.Provide(root, sandbox.Service(sm)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.Confined(root, t.TempDir(), plugin.Entry{})(context.Background(), []string{"x"}); herr.Kind(err) != sandbox.CodeNetworkUnenforceable {
+		t.Fatalf("without acceptUnenforced: %v, want %s", err, sandbox.CodeNetworkUnenforceable)
+	}
+	if len(sm.policies) != 0 {
+		t.Fatalf("without acceptUnenforced the seam planned %d starts", len(sm.policies))
+	}
+	if _, err := host.Confined(root, t.TempDir(), plugin.Entry{AcceptUnenforced: true})(context.Background(), []string{"x"}); err != nil {
+		t.Fatalf("with acceptUnenforced: %v", err)
+	}
+	if h := res.Helpers(); len(h) != 3 || h[1].Network || !h[2].Network {
+		t.Fatalf("asked for %+v, want the denied request then one with the network", h)
 	}
 }

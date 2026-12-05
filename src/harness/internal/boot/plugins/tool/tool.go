@@ -53,6 +53,9 @@ type Plugin struct {
 	Trust    string   `json:"trust,omitempty"`
 	Granted  []string `json:"granted,omitempty"`
 	Tools    []string `json:"tools,omitempty"`
+	// Confinement is the sandbox state the running plugin process started
+	// under (full, partial, unconfined); empty when none runs.
+	Confinement string `json:"confinement,omitempty"`
 }
 
 // Out is the tool's result. Done is false when the request is not finished by
@@ -122,7 +125,7 @@ func row(p Plugin, d *plugin.Descriptor) Plugin {
 	if d == nil {
 		return p
 	}
-	p.Version, p.State, p.Trust, p.Tools = d.Version, d.Status.String(), d.Trust, d.Tools
+	p.Version, p.State, p.Trust, p.Tools, p.Confinement = d.Version, d.Status.String(), d.Trust, d.Tools, d.Confinement
 	for _, g := range d.Granted {
 		p.Granted = append(p.Granted, g.Name)
 	}

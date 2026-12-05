@@ -30,6 +30,8 @@ func TestPlanArgsRoundTrip(t *testing.T) {
 		{Kind: Unconfined, Backend: sandbox.BackendNone, Control: 5, Status: 6, Argv: []string{exe}, Keep: []uintptr{3, 4}},
 		{Kind: Confined, Backend: sandbox.BackendLandlock, Canary: canary, Control: 7, Status: 9, Argv: []string{exe},
 			Write: []string{filepath.Dir(canary), filepath.Dir(exe)}, Home: filepath.Join(filepath.Dir(canary), "home")},
+		{Kind: Confined, Backend: sandbox.BackendRestrictedToken, Canary: canary, Control: 7, Status: 9, Argv: []string{exe, "-c", "x"},
+			Program: filepath.Join(filepath.Dir(canary), "bash.exe"), PathFirst: []string{filepath.Dir(canary), filepath.Dir(exe)}},
 	} {
 		got, err := Parse(p.Args())
 		if err != nil || !reflect.DeepEqual(got, p) {
@@ -70,6 +72,12 @@ func TestPlanRefusesDisagreement(t *testing.T) {
 		},
 		"unconfined home": func(p *Plan) {
 			p.Kind, p.Backend, p.Canary, p.Home = Unconfined, sandbox.BackendNone, "", filepath.Dir(canary)
+		},
+		"relative program":         func(p *Plan) { p.Program = "bash.exe" },
+		"relative PATH directory":  func(p *Plan) { p.Program, p.PathFirst = exe, []string{"bin"} },
+		"PATH without the program": func(p *Plan) { p.PathFirst = []string{filepath.Dir(exe)} },
+		"unconfined program": func(p *Plan) {
+			p.Kind, p.Backend, p.Canary, p.Program = Unconfined, sandbox.BackendNone, "", exe
 		},
 	}
 	for name, edit := range bad {
@@ -181,5 +189,34 @@ func TestProveUnconfinedTriesNothing(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-root")
 	if _, err := prove(Plan{Kind: Confined, Backend: sandbox.BackendLandlock, Canary: canary, Write: []string{missing}}); !herr.Has(err, sandbox.CodeLaunchFailed) {
 		t.Errorf("prove(landlock) = %v, want %s", err, sandbox.CodeLaunchFailed)
+	}
+}
+
+// TestPlanCommandRunsTheProgram: a plan's Program replaces the command's
+// program, its PathFirst goes first on PATH (added when there is none), and a
+// plan without one runs the command and environment as given.
+func TestPlanCommandRunsTheProgram(t *testing.T) {
+	exe := absProgram(t)
+	dir := t.TempDir()
+	prog := filepath.Join(dir, "bash.exe")
+	sep := string(os.PathListSeparator)
+	p := Plan{Argv: []string{exe, "-c", "x"}}
+	env := []string{"A=1", "PATH=/old"}
+	if argv, got := p.command(env); !reflect.DeepEqual(argv, p.Argv) || !reflect.DeepEqual(got, env) {
+		t.Errorf("no program: command = %q, %q", argv, got)
+	}
+	p.Program, p.PathFirst = prog, []string{dir, filepath.Dir(exe)}
+	argv, got := p.command(env)
+	if want := []string{prog, "-c", "x"}; !reflect.DeepEqual(argv, want) {
+		t.Errorf("argv = %q, want %q", argv, want)
+	}
+	if want := []string{"A=1", "PATH=" + dir + sep + filepath.Dir(exe) + sep + "/old"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("env = %q, want %q", got, want)
+	}
+	if p.Argv[0] != exe {
+		t.Errorf("the plan's own Argv changed: %q", p.Argv)
+	}
+	if _, got := p.command([]string{"A=1"}); !reflect.DeepEqual(got, []string{"A=1", "PATH=" + dir + sep + filepath.Dir(exe)}) {
+		t.Errorf("no PATH: env = %q", got)
 	}
 }

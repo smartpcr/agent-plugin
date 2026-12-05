@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
+	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
@@ -203,6 +204,11 @@ func (Real) Tree(ctx context.Context, s *State) error {
 	root := t.root
 	procs := openProcesses(ctx, s)
 	t.procs = procs
+	// Every tree started while the tree is live is the host's: the shell tools,
+	// plugin hosts, MCP servers and workflows start theirs without adding them,
+	// so the registry adopts them (Live for the work summary, StopAll for the
+	// forced stop, PeerTree, the owner record), until Unload.
+	t.unadopt = procs.Adopt()
 	s.Host = t
 	if s.Diag != nil {
 		if _, err := diag.Key.Provide(root, s.Diag); err != nil {
@@ -227,6 +233,9 @@ func (Real) Tree(ctx context.Context, s *State) error {
 		return err
 	}
 	if _, err := egress.LaunchKey.Provide(root, egress.Lookup(s.Env.Trusted().Func())); err != nil {
+		return err
+	}
+	if _, err := secret.LaunchKey.Provide(root, secret.Lookup(s.Env.Func())); err != nil {
 		return err
 	}
 	// The launch's home (session.store opens its database there) and what
@@ -362,13 +371,40 @@ func launcherOps(def profile.Definition, d launch.Data) ([]loader.Op, error) {
 		return nil, nil
 	}
 	patch, err := listen.AddressFlags(d.Words)
-	if err != nil || patch == nil {
-		return nil, err
-	}
-	op, err := profile.Merge(listen.Name, patch)
 	if err != nil {
 		return nil, err
 	}
-	op.Name = listen.Name
-	return []loader.Op{op}, nil
+	var ops []loader.Op
+	if patch != nil {
+		op, err := profile.Merge(listen.Name, patch)
+		if err != nil {
+			return nil, err
+		}
+		op.Name = listen.Name
+		ops = append(ops, op)
+	}
+	// --no-open turns host.launch's browser open off at boot, so the launch never
+	// opens the system browser (which would spend the one-time launch token).
+	if noOpen(d.Words) {
+		op, err := profile.Merge(hostlaunch.Name, map[string]any{"open": false})
+		if err != nil {
+			return nil, err
+		}
+		op.Name = hostlaunch.Name
+		ops = append(ops, op)
+	}
+	return ops, nil
+}
+
+// noOpen reports whether the web app's words carry --no-open before any "--".
+func noOpen(words []string) bool {
+	for _, w := range words {
+		if w == "--" {
+			return false
+		}
+		if w == "--no-open" {
+			return true
+		}
+	}
+	return false
 }

@@ -2,6 +2,7 @@ package subprocess
 
 import (
 	"net"
+	"slices"
 	"strings"
 	"sync"
 
@@ -59,9 +60,46 @@ type Tree struct {
 // per system (peer_*.go); the trust tests replace it with a fake lookup.
 var peerPid = connPeerPid
 
+// started holds every tree Start created in this OS process, whichever owner
+// started it, until the tree is gone (tracked drops it then). The peer rule
+// answers from it: a registry holds only the trees its owner added, and a tree
+// nobody added must still be known for what it is, or a command started for the
+// model would be served at the host's endpoints as an Outside process.
+var started struct {
+	sync.Mutex
+	procs []*Process
+}
+
+// track adds p to the trees started in this process; a detached launch belongs
+// to no tree and is not tracked.
+func track(p *Process) {
+	if p.detached {
+		return
+	}
+	started.Lock()
+	started.procs = append(started.procs, p)
+	started.Unlock()
+}
+
+// tracked returns the started trees that are not gone, dropping the gone ones.
+func tracked() []*Process {
+	started.Lock()
+	defer started.Unlock()
+	live := started.procs[:0]
+	for _, p := range started.procs {
+		if !p.gone() {
+			live = append(live, p)
+		}
+	}
+	clear(started.procs[len(live):])
+	started.procs = live
+	return slices.Clone(live)
+}
+
 // PeerTree answers whether the local process behind c is in an Untrusted or a
-// Trusted tree of this registry, or Outside (DH-D-EXEC-2; A18 refuses a process
-// started for the model at the control endpoint). Membership is the job's on
+// Trusted tree of this registry or of those Start created in this OS process,
+// or Outside (DH-D-EXEC-2; A18 refuses a process started for the model at the
+// control endpoint). Membership is the job's on
 // Windows and the control group's on Linux, which is exact, and the process
 // group's and parent chain's on the process-group rung, which is best effort.
 // It fails with subprocess/peer-unknown when the peer cannot be named on this
@@ -74,10 +112,17 @@ func (r *Registry) PeerTree(c net.Conn) (Tree, error) {
 	return r.treeOf(pid), nil
 }
 
-// treeOf finds the registered tree pid is in.
+// treeOf finds the tree pid is in: a registered one, else one Start created in
+// this process (started).
 func (r *Registry) treeOf(pid int) Tree {
 	exact := true
-	for _, p := range r.Live() {
+	trees := r.Live()
+	for _, p := range tracked() {
+		if !slices.Contains(trees, p) {
+			trees = append(trees, p)
+		}
+	}
+	for _, p := range trees {
 		in := false
 		_ = p.withOwner(func(o treeOwner) error { in = o.member(pid); return nil })
 		if in {
