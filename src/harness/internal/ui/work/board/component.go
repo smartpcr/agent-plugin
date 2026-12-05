@@ -104,6 +104,18 @@ type Section struct {
 	OOB       bool
 	// Version is the fingerprint the section was drawn at.
 	Version string
+	// Flip draws the create form out of band with a poll's live region: the
+	// mode changed since the browser drew it, so the form appears or goes.
+	Flip bool
+}
+
+// Since is the poll cursor: the mode and the fingerprint the live region was
+// drawn at.
+func (s Section) Since() string {
+	if s.On {
+		return "on." + s.Version
+	}
+	return "off." + s.Version
 }
 
 // Load is the section of sid's tree.
@@ -297,33 +309,37 @@ func (d Deps) Messages(ctx context.Context, sid session.ID, before *Entry) (Time
 }
 
 const section = `{{define "work/board/section"}}<section class="sp-section work-board" id="{{.DOMID}}" aria-label="{{t "work.board.title"}}"` +
-	` hx-target="this" hx-swap="outerHTML"{{if .OOB}} hx-swap-oob="true"{{end}}` +
-	` hx-get="{{.Refresh}}?since={{.Version}}" hx-trigger="every ` + PollEvery + `" data-version="{{.Version}}">` +
-	`<h3 class="sp-section-title">{{t "work.board.title"}}</h3>` +
-	`<form class="wb-mode" hx-put="{{.Mode}}" data-route="board.mode"><input type="hidden" name="_token" value="{{.Token}}">` +
+	` hx-target="this" hx-swap="outerHTML"{{if .OOB}} hx-swap-oob="true"{{end}}>` +
+	`<h3 class="sp-section-title">{{t "work.board.title"}}</h3>{{template "work/board/create" .}}{{template "work/board/live" .}}` +
+	`<a class="wb-timeline" href="{{.Messages}}">{{t "work.board.timeline"}}</a></section>{{end}}` +
+	// The create form sits outside the polled live region, so a background
+	// redraw never clears what the owner is typing.
+	`{{define "work/board/create"}}<form class="wb-create" id="{{.DOMID}}-create" hx-post="{{.Tasks}}" hx-target="#{{.DOMID}}" data-route="board.create"` +
+	`{{if not .On}} hidden{{end}}{{if .Flip}} hx-swap-oob="true"{{end}}><input type="hidden" name="_token" value="{{.Token}}">` +
+	`<input name="subject" required aria-label="{{t "work.board.subject"}}" placeholder="{{t "work.board.subject"}}">` +
+	`<input name="description" aria-label="{{t "work.board.description"}}" placeholder="{{t "work.board.description"}}">` +
+	`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "work.board.create"}}</span></button></form>{{end}}` +
+	`{{define "work/board/live"}}<div class="wb-live" id="{{.DOMID}}-live" hx-target="this" hx-swap="outerHTML"` +
+	` hx-get="{{.Refresh}}?since={{.Since}}" hx-trigger="every ` + PollEvery + `" data-version="{{.Version}}">` +
+	`<form class="wb-mode" hx-target="#{{.DOMID}}" hx-put="{{.Mode}}" data-route="board.mode"><input type="hidden" name="_token" value="{{.Token}}">` +
 	`<input type="hidden" name="on" value="{{if .On}}false{{else}}true{{end}}">` +
 	`{{if .Requested}}<label class="wb-confirm"><input type="checkbox" name="confirm" value="true"> {{t "work.board.confirm"}}</label>{{end}}` +
 	`<button type="submit" class="k-button" data-size="sm" id="{{.DOMID}}-mode"><span class="k-button-label">{{if .On}}{{t "work.board.turn-off"}}{{else}}{{t "work.board.turn-on"}}{{end}}</span></button></form>` +
-	`{{if .On}}<form class="wb-create" hx-post="{{.Tasks}}" data-route="board.create"><input type="hidden" name="_token" value="{{.Token}}">` +
-	`<input name="subject" required aria-label="{{t "work.board.subject"}}" placeholder="{{t "work.board.subject"}}">` +
-	`<input name="description" aria-label="{{t "work.board.description"}}" placeholder="{{t "work.board.description"}}">` +
-	`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "work.board.create"}}</span></button></form>` +
-	`{{if .Empty}}<p class="wb-empty">{{t "work.board.empty"}}</p>{{end}}` +
+	`{{if .On}}{{if .Empty}}<p class="wb-empty">{{t "work.board.empty"}}</p>{{end}}` +
 	`{{range .Groups}}<h4 class="wb-group" data-status="{{.Status}}">{{t (status .Status)}}</h4><ul class="wb-cards">` +
 	`{{range .Cards}}<li class="wb-card" id="task-{{.ID}}" data-task="{{.ID}}" data-revision="{{.Revision}}" data-status="{{.Status}}">` +
 	`<span class="wb-subject">{{.Subject}}</span>` +
 	`{{if .Blocked}} <span class="wb-blocked" title="{{range .BlockedBy}}#{{.}} {{end}}">{{t "work.board.blocked"}}</span>{{end}}` +
 	`{{if .Owner}} <a class="wb-owner" href="{{.OwnerLink}}">{{.OwnerName}}</a>{{else}} <span class="wb-unowned">{{t "work.board.unowned"}}</span>{{end}}` +
 	`{{if .WriteScopes}} <span class="wb-scopes" title="{{t "work.board.advisory"}}">{{range .WriteScopes}}<code>{{.}}</code> {{end}}({{t "work.board.advisory"}})</span>{{end}}` +
-	`{{$c := .}}{{range $.Ops .}}<form class="wb-op" hx-put="{{$.Task $c.ID}}" data-route="board.update"><input type="hidden" name="_token" value="{{$.Token}}">` +
+	`{{$c := .}}{{range $.Ops .}}<form class="wb-op" hx-put="{{$.Task $c.ID}}" hx-target="#{{$.DOMID}}" data-route="board.update"><input type="hidden" name="_token" value="{{$.Token}}">` +
 	`<input type="hidden" name="op" value="{{.}}"><input type="hidden" name="revision" value="{{$c.Revision}}">` +
 	`<button type="submit" class="k-button" data-size="sm" id="task-{{$c.ID}}-{{.}}"><span class="k-button-label">{{t (op .)}}</span></button></form>{{end}}` +
-	`{{with $.Others $c}}<form class="wb-op" hx-put="{{$.Task $c.ID}}" data-route="board.update"><input type="hidden" name="_token" value="{{$.Token}}">` +
+	`{{with $.Others $c}}<form class="wb-op" hx-put="{{$.Task $c.ID}}" hx-target="#{{$.DOMID}}" data-route="board.update"><input type="hidden" name="_token" value="{{$.Token}}">` +
 	`<input type="hidden" name="op" value="reassign"><input type="hidden" name="revision" value="{{$c.Revision}}">` +
 	`<select name="owner" aria-label="{{t "work.board.op.reassign"}}">{{range .}}<option value="{{.Session}}">{{if .Name}}{{.Name}}{{else}}{{.Session}}{{end}}</option>{{end}}</select>` +
 	`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "work.board.op.reassign"}}</span></button></form>{{end}}` +
-	`</li>{{end}}</ul>{{end}}{{end}}` +
-	`<a class="wb-timeline" href="{{.Messages}}">{{t "work.board.timeline"}}</a></section>{{end}}`
+	`</li>{{end}}</ul>{{end}}{{end}}</div>{{if .Flip}}{{template "work/board/create" .}}{{end}}{{end}}`
 
 const timeline = `{{define "work/board/timeline"}}<section class="work-timeline" id="team-messages" aria-label="{{t "work.board.timeline"}}">` +
 	`<h2>{{t "work.board.timeline"}}</h2>` +
@@ -341,6 +357,7 @@ var (
 		"op":     func(o team.Op) msg.Key { return msg.Key("work.board.op." + string(o)) },
 	}).Parse(section + timeline))
 	sectionView   = ui.Register[Section]("work/board/section", set)
+	liveView      = ui.Register[Section]("work/board/live", set)
 	timelineView  = ui.Register[Timeline]("work/board/timeline", set)
 	errNoSessions = &web.Problem{Status: http.StatusServiceUnavailable, Detail: "the session service is not running", RetryAfter: 1}
 )
@@ -453,10 +470,17 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 				if err != nil {
 					return fail(rq, log, err)
 				}
-				if u := rq.URL(); u.Query().Get("since") == s.Version {
+				u := rq.URL()
+				since := u.Query().Get("since")
+				if since == s.Since() {
 					return web.NoContent()
 				}
-				return web.View(sectionView, s)
+				// Only the live region is redrawn; the create form keeps its
+				// draft unless the mode itself changed.
+				was, _, _ := strings.Cut(since, ".")
+				now, _, _ := strings.Cut(s.Since(), ".")
+				s.Flip = was != now
+				return web.View(liveView, s)
 			}},
 		{Name: "board.mode", Method: http.MethodPut, Pattern: "/sessions/{sid}/team-mode", Kind: web.Action, Access: rule, Form: &modeForm{},
 			Handle: func(rq *web.Request) web.Response {

@@ -339,14 +339,41 @@ func TestPreviewExplainsTheDraft(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(body, `id="schedule-preview"`) {
 		t.Fatalf("preview: %d %s", rec.Code, body)
 	}
-	for _, want := range []string{`datetime="2026-03-09T06:30:00Z">2026-03-09 02:30 EDT`, `datetime="2026-03-10T06:30:00Z"`, `datetime="2026-03-11T06:30:00Z"`} {
+	for _, want := range []string{`datetime="2026-03-09T06:30:00Z">2026-03-09 02:30 EDT (-04:00)`, `datetime="2026-03-10T06:30:00Z"`, `datetime="2026-03-11T06:30:00Z"`,
+		`data-note="gap">02:30 does not exist on 2026-03-08: that occurrence is skipped.`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("preview lacks %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "2026-03-08") {
+	if strings.Contains(body, "2026-03-08 ") {
 		t.Errorf("preview shows the skipped spring-forward day:\n%s", body)
 	}
+	// A wall time clear of the gap meets no change: no note.
+	form.Set("expr", "30 4 * * *")
+	if body := r.send(http.MethodPost, "/schedules/preview", form).Body.String(); strings.Contains(body, "data-note") || !strings.Contains(body, "2026-03-08 04:30 EDT (-04:00)") {
+		t.Errorf("a rule the change does not touch:\n%s", body)
+	}
+	// The autumn overlap: 01:30 comes twice and fires once, at the earlier
+	// (daylight) pass; the offset change shows in the offsets themselves.
+	r.now = time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	form.Set("expr", "30 1 * * *")
+	body = r.send(http.MethodPost, "/schedules/preview", form).Body.String()
+	for _, want := range []string{`datetime="2026-11-01T05:30:00Z">2026-11-01 01:30 EDT (-04:00)`, `datetime="2026-11-02T06:30:00Z">2026-11-02 01:30 EST (-05:00)`,
+		`data-note="overlap">01:30 occurs twice on 2026-11-01: it fires once, at the earlier time.`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the overlap's preview lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "2026-11-01T06:30:00Z") {
+		t.Errorf("the overlap fires twice:\n%s", body)
+	}
+	// An elapsed-time rule keeps counting real time across the change.
+	every := url.Values{"title": {"t"}, "prompt": {"p"}, "kind": {"every"}, "minutes": {"720"}, "zone": {"America/New_York"}}
+	if body := r.send(http.MethodPost, "/schedules/preview", every).Body.String(); !strings.Contains(body, `data-note="elapsed">This rule counts real time; its local time shifts by -1h after 2026-11-01.`) ||
+		!strings.Contains(body, "2026-11-01 07:00 EST (-05:00)") {
+		t.Errorf("an elapsed-time rule's preview:\n%s", body)
+	}
+	r.now = time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC)
 	form.Set("expr", "61 * * * *")
 	if body := r.send(http.MethodPost, "/schedules/preview", form).Body.String(); !strings.Contains(body, `class="ws-field-error"`) || strings.Contains(body, "<time") {
 		t.Errorf("an invalid rule's preview:\n%s", body)

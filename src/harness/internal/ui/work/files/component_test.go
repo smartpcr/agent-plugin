@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -108,9 +109,12 @@ func (a *app) append(t *testing.T, d event.Draft, err error) event.Seq {
 }
 
 // changed records a git turn whose hunks are patch.
-func (a *app) changed(t *testing.T, turn int) event.Seq {
+func (a *app) changed(t *testing.T, turn int) event.Seq { return a.changedWith(t, turn, patch) }
+
+// changedWith records a git turn whose hunks are p.
+func (a *app) changedWith(t *testing.T, turn int, p string) event.Seq {
 	t.Helper()
-	ref, err := a.blobs.Put(t.Context(), blob.KindData, strings.NewReader(patch), -1)
+	ref, err := a.blobs.Put(t.Context(), blob.KindData, strings.NewReader(p), -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,4 +247,109 @@ func between(s, from, to string) string {
 	}
 	v, _, _ := strings.Cut(after, to)
 	return v
+}
+
+var (
+	bodyRe    = regexp.MustCompile(`(?s)<pre class="wf-body">(.*?)</pre>`)
+	moreRe    = regexp.MustCompile(`class="wf-more" href="([^"]+)"`)
+	earlierRe = regexp.MustCompile(`class="wf-earlier" href="([^"]+)"`)
+)
+
+// TestPatchPagesTheSelectedFile is a review past the first page: the file's
+// diff starts after ShowBytes of other files, yet its first page is its own
+// start, and following More rejoins it, as the whole patch, exactly.
+func TestPatchPagesTheSelectedFile(t *testing.T) {
+	defer func(n int64) { files.ShowBytes = n }(files.ShowBytes)
+	files.ShowBytes = 64
+	a := mount(t)
+	var big, small strings.Builder
+	big.WriteString("diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,40 +1,40 @@\n")
+	for i := range 40 {
+		fmt.Fprintf(&big, "+line %d of a\n", i)
+	}
+	small.WriteString("diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1,9 +1,9 @@\n")
+	for i := range 9 {
+		fmt.Fprintf(&small, "+line %d of b\n", i)
+	}
+	cs := a.changedWith(t, 1, big.String()+small.String())
+	follow := func(path string) (string, int) {
+		var got strings.Builder
+		pages := 0
+		for next := path; next != ""; pages++ {
+			rec := a.get(next)
+			body := html.UnescapeString(rec.Body.String())
+			m := bodyRe.FindStringSubmatch(body)
+			if rec.Code != http.StatusOK || m == nil || m[1] == "" {
+				t.Fatalf("page %d of %s = %d, want a part of the patch:\n%s", pages, path, rec.Code, body)
+			}
+			got.WriteString(m[1])
+			next = ""
+			if mm := moreRe.FindStringSubmatch(body); mm != nil {
+				next = mm[1]
+			}
+		}
+		return got.String(), pages
+	}
+	got, pages := follow(fmt.Sprintf("/sessions/s1/files/changes/%d?path=b.go", cs))
+	if got != small.String() || pages < 2 {
+		t.Fatalf("b.go over %d pages:\n%q\nwant\n%q", pages, got, small.String())
+	}
+	if got, _ := follow(fmt.Sprintf("/sessions/s1/files/changes/%d", cs)); got != big.String()+small.String() {
+		t.Fatalf("the whole patch rejoined:\n%q", got)
+	}
+	if rec := a.get(fmt.Sprintf("/sessions/s1/files/changes/%d?from=-1", cs)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a negative from = %d", rec.Code)
+	}
+}
+
+// TestEarlierFilesStayReachable is a long session: more changed turns than
+// the section keeps, then more unrelated events than it reads. The section
+// stays, with Earlier, and following Earlier reaches every turn and the first
+// presentation exactly once.
+func TestEarlierFilesStayReachable(t *testing.T) {
+	defer func(n int) { files.ScanEvents = n }(files.ScanEvents)
+	files.ScanEvents = 20
+	a := mount(t)
+	a.presented(t, "first.txt", "one")
+	for turn := 1; turn <= files.KeepTurns+2; turn++ {
+		a.changed(t, turn)
+	}
+	for i := range 3 * files.ScanEvents / 2 {
+		d, err := event.TurnStartType.Draft(event.TurnStart{Turn: 100 + i})
+		a.append(t, d, err)
+		d, err = event.TurnEndType.Draft(event.TurnEnd{Turn: 100 + i, Reason: event.Reason{Kind: event.ReasonCompleted}})
+		a.append(t, d, err)
+	}
+	page := html.UnescapeString(a.draw(t))
+	if strings.Contains(page, " hidden") || strings.Contains(page, "wf-turn") || !earlierRe.MatchString(page) {
+		t.Fatalf("the section past its window is not a visible Earlier link:\n%s", page)
+	}
+	seen := map[string]int{}
+	turnRe := regexp.MustCompile(`data-turn="(\d+)"`)
+	for next, n := earlierRe.FindStringSubmatch(page)[1], 0; next != ""; n++ {
+		if n > 10 {
+			t.Fatal("Earlier does not reach the log's start")
+		}
+		rec := a.get(next)
+		body := html.UnescapeString(rec.Body.String())
+		if rec.Code != http.StatusOK || !strings.Contains(body, `class="wf-history"`) || strings.Contains(body, "hx-trigger") {
+			t.Fatalf("earlier page %s = %d:\n%s", next, rec.Code, body)
+		}
+		for _, m := range turnRe.FindAllStringSubmatch(body, -1) {
+			seen["turn "+m[1]]++
+		}
+		seen["first.txt"] += strings.Count(body, `download="first.txt"`)
+		next = ""
+		if m := earlierRe.FindStringSubmatch(body); m != nil {
+			next = m[1]
+		}
+	}
+	for turn := 1; turn <= files.KeepTurns+2; turn++ {
+		if seen[fmt.Sprintf("turn %d", turn)] != 1 {
+			t.Errorf("turn %d shown %d times across the earlier pages (%v)", turn, seen[fmt.Sprintf("turn %d", turn)], seen)
+		}
+	}
+	if seen["first.txt"] != 1 {
+		t.Errorf("the first presentation shown %d times (%v)", seen["first.txt"], seen)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -106,6 +107,102 @@ func (t Timing) Preview(now time.Time, n int) ([]time.Time, error) {
 		out = append(out, at)
 	}
 	return out, nil
+}
+
+// NoteKind is what a zone's clock change does to a rule's occurrences.
+type NoteKind string
+
+const (
+	// NoteGap: the rule's wall time does not exist on that date; that
+	// occurrence is skipped (caltime.GapSkip).
+	NoteGap NoteKind = "gap"
+	// NoteOverlap: the rule's wall time occurs twice on that date; it fires
+	// once, at the earlier time.
+	NoteOverlap NoteKind = "overlap"
+	// NoteElapsed: the rule counts real time, so its local time shifts by the
+	// change after that date.
+	NoteElapsed NoteKind = "elapsed"
+)
+
+// Note explains the next clock change a rule meets.
+type Note struct {
+	Kind NoteKind
+	// At is the change, in the zone.
+	At time.Time
+	// Clock is the wall time in the gap or the overlap ("15:04").
+	Clock string
+	// Shift is the zone's offset after the change minus before it.
+	Shift time.Duration
+}
+
+// NoteHorizon bounds how far ahead Notes looks for the zone's next change.
+const NoteHorizon = 366 * 24 * time.Hour
+
+// Notes explains the next clock change after now of the zone t's occurrences
+// are read in: the rule's own zone for daily, weekly and cron; view for
+// every, whose occurrences count elapsed time. A wall time in a spring gap is
+// skipped and one in an autumn overlap fires once; an every rule's local time
+// shifts. Notes is nil when the zone does not change within NoteHorizon, the
+// rule meets no wall time the change affects, or t is not a valid rule. It
+// reads no clock.
+func (t Timing) Notes(now time.Time, view *time.Location) []Note {
+	loc := view
+	switch t.Kind {
+	case KindDaily, KindWeekly, KindCron:
+		z, err := time.LoadLocation(t.Zone)
+		if err != nil {
+			return nil
+		}
+		loc = z
+	case KindEvery:
+	default:
+		return nil
+	}
+	if loc == nil {
+		return nil
+	}
+	_, end := now.In(loc).ZoneBounds()
+	if end.IsZero() || end.Sub(now) > NoteHorizon {
+		return nil
+	}
+	_, before := now.In(loc).Zone()
+	_, after := end.In(loc).Zone()
+	shift := time.Duration(after-before) * time.Second
+	if shift == 0 {
+		return nil
+	}
+	at := end.In(loc)
+	if t.Kind == KindEvery {
+		return []Note{{Kind: NoteElapsed, At: at, Shift: shift}}
+	}
+	// The same rule on the clock before the change, which never changes: its
+	// occurrence inside the gap (or the overlap's first pass) is the wall time
+	// the change affects. Etc/GMT zones carry whole hours, signs inverted.
+	if before%3600 != 0 {
+		return nil
+	}
+	shadow := t
+	switch h := -before / 3600; {
+	case h > 0:
+		shadow.Zone = "Etc/GMT+" + strconv.Itoa(h)
+	case h < 0:
+		shadow.Zone = "Etc/GMT" + strconv.Itoa(h)
+	default:
+		shadow.Zone = "Etc/GMT"
+	}
+	r, err := shadow.Rule()
+	if err != nil {
+		return nil
+	}
+	lo, hi, kind := end, end.Add(shift), NoteGap
+	if shift < 0 {
+		lo, hi, kind = end.Add(shift), end, NoteOverlap
+	}
+	hit, ok := r.Next(lo.Add(-time.Nanosecond))
+	if !ok || !hit.Before(hi) {
+		return nil
+	}
+	return []Note{{Kind: kind, At: at, Clock: hit.In(time.FixedZone("", before)).Format("15:04"), Shift: shift}}
 }
 
 // Rule is t as a recurrence rule of package recur. It is pure: the same

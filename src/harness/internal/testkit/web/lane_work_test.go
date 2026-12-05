@@ -162,3 +162,43 @@ func TestLaneStopsAJobAndAWorkflow(t *testing.T) {
 		t.Errorf("tripwires %+v", w)
 	}
 }
+
+// TestLaneBoardKeepsTheDraft is the Shared tasks draft (DH-D-UIWORK-6 per-tab
+// forms): while the owner types a task, the board changes elsewhere (a task
+// written through the session's agent, not by this form) and the open
+// section's poll redraws the cards; the subject typed so far, and its focus,
+// survive on the same document.
+func TestLaneBoardKeepsTheDraft(t *testing.T) {
+	r := startLaneWith(t, "    - id: subagents\n      name: subagent.manager\n    - id: team.board\n      name: team.board\n")
+	if err := r.b.Viewport(1440, 900); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	r.waitFor(t, "the panel's keep-docked form", laneReady+`!!document.querySelector('#session-panel form.sp-dock')`)
+	if code, err := scenario.Eval[int](r.b, `(async () => { const f = document.querySelector('#session-panel form.sp-dock'); return (await fetch(f.action, {method: 'POST', body: new URLSearchParams(new FormData(f)), credentials: 'same-origin', redirect: 'manual'})).status; })()`); err != nil || code >= 400 {
+		t.Fatalf("keep docked: %d %v", code, err)
+	}
+	r.open(t)
+	r.waitFor(t, "the board switched off", laneReady+`!!document.querySelector('section.work-board form.wb-mode button') && document.querySelector('section.work-board form.wb-create')?.hidden === true`)
+	if err := r.b.Click(`section.work-board form.wb-mode button`); err != nil {
+		t.Fatalf("turn teamwork on: %v", err)
+	}
+	create := `document.querySelector('section.work-board form.wb-create')`
+	r.waitFor(t, "the create form", `!!`+create+` && !`+create+`.hidden`)
+	r.keep(t)
+	const draft = "draft the owner is typing"
+	if _, err := scenario.Eval[bool](r.b, `(() => { const i = `+create+`.querySelector('input[name=subject]'); i.focus(); i.value = "`+draft+`"; return true; })()`); err != nil {
+		t.Fatalf("type the draft: %v", err)
+	}
+	if code, err := scenario.Eval[int](r.b, `(async () => { const f = `+create+`; const b = new URLSearchParams({_token: f.querySelector('input[name=_token]').value, subject: 'written elsewhere', description: ''}); return (await fetch(f.getAttribute('hx-post'), {method: 'POST', body: b, headers: {'HX-Request': 'true'}, credentials: 'same-origin'})).status; })()`); err != nil || code >= 400 {
+		t.Fatalf("change the board elsewhere: %d %v", code, err)
+	}
+	r.waitFor(t, "the poll's redrawn cards", `[...document.querySelectorAll('section.work-board .wb-card .wb-subject')].some(s => s.textContent === 'written elsewhere')`)
+	if ok, err := scenario.Eval[bool](r.b, `(() => { const i = `+create+`?.querySelector('input[name=subject]'); return !!i && i.value === "`+draft+`" && document.activeElement === i; })()`); err != nil || !ok {
+		t.Fatalf("the background redraw lost the owner's draft (%v)", err)
+	}
+	r.kept(t, "the board's poll")
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}

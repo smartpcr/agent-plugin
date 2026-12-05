@@ -494,6 +494,10 @@
     "name": "ui.files"
   },
   {
+    "id": "ui.preset",
+    "name": "ui.preset"
+  },
+  {
     "id": "ui.subagents",
     "name": "ui.subagents"
   },

@@ -155,10 +155,10 @@ func revision(t *testing.T, body, task string) string {
 // board out of band, completing, and a non-owner refused (DH-T-UIWORK-12).
 func TestBoardSwitchesCreatesAndUpdates(t *testing.T) {
 	a := mount(t, tree{})
-	if body := a.draw(t, "rev"); !strings.Contains(body, `id="board-lead"`) || !strings.Contains(body, "Turn teamwork on") || strings.Contains(body, "wb-create") {
+	if body := a.draw(t, "rev"); !strings.Contains(body, `id="board-lead"`) || !strings.Contains(body, "Turn teamwork on") || !strings.Contains(body, `data-route="board.create" hidden>`) {
 		t.Fatalf("a member's panel does not draw its root's board switched off:\n%s", body)
 	}
-	if rec := a.send(http.MethodPut, "/sessions/rev/team-mode", url.Values{"on": {"true"}}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "wb-create") {
+	if rec := a.send(http.MethodPut, "/sessions/rev/team-mode", url.Values{"on": {"true"}}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-route="board.create"><input`) {
 		t.Fatalf("switching on answered %d:\n%s", rec.Code, rec.Body)
 	}
 	for _, s := range []string{"write the parser", "review the parser"} {
@@ -373,7 +373,28 @@ func TestOpenBoardFollowsAgentChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := a.get(m[1])
-	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "written by rev") || strings.Contains(body, m[1]) {
-		t.Fatalf("a poll after the agent's change: %d\n%s", rec.Code, body)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "written by rev") || strings.Contains(body, m[1]) ||
+		!strings.HasPrefix(body, `<div class="wb-live" id="board-lead-live"`) || strings.Contains(body, "wb-create") {
+		t.Fatalf("a poll after the agent's change redraws more than the live region (the owner's draft):\n%d %s", rec.Code, body)
+	}
+}
+
+// TestBoardPollKeepsTheDraftUnlessTheModeFlips is the create form's draft: a
+// poll never carries it, unless the mode changed since the browser drew the
+// region, when it comes out of band to appear (DH-D-UIWORK-6 per-tab drafts).
+func TestBoardPollKeepsTheDraftUnlessTheModeFlips(t *testing.T) {
+	a := mount(t, tree{})
+	m := regexp.MustCompile(`hx-get="(/sessions/lead/board\?since=off\.[^"]+)"`).FindStringSubmatch(a.draw(t, "lead"))
+	if m == nil {
+		t.Fatalf("the board off does not poll with its mode:\n%s", a.draw(t, "lead"))
+	}
+	b, _ := a.deps.Board()
+	if err := b.SetMode(t.Context(), "lead", team.Actor{Agent: "lead"}, true, true); err != nil {
+		t.Fatal(err)
+	}
+	rec := a.get(m[1])
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `id="board-lead-create"`) ||
+		!strings.Contains(body, `hx-swap-oob="true"><input`) || strings.Contains(body, "hidden><input") {
+		t.Fatalf("a poll across a mode flip does not bring the create form:\n%d %s", rec.Code, body)
 	}
 }

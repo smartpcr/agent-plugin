@@ -13,6 +13,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 )
 
 // TeardownHooks are the registry's parts of an instance's teardown.
@@ -106,6 +107,24 @@ func InboxOf(a Agent) (*Inbox, bool) {
 	if h, ok := a.(InboxHolder); ok {
 		if in := h.Inbox(); in != nil {
 			return in, true
+		}
+	}
+	return nil, false
+}
+
+// ScopeOwner is an Instance that holds its own scope (the driver's).
+type ScopeOwner interface {
+	OwnScope() *scope.Scope
+}
+
+// OwnScope is a's own scope, which alone can change what it encloses: an agent
+// preset's Select rebinds a blank session with it (agentpreset.Target). ok is
+// false for an instance that keeps none.
+func OwnScope(a Agent) (*scope.Scope, bool) {
+	a, _ = unwrap(a)
+	if o, ok := a.(ScopeOwner); ok {
+		if s := o.OwnScope(); s != nil {
+			return s, true
 		}
 	}
 	return nil, false

@@ -208,6 +208,10 @@
     # presented (deliver/present) with a preview and a download.
     - id: ui.files
       name: ui.files
+    # The Agent preset section (DH-D-UIWORK-1): pick the preset of a session
+    # before its first turn; a locked chip once a turn has started.
+    - id: ui.preset
+      name: ui.preset
     # The Subagents section (DH-D-UIWORK-4): the root's delegation ledger as a
     # nested tree with how each member's latest run ended, and Stop on a
     # running member (session.cancel on the child).

@@ -117,6 +117,7 @@ ui.keys                     C1    -                         ui.keys             
 ui.menu                     C1    -                         -                                                                   -     all
 ui.nav                      C1    -                         -                                                                   -     all
 ui.prefs                    C1    -                         ui.prefs                                                            -     all
+ui.preset                   C1    -                         -                                                                   -     all
 ui.preview                  C1    -                         -                                                                   -     all
 ui.schedule                 C1    -                         -                                                                   -     all
 ui.sessionpanel             C1    -                         -                                                                   -     all

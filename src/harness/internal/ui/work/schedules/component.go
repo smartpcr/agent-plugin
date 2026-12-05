@@ -232,7 +232,8 @@ const editor = `{{define "work/schedules/editor"}}<section class="ws-editor" id=
 	`{{define "work/schedules/err"}}{{if .}}<p class="ws-field-error" role="alert">{{.}}</p>{{end}}{{end}}` +
 	`{{define "work/schedules/preview"}}<div class="ws-preview" id="schedule-preview" aria-live="polite">` +
 	`{{if .Error}}<p class="ws-field-error" role="alert">{{.Error}}</p>{{else if .Times}}<p>{{t "work.schedules.preview"}}</p>` +
-	`<ul>{{range .Times}}<li><time datetime="{{.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.Format "2006-01-02 15:04 MST"}}</time></li>{{end}}</ul>{{end}}</div>{{end}}`
+	`<ul>{{range .Times}}<li><time datetime="{{.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.Format "2006-01-02 15:04 MST (-07:00)"}}</time></li>{{end}}</ul>` +
+	`{{range .Notes}}<p class="ws-note" role="note" data-note="{{.Kind}}">{{if eq (print .Kind) "elapsed"}}{{t "work.schedules.note.elapsed" (shift .Shift) (.At.Format "2006-01-02")}}{{else}}{{t (key "note" (print .Kind)) .Clock (.At.Format "2006-01-02")}}{{end}}</p>{{end}}{{end}}</div>{{end}}`
 
 // PreviewPath is the editor's draft check: the rule's next occurrences, or
 // why it would be refused, before anything is saved.
@@ -242,9 +243,11 @@ const PreviewPath = Path + "/preview"
 const PreviewCount = 3
 
 // Preview is the draft check's answer: the next occurrences in the rule's
-// zone, or the refusal.
+// zone with their UTC offsets and the next clock change the rule meets, or the
+// refusal.
 type Preview struct {
 	Times []time.Time
+	Notes []schedule.Note
 	Error string
 }
 
@@ -266,7 +269,7 @@ func PreviewOf(d Draft, now time.Time) Preview {
 	for i := range ts {
 		ts[i] = ts[i].In(loc)
 	}
-	return Preview{Times: ts}
+	return Preview{Times: ts, Notes: d.Timing().Notes(now, loc)}
 }
 
 var (
@@ -274,6 +277,7 @@ var (
 		"key":      func(group, v string) msg.Key { return msg.Key("work.schedules." + group + "." + v) },
 		"link":     Link,
 		"when":     func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 MST") },
+		"shift":    shift,
 		"kinds":    func() []string { return kinds },
 		"targets":  func() []string { return targets },
 		"weekdays": func() []string { return weekdays },
@@ -297,6 +301,15 @@ var (
 	editorView  = ui.Register[Editor]("work/schedules/editor", set)
 	previewView = ui.Register[Preview]("work/schedules/preview", set)
 )
+
+// shift is a clock change as a signed offset: "+1h", "-1h", "+0h30m".
+func shift(d time.Duration) string {
+	sign := "+"
+	if d < 0 {
+		sign, d = "-", -d
+	}
+	return sign + strings.TrimSuffix(strings.TrimSuffix(d.String(), "0s"), "0m")
+}
 
 // Deps are what the routes read: the schedule service, looked up each time,
 // and the clock a preview reads (time.Now when nil).

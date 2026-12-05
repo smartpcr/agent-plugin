@@ -8,6 +8,8 @@
 package files
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -51,6 +54,9 @@ const PollEvery = "5s"
 var (
 	// ScanEvents is how far back the section reads the session's log.
 	ScanEvents = 2000
+	// HistoryEvents bounds how far back one Earlier request reads, window by
+	// window, past stretches with no file records.
+	HistoryEvents = 20 * ScanEvents
 	// KeepTurns is how many changed turns the section lists, newest first.
 	KeepTurns = 5
 	// ShowBytes is the most of a patch or a preview one answer shows.
@@ -81,22 +87,31 @@ type Presented struct {
 	Files []present.File
 }
 
-// Section is the Files section of the page's session.
+// Section is the Files section of the page's session, or, with Before set, a
+// page of its earlier records.
 type Section struct {
 	Session   session.ID
 	Turns     []Turn
 	Presented []Presented
+	// Before is where an earlier page ends (exclusive); zero is the section.
+	Before event.Seq
+	// Earlier is where the next earlier page ends: records before it were not
+	// read or not kept. Zero when the log's start was reached.
+	Earlier event.Seq
 	// Version fingerprints the log the section was drawn at.
 	Version string
 }
 
-// Empty reports whether there is nothing to show.
-func (s Section) Empty() bool { return len(s.Turns) == 0 && len(s.Presented) == 0 }
+// Empty reports whether there is nothing to show, now or earlier.
+func (s Section) Empty() bool { return len(s.Turns) == 0 && len(s.Presented) == 0 && s.Earlier == 0 }
 
 func (s Section) base() string { return "/sessions/" + url.PathEscape(string(s.Session)) + "/files" }
 
 // Read is files.read with the version the section was drawn at.
 func (s Section) Read() string { return s.base() + "?since=" + s.Version }
+
+// EarlierLink is files.read of the page before Earlier.
+func (s Section) EarlierLink() string { return s.base() + "?before=" + seqString(s.Earlier) }
 
 // Review is files.review of the turn recorded at seq.
 func (s Section) Review(seq event.Seq) string { return s.base() + "/changes/" + seqString(seq) }
@@ -134,38 +149,70 @@ func (d Deps) read(ctx context.Context, id session.ID, fn func(session.ReadSessi
 }
 
 // Load is sid's section from the last ScanEvents events of its log.
-func (d Deps) Load(ctx context.Context, sid session.ID) (Section, error) {
-	s := Section{Session: sid}
+func (d Deps) Load(ctx context.Context, sid session.ID) (Section, error) { return d.load(ctx, sid, 0) }
+
+// load reads the records before before (the log's end when zero), newest
+// first: one ScanEvents window for the section; for an earlier page, windows
+// back until one holds a record or HistoryEvents are read. More than KeepTurns
+// changed turns are cut at the oldest kept one, with what precedes it left to
+// the next earlier page.
+func (d Deps) load(ctx context.Context, sid session.ID, before event.Seq) (Section, error) {
+	s := Section{Session: sid, Before: before}
 	var n session.Offset
 	err := d.read(ctx, sid, func(r session.ReadSession) error {
 		n = r.Len()
-		at := session.Offset(0)
-		if n > session.Offset(ScanEvents) {
-			at = n - session.Offset(ScanEvents)
+		end := n
+		if before > 0 && session.Offset(before) < end {
+			end = session.Offset(before)
 		}
-		for at < n {
-			evs, err := r.Read(ctx, at, 500)
-			if err != nil || len(evs) == 0 {
-				return err
+		limit := session.Offset(ScanEvents)
+		if before > 0 {
+			limit = session.Offset(HistoryEvents)
+		}
+		for read := session.Offset(0); end > 0 && read < limit; {
+			at := session.Offset(0)
+			if end > session.Offset(ScanEvents) {
+				at = end - session.Offset(ScanEvents)
 			}
-			for _, ev := range evs {
-				switch ev.Type() {
-				case changes.ChangesType.Name():
-					if p, err := changes.ChangesType.As(ev); err == nil {
-						s.Turns = append([]Turn{{Seq: ev.Seq(), Payload: p}}, s.Turns...)
+			var turns []Turn
+			var shown []Presented
+			for next := at; next < end; {
+				evs, err := r.Read(ctx, next, 500)
+				if err != nil || len(evs) == 0 {
+					return err
+				}
+				for _, ev := range evs {
+					if session.Offset(ev.Seq()) >= end {
+						break
 					}
-				case present.Type.Name():
-					if p, err := present.Type.As(ev); err == nil {
-						s.Presented = append([]Presented{{Seq: ev.Seq(), Files: p.Files}}, s.Presented...)
+					switch ev.Type() {
+					case changes.ChangesType.Name():
+						if p, err := changes.ChangesType.As(ev); err == nil {
+							turns = append([]Turn{{Seq: ev.Seq(), Payload: p}}, turns...)
+						}
+					case present.Type.Name():
+						if p, err := present.Type.As(ev); err == nil {
+							shown = append([]Presented{{Seq: ev.Seq(), Files: p.Files}}, shown...)
+						}
 					}
 				}
+				next = session.Offset(evs[len(evs)-1].Seq()) + 1
 			}
-			at = session.Offset(evs[len(evs)-1].Seq()) + 1
+			s.Turns, s.Presented = append(s.Turns, turns...), append(s.Presented, shown...)
+			read += end - at
+			end = at
+			if before == 0 || len(s.Turns)+len(s.Presented) > 0 {
+				break
+			}
 		}
+		s.Earlier = event.Seq(end)
 		return nil
 	})
 	if len(s.Turns) > KeepTurns {
+		cut := s.Turns[KeepTurns-1].Seq
 		s.Turns = s.Turns[:KeepTurns]
+		s.Presented = slices.DeleteFunc(s.Presented, func(p Presented) bool { return p.Seq < cut })
+		s.Earlier = cut
 	}
 	h := fnv.New64a()
 	fmt.Fprintf(h, "%d|%+v|%+v", n, s.Turns, s.Presented)
@@ -201,9 +248,23 @@ type Text struct {
 	Cut    bool
 	Binary bool
 	Link   string
+	// Next is the offset after Body when Cut, where the next page starts.
+	Next int64
+	// More asks for the next page; empty when there is none to ask for.
+	More string
 }
 
-func (d Deps) text(rd io.Reader) (Text, error) {
+func (d Deps) text(rd io.Reader) (Text, error) { return d.page(rd, 0, false) }
+
+// page is rd from byte from: at most ShowBytes, ended on a line when lines (a
+// patch's pages split between whole lines, so they rejoin to the patch) or
+// else on a character, and masked.
+func (d Deps) page(rd io.Reader, from int64, lines bool) (Text, error) {
+	if from > 0 {
+		if _, err := io.CopyN(io.Discard, rd, from); err != nil && !errors.Is(err, io.EOF) {
+			return Text{}, err
+		}
+	}
 	b, err := io.ReadAll(io.LimitReader(rd, ShowBytes+1))
 	if err != nil {
 		return Text{}, err
@@ -211,9 +272,13 @@ func (d Deps) text(rd io.Reader) (Text, error) {
 	t := Text{Cut: int64(len(b)) > ShowBytes}
 	if t.Cut {
 		b = b[:ShowBytes]
+		if i := bytes.LastIndexByte(b, '\n'); lines && i >= 0 {
+			b = b[:i+1]
+		}
 		for i := 0; i < utf8.UTFMax && len(b) > 0 && !utf8.Valid(b); i++ {
 			b = b[:len(b)-1]
 		}
+		t.Next = from + int64(len(b))
 	}
 	if !utf8.Valid(b) || strings.ContainsRune(string(b), 0) {
 		return Text{Binary: true}, nil
@@ -225,26 +290,54 @@ func (d Deps) text(rd io.Reader) (Text, error) {
 	return t, nil
 }
 
-// PatchOf keeps the part of a unified patch that diffs path; "" keeps all.
-func PatchOf(patch, path string) string {
-	if path == "" {
-		return patch
-	}
-	var out strings.Builder
-	for _, part := range strings.SplitAfter("\n"+patch, "\ndiff --git ") {
-		body := strings.TrimSuffix(part, "\ndiff --git ")
-		if head, _, _ := strings.Cut(body, "\n"); strings.HasPrefix(head, "a/"+path+" b/") {
-			out.WriteString("diff --git " + body + "\n")
+// PatchOf streams the parts of a unified patch that diff path; "" keeps all.
+// It reads the patch a line at a time, so a file whose diff starts past any
+// page still pages from its own start.
+func PatchOf(patch io.Reader, path string) io.Reader {
+	return &pathFilter{br: bufio.NewReaderSize(patch, 64<<10), path: path, keep: path == ""}
+}
+
+type pathFilter struct {
+	br   *bufio.Reader
+	path string
+	keep bool
+	mid  bool // the last chunk ended inside a line
+	buf  []byte
+	err  error
+}
+
+func (f *pathFilter) Read(p []byte) (int, error) {
+	for len(f.buf) == 0 {
+		if f.err != nil {
+			return 0, f.err
 		}
+		chunk, err := f.br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			err = nil
+		}
+		if f.path != "" && !f.mid && bytes.HasPrefix(chunk, []byte("diff --git ")) {
+			f.keep = bytes.HasPrefix(chunk, []byte("diff --git a/"+f.path+" b/"))
+		}
+		f.mid = len(chunk) > 0 && chunk[len(chunk)-1] != '\n'
+		if f.keep {
+			f.buf = append([]byte(nil), chunk...)
+		}
+		f.err = err
 	}
-	return out.String()
+	n := copy(p, f.buf)
+	f.buf = f.buf[n:]
+	return n, nil
 }
 
 var statusKeys = map[string]msg.Key{"A": msg.WorkFilesAdded, "M": msg.WorkFilesModified, "D": msg.WorkFilesDeleted, "T": msg.WorkFilesTypeChanged}
 
 const templates = `{{define "work/files/section"}}<section class="sp-section work-files" id="files-{{.Session}}" aria-label="{{t "work.files.title"}}"` +
 	` hx-get="{{.Read}}" hx-trigger="every ` + PollEvery + `" hx-target="this" hx-swap="outerHTML" data-route="files.read"{{if .Empty}} hidden{{end}}>` +
-	`<h3 class="sp-section-title">{{t "work.files.title"}}</h3>` +
+	`<h3 class="sp-section-title">{{t "work.files.title"}}</h3>{{template "work/files/list" .}}` +
+	`<div class="wf-view" id="files-view-{{.Session}}" hx-preserve="true"></div></section>{{end}}` +
+	// An earlier page opens in the view, which the section's poll keeps.
+	`{{define "work/files/earlier"}}<div class="wf-history" data-before="{{.Before}}">{{template "work/files/list" .}}</div>{{end}}` +
+	`{{define "work/files/list"}}` +
 	`{{range .Turns}}{{$t := .}}<div class="wf-turn" id="files-turn-{{.Seq}}" data-turn="{{.Turn}}" data-coverage="{{.Coverage}}"><p class="wf-turn-title">{{t "work.files.changed" .Turn (len .Files)}}` +
 	`{{if .HasHunks}} <a class="wf-review" href="{{$.Review .Seq}}" hx-get="{{$.Review .Seq}}" hx-target="#files-view-{{$.Session}}" hx-swap="innerHTML">{{t "work.files.review"}}</a>` +
 	`{{else if .HunksReason}} <span class="wf-unrecorded">{{t "work.files.unrecorded" .HunksReason}}</span>{{end}}</p>` +
@@ -255,10 +348,10 @@ const templates = `{{define "work/files/section"}}<section class="sp-section wor
 	`<li class="wf-card" id="files-card-{{$p.Seq}}-{{$i}}"><span class="wf-name">{{$f.Name}}</span> <code class="wf-path">{{$f.Path}}</code> <span class="wf-size">{{$f.Size}} B</span>` +
 	` <a class="wf-preview" href="{{$.Preview $p.Seq $i}}" hx-get="{{$.Preview $p.Seq $i}}" hx-target="#files-view-{{$.Session}}" hx-swap="innerHTML">{{t "work.files.preview"}}</a>` +
 	` <a class="wf-download" href="{{$.Download $p.Seq $i}}" download="{{$f.Name}}">{{t "work.files.download"}}</a></li>{{end}}{{end}}</ul>{{end}}` +
-	`<div class="wf-view" id="files-view-{{.Session}}" hx-preserve="true"></div></section>{{end}}` +
+	`{{if .Earlier}}<a class="wf-earlier" href="{{.EarlierLink}}" hx-get="{{.EarlierLink}}" hx-target="#files-view-{{.Session}}" hx-swap="innerHTML">{{t "work.files.earlier"}}</a>{{end}}{{end}}` +
 	`{{define "work/files/text"}}<div class="wf-text">{{with .Title}}<p class="wf-text-title"><code>{{.}}</code></p>{{end}}` +
 	`{{if .Binary}}<p class="wf-binary">{{t "work.files.no-preview"}}{{with .Link}} <a href="{{.}}">{{t "work.files.download"}}</a>{{end}}</p>` +
-	`{{else}}<pre class="wf-body">{{.Body}}</pre>{{if .Cut}}<p class="wf-cut" role="note">{{t "work.files.cut" (show)}}</p>{{end}}{{end}}</div>{{end}}`
+	`{{else}}<pre class="wf-body">{{.Body}}</pre>{{if .More}}<a class="wf-more" href="{{.More}}" hx-get="{{.More}}" hx-target="closest .wf-view" hx-swap="innerHTML">{{t "work.files.more"}}</a>{{else if .Cut}}<p class="wf-cut" role="note">{{t "work.files.cut" (show)}}</p>{{end}}{{end}}</div>{{end}}`
 
 var (
 	set = template.Must(kit.Template("work/files").Funcs(template.FuncMap{
@@ -271,6 +364,7 @@ var (
 		"show": func() int64 { return ShowBytes },
 	}).Parse(templates))
 	sectionView = ui.Register[Section]("work/files/section", set)
+	earlierView = ui.Register[Section]("work/files/earlier", set)
 	textView    = ui.Register[Text]("work/files/text", set)
 )
 
@@ -366,11 +460,23 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 				if refused != nil {
 					return refused
 				}
+				u := rq.URL()
+				if b := u.Query().Get("before"); b != "" {
+					n, err := strconv.ParseUint(b, 10, 64)
+					if err != nil || n == 0 {
+						return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "before is a positive log position"}
+					}
+					s, err := d.load(rq.Context(), r.sid, event.Seq(n))
+					if err != nil {
+						return fail(rq, log, err)
+					}
+					return web.View(earlierView, s)
+				}
 				s, err := d.Load(rq.Context(), r.sid)
 				if err != nil {
 					return fail(rq, log, err)
 				}
-				if u := rq.URL(); u.Query().Get("since") != "" && u.Query().Get("since") == s.Version {
+				if u.Query().Get("since") != "" && u.Query().Get("since") == s.Version {
 					return web.NoContent()
 				}
 				return web.View(sectionView, s)
@@ -404,11 +510,25 @@ func Routes(d Deps, log func(string, ...any)) []web.Route {
 				defer body.Close()
 				u := rq.URL()
 				path := u.Query().Get("path")
-				t, err := d.text(body)
+				from, err := strconv.ParseInt(u.Query().Get("from"), 10, 64)
+				if u.Query().Get("from") == "" {
+					from, err = 0, nil
+				}
+				if err != nil || from < 0 {
+					return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "from is a byte offset into the patch"}
+				}
+				t, err := d.page(PatchOf(body, path), from, true)
 				if err != nil {
 					return fail(rq, log, err)
 				}
-				t.Body, t.Title = PatchOf(t.Body, path), path
+				t.Title = path
+				if t.Cut {
+					q := url.Values{"from": {strconv.FormatInt(t.Next, 10)}}
+					if path != "" {
+						q.Set("path", path)
+					}
+					t.More = Section{Session: r.sid}.Review(r.seq) + "?" + q.Encode()
+				}
 				return web.View(textView, t)
 			}},
 		{Name: "files.preview", Method: http.MethodGet, Pattern: "/sessions/{sid}/files/presented/{seq}/{n}", Kind: web.Fragment, Access: card,
