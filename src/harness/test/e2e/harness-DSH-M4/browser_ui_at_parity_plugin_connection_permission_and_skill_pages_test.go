@@ -450,12 +450,37 @@ func pcpRemoveAll(dir string) {
 	}
 }
 
+// pcpWarmChrome launches the Chrome the preflight will resolve once, headless
+// on a throwaway profile, without a bound and ignoring its result: the first
+// launch after the machine idled pages Chrome in and can alone pass the
+// browser kit's 10s start bound (M3-C-15), which the preflight and every
+// scenario's start still meet unchanged.
+func pcpWarmChrome() {
+	path := os.Getenv(browser.EnvBrowser)
+	if path == "" {
+		p, err := browser.RunnerChrome()
+		if err != nil {
+			return
+		}
+		path = p
+	}
+	dir, err := os.MkdirTemp("", "pcp-warm-")
+	if err != nil {
+		return
+	}
+	defer pcpRemoveAll(dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_ = exec.CommandContext(ctx, path, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir="+dir, "--dump-dom", "about:blank").Run()
+}
+
 func (s *pcpState) preflight() error {
 	release, err := pcpLock()
 	if err != nil {
 		return err
 	}
 	s.cleanup = append(s.cleanup, release)
+	pcpWarmChrome()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	info, err := browser.Preflight(ctx)
