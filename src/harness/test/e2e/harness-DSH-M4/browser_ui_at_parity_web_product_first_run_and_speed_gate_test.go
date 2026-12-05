@@ -299,14 +299,19 @@ func (s *wfrState) keyNowhere() error {
 	if s.first.Answers == 0 || s.first.AnswersCarryKey {
 		return fmt.Errorf("of %d answers, one carries the key: %v", s.first.Answers, s.first.AnswersCarryKey)
 	}
-	var holders []string
+	var holders, unread []string
 	err := filepath.WalkDir(s.home, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		b, err := os.ReadFile(p)
+		if d.Type()&fs.ModeType != 0 {
+			return nil // a socket, pipe or link holds no stored bytes of its own
+		}
+		b, err := wfrReadRetry(p)
 		if err != nil {
-			return nil // a socket or a file held open by a stopped host
+			// A file the step could not inspect is no proof the key is absent.
+			unread = append(unread, fmt.Sprintf("%s: %v", p, err))
+			return nil
 		}
 		if bytes.Contains(b, []byte(s.key)) {
 			holders = append(holders, p)
@@ -319,7 +324,27 @@ func (s *wfrState) keyNowhere() error {
 	if len(holders) > 0 {
 		return fmt.Errorf("the key is stored in plain text in %q", holders)
 	}
+	if len(unread) > 0 {
+		return fmt.Errorf("could not read %d file(s) of the home to prove the key is absent: %q", len(unread), unread)
+	}
 	return nil
+}
+
+// wfrReadRetry reads a regular file, retrying briefly because on Windows a
+// host that is still stopping can hold its sqlite or secret-store files open.
+func wfrReadRetry(p string) ([]byte, error) {
+	var err error
+	for i := 0; i < 10; i++ {
+		var b []byte
+		if b, err = os.ReadFile(p); err == nil {
+			return b, nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil // removed by the host since the walk listed it
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return nil, err
 }
 
 // --- Shell HTML and CSP header stable ----------------------------------------------
