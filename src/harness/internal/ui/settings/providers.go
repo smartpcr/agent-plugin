@@ -53,7 +53,8 @@ type providersData struct {
 	Rows                        []providerRow
 	Protocols                   []string
 	// Outcome is the answer of the write that drew the section: "saved",
-	// "failed" or "stale"; Problem says why a write failed.
+	// "failed" or "stale"; Problem says why a write failed, or, on "saved",
+	// what part of the write was not done (a removed route's key kept).
 	Outcome, Problem string
 	// Add re-fills the add form after a refused add; Fresh, after an applied
 	// one, marks its fields so the page keeps no draft of them.
@@ -71,7 +72,7 @@ type providersData struct {
 var providersView = ui.Register[providersData]("settings.providers", template.Must(views.Parse(
 	`{{define "settings.providers"}}<div class="settings-providers" id="{{.ID}}" data-drafts{{if .Version}} data-version="{{.Version}}"{{end}}{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>`+
 		`{{if .Off}}<p class="settings-none">{{t "settings.providers.off"}}</p>{{else}}`+
-		`{{if eq .Outcome "saved"}}<p class="settings-note" id="providers-outcome" role="status">{{t "settings.providers.saved"}}</p>`+
+		`{{if eq .Outcome "saved"}}<p class="settings-note" id="providers-outcome" role="{{if .Problem}}alert{{else}}status{{end}}"{{if .Problem}} data-partial{{end}}>{{t "settings.providers.saved"}}{{if .Problem}} {{.Problem}}{{end}}</p>`+
 		`{{else if eq .Outcome "stale"}}<p class="settings-note" id="providers-outcome" role="alert">{{t "settings.providers.stale"}}</p>`+
 		`{{else if .Outcome}}<p class="settings-note" id="providers-outcome" role="alert">{{t "settings.providers.failed"}} {{.Problem}}</p>{{end}}`+
 		`<p class="settings-note" id="providers-consent" data-on="{{if .ConsentOn}}true{{else}}false{{end}}">{{t "settings.providers.consent"}} {{t .Consent}} · <a id="providers-consent-link" href="/settings?section=sharing">{{t "settings.providers.consent.change"}}</a></p>`+
@@ -368,7 +369,9 @@ func (d Deps) removeProvider(rq *web.Request) web.Response {
 		err = store.UnsetIf(rq.Context(), ref, info.Revision)
 	}
 	if err != nil {
-		return d.answer(rq, "failed", secretProblem(err), nil)
+		// The route removal is already committed: report it as saved, and say
+		// the key was left in the store and why.
+		return d.answer(rq, "saved", "The provider "+id+" was removed, but its key was not deleted: "+secretProblem(err)+".", nil)
 	}
 	return d.answer(rq, "saved", "", nil)
 }
