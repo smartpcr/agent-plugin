@@ -89,6 +89,160 @@ func (t Timing) accept(now time.Time) (Timing, recur.Rule, time.Time, error) {
 	return t, r, next, nil
 }
 
+// Preview checks t as acceptance at now would and returns its first n
+// occurrences after now: the editor's explanation of a draft before it is
+// saved. It reads no clock and stores nothing.
+func (t Timing) Preview(now time.Time, n int) ([]time.Time, error) {
+	_, r, next, err := t.accept(now)
+	if err != nil {
+		return nil, err
+	}
+	out := []time.Time{next}
+	for len(out) < n {
+		at, ok := r.Next(out[len(out)-1])
+		if !ok {
+			break
+		}
+		out = append(out, at)
+	}
+	return out, nil
+}
+
+// NoteKind is what a zone's clock change does to a rule's occurrences.
+type NoteKind string
+
+const (
+	// NoteGap: the rule's wall time does not exist on that date; that
+	// occurrence is skipped (caltime.GapSkip).
+	NoteGap NoteKind = "gap"
+	// NoteOverlap: the rule's wall time occurs twice on that date; it fires
+	// once, at the earlier time.
+	NoteOverlap NoteKind = "overlap"
+	// NoteElapsed: the rule counts real time, so its local time shifts by the
+	// change after that date.
+	NoteElapsed NoteKind = "elapsed"
+)
+
+// Note explains the next clock change a rule meets.
+type Note struct {
+	Kind NoteKind
+	// At is the change, in the zone.
+	At time.Time
+	// Clock is the wall time in the gap or the overlap ("15:04").
+	Clock string
+	// Shift is the zone's offset after the change minus before it.
+	Shift time.Duration
+}
+
+// Location is the zone t's occurrences are read in, as the parsed rule names
+// it: Zone for daily, weekly and cron, an RRULE's DTSTART TZID (UTC for a Z
+// or floating DTSTART), UTC for after and at. ok is false for an every rule,
+// whose occurrences count elapsed time and have no zone of their own, and for
+// an invalid rule.
+func (t Timing) Location() (*time.Location, bool) {
+	if t.Kind == KindEvery {
+		return nil, false
+	}
+	r, err := t.Rule()
+	if err != nil {
+		return nil, false
+	}
+	z, why := caltime.LoadZone(r.Zone())
+	if why != caltime.OK {
+		return nil, false
+	}
+	return z, true
+}
+
+// NoteHorizon bounds how far ahead Notes looks for the zone's next change.
+const NoteHorizon = 366 * 24 * time.Hour
+
+// Notes explains the next clock change after now of the zone t's occurrences
+// are read in: the rule's own zone for daily, weekly, cron and rrule; view
+// for every, whose occurrences count elapsed time. A wall time in a spring gap
+// is skipped and one in an autumn overlap fires once; an every rule's local
+// time shifts. Notes is nil when the zone does not change within NoteHorizon,
+// the rule meets no wall time the change affects, or t is not a valid rule. It
+// reads no clock.
+func (t Timing) Notes(now time.Time, view *time.Location) []Note {
+	loc := view
+	switch t.Kind {
+	case KindDaily, KindWeekly, KindCron, KindRRule:
+		z, ok := t.Location()
+		if !ok {
+			return nil
+		}
+		loc = z
+	case KindEvery:
+	default:
+		return nil
+	}
+	if loc == nil {
+		return nil
+	}
+	_, end := now.In(loc).ZoneBounds()
+	if end.IsZero() || end.Sub(now) > NoteHorizon {
+		return nil
+	}
+	_, before := now.In(loc).Zone()
+	_, after := end.In(loc).Zone()
+	shift := time.Duration(after-before) * time.Second
+	if shift == 0 {
+		return nil
+	}
+	at := end.In(loc)
+	if t.Kind == KindEvery {
+		return []Note{{Kind: NoteElapsed, At: at, Shift: shift}}
+	}
+	// The same rule read in UTC, which never changes, gives its wall times as
+	// UTC instants, whatever the zone's offsets (half hours included). The
+	// change's gap, or the overlap's first pass, is a span of wall time on the
+	// clock before it; the rule's wall time inside that span is the one the
+	// change affects.
+	shadow, err := t.inUTC()
+	if err != nil {
+		return nil
+	}
+	w := end.In(time.FixedZone("", before))
+	wall := time.Date(w.Year(), w.Month(), w.Day(), w.Hour(), w.Minute(), w.Second(), w.Nanosecond(), time.UTC)
+	lo, hi, kind := wall, wall.Add(shift), NoteGap
+	if shift < 0 {
+		lo, hi, kind = wall.Add(shift), wall, NoteOverlap
+	}
+	hit, ok := shadow.Next(lo.Add(-time.Nanosecond))
+	if !ok || !hit.Before(hi) {
+		return nil
+	}
+	return []Note{{Kind: kind, At: at, Clock: hit.Format("15:04"), Shift: shift}}
+}
+
+// inUTC is t's wall-time rule with its zone replaced by UTC: the same wall
+// times, on a clock with no change. An rrule's DTSTART;TZID=zone:value
+// becomes DTSTART:valueZ.
+func (t Timing) inUTC() (recur.Rule, error) {
+	s := t
+	switch t.Kind {
+	case KindDaily, KindWeekly, KindCron:
+		s.Zone = "UTC"
+		return s.Rule()
+	case KindRRule:
+		lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(t.Expr, "\r\n", "\n")), "\n")
+		if len(lines) != 2 {
+			return nil, Errorf(CodeInvalid, "timing rrule: not two lines")
+		}
+		head, value, ok := strings.Cut(strings.TrimSpace(lines[0]), ":")
+		if !ok || !strings.HasPrefix(head, "DTSTART;TZID=") {
+			return nil, Errorf(CodeInvalid, "timing rrule: DTSTART names no zone")
+		}
+		r, rj := recur.Parse("DTSTART:"+strings.TrimSpace(value)+"Z\n"+lines[1], false)
+		if rj != nil {
+			return nil, rj
+		}
+		return r, nil
+	}
+	return nil, Errorf(CodeInvalid, "timing %s: not a wall-time rule", t.Kind)
+}
+
 // Rule is t as a recurrence rule of package recur. It is pure: the same
 // timing gives the same rule on every process (whose zone data may differ,
 // DH-ADR-JOBS-6).

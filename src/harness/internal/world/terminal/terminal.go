@@ -441,6 +441,24 @@ func (s *Service) List(owner Owner) []Info {
 	return out
 }
 
+// OfSession lists the terminals started for harness session sess, whoever
+// owns them: the page's roster shows an agent's terminals beside the user's.
+func (s *Service) OfSession(sess hsession.ID) []Info {
+	s.mu.Lock()
+	var mine []*session
+	for _, ses := range s.sessions {
+		if ses.sess == sess {
+			mine = append(mine, ses)
+		}
+	}
+	s.mu.Unlock()
+	out := make([]Info, 0, len(mine))
+	for _, ses := range mine {
+		out = append(out, ses.info())
+	}
+	return out
+}
+
 // Close stops the session, awaits its pump and unpublishes it. A failed close
 // leaves it listed so Close can be retried.
 func (s *Service) Close(ctx context.Context, owner Owner, id string) error {

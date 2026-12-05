@@ -181,7 +181,7 @@ func TestAnItemThePrincipalMayNotCallIsAbsent(t *testing.T) {
 	}})
 	req := func(route string) *kit.Request { return &kit.Request{Route: route, Path: "/x", Token: "t"} }
 	if _, err := r.Add(menu.Contribution{ID: "f", Kind: "file", Resolve: func(context.Context, access.Principal, menu.Target) ([]menu.Item, error) {
-		return []menu.Item{{ID: "rename", Do: req("file.rename")}, {ID: "delete", Do: req("file.delete")}, {ID: "copy", Href: "/copy"}}, nil
+		return []menu.Item{{ID: "rename", Label: kit.Verbatim("Rename"), Do: req("file.rename")}, {ID: "delete", Label: kit.Verbatim("Delete"), Do: req("file.delete")}, {ID: "copy", Label: kit.Verbatim("Copy"), Href: "/copy"}}, nil
 	}}); err != nil {
 		t.Fatal(err)
 	}

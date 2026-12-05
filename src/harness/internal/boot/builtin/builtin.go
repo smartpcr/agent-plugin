@@ -94,10 +94,22 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
+	uisettings "github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/term"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
+	workboard "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board"
+	workfiles "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files"
+	workjobs "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs"
+	workpreset "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset"
+	workrun "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run"
+	worksched "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules"
+	worktraj "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
+	worktree "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
@@ -219,14 +231,26 @@ func UI() []catalog.Item {
 		{Name: menu.Name, Component: menu.Component},
 		{Name: composer.Name, Component: composer.Component, Provides: []string{composer.Key.Name(), sessions.DraftsKey.Name(), complete.Key.Name()}},
 		{Name: dirpick.Name, Component: dirpick.Component},
-		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config]()},
+		{Name: theme.Name, Component: theme.Component, Config: reflect.TypeFor[theme.Config](), Provides: []string{theme.Key.Name()}},
+		{Name: uisettings.Name, Component: uisettings.Component, Provides: []string{settingroutes.ViewKey.Name()}},
 		{Name: transcript.Name, Component: transcript.Component, Config: reflect.TypeFor[transcript.Config](), Provides: []string{transcript.Key.Name()}},
 		{Name: toolcard.Name, Component: toolcard.Component},
+		{Name: workrun.Name, Component: workrun.Component},
 		{Name: interaction.Name, Component: interaction.Component, Provides: []string{interaction.AnswererKey.Name()}},
 		{Name: interaction.GrantsName, Component: interaction.GrantsComponent},
 		{Name: interaction.QuestionsName, Component: interaction.QuestionsComponent, Provides: []string{question.Key.Name()}},
 		{Name: docks.Name, Component: docks.Component},
 		{Name: preview.Name, Component: preview.Component},
+		{Name: sessionpanel.Name, Component: sessionpanel.Component},
+		{Name: workjobs.Name, Component: workjobs.Component},
+		{Name: workfiles.Name, Component: workfiles.Component},
+		{Name: workpreset.Name, Component: workpreset.Component},
+		{Name: worktree.Name, Component: worktree.Component},
+		{Name: workboard.Name, Component: workboard.Component},
+		{Name: worksched.Name, Component: worksched.Component},
+		{Name: worktraj.Name, Component: worktraj.Component},
+		{Name: side.Name, Component: side.Component, Provides: []string{side.Key.Name()}},
+		{Name: term.Name, Component: term.Component},
 	}
 }
 

@@ -1,0 +1,230 @@
+package settings
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/smartpcr/agent-plugin/src/go/loader"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// ReasonProvider is a provider edit the providers page refuses before any write.
+const ReasonProvider herr.Reason = "settings/provider"
+
+// ProviderNames are the keyed model route items a provider is added as
+// (boot/builtin keyed.go, DH-D-LLM-4): one per protocol.
+var ProviderNames = []string{"llm.openai-chat", "llm.openai-responses", "llm.gemini"}
+
+// providerID is the tree id a new provider takes: it also names its key.
+var providerID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+
+// Provider is a keyed model route of the running tree (DH-D-UISET-4): its
+// configuration as the component resolved it, with its key as the secret
+// reference only. Editable is set when the writable layer inserted it, so its
+// models can be edited and it can be removed here.
+type Provider struct {
+	ID, Name, BaseURL string
+	// Key is the key's secret reference ("secret://..."), "" for the vendor's.
+	Key      string
+	Models   []string
+	Layer    string
+	Editable bool
+}
+
+// KeyRef is the secret reference a provider added here stores its key under.
+func KeyRef(id string) string { return "secret://" + id + "/api-key" }
+
+// Providers lists the keyed routes of the running tree, in tree order.
+func (s *Service) Providers() []Provider {
+	snap := s.config.Current()
+	if snap == nil || snap.Report == nil {
+		return nil
+	}
+	writable := ""
+	for _, l := range snap.Layers {
+		if l.Writable {
+			writable = l.Label
+		}
+	}
+	var out []Provider
+	for _, pe := range snap.Report.Entries() {
+		if pe.Group || pe.ID == "" || !slices.Contains(ProviderNames, pe.Name) {
+			continue
+		}
+		p := Provider{ID: pe.ID, Name: pe.Name}
+		if raw, ok := s.config.Effective(pe.ID); ok {
+			var cfg struct {
+				BaseURL string   `json:"baseURL"`
+				Key     string   `json:"key"`
+				Models  []string `json:"models"`
+			}
+			_ = json.Unmarshal(raw, &cfg)
+			p.BaseURL, p.Key, p.Models = cfg.BaseURL, cfg.Key, cfg.Models
+		}
+		if snap.Report.Index != nil {
+			p.Layer, _ = snap.Report.Index.Owner(pe.ID, "")
+		}
+		p.Editable = writable != "" && p.Layer == writable
+		out = append(out, p)
+	}
+	return out
+}
+
+// AddProvider inserts a keyed route of protocol name with tree id id into the
+// writable layer, made against revision: its base URL, its models, id as its
+// route id (so two routes of one protocol do not collide) and, as its key, only
+// the reference KeyRef(id). The key itself is stored apart, through the secret
+// store; this writes no secret.
+func (s *Service) AddProvider(ctx context.Context, revision, name, id, baseURL string, models []string) Result {
+	if !slices.Contains(ProviderNames, name) {
+		return refuse(id, "not a provider protocol: "+name)
+	}
+	if !providerID.MatchString(id) {
+		return refuse(id, "an id is a lowercase letter, then lowercase letters, digits and dashes (at most 40)")
+	}
+	if why := s.routeTaken(id); why != "" {
+		return refuse(id, why)
+	}
+	if baseURL != "" {
+		u, err := url.Parse(baseURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+			return refuse(id, "the base URL is an http or https address without credentials")
+		}
+	}
+	if bad := checkModels(id, models); bad != nil {
+		return *bad
+	}
+	cfg, err := json.Marshal(map[string]any{"route": id, "baseURL": baseURL, "key": KeyRef(id), "models": models})
+	if err != nil {
+		return refuse(id, err.Error())
+	}
+	return s.edit(ctx, config.Edit{Revision: revision, Ops: []loader.Op{{Kind: loader.OpInsert,
+		Entries: []loader.EntryOptions{{ID: id, Name: name, Config: cfg}}}}})
+}
+
+// builtinRoutes are the route ids the shipped route items register: the keyed
+// vendors' defaults (taken by a keyed entry without a route) and the client
+// routes. A new provider's id is its route id, so it must not be one of them.
+var builtinRoutes = []vocab.RouteID{openaichat.RouteID, openairesp.RouteID, gemini.RouteID,
+	claudecode.RouteID, copilot.RouteID, deepseek.RouteID}
+
+// routeTaken is why id cannot be a new route id ("" when it can): it is a
+// built-in route's id, or another entry of the tree (in any layer) resolves its
+// route to it. Registering it would fail the reload with llm.ErrDuplicateRoute
+// and leave the writable layer holding an entry the tree cannot start.
+func (s *Service) routeTaken(id string) string {
+	if slices.Contains(builtinRoutes, vocab.RouteID(id)) {
+		return fmt.Sprintf("%q is a built-in route id; pick another id", id)
+	}
+	snap := s.config.Current()
+	if snap == nil || snap.Report == nil {
+		return ""
+	}
+	for _, pe := range snap.Report.Entries() {
+		if pe.Group || pe.ID == "" {
+			continue
+		}
+		raw, ok := s.config.Effective(pe.ID)
+		if !ok {
+			continue
+		}
+		var cfg struct {
+			Route string `json:"route"`
+		}
+		if json.Unmarshal(raw, &cfg) == nil && cfg.Route == id {
+			return fmt.Sprintf("the entry %q already uses the route %q; pick another id", pe.ID, id)
+		}
+	}
+	return ""
+}
+
+// SetModels replaces the models of the provider id the writable layer inserted.
+func (s *Service) SetModels(ctx context.Context, revision, id string, models []string) Result {
+	if bad := s.ownProvider(id); bad != nil {
+		return *bad
+	}
+	if bad := checkModels(id, models); bad != nil {
+		return *bad
+	}
+	value, err := json.Marshal(models)
+	if err != nil {
+		return refuse(id, err.Error())
+	}
+	op, err := mergeOp(id, "config.models", value)
+	if err != nil {
+		return refuse(id, err.Error())
+	}
+	return s.edit(ctx, config.Edit{Revision: revision, Ops: []loader.Op{op}})
+}
+
+// RemoveProvider removes the provider id the writable layer inserted. Its key
+// stays in the secret store; deleting it is the caller's separate step.
+func (s *Service) RemoveProvider(ctx context.Context, revision, id string) Result {
+	if bad := s.ownProvider(id); bad != nil {
+		return *bad
+	}
+	return s.edit(ctx, config.Edit{Revision: revision, Ops: []loader.Op{{Kind: loader.OpRemove, ID: id}}})
+}
+
+// ownProvider refuses an id that is not a provider the writable layer inserted:
+// a provider of another layer is not edited from here.
+func (s *Service) ownProvider(id string) *Result {
+	for _, p := range s.Providers() {
+		if p.ID == id {
+			if !p.Editable {
+				r := refuse(id, "the "+p.Layer+" layer adds this provider; it is not edited here")
+				return &r
+			}
+			return nil
+		}
+	}
+	r := refuse(id, "no such provider")
+	return &r
+}
+
+func checkModels(id string, models []string) *Result {
+	if len(models) == 0 {
+		r := refuse(id, "name at least one model")
+		return &r
+	}
+	for _, m := range models {
+		if m == "" || strings.ContainsAny(m, " \t\r\n") {
+			r := refuse(id, fmt.Sprintf("%q is not a model name", m))
+			return &r
+		}
+	}
+	return nil
+}
+
+func refuse(id, why string) Result {
+	return failed(herr.New(ReasonProvider, why), loader.Issue{Path: id, Message: why})
+}
+
+// edit checks the candidate of e, then applies it through config.Service.Apply.
+func (s *Service) edit(ctx context.Context, e config.Edit) Result {
+	cand, err := s.config.Candidate(e)
+	if err != nil {
+		return classify(err)
+	}
+	if !cand.Report.OK() {
+		return Result{Status: Failed, Issues: cand.Report.Issues, Err: herr.Wrap(config.ReasonRejected, cand.Report.Err(), "edit rejected")}
+	}
+	rev, err := s.config.Apply(ctx, e)
+	if err != nil {
+		return classify(err)
+	}
+	return Result{Status: Applied, Revision: rev}
+}

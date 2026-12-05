@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -51,6 +52,7 @@ func TestComponentContributesTheList(t *testing.T) {
 		}
 		for _, p := range []func() error{
 			func() error { _, err := shell.Key.Provide(ctx, s); return err },
+			func() error { _, err := prefs.Key.Provide(ctx, prefs.NewMemory()); return err },
 			func() error { _, err := stream.Key.Provide(ctx, hub); return err },
 			func() error { _, err := web.Key.Provide(ctx, routes); return err },
 			func() error { _, err := kv.DBKey.Provide(ctx, kv.DB(db)); return err },

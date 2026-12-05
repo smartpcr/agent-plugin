@@ -6,6 +6,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -29,6 +30,7 @@ func Entry() shell.Contribution {
 	return shell.Contribution{
 		Region: shell.RegionNav,
 		ID:     EntryID,
+		Label:  msg.DirpickOpen,
 		Order:  entryOrder,
 		Render: func(_ context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			if rq.Principal.Kind != access.KindOwner {

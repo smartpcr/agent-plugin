@@ -7,13 +7,13 @@ icons/artwork.svg	066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1
 icons/glyphs.svg	bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a	1130	1	MIT	/assets/bb386f4c1b27e205-glyphs.svg	dsh: drawn for this project
 keys.js	35ec487b4acbc33bd8a46f0fdc9c0b52cdf70d0716bdc5318523e73bada46430	12696	1	MIT	/assets/35ec487b4acbc33b-keys.js	dsh
 kit/combobox.js	353c2dce3cd33e68853476add0685dd379ff0859a644201492b26dcd5dc53c61	3324	1	MIT	/assets/353c2dce3cd33e68-combobox.js	dsh
-kit/context.js	2e0d6cd4bd69dd61c9cd357434385334619c00a377969ae327662929b9275a80	4060	1	MIT	/assets/2e0d6cd4bd69dd61-context.js	dsh
+kit/context.js	e9e0b3ed474ac15830f503fcb9b1ea500e2b98588e61b8c7b604951634e8f86e	3985	3	MIT	/assets/e9e0b3ed474ac158-context.js	dsh
 kit/dialog.js	7d6fa9fcdb1266a917017886dd86cb038735a3abaec11a1f9a461d521e3d7429	2019	1	MIT	/assets/7d6fa9fcdb1266a9-dialog.js	dsh
 kit/dock.js	9dfa120bf6d2704d963ca6215568963b7de372c6e7882e7c7b97d0d4dc8b5817	4084	1	MIT	/assets/9dfa120bf6d2704d-dock.js	dsh
 kit/menu.js	d53c2f882073f0565eed1981d08b97ae2d6be626bfe388684007d91c8b99d449	3175	1	MIT	/assets/d53c2f882073f056-menu.js	dsh
 kit/panes.js	b8bf40f91f69e6687aba142a62051147d7b6facdd3641cf4940a3a1cdcc7f2e2	4093	1	MIT	/assets/b8bf40f91f69e668-panes.js	dsh
 kit/tabs.js	8c38078b7af394537685753c64db5768b67b79601a8c6326c1701dd0ec782b73	1929	1	MIT	/assets/8c38078b7af39453-tabs.js	dsh
 kit/tip.js	1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1	1932	1	MIT	/assets/1704ade807691d55-tip.js	dsh
-stream.js	a5e32e2696de7ac9ac3516b6ab915496878a0f3af3d25715ce5935e6abb7eb6f	16377	5	MIT	/assets/a5e32e2696de7ac9-stream.js	dsh
-style.css	fc75769741271c79a26a2c340d155c36eecd513526ecbfb100b62a013b193a09	18788	2	MIT	/assets/fc75769741271c79-style.css	dsh
+stream.js	ac0722501322e3898eabe916ef1bf4706325a11eacf232b319ce521cb0898e15	16381	9	MIT	/assets/ac0722501322e389-stream.js	dsh
+style.css	a100d0fc8fd1ece054282b5d021df4efa0810805f0d34152d01da69964f94f9c	20414	3	MIT	/assets/a100d0fc8fd1ece0-style.css	dsh
 upload.js	0d5b2bb8b9628928db29b37a87eb3df590e91b248c56fd60de312f948cc4c2d0	5364	1	MIT	/assets/0d5b2bb8b9628928-upload.js	dsh

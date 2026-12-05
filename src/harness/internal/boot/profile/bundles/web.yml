@@ -101,6 +101,11 @@
     # transcript, with honest running, done, failed and refused states.
     - id: ui.toolcard
       name: ui.toolcard
+    # The workflow-run node (C156, DH-D-UIWORK-6): one transcript node per run,
+    # its members by phase and its end; a run in flight carries the turn's Stop
+    # (session.cancel). No background-run job id while H-18 is open.
+    - id: ui.workflow-run
+      name: ui.workflow-run
     # Local feedback (DH-D-HUMAN-10, C141) under each answer's control
     # (DH-D-UICHAT-8): ratings and remarks are recorded in the session log
     # only; nothing is sent (INV-14, H-15).
@@ -177,6 +182,11 @@
     # signs nobody in.
     - id: human.authorization
       name: human.authorization
+    # The settings page (C155, DH-D-UISET-1/2): the General section with the
+    # appearance controls (closing H-22) and the live settings as cards that
+    # write through the settings routes above and follow their live interest.
+    - id: ui.settings
+      name: ui.settings
     # The session file reader (DH-D-API-9): bounded list, preview, search and
     # download inside a session's working directory, and its routes.
     - id: host.wsfiles
@@ -188,6 +198,45 @@
     # office.service when LibreOffice is present, a typed message otherwise.
     - id: ui.preview
       name: ui.preview
+    # The session panel (C154, DH-D-UISIDE-9): a header toggle and popover with
+    # the Environment rows (folder, where it runs, sandbox mode). No "open in"
+    # while H-20 is open (INV-14).
+    - id: ui.sessionpanel
+      name: ui.sessionpanel
+    # The Background jobs section (C156, DH-D-UIWORK-7): the session's jobs in
+    # the session panel with a running count, and the owner's Stop
+    # (work.job.stop, the job registry's Kill with the user's reason).
+    - id: ui.jobs
+      name: ui.jobs
+    # The Files section (DH-D-UIWORK-8): the files recent turns changed
+    # (workspace/changes) with a patch review, and the files the model
+    # presented (deliver/present) with a preview and a download.
+    - id: ui.files
+      name: ui.files
+    # The Agent preset section (DH-D-UIWORK-1): pick the preset of a session
+    # before its first turn; a locked chip once a turn has started.
+    - id: ui.preset
+      name: ui.preset
+    # The Subagents section (DH-D-UIWORK-4): the root's delegation ledger as a
+    # nested tree with how each member's latest run ended, and Stop on a
+    # running member (session.cancel on the child).
+    - id: ui.subagents
+      name: ui.subagents
+    - id: ui.team
+      name: ui.team
+    # The schedules page and editor (DH-D-UIWORK-9): list, create, edit,
+    # pause, resume and delete, compare-and-set on the row's revision.
+    - id: ui.schedule
+      name: ui.schedule
+    # The trajectory (DH-D-UIWORK-1): a session's records by turn and step,
+    # read in step-aligned windows, searched, linked by record and turn, and
+    # one record's text paged in the inspector; a link in the session header.
+    - id: ui.trajectory
+      name: ui.trajectory
+    # The side panel (DH-D-UISIDE-4): features register tab kinds, a person's
+    # tabs per session are kept in kv ui-side, ?side=<tab> draws one in #aside.
+    - id: ui.side
+      name: ui.side
     # The person's terminals in the browser (DH-D-API-8): a shell per terminal
     # under a session, unconfined like the person's own, reclaimed after 2h
     # unheld and idle; attached over a same-origin WebSocket that restores the
@@ -198,6 +247,10 @@
       name: host.userterm
     - id: host.routes.terminals
       name: host.routes.terminals
+    # The terminal side tab (DH-D-UISIDE-7): <dsh-terminal>, a framed xterm
+    # island that fits its pane and reattaches after a drop or a reload.
+    - id: ui.term
+      name: ui.term
     # The component inventory (C69, DH-D-HOST-10): the composed components and the
     # routes, regions and sources each holds, re-listed on every swap. Plugin rows
     # read "not available yet" until EXT-4 (H-9).

@@ -348,6 +348,246 @@ const (
 	PreviewFilesCut          Key = "preview.files.cut"
 	PreviewFilesShowHidden   Key = "preview.files.hidden.show"
 	PreviewFilesHideHidden   Key = "preview.files.hidden.hide"
+	PreviewFilesBeside       Key = "preview.files.beside"
+)
+
+// The session panel (Stage 8.6, C154, DH-D-UISIDE-9): its header toggle, its
+// title, the Environment section and its rows (the working folder, where the
+// session runs: this machine or an SSH host, taking its name; and the sandbox
+// mode, one label per mode).
+const (
+	SessionpanelToggle         Key = "sessionpanel.toggle"
+	SessionpanelTitle          Key = "sessionpanel.title"
+	SessionpanelEnvironment    Key = "sessionpanel.environment"
+	SessionpanelFolder         Key = "sessionpanel.folder"
+	SessionpanelWorld          Key = "sessionpanel.world"
+	SessionpanelWorldLocal     Key = "sessionpanel.world.local"
+	SessionpanelWorldSSH       Key = "sessionpanel.world.ssh"
+	SessionpanelMode           Key = "sessionpanel.mode"
+	SessionpanelModeReadOnly   Key = "sessionpanel.mode.read-only"
+	SessionpanelModeWorkspace  Key = "sessionpanel.mode.workspace-write"
+	SessionpanelModeFullAccess Key = "sessionpanel.mode.danger-full-access"
+	SessionpanelDock           Key = "sessionpanel.dock"
+	SessionpanelUndock         Key = "sessionpanel.undock"
+
+	// The side panel (ui/side, DH-D-UISIDE-4).
+	SideTitle    Key = "side.title"
+	SideClose    Key = "side.close"
+	SidePopOut   Key = "side.popout"
+	SideEmpty    Key = "side.empty"
+	SideGone     Key = "side.gone"
+	SideFull     Key = "side.full"
+	SideBusy     Key = "side.busy"
+	SideBusyGo   Key = "side.busy.close"
+	SideBusyKeep Key = "side.busy.keep"
+	SideSplit    Key = "side.split"
+	SideUnsplit  Key = "side.unsplit"
+	SideMove     Key = "side.move"
+	SideKindFile Key = "side.kind.file"
+	SideAgent    Key = "side.agent"
+
+	// The terminal side tab (ui/term, DH-D-UISIDE-7).
+	TermTitle        Key = "term.title"
+	TermNew          Key = "term.new"
+	TermGone         Key = "term.gone"
+	TermNoScript     Key = "term.noscript"
+	TermDisconnected Key = "term.disconnected"
+	TermEnded        Key = "term.ended"
+	TermControl      Key = "term.control"
+	TermViewer       Key = "term.viewer"
+	TermAgent        Key = "term.agent"
+)
+
+// The workflow-run node (ui/work/run, DH-D-UIWORK-6): its label, the state of
+// a run in flight, each stop reason, each member outcome, the group of members
+// without a phase and the incomplete-cleanup note (taking the survivor count).
+const (
+	WorkRunTitle             Key = "work.run.title"
+	WorkRunStarting          Key = "work.run.state.starting"
+	WorkRunRunning           Key = "work.run.state.running"
+	WorkRunStopping          Key = "work.run.state.stopping"
+	WorkRunCompleted         Key = "work.run.stop.completed"
+	WorkRunFailed            Key = "work.run.stop.failed"
+	WorkRunCancelled         Key = "work.run.stop.cancelled"
+	WorkRunTimeout           Key = "work.run.stop.timeout"
+	WorkRunInterrupted       Key = "work.run.stop.interrupted"
+	WorkRunMembers           Key = "work.run.members"
+	WorkRunNoPhase           Key = "work.run.phase.none"
+	WorkRunMemberRunning     Key = "work.run.member.running"
+	WorkRunMemberCompleted   Key = "work.run.member.completed"
+	WorkRunMemberFailed      Key = "work.run.member.failed"
+	WorkRunMemberCancelled   Key = "work.run.member.cancelled"
+	WorkRunMemberUnknown     Key = "work.run.member.unknown"
+	WorkRunCleanupIncomplete Key = "work.run.cleanup-incomplete"
+	WorkRunStop              Key = "work.run.cancel"
+)
+
+// The Background jobs section (DH-D-UIWORK-7).
+const (
+	WorkJobsTitle         Key = "work.jobs.title"
+	WorkJobsFinished      Key = "work.jobs.finished"
+	WorkJobsStop          Key = "work.jobs.stop"
+	WorkJobsUnknown       Key = "work.jobs.unknown"
+	WorkJobsRunning       Key = "work.jobs.running-count"
+	WorkJobsLive          Key = "work.jobs.status.running"
+	WorkJobsStopping      Key = "work.jobs.status.stopping"
+	WorkJobsCompleted     Key = "work.jobs.status.completed"
+	WorkJobsKilled        Key = "work.jobs.status.killed"
+	WorkJobsFailed        Key = "work.jobs.status.failed"
+	WorkJobsOutput        Key = "work.jobs.output"
+	WorkJobsOutputLossy   Key = "work.jobs.output.lossy"
+	WorkJobsOutputSpills  Key = "work.jobs.output.spills"
+	WorkJobsOutputEarlier Key = "work.jobs.output.earlier"
+	WorkJobsOutputLater   Key = "work.jobs.output.later"
+	WorkJobsOutputEmpty   Key = "work.jobs.output.empty"
+)
+
+// The trajectory view (DH-D-UIWORK-1): its record kinds and states, the
+// position, duration, usage and failed-attempt labels, the paging and search
+// controls and the inspector's range and paging.
+const (
+	WorkTrajTitle          Key = "work.trajectory.title"
+	WorkTrajKindUser       Key = "work.trajectory.kind.user"
+	WorkTrajKindAssistant  Key = "work.trajectory.kind.assistant"
+	WorkTrajKindTool       Key = "work.trajectory.kind.tool"
+	WorkTrajKindSystem     Key = "work.trajectory.kind.system"
+	WorkTrajKindContext    Key = "work.trajectory.kind.context"
+	WorkTrajKindCompaction Key = "work.trajectory.kind.compaction"
+	WorkTrajKind           Key = "work.trajectory.kind"
+	WorkTrajKindAll        Key = "work.trajectory.kind.all"
+	WorkTrajRunning        Key = "work.trajectory.state.running"
+	WorkTrajDone           Key = "work.trajectory.state.done"
+	WorkTrajFailed         Key = "work.trajectory.state.failed"
+	WorkTrajInterrupted    Key = "work.trajectory.state.interrupted"
+	WorkTrajStep           Key = "work.trajectory.step"
+	WorkTrajDuration       Key = "work.trajectory.duration"
+	WorkTrajTokens         Key = "work.trajectory.tokens"
+	WorkTrajFailedAttempts Key = "work.trajectory.failed-attempts"
+	WorkTrajInspect        Key = "work.trajectory.inspect"
+	WorkTrajEarlier        Key = "work.trajectory.earlier"
+	WorkTrajNewer          Key = "work.trajectory.newer"
+	WorkTrajQuery          Key = "work.trajectory.query"
+	WorkTrajSearch         Key = "work.trajectory.search"
+	WorkTrajHits           Key = "work.trajectory.hits"
+	WorkTrajCut            Key = "work.trajectory.cut"
+	WorkTrajSearchMore     Key = "work.trajectory.search-more"
+	WorkTrajEmpty          Key = "work.trajectory.empty"
+	WorkTrajRange          Key = "work.trajectory.range"
+	WorkTrajPageEarlier    Key = "work.trajectory.page-earlier"
+	WorkTrajPageLater      Key = "work.trajectory.page-later"
+)
+
+// The Shared tasks board and the team's message timeline (DH-D-UIWORK-5).
+const (
+	WorkTreeTitle            Key = "work.tree.title"
+	WorkTreeRunningCount     Key = "work.tree.running-count"
+	WorkTreeRuns             Key = "work.tree.runs"
+	WorkTreeCleanupFailed    Key = "work.tree.cleanup-failed"
+	WorkTreeStop             Key = "work.tree.stop"
+	WorkTreeStateRunning     Key = "work.tree.state.running"
+	WorkTreeStateCompleted   Key = "work.tree.state.completed"
+	WorkTreeStateAborted     Key = "work.tree.state.aborted"
+	WorkTreeStateError       Key = "work.tree.state.error"
+	WorkTreeStateStartFailed Key = "work.tree.state.start-failed"
+	WorkTreeStateInterrupted Key = "work.tree.state.interrupted"
+	WorkFilesTitle           Key = "work.files.title"
+	WorkFilesChanged         Key = "work.files.changed"
+	WorkFilesPresented       Key = "work.files.presented"
+	WorkFilesReview          Key = "work.files.review"
+	WorkFilesPreview         Key = "work.files.preview"
+	WorkFilesDownload        Key = "work.files.download"
+	WorkFilesMore            Key = "work.files.more"
+	WorkFilesEarlier         Key = "work.files.earlier"
+	WorkFilesKeptCopy        Key = "work.files.kept-copy"
+	WorkFilesSourceChanged   Key = "work.files.source.changed"
+	WorkFilesSourceMissing   Key = "work.files.source.missing"
+	WorkFilesSourceNotFile   Key = "work.files.source.not-file"
+	WorkFilesNoPreview       Key = "work.files.no-preview"
+	WorkFilesCut             Key = "work.files.cut"
+	WorkFilesUnrecorded      Key = "work.files.unrecorded"
+	WorkFilesAdded           Key = "work.files.status.added"
+	WorkFilesModified        Key = "work.files.status.modified"
+	WorkFilesDeleted         Key = "work.files.status.deleted"
+	WorkFilesTypeChanged     Key = "work.files.status.type"
+	WorkPresetTitle          Key = "work.preset.title"
+	WorkPresetUse            Key = "work.preset.use"
+	WorkPresetLocked         Key = "work.preset.locked"
+	WorkPresetBroken         Key = "work.preset.broken"
+	WorkBoardTitle           Key = "work.board.title"
+	WorkBoardTurnOn          Key = "work.board.turn-on"
+	WorkBoardTurnOff         Key = "work.board.turn-off"
+	WorkBoardConfirm         Key = "work.board.confirm"
+	WorkBoardSubject         Key = "work.board.subject"
+	WorkBoardDescription     Key = "work.board.description"
+	WorkBoardCreate          Key = "work.board.create"
+	WorkBoardEmpty           Key = "work.board.empty"
+	WorkBoardPending         Key = "work.board.status.pending"
+	WorkBoardInProgress      Key = "work.board.status.in_progress"
+	WorkBoardCompleted       Key = "work.board.status.completed"
+	WorkBoardBlocked         Key = "work.board.blocked"
+	WorkBoardUnowned         Key = "work.board.unowned"
+	WorkBoardAdvisory        Key = "work.board.advisory"
+	WorkBoardComplete        Key = "work.board.op.complete"
+	WorkBoardRelease         Key = "work.board.op.release"
+	WorkBoardReopen          Key = "work.board.op.reopen"
+	WorkBoardDelete          Key = "work.board.op.delete"
+	WorkBoardReassign        Key = "work.board.op.reassign"
+	WorkBoardTimeline        Key = "work.board.timeline"
+	WorkBoardUnread          Key = "work.board.unread"
+	WorkBoardPartial         Key = "work.board.partial"
+	WorkBoardNoMessages      Key = "work.board.no-messages"
+	WorkBoardOpen            Key = "work.board.open"
+	WorkBoardOlder           Key = "work.board.older"
+)
+
+// The schedules page and editor (DH-D-UIWORK-9).
+const (
+	WorkSchedTitle         Key = "work.schedules.title"
+	WorkSchedNew           Key = "work.schedules.new"
+	WorkSchedFilter        Key = "work.schedules.filter"
+	WorkSchedAll           Key = "work.schedules.all"
+	WorkSchedActive        Key = "work.schedules.status.active"
+	WorkSchedPaused        Key = "work.schedules.status.paused"
+	WorkSchedEnded         Key = "work.schedules.status.ended"
+	WorkSchedInvalidStatus Key = "work.schedules.status.invalid"
+	WorkSchedSearch        Key = "work.schedules.search"
+	WorkSchedEmpty         Key = "work.schedules.empty"
+	WorkSchedMore          Key = "work.schedules.more"
+	WorkSchedNoteElapsed   Key = "work.schedules.note.elapsed"
+	WorkSchedNoteGap       Key = "work.schedules.note.gap"
+	WorkSchedNoteOverlap   Key = "work.schedules.note.overlap"
+	WorkSchedPreview       Key = "work.schedules.preview"
+	WorkSchedUnavailable   Key = "work.schedules.unavailable"
+	WorkSchedNext          Key = "work.schedules.next"
+	WorkSchedByModel       Key = "work.schedules.by-model"
+	WorkSchedPause         Key = "work.schedules.op.pause"
+	WorkSchedResume        Key = "work.schedules.op.resume"
+	WorkSchedDelete        Key = "work.schedules.delete"
+	WorkSchedDeleted       Key = "work.schedules.deleted"
+	WorkSchedFieldTitle    Key = "work.schedules.field.title"
+	WorkSchedFieldPrompt   Key = "work.schedules.field.prompt"
+	WorkSchedFieldKind     Key = "work.schedules.field.kind"
+	WorkSchedFieldMinutes  Key = "work.schedules.field.minutes"
+	WorkSchedFieldAt       Key = "work.schedules.field.at"
+	WorkSchedFieldClock    Key = "work.schedules.field.clock"
+	WorkSchedFieldDays     Key = "work.schedules.field.days"
+	WorkSchedFieldZone     Key = "work.schedules.field.zone"
+	WorkSchedFieldExpr     Key = "work.schedules.field.expr"
+	WorkSchedFieldTarget   Key = "work.schedules.field.target"
+	WorkSchedFieldSession  Key = "work.schedules.field.session"
+	WorkSchedKindAfter     Key = "work.schedules.kind.after"
+	WorkSchedKindEvery     Key = "work.schedules.kind.every"
+	WorkSchedKindAt        Key = "work.schedules.kind.at"
+	WorkSchedKindDaily     Key = "work.schedules.kind.daily"
+	WorkSchedKindWeekly    Key = "work.schedules.kind.weekly"
+	WorkSchedKindCron      Key = "work.schedules.kind.cron"
+	WorkSchedKindRRule     Key = "work.schedules.kind.rrule"
+	WorkSchedTargetSession Key = "work.schedules.target.session"
+	WorkSchedTargetNewOnce Key = "work.schedules.target.new_once"
+	WorkSchedTargetNew     Key = "work.schedules.target.new"
+	WorkSchedSave          Key = "work.schedules.save"
+	WorkSchedConflict      Key = "work.schedules.conflict"
+	WorkSchedInvalid       Key = "work.schedules.invalid"
 )
 
 // The tool card's text (Stage 4.6, C80): each state of the honest state machine,
@@ -442,6 +682,11 @@ const (
 	NavUnpin         Key = "nav.unpin"
 	NavMoveUp        Key = "nav.move-up"
 	NavMoveDown      Key = "nav.move-down"
+	NavMore          Key = "nav.more"
+	NavHide          Key = "nav.hide"
+	NavShow          Key = "nav.show"
+	NavPlugins       Key = "nav.plugins"
+	NavCreatePlugin  Key = "nav.create-plugin"
 	NavArchive       Key = "nav.archive"
 	NavDelete        Key = "nav.delete"
 	NavDeleteConfirm Key = "nav.delete-confirm"
@@ -487,21 +732,122 @@ const (
 )
 
 // The header's appearance menu (Stage 3.10, C73): its summary, the three schemes,
-// the text size and font choices, the button that applies them, and the notice
-// that the General settings section waits for step 43.2 (H-22).
+// the text size and font choices, the button that applies them, and the link to
+// the General settings section (step 43.2, closing H-22).
 const (
-	ThemeGeneralNotAvailableYet Key = "theme.general.not-available-yet"
-	ThemeMenu                   Key = "theme.menu"
-	ThemeScheme                 Key = "theme.scheme"
-	ThemeLight                  Key = "theme.light"
-	ThemeDark                   Key = "theme.dark"
-	ThemeSystem                 Key = "theme.system"
-	ThemeSize                   Key = "theme.size"
-	ThemeFont                   Key = "theme.font"
-	ThemeFontSystem             Key = "theme.font.system"
-	ThemeFontSerif              Key = "theme.font.serif"
-	ThemeFontMono               Key = "theme.font.mono"
-	ThemeApply                  Key = "theme.apply"
+	ThemeGeneral    Key = "theme.general"
+	ThemeMenu       Key = "theme.menu"
+	ThemeScheme     Key = "theme.scheme"
+	ThemeLight      Key = "theme.light"
+	ThemeDark       Key = "theme.dark"
+	ThemeSystem     Key = "theme.system"
+	ThemeSize       Key = "theme.size"
+	ThemeFont       Key = "theme.font"
+	ThemeFontSystem Key = "theme.font.system"
+	ThemeFontSerif  Key = "theme.font.serif"
+	ThemeFontMono   Key = "theme.font.mono"
+	ThemeApply      Key = "theme.apply"
+)
+
+// The settings page (Stage 8.7, C155): its title and section list, the General
+// section's rows, and the live settings cards with their states.
+const (
+	SettingsTitle        Key = "settings.title"
+	SettingsSections     Key = "settings.sections"
+	SettingsGeneral      Key = "settings.general"
+	SettingsLive         Key = "settings.live"
+	SettingsLayer        Key = "settings.general.layer"
+	SettingsLayerNone    Key = "settings.general.layer.none"
+	SettingsKeys         Key = "settings.general.keys"
+	SettingsKeysOpen     Key = "settings.general.keys.open"
+	SettingsLiveNone     Key = "settings.live.none"
+	SettingsLiveOff      Key = "settings.live.off"
+	SettingsLivePending  Key = "settings.live.pending"
+	SettingsLiveValue    Key = "settings.live.value"
+	SettingsLiveFrom     Key = "settings.live.from"
+	SettingsLiveSave     Key = "settings.live.save"
+	SettingsLiveComputed Key = "settings.live.computed"
+	SettingsLiveSecret   Key = "settings.live.secret"
+	SettingsLiveReset    Key = "settings.live.reset"
+	SettingsLiveConflict Key = "settings.live.conflict"
+	SettingsLiveTrue     Key = "settings.live.true"
+	SettingsLiveFalse    Key = "settings.live.false"
+	SettingsLiveSharing  Key = "settings.live.sharing"
+)
+
+// The settings page's data sharing section (step 43.3, DH-D-UISET-3): the
+// off-switch, a sender's four states and switch, and what is not switched here.
+const (
+	SettingsSharing           Key = "settings.sharing"
+	SettingsSharingNone       Key = "settings.sharing.none"
+	SettingsSharingOff        Key = "settings.sharing.off"
+	SettingsSharingOffHelp    Key = "settings.sharing.off.help"
+	SettingsSharingLocked     Key = "settings.sharing.locked"
+	SettingsSharingSenders    Key = "settings.sharing.senders"
+	SettingsSharingTurnOn     Key = "settings.sharing.turn-on"
+	SettingsSharingTurnOff    Key = "settings.sharing.turn-off"
+	SettingsSharingReadOnly   Key = "settings.sharing.read-only"
+	SettingsSharingDest       Key = "settings.sharing.destination"
+	SettingsSharingNoDest     Key = "settings.sharing.destination.none"
+	SettingsSharingOrigins    Key = "settings.sharing.destination.origins"
+	SettingsSharingNoOrigin   Key = "settings.sharing.destination.no-origin"
+	SettingsSharingEndpoint   Key = "settings.sharing.endpoint"
+	SettingsSharingEndpointOK Key = "settings.sharing.endpoint.save"
+	SettingsSharingStateOn    Key = "settings.sharing.state.on"
+	SettingsSharingStateOff   Key = "settings.sharing.state.off"
+	SettingsSharingStateUnav  Key = "settings.sharing.state.unavailable"
+	SettingsSharingStateStop  Key = "settings.sharing.state.stopped"
+	SettingsSharingUnswitched Key = "settings.sharing.unswitched"
+	SettingsSharingUnModel    Key = "settings.sharing.unswitched.model"
+	SettingsSharingUnUpdate   Key = "settings.sharing.unswitched.update"
+	SettingsSharingUnShare    Key = "settings.sharing.unswitched.share"
+	SettingsSharingUnCodeHost Key = "settings.sharing.unswitched.code-host"
+)
+
+// The settings page's model providers section (step 43.4, DH-D-UISET-4): the
+// providers, each one's write-only key form and models, and adding one.
+const (
+	SettingsProviders            Key = "settings.providers"
+	SettingsProvidersOff         Key = "settings.providers.off"
+	SettingsProvidersNone        Key = "settings.providers.none"
+	SettingsProvidersConsent     Key = "settings.providers.consent"
+	SettingsProvidersConsentGo   Key = "settings.providers.consent.change"
+	SettingsProvidersBaseURL     Key = "settings.providers.base-url"
+	SettingsProvidersVendor      Key = "settings.providers.vendor-default"
+	SettingsProvidersFrom        Key = "settings.providers.from"
+	SettingsProvidersKey         Key = "settings.providers.key"
+	SettingsProvidersKeySet      Key = "settings.providers.key.set"
+	SettingsProvidersKeyUnset    Key = "settings.providers.key.unset"
+	SettingsProvidersKeyHelp     Key = "settings.providers.key.help"
+	SettingsProvidersKeySave     Key = "settings.providers.key.save"
+	SettingsProvidersModels      Key = "settings.providers.models"
+	SettingsProvidersModelsSave  Key = "settings.providers.models.save"
+	SettingsProvidersRemove      Key = "settings.providers.remove"
+	SettingsProvidersRemoveKey   Key = "settings.providers.remove.key"
+	SettingsProvidersReadOnly    Key = "settings.providers.read-only"
+	SettingsProvidersAdd         Key = "settings.providers.add"
+	SettingsProvidersProtocol    Key = "settings.providers.protocol"
+	SettingsProvidersID          Key = "settings.providers.id"
+	SettingsProvidersAddSave     Key = "settings.providers.add.save"
+	SettingsProvidersAddHelp     Key = "settings.providers.add.help"
+	SettingsProvidersSaved       Key = "settings.providers.saved"
+	SettingsProvidersFailed      Key = "settings.providers.failed"
+	SettingsProvidersStale       Key = "settings.providers.stale"
+	SettingsProvidersNeedConsent Key = "settings.providers.needs-consent"
+	SettingsProvidersKeyEmpty    Key = "settings.providers.key.empty"
+)
+
+// The label and help of each shipped live field, keyed
+// "settings.field.<component>.<path>" and its ".help" (DH-T-UISET-2).
+const (
+	SettingsFieldPersonaPrefix     Key = "settings.field.tools.prompt.config.personaPrefix"
+	SettingsFieldPersonaPrefixHelp Key = "settings.field.tools.prompt.config.personaPrefix.help"
+	SettingsFieldPersonaSuffix     Key = "settings.field.tools.prompt.config.personaSuffix"
+	SettingsFieldPersonaSuffixHelp Key = "settings.field.tools.prompt.config.personaSuffix.help"
+	SettingsFieldSharingOff        Key = "settings.field.host.sharing.config.off"
+	SettingsFieldSharingOffHelp    Key = "settings.field.host.sharing.config.off.help"
+	SettingsFieldSharingKinds      Key = "settings.field.host.sharing.config.kinds"
+	SettingsFieldSharingKindsHelp  Key = "settings.field.host.sharing.config.kinds.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -619,7 +965,28 @@ var keys = []Key{
 	PreviewDownload, PreviewMore, PreviewNotText, PreviewTooLarge, PreviewSheets, PreviewSheetCut,
 	PreviewPDFOpen, PreviewOfficeUnavailable, PreviewChanged, PreviewStale, PreviewReload,
 	PreviewFiles, PreviewFilesRoot, PreviewFilesSearch, PreviewFilesEmpty, PreviewFilesNone, PreviewFilesMore,
-	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden,
+	PreviewFilesCut, PreviewFilesShowHidden, PreviewFilesHideHidden, PreviewFilesBeside,
+	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
+	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
+	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
+	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
+	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
+	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,
+	WorkRunTimeout, WorkRunInterrupted, WorkRunMembers, WorkRunNoPhase, WorkRunMemberRunning, WorkRunMemberCompleted,
+	WorkRunMemberFailed, WorkRunMemberCancelled, WorkRunMemberUnknown, WorkRunCleanupIncomplete, WorkRunStop,
+	WorkJobsTitle, WorkJobsFinished, WorkJobsStop, WorkJobsUnknown, WorkJobsRunning, WorkJobsLive, WorkJobsStopping,
+	WorkJobsCompleted, WorkJobsKilled, WorkJobsFailed, WorkJobsOutput, WorkJobsOutputLossy, WorkJobsOutputSpills,
+	WorkJobsOutputEarlier, WorkJobsOutputLater, WorkJobsOutputEmpty,
+	WorkTrajTitle, WorkTrajKindUser, WorkTrajKindAssistant, WorkTrajKindTool, WorkTrajKindSystem, WorkTrajKindContext,
+	WorkTrajKindCompaction, WorkTrajKind, WorkTrajKindAll, WorkTrajRunning, WorkTrajDone, WorkTrajFailed, WorkTrajInterrupted,
+	WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
+	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajCut, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
+	WorkTrajPageLater,
+	WorkTreeTitle, WorkTreeRunningCount, WorkTreeRuns, WorkTreeCleanupFailed, WorkTreeStop, WorkTreeStateRunning, WorkTreeStateCompleted, WorkTreeStateAborted, WorkTreeStateError, WorkTreeStateStartFailed, WorkTreeStateInterrupted,
+	WorkFilesTitle, WorkFilesChanged, WorkFilesPresented, WorkFilesReview, WorkFilesPreview, WorkFilesDownload, WorkFilesMore, WorkFilesEarlier, WorkFilesKeptCopy, WorkFilesSourceChanged, WorkFilesSourceMissing, WorkFilesSourceNotFile, WorkFilesNoPreview, WorkFilesCut, WorkFilesUnrecorded, WorkFilesAdded, WorkFilesModified, WorkFilesDeleted, WorkFilesTypeChanged,
+	WorkPresetTitle, WorkPresetUse, WorkPresetLocked, WorkPresetBroken,
+	WorkBoardTitle, WorkBoardTurnOn, WorkBoardTurnOff, WorkBoardConfirm, WorkBoardSubject, WorkBoardDescription, WorkBoardCreate, WorkBoardEmpty, WorkBoardPending, WorkBoardInProgress, WorkBoardCompleted, WorkBoardBlocked, WorkBoardUnowned, WorkBoardAdvisory, WorkBoardComplete, WorkBoardRelease, WorkBoardReopen, WorkBoardDelete, WorkBoardReassign, WorkBoardTimeline, WorkBoardUnread, WorkBoardPartial, WorkBoardNoMessages, WorkBoardOpen, WorkBoardOlder,
+	WorkSchedTitle, WorkSchedNew, WorkSchedFilter, WorkSchedAll, WorkSchedActive, WorkSchedPaused, WorkSchedEnded, WorkSchedInvalidStatus, WorkSchedSearch, WorkSchedEmpty, WorkSchedMore, WorkSchedNoteElapsed, WorkSchedNoteGap, WorkSchedNoteOverlap, WorkSchedPreview, WorkSchedUnavailable, WorkSchedNext, WorkSchedByModel, WorkSchedPause, WorkSchedResume, WorkSchedDelete, WorkSchedDeleted, WorkSchedFieldTitle, WorkSchedFieldPrompt, WorkSchedFieldKind, WorkSchedFieldMinutes, WorkSchedFieldAt, WorkSchedFieldClock, WorkSchedFieldDays, WorkSchedFieldZone, WorkSchedFieldExpr, WorkSchedFieldTarget, WorkSchedFieldSession, WorkSchedKindAfter, WorkSchedKindEvery, WorkSchedKindAt, WorkSchedKindDaily, WorkSchedKindWeekly, WorkSchedKindCron, WorkSchedKindRRule, WorkSchedTargetSession, WorkSchedTargetNewOnce, WorkSchedTargetNew, WorkSchedSave, WorkSchedConflict, WorkSchedInvalid,
 	ToolcardPreparing, ToolcardWaitingApproval, ToolcardRunning, ToolcardFinished, ToolcardFailed,
 	ToolcardDenied, ToolcardCancelled, ToolcardNotStarted, ToolcardOutcomeUnknown,
 	ToolcardArguments, ToolcardOutput, ToolcardLinesCut, ToolcardLines, ToolcardMore, ToolcardUnknownHint, ToolcardWaitingHint,
@@ -634,13 +1001,27 @@ var keys = []Key{
 	BrandHome,
 	NavLabel, NavUngrouped, NavUntitled, NavNewSession, NavStatusPending, NavStatusRunning, NavStatusUnread,
 	NavEmpty, NavGroupEmpty, NavTruncated,
-	NavActions, NavTitle, NavRename, NavFork, NavPin, NavUnpin, NavMoveUp, NavMoveDown, NavArchive, NavDelete, NavDeleteConfirm,
+	NavActions, NavTitle, NavRename, NavFork, NavPin, NavUnpin, NavMoveUp, NavMoveDown, NavMore, NavHide, NavShow, NavPlugins, NavCreatePlugin, NavArchive, NavDelete, NavDeleteConfirm,
 	NavFind, NavFindNone, NavFindMore, NavFindNoContent, NavFindPartial,
 	KeysNavFocus, KeysComposerSend, KeysConflict, KeysInvalid, KeysUnknown,
 	KeyhelpTitle, KeyhelpCommand, KeyhelpKeys, KeyhelpUnbound, KeyhelpChord, KeyhelpSave,
 	KeyhelpDevice, KeyhelpRecord, KeyhelpRecording, KeyhelpReset, KeyhelpResetAll, KeyhelpClash, KeyhelpShadowed, KeyhelpInvalid, KeyhelpUnreadable, KeyhelpUnstored,
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
-	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneralNotAvailableYet,
+	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneral,
+	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
+	SettingsKeys, SettingsKeysOpen, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
+	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
+	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
+	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,
+	SettingsSharingSenders, SettingsSharingTurnOn, SettingsSharingTurnOff, SettingsSharingReadOnly,
+	SettingsSharingDest, SettingsSharingNoDest, SettingsSharingOrigins, SettingsSharingNoOrigin, SettingsSharingEndpoint, SettingsSharingEndpointOK,
+	SettingsSharingStateOn, SettingsSharingStateOff, SettingsSharingStateUnav, SettingsSharingStateStop,
+	SettingsSharingUnswitched, SettingsSharingUnModel, SettingsSharingUnUpdate, SettingsSharingUnShare, SettingsSharingUnCodeHost,
+	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
+	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
+	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty,
+	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,
+	GallerySampleReason, GallerySampleTitle, GallerySampleBody, GallerySampleItem, GallerySampleEmpty, GalleryOpen, GalleryDescribed,
 	ComposerLabel, ComposerMessage, ComposerSend, ComposerContinue, ComposerCancel, ComposerWaiting,
 	ComposerAttachments, ComposerStale, ComposerUnsaved, ComposerUnsynced, ComposerModel, ComposerEffort,
 	ComposerModelSelect, ComposerModelApply, KeysComposerSubmit, KeysComposerNewline,

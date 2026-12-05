@@ -110,7 +110,7 @@ func TestStreamScriptIsPlain(t *testing.T) {
 			t.Errorf("stream.js contains %q", banned)
 		}
 	}
-	for _, want := range []string{"new EventSource(", "reconnectDelays", "reconnectGiveUp", "'park'", "'reset'", "lastEventId"} {
+	for _, want := range []string{"new EventSource(", "reconnectDelays", "reconnectGiveUp", "'park'", "'reset'", "lastEventId", "'side2'"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stream.js lacks %q", want)
 		}

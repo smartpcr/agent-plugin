@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
@@ -62,6 +63,10 @@ type Deps struct {
 	// missing title: it is logged and the row falls back the same way.
 	Title func(ctx context.Context, sid session.ID, head event.Seq) (string, error)
 	Reads Reads
+	// Menus reports a context-menu kind with contributions (ui/menu): a row
+	// names its session menu (data-menu, DH-D-UIKIT-7) only when "session" has
+	// one, so a right-click elsewhere keeps the browser's menu.
+	Menus func(kind string) bool
 	// RequestID is the requestId a new-session form carries; random by default.
 	RequestID func() string
 	// Interval is how often the facts are read for a change; DefaultInterval
@@ -230,9 +235,15 @@ type (
 		Name   string
 		Pinned bool
 		Token  string
+		// Menu is the row's context-menu address, "" when it has none.
+		Menu string
 	}
-	// sideView is the column: the find field and its results, then the list.
-	sideView struct{ List listView }
+	// sideView is the column: the find field and its results, the list, then
+	// the context-menu host when rows name a menu.
+	sideView struct {
+		List    listView
+		Context ui.SafeHTML
+	}
 )
 
 // Spinning reports a row drawn with the running spinner (DH-D-UISIDE-3).
@@ -257,7 +268,7 @@ const templates = `{{define "nav.side"}}
 {{- /**/ -}}
 <input type="search" id="nav-q" name="q" maxlength="200" autocomplete="off" aria-label="{{t "nav.find"}}" placeholder="{{t "nav.find"}}"></form>
 {{- /**/ -}}
-<div class="nav-found" id="nav-found" aria-live="polite"></div>{{template "nav.list" .List}}{{end}}
+<div class="nav-found" id="nav-found" aria-live="polite"></div>{{template "nav.list" .List}}{{.Context.HTML}}{{end}}
 {{define "nav.found"}}{{if .Query}}{{if or .Rows .Hits}}<ul class="k-list nav-found-rows" aria-label="{{t "nav.find"}}">{{range .Rows}}<li class="k-row" id="found-{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}>
 {{- /**/ -}}
 <a id="found-{{.ID}}-link" href="{{.Href}}">{{template "kit/text" .Title}}</a>{{with .Badge}} {{template "kit/badge" .}}{{end}} <span class="nav-found-ws">{{template "kit/text" .Group}}</span></li>{{end}}
@@ -280,7 +291,7 @@ const templates = `{{define "nav.side"}}
 <button type="submit" class="k-button" data-variant="secondary" data-size="small">{{t "nav.new-session"}}</button></form>{{end}}
 {{define "nav.row"}}<li class="k-row nav-row" id="{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>
 {{- /**/ -}}
-<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{template "kit/text" .Title}}</a>{{if .Spinning}} <span class="nav-spinner" aria-hidden="true"></span>{{end}}{{with .Badge}} {{template "kit/badge" .}}{{end}}
+<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}{{with .Menu}} data-menu="{{.}}"{{end}}>{{template "kit/text" .Title}}</a>{{if .Spinning}} <span class="nav-spinner" aria-hidden="true"></span>{{end}}{{with .Badge}} {{template "kit/badge" .}}{{end}}
 {{- /* the session's workspace files and previews (ui/preview) */ -}} <a class="nav-files" id="{{.ID}}-files" href="{{.Href}}/files">{{t "preview.files"}}</a>{{template "nav.menu" .}}</li>{{end}}
 {{- /* the row's actions, over the session and workspace routes (DH-D-UISIDE-2) */ -}}
 {{- /* the move forms carry the group's whole order, so they are read when the menu opens (nav.moves), never drawn per row.
@@ -319,6 +330,7 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 	sessions, workspaces := n.filters(ctx, rq)
 	who := reading.Principal(rq.Principal.Kind, rq.Principal.ID)
 	out := listView{Truncated: s.Truncated}
+	menus := n.d.Menus != nil && n.d.Menus("session")
 	for _, g := range s.Groups {
 		if g.Workspace != "" && !workspaces.Allows(g.Workspace) {
 			continue
@@ -342,6 +354,9 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 				Name: r.Title, Pinned: r.Pinned, Token: rq.FormToken}
 			if r.Title == "" {
 				rv.Title = kit.Msg(msg.NavUntitled)
+			}
+			if menus {
+				rv.Menu = rv.Href + "/menus/session"
 			}
 			rv.Badge = rv.Status.badge()
 			gv.Rows = append(gv.Rows, rv)
@@ -391,5 +406,19 @@ func (n *Nav) Render(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHT
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
-	return views.Side.HTML(rq, sideView{List: n.model(ctx, rq, sid, sc.Cursor, s)})
+	return views.Side.HTML(rq, sideView{List: n.model(ctx, rq, sid, sc.Cursor, s), Context: n.contextHost(rq)})
+}
+
+// contextHost is the page's one k-context host (ui/menu), which opens a row's
+// session menu, drawn only while rows name one.
+func (n *Nav) contextHost(rq ui.Req) ui.SafeHTML {
+	if n.d.Menus == nil || !n.d.Menus("session") {
+		return ui.SafeHTML{}
+	}
+	h, err := menu.Views.ContextHost.HTML(rq, menu.ContextHost{})
+	if err != nil {
+		n.d.Log("ui/nav: the context menu host: %v", err)
+		return ui.SafeHTML{}
+	}
+	return h
 }

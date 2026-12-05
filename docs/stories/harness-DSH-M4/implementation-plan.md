@@ -856,7 +856,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ## Stage 8.6: Side Panel Terminals and Sidebar Guarded Batch
 
 ### Implementation Steps
-- [ ] Vendor `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0 under `internal/ui/vendor` with hashes and `docs/harness/libs/xtermxterm.md`.
+- [x] Vendor `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0 under `internal/ui/vendor` with hashes and `docs/harness/libs/xtermxterm.md`.
 - [ ] 42.3 DH-D-UISIDE-4 and 42.6 DH-D-UISIDE-7 (C154): side panel where features open tabs; terminals beside the conversation that fit and reconnect.
 - [ ] 42.7 DH-D-UISIDE-9 (C154, P2 pulled forward, opens H-20): session facts and entry choices; the "open in" control is absent (INV-14); author `DH-E-UISIDE-4` text.
 - [ ] 42.8 guarded runner: batch `42.8` runs `DH-E-UISIDE-1` and `DH-E-UIKIT-4` on scratch homes; record `evidence/DH-S-42.md` and set DH-S-42 `built`.
@@ -865,17 +865,17 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - phase-browser-ui-at-parity/stage-sidebar-files-and-previews
 
 ### Test Scenarios
-- [ ] Scenario: No open-in control while H-20 is open -- Given the session panel HTML, When rendered, Then it equals `testdata/ui/sidepanel.golden` and contains no "open in" control or route (TC-31) [proof: golden; deps: committed panel golden]
+- [x] Scenario: No open-in control while H-20 is open -- Given the session panel HTML, When rendered, Then it equals `testdata/ui/sidepanel.golden` and contains no "open in" control or route (TC-31) [proof: golden; deps: committed panel golden]
 - [ ] Scenario: xterm island survives reload -- Given the browser lane and a terminal tab running `top`, When the page reloads, Then the terminal reattaches and shows the restored screen (TC-31 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 - [ ] Scenario: Guarded DH-E-UISIDE-1 with two processes -- Given a scratch home, two browser tabs and a second `dsh` process, When a session is archived, undone and deleted, Then both tabs converge and the scenario records `pass` with a before-and-after listing [proof: service:chromium; deps: guarded venue on an operator machine with pinned Chrome in `DSH_BROWSER`, scratch home, `service:dsh-process` for the second process]
 
 ## Stage 8.7: Settings General Data and Provider Pages
 
 ### Implementation Steps
-- [ ] 43.1 DH-D-UISET-1 (C155): live settings of any component editable in `internal/ui/settings` through the 40.1 routes.
-- [ ] 43.2 DH-D-UISET-2 and close H-22: General section with everyday preferences and the UIKIT-3 appearance controls.
-- [ ] 43.3 DH-D-UISET-3 (C155): one page listing every kind of data that can leave the machine (senders off until opt-in, NG-M4-8).
-- [ ] 43.4 DH-D-UISET-4 (C155): add a model provider, store its key through C136 and edit its models.
+- [x] 43.1 DH-D-UISET-1 (C155): live settings of any component editable in `internal/ui/settings` through the 40.1 routes.
+- [x] 43.2 DH-D-UISET-2 and close H-22: General section with everyday preferences and the UIKIT-3 appearance controls.
+- [x] 43.3 DH-D-UISET-3 (C155): one page listing every kind of data that can leave the machine (senders off until opt-in, NG-M4-8).
+- [x] 43.4 DH-D-UISET-4 (C155): add a model provider, store its key through C136 and edit its models.
 
 ### Dependencies
 - phase-browser-ui-at-parity/stage-side-panel-terminals-and-sidebar-guarded-batch
@@ -883,9 +883,9 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - phase-connectors-plugins-credentials-and-operations/stage-mcp-client-and-server-fleet
 
 ### Test Scenarios
-- [ ] Scenario: Settings pages render stable -- Given the settings pages, When rendered, Then each equals its golden and the General section contains the appearance controls (TC-32) [proof: golden; deps: committed settings goldens]
-- [ ] Scenario: Provider key stored through the keychain wrapper -- Given `dsh web` on a temp home with the fake keychain, When a provider and key are added via the page API, Then the settings layer stores only a secret reference and the key round-trips through the wrapper [proof: service:dsh-process; deps: real `dsh web`, fake keychain seam, temp home]
-- [ ] Scenario: Live edit in Chromium -- Given the browser lane and two tabs, When a setting is edited in one tab, Then the other updates live (TC-32 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
+- [x] Scenario: Settings pages render stable -- Given the settings pages, When rendered, Then each equals its golden and the General section contains the appearance controls (TC-32) [proof: golden; deps: committed settings goldens]
+- [x] Scenario: Provider key stored through the keychain wrapper -- Given `dsh web` on a temp home with the fake keychain, When a provider and key are added via the page API, Then the settings layer stores only a secret reference and the key round-trips through the wrapper [proof: service:dsh-process; deps: real `dsh web`, fake keychain seam, temp home]
+- [x] Scenario: Live edit in Chromium -- Given the browser lane and two tabs, When a setting is edited in one tab, Then the other updates live (TC-32 browser half) [proof: service:chromium; deps: hosted Chrome via `DSH_BROWSER`]
 
 ## Stage 8.8: Plugin Connection Permission and Skill Pages
 
@@ -906,7 +906,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ## Stage 8.9: Work Views
 
 ### Implementation Steps
-- [ ] 44.1 DH-D-UIWORK-1 (C156): read, page, search and link into a turn's step record in `internal/ui/work`.
+- [x] 44.1 DH-D-UIWORK-1 (C156): read, page, search and link into a turn's step record in `internal/ui/work`.
 - [ ] 44.2 DH-D-UIWORK-4 and 44.3 DH-D-UIWORK-5 (C156): subagent tree with end reasons; team board beside the conversation (read-only timeline, owner default).
 - [ ] 44.4 DH-D-UIWORK-6 (C156, opens H-18): workflow node with members and end, without the background-run job id; author `DH-E-UIWORK-2` text.
 - [ ] 44.5 DH-D-UIWORK-7, 44.6 DH-D-UIWORK-8 and 44.7 DH-D-UIWORK-9: jobs list with stop, changed and presented files, schedules create/edit/pause/run/delete.

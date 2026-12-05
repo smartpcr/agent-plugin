@@ -261,6 +261,24 @@ func TestPersistentTimeoutInterruptsAndKeepsTheShell(t *testing.T) {
 	}
 }
 
+// Scenario: A redefined prompt does not break completion (DH-ADR-EXEC-6,
+// DH-E-EXEC-6). Given a persistent pwsh, When a command redefines prompt, Then
+// it and the next command complete as exited in the same shell.
+func TestPersistentPromptRedefinitionStillCompletes(t *testing.T) {
+	sh := persistentShell(t)
+	if sh.backend != "pwsh" {
+		t.Skip("the prompt function is pwsh's; bash's prompt is PS1")
+	}
+	p, _ := newPersistent(t, sh)
+	a := call("s-prompt", 1)
+	for _, cmd := range []string{"function prompt { 'X> ' }; 'redefined'", "'after'"} {
+		res := runP(t, p, a, shelltools.PersistentIn{Command: cmd, TimeoutMs: 20000})
+		if res.Outcome != shelltools.OutcomeExited || res.ShellState == shelltools.ShellReset {
+			t.Fatalf("%q = %+v, want exited in the kept shell", cmd, res)
+		}
+	}
+}
+
 // Scenario: Owner end closes its shell (M4-C-10). Given the tool mounted in the
 // real pipeline and a call that opened a shell, When the agent is disposed, Then
 // its terminal is closed; When the scope unloads, Then every shell is closed.

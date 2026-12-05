@@ -9,9 +9,10 @@
 //
 // The appearance (light, dark or system), text size and font are preferences
 // (ui.prefs, Pref[T]), one value per principal. They are set from the header's
-// appearance menu (and the gallery, Stage 3.13); the General settings section
-// waits for step 43.2 (H-22), which the menu says with the "not available yet"
-// notice. The shell draws them on every document's <html>
+// appearance menu (and the gallery, Stage 3.13) and from the General section of
+// the settings page (ui/settings, step 43.2, closing H-22), which the menu links
+// and which draws Section, the same controls. The shell draws them on every
+// document's <html>
 // as data-appearance, data-text-size and data-font, with the color-scheme the
 // appearance declares.
 package theme
@@ -204,29 +205,37 @@ type option struct {
 	Checked   bool
 }
 
-// menu is the data of the appearance menu.
+// menu is the data of the appearance menu and of the General section's
+// appearance card; P prefixes the ids of its controls.
 type menu struct {
-	Action, Token string
-	Schemes       []option
-	Size          TextSize
-	Sizes         []TextSize
-	Fonts         []option
+	P, Action, Token, General string
+	Schemes                   []option
+	Size                      TextSize
+	Sizes                     []TextSize
+	Fonts                     []option
 }
 
 var views = template.Must(ui.Template("theme").Parse(
 	`{{define "theme.head"}}<link rel="stylesheet" href="{{.}}">{{end}}` +
-		`{{define "theme.menu"}}<details class="theme-menu" id="theme-menu"><summary id="theme-menu-summary">{{t "theme.menu"}}</summary>` +
-		`<form class="theme-menu-form" id="theme-menu-form" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{.Token}}">` +
+		`{{define "theme.form"}}<form class="theme-menu-form" id="{{.P}}-menu-form" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{.Token}}">` +
 		`<fieldset><legend>{{t "theme.scheme"}}</legend>{{range .Schemes}}<span><input type="radio" id="{{.ID}}" name="appearance" value="{{.Value}}"{{if .Checked}} checked{{end}}><label for="{{.ID}}">{{t .Key}}</label></span>{{end}}</fieldset>` +
-		`<label for="theme-size">{{t "theme.size"}}</label><select id="theme-size" name="size">{{range .Sizes}}<option value="{{.}}"{{if eq . $.Size}} selected{{end}}>{{.}}</option>{{end}}</select>` +
-		`<label for="theme-font">{{t "theme.font"}}</label><select id="theme-font" name="font">{{range .Fonts}}<option value="{{.Value}}"{{if .Checked}} selected{{end}}>{{t .Key}}</option>{{end}}</select>` +
-		`<button type="submit" id="theme-apply" class="k-button" data-variant="primary" data-size="sm">{{t "theme.apply"}}</button></form>` +
-		`<p class="not-available-yet" id="theme-general" data-held-open="H-22">{{t "theme.general.not-available-yet"}}</p></details>{{end}}`))
+		`<label for="{{.P}}-size">{{t "theme.size"}}</label><select id="{{.P}}-size" name="size">{{range .Sizes}}<option value="{{.}}"{{if eq . $.Size}} selected{{end}}>{{.}}</option>{{end}}</select>` +
+		`<label for="{{.P}}-font">{{t "theme.font"}}</label><select id="{{.P}}-font" name="font">{{range .Fonts}}<option value="{{.Value}}"{{if .Checked}} selected{{end}}>{{t .Key}}</option>{{end}}</select>` +
+		`<button type="submit" id="{{.P}}-apply" class="k-button" data-variant="primary" data-size="sm">{{t "theme.apply"}}</button></form>{{end}}` +
+		`{{define "theme.menu"}}<details class="theme-menu" id="theme-menu"><summary id="theme-menu-summary">{{t "theme.menu"}}</summary>` +
+		`{{template "theme.form" .}}<a class="theme-general" id="theme-general" href="{{.General}}">{{t "theme.general"}}</a></details>{{end}}` +
+		`{{define "theme.section"}}<section class="settings-card" id="general-appearance" aria-labelledby="general-appearance-title">` +
+		`<h2 id="general-appearance-title">{{t "theme.menu"}}</h2>{{template "theme.form" .}}</section>{{end}}`))
 
 var (
-	headView = ui.Register[string]("theme.head", views)
-	menuView = ui.Register[menu]("theme.menu", views)
+	headView    = ui.Register[string]("theme.head", views)
+	menuView    = ui.Register[menu]("theme.menu", views)
+	sectionView = ui.Register[menu]("theme.section", views)
 )
+
+// GeneralPath is the General section of the settings page (ui/settings, step
+// 43.2), which the menu links.
+const GeneralPath = "/settings?section=general"
 
 // Head draws the stylesheet's link, which every page's <head> carries first.
 func Head(rq ui.Req) (ui.SafeHTML, error) { return headView.HTML(rq, assets.URL(assets.Style)) }
@@ -237,15 +246,26 @@ var fontKeys = map[Font]msg.Key{FontSystem: msg.ThemeFontSystem, FontSerif: msg.
 // Menu draws the header's appearance menu for rq's principal, its current
 // choices selected: a form posted to RoutePath with the form token.
 func (p Prefs) Menu(ctx context.Context, rq ui.Req) (ui.SafeHTML, error) {
+	return menuView.HTML(rq, p.model(ctx, rq, "theme"))
+}
+
+// Section draws the General settings section's appearance card for rq's
+// principal (DH-D-UIKIT-3, step 43.2): the menu's controls under ids of their
+// own, posted to the same route, which brings the browser back to the section.
+func (p Prefs) Section(ctx context.Context, rq ui.Req) (ui.SafeHTML, error) {
+	return sectionView.HTML(rq, p.model(ctx, rq, "general"))
+}
+
+func (p Prefs) model(ctx context.Context, rq ui.Req, prefix string) menu {
 	c := p.Get(ctx, principal(rq))
-	m := menu{Action: RoutePath, Token: rq.FormToken, Size: c.Size, Sizes: TextSizes()}
+	m := menu{P: prefix, Action: RoutePath, Token: rq.FormToken, General: GeneralPath, Size: c.Size, Sizes: TextSizes()}
 	for _, a := range Appearances {
-		m.Schemes = append(m.Schemes, option{Value: string(a), ID: "theme-appearance-" + string(a), Key: schemeKeys[a], Checked: a == c.Scheme})
+		m.Schemes = append(m.Schemes, option{Value: string(a), ID: prefix + "-appearance-" + string(a), Key: schemeKeys[a], Checked: a == c.Scheme})
 	}
 	for _, f := range Fonts {
 		m.Fonts = append(m.Fonts, option{Value: string(f), Key: fontKeys[f], Checked: f == c.Font})
 	}
-	return menuView.HTML(rq, m)
+	return m
 }
 
 // Set stores c as who's choice in one write: all three parts, or none when one
@@ -300,8 +320,8 @@ const (
 
 // Component is ui.theme: it declares the appearance, text size and font
 // preferences, sets the shell's look from them, links the stylesheet first in
-// every page's <head>, places the appearance menu in #header and registers its
-// route.
+// every page's <head>, places the appearance menu in #header, registers its
+// route and provides the preferences under Key.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	if err := assets.Check(); err != nil {
 		return err
@@ -331,6 +351,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}}); err != nil {
 		return err
 	}
-	_, err = routes.Handle(ctx, p.Route())
+	if _, err = routes.Handle(ctx, p.Route()); err != nil {
+		return err
+	}
+	_, err = Key.Provide(ctx, p)
 	return err
 }, cordis.WithInject(shell.Key.Name(), prefs.Key.Name(), web.Key.Name()))
+
+// Key is the principal's appearance preferences, which the General settings
+// section draws (ui/settings).
+var Key = cordis.NewServiceKey[Prefs]("ui.theme")

@@ -50,8 +50,11 @@ import (
 // refuses, parks or resets them, and can fail or hold the reset's refetch of #main.
 
 // composer stands in for the session page's composer (a later stage): a field
-// the server draws in #main, so a draft must survive #main being redrawn.
-const composer = `<textarea id="composer" name="prompt"></textarea>`
+// the server draws in #main, so a draft must survive #main being redrawn; the
+// number and select stand for the settings page's controls, whose drafts do too.
+const composer = `<textarea id="composer" name="prompt"></textarea>` +
+	`<input type="number" id="probe-retries" value="3" data-keep-draft>` +
+	`<select id="probe-on" data-keep-draft><option value="true" selected>on</option><option value="false">off</option></select>`
 
 // spy records, before the page's scripts run, the ids of the session events
 // the page receives and each state #ui-state shows.
@@ -443,6 +446,7 @@ func TestStreamScriptInABrowser(t *testing.T) {
 		if err := b.SendKeys("#composer", "kept"); err != nil {
 			t.Fatal(err)
 		}
+		eval[bool](t, b, `(() => { document.getElementById('probe-retries').value = '7'; document.getElementById('probe-on').value = 'false'; return true; })()`)
 		await(t, "stalled", 15*time.Second, func() bool { return state(t, b) == "stalled" })
 		states := eval[[]string](t, b, `window.__dsh.states`)
 		if i := slices.Index(states, "reset"); i < 0 || slices.Contains(states[i:], "live") {
@@ -460,6 +464,12 @@ func TestStreamScriptInABrowser(t *testing.T) {
 		await(t, "live", 5*time.Second, func() bool { return state(t, b) == "live" })
 		if v := eval[string](t, b, `document.getElementById('composer').value`); v != "kept" {
 			t.Errorf("composer %q after the reset, want the draft", v)
+		}
+		// #main was redrawn (the reset's refetch), so these are new elements
+		// holding the number and select drafts the old ones had.
+		if v := eval[string](t, b, `(() => { const n = document.getElementById('probe-retries'), s = document.getElementById('probe-on');
+			return [n.value, n.defaultValue, s.value, n.hasAttribute('data-conflict') || s.hasAttribute('data-conflict')].join(' '); })()`); v != "7 3 false false" {
+			t.Errorf("number, its stored value, select, conflict = %q after the reset, want the drafts kept: 7 3 false false", v)
 		}
 	})
 

@@ -17,11 +17,14 @@ import (
 
 // Target is the thing a context menu is for, captured when its page was
 // rendered: a session, a file, a link. Ref is a path, an address or a tab id.
+// Token is the form token of the page asking, which an item posting a form
+// (kit.Request) carries.
 type Target struct {
 	Kind      string
 	Session   session.ID
 	Workspace string
 	Ref       string
+	Token     string
 }
 
 // Contribution is one feature's actions for a kind of target (DH-D-UIKIT-7).

@@ -425,11 +425,49 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 		close(p.exited)
 	}()
 	track(p)
-	adopt(p)
+	adoptStarted(p)
 	if ctx.Done() != nil {
 		go p.watch(ctx)
 	}
 	return p, nil
+}
+
+// recordAfter is how long an adopted tree runs before it is written to the
+// owner record. A tree released sooner (a shell command, a git probe) is never
+// written, so it pays neither the locked durable write nor the one that removes it.
+const recordAfter = 200 * time.Millisecond
+
+// adoptStarted puts p in every adopting registry (Adopt) before Start returns,
+// so Live, StopAll and PeerTree hold it at once, but records it in
+// run/owners.json off the start path: the record's change takes a cross-process
+// lock and publishes durably, which every short-lived command would otherwise
+// pay while starting. A tree an owner adds itself (Registry.Add) is still
+// recorded as it is added.
+func adoptStarted(p *Process) {
+	adopters.Lock()
+	regs := slices.Clone(adopters.regs)
+	adopters.Unlock()
+	for _, r := range regs {
+		r.mu.Lock()
+		held := slices.Contains(r.procs, p)
+		if !held {
+			r.procs = append(r.procs, p)
+		}
+		r.mu.Unlock()
+		if held || r.record == nil {
+			continue
+		}
+		go func() {
+			t := time.NewTimer(recordAfter)
+			defer t.Stop()
+			select {
+			case <-p.releasedC:
+				return
+			case <-t.C:
+			}
+			r.record.track(p)
+		}()
+	}
 }
 
 // watch stops the tree when ctx ends. The direct child exiting does not end the
