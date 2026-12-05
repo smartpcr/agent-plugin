@@ -311,13 +311,16 @@ func gshOverlay(requests string, blocks ...map[string]any) (string, error) {
 
 // gshFSOverlay is the layer of one FS-3 run: llm.replay over the script, and
 // the real edit tool (fs.tools over fs.ops, fs.local and sandbox.policy) in
-// the workspace ws, guarded by the lock directory both processes share. The core
-// bundle already holds fs.local, sandbox.policy and fs.ops, and an insert of an
-// id the profile holds is skipped, so the layer merges its settings into
-// fs.local and sandbox.policy instead of inserting them.
-func gshFSOverlay(ws, locks string, blocks []map[string]any) (string, error) {
-	return gshLayer("", "    - id: wd\n      name: session.testkit-workdir\n      config:\n        root: "+strconv.Quote(ws)+
-		"\n    - id: fs.tools\n      name: fs.tools\n"+
+// the workspace, guarded by the lock directory both processes share. The core
+// bundle already holds session.workdir, fs.local, sandbox.policy and fs.ops,
+// and an insert of an id the profile holds is skipped, so the layer merges its
+// settings into fs.local and sandbox.policy instead of inserting them. The
+// working directory is session.workdir's: each process starts in the workspace,
+// so its session's directory is the workspace. A second working-directory item
+// (session.testkit-workdir) would race session.workdir for the same service,
+// and agent.driver needs session.workdir's.
+func gshFSOverlay(_, locks string, blocks []map[string]any) (string, error) {
+	return gshLayer("", "    - id: fs.tools\n      name: fs.tools\n"+
 		"- id: fs.local\n  name: fs.local\n  merge:\n    lockDir: "+strconv.Quote(locks)+"\n"+
 		"- id: sandbox.policy\n  name: sandbox.policy\n  merge:\n    defaultMode: workspace-write\n", blocks)
 }
