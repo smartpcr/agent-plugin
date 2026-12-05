@@ -47,11 +47,11 @@ not listed.
 | Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | Linux | disabled (DH-E-CONTEXT-1, DH-E-CONTEXT-3, DH-E-CONTEXT-4, DH-E-CONTEXT-5: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
 | Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | Windows | disabled (DH-E-UTIL-4 [Windows]: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
 | Context under pressure, and skills | DH-S-25 | DH-E-CONTEXT-1/3/4/5, DH-E-UTIL-4 (S32) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | Linux | disabled (DH-E-JOBS-3, DH-E-JOBS-4, DH-E-PTC-1, DH-E-PTC-5: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
-| Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | Windows | pending |  |
+| Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | Linux | disabled (DH-E-JOBS-3, DH-E-JOBS-4, DH-E-PTC-1, DH-E-PTC-5, DH-E-JOBS-1, DH-E-PTC-2, DH-E-PTC-3, DH-E-PTC-4: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3); DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
+| Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | Windows | disabled (DH-E-JOBS-1, DH-E-PTC-2, DH-E-PTC-3, DH-E-PTC-4: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | Jobs registry and the tool command line | DH-S-26 | DH-E-JOBS-2 (30.8), DH-E-JOBS-3/4 (S32), DH-E-PTC-* | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Terminals, persistent shells and the sandboxes | DH-S-27 | 27.8, 27.9 guarded; DH-E-SANDBOX-2/3/5, DH-E-EXEC-* (S39) | Linux | pending |  |
-| Terminals, persistent shells and the sandboxes | DH-S-27 | 27.8, 27.9 guarded; DH-E-SANDBOX-2/3/5, DH-E-EXEC-* (S39) | Windows | pending |  |
+| Terminals, persistent shells and the sandboxes | DH-S-27 | 27.8, 27.9 guarded; DH-E-SANDBOX-2/3/5, DH-E-EXEC-* (S39) | Linux | disabled (DH-E-SANDBOX-2, DH-E-SANDBOX-5, DH-E-EXEC-4, DH-E-EXEC-8: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
+| Terminals, persistent shells and the sandboxes | DH-S-27 | 27.8, 27.9 guarded; DH-E-SANDBOX-2/3/5, DH-E-EXEC-* (S39) | Windows | disabled (DH-E-SANDBOX-5, DH-E-EXEC-3, DH-E-EXEC-6, DH-E-EXEC-7, DH-E-EXEC-8: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | Terminals, persistent shells and the sandboxes | DH-S-27 | 27.8, 27.9 guarded; DH-E-SANDBOX-2/3/5, DH-E-EXEC-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
 | The remote world over SSH | DH-S-28 | 28.3 guarded | Linux | pending |  |
 | The remote world over SSH | DH-S-28 | 28.3 guarded | Windows | pending |  |
@@ -65,26 +65,26 @@ not listed.
 | Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | Linux | disabled (DH-E-PTC-1, DH-E-PTC-5: not run (entry refused)) | DH-S-32 ClosureRecord: 0 of 17 rows `pass`; DH-S-32 open (M4-DOD-3) |
 | Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | Windows | pending |  |
 | Workflows | DH-S-31 | DH-E-PTC-1/5 (S32) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| MCP servers and web access | DH-S-33 | DH-E-CONNECT-*, DH-E-EXT-* (S39) | Linux | pending |  |
-| MCP servers and web access | DH-S-33 | DH-E-CONNECT-*, DH-E-EXT-* (S39) | Windows | pending |  |
+| MCP servers and web access | DH-S-33 | DH-E-CONNECT-*, DH-E-EXT-* (S39) | Linux | disabled (DH-E-CONNECT-1, DH-E-CONNECT-5, DH-E-CONNECT-6, DH-E-CONNECT-7, DH-E-EXT-1, DH-E-EXT-2, DH-E-EXT-4: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
+| MCP servers and web access | DH-S-33 | DH-E-CONNECT-*, DH-E-EXT-* (S39) | Windows | disabled (DH-E-CONNECT-1, DH-E-CONNECT-5, DH-E-CONNECT-6, DH-E-CONNECT-7, DH-E-EXT-1, DH-E-EXT-2, DH-E-EXT-4: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | MCP servers and web access | DH-S-33 | DH-E-CONNECT-*, DH-E-EXT-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | Linux | pending |  |
-| Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | Windows | pending |  |
+| Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | Linux | disabled (DH-E-EXT-1, DH-E-EXT-2, DH-E-EXT-4: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
+| Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | Windows | disabled (DH-E-EXT-1, DH-E-EXT-2, DH-E-EXT-4: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | Plugin processes | DH-S-34 | 34.9 guarded; DH-E-EXT-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Keychain and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Linux | pending |  |
-| Keychain and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Windows | pending |  |
+| Keychain and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Linux | disabled (DH-E-CONNECT-1, DH-E-CONNECT-5, DH-E-CONNECT-6, DH-E-CONNECT-7: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
+| Keychain and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | Windows | disabled (DH-E-CONNECT-1, DH-E-CONNECT-5, DH-E-CONNECT-6, DH-E-CONNECT-7: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | Keychain and vendor services | DH-S-35 | 35.7 guarded; DH-E-CONNECT-* (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | Linux | pending |  |
-| Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | Windows | pending |  |
+| Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | Linux | disabled (DH-E-MEDIA-1, DH-E-MEDIA-3: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
+| Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | Windows | disabled (DH-E-MEDIA-2, DH-E-MEDIA-3: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | Office documents | DH-S-36 | DH-E-MEDIA-1..3 (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | Linux | pending |  |
-| Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | Windows | pending |  |
+| Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | Linux | disabled (DH-E-ACPSDK-1, DH-E-PYSDK-1, DH-E-PYSDK-2, DH-E-PYSDK-3, DH-E-SDK-2, DH-E-SDK-3: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
+| Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | Windows | disabled (DH-E-ACPSDK-1, DH-E-PYSDK-1, DH-E-PYSDK-2, DH-E-PYSDK-3, DH-E-SDK-2, DH-E-SDK-3: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | Protocol clients: ACP, the Python SDK and the protocol reference | DH-S-37 | DH-E-ACPSDK-1, DH-E-PYSDK-1..3, DH-E-SDK-2/3 (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
 | Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Linux | disabled (DH-E-BUNDLE-5: not run (entry refused)) | DH-S-39 record: no `pass` of DH-E-BUNDLE-5 on Linux; DH-S-39 open (M4-DOD-3) |
 | Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | Windows | disabled (DH-E-BUNDLE-5: not run (entry refused)) | DH-S-39 record: no `pass` of DH-E-BUNDLE-5 on Windows; DH-S-39 open (M4-DOD-3) |
 | Profiles `acp` and `sdk-minimal` | DH-S-39 | DH-E-BUNDLE-5 (39.14) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Linux | pending |  |
-| Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Windows | pending |  |
+| Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Linux | disabled (DH-E-CLI-3: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
+| Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Windows | disabled (DH-E-CLI-3: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
 | UI services: jobs, settings, terminals, files and widgets | DH-S-40 | S48 browser scenarios | Linux | pending |  |
 | UI services: jobs, settings, terminals, files and widgets | DH-S-40 | S48 browser scenarios | Windows | pending |  |
