@@ -23,9 +23,12 @@ Feature: Known limits pages publication (Stage 9.5, DH-S-47 47.16)
     it fails naming each row still pending (M4-C-21).
   - "Pages live" fetches the real site (DSH_PAGES_URL, else hugo.toml's baseURL)
     and requires the deployed commit (commit.txt, written by docs.yml) to carry
-    this checkout's known-limits pages. When its venue is selected it is
-    required and never skipped: until the Pages redeployment of Stage 9.5 is
-    live it fails at the preflight HEAD.
+    this checkout's known-limits pages, to equal the commit the "Pages live
+    (Stage 9.5)" row of evidence/DH-S-47.md records (DSH_E2E_PAGES_COMMIT
+    overrides it, as in Stage 9.4) and to differ from the first deployment's in
+    evidence/DH-S-46.md; the first deployment's operator guide must still answer
+    200. When its venue is selected it is required and never skipped: until the
+    Pages redeployment of Stage 9.5 is live it fails at the preflight HEAD.
   - "The closure check rejects wrong evidence" and the loopback artifact host
     prove the checker and the site build; they do not stand in for the two above.
 
@@ -102,3 +105,5 @@ Feature: Known limits pages publication (Stage 9.5, DH-S-47 47.16)
     And every group page returns 200 and carries one anchor for each id the set lists in its group
     And the home page links the known-limits index
     And the commit it records in commit.txt is the deployed build of this checkout's known-limits pages
+    And the deployed commit differs from the first deployment's in evidence/DH-S-46.md and equals the one recorded in evidence/DH-S-47.md
+    And the operator guide from the first deployment is still served

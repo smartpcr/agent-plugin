@@ -44,7 +44,11 @@ import (
 //     naming each row);
 //   - pages live: service:website-host, the real GitHub Pages site at
 //     DSH_PAGES_URL, else hugo.toml's baseURL, after a preflight HEAD, whose
-//     commit.txt must name a commit carrying this checkout's known-limits pages.
+//     commit.txt must name a commit carrying this checkout's known-limits pages,
+//     equal to the commit the "Pages live (Stage 9.5)" row of evidence/DH-S-47.md
+//     records (DSH_E2E_PAGES_COMMIT overrides it, as in Stage 9.4) and differ
+//     from the first deployment's in evidence/DH-S-46.md; the operator guide of
+//     the first deployment must still answer 200.
 //     The artifact docs.yml deploys, built with the tools/hugo pin and served on
 //     loopback, is checked too, but does not stand in for the live site.
 //
@@ -69,8 +73,15 @@ const (
 	kppLinuxRun       = "e2e-kpp-linux"
 	kppWinRun         = "e2e-kpp-win"
 	kppPagesURLEnv    = "DSH_PAGES_URL"
-	kppPagesCommitEnv = "DSH_PAGES_COMMIT"
+	kppPagesCommitEnv = cgwPagesSHAEnv // DSH_E2E_PAGES_COMMIT, the Stage 9.4 name
 	kppLinkOK         = "link check: "
+
+	kppFirstEvidenceRel = "docs/stories/harness-DSH-M4/evidence/DH-S-46.md"
+	kppFirstDeployRow   = "Pages deployment (D-4, M4-DOD-4)" // DH-S-46 deliverables table
+	kppFirstDeployCol   = 3                                  // its Commit cell
+	kppPagesLiveRow     = "Pages live (Stage 9.5)"           // DH-S-47 Scenarios table
+	kppPagesLiveCol     = 6                                  // its Commit cell
+	kppGuidePath        = "operator/guide/"                  // the first deployment's operator guide
 )
 
 // kppGroups are the groups of the publication set in impl.md order, with the
@@ -477,6 +488,7 @@ type kppState struct {
 	indexURL *url.URL
 	status   int
 	index    []byte
+	deployed string // the commit the site's commit.txt names
 }
 
 func (s *kppState) close() {
@@ -1510,28 +1522,38 @@ func kppGit(root string, args ...string) (string, error) {
 	return out.String(), nil
 }
 
-// deployedCommitCarriesPages proves the site is a redeployment of these pages,
-// not an earlier one: docs.yml writes the commit it built into commit.txt, and
-// that commit's docs/harness/limits must equal this checkout's. A commit absent
-// from the clone is fetched from origin. DSH_PAGES_COMMIT, when set, pins it.
-func (s *kppState) deployedCommitCarriesPages() error {
+// deployedCommit is the commit docs.yml wrote into the site's commit.txt.
+func (s *kppState) deployedCommit() (string, error) {
+	if s.deployed != "" {
+		return s.deployed, nil
+	}
 	u, err := s.siteURL.Parse("commit.txt")
 	if err != nil {
-		return err
+		return "", err
 	}
 	status, body, err := s.get(u)
 	if err != nil {
-		return fmt.Errorf("GET %s: %w", u, err)
+		return "", fmt.Errorf("GET %s: %w", u, err)
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("GET %s returned %d (docs.yml records the deployed commit there)", u, status)
+		return "", fmt.Errorf("GET %s returned %d (docs.yml records the deployed commit there)", u, status)
 	}
 	sha := strings.TrimSpace(string(body))
 	if !kppCommitSHA.MatchString(sha) {
-		return fmt.Errorf("%s holds %q, not a commit id", u, sha)
+		return "", fmt.Errorf("%s holds %q, not a commit id", u, sha)
 	}
-	if want := strings.TrimSpace(os.Getenv(kppPagesCommitEnv)); want != "" && want != sha {
-		return fmt.Errorf("the site deploys commit %s; %s pins %s", sha, kppPagesCommitEnv, want)
+	s.deployed = sha
+	return sha, nil
+}
+
+// deployedCommitCarriesPages proves the site is a redeployment of these pages,
+// not an earlier one: docs.yml writes the commit it built into commit.txt, and
+// that commit's docs/harness/limits must equal this checkout's. A commit absent
+// from the clone is fetched from origin.
+func (s *kppState) deployedCommitCarriesPages() error {
+	sha, err := s.deployedCommit()
+	if err != nil {
+		return err
 	}
 	if err := s.ensureRoot(); err != nil {
 		return err
@@ -1547,6 +1569,77 @@ func (s *kppState) deployedCommitCarriesPages() error {
 	}
 	if d := strings.TrimSpace(diff); d != "" {
 		return fmt.Errorf("the site deploys commit %s, whose known-limits pages differ from this checkout's (redeploy Pages):\n  %s", sha, strings.ReplaceAll(d, "\n", "\n  "))
+	}
+	return nil
+}
+
+// kppRecordedSHA is a commit as an evidence record writes it: it may be
+// abbreviated to at least 7 hex digits.
+var kppRecordedSHA = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+
+// kppRecordCommit is the commit in cell col (1-based) of the first table row of
+// the committed record rel whose first cell is row.
+func kppRecordCommit(rel, row string, col int) (string, error) {
+	text, err := kppRead(rel)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(text, "\n") {
+		cells := strings.Split(line, "|")
+		if len(cells) <= col+1 || strings.TrimSpace(cells[0]) != "" || strings.TrimSpace(cells[1]) != row {
+			continue
+		}
+		c := strings.Trim(strings.TrimSpace(cells[col]), "`")
+		if !kppRecordedSHA.MatchString(c) {
+			return "", fmt.Errorf("%s records no deployed commit in its %q row (%q)", rel, row, c)
+		}
+		return c, nil
+	}
+	return "", fmt.Errorf("%s has no %q row", rel, row)
+}
+
+// deployedCommitIsRecorded ties the site to the evidence (e2e-scenarios.md,
+// Pages redeployment at DH-S-47): the deployed commit equals the one the
+// "Pages live (Stage 9.5)" row of DH-S-47 records, or DSH_E2E_PAGES_COMMIT
+// when set, and is not the first deployment's that DH-S-46 records.
+func (s *kppState) deployedCommitIsRecorded() error {
+	sha, err := s.deployedCommit()
+	if err != nil {
+		return err
+	}
+	want := strings.TrimSpace(os.Getenv(kppPagesCommitEnv))
+	if want == "" {
+		if want, err = kppRecordCommit(kppEvidenceRel, kppPagesLiveRow, kppPagesLiveCol); err != nil {
+			return fmt.Errorf("%w; set %s", err, kppPagesCommitEnv)
+		}
+	} else if !kppRecordedSHA.MatchString(want) {
+		return fmt.Errorf("%s=%q is not a commit id", kppPagesCommitEnv, want)
+	}
+	first, err := kppRecordCommit(kppFirstEvidenceRel, kppFirstDeployRow, kppFirstDeployCol)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(sha, want) {
+		return fmt.Errorf("the site deploys commit %s, not the recorded %s", sha, want)
+	}
+	if strings.HasPrefix(sha, first) {
+		return fmt.Errorf("the site deploys commit %s, the first deployment's (%s in %s), not a redeployment", sha, first, kppFirstEvidenceRel)
+	}
+	return nil
+}
+
+// operatorGuideServed: the redeployment keeps the first deployment's pages.
+func (s *kppState) operatorGuideServed() error {
+	u, err := s.siteURL.Parse(kppGuidePath)
+	if err != nil {
+		return err
+	}
+	status, _, err := s.get(u)
+	if err != nil {
+		return fmt.Errorf("GET %s: %w", u, err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("GET %s returned %d: the redeployment no longer serves the operator guide of the first deployment", u, status)
 	}
 	return nil
 }
@@ -1603,6 +1696,8 @@ func InitializeScenario_signed_release_and_known_limits_known_limits_pages_publi
 	ctx.Step(`^every group page returns 200 and carries one anchor for each id the set lists in its group$`, s.groupPagesCarryAnchors)
 	ctx.Step(`^the home page links the known-limits index$`, s.homeLinksIndex)
 	ctx.Step(`^the commit it records in commit\.txt is the deployed build of this checkout's known-limits pages$`, s.deployedCommitCarriesPages)
+	ctx.Step(`^the deployed commit differs from the first deployment's in evidence/DH-S-46\.md and equals the one recorded in evidence/DH-S-47\.md$`, s.deployedCommitIsRecorded)
+	ctx.Step(`^the operator guide from the first deployment is still served$`, s.operatorGuideServed)
 }
 
 func TestE2E_signed_release_and_known_limits_known_limits_pages_publication(t *testing.T) {
