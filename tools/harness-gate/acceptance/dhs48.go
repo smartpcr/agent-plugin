@@ -117,7 +117,8 @@ func RunS48Preflights(ctx context.Context, lane string, probe ServiceProbe) ([]S
 }
 
 // S48Probe is the DH-S-48 ServiceProbe: Firefox and the clean Windows VM are
-// checked here; the hosts and Chromium go to Base, as DH-S-32 checks them.
+// checked here; the hosts go to Base, as DH-S-32 checks them, and so does
+// Chromium once BrowserEnv pins it.
 type S48Probe struct{ S39Probe }
 
 // Check is the preflight of service s.
@@ -131,6 +132,12 @@ func (p S48Probe) Check(ctx context.Context, s Service) error {
 		ctx, cancel := context.WithTimeout(ctx, s39ProbeTimeout)
 		defer cancel()
 		return p.cleanWindowsVM(ctx)
+	case ServiceChromium:
+		// Base's Chromium preflight falls back to a Chrome on PATH when
+		// BrowserEnv is unset; DH-S-48 runs only the pinned Chrome for Testing.
+		if strings.TrimSpace(p.Getenv(BrowserEnv)) == "" {
+			return fmt.Errorf("%s is not set: DH-S-48 runs the pinned Chrome for Testing, never a Chrome found on PATH", BrowserEnv)
+		}
 	}
 	if p.Base == nil {
 		return fmt.Errorf("no %s preflight is configured, so it cannot be checked", s)

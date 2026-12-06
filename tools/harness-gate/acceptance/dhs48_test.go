@@ -90,6 +90,41 @@ func TestS48FirefoxProbe(t *testing.T) {
 	}
 }
 
+// Chromium is the Chrome pinned by BrowserEnv: with it unset, a Chrome on PATH
+// (which Base, the DH-S-32 probe, would accept) never passes the row.
+func TestS48ChromiumProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		baseErr   error
+		want      string
+	}{
+		{name: "pinned chrome", env: "/opt/chrome/chrome"},
+		{name: "unset with a Chrome on PATH", want: BrowserEnv + " is not set"},
+		{name: "pinned chrome fails its start", env: "/opt/chrome/chrome", baseErr: errors.New("headless start timed out"), want: "headless start timed out"},
+	} {
+		based := false
+		base := func(_ context.Context, s Service) error {
+			based = true
+			if s != ServiceChromium {
+				t.Errorf("%s: base asked for %s", tc.name, s)
+			}
+			return tc.baseErr
+		}
+		p := S48Probe{fakeHost{
+			path: map[string]string{"google-chrome": "/usr/bin/google-chrome"},
+			out:  map[string]string{"google-chrome": "Google Chrome 126.0.6478.126\n"},
+			env:  map[string]string{BrowserEnv: tc.env},
+		}.probe(base)}
+		err := p.Check(context.Background(), ServiceChromium)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Check = %v, want %q", tc.name, err, tc.want)
+		}
+		if wantBase := tc.env != ""; based != wantBase {
+			t.Errorf("%s: base probed %v, want %v", tc.name, based, wantBase)
+		}
+	}
+}
+
 // The clean Windows VM must be Windows, have no go on its PATH and no ZONEINFO.
 func TestS48CleanWindowsVMProbe(t *testing.T) {
 	type answer struct {
