@@ -365,6 +365,9 @@ func replaceZipEntry(data []byte, name string, content []byte) ([]byte, error) {
 		}
 		h := e.FileHeader
 		h.CRC32, h.CompressedSize64, h.UncompressedSize64, h.CompressedSize, h.UncompressedSize = 0, 0, 0, 0, 0
+		// CreateHeader re-adds the extended-timestamp extra (0x5455) from h.Modified;
+		// keeping the source extra would write that field twice.
+		h.Extra = nil
 		w, err := zw.CreateHeader(&h)
 		if err != nil {
 			return nil, err

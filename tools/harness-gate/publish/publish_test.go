@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -450,4 +452,62 @@ func TestWheelProvenance(t *testing.T) {
 	if err := (Provenance{}).Check(); err == nil || !strings.Contains(err.Error(), "no closure commit") {
 		t.Errorf("open DH-S-39: %v", err)
 	}
+}
+
+// The re-signed Windows archive keeps each entry's name, method and time, and every
+// entry carries the extended-timestamp extra (0x5455) at most once (46.7).
+func TestReplaceZipEntryKeepsCanonicalHeaders(t *testing.T) {
+	data, err := replaceZipEntry(zipBytes(t, "LICENSE", "MIT\n", "dsh.exe", "MZ dsh"), "dsh.exe", []byte("MZ dsh signed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"LICENSE": "MIT\n", "dsh.exe": "MZ dsh signed"}
+	for _, e := range zr.File {
+		if n := extraFieldCount(t, e.Extra, 0x5455); n > 1 {
+			t.Errorf("%s: extra holds the 0x5455 timestamp field %d times, want at most once", e.Name, n)
+		}
+		if e.Method != zip.Store || !e.Modified.Equal(fixtureTime) {
+			t.Errorf("%s: method %d, modified %v; want stored at %v", e.Name, e.Method, e.Modified, fixtureTime)
+		}
+		rc, err := e.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != want[e.Name] {
+			t.Errorf("%s: content %q, want %q", e.Name, b, want[e.Name])
+		}
+		delete(want, e.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("rewritten archive lacks %v", want)
+	}
+}
+
+// extraFieldCount counts the zip extra fields with header ID id.
+func extraFieldCount(t *testing.T, extra []byte, id uint16) int {
+	t.Helper()
+	n := 0
+	for len(extra) > 0 {
+		if len(extra) < 4 {
+			t.Fatalf("truncated extra field header % x", extra)
+		}
+		size := int(binary.LittleEndian.Uint16(extra[2:4]))
+		if len(extra) < 4+size {
+			t.Fatalf("truncated extra field % x", extra)
+		}
+		if binary.LittleEndian.Uint16(extra[:2]) == id {
+			n++
+		}
+		extra = extra[4+size:]
+	}
+	return n
 }

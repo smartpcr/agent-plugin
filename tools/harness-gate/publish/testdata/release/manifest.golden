@@ -8,8 +8,8 @@ module tags (one commit):
 binaries:
   linux/amd64 dsh_1.2.3_linux_amd64.tar.gz sha256:b829e6a8c94157c30a47b37a4904f598f7e15f436b0d1c2f87ff3c77ea2a63e2
   linux/arm64 dsh_1.2.3_linux_arm64.tar.gz sha256:f13be8643cb32a1d9dbe8f8838527df5c22cabd102fd85cd09eca3b7e9c9b1cb
-  windows/amd64 dsh_1.2.3_windows_amd64.zip sha256:1d356adc5bfb5696f18f22243d3b1ed922d1a0904ff1ddaf4f028f4609deb689 dsh.exe signed by "CN=Fixture Code Signing, O=smartpcr (thumbprint 00FF)"
-  windows/arm64 dsh_1.2.3_windows_arm64.zip sha256:f9444e75e7497d461f751635a605c455eb9e523d45d978e721aa604be2a58144 dsh.exe signed by "CN=Fixture Code Signing, O=smartpcr (thumbprint 00FF)"
+  windows/amd64 dsh_1.2.3_windows_amd64.zip sha256:c0ec1459af5e72f4d2c7c28724e3b7bc0e15cf000b4b66713e5a8740e50e5c7a dsh.exe signed by "CN=Fixture Code Signing, O=smartpcr (thumbprint 00FF)"
+  windows/arm64 dsh_1.2.3_windows_arm64.zip sha256:9747959e9908f6a9748ab673b6141b75aeafda5ef23f75ec004cda9abc08109b dsh.exe signed by "CN=Fixture Code Signing, O=smartpcr (thumbprint 00FF)"
 licence notices:
   LICENSE sha256:267f7a2e19dfa9df99af774520985a0e521925293ea5b7e767ab06969d06bf91
   THIRD_PARTY_NOTICES.md sha256:b59ae0805811549bc8055f9f77acd66b4afe0f790a1adbfbd207f80f178873c2
