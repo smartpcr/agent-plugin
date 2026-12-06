@@ -8,7 +8,7 @@ Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers impleme
 
 ## Entry confirmation
 
-`harness-gate entry --story harness:DSH-M4 --stage DH-S-48 --scored --root .` at 78cb9770 exited 1 with 10 blockers:
+`harness-gate entry --story harness:DSH-M4 --stage DH-S-48 --scored --root .` at 9cc274ff exited 1 with 10 blockers (the same 10 as at 78cb9770):
 
 ```text
 harness-gate entry: harness:DSH-M4: scored run of DH-S-48 refused (impl.md DH-S-48 "Entry"; M4-C-1); no run may start, 10 blockers:
@@ -40,7 +40,7 @@ harness-gate entry: harness:DSH-M4: scored run of DH-S-48 refused (impl.md DH-S-
 | safari | - | Safari on macOS | not run (macos-return-stage) |
 | macos-host | - | clean macOS host | not run (macos-return-stage) |
 
-Results at 78cb9770 plus this stage's working tree (a dry run of the bootstrap: the entry is unmet, so these rows admit no scenario):
+Results of `harness-gate rc-preflight --lane win|wsl` at 9cc274ff (a dry run of the bootstrap: the entry is unmet, so these rows admit no scenario):
 
 | Service | Lane | Environment | Result |
 | --- | --- | --- | --- |
@@ -83,7 +83,7 @@ The two test scenarios of Stage 10.1. Neither is a DH-E scenario row.
 
 | Test scenario | Proof | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- |
-| Entry refuses an unbuilt stage | in-process (fixture records) | dev workstation, go1.27.4 windows/amd64 | the Stage 10.1 branch (unmerged) | passed | `TestDHS48EntryRefusesUnbuiltStage` |
+| Entry refuses an unbuilt stage | in-process (fixture records) | dev workstation, go1.27.4 windows/amd64 | 9cc274ff | passed | `TestDHS48EntryRefusesUnbuiltStage` |
 | Candidate checksum matches | `service:windows-host` | provided Windows host | | not run (no 46.4 release: `DSH_RELEASE_TAG` has no candidate) | the logic is covered with fixture archives by `TestInstallCandidateChecksumMatches` (linux/amd64 tar.gz, windows/amd64 zip) |
 | Candidate checksum matches | `service:linux-wsl` | provided WSL2 machine | | not run (no 46.4 release) | |
 
@@ -91,7 +91,7 @@ The two test scenarios of Stage 10.1. Neither is a DH-E scenario row.
 
 | Check | Seen | Operator | Commit |
 | --- | --- | --- | --- |
-| `gh release list` for a dsh candidate | only `v0.1.4` and `v0.1.3`, neither with `dsh_checksums.txt` | engineer, Stage 10.1 | 78cb9770 |
+| `gh release list` for a dsh candidate | only `v0.1.4` and `v0.1.3`, neither with `dsh_checksums.txt` | engineer, Stage 10.1 | 9cc274ff |
 
 ## Steps
 
@@ -124,13 +124,20 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 ## Evidence record (impl.md sec. 7.3)
 
 ### Source and build identity
-Branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-acceptance-preflight` at 78cb9770 plus the Stage 10.1 working tree (unmerged). `harness-gate` built with Go 1.27.4 (`go -C tools/harness-gate build`; the WSL copy cross-compiled with `GOOS=linux CGO_ENABLED=0`). No dsh candidate exists, so no candidate build identity is recorded.
+Branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-acceptance-preflight` at 9cc274ff (unmerged; main is 78cb9770). Every command and result below ran at 9cc274ff. `harness-gate` built with Go 1.27.4 (`go -C tools/harness-gate build`; the WSL copy cross-compiled with `GOOS=linux CGO_ENABLED=0`). No dsh candidate exists, so no candidate build identity is recorded.
 
 ### Environment and fixture
 Windows NT 10.0.28000 (dev workstation, go1.27.4 windows/amd64) and Ubuntu under WSL on it. No browser is pinned (`DSH_BROWSER`, `DSH_FIREFOX` unset), no clean Windows VM is provisioned (`DSH_CLEAN_VM_WIN` unset). The unit tests use in-process entry states and fixture archives in temporary directories.
 
 ### Exact tests and commands
-- `GOWORK=off go -C tools/harness-gate test ./closure/ ./acceptance/ ./publish/ .`
+All run at 9cc274ff on the dev workstation (go1.27.4 windows/amd64, `GOWORK=off`):
+
+| Command | Result |
+| --- | --- |
+| `pwsh -NoProfile -Command "$env:GOWORK='off'; go -C tools/harness-gate run . --root ../.. --through vet"` (the required build gate) | exit 0 in 1m43s: `PASS gofmt` (2661 files), `PASS vet` (vet baseline 0 new, 189 known), `PASSED all 2 gates` |
+| `go -C tools/harness-gate test ./closure/ ./acceptance/ ./publish/` | ok (all three packages) |
+| `go -C tools/harness-gate test . -run 'TestRCPreflight\|Entry\|M4' -timeout 30m` | ok (`TestRCPreflight`, `TestRCPreflightRunsInstalledCandidate`, `TestRCPreflightTempDirCleanup` and the root package's entry and M4 tests) |
+
 - `harness-gate entry --story harness:DSH-M4 --stage DH-S-48 --scored --root .` (exit 1, above)
 - `harness-gate rc-preflight --lane win` (exit 1) and, under WSL, `harness-gate rc-preflight --lane wsl` (exit 1)
 
@@ -140,7 +147,7 @@ Windows NT 10.0.28000 (dev workstation, go1.27.4 windows/amd64) and Ubuntu under
 Local runs only; no CI run, session or provider request. Credential kind: `none` (no model is called by the entry check, the preflights or the install).
 
 ### Results
-Entry refused (10 blockers). Preflights: `windows-host` and `linux-wsl` pass; `chromium`, `firefox` and `clean-vm` fail as listed; Safari and macOS `not run (macos-return-stage)`. Candidate: `fail (preflight: release-candidate)` on both lanes. Unit tests pass.
+Entry refused (10 blockers). Preflights: `windows-host` and `linux-wsl` pass; `chromium`, `firefox` and `clean-vm` fail as listed; Safari and macOS `not run (macos-return-stage)`. Candidate: `fail (preflight: release-candidate)` on both lanes. Build gate `--through vet` passed; the closure, acceptance, publish and rc-preflight tests pass (table above).
 
 ### Manual checks
 None against an impl.md step. The bootstrap's one check (`gh release list`) is under "Bootstrap checks".
