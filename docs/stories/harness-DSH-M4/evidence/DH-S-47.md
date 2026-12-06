@@ -10,7 +10,7 @@ Evidence record of impl.md DH-S-47 for story `harness:DSH-M4`. Implementation-pl
 
 The S47 publication set (C160) is built once, by `harness-trace limits` (`tools/harness-trace/limits.go`, `buildLimits`). It holds every row of the merged `docs/harness/trace/ledger.jsonl` with `stage: DH-S-47`, plus the fixed `d7Units` list, published under "Vendor contract gaps (D-7)". The builder reads merged rows, not `K1.jsonl`: `UP-DEBT-found.Q3.1` comes from `Q3.jsonl`. It fails on a duplicate id, on a row whose spec is not a known-limits area, on a D-7 id missing from the ledger, and on a platform limit with no row in register section 6. The listing is `tools/harness-trace/testdata/limits/set.golden`, one line per id: group, id, class, platform and ledger stage.
 
-**Publication total: 177 + 2 = 179.** The plan states 178 + 2 = 180. Its 178 is the audit of 2026-11-30. On 2026-12-03, [DH-ADR-41](../../../harness/design.md#dh-adr-41) resolved `UP-DEBT-limit.packages.account.deepseek-account.1` (47.14), and the ledger now holds 177 DH-S-47 rows: 44 platform limits and 133 scope boundaries. Stage 9.3 records this change itself. The D-7 rows are not added to the ledger and keep `stage: DH-S-35`, `class: unresolved`. The set has 179 unique ids. Raised with the operator (`s47-publication-total`).
+**Publication total: 177 + 2 = 179.** The first audit (2026-11-30) counted 178 + 2 = 180. On 2026-12-03, [DH-ADR-41](../../../harness/design.md#dh-adr-41) resolved `UP-DEBT-limit.packages.account.deepseek-account.1` (47.14), and the ledger now holds 177 DH-S-47 rows: 44 platform limits and 133 scope boundaries. The D-7 rows are not added to the ledger and keep `stage: DH-S-35`, `class: unresolved`. The set has 179 unique ids. The operator decided `s47-publication-total` on 2026-12-06: accept 179 and 15 and correct the plan text. The implementation plan (Stages 9.3 to 9.5), `e2e-scenarios.md` (TC-38) and `tech-spec.md` (M4-O-16, M4-DOD-5) now state 179, and 15 for 47.14.
 
 | Group | Page | Plan count | Ledger count | Platform limits | Scope boundaries | Delta |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -19,13 +19,13 @@ The S47 publication set (C160) is built once, by `harness-trace limits` (`tools/
 | 47.11 context, compaction and skills | [context-compaction-skill](../../../harness/limits/context-compaction-skill.md) | 30 | 30 | 4 | 26 | |
 | 47.12 mcp, language servers, web and connectors | [mcp-lsp-web-connector](../../../harness/limits/mcp-lsp-web-connector.md) | 19 | 19 | 7 | 12 | |
 | 47.13 documents | [document-browser-computer](../../../harness/limits/document-browser-computer.md) | 3 | 3 | 1 | 2 | |
-| 47.14 interactions and credentials | [interaction-credentials](../../../harness/limits/interaction-credentials.md) | 16 | 15 | 3 | 12 | -1: deepseek-account.1 resolved by DH-ADR-41 |
+| 47.14 interactions and credentials | [interaction-credentials](../../../harness/limits/interaction-credentials.md) | 15 | 15 | 3 | 12 | 16 in the first audit; deepseek-account.1 resolved by DH-ADR-41 |
 | 47.15 host and telemetry | [host-telemetry](../../../harness/limits/host-telemetry.md) | 2 | 2 | 0 | 2 | |
 | D-7 vendor contract gaps | [vendor-contract-gaps](../../../harness/limits/vendor-contract-gaps.md) | 2 | 2 | (unresolved) | | |
 
 The pages are generated (`go -C tools/harness-trace run . limits -groups 47.9,47.10,47.11,47.12,47.13,47.14,47.15,D-7`, with `GOWORK=off`). Each row has an anchor equal to its id, its class, its platform, the ledger reason as the page text, and a link to its area specification. `TestLimitPagesMatchTheSet` fails when a committed page differs from the set.
 
-**Platforms (M4-C-21).** A platform is taken from the "Platform or third party" column of [register section 6](../../../harness/debt/carried-core.md#6-platform-limits) (`limitPlatforms`). Go-runtime limits, third parties and every scope boundary are `any`. In 47.9 to 47.15, one row is not `any`: `UP-DEBT-limit.packages.context.tmux-context.5`, which is `windows` ("the contributor does nothing on Windows"). Both D-7 rows are `any`. Section 6 also has the label "macOS and Windows" (47.6, Stage 9.3). The builder maps it to `macos+windows`, a value the 9.3 platform list does not have; Stage 9.3 decides it.
+**Platforms (M4-C-21).** A platform is taken from the "Platform or third party" column of [register section 6](../../../harness/debt/carried-core.md#6-platform-limits) (`limitPlatforms`). Go-runtime limits, third parties and every scope boundary are `any`. In 47.9 to 47.15, one row is not `any`: `UP-DEBT-limit.packages.context.tmux-context.5`, which is `windows` ("the contributor does nothing on Windows"). Both D-7 rows are `any`. Section 6 also has the label "macOS and Windows" (47.6, Stage 9.3). The builder maps it to `macos+windows`. The operator decided `s47-macos-windows-platform` on 2026-12-06: add `macos+windows` to the platform list. The plan's Stage 9.3 list and the TC-38 closure rule now include it: such a row is observed on the Windows host, and its macOS half is recorded `not run (macos-return-stage)`.
 
 ## Steps
 
@@ -38,14 +38,14 @@ The pages are generated (`go -C tools/harness-trace run . limits -groups 47.9,47
 
 ## Scenarios
 
-The results are in two tables. Table 1 lists what ran and passed on the working tree. Table 2 lists the required scenarios that have not run, with the reason. A check in table 1 does not close a scenario in table 2. In particular, the count checks pass against the committed ledger (15 rows for 47.14, 179 ids). That is not the plan's scenario at 16 and 180.
+The results are in two tables. Table 1 lists what ran and passed on the working tree. Table 2 lists the required scenarios that have not run, with the reason. A check in table 1 does not close a scenario in table 2. The count scenarios use the corrected thresholds (15 rows for 47.14, 179 ids; operator decision `s47-publication-total`).
 
 ### 1. Ran and passed
 
 | Scenario or check | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Local check: per-area counts on the committed ledger (26, 13, 30, 19, 3, **15**, 2) | Windows | local | local check, not the required scenario | dev workstation | Stage 9.4 iteration 2 (working tree) | passed | `TestLimitsAreaCounts` (`GOWORK=off go -C tools/harness-trace test .`) |
-| Local check: D-7 ids are in the set exactly once, under D-7, at ledger stage DH-S-35; the set has **179** ids | Windows | local | local check, not the required scenario | dev workstation | Stage 9.4 iteration 2 (working tree) | passed | `TestLimitsD7RowsArePublishedOnce`, `TestLimitsSetEqualsGolden` against `tools/harness-trace/testdata/limits/set.golden` |
+| Per-area counts from the ledger (26, 13, 30, 19, 3, 15, 2) | Windows | local | required | dev workstation | Stage 9.4 iteration 6 (working tree) | passed | `TestLimitsAreaCounts` (`GOWORK=off go -C tools/harness-trace test .`) |
+| D-7 rows are members of the publication set exactly once: under D-7, at ledger stage DH-S-35, with their page descriptions; the set has 179 unique ids | Windows | local | required | dev workstation | Stage 9.4 iteration 6 (working tree) | passed | `TestLimitsD7RowsArePublishedOnce`, `TestLimitsSetEqualsGolden` against `tools/harness-trace/testdata/limits/set.golden` |
 | Builder reads the merged ledger; refuses a broken set | Windows | local | required | dev workstation | Stage 9.4 iteration 2 (working tree) | passed | `TestLimitsReadTheMergedLedger`, `TestLimitsRefuseABrokenSet` |
 | Rows of P2 features are marked planned, and those features do not ship | Windows | local | local check | dev workstation | Stage 9.4 iteration 3 (working tree) | passed | `TestPlannedFeaturesAreNotShipped`: 26 rows carry "Planned (P2), not in this release" with a link to their deliverable: 16 in 47.9 (ACP, Claude Code, Codex, SDK child; [DH-D-SUBAGENT-7, -8](../../../harness/areas/subagent-team.md#dh-d-subagent-7)), 6 in 47.12 (DH-D-CONNECT-5, -9, -11), 2 in 47.13 (DH-D-MEDIA-5, -6) and 2 in 47.15 (DH-D-HOST-6, -9). For each mark, the package is absent from `src/harness/internal`, the linked deliverable says `**Priority.** P2` and names that package, and the mark matches at least one row. Every other row of every group is unmarked |
 | Vendor business code surfaces as the generic error | Windows | local | required | dev workstation | Stage 9.4 iteration 2 (working tree) | passed | `TestDeepSeekBusinessCodeIsGenericProviderError` (`go -C src/harness test ./internal/llm/`): an `httptest.Server` returns HTTP 200 with code `40001` in the error envelope and in the `biz_code` envelope |
@@ -56,6 +56,4 @@ The results are in two tables. Table 1 lists what ran and passed on the working 
 
 | Scenario | Threshold as the plan states it | Result | Reason |
 | --- | --- | --- | --- |
-| Per-area counts from the ledger | 26, 13, 30, 19, 3, 16, 2 | not run: awaiting operator decision `s47-publication-total` | The committed ledger holds 15 rows for 47.14, because DH-ADR-41 resolved `deepseek-account.1`. The threshold is stale, not the ledger. The resolved row is not restored to meet it. |
-| D-7 rows are members of the publication set exactly once | 180 unique ids | not run: awaiting operator decision `s47-publication-total` | The D-7 half (each id once) passes in table 1. The total of 180 does not hold on the committed ledger (179). |
 | Rows observed on their platform (47.9 to 47.15, D-7), M4-C-21 | each row observed on its platform: WSL for `any`, Windows for `tmux-context.5` | not run: awaiting a signed release candidate | DH-S-46 signing and release are parked for the operator. The lanes run on that candidate's final commit and record the run id, platform, command and observed text for each row. Windows package tests do not substitute for them. |

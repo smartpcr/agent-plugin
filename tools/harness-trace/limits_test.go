@@ -52,8 +52,8 @@ func TestLimitsSetEqualsGolden(t *testing.T) {
 	}
 }
 
-// Per-area counts are the ledger's (Stage 9.3 and 9.4). 47.14 holds 15, not the plan's
-// 16: DH-ADR-41 resolved UP-DEBT-limit.packages.account.deepseek-account.1.
+// Per-area counts are the ledger's (Stage 9.3 and 9.4). 47.14 holds 15, not the 16 of the
+// first audit: DH-ADR-41 resolved UP-DEBT-limit.packages.account.deepseek-account.1.
 func TestLimitsAreaCounts(t *testing.T) {
 	set := committedLimits(t)
 	got := map[string]int{}
