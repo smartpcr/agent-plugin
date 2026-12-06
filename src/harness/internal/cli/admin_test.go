@@ -207,6 +207,19 @@ func TestSandboxReportListsExposuresAndTheStatement(t *testing.T) {
 	if !strings.HasSuffix(full, "exposures: none\n\n"+sandbox.Unaudited+"\n") {
 		t.Errorf("Full report:\n%s", full)
 	}
+	// An exposure the policy does not promise (service.go: "reachable though
+	// not promised") is listed too, after the promised ones, never dropped.
+	extra := sandboxReport(sandboxStatusDoc{State: sandbox.StatePartial, Backend: "fake",
+		Missing: []sandbox.Effect{sandbox.EffectNetwork}, Exposed: []sandbox.Effect{"home-read", sandbox.EffectNetwork},
+		Statement: sandbox.Unaudited})
+	wantExtra := "exposed: home-read, network\n"
+	wantList := "exposures:\n" +
+		"  network: a command can reach the network\n" +
+		"  home-read: a command can reach this effect, which no backend in the chain governs\n" +
+		"\n" + sandbox.Unaudited + "\n"
+	if !strings.Contains(extra, wantExtra) || !strings.HasSuffix(extra, wantList) || strings.Contains(extra, "exposures: none") {
+		t.Errorf("report with an unpromised exposure:\n%s", extra)
+	}
 }
 
 // TC-13b with the built binary: `dsh sandbox status` exits 0 with the C37 report,
@@ -234,10 +247,16 @@ func TestAdminTreeBuildsNoAgent(t *testing.T) {
 	if !strings.Contains(r.stdout, "\nexposures:") || !strings.HasSuffix(r.stdout, "\n"+sandbox.Unaudited+"\n") {
 		t.Errorf("sandbox status has no exposures or no not-audited statement:\n%s", r.stdout)
 	}
+	head := slices.Concat(headEffects(r.stdout, "missing"), headEffects(r.stdout, "exposed"))
 	for _, e := range sandbox.Effects {
-		named := slices.Contains(headEffects(r.stdout, "missing"), string(e)) || slices.Contains(headEffects(r.stdout, "exposed"), string(e))
+		named := slices.Contains(head, string(e))
 		if listed := strings.Contains(r.stdout, "\n  "+string(e)+": a command can "); listed != named {
 			t.Errorf("exposure %s: listed %v, named in the head %v:\n%s", e, listed, named, r.stdout)
+		}
+	}
+	for _, e := range head {
+		if !strings.Contains(r.stdout, "\n  "+e+": a command can ") {
+			t.Errorf("exposure %s is named in the head but not listed:\n%s", e, r.stdout)
 		}
 	}
 	trace := traceLine(t, r.stderr)

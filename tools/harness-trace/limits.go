@@ -328,7 +328,9 @@ func runLimits(c config, evidence, steps string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		problems = append(problems, checkExitTable(string(md), set.only(steps))...)
+		sel, bad := set.only(steps)
+		problems = append(problems, bad...)
+		problems = append(problems, checkExitTable(string(md), sel)...)
 	}
 	if len(problems) > 0 {
 		fmt.Printf("%d problems:\n", len(problems))
@@ -339,14 +341,29 @@ func runLimits(c config, evidence, steps string) (bool, error) {
 	return true, nil
 }
 
-// only is the subset of s whose step is listed; all of s for an empty list.
-func (s PublicationSet) only(steps string) PublicationSet {
+// only is the subset of s whose step is listed, all of s for an empty list, and
+// one problem per listed step that is not a step of limitAreas and one for a
+// selection that holds no row, so a closure check never passes on nothing.
+func (s PublicationSet) only(steps string) (PublicationSet, []string) {
 	if strings.TrimSpace(steps) == "" {
-		return s
+		if len(s.Rows) == 0 {
+			return s, []string{"the publication set is empty: nothing to check"}
+		}
+		return s, nil
+	}
+	known := map[string]bool{}
+	for _, a := range limitAreas {
+		known[a.Step] = true
 	}
 	keep := map[string]bool{}
+	var problems []string
 	for _, st := range strings.Split(steps, ",") {
-		keep[strings.TrimSpace(st)] = true
+		st = strings.TrimSpace(st)
+		if !known[st] {
+			problems = append(problems, fmt.Sprintf("-steps: %q is not a step of the publication set", st))
+			continue
+		}
+		keep[st] = true
 	}
 	var out PublicationSet
 	for _, r := range s.Rows {
@@ -354,7 +371,10 @@ func (s PublicationSet) only(steps string) PublicationSet {
 			out.Rows = append(out.Rows, r)
 		}
 	}
-	return out
+	if len(out.Rows) == 0 {
+		problems = append(problems, fmt.Sprintf("-steps %s selects no row: nothing to check", steps))
+	}
+	return out, problems
 }
 
 // mdSection is the body of the section that starts with heading, up to the next

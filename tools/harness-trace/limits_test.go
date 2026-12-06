@@ -209,3 +209,31 @@ func TestExitTablePlatformMatchesRow(t *testing.T) {
 		t.Fatalf("unknown run problems = %q", unknown)
 	}
 }
+
+// A step selection that names no step of the set, or only some, is a problem:
+// the closure check never passes on an empty selection, and a mixed selection
+// keeps its valid rows and names the unknown step.
+func TestStepSelectionRejectsUnknownAndEmpty(t *testing.T) {
+	set := PublicationSet{Rows: []LimitRow{
+		{Unit: exitAny, Step: "47.6", Platform: platAny},
+		{Unit: exitBoth, Step: "47.7", Platform: platLinuxWindows},
+	}}
+	sel, bad := set.only("47.99")
+	if len(sel.Rows) != 0 || len(bad) != 2 || !strings.Contains(bad[0], `"47.99" is not a step`) || !strings.Contains(bad[1], "selects no row") {
+		t.Fatalf("unknown-only: rows %d, problems %q", len(sel.Rows), bad)
+	}
+	sel, bad = set.only("47.6, 47.99")
+	if len(sel.Rows) != 1 || sel.Rows[0].Unit != exitAny || len(bad) != 1 || !strings.Contains(bad[0], `"47.99" is not a step`) {
+		t.Fatalf("mixed: rows %+v, problems %q", sel.Rows, bad)
+	}
+	// A known step with no row in this set (47.1 here) still selects nothing.
+	if sel, bad = set.only("47.1"); len(sel.Rows) != 0 || len(bad) != 1 || !strings.Contains(bad[0], "selects no row") {
+		t.Fatalf("empty known step: rows %d, problems %q", len(sel.Rows), bad)
+	}
+	if sel, bad = set.only(""); len(sel.Rows) != 2 || len(bad) != 0 {
+		t.Fatalf("no selection: rows %d, problems %q", len(sel.Rows), bad)
+	}
+	if _, bad = (PublicationSet{}).only(""); len(bad) != 1 {
+		t.Fatalf("empty set: problems %q", bad)
+	}
+}

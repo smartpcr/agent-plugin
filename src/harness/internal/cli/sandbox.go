@@ -89,22 +89,39 @@ func sandboxReport(d sandboxStatusDoc) string {
 		}
 		fmt.Fprintf(&b, "  %s: unavailable: %s\n", s.Backend, s.Reason)
 	}
-	var exposures []sandbox.Effect
-	for _, e := range sandbox.Effects {
-		if slices.Contains(d.Missing, e) || slices.Contains(d.Exposed, e) {
-			exposures = append(exposures, e)
-		}
-	}
+	exposures := reportedExposures(d.Missing, d.Exposed)
 	if len(exposures) == 0 {
 		b.WriteString("exposures: none\n")
 	} else {
 		b.WriteString("exposures:\n")
 	}
 	for _, e := range exposures {
-		fmt.Fprintf(&b, "  %s: %s\n", e, exposureText[e])
+		text, ok := exposureText[e]
+		if !ok {
+			text = "a command can reach this effect, which no backend in the chain governs"
+		}
+		fmt.Fprintf(&b, "  %s: %s\n", e, text)
 	}
 	fmt.Fprintf(&b, "\n%s\n", d.Statement)
 	return b.String()
+}
+
+// reportedExposures is every effect named as missing or exposed, each once: the
+// promised effects in sandbox.Effects order, then any other name the status
+// carries (a reachable effect the policy does not promise) in first-seen order.
+func reportedExposures(missing, exposed []sandbox.Effect) []sandbox.Effect {
+	var out []sandbox.Effect
+	for _, e := range sandbox.Effects {
+		if slices.Contains(missing, e) || slices.Contains(exposed, e) {
+			out = append(out, e)
+		}
+	}
+	for _, e := range slices.Concat(missing, exposed) {
+		if !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // exposureText is what a command can do when an effect is not governed, as the
