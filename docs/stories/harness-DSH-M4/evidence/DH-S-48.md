@@ -67,21 +67,45 @@ Each machine installs the candidate of the 46.4 release: `gh release download "$
 
 `gh release list` shows only `v0.1.4` and `v0.1.3` (cordis-sample and NuGet assets, no `dsh_checksums.txt`): step 46.4 is not ticked in DH-S-46.md and its live release is parked for the operator (answer `live-release-steps`).
 
+## Stage 10.1 bootstrap checklist
+
+The pre-test bootstrap of implementation-plan Stage 10.1. These are not impl.md steps: impl.md's 48.1 to 48.15 are the scenario steps that Stages 10.2 to 10.5 tick in `## Steps`, and nothing here ticks one of them. Local test runs are recorded here, not in `## Scenarios`, which only takes DH-E rows from a provided machine.
+
+| Bootstrap task | State | Code | Tests | Waits for |
+| --- | --- | --- | --- | --- |
+| Entry confirmation (DH-S-40..DH-S-47 built, guarded 42.8, 43.9, 46.7 passed, DH-S-39 closed, DH-S-22 closed for a scored run) | check written; refuses today (above) | `closure.M4StageEntries["DH-S-48"]`, `harness-gate entry` | `TestDHS48EntryRefusesUnbuiltStage`, `TestDHS48EntryNeedsEachOfDHS40To47`, `TestDHS48Entry` (`tools/harness-gate/closure`) | DH-S-40..DH-S-47 built, DH-S-39 closed, DH-S-22 closed (22.12) |
+| Preflights (`chromium`, `firefox`, `windows-host`, `linux-wsl`, `clean-vm`; Safari and macOS pre-filled) | probes written; run on the dev workstation (above) | `acceptance.S48Preflights`, `S48Probe`, `RunS48Preflights` | `TestS48MacOSRowsPrefilled`, `TestRunS48Preflights`, `TestS48FirefoxProbe`, `TestS48CleanWindowsVMProbe` (`tools/harness-gate/acceptance`) | `DSH_BROWSER`, `DSH_FIREFOX`, `DSH_CLEAN_VM_WIN` on the provided machines |
+| Candidate installed on each machine with its version and SHA-256 | install written; no candidate to install | `publish.InstallCandidate`, `harness-gate rc-preflight` | `TestInstallCandidateChecksumMatches`, `TestInstallCandidateRefuses` (`tools/harness-gate/publish`); `TestRCPreflight`, `TestRCPreflightRunsInstalledCandidate`, `TestRCPreflightTempDirCleanup` (`tools/harness-gate`) | the 46.4 release (parked, `live-release-steps`) |
+
+### Bootstrap test results
+
+The two test scenarios of Stage 10.1. Neither is a DH-E scenario row.
+
+| Test scenario | Proof | Environment | Commit | Result | Artifacts |
+| --- | --- | --- | --- | --- | --- |
+| Entry refuses an unbuilt stage | in-process (fixture records) | dev workstation, go1.27.4 windows/amd64 | the Stage 10.1 branch (unmerged) | passed | `TestDHS48EntryRefusesUnbuiltStage` |
+| Candidate checksum matches | `service:windows-host` | provided Windows host | | not run (no 46.4 release: `DSH_RELEASE_TAG` has no candidate) | the logic is covered with fixture archives by `TestInstallCandidateChecksumMatches` (linux/amd64 tar.gz, windows/amd64 zip) |
+| Candidate checksum matches | `service:linux-wsl` | provided WSL2 machine | | not run (no 46.4 release) | |
+
+### Bootstrap checks
+
+| Check | Seen | Operator | Commit |
+| --- | --- | --- | --- |
+| `gh release list` for a dsh candidate | only `v0.1.4` and `v0.1.3`, neither with `dsh_checksums.txt` | engineer, Stage 10.1 | 78cb9770 |
+
 ## Steps
+
+No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10.5 once the entry is met.
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
-| 48.1 | Entry confirmation (Stage 10.1) | not ticked | The check is written and refuses today (above); `TestDHS48EntryRefusesUnbuiltStage`, `TestDHS48EntryNeedsEachOfDHS40To47`, `TestDHS48Entry` (`tools/harness-gate/closure`). |
-| 48.2 | Preflights (Stage 10.1) | not ticked | `acceptance.S48Preflights`, `S48Probe`, `RunS48Preflights`; `TestS48MacOSRowsPrefilled`, `TestRunS48Preflights`, `TestS48FirefoxProbe`, `TestS48CleanWindowsVMProbe`. Waits for `DSH_BROWSER`, `DSH_FIREFOX` and the clean Windows VM on the provided machines. |
-| 48.3 | Candidate installed on each machine (Stage 10.1) | not ticked | `publish.InstallCandidate`, `harness-gate rc-preflight`; `TestInstallCandidateChecksumMatches`, `TestInstallCandidateRefuses` (`tools/harness-gate/publish`), `TestRCPreflight` (`tools/harness-gate`). Waits for the 46.4 release. |
 
 ## Scenarios
 
+No DH-S-48 scenario has run: none may start before the entry is met.
+
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Entry refuses an unbuilt stage | in-process | local | required | dev workstation | 78cb9770 + working tree | passed | `TestDHS48EntryRefusesUnbuiltStage` |
-| Candidate checksum matches | Windows | acceptance | required | provided Windows host | | not run (no 46.4 release: `DSH_RELEASE_TAG` has no candidate) | the logic is covered with fixture archives by `TestInstallCandidateChecksumMatches` (linux/amd64 tar.gz, windows/amd64 zip) |
-| Candidate checksum matches | Linux (WSL) | acceptance | required | `service:linux-wsl` | | not run (no 46.4 release) | |
 
 ## Owner defaults (M4-C-10)
 
@@ -92,11 +116,10 @@ DH-S-48 has no impl.md sec. 9.1 default (README, "Owner defaults to answer befor
 
 ## Manual checks register
 
-Every manual check of the stage's steps; a manual check never closes a step (M3-C-7).
+Every manual check of the stage's steps; a manual check never closes a step (M3-C-7). None yet: the bootstrap's `gh release list` check is under "Bootstrap checks" above.
 
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
-| 48.3 | `gh release list` for a dsh candidate | only `v0.1.4` and `v0.1.3`, neither with `dsh_checksums.txt` | engineer, Stage 10.1 iteration 1 | 78cb9770 | manual |
 
 ## Evidence record (impl.md sec. 7.3)
 
@@ -120,12 +143,13 @@ Local runs only; no CI run, session or provider request. Credential kind: `none`
 Entry refused (10 blockers). Preflights: `windows-host` and `linux-wsl` pass; `chromium`, `firefox` and `clean-vm` fail as listed; Safari and macOS `not run (macos-return-stage)`. Candidate: `fail (preflight: release-candidate)` on both lanes. Unit tests pass.
 
 ### Manual checks
-One row in the Manual checks register above (`gh release list`).
+None against an impl.md step. The bootstrap's one check (`gh release list`) is under "Bootstrap checks".
 
 ### Cleanup evidence
-`rc-preflight` without a candidate writes nothing. The temporary `harness-gate` binaries (`%TEMP%\hg48.exe`, `/tmp/hg48` under WSL) were removed after the runs.
+`rc-preflight` without a candidate writes nothing. With a candidate and no `--dir`, it removes its temporary install directory when the checksum, extraction or version check fails (`TestRCPreflightTempDirCleanup`). The temporary `harness-gate` binaries (`%TEMP%\hg48.exe`, `/tmp/hg48` under WSL) were removed after the runs.
 
 ### Open items
-- 48.1: waits for DH-S-40..DH-S-47 built (with the guarded rows of 42.8, 43.9, 46.7), DH-S-39 closed and DH-S-22 closed (22.12).
-- 48.2: waits for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
-- 48.3: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version above.
+- Entry: waits for DH-S-40..DH-S-47 built (with the guarded rows of 42.8, 43.9, 46.7), DH-S-39 closed and DH-S-22 closed (22.12).
+- Preflights: wait for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
+- Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate".
+- Steps 48.1 to 48.15 and their scenario rows: Stages 10.2 to 10.5, after the entry is met.

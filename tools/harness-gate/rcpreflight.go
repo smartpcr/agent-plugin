@@ -18,11 +18,13 @@ import (
 const serviceReleaseCandidate acceptance.Service = "release-candidate"
 
 // rcDeps are the seams of rc-preflight: the lane's service probe, the platform the
-// candidate is installed for, and the runner of the installed dsh.
+// candidate is installed for, the runner of the installed dsh, and the root of the
+// temporary install directory made when --dir is not given ("" is os.TempDir).
 type rcDeps struct {
 	probe    acceptance.ServiceProbe
 	platform string
 	run      acceptance.CommandRunner
+	tempRoot string
 }
 
 var rcHost = rcDeps{
@@ -76,8 +78,11 @@ func rcPreflight(ctx context.Context, args []string, stdout, stderr io.Writer, d
 	return code
 }
 
-// installRC verifies and installs the candidate, then runs its --version.
-func installRC(ctx context.Context, d rcDeps, version, archive, checksums, dir string) (string, error) {
+// installRC verifies and installs the candidate, then runs its --version. The
+// install directory is made absolute so the runner executes the file just
+// verified, never a dsh found on PATH; a temporary directory it made itself is
+// removed when the install or the version check fails (a caller's --dir is kept).
+func installRC(ctx context.Context, d rcDeps, version, archive, checksums, dir string) (_ string, err error) {
 	switch {
 	case version == "" || archive == "" || checksums == "":
 		return "", fmt.Errorf("--version, --archive and --checksums name the 46.4 release candidate; one is not set")
@@ -85,11 +90,21 @@ func installRC(ctx context.Context, d rcDeps, version, archive, checksums, dir s
 		return "", fmt.Errorf("%s is not this machine's archive of %s (want %s)", filepath.Base(archive), version, publish.CandidateArchive(version, d.platform))
 	}
 	if dir == "" {
-		tmp, err := os.MkdirTemp("", "dsh-rc-")
-		if err != nil {
-			return "", err
+		tmp, mkErr := os.MkdirTemp(d.tempRoot, "dsh-rc-")
+		if mkErr != nil {
+			return "", mkErr
 		}
+		defer func() {
+			if err != nil {
+				if rmErr := os.RemoveAll(tmp); rmErr != nil {
+					err = fmt.Errorf("%w (and removing %s: %v)", err, tmp, rmErr)
+				}
+			}
+		}()
 		dir = tmp
+	}
+	if dir, err = filepath.Abs(dir); err != nil {
+		return "", err
 	}
 	got, err := publish.InstallCandidate(archive, checksums, d.platform, dir)
 	if err != nil {
