@@ -153,7 +153,9 @@ func TestPendingChildIsBroken(t *testing.T) {
 
 // DH-T-BUNDLE-7, D-4: a child waiting for a host service is audited as it stands,
 // not when it was built: the same revision becomes usable once the host provides
-// the service, and broken again once it is withdrawn.
+// the service, and broken again once it is withdrawn. Providing the service starts
+// the child's load at once, so the very next Acquire succeeds: it waits for that
+// load rather than refusing the child as broken while it is Loading (§6.3).
 func TestLateHostServiceMakesThePresetUsable(t *testing.T) {
 	e := newEnv(t, memstore.New())
 	if err := e.reg.Load(agentpreset.Config{Default: "needy"}, []agentpreset.Declaration{
@@ -168,11 +170,10 @@ func TestLateHostServiceMakesThePresetUsable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var l agentpreset.Lease
-	waitFor(t, "an acquire to succeed after the host provided tool.missing", func() bool {
-		l, err = e.reg.Acquire(e.root, "")
-		return err == nil
-	})
+	l, err := e.reg.Acquire(e.root, "")
+	if err != nil {
+		t.Fatalf("acquire right after the host provided tool.missing = %v, want the revision", err)
+	}
 	if in := l.Info(); in.Revision != 1 || in.Broken != "" {
 		t.Fatalf("lease info %+v, want the same revision 1, usable", in)
 	}

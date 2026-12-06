@@ -423,6 +423,29 @@ func (rev *revision) fiber(key string) *cordis.Fiber {
 	return rev.nested.Fiber(entry)
 }
 
+// settle waits until no enabled child of the revision is loading or unloading. A
+// child that waited for a host service starts loading when that service appears,
+// on a goroutine of its own that the host loader's wait does not cover, so a
+// binding made right after the host tree settled can find it Loading: neither a
+// failed load nor a wait for a service that never comes (bundle-preset.md §6.3),
+// only a load not finished yet. Each pass waits for every child; a child that a
+// sibling's transition moved meanwhile is waited for again. It takes no lock of
+// the registry.
+func (rev *revision) settle() {
+	if rev.nested == nil {
+		return
+	}
+	for {
+		rev.nested.WaitAll()
+		if !slices.ContainsFunc(rev.live, func(k string) bool {
+			f := rev.fiber(k)
+			return f != nil && (f.State() == cordis.Loading || f.State() == cordis.Unloading)
+		}) {
+			return
+		}
+	}
+}
+
 // health is why the revision cannot be used now, "" when it can: its fault, else
 // every enabled child whose fiber is not active, audited as it stands (a child that
 // waits names the services it injects). It takes no lock of the registry.
@@ -567,8 +590,9 @@ func (r *Registry) lookupLocked(id string) (*revision, error) {
 }
 
 // Acquire leases the current revision of id ("" is the default) for owner. A broken
-// revision (health, audited now) is refused with CodeInvalid and its diagnostic, an
-// unknown id with CodeNotFound and the available ids; neither leaves a lease.
+// revision (health, audited now, once no child is mid-load: settle) is refused with
+// CodeInvalid and its diagnostic, an unknown id with CodeNotFound and the available
+// ids; neither leaves a lease.
 func (r *Registry) Acquire(owner *cordis.Context, id string) (Lease, error) {
 	l, err := r.acquire(owner, id)
 	if err != nil {
@@ -588,6 +612,8 @@ func (r *Registry) acquire(owner *cordis.Context, id string) (*lease, error) {
 		}
 		num := rev.info.Revision
 		r.mu.Unlock()
+		// Audit the children once their loads have finished, not mid-load.
+		rev.settle()
 		if why := rev.health(); why != "" {
 			return nil, &Error{Code: CodeInvalid, Msg: fmt.Sprintf("preset %q revision %d is broken: %s", rev.info.ID, num, why)}
 		}
