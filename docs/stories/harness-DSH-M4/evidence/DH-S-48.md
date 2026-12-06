@@ -58,11 +58,20 @@ Results of `harness-gate rc-preflight --lane win|wsl` at 9cc274ff (a dry run of 
 
 Each machine installs the candidate of the 46.4 release: `gh release download "$DSH_RELEASE_TAG" --pattern dsh_checksums.txt --pattern dsh_<version>_<goos>_<goarch>.<tar.gz|zip>`, then `harness-gate rc-preflight --lane <lane> --version <version> --archive <archive> --checksums dsh_checksums.txt`. `publish.InstallCandidate` extracts `dsh` only when the archive's SHA-256 equals its `dsh_checksums.txt` line, and the installed `dsh --version` must print `dsh <version> (`.
 
+The clean Windows VM (E7, the JOBS-6 and UTIL-3 no-tzdata machine) has no Go, no browsers and no `harness-gate`, so it is not a lane of its own: the win lane installs on it from the Windows host. Run on the Windows host, with `DSH_CLEAN_VM_WIN` naming the VM's OpenSSH alias, `harness-gate rc-preflight --lane win --version <version> --archive dsh_<version>_windows_amd64.zip --checksums dsh_checksums.txt` installs and checks the candidate locally, then, when the `clean-vm` preflight passed, installs that same verified `dsh.exe` on the VM (`installRCOnCleanVM`):
+
+1. `ssh -o BatchMode=yes -o ConnectTimeout=10 <alias> cmd /c mkdir dsh-rc-<version>` (in the VM user's home; an existing directory from an earlier run is reused).
+2. `scp -o BatchMode=yes -o ConnectTimeout=10 <local dsh.exe> <alias>:dsh-rc-<version>/dsh.exe`.
+3. `ssh <alias> cmd /c certutil -hashfile dsh-rc-<version>\dsh.exe SHA256` must print the SHA-256 of the local `dsh.exe` (so the VM runs the file verified against `dsh_checksums.txt`).
+4. `ssh <alias> cmd /c dsh-rc-<version>\dsh.exe --version` must print `dsh <version> (`; the file is run by its path, never a `dsh.exe` on the VM's PATH.
+
+It prints `release-candidate | clean-vm | pass: <archive> sha256=<archive SHA-256> version=<version> installed=<alias>:dsh-rc-<version>\dsh.exe exe-sha256=<dsh.exe SHA-256>`, the row's Archive, SHA-256 and Version below. A failed `clean-vm` preflight records `fail (preflight: clean-vm)` and the VM is not contacted; a failed copy, hash or version records `fail (preflight: release-candidate)` and the `dsh-rc-<version>` directory this run made is removed (`rmdir /s /q`). Each command over SSH has the runner's 30 s timeout.
+
 | Machine | Lane | Tag | Archive | SHA-256 | Version | Result |
 | --- | --- | --- | --- | --- | --- | --- |
 | dev workstation | win | | | | | fail (preflight: release-candidate): no 46.4 release exists |
 | Ubuntu under WSL | wsl | | | | | fail (preflight: release-candidate): no 46.4 release exists |
-| clean Windows VM | win | | | | | not run (no `DSH_CLEAN_VM_WIN` machine provisioned) |
+| clean Windows VM (from the Windows host, `rc-preflight --lane win`) | win | | | | | not run (no `DSH_CLEAN_VM_WIN` machine provisioned, no 46.4 release) |
 | macOS | - | | | | | not run (macos-return-stage) |
 
 `gh release list` shows only `v0.1.4` and `v0.1.3` (cordis-sample and NuGet assets, no `dsh_checksums.txt`): step 46.4 is not ticked in DH-S-46.md and its live release is parked for the operator (answer `live-release-steps`).
@@ -75,7 +84,7 @@ The pre-test bootstrap of implementation-plan Stage 10.1. These are not impl.md 
 | --- | --- | --- | --- | --- |
 | Entry confirmation (DH-S-40..DH-S-47 built, guarded 42.8, 43.9, 46.7 passed, DH-S-39 closed, DH-S-22 closed for a scored run) | check written; refuses today (above) | `closure.M4StageEntries["DH-S-48"]`, `harness-gate entry` | `TestDHS48EntryRefusesUnbuiltStage`, `TestDHS48EntryNeedsEachOfDHS40To47`, `TestDHS48Entry` (`tools/harness-gate/closure`) | DH-S-40..DH-S-47 built, DH-S-39 closed, DH-S-22 closed (22.12) |
 | Preflights (`chromium`, `firefox`, `windows-host`, `linux-wsl`, `clean-vm`; Safari and macOS pre-filled) | probes written; run on the dev workstation (above) | `acceptance.S48Preflights`, `S48Probe`, `RunS48Preflights` | `TestS48MacOSRowsPrefilled`, `TestRunS48Preflights`, `TestS48FirefoxProbe`, `TestS48CleanWindowsVMProbe` (`tools/harness-gate/acceptance`) | `DSH_BROWSER`, `DSH_FIREFOX`, `DSH_CLEAN_VM_WIN` on the provided machines |
-| Candidate installed on each machine with its version and SHA-256 | install written; no candidate to install | `publish.InstallCandidate`, `harness-gate rc-preflight` | `TestInstallCandidateChecksumMatches`, `TestInstallCandidateRefuses` (`tools/harness-gate/publish`); `TestRCPreflight`, `TestRCPreflightRunsInstalledCandidate`, `TestRCPreflightTempDirCleanup` (`tools/harness-gate`) | the 46.4 release (parked, `live-release-steps`) |
+| Candidate installed on each machine with its version and SHA-256 | install written (the clean Windows VM's over SSH from the win lane); no candidate to install | `publish.InstallCandidate`, `harness-gate rc-preflight`, `installRCOnCleanVM` | `TestInstallCandidateChecksumMatches`, `TestInstallCandidateRefuses` (`tools/harness-gate/publish`); `TestRCPreflight`, `TestRCPreflightRunsInstalledCandidate`, `TestRCPreflightTempDirCleanup`, `TestRCPreflightCleanVM` (`tools/harness-gate`) | the 46.4 release (parked, `live-release-steps`); `DSH_CLEAN_VM_WIN` |
 
 ### Bootstrap test results
 
@@ -86,6 +95,7 @@ The two test scenarios of Stage 10.1. Neither is a DH-E scenario row.
 | Entry refuses an unbuilt stage | in-process (fixture records) | dev workstation, go1.27.4 windows/amd64 | 9cc274ff | passed | `TestDHS48EntryRefusesUnbuiltStage` |
 | Candidate checksum matches | `service:windows-host` | provided Windows host | | not run (no 46.4 release: `DSH_RELEASE_TAG` has no candidate) | the logic is covered with fixture archives by `TestInstallCandidateChecksumMatches` (linux/amd64 tar.gz, windows/amd64 zip) |
 | Candidate checksum matches | `service:linux-wsl` | provided WSL2 machine | | not run (no 46.4 release) | |
+| Candidate checksum matches | `service:clean-vm` | clean Windows VM, from the provided Windows host | | not run (no 46.4 release, no `DSH_CLEAN_VM_WIN` VM) | the scp, `certutil` hash, `--version` and cleanup logic is covered with a fake ssh and scp by `TestRCPreflightCleanVM` |
 
 ### Bootstrap checks
 
@@ -137,6 +147,7 @@ All run at 9cc274ff on the dev workstation (go1.27.4 windows/amd64, `GOWORK=off`
 | `pwsh -NoProfile -Command "$env:GOWORK='off'; go -C tools/harness-gate run . --root ../.. --through vet"` (the required build gate) | exit 0 in 1m43s: `PASS gofmt` (2661 files), `PASS vet` (vet baseline 0 new, 189 known), `PASSED all 2 gates` |
 | `go -C tools/harness-gate test ./closure/ ./acceptance/ ./publish/` | ok (all three packages) |
 | `go -C tools/harness-gate test . -run 'TestRCPreflight\|Entry\|M4' -timeout 30m` | ok (`TestRCPreflight`, `TestRCPreflightRunsInstalledCandidate`, `TestRCPreflightTempDirCleanup` and the root package's entry and M4 tests) |
+| Review fix (clean VM install), on top of 728f58be: `go -C tools/harness-gate test . -run TestRCPreflight -count=1` and `go -C tools/harness-gate run . --root ../.. --through vet` | ok (adds `TestRCPreflightCleanVM`); vet gate exit 0, `PASSED all 2 gates`, vet baseline 0 new. Local tests only: no clean VM was contacted |
 
 - `harness-gate entry --story harness:DSH-M4 --stage DH-S-48 --scored --root .` (exit 1, above)
 - `harness-gate rc-preflight --lane win` (exit 1) and, under WSL, `harness-gate rc-preflight --lane wsl` (exit 1)
@@ -158,5 +169,5 @@ None against an impl.md step. The bootstrap's one check (`gh release list`) is u
 ### Open items
 - Entry: waits for DH-S-40..DH-S-47 built (with the guarded rows of 42.8, 43.9, 46.7), DH-S-39 closed and DH-S-22 closed (22.12).
 - Preflights: wait for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
-- Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate".
+- Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate" (the clean Windows VM's row from `rc-preflight --lane win` on the Windows host, once `DSH_CLEAN_VM_WIN` names a provisioned VM).
 - Steps 48.1 to 48.15 and their scenario rows: Stages 10.2 to 10.5, after the entry is met.

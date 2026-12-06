@@ -108,6 +108,8 @@
 //	                       rows read "not run (macos-return-stage)"), then the
 //	                       46.4 release candidate installed once its SHA-256
 //	                       matches dsh_checksums.txt and dsh --version prints v;
+//	                       on win also that dsh.exe on the clean VM of
+//	                       DSH_CLEAN_VM_WIN over ssh and scp;
 //	                       a failure is "fail (preflight: <service>)", exit 1
 //	                       (rcpreflight.go)
 //	guarded --lane wsl|windows [--stage DH-S-16] [--story s] --evidence file
