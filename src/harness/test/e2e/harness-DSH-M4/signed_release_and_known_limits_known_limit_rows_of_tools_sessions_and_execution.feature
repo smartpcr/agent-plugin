@@ -66,7 +66,8 @@ Feature: Known limit rows of tools, sessions and execution (Stage 9.3, DH-S-47 4
   @proof:service:linux-wsl @proof:service:windows-host
   Scenario: Sandbox status shows partial and the unaudited statement
     Given dsh built from this checkout for this host's lane
-    When "dsh sandbox status" runs with a fresh home
+    And a fresh home that on Linux does not exist yet (as in s47-wsl-2) and on Windows holds only a user layer that sets sandbox.local probeTimeout to 60s (as in s47-win-4)
+    When "dsh sandbox status" runs with that home
     Then it exits 0 and reports the state "Partial"
     And it lists one exposure line per effect it names missing or exposed, in the words of the page "docs/harness/limits/sandbox-ssh.md"
     And every exposure it lists is one that page places on this platform, and on Windows every one it places there

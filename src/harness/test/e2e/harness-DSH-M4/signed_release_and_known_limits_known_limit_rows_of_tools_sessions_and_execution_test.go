@@ -1204,25 +1204,36 @@ func (s *kteState) dshBuilt() error {
 	return err
 }
 
-// statusRuns runs dsh with a fresh home. On Windows the home holds a user layer
-// that lengthens the restricted-token probe (s47-win-2), so a loaded host does
-// not fall to Unconfined; on Linux the home does not exist yet (s47-wsl-2), the
-// 47.7 page's "Linux before the home exists".
-func (s *kteState) statusRuns(command string) error {
+// freshHome seeds the home the verdict depends on. On Linux the home does not
+// exist yet (s47-wsl-2), the 47.7 page's "Linux before the home exists"; with an
+// existing home the same host reports Full (s47-wsl-4). On Windows the home holds
+// only a user layer that lengthens the restricted-token probe (s47-win-4), so a
+// loaded host does not fall to Unconfined under the 5 s default (s47-win-1).
+func (s *kteState) freshHome(seconds int) error {
+	if seconds <= 0 {
+		return fmt.Errorf("probeTimeout %ds is not a positive duration", seconds)
+	}
 	dir, err := s.tempDir()
 	if err != nil {
 		return err
 	}
 	s.home = filepath.Join(dir, "home")
-	if runtime.GOOS == "windows" {
-		layer := filepath.Join(s.home, "config", "layer.yml")
-		if err := os.MkdirAll(filepath.Dir(layer), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(layer, []byte("- id: sandbox.local\n  merge:\n    probeTimeout: 60000000000\n"), 0o644); err != nil {
-			return err
-		}
+	if runtime.GOOS != "windows" {
+		return nil
 	}
+	layer := filepath.Join(s.home, "config", "layer.yml")
+	if err := os.MkdirAll(filepath.Dir(layer), 0o755); err != nil {
+		return err
+	}
+	timeout := int64(time.Duration(seconds) * time.Second)
+	return os.WriteFile(layer, []byte("- id: sandbox.local\n  merge:\n    probeTimeout: "+strconv.FormatInt(timeout, 10)+"\n"), 0o644)
+}
+
+func (s *kteState) statusRuns(command string) error {
+	if s.home == "" {
+		return errors.New("no home was seeded for dsh")
+	}
+	var err error
 	s.status, err = s.dshRun(command)
 	return err
 }
@@ -1477,7 +1488,8 @@ func InitializeScenario_signed_release_and_known_limits_known_limit_rows_of_tool
 	ctx.Step(`^the Latin-1 file is unchanged$`, s.latin1Unchanged)
 
 	ctx.Step(`^dsh built from this checkout for this host's lane$`, s.dshBuilt)
-	ctx.Step(`^"(dsh sandbox status)" runs with a fresh home$`, s.statusRuns)
+	ctx.Step(`^a fresh home that on Linux does not exist yet \(as in s47-wsl-2\) and on Windows holds only a user layer that sets sandbox\.local probeTimeout to (\d+)s \(as in s47-win-4\)$`, s.freshHome)
+	ctx.Step(`^"(dsh sandbox status)" runs with that home$`, s.statusRuns)
 	ctx.Step(`^it exits 0 and reports the state "([^"]+)"$`, s.statusState)
 	ctx.Step(`^it lists one exposure line per effect it names missing or exposed, in the words of the page "([^"]+)"$`, s.exposureLines)
 	ctx.Step(`^every exposure it lists is one that page places on this platform, and on Windows every one it places there$`, s.exposuresOnPlatform)
