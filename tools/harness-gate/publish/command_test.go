@@ -51,6 +51,11 @@ func TestGHClient(t *testing.T) {
 		"gh api repos/o/r/git/ref/tags/v7.0.0 ":       "tree dddd",
 		"gh release view dsh-acceptance-v1.2.3 ":      "true",
 		"gh release view v1.2.3 ":                     "false",
+		"gh release view v3.0.0 ":                     "true",
+		"gh release view v4.0.0 ":                     "maybe",
+		"gh release view v9.9.9 ":                     "!release not found",
+		"gh release view v5.0.0 ":                     "!HTTP 500",
+		"gh release download v1.2.3 ":                 "release: v1.2.3\n",
 	}}
 	g := GHClient{Repo: "o/r", Run: r.run}
 	ctx := t.Context()
@@ -78,7 +83,7 @@ func TestGHClient(t *testing.T) {
 	}
 	manifest, sums := filepath.Join("out", "assets", ManifestFile), filepath.Join("out", "assets", ReleaseChecksumFile)
 	assets := []Asset{{Name: ManifestFile, Path: manifest}, {Name: ReleaseChecksumFile, Path: sums}}
-	for _, tag := range []string{"v1.2.3", "v9.9.9"} { // onto the Go sample's release; a new one
+	for _, tag := range []string{"v1.2.3", "v9.9.9", "v3.0.0"} { // onto the Go sample's release; a new one; a draft left by a failed run
 		if err := g.CreateRelease(ctx, Release{Tag: tag, Name: "dsh " + tag, Assets: assets}); err != nil {
 			t.Fatal(err)
 		}
@@ -87,6 +92,7 @@ func TestGHClient(t *testing.T) {
 		{Tag: "v1.2.3", Assets: []Asset{{Name: "other.txt", Path: manifest}}},
 		{Tag: "v1.2.3", Assets: assets[1:]},
 		{Tag: "v5.0.0", Assets: assets},
+		{Tag: "v4.0.0", Assets: assets},
 	} {
 		if err := g.CreateRelease(ctx, bad); err == nil {
 			t.Errorf("CreateRelease(%+v): no error", bad)
@@ -104,6 +110,9 @@ func TestGHClient(t *testing.T) {
 		"gh release upload v1.2.3 --repo o/r --clobber " + manifest,
 		"gh release create v9.9.9 --repo o/r --verify-tag --draft --title dsh v9.9.9 --notes dsh v9.9.9: the assets, their SHA-256 and signing identity are listed in manifest.txt. " + sums + " " + manifest,
 		"gh release edit v9.9.9 --repo o/r --draft=false",
+		"gh release upload v3.0.0 --repo o/r --clobber " + sums,
+		"gh release upload v3.0.0 --repo o/r --clobber " + manifest,
+		"gh release edit v3.0.0 --repo o/r --draft=false",
 		"gh release delete dsh-acceptance-v1.2.3 --repo o/r --yes",
 	} {
 		if !slices.Contains(r.calls, want) {
@@ -115,6 +124,15 @@ func TestGHClient(t *testing.T) {
 	}
 	if slices.Contains(r.calls, "gh release delete v1.2.3 --repo o/r --yes") {
 		t.Error("the published release was deleted")
+	}
+	for _, never := range []string{"gh release create v3.0.0", "gh release create v1.2.3", "gh release edit v1.2.3", "gh release upload v4.0.0"} {
+		if slices.ContainsFunc(r.calls, func(c string) bool { return strings.HasPrefix(c, never) }) {
+			t.Errorf("called %q: a draft is resumed, never created twice; a published release is not edited; an unknown state uploads nothing", never)
+		}
+	}
+	if got, err := g.PublishedManifest(ctx, "v1.2.3"); err != nil || got != "release: v1.2.3\n" ||
+		!slices.Contains(r.calls, "gh release download v1.2.3 --repo o/r --pattern manifest.txt --output -") {
+		t.Errorf("PublishedManifest = %q, %v", got, err)
 	}
 }
 
@@ -207,10 +225,21 @@ func TestRunRelease(t *testing.T) {
 	}{
 		{"not the checkout's commit", "is at " + head + ", not the release commit", map[string]string{"v1.2.3": noWheels}, noWheels, nil},
 		{"tag elsewhere", "release tag v1.2.3 points at", map[string]string{"v1.2.3": noWheels}, head, nil},
-		{"dirty checkout", "has changes over the release commit", map[string]string{"v1.2.3": head}, head, func() {
+		{"dirty checkout", "has changes or files over the release commit", map[string]string{"v1.2.3": head}, head, func() {
 			os.WriteFile(filepath.Join(dir, "LICENSE"), []byte("changed\n"), 0o644)
 		}},
+		{"untracked python source", "?? src/sdk/python/dsh_sdk/extra.py", map[string]string{"v1.2.3": head}, head, func() {
+			testGit(t, dir, "checkout", "-q", "--", ".")
+			os.MkdirAll(filepath.Join(dir, "src", "sdk", "python", "dsh_sdk"), 0o755)
+			os.WriteFile(filepath.Join(dir, "src", "sdk", "python", "dsh_sdk", "extra.py"), []byte("x = 1\n"), 0o644)
+		}},
+		{"ignored python source", "src/sdk/python/dsh_sdk/local.py", map[string]string{"v1.2.3": head}, head, func() {
+			os.Remove(filepath.Join(dir, "src", "sdk", "python", "dsh_sdk", "extra.py"))
+			os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte("local.py\n"), 0o644)
+			os.WriteFile(filepath.Join(dir, "src", "sdk", "python", "dsh_sdk", "local.py"), []byte("x = 2\n"), 0o644)
+		}},
 		{"no acceptance wheels", "lists no acceptance wheel", map[string]string{"v1.2.3": noWheels}, noWheels, func() {
+			os.RemoveAll(filepath.Join(dir, "src", "sdk"))
 			testGit(t, dir, "checkout", "-q", "--", ".")
 			testGit(t, dir, "checkout", "-q", noWheels)
 		}},

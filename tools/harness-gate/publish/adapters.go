@@ -89,11 +89,15 @@ func (g GHClient) CreateTag(ctx context.Context, tag, commit string) error {
 	return err
 }
 
-// CreateRelease publishes the assets on the tag. When the release job's Go sample
-// release already exists on the tag, the assets are uploaded to it (--clobber, so a
-// re-run after a failed upload completes it); otherwise the release is created as a
-// draft with the assets and only then published. Either way ManifestFile is uploaded
-// last, so ReleaseExists holds only once every asset is there.
+// CreateRelease publishes the assets on the tag; ManifestFile is always uploaded
+// last, so ReleaseExists holds only once every asset is there. The release is
+// looked up with gh release view, which, unlike the releases/tags endpoint, also
+// finds a draft:
+//   - none: the release is created as a draft with the assets, then published;
+//   - a draft (an earlier run failed after creating it): the assets are uploaded
+//     to it again (--clobber) and it is published, so the run resumes it;
+//   - a published release (the release job's Go sample release on the same tag):
+//     the assets are uploaded to it (--clobber, so a re-run completes it).
 func (g GHClient) CreateRelease(ctx context.Context, r Release) error {
 	var files []string
 	manifest := ""
@@ -110,24 +114,34 @@ func (g GHClient) CreateRelease(ctx context.Context, r Release) error {
 	if manifest == "" {
 		return fmt.Errorf("release %s has no %s", r.Tag, ManifestFile)
 	}
-	_, err := g.gh(ctx, "api", "repos/"+g.Repo+"/releases/tags/"+r.Tag, "--jq", ".id")
+	draft, err := g.gh(ctx, "release", "view", r.Tag, "--repo", g.Repo, "--json", "isDraft", "--jq", ".isDraft")
 	switch {
-	case err == nil:
+	case err == nil && (draft == "true" || draft == "false"):
 		if _, err := g.gh(ctx, append([]string{"release", "upload", r.Tag, "--repo", g.Repo, "--clobber"}, files...)...); err != nil {
 			return err
 		}
-		_, err = g.gh(ctx, "release", "upload", r.Tag, "--repo", g.Repo, "--clobber", manifest)
-		return err
+		if _, err := g.gh(ctx, "release", "upload", r.Tag, "--repo", g.Repo, "--clobber", manifest); err != nil || draft == "false" {
+			return err
+		}
+	case err == nil:
+		return fmt.Errorf("release %s: gh release view printed isDraft %q", r.Tag, draft)
 	case !notFound.MatchString(err.Error()):
 		return err
-	}
-	args := []string{"release", "create", r.Tag, "--repo", g.Repo, "--verify-tag", "--draft", "--title", r.Name,
-		"--notes", r.Name + ": the assets, their SHA-256 and signing identity are listed in " + ManifestFile + "."}
-	if _, err := g.gh(ctx, append(append(args, files...), manifest)...); err != nil {
-		return err
+	default:
+		args := []string{"release", "create", r.Tag, "--repo", g.Repo, "--verify-tag", "--draft", "--title", r.Name,
+			"--notes", r.Name + ": the assets, their SHA-256 and signing identity are listed in " + ManifestFile + "."}
+		if _, err := g.gh(ctx, append(append(args, files...), manifest)...); err != nil {
+			return err
+		}
 	}
 	_, err = g.gh(ctx, "release", "edit", r.Tag, "--repo", g.Repo, "--draft=false")
 	return err
+}
+
+// PublishedManifest downloads ManifestFile of the published release tag.
+func (g GHClient) PublishedManifest(ctx context.Context, tag string) (string, error) {
+	out, err := orExec(g.Run)(ctx, nil, "gh", "release", "download", tag, "--repo", g.Repo, "--pattern", ManifestFile, "--output", "-")
+	return string(out), err
 }
 
 // DeleteDraftRelease deletes the release tag only while it is a draft.

@@ -87,6 +87,12 @@ func TestReleaseCheckRefuses(t *testing.T) {
 				return s + "      - run: gh release upload \"$GITHUB_REF_NAME\" dist/*.zip\n"
 			})
 		}, [][]string{{ReleaseFiles[0], DshPublishJob, "publishes outside harness-gate publish", "gh release upload"}}},
+		{"dsh-publish uploads through another action or curl", func(t *testing.T, root string) {
+			editReleaseInput(t, root, ReleaseFiles[0], func(s string) string {
+				return s + "      - uses: ncipollo/release-action@v1\n        with:\n          artifacts: dist/*.zip\n" +
+					"      - run: curl -T dist/dsh.zip https://uploads.example.test\n"
+			})
+		}, [][]string{{ReleaseFiles[0], DshPublishJob, "ncipollo/release-action@v1", "not one of"}, {ReleaseFiles[0], "publishes outside", "curl -T"}}},
 		{"dsh-publish runs goreleaser and publishes twice", func(t *testing.T, root string) {
 			editReleaseInput(t, root, ReleaseFiles[0], func(s string) string {
 				return s + "      - uses: goreleaser/goreleaser-action@v6\n      - run: go -C tools/harness-gate run . publish --root ../..\n"

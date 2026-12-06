@@ -80,8 +80,10 @@ func (s Step) RunRelease(ctx context.Context, o Options, vuln func(context.Conte
 	return c, nil
 }
 
-// checkCheckout refuses a root whose HEAD is not commit or whose tracked files differ
-// from it, so every binary and wheel is built from the release commit.
+// checkCheckout refuses a root whose HEAD is not commit, whose tracked files differ
+// from it, or which holds an untracked file, or an ignored Python source under
+// src/sdk/python that the wheel tool would pack, so every binary and wheel is built
+// from the release commit alone.
 func checkCheckout(root, commit string) error {
 	head, err := git(root, "rev-parse", "HEAD")
 	if err != nil {
@@ -90,12 +92,16 @@ func checkCheckout(root, commit string) error {
 	if head = strings.TrimSpace(head); head != commit {
 		return fmt.Errorf("the checkout %s is at %s, not the release commit %s", root, head, commit)
 	}
-	dirty, err := git(root, "status", "--porcelain", "--untracked-files=no")
+	dirty, err := git(root, "status", "--porcelain", "--untracked-files=all")
 	if err != nil {
 		return err
 	}
-	if dirty = strings.TrimSpace(dirty); dirty != "" {
-		return fmt.Errorf("the checkout %s has changes over the release commit, so its build is not the commit's:\n%s", root, dirty)
+	ignored, err := git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--", "src/sdk/python/*.py")
+	if err != nil {
+		return err
+	}
+	if dirty = strings.TrimSpace(dirty + "\n" + ignored); dirty != "" {
+		return fmt.Errorf("the checkout %s has changes or files over the release commit, so its build is not the commit's:\n%s", root, dirty)
 	}
 	return nil
 }

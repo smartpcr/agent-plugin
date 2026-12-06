@@ -42,6 +42,9 @@ type Candidate struct {
 	WheelPairs           []WheelPair       // each release wheel beside its acceptance wheel
 	Vuln                 VulnResult
 	Manifest             string
+	// Republished is set when the release already existed: WheelPairs are then the
+	// published manifest's, not this run's (Publish).
+	Republished bool
 }
 
 // RequiredNotices are the licence notice files every release carries (DH-D-TOOLCHAIN-6):

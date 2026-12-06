@@ -62,6 +62,8 @@ type Client interface {
 	TagCommit(ctx context.Context, tag string) (commit string, exists bool, err error)
 	CreateTag(ctx context.Context, tag, commit string) error
 	CreateRelease(ctx context.Context, r Release) error
+	// PublishedManifest returns ManifestFile of the published release tag.
+	PublishedManifest(ctx context.Context, tag string) (string, error)
 	// DeleteDraftRelease deletes the release tag only while it is a draft; a
 	// published release is refused.
 	DeleteDraftRelease(ctx context.Context, tag string) error
@@ -180,7 +182,21 @@ func (s Step) Publish(ctx context.Context, c *Candidate) error {
 		return fmt.Errorf("%s: %w", c.Tag, err)
 	}
 	if exists {
-		s.logf("release %s already exists; nothing is created twice", c.Tag)
+		// A re-run signs and builds again, and a new timestamp changes the Windows
+		// wheels' bytes: what was published, not this candidate, is the evidence.
+		text, err := s.Client.PublishedManifest(ctx, c.Tag)
+		if err != nil {
+			return fmt.Errorf("release %s exists, but its %s cannot be read: %w", c.Tag, ManifestFile, err)
+		}
+		pairs, err := PublishedWheels(text, c.Tag, c.Commit)
+		if err != nil {
+			return fmt.Errorf("release %s exists: %w", c.Tag, err)
+		}
+		if err := samePairing(pairs, c.WheelPairs); err != nil {
+			return fmt.Errorf("release %s exists: %w", c.Tag, err)
+		}
+		c.WheelPairs, c.Republished = pairs, true
+		s.logf("release %s already exists; nothing is created twice, and its published %s gives the %d wheels recorded", c.Tag, ManifestFile, len(pairs))
 		return nil
 	}
 	var create []string

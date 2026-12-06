@@ -2,9 +2,61 @@ package publish
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
+
+var publishedWheel = regexp.MustCompile(`^  (\S+) (\S+) sha256:([0-9a-f]{64}) acceptance: (\S+) sha256:([0-9a-f]{64})$`)
+
+// PublishedWheels reads the wheel pairs of a published release manifest (render),
+// which must name tag and commit: what a re-run records, since its own rebuilt
+// wheels were never uploaded. A manifest with no wheel, or a wheel line without
+// its acceptance wheel, is refused.
+func PublishedWheels(manifest, tag, commit string) ([]WheelPair, error) {
+	lines := strings.Split(strings.ReplaceAll(manifest, "\r\n", "\n"), "\n")
+	if !slices.Contains(lines, "release: "+tag) || !slices.Contains(lines, "commit: "+commit) {
+		return nil, fmt.Errorf("the published %s does not name release %s at commit %s", ManifestFile, tag, commit)
+	}
+	var pairs []WheelPair
+	in := false
+	for _, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "python wheels"):
+			in = true
+		case in && strings.HasPrefix(l, "  "):
+			m := publishedWheel.FindStringSubmatch(l)
+			if m == nil {
+				return nil, fmt.Errorf("the published %s wheel line %q is not a release wheel beside its acceptance wheel", ManifestFile, strings.TrimSpace(l))
+			}
+			pairs = append(pairs, WheelPair{Platform: m[1], Release: WheelRecord{m[1], m[2], m[3]}, Acceptance: WheelRecord{m[1], m[4], m[5]}})
+		default:
+			in = false
+		}
+	}
+	if len(pairs) == 0 {
+		return nil, fmt.Errorf("the published %s lists no wheel", ManifestFile)
+	}
+	return pairs, nil
+}
+
+// samePairing refuses published wheel pairs whose platforms or acceptance wheels are
+// not those of this run's candidate: the release was then published beside other
+// 39.20 acceptance wheels than the DH-S-39 record at its commit lists.
+func samePairing(published, candidate []WheelPair) error {
+	key := func(ps []WheelPair) []string {
+		var out []string
+		for _, p := range ps {
+			out = append(out, p.Platform+" "+p.Acceptance.Name+" "+p.Acceptance.SHA256)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got, want := key(published), key(candidate); !slices.Equal(got, want) {
+		return fmt.Errorf("the published %s pairs its wheels with acceptance wheels %q, not the DH-S-39 record's %q", ManifestFile, got, want)
+	}
+	return nil
+}
 
 // render is the release manifest: every asset of the candidate with its SHA-256, the
 // three module tags on the release commit, the licence notices, the vulnerability-

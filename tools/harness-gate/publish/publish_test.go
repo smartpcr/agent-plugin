@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,7 @@ func (fakeSigner) Verify(_ context.Context, path string) (string, error) {
 // fail makes the named method return an error.
 type recordingClient struct {
 	exists   bool
+	manifest string // the published release's ManifestFile
 	tags     map[string]string
 	fail     string
 	created  []string // CreateTag calls, "tag commit"
@@ -90,6 +92,9 @@ func (c *recordingClient) CreateRelease(_ context.Context, r Release) error {
 	}
 	c.releases = append(c.releases, r)
 	return nil
+}
+func (c *recordingClient) PublishedManifest(context.Context, string) (string, error) {
+	return c.manifest, c.err("PublishedManifest")
 }
 func (c *recordingClient) DeleteDraftRelease(_ context.Context, tag string) error {
 	if err := c.err("DeleteDraftRelease"); err != nil {
@@ -344,14 +349,60 @@ func TestWindowsWheelCarriesSignedBinary(t *testing.T) {
 	c.assertNoCreate(t)
 }
 
-// A re-run against an existing release creates nothing twice; a module tag on another
-// commit is refused (DH-ADR-TOOLCHAIN-13).
+// stampedSigner signs like fakeSigner but with its own timestamp, so two signing runs
+// of one binary give different bytes, as a new Authenticode timestamp does.
+type stampedSigner struct {
+	fakeSigner
+	stamp string
+}
+
+func (s stampedSigner) Sign(_ context.Context, path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(append(b, s.stamp...), signedMark...), 0o644)
+}
+
+// A re-run against an existing release creates nothing twice and carries the wheels of
+// the published manifest, not its own re-signed ones; a module tag on another commit is
+// refused (DH-ADR-TOOLCHAIN-13).
 func TestRerunCreatesNothingTwice(t *testing.T) {
-	c := &recordingClient{exists: true, tags: map[string]string{}}
-	if _, err := step(c, fakeSigner{}).Run(t.Context(), dryRun(t)); err != nil {
+	first, err := step(&recordingClient{tags: map[string]string{}}, stampedSigner{stamp: " ts1"}).Run(t.Context(), dryRun(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &recordingClient{exists: true, manifest: first.Manifest, tags: map[string]string{}}
+	again, err := step(c, stampedSigner{stamp: " ts2"}).Run(t.Context(), dryRun(t))
+	if err != nil {
 		t.Fatal(err)
 	}
 	c.assertNoCreate(t)
+	if !again.Republished || !slices.Equal(again.WheelPairs, first.WheelPairs) {
+		t.Errorf("re-run wheels %+v (republished %v), want the published %+v", again.WheelPairs, again.Republished, first.WheelPairs)
+	}
+	var rebuilt string
+	for _, a := range again.Assets {
+		if a.Kind == KindWheel && a.Platform == "windows/amd64" {
+			rebuilt = a.SHA256
+		}
+	}
+	if rebuilt == "" || slices.ContainsFunc(first.WheelPairs, func(p WheelPair) bool { return p.Release.SHA256 == rebuilt }) {
+		t.Fatalf("the re-signed windows/amd64 wheel %q should differ from every published wheel", rebuilt)
+	}
+	for _, tc := range []struct{ name, manifest, fail, want string }{
+		{"unreadable", "", "PublishedManifest", "cannot be read"},
+		{"other commit", strings.Replace(first.Manifest, "commit: "+testCommit, "commit: "+strings.Repeat("f", 40), 1), "", "does not name release"},
+		{"no wheels", first.Manifest[:strings.Index(first.Manifest, "python wheels")], "", "lists no wheel"},
+		{"no acceptance", strings.Replace(first.Manifest, " acceptance: dsh_sdk-1.2.3rc1-py3-none-win_arm64.whl", " acceptance: none recorded", 1), "", "is not a release wheel beside"},
+		{"other acceptance", strings.Replace(first.Manifest, "rc1-py3-none-win_arm64.whl", "rc2-py3-none-win_arm64.whl", 1), "", "not the DH-S-39 record's"},
+	} {
+		c := &recordingClient{exists: true, manifest: tc.manifest, fail: tc.fail, tags: map[string]string{}}
+		if _, err := step(c, fakeSigner{}).Run(t.Context(), dryRun(t)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err %v, want %q", tc.name, err, tc.want)
+		}
+		c.assertNoCreate(t)
+	}
 	c = &recordingClient{tags: map[string]string{"src/harness/v1.2.3": "fedcba9876543210fedcba9876543210fedcba98"}}
 	if _, err := step(c, fakeSigner{}).Run(t.Context(), dryRun(t)); err == nil || !strings.Contains(err.Error(), "must be on one commit") {
 		t.Errorf("err %v", err)

@@ -346,6 +346,72 @@ func TestBatchOfDHS34(t *testing.T) {
 	}
 }
 
+// Batch 46.7 runs DH-E-ELECTRONBUILDER-2, indexed under DH-S-46, on the
+// Windows lane alone, as a non-elevated standard user on a clean machine; its
+// scenario reads the two release tags, the pinned thumbprint and the seed.
+func TestBatchOfDHS46(t *testing.T) {
+	x, err := acceptance.ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := x.Required("DH-S-46")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBatch("46.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := b.Select(ids)
+	if err != nil || !slices.Equal(run, []string{"DH-E-ELECTRONBUILDER-2"}) || !slices.Equal(b.Lanes, []Lane{Windows}) ||
+		!b.NonElevated || !b.StandardUser || !b.CleanMachine || b.MacOS || b.Stage != "DH-S-46" || b.Story != M4Story {
+		t.Errorf("batch 46.7 = %+v: run %v, %v", b, run, err)
+	}
+	file := filepath.Join("..", "..", "..", "src", "harness", "internal", "testkit", "scenarios", "release_lifecycle_scenario_test.go")
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := Inputs(file, src, "TestSignedBinaryLifecycleKeepsTheHome")
+	for _, want := range []string{"DSH_RELEASE_TAG", "DSH_UPGRADE_FROM_TAG", "DSH_RELEASE_THUMBPRINT", "DSH_SCENARIO_ELECTRONBUILDER2_SEED"} {
+		if err != nil || !slices.Contains(in, want) {
+			t.Errorf("DH-E-ELECTRONBUILDER-2 inputs %v, %v: want %s", in, err, want)
+		}
+	}
+}
+
+func TestCleanMachine(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	local := filepath.Join("C:", "Users", "u", "AppData", "Local")
+	present := map[string]bool{}
+	exists := func(p string) bool { return present[p] }
+	if err := CleanMachine("a"+sep+sep+"b", local, exists); err != nil {
+		t.Errorf("a clean machine: %v", err)
+	}
+	present[filepath.Join("b", "dsh.exe")] = true
+	present[InstallDir(local)] = true
+	err := CleanMachine("a"+sep+"b", local, exists)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join("b", "dsh.exe")) || !strings.Contains(err.Error(), filepath.Join(local, "Programs", "dsh")+" exists") {
+		t.Errorf("dsh on PATH and installed: %v", err)
+	}
+	if err := CleanMachine("", "", exists); err == nil || !strings.Contains(err.Error(), "LOCALAPPDATA is unset") {
+		t.Errorf("no LOCALAPPDATA: %v", err)
+	}
+}
+
+func TestAdministrator(t *testing.T) {
+	user := "BUILTIN\\Users Alias S-1-5-32-545 Mandatory group\r\nMandatory Label\\Medium Mandatory Level Label S-1-16-8192\r\n"
+	if Administrator(user) {
+		t.Error("a standard user read as an administrator")
+	}
+	if !Administrator(user + "BUILTIN\\Administrators Alias S-1-5-32-544 Group used for deny only\r\n") {
+		t.Error("a filtered administrator read as a standard user")
+	}
+	if Administrator("S-1-5-32-5440 x") {
+		t.Error("a SID merely starting with S-1-5-32-544 read as BUILTIN\\Administrators")
+	}
+}
+
 func TestBatchACLRoots(t *testing.T) {
 	b := Batches["27.9"]
 	sep := string(os.PathListSeparator)

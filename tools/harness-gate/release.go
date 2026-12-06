@@ -685,7 +685,11 @@ const DshPublishJob = "dsh-publish"
 
 var (
 	dshPublishCommand = regexp.MustCompile(`\bgo -C tools/harness-gate run \. publish\b`)
-	dshDirectPublish  = regexp.MustCompile(`(?i)goreleaser|\bgh\s+(release|api)\b|action-gh-release|upload-release-asset|/releases\b`)
+	dshDirectPublish  = regexp.MustCompile(`(?i)goreleaser|\bgh\s+[a-z]|action-gh-release|upload-release-asset|/releases\b|\b(curl|wget|twine|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b`)
+	dshUses           = regexp.MustCompile(`^(?:-\s+)?uses:\s*["']?([^\s"']+)`)
+	// dshAllowedActions are the only actions the DshPublishJob may use: none of them
+	// can publish a release asset.
+	dshAllowedActions = []string{"actions/checkout@", "actions/setup-go@", "actions/upload-artifact@"}
 	workflowJobKey    = regexp.MustCompile(`^  [A-Za-z0-9_-]+:`)
 	needsCIPattern    = regexp.MustCompile(`(^|[\s\[,])ci($|[\s\],])`)
 )
@@ -708,8 +712,8 @@ func splitDshPublish(src []byte) (rest []byte, section []string, start int) {
 
 // checkDshPublish checks the DshPublishJob section (outside comments): it needs ci,
 // runs in the release-signing environment, publishes through exactly one harness-gate
-// publish command, and neither runs goreleaser nor reaches the releases API itself,
-// and no other job follows it.
+// publish command, uses no action outside dshAllowedActions, runs neither goreleaser,
+// gh nor a download or upload tool itself, and no other job follows it.
 func checkDshPublish(rel string, start int, section []string) (problems []string) {
 	add := func(n int, format string, args ...any) {
 		problems = append(problems, fmt.Sprintf("%s:%d: %s: ", rel, n, DshPublishJob)+fmt.Sprintf(format, args...))
@@ -738,6 +742,8 @@ func checkDshPublish(rel string, start int, section []string) (problems []string
 		}
 		if dshDirectPublish.MatchString(l) {
 			add(n, "publishes outside harness-gate publish: %q (M2-DOD-7)", t)
+		} else if m := dshUses.FindStringSubmatch(t); m != nil && !slices.ContainsFunc(dshAllowedActions, func(a string) bool { return strings.HasPrefix(m[1], a) }) {
+			add(n, "uses %q, which is not one of %q; it may publish outside harness-gate publish (M2-DOD-7)", m[1], dshAllowedActions)
 		}
 	}
 	if !env {
