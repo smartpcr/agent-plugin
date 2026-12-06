@@ -64,6 +64,14 @@ import (
 // @setup-lab-release-candidate scenarios download.
 const rcpReleaseTagEnv = "DSH_RELEASE_TAG"
 
+// rcpReleaseRepo is the repository whose releases rcpGHDownload reads, named
+// explicitly so the download does not depend on the checkout's git remotes.
+const rcpReleaseRepo = "smartpcr/agent-plugin"
+
+// rcpGHTimeout bounds one "gh release download" so a stalled network fails the
+// scenario with a message instead of hanging until go test's global timeout.
+const rcpGHTimeout = 5 * time.Minute
+
 // rcpLabTag classifies the release-candidate acceptance scenarios as lab setups: they
 // are selected only on a provided Windows host or WSL machine with DSH_RELEASE_TAG set.
 const rcpLabTag = "@setup-lab-release-candidate"
@@ -401,19 +409,27 @@ func rcpServeAndDownload(dir, tag, dest string, names ...string) error {
 	return nil
 }
 
-// rcpGHDownload downloads names of the published release tag with gh.
+// rcpGHDownload downloads names of the published release tag of rcpReleaseRepo
+// with gh, non-interactively and within rcpGHTimeout.
 func rcpGHDownload(tag, dest string, names ...string) error {
 	root, err := rcpRepoRoot()
 	if err != nil {
 		return err
 	}
-	args := []string{"release", "download", tag, "--dir", dest}
+	args := []string{"release", "download", tag, "--repo", rcpReleaseRepo, "--dir", dest}
 	for _, n := range names {
 		args = append(args, "--pattern", n)
 	}
-	cmd := exec.Command("gh", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), rcpGHTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
+	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("gh %q: timed out after %s: %s", args, rcpGHTimeout, out)
+	}
+	if err != nil {
 		return fmt.Errorf("gh %q: %v: %s", args, err, out)
 	}
 	return nil
