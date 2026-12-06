@@ -1,0 +1,75 @@
+# Stage 9.2 E2E (impl.md DH-S-46, signed release pipeline and operator
+# lifecycle; DH-E-ELECTRONBUILDER-2, guarded batch 46.7) on Azure Pipelines.
+# Mirrors .github/workflows/e2e-signed-release-and-known-limits.yml.
+#
+# Manual runs only (no trigger, no pr). The self-hosted pool dsh-clean-vm-win
+# holds fresh Windows VMs whose agent runs as a standard user, not elevated, with
+# no dsh installed (service:clean-vm). The variable group release-signing
+# declares DSH_SIGN_THUMBPRINT, the pinned thumbprint of the certificate dsh.exe
+# is signed with (service:signing-identity); GH_TOKEN is a read-only token that
+# can download the published releases. The scenario checks every dsh.exe with the
+# real Get-AuthenticodeSignature and requires the seeded home byte-identical
+# before and after. The job fails if an input is unset, if the scenario logs
+# "DH-E-ELECTRONBUILDER-2 skipped" or if its evidence line is missing. -count=1 bypasses the Go
+# test cache so every run installs, upgrades and uninstalls afresh.
+trigger: none
+pr: none
+
+parameters:
+  - name: upgradeFromTag
+    displayName: Older published dsh release tag (vX.Y.Z)
+    type: string
+  - name: releaseTag
+    displayName: Newer published dsh release tag (vX.Y.Z)
+    type: string
+
+variables:
+  - group: release-signing
+  - name: GOWORK
+    value: "off"
+  - name: SUITE
+    value: '^TestE2E_signed_release_and_known_limits_signed_release_pipeline_and_operator_lifecycle$'
+
+jobs:
+  - job: lifecycle
+    displayName: DH-E-ELECTRONBUILDER-2 (clean Windows VM, standard user)
+    timeoutInMinutes: 90
+    pool:
+      name: dsh-clean-vm-win
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      - pwsh: |
+          $missing = @('DSH_RELEASE_THUMBPRINT', 'DSH_UPGRADE_FROM_TAG', 'DSH_RELEASE_TAG', 'GH_TOKEN') | Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+          if ($missing) { Write-Output "##vso[task.logissue type=error]not set: $($missing -join ', ')"; exit 1 }
+        displayName: Inputs declared
+        env:
+          DSH_RELEASE_THUMBPRINT: $(DSH_SIGN_THUMBPRINT)
+          DSH_UPGRADE_FROM_TAG: ${{ parameters.upgradeFromTag }}
+          DSH_RELEASE_TAG: ${{ parameters.releaseTag }}
+          GH_TOKEN: $(GH_TOKEN)
+      - pwsh: |
+          $log = "$(Build.ArtifactStagingDirectory)/signed-release-lifecycle.txt"
+          "commit $(Build.SourceVersion); $env:DSH_UPGRADE_FROM_TAG -> $env:DSH_RELEASE_TAG" | Tee-Object $log
+          go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 80m -run "$env:SUITE" ./test/e2e/harness-DSH-M4/ 2>&1 | Tee-Object -Append $log
+          $code = $LASTEXITCODE
+          $text = Get-Content -Raw $log
+          if ($code -ne 0) { exit $code }
+          if ($text.Contains('--- SKIP') -or $text.Contains('DH-E-ELECTRONBUILDER-2 skipped')) { Write-Output 'a required scenario skipped'; exit 1 }
+          if (-not $text.Contains('evidence: DH-E-ELECTRONBUILDER-2 passed on the guarded venue')) {
+            Write-Output 'the venue scenario DH-E-ELECTRONBUILDER-2 did not run and pass'; exit 1
+          }
+        displayName: Signed binary lifecycle keeps the home (must run on the venue and pass)
+        env:
+          DSH_RELEASE_THUMBPRINT: $(DSH_SIGN_THUMBPRINT)
+          DSH_UPGRADE_FROM_TAG: ${{ parameters.upgradeFromTag }}
+          DSH_RELEASE_TAG: ${{ parameters.releaseTag }}
+          DSH_SCENARIO_ELECTRONBUILDER2_SEED: $(Build.SourcesDirectory)/src/harness/internal/session/store/sqlite/testdata/export.golden
+          GH_TOKEN: $(GH_TOKEN)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-signed-release-lifecycle
