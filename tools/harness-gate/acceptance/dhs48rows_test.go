@@ -3,6 +3,7 @@ package acceptance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -124,7 +125,8 @@ func TestSelectS48AndServices(t *testing.T) {
 }
 
 // The candidate preflight runs DSH_BIN, never a dsh found otherwise, and needs
-// the version of DSH_RELEASE_TAG; Identify records that version line.
+// the version of DSH_RELEASE_TAG; CheckIdentify records that version line from
+// the same check.
 func TestS48ReleaseCandidateProbe(t *testing.T) {
 	const bin = "/opt/dsh/dsh"
 	for _, tc := range []struct {
@@ -145,9 +147,12 @@ func TestS48ReleaseCandidateProbe(t *testing.T) {
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: Check = %v, want %q", tc.name, err, tc.want)
 		}
-		id := p.Identify(context.Background(), ServiceReleaseCandidate)
+		id, ierr := p.CheckIdentify(context.Background(), ServiceReleaseCandidate)
+		if fmt.Sprint(ierr) != fmt.Sprint(err) {
+			t.Errorf("%s: CheckIdentify err = %v, want Check's %v", tc.name, ierr, err)
+		}
 		if wantID := BinEnv + "=" + bin + ": dsh 0.9.0-rc.1 (abc1234, 2026-05-01)"; tc.want == "" && id != wantID || tc.want != "" && id != "" {
-			t.Errorf("%s: Identify = %q", tc.name, id)
+			t.Errorf("%s: CheckIdentify = %q", tc.name, id)
 		}
 	}
 }
@@ -190,11 +195,60 @@ func TestS48ReferenceRunnerProbe(t *testing.T) {
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: Check = %v, want %q", tc.name, err, tc.want)
 		}
-		if got := p.Identify(context.Background(), ServiceReferenceRunner); got != tc.wantID {
-			t.Errorf("%s: Identify = %q, want %q", tc.name, got, tc.wantID)
+		got, ierr := p.CheckIdentify(context.Background(), ServiceReferenceRunner)
+		if got != tc.wantID || fmt.Sprint(ierr) != fmt.Sprint(err) {
+			t.Errorf("%s: CheckIdentify = %q, %v; want %q, %v", tc.name, got, ierr, tc.wantID, err)
 		}
 	}
-	if got := (S48Probe{}).Identify(context.Background(), ServiceChromium); got != "" {
-		t.Errorf("Identify(chromium) = %q, want nothing", got)
+	base := S48Probe{S39Probe{Base: func(context.Context, Service) error { return nil }}}
+	if got, err := base.CheckIdentify(context.Background(), ServiceWindowsHost); got != "" || err != nil {
+		t.Errorf("CheckIdentify(windows-host) = %q, %v; want its check alone, passed, nothing to record", got, err)
+	}
+	base.Base = func(context.Context, Service) error { return errors.New("no host") }
+	if got, err := base.CheckIdentify(context.Background(), ServiceWindowsHost); got != "" || err == nil || err.Error() != "no host" {
+		t.Errorf("CheckIdentify(windows-host) = %q, %v; want its check's failure", got, err)
+	}
+}
+
+// A scored DH-S-48 run starts before built-through reaches DH-S-48 (Stage 10.5
+// raises it on these rows): a row indexed under DH-S-48 that requires DH-S-48 is
+// admitted, and named, only by PreflightAt for that executing stage. Every other
+// requirement is checked as before: an earlier unbuilt stage, a requirement of
+// DH-S-48 by a row of another stage, and any run of another stage.
+func TestPreflightAtAdmitsOnlyTheExecutingStage(t *testing.T) {
+	const index = "built-through: DH-S-47\nstages:\n  DH-S-48:\n" +
+		"    - id: DH-E-API-5\n      authored: DH-S-16\n      credential: none\n      evidence: no-model\n      requires: [DH-S-21, DH-S-26, DH-S-48]\n" +
+		"  DH-S-49:\n" +
+		"    - id: DH-E-LATER-1\n      authored: DH-S-16\n      credential: none\n      requires: [DH-S-48, DH-S-49]\n"
+	authored := []Scenario{
+		{ID: "DH-E-API-5", File: "s/a_scenario_test.go", Test: "TestAPI5"},
+		{ID: "DH-E-LATER-1", File: "s/l_scenario_test.go", Test: "TestLater"},
+	}
+	need := func(id string) map[string]string { return map[string]string{RequireEnv: id} }
+	x := mustParse(t, index)
+	ctx := context.Background()
+
+	plan, err := PreflightAt(ctx, need("DH-E-API-5"), x, authored, nil, S48Stage)
+	if err != nil || !slices.Equal(plan.Tests(), []string{"TestAPI5"}) ||
+		!slices.Equal(plan.Admitted, []string{"DH-E-API-5 requires DH-S-48, the stage this run accepts: admitted (built through DH-S-47)"}) {
+		t.Errorf("PreflightAt(DH-S-48) of API-5 = %v, admitted %q, %v; want it planned and its admission named", plan.Tests(), plan.Admitted, err)
+	}
+	for _, tc := range []struct {
+		name, id, executing, want string
+	}{
+		{"no executing stage", "DH-E-API-5", "", "DH-E-API-5 requires DH-S-48, not built (built through DH-S-47)"},
+		{"another stage's run", "DH-E-API-5", S39Stage, "DH-E-API-5 requires DH-S-48, not built"},
+		{"a row of another stage", "DH-E-LATER-1", S48Stage, "DH-E-LATER-1 requires DH-S-48, DH-S-49, not built"},
+		{"its own stage admitted, an earlier one not", "DH-E-LATER-1", "DH-S-49", "DH-E-LATER-1 requires DH-S-48, not built (built through DH-S-47)"},
+	} {
+		plan, err := PreflightAt(ctx, need(tc.id), x, authored, nil, tc.executing)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || len(plan.Scenarios) != 0 || len(plan.Admitted) != 0 {
+			t.Errorf("%s: PreflightAt = %v, admitted %q, %v; want refused naming %q", tc.name, plan.Tests(), plan.Admitted, err, tc.want)
+		}
+	}
+	early := mustParse(t, strings.Replace(index, "built-through: DH-S-47", "built-through: DH-S-11", 1))
+	if plan, err := PreflightAt(ctx, need("DH-E-API-5"), early, authored, nil, S48Stage); err == nil ||
+		!strings.Contains(err.Error(), "DH-E-API-5 requires DH-S-21, DH-S-26, not built (built through DH-S-11)") || len(plan.Scenarios) != 0 {
+		t.Errorf("PreflightAt(DH-S-48) built through DH-S-11 = %v, %v; want API-5 refused for DH-S-21 and DH-S-26 alone", plan.Tests(), err)
 	}
 }

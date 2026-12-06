@@ -73,9 +73,11 @@ type s32Deps struct {
 	stage  string
 	lookup acceptance.EnvLookup
 	probe  acceptance.ServiceProbe
-	// identify, when set, is what the record keeps of a service every ready row
-	// passed ("" for nothing): the DH-S-48 candidate and reference runner.
-	identify func(ctx context.Context, s acceptance.Service) string
+	// identify, when set, is the preflight of every service in place of probe:
+	// one check that also returns what the record keeps of the service ("" for
+	// nothing), so the identity recorded is the one that check passed on (the
+	// DH-S-48 candidate and reference runner).
+	identify func(ctx context.Context, s acceptance.Service) (string, error)
 	run      func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error
 }
 
@@ -92,7 +94,7 @@ var s39Host = s32Deps{stage: acceptance.S39Stage, lookup: os.LookupEnv, probe: a
 var s48Probe = acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(hostServiceProbe)}
 
 // s48Host is the DH-S-48 runner on this host (implementation-plan Stage 10.4).
-var s48Host = s32Deps{stage: acceptance.S48Stage, lookup: os.LookupEnv, probe: s48Probe.Check, identify: s48Probe.Identify, run: s32ScenariosFor(acceptance.S48Stage, signInProbe)}
+var s48Host = s32Deps{stage: acceptance.S48Stage, lookup: os.LookupEnv, probe: s48Probe.Check, identify: s48Probe.CheckIdentify, run: s32ScenariosFor(acceptance.S48Stage, signInProbe)}
 
 // stageName is the acceptance stage d runs.
 func (d s32Deps) stageName() string {
@@ -328,7 +330,17 @@ func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance
 			return nil
 		}},
 		{Name: "preflight", Title: "the services and credential of every selected row, before any scenario (lane " + lane + ", route " + string(route) + ")", Run: func(ctx context.Context, w io.Writer) error {
-			res, err := acceptance.PreflightRows(ctx, lane, route, rows, d.lookup, d.probe)
+			probe, identities := d.probe, map[acceptance.Service]string{}
+			if d.identify != nil {
+				probe = func(ctx context.Context, s acceptance.Service) error {
+					v, err := d.identify(ctx, s)
+					if err == nil && v != "" {
+						identities[s] = v
+					}
+					return err
+				}
+			}
+			res, err := acceptance.PreflightRows(ctx, lane, route, rows, d.lookup, probe)
 			if err != nil {
 				return err
 			}
@@ -346,18 +358,15 @@ func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance
 			if len(ready) == 0 {
 				return fmt.Errorf("no row passed its preflight; no scenario is started and %s stays open", stage)
 			}
-			if d.identify != nil {
-				var seen []acceptance.Service
-				for _, p := range res {
-					for _, s := range p.Row.Services(route) {
-						if !p.Ready() || slices.Contains(seen, s) {
-							continue
-						}
-						seen = append(seen, s)
-						if v := d.identify(ctx, s); v != "" {
-							fmt.Fprintf(w, "preflight: %s: %s\n", s, v)
-						}
+			var seen []acceptance.Service
+			for _, p := range res {
+				for _, s := range p.Row.Services(route) {
+					v, ok := identities[s]
+					if !p.Ready() || !ok || slices.Contains(seen, s) {
+						continue
 					}
+					seen = append(seen, s)
+					fmt.Fprintf(w, "preflight: %s: %s\n", s, v)
 				}
 			}
 			return nil
@@ -396,7 +405,10 @@ func s32Scenarios(base acceptance.SignInProbe) func(ctx context.Context, c *Conf
 	return s32ScenariosFor(s32Stage, base)
 }
 
-// s32ScenariosFor is s32Scenarios for the rows of stage.
+// s32ScenariosFor is s32Scenarios for the rows of stage. It runs only behind
+// stage's entry gate, so a row indexed under stage that requires stage itself is
+// admitted below built-through (acceptance.PreflightAt): the stage closes on the
+// rows this run records.
 func s32ScenariosFor(stage string, base acceptance.SignInProbe) func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
 	return func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
 		x, scenarios, err := c.acceptance()
@@ -404,12 +416,15 @@ func s32ScenariosFor(stage string, base acceptance.SignInProbe) func(ctx context
 			return err
 		}
 		env := map[string]string{acceptance.RequireEnv: strings.Join(ids, ",")}
-		plan, err := acceptance.PreflightWith(ctx, env, x.OnRoute(route), scenarios, s32SignIn(route, base))
+		plan, err := acceptance.PreflightAt(ctx, env, x.OnRoute(route), scenarios, s32SignIn(route, base), stage)
 		for _, s := range plan.SignIns {
 			fmt.Fprintf(w, "scenarios: %s\n", s)
 		}
 		if err != nil {
 			return fmt.Errorf("no scenario is started:\n%w", err)
+		}
+		for _, a := range plan.Admitted {
+			fmt.Fprintf(w, "scenarios: %s\n", a)
 		}
 		rc := *c
 		rc.RequiredLeg = routeLeg[route]

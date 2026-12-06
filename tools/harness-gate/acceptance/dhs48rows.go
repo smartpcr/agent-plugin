@@ -161,19 +161,24 @@ func (p S48Probe) referenceRunner(ctx context.Context) (string, error) {
 	return fmt.Sprintf("%s: cpu %q, governor %q", label, cpu, gov), nil
 }
 
-// Identify is what the record keeps of service s once its preflight passed: the
-// candidate's version line, or the reference runner's CPU model and governor; ""
-// for any other service or one whose preflight fails.
-func (p S48Probe) Identify(ctx context.Context, s Service) string {
-	v, err := p.describe(ctx, s)
-	if err != nil {
-		return ""
+// CheckIdentify is Check of service s that also returns what the record keeps of
+// it, from that same check: the candidate's version line, or the reference
+// runner's CPU model and governor; "" for any other service. The identity is
+// never read by a second probe, so it cannot go missing after the check passed.
+func (p S48Probe) CheckIdentify(ctx context.Context, s Service) (string, error) {
+	switch s {
+	case ServiceReleaseCandidate, ServiceReferenceRunner:
+		v, err := p.describe(ctx, s)
+		if err == nil && strings.TrimSpace(v) == "" {
+			err = fmt.Errorf("%s passed but named nothing to record", s)
+		}
+		return v, err
 	}
-	return v
+	return "", p.Check(ctx, s)
 }
 
 // describe checks the release candidate or the reference runner within
-// s39ProbeTimeout and returns what Identify records of it.
+// s39ProbeTimeout and returns what CheckIdentify records of it.
 func (p S48Probe) describe(ctx context.Context, s Service) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, s39ProbeTimeout)
 	defer cancel()

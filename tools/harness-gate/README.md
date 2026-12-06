@@ -227,7 +227,11 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   UICONV-7 (win lane only), `reference-runner` (`DSH_REFERENCE_RUNNER` labels the
   machine; its CPU model and governor, the active power scheme on Windows, are
   read); the record keeps the candidate's version line and the runner's CPU and
-  governor.
+  governor, from the check that passed (`S48Probe.CheckIdentify`). Behind the
+  entry gate, the `scenarios` gate admits a row indexed under the run's own stage
+  that requires that stage (DH-E-API-5 requires DH-S-48, which built-through
+  reaches only once the stage closes) and names the admission in the record
+  (`acceptance.PreflightAt`); every other requirement is checked as before.
 - `scenarios` (M1-D-TOOL-6 (a)) runs one stage's scenarios on the development
   host, where the user is signed in, as one evidence record in the format of
   `--evidence` (12.3.5; a tree that is not clean is refused, exit 2): gate
