@@ -10,7 +10,9 @@
 //	go -C tools/harness-trace run . merge       merge fragments into ledger.jsonl
 //	go -C tools/harness-trace run . verify      check coverage and links (exit 1 on failure)
 //	go -C tools/harness-trace run . render      write traceability.md and the matrices
-//	go -C tools/harness-trace run . limits      list the DH-S-47 publication set and write docs/harness/limits pages
+//	go -C tools/harness-trace run . limits      print the S47 publication set and write the generated docs/harness/limits pages
+//	                                            (exit 1 on a problem); -groups 47.9,...,D-7 limits the pages written;
+//	                                            -evidence <record> [-steps 47.1,...] adds the exit-table closure check
 //
 // The module is not part of the root go.work, so run it with GOWORK=off.
 //
@@ -53,7 +55,9 @@ func main() {
 	repo := fs.String("repo", "../..", "root of this repository")
 	upstream := fs.String("upstream", "", "deepseek-harness checkout (default: <repo>/../deepseek-harness)")
 	partial := fs.Bool("partial", false, "verify: report coverage but do not fail on units without a disposition")
-	groups := fs.String("groups", "", "limits: comma-separated groups whose pages are written (47.1..47.15, D-7; default all)")
+	groups := fs.String("groups", "", "limits: comma-separated groups whose generated pages are written (47.9..47.15, D-7; default all)")
+	evidence := fs.String("evidence", "", "limits: evidence record whose exit table the closure check reads")
+	steps := fs.String("steps", "", "limits: comma-separated steps the closure check covers (default: every step)")
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: harness-trace <inventory|assign|handoff|merge|verify|render|limits> [flags]")
 		os.Exit(2)
@@ -92,7 +96,11 @@ func main() {
 	case "render":
 		must(runRender(c))
 	case "limits":
-		must(runLimits(c, *groups))
+		ok, err := runLimits(c, *groups, *evidence, *steps)
+		must(err)
+		if !ok {
+			os.Exit(1)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		os.Exit(2)

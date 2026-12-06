@@ -566,6 +566,23 @@ func TestPersistentFailedResetIsNotReused(t *testing.T) {
 	}
 }
 
+// Scenario: A persistent shell needs an owner (known limit
+// shell.tool-bash-persistent.1, docs/harness/limits/execution.md). Given a call
+// with no owning agent session, When it runs a command, Then the tool reports
+// unavailable, saying a shell command needs a session, and opens no shell.
+func TestPersistentWithoutASessionIsUnavailable(t *testing.T) {
+	sh := persistentShell(t)
+	p, terms := newPersistent(t, sh)
+	var none htools.Run
+	res, err := p.Run(context.Background(), shelltools.PersistentIn{Command: sh.echo("x")}, none)
+	if !herr.Has(err, sandbox.CodeUnavailable) || !strings.Contains(err.Error(), "a shell command needs a session") {
+		t.Fatalf("a call without a session = %+v, %v; want %s: a shell command needs a session", res, err, sandbox.CodeUnavailable)
+	}
+	if n := len(terms.List(terminal.Owner(none.Agent.String()))); n != 0 {
+		t.Fatalf("%d shells opened for a call without a session, want 0", n)
+	}
+}
+
 // Scenario: The call's token is masked (DH-ADR-TOOLS-6). Given the persistent
 // tool hosting script calls in the real pipeline, When its command prints
 // DSH_TOOL_TOKEN, Then neither the result nor the logged tool/result carries
