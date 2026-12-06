@@ -310,15 +310,22 @@ func loadLimits(c config) ([]limitRow, error) {
 
 // runLimits prints the set and writes the pages of the named groups (all when empty).
 func runLimits(c config, groups string) error {
-	set, err := loadLimits(c)
-	if err != nil {
-		return err
+	known := map[string]bool{}
+	for _, g := range limitGroups {
+		known[g.Num] = true
 	}
 	want := map[string]bool{}
 	for _, g := range strings.Split(groups, ",") {
 		if g = strings.TrimSpace(g); g != "" {
+			if !known[g] {
+				return fmt.Errorf("unknown group %q (want 47.1..47.15 or D-7)", g)
+			}
 			want[g] = true
 		}
+	}
+	set, err := loadLimits(c)
+	if err != nil {
+		return err
 	}
 	dir := filepath.Join(c.docs, "limits")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

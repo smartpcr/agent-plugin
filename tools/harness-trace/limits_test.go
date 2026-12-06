@@ -169,6 +169,20 @@ func TestLimitsRefuseABrokenSet(t *testing.T) {
 	}
 }
 
+// An unknown -groups entry fails before any page is written, so a typo cannot pass as success.
+func TestRunLimitsRefusesAnUnknownGroup(t *testing.T) {
+	docs := t.TempDir()
+	c := config{docs: docs, trace: filepath.Join(docs, "trace")}
+	for _, groups := range []string{"47.16", "47,14", "47.9, D7"} {
+		if err := runLimits(c, groups); err == nil || !strings.Contains(err.Error(), "unknown group") {
+			t.Errorf("-groups %q: want an unknown group error, got %v", groups, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(docs, "limits")); !os.IsNotExist(err) {
+		t.Errorf("limits directory was created for an unknown group: %v", err)
+	}
+}
+
 // Rows of a P2 feature are marked planned on their page, the feature is P2 in the row's
 // area specification, and its package is in fact absent from the product. Once the
 // package lands, or the specification raises the deliverable, this fails and the mark
