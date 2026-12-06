@@ -267,6 +267,18 @@ Copilot CLI 1.0.115 has no non-interactive status command; `none` runs no check.
 - `ready`, `close` and `records` are the stage-closure gate; see
   [Stage closure](#stage-closure).
 - `entry` is the story entry check; see [Story entry](#story-entry-harness-gate-entry).
+- `rc-preflight --lane wsl|win --version V --archive A --checksums C [--dir D]` is
+  the DH-S-48 pre-test bootstrap on one machine (harness:DSH-M4 Stage 10.1). It
+  runs the lane's preflights (`acceptance.S48Preflights`: `linux-wsl` or
+  `windows-host`, `chromium` by `DSH_BROWSER`, `firefox` by `DSH_FIREFOX`, and on
+  win the clean Windows VM of `DSH_CLEAN_VM_WIN`, which must have no go and no
+  `ZONEINFO`); the Safari and macOS rows print `not run (macos-return-stage)`
+  and are never probed. It then installs the candidate of the 46.4 release: A
+  and C are this platform's archive and `dsh_checksums.txt` from
+  `gh release download "$DSH_RELEASE_TAG"`; dsh is extracted only when A's
+  SHA-256 matches C, and the installed `dsh --version` must print V. Each row
+  prints `pass` or `fail (preflight: <service>)`; exit 0 all passed, 1 one
+  failed, 2 a usage error.
 - `policy-text` runs the `policy-text` gate alone: exit 0 the tree may merge, 1 a
   text is refused, 2 a usage error or an unreadable tree; see
   [Sandbox policy text](#sandbox-policy-text-m2-c-6).
