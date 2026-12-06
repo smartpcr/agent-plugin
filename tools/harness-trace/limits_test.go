@@ -165,6 +165,52 @@ func TestLimitsRefuseABrokenSet(t *testing.T) {
 	}
 }
 
+// Rows of a P2 provider are marked planned on their page, and the provider is in fact
+// absent from the product; once its package lands this fails and the mark must go.
+func TestPlannedProvidersAreNotShipped(t *testing.T) {
+	c := repoConfig(t)
+	set := committedLimits(t)
+	for _, p := range limitPlanned {
+		if _, err := os.Stat(filepath.Join(c.repo, filepath.FromSlash(p.Dir))); err == nil {
+			t.Errorf("%s ships; drop its planned mark for %s", p.Dir, p.Unit)
+		}
+		hit := false
+		for _, r := range set {
+			if q, ok := planned(r.ID); ok && q == p {
+				hit = true
+			}
+		}
+		if !hit {
+			t.Errorf("planned mark %s matches no row of the set", p.Unit)
+		}
+	}
+	var team limitGroup
+	for _, g := range limitGroups {
+		if g.Num == "47.9" {
+			team = g
+		}
+	}
+	page := renderLimitPage(team, set)
+	for _, r := range set {
+		if r.Group.Num != "47.9" {
+			continue
+		}
+		line := ""
+		for _, l := range strings.Split(page, "\n") {
+			if strings.Contains(l, `<a id="`+r.ID+`">`) {
+				line = l
+			}
+		}
+		_, isPlanned := planned(r.ID)
+		if got := strings.Contains(line, "Planned (P2), not in this release"); got != isPlanned {
+			t.Errorf("%s: planned mark on page = %v, want %v", r.ID, got, isPlanned)
+		}
+	}
+	if _, ok := planned("UP-DEBT-limit.packages.subagent.subagent.30"); ok {
+		t.Error("an exact planned id must not match a longer id")
+	}
+}
+
 // Every committed page is the page the builder renders; the Stage 9.4 pages must exist.
 func TestLimitPagesMatchTheSet(t *testing.T) {
 	c := repoConfig(t)

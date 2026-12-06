@@ -58,6 +58,31 @@ var d7Seen = map[string]string{
 	d7Units[1]: "The turn ends with the generic provider error `llm/server`, whose message carries the code, for example `unknown vendor error \"40001\"`.",
 }
 
+// plannedProvider marks rows that describe a provider the specification places at P2 and
+// this release does not ship, so a page never presents its limit as observed behaviour.
+// Unit is an id prefix when it ends in "." and an exact id otherwise. Dir is the package
+// that will hold the provider: TestPlannedProvidersAreNotShipped fails once it exists, so
+// the mark is removed when the provider lands.
+type plannedProvider struct{ Unit, Dir, Design string }
+
+var limitPlanned = []plannedProvider{
+	{"UP-DEBT-limit.packages.subagent.subagent-acp.", "src/harness/internal/delegate/subagent/acp", "dh-d-subagent-7"},
+	{"UP-DEBT-limit.packages.subagent.subagent-dsh-sdk.", "src/harness/internal/delegate/subagent/sdkchild", "dh-d-subagent-7"},
+	{"UP-DEBT-limit.packages.subagent.subagent-claude-code.", "src/harness/internal/delegate/subagent/claudecode", "dh-d-subagent-8"},
+	{"UP-DEBT-limit.packages.subagent.subagent-codex.", "src/harness/internal/delegate/subagent/codex", "dh-d-subagent-8"},
+	{"UP-DEBT-limit.packages.subagent.subagent.3", "src/harness/internal/delegate/subagent/external", "dh-d-subagent-7"},
+}
+
+// planned returns the P2 provider a row describes, if any.
+func planned(id string) (plannedProvider, bool) {
+	for _, p := range limitPlanned {
+		if p.Unit == id || (strings.HasSuffix(p.Unit, ".") && strings.HasPrefix(id, p.Unit)) {
+			return p, true
+		}
+	}
+	return plannedProvider{}, false
+}
+
 // limitPlatforms maps the "Platform or third party" column of the register's section 6
 // to the platform a row is verified on (M4-C-21). Third parties are "any": the limit
 // holds on every platform. An unknown label fails the build so that a new register row
@@ -219,10 +244,14 @@ var classNames = map[string]string{"platform-limit": "platform limit", "scope-bo
 func renderLimitPage(g limitGroup, set []limitRow) string {
 	var rows []limitRow
 	count := map[string]int{}
+	nPlanned := 0
 	for _, r := range set {
 		if r.Group.Num == g.Num {
 			rows = append(rows, r)
 			count[r.Class]++
+			if _, ok := planned(r.ID); ok {
+				nPlanned++
+			}
 		}
 	}
 	var b strings.Builder
@@ -235,6 +264,9 @@ func renderLimitPage(g limitGroup, set []limitRow) string {
 		fmt.Fprintf(&b, "These %d rows are the known limits of `dsh` in this area (%s). Platform limits: %d. Scope boundaries: %d. A platform limit is a fact of the named platform or third party; a scope boundary is a choice the specification states.\n\n",
 			len(rows), limitsStage, count["platform-limit"], count["scope-boundary"])
 	}
+	if nPlanned > 0 {
+		fmt.Fprintf(&b, "%d of these rows describe a provider the specification places at P2. Such a provider is not in this release: the row is marked **Planned (P2), not in this release** and states the limit the provider will have when it ships, not behaviour of the shipped product.\n\n", nPlanned)
+	}
 	b.WriteString("| Unit | Class | Platform | The limit | Record |\n|---|---|---|---|---|\n")
 	for _, r := range rows {
 		spec := strings.SplitN(r.Spec, "#", 2)[0]
@@ -243,7 +275,11 @@ func renderLimitPage(g limitGroup, set []limitRow) string {
 		if seen := d7Seen[r.ID]; seen != "" && g.Num == d7Group {
 			text += " " + seen
 		}
-		fmt.Fprintf(&b, "| <a id=\"%s\"></a>`%s` | %s | %s | %s | [%s](../%s) |\n", r.ID, r.ID, classNames[r.Class], r.Platform, cell(text), name, spec)
+		text = cell(text)
+		if p, ok := planned(r.ID); ok {
+			text = fmt.Sprintf("**Planned (P2), not in this release** ([%s](../areas/subagent-team.md#%s)). %s", strings.ToUpper(p.Design), p.Design, text)
+		}
+		fmt.Fprintf(&b, "| <a id=\"%s\"></a>`%s` | %s | %s | %s | [%s](../%s) |\n", r.ID, r.ID, classNames[r.Class], r.Platform, text, name, spec)
 	}
 	return b.String()
 }

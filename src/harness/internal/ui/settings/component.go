@@ -88,7 +88,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return len(svc.Grants().List(ref))
 		},
 		Exposed: exposed(ctx),
-		Skills: func() (skill.Registry, bool) { return skill.Key.Lookup(ctx) },
+		Skills:  func() (skill.Registry, bool) { return skill.Key.Lookup(ctx) },
 		Folder: func(_ context.Context, id session.ID) (string, error) {
 			dirs, ok := workdir.Key.Lookup(ctx)
 			if !ok {
