@@ -520,16 +520,18 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 }
 
 // batchPreflight checks what the batch needs of the account and the host before
-// any scenario starts: a non-elevated token (whoami /groups) and the user's
-// directories whose access-control lists the scenarios gate lists. A failure reads
-// "fail (preflight: windows-host)", never a skip (TEC-5 rule 3).
+// any scenario starts: a non-elevated token and a standard user (whoami
+// /groups), a clean machine (no dsh on PATH or installed: "fail (preflight:
+// clean-vm)") and the user's directories whose access-control lists the
+// scenarios gate lists. A failure reads "fail (preflight: windows-host)",
+// never a skip (TEC-5 rule 3).
 func (g *guardedRun) batchPreflight(ctx context.Context, lookup func(string) (string, bool), w io.Writer) []error {
 	b := g.batch
 	if b == nil {
 		return nil
 	}
 	var errs []error
-	if b.NonElevated {
+	if b.NonElevated || b.StandardUser {
 		whoami := g.whoami
 		if whoami == nil {
 			whoami = execWhoami
@@ -538,11 +540,25 @@ func (g *guardedRun) batchPreflight(ctx context.Context, lookup func(string) (st
 		case err != nil:
 			errs = append(errs, fmt.Errorf("batch %s: %s: whoami /groups: %v", b.Step, closure.PreflightFailure("windows-host"), err))
 		default:
-			if sid, elevated := guarded.Elevated(out); elevated {
+			if sid, elevated := guarded.Elevated(out); b.NonElevated && elevated {
 				errs = append(errs, fmt.Errorf("batch %s: %s: whoami /groups names %s, an elevated token; run it from a non-elevated shell of the scratch account", b.Step, closure.PreflightFailure("windows-host"), sid))
-			} else {
+			} else if b.NonElevated {
 				fmt.Fprintf(w, "inputs: batch %s: whoami /groups names no elevated label: the token is not elevated\n", b.Step)
 			}
+			if b.StandardUser && guarded.Administrator(out) {
+				errs = append(errs, fmt.Errorf("batch %s: %s: whoami /groups lists BUILTIN\\Administrators; run it as a standard user", b.Step, closure.PreflightFailure("windows-host")))
+			} else if b.StandardUser {
+				fmt.Fprintf(w, "inputs: batch %s: whoami /groups lists no BUILTIN\\Administrators: a standard user\n", b.Step)
+			}
+		}
+	}
+	if b.CleanMachine {
+		path, _ := lookup("PATH")
+		local, _ := lookup("LOCALAPPDATA")
+		if err := guarded.CleanMachine(path, local, pathExists); err != nil {
+			errs = append(errs, fmt.Errorf("batch %s: %s: %v (restore the VM snapshot)", b.Step, closure.PreflightFailure("clean-vm"), err))
+		} else {
+			fmt.Fprintf(w, "inputs: batch %s: no dsh on PATH and no %s: a clean machine\n", b.Step, guarded.InstallDir(local))
 		}
 	}
 	if b.ACLInput != "" {
@@ -640,6 +656,12 @@ func (g *guardedRun) compareRemote(ctx context.Context, w io.Writer, before map[
 	}
 	fmt.Fprintf(w, "remote: the scratch account's home after the run equals the listing before\n")
 	return nil
+}
+
+// pathExists reports whether a file or directory exists at p.
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 // execWhoami is "whoami /groups".

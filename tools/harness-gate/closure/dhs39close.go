@@ -265,11 +265,12 @@ func s39CommitInHistory(root, commit string) error {
 	return nil
 }
 
-// s39WheelCommits are the distinct commits of the step-39.20 rows (DH-E-PYSDK-1..3 on
+// S39WheelCommits are the distinct commits of the step-39.20 rows (DH-E-PYSDK-1..3 on
 // each lane) of rec's ClosureRecord: the commits whose acceptance wheel those runs
 // proved. Freshness is measured from them, not from the status line, so only a rerun
-// recorded at a later commit clears a reopened 39.20 (M4-C-12).
-func s39WheelCommits(rec *Record) []string {
+// recorded at a later commit clears a reopened 39.20 (M4-C-12). The release step reads
+// them too (publish.ReadProvenance).
+func S39WheelCommits(rec *Record) []string {
 	var out []string
 	if t := rec.Extra[S39ClosureHeading]; t != nil {
 		for _, r := range t.Rows {
@@ -291,7 +292,7 @@ func s39Reopened(root, closedAt string, rec *Record) ([]string, error) {
 	if closedAt == "" {
 		return []string{S39WheelStep + " reopened: the " + acceptance.S39Stage + " status line cites no closure commit to compare later changes with (M4-C-12)"}, nil
 	}
-	commits := s39WheelCommits(rec)
+	commits := S39WheelCommits(rec)
 	if len(commits) == 0 || slices.ContainsFunc(commits, func(c string) bool { return !shaPattern.MatchString(c) }) {
 		return []string{fmt.Sprintf("%s reopened: its ClosureRecord rows cite no run commit (%q) to measure later changes from (M4-C-12)", S39WheelStep, commits)}, nil
 	}

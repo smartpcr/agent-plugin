@@ -604,6 +604,44 @@ func TestGuardedBatch279PreflightAndACL(t *testing.T) {
 	}
 }
 
+// Batch 46.7 starts no scenario for an administrator, an elevated token, or a
+// machine with dsh on PATH or installed (fail (preflight: windows-host |
+// clean-vm)); a standard user on a clean machine passes.
+func TestGuardedBatch467StandardUserCleanMachine(t *testing.T) {
+	b := guarded.Batches["46.7"]
+	user := "BUILTIN\\Users Alias S-1-5-32-545\r\nMandatory Label\\Medium Mandatory Level Label S-1-16-8192\r\n"
+	clean, local := t.TempDir(), t.TempDir()
+	dirty := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirty, "dsh.exe"), nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, groups, path string
+		want               []string
+	}{
+		{"standard user, clean", user, clean, nil},
+		{"filtered administrator", user + "BUILTIN\\Administrators Alias S-1-5-32-544 Group used for deny only\r\n", clean, []string{"fail (preflight: windows-host)", "standard user"}},
+		{"elevated", user + "Mandatory Label\\High Mandatory Level Label S-1-16-12288\r\n", clean, []string{"fail (preflight: windows-host)", "elevated token"}},
+		{"dsh on PATH", user, clean + string(os.PathListSeparator) + dirty, []string{"fail (preflight: clean-vm)", filepath.Join(dirty, "dsh.exe")}},
+	} {
+		g := &guardedRun{batch: &b, whoami: func(context.Context) (string, error) { return tc.groups, nil }}
+		env := map[string]string{"PATH": tc.path, "LOCALAPPDATA": local}
+		var w bytes.Buffer
+		err := errors.Join(g.batchPreflight(context.Background(), func(n string) (string, bool) { v, ok := env[n]; return v, ok }, &w)...)
+		if tc.want == nil {
+			if err != nil || !strings.Contains(w.String(), "a standard user") || !strings.Contains(w.String(), "a clean machine") {
+				t.Errorf("%s: %v\n%s", tc.name, err, w.String())
+			}
+			continue
+		}
+		for _, want := range tc.want {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %v; want %q", tc.name, err, want)
+			}
+		}
+	}
+}
+
 // Batch 35.7 starts no scenario when the OS keychain does not store, return and
 // delete a probe item (fail (preflight: os-keychain)), and its record fails the
 // secret scan when a known key value is written into it (M4-C-4, SP-11).

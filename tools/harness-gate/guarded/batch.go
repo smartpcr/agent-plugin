@@ -44,6 +44,14 @@ type Batch struct {
 	// NonElevated is set when the batch runs only from a non-elevated account; the
 	// inputs gate refuses an elevated token (whoami /groups).
 	NonElevated bool
+	// StandardUser is set when the batch runs only as a standard user: the
+	// inputs gate refuses an account in BUILTIN\Administrators, even a filtered
+	// (deny-only) membership (whoami /groups).
+	StandardUser bool
+	// CleanMachine is set when the batch installs dsh itself: the inputs gate
+	// refuses a machine with dsh on PATH or in the install folder already
+	// ("fail (preflight: clean-vm)").
+	CleanMachine bool
 	// ACLInput names the run-time input listing, by the OS path-list separator,
 	// the user's directories whose access-control lists are listed before and
 	// after the scenarios; the batch fails when a listing differs (cleanup left an
@@ -170,6 +178,63 @@ var Batches = map[string]Batch{
 		Keychain:    true,
 		SecretScan:  true,
 	},
+	// Stage 9.2: the signed release's lifecycle on a clean Windows VM as a
+	// standard user: both releases' archives verified against dsh_checksums.txt
+	// and the pinned Authenticode identity, installed, upgraded and uninstalled
+	// as the operator guide says, the harness home listed before and after
+	// (DH-E-ELECTRONBUILDER-2, e2e-scenarios.md batch 46.7).
+	"46.7": {
+		Step: "46.7", Story: M4Story, Stage: "DH-S-46",
+		IDs:          []string{"DH-E-ELECTRONBUILDER-2"},
+		Lanes:        []Lane{Windows},
+		Environment:  "clean Windows VM, standard user, published signed releases",
+		NonElevated:  true,
+		StandardUser: true,
+		CleanMachine: true,
+	},
+}
+
+// InstallDir is the per-user folder the operator guide's install puts dsh.exe
+// in on Windows, under %LOCALAPPDATA% (DH-E-ELECTRONBUILDER-2).
+func InstallDir(localAppData string) string {
+	return filepath.Join(localAppData, "Programs", "dsh")
+}
+
+// CleanMachine fails naming each dsh already on the PATH list path, or an
+// existing InstallDir; an unset LOCALAPPDATA fails too.
+func CleanMachine(path, localAppData string, exists func(string) bool) error {
+	var found []string
+	for _, dir := range filepath.SplitList(path) {
+		for _, name := range []string{"dsh.exe", "dsh"} {
+			if p := filepath.Join(dir, name); dir != "" && exists(p) {
+				found = append(found, p)
+			}
+		}
+	}
+	switch {
+	case localAppData == "":
+		found = append(found, "LOCALAPPDATA is unset")
+	case exists(InstallDir(localAppData)):
+		found = append(found, InstallDir(localAppData)+" exists")
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("not a clean machine: %s", strings.Join(found, "; "))
+	}
+	return nil
+}
+
+// administratorsSID is BUILTIN\Administrators.
+const administratorsSID = "S-1-5-32-544"
+
+// Administrator reports whether "whoami /groups" output lists BUILTIN\Administrators,
+// enabled or deny-only: a standard user's token does not.
+func Administrator(whoamiGroups string) bool {
+	for _, l := range strings.Split(whoamiGroups, "\n") {
+		if slices.Contains(strings.Fields(l), administratorsSID) {
+			return true
+		}
+	}
+	return false
 }
 
 // Known lists the batch steps, sorted, for usage text.

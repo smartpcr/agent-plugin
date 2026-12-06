@@ -180,6 +180,21 @@ func m2dReadLF(root, rel string) ([]byte, error) {
 	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")), err
 }
 
+// m2dReleaseM2Part is a release file as the M2 check holds it: release.yml without
+// its last job, dsh-publish, and the comment block above it, which DH-S-46 adds to
+// publish dsh through harness-gate publish (the M2 check narrowed by the operator).
+func m2dReleaseM2Part(rel string, b []byte) []byte {
+	lines := strings.Split(string(b), "\n")
+	i := slices.Index(lines, "  dsh-publish:")
+	if rel != ".github/workflows/release.yml" || i < 0 {
+		return b
+	}
+	for i > 0 && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "#") {
+		i--
+	}
+	return []byte(strings.TrimRight(strings.Join(lines[:i], "\n"), "\n") + "\n")
+}
+
 func m2dBlobID(content []byte) string {
 	h := sha1.New()
 	fmt.Fprintf(h, "blob %d\x00", len(content))
@@ -476,7 +491,7 @@ func (s *m2dState) filesEqualCopies() error {
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(cur, c.content) {
+		if cur = m2dReleaseM2Part(rel, cur); !bytes.Equal(cur, c.content) {
 			return fmt.Errorf("%s differs from its copy at the base commit %s", rel, s.base)
 		}
 		cmd := exec.Command("git", "-C", s.root, "rev-parse", "--verify", "--quiet", s.base+":"+rel)
@@ -501,7 +516,7 @@ func (s *m2dState) noDshJob() error {
 		if err != nil {
 			return err
 		}
-		for i, l := range strings.Split(string(cur), "\n") {
+		for i, l := range strings.Split(string(m2dReleaseM2Part(rel, cur)), "\n") {
 			if m2dDshPattern.MatchString(l) {
 				return fmt.Errorf("%s:%d names dsh: %q", rel, i+1, strings.TrimSpace(l))
 			}
@@ -598,8 +613,8 @@ func (s *m2dState) releaseRefusesDshJob() error {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
-		if rel == s.releaseFiles[0] {
-			b = append(b, "\n  dsh:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go -C src/harness build ./cmd/dsh\n"...)
+		if rel == s.releaseFiles[0] { // in the M2 part, above the dsh-publish job
+			b = bytes.Replace(b, []byte("jobs:\n"), []byte("jobs:\n  dsh:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go -C src/harness build ./cmd/dsh\n\n"), 1)
 		}
 		if err := os.WriteFile(dst, b, 0o644); err != nil {
 			return err

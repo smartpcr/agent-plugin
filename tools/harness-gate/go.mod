@@ -14,7 +14,8 @@ require (
 	// The Actions-schema half of TestWorkflowsLint (harness:DSH-M2-GAPS G10/K21:
 	// schema, expressions, needs, triggers and the runner labels of
 	// .github/actionlint.yaml): v1.7.12, the newest release, verified to build and run
-	// on the go1.27.4 floor; MIT. Test code only, plus the actionlint tool line below.
+	// on the go1.27.4 floor; MIT. Test code, the actionlint tool line below, and the
+	// release check's parse of the dsh-publish job (release.go, M2-DOD-7).
 	github.com/rhysd/actionlint v1.7.12
 	// The ledger lock of candidate/ (flock, LockFileEx) that serializes concurrent
 	// acceptance runners; already in the build list through x/tools; BSD-3-Clause,

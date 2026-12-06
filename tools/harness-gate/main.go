@@ -85,6 +85,15 @@
 //	                       files equal testdata/release_base.golden, no dsh
 //	                       release job, every default egress set empty
 //	                       (release.go)
+//	publish --version v --commit sha --out dir [--dist dir] [--repo r]
+//	                       the release job's only dsh publishing step (DH-S-46
+//	                       46.4/46.6, M4-C-12): admission (clean checkout of the
+//	                       release commit, tag, DH-S-39 provenance), GoReleaser
+//	                       build, Windows signing, wheels, govulncheck, the GitHub
+//	                       Release and the DH-S-46 wheel record (publishcmd.go)
+//	retire-draft --version v --draft tag [--repo r]
+//	                       deletes the acceptance-wheel draft once the committed
+//	                       DH-S-46 record ticks 46.4 (publishcmd.go)
 //	entry [--story s] [--stage DH-S-22]
 //	                       the first step of every guarded and acceptance run
 //	                       (M2-DEC-1, risk M2-R-04): the prior story's records all
@@ -180,6 +189,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runMilestone(args[1:], stdout, stderr)
 		case "release":
 			return runRelease(args[1:], stdout, stderr)
+		case "publish":
+			return runPublish(ctx, args[1:], stdout, stderr)
+		case "retire-draft":
+			return runRetireDraft(ctx, args[1:], stdout, stderr)
 		case "entry":
 			return runEntry(args[1:], stdout, stderr)
 		case "guarded":

@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/rhysd/actionlint"
 )
 
 // The release check (implementation-plan Stage 9.2; M2-DOD-7, NG-7; tech-spec sec. 4.6:
@@ -25,9 +27,13 @@ import (
 //     base commit, whose git blob ID the golden records, the check recomputes and,
 //     in a git checkout, compares with `git rev-parse <base>:<path>` (skipped, with
 //     the reason, only outside a checkout or in a shallow clone lacking the base);
-//   - no release file names dsh or src/harness, and no other workflow runs on a tag
-//     push or a release event (its on: key read in string, sequence or mapping form by
-//     tagTriggers) or runs goreleaser, so no dsh release job exists;
+//     release.yml's last job, DshPublishJob with its comment block, is left out of
+//     that comparison and of the dsh check below (DH-S-46): it must need ci, run in
+//     the release-signing environment and publish only through one `go -C
+//     tools/harness-gate run . publish` command (checkDshPublish);
+//   - no release file names dsh or src/harness outside that job, and no other workflow
+//     runs on a tag push or a release event (its on: key read in string, sequence or
+//     mapping form by tagTriggers) or runs goreleaser;
 //   - every default profile's egress set in EgressGoldenPath (computed from the shipped
 //     bundles by profile.Egress and held to it by TestDefaultProfilesSendNothing) is
 //     empty, the headless and sdk profiles included.
@@ -195,6 +201,14 @@ func checkRelease(root string) (base string, profiles int, anchor string, proble
 		if err != nil {
 			add("release file %s: %v", rel, err)
 			continue
+		}
+		if rel == ReleaseFiles[0] {
+			var dsh []string
+			var start int
+			full := cur
+			if cur, dsh, start = splitDshPublish(cur); dsh != nil {
+				problems = append(problems, checkDshPublish(rel, full, start, dsh)...)
+			}
 		}
 		if c, ok := byPath[rel]; !ok {
 			add("%s has no copy of %s", ReleaseBasePath, rel)
@@ -668,6 +682,126 @@ func (p *yamlFlowParser) quoted() (string, error) {
 	return "", p.fail("a closing quote")
 }
 
+// DshPublishJob is the one release.yml job that may publish dsh (DH-S-46 steps 46.4,
+// 46.6): the last job, with the comment block above it.
+const DshPublishJob = "dsh-publish"
+
+var (
+	dshPublishCommand = regexp.MustCompile(`\bgo -C tools/harness-gate run \. publish\b`)
+	dshDirectPublish  = regexp.MustCompile(`(?i)goreleaser|\bgh\s+[a-z]|action-gh-release|upload-release-asset|/releases\b|\b(curl|wget|twine|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b`)
+	// dshAllowedActions are the only actions the DshPublishJob may use: none of them
+	// can publish a release asset.
+	dshAllowedActions = []string{"actions/checkout@", "actions/setup-go@", "actions/upload-artifact@"}
+	// dshShells are the only shells its scripts may run in: a custom shell is a
+	// command template that could publish.
+	dshShells      = []string{"bash", "pwsh"}
+	workflowJobKey = regexp.MustCompile(`^  [A-Za-z0-9_-]+:`)
+	needsCIPattern = regexp.MustCompile(`(^|[\s\[,])ci($|[\s\],])`)
+)
+
+// splitDshPublish splits release.yml at the DshPublishJob section: the comment lines
+// directly above "  dsh-publish:" to the end of the file. It returns the rest, with
+// trailing blank lines cut to the one newline the M2 copy ends with, the section's
+// lines and the line number it starts on; with no such job, src and nil.
+func splitDshPublish(src []byte) (rest []byte, section []string, start int) {
+	lines := strings.Split(string(src), "\n")
+	i := slices.Index(lines, "  "+DshPublishJob+":")
+	if i < 0 {
+		return src, nil, 0
+	}
+	for i > 0 && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "#") {
+		i--
+	}
+	return []byte(strings.TrimRight(strings.Join(lines[:i], "\n"), "\n") + "\n"), lines[i:], i + 1
+}
+
+// checkDshPublish checks the DshPublishJob of release.yml (full) as GitHub reads it,
+// from actionlint's parse, so flow mappings, quoting and aliases cannot hide a step: it
+// needs ci, runs in the release-signing environment, calls no reusable workflow and
+// runs no container; its steps use only dshAllowedActions and the default shells, run
+// neither goreleaser, gh nor a download or upload tool, and run the harness-gate
+// publish command exactly once. From section (its lines, from line start) no other
+// job may follow it.
+func checkDshPublish(rel string, full []byte, start int, section []string) (problems []string) {
+	add := func(n int, format string, args ...any) {
+		problems = append(problems, fmt.Sprintf("%s:%d: %s: ", rel, n, DshPublishJob)+fmt.Sprintf(format, args...))
+	}
+	job := false
+	for k, raw := range section {
+		if l := stripYAMLComment(raw); workflowJobKey.MatchString(l) {
+			if job {
+				add(start+k, "%q follows it; it must be the last job of %s (M2-DOD-7)", strings.TrimSpace(l), rel)
+			}
+			job = true
+		}
+	}
+	wf, errs := actionlint.Parse(full)
+	for _, e := range errs {
+		add(e.Line, "%s does not parse as a workflow: %s; nothing it publishes can be checked (M2-DOD-7)", rel, e.Message)
+	}
+	if wf == nil {
+		return problems
+	}
+	j := wf.Jobs[DshPublishJob]
+	if j == nil {
+		add(start, "is not a job of the parsed workflow (M2-DOD-7)")
+		return problems
+	}
+	line := func(p *actionlint.Pos) int {
+		if p == nil {
+			return start
+		}
+		return p.Line
+	}
+	if j.Environment == nil || j.Environment.Name == nil || j.Environment.Name.Value != "release-signing" {
+		add(start, "has no \"environment: release-signing\", the protected environment holding the certificate (step 46.6)")
+	}
+	if !slices.ContainsFunc(j.Needs, func(n *actionlint.String) bool { return n != nil && n.Value == "ci" }) {
+		add(start, "does not need ci; nothing is published unless ci passes")
+	}
+	if j.WorkflowCall != nil {
+		add(line(j.WorkflowCall.Uses.Pos), "calls the workflow %q, which may publish outside harness-gate publish (M2-DOD-7)", j.WorkflowCall.Uses.Value)
+	}
+	if j.Container != nil || j.Services != nil {
+		add(start, "runs a container or service, which may publish outside harness-gate publish (M2-DOD-7)")
+	}
+	shell := func(s *actionlint.String) {
+		if s != nil && !slices.Contains(dshShells, s.Value) {
+			add(line(s.Pos), "runs its scripts with the shell %q, not one of %q (M2-DOD-7)", s.Value, dshShells)
+		}
+	}
+	if j.Defaults != nil && j.Defaults.Run != nil {
+		shell(j.Defaults.Run.Shell)
+	}
+	var publishes []int
+	for _, st := range j.Steps {
+		switch x := st.Exec.(type) {
+		case *actionlint.ExecAction:
+			if uses := x.Uses.Value; !slices.ContainsFunc(dshAllowedActions, func(a string) bool { return strings.HasPrefix(uses, a) }) {
+				add(line(st.Pos), "publishes outside harness-gate publish: uses %q, which is not one of %q (M2-DOD-7)", uses, dshAllowedActions)
+			}
+		case *actionlint.ExecRun:
+			shell(x.Shell)
+			if x.Run == nil {
+				continue
+			}
+			for _, l := range strings.Split(x.Run.Value, "\n") {
+				if dshDirectPublish.MatchString(l) {
+					add(line(x.Run.Pos), "publishes outside harness-gate publish: %q (M2-DOD-7)", strings.TrimSpace(l))
+				}
+			}
+			for range dshPublishCommand.FindAllStringIndex(x.Run.Value, -1) {
+				publishes = append(publishes, line(x.Run.Pos))
+			}
+		default:
+			add(line(st.Pos), "has a step that neither uses an action nor runs a script (M2-DOD-7)")
+		}
+	}
+	if len(publishes) != 1 {
+		add(start, "runs \"go -C tools/harness-gate run . publish\" %d times (lines %v), not once", len(publishes), publishes)
+	}
+	return problems
+}
 func short(sha string) string {
 	if len(sha) > 7 {
 		return sha[:7]
@@ -691,7 +825,7 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 		printBlockers(stdout, "harness-gate release: FAILED", problems)
 		return 1
 	}
-	fmt.Fprintf(stdout, "harness-gate release: %s equal their copies at the base commit %s (%s); no dsh release job; the default egress set of %d profiles is empty\n",
-		strings.Join(ReleaseFiles, " and "), short(base), anchor, profiles)
+	fmt.Fprintf(stdout, "harness-gate release: %s equal their copies at the base commit %s (%s); no dsh release job other than %s, which publishes only through harness-gate publish; the default egress set of %d profiles is empty\n",
+		strings.Join(ReleaseFiles, " and "), short(base), anchor, DshPublishJob, profiles)
 	return 0
 }
