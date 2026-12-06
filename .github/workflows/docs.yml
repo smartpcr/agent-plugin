@@ -1,0 +1,75 @@
+# The documentation website (DH-D-TOOLCHAIN-8, DH-ADR-TOOLCHAIN-15; plan Stage 9.1).
+# Builds website/ from docs/ with the Hugo that tools/hugo pins, Go only and no Node,
+# warnings as errors, after the site test (DH-T-TOOLCHAIN-13: every page built,
+# every internal link and anchor resolves, the operator guide equals its golden).
+# A push to main publishes the whole site to GitHub Pages in one deployment; a pull
+# request only builds and tests it. It is a workflow of its own: building, testing
+# or releasing dsh never runs it, and a failing site build blocks a change to docs/
+# only.
+name: docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - website/**
+      - tools/hugo/**
+      - src/sdk/protocol/REFERENCE.md
+      - .github/workflows/docs.yml
+  pull_request:
+    paths:
+      - docs/**
+      - website/**
+      - tools/hugo/**
+      - src/sdk/protocol/REFERENCE.md
+      - .github/workflows/docs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer push waits rather than cancelling a deployment.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOWORK: "off"
+  GOFLAGS: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/hugo/go.mod
+          cache-dependency-path: tools/hugo/go.sum
+      - name: Site test
+        # -count=1: the site's inputs (docs/, website/) lie outside the tools/hugo
+        # module, so go test's cache, which setup-go restores, cannot see them change.
+        run: go -C tools/hugo test -count=1 ./...
+      - name: Build the site
+        run: go -C tools/hugo tool hugo --source ../../website --panicOnWarning --destination "$RUNNER_TEMP/site"
+      - name: Record the commit
+        run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/site/commit.txt"
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

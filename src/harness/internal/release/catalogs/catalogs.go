@@ -137,12 +137,23 @@ func toolsDoc(entries []tools.Entry) []byte {
 			cell(fmt.Sprint(e.Disclosure)), cell(joinEffects(e.Effects)))
 	}
 	for _, e := range es {
-		fmt.Fprintf(&b, "\n## %s\n\n%s\n", e.Name, strings.TrimSpace(shellPath.ReplaceAllString(e.Description, "")))
+		fmt.Fprintf(&b, "\n## %s\n\n%s", e.Name, verbatim(strings.TrimSpace(shellPath.ReplaceAllString(e.Description, ""))))
 		if params := indentJSON(e.Parameters); params != "" {
 			fmt.Fprintf(&b, "\nParameters:\n\n```json\n%s\n```\n", params)
 		}
 	}
-	return page("Tools", "the tool registry of a headless launch with one agent per shipped preset that starts there", b.String())
+	return page("Tools", "the tool registry of a headless launch with one agent per shipped preset (the minimal preset once per shell backend, so both bash and pwsh are listed)", b.String())
+}
+
+// verbatim is a fenced text block of s: a tool description is plain text written
+// for the model, such as apply_patch's patch grammar, not Markdown. The fence is
+// longer than any backtick run in s.
+func verbatim(s string) string {
+	fence := "```"
+	for strings.Contains(s, fence) {
+		fence += "`"
+	}
+	return fmt.Sprintf("%stext\n%s\n%s\n", fence, s, fence)
 }
 
 func eventsDoc(infos []event.Info) []byte {

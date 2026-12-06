@@ -813,7 +813,7 @@ of the summary. Every row below was re-checked in the re-sweep against the text 
 record it names; where the strict reading failed, the unit moved to section 3.1. Where two
 records state one boundary, the first is the one that says it most directly.
 
-**Owner decisions** ([design.md section 7.1](../design.md#71-owner-decisions))
+**Owner decisions** ([design.md section 9.1](../design.md#91-decisions-the-owner-has-made))
 
 | Decision record | The boundary it states | Units |
 |---|---|---|

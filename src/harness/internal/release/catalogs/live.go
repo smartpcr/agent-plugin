@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,14 +28,18 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	shtools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty"
 )
 
 // Live gathers the Sources from the registries of this build: the build
 // catalogue's items, the event registry, the persisted-type inventory, the
 // command tree, and the tool registry of a headless launch in a scratch home
 // with one agent per shipped preset, so every tool those presets mount is
-// declared.
-func Live(ctx context.Context) (Sources, error) {
+// declared. Each extra item is mounted as one more top-level entry of that
+// launch (a fixture composition's tool, in the gate test); it is not listed
+// among the configuration items.
+func Live(ctx context.Context, extra ...catalog.Item) (Sources, error) {
 	var s Sources
 	for _, set := range builtin.Sets() {
 		s.Items = append(s.Items, set...)
@@ -46,7 +51,7 @@ func Live(ctx context.Context) (Sources, error) {
 	}
 	s.Persisted = store.RenderInventory(inv)
 	s.Commands = cli.Reference()
-	if s.Tools, err = liveTools(ctx); err != nil {
+	if s.Tools, err = liveTools(ctx, extra); err != nil {
 		return s, err
 	}
 	return s, nil
@@ -58,8 +63,9 @@ const probeName = "x.catalogue-probe"
 
 // liveTools launches the headless profile in-process over a keyless replay
 // route, starts one standing agent per shipped preset and returns the tool
-// registry's catalogue.
-func liveTools(ctx context.Context) ([]tools.Entry, error) {
+// registry's catalogue. Every preset's agent must start: a preset that does
+// not is an error naming its health, never a shorter catalogue.
+func liveTools(ctx context.Context, extra []catalog.Item) (out []tools.Entry, err error) {
 	root, err := os.MkdirTemp("", "dshcat")
 	if err != nil {
 		return nil, err
@@ -78,18 +84,25 @@ func liveTools(ctx context.Context) ([]tools.Entry, error) {
 	probe := catalog.Item{Name: probeName, Component: cordis.Define(probeName, func(c *cordis.Context, _ cordis.None) error {
 		owners <- c
 		return nil
-	}, cordis.WithInject(agent.Agents.Name(), tools.Key.Name()))}
+	}, cordis.WithInject(agent.Agents.Name(), tools.Key.Name(), agentpreset.Key.Name()))}
 	// Each shipped preset is declared again in the overlay under its own id: the
 	// headless profile binds its default preset to no tools.
 	presets, err := agentpreset.ShippedAll()
 	if err != nil {
 		return nil, err
 	}
-	cat, err := catalog.Build(append(builtin.Sets(), []catalog.Item{probe})...)
+	cat, err := catalog.Build(append(builtin.Sets(), append([]catalog.Item{probe}, extra...))...)
 	if err != nil {
 		return nil, err
 	}
-	text, err := overlayYAML(scenario, requests, work, built(presets, cat))
+	names := make([]string, len(extra))
+	for i, it := range extra {
+		names[i] = it.Name
+	}
+	if presets, err = perBackend(built(presets, cat)); err != nil {
+		return nil, err
+	}
+	text, err := overlayYAML(scenario, requests, work, presets, names)
 	if err != nil {
 		return nil, err
 	}
@@ -116,26 +129,10 @@ func liveTools(ctx context.Context) ([]tools.Entry, error) {
 		// The scratch launch asks no user service manager for a scope.
 		UserManager: refuseScopes{},
 	}
-	done := make(chan int, 1)
-	go func() { done <- boot.Process(context.Background(), opts) }()
-	defer func() {
-		app.Stop(launch.Completed, output.OK)
-		select {
-		case <-done:
-		case <-time.After(60 * time.Second):
-		}
-	}()
+	l := start(func() int { return boot.Process(context.Background(), opts) },
+		func() { app.Stop(launch.Completed, output.OK) }, stderr.String, shutdownTimeout)
+	defer func() { err = errors.Join(err, l.end()) }()
 
-	wait := func(what string, ch <-chan struct{}) error {
-		select {
-		case <-ch:
-			return nil
-		case status := <-done:
-			return fmt.Errorf("catalogs: the headless launch ended with %d before %s:\n%s", status, what, stderr.String())
-		case <-ctx.Done():
-			return fmt.Errorf("catalogs: %s: %w:\n%s", what, ctx.Err(), stderr.String())
-		}
-	}
 	var owner *cordis.Context
 	mounted := make(chan struct{})
 	go func() {
@@ -145,10 +142,10 @@ func liveTools(ctx context.Context) ([]tools.Entry, error) {
 		case <-ctx.Done():
 		}
 	}()
-	if err := wait("the probe mounted", mounted); err != nil {
+	if err := l.wait(ctx, "the probe mounted", mounted); err != nil {
 		return nil, err
 	}
-	if err := wait("ready", app.Ready()); err != nil {
+	if err := l.wait(ctx, "ready", app.Ready()); err != nil {
 		return nil, err
 	}
 	reg, err := agent.Agents.Get(owner)
@@ -159,30 +156,105 @@ func liveTools(ctx context.Context) ([]tools.Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	declared, err := agentpreset.Key.Get(owner)
+	if err != nil {
+		return nil, err
+	}
 	// The standing agents start once the launch is ready; each mounts its
 	// preset's tools as it starts, and resolving its view waits for them.
-	// A preset whose children need a service headless does not mount (the
-	// minimal preset's persistent shell needs world.terminal) does not start;
-	// the catalogue covers the agents that do, once none has started for 5s.
-	stalled, have := time.Now(), -1
-	for len(reg.List()) < len(presets) && (have != len(reg.List()) || time.Since(stalled) < 5*time.Second) {
-		if n := len(reg.List()); n != have {
-			stalled, have = time.Now(), n
+	started := make(chan struct{})
+	go func() {
+		defer close(started)
+		for len(reg.List()) < len(presets) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-l.finished:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
 		}
-		select {
-		case status := <-done:
-			return nil, fmt.Errorf("catalogs: the headless launch ended with %d before its agents started:\n%s", status, stderr.String())
-		case <-ctx.Done():
-			return nil, fmt.Errorf("catalogs: %d of %d agents started: %w:\n%s", len(reg.List()), len(presets), ctx.Err(), stderr.String())
-		case <-time.After(20 * time.Millisecond):
-		}
+	}()
+	agents, cancel := context.WithTimeout(ctx, agentsTimeout)
+	defer cancel()
+	err = l.wait(agents, "every preset's agent started", started)
+	if err == nil && len(reg.List()) < len(presets) {
+		err = errors.New("catalogs: the headless launch ended before every preset's agent started")
 	}
-	if len(reg.List()) == 0 {
-		return nil, fmt.Errorf("catalogs: no preset agent started:\n%s", stderr.String())
+	if err != nil {
+		return nil, fmt.Errorf("%w\n%d of %d preset agents started; preset health: %s", err, len(reg.List()), len(presets), health(declared.List()))
 	}
 	return settled(ctx, func() ([]tools.Entry, error) { return collect(ctx, svc, reg.List()) })
 }
 
+// agentsTimeout bounds the wait for the standing agents; shutdownTimeout the
+// wait for the launch to end once stopped.
+var agentsTimeout, shutdownTimeout = 90 * time.Second, 60 * time.Second
+
+// health names each catalogue preset that is broken, with its reason.
+func health(infos []agentpreset.Info) string {
+	var b []string
+	for _, i := range infos {
+		if strings.HasPrefix(i.ID, presetID("")) && i.Broken != "" {
+			b = append(b, i.ID+": "+i.Broken)
+		}
+	}
+	if len(b) == 0 {
+		return "none broken"
+	}
+	return strings.Join(b, "; ")
+}
+
+// launched is one in-process launch: its exit status is kept once it ends, so
+// every waiter and the shutdown see it.
+type launched struct {
+	finished chan struct{}
+	status   int
+	reported bool
+	stop     func()
+	diag     func() string
+	timeout  time.Duration
+}
+
+// start runs process on its own goroutine; stop asks it to end and diag reads
+// its diagnostics for an error.
+func start(process func() int, stop func(), diag func() string, timeout time.Duration) *launched {
+	l := &launched{finished: make(chan struct{}), stop: stop, diag: diag, timeout: timeout}
+	go func() {
+		l.status = process()
+		close(l.finished)
+	}()
+	return l
+}
+
+// wait is nil once ch closes, or an error when the launch ends first or ctx
+// ends.
+func (l *launched) wait(ctx context.Context, what string, ch <-chan struct{}) error {
+	select {
+	case <-ch:
+		return nil
+	case <-l.finished:
+		l.reported = true
+		return fmt.Errorf("catalogs: the headless launch ended with %d before %s:\n%s", l.status, what, l.diag())
+	case <-ctx.Done():
+		return fmt.Errorf("catalogs: %s: %w:\n%s", what, ctx.Err(), l.diag())
+	}
+}
+
+// end stops the launch and waits for it: an error when it does not end within
+// the timeout or ends with a status other than OK not already reported.
+func (l *launched) end() error {
+	l.stop()
+	select {
+	case <-l.finished:
+	case <-time.After(l.timeout):
+		return fmt.Errorf("catalogs: the headless launch did not stop within %s:\n%s", l.timeout, l.diag())
+	}
+	if l.status != output.OK && !l.reported {
+		return fmt.Errorf("catalogs: the headless launch stopped with %d:\n%s", l.status, l.diag())
+	}
+	return nil
+}
 // collect is the registry's catalogue joined with every agent's tool view: a
 // preset's children register their tools in the agent's own scope.
 func collect(ctx context.Context, svc tools.Service, agents []agent.Agent) ([]tools.Entry, error) {
@@ -247,9 +319,14 @@ func writeScenario(dir string) error {
 		os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte(log), 0o600))
 }
 
-// overlayYAML inserts the replay route, the probe and the presets, each under
-// the id "catalogue-<id>", and declares one fresh standing agent per preset.
-func overlayYAML(scenario, requests, work string, presets []agentpreset.Declaration) (string, error) {
+// overlayYAML inserts the replay route, the probe, the extra items and the
+// presets, each under the id "catalogue-<id>" with its extends remapped the
+// same way, and declares one fresh standing agent per preset. It also mounts
+// the services the minimal bundle mounts for its preset's children (the
+// attachment store of read_image and the terminal host of the persistent shell;
+// base already mounts sandbox.local), so the minimal composition's tools are
+// registered too.
+func overlayYAML(scenario, requests, work string, presets []agentpreset.Declaration, extra []string) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, `- insert:
     - id: replay
@@ -261,9 +338,19 @@ func overlayYAML(scenario, requests, work string, presets []agentpreset.Declarat
         model: replay
     - id: catalogue-probe
       name: %s
+    - id: storage.attachments
+      name: storage.attachments
+    - id: terminal.service
+      name: terminal.service
 `, quote(scenario), quote(requests), probeName)
+	for _, name := range extra {
+		fmt.Fprintf(&b, "    - id: %s\n      name: %s\n", quote(name), quote(name))
+	}
 	for _, p := range presets {
-		p.ID, p.Extends = presetID(p.ID), ""
+		p.ID = presetID(p.ID)
+		if p.Extends != "" {
+			p.Extends = presetID(p.Extends)
+		}
 		cfg, err := json.Marshal(p)
 		if err != nil {
 			return "", err
@@ -283,6 +370,50 @@ func overlayYAML(scenario, requests, work string, presets []agentpreset.Declarat
 }
 
 func presetID(id string) string { return "catalogue-" + id }
+
+// perBackend declares each preset whose persistent shell picks its backend by
+// the operating system once per backend, under "<id>-<backend>" with the
+// backend fixed, so the tools catalogue names the shell tool of every system
+// the preset ships for (pwsh on Windows, bash elsewhere) whichever system
+// generates it. A backend's shell program is looked up only when a shell
+// starts, which the catalogue launch never does.
+func perBackend(presets []agentpreset.Declaration) ([]agentpreset.Declaration, error) {
+	var out []agentpreset.Declaration
+	for _, p := range presets {
+		key, cfg := "", map[string]any{}
+		for _, k := range slices.Sorted(maps.Keys(p.Children)) {
+			ch := p.Children[k]
+			if ch == nil || ch.Component != shtools.PersistentName {
+				continue
+			}
+			if err := json.Unmarshal(ch.Config, &cfg); err != nil {
+				return nil, fmt.Errorf("catalogs: preset %s child %s: %w", p.ID, k, err)
+			}
+			if b, _ := cfg["backend"].(string); strings.Contains(b, "${{") {
+				key = k
+				break
+			}
+		}
+		if key == "" {
+			out = append(out, p)
+			continue
+		}
+		for _, d := range []shellpty.Dialect{shellpty.Bash, shellpty.Pwsh} {
+			cfg["backend"] = string(d)
+			raw, err := json.Marshal(cfg)
+			if err != nil {
+				return nil, err
+			}
+			ch := *p.Children[key]
+			ch.Config = raw
+			v := p
+			v.ID, v.Children = p.ID+"-"+string(d), maps.Clone(p.Children)
+			v.Children[key] = &ch
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
 
 // built are presets without the children whose component this build does not
 // contain (the release build has no shellexec.tools; R-10 of DSH-M2-GAPS).

@@ -1,0 +1,46 @@
+# The documentation website (DH-D-TOOLCHAIN-8, DH-ADR-TOOLCHAIN-15). The Markdown under
+# docs/ is the single source: it is mounted, not copied. Build it with the Hugo that
+# tools/hugo pins, warnings as errors:
+#
+#   GOWORK=off go -C tools/hugo tool hugo --source ../../website --panicOnWarning --destination <dir>
+baseURL = "https://smartpcr.github.io/agent-plugin/"
+title = "dsh documentation"
+locale = "en"
+disableKinds = ["taxonomy", "term", "rss", "sitemap", "404"]
+enableRobotsTXT = false
+
+[params]
+# repository is where a link to a file the site does not publish goes.
+repository = "https://github.com/smartpcr/agent-plugin/blob/main/"
+
+[markup.goldmark.renderer]
+# docs/ is reviewed repository content; its raw HTML is mostly <a id> anchors that
+# links target, which the code-hosting site renders too.
+unsafe = true
+
+[markup.goldmark.parser]
+autoHeadingIDType = "github"
+
+# Headings keep their "--" as GitHub renders them, so their anchors match the links
+# written against the code-hosting site.
+[markup.goldmark.extensions.typographer]
+disable = true
+
+[markup.highlight]
+noClasses = true
+
+[module]
+# The site's own templates, and the published Markdown: docs/ and the protocol
+# reference that internal/wire/protoschema writes into src/sdk/protocol.
+[[module.mounts]]
+source = "layouts"
+target = "layouts"
+
+[[module.mounts]]
+source = "../docs"
+target = "content"
+files = ["*.md", "**/*.md"]
+
+[[module.mounts]]
+source = "../src/sdk/protocol/REFERENCE.md"
+target = "content/reference/protocol.md"
