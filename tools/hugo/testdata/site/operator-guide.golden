@@ -1,0 +1,221 @@
+<main>
+
+<article>
+<h1 id="operator-guide">Operator guide</h1>
+<p><code>dsh</code> is one program. It runs the agent host on your machine and serves its user
+interface to your browser. This guide covers installing, starting, upgrading and
+uninstalling it, what to install for each capability, and what replaced each duty
+of the desktop application. Every <code>dsh</code> command line here is in the
+<a href="/agent-plugin/reference/commands/">command catalogue</a>.</p>
+<p>Read the <a href="/agent-plugin/safety/">safety page</a> before you point <code>dsh</code> at a repository or
+content you do not trust.</p>
+<h2 id="install">Install</h2>
+<ol>
+<li>
+<p>Download the release archive for your system and unpack it.</p>
+</li>
+<li>
+<p>Put the <code>dsh</code> binary (<code>dsh.exe</code> on Windows) in a folder on your <code>PATH</code>.</p>
+</li>
+<li>
+<p>Check it:</p>
+<pre tabindex="0"><code>dsh version
+</code></pre></li>
+</ol>
+<p>There is no installer and no desktop application. Install the
+<a href="#runtime-prerequisites">runtime prerequisites</a> for the capabilities you want;
+none of them is needed to start.</p>
+<h2 id="first-start">First start</h2>
+<pre tabindex="0"><code>dsh web
+</code></pre><p>The host starts, prints <code>dsh: open &lt;link&gt;</code> and opens that link in your browser.
+The link signs this browser in as the owner. While no model can be called, the
+setup page asks for one model provider, its API key and a model. A route through an
+official client you signed in to yourself, such as Claude Code (the <code>llm.claude-code</code>
+route), needs no key: it can call its models as soon as it is configured, and setup
+does not ask. <code>dsh</code> never asks you to sign in to a model vendor. Model requests stay
+off until you turn them on under <strong>Settings &gt; Data sharing</strong>. <strong>Set up later</strong> opens
+the product without a model. Later starts open the session view directly.</p>
+<p><strong>The harness is unaudited.</strong> It has had no independent security review. Its
+sandbox, approval prompts and permission controls reduce risk and do not guarantee
+isolation, and a command the model runs under full access acts as you. The
+<a href="/agent-plugin/safety/">safety page</a> says what each control does.</p>
+<p>Check how commands are confined on this machine before the first task; it prints
+Full, Partial or Unconfined:</p>
+<pre tabindex="0"><code>dsh sandbox status
+</code></pre><p>The sessions, settings and stored secrets live in the harness home: <code>~/.dsh</code>, or
+<code>$DSH_HOME</code>, or the folder you name with <code>--home</code>:</p>
+<pre tabindex="0"><code>dsh --home /srv/dsh web
+</code></pre><p>To start with optional bundles and plugins off, put <code>--safe</code> before <code>web</code>:</p>
+<pre tabindex="0"><code>dsh --safe web
+</code></pre><p><code>dsh status</code> lists the hosts running on this home. Closing every browser tab stops
+nothing; run <code>dsh web</code> again to get back. To stop the host, use <strong>Stop the host</strong>
+on <strong>About</strong>, or press Ctrl+C in its terminal. After an unclean exit, <code>dsh crash</code>
+prints the path of the crash report. To start <code>dsh</code> at login, see
+<a href="/agent-plugin/guide/service-manager/">Running under a service manager</a>.</p>
+<h2 id="upgrade">Upgrade</h2>
+<p><code>dsh</code> does not update itself.</p>
+<ol>
+<li>Stop the host, and check that <code>dsh status</code> lists none.</li>
+<li>Replace the <code>dsh</code> binary with the one from the new release archive.</li>
+<li>Check the new version with <code>dsh version</code>.</li>
+<li>Start it again with <code>dsh web</code>.</li>
+</ol>
+<p>The upgrade keeps the harness home: the new binary opens the same sessions,
+settings and stored secrets. To keep a copy of a session first, export it:</p>
+<pre tabindex="0"><code>dsh session export 01J9Z3K7Q8 --out s.dshx.gz
+</code></pre><p>After the upgrade, <code>dsh store check</code> checks the session store of the home.</p>
+<h2 id="uninstall">Uninstall</h2>
+<p>The program goes; the harness home stays.</p>
+<ol>
+<li>
+<p>Stop the host, and check that <code>dsh status</code> lists none.</p>
+</li>
+<li>
+<p>On Windows, if you granted folders to the sandbox with <code>dsh sandbox prepare</code>,
+undo those grants first:</p>
+<pre tabindex="0"><code>dsh sandbox cleanup
+</code></pre></li>
+<li>
+<p>If you set <code>dsh</code> up under a service manager, remove that service.</p>
+</li>
+<li>
+<p>Delete the <code>dsh</code> binary.</p>
+</li>
+</ol>
+<p>Uninstalling does not delete the harness home (<code>~/.dsh</code>, <code>$DSH_HOME</code> or your
+<code>--home</code> folder). Your sessions, settings and stored secrets stay there, and a later
+install uses them again. The stored secrets are encrypted; when their key is in the
+operating system's keychain, that keychain item stays too, and the secrets open only
+on this machine and user account. Delete that folder yourself if you want them gone.</p>
+<h2 id="runtime-prerequisites">Runtime prerequisites</h2>
+<p><code>dsh</code> starts without any of these. A feature whose prerequisite is missing reports
+itself unavailable; the rest of <code>dsh</code> keeps working.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Install</th>
+					<th>For</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>One authenticated model route: a model provider's API key, entered at setup or held in the secret store, or an official client you signed in to yourself, such as Claude Code</td>
+					<td>Every turn against a real model</td>
+			</tr>
+			<tr>
+					<td>A local file system that supports SQLite's write-ahead log</td>
+					<td>The harness home</td>
+			</tr>
+			<tr>
+					<td>Linux: bubblewrap (<code>bwrap</code>), or a kernel with Landlock</td>
+					<td>Confined commands on Linux</td>
+			</tr>
+			<tr>
+					<td>Linux: a user service manager that grants a delegated scope (<code>systemd --user</code>), or a writable control group</td>
+					<td>Ending a command's whole process tree exactly</td>
+			</tr>
+			<tr>
+					<td>macOS: the system's Seatbelt tool (<code>sandbox-exec</code>)</td>
+					<td>Confined commands on macOS</td>
+			</tr>
+			<tr>
+					<td>Windows: the right to create a restricted token</td>
+					<td>Confined commands on Windows</td>
+			</tr>
+			<tr>
+					<td>Git</td>
+					<td>The changed files of a turn; worktrees</td>
+			</tr>
+			<tr>
+					<td>PowerShell 7 (<code>pwsh</code>) on Windows; <code>bash</code> elsewhere</td>
+					<td>The <code>pwsh</code> and <code>bash</code> shell tools</td>
+			</tr>
+			<tr>
+					<td>LibreOffice</td>
+					<td>Office tools and office previews</td>
+			</tr>
+			<tr>
+					<td>A current browser</td>
+					<td>The web UI</td>
+			</tr>
+			<tr>
+					<td>The operating system's keychain (otherwise an owner-only key file in the home)</td>
+					<td>Keeping the key of the encrypted secret store out of the harness home</td>
+			</tr>
+			<tr>
+					<td>An SSH host you control</td>
+					<td>The remote world</td>
+			</tr>
+			<tr>
+					<td>MCP servers and language servers you install</td>
+					<td>MCP tools and code navigation</td>
+			</tr>
+	</tbody>
+</table>
+<h2 id="what-replaced-the-desktop-application">What replaced the desktop application</h2>
+<p><code>dsh web</code> and your browser replace the desktop application. The full, checked list
+is the duty table of <code>docs/harness/areas/app-web.md</code> §6.4; see also
+<a href="/agent-plugin/guide/coming-from-desktop/">Coming from the desktop application</a>.</p>
+<table>
+	<thead>
+			<tr>
+					<th>The desktop application's duty</th>
+					<th>Now</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Open the application</td>
+					<td><code>dsh web</code> opens a browser tab signed in as the owner</td>
+			</tr>
+			<tr>
+					<td>Keep running in the tray</td>
+					<td>The host runs in its terminal; close tabs freely and run <code>dsh web</code> to reopen</td>
+			</tr>
+			<tr>
+					<td>Ask about running work on quit</td>
+					<td><strong>Stop the host</strong> lists running commands, agents, queued messages, jobs and armed schedules first; Ctrl+C also stops it</td>
+			</tr>
+			<tr>
+					<td>Welcome window with an API key form</td>
+					<td>The setup page on first start; <strong>Set up later</strong> works the same</td>
+			</tr>
+			<tr>
+					<td>Desktop notifications</td>
+					<td><strong>Settings &gt; General &gt; This browser</strong> allows notifications for approvals, questions and finished replies</td>
+			</tr>
+			<tr>
+					<td>Installer or disk image</td>
+					<td>Unpack one binary onto <code>PATH</code>; deleting it uninstalls</td>
+			</tr>
+			<tr>
+					<td>In-application update</td>
+					<td>Not offered; replace the binary and restart (<a href="#upgrade">Upgrade</a>)</td>
+			</tr>
+			<tr>
+					<td>Native folder and save dialogs</td>
+					<td>The host's directory browser and your browser's downloads</td>
+			</tr>
+			<tr>
+					<td>Fatal-error dialog with recovery actions</td>
+					<td>A terminal message, a crash report (<code>dsh crash</code>) and <code>dsh --safe web</code></td>
+			</tr>
+			<tr>
+					<td>Start at login</td>
+					<td>A service manager: <a href="/agent-plugin/guide/service-manager/">Running under a service manager</a></td>
+			</tr>
+			<tr>
+					<td>A window of its own</td>
+					<td>Install the page as an app where your browser offers it</td>
+			</tr>
+			<tr>
+					<td><code>dsh://open</code> links, embedded browser pane, vendor account pages, dragging files out</td>
+					<td>Dropped: bookmarks, links that open in your browser, and downloads</td>
+			</tr>
+	</tbody>
+</table>
+<p>The desktop application and <code>dsh</code> keep separate homes; sessions are not moved.</p>
+
+</article>
+
+</main>

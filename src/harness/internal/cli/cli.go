@@ -132,6 +132,8 @@ type state struct {
 	// helpErr is the failure of help printed by cobra's help func, which cannot
 	// return it.
 	helpErr error
+	// dry stops a fixed command after its words parse, before it runs (Check).
+	dry bool
 }
 
 // Main runs one command line and returns its exit status. It never exits the

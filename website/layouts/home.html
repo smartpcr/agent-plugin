@@ -1,0 +1,30 @@
+{{ define "main" }}
+<h1>{{ site.Title }}</h1>
+<p><code>dsh</code> is one program that runs the agent host on your machine and serves
+its user interface to your browser. These pages are built from the Markdown under
+<code>docs/</code> of the repository.</p>
+<h2>Operate</h2>
+<ul>
+{{- range slice "/operator/guide" "/safety" "/guide/install-and-start" "/guide/coming-from-desktop" "/guide/service-manager" }}
+{{- with site.GetPage . }}
+<li><a href="{{ .RelPermalink }}">{{ partial "title.html" . }}</a></li>
+{{- else }}{{ errorf "home: no page %s" . }}{{ end }}
+{{- end }}
+</ul>
+<h2>Reference</h2>
+<ul>
+{{- with site.GetPage "/reference" }}
+{{- range .RegularPages.ByTitle }}
+<li><a href="{{ .RelPermalink }}">{{ partial "title.html" . }}</a></li>
+{{- end }}
+{{- end }}
+</ul>
+<h2>Design and plans</h2>
+<ul>
+{{- range site.Sections }}
+{{- if not (in (slice "operator" "guide" "reference") .Section) }}
+<li><a href="{{ .RelPermalink }}">{{ partial "title.html" . }}</a></li>
+{{- end }}
+{{- end }}
+</ul>
+{{ end }}

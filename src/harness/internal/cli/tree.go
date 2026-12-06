@@ -339,6 +339,9 @@ func (st *state) cobraTree() *cobra.Command {
 				if v.Help() {
 					return ran(st.printHelp(c.help))
 				}
+				if st.dry {
+					return nil
+				}
 				if v.Bool("json") {
 					useJSON()
 				}

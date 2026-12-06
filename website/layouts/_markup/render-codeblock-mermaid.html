@@ -1,0 +1,3 @@
+{{- .Page.Store.Set "mermaid" true -}}
+<pre class="mermaid">{{ .Inner | htmlEscape | safeHTML }}</pre>
+{{- /**/ -}}

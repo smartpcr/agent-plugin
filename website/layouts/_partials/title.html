@@ -1,0 +1,12 @@
+{{- /* The title of a page: its front matter title, else its first level-one heading,
+       else its file name. Most of docs/ has no front matter. */ -}}
+{{- $t := .Title -}}
+{{- if and (not $t) .RawContent -}}
+  {{- with findRESubmatch `(?m)^#[ \t]+(.+?)[ \t]*$` .RawContent 1 -}}
+    {{- $t = index (index . 0) 1 -}}
+  {{- end -}}
+{{- end -}}
+{{- if not $t -}}
+  {{- with .File -}}{{- $t = .ContentBaseName -}}{{- end -}}
+{{- end -}}
+{{- return $t -}}

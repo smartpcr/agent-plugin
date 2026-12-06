@@ -10,7 +10,7 @@ built the prompt assembly, the delegation seam proofs, the context pipeline and 
 probe on the signed-in routes (section ["Gap closure (plan Phase 17)"](#gap-closure-plan-phase-17),
 every test passing in both gate lanes at `fda4b98`), but the owner has not run the M1
 manual check (plan 17.4.3) and has not reviewed the seven retargeted scenarios (see
-[Closure](#closure)). The records before "Gap closure (plan Phase 17)" are history. The
+[Closure](#closure-phase-17-record-kept-as-history)). The records before "Gap closure (plan Phase 17)" are history. The
 fields of impl.md sec. 7.3 and the per-step manual-check register, with the M1 check
 re-targeted to the signed-in Claude and Copilot routes, are at the end of this file, in
 "Evidence record (impl.md sec. 7.3)"; how to fill them is in
@@ -31,7 +31,7 @@ the M1 manual check that covers them (rows 11.3, 11.4 and 11.7 of the register b
 not run. Built is not done: no step's `DH-E` scenario has run. The plan's "Close DH-S-11
 and the story" step stays unticked, and `built-through` stays at DH-S-8
 (`CheckBuiltThrough` allows no more while DH-S-9 and DH-S-11 are open). See
-[Closure](#closure).
+[Closure](#closure-phase-17-record-kept-as-history).
 
 Machine: Windows, go toolchain per `src/harness/go.mod` (floor `go 1.26.0`).
 

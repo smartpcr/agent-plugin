@@ -27,9 +27,10 @@ var testKits = []string{"internal/testkit/", "internal/tools/conform/", "interna
 var privateTrees = []string{"internal/boot", "internal/boot/config"}
 
 // entryPoints are the commands that may end their process with os.Exit: the dsh
-// binary and the replay-tagged dsh-replay front (DH-D-UTIL-7), a test command no
-// product package imports. Every other rule still applies to both.
-var entryPoints = []string{"cmd/dsh", "test/replay/cmd/dsh-replay"}
+// binary, the replay-tagged dsh-replay front (DH-D-UTIL-7), a test command no
+// product package imports, and the catalogue generator (DH-D-TOOLCHAIN-7). Every
+// other rule still applies to them.
+var entryPoints = []string{"cmd/dsh", "test/replay/cmd/dsh-replay", "tools/catalog"}
 
 // sourceFile is one non-test Go file of the module: its package directory
 // relative to the module root, its path and its syntax.

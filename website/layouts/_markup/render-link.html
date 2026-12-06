@@ -1,0 +1,26 @@
+{{- /* A relative link to Markdown under docs/ goes to its page, and a page that does
+       not exist is a warning, which the build treats as an error. A relative link to
+       any other file goes to that file in the repository. */ -}}
+{{- $u := urls.Parse .Destination -}}
+{{- $href := .Destination -}}
+{{- if and (not $u.IsAbs) $u.Path (not (strings.HasPrefix $u.Path "/")) -}}
+  {{- $dir := "" -}}
+  {{- with .PageInner.File -}}{{- $dir = path.Dir (replace .Path "\\" "/") -}}{{- end -}}
+  {{- $target := path.Join $dir $u.Path -}}
+  {{- $repo := path.Join "docs" $target -}}
+  {{- $page := false -}}
+  {{- if strings.HasSuffix $u.Path ".md" -}}
+    {{- $page = site.GetPage (printf "/%s" (strings.TrimSuffix "/_index" (strings.TrimSuffix ".md" $target))) -}}
+  {{- end -}}
+  {{- with $page -}}
+    {{- $href = .RelPermalink -}}
+  {{- else -}}
+    {{- if and (strings.HasSuffix $u.Path ".md") (strings.HasPrefix $repo "docs/") -}}
+      {{- warnf "%s: the link %q names no page" $.PageInner.File.Path $.Destination -}}
+    {{- end -}}
+    {{- $href = printf "%s%s" site.Params.repository $repo -}}
+  {{- end -}}
+  {{- with $u.Fragment -}}{{- $href = printf "%s#%s" $href . -}}{{- end -}}
+{{- end -}}
+<a href="{{ $href }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text }}</a>
+{{- /**/ -}}
