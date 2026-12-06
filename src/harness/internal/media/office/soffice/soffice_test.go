@@ -268,15 +268,27 @@ func TestFakeSoffice(t *testing.T) {
 			t.Fatal("the conversion never started")
 		}
 		e.Close()
+		// Close waits for the runs in flight, so every soffice it started is
+		// already gone when it returns: checked at once, not polled. The
+		// conversion's own answer is sent by the goroutine after ToPDF returns,
+		// which may come just after Close returns, so it is awaited (bounded).
+		pids := fakesoffice.Pids(t, record)
+		if len(pids) == 0 {
+			t.Fatal("the fake recorded no start")
+		}
+		for _, pid := range pids {
+			if !subprocesstest.Exited(pid) {
+				t.Fatalf("soffice %d still runs after Close returned", pid)
+			}
+		}
 		select {
 		case err := <-answered:
 			if err == nil {
 				t.Fatal("a conversion cut short by Close succeeded")
 			}
-		default:
-			t.Fatal("Close returned before the running conversion did")
+		case <-ctx.Done():
+			t.Fatal("the conversion cut short by Close never answered")
 		}
-		gone(t, record)
 		if err := os.RemoveAll(home); err != nil {
 			t.Fatalf("removing the profiles after Close: %v", err)
 		}
