@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -213,6 +214,27 @@ func TestTransportCleanupReleasesHangingBodies(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("the transport's cleanup did not release the hanging body")
+	}
+}
+
+// An Optional turn is served in order like any other, and the end-of-test check
+// does not require it; a required turn left over still fails the test.
+func TestOptionalTurnsMayGoUnrequested(t *testing.T) {
+	optional := func(text string) model.Turn { turn := model.Reply(text); turn.Optional = true; return turn }
+	rec := &recorder{TB: t}
+	tr := model.NewTransport(rec, optional("served"), optional("raced"))
+	resp := post(t, tr)
+	body := must(io.ReadAll(resp.Body))
+	_ = resp.Body.Close()
+	rec.cleanup()
+	if f := rec.failed(); resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "served") || len(f) != 0 {
+		t.Fatalf("optional turns: status %d, body %q, failures %q; want the first served and nothing reported", resp.StatusCode, body, f)
+	}
+	left := &recorder{TB: t}
+	model.NewTransport(left, optional("raced"), model.Reply("required"))
+	left.cleanup()
+	if f := left.failed(); len(f) != 1 || f[0] != "model: 1 scripted turn(s) never requested" {
+		t.Fatalf("a required turn left over reported %q", f)
 	}
 }
 

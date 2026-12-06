@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
@@ -688,9 +690,23 @@ func TestForwardFailureAfterReceiptEndsTransport(t *testing.T) {
 
 // Under Serve a forwarding failure closes the transport and Serve returns it:
 // a prompt whose session.event exceeds the frame bound is never acknowledged.
+//
+// The prompt is queued before its event fails to forward, and an agent runs
+// whether or not its client has been told (sdk-acp-typert.md §6.3, "The client
+// stops reading"), so the queued prompt may start its turn, and reach the model,
+// before the failure ends the transport. What the design promises is the
+// teardown of a client that is gone: the close cancels the active turn with
+// cause disposed and nothing continues detached (§6.3, "The client
+// disconnects"), with at most one turn for the message (DH-O-3). That one turn
+// is scripted to hang, so Serve returns only if the close cancelled it, and is
+// optional: whether it reached the model first is the race the design allows.
 func TestServeEndsOnForwardFailure(t *testing.T) {
 	const frame = 4 << 10
-	srv := newServer(t)
+	turn := hang("never told")
+	turn.Optional = true
+	r := newRig(t, turn)
+	srv := r.server()
+	var id string
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	served := make(chan error, 1)
@@ -729,6 +745,7 @@ func TestServeEndsOnForwardFailure(t *testing.T) {
 			if err := json.Unmarshal(f.Result, &c); err != nil {
 				t.Fatal(err)
 			}
+			id = c.SessionID
 			// The request fits the bound; its event, wrapped in an envelope
 			// and a scope, does not.
 			send(3, "session/prompt", protocol.SessionPromptParams{SessionID: c.SessionID, Content: text(strings.Repeat("x", frame-200)), MessageID: "m1"})
@@ -741,5 +758,43 @@ func TestServeEndsOnForwardFailure(t *testing.T) {
 		}
 	case <-time.After(jsonrpctest.Timeout):
 		t.Fatal("Serve did not return after the forwarding failure")
+	}
+	// The close disposed the agent and waited for its driver: the prompt's
+	// turn, if it started, made its one attempt, and a second request would be
+	// unscripted.
+	if _, live := r.reg.Get(session.ID(id)); live {
+		t.Fatalf("session %s is still live after Serve returned", id)
+	}
+	asked := len(r.tr.Requests())
+	if asked > 1 {
+		t.Fatalf("model requests = %d, want at most the prompt's one turn", asked)
+	}
+	rs, release, err := r.svc.OpenRead(context.Background(), session.ID(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	evs, err := rs.Read(context.Background(), 0, int(rs.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, ended := 0, 0
+	for _, e := range evs {
+		switch e.Type() {
+		case event.TurnStartType.Name():
+			started++
+		case event.TurnEndType.Name():
+			ended++
+			end, err := event.TurnEndType.Decode(e.Record())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if end.Reason.Kind != event.ReasonAborted || end.Reason.Cause != string(agent.CauseDisposed) {
+				t.Fatalf("turn %d ended %+v, want aborted by the close (cause %s)", end.Turn, end.Reason, agent.CauseDisposed)
+			}
+		}
+	}
+	if started > 1 || ended != started || (asked == 1 && started != 1) {
+		t.Fatalf("turns started %d, ended %d, model requests %d: want the prompt's turn, if any, ended by the close", started, ended, asked)
 	}
 }
