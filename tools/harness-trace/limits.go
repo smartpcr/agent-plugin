@@ -18,29 +18,35 @@ import (
 const s47Stage = "DH-S-47"
 
 // limitArea is one step of DH-S-47: the area specification whose carried rows it
-// publishes, and the page under docs/harness/limits that holds them.
+// publishes, and the page under docs/harness/limits that holds them. Generated
+// pages are written by `harness-trace limits` from the set; the Stage 9.3 pages
+// (47.1..47.8) are written by hand, because they carry the decision records and
+// product surfaces of each row, which the ledger does not hold, and the command
+// never overwrites them (Stage 9.5 generates every page). TestLimitPagesMatchTheSet
+// holds both kinds to the set.
 type limitArea struct {
 	Step, Title, Spec, Page string
+	Generated               bool
 }
 
 // limitAreas are the steps 47.1..47.15 in impl.md order, then the D-7 group.
 var limitAreas = []limitArea{
-	{"47.1", "Tools", "areas/tools.md", "tools.md"},
-	{"47.2", "Model providers", "areas/llm.md", "llm.md"},
-	{"47.3", "Session store", "areas/session-store.md", "session-store.md"},
-	{"47.4", "Session views", "areas/session-views.md", "session-views.md"},
-	{"47.5", "Filesystem", "areas/filesystem.md", "filesystem.md"},
-	{"47.6", "Execution", "areas/execution.md", "execution.md"},
-	{"47.7", "Sandbox and SSH", "areas/sandbox-ssh.md", "sandbox-ssh.md"},
-	{"47.8", "Script calling and workflows", "areas/ptc-workflow.md", "ptc-workflow.md"},
-	{"47.9", "Subagents and teams", "areas/subagent-team.md", "subagent-team.md"},
-	{"47.10", "Jobs, schedules, goals and plan mode", "areas/jobs-schedule-goal-plan.md", "jobs-schedule-goal-plan.md"},
-	{"47.11", "Context, compaction and skills", "areas/context-compaction-skill.md", "context-compaction-skill.md"},
-	{"47.12", "MCP, language servers, web and connectors", "areas/mcp-lsp-web-connector.md", "mcp-lsp-web-connector.md"},
-	{"47.13", "Documents, browser use and computer use", "areas/document-browser-computer.md", "document-browser-computer.md"},
-	{"47.14", "Interactions and credentials", "areas/interaction-credentials.md", "interaction-credentials.md"},
-	{"47.15", "Host and telemetry", "areas/host-telemetry.md", "host-telemetry.md"},
-	{d7Step, "Vendor contract gaps (D-7)", "", "vendor-contract-gaps.md"},
+	{"47.1", "Tools", "areas/tools.md", "tools.md", false},
+	{"47.2", "Model providers", "areas/llm.md", "llm.md", false},
+	{"47.3", "Session store", "areas/session-store.md", "session-store.md", false},
+	{"47.4", "Session views", "areas/session-views.md", "session-views.md", false},
+	{"47.5", "Filesystem", "areas/filesystem.md", "filesystem.md", false},
+	{"47.6", "Execution", "areas/execution.md", "execution.md", false},
+	{"47.7", "Sandbox and SSH", "areas/sandbox-ssh.md", "sandbox-ssh.md", false},
+	{"47.8", "Script calling and workflows", "areas/ptc-workflow.md", "ptc-workflow.md", false},
+	{"47.9", "Subagents and teams", "areas/subagent-team.md", "subagent-team.md", true},
+	{"47.10", "Jobs, schedules, goals and plan mode", "areas/jobs-schedule-goal-plan.md", "jobs-schedule-goal-plan.md", true},
+	{"47.11", "Context, compaction and skills", "areas/context-compaction-skill.md", "context-compaction-skill.md", true},
+	{"47.12", "MCP, language servers, web and connectors", "areas/mcp-lsp-web-connector.md", "mcp-lsp-web-connector.md", true},
+	{"47.13", "Documents", "areas/document-browser-computer.md", "document-browser-computer.md", true},
+	{"47.14", "Interactions and credentials", "areas/interaction-credentials.md", "interaction-credentials.md", true},
+	{"47.15", "Host and telemetry", "areas/host-telemetry.md", "host-telemetry.md", true},
+	{d7Step, "Vendor contract gaps (D-7)", "", "vendor-contract-gaps.md", true},
 }
 
 const d7Step = "D-7"
@@ -50,6 +56,45 @@ const d7Step = "D-7"
 var d7Units = []string{
 	"UP-DEBT-limit.packages.llm.llm-deepseek-account.4",
 	"UP-DEBT-marker.packages/account/deepseek-account/src/protocol.ts:245",
+}
+
+// d7Seen is what the product shows for each D-7 gap; the surface tests assert it.
+var d7Seen = map[string]string{
+	d7Units[0]: "The model picker offers no reasoning-effort selector for the vendor's own route.",
+	d7Units[1]: "The turn ends with the generic provider error `llm/server`, whose message carries the code, for example `unknown vendor error \"40001\"`.",
+}
+
+// plannedFeature marks rows that describe a deliverable the area specification places at
+// P2 and this release does not ship, so a page never presents its limit as observed
+// behaviour. Unit is an id prefix when it ends in "." and an exact id otherwise. Dir is the
+// package that will hold the deliverable and Design its anchor in the row's area
+// specification. TestPlannedFeaturesAreNotShipped fails once Dir exists or the deliverable
+// is no longer P2, so the mark goes when the feature lands.
+type plannedFeature struct{ Unit, Dir, Design string }
+
+var limitPlanned = []plannedFeature{
+	{"UP-DEBT-limit.packages.subagent.subagent-acp.", "src/harness/internal/delegate/subagent/acp", "dh-d-subagent-7"},
+	{"UP-DEBT-limit.packages.subagent.subagent-dsh-sdk.", "src/harness/internal/delegate/subagent/sdkchild", "dh-d-subagent-7"},
+	{"UP-DEBT-limit.packages.subagent.subagent-claude-code.", "src/harness/internal/delegate/subagent/claudecode", "dh-d-subagent-8"},
+	{"UP-DEBT-limit.packages.subagent.subagent-codex.", "src/harness/internal/delegate/subagent/codex", "dh-d-subagent-8"},
+	{"UP-DEBT-limit.packages.subagent.subagent.3", "src/harness/internal/delegate/subagent/external", "dh-d-subagent-7"},
+	{"UP-DEBT-limit.packages.connector.", "src/harness/internal/connect/connector", "dh-d-connect-9"},
+	{"UP-DEBT-limit.packages.lsp.", "src/harness/internal/connect/lsp", "dh-d-connect-5"},
+	{"UP-DEBT-limit.packages.web.web-search-deepseek.", "src/harness/internal/connect/web/deepseeksearch", "dh-d-connect-11"},
+	{"UP-DEBT-limit.packages.browser-use.", "src/harness/internal/media/browser", "dh-d-media-5"},
+	{"UP-DEBT-limit.packages.computer-use.", "src/harness/internal/media/computer", "dh-d-media-6"},
+	{"UP-DEBT-limit.packages.host.open-in-app.", "src/harness/internal/host/openpath", "dh-d-host-9"},
+	{"UP-DEBT-limit.packages.host.product-telemetry-otel.", "src/harness/internal/host/telemetry/report", "dh-d-host-6"},
+}
+
+// planned returns the P2 feature a row describes, if any.
+func planned(id string) (plannedFeature, bool) {
+	for _, p := range limitPlanned {
+		if p.Unit == id || (strings.HasSuffix(p.Unit, ".") && strings.HasPrefix(id, p.Unit)) {
+			return p, true
+		}
+	}
+	return plannedFeature{}, false
 }
 
 // setWant is what the committed ledger must yield. The per-area counts are the
@@ -115,6 +160,8 @@ type LimitRow struct {
 	Step     string
 	Class    string // platform-limit, scope-boundary, or unresolved for a D-7 row
 	Platform string
+	Stage    string // the ledger stage, unchanged: DH-S-35 for a D-7 row
+	Spec     string // the ledger spec, which a page row links
 	Fragment string // the agent whose row won the merge
 	Reason   string
 	Links    []string
@@ -180,7 +227,8 @@ func buildPublicationSet(ledger []Row, platforms map[string]string) (Publication
 		if r.Stage != s47Stage {
 			continue
 		}
-		lr := LimitRow{Unit: id, Step: step[r.Spec], Class: r.Class, Fragment: r.Agent, Reason: r.Reason, Links: r.Links}
+		lr := LimitRow{Unit: id, Step: step[strings.SplitN(r.Spec, "#", 2)[0]], Class: r.Class, Stage: r.Stage, Spec: r.Spec,
+			Fragment: r.Agent, Reason: r.Reason, Links: r.Links}
 		switch {
 		case r.Disposition != "carried":
 			problems = append(problems, fmt.Sprintf("%s names %s but is %s, not carried", id, s47Stage, r.Disposition))
@@ -199,9 +247,13 @@ func buildPublicationSet(ledger []Row, platforms map[string]string) (Publication
 		}
 		set.Rows = append(set.Rows, lr)
 	}
+	listed := map[string]bool{}
 	for _, id := range d7Units {
 		r, ok := byUnit[id]
 		switch {
+		case listed[id]:
+			problems = append(problems, fmt.Sprintf("D-7 unit %s is listed twice", id))
+			continue
 		case !ok:
 			problems = append(problems, fmt.Sprintf("D-7 unit %s is not in the ledger", id))
 			continue
@@ -209,8 +261,9 @@ func buildPublicationSet(ledger []Row, platforms map[string]string) (Publication
 			problems = append(problems, fmt.Sprintf("D-7 unit %s is already a %s row", id, s47Stage))
 			continue
 		}
-		set.Rows = append(set.Rows, LimitRow{Unit: id, Step: d7Step, Class: r.Class, Platform: platAny,
-			Fragment: r.Agent, Reason: r.Reason, Links: r.Links})
+		listed[id] = true
+		set.Rows = append(set.Rows, LimitRow{Unit: id, Step: d7Step, Class: r.Class, Platform: platAny, Stage: r.Stage,
+			Spec: r.Spec, Fragment: r.Agent, Reason: r.Reason, Links: r.Links})
 	}
 	order := map[string]int{}
 	for i, a := range limitAreas {
@@ -279,18 +332,73 @@ func (s PublicationSet) row(unit string) (LimitRow, bool) {
 	return LimitRow{}, false
 }
 
-// listing is the set as text: the counts, then one line per row (step,
-// platform, class, fragment, unit). It is the golden of the set.
+// listing is the set as one line per row: step, unit, class, platform and
+// ledger stage. It is the golden of the set and the stdout of `limits`.
 func (s PublicationSet) listing() string {
 	var b strings.Builder
-	stage, platform, scope, steps := s.counts()
-	fmt.Fprintf(&b, "# S47 publication set: %d %s rows (%d platform limits, %d scope boundaries) + %d D-7 rows = %d\n",
-		stage, s47Stage, platform, scope, steps[d7Step], len(s.Rows))
-	for _, a := range limitAreas {
-		fmt.Fprintf(&b, "# %s %s: %d\n", a.Step, a.Title, steps[a.Step])
-	}
 	for _, r := range s.Rows {
-		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\n", r.Step, r.Platform, r.Class, r.Fragment, r.Unit)
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\n", r.Step, r.Unit, r.Class, r.Platform, r.Stage)
+	}
+	return b.String()
+}
+
+// summary is the counts of the set, which `limits` writes to stderr.
+func (s PublicationSet) summary() string {
+	var b strings.Builder
+	stage, platform, scope, steps := s.counts()
+	fmt.Fprintf(&b, "%s: %d rows (%d platform limits, %d scope boundaries) + %d D-7 rows\n",
+		s47Stage, stage, platform, scope, steps[d7Step])
+	for _, a := range limitAreas {
+		fmt.Fprintf(&b, "%s %s: %d\n", a.Step, a.Title, steps[a.Step])
+	}
+	fmt.Fprintf(&b, "publication set: %d ids\n", len(s.Rows))
+	return b.String()
+}
+
+const generatedMark = "<!-- Generated by `harness-trace limits` from trace/ledger.jsonl and section 6 of debt/carried-core.md. Edit those, not this page. -->\n"
+
+var classNames = map[string]string{"platform-limit": "platform limit", "scope-boundary": "scope boundary", "unresolved": "unresolved"}
+
+// renderLimitPage is the generated page of one area, with one anchor per unit.
+func renderLimitPage(a limitArea, s PublicationSet) string {
+	var rows []LimitRow
+	count := map[string]int{}
+	nPlanned := 0
+	for _, r := range s.Rows {
+		if r.Step == a.Step {
+			rows = append(rows, r)
+			count[r.Class]++
+			if _, ok := planned(r.Unit); ok {
+				nPlanned++
+			}
+		}
+	}
+	var b strings.Builder
+	b.WriteString(generatedMark)
+	if a.Step == d7Step {
+		fmt.Fprintf(&b, "# %s\n\n", a.Title)
+		fmt.Fprintf(&b, "These %d rows are gaps in the vendor's published contract (tech-spec D-7, M4-C-24). The ledger keeps them unresolved at DH-S-35; this page states what `dsh` does until the vendor publishes the missing fact.\n\n", len(rows))
+	} else {
+		fmt.Fprintf(&b, "# %s %s: known limits\n\n", a.Step, a.Title)
+		fmt.Fprintf(&b, "These %d rows are the known limits of `dsh` in this area (%s). Platform limits: %d. Scope boundaries: %d. A platform limit is a fact of the named platform or third party; a scope boundary is a choice the specification states.\n\n",
+			len(rows), s47Stage, count["platform-limit"], count["scope-boundary"])
+	}
+	if nPlanned > 0 {
+		fmt.Fprintf(&b, "%d of these rows describe a feature the area specification places at P2. Such a feature is not in this release: the row is marked **Planned (P2), not in this release**, links the deliverable that will ship it, and states the limit the feature will have then, not behaviour of the shipped product.\n\n", nPlanned)
+	}
+	b.WriteString("| Unit | Class | Platform | The limit | Record |\n|---|---|---|---|---|\n")
+	for _, r := range rows {
+		spec := strings.SplitN(r.Spec, "#", 2)[0]
+		name := strings.TrimSuffix(filepath.Base(spec), ".md")
+		text := r.Reason
+		if seen := d7Seen[r.Unit]; seen != "" && a.Step == d7Step {
+			text += " " + seen
+		}
+		text = cell(text)
+		if p, ok := planned(r.Unit); ok {
+			text = fmt.Sprintf("**Planned (P2), not in this release** ([%s](../%s#%s)). %s", strings.ToUpper(p.Design), spec, p.Design, text)
+		}
+		fmt.Fprintf(&b, "| <a id=\"%s\"></a>`%s` | %s | %s | %s | [%s](../%s) |\n", r.Unit, r.Unit, classNames[r.Class], r.Platform, text, name, spec)
 	}
 	return b.String()
 }
@@ -314,15 +422,63 @@ func loadPublicationSet(c config) (PublicationSet, []string, error) {
 	return set, append(problems, more...), nil
 }
 
-// runLimits prints the publication set and its problems; with an evidence
-// record it runs the closure check over its exit table, for the listed steps.
-func runLimits(c config, evidence, steps string) (bool, error) {
+// pageAreas is the generated areas that groups names, every generated area when
+// groups is empty. An unknown group, or a hand-written one, is an error.
+func pageAreas(groups string) ([]limitArea, error) {
+	byStep := map[string]limitArea{}
+	for _, a := range limitAreas {
+		byStep[a.Step] = a
+	}
+	want := map[string]bool{}
+	for _, g := range strings.Split(groups, ",") {
+		if g = strings.TrimSpace(g); g == "" {
+			continue
+		}
+		a, ok := byStep[g]
+		switch {
+		case !ok:
+			return nil, fmt.Errorf("unknown group %q (want 47.9..47.15 or D-7)", g)
+		case !a.Generated:
+			return nil, fmt.Errorf("group %s: docs/harness/limits/%s is written by hand (Stage 9.3), not generated", g, a.Page)
+		}
+		want[g] = true
+	}
+	var out []limitArea
+	for _, a := range limitAreas {
+		if a.Generated && (len(want) == 0 || want[a.Step]) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// runLimits prints the publication set to stdout and its counts and problems to
+// stderr, and writes the generated pages of the named groups (all when empty)
+// unless the set itself is broken. With an evidence record it runs the closure
+// check over its exit table, for the listed steps.
+func runLimits(c config, groups, evidence, steps string) (bool, error) {
+	pages, err := pageAreas(groups)
+	if err != nil {
+		return false, err
+	}
 	set, problems, err := loadPublicationSet(c)
 	if err != nil {
 		return false, err
 	}
+	if len(problems) == 0 {
+		dir := filepath.Join(c.docs, "limits")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return false, err
+		}
+		for _, a := range pages {
+			if err := os.WriteFile(filepath.Join(dir, a.Page), []byte(renderLimitPage(a, set)), 0o644); err != nil {
+				return false, err
+			}
+		}
+	}
 	problems = append(problems, set.check(s47Want)...)
 	fmt.Print(set.listing())
+	fmt.Fprint(os.Stderr, set.summary())
 	if evidence != "" {
 		md, err := os.ReadFile(evidence)
 		if err != nil {
@@ -333,11 +489,13 @@ func runLimits(c config, evidence, steps string) (bool, error) {
 		problems = append(problems, checkExitTable(string(md), sel)...)
 	}
 	if len(problems) > 0 {
-		fmt.Printf("%d problems:\n", len(problems))
-		printProblems(problems)
+		fmt.Fprintf(os.Stderr, "%d problems:\n", len(problems))
+		for _, p := range problems {
+			fmt.Fprintln(os.Stderr, "  -", p)
+		}
 		return false, nil
 	}
-	fmt.Println("ok")
+	fmt.Fprintln(os.Stderr, "ok")
 	return true, nil
 }
 
