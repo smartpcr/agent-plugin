@@ -28,22 +28,40 @@ func Notices(root string) []string {
 	return []string{filepath.Join(root, "LICENSE"), filepath.Join(root, "src", "harness", "THIRD_PARTY_NOTICES.md")}
 }
 
-// RunRelease is the publish command of the release job (46.4). Admission comes before
-// any build: Root must be a clean checkout of Commit, the tag vVersion must point at
-// Commit, and the DH-S-39 record committed at Commit must admit the wheels
-// (ReadProvenance) and list the acceptance wheels the release wheels are paired with.
-// Then vuln runs, the step prepares and publishes the candidate (Run), and the
-// release wheels are written beside the acceptance wheels into the DH-S-46 record of
-// Root (RecordWheels), for the PR that ticks 46.4.
+// Admitted is a release Admit has admitted: its options, the acceptance wheels its
+// DH-S-39 record lists, which the release wheels are paired with, and the provenance
+// check Run repeats before publishing. Only Admit makes one; the zero value publishes
+// nothing.
+type Admitted struct {
+	Options
+	Acceptance []WheelRecord
+	provenance func(context.Context) error
+}
+
+// RunRelease is the publish command of the release job (46.4): Admit, then Release
+// of the admitted options. The publish command builds Dist between the two, so a
+// refused release never builds.
 func (s Step) RunRelease(ctx context.Context, o Options, vuln func(context.Context) VulnResult) (*Candidate, error) {
-	if err := checkCheckout(o.Root, o.Commit); err != nil {
+	a, err := s.Admit(ctx, o)
+	if err != nil {
 		return nil, err
+	}
+	return s.Release(ctx, a, vuln)
+}
+
+// Admit is the admission of the release, which comes before any build: Root must be
+// a clean checkout of Commit, the tag vVersion must point at Commit, and the DH-S-39
+// record committed at Commit must admit the wheels (ReadProvenance) and list the
+// acceptance wheels the release wheels are paired with. Dist is not read.
+func (s Step) Admit(ctx context.Context, o Options) (Admitted, error) {
+	if err := checkCheckout(o.Root, o.Commit); err != nil {
+		return Admitted{}, err
 	}
 	tag := Tag(o.Version)
 	if at, ok, err := s.Client.TagCommit(ctx, tag); err != nil {
-		return nil, fmt.Errorf("release tag %s: %w", tag, err)
+		return Admitted{}, fmt.Errorf("release tag %s: %w", tag, err)
 	} else if !ok || at != o.Commit {
-		return nil, fmt.Errorf("release tag %s points at %q, not the release commit %s", tag, at, o.Commit)
+		return Admitted{}, fmt.Errorf("release tag %s points at %q, not the release commit %s", tag, at, o.Commit)
 	}
 	if s.Provenance == nil {
 		s.Provenance = func(context.Context) error {
@@ -55,20 +73,34 @@ func (s Step) RunRelease(ctx context.Context, o Options, vuln func(context.Conte
 		}
 	}
 	if err := s.Provenance(ctx); err != nil {
-		return nil, fmt.Errorf("%s not built: %w", tag, err)
+		return Admitted{}, fmt.Errorf("%s not built: %w", tag, err)
 	}
 	s39, err := ReadRecordAt(o.Root, o.Commit, acceptance.S39Stage, AcceptanceWheelsHeading)
 	if err != nil {
-		return nil, err
+		return Admitted{}, err
 	}
 	acc, bad := AcceptanceWheels(s39)
 	if len(acc) == 0 {
 		bad = append(bad, fmt.Sprintf("%s lists no acceptance wheel (M4-C-12)", s39.Path))
 	}
 	if len(bad) > 0 {
-		return nil, fmt.Errorf("%s not built: %s", tag, strings.Join(bad, "; "))
+		return Admitted{}, fmt.Errorf("%s not built: %s", tag, strings.Join(bad, "; "))
 	}
-	c, err := s.Run(ctx, Plan{Version: o.Version, Commit: o.Commit, Dist: o.Dist, Out: o.Out, Notices: Notices(o.Root), Vuln: vuln(ctx), Acceptance: acc})
+	return Admitted{Options: o, Acceptance: acc, provenance: s.Provenance}, nil
+}
+
+// Release publishes an admitted release from its built Dist: Root must still be a
+// clean checkout of Commit, since the wheels are built from it after the build ran
+// there. Then vuln runs, the step prepares and publishes the candidate (Run), and the
+// release wheels are written beside the acceptance wheels into the DH-S-46 record of
+// Root (RecordWheels), for the PR that ticks 46.4.
+func (s Step) Release(ctx context.Context, a Admitted, vuln func(context.Context) VulnResult) (*Candidate, error) {
+	o, tag := a.Options, Tag(a.Version)
+	if err := checkCheckout(o.Root, o.Commit); err != nil {
+		return nil, fmt.Errorf("%s not published: after the build: %w", tag, err)
+	}
+	s.Provenance = a.provenance
+	c, err := s.Run(ctx, Plan{Version: o.Version, Commit: o.Commit, Dist: o.Dist, Out: o.Out, Notices: Notices(o.Root), Vuln: vuln(ctx), Acceptance: a.Acceptance})
 	if err != nil {
 		return c, err
 	}

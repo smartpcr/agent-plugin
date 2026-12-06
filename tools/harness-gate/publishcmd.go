@@ -24,11 +24,13 @@ import (
 // runs on the Windows job of the protected release-signing environment, which holds
 // the code-signing certificate: DSH_SIGN_THUMBPRINT names it, DSH_SIGN_TIMESTAMP_URL
 // is the RFC 3161 timestamp server and DSH_SIGNTOOL, when set, the signtool.exe to
-// run. Without --dist it first builds .goreleaser.dsh.yaml with the pinned GoReleaser
-// into <out>/dist, with publishing skipped and no publishing token. It then runs
-// publish.Step.RunRelease with the GitHub CLI client (GH_TOKEN), the step-37.5 wheel
-// tool and govulncheck. retire-draft deletes the acceptance-wheel draft once the
-// committed DH-S-46 record ticks 46.4 (publish.Step.RetireDraft).
+// run. It first admits the release (publish.Step.Admit: clean checkout of the release
+// commit, the tag, the DH-S-39 provenance and acceptance wheels) with the GitHub CLI
+// client (GH_TOKEN), so a refused release builds nothing. Without --dist it then
+// builds .goreleaser.dsh.yaml with the pinned GoReleaser into <out>/dist, with
+// publishing skipped and no publishing token. Last it runs publish.Step.Release with
+// the step-37.5 wheel tool and govulncheck. retire-draft deletes the acceptance-wheel
+// draft once the committed DH-S-46 record ticks 46.4 (publish.Step.RetireDraft).
 //
 // Both exit 0 on success, 1 when the release is refused or fails, 2 on a usage error.
 
@@ -39,8 +41,9 @@ const (
 )
 
 // publishClient and publishVuln are the release host and the vulnerability check of
-// the commands; tests replace them.
+// the commands, and publishBuild the GoReleaser build; tests replace them.
 var (
+	publishBuild  = buildRelease
 	publishClient = func(repo string) publish.Client { return publish.GHClient{Repo: repo} }
 	publishVuln   = func(root string) func(context.Context) publish.VulnResult {
 		return func(ctx context.Context) publish.VulnResult { return publish.GoVulncheck(ctx, root, nil) }
@@ -88,15 +91,23 @@ func runPublish(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "harness-gate publish: %v\n", err)
 		return 2
 	}
-	if o.Dist == "" {
+	build := o.Dist == ""
+	if build {
 		o.Dist = filepath.Join(o.Out, "dist")
-		if err := buildRelease(ctx, stdout, o.Root, o.Dist, publish.Tag(o.Version)); err != nil {
+	}
+	step := publish.Step{Signer: signer, Client: publishClient(repo), Wheels: publishWheels(o.Root), Log: stdout}
+	a, err := step.Admit(ctx, o)
+	if err != nil {
+		fmt.Fprintf(stdout, "harness-gate publish: FAILED: %v\n", err)
+		return 1
+	}
+	if build {
+		if err := publishBuild(ctx, stdout, o.Root, o.Dist, publish.Tag(o.Version)); err != nil {
 			fmt.Fprintf(stdout, "harness-gate publish: FAILED: %v\n", err)
 			return 1
 		}
 	}
-	step := publish.Step{Signer: signer, Client: publishClient(repo), Wheels: publishWheels(o.Root), Log: stdout}
-	c, err := step.RunRelease(ctx, o, publishVuln(o.Root))
+	c, err := step.Release(ctx, a, publishVuln(o.Root))
 	if err != nil {
 		fmt.Fprintf(stdout, "harness-gate publish: FAILED: %v\n", err)
 		return 1
