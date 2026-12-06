@@ -1,6 +1,7 @@
 package sqlite_test
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -12,12 +13,19 @@ import (
 // The budgets of fact F-2 (DH-T-STORE-18, DH-ADR-TOOLCHAIN-14), compiled in so no
 // environment can relax them. They were set from the first measured run
 // (docs/stories/harness-DSH-M1/evidence/DH-S-7.md) with headroom for slower disks
-// and the fsync cost of CI runners.
+// and the fsync cost of CI runners. The append budget is per operating system:
+// a synced commit on a windows-latest runner's disk takes about 4 ms at the
+// median, so Windows gets the same ~4x headroom over that lane's measured p95
+// (DH-S-7, "Budgets"). It is chosen by runtime.GOOS, never by the environment.
 const (
-	budgetOpenP95        = 250 * time.Millisecond
-	budgetAppendP95      = 10 * time.Millisecond
-	budgetAppendFlushP95 = 50 * time.Millisecond
+	budgetOpenP95            = 250 * time.Millisecond
+	budgetAppendP95Default   = 10 * time.Millisecond
+	budgetAppendP95OnWindows = 30 * time.Millisecond
+	budgetAppendFlushP95     = 50 * time.Millisecond
 )
+
+// budgetAppendP95 is the append budget of this build's operating system.
+var budgetAppendP95 = map[bool]time.Duration{false: budgetAppendP95Default, true: budgetAppendP95OnWindows}[runtime.GOOS == "windows"]
 
 const budgetAppends = 1000
 

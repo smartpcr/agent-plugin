@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -35,11 +36,16 @@ var sdmaOuterT *testing.T
 // budgetAppendP95 and budgetAppendFlushP95 in
 // internal/session/store/sqlite/budget_test.go: nothing keeps the two in step,
 // so a change to F-2 must update both. underBudget also checks each figure
-// against the one the feature file names.
+// against the one the feature file names. The append budget is per operating
+// system (DH-S-7, "Budgets"), chosen by runtime.GOOS, never by the environment.
 const (
-	sdmaBudgetAppendP95      = 10 * time.Millisecond
-	sdmaBudgetAppendFlushP95 = 50 * time.Millisecond
+	sdmaBudgetAppendP95Default   = 10 * time.Millisecond
+	sdmaBudgetAppendP95OnWindows = 30 * time.Millisecond
+	sdmaBudgetAppendFlushP95     = 50 * time.Millisecond
 )
+
+// sdmaBudgetAppendP95 is the append budget of this build's operating system.
+var sdmaBudgetAppendP95 = map[bool]time.Duration{false: sdmaBudgetAppendP95Default, true: sdmaBudgetAppendP95OnWindows}[runtime.GOOS == "windows"]
 
 var sdmaBG = context.Background()
 
@@ -475,13 +481,20 @@ func (s *sdmaState) everyAppendDurable() error {
 	return nil
 }
 
-func (s *sdmaState) underBudget(which string, ms int) func() error {
+// underBudget checks the p95 of which against its compiled budget, and that
+// budget against the one the feature names: ms, or onWindows (when not zero) on
+// a Windows build.
+func (s *sdmaState) underBudget(which string, ms, onWindows int) func() error {
 	return func() error {
 		d, budget := s.both, sdmaBudgetAppendFlushP95
 		if which == "append" {
 			d, budget = s.appendOnly, sdmaBudgetAppendP95
 		}
-		if want := time.Duration(ms) * time.Millisecond; want != budget {
+		named := ms
+		if onWindows != 0 && runtime.GOOS == "windows" {
+			named = onWindows
+		}
+		if want := time.Duration(named) * time.Millisecond; want != budget {
 			return fmt.Errorf("the feature names %v but the compiled %s budget is %v", want, which, budget)
 		}
 		if len(d) == 0 {
@@ -536,8 +549,8 @@ func InitializeScenario_sqlite_store_leases_and_recovery_sqlite_driver_measureme
 	ctx.Step(`^the pinned modernc\.org/sqlite driver$`, s.pinnedDriver)
 	ctx.Step(`^TestBudgetStoreAppend runs (\d+) single-event appends with flush$`, s.runBudget)
 	ctx.Step(`^every append is durable$`, s.everyAppendDurable)
-	ctx.Step(`^the append\+flush p95 is under the compiled budget of (\d+) ms$`, func(ms int) error { return s.underBudget("append+flush", ms)() })
-	ctx.Step(`^the append p95 is under the compiled budget of (\d+) ms$`, func(ms int) error { return s.underBudget("append", ms)() })
+	ctx.Step(`^the append\+flush p95 is under the compiled budget of (\d+) ms$`, func(ms int) error { return s.underBudget("append+flush", ms, 0)() })
+	ctx.Step(`^the append p95 is under the compiled budget of (\d+) ms, or (\d+) ms on Windows$`, func(ms, onWindows int) error { return s.underBudget("append", ms, onWindows)() })
 	ctx.Step(`^the measured figures are printed for the evidence record$`, s.printFigures)
 }
 
