@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/png"
@@ -229,16 +230,76 @@ type planEvent struct {
 	Outcome   string `json:"outcome"`
 }
 
-// isWriteTool and isShellTool sort tool names: a file-writing call and a shell
-// call.
-func isWriteTool(name string) bool {
-	n := strings.ToLower(name)
-	return strings.Contains(n, "write") || strings.Contains(n, "edit") || strings.Contains(n, "patch")
-}
+// isWriteTool and isShellTool sort the product's model-facing tool names:
+// world/fs/tools WriteName, EditName and ApplyPatchName, and
+// world/shellexec/tools BashName and PwshName (a persistent shell is named by
+// its backend, bash or pwsh). A scenario imports no product package
+// (DH-D-UTIL-8), so the names are copied here.
+func isWriteTool(name string) bool { return name == "write" || name == "edit" || name == "apply_patch" }
 
-func isShellTool(name string) bool {
-	n := strings.ToLower(name)
-	return strings.Contains(n, "shell") || strings.Contains(n, "bash") || strings.Contains(n, "pwsh") || strings.Contains(n, "exec")
+func isShellTool(name string) bool { return name == "bash" || name == "pwsh" }
+
+// The plan guard's refusal code and the plan-mode exit tool (delegate/plan
+// CodeReadOnly and ExitTool).
+const (
+	planReadOnly = "plan/read-only"
+	planExitTool = "exit_plan_mode"
+)
+
+// shellFailed reports whether a shell call's result shows its command did not
+// succeed: the call was refused (an error result, plan/read-only where the
+// ceiling cannot be applied), or its structured result (one-shot exit_code,
+// persistent exitCode, in any text or object of the logged result) did not
+// exit 0. A write the read-only sandbox stops is not an error result: the
+// command runs and exits non-zero.
+func shellFailed(data json.RawMessage, isError bool) bool {
+	if isError {
+		return true
+	}
+	type outcome struct {
+		Outcome    string `json:"outcome"`
+		ExitCode   *int   `json:"exit_code"`
+		ExitCodeV2 *int   `json:"exitCode"`
+	}
+	failed := func(o outcome) bool {
+		code := o.ExitCode
+		if code == nil {
+			code = o.ExitCodeV2
+		}
+		return o.Outcome != "exited" || code == nil || *code != 0
+	}
+	var doc any
+	if json.Unmarshal(data, &doc) != nil {
+		return false
+	}
+	found, bad := false, false
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if _, ok := x["outcome"].(string); ok {
+				var o outcome
+				if b, err := json.Marshal(x); err == nil && json.Unmarshal(b, &o) == nil {
+					found, bad = true, bad || failed(o)
+				}
+				return
+			}
+			for _, e := range x {
+				walk(e)
+			}
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case string:
+			var o outcome
+			if strings.Contains(x, `"outcome"`) && json.Unmarshal([]byte(x), &o) == nil && o.Outcome != "" {
+				found, bad = true, bad || failed(o)
+			}
+		}
+	}
+	walk(doc)
+	return found && bad
 }
 
 // planLogMisses are the plan-mode clauses of the log (DH-E-JOBS-5, and the
@@ -265,19 +326,19 @@ func planLogMisses(t *testing.T, evs []protocol.Event, feedback string, attempte
 		case "tool/call":
 			decode(t, e, &p)
 			calls[p.CallID] = p
-			if p.Name == "exit_plan_mode" && strings.Contains(p.Arguments, "#") {
+			if p.Name == planExitTool && strings.Contains(p.Arguments, "#") {
 				plan = true
 			}
 		case "tool/result":
 			decode(t, e, &p)
-			c, readOnly := calls[p.CallID], strings.Contains(string(e.Data), "plan/read-only")
+			c, readOnly := calls[p.CallID], strings.Contains(string(e.Data), planReadOnly)
 			switch {
 			case on && !off && isWriteTool(c.Name):
 				writes++
 				if !readOnly {
 					miss = append(miss, fmt.Sprintf("write call %s (%s) in plan mode has no plan/read-only result", p.CallID, c.Name))
 				}
-			case on && !off && isShellTool(c.Name) && strings.Contains(c.Arguments, planFile) && !p.IsError:
+			case on && !off && isShellTool(c.Name) && strings.Contains(c.Arguments, planFile) && !shellFailed(e.Data, p.IsError):
 				miss = append(miss, fmt.Sprintf("shell call %s naming %s succeeded in plan mode", p.CallID, planFile))
 			case off && isWriteTool(c.Name) && !p.IsError && !readOnly:
 				wrote = true

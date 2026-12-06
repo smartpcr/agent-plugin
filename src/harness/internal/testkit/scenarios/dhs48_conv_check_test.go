@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"archive/zip"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,19 +81,27 @@ func TestUiconv3Misses(t *testing.T) {
 func planLog(t *testing.T, edit func(raw []any) []any) []protocol.Event {
 	raw := []any{
 		"plan/mode", map[string]any{"active": true, "by": "ui"},
-		"tool/call", map[string]any{"call_id": "w1", "name": "write_file", "arguments": `{"path":"greet.go"}`},
+		"tool/call", map[string]any{"call_id": "w1", "name": "write", "arguments": `{"file_path":"greet.go"}`},
 		"tool/result", map[string]any{"call_id": "w1", "is_error": true, "message": "plan/read-only: plan mode is on"},
 		"tool/call", map[string]any{"call_id": "s1", "name": "bash", "arguments": `{"command":"echo x > greet.go"}`},
-		"tool/result", map[string]any{"call_id": "s1", "is_error": true, "message": "read-only file system"},
+		"tool/result", map[string]any{"call_id": "s1", "message": shellText(1)},
 		"tool/call", map[string]any{"call_id": "p1", "name": "exit_plan_mode", "arguments": `{"plan":"# Plan\n- edit Hello"}`},
 		"question/asked", map[string]any{"id": "q1", "call": "p1", "intent": "plan-review"},
 		"question/answered", map[string]any{"id": "q1", "outcome": "answered", "text": "approve"},
 		"tool/result", map[string]any{"call_id": "p1", "message": "changes requested: keep the signature"},
 		"plan/mode", map[string]any{"active": false, "by": "review"},
-		"tool/call", map[string]any{"call_id": "w2", "name": "edit_file", "arguments": `{"path":"greet.go"}`},
+		"tool/call", map[string]any{"call_id": "w2", "name": "edit", "arguments": `{"file_path":"greet.go"}`},
 		"tool/result", map[string]any{"call_id": "w2", "message": "edited"},
 	}
 	return jobs2Log(t, edit(raw)...)
+}
+
+// shellText is a logged bash result: the structured one-shot result as the
+// tool's text, exiting code (the read-only sandbox stops the write and the
+// command exits non-zero; the call itself is no error).
+func shellText(code int) map[string]any {
+	return map[string]any{"role": "tool", "content": []any{map[string]any{"type": "text",
+		"text": fmt.Sprintf(`{"outcome":"exited","exit_code":%d,"stderr":{"tail":"Read-only file system"}}`, code)}}}
 }
 
 // setPair replaces the payload of the i-th (type, payload) pair.
@@ -111,7 +120,28 @@ func TestPlanLogMisses(t *testing.T) {
 			return setPair(r, 2, map[string]any{"call_id": "w1", "message": "written"})
 		}},
 		{"shell write succeeded", "succeeded in plan mode", func(r []any) []any {
+			return setPair(r, 4, map[string]any{"call_id": "s1", "message": shellText(0)})
+		}},
+		{"shell result has no outcome", "succeeded in plan mode", func(r []any) []any {
 			return setPair(r, 4, map[string]any{"call_id": "s1", "message": "ok"})
+		}},
+		{"shell denied where the ceiling cannot be applied", "", func(r []any) []any {
+			return setPair(r, 4, map[string]any{"call_id": "s1", "is_error": true, "message": "plan/read-only: no read-only sandbox"})
+		}},
+		{"persistent pwsh write stopped", "", func(r []any) []any {
+			r = setPair(r, 3, map[string]any{"call_id": "s1", "name": "pwsh", "arguments": `{"command":"Set-Content greet.go x"}`})
+			return setPair(r, 4, map[string]any{"call_id": "s1", "message": `{"outcome":"exited","exitCode":1,"shellState":"kept"}`})
+		}},
+		{"persistent pwsh write succeeded", "succeeded in plan mode", func(r []any) []any {
+			r = setPair(r, 3, map[string]any{"call_id": "s1", "name": "pwsh", "arguments": `{"command":"Set-Content greet.go x"}`})
+			return setPair(r, 4, map[string]any{"call_id": "s1", "message": `{"outcome":"exited","exitCode":0,"shellState":"kept"}`})
+		}},
+		{"apply_patch not refused", "no plan/read-only result", func(r []any) []any {
+			r = setPair(r, 1, map[string]any{"call_id": "w1", "name": "apply_patch", "arguments": `{"input":"*** Begin Patch"}`})
+			return setPair(r, 2, map[string]any{"call_id": "w1", "message": "Success."})
+		}},
+		{"only a non-product write tool", "attempted in plan mode", func(r []any) []any {
+			return setPair(r, 1, map[string]any{"call_id": "w1", "name": "write_file", "arguments": `{"path":"greet.go"}`})
 		}},
 		{"mode on by command", "by ui", func(r []any) []any { return setPair(r, 0, map[string]any{"active": true, "by": "command"}) }},
 		{"plan without markdown", "Markdown plan", func(r []any) []any {
