@@ -758,7 +758,15 @@ func runLimits(c config, groups, evidence, steps string, check bool) (bool, erro
 		}
 		sel, bad := set.only(steps)
 		problems = append(problems, bad...)
-		problems = append(problems, checkExitTable(string(md), sel, tests)...)
+		abs, err := filepath.Abs(evidence)
+		if err != nil {
+			return false, err
+		}
+		rel, err := filepath.Rel(c.repo, filepath.Dir(abs))
+		if err != nil {
+			return false, err
+		}
+		problems = append(problems, checkExitTable(string(md), filepath.ToSlash(rel), sel, tests)...)
 	}
 	if len(problems) > 0 {
 		fmt.Fprintf(os.Stderr, "%d problems:\n", len(problems))

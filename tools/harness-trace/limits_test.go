@@ -389,7 +389,7 @@ func TestCommittedExitTableIsComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range checkExitTable(string(md), set, tests) {
+	for _, p := range checkExitTable(string(md), exitDir, set, tests) {
 		if !strings.Contains(p, ": no observation run id (") {
 			t.Error(p)
 		}
@@ -409,6 +409,10 @@ func TestExitTableSurfaceNamesAnExistingTest(t *testing.T) {
 		{surfaced, shows, "-", surfaced + ": the Test column does not name TestJobListSaysJobsEndWithTheHost, which asserts the surface"},
 		{surfaced, shows, "`TestJobListSaysJobsEndWithTheHost`, `TestGone`", surfaced + ": test TestGone is not in the repository"},
 		{surfaced, pageTextOnly, "-", surfaced + `: "page text only", but the product shows ` + shows},
+		{surfaced, "", "`TestJobListSaysJobsEndWithTheHost`", surfaced + `: surface ""; want what the product shows, as the page states it: ` + fmt.Sprintf("%q", shows)},
+		{surfaced, "-", "`TestJobListSaysJobsEndWithTheHost`", surfaced + `: surface "-"; want what the product shows, as the page states it: ` + fmt.Sprintf("%q", shows)},
+		{surfaced, "jobs end", "-", surfaced + `: surface "jobs end"; want what the product shows, as the page states it: ` + fmt.Sprintf("%q", shows) + "\n" +
+			surfaced + ": the Test column does not name TestJobListSaysJobsEndWithTheHost, which asserts the surface"},
 		{exitWin, "a banner", "-", exitWin + `: surface "a banner", but the row has no product surface (want "page text only")`},
 		{exitWin, pageTextOnly, "-", ""},
 	} {
@@ -436,6 +440,9 @@ const (
 	exitBoth  = "UP-DEBT-limit.packages.ssh.sandbox-ssh.1"
 	exitMacWn = "UP-DEBT-limit.packages.terminal.terminal-bash.2"
 )
+
+// exitDir is the repository directory of the DH-S-47 record.
+const exitDir = "docs/stories/harness-DSH-M4/evidence"
 
 // exitPage6 is the Page, Surface and Test cells of a 47.6 row with no surface.
 const exitPage6 = "[execution.md](../../../harness/limits/execution.md) | page text only | -"
@@ -485,7 +492,7 @@ func TestExitTablePlatformMatchesRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return checkExitTable(string(b), set, nil)
+		return checkExitTable(string(b), exitDir, set, nil)
 	}
 
 	bad := check("bad.md", exitRecord("`wsl-1`", "`wsl-1`"))
@@ -501,12 +508,38 @@ func TestExitTablePlatformMatchesRow(t *testing.T) {
 		t.Fatalf("missing row problems = %q", missing)
 	}
 	wrongPage := check("page.md", strings.Replace(exitRecord("`win-1`", macosNotRun), "limits/sandbox-ssh.md)", "limits/execution.md)", 1))
-	if len(wrongPage) != 1 || !strings.Contains(wrongPage[0], exitBoth+": page \"[sandbox-ssh.md](../../../harness/limits/execution.md)\", want a link to docs/harness/limits/sandbox-ssh.md") {
-		t.Fatalf("wrong page problems = %q", wrongPage)
+	if want := exitBoth + `: page link "../../../harness/limits/execution.md" resolves to docs/harness/limits/execution.md; want docs/harness/limits/sandbox-ssh.md`; len(wrongPage) != 1 || wrongPage[0] != want {
+		t.Fatalf("wrong page problems = %q, want %q", wrongPage, want)
 	}
 	unknown := check("unknown.md", exitRecord("`win-9`", macosNotRun))
 	if len(unknown) == 0 || !strings.Contains(unknown[0], "run win-9 is not in the observations") {
 		t.Fatalf("unknown run problems = %q", unknown)
+	}
+}
+
+// The Page cell is one relative link that resolves from the record to the
+// group's page: text that only contains the page's path, a link that resolves
+// elsewhere, an external URL, or an anchor of another row is a problem.
+func TestExitTablePageLinkResolvesToTheGroupPage(t *testing.T) {
+	const page = "sandbox-ssh.md"
+	want := "docs/harness/limits/" + page
+	for _, tc := range []struct{ cell, want string }{
+		{"[sandbox-ssh.md](../../../harness/limits/sandbox-ssh.md)", ""},
+		{"[x](../../../harness/limits/sandbox-ssh.md#" + exitBoth + ")", ""},
+		{"", exitBoth + `: page "" is not one Markdown link; want a link to ` + want},
+		{"docs/harness/limits/sandbox-ssh.md", exitBoth + `: page "docs/harness/limits/sandbox-ssh.md" is not one Markdown link; want a link to ` + want},
+		{"docs/harness/limits/sandbox-ssh.md.bak", exitBoth + `: page "docs/harness/limits/sandbox-ssh.md.bak" is not one Markdown link; want a link to ` + want},
+		{"see [a](../../../harness/limits/sandbox-ssh.md)", exitBoth + `: page "see [a](../../../harness/limits/sandbox-ssh.md)" is not one Markdown link; want a link to ` + want},
+		{"[a](../../../harness/limits/sandbox-ssh.md) [b](../../../harness/limits/sandbox-ssh.md)", exitBoth + `: page "[a](../../../harness/limits/sandbox-ssh.md) [b](../../../harness/limits/sandbox-ssh.md)" is not one Markdown link; want a link to ` + want},
+		{"[a](../../../harness/limits/sandbox-ssh.md.bak)", exitBoth + `: page link "../../../harness/limits/sandbox-ssh.md.bak" resolves to docs/harness/limits/sandbox-ssh.md.bak; want ` + want},
+		{"[a](../../harness/limits/sandbox-ssh.md)", exitBoth + `: page link "../../harness/limits/sandbox-ssh.md" resolves to docs/stories/harness/limits/sandbox-ssh.md; want ` + want},
+		{"[a](https://example.com/docs/harness/limits/sandbox-ssh.md)", exitBoth + `: page link "https://example.com/docs/harness/limits/sandbox-ssh.md" is not a relative link in the repository; want ` + want},
+		{"[a](/docs/harness/limits/sandbox-ssh.md)", exitBoth + `: page link "/docs/harness/limits/sandbox-ssh.md" is not a relative link in the repository; want ` + want},
+		{"[a](../../../harness/limits/sandbox-ssh.md#" + exitWin + ")", exitBoth + `: page link "../../../harness/limits/sandbox-ssh.md#` + exitWin + `" names anchor "` + exitWin + `"; want none or ` + exitBoth},
+	} {
+		if got := strings.Join(checkPage(exitBoth, tc.cell, exitDir, page), "\n"); got != tc.want {
+			t.Errorf("cell %q: problems %q, want %q", tc.cell, got, tc.want)
+		}
 	}
 }
 
