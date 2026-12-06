@@ -94,6 +94,46 @@ public static class LoaderTests
             await root.DisposeAsync();
         });
 
+        // docs/architecture.md AR-ADR-14: "A runtime commit made while a reload is applied is kept."
+        Harness.Case("loader: a runtime commit made while a reload is applied is kept", async () =>
+        {
+            GatedValue.Reset();
+            (var root, var loader, var _) = await StartAsync();
+            await loader.ApplyAsync([Gated(0), Echo("a", "v1")]);
+
+            // the reload changes "a" and restarts "gated", whose load holds the apply open
+            var reload = loader.ApplyAsync([Gated(1), Echo("a", "v2")]);
+            await GatedValue.Started.Task;
+            Assert.Equal("v2", TextOf(loader.Find("a")!.Options));
+            await loader.Find("a")!.Fiber!.UpdateAsync(new EchoPlugin.Options { Times = 1, Text = "runtime" });
+            GatedValue.Release.SetResult();
+            await reload;
+
+            Assert.Equal("runtime", TextOf(loader.Snapshot().Single(options => options.Id == "a")));
+            Assert.Equal("runtime", TextOf(loader.Find("a")!.Options));
+            Assert.Equal("runtime", ((EchoPlugin.Options)loader.Find("a")!.Fiber!.Config!).Text);
+            await root.DisposeAsync();
+        });
+
+        Harness.Case("loader: a runtime commit made before a reload reaches its entry is kept", async () =>
+        {
+            GatedDispose.Reset();
+            (var root, var loader, var _) = await StartAsync();
+            await loader.ApplyAsync([new EntryOptions { Id = "slow", Name = nameof(GatedDispose) }, Echo("a", "v1")]);
+
+            // removing "slow" holds the apply open before it records "a"
+            var reload = loader.ApplyAsync([Echo("a", "v1")]);
+            await GatedDispose.Disposing.Task;
+            await loader.Find("a")!.Fiber!.UpdateAsync(new EchoPlugin.Options { Times = 1, Text = "runtime" });
+            GatedDispose.Release.SetResult();
+            await reload;
+
+            Assert.Equal("runtime", TextOf(loader.Snapshot().Single(options => options.Id == "a")));
+            Assert.Equal("runtime", TextOf(loader.Find("a")!.Options));
+            Assert.Equal("runtime", ((EchoPlugin.Options)loader.Find("a")!.Fiber!.Config!).Text);
+            await root.DisposeAsync();
+        });
+
         Harness.Case("json file: a runtime save keeps a concurrent file edit", async () =>
         {
             var directory = Directory.CreateTempSubdirectory("cordis-merge");
@@ -205,7 +245,21 @@ public static class LoaderTests
                 var temp = Path.Combine(directory.FullName, $"cordis.json.{Guid.NewGuid():n}.tmp");
                 var content = $$"""[ { "id": "a", "name": "EchoPlugin", "config": { "times": 1, "text": "{{text}}" } } ]""";
                 await File.WriteAllTextAsync(temp, content);
-                File.Move(temp, path, overwrite: true);
+
+                // Windows refuses to rename over a file that is open, here by the component's own
+                // re-read after an event. A saver retries, as the component's writer does.
+                for (var attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        File.Move(temp, path, overwrite: true);
+                        return;
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException && attempt < 10)
+                    {
+                        await Task.Delay(20 * attempt);
+                    }
+                }
             }
 
             await SaveByRenameAsync("v2");
@@ -214,7 +268,7 @@ public static class LoaderTests
             // the component's own write-back is itself a rename; watching must continue after it
             await loader.Find("a")!.Fiber!.UpdateAsync(new EchoPlugin.Options { Times = 1, Text = "runtime" });
             await Assert.Eventually(
-                () => File.ReadAllText(path).Contains("\"runtime\"", StringComparison.Ordinal),
+                () => SharedFile.ReadAllText(path).Contains("\"runtime\"", StringComparison.Ordinal),
                 "the runtime change was not written back");
 
             await SaveByRenameAsync("v3");
@@ -241,6 +295,15 @@ public static class LoaderTests
         Name = nameof(EchoPlugin),
         Config = JsonSerializer.SerializeToElement(new { times = 1, text }),
     };
+
+    private static EntryOptions Gated(int value) => new()
+    {
+        Id = "gated",
+        Name = nameof(GatedValue),
+        Config = JsonSerializer.SerializeToElement(new { value }),
+    };
+
+    private static string? TextOf(EntryOptions options) => options.Config?.GetProperty("text").GetString();
 
     private static EntryOptions Group(string id, params EntryOptions[] children) => new()
     {
