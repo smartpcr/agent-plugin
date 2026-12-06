@@ -41,8 +41,10 @@ jobs:
       - task: GoTool@0
         inputs:
           version: "1.27.4"
+      # An undefined variable-group macro stays as its literal text, e.g.
+      # "$(GH_TOKEN)", so a value of that form counts as unset too.
       - pwsh: |
-          $missing = @('DSH_RELEASE_THUMBPRINT', 'DSH_UPGRADE_FROM_TAG', 'DSH_RELEASE_TAG', 'GH_TOKEN') | Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+          $missing = @('DSH_RELEASE_THUMBPRINT', 'DSH_UPGRADE_FROM_TAG', 'DSH_RELEASE_TAG', 'GH_TOKEN') | Where-Object { $v = [Environment]::GetEnvironmentVariable($_); -not $v -or $v -match '^\$\(.+\)$' }
           if ($missing) { Write-Output "##vso[task.logissue type=error]not set: $($missing -join ', ')"; exit 1 }
         displayName: Inputs declared
         env:
