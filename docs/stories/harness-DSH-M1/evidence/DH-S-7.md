@@ -98,8 +98,10 @@ windows-latest run on main (`9142ef3a`) measured an append p95 of 63.2 ms, and
 append + flush over its 50 ms budget. The runner's default TEMP is on the OS disk
 (C:), whose synced writes stall now and then. CI now measures on the runner's
 workspace disk (D:, `RUNNER_TEMP`). The `e2e-sqlite-store-leases-and-recovery`
-workflow points TMP and TEMP there on Windows before the F-2 step, and runs that
-step before the `-race` store suite, which loads the same disk. The harness gate's
+workflow points TMP and TEMP there on Windows, and runs the F-2 step after the
+`-race` store suite. Run first, right after setup-go restored its build cache,
+it measured an append p95 of 13.2 ms on ubuntu-latest (max 316 ms), because that
+cache was still being written back to the disk. The harness gate's
 budget gate gives its child `TMP`, `TEMP` and `TMPDIR` = `RUNNER_TEMP` whenever
 that variable is set (`BudgetEnv`). This chooses only where the test's files go;
 the budget values are unchanged.

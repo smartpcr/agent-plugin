@@ -57,11 +57,14 @@ jobs:
         run: |
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      # The measurement runs first, before the -race store suite loads the disk.
-      - name: Driver measurement (F-2)
-        run: go -C src/harness test -run TestBudgetStoreAppend -count=1 -v ./internal/session/store/sqlite
       - name: Store tests
         run: go -C src/harness test -race -shuffle=on -count=1 ./internal/session/store/...
+      # The measurement runs after the store suite, not first: right after
+      # setup-go restores its build cache the disk is still writing that cache
+      # back, and a synced commit then waits behind it (ubuntu-latest measured an
+      # append p95 of 13.2 ms, max 316 ms, when F-2 ran first; below 1 ms after).
+      - name: Driver measurement (F-2)
+        run: go -C src/harness test -run TestBudgetStoreAppend -count=1 -v ./internal/session/store/sqlite
       - name: Godog scenarios
         run: |
           set -o pipefail
