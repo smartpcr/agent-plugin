@@ -32,27 +32,47 @@ import (
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/publish"
 )
 
-// The harness:DSH-M4 Stage 10.1 suite (release candidate acceptance preflight). Both
-// scenarios drive the real harness-gate binary built from this checkout:
+// The harness:DSH-M4 Stage 10.1 suite (release candidate acceptance preflight). Every
+// scenario drives the real harness-gate binary built from this checkout:
 //
 //   - "Entry refuses an unbuilt stage" runs "harness-gate entry --story harness:DSH-M4
 //     --stage DH-S-48 --scored" over a scratch git repository of evidence records
 //     (in-process proof: fixture records, no service);
-//   - "Candidate checksum matches" runs "harness-gate rc-preflight --lane win|wsl" on
-//     the downloaded candidate of this host's platform (service:windows-host, or
-//     service:linux-wsl on Linux). When DSH_RELEASE_TAG names a published release the
-//     candidate is downloaded with "gh release download"; otherwise no 46.4 release
-//     exists yet (DH-S-48.md, "Release candidate"), so the suite stands up an
-//     ephemeral release: the real dsh of src/harness built with the release ldflags,
-//     packed as dsh_<version>_<goos>_<goarch>.zip|.tar.gz with its dsh_checksums.txt,
-//     served from a loopback HTTP server under the GitHub release download path and
-//     downloaded from it.
+//   - "Candidate checksum matches" and "A tampered candidate does not match"
+//     (@setup-lab-release-candidate; service:windows-host, or service:linux-wsl on
+//     Linux) run "harness-gate rc-preflight --lane win|wsl" on the candidate of this
+//     host's platform downloaded with "gh release download" from the published
+//     release DSH_RELEASE_TAG names. They are selected only there; elsewhere they are
+//     deselected and logged as skipped, so they never report passed;
+//   - the "Local stand-in ..." scenarios (in-process proof, not release acceptance)
+//     run the same rc-preflight steps on an ephemeral release: the real dsh of
+//     src/harness built with the release ldflags, packed as
+//     dsh_<version>_<goos>_<goarch>.zip|.tar.gz with a dsh_checksums.txt written from
+//     that archive, served from a loopback HTTP server under the GitHub release
+//     download path and downloaded from it.
 
-// rcpReleaseTagEnv names a published release whose candidate is downloaded instead of
-// the ephemeral one.
+// rcpReleaseTagEnv names the published release whose candidate the
+// @setup-lab-release-candidate scenarios download.
 const rcpReleaseTagEnv = "DSH_RELEASE_TAG"
 
-// rcpVersion is the version of the ephemeral release candidate.
+// rcpLabTag classifies the release-candidate acceptance scenarios as lab setups: they
+// are selected only on a provided Windows host or WSL machine with DSH_RELEASE_TAG set.
+const rcpLabTag = "@setup-lab-release-candidate"
+
+// rcpVenueMissing names what this machine lacks to run the @setup-lab-release-candidate
+// scenarios; empty selects them.
+func rcpVenueMissing() []string {
+	var missing []string
+	if _, err := rcpLane(); err != nil {
+		missing = append(missing, "a Windows host or WSL machine (GOOS is "+runtime.GOOS+")")
+	}
+	if strings.TrimSpace(os.Getenv(rcpReleaseTagEnv)) == "" {
+		missing = append(missing, rcpReleaseTagEnv+" (no published 46.4 release named)")
+	}
+	return missing
+}
+
+// rcpVersion is the version of the local stand-in candidate.
 const rcpVersion = "0.0.0-e2e.48"
 
 const rcpStory = "harness:DSH-M4"
@@ -589,9 +609,47 @@ func (w *rcpWorld) admittedOnce45Built() error {
 	return nil
 }
 
-// --- Scenario: Candidate checksum matches ---
+// --- Scenarios: Candidate checksum matches / A tampered candidate does not match ---
 
+// downloadedCandidate downloads the published release's candidate with gh. The
+// @setup-lab-release-candidate scenarios are only selected on the venue, so a missing
+// DSH_RELEASE_TAG here fails rather than falls back to a stand-in.
 func (w *rcpWorld) downloadedCandidate(checksumFile string) error {
+	if err := w.prepareDownload(checksumFile); err != nil {
+		return err
+	}
+	tag := strings.TrimSpace(os.Getenv(rcpReleaseTagEnv))
+	if tag == "" {
+		return fmt.Errorf("%s is unset: the release-candidate acceptance scenarios need a published release", rcpReleaseTagEnv)
+	}
+	w.tag, w.version, w.source = tag, strings.TrimPrefix(tag, "v"), "gh release download "+tag
+	if err := rcpGHDownload(tag, w.downloads, checksumFile, publish.CandidateArchive(w.version, rcpPlatform())); err != nil {
+		return err
+	}
+	return w.readCandidate(checksumFile)
+}
+
+// --- Local stand-ins (in-process proof, not release acceptance) ---
+
+// standInCandidate downloads the ephemeral release built from this checkout from a
+// loopback server. Its checksums file is written from the same archive.
+func (w *rcpWorld) standInCandidate(checksumFile string) error {
+	if err := w.prepareDownload(checksumFile); err != nil {
+		return err
+	}
+	dir, err := rcpEphemeralRelease()
+	if err != nil {
+		return err
+	}
+	w.tag, w.version = publish.Tag(rcpVersion), rcpVersion
+	if err := rcpServeAndDownload(dir, w.tag, w.downloads, checksumFile, publish.CandidateArchive(w.version, rcpPlatform())); err != nil {
+		return err
+	}
+	w.source = "local stand-in " + w.tag + " built from this checkout and served on loopback (not release acceptance)"
+	return w.readCandidate(checksumFile)
+}
+
+func (w *rcpWorld) prepareDownload(checksumFile string) error {
 	if checksumFile != publish.ReleaseChecksumFile {
 		return fmt.Errorf("the release checksums file is %s, not %s", publish.ReleaseChecksumFile, checksumFile)
 	}
@@ -599,27 +657,13 @@ func (w *rcpWorld) downloadedCandidate(checksumFile string) error {
 	if w.lane, err = rcpLane(); err != nil {
 		return err
 	}
-	if w.downloads, err = w.tempDir("dsh-rc-download-"); err != nil {
-		return err
-	}
-	if tag := strings.TrimSpace(os.Getenv(rcpReleaseTagEnv)); tag != "" {
-		w.tag, w.version, w.source = tag, strings.TrimPrefix(tag, "v"), "gh release download "+tag
-		name := publish.CandidateArchive(w.version, rcpPlatform())
-		if err := rcpGHDownload(tag, w.downloads, checksumFile, name); err != nil {
-			return err
-		}
-	} else {
-		dir, err := rcpEphemeralRelease()
-		if err != nil {
-			return err
-		}
-		w.tag, w.version = publish.Tag(rcpVersion), rcpVersion
-		name := publish.CandidateArchive(w.version, rcpPlatform())
-		if err := rcpServeAndDownload(dir, w.tag, w.downloads, checksumFile, name); err != nil {
-			return err
-		}
-		w.source = "ephemeral release " + w.tag + " served on loopback (" + rcpReleaseTagEnv + " unset; no 46.4 release is published)"
-	}
+	w.downloads, err = w.tempDir("dsh-rc-download-")
+	return err
+}
+
+// readCandidate checks the downloaded archive and checksums file and reads the
+// archive's listed digest.
+func (w *rcpWorld) readCandidate(checksumFile string) error {
 	w.archive = filepath.Join(w.downloads, publish.CandidateArchive(w.version, rcpPlatform()))
 	w.checksums = filepath.Join(w.downloads, checksumFile)
 	for _, p := range []string{w.archive, w.checksums} {
@@ -792,6 +836,7 @@ func InitializeScenario_ui_and_release_candidate_acceptance_release_candidate_ac
 	ctx.Step(`^once DH-S-45 is built the same evidence set is admitted$`, w.admittedOnce45Built)
 
 	ctx.Step(`^the downloaded candidate of this host's platform and the release "([^"]*)"$`, w.downloadedCandidate)
+	ctx.Step(`^a local stand-in candidate built from this checkout with its own "([^"]*)"$`, w.standInCandidate)
 	ctx.Step(`^one byte of the downloaded archive is changed$`, w.tamperArchive)
 	ctx.Step(`^rc-preflight compares the candidate's SHA-256 with the release checksums file$`, w.runRCPreflight)
 	ctx.Step(`^the SHA-256 of the downloaded archive matches its line in the release checksums file$`, w.checksumMatches)
@@ -810,12 +855,24 @@ func TestE2E_ui_and_release_candidate_acceptance_release_candidate_acceptance_pr
 			os.RemoveAll(rcpReleaseDir)
 		}
 	})
+	// Off the venue the @setup-lab-release-candidate scenarios are not selected, so
+	// they are never reported as passed; the stand-ins do not close them.
+	tags := "~" + rcpLabTag
+	if missing := rcpVenueMissing(); len(missing) == 0 {
+		tags = ""
+	} else {
+		msg := "Candidate checksum matches skipped: " + rcpLabTag + " runs only on a provided Windows host or WSL machine (service:windows-host, service:linux-wsl) against a published release; missing " + strings.Join(missing, ", ")
+		t.Log(msg)
+		fmt.Println(msg)
+	}
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_ui_and_release_candidate_acceptance_release_candidate_acceptance_preflight,
 		Options: &godog.Options{
 			Format:   "pretty",
 			Paths:    []string{"ui_and_release_candidate_acceptance_release_candidate_acceptance_preflight.feature"},
 			TestingT: t,
+			Tags:     tags,
+			Strict:   true,
 		},
 	}
 	if suite.Run() != 0 {
