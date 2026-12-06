@@ -11,6 +11,9 @@ import (
 
 var update = flag.Bool("update", false, "rewrite testdata/limits/set.golden from the committed ledger")
 
+// repoConfig points at the checkout these tests run in. They read the committed
+// ledgers and pages under docs/harness, and the harness-trace job of
+// .github/workflows/ci.yml runs them on every push and pull request.
 func repoConfig(t *testing.T) config {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
