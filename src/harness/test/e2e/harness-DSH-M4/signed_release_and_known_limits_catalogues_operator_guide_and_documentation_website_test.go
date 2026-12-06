@@ -43,7 +43,8 @@ import (
 //     serves the Hugo build docs.yml deploys under the baseURL path. It checks
 //     the artifact's pages and links only and claims no deployment identity;
 //   - first deployment live (service:website-host): only the real GitHub Pages
-//     site, at DSH_PAGES_URL (the e2e-scenarios.md contract), else hugo.toml's
+//     site, at DSH_PAGES_URL (the e2e-scenarios.md contract; it must keep the
+//     baseURL path the build bakes into every link), else hugo.toml's
 //     baseURL, after a preflight HEAD. Its recorded commit comes from
 //     DSH_E2E_PAGES_COMMIT, else the Pages row of evidence/DH-S-46.md. When its
 //     venue is selected it is required and never skipped: a site that does not
@@ -723,31 +724,50 @@ func (s *cgwState) artifactCommitFromWorkflow() error {
 	return nil
 }
 
+// cgwPagesTarget is the live site URL: raw (DSH_PAGES_URL) when set, else base
+// (website/hugo.toml's baseURL), with a trailing slash. The Hugo build bakes
+// every link from base's path, so an override serving the site under another
+// path (a custom domain root, say) could never link the required pages; it is
+// rejected here rather than failing later as a misleading missing-link error.
+func cgwPagesTarget(raw string, base *url.URL) (*url.URL, error) {
+	slash := func(p string) string {
+		if !strings.HasSuffix(p, "/") {
+			p += "/"
+		}
+		return p
+	}
+	u := *base
+	if raw != "" {
+		o, err := url.Parse(raw)
+		if err != nil || !o.IsAbs() {
+			return nil, fmt.Errorf("%s=%q is not an absolute URL", cgwPagesURLEnv, raw)
+		}
+		if slash(o.Path) != slash(base.Path) {
+			return nil, fmt.Errorf("%s=%q serves the site under path %q, but website/hugo.toml's baseURL %q bakes every link under %q; the override must keep that path",
+				cgwPagesURLEnv, raw, slash(o.Path), base, slash(base.Path))
+		}
+		u = *o
+	}
+	u.Path = slash(u.Path)
+	return &u, nil
+}
+
 // pagesDeployment targets the real GitHub Pages site only: DSH_PAGES_URL, else
-// website/hugo.toml's baseURL. A preflight HEAD that does not answer 200 fails
-// the scenario: it is required and never skipped.
+// website/hugo.toml's baseURL. An override must keep baseURL's path (see
+// cgwPagesTarget). A preflight HEAD that does not answer 200 fails the
+// scenario: it is required and never skipped.
 func (s *cgwState) pagesDeployment() error {
 	s.client = &http.Client{Timeout: 30 * time.Second}
-	if raw := strings.TrimSpace(os.Getenv(cgwPagesURLEnv)); raw != "" {
-		u, err := url.Parse(raw)
-		if err != nil || !u.IsAbs() {
-			return fmt.Errorf("%s=%q is not an absolute URL", cgwPagesURLEnv, raw)
-		}
-		s.siteURL = u
-	} else {
-		u, err := cgwSiteBase()
-		if err != nil {
-			return err
-		}
-		s.siteURL = u
+	base, err := cgwSiteBase()
+	if err != nil {
+		return err
 	}
-	if !strings.HasSuffix(s.siteURL.Path, "/") {
-		s.siteURL.Path += "/"
+	if s.siteURL, err = cgwPagesTarget(strings.TrimSpace(os.Getenv(cgwPagesURLEnv)), base); err != nil {
+		return err
 	}
 	if err := s.preflight(); err != nil {
 		return fmt.Errorf("website-host %s: %w (GitHub Pages must serve the site; set %s for another provided site)", s.siteURL, err, cgwPagesURLEnv)
 	}
-	var err error
 	if s.recorded = strings.TrimSpace(os.Getenv(cgwPagesSHAEnv)); s.recorded == "" {
 		if s.recorded, err = cgwEvidenceCommit(); err != nil {
 			return err
@@ -1012,6 +1032,37 @@ func TestCgwKnownLimitLinks(t *testing.T) {
 				t.Fatalf("cgwKnownLimitLinks() = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestCgwPagesTarget_overridePath(t *testing.T) {
+	base, _ := url.Parse("https://smartpcr.github.io/agent-plugin/")
+	cases := []struct {
+		name, raw, want string
+		wantErr         bool
+	}{
+		{name: "no override uses baseURL", want: "https://smartpcr.github.io/agent-plugin/"},
+		{name: "same path on another host", raw: "https://mirror.test/agent-plugin", want: "https://mirror.test/agent-plugin/"},
+		{name: "custom domain root is rejected", raw: "https://docs.example/", wantErr: true},
+		{name: "deeper path is rejected", raw: "https://mirror.test/agent-plugin/v2/", wantErr: true},
+		{name: "relative url is rejected", raw: "/agent-plugin/", wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := cgwPagesTarget(c.raw, base)
+			if c.wantErr {
+				if err == nil {
+					t.Fatalf("cgwPagesTarget(%q) = %s, want an error", c.raw, got)
+				}
+				return
+			}
+			if err != nil || got.String() != c.want {
+				t.Fatalf("cgwPagesTarget(%q) = %v, %v; want %q", c.raw, got, err, c.want)
+			}
+		})
+	}
+	if base.String() != "https://smartpcr.github.io/agent-plugin/" {
+		t.Fatalf("cgwPagesTarget mutated base to %s", base)
 	}
 }
 
