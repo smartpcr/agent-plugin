@@ -1036,7 +1036,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 ## Stage 9.5: Known Limits Pages Publication
 
 ### Implementation Steps
-- [ ] 47.16 DH-D-TOOLCHAIN-10 (C160): generate the known-limits pages from the S47 publication set (not from `K1.jsonl` alone, which would miss `UP-DEBT-found.Q3.1`) into the site.
+- [x] 47.16 DH-D-TOOLCHAIN-10 (C160): generate the known-limits pages from the S47 publication set (not from `K1.jsonl` alone, which would miss `UP-DEBT-found.Q3.1`) into the site.
 - [ ] Redeploy GitHub Pages (second deployment, M4-DOD-4/-5) and record the URL and deployed commit in `evidence/DH-S-47.md`.
 - [ ] Run `tools/harness-trace` link check over the publication set: all 179 ids resolve to a page anchor; complete the exit table (unit id, platform, page, product surface, asserting test, observation run id or `not run (macos-return-stage)`); manual check of one observed limit per step; set DH-S-47 `built`.
 
@@ -1047,7 +1047,7 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - phase-signed-release-and-known-limits/stage-known-limit-rows-of-delegation-context-and-connectors
 
 ### Test Scenarios
-- [ ] Scenario: Every publication row has a page -- Given the committed ledger, the generated pages and the recorded total 179, When the `harness-trace` link check runs, Then 179 ids resolve and zero are missing; removing the `UP-DEBT-found.Q3.1` anchor makes it fail naming that id [proof: golden; deps: committed ledger, generated pages and evidence record]
+- [x] Scenario: Every publication row has a page -- Given the committed ledger, the generated pages and the recorded total 179, When the `harness-trace` link check runs, Then 179 ids resolve and zero are missing; removing the `UP-DEBT-found.Q3.1` anchor makes it fail naming that id [proof: golden; deps: committed ledger, generated pages and evidence record]
 - [ ] Scenario: Every row was observed on its platform -- Given the committed exit table, When the closure check runs, Then each of the 179 rows has a page anchor and either a run id from its own platform or `not run (macos-return-stage)` for a `macos` row (and for the macOS half of a `macos+windows` row), and each row with a product surface names an asserting test that exists in the repository [proof: golden; deps: committed `evidence/DH-S-47.md`]
 - [ ] Scenario: Pages live -- Given the redeployed site, When the known-limits index is fetched, Then it returns 200 and lists every area group and the D-7 group [proof: service:website-host; deps: GitHub Pages, preflight HEAD request]
 
