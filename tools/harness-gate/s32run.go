@@ -350,7 +350,7 @@ func s32ScenariosFor(stage string, base acceptance.SignInProbe) func(ctx context
 			return err
 		}
 		env := map[string]string{acceptance.RequireEnv: strings.Join(ids, ",")}
-		plan, err := acceptance.PreflightWith(ctx, env, x.OnRoute(route), scenarios, s32SignIn(route, base))
+		plan, err := acceptance.PreflightFor(ctx, stage, env, x.OnRoute(route), scenarios, s32SignIn(route, base))
 		for _, s := range plan.SignIns {
 			fmt.Fprintf(w, "scenarios: %s\n", s)
 		}

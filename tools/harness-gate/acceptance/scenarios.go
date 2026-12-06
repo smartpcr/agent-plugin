@@ -373,6 +373,16 @@ func Preflight(env map[string]string, x *Index, scenarios []Scenario) (Plan, err
 // scenarios and the client. An empty required list passes with an empty plan and
 // probes nothing.
 func PreflightWith(ctx context.Context, env map[string]string, x *Index, scenarios []Scenario, probe SignInProbe) (Plan, error) {
+	return PreflightFor(ctx, "", env, x, scenarios, probe)
+}
+
+// PreflightFor is PreflightWith for a run executing inside acceptance stage (a
+// harness-gate acceptance stage, whose entry gate already admitted it): a scenario
+// indexed under stage may require stage itself, which is not built through until
+// that scenario passes (as guarded.RequiresBuilt allows a guarded run's own
+// stage). Every other requirement must still be built. An empty stage exempts
+// nothing.
+func PreflightFor(ctx context.Context, stage string, env map[string]string, x *Index, scenarios []Scenario, probe SignInProbe) (Plan, error) {
 	var errs []error
 	if err := Check(x, scenarios); err != nil {
 		errs = append(errs, err)
@@ -385,7 +395,7 @@ func PreflightWith(ctx context.Context, env map[string]string, x *Index, scenari
 			continue
 		}
 		if !slices.ContainsFunc(plan.Scenarios, func(s Scenario) bool { return s.ID == id }) {
-			if err := requiresBuilt(x, id); err != nil {
+			if err := requiresBuilt(x, id, stage); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -405,7 +415,9 @@ func PreflightWith(ctx context.Context, env map[string]string, x *Index, scenari
 
 // requiresBuilt fails when the index entry of scenario id requires a stage after
 // the index's built-through: the behaviour the scenario asserts does not exist yet.
-func requiresBuilt(x *Index, id string) error {
+// A scenario indexed under running, the acceptance stage executing it, may name
+// running itself (PreflightFor).
+func requiresBuilt(x *Index, id, running string) error {
 	built, _ := StageNumber(x.BuiltThrough)
 	for _, s := range x.Stages {
 		for _, e := range s.Scenarios {
@@ -414,6 +426,9 @@ func requiresBuilt(x *Index, id string) error {
 			}
 			var missing []string
 			for _, req := range e.Requires {
+				if running != "" && req == running && s.ID == running {
+					continue
+				}
 				if n, _ := StageNumber(req); n > built {
 					missing = append(missing, req)
 				}

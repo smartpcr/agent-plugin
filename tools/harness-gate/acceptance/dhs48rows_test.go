@@ -154,6 +154,64 @@ func TestS48ReleaseCandidateProbe(t *testing.T) {
 	}
 }
 
+// s48Admission is an index built through DH-S-46 whose DH-S-48 entries require
+// DH-S-48 itself, as BUNDLE-4 and UICONV-2 do; FS-9 under DH-S-50 requires
+// DH-S-48 too, and CLI-9 under DH-S-48 also requires the unbuilt DH-S-47.
+const s48Admission = `built-through: DH-S-46
+stages:
+  DH-S-50:
+    - id: DH-E-FS-9
+      authored: DH-S-16
+      credential: none
+      requires: [DH-S-48]
+  DH-S-48:
+    - id: DH-E-BUNDLE-4
+      authored: DH-S-16
+      credential: none
+      requires: [DH-S-16, DH-S-48]
+    - id: DH-E-UICONV-2
+      authored: DH-S-21
+      credential: none
+      requires: [DH-S-21, DH-S-48]
+    - id: DH-E-CLI-9
+      authored: DH-S-16
+      credential: none
+      requires: [DH-S-47, DH-S-48]
+`
+
+// A scenario indexed under DH-S-48 that requires DH-S-48 is admitted by the
+// DH-S-48 run (PreflightFor) before the stage closes, and refused by any other
+// stage's run; a requirement on another unbuilt stage, or of a scenario indexed
+// elsewhere, is still refused.
+func TestPreflightForAdmitsItsOwnStage(t *testing.T) {
+	x := mustParse(t, s48Admission)
+	sc := []Scenario{
+		{ID: "DH-E-BUNDLE-4", File: "b_scenario_test.go", Test: "TestB"},
+		{ID: "DH-E-UICONV-2", File: "u_scenario_test.go", Test: "TestU"},
+		{ID: "DH-E-FS-9", File: "f_scenario_test.go", Test: "TestF"},
+		{ID: "DH-E-CLI-9", File: "c_scenario_test.go", Test: "TestC"},
+	}
+	own := map[string]string{RequireEnv: "DH-E-BUNDLE-4,DH-E-UICONV-2"}
+	plan, err := PreflightFor(context.Background(), S48Stage, own, x, sc, nil)
+	if err != nil || !slices.Equal(plan.Tests(), []string{"TestB", "TestU"}) {
+		t.Fatalf("the DH-S-48 run: %v, %v; want both planned", plan.Tests(), err)
+	}
+	for _, stage := range []string{"", S39Stage} {
+		if _, err := PreflightFor(context.Background(), stage, own, x, sc, nil); err == nil || !strings.Contains(err.Error(), "requires DH-S-48, not built (built through DH-S-46)") {
+			t.Errorf("stage %q: %v, want the DH-S-48 requirement refused", stage, err)
+		}
+	}
+	if _, err := PreflightWith(context.Background(), own, x, sc, nil); err == nil {
+		t.Error("PreflightWith exempted a stage")
+	}
+	for id, want := range map[string]string{"DH-E-FS-9": "requires DH-S-48, not built", "DH-E-CLI-9": "requires DH-S-47, not built"} {
+		_, err := PreflightFor(context.Background(), S48Stage, map[string]string{RequireEnv: id}, x, sc, nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s in the DH-S-48 run: %v, want %q", id, err, want)
+		}
+	}
+}
+
 // The checklist has a Firefox row per Linux and Windows half of each browser
 // scenario of 48.2..48.5 and one Safari row each; 48.1 has none.
 func TestS48Checklist(t *testing.T) {

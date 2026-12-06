@@ -225,7 +225,11 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   only as the pinned `DSH_BROWSER`, and UTIL-3 and JOBS-6 (win only) the clean
   Windows VM of `DSH_CLEAN_VM_WIN`; ELECTRONBUILDER-1 is macOS-only and refused.
   `--step 48.<n>` (any stage) narrows the lane's rows to one impl.md step and
-  refuses a `--scenario` of another step or a step with no row on the lane.
+  refuses a `--scenario` of another step or a step with no row on the lane. A
+  stage's own run admits a scenario whose index `requires` names that stage
+  (`acceptance.PreflightFor`; BUNDLE-4 and UICONV-2 run in DH-S-48 before it
+  closes); every other caller still refuses it. The browser rows' walks are the
+  operator's `DSH_SCENARIO_<ID>_UI` drivers (`rc_*_scenario_test.go`).
 - `scenarios` (M1-D-TOOL-6 (a)) runs one stage's scenarios on the development
   host, where the user is signed in, as one evidence record in the format of
   `--evidence` (12.3.5; a tree that is not clean is refused, exit 2): gate
