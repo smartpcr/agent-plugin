@@ -9,11 +9,14 @@ weight: 20
 sandbox, approval prompts and permission controls reduce risk and do not guarantee
 isolation, and a command the model runs under full access acts as you.
 
-This statement is also in the [operator guide](operator/guide.md#first-start) and in
-the output of `dsh sandbox status`. It stays until a reviewer who did not write the
-code has examined the owner boundary, the sandbox backends, the tool command line
-and the plugin protocol of a released binary, and each finding is fixed or recorded
-as a known limit.
+This statement is also in the [operator guide](operator/guide.md#first-start). The
+program does not print it yet: `dsh sandbox status` reports the confinement state,
+the backend in use, the missing and exposed effects, the peer rule and each
+backend's availability, and nothing more. DH-ADR-SANDBOX-11 asks for the statement in
+that output as well; step 47.7 of the M4 plan adds it. The statement stays until a
+reviewer who did not write the code has examined the owner boundary, the sandbox
+backends, the tool command line and the plugin protocol of a released binary, and
+each finding is fixed or recorded as a known limit.
 
 ## What each control does
 

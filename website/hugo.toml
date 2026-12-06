@@ -8,6 +8,8 @@ title = "dsh documentation"
 locale = "en"
 disableKinds = ["taxonomy", "term", "rss", "sitemap", "404"]
 enableRobotsTXT = false
+# Builds write nothing into the source tree (no .hugo_build.lock to commit).
+noBuildLock = true
 
 [params]
 # repository is where a link to a file the site does not publish goes.

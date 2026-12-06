@@ -35,10 +35,13 @@ dsh web
 ```
 
 The host starts, prints `dsh: open <link>` and opens that link in your browser.
-The link signs this browser in as the owner. The setup page asks for one model
-provider, its API key and a model. Model requests stay off until you turn them on
-under **Settings > Data sharing**. **Set up later** opens the product without a
-model. Later starts open the session view directly.
+The link signs this browser in as the owner. While no model can be called, the
+setup page asks for one model provider, its API key and a model. A route through an
+official client you signed in to yourself, such as Claude Code (the `llm.claude-code`
+route), needs no key: it can call its models as soon as it is configured, and setup
+does not ask. `dsh` never asks you to sign in to a model vendor. Model requests stay
+off until you turn them on under **Settings > Data sharing**. **Set up later** opens
+the product without a model. Later starts open the session view directly.
 
 **The harness is unaudited.** It has had no independent security review. Its
 sandbox, approval prompts and permission controls reduce risk and do not guarantee
@@ -115,7 +118,7 @@ itself unavailable; the rest of `dsh` keeps working.
 
 | Install | For |
 |---|---|
-| A model provider's API key, entered at setup | Every turn against a real model |
+| One authenticated model route: a model provider's API key, entered at setup or held in the secret store, or an official client you signed in to yourself, such as Claude Code | Every turn against a real model |
 | A local file system that supports SQLite's write-ahead log | The harness home |
 | Linux: bubblewrap (`bwrap`), or a kernel with Landlock | Confined commands on Linux |
 | Linux: a user service manager that grants a delegated scope (`systemd --user`), or a writable control group | Ending a command's whole process tree exactly |

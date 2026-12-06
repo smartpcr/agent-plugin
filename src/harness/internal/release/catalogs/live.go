@@ -255,6 +255,7 @@ func (l *launched) end() error {
 	}
 	return nil
 }
+
 // collect is the registry's catalogue joined with every agent's tool view: a
 // preset's children register their tools in the agent's own scope.
 func collect(ctx context.Context, svc tools.Service, agents []agent.Agent) ([]tools.Entry, error) {

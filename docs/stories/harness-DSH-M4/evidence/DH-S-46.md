@@ -10,19 +10,19 @@ Evidence record of impl.md DH-S-46 for story `harness:DSH-M4`. It covers impleme
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
-| 46.1 | DH-D-TOOLCHAIN-7 catalogues | branch after 7d5c872 (unmerged) | `src/harness/tools/catalog` (`go -C src/harness generate ./tools/catalog`) boots every shipped preset in one in-process headless host and writes [tools](../../../reference/tools.md), [events](../../../reference/events.md), [configuration](../../../reference/configuration.md), [services](../../../reference/services.md), [commands](../../../reference/commands.md) and [persisted types](../../../reference/persisted-types.md) under `docs/reference/`. A preset that fails to start fails the generator. `TestCataloguesEqualCommittedFiles` (DH-T-TOOLCHAIN-10) regenerates them and compares raw bytes (`TestCompareIsByteForByte` covers a mismatch). A fixture tool registered through the live collection path changes `tools.md` and nothing else. |
-| 46.2 | DH-D-TOOLCHAIN-8 site | branch after 7d5c872 (unmerged) | `website/` builds `docs/` and the protocol reference (`src/sdk/protocol/REFERENCE.md`) with Hugo v0.171.1. Hugo is pinned as a `tool` in `tools/hugo/go.mod` (GOWORK=off, like `tools/goreleaser`). The plan's `tools/go.mod` is read as "a module under `tools/`": the modules gate finds tool modules at `tools/*/go.mod`. Mermaid 12.4.1 is vendored once under `website/static/vendor/mermaid/` and recorded in `website/vendor.tsv`. There is no Node and no bundler. `.github/workflows/docs.yml` builds and tests the site and deploys it to Pages from `main`. |
-| 46.3 | DH-D-TOOLCHAIN-9 guide | branch after 7d5c872 (unmerged) | [operator guide](../../../operator/guide.md): install, first start, upgrade, uninstall (the program goes, the harness home stays), runtime prerequisites (bwrap, LibreOffice, Git, PowerShell) and the desktop duties of 45.5. [Safety page](../../../safety.md): sandbox modes, approvals and the unaudited statement (DH-ADR-SECURITY-12). `TestOperatorGuideCoversTheLifecycle` (DH-T-TOOLCHAIN-15) and `TestCommandLineCheckRefuses` (`src/harness/tools/catalog/guide_test.go`) check the sections and parse every quoted `dsh` command line against the generated command catalogue. |
+| 46.1 | DH-D-TOOLCHAIN-7 catalogues | 74e426f (branch, unmerged) | `src/harness/tools/catalog` (`go -C src/harness generate ./tools/catalog`) boots every shipped preset in one in-process headless host and writes [tools](../../../reference/tools.md), [events](../../../reference/events.md), [configuration](../../../reference/configuration.md), [services](../../../reference/services.md), [commands](../../../reference/commands.md) and [persisted types](../../../reference/persisted-types.md) under `docs/reference/`. A preset that fails to start fails the generator. `TestCataloguesEqualCommittedFiles` (DH-T-TOOLCHAIN-10) regenerates them and compares raw bytes (`TestCompareIsByteForByte` covers a mismatch). A fixture tool registered through the live collection path changes `tools.md` and nothing else. |
+| 46.2 | DH-D-TOOLCHAIN-8 site | 74e426f (branch, unmerged) | `website/` builds `docs/` and the protocol reference (`src/sdk/protocol/REFERENCE.md`) with Hugo v0.171.1. Hugo is pinned as a `tool` in `tools/hugo/go.mod` (GOWORK=off, like `tools/goreleaser`). The plan's `tools/go.mod` is read as "a module under `tools/`": the modules gate finds tool modules at `tools/*/go.mod`. Mermaid 12.4.1 is vendored once under `website/static/vendor/mermaid/` and recorded in `website/vendor.tsv`. There is no Node and no bundler. `.github/workflows/docs.yml` builds and tests the site and deploys it to Pages from `main`. |
+| 46.3 | DH-D-TOOLCHAIN-9 guide | 74e426f, corrected in the next branch commit (unmerged) | [operator guide](../../../operator/guide.md): install, first start, upgrade, uninstall (the program goes, the harness home stays), runtime prerequisites (bwrap, LibreOffice, Git, PowerShell, and one authenticated model route: an API key or a signed-in official client, DH-ADR-41) and the desktop duties of 45.5. [Safety page](../../../safety.md): sandbox modes, approvals and the unaudited statement (DH-ADR-SECURITY-12); it says that `dsh sandbox status` does not print the statement yet (step 47.7 adds it). `TestOperatorGuideCoversTheLifecycle` (DH-T-TOOLCHAIN-15) checks the sections and reads every quoted `dsh` example with `cli.Check`, the parser `dsh` runs, without running it: launcher options and rules, the command path, option values, option rules and argument counts. An inline span that only names a command or profile must name one. `TestCommandLineCheckRefuses` and `TestCheckParsesWithoutRunning` (`src/harness/internal/cli/check_test.go`) cover the refusals (`dsh --home`, `dsh session export`, `dsh sandbox status unexpected` and others). |
 | 46.3 | First Pages deployment | pending | Parked by the operator (answer to `pages-first-deploy`): Forge merges the branch, the operator enables GitHub Pages (source: GitHub Actions), and a follow-up records the URL and deployed commit here. In read-only queries during the iteration 1 review, `has_pages` was `false` and `GET /repos/smartpcr/agent-plugin/pages` returned 404. **No deployment has run, and none is claimed.** |
 
 ## Scenarios
 
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Six catalogues equal the committed files | Windows | local | required | dev workstation | branch after 7d5c872 | passed | `go -C src/harness test ./tools/catalog/ ./internal/release/catalogs/` |
-| Six catalogues equal the committed files | Linux (WSL) | local | required | Ubuntu 24.04.5 LTS (WSL) | branch after 7d5c872 | passed | same command under WSL; the catalogues are byte-identical on both |
-| Hugo stays out of the product module | Windows | local | required | dev workstation | branch after 7d5c872 | passed | `TestHugoStaysInTheToolsModule` (tools/hugo); `TestDshDependsOnNoHugo` (src/harness/internal/archtest) |
-| Operator guide covers the lifecycle | Windows | local | required | dev workstation | branch after 7d5c872 | passed | `TestOperatorGuideGolden` against `tools/hugo/testdata/site/operator-guide.golden` |
+| Six catalogues equal the committed files | Windows | local | required | dev workstation | 74e426f | passed | `go -C src/harness test ./tools/catalog/ ./internal/release/catalogs/` |
+| Six catalogues equal the committed files | Linux (WSL) | local | required | Ubuntu 24.04.5 LTS (WSL) | 74e426f | passed | same command under WSL; the catalogues are byte-identical on both |
+| Hugo stays out of the product module | Windows | local | required | dev workstation | 74e426f | passed | `TestHugoStaysInTheToolsModule` (tools/hugo); `TestDshDependsOnNoHugo` (src/harness/internal/archtest) |
+| Operator guide covers the lifecycle | Windows | local | required | dev workstation | 74e426f | passed | `TestOperatorGuideGolden` against `tools/hugo/testdata/site/operator-guide.golden` |
 | First deployment live | GitHub Pages | website-host | required | | | not run (Pages not enabled; parked until merge by the operator) | |
 | DH-E-ELECTRONBUILDER-2 | Windows | guarded | required | | | not run (Stage 9.2, step 46.7) | |
 
@@ -44,17 +44,18 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 ## Evidence record (impl.md sec. 7.3)
 
 ### Source and build identity
-The Stage 9.1 changes are on branch `ws/harness-DSH-M4/phase-signed-release-and-known-limits-stage-catalogues-operator-guide-and-documentation-website` after 7d5c872 and are not merged. Go 1.27.4. Hugo v0.171.1 (`go -C tools/hugo tool hugo version`). No release binary is built at this stage.
+The Stage 9.1 changes are on branch `ws/harness-DSH-M4/phase-signed-release-and-known-limits-stage-catalogues-operator-guide-and-documentation-website` at 74e426f and are not merged. Go 1.27.4. Hugo v0.171.1 (`go -C tools/hugo tool hugo version`). No release binary is built at this stage.
 
 ### Environment and fixture
 Windows (NT 10.0.28000) with go1.27.4 windows/amd64, and Ubuntu 24.04.5 LTS under WSL with go1.27.4 linux/amd64. The catalogue fixture is an in-process headless host on a temporary home (`dshcat*`) with every shipped preset declared. The site is built into a temporary directory (`dshsite*`).
 
 ### Exact tests and commands
-- `go -C src/harness test ./tools/catalog/ ./internal/release/catalogs/` (Windows and WSL)
+- `go -C src/harness test ./tools/catalog/ ./internal/release/catalogs/` (Windows and WSL; `-count=1` after a docs-only edit, as `docs/` lies outside the module's test cache)
+- `go -C src/harness test -race ./internal/cli/` (`cli.Check`)
 - `go -C src/harness test ./internal/archtest/ -run Hugo`
 - `GOWORK=off GOFLAGS= go -C tools/hugo test ./...`
 - `GOWORK=off GOFLAGS= go -C tools/hugo tool hugo --source ../../website --panicOnWarning --destination <dir>`
-- `GOWORK=off GOFLAGS= go -C tools/harness-gate test . -run TestWorkflowsLint` and `go -C tools/harness-gate test ./modcheck/`
+- `GOWORK=off GOFLAGS= go -C tools/harness-gate test -count=1 . -run TestWorkflowsLint` (`.github/` lies outside that module, so a cached result would not see `docs.yml`), `go -C tools/harness-gate test ./modcheck/` and `go -C tools/harness-gate test . -run TestModulesGatePassesOnRepository -timeout 40m` (3 product, 1 test and 4 tools modules, `tools/hugo` tidy and verified)
 
 `DSH_REQUIRE_SCENARIOS` was not set; the stage has no guarded scenario in Stage 9.1.
 
