@@ -39,13 +39,16 @@ import (
 //   - catalogues and guide: golden, against the committed docs/reference/ files
 //     and tools/hugo/testdata/site/operator-guide.golden;
 //   - Hugo isolation: the gate's Go toolchain over the committed modules;
-//   - first deployment (service:website-host): DSH_E2E_PAGES_URL names the
-//     provided GitHub Pages site (its recorded commit comes from
-//     DSH_E2E_PAGES_COMMIT, else the Pages row of evidence/DH-S-46.md). When it
-//     is unset, an ephemeral in-process host serves the artifact docs.yml
-//     deploys: the same Hugo build, with commit.txt holding the commit it
-//     records (GITHUB_SHA, here the repository HEAD), under the baseURL path.
-//     The scenario is never skipped.
+//   - deployment artifact (a separate, local scenario): an in-process host
+//     serves the Hugo build docs.yml deploys under the baseURL path. It checks
+//     the artifact's pages and links only and claims no deployment identity;
+//   - first deployment live (service:website-host): only the real GitHub Pages
+//     site, at DSH_E2E_PAGES_URL or else hugo.toml's baseURL, after a preflight
+//     HEAD. Its recorded commit comes from DSH_E2E_PAGES_COMMIT, else the Pages
+//     row of evidence/DH-S-46.md. It runs in its own subtest: if the default
+//     URL does not answer 200 the scenario is pending and the subtest is
+//     skipped as "not run" (never passed); a provided URL that does not answer
+//     fails it.
 
 const (
 	cgwHugoModule  = "github.com/gohugoio/hugo"
@@ -617,8 +620,8 @@ func cgwSiteBase() (*url.URL, error) {
 	return url.Parse(string(m[1]))
 }
 
-// cgwDeployShape checks that docs.yml deploys the Hugo build with commit.txt
-// from GITHUB_SHA to Pages: the artifact the ephemeral host reproduces.
+// cgwDeployShape checks what docs.yml deploys: the Hugo build, plus a commit.txt
+// that only the workflow writes, from GITHUB_SHA, uploaded and deployed to Pages.
 func cgwDeployShape() error {
 	data, err := cgwRead(".github/workflows/docs.yml")
 	if err != nil {
@@ -632,76 +635,118 @@ func cgwDeployShape() error {
 		"actions/deploy-pages@",
 	} {
 		if !strings.Contains(wf, want) {
-			return fmt.Errorf("docs.yml no longer has %q; the ephemeral host must follow what it deploys", want)
+			return fmt.Errorf("docs.yml no longer has %q", want)
 		}
 	}
 	return nil
 }
 
-func (s *cgwState) pagesDeployment() error {
+// artifactHost serves the site docs.yml builds from an in-process host under the
+// baseURL path. It checks the deployment artifact only: it has no deployment
+// identity and proves nothing about GitHub Pages.
+func (s *cgwState) artifactHost() error {
+	if err := cgwDeployShape(); err != nil {
+		return err
+	}
+	base, err := cgwSiteBase()
+	if err != nil {
+		return err
+	}
+	if err := s.builtSite(); err != nil {
+		return err
+	}
+	prefix := strings.TrimSuffix(base.Path, "/")
+	mux := http.NewServeMux()
+	mux.Handle(prefix+"/", http.StripPrefix(prefix, http.FileServer(http.Dir(s.site))))
+	s.server = httptest.NewServer(mux)
+	if s.siteURL, err = url.Parse(s.server.URL + prefix + "/"); err != nil {
+		return err
+	}
 	s.client = &http.Client{Timeout: 30 * time.Second}
-	if raw := strings.TrimSpace(os.Getenv(cgwPagesURLEnv)); raw != "" {
+	return s.preflight()
+}
+
+// artifactCommitFromWorkflow: the Hugo build writes no commit.txt of its own, so
+// the deployed commit can come only from the workflow's GITHUB_SHA (checked by
+// cgwDeployShape), and the artifact host serves none.
+func (s *cgwState) artifactCommitFromWorkflow() error {
+	if err := cgwDeployShape(); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(s.site, "commit.txt")); !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the Hugo build itself holds a commit.txt (%v); only docs.yml may write it", err)
+	}
+	status, _, err := s.get(s.siteURL.ResolveReference(&url.URL{Path: "commit.txt"}))
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNotFound {
+		return fmt.Errorf("the artifact host serves a commit.txt (%d) the build never wrote", status)
+	}
+	return nil
+}
+
+// cgwPagesNotRun records why the live scenario did not run, for the suite log.
+var cgwPagesNotRun string
+
+// pagesDeployment targets the real GitHub Pages site only: DSH_E2E_PAGES_URL,
+// else website/hugo.toml's baseURL. The preflight HEAD decides whether it runs:
+// an absent host leaves the scenario pending and its Go subtest skipped as "not
+// run" (never passed) unless the URL was provided explicitly, in which case the
+// scenario fails.
+func (s *cgwState) pagesDeployment(ctx context.Context) error {
+	s.client = &http.Client{Timeout: 30 * time.Second}
+	raw := strings.TrimSpace(os.Getenv(cgwPagesURLEnv))
+	provided := raw != ""
+	if provided {
 		u, err := url.Parse(raw)
 		if err != nil || !u.IsAbs() {
 			return fmt.Errorf("%s=%q is not an absolute URL", cgwPagesURLEnv, raw)
 		}
-		if !strings.HasSuffix(u.Path, "/") {
-			u.Path += "/"
-		}
 		s.siteURL = u
-		if s.recorded = strings.TrimSpace(os.Getenv(cgwPagesSHAEnv)); s.recorded == "" {
-			if s.recorded, err = cgwEvidenceCommit(); err != nil {
-				return err
-			}
-		}
 	} else {
-		if err := cgwDeployShape(); err != nil {
-			return err
-		}
-		base, err := cgwSiteBase()
-		if err != nil {
-			return err
-		}
-		if err := s.builtSite(); err != nil {
-			return err
-		}
-		root, err := cgwRepoRoot()
-		if err != nil {
-			return err
-		}
-		head, err := cgwRun(root, "git", "rev-parse", "HEAD")
-		if err != nil {
-			return err
-		}
-		s.recorded = strings.TrimSpace(string(head))
-		if err := os.WriteFile(filepath.Join(s.site, "commit.txt"), []byte(s.recorded+"\n"), 0o644); err != nil {
-			return err
-		}
-		prefix := strings.TrimSuffix(base.Path, "/")
-		mux := http.NewServeMux()
-		mux.Handle(prefix+"/", http.StripPrefix(prefix, http.FileServer(http.Dir(s.site))))
-		s.server = httptest.NewServer(mux)
-		u, err := url.Parse(s.server.URL + prefix + "/")
+		u, err := cgwSiteBase()
 		if err != nil {
 			return err
 		}
 		s.siteURL = u
+	}
+	if !strings.HasSuffix(s.siteURL.Path, "/") {
+		s.siteURL.Path += "/"
+	}
+	if err := s.preflight(); err != nil {
+		if provided {
+			return fmt.Errorf("website-host %s=%s: %w", cgwPagesURLEnv, raw, err)
+		}
+		cgwPagesNotRun = fmt.Sprintf("First deployment live: not run (website-host): %v; set %s to require a provided site", err, cgwPagesURLEnv)
+		godog.T(ctx).Log(cgwPagesNotRun)
+		return fmt.Errorf("%s: %w", cgwPagesNotRun, godog.ErrPending)
+	}
+	var err error
+	if s.recorded = strings.TrimSpace(os.Getenv(cgwPagesSHAEnv)); s.recorded == "" {
+		if s.recorded, err = cgwEvidenceCommit(); err != nil {
+			return err
+		}
 	}
 	if !cgwHexCommit.MatchString(s.recorded) {
 		return fmt.Errorf("the recorded commit %q is not a commit id", s.recorded)
 	}
-	// Preflight HEAD: the website host answers before any assertion runs.
+	return nil
+}
+
+// preflight is the HEAD request on the site URL, which must answer 200.
+func (s *cgwState) preflight() error {
 	req, err := http.NewRequest(http.MethodHead, s.siteURL.String(), nil)
 	if err != nil {
 		return err
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("fail (preflight: website-host): HEAD %s: %w", s.siteURL, err)
+		return fmt.Errorf("preflight HEAD %s: %w", s.siteURL, err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fail (preflight: website-host): HEAD %s returned %d", s.siteURL, resp.StatusCode)
+		return fmt.Errorf("preflight HEAD %s returned %d", s.siteURL, resp.StatusCode)
 	}
 	return nil
 }
@@ -782,6 +827,9 @@ func (s *cgwState) linkedPagesOK() error {
 }
 
 func (s *cgwState) deployedCommit() error {
+	if s.server != nil || s.recorded == "" {
+		return errors.New("only the live Pages site has a deployed commit to compare with the recorded one")
+	}
 	u := s.siteURL.ResolveReference(&url.URL{Path: "commit.txt"})
 	status, body, err := s.get(u)
 	if err != nil {
@@ -791,10 +839,11 @@ func (s *cgwState) deployedCommit() error {
 		return fmt.Errorf("GET %s returned %d", u, status)
 	}
 	got := strings.TrimSpace(string(body))
-	if !cgwHexCommit.MatchString(got) {
-		return fmt.Errorf("%s holds %q, not a commit id", u, got)
+	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(got) {
+		return fmt.Errorf("%s holds %q, not a full commit id", u, got)
 	}
-	if !strings.HasPrefix(got, s.recorded) && !strings.HasPrefix(s.recorded, got) {
+	// The record may abbreviate the commit (at least 7 hex digits).
+	if !strings.HasPrefix(got, s.recorded) {
 		return fmt.Errorf("the deployed commit %s is not the recorded %s", got, s.recorded)
 	}
 	return nil
@@ -839,6 +888,10 @@ func InitializeScenario_signed_release_and_known_limits_catalogues_operator_guid
 	ctx.Step(`^the uninstall section states that the harness home is kept$`, s.uninstallKeepsHome)
 	ctx.Step(`^a rendered guide whose uninstall section drops the harness home fails the lifecycle check$`, s.droppedHomeFails)
 
+	ctx.Step(`^the site artifact docs\.yml deploys, served by an in-process host under the baseURL path$`, s.artifactHost)
+	ctx.Step(`^the artifact's site URL is fetched$`, s.fetchSite)
+	ctx.Step(`^the artifact holds no commit of its own, only the one docs\.yml records from GITHUB_SHA$`, s.artifactCommitFromWorkflow)
+
 	ctx.Step(`^the Pages deployment$`, s.pagesDeployment)
 	ctx.Step(`^the site URL is fetched$`, s.fetchSite)
 	ctx.Step(`^it returns 200$`, s.returns200)
@@ -862,9 +915,49 @@ func TestE2E_signed_release_and_known_limits_catalogues_operator_guide_and_docum
 			Paths:    []string{"signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website.feature"},
 			TestingT: t,
 			Strict:   true,
+			Tags:     "~@website-host",
 		},
 	}
 	if suite.Run() != 0 {
 		t.Fatal("godog scenarios failed")
 	}
+
+	// The live scenario runs on its own: godog counts a scenario it could not run
+	// as passed, so an absent host is reported pending there and as a skipped
+	// (not passed) Go subtest here. Strict is off only so that pending does not
+	// fail; every step that ran must have passed, which the counts check.
+	t.Run("First deployment live (website-host)", func(t *testing.T) {
+		var steps, passed int
+		cgwPagesNotRun = ""
+		live := godog.TestSuite{
+			Name: "signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website_live",
+			ScenarioInitializer: func(sc *godog.ScenarioContext) {
+				InitializeScenario_signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website(sc)
+				sc.Before(func(c context.Context, p *godog.Scenario) (context.Context, error) {
+					steps += len(p.Steps)
+					return c, nil
+				})
+				sc.StepContext().After(func(c context.Context, _ *godog.Step, st godog.StepResultStatus, _ error) (context.Context, error) {
+					if st == godog.StepPassed {
+						passed++
+					}
+					return c, nil
+				})
+			},
+			Options: &godog.Options{
+				Format: "pretty",
+				Paths:  []string{"signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website.feature"},
+				Tags:   "@website-host",
+			},
+		}
+		if live.Run() != 0 {
+			t.Fatal("the live deployment scenario failed")
+		}
+		if cgwPagesNotRun != "" {
+			t.Skip(cgwPagesNotRun)
+		}
+		if steps == 0 || passed != steps {
+			t.Fatalf("the live deployment scenario passed %d of %d steps", passed, steps)
+		}
+	})
 }

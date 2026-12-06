@@ -31,6 +31,15 @@ Feature: Catalogues, operator guide and documentation website (Stage 9.1, DH-S-4
     And the uninstall section states that the harness home is kept
     But a rendered guide whose uninstall section drops the harness home fails the lifecycle check
 
+  Scenario: Deployment artifact serves the guide and the catalogues (local host, not the live deployment)
+    Given the site artifact docs.yml deploys, served by an in-process host under the baseURL path
+    When the artifact's site URL is fetched
+    Then it returns 200
+    And the index links the operator guide and the catalogues
+    And every linked page returns 200
+    And the artifact holds no commit of its own, only the one docs.yml records from GITHUB_SHA
+
+  @website-host
   Scenario: First deployment live
     Given the Pages deployment
     When the site URL is fetched
