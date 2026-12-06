@@ -135,7 +135,8 @@ func kppGoEnv() []string {
 }
 
 // Suite-wide builds: the harness-trace binary, the site, and the index of the
-// repository's Go tests. kppOuterT removes the build directories at the end.
+// repository's Go tests. kppOuterT removes the build directories at the end
+// and resets the trace and site caches so a repeated run rebuilds them.
 var (
 	kppOuterT    *testing.T
 	kppTraceOnce sync.Once
@@ -1611,6 +1612,13 @@ func TestE2E_signed_release_and_known_limits_known_limits_pages_publication(t *t
 	}
 	t.Logf("known-limits pages rows (tags %q)", tags)
 	kppOuterT = t
+	// Registered before any build, so it runs after the build directories are
+	// removed: a later run in the same process (-count=N) rebuilds them.
+	t.Cleanup(func() {
+		kppOuterT = nil
+		kppTraceOnce, kppTraceBin, kppTraceErr = sync.Once{}, "", nil
+		kppSiteOnce, kppSiteDir, kppSiteErr = sync.Once{}, "", nil
+	})
 	suite := godog.TestSuite{
 		Name:                "signed_release_and_known_limits_known_limits_pages_publication",
 		ScenarioInitializer: InitializeScenario_signed_release_and_known_limits_known_limits_pages_publication,
