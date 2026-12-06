@@ -34,18 +34,25 @@ func (c *Conn) Run(ctx context.Context, up func([]byte) error, down <-chan []byt
 		return ErrHostClosing
 	}
 
-	runCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// Reads get their own context: cancelling a read context closes the socket
-	// before the close frame could be written.
+	// The library closes the socket at once when the context of a read or write
+	// in progress ends, even when the frame is already on the wire and only the
+	// call's return is left, so the close frame could no longer be written. The
+	// writer and the heartbeat therefore stop on stopCtx, which only ends their
+	// waits; the writes and pings they make use writeCtx, which ends after the
+	// close, or before it only when the peer is not keeping up (R3). Reads get
+	// their own context for the same reason.
+	stopCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	writeCtx, cancelWrites := context.WithCancel(context.Background())
+	defer cancelWrites()
 	readCtx, cancelRead := context.WithCancel(context.Background())
 	defer cancelRead()
 
 	ob := newOutbox(c.l.OutboxBytes)
 	errs := make(chan error, 3)
 	go func() { errs <- c.readLoop(readCtx, up) }()
-	go func() { errs <- c.writeLoop(runCtx, ob) }()
-	go func() { errs <- c.heartbeat(runCtx) }()
+	go func() { errs <- c.writeLoop(stopCtx, writeCtx, ob) }()
+	go func() { errs <- c.heartbeat(stopCtx, writeCtx) }()
 	pending := 3
 
 	var end error
@@ -77,8 +84,14 @@ loop:
 	if errors.Is(end, errDrained) {
 		end = nil
 	}
-	cancel()
+	stop()
+	if errors.Is(end, ErrOutboxFull) {
+		// The peer is not keeping up: drop a write it is holding rather than
+		// wait for it (R3).
+		cancelWrites()
+	}
 	c.closeFor(end)
+	cancelWrites()
 	cancelRead()
 	for ; pending > 0; pending-- {
 		<-errs
@@ -137,27 +150,32 @@ func (c *Conn) readLoop(ctx context.Context, up func([]byte) error) error {
 	}
 }
 
-func (c *Conn) writeLoop(ctx context.Context, ob *outbox) error {
+// writeLoop writes the outbox until stop ends; a write in progress then
+// finishes under writes, so the close frame can follow it.
+func (c *Conn) writeLoop(stop, writes context.Context, ob *outbox) error {
 	for {
+		if stop.Err() != nil {
+			return nil
+		}
 		p, ok, drained := ob.pop()
 		if drained {
 			return errDrained
 		}
 		if !ok {
 			select {
-			case <-ctx.Done():
+			case <-stop.Done():
 				return nil
 			case <-ob.signal:
 				continue
 			}
 		}
-		wctx, cancel := context.WithTimeout(ctx, c.l.WriteTimeout)
+		wctx, cancel := context.WithTimeout(writes, c.l.WriteTimeout)
 		err := c.ws.Write(wctx, websocket.MessageBinary, p)
 		timedOut := errors.Is(wctx.Err(), context.DeadlineExceeded)
 		cancel()
 		switch {
 		case err == nil:
-		case ctx.Err() != nil:
+		case stop.Err() != nil:
 			return nil
 		case timedOut:
 			return fmt.Errorf("%w: %v", ErrWriteTimeout, c.l.WriteTimeout)
@@ -168,8 +186,10 @@ func (c *Conn) writeLoop(ctx context.Context, ob *outbox) error {
 }
 
 // heartbeat pings every PingEvery; a socket quiet for longer than DeadAfter is
-// dead. A ping waits for its pong in its own goroutine so the check keeps time.
-func (c *Conn) heartbeat(ctx context.Context) error {
+// dead. A ping waits for its pong in its own goroutine so the check keeps time;
+// it writes under writes, so stop does not cut its frame short, and it ends
+// with the socket's close.
+func (c *Conn) heartbeat(stop, writes context.Context) error {
 	t := time.NewTicker(c.l.PingEvery)
 	defer t.Stop()
 	var pinging sync.WaitGroup
@@ -177,7 +197,7 @@ func (c *Conn) heartbeat(ctx context.Context) error {
 	inFlight := make(chan struct{}, 1)
 	for {
 		select {
-		case <-ctx.Done():
+		case <-stop.Done():
 			return nil
 		case <-t.C:
 		}
@@ -193,7 +213,7 @@ func (c *Conn) heartbeat(ctx context.Context) error {
 		go func() {
 			defer pinging.Done()
 			defer func() { <-inFlight }()
-			pctx, cancel := context.WithTimeout(ctx, c.l.DeadAfter)
+			pctx, cancel := context.WithTimeout(writes, c.l.DeadAfter)
 			defer cancel()
 			if c.ws.Ping(pctx) == nil {
 				c.alive()

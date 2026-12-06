@@ -242,13 +242,11 @@ func TestEndsSettleOpensInFlight(t *testing.T) {
 			if err := tc.end(s); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case err := <-errc:
-				if err == nil {
-					t.Fatal("the cancelled Open succeeded")
-				}
-			default:
-				t.Fatalf("%s returned before the Open in flight settled", tc.name)
+			// The end awaits the Open's settling inside the service (it leaves
+			// the pending set and the opening fence before it is done), not the
+			// opener's goroutine receiving the result: that is checked after.
+			if pending, opening := terminal.OpensInFlight(s); pending != 0 || opening != 0 {
+				t.Fatalf("%s returned before the Open in flight settled: %d pending, %d opening", tc.name, pending, opening)
 			}
 			select {
 			case <-b.conn(0).Exited():
@@ -257,6 +255,14 @@ func TestEndsSettleOpensInFlight(t *testing.T) {
 			}
 			if got := s.List("alice"); len(got) != 0 {
 				t.Fatalf("published after the end: %v", got)
+			}
+			select {
+			case err := <-errc:
+				if err == nil {
+					t.Fatal("the cancelled Open succeeded")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the cancelled Open never returned")
 			}
 		})
 	}

@@ -12,8 +12,9 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/bench seeds the 240-turn speed workload into the home store before the built dsh web starts on it, and holds the compiled budgets the lane is judged against (DH-ADR-WEBAPP-7)
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	bench "github.com/smartpcr/agent-plugin/src/harness/test/bench/web"
 )
 
 // benchSession is the 240-turn workload's session in every speed lane's home.

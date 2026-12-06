@@ -1,9 +1,14 @@
-// Package web is the web product's speed gate (DH-ADR-WEBAPP-7): the budgets
+// Package bench is the web product's speed gate (DH-ADR-WEBAPP-7): the budgets
 // are constants compiled into this package, the workload is synthetic and
 // byte-identical on every run, and a budget is judged on the median of fresh
 // samples. Nothing here reads the environment, so no variable can loosen a
-// budget; a test proves it.
-package web
+// budget; a test proves it (test/bench/web TestBudgetEnvironmentCannotLoosen).
+//
+// The budget tests are test/bench/web's and the browser half is
+// internal/testkit/web's speed lane; both import this package, which holds the
+// shared workload, budgets and judgement as test support under internal/
+// (design.md §4.2: every implementation package is under internal/).
+package bench
 
 import (
 	"crypto/sha256"

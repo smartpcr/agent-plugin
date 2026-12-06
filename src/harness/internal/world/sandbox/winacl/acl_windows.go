@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	//lint:ignore typeassert DeleteAce and CreateRestrictedToken are called through LazyProc.Call with unsafe.Pointer arguments, reading an ACL's AclSize, an ACE's SID (GetAce) and an ACE's body needs unsafe.Pointer, and SetTokenInformation takes TOKEN_MANDATORY_LABEL and TOKEN_DEFAULT_DACL as a *byte sized by unsafe.Sizeof
+	//lint:ignore typeassert DeleteAce, CreateRestrictedToken and GetKernelObjectSecurity are called through LazyProc.Call with unsafe.Pointer arguments, reading a stored descriptor from its buffer, an ACL's AclSize, an ACE's SID (GetAce) and an ACE's body needs unsafe.Pointer, and SetTokenInformation takes TOKEN_MANDATORY_LABEL and TOKEN_DEFAULT_DACL as a *byte sized by unsafe.Sizeof
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -110,27 +110,14 @@ func Preflight(path string) error {
 	return windows.CloseHandle(h)
 }
 
-// Descriptor is the SDDL of the directory's access list and label. A null
-// label list is written as none: NTFS keeps a label list once one was set,
-// and a null one means the same (no label, Medium by default). The owner and
-// group are left out: asked for neither, GetNamedSecurityInfo still returns
-// them for a directory whose access list is not auto-inherited.
+// Descriptor is the SDDL of the directory's access list and label as the file
+// system stores them (stored). A null label list is written as none: NTFS
+// keeps a label list once one was set, and a null one means the same (no
+// label, Medium by default). Only its auto-inherited flag is kept, as "S:AI",
+// so that cleanup can put the flag back (putBackLabel).
 func (System) Descriptor(path string) (string, error) {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, descInfo)
+	sd, err := stored(path, descInfo)
 	if err != nil {
-		return "", fmt.Errorf("read the descriptor of %s: %w", path, err)
-	}
-	abs, err := sd.ToAbsolute()
-	if err != nil {
-		return "", fmt.Errorf("read the descriptor of %s: %w", path, err)
-	}
-	if err := abs.SetOwner(nil, false); err != nil {
-		return "", err
-	}
-	if err := abs.SetGroup(nil, false); err != nil {
-		return "", err
-	}
-	if sd, err = abs.ToSelfRelative(); err != nil {
 		return "", fmt.Errorf("read the descriptor of %s: %w", path, err)
 	}
 	s := sd.String()
@@ -138,8 +125,46 @@ func (System) Descriptor(path string) (string, error) {
 		if i := strings.Index(s, "S:"); i >= 0 {
 			s = s[:i]
 		}
+		if ctl, _, err := sd.Control(); err == nil && ctl&windows.SE_SACL_AUTO_INHERITED != 0 {
+			s += "S:AI"
+		}
 	}
 	return s, nil
+}
+
+// stored is the descriptor of path as the file system keeps it, read through
+// the handle with GetKernelObjectSecurity. GetNamedSecurityInfo and
+// GetSecurityInfo are not used to read it: for a descriptor whose access list
+// and label list are both not auto-inherited (one written by an older API or
+// tool), they return a view converted against the parent's descriptor
+// (ConvertToAutoInheritPrivateObjectSecurity), with the entries the parent
+// hands down marked inherited, while one of the two auto-inherited is returned
+// as stored. Removing a label clears the label list's auto-inherited flag, so
+// that view of an unchanged access list would differ before and after a
+// cleanup.
+func stored(path string, info windows.SECURITY_INFORMATION) (*windows.SECURITY_DESCRIPTOR, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p, windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(h)
+	for n := uint32(512); ; {
+		buf := make([]uint64, (n+7)/8) // a descriptor's fields are aligned
+		var need uint32
+		r, _, e := procGetKernelObjectSecurity.Call(uintptr(h), uintptr(info), uintptr(unsafe.Pointer(&buf[0])), uintptr(n), uintptr(unsafe.Pointer(&need)))
+		if r != 0 {
+			return (*windows.SECURITY_DESCRIPTOR)(unsafe.Pointer(&buf[0])), nil
+		}
+		if !errors.Is(e, windows.ERROR_INSUFFICIENT_BUFFER) || need <= n {
+			return nil, e
+		}
+		n = need
+	}
 }
 
 // sealLabel is a Medium mandatory label, inherited by everything below, that
@@ -290,6 +315,17 @@ func putBackLabel(path, original string, orig *windows.SECURITY_DESCRIPTOR) erro
 		}
 		return nil
 	}
+	// The label list's auto-inherited flag ("S:AI" in Descriptor) is kept only
+	// when the write asks for it; without it the write clears the flag.
+	ctl, _, err := orig.Control()
+	if err != nil {
+		return err
+	}
+	if ctl&windows.SE_SACL_AUTO_INHERITED != 0 {
+		if err := orig.SetControl(windows.SE_SACL_AUTO_INHERIT_REQ, windows.SE_SACL_AUTO_INHERIT_REQ); err != nil {
+			return err
+		}
+	}
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
@@ -316,7 +352,8 @@ func putBackLabel(path, original string, orig *windows.SECURITY_DESCRIPTOR) erro
 // When nothing else changed since, the original list goes back as it was, by a
 // write that does no inheritance processing; a list with entries added or
 // removed since keeps the new form. Subdirectories the grant's propagation
-// converted are not journalled and keep the auto-inherited form.
+// converted are not journalled and keep the auto-inherited form. The list is
+// read as stored, as Descriptor reads it.
 func keepForm(path string, orig *windows.SECURITY_DESCRIPTOR) error {
 	ctl, _, err := orig.Control()
 	if err != nil {
@@ -329,7 +366,7 @@ func keepForm(path string, orig *windows.SECURITY_DESCRIPTOR) error {
 	if err != nil || want == nil {
 		return err
 	}
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	sd, err := stored(path, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Errorf("read the access list of %s: %w", path, err)
 	}
@@ -419,9 +456,10 @@ func without(acl *windows.ACL, sid *windows.SID) (*windows.ACL, bool, error) {
 }
 
 var (
-	advapi32                  = windows.NewLazySystemDLL("advapi32.dll")
-	procCreateRestrictedToken = advapi32.NewProc("CreateRestrictedToken")
-	procDeleteAce             = advapi32.NewProc("DeleteAce")
+	advapi32                    = windows.NewLazySystemDLL("advapi32.dll")
+	procCreateRestrictedToken   = advapi32.NewProc("CreateRestrictedToken")
+	procDeleteAce               = advapi32.NewProc("DeleteAce")
+	procGetKernelObjectSecurity = advapi32.NewProc("GetKernelObjectSecurity")
 )
 
 // worldSID is Everyone (S-1-1-0).

@@ -1,4 +1,4 @@
-package web
+package bench
 
 import (
 	"bufio"
