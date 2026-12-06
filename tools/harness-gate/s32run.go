@@ -60,8 +60,8 @@ const s32Stage = "DH-S-32"
 
 // s32Deps are what the runner reads from the host; tests replace them.
 type s32Deps struct {
-	// stage is the acceptance stage of the run: s32Stage when empty, or
-	// acceptance.S39Stage.
+	// stage is the acceptance stage of the run: s32Stage when empty,
+	// acceptance.S39Stage or acceptance.S48Stage.
 	stage  string
 	lookup acceptance.EnvLookup
 	probe  acceptance.ServiceProbe
@@ -75,6 +75,11 @@ var s32Host = s32Deps{lookup: os.LookupEnv, probe: hostServiceProbe, run: s32Sce
 // s39Host is the DH-S-39 runner on this host (implementation-plan Stage 7.1): the
 // DH-S-32 probes under the TEC-3 preflights of acceptance.HostS39Probe.
 var s39Host = s32Deps{stage: acceptance.S39Stage, lookup: os.LookupEnv, probe: acceptance.HostS39Probe(hostServiceProbe).Check, run: s32ScenariosFor(acceptance.S39Stage, signInProbe)}
+
+// s48Host is the DH-S-48 runner on this host (implementation-plan Stage 10.3): the
+// DH-S-32 probes under the DH-S-48 preflights of acceptance.S48Probe (the pinned
+// Chromium, the clean Windows VM).
+var s48Host = s32Deps{stage: acceptance.S48Stage, lookup: os.LookupEnv, probe: acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(hostServiceProbe)}.Check, run: s32ScenariosFor(acceptance.S48Stage, signInProbe)}
 
 // stageName is the acceptance stage d runs.
 func (d s32Deps) stageName() string {
@@ -92,6 +97,7 @@ var acceptanceRunners = map[string]struct {
 }{
 	s32Stage:            {acceptance.SelectS32, s32Host},
 	acceptance.S39Stage: {acceptance.SelectS39, s39Host},
+	acceptance.S48Stage: {acceptance.SelectS48, s48Host},
 }
 
 // s32SecretEnv are the variables whose values are the run's known secrets, by kind:
@@ -128,14 +134,15 @@ func s32Secrets(lookup acceptance.EnvLookup) []acceptance.Secret {
 // runAcceptance is the acceptance subcommand: 2 on a usage or setup error, 1 when
 // the entry, a preflight, a scenario or the secret scan fails, 0 otherwise.
 func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	var story, stage, lane, route, ids, runID, evidence string
+	var story, stage, lane, route, ids, step, runID, evidence string
 	var logs multiFlag
 	root, ok := subcommandFlags("acceptance", args, stderr, func(f *flag.FlagSet) {
 		f.StringVar(&story, "story", m4Story, "the story; only "+m4Story)
-		f.StringVar(&stage, "stage", s32Stage, "the acceptance stage: "+s32Stage+" or "+acceptance.S39Stage)
+		f.StringVar(&stage, "stage", s32Stage, "the acceptance stage: "+s32Stage+", "+acceptance.S39Stage+" or "+acceptance.S48Stage)
 		f.StringVar(&lane, "lane", "", "the lane whose rows run: "+strings.Join(acceptance.Lanes, " or "))
 		f.StringVar(&route, "route", "claude-code", "the signed-in model route: claude-code or copilot")
 		f.StringVar(&ids, "scenario", "", "comma-separated rows of the stage (default: every row of the lane)")
+		f.StringVar(&step, "step", "", "the impl.md step whose rows run, e.g. 48.6 (only with --stage "+acceptance.S48Stage+")")
 		f.Var(&logs, "log", "a log of the run the secret scan also reads (repeatable)")
 		f.StringVar(&runID, "run", "", "the acceptance run ID; names the record artifacts/harness/<stage>-<run>.txt when --evidence is not given")
 		f.StringVar(&evidence, "evidence", "", "the evidence record to write")
@@ -147,11 +154,18 @@ func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer)
 	stage = strings.TrimSpace(stage)
 	runner, known := acceptanceRunners[stage]
 	if err == nil && (strings.TrimSpace(story) != m4Story || !known) {
-		err = fmt.Errorf("--story %q --stage %q: the acceptance runner runs %s %s or %s only", story, stage, m4Story, s32Stage, acceptance.S39Stage)
+		err = fmt.Errorf("--story %q --stage %q: the acceptance runner runs %s %s, %s or %s only", story, stage, m4Story, s32Stage, acceptance.S39Stage, acceptance.S48Stage)
+	}
+	step = strings.TrimSpace(step)
+	if err == nil && step != "" && stage != acceptance.S48Stage {
+		err = fmt.Errorf("--step %s: only a %s run is run by step", step, acceptance.S48Stage)
 	}
 	var rows []acceptance.AcceptanceRow
 	if err == nil {
 		rows, err = runner.selectRows(lane, acceptance.SplitRequired(ids))
+	}
+	if err == nil && step != "" {
+		rows, err = acceptance.SelectStep(rows, step, acceptance.SplitRequired(ids))
 	}
 	if err == nil && evidence == "" {
 		if runID = strings.TrimSpace(runID); runID == "" || strings.ContainsAny(runID, `/\`) {
@@ -251,7 +265,7 @@ func (c *Config) runS32(ctx context.Context, evidence, commit string, record []s
 }
 
 // S32Gates are the entry, preflight and scenarios gates of a run of rows of
-// d's stage (DH-S-32 or DH-S-39).
+// d's stage (DH-S-32, DH-S-39 or DH-S-48).
 func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance.AcceptanceRow, d s32Deps) []Gate {
 	stage := d.stageName()
 	var ready []string

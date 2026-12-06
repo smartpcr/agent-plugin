@@ -2,7 +2,7 @@
 
 Closure status: open
 
-Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers implementation-plan Stage 10.1 (release candidate acceptance preflight). Stages 10.2 to 10.5 add their scenario rows to this record later.
+Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers implementation-plan Stage 10.1 (release candidate acceptance preflight) and Stage 10.3 (composer, chat and conversation scenarios: steps 48.6 to 48.10, and DH-E-JOBS-6 of step 48.1). Stages 10.2, 10.4 and 10.5 add their scenario rows to this record later.
 
 **Kind.** Acceptance, P0. Entry: DH-S-40 to DH-S-47 built (the guarded rows of 42.8, 43.9 and 46.7 passed), DH-S-39 closed, and for a scored run DH-S-22 closed (step 22.12 done; D-1, M4-C-1). The `closure` entry table (`M4StageEntries["DH-S-48"]`) now requires each of DH-S-40..DH-S-47 built: impl.md links DH-S-46 and DH-S-47, and DH-S-48 pairs with the build stages DH-S-40..DH-S-46 whose browser scenarios it runs. **The entry is not met today** (below): no DH-S-48 scenario may start, and none is recorded.
 
@@ -103,19 +103,79 @@ The two test scenarios of Stage 10.1. Neither is a DH-E scenario row.
 | --- | --- | --- | --- |
 | `gh release list` for a dsh candidate | only `v0.1.4` and `v0.1.3`, neither with `dsh_checksums.txt` | engineer, Stage 10.1 | 9cc274ff |
 
+## Stage 10.3: composer, chat and conversation (48.6 .. 48.10)
+
+The runner of these rows is `harness-gate acceptance --story harness:DSH-M4 --stage DH-S-48 --step 48.<n> --lane win|wsl --run $DSH_ACCEPTANCE_RUN` (`acceptance.SelectS48`, `acceptance.SelectStep`, `s48Host` in `tools/harness-gate/s32run.go`). Its gates are those of DH-S-32: the entry (refused today, above), then the preflight of every selected row, then the scenarios. Each row's preflight checks its lane's host, its credential's model route (a one-turn `claude -p` request for `claude-session`), the pinned Chromium (`DSH_BROWSER`; a Chrome on PATH is never used, `S48Probe`) and its own services (`clean-vm` for DH-E-JOBS-6, `logging-proxy` for DH-E-LLM-5). A failed preflight records `fail (preflight: <service>)`, never a skip. `--step` keeps the step's rows; a `--scenario` of another step, or a step with no row on the lane, is refused with exit 2. The Safari half of a row is recorded `not run (macos-return-stage)` and never run (D-2, M4-C-3).
+
+DH-E-JOBS-6 is listed in impl.md under step 48.1 (beside DH-E-UTIL-3) and in implementation-plan Stage 10.3 under 48.8; its row keeps impl.md's step and is run by this stage on the clean Windows VM (E7). Credentials follow `test/harness/acceptance-index.yaml` (`TestS48ScenariosAreUniqueAndIndexed`).
+
+| Scenario | Step | Halves | Credential | Preflight beyond the host | Test | Operator inputs |
+| --- | --- | --- | --- | --- | --- | --- |
+| DH-E-UICHAT-1 | 48.6 | Linux, Windows, Safari | none | chromium | `TestComposerIslandInRealBrowser` (`ui_chat_composer_scenario_test.go`) | `DSH_SCENARIO_UICHAT1_UI` over {origin}, {workspace}, {file}, {token}, {browser}, {keep}, {out} |
+| DH-E-LEXICAL-1 | 48.6 | Linux, Windows, Safari | none | chromium | `TestLexicalComposerInRealBrowser` (`ui_chat_composer_scenario_test.go`) | `DSH_SCENARIO_LEXICAL1_UI`, the same variables |
+| DH-E-UICHAT-2 | 48.7 | Linux, Windows, Safari | none | chromium | not yet authored | |
+| DH-E-UICHAT-3 | 48.7 | Linux, Windows | none | chromium | not yet authored | |
+| DH-E-UICHAT-4 | 48.7 | Linux, Windows | none | chromium | not yet authored | |
+| DH-E-UICONV-3 | 48.8 | Linux, Windows | none | chromium | not yet authored | |
+| DH-E-UICONV-6 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium | not yet authored | |
+| DH-E-JOBS-5 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium | not yet authored | |
+| DH-E-JOBS-6 | 48.1 | Windows (clean VM) | none | clean-vm | not yet authored | |
+| DH-E-BUNDLE-1 | 48.9 | Linux, Windows | claude-session | model-route-claude-code, chromium | `bundle_preset_scenario_test.go` (DH-S-16) | as authored |
+| DH-E-BUNDLE-2 | 48.9 | Linux, Windows | claude-session | model-route-claude-code, chromium | `bundle_preset_scenario_test.go` (DH-S-16) | as authored |
+| DH-E-VIEW-6 | 48.10 | Linux, Windows | none | chromium | not yet authored | |
+| DH-E-LLM-5 | 48.10 | Linux, Windows | claude-session | model-route-claude-code, chromium, logging-proxy | not yet authored | |
+
+### Firefox checklist (Stage 10.3)
+
+Firefox (`DSH_FIREFOX`, E5) is walked by hand on each provided machine; impl.md DH-S-48 counts no manual check, so these items close no step and are not rows of `## Scenarios` or the manual checks register. None has been walked: the entry is not met.
+
+| Scenario | Machine | What is walked | Seen |
+| --- | --- | --- | --- |
+| DH-E-UICHAT-1 | Linux (WSL), Windows | the composer island steps (1) to (8), (10) and (11): every module from the host, zero policy violations, one chip with the caret after it, removed whole and restored, plain paste in one undo step | not run (entry refused) |
+| DH-E-LEXICAL-1 | Linux (WSL), Windows | a word composed with an input method (IME, e.g. Pinyin) and confirmed with Enter lands once in the draft and sends nothing; zero policy violations | not run (entry refused) |
+| DH-E-UICHAT-2 | Linux (WSL), Windows | step (5): the model picker opens by its control and by `/model`, searches and chooses another model, without an engine crash | not run (entry refused) |
+
 ## Steps
 
-No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10.5 once the entry is met.
+No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10.5 once the entry is met. Stage 10.3's runner and the scenario tests of step 48.6 are written (above); no step is ticked before its rows pass.
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
 
 ## Scenarios
 
-No DH-S-48 scenario has run: none may start before the entry is met.
+No DH-S-48 scenario has run: none may start before the entry is met. Stage 10.3's rows (one per Linux and Windows half of a row the runner knows, and the Safari halves) read `not run (entry refused)`; the Safari halves read `not run (macos-return-stage)` (D-2).
 
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| DH-E-JOBS-6 | Windows | acceptance | required | E1, E7; none | | not run (entry refused) | |
+| DH-E-UICHAT-1 | Linux (WSL) | acceptance | required | E2, E5; none | | not run (entry refused) | |
+| DH-E-UICHAT-1 | Windows | acceptance | required | E1, E5; none | | not run (entry refused) | |
+| DH-E-UICHAT-1 | Safari | acceptance | required | | | not run (macos-return-stage) | |
+| DH-E-LEXICAL-1 | Linux (WSL) | acceptance | required | E2, E5; none | | not run (entry refused) | |
+| DH-E-LEXICAL-1 | Windows | acceptance | required | E1, E5; none | | not run (entry refused) | |
+| DH-E-LEXICAL-1 | Safari | acceptance | required | | | not run (macos-return-stage) | |
+| DH-E-UICHAT-2 | Linux (WSL) | acceptance | required | E2, E5; none | | not run (entry refused) | |
+| DH-E-UICHAT-2 | Windows | acceptance | required | E1, E5; none | | not run (entry refused) | |
+| DH-E-UICHAT-2 | Safari | acceptance | required | | | not run (macos-return-stage) | |
+| DH-E-UICHAT-3 | Linux (WSL) | acceptance | required | E2, E5; none | | not run (entry refused) | |
+| DH-E-UICHAT-3 | Windows | acceptance | required | E1, E5; none | | not run (entry refused) | |
+| DH-E-UICHAT-4 | Linux (WSL) | acceptance | required | E2, E5; none | | not run (entry refused) | |
+| DH-E-UICHAT-4 | Windows | acceptance | required | E1, E5; none | | not run (entry refused) | |
+| DH-E-UICONV-3 | Linux (WSL) | acceptance | required | E2, E5; none | | not run (entry refused) | |
+| DH-E-UICONV-3 | Windows | acceptance | required | E1, E5; none | | not run (entry refused) | |
+| DH-E-UICONV-6 | Linux (WSL) | acceptance | required | E2, E5; claude-session | | not run (entry refused) | |
+| DH-E-UICONV-6 | Windows | acceptance | required | E1, E5; claude-session | | not run (entry refused) | |
+| DH-E-JOBS-5 | Linux (WSL) | acceptance | required | E2, E5; claude-session | | not run (entry refused) | |
+| DH-E-JOBS-5 | Windows | acceptance | required | E1, E5; claude-session | | not run (entry refused) | |
+| DH-E-BUNDLE-1 | Linux (WSL) | acceptance | required | E2, E5; claude-session | | not run (entry refused) | |
+| DH-E-BUNDLE-1 | Windows | acceptance | required | E1, E5; claude-session | | not run (entry refused) | |
+| DH-E-BUNDLE-2 | Linux (WSL) | acceptance | required | E2, E5; claude-session | | not run (entry refused) | |
+| DH-E-BUNDLE-2 | Windows | acceptance | required | E1, E5; claude-session | | not run (entry refused) | |
+| DH-E-VIEW-6 | Linux (WSL) | acceptance | required | E2, E5; none | | not run (entry refused) | |
+| DH-E-VIEW-6 | Windows | acceptance | required | E1, E5; none | | not run (entry refused) | |
+| DH-E-LLM-5 | Linux (WSL) | acceptance | required | E2, E5; claude-session | | not run (entry refused) | |
+| DH-E-LLM-5 | Windows | acceptance | required | E1, E5; claude-session | | not run (entry refused) | |
 
 ## Owner defaults (M4-C-10)
 
@@ -135,6 +195,8 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 
 ### Source and build identity
 Branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-acceptance-preflight` at 9cc274ff (unmerged; main is 78cb9770). Every command and result below ran at 9cc274ff. `harness-gate` built with Go 1.27.4 (`go -C tools/harness-gate build`; the WSL copy cross-compiled with `GOOS=linux CGO_ENABLED=0`). No dsh candidate exists, so no candidate build identity is recorded.
+
+Stage 10.3 (runner rows, 48.6 scenario tests): branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-composer-chat-and-conversation-scenarios` on main a478eafb, the Stage 10.3 rows of the tables below and the commands of "Exact tests and commands" run on its working tree before its commit.
 
 ### Environment and fixture
 Windows NT 10.0.28000 (dev workstation, go1.27.4 windows/amd64) and Ubuntu under WSL on it. No browser is pinned (`DSH_BROWSER`, `DSH_FIREFOX` unset), no clean Windows VM is provisioned (`DSH_CLEAN_VM_WIN` unset). The unit tests use in-process entry states and fixture archives in temporary directories.
@@ -171,3 +233,5 @@ None against an impl.md step. The bootstrap's one check (`gh release list`) is u
 - Preflights: wait for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
 - Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate" (the clean Windows VM's row from `rc-preflight --lane win` on the Windows host, once `DSH_CLEAN_VM_WIN` names a provisioned VM).
 - Steps 48.1 to 48.15 and their scenario rows: Stages 10.2 to 10.5, after the entry is met.
+- Stage 10.3: scenario tests still to author for DH-E-UICHAT-2, -3, -4 (48.7), DH-E-UICONV-3, -6, DH-E-JOBS-5, DH-E-JOBS-6 (48.8 / 48.1) and DH-E-VIEW-6, DH-E-LLM-5 (48.10); then every row of `## Scenarios` above runs on the provided machines with the pinned Chromium and the signed-in `claude-code` route, and the Firefox checklist is walked.
+- Stage 10.3: the `.github/workflows/harness-scenarios.yml` dispatch has no `stage: DH-S-48` matrix (e2e-scenarios.md Phase 16); this stage does not change CI.
