@@ -252,27 +252,37 @@ func rcCrash(t *testing.T, h *dshHost, home string) int {
 	return pid
 }
 
-// rcSeqs compares the seqs a tab shows, got, with want, the session's persisted
-// seqs (storedHistory), the authoritative sequence: got must be want's start,
-// every seq once and in order, nothing missing before or between them and
-// nothing that was not persisted; whole also requires want's end. Without whole
-// a later suffix may still be streaming.
-func rcSeqs(want, got []int64, whole bool) error {
+// rcSeqs compares one tab's stream with want, the session's persisted seqs
+// (storedHistory), the authoritative sequence. The page is drawn up to after
+// (its #stream-cursor data-after, ui/transcript) and its stream resumes past it
+// (host/stream Resume), so got, the seq of every session event the stream
+// delivered since, in order and across its resets, must be the start of want's
+// seqs past after: every seq once and in order, nothing missing before or
+// between them and nothing that was not persisted. after must be a persisted
+// seq or below the first. whole also requires want's end; without it a later
+// suffix may still be streaming.
+func rcSeqs(want []int64, after int64, got []int64, whole bool) error {
 	if len(want) == 0 {
 		return errors.New("the session has no persisted events to compare with")
 	}
+	if after >= want[0] && !slices.Contains(want, after) {
+		return fmt.Errorf("the page is drawn up to seq %d, which was never persisted (persisted %v)", after, want)
+	}
+	want = slices.DeleteFunc(slices.Clone(want), func(s int64) bool { return s <= after })
 	for i, g := range got {
 		switch j := slices.Index(want, g); {
 		case slices.Contains(got[:i], g):
 			return fmt.Errorf("seq %d is shown twice: %v", g, got)
+		case g <= after:
+			return fmt.Errorf("seq %d is streamed again although the page is drawn up to seq %d", g, after)
 		case j < 0:
-			return fmt.Errorf("seq %d is shown but was never persisted (persisted %v)", g, want)
+			return fmt.Errorf("seq %d is shown but was never persisted (persisted past %d: %v)", g, after, want)
 		case j > i:
 			return fmt.Errorf("seqs %v are missing before seq %d (shown %v, persisted %v)", want[i:j], g, got, want)
 		}
 	}
 	if len(got) == 0 {
-		return fmt.Errorf("no seq is shown; persisted %v", want)
+		return fmt.Errorf("no seq is streamed past seq %d; persisted past it %v", after, want)
 	}
 	if whole && len(got) < len(want) {
 		return fmt.Errorf("seqs %v are missing at the end (shown %v)", want[len(got):], got)

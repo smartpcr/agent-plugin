@@ -62,27 +62,34 @@ func TestRCCrashKillsTheCandidateNotItsTerminal(t *testing.T) {
 }
 
 // TestRCSeqsCatchOmissions checks the stream-completeness oracle of
-// DH-E-WEBAPP-2 and DH-E-GOUISTACK-4 against a persisted log 3..7.
+// DH-E-WEBAPP-2 and DH-E-GOUISTACK-4 against a persisted log 3..7, for a page
+// drawn with nothing (after 2) or up to seq 4.
 func TestRCSeqsCatchOmissions(t *testing.T) {
 	want := []int64{3, 4, 5, 6, 7}
 	for _, c := range []struct {
 		name  string
+		after int64
 		got   []int64
 		whole bool
 		err   string
 	}{
-		{"whole", []int64{3, 4, 5, 6, 7}, true, ""},
-		{"a start while streaming", []int64{3, 4, 5}, false, ""},
-		{"missing suffix", []int64{3, 4, 5}, true, "missing at the end"},
-		{"missing prefix", []int64{4, 5, 6, 7}, true, "missing before seq 4"},
-		{"gap", []int64{3, 4, 7}, false, "[5 6] are missing before seq 7"},
-		{"duplicate", []int64{3, 4, 4, 5}, false, "shown twice"},
-		{"reordered", []int64{3, 5, 4}, false, "missing before seq 5"},
-		{"swapped back", []int64{4, 3}, false, "missing before seq 4"},
-		{"never persisted", []int64{3, 4, 9}, false, "never persisted"},
-		{"empty", nil, false, "no seq is shown"},
+		{"whole", 2, []int64{3, 4, 5, 6, 7}, true, ""},
+		{"a start while streaming", 2, []int64{3, 4, 5}, false, ""},
+		{"missing suffix", 2, []int64{3, 4, 5}, true, "missing at the end"},
+		{"missing prefix", 2, []int64{4, 5, 6, 7}, true, "missing before seq 4"},
+		{"gap", 2, []int64{3, 4, 7}, false, "[5 6] are missing before seq 7"},
+		{"duplicate", 2, []int64{3, 4, 4, 5}, false, "shown twice"},
+		{"reordered", 2, []int64{3, 5, 4}, false, "missing before seq 5"},
+		{"swapped back", 2, []int64{4, 3}, false, "missing before seq 4"},
+		{"never persisted", 2, []int64{3, 4, 9}, false, "never persisted"},
+		{"empty", 2, nil, false, "no seq is streamed"},
+		{"drawn to 4, the rest streamed", 4, []int64{5, 6, 7}, true, ""},
+		{"drawn to 4, missing prefix", 4, []int64{6, 7}, true, "[5] are missing before seq 6"},
+		{"drawn to 4, missing suffix", 4, []int64{5, 6}, true, "[7] are missing at the end"},
+		{"drawn to 4, a drawn seq streamed again", 4, []int64{4, 5, 6, 7}, true, "streamed again"},
+		{"drawn past the log", 9, []int64{}, true, "never persisted"},
 	} {
-		err := rcSeqs(want, c.got, c.whole)
+		err := rcSeqs(want, c.after, c.got, c.whole)
 		switch {
 		case c.err == "" && err != nil:
 			t.Errorf("%s %v: %v", c.name, c.got, err)
@@ -90,7 +97,7 @@ func TestRCSeqsCatchOmissions(t *testing.T) {
 			t.Errorf("%s %v: error %v, want one containing %q", c.name, c.got, err, c.err)
 		}
 	}
-	if rcSeqs(nil, []int64{1}, false) == nil {
+	if rcSeqs(nil, -1, []int64{1}, false) == nil {
 		t.Error("an empty persisted log is accepted")
 	}
 }

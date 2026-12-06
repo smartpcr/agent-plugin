@@ -109,10 +109,12 @@ func TestPagePolicyHoldsWithTerminal(t *testing.T) {
 // Inputs: DSH_BROWSER; DSH_SCENARIO_GOUISTACK4_UI over {step}
 // (open|idle|cuts|terminal|notify|second|installed|no-launch), {origin} and
 // {out} writing {"tabs":0,"address":"","history":[],"sessionShown":false,
-// "streamed":false,"openAfterIdle":false,"session":"","cuts":[[1,2]],"echoed":false,
+// "streamed":false,"openAfterIdle":false,"session":"","after":0,"cuts":[[1,2]],"echoed":false,
 // "notifications":[],"transcriptShown":false,"focused":false,"origin":"",
 // "installs":true,"sameUI":false,"sameCookie":false,"newTabs":0}; the cuts
-// step writes {out} once the turn of its last cut has closed.
+// step writes {out} once the turn of its last cut has closed, with after the
+// #stream-cursor data-after the first tab was drawn with and each cut the seq of
+// every session event its stream delivered since, by the end of that cut.
 //
 //dsh:scenario DH-E-GOUISTACK-4
 func TestDshOpensSystemBrowser(t *testing.T) {
@@ -121,6 +123,7 @@ func TestDshOpensSystemBrowser(t *testing.T) {
 		h, origin := startLaunching(t, s)
 		type report struct {
 			Tabs, NewTabs                                                  int
+			After                                                          int64
 			Address, Origin, Session                                       string
 			History, Notifications                                         []string
 			Cuts                                                           [][]int64
@@ -145,7 +148,7 @@ func TestDshOpensSystemBrowser(t *testing.T) {
 			want := rcStoredSeqs(t, s, s.Home, x.Session)
 			for i, seqs := range x.Cuts {
 				last := i == len(x.Cuts)-1
-				if err := rcSeqs(want, seqs, last); err != nil {
+				if err := rcSeqs(want, x.After, seqs, last); err != nil {
 					t.Errorf("after cut %d the tab does not show the persisted seqs once and in order: %v", i+1, err)
 				} else if i > 0 && len(seqs) < len(x.Cuts[i-1]) {
 					t.Errorf("after cut %d the tab shows %d seqs, fewer than the %d after cut %d", i+1, len(seqs), len(x.Cuts[i-1]), i)

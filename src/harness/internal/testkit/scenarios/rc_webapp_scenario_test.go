@@ -114,7 +114,10 @@ func TestWebappFirstTimeUser(t *testing.T) {
 // (start-close|second|stop-cancel|unreachable|resume|stop-idle), {origin},
 // {session} and {out} writing {"origin":"","turnShown":false,
 // "confirmation":"","continued":false,"shown":"","reloaded":false,
-// "seqs":[],"turnClosed":false,"crashNotice":"","asked":false}.
+// "after":0,"seqs":[],"turnClosed":false,"crashNotice":"","asked":false};
+// at resume, after is the #stream-cursor data-after the tab opened at second
+// was drawn with and seqs the seq of every session event its stream delivered
+// since, in order, across the crash.
 //
 //dsh:scenario DH-E-WEBAPP-2
 func TestWebappHostOutlivesTabs(t *testing.T) {
@@ -127,6 +130,7 @@ func TestWebappHostOutlivesTabs(t *testing.T) {
 		type report struct {
 			Origin, Confirmation, Shown, CrashNotice          string
 			TurnShown, Continued, Reloaded, TurnClosed, Asked bool
+			After                                             int64
 			Seqs                                              []int64
 		}
 		step := func(name string) report {
@@ -161,7 +165,7 @@ func TestWebappHostOutlivesTabs(t *testing.T) {
 		if !x.TurnClosed || !strings.Contains(strings.ToLower(x.CrashNotice), "crash") {
 			t.Errorf("(5) want the turn closed and the crash notice, got %+v", x)
 		}
-		if err := rcSeqs(rcStoredSeqs(t, s, s.Home, seeded.Session), x.Seqs, true); err != nil {
+		if err := rcSeqs(rcStoredSeqs(t, s, s.Home, seeded.Session), x.After, x.Seqs, true); err != nil {
 			t.Errorf("(5) the resumed tab does not show every persisted seq once and in order: %v", err)
 		}
 		pid := rcHostPID(t, r.h, s.Home)
