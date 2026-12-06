@@ -2,7 +2,7 @@
 
 Closure status: open
 
-Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers implementation-plan Stage 10.1 (release candidate acceptance preflight). Stages 10.2 to 10.5 add their scenario rows to this record later.
+Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers implementation-plan Stage 10.1 (release candidate acceptance preflight) and Stage 10.2 (the shell and page-policy rows of steps 48.1 to 48.5, with their Firefox checklist). Stages 10.3 to 10.5 add their scenario rows to this record later.
 
 **Kind.** Acceptance, P0. Entry: DH-S-40 to DH-S-47 built (the guarded rows of 42.8, 43.9 and 46.7 passed), DH-S-39 closed, and for a scored run DH-S-22 closed (step 22.12 done; D-1, M4-C-1). The `closure` entry table (`M4StageEntries["DH-S-48"]`) now requires each of DH-S-40..DH-S-47 built: impl.md links DH-S-46 and DH-S-47, and DH-S-48 pairs with the build stages DH-S-40..DH-S-46 whose browser scenarios it runs. **The entry is not met today** (below): no DH-S-48 scenario may start, and none is recorded.
 
@@ -112,10 +112,62 @@ No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10
 
 ## Scenarios
 
-No DH-S-48 scenario has run: none may start before the entry is met.
+No DH-S-48 scenario has run: none may start before the entry is met. Stage 10.2's rows (steps 48.1 to 48.5) are listed with the half each runs on: `harness-gate acceptance --story harness:DSH-M4 --stage DH-S-48 --step 48.<n> --lane win|wsl --run $DSH_ACCEPTANCE_RUN` runs a step's rows of one lane (`acceptance.S48Scenarios`). Each row's preflight checks its host, its credential, `release-candidate` (`DSH_BIN` printing the `DSH_RELEASE_TAG` version from an unmodified revision), `chromium` (the pinned `DSH_BROWSER`) for a browser row and `clean-vm` for UTIL-3 and JOBS-6, which run on the clean Windows VM only. JOBS-6 is in 48.1 as impl.md lists it.
 
 | Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| DH-E-ELECTRONBUILDER-1 | macOS | acceptance | required | | | not run (macos-return-stage) | |
+| DH-E-BUNDLE-4 | Linux (WSL) | acceptance | required | E1, E2; none | | not run (entry refused) | |
+| DH-E-BUNDLE-4 | Windows | acceptance | required | E1, E2; none | | not run (entry refused) | |
+| DH-E-UTIL-3 | Windows | acceptance | required | E7 clean Windows VM; none | | not run (entry refused) | |
+| DH-E-JOBS-6 | Windows | acceptance | required | E7 clean Windows VM; none | | not run (entry refused) | |
+| DH-E-WEBAPP-1 | Linux (WSL) | acceptance | required | E1, E2, E5; claude-session | | not run (entry refused) | |
+| DH-E-WEBAPP-1 | Windows | acceptance | required | E1, E2, E5; claude-session | | not run (entry refused) | |
+| DH-E-WEBAPP-2 | Linux (WSL) | acceptance | required | E1, E2, E5; claude-session | | not run (entry refused) | |
+| DH-E-WEBAPP-2 | Windows | acceptance | required | E1, E2, E5; claude-session | | not run (entry refused) | |
+| DH-E-WEBAPP-4 | Linux (WSL) | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-WEBAPP-4 | Windows | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-GOUISTACK-4 | Linux (WSL) | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-GOUISTACK-4 | Windows | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-UICONV-2 | Linux (WSL) | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-UICONV-2 | Windows | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-GOUISTACK-3 | Linux (WSL) | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-GOUISTACK-3 | Windows | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-UICORE-4 | Linux (WSL) | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-UICORE-4 | Windows | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-UIKIT-3 | Linux (WSL) | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+| DH-E-UIKIT-3 | Windows | acceptance | required | E1, E2, E5; none | | not run (entry refused) | |
+
+## Browser checklist (Firefox and Safari)
+
+The Chromium rows of 48.2 to 48.5 walked by hand in the Firefox `DSH_FIREFOX` pins, on the same Linux and Windows machines, from the scenario's "then" in e2e-scenarios.md Phase 16. A walked row reads `pass` or `fail` with its tester and ISO date; a row not walked reads `not run (<reason>)`. Safari rows read only `not run (macos-return-stage)` (D-2). impl.md DH-S-48 counts no manual check toward the stage, so this table sits beside `## Scenarios` and closes no step; `closure.S48Checklist` checks it.
+
+| Step | Scenario | Browser | Platform | Result | Tester | Date |
+| --- | --- | --- | --- | --- | --- | --- |
+| 48.2 | DH-E-WEBAPP-1 | Firefox | linux | not run (entry refused) | | |
+| 48.2 | DH-E-WEBAPP-1 | Firefox | windows | not run (entry refused) | | |
+| 48.2 | DH-E-WEBAPP-1 | Safari | macos | not run (macos-return-stage) | | |
+| 48.2 | DH-E-WEBAPP-2 | Firefox | linux | not run (entry refused) | | |
+| 48.2 | DH-E-WEBAPP-2 | Firefox | windows | not run (entry refused) | | |
+| 48.2 | DH-E-WEBAPP-2 | Safari | macos | not run (macos-return-stage) | | |
+| 48.3 | DH-E-WEBAPP-4 | Firefox | linux | not run (entry refused) | | |
+| 48.3 | DH-E-WEBAPP-4 | Firefox | windows | not run (entry refused) | | |
+| 48.3 | DH-E-WEBAPP-4 | Safari | macos | not run (macos-return-stage) | | |
+| 48.3 | DH-E-GOUISTACK-4 | Firefox | linux | not run (entry refused) | | |
+| 48.3 | DH-E-GOUISTACK-4 | Firefox | windows | not run (entry refused) | | |
+| 48.3 | DH-E-GOUISTACK-4 | Safari | macos | not run (macos-return-stage) | | |
+| 48.4 | DH-E-UICONV-2 | Firefox | linux | not run (entry refused) | | |
+| 48.4 | DH-E-UICONV-2 | Firefox | windows | not run (entry refused) | | |
+| 48.4 | DH-E-UICONV-2 | Safari | macos | not run (macos-return-stage) | | |
+| 48.4 | DH-E-GOUISTACK-3 | Firefox | linux | not run (entry refused) | | |
+| 48.4 | DH-E-GOUISTACK-3 | Firefox | windows | not run (entry refused) | | |
+| 48.4 | DH-E-GOUISTACK-3 | Safari | macos | not run (macos-return-stage) | | |
+| 48.5 | DH-E-UICORE-4 | Firefox | linux | not run (entry refused) | | |
+| 48.5 | DH-E-UICORE-4 | Firefox | windows | not run (entry refused) | | |
+| 48.5 | DH-E-UICORE-4 | Safari | macos | not run (macos-return-stage) | | |
+| 48.5 | DH-E-UIKIT-3 | Firefox | linux | not run (entry refused) | | |
+| 48.5 | DH-E-UIKIT-3 | Firefox | windows | not run (entry refused) | | |
+| 48.5 | DH-E-UIKIT-3 | Safari | macos | not run (macos-return-stage) | | |
 
 ## Owner defaults (M4-C-10)
 
@@ -152,6 +204,15 @@ All run at 9cc274ff on the dev workstation (go1.27.4 windows/amd64, `GOWORK=off`
 - `harness-gate entry --story harness:DSH-M4 --stage DH-S-48 --scored --root .` (exit 1, above)
 - `harness-gate rc-preflight --lane win` (exit 1) and, under WSL, `harness-gate rc-preflight --lane wsl` (exit 1)
 
+Stage 10.2 (shell and page-policy rows, branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-shell-and-page-policy-scenarios` on main a478eafb, uncommitted working tree; go1.27.4 windows/amd64, `GOWORK=off`):
+
+| Command | Result |
+| --- | --- |
+| `go -C tools/harness-gate test ./acceptance/ ./closure/` | ok (adds `TestS48RowsMatchIndex`, `TestSelectS48`, `TestRowsOfStep`, `TestS48ReleaseCandidateProbe`, `TestS48Checklist` in both packages) |
+| `go -C tools/harness-gate test . -run 'S48\|S39\|RCPreflight'` | ok (`TestS48AcceptanceCommandSelectsRows`, `TestS48RunnerRecordsPreflightFailure`, `TestS48RecordShellRowsAndChecklist`) |
+
+The runner of 48.1 to 48.5 (`harness-gate acceptance --stage DH-S-48 --step 48.<n>`) refuses to start from a dirty tree and, at its entry gate, while DH-S-48's entry is refused, so no run record of these rows exists yet.
+
 `DSH_REQUIRE_SCENARIOS` is not set: no scenario runs before the entry is met.
 
 ### Run identifiers
@@ -170,4 +231,5 @@ None against an impl.md step. The bootstrap's one check (`gh release list`) is u
 - Entry: waits for DH-S-40..DH-S-47 built (with the guarded rows of 42.8, 43.9, 46.7), DH-S-39 closed and DH-S-22 closed (22.12).
 - Preflights: wait for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
 - Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate" (the clean Windows VM's row from `rc-preflight --lane win` on the Windows host, once `DSH_CLEAN_VM_WIN` names a provisioned VM).
-- Steps 48.1 to 48.15 and their scenario rows: Stages 10.2 to 10.5, after the entry is met.
+- Steps 48.1 to 48.5 (Stage 10.2): rows and Firefox checklist above read `not run (entry refused)`; after the entry and the 46.4 candidate, `harness-gate acceptance --stage DH-S-48 --step 48.<n>` runs each lane's rows in Chromium (`DSH_BROWSER`) and a tester walks the Firefox checklist. The scenario tests of UTIL-3, JOBS-6, WEBAPP-1, WEBAPP-2, WEBAPP-4, GOUISTACK-4, GOUISTACK-3, UICORE-4 and UIKIT-3 are not in the scenario catalogue yet. GOUISTACK-4's Edge run has no preflight; only its Chromium row is recorded.
+- Steps 48.6 to 48.15 and their scenario rows: Stages 10.3 to 10.5, after the entry is met.

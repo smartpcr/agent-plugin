@@ -20,7 +20,7 @@ import (
 )
 
 // serviceReleaseCandidate is the candidate install row of a DH-S-48 preflight.
-const serviceReleaseCandidate acceptance.Service = "release-candidate"
+const serviceReleaseCandidate = acceptance.ServiceReleaseCandidate
 
 // rcDeps are the seams of rc-preflight: the lane's service probe, the platform the
 // candidate is installed for, the runner of the installed dsh (and of ssh and scp
