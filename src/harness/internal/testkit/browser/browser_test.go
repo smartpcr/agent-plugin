@@ -1,9 +1,11 @@
 package browser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -163,6 +165,51 @@ func TestFreshProfile(t *testing.T) {
 	}
 	if err := freshProfile(t.TempDir() + "/.."); err == nil {
 		t.Fatal("a used profile passed as fresh")
+	}
+}
+
+// New on a context that ended before the browser started fails with the
+// context's error instead of hanging: its Close has no browser to stop, and
+// must not wait for one.
+func TestNewOnAnEndedContextFails(t *testing.T) {
+	t.Setenv(EnvBrowser, stub(t))
+	t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(MinMajor)+".0.7000.1")
+	t.Setenv("DSH_STUBBROWSER_CDP", "1")
+	profile := filepath.Join(t.TempDir(), "profile")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// New runs on its own goroutine so that a hang fails the test at the
+	// bound; the cleanup waits for that goroutine as long again.
+	done := make(chan error, 1)
+	go func() {
+		b, err := New(ctx, profile)
+		if b != nil {
+			b.Close()
+		}
+		done <- err
+	}()
+	wait := func() (bool, error) {
+		bound, stop := context.WithTimeout(context.WithoutCancel(t.Context()), StartTimeout)
+		defer stop()
+		select {
+		case err := <-done:
+			done <- err
+			return true, err
+		case <-bound.Done():
+			return false, nil
+		}
+	}
+	t.Cleanup(func() {
+		if ok, _ := wait(); !ok {
+			t.Errorf("New on an ended context still runs %s after its test", StartTimeout)
+		}
+	})
+	ok, err := wait()
+	if !ok {
+		t.Fatalf("New on an ended context did not return within %s", StartTimeout)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("New on an ended context = %v; want %v", err, context.Canceled)
 	}
 }
 
