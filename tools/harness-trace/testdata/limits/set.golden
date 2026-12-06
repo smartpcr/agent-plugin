@@ -26,7 +26,7 @@
 47.5	UP-DEBT-limit.packages.fs.tool-str-replace-editor.1	scope-boundary	any	DH-S-47
 47.5	UP-DEBT-limit.packages.fs.tool-str-replace-editor.2	scope-boundary	any	DH-S-47
 47.6	UP-DEBT-limit.packages.shell.bash-sandbox.1	scope-boundary	any	DH-S-47
-47.6	UP-DEBT-limit.packages.shell.pwsh-local.3	platform-limit	windows	DH-S-47
+47.6	UP-DEBT-limit.packages.shell.pwsh-local.3	platform-limit	any	DH-S-47
 47.6	UP-DEBT-limit.packages.shell.pwsh-sandbox.1	platform-limit	windows	DH-S-47
 47.6	UP-DEBT-limit.packages.shell.pwsh-sandbox.3	platform-limit	windows	DH-S-47
 47.6	UP-DEBT-limit.packages.shell.tool-bash-persistent.1	scope-boundary	any	DH-S-47
@@ -130,7 +130,7 @@
 47.11	UP-DEBT-limit.packages.context.tmux-context.1	scope-boundary	any	DH-S-47
 47.11	UP-DEBT-limit.packages.context.tmux-context.2	scope-boundary	any	DH-S-47
 47.11	UP-DEBT-limit.packages.context.tmux-context.3	scope-boundary	any	DH-S-47
-47.11	UP-DEBT-limit.packages.context.tmux-context.5	platform-limit	linux+windows	DH-S-47
+47.11	UP-DEBT-limit.packages.context.tmux-context.5	platform-limit	windows	DH-S-47
 47.11	UP-DEBT-limit.packages.skill.skill-filesystem.1	scope-boundary	any	DH-S-47
 47.11	UP-DEBT-limit.packages.skill.skill-office.1	scope-boundary	any	DH-S-47
 47.11	UP-DEBT-limit.packages.skill.skill-office.2	platform-limit	any	DH-S-47

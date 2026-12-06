@@ -124,7 +124,12 @@ const (
 
 // registerPlatforms maps the "Platform or third party" column of the core
 // register's section 6 to the platform a row is observed on. A limit of the Go
-// runtime, of a protocol or of a third party holds everywhere: any.
+// runtime, of a protocol or of a third party holds everywhere: any; PowerShell
+// is such a third party, since pwsh runs on every platform. The column is where
+// the limit is observed (DH-S-47, "Platform decisions"): tmux is windows, the
+// only platform where the contributor does nothing; a limit inherited by
+// scripts and remote commands is linux+windows, one observation per sandbox
+// backend.
 var registerPlatforms = map[string]string{
 	"Go runtime":               platAny,
 	"Windows consoles":         platWindows,
@@ -138,7 +143,7 @@ var registerPlatforms = map[string]string{
 	"Inherited by scripts and remote commands": platLinuxWindows,
 	"Remote execution":                         platAny,
 	"Operating-system processes":               platAny,
-	"PowerShell":                               platWindows,
+	"PowerShell":                               platAny,
 	"Client and server":                        platAny,
 	"Acting on the outside world":              platAny,
 	"HTTP":                                     platAny,
@@ -146,7 +151,7 @@ var registerPlatforms = map[string]string{
 	"Text encodings":                           platAny,
 	"Model providers":                          platAny,
 	"LibreOffice":                              platAny,
-	"tmux":                                     platLinuxWindows,
+	"tmux":                                     platWindows,
 	"Linear":                                   platAny,
 	"Language servers":                         platAny,
 	"Go MCP SDK":                               platAny,

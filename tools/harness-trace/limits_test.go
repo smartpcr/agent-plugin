@@ -167,7 +167,7 @@ func TestRegisterPlatforms(t *testing.T) {
 		"",
 		"| Platform or third party | The limit | Units | What the user sees | Where |",
 		"|---|---|---|---|---|",
-		"| **PowerShell** | x | `L:shell.tool-pwsh.1` | y | z |",
+		"| **Windows named pipes** | x | `L:shell.tool-pwsh.1` | y | z |",
 		"| **Linux kernel** | x | `L:sandbox.sandbox-local.3` | y | z |",
 		"| **Plan 9** | x | `L:odd.odd.1` | y | z |",
 		"",
