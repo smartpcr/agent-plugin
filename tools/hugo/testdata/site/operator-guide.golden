@@ -84,7 +84,9 @@ undo those grants first:</p>
 </ol>
 <p>Uninstalling does not delete the harness home (<code>~/.dsh</code>, <code>$DSH_HOME</code> or your
 <code>--home</code> folder). Your sessions, settings and stored secrets stay there, and a later
-install uses them again. Delete that folder yourself if you want them gone.</p>
+install uses them again. The stored secrets are encrypted; when their key is in the
+operating system's keychain, that keychain item stays too, and the secrets open only
+on this machine and user account. Delete that folder yourself if you want them gone.</p>
 <h2 id="runtime-prerequisites">Runtime prerequisites</h2>
 <p><code>dsh</code> starts without any of these. A feature whose prerequisite is missing reports
 itself unavailable; the rest of <code>dsh</code> keeps working.</p>
@@ -137,8 +139,8 @@ itself unavailable; the rest of <code>dsh</code> keeps working.</p>
 					<td>The web UI</td>
 			</tr>
 			<tr>
-					<td>The operating system's keychain (otherwise an owner-only file in the home)</td>
-					<td>Encrypted stored secrets</td>
+					<td>The operating system's keychain (otherwise an owner-only key file in the home)</td>
+					<td>Keeping the key of the encrypted secret store out of the harness home</td>
 			</tr>
 			<tr>
 					<td>An SSH host you control</td>

@@ -109,7 +109,9 @@ The program goes; the harness home stays.
 
 Uninstalling does not delete the harness home (`~/.dsh`, `$DSH_HOME` or your
 `--home` folder). Your sessions, settings and stored secrets stay there, and a later
-install uses them again. Delete that folder yourself if you want them gone.
+install uses them again. The stored secrets are encrypted; when their key is in the
+operating system's keychain, that keychain item stays too, and the secrets open only
+on this machine and user account. Delete that folder yourself if you want them gone.
 
 ## Runtime prerequisites
 
@@ -128,7 +130,7 @@ itself unavailable; the rest of `dsh` keeps working.
 | PowerShell 7 (`pwsh`) on Windows; `bash` elsewhere | The `pwsh` and `bash` shell tools |
 | LibreOffice | Office tools and office previews |
 | A current browser | The web UI |
-| The operating system's keychain (otherwise an owner-only file in the home) | Encrypted stored secrets |
+| The operating system's keychain (otherwise an owner-only key file in the home) | Keeping the key of the encrypted secret store out of the harness home |
 | An SSH host you control | The remote world |
 | MCP servers and language servers you install | MCP tools and code navigation |
 

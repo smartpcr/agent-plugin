@@ -34,9 +34,14 @@ each finding is fixed or recorded as a known limit.
 - **Owner sign-in.** The link `dsh web` prints signs one browser in as the owner.
   The host listens on loopback unless you bind it elsewhere; the **About** page shows
   the address and the peer rule.
-- **Secrets.** Stored secrets are kept in the operating system's keychain, or in an
-  owner-only file in the harness home when there is none. A headless run reads
-  secrets from the environment only.
+- **Secrets.** Stored secrets are kept in one encrypted file in the harness home
+  (`secrets/store.json`, AES-256-GCM). By default its key is an item in the
+  operating system's keychain (Windows Credential Manager, the Linux Secret
+  Service), so a copy of the home alone yields only ciphertext. Where no keychain
+  works, and always on macOS in this release, the key is an owner-only file beside
+  the store (`secrets/store.key`), and whoever can read that file can read the
+  secrets. A reference the store lacks, such as `secret://deepseek/api-key`, falls
+  back to the environment variable named after it (`DEEPSEEK_API_KEY`).
 - **Plugins.** A plugin runs the code its author wrote. `dsh --safe web` starts
   with optional bundles and plugins off.
 
