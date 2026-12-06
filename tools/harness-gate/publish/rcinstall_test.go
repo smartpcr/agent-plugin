@@ -3,6 +3,7 @@ package publish
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -50,6 +51,36 @@ func TestInstallCandidateChecksumMatches(t *testing.T) {
 				t.Fatalf("installed dsh = %q, %v", b, err)
 			}
 		})
+	}
+}
+
+// TestInstallCandidateReplacesExisting installs into a dir that already holds a
+// non-executable dsh: the result is the new candidate, and executable.
+func TestInstallCandidateReplacesExisting(t *testing.T) {
+	archive := tarGzBytes(t, "dsh", "new-dsh")
+	path, sums := writeRelease(t, "linux/amd64", archive, sum(archive))
+	dir := t.TempDir()
+	old := filepath.Join(dir, "dsh")
+	if err := os.WriteFile(old, []byte("old-dsh-that-is-longer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := InstallCandidate(path, sums, "linux/amd64", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(got.Binary); err != nil || string(b) != "new-dsh" {
+		t.Fatalf("installed dsh = %q, %v", b, err)
+	}
+	info, err := os.Stat(got.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 != 0o111 {
+		t.Fatalf("installed dsh mode = %v, want executable", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("dir holds %v (%v), want only dsh", entries, err)
 	}
 }
 

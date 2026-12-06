@@ -73,8 +73,34 @@ func InstallCandidate(archive, checksums, platform, dir string) (InstalledCandid
 		return InstalledCandidate{}, err
 	}
 	path := filepath.Join(dir, bin)
-	if err := os.WriteFile(path, exe, 0o755); err != nil {
+	if err := writeExecutable(path, exe); err != nil {
 		return InstalledCandidate{}, err
 	}
 	return InstalledCandidate{Archive: filepath.Base(archive), SHA256: digest, Binary: path}, nil
+}
+
+// writeExecutable replaces path with an executable holding data. It writes a temp
+// file beside path and renames it over path, so an existing dsh (whatever its mode)
+// is either fully replaced by an 0755 file or left untouched.
+func writeExecutable(path string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			tmp.Close()
+			os.Remove(tmp.Name())
+		}
+	}()
+	if _, err = tmp.Write(data); err != nil {
+		return err
+	}
+	if err = tmp.Chmod(0o755); err != nil {
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
