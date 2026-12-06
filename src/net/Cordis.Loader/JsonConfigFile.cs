@@ -455,11 +455,19 @@ public sealed class JsonConfigFile : IAsyncInit, IAsyncDisposable
     // ------------------------------------------------------------ file access
 
     /// <summary>The file text, or <c>null</c> only if the file does not exist. Other errors propagate.</summary>
+    /// <remarks>
+    /// The file is opened sharing read, write and delete. A rename over the file, by
+    /// <see cref="WriteAtomicAsync"/> or by an editor's save, holds the new file open with delete
+    /// access until it completes; on Windows a reader that does not share delete fails during
+    /// that window with a sharing violation.
+    /// </remarks>
     private async Task<string?> TryReadAsync()
     {
         try
         {
-            return await File.ReadAllTextAsync(this.FullPath).ConfigureAwait(false);
+            using var stream = new FileStream(this.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous);
+            using var reader = new StreamReader(stream);
+            return await reader.ReadToEndAsync().ConfigureAwait(false);
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {

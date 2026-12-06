@@ -74,8 +74,24 @@ headroom for slower disks and the fsync cost of CI runners:
 | Budget | Value | Measured p95 | Headroom |
 | --- | --- | --- | --- |
 | open, new file | 250 ms | 19.71 ms | ~12x |
-| append | 10 ms | 2.34 ms | ~4x |
+| append | 10 ms; 30 ms on Windows | 2.34 ms; windows-latest runner 7.69 ms | ~4x |
 | append + flush | 50 ms | 2.50 ms | ~20x |
+
+**The append budget is per operating system (2026-12-05).** The 10 ms budget was set
+from the developer machine above and never measured on a CI runner. A synced commit on
+the windows-latest runner's disk is far slower. Over 38 runs of this test there
+(2026-12-04 to 12-05), the append p50 had a median of 4.08 ms. The append p95 had a
+median of 7.69 ms and a maximum of 58.64 ms, and 9 of the 38 runs (24%) went over
+10 ms. Over 40 runs each, ubuntu-latest stayed under 1 ms (p95 median 0.66 ms) and
+macos-latest had a p95 median of 0.79 ms, with one run over at 13.28 ms. The product
+does no extra work on Windows: an append is one `BEGIN IMMEDIATE` transaction and one
+synced commit, which is one `FlushFileBuffers` call, as on Linux, where it is one
+`fdatasync`. So the Windows budget keeps the same ~4x headroom over that lane's
+measured p95: 30 ms. The budget is chosen by `runtime.GOOS` and compiled in like the
+others, so no environment can relax it. A developer's Windows machine therefore gets
+30 ms as well. The feature names both figures ("10 ms, or 30 ms on Windows"), and the
+step checks the figure that applies to the running build. The budgets stay
+provisional under H-34 until impl.md step 16.7.
 
 The figures are printed with the prefix `F-2` for this record. The budgets are
 asserted in uninstrumented builds, which is how the budget gate runs `TestBudget*`:
