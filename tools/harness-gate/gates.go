@@ -609,7 +609,11 @@ func (c *Config) moduleCoverage(ctx context.Context, w io.Writer, mod string) ([
 		}
 		profiles = append(profiles, p)
 	}
-	return Coverage(profiles...), nil
+	listed := make([]string, len(pkgs))
+	for i, pkg := range pkgs {
+		listed[i] = pkg.ImportPath
+	}
+	return OfPackages(Coverage(profiles...), listed), nil
 }
 
 // goPackage is one package of a module as "go list" reports it.

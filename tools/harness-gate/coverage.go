@@ -190,6 +190,25 @@ func (c PackageCoverage) Percent() float64 {
 	return 100 * float64(c.Covered) / float64(c.Total)
 }
 
+// OfPackages keeps the entries of coverage whose package is one of pkgs, the
+// module's packages as "go list ./..." reports them. A helper program a test
+// builds with -cover writes counters for its own main package too; one under a
+// testdata directory is not a package of the module, so the floor does not
+// judge it (QG-3 holds every package of the module to the floor, and only them).
+func OfPackages(coverage []PackageCoverage, pkgs []string) []PackageCoverage {
+	listed := make(map[string]bool, len(pkgs))
+	for _, p := range pkgs {
+		listed[p] = true
+	}
+	var out []PackageCoverage
+	for _, c := range coverage {
+		if listed[c.Package] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // Coverage merges profiles and returns the statement coverage of every package
 // they mention, sorted by package path.
 func Coverage(profiles ...*Profile) []PackageCoverage {

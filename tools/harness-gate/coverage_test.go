@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -131,6 +132,17 @@ func TestCoverageDebt(t *testing.T) {
 				t.Fatalf("CheckCoverageDebt = %v, want it to name %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// Only the module's listed packages are judged: a helper program's own package
+// under testdata, which a child built with -cover reports, is dropped, and every
+// listed package keeps its entry.
+func TestOfPackagesKeepsTheListedPackages(t *testing.T) {
+	cov := []PackageCoverage{{"m/a", 1, 2}, {"m/a/testdata/helper", 0, 9}, {"m/b", 3, 3}}
+	got := OfPackages(cov, []string{"m/a", "m/b", "m/c"})
+	if want := []PackageCoverage{{"m/a", 1, 2}, {"m/b", 3, 3}}; !slices.Equal(got, want) {
+		t.Fatalf("OfPackages = %v, want %v", got, want)
 	}
 }
 
