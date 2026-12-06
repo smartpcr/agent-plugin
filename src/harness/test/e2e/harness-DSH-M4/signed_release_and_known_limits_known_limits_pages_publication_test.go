@@ -48,8 +48,13 @@ import (
 //     The artifact docs.yml deploys, built with the tools/hugo pin and served on
 //     loopback, is checked too, but does not stand in for the live site.
 //
-// No venue deselects a scenario: GitHub Pages is a public website, not lab
-// hardware, so every scenario runs on every `go test -tags e2e`.
+// Venues (e2e-scenarios.md, architecture.md TC-38): every row but "Pages live"
+// is @venue:gate (Phase 14, nothing reaches GitHub Releases or Pages); "Pages
+// live" is @venue:guarded (Phase 15). Rows are picked as in Stage 9.4 by
+// cgwTags: DSH_E2E_VENUES ("gate", "guarded" or "gate,guarded"), else gate plus
+// guarded when DSH_PAGES_URL is set, else gate only. A selected guarded row is
+// required and never skipped: a site that does not answer the preflight HEAD
+// with 200 fails it.
 
 const (
 	kppTotal          = 179
@@ -1600,6 +1605,11 @@ func InitializeScenario_signed_release_and_known_limits_known_limits_pages_publi
 }
 
 func TestE2E_signed_release_and_known_limits_known_limits_pages_publication(t *testing.T) {
+	tags, err := cgwTags()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("known-limits pages rows (tags %q)", tags)
 	kppOuterT = t
 	suite := godog.TestSuite{
 		Name:                "signed_release_and_known_limits_known_limits_pages_publication",
@@ -1608,6 +1618,7 @@ func TestE2E_signed_release_and_known_limits_known_limits_pages_publication(t *t
 			Format:   "pretty",
 			Paths:    []string{"signed_release_and_known_limits_known_limits_pages_publication.feature"},
 			TestingT: t,
+			Tags:     tags,
 			Strict:   true,
 		},
 	}

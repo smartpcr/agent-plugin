@@ -10,8 +10,11 @@ Feature: Known limits pages publication (Stage 9.5, DH-S-47 47.16)
   the set holds 177 DH-S-47 rows plus 2 D-7 rows, 179 ids. Where the Stage 9.5
   brief says 180, these scenarios use 179.
 
-  Acceptance is asserted on what is committed and deployed, never on a stand-in,
-  and every scenario runs on every `go test -tags e2e`:
+  Acceptance is asserted on what is committed and deployed, never on a stand-in.
+  Every scenario but "Pages live" is @venue:gate (Phase 14: nothing reaches
+  GitHub Releases or Pages) and runs on every `go test -tags e2e`; "Pages live"
+  is @venue:guarded (Phase 15), selected as in Stage 9.4 by DSH_E2E_VENUES, else
+  by a set DSH_PAGES_URL:
   - "Every row was observed on its platform" holds the committed exit table to the
     full rule: every row cites a recorded run of each platform it needs, or reads
     "not run (macos-return-stage)" as a macos row (or for the macOS half of a
@@ -20,9 +23,9 @@ Feature: Known limits pages publication (Stage 9.5, DH-S-47 47.16)
     it fails naming each row still pending (M4-C-21).
   - "Pages live" fetches the real site (DSH_PAGES_URL, else hugo.toml's baseURL)
     and requires the deployed commit (commit.txt, written by docs.yml) to carry
-    this checkout's known-limits pages. e2e-scenarios.md marks it guarded, but a
-    public website is not lab hardware, so no venue deselects it; until the Pages
-    redeployment of Stage 9.5 is live it fails at the preflight HEAD.
+    this checkout's known-limits pages. When its venue is selected it is
+    required and never skipped: until the Pages redeployment of Stage 9.5 is
+    live it fails at the preflight HEAD.
   - "The closure check rejects wrong evidence" and the loopback artifact host
     prove the checker and the site build; they do not stand in for the two above.
 
@@ -89,7 +92,7 @@ Feature: Known limits pages publication (Stage 9.5, DH-S-47 47.16)
     And every group page returns 200 and carries one anchor for each id the set lists in its group
     And the home page links the known-limits index
 
-  @TC-38 @proof:service:website-host @venue:gate
+  @TC-38 @proof:service:website-host @venue:guarded
   Scenario: Pages live
     Given the redeployed site at DSH_PAGES_URL, else the baseURL of "website/hugo.toml"
     And the preflight HEAD on its known-limits index answers 200
