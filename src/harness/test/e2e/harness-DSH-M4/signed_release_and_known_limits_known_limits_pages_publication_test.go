@@ -37,33 +37,35 @@ import (
 //     listing must equal set.golden, the pages it regenerates in a scratch copy
 //     must equal the committed pages, and a scratch copy without the
 //     UP-DEBT-found.Q3.1 anchor must fail naming that id;
-//   - closure check: golden over the committed evidence/DH-S-47.md, checked
-//     both by the tool and by this file's own reading of the exit table, then
-//     tempfs copies of the table: completed (passes) and with wrong evidence
-//     (fails naming each row);
+//   - closure check: golden over the committed evidence/DH-S-47.md, held to the
+//     full M4-C-21 rule both by the tool and by this file's own reading of the
+//     exit table; separately, tempfs copies of the table prove the checker:
+//     completed with synthetic runs (passes) and with wrong evidence (fails
+//     naming each row);
 //   - pages live: service:website-host, the real GitHub Pages site at
-//     DSH_PAGES_URL, else hugo.toml's baseURL, after a preflight HEAD; on the gate
-//     the same checks run against the artifact docs.yml deploys, built with the
-//     tools/hugo pin and served on loopback.
+//     DSH_PAGES_URL, else hugo.toml's baseURL, after a preflight HEAD, whose
+//     commit.txt must name a commit carrying this checkout's known-limits pages.
+//     The artifact docs.yml deploys, built with the tools/hugo pin and served on
+//     loopback, is checked too, but does not stand in for the live site.
 //
-// Venues (e2e-scenarios.md): DSH_E2E_VENUES ("gate", "guarded" or
-// "gate,guarded"), else gate plus guarded when DSH_PAGES_URL is set, else gate.
+// No venue deselects a scenario: GitHub Pages is a public website, not lab
+// hardware, so every scenario runs on every `go test -tags e2e`.
 
 const (
-	kppTotal       = 179
-	kppGroupCount  = 16
-	kppEvidenceRel = "docs/stories/harness-DSH-M4/evidence/DH-S-47.md"
-	kppLimitsRel   = "docs/harness/limits"
-	kppIndexPage   = "_index.md"
-	kppPending     = "pending (release candidate, M4-C-21)"
-	kppMacNotRun   = "not run (macos-return-stage)"
-	kppPageText    = "page text only"
-	kppEndMark     = "<!-- End of the generated part."
-	kppLinuxRun    = "e2e-kpp-linux"
-	kppWinRun      = "e2e-kpp-win"
-	kppVenuesEnv   = "DSH_E2E_VENUES"
-	kppPagesURLEnv = "DSH_PAGES_URL"
-	kppLinkOK      = "link check: "
+	kppTotal          = 179
+	kppGroupCount     = 16
+	kppEvidenceRel    = "docs/stories/harness-DSH-M4/evidence/DH-S-47.md"
+	kppLimitsRel      = "docs/harness/limits"
+	kppIndexPage      = "_index.md"
+	kppPending        = "pending (release candidate, M4-C-21)"
+	kppMacNotRun      = "not run (macos-return-stage)"
+	kppPageText       = "page text only"
+	kppEndMark        = "<!-- End of the generated part."
+	kppLinuxRun       = "e2e-kpp-linux"
+	kppWinRun         = "e2e-kpp-win"
+	kppPagesURLEnv    = "DSH_PAGES_URL"
+	kppPagesCommitEnv = "DSH_PAGES_COMMIT"
+	kppLinkOK         = "link check: "
 )
 
 // kppGroups are the groups of the publication set in impl.md order, with the
@@ -85,37 +87,6 @@ var kppGroups = []struct{ Step, Title, Page string }{
 	{"47.14", "Interactions and credentials", "interaction-credentials.md"},
 	{"47.15", "Host and telemetry", "host-telemetry.md"},
 	{"D-7", "Vendor contract gaps (D-7)", "vendor-contract-gaps.md"},
-}
-
-var kppVenues = []string{"gate", "guarded"}
-
-// kppTags is the godog tag expression for the selected venues. An unknown venue
-// is an error, so a typo never silently runs nothing.
-func kppTags() (string, error) {
-	var selected []string
-	if v, ok := os.LookupEnv(kppVenuesEnv); ok {
-		for _, f := range strings.Split(v, ",") {
-			f = strings.TrimSpace(f)
-			if !slices.Contains(kppVenues, f) {
-				return "", fmt.Errorf("%s=%q: unknown venue %q (want gate, guarded or gate,guarded)", kppVenuesEnv, v, f)
-			}
-			if !slices.Contains(selected, f) {
-				selected = append(selected, f)
-			}
-		}
-	} else {
-		selected = []string{"gate"}
-		if strings.TrimSpace(os.Getenv(kppPagesURLEnv)) != "" {
-			selected = append(selected, "guarded")
-		}
-	}
-	var not []string
-	for _, v := range kppVenues {
-		if !slices.Contains(selected, v) {
-			not = append(not, "~@venue:"+v)
-		}
-	}
-	return strings.Join(not, " && "), nil
 }
 
 // kppRoot is the repository root, five levels above this package.
@@ -1023,15 +994,28 @@ func (s *kppState) pagesResolve() error {
 	return nil
 }
 
-func (s *kppState) citedRunsOnOwnPlatform() error {
-	var problems []string
-	cited := 0
+// everyRowObserved holds each non-macos row of the committed exit table to
+// M4-C-21: it cites a run of the record's observations on each platform it
+// needs. Rows that cite no run are reported together, naming every one, so the
+// failure states exactly which release-candidate observations are missing.
+func (s *kppState) everyRowObserved(macLabel string) error {
+	if macLabel != kppMacNotRun {
+		return fmt.Errorf("the scenario names %q; DH-S-47 uses %q", macLabel, kppMacNotRun)
+	}
+	var problems, unobserved []string
+	pending := 0
 	for _, r := range s.exit {
-		ids := r.runs()
-		if len(ids) == 0 {
+		if r.Platform == "macos" {
 			continue
 		}
-		cited++
+		ids := r.runs()
+		if len(ids) == 0 {
+			unobserved = append(unobserved, fmt.Sprintf("%s (%s): %s", r.Unit, r.Platform, r.Observation))
+			if kppIsPending(r, kppPending) {
+				pending++
+			}
+			continue
+		}
 		on := map[string]bool{}
 		for _, id := range ids {
 			p, ok := s.obs[id]
@@ -1050,8 +1034,10 @@ func (s *kppState) citedRunsOnOwnPlatform() error {
 			problems = append(problems, fmt.Sprintf("%s: the macOS half must read %q", r.Unit, kppMacNotRun))
 		}
 	}
-	if cited == 0 {
-		problems = append(problems, "no row of the exit table cites a run")
+	if len(unobserved) > 0 {
+		problems = append(problems, fmt.Sprintf(
+			"%d of %d rows cite no observation run of their platform (%d read %q: the release-candidate observations of the Stage 9.5 exit-table step are not recorded):\n  %s",
+			len(unobserved), len(s.exit), pending, kppPending, strings.Join(unobserved, "\n  ")))
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "\n"))
@@ -1072,18 +1058,6 @@ func (s *kppState) platformRowsRead(platform, text string) error {
 	}
 	if n == 0 {
 		return fmt.Errorf("the exit table has no %s row", platform)
-	}
-	return nil
-}
-
-func (s *kppState) unobservedRowsPending(pending, platform string) error {
-	for _, r := range s.exit {
-		if len(r.runs()) > 0 || r.Platform == platform {
-			continue
-		}
-		if !kppIsPending(r, pending) {
-			return fmt.Errorf("%s (%s) cites no run and reads %q, want %q", r.Unit, r.Platform, r.Observation, pending)
-		}
 	}
 	return nil
 }
@@ -1128,55 +1102,6 @@ func (s *kppState) surfacesNameExistingTests() error {
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "\n"))
-	}
-	return nil
-}
-
-var kppNoRun = regexp.MustCompile(`^(\S+): no observation run id \((\S+) row\)$`)
-
-func (s *kppState) onlyPendingProblems(pending string) error {
-	rows := map[string]kppExitRow{}
-	for _, r := range s.exit {
-		rows[r.Unit] = r
-	}
-	named := map[string]bool{}
-	var bad []string
-	for _, p := range s.check.problems() {
-		m := kppNoRun.FindStringSubmatch(p)
-		if m == nil {
-			bad = append(bad, p)
-			continue
-		}
-		if r, ok := rows[m[1]]; !ok || !kppIsPending(r, pending) {
-			bad = append(bad, p+" (the row does not read the pending marker)")
-			continue
-		}
-		named[m[1]] = true
-	}
-	for _, r := range s.exit {
-		if kppIsPending(r, pending) && !named[r.Unit] {
-			bad = append(bad, r.Unit+" reads the pending marker but the closure check does not name it")
-		}
-	}
-	if len(bad) > 0 {
-		return fmt.Errorf("the closure check names %d other problems:\n  %s", len(bad), strings.Join(bad, "\n  "))
-	}
-	return nil
-}
-
-func (s *kppState) closableExactlyWhenNonePending(pending string) error {
-	n := 0
-	for _, r := range s.exit {
-		if kppIsPending(r, pending) {
-			n++
-		}
-	}
-	closable := s.check.code == 0 && len(s.check.problems()) == 0
-	switch {
-	case n == 0 && !closable:
-		return fmt.Errorf("no row is pending, yet the closure check fails: %s", s.check.dump())
-	case n > 0 && closable:
-		return fmt.Errorf("%d rows are pending, yet the closure check passes", n)
 	}
 	return nil
 }
@@ -1267,10 +1192,10 @@ func (s *kppState) closureOverCopy() error {
 
 func (s *kppState) closurePasses(n int) error {
 	if s.check.code != 0 || len(s.check.problems()) > 0 {
-		return fmt.Errorf("the closure check over the completed copy failed: %s", s.check.dump())
+		return fmt.Errorf("the closure check failed (exit %d) with %d problems: %s", s.check.code, len(s.check.problems()), s.check.dump())
 	}
 	if !strings.Contains(s.check.stderr, fmt.Sprintf("%s%d of %d ids resolve to a page anchor\n", kppLinkOK, n, n)) {
-		return fmt.Errorf("the completed copy does not resolve %d ids: %s", n, s.check.dump())
+		return fmt.Errorf("the closure check does not resolve %d ids: %s", n, s.check.dump())
 	}
 	return nil
 }
@@ -1567,6 +1492,59 @@ func (s *kppState) homeLinksIndex() error {
 	return fmt.Errorf("the home page %s does not link %s", s.siteURL, s.indexURL.Path)
 }
 
+var kppCommitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func kppGit(root string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+	}
+	return out.String(), nil
+}
+
+// deployedCommitCarriesPages proves the site is a redeployment of these pages,
+// not an earlier one: docs.yml writes the commit it built into commit.txt, and
+// that commit's docs/harness/limits must equal this checkout's. A commit absent
+// from the clone is fetched from origin. DSH_PAGES_COMMIT, when set, pins it.
+func (s *kppState) deployedCommitCarriesPages() error {
+	u, err := s.siteURL.Parse("commit.txt")
+	if err != nil {
+		return err
+	}
+	status, body, err := s.get(u)
+	if err != nil {
+		return fmt.Errorf("GET %s: %w", u, err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("GET %s returned %d (docs.yml records the deployed commit there)", u, status)
+	}
+	sha := strings.TrimSpace(string(body))
+	if !kppCommitSHA.MatchString(sha) {
+		return fmt.Errorf("%s holds %q, not a commit id", u, sha)
+	}
+	if want := strings.TrimSpace(os.Getenv(kppPagesCommitEnv)); want != "" && want != sha {
+		return fmt.Errorf("the site deploys commit %s; %s pins %s", sha, kppPagesCommitEnv, want)
+	}
+	if err := s.ensureRoot(); err != nil {
+		return err
+	}
+	if _, err := kppGit(s.root, "cat-file", "-e", sha+"^{commit}"); err != nil {
+		if _, ferr := kppGit(s.root, "fetch", "--quiet", "--no-tags", "origin", sha); ferr != nil {
+			return fmt.Errorf("the deployed commit %s is not in this clone and cannot be fetched: %w", sha, ferr)
+		}
+	}
+	diff, err := kppGit(s.root, "diff", "--name-only", sha, "--", kppLimitsRel)
+	if err != nil {
+		return err
+	}
+	if d := strings.TrimSpace(diff); d != "" {
+		return fmt.Errorf("the site deploys commit %s, whose known-limits pages differ from this checkout's (redeploy Pages):\n  %s", sha, strings.ReplaceAll(d, "\n", "\n  "))
+	}
+	return nil
+}
+
 func InitializeScenario_signed_release_and_known_limits_known_limits_pages_publication(ctx *godog.ScenarioContext) {
 	s := &kppState{}
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
@@ -1596,13 +1574,10 @@ func InitializeScenario_signed_release_and_known_limits_known_limits_pages_publi
 	ctx.Step(`^the closure check runs over every step of the committed record$`, s.closureCommitted)
 	ctx.Step(`^the exit table holds each of the (\d+) ids of the set listing exactly once, on the step and platform the set gives it$`, s.exitHoldsEveryID)
 	ctx.Step(`^each row's page is one relative link that resolves to its group's page, which holds the row's anchor$`, s.pagesResolve)
-	ctx.Step(`^each row that cites a run cites only runs of the record's observations, and one on each platform its row needs$`, s.citedRunsOnOwnPlatform)
 	ctx.Step(`^each "([^"]*)" row reads "([^"]*)" and cites no run$`, s.platformRowsRead)
-	ctx.Step(`^each row that cites no run reads "([^"]*)" \(on a macos\+windows row, for its Windows half\) or is a "([^"]*)" row$`, s.unobservedRowsPending)
+	ctx.Step(`^every other row cites a run of the record's observations on each platform it needs, a "macos\+windows" row reading "([^"]*)" for its macOS half$`, s.everyRowObserved)
 	ctx.Step(`^each row with a product surface names asserting tests that exist in the repository$`, s.surfacesNameExistingTests)
-	ctx.Step(`^the closure check names no problem but a missing run id on a row that reads "([^"]*)"$`, s.onlyPendingProblems)
-	ctx.Step(`^DH-S-47 is closable exactly when no row reads "([^"]*)"$`, s.closableExactlyWhenNonePending)
-	ctx.Step(`^in a scratch copy every pending row cites a run of its own platform, recorded in the copy's observations$`, s.fillPending)
+	ctx.Step(`^in a scratch copy every row still awaiting its release-candidate run cites a synthetic run of its own platform, recorded in the copy's observations$`, s.fillPending)
 	ctx.Step(`^the closure check runs over the copy$`, s.closureOverCopy)
 	ctx.Step(`^the closure check passes over all (\d+) rows$`, s.closurePasses)
 	ctx.Step(`^in the copy the "([^"]*)" row "([^"]*)" cites "([^"]*)"$`, s.copyRowCites)
@@ -1621,13 +1596,10 @@ func InitializeScenario_signed_release_and_known_limits_known_limits_pages_publi
 	ctx.Step(`^it lists every area group 47\.1 to 47\.15 and the "([^"]*)" group, each linked to its page$`, s.listsEveryGroup)
 	ctx.Step(`^every group page returns 200 and carries one anchor for each id the set lists in its group$`, s.groupPagesCarryAnchors)
 	ctx.Step(`^the home page links the known-limits index$`, s.homeLinksIndex)
+	ctx.Step(`^the commit it records in commit\.txt is the deployed build of this checkout's known-limits pages$`, s.deployedCommitCarriesPages)
 }
 
 func TestE2E_signed_release_and_known_limits_known_limits_pages_publication(t *testing.T) {
-	tags, err := kppTags()
-	if err != nil {
-		t.Fatal(err)
-	}
 	kppOuterT = t
 	suite := godog.TestSuite{
 		Name:                "signed_release_and_known_limits_known_limits_pages_publication",
@@ -1635,7 +1607,6 @@ func TestE2E_signed_release_and_known_limits_known_limits_pages_publication(t *t
 		Options: &godog.Options{
 			Format:   "pretty",
 			Paths:    []string{"signed_release_and_known_limits_known_limits_pages_publication.feature"},
-			Tags:     tags,
 			TestingT: t,
 			Strict:   true,
 		},

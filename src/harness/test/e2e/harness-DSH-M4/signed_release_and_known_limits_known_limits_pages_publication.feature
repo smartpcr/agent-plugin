@@ -10,18 +10,21 @@ Feature: Known limits pages publication (Stage 9.5, DH-S-47 47.16)
   the set holds 177 DH-S-47 rows plus 2 D-7 rows, 179 ids. Where the Stage 9.5
   brief says 180, these scenarios use 179.
 
-  Observations: no release candidate exists yet (Stage 9.2), so the rows with no
-  local surface run read "pending (release candidate, M4-C-21)" and DH-S-47 stays
-  open. The closure scenario holds every other row to the full rule, allows no
-  other problem, and requires DH-S-47 to report closable exactly when no row is
-  pending; a completed copy of the table must pass, and wrong evidence must fail.
-
-  Venues (e2e-scenarios.md): the gate rows run on every `go test -tags e2e`. The
-  live Pages row is @venue:guarded (Phase 15, lab setup): it runs when the operator
-  selects the guarded venue (DSH_E2E_VENUES) or names the site (DSH_PAGES_URL),
-  and then a site that fails the website-host preflight fails it; it is never
-  skipped once selected. The gate proves the same index on the artifact docs.yml
-  deploys, served on loopback.
+  Acceptance is asserted on what is committed and deployed, never on a stand-in,
+  and every scenario runs on every `go test -tags e2e`:
+  - "Every row was observed on its platform" holds the committed exit table to the
+    full rule: every row cites a recorded run of each platform it needs, or reads
+    "not run (macos-return-stage)" as a macos row (or for the macOS half of a
+    macos+windows row), and the tool's closure check passes. Until the
+    release-candidate observations of the Stage 9.5 exit-table step are recorded,
+    it fails naming each row still pending (M4-C-21).
+  - "Pages live" fetches the real site (DSH_PAGES_URL, else hugo.toml's baseURL)
+    and requires the deployed commit (commit.txt, written by docs.yml) to carry
+    this checkout's known-limits pages. e2e-scenarios.md marks it guarded, but a
+    public website is not lab hardware, so no venue deselects it; until the Pages
+    redeployment of Stage 9.5 is live it fails at the preflight HEAD.
+  - "The closure check rejects wrong evidence" and the loopback artifact host
+    prove the checker and the site build; they do not stand in for the two above.
 
   @TC-38 @proof:golden @venue:gate
   Scenario: Every publication row has a page
@@ -42,19 +45,22 @@ Feature: Known limits pages publication (Stage 9.5, DH-S-47 47.16)
     And it names "the record states a publication total of 179; the set has 179 ids and 178 resolve"
     And it does not report "179 of 179 ids resolve to a page anchor"
 
-  @TC-38 @proof:golden @proof:service:tempfs @venue:gate
+  @TC-38 @proof:golden @venue:gate
   Scenario: Every row was observed on its platform
     Given the committed exit table of "docs/stories/harness-DSH-M4/evidence/DH-S-47.md"
     When the closure check runs over every step of the committed record
     Then the exit table holds each of the 179 ids of the set listing exactly once, on the step and platform the set gives it
     And each row's page is one relative link that resolves to its group's page, which holds the row's anchor
-    And each row that cites a run cites only runs of the record's observations, and one on each platform its row needs
-    And each "macos" row reads "not run (macos-return-stage)" and cites no run
-    And each row that cites no run reads "pending (release candidate, M4-C-21)" (on a macos+windows row, for its Windows half) or is a "macos" row
     And each row with a product surface names asserting tests that exist in the repository
-    And the closure check names no problem but a missing run id on a row that reads "pending (release candidate, M4-C-21)"
-    And DH-S-47 is closable exactly when no row reads "pending (release candidate, M4-C-21)"
-    When in a scratch copy every pending row cites a run of its own platform, recorded in the copy's observations
+    And each "macos" row reads "not run (macos-return-stage)" and cites no run
+    And every other row cites a run of the record's observations on each platform it needs, a "macos+windows" row reading "not run (macos-return-stage)" for its macOS half
+    And the closure check passes over all 179 rows
+
+  @TC-38 @proof:golden @proof:service:tempfs @venue:gate
+  Scenario: The closure check rejects wrong evidence
+    Given the committed exit table of "docs/stories/harness-DSH-M4/evidence/DH-S-47.md"
+    When the closure check runs over every step of the committed record
+    And in a scratch copy every row still awaiting its release-candidate run cites a synthetic run of its own platform, recorded in the copy's observations
     And the closure check runs over the copy
     Then the closure check passes over all 179 rows
     When in the copy the "windows" row "UP-DEBT-limit.packages.sandbox.sandbox-windows-acl.8" cites "`s47-wsl-4`"
@@ -83,7 +89,7 @@ Feature: Known limits pages publication (Stage 9.5, DH-S-47 47.16)
     And every group page returns 200 and carries one anchor for each id the set lists in its group
     And the home page links the known-limits index
 
-  @TC-38 @proof:service:website-host @venue:guarded
+  @TC-38 @proof:service:website-host @venue:gate
   Scenario: Pages live
     Given the redeployed site at DSH_PAGES_URL, else the baseURL of "website/hugo.toml"
     And the preflight HEAD on its known-limits index answers 200
@@ -91,3 +97,5 @@ Feature: Known limits pages publication (Stage 9.5, DH-S-47 47.16)
     Then it returns 200
     And it lists every area group 47.1 to 47.15 and the "Vendor contract gaps (D-7)" group, each linked to its page
     And every group page returns 200 and carries one anchor for each id the set lists in its group
+    And the home page links the known-limits index
+    And the commit it records in commit.txt is the deployed build of this checkout's known-limits pages
