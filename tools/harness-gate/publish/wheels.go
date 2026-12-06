@@ -123,6 +123,14 @@ func CheckWheelRecords(s39, s46 *closure.Record) []string {
 	rows := map[string]closure.Row{}
 	for _, r := range t.Rows {
 		plat := r.Get("platform")
+		if !slices.Contains(wheelPlatforms(), plat) {
+			why := "not a released platform"
+			if strings.HasPrefix(plat, "darwin") {
+				why = "macOS, which this release does not publish (step 46.5 waits for the macOS return stage)"
+			}
+			out = append(out, fmt.Sprintf("%s:%d: release wheel row for %q: %s", s46.Path, r.Line, plat, why))
+			continue
+		}
 		if _, dup := rows[plat]; dup {
 			out = append(out, fmt.Sprintf("%s:%d: a second release wheel for %s", s46.Path, r.Line, plat))
 		}

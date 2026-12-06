@@ -13,8 +13,13 @@
 # this file must not set it, so the repository's own dist/ is never cleaned or written),
 # and then verifies each archive against checksums.txt.
 #
-# The release section is disabled as well, so even a non-snapshot run of this file cannot
-# publish; DH-S-46 removes that when the dsh release is switched on.
+# The release section stays disabled: GoReleaser never publishes dsh. From DH-S-46 the
+# release.yml dsh-publish job runs
+#
+#   go -C tools/harness-gate run . publish --root ../.. --version X.Y.Z --commit <sha> --out <dir>
+#
+# which builds this file with "release --clean --skip=publish,announce", signs dsh.exe,
+# builds the wheels and attaches the assets to the vX.Y.Z release itself.
 version: 2
 
 project_name: dsh

@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -82,21 +80,17 @@ func (p Provenance) Check() error {
 }
 
 // ReadProvenance builds the Provenance of the release commit release from the
-// repository at root: the committed DH-S-39 record (its ClosureRecord must close,
-// closure.S39Close, so every 39.20 row passed on a real run), its closure commit and
-// 39.20 run commits, and every commit from the earliest of them up to release, each
-// with the paths it changes (a merge lists what it brings in over its first parent).
-// A closure or run commit that release does not descend from is an error.
+// repository at root: the DH-S-39 record as committed at release (ReadRecordAt; never
+// the working tree, so an uncommitted edit or another checkout's record cannot admit
+// the release; its ClosureRecord must close, closure.S39Close, so every 39.20 row
+// passed on a real run), its closure commit and 39.20 run commits, and every commit
+// from the earliest of them up to release, each with the paths it changes (a merge
+// lists what it brings in over its first parent). A closure or run commit that
+// release does not descend from is an error.
 func ReadProvenance(root, release string) (Provenance, error) {
-	rel := closure.RecordPath("harness:DSH-M4", acceptance.S39Stage)
-	f, err := os.Open(filepath.Join(root, filepath.FromSlash(rel)))
+	rec, err := ReadRecordAt(root, release, acceptance.S39Stage, closure.S39ClosureHeading)
 	if err != nil {
 		return Provenance{}, fmt.Errorf("step %s: %w", closure.S39WheelStep, err)
-	}
-	defer f.Close()
-	rec, err := closure.ParseDocument(rel, f, closure.S39ClosureHeading)
-	if err != nil {
-		return Provenance{}, err
 	}
 	var p Provenance
 	if refusal, blockers := closure.S39Close(rec); refusal != "" {
@@ -111,6 +105,20 @@ func ReadProvenance(root, release string) (Provenance, error) {
 	}
 	p.After, err = commitsSince(root, release, append([]string{p.ClosureCommit}, p.WheelRuns...))
 	return p, err
+}
+
+// Story is the story whose records the release reads.
+const Story = "harness:DSH-M4"
+
+// ReadRecordAt parses the stage record of Story as committed at commit in the
+// repository at root (git show <commit>:<path>), with the extra headings.
+func ReadRecordAt(root, commit, stage string, headings ...string) (*closure.Record, error) {
+	rel := closure.RecordPath(Story, stage)
+	text, err := git(root, "show", commit+":"+rel)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not committed at %s: %w", rel, commit, err)
+	}
+	return closure.ParseDocument(rel, strings.NewReader(text), headings...)
 }
 
 func git(root string, args ...string) (string, error) {

@@ -303,6 +303,16 @@ func TestWheelProvenanceRecorded(t *testing.T) {
 	if !strings.Contains(got, `a has no "## Acceptance wheels" section`) || !strings.Contains(got, `b has no "## Release wheels" section`) {
 		t.Errorf("blockers %q", got)
 	}
+	// Every required row valid plus an unexpected macOS or unknown-platform row fails.
+	for row, want := range map[string]string{
+		"| darwin/arm64 | `dsh_sdk-1.2.3-py3-none-macosx_11_0_arm64.whl` | `" + strings.Repeat("a", 64) + "` | `` | `` |": `"darwin/arm64": macOS`,
+		"| freebsd/amd64 | `x.whl` | `nope` | `` | `` |":                                                                  `"freebsd/amd64": not a released platform`,
+	} {
+		extra := strings.Replace(string(data), "\n\n## Results", "\n"+row+"\n\n## Results", 1)
+		if got := strings.Join(CheckWheelRecords(s39, record(t, "DH-S-46.md", extra)), "\n"); !strings.Contains(got, want) {
+			t.Errorf("extra row %q: blockers %q, want %q", row, got, want)
+		}
+	}
 	if err := RecordWheels(filepath.Join(t.TempDir(), "none.md"), nil); err == nil {
 		t.Error("RecordWheels wrote a missing record")
 	}
@@ -358,6 +368,8 @@ func TestRetireAcceptanceDraft(t *testing.T) {
 		{"not a draft tag", "v1.2.3", "", "is not an acceptance-wheel draft tag", true, ticked},
 		{"46.4 not ticked", draft, "", "46.4 cites no commit", true, record(t, "DH-S-46.md", fmt.Sprintf(s46Head, "")+WheelTable(cand.WheelPairs))},
 		{"wheels not recorded", draft, "", "no release wheel for windows/arm64", true, record(t, "DH-S-46.md", fmt.Sprintf(s46Head, "0123abcd")+WheelTable(cand.WheelPairs[:4]))},
+		{"macOS wheel recorded", draft, "", `"darwin/arm64": macOS`, true, record(t, "DH-S-46.md", fmt.Sprintf(s46Head, "0123abcd")+
+			WheelTable(append(slices.Clone(cand.WheelPairs), WheelPair{Platform: "darwin/arm64", Release: WheelRecord{"darwin/arm64", "dsh_sdk-1.2.3-py3-none-macosx_11_0_arm64.whl", strings.Repeat("a", 64)}})))},
 		{"release missing", draft, "", "release v1.2.3 is not published", false, ticked},
 		{"lookup fails", draft, "ReleaseExists", "ReleaseExists failed", true, ticked},
 		{"delete fails", draft, "DeleteDraftRelease", "deleting draft", true, ticked},
@@ -413,15 +425,16 @@ func TestReadProvenance(t *testing.T) {
 	commitFile(t, dir, "src/sdk/python/harness/session.py", "# changed\n")
 	rerun := commitFile(t, dir, "docs/guide.md", "guide\n")
 	release := commitFile(t, dir, "tools/harness-gate/publish/signtool.go", "package publish\n")
-	writeRecord := func(edit func(line string) string) {
+	s39Path := closure.RecordPath(Story, acceptance.S39Stage)
+	recordText := func(edit func(line string) string) string {
 		var lines []string
 		for _, l := range strings.Split(strings.ReplaceAll(string(fixture), "0123abcd", closedAt[:8]), "\n") {
 			lines = append(lines, edit(l))
 		}
-		if err := writeFile(filepath.Join(dir, filepath.FromSlash(closure.RecordPath("harness:DSH-M4", acceptance.S39Stage))), []byte(strings.Join(lines, "\n"))); err != nil {
-			t.Fatal(err)
-		}
+		return strings.Join(lines, "\n")
 	}
+	// commitRecord commits the edited record and returns the commit, the release.
+	commitRecord := func(edit func(line string) string) string { return commitFile(t, dir, s39Path, recordText(edit)) }
 	rerunOn := func(lane string) func(string) string {
 		return func(l string) string {
 			if strings.Contains(l, "| 39.20 |") && strings.Contains(l, lane) {
@@ -445,8 +458,7 @@ func TestReadProvenance(t *testing.T) {
 			return l
 		}, "does not close"},
 	} {
-		writeRecord(tc.edit)
-		p, err := ReadProvenance(dir, release)
+		p, err := ReadProvenance(dir, commitRecord(tc.edit))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -458,16 +470,35 @@ func TestReadProvenance(t *testing.T) {
 			t.Errorf("%s: %v, want blocked naming %q and step 39.20", tc.name, err, tc.want)
 		}
 	}
-	writeRecord(rerunOn("|"))
-	if p, _ := ReadProvenance(dir, release); len(p.After) != 3 || !slices.Equal(p.After[0].Paths, []string{"src/sdk/python/harness/session.py"}) || p.After[2].SHA != release {
+	allowed := commitRecord(rerunOn("|"))
+	if p, _ := ReadProvenance(dir, allowed); len(p.After) < 3 || !slices.Equal(p.After[0].Paths, []string{"src/sdk/python/harness/session.py"}) || p.After[len(p.After)-1].SHA != allowed {
 		t.Errorf("commits after the closure: %+v", p.After)
 	}
 
-	// A closure commit the release does not descend from, or no record, is an error.
+	// The record is read as committed at the release commit: an uncommitted edit of the
+	// working tree does not admit a blocked release, and a release commit that holds no
+	// record (an earlier revision) is refused.
+	blocked := commitRecord(func(l string) string { return l })
+	if err := writeFile(filepath.Join(dir, filepath.FromSlash(s39Path)), []byte(recordText(rerunOn("|")))); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadProvenance(dir, blocked); err != nil || p.Check() == nil {
+		t.Errorf("uncommitted rerun rows admitted the release: %v", err)
+	}
+	if _, err := ReadProvenance(dir, release); err == nil || !strings.Contains(err.Error(), "is not committed at "+release) {
+		t.Errorf("release commit without the record: %v", err)
+	}
+	if p, err := ReadProvenance(dir, allowed); err != nil || p.Check() != nil {
+		t.Errorf("the committed rerun at %s: %v", allowed, err)
+	}
+
+	// A closure commit the release does not descend from, or no repository, is an error.
+	testGit(t, dir, "checkout", "-q", "--", s39Path)
 	testGit(t, dir, "checkout", "-q", "-b", "side", closedAt)
 	side := commitFile(t, dir, "side.txt", "x\n")
-	writeRecord(func(l string) string { return strings.ReplaceAll(l, closedAt[:8], side[:8]) })
-	if _, err := ReadProvenance(dir, release); err == nil || !strings.Contains(err.Error(), "is not in the history of the release commit") {
+	testGit(t, dir, "checkout", "-q", "-")
+	unrelated := commitRecord(func(l string) string { return strings.ReplaceAll(l, closedAt[:8], side[:8]) })
+	if _, err := ReadProvenance(dir, unrelated); err == nil || !strings.Contains(err.Error(), "is not in the history of the release commit") {
 		t.Errorf("side branch: %v", err)
 	}
 	if _, err := ReadProvenance(t.TempDir(), release); err == nil {

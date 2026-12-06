@@ -25,9 +25,13 @@ import (
 //     base commit, whose git blob ID the golden records, the check recomputes and,
 //     in a git checkout, compares with `git rev-parse <base>:<path>` (skipped, with
 //     the reason, only outside a checkout or in a shallow clone lacking the base);
-//   - no release file names dsh or src/harness, and no other workflow runs on a tag
-//     push or a release event (its on: key read in string, sequence or mapping form by
-//     tagTriggers) or runs goreleaser, so no dsh release job exists;
+//     release.yml's last job, DshPublishJob with its comment block, is left out of
+//     that comparison and of the dsh check below (DH-S-46): it must need ci, run in
+//     the release-signing environment and publish only through one `go -C
+//     tools/harness-gate run . publish` command (checkDshPublish);
+//   - no release file names dsh or src/harness outside that job, and no other workflow
+//     runs on a tag push or a release event (its on: key read in string, sequence or
+//     mapping form by tagTriggers) or runs goreleaser;
 //   - every default profile's egress set in EgressGoldenPath (computed from the shipped
 //     bundles by profile.Egress and held to it by TestDefaultProfilesSendNothing) is
 //     empty, the headless and sdk profiles included.
@@ -195,6 +199,13 @@ func checkRelease(root string) (base string, profiles int, anchor string, proble
 		if err != nil {
 			add("release file %s: %v", rel, err)
 			continue
+		}
+		if rel == ReleaseFiles[0] {
+			var dsh []string
+			var start int
+			if cur, dsh, start = splitDshPublish(cur); dsh != nil {
+				problems = append(problems, checkDshPublish(rel, start, dsh)...)
+			}
 		}
 		if c, ok := byPath[rel]; !ok {
 			add("%s has no copy of %s", ReleaseBasePath, rel)
@@ -668,6 +679,79 @@ func (p *yamlFlowParser) quoted() (string, error) {
 	return "", p.fail("a closing quote")
 }
 
+// DshPublishJob is the one release.yml job that may publish dsh (DH-S-46 steps 46.4,
+// 46.6): the last job, with the comment block above it.
+const DshPublishJob = "dsh-publish"
+
+var (
+	dshPublishCommand = regexp.MustCompile(`\bgo -C tools/harness-gate run \. publish\b`)
+	dshDirectPublish  = regexp.MustCompile(`(?i)goreleaser|\bgh\s+(release|api)\b|action-gh-release|upload-release-asset|/releases\b`)
+	workflowJobKey    = regexp.MustCompile(`^  [A-Za-z0-9_-]+:`)
+	needsCIPattern    = regexp.MustCompile(`(^|[\s\[,])ci($|[\s\],])`)
+)
+
+// splitDshPublish splits release.yml at the DshPublishJob section: the comment lines
+// directly above "  dsh-publish:" to the end of the file. It returns the rest, with
+// trailing blank lines cut to the one newline the M2 copy ends with, the section's
+// lines and the line number it starts on; with no such job, src and nil.
+func splitDshPublish(src []byte) (rest []byte, section []string, start int) {
+	lines := strings.Split(string(src), "\n")
+	i := slices.Index(lines, "  "+DshPublishJob+":")
+	if i < 0 {
+		return src, nil, 0
+	}
+	for i > 0 && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "#") {
+		i--
+	}
+	return []byte(strings.TrimRight(strings.Join(lines[:i], "\n"), "\n") + "\n"), lines[i:], i + 1
+}
+
+// checkDshPublish checks the DshPublishJob section (outside comments): it needs ci,
+// runs in the release-signing environment, publishes through exactly one harness-gate
+// publish command, and neither runs goreleaser nor reaches the releases API itself,
+// and no other job follows it.
+func checkDshPublish(rel string, start int, section []string) (problems []string) {
+	add := func(n int, format string, args ...any) {
+		problems = append(problems, fmt.Sprintf("%s:%d: %s: ", rel, n, DshPublishJob)+fmt.Sprintf(format, args...))
+	}
+	var env, needsCI bool
+	var publishes []int
+	job := false
+	for k, raw := range section {
+		n, l := start+k, stripYAMLComment(raw)
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if workflowJobKey.MatchString(l) {
+			if job {
+				add(n, "%q follows it; it must be the last job of %s (M2-DOD-7)", strings.TrimSpace(l), rel)
+			}
+			job = true
+		}
+		t := strings.TrimSpace(l)
+		env = env || t == "environment: release-signing"
+		if v, ok := strings.CutPrefix(t, "needs:"); ok {
+			needsCI = needsCIPattern.MatchString(strings.TrimSpace(v))
+		}
+		if dshPublishCommand.MatchString(l) {
+			publishes = append(publishes, n)
+		}
+		if dshDirectPublish.MatchString(l) {
+			add(n, "publishes outside harness-gate publish: %q (M2-DOD-7)", t)
+		}
+	}
+	if !env {
+		add(start, "has no \"environment: release-signing\", the protected environment holding the certificate (step 46.6)")
+	}
+	if !needsCI {
+		add(start, "does not need ci; nothing is published unless ci passes")
+	}
+	if len(publishes) != 1 {
+		add(start, "runs \"go -C tools/harness-gate run . publish\" %d times (lines %v), not once", len(publishes), publishes)
+	}
+	return problems
+}
+
 func short(sha string) string {
 	if len(sha) > 7 {
 		return sha[:7]
@@ -691,7 +775,7 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 		printBlockers(stdout, "harness-gate release: FAILED", problems)
 		return 1
 	}
-	fmt.Fprintf(stdout, "harness-gate release: %s equal their copies at the base commit %s (%s); no dsh release job; the default egress set of %d profiles is empty\n",
-		strings.Join(ReleaseFiles, " and "), short(base), anchor, profiles)
+	fmt.Fprintf(stdout, "harness-gate release: %s equal their copies at the base commit %s (%s); no dsh release job other than %s, which publishes only through harness-gate publish; the default egress set of %d profiles is empty\n",
+		strings.Join(ReleaseFiles, " and "), short(base), anchor, DshPublishJob, profiles)
 	return 0
 }

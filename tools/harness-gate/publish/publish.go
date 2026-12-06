@@ -5,7 +5,7 @@
 // Linux and Windows archives (D-4, M4-C-11: no macOS asset), signs dsh.exe inside each
 // Windows archive and verifies the signature, builds the Python wheels from those
 // binaries (D-5), and writes the licence notices, the vulnerability-check report, the
-// manifest and checksums.txt. Publish then refuses a candidate with a macOS asset, an
+// manifest and dsh_checksums.txt. Publish then refuses a candidate with a macOS asset, an
 // unsigned Windows binary, a failed vulnerability check or a wheel input changed after
 // the DH-S-39 closure without a 39.20 rerun, and only then creates the three module
 // tags on the release commit and the GitHub Release. A release that already exists is

@@ -24,8 +24,11 @@ var PublicTargets = []string{"linux/amd64", "linux/arm64", "windows/amd64", "win
 // Files of the candidate.
 const (
 	ChecksumFile = "checksums.txt"
-	ManifestFile = "manifest.txt"
-	VulnFile     = "govulncheck.txt"
+	// ReleaseChecksumFile is the release's checksum asset; the Go sample's GoReleaser
+	// job uploads its own checksums.txt to the same vX.Y.Z release.
+	ReleaseChecksumFile = "dsh_checksums.txt"
+	ManifestFile        = "manifest.txt"
+	VulnFile            = "govulncheck.txt"
 	// WheelBinaryDir is where a wheel carries dsh (pywheel: dsh_sdk/_bin/).
 	WheelBinaryDir = "dsh_sdk/_bin/"
 )
@@ -153,7 +156,7 @@ func (s Step) Prepare(ctx context.Context, p Plan) (*Candidate, error) {
 	for _, a := range slices.SortedFunc(slices.Values(c.Assets), func(x, y Asset) int { return strings.Compare(x.Name, y.Name) }) {
 		fmt.Fprintf(&list, "%s  %s\n", a.SHA256, a.Name)
 	}
-	if a, err = put(assets, ChecksumFile, []byte(list.String()), KindChecksums, ""); err != nil {
+	if a, err = put(assets, ReleaseChecksumFile, []byte(list.String()), KindChecksums, ""); err != nil {
 		return nil, err
 	}
 	c.Assets = append(c.Assets, a)

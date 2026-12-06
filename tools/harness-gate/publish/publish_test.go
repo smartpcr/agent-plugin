@@ -265,7 +265,7 @@ func TestReleaseManifestComplete(t *testing.T) {
 	}
 	for _, a := range cand.Assets[:len(cand.Assets)-1] {
 		if own[a.Name] != a.SHA256 {
-			t.Errorf("%s: checksums.txt records %q, the asset is %s", a.Name, own[a.Name], a.SHA256)
+			t.Errorf("%s: dsh_checksums.txt records %q, the asset is %s", a.Name, own[a.Name], a.SHA256)
 		}
 	}
 }

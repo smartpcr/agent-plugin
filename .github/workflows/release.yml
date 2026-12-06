@@ -110,3 +110,70 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "$GITHUB_REF_NAME" out/*.nupkg out/*.snupkg --clobber
+
+  # dsh (DH-S-46 steps 46.4 and 46.6). The release check (harness-gate release) holds
+  # every job above to its M2 copy and lets this last job publish dsh only through
+  # harness-gate publish: it builds .goreleaser.dsh.yaml, signs dsh.exe with the
+  # release-signing certificate, refuses a commit without the DH-S-39 wheel provenance,
+  # and attaches the assets, manifest.txt last, to this tag's release. The
+  # release-signing environment (required reviewers) holds the secrets DSH_SIGN_PFX
+  # (the base64 PFX) and DSH_SIGN_PFX_PASSWORD and the variables DSH_SIGN_THUMBPRINT
+  # and DSH_SIGN_TIMESTAMP_URL. No macOS asset is built here (step 46.5 waits).
+  dsh-publish:
+    needs: [ci, go-module-tag, nuget] # nuget is the last job writing this release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # provenance reads the history after the DH-S-39 closure commit
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/harness-gate/go.mod
+          cache: false
+      - name: Import the signing certificate
+        shell: pwsh
+        env:
+          DSH_SIGN_PFX: ${{ secrets.DSH_SIGN_PFX }}
+          DSH_SIGN_PFX_PASSWORD: ${{ secrets.DSH_SIGN_PFX_PASSWORD }}
+        run: |
+          if (-not $env:DSH_SIGN_PFX) {
+            Write-Output "::error::The release-signing environment has no DSH_SIGN_PFX secret."
+            exit 1
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'dsh-sign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:DSH_SIGN_PFX))
+          try {
+            $password = ConvertTo-SecureString $env:DSH_SIGN_PFX_PASSWORD -AsPlainText -Force
+            Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password | Out-Null
+          } finally {
+            Remove-Item $pfx -Force
+          }
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          if (-not $tool) {
+            Write-Output "::error::signtool.exe is not installed on this runner."
+            exit 1
+          }
+          "DSH_SIGNTOOL=$($tool.FullName)" >> $env:GITHUB_ENV
+      - name: Publish dsh
+        shell: bash
+        env:
+          GOWORK: "off"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DSH_SIGN_THUMBPRINT: ${{ vars.DSH_SIGN_THUMBPRINT }}
+          DSH_SIGN_TIMESTAMP_URL: ${{ vars.DSH_SIGN_TIMESTAMP_URL }}
+        run: >-
+          go -C tools/harness-gate run . publish
+          --root ../..
+          --version "${GITHUB_REF_NAME#v}"
+          --commit "$GITHUB_SHA"
+          --out "$RUNNER_TEMP/dsh-release"
+      - name: Keep the release wheel record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-release-evidence
+          path: docs/stories/harness-DSH-M4/evidence/DH-S-46.md
