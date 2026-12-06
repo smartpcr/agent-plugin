@@ -48,6 +48,9 @@ public sealed class LoaderService : Service
     private readonly SemaphoreSlim apply = new(1, 1);
     private List<EntryOptions> current = [];
 
+    /// <summary>Ids of entries committed at runtime while an apply runs; their config wins over the applied one.</summary>
+    private HashSet<string>? committed;
+
     /// <summary>Initializes a new instance of the <see cref="LoaderService"/> class.</summary>
     /// <param name="ctx">
     /// The context the service and top-level entries are created on. Config commits of entry
@@ -111,6 +114,8 @@ public sealed class LoaderService : Service
     /// Entries missing from <paramref name="desired"/> are disposed. Entries whose shape changed
     /// (see <see cref="EntryOptions.SameShape(EntryOptions)"/>) are rebuilt; a config-only edit is
     /// pushed to the live fiber. Children of a group are created by the group itself once it loads.
+    /// A runtime config commit made while the apply runs is kept: it is recorded in the published
+    /// tree (<see cref="Snapshot"/>), and the entry keeps the committed config.
     /// </remarks>
     /// <param name="desired">The desired entry tree. It is copied; the caller's objects are not retained.</param>
     /// <returns>A task that completes when the tree has been reconciled and every entry's fiber has settled.</returns>
@@ -124,9 +129,13 @@ public sealed class LoaderService : Service
             var order = 0;
             this.Flatten(tree, null, flattened, ref order);
 
+            // Publish the desired tree first, so a runtime commit made while the tree is being
+            // reconciled is recorded in the tree that will be persisted.
             string[] removed;
             lock (this.entries)
             {
+                this.current = tree;
+                this.committed = new(StringComparer.Ordinal);
                 removed = [.. this.entries.Keys.Where(id => !flattened.ContainsKey(id))];
             }
 
@@ -162,7 +171,13 @@ public sealed class LoaderService : Service
 
                 lock (this.entries)
                 {
-                    entry.Options = WithoutChildren(options);
+                    var recorded = WithoutChildren(options);
+                    if (this.committed!.Contains(id))
+                    {
+                        recorded.Config = entry.Options.Config;
+                    }
+
+                    entry.Options = recorded;
                     entry.Order = position;
                 }
             }
@@ -191,14 +206,14 @@ public sealed class LoaderService : Service
             }
 
             await Task.WhenAll(updates).ConfigureAwait(false);
-
-            lock (this.entries)
-            {
-                this.current = tree;
-            }
         }
         finally
         {
+            lock (this.entries)
+            {
+                this.committed = null;
+            }
+
             this.apply.Release();
         }
 
@@ -569,6 +584,7 @@ public sealed class LoaderService : Service
             entry.Options = options;
             entry.AppliedConfig = options.Config;
             Patch(this.current, entry.Id, options.Clone());
+            this.committed?.Add(entry.Id);
         }
 
         this.ConfigChanged?.Invoke();

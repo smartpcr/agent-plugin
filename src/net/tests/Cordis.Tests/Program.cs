@@ -353,7 +353,7 @@ Harness.Case("loader reads and rewrites a json file", async () =>
     Assert.Equal("+file", EchoPlugin.Log[0]);
 
     await service.Find("echo")!.Fiber!.UpdateAsync(new EchoPlugin.Options { Times = 2, Text = "file" });
-    await Assert.Eventually(() => File.ReadAllText(path).Contains("\"times\": 2", StringComparison.Ordinal), "config was not written back");
+    await Assert.Eventually(() => SharedFile.ReadAllText(path).Contains("\"times\": 2", StringComparison.Ordinal), "config was not written back");
 
     await root.DisposeAsync();
     directory.Delete(recursive: true);

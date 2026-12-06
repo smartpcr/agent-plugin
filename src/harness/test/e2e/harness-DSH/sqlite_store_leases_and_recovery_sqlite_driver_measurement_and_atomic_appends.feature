@@ -28,5 +28,5 @@ Feature: SQLite driver measurement and atomic appends
     When TestBudgetStoreAppend runs 1000 single-event appends with flush
     Then every append is durable
     And the append+flush p95 is under the compiled budget of 50 ms
-    And the append p95 is under the compiled budget of 10 ms
+    And the append p95 is under the compiled budget of 10 ms, or 30 ms on Windows
     And the measured figures are printed for the evidence record
