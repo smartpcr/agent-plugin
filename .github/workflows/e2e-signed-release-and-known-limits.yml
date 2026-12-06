@@ -16,9 +16,10 @@
 # checks every staged and installed dsh.exe with the real
 # Get-AuthenticodeSignature against the pinned thumbprint, and requires the
 # seeded harness home and its session database byte-identical before and after.
-# Off the venue that scenario skips with "DH-E-ELECTRONBUILDER-2 skipped"; here
-# the job fails if an input is unset, if go test replays a cached result, if
-# that skip line appears or if the scenario's evidence line is missing.
+# Off the venue the suite deselects that @setup-lab-clean-vm scenario and logs
+# "DH-E-ELECTRONBUILDER-2 skipped"; here the job fails if an input is unset,
+# if go test replays a cached result, if that skip line appears or if the
+# scenario's evidence line is missing.
 name: e2e-signed-release-and-known-limits
 
 on:
