@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,15 +80,27 @@ func TestBudgetBoundHoldsWhereAppended(t *testing.T) {
 // once the store reads again applies it exactly once.
 func TestBudgetScanFailureLeavesTheRequestPending(t *testing.T) {
 	var fs *faultStore
+	// The holder's drain loop applies pending requests once as the session is
+	// published, on its own goroutine, and then every RequestPoll (an hour
+	// here). Were that first pass to run after the fault is armed, it would
+	// take the one injected failure and leave R pending, and RecordLogOnly's
+	// own pass would then apply R. drained closes once the first pass has
+	// read the table, before R is filed, so the scan that fails is the call's.
+	drained := make(chan struct{})
 	// faultStore hides the request table; the change must be queued, so keep it.
 	e := newEnv(t, session.Config{RequestPoll: time.Hour}, func(s store.Store) store.Store {
 		fs = &faultStore{Store: s}
 		return struct {
 			*faultStore
 			requestTable
-		}{fs, s.(store.Requests)}
+		}{fs, &firstRequestsRead{requestTable: s.(store.Requests), done: drained}}
 	})
 	h := e.create(t, scope.Key{})
+	select {
+	case <-drained:
+	case <-time.After(procwait.DefaultTimeout):
+		t.Fatal("the drain loop never read the request table")
+	}
 	must(h.AppendGroup(bg, []event.Draft{ctxDraft(t, "a")}))
 	capped := must(cappedType.Draft(logNote{N: 1}))
 	fs.setMode("budget-read-fails-once")
@@ -127,6 +140,21 @@ func TestBudgetScanFailureLeavesTheRequestPending(t *testing.T) {
 		t.Fatalf("the log holds %d capped events, want exactly 1", n)
 	}
 }
+
+// firstRequestsRead is a request table that closes done once its pending rows
+// have first been read.
+type firstRequestsRead struct {
+	requestTable
+	once sync.Once
+	done chan struct{}
+}
+
+func (f *firstRequestsRead) Requests(ctx context.Context, id string, state store.RequestState) ([]store.Request, error) {
+	rows, err := f.requestTable.Requests(ctx, id, state)
+	f.once.Do(func() { close(f.done) })
+	return rows, err
+}
+
 func feedback(t *testing.T, n int) event.Draft { return must(feedbackType.Draft(logNote{N: n})) }
 
 // feedbacks is the N of every ext/log-feedback event in recs, in log order.

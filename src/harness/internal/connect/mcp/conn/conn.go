@@ -110,6 +110,7 @@ type CloseResult struct {
 // Session is one live connection. It is safe for concurrent use.
 type Session struct {
 	c        *client.Client
+	stdout   *doneReader // the child's stdout; nil over HTTP
 	info     ServerInfo
 	maxPages int
 	done     chan struct{}
@@ -128,8 +129,8 @@ func Dial(ctx context.Context, spec Spec) (*Session, error) {
 	var tr transport.Interface
 	switch {
 	case spec.Stdio != nil && spec.HTTP == nil:
-		in := &doneReader{r: spec.Stdio.In, end: s.markDone}
-		tr = &trackedStdio{Stdio: transport.NewIO(in, spec.Stdio.Out, nil), done: s.done}
+		s.stdout = &doneReader{r: spec.Stdio.In, end: s.markDone}
+		tr = &trackedStdio{Stdio: transport.NewIO(s.stdout, spec.Stdio.Out, nil), done: s.done}
 	case spec.HTTP != nil && spec.Stdio == nil:
 		// The harness supplies every transport policy (egress, redirects, proxy):
 		// the library's default client is never used (DH-LIB-MCP-R2).
@@ -425,15 +426,26 @@ func (s *Session) GetPrompt(ctx context.Context, name string, args map[string]st
 
 // Close ends the session: in-flight calls fail, the library session closes, and
 // for stdio the child's stdin is closed. Confirmed is true when the transport was
-// seen to end before ctx ended. Library cleanup that blocks (a stdin writer whose
-// Close stalls, an HTTP session delete) is left running and never outlasts ctx
-// here. Stopping a stdio child is the process service's job.
+// seen to end before ctx ended: for stdio, the child's stdout reached its end.
+// Library cleanup that blocks (a stdin writer whose Close stalls, an HTTP session
+// delete) is left running and never outlasts ctx here; so is the read of a stdout
+// that does not end. Stopping a stdio child is the process service's job.
 func (s *Session) Close(ctx context.Context) CloseResult {
 	closed := make(chan error, 1)
 	go func() {
 		err := s.c.Close()
 		if _, ok := s.c.GetTransport().(*trackedHTTP); ok {
 			s.markDone()
+		}
+		if s.stdout != nil {
+			// The library's reader checks for Close only between lines and then stops
+			// without reading on, so a Close that lands between two lines would leave
+			// the child's stdout unread and its end unseen. Read it to the end here.
+			select {
+			case <-s.done:
+			default:
+				go s.stdout.drain()
+			}
 		}
 		closed <- err
 	}()
@@ -452,18 +464,26 @@ func (s *Session) Close(ctx context.Context) CloseResult {
 }
 
 // doneReader closes the session's done channel when the child's stdout ends.
+// Reads are serialized: the library's reader and Close's drain may overlap.
 type doneReader struct {
+	mu  sync.Mutex
 	r   io.Reader
 	end func()
 }
 
 func (d *doneReader) Read(p []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	n, err := d.r.Read(p)
 	if err != nil {
 		d.end()
 	}
 	return n, err
 }
+
+// drain discards what the child still writes after Close, until its stdout ends;
+// the session is closed, so no caller waits for any of it.
+func (d *doneReader) drain() { _, _ = io.Copy(io.Discard, d) }
 
 // trackedStdio and trackedHTTP embed the library transport, so every optional
 // interface it implements stays visible to the client, and record per request
