@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"image"
@@ -29,7 +30,8 @@ import (
 
 // startWebLayer starts the built dsh web on s's home with the layer text added
 // (the launch link printed, never opened) and returns its origin, the host
-// (whose output is the host log) and an idempotent stop, also a cleanup.
+// (whose output is the host log) and an idempotent graceful stop, also a
+// cleanup, that fails the test when the host does not exit.
 func startWebLayer(t *testing.T, s *scenario.S, layer string) (string, *dshHost, func()) {
 	t.Helper()
 	args := []string{"--home", s.Home, "--layer", writeLayer(t, s19NoOpen)}
@@ -39,14 +41,44 @@ func startWebLayer(t *testing.T, s *scenario.S, layer string) (string, *dshHost,
 	h := startDshOnTerminal(t, []string{"DSH_HOME=" + s.Home}, s.Bin, append(args, "web")...)
 	stopped := false
 	stop := func() {
-		if !stopped {
-			stopped = true
-			_ = terminate(t, h)
-			h.await(time.Minute)
+		if stopped {
+			return
+		}
+		stopped = true
+		select {
+		case <-h.Process.Exited():
+			return // killed, or ended by itself; the scenario checks which
+		default:
+		}
+		if err := terminate(t, h); err != nil {
+			t.Errorf("stopping the host: %v", err)
+		}
+		if !h.await(time.Minute) {
+			t.Fatalf("the stopped host did not exit within a minute:\n%s", h.output())
 		}
 	}
 	s.Cleanup(stop)
 	return originOf(h.waitFor(t, 2*time.Minute, "a launch link", func(out string) string { return launchLink.FindString(plainText(out)) })), h, stop
+}
+
+// killHost is the forced rung alone (SIGKILL, TerminateProcess): the host gets
+// no graceful shutdown to flush or tidy anything, so what a restart finds is
+// what was durable when it died. It fails the test unless the host exited.
+func killHost(t *testing.T, h *dshHost) {
+	t.Helper()
+	if err := h.Process.Kill(); err != nil {
+		t.Fatalf("killing the host: %v", err)
+	}
+	if !h.await(time.Minute) {
+		t.Fatalf("the killed host did not exit within a minute:\n%s", h.output())
+	}
+}
+
+// signedIn exchanges the launch link h printed (the browser is given the
+// origin only, so the link is still unused) for a client of the scenario's own.
+func signedIn(t *testing.T, s *scenario.S, h *dshHost) *storageClient {
+	t.Helper()
+	return storageSignIn(t, s.Context(), storageLaunchLink(t, h, time.Minute))
 }
 
 // keepDir is a directory for the browser profile and saved pages, kept after a
@@ -72,8 +104,9 @@ type uichat2Report struct {
 	Session string `json:"session"`
 	// (1) how often the first message shows, per tab.
 	FirstShown []int `json:"firstShown"`
-	// (2) the dock's rows per tab, in order, each "queued" or "steering".
-	QueueTabs [][]string `json:"queueTabs"`
+	// (2) the dock's rows per tab, in order: each row's message id and
+	// whether it is "queued" or "steering".
+	QueueTabs [][]uichat2Row `json:"queueTabs"`
 	// (3) the edit shows, and the edited row moved to steering.
 	EditShown   bool `json:"editShown"`
 	EditSteered bool `json:"editSteered"`
@@ -93,7 +126,18 @@ type uichat2Report struct {
 	DraftText     string   `json:"draftText"`
 	RestartQueued []string `json:"restartQueued"`
 	RestartDraft  string   `json:"restartDraft"`
+	// The CSP violations the page recorded (securitypolicyviolation), per tab.
+	Violations []string `json:"violations"`
 }
+
+// uichat2Row is one row of the queue dock: its message id and its mode.
+type uichat2Row struct {
+	ID   string `json:"id"`
+	Mode string `json:"mode"`
+}
+
+// uichat2Lists maps a dock row's mode to the inbox list that holds it.
+var uichat2Lists = map[string]string{"queued": "next-turn", "steering": "next-step"}
 
 func uichat2Misses(before, after uichat2Report) []string {
 	var miss []string
@@ -103,16 +147,60 @@ func uichat2Misses(before, after uichat2Report) []string {
 		}
 	}
 	add(slices.Equal(before.FirstShown, []int{1, 1}), "step 1: the first message shows %v times per tab, want once in both", before.FirstShown)
-	two := len(before.QueueTabs) == 2 && slices.Equal(before.QueueTabs[0], before.QueueTabs[1])
-	add(two && len(before.QueueTabs[0]) == 2 && slices.Contains(before.QueueTabs[0], "queued") && slices.Contains(before.QueueTabs[0], "steering"),
-		"step 2: rows per tab %q, want the same one queued and one steering row in both", before.QueueTabs)
+	two := len(before.QueueTabs) == 2 && slices.Equal(before.QueueTabs[0], before.QueueTabs[1]) && len(before.QueueTabs[0]) == 2
+	add(two && before.QueueTabs[0][0].Mode != before.QueueTabs[0][1].Mode && uichat2Lists[before.QueueTabs[0][0].Mode] != "" && uichat2Lists[before.QueueTabs[0][1].Mode] != "",
+		"step 2: rows per tab %v, want the same one queued and one steering row in both", before.QueueTabs)
 	add(before.EditShown && before.EditSteered, "step 3: edit shown %v, moved to steering %v", before.EditShown, before.EditSteered)
 	add(before.QueuedAfterStop > 0, "step 4: no queued row after Stop")
 	add(before.Chosen != "" && before.ChosenCommand == before.Chosen && slices.Equal(before.PickerTabs, []string{before.Chosen, before.Chosen}) && len(before.Crashes) == 0,
 		"step 5: chose %q by the control and %q by /model, tabs show %q, crashes %q", before.Chosen, before.ChosenCommand, before.PickerTabs, before.Crashes)
 	add(before.QueuedText != "" && slices.Contains(after.RestartQueued, before.QueuedText) && before.DraftText != "" && after.RestartDraft == before.DraftText,
 		"step 7: after the restart rows %q draft %q; want %q queued and the draft %q", after.RestartQueued, after.RestartDraft, before.QueuedText, before.DraftText)
+	add(len(before.Violations)+len(after.Violations) == 0, "the pages recorded CSP violations: %q", slices.Concat(before.Violations, after.Violations))
 	return miss
+}
+
+// inboxStates folds the agent/inbox/spliced events of evs into every state the
+// host's inbox held, in log order: the message ids of each list, in the order
+// the list holds them.
+func inboxStates(t *testing.T, evs []protocol.Event) []map[string][]string {
+	t.Helper()
+	lists := map[string][]string{}
+	var states []map[string][]string
+	for _, e := range ofType(evs, "agent/inbox/spliced") {
+		var s jobs2Splice
+		decode(t, e, &s)
+		l := lists[s.List]
+		pos := min(s.Position, len(l))
+		end := min(pos+s.Removed, len(l))
+		var in []string
+		for _, m := range s.Inserted {
+			in = append(in, m.ID)
+		}
+		lists[s.List] = slices.Concat(l[:pos], in, l[end:])
+		state := map[string][]string{}
+		for k, v := range lists {
+			state[k] = slices.Clone(v)
+		}
+		states = append(states, state)
+	}
+	return states
+}
+
+// uichat2OrderMisses is step 2's "in the host's order": the rows a tab shows,
+// taken by mode, are exactly a state the host's inbox held, each list in its
+// own order. Tabs agreeing with each other on another order still miss.
+func uichat2OrderMisses(rows []uichat2Row, states []map[string][]string) []string {
+	shown := map[string][]string{}
+	for _, r := range rows {
+		shown[uichat2Lists[r.Mode]] = append(shown[uichat2Lists[r.Mode]], r.ID)
+	}
+	for _, st := range states {
+		if len(rows) > 0 && shown[""] == nil && slices.Equal(shown["next-turn"], st["next-turn"]) && slices.Equal(shown["next-step"], st["next-step"]) {
+			return nil
+		}
+	}
+	return []string{fmt.Sprintf("step 2: the tabs show rows %v, which is no state the host's inbox held", rows)}
 }
 
 // uichat2LogMisses are the log's Then clauses: the resent message was admitted
@@ -162,14 +250,16 @@ func uichat2LogMisses(t *testing.T, evs []protocol.Event, resendID, chosen strin
 // the queued row and presses "Steer now"; (4) presses Stop; (5) chooses another
 // route with the picker's control and with /model; (6) cuts the connection,
 // presses Send, restores it and presses Send again; (7) leaves a message queued
-// and a draft typed; then the host is killed and restarted and the command,
-// phase "after-restart", reads the page,
+// and a draft typed; then the host is killed (the forced rung alone, its exit
+// verified) and restarted and the command, phase "after-restart", reads the page,
 // Then the first message shows once in both tabs; one row is queued and one
-// steering, alike in both tabs; the edit shows and the row moves to steering;
+// steering, alike in both tabs and as a state the host's inbox held (folded
+// from the log's agent/inbox/spliced events); the edit shows and the row moves
+// to steering;
 // the turn ends aborted by the user with the queued row kept; both tabs show
 // the choice, no engine crashed and the last request header names it; the
 // resent message is admitted exactly once; after the restart the queued row
-// and the draft are back.
+// and the draft are back; no page recorded a CSP violation.
 // Cleanup: the hosts stop; the home and workspace are removed by scenario.Run;
 // the kept directory (browser profile, export) after a passed run.
 //
@@ -186,19 +276,23 @@ func TestSendQueueStopResend(t *testing.T) {
 	}, func(s *scenario.S) {
 		layer := layerInput(t, "DSH_SCENARIO_UICHAT2_LAYER", "selects a replay whose turn keeps running", map[string]string{"home": s.Home})
 		vars := map[string]string{"workspace": s.Workspace, "browser": os.Getenv("DSH_BROWSER"), "keep": keepDir(t, s), "session": ""}
-		origin, _, stop := startWebLayer(t, s, layer)
+		origin, h, _ := startWebLayer(t, s, layer)
 		var before, after uichat2Report
 		vars["origin"], vars["phase"] = origin, "before-restart"
 		operatorJSON(t, "DSH_SCENARIO_UICHAT2_UI", "drives two tabs before the restart", vars, &before)
 		if before.Session == "" {
 			t.Fatal("DSH_SCENARIO_UICHAT2_UI named no session")
 		}
-		stop()
+		killHost(t, h)
 		origin, _, _ = startWebLayer(t, s, layer)
 		vars["origin"], vars["phase"], vars["session"] = origin, "after-restart", before.Session
 		operatorJSON(t, "DSH_SCENARIO_UICHAT2_UI", "reads both tabs after the restart", vars, &after)
+		evs := storedHistory(t, s, s.Home, before.Session)
 		misses := uichat2Misses(before, after)
-		misses = append(misses, uichat2LogMisses(t, storedHistory(t, s, s.Home, before.Session), before.ResendID, before.Chosen)...)
+		misses = append(misses, uichat2LogMisses(t, evs, before.ResendID, before.Chosen)...)
+		if len(before.QueueTabs) > 0 {
+			misses = append(misses, uichat2OrderMisses(before.QueueTabs[0], inboxStates(t, evs))...)
+		}
 		for _, m := range misses {
 			t.Error(m)
 		}
@@ -226,6 +320,12 @@ type uichat3Report struct {
 	ReloadChips  []string `json:"reloadChips"`
 	RestartChips []string `json:"restartChips"`
 	BubbleChips  []string `json:"bubbleChips"`
+	// The chips' attachment refs (their data-ref): those kept, in text order,
+	// and the two removed.
+	Kept    []string `json:"kept"`
+	Removed []string `json:"removed"`
+	// The CSP violations the page recorded (securitypolicyviolation).
+	Violations []string `json:"violations"`
 }
 
 // uichat3Chip is an added file's chip: at the caret, inside the text, with
@@ -272,6 +372,81 @@ func uichat3Misses(before, after uichat3Report, refused map[string]string, sent 
 		"chips %q, after the reload %q, after the restart %q; want them where they were", before.Remaining, before.ReloadChips, after.RestartChips)
 	add(slices.Equal(after.BubbleChips, before.Remaining) && slices.Equal(sent, before.Remaining),
 		"the bubble shows %q and the message carries %q; want exactly %q in text order", after.BubbleChips, sent, before.Remaining)
+	add(len(before.Violations)+len(after.Violations) == 0, "the page recorded CSP violations: %q", slices.Concat(before.Violations, after.Violations))
+	return miss
+}
+
+// uichat3Limit is the attachment size limit; no stored object reaches it.
+const uichat3Limit = 512 << 20
+
+// storedBlobs is every object in home's blob store (blobs/v1/<kind>/<2 hex>/
+// <digest>) by its ref ("kind:digest"), and every staged file (blobs/tmp) as
+// "tmp:<name>", with its size.
+func storedBlobs(t *testing.T, home string) map[string]int64 {
+	t.Helper()
+	out := map[string]int64{}
+	root := filepath.Join(home, "blobs")
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch p := strings.Split(filepath.ToSlash(rel), "/"); {
+		case len(p) == 4 && p[0] == "v1" && slices.Contains([]string{"image", "file", "data"}, p[1]) && strings.HasPrefix(p[3], p[2]):
+			out[p[1]+":"+p[3]] = info.Size()
+		case len(p) == 2 && p[0] == "tmp":
+			out["tmp:"+p[1]] = info.Size()
+		}
+		return nil
+	})
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("listing the blob store: %v", err)
+	}
+	return out
+}
+
+// digestOf is the digest part of an attachment ref ("kind:digest").
+func digestOf(ref string) string {
+	_, d, _ := strings.Cut(ref, ":")
+	return d
+}
+
+// uichat3StoreMisses are UICHAT-3's storage clauses. Each refusal stored
+// nothing: no object holds a refused file's bytes (refused are their sha256
+// digests) and nothing stored or staged reaches the size limit. The removed
+// objects are collectable: stored, yet cited neither by the draft (read before
+// the send) nor by the session log. The kept ones stay referenced: the draft
+// holds exactly them in text order and the log cites each.
+func uichat3StoreMisses(stored map[string]int64, refused, kept, removed, draft []string, log string) []string {
+	var miss []string
+	add := func(ok bool, format string, a ...any) {
+		if !ok {
+			miss = append(miss, fmt.Sprintf(format, a...))
+		}
+	}
+	for ref, size := range stored {
+		add(size < uichat3Limit, "the store holds %s of %d bytes, at or over the limit a refusal stores nothing of", ref, size)
+		add(!slices.Contains(refused, digestOf(ref)), "the store holds %s, a refused file's bytes", ref)
+	}
+	add(len(removed) == 2, "%d removed refs reported, want the two removed chips'", len(removed))
+	for _, r := range removed {
+		_, ok := stored[r]
+		add(ok && digestOf(r) != "", "removed %q is no stored object", r)
+		add(!slices.Contains(draft, r), "removed %q is still in the draft, so it is not collectable", r)
+		add(digestOf(r) == "" || !strings.Contains(log, digestOf(r)), "removed %q is cited by the log, so it is not collectable", r)
+	}
+	add(len(kept) > 0 && slices.Equal(draft, kept), "the draft holds %q, want the kept %q", draft, kept)
+	for _, k := range kept {
+		_, ok := stored[k]
+		add(ok && digestOf(k) != "" && strings.Contains(log, digestOf(k)), "kept %q: stored %v, cited by the log %v", k, ok, digestOf(k) != "" && strings.Contains(log, digestOf(k)))
+	}
 	return miss
 }
 
@@ -294,7 +469,12 @@ func uichat3Misses(before, after uichat3Report, refused map[string]string, sent 
 // Retry completes; Send is unavailable while a chip uploads or has failed; the
 // chips are where they were after the reload and the restart; and the admitted
 // message carries exactly those attachments, numbered in text order, as its
-// bubble shows.
+// bubble shows. Each refusal stored nothing: no blob holds a refused file's
+// bytes and nothing stored or staged reaches the limit. The removed chips'
+// objects are collectable (stored, cited by neither the draft read through the
+// host's composer route before the restart nor the log) while the kept ones
+// are in the draft in text order and cited by the log; no page recorded a CSP
+// violation.
 // Cleanup: the hosts stop; home, workspace and files are removed by
 // scenario.Run; the kept directory after a passed run.
 //
@@ -313,7 +493,8 @@ func TestAttachmentChips(t *testing.T) {
 		if err := png.Encode(&img, image.NewGray(image.Rect(0, 0, 4, 4))); err != nil {
 			t.Fatal(err)
 		}
-		for name, body := range map[string]string{"small.png": img.String(), "notes.txt": "attached notes\n", "corrupt.png": "\x89PNG\r\n\x1a\nnot an image", "folder/inner.txt": "x"} {
+		bodies := map[string]string{"small.png": img.String(), "notes.txt": "attached notes\n", "corrupt.png": "\x89PNG\r\n\x1a\nnot an image", "folder/inner.txt": "refused folder content\n"}
+		for name, body := range bodies {
 			path := filepath.Join(files, filepath.FromSlash(name))
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
@@ -332,28 +513,41 @@ func TestAttachmentChips(t *testing.T) {
 		}
 
 		vars := map[string]string{"workspace": s.Workspace, "files": files, "browser": os.Getenv("DSH_BROWSER"), "keep": keepDir(t, s), "session": ""}
-		origin, _, stop := startWebLayer(t, s, "")
+		origin, h, stop := startWebLayer(t, s, "")
 		var before, after uichat3Report
 		vars["origin"], vars["phase"] = origin, "before-restart"
 		operatorJSON(t, "DSH_SCENARIO_UICHAT3_UI", "adds, refuses, retries and removes attachments", vars, &before)
 		if before.Session == "" {
 			t.Fatal("DSH_SCENARIO_UICHAT3_UI named no session")
 		}
+		draft := readDraft(t, signedIn(t, s, h), before.Session).refs
 		stop()
 		origin, _, _ = startWebLayer(t, s, "")
 		vars["origin"], vars["phase"], vars["session"] = origin, "after-restart", before.Session
 		operatorJSON(t, "DSH_SCENARIO_UICHAT3_UI", "reads the chips after the restart and sends", vars, &after)
 
-		_, texts := promptTexts(t, storedHistory(t, s, s.Home, before.Session))
+		evs := storedHistory(t, s, s.Home, before.Session)
+		_, texts := promptTexts(t, evs)
 		if len(texts) != 1 {
 			t.Fatalf("the host admitted %d prompts, want the one sent", len(texts))
 		}
 		sent := sentAttachments(texts[0])
 		refused := map[string]string{"oversized.bin": "attachment/too-large", "corrupt.png": "attachment/invalid-image", "folder": "@"}
-		for _, m := range uichat3Misses(before, after, refused, sent) {
+		misses := uichat3Misses(before, after, refused, sent)
+		var log strings.Builder
+		for _, e := range evs {
+			log.Write(e.Data)
+		}
+		var refusedDigests []string
+		for _, name := range []string{"corrupt.png", "folder/inner.txt"} {
+			sum := sha256.Sum256([]byte(bodies[name]))
+			refusedDigests = append(refusedDigests, hex.EncodeToString(sum[:]))
+		}
+		misses = append(misses, uichat3StoreMisses(storedBlobs(t, s.Home), refusedDigests, before.Kept, before.Removed, draft, log.String())...)
+		for _, m := range misses {
 			t.Error(m)
 		}
-		t.Logf("evidence: session %s sent attachments %q", before.Session, sent)
+		t.Logf("evidence: session %s sent attachments %q (refs %q), removed %q", before.Session, sent, before.Kept, before.Removed)
 	})
 }
 
@@ -361,11 +555,13 @@ func TestAttachmentChips(t *testing.T) {
 // warned before sending, the page sources it saved (transcript, list, rail, and
 // the transcript after the reveal's reload) by name, and the value the reveal
 // showed.
+// It also carries the CSP violations the pages recorded.
 type uichat4Report struct {
-	Session  string            `json:"session"`
-	Warned   bool              `json:"warned"`
-	Pages    map[string]string `json:"pages"`
-	Revealed string            `json:"revealed"`
+	Session    string            `json:"session"`
+	Warned     bool              `json:"warned"`
+	Pages      map[string]string `json:"pages"`
+	Revealed   string            `json:"revealed"`
+	Violations []string          `json:"violations"`
 }
 
 // uichat4Pages are the page sources DH-E-UICHAT-4 reads for the key.
@@ -388,6 +584,9 @@ func uichat4Misses(r uichat4Report, key string) []string {
 	if r.Revealed != key {
 		miss = append(miss, fmt.Sprintf("the reveal showed %q, want the key", r.Revealed))
 	}
+	if len(r.Violations) > 0 {
+		miss = append(miss, fmt.Sprintf("the pages recorded CSP violations: %q", r.Violations))
+	}
 	return miss
 }
 
@@ -402,7 +601,8 @@ func uichat4Misses(r uichat4Report, key string) []string {
 // draft save, sends, opens the session list and the turn rail, reveals the
 // value and reloads, saving each page source into {keep},
 // Then the strip warned; no saved page source holds the key, and the reloaded
-// one masks it again; the reveal showed it; the log and the session export hold
+// one masks it again; the reveal showed it; no page recorded a CSP violation;
+// the log and the session export hold
 // the original; the host log holds neither the key nor the message text.
 // Cleanup: the host stops; the home, which holds the key's only copy, and the
 // workspace are removed by scenario.Run; the kept directory after a passed run.

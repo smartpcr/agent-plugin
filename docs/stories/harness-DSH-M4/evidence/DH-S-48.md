@@ -118,14 +118,14 @@ DH-E-JOBS-6 is listed in impl.md under step 48.1 (beside DH-E-UTIL-3) and in imp
 | DH-E-UICHAT-2 | 48.7 | Linux, Windows, Safari | none | chromium | `TestSendQueueStopResend` (`ui_chat_send_scenario_test.go`) | `DSH_SCENARIO_UICHAT2_LAYER` (replay layer over {home}); `DSH_SCENARIO_UICHAT2_UI` over {origin}, {workspace}, {session}, {phase}, {browser}, {keep}, {out} |
 | DH-E-UICHAT-3 | 48.7 | Linux, Windows | none | chromium | `TestAttachmentChips` (`ui_chat_send_scenario_test.go`) | `DSH_SCENARIO_UICHAT3_UI` over {origin}, {workspace}, {session}, {files}, {phase}, {browser}, {keep}, {out} |
 | DH-E-UICHAT-4 | 48.7 | Linux, Windows | none | chromium | `TestCredentialMaskedEverywhere` (`ui_chat_send_scenario_test.go`) | `DSH_SCENARIO_UICHAT4_UI` over {origin}, {workspace}, {message}, {browser}, {keep}, {out} |
-| DH-E-UICONV-3 | 48.8 | Linux, Windows | none | chromium | not yet authored | |
-| DH-E-UICONV-6 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium | not yet authored | |
-| DH-E-JOBS-5 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium | not yet authored | |
-| DH-E-JOBS-6 | 48.1 | Windows (clean VM) | none | clean-vm | not yet authored | |
+| DH-E-UICONV-3 | 48.8 | Linux, Windows | none | chromium | `TestRemoteImageOnlyOnClick` (`ui_conv_plan_scenario_test.go`) | `DSH_SCENARIO_UICONV3_ADDR` (a non-loopback address of the machine); `DSH_SCENARIO_UICONV3_LAYER` over {home}, {allow}, {image}, {loopback}, {redirect}; `DSH_SCENARIO_UICONV3_UI` over {origin}, {workspace}, {browser}, {keep}, {out} |
+| DH-E-UICONV-6 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium | `TestQuestionPlanGoalFromPage` (`ui_conv_plan_scenario_test.go`) | `DSH_SCENARIO_UICONV6_LAYER` over {workspace}, {route}, {model}; `DSH_SCENARIO_CLAUDE_CODE_MODEL`; `DSH_SCENARIO_UICONV6_UI` over {origin}, {workspace}, {file}, {prompt}, {route}, {model}, {session}, {phase}, {browser}, {keep}, {out} |
+| DH-E-JOBS-5 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium | `TestPlanModeStopsWrites` (`ui_conv_plan_scenario_test.go`) | `DSH_SCENARIO_JOBS5_LAYER`, `DSH_SCENARIO_CLAUDE_CODE_MODEL`, `DSH_SCENARIO_JOBS5_UI`, the variables of DH-E-UICONV-6 |
+| DH-E-JOBS-6 | 48.1 | Windows (clean VM) | none | clean-vm | `TestZonedScheduleOnCleanWindows` (`jobs_view_llm_scenario_test.go`) | `DSH_CLEAN_VM_WIN`; `DSH_SCENARIO_JOBS6_RUN` over {vm}, {zone}, {at}, {out} |
 | DH-E-BUNDLE-1 | 48.9 | Linux, Windows | claude-session | model-route-claude-code, chromium | `bundle_preset_scenario_test.go` (DH-S-16) | as authored |
 | DH-E-BUNDLE-2 | 48.9 | Linux, Windows | claude-session | model-route-claude-code, chromium | `bundle_preset_scenario_test.go` (DH-S-16) | as authored |
-| DH-E-VIEW-6 | 48.10 | Linux, Windows | none | chromium | not yet authored | |
-| DH-E-LLM-5 | 48.10 | Linux, Windows | claude-session | model-route-claude-code, chromium, logging-proxy | not yet authored | |
+| DH-E-VIEW-6 | 48.10 | Linux, Windows | none | chromium | `TestSearchExportCopy` (`jobs_view_llm_scenario_test.go`) | `DSH_SCENARIO_VIEW6_LAYER` over {home} (a replay with one subagent); `DSH_SCENARIO_VIEW6_UI` over {origin}, {workspace}, {image}, {english}, {chinese}, {session}, {phase}, {browser}, {keep}, {out} |
+| DH-E-LLM-5 | 48.10 | Linux, Windows | claude-session | model-route-claude-code, chromium, logging-proxy | `TestOnlyModelRequestLeaves` (`jobs_view_llm_scenario_test.go`) | `DSH_SCENARIO_LLM5_PROXY` over {log}, `DSH_SCENARIO_LLM5_PROXY_URL`; `DSH_SCENARIO_LLM5_LAYER` over {home}, {route}, {model}; `DSH_SCENARIO_CLAUDE_CODE_MODEL`; `DSH_SCENARIO_LLM5_LISTING`, `_ITEMS`, `_NEWER`; `DSH_SCENARIO_LLM5_UI` over {origin}, {workspace}, {route}, {model}, {browser}, {keep}, {out} |
 
 ### Firefox checklist (Stage 10.3)
 
@@ -198,7 +198,7 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 ### Source and build identity
 Branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-acceptance-preflight` at 9cc274ff (unmerged; main is 78cb9770). Every command and result below ran at 9cc274ff. `harness-gate` built with Go 1.27.4 (`go -C tools/harness-gate build`; the WSL copy cross-compiled with `GOOS=linux CGO_ENABLED=0`). No dsh candidate exists, so no candidate build identity is recorded.
 
-Stage 10.3 iteration 1 (runner rows, 48.6 scenario tests): branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-composer-chat-and-conversation-scenarios` on main a478eafb, committed as b08c11a7. Stage 10.3 iteration 2 (release-candidate binding, 48.7 scenario tests, stricter 48.6 checks): the same branch at b08c11a7 plus its working tree, before its commit; its commands are under "Stage 10.3 commands" below, apart from the 9cc274ff table.
+Stage 10.3 iteration 1 (runner rows, 48.6 scenario tests): branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-composer-chat-and-conversation-scenarios` on main a478eafb, committed as b08c11a7. Stage 10.3 iteration 2 (release-candidate binding, 48.7 scenario tests, stricter 48.6 checks): the same branch at b08c11a7 plus its working tree, before its commit; its commands are under "Stage 10.3 commands" below, apart from the 9cc274ff table. Stage 10.3 iteration 3 (the 48.8, 48.10 and DH-E-JOBS-6 scenario tests; the host-kill, host-order, storage and CSP checks of 48.7): the same branch at 8055e9b8 plus its working tree, before its commit; its commands are under "Stage 10.3 iteration 3 commands".
 
 ### Environment and fixture
 Windows NT 10.0.28000 (dev workstation, go1.27.4 windows/amd64) and Ubuntu under WSL on it. No browser is pinned (`DSH_BROWSER`, `DSH_FIREFOX` unset), no clean Windows VM is provisioned (`DSH_CLEAN_VM_WIN` unset). The unit tests use in-process entry states and fixture archives in temporary directories.
@@ -230,6 +230,16 @@ Run on b08c11a7 plus the iteration-2 working tree, on the dev workstation (go1.2
 | `go -C src/harness test -tags scenario -run 'TestComposerMisses\|TestPromptsHolding\|TestUichat\|TestSentAttachments' ./internal/testkit/scenarios/` | ok (the 48.6 and 48.7 checks, with their negative cases) |
 | `go -C src/harness test -tags scenario -run 'TestSendQueueStopResend\|TestAttachmentChips\|TestCredentialMaskedEverywhere' -v ./internal/testkit/scenarios/` | ok; the three scenarios record `skipped` (inputs unset), as expected before the entry |
 
+#### Stage 10.3 iteration 3 commands
+Run on 8055e9b8 plus the iteration-3 working tree, on the dev workstation (go1.27.4 windows/amd64, `GOWORK=off`). Unit tests of the scenarios' checks only; no scenario ran.
+
+| Command | Result |
+| --- | --- |
+| `go -C tools/harness-gate run . --root ../.. --through vet` (the required build gate) | exit 0 in 2m13s: `PASS gofmt`, `PASS vet` (vet baseline 0 new, 189 known), `PASSED all 2 gates`; its first run caught one QG-5 finding (an image-server listener without its own `t.Cleanup`), fixed before this run |
+| `go -C src/harness vet -tags scenario ./internal/testkit/scenarios/` | exit 0 |
+| `go -C src/harness test -tags scenario ./internal/testkit/scenarios/ -run 'TestUiconv\|TestPlan\|TestJobs6\|TestView6\|TestLlm5\|TestUichat\|TestSentAttachments\|TestStoredBlobs\|TestComposerMisses\|TestPromptsHolding'` | ok (the 48.6 to 48.10 and DH-E-JOBS-6 checks with their negative cases: a request before any click, a cookie, a contacted loopback, an unrefused write, a successful shell write, a missing review, a goal change out of order, a half-hour-wrong occurrence, a hit on the wrong event, a second omission, an idle listing, an identifying header, an item after the off-switch, a CSP violation, a host-order mismatch, a refused upload that left an object, a leaked removed reference) |
+| `go -C src/harness test -tags scenario ./internal/testkit/scenarios/ -v -run 'TestRemoteImageOnlyOnClick\|TestPlanModeStopsWrites\|TestQuestionPlanGoalFromPage\|TestZonedScheduleOnCleanWindows\|TestSearchExportCopy\|TestOnlyModelRequestLeaves'` | ok; the six scenarios record `skipped` (inputs unset), as expected before the entry |
+| `go -C tools/harness-gate test ./acceptance/ ./publish/ . -run 'S48\|SelectS48\|SelectStep\|S39AcceptanceCommandSelectsRows\|InstallCandidate\|Scenario\|Directive\|Index'` | `acceptance`, `publish` ok; root package FAIL in `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` only, on 20 files this branch does not touch (`s19_walks_scenario_test.go`, `ui/composer/composer_scenario_test.go`, ...); the same 20 at 8055e9b8 with no working-tree change, so it predates this stage; none of the Stage 10.3 files is listed |
 ### Run identifiers
 Local runs only; no CI run, session or provider request. Credential kind: `none` (no model is called by the entry check, the preflights or the install).
 
@@ -247,5 +257,6 @@ None against an impl.md step. The bootstrap's one check (`gh release list`) is u
 - Preflights: wait for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
 - Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate" (the clean Windows VM's row from `rc-preflight --lane win` on the Windows host, once `DSH_CLEAN_VM_WIN` names a provisioned VM).
 - Steps 48.1 to 48.15 and their scenario rows: Stages 10.2 to 10.5, after the entry is met.
-- Stage 10.3: scenario tests still to author for DH-E-UICONV-3, -6, DH-E-JOBS-5, DH-E-JOBS-6 (48.8 / 48.1) and DH-E-VIEW-6, DH-E-LLM-5 (48.10), split to the next iteration to keep each diff reviewable; then every row of `## Scenarios` above runs on the provided machines against the bound release candidate (`DSH_RC_VERSION`, `DSH_RC_ARCHIVE`, `DSH_RC_CHECKSUMS`, `DSH_BIN`) with the pinned Chromium and the signed-in `claude-code` route, and the Firefox checklist is walked.
+- Stage 10.3: every scenario row is authored (table above). Every row of `## Scenarios` above runs on the provided machines against the bound release candidate (`DSH_RC_VERSION`, `DSH_RC_ARCHIVE`, `DSH_RC_CHECKSUMS`, `DSH_BIN`) with the pinned Chromium and the signed-in `claude-code` route, and the Firefox checklist is walked. DH-E-JOBS-6 also needs `caltime.ZoneDataSource` reported by the host status; until it is, the row fails on its zone-data clause.
+- Root `harness-gate` test `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` fails at 8055e9b8 on 20 files outside this stage; left to their owners.
 - Stage 10.3: the `.github/workflows/harness-scenarios.yml` dispatch has no `stage: DH-S-48` matrix (e2e-scenarios.md Phase 16); this stage does not change CI.
