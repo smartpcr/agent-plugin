@@ -73,14 +73,16 @@ Feature: Signed release pipeline and operator lifecycle (Stage 9.2; DH-S-46)
       | already hold rows from an earlier 39.20 run and release  |
 
   # proof: service:clean-vm with service:signing-identity -- the acceptance
-  # proof, lab-only. It runs on the guarded 46.7 venue (a fresh Windows VM, a
-  # standard user; .github/workflows/e2e-signed-release-and-known-limits.yml)
-  # with DSH_RELEASE_THUMBPRINT, DSH_UPGRADE_FROM_TAG, DSH_RELEASE_TAG and
+  # proof, setup lab-clean-vm. It is selected only on the guarded 46.7 venue
+  # (a fresh Windows VM, a standard user;
+  # .github/workflows/e2e-signed-release-and-known-limits.yml) with
+  # DSH_RELEASE_THUMBPRINT, DSH_UPGRADE_FROM_TAG, DSH_RELEASE_TAG and
   # DSH_SCENARIO_ELECTRONBUILDER2_SEED set: the published releases, the real
-  # Get-AuthenticodeSignature, the real token, PATH and %LOCALAPPDATA%. Off the
-  # venue it is skipped and names what is missing; the stand-in below does not
-  # replace it.
-  @service-clean-vm
+  # Get-AuthenticodeSignature, the real token, PATH and %LOCALAPPDATA%.
+  # Elsewhere the suite deselects it (~@setup-lab-clean-vm) and logs
+  # "DH-E-ELECTRONBUILDER-2 skipped" naming what is missing; the stand-in below
+  # does not replace it.
+  @setup-lab-clean-vm @venue:guarded @proof:service:clean-vm @proof:service:signing-identity @DH-E-ELECTRONBUILDER-2
   Scenario: Signed binary lifecycle keeps the home
     Given the guarded venue that batch "46.7" admits: a fresh Windows VM, a standard user and the signing identity's pinned thumbprint
     And a harness home seeded with one session

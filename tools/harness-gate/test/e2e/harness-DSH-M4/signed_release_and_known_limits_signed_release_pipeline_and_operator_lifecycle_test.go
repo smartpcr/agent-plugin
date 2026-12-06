@@ -1329,14 +1329,14 @@ func (w *srlWorld) aScratchMachine(step string) error {
 // srlVenueEnv are the inputs the guarded 46.7 venue declares.
 var srlVenueEnv = []string{"DSH_RELEASE_THUMBPRINT", "DSH_UPGRADE_FROM_TAG", "DSH_RELEASE_TAG", "DSH_SCENARIO_ELECTRONBUILDER2_SEED"}
 
-// theGuardedVenue admits the machine this suite runs on as the 46.7 venue: the
-// real token is a standard user's and not elevated, and dsh is neither on the
-// real PATH nor under the real %LOCALAPPDATA%. Off the venue the acceptance
-// scenario is skipped (lab-only), naming what is missing.
-func (w *srlWorld) theGuardedVenue(ctx context.Context, step string) error {
-	if err := srlBatch(step); err != nil {
-		return err
-	}
+// srlLabTag classifies the acceptance lifecycle scenario as a lab setup: it is
+// selected only on the guarded 46.7 venue (service:clean-vm with
+// service:signing-identity).
+const srlLabTag = "@setup-lab-clean-vm"
+
+// srlVenueMissing names what this machine lacks to be the 46.7 venue; empty
+// selects the @setup-lab-clean-vm scenario.
+func srlVenueMissing() []string {
 	var missing []string
 	if runtime.GOOS != "windows" {
 		missing = append(missing, "a Windows machine (GOOS is "+runtime.GOOS+")")
@@ -1346,13 +1346,19 @@ func (w *srlWorld) theGuardedVenue(ctx context.Context, step string) error {
 			missing = append(missing, k)
 		}
 	}
-	if len(missing) != 0 {
-		msg := "DH-E-ELECTRONBUILDER-2 skipped: it runs only on the guarded 46.7 venue (service:clean-vm, service:signing-identity); missing " + strings.Join(missing, ", ")
-		if t := godog.T(ctx); t != nil {
-			t.Skip(msg)
-		}
-		fmt.Println(msg)
-		return godog.ErrSkip
+	return missing
+}
+
+// theGuardedVenue admits the machine this suite runs on as the 46.7 venue: the
+// real token is a standard user's and not elevated, and dsh is neither on the
+// real PATH nor under the real %LOCALAPPDATA%. The scenario is only selected
+// on the venue, so a missing input here fails rather than skips.
+func (w *srlWorld) theGuardedVenue(step string) error {
+	if err := srlBatch(step); err != nil {
+		return err
+	}
+	if missing := srlVenueMissing(); len(missing) != 0 {
+		return fmt.Errorf("the 46.7 venue lacks %s", strings.Join(missing, ", "))
 	}
 	w.venue = true
 	out, err := exec.Command("whoami", "/groups").Output()
@@ -1803,12 +1809,24 @@ func InitializeScenario_signed_release_and_known_limits_signed_release_pipeline_
 }
 
 func TestE2E_signed_release_and_known_limits_signed_release_pipeline_and_operator_lifecycle(t *testing.T) {
+	// Off the venue the @setup-lab-clean-vm scenario is not selected, so it is
+	// never reported as passed with its steps skipped. The venue pipelines fail
+	// on this line and require the scenario's evidence line.
+	tags := "~" + srlLabTag
+	if missing := srlVenueMissing(); len(missing) == 0 {
+		tags = ""
+	} else {
+		msg := "DH-E-ELECTRONBUILDER-2 skipped: " + srlLabTag + " runs only on the guarded 46.7 venue (service:clean-vm, service:signing-identity); missing " + strings.Join(missing, ", ")
+		t.Log(msg)
+		fmt.Println(msg)
+	}
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_signed_release_and_known_limits_signed_release_pipeline_and_operator_lifecycle,
 		Options: &godog.Options{
 			Format:   "pretty",
 			Paths:    []string{"signed_release_and_known_limits_signed_release_pipeline_and_operator_lifecycle.feature"},
 			TestingT: t,
+			Tags:     tags,
 			Strict:   true,
 		},
 	}
