@@ -381,6 +381,22 @@ func TestBudgetEnv(t *testing.T) {
 	}
 }
 
+// TestBudgetEnvMeasuresOnTheRunnerTemp: on a GitHub runner the budget child's
+// temporary directory is RUNNER_TEMP, the workspace disk, in place of the
+// parent's TMP, TEMP and TMPDIR; without RUNNER_TEMP they pass through.
+func TestBudgetEnvMeasuresOnTheRunnerTemp(t *testing.T) {
+	parent := []string{"PATH=/bin", `TMP=C:\t`, `TEMP=C:\t`, `RUNNER_TEMP=D:\a\_temp`, "DSH_X=1"}
+	got := BudgetEnv(parent)
+	want := []string{"PATH=/bin", `RUNNER_TEMP=D:\a\_temp`, `TMP=D:\a\_temp`, `TEMP=D:\a\_temp`, `TMPDIR=D:\a\_temp`, "GOENV=off", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local"}
+	if !slices.Equal(got, want) {
+		t.Errorf("BudgetEnv = %v\nwant        %v", got, want)
+	}
+	local := BudgetEnv([]string{"PATH=/bin", "TMPDIR=/tmp/x"})
+	if !slices.Contains(local, "TMPDIR=/tmp/x") || slices.ContainsFunc(local, func(kv string) bool { return strings.HasPrefix(kv, "TMP=") }) {
+		t.Errorf("without RUNNER_TEMP the temporary directory changed: %v", local)
+	}
+}
+
 // TestRaceUnavailableFailsTheTestGate: a lane where -race cannot run fails the gate,
 // named, and is never reported as skipped (QG-4).
 func TestRaceUnavailableFailsTheTestGate(t *testing.T) {
