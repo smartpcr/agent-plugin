@@ -1,0 +1,200 @@
+package acceptance
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The DH-S-48 rows of Stage 10.4 are the scenarios impl.md lists under 48.11..48.15,
+// each in the index's DH-S-48 entry with the index credential, and each matching
+// its Phase 16 examples row: "Windows, Linux" runs both halves, "reference runner"
+// the win half alone. DH-E-API-5 alone keeps the index's none over Phase 16's
+// claude-session (it is authored no-model).
+func TestS48RowsMatchIndexImplAndPhase16(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	x, err := ReadIndex(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	required, err := x.Required(S48Stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(parts ...string) string {
+		b, err := os.ReadFile(filepath.Join(append([]string{root}, parts...)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(b), "\r\n", "\n")
+	}
+	steps := map[string][]string{}
+	for _, m := range regexp.MustCompile(`(?m)^- \[[ x]\] \*\*(48\.1[1-5])\*\* (.*)$`).FindAllStringSubmatch(read("docs", "harness", "impl.md"), -1) {
+		for _, id := range regexp.MustCompile("`(DH-E-[A-Z0-9]+-\\d+)`").FindAllStringSubmatch(m[2], -1) {
+			steps[m[1]] = append(steps[m[1]], id[1])
+		}
+	}
+	_, phase, _ := strings.Cut(read("docs", "stories", "harness-DSH-M4", "e2e-scenarios.md"), "# Phase 16:")
+	table := map[string][]string{}
+	for _, m := range regexp.MustCompile(`(?m)^\s*\|\s*(DH-E-[A-Z0-9]+-\d+)\s*\|\s*([^|]*)\|\s*([^|]*)\|`).FindAllStringSubmatch(phase, -1) {
+		if f := strings.Fields(m[3]); len(f) > 0 && table[m[1]] == nil {
+			table[m[1]] = []string{strings.TrimSpace(m[2]), f[0]}
+		}
+	}
+	got := map[string][]string{}
+	for _, s := range S48Scenarios {
+		got[s.Step] = append(got[s.Step], s.ID)
+		if _, ok := S32Row(s.ID); ok {
+			t.Errorf("%s is both a DH-S-32 and a DH-S-48 row; AcceptanceRow.Services keys its extras on the ID", s.ID)
+		}
+		if _, ok := S39ScenarioOf(s.ID); ok {
+			t.Errorf("%s is both a DH-S-39 and a DH-S-48 row", s.ID)
+		}
+		if !slices.Contains(required, s.ID) {
+			t.Errorf("%s is not in the index's DH-S-48 entry", s.ID)
+		}
+		if e, _ := x.Entry(s.ID); e.Credential != s.Credential {
+			t.Errorf("%s: credential %s, index %s", s.ID, s.Credential, e.Credential)
+		}
+		row, ok := table[s.ID]
+		if !ok {
+			t.Errorf("%s has no Phase 16 examples row", s.ID)
+			continue
+		}
+		reference := row[0] == "reference runner"
+		if wantLinux := !reference && strings.Contains(row[0], "Linux"); s.Linux != wantLinux || !s.Windows || s.MacOS {
+			t.Errorf("%s: Linux %v, Windows %v, macOS %v; Phase 16 platforms %q", s.ID, s.Linux, s.Windows, s.MacOS, row[0])
+		}
+		if reference != slices.Contains(s.Extra, ServiceReferenceRunner) || !s.Browser || !slices.Contains(s.Extra, ServiceReleaseCandidate) {
+			t.Errorf("%s: extras %v, browser %v; want chromium, release-candidate and reference-runner only on a %q row", s.ID, s.Extra, s.Browser, "reference runner")
+		}
+		if (s.ID == "DH-E-UISIDE-2") != slices.Contains(s.Extra, ServiceLibreOffice) {
+			t.Errorf("%s: extras %v; libreoffice is UISIDE-2's alone", s.ID, s.Extra)
+		}
+		if row[1] != string(s.Credential) && !(s.ID == "DH-E-API-5" && row[1] == string(CredentialClaude)) {
+			t.Errorf("%s: credential %s, Phase 16 %s", s.ID, s.Credential, row[1])
+		}
+	}
+	for _, step := range []string{"48.11", "48.12", "48.13", "48.14", "48.15"} {
+		if !slices.Equal(got[step], steps[step]) {
+			t.Errorf("step %s rows %q, impl.md lists %q", step, got[step], steps[step])
+		}
+	}
+}
+
+// A DH-S-48 row's preflight is its host, credential route, the pinned Chromium,
+// the candidate, and its own services; a selection off its lane is refused.
+func TestSelectS48AndServices(t *testing.T) {
+	win, err := SelectS48(laneWindows, []string{"DH-E-UISIDE-2", "DH-E-WEBAPP-6"})
+	if err != nil || len(win) != 2 {
+		t.Fatalf("SelectS48(win, UISIDE-2 + WEBAPP-6) = %v, %v", win, err)
+	}
+	for i, want := range [][]Service{
+		{ServiceWindowsHost, ServiceChromium, ServiceReleaseCandidate, ServiceLibreOffice},
+		{ServiceWindowsHost, RouteClaudeCode.Service(), ServiceChromium, ServiceReleaseCandidate, ServiceReferenceRunner},
+	} {
+		if got := win[i].Services(RouteClaudeCode); !slices.Equal(got, want) {
+			t.Errorf("%s services %v, want %v", win[i].ID, got, want)
+		}
+	}
+	for _, tc := range []struct{ id, want string }{
+		{"DH-E-WEBAPP-6", "DH-E-WEBAPP-6 has no wsl half"},
+		{"DH-E-UICONV-4", "DH-E-UICONV-4 is not a DH-S-48 scenario"},
+	} {
+		if _, err := SelectS48(laneWSL, []string{tc.id}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("SelectS48(wsl, %s) = %v, want %q", tc.id, err, tc.want)
+		}
+	}
+	all := map[string]int{}
+	for _, lane := range []string{laneWSL, laneWindows} {
+		rows, err := SelectS48(lane, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all[lane] = len(rows)
+	}
+	if all[laneWSL] != 14 || all[laneWindows] != 16 {
+		t.Errorf("rows per lane %v, want 14 on wsl and 16 on win", all)
+	}
+}
+
+// The candidate preflight runs DSH_BIN, never a dsh found otherwise, and needs
+// the version of DSH_RELEASE_TAG; Identify records that version line.
+func TestS48ReleaseCandidateProbe(t *testing.T) {
+	const bin = "/opt/dsh/dsh"
+	for _, tc := range []struct {
+		name, bin, tag, out, want string
+	}{
+		{name: "candidate", bin: bin, tag: "v0.9.0-rc.1", out: "dsh 0.9.0-rc.1 (abc1234, 2026-05-01)\n"},
+		{name: "no DSH_BIN", tag: "v0.9.0-rc.1", want: BinEnv + " is not set"},
+		{name: "no tag", bin: bin, want: ReleaseTagEnv + " is not set"},
+		{name: "another build", bin: bin, tag: "v0.9.0-rc.1", out: "dsh 0.0.0-dev (dirty)\n", want: `want a line starting "dsh 0.9.0-rc.1 ("`},
+	} {
+		h := fakeHost{
+			path: map[string]string{bin: bin},
+			out:  map[string]string{"dsh": tc.out},
+			env:  map[string]string{BinEnv: tc.bin, ReleaseTagEnv: tc.tag},
+		}
+		p := S48Probe{h.probe(func(context.Context, Service) error { return errors.New("base asked") })}
+		err := p.Check(context.Background(), ServiceReleaseCandidate)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Check = %v, want %q", tc.name, err, tc.want)
+		}
+		id := p.Identify(context.Background(), ServiceReleaseCandidate)
+		if wantID := BinEnv + "=" + bin + ": dsh 0.9.0-rc.1 (abc1234, 2026-05-01)"; tc.want == "" && id != wantID || tc.want != "" && id != "" {
+			t.Errorf("%s: Identify = %q", tc.name, id)
+		}
+	}
+}
+
+// The reference runner is the labelled machine whose CPU model and governor (the
+// active power scheme on Windows) are read and recorded; one it cannot read fails.
+func TestS48ReferenceRunnerProbe(t *testing.T) {
+	cpuinfo := "processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel name\t: AMD Ryzen 9 7950X 16-Core Processor\n"
+	reg := "\r\nHKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0\r\n    ProcessorNameString    REG_SZ    Intel(R) Core(TM) i9-13900K\r\n"
+	scheme := "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)\r\n"
+	for _, tc := range []struct {
+		name, goos, label string
+		out               map[string]string
+		want, wantID      string
+	}{
+		{name: "linux", goos: "linux", label: "lab-ref-1", out: map[string]string{"/proc/cpuinfo": cpuinfo, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor": "performance\n"},
+			wantID: `lab-ref-1: cpu "AMD Ryzen 9 7950X 16-Core Processor", governor "performance"`},
+		{name: "windows", goos: "windows", label: "lab-ref-win", out: map[string]string{"reg": reg, "powercfg": scheme},
+			wantID: `lab-ref-win: cpu "Intel(R) Core(TM) i9-13900K", governor "power scheme High performance"`},
+		{name: "WSL2 guest without cpufreq", goos: "linux", label: "lab-ref-1", out: map[string]string{"/proc/cpuinfo": cpuinfo}, want: "governor"},
+		{name: "unlabelled", goos: "windows", out: map[string]string{"reg": reg, "powercfg": scheme}, want: ReferenceRunnerEnv + " is not a one-line label"},
+		{name: "label with a pipe", goos: "windows", label: "a|b", out: map[string]string{"reg": reg, "powercfg": scheme}, want: ReferenceRunnerEnv},
+	} {
+		p := S48Probe{S39Probe{
+			GOOS:   tc.goos,
+			Getenv: func(n string) string { return map[string]string{ReferenceRunnerEnv: tc.label}[n] },
+			Run: func(_ context.Context, name string, args ...string) ([]byte, int, error) {
+				key := name
+				if name == "cat" {
+					key = args[0]
+				}
+				out, ok := tc.out[key]
+				if !ok {
+					return []byte("cat: " + key + ": No such file or directory"), 1, nil
+				}
+				return []byte(out), 0, nil
+			},
+		}}
+		err := p.Check(context.Background(), ServiceReferenceRunner)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Check = %v, want %q", tc.name, err, tc.want)
+		}
+		if got := p.Identify(context.Background(), ServiceReferenceRunner); got != tc.wantID {
+			t.Errorf("%s: Identify = %q, want %q", tc.name, got, tc.wantID)
+		}
+	}
+	if got := (S48Probe{}).Identify(context.Background(), ServiceChromium); got != "" {
+		t.Errorf("Identify(chromium) = %q, want nothing", got)
+	}
+}

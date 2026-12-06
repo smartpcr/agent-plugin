@@ -110,6 +110,7 @@ GOWORK=off go -C tools/harness-gate run . ack-probe --listen 192.168.122.1:47000
 GOWORK=off go -C tools/harness-gate run . preflight --root ../..
 GOWORK=off go -C tools/harness-gate run . scenarios --root ../.. --stage DH-S-17 --evidence FILE
 GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-32 --lane wsl [--route copilot] [--scenario IDs] [--log FILE] --evidence FILE|--run ID
+GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-48 --step 48.11 --lane win --run ID
 GOWORK=off go -C tools/harness-gate run . ready     --root ../.. --stage DH-S-16 [--built]
 GOWORK=off go -C tools/harness-gate run . close     --root ../.. --stage DH-S-16 [--built]
 GOWORK=off go -C tools/harness-gate run . records   --root ../..
@@ -216,7 +217,17 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   session or call token value, naming file and line, never the value; its verdict
   is written into the record before the exit line and sha256. `--route` runs only
   its leg (`copilot-cli` or `claude-code`) with its session credential. The `s32`
-  job of `harness-scenarios.yml` runs it per row.
+  job of `harness-scenarios.yml` runs it per row. `--stage DH-S-39` runs the
+  DH-S-39 rows (`acceptance.SelectS39`) and `--stage DH-S-48` the DH-S-48 rows
+  (`acceptance.SelectS48`, Stage 10.4: steps 48.11..48.15) the same way;
+  `--step 48.<n>` keeps one step's rows and refuses a `--scenario` of another step.
+  A DH-S-48 row's preflight adds `chromium` pinned by `DSH_BROWSER`,
+  `release-candidate` (`"$DSH_BIN" --version` prints `dsh <version> (` for the
+  version of `DSH_RELEASE_TAG`), `libreoffice` for UISIDE-2 and, for WEBAPP-6 and
+  UICONV-7 (win lane only), `reference-runner` (`DSH_REFERENCE_RUNNER` labels the
+  machine; its CPU model and governor, the active power scheme on Windows, are
+  read); the record keeps the candidate's version line and the runner's CPU and
+  governor.
 - `scenarios` (M1-D-TOOL-6 (a)) runs one stage's scenarios on the development
   host, where the user is signed in, as one evidence record in the format of
   `--evidence` (12.3.5; a tree that is not clean is refused, exit 2): gate

@@ -25,7 +25,7 @@ func TestS39AcceptanceCommandSelectsRows(t *testing.T) {
 	}{
 		{[]string{"--stage", "DH-S-39", "--lane", "wsl", "--scenario", "DH-E-EXEC-5", "--run", "r1"}, "DH-E-EXEC-5 is macOS-only: " + acceptance.NotRunMacOS},
 		{[]string{"--stage", "DH-S-39", "--lane", "wsl", "--scenario", "DH-E-LLM-4", "--run", "r1"}, "DH-E-LLM-4 is not a DH-S-39 scenario"},
-		{[]string{"--stage", "DH-S-40", "--lane", "wsl", "--run", "r1"}, "runs harness:DSH-M4 DH-S-32 or DH-S-39 only"},
+		{[]string{"--stage", "DH-S-40", "--lane", "wsl", "--run", "r1"}, "runs harness:DSH-M4 DH-S-32, DH-S-39 or DH-S-48 only"},
 	} {
 		var stderr bytes.Buffer
 		if code := runAcceptance(context.Background(), append([]string{"--root", t.TempDir()}, tc.args...), io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), tc.want) {

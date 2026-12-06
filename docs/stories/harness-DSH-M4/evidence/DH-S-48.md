@@ -103,6 +103,33 @@ The two test scenarios of Stage 10.1. Neither is a DH-E scenario row.
 | --- | --- | --- | --- |
 | `gh release list` for a dsh candidate | only `v0.1.4` and `v0.1.3`, neither with `dsh_checksums.txt` | engineer, Stage 10.1 | 9cc274ff |
 
+## Stage 10.4 rows (steps 48.11 to 48.15)
+
+Implementation-plan Stage 10.4 runs these 16 scenarios (30 rows) with
+`harness-gate acceptance --story harness:DSH-M4 --stage DH-S-48 --step 48.<n> --lane win|wsl --run $DSH_ACCEPTANCE_RUN`
+(`acceptance.SelectS48`; `--step` keeps one step's rows and refuses a `--scenario` of another). The run is one evidence record of gates `entry` (the scored DH-S-48 entry above), `preflight` and `scenarios`, as for DH-S-32 and DH-S-39. Every row's preflight is its host, its credential's route (one tiny completion), `chromium` pinned by `DSH_BROWSER`, and `release-candidate`: `DSH_BIN` must be the installed candidate, its `--version` printing `dsh <version> (` for the version of `DSH_RELEASE_TAG`. The record keeps the candidate's version line and, on 48.15, the reference runner's label (`DSH_REFERENCE_RUNNER`), CPU model and governor (the active power scheme on Windows). A failed preflight records `fail (preflight: <service>)` and the row does not run.
+
+| Step | Scenario | Lanes | Credential | Preflights beyond host, route, chromium and release-candidate | Scenario test |
+| --- | --- | --- | --- | --- | --- |
+| 48.11 | DH-E-UISIDE-2 | wsl, win | none | libreoffice (E4) | not authored yet |
+| 48.11 | DH-E-UISIDE-5 | wsl, win | none | - | not authored yet |
+| 48.11 | DH-E-API-4 | wsl, win | none | - | not authored yet |
+| 48.12 | DH-E-UISIDE-3 | wsl, win | none | - | not authored yet |
+| 48.12 | DH-E-API-3 | wsl, win | none | - | not authored yet |
+| 48.12 | DH-E-EXEC-9 | wsl, win | none | - | not authored yet |
+| 48.12 | DH-E-API-5 | wsl, win | none (index; Phase 16 lists claude-session) | - | `TestDisablingFeatureRemovesRoutes` (authored DH-S-16) |
+| 48.13 | DH-E-UISET-6 | wsl, win | claude-session | - | not authored yet |
+| 48.13 | DH-E-HOST-6 | wsl, win | none | - | not authored yet |
+| 48.14 | DH-E-UIWORK-1 | wsl, win | claude-session | - | not authored yet |
+| 48.14 | DH-E-UIWORK-3 | wsl, win | none | - | not authored yet |
+| 48.14 | DH-E-UIWORK-4 | wsl, win | claude-session | - | not authored yet |
+| 48.14 | DH-E-UIWORK-5 | wsl, win | claude-session | - | not authored yet |
+| 48.14 | DH-E-FS-6 | wsl, win | claude-session | - | not authored yet |
+| 48.15 | DH-E-WEBAPP-6 | win (reference runner) | claude-session | reference-runner | not authored yet |
+| 48.15 | DH-E-UICONV-7 | win (reference runner) | none | reference-runner | not authored yet |
+
+The speed budgets of 48.15 run on the reference runner alone, the Windows lab machine labelled `DSH_REFERENCE_RUNNER`: a WSL2 guest has no CPU governor of its own, so a Linux half there could not record one. A scenario not authored yet is refused by the `scenarios` gate's preflight (`PreflightWith`), never skipped. No row has run: the entry is refused (above), so no Stage 10.4 run may start.
+
 ## Steps
 
 No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10.5 once the entry is met.

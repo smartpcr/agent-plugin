@@ -20,7 +20,7 @@ import (
 )
 
 // serviceReleaseCandidate is the candidate install row of a DH-S-48 preflight.
-const serviceReleaseCandidate acceptance.Service = "release-candidate"
+const serviceReleaseCandidate = acceptance.ServiceReleaseCandidate
 
 // rcDeps are the seams of rc-preflight: the lane's service probe, the platform the
 // candidate is installed for, the runner of the installed dsh (and of ssh and scp
@@ -37,7 +37,7 @@ type rcDeps struct {
 }
 
 var rcHost = rcDeps{
-	probe:    acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(hostServiceProbe)}.Check,
+	probe:    s48Probe.Check,
 	platform: runtime.GOOS + "/" + runtime.GOARCH,
 	run:      execRunner(os.Environ()),
 	getenv:   os.Getenv,
