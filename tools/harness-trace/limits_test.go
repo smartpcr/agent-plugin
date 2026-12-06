@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,45 +166,71 @@ func TestLimitsRefuseABrokenSet(t *testing.T) {
 	}
 }
 
-// Rows of a P2 provider are marked planned on their page, and the provider is in fact
-// absent from the product; once its package lands this fails and the mark must go.
-func TestPlannedProvidersAreNotShipped(t *testing.T) {
+// Rows of a P2 feature are marked planned on their page, the feature is P2 in the row's
+// area specification, and its package is in fact absent from the product. Once the
+// package lands, or the specification raises the deliverable, this fails and the mark
+// must go.
+func TestPlannedFeaturesAreNotShipped(t *testing.T) {
 	c := repoConfig(t)
 	set := committedLimits(t)
 	for _, p := range limitPlanned {
 		if _, err := os.Stat(filepath.Join(c.repo, filepath.FromSlash(p.Dir))); err == nil {
 			t.Errorf("%s ships; drop its planned mark for %s", p.Dir, p.Unit)
 		}
-		hit := false
+		var spec string
 		for _, r := range set {
 			if q, ok := planned(r.ID); ok && q == p {
-				hit = true
+				spec = strings.SplitN(r.Spec, "#", 2)[0]
 			}
 		}
-		if !hit {
+		if spec == "" {
 			t.Errorf("planned mark %s matches no row of the set", p.Unit)
-		}
-	}
-	var team limitGroup
-	for _, g := range limitGroups {
-		if g.Num == "47.9" {
-			team = g
-		}
-	}
-	page := renderLimitPage(team, set)
-	for _, r := range set {
-		if r.Group.Num != "47.9" {
 			continue
 		}
-		line := ""
-		for _, l := range strings.Split(page, "\n") {
-			if strings.Contains(l, `<a id="`+r.ID+`">`) {
-				line = l
+		b, err := os.ReadFile(filepath.Join(c.docs, filepath.FromSlash(spec)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, sec, ok := strings.Cut(string(b), `<a id="`+p.Design+`"></a>`)
+		if !ok {
+			t.Errorf("%s has no deliverable %s", spec, p.Design)
+			continue
+		}
+		sec, _, _ = strings.Cut(sec, "<a id=")
+		if !strings.Contains(sec, "**Priority.** P2") {
+			t.Errorf("%s#%s is no longer P2; drop its planned mark for %s", spec, p.Design, p.Unit)
+		}
+		if !strings.Contains(sec, path.Base(p.Dir)+"`") {
+			t.Errorf("%s#%s does not name the package %s", spec, p.Design, p.Dir)
+		}
+	}
+	// The planned rows per page: 47.9 the external subagent providers; 47.12 connectors,
+	// language servers and model-backed search; 47.13 browser and computer use; 47.15
+	// open-in-app and product event reporting.
+	want := map[string]int{"47.9": 16, "47.12": 6, "47.13": 2, "47.15": 2}
+	for _, g := range limitGroups {
+		page := strings.Split(renderLimitPage(g, set), "\n")
+		n := 0
+		for _, r := range set {
+			if r.Group.Num != g.Num {
+				continue
+			}
+			line := ""
+			for _, l := range page {
+				if strings.Contains(l, `<a id="`+r.ID+`">`) {
+					line = l
+				}
+			}
+			_, isPlanned := planned(r.ID)
+			if got := strings.Contains(line, "**Planned (P2), not in this release**"); got != isPlanned {
+				t.Errorf("%s: planned mark on page = %v, want %v", r.ID, got, isPlanned)
+			}
+			if isPlanned {
+				n++
 			}
 		}
-		_, isPlanned := planned(r.ID)
-		if got := strings.Contains(line, "Planned (P2), not in this release"); got != isPlanned {
-			t.Errorf("%s: planned mark on page = %v, want %v", r.ID, got, isPlanned)
+		if n != want[g.Num] {
+			t.Errorf("%s: %d planned rows, want %d", g.Num, n, want[g.Num])
 		}
 	}
 	if _, ok := planned("UP-DEBT-limit.packages.subagent.subagent.30"); ok {

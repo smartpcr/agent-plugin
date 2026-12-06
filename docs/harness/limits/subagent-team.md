@@ -3,7 +3,7 @@
 
 These 26 rows are the known limits of `dsh` in this area (DH-S-47). Platform limits: 0. Scope boundaries: 26. A platform limit is a fact of the named platform or third party; a scope boundary is a choice the specification states.
 
-16 of these rows describe a provider the specification places at P2. Such a provider is not in this release: the row is marked **Planned (P2), not in this release** and states the limit the provider will have when it ships, not behaviour of the shipped product.
+16 of these rows describe a feature the area specification places at P2. Such a feature is not in this release: the row is marked **Planned (P2), not in this release**, links the deliverable that will ship it, and states the limit the feature will have then, not behaviour of the shipped product.
 
 | Unit | Class | Platform | The limit | Record |
 |---|---|---|---|---|

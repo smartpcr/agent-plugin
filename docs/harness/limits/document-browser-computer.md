@@ -3,8 +3,10 @@
 
 These 3 rows are the known limits of `dsh` in this area (DH-S-47). Platform limits: 1. Scope boundaries: 2. A platform limit is a fact of the named platform or third party; a scope boundary is a choice the specification states.
 
+2 of these rows describe a feature the area specification places at P2. Such a feature is not in this release: the row is marked **Planned (P2), not in this release**, links the deliverable that will ship it, and states the limit the feature will have then, not behaviour of the shipped product.
+
 | Unit | Class | Platform | The limit | Record |
 |---|---|---|---|---|
-| <a id="UP-DEBT-limit.packages.browser-use.browser-use.2"></a>`UP-DEBT-limit.packages.browser-use.browser-use.2` | scope boundary | any | The model cannot switch the browser backend; configuration selects the one provider. | [document-browser-computer](../areas/document-browser-computer.md) |
-| <a id="UP-DEBT-limit.packages.computer-use.computer-use.2"></a>`UP-DEBT-limit.packages.computer-use.computer-use.2` | scope boundary | any | The model cannot switch the computer-use driver; configuration selects the one provider. | [document-browser-computer](../areas/document-browser-computer.md) |
+| <a id="UP-DEBT-limit.packages.browser-use.browser-use.2"></a>`UP-DEBT-limit.packages.browser-use.browser-use.2` | scope boundary | any | **Planned (P2), not in this release** ([DH-D-MEDIA-5](../areas/document-browser-computer.md#dh-d-media-5)). The model cannot switch the browser backend; configuration selects the one provider. | [document-browser-computer](../areas/document-browser-computer.md) |
+| <a id="UP-DEBT-limit.packages.computer-use.computer-use.2"></a>`UP-DEBT-limit.packages.computer-use.computer-use.2` | scope boundary | any | **Planned (P2), not in this release** ([DH-D-MEDIA-6](../areas/document-browser-computer.md#dh-d-media-6)). The model cannot switch the computer-use driver; configuration selects the one provider. | [document-browser-computer](../areas/document-browser-computer.md) |
 | <a id="UP-DEBT-limit.packages.document.tool-office.9"></a>`UP-DEBT-limit.packages.document.tool-office.9` | platform limit | any | Rendering, fonts and pagination follow LibreOffice and can differ from Microsoft Office, and between two machines with different installs. | [document-browser-computer](../areas/document-browser-computer.md) |

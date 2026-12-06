@@ -58,29 +58,37 @@ var d7Seen = map[string]string{
 	d7Units[1]: "The turn ends with the generic provider error `llm/server`, whose message carries the code, for example `unknown vendor error \"40001\"`.",
 }
 
-// plannedProvider marks rows that describe a provider the specification places at P2 and
-// this release does not ship, so a page never presents its limit as observed behaviour.
-// Unit is an id prefix when it ends in "." and an exact id otherwise. Dir is the package
-// that will hold the provider: TestPlannedProvidersAreNotShipped fails once it exists, so
-// the mark is removed when the provider lands.
-type plannedProvider struct{ Unit, Dir, Design string }
+// plannedFeature marks rows that describe a deliverable the area specification places at
+// P2 and this release does not ship, so a page never presents its limit as observed
+// behaviour. Unit is an id prefix when it ends in "." and an exact id otherwise. Dir is the
+// package that will hold the deliverable and Design its anchor in the row's area
+// specification. TestPlannedFeaturesAreNotShipped fails once Dir exists or the deliverable
+// is no longer P2, so the mark goes when the feature lands.
+type plannedFeature struct{ Unit, Dir, Design string }
 
-var limitPlanned = []plannedProvider{
+var limitPlanned = []plannedFeature{
 	{"UP-DEBT-limit.packages.subagent.subagent-acp.", "src/harness/internal/delegate/subagent/acp", "dh-d-subagent-7"},
 	{"UP-DEBT-limit.packages.subagent.subagent-dsh-sdk.", "src/harness/internal/delegate/subagent/sdkchild", "dh-d-subagent-7"},
 	{"UP-DEBT-limit.packages.subagent.subagent-claude-code.", "src/harness/internal/delegate/subagent/claudecode", "dh-d-subagent-8"},
 	{"UP-DEBT-limit.packages.subagent.subagent-codex.", "src/harness/internal/delegate/subagent/codex", "dh-d-subagent-8"},
 	{"UP-DEBT-limit.packages.subagent.subagent.3", "src/harness/internal/delegate/subagent/external", "dh-d-subagent-7"},
+	{"UP-DEBT-limit.packages.connector.", "src/harness/internal/connect/connector", "dh-d-connect-9"},
+	{"UP-DEBT-limit.packages.lsp.", "src/harness/internal/connect/lsp", "dh-d-connect-5"},
+	{"UP-DEBT-limit.packages.web.web-search-deepseek.", "src/harness/internal/connect/web/deepseeksearch", "dh-d-connect-11"},
+	{"UP-DEBT-limit.packages.browser-use.", "src/harness/internal/media/browser", "dh-d-media-5"},
+	{"UP-DEBT-limit.packages.computer-use.", "src/harness/internal/media/computer", "dh-d-media-6"},
+	{"UP-DEBT-limit.packages.host.open-in-app.", "src/harness/internal/host/openpath", "dh-d-host-9"},
+	{"UP-DEBT-limit.packages.host.product-telemetry-otel.", "src/harness/internal/host/telemetry/report", "dh-d-host-6"},
 }
 
-// planned returns the P2 provider a row describes, if any.
-func planned(id string) (plannedProvider, bool) {
+// planned returns the P2 feature a row describes, if any.
+func planned(id string) (plannedFeature, bool) {
 	for _, p := range limitPlanned {
 		if p.Unit == id || (strings.HasSuffix(p.Unit, ".") && strings.HasPrefix(id, p.Unit)) {
 			return p, true
 		}
 	}
-	return plannedProvider{}, false
+	return plannedFeature{}, false
 }
 
 // limitPlatforms maps the "Platform or third party" column of the register's section 6
@@ -265,7 +273,7 @@ func renderLimitPage(g limitGroup, set []limitRow) string {
 			len(rows), limitsStage, count["platform-limit"], count["scope-boundary"])
 	}
 	if nPlanned > 0 {
-		fmt.Fprintf(&b, "%d of these rows describe a provider the specification places at P2. Such a provider is not in this release: the row is marked **Planned (P2), not in this release** and states the limit the provider will have when it ships, not behaviour of the shipped product.\n\n", nPlanned)
+		fmt.Fprintf(&b, "%d of these rows describe a feature the area specification places at P2. Such a feature is not in this release: the row is marked **Planned (P2), not in this release**, links the deliverable that will ship it, and states the limit the feature will have then, not behaviour of the shipped product.\n\n", nPlanned)
 	}
 	b.WriteString("| Unit | Class | Platform | The limit | Record |\n|---|---|---|---|---|\n")
 	for _, r := range rows {
@@ -277,7 +285,7 @@ func renderLimitPage(g limitGroup, set []limitRow) string {
 		}
 		text = cell(text)
 		if p, ok := planned(r.ID); ok {
-			text = fmt.Sprintf("**Planned (P2), not in this release** ([%s](../areas/subagent-team.md#%s)). %s", strings.ToUpper(p.Design), p.Design, text)
+			text = fmt.Sprintf("**Planned (P2), not in this release** ([%s](../%s#%s)). %s", strings.ToUpper(p.Design), spec, p.Design, text)
 		}
 		fmt.Fprintf(&b, "| <a id=\"%s\"></a>`%s` | %s | %s | %s | [%s](../%s) |\n", r.ID, r.ID, classNames[r.Class], r.Platform, text, name, spec)
 	}
