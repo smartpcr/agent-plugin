@@ -93,6 +93,17 @@ others, so no environment can relax it. A developer's Windows machine therefore 
 step checks the figure that applies to the running build. The budgets stay
 provisional under H-34 until impl.md step 16.7.
 
+**On CI the budgets measure the workspace disk (2026-12-05).** Even with 30 ms, one
+windows-latest run on main (`9142ef3a`) measured an append p95 of 63.2 ms, and
+append + flush over its 50 ms budget. The runner's default TEMP is on the OS disk
+(C:), whose synced writes stall now and then. CI now measures on the runner's
+workspace disk (D:, `RUNNER_TEMP`). The `e2e-sqlite-store-leases-and-recovery`
+workflow points TMP and TEMP there on Windows before the F-2 step, and runs that
+step before the `-race` store suite, which loads the same disk. The harness gate's
+budget gate gives its child `TMP`, `TEMP` and `TMPDIR` = `RUNNER_TEMP` whenever
+that variable is set (`BudgetEnv`). This chooses only where the test's files go;
+the budget values are unchanged.
+
 The figures are printed with the prefix `F-2` for this record. The budgets are
 asserted in uninstrumented builds, which is how the budget gate runs `TestBudget*`:
 alone and without `-race` (QG-7). The test gate also runs the test under `-race`,

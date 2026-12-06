@@ -748,16 +748,41 @@ var keptGoVars = []string{"GOROOT", "GOPATH", "GOMODCACHE", "GOCACHE", "GOTMPDIR
 // turned off, the user's go env file is ignored (GOENV=off, so persisted
 // `go env -w` settings such as GOFLAGS cannot reach the budget build), GOFLAGS is
 // set empty explicitly and the running toolchain is pinned.
+//
+// On a GitHub runner (RUNNER_TEMP set) the temporary directory is moved there:
+// TMP, TEMP and TMPDIR name RUNNER_TEMP, so a budget that writes under
+// t.TempDir measures the runner's workspace disk. On windows-latest the default
+// TEMP is on the OS disk, whose synced writes stall now and then far past any
+// budget (DH-S-7, "Budgets"). This chooses only where the files go; no budget
+// changes.
 func BudgetEnv(parent []string) []string {
+	runnerTemp := ""
+	for _, kv := range parent {
+		if envKey(kv) == "RUNNER_TEMP" {
+			runnerTemp = strings.TrimPrefix(kv, "RUNNER_TEMP=")
+		}
+	}
 	env := slices.DeleteFunc(slices.Clone(parent), func(kv string) bool {
 		key := envKey(kv)
 		if strings.HasPrefix(key, "DSH_") {
 			return true
 		}
+		if runnerTemp != "" && slices.Contains(tempVars, key) {
+			return true
+		}
 		return strings.HasPrefix(key, "GO") && !slices.Contains(keptGoVars, key)
 	})
+	if runnerTemp != "" {
+		for _, key := range tempVars {
+			env = append(env, key+"="+runnerTemp)
+		}
+	}
 	return append(env, "GOENV=off", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local")
 }
+
+// tempVars are the variables that name the temporary directory: TMPDIR on Unix,
+// TMP then TEMP on Windows (os.TempDir).
+var tempVars = []string{"TMP", "TEMP", "TMPDIR"}
 
 // cgoListFormat is the go list template of the cgo-file listing: one line per
 // non-standard package of dsh's graph, its import path and its cgo files. The
