@@ -227,7 +227,7 @@ Parameters:
 ## job_list
 
 ```text
-List your background jobs, one per line: id, kind, status, label.
+List your background jobs, one per line: id, kind, status, label. Jobs and terminals end with the host: none survives a restart.
 ```
 
 Parameters:

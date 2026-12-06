@@ -280,8 +280,9 @@ func (s *Set) Declarations() []*tools.Declaration {
 			Run: s.Output, Timeout: s.cfg.MaxWaitTimeout + time.Minute, BoundsOwnOutput: true,
 			Effects: []tools.Effect{tools.EffectSession}}),
 		tools.Define(tools.Spec[struct{}, ListOut]{Name: ListName,
-			Description: "List your background jobs, one per line: id, kind, status, label.",
-			Run:         s.List, Overlap: func(struct{}) tools.Overlap { return tools.Free },
+			Description: "List your background jobs, one per line: id, kind, status, label. " +
+				"Jobs and terminals end with the host: none survives a restart.",
+			Run: s.List, Overlap: func(struct{}) tools.Overlap { return tools.Free },
 			Effects: []tools.Effect{tools.EffectNone}}),
 		tools.Define(tools.Spec[KillIn, KillOut]{Name: KillName,
 			Description: "Stop one of your background jobs; it settles once its work has stopped.",

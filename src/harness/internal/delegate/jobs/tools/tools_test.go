@@ -163,6 +163,21 @@ func TestJobTools(t *testing.T) {
 	}
 }
 
+// DH-S-47 step 47.6: job_list, which dsh tool describe prints, states the
+// execution limit the known-limits page publishes.
+func TestJobListSaysJobsEndWithTheHost(t *testing.T) {
+	set := jobtools.New(newStub(""), jobtools.Config{}, nil, nil)
+	for _, d := range set.Declarations() {
+		if d.Name() == jobtools.ListName {
+			if !strings.Contains(d.Description(), "Jobs and terminals end with the host") {
+				t.Fatalf("job_list description %q", d.Description())
+			}
+			return
+		}
+	}
+	t.Fatal("no job_list declaration")
+}
+
 // A user message releases a waiting job_output; a job notice does not.
 //
 //dsh:test DH-T-JOBS-8

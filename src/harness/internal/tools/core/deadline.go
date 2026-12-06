@@ -148,7 +148,7 @@ func (r *registry) execute(ctx context.Context, b tools.Batch, d *tools.Declarat
 		what = fmt.Sprintf("timed out after %s", budget)
 	}
 	e := stop(tools.StageBody, tools.CodeOutcomeUnknown, "",
-		fmt.Sprintf("%s and the body did not return within the %s grace; it may still be running, and its effects are unknown", what, grace))
+		fmt.Sprintf("%s and the body did not return within the %s grace; outcome unknown: it is detached, may still be running, and its effects are unknown", what, grace))
 	e.cause = cause
 	return e
 }

@@ -421,6 +421,17 @@ func TestTextToolsAreUTF8Only(t *testing.T) {
 	}
 }
 
+// DH-S-47 step 47.5: the refusal of a Latin-1 file says why in words the
+// known-limits page quotes, so the model and the user see the UTF-8-only limit.
+func TestLatin1ReadSaysUTF8Only(t *testing.T) {
+	r := newRig(t)
+	r.put("latin1.txt", "caf\xe9\n")
+	res, _ := r.run(fstools.ReadName, map[string]any{"file_path": "latin1.txt"})
+	if !res.IsError || !strings.Contains(res.Text, "is not UTF-8 text; the text tools read and edit UTF-8 only") {
+		t.Fatalf("read latin1.txt: %+v", res)
+	}
+}
+
 // spawnRecorder puts a fake rg first and alone on PATH: any start of it appends
 // to the returned log file. An in-process grep leaves the log empty.
 func spawnRecorder(t *testing.T) (log string) {

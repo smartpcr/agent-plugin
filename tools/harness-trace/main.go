@@ -10,6 +10,8 @@
 //	go -C tools/harness-trace run . merge       merge fragments into ledger.jsonl
 //	go -C tools/harness-trace run . verify      check coverage and links (exit 1 on failure)
 //	go -C tools/harness-trace run . render      write traceability.md and the matrices
+//	go -C tools/harness-trace run . limits      print the S47 publication set (exit 1 on a problem);
+//	                                            -evidence <record> [-steps 47.1,...] adds the exit-table closure check
 //
 // The module is not part of the root go.work, so run it with GOWORK=off.
 //
@@ -52,8 +54,10 @@ func main() {
 	repo := fs.String("repo", "../..", "root of this repository")
 	upstream := fs.String("upstream", "", "deepseek-harness checkout (default: <repo>/../deepseek-harness)")
 	partial := fs.Bool("partial", false, "verify: report coverage but do not fail on units without a disposition")
+	evidence := fs.String("evidence", "", "limits: evidence record whose exit table the closure check reads")
+	steps := fs.String("steps", "", "limits: comma-separated steps the closure check covers (default: every step)")
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: harness-trace <inventory|assign|handoff|merge|verify|render> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: harness-trace <inventory|assign|handoff|merge|verify|render|limits> [flags]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -89,6 +93,12 @@ func main() {
 		}
 	case "render":
 		must(runRender(c))
+	case "limits":
+		ok, err := runLimits(c, *evidence, *steps)
+		must(err)
+		if !ok {
+			os.Exit(1)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		os.Exit(2)
