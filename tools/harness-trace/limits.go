@@ -77,8 +77,9 @@ const (
 )
 
 // limitSurfaces are the product surfaces of the rows that have one, keyed by unit
-// id. The pages print Shows; the closure check holds the exit table's Surface and
-// Test columns to it, and every test it names must exist in the repository.
+// id. The pages print Shows followed by its Tests in brackets; the closure check
+// holds the exit table's Surface column to Shows word for word and its Test column
+// to Tests, and every test it names must exist in the repository.
 var limitSurfaces = map[string]limitSurface{
 	"UP-DEBT-limit.packages.core.tool-executor-native.1": {"tool result of a detached body: \"outcome unknown\"", []string{"TestDetachedResultSaysOutcomeUnknown"}},
 	"UP-DEBT-limit.packages.todo.tool-todo.2":            {"`todo_write` refuses an item with a priority field or a state outside pending, in_progress, completed", []string{"TestTodoListFoldsRefusesAndSurvivesReopen"}},
@@ -483,6 +484,15 @@ func (idx anchorIndex) decision(id, spec string) string {
 	return fmt.Sprintf("[%s](../%s#%s)", id, doc, strings.ToLower(id))
 }
 
+// backticked is names as code spans, comma-separated.
+func backticked(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = "`" + n + "`"
+	}
+	return strings.Join(quoted, ", ")
+}
+
 // renderLimitPage is the generated part of one group's page, up to and with
 // limitEndMark: an introduction and one table row per unit, anchored by its id.
 func renderLimitPage(a limitArea, s PublicationSet, idx anchorIndex) string {
@@ -510,7 +520,7 @@ func renderLimitPage(a limitArea, s PublicationSet, idx anchorIndex) string {
 	if nPlanned > 0 {
 		fmt.Fprintf(&b, "%d of these rows describe a feature the area specification places at P2. Such a feature is not in this release: the row is marked **Planned (P2), not in this release**, links the deliverable that will ship it, and states the limit the feature will have then, not behaviour of the shipped product.\n\n", nPlanned)
 	}
-	fmt.Fprintf(&b, "**Platform** says where the limit applies: `any` (every platform; Go-runtime limits and every scope boundary), `linux`, `windows`, `macos`, `linux+windows`, or `macos+windows`. A `macos` row is page text only at M4: macOS is not run until its return stage (D-2). **Unit** is the ledger id without its `%s` prefix. **Decision** is the record that states the limit. **The product shows** names the surface that states it where the product has one; the evidence of each row is in the Exit table of [%s](%s#exit-table).\n\n",
+	fmt.Fprintf(&b, "**Platform** says where the limit applies: `any` (every platform; Go-runtime limits and every scope boundary), `linux`, `windows`, `macos`, `linux+windows`, or `macos+windows`. A `macos` row is page text only at M4: macOS is not run until its return stage (D-2). **Unit** is the ledger id without its `%s` prefix. **Decision** is the record that states the limit. **The product shows** names the surface that states it where the product has one, and in brackets the local tests that assert it; the evidence of each row is in the Exit table of [%s](%s#exit-table).\n\n",
 		unitPrefix, s47Stage, evidenceLink)
 	b.WriteString("| Unit | Class | Platform | The limit | Decision | The product shows |\n|---|---|---|---|---|---|\n")
 	for _, r := range rows {
@@ -532,7 +542,7 @@ func renderLimitPage(a limitArea, s PublicationSet, idx anchorIndex) string {
 		}
 		shows := pageTextOnly
 		if sf, ok := limitSurfaces[r.Unit]; ok {
-			shows = sf.Shows
+			shows = sf.Shows + " (" + backticked(sf.Tests) + ")"
 		}
 		fmt.Fprintf(&b, "| <a id=\"%s\"></a>`%s` | %s | `%s` | %s | %s | %s |\n",
 			r.Unit, strings.TrimPrefix(r.Unit, unitPrefix), r.Class, r.Platform, text, dec, shows)

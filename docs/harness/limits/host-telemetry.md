@@ -5,7 +5,7 @@ Step 47.15 of [DH-S-47](../impl.md#dh-s-47). Area specification: [areas/host-tel
 
 2 of these rows describe a feature the area specification places at P2. Such a feature is not in this release: the row is marked **Planned (P2), not in this release**, links the deliverable that will ship it, and states the limit the feature will have then, not behaviour of the shipped product.
 
-**Platform** says where the limit applies: `any` (every platform; Go-runtime limits and every scope boundary), `linux`, `windows`, `macos`, `linux+windows`, or `macos+windows`. A `macos` row is page text only at M4: macOS is not run until its return stage (D-2). **Unit** is the ledger id without its `UP-DEBT-limit.packages.` prefix. **Decision** is the record that states the limit. **The product shows** names the surface that states it where the product has one; the evidence of each row is in the Exit table of [DH-S-47](../../stories/harness-DSH-M4/evidence/DH-S-47.md#exit-table).
+**Platform** says where the limit applies: `any` (every platform; Go-runtime limits and every scope boundary), `linux`, `windows`, `macos`, `linux+windows`, or `macos+windows`. A `macos` row is page text only at M4: macOS is not run until its return stage (D-2). **Unit** is the ledger id without its `UP-DEBT-limit.packages.` prefix. **Decision** is the record that states the limit. **The product shows** names the surface that states it where the product has one, and in brackets the local tests that assert it; the evidence of each row is in the Exit table of [DH-S-47](../../stories/harness-DSH-M4/evidence/DH-S-47.md#exit-table).
 
 | Unit | Class | Platform | The limit | Decision | The product shows |
 |---|---|---|---|---|---|
