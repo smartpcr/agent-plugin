@@ -8,7 +8,7 @@ Feature: Catalogues, operator guide and documentation website (Stage 9.1, DH-S-4
   The four @venue:gate rows are Phase 14 gate rows: nothing reaches GitHub
   Releases or Pages. The @venue:guarded row is the Phase 15 first Pages
   deployment; it runs only when the operator selects the guarded venue
-  (DSH_E2E_VENUES, or a Pages URL in DSH_E2E_PAGES_URL / DSH_PAGES_URL), and
+  (DSH_E2E_VENUES, or a Pages URL in DSH_PAGES_URL), and
   then a failed website-host preflight fails it; it is never skipped.
 
   @TC-36 @proof:golden @venue:gate
