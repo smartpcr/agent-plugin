@@ -319,35 +319,62 @@ func checkStream(t *testing.T, r io.Reader, n int64) {
 	}
 }
 
+// treeWaitBound bounds the wait for a stopped tree's pids to be gone.
+const treeWaitBound = 10 * time.Second
+
+// treeHardLimit is the hard limit of a run whose tree must report before the
+// limit kills it. Run counts the hard limit from the call (RunOptions.HardLimit),
+// so it also covers the tree's start-up: the re-executed child, then its
+// grandchild, neither of which Run bounds. On a loaded Windows host (24 parallel
+// copies of the race-built test binary) that start-up measured 1.99 s at the 99th
+// percentile and 2.26 s at most, past the 2 s these tests used; the limit is
+// therefore the tests' own wait bound.
+const treeHardLimit = treeWaitBound
+
 // The plan's scenario "Hard limit ends the tree" (TC-05b): a helper that starts
 // a grandchild and sleeps is killed, grandchild included, when Run's hard limit
 // passes -- on its own, and when a polite stop with a long grace is under way.
 //
+// The polite stop starts once the tree has reported, that is once its grandchild
+// is up and ignores the stop (the scenario's Given). Run promises no start-up
+// time, so a stop at a fixed deadline can reach the child before it has started
+// the grandchild: the child then dies of the stop, the tree is gone before the
+// hard limit, and nothing is left to show the limit ending it.
+//
 //dsh:test DH-T-EXEC-7
 func TestHardLimitEndsTheTree(t *testing.T) {
 	const (
-		hardLimit = 2 * time.Second
+		hardLimit = treeHardLimit
 		grace     = 60 * time.Second
-		bound     = 10 * time.Second
+		bound     = treeWaitBound
 	)
-	for name, o := range map[string]subprocess.RunOptions{
-		"hard limit alone":            {HardLimit: hardLimit, Grace: grace},
-		"past a polite stop in grace": {Timeout: 300 * time.Millisecond, HardLimit: hardLimit, Grace: grace},
-		"past a revoke hook in bound": {Timeout: 300 * time.Millisecond, HardLimit: hardLimit, Grace: grace},
+	o := subprocess.RunOptions{HardLimit: hardLimit, Grace: grace}
+	for name, c := range map[string]struct{ stop, hook bool }{
+		"hard limit alone":            {},
+		"past a polite stop in grace": {stop: true},
+		"past a revoke hook in bound": {stop: true, hook: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel() // each waits out the whole hard limit
 			spec := subprocesstest.Spec(t, subprocesstest.RoleTree)
-			if strings.Contains(name, "hook") {
+			if c.hook {
 				// A context-respecting hook that waits out its whole bound (Grace).
 				spec.Stop.Revoke = func(ctx context.Context) error { <-ctx.Done(); return context.Cause(ctx) }
 			}
+			ctx, stop := context.WithCancelCause(context.Background())
+			defer stop(nil)
+			said := &lineWriter{seen: func() {}}
+			if c.stop {
+				said.seen = func() { stop(errors.New("the tree reported: the polite stop starts")) }
+			}
+			spec.Stdout = said
 			start := time.Now()
-			res, err := subprocess.Run(context.Background(), spec, o)
+			res, err := subprocess.Run(ctx, spec, o)
 			took := time.Since(start)
 			if err == nil {
 				t.Fatalf("Run = %+v with no error; want the run stopped", res)
 			}
-			if (o.Timeout == 0 || spec.Stop.Revoke != nil) && herr.Kind(err) != subprocess.ReasonHardLimit {
+			if (!c.stop || c.hook) && herr.Kind(err) != subprocess.ReasonHardLimit {
 				t.Fatalf("Run = %v; want %s", err, subprocess.ReasonHardLimit)
 			}
 			if herr.Has(err, subprocess.ReasonSurvivors) {
@@ -357,12 +384,17 @@ func TestHardLimitEndsTheTree(t *testing.T) {
 				t.Fatalf("Run returned after %v; the hard limit %v did not end the run (grace %v)", took, hardLimit, grace)
 			}
 			var child, grandchild int
-			if _, err := fmt.Sscanf(strings.TrimSpace(string(res.Stdout.Bytes)), "tree %d %d", &child, &grandchild); err != nil {
-				t.Fatalf("the tree child said %q: %v", res.Stdout.Bytes, err)
+			if _, err := fmt.Sscanf(strings.TrimSpace(said.String()), "tree %d %d", &child, &grandchild); err != nil {
+				t.Fatalf("the tree child said %q by the end of the run (%v; hard limit %v): %v", said.String(), took, hardLimit, err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), bound)
+			// The grandchild ignores the polite stop and the grace outlasts the run,
+			// so only the hard limit can have ended the tree.
+			if took < hardLimit {
+				t.Fatalf("Run returned after %v, before its hard limit %v; something other than the limit ended the tree", took, hardLimit)
+			}
+			gone, cancel := context.WithTimeout(context.Background(), bound)
 			defer cancel()
-			procwait.Until(ctx, t, func() bool { return subprocesstest.Exited(child) && subprocesstest.Exited(grandchild) })
+			procwait.Until(gone, t, func() bool { return subprocesstest.Exited(child) && subprocesstest.Exited(grandchild) })
 		})
 	}
 }
@@ -390,8 +422,8 @@ func (waitingStage) Release(context.Context) error { return nil }
 //dsh:test DH-T-EXEC-7
 func TestHardLimitBoundsTheLaunch(t *testing.T) {
 	const (
-		hardLimit = 2 * time.Second
-		bound     = 10 * time.Second
+		hardLimit = treeHardLimit // the stage's tree reports before the limit kills it
+		bound     = treeWaitBound
 	)
 	out := subprocess.NewCollector(subprocess.CollectOptions{})
 	t.Cleanup(func() { _ = out.Close() })

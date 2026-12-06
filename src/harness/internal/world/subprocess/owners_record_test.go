@@ -139,6 +139,14 @@ func startProviderHost(t *testing.T, runDir string) hostRun {
 			}
 		}
 	})
+	// The host writes its limits line, the last of its standard error, before its
+	// report; but the two streams are copied apart, so the report can arrive first.
+	// Wait for the line, so the test reads the whole of what the host wrote there.
+	wait, cancel := context.WithTimeout(context.Background(), procwait.DefaultTimeout)
+	defer cancel()
+	if err := errs.waitLine(wait, "limits: "); err != nil {
+		t.Fatalf("provider host said %q, but its limits line did not arrive (%v); stderr: %s", line, err, errs)
+	}
 	return r
 }
 
@@ -421,12 +429,41 @@ func TestKilledHostLeftoversAreReportedNotKilled(t *testing.T) {
 type lockedBuilder struct {
 	mu sync.Mutex
 	b  strings.Builder
+	// wrote is closed by the next Write; nil until waitLine waits.
+	wrote chan struct{}
 }
 
 func (w *lockedBuilder) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.wrote != nil {
+		close(w.wrote)
+		w.wrote = nil
+	}
 	return w.b.Write(p)
+}
+
+// waitLine returns once what was written holds a whole line that starts with
+// prefix, or the cause when ctx ends first.
+func (w *lockedBuilder) waitLine(ctx context.Context, prefix string) error {
+	for {
+		w.mu.Lock()
+		lines := strings.Split(w.b.String(), "\n")
+		if slices.ContainsFunc(lines[:len(lines)-1], func(l string) bool { return strings.HasPrefix(l, prefix) }) {
+			w.mu.Unlock()
+			return nil
+		}
+		if w.wrote == nil {
+			w.wrote = make(chan struct{})
+		}
+		wrote := w.wrote
+		w.mu.Unlock()
+		select {
+		case <-wrote:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
 }
 
 func (w *lockedBuilder) String() string {
