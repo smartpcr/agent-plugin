@@ -507,6 +507,8 @@
   "settings.permissions.preset.read-only": "只读；每次写入都需要经人批准的提权",
   "settings.permissions.preset.workspace-write": "可在写入根目录内写入；超出范围需询问",
   "settings.permissions.preset.danger-full-access": "可执行用户能做的一切；不询问，也无法再提权",
+  "settings.permissions.exposed": "本机的缺口",
+  "settings.permissions.exposed.help": "沙箱在本机未能封闭的部分（design.md 第 6 节）。任何预设都无法封闭这些缺口；在 danger-full-access 下没有任何边界。",
   "settings.skills": "技能",
   "settings.skills.off": "此进程中未运行技能注册表。",
   "settings.skills.none": "没有可用的技能。",

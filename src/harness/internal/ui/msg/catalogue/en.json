@@ -504,6 +504,8 @@
   "settings.permissions.preset.read-only": "Reads; every write needs an escalation a person approves",
   "settings.permissions.preset.workspace-write": "Writes inside the write roots; anything wider is asked",
   "settings.permissions.preset.danger-full-access": "Everything the user can do; nothing is asked and nothing can be escalated",
+  "settings.permissions.exposed": "Gaps on this machine",
+  "settings.permissions.exposed.help": "What the sandbox leaves open on this machine (design.md section 6). No preset closes these; under danger-full-access nothing is a boundary.",
   "settings.skills": "Skills",
   "settings.skills.off": "The skill registry is not running in this process.",
   "settings.skills.none": "No skills are available.",

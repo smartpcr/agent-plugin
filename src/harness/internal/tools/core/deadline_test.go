@@ -166,6 +166,39 @@ func TestDeadlineDoesNotHoldTheTurn(t *testing.T) {
 	}
 }
 
+// DH-S-47 step 47.1 (UP-DEBT-limit.packages.core.tool-executor-native.1): a
+// body that ignores the turn's cancellation cannot be stopped from outside, so
+// after grace its call is answered in words the known-limits page quotes:
+// "outcome unknown".
+func TestDetachedResultSaysOutcomeUnknown(t *testing.T) {
+	clk := clock.NewManual(epoch)
+	e := newEnv(t)
+	svc := e.pipeline(t, core.Config{Clock: clk, Grace: 2 * time.Second, Checkpoint: recCheckpoint{&trace{}}})
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	e.register(t, e.root, stuckTool(10*time.Second, started, release))
+	stuck := [2]string{"stuck", `{}`}
+	h := &lateLog{Handle: openSession(t, memstore.New(), stuck), late: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := run(svc, view(t, svc), h, ctx, stuck)
+	recv(t, started, "the body to start")
+	block(t, clk, 1) // the budget's timer
+	cancel()
+	block(t, clk, 2) // and the cancellation's grace timer
+	clk.Advance(2 * time.Second)
+	r := recv(t, done, "the batch").res.Results[0]
+	if r.Code != tools.CodeOutcomeUnknown || r.Cause != tools.CauseCancelled ||
+		!strings.Contains(r.Text, "the turn was cancelled") || !strings.Contains(r.Text, "outcome unknown") {
+		t.Fatalf("detached call: %+v", r)
+	}
+	if det := svc.Detached(); len(det) != 1 || det[0].Tool != "stuck" {
+		t.Fatalf("Detached = %+v", det)
+	}
+	close(release)
+	recv(t, h.late, "tool/late-return")
+}
+
 // DH-T-TOOLS-8: a body that returns within grace after its budget ends gives
 // tools/timeout, and its context's cause is tools.ErrTimeout.
 func TestDeadlineCooperativeBodyTimesOut(t *testing.T) {

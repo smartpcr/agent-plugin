@@ -1,0 +1,173 @@
+# DH-S-48 evidence
+
+Closure status: open
+
+Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers implementation-plan Stage 10.1 (release candidate acceptance preflight). Stages 10.2 to 10.5 add their scenario rows to this record later.
+
+**Kind.** Acceptance, P0. Entry: DH-S-40 to DH-S-47 built (the guarded rows of 42.8, 43.9 and 46.7 passed), DH-S-39 closed, and for a scored run DH-S-22 closed (step 22.12 done; D-1, M4-C-1). The `closure` entry table (`M4StageEntries["DH-S-48"]`) now requires each of DH-S-40..DH-S-47 built: impl.md links DH-S-46 and DH-S-47, and DH-S-48 pairs with the build stages DH-S-40..DH-S-46 whose browser scenarios it runs. **The entry is not met today** (below): no DH-S-48 scenario may start, and none is recorded.
+
+## Entry confirmation
+
+`harness-gate entry --story harness:DSH-M4 --stage DH-S-48 --scored --root .` at 9cc274ff exited 1 with 10 blockers (the same 10 as at 78cb9770):
+
+```text
+harness-gate entry: harness:DSH-M4: scored run of DH-S-48 refused (impl.md DH-S-48 "Entry"; M4-C-1); no run may start, 10 blockers:
+  - DH-S-48: entry needs DH-S-40 built; it is not
+  - DH-S-48: entry needs DH-S-41 built; it is not
+  - DH-S-48: entry needs DH-S-42 built; it is not (the guarded rows of step 42.8 have not passed)
+  - DH-S-48: entry needs DH-S-43 built; it is not (the guarded rows of step 43.9 have not passed)
+  - DH-S-48: entry needs DH-S-44 built; it is not
+  - DH-S-48: entry needs DH-S-45 built; it is not
+  - DH-S-48: entry needs DH-S-46 built; it is not (the guarded rows of step 46.7 have not passed)
+  - DH-S-48: entry needs DH-S-47 built; it is not
+  - DH-S-48: entry needs DH-S-39 closed; it is not
+  - DH-S-48: a scored run is refused while DH-S-22 has no closed ClosureRecord (open: step 22.1 (...) ... step 22.12 (DH-E-UIKIT-5 [firefox], DH-E-UIKIT-5 [safari], ...)) (D-1, M4-C-1, M4-I-1)
+```
+
+(The DH-S-22 line is shortened here; it lists every open step 22.1 to 22.12 and their rows.)
+
+## Preflights
+
+`harness-gate rc-preflight --lane wsl|win` runs `acceptance.S48Preflights` on the machine of its lane, then installs the candidate (next section). A failed preflight records `fail (preflight: <service>)`, never a skip. The Safari and macOS rows are pre-filled and never probed (D-2, M4-C-3).
+
+| Service | Lanes | Machine | Preflight |
+| --- | --- | --- | --- |
+| linux-wsl | wsl | WSL2 Ubuntu (E2) | probed |
+| windows-host | win | provided Windows host (E1) | probed |
+| chromium | wsl, win | Chrome for Testing pinned by `DSH_BROWSER` (E5) | probed |
+| firefox | wsl, win | Firefox pinned by `DSH_FIREFOX` (E5); `--version` must print `Mozilla Firefox <version>` | probed |
+| clean-vm | win | clean Windows VM reached by `DSH_CLEAN_VM_WIN` (E7): Windows, no go on its PATH, no `ZONEINFO` | probed |
+| safari | - | Safari on macOS | not run (macos-return-stage) |
+| macos-host | - | clean macOS host | not run (macos-return-stage) |
+
+Results of `harness-gate rc-preflight --lane win|wsl` at 9cc274ff (a dry run of the bootstrap: the entry is unmet, so these rows admit no scenario):
+
+| Service | Lane | Environment | Result |
+| --- | --- | --- | --- |
+| windows-host | win | dev workstation, Windows NT 10.0.28000 | pass |
+| chromium | win | dev workstation | fail (preflight: chromium): `DSH_BROWSER` is unset and no Chrome is on PATH |
+| firefox | win | dev workstation | fail (preflight: firefox): `DSH_FIREFOX` is not set |
+| clean-vm | win | dev workstation | fail (preflight: clean-vm): `DSH_CLEAN_VM_WIN` is not set |
+| linux-wsl | wsl | Ubuntu under WSL on the dev workstation | pass |
+| chromium | wsl | Ubuntu under WSL | fail (preflight: chromium): `DSH_BROWSER` is unset and no Chrome is on PATH |
+| firefox | wsl | Ubuntu under WSL | fail (preflight: firefox): `DSH_FIREFOX` is not set |
+| safari | - | | not run (macos-return-stage) |
+| macos-host | - | | not run (macos-return-stage) |
+
+## Release candidate
+
+Each machine installs the candidate of the 46.4 release: `gh release download "$DSH_RELEASE_TAG" --pattern dsh_checksums.txt --pattern dsh_<version>_<goos>_<goarch>.<tar.gz|zip>`, then `harness-gate rc-preflight --lane <lane> --version <version> --archive <archive> --checksums dsh_checksums.txt`. `publish.InstallCandidate` extracts `dsh` only when the archive's SHA-256 equals its `dsh_checksums.txt` line, and the installed `dsh --version` must print `dsh <version> (`.
+
+The clean Windows VM (E7, the JOBS-6 and UTIL-3 no-tzdata machine) has no Go, no browsers and no `harness-gate`, so it is not a lane of its own: the win lane installs on it from the Windows host. Run on the Windows host, with `DSH_CLEAN_VM_WIN` naming the VM's OpenSSH alias, `harness-gate rc-preflight --lane win --version <version> --archive dsh_<version>_windows_amd64.zip --checksums dsh_checksums.txt` installs and checks the candidate locally, then, when the `clean-vm` preflight passed, installs that same verified `dsh.exe` on the VM (`installRCOnCleanVM`):
+
+1. `ssh -o BatchMode=yes -o ConnectTimeout=10 <alias> cmd /c mkdir dsh-rc-<version>` (in the VM user's home; an existing directory from an earlier run is reused).
+2. `scp -o BatchMode=yes -o ConnectTimeout=10 <local dsh.exe> <alias>:dsh-rc-<version>/dsh.exe`.
+3. `ssh <alias> cmd /c certutil -hashfile dsh-rc-<version>\dsh.exe SHA256` must print the SHA-256 of the local `dsh.exe` (so the VM runs the file verified against `dsh_checksums.txt`).
+4. `ssh <alias> cmd /c dsh-rc-<version>\dsh.exe --version` must print `dsh <version> (`; the file is run by its path, never a `dsh.exe` on the VM's PATH.
+
+It prints `release-candidate | clean-vm | pass: <archive> sha256=<archive SHA-256> version=<version> installed=<alias>:dsh-rc-<version>\dsh.exe exe-sha256=<dsh.exe SHA-256>`, the row's Archive, SHA-256 and Version below. A failed `clean-vm` preflight records `fail (preflight: clean-vm)` and the VM is not contacted; a failed copy, hash or version records `fail (preflight: release-candidate)` and the `dsh-rc-<version>` directory this run made is removed (`rmdir /s /q`). Each command over SSH has the runner's 30 s timeout.
+
+| Machine | Lane | Tag | Archive | SHA-256 | Version | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| dev workstation | win | | | | | fail (preflight: release-candidate): no 46.4 release exists |
+| Ubuntu under WSL | wsl | | | | | fail (preflight: release-candidate): no 46.4 release exists |
+| clean Windows VM (from the Windows host, `rc-preflight --lane win`) | win | | | | | not run (no `DSH_CLEAN_VM_WIN` machine provisioned, no 46.4 release) |
+| macOS | - | | | | | not run (macos-return-stage) |
+
+`gh release list` shows only `v0.1.4` and `v0.1.3` (cordis-sample and NuGet assets, no `dsh_checksums.txt`): step 46.4 is not ticked in DH-S-46.md and its live release is parked for the operator (answer `live-release-steps`).
+
+## Stage 10.1 bootstrap checklist
+
+The pre-test bootstrap of implementation-plan Stage 10.1. These are not impl.md steps: impl.md's 48.1 to 48.15 are the scenario steps that Stages 10.2 to 10.5 tick in `## Steps`, and nothing here ticks one of them. Local test runs are recorded here, not in `## Scenarios`, which only takes DH-E rows from a provided machine.
+
+| Bootstrap task | State | Code | Tests | Waits for |
+| --- | --- | --- | --- | --- |
+| Entry confirmation (DH-S-40..DH-S-47 built, guarded 42.8, 43.9, 46.7 passed, DH-S-39 closed, DH-S-22 closed for a scored run) | check written; refuses today (above) | `closure.M4StageEntries["DH-S-48"]`, `harness-gate entry` | `TestDHS48EntryRefusesUnbuiltStage`, `TestDHS48EntryNeedsEachOfDHS40To47`, `TestDHS48Entry` (`tools/harness-gate/closure`) | DH-S-40..DH-S-47 built, DH-S-39 closed, DH-S-22 closed (22.12) |
+| Preflights (`chromium`, `firefox`, `windows-host`, `linux-wsl`, `clean-vm`; Safari and macOS pre-filled) | probes written; run on the dev workstation (above) | `acceptance.S48Preflights`, `S48Probe`, `RunS48Preflights` | `TestS48MacOSRowsPrefilled`, `TestRunS48Preflights`, `TestS48FirefoxProbe`, `TestS48CleanWindowsVMProbe` (`tools/harness-gate/acceptance`) | `DSH_BROWSER`, `DSH_FIREFOX`, `DSH_CLEAN_VM_WIN` on the provided machines |
+| Candidate installed on each machine with its version and SHA-256 | install written (the clean Windows VM's over SSH from the win lane); no candidate to install | `publish.InstallCandidate`, `harness-gate rc-preflight`, `installRCOnCleanVM` | `TestInstallCandidateChecksumMatches`, `TestInstallCandidateRefuses` (`tools/harness-gate/publish`); `TestRCPreflight`, `TestRCPreflightRunsInstalledCandidate`, `TestRCPreflightTempDirCleanup`, `TestRCPreflightCleanVM` (`tools/harness-gate`) | the 46.4 release (parked, `live-release-steps`); `DSH_CLEAN_VM_WIN` |
+
+### Bootstrap test results
+
+The two test scenarios of Stage 10.1. Neither is a DH-E scenario row.
+
+| Test scenario | Proof | Environment | Commit | Result | Artifacts |
+| --- | --- | --- | --- | --- | --- |
+| Entry refuses an unbuilt stage | in-process (fixture records) | dev workstation, go1.27.4 windows/amd64 | 9cc274ff | passed | `TestDHS48EntryRefusesUnbuiltStage` |
+| Candidate checksum matches | `service:windows-host` | provided Windows host | | not run (no 46.4 release: `DSH_RELEASE_TAG` has no candidate) | the logic is covered with fixture archives by `TestInstallCandidateChecksumMatches` (linux/amd64 tar.gz, windows/amd64 zip) |
+| Candidate checksum matches | `service:linux-wsl` | provided WSL2 machine | | not run (no 46.4 release) | |
+| Candidate checksum matches | `service:clean-vm` | clean Windows VM, from the provided Windows host | | not run (no 46.4 release, no `DSH_CLEAN_VM_WIN` VM) | the scp, `certutil` hash, `--version` and cleanup logic is covered with a fake ssh and scp by `TestRCPreflightCleanVM` |
+
+### Bootstrap checks
+
+| Check | Seen | Operator | Commit |
+| --- | --- | --- | --- |
+| `gh release list` for a dsh candidate | only `v0.1.4` and `v0.1.3`, neither with `dsh_checksums.txt` | engineer, Stage 10.1 | 9cc274ff |
+
+## Steps
+
+No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10.5 once the entry is met.
+
+| Step | Deliverable | Commit | Notes |
+| --- | --- | --- | --- |
+
+## Scenarios
+
+No DH-S-48 scenario has run: none may start before the entry is met.
+
+| Scenario | Variant | Venue | Leg | Environment | Commit | Result | Artifacts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Owner defaults (M4-C-10)
+
+DH-S-48 has no impl.md sec. 9.1 default (README, "Owner defaults to answer before a stage starts").
+
+| Default | Raised in | Text (impl.md sec. 9.1) | Confirmed | By | Commit |
+| --- | --- | --- | --- | --- | --- |
+
+## Manual checks register
+
+Every manual check of the stage's steps; a manual check never closes a step (M3-C-7). None yet: the bootstrap's `gh release list` check is under "Bootstrap checks" above.
+
+| Step | Check | Seen | Operator | Commit | Label |
+| --- | --- | --- | --- | --- | --- |
+
+## Evidence record (impl.md sec. 7.3)
+
+### Source and build identity
+Branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-acceptance-preflight` at 9cc274ff (unmerged; main is 78cb9770). Every command and result below ran at 9cc274ff. `harness-gate` built with Go 1.27.4 (`go -C tools/harness-gate build`; the WSL copy cross-compiled with `GOOS=linux CGO_ENABLED=0`). No dsh candidate exists, so no candidate build identity is recorded.
+
+### Environment and fixture
+Windows NT 10.0.28000 (dev workstation, go1.27.4 windows/amd64) and Ubuntu under WSL on it. No browser is pinned (`DSH_BROWSER`, `DSH_FIREFOX` unset), no clean Windows VM is provisioned (`DSH_CLEAN_VM_WIN` unset). The unit tests use in-process entry states and fixture archives in temporary directories.
+
+### Exact tests and commands
+All run at 9cc274ff on the dev workstation (go1.27.4 windows/amd64, `GOWORK=off`):
+
+| Command | Result |
+| --- | --- |
+| `pwsh -NoProfile -Command "$env:GOWORK='off'; go -C tools/harness-gate run . --root ../.. --through vet"` (the required build gate) | exit 0 in 1m43s: `PASS gofmt` (2661 files), `PASS vet` (vet baseline 0 new, 189 known), `PASSED all 2 gates` |
+| `go -C tools/harness-gate test ./closure/ ./acceptance/ ./publish/` | ok (all three packages) |
+| `go -C tools/harness-gate test . -run 'TestRCPreflight\|Entry\|M4' -timeout 30m` | ok (`TestRCPreflight`, `TestRCPreflightRunsInstalledCandidate`, `TestRCPreflightTempDirCleanup` and the root package's entry and M4 tests) |
+| Review fix (clean VM install), on top of 728f58be: `go -C tools/harness-gate test . -run TestRCPreflight -count=1` and `go -C tools/harness-gate run . --root ../.. --through vet` | ok (adds `TestRCPreflightCleanVM`); vet gate exit 0, `PASSED all 2 gates`, vet baseline 0 new. Local tests only: no clean VM was contacted |
+
+- `harness-gate entry --story harness:DSH-M4 --stage DH-S-48 --scored --root .` (exit 1, above)
+- `harness-gate rc-preflight --lane win` (exit 1) and, under WSL, `harness-gate rc-preflight --lane wsl` (exit 1)
+
+`DSH_REQUIRE_SCENARIOS` is not set: no scenario runs before the entry is met.
+
+### Run identifiers
+Local runs only; no CI run, session or provider request. Credential kind: `none` (no model is called by the entry check, the preflights or the install).
+
+### Results
+Entry refused (10 blockers). Preflights: `windows-host` and `linux-wsl` pass; `chromium`, `firefox` and `clean-vm` fail as listed; Safari and macOS `not run (macos-return-stage)`. Candidate: `fail (preflight: release-candidate)` on both lanes. Build gate `--through vet` passed; the closure, acceptance, publish and rc-preflight tests pass (table above).
+
+### Manual checks
+None against an impl.md step. The bootstrap's one check (`gh release list`) is under "Bootstrap checks".
+
+### Cleanup evidence
+`rc-preflight` without a candidate writes nothing. With a candidate and no `--dir`, it removes its temporary install directory when the checksum, extraction or version check fails (`TestRCPreflightTempDirCleanup`). The temporary `harness-gate` binaries (`%TEMP%\hg48.exe`, `/tmp/hg48` under WSL) were removed after the runs.
+
+### Open items
+- Entry: waits for DH-S-40..DH-S-47 built (with the guarded rows of 42.8, 43.9, 46.7), DH-S-39 closed and DH-S-22 closed (22.12).
+- Preflights: wait for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
+- Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate" (the clean Windows VM's row from `rc-preflight --lane win` on the Windows host, once `DSH_CLEAN_VM_WIN` names a provisioned VM).
+- Steps 48.1 to 48.15 and their scenario rows: Stages 10.2 to 10.5, after the entry is met.

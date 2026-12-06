@@ -102,6 +102,16 @@
 //	                       harness:DSH-M3 also the M2 entry, the M2 milestone and
 //	                       "M2 reached: yes", and with --stage DH-S-22 DH-S-21 built
 //	                       and DH-S-17 closed (M3-DEC-1; entry.go)
+//	rc-preflight --lane wsl|win --version v --archive a --checksums c [--dir d]
+//	                       the DH-S-48 pre-test bootstrap on one machine (Stage
+//	                       10.1): the lane's preflights (the Safari and macOS
+//	                       rows read "not run (macos-return-stage)"), then the
+//	                       46.4 release candidate installed once its SHA-256
+//	                       matches dsh_checksums.txt and dsh --version prints v;
+//	                       on win also that dsh.exe on the clean VM of
+//	                       DSH_CLEAN_VM_WIN over ssh and scp;
+//	                       a failure is "fail (preflight: <service>)", exit 1
+//	                       (rcpreflight.go)
 //	guarded --lane wsl|windows [--stage DH-S-16] [--story s] --evidence file
 //	                       the lane scripts' guarded mode (Stage 6.12, impl.md
 //	                       16.8): entry, require --stage, the lane's selection
@@ -195,6 +205,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runRetireDraft(ctx, args[1:], stdout, stderr)
 		case "entry":
 			return runEntry(args[1:], stdout, stderr)
+		case "rc-preflight":
+			return runRCPreflight(ctx, args[1:], stdout, stderr)
 		case "guarded":
 			return runGuarded(ctx, args[1:], stdout, stderr)
 		case "policy-text":

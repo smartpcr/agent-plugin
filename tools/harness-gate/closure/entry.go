@@ -419,7 +419,10 @@ var M4StageEntries = map[string]StageEntry{
 	"DH-S-45": {Stage: "DH-S-45", Kind: BuildStage, Built: stages(21, 23, 43)},
 	"DH-S-46": {Stage: "DH-S-46", Kind: ReleaseStage, Built: stages(45), Closed: stages(39)},
 	"DH-S-47": {Stage: "DH-S-47", Kind: ReleaseStage, Built: stages(46), Closed: stages(32, 39)},
-	"DH-S-48": {Stage: "DH-S-48", Kind: AcceptanceStage, Built: stages(46, 47),
+	// impl.md links DH-S-46 and DH-S-47; DH-S-48 pairs with the build stages DH-S-40..DH-S-46
+	// and runs their browser scenarios, so each of DH-S-40..DH-S-47 must be built
+	// (implementation-plan Stage 10.1).
+	"DH-S-48": {Stage: "DH-S-48", Kind: AcceptanceStage, Built: stages(40, 41, 42, 43, 44, 45, 46, 47),
 		Guarded: []string{"42.8", "43.9", "46.7"}, Closed: stages(39)},
 }
 

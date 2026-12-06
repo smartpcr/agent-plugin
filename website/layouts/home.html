@@ -5,7 +5,7 @@ its user interface to your browser. These pages are built from the Markdown unde
 <code>docs/</code> of the repository.</p>
 <h2>Operate</h2>
 <ul>
-{{- range slice "/operator/guide" "/safety" "/guide/install-and-start" "/guide/coming-from-desktop" "/guide/service-manager" }}
+{{- range slice "/operator/guide" "/safety" "/guide/install-and-start" "/guide/coming-from-desktop" "/guide/service-manager" "/harness/limits" }}
 {{- with site.GetPage . }}
 <li><a href="{{ .RelPermalink }}">{{ partial "title.html" . }}</a></li>
 {{- else }}{{ errorf "home: no page %s" . }}{{ end }}

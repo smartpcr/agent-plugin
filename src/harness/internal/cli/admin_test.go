@@ -27,6 +27,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 )
 
@@ -174,6 +175,53 @@ func dshProcess(t *testing.T, bin, stdin string, args ...string) run {
 	return run{cmd.ProcessState.ExitCode(), out.String(), errOut.String()}
 }
 
+// headEffects is the effect list of the report's head line key ("missing" or
+// "exposed"); none is the empty list.
+func headEffects(report, key string) []string {
+	for _, line := range strings.Split(report, "\n") {
+		if v, ok := strings.CutPrefix(line, key+": "); ok && v != "none" {
+			return strings.Split(v, ", ")
+		}
+	}
+	return nil
+}
+
+// DH-S-47 step 47.7 (UP-DEBT-found.Q3.1): a Partial report keeps its head as
+// the verdict readers parse it, lists one line per missing or exposed effect,
+// and ends with the not-audited statement verbatim; a Full report says it has
+// no exposures and still carries the statement.
+func TestSandboxReportListsExposuresAndTheStatement(t *testing.T) {
+	partial := sandboxReport(sandboxStatusDoc{State: sandbox.StatePartial, Backend: "restricted-token",
+		Missing: []sandbox.Effect{sandbox.EffectNetwork, sandbox.EffectHarnessHome, sandbox.EffectDelegatedExecution},
+		Exposed: []sandbox.Effect{}, Statement: sandbox.Unaudited})
+	want := "exposures:\n" +
+		"  network: a command can reach the network\n" +
+		"  harness-home: a command can write the harness home\n" +
+		"  delegated-execution: a command can ask a same-user service (a session bus, a task scheduler) to run a program outside the sandbox\n" +
+		"\n" + sandbox.Unaudited + "\n"
+	if !strings.HasPrefix(partial, "state:   Partial\nbackend: restricted-token\nmissing: network, harness-home, delegated-execution\n") ||
+		!strings.HasSuffix(partial, want) {
+		t.Errorf("Partial report:\n%s", partial)
+	}
+	full := sandboxReport(sandboxStatusDoc{State: sandbox.StateFull, Backend: "bwrap", Statement: sandbox.Unaudited})
+	if !strings.HasSuffix(full, "exposures: none\n\n"+sandbox.Unaudited+"\n") {
+		t.Errorf("Full report:\n%s", full)
+	}
+	// An exposure the policy does not promise (service.go: "reachable though
+	// not promised") is listed too, after the promised ones, never dropped.
+	extra := sandboxReport(sandboxStatusDoc{State: sandbox.StatePartial, Backend: "fake",
+		Missing: []sandbox.Effect{sandbox.EffectNetwork}, Exposed: []sandbox.Effect{"home-read", sandbox.EffectNetwork},
+		Statement: sandbox.Unaudited})
+	wantExtra := "exposed: home-read, network\n"
+	wantList := "exposures:\n" +
+		"  network: a command can reach the network\n" +
+		"  home-read: a command can reach this effect, which no backend in the chain governs\n" +
+		"\n" + sandbox.Unaudited + "\n"
+	if !strings.Contains(extra, wantExtra) || !strings.HasSuffix(extra, wantList) || strings.Contains(extra, "exposures: none") {
+		t.Errorf("report with an unpromised exposure:\n%s", extra)
+	}
+}
+
 // TC-13b with the built binary: `dsh sandbox status` exits 0 with the C37 report,
 // its component trace lists no agent, model client or carrier, and the read-only
 // view creates nothing in the home; `dsh secret set k` takes the value from
@@ -193,6 +241,23 @@ func TestAdminTreeBuildsNoAgent(t *testing.T) {
 	// Windows host is Partial under it, never Unconfined.
 	if runtime.GOOS == "windows" && !strings.HasPrefix(r.stdout, "state:   Partial\nbackend: restricted-token\nmissing: network, harness-home, delegated-execution\n") {
 		t.Errorf("sandbox status on Windows is not Partial under restricted-token:\n%s", r.stdout)
+	}
+	// DH-S-47 step 47.7: each exposure of this machine on its own line, then the
+	// not-audited statement of DH-ADR-SANDBOX-11.
+	if !strings.Contains(r.stdout, "\nexposures:") || !strings.HasSuffix(r.stdout, "\n"+sandbox.Unaudited+"\n") {
+		t.Errorf("sandbox status has no exposures or no not-audited statement:\n%s", r.stdout)
+	}
+	head := slices.Concat(headEffects(r.stdout, "missing"), headEffects(r.stdout, "exposed"))
+	for _, e := range sandbox.Effects {
+		named := slices.Contains(head, string(e))
+		if listed := strings.Contains(r.stdout, "\n  "+string(e)+": a command can "); listed != named {
+			t.Errorf("exposure %s: listed %v, named in the head %v:\n%s", e, listed, named, r.stdout)
+		}
+	}
+	for _, e := range head {
+		if !strings.Contains(r.stdout, "\n  "+e+": a command can ") {
+			t.Errorf("exposure %s is named in the head but not listed:\n%s", e, r.stdout)
+		}
 	}
 	trace := traceLine(t, r.stderr)
 	for _, part := range strings.Split(trace, ",") {
