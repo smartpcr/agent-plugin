@@ -169,8 +169,16 @@ func TestBridgePublishesServerInstructions(t *testing.T) {
 	if err := b.Sync("stub"); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Sync("big"); err == nil || !strings.Contains(err.Error(), "bound") {
-		t.Fatalf("oversized instructions: %v", err)
+	// New queued both entries, so the bridge's own Sync may have published
+	// "big" first: every Sync of a generation, and Err after it, reports the
+	// refusal, whichever Sync built the generation.
+	for range 2 {
+		if err := b.Sync("big"); err == nil || !strings.Contains(err.Error(), "bound") {
+			t.Fatalf("oversized instructions: %v", err)
+		}
+		if err := b.Err("big"); err == nil || !strings.Contains(err.Error(), "bound") {
+			t.Fatalf("Err after the refusal: %v", err)
+		}
 	}
 	text, ok := section(t, svc, ps, mcp.SectionName("stub"))
 	if !ok || !strings.Contains(text, `MCP server "stub"`) || !strings.Contains(text, "Third-party text") ||
