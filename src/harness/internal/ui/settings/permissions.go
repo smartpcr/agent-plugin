@@ -81,6 +81,10 @@ type permissionsData struct {
 	// DefaultOutcome is "saved" or "failed"; DefaultProblem says why.
 	DefaultOutcome, DefaultProblem string
 	Sessions                       []permissionSession
+	// Exposed are the sandbox's gaps on this machine (design.md sec. 6,
+	// DH-ADR-28); Probed is false when no sandbox service is running.
+	Exposed []string
+	Probed  bool
 	// Outcome is "switched" or "failed"; Problem says why it failed.
 	Outcome, Problem string
 }
@@ -109,6 +113,8 @@ var permissionsView = ui.Register[permissionsData]("settings.permissions", templ
 		`{{if .Grants}}<p class="settings-note" id="permission-{{.ID}}-grants">{{t "settings.permissions.grants" .Grants}}</p>{{end}}`+
 		`<button type="submit" class="k-button" data-size="sm" id="permission-{{.ID}}-switch">{{t "settings.permissions.switch"}}</button></form>`+
 		`{{else}}<p class="settings-none" id="permissions-sessions-none">{{t "settings.permissions.sessions.none"}}</p>{{end}}</section>`+
+		`{{if .Probed}}<section class="settings-card" id="permissions-exposed" aria-labelledby="permissions-exposed-title"><h2 id="permissions-exposed-title">{{t "settings.permissions.exposed"}}</h2>`+
+		`<p class="settings-help">{{t "settings.permissions.exposed.help"}}</p><p id="permissions-exposed-list">{{range $i, $e := .Exposed}}{{if $i}}, {{end}}<code data-exposed="{{$e}}">{{$e}}</code>{{else}}{{t "product.about.exposed-none"}}{{end}}</p></section>{{end}}`+
 		`{{end}}</div>{{end}}`)))
 
 var permissionsDefaultView = ui.Register[permissionsData]("settings.permissions.default", views)
@@ -174,6 +180,9 @@ func (d Deps) permissions(ctx context.Context, env ui.Req) permissionsData {
 			s.Choices = append(s.Choices, choice(env, pr, s.Current))
 		}
 		p.Sessions = append(p.Sessions, s)
+	}
+	if d.Exposed != nil {
+		p.Exposed, p.Probed = d.Exposed()
 	}
 	return p
 }

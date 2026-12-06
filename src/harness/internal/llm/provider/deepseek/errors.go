@@ -12,13 +12,38 @@ import (
 )
 
 // vendorBody is DeepSeek's own error envelope, {"error":{"message","type","code"}},
-// beside the Messages envelope the anthropic driver reads.
+// beside the Messages envelope the anthropic driver reads, and the business
+// envelope {"code":0,"data":{"biz_code","biz_msg"}} upstream's protocol.ts reads
+// from an HTTP 200 (UP-DEBT-marker protocol.ts:245).
 type vendorBody struct {
 	Error struct {
 		Message string          `json:"message"`
 		Type    string          `json:"type"`
 		Code    json.RawMessage `json:"code"`
 	} `json:"error"`
+	Data struct {
+		BizCode json.RawMessage `json:"biz_code"`
+		BizMsg  string          `json:"biz_msg"`
+	} `json:"data"`
+}
+
+// code is the vendor's error code: the error envelope's, else a non-zero
+// business code.
+func (v vendorBody) code() string {
+	if c := codeString(v.Error.Code); c != "" {
+		return c
+	}
+	if c := codeString(v.Data.BizCode); c != "0" {
+		return c
+	}
+	return ""
+}
+
+func (v vendorBody) message() string {
+	if v.Error.Message != "" {
+		return v.Error.Message
+	}
+	return v.Data.BizMsg
 }
 
 // StatusCodes maps the statuses DeepSeek documents onto the closed table.
@@ -82,15 +107,15 @@ func classify(status int, h http.Header, body []byte) (*vocab.Failure, bool) {
 		return unknown(status, h, strconvQuote(e.Error.Type), body), false
 	}
 	var v vendorBody
-	if json.Unmarshal(body, &v) == nil && (v.Error.Type != "" || len(v.Error.Code) > 0) {
-		code := codeString(v.Error.Code)
+	if json.Unmarshal(body, &v) == nil && (v.Error.Type != "" || v.code() != "") {
+		code := v.code()
 		for _, k := range []string{code, v.Error.Type} {
 			if c, known := BusinessCodes[k]; known && k != "" {
-				return transport.Fail(c, "deepseek: %s: %s", k, clip(v.Error.Message)), true
+				return transport.Fail(c, "deepseek: %s: %s", k, clip(v.message())), true
 			}
 		}
 		if c, known := StatusCodes[status]; known && code == "" {
-			return transport.Fail(c, "deepseek: status %d: %s", status, clip(v.Error.Message)), true
+			return transport.Fail(c, "deepseek: status %d: %s", status, clip(v.message())), true
 		}
 		raw := code
 		if raw == "" {
@@ -105,9 +130,11 @@ func classify(status int, h http.Header, body []byte) (*vocab.Failure, bool) {
 }
 
 // unknown is the generic class of status with the raw vendor code and body kept.
+// An in-band error (in-stream, status 0, or a 2xx JSON reply) is llm/server, the
+// generic provider error, as no status classifies it.
 func unknown(status int, h http.Header, code string, body []byte) *vocab.Failure {
 	var f *vocab.Failure
-	if status == 0 {
+	if status == 0 || status >= 200 && status <= 299 {
 		f = transport.Fail(vocab.CodeServer, "")
 	} else {
 		f = transport.StatusFailure(status, h, body)

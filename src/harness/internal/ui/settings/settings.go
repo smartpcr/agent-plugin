@@ -130,6 +130,10 @@ type Deps struct {
 	Agents func() []agent.Ref
 	// Grants counts an agent's live session grants (approval.Grants).
 	Grants func(agent.Ref) int
+	// Exposed are the sandbox's gaps on this machine the permissions section
+	// names (design.md sec. 6, product.MemoExposed); false (no sandbox service)
+	// draws no card.
+	Exposed func() ([]string, bool)
 	// Skills is the skill registry (context/skill.Key).
 	Skills func() (skill.Registry, bool)
 	// Folder is a session's working directory (session/workdir).

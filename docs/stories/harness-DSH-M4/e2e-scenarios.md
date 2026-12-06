@@ -1936,7 +1936,7 @@ Firefox is a recorded manual checklist (DH-ADR-39). Safari is
 Implementation-plan Phase 9, Stages 9.1-9.5 (gate rows); impl.md DH-S-46 (GoReleaser over
 `.goreleaser.dsh.yaml`, `.github/workflows/release.yml`, operator guide) and DH-S-47 (the
 known-limit publication set: the 177 ledger rows with `stage: DH-S-47` plus the 2 D-7
-vendor-contract rows, 180 unique ids in all; catalogues and the website build). Gate rows
+vendor-contract rows, 179 unique ids in all; catalogues and the website build). Gate rows
 are TC-36, TC-37 (unsigned rehearsal, publication checks) and TC-38. Signing, the
 guarded 46.7 batch and the two live Pages deployments are Phase 15.
 
@@ -2056,7 +2056,7 @@ guarded 46.7 batch and the two live Pages deployments are Phase 15.
   Then they equal the committed pages, and the Hugo site builds with no broken internal link
   ```
 
-#### Feature: The known-limit publication set has exactly 180 unique ids (TC-38; D-7, M4-C-24, M4-DOD-5)
+#### Feature: The known-limit publication set has exactly 179 unique ids (TC-38; D-7, M4-C-24, M4-DOD-5)
 
 - **Scenario:** The publication set is the 177 ledger rows plus the 2 D-7 rows
   ```gherkin
@@ -2065,27 +2065,27 @@ guarded 46.7 batch and the two live Pages deployments are Phase 15.
   When the tools/harness-trace publication-set builder runs
   Then it yields exactly the 177 rows with stage DH-S-47 (44 platform limits, 133 scope boundaries), including UP-DEBT-found.Q3.1 from Q3.jsonl
   And it adds exactly the 2 fixed d7Units ids, UP-DEBT-limit.packages.llm.llm-deepseek-account.4 and UP-DEBT-marker.packages/account/deepseek-account/src/protocol.ts:245, under the group "Vendor contract gaps (D-7)"
-  And the set has 180 members, 180 unique ids and no duplicate
+  And the set has 179 members, 179 unique ids and no duplicate
   And the member list equals testdata/limits/set.golden
   And the ledger still records both D-7 ids with stage DH-S-35 and class unresolved
-  And the per-area counts for 47.1..47.15 are 6, 3, 5, 5, 8, 20, 14, 8, 26, 13, 30, 19, 3, 16, 2
+  And the per-area counts for 47.1..47.15 are 6, 3, 5, 5, 8, 20, 14, 8, 26, 13, 30, 19, 3, 15, 2
   ```
 - **Scenario:** A builder fed one fragment, or a duplicated D-7 id, is caught
   ```gherkin
   @TC-38 @proof:in-process @venue:gate @edge
   Given an injected ledger slice of only the K1 fragment
   When the builder runs
-  Then it reports 179 ids, one short, naming the missing UP-DEBT-found.Q3.1
+  Then it reports 178 ids, one short, naming the missing UP-DEBT-found.Q3.1
   Given an injected d7Units list naming one D-7 id twice
   When the builder runs
-  Then it fails "duplicate id" instead of reporting 181
+  Then it fails "duplicate id" instead of reporting 180
   ```
-- **Scenario:** Every one of the 180 ids resolves to a page anchor
+- **Scenario:** Every one of the 179 ids resolves to a page anchor
   ```gherkin
   @TC-38 @proof:golden @venue:gate
-  Given the generated known-limits pages and the total 180 recorded in evidence/DH-S-47.md
+  Given the generated known-limits pages and the total 179 recorded in evidence/DH-S-47.md
   When the harness-trace link check runs
-  Then 180 ids resolve and zero are missing
+  Then 179 ids resolve and zero are missing
   And removing the UP-DEBT-found.Q3.1 anchor makes it fail naming that id
   ```
 - **Scenario:** A vendor business code surfaces as the generic provider error (D-7 row)
@@ -2103,12 +2103,12 @@ guarded 46.7 batch and the two live Pages deployments are Phase 15.
   Then it fails naming the row id
   ```
 
-#### Feature: Every one of the 180 rows is observed on its own platform before DH-S-47 is built (TC-38; M4-C-21, M4-DOD-5)
+#### Feature: Every one of the 179 rows is observed on its own platform before DH-S-47 is built (TC-38; M4-C-21, M4-DOD-5)
 
 Publication (the set, the anchors and the Pages deployment) is not enough to close
 DH-S-47. The closure check in `tools/harness-gate/closure` reads the DH-S-47 exit table
 (`evidence/DH-S-47.md`): one row per id with unit id, `platform`
-(`linux`, `windows`, `macos`, `linux+windows`, `any`), page anchor, product surface,
+(`linux`, `windows`, `macos`, `linux+windows`, `macos+windows`, `any`), page anchor, product surface,
 asserting test, and observation run id(s) or `not run (macos-return-stage)`. It also reads
 the run index of `evidence/DH-S-32.md`, `evidence/DH-S-39.md` and `evidence/DH-S-47.md`,
 which maps each run id to the platform it ran on. The rows below run on copies of the
@@ -2120,10 +2120,11 @@ services) and on the committed table (`golden`).
   @TC-38 @proof:golden @venue:gate
   Given the committed evidence/DH-S-47.md exit table and the committed run indexes
   When the closure check evaluates DH-S-47
-  Then the table has exactly the 180 ids of testdata/limits/set.golden, each once
+  Then the table has exactly the 179 ids of testdata/limits/set.golden, each once
   And every linux and any row cites a run id whose run index platform is the WSL lane
   And every windows row cites a run id whose platform is the Windows host, either new or reused from DH-S-32/DH-S-39 with the cited output showing the same behaviour
   And every linux+windows row cites one Linux run id and one Windows run id
+  And every macos+windows row cites one Windows run id and records its macOS half "not run (macos-return-stage)"
   And every macos row reads "not run (macos-return-stage)", cites no run id, and is excluded rather than counted as a pass (D-2)
   And every row with a product surface names an asserting test that "go test -list" finds in the repository
   And both D-7 rows cite their own observation run ids
@@ -2164,7 +2165,7 @@ uninstall) on a clean Windows VM. Step 46.5 (macOS signing and notarisation) is
 `not run (macos-return-stage)` under D-2 and D-4, and no macOS asset is published
 (M4-C-11). GitHub Pages is deployed twice (M4-DOD-4): first at DH-S-46 with the
 catalogues, the protocol reference and the operator guide, without waiting for any
-DH-S-47 page; then again at DH-S-47 with the 180-id known-limits pages.
+DH-S-47 page; then again at DH-S-47 with the 179-id known-limits pages.
 
 ### Setup
 - **Type**: lab-bare-metal
@@ -2313,16 +2314,16 @@ DH-S-47 page; then again at DH-S-47 with the 180-id known-limits pages.
 
 #### Feature: Pages redeployment at DH-S-47 (M4-DOD-4, M4-DOD-5, Stage 9.5)
 
-- **Scenario:** The second deployment adds the 180-id known-limits pages
+- **Scenario:** The second deployment adds the 179-id known-limits pages
   ```gherkin
   @venue:guarded @proof:service:website-host
   Given the first deployment recorded in evidence/DH-S-46.md and the DH-S-47 known-limits pages built
   When the Pages workflow redeploys from the DH-S-47 commit
   Then the known-limits index at DSH_PAGES_URL returns 200 and lists every area group and the "Vendor contract gaps (D-7)" group
-  And the pages carry 180 unique ids, each resolving to an anchor
+  And the pages carry 179 unique ids, each resolving to an anchor
   And the deployed commit differs from the first deployment's and equals the one recorded in evidence/DH-S-47.md
   And the operator guide from the first deployment is still served
-  And DH-S-47 is set built only after this deployment AND the Phase 14 closure check reports every one of the 180 rows observed on its own platform (or macos rows not run)
+  And DH-S-47 is set built only after this deployment AND the Phase 14 closure check reports every one of the 179 rows observed on its own platform (or macos rows not run)
   ```
 
 # Phase 16: UI and Release-Candidate Acceptance (DH-S-48)
