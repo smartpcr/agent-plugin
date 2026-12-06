@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport release/lifecycle is the release-verification library this scenario exists to exercise (checksums, staging, Authenticode pin, home comparison; DH-E-ELECTRONBUILDER-2); it holds no product runtime internals
 	"github.com/smartpcr/agent-plugin/src/harness/internal/release/lifecycle"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
