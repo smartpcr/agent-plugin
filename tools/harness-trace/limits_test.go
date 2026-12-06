@@ -122,7 +122,7 @@ func injectedLedger() []Row {
 }
 
 // The builder reads merged rows, so a row from a non-K1 fragment is a member; a builder
-// fed only K1 rows is one row short.
+// fed only K1 rows is one row short, and the row it lacks is UP-DEBT-found.Q3.1 (TC-38).
 func TestLimitsReadTheMergedLedger(t *testing.T) {
 	platforms := map[string]string{"UP-DEBT-limit.packages.lsp.tool-lsp.2": "any"}
 	rows := injectedLedger()
@@ -141,30 +141,54 @@ func TestLimitsReadTheMergedLedger(t *testing.T) {
 	}
 	only, err := buildLimits(k1, platforms)
 	if err != nil || len(only) != len(set)-1 {
-		t.Errorf("K1-only set has %d rows (%v), want %d", len(only), err, len(set)-1)
+		t.Fatalf("K1-only set has %d rows (%v), want %d", len(only), err, len(set)-1)
+	}
+	have := map[string]bool{}
+	for _, r := range only {
+		have[r.ID] = true
+	}
+	var missing []string
+	for _, r := range set {
+		if !have[r.ID] {
+			missing = append(missing, r.ID)
+		}
+	}
+	if len(missing) != 1 || missing[0] != "UP-DEBT-found.Q3.1" {
+		t.Errorf("K1-only set lacks %v, want exactly [UP-DEBT-found.Q3.1]", missing)
 	}
 }
 
 func TestLimitsRefuseABrokenSet(t *testing.T) {
-	cases := map[string]func([]Row, map[string]string) []Row{
-		"duplicate id": func(r []Row, _ map[string]string) []Row {
+	cases := []struct {
+		name, want string
+		edit       func([]Row, map[string]string) []Row
+	}{
+		{"D-7 row restaged to DH-S-47", "duplicate id", func(r []Row, _ map[string]string) []Row {
 			r[3].Stage = limitsStage
 			return r
-		},
-		"is not a known-limits area": func(r []Row, _ map[string]string) []Row {
+		}},
+		// TC-38: a D-7 list naming one id twice fails instead of reporting one row too many.
+		{"D-7 id listed twice", "duplicate id " + d7Units[0], func(r []Row, _ map[string]string) []Row {
+			d7Units = []string{d7Units[0], d7Units[1], d7Units[0]}
+			return r
+		}},
+		{"unknown area", "is not a known-limits area", func(r []Row, _ map[string]string) []Row {
 			r[0].Spec = "areas/nowhere.md"
 			return r
-		},
-		"is not in the ledger": func(r []Row, _ map[string]string) []Row { return r[:3] },
-		"without a row in register section 6": func(r []Row, platforms map[string]string) []Row {
+		}},
+		{"D-7 row missing", "is not in the ledger", func(r []Row, _ map[string]string) []Row { return r[:3] }},
+		{"platform limit unregistered", "without a row in register section 6", func(r []Row, platforms map[string]string) []Row {
 			delete(platforms, "UP-DEBT-limit.packages.lsp.tool-lsp.2")
 			return r
-		},
+		}},
 	}
-	for want, edit := range cases {
+	saved := d7Units
+	t.Cleanup(func() { d7Units = saved })
+	for _, c := range cases {
+		d7Units = saved
 		platforms := map[string]string{"UP-DEBT-limit.packages.lsp.tool-lsp.2": "any"}
-		if _, err := buildLimits(edit(injectedLedger(), platforms), platforms); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("want an error with %q, got %v", want, err)
+		if _, err := buildLimits(c.edit(injectedLedger(), platforms), platforms); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want an error with %q, got %v", c.name, c.want, err)
 		}
 	}
 }
