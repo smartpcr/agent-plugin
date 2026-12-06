@@ -20,14 +20,17 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 )
 
 // ChecksumFile is the release's checksum asset (tools/harness-gate/publish
 // ReleaseChecksumFile).
 const ChecksumFile = "dsh_checksums.txt"
 
-// SessionDB is the session database at the root of the harness home.
-const SessionDB = "sessions.db"
+// SessionDB is the session database at the root of the harness home (the
+// store's home.DBName).
+const SessionDB = home.DBName
 
 // Version is the release version a tag names: "v1.2.3" is "1.2.3".
 func Version(tag string) string { return strings.TrimPrefix(strings.TrimSpace(tag), "v") }
@@ -267,7 +270,7 @@ func Compare(before, after map[string]string) Change {
 }
 
 // Keeps fails when the home lost a file, or a file other than the session
-// database (sessions.db and its -wal and -shm, which take the seeded session's
+// database (dsh.db and its -wal and -shm, which take the seeded session's
 // new rows from the upgrade run) changed. Added files are the run's own (logs,
 // the host's lock) and are recorded, not refused.
 func (c Change) Keeps() error {

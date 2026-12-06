@@ -202,8 +202,11 @@ func TestKeepsEvents(t *testing.T) {
 // The home listing after uninstall keeps every file; only the session database
 // may change, and added files are recorded, not refused.
 func TestListingKeepsTheHome(t *testing.T) {
+	if SessionDB != "dsh.db" {
+		t.Fatalf("SessionDB = %q, want the store's dsh.db", SessionDB)
+	}
 	home := t.TempDir()
-	for name, body := range map[string]string{"sessions.db": "1", "config/web.yml": "c", "secrets/key": "k"} {
+	for name, body := range map[string]string{SessionDB: "1", "config/web.yml": "c", "secrets/key": "k"} {
 		p := filepath.Join(home, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
@@ -216,15 +219,15 @@ func TestListingKeepsTheHome(t *testing.T) {
 	if err != nil || len(before) != 3 || before["config/web.yml"] != sum([]byte("c")) {
 		t.Fatalf("Listing = %v, %v", before, err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "sessions.db"), []byte("2"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, SessionDB), []byte("2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "sessions.db-wal"), []byte("w"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, SessionDB+"-wal"), []byte("w"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := Listing(home)
 	c := Compare(before, after)
-	if !slices.Equal(c.Changed, []string{"sessions.db"}) || !slices.Equal(c.Added, []string{"sessions.db-wal"}) || len(c.Removed) != 0 || c.Keeps() != nil {
+	if !slices.Equal(c.Changed, []string{SessionDB}) || !slices.Equal(c.Added, []string{SessionDB + "-wal"}) || len(c.Removed) != 0 || c.Keeps() != nil {
 		t.Errorf("session rows only: %+v %v", c, c.Keeps())
 	}
 	delete(after, "secrets/key")
@@ -235,7 +238,7 @@ func TestListingKeepsTheHome(t *testing.T) {
 	if err := Compare(before, before).Unchanged(); err != nil {
 		t.Errorf("equal listings: %v", err)
 	}
-	if err := c.Unchanged(); err == nil || !strings.Contains(err.Error(), "sessions.db") {
+	if err := c.Unchanged(); err == nil || !strings.Contains(err.Error(), SessionDB) {
 		t.Errorf("a changed session database passed Unchanged: %v", err)
 	}
 }

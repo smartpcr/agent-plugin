@@ -1,0 +1,91 @@
+# Stage 9.2 E2E (impl.md DH-S-46, signed release pipeline and operator
+# lifecycle; DH-E-ELECTRONBUILDER-2, guarded batch 46.7). Mirrors
+# tools/harness-gate/test/e2e/signed-release-and-known-limits/azure-pipeline.yml.
+#
+# The proof service of "Signed binary lifecycle keeps the home" is
+# service:clean-vm with service:signing-identity: a fresh Windows VM, signed in
+# as a standard user (no Administrators membership, no elevated token, no dsh on
+# PATH or under %LOCALAPPDATA%\Programs\dsh), registered as a self-hosted runner
+# with the guarded-venue labels below (the suite itself refuses a machine that
+# is not clean or a token that is elevated). The pinned thumbprint is the release-signing
+# environment's DSH_SIGN_THUMBPRINT variable (the certificate release.yml signs
+# dsh.exe with); no secret of that environment is read. The two tags are
+# releases release.yml has published. With these inputs the godog scenario
+# "Signed binary lifecycle keeps the home" admits the real token and machine,
+# downloads both releases, installs, upgrades and uninstalls them as this user,
+# checks every staged and installed dsh.exe with the real
+# Get-AuthenticodeSignature against the pinned thumbprint, and requires the
+# seeded harness home and its session database byte-identical before and after.
+# Off the venue the suite deselects that @setup-lab-clean-vm scenario and logs
+# "DH-E-ELECTRONBUILDER-2 skipped"; here the job fails if an input is unset,
+# if go test replays a cached result, if that skip line appears or if the
+# scenario's evidence line is missing.
+name: e2e-signed-release-and-known-limits
+
+on:
+  workflow_dispatch:
+    inputs:
+      upgrade_from_tag:
+        description: Older published dsh release tag (vX.Y.Z) to install first
+        required: true
+      release_tag:
+        description: Newer published dsh release tag (vX.Y.Z) to upgrade to
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-m4-clean-vm-win
+  cancel-in-progress: false
+
+jobs:
+  lifecycle:
+    name: DH-E-ELECTRONBUILDER-2 (clean Windows VM, standard user)
+    runs-on: [self-hosted, forge-lab-hw, windows, dsh-m4-guarded]
+    environment: release-signing
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GOWORK: "off"
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DSH_RELEASE_THUMBPRINT: ${{ vars.DSH_SIGN_THUMBPRINT }}
+      DSH_UPGRADE_FROM_TAG: ${{ inputs.upgrade_from_tag }}
+      DSH_RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: |
+            src/harness/go.sum
+            tools/harness-gate/go.sum
+      - name: Inputs declared
+        run: |
+          $missing = @('DSH_RELEASE_THUMBPRINT', 'DSH_UPGRADE_FROM_TAG', 'DSH_RELEASE_TAG') | Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+          if ($missing) { Write-Output "::error::not set: $($missing -join ', ')"; exit 1 }
+          "DSH_SCENARIO_ELECTRONBUILDER2_SEED=$env:GITHUB_WORKSPACE\src\harness\internal\session\store\sqlite\testdata\export.golden" >> $env:GITHUB_ENV
+      - name: Signed binary lifecycle keeps the home (must run on the venue and pass)
+        run: |
+          New-Item -ItemType Directory -Force artifacts/e2e | Out-Null
+          $log = 'artifacts/e2e/signed-release-lifecycle.txt'
+          "commit $env:GITHUB_SHA; $env:DSH_UPGRADE_FROM_TAG -> $env:DSH_RELEASE_TAG" | Tee-Object $log
+          go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 80m `
+            -run '^TestE2E_signed_release_and_known_limits_signed_release_pipeline_and_operator_lifecycle$' `
+            ./test/e2e/harness-DSH-M4/ 2>&1 | Tee-Object -Append $log
+          $code = $LASTEXITCODE
+          $text = Get-Content -Raw $log
+          if ($code -ne 0) { exit $code }
+          if ($text.Contains('(cached)')) { Write-Output '::error::go test replayed a cached result'; exit 1 }
+          if ($text.Contains('--- SKIP') -or $text.Contains('DH-E-ELECTRONBUILDER-2 skipped')) { Write-Output '::error::a required scenario skipped'; exit 1 }
+          if (-not $text.Contains('evidence: DH-E-ELECTRONBUILDER-2 passed on the guarded venue')) {
+            Write-Output '::error::the venue scenario DH-E-ELECTRONBUILDER-2 did not run and pass'; exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-signed-release-lifecycle
+          path: artifacts/e2e/
+          if-no-files-found: warn
