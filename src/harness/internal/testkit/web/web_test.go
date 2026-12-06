@@ -256,8 +256,12 @@ func TestStubTreeAndHomeGoAfterAFailedRun(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.name == "startup timeout" {
+				// Long enough for the stub dsh to start and start its child
+				// before it reports them; the link still never comes. With 3 s
+				// a Windows host with real-time scanning (a process start took
+				// 0.2-2.5 s) stopped the stub before it wrote the report.
 				old := LinkTimeout
-				LinkTimeout = 3 * time.Second
+				LinkTimeout = 20 * time.Second
 				t.Cleanup(func() { LinkTimeout = old })
 			}
 			report := filepath.Join(t.TempDir(), "report")
