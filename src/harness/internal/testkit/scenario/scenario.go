@@ -376,11 +376,12 @@ func Unmet(needs Needs) string {
 
 // Need returns the run-time input name, which the operator of a run sets to
 // describe the real environment. A missing input fails the scenario naming the
-// variable: a scenario that cannot run never skips (DH-O-15).
+// variable: a scenario that cannot run never skips (DH-O-15). While Main runs,
+// Need(t, ReportEnv, ...) is the detail file beside the report (DetailSuffix).
 func Need(t testing.TB, name, what string) string {
 	t.Helper()
 	tr := track(t)
-	v := strings.TrimSpace(os.Getenv(name))
+	v := strings.TrimSpace(input(name))
 	if v == "" {
 		tr.fail(fmt.Sprintf("%s is not set: %s", name, what))
 		t.Fatalf("%s is not set: %s", name, what)
@@ -502,11 +503,13 @@ func digest(p string) (string, error) {
 }
 
 // DetailSuffix names the detail file beside the report: while Main runs a
-// package's tests, DSH_SCENARIO_REPORT names <report>.detail, so a scenario
-// written before the helper that creates or overwrites "the report" with its own
-// detail output (a timing log, a version log, escalation counts) writes there and
-// never truncates the rows of the scenarios that ran before it (architecture.md
-// I-2 keeps those bodies).
+// package's tests, a scenario that reads DSH_SCENARIO_REPORT through Need gets
+// <report>.detail, so a scenario written before the helper that creates or
+// overwrites "the report" with its own detail output (a timing log, a version
+// log, escalation counts) writes there and never truncates the rows of the
+// scenarios that ran before it (architecture.md I-2 keeps those bodies). The
+// process environment is not rewritten for it: only the starter writes the
+// environment (archtest.EnvWrites, DH-D-HUMAN-7).
 const DetailSuffix = ".detail"
 
 // evidence is the report Main took from DSH_SCENARIO_REPORT before the tests ran;
@@ -514,14 +517,22 @@ const DetailSuffix = ".detail"
 var evidence string
 
 // separate takes the report DSH_SCENARIO_REPORT names as the evidence the rows
-// are appended to and points the variable, as the tests read it, at the detail
-// file beside it. It returns the report.
-func separate() (string, error) {
+// are appended to; from then on Need reads the variable as the detail file beside
+// it (input). It returns the report.
+func separate() string {
 	evidence = os.Getenv(ReportEnv)
-	if evidence == "" {
-		return "", nil
+	return evidence
+}
+
+// input is the value of the run-time input name as a scenario reads it: the
+// detail file beside the report while the report variable still names the report
+// Main took (separate), else the variable's own value.
+func input(name string) string {
+	v := os.Getenv(name)
+	if name == ReportEnv && evidence != "" && strings.TrimSpace(v) == evidence {
+		return evidence + DetailSuffix
 	}
-	return evidence, os.Setenv(ReportEnv, evidence+DetailSuffix)
+	return v
 }
 
 // reportPath is the file rows are appended to: the report Main took, else the

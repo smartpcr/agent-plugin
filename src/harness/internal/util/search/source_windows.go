@@ -194,7 +194,55 @@ var errNoDirInfo = errors.New("directory information class not supported")
 // openAt opens name, one component, relative to the directory parent, as
 // os.Root's Openat does but without following a reparse point: one found is
 // closed and reported as errReparse.
+//
+// A symbolic link to a file is itself a file, so opening it as a directory
+// fails as not-a-directory before its reparse point is seen. That failure is
+// checked for a reparse point on the name, as os.Root's openat checks ENOTDIR
+// for a link, so the name still goes to os.Root, which follows or refuses the
+// link; otherwise a root that is a link to a file would fail where os.Root's
+// answer is wanted.
 func openAt(parent windows.Handle, name string, dir bool) (windows.Handle, error) {
+	access := uint32(windows.SYNCHRONIZE | windows.FILE_GENERIC_READ | windows.FILE_READ_ATTRIBUTES)
+	options := uint32(windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_OPEN_FOR_BACKUP_INTENT | windows.FILE_OPEN_REPARSE_POINT)
+	if dir {
+		access |= windows.FILE_LIST_DIRECTORY
+		options |= windows.FILE_DIRECTORY_FILE
+	}
+	h, err := ntOpenAt(parent, name, access, options)
+	if dir && errors.Is(err, windows.STATUS_NOT_A_DIRECTORY) {
+		probe, perr := ntOpenAt(parent, name, windows.SYNCHRONIZE|windows.FILE_READ_ATTRIBUTES,
+			windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_OPEN_REPARSE_POINT)
+		if perr == nil {
+			reparse, rerr := isReparsePoint(probe)
+			windows.CloseHandle(probe)
+			if rerr == nil && reparse {
+				return 0, errReparse
+			}
+		}
+	}
+	if err != nil {
+		if st, ok := err.(windows.NTStatus); ok {
+			if st == windows.STATUS_REPARSE_POINT_ENCOUNTERED {
+				return 0, errReparse
+			}
+			return 0, st.Errno()
+		}
+		return 0, err
+	}
+	reparse, err := isReparsePoint(h)
+	if err != nil || reparse {
+		windows.CloseHandle(h)
+		if err != nil {
+			return 0, err
+		}
+		return 0, errReparse
+	}
+	return h, nil
+}
+
+// ntOpenAt is NtCreateFile of the one component name relative to parent, never
+// creating it.
+func ntOpenAt(parent windows.Handle, name string, access, options uint32) (windows.Handle, error) {
 	objName, err := windows.NewNTUnicodeString(name)
 	if err != nil {
 		return 0, err
@@ -205,37 +253,22 @@ func openAt(parent windows.Handle, name string, dir bool) (windows.Handle, error
 		ObjectName:    objName,
 		Attributes:    windows.OBJ_CASE_INSENSITIVE,
 	}
-	access := uint32(windows.SYNCHRONIZE | windows.FILE_GENERIC_READ | windows.FILE_READ_ATTRIBUTES)
-	options := uint32(windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_OPEN_FOR_BACKUP_INTENT | windows.FILE_OPEN_REPARSE_POINT)
-	if dir {
-		access |= windows.FILE_LIST_DIRECTORY
-		options |= windows.FILE_DIRECTORY_FILE
-	}
 	var h windows.Handle
 	var iosb windows.IO_STATUS_BLOCK
 	err = windows.NtCreateFile(&h, access, &oa, &iosb, nil, 0,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		windows.FILE_OPEN, options, 0, 0)
-	if err != nil {
-		if st, ok := err.(windows.NTStatus); ok {
-			if st == windows.STATUS_REPARSE_POINT_ENCOUNTERED {
-				return 0, errReparse
-			}
-			return 0, st.Errno()
-		}
-		return 0, err
-	}
+	return h, err
+}
+
+// isReparsePoint reports whether the open file h is a reparse point.
+func isReparsePoint(h windows.Handle) (bool, error) {
 	var tag fileAttributeTagInfo
 	if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo,
 		(*byte)(unsafe.Pointer(&tag)), uint32(unsafe.Sizeof(tag))); err != nil {
-		windows.CloseHandle(h)
-		return 0, err
+		return false, err
 	}
-	if tag.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		windows.CloseHandle(h)
-		return 0, errReparse
-	}
-	return h, nil
+	return tag.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, nil
 }
 
 // ioReparseTagAFUnix is IO_REPARSE_TAG_AF_UNIX.

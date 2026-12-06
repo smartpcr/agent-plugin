@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
@@ -31,10 +32,30 @@ func TestInventoryFollowsComposition(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Use loads host.inventory on its own goroutine, so waiting for the parent
+	// alone leaves it still loading: wait for its own fiber too, or the swaps
+	// below race its activation.
+	var invFiber *cordis.Fiber
 	load(t, root, "inventory", func(c *cordis.Context) error {
-		_, err := c.Use(inventory.Component, cordis.None{})
+		f, err := c.Use(inventory.Component, cordis.None{})
+		invFiber = f
 		return err
 	})
+	if err := invFiber.Wait(); err != nil {
+		t.Fatalf("host.inventory: %v", err)
+	}
+	// Fiber.Wait covers only the notifications raised during the call, so gamma
+	// can be Active, its status change still queued, when load returns. Status
+	// handlers run one at a time in subscription order, and this one subscribes
+	// after host.inventory's: once it sees gamma Active, the inventory has
+	// published that swap, and none is left to land inside the unload below.
+	gammaActive := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(root.Internal().OnStatus(func(f *cordis.Fiber, _, next cordis.FiberState) {
+		if f.Name() == "gamma" && next == cordis.Active {
+			once.Do(func() { close(gammaActive) })
+		}
+	}))
 	var mu sync.Mutex
 	var changes []inventory.Change
 	load(t, root, "listener", func(c *cordis.Context) error {
@@ -51,6 +72,11 @@ func TestInventoryFollowsComposition(t *testing.T) {
 	load(t, root, "alpha", component("alpha"))
 	beta := load(t, root, "beta", component("beta"))
 	load(t, root, "gamma", component("gamma"))
+	select {
+	case <-gammaActive:
+	case <-time.After(30 * time.Second):
+		t.Fatal("gamma's Active was not delivered to the status handlers")
+	}
 
 	list, err := inventory.Key.Get(root)
 	if err != nil {

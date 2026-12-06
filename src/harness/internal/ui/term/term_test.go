@@ -246,8 +246,13 @@ func TestTerminalTab(t *testing.T) {
 	if strings.Contains(aside(guest, atab), "agent-was-here") || strings.Contains(header(guest), "data-mark") {
 		t.Error("a guest sees the agent's terminal")
 	}
-	if err := term.Kind(term.Deps{Terms: func() (*userterm.Service, bool) { return svc, true }}).Close(bg, me.p, "s1", atab); err != nil || len(svc.Agents("s1")) != 1 {
-		t.Errorf("closing the agent terminal's tab closed the agent's terminal: %v", err)
+	// The agent owns its terminal: the page never closes it, so closing its
+	// tab is refused and the terminal runs on.
+	if err := term.Kind(term.Deps{Terms: func() (*userterm.Service, bool) { return svc, true }}).Close(bg, me.p, "s1", atab); err == nil {
+		t.Error("closing the agent terminal's tab was not refused")
+	}
+	if a := svc.Agents("s1"); len(a) != 1 || a[0].ID != ai.ID || a[0].Exited {
+		t.Errorf("closing the agent terminal's tab closed the agent's terminal: %+v", a)
 	}
 	if err := terms.Close(bg, "s1#1", ai.ID); err != nil {
 		t.Fatal(err)

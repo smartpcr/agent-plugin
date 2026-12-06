@@ -19,6 +19,7 @@ import queue
 import subprocess
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as _wait_futures
 from concurrent.futures import TimeoutError as _FutureTimeout
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -31,6 +32,9 @@ STDERR_TAIL_LINES = 64
 NOTIFY_QUEUE = 4096
 OUT_QUEUE = 1024
 MAX_HANDLERS = 8
+# How long close() waits for handler threads to return after their cancellation
+# events are set; a handler that ignores its event is left running past this.
+HANDLER_GRACE = 5.0
 PROTOCOL_ERRORS_KEPT = 256
 
 HostHandler = Callable[[Any, threading.Event], Any]
@@ -78,6 +82,8 @@ class StdioTransport:
         self._pending: dict[int, Future] = {}
         self._lock = threading.Lock()
         self._inflight: dict[Any, threading.Event] = {}
+        self._running: set[Future] = set()  # submitted handler calls not yet finished
+        self._handler_thread = threading.local()  # marks the pool's threads while they run a handler
         self._closed: Optional[TransportClosedError] = None
         self._stderr: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL_LINES)
         self._notes: queue.Queue = queue.Queue()
@@ -284,6 +290,7 @@ class StdioTransport:
             return
 
         def run() -> None:
+            self._handler_thread.active = True
             try:
                 result = handler(params, ev)
             except Exception as e:
@@ -293,14 +300,23 @@ class StdioTransport:
                 if not ev.is_set():  # a late or cancelled answer is not sent
                     self._reply({"jsonrpc": "2.0", "id": rid, "result": result})
             finally:
+                self._handler_thread.active = False
                 with self._lock:
                     self._inflight.pop(rid, None)
 
         try:
-            self._pool.submit(run)
+            fut = self._pool.submit(run)
         except RuntimeError:
             with self._lock:
                 self._inflight.pop(rid, None)
+            return
+        with self._lock:
+            self._running.add(fut)
+        fut.add_done_callback(self._handler_done)
+
+    def _handler_done(self, fut: Future) -> None:
+        with self._lock:
+            self._running.discard(fut)
 
     def _reply(self, frame: dict) -> None:
         try:
@@ -345,7 +361,10 @@ class StdioTransport:
 
     def close(self, grace: float = 25.0) -> Optional[int]:
         """The close ladder, each step bounded: shutdown request, close stdin and
-        wait; terminate and wait; kill and wait. Idempotent; returns the exit code."""
+        wait; terminate and wait; kill and wait. Then every handler's cancellation
+        event is set and close waits up to HANDLER_GRACE for the handler threads
+        (python-sdk.md sec. 6.5: a handler that ignores its event keeps running).
+        Idempotent; returns the exit code."""
         if self.proc.poll() is None and self._closed is None:
             try:
                 self.request("shutdown", {}, timeout=grace)
@@ -371,4 +390,8 @@ class StdioTransport:
         self._fail(None)
         self._threads[2].join(5.0)
         self._pool.shutdown(wait=False, cancel_futures=True)
+        if not getattr(self._handler_thread, "active", False):  # a handler closing the client cannot wait for itself
+            with self._lock:
+                running = list(self._running)
+            _wait_futures(running, timeout=HANDLER_GRACE)
         return self.proc.returncode

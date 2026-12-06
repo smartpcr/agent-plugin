@@ -1,4 +1,4 @@
-package web
+package bench
 
 import (
 	"bufio"
@@ -21,11 +21,10 @@ import (
 // as the agent loop journals it: its start, the prompt, the reply (a tool
 // entry is the model's read_file call and its tool/result, drawn as a tool
 // card) and its end. It fails unless the log holds the workload's counts.
-func Seed(ctx context.Context, st store.Store, id, cwd string) (err error) {
-	r := cordis.New()
-	r.Loggers().ClearExporters()
-	defer r.Dispose()
-	h, err := session.NewService(r, st, session.Config{}).Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: id, Cwd: cwd}})
+// The session service runs on tree, the caller's component tree (testkit.Tree):
+// only boot and config create one (DH-T-BOOT-22).
+func Seed(ctx context.Context, tree *cordis.Context, st store.Store, id, cwd string) (err error) {
+	h, err := session.NewService(tree, st, session.Config{}).Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: id, Cwd: cwd}})
 	if err != nil {
 		return err
 	}
@@ -110,10 +109,10 @@ func Seed(ctx context.Context, st store.Store, id, cwd string) (err error) {
 // Call is the call id of the tool entry n.
 func Call(n int) string { return fmt.Sprintf("call_%03d", n) }
 
-// SeedHome runs Seed on the sqlite store of the dsh home at root, before a host
-// starts on it.
-func SeedHome(ctx context.Context, root, id, cwd string) (err error) {
-	st, err := sqlite.OpenHome(ctx, home.New(root))
+// SeedHome runs Seed on tree against the sqlite store of the dsh home at dir,
+// before a host starts on it.
+func SeedHome(ctx context.Context, tree *cordis.Context, dir, id, cwd string) (err error) {
+	st, err := sqlite.OpenHome(ctx, home.New(dir))
 	if err != nil {
 		return err
 	}
@@ -122,5 +121,5 @@ func SeedHome(ctx context.Context, root, id, cwd string) (err error) {
 			err = cerr
 		}
 	}()
-	return Seed(ctx, st, id, cwd)
+	return Seed(ctx, tree, st, id, cwd)
 }

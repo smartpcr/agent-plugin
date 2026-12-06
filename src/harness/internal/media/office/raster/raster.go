@@ -6,14 +6,15 @@ package raster
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"image/png"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -173,37 +174,57 @@ func (r *Rasterizer) Images(ctx context.Context, pdf, dir string, pages []int, d
 		if err := r.exp.ExportPage(ctx, in, out, p.Page, p.Width, p.Height); err != nil {
 			return nil, err
 		}
-		img, err := check(out, p)
+		img, err := check(ctx, out, p, limits, limits.MaxImageBytes-total)
 		if err != nil {
 			return nil, err
 		}
-		if total += img.Size; total > limits.MaxImageBytes {
-			return nil, herr.Newf(office.ReasonOutputTooLarge, "the page images exceed %d bytes", limits.MaxImageBytes)
-		}
+		total += img.Size
 		imgs = append(imgs, img)
 	}
 	return imgs, nil
 }
 
-// check verifies an exported page is a PNG of the planned size.
-func check(path string, p Planned) (office.Image, error) {
+// check verifies an exported page is a PNG of the planned size, reading at
+// most room bytes of it. The PNG is untrusted output of the engine, so it is
+// read through image admission (attachments.AdmitImage, the one decoder of
+// untrusted images, DH-D-STORAGE-4) under the page limits; the limits leave a
+// page within them as it is, so the size read back is the PNG's own.
+func check(ctx context.Context, path string, p Planned, l Limits, room int64) (office.Image, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return office.Image{}, herr.Wrap(office.ReasonInvalidOutput, err, "reading a page image")
 	}
 	defer f.Close()
-	fi, err := f.Stat()
+	room = max(room, 0)
+	data, err := io.ReadAll(io.LimitReader(f, min(room, math.MaxInt64-1)+1))
 	if err != nil {
 		return office.Image{}, herr.Wrap(office.ReasonInvalidOutput, err, "reading a page image")
 	}
-	cfg, err := png.DecodeConfig(f)
+	if int64(len(data)) > room {
+		return office.Image{}, herr.Newf(office.ReasonOutputTooLarge, "the page images exceed %d bytes", l.MaxImageBytes)
+	}
+	a, err := attachments.AdmitImage(ctx, data, attachments.ImageLimits{
+		MaxBytes:     int64(len(data)),
+		MaxPixels:    l.MaxImagePixels,
+		MaxSide:      l.MaxImageDimension,
+		MaxGIFFrames: 1,
+		BudgetPixels: l.MaxImagePixels,
+		MaxLongEdge:  l.MaxImageDimension,
+		TargetBytes:  len(data),
+	})
 	if err != nil {
-		return office.Image{}, herr.Newf(office.ReasonInvalidOutput, "page %d is not a PNG", p.Page)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return office.Image{}, err
+		}
+		return office.Image{}, herr.Wrap(office.ReasonInvalidOutput, err, fmt.Sprintf("page %d is not a valid PNG", p.Page))
 	}
-	if cfg.Width != p.Width || cfg.Height != p.Height {
-		return office.Image{}, herr.Newf(office.ReasonInvalidOutput, "page %d is %dx%d, not the %dx%d asked for", p.Page, cfg.Width, cfg.Height, p.Width, p.Height)
+	if a.MediaType != "image/png" {
+		return office.Image{}, herr.Newf(office.ReasonInvalidOutput, "page %d is %s, not a PNG", p.Page, a.MediaType)
 	}
-	return office.Image{Page: p.Page, Width: p.Width, Height: p.Height, Path: path, Size: fi.Size()}, nil
+	if a.Width != p.Width || a.Height != p.Height {
+		return office.Image{}, herr.Newf(office.ReasonInvalidOutput, "page %d is %dx%d, not the %dx%d asked for", p.Page, a.Width, a.Height, p.Width, p.Height)
+	}
+	return office.Image{Page: p.Page, Width: p.Width, Height: p.Height, Path: path, Size: int64(len(data))}, nil
 }
 
 func readBounded(path string, max int64) ([]byte, error) {

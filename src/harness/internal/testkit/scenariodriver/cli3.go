@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/sdk/sdk"
 )
 
@@ -130,21 +130,27 @@ func cli3Run(root, workspace string, stderr io.Writer) (lines []string, err erro
 	if workspace != "" {
 		argv = append(argv, "--workspace", workspace)
 	}
-	serve := exec.Command(exe, argv...)
-	serve.Stdout, serve.Stderr = stderr, stderr
-	if err := serve.Start(); err != nil {
+	// The deferred stop below waits for the serve to exit; the start context
+	// ends only after it, so the starter's own stop ladder never races it.
+	life, end := context.WithCancel(context.Background())
+	defer end()
+	serve, err := subprocess.Start(life, subprocess.Spec{
+		Argv:   append([]string{exe}, argv...),
+		Env:    hostEnv(),
+		Stdout: stderr, Stderr: stderr,
+		Launch: driverLaunch("its own serve of a scenario home"),
+	})
+	if err != nil {
 		return nil, err
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- serve.Wait() }()
 	defer func() {
 		if _, kerr := Kill(root, cli3Proc); kerr != nil {
-			_ = serve.Process.Kill()
+			_ = serve.Kill()
 		}
 		select {
-		case <-exited:
+		case <-serve.Exited():
 		case <-time.After(30 * time.Second):
-			_ = serve.Process.Kill()
+			_ = serve.Kill()
 			err = errors.Join(err, errors.New("the cli3 serve did not stop within 30s"))
 		}
 	}()
@@ -153,9 +159,8 @@ func cli3Run(root, workspace string, stderr io.Writer) (lines []string, err erro
 			break
 		}
 		select {
-		case werr := <-exited:
-			exited <- werr
-			return nil, fmt.Errorf("the cli3 serve exited before it came up: %v", werr)
+		case <-serve.Exited():
+			return nil, fmt.Errorf("the cli3 serve exited before it came up: %v", serve.Wait())
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -323,12 +328,9 @@ func cli3PersonMain(args []string, stdout, stderr io.Writer) int {
 }
 
 func cli3Person(root string, stderr io.Writer) ([]string, error) {
-	bin := os.Getenv("DSH_BIN")
-	if bin == "" {
-		var err error
-		if bin, err = exec.LookPath("dsh"); err != nil {
-			return nil, Usagef("cli3-person needs $DSH_BIN or dsh on PATH: %v", err)
-		}
+	bin, err := dshBin("cli3-person")
+	if err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
@@ -350,7 +352,7 @@ func cli3Person(root string, stderr io.Writer) ([]string, error) {
 		}
 	}()
 	proxy := "http://" + ln.Addr().String()
-	var env []string
+	var env subprocess.Env
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch strings.ToUpper(k) {
@@ -369,9 +371,19 @@ func cli3Person(root string, stderr io.Writer) ([]string, error) {
 	var lines []string
 	var packets int64
 	if runtime.GOOS == "linux" {
-		cmd := exec.CommandContext(ctx, "unshare", "-rn", "bash", "-c", cli3PersonNetns, "cli3-person", bin)
-		cmd.Dir, cmd.Env, cmd.Stderr = root, env, stderr
-		out, err := cmd.Output()
+		unshare, err := lookPath("unshare")
+		if err != nil {
+			return nil, fmt.Errorf("the network namespace run failed (unshare -rn is needed to observe connections): %v", err)
+		}
+		res, err := driverRun(ctx, subprocess.Spec{
+			Launch: driverLaunch("the cli3 person's dsh in a network namespace of its own"),
+			Argv:   []string{unshare, "-rn", "bash", "-c", cli3PersonNetns, "cli3-person", bin},
+			Dir:    root, Env: env, Stderr: stderr,
+		})
+		out := res.Stdout.Bytes
+		if err == nil && res.ExitCode != 0 {
+			err = fmt.Errorf("exit status %d", res.ExitCode)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("the network namespace run failed (unshare -rn is needed to observe connections): %v: %s", err, out)
 		}
@@ -390,18 +402,15 @@ func cli3Person(root string, stderr io.Writer) ([]string, error) {
 		lines = append(lines, "call="+got["call"], "list="+got["list"])
 	} else {
 		for _, c := range [][]string{{"call", "tool", "call", "s73_person"}, {"list", "tool", "list"}} {
-			cmd := exec.CommandContext(ctx, bin, c[1:]...)
-			cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = root, env, stderr, stderr
-			err := cmd.Run()
-			var ee *exec.ExitError
-			switch {
-			case err == nil:
-				lines = append(lines, c[0]+"=0")
-			case errors.As(err, &ee):
-				lines = append(lines, c[0]+"="+strconv.Itoa(ee.ExitCode()))
-			default:
+			res, err := driverRun(ctx, subprocess.Spec{
+				Launch: driverLaunch("the cli3 person's dsh call"),
+				Argv:   append([]string{bin}, c[1:]...),
+				Dir:    root, Env: env, Stdout: stderr, Stderr: stderr,
+			})
+			if err != nil {
 				return lines, err
 			}
+			lines = append(lines, c[0]+"="+strconv.Itoa(res.ExitCode))
 		}
 	}
 	return append(lines, "connections="+strconv.FormatInt(accepted.Load()+packets, 10)), nil

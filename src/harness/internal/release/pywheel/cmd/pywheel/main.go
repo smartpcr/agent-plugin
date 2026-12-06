@@ -17,10 +17,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel"
 )
 
+// main fails with a panic, not os.Exit, which only the product's entry points
+// call (DH-T-BOOT-22); the wheel workflow still sees a non-zero exit.
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "pywheel:", err)
-		os.Exit(1)
+		panic("pywheel failed")
 	}
 }
 

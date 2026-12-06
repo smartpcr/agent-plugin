@@ -282,34 +282,20 @@ func (d *drawer) card(it Item, state QuestionState) QuestionItem {
 	return q
 }
 
-// questionSettling is the state a question's card is drawn in while its
-// interaction settled answered or denied but the log lacks its settlement:
-// the question service is still settling it from the registry's answer, so
-// the card offers no form (a question.reply now would take the question from
-// that answer) until the fold has it answered and redraws it.
-const questionSettling QuestionState = "settling"
-
-// unsettled is the state a question the fold has unanswered is drawn in once
-// its interaction settled for why: pending (answerable through question.reply)
-// when it ended at its deadline (cancelled, lateQuestion's rule), else settling.
-func unsettled(why human.Reason) QuestionState {
-	if why == human.Reason(human.OutcomeCancelled) {
-		return QuestionPending
-	}
-	return questionSettling
-}
-
 // settledCard is the card a question item whose interaction settled for why
 // is drawn as: the fold's, answered once the log holds its settlement and
-// until then pending or settling (unsettled); without the fold, a timed-out
-// question pending (lateQuestion). false: drawn as a settled row.
+// until then pending (answerable through question.reply, whether it ended at
+// its deadline or was answered or denied but not yet journaled: a reply that
+// races the registry's settlement is refused as queued and the card redrawn
+// answered); without the fold, a timed-out question pending (lateQuestion).
+// false: drawn as a settled row.
 func (d *drawer) settledCard(it Item, why human.Reason) (QuestionItem, bool) {
 	if it.Kind != human.KindQuestion {
 		return QuestionItem{}, false
 	}
 	if q, ok := d.qs[it.ID]; ok && it.Call != "" {
 		if q.State != QuestionAnswered {
-			q.State = unsettled(why)
+			q.State = QuestionPending
 		}
 		return q, true
 	}
@@ -331,10 +317,10 @@ func (d *drawer) withQuestions(rows []Row, qs []QuestionItem) []Row {
 			case q.State == QuestionAnswered:
 				rows[i] = Row{Item: r.Item, Settled: true, Question: &q}
 			case r.Settled:
-				// Timed out: answerable through question.reply. Answered or
-				// denied through its interaction but not yet journaled:
-				// settling, with no form, until the log has its settlement.
-				q.State = unsettled(r.Why)
+				// Timed out, or answered or denied through its interaction
+				// but not yet journaled: pending, answerable through
+				// question.reply, until the log has its settlement.
+				q.State = QuestionPending
 				rows[i].Question = &q
 			default:
 				rows[i].Question = &q
@@ -393,10 +379,6 @@ func (d *drawer) syncQuestions(qs []QuestionItem, all bool) {
 			(q.State == QuestionPending && (all || !q.Deadline.IsZero() && !now.Before(q.Deadline)))):
 			s = &slot{settled: true}
 			d.drawn[id] = s
-		case drawn && d.shown[id] == questionSettling && q.State != QuestionAnswered:
-			// The registry settled it answered or denied: only the fold's
-			// settlement redraws it, never as pending.
-			continue
 		case drawn && q.State != QuestionOpen && d.shown[id] != q.State:
 			if q.State == QuestionAnswered {
 				s.settled = true

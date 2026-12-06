@@ -156,6 +156,10 @@ func startServer(path string) (*server, error) {
 		Stdin:  inR,
 		Stdout: outW,
 		Grace:  grace,
+		// The child holds its input as a file, so the ladder's close-input rung
+		// has nothing to close; asking it to stop is ending that input, and the
+		// ladder then gives it grace to leave before it terminates the tree.
+		Stop:   subprocess.StopPlan{Ask: func(context.Context) error { return inW.Close() }},
 		Launch: sandbox.Trusted("claudestandin: the listing MCP server the real client starts"),
 	})
 	// The child holds its own ends now; the host keeps only its own.
@@ -214,10 +218,10 @@ func (s *server) list() ([]string, error) {
 }
 
 // close ends the server's input, gives it grace to leave, stops what is left of
-// its tree and reaps it.
+// its tree and reaps it: the stop's ask rung closes the input and waits.
 func (s *server) close() {
-	_ = s.in.Close()
 	_ = s.proc.Stop(context.Background(), nil)
+	_ = s.in.Close() // the ask rung is skipped for a tree already gone
 	_ = s.proc.Wait()
 	_ = s.rd.Close()
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
@@ -78,7 +79,7 @@ func TestBudgetEmbeddedUIBytes(t *testing.T) {
 		cap  string
 		size int64
 	}{{"embedded-ui-bytes", all}, {"first-party-script-bytes", scripts}} {
-		c, ok := FindCap(m.cap)
+		c, ok := bench.FindCap(m.cap)
 		if !ok || c.Over(m.size) {
 			t.Errorf("%s: %d bytes, over the %d-byte cap", m.cap, m.size, c.Max)
 			continue
@@ -115,19 +116,19 @@ func TestBudgetLaunchToURL(t *testing.T) {
 	}
 	bin := dshbin.Path(t)
 	host := dshbin.Program(t, termHost)
-	b, _ := Find("launch-to-url")
+	b, _ := bench.Find("launch-to-url")
 	if _, err := launch(t, host, bin); err != nil {
 		t.Fatalf("warm-up: %v", err)
 	}
-	samples := make([]time.Duration, 0, Samples)
-	for i := range Samples {
+	samples := make([]time.Duration, 0, bench.Samples)
+	for i := range bench.Samples {
 		took, err := launch(t, host, bin)
 		if err != nil {
 			t.Fatalf("run %d: %v", i+1, err)
 		}
 		samples = append(samples, took)
 	}
-	r, err := Judge(b, samples)
+	r, err := bench.Judge(b, samples)
 	if err != nil {
 		t.Fatal(err)
 	}

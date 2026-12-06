@@ -37,7 +37,9 @@ func TestSessionIsBoundToItsPreset(t *testing.T) {
 	must(tooled.Initialize(ctx))
 	must(plain.Initialize(ctx))
 
-	id := must(tooled.NewSession(ctx, t.TempDir()))
+	// A resume names the cwd the session recorded; another is invalid params.
+	cwd := t.TempDir()
+	id := must(tooled.NewSession(ctx, cwd))
 	if got := bound(t, reg, id); got != "tooled" {
 		t.Fatalf("session/new bound %q; want the named preset tooled", got)
 	}
@@ -53,7 +55,7 @@ func TestSessionIsBoundToItsPreset(t *testing.T) {
 	}
 
 	must(0, tooled.CloseSession(ctx, id))
-	must(0, plainSrv.ResumeSession(ctx, id, t.TempDir(), nil))
+	must(0, plainSrv.ResumeSession(ctx, id, cwd, nil))
 	if got := bound(t, reg, id); got != "tooled" {
 		t.Fatalf("session/resume bound %q; want the recorded tooled", got)
 	}

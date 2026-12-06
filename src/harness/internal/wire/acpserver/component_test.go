@@ -10,6 +10,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
@@ -31,7 +33,15 @@ func TestComponentReportsTheLaunchStatus(t *testing.T) {
 		if _, err := launch.DataKey.Provide(c, launch.Data{Status: profile.StatusCandidate}); err != nil {
 			return err
 		}
-		_, err := stdio.Key.Provide(c, owner)
+		// wire.acp injects tools.prompt, where it registers the approval section.
+		ps, err := prompt.New(c, scope.NewTable(c), prompt.Config{})
+		if err != nil {
+			return err
+		}
+		if _, err := prompt.Key.Provide(c, ps); err != nil {
+			return err
+		}
+		_, err = stdio.Key.Provide(c, owner)
 		return err
 	})).Wait())
 	fiber := must(root.Use(acpserver.Component, cordis.None{}))

@@ -337,8 +337,11 @@ func (d Deps) page(ctx context.Context, env ui.Req, svc *wsfiles.Service, root, 
 		fallthrough
 	default:
 		t, err := svc.Text(ctx, root, p, max(v.line, 1), v.col)
-		if err == nil && v.nearest && len(t.Lines) == 0 && t.Total > 0 && t.From > t.Total {
-			t, err = svc.Text(ctx, root, p, t.Total, 0)
+		// An emptied file has no last line, so its page starts at the top. A
+		// file is also empty for a moment while a writer truncates and
+		// rewrites it, and a poll can read it then.
+		if err == nil && v.nearest && len(t.Lines) == 0 && t.From > max(t.Total, 1) {
+			t, err = svc.Text(ctx, root, p, max(t.Total, 1), 0)
 		}
 		switch {
 		case herr.Has(err, fs.CodeNotText):

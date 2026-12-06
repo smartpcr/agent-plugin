@@ -249,16 +249,16 @@ func TestFilesServeOnlyTheSessionsRecords(t *testing.T) {
 // the redrawn section once a turn changes files.
 func TestOpenFilesFollowTheSession(t *testing.T) {
 	a := mount(t)
-	first := a.get("/sessions/s1/files")
-	since := between(first.Body.String(), "/sessions/s1/files?since=", `"`)
+	first := a.get("/sessions/s1/files/section")
+	since := between(first.Body.String(), "/sessions/s1/files/section?since=", `"`)
 	if since == "" {
 		t.Fatalf("section carries no version:\n%s", first.Body)
 	}
-	if got := a.get("/sessions/s1/files?since=" + since).Code; got != http.StatusNoContent {
+	if got := a.get("/sessions/s1/files/section?since=" + since).Code; got != http.StatusNoContent {
 		t.Fatalf("unchanged poll = %d, want 204", got)
 	}
 	a.changed(t, 2)
-	next := a.get("/sessions/s1/files?since=" + since)
+	next := a.get("/sessions/s1/files/section?since=" + since)
 	if next.Code != http.StatusOK || !strings.Contains(next.Body.String(), "<code>a.go</code>") {
 		t.Fatalf("poll after a change = %d, want the redrawn section:\n%s", next.Code, next.Body)
 	}
@@ -387,7 +387,7 @@ func TestPresentedFileComparesItsSource(t *testing.T) {
 	ps := a.presented(t, "report.txt", "v1\n")
 	path := filepath.Join(a.root, "report.txt")
 	card := regexp.MustCompile(`<li class="wf-card"[^>]*data-origin="([^"]*)"[^>]*>(.*?)</li>`)
-	since := regexp.MustCompile(`hx-get="(/sessions/s1/files\?since=[^"]+)"`)
+	since := regexp.MustCompile(`hx-get="(/sessions/s1/files/section\?since=[^"]+)"`)
 	cur := fmt.Sprintf("/sessions/s1/files/presented/%d/0/download", ps)
 	look := func(want string, links ...string) string {
 		t.Helper()

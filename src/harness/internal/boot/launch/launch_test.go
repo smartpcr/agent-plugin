@@ -119,6 +119,8 @@ func TestBuildHomePrecedence(t *testing.T) {
 
 // DH-T-BOOT-4: precedence process, project file, home file, system (proxy only),
 // each value reported with its source; the trusted view drops the project file.
+// The home file names a proxy, so the system setting is dropped whole: its
+// NO_PROXY does not pair with the home file's HTTPS_PROXY.
 func TestEnvPrecedence(t *testing.T) {
 	cwd, root := t.TempDir(), t.TempDir()
 	read := files(map[string]string{
@@ -141,20 +143,21 @@ func TestEnvPrecedence(t *testing.T) {
 		"B":           {"project", SourceProject},
 		"C":           {"home", SourceHome},
 		"HTTPS_PROXY": {"http://home:8080", SourceHome},
-		"NO_PROXY":    {"localhost", SourceSystem},
 	} {
 		v, from, ok := env.Lookup(name)
 		if !ok || v != want.value || from != want.from {
 			t.Errorf("%s = %q from %s (%v); want %q from %s", name, v, from, ok, want.value, want.from)
 		}
 	}
-	if _, _, ok := env.Lookup("EDITOR"); ok {
-		t.Error("a non-proxy name came from the system proxy setting")
+	for _, name := range []string{"NO_PROXY", "EDITOR"} {
+		if v, from, ok := env.Lookup(name); ok {
+			t.Errorf("%s = %q from %s; the system setting is dropped whole when the home file names a proxy", name, v, from)
+		}
 	}
 	if v, from, _ := env.Trusted().Lookup("B"); v != "home" || from != SourceHome {
 		t.Errorf("trusted B = %q from %s; want the home file's", v, from)
 	}
-	if !slices.Equal(env.Names(), []string{"A", "B", "C", "HTTPS_PROXY", "NO_PROXY"}) {
+	if !slices.Equal(env.Names(), []string{"A", "B", "C", "HTTPS_PROXY"}) {
 		t.Errorf("names %v", env.Names())
 	}
 }

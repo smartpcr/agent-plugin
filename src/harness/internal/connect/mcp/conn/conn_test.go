@@ -2,6 +2,7 @@ package conn
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,14 @@ import (
 // pipeServe serves srv on in-process pipes and returns the client's Spec and the
 // server's output writer, which a test closes to cut the connection.
 func pipeServe(t *testing.T, srv *Server) (Spec, *io.PipeWriter) {
+	t.Helper()
+	spec, cut, _ := pipeServeWatched(t, srv)
+	return spec, cut
+}
+
+// pipeServeWatched is pipeServe that also returns a channel closed once the
+// server has seen its input end and has closed its output.
+func pipeServeWatched(t *testing.T, srv *Server) (Spec, *io.PipeWriter, <-chan struct{}) {
 	t.Helper()
 	c2sR, c2sW := io.Pipe()
 	s2cR, s2cW := io.Pipe()
@@ -33,7 +43,7 @@ func pipeServe(t *testing.T, srv *Server) (Spec, *io.PipeWriter) {
 		_ = s2cW.Close()
 		<-served
 	})
-	return Spec{Stdio: &Stdio{In: s2cR, Out: c2sW}}, s2cW
+	return Spec{Stdio: &Stdio{In: s2cR, Out: c2sW}}, s2cW, served
 }
 
 func dial(t *testing.T, spec Spec) *Session {
@@ -269,6 +279,83 @@ func TestCloseConfirmsStdio(t *testing.T) {
 	}
 	if r := s.Close(ctx); !r.Confirmed {
 		t.Fatalf("Close = %+v", r)
+	}
+}
+
+// holdLine hands the server's output to the client line by line and holds back
+// the first line containing mark until release is closed, so a test can close a
+// session while the library's reader is between two lines.
+type holdLine struct {
+	br      *bufio.Reader
+	mark    string
+	held    chan struct{}
+	release chan struct{}
+	pending []byte
+}
+
+func (h *holdLine) Read(p []byte) (int, error) {
+	if len(h.pending) == 0 {
+		line, err := h.br.ReadBytes('\n')
+		if len(line) == 0 {
+			return 0, err
+		}
+		if h.mark != "" && bytes.Contains(line, []byte(h.mark)) {
+			h.mark = ""
+			close(h.held)
+			<-h.release
+		}
+		h.pending = line
+	}
+	n := copy(p, h.pending)
+	h.pending = h.pending[n:]
+	return n, nil
+}
+
+// TestCloseConfirmsStdioBetweenLines closes the session while the library's
+// reader is delivering a line. The reader then stops without reading on, and
+// Close must still see the child's stdout end and confirm.
+func TestCloseConfirmsStdioBetweenLines(t *testing.T) {
+	spec, _, served := pipeServeWatched(t, stubServer(nil))
+	h := &holdLine{br: bufio.NewReader(spec.Stdio.In), mark: "held-line",
+		held: make(chan struct{}), release: make(chan struct{})}
+	spec.Stdio.In = h
+	release := sync.OnceFunc(func() { close(h.release) })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s, err := Dial(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var callErr error
+	called := make(chan struct{})
+	go func() {
+		defer close(called)
+		_, callErr = s.CallTool(ctx, "echo", json.RawMessage(`{"text":"held-line"}`))
+	}()
+	t.Cleanup(func() { <-called })
+	var r CloseResult
+	closed := make(chan struct{})
+	t.Cleanup(func() { <-closed })
+	t.Cleanup(release)
+	<-h.held // the reader is inside a Read that returns a whole line
+
+	go func() {
+		defer close(closed)
+		r = s.Close(ctx)
+	}()
+	<-served // Close has closed stdin, so the library has marked itself closed
+	release()
+
+	<-closed
+	if !r.Confirmed {
+		t.Fatalf("Close = %+v", r)
+	}
+	// The held answer and the close reach the library together: the call either
+	// takes the answer or fails as cut by the close.
+	<-called
+	if callErr != nil && KindOf(callErr) != ConnectionClosed {
+		t.Fatalf("call cut by Close: %v", callErr)
 	}
 }
 

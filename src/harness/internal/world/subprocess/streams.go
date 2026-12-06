@@ -63,14 +63,15 @@ func stdinOf(m StdinMode) io.Reader {
 	return m
 }
 
-// outputOf is the writer os/exec is given for m; own is the host's stream that
-// Inherit stands for. nil, for os/exec, is the null device.
-func outputOf(m OutputMode, own *os.File) io.Writer {
+// outputOf is the writer os/exec is given for m; own reads the host's stream that
+// Inherit stands for, only for Inherit: wire/stdio.Claim may be reassigning
+// os.Stdout meanwhile. nil, for os/exec, is the null device.
+func outputOf(m OutputMode, own func() *os.File) io.Writer {
 	switch m.(type) {
 	case nil, discardMode:
 		return nil
 	case inheritMode:
-		return own
+		return own()
 	}
 	return m
 }

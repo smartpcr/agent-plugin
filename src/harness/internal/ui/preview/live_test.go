@@ -250,7 +250,8 @@ func TestSwitchingPreviewsFollowsOnlyTheShownFile(t *testing.T) {
 
 // A text page opened past the top is followed from where it starts: its edits
 // redraw that page, and once the file no longer reaches its line the redraw
-// starts at the file's last line rather than drawing an empty page.
+// starts at the file's last line, or at the top of an emptied file, rather
+// than drawing an empty page past the end.
 func TestALaterTextPageRedrawsFromItsStart(t *testing.T) {
 	dir := fixtures(t)
 	d := deps(dir, nil)
@@ -288,6 +289,20 @@ func TestALaterTextPageRedrawsFromItsStart(t *testing.T) {
 	edit(t, "the page from line 4 redrawn", w, notes, "1\n2\n3\nfour edited\n5\n", func(raw string) bool {
 		return strings.Contains(raw, `<ol class="pv-lines" start="4"><li value="4">four edited</li>`)
 	})
+	// An emptied file has no last line. A writer that truncates before it
+	// writes empties the file for a moment too, so a poll can draw this
+	// page between any two edits.
+	if err := os.WriteFile(notes, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	text := `id="pv" data-kind="text" hx-swap-oob="true"`
+	eventually(t, "the redraw of the emptied file", w, func(raw string) bool {
+		i := strings.LastIndex(raw, text)
+		return i >= 0 && strings.Contains(raw[i:], `"></ol>`)
+	})
+	if raw := w.raw(); !strings.Contains(raw[strings.LastIndex(raw, text):], `<ol class="pv-lines" start="1"></ol>`) {
+		t.Fatalf("an emptied file was not drawn from its top:\n%s", raw)
+	}
 	if err := os.WriteFile(notes, []byte("x\nlast of two\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

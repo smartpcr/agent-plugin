@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -61,6 +62,15 @@ func (r *recorder) Failed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.failures) > 0
+}
+
+// recorded is a copy of the failures so far, read under the lock: a failure the
+// tracker's deadline timer records comes from that timer's goroutine, and only
+// the lock orders it before the read.
+func (r *recorder) recorded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.failures)
 }
 
 func (r *recorder) Skipped() bool {
@@ -632,8 +642,8 @@ func TestTrackedTestPastItsDeadline(t *testing.T) {
 			case <-time.After(time.Minute):
 			}
 		})
-		if len(r.failures) != 1 || !strings.Contains(r.failures[0], "past the scenario deadline") {
-			t.Errorf("failures = %q, want the deadline", r.failures)
+		if failures := r.recorded(); len(failures) != 1 || !strings.Contains(failures[0], "past the scenario deadline") {
+			t.Errorf("failures = %q, want the deadline", failures)
 		}
 	})
 	if took := time.Since(start); !exited || took > 30*time.Second {
@@ -730,19 +740,22 @@ func TestVerify(t *testing.T) {
 }
 
 // A scenario written before the helper that creates DSH_SCENARIO_REPORT afresh
-// (search_scenario_test.go's os.Create, durable_replace's os.WriteFile) writes
-// the detail file once Main separated it, so the row of a scenario that ran
-// before it survives and Main's check still finds it.
+// (search_scenario_test.go's os.Create, durable_replace's os.WriteFile, each at
+// the path Need returns) writes the detail file once Main separated it, so the
+// row of a scenario that ran before it survives and Main's check still finds it.
+// The process environment still names the report: only the starter writes it.
 func TestLegacyReportWriterKeepsEarlierRows(t *testing.T) {
 	p := report(t)
 	t.Cleanup(func() { evidence = "" })
-	got, err := separate()
-	if err != nil || got != p {
-		t.Fatalf("separate = %q, %v; want %q", got, err, p)
+	if got := separate(); got != p {
+		t.Fatalf("separate = %q; want %q", got, p)
+	}
+	if got := os.Getenv(ReportEnv); got != p {
+		t.Fatalf("after separate the environment names %q; want the report %q unchanged", got, p)
 	}
 	write(t, Row{Kind: RowKind, ID: "DH-E-A-1", Result: Passed, OS: runtime.GOOS})
 
-	legacy, err := os.Create(os.Getenv(ReportEnv))
+	legacy, err := os.Create(Need(t, ReportEnv, "the file the legacy detail output is written to"))
 	if err != nil {
 		t.Fatal(err)
 	}

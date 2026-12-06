@@ -50,6 +50,8 @@ github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	never dial
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	never dials: builds requests and reads responses that llm/transport sends
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	never dials: builds requests and reads responses that llm/transport sends
 github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	never dials: imports net/http only for http.DetectContentType
+github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	local only: listens on a Unix socket in its private per-instance directory for the `dsh tool` requests of a hosting tool's scripts (DH-D-TOOLS-4) and serves them in process; it never dials
+github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	local only: Send dials the tool endpoint's Unix socket at the address the hosting tool handed the script, never a network address; it builds no HTTP client
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	never dials: inbound http.Handler fragments over the plan, goal and todo state of the session log
@@ -58,11 +60,16 @@ github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	never dials:
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	never dials: inbound http.Handler model.picker fragment
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	never dials: inbound http.Handler nav column fragments and its find and moves routes
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	never dials: inbound http.Handler fragments over host.wsfiles and office.service
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	never dials: inbound http.Handler about, stop and this-browser routes; its status stream source is served by host/stream; net/http otherwise only parses the notify cookie of an inbound request
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	never dials: inbound http.Handler fragment and #header contribution
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings	never dials: inbound http.Handler settings page and the settings interest's cards
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup	never dials: inbound http.Handler setup page, credential and set-up-later routes; the key is stored through secret.Store and readiness is read from the registered llm routes, never tested against a provider
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	never dials: inbound http.Handler side-tab routes and #aside contributions
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	never dials: inbound http.Handler terminal island module and term.new routes
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript	never dials: inbound http.Handler transcript body routes over the session log
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	supplied by egress: a remote image the user clicked to load is fetched through egress.Service.Client under the per-origin web-fetch sharing permit (httpfetch.GatePermits), with the web/guard dial guard, public addresses only and no redirect followed; builds no client of its own
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	never dials: inbound http.Handler fragments

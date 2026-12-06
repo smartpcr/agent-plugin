@@ -47,6 +47,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 )
 
 const (
@@ -330,21 +331,30 @@ func (s *wfrState) keyNowhere() error {
 	return nil
 }
 
+// wfrReadWithin bounds wfrReadRetry: the five seconds its ten half-second
+// tries used to take.
+const wfrReadWithin = 5 * time.Second
+
 // wfrReadRetry reads a regular file, retrying briefly because on Windows a
 // host that is still stopping can hold its sqlite or secret-store files open.
+// It polls the read (procwait) until it succeeds or the file is gone, for at
+// most wfrReadWithin, and then returns the last read's error.
 func wfrReadRetry(p string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), wfrReadWithin)
+	defer cancel()
+	var b []byte
 	var err error
-	for i := 0; i < 10; i++ {
-		var b []byte
-		if b, err = os.ReadFile(p); err == nil {
-			return b, nil
-		}
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil // removed by the host since the walk listed it
-		}
-		time.Sleep(500 * time.Millisecond)
+	_ = procwait.Poll(ctx, func() bool {
+		b, err = os.ReadFile(p)
+		return err == nil || errors.Is(err, fs.ErrNotExist)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil // removed by the host since the walk listed it
 	}
-	return nil, err
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // --- Shell HTML and CSP header stable ----------------------------------------------

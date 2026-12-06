@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
-	harness "github.com/smartpcr/agent-plugin/src/harness"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
@@ -460,7 +459,7 @@ type aboutData struct {
 }
 
 func (s *Service) about(rq *web.Request) web.Response {
-	return web.PageView(aboutView, aboutData{Status: s.status(), Notices: strings.TrimSpace(harness.Notices), CanStop: s.canStop()},
+	return web.PageView(aboutView, aboutData{Status: s.status(), Notices: strings.TrimSpace(notices), CanStop: s.canStop()},
 		ui.Page{Title: rq.Env().T(msg.ProductAbout)})
 }
 

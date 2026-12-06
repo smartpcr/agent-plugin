@@ -116,7 +116,7 @@ func TestSandbox7KeepsEveryTranscriptOfATextBelowTheFloor(t *testing.T) {
 // "harness-gate sandbox7-record" reads: for the draft texts and fixed counts its
 // writer produces, byte for byte, the gate's
 // testdata/policytext/sandbox7_scenario/s17-report.txt.detail (the file
-// scenario.Main moves DSH_SCENARIO_REPORT to), which the gate's
+// scenario.Need returns for DSH_SCENARIO_REPORT), which the gate's
 // TestSandbox7RecordReadsTheScenarioDetailReport parses, and the provenance
 // line it logs is in that directory's go test log. A shard reports only its
 // text, and a missing or unreadable text stops the run before any model call.

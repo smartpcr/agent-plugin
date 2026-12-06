@@ -318,23 +318,3 @@ func TestDeniedRootIsDenied(t *testing.T) {
 		}
 	}
 }
-
-// deny takes the caller's access away: on Unix from parent (no search, so
-// nothing under it resolves), on Windows from root. It is restored at cleanup.
-func deny(t *testing.T, parent, root string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		if out, err := exec.Command("icacls", root, "/deny", "*S-1-1-0:(F)").CombinedOutput(); err != nil {
-			t.Skipf("icacls deny: %v %s", err, out)
-		}
-		t.Cleanup(func() { _ = exec.Command("icacls", root, "/remove:d", "*S-1-1-0").Run() })
-		return
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores permissions")
-	}
-	if err := os.Chmod(parent, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
-}

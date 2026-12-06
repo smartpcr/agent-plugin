@@ -37,11 +37,11 @@ A service is a key a component provides to the tree; another component injects i
 | `host.userterm` | `host.userterm` |
 | `host.web` | `host.web` |
 | `host.wsfiles` | `host.wsfiles` |
-| `human.approval` | `cli.headless`, `human.approval`, `wire.sdk` |
+| `human.approval` | `cli.headless`, `human.approval`, `wire.acp`, `wire.sdk` |
 | `human.authorization` | `human.authorization` |
 | `human.command` | `cli.headless`, `wire.sdk` |
 | `human.feedback` | `human.feedback` |
-| `human.interactions` | `cli.headless`, `human.interactions`, `wire.sdk` |
+| `human.interactions` | `cli.headless`, `human.interactions`, `wire.acp`, `wire.sdk` |
 | `human.question` | `ui.interaction.questions` |
 | `jobs.plan-mode` | `jobs.plan-mode` |
 | `jobs.registry` | `jobs.registry` |
@@ -83,6 +83,7 @@ A service is a key a component provides to the tree; another component injects i
 | `ui.composer` | `ui.composer` |
 | `ui.interaction.answerer` | `ui.interaction` |
 | `ui.keys` | `ui.keys` |
+| `ui.menu.registry` | `ui.menu` |
 | `ui.prefs` | `ui.prefs` |
 | `ui.setup` | `ui.setup` |
 | `ui.shell` | `ui.shell` |
@@ -217,7 +218,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.jobs` |  |  |  | all |
 | `ui.keyhelp` |  |  |  | all |
 | `ui.keys` |  | `ui.keys` |  | all |
-| `ui.menu` |  |  |  | all |
+| `ui.menu` |  | `ui.menu.registry` |  | all |
 | `ui.nav` |  |  |  | all |
 | `ui.prefs` |  | `ui.prefs` |  | all |
 | `ui.preset` |  |  |  | all |
@@ -242,7 +243,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `web.fetch.http` | `httpfetch.Config` |  |  | all |
 | `web.service` | `web.Config` | `web` |  | all |
 | `web.vendor.api` | `deepseekapi.Config` |  |  | all |
-| `wire.acp` |  |  |  | all |
+| `wire.acp` |  | `human.interactions`, `human.approval` |  | all |
 | `wire.sdk` | `sdkserver.Config` | `human.interactions`, `human.approval`, `human.command`, `schedule.activator` |  | all |
 | `wire.stdio` | `stdio.Settings` | `wire.stdio` |  | all |
 | `workflow.agent` | `struct {}` |  |  | all |

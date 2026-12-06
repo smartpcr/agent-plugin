@@ -1,0 +1,3 @@
+# Recordings are raw terminal output: the bytes, CRLF included, are what
+# xterm.js read when gen.mjs wrote the reference, so git must never convert them.
+*.bin binary

@@ -23,7 +23,7 @@ func TestModesMapToTheStreams(t *testing.T) {
 		"inherit": {Inherit, os.Stderr},
 		"writer":  {&b, &b},
 	} {
-		if got := outputOf(c.mode, os.Stderr); got != c.want {
+		if got := outputOf(c.mode, func() *os.File { return os.Stderr }); got != c.want {
 			t.Errorf("%s: outputOf = %v; want %v", name, got, c.want)
 		}
 	}

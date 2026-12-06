@@ -32,6 +32,7 @@ type engine struct {
 	started  chan struct{}
 	canceled atomic.Bool
 	currents atomic.Int32
+	probed   atomic.Int32 // freshness checks that have returned
 	// probe, when set, holds each freshness check until it closes or the
 	// check's context ends; probing is told when one is held.
 	probe, probing chan struct{}
@@ -52,6 +53,7 @@ func (e *engine) Status() office.Status   { e.mu.Lock(); defer e.mu.Unlock(); re
 // Current counts each freshness check the service makes.
 func (e *engine) Current(ctx context.Context) office.Status {
 	e.currents.Add(1)
+	defer e.probed.Add(1)
 	if e.probe != nil {
 		e.probing <- struct{}{}
 		select {

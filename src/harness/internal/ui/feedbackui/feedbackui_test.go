@@ -30,6 +30,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
 )
 
 var bg = context.Background()
@@ -82,8 +83,16 @@ func newRig(t *testing.T) rig {
 	}
 	t.Cleanup(func() { _ = h.Close(bg) })
 	acc := access.NewService(root)
+	// The required assistant-message check: the session's assistant message
+	// is at seq 3; any other seq names none.
+	message := func(_ context.Context, _ session.ID, seq event.Seq) (string, error) {
+		if seq != 3 {
+			return "", remoteimage.ErrNoMessage
+		}
+		return "the answer", nil
+	}
 	d := feedbackui.Deps{Service: func() (*feedback.Service, bool) { return svc, true },
-		Can: feedbackui.AccessCan(func() (access.Service, bool) { return acc, true })}
+		Can: feedbackui.AccessCan(func() (access.Service, bool) { return acc, true }), Message: message}
 	routes := web.New(web.Config{}, web.Options{Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true },
 		Resolver: access.Stores{Sessions: query.New(st)}})
 	if _, err := routes.Handle(testkit.Tree(t), feedbackui.Routes(d)...); err != nil {

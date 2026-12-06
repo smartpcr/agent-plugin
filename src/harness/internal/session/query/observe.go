@@ -279,20 +279,21 @@ func originOf(l Lineage, seq event.Seq) session.ID {
 
 // Follower delivers a session's records in seq order as they are written.
 type Follower struct {
-	events chan store.Record
-	done   chan struct{}
-	cancel context.CancelFunc
-	err    error
+	events  chan store.Record
+	stopped chan struct{} // closed once err is final, before events is
+	done    chan struct{} // closed last, once the follower has released all
+	cancel  context.CancelFunc
+	err     error
 }
 
 // Events is closed when the follower stops; Err then says why.
 func (f *Follower) Events() <-chan store.Record { return f.events }
 
 // Err is nil until the follower stops, then the reason (nil after Close or a
-// cancelled context).
+// cancelled context). A reader that saw Events closed always gets the reason.
 func (f *Follower) Err() error {
 	select {
-	case <-f.done:
+	case <-f.stopped:
 		return f.err
 	default:
 		return nil
@@ -331,10 +332,13 @@ func (s *Service) Follow(ctx context.Context, id session.ID, from event.Seq) (*F
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	f := &Follower{events: make(chan store.Record, 64), done: make(chan struct{}), cancel: cancel}
+	f := &Follower{events: make(chan store.Record, 64), stopped: make(chan struct{}), done: make(chan struct{}), cancel: cancel}
 	go func() {
+		// The reason is published (stopped) before events closes, so a reader
+		// that sees the close never reads Err as nil; done closes last.
 		defer close(f.done)
 		defer close(f.events)
+		defer close(f.stopped)
 		defer func() { _ = r.Close(context.WithoutCancel(ctx)) }()
 		tick := time.NewTicker(s.interval)
 		defer tick.Stop()

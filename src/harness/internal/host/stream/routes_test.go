@@ -491,6 +491,10 @@ func TestWriteTimeoutClosesStuckStream(t *testing.T) {
 	seed(t, st, "s1", records-1)
 	const timeout = 300 * time.Millisecond
 	h := serve(t, st, stream.Config{WriteTimeout: timeout, ReplayLimit: records})
+	// Large events fill the host's send buffer (Linux grows it to megabytes) and
+	// the client's read buffer within a small part of the records, whatever the
+	// kernel's buffer sizes.
+	h.hub.SetRenderer(padRenderer{})
 	tab, _ := h.hub.Tab(h.hub.NewTab(owner).ID(), owner)
 
 	raw, err := net.Dial("tcp", strings.TrimPrefix(h.origin, "http://"))
@@ -498,7 +502,11 @@ func TestWriteTimeoutClosesStuckStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { raw.Close() })
-	_ = raw.(*net.TCPConn).SetReadBuffer(4096)
+	// A small read buffer, but not below the loopback MSS (64 KiB): a receive
+	// window smaller than one segment leaves the host's sender waiting for its
+	// persist timer before each window's worth, so the drain below would crawl at a
+	// few dozen KiB a second (sender-side silly window avoidance on Linux).
+	_ = raw.(*net.TCPConn).SetReadBuffer(128 << 10)
 	io.WriteString(raw, "GET /sessions/s1/live?tab="+tab.ID()+" HTTP/1.1\r\nHost: 127.0.0.1\r\n"+
 		"Accept: text/event-stream\r\nSec-Fetch-Site: same-origin\r\n\r\n")
 
@@ -578,6 +586,26 @@ func TestWriteTimeoutClosesStuckStream(t *testing.T) {
 		t.Fatalf("cursor %d counts events the client never received (it has through %d)", cursor, last)
 	}
 }
+
+// padRenderer draws each journal event as one custom element carrying 2 KiB of
+// padding, and no live tail.
+type padRenderer struct{}
+
+var padding = strings.Repeat("x", 2048)
+
+func (padRenderer) Events(_ ui.Req, evs []stream.Event) ui.SafeHTML {
+	parts := make([]ui.SafeHTML, 0, len(evs))
+	for range evs {
+		el, err := ui.CustomElement("test-pad", []ui.Attr{{Name: "data-pad", Value: padding}}, ui.SafeHTML{})
+		if err != nil {
+			panic(err)
+		}
+		parts = append(parts, el)
+	}
+	return ui.Join(parts...)
+}
+
+func (padRenderer) Live(ui.Req, session.ID, stream.LiveTail) ui.SafeHTML { return ui.SafeHTML{} }
 
 func TestResume(t *testing.T) {
 	for _, c := range []struct {

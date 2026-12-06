@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
@@ -910,15 +911,30 @@ func providedBy(t *testing.T, cat *catalog.Catalog, e loader.EntryOptions, entri
 		t.Fatalf("%s does not load over its providers: %v", e.Name, err)
 	}
 	svc.WaitAll()
+	// The tree delivers service notifications after WaitAll returns, one at a
+	// time in the order they were posted, so a slow machine can still have e's
+	// queued here. A marker provided now is delivered after every one of them:
+	// collect until it arrives.
+	if _, err := providedMarker.Provide(root, struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(30 * time.Second)
 	for {
 		select {
 		case name := <-ch:
+			if name == providedMarker.Name() {
+				return got
+			}
 			got = append(got, name)
-		default:
-			return got
+		case <-deadline:
+			t.Fatalf("the notifications of %s were not delivered within 30s", e.Name)
 		}
 	}
 }
+
+// providedMarker is the service providedBy provides after an entry loads, to
+// know that every notification raised before it has been delivered.
+var providedMarker = cordis.NewServiceKey[struct{}]("test.provided-by-marker")
 
 // loaderTree is a test tree with what boot provides (home, sharing, the preset
 // host, the stop control, client pipes) and a loader over cat.

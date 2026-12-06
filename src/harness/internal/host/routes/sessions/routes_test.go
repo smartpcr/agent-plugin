@@ -498,7 +498,10 @@ func newRigWith(t *testing.T, path string, backends bool, models *llm.Catalogue,
 	reg := agent.NewRegistry(r)
 	rt := llm.New()
 	tr := model.NewTransport(t, turns...)
-	model.Register(t, rt, route, tr)
+	// The scripted model takes the effort levels the model picker offers, so a
+	// model change carrying one passes session.model's effort check.
+	model.RegisterRoute(t, rt, llm.Route{ID: route, Adapter: model.NewAdapter(tr),
+		Models: []llm.Model{{Name: model.ModelName, Efforts: []string{"low", "medium", "high"}}}})
 	scopes := scope.NewTable(r)
 	var drvCtx *cordis.Context
 	must(0, must(r.Apply("driver", func(c *cordis.Context) error { drvCtx = c; return nil })).Wait())
@@ -519,6 +522,7 @@ func newRigWith(t *testing.T, path string, backends bool, models *llm.Catalogue,
 		func() error { _, err := agent.Agents.Provide(r, reg); return err },
 		func() error { _, err := kv.DBKey.Provide(r, kv.DB(st)); return err },
 		func() error { _, err := title.Key.Provide(r, titles); return err },
+		func() error { _, err := llm.RuntimeKey.Provide(r, rt); return err },
 	} {
 		if err := provide(); err != nil {
 			t.Fatal(err)

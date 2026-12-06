@@ -155,7 +155,10 @@ func TestGoWithoutPanicAndTheRealStop(t *testing.T) {
 const noAppEnv = "DSH_DIAG_TEST_NO_APP"
 
 // A context with a fatal path but no app fails closed: the panic is reported, then
-// the process exits with output.Fatal rather than carrying on.
+// the goroutine panics again with the recovered error, so the runtime ends the
+// process rather than carrying on. There is no app to give the fatal stop, and
+// os.Exit stays in cmd/dsh (DH-T-BOOT-22), so the status is the runtime's panic
+// status 2 (app-cli.md §6.2.4), not output.Fatal (see Go).
 func TestGoWithoutAnAppExitsFatal(t *testing.T) {
 	if dir := os.Getenv(noAppEnv); dir != "" {
 		ctx := goRoot(t, New(Config{Reports: dir, Stderr: os.Stderr}), nil)
@@ -167,9 +170,15 @@ func TestGoWithoutAnAppExitsFatal(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestGoWithoutAnAppExitsFatal$")
 	cmd.Env = append(os.Environ(), noAppEnv+"="+dir)
 	out, err := cmd.CombinedOutput()
+	// The Go runtime's exit status after an unrecovered panic (app-cli.md §6.2.4).
+	const runtimePanic = 2
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != output.Fatal {
-		t.Fatalf("the process ended with %v, want exit %d:\n%s", err, output.Fatal, out)
+	if !errors.As(err, &exit) || exit.ExitCode() != runtimePanic {
+		t.Fatalf("the process ended with %v, want the runtime's panic exit %d:\n%s", err, runtimePanic, out)
+	}
+	// The recovered error is what panics again: nothing is swallowed.
+	if want := "panic: panic: boom without an app"; !strings.Contains(string(out), want) {
+		t.Errorf("crash output lacks the re-panicked error %q:\n%s", want, out)
 	}
 	names, err := Reports(dir)
 	if err != nil || len(names) != 1 {

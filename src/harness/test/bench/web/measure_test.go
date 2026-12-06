@@ -15,6 +15,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
@@ -33,7 +35,7 @@ func seeded(t *testing.T) *query.Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close(ctx) })
-	if err := Seed(ctx, st, string(benchSession), t.TempDir()); err != nil {
+	if err := bench.Seed(ctx, testkit.Tree(t), st, string(benchSession), t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	return query.New(st)
@@ -59,14 +61,14 @@ func fresh(q *query.Service) *transcript.Service {
 // catch races in the measured code) the steps and every content check still
 // run, but the median is only logged: the race detector slows the code several
 // times, so the ceiling is enforced by the uninstrumented budget gate alone.
-func measure(t *testing.T, q *query.Service, name string, step func(*transcript.Service) error) Report {
+func measure(t *testing.T, q *query.Service, name string, step func(*transcript.Service) error) bench.Report {
 	t.Helper()
-	b, ok := Find(name)
+	b, ok := bench.Find(name)
 	if !ok {
 		t.Fatalf("no compiled budget %q", name)
 	}
-	samples := make([]time.Duration, 0, Samples)
-	for range Samples {
+	samples := make([]time.Duration, 0, bench.Samples)
+	for range bench.Samples {
 		s := fresh(q)
 		start := time.Now()
 		if err := step(s); err != nil {
@@ -74,7 +76,7 @@ func measure(t *testing.T, q *query.Service, name string, step func(*transcript.
 		}
 		samples = append(samples, time.Since(start))
 	}
-	r, err := Judge(b, samples)
+	r, err := bench.Judge(b, samples)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +102,7 @@ func TestBudgetOpenSessionPage(t *testing.T) {
 		main = p.Main.String()
 		return err
 	})
-	if !earlier.MatchString(main) || !strings.Contains(main, `data-call="`+Call(Turns)+`"`) {
+	if !earlier.MatchString(main) || !strings.Contains(main, `data-call="`+bench.Call(bench.Turns)+`"`) {
 		t.Fatalf("the page of the 240-turn session lacks its newest tool card or its load-earlier control:\n%.400s", main)
 	}
 }
@@ -126,7 +128,7 @@ func TestBudgetLoadEarlierPage(t *testing.T) {
 		got = h.String()
 		return err
 	})
-	if !strings.Contains(got, `data-call="`) || strings.Contains(got, `data-call="`+Call(Turns)+`"`) {
+	if !strings.Contains(got, `data-call="`) || strings.Contains(got, `data-call="`+bench.Call(bench.Turns)+`"`) {
 		t.Fatalf("the earlier window draws no tool card or repeats the opening page:\n%.400s", got)
 	}
 }
@@ -177,7 +179,7 @@ func TestBudgetSlowestEarlierPage(t *testing.T) {
 		if !strings.Contains(got, `data-more="true"`) {
 			break
 		}
-		if next >= before || pages > Turns {
+		if next >= before || pages > bench.Turns {
 			t.Fatalf("load earlier before=%d does not move back (next %d)", before, next)
 		}
 		before = next
@@ -204,9 +206,9 @@ const ResumeDeltas = 100_000
 func TestBudgetResumeBaseline(t *testing.T) {
 	frames := make([]agent.StreamFrame, ResumeDeltas)
 	for i := range frames {
-		frames[i] = agent.StreamFrame{Session: benchSession, Turn: Turns + 1, Kind: agent.FrameChunk, Seq: i, Text: fmt.Sprintf("d%d ", i)}
+		frames[i] = agent.StreamFrame{Session: benchSession, Turn: bench.Turns + 1, Kind: agent.FrameChunk, Seq: i, Text: fmt.Sprintf("d%d ", i)}
 	}
-	tail := stream.LiveTail{Session: benchSession, Turn: Turns + 1, Frames: frames, Baseline: true}
+	tail := stream.LiveTail{Session: benchSession, Turn: bench.Turns + 1, Frames: frames, Baseline: true}
 	var got string
 	tab := 0
 	measure(t, seeded(t), "resume-baseline", func(s *transcript.Service) error {
@@ -217,7 +219,7 @@ func TestBudgetResumeBaseline(t *testing.T) {
 	if last := fmt.Sprintf("d%d ", ResumeDeltas-1); !strings.Contains(got, strings.TrimSpace(last)) || !strings.Contains(got, "d0 ") {
 		t.Fatalf("the baseline lacks the first or the last delta (%d bytes):\n%.300s", len(got), got)
 	}
-	c, ok := FindCap("resume-baseline-bytes")
+	c, ok := bench.FindCap("resume-baseline-bytes")
 	if !ok || c.Over(int64(len(got))) {
 		t.Fatalf("the baseline of %d deltas is %d bytes, over the %d-byte cap", ResumeDeltas, len(got), c.Max)
 	}

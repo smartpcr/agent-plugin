@@ -162,6 +162,10 @@ func TestScopeRequestedOnceThenGroupsInsideIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The record rewrites owners.json in RunDir as the trees below stop, from
+	// its own goroutine; closing it after they stop (cleanups run last-first)
+	// and before RunDir is removed leaves no write racing the removal.
+	t.Cleanup(reg.Close)
 	scope := *h.own.Load()
 	if got := DelegatedScope(); got == "" || got != filepath.Base(scope) {
 		t.Fatalf("DelegatedScope = %q; want the granted unit %s", got, filepath.Base(scope))

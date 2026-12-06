@@ -569,46 +569,5 @@ func (s *Store) Flush(ctx context.Context) error {
 // admission rule an Append applies: it stands in for rows another build wrote
 // (storetest.Seeder). It is for fixtures.
 func (s *Store) Seed(ctx context.Context, h store.Header, recs []store.Record) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if h.ID == "" {
-		return store.Errorf(store.CodeInvalidBatch, "a session needs an id")
-	}
-	if h.CreatedAt.IsZero() {
-		h.CreatedAt = s.now()
-	}
-	var last int64
-	if n := len(recs); n > 0 && recs[n-1].Time > 0 {
-		last = s.eventNanos(recs[n-1].Time)
-	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := absent(ctx, tx, h.ID); err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO sessions (id, created_at, cwd, origin, creator, fork_source,
-			fork_through, inherited_count, delegation_depth, preset, next_seq, last_event_at, last_prompt_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			h.ID, h.CreatedAt.UnixNano(), h.Cwd, h.Origin, h.Creator, h.ForkSource, int64(h.ForkThrough),
-			h.InheritedCount, h.DelegationDepth, h.Preset, len(recs), last, promptNanos(0, recs))
-		if err != nil {
-			return err
-		}
-		uid, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if err := recordLineage(ctx, tx, uid, h.ForkSource); err != nil {
-			return err
-		}
-		size, err := insertRecords(ctx, tx, s.reg, uid, recs)
-		if err != nil {
-			return err
-		}
-		if err := s.indexRecords(ctx, tx, uid, recs); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE sessions SET bytes = ? WHERE uid = ?`, size, uid)
-		return err
-	})
+	return s.SeedAll(ctx, []Seeded{{Header: h, Records: recs}})
 }

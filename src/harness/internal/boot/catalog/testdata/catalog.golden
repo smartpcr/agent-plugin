@@ -114,7 +114,7 @@ ui.interaction.questions    C1    -                         human.question      
 ui.jobs                     C1    -                         -                                                                   -     all
 ui.keyhelp                  C1    -                         -                                                                   -     all
 ui.keys                     C1    -                         ui.keys                                                             -     all
-ui.menu                     C1    -                         -                                                                   -     all
+ui.menu                     C1    -                         ui.menu.registry                                                    -     all
 ui.nav                      C1    -                         -                                                                   -     all
 ui.prefs                    C1    -                         ui.prefs                                                            -     all
 ui.preset                   C1    -                         -                                                                   -     all
@@ -139,7 +139,7 @@ util.watch                  A23   watch.Options             watch               
 web.fetch.http              A15   httpfetch.Config          -                                                                   -     all
 web.service                 A15   web.Config                web                                                                 -     all
 web.vendor.api              A15   deepseekapi.Config        -                                                                   -     all
-wire.acp                    A20   -                         -                                                                   -     all
+wire.acp                    A20   -                         human.interactions,human.approval                                   -     all
 wire.sdk                    A20   sdkserver.Config          human.interactions,human.approval,human.command,schedule.activator  -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                                          -     all
 workflow.agent              A11   struct {}                 -                                                                   -     all
