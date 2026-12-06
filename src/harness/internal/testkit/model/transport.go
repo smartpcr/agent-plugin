@@ -55,6 +55,10 @@ type Turn struct {
 	// Hang holds the stream open after Events until the request is cancelled,
 	// the shape of a provider that stops sending.
 	Hang bool
+	// Optional is a turn the end-of-test check does not require: the response
+	// to a request the design lets race a teardown, which may be made or not.
+	// It is served in order like any other turn; the test asserts on Requests.
+	Optional bool
 }
 
 // Text is an event appending s to the reply.
@@ -114,8 +118,8 @@ type Request struct {
 
 // Transport serves scripted turns in order. A request with no turn left fails the
 // test and gets a 599 response; a turn still scripted when the test ends fails it
-// too, so a script always matches the calls made. Hanging bodies still open when
-// the test ends are closed, so no read outlives the test.
+// too unless it is Optional, so a script always matches the calls made. Hanging
+// bodies still open when the test ends are closed, so no read outlives the test.
 //
 // A test waits on the transport through signals, never by polling (M1-D-GATE-24):
 // WaitRequests blocks until a number of requests has arrived, and PrefixServed is
@@ -145,7 +149,13 @@ func NewTransport(t testing.TB, turns ...Turn) *Transport {
 			_ = b.Close()
 		}
 		tr.bodies = nil
-		if n := len(tr.turns); n != 0 {
+		n := 0
+		for _, turn := range tr.turns {
+			if !turn.Optional {
+				n++
+			}
+		}
+		if n != 0 {
 			t.Errorf("model: %d scripted turn(s) never requested", n)
 		}
 	})
