@@ -45,10 +45,8 @@ import (
 //   - first deployment live (service:website-host): only the real GitHub Pages
 //     site, at DSH_E2E_PAGES_URL or else hugo.toml's baseURL, after a preflight
 //     HEAD. Its recorded commit comes from DSH_E2E_PAGES_COMMIT, else the Pages
-//     row of evidence/DH-S-46.md. It runs in its own subtest: if the default
-//     URL does not answer 200 the scenario is pending and the subtest is
-//     skipped as "not run" (never passed); a provided URL that does not answer
-//     fails it.
+//     row of evidence/DH-S-46.md. It is required and never skipped: a site
+//     that does not answer the preflight with 200 fails the scenario.
 
 const (
 	cgwHugoModule  = "github.com/gohugoio/hugo"
@@ -686,19 +684,12 @@ func (s *cgwState) artifactCommitFromWorkflow() error {
 	return nil
 }
 
-// cgwPagesNotRun records why the live scenario did not run, for the suite log.
-var cgwPagesNotRun string
-
 // pagesDeployment targets the real GitHub Pages site only: DSH_E2E_PAGES_URL,
-// else website/hugo.toml's baseURL. The preflight HEAD decides whether it runs:
-// an absent host leaves the scenario pending and its Go subtest skipped as "not
-// run" (never passed) unless the URL was provided explicitly, in which case the
-// scenario fails.
-func (s *cgwState) pagesDeployment(ctx context.Context) error {
+// else website/hugo.toml's baseURL. A preflight HEAD that does not answer 200
+// fails the scenario: it is required and never skipped.
+func (s *cgwState) pagesDeployment() error {
 	s.client = &http.Client{Timeout: 30 * time.Second}
-	raw := strings.TrimSpace(os.Getenv(cgwPagesURLEnv))
-	provided := raw != ""
-	if provided {
+	if raw := strings.TrimSpace(os.Getenv(cgwPagesURLEnv)); raw != "" {
 		u, err := url.Parse(raw)
 		if err != nil || !u.IsAbs() {
 			return fmt.Errorf("%s=%q is not an absolute URL", cgwPagesURLEnv, raw)
@@ -715,12 +706,7 @@ func (s *cgwState) pagesDeployment(ctx context.Context) error {
 		s.siteURL.Path += "/"
 	}
 	if err := s.preflight(); err != nil {
-		if provided {
-			return fmt.Errorf("website-host %s=%s: %w", cgwPagesURLEnv, raw, err)
-		}
-		cgwPagesNotRun = fmt.Sprintf("First deployment live: not run (website-host): %v; set %s to require a provided site", err, cgwPagesURLEnv)
-		godog.T(ctx).Log(cgwPagesNotRun)
-		return fmt.Errorf("%s: %w", cgwPagesNotRun, godog.ErrPending)
+		return fmt.Errorf("website-host %s: %w (GitHub Pages must serve the site; set %s for another provided site)", s.siteURL, err, cgwPagesURLEnv)
 	}
 	var err error
 	if s.recorded = strings.TrimSpace(os.Getenv(cgwPagesSHAEnv)); s.recorded == "" {
@@ -915,49 +901,9 @@ func TestE2E_signed_release_and_known_limits_catalogues_operator_guide_and_docum
 			Paths:    []string{"signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website.feature"},
 			TestingT: t,
 			Strict:   true,
-			Tags:     "~@website-host",
 		},
 	}
 	if suite.Run() != 0 {
 		t.Fatal("godog scenarios failed")
 	}
-
-	// The live scenario runs on its own: godog counts a scenario it could not run
-	// as passed, so an absent host is reported pending there and as a skipped
-	// (not passed) Go subtest here. Strict is off only so that pending does not
-	// fail; every step that ran must have passed, which the counts check.
-	t.Run("First deployment live (website-host)", func(t *testing.T) {
-		var steps, passed int
-		cgwPagesNotRun = ""
-		live := godog.TestSuite{
-			Name: "signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website_live",
-			ScenarioInitializer: func(sc *godog.ScenarioContext) {
-				InitializeScenario_signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website(sc)
-				sc.Before(func(c context.Context, p *godog.Scenario) (context.Context, error) {
-					steps += len(p.Steps)
-					return c, nil
-				})
-				sc.StepContext().After(func(c context.Context, _ *godog.Step, st godog.StepResultStatus, _ error) (context.Context, error) {
-					if st == godog.StepPassed {
-						passed++
-					}
-					return c, nil
-				})
-			},
-			Options: &godog.Options{
-				Format: "pretty",
-				Paths:  []string{"signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website.feature"},
-				Tags:   "@website-host",
-			},
-		}
-		if live.Run() != 0 {
-			t.Fatal("the live deployment scenario failed")
-		}
-		if cgwPagesNotRun != "" {
-			t.Skip(cgwPagesNotRun)
-		}
-		if steps == 0 || passed != steps {
-			t.Fatalf("the live deployment scenario passed %d of %d steps", passed, steps)
-		}
-	})
 }
