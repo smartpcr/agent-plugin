@@ -1,0 +1,14 @@
+{{ define "main" }}
+{{- if .Content }}
+<article>
+{{ .Content }}
+</article>
+{{- else }}
+<h1>{{ partial "title.html" . }}</h1>
+{{- end }}
+<ul>
+{{- range sort .RegularPagesRecursive "RelPermalink" }}
+<li><a href="{{ .RelPermalink }}">{{ partial "title.html" . }}</a> <small>{{ .File.Path }}</small></li>
+{{- end }}
+</ul>
+{{ end }}

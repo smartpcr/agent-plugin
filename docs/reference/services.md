@@ -1,0 +1,251 @@
+---
+title: Services
+---
+
+# Services
+
+Generated from the build catalogue (builtin.Sets) by `go -C src/harness generate ./tools/catalog`. Do not edit by hand.
+
+## Services
+
+A service is a key a component provides to the tree; another component injects it by name.
+
+| Service | Provided by |
+|---|---|
+| `agent.agents` | `agent.registry` |
+| `agent.presets` | `agent.presets` |
+| `context.fileref` | `context.fileref` |
+| `context.request` | `context.instructions` |
+| `dirbrowse` | `dirbrowse.local` |
+| `egress` | `util.egress` |
+| `fs` | `fs.local`, `fs.ssh` |
+| `fs.changes` | `fs.changes` |
+| `fs.observe` | `fs.observe` |
+| `fs.ops` | `fs.ops` |
+| `fs.ops.precondition` | `fs.observe` |
+| `goal.service` | `jobs.goal` |
+| `host.access` | `host.access` |
+| `host.auth` | `host.auth` |
+| `host.conversation` | `host.conversation` |
+| `host.inventory` | `host.inventory` |
+| `host.launch` | `host.launch` |
+| `host.listen` | `host.listen` |
+| `host.otlplog` | `host.otlplog` |
+| `host.routes.sessions.drafts` | `ui.composer` |
+| `host.routes.settings.view` | `ui.settings` |
+| `host.stream` | `host.stream` |
+| `host.userterm` | `host.userterm` |
+| `host.web` | `host.web` |
+| `host.wsfiles` | `host.wsfiles` |
+| `human.approval` | `cli.headless`, `human.approval`, `wire.acp`, `wire.sdk` |
+| `human.authorization` | `human.authorization` |
+| `human.command` | `cli.headless`, `wire.sdk` |
+| `human.feedback` | `human.feedback` |
+| `human.interactions` | `cli.headless`, `human.interactions`, `wire.acp`, `wire.sdk` |
+| `human.question` | `ui.interaction.questions` |
+| `jobs.plan-mode` | `jobs.plan-mode` |
+| `jobs.registry` | `jobs.registry` |
+| `llm.catalogue` | `llm.catalogue` |
+| `llm.runtime` | `llm.runtime` |
+| `mcp.fleet.health` | `mcp.fleet` |
+| `mcp.fleet.service` | `mcp.fleet` |
+| `office.engine` | `office.libreoffice` |
+| `office.service` | `office.service` |
+| `permission.presets` | `permission.presets` |
+| `plugin` | `plugin.host` |
+| `product.service` | `ui.product` |
+| `sandbox` | `sandbox.local`, `shellexec.ssh` |
+| `sandbox.policy` | `sandbox.policy` |
+| `schedule.activator` | `wire.sdk` |
+| `schedule.service` | `jobs.schedule` |
+| `secret.store` | `human.secrets` |
+| `session.core` | `session.core` |
+| `session.scope` | `session.scope` |
+| `session.store` | `session.store` |
+| `session.title` | `session.title` |
+| `session.views` | `session.views` |
+| `session.workdir` | `session.workdir` |
+| `session.workdir.service` | `session.workdir` |
+| `shellexec` | `shellexec.ssh` |
+| `skill.registry` | `skill.registry` |
+| `storage.attachments` | `storage.attachments` |
+| `storage.db` | `storage.db` |
+| `storage.default-model` | `storage.default-model` |
+| `storage.retention` | `storage.retention` |
+| `storage.spill` | `storage.spill` |
+| `subagent.manager` | `subagent.manager` |
+| `team.board` | `team.board` |
+| `tools` | `tools.registry` |
+| `tools.prompt` | `tools.prompt` |
+| `tools.repeat-guard` | `tools.repeat-guard` |
+| `ui.brand` | `ui.brand` |
+| `ui.complete` | `ui.composer` |
+| `ui.composer` | `ui.composer` |
+| `ui.interaction.answerer` | `ui.interaction` |
+| `ui.keys` | `ui.keys` |
+| `ui.menu.registry` | `ui.menu` |
+| `ui.prefs` | `ui.prefs` |
+| `ui.setup` | `ui.setup` |
+| `ui.shell` | `ui.shell` |
+| `ui.side` | `ui.side` |
+| `ui.theme` | `ui.theme` |
+| `ui.transcript` | `ui.transcript` |
+| `watch` | `util.watch` |
+| `web` | `web.service` |
+| `wire.stdio` | `wire.stdio` |
+| `workflow.engine` | `workflow.engine` |
+| `world.ssh.connection` | `fs.ssh` |
+| `world.terminal` | `terminal.service` |
+
+## Components
+
+Every component a layer may name, the config type it takes, the services it provides and the platforms it is built for.
+
+| Component | Config | Provides | View | Platforms |
+|---|---|---|---|---|
+| `agent.driver` | `driver.Config` |  |  | all |
+| `agent.persona` | `persona.Config` |  |  | all |
+| `agent.preset` | `agentpreset.Declaration` |  |  | all |
+| `agent.presets` | `agentpreset.Config` | `agent.presets` |  | all |
+| `agent.registry` |  | `agent.agents` |  | all |
+| `boot.logging` | `logging.Config` |  |  | all |
+| `boot.plugins.tool` |  |  |  | all |
+| `cli.headless` | `headless.Config` | `human.interactions`, `human.approval`, `human.command` |  | all |
+| `compact.basic` | `builtin.CompactConfig` |  |  | all |
+| `context.clock` | `builtin.ClockConfig` |  |  | all |
+| `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
+| `context.instructions` | `instructions.Config` | `context.request` |  | all |
+| `context.sessionref` | `sessionref.Config` |  |  | all |
+| `dirbrowse.local` | `dirbrowse.Config` | `dirbrowse` |  | all |
+| `fs.changes` | `changes.Config` | `fs.changes` |  | all |
+| `fs.local` | `local.Options` | `fs` |  | all |
+| `fs.observe` | `observe.Config` | `fs.observe`, `fs.ops.precondition` |  | all |
+| `fs.ops` |  | `fs.ops` |  | all |
+| `fs.ssh` | `remotefs.Config` | `fs`, `world.ssh.connection` |  | all |
+| `fs.tools` | `tools.Config` |  |  | all |
+| `host.access` |  | `host.access` |  | all |
+| `host.assets` |  |  |  | all |
+| `host.auth` | `auth.Config` | `host.auth` |  | all |
+| `host.conversation` | `conversation.Config` | `host.conversation` |  | all |
+| `host.inventory` |  | `host.inventory` |  | all |
+| `host.launch` | `launch.Config` | `host.launch` |  | all |
+| `host.listen` | `listen.Config` | `host.listen` |  | all |
+| `host.otlplog` | `struct {}` | `host.otlplog` |  | all |
+| `host.routes.files` |  |  |  | all |
+| `host.routes.jobs` | `jobs.Config` |  |  | all |
+| `host.routes.sessions` | `sessions.Config` |  |  | all |
+| `host.routes.settings` |  |  |  | all |
+| `host.routes.terminals` |  |  |  | all |
+| `host.routes.workspaces` | `workspaces.Config` |  |  | all |
+| `host.sharing` | `sharing.Config` |  |  | all |
+| `host.stream` |  | `host.stream` |  | all |
+| `host.userterm` | `userterm.Config` | `host.userterm` |  | all |
+| `host.web` | `web.Config` | `host.web` |  | all |
+| `host.wsfiles` | `wsfiles.Config` | `host.wsfiles` |  | all |
+| `human.approval` |  | `human.approval` |  | all |
+| `human.authorization` | `authz.Config` | `human.authorization` |  | all |
+| `human.feedback` | `feedback.Config` | `human.feedback` |  | all |
+| `human.interactions` |  | `human.interactions` |  | all |
+| `human.secrets` | `file.Config` | `secret.store` |  | all |
+| `jobs.goal` | `goal.Config` | `goal.service` |  | all |
+| `jobs.goal-rounds` | `rounds.Config` |  |  | all |
+| `jobs.plan-mode` | `plan.Config` | `jobs.plan-mode` |  | all |
+| `jobs.registry` | `local.Config` | `jobs.registry` |  | all |
+| `jobs.schedule` | `schedule.Config` | `schedule.service` |  | all |
+| `llm.catalogue` | `builtin.CatalogueConfig` | `llm.catalogue` |  | all |
+| `llm.claude-code` | `builtin.ClaudeCodeConfig` |  |  | all |
+| `llm.deepseek` | `builtin.DeepSeekConfig` |  |  | all |
+| `llm.gemini` | `builtin.KeyedConfig` |  |  | all |
+| `llm.openai-chat` | `builtin.KeyedConfig` |  |  | all |
+| `llm.openai-responses` | `builtin.KeyedConfig` |  |  | all |
+| `llm.replay` | `replay.Config` |  |  | all |
+| `llm.runtime` |  | `llm.runtime` |  | all |
+| `mcp.fleet` | `mcp.Config` | `mcp.fleet.health`, `mcp.fleet.service` |  | all |
+| `office.libreoffice` | `soffice.Config` | `office.engine` |  | all |
+| `office.service` | `core.Config` | `office.service` |  | all |
+| `office.tools` | `tools.Config` |  |  | all |
+| `permission.presets` | `permission.Config` | `permission.presets` |  | all |
+| `plugin.entry` | `plugin.Entry` |  |  | all |
+| `plugin.host` |  | `plugin` |  | all |
+| `program.mode` | `program.Config` |  |  | all |
+| `sandbox.local` | `local.Config` | `sandbox` |  | all |
+| `sandbox.policy` | `policy.Config` | `sandbox.policy` |  | all |
+| `session.core` |  | `session.core` |  | all |
+| `session.scope` |  | `session.scope` |  | all |
+| `session.store` |  | `session.store` |  | all |
+| `session.title` | `title.ComponentConfig` | `session.title` |  | all |
+| `session.title.llm` |  |  |  | all |
+| `session.tools` | `tools.Config` |  |  | all |
+| `session.views` |  | `session.views` |  | all |
+| `session.workdir` |  | `session.workdir`, `session.workdir.service` |  | all |
+| `shellexec.ssh` | `remoteexec.Config` | `sandbox`, `shellexec` |  | all |
+| `shellexec.tools-persistent` | `tools.PersistentConfig` |  |  | all |
+| `skill.filesystem` | `fsprovider.Config` |  |  | all |
+| `skill.office` |  |  |  | all |
+| `skill.registry` | `skill.Config` | `skill.registry` |  | all |
+| `skill.tool` | `skilltool.Config` |  |  | all |
+| `storage.attachments` | `builtin.AttachConfig` | `storage.attachments` |  | all |
+| `storage.db` |  | `storage.db` |  | all |
+| `storage.default-model` |  | `storage.default-model` |  | all |
+| `storage.retention` | `builtin.RetentionConfig` | `storage.retention` |  | all |
+| `storage.spill` | `builtin.SpillConfig` | `storage.spill` |  | all |
+| `storage.spill.policy` | `builtin.SpillSeatConfig` |  |  | all |
+| `subagent.manager` | `subagent.Config` | `subagent.manager` |  | all |
+| `subagent.tools` | `subagenttools.Limits` |  |  | all |
+| `team.board` | `team.Config` | `team.board` |  | all |
+| `team.tools` | `struct {}` |  |  | all |
+| `terminal.service` | `terminal.Config` | `world.terminal` |  | all |
+| `tool.ask-user` | `struct {}` |  |  | all |
+| `tool.goal` |  |  |  | all |
+| `tool.jobs` | `jobtools.Config` |  |  | all |
+| `tool.present` | `present.Config` |  |  | all |
+| `tool.schedule` |  |  |  | all |
+| `tool.subagent` | `subagenttools.Config` |  |  | all |
+| `tool.todo` | `todo.Config` |  |  | all |
+| `tool.web` | `webtools.Config` |  |  | all |
+| `tools.endpoint` | `endpoint.Config` |  |  | all |
+| `tools.prompt` | `prompt.Config` | `tools.prompt` |  | all |
+| `tools.registry` |  | `tools` |  | all |
+| `tools.repeat-guard` | `repeat.Config` | `tools.repeat-guard` |  | all |
+| `ui.brand` | `brand.Config` | `ui.brand` |  | all |
+| `ui.composer` |  | `ui.composer`, `host.routes.sessions.drafts`, `ui.complete` |  | all |
+| `ui.dirpick` |  |  |  | all |
+| `ui.docks` |  |  |  | all |
+| `ui.files` |  |  |  | all |
+| `ui.interaction` |  | `ui.interaction.answerer` |  | all |
+| `ui.interaction.grants` |  |  |  | all |
+| `ui.interaction.questions` |  | `human.question` |  | all |
+| `ui.jobs` |  |  |  | all |
+| `ui.keyhelp` |  |  |  | all |
+| `ui.keys` |  | `ui.keys` |  | all |
+| `ui.menu` |  | `ui.menu.registry` |  | all |
+| `ui.nav` |  |  |  | all |
+| `ui.prefs` |  | `ui.prefs` |  | all |
+| `ui.preset` |  |  |  | all |
+| `ui.preview` |  |  |  | all |
+| `ui.product` | `product.Config` | `product.service` |  | all |
+| `ui.schedule` |  |  |  | all |
+| `ui.sessionpanel` |  |  |  | all |
+| `ui.settings` |  | `host.routes.settings.view` |  | all |
+| `ui.setup` | `setup.Config` | `ui.setup` |  | all |
+| `ui.shell` |  | `ui.shell` |  | all |
+| `ui.side` |  | `ui.side` |  | all |
+| `ui.subagents` |  |  |  | all |
+| `ui.team` |  |  |  | all |
+| `ui.term` |  |  |  | all |
+| `ui.theme` | `theme.Config` | `ui.theme` |  | all |
+| `ui.toolcard` |  |  |  | all |
+| `ui.trajectory` |  |  |  | all |
+| `ui.transcript` | `transcript.Config` | `ui.transcript` |  | all |
+| `ui.workflow-run` |  |  |  | all |
+| `util.egress` | `egress.Config` | `egress` |  | all |
+| `util.watch` | `watch.Options` | `watch` |  | all |
+| `web.fetch.http` | `httpfetch.Config` |  |  | all |
+| `web.service` | `web.Config` | `web` |  | all |
+| `web.vendor.api` | `deepseekapi.Config` |  |  | all |
+| `wire.acp` |  | `human.interactions`, `human.approval` |  | all |
+| `wire.sdk` | `sdkserver.Config` | `human.interactions`, `human.approval`, `human.command`, `schedule.activator` |  | all |
+| `wire.stdio` | `stdio.Settings` | `wire.stdio` |  | all |
+| `workflow.agent` | `struct {}` |  |  | all |
+| `workflow.engine` | `engine.Config` | `workflow.engine` |  | all |
+| `workflow.tools` | `tools.Config` |  |  | all |

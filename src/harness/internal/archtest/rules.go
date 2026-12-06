@@ -699,7 +699,8 @@ func noneUnder(mods ...string) func([]Package) []string {
 }
 
 // implementationInternal fails every non-test package of the harness module that is
-// neither under internal/ nor a main package under cmd/.
+// neither under internal/ nor a main package under cmd/ or tools/ (a generator
+// such as tools/catalog, DH-D-TOOLCHAIN-7).
 func implementationInternal(pkgs []Package) []string {
 	var bad []string
 	for _, p := range pkgs {
@@ -710,7 +711,7 @@ func implementationInternal(pkgs []Package) []string {
 		if rel == "internal" || strings.HasPrefix(rel, "internal/") {
 			continue
 		}
-		if p.Name == "main" && strings.HasPrefix(rel, "cmd/") {
+		if p.Name == "main" && (strings.HasPrefix(rel, "cmd/") || strings.HasPrefix(rel, "tools/")) {
 			continue
 		}
 		bad = append(bad, fmt.Sprintf("%s is an implementation package outside internal/", p.ImportPath))
