@@ -1,0 +1,23 @@
+# DH-S-46
+
+## Steps
+
+| Step | Commit |
+| --- | --- |
+| 46.4 | `0123abcd` |
+
+## Release wheels
+
+Written by the release job (M4-C-12): each release wheel beside the 39.20 acceptance wheel of its platform.
+
+| Platform | Release wheel | Release SHA-256 | Acceptance wheel | Acceptance SHA-256 |
+| --- | --- | --- | --- | --- |
+| any | `dsh_sdk-1.2.3-py3-none-any.whl` | `503ba5a221c7ef7e57a4dcb90047c4fe7d1e5d07e9b8cb069ef51caea85d67b7` | `dsh_sdk-1.2.3rc1-py3-none-any.whl` | `eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee` |
+| linux/amd64 | `dsh_sdk-1.2.3-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64.whl` | `ad1a1e6b1f1de47f8ed1461ef0e3e3ec9225f74febcb4a73fbb8310d2d8dcf54` | `dsh_sdk-1.2.3rc1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64.whl` | `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` |
+| linux/arm64 | `dsh_sdk-1.2.3-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl` | `68776df9b1f5f5fa045a252eb904795ffcef159190b52c8b05cb3527a8593e80` | `dsh_sdk-1.2.3rc1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl` | `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb` |
+| windows/amd64 | `dsh_sdk-1.2.3-py3-none-win_amd64.whl` | `45851289d77659d5c3c20ccbc87d851297bae992ebbd59a834a424996034b0ae` | `dsh_sdk-1.2.3rc1-py3-none-win_amd64.whl` | `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` |
+| windows/arm64 | `dsh_sdk-1.2.3-py3-none-win_arm64.whl` | `7b7a38ab69592f6d2833cb06a95c7d65dcf32b2d0d0f9699de503d18cec37525` | `dsh_sdk-1.2.3rc1-py3-none-win_arm64.whl` | `dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd` |
+
+## Results
+
+kept

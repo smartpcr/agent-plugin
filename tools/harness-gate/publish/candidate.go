@@ -35,9 +35,15 @@ type Candidate struct {
 	Tag, Version, Commit string
 	Assets               []Asset
 	Signatures           map[string]string // windows/<arch> -> the identity that signed its dsh.exe
+	SignedExe            map[string]string // windows/<arch> -> SHA-256 of its signed dsh.exe
+	WheelPairs           []WheelPair       // each release wheel beside its acceptance wheel
 	Vuln                 VulnResult
 	Manifest             string
 }
+
+// RequiredNotices are the licence notice files every release carries (DH-D-TOOLCHAIN-6):
+// the repository licence and the third-party notices of the dsh binary.
+var RequiredNotices = []string{"LICENSE", "THIRD_PARTY_NOTICES.md"}
 
 func sum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
@@ -56,6 +62,9 @@ func (s Step) Prepare(ctx context.Context, p Plan) (*Candidate, error) {
 	if !p.Vuln.Passed {
 		return nil, fmt.Errorf("the vulnerability check did not pass, so no candidate is built: %s", p.Vuln.Summary)
 	}
+	if err := checkNotices(p.Notices); err != nil {
+		return nil, err
+	}
 	sums, err := readChecksums(filepath.Join(p.Dist, ChecksumFile))
 	if err != nil {
 		return nil, err
@@ -66,8 +75,8 @@ func (s Step) Prepare(ctx context.Context, p Plan) (*Candidate, error) {
 			return nil, err
 		}
 	}
-	c := &Candidate{Tag: Tag(p.Version), Version: p.Version, Commit: p.Commit, Signatures: map[string]string{}, Vuln: p.Vuln}
-	signed := map[string]string{} // windows/<arch> -> SHA-256 of its signed dsh.exe
+	c := &Candidate{Tag: Tag(p.Version), Version: p.Version, Commit: p.Commit, Signatures: map[string]string{}, SignedExe: map[string]string{}, Vuln: p.Vuln}
+	signed := c.SignedExe
 	for _, plat := range PublicTargets {
 		name := archiveName(p.Version, plat)
 		data, err := os.ReadFile(filepath.Join(p.Dist, name))
@@ -114,19 +123,20 @@ func (s Step) Prepare(ctx context.Context, p Plan) (*Candidate, error) {
 		return nil, err
 	}
 	c.Assets = append(c.Assets, wheels...)
+	c.WheelPairs = pairWheels(wheels, p.Acceptance)
 	for _, n := range p.Notices {
 		data, err := os.ReadFile(n)
 		if err != nil {
 			return nil, fmt.Errorf("licence notice: %w", err)
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			return nil, fmt.Errorf("licence notice %s is empty", n)
 		}
 		a, err := put(assets, filepath.Base(n), data, KindNotices, "")
 		if err != nil {
 			return nil, err
 		}
 		c.Assets = append(c.Assets, a)
-	}
-	if len(p.Notices) == 0 {
-		return nil, errors.New("no licence notice: the release carries LICENSE and the third-party notices (DH-D-TOOLCHAIN-6)")
 	}
 	a, err := put(assets, VulnFile, []byte(p.Vuln.Report), KindVuln, "")
 	if err != nil {
@@ -148,6 +158,19 @@ func (s Step) Prepare(ctx context.Context, p Plan) (*Candidate, error) {
 	}
 	c.Assets = append(c.Assets, a)
 	return c, nil
+}
+
+// checkNotices requires exactly the RequiredNotices, by file name.
+func checkNotices(paths []string) error {
+	var names []string
+	for _, p := range paths {
+		names = append(names, filepath.Base(p))
+	}
+	slices.Sort(names)
+	if want := slices.Sorted(slices.Values(RequiredNotices)); !slices.Equal(names, want) {
+		return fmt.Errorf("licence notices %q: the release carries exactly %q (DH-D-TOOLCHAIN-6)", names, want)
+	}
+	return nil
 }
 
 // sign signs the executable at path and verifies the signature.
@@ -215,6 +238,9 @@ func (s Step) wheels(ctx context.Context, version, bins, out string, signed map[
 // WheelPlatform is the platform of a wheel file name from its platform tag: linux/...,
 // windows/..., darwin/... or any; empty when it names none of them.
 func WheelPlatform(name string) string {
+	if !strings.HasSuffix(name, ".whl") {
+		return ""
+	}
 	tags := strings.TrimSuffix(name[strings.LastIndex(name, "-")+1:], ".whl")
 	arch := ""
 	switch {

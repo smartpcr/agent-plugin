@@ -9,7 +9,8 @@
 // unsigned Windows binary, a failed vulnerability check or a wheel input changed after
 // the DH-S-39 closure without a 39.20 rerun, and only then creates the three module
 // tags on the release commit and the GitHub Release. A release that already exists is
-// left alone, so a re-run creates nothing twice (DH-ADR-TOOLCHAIN-13).
+// left alone, so a re-run creates nothing twice (DH-ADR-TOOLCHAIN-13). Once 46.4 is
+// ticked, RetireAcceptanceDraft deletes the acceptance-wheel draft release (M4-C-12).
 package publish
 
 import (
@@ -17,8 +18,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
 // Asset kinds.
@@ -56,6 +62,9 @@ type Client interface {
 	TagCommit(ctx context.Context, tag string) (commit string, exists bool, err error)
 	CreateTag(ctx context.Context, tag, commit string) error
 	CreateRelease(ctx context.Context, r Release) error
+	// DeleteDraftRelease deletes the release tag only while it is a draft; a
+	// published release is refused.
+	DeleteDraftRelease(ctx context.Context, tag string) error
 }
 
 // Release is what CreateRelease publishes.
@@ -77,8 +86,11 @@ type Plan struct {
 	Commit  string   // the release commit, the one the tag vX.Y.Z points at
 	Dist    string   // GoReleaser's dist directory: the archives and checksums.txt
 	Out     string   // the directory Prepare writes the candidate into
-	Notices []string // the licence notice files, published as assets
+	Notices []string // the licence notice files, published as assets (RequiredNotices)
 	Vuln    VulnResult
+	// Acceptance are the 39.20 acceptance wheels of the DH-S-39 record
+	// (AcceptanceWheels); each release wheel is listed beside the one of its platform.
+	Acceptance []WheelRecord
 }
 
 // Tag is the release tag of version.
@@ -131,7 +143,8 @@ func isMacOS(a Asset) bool {
 }
 
 // Publish checks c and publishes it. Every refusal happens before the client is asked
-// to create anything.
+// to create anything, and the bytes on disk are checked again: an asset changed after
+// Prepare, or a Windows binary whose signature no longer verifies, never publishes.
 func (s Step) Publish(ctx context.Context, c *Candidate) error {
 	var errs []error
 	for _, a := range c.Assets {
@@ -140,6 +153,14 @@ func (s Step) Publish(ctx context.Context, c *Candidate) error {
 		}
 		if a.Kind == KindArchive && strings.HasPrefix(a.Platform, "windows/") && c.Signatures[a.Platform] == "" {
 			errs = append(errs, fmt.Errorf("%s: its dsh.exe has no verified signature; an unsigned Windows build never publishes (46.6, M4-C-16)", a.Name))
+		}
+		if err := s.verifyAsset(ctx, c, a); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", a.Name, err))
+		}
+	}
+	for _, p := range c.WheelPairs {
+		if p.Acceptance.SHA256 == "" {
+			errs = append(errs, fmt.Errorf("release wheel %s has no 39.20 acceptance wheel for %s to be listed beside (M4-C-12)", p.Release.Name, p.Platform))
 		}
 	}
 	if !c.Vuln.Passed {
@@ -185,4 +206,100 @@ func (s Step) Publish(ctx context.Context, c *Candidate) error {
 	}
 	s.logf("published %s with %d assets", c.Tag, len(c.Assets))
 	return nil
+}
+
+// verifyAsset rereads a's bytes: their SHA-256 must be the one Prepare recorded, a
+// Windows archive's dsh.exe must be the signed binary and still verify as signed by
+// the identity Prepare recorded, and a Windows wheel must carry that binary.
+func (s Step) verifyAsset(ctx context.Context, c *Candidate, a Asset) error {
+	data, err := os.ReadFile(a.Path)
+	if err != nil {
+		return err
+	}
+	if got := sum(data); got != a.SHA256 {
+		return fmt.Errorf("SHA-256 %s, but the candidate recorded %s; the asset changed after it was prepared", got, a.SHA256)
+	}
+	if !strings.HasPrefix(a.Platform, "windows/") || (a.Kind != KindArchive && a.Kind != KindWheel) {
+		return nil
+	}
+	entry := "dsh.exe"
+	if a.Kind == KindWheel {
+		entry = WheelBinaryDir + "dsh.exe"
+	}
+	exe, err := zipEntry(data, entry)
+	if err != nil {
+		return err
+	}
+	if sum(exe) != c.SignedExe[a.Platform] {
+		return fmt.Errorf("its dsh.exe is not the signed binary of %s; an unsigned Windows build never publishes (M4-C-16)", a.Platform)
+	}
+	if a.Kind == KindWheel {
+		return nil
+	}
+	tmp, err := os.MkdirTemp("", "dshverify")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	path := filepath.Join(tmp, "dsh.exe")
+	if err := os.WriteFile(path, exe, 0o644); err != nil {
+		return err
+	}
+	if s.Signer == nil {
+		return errors.New("no signer to verify dsh.exe")
+	}
+	id, err := s.Signer.Verify(ctx, path)
+	switch {
+	case err != nil:
+		return fmt.Errorf("verifying dsh.exe: %w; an unsigned Windows build never publishes (M4-C-16)", err)
+	case id != c.Signatures[a.Platform]:
+		return fmt.Errorf("dsh.exe is signed by %q, not %q", id, c.Signatures[a.Platform])
+	}
+	return nil
+}
+
+// draftTag is the acceptance-wheel draft's tag (.github/workflows/dsh-acceptance-wheel.yml).
+var draftTag = regexp.MustCompile(`^dsh-acceptance-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
+
+// RetireAcceptanceDraft deletes the draft acceptance release draft once 46.4 is
+// ticked (M4-C-12): the release is published, the DH-S-46 step row 46.4 cites its
+// commit, and the DH-S-46 record lists every release wheel beside the DH-S-39
+// acceptance wheel of its platform (CheckWheelRecords). Until then the draft stays,
+// since step 39.20 reruns from it.
+func (s Step) RetireAcceptanceDraft(ctx context.Context, release, draft string, s39, s46 *closure.Record) error {
+	if !draftTag.MatchString(draft) {
+		return fmt.Errorf("%q is not an acceptance-wheel draft tag (dsh-acceptance-vX.Y.Z[-pre])", draft)
+	}
+	var blockers []string
+	if row := stepRow(s46, "46.4"); !commitCell.MatchString(row) {
+		blockers = append(blockers, fmt.Sprintf("the DH-S-46 step row 46.4 cites no commit (%q): 46.4 is not ticked", row))
+	}
+	blockers = append(blockers, CheckWheelRecords(s39, s46)...)
+	if len(blockers) > 0 {
+		return fmt.Errorf("draft %s kept: %s", draft, strings.Join(blockers, "; "))
+	}
+	exists, err := s.Client.ReleaseExists(ctx, release)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s: %w", release, err)
+	case !exists:
+		return fmt.Errorf("draft %s kept: release %s is not published", draft, release)
+	}
+	if err := s.Client.DeleteDraftRelease(ctx, draft); err != nil {
+		return fmt.Errorf("deleting draft %s: %w", draft, err)
+	}
+	s.logf("deleted the acceptance draft %s", draft)
+	return nil
+}
+
+var commitCell = regexp.MustCompile("^`?[0-9a-f]{7,40}`?$")
+
+// stepRow is the Commit cell of step's row in rec's step table.
+func stepRow(rec *closure.Record, step string) string {
+	for _, r := range rec.Steps.Rows {
+		if r.Get("step") == step {
+			return r.Get("commit")
+		}
+	}
+	return ""
 }

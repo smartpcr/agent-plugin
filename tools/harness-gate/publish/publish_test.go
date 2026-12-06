@@ -52,32 +52,57 @@ func (fakeSigner) Verify(_ context.Context, path string) (string, error) {
 	return testSigner, nil
 }
 
-// recordingClient records every call; tags maps an existing tag to its commit.
+// recordingClient records every call; tags maps an existing tag to its commit, and
+// fail makes the named method return an error.
 type recordingClient struct {
 	exists   bool
 	tags     map[string]string
+	fail     string
 	created  []string // CreateTag calls, "tag commit"
 	releases []Release
+	deleted  []string
 }
 
-func (c *recordingClient) ReleaseExists(context.Context, string) (bool, error) { return c.exists, nil }
+func (c *recordingClient) err(method string) error {
+	if c.fail == method {
+		return errors.New(method + " failed")
+	}
+	return nil
+}
+
+func (c *recordingClient) ReleaseExists(context.Context, string) (bool, error) {
+	return c.exists, c.err("ReleaseExists")
+}
 func (c *recordingClient) TagCommit(_ context.Context, t string) (string, bool, error) {
 	at, ok := c.tags[t]
-	return at, ok, nil
+	return at, ok, c.err("TagCommit")
 }
 func (c *recordingClient) CreateTag(_ context.Context, t, commit string) error {
+	if err := c.err("CreateTag"); err != nil {
+		return err
+	}
 	c.created = append(c.created, t+" "+commit)
 	return nil
 }
 func (c *recordingClient) CreateRelease(_ context.Context, r Release) error {
+	if err := c.err("CreateRelease"); err != nil {
+		return err
+	}
 	c.releases = append(c.releases, r)
+	return nil
+}
+func (c *recordingClient) DeleteDraftRelease(_ context.Context, tag string) error {
+	if err := c.err("DeleteDraftRelease"); err != nil {
+		return err
+	}
+	c.deleted = append(c.deleted, tag)
 	return nil
 }
 
 func (c *recordingClient) assertNoCreate(t *testing.T) {
 	t.Helper()
-	if len(c.created) != 0 || len(c.releases) != 0 {
-		t.Errorf("the client recorded tags %q and %d releases; want no create call", c.created, len(c.releases))
+	if len(c.created) != 0 || len(c.releases) != 0 || len(c.deleted) != 0 {
+		t.Errorf("the client recorded tags %q, %d releases and deletions %q; want no create or delete call", c.created, len(c.releases), c.deleted)
 	}
 }
 
@@ -145,7 +170,21 @@ func dryRun(t *testing.T) Plan {
 		notices = append(notices, p)
 	}
 	return Plan{Version: testVersion, Commit: testCommit, Dist: dist, Out: filepath.Join(root, "out"), Notices: notices,
-		Vuln: VulnResult{Passed: true, Summary: "govulncheck: No vulnerabilities found.", Report: "No vulnerabilities found.\n"}}
+		Vuln:       VulnResult{Passed: true, Summary: "govulncheck: No vulnerabilities found.", Report: "No vulnerabilities found.\n"},
+		Acceptance: acceptanceWheels()}
+}
+
+// acceptanceWheels are fixture 39.20 acceptance wheels, one per wheel platform.
+func acceptanceWheels() []WheelRecord {
+	var out []WheelRecord
+	for i, plat := range wheelPlatforms() {
+		tag := wheelTags[strings.Replace(plat, "/", "_", 1)]
+		if plat == "any" {
+			tag = "any"
+		}
+		out = append(out, WheelRecord{plat, "dsh_sdk-1.2.3rc1-py3-none-" + tag + ".whl", strings.Repeat(fmt.Sprintf("%x", i+10), 64)})
+	}
+	return out
 }
 
 var wheelTags = map[string]string{"linux_amd64": "manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64",

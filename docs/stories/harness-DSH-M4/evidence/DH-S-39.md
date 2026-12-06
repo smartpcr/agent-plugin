@@ -479,6 +479,13 @@ required rows records `not run (entry refused)` and DH-S-39 stays **open**. No r
 | DH-E-PYSDK-3 | 39.20 | Linux (WSL) | none | none | -- | not run (entry refused) |
 | DH-E-PYSDK-3 | 39.20 | Windows | none | none | -- | not run (entry refused) |
 
+## Acceptance wheels
+
+The wheels the 39.20 rows above installed, one per platform (M4-C-12), from the draft acceptance release (`.github/workflows/dsh-acceptance-wheel.yml`). The release job lists each release wheel beside these in DH-S-46 "Release wheels". Empty: 39.20 has not run.
+
+| Platform | Wheel | SHA-256 |
+| --- | --- | --- |
+
 ## Owner defaults (M4-C-10)
 
 | Default | Raised in | Text (impl.md sec. 9.1) | Confirmed | By | Commit |

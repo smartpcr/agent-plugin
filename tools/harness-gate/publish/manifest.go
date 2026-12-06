@@ -50,9 +50,15 @@ func (c *Candidate) render() string {
 	for _, a := range of(KindVuln) {
 		line("  %s sha256:%s", a.Name, a.SHA256)
 	}
-	line("python wheels (D-5):")
+	line("python wheels (D-5; beside the 39.20 acceptance wheel, M4-C-12):")
 	for _, a := range of(KindWheel) {
-		line("  %s %s sha256:%s", a.Platform, a.Name, a.SHA256)
+		acc := "acceptance: none recorded"
+		for _, p := range c.WheelPairs {
+			if p.Platform == a.Platform && p.Acceptance.SHA256 != "" {
+				acc = fmt.Sprintf("acceptance: %s sha256:%s", p.Acceptance.Name, p.Acceptance.SHA256)
+			}
+		}
+		line("  %s %s sha256:%s %s", a.Platform, a.Name, a.SHA256, acc)
 	}
 	line("macOS assets: none (D-4, M4-C-11; 46.5 not run (macos-return-stage))")
 	return b.String()

@@ -296,8 +296,8 @@ func TestDHS39ReopenNeedsFreshWheelRuns(t *testing.T) {
 	if st := s39States(t, rerunWheelRows(moved, "fedcba98", "Linux", "Windows")); !st.Closed || len(st.OpenSteps) != 0 {
 		t.Errorf("39.20 rerun on both lanes at fedcba98: state %+v, want closed", st)
 	}
-	if got := s39WheelCommits(parseS39(t, "DH-S-39.md", src)); len(got) != 1 || got[0] != "0123abcd" {
-		t.Errorf("s39WheelCommits = %q, want [0123abcd]", got)
+	if got := S39WheelCommits(parseS39(t, "DH-S-39.md", src)); len(got) != 1 || got[0] != "0123abcd" {
+		t.Errorf("S39WheelCommits = %q, want [0123abcd]", got)
 	}
 	// No 39.20 run commit to measure from: 39.20 reopens.
 	if got, err := s39Reopened(".", "0123abcd", &Record{}); err != nil || len(got) != 1 || !strings.Contains(got[0], "no run commit") {

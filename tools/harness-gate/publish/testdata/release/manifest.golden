@@ -1,0 +1,24 @@
+# dsh release manifest (impl.md 46.4, DH-D-TOOLCHAIN-6)
+release: v1.2.3
+commit: 0123456789abcdef0123456789abcdef01234567
+module tags (one commit):
+  src/go/v1.2.3 0123456789abcdef0123456789abcdef01234567
+  src/harness/v1.2.3 0123456789abcdef0123456789abcdef01234567
+  src/sdk/v1.2.3 0123456789abcdef0123456789abcdef01234567
+binaries:
+  linux/amd64 dsh_1.2.3_linux_amd64.tar.gz sha256:b829e6a8c94157c30a47b37a4904f598f7e15f436b0d1c2f87ff3c77ea2a63e2
+  linux/arm64 dsh_1.2.3_linux_arm64.tar.gz sha256:f13be8643cb32a1d9dbe8f8838527df5c22cabd102fd85cd09eca3b7e9c9b1cb
+  windows/amd64 dsh_1.2.3_windows_amd64.zip sha256:1d356adc5bfb5696f18f22243d3b1ed922d1a0904ff1ddaf4f028f4609deb689 dsh.exe signed by "CN=Fixture Code Signing, O=smartpcr (thumbprint 00FF)"
+  windows/arm64 dsh_1.2.3_windows_arm64.zip sha256:f9444e75e7497d461f751635a605c455eb9e523d45d978e721aa604be2a58144 dsh.exe signed by "CN=Fixture Code Signing, O=smartpcr (thumbprint 00FF)"
+licence notices:
+  LICENSE sha256:267f7a2e19dfa9df99af774520985a0e521925293ea5b7e767ab06969d06bf91
+  THIRD_PARTY_NOTICES.md sha256:b59ae0805811549bc8055f9f77acd66b4afe0f790a1adbfbd207f80f178873c2
+vulnerability check: pass (govulncheck: No vulnerabilities found.)
+  govulncheck.txt sha256:3016e51e4eac0d421674d2128bbbdefb2924b4646e0c14a1ab034977ad73fae5
+python wheels (D-5; beside the 39.20 acceptance wheel, M4-C-12):
+  any dsh_sdk-1.2.3-py3-none-any.whl sha256:503ba5a221c7ef7e57a4dcb90047c4fe7d1e5d07e9b8cb069ef51caea85d67b7 acceptance: dsh_sdk-1.2.3rc1-py3-none-any.whl sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  linux/amd64 dsh_sdk-1.2.3-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64.whl sha256:ad1a1e6b1f1de47f8ed1461ef0e3e3ec9225f74febcb4a73fbb8310d2d8dcf54 acceptance: dsh_sdk-1.2.3rc1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64.whl sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  linux/arm64 dsh_sdk-1.2.3-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl sha256:68776df9b1f5f5fa045a252eb904795ffcef159190b52c8b05cb3527a8593e80 acceptance: dsh_sdk-1.2.3rc1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  windows/amd64 dsh_sdk-1.2.3-py3-none-win_amd64.whl sha256:45851289d77659d5c3c20ccbc87d851297bae992ebbd59a834a424996034b0ae acceptance: dsh_sdk-1.2.3rc1-py3-none-win_amd64.whl sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  windows/arm64 dsh_sdk-1.2.3-py3-none-win_arm64.whl sha256:7b7a38ab69592f6d2833cb06a95c7d65dcf32b2d0d0f9699de503d18cec37525 acceptance: dsh_sdk-1.2.3rc1-py3-none-win_arm64.whl sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+macOS assets: none (D-4, M4-C-11; 46.5 not run (macos-return-stage))
