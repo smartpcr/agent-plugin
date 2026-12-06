@@ -72,5 +72,5 @@ One row is in the register above: the read-only Pages queries. They found Pages 
 The generator and the site tests remove their temporary home and build directory; no file outside `docs/reference/` is written by the generator.
 
 ### Open items
-- First Pages deployment: after the merge, the operator enables Pages and `docs.yml` runs on `main`. A follow-up then records the URL (`https://smartpcr.github.io/agent-plugin/`), the deployed commit (the site's `commit.txt`, written from `GITHUB_SHA`), the HTTP 200 on the URL, and that the index links the operator guide and the catalogues.
+- First Pages deployment: after the merge, the operator enables Pages and `docs.yml` runs on `main`. A follow-up then records the URL (`https://smartpcr.github.io/agent-plugin/`), the deployed commit (the site's `commit.txt`, written from `GITHUB_SHA`), the HTTP 200 on the URL, that the index links the operator guide, the catalogues and the protocol reference, and that it links no known-limits page yet.
 - Stage 9.2: 46.4 to 46.7, the wheel provenance list (M4-C-12) and DH-E-ELECTRONBUILDER-2.

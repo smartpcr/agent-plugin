@@ -3,7 +3,8 @@ Feature: Catalogues, operator guide and documentation website (Stage 9.1, DH-S-4
   The six reference catalogues are regenerated from the registries of the built
   binary and must equal the committed files; Hugo is pinned in the tools module
   only; the operator guide renders to its golden; and the site that docs.yml
-  deploys answers with the guide, the catalogues and the deployed commit.
+  deploys answers with the guide, the catalogues, the protocol reference and the
+  deployed commit.
 
   The four @venue:gate rows are Phase 14 gate rows: nothing reaches GitHub
   Releases or Pages. The @venue:guarded row is the Phase 15 first Pages
@@ -45,7 +46,7 @@ Feature: Catalogues, operator guide and documentation website (Stage 9.1, DH-S-4
     Given the site artifact docs.yml deploys, served by an in-process host under the baseURL path
     When the artifact's site URL is fetched
     Then it returns 200
-    And the index links the operator guide and the catalogues
+    And the index links the operator guide, the catalogues and the protocol reference
     And every linked page returns 200
     And the artifact holds no commit of its own, only the one docs.yml records from GITHUB_SHA
 
@@ -54,6 +55,7 @@ Feature: Catalogues, operator guide and documentation website (Stage 9.1, DH-S-4
     Given the Pages deployment
     When the site URL is fetched
     Then it returns 200
-    And the index links the operator guide and the catalogues
+    And the index links the operator guide, the catalogues and the protocol reference
     And every linked page returns 200
     And the deployed commit equals the recorded one
+    And the deployment is not blocked by the missing known-limits pages, which the index does not yet link

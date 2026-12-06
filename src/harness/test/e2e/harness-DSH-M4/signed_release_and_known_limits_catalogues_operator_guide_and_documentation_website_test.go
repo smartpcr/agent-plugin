@@ -823,6 +823,8 @@ func (s *cgwState) indexLinks() error {
 		catalogs.ServicesFile, catalogs.CommandsFile, catalogs.PersistedFile} {
 		want = append(want, base+"reference/"+strings.TrimSuffix(f, ".md")+"/")
 	}
+	// The protocol reference, which website/hugo.toml mounts from src/sdk/protocol/REFERENCE.md.
+	want = append(want, base+"reference/protocol/")
 	var missing []string
 	s.linked = nil
 	for _, w := range want {
@@ -847,6 +849,44 @@ func (s *cgwState) linkedPagesOK() error {
 		if status != http.StatusOK || !bytes.Contains(body, []byte("<main>")) {
 			return fmt.Errorf("GET %s returned %d (%d bytes) and no page", u, status, len(body))
 		}
+	}
+	return nil
+}
+
+// cgwKnownLimit names a DH-S-47 known-limits page in a link's path or text,
+// whatever section 47.16 publishes the pages under.
+var (
+	cgwKnownLimit = regexp.MustCompile(`(?i)known[-_ ]?limit`)
+	cgwAnchor     = regexp.MustCompile(`(?is)<a\s[^>]*\bhref="([^"]*)"[^>]*>(.*?)</a>`)
+)
+
+// cgwKnownLimitLinks returns every link of the index whose target or text names
+// a known-limits page.
+func cgwKnownLimitLinks(index []byte) []string {
+	var out []string
+	for _, m := range cgwAnchor.FindAllSubmatch(index, -1) {
+		href, text := html.UnescapeString(string(m[1])), html.UnescapeString(string(m[2]))
+		if p, err := url.PathUnescape(href); err == nil {
+			href = p
+		}
+		if cgwKnownLimit.MatchString(href) || cgwKnownLimit.MatchString(text) {
+			out = append(out, href)
+		}
+	}
+	return out
+}
+
+// noKnownLimitsYet is the DH-S-46 clause "the deployment is not blocked by the
+// missing known-limits pages, which the index does not yet link": the live site
+// answered 200 and linked every required page (the steps before it) while its
+// index links no known-limits page. It belongs to the first deployment only;
+// the DH-S-47 redeployment adds those links by design.
+func (s *cgwState) noKnownLimitsYet() error {
+	if s.status != http.StatusOK || len(s.linked) == 0 {
+		return errors.New("the site did not answer with an index linking the required pages, so the deployment is blocked")
+	}
+	if got := cgwKnownLimitLinks(s.index); len(got) > 0 {
+		return fmt.Errorf("the index at %s already links known-limits pages %q; this is not the first (DH-S-46) deployment", s.siteURL, got)
 	}
 	return nil
 }
@@ -920,9 +960,10 @@ func InitializeScenario_signed_release_and_known_limits_catalogues_operator_guid
 	ctx.Step(`^the Pages deployment$`, s.pagesDeployment)
 	ctx.Step(`^the site URL is fetched$`, s.fetchSite)
 	ctx.Step(`^it returns 200$`, s.returns200)
-	ctx.Step(`^the index links the operator guide and the catalogues$`, s.indexLinks)
+	ctx.Step(`^the index links the operator guide, the catalogues and the protocol reference$`, s.indexLinks)
 	ctx.Step(`^every linked page returns 200$`, s.linkedPagesOK)
 	ctx.Step(`^the deployed commit equals the recorded one$`, s.deployedCommit)
+	ctx.Step(`^the deployment is not blocked by the missing known-limits pages, which the index does not yet link$`, s.noKnownLimitsYet)
 }
 
 func TestE2E_signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website(t *testing.T) {
@@ -950,6 +991,27 @@ func TestE2E_signed_release_and_known_limits_catalogues_operator_guide_and_docum
 	}
 	if suite.Run() != 0 {
 		t.Fatal("godog scenarios failed")
+	}
+}
+
+func TestCgwKnownLimitLinks(t *testing.T) {
+	cases := []struct {
+		name, index string
+		want        []string
+	}{
+		{name: "guide, catalogues and protocol only", index: `<a class="site" href="/x/">dsh</a>
+<a href="/x/operator/guide/">Operator guide</a><a href="/x/reference/protocol/">Protocol</a>
+<a href="/x/reference/tools/">Tools</a><a href="/x/harness/">Harness</a>`},
+		{name: "known-limits path", index: `<a href="/x/known-limits/">Limits</a>`, want: []string{"/x/known-limits/"}},
+		{name: "known limits text", index: `<a href="/x/harness/debt/">Known Limits</a>`, want: []string{"/x/harness/debt/"}},
+		{name: "escaped path", index: `<a href="/x/Known%5FLimits/">x</a>`, want: []string{"/x/Known_Limits/"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := cgwKnownLimitLinks([]byte(c.index)); !slices.Equal(got, c.want) {
+				t.Fatalf("cgwKnownLimitLinks() = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 
