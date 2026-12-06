@@ -708,7 +708,14 @@ func (b *Browser) Close() error {
 		b.mu.Lock()
 		b.closing = true
 		b.mu.Unlock()
-		err := chromedp.Cancel(b.ctx)
+		// With no browser allocated (the context ended before the start
+		// reached one) there is nothing to close, and chromedp.Cancel would
+		// take the allocation's token that b.cancel then waits for forever,
+		// so b.cancel alone ends the context.
+		var err error
+		if c := chromedp.FromContext(b.ctx); c != nil && c.Browser != nil {
+			err = chromedp.Cancel(b.ctx)
+		}
 		b.cancel()
 		b.allocCancel()
 		if err != nil && !errors.Is(err, context.Canceled) {

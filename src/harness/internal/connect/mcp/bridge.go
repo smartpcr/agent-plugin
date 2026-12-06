@@ -153,6 +153,12 @@ type generation struct {
 	cmds    []*cordis.EffectHandle // the server's prompt commands
 	cmdsGen int                    // the generation cmds were listed for
 	loose   atomic.Pointer[string]
+	// warn and cmdsWarn are what publishing gen and listing its prompts
+	// refused (oversized instructions, a prompt the registry cannot carry).
+	// They stand while gen does: a later Sync that finds gen current returns
+	// them again, so Sync and Err report the entry, not which Sync built it.
+	warn     error
+	cmdsWarn error
 }
 
 func (b *Bridge) dispose(g *generation) {
@@ -303,6 +309,10 @@ func (b *Bridge) Err(name string) error {
 // published (DH-ADR-CONNECT-3); a failed, closed or removed entry withdraws it.
 // A replacement is all or nothing: when the new set is refused the previous
 // generation is published again and the failure is returned and kept for Err.
+// What a published generation refused (oversized instructions, a prompt the
+// registry cannot carry) is returned by every Sync while that generation
+// stands, so the result does not depend on which Sync, the caller's or the
+// bridge's own, published it.
 func (b *Bridge) Sync(name string) error {
 	b.regMu.Lock()
 	g, err := b.sync(name)
@@ -342,9 +352,9 @@ func (b *Bridge) sync(name string) (*generation, error) {
 		}
 		return nil, nil
 	case cur != nil && cur.gen == st.Generation && cur.cmdsGen == st.Generation:
-		return nil, nil
+		return nil, errors.Join(cur.warn, cur.cmdsWarn)
 	case cur != nil && cur.gen == st.Generation:
-		return cur, nil
+		return cur, cur.warn
 	}
 	ds, text, warn := b.build(name)
 	g := cur
@@ -375,7 +385,7 @@ func (b *Bridge) sync(name string) (*generation, error) {
 		return nil, errors.Join(warn, err)
 	}
 	old := g.h
-	g.gen, g.ds, g.h = st.Generation, ds, h
+	g.gen, g.ds, g.h, g.warn = st.Generation, ds, h, warn
 	loose := ""
 	if len(ds) == 0 {
 		loose = text
@@ -408,7 +418,7 @@ func (b *Bridge) refresh(name string, g *generation, gen int, reg *command.Regis
 	}
 	cmds, warn := b.registerPrompts(name, reg, ps)
 	disposeAll(g.cmds)
-	g.cmds, g.cmdsGen = cmds, gen
+	g.cmds, g.cmdsGen, g.cmdsWarn = cmds, gen, warn
 	return warn
 }
 
@@ -603,7 +613,7 @@ func (b *Bridge) SetCommands(r *command.Registry) {
 		b.cmdReg = r
 		for _, g := range b.regs {
 			disposeAll(g.cmds)
-			g.cmds, g.cmdsGen = nil, -1
+			g.cmds, g.cmdsGen, g.cmdsWarn = nil, -1, nil
 		}
 		return true
 	})
