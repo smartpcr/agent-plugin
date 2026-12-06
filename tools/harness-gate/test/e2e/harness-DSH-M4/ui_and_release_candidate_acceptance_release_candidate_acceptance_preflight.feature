@@ -21,32 +21,46 @@ Feature: Release candidate acceptance preflight
   # (~@setup-lab-release-candidate) and logs "Candidate checksum matches skipped"
   # naming what is missing, so they stay open rather than pass. The local
   # stand-ins below do not replace them.
+  # On the venue they run rc-preflight with the lane's provided-service inputs
+  # (DSH_BROWSER, DSH_FIREFOX and, on the win lane, DSH_CLEAN_VM_WIN). Every
+  # preflight row must pass, so the matching candidate exits 0 (on win also
+  # installing on the clean VM, whose new directory is removed afterwards) and the
+  # tampered one exits 1 for its checksum alone. With an input unset they are
+  # pending, which the strict suite reports as a failure, never a pass.
   @setup-lab-release-candidate @proof:service:windows-host @proof:service:linux-wsl
   Scenario: Candidate checksum matches
-    Given the downloaded candidate of this host's platform and the release "dsh_checksums.txt"
+    Given this host's lane has the inputs of its provided services
+    And the downloaded candidate of this host's platform and the release "dsh_checksums.txt"
     When rc-preflight compares the candidate's SHA-256 with the release checksums file
     Then the SHA-256 of the downloaded archive matches its line in the release checksums file
     And the release-candidate row of this host's lane passes with that SHA-256
+    And every row rc-preflight prints passes and it exits 0
     And the installed dsh is the one the archive carries and prints the candidate's version
 
   @setup-lab-release-candidate @proof:service:windows-host @proof:service:linux-wsl
   Scenario: A tampered candidate does not match
-    Given the downloaded candidate of this host's platform and the release "dsh_checksums.txt"
+    Given this host's lane has the inputs of its provided services
+    And the downloaded candidate of this host's platform and the release "dsh_checksums.txt"
     And one byte of the downloaded archive is changed
     When rc-preflight compares the candidate's SHA-256 with the release checksums file
     Then the release-candidate row of this host's lane fails naming both SHA-256 digests
+    And every preflight row passes, so only the release-candidate rows fail and rc-preflight exits 1
     And no dsh is installed
 
   # Local stand-ins (in-process proof, not release acceptance): dsh is built from
   # this checkout, packed with a dsh_checksums.txt the suite writes from the same
   # archive, served on loopback and downloaded. They exercise the rc-preflight
   # install and refusal paths of the real harness-gate binary; they prove nothing
-  # about a published release.
+  # about a published release. They withhold the provided-service inputs, so the
+  # chromium, firefox and (win) clean-vm preflights fail by construction, the clean
+  # VM install is not attempted and rc-preflight exits 1 in both; every printed row
+  # is asserted, and the release-candidate row is what tells the two apart.
   Scenario: Local stand-in candidate built from this checkout installs
     Given a local stand-in candidate built from this checkout with its own "dsh_checksums.txt"
     When rc-preflight compares the candidate's SHA-256 with the release checksums file
     Then the SHA-256 of the downloaded archive matches its line in the release checksums file
     And the release-candidate row of this host's lane passes with that SHA-256
+    And every row rc-preflight prints is the expected one, the provided-service rows failing for their withheld inputs, and it exits 1
     And the installed dsh is the one the archive carries and prints the candidate's version
 
   Scenario: Local stand-in candidate with a changed byte is refused
@@ -54,4 +68,5 @@ Feature: Release candidate acceptance preflight
     And one byte of the downloaded archive is changed
     When rc-preflight compares the candidate's SHA-256 with the release checksums file
     Then the release-candidate row of this host's lane fails naming both SHA-256 digests
+    And every row rc-preflight prints is the expected one, the provided-service rows failing for their withheld inputs, and it exits 1
     And no dsh is installed

@@ -43,13 +43,22 @@ import (
 //     Linux) run "harness-gate rc-preflight --lane win|wsl" on the candidate of this
 //     host's platform downloaded with "gh release download" from the published
 //     release DSH_RELEASE_TAG names. They are selected only there; elsewhere they are
-//     deselected and logged as skipped, so they never report passed;
+//     deselected and logged as skipped, so they never report passed. They pass the
+//     lane's provided-service inputs (rcpProvidedInputs) through to rc-preflight and
+//     require every preflight row to pass, so the passing run exits 0 and the tampered
+//     run's exit 1 comes from the checksum alone; when an input is unset they are
+//     pending, which the strict suite reports as a failure, never a pass. On the win
+//     lane the passing run also installs on the clean VM; the directory it made there
+//     is removed afterwards (rcpWorld.cleanVMDir);
 //   - the "Local stand-in ..." scenarios (in-process proof, not release acceptance)
 //     run the same rc-preflight steps on an ephemeral release: the real dsh of
 //     src/harness built with the release ldflags, packed as
 //     dsh_<version>_<goos>_<goarch>.zip|.tar.gz with a dsh_checksums.txt written from
 //     that archive, served from a loopback HTTP server under the GitHub release
-//     download path and downloaded from it.
+//     download path and downloaded from it. They withhold the provided-service inputs,
+//     so the lane's chromium, firefox and clean-vm preflights fail by construction and
+//     rc-preflight exits 1 in both; every row it prints is asserted (rcpWorld.wantRows),
+//     and only the release-candidate row tells the two stand-ins apart.
 
 // rcpReleaseTagEnv names the published release whose candidate the
 // @setup-lab-release-candidate scenarios download.
@@ -125,16 +134,40 @@ func rcpRepoRoot() (string, error) {
 	return filepath.Abs(root)
 }
 
-// rcpEnv is this process's environment without the Go settings a child build must not
-// inherit and without DSH_CLEAN_VM_WIN (this suite never contacts a clean VM), plus extra.
-func rcpEnv(extra ...string) []string {
+// rcpProvidedInputs are the variables naming lane's provided services that the
+// DH-S-48 preflights probe: the pinned Chrome for Testing and Firefox (E5) and, on
+// the win lane, the clean Windows VM's OpenSSH alias (E7).
+func rcpProvidedInputs(lane string) []string {
+	in := []string{acceptance.BrowserEnv, acceptance.FirefoxEnv}
+	if lane == "win" {
+		in = append(in, acceptance.CleanVMWinEnv)
+	}
+	return in
+}
+
+// rcpLabEnv is this process's environment without the Go settings a child build must
+// not inherit, plus extra. The @setup-lab-release-candidate scenarios run rc-preflight
+// in it, so the lane's provided-service inputs reach the preflights.
+func rcpLabEnv(extra ...string) []string {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		switch strings.ToUpper(k) {
-		case "GOFLAGS", "GOWORK", "GOOS", "GOARCH", "CGO_ENABLED", acceptance.CleanVMWinEnv:
+		case "GOFLAGS", "GOWORK", "GOOS", "GOARCH", "CGO_ENABLED":
 			return true
 		}
 		return false
+	})
+	return append(env, extra...)
+}
+
+// rcpEnv is rcpLabEnv without the provided-service inputs of either lane, so the
+// builds, the entry check, the stand-ins and the installed dsh never reach a browser
+// or the clean VM, and the stand-ins' preflight rows do not depend on this host.
+func rcpEnv(extra ...string) []string {
+	withheld := rcpProvidedInputs("win")
+	env := slices.DeleteFunc(rcpLabEnv(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.ContainsFunc(withheld, func(w string) bool { return strings.EqualFold(k, w) })
 	})
 	return append(env, extra...)
 }
@@ -167,8 +200,9 @@ func rcpGate() (string, error) {
 	return rcpGateBin, rcpGateErr
 }
 
-// rcpRunGate runs harness-gate with args and returns its stdout, stderr and exit code.
-func rcpRunGate(args ...string) (string, string, int, error) {
+// rcpRunGate runs harness-gate with args in env and returns its stdout, stderr and
+// exit code.
+func rcpRunGate(env []string, args ...string) (string, string, int, error) {
 	bin, err := rcpGate()
 	if err != nil {
 		return "", "", 0, err
@@ -176,7 +210,7 @@ func rcpRunGate(args ...string) (string, string, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = rcpEnv()
+	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
@@ -203,6 +237,31 @@ func rcpLane() (string, error) {
 		return "wsl", nil
 	}
 	return "", fmt.Errorf("rc-preflight has no lane for %s: DH-S-48 installs the candidate on the Windows host and under WSL", runtime.GOOS)
+}
+
+// rcpIsWSL reports whether this Linux host is WSL, as the linux-wsl preflight decides.
+func rcpIsWSL() bool {
+	if os.Getenv("WSL_DISTRO_NAME") != "" {
+		return true
+	}
+	v, _ := os.ReadFile("/proc/version")
+	return strings.Contains(strings.ToLower(string(v)), "microsoft")
+}
+
+// rcpSSH runs command on the clean VM alias as rc-preflight reaches it.
+func rcpSSH(alias string, command ...string) (int, error) {
+	ssh, err := exec.LookPath("ssh")
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	err = exec.CommandContext(ctx, ssh, append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias}, command...)...).Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode(), nil
+	}
+	return 0, err
 }
 
 // --- the ephemeral release ---
@@ -421,6 +480,12 @@ type rcpWorld struct {
 	rcOut     string
 	rcErr     string
 	rcExit    int
+	// lab is set for the @setup-lab-release-candidate scenarios: rc-preflight runs in
+	// rcpLabEnv with the lane's provided-service inputs.
+	lab bool
+	// cleanVMDir is the clean VM's install directory this scenario made, removed
+	// after it ("" when it made none or the directory was already there).
+	cleanVMDir string
 }
 
 func (w *rcpWorld) tempDir(pattern string) (string, error) {
@@ -546,7 +611,7 @@ func (w *rcpWorld) evidenceSetWithout45() error {
 
 func (w *rcpWorld) runEntry() error {
 	var err error
-	w.entryOut, w.entryErr, w.entryExit, err = rcpRunGate("entry", "--story", rcpStory, "--stage", "DH-S-48", "--scored", "--root", w.scratch)
+	w.entryOut, w.entryErr, w.entryExit, err = rcpRunGate(rcpEnv(), "entry", "--story", rcpStory, "--stage", "DH-S-48", "--scored", "--root", w.scratch)
 	if err != nil {
 		return err
 	}
@@ -611,10 +676,34 @@ func (w *rcpWorld) admittedOnce45Built() error {
 
 // --- Scenarios: Candidate checksum matches / A tampered candidate does not match ---
 
+// laneHasProvidedInputs holds a release-candidate acceptance scenario pending while
+// a provided-service input of this host's lane is unset: its preflight would fail
+// and rc-preflight exit 1, so the scenario could neither pass nor show that the
+// checksum decides the exit. Pending fails the strict suite, so it stays open.
+func (w *rcpWorld) laneHasProvidedInputs() error {
+	lane, err := rcpLane()
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, k := range rcpProvidedInputs(lane) {
+		if strings.TrimSpace(os.Getenv(k)) == "" {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) > 0 {
+		msg := fmt.Sprintf("pending: the %s lane's DH-S-48 preflight inputs %s are not set, so this release-candidate acceptance scenario stays open", lane, strings.Join(missing, ", "))
+		fmt.Printf("    [%s]\n", msg)
+		return fmt.Errorf("%s: %w", msg, godog.ErrPending)
+	}
+	return nil
+}
+
 // downloadedCandidate downloads the published release's candidate with gh. The
 // @setup-lab-release-candidate scenarios are only selected on the venue, so a missing
 // DSH_RELEASE_TAG here fails rather than falls back to a stand-in.
 func (w *rcpWorld) downloadedCandidate(checksumFile string) error {
+	w.lab = true
 	if err := w.prepareDownload(checksumFile); err != nil {
 		return err
 	}
@@ -705,9 +794,138 @@ func (w *rcpWorld) runRCPreflight() error {
 	if w.installed, err = w.tempDir("dsh-rc-install-"); err != nil {
 		return err
 	}
-	w.rcOut, w.rcErr, w.rcExit, err = rcpRunGate("rc-preflight", "--lane", w.lane, "--version", w.version,
+	env := rcpEnv()
+	vmDir, vmNew := "", false
+	if w.lab {
+		env = rcpLabEnv()
+		if w.lane == "win" && w.tampered == "" {
+			// rc-preflight installs into dsh-rc-<version> on the clean VM; only a
+			// directory that is not there yet (cmd's dir exits 1) is this run's to remove.
+			vmDir = "dsh-rc-" + w.version
+			code, err := rcpSSH(os.Getenv(acceptance.CleanVMWinEnv), "cmd", "/c", "dir", "/b", vmDir)
+			vmNew = err == nil && code == 1
+		}
+	}
+	w.rcOut, w.rcErr, w.rcExit, err = rcpRunGate(env, "rc-preflight", "--lane", w.lane, "--version", w.version,
 		"--archive", w.archive, "--checksums", w.checksums, "--dir", w.installed)
+	if vmNew && strings.Contains(w.rcOut, "release-candidate | clean-vm | pass: ") {
+		w.cleanVMDir = vmDir
+	}
 	return err
+}
+
+// removeCleanVMDir removes the clean VM's install directory this scenario made.
+func (w *rcpWorld) removeCleanVMDir() error {
+	if w.cleanVMDir == "" {
+		return nil
+	}
+	alias := os.Getenv(acceptance.CleanVMWinEnv)
+	code, err := rcpSSH(alias, "cmd", "/c", "rmdir", "/s", "/q", w.cleanVMDir)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("exit %d", code)
+	}
+	if err != nil {
+		return fmt.Errorf("cleanup: removing %s:%s, which this scenario installed, failed (retained): %v", alias, w.cleanVMDir, err)
+	}
+	return nil
+}
+
+// rcpRowWant is one line rc-preflight must print: text exactly, or text as a prefix
+// when the rest is checked by another step or is the probe's own detail. why says
+// why a failing row is expected.
+type rcpRowWant struct {
+	text   string
+	prefix bool
+	why    string
+}
+
+// wantRows is every line rc-preflight must print for this scenario, in order: the
+// lane's preflight rows, the macOS rows, then the release-candidate rows.
+//
+// In the lab every preflight row passes (laneHasProvidedInputs). The stand-ins run
+// in rcpEnv, so chromium, firefox and (win) clean-vm fail for their unset inputs,
+// the clean VM install is not attempted, and rc-preflight exits 1 whatever the
+// candidate; the release-candidate row of the lane is what tells them apart.
+func (w *rcpWorld) wantRows() ([]rcpRowWant, int) {
+	const withheld = "the stand-in withholds the lane's provided-service inputs"
+	lane, passed := w.lane, w.tampered == ""
+	var rows []rcpRowWant
+	switch {
+	case lane == "win":
+		rows = append(rows, rcpRowWant{text: "windows-host | win | pass"})
+	case w.lab || rcpIsWSL():
+		rows = append(rows, rcpRowWant{text: "linux-wsl | wsl | pass"})
+	default:
+		rows = append(rows, rcpRowWant{text: "linux-wsl | wsl | fail (preflight: linux-wsl): this Linux host is not WSL", prefix: true, why: "the stand-in runs on any Linux; this one is not WSL"})
+	}
+	provided := []struct{ service, env string }{{"chromium", acceptance.BrowserEnv}, {"firefox", acceptance.FirefoxEnv}}
+	if lane == "win" {
+		provided = append(provided, struct{ service, env string }{"clean-vm", acceptance.CleanVMWinEnv})
+	}
+	for _, p := range provided {
+		if w.lab {
+			rows = append(rows, rcpRowWant{text: p.service + " | " + lane + " | pass"})
+		} else {
+			rows = append(rows, rcpRowWant{text: fmt.Sprintf("%s | %s | fail (preflight: %s): %s is not set", p.service, lane, p.service, p.env), prefix: true, why: withheld})
+		}
+	}
+	rows = append(rows,
+		rcpRowWant{text: "safari | - | not run (macos-return-stage)"},
+		rcpRowWant{text: "macos-host | - | not run (macos-return-stage)"})
+	if passed {
+		rows = append(rows, rcpRowWant{text: "release-candidate | " + lane + " | pass: ", prefix: true})
+	} else {
+		rows = append(rows, rcpRowWant{text: "release-candidate | " + lane + " | fail (preflight: release-candidate): ", prefix: true, why: "one byte of the archive was changed"})
+	}
+	if lane == "win" {
+		switch {
+		case !passed:
+			rows = append(rows, rcpRowWant{text: "release-candidate | clean-vm | fail (preflight: release-candidate): not installed, the candidate failed on this machine", why: "the candidate failed its checksum on this machine"})
+		case w.lab:
+			rows = append(rows, rcpRowWant{text: fmt.Sprintf("release-candidate | clean-vm | pass: %s sha256=%s version=%s installed=%s:dsh-rc-%s\\%s exe-sha256=",
+				filepath.Base(w.archive), w.listed, w.version, os.Getenv(acceptance.CleanVMWinEnv), w.version, publish.CandidateBinary(rcpPlatform())), prefix: true})
+		default:
+			rows = append(rows, rcpRowWant{text: "release-candidate | clean-vm | fail (preflight: clean-vm): not installed, the clean VM's preflight failed", why: withheld})
+		}
+	}
+	exit := 1
+	if w.lab && passed {
+		exit = 0
+	}
+	return rows, exit
+}
+
+// everyRow checks every line rc-preflight printed and its exit status against
+// wantRows. lab and exit are what the step claims, checked against the scenario.
+func (w *rcpWorld) everyRow(lab bool, exit int) error {
+	want, wantExit := w.wantRows()
+	if w.lab != lab || wantExit != exit {
+		return fmt.Errorf("the step claims lab=%v exit %d; this scenario is lab=%v and expects exit %d", lab, exit, w.lab, wantExit)
+	}
+	got := strings.Split(strings.TrimRight(strings.ReplaceAll(w.rcOut, "\r\n", "\n"), "\n"), "\n")
+	var bad []string
+	for i := range max(len(got), len(want)) {
+		switch {
+		case i >= len(got):
+			bad = append(bad, fmt.Sprintf("row %d missing, want %q", i+1, want[i].text))
+		case i >= len(want):
+			bad = append(bad, fmt.Sprintf("row %d %q is not expected", i+1, got[i]))
+		case want[i].prefix && !strings.HasPrefix(got[i], want[i].text), !want[i].prefix && got[i] != want[i].text:
+			bad = append(bad, fmt.Sprintf("row %d %q, want %q", i+1, got[i], want[i].text))
+		}
+	}
+	if w.rcExit != exit {
+		bad = append(bad, fmt.Sprintf("rc-preflight exited %d, want %d", w.rcExit, exit))
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("%s\nstdout:\n%s\nstderr:\n%s", strings.Join(bad, "\n"), w.rcOut, w.rcErr)
+	}
+	for i, r := range want {
+		if r.why != "" {
+			fmt.Printf("    [expected failing row %q: %s]\n", got[i], r.why)
+		}
+	}
+	return nil
 }
 
 // rcRow is the "release-candidate | <lane> | ..." row of the rc-preflight output.
@@ -826,6 +1044,12 @@ func InitializeScenario_ui_and_release_candidate_acceptance_release_candidate_ac
 		for _, d := range w.tmp {
 			os.RemoveAll(d)
 		}
+		if cerr := w.removeCleanVMDir(); cerr != nil {
+			fmt.Println("    [" + cerr.Error() + "]")
+			if err == nil {
+				err = cerr
+			}
+		}
 		return c, err
 	})
 
@@ -835,6 +1059,7 @@ func InitializeScenario_ui_and_release_candidate_acceptance_release_candidate_ac
 	ctx.Step(`^DH-S-45 is the only stage it refuses$`, w.only45)
 	ctx.Step(`^once DH-S-45 is built the same evidence set is admitted$`, w.admittedOnce45Built)
 
+	ctx.Step(`^this host's lane has the inputs of its provided services$`, w.laneHasProvidedInputs)
 	ctx.Step(`^the downloaded candidate of this host's platform and the release "([^"]*)"$`, w.downloadedCandidate)
 	ctx.Step(`^a local stand-in candidate built from this checkout with its own "([^"]*)"$`, w.standInCandidate)
 	ctx.Step(`^one byte of the downloaded archive is changed$`, w.tamperArchive)
@@ -844,6 +1069,9 @@ func InitializeScenario_ui_and_release_candidate_acceptance_release_candidate_ac
 	ctx.Step(`^the installed dsh is the one the archive carries and prints the candidate's version$`, w.installedIsArchived)
 	ctx.Step(`^the release-candidate row of this host's lane fails naming both SHA-256 digests$`, w.rowFailsNamingDigests)
 	ctx.Step(`^no dsh is installed$`, w.noneInstalled)
+	ctx.Step(`^every row rc-preflight prints passes and it exits 0$`, func() error { return w.everyRow(true, 0) })
+	ctx.Step(`^every preflight row passes, so only the release-candidate rows fail and rc-preflight exits 1$`, func() error { return w.everyRow(true, 1) })
+	ctx.Step(`^every row rc-preflight prints is the expected one, the provided-service rows failing for their withheld inputs, and it exits 1$`, func() error { return w.everyRow(false, 1) })
 }
 
 func TestE2E_ui_and_release_candidate_acceptance_release_candidate_acceptance_preflight(t *testing.T) {
