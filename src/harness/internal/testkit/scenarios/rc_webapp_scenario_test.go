@@ -136,11 +136,12 @@ func TestWebappHostOutlivesTabs(t *testing.T) {
 			return x
 		}
 		step("start-close")
+		host := rcHostPID(t, r.h, s.Home)
 		before := len(storedHistory(t, s, s.Home, seeded.Session))
 		grew := pollUntil(time.Minute, time.Second, func() bool {
 			return len(storedHistory(t, s, s.Home, seeded.Session)) > before
 		})
-		if !grew || !pidAlive(t, r.h.pid()) {
+		if !grew || !pidAlive(t, host) {
 			t.Error("(1) with every tab closed the host stopped or the session log stopped growing")
 		}
 		second := runDsh(t, time.Minute, env, s.Bin, "--home", s.Home, "web")
@@ -151,15 +152,19 @@ func TestWebappHostOutlivesTabs(t *testing.T) {
 		if x := step("stop-cancel"); x.Confirmation == "" || !strings.Contains(squash(status.stdout), squash(x.Confirmation)) || !x.Continued {
 			t.Errorf("(3) the confirmation %q is not the `dsh status` summary, or the turn stopped:\n%s", x.Confirmation, status.stdout)
 		}
-		rcKill(t, r.h.pid())
+		rcCrash(t, r.h, s.Home)
 		if x := step("unreachable"); !strings.Contains(strings.ToLower(x.Shown), "not reachable") || !strings.Contains(x.Shown, "dsh") || x.Reloaded {
 			t.Errorf("(4) want \"not reachable\" with the start command and no reload, got %+v", x)
 		}
 		r = startRC(t, s, s.Home, s19NoOpen)
-		if x := step("resume"); !inOrder(x.Seqs) || !x.TurnClosed || !strings.Contains(strings.ToLower(x.CrashNotice), "crash") {
-			t.Errorf("(5) want every seq once in order, the turn closed and the crash notice, got %+v", x)
+		x := step("resume")
+		if !x.TurnClosed || !strings.Contains(strings.ToLower(x.CrashNotice), "crash") {
+			t.Errorf("(5) want the turn closed and the crash notice, got %+v", x)
 		}
-		pid := r.h.pid()
+		if err := rcSeqs(rcStoredSeqs(t, s, s.Home, seeded.Session), x.Seqs, true); err != nil {
+			t.Errorf("(5) the resumed tab does not show every persisted seq once and in order: %v", err)
+		}
+		pid := rcHostPID(t, r.h, s.Home)
 		if x := step("stop-idle"); x.Asked {
 			t.Error("(6) stopping an idle host asked a question")
 		}
@@ -167,6 +172,7 @@ func TestWebappHostOutlivesTabs(t *testing.T) {
 			t.Errorf("(6) the host did not exit 0 (exit %d)", r.h.code())
 		}
 		goneWithin(t, pid, "the host", 30*time.Second)
+		goneWithin(t, r.h.pid(), "its terminal host", 30*time.Second)
 	})
 }
 

@@ -20,11 +20,15 @@ const rcScheduleLayer = "- insert:\n    - id: schedule\n      name: jobs.schedul
 
 // rcNoZoneDatabase fails unless the machine is the Given of DH-E-UTIL-3 and
 // DH-E-JOBS-6: no ZONEINFO and no Go installation the product could borrow a
-// zone database from.
+// zone database from. It runs on the clean VM (rcOnCleanVM), never the
+// controller.
 func rcNoZoneDatabase(t *testing.T) []string {
 	t.Helper()
 	if z := os.Getenv("ZONEINFO"); z != "" {
 		t.Fatalf("ZONEINFO is set (%s); the scenario needs a machine with no zone database", z)
+	}
+	if g := os.Getenv("GOROOT"); g != "" {
+		t.Fatalf("GOROOT is set (%s); the scenario needs a machine with no Go installation", g)
 	}
 	if p, err := exec.LookPath("go"); err == nil {
 		t.Fatalf("a Go installation is on PATH (%s); the scenario needs a clean machine", p)
@@ -46,13 +50,16 @@ func rcNoZoneDatabase(t *testing.T) []string {
 // 02:30 and `30 1` fires once at the earlier instant; the list shows the next
 // run; and a diagnostic names the embedded zone data as the source.
 // Cleanup: the schedule is deleted, the host stopped, the home removed by
-// scenario.Run.
+// scenario.Run; the VM's run directory is removed by rcRemote.
 //
-// Inputs: none beyond DSH_BIN.
+// Inputs: DSH_BIN; DSH_CLEAN_VM_WIN, the VM the body runs on (rcOnCleanVM).
 //
 //dsh:scenario DH-E-UTIL-3
 func TestZoneRulesResolveWithoutZoneDatabase(t *testing.T) {
-	scenario.Run(t, "DH-E-UTIL-3", scenario.Needs{Bin: true, OS: []string{"windows"}, Deadline: 10 * time.Minute}, func(s *scenario.S) {
+	scenario.Run(t, "DH-E-UTIL-3", rcZoneNeeds(), func(s *scenario.S) {
+		if !rcOnCleanVM(t, s, "TestZoneRulesResolveWithoutZoneDatabase") {
+			return
+		}
 		env := rcNoZoneDatabase(t)
 		loc, err := time.LoadLocation("America/New_York")
 		if err != nil {
@@ -122,13 +129,16 @@ func TestZoneRulesResolveWithoutZoneDatabase(t *testing.T) {
 // Then it is accepted; its next run equals the reference rule (time/tzdata)
 // for that date; the status names the embedded zone data as the source.
 // Cleanup: the schedule is deleted, the host stopped, the home removed by
-// scenario.Run.
+// scenario.Run; the VM's run directory is removed by rcRemote.
 //
-// Inputs: none beyond DSH_BIN.
+// Inputs: DSH_BIN; DSH_CLEAN_VM_WIN, the VM the body runs on (rcOnCleanVM).
 //
 //dsh:scenario DH-E-JOBS-6
 func TestZonedScheduleWithoutZoneDatabase(t *testing.T) {
-	scenario.Run(t, "DH-E-JOBS-6", scenario.Needs{Bin: true, OS: []string{"windows"}, Deadline: 10 * time.Minute}, func(s *scenario.S) {
+	scenario.Run(t, "DH-E-JOBS-6", rcZoneNeeds(), func(s *scenario.S) {
+		if !rcOnCleanVM(t, s, "TestZonedScheduleWithoutZoneDatabase") {
+			return
+		}
 		env := rcNoZoneDatabase(t)
 		loc, err := time.LoadLocation("Australia/Lord_Howe")
 		if err != nil {

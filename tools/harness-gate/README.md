@@ -223,7 +223,9 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   adds `release-candidate` (`DSH_BIN` set and its `--version` printing the
   `DSH_RELEASE_TAG` version from an unmodified revision), browser rows `chromium`
   only as the pinned `DSH_BROWSER`, and UTIL-3 and JOBS-6 (win only) the clean
-  Windows VM of `DSH_CLEAN_VM_WIN`; ELECTRONBUILDER-1 is macOS-only and refused.
+  Windows VM of `DSH_CLEAN_VM_WIN`, which the scenario itself reaches over
+  ssh/scp from the Windows controller, shipping the candidate and its test
+  binary and running there (`rc_cleanvm_test.go`); ELECTRONBUILDER-1 is macOS-only and refused.
   `--step 48.<n>` (any stage) narrows the lane's rows to one impl.md step and
   refuses a `--scenario` of another step or a step with no row on the lane. A
   stage's own run admits a scenario whose index `requires` names that stage

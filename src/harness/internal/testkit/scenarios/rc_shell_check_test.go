@@ -3,9 +3,201 @@
 package scenarios
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+// rcProbeEnv makes a re-exec of this test binary the stand-in candidate of
+// TestRCCrashKillsTheCandidateNotItsTerminal: started on a terminal
+// (startDshOnTerminal), it writes a runtime record with its own pid into the
+// home the variable names and waits, as dsh web does.
+const rcProbeEnv = "DSH_SCENARIO_RC_HOST_PROBE"
+
+func init() {
+	// The terminal host (and the Windows console host before it) carries
+	// rcProbeEnv on with terminalHostEnv; only the process it starts is the probe.
+	if home := os.Getenv(rcProbeEnv); home != "" && os.Getenv(terminalHostEnv) == "" && helperRole == nil {
+		helperRole = func() int { return rcHostProbe(home) }
+	}
+}
+
+func rcHostProbe(home string) int {
+	rec := fmt.Sprintf(`{"origin":"http://127.0.0.1:1","pid":%d}`, os.Getpid())
+	if err := os.MkdirAll(filepath.Join(home, "run"), 0o700); err != nil {
+		return 125
+	}
+	if err := os.WriteFile(filepath.Join(home, "run", "web-probe.json"), []byte(rec), 0o600); err != nil {
+		return 125
+	}
+	<-time.After(2 * time.Minute)
+	return 0
+}
+
+// TestRCCrashKillsTheCandidateNotItsTerminal checks that the DH-E-WEBAPP-2
+// crash (rcCrash) kills the process its runtime record names -- the candidate
+// the terminal host started -- not the terminal host startDshOnTerminal reports.
+func TestRCCrashKillsTheCandidateNotItsTerminal(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	h := startDshOnTerminal(t, []string{rcProbeEnv + "=" + home}, self)
+	wrapper := h.pid()
+	killed := rcCrash(t, h, home)
+	if killed == wrapper {
+		t.Fatalf("rcCrash killed the terminal host (pid %d)", wrapper)
+	}
+	if pidAlive(t, killed) {
+		t.Errorf("the candidate (pid %d) still runs", killed)
+	}
+}
+
+// TestRCSeqsCatchOmissions checks the stream-completeness oracle of
+// DH-E-WEBAPP-2 and DH-E-GOUISTACK-4 against a persisted log 3..7.
+func TestRCSeqsCatchOmissions(t *testing.T) {
+	want := []int64{3, 4, 5, 6, 7}
+	for _, c := range []struct {
+		name  string
+		got   []int64
+		whole bool
+		err   string
+	}{
+		{"whole", []int64{3, 4, 5, 6, 7}, true, ""},
+		{"a start while streaming", []int64{3, 4, 5}, false, ""},
+		{"missing suffix", []int64{3, 4, 5}, true, "missing at the end"},
+		{"missing prefix", []int64{4, 5, 6, 7}, true, "missing before seq 4"},
+		{"gap", []int64{3, 4, 7}, false, "[5 6] are missing before seq 7"},
+		{"duplicate", []int64{3, 4, 4, 5}, false, "shown twice"},
+		{"reordered", []int64{3, 5, 4}, false, "missing before seq 5"},
+		{"swapped back", []int64{4, 3}, false, "missing before seq 4"},
+		{"never persisted", []int64{3, 4, 9}, false, "never persisted"},
+		{"empty", nil, false, "no seq is shown"},
+	} {
+		err := rcSeqs(want, c.got, c.whole)
+		switch {
+		case c.err == "" && err != nil:
+			t.Errorf("%s %v: %v", c.name, c.got, err)
+		case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
+			t.Errorf("%s %v: error %v, want one containing %q", c.name, c.got, err, c.err)
+		}
+	}
+	if rcSeqs(nil, []int64{1}, false) == nil {
+		t.Error("an empty persisted log is accepted")
+	}
+}
+
+// TestRCZoneScenariosRunOnTheCleanVM checks that DH-E-UTIL-3 and DH-E-JOBS-6
+// run on the clean VM: from the controller only ssh and scp to its alias, the
+// candidate and this binary shipped and hash-checked there, run.cmd running the
+// one test against the VM's candidate, and the directory removed whatever
+// happened; a mismatch, a failed or skipped run, or no alias fails.
+func TestRCZoneScenariosRunOnTheCleanVM(t *testing.T) {
+	const alias, dir, id, test = "cleanwin", "dsh-rc48-0123456789abcdef", "DH-E-UTIL-3", "TestZoneRulesResolveWithoutZoneDatabase"
+	bin, self := filepath.Join(t.TempDir(), "dsh.exe"), filepath.Join(t.TempDir(), "scenarios.test.exe")
+	for p, data := range map[string]string{bin: "candidate", self: "tests"} {
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type vm struct {
+		calls  [][]string
+		files  map[string][]byte
+		tamper string // a file whose VM copy differs
+		code   int
+		out    string
+	}
+	fake := func(v *vm) rcVMRun {
+		v.files = map[string][]byte{}
+		return func(_ context.Context, argv ...string) (string, int, error) {
+			v.calls = append(v.calls, argv)
+			switch last := argv[len(argv)-1]; {
+			case argv[0] == "scp":
+				name := strings.TrimPrefix(last, alias+":"+dir+"/")
+				data, err := os.ReadFile(argv[len(argv)-2])
+				if name == v.tamper {
+					data = append(data, '!')
+				}
+				v.files[name] = data
+				return "", 0, err
+			case slices.Contains(argv, "certutil"):
+				sum := sha256.Sum256(v.files[strings.TrimPrefix(argv[len(argv)-2], dir+`\`)])
+				h := hex.EncodeToString(sum[:])
+				return "SHA256 hash of " + argv[len(argv)-2] + ":\r\n" + strings.ToUpper(h[:8]) + " " + h[8:] + "\r\nCertUtil: -hashfile command completed successfully.\r\n", 0, nil
+			case last == dir+`\run.cmd`:
+				return v.out, v.code, nil
+			}
+			return "", 0, nil
+		}
+	}
+	run := func(v *vm, a string) error {
+		_, err := rcRemote(context.Background(), fake(v), a, dir, bin, self, id, test, time.Minute, t.TempDir())
+		return err
+	}
+
+	ok := &vm{out: "=== RUN   " + test + "\n--- PASS: " + test + " (1.00s)\nPASS\n"}
+	if err := run(ok, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range ok.calls {
+		if c[0] != "ssh" && c[0] != "scp" {
+			t.Errorf("%v ran on the controller", c)
+		}
+		if c[0] == "ssh" && !slices.Contains(c, alias) {
+			t.Errorf("%v does not go to %s", c, alias)
+		}
+	}
+	if string(ok.files["dsh.exe"]) != "candidate" || string(ok.files["scenarios.test.exe"]) != "tests" {
+		t.Errorf("the VM holds %q", ok.files)
+	}
+	script := string(ok.files["run.cmd"])
+	for _, w := range []string{`set "DSH_BIN=%~dp0dsh.exe"`, `set "DSH_REQUIRE_SCENARIOS=` + id + `"`, `set "` + rcOnVMEnv + `=1"`, `"-test.run=^` + test + `$"`, "\r\n"} {
+		if !strings.Contains(script, w) {
+			t.Errorf("run.cmd lacks %q:\n%s", w, script)
+		}
+	}
+	if n := len(ok.calls); n < 2 || !slices.Contains(ok.calls[n-2], dir+`\run.cmd`) || !slices.Contains(ok.calls[n-1], "rmdir") {
+		t.Errorf("want run.cmd run on the VM and then its directory removed, got %v", ok.calls)
+	}
+
+	for name, v := range map[string]*vm{
+		"a tampered candidate": {tamper: "dsh.exe", out: ok.out},
+		"a failed run":         {code: 1, out: "--- FAIL: " + test + " (1.00s)\n"},
+		"a skipped run":        {out: "--- SKIP: " + test + " (0.00s)\nPASS\n"},
+	} {
+		err := run(v, alias)
+		if err == nil {
+			t.Errorf("%s passes", name)
+		}
+		if n := len(v.calls); n == 0 || !slices.Contains(v.calls[n-1], "rmdir") {
+			t.Errorf("%s: the VM's directory is not removed: %v", name, v.calls)
+		}
+		if v.tamper != "" && slices.ContainsFunc(v.calls, func(c []string) bool { return slices.Contains(c, dir+`\run.cmd`) }) {
+			t.Errorf("%s: run.cmd ran", name)
+		}
+	}
+	none := &vm{}
+	if err := run(none, ""); err == nil || len(none.calls) != 0 {
+		t.Errorf("no alias: error %v after %d calls", err, len(none.calls))
+	}
+
+	t.Setenv(rcOnVMEnv, "")
+	if n := rcZoneNeeds(); !slices.Contains(n.Env, rcCleanVMEnv) || !slices.Contains(n.Programs, "ssh") {
+		t.Errorf("on the controller the zone scenarios do not need the VM: %+v", n)
+	}
+	t.Setenv(rcOnVMEnv, "1")
+	if n := rcZoneNeeds(); slices.Contains(n.Env, rcCleanVMEnv) {
+		t.Errorf("on the VM the zone scenarios need the VM again: %+v", n)
+	}
+}
 
 // TestRCZoneReference checks the reference the DH-E-UTIL-3 and DH-E-JOBS-6
 // scenarios compare the candidate with, on known 2026 clock changes.
@@ -54,9 +246,6 @@ func TestRCZoneReference(t *testing.T) {
 				t.Errorf("%s %02d:%02d from %s: occurrence %d is %s, want %s", c.loc, c.hh, c.mm, c.from, i, got[i], c.want[i])
 			}
 		}
-	}
-	if inOrder([]int64{1, 2, 2}) || inOrder(nil) || !inOrder([]int64{3, 4, 9}) {
-		t.Error("inOrder accepts a repeat or an empty list, or refuses a rising one")
 	}
 	if tokenFree("http://127.0.0.1:1/?token=x") || !tokenFree("http://127.0.0.1:1/sessions/a") {
 		t.Error("tokenFree misjudges an address")

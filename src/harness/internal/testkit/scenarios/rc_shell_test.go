@@ -3,12 +3,15 @@
 package scenarios
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -210,14 +213,81 @@ func rcKill(t *testing.T, pid int) {
 	}
 }
 
-// inOrder reports whether seqs holds every value once, rising.
-func inOrder(seqs []int64) bool {
-	for i := 1; i < len(seqs); i++ {
-		if seqs[i] <= seqs[i-1] {
-			return false
+// rcHostPID is the pid of the candidate's dsh itself, from its runtime record
+// in home (host.launch Record): h is the terminal host that started it
+// (startDshOnTerminal), a separate process. It waits for exactly one record
+// whose process runs, and fails when that is h's own pid.
+func rcHostPID(t *testing.T, h *dshHost, home string) int {
+	t.Helper()
+	var alive []int
+	pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+		alive = alive[:0]
+		for _, r := range runtimeRecords(t, home) {
+			if r.PID > 0 && pidAlive(t, r.PID) {
+				alive = append(alive, r.PID)
+			}
+		}
+		return len(alive) == 1
+	})
+	switch {
+	case len(alive) != 1:
+		t.Fatalf("%s/run names %d running hosts %v, want the candidate's one", home, len(alive), alive)
+	case alive[0] == h.pid():
+		t.Fatalf("the runtime record names the terminal host (pid %d), not the candidate it started", alive[0])
+	}
+	return alive[0]
+}
+
+// rcCrash kills the candidate's host from the operating system (rcHostPID, not
+// its terminal host), confirms that process is gone and that its terminal host
+// then exits with it, and returns the killed pid.
+func rcCrash(t *testing.T, h *dshHost, home string) int {
+	t.Helper()
+	pid := rcHostPID(t, h, home)
+	rcKill(t, pid)
+	goneWithin(t, pid, "the killed host", 30*time.Second)
+	if !h.await(time.Minute) {
+		t.Errorf("the terminal host (pid %d) still runs a minute after its host (pid %d) was killed", h.pid(), pid)
+	}
+	return pid
+}
+
+// rcSeqs compares the seqs a tab shows, got, with want, the session's persisted
+// seqs (storedHistory), the authoritative sequence: got must be want's start,
+// every seq once and in order, nothing missing before or between them and
+// nothing that was not persisted; whole also requires want's end. Without whole
+// a later suffix may still be streaming.
+func rcSeqs(want, got []int64, whole bool) error {
+	if len(want) == 0 {
+		return errors.New("the session has no persisted events to compare with")
+	}
+	for i, g := range got {
+		switch j := slices.Index(want, g); {
+		case slices.Contains(got[:i], g):
+			return fmt.Errorf("seq %d is shown twice: %v", g, got)
+		case j < 0:
+			return fmt.Errorf("seq %d is shown but was never persisted (persisted %v)", g, want)
+		case j > i:
+			return fmt.Errorf("seqs %v are missing before seq %d (shown %v, persisted %v)", want[i:j], g, got, want)
 		}
 	}
-	return len(seqs) > 0
+	if len(got) == 0 {
+		return fmt.Errorf("no seq is shown; persisted %v", want)
+	}
+	if whole && len(got) < len(want) {
+		return fmt.Errorf("seqs %v are missing at the end (shown %v)", want[len(got):], got)
+	}
+	return nil
+}
+
+// rcStoredSeqs is the seqs of session's persisted history in home.
+func rcStoredSeqs(t *testing.T, s *scenario.S, home, session string) []int64 {
+	t.Helper()
+	var out []int64
+	for _, e := range storedHistory(t, s, home, session) {
+		out = append(out, e.Seq)
+	}
+	return out
 }
 
 // tokenFree reports whether no address carries a launch token.

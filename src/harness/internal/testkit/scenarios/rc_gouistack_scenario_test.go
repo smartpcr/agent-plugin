@@ -97,7 +97,9 @@ func TestPagePolicyHoldsWithTerminal(t *testing.T) {
 // with the launch disabled,
 // Then one tab shows the session after the token exchange with no token in the
 // address or history; the answer streams and the stream is open after the
-// wait; after each cut every seq is there once and in order; the terminal
+// wait; after each cut every seq is there once and in order (checked against
+// the session's persisted log: each cut a gap-free start of it, none shorter
+// than the one before, the last, taken after the turn closed, all of it); the terminal
 // echoes; one notification names the session and the approval with no
 // transcript text and its selection focuses the tab; the second run exits 0 on
 // the same origin; the installed window shows the same UI under the same
@@ -107,9 +109,10 @@ func TestPagePolicyHoldsWithTerminal(t *testing.T) {
 // Inputs: DSH_BROWSER; DSH_SCENARIO_GOUISTACK4_UI over {step}
 // (open|idle|cuts|terminal|notify|second|installed|no-launch), {origin} and
 // {out} writing {"tabs":0,"address":"","history":[],"sessionShown":false,
-// "streamed":false,"openAfterIdle":false,"cuts":[[1,2]],"echoed":false,
+// "streamed":false,"openAfterIdle":false,"session":"","cuts":[[1,2]],"echoed":false,
 // "notifications":[],"transcriptShown":false,"focused":false,"origin":"",
-// "installs":true,"sameUI":false,"sameCookie":false,"newTabs":0}.
+// "installs":true,"sameUI":false,"sameCookie":false,"newTabs":0}; the cuts
+// step writes {out} once the turn of its last cut has closed.
 //
 //dsh:scenario DH-E-GOUISTACK-4
 func TestDshOpensSystemBrowser(t *testing.T) {
@@ -118,7 +121,7 @@ func TestDshOpensSystemBrowser(t *testing.T) {
 		h, origin := startLaunching(t, s)
 		type report struct {
 			Tabs, NewTabs                                                  int
-			Address, Origin                                                string
+			Address, Origin, Session                                       string
 			History, Notifications                                         []string
 			Cuts                                                           [][]int64
 			SessionShown, Streamed, OpenAfterIdle, Echoed, TranscriptShown bool
@@ -136,12 +139,16 @@ func TestDshOpensSystemBrowser(t *testing.T) {
 		if x := step("idle"); !x.Streamed || !x.OpenAfterIdle {
 			t.Errorf("want the answer streamed and the stream open after the idle wait, got %+v", x)
 		}
-		if x := step("cuts"); len(x.Cuts) != 3 {
-			t.Errorf("want three stream cuts, got %d", len(x.Cuts))
+		if x := step("cuts"); len(x.Cuts) != 3 || x.Session == "" {
+			t.Errorf("want three stream cuts of a named session, got %d of %q", len(x.Cuts), x.Session)
 		} else {
+			want := rcStoredSeqs(t, s, s.Home, x.Session)
 			for i, seqs := range x.Cuts {
-				if !inOrder(seqs) {
-					t.Errorf("after cut %d the seqs are not each once and in order: %v", i+1, seqs)
+				last := i == len(x.Cuts)-1
+				if err := rcSeqs(want, seqs, last); err != nil {
+					t.Errorf("after cut %d the tab does not show the persisted seqs once and in order: %v", i+1, err)
+				} else if i > 0 && len(seqs) < len(x.Cuts[i-1]) {
+					t.Errorf("after cut %d the tab shows %d seqs, fewer than the %d after cut %d", i+1, len(seqs), len(x.Cuts[i-1]), i)
 				}
 			}
 		}
