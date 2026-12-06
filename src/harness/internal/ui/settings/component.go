@@ -26,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // Name is the catalogue name of Component.
@@ -86,6 +87,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			}
 			return len(svc.Grants().List(ref))
 		},
+		Exposed: exposed(ctx),
 		Skills: func() (skill.Registry, bool) { return skill.Key.Lookup(ctx) },
 		Folder: func(_ context.Context, id session.ID) (string, error) {
 			dirs, ok := workdir.Key.Lookup(ctx)
@@ -121,3 +123,19 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	_, err = settingroutes.ViewKey.Provide(ctx, Cards)
 	return err
 }, cordis.WithInject(web.Key.Name(), stream.Key.Name()))
+
+// exposed is the sandbox's gap list on this machine, probed once per load as
+// /about does; false while no sandbox service is running.
+func exposed(ctx *cordis.Context) func() ([]string, bool) {
+	lookup := func() (sandbox.Service, bool) {
+		sb, ok := sandbox.ServiceKey.Lookup(ctx)
+		return sb, ok && sb != nil
+	}
+	memo := product.MemoExposed(lookup)
+	return func() ([]string, bool) {
+		if _, ok := lookup(); !ok {
+			return nil, false
+		}
+		return memo(), true
+	}
+}

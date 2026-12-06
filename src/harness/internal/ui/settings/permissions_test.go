@@ -196,6 +196,34 @@ func TestPermissionsSectionEqualsGolden(t *testing.T) {
 	}
 }
 
+// Known limit 47.14 (DH-S-47, DH-ADR-28): the permissions section names the
+// design.md section 6 gaps the sandbox reports on this machine, says "none"
+// when it reports none, and draws no card while no sandbox service runs.
+func TestPermissionsNameTheGapsOnThisMachine(t *testing.T) {
+	e := newPermEnv(t)
+	draw := func(exposed []string, ok bool) string {
+		d := e.deps
+		d.Exposed = func() ([]string, bool) { return exposed, ok }
+		h, err := settings.PermissionCards(context.Background(), ui.Req{Lang: "en"}, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.String()
+	}
+	s := draw([]string{"delegated-execution", "secret-read"}, true)
+	for _, want := range []string{`id="permissions-exposed"`, "design.md section 6", `<code data-exposed="delegated-execution">delegated-execution</code>, <code data-exposed="secret-read">secret-read</code>`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the gaps card lacks %q:\n%s", want, s)
+		}
+	}
+	if s := draw(nil, true); !strings.Contains(s, `<p id="permissions-exposed-list">none</p>`) {
+		t.Errorf("no gap is not said as none:\n%s", s)
+	}
+	if s := draw(nil, false); strings.Contains(s, `id="permissions-exposed"`) {
+		t.Errorf("a card is drawn with no sandbox service:\n%s", s)
+	}
+}
+
 // TestSessionSwitchLeavesTheDefaultAndEndsGrants is DH-D-UISET-8: the owner's
 // switch of a running session moves that session alone and ends its grants;
 // the default for new sessions is untouched. Then the default card saves two

@@ -16,7 +16,9 @@ package deepseek
 import (
 	"context"
 	"errors"
+	"io"
 	"iter"
+	"mime"
 	"net/http"
 	"net/url"
 	"slices"
@@ -288,6 +290,10 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			return
 		}
 		defer resp.Body.Close()
+		if inBand(resp.Header) {
+			yield(nil, c.inBandFailure(ctx, resp, mask))
+			return
+		}
 		for ch, err := range anthropic.Decode(resp.Body, anthropic.ErrorClassifier(Classify(mask))) {
 			if err != nil {
 				var f *vocab.Failure
@@ -310,6 +316,30 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			}
 		}
 	}
+}
+
+// inBand reports a 2xx reply that is JSON rather than the requested event
+// stream: the vendor's in-band refusal, such as a business code on HTTP 200.
+func inBand(h http.Header) bool {
+	mt, _, err := mime.ParseMediaType(h.Get("content-type"))
+	return err == nil && mt == "application/json"
+}
+
+// inBandFailure classifies an in-band reply's body. A business code the route
+// has not listed is the generic provider error carrying the vendor's code; no
+// wording per code exists (D-7, UP-DEBT-marker protocol.ts:245).
+func (c *call) inBandFailure(ctx context.Context, resp *transport.Response, mask func(string) string) error {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, transport.MaxErrorBody))
+	if err != nil {
+		return masked(revoked(ctx, err), mask)
+	}
+	f := Classify(mask)(resp.Status, resp.Header, body)
+	f.Status = resp.Status
+	if f.RequestID == "" {
+		f.RequestID = resp.RequestID
+	}
+	scrub(f, mask)
+	return f
 }
 
 // revocable binds an account attempt to a lease on the account credential:
