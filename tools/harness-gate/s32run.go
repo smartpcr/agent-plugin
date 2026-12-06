@@ -78,8 +78,10 @@ var s39Host = s32Deps{stage: acceptance.S39Stage, lookup: os.LookupEnv, probe: a
 
 // s48Host is the DH-S-48 runner on this host (implementation-plan Stage 10.3): the
 // DH-S-32 probes under the DH-S-48 preflights of acceptance.S48Probe (the pinned
-// Chromium, the clean Windows VM).
-var s48Host = s32Deps{stage: acceptance.S48Stage, lookup: os.LookupEnv, probe: acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(hostServiceProbe)}.Check, run: s32ScenariosFor(acceptance.S48Stage, signInProbe)}
+// Chromium, the clean Windows VM), and scenarios that start only on the release
+// candidate (withReleaseCandidate).
+var s48Host = s32Deps{stage: acceptance.S48Stage, lookup: os.LookupEnv, probe: acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(hostServiceProbe)}.Check,
+	run: withReleaseCandidate(s32ScenariosFor(acceptance.S48Stage, signInProbe), runtime.GOOS+"/"+runtime.GOARCH, execRunner)}
 
 // stageName is the acceptance stage d runs.
 func (d s32Deps) stageName() string {

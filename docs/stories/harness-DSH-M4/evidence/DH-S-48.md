@@ -107,15 +107,17 @@ The two test scenarios of Stage 10.1. Neither is a DH-E scenario row.
 
 The runner of these rows is `harness-gate acceptance --story harness:DSH-M4 --stage DH-S-48 --step 48.<n> --lane win|wsl --run $DSH_ACCEPTANCE_RUN` (`acceptance.SelectS48`, `acceptance.SelectStep`, `s48Host` in `tools/harness-gate/s32run.go`). Its gates are those of DH-S-32: the entry (refused today, above), then the preflight of every selected row, then the scenarios. Each row's preflight checks its lane's host, its credential's model route (a one-turn `claude -p` request for `claude-session`), the pinned Chromium (`DSH_BROWSER`; a Chrome on PATH is never used, `S48Probe`) and its own services (`clean-vm` for DH-E-JOBS-6, `logging-proxy` for DH-E-LLM-5). A failed preflight records `fail (preflight: <service>)`, never a skip. `--step` keeps the step's rows; a `--scenario` of another step, or a step with no row on the lane, is refused with exit 2. The Safari half of a row is recorded `not run (macos-return-stage)` and never run (D-2, M4-C-3).
 
+Every DH-S-48 scenario runs the release candidate (impl.md DH-S-48: "every other step runs it"). Before any scenario starts, the runner binds `DSH_BIN` to the candidate (`withReleaseCandidate` in `tools/harness-gate/s48candidate.go`): `DSH_RC_VERSION`, `DSH_RC_ARCHIVE` and `DSH_RC_CHECKSUMS` name the candidate as `rc-preflight` installed it; the archive's name must be the candidate archive of the lane's platform, its SHA-256 must match `dsh_checksums.txt`, the SHA-256 of `DSH_BIN` must equal that of the archive's `dsh` entry, and `DSH_BIN --version` must print the version. The bound line (`scenarios: release candidate: ...`) is the row's candidate identity; any mismatch (an unrelated or development binary, another version, a bad checksum, another platform, an unset variable) fails the run before a scenario starts (`TestS48ScenariosRunOnlyTheReleaseCandidate`).
+
 DH-E-JOBS-6 is listed in impl.md under step 48.1 (beside DH-E-UTIL-3) and in implementation-plan Stage 10.3 under 48.8; its row keeps impl.md's step and is run by this stage on the clean Windows VM (E7). Credentials follow `test/harness/acceptance-index.yaml` (`TestS48ScenariosAreUniqueAndIndexed`).
 
 | Scenario | Step | Halves | Credential | Preflight beyond the host | Test | Operator inputs |
 | --- | --- | --- | --- | --- | --- | --- |
 | DH-E-UICHAT-1 | 48.6 | Linux, Windows, Safari | none | chromium | `TestComposerIslandInRealBrowser` (`ui_chat_composer_scenario_test.go`) | `DSH_SCENARIO_UICHAT1_UI` over {origin}, {workspace}, {file}, {token}, {browser}, {keep}, {out} |
 | DH-E-LEXICAL-1 | 48.6 | Linux, Windows, Safari | none | chromium | `TestLexicalComposerInRealBrowser` (`ui_chat_composer_scenario_test.go`) | `DSH_SCENARIO_LEXICAL1_UI`, the same variables |
-| DH-E-UICHAT-2 | 48.7 | Linux, Windows, Safari | none | chromium | not yet authored | |
-| DH-E-UICHAT-3 | 48.7 | Linux, Windows | none | chromium | not yet authored | |
-| DH-E-UICHAT-4 | 48.7 | Linux, Windows | none | chromium | not yet authored | |
+| DH-E-UICHAT-2 | 48.7 | Linux, Windows, Safari | none | chromium | `TestSendQueueStopResend` (`ui_chat_send_scenario_test.go`) | `DSH_SCENARIO_UICHAT2_LAYER` (replay layer over {home}); `DSH_SCENARIO_UICHAT2_UI` over {origin}, {workspace}, {session}, {phase}, {browser}, {keep}, {out} |
+| DH-E-UICHAT-3 | 48.7 | Linux, Windows | none | chromium | `TestAttachmentChips` (`ui_chat_send_scenario_test.go`) | `DSH_SCENARIO_UICHAT3_UI` over {origin}, {workspace}, {session}, {files}, {phase}, {browser}, {keep}, {out} |
+| DH-E-UICHAT-4 | 48.7 | Linux, Windows | none | chromium | `TestCredentialMaskedEverywhere` (`ui_chat_send_scenario_test.go`) | `DSH_SCENARIO_UICHAT4_UI` over {origin}, {workspace}, {message}, {browser}, {keep}, {out} |
 | DH-E-UICONV-3 | 48.8 | Linux, Windows | none | chromium | not yet authored | |
 | DH-E-UICONV-6 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium | not yet authored | |
 | DH-E-JOBS-5 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium | not yet authored | |
@@ -137,7 +139,7 @@ Firefox (`DSH_FIREFOX`, E5) is walked by hand on each provided machine; impl.md 
 
 ## Steps
 
-No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10.5 once the entry is met. Stage 10.3's runner and the scenario tests of step 48.6 are written (above); no step is ticked before its rows pass.
+No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10.5 once the entry is met. Stage 10.3's runner and the scenario tests of steps 48.6 and 48.7 are written (above); no step is ticked before its rows pass.
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
@@ -196,7 +198,7 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 ### Source and build identity
 Branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-acceptance-preflight` at 9cc274ff (unmerged; main is 78cb9770). Every command and result below ran at 9cc274ff. `harness-gate` built with Go 1.27.4 (`go -C tools/harness-gate build`; the WSL copy cross-compiled with `GOOS=linux CGO_ENABLED=0`). No dsh candidate exists, so no candidate build identity is recorded.
 
-Stage 10.3 (runner rows, 48.6 scenario tests): branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-composer-chat-and-conversation-scenarios` on main a478eafb, the Stage 10.3 rows of the tables below and the commands of "Exact tests and commands" run on its working tree before its commit.
+Stage 10.3 iteration 1 (runner rows, 48.6 scenario tests): branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-composer-chat-and-conversation-scenarios` on main a478eafb, committed as b08c11a7. Stage 10.3 iteration 2 (release-candidate binding, 48.7 scenario tests, stricter 48.6 checks): the same branch at b08c11a7 plus its working tree, before its commit; its commands are under "Stage 10.3 commands" below, apart from the 9cc274ff table.
 
 ### Environment and fixture
 Windows NT 10.0.28000 (dev workstation, go1.27.4 windows/amd64) and Ubuntu under WSL on it. No browser is pinned (`DSH_BROWSER`, `DSH_FIREFOX` unset), no clean Windows VM is provisioned (`DSH_CLEAN_VM_WIN` unset). The unit tests use in-process entry states and fixture archives in temporary directories.
@@ -216,6 +218,18 @@ All run at 9cc274ff on the dev workstation (go1.27.4 windows/amd64, `GOWORK=off`
 
 `DSH_REQUIRE_SCENARIOS` is not set: no scenario runs before the entry is met.
 
+#### Stage 10.3 commands
+Run on b08c11a7 plus the iteration-2 working tree, on the dev workstation (go1.27.4 windows/amd64, `GOWORK=off`). These are unit tests of the runner and of the scenarios' checks; no scenario ran (each skips, naming `DSH_BIN`, `DSH_BROWSER` and its operator inputs as unset).
+
+| Command | Result |
+| --- | --- |
+| `go -C tools/harness-gate run . --root ../.. --through vet` (the required build gate) | exit 0 in 7m11s: `PASS gofmt`, `PASS vet` (vet baseline 0 new, 189 known), `PASSED all 2 gates` |
+| `go -C tools/harness-gate test ./acceptance/ ./publish/` | ok (both packages) |
+| `go -C tools/harness-gate test . -run 'S48\|S39Acceptance\|S39Runner\|S39Record\|RCPreflight'` | ok (adds `TestS48ScenariosRunOnlyTheReleaseCandidate`: the candidate binds; an unrelated binary, another version, a bad checksum, another platform, unset `DSH_RC_*` and an unset `DSH_BIN` are refused with no scenario started) |
+| `go -C src/harness vet -tags scenario ./internal/testkit/scenarios/` | exit 0 |
+| `go -C src/harness test -tags scenario -run 'TestComposerMisses\|TestPromptsHolding\|TestUichat\|TestSentAttachments' ./internal/testkit/scenarios/` | ok (the 48.6 and 48.7 checks, with their negative cases) |
+| `go -C src/harness test -tags scenario -run 'TestSendQueueStopResend\|TestAttachmentChips\|TestCredentialMaskedEverywhere' -v ./internal/testkit/scenarios/` | ok; the three scenarios record `skipped` (inputs unset), as expected before the entry |
+
 ### Run identifiers
 Local runs only; no CI run, session or provider request. Credential kind: `none` (no model is called by the entry check, the preflights or the install).
 
@@ -233,5 +247,5 @@ None against an impl.md step. The bootstrap's one check (`gh release list`) is u
 - Preflights: wait for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
 - Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate" (the clean Windows VM's row from `rc-preflight --lane win` on the Windows host, once `DSH_CLEAN_VM_WIN` names a provisioned VM).
 - Steps 48.1 to 48.15 and their scenario rows: Stages 10.2 to 10.5, after the entry is met.
-- Stage 10.3: scenario tests still to author for DH-E-UICHAT-2, -3, -4 (48.7), DH-E-UICONV-3, -6, DH-E-JOBS-5, DH-E-JOBS-6 (48.8 / 48.1) and DH-E-VIEW-6, DH-E-LLM-5 (48.10); then every row of `## Scenarios` above runs on the provided machines with the pinned Chromium and the signed-in `claude-code` route, and the Firefox checklist is walked.
+- Stage 10.3: scenario tests still to author for DH-E-UICONV-3, -6, DH-E-JOBS-5, DH-E-JOBS-6 (48.8 / 48.1) and DH-E-VIEW-6, DH-E-LLM-5 (48.10), split to the next iteration to keep each diff reviewable; then every row of `## Scenarios` above runs on the provided machines against the bound release candidate (`DSH_RC_VERSION`, `DSH_RC_ARCHIVE`, `DSH_RC_CHECKSUMS`, `DSH_BIN`) with the pinned Chromium and the signed-in `claude-code` route, and the Firefox checklist is walked.
 - Stage 10.3: the `.github/workflows/harness-scenarios.yml` dispatch has no `stage: DH-S-48` matrix (e2e-scenarios.md Phase 16); this stage does not change CI.

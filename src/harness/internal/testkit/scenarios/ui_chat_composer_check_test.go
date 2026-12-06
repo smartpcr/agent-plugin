@@ -3,8 +3,12 @@
 package scenarios
 
 import (
+	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
 // composerPassing is a report every Then clause of DH-E-LEXICAL-1 holds for.
@@ -52,6 +56,60 @@ func TestComposerMisses(t *testing.T) {
 		tc.edit(&r)
 		if miss := composerMisses(r, origin, false); len(miss) != 1 || !strings.HasPrefix(miss[0], tc.want) {
 			t.Errorf("%s: misses %q, want one starting %q", tc.name, miss, tc.want)
+		}
+	}
+
+	uichat1 := func() composerReport {
+		r := composerPassing(origin)
+		r.ChipSelected, r.CommandChips, r.CommandLeading, r.FallbackSent, r.FallbackChip = true, 1, true, true, true
+		r.AttachmentAtCaret, r.AttachmentProgress, r.AttachmentImage, r.AttachmentSelected, r.AttachmentRemoved = true, true, true, true, true
+		r.AttachmentRef, r.AttachmentUndoRef = "att_1", "att_1"
+		return r
+	}
+	if miss := composerMisses(uichat1(), origin, true); len(miss) != 0 {
+		t.Errorf("a passing UICHAT-1 report misses %q", miss)
+	}
+	for name, edit := range map[string]func(*composerReport){
+		"undo restored another attachment": func(r *composerReport) { r.AttachmentUndoRef = "att_2" },
+		"undo restored no reference":       func(r *composerReport) { r.AttachmentUndoRef = "" },
+		"the upload answered no reference": func(r *composerReport) { r.AttachmentRef, r.AttachmentUndoRef = "", "" },
+	} {
+		r := uichat1()
+		edit(&r)
+		if miss := composerMisses(r, origin, true); len(miss) != 1 || !strings.HasPrefix(miss[0], "step 11:") {
+			t.Errorf("%s: misses %q, want only step 11", name, miss)
+		}
+	}
+}
+
+func TestPromptsHolding(t *testing.T) {
+	ev := func(data string) protocol.Event {
+		return protocol.Event{Type: "user/message", Data: json.RawMessage(data)}
+	}
+	text := func(s string) string {
+		return `{"message":{"id":"m","role":"user","blocks":[{"kind":"text","text":{"text":` + strconv.Quote(s) + `}}]}}`
+	}
+	for _, tc := range []struct {
+		name             string
+		evs              []protocol.Event
+		prompts, holding int
+	}{
+		{"the token in the text", []protocol.Event{ev(text("see " + composerToken + " please"))}, 1, 1},
+		{"the token ends a sentence", []protocol.Event{ev(text("see " + composerToken + "."))}, 1, 1},
+		{"the token after a newline", []protocol.Event{ev(text("look\n" + composerToken))}, 1, 1},
+		{"a longer path", []protocol.Event{ev(text("see " + composerToken + ".bak"))}, 1, 0},
+		{"a path under the file's name", []protocol.Event{ev(text("see " + composerToken + "/x"))}, 1, 0},
+		{"the path without the @", []protocol.Event{ev(text("see " + composerFile))}, 1, 0},
+		{"the token inside a word", []protocol.Event{ev(text("mail" + composerToken))}, 1, 0},
+		{"the token only in the display", []protocol.Event{ev(`{"message":{"id":"m","role":"user","blocks":[{"kind":"text","text":{"text":"see it"}}]},"display":"see ` + composerToken + `"}`)}, 1, 0},
+		{"the token only in the message id", []protocol.Event{ev(`{"message":{"id":"` + composerToken + `","role":"user","blocks":[]}}`)}, 1, 0},
+		{"prompt context is no prompt", []protocol.Event{ev(`{"message":{"id":"m","role":"user","blocks":[{"kind":"text","text":{"text":"` + composerToken + `"}}],"source":{"kind":"context","producers":["p"]}}}`)}, 0, 0},
+		{"another event type", []protocol.Event{{Type: "assistant/message", Data: json.RawMessage(text(composerToken))}}, 0, 0},
+		{"two prompts, one holding", []protocol.Event{ev(text(composerToken)), ev(text("nothing"))}, 2, 1},
+	} {
+		prompts, holding := promptsHolding(t, tc.evs, composerFile)
+		if prompts != tc.prompts || holding != tc.holding {
+			t.Errorf("%s: %d prompts, %d holding; want %d, %d", tc.name, prompts, holding, tc.prompts, tc.holding)
 		}
 	}
 }

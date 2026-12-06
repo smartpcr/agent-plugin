@@ -78,7 +78,10 @@ type composerReport struct {
 	// the sent message showed the same chip.
 	FallbackSent bool `json:"fallbackSent"`
 	FallbackChip bool `json:"fallbackChip"`
-	// Step 11 (UICHAT-1): the pasted image's attachment chip.
+	// Step 11 (UICHAT-1): the pasted image's attachment chip; AttachmentRef is
+	// the stored reference its upload answered, AttachmentUndoRef the one the
+	// chip undo restored holds.
+	AttachmentRef      string `json:"attachmentRef"`
 	AttachmentAtCaret  bool   `json:"attachmentAtCaret"`
 	AttachmentProgress bool   `json:"attachmentProgress"`
 	AttachmentImage    bool   `json:"attachmentImage"`
@@ -116,16 +119,33 @@ func composerMisses(r composerReport, origin string, uichat1 bool) []string {
 	add(r.DraftCleared, "send: the draft did not clear")
 	add(r.CaretAboveKeyboard && !r.Zoomed, "touch: caret above the keyboard %v, page zoomed %v", r.CaretAboveKeyboard, r.Zoomed)
 	add(!uichat1 || (r.FallbackSent && r.FallbackChip), "step 10: the plain form sent %v and its message showed the chip %v", r.FallbackSent, r.FallbackChip)
-	add(!uichat1 || (r.AttachmentAtCaret && r.AttachmentProgress && r.AttachmentImage && r.AttachmentSelected && r.AttachmentRemoved && r.AttachmentUndoRef != ""),
-		"step 11: attachment chip at the caret %v, progress %v, image %v, selected %v, removed %v, undo restored reference %q",
-		r.AttachmentAtCaret, r.AttachmentProgress, r.AttachmentImage, r.AttachmentSelected, r.AttachmentRemoved, r.AttachmentUndoRef)
+	add(!uichat1 || (r.AttachmentAtCaret && r.AttachmentProgress && r.AttachmentImage && r.AttachmentSelected && r.AttachmentRemoved &&
+		r.AttachmentRef != "" && r.AttachmentUndoRef == r.AttachmentRef),
+		"step 11: attachment chip at the caret %v, progress %v, image %v, selected %v, removed %v, undo restored reference %q of stored %q",
+		r.AttachmentAtCaret, r.AttachmentProgress, r.AttachmentImage, r.AttachmentSelected, r.AttachmentRemoved, r.AttachmentUndoRef, r.AttachmentRef)
 	add(r.TablePassed, "the in-page table did not pass")
 	return miss
 }
 
 // promptsHolding are the prompts in evs -- user/message events with no source,
-// so neither a goal round nor prompt context -- and how many hold token.
-func promptsHolding(t *testing.T, evs []protocol.Event, token string) (prompts, holding int) {
+// so neither a goal round nor prompt context -- and how many mention file: the
+// message's text blocks (what the model is sent, not its display or any other
+// field) hold an @path mention whose path is exactly file.
+func promptsHolding(t *testing.T, evs []protocol.Event, file string) (prompts, holding int) {
+	t.Helper()
+	_, texts := promptTexts(t, evs)
+	for _, text := range texts {
+		if slices.Contains(mentionPaths(text), file) {
+			holding++
+		}
+	}
+	return len(texts), holding
+}
+
+// promptTexts are the ids and texts of the prompts in evs (user/message events
+// with no source), in log order; a text is its message's text blocks, each
+// ended by a newline.
+func promptTexts(t *testing.T, evs []protocol.Event) (ids, texts []string) {
 	t.Helper()
 	for _, e := range evs {
 		if e.Type != "user/message" {
@@ -133,6 +153,13 @@ func promptsHolding(t *testing.T, evs []protocol.Event, token string) (prompts, 
 		}
 		var m struct {
 			Message struct {
+				ID     string `json:"id"`
+				Blocks []struct {
+					Kind string `json:"kind"`
+					Text *struct {
+						Text string `json:"text"`
+					} `json:"text"`
+				} `json:"blocks"`
 				Source *struct {
 					Kind string `json:"kind"`
 				} `json:"source"`
@@ -142,12 +169,31 @@ func promptsHolding(t *testing.T, evs []protocol.Event, token string) (prompts, 
 		if m.Message.Source != nil && m.Message.Source.Kind != "" {
 			continue
 		}
-		prompts++
-		if strings.Contains(string(e.Data), token) {
-			holding++
+		var text strings.Builder
+		for _, b := range m.Message.Blocks {
+			if b.Kind == "text" && b.Text != nil {
+				text.WriteString(b.Text.Text)
+				text.WriteByte('\n')
+			}
+		}
+		ids, texts = append(ids, m.Message.ID), append(texts, text.String())
+	}
+	return ids, texts
+}
+
+// mentionPaths are the paths of the @path mentions in text: an "@" at the start
+// or after white space, up to the next white space, less trailing sentence
+// punctuation. A session link ("@[label](dsh-session:...)") is not a path.
+func mentionPaths(text string) []string {
+	var out []string
+	for _, word := range strings.Fields(text) {
+		path, ok := strings.CutPrefix(word, "@")
+		path = strings.TrimRight(path, ".,;:!?)")
+		if ok && path != "" && !strings.HasPrefix(path, "[") {
+			out = append(out, path)
 		}
 	}
-	return prompts, holding
+	return out
 }
 
 // runComposer runs the composer scenario: a workspace with composerFile and
@@ -171,18 +217,8 @@ func runComposer(t *testing.T, s *scenario.S, input string, uichat1 bool) (promp
 		}
 	}
 	// keep holds the session export, the violation reports and a screenshot per
-	// browser; it outlives a failed run and is removed after a passed one.
-	keep, err := os.MkdirTemp("", "dsh-"+strings.ToLower(s.ID)+"-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("kept for the failed run: %s", keep)
-			return
-		}
-		_ = os.RemoveAll(keep)
-	})
+	// browser.
+	keep := keepDir(t, s)
 
 	origin, _ := startWeb(t, s)
 	var r composerReport
@@ -196,7 +232,7 @@ func runComposer(t *testing.T, s *scenario.S, input string, uichat1 bool) (promp
 	if r.Session == "" {
 		t.Fatalf("%s named no session", input)
 	}
-	return promptsHolding(t, storedHistory(t, s, s.Home, r.Session), composerToken)
+	return promptsHolding(t, storedHistory(t, s, s.Home, r.Session), composerFile)
 }
 
 // TestComposerIslandInRealBrowser is the DH-E-UICHAT-1 scenario
