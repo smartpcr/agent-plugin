@@ -43,20 +43,60 @@ import (
 //     serves the Hugo build docs.yml deploys under the baseURL path. It checks
 //     the artifact's pages and links only and claims no deployment identity;
 //   - first deployment live (service:website-host): only the real GitHub Pages
-//     site, at DSH_E2E_PAGES_URL or else hugo.toml's baseURL, after a preflight
-//     HEAD. Its recorded commit comes from DSH_E2E_PAGES_COMMIT, else the Pages
-//     row of evidence/DH-S-46.md. It is required and never skipped: a site
-//     that does not answer the preflight with 200 fails the scenario.
+//     site, at DSH_E2E_PAGES_URL, else DSH_PAGES_URL, else hugo.toml's baseURL,
+//     after a preflight HEAD. Its recorded commit comes from
+//     DSH_E2E_PAGES_COMMIT, else the Pages row of evidence/DH-S-46.md. When its
+//     venue is selected it is required and never skipped: a site that does not
+//     answer the preflight with 200 fails the scenario.
+//
+// Venues (e2e-scenarios.md): the first four rows are @venue:gate (Phase 14,
+// nothing reaches GitHub Releases or Pages); the live row is @venue:guarded
+// (Phase 15). cgwTags picks the rows: DSH_E2E_VENUES ("gate", "guarded" or
+// "gate,guarded"), else gate plus guarded when a Pages URL env is set, else
+// gate only.
 
 const (
-	cgwHugoModule  = "github.com/gohugoio/hugo"
-	cgwHugoGoMod   = "tools/hugo/go.mod"
-	cgwHugoRule    = "M4 rule 1: cmd/dsh depends on no Hugo package"
-	cgwPagesURLEnv = "DSH_E2E_PAGES_URL"
-	cgwPagesSHAEnv = "DSH_E2E_PAGES_COMMIT"
-	cgwFakeTool    = "zz_fake_tool"
-	cgwHarnessHome = "the harness home stays"
+	cgwHugoModule      = "github.com/gohugoio/hugo"
+	cgwHugoGoMod       = "tools/hugo/go.mod"
+	cgwHugoRule        = "M4 rule 1: cmd/dsh depends on no Hugo package"
+	cgwPagesURLEnv     = "DSH_E2E_PAGES_URL"
+	cgwSpecPagesURLEnv = "DSH_PAGES_URL"
+	cgwPagesSHAEnv     = "DSH_E2E_PAGES_COMMIT"
+	cgwVenuesEnv       = "DSH_E2E_VENUES"
+	cgwFakeTool        = "zz_fake_tool"
+	cgwHarnessHome     = "the harness home stays"
 )
+
+var cgwVenues = []string{"gate", "guarded"}
+
+// cgwTags is the godog tag expression for the selected venues. An unknown or
+// empty venue list is an error, so a typo never silently runs nothing.
+func cgwTags() (string, error) {
+	var selected []string
+	if v, ok := os.LookupEnv(cgwVenuesEnv); ok {
+		for _, f := range strings.Split(v, ",") {
+			f = strings.TrimSpace(f)
+			if !slices.Contains(cgwVenues, f) {
+				return "", fmt.Errorf("%s=%q: unknown venue %q (want gate, guarded or gate,guarded)", cgwVenuesEnv, v, f)
+			}
+			if !slices.Contains(selected, f) {
+				selected = append(selected, f)
+			}
+		}
+	} else {
+		selected = []string{"gate"}
+		if strings.TrimSpace(os.Getenv(cgwPagesURLEnv)) != "" || strings.TrimSpace(os.Getenv(cgwSpecPagesURLEnv)) != "" {
+			selected = append(selected, "guarded")
+		}
+	}
+	var not []string
+	for _, v := range cgwVenues {
+		if !slices.Contains(selected, v) {
+			not = append(not, "~@venue:"+v)
+		}
+	}
+	return strings.Join(not, " && "), nil
+}
 
 // cgwOuterT is the suite's *testing.T; the shared site build is removed in its
 // cleanup.
@@ -685,14 +725,18 @@ func (s *cgwState) artifactCommitFromWorkflow() error {
 }
 
 // pagesDeployment targets the real GitHub Pages site only: DSH_E2E_PAGES_URL,
-// else website/hugo.toml's baseURL. A preflight HEAD that does not answer 200
-// fails the scenario: it is required and never skipped.
+// else DSH_PAGES_URL, else website/hugo.toml's baseURL. A preflight HEAD that
+// does not answer 200 fails the scenario: it is required and never skipped.
 func (s *cgwState) pagesDeployment() error {
 	s.client = &http.Client{Timeout: 30 * time.Second}
-	if raw := strings.TrimSpace(os.Getenv(cgwPagesURLEnv)); raw != "" {
+	env, raw := cgwPagesURLEnv, strings.TrimSpace(os.Getenv(cgwPagesURLEnv))
+	if raw == "" {
+		env, raw = cgwSpecPagesURLEnv, strings.TrimSpace(os.Getenv(cgwSpecPagesURLEnv))
+	}
+	if raw != "" {
 		u, err := url.Parse(raw)
 		if err != nil || !u.IsAbs() {
-			return fmt.Errorf("%s=%q is not an absolute URL", cgwPagesURLEnv, raw)
+			return fmt.Errorf("%s=%q is not an absolute URL", env, raw)
 		}
 		s.siteURL = u
 	} else {
@@ -887,6 +931,11 @@ func InitializeScenario_signed_release_and_known_limits_catalogues_operator_guid
 }
 
 func TestE2E_signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website(t *testing.T) {
+	tags, err := cgwTags()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("catalogue and website rows (tags %q)", tags)
 	cgwOuterT = t
 	t.Cleanup(func() {
 		if cgwSiteDir != "" {
@@ -900,10 +949,62 @@ func TestE2E_signed_release_and_known_limits_catalogues_operator_guide_and_docum
 			Format:   "pretty",
 			Paths:    []string{"signed_release_and_known_limits_catalogues_operator_guide_and_documentation_website.feature"},
 			TestingT: t,
+			Tags:     tags,
 			Strict:   true,
 		},
 	}
 	if suite.Run() != 0 {
 		t.Fatal("godog scenarios failed")
+	}
+}
+
+func TestCgwTags_venueSelection(t *testing.T) {
+	unset := func(t *testing.T, k string) {
+		t.Helper()
+		if prev, ok := os.LookupEnv(k); ok {
+			t.Cleanup(func() { os.Setenv(k, prev) })
+		} else {
+			t.Cleanup(func() { os.Unsetenv(k) })
+		}
+		os.Unsetenv(k)
+	}
+	cases := []struct {
+		name, venues, e2eURL, specURL, want string
+		unsetVenues, wantErr               bool
+	}{
+		{name: "default runs gate only", unsetVenues: true, want: "~@venue:guarded"},
+		{name: "e2e pages url adds guarded", unsetVenues: true, e2eURL: "https://example.test/x/", want: ""},
+		{name: "spec pages url adds guarded", unsetVenues: true, specURL: "https://example.test/x/", want: ""},
+		{name: "guarded only", venues: "guarded", want: "~@venue:gate"},
+		{name: "explicit gate wins over pages url", venues: "gate", e2eURL: "https://example.test/x/", want: "~@venue:guarded"},
+		{name: "both", venues: " gate , guarded ", want: ""},
+		{name: "typo fails", venues: "gaurded", wantErr: true},
+		{name: "empty fails", venues: "", wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			unset(t, cgwVenuesEnv)
+			unset(t, cgwPagesURLEnv)
+			unset(t, cgwSpecPagesURLEnv)
+			if !c.unsetVenues {
+				os.Setenv(cgwVenuesEnv, c.venues)
+			}
+			if c.e2eURL != "" {
+				os.Setenv(cgwPagesURLEnv, c.e2eURL)
+			}
+			if c.specURL != "" {
+				os.Setenv(cgwSpecPagesURLEnv, c.specURL)
+			}
+			got, err := cgwTags()
+			if c.wantErr {
+				if err == nil {
+					t.Fatalf("cgwTags() = %q, want an error", got)
+				}
+				return
+			}
+			if err != nil || got != c.want {
+				t.Fatalf("cgwTags() = %q, %v; want %q", got, err, c.want)
+			}
+		})
 	}
 }
