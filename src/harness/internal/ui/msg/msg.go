@@ -921,6 +921,8 @@ const (
 	SettingsPermissionsPresetRO    Key = "settings.permissions.preset.read-only"
 	SettingsPermissionsPresetWW    Key = "settings.permissions.preset.workspace-write"
 	SettingsPermissionsPresetDFA   Key = "settings.permissions.preset.danger-full-access"
+	SettingsPermissionsExposed     Key = "settings.permissions.exposed"
+	SettingsPermissionsExposedHelp Key = "settings.permissions.exposed.help"
 	SettingsSkills                 Key = "settings.skills"
 	SettingsSkillsOff              Key = "settings.skills.off"
 	SettingsSkillsNone             Key = "settings.skills.none"
@@ -1209,6 +1211,7 @@ var keys = []Key{
 	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
 	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,
 	SettingsPermissionsFailed, SettingsPermissionsSaved, SettingsPermissionsUnread, SettingsPermissionsPresetRO, SettingsPermissionsPresetWW, SettingsPermissionsPresetDFA,
+	SettingsPermissionsExposed, SettingsPermissionsExposedHelp,
 	SettingsSkills, SettingsSkillsOff, SettingsSkillsNone, SettingsSkillsSource,
 	SettingsSkillsShadowed, SettingsSkillsDisabled, SettingsSkillsSkipped, SettingsSkillsProviders, SettingsSkillsIncomplete,
 	GalleryTitle, GalleryIntro, GallerySampleAction, GallerySampleLabel, GallerySampleHelp, GallerySampleError,

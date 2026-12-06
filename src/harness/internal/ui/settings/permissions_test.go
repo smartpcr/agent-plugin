@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
@@ -193,6 +194,100 @@ func TestPermissionsSectionEqualsGolden(t *testing.T) {
 	off, _ := settings.PermissionCards(context.Background(), ui.Req{Lang: "en"}, settings.Deps{})
 	if !strings.Contains(off.String(), `id="permissions-off"`) {
 		t.Errorf("without the service:\n%s", off)
+	}
+}
+
+// Known limit 47.14 (DH-S-47, DH-ADR-28): the permissions section names the
+// design.md section 6 gaps the sandbox reports on this machine, says "none"
+// when it reports none, and draws no card while no sandbox service runs.
+func TestPermissionsNameTheGapsOnThisMachine(t *testing.T) {
+	e := newPermEnv(t)
+	draw := func(exposed []string, ok bool) string {
+		d := e.deps
+		d.Exposed = func() ([]string, bool) { return exposed, ok }
+		h, err := settings.PermissionCards(context.Background(), ui.Req{Lang: "en"}, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.String()
+	}
+	s := draw([]string{"delegated-execution", "secret-read"}, true)
+	for _, want := range []string{`id="permissions-exposed"`, "design.md section 6", `<code data-exposed="delegated-execution">delegated-execution</code>, <code data-exposed="secret-read">secret-read</code>`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the gaps card lacks %q:\n%s", want, s)
+		}
+	}
+	if s := draw(nil, true); !strings.Contains(s, `<p id="permissions-exposed-list">none</p>`) {
+		t.Errorf("no gap is not said as none:\n%s", s)
+	}
+	if s := draw(nil, false); strings.Contains(s, `id="permissions-exposed"`) {
+		t.Errorf("a card is drawn with no sandbox service:\n%s", s)
+	}
+}
+
+// gapSandbox is a sandbox service whose one backend leaves what open.
+type gapSandbox struct {
+	sandbox.Service
+	what []sandbox.Effect
+}
+
+func (g gapSandbox) Describe(context.Context) []sandbox.Status {
+	return []sandbox.Status{{Backend: sandbox.BackendBwrap, Available: true, Governed: sandbox.Effects, Exposed: g.what}}
+}
+
+// Known limit 47.14 through the production wiring: ui.settings mounted as the
+// catalogue mounts it, over host.web, host.stream, the permission service and
+// the sandbox service of its tree. The permissions page a browser loads names the
+// gaps that sandbox reports; with no sandbox service in the tree it draws no card.
+func TestSettingsComponentShowsTheSandboxGapsOfItsTree(t *testing.T) {
+	e := newPermEnv(t)
+	load := func(sb sandbox.Service) string {
+		t.Helper()
+		root := cordis.New()
+		root.Loggers().ClearExporters()
+		t.Cleanup(root.Dispose)
+		owner := peer{access.OwnerPrincipal()}
+		var origin string
+		routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: storedSessions{},
+			Peer: func(*http.Request) (listen.Peer, bool) { return owner, true }})
+		errs := []error{}
+		_, err := web.Key.Provide(root, routes)
+		errs = append(errs, err)
+		_, err = stream.Key.Provide(root, stream.New())
+		errs = append(errs, err)
+		_, err = permission.Key.Provide(root, e.svc)
+		errs = append(errs, err)
+		if sb != nil {
+			_, err = sandbox.ServiceKey.Provide(root, sb)
+			errs = append(errs, err)
+		}
+		f, err := root.Use(settings.Component, cordis.None{})
+		if err == nil {
+			err = f.Wait()
+		}
+		if err = errors.Join(append(errs, err)...); err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(routes)
+		t.Cleanup(srv.Close)
+		origin = srv.URL
+		code, body := send(t, srv, http.MethodGet, settings.Href(settings.Permissions), nil, nil)
+		if code != http.StatusOK || !strings.Contains(body, `id="permissions-sessions"`) {
+			t.Fatalf("GET permissions = %d:\n%s", code, body)
+		}
+		return body
+	}
+	s := load(gapSandbox{what: []sandbox.Effect{sandbox.EffectDelegatedExecution, sandbox.EffectHarnessHome}})
+	for _, want := range []string{`id="permissions-exposed"`, `<code data-exposed="delegated-execution">delegated-execution</code>, <code data-exposed="harness-home">harness-home</code>`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the mounted page lacks %q:\n%s", want, s)
+		}
+	}
+	if s := load(gapSandbox{}); !strings.Contains(s, `<p id="permissions-exposed-list">none</p>`) {
+		t.Errorf("a sandbox with no gap is not said as none:\n%s", s)
+	}
+	if s := load(nil); strings.Contains(s, `id="permissions-exposed"`) {
+		t.Errorf("a card is drawn with no sandbox service in the tree:\n%s", s)
 	}
 }
 

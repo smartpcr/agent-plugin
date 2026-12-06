@@ -190,7 +190,7 @@ stages that produce it.
 | M4-O-13 | Admin commands and a cleanup watchdog | DH-S-38 | 38.4 guarded; `DH-E-CLI-3` (S39) |
 | M4-O-14 | The browser product at parity: chat, composer island with chips (DH-ADR-21), sidebar, side panel, settings pages, work views, first run, installable window | DH-S-40..45 | 42.8, 43.9 guarded; 40 browser scenarios in S48 |
 | M4-O-15 | A signed release candidate, a documentation website and the operator lifecycle (install, upgrade by reinstall, uninstall) | DH-S-46 | 46.7 guarded; `DH-E-ELECTRONBUILDER-1` (S48) |
-| M4-O-16 | Every platform limit and scope boundary of the core areas is a published page row | DH-S-47 | 178 rows checked against the built product |
+| M4-O-16 | Every platform limit and scope boundary of the core areas is a published page row | DH-S-47 | 179 rows (177 ledger rows and 2 D-7 rows) checked against the built product |
 | M4-O-17 | The first public release, with features enabled only where proven | DH-S-48 close | sec. 4.4 enabling table |
 
 ---
@@ -315,7 +315,7 @@ closes.
 - Release tooling: `tools/goreleaser` configuration, `.github/workflows/release.yml`
   publishing to GitHub Releases, the Windows signing step (D-4), the GitHub Pages
   deployment, the documentation website, the operator lifecycle pages (DH-S-46).
-- 178 known-limit page rows (DH-S-47) generated from `docs/harness/debt/`.
+- 179 known-limit page rows (DH-S-47: 177 ledger rows and 2 D-7 rows) generated from `docs/harness/debt/`.
 - Per-stage evidence records (impl.md sec. 7.3) under
   `docs/stories/harness-DSH-M4/evidence/`.
 
@@ -327,7 +327,7 @@ closes.
 | M4-DOD-2 | Every build stage is **built**: its TC rows are green on both gate lanes; its guarded batch passed in the build stage (sec. 3.2); and, for every UI step of DH-S-40..DH-S-45 (and any step whose TC row has a browser half), the `browser-lane` half is green as well -- a UI step closes only when its gate half and its browser-lane half are both green, and the browser-lane half is never satisfied on the gate or by the stub browser (architecture.md TEC-1, TEC-5 rule 7; F17) |
 | M4-DOD-3 | DH-S-32, DH-S-39 and DH-S-48 are **closed** only when every **required** scenario row in their impl.md sec. 7.5 lists has a `ClosureRecord` with `result=pass` (architecture.md F17). A required row that failed, failed preflight or has no run keeps its stage **open**; disabling the feature it proves does not close the stage, and no scenario is removed from a list without an explicit, recorded owner decision (EV-4, DC-2). Rows **excluded by owner decision D-2** (every macOS row and every Safari row, recorded `not run (macos-return-stage)`) are not required rows: they neither pass nor block closure (M4-C-3) |
 | M4-DOD-4 | DH-S-46 (decision D-4): the release candidate is a **GitHub Release** of `smartpcr/agent-plugin` carrying the Windows binaries signed with the owner's Windows code-signing certificate, the Linux binaries with published SHA-256 checksums, and the Python SDK wheel (D-5); no macOS asset is attached. The documentation website is published on **GitHub Pages** in two deployments that follow the stage order: the first, at DH-S-46 (46.2 website with catalogs, protocol reference and operator guide), and a second at DH-S-47 that adds the known-limit pages (M4-DOD-5). DH-S-46 does not wait for the known-limit pages, and DH-S-48 does not close until the DH-S-47 deployment is live and checked (impl.md DH-S-47: its documents are checked in DH-S-48). The Windows signature verifies on a clean Windows machine; install, reinstall-upgrade and uninstall are proven by `DH-E-ELECTRONBUILDER-2` |
-| M4-DOD-5 | DH-S-47: 178 rows (45 platform limits, 133 scope boundaries), plus any D-7 rows added under M4-C-24, published through DH-D-TOOLCHAIN-10 by a GitHub Pages redeployment made at DH-S-47, each checked against the built product before DH-S-48 closes |
+| M4-DOD-5 | DH-S-47: 177 rows (44 platform limits, 133 scope boundaries; 178 before DH-ADR-41 resolved `UP-DEBT-limit.packages.account.deepseek-account.1`), plus the 2 D-7 rows added under M4-C-24 (179 ids), published through DH-D-TOOLCHAIN-10 by a GitHub Pages redeployment made at DH-S-47, each checked against the built product before DH-S-48 closes |
 | M4-DOD-6 | The held-open register shows H-1..H-6, H-8..H-12 and H-22 closed and H-15..H-18, H-20 open with no reachable control (INV-14) |
 | M4-DOD-7 | The release's enabling table (sec. 4.4) lists, per feature and platform, the scenario that enabled it or the reason it is disabled |
 | M4-DOD-8 | `test/harness/acceptance-index.yaml` records each stage's status and `built-through` advances past DH-S-48 only when it is true |

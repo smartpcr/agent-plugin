@@ -21,6 +21,11 @@
 #           local Windows and WSL lanes (tools/harness-gate/lanes/), and macOS is out
 #           of M1 scope. No secret is used; real-model scenarios live in
 #           harness-scenarios.yml.
+#   harness-trace the unit tests of tools/harness-trace (go test ./...): the
+#           known-limit golden set, the per-area counts, the D-7 and P2 marks and
+#           the check that the committed docs/harness/limits pages are not stale
+#           against the ledgers under docs/harness/. The harness gate's trace
+#           gate only runs "harness-trace verify", so nothing else runs them.
 #
 # The jobs are independent and run in parallel. The Go
 # binding builds against the released src/go module (its go.mod pins a version), so
@@ -163,6 +168,25 @@ jobs:
             tools/harness-gate/go.sum
       - name: gofmt and vet gates
         run: GOWORK=off go -C tools/harness-gate run . --root ../.. --through vet
+
+  # Runs on every push and pull request (no path filter) so a ledger edit under
+  # docs/harness/{trace,debt,areas}, a hand edit to docs/harness/limits or a
+  # tools/harness-trace change cannot leave the limit pages or golden set stale.
+  harness-trace:
+    name: harness-trace tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/harness-trace/go.mod
+          # Standard library only: nothing to cache.
+          cache: false
+      - name: Test tools/harness-trace
+        run: GOWORK=off go -C tools/harness-trace test -count=1 ./...
 
   harness:
     name: harness (${{ matrix.os }})

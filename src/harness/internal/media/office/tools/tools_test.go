@@ -213,6 +213,49 @@ func TestToolsWithoutLibreOffice(t *testing.T) {
 	}
 }
 
+// Known limit 47.13 (DH-S-47): with PATH injected as a directory holding no
+// soffice, and no configured path or install location, every document tool
+// reports office/unavailable naming the missing program.
+func TestDocumentToolsNameTheMissingProgram(t *testing.T) {
+	env := []string{"PATH=" + t.TempDir()}
+	e, err := soffice.New(soffice.Options{Env: subprocess.Env(env), Home: t.TempDir(), Locations: []string{},
+		Plan: soffice.SandboxPlanner(&sandboxtest.Resolver{UnconfinedKinds: []string{soffice.HelperKind}}, nil, soffice.ConfinementOff)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rz, err := raster.New(raster.Options{Exporter: e})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := core.New(core.Options{Engine: e, Dir: t.TempDir(), Rasterizer: rz})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	r := newRig(t, s)
+	docx(t, filepath.Join(r.ws, "a.docx"))
+	docx(t, filepath.Join(r.ws, "a.xlsx"))
+	for tool, call := range map[string]func() error{
+		officetools.RenderName: func() error {
+			_, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "a.docx"}, run("v/eyes"))
+			return err
+		},
+		officetools.ConvertName: func() error {
+			_, err := r.set.Convert(t.Context(), officetools.ConvertIn{Input: "a.docx", Format: "pdf", Output: "a.pdf"}, run("v/eyes"))
+			return err
+		},
+		officetools.RecalculateName: func() error {
+			_, err := r.set.Recalculate(t.Context(), officetools.RecalculateIn{Input: "a.xlsx", Format: "xlsx", Output: "b.xlsx"}, run("v/eyes"))
+			return err
+		},
+	} {
+		err := call()
+		if herr.Kind(err) != office.ReasonUnavailable || !strings.Contains(err.Error(), "searched "+soffice.Program+" on PATH") {
+			t.Errorf("%s = %v, want %s naming %s", tool, err, office.ReasonUnavailable, soffice.Program)
+		}
+	}
+}
+
 func TestConvertAndRecalculateWriteThroughTheWorkspace(t *testing.T) {
 	bin := fakesoffice.Build(t)
 	fo := fakesoffice.Options{Record: filepath.Join(t.TempDir(), "record")}
