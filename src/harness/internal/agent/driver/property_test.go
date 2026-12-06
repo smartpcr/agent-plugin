@@ -240,7 +240,15 @@ func runCase(t *testing.T, root *cordis.Context, svc tools.Service, i int, p *pl
 		o.wrap = f.wrap
 	}
 	r := newRig(t, o)
+	// cancelled is closed when the case's cancel has returned. The cancel runs
+	// on the model's stream goroutine or in a tool body, not on the driver's:
+	// Cancel never waits for the turn to close, and its InboxDiscard writes have
+	// settled only when it returns (DH-D-AGENT-5, Driver.Cancel), so the driver
+	// can go idle while they are still in flight.
+	cancelled := make(chan struct{})
+	var once sync.Once
 	cancel := func() {
+		defer once.Do(func() { close(cancelled) })
 		if p.park {
 			r.send(agent.ListNextStep, "parked step input")
 			r.send(agent.ListNextTurn, "parked turn input")
@@ -264,6 +272,15 @@ func runCase(t *testing.T, root *cordis.Context, svc tools.Service, i int, p *pl
 	ctx, stop := context.WithTimeout(bg, 20*time.Second)
 	defer stop()
 	err := r.drv.WaitIdle(ctx)
+	if p.exit == exitCancelInModel || p.exit == exitCancelInTool {
+		// The log is whole, for the checks below and the replay check after
+		// the case, once the cancel's own writes have settled.
+		select {
+		case <-cancelled:
+		case <-ctx.Done():
+			t.Fatalf("the case's cancel never returned (wait idle: %v)", err)
+		}
+	}
 	if p.exit == exitClaimAdmit {
 		claimAdmitCrash(t, root, st, id, r, err)
 		return
