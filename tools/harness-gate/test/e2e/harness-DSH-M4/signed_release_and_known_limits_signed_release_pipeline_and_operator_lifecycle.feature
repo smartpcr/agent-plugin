@@ -45,28 +45,68 @@ Feature: Signed release pipeline and operator lifecycle (Stage 9.2; DH-S-46)
     When the provenance check runs
     Then it passes
 
-  # proof: golden -- committed evidence/DH-S-39.md and evidence/DH-S-46.md
+  # proof: golden -- the committed evidence/DH-S-39.md and evidence/DH-S-46.md at
+  # HEAD, read as they are: a platform whose release wheel is not yet paired
+  # with its 39.20 acceptance wheel must be a blocker that keeps the draft.
   Scenario: Wheel provenance recorded
     Given the committed S39 and S46 evidence records
     When the provenance check reads them
-    Then both records carry their wheel tables and no listed release wheel disagrees with the acceptance wheel of its platform
-    When the 39.20 acceptance wheels are recorded in DH-S-39 and the release job records its wheels into DH-S-46
+    Then every release wheel the committed DH-S-46 record lists has a SHA-256 beside the acceptance-wheel SHA-256 DH-S-39 records for the same platform
+    And every wheel platform without that pair in the committed records is a blocker the check names
+    And while a committed blocker remains the acceptance draft is kept and the release client records no deletion
+
+  # proof: golden -- deterministic fixture records, not the committed evidence:
+  # copies of the committed DH-S-39 and DH-S-46 whose wheel tables the fixture
+  # replaces whatever they hold (empty today, or rows a real 39.20 run and
+  # release recorded), checked against testdata/release/wheels.golden.
+  Scenario Outline: Release job records each release wheel beside its acceptance wheel (fixture records)
+    Given the committed S39 and S46 evidence records
+    And copies of them whose wheel tables <state>
+    When the fixture 39.20 acceptance wheels replace the acceptance wheel rows of the DH-S-39 copy and the release job records its wheels into the DH-S-46 copy
     Then the DH-S-46 "Release wheels" section equals the committed golden "testdata/release/wheels.golden"
-    And every release wheel has a SHA-256 listed beside the acceptance-wheel SHA-256 for the same platform
+    And every recorded release wheel has a SHA-256 listed beside the acceptance-wheel SHA-256 for the same platform
     And the rest of the committed DH-S-46 record is unchanged
 
-  # proof: service:clean-vm -- the guarded 46.7 venue runs the real scenario
-  # (TestSignedBinaryLifecycleKeepsTheHome) when DSH_RELEASE_THUMBPRINT,
-  # DSH_UPGRADE_FROM_TAG, DSH_RELEASE_TAG and DSH_SCENARIO_ELECTRONBUILDER2_SEED
-  # are provided on Windows; otherwise a scratch machine root stands in for the
-  # VM and the real release/lifecycle library drives the lifecycle in-process.
+    Examples:
+      | state                                                    |
+      | are as committed                                         |
+      | already hold rows from an earlier 39.20 run and release  |
+
+  # proof: service:clean-vm with service:signing-identity -- the acceptance
+  # proof, lab-only. It runs on the guarded 46.7 venue (a fresh Windows VM, a
+  # standard user; .github/workflows/e2e-signed-release-and-known-limits.yml)
+  # with DSH_RELEASE_THUMBPRINT, DSH_UPGRADE_FROM_TAG, DSH_RELEASE_TAG and
+  # DSH_SCENARIO_ELECTRONBUILDER2_SEED set: the published releases, the real
+  # Get-AuthenticodeSignature, the real token, PATH and %LOCALAPPDATA%. Off the
+  # venue it is skipped and names what is missing; the stand-in below does not
+  # replace it.
+  @service-clean-vm
   Scenario: Signed binary lifecycle keeps the home
-    Given a scratch Windows machine that guarded batch "46.7" admits as a standard user
+    Given the guarded venue that batch "46.7" admits: a fresh Windows VM, a standard user and the signing identity's pinned thumbprint
     And a harness home seeded with one session
-    And the signed releases "v1.2.2" and "v1.2.3" built by the release step
+    And the published signed releases DSH_UPGRADE_FROM_TAG and DSH_RELEASE_TAG
     When DH-E-ELECTRONBUILDER-2 installs, upgrades and uninstalls as the standard user
     Then Get-AuthenticodeSignature reports "Valid" for every staged and installed dsh.exe under the pinned thumbprint
     And exactly one dsh.exe is on PATH after install and after upgrade
+    And the installed dsh.exe prints its release's version, lists the seeded session and passes dsh store check
+    And dsh.exe is gone after uninstall
+    And the before-and-after listing shows the harness home and its session database unchanged
+    And the seeded session keeps every seeded event after install, upgrade and uninstall
+    And a release whose dsh.exe is unsigned is refused before it runs and leaves no binary
+
+  # Stand-in, not acceptance proof: the same driver and assertions on a scratch
+  # machine root, with two dsh builds from this tree signed by the release step
+  # under the fixture signing identity (a Valid Authenticode result needs the
+  # protected signing identity). The real Get-AuthenticodeSignature reads the
+  # unsigned build on Windows.
+  Scenario: Signed binary lifecycle stand-in keeps the home (fixture signing identity, scratch machine)
+    Given a scratch Windows machine that guarded batch "46.7" admits as a standard user
+    And a harness home seeded with one session
+    And the releases "v1.2.2" and "v1.2.3" built from this tree and signed by the release step with the fixture signing identity
+    When DH-E-ELECTRONBUILDER-2 installs, upgrades and uninstalls as the standard user
+    Then the fixture signing identity, not Get-AuthenticodeSignature, reports "Valid" for every staged and installed dsh.exe under its pinned thumbprint
+    And exactly one dsh.exe is on PATH after install and after upgrade
+    And the installed dsh.exe prints its release's version, lists the seeded session and passes dsh store check
     And dsh.exe is gone after uninstall
     And the before-and-after listing shows the harness home and its session database unchanged
     And the seeded session keeps every seeded event after install, upgrade and uninstall

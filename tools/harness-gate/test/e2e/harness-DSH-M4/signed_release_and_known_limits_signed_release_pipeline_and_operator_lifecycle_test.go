@@ -196,7 +196,8 @@ func srlAcceptance() []publish.WheelRecord {
 
 // srlDryRun is a GoReleaser dry run as the release job finds it under root: the
 // six archives of the rehearsal (darwin included), checksums.txt and the notices.
-func srlDryRun(root, version, commit, extra string) (publish.Plan, error) {
+// winExe, when set, is the windows/amd64 archive's dsh.exe (a real dsh build).
+func srlDryRun(root, version, commit, extra string, winExe []byte) (publish.Plan, error) {
 	dist := filepath.Join(root, "dist")
 	var sums strings.Builder
 	for _, plat := range []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"} {
@@ -204,7 +205,11 @@ func srlDryRun(root, version, commit, extra string) (publish.Plan, error) {
 		var data []byte
 		var err error
 		if strings.HasPrefix(plat, "windows/") {
-			data, err = srlZip("LICENSE", "MIT\n", "dsh.exe", srlExe(plat, extra))
+			exe := srlExe(plat, extra)
+			if winExe != nil && plat == "windows/amd64" {
+				exe = string(winExe)
+			}
+			data, err = srlZip("LICENSE", "MIT\n", "dsh.exe", exe)
 		} else {
 			data, err = srlTarGz("LICENSE", "MIT\n", "dsh", srlExe(plat, extra))
 		}
@@ -320,24 +325,38 @@ func srlSplitSection(text, heading string) (before, section, after string, err e
 	return strings.Join(lines[:start], ""), strings.Join(lines[start:end], ""), strings.Join(lines[end:], ""), nil
 }
 
-// srlFillAcceptance writes rows into the empty Acceptance wheels table of the
-// committed DH-S-39 record, as step 39.20 records them.
-func srlFillAcceptance(text string, ws []publish.WheelRecord) (string, error) {
-	before, section, after, err := srlSplitSection(text, publish.AcceptanceWheelsHeading)
+// srlTableRows puts rows into the table of the heading's section: after its
+// existing rows, or in place of them when replace is set.
+func srlTableRows(text, heading string, rows []string, replace bool) (string, error) {
+	before, section, after, err := srlSplitSection(text, heading)
 	if err != nil {
 		return "", err
 	}
-	const sep = "| --- | --- | --- |\n"
-	i := strings.Index(section, sep)
-	if i < 0 {
-		return "", fmt.Errorf("the %q section has no table", publish.AcceptanceWheelsHeading)
+	lines := strings.SplitAfter(section, "\n")
+	sep := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "| --- |") })
+	if sep < 0 {
+		return "", fmt.Errorf("the %q section has no table", heading)
 	}
-	var rows strings.Builder
+	end := sep + 1
+	for end < len(lines) && strings.HasPrefix(lines[end], "|") {
+		end++
+	}
+	keep := lines[sep+1 : end]
+	if replace {
+		keep = nil
+	}
+	out := slices.Concat(lines[:sep+1], keep, rows, lines[end:])
+	return before + strings.Join(out, "") + after, nil
+}
+
+// srlFillAcceptance makes ws the only rows of the DH-S-39 Acceptance wheels
+// table, as step 39.20 records them.
+func srlFillAcceptance(text string, ws []publish.WheelRecord) (string, error) {
+	var rows []string
 	for _, w := range ws {
-		fmt.Fprintf(&rows, "| %s | `%s` | `%s` |\n", w.Platform, w.Name, w.SHA256)
+		rows = append(rows, fmt.Sprintf("| %s | `%s` | `%s` |\n", w.Platform, w.Name, w.SHA256))
 	}
-	at := i + len(sep)
-	return before + section[:at] + rows.String() + section[at:] + after, nil
+	return srlTableRows(text, publish.AcceptanceWheelsHeading, rows, true)
 }
 
 // srlRelease is one signed release built by the release step, as gh release
@@ -350,16 +369,17 @@ type srlRelease struct {
 
 // srlLifecycleSpec is the input of the lifecycle driver (srlDriverSource).
 type srlLifecycleSpec struct {
-	Pin          string
-	Releases     []srlRelease
-	Tampered     srlRelease
-	Signed       map[string]srlSignature
-	InstallDir   string
-	PathDirs     []string
-	Home         string
-	Seed         string
-	Report       string
-	RunSessionID []string
+	Pin              string
+	Releases         []srlRelease
+	Tampered         srlRelease
+	Signed           map[string]srlSignature
+	Venue            bool
+	RealAuthenticode bool
+	InstallDir       string
+	PathDirs         []string
+	Home             string
+	Seed             string
+	Report           string
 }
 
 type srlSignature struct {
@@ -369,8 +389,17 @@ type srlSignature struct {
 	Timestamped bool   `json:"Timestamped"`
 }
 
+// srlRun is one dsh command the driver ran.
+type srlRun struct {
+	Args           []string
+	Code           int
+	Stdout, Stderr string
+}
+
 type srlLifecycleReport struct {
 	SessionID   string
+	SignedBy    string
+	Import      srlRun
 	SeedExport  string
 	AfterExport string
 	Staged      []struct {
@@ -381,56 +410,64 @@ type srlLifecycleReport struct {
 		Step, Tag, ExeSHA256, CheckErr string
 		Signature                      srlSignature
 		OnPath                         []string
-		Listed                         bool
+		Version, List                  srlRun
+		ExportEqual                    bool
 		KeepsEvents                    string
 	}
-	UninstallOnPath         []string
-	ExeLeft, DirLeft        bool
-	Before, Upgraded, After map[string]string
-	Change                  struct{ Added, Removed, Changed []string }
-	UnchangedErr, KeepsErr  string
-	AfterListed             bool
-	AfterKeepsEvents        string
-	TamperedErr             string
-	TamperedLeft            bool
+	StatusBeforeUpgrade, StoreCheck, AfterList srlRun
+	UninstallOnPath                            []string
+	ExeLeft, DirLeft                           bool
+	Before, Upgraded, After                    map[string]string
+	Change                                     struct{ Added, Removed, Changed []string }
+	UnchangedErr, SinceSeedErr, KeepsErr       string
+	AfterKeepsEvents                           string
+	TamperedErr                                string
+	TamperedLeft, TamperedReal                 bool
 }
 
 // srlDriverSource is added to src/harness/internal/release/lifecycle with
-// go test -overlay (nothing is written into the tree): the internal packages
-// are out of this module's reach. It drives the real lifecycle library and the
-// real session store over the scratch machine the spec names, as the guarded
-// 46.7 run does with the published dsh.exe: stage each release (checksum and
-// Authenticode pin), seed the home, install, upgrade, uninstall, and list.
+// go test -overlay (nothing is written into the tree): the internal package is
+// out of this module's reach. It is DH-E-ELECTRONBUILDER-2 on the scratch
+// machine the spec names: stage each release with the real lifecycle library
+// (checksum and Authenticode pin), seed the home with the older dsh.exe, install
+// and upgrade by copying dsh.exe into the install folder and running the
+// installed copy against the home, uninstall, and list the home throughout.
 const srlDriverSource = `package lifecycle
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"time"
 )
 
 type e2eRelease struct{ Tag, Dir, Archive, SignedExe, Identity string }
 
 type e2eSpec struct {
-	Pin          string
-	Releases     []e2eRelease
-	Tampered     e2eRelease
-	Signed       map[string]Signature
-	InstallDir   string
-	PathDirs     []string
-	Home         string
-	Seed         string
-	Report       string
-	RunSessionID []string
+	Pin              string
+	Releases         []e2eRelease
+	Tampered         e2eRelease
+	Signed           map[string]Signature
+	Venue            bool
+	RealAuthenticode bool
+	InstallDir       string
+	PathDirs         []string
+	Home             string
+	Seed             string
+	Report           string
+}
+
+type e2eRun struct {
+	Args           []string
+	Code           int
+	Stdout, Stderr string
 }
 
 type e2eStaged struct {
@@ -442,24 +479,26 @@ type e2eInstall struct {
 	Step, Tag, ExeSHA256, CheckErr string
 	Signature                      Signature
 	OnPath                         []string
-	Listed                         bool
+	Version, List                  e2eRun
+	ExportEqual                    bool
 	KeepsEvents                    string
 }
 
 type e2eReport struct {
-	SessionID               string
-	SeedExport, AfterExport string
-	Staged                  []e2eStaged
-	Installs                []e2eInstall
-	UninstallOnPath         []string
-	ExeLeft, DirLeft        bool
-	Before, Upgraded, After map[string]string
-	Change                  Change
-	UnchangedErr, KeepsErr  string
-	AfterListed             bool
-	AfterKeepsEvents        string
-	TamperedErr             string
-	TamperedLeft            bool
+	SessionID, SignedBy                        string
+	Import                                     e2eRun
+	SeedExport, AfterExport                    string
+	Staged                                     []e2eStaged
+	Installs                                   []e2eInstall
+	StatusBeforeUpgrade, StoreCheck, AfterList e2eRun
+	UninstallOnPath                            []string
+	ExeLeft, DirLeft                           bool
+	Before, Upgraded, After                    map[string]string
+	Change                                     Change
+	UnchangedErr, SinceSeedErr, KeepsErr       string
+	AfterKeepsEvents                           string
+	TamperedErr                                string
+	TamperedLeft, TamperedReal                 bool
 }
 
 func TestE2ELifecycleDriver(t *testing.T) {
@@ -478,11 +517,10 @@ func TestE2ELifecycleDriver(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	ctx := t.Context()
-	// sign is Get-AuthenticodeSignature on the scratch machine: the release
-	// step's signed dsh.exe is Valid under the pinned certificate, any other file
-	// is NotSigned. Its JSON goes through ParseSignature as SignatureScript's does.
-	sign := func(p string) (Signature, error) {
+	// fixture is Get-AuthenticodeSignature under the fixture signing identity:
+	// the release step's signed dsh.exe is Valid under the pinned certificate,
+	// any other file NotSigned; its JSON goes through ParseSignature.
+	fixture := func(p string) (Signature, error) {
 		sum, err := FileSHA256(p)
 		if err != nil {
 			return Signature{}, err
@@ -497,7 +535,26 @@ func TestE2ELifecycleDriver(t *testing.T) {
 		}
 		return ParseSignature(out)
 	}
-	stage := func(r e2eRelease, dest string) (Staged, error) {
+	// authenticode runs the real Get-AuthenticodeSignature (SignatureScript).
+	authenticode := func(p string) (Signature, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", SignatureScript)
+		// A PSModulePath inherited from PowerShell 7 stops Windows PowerShell
+		// loading Microsoft.PowerShell.Security; let it use its own.
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(strings.ToUpper(kv), "PSMODULEPATH=") {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
+		cmd.Env = append(cmd.Env, "DSH_SIGNED_FILE="+p)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return Signature{}, fmt.Errorf("%v\n%s", err, out)
+		}
+		return ParseSignature(out)
+	}
+	stage := func(r e2eRelease, dest string, sign func(string) (Signature, error)) (Staged, error) {
 		list, err := os.ReadFile(filepath.Join(r.Dir, ChecksumFile))
 		if err != nil {
 			return Staged{}, err
@@ -508,38 +565,47 @@ func TestE2ELifecycleDriver(t *testing.T) {
 		}
 		return Stage(filepath.Join(r.Dir, r.Archive), sums, dest, spec.Pin, sign)
 	}
-	layout := home.New(spec.Home)
-	if err := home.Ensure(layout); err != nil {
-		t.Fatal(err)
-	}
-	// dsh runs what an installed dsh.exe does with the home: open the store, do
-	// its work, close it.
-	dsh := func(fn func(s *sqlite.Store) error) error {
-		s, err := sqlite.OpenHome(ctx, layout)
-		if err != nil {
-			return err
+	installed := filepath.Join(spec.InstallDir, "dsh.exe")
+	path := strings.Join(append([]string{spec.InstallDir}, spec.PathDirs...), string(os.PathListSeparator))
+	// dsh runs bin --home <home> args with the install folder first on PATH.
+	dsh := func(bin string, args ...string) e2eRun {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, append([]string{"--home", spec.Home}, args...)...)
+		cmd.Env = append(os.Environ(), "DSH_HOME="+spec.Home, "PATH="+path+string(os.PathListSeparator)+os.Getenv("PATH"))
+		var so, se bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &so, &se
+		err := cmd.Run()
+		r := e2eRun{Args: args, Stdout: so.String(), Stderr: se.String()}
+		var ee *exec.ExitError
+		switch {
+		case errors.As(err, &ee):
+			r.Code = ee.ExitCode()
+		case err != nil:
+			r.Code, r.Stderr = -1, r.Stderr+err.Error()
 		}
-		return errors.Join(fn(s), s.Close(ctx))
+		return r
 	}
-	export := func(s *sqlite.Store) ([]byte, bool, error) {
-		page, err := s.List(ctx, store.Query{})
-		if err != nil {
-			return nil, false, err
+	export := func(bin, step string) []byte {
+		r := dsh(bin, "session", "export", rep.SessionID, "--out", "-")
+		if r.Code != 0 {
+			t.Fatalf("%s: dsh session export exited %d: %s", step, r.Code, r.Stderr)
 		}
-		listed := slices.ContainsFunc(page.Summaries, func(x store.Summary) bool { return x.Header.ID == rep.SessionID })
-		var buf bytes.Buffer
-		err = s.Export(ctx, &buf, rep.SessionID, sqlite.ExportOptions{})
-		return buf.Bytes(), listed, err
+		return []byte(r.Stdout)
 	}
-	seed, err := os.ReadFile(spec.Seed)
-	if err != nil {
-		t.Fatal(err)
+
+	// sign checks a dsh.exe: the real Get-AuthenticodeSignature on the venue,
+	// the fixture signing identity in the stand-in.
+	sign := fixture
+	rep.SignedBy = "fixture"
+	if spec.Venue {
+		sign, rep.SignedBy = authenticode, "Get-AuthenticodeSignature"
 	}
 
 	// (1) Stage both releases before any dsh runs.
 	staged := make([]string, len(spec.Releases))
 	for i, r := range spec.Releases {
-		st, err := stage(r, filepath.Join(filepath.Dir(r.Dir), "staged-"+Version(r.Tag), "dsh.exe"))
+		st, err := stage(r, filepath.Join(filepath.Dir(r.Dir), "staged-"+Version(r.Tag), "dsh.exe"), sign)
 		if err != nil {
 			t.Fatalf("(1) %s: %v", r.Tag, err)
 		}
@@ -547,31 +613,28 @@ func TestE2ELifecycleDriver(t *testing.T) {
 		rep.Staged = append(rep.Staged, e2eStaged{r.Tag, st.ArchiveSHA256, st.ExeSHA256, st.Signature})
 	}
 
-	// (2) Seed the home with one session and list it.
-	var seedExport []byte
-	if err := dsh(func(s *sqlite.Store) error {
-		h, err := s.Import(ctx, bytes.NewReader(seed), sqlite.ImportOptions{})
-		if err != nil {
-			return err
-		}
-		rep.SessionID = h.ID
-		seedExport, _, err = export(s)
-		return err
-	}); err != nil {
-		t.Fatalf("(2) seeding the home: %v", err)
+	// (2) The older dsh.exe seeds the home with one session; export and list it.
+	rep.Import = dsh(staged[0], "session", "import", spec.Seed, "--json")
+	var seeded struct {
+		ID string ` + "`json:\"id\"`" + `
 	}
+	if rep.Import.Code != 0 || json.Unmarshal([]byte(rep.Import.Stdout), &seeded) != nil || seeded.ID == "" {
+		t.Fatalf("(2) dsh session import exited %d:\n%s%s", rep.Import.Code, rep.Import.Stdout, rep.Import.Stderr)
+	}
+	rep.SessionID = seeded.ID
+	seedExport := export(staged[0], "(2)")
 	rep.SeedExport = string(seedExport)
 	if rep.Before, err = Listing(spec.Home); err != nil {
 		t.Fatal(err)
 	}
 
-	// (3) install and (4) upgrade: unpack into the install folder on PATH, check
-	// the installed copy, and run it against the home; the run writes rows of
-	// its own (a new session), as the host does.
-	installed := filepath.Join(spec.InstallDir, "dsh.exe")
-	path := strings.Join(append([]string{spec.InstallDir}, spec.PathDirs...), string(os.PathListSeparator))
+	// (3) install and (4) upgrade: copy dsh.exe into the install folder on PATH,
+	// check the installed copy and run it against the home.
 	for i, r := range spec.Releases {
 		in := e2eInstall{Step: []string{"(3) install", "(4) upgrade"}[i], Tag: r.Tag}
+		if i == 1 {
+			rep.StatusBeforeUpgrade = dsh(installed, "status")
+		}
 		data, err := os.ReadFile(staged[i])
 		if err == nil {
 			err = os.MkdirAll(spec.InstallDir, 0o700)
@@ -590,23 +653,16 @@ func TestE2ELifecycleDriver(t *testing.T) {
 			in.CheckErr = err.Error()
 		}
 		in.OnPath = OnPath("dsh.exe", path, IsFile)
-		if err := dsh(func(s *sqlite.Store) error {
-			if _, err := s.Import(ctx, bytes.NewReader(seed), sqlite.ImportOptions{NewID: spec.RunSessionID[i]}); err != nil {
-				return err
-			}
-			after, listed, err := export(s)
-			in.Listed = listed
-			if err == nil {
-				if kerr := KeepsEvents(seedExport, after); kerr != nil {
-					in.KeepsEvents = kerr.Error()
-				}
-			}
-			return err
-		}); err != nil {
-			t.Fatalf("%s: running dsh: %v", in.Step, err)
+		in.Version = dsh(installed, "version")
+		in.List = dsh(installed, "session", "list")
+		after := export(installed, in.Step)
+		in.ExportEqual = bytes.Equal(after, seedExport)
+		if err := KeepsEvents(seedExport, after); err != nil {
+			in.KeepsEvents = err.Error()
 		}
 		rep.Installs = append(rep.Installs, in)
 	}
+	rep.StoreCheck = dsh(installed, "store", "check")
 	if rep.Upgraded, err = Listing(spec.Home); err != nil {
 		t.Fatal(err)
 	}
@@ -626,25 +682,27 @@ func TestE2ELifecycleDriver(t *testing.T) {
 		rep.UnchangedErr = err.Error()
 	}
 	rep.Change = Compare(rep.Before, rep.After)
+	if err := rep.Change.Unchanged(); err != nil {
+		rep.SinceSeedErr = err.Error()
+	}
 	if err := rep.Change.Keeps(); err != nil {
 		rep.KeepsErr = err.Error()
 	}
-	if err := dsh(func(s *sqlite.Store) error {
-		after, listed, err := export(s)
-		rep.AfterListed, rep.AfterExport = listed, string(after)
-		if err == nil {
-			if kerr := KeepsEvents(seedExport, after); kerr != nil {
-				rep.AfterKeepsEvents = kerr.Error()
-			}
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("(5) reading the home after uninstall: %v", err)
+	rep.AfterList = dsh(staged[1], "session", "list")
+	after := export(staged[1], "(5)")
+	rep.AfterExport = string(after)
+	if err := KeepsEvents(seedExport, after); err != nil {
+		rep.AfterKeepsEvents = err.Error()
 	}
 
-	// A release whose dsh.exe is unsigned is refused and leaves no binary.
+	// A release whose dsh.exe is unsigned is refused and leaves no binary; on
+	// Windows the real Get-AuthenticodeSignature reads it.
+	tsign := sign
+	if spec.RealAuthenticode {
+		tsign, rep.TamperedReal = authenticode, true
+	}
 	dest := filepath.Join(filepath.Dir(spec.Tampered.Dir), "staged-tampered", "dsh.exe")
-	if _, err := stage(spec.Tampered, dest); err != nil {
+	if _, err := stage(spec.Tampered, dest, tsign); err != nil {
 		rep.TamperedErr = err.Error()
 	}
 	rep.TamperedLeft = IsFile(dest)
@@ -665,9 +723,11 @@ type srlWorld struct {
 	provErr error
 
 	s39Text, s46Text string
+	s39Copy, s46Copy string
 	s39, s46         *closure.Record
 	blockers         []string
 	s39Filled        *closure.Record
+	paired           []string
 	recorded46       string
 
 	machine      string
@@ -677,6 +737,8 @@ type srlWorld struct {
 	seed         string
 	seedID       string
 	releases     []srlRelease
+	unsigned     []byte
+	pin          string
 	report       srlLifecycleReport
 	venue        bool
 }
@@ -700,7 +762,7 @@ func (w *srlWorld) aDryRunReleaseBuild(version, commit string) error {
 	if err != nil {
 		return err
 	}
-	if w.plan, err = srlDryRun(root, version, commit, ""); err != nil {
+	if w.plan, err = srlDryRun(root, version, commit, "", nil); err != nil {
 		return err
 	}
 	list, err := os.ReadFile(filepath.Join(w.plan.Dist, publish.ChecksumFile))
@@ -929,7 +991,7 @@ func (w *srlWorld) gatedPublish() (*srlClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	plan, err := srlDryRun(root, "1.2.3", "0123456789abcdef0123456789abcdef01234567", "")
+	plan, err := srlDryRun(root, "1.2.3", "0123456789abcdef0123456789abcdef01234567", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -997,7 +1059,13 @@ func (w *srlWorld) theProvenanceCheckReadsThem() error {
 
 var srlMissingWheel = regexp.MustCompile(`: no (acceptance|release) wheel for (\S+)$`)
 
-func (w *srlWorld) committedTablesAgree() error {
+// srlWheelPlatforms are the platforms a release wheel is published for.
+func srlWheelPlatforms() []string { return append(slices.Clone(publish.PublicTargets), "any") }
+
+// committedPairsAgree holds for whatever rows the committed records carry today:
+// each listed release wheel sits beside the acceptance wheel DH-S-39 records for
+// its platform, with both SHA-256 digests.
+func (w *srlWorld) committedPairsAgree() error {
 	for _, t := range []struct {
 		rec     *closure.Record
 		heading string
@@ -1006,7 +1074,8 @@ func (w *srlWorld) committedTablesAgree() error {
 			return fmt.Errorf("%s has no %q table", t.rec.Path, t.heading)
 		}
 	}
-	if _, bad := publish.AcceptanceWheels(w.s39); len(bad) != 0 {
+	acc, bad := publish.AcceptanceWheels(w.s39)
+	if len(bad) != 0 {
 		return fmt.Errorf("malformed acceptance wheel rows: %q", bad)
 	}
 	for _, b := range w.blockers {
@@ -1014,22 +1083,83 @@ func (w *srlWorld) committedTablesAgree() error {
 			return fmt.Errorf("a committed release wheel disagrees with its acceptance wheel: %s", b)
 		}
 	}
-	// A platform without a recorded release wheel is a blocker, so the check
-	// keeps refusing until the release job writes every row.
-	listed := map[string]bool{}
 	for _, r := range w.s46.Extra[publish.ReleaseWheelsHeading].Rows {
-		listed[r.Get("platform")] = true
+		plat := r.Get("platform")
+		i := slices.IndexFunc(acc, func(a publish.WheelRecord) bool { return a.Platform == plat })
+		if i < 0 {
+			continue // named as a blocker; committedGapsAreBlockers checks it
+		}
+		if r.Get("acceptance sha-256") != acc[i].SHA256 || len(r.Get("release sha-256")) != 64 {
+			return fmt.Errorf("%s release wheel %s (%s) is beside %s; DH-S-39 records %s", plat, r.Get("release wheel"), r.Get("release sha-256"), r.Get("acceptance sha-256"), acc[i].SHA256)
+		}
+		w.paired = append(w.paired, plat)
 	}
-	for _, plat := range append(slices.Clone(publish.PublicTargets), "any") {
-		if !listed[plat] && !slices.ContainsFunc(w.blockers, func(b string) bool { return strings.HasSuffix(b, "no release wheel for "+plat) }) {
-			return fmt.Errorf("DH-S-46 records no release wheel for %s, and the check does not say so: %q", plat, w.blockers)
+	return nil
+}
+
+// committedGapsAreBlockers: a platform the committed records do not pair is a
+// blocker that names it, so no unpaired wheel can pass the check.
+func (w *srlWorld) committedGapsAreBlockers() error {
+	for _, plat := range srlWheelPlatforms() {
+		if slices.Contains(w.paired, plat) {
+			continue
+		}
+		if !slices.ContainsFunc(w.blockers, func(b string) bool { return strings.HasSuffix(b, " wheel for "+plat) }) {
+			return fmt.Errorf("the committed records pair no wheel for %s and the check does not say so: %q", plat, w.blockers)
+		}
+	}
+	if len(w.paired)+len(w.blockers) == 0 {
+		return errors.New("the check read no wheel row and named no blocker")
+	}
+	return nil
+}
+
+// committedDraftKept: RetireAcceptanceDraft, the release job's use of the check,
+// keeps the acceptance draft while any committed blocker remains.
+func (w *srlWorld) committedDraftKept() error {
+	if len(w.blockers) == 0 {
+		return nil // nothing to keep the draft for
+	}
+	c := &srlClient{}
+	err := srlStep(c, srlSigner{}).RetireAcceptanceDraft(context.Background(), "v1.2.3", "dsh-acceptance-v1.2.3-rc1", w.s39, w.s46)
+	if len(c.deleted) != 0 {
+		return fmt.Errorf("the draft was deleted with blockers %q", w.blockers)
+	}
+	if err == nil || !strings.Contains(err.Error(), "kept") {
+		return fmt.Errorf("RetireAcceptanceDraft did not keep the draft: %v", err)
+	}
+	for _, b := range w.blockers {
+		if !strings.Contains(err.Error(), b) {
+			return fmt.Errorf("the kept draft's reason %q does not name %q", err, b)
 		}
 	}
 	return nil
 }
 
+// theCopies are the fixture records: copies of the committed DH-S-39 and
+// DH-S-46, as committed or with wheel rows an earlier 39.20 run and release
+// left in them, so the fixture holds whatever the committed tables come to hold.
+func (w *srlWorld) theCopies(state string) error {
+	w.s39Copy, w.s46Copy = w.s39Text, w.s46Text
+	if state == "are as committed" {
+		return nil
+	}
+	old := "`dsh_sdk-1.2.2rc1-py3-none-win_amd64.whl`"
+	var err error
+	if w.s39Copy, err = srlTableRows(w.s39Copy, publish.AcceptanceWheelsHeading, []string{
+		"| windows/amd64 | " + old + " | `" + strings.Repeat("1", 64) + "` |\n",
+		"| any | `dsh_sdk-1.2.2rc1-py3-none-any.whl` | `" + strings.Repeat("2", 64) + "` |\n",
+	}, false); err != nil {
+		return err
+	}
+	w.s46Copy, err = srlTableRows(w.s46Copy, publish.ReleaseWheelsHeading, []string{
+		"| windows/amd64 | `dsh_sdk-1.2.2-py3-none-win_amd64.whl` | `" + strings.Repeat("3", 64) + "` | " + old + " | `" + strings.Repeat("1", 64) + "` |\n",
+	}, false)
+	return err
+}
+
 func (w *srlWorld) wheelsAreRecorded() error {
-	filled, err := srlFillAcceptance(w.s39Text, srlAcceptance())
+	filled, err := srlFillAcceptance(w.s39Copy, srlAcceptance())
 	if err != nil {
 		return err
 	}
@@ -1045,7 +1175,7 @@ func (w *srlWorld) wheelsAreRecorded() error {
 	if err != nil {
 		return err
 	}
-	if w.plan, err = srlDryRun(root, "1.2.3", "0123456789abcdef0123456789abcdef01234567", ""); err != nil {
+	if w.plan, err = srlDryRun(root, "1.2.3", "0123456789abcdef0123456789abcdef01234567", "", nil); err != nil {
 		return err
 	}
 	w.plan.Acceptance = acc
@@ -1054,7 +1184,7 @@ func (w *srlWorld) wheelsAreRecorded() error {
 		return err
 	}
 	path := filepath.Join(root, "DH-S-46.md")
-	if err := os.WriteFile(path, []byte(w.s46Text), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(w.s46Copy), 0o644); err != nil {
 		return err
 	}
 	if err := publish.RecordWheels(path, w.cand.WheelPairs); err != nil {
@@ -1146,7 +1276,9 @@ Mandatory Label\Medium Mandatory Level Label            S-1-16-8192
 
 func srlExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-func (w *srlWorld) aScratchMachine(step string) error {
+// srlBatch checks that guarded batch step is DH-E-ELECTRONBUILDER-2 on the
+// Windows lane as a non-elevated standard user on a clean machine.
+func srlBatch(step string) error {
 	b, ok := guarded.Batches[step]
 	if !ok {
 		return fmt.Errorf("no guarded batch %s", step)
@@ -1154,6 +1286,13 @@ func (w *srlWorld) aScratchMachine(step string) error {
 	if b.Stage != "DH-S-46" || !slices.Equal(b.IDs, []string{"DH-E-ELECTRONBUILDER-2"}) || !slices.Equal(b.Lanes, []guarded.Lane{guarded.Windows}) ||
 		!b.StandardUser || !b.NonElevated || !b.CleanMachine {
 		return fmt.Errorf("batch %s is %+v; want DH-E-ELECTRONBUILDER-2 on the Windows lane, standard user, non-elevated, clean machine", step, b)
+	}
+	return nil
+}
+
+func (w *srlWorld) aScratchMachine(step string) error {
+	if err := srlBatch(step); err != nil {
+		return err
 	}
 	if guarded.Administrator(srlStandardUserGroups) {
 		return errors.New("a standard user's token reads as an administrator")
@@ -1183,9 +1322,58 @@ func (w *srlWorld) aScratchMachine(step string) error {
 	if err := guarded.CleanMachine(pathList, w.localAppData, func(p string) bool { return p == guarded.InstallDir(w.localAppData) }); err == nil {
 		return errors.New("an existing install folder is not refused")
 	}
-	w.venue = runtime.GOOS == "windows" && os.Getenv("DSH_RELEASE_THUMBPRINT") != "" && os.Getenv("DSH_UPGRADE_FROM_TAG") != "" &&
-		os.Getenv("DSH_RELEASE_TAG") != "" && os.Getenv("DSH_SCENARIO_ELECTRONBUILDER2_SEED") != ""
+	w.pin = srlPin
 	return nil
+}
+
+// srlVenueEnv are the inputs the guarded 46.7 venue declares.
+var srlVenueEnv = []string{"DSH_RELEASE_THUMBPRINT", "DSH_UPGRADE_FROM_TAG", "DSH_RELEASE_TAG", "DSH_SCENARIO_ELECTRONBUILDER2_SEED"}
+
+// theGuardedVenue admits the machine this suite runs on as the 46.7 venue: the
+// real token is a standard user's and not elevated, and dsh is neither on the
+// real PATH nor under the real %LOCALAPPDATA%. Off the venue the acceptance
+// scenario is skipped (lab-only), naming what is missing.
+func (w *srlWorld) theGuardedVenue(ctx context.Context, step string) error {
+	if err := srlBatch(step); err != nil {
+		return err
+	}
+	var missing []string
+	if runtime.GOOS != "windows" {
+		missing = append(missing, "a Windows machine (GOOS is "+runtime.GOOS+")")
+	}
+	for _, k := range srlVenueEnv {
+		if os.Getenv(k) == "" {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) != 0 {
+		msg := "DH-E-ELECTRONBUILDER-2 skipped: it runs only on the guarded 46.7 venue (service:clean-vm, service:signing-identity); missing " + strings.Join(missing, ", ")
+		if t := godog.T(ctx); t != nil {
+			t.Skip(msg)
+		}
+		fmt.Println(msg)
+		return godog.ErrSkip
+	}
+	w.venue = true
+	out, err := exec.Command("whoami", "/groups").Output()
+	if err != nil {
+		return fmt.Errorf("whoami /groups: %w", err)
+	}
+	if guarded.Administrator(string(out)) {
+		return errors.New("the venue runs as an administrator; batch 46.7 needs a standard user")
+	}
+	if sid, elevated := guarded.Elevated(string(out)); elevated {
+		return fmt.Errorf("the venue token is elevated (%s)", sid)
+	}
+	w.localAppData = os.Getenv("LOCALAPPDATA")
+	w.pathDirs = filepath.SplitList(os.Getenv("PATH"))
+	if err := guarded.CleanMachine(os.Getenv("PATH"), w.localAppData, srlExists); err != nil {
+		return fmt.Errorf("the venue is not a clean machine: %v", err)
+	}
+	w.pin = os.Getenv("DSH_RELEASE_THUMBPRINT")
+	tmp, err := w.dir("venue")
+	w.homeDir = filepath.Join(tmp, ".dsh")
+	return err
 }
 
 func (w *srlWorld) aSeededHome() error {
@@ -1194,6 +1382,9 @@ func (w *srlWorld) aSeededHome() error {
 		return err
 	}
 	w.seed = filepath.Join(root, "src", "harness", "internal", "session", "store", "sqlite", "testdata", "export.golden")
+	if w.venue {
+		w.seed = os.Getenv("DSH_SCENARIO_ELECTRONBUILDER2_SEED")
+	}
 	b, err := os.ReadFile(w.seed)
 	if err != nil {
 		return err
@@ -1214,6 +1405,23 @@ func (w *srlWorld) aSeededHome() error {
 	return nil
 }
 
+// srlBuildDsh builds the real dsh (src/harness/cmd/dsh) for this machine with
+// the version stamped as .goreleaser.dsh.yaml does.
+func srlBuildDsh(version, out string) ([]byte, error) {
+	root, err := srlRepoRoot()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags", "-X main.version="+version, "-o", out, "./cmd/dsh")
+	cmd.Dir = filepath.Join(root, "src", "harness")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("building dsh %s: %v\n%s", version, err, b)
+	}
+	return os.ReadFile(out)
+}
+
 func (w *srlWorld) theSignedReleases(older, newer string) error {
 	for i, tag := range []string{older, newer} {
 		version := strings.TrimPrefix(tag, "v")
@@ -1221,7 +1429,12 @@ func (w *srlWorld) theSignedReleases(older, newer string) error {
 		if err != nil {
 			return err
 		}
-		plan, err := srlDryRun(root, version, fmt.Sprintf("%040x", i+1), version+" ")
+		exe, err := srlBuildDsh(version, filepath.Join(root, "bin", "dsh.exe"))
+		if err != nil {
+			return err
+		}
+		w.unsigned = exe
+		plan, err := srlDryRun(root, version, fmt.Sprintf("%040x", i+1), version+" ", exe)
 		if err != nil {
 			return err
 		}
@@ -1264,7 +1477,39 @@ func (w *srlWorld) theSignedReleases(older, newer string) error {
 	return nil
 }
 
-// tampered is the newer release with its dsh.exe replaced by an unsigned build
+// thePublishedReleases downloads both tags' dsh_checksums.txt and Windows
+// archive as the operator guide says, and builds the newer version unsigned
+// from this tree for the refused release.
+func (w *srlWorld) thePublishedReleases() error {
+	tags := []string{os.Getenv("DSH_UPGRADE_FROM_TAG"), os.Getenv("DSH_RELEASE_TAG")}
+	if strings.TrimPrefix(tags[0], "v") == strings.TrimPrefix(tags[1], "v") {
+		return fmt.Errorf("DSH_UPGRADE_FROM_TAG and DSH_RELEASE_TAG both name %s; the upgrade needs two releases", tags[0])
+	}
+	for _, tag := range tags {
+		version := strings.TrimPrefix(tag, "v")
+		archive := srlArchiveName(version, "windows/amd64")
+		dir, err := w.dir(filepath.Join("downloads", version))
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		out, err := exec.CommandContext(ctx, "gh", "release", "download", tag, "--repo", "smartpcr/agent-plugin", "--dir", dir,
+			"--pattern", publish.ReleaseChecksumFile, "--pattern", archive).CombinedOutput()
+		cancel()
+		if err != nil {
+			return fmt.Errorf("gh release download %s: %v\n%s", tag, err, out)
+		}
+		w.releases = append(w.releases, srlRelease{Tag: tag, Dir: dir, Archive: archive})
+	}
+	root, err := w.dir("build-unsigned")
+	if err != nil {
+		return err
+	}
+	w.unsigned, err = srlBuildDsh(strings.TrimPrefix(tags[1], "v"), filepath.Join(root, "dsh.exe"))
+	return err
+}
+
+// tampered is the newer release with its dsh.exe replaced by the unsigned dsh build
 // and dsh_checksums.txt rewritten to match, so only the signature can refuse it.
 func (w *srlWorld) tampered() (srlRelease, error) {
 	src := w.releases[1]
@@ -1272,7 +1517,7 @@ func (w *srlWorld) tampered() (srlRelease, error) {
 	if err != nil {
 		return srlRelease{}, err
 	}
-	data, err := srlZip("LICENSE", "MIT\n", "dsh.exe", srlExe("windows/amd64", strings.TrimPrefix(src.Tag, "v")+" "))
+	data, err := srlZip("LICENSE", "MIT\n", "dsh.exe", string(w.unsigned))
 	if err != nil {
 		return srlRelease{}, err
 	}
@@ -1311,11 +1556,19 @@ func (w *srlWorld) theLifecycleRuns() error {
 	}
 	signed := map[string]srlSignature{}
 	for _, r := range w.releases {
+		if r.SignedExe == "" {
+			continue // a published release: the real Get-AuthenticodeSignature reads it
+		}
 		signed[r.SignedExe] = srlSignature{Status: "Valid", Thumbprint: srlPin, Subject: r.Identity, Timestamped: true}
 	}
-	spec := srlLifecycleSpec{Pin: srlPin, Releases: w.releases, Tampered: tampered, Signed: signed,
-		InstallDir: guarded.InstallDir(w.localAppData), PathDirs: w.pathDirs, Home: w.homeDir, Seed: w.seed,
-		Report: filepath.Join(work, "report.json"), RunSessionID: []string{"e2e-install-run", "e2e-upgrade-run"}}
+	installDir := guarded.InstallDir(w.localAppData)
+	if w.venue {
+		// The venue's real install folder: admitted absent, so nothing else is removed.
+		defer os.RemoveAll(installDir)
+	}
+	spec := srlLifecycleSpec{Pin: w.pin, Releases: w.releases, Tampered: tampered, Signed: signed, Venue: w.venue,
+		RealAuthenticode: runtime.GOOS == "windows", InstallDir: installDir, PathDirs: w.pathDirs,
+		Home: w.homeDir, Seed: w.seed, Report: filepath.Join(work, "report.json")}
 	specPath := filepath.Join(work, "spec.json")
 	b, _ := json.MarshalIndent(spec, "", "  ")
 	if err := os.WriteFile(specPath, b, 0o644); err != nil {
@@ -1350,41 +1603,39 @@ func (w *srlWorld) theLifecycleRuns() error {
 	if w.report.SessionID != w.seedID {
 		return fmt.Errorf("the home was seeded with session %q, want %q", w.report.SessionID, w.seedID)
 	}
-	if w.venue {
-		return w.runVenue(root)
-	}
 	return nil
 }
 
-// runVenue runs the real DH-E-ELECTRONBUILDER-2 scenario against the published
-// releases on the guarded 46.7 venue (a fresh Windows VM, standard user).
-func (w *srlWorld) runVenue(root string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "test", "-tags", "scenario", "-count=1", "-v", "-run", "^TestSignedBinaryLifecycleKeepsTheHome$", "./internal/testkit/scenarios/")
-	cmd.Dir = filepath.Join(root, "src", "harness")
-	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestSignedBinaryLifecycleKeepsTheHome") {
-		return fmt.Errorf("DH-E-ELECTRONBUILDER-2 on the guarded venue: %v\n%s", err, out)
-	}
-	return nil
-}
-
-func (w *srlWorld) signaturesValid(status string) error {
-	r := w.report
-	if len(r.Staged) != len(w.releases) || len(r.Installs) != len(w.releases) {
-		return fmt.Errorf("%d staged and %d installed binaries, want %d each", len(r.Staged), len(r.Installs), len(w.releases))
-	}
-	for i, rel := range w.releases {
-		s, in := r.Staged[i], r.Installs[i]
-		if s.Signature.Status != status || !s.Signature.Timestamped || s.Signature.Thumbprint != srlPin || s.ExeSHA256 != rel.SignedExe {
-			return fmt.Errorf("%s staged dsh.exe %s: %+v; want %s, timestamped, thumbprint %s, the release step's signed %s", rel.Tag, s.ExeSHA256, s.Signature, status, srlPin, rel.SignedExe)
+// signaturesBy returns the step that every staged and installed dsh.exe was
+// read by signer ("Get-AuthenticodeSignature" on the venue, "fixture" in the
+// stand-in) as status, timestamped, under the pinned thumbprint, and that the
+// installed copy is the staged one.
+func (w *srlWorld) signaturesBy(signer string) func(string) error {
+	return func(status string) error {
+		r := w.report
+		if r.SignedBy != signer {
+			return fmt.Errorf("the signatures were read by %q, not %q", r.SignedBy, signer)
 		}
-		if in.Signature.Status != status || in.CheckErr != "" || in.ExeSHA256 != rel.SignedExe || in.Signature.Subject != srlSignerIdentity {
-			return fmt.Errorf("%s %s copy %s: %+v %s", in.Step, rel.Tag, in.ExeSHA256, in.Signature, in.CheckErr)
+		if len(r.Staged) != len(w.releases) || len(r.Installs) != len(w.releases) {
+			return fmt.Errorf("%d staged and %d installed binaries, want %d each", len(r.Staged), len(r.Installs), len(w.releases))
 		}
+		for i, rel := range w.releases {
+			s, in := r.Staged[i], r.Installs[i]
+			if s.Signature.Status != status || !s.Signature.Timestamped || !strings.EqualFold(s.Signature.Thumbprint, w.pin) || s.Signature.Subject == "" {
+				return fmt.Errorf("%s staged dsh.exe %s: %+v; want %s, timestamped, thumbprint %s", rel.Tag, s.ExeSHA256, s.Signature, status, w.pin)
+			}
+			if rel.SignedExe != "" && (s.ExeSHA256 != rel.SignedExe || s.Signature.Subject != rel.Identity) {
+				return fmt.Errorf("%s staged dsh.exe %s by %q; the release step signed %s by %q", rel.Tag, s.ExeSHA256, s.Signature.Subject, rel.SignedExe, rel.Identity)
+			}
+			if in.Signature != s.Signature || in.CheckErr != "" || in.ExeSHA256 != s.ExeSHA256 {
+				return fmt.Errorf("%s %s copy %s: %+v %s; staged %s %+v", in.Step, rel.Tag, in.ExeSHA256, in.Signature, in.CheckErr, s.ExeSHA256, s.Signature)
+			}
+		}
+		if r.Staged[0].ExeSHA256 == r.Staged[1].ExeSHA256 {
+			return errors.New("both releases carry the same dsh.exe; the upgrade would prove nothing")
+		}
+		return nil
 	}
-	return nil
 }
 
 func (w *srlWorld) exactlyOneOnPath() error {
@@ -1408,24 +1659,49 @@ func (w *srlWorld) goneAfterUninstall() error {
 	return nil
 }
 
+// installedRuns: each installed dsh.exe prints its own release's version and
+// lists the seeded session with an export identical to the seed's; the older
+// copy's host is not running before the upgrade replaces it; the upgraded copy
+// passes dsh store check.
+func (w *srlWorld) installedRuns() error {
+	r := w.report
+	for i, in := range r.Installs {
+		v := strings.TrimPrefix(w.releases[i].Tag, "v")
+		if in.Version.Code != 0 || !strings.Contains(in.Version.Stdout, "dsh "+v+" ") {
+			return fmt.Errorf("%s: dsh version exited %d without %s: %s%s", in.Step, in.Version.Code, v, in.Version.Stdout, in.Version.Stderr)
+		}
+		if in.List.Code != 0 || !strings.Contains(in.List.Stdout, r.SessionID) {
+			return fmt.Errorf("%s: dsh session list exited %d without %s: %s%s", in.Step, in.List.Code, r.SessionID, in.List.Stdout, in.List.Stderr)
+		}
+		if !in.ExportEqual {
+			return fmt.Errorf("%s: the installed dsh.exe exports the seeded session differently from the seed", in.Step)
+		}
+	}
+	if s := r.StatusBeforeUpgrade; s.Code == 0 || !strings.Contains(s.Stderr, "host/not-running") {
+		return fmt.Errorf("dsh status before the upgrade exited %d: %s%s", s.Code, s.Stdout, s.Stderr)
+	}
+	if r.StoreCheck.Code != 0 {
+		return fmt.Errorf("dsh store check exited %d: %s%s", r.StoreCheck.Code, r.StoreCheck.Stdout, r.StoreCheck.Stderr)
+	}
+	return nil
+}
+
+// homeUnchanged: the listing taken right after the seed equals the one after
+// uninstall file for file and byte for byte, the session database included, and
+// so does the listing after the upgrade.
 func (w *srlWorld) homeUnchanged() error {
 	r := w.report
-	if r.Before[srlDBName] == "" || r.After[srlDBName] == "" {
-		return fmt.Errorf("the home listing has no session database %s: before %v, after %v", srlDBName, r.Before, r.After)
+	if r.Before[srlDBName] == "" {
+		return fmt.Errorf("the seeded home has no session database %s: %v", srlDBName, r.Before)
+	}
+	if r.After[srlDBName] != r.Before[srlDBName] {
+		return fmt.Errorf("the session database %s changed: sha256 %s after the seed, %s after uninstall", srlDBName, r.Before[srlDBName], r.After[srlDBName])
+	}
+	if r.SinceSeedErr != "" || r.KeepsErr != "" {
+		return fmt.Errorf("the harness home changed between the seed and uninstall: %s %s", r.SinceSeedErr, r.KeepsErr)
 	}
 	if r.UnchangedErr != "" {
 		return fmt.Errorf("the uninstall touched the harness home: %s", r.UnchangedErr)
-	}
-	if r.KeepsErr != "" || len(r.Change.Removed) != 0 {
-		return fmt.Errorf("the home did not keep since the seed: %s (removed %v)", r.KeepsErr, r.Change.Removed)
-	}
-	if !slices.Contains(r.Change.Changed, srlDBName) {
-		return fmt.Errorf("the runs' own rows did not reach %s (changed %v); Keeps proved nothing about the session database", srlDBName, r.Change.Changed)
-	}
-	for _, p := range r.Change.Changed {
-		if !strings.HasPrefix(p, srlDBName) {
-			return fmt.Errorf("%s changed outside the session database", p)
-		}
 	}
 	if r.AfterExport != r.SeedExport {
 		return fmt.Errorf("the seeded session's export changed after uninstall:\nbefore %s\nafter  %s", r.SeedExport, r.AfterExport)
@@ -1435,31 +1711,41 @@ func (w *srlWorld) homeUnchanged() error {
 
 func (w *srlWorld) seededSessionKept() error {
 	r := w.report
+	if r.SessionID != w.seedID {
+		return fmt.Errorf("dsh session import seeded %q, want %q", r.SessionID, w.seedID)
+	}
 	for _, in := range r.Installs {
-		if !in.Listed || in.KeepsEvents != "" {
-			return fmt.Errorf("%s: seeded session listed %v: %s", in.Step, in.Listed, in.KeepsEvents)
+		if in.KeepsEvents != "" {
+			return fmt.Errorf("%s: %s", in.Step, in.KeepsEvents)
 		}
 	}
-	if !r.AfterListed || r.AfterKeepsEvents != "" {
-		return fmt.Errorf("after uninstall: seeded session listed %v: %s", r.AfterListed, r.AfterKeepsEvents)
+	if r.AfterList.Code != 0 || !strings.Contains(r.AfterList.Stdout, r.SessionID) || r.AfterKeepsEvents != "" {
+		return fmt.Errorf("after uninstall: dsh session list exited %d (%s): %s", r.AfterList.Code, r.AfterList.Stdout, r.AfterKeepsEvents)
 	}
 	return nil
 }
 
 func (w *srlWorld) tamperedRefused() error {
 	r := w.report
-	if r.TamperedErr == "" || !strings.Contains(r.TamperedErr, "Get-AuthenticodeSignature") || !strings.Contains(r.TamperedErr, `"NotSigned"`) {
+	if r.TamperedErr == "" || !strings.Contains(r.TamperedErr, `"NotSigned"`) {
 		return fmt.Errorf("the unsigned release was not refused by its signature: %q", r.TamperedErr)
+	}
+	if r.TamperedReal != (runtime.GOOS == "windows") {
+		return fmt.Errorf("the real Get-AuthenticodeSignature read the unsigned dsh.exe: %v, want %v on %s", r.TamperedReal, runtime.GOOS == "windows", runtime.GOOS)
 	}
 	if r.TamperedLeft {
 		return errors.New("the refused dsh.exe was left to run")
 	}
 	return nil
 }
-
 func InitializeScenario_signed_release_and_known_limits_signed_release_pipeline_and_operator_lifecycle(ctx *godog.ScenarioContext) {
 	w := &srlWorld{}
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
+		if w.venue && err == nil && w.report.SignedBy != "" {
+			// The venue workflows require this line; it carries the evidence.
+			b, _ := json.Marshal(struct{ Staged, Before, After any }{w.report.Staged, w.report.Before, w.report.After})
+			fmt.Printf("evidence: DH-E-ELECTRONBUILDER-2 passed on the guarded venue (%s -> %s): %s\n", w.releases[0].Tag, w.releases[1].Tag, b)
+		}
 		if w.tmp != "" {
 			_ = os.RemoveAll(w.tmp)
 		}
@@ -1489,20 +1775,27 @@ func InitializeScenario_signed_release_and_known_limits_signed_release_pipeline_
 
 	ctx.Step(`^the committed S39 and S46 evidence records$`, w.theCommittedRecords)
 	ctx.Step(`^the provenance check reads them$`, w.theProvenanceCheckReadsThem)
-	ctx.Step(`^both records carry their wheel tables and no listed release wheel disagrees with the acceptance wheel of its platform$`, w.committedTablesAgree)
-	ctx.Step(`^the 39\.20 acceptance wheels are recorded in DH-S-39 and the release job records its wheels into DH-S-46$`, w.wheelsAreRecorded)
+	ctx.Step(`^every release wheel the committed DH-S-46 record lists has a SHA-256 beside the acceptance-wheel SHA-256 DH-S-39 records for the same platform$`, w.committedPairsAgree)
+	ctx.Step(`^every wheel platform without that pair in the committed records is a blocker the check names$`, w.committedGapsAreBlockers)
+	ctx.Step(`^while a committed blocker remains the acceptance draft is kept and the release client records no deletion$`, w.committedDraftKept)
+	ctx.Step(`^copies of them whose wheel tables (are as committed|already hold rows from an earlier 39\.20 run and release)$`, w.theCopies)
+	ctx.Step(`^the fixture 39\.20 acceptance wheels replace the acceptance wheel rows of the DH-S-39 copy and the release job records its wheels into the DH-S-46 copy$`, w.wheelsAreRecorded)
 	ctx.Step(`^the DH-S-46 "([^"]*)" section equals the committed golden "([^"]*)"$`, func(section, golden string) error {
 		return w.sectionEqualsGolden("## "+section, golden)
 	})
-	ctx.Step(`^every release wheel has a SHA-256 listed beside the acceptance-wheel SHA-256 for the same platform$`, w.everyReleaseWheelBesideAcceptance)
+	ctx.Step(`^every recorded release wheel has a SHA-256 listed beside the acceptance-wheel SHA-256 for the same platform$`, w.everyReleaseWheelBesideAcceptance)
 	ctx.Step(`^the rest of the committed DH-S-46 record is unchanged$`, w.restOfRecordUnchanged)
 
+	ctx.Step(`^the guarded venue that batch "([^"]*)" admits: a fresh Windows VM, a standard user and the signing identity's pinned thumbprint$`, w.theGuardedVenue)
 	ctx.Step(`^a scratch Windows machine that guarded batch "([^"]*)" admits as a standard user$`, w.aScratchMachine)
 	ctx.Step(`^a harness home seeded with one session$`, w.aSeededHome)
-	ctx.Step(`^the signed releases "([^"]*)" and "([^"]*)" built by the release step$`, w.theSignedReleases)
+	ctx.Step(`^the published signed releases DSH_UPGRADE_FROM_TAG and DSH_RELEASE_TAG$`, w.thePublishedReleases)
+	ctx.Step(`^the releases "([^"]*)" and "([^"]*)" built from this tree and signed by the release step with the fixture signing identity$`, w.theSignedReleases)
 	ctx.Step(`^DH-E-ELECTRONBUILDER-2 installs, upgrades and uninstalls as the standard user$`, w.theLifecycleRuns)
-	ctx.Step(`^Get-AuthenticodeSignature reports "([^"]*)" for every staged and installed dsh\.exe under the pinned thumbprint$`, w.signaturesValid)
+	ctx.Step(`^Get-AuthenticodeSignature reports "([^"]*)" for every staged and installed dsh\.exe under the pinned thumbprint$`, w.signaturesBy("Get-AuthenticodeSignature"))
+	ctx.Step(`^the fixture signing identity, not Get-AuthenticodeSignature, reports "([^"]*)" for every staged and installed dsh\.exe under its pinned thumbprint$`, w.signaturesBy("fixture"))
 	ctx.Step(`^exactly one dsh\.exe is on PATH after install and after upgrade$`, w.exactlyOneOnPath)
+	ctx.Step(`^the installed dsh\.exe prints its release's version, lists the seeded session and passes dsh store check$`, w.installedRuns)
 	ctx.Step(`^dsh\.exe is gone after uninstall$`, w.goneAfterUninstall)
 	ctx.Step(`^the before-and-after listing shows the harness home and its session database unchanged$`, w.homeUnchanged)
 	ctx.Step(`^the seeded session keeps every seeded event after install, upgrade and uninstall$`, w.seededSessionKept)
