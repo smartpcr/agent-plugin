@@ -5,6 +5,7 @@ package scenarios
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -110,8 +111,9 @@ func TestPagePolicyHoldsWithTerminal(t *testing.T) {
 // (open|idle|cuts|terminal|notify|second|installed|no-launch), {origin} and
 // {out} writing {"tabs":0,"address":"","history":[],"sessionShown":false,
 // "streamed":false,"openAfterIdle":false,"session":"","after":0,"cuts":[[1,2]],"echoed":false,
-// "notifications":[],"transcriptShown":false,"focused":false,"origin":"",
-// "installs":true,"sameUI":false,"sameCookie":false,"newTabs":0}; the cuts
+// "notifications":[],"title":"","transcriptShown":false,"focused":false,"origin":"",
+// "installs":true,"sameUI":false,"sameCookie":false,"newTabs":0}, the notify
+// step's title being the session title the tab shows; the cuts
 // step writes {out} once the turn of its last cut has closed, with after the
 // #stream-cursor data-after the first tab was drawn with and each cut the seq of
 // every session event its stream delivered since, by the end of that cut.
@@ -124,7 +126,7 @@ func TestDshOpensSystemBrowser(t *testing.T) {
 		type report struct {
 			Tabs, NewTabs                                                  int
 			After                                                          int64
-			Address, Origin, Session                                       string
+			Address, Origin, Session, Title                                string
 			History, Notifications                                         []string
 			Cuts                                                           [][]int64
 			SessionShown, Streamed, OpenAfterIdle, Echoed, TranscriptShown bool
@@ -160,6 +162,8 @@ func TestDshOpensSystemBrowser(t *testing.T) {
 		}
 		if x := step("notify"); len(x.Notifications) != 1 || x.TranscriptShown || !x.Focused {
 			t.Errorf("want one notification without transcript text whose selection focuses the tab, got %+v", x)
+		} else if n := x.Notifications[0]; x.Title == "" || !strings.Contains(n, x.Title) || !strings.Contains(strings.ToLower(n), "approv") {
+			t.Errorf("the notification %q does not name the session %q the tab shows and the approval", n, x.Title)
 		}
 		again := runDsh(t, time.Minute, []string{"DSH_HOME=" + s.Home}, s.Bin, "--home", s.Home)
 		if x := step("second"); again.code != 0 || x.Origin != origin {
