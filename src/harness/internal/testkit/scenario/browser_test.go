@@ -5,15 +5,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
 // TestMain runs the tests through dshbin, which builds the stub browser once per
@@ -105,20 +104,13 @@ func stubPIDs(t *testing.T, path string) []int {
 	return pids
 }
 
-// running reports whether process pid still exists. Windows opens no handle to
-// a process that has exited and been waited for; elsewhere signal 0 reaches
-// only a process that exists.
-func running(pid int) bool {
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	defer p.Release()
-	if runtime.GOOS == "windows" {
-		return true
-	}
-	return p.Signal(syscall.Signal(0)) == nil
-}
+// running reports whether process pid has not exited (subprocesstest.Exited).
+// Whether pid can still be opened does not tell: on Windows the process object
+// of a process that exited, and that its parent waited for, lives on while any
+// other process on the machine still holds a handle to it, so a waited-for stub
+// can still be opened, already signalled and with its exit code, for a while
+// after its test ended. Its exit code, not its handle, says it ended.
+func running(pid int) bool { return !subprocesstest.Exited(pid) }
 
 // assertExited fails t for each stub process still running.
 func assertExited(t *testing.T, pids []int) {
@@ -157,7 +149,10 @@ func TestOpenBrowserReleasesTheBrowserAtCleanup(t *testing.T) {
 // once the bound has passed instead of holding the test, and the cleanup still
 // stops the process and fails t, because the browser outlived its bound.
 func TestOpenBrowserWithinBoundsTheBrowsersOperations(t *testing.T) {
-	const life = 3 * time.Second
+	// The bound also covers the browser's start, which may take up to
+	// browser.StartTimeout (M3-C-15); a shorter life fails the open on a loaded
+	// machine before the evaluation it is about.
+	const life = browser.StartTimeout + 3*time.Second
 	pidFile := servingStub(t, true)
 	r := &recorder{}
 	t.Run("open", func(t *testing.T) {
