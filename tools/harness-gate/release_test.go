@@ -93,6 +93,21 @@ func TestReleaseCheckRefuses(t *testing.T) {
 					"      - run: curl -T dist/dsh.zip https://uploads.example.test\n"
 			})
 		}, [][]string{{ReleaseFiles[0], DshPublishJob, "ncipollo/release-action@v1", "not one of"}, {ReleaseFiles[0], "publishes outside", "curl -T"}}},
+		{"dsh-publish hides an action in a flow mapping", func(t *testing.T, root string) {
+			editReleaseInput(t, root, ReleaseFiles[0], func(s string) string {
+				return s + "      - { uses: ncipollo/release-action@v1, if: always(), with: { artifacts: 'dist/*.zip', allowUpdates: true } }\n"
+			})
+		}, [][]string{{ReleaseFiles[0], DshPublishJob, "publishes outside", "ncipollo/release-action@v1"}}},
+		{"dsh-publish hides a script in a flow mapping with a custom shell", func(t *testing.T, root string) {
+			editReleaseInput(t, root, ReleaseFiles[0], func(s string) string {
+				return s + "      - { shell: 'python {0}', run: \"import os\" }\n      - {\"run\": \"gh\\u0020release upload v1 dist/a.zip\"}\n"
+			})
+		}, [][]string{{ReleaseFiles[0], "shell \"python {0}\"", "not one of"}, {ReleaseFiles[0], "publishes outside", "gh release upload"}}},
+		{"dsh-publish uses a merge key", func(t *testing.T, root string) {
+			editReleaseInput(t, root, ReleaseFiles[0], func(s string) string {
+				return s + "      - name: x\n        <<: {uses: ncipollo/release-action@v1}\n"
+			})
+		}, [][]string{{ReleaseFiles[0], "does not parse as a workflow", "merge key"}, {ReleaseFiles[0], "does not parse as a workflow", "step must run script"}, {ReleaseFiles[0], "neither uses an action nor runs a script"}}},
 		{"dsh-publish runs goreleaser and publishes twice", func(t *testing.T, root string) {
 			editReleaseInput(t, root, ReleaseFiles[0], func(s string) string {
 				return s + "      - uses: goreleaser/goreleaser-action@v6\n      - run: go -C tools/harness-gate run . publish --root ../..\n"

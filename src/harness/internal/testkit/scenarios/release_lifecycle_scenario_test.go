@@ -5,6 +5,7 @@ package scenarios
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -34,19 +35,24 @@ const releaseWait = 5 * time.Minute
 // pinned signing certificate's thumbprint DSH_RELEASE_THUMBPRINT, and a session
 // export DSH_SCENARIO_ELECTRONBUILDER2_SEED,
 // When (1) both tags' Windows archives and dsh_checksums.txt are downloaded
-// from the release; (2) the older dsh.exe seeds the scenario's harness home
-// with the export, and the home is listed; (3) the older archive is installed
+// from the release and each archive's dsh.exe is staged; (2) the older dsh.exe
+// seeds the scenario's harness home with the export, the seeded session is
+// exported again, and the home is listed; (3) the older archive is installed
 // as the operator guide says (dsh.exe unpacked into the user's
 // %LOCALAPPDATA%\Programs\dsh, that folder on PATH), its web host started and
 // stopped once; (4) the newer archive's dsh.exe replaces it (Upgrade); (5) the
 // binary is deleted (Uninstall),
-// Then (1) every archive hashes to its dsh_checksums.txt line; (3) and (4)
-// Get-AuthenticodeSignature reports Valid, timestamped, by the pinned
-// certificate, "dsh version" prints the installed tag's version, exactly one
-// dsh.exe is on PATH, and "dsh session list" shows the seeded session; after
-// (4) "dsh store check" passes; (5) dsh.exe and its folder are gone, no dsh
-// registry key or Start-menu entry exists, the home lost no file and changed
-// none but the session database, and the seeded session is still listed.
+// Then (1) every archive hashes to its dsh_checksums.txt line and every staged
+// dsh.exe carries a Valid, timestamped Authenticode signature by the pinned
+// certificate before any dsh command runs (lifecycle.Stage); (3) and (4) the
+// installed copy is signed the same, "dsh version" prints the installed tag's
+// version, exactly one dsh.exe is on PATH, "dsh session list" shows the seeded
+// session and its export still starts with every seeded event, byte for byte
+// (lifecycle.KeepsEvents); after (4) "dsh store check" passes; (5) dsh.exe and
+// its folder are gone, no dsh registry key or Start-menu entry exists, the
+// home is byte-identical to its listing after the upgrade, it lost no file and
+// changed none but the session database since the seed, and the seeded
+// session still lists and exports with its seeded events unaltered.
 // The evidence lines record both tags' checksums, the signing identity and the
 // home listing before and after.
 //
@@ -79,26 +85,29 @@ func TestSignedBinaryLifecycleKeepsTheHome(t *testing.T) {
 			if err != nil {
 				t.Fatalf("(1) %s: %v", tag, err)
 			}
-			got, err := lifecycle.Verify(filepath.Join(dir, archive), archive, sums)
+			// Stage checks the archive's checksum and the extracted dsh.exe's
+			// Authenticode signature before any dsh command runs, and removes a
+			// binary that fails.
+			st, err := lifecycle.Stage(filepath.Join(dir, archive), sums, filepath.Join(dir, "staged", "dsh.exe"), pin, authenticode)
 			if err != nil {
 				t.Fatalf("(1) %s: %v", tag, err)
 			}
-			t.Logf("evidence: DH-E-ELECTRONBUILDER-2 (1) %s %s sha256 %s matches %s", tag, archive, got, lifecycle.ChecksumFile)
-			staged[i] = filepath.Join(dir, "staged", "dsh.exe")
-			exe, err := lifecycle.Extract(filepath.Join(dir, archive), "dsh.exe", staged[i])
-			if err != nil {
-				t.Fatalf("(1) %s: %v", tag, err)
-			}
-			t.Logf("evidence: DH-E-ELECTRONBUILDER-2 (1) %s dsh.exe sha256 %s", tag, exe)
+			staged[i] = st.Path
+			t.Logf("evidence: DH-E-ELECTRONBUILDER-2 (1) %s %s sha256 %s matches %s", tag, archive, st.ArchiveSHA256, lifecycle.ChecksumFile)
+			t.Logf("evidence: DH-E-ELECTRONBUILDER-2 (1) %s dsh.exe sha256 %s signed by %s (thumbprint %s), status %s, timestamped", tag, st.ExeSHA256, st.Signature.Subject, st.Signature.Thumbprint, st.Signature.Status)
 		}
 
-		// (2) Seed the home with one session, then list it.
+		// (2) Seed the home with one session, then export and list it.
 		r := runDsh(t, releaseWait, nil, staged[0], "--home", s.Home, "session", "import", seed, "--json")
 		var seeded struct {
 			ID string `json:"id"`
 		}
 		if r.code != 0 || json.Unmarshal([]byte(r.stdout), &seeded) != nil || seeded.ID == "" {
 			t.Fatalf("(2) session import exited %d:\n%s%s", r.code, r.stdout, r.stderr)
+		}
+		seedExport := releaseExport(t, staged[0], s.Home, seeded.ID, "(2)")
+		if _, err := lifecycle.ExportEvents(seedExport); err != nil {
+			t.Fatalf("(2) dsh session export %s: %v", seeded.ID, err)
 		}
 		before := releaseHomeListing(t, s.Home, "before")
 
@@ -135,7 +144,7 @@ func TestSignedBinaryLifecycleKeepsTheHome(t *testing.T) {
 			if err := sig.Check(pin); err != nil {
 				t.Fatalf("%s %s: Get-AuthenticodeSignature: %v", step, tag, err)
 			}
-			t.Logf("evidence: DH-E-ELECTRONBUILDER-2 %s %s signed by %s (thumbprint %s), status %s, timestamped", step, tag, sig.Subject, sig.Thumbprint, sig.Status)
+			t.Logf("evidence: DH-E-ELECTRONBUILDER-2 %s %s installed copy signed by %s (thumbprint %s), status %s, timestamped", step, tag, sig.Subject, sig.Thumbprint, sig.Status)
 			if on := lifecycle.OnPath("dsh.exe", path, lifecycle.IsFile); len(on) != 1 {
 				t.Errorf("%s: dsh.exe on PATH %d times: %v", step, len(on), on)
 			}
@@ -144,6 +153,9 @@ func TestSignedBinaryLifecycleKeepsTheHome(t *testing.T) {
 			}
 			if r := dsh("session", "list"); r.code != 0 || !strings.Contains(r.stdout, seeded.ID) {
 				t.Errorf("%s: dsh session list exited %d without the seeded %s:\n%s%s", step, r.code, seeded.ID, r.stdout, r.stderr)
+			}
+			if err := lifecycle.KeepsEvents(seedExport, releaseExport(t, installed, s.Home, seeded.ID, step)); err != nil {
+				t.Errorf("%s: the seeded session %s lost its earlier messages: %v", step, seeded.ID, err)
 			}
 			if i == 0 {
 				h := startDshOnTerminalIn(t, s.Workspace, env, installed, "--home", s.Home, "web", "--port", "0", "--no-open")
@@ -161,6 +173,7 @@ func TestSignedBinaryLifecycleKeepsTheHome(t *testing.T) {
 		if r := dsh("store", "check"); r.code != 0 {
 			t.Errorf("(4) dsh store check exited %d:\n%s%s", r.code, r.stdout, r.stderr)
 		}
+		upgraded := releaseHomeListing(t, s.Home, "after the upgrade")
 
 		// (5) Uninstall: delete the binary; the home stays.
 		if err := os.RemoveAll(programs); err != nil {
@@ -175,15 +188,46 @@ func TestSignedBinaryLifecycleKeepsTheHome(t *testing.T) {
 			t.Errorf("(5) a dsh registry key or Start-menu entry remains (HKCU, HKLM, Start menu = %s): %v", strings.TrimSpace(left), err)
 		}
 		after := releaseHomeListing(t, s.Home, "after")
+		if err := lifecycle.Compare(upgraded, after).Unchanged(); err != nil {
+			t.Errorf("(5) removing the program touched the harness home: %v", err)
+		}
 		change := lifecycle.Compare(before, after)
-		t.Logf("evidence: DH-E-ELECTRONBUILDER-2 (5) home changes: added %v, changed %v, removed %v", change.Added, change.Changed, change.Removed)
+		t.Logf("evidence: DH-E-ELECTRONBUILDER-2 (5) home changes since the seed: added %v, changed %v, removed %v", change.Added, change.Changed, change.Removed)
 		if err := change.Keeps(); err != nil {
 			t.Errorf("(5) the uninstall did not keep the harness home: %v", err)
 		}
 		if r := runDsh(t, releaseWait, nil, staged[1], "--home", s.Home, "session", "list"); r.code != 0 || !strings.Contains(r.stdout, seeded.ID) {
 			t.Errorf("(5) the seeded session %s is gone from the session database after uninstall:\n%s%s", seeded.ID, r.stdout, r.stderr)
 		}
+		if err := lifecycle.KeepsEvents(seedExport, releaseExport(t, staged[1], s.Home, seeded.ID, "(5)")); err != nil {
+			t.Errorf("(5) the seeded session %s lost its earlier messages after uninstall: %v", seeded.ID, err)
+		}
 	})
+}
+
+// releaseExport runs "dsh session export id --out -" with bin and returns the
+// export.
+func releaseExport(t *testing.T, bin, home, id, step string) []byte {
+	t.Helper()
+	r := runDsh(t, releaseWait, []string{"DSH_HOME=" + home}, bin, "--home", home, "session", "export", id, "--out", "-")
+	if r.code != 0 {
+		t.Fatalf("%s: dsh session export %s exited %d:\n%s", step, id, r.code, r.stderr)
+	}
+	return []byte(r.stdout)
+}
+
+// authenticode is releaseSignature for lifecycle.Stage: it returns the failure
+// instead of ending the test, so Stage can remove the unverified binary.
+func authenticode(file string) (lifecycle.Signature, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), releaseWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", lifecycle.SignatureScript)
+	cmd.Env = append(os.Environ(), "DSH_SIGNED_FILE="+file)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return lifecycle.Signature{}, fmt.Errorf("%v\n%s", err, out)
+	}
+	return lifecycle.ParseSignature(out)
 }
 
 // releaseHomeListing lists the harness home (path and SHA-256 of every file) and logs

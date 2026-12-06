@@ -120,6 +120,85 @@ func TestSignature(t *testing.T) {
 	}
 }
 
+// Stage leaves no binary to run unless the archive matches its checksum line and
+// the extracted dsh.exe is validly signed by the pinned certificate; the signer
+// is never asked about an archive whose checksum fails.
+func TestStageVerifiesBeforeAnythingRuns(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "dsh_1.2.3_windows_amd64.zip")
+	writeZip(t, archive, map[string]string{"dsh_1.2.3_windows_amd64/dsh.exe": "exe"})
+	body, _ := os.ReadFile(archive)
+	sums := map[string]string{filepath.Base(archive): sum(body)}
+	dest := filepath.Join(dir, "staged", "dsh.exe")
+	good := Signature{Status: "Valid", Thumbprint: "AB12CD", Subject: "CN=Owner", Timestamped: true}
+	sign := func(s Signature, err error) func(string) (Signature, error) {
+		return func(p string) (Signature, error) {
+			if b, rerr := os.ReadFile(p); rerr != nil || string(b) != "exe" {
+				t.Errorf("signer read %s: %q %v", p, b, rerr)
+			}
+			return s, err
+		}
+	}
+	st, err := Stage(archive, sums, dest, "AB12CD", sign(good, nil))
+	if err != nil || st.Path != dest || st.ExeSHA256 != sum([]byte("exe")) || st.ArchiveSHA256 != sum(body) || st.Signature != good || !IsFile(dest) {
+		t.Fatalf("Stage = %+v, %v", st, err)
+	}
+	for name, tc := range map[string]struct {
+		sign func(string) (Signature, error)
+		want string
+	}{
+		"unsigned":        {sign(Signature{Status: "NotSigned", Timestamped: true}, nil), "want Valid"},
+		"wrong publisher": {sign(Signature{Status: "Valid", Thumbprint: "FFFF", Timestamped: true}, nil), "pinned"},
+		"no timestamp":    {sign(Signature{Status: "Valid", Thumbprint: "AB12CD"}, nil), "timestamp"},
+		"signer fails":    {sign(Signature{}, os.ErrPermission), "permission"},
+	} {
+		if st, err := Stage(archive, sums, dest, "AB12CD", tc.sign); err == nil || !strings.Contains(err.Error(), tc.want) || st.Path != "" {
+			t.Errorf("%s: Stage = %+v, %v, want %q", name, st, err, tc.want)
+		}
+		if IsFile(dest) {
+			t.Errorf("%s: the unverified dsh.exe was left at %s", name, dest)
+		}
+	}
+	sums[filepath.Base(archive)] = sum([]byte("other"))
+	never := func(string) (Signature, error) { t.Error("signer called for a checksum mismatch"); return good, nil }
+	if _, err := Stage(archive, sums, dest, "AB12CD", never); err == nil || !strings.Contains(err.Error(), "hashes to") || IsFile(dest) {
+		t.Errorf("checksum mismatch: %v", err)
+	}
+}
+
+// The seeded session's events survive only when each is byte-for-byte unchanged
+// and in order at the start of the later export; same session id with an
+// altered or lost message is refused.
+func TestKeepsEvents(t *testing.T) {
+	export := func(events ...string) []byte {
+		return []byte(`{"dsh_export":1,"session":{"id":"S1"},"inherited":0}` + "\n" + strings.Join(append(events, `{"dsh_export_end":{"events":0,"sha256":"x"}}`), "\n") + "\n")
+	}
+	m1, m2 := `{"seq":1,"kind":"user","data":"hello"}`, `{"seq":2,"kind":"assistant","data":"hi"}`
+	seed := export(m1, m2)
+	if err := KeepsEvents(seed, seed); err != nil {
+		t.Errorf("unchanged: %v", err)
+	}
+	if err := KeepsEvents(seed, export(m1, m2, `{"seq":3,"kind":"user","data":"new"}`)); err != nil {
+		t.Errorf("new rows after the seed: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		after []byte
+		want  string
+	}{
+		"altered message": {export(m1, strings.Replace(m2, "hi", "replaced", 1)), "event 2 of 2 changed"},
+		"lost message":    {export(m1), "lost its events from event 2"},
+		"replaced":        {export(`{"seq":1,"kind":"user","data":"other"}`, m2), "event 1 of 2 changed"},
+		"not an export":   {[]byte("S1  2 events\n"), "after: not a session export"},
+	} {
+		if err := KeepsEvents(seed, tc.after); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+	if err := KeepsEvents(export(), seed); err == nil || !strings.Contains(err.Error(), "no event") {
+		t.Errorf("empty seed: %v", err)
+	}
+}
+
 // The home listing after uninstall keeps every file; only the session database
 // may change, and added files are recorded, not refused.
 func TestListingKeepsTheHome(t *testing.T) {
@@ -152,6 +231,12 @@ func TestListingKeepsTheHome(t *testing.T) {
 	after["config/web.yml"] = "x"
 	if err := Compare(before, after).Keeps(); err == nil || !strings.Contains(err.Error(), "secrets/key") || !strings.Contains(err.Error(), "config/web.yml changed") {
 		t.Errorf("a lost and a changed file: %v", err)
+	}
+	if err := Compare(before, before).Unchanged(); err != nil {
+		t.Errorf("equal listings: %v", err)
+	}
+	if err := c.Unchanged(); err == nil || !strings.Contains(err.Error(), "sessions.db") {
+		t.Errorf("a changed session database passed Unchanged: %v", err)
 	}
 }
 

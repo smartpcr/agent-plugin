@@ -146,6 +146,39 @@ func pathBase(name string) string {
 	return name[strings.LastIndex(name, "/")+1:]
 }
 
+// Staged is a release's dsh.exe that Stage verified.
+type Staged struct {
+	Path, ArchiveSHA256, ExeSHA256 string
+	Signature                      Signature
+}
+
+// Stage verifies a downloaded release archive before anything in it runs: the
+// archive must hash to its sums line, and the dsh.exe extracted to dest must
+// carry a signature (read by sign) that Check accepts for the pinned thumbprint.
+// On any failure dest is removed and the error returned, so no unverified
+// binary is left to run.
+func Stage(archive string, sums map[string]string, dest, pin string, sign func(path string) (Signature, error)) (Staged, error) {
+	name := filepath.Base(archive)
+	a, err := Verify(archive, name, sums)
+	if err != nil {
+		return Staged{}, err
+	}
+	exe, err := Extract(archive, "dsh.exe", dest)
+	if err == nil {
+		var s Signature
+		if s, err = sign(dest); err == nil {
+			if err = s.Check(pin); err == nil {
+				return Staged{dest, a, exe, s}, nil
+			}
+		}
+		err = fmt.Errorf("%s dsh.exe: Get-AuthenticodeSignature: %w", name, err)
+	}
+	if rerr := os.Remove(dest); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		err = errors.Join(err, rerr)
+	}
+	return Staged{}, err
+}
+
 // SignatureScript prints Get-AuthenticodeSignature of the file named by
 // $env:DSH_SIGNED_FILE as one JSON object: the status, the signer's thumbprint
 // and subject, and whether a timestamp countersigns it.
@@ -248,6 +281,52 @@ func (c Change) Keeps() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Unchanged fails unless the listings are equal: removing the program must not
+// touch the harness home at all.
+func (c Change) Unchanged() error {
+	if len(c.Added)+len(c.Removed)+len(c.Changed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the harness home changed: added %v, removed %v, changed %v", c.Added, c.Removed, c.Changed)
+}
+
+// ExportEvents splits a session export (sqlite export.go: a header line, one
+// line per event, a trailer line) into its event lines; anything else fails.
+func ExportEvents(export []byte) ([]string, error) {
+	lines := strings.Split(strings.TrimSuffix(string(export), "\n"), "\n")
+	if len(lines) < 2 || !strings.HasPrefix(lines[0], `{"dsh_export":`) || !strings.HasPrefix(lines[len(lines)-1], `{"dsh_export_end":`) {
+		return nil, errors.New("not a session export: no dsh_export header and trailer")
+	}
+	return lines[1 : len(lines)-1], nil
+}
+
+// KeepsEvents fails unless every event of the export before is in the export
+// after, byte for byte and in order, at its start: the seeded session still
+// holds its earlier messages unaltered. Events after them are the session's own
+// new rows and are allowed.
+func KeepsEvents(before, after []byte) error {
+	b, err := ExportEvents(before)
+	if err != nil {
+		return fmt.Errorf("before: %w", err)
+	}
+	a, err := ExportEvents(after)
+	if err != nil {
+		return fmt.Errorf("after: %w", err)
+	}
+	if len(b) == 0 {
+		return errors.New("the seeded session has no event to keep")
+	}
+	for i, e := range b {
+		if i >= len(a) {
+			return fmt.Errorf("the session lost its events from event %d of %d", i+1, len(b))
+		}
+		if a[i] != e {
+			return fmt.Errorf("the session's event %d of %d changed:\nbefore %s\nafter  %s", i+1, len(b), e, a[i])
+		}
+	}
+	return nil
 }
 
 // OnPath lists every file named name in the PATH list path, in order, each once.

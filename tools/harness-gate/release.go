@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/rhysd/actionlint"
 )
 
 // The release check (implementation-plan Stage 9.2; M2-DOD-7, NG-7; tech-spec sec. 4.6:
@@ -203,8 +205,9 @@ func checkRelease(root string) (base string, profiles int, anchor string, proble
 		if rel == ReleaseFiles[0] {
 			var dsh []string
 			var start int
+			full := cur
 			if cur, dsh, start = splitDshPublish(cur); dsh != nil {
-				problems = append(problems, checkDshPublish(rel, start, dsh)...)
+				problems = append(problems, checkDshPublish(rel, full, start, dsh)...)
 			}
 		}
 		if c, ok := byPath[rel]; !ok {
@@ -686,12 +689,14 @@ const DshPublishJob = "dsh-publish"
 var (
 	dshPublishCommand = regexp.MustCompile(`\bgo -C tools/harness-gate run \. publish\b`)
 	dshDirectPublish  = regexp.MustCompile(`(?i)goreleaser|\bgh\s+[a-z]|action-gh-release|upload-release-asset|/releases\b|\b(curl|wget|twine|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b`)
-	dshUses           = regexp.MustCompile(`^(?:-\s+)?uses:\s*["']?([^\s"']+)`)
 	// dshAllowedActions are the only actions the DshPublishJob may use: none of them
 	// can publish a release asset.
 	dshAllowedActions = []string{"actions/checkout@", "actions/setup-go@", "actions/upload-artifact@"}
-	workflowJobKey    = regexp.MustCompile(`^  [A-Za-z0-9_-]+:`)
-	needsCIPattern    = regexp.MustCompile(`(^|[\s\[,])ci($|[\s\],])`)
+	// dshShells are the only shells its scripts may run in: a custom shell is a
+	// command template that could publish.
+	dshShells      = []string{"bash", "pwsh"}
+	workflowJobKey = regexp.MustCompile(`^  [A-Za-z0-9_-]+:`)
+	needsCIPattern = regexp.MustCompile(`(^|[\s\[,])ci($|[\s\],])`)
 )
 
 // splitDshPublish splits release.yml at the DshPublishJob section: the comment lines
@@ -710,54 +715,93 @@ func splitDshPublish(src []byte) (rest []byte, section []string, start int) {
 	return []byte(strings.TrimRight(strings.Join(lines[:i], "\n"), "\n") + "\n"), lines[i:], i + 1
 }
 
-// checkDshPublish checks the DshPublishJob section (outside comments): it needs ci,
-// runs in the release-signing environment, publishes through exactly one harness-gate
-// publish command, uses no action outside dshAllowedActions, runs neither goreleaser,
-// gh nor a download or upload tool itself, and no other job follows it.
-func checkDshPublish(rel string, start int, section []string) (problems []string) {
+// checkDshPublish checks the DshPublishJob of release.yml (full) as GitHub reads it,
+// from actionlint's parse, so flow mappings, quoting and aliases cannot hide a step: it
+// needs ci, runs in the release-signing environment, calls no reusable workflow and
+// runs no container; its steps use only dshAllowedActions and the default shells, run
+// neither goreleaser, gh nor a download or upload tool, and run the harness-gate
+// publish command exactly once. From section (its lines, from line start) no other
+// job may follow it.
+func checkDshPublish(rel string, full []byte, start int, section []string) (problems []string) {
 	add := func(n int, format string, args ...any) {
 		problems = append(problems, fmt.Sprintf("%s:%d: %s: ", rel, n, DshPublishJob)+fmt.Sprintf(format, args...))
 	}
-	var env, needsCI bool
-	var publishes []int
 	job := false
 	for k, raw := range section {
-		n, l := start+k, stripYAMLComment(raw)
-		if strings.TrimSpace(l) == "" {
-			continue
-		}
-		if workflowJobKey.MatchString(l) {
+		if l := stripYAMLComment(raw); workflowJobKey.MatchString(l) {
 			if job {
-				add(n, "%q follows it; it must be the last job of %s (M2-DOD-7)", strings.TrimSpace(l), rel)
+				add(start+k, "%q follows it; it must be the last job of %s (M2-DOD-7)", strings.TrimSpace(l), rel)
 			}
 			job = true
 		}
-		t := strings.TrimSpace(l)
-		env = env || t == "environment: release-signing"
-		if v, ok := strings.CutPrefix(t, "needs:"); ok {
-			needsCI = needsCIPattern.MatchString(strings.TrimSpace(v))
-		}
-		if dshPublishCommand.MatchString(l) {
-			publishes = append(publishes, n)
-		}
-		if dshDirectPublish.MatchString(l) {
-			add(n, "publishes outside harness-gate publish: %q (M2-DOD-7)", t)
-		} else if m := dshUses.FindStringSubmatch(t); m != nil && !slices.ContainsFunc(dshAllowedActions, func(a string) bool { return strings.HasPrefix(m[1], a) }) {
-			add(n, "uses %q, which is not one of %q; it may publish outside harness-gate publish (M2-DOD-7)", m[1], dshAllowedActions)
-		}
 	}
-	if !env {
+	wf, errs := actionlint.Parse(full)
+	for _, e := range errs {
+		add(e.Line, "%s does not parse as a workflow: %s; nothing it publishes can be checked (M2-DOD-7)", rel, e.Message)
+	}
+	if wf == nil {
+		return problems
+	}
+	j := wf.Jobs[DshPublishJob]
+	if j == nil {
+		add(start, "is not a job of the parsed workflow (M2-DOD-7)")
+		return problems
+	}
+	line := func(p *actionlint.Pos) int {
+		if p == nil {
+			return start
+		}
+		return p.Line
+	}
+	if j.Environment == nil || j.Environment.Name == nil || j.Environment.Name.Value != "release-signing" {
 		add(start, "has no \"environment: release-signing\", the protected environment holding the certificate (step 46.6)")
 	}
-	if !needsCI {
+	if !slices.ContainsFunc(j.Needs, func(n *actionlint.String) bool { return n != nil && n.Value == "ci" }) {
 		add(start, "does not need ci; nothing is published unless ci passes")
+	}
+	if j.WorkflowCall != nil {
+		add(line(j.WorkflowCall.Uses.Pos), "calls the workflow %q, which may publish outside harness-gate publish (M2-DOD-7)", j.WorkflowCall.Uses.Value)
+	}
+	if j.Container != nil || j.Services != nil {
+		add(start, "runs a container or service, which may publish outside harness-gate publish (M2-DOD-7)")
+	}
+	shell := func(s *actionlint.String) {
+		if s != nil && !slices.Contains(dshShells, s.Value) {
+			add(line(s.Pos), "runs its scripts with the shell %q, not one of %q (M2-DOD-7)", s.Value, dshShells)
+		}
+	}
+	if j.Defaults != nil && j.Defaults.Run != nil {
+		shell(j.Defaults.Run.Shell)
+	}
+	var publishes []int
+	for _, st := range j.Steps {
+		switch x := st.Exec.(type) {
+		case *actionlint.ExecAction:
+			if uses := x.Uses.Value; !slices.ContainsFunc(dshAllowedActions, func(a string) bool { return strings.HasPrefix(uses, a) }) {
+				add(line(st.Pos), "publishes outside harness-gate publish: uses %q, which is not one of %q (M2-DOD-7)", uses, dshAllowedActions)
+			}
+		case *actionlint.ExecRun:
+			shell(x.Shell)
+			if x.Run == nil {
+				continue
+			}
+			for _, l := range strings.Split(x.Run.Value, "\n") {
+				if dshDirectPublish.MatchString(l) {
+					add(line(x.Run.Pos), "publishes outside harness-gate publish: %q (M2-DOD-7)", strings.TrimSpace(l))
+				}
+			}
+			for range dshPublishCommand.FindAllStringIndex(x.Run.Value, -1) {
+				publishes = append(publishes, line(x.Run.Pos))
+			}
+		default:
+			add(line(st.Pos), "has a step that neither uses an action nor runs a script (M2-DOD-7)")
+		}
 	}
 	if len(publishes) != 1 {
 		add(start, "runs \"go -C tools/harness-gate run . publish\" %d times (lines %v), not once", len(publishes), publishes)
 	}
 	return problems
 }
-
 func short(sha string) string {
 	if len(sha) > 7 {
 		return sha[:7]
