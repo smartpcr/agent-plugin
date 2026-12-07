@@ -25,9 +25,10 @@ import (
 )
 
 // BudgetsEnv names the directory of the reference runner's budget files
-// (DH-E-UICONV-7, DH-E-WEBAPP-6): <scenario>-budgets.json is written by the
-// first run that finds none and checks every later run, and each run leaves
-// its own record, <scenario>-run-<run>.json, beside it. Unset, the files go
+// (DH-E-UICONV-7, DH-E-WEBAPP-6): <scenario>-budgets-<key>.json, keyed by
+// the runner and the workload (budgetsFile), is written by the first run of
+// that runner and workload that finds none and checks every later one, and
+// each run leaves its own record, <scenario>-run-<run>.json, beside it. Unset, the files go
 // to the test's temporary directory, so every run is a calibration run.
 const BudgetsEnv = "DSH_BENCH_BUDGETS"
 
@@ -89,7 +90,7 @@ func benchCalibrated(t *testing.T, scenarioID, workload string, ms []bench.Metri
 		t.Logf("%s budgets: not calibrated or checked, the run failed", scenarioID)
 		return
 	}
-	path := filepath.Join(dir, scenarioID+"-budgets.json")
+	path := filepath.Join(dir, budgetsFile(scenarioID, workload, runner))
 	c, ok, err := bench.LoadCalibration(path)
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +110,20 @@ func benchCalibrated(t *testing.T, scenarioID, workload string, ms []bench.Metri
 	for _, o := range over {
 		t.Errorf("%s: %s", scenarioID, o)
 	}
+}
+
+// budgetsFile names the budget file of scenarioID on workload and runner:
+// <scenario>-budgets-<key>.json, key the first 12 hex digits of the SHA-256
+// of the runner and the workload. A budget file only checks runs of its own
+// runner and workload (bench.Calibration.Check), so each new runner or
+// workload calibrates its own file instead of failing against another's.
+func budgetsFile(scenarioID, workload string, runner bench.Runner) string {
+	h := sha256.New()
+	for _, p := range []string{runner.Label, runner.OS, runner.Arch, runner.CPU, runner.Governor, workload} {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+	}
+	return scenarioID + "-budgets-" + hex.EncodeToString(h.Sum(nil))[:12] + ".json"
 }
 
 // metric is a one-sample metric of a single run.
