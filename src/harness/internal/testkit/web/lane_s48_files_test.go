@@ -5,12 +5,14 @@ package web
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -156,6 +158,19 @@ func laneS48Hostile(rec string) string {
 		`<div class='lanehostile' hx-get='/api/files/` + laneSession + `/list' hx-trigger='load'>host</div>`
 }
 
+// laneS48Answered reports whether every request b logged from index from on,
+// but its event streams, has an answer: a response or a failure. A stream is
+// the page's live subscription, open for as long as the page is; what it draws
+// is waited for on the page.
+func laneS48Answered(b *scenario.Browser, from int) bool {
+	for _, q := range b.Evidence().Requests[from:] {
+		if q.Status == 0 && q.Failed == "" && q.Type != "EventSource" {
+			return false
+		}
+	}
+	return true
+}
+
 // TestLaneS48HostilePreview is the DH-E-UISIDE-5 clauses this lane checks on a
 // release build, which has no interactive preview mode: an HTML file, an SVG
 // with a script, and a Markdown file and a spreadsheet holding the same markup,
@@ -189,6 +204,7 @@ func TestLaneS48HostilePreview(t *testing.T) {
 	r.open(t)
 	r.send(t, "Are you ready?")
 	r.waitFor(t, "the answer", shows("Ready.")+` && `+idle)
+	from := len(r.b.Evidence().Requests)
 	if err := r.b.Navigate(r.proxy.URL() + "/sessions/" + laneSession + "/files"); err != nil {
 		t.Fatal(err)
 	}
@@ -197,10 +213,35 @@ func TestLaneS48HostilePreview(t *testing.T) {
 		return `[...document.querySelectorAll('#fb-list li.fb-row a')].find((a) => a.textContent === ` + jsStr(name) + `)`
 	}
 	r.waitFor(t, "the workspace's rows", `!!`+row("hostile.csv")+` && `+settled)
-	// The page's islands and icons load after it settles; the requests that count
-	// are those made once they have.
-	r.waitFor(t, "the page loaded", `document.readyState === 'complete'`)
-	time.Sleep(2 * time.Second)
+	// The page's islands and icons load after it settles, and the session's
+	// title (from its first prompt) is drawn in the navigation when the host
+	// has set it; the requests that count are those made once all that is
+	// done: every custom element defined, every image and font loaded, the
+	// title drawn, and every request the page sent answered.
+	loaded := `({ready: document.readyState === 'complete', defined: !document.querySelector(':not(:defined)'), images: [...document.images].every((i) => i.complete), fonts: document.fonts.status === 'loaded', title: document.querySelector('#sess-` + laneSession + ` > a')?.textContent === 'Are you ready?', settled: ` + settled + `})`
+	var page map[string]bool
+	look, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if scenario.Poll(look, func() bool {
+		var err error
+		if page, err = scenario.Eval[map[string]bool](r.b, loaded); err != nil || !laneS48Answered(r.b, from) {
+			return false
+		}
+		for _, ok := range page {
+			if !ok {
+				return false
+			}
+		}
+		return true
+	}) != nil {
+		var open []string
+		for _, q := range r.b.Evidence().Requests[from:] {
+			if q.Status == 0 && q.Failed == "" && q.Type != "EventSource" {
+				open = append(open, q.Type+" "+q.URL)
+			}
+		}
+		t.Fatalf("the Files page did not finish loading: %v; unanswered requests %q", page, open)
+	}
 	outside := `(() => { const b = document.body.cloneNode(true); b.querySelector('#pv')?.remove(); return document.title + location.href + b.outerHTML; })()`
 	before, err := scenario.Eval[string](r.b, outside)
 	if err != nil {
@@ -234,9 +275,24 @@ func TestLaneS48HostilePreview(t *testing.T) {
 			t.Errorf("the preview of %s draws the markup it holds (%v)", p.name, err)
 		}
 	}
-	// A refresh directive, a load trigger or a fetch acts within moments of its
-	// markup being drawn.
-	time.Sleep(2 * time.Second)
+	// A refresh directive, a load trigger, an image or a fetch sends its
+	// request once its markup is drawn, before the page settles. The page
+	// then asks for a sentinel of its own: once the browser has logged that
+	// request, any request of the previews' markup is logged before it.
+	sentinel := "/sessions/" + laneSession + "/preview?path=hostile.csv&lane=sentinel"
+	if _, err := scenario.Eval[bool](r.b, `fetch(`+jsStr(sentinel)+`, {credentials: 'same-origin'}).then(() => true, () => true)`); err != nil {
+		t.Fatalf("the sentinel request: %v", err)
+	}
+	scenario.Until(t, 30*time.Second, func() bool {
+		return slices.ContainsFunc(r.b.Evidence().Requests[from:], func(q scenario.BrowserRequest) bool {
+			return strings.HasSuffix(q.URL, sentinel) && (q.Status != 0 || q.Failed != "")
+		})
+	})
+	for _, q := range r.b.Evidence().Requests[from:] {
+		if strings.HasPrefix(q.URL, rec.URL) {
+			t.Errorf("the page sent %s %s", q.Method, q.URL)
+		}
+	}
 	if left, err := scenario.Eval[bool](r.b, `window.laneLeft !== undefined`); err != nil || left {
 		t.Errorf("a script of a preview ran (%v)", err)
 	}
@@ -386,6 +442,34 @@ func laneS48Office(t *testing.T, soffice string, present bool) {
 	}
 }
 
+// laneS48Edit writes edit(n) to the workspace file name, n = 1, 2, ..., until
+// the page shows shown. The host's watch of an open preview takes its
+// baseline once the preview's interest is open, which the page cannot see: an
+// edit made before then is in the baseline, so each attempt writes a longer
+// file, which the next look sees as a change. Each attempt waits on the page
+// for 5 s (the watch polls every second); all of them, for a minute.
+func laneS48Edit(t *testing.T, r *laneRun, what, name string, edit func(n int) string, shown string) {
+	t.Helper()
+	end := time.Now().Add(time.Minute)
+	for n := 1; ; n++ {
+		if err := os.WriteFile(filepath.Join(r.work, name), []byte(edit(n)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		look, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err := scenario.Poll(look, func() bool {
+			ok, err := scenario.Eval[bool](r.b, shown)
+			return err == nil && ok
+		})
+		cancel()
+		if err == nil {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d edits of %s: the page never showed %s", n, name, what)
+		}
+	}
+}
+
 // TestLaneS48PreviewFollows is DH-E-UISIDE-2's refresh clause on a release
 // build: a text file's open preview is drawn again with its new lines when
 // the file changes on disk, with no reload of the page; a PDF's preview keeps
@@ -421,23 +505,18 @@ func TestLaneS48PreviewFollows(t *testing.T) {
 	}
 	lines := `(document.querySelector('#pv ol.pv-lines')?.textContent || '')`
 	r.waitFor(t, "the preview of follow.txt", `document.querySelector('#pv')?.dataset.kind === 'text' && `+lines+`.includes('first') && `+settled)
-	// The watch takes its baseline once the preview's interest is open.
-	time.Sleep(2 * time.Second)
-	if err := os.WriteFile(filepath.Join(r.work, "follow.txt"), []byte("first\nlanechanged\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r.waitFor(t, "follow.txt's new line, drawn in place", lines+`.includes('lanechanged') && window.laneStay === 1`)
+	laneS48Edit(t, r, "follow.txt's new line, drawn in place", "follow.txt", func(n int) string {
+		return "first\nlanechanged" + strings.Repeat("!", n) + "\n"
+	}, lines+`.includes('lanechanged') && window.laneStay === 1`)
 
 	if _, err := scenario.Eval[bool](r.b, `(`+row("paper.pdf")+`).click(), true`); err != nil {
 		t.Fatal(err)
 	}
 	notice := `document.querySelector('#pv-changed')`
 	r.waitFor(t, "the preview of paper.pdf", `document.querySelector('#pv')?.dataset.kind === 'pdf' && !!document.querySelector('#pv dsh-pdf') && `+notice+`?.hidden && `+settled)
-	time.Sleep(2 * time.Second)
-	if err := os.WriteFile(filepath.Join(r.work, "paper.pdf"), []byte("%PDF-1.4\n% lane changed\n%%EOF\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r.waitFor(t, "paper.pdf's changed notice, its PDF kept", `(() => { const n = `+notice+`; return !!n && !n.hidden && n.textContent.includes('This file changed.') && !!n.querySelector('#pv-reload') && !!document.querySelector('#pv dsh-pdf') && window.laneStay === 1; })()`)
+	laneS48Edit(t, r, "paper.pdf's changed notice, its PDF kept", "paper.pdf", func(n int) string {
+		return "%PDF-1.4\n% lane changed" + strings.Repeat("!", n) + "\n%%EOF\n"
+	}, `(() => { const n = `+notice+`; return !!n && !n.hidden && n.textContent.includes('This file changed.') && !!n.querySelector('#pv-reload') && !!document.querySelector('#pv dsh-pdf') && window.laneStay === 1; })()`)
 	if _, err := scenario.Eval[bool](r.b, `document.querySelector('#pv-reload').click(), true`); err != nil {
 		t.Fatal(err)
 	}

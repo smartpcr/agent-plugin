@@ -196,7 +196,13 @@ func TestLaneS48TerminalRows(t *testing.T) {
 		laneS48Type(t, r.b, "sleep 600\r")
 	}
 	r.waitFor(t, "the sleep's command line", laneScreenCount("600")+` >= 1`)
-	time.Sleep(time.Second) // the shell starts the sleep
+	// The shell holds the line once the host reads the terminal as busy (no
+	// prompt up): the reading the close asks on.
+	busy := `fetch('/api/terminals/` + laneSession + `', {credentials: 'same-origin'}).then((x) => x.json()).then((l) => l.some((i) => i.id === ` + jsStr(strings.TrimPrefix(first, "term:")) + ` && i.activity === 'busy'), () => false)`
+	scenario.Until(t, 30*time.Second, func() bool {
+		ok, err := scenario.Eval[bool](r.b, busy)
+		return err == nil && ok
+	})
 	asked := false
 	closeTab := func(id string, busy bool) {
 		t.Helper()

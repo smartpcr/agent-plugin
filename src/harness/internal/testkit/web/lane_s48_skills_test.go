@@ -3,14 +3,13 @@
 package web
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/context/skill/fsprovider names MaxAge, how long the skills listing is cached before a disk edit shows
-	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -47,28 +46,27 @@ func TestLaneS48WorkspaceSkill(t *testing.T) {
 	file := filepath.Join(dir, "SKILL.md")
 	row := `document.querySelector('#skills-` + laneSession + `-list li[data-skill="laneskill"]')`
 	// The Skills section is drawn per visit from the catalogue, whose
-	// filesystem listing is reread once fsprovider.MaxAge has passed: a change
-	// on disk shows on a later visit. The lane visits after MaxAge, and again
-	// no sooner than 2*MaxAge, which keeps its page loads (each opens an
-	// attention stream) well inside the host's reconnect burst.
+	// filesystem listing is reread once its cache ages out: a change on disk
+	// shows on a later visit. The page fetches the section until what it
+	// draws shows what is looked for (a fetch opens no attention stream, so
+	// the host's reconnect burst is not spent), then visits it once.
 	settings := func(what, expr string) {
 		t.Helper()
-		list := laneReady + `!!document.querySelector('#skills-` + laneSession + `-list')`
-		for end := time.Now().Add(30 * time.Second); ; {
-			time.Sleep(fsprovider.MaxAge + 500*time.Millisecond)
-			if err := r.b.Navigate(r.proxy.URL() + "/settings?section=skills"); err != nil {
-				t.Fatal(err)
-			}
-			r.waitFor(t, "the Skills section", list)
-			if ok, err := scenario.Eval[bool](r.b, expr); err == nil && ok {
-				return
-			}
-			if time.Now().After(end) {
-				got, _ := scenario.Eval[string](r.b, `document.querySelector('#skills-`+laneSession+`-list').outerHTML`)
-				t.Fatalf("no visit of the Skills section showed %s: %s", what, got)
-			}
-			time.Sleep(fsprovider.MaxAge)
+		list := `!!document.querySelector('#skills-` + laneSession + `-list')`
+		fetched := `fetch('/settings?section=skills', {credentials: 'same-origin'}).then((x) => x.text()).then((h) => ((document) => ` + list + ` && (` + expr + `))(new DOMParser().parseFromString(h, 'text/html')), () => false)`
+		look, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		if scenario.Poll(look, func() bool {
+			ok, err := scenario.Eval[bool](r.b, fetched)
+			return err == nil && ok
+		}) != nil {
+			got, _ := scenario.Eval[string](r.b, `fetch('/settings?section=skills', {credentials: 'same-origin'}).then((x) => x.text()).then((h) => new DOMParser().parseFromString(h, 'text/html').querySelector('#skills-`+laneSession+`-list')?.outerHTML || h)`)
+			t.Fatalf("no draw of the Skills section showed %s: %s", what, got)
 		}
+		if err := r.b.Navigate(r.proxy.URL() + "/settings?section=skills"); err != nil {
+			t.Fatal(err)
+		}
+		r.waitFor(t, what+" in the Skills section", laneReady+list+` && (`+expr+`)`)
 	}
 	// The section lists the sessions whose agent runs: the lane's once its
 	// first turn ran.
