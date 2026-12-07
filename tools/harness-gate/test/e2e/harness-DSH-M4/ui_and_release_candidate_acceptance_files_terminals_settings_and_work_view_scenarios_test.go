@@ -102,7 +102,10 @@ type ftwWorld struct {
 	rec     acceptance.CandidateRecord
 	listed  string // the archive's digest in dsh_checksums.txt
 	browser string
-	env     []string
+	// winChrome is the win backend's pinned Chrome for Testing, passed to
+	// its lane units as DSH_BROWSER (twins); the process env is untouched.
+	winChrome string
+	env       []string
 	// envBin and envTag are DSH_BIN and DSH_RELEASE_TAG of the next run.
 	envBin, envTag string
 
@@ -996,10 +999,9 @@ func (w *ftwWorld) candidate() error {
 		if err != nil {
 			return err
 		}
-		// The Windows lane units inherit it: browser.Preflight reads DSH_BROWSER first.
-		if err := os.Setenv(acceptance.BrowserEnv, chrome); err != nil {
-			return err
-		}
+		// The win lane units get it through their unit env (twins), not the
+		// process env, which later scenarios and suites still read.
+		w.winChrome = chrome
 		w.browser = chrome + " (Chrome for Testing " + tjChromeVersion + "); " + w.browser
 	}
 	w.verdicts, w.rowsOn, w.units, w.records = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}, map[string]string{}
@@ -1448,6 +1450,11 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 			return err
 		}
 		env = append(env, ftwBudgetsEnv+"="+budgets)
+		// browser.Preflight reads DSH_BROWSER first; tjRunUnit sets the
+		// wsl backend's itself.
+		if b == "win" && w.winChrome != "" {
+			env = append(env, acceptance.BrowserEnv+"="+w.winChrome)
+		}
 		units := make([]tjUnit, len(names))
 		for i, t := range names {
 			units[i] = tjUnit{pkg: ftwWebPkg, tags: "scenario", browser: true, run: "^(" + t + ")$", want: "--- PASS: " + t + " (", env: strings.Join(env, "\n")}
