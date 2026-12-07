@@ -221,6 +221,12 @@ func TestRunAcrossLossIsOutcomeUnknown(t *testing.T) {
 // A run whose program exits while a descendant it started (its stdio
 // redirected, SIGTERM ignored) keeps going is reported only once the helper has
 // stopped that descendant too: the reply means the whole tree is gone.
+//
+// The descendant appends its count rather than rewriting the file: the stop
+// kills it at any instruction, and a kill between a rewrite's truncation and
+// its write would leave the file empty, which says nothing about whether the
+// descendant still runs. The program says "started" only once the descendant
+// has written, so the count is never empty when the run is reported.
 func TestARunIsReportedOnlyOnceItsWholeTreeIsGone(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("needs /bin/sh on the remote host")
@@ -230,15 +236,19 @@ func TestARunIsReportedOnlyOnceItsWholeTreeIsGone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	count := filepath.Join(w.ws, "count")
-	script := "(trap '' TERM; i=0; while :; do i=$((i+1)); echo $i > " + count + "; sleep 0.02; done) </dev/null >/dev/null 2>&1 & sleep 0.2; echo started"
+	script := "(trap '' TERM; i=0; while :; do i=$((i+1)); echo $i >> " + count + "; sleep 0.02; done) </dev/null >/dev/null 2>&1 & " +
+		"while [ ! -s " + count + " ]; do sleep 0.01; done; echo started"
 	var out bytes.Buffer
 	r, err := c.Run(ctx, ssh.RunParams{Argv: []string{"/bin/sh", "-c", script}, Unbounded: true}, &out)
 	if err != nil || r.ExitCode != 0 || !strings.Contains(out.String(), "started") {
 		t.Fatalf("the run: %+v, %v, output %q", r, err, out.String())
 	}
 	before, _ := os.ReadFile(count)
+	if len(before) == 0 {
+		t.Fatal("the descendant's count is empty after the program saw it written")
+	}
 	time.Sleep(300 * time.Millisecond)
-	if after, _ := os.ReadFile(count); len(before) == 0 || !bytes.Equal(before, after) {
+	if after, _ := os.ReadFile(count); !bytes.Equal(before, after) {
 		t.Fatalf("the descendant still runs after the run was reported: %q then %q", before, after)
 	}
 }
