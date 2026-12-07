@@ -87,6 +87,12 @@ func TestCloseIsBoundedWhileAWriteWaitsOnAnotherConnection(t *testing.T) {
 	if err := <-appended; err != nil {
 		t.Fatalf("the append in flight failed: %v", err)
 	}
+	// The short bound is for the first Close's wait on the write in flight. The
+	// later Close does the releases: two commits synced to disk and a TRUNCATE
+	// checkpoint. DH-ADR-STORE-3 bounds them by configuration but promises no
+	// disk speed, and on a Windows runner they ran past 200 ms. So this Close
+	// runs with the default bound.
+	sqlite.SetShutdownFlushTimeout(s, sqlite.DefaultShutdownFlushTimeout)
 	if err := s.Close(bg); err != nil {
 		t.Fatalf("the second Close: %v", err)
 	}
