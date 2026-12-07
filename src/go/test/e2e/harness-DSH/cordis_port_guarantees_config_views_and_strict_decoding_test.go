@@ -465,11 +465,17 @@ func (w *configViewsWorld) onlyListedReRecordings() error {
 	if err != nil {
 		return fmt.Errorf("git diff %s HEAD: %v: %s", base, err, changed)
 	}
+	// "was not re-recorded" is the stage's own record and stays as it was written
+	// (evidence/README.md: existing results are never rewritten), so it speaks for
+	// the Stage 2.3 commits only: none of them may have touched the golden.
 	if notReRecorded {
-		if changed != "" {
-			return fmt.Errorf("golden differs from the Stage 2.3 base %s, but the evidence says it was not re-recorded", base)
+		own, err := w.git("log", "--format=%H", "--fixed-strings", "--grep", "Config Views and Strict Decoding", base+"..HEAD", "--", w.goldenRel)
+		if err != nil {
+			return fmt.Errorf("git log: %v: %s", err, own)
 		}
-		return nil
+		if own != "" {
+			return fmt.Errorf("golden changed in a Stage 2.3 commit (%s), but the evidence says it was not re-recorded", strings.Join(strings.Fields(own), ", "))
+		}
 	}
 
 	// Re-recordings are listed: each commit that touched the golden since the
