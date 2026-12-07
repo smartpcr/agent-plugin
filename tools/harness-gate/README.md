@@ -219,9 +219,14 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   its leg (`copilot-cli` or `claude-code`) with its session credential. The `s32`
   job of `harness-scenarios.yml` runs it per row. `--stage DH-S-39` runs the
   DH-S-39 rows (`acceptance.SelectS39`) and `--stage DH-S-48` the DH-S-48 rows
-  (`acceptance.SelectS48`, Stage 10.4: steps 48.11..48.15) the same way;
+  (`acceptance.SelectS48`: Stage 10.3's steps 48.6..48.10 and DH-E-JOBS-6 of 48.1,
+  then Stage 10.4's steps 48.11..48.15) the same way;
   `--step 48.<n>` keeps one step's rows and refuses a `--scenario` of another step.
-  A DH-S-48 row's preflight adds `chromium` pinned by `DSH_BROWSER`,
+  A Stage 10.3 row's preflight adds `chromium` pinned by `DSH_BROWSER` (not for
+  the clean-VM row DH-E-JOBS-6, which adds `clean-vm`) and `logging-proxy` for
+  DH-E-LLM-5; its scenarios start only once `DSH_BIN` is bound to the candidate
+  named by `DSH_RC_VERSION`, `DSH_RC_ARCHIVE` and `DSH_RC_CHECKSUMS`.
+  A Stage 10.4 row's preflight adds `chromium` pinned by `DSH_BROWSER`,
   `release-candidate` (`DSH_BIN`'s SHA-256 must equal the `exe-sha256` that
   `rc-preflight` recorded in the `dsh-rc.manifest` beside it, for the version of
   `DSH_RELEASE_TAG`, before `"$DSH_BIN" --version` must print `dsh <version> (`;

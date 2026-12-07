@@ -117,7 +117,7 @@ The two test scenarios of Stage 10.1. Neither is a DH-E scenario row.
 
 ## Stage 10.3: composer, chat and conversation (48.6 .. 48.10)
 
-The runner of these rows is `harness-gate acceptance --story harness:DSH-M4 --stage DH-S-48 --step 48.<n> --lane win|wsl --run $DSH_ACCEPTANCE_RUN` (`acceptance.SelectS48`, `acceptance.SelectStep`, `s48Host` in `tools/harness-gate/s32run.go`). Its gates are those of DH-S-32: the entry (refused today, above), then the preflight of every selected row, then the scenarios. Each row's preflight checks its lane's host, its credential's model route (a one-turn `claude -p` request for `claude-session`), the pinned Chromium (`DSH_BROWSER`; a Chrome on PATH is never used, `S48Probe`) and its own services (`clean-vm` for DH-E-JOBS-6, `logging-proxy` for DH-E-LLM-5). A failed preflight records `fail (preflight: <service>)`, never a skip. `--step` keeps the step's rows; a `--scenario` of another step, or a step with no row on the lane, is refused with exit 2. The Safari half of a row is recorded `not run (macos-return-stage)` and never run (D-2, M4-C-3).
+The runner of these rows is `harness-gate acceptance --story harness:DSH-M4 --stage DH-S-48 --step 48.<n> --lane win|wsl --run $DSH_ACCEPTANCE_RUN` (`acceptance.SelectS48`, `selectStep` and `s48Host` in `tools/harness-gate/s32run.go`). Its gates are those of DH-S-32: the entry (refused today, above), then the preflight of every selected row, then the scenarios. Each row's preflight checks its lane's host, its credential's model route (a one-turn `claude -p` request for `claude-session`), the pinned Chromium (`DSH_BROWSER`; a Chrome on PATH is never used, `S48Probe`) and its own services (`clean-vm` for DH-E-JOBS-6, `logging-proxy` for DH-E-LLM-5). A failed preflight records `fail (preflight: <service>)`, never a skip. `--step` keeps the step's rows; a `--scenario` of another step, or a step with no row on the lane, is refused with exit 2. The Safari half of a row is recorded `not run (macos-return-stage)` and never run (D-2, M4-C-3).
 
 Every DH-S-48 scenario runs the release candidate (impl.md DH-S-48: "every other step runs it"). Before any scenario starts, the runner binds `DSH_BIN` to the candidate (`withReleaseCandidate` in `tools/harness-gate/s48candidate.go`): `DSH_RC_VERSION`, `DSH_RC_ARCHIVE` and `DSH_RC_CHECKSUMS` name the candidate as `rc-preflight` installed it; the archive's name must be the candidate archive of the lane's platform, its SHA-256 must match `dsh_checksums.txt`, the SHA-256 of `DSH_BIN` must equal that of the archive's `dsh` entry, and `DSH_BIN --version` must print the version. The bound line (`scenarios: release candidate: ...`) is the row's candidate identity; any mismatch (an unrelated or development binary, another version, a bad checksum, another platform, an unset variable) fails the run before a scenario starts (`TestS48ScenariosRunOnlyTheReleaseCandidate`).
 
@@ -148,6 +148,33 @@ Firefox (`DSH_FIREFOX`, E5) is walked by hand on each provided machine; impl.md 
 | DH-E-UICHAT-1 | Linux (WSL), Windows | the composer island steps (1) to (8), (10) and (11): every module from the host, zero policy violations, one chip with the caret after it, removed whole and restored, plain paste in one undo step | not run (entry refused) |
 | DH-E-LEXICAL-1 | Linux (WSL), Windows | a word composed with an input method (IME, e.g. Pinyin) and confirmed with Enter lands once in the draft and sends nothing; zero policy violations | not run (entry refused) |
 | DH-E-UICHAT-2 | Linux (WSL), Windows | step (5): the model picker opens by its control and by `/model`, searches and chooses another model, without an engine crash | not run (entry refused) |
+
+## Stage 10.4 rows (steps 48.11 to 48.15)
+
+Implementation-plan Stage 10.4 runs these 16 scenarios (30 rows) with
+`harness-gate acceptance --story harness:DSH-M4 --stage DH-S-48 --step 48.<n> --lane win|wsl --run $DSH_ACCEPTANCE_RUN`
+(`acceptance.SelectS48`; `--step` keeps one step's rows and refuses a `--scenario` of another). The run is one evidence record of gates `entry` (the scored DH-S-48 entry above), `preflight` and `scenarios`, as for DH-S-32 and DH-S-39. Every row's preflight is its host, its credential's route (one tiny completion), `chromium` pinned by `DSH_BROWSER`, and `release-candidate`: `DSH_BIN` must be the installed candidate — its SHA-256 equal to the `exe-sha256` that `harness-gate rc-preflight` recorded in the `dsh-rc.manifest` beside it for the version of `DSH_RELEASE_TAG` (a tree build stamped with the same version has another digest and fails), and only then its `--version` printing `dsh <version> (`. The record keeps the candidate's `sha256=`, its archive and `archive-sha256=` (the `sha256=` of the rc-preflight install line, so the row traces to that install) and version line, the path and version of the Chrome for Testing that passed the `chromium` preflight (every DH-S-48 row is a Chromium row, so each record names its browser build) and, on 48.15, the reference runner's label (`DSH_REFERENCE_RUNNER`), CPU model and governor (the active power scheme on Windows), each taken from the check that passed that preflight (`S48Probe.CheckIdentify`), never from a second probe. A failed preflight, an unreadable identity included, records `fail (preflight: <service>)` and the row does not run.
+
+| Step | Scenario | Lanes | Credential | Preflights beyond host, route, chromium and release-candidate | Scenario test |
+| --- | --- | --- | --- | --- | --- |
+| 48.11 | DH-E-UISIDE-2 | wsl, win | none | libreoffice (E4) | not authored yet |
+| 48.11 | DH-E-UISIDE-5 | wsl, win | none | - | not authored yet |
+| 48.11 | DH-E-API-4 | wsl, win | none | - | not authored yet |
+| 48.12 | DH-E-UISIDE-3 | wsl, win | none | - | not authored yet |
+| 48.12 | DH-E-API-3 | wsl, win | none | - | not authored yet |
+| 48.12 | DH-E-EXEC-9 | wsl, win | none | - | not authored yet |
+| 48.12 | DH-E-API-5 | wsl, win | none (no-model, authored DH-S-16) | - | `TestDisablingFeatureRemovesRoutes` (authored DH-S-16) |
+| 48.13 | DH-E-UISET-6 | wsl, win | claude-session | - | not authored yet |
+| 48.13 | DH-E-HOST-6 | wsl, win | none | - | not authored yet |
+| 48.14 | DH-E-UIWORK-1 | wsl, win | claude-session | - | not authored yet |
+| 48.14 | DH-E-UIWORK-3 | wsl, win | none | - | not authored yet |
+| 48.14 | DH-E-UIWORK-4 | wsl, win | claude-session | - | not authored yet |
+| 48.14 | DH-E-UIWORK-5 | wsl, win | claude-session | - | not authored yet |
+| 48.14 | DH-E-FS-6 | wsl, win | claude-session | - | not authored yet |
+| 48.15 | DH-E-WEBAPP-6 | win (reference runner) | claude-session | reference-runner | not authored yet |
+| 48.15 | DH-E-UICONV-7 | win (reference runner) | none | reference-runner | not authored yet |
+
+The speed budgets of 48.15 run on the reference runner alone, the Windows lab machine labelled `DSH_REFERENCE_RUNNER`: a WSL2 guest has no CPU governor of its own, so a Linux half there could not record one. The label is trusted, not verified: the `reference-runner` preflight checks only that it is a one-line label, so any machine with it set passes, and the CPU model and governor are recorded for review, never compared with a committed descriptor. Binding the label to that identity (failing on a mismatch with the budget file's recorded CPU and governor) is open until the 48.15 scenarios and their per-runner budget file are authored; until then no 48.15 row can run, calibrate or be judged. A scenario not authored yet is refused by the `scenarios` gate's preflight (`PreflightAt`), never skipped. DH-E-API-5 requires DH-S-48 itself, and built-through reaches DH-S-48 only when Stage 10.5 closes the stage on these rows. So the runner, which runs only behind the entry gate, admits that requirement for a row indexed under DH-S-48 and names it in the record (`scenarios: DH-E-API-5 requires DH-S-48, the stage this run accepts: admitted (built through DH-S-<n>)`). It still checks every other requirement (DH-S-21 and DH-S-26 for API-5), and a run of any other stage admits nothing (`TestPreflightAtAdmitsOnlyTheExecutingStage`, `TestS48RunnerAdmitsItsOwnStageRequirement`). No row has run: the entry is refused (above), so no Stage 10.4 run may start.
 
 ## Steps
 
@@ -302,6 +329,15 @@ Re-verification of the committed iteration-6 change at b8999d0e, with a clean wo
 | `go -C src/harness build ./...` and `go -C tools/harness-gate build ./...` | both exit 0 |
 | `git grep -nF 'ok := strings.Contains(sec, heading)'` | no matches. The substring transcript check is gone. |
 | `git grep -nF 'exportValid(cli, sid)'` | `jobs_view_llm_scenario_test.go:532`. The command's export file is checked as a whole export. |
+
+#### Stage 10.3 merge repair commands
+The merge of main (Stage 10.4, #570) at c40c4044 had kept only this branch's `dhs48rows.go` and its tests, dropping Stage 10.4's rows, the `release-candidate` and `reference-runner` preflights and `CheckIdentify`, so `go vet` failed. The repair restores main's `dhs48rows.go`, keeps its `S48Scenario = S39Scenario` shape, builds `S48Scenarios` from the Stage 10.3 rows (`s48ChatScenarios`, whose Safari halves are `MacOS` and whose Firefox items are `S48Firefox`) followed by the Stage 10.4 rows (`s48WorkViewScenarios`), restores main's Stage 10.4 tests and the "Stage 10.4 rows" section above, and moves the Stage 10.3 step tests onto main's `selectStep`. Run on the same workstation, `GOWORK=off`, over c40c4044 plus that change, before its commit.
+
+| Command | Result |
+| --- | --- |
+| `go -C tools/harness-gate vet ./...` and `go -C tools/harness-gate vet -tags e2e ./...` | both exit 0 (c40c4044 alone: `acceptance/dhs48.go:130: undefined: ServiceReleaseCandidate`) |
+| `go -C tools/harness-gate test ./acceptance/` | ok |
+| `go -C tools/harness-gate test . -run 'S48\|S39Acceptance\|S39Runner\|S32Scenarios\|RCPreflight\|S32Util4'` | ok: the Stage 10.4 tests (`TestS48AcceptanceCommandSelectsStep`, `TestS48RunnerRecordsCandidateAndReferenceRunner`, `TestS48IdentityComesFromThePassingCheck`, `TestS48RunnerAdmitsItsOwnStageRequirement`) and the Stage 10.3 tests (`TestS48AcceptanceCommandSelectsChatRows`, `TestS48RunnerRecordsPreflightFailure`, `TestS48RecordHasChatRunnerRows`, `TestS48ScenariosRunOnlyTheReleaseCandidate`) all PASS |
 
 ### Run identifiers
 Local runs only; no CI run, session or provider request. Credential kind: `none` (no model is called by the entry check, the preflights or the install).

@@ -6,22 +6,33 @@ package acceptance
 // machine with no zone database); its row keeps impl.md's step. Credentials are the
 // acceptance index's (TestS48ScenariosAreUniqueAndIndexed). DH-E-UICHAT-1,
 // DH-E-LEXICAL-1 and step (5) of DH-E-UICHAT-2 (the model picker, DH-ADR-39) name
-// every engine, so they have a Firefox checklist item and a Safari half.
+// every engine, so they have a Safari half (MacOS, recorded NotRunMacOS) and a
+// Firefox checklist item (S48Firefox). The release candidate these rows run is
+// bound before any scenario starts (withReleaseCandidate in the runner).
 var s48ChatScenarios = []S48Scenario{
-	{ID: "DH-E-JOBS-6", Step: "48.1", Windows: true, Credential: CredentialNone, Extra: []Service{ServiceCleanVM}},
-	{ID: "DH-E-UICHAT-1", Step: "48.6", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Safari: true,
-		Firefox: "the composer island steps (1) to (8), (10) and (11): every module from the host, zero policy violations, one chip with the caret after it, removed whole and restored, plain paste in one undo step"},
-	{ID: "DH-E-LEXICAL-1", Step: "48.6", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Safari: true,
-		Firefox: "a word composed with an input method (IME) and confirmed with Enter lands once in the draft and sends nothing; zero policy violations"},
-	{ID: "DH-E-UICHAT-2", Step: "48.7", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Safari: true,
-		Firefox: "step (5): the model picker opens by its control and by /model, searches and chooses another model, without an engine crash"},
-	{ID: "DH-E-UICHAT-3", Step: "48.7", Linux: true, Windows: true, Credential: CredentialNone, Browser: true},
-	{ID: "DH-E-UICHAT-4", Step: "48.7", Linux: true, Windows: true, Credential: CredentialNone, Browser: true},
-	{ID: "DH-E-UICONV-3", Step: "48.8", Linux: true, Windows: true, Credential: CredentialNone, Browser: true},
-	{ID: "DH-E-UICONV-6", Step: "48.8", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true},
-	{ID: "DH-E-JOBS-5", Step: "48.8", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true},
-	{ID: "DH-E-BUNDLE-1", Step: "48.9", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true},
-	{ID: "DH-E-BUNDLE-2", Step: "48.9", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true},
-	{ID: "DH-E-VIEW-6", Step: "48.10", Linux: true, Windows: true, Credential: CredentialNone, Browser: true},
-	{ID: "DH-E-LLM-5", Step: "48.10", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true, Extra: []Service{ServiceLoggingProxy}},
+	{ID: "DH-E-JOBS-6", Step: "48.1", Env: "E1, E7", Windows: true, Credential: CredentialNone, Extra: []Service{ServiceCleanVM}},
+	{ID: "DH-E-UICHAT-1", Step: "48.6", Env: "E1, E2, E5", Linux: true, Windows: true, MacOS: true, Credential: CredentialNone, Browser: true},
+	{ID: "DH-E-LEXICAL-1", Step: "48.6", Env: "E1, E2, E5", Linux: true, Windows: true, MacOS: true, Credential: CredentialNone, Browser: true},
+	{ID: "DH-E-UICHAT-2", Step: "48.7", Env: "E1, E2, E5", Linux: true, Windows: true, MacOS: true, Credential: CredentialNone, Browser: true},
+	{ID: "DH-E-UICHAT-3", Step: "48.7", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true},
+	{ID: "DH-E-UICHAT-4", Step: "48.7", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true},
+	{ID: "DH-E-UICONV-3", Step: "48.8", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true},
+	{ID: "DH-E-UICONV-6", Step: "48.8", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true},
+	{ID: "DH-E-JOBS-5", Step: "48.8", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true},
+	{ID: "DH-E-BUNDLE-1", Step: "48.9", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true},
+	{ID: "DH-E-BUNDLE-2", Step: "48.9", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true},
+	{ID: "DH-E-VIEW-6", Step: "48.10", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true},
+	{ID: "DH-E-LLM-5", Step: "48.10", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true, Extra: []Service{ServiceLoggingProxy}},
 }
+
+// s48Firefox is what the manual Firefox checklist walks for a DH-S-48 scenario
+// that names every engine (impl.md DH-S-48 "Manual checks": none count).
+var s48Firefox = map[string]string{
+	"DH-E-UICHAT-1":  "the composer island steps (1) to (8), (10) and (11): every module from the host, zero policy violations, one chip with the caret after it, removed whole and restored, plain paste in one undo step",
+	"DH-E-LEXICAL-1": "a word composed with an input method (IME) and confirmed with Enter lands once in the draft and sends nothing; zero policy violations",
+	"DH-E-UICHAT-2":  "step (5): the model picker opens by its control and by /model, searches and chooses another model, without an engine crash",
+}
+
+// S48Firefox is the Firefox checklist item of DH-S-48 scenario id, "" when it
+// has no Firefox half.
+func S48Firefox(id string) string { return s48Firefox[id] }
