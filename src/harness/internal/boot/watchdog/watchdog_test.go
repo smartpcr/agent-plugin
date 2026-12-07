@@ -371,6 +371,41 @@ func TestWatchdogKeepsAnIndependentAncestorCleanup(t *testing.T) {
 	within(t, "root dispose", root.Dispose)
 }
 
+// A wake with no cleanup due before the armed timer keeps that timer (one timer,
+// DH-D-BOOT-8). Several starts observed before the watchdog handles the first
+// nudge leave a second nudge pending; when it re-armed, the new timer was set from
+// a time read before the test advanced the clock, so it fell due a limit late and
+// the report never came.
+//
+//dsh:test DH-T-BOOT-19
+func TestWatchdogKeepsTheArmedTimerOnAStaleWake(t *testing.T) {
+	clk := clock.NewManual(time.Unix(0, 0))
+	s := newSink()
+	w := New(Options{Clock: clk, Limit: time.Second, Stuck: s.onStuck})
+	defer w.Close()
+	root := quietRoot()
+
+	w.Observe(Event{ID: 1, Fiber: root.Fiber(), Label: "socket"})
+	if !clk.BlockUntil(1, wallBound) {
+		t.Fatal("no timer armed")
+	}
+	// The third send returns only once the watchdog has handled the first two.
+	within(t, "stale wakes", func() {
+		for range 3 {
+			w.wake <- struct{}{}
+		}
+	})
+	if n := clk.Waiters(); n != 1 {
+		t.Fatalf("%d clock timers pending after stale wakes, want 1", n)
+	}
+	clk.Advance(time.Second)
+	s.await(t, "at the limit")
+	if got, want := s.stuckLines(), []string{`cleanup "socket" of root has not returned for 1s`}; !slices.Equal(got, want) {
+		t.Fatalf("reports = %q, want %q", got, want)
+	}
+	within(t, "root dispose", root.Dispose)
+}
+
 // Overdue lists only the cleanups running for the limit or longer.
 //
 //dsh:test DH-T-BOOT-19
