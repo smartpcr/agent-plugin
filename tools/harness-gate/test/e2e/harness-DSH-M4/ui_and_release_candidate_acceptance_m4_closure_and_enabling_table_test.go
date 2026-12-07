@@ -843,10 +843,11 @@ func InitializeScenario_ui_and_release_candidate_acceptance_m4_closure_and_enabl
 }
 
 func TestE2E_ui_and_release_candidate_acceptance_m4_closure_and_enabling_table(t *testing.T) {
+	// Each run gets a fresh binary directory and cache: t.TempDir is removed when the
+	// test ends, so paths cached by an earlier run (-count=2, reruns) would be stale.
 	s105BuildMu.Lock()
-	if s105BinDir == "" {
-		s105BinDir = t.TempDir()
-	}
+	s105BinDir = t.TempDir()
+	s105Binaries = map[string]string{}
 	s105BuildMu.Unlock()
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_ui_and_release_candidate_acceptance_m4_closure_and_enabling_table,
