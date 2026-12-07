@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,13 +110,15 @@ func TestParseProfileRejectsGarbage(t *testing.T) {
 // CoverageDebt holds a listed package to its pin, every other package to the floor,
 // and fails an entry whose package has reached the floor so the debt is removed.
 func TestCoverageDebt(t *testing.T) {
-	debt := map[string]int{"debt/p": 77}
+	debt := map[string]int{"debt/p": 77, "lane/p@windows": 60}
 	tests := []struct {
 		name string
 		cov  PackageCoverage
 		want string // "" passes
 	}{
 		{"debt package at its pin", PackageCoverage{"debt/p", 77, 100}, ""},
+		{"lane debt at its pin on its lane", PackageCoverage{"lane/p", 60, 100}, ""},
+		{"lane debt at the floor on its lane", PackageCoverage{"lane/p", 85, 100}, "lane/p: 85% reaches 85%; remove its CoverageDebt entry"},
 		{"debt package under its pin", PackageCoverage{"debt/p", 76, 100}, "debt/p: 76% < 77% of statements (76 of 100 covered) (CoverageDebt pin)"},
 		{"debt package at the floor", PackageCoverage{"debt/p", 85, 100}, "debt/p: 85% reaches 85%; remove its CoverageDebt entry"},
 		{"other package under the floor", PackageCoverage{"other/p", 80, 100}, "other/p: 80% < 85%"},
@@ -123,7 +126,7 @@ func TestCoverageDebt(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := CheckCoverageDebt([]PackageCoverage{tt.cov}, debt)
+			err := CheckCoverageDebt([]PackageCoverage{tt.cov}, debt, "windows")
 			switch {
 			case tt.want == "" && err != nil:
 				t.Fatalf("CheckCoverageDebt = %v, want pass", err)
@@ -134,12 +137,46 @@ func TestCoverageDebt(t *testing.T) {
 	}
 }
 
+// A "pkg@goos" entry holds its package on that platform only: on another
+// platform the package is held to the floor, so it passes there at the floor and
+// fails under it; a plain entry holds it on every platform.
+func TestCoverageDebtPerPlatform(t *testing.T) {
+	debt := map[string]int{"lane/p@windows": 60, "both/p": 50}
+	if err := CheckCoverageDebt([]PackageCoverage{{"lane/p", 85, 100}, {"both/p", 50, 100}}, debt, "linux"); err != nil {
+		t.Fatalf("on linux: %v, want lane/p at the floor and both/p at its pin to pass", err)
+	}
+	err := CheckCoverageDebt([]PackageCoverage{{"lane/p", 60, 100}}, debt, "linux")
+	if err == nil || !strings.Contains(err.Error(), "lane/p: 60% < 85%") {
+		t.Fatalf("on linux: %v, want lane/p held to the floor off its lane", err)
+	}
+	if pin, ok := DebtPin(debt, "lane/p", "windows"); !ok || pin != 60 {
+		t.Fatalf("DebtPin(lane/p, windows) = %d, %v", pin, ok)
+	}
+	if _, ok := DebtPin(debt, "lane/p", "linux"); ok {
+		t.Fatal("DebtPin(lane/p, linux) found a pin")
+	}
+}
+
+// Only the module's listed packages are judged: a helper program's own package
+// under testdata, which a child built with -cover reports, is dropped, and every
+// listed package keeps its entry.
+func TestOfPackagesKeepsTheListedPackages(t *testing.T) {
+	cov := []PackageCoverage{{"m/a", 1, 2}, {"m/a/testdata/helper", 0, 9}, {"m/b", 3, 3}}
+	got := OfPackages(cov, []string{"m/a", "m/b", "m/c"})
+	if want := []PackageCoverage{{"m/a", 1, 2}, {"m/b", 3, 3}}; !slices.Equal(got, want) {
+		t.Fatalf("OfPackages = %v, want %v", got, want)
+	}
+}
+
 // Every CoverageDebt entry is a pin under the floor: the list never hides a package
 // that already passes, and never lowers the bar to nothing.
 func TestCoverageDebtEntriesArePinsUnderTheFloor(t *testing.T) {
 	for pkg, pin := range CoverageDebt {
 		if pin <= 0 || pin >= CoverageFloor {
 			t.Errorf("CoverageDebt[%s] = %d, want 0 < pin < %d", pkg, pin, CoverageFloor)
+		}
+		if _, goos, lane := strings.Cut(pkg, "@"); lane && !slices.Contains([]string{"linux", "windows", "darwin"}, goos) {
+			t.Errorf("CoverageDebt[%s] names platform %q, not a lane's GOOS", pkg, goos)
 		}
 	}
 }
