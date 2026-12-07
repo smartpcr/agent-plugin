@@ -61,8 +61,10 @@ const (
 	rcsVenueEnv = "DSH_E2E_S102_VENUE"
 
 	// rcsLabTimeout bounds one step's run on the venue: each browser scenario has a
-	// 20-minute deadline and the runner's scenario budget is 100 minutes.
-	rcsLabTimeout = 3 * time.Hour
+	// 20-minute deadline and the runner's scenario budget is 100 minutes. The five
+	// steps (5 x 110m = 550m) fit inside the workflow's "go test -timeout 600m", so
+	// a stuck step reports its own diagnostic before the test binary panics.
+	rcsLabTimeout = 110 * time.Minute
 	// rcsStandInTimeout bounds one step's run when every input is withheld.
 	rcsStandInTimeout = 5 * time.Minute
 )
@@ -240,6 +242,9 @@ func rcsRunGate(env []string, timeout time.Duration, args ...string) (string, st
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// The context kills only harness-gate; its go test, drivers and browsers keep
+	// the output pipes open. WaitDelay makes Wait close them and return.
+	cmd.WaitDelay = 30 * time.Second
 	err = cmd.Run()
 	var exit *exec.ExitError
 	switch {
