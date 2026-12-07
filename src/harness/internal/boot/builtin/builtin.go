@@ -158,7 +158,7 @@ func Util() []catalog.Item {
 // has no default destination.
 func Host() []catalog.Item {
 	return []catalog.Item{
-		{Name: sharing.Name, Component: sharing.Component, Config: reflect.TypeFor[sharing.Config]()},
+		{Name: sharing.Name, Component: sharing.Component, Config: reflect.TypeFor[sharing.Config](), Provides: []string{sharing.ConfiguredKey.Name()}},
 		{Name: listen.Name, Component: listen.Component, Config: reflect.TypeFor[listen.Config](), Provides: []string{listen.Key.Name()}},
 		{Name: auth.Name, Component: auth.Component, Config: reflect.TypeFor[auth.Config](), Provides: []string{auth.Key.Name()}},
 		{Name: assets.Name, Component: assets.Component},
