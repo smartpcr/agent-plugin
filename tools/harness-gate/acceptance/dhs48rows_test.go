@@ -2,6 +2,8 @@ package acceptance
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -124,23 +126,51 @@ func TestSelectS48AndServices(t *testing.T) {
 	}
 }
 
-// The candidate preflight runs DSH_BIN, never a dsh found otherwise, and needs
-// the version of DSH_RELEASE_TAG; CheckIdentify records that version line from
-// the same check.
+// The candidate preflight runs DSH_BIN, never a dsh found otherwise, and only
+// when its SHA-256 is the exe-sha256 rc-preflight recorded beside it for the
+// version of DSH_RELEASE_TAG: a build of the tree that prints the same version
+// fails. CheckIdentify records the SHA-256, the archive and the version line
+// from the same check.
 func TestS48ReleaseCandidateProbe(t *testing.T) {
-	const bin = "/opt/dsh/dsh"
+	const candidate, treeBuild = "candidate bytes", "tree build bytes"
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	archiveSHA := strings.Repeat("a", 64)
+	record := func(version, exe string) string {
+		return CandidateRecord{Archive: "dsh_0.9.0-rc.1_linux_amd64.tar.gz", ArchiveSHA256: archiveSHA, Version: version, ExeSHA256: exe}.String()
+	}
+	const versionLine = "dsh 0.9.0-rc.1 (abc1234, 2026-05-01)\n"
 	for _, tc := range []struct {
-		name, bin, tag, out, want string
+		name, tag, exe, manifest, out, want string
+		unset                               bool
 	}{
-		{name: "candidate", bin: bin, tag: "v0.9.0-rc.1", out: "dsh 0.9.0-rc.1 (abc1234, 2026-05-01)\n"},
-		{name: "no DSH_BIN", tag: "v0.9.0-rc.1", want: BinEnv + " is not set"},
-		{name: "no tag", bin: bin, want: ReleaseTagEnv + " is not set"},
-		{name: "another build", bin: bin, tag: "v0.9.0-rc.1", out: "dsh 0.0.0-dev (dirty)\n", want: `want a line starting "dsh 0.9.0-rc.1 ("`},
+		{name: "candidate", tag: "v0.9.0-rc.1", exe: candidate, manifest: record("0.9.0-rc.1", sum(candidate)), out: versionLine},
+		{name: "no DSH_BIN", unset: true, tag: "v0.9.0-rc.1", exe: candidate, manifest: record("0.9.0-rc.1", sum(candidate)), out: versionLine, want: BinEnv + " is not set"},
+		{name: "no tag", exe: candidate, manifest: record("0.9.0-rc.1", sum(candidate)), out: versionLine, want: ReleaseTagEnv + " is not set"},
+		{name: "another build", tag: "v0.9.0-rc.1", exe: candidate, manifest: record("0.9.0-rc.1", sum(candidate)), out: "dsh 0.0.0-dev (dirty)\n", want: `want a line starting "dsh 0.9.0-rc.1 ("`},
+		{name: "same version, another hash", tag: "v0.9.0-rc.1", exe: treeBuild, manifest: record("0.9.0-rc.1", sum(candidate)), out: versionLine,
+			want: "has sha256=" + sum(treeBuild) + ", not the exe-sha256=" + sum(candidate)},
+		{name: "no manifest", tag: "v0.9.0-rc.1", exe: treeBuild, out: versionLine, want: "has no install manifest of rc-preflight"},
+		{name: "manifest of another version", tag: "v0.9.0-rc.1", exe: candidate, manifest: record("0.8.0", sum(candidate)), out: versionLine, want: "records version 0.8.0, not 0.9.0-rc.1"},
+		{name: "unreadable manifest", tag: "v0.9.0-rc.1", exe: candidate, manifest: "exe-sha256=" + sum(candidate) + "\n", out: versionLine, want: "names 1 of the 4 fields"},
 	} {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "dsh")
+		if err := os.WriteFile(bin, []byte(tc.exe), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if tc.manifest != "" {
+			if err := os.WriteFile(filepath.Join(dir, CandidateManifest), []byte(tc.manifest), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env := bin
+		if tc.unset {
+			env = ""
+		}
 		h := fakeHost{
 			path: map[string]string{bin: bin},
 			out:  map[string]string{"dsh": tc.out},
-			env:  map[string]string{BinEnv: tc.bin, ReleaseTagEnv: tc.tag},
+			env:  map[string]string{BinEnv: env, ReleaseTagEnv: tc.tag},
 		}
 		p := S48Probe{h.probe(func(context.Context, Service) error { return errors.New("base asked") })}
 		err := p.Check(context.Background(), ServiceReleaseCandidate)
@@ -151,8 +181,28 @@ func TestS48ReleaseCandidateProbe(t *testing.T) {
 		if fmt.Sprint(ierr) != fmt.Sprint(err) {
 			t.Errorf("%s: CheckIdentify err = %v, want Check's %v", tc.name, ierr, err)
 		}
-		if wantID := BinEnv + "=" + bin + ": dsh 0.9.0-rc.1 (abc1234, 2026-05-01)"; tc.want == "" && id != wantID || tc.want != "" && id != "" {
-			t.Errorf("%s: CheckIdentify = %q", tc.name, id)
+		wantID := BinEnv + "=" + bin + " sha256=" + sum(candidate) + " archive=dsh_0.9.0-rc.1_linux_amd64.tar.gz archive-sha256=" + archiveSHA + ": dsh 0.9.0-rc.1 (abc1234, 2026-05-01)"
+		if tc.want == "" && id != wantID || tc.want != "" && id != "" {
+			t.Errorf("%s: CheckIdentify = %q, want %q", tc.name, id, wantID)
+		}
+	}
+}
+
+// A CandidateManifest round-trips, and one with a field missing, repeated,
+// unknown or a digest that is not lowercase SHA-256 is refused.
+func TestParseCandidateRecord(t *testing.T) {
+	r := CandidateRecord{Archive: "dsh_1.2.3_linux_amd64.tar.gz", ArchiveSHA256: strings.Repeat("a", 64), Version: "1.2.3", ExeSHA256: strings.Repeat("b", 64)}
+	if got, err := ParseCandidateRecord([]byte(strings.ReplaceAll(r.String(), "\n", "\r\n"))); err != nil || got != r {
+		t.Fatalf("ParseCandidateRecord(String()) = %+v, %v; want %+v", got, err, r)
+	}
+	for name, bad := range map[string]string{
+		"missing field":  "archive=a\narchive-sha256=" + r.ArchiveSHA256 + "\nversion=1.2.3\n",
+		"repeated field": r.String() + "version=1.2.4\n",
+		"unknown field":  r.String() + "signer=x\n",
+		"upper-case hex": strings.Replace(r.String(), r.ExeSHA256, strings.ToUpper(r.ExeSHA256), 1),
+	} {
+		if _, err := ParseCandidateRecord([]byte(bad)); err == nil {
+			t.Errorf("%s: ParseCandidateRecord accepted %q", name, bad)
 		}
 	}
 }
