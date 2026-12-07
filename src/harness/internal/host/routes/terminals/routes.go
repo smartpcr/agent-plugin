@@ -223,10 +223,13 @@ out:
 var errMessage = errors.New("routes/terminals: a message is neither input nor a resize")
 
 // message applies one client message; a superseded socket's input and resize
-// are dropped, its output goes on.
+// are dropped, its output goes on. So is a message that races the terminal's
+// close: the exit notice that follows ends the socket with 1000, which the page
+// shows as ended, where ending it on the message (1011) would have the page
+// reattach to a closed terminal.
 func message(a *userterm.Attached, p []byte) error {
 	err := apply(a, p)
-	if herr.Has(err, userterm.ReasonSuperseded) {
+	if herr.Has(err, userterm.ReasonSuperseded) || herr.Has(err, userterm.ReasonClosed) {
 		return nil
 	}
 	return err

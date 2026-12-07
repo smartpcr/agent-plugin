@@ -392,26 +392,48 @@ func (a *Attached) Owns() bool {
 }
 
 func (a *Attached) owning() error {
+	if a.gone() {
+		return herr.Newf(ReasonClosed, "terminal %q was closed", a.k.id)
+	}
 	if !a.Owns() {
 		return herr.Newf(ReasonSuperseded, "a later attachment of terminal %q owns its input", a.k.id)
 	}
 	return nil
 }
 
-// Input types p into the terminal, if this attachment owns input.
+// gone reports whether the terminal is being closed or was closed.
+func (a *Attached) gone() bool {
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	return a.s.recs[a.k] != a.r || a.r.closing
+}
+
+// ended is err, or ReasonClosed when a close ended the terminal under it: a
+// keystroke or resize that races the close is told so, not the backend's
+// error about a program that is no longer there.
+func (a *Attached) ended(err error) error {
+	if err != nil && a.gone() {
+		return herr.Newf(ReasonClosed, "terminal %q was closed", a.k.id)
+	}
+	return err
+}
+
+// Input types p into the terminal, if this attachment owns input; once the
+// terminal is closing, ReasonClosed.
 func (a *Attached) Input(p []byte) error {
 	if err := a.owning(); err != nil {
 		return err
 	}
-	return a.s.terms.Input(owner(a.k.session), a.r.term, p)
+	return a.ended(a.s.terms.Input(owner(a.k.session), a.r.term, p))
 }
 
-// Resize resizes the terminal, if this attachment owns input.
+// Resize resizes the terminal, if this attachment owns input; once the
+// terminal is closing, ReasonClosed.
 func (a *Attached) Resize(size proc.Size) error {
 	if err := a.owning(); err != nil {
 		return err
 	}
-	if err := a.s.terms.Resize(owner(a.k.session), a.r.term, size); err != nil {
+	if err := a.ended(a.s.terms.Resize(owner(a.k.session), a.r.term, size)); err != nil {
 		return err
 	}
 	a.s.mu.Lock()

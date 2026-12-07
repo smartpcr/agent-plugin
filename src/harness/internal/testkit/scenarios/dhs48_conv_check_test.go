@@ -94,7 +94,7 @@ func planLog(t *testing.T, edit func(raw []any) []any) []protocol.Event {
 		"tool/result", map[string]any{"call_id": "s1", "message": shellText(1)},
 		"tool/call", map[string]any{"call_id": "p1", "name": "exit_plan_mode", "arguments": `{"plan":"# Plan\n- edit Hello"}`},
 		"question/asked", map[string]any{"id": "q1", "call": "p1", "intent": "plan-review"},
-		"question/answered", map[string]any{"id": "q1", "outcome": "answered", "text": "approve"},
+		"question/answered", map[string]any{"id": "q1", "outcome": "answered", "text": "approve", "by": map[string]any{"channel": "ui", "principal": "owner"}},
 		"tool/result", map[string]any{"call_id": "p1", "message": "changes requested: keep the signature"},
 		"plan/mode", map[string]any{"active": false, "by": "review"},
 		"tool/call", map[string]any{"call_id": "w2", "name": "edit", "arguments": `{"file_path":"greet.go"}`},

@@ -364,6 +364,41 @@ func TestAFailedCloseCanBeRetried(t *testing.T) {
 	}
 }
 
+// An attachment's input and resize while its terminal closes, and after, are
+// ReasonClosed: nothing is typed into a terminal being closed, and a message
+// racing the close is not the backend's error about a missing program.
+func TestInputToAClosingTerminalIsClosed(t *testing.T) {
+	s, _, echo, _ := rig(t, Options{})
+	ctx := context.Background()
+	create(t, s, "s1", "t1")
+	a, err := s.Attach("s1", "t1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Release()
+	echo.FailCloses.Store(1)
+	if err := s.Close(ctx, "s1", "t1"); err == nil {
+		t.Fatal("Close succeeded although the program's close failed")
+	}
+	for _, step := range []struct {
+		when string
+		do   func()
+	}{{"closing", func() {}}, {"closed", func() {
+		if err := s.Close(ctx, "s1", "t1"); err != nil {
+			t.Fatal(err)
+		}
+	}}} {
+		step.do()
+		when := step.when
+		if err := a.Input([]byte("late")); !herr.Has(err, ReasonClosed) {
+			t.Errorf("input while %s: %v, want %s", when, err, ReasonClosed)
+		}
+		if err := a.Resize(proc.Size{Cols: 100, Rows: 30}); !herr.Has(err, ReasonClosed) {
+			t.Errorf("resize while %s: %v, want %s", when, err, ReasonClosed)
+		}
+	}
+}
+
 func waitActivity(t *testing.T, terms *terminal.Service, session string, want terminal.Activity) {
 	t.Helper()
 	var got terminal.Activity

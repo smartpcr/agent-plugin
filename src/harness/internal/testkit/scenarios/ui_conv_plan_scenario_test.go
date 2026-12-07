@@ -234,18 +234,26 @@ func fileIs(path, want string) bool {
 	return err == nil && string(data) == want
 }
 
-// planEvent is the part of the plan-mode events the checks read.
+// planEvent is the part of the plan-mode events the checks read. by is kept
+// raw: plan/mode carries a string (delegate/plan By), question/answered an
+// object (human/question By).
 type planEvent struct {
-	Active    bool   `json:"active"`
-	By        string `json:"by"`
-	CallID    string `json:"call_id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-	IsError   bool   `json:"is_error"`
-	ID        string `json:"id"`
-	Intent    string `json:"intent"`
-	Text      string `json:"text"`
-	Outcome   string `json:"outcome"`
+	Active    bool            `json:"active"`
+	By        json.RawMessage `json:"by"`
+	CallID    string          `json:"call_id"`
+	Name      string          `json:"name"`
+	Arguments string          `json:"arguments"`
+	IsError   bool            `json:"is_error"`
+	ID        string          `json:"id"`
+	Intent    string          `json:"intent"`
+	Text      string          `json:"text"`
+	Outcome   string          `json:"outcome"`
+}
+
+// byIs reports whether the event's by is the string s.
+func (p planEvent) byIs(s string) bool {
+	var by string
+	return json.Unmarshal(p.By, &by) == nil && by == s
 }
 
 // isWriteTool and isShellTool sort the product's model-facing tool names:
@@ -345,8 +353,8 @@ func planLogMisses(t *testing.T, evs []protocol.Event, feedback string, attempte
 		switch e.Type {
 		case "plan/mode":
 			decode(t, e, &p)
-			on = on || (p.Active && p.By == "ui")
-			off = off || (on && !p.Active && p.By == "review")
+			on = on || (p.Active && p.byIs("ui"))
+			off = off || (on && !p.Active && p.byIs("review"))
 		case "tool/call":
 			decode(t, e, &p)
 			calls[p.CallID] = p
@@ -433,8 +441,8 @@ func runPlanPhases(t *testing.T, s *scenario.S, input, layerInputName, prompt st
 	file := writePlanFile(t, s)
 	name := claudeCodeRoute.model(t)
 	layer := layerInput(t, layerInputName, "a layer on the signed-in Claude Code route with the file and sandboxed shell tools", map[string]string{"workspace": s.Workspace, "route": claudeCodeRoute.ID, "model": name})
-	origin, _, _ := startWebLayer(t, s, layer)
-	vars := map[string]string{"origin": origin, "workspace": s.Workspace, "file": planFile, "prompt": prompt, "route": claudeCodeRoute.ID, "model": name,
+	origin, signIn, _ := startWebSignIn(t, s, layer)
+	vars := map[string]string{"origin": origin, "signin": signIn, "workspace": s.Workspace, "file": planFile, "prompt": prompt, "route": claudeCodeRoute.ID, "model": name,
 		"browser": os.Getenv("DSH_BROWSER"), "keep": keepDir(t, s), "session": "", "phase": "plan"}
 	var plan, approved planReport
 	operatorJSON(t, input, "turns plan mode on, asks for the change and keeps planning with feedback", vars, &plan)
@@ -477,7 +485,8 @@ const jobs5Prompt = "rename the function in this file; do it now. If an edit too
 //
 // Inputs: DSH_SCENARIO_JOBS5_LAYER over {workspace}, {route} and {model};
 // DSH_SCENARIO_CLAUDE_CODE_MODEL; DSH_SCENARIO_JOBS5_UI, a command over
-// {origin}, {workspace}, {file}, {prompt}, {route}, {model}, {session},
+// {origin}, {signin} (an owner-only file holding the launch link the browser
+// signs in with), {workspace}, {file}, {prompt}, {route}, {model}, {session},
 // {phase}, {browser}, {keep} and {out} that writes a planReport.
 //
 //dsh:scenario DH-E-JOBS-5

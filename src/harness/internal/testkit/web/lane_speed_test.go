@@ -68,7 +68,8 @@ const benchProbe = `(() => {
 // benchEarlier, the time to the first rendering opportunity after the earlier
 // window is in the transcript and the link moved on (or went, at the first
 // turn). It is false when there is nothing earlier. benchSettled is set once
-// htmx settled the swap: the link it brought is a plain link until then.
+// htmx settled this request's swap: the link it brought is a plain link until
+// then.
 const benchEarlier = `(() => {
   const link = document.querySelector('#transcript-earlier-link');
   if (!link) return false;
@@ -76,7 +77,12 @@ const benchEarlier = `(() => {
   const nodes = document.querySelectorAll('#transcript article.t-node').length;
   delete window.benchEarlier;
   window.benchSettled = false;
-  document.body.addEventListener('htmx:afterSettle', () => { window.benchSettled = true; }, { once: true });
+  // Only this request's settle counts: the live stream's swaps settle too.
+  document.body.addEventListener('htmx:afterSettle', function h(e) {
+    if (!(e.detail?.xhr?.responseURL || '').endsWith(href)) return;
+    document.body.removeEventListener('htmx:afterSettle', h);
+    window.benchSettled = true;
+  });
   const t0 = performance.now();
   const done = () => {
     const l = document.querySelector('#transcript-earlier-link');
@@ -260,6 +266,17 @@ func TestLaneSpeedBudgets(t *testing.T) {
 			t.Errorf("%s over budget: %s", name, rep)
 		}
 	}
+	// Beside the fixed budgets, the runner's own: the first run on it
+	// records every median as its budget, and a later run past one fails.
+	var metrics []bench.Metric
+	for _, name := range names {
+		m := bench.Metric{Name: name, Unit: "ms", Tolerance: timeTolerance}
+		for _, s := range samples[name] {
+			m.Samples = append(m.Samples, float64(s)/float64(time.Millisecond))
+		}
+		metrics = append(metrics, m)
+	}
+	benchCalibrated(t, "DH-E-WEBAPP-6", benchWorkload(bench.Session(), []byte(strings.Join(reply, "")), []byte(benchPace)), metrics)
 }
 
 // loadQuiet is how long the opened page is watched for a request it makes
