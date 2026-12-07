@@ -802,7 +802,7 @@ func (a *activation) release() error {
 		cause = agent.CauseParent
 	}
 	ag := a.h.Agent()
-	if ag.Status() == agent.StatusRunning {
+	if working(ag) {
 		a.mu.Lock()
 		a.stopped = true
 		a.mu.Unlock()
@@ -821,6 +821,22 @@ func (a *activation) release() error {
 	}
 	a.mark("S4", "release "+string(CleanupOK))
 	return nil
+}
+
+// working is whether a stop of ag cancels work (S2): a turn running, or input
+// it would run, as the task A5 sent before its first turn opens. It is the
+// complement of the idle S1 closes on (WaitIdle), so a stop that meets the
+// task still queued is a stop, not a release of an idle child; an agent whose
+// loop has stopped runs nothing.
+func working(ag agent.Agent) bool {
+	select {
+	case <-agent.Done(ag):
+		return false
+	default:
+	}
+	now, cancel := context.WithCancel(context.Background())
+	cancel()
+	return agent.WaitIdle(now, ag) != nil
 }
 
 // capture is S3: the outcome of the last turn since the run's start and the

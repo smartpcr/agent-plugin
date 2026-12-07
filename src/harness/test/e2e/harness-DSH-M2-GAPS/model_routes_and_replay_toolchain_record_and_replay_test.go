@@ -137,23 +137,106 @@ func trrKeyless(env []string) []string {
 	return out
 }
 
-// trrGoEnv is the environment of a child go command: keyless, GOWORK=off and
+// trrTempHomes is one NAME=dir entry per trrHomes variable, each a fresh empty
+// temp dir, and those dirs. A child that needs the user's home (dsh's
+// context.instructions resolves ~/.agents, DH-D-CONTEXT-2) finds one, and it
+// holds no key and no config, so the child stays keyless.
+func trrTempHomes() ([]string, []string, error) {
+	base, err := trrTemp("homes-")
+	if err != nil {
+		return nil, nil, err
+	}
+	var env, dirs []string
+	for _, name := range trrHomes {
+		d := filepath.Join(base, strings.ToLower(name))
+		if err := os.Mkdir(d, 0o700); err != nil {
+			return nil, nil, err
+		}
+		dirs = append(dirs, d)
+		env = append(env, name+"="+d)
+	}
+	return env, dirs, nil
+}
+
+// trrGoCacheVars are the go dirs a child go command resolves from its home
+// unless they are set.
+var trrGoCacheVars = []string{"GOCACHE", "GOMODCACHE", "GOPATH"}
+
+// The go dirs of this process, resolved once per test binary.
+var (
+	trrGoCacheOnce sync.Once
+	trrGoCacheEnv  []string
+	trrGoCacheErr  error
+)
+
+// trrGoCaches is GOCACHE, GOMODCACHE and GOPATH as this process's go resolves
+// them, as NAME=value entries, so a child go command with a temp home keeps
+// the warm build and module caches instead of starting cold or, on Linux with
+// no GOCACHE and GOPATH set, finding none. They hold build output and module
+// sources, never a key.
+func trrGoCaches() ([]string, error) {
+	trrGoCacheOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), trrWithin)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "go", append([]string{"env"}, trrGoCacheVars...)...)
+		cmd.Env = append(os.Environ(), "GOWORK=off")
+		out, err := cmd.Output()
+		if err != nil {
+			trrGoCacheErr = fmt.Errorf("go env %s: %w", strings.Join(trrGoCacheVars, " "), err)
+			return
+		}
+		vals := strings.Split(strings.TrimRight(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n"), "\n")
+		if len(vals) != len(trrGoCacheVars) {
+			trrGoCacheErr = fmt.Errorf("go env %s printed %q", strings.Join(trrGoCacheVars, " "), out)
+			return
+		}
+		for i, name := range trrGoCacheVars {
+			if vals[i] != "" {
+				trrGoCacheEnv = append(trrGoCacheEnv, name+"="+vals[i])
+			}
+		}
+	})
+	return trrGoCacheEnv, trrGoCacheErr
+}
+
+// trrGoEnv is the environment of a child go command: keyless, every home at a
+// fresh empty temp dir (trrTempHomes), this process's go caches, GOWORK=off and
 // GOFLAGS without -tags, so each child picks its own tags.
-func trrGoEnv(extra ...string) []string {
+func trrGoEnv(extra ...string) ([]string, error) {
 	var keep []string
 	for _, f := range strings.Fields(os.Getenv("GOFLAGS")) {
 		if !strings.HasPrefix(f, "-tags") && !strings.HasPrefix(f, "--tags") {
 			keep = append(keep, f)
 		}
 	}
+	caches, err := trrGoCaches()
+	if err != nil {
+		return nil, err
+	}
+	homes, _, err := trrTempHomes()
+	if err != nil {
+		return nil, err
+	}
 	var env []string
 	for _, kv := range trrKeyless(os.Environ()) {
 		name, _, _ := strings.Cut(kv, "=")
-		if !strings.EqualFold(name, "GOFLAGS") && !strings.EqualFold(name, "GOWORK") {
+		if !strings.EqualFold(name, "GOFLAGS") && !strings.EqualFold(name, "GOWORK") &&
+			!slices.ContainsFunc(trrGoCacheVars, func(v string) bool { return strings.EqualFold(v, name) }) {
 			env = append(env, kv)
 		}
 	}
-	return append(append(env, "GOWORK=off", "GOFLAGS="+strings.Join(keep, " ")), extra...)
+	env = append(append(env, homes...), caches...)
+	return append(append(env, "GOWORK=off", "GOFLAGS="+strings.Join(keep, " ")), extra...), nil
+}
+
+// trrGoRun runs a child go command (argv) in dir under trrGoEnv(extra...),
+// bounded by trrGoWithin, as trrRun does.
+func trrGoRun(dir string, extra []string, argv ...string) (int, string, error) {
+	env, err := trrGoEnv(extra...)
+	if err != nil {
+		return -1, "", err
+	}
+	return trrRun(trrGoWithin, dir, env, argv...)
 }
 
 // trrRun runs argv in dir with env and returns its exit code and combined output.
@@ -218,7 +301,7 @@ func (w *trrWorld) build() error {
 			if b.tags != "" {
 				args = append(args, "-tags", b.tags)
 			}
-			code, out, err := trrRun(trrGoWithin, w.mod, trrGoEnv(), append(args, b.pkg)...)
+			code, out, err := trrGoRun(w.mod, nil, append(args, b.pkg)...)
 			if err == nil && code != 0 {
 				err = fmt.Errorf("go build %s: exit %d\n%s", b.pkg, code, out)
 			}
@@ -233,21 +316,12 @@ func (w *trrWorld) build() error {
 
 // dshEnv is a keyless env with every home at a fresh empty temp dir.
 func (w *trrWorld) dshEnv() ([]string, error) {
-	env := trrKeyless(os.Environ())
-	base, err := trrTemp("homes-")
+	homes, dirs, err := trrTempHomes()
 	if err != nil {
 		return nil, err
 	}
-	w.homes = nil
-	for _, name := range trrHomes {
-		d := filepath.Join(base, strings.ToLower(name))
-		if err := os.Mkdir(d, 0o700); err != nil {
-			return nil, err
-		}
-		w.homes = append(w.homes, d)
-		env = append(env, name+"="+d)
-	}
-	return env, nil
+	w.homes = dirs
+	return append(trrKeyless(os.Environ()), homes...), nil
 }
 
 func (w *trrWorld) dsh(args ...string) error {
@@ -644,7 +718,7 @@ func (w *trrWorld) buildsItsLauncherLayer(words string) error {
 		return err
 	}
 	outFile := filepath.Join(filepath.Dir(ov), "ops.json")
-	code, out, err := trrRun(trrGoWithin, w.mod, trrGoEnv("TRR_E2E_WORDS="+strings.Join(w.words, "\x1f"), "TRR_E2E_OUT="+outFile),
+	code, out, err := trrGoRun(w.mod, []string{"TRR_E2E_WORDS=" + strings.Join(w.words, "\x1f"), "TRR_E2E_OUT=" + outFile},
 		"go", "test", "-overlay", ov, "-run", "^TestE2EToolchainLauncherLayerProbe$", "./internal/boot/")
 	if err != nil {
 		return err
@@ -791,7 +865,7 @@ func (w *trrWorld) fieldsEqualCommittedJSON() error {
 }
 
 func (w *trrWorld) fixtureTestsPass() error {
-	code, out, err := trrRun(trrGoWithin, w.mod, trrGoEnv(), "go", "test", "./internal/testkit/fixture/")
+	code, out, err := trrGoRun(w.mod, nil, "go", "test", "./internal/testkit/fixture/")
 	if err != nil {
 		return err
 	}
@@ -809,7 +883,7 @@ func (w *trrWorld) replaySuite() error {
 		if trrSuite.before, trrSuite.err = trrTrees(dirs...); trrSuite.err != nil {
 			return
 		}
-		trrSuite.code, trrSuite.out, trrSuite.err = trrRun(trrGoWithin, w.mod, trrGoEnv(),
+		trrSuite.code, trrSuite.out, trrSuite.err = trrGoRun(w.mod, nil,
 			"go", "test", "-tags", "replay", "-v", "./test/replay/...")
 		if trrSuite.err == nil {
 			trrSuite.after, trrSuite.err = trrTrees(dirs...)
@@ -980,7 +1054,7 @@ func (w *trrWorld) classifyAndDriverRun() error {
 	}
 	// The broken entry fails its subtest, so the child's exit is 1 by design;
 	// the results are read per subtest.
-	_, w.probeOut, err = trrRun(trrGoWithin, w.mod, trrGoEnv("TRR_E2E_ROOT="+w.seedRoot, "DSH_REPLAY_REFRESH=1"),
+	_, w.probeOut, err = trrGoRun(w.mod, []string{"TRR_E2E_ROOT=" + w.seedRoot, "DSH_REPLAY_REFRESH=1"},
 		"go", "test", "-tags", "replay", "-v", "-overlay", ov, "-run", "^TestE2EToolchain(Classify|Driver)Probe$", "./test/replay/")
 	return err
 }
@@ -1242,7 +1316,7 @@ func (w *trrWorld) configReplayRuns() error {
 	if err != nil {
 		return err
 	}
-	code, out, err := trrRun(trrGoWithin, gate, trrGoEnv("TRR_E2E_OUT="+w.clauseDir, "TRR_E2E_ROOT="+w.repo, "TRR_E2E_DSH="+trrBins.dsh),
+	code, out, err := trrGoRun(gate, []string{"TRR_E2E_OUT=" + w.clauseDir, "TRR_E2E_ROOT=" + w.repo, "TRR_E2E_DSH=" + trrBins.dsh},
 		"go", "test", "-overlay", ov, "-run", "^TestE2EToolchainReplayClauseProbe$", ".")
 	if err != nil {
 		return err

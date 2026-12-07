@@ -16,6 +16,14 @@ platform is enabled only by one `pass` row carrying its commit, the `owner-runti
 its run record, and `TestS39CommittedProfileRows` fails when this table and that record disagree. The boot reads the same
 decision from `profile.Recorded()`, which `TestRecordedFollowsEnablingTable` holds equal to these rows.
 
+The DH-S-40..DH-S-46 rows (the UI and release features) are regenerated from the ClosureRecord of
+[DH-S-48.md](DH-S-48.md) (`closure.S48Features`, `closure.RegenerateS48Features`; Stage 10.5,
+M4-I-10): every DH-S-48 scenario proves exactly one of these features, and a feature is enabled on
+Linux or Windows only when each of its proving rows there reads `pass` from a real run with its run id
+and commit (the closure's own row rule, M4-C-20). A failed or unrun proving row leaves it disabled,
+naming the row; macOS stays disabled (D-2). `TestS48CommittedFeatureRows` fails when this table and
+that record disagree.
+
 ## Disabled at M4 regardless of platform (tech-spec sec. 4.4)
 
 | ID | Disabled at M4 | Because | Lifted by (M5 tech-spec sec. 2.3) |
@@ -86,24 +94,24 @@ not listed.
 | Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Linux | disabled (DH-E-CLI-3: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | Windows | disabled (DH-E-CLI-3: not run (entry refused)) | DH-S-39 ClosureRecord: 0 of 70 required rows `pass`; DH-S-39 open (M4-DOD-3) |
 | Operations: admin commands and the cleanup watchdog | DH-S-38 | 38.4 guarded; DH-E-CLI-3 (S39) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| UI services: jobs, settings, terminals, files and widgets | DH-S-40 | S48 browser scenarios | Linux | pending |  |
-| UI services: jobs, settings, terminals, files and widgets | DH-S-40 | S48 browser scenarios | Windows | pending |  |
-| UI services: jobs, settings, terminals, files and widgets | DH-S-40 | S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Chat and conversation | DH-S-41 | S48 browser scenarios | Linux | pending |  |
-| Chat and conversation | DH-S-41 | S48 browser scenarios | Windows | pending |  |
-| Chat and conversation | DH-S-41 | S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Sidebar, side panel, files, previews and terminals | DH-S-42 | 42.8 guarded; S48 browser scenarios | Linux | pending |  |
-| Sidebar, side panel, files, previews and terminals | DH-S-42 | 42.8 guarded; S48 browser scenarios | Windows | pending |  |
-| Sidebar, side panel, files, previews and terminals | DH-S-42 | 42.8 guarded; S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Settings, providers, plugins, permissions and skills pages | DH-S-43 | 43.9 guarded; S48 browser scenarios | Linux | pending |  |
-| Settings, providers, plugins, permissions and skills pages | DH-S-43 | 43.9 guarded; S48 browser scenarios | Windows | pending |  |
-| Settings, providers, plugins, permissions and skills pages | DH-S-43 | 43.9 guarded; S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Work views | DH-S-44 | S48 browser scenarios | Linux | pending |  |
-| Work views | DH-S-44 | S48 browser scenarios | Windows | pending |  |
-| Work views | DH-S-44 | S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| The web product (first run, installable window) | DH-S-45 | S48 browser scenarios | Linux | pending |  |
-| The web product (first run, installable window) | DH-S-45 | S48 browser scenarios | Windows | pending |  |
-| The web product (first run, installable window) | DH-S-45 | S48 browser scenarios | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
-| Signed release, documentation website and operator lifecycle | DH-S-46 | 46.7 guarded; DH-E-ELECTRONBUILDER-1 (S48) | Linux | pending |  |
-| Signed release, documentation website and operator lifecycle | DH-S-46 | 46.7 guarded; DH-E-ELECTRONBUILDER-1 (S48) | Windows | pending |  |
-| Signed release, documentation website and operator lifecycle | DH-S-46 | 46.7 guarded; DH-E-ELECTRONBUILDER-1 (S48) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| UI services: jobs, settings, terminals, files and widgets | DH-S-40 | DH-E-API-3, DH-E-API-4, DH-E-API-5, DH-E-UICORE-4, DH-E-UIKIT-3, DH-E-GOUISTACK-3, DH-E-GOUISTACK-4 (DH-S-48 ClosureRecord) | Linux | disabled (DH-E-API-3, DH-E-API-4, DH-E-API-5, DH-E-UICORE-4, DH-E-UIKIT-3, DH-E-GOUISTACK-3, DH-E-GOUISTACK-4: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| UI services: jobs, settings, terminals, files and widgets | DH-S-40 | DH-E-API-3, DH-E-API-4, DH-E-API-5, DH-E-UICORE-4, DH-E-UIKIT-3, DH-E-GOUISTACK-3, DH-E-GOUISTACK-4 (DH-S-48 ClosureRecord) | Windows | disabled (DH-E-API-3, DH-E-API-4, DH-E-API-5, DH-E-UICORE-4, DH-E-UIKIT-3, DH-E-GOUISTACK-3, DH-E-GOUISTACK-4: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| UI services: jobs, settings, terminals, files and widgets | DH-S-40 | DH-E-API-3, DH-E-API-4, DH-E-API-5, DH-E-UICORE-4, DH-E-UIKIT-3, DH-E-GOUISTACK-3, DH-E-GOUISTACK-4 (DH-S-48 ClosureRecord) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Chat and conversation | DH-S-41 | DH-E-UICHAT-1, DH-E-UICHAT-2, DH-E-UICHAT-3, DH-E-UICHAT-4, DH-E-LEXICAL-1, DH-E-UICONV-2, DH-E-UICONV-3, DH-E-UICONV-6, DH-E-JOBS-5, DH-E-LLM-5, DH-E-BUNDLE-1, DH-E-BUNDLE-2 (DH-S-48 ClosureRecord) | Linux | disabled (DH-E-UICHAT-1, DH-E-UICHAT-2, DH-E-UICHAT-3, DH-E-UICHAT-4, DH-E-LEXICAL-1, DH-E-UICONV-2, DH-E-UICONV-3, DH-E-UICONV-6, DH-E-JOBS-5, DH-E-LLM-5, DH-E-BUNDLE-1, DH-E-BUNDLE-2: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Chat and conversation | DH-S-41 | DH-E-UICHAT-1, DH-E-UICHAT-2, DH-E-UICHAT-3, DH-E-UICHAT-4, DH-E-LEXICAL-1, DH-E-UICONV-2, DH-E-UICONV-3, DH-E-UICONV-6, DH-E-JOBS-5, DH-E-LLM-5, DH-E-BUNDLE-1, DH-E-BUNDLE-2 (DH-S-48 ClosureRecord) | Windows | disabled (DH-E-UICHAT-1, DH-E-UICHAT-2, DH-E-UICHAT-3, DH-E-UICHAT-4, DH-E-LEXICAL-1, DH-E-UICONV-2, DH-E-UICONV-3, DH-E-UICONV-6, DH-E-JOBS-5, DH-E-LLM-5, DH-E-BUNDLE-1, DH-E-BUNDLE-2: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Chat and conversation | DH-S-41 | DH-E-UICHAT-1, DH-E-UICHAT-2, DH-E-UICHAT-3, DH-E-UICHAT-4, DH-E-LEXICAL-1, DH-E-UICONV-2, DH-E-UICONV-3, DH-E-UICONV-6, DH-E-JOBS-5, DH-E-LLM-5, DH-E-BUNDLE-1, DH-E-BUNDLE-2 (DH-S-48 ClosureRecord) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Sidebar, side panel, files, previews and terminals | DH-S-42 | 42.8 guarded; DH-E-UISIDE-2, DH-E-UISIDE-3, DH-E-UISIDE-5, DH-E-EXEC-9 (DH-S-48 ClosureRecord) | Linux | disabled (DH-E-UISIDE-2, DH-E-UISIDE-3, DH-E-UISIDE-5, DH-E-EXEC-9: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Sidebar, side panel, files, previews and terminals | DH-S-42 | 42.8 guarded; DH-E-UISIDE-2, DH-E-UISIDE-3, DH-E-UISIDE-5, DH-E-EXEC-9 (DH-S-48 ClosureRecord) | Windows | disabled (DH-E-UISIDE-2, DH-E-UISIDE-3, DH-E-UISIDE-5, DH-E-EXEC-9: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Sidebar, side panel, files, previews and terminals | DH-S-42 | 42.8 guarded; DH-E-UISIDE-2, DH-E-UISIDE-3, DH-E-UISIDE-5, DH-E-EXEC-9 (DH-S-48 ClosureRecord) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Settings, providers, plugins, permissions and skills pages | DH-S-43 | 43.9 guarded; DH-E-UISET-6, DH-E-HOST-6 (DH-S-48 ClosureRecord) | Linux | disabled (DH-E-UISET-6, DH-E-HOST-6: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Settings, providers, plugins, permissions and skills pages | DH-S-43 | 43.9 guarded; DH-E-UISET-6, DH-E-HOST-6 (DH-S-48 ClosureRecord) | Windows | disabled (DH-E-UISET-6, DH-E-HOST-6: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Settings, providers, plugins, permissions and skills pages | DH-S-43 | 43.9 guarded; DH-E-UISET-6, DH-E-HOST-6 (DH-S-48 ClosureRecord) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Work views | DH-S-44 | DH-E-UIWORK-1, DH-E-UIWORK-3, DH-E-UIWORK-4, DH-E-UIWORK-5, DH-E-FS-6, DH-E-VIEW-6 (DH-S-48 ClosureRecord) | Linux | disabled (DH-E-UIWORK-1, DH-E-UIWORK-3, DH-E-UIWORK-4, DH-E-UIWORK-5, DH-E-FS-6, DH-E-VIEW-6: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Work views | DH-S-44 | DH-E-UIWORK-1, DH-E-UIWORK-3, DH-E-UIWORK-4, DH-E-UIWORK-5, DH-E-FS-6, DH-E-VIEW-6 (DH-S-48 ClosureRecord) | Windows | disabled (DH-E-UIWORK-1, DH-E-UIWORK-3, DH-E-UIWORK-4, DH-E-UIWORK-5, DH-E-FS-6, DH-E-VIEW-6: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Work views | DH-S-44 | DH-E-UIWORK-1, DH-E-UIWORK-3, DH-E-UIWORK-4, DH-E-UIWORK-5, DH-E-FS-6, DH-E-VIEW-6 (DH-S-48 ClosureRecord) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| The web product (first run, installable window) | DH-S-45 | DH-E-WEBAPP-1, DH-E-WEBAPP-2, DH-E-WEBAPP-4, DH-E-WEBAPP-6, DH-E-UICONV-7 (DH-S-48 ClosureRecord) | Linux | disabled (DH-E-WEBAPP-1, DH-E-WEBAPP-2, DH-E-WEBAPP-4: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| The web product (first run, installable window) | DH-S-45 | DH-E-WEBAPP-1, DH-E-WEBAPP-2, DH-E-WEBAPP-4, DH-E-WEBAPP-6, DH-E-UICONV-7 (DH-S-48 ClosureRecord) | Windows | disabled (DH-E-WEBAPP-1, DH-E-WEBAPP-2, DH-E-WEBAPP-4, DH-E-WEBAPP-6, DH-E-UICONV-7: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| The web product (first run, installable window) | DH-S-45 | DH-E-WEBAPP-1, DH-E-WEBAPP-2, DH-E-WEBAPP-4, DH-E-WEBAPP-6, DH-E-UICONV-7 (DH-S-48 ClosureRecord) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |
+| Signed release, documentation website and operator lifecycle | DH-S-46 | 46.7 guarded; DH-E-ELECTRONBUILDER-1, DH-E-BUNDLE-4, DH-E-UTIL-3, DH-E-JOBS-6 (DH-S-48 ClosureRecord) | Linux | disabled (DH-E-BUNDLE-4: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Signed release, documentation website and operator lifecycle | DH-S-46 | 46.7 guarded; DH-E-ELECTRONBUILDER-1, DH-E-BUNDLE-4, DH-E-UTIL-3, DH-E-JOBS-6 (DH-S-48 ClosureRecord) | Windows | disabled (DH-E-BUNDLE-4, DH-E-UTIL-3, DH-E-JOBS-6: not run (entry refused)) | DH-S-48 ClosureRecord: 0 of 74 required rows `pass`; DH-S-48 open (M4-DOD-3) |
+| Signed release, documentation website and operator lifecycle | DH-S-46 | 46.7 guarded; DH-E-ELECTRONBUILDER-1, DH-E-BUNDLE-4, DH-E-UTIL-3, DH-E-JOBS-6 (DH-S-48 ClosureRecord) | macOS | disabled (D-2) | M4-DIS-7: macOS rows are `not run (macos-return-stage)` |

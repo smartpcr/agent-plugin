@@ -81,10 +81,12 @@ func (r *laneRun) kept(t *testing.T, what string) {
 // reload; no tripwire fires.
 func TestLaneStopsAJobAndAWorkflow(t *testing.T) {
 	const started = "The job is running in the background."
+	const noticed = "The background job was stopped."
 	r := startLaneWith(t, laneWorkInsert,
 		laneToolUse("m1", "call_lane_job", "testkit_job", map[string]any{}),
 		laneText("m2", started),
-		laneLongWorkflow("m3", "call_lane_wf"))
+		laneText("m3", noticed),
+		laneLongWorkflow("m4", "call_lane_wf"))
 	if err := r.b.Viewport(1440, 900); err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +154,10 @@ func TestLaneStopsAJobAndAWorkflow(t *testing.T) {
 	r.waitFor(t, "the job's row to end killed, by the user", `(() => { const n = `+row+`; return !!n && n.dataset.status === 'killed' && !n.querySelector('form.wj-stop') && (n.querySelector('.wj-reason')?.textContent || '').includes('cancelled by the user'); })()`)
 	r.waitFor(t, "no job left running", `!document.querySelector('`+running+`')`)
 	r.kept(t, "the job's stop")
+	// The stopped job's end reaches the idle session as next-turn input, which
+	// wakes a turn of its own; it is answered before the workflow is asked for,
+	// so that turn cannot spend the workflow's reply.
+	r.waitFor(t, "the job's end answered", shows(noticed)+` && `+idle)
 
 	// The workflow: run by the model in the foreground, stopped from its node.
 	r.send(t, "Run the long workflow.")

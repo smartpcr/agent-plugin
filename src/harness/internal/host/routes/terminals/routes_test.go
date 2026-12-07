@@ -227,6 +227,52 @@ func TestATerminalSurvivesAReloadAndIsCleanedUp(t *testing.T) {
 	}
 }
 
+// TestAMessageRacingTheCloseKeepsTheEndedClose: input and resize sent while the
+// terminal closes are dropped, not typed, and the socket still ends 1000 (the
+// page shows "ended"), not 1011, after which the page would reattach to a
+// closed terminal and be answered 409.
+func TestAMessageRacingTheCloseKeepsTheEndedClose(t *testing.T) {
+	e := newEnv(t)
+	if status, body := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusOK {
+		t.Fatalf("create = %d %s", status, body)
+	}
+	c := e.attach(t)
+	ctx := context.Background()
+	if err := c.Send(ctx, append([]byte{terminals.MsgInput}, "before"...)); err != nil {
+		t.Fatal(err)
+	}
+	receiveUntil(t, c, "before")
+	e.echo.FailCloses.Store(1) // the close is under way: the program still runs
+	if status, _ := e.post(t, "/api/terminals/s1/t1/close", nil); status == http.StatusNoContent {
+		t.Fatal("the first close succeeded although the program's close failed")
+	}
+	if err := c.Send(ctx, append([]byte{terminals.MsgInput}, "late"...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send(ctx, []byte{terminals.MsgResize, 0, 120, 0, 40}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := e.post(t, "/api/terminals/s1/t1/close", nil); status != http.StatusNoContent {
+		t.Fatalf("close = %d %s", status, body)
+	}
+	var got strings.Builder
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		p, err := c.Receive(rctx)
+		if err != nil {
+			if code := wsconn.CloseCode(err); code != 1000 {
+				t.Fatalf("the socket closed with %d (%v), want 1000: the terminal ended", code, err)
+			}
+			break
+		}
+		got.Write(p)
+	}
+	if strings.Contains(got.String(), "late") {
+		t.Fatalf("input typed while the terminal closed reached it: %q", got.String())
+	}
+}
+
 // TestASupersededSocketIsAViewer: the latest attachment owns input and resize;
 // an earlier socket still sees output, but what it types or resizes is dropped.
 func TestASupersededSocketIsAViewer(t *testing.T) {
