@@ -296,7 +296,8 @@ func laneS48Docx(t *testing.T) []byte {
 // path names no file) each preview explains that it needs LibreOffice and
 // what was searched, and offers no PDF. With the LibreOffice LaneSofficeEnv
 // names, each preview embeds the PDF the office service made, and that PDF
-// is application/pdf with at least one page. No tripwire fires.
+// is application/pdf with at least one page. In either run no request of the
+// page leaves the host's origin. No tripwire fires.
 func TestLaneS48OfficePreview(t *testing.T) {
 	t.Run("without LibreOffice", func(t *testing.T) {
 		laneS48Office(t, filepath.Join(t.TempDir(), "nowhere", "soffice"), false)
@@ -374,6 +375,11 @@ func laneS48Office(t *testing.T, soffice string, present bool) {
 			t.Fatalf("the PDF of %s: %q (%v), want 200 application/pdf %%PDF- and at least one page", name, got, err)
 		}
 		t.Logf("the PDF of %s: %s", name, got)
+	}
+	// No request of the page, in either run, went beyond the host's origin.
+	away, err := scenario.Eval[[]string](r.b, `performance.getEntriesByType('resource').map((e) => e.name).filter((n) => new URL(n, location.href).origin !== location.origin)`)
+	if err != nil || len(away) != 0 {
+		t.Errorf("requests beyond the host's origin: %q (%v)", away, err)
 	}
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)

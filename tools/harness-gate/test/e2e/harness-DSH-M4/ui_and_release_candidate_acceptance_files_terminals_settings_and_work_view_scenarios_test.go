@@ -674,8 +674,9 @@ const ftwFiles = "TestLaneS48FileRows"
 const ftwHostile = "TestLaneS48HostilePreview"
 
 // ftwSchedule is the lane test of the schedule editor of DH-E-UIWORK-3: an
-// invalid cron refused at its field and not stored, and the gap preview naming
-// the date of the zone's published spring transition.
+// invalid cron refused at its field and not stored, the gap preview naming
+// the date of the zone's published spring transition, and a stale save from a
+// second window refused with its typed values kept and nothing of it stored.
 const ftwSchedule = "TestLaneS48ScheduleForm"
 
 // ftwPreset is the lane test of DH-E-UIWORK-5's lock: a blank session picks
@@ -684,17 +685,24 @@ const ftwSchedule = "TestLaneS48ScheduleForm"
 // the first request the replay logged carries minimal's tool schemas alone.
 const ftwPreset = "TestLaneS48PresetLock"
 
-// ftwSync is the lane test of DH-E-EXEC-9's screen clauses: the island's
-// characters, colours and cursor equal the snapshot the host sends a fresh
-// attach, after the open and after a reload, and a program's cursor-position
-// query is answered once.
+// ftwSync is the lane test of terminal synchronization on a person's terminal:
+// the island's characters, colours and cursor equal the snapshot the host
+// sends a fresh attach, after the open and after a reload, and a program's
+// cursor-position query is answered once. DH-E-EXEC-9 asks this of an agent's
+// terminal, which the release shows as read-only text, so it backs no clause.
 const ftwSync = "TestLaneS48TerminalSync"
 
 // ftwSkill is the lane test of DH-E-UISET-6's skill clauses: a project skill
 // in the workspace is listed in Settings > Skills, the model's skill call
-// shows its loaded text, a disk edit shows on a later visit, and once the
-// file is deleted the list omits it while the call's card is unchanged.
+// shows its loaded text, and once the file is deleted the list omits it while
+// the call's card is unchanged. A disk edit shows only on a later visit.
 const ftwSkill = "TestLaneS48WorkspaceSkill"
+
+// ftwSpeed is the lane test of the speed budgets (DH-E-WEBAPP-6, DH-E-UICONV-7):
+// three fresh runs over the 240-turn session, each budget judged on their
+// median with the raw samples logged; the draft typed while the reply streams
+// lands before its last delta, and the page ends after the 241st turn.
+const ftwSpeed = "TestLaneSpeedBudgets"
 
 // ftwOffice is the lane test of DH-E-UISIDE-2's office conversion: a .docx and
 // an .xls preview hold the PDF the office service made with the provisioned
@@ -729,7 +737,10 @@ var ftwClauses = map[string][]ftwClause{
 		// The release's dsh-pdf element has no renderer: the converted PDF is
 		// served, not drawn, so no test can see the document's contents.
 		{text: "the .docx and .xls previews draw the document's contents"},
-		{text: "no request leaves the host's origin in either run"},
+		{text: "no request leaves the host's origin in either run", test: ftwOffice, needs: ftwNeedSoffice},
+		// The release's Markdown preview offers no click that loads a remote
+		// image (remoteimage serves the transcript's messages alone): there is
+		// no click to request it after.
 		{text: "a remote image is not requested before its click"},
 		{text: "a source preview refreshes by itself; the PDF says changed, reload", test: ftwFollow},
 		{text: "a reload keeps tabs and scroll; Back restores the previous side tab"},
@@ -767,8 +778,12 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "the session log holds no terminal content", test: ftwTermRows},
 	},
 	"DH-E-EXEC-9": { // execution.md
-		{text: "the screen equals the host's after open and after reload", test: ftwSync},
-		{text: "the program receives exactly one cursor-position reply", test: ftwSync},
+		// The release draws an agent's terminal as read-only screen text with no
+		// terminal island (term.AgentPrefix tabs): nothing in the browser
+		// attaches to it, so ftwSync, which proves this on a person's terminal,
+		// proves none of these.
+		{text: "the screen equals the host's after open and after reload"},
+		{text: "the program receives exactly one cursor-position reply"},
 		{text: "a throttled tab is dropped and restored from a snapshot while the program runs"},
 	},
 	"DH-E-API-5": {
@@ -779,7 +794,10 @@ var ftwClauses = map[string][]ftwClause{
 	"DH-E-UISET-6": { // ui-settings-plugins.md
 		{text: "the picker says one grant revoked; the strip empties; the transcript shows the preset"},
 		{text: "a later write asks for approval"},
-		{text: "a workspace skill is listed; a disk edit updates the list; invoking it shows the loaded text", test: ftwSkill},
+		{text: "a workspace skill is listed; invoking it shows the loaded text", test: ftwSkill},
+		// Settings > Skills is drawn per visit (ui/settings/skills.go has no
+		// live region): a disk edit shows only on a later visit.
+		{text: "a disk edit updates the list without a reload"},
 		{text: "a deleted skill's card is unchanged and the list omits it", test: ftwSkill},
 	},
 	"DH-E-HOST-6": { // host-telemetry.md
@@ -800,7 +818,10 @@ var ftwClauses = map[string][]ftwClause{
 	"DH-E-UIWORK-3": {
 		{text: "an invalid cron shows the field's message and is not saved", test: ftwSchedule},
 		{text: "the gap preview names the skipped date of the published transition", test: ftwSchedule},
-		{text: "a stale save keeps the typed values and marks the changed field"},
+		{text: "a stale save keeps the typed values, says the schedule changed and stores none of them", test: ftwSchedule},
+		// A conflict redraws the form with no field error (Editor.Field is
+		// cleared on schedule.CodeConflict): no field is marked as changed.
+		{text: "a stale save marks the changed field"},
 		{text: "the schedule fires once; its record is ran and links to the turn"},
 		{text: "a second Run now is refused with the next eligible time"},
 	},
@@ -824,14 +845,15 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "no comparison request returns the complete file text"},
 	},
 	"DH-E-WEBAPP-6": { // app-web.md
-		{text: "the three-run median of the 240-turn session stays under each budget"},
-		{text: "typing overlaps the reply; the page ends after the 241st turn"},
+		{text: "the three-run median of the 240-turn session stays under each budget", test: ftwSpeed},
+		{text: "typing overlaps the reply; the page ends after the 241st turn", test: ftwSpeed},
+		// bench.Judge reports each run's samples, but no calibration is taken.
 		{text: "the report holds every raw sample and the calibration"},
 	},
 	"DH-E-UICONV-7": { // ui-conversation.md
 		{text: "the record has timings, element counts, bytes per frame and host CPU"},
 		{text: "the first run sets the budgets; a later run over one fails"},
-		{text: "a keystroke lands while the reply is unfinished"},
+		{text: "a keystroke lands while the reply is unfinished", test: ftwSpeed},
 		{text: "the open response does not grow with the session's length"},
 	},
 }
@@ -1341,9 +1363,12 @@ func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 // ftwDriven matches the lane's log of the dsh it starts (laneLogBin).
 var ftwDriven = regexp.MustCompile(`lane dsh: (\S+) sha256=([0-9a-f]{64})`)
 
-// twins runs each backend's tests as one go test unit (the backends at once)
-// and keeps every test's verdict: passed only on its "--- PASS" line of a unit
-// that passed whole, so a unit that failed or ran out of time passes no test.
+// twins runs each test as its own go test unit, a backend's units one after
+// another (the backends at once), each within the twin limit, and keeps every
+// test's verdict: passed only on its "--- PASS" line of a unit that passed
+// whole, so a unit that failed or ran out of time passes no test. One unit per
+// test keeps the limit a bound of one lane test, not of a backend's sum: a
+// slow first LibreOffice start no longer takes the time of the tests after it.
 // With candidate, each unit runs the lane on the installed candidate of its
 // backend's platform (DSH_LANE_BIN), and the dsh builds it drove are the
 // backend's driven ones; without, they are only logged in its record.
@@ -1358,11 +1383,6 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 		if len(names) == 0 {
 			continue
 		}
-		var want []string
-		for _, n := range names {
-			want = append(want, "--- PASS: "+n+" (")
-		}
-		u := tjUnit{pkg: ftwWebPkg, tags: "scenario", browser: true, run: "^(" + strings.Join(names, "|") + ")$", want: strings.Join(want, "\n")}
 		var env []string
 		if bin := w.candidateBin(b); candidate && bin != "" {
 			env = append(env, ftwLaneBinEnv+"="+bin)
@@ -1370,15 +1390,19 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 		if p := w.soffice[b]; p != "" {
 			env = append(env, acceptance.SofficeEnv+"="+p)
 		}
-		u.env = strings.Join(env, "\n")
-		w.unitN++
-		n := w.unitN
+		units := make([]tjUnit, len(names))
+		ns := make([]int, len(names))
+		for i, t := range names {
+			units[i] = tjUnit{pkg: ftwWebPkg, tags: "scenario", browser: true, run: "^(" + t + ")$", want: "--- PASS: " + t + " (", env: strings.Join(env, "\n")}
+			w.unitN++
+			ns[i] = w.unitN
+		}
 		wg.Go(func() {
-			psLogf("DH-S-48 %s: go test -tags scenario -run %s %s", b, u.run, u.pkg)
-			r := tjRunUnit(b, dir, u, n)
-			mu.Lock()
-			defer mu.Unlock()
-			for _, t := range names {
+			for i, t := range names {
+				u := units[i]
+				psLogf("DH-S-48 %s: go test -tags scenario -run %s %s", b, u.run, u.pkg)
+				r := tjRunUnit(b, dir, u, ns[i])
+				mu.Lock()
 				switch {
 				case !r.pass:
 					w.verdicts[b][t] = "its unit failed: " + r.why
@@ -1389,21 +1413,22 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 				default:
 					w.verdicts[b][t] = ""
 				}
-			}
-			for _, m := range ftwDriven.FindAllStringSubmatch(r.out, -1) {
-				d, into := m[1]+" sha256="+m[2], w.driven
-				if !candidate {
-					into = w.hooked
+				for _, m := range ftwDriven.FindAllStringSubmatch(r.out, -1) {
+					d, into := m[1]+" sha256="+m[2], w.driven
+					if !candidate {
+						into = w.hooked
+					}
+					if !slices.Contains(into[b], d) {
+						into[b] = append(into[b], d)
+					}
 				}
-				if !slices.Contains(into[b], d) {
-					into[b] = append(into[b], d)
+				lbl := strings.ReplaceAll(u.env, "\n", " ")
+				if !strings.Contains(lbl, ftwLaneBinEnv+"=") {
+					lbl = strings.TrimSpace("testhook build " + lbl)
 				}
+				w.units[b] = append(w.units[b], fmt.Sprintf("--- unit %s -tags scenario -run %s (%s): pass=%t %s ---\n%s", u.pkg, u.run, lbl, r.pass, r.why, strings.TrimSpace(r.out)))
+				mu.Unlock()
 			}
-			lbl := strings.ReplaceAll(u.env, "\n", " ")
-			if !strings.Contains(lbl, ftwLaneBinEnv+"=") {
-				lbl = strings.TrimSpace("testhook build " + lbl)
-			}
-			w.units[b] = append(w.units[b], fmt.Sprintf("--- unit %s -tags scenario -run %s (%s): pass=%t %s ---\n%s", u.pkg, u.run, lbl, r.pass, r.why, strings.TrimSpace(r.out)))
 		})
 	}
 	wg.Wait()

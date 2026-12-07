@@ -113,7 +113,11 @@ func (r *laneRun) newSchedule(t *testing.T) string {
 // next clock change is a spring gap previews a note naming the skipped date,
 // the zone's published transition; then, from a second profile, an invalid
 // cron expression saved shows its message at the timing fields, keeps the
-// typed values and stores nothing. No tripwire fires on the lane's page.
+// typed values and stores nothing. The gap schedule is then saved and opened
+// in both windows; the first renames it, and the second's save from the
+// revision it drew is refused with its typed prompt kept, the conflict shown
+// and the form at the current revision, storing nothing of it. No tripwire
+// fires on the lane's page.
 func TestLaneS48ScheduleForm(t *testing.T) {
 	r := startLaneWith(t, laneS48ScheduleInsert)
 	form := r.newSchedule(t)
@@ -150,6 +154,56 @@ func TestLaneS48ScheduleForm(t *testing.T) {
 		`(() => { const f = document.querySelector('`+pform+`'); const e = f?.querySelector('fieldset.ws-timing .ws-field-error'); return !!e && e.textContent.trim() !== '' && e.offsetParent !== null && f.elements['expr'].value === '61 * * * *' && f.elements['title'].value === 'lane standup'; })()`)
 	if rows, err := scenario.Eval[float64](r.b, `(async () => { const html = await (await fetch('/schedules', {credentials: 'same-origin'})).text(); return new DOMParser().parseFromString(html, 'text/html').querySelectorAll('li.ws-row[data-schedule]').length; })()`); err != nil || rows != 0 {
 		t.Errorf("schedules listed after the refused save: %v (%v), want none", rows, err)
+	}
+
+	// A stale save: the first window saves the gap schedule; both windows open
+	// its editor; the first renames it; the second, still on the revision it
+	// drew, saves another prompt. It is refused with what it typed kept and
+	// the form moved to the current revision, and nothing of it is stored.
+	save := func(c *laneRun) {
+		t.Helper()
+		if _, err := scenario.Eval[bool](c.b, `(() => { const b = document.querySelector('#schedule-save'); b.scrollIntoView(); b.form.requestSubmit(b); return true; })()`); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+	save(r)
+	r.waitFor(t, "the saved schedule listed", `location.pathname === '/schedules' && document.querySelectorAll('li.ws-row[data-schedule]').length === 1`)
+	id, err := scenario.Eval[string](r.b, `document.querySelector('li.ws-row[data-schedule]').dataset.schedule`)
+	if err != nil || id == "" {
+		t.Fatalf("the saved schedule's id: %q (%v)", id, err)
+	}
+	edit := `#schedule-form form.ws-form[data-route="schedule.update"]`
+	drawn := func(c *laneRun) string {
+		t.Helper()
+		if err := c.b.Navigate(c.proxy.URL() + "/schedules/" + id); err != nil {
+			t.Fatalf("open the schedule's editor: %v", err)
+		}
+		c.waitFor(t, "the schedule's editor", laneReady+`!!document.querySelector('`+edit+` #schedule-save')`)
+		rev, err := scenario.Eval[string](c.b, `document.querySelector('`+edit+`').elements['revision'].value`)
+		if err != nil || rev == "" {
+			t.Fatalf("the editor's revision: %q (%v)", rev, err)
+		}
+		return rev
+	}
+	drawnB := drawn(p)
+	if drawnA := drawn(r); drawnA != drawnB {
+		t.Fatalf("the two windows drew revisions %s and %s", drawnA, drawnB)
+	}
+	if ok, err := scenario.Eval[bool](r.b, laneFill(edit, map[string]string{"title": "lane standup, renamed"})); err != nil || !ok {
+		t.Fatalf("rename: %v %v", ok, err)
+	}
+	save(r)
+	r.waitFor(t, "the renamed schedule listed", `location.pathname === '/schedules' && [...document.querySelectorAll('li.ws-row a.ws-title')].some((a) => a.textContent === 'lane standup, renamed')`)
+	if ok, err := scenario.Eval[bool](p.b, laneFill(edit, map[string]string{"prompt": "Summarise the lane twice."})); err != nil || !ok {
+		t.Fatalf("type the second window's prompt: %v %v", ok, err)
+	}
+	save(p)
+	p.waitFor(t, "the stale save refused with the typed prompt kept, at the current revision",
+		`(() => { const c = document.querySelector('#schedule-form .ws-conflict'); const f = document.querySelector('`+edit+`');
+  return !!c && c.offsetParent !== null && !!f && f.elements['prompt'].value === 'Summarise the lane twice.' && f.elements['title'].value === 'lane standup' && f.elements['revision'].value !== `+jsStr(drawnB)+`; })()`)
+	stored, err := scenario.Eval[string](r.b, `(async () => { const html = await (await fetch('/schedules/`+id+`', {credentials: 'same-origin'})).text(); const f = new DOMParser().parseFromString(html, 'text/html').querySelector('`+edit+`'); return f ? f.elements['title'].value + ' | ' + f.elements['prompt'].value : ''; })()`)
+	if err != nil || stored != "lane standup, renamed | Summarise the lane." {
+		t.Errorf("the schedule after the stale save: %q (%v), want the first window's rename and the original prompt", stored, err)
 	}
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)
