@@ -326,7 +326,7 @@ const RequireEnv = "DSH_REQUIRE_SCENARIOS"
 type Plan struct {
 	Scenarios []Scenario
 	SignIns   []SignIn
-	// Admitted names each requirement of the executing stage PreflightAt
+	// Admitted names each requirement of the executing stage PreflightFor
 	// admitted below built-through.
 	Admitted []string
 }
@@ -398,7 +398,8 @@ func PreflightFor(ctx context.Context, stage string, env map[string]string, x *I
 			continue
 		}
 		if !slices.ContainsFunc(plan.Scenarios, func(s Scenario) bool { return s.ID == id }) {
-			if err := requiresBuilt(x, id, stage); err != nil {
+			admitted, err := requiresBuilt(x, id, stage)
+			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -420,8 +421,9 @@ func PreflightFor(ctx context.Context, stage string, env map[string]string, x *I
 // requiresBuilt fails when the index entry of scenario id requires a stage after
 // the index's built-through: the behaviour the scenario asserts does not exist yet.
 // A scenario indexed under running, the acceptance stage executing it, may name
-// running itself (PreflightFor).
-func requiresBuilt(x *Index, id, running string) error {
+// running itself (PreflightFor); each such admission is returned, named, so the
+// record shows it.
+func requiresBuilt(x *Index, id, running string) ([]string, error) {
 	built, _ := StageNumber(x.BuiltThrough)
 	var admitted []string
 	for _, s := range x.Stages {
@@ -431,12 +433,15 @@ func requiresBuilt(x *Index, id, running string) error {
 			}
 			var missing []string
 			for _, req := range e.Requires {
-				if running != "" && req == running && s.ID == running {
+				n, _ := StageNumber(req)
+				if n <= built {
 					continue
 				}
-				if n, _ := StageNumber(req); n > built {
-					missing = append(missing, req)
+				if running != "" && req == running && s.ID == running {
+					admitted = append(admitted, fmt.Sprintf("%s requires %s, the stage this run accepts: admitted (built through %s)", id, req, x.BuiltThrough))
+					continue
 				}
+				missing = append(missing, req)
 			}
 			if len(missing) > 0 {
 				return nil, fmt.Errorf("required scenario %s requires %s, not built (built through %s)", id, strings.Join(missing, ", "), x.BuiltThrough)

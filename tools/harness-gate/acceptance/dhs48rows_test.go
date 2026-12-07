@@ -196,6 +196,12 @@ func TestPreflightForAdmitsItsOwnStage(t *testing.T) {
 	if err != nil || !slices.Equal(plan.Tests(), []string{"TestB", "TestU"}) {
 		t.Fatalf("the DH-S-48 run: %v, %v; want both planned", plan.Tests(), err)
 	}
+	if want := []string{
+		"DH-E-BUNDLE-4 requires DH-S-48, the stage this run accepts: admitted (built through DH-S-46)",
+		"DH-E-UICONV-2 requires DH-S-48, the stage this run accepts: admitted (built through DH-S-46)",
+	}; !slices.Equal(plan.Admitted, want) {
+		t.Errorf("the DH-S-48 run admitted %q, want %q", plan.Admitted, want)
+	}
 	for _, stage := range []string{"", S39Stage} {
 		if _, err := PreflightFor(context.Background(), stage, own, x, sc, nil); err == nil || !strings.Contains(err.Error(), "requires DH-S-48, not built (built through DH-S-46)") {
 			t.Errorf("stage %q: %v, want the DH-S-48 requirement refused", stage, err)
