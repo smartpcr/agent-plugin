@@ -11,13 +11,16 @@ Feature: Withdraw vendor-account sign-in
   is an httptest server, and the older log is a committed export.
 
   # proof: service:dsh-process; deps: real `dsh` on a temp home
-  # The shipped launchable hosts are headless (the default one-shot profile)
-  # and web. Each boots through boot.Run, the launch path of `dsh <profile>`,
-  # with the binary's catalogue, and a probe mounted in the running tree lists
-  # what that tree serves: its components (the host.inventory projection), its
-  # host.web route table, the credential kind each llm.runtime route sends and
-  # the secret references the configuration named. The API-key route on the
-  # fake vendor is the control that the listing is live, not empty.
+  # The plan's live hosts are headless (the default one-shot profile) and web.
+  # Each boots through boot.Run, the launch path of `dsh <profile>`, with the
+  # binary's catalogue, and a probe mounted in the running tree lists what that
+  # tree serves: its components (the host.inventory projection), its host.web
+  # route table, the credential kind each llm.runtime route sends and the
+  # secret references the configuration named. The API-key route on the fake
+  # vendor is the control that the listing is live, not empty. The ungated sdk
+  # profile (launchable as `dsh sdk`) and the gated sdk-minimal and acp
+  # profiles are not booted live here; they are checked by their composed
+  # configuration only, through the `dsh config show` step below.
   @DH-ADR-41
   Scenario: No vendor sign-in surface
     Given a real testhook dsh on a temp home with no provider keys
