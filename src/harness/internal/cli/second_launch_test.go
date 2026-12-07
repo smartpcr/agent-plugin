@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -289,14 +290,15 @@ func TestStatusReportsAnUnreachableHost(t *testing.T) {
 
 	status, stdout, stderr := w.run(t, ctx, "status")
 	if status != output.Unavailable || !strings.Contains(stdout, live) || !strings.Contains(stdout, "process 4343") ||
-		!strings.Contains(stdout, "unreachable") || !strings.Contains(stderr, "4343") {
-		t.Errorf("dsh status exited %d:\nstdout %s\nstderr %s", status, stdout, stderr)
+		!strings.Contains(stdout, "unreachable") || !strings.Contains(stderr, "4343") || strings.Count(stdout, "zone data: ") != 1 {
+		t.Errorf("dsh status exited %d (one zone data line, the live host's):\nstdout %s\nstderr %s", status, stdout, stderr)
 	}
 	status, stdout, stderr = w.run(t, ctx, "status", "--json")
 	var doc struct {
 		Hosts []struct {
-			PID   int    `json:"pid"`
-			State string `json:"state"`
+			PID      int    `json:"pid"`
+			State    string `json:"state"`
+			ZoneData string `json:"zoneData"`
 		} `json:"hosts"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
@@ -308,6 +310,51 @@ func TestStatusReportsAnUnreachableHost(t *testing.T) {
 	}
 	if status != output.Unavailable || states[w.cmd.Process.Pid] != "live" || states[4343] != "unreachable" || !strings.Contains(stderr, "4343") {
 		t.Errorf("dsh status --json exited %d with %v:\nstderr %s", status, states, stderr)
+	}
+	for _, h := range doc.Hosts {
+		if (h.PID == 4343) != (h.ZoneData == "") {
+			t.Errorf("host %d (%s) zoneData %q: only the live host names its zone data", h.PID, h.State, h.ZoneData)
+		}
+	}
+}
+
+// DH-D-JOBS-4: `dsh status` names each live host's zone data source, the one the
+// host read at its start, on the line under the host's and as zoneData in --json.
+// The second process runs with another ZONEINFO, so the report is the host's.
+//
+//dsh:test DH-T-CLI-7
+func TestStatusNamesTheZoneDataSource(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	//lint:ignore SA1019 the copy is of the zone file Go itself ships
+	src := filepath.Join(runtime.GOROOT(), "lib", "time", "zoneinfo.zip")
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read Go's zone data: %v", err)
+	}
+	zip := filepath.Join(t.TempDir(), "zoneinfo.zip")
+	if err := os.WriteFile(zip, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZONEINFO", zip)
+	w := startWeb(t, ctx)
+	t.Setenv("ZONEINFO", filepath.Join(t.TempDir(), "client.zip"))
+	want := "ZONEINFO=" + zip
+
+	status, stdout, stderr := w.run(t, ctx, "status")
+	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	if status != output.OK || len(lines) < 2 || !strings.Contains(lines[0], "process "+strconv.Itoa(w.cmd.Process.Pid)) || lines[1] != "zone data: "+want {
+		t.Fatalf("dsh status exited %d, want the line %q under the host's:\n%s\n%s", status, "zone data: "+want, stdout, stderr)
+	}
+	status, stdout, stderr = w.run(t, ctx, "status", "--json")
+	var doc struct {
+		Hosts []struct {
+			PID      int    `json:"pid"`
+			ZoneData string `json:"zoneData"`
+		} `json:"hosts"`
+	}
+	if status != output.OK || json.Unmarshal([]byte(stdout), &doc) != nil || len(doc.Hosts) != 1 || doc.Hosts[0].ZoneData != want {
+		t.Fatalf("dsh status --json exited %d, want zoneData %q:\n%s\n%s", status, want, stdout, stderr)
 	}
 }
 

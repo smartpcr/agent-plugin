@@ -156,6 +156,11 @@ func runStatus(st *state, _ *cmdline.Values) error {
 			if err := st.res.Line(line); err != nil {
 				return err
 			}
+			if h.State == hostclient.Live.String() && h.ZoneData != "" {
+				if err := st.res.Line("zone data: " + h.ZoneData); err != nil {
+					return err
+				}
+			}
 			if o := h.Office; o != nil {
 				if err := st.res.Line(officeLine(*o)); err != nil {
 					return err

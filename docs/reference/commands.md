@@ -963,12 +963,15 @@ Usage: dsh status [options]
 
 Print the hosts running on this home
 
-Reads the runtime records and asks each host for its status. A host that
+Reads the runtime records and asks each host for its status. Under each live
+host's line, "zone data: <source>" names where it loads time-zone data:
+ZONEINFO=<value>, system:<dir>, goroot:<zip> or embedded; --json carries it
+as zoneData. A host that does not answer has no zone data line. A host that
 exited uncleanly is named on standard error with its crash report and --safe.
 No host running exits 4.
 
 Options:
-      --json  Print the result as one JSON value
+      --json  Print the result as one JSON value; each live host's zoneData is its zone data line
   -h, --help  Show this help
 
 Examples:

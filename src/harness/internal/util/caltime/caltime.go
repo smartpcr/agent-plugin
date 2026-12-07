@@ -383,24 +383,44 @@ func AddMillis(t time.Time, ms int64) (time.Time, bool) {
 	return time.UnixMilli(base + ms).UTC(), true
 }
 
+// zoneDirs are the system zone databases time.LoadLocation searches outside
+// Windows, in its order.
+var zoneDirs = []string{"/usr/share/zoneinfo/", "/usr/share/lib/zoneinfo/", "/usr/lib/locale/TZ/", "/etc/zoneinfo/"}
+
+// zoneProbe is what ZoneDataSource reads of the process and the file system, so a
+// test can reach each answer on any platform.
+type zoneProbe struct {
+	getenv func(string) string
+	exists func(path string) bool
+	goroot string
+	goos   string
+}
+
 // ZoneDataSource names where time.LoadLocation finds zone data, following its
 // search order: ZONEINFO, the system database, the Go installation's copy, then the
 // copy embedded in the binary. The standard library does not report which answered.
 func ZoneDataSource() string {
-	if z := os.Getenv("ZONEINFO"); z != "" {
+	//lint:ignore SA1019 time.LoadLocation itself still searches runtime.GOROOT's zoneinfo.zip, so the report must name the same place
+	root := runtime.GOROOT()
+	return zoneDataSource(zoneProbe{getenv: os.Getenv, exists: func(p string) bool {
+		_, err := os.Stat(p)
+		return err == nil
+	}, goroot: root, goos: runtime.GOOS})
+}
+
+func zoneDataSource(p zoneProbe) string {
+	if z := p.getenv("ZONEINFO"); z != "" {
 		return "ZONEINFO=" + z
 	}
-	if runtime.GOOS != "windows" {
-		for _, dir := range []string{"/usr/share/zoneinfo/", "/usr/share/lib/zoneinfo/", "/usr/lib/locale/TZ/", "/etc/zoneinfo/"} {
-			if _, err := os.Stat(filepath.Join(dir, "UTC")); err == nil {
+	if p.goos != "windows" {
+		for _, dir := range zoneDirs {
+			if p.exists(filepath.Join(dir, "UTC")) {
 				return "system:" + dir
 			}
 		}
 	}
-	//lint:ignore SA1019 time.LoadLocation itself still searches runtime.GOROOT's zoneinfo.zip, so the report must name the same place
-	if root := runtime.GOROOT(); root != "" {
-		zip := filepath.Join(root, "lib", "time", "zoneinfo.zip")
-		if _, err := os.Stat(zip); err == nil {
+	if p.goroot != "" {
+		if zip := filepath.Join(p.goroot, "lib", "time", "zoneinfo.zip"); p.exists(zip) {
 			return "goroot:" + zip
 		}
 	}
