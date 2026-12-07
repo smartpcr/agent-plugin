@@ -34,30 +34,38 @@ import (
 // (a missing operator input fails the row, never skips it) against:
 //
 //   - the release candidate: the operator's DSH_BIN and DSH_RELEASE_TAG when both
-//     are set, else the local stand-in of the Stage 10.1 suite (rcpWorld)
+//     are set, else (neither set; one alone is refused) the local stand-in of the
+//     Stage 10.1 suite (rcpWorld)
 //     installed by the real "harness-gate rc-preflight"; either way its
 //     dsh-rc.manifest must pass the release-candidate preflight (acceptance.S48Probe);
 //   - the claude-code route, signed in: one tiny "claude -p" completion;
 //   - the pinned Chromium: DSH_BROWSER, else ccsCfTVersion of Chrome for Testing
-//     downloaded into the user cache (the repository's pin, DH-S-22 suite).
+//     downloaded into the user cache (the repository's pin, DH-S-22 suite);
+//   - for the Firefox row, the pinned Firefox: DSH_FIREFOX, else ccsFirefoxVersion
+//     of Mozilla's release downloaded into the user cache (ccsFirefox).
 //
-// DH-E-LEXICAL-1 in Chromium is driven by testdata/ccsdriver (built with
-// "go build -overlay" inside src/harness, where chromedp is) unless the operator
-// sets DSH_SCENARIO_LEXICAL1_UI; every other row uses the operator's inputs as
+// DH-E-LEXICAL-1 and DH-E-JOBS-5 in Chromium, and DH-E-LEXICAL-1 in Firefox
+// (over Marionette, its input method through nsITextInputProcessor, "-engine
+// firefox"), are driven by testdata/ccsdriver (built with "go build -overlay"
+// inside src/harness, where chromedp is) unless the operator sets the row's UI
+// input (ccsDriven, DSH_SCENARIO_LEXICAL1_FIREFOX_UI); every other row uses the
+// operator's inputs as
 // docs/stories/harness-DSH-M4/evidence/DH-S-48.md lists them. The page-created
-// sessions run on the route through testdata/composer-layer.yml.
+// sessions run on the route through testdata/composer-layer.yml, and JOBS-5's
+// with the file and shell tools through testdata/jobs5-layer.yml.
 
 const (
-	ccsRoute         = "claude-code"
-	ccsCfTVersion    = "158.0.8127.88"
-	ccsModelEnv      = "DSH_SCENARIO_CLAUDE_CODE_MODEL"
-	ccsDefaultModel  = "sonnet" // tools/harness-gate/inputs/s17.env
-	ccsLexicalUIEnv  = "DSH_SCENARIO_LEXICAL1_UI"
-	ccsFirefoxUIEnv  = "DSH_SCENARIO_LEXICAL1_FIREFOX_UI"
-	ccsLayerEnv      = "DSH_SCENARIO_COMPOSER_LAYER"
-	ccsRowTimeout    = 45 * time.Minute
-	ccsLexicalRowID  = "DH-E-LEXICAL-1"
-	ccsScenariosPath = "internal/testkit/scenarios"
+	ccsRoute          = "claude-code"
+	ccsCfTVersion     = "158.0.8127.88"
+	ccsFirefoxVersion = "140.0.2"
+	ccsModelEnv       = "DSH_SCENARIO_CLAUDE_CODE_MODEL"
+	ccsDefaultModel   = "sonnet" // tools/harness-gate/inputs/s17.env
+	ccsLexicalUIEnv   = "DSH_SCENARIO_LEXICAL1_UI"
+	ccsFirefoxUIEnv   = "DSH_SCENARIO_LEXICAL1_FIREFOX_UI"
+	ccsLayerEnv       = "DSH_SCENARIO_COMPOSER_LAYER"
+	ccsRowTimeout     = 45 * time.Minute
+	ccsLexicalRowID   = "DH-E-LEXICAL-1"
+	ccsScenariosPath  = "internal/testkit/scenarios"
 )
 
 var ccsSteps = []string{"48.6", "48.7", "48.8", "48.9", "48.10"}
@@ -75,11 +83,11 @@ func (o *ccsOnce) get(f func() (string, error)) (string, error) {
 }
 
 var (
-	ccsCand, ccsModel, ccsChrome, ccsDriver ccsOnce
-	ccsCandWorld                            = &rcpWorld{}
-	ccsTag                                  string // the candidate's release tag
-	ccsTmpMu                                sync.Mutex
-	ccsTmp                                  []string
+	ccsCand, ccsModel, ccsChrome, ccsFox, ccsDriver ccsOnce
+	ccsCandWorld                                    = &rcpWorld{}
+	ccsTag                                          string // the candidate's release tag
+	ccsTmpMu                                        sync.Mutex
+	ccsTmp                                          []string
 )
 
 func ccsTempDir(pattern string) (string, error) {
@@ -131,13 +139,22 @@ func ccsTests() (map[string]string, error) {
 }
 
 // ccsCandidate is the candidate every row runs against: the operator's, when
-// DSH_BIN and DSH_RELEASE_TAG are both set (as rc-preflight installed it), else
-// the stand-in installed with rc-preflight once. Either is checked as the DH-S-48
-// release-candidate preflight does before any row runs.
+// DSH_BIN and DSH_RELEASE_TAG are both set (as rc-preflight installed it), else,
+// when neither is set, the stand-in installed with rc-preflight once. One set
+// without the other is an incomplete candidate and is refused, never replaced
+// by the stand-in. Either candidate is checked as the DH-S-48 release-candidate
+// preflight does before any row runs.
 func ccsCandidate() (string, error) {
 	return ccsCand.get(func() (string, error) {
 		bin, tag := os.Getenv(acceptance.BinEnv), os.Getenv(acceptance.ReleaseTagEnv)
-		if bin == "" || tag == "" {
+		if (bin == "") != (tag == "") {
+			set, unset := acceptance.BinEnv, acceptance.ReleaseTagEnv
+			if bin == "" {
+				set, unset = unset, set
+			}
+			return "", fmt.Errorf("preflight release-candidate: %s is set but %s is not; set both for the operator's candidate, or neither for the rc-preflight stand-in", set, unset)
+		}
+		if bin == "" {
 			w := ccsCandWorld
 			if err := w.standInCandidate(publish.ReleaseChecksumFile); err != nil {
 				return "", err
@@ -211,21 +228,7 @@ func ccsChromium() (string, error) {
 }
 
 func ccsUnzip(url, dir string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %s", resp.Status)
-	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := ccsGet(url)
 	if err != nil {
 		return err
 	}
@@ -269,6 +272,73 @@ func ccsUnzip(url, dir string) error {
 	return os.Rename(tmp, dir)
 }
 
+func ccsGet(url string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %s", resp.Status)
+	}
+	return io.ReadAll(resp.Body)
+}
+
+// ccsFirefox is DSH_FIREFOX, else the pinned Firefox (ccsFirefoxVersion, the
+// DH-S-22 pin) downloaded once into the user cache and unpacked without an
+// install: the Windows installer's /ExtractDir, the Linux archive's tar.
+func ccsFirefox() (string, error) {
+	return ccsFox.get(func() (string, error) {
+		if b := strings.TrimSpace(os.Getenv(acceptance.FirefoxEnv)); b != "" {
+			return b, nil
+		}
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return "", err
+		}
+		dir := filepath.Join(cache, "dsh-e2e", "firefox", ccsFirefoxVersion)
+		base := "https://ftp.mozilla.org/pub/firefox/releases/" + ccsFirefoxVersion
+		var exe, url, archive string
+		var unpack []string
+		switch rcpPlatform() {
+		case "windows/amd64":
+			exe, url, archive = filepath.Join(dir, "x", "core", "firefox.exe"), base+"/win64/en-US/Firefox%20Setup%20"+ccsFirefoxVersion+".exe", filepath.Join(dir, "setup.exe")
+			unpack = []string{archive, "/ExtractDir=" + filepath.Join(dir, "x")}
+		case "linux/amd64":
+			exe, url, archive = filepath.Join(dir, "firefox", "firefox"), base+"/linux-x86_64/en-US/firefox-"+ccsFirefoxVersion+".tar.xz", filepath.Join(dir, "firefox.tar.xz")
+			unpack = []string{"tar", "-xJf", archive, "-C", dir}
+		default:
+			return "", fmt.Errorf("%s is not set and Firefox %s has no pinned build here (%s)", acceptance.FirefoxEnv, ccsFirefoxVersion, rcpPlatform())
+		}
+		if _, err := os.Stat(exe); err != nil {
+			data, err := ccsGet(url)
+			if err == nil {
+				err = os.MkdirAll(dir, 0o755)
+			}
+			if err == nil {
+				err = os.WriteFile(archive, data, 0o755)
+			}
+			if err == nil {
+				var out []byte
+				if out, err = exec.Command(unpack[0], unpack[1:]...).CombinedOutput(); err != nil {
+					err = fmt.Errorf("%v: %v\n%s", unpack, err, out)
+				}
+			}
+			if err != nil {
+				return "", fmt.Errorf("pinned Firefox: %s: %w", url, err)
+			}
+		}
+		fmt.Printf("    [preflight: firefox: Firefox %s at %s]\n", ccsFirefoxVersion, exe)
+		return exe, nil
+	})
+}
+
 // ccsDriverBin builds testdata/ccsdriver once, overlaid into src/harness.
 func ccsDriverBin() (string, error) {
 	return ccsDriver.get(func() (string, error) {
@@ -288,6 +358,8 @@ func ccsDriverBin() (string, error) {
 		src := filepath.Join(mod, "test", "e2e", "harness-DSH-M4", "testdata", "ccsdriver")
 		overlay, _ := json.Marshal(map[string]map[string]string{"Replace": {
 			filepath.Join(harness, "internal", "testkit", "ccsdriver", "main.go"):     filepath.Join(src, "main.go"),
+			filepath.Join(harness, "internal", "testkit", "ccsdriver", "jobs5.go"):    filepath.Join(src, "jobs5.go"),
+			filepath.Join(harness, "internal", "testkit", "ccsdriver", "firefox.go"):  filepath.Join(src, "firefox.go"),
 			filepath.Join(harness, "internal", "testkit", "browser", "zz_ccs_ctx.go"): filepath.Join(src, "ctx.go"),
 		}})
 		path := filepath.Join(dir, "overlay.json")
@@ -299,14 +371,14 @@ func ccsDriverBin() (string, error) {
 	})
 }
 
-// ccsLayer writes testdata/composer-layer.yml with the route and model expanded.
-func ccsLayer(dir, model string) (string, error) {
-	data, err := os.ReadFile(filepath.Join("testdata", "composer-layer.yml"))
+// ccsLayer writes testdata/<name> with the route and model expanded.
+func ccsLayer(dir, name, model string) (string, error) {
+	data, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		return "", err
 	}
 	text := strings.NewReplacer("{route}", ccsRoute, "{model}", model).Replace(string(data))
-	path := filepath.Join(dir, "composer-layer.yml")
+	path := filepath.Join(dir, name)
 	return path, os.WriteFile(path, []byte(text), 0o600)
 }
 
@@ -375,22 +447,21 @@ func (w *ccsWorld) chromium() error {
 }
 
 func (w *ccsWorld) firefox() error {
-	var missing []string
-	if os.Getenv(acceptance.FirefoxEnv) == "" {
-		missing = append(missing, acceptance.FirefoxEnv+" (the operator-installed Firefox)")
-	}
-	if os.Getenv(ccsFirefoxUIEnv) == "" {
-		missing = append(missing, ccsFirefoxUIEnv+" (the command driving its input method over the DH-E-LEXICAL-1 variables)")
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("service:firefox is not provided: %s is not set", strings.Join(missing, ", "))
+	ff, err := ccsFirefox()
+	if err != nil {
+		return err
 	}
 	p := acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(nil)}
-	p.Getenv = os.Getenv
+	p.Getenv = func(k string) string {
+		if k == acceptance.FirefoxEnv {
+			return ff
+		}
+		return os.Getenv(k)
+	}
 	if err := p.Check(context.Background(), acceptance.ServiceFirefox); err != nil {
 		return fmt.Errorf("preflight firefox: %w", err)
 	}
-	w.browser = os.Getenv(acceptance.FirefoxEnv)
+	w.browser = ff
 	return nil
 }
 
@@ -403,17 +474,40 @@ func (w *ccsWorld) runChromium(id, step string) error {
 		return fmt.Errorf("%s is not a step %s row of lane %s", id, step, ccsLane())
 	}
 	ui := ""
-	if id == ccsLexicalRowID && os.Getenv(ccsLexicalUIEnv) == "" {
+	if dr, ok := ccsDriven[id]; ok && os.Getenv(dr.uiEnv) == "" {
 		exe, err := ccsDriverBin()
 		if err != nil {
 			return err
 		}
-		ui = `"` + exe + `" lexical1 -signin "{signin}" -workspace "{workspace}" -file "{file}" -token "{token}" -browser "{browser}" -keep "{keep}" -out "{out}"`
+		ui = `"` + exe + `" ` + dr.args
 	}
 	return w.run(id, ui)
 }
 
-func (w *ccsWorld) runFirefox() error { return w.run(ccsLexicalRowID, os.Getenv(ccsFirefoxUIEnv)) }
+// ccsDriven are the rows testdata/ccsdriver drives unless the operator sets
+// the row's UI input: that input, its layer input (testdata/<layer>, unless the
+// operator sets it) and the driver's mode and flags over the row's variables.
+var ccsDriven = map[string]struct{ uiEnv, layerEnv, layer, args string }{
+	ccsLexicalRowID: {ccsLexicalUIEnv, ccsLayerEnv, "composer-layer.yml",
+		`lexical1 -signin "{signin}" -workspace "{workspace}" -file "{file}" -token "{token}" -browser "{browser}" -keep "{keep}" -out "{out}"`},
+	"DH-E-JOBS-5": {"DSH_SCENARIO_JOBS5_UI", "DSH_SCENARIO_JOBS5_LAYER", "jobs5-layer.yml",
+		`jobs5 -signin "{signin}" -workspace "{workspace}" -file "{file}" -prompt "{prompt}" -session "{session}" -phase "{phase}" -route "{route}" -model "{model}" -browser "{browser}" -keep "{keep}" -out "{out}"`},
+}
+
+// runFirefox runs DH-E-LEXICAL-1 in Firefox: the operator's
+// DSH_SCENARIO_LEXICAL1_FIREFOX_UI, else testdata/ccsdriver over Marionette with
+// Gecko's input method (nsITextInputProcessor).
+func (w *ccsWorld) runFirefox() error {
+	ui := os.Getenv(ccsFirefoxUIEnv)
+	if ui == "" {
+		exe, err := ccsDriverBin()
+		if err != nil {
+			return err
+		}
+		ui = `"` + exe + `" ` + ccsDriven[ccsLexicalRowID].args + ` -engine firefox`
+	}
+	return w.run(ccsLexicalRowID, ui)
+}
 
 // run runs the scenario test of id with its row required, ui (when set) as its
 // operator command and the report it writes kept.
@@ -444,15 +538,25 @@ func (w *ccsWorld) run(id, ui string) error {
 	w.id, w.report = id, filepath.Join(w.dir, "composer.json")
 	env := rcpLabEnv("GOWORK=off", acceptance.BinEnv+"="+bin, acceptance.ReleaseTagEnv+"="+ccsTag,
 		acceptance.BrowserEnv+"="+w.browser, acceptance.RequireEnv+"="+id, "DSH_SCENARIO_REPORT="+reportPath, ccsModelEnv+"="+model)
-	if os.Getenv(ccsLayerEnv) == "" {
-		layer, err := ccsLayer(w.dir, model)
-		if err != nil {
-			return err
+	layerEnvs := map[string]string{ccsLayerEnv: "composer-layer.yml"}
+	if dr, ok := ccsDriven[id]; ok {
+		layerEnvs[dr.layerEnv] = dr.layer
+	}
+	for name, file := range layerEnvs {
+		if os.Getenv(name) == "" {
+			layer, err := ccsLayer(w.dir, file, model)
+			if err != nil {
+				return err
+			}
+			env = append(env, name+"="+layer)
 		}
-		env = append(env, ccsLayerEnv+"="+layer)
 	}
 	if ui != "" {
-		env = append(env, ccsLexicalUIEnv+"="+ccsKeepReport(ui, w.report))
+		uiEnv := ccsLexicalUIEnv
+		if dr, ok := ccsDriven[id]; ok {
+			uiEnv = dr.uiEnv
+		}
+		env = append(env, uiEnv+"="+ccsKeepReport(ui, w.report))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ccsRowTimeout+5*time.Minute)
 	defer cancel()

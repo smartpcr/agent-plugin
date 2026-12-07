@@ -1,12 +1,13 @@
 // Command ccsdriver is the operator command of the Stage 10.3 e2e suite
 // (tools/harness-gate/test/e2e/harness-DSH-M4): it drives the composer island of
-// DH-E-LEXICAL-1 in the pinned Chromium and writes the scenario's composerReport.
+// DH-E-LEXICAL-1 in the pinned Chromium or, with -engine firefox, in Firefox
+// over Marionette (firefox.go), and writes the scenario's composerReport; and
+// the plan review of DH-E-JOBS-5 (jobs5.go).
 // The suite builds it with "go build -overlay" inside src/harness, so it never
 // sits in the product tree.
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -54,8 +55,29 @@ type report struct {
 	Table []string `json:"table,omitempty"`
 }
 
+// page is the browser a driver works: the pinned Chromium (chromium) or
+// Firefox over Marionette (firefox.go). Press takes a chromedp kb key.
+type page interface {
+	Navigate(url string) error
+	Eval(expr string) (json.RawMessage, error)
+	Click(sel string) error
+	Press(key string) error
+	PressChord(chord string) error
+	// Insert inserts s at the caret as text that comes from no key press.
+	Insert(s string) error
+	// Compose runs an input method's composition of reading, then of the
+	// candidate word, which Enter confirms.
+	Compose(reading, word string) error
+	// Touch turns touch emulation with a phone's on-screen keyboard on or off.
+	Touch(on bool) error
+	// Paste pastes a clipboard holding html and text at the caret.
+	Paste(html, text string) error
+	Requests() []browser.Request
+}
+
 type driver struct {
-	b      *browser.Browser
+	b      *browser.Browser // the Chromium of p, nil in Firefox
+	p      page
 	route  string
 	model  string
 	origin string
@@ -79,21 +101,24 @@ const (
   try { const s = JSON.parse(t); if (s.session) return s.session; } catch (e) {}
   return 'ERR ' + r.status + ' ' + t;
 })(%s, %s, %s)`
-	// paste fires a paste of markup at the editor, as a clipboard would.
-	paste = `(() => { const d = new DataTransfer();
-  d.setData('text/html', '<b class="ccs-paste">bold</b><img class="ccs-paste" src="data:,"><a class="ccs-paste" href="#">link</a>');
-  d.setData('text/plain', 'bold link');
-  document.querySelector('#composer-editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
-  return true; })()`
-	// caret is where the caret is against the visible viewport.
+	// pasteHTML and pasteText are the clipboard a paste of markup carries.
+	pasteHTML = `<b class="ccs-paste">bold</b><img class="ccs-paste" src="data:,"><a class="ccs-paste" href="#">link</a>`
+	pasteText = "bold link"
+	// caret is where the caret is against the visible viewport, to within a
+	// CSS pixel: Firefox lays out and scrolls in fractions of one, and the editor
+	// scrolls the caret to the viewport's very edge.
 	caret = `(() => { const s = getSelection(); if (!s.rangeCount) return { ok: false, scale: visualViewport.scale };
   const r = s.getRangeAt(0).getClientRects()[0] || s.getRangeAt(0).startContainer.parentElement.getBoundingClientRect();
-  const v = visualViewport; return { ok: r.bottom <= v.offsetTop + v.height && r.top >= v.offsetTop, scale: v.scale, at: [r.top, r.bottom, v.offsetTop, v.height] }; })()`
+  const v = visualViewport; return { ok: r.bottom <= v.offsetTop + v.height + 1 && r.top >= v.offsetTop - 1, scale: v.scale, at: [r.top, r.bottom, v.offsetTop, v.height] }; })()`
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "jobs5" {
+		jobs5Main(os.Args[2:])
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "lexical1" {
-		fmt.Fprintln(os.Stderr, "usage: ccsdriver lexical1 -signin F -workspace W -token T -browser B -keep K -out O")
+		fmt.Fprintln(os.Stderr, "usage: ccsdriver lexical1|jobs5 -signin F ... -keep K -out O")
 		os.Exit(2)
 	}
 	f := flag.NewFlagSet("lexical1", flag.ExitOnError)
@@ -107,77 +132,25 @@ func main() {
 	_ = f.String("file", "", "the picked file")
 	route := f.String("route", "", "the route the session runs on")
 	model := f.String("model", "", "the model of that route")
+	engine := f.String("engine", "chromium", "chromium, or firefox driven over Marionette")
 	_ = f.Parse(os.Args[2:])
-	r, trace, err := lexical1(*signIn, *workspace, *token, *browserPath, *keep, *route, *model)
-	_ = os.WriteFile(filepath.Join(*keep, "ccsdriver.log"), []byte(strings.Join(trace, "\n")+"\n"), 0o600)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ccsdriver: %v\n", err)
-		os.Exit(1)
+	var r report
+	with := withBrowser
+	if *engine == "firefox" {
+		with = withFirefox
 	}
-	data, _ := json.MarshalIndent(r, "", "  ")
-	if err := os.WriteFile(*out, data, 0o600); err != nil {
-		fmt.Fprintf(os.Stderr, "ccsdriver: %v\n", err)
-		os.Exit(1)
-	}
+	trace, err := with(*signIn, *browserPath, filepath.Join(*keep, "profile"), *keep, *route, *model, &r.Violations, &r.ModuleOrigins,
+		func(d *driver, link string) error { return d.run(&r, link, *workspace, *token) })
+	finish(*keep, "ccsdriver.log", trace, err, r, *out)
 }
-
-func lexical1(signIn, workspace, token, browserPath, keep, route, model string) (r report, trace []string, err error) {
-	link, err := os.ReadFile(signIn)
-	if err != nil {
-		return r, nil, err
-	}
-	u, err := url.Parse(strings.TrimSpace(string(link)))
-	if err != nil {
-		return r, nil, errors.New("the sign-in file holds no link")
-	}
-	if err := os.Setenv(browser.EnvBrowser, browserPath); err != nil {
-		return r, nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	defer cancel()
-	b, err := browser.New(ctx, filepath.Join(keep, "profile"))
-	if err != nil {
-		return r, nil, err
-	}
-	d := &driver{b: b, origin: u.Scheme + "://" + u.Host, route: route, model: model}
-	defer func() {
-		trace = d.trace
-		if err != nil {
-			if shot, serr := chromedp.Run(b.CCSContext(), chromedp.FullScreenshot(80)); serr == nil {
-				_ = os.WriteFile(filepath.Join(keep, "chromium.jpg"), shot, 0o600)
-			}
-		}
-		_ = b.Close()
-		ev := b.Evidence()
-		for _, v := range ev.Violations {
-			r.Violations = append(r.Violations, v.Directive+" "+v.BlockedURI+" "+v.SourceFile)
-		}
-		for _, q := range ev.Requests {
-			if q.Type == "Script" {
-				if o, perr := url.Parse(q.URL); perr == nil && !slices.Contains(r.ModuleOrigins, o.Scheme+"://"+o.Host) {
-					r.ModuleOrigins = append(r.ModuleOrigins, o.Scheme+"://"+o.Host)
-				}
-			}
-		}
-		v, _ := json.Marshal(ev.Violations)
-		_ = os.WriteFile(filepath.Join(keep, "violations.json"), v, 0o600)
-		if err != nil {
-			for _, c := range ev.ConsoleErrors {
-				trace = append(trace, "console: "+c)
-			}
-			for _, f := range ev.Faults {
-				trace = append(trace, "fault: "+f)
-			}
-		}
-	}()
-	err = d.run(&r, u.String(), workspace, token)
-	return r, trace, err
+func (d *driver) log(format string, a ...any) {
+	line := fmt.Sprintf(format, a...)
+	d.trace = append(d.trace, line)
+	fmt.Fprintln(os.Stderr, "ccsdriver:", line)
 }
-
-func (d *driver) log(format string, a ...any) { d.trace = append(d.trace, fmt.Sprintf(format, a...)) }
 
 func (d *driver) eval(expr string, v any) error {
-	raw, err := browser.Eval[json.RawMessage](d.b, expr)
+	raw, err := d.p.Eval(expr)
 	if err != nil {
 		return fmt.Errorf("%s: %w", expr, err)
 	}
@@ -203,17 +176,12 @@ func (d *driver) until(within time.Duration, what, cond string) error {
 	}
 }
 
-func (d *driver) cdp(a func(ctx context.Context) error) error { return a(d.b.CCSContext()) }
-
-func (d *driver) insert(s string) error {
-	_, err := chromedp.Call(d.b.CCSContext(), input.InsertText, input.InsertTextParams{Text: s})
-	return err
-}
+func (d *driver) insert(s string) error { return d.p.Insert(s) }
 
 // key presses chord ("ctrl+z", "ctrl+shift+z") and waits past the history's
 // merge window, so each gesture is a step of its own.
 func (d *driver) key(chord string) error {
-	if err := d.b.PressChord(chord); err != nil {
+	if err := d.p.PressChord(chord); err != nil {
 		return err
 	}
 	time.Sleep(400 * time.Millisecond)
@@ -232,7 +200,7 @@ func (d *driver) state() (string, []string, error) {
 // prompts is how many prompts the page posted so far.
 func (d *driver) prompts() int {
 	n := 0
-	for _, q := range d.b.Evidence().Requests {
+	for _, q := range d.p.Requests() {
 		if q.Method == "POST" && strings.HasSuffix(strings.SplitN(q.URL, "?", 2)[0], "/prompt") {
 			n++
 		}
@@ -242,8 +210,8 @@ func (d *driver) prompts() int {
 
 func (d *driver) run(r *report, link, workspace, token string) error {
 	// (1) sign in, open a session and focus the composer.
-	if err := d.b.Navigate(link); err != nil {
-		return errors.New("Chromium could not open the launch link") // err would quote the token
+	if err := d.p.Navigate(link); err != nil {
+		return errors.New("the browser could not open the launch link") // err would quote the token
 	}
 	if err := d.until(time.Minute, "signed in", `document.body && document.body.hasAttribute('hx-headers')`); err != nil {
 		return err
@@ -272,7 +240,7 @@ func (d *driver) run(r *report, link, workspace, token string) error {
 	var at int
 	_ = d.eval(`[...document.querySelectorAll('#composer-menu [role=option]')].findIndex((o) => o.dataset.token === `+jsString(token)+`)`, &at)
 	for range at {
-		if err := d.b.Press(kb.ArrowDown); err != nil {
+		if err := d.p.Press(kb.ArrowDown); err != nil {
 			return err
 		}
 	}
@@ -296,7 +264,7 @@ func (d *driver) run(r *report, link, workspace, token string) error {
 	// (3) Backspace at the chip's edge, undo, redo; a second undo keeps the
 	// chip for the send.
 	for range len(" " + after) {
-		if err := d.b.Press(kb.ArrowLeft); err != nil {
+		if err := d.p.Press(kb.ArrowLeft); err != nil {
 			return err
 		}
 		time.Sleep(30 * time.Millisecond)
@@ -325,12 +293,11 @@ func (d *driver) run(r *report, link, workspace, token string) error {
 		return err
 	}
 	// (4) a paste of markup, then undo.
-	if err := d.b.Press(kb.End); err != nil {
+	if err := d.p.Press(kb.End); err != nil {
 		return err
 	}
 	pre, _, _ := d.state()
-	var ok bool
-	if err := d.eval(paste, &ok); err != nil {
+	if err := d.p.Paste(pasteHTML, pasteText); err != nil {
 		return err
 	}
 	time.Sleep(400 * time.Millisecond)
@@ -363,18 +330,18 @@ func (d *driver) run(r *report, link, workspace, token string) error {
 		return err
 	}
 	// (7) Enter sends.
-	if err := d.b.Click("#composer-editor"); err != nil {
+	if err := d.p.Click("#composer-editor"); err != nil {
 		return err
 	}
-	if err := d.b.Press(kb.End); err != nil {
+	if err := d.p.Press(kb.End); err != nil {
 		return err
 	}
-	if err := d.b.Press(kb.Enter); err != nil {
+	if err := d.p.Press(kb.Enter); err != nil {
 		return err
 	}
 	r.DraftCleared = d.until(30*time.Second, "the draft clears", text+` === '' && !document.querySelector('#composer-editor [data-chip]')`) == nil
 	var answered []string
-	for _, q := range d.b.Evidence().Requests {
+	for _, q := range d.p.Requests() {
 		if strings.Contains(q.URL, "/prompt") || strings.Contains(q.URL, "/draft") {
 			answered = append(answered, fmt.Sprintf("%s %s %d %s", q.Method, q.URL[len(d.origin):], q.Status, q.Failed))
 		}
@@ -400,54 +367,84 @@ func (d *driver) focus() error {
 	if err := d.until(time.Minute, "the composer", ready); err != nil {
 		return err
 	}
-	if err := d.b.Click("#composer-editor"); err != nil {
+	if err := d.p.Click("#composer-editor"); err != nil {
 		return err
 	}
 	return d.until(10*time.Second, "the editor focused", `document.activeElement === document.querySelector('#composer-editor')`)
 }
 
 func (d *driver) open(sid string) error {
-	if err := d.b.Navigate(d.origin + "/sessions/" + sid); err != nil {
+	if err := d.p.Navigate(d.origin + "/sessions/" + sid); err != nil {
 		return err
 	}
 	if err := d.until(time.Minute, "session "+sid, ready); err != nil {
 		return err
 	}
-	return d.b.Click("#composer-editor")
+	return d.p.Click("#composer-editor")
 }
 
-// compose runs an input method's composition: the reading, then the candidate,
-// then Enter (key code 229, as while composing) confirms it.
-func (d *driver) compose(reading, word string) error {
-	return d.cdp(func(ctx context.Context) error {
-		for _, s := range []string{reading, word} {
-			n := int64(len([]rune(s)))
-			if _, err := chromedp.Call(ctx, input.ImeSetComposition, input.ImeSetCompositionParams{Text: s, SelectionStart: n, SelectionEnd: n}); err != nil {
-				return err
-			}
-			time.Sleep(150 * time.Millisecond)
-		}
-		if _, err := chromedp.Call(ctx, input.DispatchKeyEvent, input.DispatchKeyEventParams{Type: input.DispatchKeyEventTypeRawKeyDown, Key: "Enter", Code: "Enter", WindowsVirtualKeyCode: 229}); err != nil {
+func (d *driver) compose(reading, word string) error { return d.p.Compose(reading, word) }
+
+// chromium is the page of the pinned Chromium.
+type chromium struct{ *browser.Browser }
+
+func (c chromium) Eval(expr string) (json.RawMessage, error) {
+	return browser.Eval[json.RawMessage](c.Browser, expr)
+}
+
+func (c chromium) Insert(s string) error {
+	_, err := chromedp.Call(c.CCSContext(), input.InsertText, input.InsertTextParams{Text: s})
+	return err
+}
+
+func (c chromium) Requests() []browser.Request { return c.Evidence().Requests }
+
+// Paste fires a paste at the editor, as a clipboard would.
+func (c chromium) Paste(html, text string) error {
+	_, err := c.Eval(fmt.Sprintf(`(() => { const d = new DataTransfer(); d.setData('text/html', %s); d.setData('text/plain', %s);
+  document.querySelector('#composer-editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
+  return true; })()`, jsString(html), jsString(text)))
+	return err
+}
+
+// Compose sets the reading, then the candidate, as the composition; Enter
+// (key code 229, as while composing) confirms it.
+func (c chromium) Compose(reading, word string) error {
+	ctx := c.CCSContext()
+	for _, s := range []string{reading, word} {
+		n := int64(len([]rune(s)))
+		if _, err := chromedp.Call(ctx, input.ImeSetComposition, input.ImeSetCompositionParams{Text: s, SelectionStart: n, SelectionEnd: n}); err != nil {
 			return err
 		}
-		if _, err := chromedp.Call(ctx, input.InsertText, input.InsertTextParams{Text: word}); err != nil {
-			return err
-		}
-		_, err := chromedp.Call(ctx, input.DispatchKeyEvent, input.DispatchKeyEventParams{Type: input.DispatchKeyEventTypeKeyUp, Key: "Enter", Code: "Enter", WindowsVirtualKeyCode: 13})
+		time.Sleep(150 * time.Millisecond)
+	}
+	if _, err := chromedp.Call(ctx, input.DispatchKeyEvent, input.DispatchKeyEventParams{Type: input.DispatchKeyEventTypeRawKeyDown, Key: "Enter", Code: "Enter", WindowsVirtualKeyCode: 229}); err != nil {
 		return err
-	})
+	}
+	if _, err := chromedp.Call(ctx, input.InsertText, input.InsertTextParams{Text: word}); err != nil {
+		return err
+	}
+	_, err := chromedp.Call(ctx, input.DispatchKeyEvent, input.DispatchKeyEventParams{Type: input.DispatchKeyEventTypeKeyUp, Key: "Enter", Code: "Enter", WindowsVirtualKeyCode: 13})
+	return err
+}
+
+// Touch emulates a phone whose on-screen keyboard took the lower 340 of its
+// 844 pixels.
+func (c chromium) Touch(on bool) error {
+	ctx := c.CCSContext()
+	if _, err := chromedp.Call(ctx, emulation.SetTouchEmulationEnabled, emulation.SetTouchEmulationEnabledParams{Enabled: on, MaxTouchPoints: 5}); err != nil {
+		return err
+	}
+	if !on {
+		_, err := chromedp.Call(ctx, emulation.ClearDeviceMetricsOverride, cdp.Empty{})
+		return err
+	}
+	_, err := chromedp.Call(ctx, emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{Width: 390, Height: 504, DeviceScaleFactor: 3, Mobile: true})
+	return err
 }
 
 func (d *driver) touch(r *report) error {
-	err := d.cdp(func(ctx context.Context) error {
-		if _, err := chromedp.Call(ctx, emulation.SetTouchEmulationEnabled, emulation.SetTouchEmulationEnabledParams{Enabled: true, MaxTouchPoints: 5}); err != nil {
-			return err
-		}
-		// A phone whose on-screen keyboard took the lower 340 of its 844 pixels.
-		_, err := chromedp.Call(ctx, emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{Width: 390, Height: 504, DeviceScaleFactor: 3, Mobile: true})
-		return err
-	})
-	if err != nil {
+	if err := d.p.Touch(true); err != nil {
 		return err
 	}
 	for i := range 40 {
@@ -469,13 +466,7 @@ func (d *driver) touch(r *report) error {
 	}
 	r.CaretAboveKeyboard, r.Zoomed = v.OK, v.Scale != 1
 	d.log("touch: caret visible %v, scale %v, caret top/bottom and viewport top/height %v", v.OK, v.Scale, v.At)
-	return d.cdp(func(ctx context.Context) error {
-		if _, err := chromedp.Call(ctx, emulation.ClearDeviceMetricsOverride, cdp.Empty{}); err != nil {
-			return err
-		}
-		_, err := chromedp.Call(ctx, emulation.SetTouchEmulationEnabled, emulation.SetTouchEmulationEnabledParams{Enabled: false})
-		return err
-	})
+	return d.p.Touch(false)
 }
 
 // table runs the trigger-detection rows: what is typed, and the completion the
@@ -499,7 +490,7 @@ func (d *driver) table(r *report) error {
 		if err := d.key("backspace"); err != nil {
 			return err
 		}
-		before := len(d.b.Evidence().Requests)
+		before := len(d.p.Requests())
 		typed, dismiss := strings.CutSuffix(row.typed, "\x1b")
 		if err := d.insert(typed); err != nil {
 			return err
@@ -517,7 +508,7 @@ func (d *driver) table(r *report) error {
 			}
 			time.Sleep(600 * time.Millisecond)
 		}
-		for _, q := range d.b.Evidence().Requests[before:] {
+		for _, q := range d.p.Requests()[before:] {
 			if _, c, ok := strings.Cut(q.URL, "/completions/"); ok {
 				asked = append(asked, c)
 			}
