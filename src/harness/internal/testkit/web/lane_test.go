@@ -296,7 +296,9 @@ func newLaneProxy(t *testing.T, target string) *laneProxy {
 					r.Out.Header.Set(h, target+strings.TrimPrefix(v, p.URL()))
 				}
 			}
-			if isStream(r.In) && p.resetNext.CompareAndSwap(true, false) {
+			// Only the session's own stream: the attention stream, cut too,
+			// may reconnect first and must not take the reset.
+			if isStream(r.In) && r.In.URL.Path == "/sessions/"+laneSession+"/live" && p.resetNext.CompareAndSwap(true, false) {
 				// A cursor beyond the log: the stream cannot resume and resets.
 				q := r.Out.URL.Query()
 				q.Set("after", "999999999")
@@ -439,7 +441,8 @@ func (p *laneProxy) takeSnap(r *http.Request) *snapHold {
 	return h
 }
 
-// ResetNext makes the next live stream ask for a cursor beyond the log.
+// ResetNext makes the lane session's next live stream ask for a cursor
+// beyond the log.
 func (p *laneProxy) ResetNext() { p.resetNext.Store(true) }
 
 // URL is the origin the browser uses.
