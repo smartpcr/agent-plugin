@@ -16,28 +16,143 @@ import (
 // must cover (QG-3, DH-ADR-14). The only exception is CoverageDebt.
 const CoverageFloor = 85
 
-// CoverageDebt is a temporary, owner-approved exception (2026-11-24, PR #124): these
-// M2 packages were already under CoverageFloor on main when the lanes first reached
-// the coverage gate, behind gofmt/vet failures. Each is pinned at its measured
-// coverage on both lanes, rounded down, so it cannot slip further while the tests
-// that raise it are written. The gate prints every entry on each run, and fails an
-// entry whose package reaches CoverageFloor, so a paid-off debt is removed. Add no
-// entries: this list only shrinks.
+// CoverageDebt is a temporary, owner-approved exception. The first list (2026-11-24,
+// PR #124) was paid off by PR #125 (2026-11-25). The current one was approved on
+// 2026-12-06 (PR #568): the coverage gate was hidden behind test-gate failures from
+// 2026-11-25 until then, and these packages fell under CoverageFloor meanwhile.
+//
+// Each entry pins a package at its coverage measured on both lanes by PR #568's CI,
+// the lower of the two, rounded down, so it cannot slip further while the tests that
+// raise it are written. A key ending in "@<GOOS>" (for example "@windows") holds the
+// package on that platform only, for a package under the floor on one lane and over
+// it on the other; on its other lane it is held to CoverageFloor like any package.
+// The fake ssh's pin is set below its first measurement, because that measurement
+// came before its build carried -cover in every test that runs it. The gate prints
+// every entry on each run, and fails an entry whose package reaches CoverageFloor on
+// a lane the entry holds, so a paid-off debt is removed. Add no entries: this list
+// only shrinks.
 var CoverageDebt = map[string]int{
-	// Empty since PR #125 (2026-11-25): the seven M2 packages pinned by #124
-	// (agentpreset, human/permission, world/fs/local, ops, tools,
-	// sandbox/policy, sandboxtest) now reach CoverageFloor on both lanes.
+	"github.com/smartpcr/agent-plugin/src/harness/cmd/dsh":                                           73,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot":                                     78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin":                             56,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/cli":                                      79,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless":                             78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn":                         81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet":                        83,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources":                    71,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools":                        83,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact":                          81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic":                    82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command":                  81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref":                          78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider":                 84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal":                            84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command":                    79,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds":                     80,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools":                      62,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools":                      81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan":                            82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule":                        81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools":                  61,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer":                           84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent":                        83,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local":                  75,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team":                            82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools":                      79,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine":                 82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools":                  68,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation":                        82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest":                      81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local":                     76,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch@windows":                      83,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files":                        82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs":                         82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions":                     77,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings":                     77,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals":                    77,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces":                   73,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm@linux":                      84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/authz":                              83,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback":                           84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool":                      42,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel":                          78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention":                        82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit":                                  70,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser":                          60,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin":                    84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree":               84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice":          44,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh":                  30,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck":                       77,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logonlyrole":                      60,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp/cmd/stub-mcp":             58,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin@linux": 36,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web":                              77,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen":                            66,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint":                           79,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat":                       79,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo":                         83,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire":                         66,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer":                              71,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick":                               78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks":                                 67,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui":                            81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker":                           78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview":                               84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product":                               76,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel":                          79,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings":                              81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup":                                 65,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/term":                                  76,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript":                            84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor":                                84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board":                            80,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files":                            77,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset":                           54,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules":                        81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory":                       78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree":                             75,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver":                           81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire":                             78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry":                        83,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host":                         83,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit@linux":                    76,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest":                     78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref":              68,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present":                    82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes":                         78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe":                         81,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote":                     64,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl":                     78,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools":                    80,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh":                                79,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper":                         28,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install":                        84,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec":                     72,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs":                       83,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty":                  78,
+	"github.com/smartpcr/agent-plugin/src/harness/tools/catalog":                                     72,
 }
 
-// CheckCoverageDebt is the coverage gate's check: CheckFloor at CoverageFloor for
-// every package, except that a package in debt is held to its pinned floor; and a
-// debt entry whose package now reaches CoverageFloor fails, naming the entry to
-// remove.
-func CheckCoverageDebt(coverage []PackageCoverage, debt map[string]int) error {
+// DebtPin is the pin debt holds pkg to on platform goos: its "pkg@goos" entry,
+// else its "pkg" entry; ok is false when neither exists.
+func DebtPin(debt map[string]int, pkg, goos string) (pin int, ok bool) {
+	if pin, ok = debt[pkg+"@"+goos]; ok {
+		return pin, true
+	}
+	pin, ok = debt[pkg]
+	return pin, ok
+}
+
+// CheckCoverageDebt is the coverage gate's check on platform goos: CheckFloor at
+// CoverageFloor for every package, except that a package in debt on goos (DebtPin)
+// is held to its pinned floor; and a debt entry whose package now reaches
+// CoverageFloor fails, naming the entry to remove.
+func CheckCoverageDebt(coverage []PackageCoverage, debt map[string]int, goos string) error {
 	var normal []PackageCoverage
 	var errs []error
 	for _, c := range coverage {
-		pin, ok := debt[c.Package]
+		pin, ok := DebtPin(debt, c.Package, goos)
 		if !ok {
 			normal = append(normal, c)
 			continue
@@ -188,6 +303,25 @@ func (c PackageCoverage) Percent() float64 {
 		return 100
 	}
 	return 100 * float64(c.Covered) / float64(c.Total)
+}
+
+// OfPackages keeps the entries of coverage whose package is one of pkgs, the
+// module's packages as "go list ./..." reports them. A helper program a test
+// builds with -cover writes counters for its own main package too; one under a
+// testdata directory is not a package of the module, so the floor does not
+// judge it (QG-3 holds every package of the module to the floor, and only them).
+func OfPackages(coverage []PackageCoverage, pkgs []string) []PackageCoverage {
+	listed := make(map[string]bool, len(pkgs))
+	for _, p := range pkgs {
+		listed[p] = true
+	}
+	var out []PackageCoverage
+	for _, c := range coverage {
+		if listed[c.Package] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // Coverage merges profiles and returns the statement coverage of every package

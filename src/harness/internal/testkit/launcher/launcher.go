@@ -24,6 +24,21 @@ import (
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 )
 
+// CoverDirEnv is the directory a binary built with -cover writes its coverage
+// data to; the coverage gate sets it for every test process it runs.
+const CoverDirEnv = "GOCOVERDIR"
+
+// CoverFlags are the go build flags of a program a test builds and runs:
+// -cover -covermode=set while the test process runs under the coverage gate
+// (GOCOVERDIR is set), so the program writes its counters there on exit, and
+// none otherwise.
+func CoverFlags() []string {
+	if os.Getenv(CoverDirEnv) == "" {
+		return nil
+	}
+	return []string{"-cover", "-covermode=set"}
+}
+
 // Grace is how long a launched program has to exit on its own once its standard
 // input closes, and then again after the polite stop, before it is killed.
 const Grace = 5 * time.Second
@@ -32,6 +47,12 @@ const Grace = 5 * time.Second
 // `go build` run in dir, passing tags as -tags, into a temporary directory, and
 // returns the binary's absolute path. A failed build fails the test with the
 // compiler's output.
+//
+// When the test process runs under the coverage gate (GOCOVERDIR is set), the
+// program is built with -cover -covermode=set, so it writes its counters into that
+// directory on exit and the gate merges them with the test binary's (QG-3,
+// tools/harness-gate/README.md "Coverage across processes"); the mode matches the
+// gate's own, which covdata needs to merge them.
 func Build(t testing.TB, dir, pkg string, tags ...string) string {
 	t.Helper()
 	env := subprocess.Env(os.Environ())
@@ -43,7 +64,7 @@ func Build(t testing.TB, dir, pkg string, tags ...string) string {
 	if runtime.GOOS == "windows" {
 		out += ".exe"
 	}
-	argv := []string{gobin, "build", "-o", out}
+	argv := append([]string{gobin, "build", "-o", out}, CoverFlags()...)
 	if len(tags) > 0 {
 		tagList := tags[0]
 		for _, tag := range tags[1:] {
