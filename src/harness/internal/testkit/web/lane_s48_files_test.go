@@ -3,12 +3,15 @@
 package web
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -248,6 +251,191 @@ func TestLaneS48HostilePreview(t *testing.T) {
 	if after, err := scenario.Eval[string](r.b, outside); err != nil || after != before {
 		t.Errorf("the page outside the preview changed (%v):\nbefore %s\nafter  %s", err, before, after)
 	}
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
+
+// LaneSofficeEnv names the soffice of an installed LibreOffice the office
+// preview lane runs with (on Windows soffice.com, the console launcher, as
+// discovery on PATH finds first: soffice.exe answers --version in a dialog);
+// unset, only its run without LibreOffice runs.
+const LaneSofficeEnv = "DSH_SOFFICE"
+
+// laneS48Docx is a one-paragraph Word document.
+func laneS48Docx(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	for _, p := range [][2]string{
+		{"[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+			`<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
+			`<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`},
+		{"_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+			`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`},
+		{"word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
+			`<w:body><w:p><w:r><w:t>Lane letter</w:t></w:r></w:p></w:body></w:document>`},
+	} {
+		w, err := z.Create(p[0])
+		if err == nil {
+			_, err = w.Write([]byte(p[1]))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// TestLaneS48OfficePreview is DH-E-UISIDE-2's office clause on a release
+// build: a .docx and an .xls (testdata/s48/lane.xls, made by LibreOffice 26.8)
+// previewed from the Files page. Without LibreOffice (office.libreoffice's
+// path names no file) each preview explains that it needs LibreOffice and
+// what was searched, and offers no PDF. With the LibreOffice LaneSofficeEnv
+// names, each preview embeds the PDF the office service made, and that PDF
+// is application/pdf with at least one page. No tripwire fires.
+func TestLaneS48OfficePreview(t *testing.T) {
+	t.Run("without LibreOffice", func(t *testing.T) {
+		laneS48Office(t, filepath.Join(t.TempDir(), "nowhere", "soffice"), false)
+	})
+	t.Run("with LibreOffice", func(t *testing.T) {
+		p := os.Getenv(LaneSofficeEnv)
+		if p == "" {
+			t.Skipf("%s names no LibreOffice soffice", LaneSofficeEnv)
+		}
+		laneS48Office(t, p, true)
+	})
+}
+
+func laneS48Office(t *testing.T, soffice string, present bool) {
+	xls, err := os.ReadFile(filepath.Join("testdata", "s48", "lane.xls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func(t *testing.T, _, wd string) {
+		t.Helper()
+		for name, body := range map[string][]byte{"letter.docx": laneS48Docx(t), "sheet.xls": xls} {
+			if err := os.WriteFile(filepath.Join(wd, name), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	edits := "- id: office.libreoffice\n  name: office.libreoffice\n  merge:\n    path: " + strconv.Quote(soffice) + "\n"
+	r := startLaneEdits(t, "", edits, seed, nil, laneText("m1", "Ready."))
+	if err := r.b.Viewport(1440, 900); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	r.send(t, "Are you ready?")
+	r.waitFor(t, "the answer", shows("Ready.")+` && `+idle)
+	if err := r.b.Navigate(r.proxy.URL() + "/sessions/" + laneSession + "/files"); err != nil {
+		t.Fatal(err)
+	}
+	settled := `!document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')`
+	row := func(name string) string {
+		return `[...document.querySelectorAll('#fb-list li.fb-row a')].find((a) => a.textContent === ` + jsStr(name) + `)`
+	}
+	r.waitFor(t, "the workspace's rows", `!!`+row("sheet.xls")+` && `+settled)
+	for _, name := range []string{"letter.docx", "sheet.xls"} {
+		if _, err := scenario.Eval[bool](r.b, `(`+row(name)+`).click(), true`); err != nil {
+			t.Fatalf("open %s: %v", name, err)
+		}
+		opened := `document.querySelector('#pv')?.dataset.kind === 'office' && document.querySelector('#pv .pv-title')?.textContent === ` + jsStr(name) +
+			` && !!document.querySelector('#pv dsh-pdf, #pv .pv-unavailable') && ` + settled
+		r.waitFor(t, "the preview of "+name, opened)
+		if !present {
+			got, err := scenario.Eval[string](r.b, `(() => { const u = document.querySelector('#pv .pv-unavailable'); return [!!document.querySelector('#pv dsh-pdf'), u?.dataset.reason, u?.textContent].join(' | '); })()`)
+			if err != nil || !strings.HasPrefix(got, "false | office/unavailable | ") || !strings.Contains(got, "needs LibreOffice") || !strings.Contains(got, "was not found") || !strings.Contains(got, strconv.Quote(soffice)) {
+				t.Fatalf("the preview of %s without LibreOffice: %q (%v), want the office/unavailable panel naming %s", name, got, err, soffice)
+			}
+			continue
+		}
+		if ok, err := scenario.Eval[bool](r.b, `!document.querySelector('#pv .pv-unavailable')`); err != nil || !ok {
+			reason, _ := scenario.Eval[string](r.b, `document.querySelector('#pv .pv-unavailable')?.textContent || ''`)
+			t.Fatalf("the preview of %s with LibreOffice at %s is unavailable: %q (%v)", name, soffice, reason, err)
+		}
+		// The first conversion starts LibreOffice; the PDF is fetched once and
+		// its answer kept for the wait.
+		if _, err := scenario.Eval[bool](r.b, `(() => { window.lanePDF = undefined;
+  const src = document.querySelector('#pv dsh-pdf').getAttribute('src');
+  fetch(src, {credentials: 'same-origin'}).then(async (res) => {
+    const text = new TextDecoder('latin1').decode(await res.arrayBuffer());
+    window.lanePDF = [res.status, res.headers.get('Content-Type'), text.slice(0, 5), (text.match(/\/Type\s*\/Page[^s]/g) || []).length].join(' ');
+  }, (e) => { window.lanePDF = 'error ' + e; });
+  return true; })()`); err != nil {
+			t.Fatalf("fetch the PDF of %s: %v", name, err)
+		}
+		r.waitFor(t, "the PDF of "+name, `window.lanePDF !== undefined`)
+		got, err := scenario.Eval[string](r.b, `window.lanePDF`)
+		if err != nil || !strings.HasPrefix(got, "200 application/pdf %PDF- ") || strings.HasSuffix(got, " 0") {
+			t.Fatalf("the PDF of %s: %q (%v), want 200 application/pdf %%PDF- and at least one page", name, got, err)
+		}
+		t.Logf("the PDF of %s: %s", name, got)
+	}
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
+
+// TestLaneS48PreviewFollows is DH-E-UISIDE-2's refresh clause on a release
+// build: a text file's open preview is drawn again with its new lines when
+// the file changes on disk, with no reload of the page; a PDF's preview keeps
+// what it shows and says the file changed, and its Reload link draws it again
+// without the notice. No tripwire fires.
+func TestLaneS48PreviewFollows(t *testing.T) {
+	seed := func(t *testing.T, _, wd string) {
+		t.Helper()
+		for name, body := range map[string]string{"follow.txt": "first\n", "paper.pdf": "%PDF-1.4\n%%EOF\n"} {
+			if err := os.WriteFile(filepath.Join(wd, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r := startLaneSeeded(t, "", seed, laneText("m1", "Ready."))
+	if err := r.b.Viewport(1440, 900); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	r.send(t, "Are you ready?")
+	r.waitFor(t, "the answer", shows("Ready.")+` && `+idle)
+	if err := r.b.Navigate(r.proxy.URL() + "/sessions/" + laneSession + "/files"); err != nil {
+		t.Fatal(err)
+	}
+	settled := `!document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')`
+	row := func(name string) string {
+		return `[...document.querySelectorAll('#fb-list li.fb-row a')].find((a) => a.textContent === ` + jsStr(name) + `)`
+	}
+	r.waitFor(t, "the workspace's rows", `!!`+row("paper.pdf")+` && `+settled)
+	// laneStay is lost if the page is loaded again.
+	if _, err := scenario.Eval[bool](r.b, `window.laneStay = 1, (`+row("follow.txt")+`).click(), true`); err != nil {
+		t.Fatal(err)
+	}
+	lines := `(document.querySelector('#pv ol.pv-lines')?.textContent || '')`
+	r.waitFor(t, "the preview of follow.txt", `document.querySelector('#pv')?.dataset.kind === 'text' && `+lines+`.includes('first') && `+settled)
+	// The watch takes its baseline once the preview's interest is open.
+	time.Sleep(2 * time.Second)
+	if err := os.WriteFile(filepath.Join(r.work, "follow.txt"), []byte("first\nlanechanged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "follow.txt's new line, drawn in place", lines+`.includes('lanechanged') && window.laneStay === 1`)
+
+	if _, err := scenario.Eval[bool](r.b, `(`+row("paper.pdf")+`).click(), true`); err != nil {
+		t.Fatal(err)
+	}
+	notice := `document.querySelector('#pv-changed')`
+	r.waitFor(t, "the preview of paper.pdf", `document.querySelector('#pv')?.dataset.kind === 'pdf' && !!document.querySelector('#pv dsh-pdf') && `+notice+`?.hidden && `+settled)
+	time.Sleep(2 * time.Second)
+	if err := os.WriteFile(filepath.Join(r.work, "paper.pdf"), []byte("%PDF-1.4\n% lane changed\n%%EOF\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "paper.pdf's changed notice, its PDF kept", `(() => { const n = `+notice+`; return !!n && !n.hidden && n.textContent.includes('This file changed.') && !!n.querySelector('#pv-reload') && !!document.querySelector('#pv dsh-pdf') && window.laneStay === 1; })()`)
+	if _, err := scenario.Eval[bool](r.b, `document.querySelector('#pv-reload').click(), true`); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "paper.pdf drawn again", `document.querySelector('#pv')?.dataset.kind === 'pdf' && `+notice+`?.hidden && window.laneStay === 1 && `+settled)
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)
 	}

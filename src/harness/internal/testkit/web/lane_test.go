@@ -99,6 +99,13 @@ func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, 
 // n-th child the session starts is answered with children[n-1].
 func startLaneTree(t *testing.T, insert string, seed func(t *testing.T, root, wd string), children [][]vocab.Message, replies ...vocab.Message) *laneRun {
 	t.Helper()
+	return startLaneEdits(t, insert, "", seed, children, replies...)
+}
+
+// startLaneEdits is startLaneTree whose layer ends with edits: whole edit
+// entries ("- id: ...\n  merge: ...\n") of the profile's own items.
+func startLaneEdits(t *testing.T, insert, edits string, seed func(t *testing.T, root, wd string), children [][]vocab.Message, replies ...vocab.Message) *laneRun {
+	t.Helper()
 	short := shortT{t}
 	work := short.TempDir()
 	wd, lock := filepath.Join(work, "workspace"), filepath.Join(work, "lock")
@@ -142,6 +149,7 @@ func startLaneTree(t *testing.T, insert string, seed func(t *testing.T, root, wd
 	} else {
 		bin = scenario.BinTagged(t, "testhook")
 	}
+	text += edits
 	if err := os.WriteFile(layer, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}

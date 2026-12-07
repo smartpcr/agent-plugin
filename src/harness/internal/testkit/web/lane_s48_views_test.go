@@ -135,7 +135,9 @@ func TestLaneS48ScheduleForm(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("type the invalid rule: %v %v", ok, err)
 	}
-	if err := p.b.Click("#schedule-save"); err != nil {
+	// The button can sit below a small headless window, where a click at its
+	// point lands nowhere; requestSubmit is the browser's own submit by it.
+	if _, err := scenario.Eval[bool](p.b, `(() => { const b = document.querySelector('#schedule-save'); b.scrollIntoView(); b.form.requestSubmit(b); return true; })()`); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	p.waitFor(t, "the invalid rule's message at the timing fields, the typed values kept",

@@ -3,11 +3,16 @@
 package e2e
 
 import (
+	"archive/zip"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,6 +123,8 @@ type ftwWorld struct {
 	unready map[string]string
 	records map[string]string
 	unitN   int
+	// soffice is each backend's provisioned LibreOffice (ftwLibreOffice).
+	soffice map[string]string
 }
 
 func (w *ftwWorld) tempDir(prefix string) (string, error) {
@@ -673,6 +680,16 @@ const ftwSchedule = "TestLaneS48ScheduleForm"
 // 409 agentpreset/locked and the log holds one agent-preset/selected select.
 const ftwPreset = "TestLaneS48PresetLock"
 
+// ftwOffice is the lane test of DH-E-UISIDE-2's office clause: a .docx and an
+// .xls preview as the PDF the office service made with the provisioned
+// LibreOffice (DSH_SOFFICE), and explain the need without it.
+const ftwOffice = "TestLaneS48OfficePreview"
+
+// ftwFollow is the lane test of DH-E-UISIDE-2's refresh clause: an open text
+// preview is drawn again in place when its file changes; a PDF's says the file
+// changed and its Reload link draws it again.
+const ftwFollow = "TestLaneS48PreviewFollows"
+
 // ftwClauses are the clauses of each DH-S-48 row of steps 48.11..48.15. Beside
 // them every row needs the installed candidate to be the dsh it drives, the
 // signed-in route when its credential is claude-session, and the reference
@@ -684,10 +701,10 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "line 15,000 opens without loading the lines before it", test: ftwFiles},
 		{text: "the PDF renders three pages, copies text, keeps the bitmap cap and ends its Worker"},
 		{text: "the spreadsheet shows saved values and marks its chart not drawn"},
-		{text: ".docx and .xls preview with LibreOffice and explain the need without it", needs: ftwNeedSoffice},
+		{text: ".docx and .xls preview with LibreOffice and explain the need without it", test: ftwOffice, needs: ftwNeedSoffice},
 		{text: "no request leaves the host's origin in either run"},
 		{text: "a remote image is not requested before its click"},
-		{text: "a source preview refreshes by itself; the PDF says changed, reload"},
+		{text: "a source preview refreshes by itself; the PDF says changed, reload", test: ftwFollow},
 		{text: "a reload keeps tabs and scroll; Back restores the previous side tab"},
 	},
 	"DH-E-UISIDE-5": {
@@ -867,22 +884,254 @@ func (w *ftwWorld) candidate() error {
 		}
 	}
 	if runtime.GOOS == "windows" {
-		chrome := strings.TrimSpace(os.Getenv(acceptance.BrowserEnv))
-		if chrome == "" {
-			chrome = filepath.Join(os.Getenv("ProgramFiles"), "Google", "Chrome", "Application", "chrome.exe")
+		chrome, err := ftwWinChrome()
+		if err != nil {
+			return err
 		}
-		if _, err := os.Stat(chrome); err != nil {
-			return fmt.Errorf("the Windows backend has no Chrome: set %s (%q: %v)", acceptance.BrowserEnv, chrome, err)
+		// The Windows lane units inherit it: browser.Preflight reads DSH_BROWSER first.
+		if err := os.Setenv(acceptance.BrowserEnv, chrome); err != nil {
+			return err
 		}
-		w.browser = chrome + "; " + w.browser
+		w.browser = chrome + " (Chrome for Testing " + tjChromeVersion + "); " + w.browser
 	}
 	w.verdicts, w.rowsOn, w.units, w.records = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}, map[string]string{}
 	w.probes, w.driven, w.hooked, w.lines = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}, map[string][]string{}
 	for _, b := range w.backends {
 		w.verdicts[b], w.probes[b] = map[string]string{}, map[string]string{}
 	}
+	// LibreOffice is provisioned on every backend (the office clause's
+	// service); a backend it cannot be provisioned on records why.
+	w.soffice = map[string]string{}
+	for _, b := range w.backends {
+		p, err := ftwLibreOffice(b)
+		if err != nil {
+			w.probes[b][ftwNeedSoffice] = fmt.Sprintf("provisioning LibreOffice %s: %v", ftwLOVersion, err)
+			psLogf("DH-S-48 %s on %s: %s", ftwNeedSoffice, b, w.probes[b][ftwNeedSoffice])
+			continue
+		}
+		w.soffice[b] = p
+	}
 	return nil
 }
+
+// ftwChromeWinSHA256 is the sha256 of the win64 archive of the pinned Chrome
+// for Testing tjChromeVersion, the WSL backend's browser.
+const ftwChromeWinSHA256 = "d0a7815ae8a34213d3ebf1a212f012b19465d85d2d1518158e3fe27126214337"
+
+// ftwWinChrome is chrome.exe of the pinned Chrome for Testing tjChromeVersion,
+// unpacked once into the user cache from its archive, which must have
+// ftwChromeWinSHA256; the host's own Chrome install is never used.
+func ftwWinChrome() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(cache, "dsh-s48", "chrome-"+tjChromeVersion)
+	exe := filepath.Join(dir, "chrome-win64", "chrome.exe")
+	if fileExists(exe) && fileExists(filepath.Join(dir, "chrome-win64", tjChromeVersion+".manifest")) {
+		return exe, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	url := "https://storage.googleapis.com/chrome-for-testing-public/" + tjChromeVersion + "/win64/chrome-win64.zip"
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), "chrome-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	archive := filepath.Join(tmp, "chrome-win64.zip")
+	sum, err := ftwDownload(ctx, url, archive)
+	if err != nil {
+		return "", err
+	}
+	if sum != ftwChromeWinSHA256 {
+		return "", fmt.Errorf("%s has sha256 %s, not the pinned %s", url, sum, ftwChromeWinSHA256)
+	}
+	zr, err := zip.OpenReader(archive)
+	if err != nil {
+		return "", err
+	}
+	defer zr.Close()
+	root := filepath.Join(tmp, "x")
+	for _, zf := range zr.File {
+		p := filepath.Join(root, filepath.FromSlash(zf.Name))
+		if !strings.HasPrefix(p, root+string(filepath.Separator)) {
+			return "", fmt.Errorf("%s holds the unsafe path %q", url, zf.Name)
+		}
+		if zf.FileInfo().IsDir() {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if err := ftwUnzipFile(zf, p); err != nil {
+			return "", err
+		}
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return "", err
+	}
+	if err := os.Rename(root, dir); err != nil {
+		return "", err
+	}
+	if !fileExists(exe) {
+		return "", fmt.Errorf("the pinned Chrome for Testing archive has no %s", exe)
+	}
+	psLogf("Windows backend browser: %s (Chrome for Testing %s)", exe, tjChromeVersion)
+	return exe, nil
+}
+
+func ftwUnzipFile(zf *zip.File, p string) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	r, err := zf.Open()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	f, err := os.Create(p)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// ftwDownload writes url to path and returns its SHA-256.
+func ftwDownload(ctx context.Context, url, path string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("GET %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), resp.Body)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", fmt.Errorf("GET %s: %w", url, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ftwLOVersion is the LibreOffice release provisioned on every backend, the
+// one stage 7.4 provisions (cpoLOVersion), into the same user cache.
+const ftwLOVersion = "26.8.3"
+
+// ftwLOBase is the release directory of ftwLOVersion's official packages.
+const ftwLOBase = "https://download.documentfoundation.org/libreoffice/stable/" + ftwLOVersion
+
+// ftwLibreOffice is backend b's soffice of LibreOffice ftwLOVersion, unpacked
+// once into the user cache from the official package, which must match its
+// published SHA-256, with no install and no administrator: an MSI
+// administrative image on Windows (soffice.com, the console launcher), the deb
+// payloads in the WSL distribution, with the NSS libraries the packages link
+// against but do not ship fetched by `apt-get download` when it has none.
+func ftwLibreOffice(b string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	if b == "wsl" {
+		cmd := exec.CommandContext(ctx, "wsl.exe", tjWSLArgs("--exec", "bash", "-c", ftwLOScript, "s48-libreoffice", ftwLOVersion, ftwLOBase)...)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("%v\n%s", err, stderr.String())
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if b != "win" {
+		return "", fmt.Errorf("no LibreOffice is provisioned on %s", b)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(cache, "dsh-e2e-stage74", "libreoffice-"+ftwLOVersion)
+	x := filepath.Join(dir, "x")
+	com := filepath.Join(x, "program", "soffice.com")
+	if fileExists(com) {
+		return com, nil
+	}
+	file := "LibreOffice_" + ftwLOVersion + "_Win_x86-64.msi"
+	url := ftwLOBase + "/win/x86_64/" + file
+	pkg, staged := filepath.Join(dir, file), x+".partial"
+	if err := errors.Join(os.RemoveAll(staged), os.MkdirAll(staged, 0o755)); err != nil {
+		return "", err
+	}
+	defer func() { _ = errors.Join(os.Remove(pkg), os.Remove(pkg+".sha256"), os.RemoveAll(staged)) }()
+	if _, err := ftwDownload(ctx, url+".sha256", pkg+".sha256"); err != nil {
+		return "", err
+	}
+	published, err := os.ReadFile(pkg + ".sha256")
+	if err != nil {
+		return "", err
+	}
+	want, _, _ := strings.Cut(strings.TrimSpace(string(published)), " ")
+	got, err := ftwDownload(ctx, url, pkg)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(got, want) {
+		return "", fmt.Errorf("%s has SHA-256 %s; %s.sha256 publishes %q", file, got, url, want)
+	}
+	if out, err := exec.CommandContext(ctx, "msiexec", "/a", pkg, "/qn", "TARGETDIR="+staged).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("msiexec /a %s: %v\n%s", file, err, out)
+	}
+	if err := os.Rename(staged, x); err != nil {
+		return "", err
+	}
+	if !fileExists(com) {
+		return "", fmt.Errorf("unpacking %s left no %s", file, com)
+	}
+	return com, nil
+}
+
+// ftwLOScript prints the soffice of LibreOffice $1 in the WSL distribution's
+// user cache, first unpacking the official deb package from the release
+// directory $2 when it is not there.
+const ftwLOScript = `set -euo pipefail
+v=$1 base=$2 d="$HOME/.cache/dsh-e2e-stage74/libreoffice-$1"
+find_so() { ls -d "$d"/x/opt/libreoffice*/program/soffice 2>/dev/null | head -n1 || true; }
+so=$(find_so)
+if [ -z "$so" ]; then
+  f="LibreOffice_${v}_Linux_x86-64_deb.tar.gz" s="$d/x.partial"
+  rm -rf "$s"; mkdir -p "$s"
+  curl -fsSL "$base/deb/x86_64/$f.sha256" -o "$d/$f.sha256"
+  curl -fsSL "$base/deb/x86_64/$f" -o "$d/$f"
+  want=$(cut -d' ' -f1 "$d/$f.sha256"); got=$(sha256sum "$d/$f" | cut -d' ' -f1)
+  [ "$want" = "$got" ] || { echo "$f has SHA-256 $got; its .sha256 publishes $want" >&2; exit 1; }
+  tar -xzf "$d/$f" -C "$s"
+  for deb in "$s"/*/DEBS/*.deb; do dpkg-deb -x "$deb" "$s"; done
+  rm -f "$d/$f" "$d/$f.sha256"; mv "$s" "$d/x"
+  so=$(find_so)
+  [ -n "$so" ] || { echo "unpacking $f left no soffice" >&2; exit 1; }
+fi
+p=$(dirname "$so")
+if [ ! -e "$p/libssl3.so" ] && ! /sbin/ldconfig -p | grep -q 'libssl3.so '; then
+  t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+  (cd "$t" && apt-get download libnss3 libnspr4 >&2)
+  for deb in "$t"/*.deb; do dpkg-deb -x "$deb" "$t/x"; done
+  cp "$t"/x/usr/lib/*/lib*.so "$p"/
+fi
+echo "$so"
+`
 
 // ftwProbeScrub unsets the variables Claude Code prefers to its stored sign-in,
 // so a key or token in the environment never counts as a session
@@ -960,18 +1209,16 @@ func (w *ftwWorld) probe(b, need string) string {
 		}
 		w.lines[b] = append(w.lines[b], fmt.Sprintf("probe: %s: `claude -p <tiny prompt> --no-session-persistence`: exit %d, %d bytes of text", need, code, len(text)))
 	case ftwNeedSoffice:
-		name := "soffice"
-		if s := strings.TrimSpace(os.Getenv(acceptance.SofficeEnv)); s != "" && b != "wsl" {
-			name = s
-		} else if b == "win" {
-			if p := filepath.Join(os.Getenv("ProgramFiles"), "LibreOffice", "program", "soffice.exe"); fileExists(p) {
-				name = p
-			}
+		name := w.soffice[b]
+		if name == "" {
+			why = "no LibreOffice was provisioned on " + b
+			break
 		}
 		out, code, err := ftwRunOn(b)(context.Background(), name, "--version")
-		if err != nil || code != 0 || !strings.Contains(string(out), "LibreOffice") {
-			why = fmt.Sprintf("no LibreOffice (`%s --version`: exit %d, %v)", name, code, err)
+		if err != nil || code != 0 || !strings.Contains(string(out), "LibreOffice "+ftwLOVersion) {
+			why = fmt.Sprintf("no LibreOffice %s (`%s --version`: exit %d, %v)", ftwLOVersion, name, code, err)
 		}
+		w.lines[b] = append(w.lines[b], fmt.Sprintf("probe: %s: `%s --version`: exit %d: %s", need, name, code, strings.TrimSpace(string(out))))
 	case ftwNeedRunner:
 		label := strings.TrimSpace(os.Getenv(acceptance.ReferenceRunnerEnv))
 		if !strings.HasPrefix(b, "win") || label == "" {
@@ -1012,9 +1259,14 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 			want = append(want, "--- PASS: "+n+" (")
 		}
 		u := tjUnit{pkg: ftwWebPkg, tags: "scenario", browser: true, run: "^(" + strings.Join(names, "|") + ")$", want: strings.Join(want, "\n")}
+		var env []string
 		if bin := w.candidateBin(b); candidate && bin != "" {
-			u.env = ftwLaneBinEnv + "=" + bin
+			env = append(env, ftwLaneBinEnv+"="+bin)
 		}
+		if p := w.soffice[b]; p != "" {
+			env = append(env, acceptance.SofficeEnv+"="+p)
+		}
+		u.env = strings.Join(env, "\n")
 		w.unitN++
 		n := w.unitN
 		wg.Go(func() {
@@ -1028,6 +1280,8 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 					w.verdicts[b][t] = "its unit failed: " + r.why
 				case !strings.Contains(r.out, "--- PASS: "+t+" ("):
 					w.verdicts[b][t] = "no --- PASS line"
+				case strings.Contains(r.out, "--- SKIP: "+t+" (") || strings.Contains(r.out, "--- SKIP: "+t+"/"):
+					w.verdicts[b][t] = "it or a subtest of it was skipped"
 				default:
 					w.verdicts[b][t] = ""
 				}
@@ -1041,7 +1295,11 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 					into[b] = append(into[b], d)
 				}
 			}
-			w.units[b] = append(w.units[b], fmt.Sprintf("--- unit %s -tags scenario -run %s (%s): pass=%t %s ---\n%s", u.pkg, u.run, cmp.Or(u.env, "testhook build"), r.pass, r.why, strings.TrimSpace(r.out)))
+			lbl := strings.ReplaceAll(u.env, "\n", " ")
+			if !strings.Contains(lbl, ftwLaneBinEnv+"=") {
+				lbl = strings.TrimSpace("testhook build " + lbl)
+			}
+			w.units[b] = append(w.units[b], fmt.Sprintf("--- unit %s -tags scenario -run %s (%s): pass=%t %s ---\n%s", u.pkg, u.run, lbl, r.pass, r.why, strings.TrimSpace(r.out)))
 		})
 	}
 	wg.Wait()

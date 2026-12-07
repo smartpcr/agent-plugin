@@ -501,7 +501,7 @@ const (
 // on PATH (DSH_BIN names dsh), and the committed inputs file (repo-relative)
 // supplies their DSH_SCENARIO_* command templates. env, when set, is one more
 // NAME=value of the test process's environment, on the local and WSL backends
-// (a string, so a unit stays comparable).
+// (a string, so a unit stays comparable; several are separated by newlines).
 type tjUnit struct {
 	pkg, run, tags, want, inputs, env string
 	browser                           bool
@@ -512,7 +512,7 @@ func tjUnitEnv(u tjUnit) []string {
 	if u.env == "" {
 		return nil
 	}
-	return []string{u.env}
+	return strings.Split(u.env, "\n")
 }
 
 // tjTwins maps each row to the src/harness tests of the code its //dsh:scenario
