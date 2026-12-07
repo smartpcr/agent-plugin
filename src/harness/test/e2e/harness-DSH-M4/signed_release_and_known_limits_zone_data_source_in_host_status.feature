@@ -54,7 +54,13 @@ Feature: Zone Data Source in Host Status (implementation-plan Stage 9.6)
 
   # [proof: service:clean-vm; deps: DSH_CLEAN_VM_WIN OpenSSH alias, the 10.1 rc-preflight install of the new tag]
   # Selected when DSH_CLEAN_VM_WIN is set; once selected it is required and fails
-  # when the VM or the candidate is missing.
+  # when the VM or the candidate is missing. Without it the suite deselects this
+  # row and logs "The new candidate reports embedded zone data skipped: ...
+  # missing DSH_CLEAN_VM_WIN". The lab pipelines (.github/workflows/
+  # e2e-signed-release-and-known-limits-zone-data.yml and
+  # test/e2e/signed-release-and-known-limits/azure-pipeline.yml) install the
+  # candidate with rc-preflight, run this suite and fail on that skip line or
+  # without its "evidence: The new candidate reports embedded zone data passed" line.
   @venue:clean-vm
   Scenario: The new candidate reports embedded zone data
     Given the clean Windows VM named by DSH_CLEAN_VM_WIN, with no go on its PATH and ZONEINFO unset

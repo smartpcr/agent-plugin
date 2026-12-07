@@ -698,6 +698,7 @@ func (s *zdsState) vmHasLine(want string) error {
 	if line != want || n != 1 {
 		return fmt.Errorf("clean VM %s: the line under the host's is %q (%d zone data lines), want %q:\n%s", s.alias, line, n, want, m[2])
 	}
+	fmt.Printf("    evidence: %s passed on the clean VM %s (dsh %s): %s\n", zdsCleanVMScenario, s.alias, s.version, line)
 	return nil
 }
 
@@ -746,13 +747,33 @@ func InitializeScenario_signed_release_and_known_limits_zone_data_source_in_host
 	ctx.Step(`^the output has the line "([^"]+)"$`, s.vmHasLine)
 }
 
-// zdsTags selects the venues: the gate rows always, the clean-VM row when
-// DSH_CLEAN_VM_WIN names the VM.
-func zdsTags() string {
-	if strings.TrimSpace(os.Getenv(zdsCleanVMEnv)) != "" {
-		return ""
+// zdsCleanVMScenario names the @venue:clean-vm scenario in the skip and evidence
+// lines the lab pipelines grep for.
+const zdsCleanVMScenario = "The new candidate reports embedded zone data"
+
+// zdsSelection selects the venues: the gate rows always, the clean-VM row when
+// DSH_CLEAN_VM_WIN names the VM. Off that lane it returns the deselecting tag
+// and the skip line the suite reports, which names the missing input; with the
+// alias set the row runs and a missing candidate fails it rather than skipping.
+func zdsSelection(getenv func(string) string) (tags, skipped string) {
+	if strings.TrimSpace(getenv(zdsCleanVMEnv)) != "" {
+		return "", ""
 	}
-	return "~@venue:clean-vm"
+	return "~@venue:clean-vm", fmt.Sprintf("%s skipped: @venue:clean-vm (service:clean-vm) runs only on the acceptance lane "+
+		"(e2e-signed-release-and-known-limits-zone-data.yml, src/harness/test/e2e/signed-release-and-known-limits/azure-pipeline.yml); missing %s",
+		zdsCleanVMScenario, zdsCleanVMEnv)
+}
+
+func TestZdsSelectionReportsTheCleanVMSkip(t *testing.T) {
+	env := map[string]string{}
+	tags, skipped := zdsSelection(func(k string) string { return env[k] })
+	if tags != "~@venue:clean-vm" || !strings.HasPrefix(skipped, zdsCleanVMScenario+" skipped:") || !strings.HasSuffix(skipped, "missing "+zdsCleanVMEnv) {
+		t.Fatalf("without %s: tags %q, skip line %q", zdsCleanVMEnv, tags, skipped)
+	}
+	env[zdsCleanVMEnv] = "clean-vm-win"
+	if tags, skipped = zdsSelection(func(k string) string { return env[k] }); tags != "" || skipped != "" {
+		t.Fatalf("with %s: tags %q, skip line %q, want every row selected and no skip", zdsCleanVMEnv, tags, skipped)
+	}
 }
 
 // TestE2E_signed_release_and_known_limits_zone_data_source_in_host_status runs
@@ -762,12 +783,17 @@ func zdsTags() string {
 func TestE2E_signed_release_and_known_limits_zone_data_source_in_host_status(t *testing.T) {
 	zdsOuterT = t
 	zdsDsh = zdsBuild(t)
+	tags, skipped := zdsSelection(os.Getenv)
+	if skipped != "" {
+		t.Log(skipped)
+		fmt.Println(skipped)
+	}
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_signed_release_and_known_limits_zone_data_source_in_host_status,
 		Options: &godog.Options{
 			Format:   "pretty",
 			Paths:    []string{"signed_release_and_known_limits_zone_data_source_in_host_status.feature"},
-			Tags:     zdsTags(),
+			Tags:     tags,
 			TestingT: t,
 			Strict:   true,
 		},
