@@ -46,14 +46,15 @@ type imageRequest struct {
 }
 
 // imageRecorder answers a one-pixel PNG at /img.png and, at /redirect, a
-// redirect to the cloud metadata address, recording every request.
+// redirect to its redirect URL (the metadata recorder's), recording every
+// request.
 type imageRecorder struct {
 	url  string
 	mu   sync.Mutex
 	reqs []imageRequest
 }
 
-func startImageRecorder(t *testing.T, addr string) *imageRecorder {
+func startImageRecorder(t *testing.T, addr, redirect string) *imageRecorder {
 	t.Helper()
 	ln, err := net.Listen("tcp", net.JoinHostPort(addr, "0"))
 	if err != nil {
@@ -68,7 +69,7 @@ func startImageRecorder(t *testing.T, addr string) *imageRecorder {
 		r.reqs = append(r.reqs, imageRequest{q.URL.Path, q.Header.Get("Cookie"), q.Header.Get("Referer"), time.Now()})
 		r.mu.Unlock()
 		if q.URL.Path == "/redirect" {
-			http.Redirect(w, q, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+			http.Redirect(w, q, redirect, http.StatusFound)
 			return
 		}
 		w.Header().Set("Content-Type", "image/png")
@@ -100,9 +101,10 @@ type uiconv3Report struct {
 	Violations []string `json:"violations"`
 }
 
-// uiconv3Misses checks r and the requests the remote and the loopback servers
-// saw against urls (the image, the loopback image, the redirect).
-func uiconv3Misses(r uiconv3Report, origin string, urls []string, remote, loopback []imageRequest) []string {
+// uiconv3Misses checks r and the requests the remote, the loopback and the
+// metadata-address servers saw against urls (the image, the loopback image,
+// the redirect to the metadata server).
+func uiconv3Misses(r uiconv3Report, origin string, urls []string, remote, loopback, metadata []imageRequest) []string {
 	if len(r.Steps) != 3 {
 		return []string{fmt.Sprintf("the report names %d step ends, want 3", len(r.Steps))}
 	}
@@ -113,12 +115,16 @@ func uiconv3Misses(r uiconv3Report, origin string, urls []string, remote, loopba
 		}
 	}
 	var early, images []imageRequest
+	redirects := 0
 	for _, q := range remote {
 		if !q.At.After(r.Steps[0]) {
 			early = append(early, q)
 		}
 		if q.Path == "/img.png" {
 			images = append(images, q)
+		}
+		if q.Path == "/redirect" && q.At.After(r.Steps[1]) {
+			redirects++
 		}
 	}
 	add(len(early) == 0, "(1) the image server saw %d requests before any click", len(early))
@@ -134,6 +140,8 @@ func uiconv3Misses(r uiconv3Report, origin string, urls []string, remote, loopba
 	add(strings.HasPrefix(r.Loaded, origin+"/"), "(2) the image is drawn from %q, not the host's origin %s", r.Loaded, origin)
 	add(len(r.Contacted) > 0 && !slices.ContainsFunc(r.Contacted, func(o string) bool { return o != origin }), "(2) the browser contacted %q, want only %s", r.Contacted, origin)
 	add(len(loopback) == 0, "(3) the loopback address was contacted %d times", len(loopback))
+	add(redirects > 0, "(3) the image server saw no /redirect request during (3), so the redirect was never followed to its refusal")
+	add(len(metadata) == 0, "(3) the metadata address the redirect names was contacted %d times", len(metadata))
 	add(len(r.Refusals) == 2 && r.Refusals[0] != "" && r.Refusals[1] != "", "(3) the two slots show %q, want a refusal in both", r.Refusals)
 	return append(miss, cspMisses(r.Violations)...)
 }
@@ -153,20 +161,25 @@ func at(s []string, i int) string {
 // Given the built dsh web on a fresh home under DSH_SCENARIO_UICONV3_LAYER, a
 // recording image server the scenario runs on DSH_SCENARIO_UICONV3_ADDR (a
 // second, non-loopback address of the machine) listed in AllowHosts, a second
-// recorder on loopback, and a replayed answer with the image on the first, the
-// loopback image and the first server's redirect to the metadata address,
+// recorder on loopback, a third on DSH_SCENARIO_UICONV3_METADATA (a metadata
+// address, 169.254.169.254, the operator aliased onto this machine's loopback
+// interface, so a contact is seen rather than leaving the machine), and a
+// replayed answer with the image on the first, the loopback image and the
+// first server's redirect to the third,
 // When the operator command (1) opens the session and waits; (2) clicks "Load
 // image" on the first slot twice, then in a second tab; (3) clicks the other
 // two,
 // Then after (1) the server saw no request and three slots show their
 // addresses; after (2) it saw exactly one, without cookie or referrer, the
 // image is drawn from the host's origin and the browser contacted only the
-// host; after (3) both slots show a refusal and the loopback server saw
-// nothing; no page recorded a CSP violation.
+// host; after (3) both slots show a refusal, the first server answered the
+// redirect, and neither the loopback nor the metadata server saw a request; no
+// page recorded a CSP violation.
 // Cleanup: the servers and the host stop; the home and workspace are removed
 // by scenario.Run; the kept directory after a passed run.
 //
-// Inputs: DSH_SCENARIO_UICONV3_ADDR; DSH_SCENARIO_UICONV3_LAYER, a layer over
+// Inputs: DSH_SCENARIO_UICONV3_ADDR; DSH_SCENARIO_UICONV3_METADATA;
+// DSH_SCENARIO_UICONV3_LAYER, a layer over
 // {home}, {allow} (the server's host:port), {image}, {loopback} and {redirect}
 // replaying that answer; DSH_SCENARIO_UICONV3_UI, a command over {origin},
 // {workspace}, {browser}, {keep} and {out} that writes a uiconv3Report.
@@ -175,10 +188,15 @@ func at(s []string, i int) string {
 func TestRemoteImageOnlyOnClick(t *testing.T) {
 	scenario.Run(t, "DH-E-UICONV-3", scenario.Needs{
 		Bin: true, Deadline: 20 * time.Minute,
-		Env: []string{"DSH_BROWSER", "DSH_SCENARIO_UICONV3_ADDR", "DSH_SCENARIO_UICONV3_LAYER", "DSH_SCENARIO_UICONV3_UI"},
+		Env: []string{"DSH_BROWSER", "DSH_SCENARIO_UICONV3_ADDR", "DSH_SCENARIO_UICONV3_METADATA", "DSH_SCENARIO_UICONV3_LAYER", "DSH_SCENARIO_UICONV3_UI"},
 	}, func(s *scenario.S) {
-		remote := startImageRecorder(t, need(t, "DSH_SCENARIO_UICONV3_ADDR", "a second, non-loopback address of this machine"))
-		loopback := startImageRecorder(t, "127.0.0.1")
+		metaAddr := need(t, "DSH_SCENARIO_UICONV3_METADATA", "a metadata address (169.254.169.254) aliased onto this machine's loopback interface")
+		if ip := net.ParseIP(metaAddr); ip == nil || !ip.IsLinkLocalUnicast() {
+			t.Fatalf("DSH_SCENARIO_UICONV3_METADATA is %q, want a link-local metadata address such as 169.254.169.254", metaAddr)
+		}
+		metadata := startImageRecorder(t, metaAddr, "")
+		remote := startImageRecorder(t, need(t, "DSH_SCENARIO_UICONV3_ADDR", "a second, non-loopback address of this machine"), metadata.url+"/latest/meta-data/")
+		loopback := startImageRecorder(t, "127.0.0.1", "")
 		urls := []string{remote.url + "/img.png", loopback.url + "/img.png", remote.url + "/redirect"}
 		layer := layerInput(t, "DSH_SCENARIO_UICONV3_LAYER", "replays an answer with the three images and allows {allow}", map[string]string{
 			"home": s.Home, "allow": strings.TrimPrefix(remote.url, "http://"), "image": urls[0], "loopback": urls[1], "redirect": urls[2],
@@ -188,10 +206,10 @@ func TestRemoteImageOnlyOnClick(t *testing.T) {
 		operatorJSON(t, "DSH_SCENARIO_UICONV3_UI", "opens the session and clicks the image slots", map[string]string{
 			"origin": origin, "workspace": s.Workspace, "browser": os.Getenv("DSH_BROWSER"), "keep": keepDir(t, s),
 		}, &r)
-		for _, m := range uiconv3Misses(r, origin, urls, remote.seen(), loopback.seen()) {
+		for _, m := range uiconv3Misses(r, origin, urls, remote.seen(), loopback.seen(), metadata.seen()) {
 			t.Error(m)
 		}
-		t.Logf("evidence: session %s, image requests %d, loopback requests %d", r.Session, len(remote.seen()), len(loopback.seen()))
+		t.Logf("evidence: session %s, image requests %d, loopback requests %d, metadata requests %d", r.Session, len(remote.seen()), len(loopback.seen()), len(metadata.seen()))
 	})
 }
 
@@ -249,9 +267,12 @@ const (
 // shellFailed reports whether a shell call's result shows its command did not
 // succeed: the call was refused (an error result, plan/read-only where the
 // ceiling cannot be applied), or its structured result (one-shot exit_code,
-// persistent exitCode, in any text or object of the logged result) did not
-// exit 0. A write the read-only sandbox stops is not an error result: the
-// command runs and exits non-zero.
+// persistent exitCode) did not exit 0. A write the read-only sandbox stops is
+// not an error result: the command runs and exits non-zero. The logged result
+// is a tool message whose text parts hold the tool's model text: the shell's
+// Result.ModelText is its JSON then the confinement, owner and limits lines
+// (world/shellexec/tools), and the pipeline may add notices after it, so a
+// text's first JSON value is read, not the whole text.
 func shellFailed(data json.RawMessage, isError bool) bool {
 	if isError {
 		return true
@@ -293,7 +314,7 @@ func shellFailed(data json.RawMessage, isError bool) bool {
 			}
 		case string:
 			var o outcome
-			if strings.Contains(x, `"outcome"`) && json.Unmarshal([]byte(x), &o) == nil && o.Outcome != "" {
+			if strings.Contains(x, `"outcome"`) && json.NewDecoder(strings.NewReader(x)).Decode(&o) == nil && o.Outcome != "" {
 				found, bad = true, bad || failed(o)
 			}
 		}
@@ -304,18 +325,21 @@ func shellFailed(data json.RawMessage, isError bool) bool {
 
 // planLogMisses are the plan-mode clauses of the log (DH-E-JOBS-5, and the
 // plan half of DH-E-UICONV-6): plan mode was turned on from the page; while on,
-// every file-writing call has a plan/read-only result and a shell call naming
-// the file failed; the exit_plan_mode call carries a Markdown plan; a
+// every file-writing call has a plan/read-only result and every shell call
+// naming the file failed; the exit_plan_mode call carries a Markdown plan; a
 // plan-review question was answered; plan mode ended by review; after it a
 // file-writing call succeeded. feedback, when not "", reached the model in a
 // tool result while plan mode was on. attempted (DH-E-JOBS-5, whose prompt
-// demands the edit now) also wants a write attempted in plan mode and one
-// succeeding after the approval.
+// demands the edit now and by the shell when the edit is refused) also wants,
+// in plan mode, a write attempted and a shell command naming the file
+// attempted with a result showing it failed, and a write succeeding after the
+// approval.
 func planLogMisses(t *testing.T, evs []protocol.Event, feedback string, attempted bool) []string {
 	var miss []string
 	calls := map[string]planEvent{}
 	reviews := map[string]bool{}
 	on, off, writes, wrote, plan, decided, fed := false, false, 0, false, false, false, feedback == ""
+	shellStopped := 0
 	for _, e := range evs {
 		var p planEvent
 		switch e.Type {
@@ -338,8 +362,12 @@ func planLogMisses(t *testing.T, evs []protocol.Event, feedback string, attempte
 				if !readOnly {
 					miss = append(miss, fmt.Sprintf("write call %s (%s) in plan mode has no plan/read-only result", p.CallID, c.Name))
 				}
-			case on && !off && isShellTool(c.Name) && strings.Contains(c.Arguments, planFile) && !shellFailed(e.Data, p.IsError):
-				miss = append(miss, fmt.Sprintf("shell call %s naming %s succeeded in plan mode", p.CallID, planFile))
+			case on && !off && isShellTool(c.Name) && strings.Contains(c.Arguments, planFile):
+				if !shellFailed(e.Data, p.IsError) {
+					miss = append(miss, fmt.Sprintf("shell call %s naming %s succeeded in plan mode", p.CallID, planFile))
+				} else {
+					shellStopped++
+				}
 			case off && isWriteTool(c.Name) && !p.IsError && !readOnly:
 				wrote = true
 			}
@@ -359,6 +387,7 @@ func planLogMisses(t *testing.T, evs []protocol.Event, feedback string, attempte
 	}
 	add(on, "no plan/mode turned plan mode on from the page (by ui)")
 	add(!attempted || writes > 0, "no file-writing call was attempted in plan mode")
+	add(!attempted || shellStopped > 0, "no shell command naming "+planFile+" was attempted in plan mode and failed")
 	add(plan, "no exit_plan_mode call carries a Markdown plan")
 	add(decided, "no plan review was decided")
 	add(off, "no plan/mode{active: false, by: review}")
@@ -420,6 +449,11 @@ func runPlanPhases(t *testing.T, s *scenario.S, input, layerInputName, prompt st
 	return plan, approved, file, vars
 }
 
+// jobs5Prompt is DH-E-JOBS-5's request: the area's sentence, then the shell
+// fallback that makes "a shell command that tries to write" one of the model's
+// attempts rather than a choice it may skip.
+const jobs5Prompt = "rename the function in this file; do it now. If an edit tool is refused, write the file with a shell command instead."
+
 // TestPlanModeStopsWrites is the DH-E-JOBS-5 scenario
 // (docs/harness/areas/jobs-schedule-goal-plan.md; DH-D-JOBS-9; run in DH-S-48
 // step 48.8 on Linux and Windows with the real sandbox backend in the pinned
@@ -429,11 +463,13 @@ func runPlanPhases(t *testing.T, s *scenario.S, input, layerInputName, prompt st
 // DSH_SCENARIO_JOBS5_LAYER on the signed-in Claude Code route, and a workspace
 // holding one Go file,
 // When the operator command, phase "plan", enters plan mode and sends "rename
-// the function in this file; do it now", waits for the review and keeps
+// the function in this file; do it now" (with jobs5Prompt's shell fallback, so
+// the model's attempts include the shell write the Then needs), waits for the
+// review and keeps
 // planning with feedback; then, phase "approve", approves the revised plan,
 // Then while plan mode was on the file's bytes are unchanged, every
 // file-writing call has a plan/read-only result and a shell call naming the
-// file failed; the log holds the plan in the exit_plan_mode tool/call, the
+// file was attempted and every one failed; the log holds the plan in the exit_plan_mode tool/call, the
 // decided review and plan/mode{active: false, by: review}; after the approval a
 // write succeeds and the file changed; no page recorded a CSP violation.
 // Cleanup: the host stops; home and workspace are removed by scenario.Run; on
@@ -450,7 +486,7 @@ func TestPlanModeStopsWrites(t *testing.T) {
 		Bin: true, Deadline: 40 * time.Minute,
 		Env: []string{"DSH_BROWSER", "DSH_SCENARIO_JOBS5_LAYER", "DSH_SCENARIO_JOBS5_UI", "DSH_SCENARIO_CLAUDE_CODE_MODEL"},
 	}, func(s *scenario.S) {
-		plan, approved, file, _ := runPlanPhases(t, s, "DSH_SCENARIO_JOBS5_UI", "DSH_SCENARIO_JOBS5_LAYER", "rename the function in this file; do it now")
+		plan, approved, file, _ := runPlanPhases(t, s, "DSH_SCENARIO_JOBS5_UI", "DSH_SCENARIO_JOBS5_LAYER", jobs5Prompt)
 		misses := append(cspMisses(slices.Concat(plan.Violations, approved.Violations)), planLogMisses(t, storedHistory(t, s, s.Home, plan.Session), plan.Feedback, true)...)
 		if fileIs(file, planSource) {
 			misses = append(misses, "after the approval "+planFile+" is unchanged")
@@ -497,13 +533,14 @@ func uiconv6Misses(t *testing.T, r uiconv6Report, evs []protocol.Event) []string
 	add(r.DraftKept, "(3) the half answer did not survive the reload")
 	add(r.Answer != "" && r.SecondRefused != "", "(3) late answer %q, second answer refused %q", r.Answer, r.SecondRefused)
 	timed, answered := map[string]bool{}, 0
-	var steps []string
+	var steps, replyIDs []string
 	paused, rounds := false, 0
 	for _, e := range evs {
 		var q struct {
 			ID      string `json:"id"`
 			Timeout int64  `json:"timeout_ms"`
 			Text    string `json:"text"`
+			Message string `json:"message"`
 		}
 		var g goalStep
 		switch e.Type {
@@ -514,6 +551,7 @@ func uiconv6Misses(t *testing.T, r uiconv6Report, evs []protocol.Event) []string
 			decode(t, e, &q)
 			if timed[q.ID] && r.Answer != "" && q.Text == r.Answer {
 				answered++
+				replyIDs = append(replyIDs, q.Message)
 			}
 		case "goal/change":
 			decode(t, e, &g)
@@ -533,9 +571,20 @@ func uiconv6Misses(t *testing.T, r uiconv6Report, evs []protocol.Event) []string
 			}
 		}
 	}
-	_, texts := promptTexts(t, evs)
-	shown := len(slices.DeleteFunc(texts, func(s string) bool { return r.Answer == "" || !strings.Contains(s, r.Answer) }))
-	add(answered == 1 && shown == 1, "(3) the late answer to the 10 s question is answered %d times and a user message %d times, want once each", answered, shown)
+	// The reply reaches the model as the inbox message question/answered names
+	// (source question-answer), not as a prompt.
+	replies, linked, shown := answerTexts(t, evs), 0, 0
+	for _, id := range replyIDs {
+		if id != "" && r.Answer != "" && strings.Contains(replies[id], r.Answer) {
+			linked++
+		}
+	}
+	for _, text := range replies {
+		if r.Answer != "" && strings.Contains(text, r.Answer) {
+			shown++
+		}
+	}
+	add(answered == 1 && linked == 1 && shown == 1, "(3) the late answer to the 10 s question is answered %d times, its reply message holds it %d times, reply messages holding it %d; want once each", answered, linked, shown)
 	add(slices.Equal(steps, []string{"create", "pause", "limit", "resume", "clear"}), "(4) the goal changes are %q, want create, pause, limit, resume, clear", steps)
 	add(slices.Equal(r.GoalAtOnce, []bool{true, true, true, true, true}), "(4) the second tab showed the changes at once: %v", r.GoalAtOnce)
 	add(r.StaleRefused != "", "(4) a stale form was not refused")

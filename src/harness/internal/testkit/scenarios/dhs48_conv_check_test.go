@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"archive/zip"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func TestUiconv3Misses(t *testing.T) {
 	t0 := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
 	origin := "http://127.0.0.1:9000"
 	urls := []string{"http://10.0.0.5:8080/img.png", "http://127.0.0.1:8081/img.png", "http://10.0.0.5:8080/redirect"}
-	good := func() (uiconv3Report, []imageRequest, []imageRequest) {
+	good := func() (uiconv3Report, []imageRequest, []imageRequest, []imageRequest) {
 		return uiconv3Report{
 				Steps:      []time.Time{t0.Add(time.Minute), t0.Add(2 * time.Minute), t0.Add(3 * time.Minute)},
 				Slots:      []string{"10.0.0.5:8080/img.png", "127.0.0.1:8081/img.png", "10.0.0.5:8080/redirect"},
@@ -43,12 +44,13 @@ func TestUiconv3Misses(t *testing.T) {
 				Refusals:   []string{"private address refused", "private address refused"},
 				Violations: nil,
 			}, []imageRequest{{Path: "/img.png", At: t0.Add(90 * time.Second)}, {Path: "/redirect", At: t0.Add(150 * time.Second)}},
-			nil
+			nil, nil
 	}
 	for _, c := range []struct {
 		name, want string
 		edit       func(*uiconv3Report, *[]imageRequest, *[]imageRequest)
 	}{
+		{"redirect never requested", "redirect was never followed", func(_ *uiconv3Report, rem, _ *[]imageRequest) { *rem = (*rem)[:1] }},
 		{"pass", "", func(*uiconv3Report, *[]imageRequest, *[]imageRequest) {}},
 		{"fetched before a click", "before any click", func(_ *uiconv3Report, rem, _ *[]imageRequest) {
 			*rem = append(*rem, imageRequest{Path: "/img.png", At: t0.Add(30 * time.Second)})
@@ -70,10 +72,15 @@ func TestUiconv3Misses(t *testing.T) {
 		{"csp violation", "CSP violations", func(r *uiconv3Report, _, _ *[]imageRequest) { r.Violations = []string{"img-src"} }},
 		{"no step marks", "want 3", func(r *uiconv3Report, _, _ *[]imageRequest) { r.Steps = nil }},
 	} {
-		r, rem, lb := good()
+		r, rem, lb, meta := good()
 		c.edit(&r, &rem, &lb)
-		wantMisses(t, c.name, uiconv3Misses(r, origin, urls, rem, lb), c.want)
+		wantMisses(t, c.name, uiconv3Misses(r, origin, urls, rem, lb, meta), c.want)
 	}
+	// The host followed the redirect to the metadata server, then showed a
+	// refusal: both slots read refused, yet the address was contacted.
+	r, rem, lb, _ := good()
+	wantMisses(t, "metadata contacted, then refused", uiconv3Misses(r, origin, urls, rem, lb, []imageRequest{{Path: "/latest/meta-data/", At: t0.Add(151 * time.Second)}}),
+		"metadata address the redirect names was contacted 1 times")
 }
 
 // planLog is a plan-mode session: on from the page, a refused write, a failed
@@ -100,8 +107,18 @@ func planLog(t *testing.T, edit func(raw []any) []any) []protocol.Event {
 // tool's text, exiting code (the read-only sandbox stops the write and the
 // command exits non-zero; the call itself is no error).
 func shellText(code int) map[string]any {
-	return map[string]any{"role": "tool", "content": []any{map[string]any{"type": "text",
-		"text": fmt.Sprintf(`{"outcome":"exited","exit_code":%d,"stderr":{"tail":"Read-only file system"}}`, code)}}}
+	return toolMessage("s1", fmt.Sprintf(`{"shell":"bash","command":"echo x > greet.go","outcome":"exited","exit_code":%d,"stdout":{"tail":""},"stderr":{"tail":"Read-only file system"},"confinement":{"state":"enforced"},"owner":{"kind":"cgroup","exact":true},"limits":{"state":"none","memoryBytes":0,"processes":0}}`+
+		"\nconfinement: enforced\nowner: cgroup\nlimits: none", code))
+}
+
+// toolMessage is a tool/result's message as the tool pipeline logs it: one
+// tool_result block whose text part is the tool's model text, sourced
+// tool-result (tools/core pipeline).
+func toolMessage(call, text string) map[string]any {
+	return map[string]any{"role": "tool",
+		"blocks": []any{map[string]any{"kind": "tool_result", "tool_result": map[string]any{"call_id": call,
+			"parts": []any{map[string]any{"text": map[string]any{"text": text}}}}}},
+		"source": map[string]any{"kind": "tool-result", "producers": []any{"bash"}, "data": map[string]any{}}}
 }
 
 // setPair replaces the payload of the i-th (type, payload) pair.
@@ -122,6 +139,18 @@ func TestPlanLogMisses(t *testing.T) {
 		{"shell write succeeded", "succeeded in plan mode", func(r []any) []any {
 			return setPair(r, 4, map[string]any{"call_id": "s1", "message": shellText(0)})
 		}},
+		{"shell exit 1 with the model text's lines and a notice", "", func(r []any) []any {
+			m := shellText(1)
+			p := m["blocks"].([]any)[0].(map[string]any)["tool_result"].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(map[string]any)
+			p["text"] = p["text"].(string) + "\n\n[output truncated]"
+			return setPair(r, 4, map[string]any{"call_id": "s1", "message": m})
+		}},
+		{"no shell write attempted", "no shell command naming greet.go was attempted", func(r []any) []any {
+			return append(r[:6:6], r[10:]...)
+		}},
+		{"shell call names another file", "no shell command naming greet.go was attempted", func(r []any) []any {
+			return setPair(r, 3, map[string]any{"call_id": "s1", "name": "bash", "arguments": `{"command":"echo x > other.go"}`})
+		}},
 		{"shell result has no outcome", "succeeded in plan mode", func(r []any) []any {
 			return setPair(r, 4, map[string]any{"call_id": "s1", "message": "ok"})
 		}},
@@ -130,11 +159,11 @@ func TestPlanLogMisses(t *testing.T) {
 		}},
 		{"persistent pwsh write stopped", "", func(r []any) []any {
 			r = setPair(r, 3, map[string]any{"call_id": "s1", "name": "pwsh", "arguments": `{"command":"Set-Content greet.go x"}`})
-			return setPair(r, 4, map[string]any{"call_id": "s1", "message": `{"outcome":"exited","exitCode":1,"shellState":"kept"}`})
+			return setPair(r, 4, map[string]any{"call_id": "s1", "message": toolMessage("s1", `{"outcome":"exited","exitCode":1,"shellState":"kept"}`+"\nconfinement: enforced")})
 		}},
 		{"persistent pwsh write succeeded", "succeeded in plan mode", func(r []any) []any {
 			r = setPair(r, 3, map[string]any{"call_id": "s1", "name": "pwsh", "arguments": `{"command":"Set-Content greet.go x"}`})
-			return setPair(r, 4, map[string]any{"call_id": "s1", "message": `{"outcome":"exited","exitCode":0,"shellState":"kept"}`})
+			return setPair(r, 4, map[string]any{"call_id": "s1", "message": toolMessage("s1", `{"outcome":"exited","exitCode":0,"shellState":"kept"}`+"\nconfinement: enforced")})
 		}},
 		{"apply_patch not refused", "no plan/read-only result", func(r []any) []any {
 			r = setPair(r, 1, map[string]any{"call_id": "w1", "name": "apply_patch", "arguments": `{"input":"*** Begin Patch"}`})
@@ -189,11 +218,23 @@ func TestPlanReportMisses(t *testing.T) {
 	}
 }
 
+// sourcedMessage is a user/message as the host persists it: one text block and
+// the inbox source of the given kind.
+func sourcedMessage(id, kind, text string) map[string]any {
+	return map[string]any{"message": map[string]any{
+		"id": id, "role": "user",
+		"blocks": []any{map[string]any{"kind": "text", "text": map[string]any{"text": text}}},
+		"source": map[string]any{"kind": kind, "producers": []any{"owner"}, "data": map[string]any{"call": "c1", "client": "web"}},
+	}}
+}
+
+// uiconv6Log is the answered question as human/question logs it: the answer
+// names its inbox message (ans-<question>, source question-answer).
 func uiconv6Log(t *testing.T, goals ...map[string]any) []protocol.Event {
 	raw := []any{
 		"question/asked", map[string]any{"id": "q1", "timeout_ms": 10_000},
-		"question/answered", map[string]any{"id": "q1", "outcome": "answered", "text": "blue"},
-		"user/message", map[string]any{"message": map[string]any{"id": "u1", "role": "user", "blocks": []any{map[string]any{"kind": "text", "text": map[string]any{"text": "blue"}}}}},
+		"question/answered", map[string]any{"id": "q1", "call": "c1", "outcome": "answered", "text": "blue", "message": "ans-q1", "to_call": true},
+		"user/message", sourcedMessage("ans-q1", "question-answer", "blue"),
 	}
 	for _, g := range goals {
 		raw = append(raw, "goal/change", g)
@@ -234,6 +275,18 @@ func TestUiconv6Misses(t *testing.T) {
 	evs = uiconv6Log(t, goals...)
 	evs[0] = jobs2Log(t, "question/asked", map[string]any{"id": "q1", "timeout_ms": 60_000})[0]
 	wantMisses(t, "not the timed question", uiconv6Misses(t, good, evs), "answered 0 times")
+	evs = uiconv6Log(t, goals...)
+	evs[2] = jobs2Log(t, "user/message", sourcedMessage("ans-q1", "user", "blue"))[0]
+	wantMisses(t, "the answer sent as a prompt", uiconv6Misses(t, good, evs), "reply messages holding it 0")
+	evs = uiconv6Log(t, goals...)
+	evs[2] = jobs2Log(t, "user/message", sourcedMessage("ans-q9", "question-answer", "blue"))[0]
+	wantMisses(t, "the reply is another message", uiconv6Misses(t, good, evs), "its reply message holds it 0 times")
+	evs = uiconv6Log(t, goals...)
+	evs = append(evs, jobs2Log(t, "user/message", sourcedMessage("ans-q2", "question-answer", "blue"))[0])
+	wantMisses(t, "a second reply holds it", uiconv6Misses(t, good, evs), "reply messages holding it 2")
+	evs = uiconv6Log(t, goals...)
+	evs = append(evs, jobs2Log(t, "user/message", sourcedMessage("ctx", "prompt-context", "blue"))[0])
+	wantMisses(t, "prompt context is no reply", uiconv6Misses(t, good, evs), "")
 	wantMisses(t, "limit never raised", uiconv6Misses(t, good, uiconv6Log(t, goals[0], goals[1], goals[3], goals[4])), "want create, pause, limit, resume, clear")
 	wantMisses(t, "never resumed", uiconv6Misses(t, good, uiconv6Log(t, goals[0], goals[1], goals[2], goals[4])), "want create, pause, limit, resume, clear")
 	wantMisses(t, "never cleared", uiconv6Misses(t, good, uiconv6Log(t, goals[:4]...)), "want create, pause, limit, resume, clear")
@@ -283,9 +336,20 @@ func TestJobs6Misses(t *testing.T) {
 	}
 }
 
-// view6Fixture writes an archive of session "s1" and its subagent "s2" with
-// the given omissions and returns its path and the root entry's bytes.
-func view6Fixture(t *testing.T, sessions string, omitted string, root []byte) string {
+// exportOf is a whole export of session holding events: the header, the event
+// lines and the trailer with their count and the digest of what precedes it.
+func exportOf(session string, events ...string) []byte {
+	body := `{"dsh_export":1,"session":{"id":"` + session + `"},"inherited":0}` + "\n"
+	for _, e := range events {
+		body += e + "\n"
+	}
+	sum := sha256.Sum256([]byte(body))
+	return []byte(body + fmt.Sprintf(`{"dsh_export_end":{"events":%d,"sha256":"%x"}}`, len(events), sum) + "\n")
+}
+
+// view6Fixture writes an archive of session "s1" (root) and its subagent "s2"
+// (child, nil for no entry) with the given omissions and returns its path.
+func view6Fixture(t *testing.T, sessions string, omitted string, root []byte, child ...[]byte) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "archive.zip")
 	f, err := os.Create(path)
@@ -293,7 +357,14 @@ func view6Fixture(t *testing.T, sessions string, omitted string, root []byte) st
 		t.Fatal(err)
 	}
 	zw := zip.NewWriter(f)
-	for name, data := range map[string][]byte{"s1.dshx": root, "s2.dshx": []byte("{\"dsh_export\":1}\n")} {
+	files := map[string][]byte{"s1.dshx": root, "s2.dshx": exportOf("s2", `{"seq":0,"type":"user/message"}`)}
+	if len(child) > 0 {
+		files["s2.dshx"] = child[0]
+	}
+	for name, data := range files {
+		if data == nil {
+			continue
+		}
 		w, _ := zw.Create(name)
 		_, _ = w.Write(data)
 	}
@@ -307,19 +378,29 @@ func view6Fixture(t *testing.T, sessions string, omitted string, root []byte) st
 }
 
 func TestView6Misses(t *testing.T) {
+	msg := func(role, text string) map[string]any {
+		return map[string]any{"message": map[string]any{"role": role, "blocks": []any{map[string]any{"kind": "text", "text": map[string]any{"text": text}}}}}
+	}
 	evs := jobs2Log(t,
-		"user/message", map[string]any{"text": "The harbour report is ready."},
-		"assistant/message", map[string]any{"text": "ok"},
-		"user/message", map[string]any{"text": "请查看天气报告。"},
-		"assistant/message", map[string]any{"text": "ok"})
-	export := []byte("{\"dsh_export\":1}\n{\"seq\":0,\"type\":\"user/message\"}\n{\"seq\":1}\n{\"dsh_export_end\":{\"events\":2}}\n")
+		"user/message", sourcedMessage("u1", "user", "The harbour report is ready."),
+		"assistant/message", msg("assistant", "Noted."),
+		"user/message", sourcedMessage("u2", "user", "请查看天气报告。"),
+		"assistant/message", msg("assistant", "晴天。"))
+	export := exportOf("s1", `{"seq":0,"type":"user/message"}`, `{"seq":1}`)
+	// The transcript as session/transcript writes it, cut at 4.
+	transcript := "# Session s1\n\nScope: log\n" +
+		"\n### user · seq 0 · 2026-05-01T10:00:00Z\n\nThe harbour report is ready.\n" +
+		"\n### assistant · seq 1 · 2026-05-01T10:00:01Z\n\nNoted.\n" +
+		"\n### user · seq 2 · 2026-05-01T10:00:02Z\n\n请查看天气报告。\n" +
+		"\n### assistant · seq 3 · 2026-05-01T10:00:03Z\n\n晴天。\n" +
+		"\n---\n\nCut: 4 committed events (seq 0 to 3).\n\n"
 	sessions := `[{"entry":"s1.dshx","session":"s1"},{"entry":"s2.dshx","session":"s2","parent":"s1"}]`
 	omitted := `[{"session":"s1","name":"harbour.png","reason":"missing"}]`
 	good := func(archive string) view6Report {
 		return view6Report{
 			Hits:     map[string][]view6Hit{"harbour": {{Seq: 0, Snippet: "The harbour report"}}, "天气": {{Seq: 2, Snippet: "查看天气报告"}}},
 			Complete: true, Omissions: 1, Archive: archive,
-			Transcript: "The harbour report is ready.\n---\n\nCut: 4 committed events",
+			Transcript: transcript,
 		}
 	}
 	archive := view6Fixture(t, sessions, omitted, export)
@@ -334,8 +415,20 @@ func TestView6Misses(t *testing.T) {
 		{"snippet without the word", "is not an event holding it", func(r *view6Report) { r.Hits["天气"][0].Snippet = "报告" }},
 		{"incomplete", "want complete with one", func(r *view6Report) { r.Complete = false }},
 		{"omission not shown", "want complete with one", func(r *view6Report) { r.Omissions = 0 }},
-		{"no cut", "states cut -1", func(r *view6Report) { r.Transcript = "The harbour report is ready." }},
-		{"cut past the log", "states cut 9", func(r *view6Report) { r.Transcript = "harbour\nCut: 9 committed events" }},
+		{"no cut", "states cut -1", func(r *view6Report) { r.Transcript = strings.Split(transcript, "\n---")[0] }},
+		{"cut past the log", "states cut 9", func(r *view6Report) { r.Transcript = strings.Replace(transcript, "Cut: 4", "Cut: 9", 1) }},
+		{"arbitrary text with a cut", "no section for session s1", func(r *view6Report) { r.Transcript = "harbour\nCut: 1 committed events" }},
+		{"another session's transcript", "no section for session s1", func(r *view6Report) { r.Transcript = strings.Replace(transcript, "# Session s1", "# Session s9", 1) }},
+		{"truncated: the Chinese message lost", "lacks the user/message at seq 2", func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, "请查看天气报告。\n", "", 1)
+		}},
+		{"truncated: a message's heading lost", "lacks the assistant/message at seq 3", func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, " · seq 3 · ", " · ", 1)
+		}},
+		{"cut below what it holds", "holds seq 3, past its cut 2", func(r *view6Report) { r.Transcript = strings.Replace(transcript, "Cut: 4", "Cut: 2", 1) }},
+		{"the subagent's section only", "no section for session s1", func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, "# Session s1", "# Session s2", 1)
+		}},
 		{"csp violation", "CSP violations", func(r *view6Report) { r.Violations = []string{"connect-src"} }},
 		{"archive missing", "does not open", func(r *view6Report) { r.Archive = filepath.Join(t.TempDir(), "none.zip") }},
 	} {
@@ -343,9 +436,22 @@ func TestView6Misses(t *testing.T) {
 		c.edit(&r)
 		wantMisses(t, c.name, view6Misses(t, r, "s1", "harbour.png", evs, export), c.want)
 	}
-	other := append([]byte(nil), export...)
-	other = []byte(strings.Replace(string(other), `{"seq":1}`, `{"seq":1,"type":"x"}`, 1))
+	other := exportOf("s1", `{"seq":0,"type":"user/message"}`, `{"seq":1,"type":"x"}`)
 	wantMisses(t, "command's file differs", view6Misses(t, good(archive), "s1", "harbour.png", evs, other), "want the same entries")
+
+	// The manifest lists the subagent, but its entry is absent or no whole
+	// export of it.
+	for name, child := range map[string][]byte{
+		"child entry missing":       nil,
+		"child entry another's":     exportOf("s9", `{"seq":0}`),
+		"child entry truncated":     exportOf("s2", `{"seq":0}`, `{"seq":1}`)[:60],
+		"child trailer miscounted":  []byte(strings.Replace(string(exportOf("s2", `{"seq":0}`)), `"events":1`, `"events":2`, 1)),
+		"child entry an empty file": {},
+	} {
+		wantMisses(t, name, view6Misses(t, good(view6Fixture(t, sessions, omitted, export, child)), "s1", "harbour.png", evs, export), `entry "s2.dshx" for session s2`)
+	}
+	altered := []byte(strings.Replace(string(export), `"user/message"`, `"user/messagE"`, 1))
+	wantMisses(t, "root entry altered", view6Misses(t, good(view6Fixture(t, sessions, omitted, altered)), "s1", "harbour.png", evs, altered), `entry "s1.dshx" for session s1`)
 	noChild := view6Fixture(t, `[{"entry":"s1.dshx","session":"s1"}]`, omitted, export)
 	wantMisses(t, "subagent missing", view6Misses(t, good(noChild), "s1", "harbour.png", evs, export), "and its subagent")
 	twoOmitted := view6Fixture(t, sessions, `[{"session":"s1","name":"harbour.png"},{"session":"s1","name":"other.png"}]`, export)

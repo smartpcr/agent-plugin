@@ -86,9 +86,13 @@ func TestPromptsHolding(t *testing.T) {
 	ev := func(data string) protocol.Event {
 		return protocol.Event{Type: "user/message", Data: json.RawMessage(data)}
 	}
-	text := func(s string) string {
-		return `{"message":{"id":"m","role":"user","blocks":[{"kind":"text","text":{"text":` + strconv.Quote(s) + `}}]}}`
+	// A browser prompt as the host persists it (agent InboxMessage.Message):
+	// source kind user, the signed-in client in its data.
+	const user = `"source":{"kind":"user","producers":["owner"],"data":{"client":"web"}}`
+	sourced := func(source, s string) string {
+		return `{"message":{"id":"m","role":"user","blocks":[{"kind":"text","text":{"text":` + strconv.Quote(s) + `}}],` + source + `}}`
 	}
+	text := func(s string) string { return sourced(user, s) }
 	for _, tc := range []struct {
 		name             string
 		evs              []protocol.Event
@@ -101,9 +105,12 @@ func TestPromptsHolding(t *testing.T) {
 		{"a path under the file's name", []protocol.Event{ev(text("see " + composerToken + "/x"))}, 1, 0},
 		{"the path without the @", []protocol.Event{ev(text("see " + composerFile))}, 1, 0},
 		{"the token inside a word", []protocol.Event{ev(text("mail" + composerToken))}, 1, 0},
-		{"the token only in the display", []protocol.Event{ev(`{"message":{"id":"m","role":"user","blocks":[{"kind":"text","text":{"text":"see it"}}]},"display":"see ` + composerToken + `"}`)}, 1, 0},
-		{"the token only in the message id", []protocol.Event{ev(`{"message":{"id":"` + composerToken + `","role":"user","blocks":[]}}`)}, 1, 0},
-		{"prompt context is no prompt", []protocol.Event{ev(`{"message":{"id":"m","role":"user","blocks":[{"kind":"text","text":{"text":"` + composerToken + `"}}],"source":{"kind":"context","producers":["p"]}}}`)}, 0, 0},
+		{"the token only in the display", []protocol.Event{ev(`{"message":{"id":"m","role":"user","blocks":[{"kind":"text","text":{"text":"see it"}}],` + user + `},"display":"see ` + composerToken + `"}`)}, 1, 0},
+		{"the token only in the message id", []protocol.Event{ev(`{"message":{"id":"` + composerToken + `","role":"user","blocks":[],` + user + `}}`)}, 1, 0},
+		{"prompt context is no prompt", []protocol.Event{ev(sourced(`"source":{"kind":"prompt-context","producers":["p"]}`, composerToken))}, 0, 0},
+		{"a goal round is no prompt", []protocol.Event{ev(sourced(`"source":{"kind":"goal","producers":["goal"]}`, composerToken))}, 0, 0},
+		{"a question's answer is no prompt", []protocol.Event{ev(sourced(`"source":{"kind":"question-answer","producers":["owner"]}`, composerToken))}, 0, 0},
+		{"no source is no admitted prompt", []protocol.Event{ev(`{"message":{"id":"m","role":"user","blocks":[{"kind":"text","text":{"text":"` + composerToken + `"}}]}}`)}, 0, 0},
 		{"another event type", []protocol.Event{{Type: "assistant/message", Data: json.RawMessage(text(composerToken))}}, 0, 0},
 		{"two prompts, one holding", []protocol.Event{ev(text(composerToken)), ev(text("nothing"))}, 2, 1},
 	} {

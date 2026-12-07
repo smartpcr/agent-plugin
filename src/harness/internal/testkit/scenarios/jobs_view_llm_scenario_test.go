@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -206,6 +207,123 @@ func exportEvents(data []byte) []string {
 	return lines
 }
 
+// exportValid reports why data (gzip or not) is not a whole export of session
+// (session/store/sqlite export.go): the header {"dsh_export":1,"session":
+// {"id":session},...}, one {"seq":...} line per event, and the trailer
+// {"dsh_export_end":{"events":n,"sha256":h}} where n counts the event lines
+// and h is the SHA-256 of every byte before the trailer. nil when it is.
+func exportValid(data []byte, session string) error {
+	if zr, err := gzip.NewReader(bytes.NewReader(data)); err == nil {
+		plain, err := io.ReadAll(zr)
+		if err != nil {
+			return fmt.Errorf("gzip: %w", err)
+		}
+		data = plain
+	}
+	if !bytes.HasSuffix(data, []byte("\n")) {
+		return errors.New("does not end in a newline")
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) < 2 {
+		return fmt.Errorf("%d lines, want a header and a trailer", len(lines))
+	}
+	var head struct {
+		Format  int `json:"dsh_export"`
+		Session *struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &head); err != nil || head.Format != 1 || head.Session == nil || head.Session.ID != session {
+		return fmt.Errorf("header %.120q is no format-1 export of session %s", lines[0], session)
+	}
+	last := lines[len(lines)-1]
+	var end struct {
+		End *struct {
+			Events int    `json:"events"`
+			SHA256 string `json:"sha256"`
+		} `json:"dsh_export_end"`
+	}
+	if err := json.Unmarshal([]byte(last), &end); err != nil || end.End == nil {
+		return fmt.Errorf("no trailer: the last line is %.120q", last)
+	}
+	for _, l := range lines[1 : len(lines)-1] {
+		if !strings.HasPrefix(l, `{"seq":`) {
+			return fmt.Errorf("line %.120q is no event", l)
+		}
+	}
+	sum := sha256.Sum256(data[:len(data)-len(last)-1])
+	if n := len(lines) - 2; end.End.Events != n || end.End.SHA256 != hex.EncodeToString(sum[:]) {
+		return fmt.Errorf("the trailer counts %d events with digest %s; the file holds %d with digest %s", end.End.Events, end.End.SHA256, n, hex.EncodeToString(sum[:]))
+	}
+	return nil
+}
+
+// sessionSection is session's part of a Markdown transcript
+// (session/transcript): from its "# Session <id>" heading to the next
+// session's, "" when it has none.
+func sessionSection(transcript, session string) string {
+	head := "# Session " + session + "\n"
+	i := strings.Index(transcript, head)
+	if i < 0 {
+		return ""
+	}
+	rest := transcript[i+len(head):]
+	if j := strings.Index(rest, "\n# Session "); j >= 0 {
+		rest = rest[:j]
+	}
+	return head + rest
+}
+
+// transcriptMisses checks the copied transcript against session's log: its
+// section states a cut n within the log, and holds every user and assistant
+// message below the cut -- its "· seq s ·" heading and each text block -- and
+// no message at or past it.
+func transcriptMisses(t *testing.T, transcript, session string, evs []protocol.Event) []string {
+	sec := sessionSection(transcript, session)
+	if sec == "" {
+		return []string{fmt.Sprintf("the copied transcript has no section for session %s", session)}
+	}
+	cut := cutLine.FindStringSubmatch(sec)
+	n := -1
+	if cut != nil {
+		n, _ = strconv.Atoi(cut[1])
+	}
+	if n <= 0 || n > len(evs) {
+		return []string{fmt.Sprintf("the copied transcript states cut %d, want one within the session's %d events", n, len(evs))}
+	}
+	var miss []string
+	for _, e := range evs {
+		if e.Type != "user/message" && e.Type != "assistant/message" {
+			continue
+		}
+		var m struct {
+			Message struct {
+				Blocks []struct {
+					Text *struct {
+						Text string `json:"text"`
+					} `json:"text"`
+				} `json:"blocks"`
+			} `json:"message"`
+		}
+		decode(t, e, &m)
+		heading := fmt.Sprintf(" · seq %d · ", e.Seq)
+		if int(e.Seq) >= n {
+			if strings.Contains(sec, heading) {
+				miss = append(miss, fmt.Sprintf("the copied transcript holds seq %d, past its cut %d", e.Seq, n))
+			}
+			continue
+		}
+		ok := strings.Contains(sec, heading)
+		for _, b := range m.Message.Blocks {
+			ok = ok && (b.Text == nil || strings.Contains(sec, b.Text.Text))
+		}
+		if !ok {
+			miss = append(miss, fmt.Sprintf("the copied transcript, cut %d, lacks the %s at seq %d", n, e.Type, e.Seq))
+		}
+	}
+	return miss
+}
+
 // view6Misses checks the report, the archive and the command's export file of
 // session sid against its stored events; image is the deleted attachment.
 func view6Misses(t *testing.T, r view6Report, sid, image string, evs []protocol.Event, cli []byte) []string {
@@ -239,17 +357,18 @@ func view6Misses(t *testing.T, r view6Report, sid, image string, evs []protocol.
 			root = e.Entry
 		}
 		child = child || (e.Parent == sid && e.Session != sid)
+		data, ok := entries[e.Entry]
+		var err error
+		if ok {
+			err = exportValid(data, e.Session)
+		}
+		add(ok && err == nil, "the archive's entry %q for session %s: present %v, not a whole export: %v", e.Entry, e.Session, ok, err)
 	}
-	add(len(m.Sessions) == 2 && root != "" && child, "the archive holds sessions %v, want the session and its subagent", m.Sessions)
+	add(len(m.Sessions) == 2 && root != "" && child, "the manifest lists sessions %v, want the session and its subagent", m.Sessions)
 	add(len(m.Omitted) == 1 && m.Omitted[0].Name == image, "the manifest omits %v, want only %s", m.Omitted, image)
 	got, want := exportEvents(cli), exportEvents(entries[root])
 	add(len(got) > 0 && slices.Equal(got, want), "the command's file holds %d events, the download's %s %d, want the same entries", len(got), root, len(want))
-	cut := cutLine.FindStringSubmatch(r.Transcript)
-	n := -1
-	if cut != nil {
-		n, _ = strconv.Atoi(cut[1])
-	}
-	add(n > 0 && n <= len(evs) && strings.Contains(r.Transcript, view6Queries[0]), "the copied transcript states cut %d (of %d events) and holds the session %v", n, len(evs), strings.Contains(r.Transcript, view6Queries[0]))
+	miss = append(miss, transcriptMisses(t, r.Transcript, sid, evs)...)
 	return append(miss, cspMisses(r.Violations)...)
 }
 
@@ -266,8 +385,10 @@ func view6Misses(t *testing.T, r view6Report, sid, image string, evs []protocol.
 // --out for the same session,
 // Then both searches show events holding the word with snippets; the page
 // shows the export complete with one omission; the archive opens, holds the
-// session and its subagent, and its manifest names only the missing image; the
-// copied transcript states its cut; the command's file holds the same events
+// session and its subagent, each entry a whole export of its session, and its
+// manifest names only the missing image; the copied transcript states a cut
+// within the log and holds every message below it, the English and the
+// Chinese one among them; the command's file holds the same events
 // as the download's entry; no page recorded a CSP violation.
 // Cleanup: the host stops; home, workspace and files are removed by
 // scenario.Run; the kept directory (download) after a passed run.

@@ -3,6 +3,8 @@
 package scenarios
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -58,7 +60,7 @@ func TestUichat2Misses(t *testing.T) {
 func TestUichat2LogMisses(t *testing.T) {
 	ev := func(typ, data string) protocol.Event { return protocol.Event{Type: typ, Data: json.RawMessage(data)} }
 	msg := func(id string) protocol.Event {
-		return ev("user/message", `{"message":{"id":"`+id+`","role":"user","blocks":[{"kind":"text","text":{"text":"hi"}}]}}`)
+		return ev("user/message", `{"message":{"id":"`+id+`","role":"user","blocks":[{"kind":"text","text":{"text":"hi"}}],"source":{"kind":"user","producers":["owner"],"data":{"client":"web"}}}}`)
 	}
 	stop := ev("turn/end", `{"turn":1,"reason":{"kind":"aborted","cause":"user"}}`)
 	header := func(route string) protocol.Event { return ev("request/header", `{"route":"`+route+`"}`) }
@@ -230,7 +232,9 @@ func TestUichat3StoreMisses(t *testing.T) {
 	}
 	for name, breakIt := range map[string]func(stored map[string]int64, removed, draft *[]string, log *string){
 		"refusal left an object":  func(s map[string]int64, _, _ *[]string, _ *string) { s["image:"+refused] = 5 },
-		"oversized bytes staged":  func(s map[string]int64, _, _ *[]string, _ *string) { s["tmp:stage-1"] = uichat3Limit },
+		"oversized bytes staged":  func(s map[string]int64, _, _ *[]string, _ *string) { s["tmp:ff66"] = uichat3Limit },
+		"small refusal staged":    func(s map[string]int64, _, _ *[]string, _ *string) { s["tmp:"+refused] = 20 },
+		"other bytes staged":      func(s map[string]int64, _, _ *[]string, _ *string) { s["tmp:ff66"] = 7 },
 		"removed still in draft":  func(_ map[string]int64, _, d *[]string, _ *string) { *d = append(*d, gone1) },
 		"removed cited by log":    func(_ map[string]int64, _, _ *[]string, l *string) { *l += `"cc33"` },
 		"removed never stored":    func(s map[string]int64, _, _ *[]string, _ *string) { delete(s, gone2) },
@@ -263,8 +267,9 @@ func TestStoredBlobs(t *testing.T) {
 		}
 	}
 	got := storedBlobs(t, home)
-	if len(got) != 2 || got["image:abcd"] != 3 || got["tmp:stage-1"] != 2 {
-		t.Errorf("stored %v, want image:abcd (3) and tmp:stage-1 (2)", got)
+	staged := sha256.Sum256(make([]byte, 2))
+	if len(got) != 2 || got["image:abcd"] != 3 || got["tmp:"+hex.EncodeToString(staged[:])] != 2 {
+		t.Errorf("stored %v, want image:abcd (3) and the staged file by its bytes' digest (2)", got)
 	}
 	if got := storedBlobs(t, t.TempDir()); len(got) != 0 {
 		t.Errorf("an empty home stores %v", got)

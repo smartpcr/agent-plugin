@@ -127,8 +127,9 @@ func composerMisses(r composerReport, origin string, uichat1 bool) []string {
 	return miss
 }
 
-// promptsHolding are the prompts in evs -- user/message events with no source,
-// so neither a goal round nor prompt context -- and how many mention file: the
+// promptsHolding are the prompts in evs -- user/message events whose source is
+// a person's prompt (sourceUser), so neither a goal round, prompt context nor a
+// question's answer -- and how many mention file: the
 // message's text blocks (what the model is sent, not its display or any other
 // field) hold an @path mention whose path is exactly file.
 func promptsHolding(t *testing.T, evs []protocol.Event, file string) (prompts, holding int) {
@@ -142,10 +143,42 @@ func promptsHolding(t *testing.T, evs []protocol.Event, file string) (prompts, h
 	return len(texts), holding
 }
 
+// The inbox source kinds of the messages the checks read (agent/inbox.go
+// SourceUser, SourceQuestion; DH-D-UTIL-8 keeps the package out, so the names
+// are copied). The host admits a browser prompt as sourceUser
+// (host/conversation commands.go) and a question's reply as sourceQuestion,
+// with id "ans-<question>" (human/question); every other message the log holds
+// as user/message -- a goal round, a plan or workdir notice, prompt context, a
+// job's or a schedule's message -- has another kind, and the inbox admits none
+// without one.
+const (
+	sourceUser     = "user"
+	sourceQuestion = "question-answer"
+)
+
 // promptTexts are the ids and texts of the prompts in evs (user/message events
-// with no source), in log order; a text is its message's text blocks, each
-// ended by a newline.
+// whose source kind is sourceUser), in log order; a text is its message's text
+// blocks, each ended by a newline.
 func promptTexts(t *testing.T, evs []protocol.Event) (ids, texts []string) {
+	t.Helper()
+	return messageTexts(t, evs, sourceUser)
+}
+
+// answerTexts are the texts of the question replies in evs (user/message
+// events whose source kind is sourceQuestion) by message id.
+func answerTexts(t *testing.T, evs []protocol.Event) map[string]string {
+	t.Helper()
+	ids, texts := messageTexts(t, evs, sourceQuestion)
+	out := map[string]string{}
+	for i, id := range ids {
+		out[id] = texts[i]
+	}
+	return out
+}
+
+// messageTexts are the ids and texts of the user/message events in evs whose
+// source kind is kind, in log order.
+func messageTexts(t *testing.T, evs []protocol.Event, kind string) (ids, texts []string) {
 	t.Helper()
 	for _, e := range evs {
 		if e.Type != "user/message" {
@@ -166,7 +199,7 @@ func promptTexts(t *testing.T, evs []protocol.Event) (ids, texts []string) {
 			} `json:"message"`
 		}
 		decode(t, e, &m)
-		if m.Message.Source != nil && m.Message.Source.Kind != "" {
+		if m.Message.Source == nil || m.Message.Source.Kind != kind {
 			continue
 		}
 		var text strings.Builder

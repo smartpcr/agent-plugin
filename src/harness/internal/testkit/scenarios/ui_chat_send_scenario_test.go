@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -381,7 +382,9 @@ const uichat3Limit = 512 << 20
 
 // storedBlobs is every object in home's blob store (blobs/v1/<kind>/<2 hex>/
 // <digest>) by its ref ("kind:digest"), and every staged file (blobs/tmp) as
-// "tmp:<name>", with its size.
+// "tmp:<sha256 of its bytes>", with its size. A staged file's name is random,
+// so its bytes are hashed: a refusal that left them staged is then found by
+// the refused file's digest like a published object.
 func storedBlobs(t *testing.T, home string) map[string]int64 {
 	t.Helper()
 	out := map[string]int64{}
@@ -402,7 +405,16 @@ func storedBlobs(t *testing.T, home string) map[string]int64 {
 		case len(p) == 4 && p[0] == "v1" && slices.Contains([]string{"image", "file", "data"}, p[1]) && strings.HasPrefix(p[3], p[2]):
 			out[p[1]+":"+p[3]] = info.Size()
 		case len(p) == 2 && p[0] == "tmp":
-			out["tmp:"+p[1]] = info.Size()
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			sum := sha256.New()
+			if _, err := io.Copy(sum, f); err != nil {
+				return err
+			}
+			out["tmp:"+hex.EncodeToString(sum.Sum(nil))] = info.Size()
 		}
 		return nil
 	})
@@ -419,8 +431,10 @@ func digestOf(ref string) string {
 }
 
 // uichat3StoreMisses are UICHAT-3's storage clauses. Each refusal stored
-// nothing: no object holds a refused file's bytes (refused are their sha256
-// digests) and nothing stored or staged reaches the size limit. The removed
+// nothing: no object, published or staged, holds a refused file's bytes
+// (refused are their sha256 digests), nothing reaches the size limit, and no
+// staged file is left once the host has stopped (the store removes its staging
+// file whether a save succeeds or fails, storage/blob Put). The removed
 // objects are collectable: stored, yet cited neither by the draft (read before
 // the send) nor by the session log. The kept ones stay referenced: the draft
 // holds exactly them in text order and the log cites each.
@@ -434,6 +448,7 @@ func uichat3StoreMisses(stored map[string]int64, refused, kept, removed, draft [
 	for ref, size := range stored {
 		add(size < uichat3Limit, "the store holds %s of %d bytes, at or over the limit a refusal stores nothing of", ref, size)
 		add(!slices.Contains(refused, digestOf(ref)), "the store holds %s, a refused file's bytes", ref)
+		add(!strings.HasPrefix(ref, "tmp:"), "a staged file (%d bytes, %s) is left after the host stopped: a save did not clean up", size, ref)
 	}
 	add(len(removed) == 2, "%d removed refs reported, want the two removed chips'", len(removed))
 	for _, r := range removed {
@@ -469,8 +484,9 @@ func uichat3StoreMisses(stored map[string]int64, refused, kept, removed, draft [
 // Retry completes; Send is unavailable while a chip uploads or has failed; the
 // chips are where they were after the reload and the restart; and the admitted
 // message carries exactly those attachments, numbered in text order, as its
-// bubble shows. Each refusal stored nothing: no blob holds a refused file's
-// bytes and nothing stored or staged reaches the limit. The removed chips'
+// bubble shows. Each refusal stored nothing: no blob, published or staged,
+// holds a refused file's bytes, nothing reaches the limit and no staged file is
+// left after the host stopped. The removed chips'
 // objects are collectable (stored, cited by neither the draft read through the
 // host's composer route before the restart nor the log) while the kept ones
 // are in the draft in text order and cited by the log; no page recorded a CSP
@@ -522,9 +538,10 @@ func TestAttachmentChips(t *testing.T) {
 		}
 		draft := readDraft(t, signedIn(t, s, h), before.Session).refs
 		stop()
-		origin, _, _ = startWebLayer(t, s, "")
+		origin, _, stop = startWebLayer(t, s, "")
 		vars["origin"], vars["phase"], vars["session"] = origin, "after-restart", before.Session
 		operatorJSON(t, "DSH_SCENARIO_UICHAT3_UI", "reads the chips after the restart and sends", vars, &after)
+		stop()
 
 		evs := storedHistory(t, s, s.Home, before.Session)
 		_, texts := promptTexts(t, evs)
