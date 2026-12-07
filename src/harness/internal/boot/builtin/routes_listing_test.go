@@ -36,6 +36,8 @@ const listingKey = "sk-listing-route-dummy"
 type listingVendor struct {
 	srv  *httptest.Server
 	down atomic.Bool
+	// requests counts every request the vendor received, of any path.
+	requests atomic.Int64
 	mu   sync.Mutex
 	gets int
 }
@@ -43,6 +45,7 @@ type listingVendor struct {
 func newListingVendor(t *testing.T) *listingVendor {
 	v := &listingVendor{}
 	v.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v.requests.Add(1)
 		_, _ = io.Copy(io.Discard, r.Body)
 		if r.Method != http.MethodGet || r.URL.Path != "/models" || r.Header.Get("x-api-key") != listingKey {
 			http.Error(w, "unexpected", http.StatusTeapot)
@@ -216,27 +219,30 @@ func modelNames(ms []llm.Model) []string {
 	return out
 }
 
-// The mounted route names its credential for the request header; an account
-// route mounts but is refused before I/O while sign-in is disabled, and an
-// unknown kind does not mount.
+// The mounted route names its API key for the request header. A route
+// configured with the "account" credential kind, withdrawn by DH-ADR-41, does
+// not mount: the error names the kind and the vendor records no request, even
+// with the listing followed. An unknown kind does not mount either.
 func TestDeepSeekCredentialKinds(t *testing.T) {
 	v := newListingVendor(t)
 	ctx := context.Background()
-	_, rt, err := bootDeepSeek(t, v, nil, DeepSeekConfig{})
+	_, rt, err := bootDeepSeek(t, v, nil, DeepSeekConfig{Credential: "api-key"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c, ok := rt.Credential(ctx, deepseek.RouteID); !ok || c != (vocab.Credential{Kind: "api-key", Ref: deepseek.KeyRef.String(), Origin: v.srv.URL}) {
 		t.Fatalf("api-key route names %+v, %v", c, ok)
 	}
-	_, rt, err = bootDeepSeek(t, v, nil, DeepSeekConfig{Credential: "account"})
-	if err != nil {
-		t.Fatal(err)
+	before := v.requests.Load()
+	_, rt, err = bootDeepSeek(t, v, nil, DeepSeekConfig{Credential: "account", Listing: "follow"})
+	if err == nil || !strings.Contains(err.Error(), `"account"`) || !strings.Contains(err.Error(), "withdrawn") {
+		t.Fatalf("an account route mounted or was refused without naming the kind: %v", err)
 	}
-	_, err = rt.Prepare(ctx, deepseek.RouteID, "deepseek-chat", vocab.Controls{})
-	var f *vocab.Failure
-	if !errors.As(err, &f) || f.Code != vocab.CodeInvalidCredential || !strings.Contains(f.Message, "sign-in") {
-		t.Fatalf("account route: %v", err)
+	if _, ok := rt.Credential(ctx, deepseek.RouteID); ok {
+		t.Fatal("the refused account route was registered")
+	}
+	if n := v.requests.Load() - before; n != 0 {
+		t.Fatalf("the vendor recorded %d requests for a refused account route", n)
 	}
 	if _, _, err := bootDeepSeek(t, v, nil, DeepSeekConfig{Credential: "password"}); err == nil {
 		t.Fatal("an unknown credential kind mounted")

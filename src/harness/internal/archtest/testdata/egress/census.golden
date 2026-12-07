@@ -38,7 +38,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	never dials: w
 github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog	egress: posts OTLP/HTTP JSON only through the egress client of an egress.Permit for the configured endpoint (no default destination); imports net only to test whether a plain http host is loopback
 github.com/smartpcr/agent-plugin/src/harness/internal/host/web	never dials: the inbound mux and its security headers
 github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	caller-supplied: Dial requires the caller's http.Client (ErrNoClient without one) and builds none; Accept only answers an inbound upgrade
-github.com/smartpcr/agent-plugin/src/harness/internal/human/account	caller-supplied: the dormant sign-in flow sends through SignInOptions.Clients and builds no client; the Authorizer only supplies a CheckRedirect and parses its loopback callback's address
+github.com/smartpcr/agent-plugin/src/harness/internal/human/account	caller-supplied: builds no client and sends nothing; the Authorizer only sets a caller's request's Authorization header and supplies a CheckRedirect
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	supplied by egress: sends through llm/transport, whose client egress.Service.Client hands out under a permit

@@ -165,15 +165,17 @@ var Batches = map[string]Batch{
 		Environment: "scratch homes, pinned Chrome and a signed-in route",
 	},
 	// Stage 6.6: the credential scenarios on scratch homes over the real OS
-	// keychain and a vendor test account, and DH-E-STORE-1 again in its feedback
-	// form (M4-I-7); the record is secret-scanned (e2e-scenarios.md batch 35.7).
+	// keychain and a run-time vendor API key (DH-E-LLM-6 on the key route; the
+	// vendor-account sign-in probe was withdrawn by DH-ADR-41, step 35.9), and
+	// DH-E-STORE-1 again in its feedback form (M4-I-7); the record is
+	// secret-scanned (e2e-scenarios.md batch 35.7).
 	"35.7": {
 		Step: "35.7", Story: M4Story, Stage: "DH-S-35",
 		IDs:         []string{"DH-E-STORE-5", "DH-E-HUMAN-3", "DH-E-LLM-6", "DH-E-STORE-1"},
 		Borrowed:    map[string]string{"DH-E-STORE-1": "DH-S-16"},
 		Forms:       map[string]string{"DH-E-STORE-1": FeedbackFormTest},
 		Lanes:       []Lane{WSL, Windows},
-		Environment: "scratch homes, OS keychain and vendor test account",
+		Environment: "scratch homes, OS keychain and vendor API key",
 		MacOS:       true,
 		Keychain:    true,
 		SecretScan:  true,

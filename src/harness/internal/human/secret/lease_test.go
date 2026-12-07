@@ -124,13 +124,12 @@ func TestLeaseSignalOnUnsetAndRotation(t *testing.T) {
 	}
 }
 
-// DH-T-LLM-14, the store half: a reference held without a lease, as a logged
-// request header names an account credential, is looked up again by Refresh.
+// A reference held without a lease, as a watcher holds one no request has
+// leased, is looked up again by Refresh (DH-D-HUMAN-8; the account route this
+// first served was withdrawn by DH-ADR-41, the store behaviour stays).
 // Another process deleting it tells the watchers "unset" once; putting it back
 // is not a sign-out; rotating it is "rotated"; an unchanged store says nothing;
 // a local Unset is told once, not again by the next Refresh.
-//
-//dsh:test DH-T-LLM-14
 func TestRefreshTellsOfReferencesHeldWithoutALease(t *testing.T) {
 	ctx := context.Background()
 	ref := secret.MustParse("secret://deepseek/account")

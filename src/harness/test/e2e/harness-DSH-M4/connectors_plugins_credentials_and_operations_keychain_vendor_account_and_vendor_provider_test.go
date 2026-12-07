@@ -748,7 +748,7 @@ func (s *kvaState) searchRateLimited() error {
 	var mu sync.Mutex
 	now := time.Unix(1_800_000_000, 0)
 	auth := account.NewAuthorizer(account.Config{
-		APIKey: deepseek.KeyRef, Grant: secret.MustParse("secret://deepseek/account"), InferenceOrigin: s.vendor.srv.URL,
+		APIKey: deepseek.KeyRef, InferenceOrigin: s.vendor.srv.URL,
 	}, s.keys, nil)
 	o := deepseekapi.Options{
 		Auth: auth, InferenceOrigin: s.vendor.srv.URL, Mask: s.keys.MaskString,

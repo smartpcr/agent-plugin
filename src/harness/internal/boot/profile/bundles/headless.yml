@@ -20,10 +20,6 @@
   merge:
     backend: env
 
-- id: human.authorization
-  name: human.authorization
-  disabled: true
-
 # The question tool out of each shipped preset (DH-D-BUNDLE-4/5): a declaration is
 # a top-level agent.preset entry whose children are a map, so a merge reaches one
 # child and a null removes it. A preset that extends another (script, creator) also

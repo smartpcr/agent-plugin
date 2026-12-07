@@ -5,7 +5,7 @@
 #
 # Each deliverable that builds a component of base adds its entry here in the same
 # change: settings forms, the workspace registry, session.title.llm, the secret
-# keychain, human.authorization,
+# keychain,
 # human.identity, human.feedback, permission.presets, human.questions,
 # subagent.manager with subagent.spawn and subagent.fork, team.board,
 # schedule.service, goal.service and goal.rounds, lsp.service,

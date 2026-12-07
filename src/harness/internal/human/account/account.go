@@ -1,6 +1,6 @@
-// Package account is the vendor account (DH-D-HUMAN-9, DH-ADR-HUMAN-11):
-// account.Authorizer, which replaces deepseekAuth and gives one vendor request the
-// credential of its conversation's route.
+// Package account is account.Authorizer (DH-D-HUMAN-9), which
+// replaces deepseekAuth and gives one vendor request the API key of its
+// conversation's route.
 //
 // A request names the kinds its API accepts and gets the kind of its route, read
 // from configuration and the logged request header, or else the configured
@@ -8,9 +8,10 @@
 // released only as a header of a request to the configured inference origin, and
 // a client that carries it follows no redirect (CheckRedirect).
 //
-// Vendor sign-in stays disabled at M4 (M4-DIS-1): the account kind is refused
-// with account/sign-in-disabled whatever the configuration says, until its
-// guarded scenario DH-E-HUMAN-4 has run (DH-S-51).
+// The only kind is api-key. The vendor-account kind and its sign-in were
+// withdrawn by DH-ADR-41 (model providers arrive authenticated): a route, a
+// configuration or a logged request header that names "account" is refused
+// with account/kind-withdrawn, never served with another credential.
 package account
 
 import (
@@ -27,25 +28,21 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-// Name is the catalogue name of the vendor account component (default off).
-const Name = "account.deepseek"
-
-// SignInAvailable is false while vendor sign-in is disabled (M4-DIS-1).
-const SignInAvailable = false
-
 // Kind is a credential kind a vendor API accepts.
 type Kind string
 
-// The credential kinds.
-const (
-	KindAPIKey  Kind = "api-key"
-	KindAccount Kind = "account"
-)
+// KindAPIKey is the one credential kind: an API key held in the secret store.
+const KindAPIKey Kind = "api-key"
+
+// WithdrawnAccount is the vendor-account kind withdrawn by DH-ADR-41. It is
+// named only so that a configuration or an older log naming it is refused
+// with a reason that says so; no credential of this kind is ever released.
+const WithdrawnAccount Kind = "account"
 
 // Reasons of the Authorizer's refusals.
 const (
 	ReasonNotAccepted     herr.Reason = "account/kind-not-accepted"
-	ReasonSignInDisabled  herr.Reason = "account/sign-in-disabled"
+	ReasonKindWithdrawn   herr.Reason = "account/kind-withdrawn"
 	ReasonOriginRefused   herr.Reason = "account/origin-refused"
 	ReasonRedirectRefused herr.Reason = "account/redirect-refused"
 	ReasonUnknownKind     herr.Reason = "account/unknown-kind"
@@ -55,14 +52,11 @@ const (
 type Config struct {
 	// Default is the kind of a route that names none; "" is api-key.
 	Default Kind
-	// APIKey is the stored API key; Grant is the sign-in record (DH-ADR-HUMAN-10).
+	// APIKey is the stored API key.
 	APIKey secret.Ref
-	Grant  secret.Ref
 	// InferenceOrigin (scheme://host[:port]) is the one origin a credential is
 	// released to.
 	InferenceOrigin string
-	// SignIn asks for vendor sign-in; it has no effect while SignInAvailable is false.
-	SignIn bool
 }
 
 // RouteKind is the kind a route was configured with, or that its logged request
@@ -105,18 +99,25 @@ func (a *Authorizer) Configured(route string) Kind {
 // kind outside accepts is refused, never replaced by another.
 func (a *Authorizer) Kind(route string, accepts ...Kind) (Kind, error) {
 	k := a.Configured(route)
-	switch k {
-	case KindAPIKey, KindAccount:
-	default:
-		return "", herr.Newf(ReasonUnknownKind, "route %s names the unknown credential kind %q", route, k)
+	if err := CheckKind(k); err != nil {
+		return "", herr.Newf(herr.Kind(err), "route %s: %v", route, err)
 	}
 	if !slices.Contains(accepts, k) {
 		return "", herr.Newf(ReasonNotAccepted, "route %s uses %s, which this request does not accept", route, k)
 	}
-	if k == KindAccount && !(SignInAvailable && a.cfg.SignIn) {
-		return "", herr.New(ReasonSignInDisabled, "vendor sign-in is not available in this release; use an API key")
-	}
 	return k, nil
+}
+
+// CheckKind refuses every kind but api-key: the withdrawn account kind with
+// account/kind-withdrawn, any other with account/unknown-kind.
+func CheckKind(k Kind) error {
+	switch k {
+	case KindAPIKey:
+		return nil
+	case WithdrawnAccount:
+		return herr.New(ReasonKindWithdrawn, `the "account" credential kind was withdrawn (DH-ADR-41); use an API key ("api-key")`)
+	}
+	return herr.Newf(ReasonUnknownKind, "%q is not a credential kind; the only kind is api-key", k)
 }
 
 // Released is what one Release put on a request: the kind and the Identity of
@@ -155,6 +156,9 @@ func (a *Authorizer) Release(ctx context.Context, req *http.Request, route strin
 // HMAC under a key that never leaves this Authorizer. A missing credential is
 // secret/not-configured.
 func (a *Authorizer) Identity(ctx context.Context, k Kind) (string, error) {
+	if err := CheckKind(k); err != nil {
+		return "", err
+	}
 	var id string
 	err := a.store.Use(ctx, a.ref(k), func(v secret.Value) error {
 		id = a.identity(v)
@@ -168,8 +172,8 @@ func (a *Authorizer) Identity(ctx context.Context, k Kind) (string, error) {
 func (a *Authorizer) Ref(k Kind) secret.Ref { return a.ref(k) }
 
 func (a *Authorizer) ref(k Kind) secret.Ref {
-	if k == KindAccount {
-		return a.cfg.Grant
+	if k != KindAPIKey {
+		return secret.Ref{}
 	}
 	return a.cfg.APIKey
 }
