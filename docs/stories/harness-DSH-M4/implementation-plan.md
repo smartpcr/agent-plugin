@@ -1141,6 +1141,7 @@ Stage 10.2 found this gap on 2026-12-06. `DH-E-UTIL-3` (48.1) and `DH-E-JOBS-6` 
 - phase-ui-and-release-candidate-acceptance/stage-release-candidate-shell-and-page-policy-scenarios
 - phase-ui-and-release-candidate-acceptance/stage-composer-chat-and-conversation-scenarios
 - phase-ui-and-release-candidate-acceptance/stage-files-terminals-settings-and-work-view-scenarios
+- phase-connectors-plugins-credentials-and-operations/stage-withdraw-vendor-account-sign-in
 
 ### Test Scenarios
 - [ ] Scenario: Closure needs every required row -- Given the committed DH-S-48 record, When closure runs, Then DH-S-48 is `closed`; a copy with one Chromium row `fail` stays `open` [proof: golden; deps: committed `evidence/DH-S-48.md` and a mutated copy in `t.TempDir()`]
