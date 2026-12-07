@@ -704,6 +704,14 @@ const ftwSync = "TestLaneS48TerminalSync"
 // the call's card is unchanged. A disk edit shows only on a later visit.
 const ftwSkill = "TestLaneS48WorkspaceSkill"
 
+// ftwTraj is the lane test of DH-E-UIWORK-1's trajectory: the 240-turn
+// session's trajectory paged back to the log's start shows each record once,
+// in log order, as the seeded log holds them; a record's copied link opens,
+// in another browser of the owner, on that record (targeted, current, in
+// view); the model's running workflow call shows running with no duration,
+// and its duration once stopped.
+const ftwTraj = "TestLaneS48Trajectory"
+
 // ftwSpeed is the lane test of the speed budgets (DH-E-WEBAPP-6, DH-E-UICONV-7):
 // three fresh runs over the 240-turn session, each budget judged on their
 // median with the raw samples logged; the draft typed while the reply streams
@@ -829,11 +837,18 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "a disabled built-in shows its supplying layer and the history change"},
 	},
 	"DH-E-UIWORK-1": { // ui-work.md
-		{text: "running calls show their start and no duration"},
+		{text: "running calls show running with no duration, and their duration once settled", test: ftwTraj},
+		// Record.Start is kept but not drawn: the timing overview that marks a
+		// running record's start (DH-ADR-UIWORK-3) is not in the release.
+		{text: "running calls show their start"},
+		// The live tail is polled (hx-get every 5s), not an event stream the
+		// lane's proxy can cut; no lane cuts the trajectory tab's network.
 		{text: "after a network cut every step shows once, in order"},
+		// No exported log is compared; ftwTraj checks the paged records
+		// against the seeded log's own records, in kind and order.
 		{text: "the records match the exported log one to one"},
-		{text: "a copied link opens on the record"},
-		{text: "paging to the start shows every step once"},
+		{text: "a copied link opens on the record", test: ftwTraj},
+		{text: "paging to the start shows every step once", test: ftwTraj},
 	},
 	"DH-E-UIWORK-3": {
 		{text: "an invalid cron shows the field's message and is not saved", test: ftwSchedule},
