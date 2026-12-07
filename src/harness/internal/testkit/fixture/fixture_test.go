@@ -21,13 +21,15 @@ func TestNormalizeReplacesTheTableWithTypedTokens(t *testing.T) {
 		`"created_at":"2026-01-02T03:04:05.123Z","time":1795772337790,"wait_ms":12,` +
 		`"data":"{\"time\":1795772337791,\"request_digest\":\"sha256:` + strings.Repeat("a", 64) + `\",\"cwd\":` + escapeJSON(escapeJSON(home)) + `}",` +
 		`"cwd":"` + escapeJSON(home) + `","again":"msg_0123456789abcdef","other":"msg_fedcba9876543210",` +
-		`"sha256":"` + strings.Repeat("b", 64) + `","end":5}`
+		`"sha256":"` + strings.Repeat("b", 64) + `","end":5,` +
+		`"payload":"{\"estimate\":126,\"usage\":{\"input\":12,\"output\":5}}","estimate":129}`
 	got := string(n.Normalize([]byte(in)))
 	want := `{"id":"<session:1>","msg":"<msg:1>","in":"<in:1>","call":"<call:1>",` +
 		`"created_at":"<time>","time":"<time>","wait_ms":"<ms>",` +
 		`"data":"{\"time\":\"<time>\",\"request_digest\":\"<digest:1>\",\"cwd\":<home>}",` +
 		`"cwd":"<home>","again":"<msg:1>","other":"<msg:2>",` +
-		`"sha256":"<sha256:1>","end":5}`
+		`"sha256":"<sha256:1>","end":5,` +
+		`"payload":"{\"estimate\":\"<estimate>\",\"usage\":{\"input\":12,\"output\":5}}","estimate":"<estimate>"}`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
@@ -47,7 +49,7 @@ func escapeJSON(s string) string { return escape(s) }
 //
 //dsh:test DH-T-UTIL-16
 func TestGuardRejectsAnUnscrubbedFixture(t *testing.T) {
-	for _, in := range []string{`{"id":"ses_0123456789ab"}`, `{"time":1795772337790}`} {
+	for _, in := range []string{`{"id":"ses_0123456789ab"}`, `{"time":1795772337790}`, `{"estimate":88}`} {
 		if err := Guard([]byte(in)); err == nil || !strings.Contains(err.Error(), "not normalised") {
 			t.Errorf("%s: %v", in, err)
 		}
