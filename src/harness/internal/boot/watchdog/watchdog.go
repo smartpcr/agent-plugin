@@ -255,18 +255,24 @@ func (w *Watchdog) Close() {
 }
 
 // run is the one timer: it sleeps until the earliest due report, fires the due
-// ones and sleeps again. A new cleanup wakes it only when it is due before the
-// armed time, so with one limit a single clock timer is armed at a time.
+// ones and sleeps again. A wake arms a new timer only when a cleanup is due before
+// the armed one, so a single clock timer is armed at a time: a wake with nothing
+// earlier, such as a second nudge sent before the first was handled, keeps the
+// armed timer. A timer kept after its cleanup ended fires with nothing due, and
+// the next one is armed then.
 func (w *Watchdog) run() {
 	defer close(w.done)
+	var fire <-chan time.Time // the armed timer, due at w.armed; nil when none is armed
 	for {
 		w.mu.Lock()
 		next, ok := w.nextDueLocked()
-		w.armed = next
+		arm := ok && (fire == nil || next.Before(w.armed))
+		if arm {
+			w.armed = next
+		}
 		w.mu.Unlock()
 
-		var fire <-chan time.Time
-		if ok {
+		if arm {
 			fire = w.o.Clock.After(max(next.Sub(w.o.Clock.Now()), 0))
 		}
 		select {
@@ -274,6 +280,7 @@ func (w *Watchdog) run() {
 			return
 		case <-w.wake:
 		case <-fire:
+			fire = nil
 			w.fire()
 		}
 	}
@@ -290,10 +297,12 @@ func (w *Watchdog) nextDueLocked() (time.Time, bool) {
 }
 
 // fire reports every due leaf cleanup and moves each due cleanup's next report to
-// the time its running time has doubled.
+// the time its running time has doubled. The timer that called it has fired, so
+// none is armed until run arms the next.
 func (w *Watchdog) fire() {
 	now := w.o.Clock.Now()
 	w.mu.Lock()
+	w.armed = time.Time{}
 	leaves := w.leavesLocked()
 	var due []*cleanup
 	for _, c := range w.inflight {
