@@ -125,6 +125,34 @@ func TestS48ChromiumProbe(t *testing.T) {
 	}
 }
 
+// CheckIdentify of Chromium records the pinned Chrome's path and version from
+// the check that passed (BaseIdentify), so each DH-S-48 row names its browser.
+func TestS48ChromiumIdentity(t *testing.T) {
+	const id = "/opt/chrome/chrome (version 158.0.8127.37)"
+	for _, tc := range []struct {
+		name, env string
+		identify  func(context.Context, Service) (string, error)
+		wantID    string
+		want      string
+	}{
+		{name: "pinned chrome", env: "/opt/chrome/chrome", identify: func(context.Context, Service) (string, error) { return id, nil }, wantID: id},
+		{name: "unset", identify: func(context.Context, Service) (string, error) { return id, nil }, want: BrowserEnv + " is not set"},
+		{name: "fails its start", env: "/opt/chrome/chrome", identify: func(context.Context, Service) (string, error) { return "", errors.New("headless start timed out") }, want: "headless start timed out"},
+		{name: "names nothing", env: "/opt/chrome/chrome", identify: func(context.Context, Service) (string, error) { return " ", nil }, want: "named nothing to record"},
+		{name: "no identifying probe", env: "/opt/chrome/chrome", want: "could not show which Chrome ran"},
+	} {
+		h := fakeHost{env: map[string]string{BrowserEnv: tc.env}}.probe(func(context.Context, Service) error { return errors.New("base asked") })
+		h.BaseIdentify = tc.identify
+		got, err := S48Probe{h}.CheckIdentify(context.Background(), ServiceChromium)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: CheckIdentify err = %v, want %q", tc.name, err, tc.want)
+		}
+		if tc.want == "" && got != tc.wantID {
+			t.Errorf("%s: CheckIdentify = %q, want %q", tc.name, got, tc.wantID)
+		}
+	}
+}
+
 // The clean Windows VM must be Windows, have no go on its PATH and no ZONEINFO.
 func TestS48CleanWindowsVMProbe(t *testing.T) {
 	type answer struct {

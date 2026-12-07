@@ -326,6 +326,9 @@ const RequireEnv = "DSH_REQUIRE_SCENARIOS"
 type Plan struct {
 	Scenarios []Scenario
 	SignIns   []SignIn
+	// Admitted names each requirement of the executing stage PreflightAt
+	// admitted below built-through.
+	Admitted []string
 }
 
 // RunPattern is the go test -run expression that selects exactly the plan's tests.
@@ -373,6 +376,17 @@ func Preflight(env map[string]string, x *Index, scenarios []Scenario) (Plan, err
 // scenarios and the client. An empty required list passes with an empty plan and
 // probes nothing.
 func PreflightWith(ctx context.Context, env map[string]string, x *Index, scenarios []Scenario, probe SignInProbe) (Plan, error) {
+	return PreflightAt(ctx, env, x, scenarios, probe, "")
+}
+
+// PreflightAt is PreflightWith for a scored run of the acceptance stage
+// executing, whose entry gate has already admitted it: a scenario indexed under
+// executing that requires executing itself is admitted though built-through is
+// below it, since that stage closes (and its index marker is raised) only on the
+// rows this run records. The admission is named in Plan.Admitted. Every other
+// requirement, of that scenario or any other, is checked as PreflightWith checks
+// it. An empty executing admits nothing.
+func PreflightAt(ctx context.Context, env map[string]string, x *Index, scenarios []Scenario, probe SignInProbe, executing string) (Plan, error) {
 	var errs []error
 	if err := Check(x, scenarios); err != nil {
 		errs = append(errs, err)
@@ -385,10 +399,12 @@ func PreflightWith(ctx context.Context, env map[string]string, x *Index, scenari
 			continue
 		}
 		if !slices.ContainsFunc(plan.Scenarios, func(s Scenario) bool { return s.ID == id }) {
-			if err := requiresBuilt(x, id); err != nil {
+			admitted, err := requiresBuilt(x, id, executing)
+			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
+			plan.Admitted = append(plan.Admitted, admitted...)
 			plan.Scenarios = append(plan.Scenarios, scenarios[i])
 		}
 	}
@@ -405,8 +421,11 @@ func PreflightWith(ctx context.Context, env map[string]string, x *Index, scenari
 
 // requiresBuilt fails when the index entry of scenario id requires a stage after
 // the index's built-through: the behaviour the scenario asserts does not exist yet.
-func requiresBuilt(x *Index, id string) error {
+// A requirement of executing, by a scenario indexed under executing, is admitted
+// instead and returned (PreflightAt).
+func requiresBuilt(x *Index, id, executing string) ([]string, error) {
 	built, _ := StageNumber(x.BuiltThrough)
+	var admitted []string
 	for _, s := range x.Stages {
 		for _, e := range s.Scenarios {
 			if e.ID != id {
@@ -414,16 +433,21 @@ func requiresBuilt(x *Index, id string) error {
 			}
 			var missing []string
 			for _, req := range e.Requires {
-				if n, _ := StageNumber(req); n > built {
+				n, _ := StageNumber(req)
+				switch {
+				case n <= built:
+				case executing != "" && req == executing && s.ID == executing:
+					admitted = append(admitted, fmt.Sprintf("%s requires %s, the stage this run accepts: admitted (built through %s)", id, req, x.BuiltThrough))
+				default:
 					missing = append(missing, req)
 				}
 			}
 			if len(missing) > 0 {
-				return fmt.Errorf("required scenario %s requires %s, not built (built through %s)", id, strings.Join(missing, ", "), x.BuiltThrough)
+				return nil, fmt.Errorf("required scenario %s requires %s, not built (built through %s)", id, strings.Join(missing, ", "), x.BuiltThrough)
 			}
 		}
 	}
-	return nil
+	return admitted, nil
 }
 
 // Environ turns "KEY=value" pairs into the map Preflight reads.

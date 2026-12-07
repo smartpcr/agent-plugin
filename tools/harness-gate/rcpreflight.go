@@ -20,7 +20,7 @@ import (
 )
 
 // serviceReleaseCandidate is the candidate install row of a DH-S-48 preflight.
-const serviceReleaseCandidate acceptance.Service = "release-candidate"
+const serviceReleaseCandidate = acceptance.ServiceReleaseCandidate
 
 // rcDeps are the seams of rc-preflight: the lane's service probe, the platform the
 // candidate is installed for, the runner of the installed dsh (and of ssh and scp
@@ -37,7 +37,7 @@ type rcDeps struct {
 }
 
 var rcHost = rcDeps{
-	probe:    acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(hostServiceProbe)}.Check,
+	probe:    s48Probe.Check,
 	platform: runtime.GOOS + "/" + runtime.GOARCH,
 	run:      execRunner(os.Environ()),
 	getenv:   os.Getenv,
@@ -112,7 +112,10 @@ func rcPreflight(ctx context.Context, args []string, stdout, stderr io.Writer, d
 	return code
 }
 
-// installRC verifies and installs the candidate, then runs its --version. The
+// installRC verifies and installs the candidate, then runs its --version; when
+// that prints the version it writes acceptance.CandidateManifest beside dsh (the
+// archive, its SHA-256, the version and dsh's own SHA-256), the record a DH-S-48
+// release-candidate preflight checks DSH_BIN against. The
 // install directory is made absolute so the runner executes the file just
 // verified, never a dsh found on PATH; a temporary directory it made itself is
 // removed when the install or the version check fails (a caller's --dir is kept).
@@ -140,6 +143,11 @@ func installRC(ctx context.Context, d rcDeps, version, archive, checksums, dir s
 	if dir, err = filepath.Abs(dir); err != nil {
 		return publish.InstalledCandidate{}, "", err
 	}
+	// A manifest left by an earlier install must never vouch for this one.
+	manifest := filepath.Join(dir, acceptance.CandidateManifest)
+	if err = os.Remove(manifest); err != nil && !os.IsNotExist(err) {
+		return publish.InstalledCandidate{}, "", err
+	}
 	got, err := publish.InstallCandidate(archive, checksums, d.platform, dir)
 	if err != nil {
 		return publish.InstalledCandidate{}, "", err
@@ -152,6 +160,14 @@ func installRC(ctx context.Context, d rcDeps, version, archive, checksums, dir s
 		return publish.InstalledCandidate{}, "", fmt.Errorf("%s --version exited %d", got.Binary, exit)
 	case !strings.HasPrefix(string(out), "dsh "+version+" ("):
 		return publish.InstalledCandidate{}, "", fmt.Errorf("%s --version printed %q, not version %s", got.Binary, strings.TrimSpace(string(out)), version)
+	}
+	exeSHA, err := acceptance.FileSHA256(got.Binary)
+	if err != nil {
+		return publish.InstalledCandidate{}, "", err
+	}
+	rec := acceptance.CandidateRecord{Archive: got.Archive, ArchiveSHA256: got.SHA256, Version: version, ExeSHA256: exeSHA}
+	if err = os.WriteFile(filepath.Join(filepath.Dir(got.Binary), acceptance.CandidateManifest), []byte(rec.String()), 0o644); err != nil {
+		return publish.InstalledCandidate{}, "", err
 	}
 	return got, fmt.Sprintf("%s sha256=%s version=%s installed=%s", got.Archive, got.SHA256, version, got.Binary), nil
 }
