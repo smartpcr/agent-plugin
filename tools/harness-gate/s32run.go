@@ -54,6 +54,15 @@ import (
 // each row's preflight adds the TEC-3 services of acceptance.HostS39Probe (SSH
 // scratch account, LibreOffice, MCP servers, OS keychain, ACP client, CPython,
 // clean VM, TLS proxy, OTLP collector, two pinned Chrome instances).
+//
+// "--stage DH-S-48 --step 48.<n>" runs the DH-S-48 rows of one impl.md step
+// (implementation-plan Stage 10.4; --step filters any stage's rows):
+// acceptance.SelectS48 picks them, the entry is DH-S-48's, and each row's
+// preflight adds the pinned Chrome of DSH_BROWSER, the installed release candidate
+// (DSH_BIN must print the version of DSH_RELEASE_TAG), LibreOffice for UISIDE-2
+// and, for the speed budgets of 48.15, the reference runner; the record keeps the
+// candidate's version line, the pinned Chrome's path and version, and the
+// reference runner's CPU model and governor.
 
 // s32Stage is the stage the acceptance runner runs.
 const s32Stage = "DH-S-32"
@@ -65,7 +74,12 @@ type s32Deps struct {
 	stage  string
 	lookup acceptance.EnvLookup
 	probe  acceptance.ServiceProbe
-	run    func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error
+	// identify, when set, is the preflight of every service in place of probe:
+	// one check that also returns what the record keeps of the service ("" for
+	// nothing), so the identity recorded is the one that check passed on (the
+	// DH-S-48 candidate, reference runner and Chromium).
+	identify func(ctx context.Context, s acceptance.Service) (string, error)
+	run      func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error
 }
 
 // s32Host is the runner on this host: the tester's shell, the real service probes,
@@ -164,7 +178,11 @@ func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 	var rows []acceptance.AcceptanceRow
 	if err == nil {
-		rows, err = runner.selectRows(lane, acceptance.SplitRequired(ids))
+		selected := acceptance.SplitRequired(ids)
+		rows, err = runner.selectRows(lane, selected)
+		if err == nil {
+			rows, err = selectStep(rows, stage, lane, step, len(selected) > 0)
+		}
 	}
 	if err == nil && step != "" {
 		rows, err = acceptance.SelectStep(rows, step, acceptance.SplitRequired(ids))
@@ -291,7 +309,17 @@ func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance
 			return nil
 		}},
 		{Name: "preflight", Title: "the services and credential of every selected row, before any scenario (lane " + lane + ", route " + string(route) + ")", Run: func(ctx context.Context, w io.Writer) error {
-			res, err := acceptance.PreflightRows(ctx, lane, route, rows, d.lookup, d.probe)
+			probe, identities := d.probe, map[acceptance.Service]string{}
+			if d.identify != nil {
+				probe = func(ctx context.Context, s acceptance.Service) error {
+					v, err := d.identify(ctx, s)
+					if err == nil && v != "" {
+						identities[s] = v
+					}
+					return err
+				}
+			}
+			res, err := acceptance.PreflightRows(ctx, lane, route, rows, d.lookup, probe)
 			if err != nil {
 				return err
 			}
@@ -308,6 +336,17 @@ func (c *Config) S32Gates(lane string, route acceptance.Route, rows []acceptance
 			}
 			if len(ready) == 0 {
 				return fmt.Errorf("no row passed its preflight; no scenario is started and %s stays open", stage)
+			}
+			var seen []acceptance.Service
+			for _, p := range res {
+				for _, s := range p.Row.Services(route) {
+					v, ok := identities[s]
+					if !p.Ready() || !ok || slices.Contains(seen, s) {
+						continue
+					}
+					seen = append(seen, s)
+					fmt.Fprintf(w, "preflight: %s: %s\n", s, v)
+				}
 			}
 			return nil
 		}},
@@ -345,7 +384,10 @@ func s32Scenarios(base acceptance.SignInProbe) func(ctx context.Context, c *Conf
 	return s32ScenariosFor(s32Stage, base)
 }
 
-// s32ScenariosFor is s32Scenarios for the rows of stage.
+// s32ScenariosFor is s32Scenarios for the rows of stage. It runs only behind
+// stage's entry gate, so a row indexed under stage that requires stage itself is
+// admitted below built-through (acceptance.PreflightAt): the stage closes on the
+// rows this run records.
 func s32ScenariosFor(stage string, base acceptance.SignInProbe) func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
 	return func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error {
 		x, scenarios, err := c.acceptance()
@@ -353,12 +395,15 @@ func s32ScenariosFor(stage string, base acceptance.SignInProbe) func(ctx context
 			return err
 		}
 		env := map[string]string{acceptance.RequireEnv: strings.Join(ids, ",")}
-		plan, err := acceptance.PreflightWith(ctx, env, x.OnRoute(route), scenarios, s32SignIn(route, base))
+		plan, err := acceptance.PreflightAt(ctx, env, x.OnRoute(route), scenarios, s32SignIn(route, base), stage)
 		for _, s := range plan.SignIns {
 			fmt.Fprintf(w, "scenarios: %s\n", s)
 		}
 		if err != nil {
 			return fmt.Errorf("no scenario is started:\n%w", err)
+		}
+		for _, a := range plan.Admitted {
+			fmt.Fprintf(w, "scenarios: %s\n", a)
 		}
 		rc := *c
 		rc.RequiredLeg = routeLeg[route]
@@ -430,11 +475,31 @@ type s32Probe struct {
 // run with the credential variables removed, so they use the signed-in session
 // (probeEnv).
 func hostServiceProbe(ctx context.Context, s acceptance.Service) error {
+	return hostS32Probe().check(ctx, s)
+}
+
+// hostServiceIdentify is hostServiceProbe that also returns what the check found:
+// the Chrome's path and version for chromium, "" for any other service.
+func hostServiceIdentify(ctx context.Context, s acceptance.Service) (string, error) {
+	return hostS32Probe().identify(ctx, s)
+}
+
+// hostS32Probe is s32Probe on this host.
+func hostS32Probe() s32Probe {
 	var d net.Dialer
 	return s32Probe{
 		goos: runtime.GOOS, readFile: os.ReadFile, readDir: os.ReadDir, getenv: os.Getenv,
 		lookPath: exec.LookPath, run: execRunner(probeEnv(os.Environ())), dial: d.DialContext,
-	}.check(ctx, s)
+	}
+}
+
+// identify is check of service s that also returns what it found: the Chrome's
+// path and version for chromium, "" for any other service.
+func (h s32Probe) identify(ctx context.Context, s acceptance.Service) (string, error) {
+	if s == acceptance.ServiceChromium {
+		return h.chromiumIdentity(ctx)
+	}
+	return "", h.check(ctx, s)
 }
 
 // check is the preflight of service s.
@@ -481,6 +546,13 @@ func (h s32Probe) check(ctx context.Context, s acceptance.Service) error {
 // and a headless start on a throwaway profile that loads about:blank within
 // chromeStartTimeout. Any executable that is not such a browser fails.
 func (h s32Probe) chromium(ctx context.Context) error {
+	_, err := h.chromiumIdentity(ctx)
+	return err
+}
+
+// chromiumIdentity is the chromium preflight that also returns the browser it
+// passed on, "<path> (version <version>)", for the record.
+func (h s32Probe) chromiumIdentity(ctx context.Context) (string, error) {
 	names := chromeNames
 	if v := strings.TrimSpace(h.getenv("DSH_BROWSER")); v != "" {
 		names = []string{v}
@@ -493,7 +565,7 @@ func (h s32Probe) chromium(ctx context.Context) error {
 		}
 	}
 	if path == "" {
-		return fmt.Errorf("no Chrome (E5): DSH_BROWSER is unset or not found, and none of %s is on PATH", strings.Join(names, ", "))
+		return "", fmt.Errorf("no Chrome (E5): DSH_BROWSER is unset or not found, and none of %s is on PATH", strings.Join(names, ", "))
 	}
 	version := ""
 	if out, code, err := h.run(ctx, path, "--version"); err == nil && code == 0 {
@@ -509,15 +581,15 @@ func (h s32Probe) chromium(ctx context.Context) error {
 		}
 	}
 	if version == "" {
-		return fmt.Errorf("%s: no browser version (--version printed none); it is not Chrome", path)
+		return "", fmt.Errorf("%s: no browser version (--version printed none); it is not Chrome", path)
 	}
 	major, _ := strconv.Atoi(strings.SplitN(version, ".", 2)[0])
 	if major < chromeMinMajor {
-		return fmt.Errorf("%s is version %s; the floor is major %d", path, version, chromeMinMajor)
+		return "", fmt.Errorf("%s is version %s; the floor is major %d", path, version, chromeMinMajor)
 	}
 	profile, err := os.MkdirTemp("", "dsh-s32-chrome-")
 	if err != nil {
-		return fmt.Errorf("the headless start's profile: %w", err)
+		return "", fmt.Errorf("the headless start's profile: %w", err)
 	}
 	defer os.RemoveAll(profile)
 	sctx, cancel := context.WithTimeout(ctx, chromeStartTimeout)
@@ -525,15 +597,15 @@ func (h s32Probe) chromium(ctx context.Context) error {
 	out, code, err := h.run(sctx, path, "--headless=new", "--no-first-run", "--disable-gpu", "--user-data-dir="+profile, "--dump-dom", "about:blank")
 	switch {
 	case sctx.Err() != nil:
-		return fmt.Errorf("%s (version %s) did not start headless within %s", path, version, chromeStartTimeout)
+		return "", fmt.Errorf("%s (version %s) did not start headless within %s", path, version, chromeStartTimeout)
 	case err != nil:
-		return fmt.Errorf("%s (version %s) did not start headless: %v", path, version, err)
+		return "", fmt.Errorf("%s (version %s) did not start headless: %v", path, version, err)
 	case code != 0:
-		return fmt.Errorf("%s (version %s) did not start headless: exit %d", path, version, code)
+		return "", fmt.Errorf("%s (version %s) did not start headless: exit %d", path, version, code)
 	case !strings.Contains(strings.ToLower(string(out)), "<html"):
-		return fmt.Errorf("%s (version %s) started but loaded no page (--dump-dom about:blank printed no <html>)", path, version)
+		return "", fmt.Errorf("%s (version %s) started but loaded no page (--dump-dom about:blank printed no <html>)", path, version)
 	}
-	return nil
+	return fmt.Sprintf("%s (version %s)", path, version), nil
 }
 
 // loggingProxy is the UTIL-4 preflight of the logging proxy named by

@@ -76,6 +76,18 @@ It prints `release-candidate | clean-vm | pass: <archive> sha256=<archive SHA-25
 
 `gh release list` shows only `v0.1.4` and `v0.1.3` (cordis-sample and NuGet assets, no `dsh_checksums.txt`): step 46.4 is not ticked in DH-S-46.md and its live release is parked for the operator (answer `live-release-steps`).
 
+### Stage 9.6 candidate (zone data source)
+
+The candidate the 10.1 install and the 48.1 (`DH-E-UTIL-3`) and 48.8 (`DH-E-JOBS-6`) rows use must be cut from the commit that lands implementation-plan Stage 9.6 or a later one: only such a build reports its zone data source (`zone data: <source>` under each live host in `dsh status`, `zoneData` in `dsh status --json`; 23.17, 30.1). A candidate cut earlier cannot pass those rows. It is cut through the 46.4 pipeline (`release.yml`, a `vX.Y.Z[-suffix]` tag pushed on the landed commit) and recorded here, then installed by `rc-preflight` as above. On the clean Windows VM (no Go, `ZONEINFO` unset), its host started on an empty home must print `zone data: embedded`.
+
+| Tag | Commit | Archive | SHA-256 | `dsh --version` | Cut by | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| | | | | | | not cut: Stage 9.6 has not landed on main, and the 46.4 live release is parked for the operator (`live-release-steps`) |
+
+| Test scenario | Proof | Environment | Commit | Result |
+| --- | --- | --- | --- | --- |
+| The new candidate reports embedded zone data | `service:clean-vm` | clean Windows VM, from the provided Windows host | | not run (no Stage 9.6 candidate, no `DSH_CLEAN_VM_WIN` VM) |
+
 ## Stage 10.1 bootstrap checklist
 
 The pre-test bootstrap of implementation-plan Stage 10.1. These are not impl.md steps: impl.md's 48.1 to 48.15 are the scenario steps that Stages 10.2 to 10.5 tick in `## Steps`, and nothing here ticks one of them. Local test runs are recorded here, not in `## Scenarios`, which only takes DH-E rows from a provided machine.
@@ -196,7 +208,9 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 ## Evidence record (impl.md sec. 7.3)
 
 ### Source and build identity
-Branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-acceptance-preflight` at 9cc274ff (unmerged; main is 78cb9770). Every command and result below ran at 9cc274ff. `harness-gate` built with Go 1.27.4 (`go -C tools/harness-gate build`; the WSL copy cross-compiled with `GOOS=linux CGO_ENABLED=0`). No dsh candidate exists, so no candidate build identity is recorded.
+Two sets of checks are recorded, each at its own commit: the Stage 10.1 bootstrap at 9cc274ff (this subsection, "Exact tests and commands" and "Results"), and the Stage 10.4 runner at f9db8db6 ("Stage 10.4 runner validation" below). A result is never carried from one to the other.
+
+Stage 10.1 bootstrap: branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-acceptance-preflight` at 9cc274ff (unmerged; main is 78cb9770). Every command and result below ran at 9cc274ff. `harness-gate` built with Go 1.27.4 (`go -C tools/harness-gate build`; the WSL copy cross-compiled with `GOOS=linux CGO_ENABLED=0`). No dsh candidate exists, so no candidate build identity is recorded.
 
 Stage 10.3 iteration 1 (runner rows, 48.6 scenario tests): branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-composer-chat-and-conversation-scenarios` on main a478eafb, committed as b08c11a7. Stage 10.3 iteration 2 (release-candidate binding, 48.7 scenario tests, stricter 48.6 checks): the same branch at b08c11a7 plus its working tree, before its commit; its commands are under "Stage 10.3 commands" below, apart from the 9cc274ff table. Stage 10.3 iteration 3 (the 48.8, 48.10 and DH-E-JOBS-6 scenario tests; the host-kill, host-order, storage and CSP checks of 48.7): the same branch at 8055e9b8 plus its working tree, committed as c6b66f97; its commands are under "Stage 10.3 iteration 3 commands". Stage 10.3 iteration 4 (the DH-E-JOBS-5 log check against the product's tool names and shell results): the same branch at c6b66f97 plus its working tree, before its commit; its commands are under "Stage 10.3 iteration 4 commands". Stage 10.3 iteration 5 (prompt and question-answer sources, suffixed shell results, a required JOBS-5 shell attempt, staged-file cleanup, redirect-target egress, archive entries and the copied transcript): the same branch plus its working tree, before its commit; its commands are under "Stage 10.3 iteration 5 commands". Stage 10.3 iteration 6 (the exact DH-E-VIEW-6 transcript and the command's export envelope): the same branch at 5ff4d647 plus its working tree, before its commit; its commands are under "Stage 10.3 iteration 6 commands".
 
@@ -204,7 +218,7 @@ Stage 10.3 iteration 1 (runner rows, 48.6 scenario tests): branch `ws/harness-DS
 Windows NT 10.0.28000 (dev workstation, go1.27.4 windows/amd64) and Ubuntu under WSL on it. No browser is pinned (`DSH_BROWSER`, `DSH_FIREFOX` unset), no clean Windows VM is provisioned (`DSH_CLEAN_VM_WIN` unset). The unit tests use in-process entry states and fixture archives in temporary directories.
 
 ### Exact tests and commands
-All run at 9cc274ff on the dev workstation (go1.27.4 windows/amd64, `GOWORK=off`):
+Stage 10.1 bootstrap, all run at 9cc274ff on the dev workstation (go1.27.4 windows/amd64, `GOWORK=off`):
 
 | Command | Result |
 | --- | --- |
@@ -293,7 +307,32 @@ Re-verification of the committed iteration-6 change at b8999d0e, with a clean wo
 Local runs only; no CI run, session or provider request. Credential kind: `none` (no model is called by the entry check, the preflights or the install).
 
 ### Results
-Entry refused (10 blockers). Preflights: `windows-host` and `linux-wsl` pass; `chromium`, `firefox` and `clean-vm` fail as listed; Safari and macOS `not run (macos-return-stage)`. Candidate: `fail (preflight: release-candidate)` on both lanes. Build gate `--through vet` passed; the closure, acceptance, publish and rc-preflight tests pass (table above).
+Stage 10.1 bootstrap, at 9cc274ff: entry refused (10 blockers). Preflights: `windows-host` and `linux-wsl` pass; `chromium`, `firefox` and `clean-vm` fail as listed; Safari and macOS `not run (macos-return-stage)`. Candidate: `fail (preflight: release-candidate)` on both lanes. Build gate `--through vet` passed; the closure, acceptance, publish and rc-preflight tests pass (table above).
+
+### Stage 10.4 runner validation (f9db8db6)
+Source: branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-files-terminals-settings-and-work-view-scenarios` at f9db8db6c9f4b1ed3c429cae0a106d9a4d6e44be, with a clean tree. Its base is main at a478eafb. This commit holds all the Stage 10.4 runner code: rows, `--step`, `CheckIdentify` and `PreflightAt`. The commit after it changes only this record. Every check ran on the dev workstation: Windows NT 10.0.28000, go1.27.4 windows/amd64, `GOWORK=off`, on 2026-12-06. `harness-gate` was built from source by `go -C tools/harness-gate`. No dsh candidate exists, so the record has no candidate build identity.
+
+Local checks at f9db8db6. The wider root-package sweep ran at 5871a3c8, which changes only this record, so the source is the same. Every check that covers this stage's code passes. The rows marked FAIL list only baseline failures that also fail at a478eafb, and the full root-package row was not run:
+
+| Command | What it covers | Result |
+| --- | --- | --- |
+| `go -C tools/harness-gate build ./...` | build | exit 0 |
+| `go -C tools/harness-gate vet . ./acceptance/` | vet of the changed packages | exit 0 |
+| `go -C tools/harness-gate run . --root ../.. --through vet` (the required build gate) | gofmt and vet of every module | exit 0 in 2m33s: `PASS vet`, `PASSED all 2 gates`, vet baseline 0 new, 189 known |
+| `go -C tools/harness-gate test ./acceptance/ -v -run 'S48\|PreflightAt'` | unit: the rows match index, impl.md and Phase 16; selection; candidate and reference-runner probes with `CheckIdentify` (identity and error from one check); the executing-stage admission and its refusals | ok: `TestS48RowsMatchIndexImplAndPhase16`, `TestSelectS48AndServices`, `TestS48ReleaseCandidateProbe`, `TestS48ReferenceRunnerProbe`, `TestPreflightAtAdmitsOnlyTheExecutingStage` and the Stage 10.1 S48 probe tests all PASS |
+| `go -C tools/harness-gate test . -v -run 'S48\|S39Acceptance\|S39Runner\|S32Scenarios\|RCPreflight'` | runner integration: the `acceptance` command and the entry, preflight and scenarios gates; `TestS48RunnerAdmitsItsOwnStageRequirement` runs `go test -tags scenario` on a scratch module | ok: `TestS48AcceptanceCommandSelectsStep`, `TestS48RunnerRecordsCandidateAndReferenceRunner`, `TestS48IdentityComesFromThePassingCheck`, `TestS48RunnerAdmitsItsOwnStageRequirement`, `TestS32ScenariosRunTheSelectedRoute`, `TestS39AcceptanceCommandSelectsRows`, `TestS39RunnerRecordsPreflightFailure` and the four `TestRCPreflight*` tests all PASS |
+| `go -C tools/harness-gate test` of every package but the root | no regression in the sibling packages | ok: acceptance, analyzers, candidate, closure, inputs, modcheck, publish, sandboxstatus. `guarded` (`TestBatchACLRoots`) and `variants` (`TestWorkflowBindsEveryVariantInput`, `TestVariantInputsPinned`, `TestInputsCoverTheTestBodies`) FAIL. They fail the same way at a478eafb (`git archive a478eafb` exported and tested), so these are baseline failures this stage does not touch. `TestBatchACLRoots` is parked with batch 27.9 (DH-S-46.md) |
+| `go -C tools/harness-gate test . -run 'S48\|S39\|S32\|Preflight\|Scenario\|Acceptance\|Entry' -timeout 8m` | wider root-package regression sweep over the acceptance, preflight, scenario and entry tests | FAIL in 86s, with 3 tests failing: `TestGuardedBatch279PreflightAndACL` (this host's `DSH_SCENARIO_SANDBOX4_ROOTS` names 3 directories, batch 27.9 wants 2), `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` (repo-wide `*_scenario_test.go` files under `src/harness/internal/ui/...` carry no `//dsh:scenario` directive, and the DSH-M3 e2e file is built with tag `e2e`), and `TestPreflightSubcommand` (3 subtests: `harness-gate preflight` exits 2 on those same repo-wide files). The same subset at base a478eafb (`git archive a478eafb` exported and tested) fails exactly these 3 tests and subtests, so they are baseline failures in files this stage does not touch. Every other test in the subset passes, including all `TestS48*`, `TestS39*`, `TestS32*` and `TestRCPreflight*` tests |
+| `go -C tools/harness-gate test . -timeout 60m` (the whole root package) | full root-package sweep | not run to completion and not claimed: three attempts were interrupted, because the run exceeds Go's 10m default timeout and the per-turn budget. The root-package tests that cover this change (the two rows above) were run, and their results are recorded there |
+| `go -C tools/harness-gate run . entry --story harness:DSH-M4 --stage DH-S-48 --scored --root ../..` | the live entry, read-only | exit 1: the scored run of DH-S-48 is refused with 10 blockers, the same 10 as at 9cc274ff (DH-S-40..DH-S-47 not built, DH-S-39 open, DH-S-22 has no closed ClosureRecord) |
+
+Externally blocked, not run, and not claimed: every live row of 48.11 to 48.15 on both lanes. Each waits on four things:
+- the entry above;
+- the signed 46.4 release candidate (`gh release list` still shows only `v0.1.3` and `v0.1.4`);
+- a pinned `DSH_BROWSER` and, for 48.15, the labelled `DSH_REFERENCE_RUNNER` (set only on the reference runner: the label is trusted, not verified);
+- the 15 scenario tests not authored yet (table under "Stage 10.4 rows").
+
+No scenario ran, so this record has no `pass`.
 
 ### Manual checks
 None against an impl.md step. The bootstrap's one check (`gh release list`) is under "Bootstrap checks".

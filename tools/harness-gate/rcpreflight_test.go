@@ -146,6 +146,16 @@ func TestRCPreflightRunsInstalledCandidate(t *testing.T) {
 	if !strings.Contains(out.String(), "installed="+ran) {
 		t.Errorf("output does not name %s:\n%s", ran, out.String())
 	}
+	data, err := os.ReadFile(filepath.Join(work, acceptance.CandidateManifest))
+	if err != nil {
+		t.Fatalf("no install manifest beside the candidate: %v", err)
+	}
+	rec, err := acceptance.ParseCandidateRecord(data)
+	exeSum := sha256.Sum256([]byte("dsh"))
+	if err != nil || rec.Archive != "dsh_1.2.3_linux_amd64.tar.gz" || rec.Version != "1.2.3" || rec.ExeSHA256 != hex.EncodeToString(exeSum[:]) ||
+		!strings.Contains(out.String(), rec.Archive+" sha256="+rec.ArchiveSHA256+" ") {
+		t.Errorf("manifest %+v, %v; want the installed dsh's SHA-256 and the archive line of:\n%s", rec, err, out.String())
+	}
 }
 
 // Without --dir the candidate goes to a temporary directory that is removed when
@@ -195,6 +205,10 @@ func TestRCPreflightTempDirCleanup(t *testing.T) {
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		stale := filepath.Join(dir, acceptance.CandidateManifest)
+		if err := os.WriteFile(stale, []byte("left by an earlier install"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		var out, errb bytes.Buffer
 		args := []string{"--lane", "wsl", "--version", "1.2.3", "--archive", archive, "--checksums", sums, "--dir", dir}
 		if code := rcPreflight(context.Background(), args, &out, &errb, d); code != 1 {
@@ -202,6 +216,9 @@ func TestRCPreflightTempDirCleanup(t *testing.T) {
 		}
 		if _, err := os.Stat(dir); err != nil {
 			t.Fatalf("the caller's --dir was removed: %v", err)
+		}
+		if _, err := os.Stat(stale); !os.IsNotExist(err) {
+			t.Fatalf("a refused install kept the earlier %s: %v", acceptance.CandidateManifest, err)
 		}
 		if left, _ := os.ReadDir(d.tempRoot); len(left) != 0 {
 			t.Fatalf("a temporary directory was made despite --dir: %v", left)

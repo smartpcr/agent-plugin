@@ -486,13 +486,16 @@ func TestManagerUnloadReleasesItsRuns(t *testing.T) {
 		for _, a := range admitted {
 			settled(t, a)
 		}
+		// That the unload waited for the pending start is shown above (it had
+		// not finished before free). The start releases the manager inside
+		// Start, so its caller's send can trail the unload: wait for it.
 		select {
 		case err := <-pending:
 			if err == nil || !strings.Contains(err.Error(), "setup failed") {
 				t.Fatalf("pending start: %v", err)
 			}
-		default:
-			t.Fatal("the manager unloaded before the pending start returned")
+		case <-time.After(10 * time.Second):
+			t.Fatal("the pending start never returned")
 		}
 		if _, err := rt.Start(c, e.spec("after")); !errors.Is(err, subagent.ErrInactive) {
 			t.Fatalf("a start after the manager unloaded: %v", err)

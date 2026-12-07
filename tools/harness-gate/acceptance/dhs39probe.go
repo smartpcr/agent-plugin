@@ -72,6 +72,10 @@ type S39Probe struct {
 	// certificates of caFile, and reports whether the chain ended at one of those.
 	Fetch func(ctx context.Context, proxy, caFile, target string) (status int, intercepted bool, err error)
 	Base  ServiceProbe
+	// BaseIdentify, when set, is Base's check of service s that also returns
+	// what it found (for Chromium, the browser's path and version), so a record
+	// can name it; DH-S-48's CheckIdentify keeps it.
+	BaseIdentify func(ctx context.Context, s Service) (string, error)
 }
 
 // HostS39Probe is S39Probe on this host over base; the ACP probe agent is this

@@ -1263,7 +1263,7 @@
         {
           "name": "json",
           "kind": "bool",
-          "help": "Print the result as one JSON value"
+          "help": "Print the result as one JSON value; each live host's zoneData is its zone data line"
         },
         {
           "name": "help",
