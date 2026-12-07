@@ -6,9 +6,18 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 )
+
+// SetShutdownFlushTimeout replaces the bound of s's later Close calls
+// (WithShutdownFlushTimeout). It waits for a Close in progress to end.
+func SetShutdownFlushTimeout(s *Store, d time.Duration) {
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	s.shutdown = d
+}
 
 // SetAfterAppend installs the crash-injection hook: fn runs after each committed
 // append, before Append returns, so a re-exec'd child can exit between an append
