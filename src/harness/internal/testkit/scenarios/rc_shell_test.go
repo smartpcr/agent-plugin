@@ -23,8 +23,10 @@ import (
 
 // The helpers of the release-candidate shell and page-policy scenarios
 // authored in DH-S-48 (impl.md 48.1..48.5; implementation-plan Stage 10.2):
-// DH-E-UTIL-3, DH-E-JOBS-6, DH-E-WEBAPP-1/-2/-4, DH-E-GOUISTACK-3/-4,
-// DH-E-UICORE-4 and DH-E-UIKIT-3. Each runs the candidate (DSH_BIN) itself; the
+// DH-E-UTIL-3, DH-E-WEBAPP-1/-2/-4, DH-E-GOUISTACK-3/-4, DH-E-UICORE-4 and
+// DH-E-UIKIT-3, and the untagged TestZonedScheduleWithoutZoneDatabase.
+// DH-E-JOBS-6 is Stage 10.3's row; its test is TestZonedScheduleOnCleanWindows
+// (jobs_view_llm_scenario_test.go). Each runs the candidate (DSH_BIN) itself; the
 // real browser is the operator's driver DSH_SCENARIO_<ID>_UI, run once per
 // step with {step}, as DH-E-UICONV-2's is.
 

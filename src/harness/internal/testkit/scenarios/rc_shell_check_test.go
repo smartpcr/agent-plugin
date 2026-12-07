@@ -108,7 +108,9 @@ func TestRCSeqsCatchOmissions(t *testing.T) {
 	}
 }
 
-// TestRCZoneScenariosRunOnTheCleanVM checks that DH-E-UTIL-3 and DH-E-JOBS-6
+// TestRCZoneScenariosRunOnTheCleanVM checks that the zone tests of
+// rc_zone_scenario_test.go (DH-E-UTIL-3, and the untagged second JOBS-6 test;
+// DH-E-JOBS-6's own test reaches the VM through DSH_SCENARIO_JOBS6_RUN)
 // run on the clean VM: from the controller only ssh and scp to its alias, the
 // candidate and this binary shipped and hash-checked there, run.cmd running the
 // one test against the VM's candidate, and the directory removed whatever
@@ -432,8 +434,10 @@ func rcCleanupProbe(t *testing.T, c string) {
 	})
 }
 
-// TestRCZoneReference checks the reference the DH-E-UTIL-3 and DH-E-JOBS-6
-// scenarios compare the candidate with, on known 2026 clock changes.
+// TestRCZoneReference checks the reference the zone tests of
+// rc_zone_scenario_test.go (DH-E-UTIL-3 and the untagged second JOBS-6 test)
+// compare the candidate with, on known 2026 clock changes. DH-E-JOBS-6's own
+// test computes its expectation with jobs6Next.
 func TestRCZoneReference(t *testing.T) {
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {
