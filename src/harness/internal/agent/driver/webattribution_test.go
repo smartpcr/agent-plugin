@@ -22,6 +22,36 @@ import (
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 )
 
+// mapSource is a writable secret source over a map.
+type mapSource struct {
+	mu sync.Mutex
+	m  map[secret.Ref]string
+}
+
+func (*mapSource) Origin() string { return "file" }
+func (s *mapSource) Lookup(_ context.Context, r secret.Ref) (secret.Value, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.m[r]
+	return secret.NewValue(v), ok, nil
+}
+func (s *mapSource) Set(_ context.Context, r secret.Ref, v secret.Value, _ string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[r] = v.Reveal()
+	return "1", nil
+}
+func (s *mapSource) Unset(_ context.Context, r secret.Ref) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, r)
+	return nil
+}
+func (*mapSource) Stat(context.Context, secret.Ref) (secret.Stat, error) {
+	return secret.Stat{Revision: secret.RevisionAbsent}, nil
+}
+func (*mapSource) Stored(context.Context) ([]secret.Ref, error) { return nil, nil }
+
 // DH-D-CONNECT-8 through the driver: a web_search the model calls runs under
 // the credential the step's request header logged. With the route's
 // registration replaced by another key at another origin, and then removed,

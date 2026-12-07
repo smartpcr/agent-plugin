@@ -65,9 +65,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err := reg.SetFactory(ctx, f); err != nil {
 		return err
 	}
-	if _, err := watchSignOut(ctx, reg); err != nil {
-		return err
-	}
 	whenReady(ctx, reg, sessions, cfg.Agents)
 	return nil
 }, cordis.WithInject(agent.Agents.Name(), session.Key.Name(), scope.TableKey.Name(), llm.RuntimeKey.Name(), tools.Key.Name(), prompt.Key.Name()))

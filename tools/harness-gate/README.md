@@ -291,7 +291,11 @@ Copilot CLI 1.0.115 has no non-interactive status command; `none` runs no check.
   and are never probed. It then installs the candidate of the 46.4 release: A
   and C are this platform's archive and `dsh_checksums.txt` from
   `gh release download "$DSH_RELEASE_TAG"`; dsh is extracted only when A's
-  SHA-256 matches C, and the installed `dsh --version` must print V. On
+  SHA-256 matches C, and the installed `dsh --version` must print V; only then
+  is `dsh-rc.manifest` written beside dsh (`archive=`, `archive-sha256=`,
+  `version=`, `exe-sha256=` of the installed dsh; an earlier one is removed
+  first), the record a DH-S-48 `release-candidate` preflight checks `DSH_BIN`
+  against. On
   `--lane win` (run on the Windows host) it then installs that verified
   `dsh.exe` on the clean Windows VM over the `DSH_CLEAN_VM_WIN` SSH alias, so
   the VM needs neither Go nor `harness-gate`: `ssh <alias> cmd /c mkdir

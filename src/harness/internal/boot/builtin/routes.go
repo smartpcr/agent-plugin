@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -170,30 +169,19 @@ type DeepSeekConfig struct {
 	// official origin only, so a custom endpoint is never asked for one unless
 	// configured to (llm.md sec. 4).
 	Listing string `json:"listing,omitempty"`
-	// Credential is the route's credential kind: "api-key" (empty) or
-	// "account", the signed-in grant. An account route never falls back to
-	// the key, and is refused while vendor sign-in is disabled (M4-DIS-1).
+	// Credential is the route's credential kind: "api-key" or empty. The
+	// "account" kind was withdrawn by DH-ADR-41; a layer naming it, or any
+	// other kind, does not mount.
 	Credential string `json:"credential,omitempty"`
 }
 
-// deepSeekGrant is the signed-in account grant's secret reference.
-var deepSeekGrant = secret.MustParse("secret://deepseek/account")
-
-// deepSeekAccount is the route's account Authorizer: the configured kind, the
-// key and the grant, released only to the route's own origin.
-func deepSeekAccount(cfg DeepSeekConfig, key secret.Ref, secrets *secret.Store) (*account.Authorizer, error) {
-	kind := account.Kind(cmp.Or(cfg.Credential, string(account.KindAPIKey)))
-	if kind != account.KindAPIKey && kind != account.KindAccount {
-		return nil, fmt.Errorf("credential %q is neither api-key nor account", cfg.Credential)
+// deepSeekCredential refuses a configured credential kind other than api-key
+// before the route reaches the vendor.
+func deepSeekCredential(cfg DeepSeekConfig) error {
+	if err := account.CheckKind(account.Kind(cmp.Or(cfg.Credential, string(account.KindAPIKey)))); err != nil {
+		return fmt.Errorf("credential: %w", err)
 	}
-	if key.IsZero() {
-		key = deepseek.KeyRef
-	}
-	u, err := url.Parse(cmp.Or(cfg.BaseURL, deepseek.BaseURL))
-	if err != nil {
-		return nil, fmt.Errorf("baseURL: %w", err)
-	}
-	return account.NewAuthorizer(account.Config{Default: kind, APIKey: key, Grant: deepSeekGrant, InferenceOrigin: u.Scheme + "://" + u.Host}, secrets, nil), nil
+	return nil
 }
 
 // listingNamespace is the machine-state namespace of the last good DeepSeek
@@ -239,8 +227,7 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 			return fmt.Errorf("%s: key: %w", DeepSeekName, err)
 		}
 	}
-	acct, err := deepSeekAccount(cfg, key, secrets)
-	if err != nil {
+	if err := deepSeekCredential(cfg); err != nil {
 		return fmt.Errorf("%s: %w", DeepSeekName, err)
 	}
 	permit, err := gate.PermitFor(ctx.Lifetime(), sharing.ModelRequest)
@@ -252,7 +239,7 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 		permit.Release()
 		return fmt.Errorf("%s: %w", DeepSeekName, err)
 	}
-	base := deepseek.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr, MaxConcurrent: cfg.MaxConcurrent, Account: acct}
+	base := deepseek.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr, MaxConcurrent: cfg.MaxConcurrent}
 	base.Images = mountedImages(ctx)
 	lister, reg, err := deepSeekLister(ctx, cfg, &base)
 	if err != nil {

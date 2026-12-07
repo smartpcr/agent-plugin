@@ -183,10 +183,14 @@ func newTree() *tree {
 		},
 		{
 			spec: cmdline.Spec{Name: "dsh status", Summary: "Print the hosts running on this home",
-				Description: "Reads the runtime records and asks each host for its status. A host that\n" +
+				Description: "Reads the runtime records and asks each host for its status. Under each live\n" +
+					"host's line, \"zone data: <source>\" names where it loads time-zone data:\n" +
+					"ZONEINFO=<value>, system:<dir>, goroot:<zip> or embedded; --json carries it\n" +
+					"as zoneData. A host that does not answer has no zone data line. A host that\n" +
 					"exited uncleanly is named on standard error with its crash report and --safe.\n" +
 					"No host running exits 4.",
-				Options:  []cmdline.Option{jsonOption()},
+				Options: []cmdline.Option{{Name: "json", Kind: cmdline.Bool,
+					Help: "Print the result as one JSON value; each live host's zoneData is its zone data line"}},
 				Examples: []cmdline.Example{{Command: "dsh status"}, {Command: "dsh --home ./h status --json"}}},
 			run: runStatus,
 		},

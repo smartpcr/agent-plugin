@@ -326,6 +326,9 @@ const RequireEnv = "DSH_REQUIRE_SCENARIOS"
 type Plan struct {
 	Scenarios []Scenario
 	SignIns   []SignIn
+	// Admitted names each requirement of the executing stage PreflightAt
+	// admitted below built-through.
+	Admitted []string
 }
 
 // RunPattern is the go test -run expression that selects exactly the plan's tests.
@@ -399,6 +402,7 @@ func PreflightFor(ctx context.Context, stage string, env map[string]string, x *I
 				errs = append(errs, err)
 				continue
 			}
+			plan.Admitted = append(plan.Admitted, admitted...)
 			plan.Scenarios = append(plan.Scenarios, scenarios[i])
 		}
 	}
@@ -419,6 +423,7 @@ func PreflightFor(ctx context.Context, stage string, env map[string]string, x *I
 // running itself (PreflightFor).
 func requiresBuilt(x *Index, id, running string) error {
 	built, _ := StageNumber(x.BuiltThrough)
+	var admitted []string
 	for _, s := range x.Stages {
 		for _, e := range s.Scenarios {
 			if e.ID != id {
@@ -434,11 +439,11 @@ func requiresBuilt(x *Index, id, running string) error {
 				}
 			}
 			if len(missing) > 0 {
-				return fmt.Errorf("required scenario %s requires %s, not built (built through %s)", id, strings.Join(missing, ", "), x.BuiltThrough)
+				return nil, fmt.Errorf("required scenario %s requires %s, not built (built through %s)", id, strings.Join(missing, ", "), x.BuiltThrough)
 			}
 		}
 	}
-	return nil
+	return admitted, nil
 }
 
 // Environ turns "KEY=value" pairs into the map Preflight reads.

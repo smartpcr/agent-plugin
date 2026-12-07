@@ -118,13 +118,16 @@ func S39ScenarioOf(id string) (S39Scenario, bool) {
 // s39Extra are the TEC-3 services of the DH-S-39 rows, read by
 // AcceptanceRow.Services. No DH-S-32 row shares an ID with a DH-S-39 row
 // (TestS39RowsMatchIndexAndScenarios).
-var s39Extra = func() map[string][]Service {
+var s39Extra = extras(S39Scenarios)
+
+// extras maps each scenario of a stage to its Extra services.
+func extras(scenarios []S39Scenario) map[string][]Service {
 	out := map[string][]Service{}
-	for _, s := range S39Scenarios {
+	for _, s := range scenarios {
 		out[s.ID] = s.Extra
 	}
 	return out
-}()
+}
 
 // Rows are the rows of s that run: its Linux half on lane wsl, its Windows half on
 // lane win. A macOS-only scenario has none.
@@ -142,9 +145,12 @@ func (s S39Scenario) Rows() []AcceptanceRow {
 }
 
 // S39Rows are the rows of DH-S-39 that run, in step order.
-func S39Rows() []AcceptanceRow {
+func S39Rows() []AcceptanceRow { return stageRows(S39Scenarios) }
+
+// stageRows are the rows of scenarios that run, in their order.
+func stageRows(scenarios []S39Scenario) []AcceptanceRow {
 	var out []AcceptanceRow
-	for _, s := range S39Scenarios {
+	for _, s := range scenarios {
 		out = append(out, s.Rows()...)
 	}
 	return out
@@ -155,11 +161,19 @@ func S39Rows() []AcceptanceRow {
 // NotRunMacOS, never run) or has no half on lane: an explicit request is run
 // whole or refused, never cut down. An empty ids selects every row of lane.
 func SelectS39(lane string, ids []string) ([]AcceptanceRow, error) {
+	return selectStageRows(S39Stage, S39Scenarios, lane, ids)
+}
+
+// selectStageRows is SelectS39 over the scenarios of stage.
+func selectStageRows(stage string, scenarios []S39Scenario, lane string, ids []string) ([]AcceptanceRow, error) {
 	var bad []string
 	for _, id := range ids {
-		switch s, ok := S39ScenarioOf(id); {
-		case !ok:
-			bad = append(bad, id+" is not a DH-S-39 scenario")
+		i := slices.IndexFunc(scenarios, func(s S39Scenario) bool { return s.ID == id })
+		if i < 0 {
+			bad = append(bad, id+" is not a "+stage+" scenario")
+			continue
+		}
+		switch s := scenarios[i]; {
 		case s.MacOSOnly():
 			bad = append(bad, id+" is macOS-only: "+NotRunMacOS)
 		case !slices.ContainsFunc(s.Rows(), func(r AcceptanceRow) bool { return r.Lane == lane }):
@@ -170,7 +184,7 @@ func SelectS39(lane string, ids []string) ([]AcceptanceRow, error) {
 		return nil, fmt.Errorf("cannot select: %s", strings.Join(bad, "; "))
 	}
 	var out []AcceptanceRow
-	for _, r := range S39Rows() {
+	for _, r := range stageRows(scenarios) {
 		if r.Lane == lane && (len(ids) == 0 || slices.Contains(ids, r.ID)) {
 			out = append(out, r)
 		}

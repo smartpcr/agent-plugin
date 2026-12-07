@@ -1,0 +1,6 @@
+{"dsh_export":1,"session":{"id":"ses_839afa60161acbd1014e6c374e449f2d","created_at":"2026-01-01T00:00:00.001Z"},"inherited":0}
+{"seq":0,"time":1767225600002,"type":"turn/start","pv":1,"data":"{\"turn\":1}"}
+{"seq":1,"time":1767225600002,"type":"step/start","pv":1,"data":"{\"step\":1,\"turn\":1}"}
+{"seq":2,"time":1767225600002,"type":"request/header","pv":3,"data":"{\"credential\":{\"kind\":\"account\",\"origin\":\"https://api.deepseek.com\",\"ref\":\"secret://deepseek/account\"},\"route\":\"deepseek-official\"}"}
+{"seq":3,"time":1767225600002,"type":"user/message","pv":1,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"what is this?\"}},{\"image\":{\"media_type\":\"image/png\",\"ref\":\"image:0000000000000000000000000000000000000000000000000000000000000001\"},\"kind\":\"image\"}],\"id\":\"u1\",\"role\":\"user\"}}"}
+{"dsh_export_end":{"events":4,"sha256":"af141428aba6f5fbea8800a8869f6af1e56532a972d68058bade8b8c624d7a20"}}

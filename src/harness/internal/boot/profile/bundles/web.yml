@@ -176,12 +176,6 @@
       name: human.secrets
       config:
         backend: file
-    # Sign-in attempts over that store (DH-D-HUMAN-8, DH-ADR-HUMAN-10): each
-    # prompt is an authorization item of human.interactions addressed to the
-    # peer that began the attempt. No flow registers at M4 (M4-DIS-1), so it
-    # signs nobody in.
-    - id: human.authorization
-      name: human.authorization
     # The settings page (C155, DH-D-UISET-1/2): the General section with the
     # appearance controls (closing H-22) and the live settings as cards that
     # write through the settings routes above and follow their live interest.

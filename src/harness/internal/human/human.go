@@ -26,10 +26,6 @@ type Kind string
 const (
 	KindApproval Kind = "approval"
 	KindQuestion Kind = "question"
-	// KindAuthorization is a sign-in prompt of human.authorization
-	// (DH-ADR-HUMAN-10): addressed to the peer that began the attempt, not to
-	// an agent, and answered with text or a decline.
-	KindAuthorization Kind = "authorization"
 )
 
 // Channel is a carrier's answering channel: ui, sdk, acp, cli.
@@ -81,9 +77,9 @@ type Answer struct {
 }
 
 // Audience is who an interaction is for: an agent (approvals and questions,
-// answered on the channel bound to its root), or for an authorization item a
-// peer on a channel, which alone may answer it. A reload of that peer finds
-// the item again in PendingAll.
+// answered on the channel bound to its root). Ask refuses an item addressed to
+// a peer: the peer-addressed sign-in prompts were withdrawn with vendor sign-in
+// (DH-ADR-41), so Channel and Peer name no audience an item can have.
 type Audience struct {
 	Agent   agent.Ref
 	Channel Channel

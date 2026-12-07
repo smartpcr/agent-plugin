@@ -1051,6 +1051,23 @@ This stage supersedes the vendor-account parts of stage 6.5 (35.1, 35.2, 35.3) a
 - [ ] Scenario: Every row was observed on its platform -- Given the committed exit table, When the closure check runs, Then each of the 179 rows has a page anchor and either a run id from its own platform or `not run (macos-return-stage)` for a `macos` row (and for the macOS half of a `macos+windows` row), and each row with a product surface names an asserting test that exists in the repository [proof: golden; deps: committed `evidence/DH-S-47.md`]
 - [ ] Scenario: Pages live -- Given the redeployed site, When the known-limits index is fetched, Then it returns 200 and lists every area group and the D-7 group [proof: service:website-host; deps: GitHub Pages, preflight HEAD request]
 
+## Stage 9.6: Zone Data Source in Host Status
+
+### Implementation Steps
+Stage 10.2 found this gap on 2026-12-06. `DH-E-UTIL-3` (48.1) and `DH-E-JOBS-6` (48.8) pass only when a diagnostic names the embedded zone data as the source ([DH-LIB-TEMPORAL-R9](../../harness/libs/js-temporal-polyfill.md), [DH-E-UTIL-3](../../harness/areas/util-test-support.md#dh-e-util-3), [DH-E-JOBS-6](../../harness/areas/jobs-schedule-goal-plan.md#dh-e-jobs-6)). `caltime.ZoneDataSource` (23.17) works out that source, but nothing in the product calls it, so no released `dsh` reports it. This stage makes the host report it in `dsh status`, the host status both scenarios read. It then cuts a new candidate, so stages 10.2 and 10.3 run those rows against a build that has the report. The steps finish 23.17 and 30.1; impl.md has no step of its own for this.
+- [x] 23.17 DH-D-UTIL-11 (C96, DH-LIB-TEMPORAL-R9): give `caltime.ZoneDataSource` seams for the environment lookup, the file probe and the Go root. A local test can then reach each of its four answers (`ZONEINFO=<value>`, `system:<dir>`, `goroot:<zip>`, `embedded`) on any lane. The search order and the released behaviour do not change.
+- [x] 30.1 DH-D-JOBS-4 (C126): add `ZoneData string` (JSON `zoneData`) to `host/launch.Status`, set once at host start from `caltime.ZoneDataSource()`. `dsh status` shows it for each live host: the text output adds the line `zone data: <source>` under the host's line, and `--json` carries `zoneData`. An unreachable host's entry has no zone line. Update the `dsh status` help and the CLI surface golden (TC-26) in the same commit.
+- [ ] Cut a new release candidate through the 46.4 pipeline from the commit that lands this stage. Record its tag, archive checksums and `dsh --version` in `evidence/DH-S-48.md`, so the 10.1 install and the 48.1 and 48.8 rows use it. Earlier candidates do not report the zone source, so they cannot pass those rows.
+
+### Dependencies
+- phase-signed-release-and-known-limits/stage-signed-release-pipeline-and-operator-lifecycle
+
+### Test Scenarios
+- [x] Scenario: Each zone-data answer is reachable -- Given injected seams for `ZONEINFO`, the system directories and the Go root, When `ZoneDataSource` runs with (a) `ZONEINFO=custom.zip`, (b) only `/usr/share/zoneinfo/UTC` present on a non-Windows lane, (c) only `<goroot>/lib/time/zoneinfo.zip` present, (d) none of them, Then it returns `ZONEINFO=custom.zip`, `system:/usr/share/zoneinfo/`, `goroot:<goroot>/lib/time/zoneinfo.zip` and `embedded` respectively [proof: in-process; deps: none -- seams injected]
+- [x] Scenario: `dsh status` names the zone data source -- Given a real `dsh web` started on a temp home with `ZONEINFO` set to a copy of Go's `zoneinfo.zip` in `t.TempDir()`, When `dsh status` and `dsh status --json` run from a second process, Then the text output has the line `zone data: ZONEINFO=<that path>` and the JSON host entry has `zoneData` equal to `ZONEINFO=<that path>` [proof: service:dsh-process; deps: two real `dsh` processes on one temp home, `testkit/dshbin` binary]
+- [x] Scenario: Status surface golden -- Given the built `dsh`, When `dsh help --all --json` is compared with `testdata/cli/surface.golden`, Then they are equal and the `status` entry documents the `zone data` line and the `zoneData` field [proof: golden; deps: committed surface golden, `testkit/dshbin` binary]
+- [ ] Scenario: The new candidate reports embedded zone data -- Given the candidate cut by this stage installed on the clean Windows VM (no Go, `ZONEINFO` unset), When its host starts on an empty home and `dsh status` runs, Then the output has the line `zone data: embedded` [proof: service:clean-vm; deps: `DSH_CLEAN_VM_WIN` OpenSSH alias, the 10.1 `rc-preflight` install of the new tag]
+
 # Phase 10: UI and Release Candidate Acceptance
 
 ## Dependencies

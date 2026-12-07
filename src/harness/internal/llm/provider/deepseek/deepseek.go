@@ -24,7 +24,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/human/account"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
@@ -83,44 +82,21 @@ type Config struct {
 	// MaxImages bounds a request's image count; zero is
 	// anthropic.DefaultMaxImages.
 	MaxImages int
-	// Account, when set, picks each request's credential kind (DH-D-HUMAN-9):
-	// an api-key route sends Key as before; an account route sends only the
-	// signed-in grant, released by Account to its inference origin, and never
-	// falls back to the key. While sign-in is disabled (M4-DIS-1) an account
-	// route is refused before I/O. Nil is an api-key route.
-	Account *account.Authorizer
 }
 
-// kind is the credential kind of a request on the route.
-func (c Config) kind() (account.Kind, error) {
-	if c.Account == nil {
-		return account.KindAPIKey, nil
-	}
-	return c.Account.Kind(string(RouteID), account.KindAPIKey, account.KindAccount)
-}
+// CredentialKind is the kind of the one credential the route sends, its API
+// key. The vendor-account kind was withdrawn by DH-ADR-41.
+const CredentialKind = "api-key"
 
-// credential names the credential the route is configured to send, even while
-// its kind is refused: a consumer bound to the route (web.vendor.api) must
-// fail with it rather than fall back to another credential.
+// credential names the API key the route sends, its reference and the route's
+// origin, for the request header record and a consumer bound to the route
+// (web.vendor.api).
 func (c Config) credential(context.Context) (vocab.Credential, bool) {
-	k := account.KindAPIKey
-	if c.Account != nil {
-		k = c.Account.Configured(string(RouteID))
-	}
-	return c.credentialOf(k)
-}
-
-// credentialOf names a credential of kind k on the route.
-func (c Config) credentialOf(k account.Kind) (vocab.Credential, bool) {
-	ref := c.Key
-	if k == account.KindAccount {
-		ref = c.Account.Ref(k)
-	}
 	u, err := url.Parse(c.BaseURL)
 	if err != nil {
 		return vocab.Credential{}, false
 	}
-	return vocab.Credential{Kind: string(k), Ref: ref.String(), Origin: u.Scheme + "://" + u.Host}, true
+	return vocab.Credential{Kind: CredentialKind, Ref: c.Key.String(), Origin: u.Scheme + "://" + u.Host}, true
 }
 
 // Route is the deepseek-official route over cfg.
@@ -172,10 +148,6 @@ func (a *adapter) Prepare(ctx context.Context, route vocab.RouteID, model string
 	if cfg.Controls.Effort != "" {
 		return nil, transport.Fail(vocab.CodeUnsupportedReasoningEffort, "deepseek: %s takes no effort", model)
 	}
-	kind, err := a.cfg.kind()
-	if err != nil {
-		return nil, transport.Fail(vocab.CodeInvalidCredential, "deepseek: %v", err)
-	}
 	images := false
 	// The runtime's model snapshot may predate a credential rotation; the
 	// listing bound to the credential now in use has the last word.
@@ -189,7 +161,7 @@ func (a *adapter) Prepare(ctx context.Context, route vocab.RouteID, model string
 		}
 		images = slices.Contains(e.InputModalities, "image")
 	}
-	return &call{cfg: a.cfg, model: model, call: cfg, images: images, kind: kind}, nil
+	return &call{cfg: a.cfg, model: model, call: cfg, images: images}, nil
 }
 
 // listed is model's entry in the listing of the key now in use, touching the
@@ -243,12 +215,11 @@ type call struct {
 	model  string
 	call   vocab.CallConfig
 	images bool
-	kind   account.Kind
 }
 
-// Credential is the llm.CallCredential: the kind fixed at Prepare, its
-// reference and the route's origin.
-func (c *call) Credential() (vocab.Credential, bool) { return c.cfg.credentialOf(c.kind) }
+// Credential is the llm.CallCredential: the route's API key reference and
+// origin.
+func (c *call) Credential() (vocab.Credential, bool) { return c.cfg.credential(context.Background()) }
 
 // Attempt encodes req, resolves the key, posts and decodes the stream. Every
 // failure text passes through the store's mask, so the key never reaches a
@@ -266,14 +237,7 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 				c.cfg.Diagnose(d)
 			}
 		}
-		ctx, stop, err := c.revocable(ctx)
-		if err == nil {
-			defer stop()
-		}
-		var h http.Header
-		if err == nil {
-			h, err = c.headers(ctx)
-		}
+		h, err := c.headers(ctx)
 		if err != nil {
 			code := vocab.CodeInvalidCredential
 			if herr.Has(err, secret.ReasonNotConfigured) {
@@ -286,7 +250,7 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			URL: Endpoint(c.cfg.BaseURL), Header: h, Body: enc.Body, Classify: Classify(mask),
 		})
 		if err != nil {
-			yield(nil, masked(revoked(ctx, err), mask))
+			yield(nil, masked(err, mask))
 			return
 		}
 		defer resp.Body.Close()
@@ -300,7 +264,7 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 				if errors.As(err, &f) && f.RequestID == "" {
 					f.RequestID = resp.RequestID
 				}
-				err = masked(revoked(ctx, err), mask)
+				err = masked(err, mask)
 			}
 			if f, ok := ch.(vocab.Finish); ok && f.Failure != nil {
 				if f.Failure.RequestID == "" {
@@ -331,7 +295,7 @@ func inBand(h http.Header) bool {
 func (c *call) inBandFailure(ctx context.Context, resp *transport.Response, mask func(string) string) error {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, transport.MaxErrorBody))
 	if err != nil {
-		return masked(revoked(ctx, err), mask)
+		return masked(err, mask)
 	}
 	f := Classify(mask)(resp.Status, resp.Header, body)
 	f.Status = resp.Status
@@ -342,64 +306,14 @@ func (c *call) inBandFailure(ctx context.Context, resp *transport.Response, mask
 	return f
 }
 
-// revocable binds an account attempt to a lease on the account credential:
-// when sign-out or a rotation revokes it, the returned context ends with the
-// lease's revoked cause and the request with it (DH-D-LLM-5). An api-key
-// attempt is not bound. stop releases the lease.
-func (c *call) revocable(ctx context.Context) (context.Context, func(), error) {
-	if c.kind != account.KindAccount {
-		return ctx, func() {}, nil
-	}
-	lease, err := c.cfg.Secrets.Acquire(ctx, c.cfg.Account.Ref(account.KindAccount))
-	if err != nil {
-		return ctx, nil, err
-	}
-	rctx, cancel := context.WithCancelCause(ctx)
-	done, exited := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(exited)
-		select {
-		case <-lease.Revoked():
-			cancel(lease.Err())
-		case <-done:
-		}
-	}()
-	return rctx, func() {
-		close(done)
-		<-exited
-		lease.Release()
-		cancel(nil)
-	}, nil
-}
-
-// revoked is err, or the aborted failure naming the revocation when the
-// attempt's credential was revoked under it.
-func revoked(ctx context.Context, err error) error {
-	if cause := context.Cause(ctx); herr.Has(cause, secret.ReasonRevoked) {
-		return transport.Fail(vocab.CodeAborted, "deepseek: the request ended: %s", cause.Error())
-	}
-	return err
-}
-
-// headers are the attempt's request headers: an api-key route's Headers, or an
-// account route's grant as released by the Authorizer, accepting no other kind.
+// headers are the attempt's request headers: Headers of the API key resolved
+// now.
 func (c *call) headers(ctx context.Context) (http.Header, error) {
-	if c.kind != account.KindAccount {
-		key, _, err := c.cfg.Secrets.Resolve(ctx, c.cfg.Key)
-		if err != nil {
-			return nil, err
-		}
-		return Headers(key), nil
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, Endpoint(c.cfg.BaseURL), nil)
+	key, _, err := c.cfg.Secrets.Resolve(ctx, c.cfg.Key)
 	if err != nil {
 		return nil, err
 	}
-	req.Header = baseHeaders()
-	if _, err := c.cfg.Account.Release(ctx, req, string(RouteID), account.KindAccount); err != nil {
-		return nil, err
-	}
-	return req.Header, nil
+	return Headers(key), nil
 }
 
 // Headers are the request headers for key: x-api-key, the dialect version and

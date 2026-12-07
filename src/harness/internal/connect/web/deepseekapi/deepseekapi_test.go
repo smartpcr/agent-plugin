@@ -115,7 +115,7 @@ func setupWith(t *testing.T, cfg deepseekapi.Config, routes account.RouteKind, q
 	if _, err := st.Set(bg, apiKey, secret.NewValue(keyValue), secret.AnyRevision); err != nil {
 		t.Fatal(err)
 	}
-	auth := account.NewAuthorizer(account.Config{APIKey: apiKey, Grant: grant, InferenceOrigin: v.srv.URL}, st, routes)
+	auth := account.NewAuthorizer(account.Config{APIKey: apiKey, InferenceOrigin: v.srv.URL}, st, routes)
 	clk := &clock{now: time.Unix(1_800_000_000, 0)}
 	o := deepseekapi.Options{
 		Auth: auth, InferenceOrigin: v.srv.URL, Now: clk.Now, Sleep: clk.Sleep, Mask: st.MaskString,
@@ -354,32 +354,28 @@ func TestLateRejectionKeepsNewerRejection(t *testing.T) {
 	}
 }
 
-// Billing picks one kind and never falls back: account billing is refused while
-// sign-in is disabled, and a route on the account is not given the API key.
+// Billing never falls back: a route on the withdrawn account kind (DH-ADR-41)
+// is refused by name and not given the API key.
 func TestBillingChoosesOneKind(t *testing.T) {
-	onAccount := func(string) (account.Kind, bool) { return account.KindAccount, true }
-	fx := setup(t, deepseekapi.Config{SearchBilling: deepseekapi.BillingAccount}, onAccount, "")
-	if a := fx.search.Check(bg, "r"); a.Usable || a.Reason != account.ReasonSignInDisabled {
-		t.Errorf("account billing = %+v", a)
+	onAccount := func(string) (account.Kind, bool) { return account.WithdrawnAccount, true }
+	fx := setup(t, deepseekapi.Config{FetchBilling: deepseekapi.BillingAPIKey}, onAccount, "")
+	if a := fx.search.Check(bg, "r"); a.Usable || a.Reason != account.ReasonKindWithdrawn {
+		t.Errorf("account route = %+v", a)
 	}
-	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q"}); !herr.Has(err, account.ReasonSignInDisabled) {
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q"}); !herr.Has(err, account.ReasonKindWithdrawn) {
 		t.Errorf("search = %v", err)
 	}
-	fx1 := setup(t, deepseekapi.Config{SearchBilling: deepseekapi.BillingAccount}, nil, "")
-	if a := fx1.search.Check(bg, "r"); a.Usable || a.Reason != account.ReasonNotAccepted {
-		t.Errorf("api-key route with account billing = %+v", a)
-	}
-	fx2 := setup(t, deepseekapi.Config{FetchBilling: deepseekapi.BillingAPIKey}, onAccount, "")
-	if a := fx2.fetch.Check(bg, "r"); a.Usable || a.Reason != account.ReasonNotAccepted {
+	if a := fx.fetch.Check(bg, "r"); a.Usable || a.Reason != account.ReasonKindWithdrawn {
 		t.Errorf("account route with api-key billing = %+v", a)
 	}
-	if fx.v.hits()+fx1.v.hits()+fx2.v.hits() != 0 {
+	if fx.v.hits() != 0 {
 		t.Error("a refused kind still sent a request")
 	}
 }
 
-// A billing value outside auto, api-key and account fails construction rather
-// than charging the default credential.
+// A billing value outside auto and api-key fails construction rather than
+// charging the default credential; the withdrawn account billing is refused by
+// name (DH-ADR-41).
 func TestInvalidBillingRefused(t *testing.T) {
 	o := deepseekapi.Options{
 		Auth: account.NewAuthorizer(account.Config{APIKey: apiKey}, secret.NewStore(), nil),
@@ -395,7 +391,15 @@ func TestInvalidBillingRefused(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for _, b := range []deepseekapi.Billing{"", deepseekapi.BillingAuto, deepseekapi.BillingAPIKey, deepseekapi.BillingAccount} {
+	for name, cfg := range map[string]deepseekapi.Config{
+		"searchBilling": {SearchBilling: "account"},
+		"fetchBilling":  {FetchBilling: "account"},
+	} {
+		if _, _, err := deepseekapi.New(cfg, o); !herr.Has(err, account.ReasonKindWithdrawn) || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), `"account"`) {
+			t.Errorf("%s account: %v", name, err)
+		}
+	}
+	for _, b := range []deepseekapi.Billing{"", deepseekapi.BillingAuto, deepseekapi.BillingAPIKey} {
 		if _, _, err := deepseekapi.New(deepseekapi.Config{SearchBilling: b, FetchBilling: b}, o); err != nil {
 			t.Errorf("%q: %v", b, err)
 		}
@@ -535,7 +539,7 @@ func TestRequestsTakeTheirRoutesCredential(t *testing.T) {
 			case "r/key":
 				return deepseekapi.RouteCredential{Kind: account.KindAPIKey, Ref: routeKey, Origin: v.srv.URL}, true
 			case "r/account":
-				return deepseekapi.RouteCredential{Kind: account.KindAccount, Ref: grant, Origin: v.srv.URL}, true
+				return deepseekapi.RouteCredential{Kind: account.WithdrawnAccount, Ref: grant, Origin: v.srv.URL}, true
 			}
 			return deepseekapi.RouteCredential{}, false
 		}
@@ -549,11 +553,11 @@ func TestRequestsTakeTheirRoutesCredential(t *testing.T) {
 	if fx.v.hits() != 2 || fx.v.auths[0] != "Bearer sk-route-5678" || fx.v.auths[1] != "Bearer sk-route-5678" {
 		t.Fatalf("hits %d, authorizations %q", fx.v.hits(), fx.v.auths)
 	}
-	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q", Route: "r/account"}); !herr.Has(err, account.ReasonSignInDisabled) {
+	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q", Route: "r/account"}); !herr.Has(err, account.ReasonKindWithdrawn) {
 		t.Fatalf("account route: %v", err)
 	}
 	if a := fx.search.Check(bg, "r/account"); a.Usable {
-		t.Fatal("an account route was usable with sign-in disabled")
+		t.Fatal("a route on the withdrawn account kind was usable")
 	}
 	if _, err := fx.search.Search(bg, web.SearchRequest{Query: "q", Route: "r/none"}); err == nil || !strings.Contains(err.Error(), "elsewhere.test") {
 		t.Fatalf("a route naming no credential did not use the configured origin: %v", err)
@@ -629,7 +633,7 @@ func TestLoggedCredentialOutlivesItsRegistration(t *testing.T) {
 		t.Fatal("a gone logged credential was usable")
 	}
 	acct := web.WithCredential(bg, web.Credential{Kind: "account", Ref: grant.String(), Origin: fx.v.srv.URL})
-	if err := search(acct); !herr.Has(err, account.ReasonSignInDisabled) {
+	if err := search(acct); !herr.Has(err, account.ReasonKindWithdrawn) {
 		t.Fatalf("logged account credential: %v", err)
 	}
 	for _, bad := range []web.Credential{

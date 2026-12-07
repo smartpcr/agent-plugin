@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"strings"
@@ -38,6 +39,13 @@ func TestSurfaceIsCurrent(t *testing.T) {
 	admin := map[string]string{}
 	for _, c := range doc.Commands {
 		admin[c.Name] = c.Admin
+		if c.Name == "dsh status" {
+			// DH-D-JOBS-4: the published status documents the zone data line and
+			// the zoneData field.
+			if s := fmt.Sprint(c.Options); !strings.Contains(s, "zone data line") || !strings.Contains(s, "zoneData") {
+				t.Errorf("dsh status options %s do not document the zone data line and zoneData", s)
+			}
+		}
 	}
 	for name, want := range map[string]string{
 		"dsh session list": "read", "dsh session delete": "write", "dsh store check": "read",

@@ -346,6 +346,22 @@ func TestStatusOffice(t *testing.T) {
 	}
 }
 
+// host.status names the zone data source the host read once at start
+// (DH-D-JOBS-4): a ZONEINFO changed after start does not change it.
+func TestStatusZoneData(t *testing.T) {
+	t.Setenv("ZONEINFO", "at-start.zip")
+	h := start(t, temphome.New(t).Run(), launch.Options{})
+	t.Setenv("ZONEINFO", "after-start.zip")
+	reply := call(t, h.Paths().Socket, launch.MethodStatus, "")
+	var st launch.Status
+	if err := json.Unmarshal(reply["result"], &st); err != nil {
+		t.Fatalf("status reply %v: %v", reply, err)
+	}
+	if st.ZoneData != "ZONEINFO=at-start.zip" || !strings.Contains(string(reply["result"]), `"zoneData":"ZONEINFO=at-start.zip"`) {
+		t.Fatalf("host.status = %s, want zoneData ZONEINFO=at-start.zip", reply["result"])
+	}
+}
+
 func start(t *testing.T, runDir string, o launch.Options) *launch.Host {
 	t.Helper()
 	o.Config.RunDir = runDir
