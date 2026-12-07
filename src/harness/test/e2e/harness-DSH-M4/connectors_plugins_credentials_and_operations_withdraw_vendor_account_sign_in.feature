@@ -11,9 +11,32 @@ Feature: Withdraw vendor-account sign-in
   is an httptest server, and the older log is a committed export.
 
   # proof: service:dsh-process; deps: real `dsh` on a temp home
+  # The plan's live hosts are headless (the default one-shot profile) and web.
+  # Each boots through boot.Run, the launch path of `dsh <profile>`, with the
+  # binary's catalogue, and a probe mounted in the running tree lists what that
+  # tree serves: its components (the host.inventory projection), its host.web
+  # route table, the credential kind each llm.runtime route sends and the
+  # secret references the configuration named. The API-key route on the fake
+  # vendor is the control that the listing is live, not empty. The ungated sdk
+  # profile (launchable as `dsh sdk`) and the gated sdk-minimal and acp
+  # profiles are not booted live here; they are checked by their composed
+  # configuration only, through the `dsh config show` step below.
   @DH-ADR-41
   Scenario: No vendor sign-in surface
     Given a real testhook dsh on a temp home with no provider keys
+    And a recording httptest fake vendor
+    And the built-in catalogue resolves no "human.authorization" component
+    When the "headless" profile boots in-process on the temp home with route "deepseek-official" on the fake vendor
+    Then the booted "headless" tree lists no "human.authorization" component
+    And the booted "headless" tree serves no sign-in callback route
+    And the booted "headless" tree lists no "account" credential kind
+    And the booted "headless" tree serves route "deepseek-official" with the "api-key" credential kind
+    When the "web" profile boots in-process on the temp home with route "deepseek-official" on the fake vendor
+    Then the booted "web" tree lists no "human.authorization" component
+    And the booted "web" tree serves no sign-in callback route
+    And the booted "web" tree lists no "account" credential kind
+    And the booted "web" tree serves route "deepseek-official" with the "api-key" credential kind
+    And the booted "web" tree serves the web route "GET /"
     When every shipped profile's composed configuration is listed with "dsh config show <profile> --json --defaults"
     Then no profile lists a "human.authorization" component
     And no profile configures the "account" credential kind
