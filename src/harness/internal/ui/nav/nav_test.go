@@ -56,10 +56,19 @@ type list struct {
 	pending []session.ID
 }
 
+// ListByProject returns a listing the caller owns, as query.Service's does (it
+// builds each one afresh): its groups and sessions are copies, so a test that
+// changes l.listing under l.mu does not race Watch reading the last listing.
 func (l *list) ListByProject(context.Context, query.ListOptions) (query.Listing, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.listing, nil
+	out := l.listing
+	out.Groups = make([]query.Group, len(l.listing.Groups))
+	for i, g := range l.listing.Groups {
+		g.Sessions = slices.Clone(g.Sessions)
+		out.Groups[i] = g
+	}
+	return out, nil
 }
 
 func (l *list) isRunning(sid session.ID) bool {
