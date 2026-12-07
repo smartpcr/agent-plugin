@@ -45,26 +45,45 @@ func s39OS(r acceptance.AcceptanceRow) string { return s32OS(r) }
 // with its run id and commit, and every macOS row reads ResultMacOSReturnStage. It
 // never reads the status line.
 func S39Ready(rec *Record) []string {
-	stage := acceptance.S39Stage
+	return scenarioClosureReady(rec, acceptance.S39Stage, "acceptance.S39Scenarios", acceptance.S39Scenarios)
+}
+
+// scenarioClosureReady returns every blocker of the ClosureRecord of stage in rec,
+// whose rows are the halves of scenarios (named catalogue in a blocker): none
+// exactly when each required half has one row that passed on a real run, with its
+// run id and commit, and every macOS row of a scenario with a macOS half reads
+// ResultMacOSReturnStage. DH-S-39 and DH-S-48 close on it.
+func scenarioClosureReady(rec *Record, stage, catalogue string, scenarios []acceptance.S39Scenario) []string {
 	var out []string
 	add := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
 	t := rec.Extra[S39ClosureHeading]
 	if t == nil || !t.Present {
-		return []string{fmt.Sprintf("no %q section: %s closes only on its ClosureRecord of the %d required rows (M4-DOD-3)", S39ClosureHeading, stage, len(acceptance.S39Rows()))}
+		required := 0
+		for _, s := range scenarios {
+			required += len(s.Rows())
+		}
+		return []string{fmt.Sprintf("no %q section: %s closes only on its ClosureRecord of the %d required rows (M4-DOD-3)", S39ClosureHeading, stage, required)}
 	}
 	for _, c := range S39ClosureColumns {
 		if !t.Has(c) {
 			add("%s has no %q column", S39ClosureHeading, c)
 		}
 	}
+	scenarioOf := func(id string) (acceptance.S39Scenario, bool) {
+		i := slices.IndexFunc(scenarios, func(s acceptance.S39Scenario) bool { return s.ID == id })
+		if i < 0 {
+			return acceptance.S39Scenario{}, false
+		}
+		return scenarios[i], true
+	}
 	type key struct{ id, os string }
 	seen := map[key]int{}
 	for _, r := range t.Rows {
 		id, os, result := r.Get("scenario"), normalOS(r.Get("os")), r.Get("result")
 		name := fmt.Sprintf("%s [%s] (line %d)", id, r.Get("os"), r.Line)
-		s, known := acceptance.S39ScenarioOf(id)
+		s, known := scenarioOf(id)
 		if !known {
-			add("%s: not a %s row (acceptance.S39Scenarios)", name, stage)
+			add("%s: not a %s row (%s)", name, stage, catalogue)
 			continue
 		}
 		k := key{id, os}
@@ -89,7 +108,7 @@ func S39Ready(rec *Record) []string {
 		}
 		out = append(out, closureRowBlockers(stage, name, half, r)...)
 	}
-	for _, s := range acceptance.S39Scenarios {
+	for _, s := range scenarios {
 		for _, half := range s.Rows() {
 			if seen[key{s.ID, s39OS(half)}] == 0 {
 				add("%s [%s]: no ClosureRecord row; a required row with no run keeps %s open (M4-DOD-3)", s.ID, s39OS(half), stage)

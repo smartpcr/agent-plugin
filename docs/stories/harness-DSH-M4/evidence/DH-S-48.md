@@ -2,7 +2,7 @@
 
 Closure status: open
 
-Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers implementation-plan Stage 10.1 (release candidate acceptance preflight), Stage 10.2 (the shell and page-policy rows of steps 48.1 to 48.5, with their Firefox checklist), Stage 10.3 (composer, chat and conversation scenarios: steps 48.6 to 48.10, and DH-E-JOBS-6 of step 48.1) and Stage 10.4 (the rows of steps 48.11 to 48.15, under "Stage 10.4 rows", merged from main in #570; none has run). Stage 10.5 (closure) adds its rows to this record later.
+Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers implementation-plan Stage 10.1 (release candidate acceptance preflight), Stage 10.2 (the shell and page-policy rows of steps 48.1 to 48.5, with their Firefox checklist), Stage 10.3 (composer, chat and conversation scenarios: steps 48.6 to 48.10, and DH-E-JOBS-6 of step 48.1) and Stage 10.4 (the rows of steps 48.11 to 48.15, under "Stage 10.4 rows", merged from main in #570; none has run). Stage 10.5 (closure) adds the `## ClosureRecord` below; it reads open.
 
 **Kind.** Acceptance, P0. Entry: DH-S-40 to DH-S-47 built (the guarded rows of 42.8, 43.9 and 46.7 passed), DH-S-39 closed, and for a scored run DH-S-22 closed (step 22.12 done; D-1, M4-C-1). The `closure` entry table (`M4StageEntries["DH-S-48"]`) now requires each of DH-S-40..DH-S-47 built: impl.md links DH-S-46 and DH-S-47, and DH-S-48 pairs with the build stages DH-S-40..DH-S-46 whose browser scenarios it runs. **The entry is not met today** (below): no DH-S-48 scenario may start, and none is recorded.
 
@@ -260,6 +260,105 @@ No DH-S-48 scenario has run: none may start before the entry is met. Stage 10.2'
 | DH-E-VIEW-6 | Windows | acceptance | required | E1, E5; none | | not run (entry refused) | |
 | DH-E-LLM-5 | Linux (WSL) | acceptance | required | E2, E5; claude-session | | not run (entry refused) | |
 | DH-E-LLM-5 | Windows | acceptance | required | E1, E5; claude-session | | not run (entry refused) | |
+
+## ClosureRecord
+
+Stage 10.5 (M4-DOD-3, M4-SL-3). One row per `acceptance.S48Rows` row (the Linux half on the WSL lane, the
+Windows half on the Windows lane): 74 required rows. Four rows are excluded (D-2, M4-C-3): the macOS row of
+DH-E-ELECTRONBUILDER-1 and the Safari halves of DH-E-UICHAT-1, DH-E-LEXICAL-1 and DH-E-UICHAT-2 (OS
+`macOS (Safari)`), which read only `not run (macos-return-stage)`. `closure.S48Ready` reads this table:
+DH-S-48 is `closed` only when all 74 required rows read `pass` from a real run with its run id and commit; a
+failed, preflight-failed (`fail (preflight: <service>)`) or unrun row keeps it open, and a real-model row
+whose run id names an `llm/replay` run, or that records credential `none`, is rejected as a replay pass
+(M4-C-20). The Firefox checklist below closes no row. `closure.ReadStageStates` counts DH-S-48 closed only
+when this table holds, whatever the status line says; until then M4-SL-3 and the M4 milestone stay open and
+`built-through` is not raised to DH-S-48.
+
+No row has passed: every scored run is refused at gate `entry` (see "Entry confirmation"), so each of the 74
+required rows reads `not run (entry refused)` and DH-S-48 stays open. `TestDHS48ClosureNeedsEveryRequiredRow`
+(`tools/harness-gate/closure`) holds the golden fixture `testdata/dhs48_closure/closed/DH-S-48.md` (every
+required row `pass`) closed, a copy of it in `t.TempDir()` with one Chromium row `fail` open, and this
+committed record open.
+| Scenario | Step | OS | Credential | Run id | Commit | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| DH-E-ELECTRONBUILDER-1 | 48.1 | macOS | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-BUNDLE-4 | 48.1 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-4 | 48.1 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UTIL-3 | 48.1 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-JOBS-6 | 48.1 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-1 | 48.2 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-1 | 48.2 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-2 | 48.2 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-2 | 48.2 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-4 | 48.3 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-4 | 48.3 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-GOUISTACK-4 | 48.3 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-GOUISTACK-4 | 48.3 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-2 | 48.4 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-2 | 48.4 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-GOUISTACK-3 | 48.4 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-GOUISTACK-3 | 48.4 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICORE-4 | 48.5 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICORE-4 | 48.5 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UIKIT-3 | 48.5 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UIKIT-3 | 48.5 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-1 | 48.6 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-1 | 48.6 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-1 | 48.6 | macOS (Safari) | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-LEXICAL-1 | 48.6 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-LEXICAL-1 | 48.6 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-LEXICAL-1 | 48.6 | macOS (Safari) | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-UICHAT-2 | 48.7 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-2 | 48.7 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-2 | 48.7 | macOS (Safari) | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-UICHAT-3 | 48.7 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-3 | 48.7 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-4 | 48.7 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-4 | 48.7 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-3 | 48.8 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-3 | 48.8 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-6 | 48.8 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UICONV-6 | 48.8 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-JOBS-5 | 48.8 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-JOBS-5 | 48.8 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-1 | 48.9 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-1 | 48.9 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-2 | 48.9 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-2 | 48.9 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-VIEW-6 | 48.10 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-VIEW-6 | 48.10 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-LLM-5 | 48.10 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-LLM-5 | 48.10 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-2 | 48.11 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-2 | 48.11 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-5 | 48.11 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-5 | 48.11 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-API-4 | 48.11 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-API-4 | 48.11 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-3 | 48.12 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-3 | 48.12 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-API-3 | 48.12 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-API-3 | 48.12 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-EXEC-9 | 48.12 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-EXEC-9 | 48.12 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-API-5 | 48.12 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-API-5 | 48.12 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UISET-6 | 48.13 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UISET-6 | 48.13 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-HOST-6 | 48.13 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-HOST-6 | 48.13 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-1 | 48.14 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-1 | 48.14 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-3 | 48.14 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-3 | 48.14 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-4 | 48.14 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-4 | 48.14 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-5 | 48.14 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-5 | 48.14 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-FS-6 | 48.14 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-FS-6 | 48.14 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-6 | 48.15 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UICONV-7 | 48.15 | Windows | none | -- | -- | not run (entry refused) |
 
 ## Browser checklist (Firefox and Safari)
 

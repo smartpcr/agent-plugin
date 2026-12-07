@@ -568,8 +568,8 @@ func StageEntryNeeds(stage, step string) []string {
 
 // ReadStageStates derives the StageState of each stage from the evidence records
 // under root and the acceptance index x (M4-C-1):
-//   - closed when its record's status line reads closed (for DH-S-32 and DH-S-39,
-//     and its ClosureRecord passes S32Ready or S39Ready; a closed DH-S-39 whose
+//   - closed when its record's status line reads closed (for DH-S-32, DH-S-39 and
+//     DH-S-48, and its ClosureRecord passes S32Ready, S39Ready or S48Ready; a closed DH-S-39 whose
 //     step 39.20 a later commit reopens (M4-C-12, S39Reopens) is not closed and
 //     lists that step open);
 //   - built when closed, when built-through has reached it, or when its story is
@@ -588,7 +588,7 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 			return nil, fmt.Errorf("%s is not a stage of harness:DSH-M1..M4", stage)
 		}
 		var extra []string
-		if stage == s32Stage || stage == acceptance.S39Stage {
+		if stage == s32Stage || stage == acceptance.S39Stage || stage == acceptance.S48Stage {
 			extra = append(extra, S32ClosureHeading)
 		}
 		rec, err := readDocument(root, RecordPath(story, stage), extra...)
@@ -607,6 +607,10 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 		if st.Closed && stage == acceptance.S39Stage {
 			// Likewise DH-S-39, on its ClosureRecord of every required row (M4-DOD-3).
 			st.Closed = len(S39Ready(rec)) == 0
+		}
+		if st.Closed && stage == acceptance.S48Stage {
+			// And DH-S-48, the M4 milestone, on its ClosureRecord (M4-DOD-3, M4-SL-3).
+			st.Closed = len(S48Ready(rec)) == 0
 		}
 		if st.Closed {
 			st.ClosedAt, _ = strings.CutPrefix(rec.StatusValue, "closed at ")
