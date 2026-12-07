@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -434,5 +436,64 @@ func TestEverySharingClientBelongsToAListedSender(t *testing.T) {
 		if info, _ := sharing.Describe(sharing.Kind(c.Kind)); c.Destination != cfg.Kinds[info.Kind].Endpoint {
 			t.Errorf("client %+v does not go to its sender's endpoint %q", c, cfg.Kinds[info.Kind].Endpoint)
 		}
+	}
+}
+
+// A sender that asks for its permit while it loads injects ConfiguredKey, so it
+// loads after host.sharing has applied the launch's settings, whichever of the two
+// is used first. Here the sender is used first: it waits, pending, and is then
+// granted the permit the entry's settings allow. Removing the entry unloads the
+// sender (releasing its permit) before the gate goes back to every kind off.
+func TestConfiguredKeyOrdersALoadTimeSender(t *testing.T) {
+	root := testkit.Tree(t)
+	g := sharing.New(sharing.Config{}, nil)
+	if _, err := sharing.Key.Provide(root, g); err != nil {
+		t.Fatal(err)
+	}
+	asked := make(chan error, 2)
+	sender, err := root.Use(cordis.Define("test.sender", func(ctx *cordis.Context, _ cordis.None) error {
+		gate, err := sharing.ConfiguredKey.Get(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = gate.PermitFor(ctx.Lifetime(), sharing.ModelRequest)
+		asked <- err
+		return err
+	}, cordis.WithInject(sharing.ConfiguredKey.Name())), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.Wait(); err != nil || sender.State() != cordis.Pending {
+		t.Fatalf("sender before host.sharing: %v, %v; want pending", sender.State(), err)
+	}
+	if n := len(asked); n != 0 {
+		t.Fatalf("the sender asked %d times before host.sharing configured the gate", n)
+	}
+	cfg := sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.ModelRequest: {Enabled: true, Endpoint: "https://model.example"}}}
+	entry, err := root.Use(sharing.Component, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := entry.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.Wait(); err != nil || sender.State() != cordis.Active {
+		t.Fatalf("sender after host.sharing: %v, %v; want active", sender.State(), err)
+	}
+	if err := <-asked; err != nil {
+		t.Fatalf("the sender's permit was refused: %v", err)
+	}
+	if n := g.Live(); n != 1 {
+		t.Fatalf("live permits = %d, want the sender's 1", n)
+	}
+	entry.Dispose()
+	if err := entry.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.Wait(); err != nil || sender.State() != cordis.Pending {
+		t.Fatalf("sender after host.sharing unloaded: %v, %v; want pending", sender.State(), err)
+	}
+	if n := g.Live(); n != 0 {
+		t.Fatalf("live permits = %d after host.sharing unloaded, want 0", n)
 	}
 }

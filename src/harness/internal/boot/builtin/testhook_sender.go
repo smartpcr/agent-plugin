@@ -40,7 +40,7 @@ type TestSenderConfig struct {
 const senderPoll = 20 * time.Millisecond
 
 var testSender = cordis.Define(TestSenderName, func(ctx *cordis.Context, cfg TestSenderConfig) error {
-	gate, err := sharing.Key.Get(ctx)
+	gate, err := sharing.ConfiguredKey.Get(ctx)
 	if err != nil {
 		return err
 	}
@@ -81,7 +81,7 @@ var testSender = cordis.Define(TestSenderName, func(ctx *cordis.Context, cfg Tes
 		log.line("ready")
 	}
 	return err
-}, cordis.WithInject(sharing.Key.Name(), otlplog.Key.Name()))
+}, cordis.WithInject(sharing.ConfiguredKey.Name(), otlplog.Key.Name()))
 
 // runSender serves requests until stop: every senderPoll it takes <dir>/emit (a
 // count, removed once read) and emits that many records numbered from the last

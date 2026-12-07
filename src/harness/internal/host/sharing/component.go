@@ -10,6 +10,18 @@ const Name = "host.sharing"
 // fiber and the boot audit read the same gate.
 var Key = cordis.NewServiceKey[*Gate]("host.sharing")
 
+// ConfiguredKey is the same gate once the host.sharing entry has applied its
+// config: Component provides it after its first Configure. A sender that asks for
+// a permit while it loads (a model route) injects ConfiguredKey, not Key, so it
+// loads after the entry whose settings decide its answer. Key exists before the
+// tree, and cordis runs each entry's load on its own goroutine, so layer
+// order is no order: inject is the only one (boot.md sec. 6.2). A sender that
+// injected Key could load first, be refused with sharing/disabled and stay
+// failed although the launch's settings allow it. Without a host.sharing entry
+// every kind with an endpoint setting is off, and such a sender stays pending on
+// this service instead of failing.
+var ConfiguredKey = cordis.NewServiceKey[*Gate]("host.sharing.configured")
+
 // Component is host.sharing: the entry whose config is `sharing.Config`, the
 // visible settings `sharing.off` and `sharing.kinds.<kind>.enabled|endpoint`. On
 // load it applies its config to the gate under Key. A live config change is
@@ -18,7 +30,8 @@ var Key = cordis.NewServiceKey[*Gate]("host.sharing")
 // permits and unchanged kinds are never briefly denied. On unload (the entry
 // removed) it puts the gate back to the default, every kind off, which withdraws
 // every permit the config allowed. One entry configures the gate: a second one
-// fails with sharing/claimed.
+// fails with sharing/claimed. Once configured it provides the gate under
+// ConfiguredKey, withdrawn before the gate is reset on unload.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	g, err := Key.Get(ctx)
 	if err != nil {
@@ -39,6 +52,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		g.unclaim()
 		return err
 	}
-	_, err = cordis.AcceptUpdate(ctx, func(next Config) { g.Configure(next) })
+	if _, err = cordis.AcceptUpdate(ctx, func(next Config) { g.Configure(next) }); err != nil {
+		return err
+	}
+	_, err = ConfiguredKey.Provide(ctx, g)
 	return err
 })

@@ -33,7 +33,7 @@ host.routes.sessions        A18   sessions.Config           -                   
 host.routes.settings        A18   -                         -                                                                   -     all
 host.routes.terminals       A18   -                         -                                                                   -     all
 host.routes.workspaces      A18   workspaces.Config         -                                                                   -     all
-host.sharing                A18   sharing.Config            -                                                                   -     all
+host.sharing                A18   sharing.Config            host.sharing.configured                                             -     all
 host.stream                 A18   -                         host.stream                                                         -     all
 host.userterm               A18   userterm.Config           host.userterm                                                       -     all
 host.web                    A18   web.Config                host.web                                                            -     all
