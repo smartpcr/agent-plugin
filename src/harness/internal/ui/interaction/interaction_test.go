@@ -277,8 +277,10 @@ func TestPendingDrawnOnce(t *testing.T) {
 	a.Withdraw("a", human.Reason(human.OutcomeDenied))
 	reg.set(item("b"))
 	sub.waitCalls(t, "#ia-a", 1)
-	_ = a.Deliver(t.Context(), item("c"))
+	// The registry holds an item pending before its answerer is given it
+	// (human registry.Ask), so the change Deliver signals finds it there.
 	reg.set(item("b"), item("c"))
+	_ = a.Deliver(t.Context(), item("c"))
 	sub.waitCalls(t, "#ia-c", 1)
 	a.Withdraw("c", human.Reason(human.OutcomeAllowedOnce))
 	reg.set(item("b"))
