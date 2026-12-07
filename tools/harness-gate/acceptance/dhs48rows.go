@@ -19,7 +19,8 @@ const (
 	// CandidateManifest beside it, and its --version names ReleaseTagEnv's version.
 	ServiceReleaseCandidate Service = "release-candidate"
 	// ServiceReferenceRunner is the machine of the speed budgets (step 48.15):
-	// ReferenceRunnerEnv names it, and its CPU model and governor are recorded.
+	// ReferenceRunnerEnv labels it (a trusted label, not verified), and its CPU
+	// model and governor are recorded.
 	ServiceReferenceRunner Service = "reference-runner"
 )
 
@@ -30,7 +31,8 @@ const (
 	// ReleaseTagEnv is the draft release of the candidate (e2e-scenarios.md
 	// Phase 16, pre-test bootstrap step 3); its version is the tag without "v".
 	ReleaseTagEnv = "DSH_RELEASE_TAG"
-	// ReferenceRunnerEnv labels this machine as the reference runner.
+	// ReferenceRunnerEnv labels this machine as the reference runner; the label is
+	// trusted, not checked against the machine.
 	ReferenceRunnerEnv = "DSH_REFERENCE_RUNNER"
 )
 
@@ -200,10 +202,14 @@ var (
 	powerScheme   = regexp.MustCompile(`\(([^()]+)\)\s*$`)
 )
 
-// referenceRunner checks that this machine is the labelled reference runner and
-// returns what the record keeps of it: its label, CPU model and governor (the
-// active power scheme on Windows). A value it cannot read fails the preflight,
-// since a budget measured on an unknown machine proves nothing.
+// referenceRunner checks that ReferenceRunnerEnv holds a one-line label and
+// returns what the record keeps of the machine: that label, its CPU model and its
+// governor (the active power scheme on Windows). The label is trusted, not
+// verified: nothing binds it to a machine identity yet, so any machine with the
+// variable set passes, and the CPU model and governor are only recorded, never
+// compared, so a reviewer can see from the record which machine produced the
+// timings. A value it cannot read fails the preflight, since a budget measured on
+// an unknown machine proves nothing.
 func (p S48Probe) referenceRunner(ctx context.Context) (string, error) {
 	label := strings.TrimSpace(p.Getenv(ReferenceRunnerEnv))
 	if label == "" || len(label) > 120 || strings.ContainsAny(label, "|\r\n") {

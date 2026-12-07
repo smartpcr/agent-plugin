@@ -227,8 +227,9 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   `DSH_RELEASE_TAG`, before `"$DSH_BIN" --version` must print `dsh <version> (`;
   a tree build stamped with the same version fails), `libreoffice` for UISIDE-2 and, for WEBAPP-6 and
   UICONV-7 (win lane only), `reference-runner` (`DSH_REFERENCE_RUNNER` labels the
-  machine; its CPU model and governor, the active power scheme on Windows, are
-  read); the record keeps the candidate's `sha256=`, its archive and
+  machine; the label is trusted, not verified, so any machine with it set passes;
+  its CPU model and governor, the active power scheme on Windows, are read and
+  recorded but not compared with anything); the record keeps the candidate's `sha256=`, its archive and
   `archive-sha256=` (the `sha256=` of the `rc-preflight` install line) and version
   line, and the runner's CPU and
   governor, from the check that passed (`S48Probe.CheckIdentify`). Behind the

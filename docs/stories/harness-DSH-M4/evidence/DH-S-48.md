@@ -128,7 +128,7 @@ Implementation-plan Stage 10.4 runs these 16 scenarios (30 rows) with
 | 48.15 | DH-E-WEBAPP-6 | win (reference runner) | claude-session | reference-runner | not authored yet |
 | 48.15 | DH-E-UICONV-7 | win (reference runner) | none | reference-runner | not authored yet |
 
-The speed budgets of 48.15 run on the reference runner alone, the Windows lab machine labelled `DSH_REFERENCE_RUNNER`: a WSL2 guest has no CPU governor of its own, so a Linux half there could not record one. A scenario not authored yet is refused by the `scenarios` gate's preflight (`PreflightAt`), never skipped. DH-E-API-5 requires DH-S-48 itself, and built-through reaches DH-S-48 only when Stage 10.5 closes the stage on these rows. So the runner, which runs only behind the entry gate, admits that requirement for a row indexed under DH-S-48 and names it in the record (`scenarios: DH-E-API-5 requires DH-S-48, the stage this run accepts: admitted (built through DH-S-<n>)`). It still checks every other requirement (DH-S-21 and DH-S-26 for API-5), and a run of any other stage admits nothing (`TestPreflightAtAdmitsOnlyTheExecutingStage`, `TestS48RunnerAdmitsItsOwnStageRequirement`). No row has run: the entry is refused (above), so no Stage 10.4 run may start.
+The speed budgets of 48.15 run on the reference runner alone, the Windows lab machine labelled `DSH_REFERENCE_RUNNER`: a WSL2 guest has no CPU governor of its own, so a Linux half there could not record one. The label is trusted, not verified: the `reference-runner` preflight checks only that it is a one-line label, so any machine with it set passes, and the CPU model and governor are recorded for review, never compared with a committed descriptor. Binding the label to that identity (failing on a mismatch with the budget file's recorded CPU and governor) is open until the 48.15 scenarios and their per-runner budget file are authored; until then no 48.15 row can run, calibrate or be judged. A scenario not authored yet is refused by the `scenarios` gate's preflight (`PreflightAt`), never skipped. DH-E-API-5 requires DH-S-48 itself, and built-through reaches DH-S-48 only when Stage 10.5 closes the stage on these rows. So the runner, which runs only behind the entry gate, admits that requirement for a row indexed under DH-S-48 and names it in the record (`scenarios: DH-E-API-5 requires DH-S-48, the stage this run accepts: admitted (built through DH-S-<n>)`). It still checks every other requirement (DH-S-21 and DH-S-26 for API-5), and a run of any other stage admits nothing (`TestPreflightAtAdmitsOnlyTheExecutingStage`, `TestS48RunnerAdmitsItsOwnStageRequirement`). No row has run: the entry is refused (above), so no Stage 10.4 run may start.
 
 ## Steps
 
@@ -209,7 +209,7 @@ Local checks at f9db8db6. The wider root-package sweep ran at 5871a3c8, which ch
 Externally blocked, not run, and not claimed: every live row of 48.11 to 48.15 on both lanes. Each waits on four things:
 - the entry above;
 - the signed 46.4 release candidate (`gh release list` still shows only `v0.1.3` and `v0.1.4`);
-- a pinned `DSH_BROWSER` and, for 48.15, the labelled `DSH_REFERENCE_RUNNER`;
+- a pinned `DSH_BROWSER` and, for 48.15, the labelled `DSH_REFERENCE_RUNNER` (set only on the reference runner: the label is trusted, not verified);
 - the 15 scenario tests not authored yet (table under "Stage 10.4 rows").
 
 No scenario ran, so this record has no `pass`.
