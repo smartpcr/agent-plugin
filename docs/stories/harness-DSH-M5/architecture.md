@@ -21,10 +21,11 @@
 > this document is corrected.
 >
 > **Sibling plan documents** (written in parallel; this document does not repeat them):
-> [tech-spec.md](tech-spec.md) (requirements, owner decisions, environments),
-> [implementation-plan.md](implementation-plan.md) (step order and commits),
-> [e2e-scenarios.md](e2e-scenarios.md) (scenario texts and run schedule). None of the
-> three existed when this iteration was written (I-1).
+> `docs/stories/harness-DSH-M5/tech-spec.md` (requirements, owner decisions, environments),
+> `docs/stories/harness-DSH-M5/implementation-plan.md` (step order and commits),
+> `docs/stories/harness-DSH-M5/e2e-scenarios.md` (scenario texts and run schedule). None
+> of the three existed when this iteration was written (I-1), so they are named as code
+> spans, not links: the site build fails on a link to a missing page (TEC-4a, I-10).
 > Earlier milestones: [M1](../harness-DSH-M1/architecture.md) (C01..C30),
 > [M2](../harness-DSH-M2/architecture.md) (C31..C57),
 > [M3](../harness-DSH-M3/architecture.md) (C58..C86),
@@ -874,8 +875,8 @@ milestone record: M5 reached iff S58 and S59 closed; each feature enabled only o
 
 ## Test & Environment Contract
 
-This contract binds [implementation-plan.md](implementation-plan.md) and
-[e2e-scenarios.md](e2e-scenarios.md). **The gate host has no docker and no
+This contract binds `implementation-plan.md` and
+`e2e-scenarios.md` (siblings in this directory). **The gate host has no docker and no
 pre-provisioned services.** Every row names one proof strategy (or a stated
 combination) and the dependency the gate must provide. It continues M4's contract
 (`docs/stories/harness-DSH-M4/architecture.md`, TEC-1..TEC-5) unchanged in its rules;
@@ -1006,7 +1007,7 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 | M5-TC-51 | 58.12..58.14 hooks, delivery, terminals (`DH-E-XHOOKS-1`, `-2`, `-3`, `-5`) | `service:claude-code`, `service:codex` (hook files), `service:github-delivery-repo`, `service:model-route-claude-code` | provided | acceptance |
 | M5-TC-52 | 58.15..58.19 inspector, share, translation, tmux, search, worksheet (`DH-E-XINSPECT-1..3`, `DH-E-XSHARE-1`, `-2`, `DH-E-XMISC-1..4`, `DH-E-CONTEXT-6`, `DH-E-CONNECT-8`, `DH-E-MEDIA-6`) | `service:chromium`, `service:second-machine-browser`, `service:model-route-claude-code`, `service:tls-proxy`, `service:web-translation-endpoints` (58.17 `DH-E-XMISC-2`, real Bing and Google; unreachable => provider `unavailable`, its steps `dropped`, D-M5-5), `service:tmux`, `service:libreoffice` | provided; `DH-E-CONNECT-8` `open (credential policy)` (D-M5-3: no vendor key); unobtainable environments `dropped` (D-M5-5) | acceptance |
 | M5-TC-53 | S59 table: 204 unit ids vs the ledger (59.1..59.14) | in-process (pure selector `limitSet(ledgerRows, stage="DH-S-59")` over rows constructed in the test: counts 56 + 148, D-7-style additions by id) + `golden` (committed exit table equals the selection) + `service:repo-files` (`harness-trace` reads `trace/ledger.jsonl`, `trace/fragments/K2.jsonl`) | lane checkout, read-only | gate |
-| M5-TC-54 | S59 second TOOLCHAIN-10 run (59.15) | Four parts, all run by the **TEC-4a recipe** against **one** temporary repository root `$R`; none claimed in-process for I/O. (a) **Generation** (`service:go-toolchain` + `service:tempfs` + `service:git` + `service:repo-files`): `harness-trace limits -repo $R` from its own module with `GOWORK=off` (the K1 set extended to the DH-S-59 K2 set) rewrites `$R/docs/harness/limits/`. (b) **Check + golden**: `harness-trace limits -repo $R -check` passes on the generated pages, and `$R/docs/harness/limits/` is byte-identical to the committed `docs/harness/limits/`. (c) **Site build** (`service:hugo-build`): the pinned Hugo builds `$R/website` into `$R/public`. (d) **Anchors**: the new `-site $R/public` option of `harness-trace limits -check` finds every K2 unit id as an anchor in the built HTML. A separate **in-process** row covers only the pure matcher `missingUnits(set, pages map[string]string)` over data built in the test | lane checkout (read-only); Hugo from the pinned `tools/hugo` module (no install) | gate |
+| M5-TC-54 | S59 second TOOLCHAIN-10 run (59.15) | Four parts, all run by the **TEC-4a recipe** against **one** temporary repository root `$R`; none claimed in-process for I/O. (a) **Generation** (`service:go-toolchain` + `service:tempfs` + `service:git` + `service:repo-files`): `harness-trace limits -repo $R` from its own module with `GOWORK=off` (the K1 set extended to the DH-S-59 K2 set) rewrites `$R/docs/harness/limits/`. (b) **Check + golden**: `harness-trace limits -repo $R -check` passes on the generated pages, and `$R/docs/harness/limits/` is byte-identical to the committed `docs/harness/limits/`. (c) **Site build** (`service:hugo-build`): the pinned Hugo builds `$R/website` into `$R/public`; `$R` holds every `website/hugo.toml` mount source (`docs`, `website`, `src/sdk/protocol/REFERENCE.md`), since `baseof.html` errors without `/reference/protocol`. (d) **Anchors**: the new `-site $R/public` option of `harness-trace limits -check` finds every K2 unit id as an anchor in the built HTML. A separate **in-process** row covers only the pure matcher `missingUnits(set, pages map[string]string)` over data built in the test | lane checkout (read-only); Hugo from the pinned `tools/hugo` module (no install) | gate |
 | M5-TC-55 | S59 product surfaces (each row with a surface has a test asserting its text) | in-process (each owning package's own surface-text unit test) + `service:repo-files` (`TestCommittedExitTableIsComplete`, `TestExitTableSurfaceNamesAnExistingTest` read the exit table and the repository) + `golden` per surface | `TestPlannedFeaturesAreNotShipped` must lose each `plannedFeature` mark whose package M5 creates (R-11) | gate; `manual` observed limit per step (impl.md) |
 | M5-TC-56 | Default-off composition (design.md sec. 4.2; INV-M5-6) | `golden` (composed shipped profiles: no `x/` entry, no cloud provider, no web translation) | -- | gate |
 | M5-TC-57 | Architecture rules (C242; sec. 3.4) | `service:go-toolchain` (`go list -deps -json` per build tag, a subprocess) + in-process (rule evaluator over the parsed package graph built in the test, incl. rule 7's `Detach` allow-list) | lane Go toolchain | gate |
@@ -1028,8 +1029,8 @@ only read.
 $env:GOWORK = 'off'
 $R = Join-Path ([IO.Path]::GetTempPath()) ("m5tc54-" + [guid]::NewGuid())   # service:tempfs, absolute
 New-Item -ItemType Directory $R | Out-Null
-git archive -o "$R\src.tar" HEAD docs website                               # service:git + service:repo-files
-tar -xf "$R\src.tar" -C $R                                                  # pristine committed inputs only
+git archive -o "$R\src.tar" HEAD docs website src/sdk/protocol/REFERENCE.md # service:git + service:repo-files; = every hugo.toml mount source
+tar -xf "$R\src.tar" -C $R                                                  # pristine committed inputs, repository-relative paths kept
 go -C tools/harness-trace run . limits -repo $R                             # (a) generate into $R/docs/harness/limits
 go -C tools/harness-trace run . limits -repo $R -check                      # (b1) link check of the generated set in $R
 git diff --no-index --exit-code "$R/docs/harness/limits" docs/harness/limits # (b2) golden: generated == committed
@@ -1038,6 +1039,21 @@ go -C tools/harness-trace run . limits -repo $R -check -site "$R/public"    # (d
 Remove-Item -Recurse -Force $R
 ```
 
+- **The archived path set is exactly the Hugo mount sources** of `website/hugo.toml`
+  (lines 37-48), each at its repository-relative path: `website/layouts` (source
+  `layouts`), `docs` (source `../docs`, target `content`) and
+  `src/sdk/protocol/REFERENCE.md` (source `../src/sdk/protocol/REFERENCE.md`, target
+  `content/reference/protocol.md`). The protocol reference is mandatory:
+  `website/layouts/baseof.html` lines 21-24 call `errorf "header: no page %s"` for
+  `/reference/protocol`, so a tree without `$R/src/sdk/protocol/REFERENCE.md` fails
+  step (c). A mount added to `hugo.toml` later must be added to this `git archive`
+  list in the same commit; otherwise step (c) fails and names the missing page.
+- Step (c) also enforces `website/layouts/_markup/render-link.html`: a relative link
+  to a `.md` file under `docs/` that names no page is a warning, and
+  `--panicOnWarning` makes it fatal. Plan documents therefore cite sibling documents
+  that may not exist yet as code spans (for example
+  `docs/stories/harness-DSH-M5/implementation-plan.md`), never as markdown links;
+  this document follows that rule (I-10).
 - Any non-zero exit fails M5-TC-54. Step (b2) failing means the committed pages are
   stale; the fix is to run step (a) with `-repo` set to the checkout and commit the
   result, never to edit pages by hand (the hand tail is kept by the generator,
@@ -1118,4 +1134,5 @@ Remove-Item -Recurse -Force $R
 | I-7 | `x-forge-worktree.md` names bundles `x.worktree.yml`, `x.forge.yml`, but no `x.*.yml` exists under `boot/profile/bundles` | New files there (C234 and per entry); golden M5-TC-56 |
 | I-8 | Sibling docs (absent from this worktree during iteration 2) may still use the iteration-1 wording of this document for three contracts: a closed sender-kind set, DH-S-46 as the source of signed update metadata, and a single-watermark upload resume | This document is aligned with the source: the registry has 13 kinds (sec. 4.1), the signed `update.json` is new work (C243), and uploads use the `session-upload/*` events of session-views.md sec. 6.2 (sec. 4.2). Siblings should adopt these terms |
 | I-9 | session-views.md sec. 6.2 `session-upload/authorised` carries no payload digest | sec. 4.2 adds a `preview digest` field so a restart can prove the bytes did not change (INV-M5-2); the area doc should record this field |
+| I-10 | Sibling plan docs `implementation-plan.md` and `e2e-scenarios.md` are absent from this branch, and `tech-spec.md` is committed at HEAD but absent from this lane's working tree; a markdown link to a missing page fails the `--panicOnWarning` site build (`website/layouts/_markup/render-link.html`), which is M5-TC-54 step (c) and `tools/hugo` `site_test.go` (the checkout build currently fails on `harness-DSH-M4/tech-spec.md` linking `../harness-DSH-M5/tech-spec.md`; the HEAD tree built by TEC-4a passes) | this document names the three siblings as code spans (header, TEC intro); sibling docs must likewise not link to a plan document that is not yet merged, and the lane must restore `tech-spec.md` before the gate (TEC-4a) |
 
