@@ -21,7 +21,7 @@ type Row struct {
 	Spec          string   `json:"spec,omitempty"`
 	Justification string   `json:"justification,omitempty"`
 	Stage         string   `json:"stage,omitempty"`
-	Class         string   `json:"class,omitempty"` // carried debt only: platform-limit, scope-boundary or unresolved
+	Class         string   `json:"class,omitempty"`   // carried debt only: platform-limit, scope-boundary or unresolved
 	Area          string   `json:"area,omitempty"`    // decision agents: the upstream path the decision is about
 	Summary       string   `json:"summary,omitempty"` // decision agents: the decision in one or two sentences
 
@@ -66,6 +66,7 @@ var (
 	reGoID           = regexp.MustCompile(`^DH-(?:O-\d+|S-\d+|ADR-(?:[A-Z0-9]+-)?\d+|[DTE]-[A-Z0-9]+-\d+|LIB-[A-Z0-9]+(?:-R\d+)?)$`)
 	reAnchor         = regexp.MustCompile(`<a id="([^"]+)">`)
 	reMdLink         = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+	reURIScheme      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 	reStageHead      = regexp.MustCompile(`^#{2,4} .*\b(DH-S-\d+)\b`)
 	reChecklist      = regexp.MustCompile(`^\s*- \[[ xX]\] `)
 )
@@ -476,7 +477,7 @@ func runVerify(c config, partial bool) (bool, error) {
 	for _, rel := range sortedKeys(ds.text) {
 		for _, m := range reMdLink.FindAllStringSubmatch(ds.text[rel], -1) {
 			target := m[1]
-			if strings.Contains(target, "://") || strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "<") {
+			if externalTarget(target) {
 				continue
 			}
 			parts := strings.SplitN(target, "#", 2)
@@ -561,4 +562,11 @@ func runVerify(c config, partial bool) (bool, error) {
 		fmt.Println("verify: FAIL")
 	}
 	return ok, nil
+}
+
+// externalTarget reports whether a link target is not a document of this tree:
+// a URL, any URI with a scheme (mailto:, or an example such as dsh-session:
+// quoted in a page), or an autolink. Only the rest are relative links to check.
+func externalTarget(target string) bool {
+	return strings.Contains(target, "://") || reURIScheme.MatchString(target) || strings.HasPrefix(target, "<")
 }
