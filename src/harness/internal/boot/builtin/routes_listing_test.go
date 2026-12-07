@@ -69,8 +69,9 @@ func newListingVendor(t *testing.T) *listingVendor {
 func (v *listingVendor) listings() int { v.mu.Lock(); defer v.mu.Unlock(); return v.gets }
 
 // bootDeepSeek mounts llm.deepseek with cfg over the recording egress, a
-// sharing gate enabling model-request for the vendor, a store holding the key
-// and, when db is not nil, storage.db.
+// configured sharing gate enabling model-request for the vendor (provided as
+// host.sharing provides it once configured), a store holding the key and, when
+// db is not nil, storage.db.
 func bootDeepSeek(t *testing.T, v *listingVendor, db kv.DB, cfg DeepSeekConfig) (*cordis.Context, *llm.Runtime, error) {
 	t.Helper()
 	root := testkit.Tree(t)
@@ -83,7 +84,7 @@ func bootDeepSeek(t *testing.T, v *listingVendor, db kv.DB, cfg DeepSeekConfig) 
 		func() error { _, err := llm.RuntimeKey.Provide(root, rt); return err },
 		func() error { _, err := secret.Key.Provide(root, keys); return err },
 		func() error { _, err := egress.Key.Provide(root, egresstest.New(t, v.srv.URL).Service()); return err },
-		func() error { _, err := sharing.Key.Provide(root, sharing.New(gate, nil)); return err },
+		func() error { _, err := sharing.ConfiguredKey.Provide(root, sharing.New(gate, nil)); return err },
 	} {
 		if err := provide(); err != nil {
 			t.Fatal(err)
