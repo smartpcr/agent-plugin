@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -36,17 +37,24 @@ const (
 	ReferenceRunnerEnv = "DSH_REFERENCE_RUNNER"
 )
 
-// S48Scenario is one DH-S-48 scenario, in the shape of a DH-S-39 one.
+// S48Scenario is one DH-S-48 scenario, in the shape of a DH-S-39 one. A row
+// whose MacOS is set beside a Linux or Windows half has a Safari half, recorded
+// NotRunMacOS and never run (D-2, M4-C-3).
 type S48Scenario = S39Scenario
 
-// S48Scenarios are the DH-S-48 scenarios of steps 48.11..48.15
+// S48Scenarios are the DH-S-48 scenarios the runner knows, in step order: those
+// of implementation-plan Stage 10.3 (s48ChatScenarios: DH-E-JOBS-6 of 48.1, then
+// 48.6..48.10) and those of Stage 10.4 (s48WorkViewScenarios: 48.11..48.15).
+var S48Scenarios = append(slices.Clone(s48ChatScenarios), s48WorkViewScenarios...)
+
+// s48WorkViewScenarios are the DH-S-48 scenarios of steps 48.11..48.15
 // (implementation-plan Stage 10.4; e2e-scenarios.md Phase 16 examples table).
 // Every row drives Chromium against the installed candidate on Windows (lane win)
 // and Linux (lane wsl), except the speed budgets of 48.15: they run on the
 // reference runner alone, the Windows lab machine whose power scheme is recorded
 // (a WSL2 guest has no CPU governor of its own). A credential follows the index
 // and the Phase 16 row, which agree.
-var S48Scenarios = []S48Scenario{
+var s48WorkViewScenarios = []S48Scenario{
 	{ID: "DH-E-UISIDE-2", Step: "48.11", Env: "E1, E2, E4, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate, ServiceLibreOffice}},
 	{ID: "DH-E-UISIDE-5", Step: "48.11", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
 	{ID: "DH-E-API-4", Step: "48.11", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
@@ -74,6 +82,8 @@ func SelectS48(lane string, ids []string) ([]AcceptanceRow, error) {
 }
 
 // s48Extra are the services of the DH-S-48 rows, read by AcceptanceRow.Services.
+// No DH-S-48 scenario shares an ID with a DH-S-32 or DH-S-39 row
+// (TestS48ScenariosAreUniqueAndIndexed).
 var s48Extra = extras(S48Scenarios)
 
 // CandidateManifest is the file "harness-gate rc-preflight" writes beside the dsh
