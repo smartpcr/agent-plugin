@@ -19,11 +19,13 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction"
 )
 
 // askedOnly is a session sid whose log holds question/asked{q1, c1} and no
@@ -232,6 +234,39 @@ func TestDuplicateAnswerShowsTheSettledCard(t *testing.T) {
 	}
 }
 
+// timedOut waits until the ui answerer has the interaction of question id
+// withdrawn at its deadline (flow F4b step 2), and fails if it settled
+// otherwise.
+func (h *host) timedOut(t *testing.T, id string) {
+	t.Helper()
+	var a *interaction.Answerer
+	f, err := h.root.Apply("answerer", func(ctx *cordis.Context) (err error) {
+		a, err = interaction.AnswererKey.Get(ctx)
+		return err
+	}, interaction.AnswererKey.Name())
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := time.After(10 * time.Second)
+	for {
+		changed := a.Changed()
+		if _, settled, why, _ := a.Lookup(human.ID(id)); settled {
+			if why != human.Reason(human.OutcomeCancelled) {
+				t.Fatalf("question %s settled %q, want cancelled at its deadline", id, why)
+			}
+			return
+		}
+		select {
+		case <-changed:
+		case <-limit:
+			t.Fatalf("question %s was not withdrawn at its deadline", id)
+		}
+	}
+}
+
 // TestAskedQuestionAnswersAfterDisposeAndResume: a question Ask put to a live
 // agent times out, its agent is disposed, and question.reply resumes the
 // session: the answer goes to the new incarnation's inbox, and a reconnect
@@ -249,6 +284,11 @@ func TestAskedQuestionAnswersAfterDisposeAndResume(t *testing.T) {
 	id := h.hub.NewTab(access.OwnerPrincipal()).ID()
 	tb, drop := h.open(t, "/sessions/"+string(sid)+"/live", id)
 	tb.await(t, stream.EventInteraction, `data-call="c1"`, `data-state="pending"`, `action="/sessions/s-ask/questions/c1"`)
+	// The card is drawn pending from the fold once question/asked's time plus
+	// its timeout has passed, which can be before the service's own timer ends
+	// the interaction; disposing the agent first would settle it unavailable
+	// (unbound) instead. This test is the timed-out question of flow F4b.
+	h.timedOut(t, res.ID)
 	drop()
 	if err := h.handles[sid].Dispose(bg); err != nil {
 		t.Fatal(err)
