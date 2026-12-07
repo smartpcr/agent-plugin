@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,8 +11,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
+
+// The DH-S-48 rows (implementation-plan Stage 10.2: steps 48.1..48.5; Stage 10.3:
+// steps 48.6..48.10 and DH-E-JOBS-6 of 48.1, in dhs48chat.go; Stage 10.4: steps
+// 48.11..48.15; e2e-scenarios.md Phase 16). Every row runs against the
+// release candidate rc-preflight installed (ServiceReleaseCandidate), Chromium
+// rows in the Chrome for Testing BrowserEnv pins; the zone-rule rows of 48.1 run
+// on the clean Windows VM. The Chromium rows of 48.2..48.5 are also walked as a
+// manual Firefox checklist (S48Checklist), and every macOS or Safari row reads
+// NotRunMacOS (D-2, M4-C-3).
 
 // The DH-S-48 row services beyond the host, credential and Chromium.
 const (
@@ -43,9 +54,47 @@ const (
 type S48Scenario = S39Scenario
 
 // S48Scenarios are the DH-S-48 scenarios the runner knows, in step order: those
-// of implementation-plan Stage 10.3 (s48ChatScenarios: DH-E-JOBS-6 of 48.1, then
-// 48.6..48.10) and those of Stage 10.4 (s48WorkViewScenarios: 48.11..48.15).
-var S48Scenarios = append(slices.Clone(s48ChatScenarios), s48WorkViewScenarios...)
+// of implementation-plan Stage 10.2 (s48ShellScenarios: 48.1..48.5), Stage 10.3
+// (s48ChatScenarios: DH-E-JOBS-6 of 48.1, then 48.6..48.10) and Stage 10.4
+// (s48WorkViewScenarios: 48.11..48.15). The order is stable within a step, so
+// 48.1 reads as impl.md lists it: Stage 10.2's ELECTRONBUILDER-1, BUNDLE-4 and
+// UTIL-3, then Stage 10.3's JOBS-6.
+var S48Scenarios = s48InStepOrder(s48ShellScenarios, s48ChatScenarios, s48WorkViewScenarios)
+
+// s48InStepOrder joins the stages' rows and orders them by impl.md step, keeping
+// the order of rows within one step.
+func s48InStepOrder(stages ...[]S48Scenario) []S48Scenario {
+	out := slices.Concat(stages...)
+	slices.SortStableFunc(out, func(a, b S48Scenario) int { return cmp.Compare(s48StepNumber(a.Step), s48StepNumber(b.Step)) })
+	return out
+}
+
+// s48StepNumber is n of impl.md step "48.n".
+func s48StepNumber(step string) int {
+	_, n, _ := strings.Cut(step, ".")
+	i, _ := strconv.Atoi(n)
+	return i
+}
+
+// s48ShellScenarios are the DH-S-48 scenarios of steps 48.1..48.5
+// (implementation-plan Stage 10.2), the shell and page-policy rows.
+// ELECTRONBUILDER-1 is macOS-only (recorded NotRunMacOS, never run); UTIL-3
+// checks zone rules on the clean Windows VM, the machine with no zone database,
+// so it has no Linux half. DH-E-JOBS-6, which impl.md also lists under 48.1, is
+// Stage 10.3's row (s48ChatScenarios). A credential follows the index.
+var s48ShellScenarios = []S48Scenario{
+	{ID: "DH-E-ELECTRONBUILDER-1", Step: "48.1", Env: "-", MacOS: true},
+	{ID: "DH-E-BUNDLE-4", Step: "48.1", Env: "E1, E2", Linux: true, Windows: true, Credential: CredentialNone, Extra: []Service{ServiceReleaseCandidate}},
+	{ID: "DH-E-UTIL-3", Step: "48.1", Env: "E7", Windows: true, Credential: CredentialNone, Extra: []Service{ServiceReleaseCandidate, ServiceCleanVM}},
+	{ID: "DH-E-WEBAPP-1", Step: "48.2", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
+	{ID: "DH-E-WEBAPP-2", Step: "48.2", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
+	{ID: "DH-E-WEBAPP-4", Step: "48.3", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
+	{ID: "DH-E-GOUISTACK-4", Step: "48.3", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
+	{ID: "DH-E-UICONV-2", Step: "48.4", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
+	{ID: "DH-E-GOUISTACK-3", Step: "48.4", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
+	{ID: "DH-E-UICORE-4", Step: "48.5", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
+	{ID: "DH-E-UIKIT-3", Step: "48.5", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
+}
 
 // s48WorkViewScenarios are the DH-S-48 scenarios of steps 48.11..48.15
 // (implementation-plan Stage 10.4; e2e-scenarios.md Phase 16 examples table).
@@ -73,6 +122,15 @@ var s48WorkViewScenarios = []S48Scenario{
 	{ID: "DH-E-UICONV-7", Step: "48.15", Env: "reference runner, E5", Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate, ServiceReferenceRunner}},
 }
 
+// S48ScenarioOf returns the DH-S-48 scenario id.
+func S48ScenarioOf(id string) (S48Scenario, bool) {
+	i := slices.IndexFunc(S48Scenarios, func(s S48Scenario) bool { return s.ID == id })
+	if i < 0 {
+		return S48Scenario{}, false
+	}
+	return S48Scenarios[i], true
+}
+
 // S48Rows are the rows of S48Scenarios that run, in step order.
 func S48Rows() []AcceptanceRow { return stageRows(S48Scenarios) }
 
@@ -85,6 +143,45 @@ func SelectS48(lane string, ids []string) ([]AcceptanceRow, error) {
 // No DH-S-48 scenario shares an ID with a DH-S-32 or DH-S-39 row
 // (TestS48ScenariosAreUniqueAndIndexed).
 var s48Extra = extras(S48Scenarios)
+
+// The browsers and platforms of a DH-S-48 checklist row.
+const (
+	BrowserFirefox  = "Firefox"
+	BrowserSafari   = "Safari"
+	PlatformLinux   = "linux"
+	PlatformWindows = "windows"
+	PlatformMacOS   = "macos"
+)
+
+// S48ChecklistRow is one row of the DH-S-48 browser checklist: a Chromium row's
+// scenario walked by hand in Firefox on a platform it runs on, or its Safari row,
+// which reads only NotRunMacOS until the macOS return stage (D-2).
+type S48ChecklistRow struct {
+	Step, ID, Browser, Platform string
+}
+
+// s48ChecklistSteps are the steps whose Chromium rows have a Firefox checklist:
+// Stage 10.2's browser steps. The Stage 10.4 rows of 48.11..48.15 have none.
+var s48ChecklistSteps = []string{"48.2", "48.3", "48.4", "48.5"}
+
+// S48Checklist are the checklist rows of the browser scenarios of 48.2..48.5 in
+// S48Scenarios order: a Firefox row per Linux and Windows half, then a Safari row.
+func S48Checklist() []S48ChecklistRow {
+	var out []S48ChecklistRow
+	for _, s := range S48Scenarios {
+		if !s.Browser || !slices.Contains(s48ChecklistSteps, s.Step) {
+			continue
+		}
+		if s.Linux {
+			out = append(out, S48ChecklistRow{s.Step, s.ID, BrowserFirefox, PlatformLinux})
+		}
+		if s.Windows {
+			out = append(out, S48ChecklistRow{s.Step, s.ID, BrowserFirefox, PlatformWindows})
+		}
+		out = append(out, S48ChecklistRow{s.Step, s.ID, BrowserSafari, PlatformMacOS})
+	}
+	return out
+}
 
 // CandidateManifest is the file "harness-gate rc-preflight" writes beside the dsh
 // it installed, once the archive matched the release's checksum file and the
