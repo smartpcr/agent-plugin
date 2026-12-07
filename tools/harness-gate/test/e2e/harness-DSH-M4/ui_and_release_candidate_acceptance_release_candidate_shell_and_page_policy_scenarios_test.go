@@ -38,6 +38,12 @@ import (
 //     DH-S-48 firefox preflight on DSH_FIREFOX and judges the committed checklist
 //     the tester walked with closure.S48Checklist: no problem, no open row. It is
 //     selected only where DSH_FIREFOX is set.
+//   - venue mode: DSH_E2E_S102_VENUE=chromium, firefox or chromium,firefox (set by
+//     .github/workflows/e2e-ui-and-release-candidate-acceptance.yml and its Azure
+//     twin on the lab runners) makes the named scenarios required: a missing venue
+//     input fails the test instead of deselecting it, and the test fails unless
+//     each named scenario ran, passed and printed its "evidence: <scenario> passed
+//     on the <lane> lane" line.
 //   - the stand-ins (in-process proof, not release acceptance) run the same runner
 //     over a scratch git repository whose evidence admits a scored DH-S-48 run with
 //     every provided input withheld, and judge the committed checklist and fixtures
@@ -50,6 +56,9 @@ const (
 	// scenarios, selected only on their venue.
 	rcsChromiumTag = "@setup-lab-release-candidate"
 	rcsFirefoxTag  = "@setup-lab-firefox-checklist"
+
+	// rcsVenueEnv names the lab scenarios a venue run requires (chromium, firefox).
+	rcsVenueEnv = "DSH_E2E_S102_VENUE"
 
 	// rcsLabTimeout bounds one step's run on the venue: each browser scenario has a
 	// 20-minute deadline and the runner's scenario budget is 100 minutes.
@@ -272,6 +281,25 @@ func rcsFirefoxVenueMissing() []string {
 	return missing
 }
 
+// rcsVenues parses DSH_E2E_S102_VENUE into the lab scenarios this run requires.
+func rcsVenues() (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, v := range strings.Split(os.Getenv(rcsVenueEnv), ",") {
+		switch v = strings.ToLower(strings.TrimSpace(v)); v {
+		case "":
+		case "chromium", "firefox":
+			out[v] = true
+		default:
+			return nil, fmt.Errorf("%s=%q: %q is neither chromium nor firefox", rcsVenueEnv, os.Getenv(rcsVenueEnv), v)
+		}
+	}
+	return out, nil
+}
+
+// rcsLabPassed holds the evidence line of each lab scenario that ran and passed
+// in this process, keyed by scenario name (godog runs scenarios one at a time).
+var rcsLabPassed = map[string]string{}
+
 // rcsNormalize is s with LF line ends.
 func rcsNormalize(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 
@@ -292,6 +320,9 @@ type rcsWorld struct {
 	lab  bool
 	env  []string
 	runs []rcsStepRun
+
+	// evidence is what a lab scenario proved, printed only when it passes.
+	evidence string
 
 	// the browser checklist
 	doc      string // the record text judged
@@ -494,6 +525,8 @@ func (w *rcsWorld) namesCandidateAndChrome() error {
 			return fmt.Errorf("step %s's record does not name the pinned Chrome:\n%s", r.step, r.record)
 		}
 	}
+	w.evidence = fmt.Sprintf("steps %s, every row pass, candidate %s sha256=%s, release %s, Chrome %s",
+		strings.Join(rcsShellSteps, " "), bin, sum, os.Getenv(acceptance.ReleaseTagEnv), os.Getenv(acceptance.BrowserEnv))
 	return nil
 }
 
@@ -898,6 +931,7 @@ func (w *rcsWorld) firefoxPassed() error {
 	if n != 2*len(rcsBrowserRows) {
 		return fmt.Errorf("%d Firefox rows, want %d", n, 2*len(rcsBrowserRows))
 	}
+	w.evidence = fmt.Sprintf("%d Firefox rows pass with tester and date, Firefox %s", n, os.Getenv(acceptance.FirefoxEnv))
 	return nil
 }
 
@@ -943,9 +977,11 @@ func (w *rcsWorld) reports(kind, id, why string) error {
 // firefoxPreflight runs the DH-S-48 firefox preflight on this host: DSH_FIREFOX
 // set and its --version printing the Mozilla Firefox banner.
 func (w *rcsWorld) firefoxPreflight() error {
-	if _, err := rcsLane(); err != nil {
+	lane, err := rcsLane()
+	if err != nil {
 		return err
 	}
+	w.lane = lane
 	p := acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(nil)}
 	if err := p.Check(context.Background(), acceptance.ServiceFirefox); err != nil {
 		return fmt.Errorf("firefox preflight: %w", err)
@@ -955,9 +991,14 @@ func (w *rcsWorld) firefoxPreflight() error {
 
 func InitializeScenario_ui_and_release_candidate_acceptance_release_candidate_shell_and_page_policy_scenarios(ctx *godog.ScenarioContext) {
 	w := &rcsWorld{}
-	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
+	ctx.After(func(c context.Context, sc *godog.Scenario, err error) (context.Context, error) {
 		for _, d := range w.tmp {
 			os.RemoveAll(d)
+		}
+		if err == nil && w.evidence != "" {
+			line := fmt.Sprintf("evidence: %s passed on the %s lane: %s", sc.Name, w.lane, w.evidence)
+			rcsLabPassed[sc.Name] = line
+			fmt.Println(line)
 		}
 		return c, err
 	})
@@ -1001,15 +1042,28 @@ func TestE2E_ui_and_release_candidate_acceptance_release_candidate_shell_and_pag
 		}
 	})
 	// Off their venue the lab scenarios are not selected, so they are never
-	// reported as passed; the stand-ins do not close them.
-	var deselect []string
+	// reported as passed; the stand-ins do not close them. A venue run
+	// (DSH_E2E_S102_VENUE) requires its scenarios: a missing input fails, and so
+	// does a scenario that did not run and pass.
+	venues, err := rcsVenues()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deselect, required []string
 	for _, lab := range []struct {
-		tag, scenario string
-		missing       []string
+		venue, tag, scenario string
+		missing              []string
 	}{
-		{rcsChromiumTag, "Shell scenarios pass in Chromium", rcsChromiumVenueMissing()},
-		{rcsFirefoxTag, "Firefox checklist", rcsFirefoxVenueMissing()},
+		{"chromium", rcsChromiumTag, "Shell scenarios pass in Chromium", rcsChromiumVenueMissing()},
+		{"firefox", rcsFirefoxTag, "Firefox checklist", rcsFirefoxVenueMissing()},
 	} {
+		if venues[lab.venue] {
+			if len(lab.missing) > 0 {
+				t.Fatalf("%s=%s requires %q, but this machine lacks %s", rcsVenueEnv, os.Getenv(rcsVenueEnv), lab.scenario, strings.Join(lab.missing, ", "))
+			}
+			required = append(required, lab.scenario)
+			continue
+		}
 		if len(lab.missing) == 0 {
 			continue
 		}
@@ -1030,5 +1084,10 @@ func TestE2E_ui_and_release_candidate_acceptance_release_candidate_shell_and_pag
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the release candidate shell and page policy scenarios failed")
+	}
+	for _, s := range required {
+		if _, ok := rcsLabPassed[s]; !ok {
+			t.Fatalf("%s=%s: %q did not run and pass, so it printed no evidence line", rcsVenueEnv, os.Getenv(rcsVenueEnv), s)
+		}
 	}
 }

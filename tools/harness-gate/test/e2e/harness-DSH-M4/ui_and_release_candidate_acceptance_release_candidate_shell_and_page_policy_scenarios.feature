@@ -23,7 +23,12 @@ Feature: Release candidate shell and page policy scenarios (DH-S-48 steps 48.1 t
   # is selected only where DSH_FIREFOX names the operator's Firefox; it reads the
   # committed checklist the tester walked. Elsewhere both are deselected and logged
   # as skipped, so they stay open and never report passed. On the venue a missing
-  # input is pending, which the strict suite reports as a failure.
+  # input is pending, which the strict suite reports as a failure. The lab jobs of
+  # .github/workflows/e2e-ui-and-release-candidate-acceptance.yml (and
+  # test/e2e/ui-and-release-candidate-acceptance/azure-pipeline.yml) set
+  # DSH_E2E_S102_VENUE=chromium or firefox, which forbids the deselection: there a
+  # missing input fails the test, and the test fails unless the scenario passed and
+  # printed "evidence: <scenario> passed on the <lane> lane".
   @setup-lab-release-candidate @proof:service:chromium @proof:service:windows-host @proof:service:linux-wsl
   Scenario: Shell scenarios pass in Chromium
     Given this host's lane has the installed release candidate, the pinned Chrome and the clean VM of its rows
