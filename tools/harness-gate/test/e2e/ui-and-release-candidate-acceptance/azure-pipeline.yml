@@ -1,0 +1,137 @@
+# Stage 10.2 E2E (impl.md DH-S-48 steps 48.1..48.5, release candidate shell and
+# page-policy scenarios) on Azure Pipelines. Mirrors
+# .github/workflows/e2e-ui-and-release-candidate-acceptance.yml.
+#
+# Manual runs only (no trigger, no pr). Setup lab: the self-hosted pool
+# forge-lab-hw, with demands selecting each lane's dsh-m4-acceptance agent (E1
+# Windows host, E2 WSL) that holds the signed-in claude-code route and the pinned
+# Chrome for Testing (dsh-chrome-cft) for "Shell scenarios pass in Chromium", or
+# the operator's Firefox (dsh-firefox) for "Firefox checklist". The variable
+# group forge-dsh-m4-lab declares DSH_BIN_WIN / DSH_BIN_WSL (the candidate
+# rc-preflight installed), DSH_BROWSER, DSH_CLEAN_VM_WIN, DSH_FIREFOX_WIN /
+# DSH_FIREFOX_WSL and the DSH_SCENARIO_* row drivers; Azure exposes each
+# non-secret group variable to the steps as an environment variable. Each job
+# sets DSH_E2E_S102_VENUE, which forbids the off-venue deselection: a missing
+# input fails the test, and the test fails unless the scenario passed and printed
+# its "evidence: <scenario> passed on the <lane> lane" line. The job also fails
+# if any scenario skips or that line is missing. -count=1 bypasses the Go test
+# cache on the persistent pool: an evidence run must execute.
+trigger: none
+pr: none
+
+parameters:
+  - name: releaseTag
+    displayName: Release candidate tag (vX.Y.Z-rc.N) installed as DSH_BIN_WIN / DSH_BIN_WSL
+    type: string
+  - name: scenarios
+    displayName: Which acceptance scenarios to run
+    type: string
+    default: both
+    values: [both, chromium, firefox]
+  - name: lanes
+    displayName: Lanes (agent OS demand and its extra demands)
+    type: object
+    default:
+      - { name: win, os: Windows_NT, demands: [] }
+      - { name: wsl, os: Linux, demands: [wsl] }
+
+variables:
+  - group: forge-dsh-m4-lab
+  - name: GOWORK
+    value: "off"
+  - name: SUITE
+    value: '^TestE2E_ui_and_release_candidate_acceptance_release_candidate_shell_and_page_policy_scenarios$'
+
+jobs:
+  - ${{ each lane in parameters.lanes }}:
+      - ${{ if ne(parameters.scenarios, 'firefox') }}:
+          - job: chromium_${{ lane.name }}
+            displayName: Shell scenarios pass in Chromium (${{ lane.name }})
+            timeoutInMinutes: 620
+            pool:
+              name: forge-lab-hw
+              demands:
+                - Agent.OS -equals ${{ lane.os }}
+                - ${{ each d in lane.demands }}:
+                    - ${{ d }}
+                - dsh-m4-acceptance
+                - dsh-signed-in-claude
+                - dsh-chrome-cft
+            steps:
+              - checkout: self
+              - task: GoTool@0
+                inputs:
+                  version: "1.27.4"
+              # An undefined variable-group macro stays as its literal text, e.g.
+              # "$(DSH_BIN_WIN)", so a value of that form counts as unset too.
+              - pwsh: |
+                  $need = @('DSH_RELEASE_TAG', 'DSH_BIN', 'DSH_BROWSER')
+                  if ('${{ lane.name }}' -eq 'win') { $need += 'DSH_CLEAN_VM_WIN' }
+                  $missing = $need | Where-Object { $v = [Environment]::GetEnvironmentVariable($_); -not $v -or $v -match '^\$\(.+\)$' }
+                  if ($missing) { Write-Output "##vso[task.logissue type=error]not set: $($missing -join ', ')"; exit 1 }
+                  $log = "$(Build.ArtifactStagingDirectory)/dh-s-48-shell-chromium-${{ lane.name }}.txt"
+                  "commit $(Build.SourceVersion); candidate $env:DSH_RELEASE_TAG at $env:DSH_BIN; lane ${{ lane.name }}" | Tee-Object $log
+                  go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 600m -run "$env:SUITE" ./test/e2e/harness-DSH-M4/ 2>&1 | Tee-Object -Append $log
+                  $code = $LASTEXITCODE
+                  $text = Get-Content -Raw $log
+                  if ($code -ne 0) { exit $code }
+                  if ($text.Contains('--- SKIP') -or $text.Contains('Shell scenarios pass in Chromium skipped')) { Write-Output 'a required scenario skipped'; exit 1 }
+                  if (-not $text.Contains('evidence: Shell scenarios pass in Chromium passed on the ${{ lane.name }} lane: ')) {
+                    Write-Output 'Shell scenarios pass in Chromium did not run and pass on the ${{ lane.name }} lane'; exit 1
+                  }
+                displayName: Shell scenarios pass in Chromium (must run on the venue and pass)
+                env:
+                  DSH_E2E_S102_VENUE: chromium
+                  DSH_RELEASE_TAG: ${{ parameters.releaseTag }}
+                  ${{ if eq(lane.name, 'win') }}:
+                    DSH_BIN: $(DSH_BIN_WIN)
+                  ${{ else }}:
+                    DSH_BIN: $(DSH_BIN_WSL)
+              - task: PublishPipelineArtifact@1
+                condition: always()
+                inputs:
+                  targetPath: $(Build.ArtifactStagingDirectory)
+                  artifact: e2e-dh-s-48-shell-chromium-${{ lane.name }}
+
+      - ${{ if ne(parameters.scenarios, 'chromium') }}:
+          - job: firefox_${{ lane.name }}
+            displayName: Firefox checklist (${{ lane.name }})
+            timeoutInMinutes: 45
+            pool:
+              name: forge-lab-hw
+              demands:
+                - Agent.OS -equals ${{ lane.os }}
+                - ${{ each d in lane.demands }}:
+                    - ${{ d }}
+                - dsh-m4-acceptance
+                - dsh-firefox
+            steps:
+              - checkout: self
+              - task: GoTool@0
+                inputs:
+                  version: "1.27.4"
+              - pwsh: |
+                  $v = $env:DSH_FIREFOX
+                  if (-not $v -or $v -match '^\$\(.+\)$') { Write-Output "##vso[task.logissue type=error]not set: DSH_FIREFOX"; exit 1 }
+                  $log = "$(Build.ArtifactStagingDirectory)/dh-s-48-firefox-checklist-${{ lane.name }}.txt"
+                  "commit $(Build.SourceVersion); Firefox $v; lane ${{ lane.name }}" | Tee-Object $log
+                  go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 30m -run "$env:SUITE" ./test/e2e/harness-DSH-M4/ 2>&1 | Tee-Object -Append $log
+                  $code = $LASTEXITCODE
+                  $text = Get-Content -Raw $log
+                  if ($code -ne 0) { exit $code }
+                  if ($text.Contains('--- SKIP') -or $text.Contains('Firefox checklist skipped')) { Write-Output 'a required scenario skipped'; exit 1 }
+                  if (-not $text.Contains('evidence: Firefox checklist passed on the ${{ lane.name }} lane: ')) {
+                    Write-Output 'Firefox checklist did not run and pass on the ${{ lane.name }} lane'; exit 1
+                  }
+                displayName: Firefox checklist (must run on the venue and pass)
+                env:
+                  DSH_E2E_S102_VENUE: firefox
+                  ${{ if eq(lane.name, 'win') }}:
+                    DSH_FIREFOX: $(DSH_FIREFOX_WIN)
+                  ${{ else }}:
+                    DSH_FIREFOX: $(DSH_FIREFOX_WSL)
+              - task: PublishPipelineArtifact@1
+                condition: always()
+                inputs:
+                  targetPath: $(Build.ArtifactStagingDirectory)
+                  artifact: e2e-dh-s-48-firefox-checklist-${{ lane.name }}
