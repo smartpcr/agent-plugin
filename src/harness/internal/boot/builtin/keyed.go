@@ -22,7 +22,8 @@ import (
 // route over a vendor's API with an API key held as a secret reference. Like
 // llm.deepseek, no shipped profile or preset mounts them (optional.yml, INV-G1):
 // a configuration layer inserts one, host.sharing must enable model-request for
-// its endpoint, and cli.headless's route selects it.
+// its endpoint, and cli.headless's route selects it. Each asks for its permit as
+// it loads, so it injects sharing.ConfiguredKey, like llm.deepseek.
 const (
 	OpenAIChatName      = "llm.openai-chat"
 	OpenAIResponsesName = "llm.openai-responses"
@@ -66,7 +67,7 @@ func keyedComponent(name string, build keyedRoute) *cordis.Component {
 		if err != nil {
 			return err
 		}
-		gate, err := sharing.Key.Get(ctx)
+		gate, err := sharing.ConfiguredKey.Get(ctx)
 		if err != nil {
 			return err
 		}
@@ -113,7 +114,7 @@ func keyedComponent(name string, build keyedRoute) *cordis.Component {
 			return func() error { reg.Close(); permit.Release(); return nil }, nil
 		})
 		return err
-	}, cordis.WithInject(llm.RuntimeKey.Name(), secret.Key.Name(), egress.Key.Name(), sharing.Key.Name()))
+	}, cordis.WithInject(llm.RuntimeKey.Name(), secret.Key.Name(), egress.Key.Name(), sharing.ConfiguredKey.Name()))
 }
 
 // keyedItems are the keyed route catalogue items.

@@ -149,7 +149,9 @@ func claudeCodeItem() catalog.Item {
 // DSH-M2-GAPS): it registers the deepseek-official route (deepseek.Route) over
 // the DeepSeek Anthropic-compatible API. No shipped profile or preset mounts it
 // (optional.yml, INV-G1); a configuration layer inserts it, host.sharing must
-// enable model-request for its endpoint, and cli.headless's route selects it.
+// enable model-request for its endpoint, and cli.headless's route selects it. It
+// asks for its permit as it loads, so it injects sharing.ConfiguredKey and loads
+// after host.sharing has applied the launch's settings.
 const DeepSeekName = "llm.deepseek"
 
 // DeepSeekConfig is llm.deepseek's configuration (architecture.md sec. 4.1).
@@ -214,7 +216,7 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 	if err != nil {
 		return err
 	}
-	gate, err := sharing.Key.Get(ctx)
+	gate, err := sharing.ConfiguredKey.Get(ctx)
 	if err != nil {
 		return err
 	}
@@ -267,7 +269,7 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 		}, nil
 	})
 	return err
-}, cordis.WithInject(llm.RuntimeKey.Name(), secret.Key.Name(), egress.Key.Name(), sharing.Key.Name()))
+}, cordis.WithInject(llm.RuntimeKey.Name(), secret.Key.Name(), egress.Key.Name(), sharing.ConfiguredKey.Name()))
 
 // deepSeekLister sets base's lister when the route follows the vendor listing:
 // the last good listing is kept in machine state when storage.db is mounted,

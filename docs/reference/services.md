@@ -33,6 +33,7 @@ A service is a key a component provides to the tree; another component injects i
 | `host.otlplog` | `host.otlplog` |
 | `host.routes.sessions.drafts` | `ui.composer` |
 | `host.routes.settings.view` | `ui.settings` |
+| `host.sharing.configured` | `host.sharing` |
 | `host.stream` | `host.stream` |
 | `host.userterm` | `host.userterm` |
 | `host.web` | `host.web` |
@@ -136,7 +137,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `host.routes.settings` |  |  |  | all |
 | `host.routes.terminals` |  |  |  | all |
 | `host.routes.workspaces` | `workspaces.Config` |  |  | all |
-| `host.sharing` | `sharing.Config` |  |  | all |
+| `host.sharing` | `sharing.Config` | `host.sharing.configured` |  | all |
 | `host.stream` |  | `host.stream` |  | all |
 | `host.userterm` | `userterm.Config` | `host.userterm` |  | all |
 | `host.web` | `web.Config` | `host.web` |  | all |
