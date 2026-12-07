@@ -117,9 +117,12 @@ func TestZoneRulesResolveWithoutZoneDatabase(t *testing.T) {
 	})
 }
 
-// TestZonedScheduleWithoutZoneDatabase is the DH-E-JOBS-6 scenario
-// (docs/harness/areas/jobs-schedule-goal-plan.md; DH-D-JOBS-4; authored and run
-// in DH-S-48, 48.1).
+// TestZonedScheduleWithoutZoneDatabase is a second test of DH-E-JOBS-6
+// (docs/harness/areas/jobs-schedule-goal-plan.md; DH-D-JOBS-4). It is not the
+// scenario's test and carries no scenario directive: one test per ID, and the
+// row is Stage 10.3's (implementation-plan Stage 9.6 and step 48.8;
+// s48ChatScenarios), whose test is TestZonedScheduleOnCleanWindows. Its stage
+// owner decides whether to remove it.
 //
 // Given the released candidate on a Windows machine with no Go and no
 // ZONEINFO, and an empty home,
@@ -132,8 +135,6 @@ func TestZoneRulesResolveWithoutZoneDatabase(t *testing.T) {
 // scenario.Run; the VM's run directory is removed by rcRemote.
 //
 // Inputs: DSH_BIN; DSH_CLEAN_VM_WIN, the VM the body runs on (rcOnCleanVM).
-//
-//dsh:scenario DH-E-JOBS-6
 func TestZonedScheduleWithoutZoneDatabase(t *testing.T) {
 	scenario.Run(t, "DH-E-JOBS-6", rcZoneNeeds(), func(s *scenario.S) {
 		if !rcOnCleanVM(t, s, "TestZonedScheduleWithoutZoneDatabase") {
