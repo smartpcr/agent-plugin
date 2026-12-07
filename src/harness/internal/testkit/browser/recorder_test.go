@@ -12,7 +12,7 @@ import (
 )
 
 // The recorder tests feed record the events the browser would send; they
-// need no browser (M3-C-15). browser_scenario_test.go drives a real one.
+// need no browser (M3-C-15). browser_chromium_test.go drives a real one.
 
 func TestRecordKeepsEventsInOrder(t *testing.T) {
 	b := newBrowser()

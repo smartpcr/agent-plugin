@@ -428,7 +428,7 @@ func skfInS6(file string) bool {
 	case dir == "internal/ui/assets":
 		return strings.HasSuffix(base, "_test.go")
 	default:
-		return file == "internal/ui/nav/nav_scenario_test.go"
+		return vbThen(file) == "internal/ui/nav/nav_scenario_test.go"
 	}
 }
 
@@ -1018,7 +1018,7 @@ func (s *skfState) convertedFilesAndFacade() error {
 		"internal/ui/assets/release_test.go",
 		"internal/ui/assets/testhook_test.go",
 	} {
-		if !skfIsFile(filepath.Join(mod, filepath.FromSlash(rel))) {
+		if !skfIsFile(filepath.Join(mod, filepath.FromSlash(vbNow(rel)))) {
 			return fmt.Errorf("%s is missing", rel)
 		}
 	}

@@ -82,7 +82,49 @@ const r3sScenarioTags = "-tags=replay,scenario,bench"
 
 var r3sTmp string // the suite's temp dir
 
-func r3sIsR3(file string) bool { return slices.Contains(r3sFiles, file) }
+// vbRenamed maps files renamed after the story, relative to src/harness, from
+// the path they had at the story's stage commits to their path now. A
+// *_scenario_test.go file authors a DH-E scenario (tools/harness-gate
+// acceptance.FileSuffix), and these browser component tests and the DSH-M3
+// guarded e2e test author none. The R3 lists and the goldens record the stage
+// commits, so they keep the old paths; a read of the worktree or of HEAD goes
+// through vbNow, and a path from the gate's findings through vbThen.
+var vbRenamed = map[string]string{
+	"internal/ui/composer/composer_scenario_test.go": "internal/ui/composer/composer_browser_test.go",
+	"internal/ui/dock/layout_scenario_test.go":       "internal/ui/dock/layout_browser_test.go",
+	"internal/ui/gallery/gallery_scenario_test.go":   "internal/ui/gallery/gallery_browser_test.go",
+	"internal/ui/kit/dock/panes_scenario_test.go":    "internal/ui/kit/dock/panes_browser_test.go",
+	"internal/ui/menu/context_scenario_test.go":      "internal/ui/menu/context_browser_test.go",
+	"internal/ui/menu/widgets_scenario_test.go":      "internal/ui/menu/widgets_browser_test.go",
+	"internal/ui/nav/nav_scenario_test.go":           "internal/ui/nav/nav_browser_test.go",
+	"internal/ui/shell/island_scenario_test.go":      "internal/ui/shell/island_browser_test.go",
+	"internal/ui/shell/stream_scenario_test.go":      "internal/ui/shell/stream_browser_test.go",
+	"test/e2e/harness-DSH-M3/dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario_test.go": "test/e2e/harness-DSH-M3/dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_test.go",
+}
+
+// vbNow is the current path of file, a path relative to src/harness as the
+// story's stage commits name it.
+func vbNow(file string) string {
+	if now, ok := vbRenamed[file]; ok {
+		return now
+	}
+	return file
+}
+
+// vbThen is the path the stage commits name file by, file being a path
+// relative to src/harness on the current tree.
+func vbThen(file string) string {
+	for then, now := range vbRenamed {
+		if now == file {
+			return then
+		}
+	}
+	return file
+}
+
+// r3sIsR3 reports whether file, by its stage-commit path or its current one, is
+// one of the 12 R3 files.
+func r3sIsR3(file string) bool { return slices.Contains(r3sFiles, vbThen(file)) }
 
 func r3sQG45(msg string) bool {
 	return strings.Contains(msg, "(QG-4)") || strings.Contains(msg, "(QG-5)")
@@ -182,7 +224,7 @@ func (s *r3sState) branchWithHgBuilt() error {
 		return err
 	}
 	for _, f := range r3sFiles {
-		if !skfIsFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(f))) {
+		if !skfIsFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(vbNow(f)))) {
 			return fmt.Errorf("R3 file %s is missing", f)
 		}
 	}
@@ -305,7 +347,7 @@ func (s *r3sState) countsNotHigher() error {
 	head := map[string]int{}
 	for _, f := range st.findings {
 		if r3sImport(f.msg) && r3sIsR3(f.file) {
-			head[f.file]++
+			head[vbThen(f.file)]++
 		}
 	}
 	var bad []string
@@ -418,7 +460,7 @@ func (s *r3sState) r3sR3Tests(pkg string) ([]string, error) {
 		if path.Dir(f) != pkg {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(f)))
+		b, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(vbNow(f))))
 		if err != nil {
 			return nil, err
 		}
@@ -537,7 +579,7 @@ func (s *r3sState) baseAndHeadOfSeven() error {
 		}
 		// Branch HEAD as Forge prepared it: the worktree file the gate vets,
 		// so a later commit that weakens a wait is judged too.
-		b, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(f)))
+		b, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(vbNow(f))))
 		if err != nil {
 			return err
 		}

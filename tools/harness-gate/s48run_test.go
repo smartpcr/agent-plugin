@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
 // The acceptance command runs DH-S-48 one impl.md step at a time: --step keeps
@@ -214,5 +215,119 @@ func TestS48RunnerAdmitsItsOwnStageRequirement(t *testing.T) {
 	if err := s32ScenariosFor(acceptance.S39Stage, nil)(context.Background(), c, &out, acceptance.RouteClaudeCode, []string{"DH-E-API-5"}); err == nil ||
 		!strings.Contains(err.Error(), "DH-E-API-5 requires DH-S-48, not built") || strings.Contains(out.String(), "TestAPI5") {
 		t.Errorf("a DH-S-39 run of DH-E-API-5 = %v, want refused before any test:\n%s", err, out.String())
+	}
+}
+
+// The Stage 10.3 rows run by step the same way: a --scenario of another step or
+// lane, and a step with no row on the lane, are refused before anything starts.
+func TestS48AcceptanceCommandSelectsChatRows(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--stage", "DH-S-48", "--lane", "win", "--step", "48.6", "--scenario", "DH-E-VIEW-6", "--run", "r1"}, "DH-E-VIEW-6 is step 48.10, not 48.6"},
+		{[]string{"--stage", "DH-S-48", "--lane", "wsl", "--scenario", "DH-E-JOBS-6", "--run", "r1"}, "DH-E-JOBS-6 has no wsl half"},
+		{[]string{"--stage", "DH-S-48", "--lane", "wsl", "--step", "48.1", "--run", "r1"}, "--step 48.1: no DH-S-48 row runs on lane wsl"},
+	} {
+		var stderr bytes.Buffer
+		if code := runAcceptance(context.Background(), append([]string{"--root", t.TempDir()}, tc.args...), io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("acceptance %q: exit %d, stderr %q; want 2 naming %q", tc.args, code, stderr.String(), tc.want)
+		}
+	}
+	rows, err := acceptance.SelectS48("win", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := selectStep(rows, acceptance.S48Stage, "win", "48.6", false)
+	var ids []string
+	for _, r := range got {
+		ids = append(ids, r.ID)
+	}
+	if err != nil || !slices.Equal(ids, []string{"DH-E-UICHAT-1", "DH-E-LEXICAL-1"}) {
+		t.Errorf("step 48.6 on win = %q, %v; want UICHAT-1 and LEXICAL-1", ids, err)
+	}
+}
+
+// A Chromium that is not pinned fails, never skips: step 48.6 on lane win records
+// both rows "fail (preflight: chromium)" through acceptance.S48Probe and their
+// Safari halves not run, nothing runs, and DH-S-48 stays open.
+func TestS48RunnerRecordsPreflightFailure(t *testing.T) {
+	all, err := acceptance.SelectS48("win", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := selectStep(all, acceptance.S48Stage, "win", "48.6", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &s32Fake{}
+	d := f.deps()
+	d.stage = acceptance.S48Stage
+	d.probe = acceptance.S48Probe{S39Probe: acceptance.S39Probe{
+		Getenv: func(string) string { return "" },
+		Base:   func(context.Context, acceptance.Service) error { return nil },
+	}}.Check
+	gates := (&Config{Root: t.TempDir()}).S32Gates("win", acceptance.RouteClaudeCode, rows, d)
+	var out bytes.Buffer
+	res := Run(context.Background(), &out, gates[1:])
+	if ExitCode(res) != 1 {
+		t.Fatalf("results %+v, want the run failed:\n%s", res, out.String())
+	}
+	if len(f.ran) != 0 {
+		t.Errorf("ran %q with no pinned Chromium", f.ran)
+	}
+	for _, want := range []string{
+		"DH-E-UICHAT-1 (step 48.6, lane win, credential none): preflight windows-host, chromium, release-candidate: fail (preflight: chromium)",
+		"DH-E-LEXICAL-1 (step 48.6, lane win, credential none): preflight windows-host, chromium, release-candidate: fail (preflight: chromium)",
+		"row: DH-E-LEXICAL-1 [macOS]: " + acceptance.NotRunMacOS,
+		"DH-S-48 stays open",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("record lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// The DH-S-48 record keeps the EV-7 shape and has a Scenarios row for every half
+// of every Stage 10.3 row: a Linux (WSL) and a Windows row per gate half, and a
+// Safari row, pre-filled with the excluded label, per Safari half. While the
+// entry is refused none reads passed.
+func TestS48RecordHasChatRunnerRows(t *testing.T) {
+	rec, err := closure.ReadRecord(filepath.Join("..", ".."), m4Story, acceptance.S48Stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := closure.ShapeProblems(rec); len(p) > 0 {
+		t.Errorf("record shape:\n%s", strings.Join(p, "\n"))
+	}
+	got := map[string]string{}
+	for _, r := range rec.Scenarios.Rows {
+		key := r.Get("scenario") + " | " + r.Get("variant")
+		if _, dup := got[key]; dup {
+			t.Errorf("%s is recorded twice", key)
+		}
+		got[key] = r.Get("result")
+	}
+	chat := []string{"48.1", "48.6", "48.7", "48.8", "48.9", "48.10"}
+	for _, s := range acceptance.S48Scenarios {
+		if !slices.Contains(chat, s.Step) {
+			continue
+		}
+		var halves []string
+		for _, r := range s.Rows() {
+			halves = append(halves, map[string]string{"wsl": "Linux (WSL)", "win": "Windows"}[r.Lane])
+		}
+		if s.MacOS {
+			halves = append(halves, "Safari")
+		}
+		for _, h := range halves {
+			res, ok := got[s.ID+" | "+h]
+			switch {
+			case !ok:
+				t.Errorf("%s | %s has no Scenarios row", s.ID, h)
+			case (h == "Safari") != (res == acceptance.NotRunMacOS) || res == "passed":
+				t.Errorf("%s | %s: result %q", s.ID, h, res)
+			}
+		}
 	}
 }
