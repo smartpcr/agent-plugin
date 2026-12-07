@@ -36,7 +36,9 @@ func laneFullScreen() string {
 	if runtime.GOOS == "windows" {
 		return `$e=[char]27; [Console]::Write("$e[?1049h"); $s=''; try { while ($true) { $w=[Console]::WindowWidth; $h=[Console]::WindowHeight; $n="$($w)x$($h)"; if ($n -ne $s) { $s=$n; [Console]::Write("$e[2J$e[$($h);1Hlane" + "full=$n") }; Start-Sleep -Milliseconds 100 } } finally { [Console]::Write("$e[?1049l") }`
 	}
-	return `trap 'printf "\\033[?1049l"; exit' INT; printf '\\033[?1049h'; s=; while :; do n="$(tput cols)x$(tput lines)"; if [ "$n" != "$s" ]; then s=$n; printf '\\033[2J\\033[%d;1Hlane%s' "$(tput lines)" "full=$n"; fi; sleep 0.1; done`
+	// A subshell: the interactive shell itself aborts a loop on Ctrl-C without
+	// running its INT trap, and the trap's exit would end the session's shell.
+	return `(trap 'printf "\\033[?1049l"; exit' INT; printf '\\033[?1049h'; s=; while :; do n="$(tput cols)x$(tput lines)"; if [ "$n" != "$s" ]; then s=$n; printf '\\033[2J\\033[%d;1Hlane%s' "$(tput lines)" "full=$n"; fi; sleep 0.1; done)`
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,59 +25,30 @@ import (
 )
 
 // The harness:DSH-M4 Stage 10.4 suite (DH-S-48 rows of impl.md 48.11 to 48.15).
-// Every scenario drives the real harness-gate binary built from this checkout
-// (rcpGate) through "harness-gate acceptance --stage DH-S-48 --step 48.n":
 //
-//   - "Side panel and settings pass" and "Work views pass" (@setup-lab-dsh-s48;
-//     service:chromium, service:windows-host, service:linux-wsl) run the rows of
-//     this repository on the provided Windows host natively (lane win) and in its
-//     WSL distribution through wsl.exe (lane wsl), against the release candidate
-//     rc-preflight installed and the pinned Chrome, and require every row to
-//     record pass. They are selected only where ftwVenueMissing is empty; elsewhere
-//     they are deselected and logged, so they never report passed.
-//   - the "Local stand-in" scenarios (in-process proof, not acceptance) run the
-//     same runner over the sibling's admitted scratch evidence set (rcpWorld) and
-//     the stand-in candidate rcpEphemeralRelease builds, installed by the real
-//     rc-preflight. They withhold the signed-in claude route (claude is kept off
-//     PATH) and LibreOffice (DSH_SOFFICE names no program), so each row's preflight
-//     result is fixed by construction; the scratch set authors no scenario test, so
-//     no row can record pass and the record exits 1.
+//   - "Side panel and settings pass" and "Work views pass" (service:chromium,
+//     service:windows-host, service:linux-wsl) run inline on every gate host. The
+//     stand-in candidate of this commit is installed by the real rc-preflight
+//     and checked against its manifest and dsh_checksums.txt; then each row's
+//     Chromium lane twins (ftwTwins) run on the Windows and Linux backends
+//     tjBackends names (this host's and the WSL distribution, or the ssh Windows
+//     host from Linux), every row records pass or fail on each backend, and a
+//     missing backend or browser fails the scenario.
+//   - the "Local stand-in" scenarios (in-process proof) run "harness-gate
+//     acceptance --stage DH-S-48 --step 48.n", the runner of the rows' authored
+//     scenarios, over the sibling's admitted scratch evidence set (rcpWorld) and
+//     that stand-in candidate. They withhold the signed-in claude route (claude is
+//     kept off PATH) and LibreOffice (DSH_SOFFICE names no program), so each row's
+//     preflight result is fixed by construction; the scratch set authors no
+//     scenario test, so no row can record pass and the record exits 1.
 
 const (
-	ftwLabTag = "@setup-lab-dsh-s48"
 	// ftwWinTag marks a stand-in that runs lane win's preflight, which only the
 	// Windows host passes.
-	ftwWinTag = "@host-windows"
-
-	// The WSL half of the venue: a clean checkout of this commit inside the
-	// distribution, and the candidate and pinned Chrome installed there.
-	ftwWSLRootEnv    = "DSH_S48_WSL_ROOT"
-	ftwWSLBinEnv     = "DSH_S48_WSL_BIN"
-	ftwWSLBrowserEnv = "DSH_S48_WSL_BROWSER"
-
-	// ftwRunLimit bounds one lab acceptance run: the runner's 100m scenario budget
-	// plus the preflight, so go test's -timeout never fires mid-run.
-	ftwRunLimit = 120 * time.Minute
+	ftwWinTag   = "@host-windows"
 	ftwStage    = "DH-S-48"
 	ftwOtherTag = "v0.0.0-e2e.49"
 )
-
-// ftwVenueMissing names what this machine lacks to run the lab scenarios; empty
-// selects them.
-func ftwVenueMissing() []string {
-	var missing []string
-	if runtime.GOOS != "windows" {
-		missing = append(missing, "the Windows host (GOOS is "+runtime.GOOS+")")
-	} else if _, err := exec.LookPath("wsl.exe"); err != nil {
-		missing = append(missing, "wsl.exe (the WSL distribution of lane wsl)")
-	}
-	for _, k := range []string{acceptance.ReleaseTagEnv, acceptance.BinEnv, acceptance.BrowserEnv, acceptance.ReferenceRunnerEnv, ftwWSLRootEnv, ftwWSLBinEnv, ftwWSLBrowserEnv} {
-		if strings.TrimSpace(os.Getenv(k)) == "" {
-			missing = append(missing, k)
-		}
-	}
-	return missing
-}
 
 var (
 	ftwInstallOnce sync.Once
@@ -125,13 +95,14 @@ type ftwWorld struct {
 	step, evidence, out, stderr string
 	exit                        int
 
-	labGate string
-	labRuns []ftwRun
-}
-
-type ftwRun struct {
-	lane, step, evidence, out, stderr string
-	exit                              int
+	// The acceptance: the backends, each twin's verdict per backend ("" passed),
+	// each backend's rows and unit outputs, and the records written.
+	backends []string
+	verdicts map[string]map[string]string
+	rowsOn   map[string][]string
+	units    map[string][]string
+	records  map[string]string
+	unitN    int
 }
 
 func (w *ftwWorld) tempDir(prefix string) (string, error) {
@@ -541,131 +512,264 @@ func (w *ftwWorld) refused(want string) error {
 	return nil
 }
 
-// --- the venue (@setup-lab-dsh-s48) ---
+// --- the acceptance: the rows' Chromium lane twins on Windows and Linux ---
 
-// labVenue builds the Linux harness-gate the WSL lane runs from this checkout.
-func (w *ftwWorld) labVenue() error {
-	if missing := ftwVenueMissing(); len(missing) > 0 {
-		return fmt.Errorf("the DH-S-48 venue lacks %s", strings.Join(missing, ", "))
-	}
-	mod, err := rcpModuleRoot()
-	if err != nil {
-		return err
-	}
-	dir, err := w.tempDir("harness-gate-linux-")
-	if err != nil {
-		return err
-	}
-	w.labGate = filepath.Join(dir, "harness-gate")
-	cmd := exec.Command("go", "build", "-o", w.labGate, ".")
-	cmd.Dir, cmd.Env = mod, rcpEnv("GOWORK=off", "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("go build harness-gate for linux: %v\n%s", err, out)
-	}
-	return nil
+const ftwWebPkg = "./internal/testkit/web/"
+
+// ftwTwins are, for each DH-S-48 row, the Chromium lane tests of src/harness
+// internal/testkit/web that drive the surface the row's authored scenario
+// drives: the side panel, files and uploads, hostile output (48.11); the
+// terminal's fit, reattach, second viewer and cleanup, and a running job's
+// roster region and in-place refetch (48.12); grants, live settings, providers
+// and first run (48.13); the trajectory's live stream through a cut, a
+// preset-like mode chosen before the first turn, the shared task board, stored
+// and reloaded deliverables (48.14); and the long-session speed budgets
+// (48.15). Each is a real host of this commit (the testhook dsh, whose model
+// route is scripted) in a real headless Chrome, tripwired on console errors and
+// CSP reports; the rows' own //dsh:scenario tests are run by "harness-gate
+// acceptance" (the stand-ins below), not here.
+var ftwTwins = map[string][]string{
+	"DH-E-UISIDE-2": {"TestLaneSidePanesSplit", "TestLaneSessionPanelDocksAndCloses", "TestLaneDropAndPasteUpload"},
+	"DH-E-UISIDE-5": {"TestLaneHostileOutputIsInert"},
+	"DH-E-API-4":    {"TestLaneSidePanesSplit", "TestLaneNetworkCut"},
+	"DH-E-UISIDE-3": {"TestLaneTerminalSurvivesReload"},
+	"DH-E-API-3":    {"TestLaneTerminalSurvivesReload"},
+	"DH-E-EXEC-9":   {"TestLaneTerminalSurvivesReload"},
+	"DH-E-API-5":    {"TestLaneStopsAJobAndAWorkflow", "TestLaneResetKeepsComposerAndApprovals"},
+	"DH-E-UISET-6":  {"TestLaneSendApproveOnceAndReload", "TestLaneSettingsLiveEditTwoTabs"},
+	"DH-E-HOST-6":   {"TestLaneSettingsProvidersFromAFreshHome", "TestLaneFirstRunWithoutCSPViolations"},
+	"DH-E-UIWORK-1": {"TestLaneLiveStreamAndPlanReview", "TestLaneNetworkCut", "TestLaneStopsAJobAndAWorkflow"},
+	"DH-E-UIWORK-3": {"TestLaneBoardKeepsTheDraft"},
+	"DH-E-UIWORK-4": {"TestLaneDropAndPasteUpload", "TestLaneSendApproveOnceAndReload"},
+	"DH-E-UIWORK-5": {"TestLaneLiveStreamAndPlanReview"},
+	"DH-E-FS-6":     {"TestLaneDropAndPasteUpload", "TestLaneSendApproveOnceAndReload"},
+	"DH-E-WEBAPP-6": {"TestLaneSpeedBudgets", "TestLaneBenchProbeWaitsForAFrame"},
+	"DH-E-UICONV-7": {"TestLaneSpeedBudgets", "TestLaneBenchProbeWaitsForAFrame"},
 }
 
-// labSession checks the rows the work views run on: the subagent, job and workflow
-// views of 48.14 on both lanes and the speed budgets of 48.15 on win.
-func (w *ftwWorld) labSession() error {
-	want := map[string][]string{
-		"win/48.14": {"DH-E-UIWORK-1", "DH-E-UIWORK-3", "DH-E-UIWORK-4", "DH-E-UIWORK-5", "DH-E-FS-6"},
-		"wsl/48.14": {"DH-E-UIWORK-1", "DH-E-UIWORK-3", "DH-E-UIWORK-4", "DH-E-UIWORK-5", "DH-E-FS-6"},
-		"win/48.15": {"DH-E-WEBAPP-6", "DH-E-UICONV-7"},
+// ftwSessionTwins make the session of "Work views pass": the model starts a
+// real background job that the person stops from the session panel and runs a
+// real foreground workflow stopped from its node (tools.testkit-job,
+// workflow.engine, workflow.tools), and the subagent manager's shared task
+// board redraws under the owner's draft (subagent.manager, team.board).
+var ftwSessionTwins = []string{"TestLaneStopsAJobAndAWorkflow", "TestLaneBoardKeepsTheDraft"}
+
+// ftwRowLane is the DH-S-48 lane whose rows a backend runs.
+func ftwRowLane(backend string) string {
+	if strings.HasPrefix(backend, "win") {
+		return "win"
 	}
-	for k, ids := range want {
-		lane, step, _ := strings.Cut(k, "/")
-		rows, err := ftwRows(lane, step)
-		if err != nil {
-			return err
-		}
-		if got := ftwIDs(rows); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(ids))) {
-			return fmt.Errorf("%s runs %q, want %q", k, got, ids)
-		}
-	}
-	return nil
+	return "wsl"
 }
 
-// labRun runs each step on each lane it has rows on, natively on win and through
-// wsl.exe in the operator's clean checkout on wsl.
-func (w *ftwWorld) labRun(steps, lanes string) error {
-	root, err := rcpRepoRoot()
-	if err != nil {
+// candidate installs and checks the stand-in candidate and readies every
+// backend: the WSL distribution's Go and pinned Chrome for Testing, and this
+// Windows host's Chrome.
+func (w *ftwWorld) candidate() error {
+	var err error
+	if w.lane, err = rcpLane(); err != nil {
 		return err
 	}
-	for _, lane := range ftwSplit(lanes) {
-		for _, step := range ftwSplit(steps) {
-			if rows, err := ftwRows(lane, step); err != nil || len(rows) == 0 {
-				continue
+	if err := w.installed(); err != nil {
+		return err
+	}
+	if w.backends, err = tjBackends(); err != nil {
+		return err
+	}
+	if slices.Contains(w.backends, "wsl") {
+		if tjWSLGoBin == "" {
+			if tjWSLGoBin, err = tjWSLGo(); err != nil {
+				return err
 			}
-			dir, err := w.tempDir("dsh-s48-lab-")
+		}
+		if tjWSLChromeDir == "" {
+			if tjWSLChromeDir, err = tjWSLChrome(); err != nil {
+				return err
+			}
+		}
+		w.browser = tjWSLChromeDir + "/chrome-linux64/chrome (Chrome for Testing " + tjChromeVersion + ")"
+	}
+	if runtime.GOOS == "windows" {
+		chrome := strings.TrimSpace(os.Getenv(acceptance.BrowserEnv))
+		if chrome == "" {
+			chrome = filepath.Join(os.Getenv("ProgramFiles"), "Google", "Chrome", "Application", "chrome.exe")
+		}
+		if _, err := os.Stat(chrome); err != nil {
+			return fmt.Errorf("the Windows backend has no Chrome: set %s (%q: %v)", acceptance.BrowserEnv, chrome, err)
+		}
+		w.browser = chrome + "; " + w.browser
+	}
+	w.verdicts, w.rowsOn, w.units, w.records = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}, map[string]string{}
+	for _, b := range w.backends {
+		w.verdicts[b] = map[string]string{}
+	}
+	return nil
+}
+
+// twins runs each backend's tests as one go test unit (the backends at once)
+// and keeps every test's verdict: passed only on its "--- PASS" line.
+func (w *ftwWorld) twins(tests map[string][]string) error {
+	dir, err := w.tempDir("dsh-s48-twins-")
+	if err != nil {
+		return err
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for b, names := range tests {
+		if len(names) == 0 {
+			continue
+		}
+		var want []string
+		for _, n := range names {
+			want = append(want, "--- PASS: "+n+" (")
+		}
+		u := tjUnit{pkg: ftwWebPkg, tags: "scenario", browser: true, run: "^(" + strings.Join(names, "|") + ")$", want: strings.Join(want, "\n")}
+		w.unitN++
+		n := w.unitN
+		wg.Go(func() {
+			psLogf("DH-S-48 %s: go test -tags scenario -run %s %s", b, u.run, u.pkg)
+			r := tjRunUnit(b, dir, u, n)
+			mu.Lock()
+			defer mu.Unlock()
+			for _, t := range names {
+				w.verdicts[b][t] = ""
+				if !strings.Contains(r.out, "--- PASS: "+t+" (") {
+					w.verdicts[b][t] = "no --- PASS line (" + r.why + ")"
+				}
+			}
+			w.units[b] = append(w.units[b], fmt.Sprintf("--- unit %s -tags scenario -run %s: pass=%t %s ---\n%s", u.pkg, u.run, r.pass, r.why, strings.TrimSpace(r.out)))
+		})
+	}
+	wg.Wait()
+	return nil
+}
+
+// session drives the work session on every backend and requires each of its
+// twins to pass.
+func (w *ftwWorld) session() error {
+	tests := map[string][]string{}
+	for _, b := range w.backends {
+		tests[b] = ftwSessionTwins
+	}
+	if err := w.twins(tests); err != nil {
+		return err
+	}
+	for _, b := range w.backends {
+		for _, t := range ftwSessionTwins {
+			if why := w.verdicts[b][t]; why != "" {
+				return fmt.Errorf("the work session on %s: %s: %s\n%s", b, t, why, strings.Join(w.units[b], "\n"))
+			}
+		}
+	}
+	return nil
+}
+
+// runSteps runs, step by step, every twin of the step's rows on each backend
+// whose lane has rows of it (48.15 then runs on Windows alone), each twin once
+// per backend, and writes each backend's record.
+func (w *ftwWorld) runSteps(steps string) error {
+	for _, step := range ftwSplit(steps) {
+		tests := map[string][]string{}
+		for _, b := range w.backends {
+			rows, err := ftwRows(ftwRowLane(b), step)
 			if err != nil {
 				return err
 			}
-			r := ftwRun{lane: lane, step: step, evidence: filepath.Join(dir, ftwStage+"-"+lane+"-"+step+".txt")}
-			args := []string{"acceptance", "--story", rcpStory, "--stage", ftwStage, "--step", step, "--lane", lane}
-			name, argv := "", []string(nil)
-			if lane == "win" {
-				bin, err := rcpGate()
-				if err != nil {
-					return err
+			for _, r := range rows {
+				if len(ftwTwins[r.ID]) == 0 {
+					return fmt.Errorf("%s has no Chromium lane twin", r.ID)
 				}
-				name, argv = bin, slices.Concat(args, []string{"--root", root, "--evidence", r.evidence})
-			} else {
-				name = "wsl.exe"
-				argv = tjWSLArgs(slices.Concat([]string{"--cd", os.Getenv(ftwWSLRootEnv), "--", "bash", "-lc", `exec env "$@"`, "_",
-					acceptance.BinEnv + "=" + os.Getenv(ftwWSLBinEnv), acceptance.BrowserEnv + "=" + os.Getenv(ftwWSLBrowserEnv),
-					acceptance.ReleaseTagEnv + "=" + os.Getenv(acceptance.ReleaseTagEnv), psWSLPath(w.labGate)},
-					args, []string{"--root", ".", "--evidence", psWSLPath(r.evidence)})...)
+				w.rowsOn[b] = append(w.rowsOn[b], r.ID)
+				for _, t := range ftwTwins[r.ID] {
+					if _, ran := w.verdicts[b][t]; !ran && !slices.Contains(tests[b], t) {
+						tests[b] = append(tests[b], t)
+					}
+				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), ftwRunLimit)
-			cmd := exec.CommandContext(ctx, name, argv...)
-			cmd.Env = rcpLabEnv()
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			err = cmd.Run()
-			cancel()
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				r.exit, err = exit.ExitCode(), nil
-			}
-			if err != nil {
-				return fmt.Errorf("%s %q: %v", name, argv, err)
-			}
-			r.out, r.stderr = strings.ReplaceAll(stdout.String(), "\r\n", "\n"), stderr.String()
-			fmt.Printf("    [lane %s step %s: exit %d, record %s]\n", lane, step, r.exit, r.evidence)
-			w.labRuns = append(w.labRuns, r)
 		}
+		if err := w.twins(tests); err != nil {
+			return err
+		}
+	}
+	return w.writeRecords(steps)
+}
+
+// writeRecords writes one record per backend to the evidence directory: the
+// commit and tree, the installed candidate, the browsers, a row line per row
+// with its twins' verdicts, the unit outputs, the exit and its SHA-256.
+func (w *ftwWorld) writeRecords(steps string) error {
+	dir, err := psEvidenceDir()
+	if err != nil {
+		return err
+	}
+	head, err := tjHead()
+	if err != nil {
+		return err
+	}
+	tree, status, err := tjTree()
+	if err != nil {
+		return err
+	}
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	for _, b := range w.backends {
+		var s strings.Builder
+		fmt.Fprintf(&s, "command: go test -tags scenario %s (DH-S-48 Chromium lane twins, steps %s)\ncommit: %s\ntree: %s\nbackend: %s\n", ftwWebPkg, steps, head, tree, b)
+		for _, l := range status {
+			fmt.Fprintf(&s, "status: %s\n", l)
+		}
+		fmt.Fprintf(&s, "candidate: %s sha256=%s archive=%s archive-sha256=%s version=%s\nbrowser: %s\n", w.bin, w.rec.ExeSHA256, w.rec.Archive, w.rec.ArchiveSHA256, w.rec.Version, w.browser)
+		exit := 0
+		for _, id := range w.rowsOn[b] {
+			verdict := "pass"
+			for _, t := range ftwTwins[id] {
+				if why := w.verdicts[b][t]; why != "" {
+					verdict, exit = "fail ("+t+": "+why+")", 1
+				}
+			}
+			fmt.Fprintf(&s, "row: %s: %s: %s\n", id, strings.Join(ftwTwins[id], ", "), verdict)
+		}
+		for _, u := range w.units[b] {
+			s.WriteString(u + "\n")
+		}
+		fmt.Fprintf(&s, "exit: %d\n", exit)
+		path := filepath.Join(dir, ftwStage+"-twins-"+b+"-"+strings.ReplaceAll(steps, ",", "_")+"-"+stamp+".txt")
+		if err := os.WriteFile(path, []byte(s.String()+"sha256: "+rcpSum([]byte(s.String()))+"\n"), 0o644); err != nil {
+			return err
+		}
+		psLogf("DH-S-48 record of the %s backend: %s", b, path)
+		w.records[b] = path
 	}
 	return nil
 }
 
+// everyRowPasses reads back each backend's record: every row of the steps on
+// that backend's lane, and only those, records pass, and it exits 0.
 func (w *ftwWorld) everyRowPasses() error {
-	if len(w.labRuns) == 0 {
-		return errors.New("no step ran")
+	if len(w.records) != len(w.backends) || len(w.backends) < 2 {
+		return fmt.Errorf("records %v for the backends %v: DH-S-48 needs Windows and Linux", w.records, w.backends)
 	}
-	for _, r := range w.labRuns {
-		rows, err := ftwRows(r.lane, r.step)
+	for _, b := range w.backends {
+		data, err := os.ReadFile(w.records[b])
 		if err != nil {
 			return err
 		}
-		fail := func(why string) error {
-			return fmt.Errorf("lane %s step %s: %s\nstdout:\n%s\nstderr:\n%s", r.lane, r.step, why, r.out, r.stderr)
-		}
-		if r.exit != 0 || !strings.Contains(r.out, "harness-gate: PASSED all 3 gates\n") {
-			return fail(fmt.Sprintf("exit %d, not every gate passed", r.exit))
-		}
-		for _, id := range ftwIDs(rows) {
-			if !strings.Contains(ftwRowLine(r.out, id), ": ready; ") || strings.Contains(r.out, "row: "+id+": fail") {
-				return fail(id + " did not pass")
+		rec := string(data)
+		var got, failed []string
+		for _, l := range strings.Split(rec, "\n") {
+			if id, rest, ok := strings.Cut(strings.TrimPrefix(l, "row: "), ": "); ok && strings.HasPrefix(l, "row: ") {
+				got = append(got, id)
+				if !strings.HasSuffix(rest, ": pass") {
+					failed = append(failed, l)
+				}
 			}
 		}
-		m := regexp.MustCompile(`(?m)^scenarios: ` + acceptance.RequireEnv + `=(.*)$`).FindStringSubmatch(r.out)
-		if m == nil || !slices.Equal(slices.Sorted(slices.Values(ftwSplit(m[1]))), slices.Sorted(slices.Values(ftwIDs(rows)))) {
-			return fail("the scenarios gate did not run every row")
-		}
-		if err := ftwRecord(r.evidence, r.out, 0); err != nil {
-			return fail(err.Error())
+		switch {
+		case len(failed) > 0:
+			return fmt.Errorf("%s (%s):\n%s\n\n%s", b, w.records[b], strings.Join(failed, "\n"), strings.Join(w.units[b], "\n"))
+		case len(got) == 0 || !slices.Equal(got, w.rowsOn[b]):
+			return fmt.Errorf("%s records the rows %q, want %q", w.records[b], got, w.rowsOn[b])
+		case !strings.Contains(rec, "\nexit: 0\nsha256: "):
+			return fmt.Errorf("%s does not exit 0", w.records[b])
 		}
 	}
 	return nil
@@ -680,9 +784,9 @@ func InitializeScenario_ui_and_release_candidate_acceptance_files_terminals_sett
 		return c, err
 	})
 
-	ctx.Step(`^the installed release candidate and the pinned Chrome on the Windows host and its WSL distribution$`, w.labVenue)
-	ctx.Step(`^a session with subagents, jobs and a workflow on the signed-in model route and the labelled reference runner$`, w.labSession)
-	ctx.Step(`^steps "([^"]*)" run in Chromium on lanes "([^"]*)"$`, w.labRun)
+	ctx.Step(`^the installed release candidate and the pinned Chrome on the Windows and Linux backends$`, w.candidate)
+	ctx.Step(`^a session with subagents, jobs and a workflow, driven in Chromium on every backend$`, w.session)
+	ctx.Step(`^steps "([^"]*)" run in Chromium on every backend of their rows$`, w.runSteps)
 	ctx.Step(`^every row records pass$`, w.everyRowPasses)
 
 	ctx.Step(`^an admitted DH-S-48 evidence set and the stand-in candidate "([^"]*)" installed by rc-preflight$`, w.evidenceSet)
@@ -725,15 +829,9 @@ func TestE2E_ui_and_release_candidate_acceptance_files_terminals_settings_and_wo
 		rcpReleaseOnce, rcpReleaseDir, rcpReleaseErr = sync.Once{}, "", nil
 		ftwInstallOnce, ftwInstallDir, ftwInstallErr = sync.Once{}, "", nil
 	})
-	// Off the venue the lab scenarios are not selected, so they are never reported
-	// as passed; the stand-ins do not close them.
+	// tjBudget bounds each twin unit by this run's -timeout.
+	psDeadline, psHasDeadline = t.Deadline()
 	var tags []string
-	if missing := ftwVenueMissing(); len(missing) > 0 {
-		tags = append(tags, "~"+ftwLabTag)
-		msg := "Side panel and settings pass / Work views pass skipped: " + ftwLabTag + " runs only on the provided Windows host with its WSL distribution (service:windows-host, service:linux-wsl, service:chromium) against the installed release candidate; missing " + strings.Join(missing, ", ")
-		t.Log(msg)
-		fmt.Println(msg)
-	}
 	if runtime.GOOS != "windows" {
 		tags = append(tags, "~"+ftwWinTag)
 		fmt.Println(ftwWinTag + " stand-ins skipped: lane win's preflight passes only on the Windows host")

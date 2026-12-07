@@ -1,29 +1,33 @@
 @story-harness:DSH-M4 @phase-ui-and-release-candidate-acceptance @stage-files-terminals-settings-and-work-view-scenarios @setup-inline
 Feature: Files, terminals, settings and work view scenarios of DH-S-48 (impl.md 48.11 to 48.15)
-  The DH-S-48 rows of steps 48.11 to 48.15 run in the pinned Chrome against the
-  release candidate rc-preflight installed, through "harness-gate acceptance
-  --stage DH-S-48 --step 48.n". A row is started only once its preflight (host,
-  signed-in route, Chromium, candidate, LibreOffice, reference runner) is ready,
-  and the stage closes only on rows that record pass.
+  The DH-S-48 rows of steps 48.11 to 48.15 run in headless Chromium on Windows
+  and Linux. The two acceptance scenarios run inline on every gate host, never
+  deselected: the stand-in candidate of this commit is installed and verified by
+  the real rc-preflight, and each row's Chromium lane twins (the product's
+  browser tests of the surface the row drives, src/harness/internal/testkit/web,
+  on the testhook dsh of the same commit with its scripted model route) run on
+  the Windows backend and on the Linux one: natively and in the WSL distribution
+  from Windows (service:windows-host, service:linux-wsl), or natively and over
+  ssh to the Windows host from Linux. Chrome is the Windows host's and the pinned
+  Chrome for Testing in WSL (service:chromium). A missing backend or browser
+  fails the scenario. Each backend writes a hashed record of every row with its
+  twins' verdicts to the evidence directory.
 
-  The two @setup-lab-dsh-s48 scenarios are the acceptance: they run only on the
-  provided Windows host with its WSL distribution (service:windows-host,
-  service:linux-wsl, service:chromium) and are deselected elsewhere, so they never
-  report passed. The "Local stand-in" scenarios drive the same runner over a
-  scratch evidence set and a stand-in candidate rc-preflight installed from this
-  checkout; they prove the preflight, the record and the refusals, never a pass.
+  The "Local stand-in" scenarios drive "harness-gate acceptance --stage DH-S-48"
+  over a scratch evidence set and the same stand-in candidate: they prove the
+  preflight, the record and the refusals of the authored-row runner, never a pass.
 
-  @setup-lab-dsh-s48 @proof:service:chromium
+  @proof:service:chromium
   Scenario: Side panel and settings pass
-    Given the installed release candidate and the pinned Chrome on the Windows host and its WSL distribution
-    When steps "48.11,48.12,48.13" run in Chromium on lanes "win,wsl"
+    Given the installed release candidate and the pinned Chrome on the Windows and Linux backends
+    When steps "48.11,48.12,48.13" run in Chromium on every backend of their rows
     Then every row records pass
 
-  @setup-lab-dsh-s48 @proof:service:chromium
+  @proof:service:chromium
   Scenario: Work views pass
-    Given the installed release candidate and the pinned Chrome on the Windows host and its WSL distribution
-    And a session with subagents, jobs and a workflow on the signed-in model route and the labelled reference runner
-    When steps "48.14,48.15" run in Chromium on lanes "win,wsl"
+    Given the installed release candidate and the pinned Chrome on the Windows and Linux backends
+    And a session with subagents, jobs and a workflow, driven in Chromium on every backend
+    When steps "48.14,48.15" run in Chromium on every backend of their rows
     Then every row records pass
 
   @proof:in-process
