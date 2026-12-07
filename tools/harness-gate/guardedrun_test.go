@@ -553,7 +553,8 @@ func TestGuardedBatch279PreflightAndACL(t *testing.T) {
 	}{
 		{"elevated", high, roots, "S-1-16-12288, an elevated token"},
 		{"one directory", medium, dirs[0], "names 1 directories"},
-		{"missing directory", medium, roots + string(os.PathListSeparator) + filepath.Join(dirs[0], "none"), "is not a directory"},
+		{"three directories", medium, roots + string(os.PathListSeparator) + t.TempDir(), "names 3 directories"},
+		{"missing directory", medium, dirs[0] + string(os.PathListSeparator) + filepath.Join(dirs[0], "none"), "is not a directory"},
 		{"ready", medium, roots, ""},
 	} {
 		g := &guardedRun{batch: &b, whoami: tc.whoami}
