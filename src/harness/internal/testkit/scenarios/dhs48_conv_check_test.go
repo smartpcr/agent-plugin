@@ -381,51 +381,107 @@ func TestView6Misses(t *testing.T) {
 	msg := func(role, text string) map[string]any {
 		return map[string]any{"message": map[string]any{"role": role, "blocks": []any{map[string]any{"kind": "text", "text": map[string]any{"text": text}}}}}
 	}
+	tool := map[string]any{"message": map[string]any{"role": "tool", "blocks": []any{map[string]any{"kind": "tool_result",
+		"tool_result": map[string]any{"call_id": "c1", "parts": []any{map[string]any{"text": map[string]any{"text": "weather: ```sunny```"}}}}}}}}
+	use := map[string]any{"message": map[string]any{"role": "assistant", "blocks": []any{map[string]any{"kind": "tool_use",
+		"tool_use": map[string]any{"id": "c1", "name": "weather", "args": map[string]any{"city": "Ningbo"}}}}}}
 	evs := jobs2Log(t,
+		"turn/start", map[string]any{"turn": 1},
 		"user/message", sourcedMessage("u1", "user", "The harbour report is ready."),
+		"assistant/message", use,
+		"tool/call", map[string]any{"call_id": "c1", "name": "weather", "arguments": `{"city":"Ningbo"}`},
+		"tool/result", tool,
 		"assistant/message", msg("assistant", "Noted."),
+		"turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}},
+		"turn/start", map[string]any{"turn": 2},
 		"user/message", sourcedMessage("u2", "user", "请查看天气报告。"),
-		"assistant/message", msg("assistant", "晴天。"))
+		"assistant/message", msg("assistant", "晴天。"),
+		"turn/end", map[string]any{"turn": 2, "reason": map[string]any{"kind": "completed"}},
+		"turn/start", map[string]any{"turn": 3})
+	for i := range evs {
+		evs[i].Time = time.Date(2026, 5, 1, 10, 0, i, 250_000_000, time.UTC).Format(time.RFC3339Nano)
+	}
 	export := exportOf("s1", `{"seq":0,"type":"user/message"}`, `{"seq":1}`)
-	// The transcript as session/transcript writes it, cut at 4.
+	// The transcript as session/transcript writes it (its golden's format),
+	// cut at 12, with the subagent's section after it.
 	transcript := "# Session s1\n\nScope: log\n" +
-		"\n### user · seq 0 · 2026-05-01T10:00:00Z\n\nThe harbour report is ready.\n" +
-		"\n### assistant · seq 1 · 2026-05-01T10:00:01Z\n\nNoted.\n" +
-		"\n### user · seq 2 · 2026-05-01T10:00:02Z\n\n请查看天气报告。\n" +
-		"\n### assistant · seq 3 · 2026-05-01T10:00:03Z\n\n晴天。\n" +
-		"\n---\n\nCut: 4 committed events (seq 0 to 3).\n\n"
+		"\n## Turn 1 · seq 0 · 2026-05-01T10:00:00Z\n" +
+		"\n### user · seq 1 · 2026-05-01T10:00:01Z\n\nThe harbour report is ready.\n" +
+		"\n### assistant · seq 2 · 2026-05-01T10:00:02Z\n\n**Tool use** `weather` (c1)\n\n```json\n{\"city\":\"Ningbo\"}\n```\n" +
+		"\n_Tool call `weather` (c1) · seq 3_\n" +
+		"\n### tool · seq 4 · 2026-05-01T10:00:04Z\n\n**Tool result** (c1)\n\n````\nweather: ```sunny```\n````\n" +
+		"\n### assistant · seq 5 · 2026-05-01T10:00:05Z\n\nNoted.\n" +
+		"\n_Turn 1 ended (completed) · seq 6_\n" +
+		"\n## Turn 2 · seq 7 · 2026-05-01T10:00:07Z\n" +
+		"\n### user · seq 8 · 2026-05-01T10:00:08Z\n\n请查看天气报告。\n" +
+		"\n### assistant · seq 9 · 2026-05-01T10:00:09Z\n\n晴天。\n" +
+		"\n_Turn 2 ended (completed) · seq 10_\n" +
+		"\n## Turn 3 · seq 11 · 2026-05-01T10:00:11Z\n" +
+		"\n---\n\nCut: 12 committed events (seq 0 to 11).\n" +
+		"\n**Open turn 3** (from seq 11): it has not ended; text not yet committed is not shown.\n\n" +
+		"# Session s2\n\nScope: log · origin: subagent\n\n### user · seq 0 · 2026-05-01T10:00:03Z\n\nchild task\n\n---\n\nCut: 1 committed events (seq 0 to 0).\n\n"
+	// The same, cut at 9 when turn 2 had just taken its prompt.
+	cut9 := strings.Split(transcript, "\n### assistant · seq 9")[0] +
+		"\n---\n\nCut: 9 committed events (seq 0 to 8).\n\n**Open turn 2** (from seq 7): it has not ended; text not yet committed is not shown.\n\n"
 	sessions := `[{"entry":"s1.dshx","session":"s1"},{"entry":"s2.dshx","session":"s2","parent":"s1"}]`
 	omitted := `[{"session":"s1","name":"harbour.png","reason":"missing"}]`
 	good := func(archive string) view6Report {
 		return view6Report{
-			Hits:     map[string][]view6Hit{"harbour": {{Seq: 0, Snippet: "The harbour report"}}, "天气": {{Seq: 2, Snippet: "查看天气报告"}}},
+			Hits:     map[string][]view6Hit{"harbour": {{Seq: 1, Snippet: "The harbour report"}}, "天气": {{Seq: 8, Snippet: "查看天气报告"}}},
 			Complete: true, Omissions: 1, Archive: archive,
 			Transcript: transcript,
 		}
 	}
 	archive := view6Fixture(t, sessions, omitted, export)
 	wantMisses(t, "pass", view6Misses(t, good(archive), "s1", "harbour.png", evs, export), "")
+	r := good(archive)
+	r.Transcript = strings.TrimRight(cut9, "\n")
+	wantMisses(t, "an earlier cut, trailing space trimmed", view6Misses(t, r, "s1", "harbour.png", evs, export), "")
+	r.Transcript = strings.Replace(transcript, "Scope: log\n", "Scope: log · origin: web\n", 1)
+	wantMisses(t, "an origin on the scope line", view6Misses(t, r, "s1", "harbour.png", evs, export), "")
 
 	for _, c := range []struct {
 		name, want string
 		edit       func(*view6Report)
 	}{
 		{"chinese not found", `search "天气" shows nothing`, func(r *view6Report) { delete(r.Hits, "天气") }},
-		{"hit on the wrong event", "is not an event holding it", func(r *view6Report) { r.Hits["harbour"][0].Seq = 1 }},
+		{"hit on the wrong event", "is not an event holding it", func(r *view6Report) { r.Hits["harbour"][0].Seq = 2 }},
 		{"snippet without the word", "is not an event holding it", func(r *view6Report) { r.Hits["天气"][0].Snippet = "报告" }},
 		{"incomplete", "want complete with one", func(r *view6Report) { r.Complete = false }},
 		{"omission not shown", "want complete with one", func(r *view6Report) { r.Omissions = 0 }},
 		{"no cut", "states cut -1", func(r *view6Report) { r.Transcript = strings.Split(transcript, "\n---")[0] }},
-		{"cut past the log", "states cut 9", func(r *view6Report) { r.Transcript = strings.Replace(transcript, "Cut: 4", "Cut: 9", 1) }},
+		{"cut past the log", "states cut 13", func(r *view6Report) { r.Transcript = strings.Replace(transcript, "Cut: 12", "Cut: 13", 1) }},
 		{"arbitrary text with a cut", "no section for session s1", func(r *view6Report) { r.Transcript = "harbour\nCut: 1 committed events" }},
 		{"another session's transcript", "no section for session s1", func(r *view6Report) { r.Transcript = strings.Replace(transcript, "# Session s1", "# Session s9", 1) }},
-		{"truncated: the Chinese message lost", "lacks the user/message at seq 2", func(r *view6Report) {
+		{"truncated: the Chinese message lost", `in the entry "### user · seq 8 · 2026-05-01T10:00:08Z", line 36 is "", want "请查看天气报告。"`, func(r *view6Report) {
 			r.Transcript = strings.Replace(transcript, "请查看天气报告。\n", "", 1)
 		}},
-		{"truncated: a message's heading lost", "lacks the assistant/message at seq 3", func(r *view6Report) {
-			r.Transcript = strings.Replace(transcript, " · seq 3 · ", " · ", 1)
+		{"a message's heading lost", `want "### assistant · seq 9 · 2026-05-01T10:00:09Z"`, func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, " · seq 9 · ", " · ", 1)
 		}},
-		{"cut below what it holds", "holds seq 3, past its cut 2", func(r *view6Report) { r.Transcript = strings.Replace(transcript, "Cut: 4", "Cut: 2", 1) }},
+		{"message bodies swapped", `line 36 is "晴天。", want "请查看天气报告。"`, func(r *view6Report) {
+			r.Transcript = strings.NewReplacer("\n请查看天气报告。\n", "\n晴天。\n", "\n晴天。\n", "\n请查看天气报告。\n").Replace(transcript)
+		}},
+		{"entries out of order", `line 4 is "### assistant · seq 2 · 2026-05-01T10:00:02Z", want "### user · seq 1 · 2026-05-01T10:00:01Z"`, func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, "\n### user · seq 1 · 2026-05-01T10:00:01Z\n\nThe harbour report is ready.\n", "", 1)
+			r.Transcript = strings.Replace(r.Transcript, "\n_Turn 1 ended", "\n### user · seq 1 · 2026-05-01T10:00:01Z\n\nThe harbour report is ready.\n\n_Turn 1 ended", 1)
+		}},
+		{"tool result content omitted", `in the entry "### tool · seq 4 · 2026-05-01T10:00:04Z"`, func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, "weather: ```sunny```\n", "", 1)
+		}},
+		{"tool call entry dropped", `want "_Tool call ` + "`weather`" + ` (c1) · seq 3_"`, func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, "\n_Tool call `weather` (c1) · seq 3_\n", "", 1)
+		}},
+		{"tool use arguments changed", `want "{\"city\":\"Ningbo\"}"`, func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, `{"city":"Ningbo"}`, `{"city":"Paris"}`, 1)
+		}},
+		{"open turn not marked", `in the entry "## Turn 3 · seq 11 · 2026-05-01T10:00:11Z", line 49 is "(end)", want ""`, func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, "\n**Open turn 3** (from seq 11): it has not ended; text not yet committed is not shown.\n", "", 1)
+		}},
+		{"cut below what it holds", "is not its log below cut 2", func(r *view6Report) { r.Transcript = strings.Replace(transcript, "Cut: 12", "Cut: 2", 1) }},
+		{"another scope", `does not open with "# Session s1\n\nScope: log"`, func(r *view6Report) {
+			r.Transcript = strings.Replace(transcript, "Scope: log\n", "Scope: surface\n", 1)
+		}},
 		{"the subagent's section only", "no section for session s1", func(r *view6Report) {
 			r.Transcript = strings.Replace(transcript, "# Session s1", "# Session s2", 1)
 		}},
@@ -438,6 +494,16 @@ func TestView6Misses(t *testing.T) {
 	}
 	other := exportOf("s1", `{"seq":0,"type":"user/message"}`, `{"seq":1,"type":"x"}`)
 	wantMisses(t, "command's file differs", view6Misses(t, good(archive), "s1", "harbour.png", evs, other), "want the same entries")
+	// The command's file holds every event line of the download's entry, but
+	// is no whole export of the session.
+	lines := strings.SplitAfter(string(export), "\n")
+	for name, cli := range map[string]string{
+		"command's file without its trailer": strings.Join(lines[:len(lines)-2], ""),
+		"command's file with a wrong digest": strings.Replace(string(export), `"sha256":"`, `"sha256":"0`, 1),
+		"command's file of another session":  strings.Replace(string(export), `{"id":"s1"}`, `{"id":"s9"}`, 1),
+	} {
+		wantMisses(t, name, view6Misses(t, good(archive), "s1", "harbour.png", evs, []byte(cli)), "the command's export file is not a whole export of session s1")
+	}
 
 	// The manifest lists the subagent, but its entry is absent or no whole
 	// export of it.

@@ -274,11 +274,172 @@ func sessionSection(transcript, session string) string {
 	return head + rest
 }
 
+// logImage, logBlock and logMessage are the parts of a persisted
+// vocab.Message a log-scope transcript shows.
+type logImage struct {
+	MediaType string `json:"media_type"`
+	Ref       string `json:"ref"`
+}
+
+type logBlock struct {
+	Text *struct {
+		Text string `json:"text"`
+	} `json:"text"`
+	Reasoning *struct {
+		Text     string `json:"text"`
+		Redacted bool   `json:"redacted"`
+	} `json:"reasoning"`
+	ToolUse *struct {
+		ID   string          `json:"id"`
+		Name string          `json:"name"`
+		Args json.RawMessage `json:"args"`
+	} `json:"tool_use"`
+	ToolResult *struct {
+		CallID  string `json:"call_id"`
+		IsError bool   `json:"is_error"`
+		Parts   []struct {
+			Text *struct {
+				Text string `json:"text"`
+			} `json:"text"`
+			Image *logImage `json:"image"`
+		} `json:"parts"`
+	} `json:"tool_result"`
+	Image *logImage `json:"image"`
+}
+
+type logMessage struct {
+	Role   string     `json:"role"`
+	Blocks []logBlock `json:"blocks"`
+}
+
+// fence is text in a backtick fence longer than any backtick run it holds.
+func fence(info, text string) string {
+	n, run := 3, 0
+	for _, c := range text {
+		if c == '`' {
+			run++
+			n = max(n, run+1)
+		} else {
+			run = 0
+		}
+	}
+	f := strings.Repeat("`", n)
+	return f + info + "\n" + strings.TrimSuffix(text, "\n") + "\n" + f + "\n"
+}
+
+// renderMessage is m's blocks as a transcript writes them: text as is, the
+// rest fenced or labelled.
+func renderMessage(m logMessage) string {
+	var b strings.Builder
+	for _, k := range m.Blocks {
+		switch {
+		case k.Text != nil:
+			b.WriteString(k.Text.Text + "\n")
+		case k.Reasoning != nil && k.Reasoning.Redacted:
+			b.WriteString("_reasoning (redacted)_\n")
+		case k.Reasoning != nil:
+			b.WriteString(fence("reasoning", k.Reasoning.Text))
+		case k.ToolUse != nil:
+			fmt.Fprintf(&b, "**Tool use** `%s` (%s)\n\n", k.ToolUse.Name, k.ToolUse.ID)
+			b.WriteString(fence("json", string(k.ToolUse.Args)))
+		case k.ToolResult != nil:
+			label := "**Tool result**"
+			if k.ToolResult.IsError {
+				label = "**Tool error**"
+			}
+			fmt.Fprintf(&b, "%s (%s)\n\n", label, k.ToolResult.CallID)
+			var parts []string
+			for _, p := range k.ToolResult.Parts {
+				switch {
+				case p.Text != nil:
+					parts = append(parts, p.Text.Text)
+				case p.Image != nil:
+					parts = append(parts, fmt.Sprintf("[image %s %s]", p.Image.MediaType, p.Image.Ref))
+				}
+			}
+			b.WriteString(fence("", strings.Join(parts, "\n")))
+		case k.Image != nil:
+			fmt.Fprintf(&b, "[image %s %s]\n", k.Image.MediaType, k.Image.Ref)
+		}
+	}
+	return b.String()
+}
+
+// renderLog is what a log-scope transcript of evs (seq 0 on, in order) holds
+// after its "Scope:" line, as session/transcript's logEvent and writeMessage
+// write it: every event, in seq order, then the cut and any open turn.
+func renderLog(evs []protocol.Event) (string, error) {
+	var b strings.Builder
+	open, openSeq := 0, int64(-1)
+	for _, e := range evs {
+		at := func() (string, error) {
+			ts, err := time.Parse(time.RFC3339Nano, e.Time)
+			return ts.UTC().Format(time.RFC3339), err
+		}
+		var p struct {
+			Turn   int `json:"turn"`
+			Reason struct {
+				Kind string `json:"kind"`
+			} `json:"reason"`
+			Message *logMessage `json:"message"`
+			CallID  string      `json:"call_id"`
+			Name    string      `json:"name"`
+		}
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return "", fmt.Errorf("seq %d (%s): %w", e.Seq, e.Type, err)
+		}
+		switch e.Type {
+		case "turn/start":
+			ts, err := at()
+			if err != nil {
+				return "", err
+			}
+			open, openSeq = p.Turn, e.Seq
+			fmt.Fprintf(&b, "\n## Turn %d · seq %d · %s\n", p.Turn, e.Seq, ts)
+		case "turn/end":
+			open, openSeq = 0, -1
+			fmt.Fprintf(&b, "\n_Turn %d ended (%s) · seq %d_\n", p.Turn, p.Reason.Kind, e.Seq)
+		case "user/message", "assistant/message", "tool/result", "system/message", "developer/message":
+			ts, err := at()
+			if err != nil {
+				return "", err
+			}
+			if p.Message == nil {
+				return "", fmt.Errorf("seq %d (%s) holds no message", e.Seq, e.Type)
+			}
+			fmt.Fprintf(&b, "\n### %s · seq %d · %s\n\n", p.Message.Role, e.Seq, ts)
+			b.WriteString(renderMessage(*p.Message))
+		case "assistant/attempt":
+			ts, err := at()
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&b, "\n### assistant attempt, not used · seq %d · %s\n\n", e.Seq, ts)
+			if p.Message != nil {
+				b.WriteString(renderMessage(*p.Message))
+			}
+		case "tool/call":
+			fmt.Fprintf(&b, "\n_Tool call `%s` (%s) · seq %d_\n", p.Name, p.CallID, e.Seq)
+		default:
+			fmt.Fprintf(&b, "\n_%s · seq %d_\n", e.Type, e.Seq)
+		}
+	}
+	fmt.Fprintf(&b, "\n---\n\nCut: %d committed events", len(evs))
+	if len(evs) > 0 {
+		fmt.Fprintf(&b, " (seq 0 to %d)", len(evs)-1)
+	}
+	b.WriteString(".\n")
+	if openSeq >= 0 {
+		fmt.Fprintf(&b, "\n**Open turn %d** (from seq %d): it has not ended; text not yet committed is not shown.\n", open, openSeq)
+	}
+	return b.String(), nil
+}
+
 // transcriptMisses checks the copied transcript against session's log: its
-// section states a cut n within the log, and holds every user and assistant
-// message below the cut -- its "· seq s ·" heading and each text block -- and
-// no message at or past it.
-func transcriptMisses(t *testing.T, transcript, session string, evs []protocol.Event) []string {
+// section states a cut n within the log and, after its "Scope: log" line, is
+// exactly the log-scope rendering of events 0 to n-1 -- every entry with its
+// content, in order -- and the cut.
+func transcriptMisses(transcript, session string, evs []protocol.Event) []string {
 	sec := sessionSection(transcript, session)
 	if sec == "" {
 		return []string{fmt.Sprintf("the copied transcript has no section for session %s", session)}
@@ -291,37 +452,39 @@ func transcriptMisses(t *testing.T, transcript, session string, evs []protocol.E
 	if n <= 0 || n > len(evs) {
 		return []string{fmt.Sprintf("the copied transcript states cut %d, want one within the session's %d events", n, len(evs))}
 	}
-	var miss []string
-	for _, e := range evs {
-		if e.Type != "user/message" && e.Type != "assistant/message" {
-			continue
-		}
-		var m struct {
-			Message struct {
-				Blocks []struct {
-					Text *struct {
-						Text string `json:"text"`
-					} `json:"text"`
-				} `json:"blocks"`
-			} `json:"message"`
-		}
-		decode(t, e, &m)
-		heading := fmt.Sprintf(" · seq %d · ", e.Seq)
-		if int(e.Seq) >= n {
-			if strings.Contains(sec, heading) {
-				miss = append(miss, fmt.Sprintf("the copied transcript holds seq %d, past its cut %d", e.Seq, n))
-			}
-			continue
-		}
-		ok := strings.Contains(sec, heading)
-		for _, b := range m.Message.Blocks {
-			ok = ok && (b.Text == nil || strings.Contains(sec, b.Text.Text))
-		}
-		if !ok {
-			miss = append(miss, fmt.Sprintf("the copied transcript, cut %d, lacks the %s at seq %d", n, e.Type, e.Seq))
+	for i, e := range evs[:n] {
+		if e.Seq != int64(i) {
+			return []string{fmt.Sprintf("the session's log holds seq %d at %d: no whole log to compare the transcript with", e.Seq, i)}
 		}
 	}
-	return miss
+	head := "# Session " + session + "\n\nScope: log"
+	rest, ok := strings.CutPrefix(sec, head)
+	line, body, _ := strings.Cut(rest, "\n")
+	if !ok || (line != "" && !strings.HasPrefix(line, " · origin: ")) {
+		return []string{fmt.Sprintf("the copied transcript's section for session %s does not open with %q", session, head)}
+	}
+	text, err := renderLog(evs[:n])
+	if err != nil {
+		return []string{fmt.Sprintf("the session's log does not render: %v", err)}
+	}
+	got, want := strings.Split(strings.TrimRight(body, "\n"), "\n"), strings.Split(strings.TrimRight(text, "\n"), "\n")
+	entry := ""
+	for i := 0; i < max(len(got), len(want)); i++ {
+		g, w := "(end)", "(end)"
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(want) {
+			w = want[i]
+			if strings.HasPrefix(w, "#") || strings.HasPrefix(w, "_") {
+				entry = w
+			}
+		}
+		if g != w {
+			return []string{fmt.Sprintf("the copied transcript of session %s is not its log below cut %d: in the entry %q, line %d is %q, want %q", session, n, entry, i+1, g, w)}
+		}
+	}
+	return nil
 }
 
 // view6Misses checks the report, the archive and the command's export file of
@@ -366,9 +529,11 @@ func view6Misses(t *testing.T, r view6Report, sid, image string, evs []protocol.
 	}
 	add(len(m.Sessions) == 2 && root != "" && child, "the manifest lists sessions %v, want the session and its subagent", m.Sessions)
 	add(len(m.Omitted) == 1 && m.Omitted[0].Name == image, "the manifest omits %v, want only %s", m.Omitted, image)
+	cliErr := exportValid(cli, sid)
+	add(cliErr == nil, "the command's export file is not a whole export of session %s: %v", sid, cliErr)
 	got, want := exportEvents(cli), exportEvents(entries[root])
 	add(len(got) > 0 && slices.Equal(got, want), "the command's file holds %d events, the download's %s %d, want the same entries", len(got), root, len(want))
-	miss = append(miss, transcriptMisses(t, r.Transcript, sid, evs)...)
+	miss = append(miss, transcriptMisses(r.Transcript, sid, evs)...)
 	return append(miss, cspMisses(r.Violations)...)
 }
 
@@ -387,9 +552,11 @@ func view6Misses(t *testing.T, r view6Report, sid, image string, evs []protocol.
 // shows the export complete with one omission; the archive opens, holds the
 // session and its subagent, each entry a whole export of its session, and its
 // manifest names only the missing image; the copied transcript states a cut
-// within the log and holds every message below it, the English and the
-// Chinese one among them; the command's file holds the same events
-// as the download's entry; no page recorded a CSP violation.
+// within the log and, after its scope line, is exactly the log-scope
+// rendering of the events below it (session/transcript: every entry with its
+// content, in order, the English and the Chinese message among them); the
+// command's file is a whole export of the session holding the same events as
+// the download's entry; no page recorded a CSP violation.
 // Cleanup: the host stops; home, workspace and files are removed by
 // scenario.Run; the kept directory (download) after a passed run.
 //
