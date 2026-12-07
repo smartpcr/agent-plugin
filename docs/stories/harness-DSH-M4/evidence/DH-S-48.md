@@ -178,7 +178,7 @@ The speed budgets of 48.15 run on the reference runner alone, the Windows lab ma
 
 ## Steps
 
-No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10.5 once the entry is met. Stage 10.3's runner and the scenario tests of steps 48.6 and 48.7 are written (above); no step is ticked before its rows pass.
+No impl.md step of DH-S-48 is ticked: 48.1 to 48.15 are run by Stages 10.2 to 10.5 once the entry is met. Stage 10.3's runner and the scenario test of every Stage 10.3 row are written (table above): steps 48.6 and 48.7, 48.8 (`TestRemoteImageOnlyOnClick`, `TestQuestionPlanGoalFromPage`, `TestPlanModeStopsWrites`), 48.10 (`TestSearchExportCopy`, `TestOnlyModelRequestLeaves`) and DH-E-JOBS-6 of step 48.1 (`TestZonedScheduleOnCleanWindows`); the 48.9 rows reuse the DH-S-16 tests of `bundle_preset_scenario_test.go`. Written is not run: none of these rows has run (`## Scenarios`), and no step is ticked before its rows pass.
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
