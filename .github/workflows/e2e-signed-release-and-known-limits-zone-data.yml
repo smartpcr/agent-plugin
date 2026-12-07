@@ -1,0 +1,110 @@
+# Stage 9.6 E2E (implementation-plan "Zone data source in host status", phase
+# signed-release-and-known-limits): the acceptance-lane run of
+# "The new candidate reports embedded zone data". Mirrors
+# src/harness/test/e2e/signed-release-and-known-limits/azure-pipeline.yml.
+# A workflow of its own, not a job of e2e-signed-release-and-known-limits.yml:
+# that Stage 9.2 workflow's dispatch inputs are required for its own scenario.
+#
+# The proof service is service:clean-vm: the clean Windows VM (E7, no Go,
+# ZONEINFO unset) reached over OpenSSH from the Windows host whose runner
+# carries the labels below. DSH_CLEAN_VM_WIN is that VM's OpenSSH config alias
+# (repository variable, or the clean_vm_alias input). release_tag is the Stage
+# 9.6 candidate: a vX.Y.Z[-suffix] tag that release.yml (46.4) published from
+# the commit landing Stage 9.6 or a later one (evidence/DH-S-48.md, "Stage 9.6
+# candidate"). The job first does the 10.1 bootstrap for that tag: it downloads
+# the windows_amd64 archive and dsh_checksums.txt and runs
+# "harness-gate rc-preflight --lane win", which verifies the archive and installs
+# the same dsh.exe on the VM as dsh-rc-<version>\dsh.exe. Only the
+# "release-candidate | clean-vm | pass" row gates the job; the lane's browser
+# rows are DH-S-48's, not this stage's. Then the godog suite runs with
+# DSH_CLEAN_VM_WIN and DSH_RC_VERSION set: the candidate's host starts on an
+# empty home on the VM and dsh status must print "zone data: embedded".
+# The job fails if an input is unset, if go test replays a cached result, if
+# the suite logs "The new candidate reports embedded zone data skipped" or if
+# that scenario's evidence line is missing.
+name: e2e-signed-release-and-known-limits-zone-data
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Stage 9.6 candidate release tag (vX.Y.Z[-suffix]) published by release.yml
+        required: true
+      clean_vm_alias:
+        description: OpenSSH alias of the clean Windows VM (default vars.DSH_CLEAN_VM_WIN)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-m4-clean-vm-win
+  cancel-in-progress: false
+
+jobs:
+  zone-data-clean-vm:
+    name: The new candidate reports embedded zone data (clean Windows VM)
+    runs-on: [self-hosted, windows, dsh-windows-host]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GOWORK: "off"
+      GH_TOKEN: ${{ github.token }}
+      DSH_RELEASE_TAG: ${{ inputs.release_tag }}
+      DSH_CLEAN_VM_WIN: ${{ inputs.clean_vm_alias || vars.DSH_CLEAN_VM_WIN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: |
+            src/harness/go.sum
+            tools/harness-gate/go.sum
+      - name: Inputs declared
+        run: |
+          $missing = @('DSH_RELEASE_TAG', 'DSH_CLEAN_VM_WIN') | Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+          if ($missing) { Write-Output "::error::not set: $($missing -join ', ')"; exit 1 }
+          if ($env:DSH_RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { Write-Output "::error::release_tag $env:DSH_RELEASE_TAG is not vX.Y.Z[-suffix]"; exit 1 }
+          "DSH_RC_VERSION=$($env:DSH_RELEASE_TAG.Substring(1))" >> $env:GITHUB_ENV
+      - name: Install the candidate on the clean VM (Stage 10.1 rc-preflight --lane win)
+        run: |
+          New-Item -ItemType Directory -Force artifacts/e2e | Out-Null
+          $log = 'artifacts/e2e/rc-preflight-win.txt'
+          $work = Join-Path $env:RUNNER_TEMP 'zds-rc'
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $archive = "dsh_$($env:DSH_RC_VERSION)_windows_amd64.zip"
+          gh release download $env:DSH_RELEASE_TAG --repo $env:GITHUB_REPOSITORY --dir $work --pattern dsh_checksums.txt --pattern $archive
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::gh release download $env:DSH_RELEASE_TAG failed"; exit 1 }
+          go -C tools/harness-gate build -o (Join-Path $work 'harness-gate.exe') .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $work 'harness-gate.exe') rc-preflight --lane win --version $env:DSH_RC_VERSION `
+            --archive (Join-Path $work $archive) --checksums (Join-Path $work 'dsh_checksums.txt') `
+            --dir (Join-Path $work 'install') 2>&1 | Tee-Object $log
+          $text = Get-Content -Raw $log
+          if (-not ($text -match '(?m)^release-candidate \| clean-vm \| pass:')) {
+            Write-Output '::error::rc-preflight did not install the candidate on the clean VM'; exit 1
+          }
+      - name: The new candidate reports embedded zone data (must run on the clean VM and pass)
+        run: |
+          $log = 'artifacts/e2e/zone-data-clean-vm.txt'
+          "commit $env:GITHUB_SHA; candidate $env:DSH_RELEASE_TAG; clean VM $env:DSH_CLEAN_VM_WIN" | Tee-Object $log
+          go -C src/harness test -tags e2e -count=1 -v -timeout 30m `
+            -run '^TestE2E_signed_release_and_known_limits_zone_data_source_in_host_status$' `
+            ./test/e2e/harness-DSH-M4/ 2>&1 | Tee-Object -Append $log
+          $code = $LASTEXITCODE
+          $text = Get-Content -Raw $log
+          if ($code -ne 0) { exit $code }
+          if ($text.Contains('(cached)')) { Write-Output '::error::go test replayed a cached result'; exit 1 }
+          if ($text.Contains('--- SKIP') -or $text.Contains('The new candidate reports embedded zone data skipped')) { Write-Output '::error::a required scenario skipped'; exit 1 }
+          if (-not $text.Contains('evidence: The new candidate reports embedded zone data passed on the clean VM')) {
+            Write-Output '::error::the clean-VM scenario did not run and pass'; exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-zone-data-clean-vm
+          path: artifacts/e2e/
+          if-no-files-found: warn
