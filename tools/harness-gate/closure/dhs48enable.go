@@ -110,16 +110,22 @@ func FeatureStates(rec *Record, scenarios []acceptance.S39Scenario, f FeaturePro
 // provingRowBlocked is why row r, the half of scenario s, does not enable a feature,
 // or "" when it does. A row enables exactly when the closure would admit it
 // (scenarioClosureReady): recorded at its scenario's step, and pass from a real run
-// with its run id and commit (closureRowBlockers, M4-C-20).
+// with its run id and commit (closureRowBlockers, M4-C-20). A pass the closure
+// rejects names the closure's reasons, so the table says why without a
+// `harness-gate ready` run.
 func provingRowBlocked(stage string, s acceptance.S39Scenario, half acceptance.AcceptanceRow, r Row) string {
 	if len(stepBlockers(s.ID, s, r)) > 0 {
 		return fmt.Sprintf("recorded at step %q, runs at %s", r.Get("step"), s.Step)
 	}
-	if len(closureRowBlockers(stage, s.ID, half, r)) == 0 {
+	b := closureRowBlockers(stage, s.ID, half, r)
+	if len(b) == 0 {
 		return ""
 	}
 	if passedResult(r.Get("result")) {
-		return "pass not admitted by the closure row rule"
+		for i := range b {
+			b[i] = strings.TrimPrefix(b[i], s.ID+": ")
+		}
+		return "pass not admitted: " + strings.Join(b, "; ")
 	}
 	return r.Get("result")
 }

@@ -44,14 +44,25 @@ Closure status: open
 	}
 
 	// A pass that the closure would reject (a replay run of a real-model row) does
-	// not enable its platform either.
+	// not enable its platform either, and the State says why: the closure's reason,
+	// without the repeated scenario id.
 	replay := strings.Replace(src, "`s48-wsl-0123abcd` | 0123abcd | pass |\n| DH-E-UISET-6", "`llm/replay-1` | 0123abcd | pass |\n| DH-E-UISET-6", 1)
 	states, err = FeatureStates(parseS48(t, "replay", replay), acceptance.S48Scenarios, f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if states[0].Enabled() || !strings.Contains(states[0].State, "DH-E-UISET-6: pass not admitted") {
-		t.Errorf("Linux on a replay pass: %+v, want disabled naming the rejected pass (M4-C-20)", states[0])
+	if s := states[0].State; states[0].Enabled() || !strings.Contains(s, "DH-E-UISET-6: pass not admitted: replay pass rejected") ||
+		!strings.Contains(s, "llm/replay-1") || !strings.Contains(s, "M4-C-20") || strings.Contains(s, "admitted: DH-E-UISET-6:") {
+		t.Errorf("Linux on a replay pass: %+v, want disabled naming the replay run and M4-C-20", states[0])
+	}
+	// A pass with no commit names the commit.
+	noCommit := strings.Replace(src, "`s48-wsl-0123abcd` | 0123abcd | pass |\n| DH-E-UISET-6", "`s48-wsl-0123abcd` | -- | pass |\n| DH-E-UISET-6", 1)
+	states, err = FeatureStates(parseS48(t, "no commit", noCommit), acceptance.S48Scenarios, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := states[0].State; states[0].Enabled() || !strings.Contains(s, `DH-E-UISET-6: pass not admitted: commit "--" is not a commit SHA`) {
+		t.Errorf("Linux on a pass with no commit: %+v, want disabled naming the commit", states[0])
 	}
 	// Nor does a pass recorded at another step, or at none: the closure refuses it
 	// as evidence of DH-E-UISET-6 (step 48.13), so the feature stays disabled there.
