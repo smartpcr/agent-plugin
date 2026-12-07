@@ -543,9 +543,9 @@ func (s *zdsState) laneLineUnderHost(onWindows string) error {
 // Scenario: The new candidate reports embedded zone data (clean VM)
 // ---------------------------------------------------------------------------
 
-// zdsSSH runs args on the VM; exit 255 is ssh's own failure.
-func (s *zdsState) zdsSSH(args ...string) (string, int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), zdsWithin)
+// zdsSSH runs args on the VM within timeout; exit 255 is ssh's own failure.
+func (s *zdsState) zdsSSH(timeout time.Duration, args ...string) (string, int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ssh", append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", s.alias}, args...)...)
 	var out, errb bytes.Buffer
@@ -568,14 +568,14 @@ func (s *zdsState) cleanVM() error {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		return errors.New("ssh is not on PATH")
 	}
-	out, code, err := s.zdsSSH("where.exe", "go")
+	out, code, err := s.zdsSSH(zdsWithin, "where.exe", "go")
 	if err == nil && code != 1 {
 		err = fmt.Errorf("clean VM %s: `where.exe go` exited %d (%s): go is reachable or the search failed", s.alias, code, strings.TrimSpace(out))
 	}
 	if err != nil {
 		return err
 	}
-	if _, code, err = s.zdsSSH("cmd", "/c", "if defined ZONEINFO (exit 3) else (exit 0)"); err == nil && code != 0 {
+	if _, code, err = s.zdsSSH(zdsWithin, "cmd", "/c", "if defined ZONEINFO (exit 3) else (exit 0)"); err == nil && code != 0 {
 		err = fmt.Errorf("clean VM %s has ZONEINFO set (exit %d)", s.alias, code)
 	}
 	return err
@@ -621,7 +621,7 @@ func (s *zdsState) candidateInstalled() error {
 	if s.version, err = zdsCandidateVersion(); err != nil {
 		return err
 	}
-	out, code, err := s.zdsSSH("cmd", "/c", `dsh-rc-`+s.version+`\dsh.exe`, "--version")
+	out, code, err := s.zdsSSH(zdsWithin, "cmd", "/c", `dsh-rc-`+s.version+`\dsh.exe`, "--version")
 	if err == nil && (code != 0 || !strings.HasPrefix(out, "dsh "+s.version+" (")) {
 		err = fmt.Errorf(`clean VM %s: dsh-rc-%s\dsh.exe --version exited %d printing %q, want "dsh %s ("`, s.alias, s.version, code, strings.TrimSpace(out), s.version)
 	}
@@ -672,7 +672,10 @@ var zdsStatusBlock = regexp.MustCompile(`(?s)ZDS-HOST (\d+)\nZDS-STATUS-BEGIN\n(
 
 func (s *zdsState) vmHostStatus(_ string) error {
 	script := fmt.Sprintf(zdsVMScript, s.version)
-	out, code, err := s.zdsSSH("powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", zdsEncoded(script))
+	// The script waits up to zdsWithin for the host, then runs dsh status and
+	// its finally cleanup; the extra minute lets that cleanup and its
+	// diagnostic markers finish before ssh is killed.
+	out, code, err := s.zdsSSH(zdsWithin+time.Minute, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", zdsEncoded(script))
 	s.vmOut = out
 	if err != nil {
 		return err
