@@ -18,8 +18,7 @@ import (
 	"testing"
 	"time"
 
-	//lint:ignore scenarioimport the DH-S-22 replay scenarios drive headless Chromium through the browser lane's driver (impl.md 22.8; Stage 5.1), as host_browser_test.go does; it reaches no product internals
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
 // The tool card states the page writes to data-state (the toolcard component's
@@ -269,14 +268,14 @@ func runUIConv(t *testing.T) uiconvRun {
 	if err := b.SendKeys("#composer-text", uiconvHostile); err != nil {
 		t.Fatalf("paste the hostile text: %v", err)
 	}
-	if _, err := browser.Eval[bool](b, `window.uiconvSent = true`); err != nil {
+	if _, err := scenario.Eval[bool](b, `window.uiconvSent = true`); err != nil {
 		t.Fatalf("mark the page: %v", err)
 	}
 	if err := b.Click("#composer-send"); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	uiconvUntil(t, b, "the page the send lands on", `!window.uiconvSent && `+uiconvLive)
-	if _, err := browser.Eval[bool](b, uiconvSampler); err != nil {
+	if _, err := scenario.Eval[bool](b, uiconvSampler); err != nil {
 		t.Fatalf("install the sampler: %v", err)
 	}
 	close(m.release)
@@ -292,22 +291,22 @@ func runUIConv(t *testing.T) uiconvRun {
 	sawRunning := `(window.__uiconv || []).some((s) => s.card === ` + jsString(uiconvRunning) + `)`
 	gated := false
 	waitUntil(t, uiconvWait, "the turn to end with its tool card settled", func() bool {
-		if ok, _ := browser.Eval[bool](b, `!!document.querySelector('`+approve+`')`); ok {
+		if ok, _ := scenario.Eval[bool](b, `!!document.querySelector('`+approve+`')`); ok {
 			_ = b.Click(approve)
 		}
-		if ok, err := browser.Eval[bool](b, uiconvInert); err == nil && !ok {
+		if ok, err := scenario.Eval[bool](b, uiconvInert); err == nil && !ok {
 			run.inert[0] = false
 		}
-		if ok, _ := browser.Eval[bool](b, sawRunning); ok && !gated {
+		if ok, _ := scenario.Eval[bool](b, sawRunning); ok && !gated {
 			if err := os.WriteFile(gate, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			gated = true
 		}
-		ok, _ := browser.Eval[bool](b, `(() => { try { return !!(`+settled+`); } catch (_) { return false; } })()`)
+		ok, _ := scenario.Eval[bool](b, `(() => { try { return !!(`+settled+`); } catch (_) { return false; } })()`)
 		return ok
 	})
-	raw, err := browser.Eval[string](b, `(clearInterval(window.__uiconvTimer), JSON.stringify(window.__uiconv || []))`)
+	raw, err := scenario.Eval[string](b, `(clearInterval(window.__uiconvTimer), JSON.stringify(window.__uiconv || []))`)
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &run.ticks)
 	}
@@ -317,12 +316,12 @@ func runUIConv(t *testing.T) uiconvRun {
 	// A load trigger, a broken image or a late script of the pasted text
 	// fires within this second, or not at all.
 	<-time.After(time.Second)
-	ok, _ := browser.Eval[bool](b, uiconvInert)
+	ok, _ := scenario.Eval[bool](b, uiconvInert)
 	run.inert = append(run.inert, ok)
-	run.userText, _ = browser.Eval[string](b, `[...document.querySelectorAll('#transcript article.t-node[data-kind="user"]')].map((n) => n.textContent).join('\n')`)
+	run.userText, _ = scenario.Eval[string](b, `[...document.querySelectorAll('#transcript article.t-node[data-kind="user"]')].map((n) => n.textContent).join('\n')`)
 	cardRegion := func(sel string) string {
 		var s string
-		s, _ = browser.Eval[string](b, `[...document.querySelectorAll('.tc[data-call=`+jsString(uiconvCall)+`] `+sel+` .sanitized')].map((n) => n.textContent).join('\n')`)
+		s, _ = scenario.Eval[string](b, `[...document.querySelectorAll('.tc[data-call=`+jsString(uiconvCall)+`] `+sel+` .sanitized')].map((n) => n.textContent).join('\n')`)
 		return s
 	}
 	// The transcript as drawn, before the card's output is opened and fetched.
@@ -335,7 +334,7 @@ func runUIConv(t *testing.T) uiconvRun {
 	drive.openSession(t, origin, sid)
 	uiconvUntil(t, b, "the reloaded turn", uiconvIdle)
 	run.after = uiconvTranscript(t, b)
-	ok, _ = browser.Eval[bool](b, uiconvInert)
+	ok, _ = scenario.Eval[bool](b, uiconvInert)
 	run.inert = append(run.inert, ok)
 	for _, r := range b.Evidence().Requests {
 		if strings.Contains(r.URL, "/uiconv-x") {
@@ -361,19 +360,19 @@ func uiconvShortDir(t *testing.T) string {
 }
 
 // uiconvUntil polls the boolean expression expr in b until it holds.
-func uiconvUntil(t *testing.T, b *browser.Browser, what, expr string) {
+func uiconvUntil(t *testing.T, b *scenario.Browser, what, expr string) {
 	t.Helper()
 	waitUntil(t, uiconvWait, what, func() bool {
-		ok, err := browser.Eval[bool](b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
+		ok, err := scenario.Eval[bool](b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
 		return err == nil && ok
 	})
 }
 
 // uiconvTranscript is every transcript node the page shows, in order: its id,
 // kind, seq and text.
-func uiconvTranscript(t *testing.T, b *browser.Browser) []string {
+func uiconvTranscript(t *testing.T, b *scenario.Browser) []string {
 	t.Helper()
-	s, err := browser.Eval[string](b, `JSON.stringify([...document.querySelectorAll('#transcript article.t-node')].map((n) =>
+	s, err := scenario.Eval[string](b, `JSON.stringify([...document.querySelectorAll('#transcript article.t-node')].map((n) =>
   [n.id, n.dataset.kind, n.dataset.seq, n.textContent.replace(/\s+/g, ' ').trim()].join(' | ')))`)
 	var nodes []string
 	if err == nil {
