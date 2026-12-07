@@ -651,15 +651,24 @@ const ftwTerm = "TestLaneTerminalSurvivesReload"
 // close, policy violations and the home holding no terminal output.
 const ftwTermRows = "TestLaneS48TerminalRows"
 
+// ftwFiles is the lane test of the Files rows of DH-E-UISIDE-2 and DH-E-API-4:
+// hidden files, a cut directory and listing, a deep search hit and a ranged
+// download.
+const ftwFiles = "TestLaneS48FileRows"
+
+// ftwHostile is the lane test of DH-E-UISIDE-5 with the interactive mode off;
+// the release has no interactive mode to turn on.
+const ftwHostile = "TestLaneS48HostilePreview"
+
 // ftwClauses are the clauses of each DH-S-48 row of steps 48.11..48.15. Beside
 // them every row needs the installed candidate to be the dsh it drives, the
 // signed-in route when its credential is claude-session, and the reference
 // runner when it runs there (ftwRowClauses).
 var ftwClauses = map[string][]ftwClause{
 	"DH-E-UISIDE-2": { // ui-sidebar-workspace.md
-		{text: "a 3,000-file directory is cut and says so"},
-		{text: "a hidden file's row is shown and marked"},
-		{text: "line 15,000 opens without loading the lines before it"},
+		{text: "a 3,000-file directory is cut and says so", test: ftwFiles},
+		{text: "a hidden file's row is shown and marked", test: ftwFiles},
+		{text: "line 15,000 opens without loading the lines before it", test: ftwFiles},
 		{text: "the PDF renders three pages, copies text, keeps the bitmap cap and ends its Worker"},
 		{text: "the spreadsheet shows saved values and marks its chart not drawn"},
 		{text: ".docx and .xls preview with LibreOffice and explain the need without it", needs: ftwNeedSoffice},
@@ -669,14 +678,14 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "a reload keeps tabs and scroll; Back restores the previous side tab"},
 	},
 	"DH-E-UISIDE-5": {
-		{text: "mode off: no script, no external or host-route request; the outer frame is unchanged"},
+		{text: "mode off: no script, no external or host-route request; the outer frame is unchanged", test: ftwHostile},
 		{text: "mode on: the script runs in the frame, cannot read its parent, and a host request has no credential"},
-		{text: "Markdown and spreadsheet markup show as text"},
+		{text: "Markdown and spreadsheet markup show as text", test: ftwHostile},
 	},
 	"DH-E-API-4": { // api.md
 		{text: "preview and tree refresh without a reload in the local and SSH worlds"},
-		{text: "a range response is partial content with the matching version"},
-		{text: "a large listing is cut and says so"},
+		{text: "a range response is partial content with the matching version", test: ftwFiles},
+		{text: "a large listing is cut and says so", test: ftwFiles},
 		{text: "collapsing a directory ends its watch"},
 	},
 	"DH-E-UISIDE-3": {
@@ -782,11 +791,19 @@ func ftwRowClauses(r acceptance.AcceptanceRow) []ftwClause {
 	return append(cs, ftwClauses[r.ID]...)
 }
 
-// ftwSessionTest is the lane test of the session's jobs and workflow: the
-// model starts a real background job (tools.testkit-job) the person stops from
-// the session panel and runs a real foreground workflow (workflow.engine) the
-// person stops from its node.
+// ftwSessionTest is the lane test of the session's jobs: the model starts a
+// real background job (tools.testkit-job) the person stops from the session
+// panel, and runs a foreground workflow the person stops from its node. It
+// runs on the testhook build: the release ships no tool that starts a job
+// (jobs.Registry.Start has no caller outside testhook.go; DH-D-JOBS-1's
+// run_in_background is not shipped).
 const ftwSessionTest = "TestLaneStopsAJobAndAWorkflow"
+
+// ftwSessionWork is the lane test of the session's subagent and workflow on
+// the installed candidate: the model delegates to a subagent on its own route
+// and waits; the Subagents section lists it completed and opens its session
+// with its answer; the person stops a foreground workflow from its node.
+const ftwSessionWork = "TestLaneS48SessionWork"
 
 // ftwRowLane is the DH-S-48 lane whose rows a backend runs.
 func ftwRowLane(backend string) string {
@@ -1099,23 +1116,28 @@ func (w *ftwWorld) clauseVerdict(b string, c ftwClause) string {
 }
 
 // session readies the work session on every backend: the signed-in model
-// route (the preflight's own probe), the jobs and workflow of ftwSessionTest
-// run in Chromium, and subagents, which no lane test of this tree spawns. It
-// writes each backend's record and fails naming every part that is missing.
+// route (the preflight's own probe), a subagent and a workflow on the
+// installed candidate (ftwSessionWork), and a job, which only the testhook
+// build can start (ftwSessionTest). It writes each backend's record and fails
+// naming every part that is missing.
 func (w *ftwWorld) session() error {
-	tests := map[string][]string{}
+	hooked, cand := map[string][]string{}, map[string][]string{}
 	for _, b := range w.backends {
-		tests[b] = []string{ftwSessionTest}
+		hooked[b], cand[b] = []string{ftwSessionTest}, []string{ftwSessionWork}
 	}
-	if err := w.twins(tests, false); err != nil {
+	if err := w.twins(cand, true); err != nil {
+		return err
+	}
+	if err := w.twins(hooked, false); err != nil {
 		return err
 	}
 	var missing []string
 	for _, b := range w.backends {
 		parts := []struct{ what, why string }{
 			{"model route: " + ftwNeedClaude, w.probe(b, ftwNeedClaude)},
-			{"jobs and a workflow: " + ftwSessionTest, w.verdicts[b][ftwSessionTest]},
-			{"subagents", "no lane test of this tree has the model spawn a subagent (tool.subagent) in the browser session"},
+			{"the installed candidate drives the session", w.candidateVerdict(b)},
+			{"subagents and a workflow on the candidate: " + ftwSessionWork, w.verdicts[b][ftwSessionWork]},
+			{"jobs on the testhook build (the release ships no job starter): " + ftwSessionTest, w.verdicts[b][ftwSessionTest]},
 		}
 		for _, p := range parts {
 			w.lines[b] = append(w.lines[b], "session: "+p.what+": "+cmp.Or(p.why, "pass"))

@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -91,6 +92,13 @@ func startLaneWith(t *testing.T, insert string, replies ...vocab.Message) *laneR
 // root, beside the lane's session in wd, before the host starts.
 func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, wd string), replies ...vocab.Message) *laneRun {
 	t.Helper()
+	return startLaneTree(t, insert, seed, nil, replies...)
+}
+
+// startLaneTree is startLaneSeeded whose replay also scripts children: the
+// n-th child the session starts is answered with children[n-1].
+func startLaneTree(t *testing.T, insert string, seed func(t *testing.T, root, wd string), children [][]vocab.Message, replies ...vocab.Message) *laneRun {
+	t.Helper()
 	short := shortT{t}
 	work := short.TempDir()
 	wd, lock := filepath.Join(work, "workspace"), filepath.Join(work, "lock")
@@ -122,11 +130,15 @@ func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, 
 	if bin != "" {
 		// The release candidate's catalogue has no testhook item, and fs.ops
 		// needs the working directory only session.testkit-workdir provides:
-		// the lane mounts nothing the shipped profile lacks.
-		if insert != "" {
-			t.Fatalf("%s names a release build, whose catalogue has none of this lane's items:\n%s", LaneBinEnv, insert)
+		// the lane mounts none of its own items, only insert, which must name
+		// items of the release catalogue (a missing one fails the host's boot).
+		if strings.Contains(insert, "testkit") {
+			t.Fatalf("%s names a release build, whose catalogue has no testhook item:\n%s", LaneBinEnv, insert)
 		}
 		text = "- id: dirbrowse.local\n  merge:\n    roots: [" + strconv.Quote(work) + "]\n"
+		if insert != "" {
+			text = "- insert:\n" + insert + text
+		}
 	} else {
 		bin = scenario.BinTagged(t, "testhook")
 	}
@@ -136,7 +148,7 @@ func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, 
 	in := Start(t, Options{
 		Binary: laneLogBin(t, bin),
 		Home:   root,
-		Replay: laneRecording(t, work, replies),
+		Replay: laneRecording(t, work, replies, children...),
 		Layers: []string{layer},
 		Env:    []string{"DSH_TEST_RECONNECT_SCALE=0.05"},
 	})
@@ -245,24 +257,37 @@ func pickReplay(t *testing.T, h session.Handle) {
 	}
 }
 
-// laneRecording writes replies as a replay script under work.
-func laneRecording(t *testing.T, work string, replies []vocab.Message) string {
+// laneRecording writes replies as a replay script under work, with one
+// subagent/started in the root's log and children/child-N.jsonl per child
+// (replay.LoadScenario), the n-th child started answered with children[n-1].
+func laneRecording(t *testing.T, work string, replies []vocab.Message, children ...[]vocab.Message) string {
 	t.Helper()
 	dir := filepath.Join(work, "recording")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "children"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	lines := []string{`{"dsh_export":1}`}
-	for i, m := range replies {
-		data, err := json.Marshal(map[string]any{"message": m, "request_digest": "authored", "usage": map[string]int{"input": 1, "output": 1}})
-		if err != nil {
+	script := func(file string, replies []vocab.Message, started int) {
+		lines := []string{`{"dsh_export":1}`}
+		for i := range started {
+			data, _ := json.Marshal(map[string]string{"child": fmt.Sprintf("lane-child-%d", i+1)})
+			line, _ := json.Marshal(map[string]any{"seq": len(lines) - 1, "type": "subagent/started", "pv": 4, "data": string(data)})
+			lines = append(lines, string(line))
+		}
+		for _, m := range replies {
+			data, err := json.Marshal(map[string]any{"message": m, "request_digest": "authored", "usage": map[string]int{"input": 1, "output": 1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			line, _ := json.Marshal(map[string]any{"seq": len(lines) - 1, "type": "assistant/message", "pv": 4, "data": string(data)})
+			lines = append(lines, string(line))
+		}
+		if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		line, _ := json.Marshal(map[string]any{"seq": i, "type": "assistant/message", "pv": 4, "data": string(data)})
-		lines = append(lines, string(line))
 	}
-	if err := os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	script(filepath.Join(dir, "session.jsonl"), replies, len(children))
+	for i, c := range children {
+		script(filepath.Join(dir, "children", fmt.Sprintf("child-%d.jsonl", i+1)), c, 0)
 	}
 	return dir
 }

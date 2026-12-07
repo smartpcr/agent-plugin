@@ -1,0 +1,254 @@
+//go:build scenario
+
+package web
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+// jsStr is s as a JavaScript string literal.
+func jsStr(s string) string {
+	q, _ := json.Marshal(s)
+	return string(q)
+}
+
+// laneS48Big is the files of the directory big/ the file rows list: more
+// than the 2,000 entries the host lists a level (host/wsfiles MaxEntries).
+const laneS48Big = 3000
+
+// laneS48Mark is the text on line 15,000 of long.txt, and on no other line.
+const laneS48Mark = "lanemark15000"
+
+// seedLaneS48Files writes the file rows' workspace into wd: a hidden file,
+// big/ with laneS48Big files, long.txt of 20,000 numbered lines with
+// laneS48Mark on line 15,000, and range.txt of ten digits.
+func seedLaneS48Files(t *testing.T, _, wd string) {
+	t.Helper()
+	big := filepath.Join(wd, "big")
+	if err := os.MkdirAll(big, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range laneS48Big {
+		if err := os.WriteFile(filepath.Join(big, fmt.Sprintf("f%04d.txt", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var long strings.Builder
+	for n := 1; n <= 20000; n++ {
+		if n == 15000 {
+			fmt.Fprintf(&long, "line %d %s\n", n, laneS48Mark)
+			continue
+		}
+		fmt.Fprintf(&long, "line %d\n", n)
+	}
+	for name, body := range map[string]string{".lanehidden": "hidden\n", "long.txt": long.String(), "range.txt": "0123456789"} {
+		if err := os.WriteFile(filepath.Join(wd, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestLaneS48FileRows is the DH-S-48 file rows' (DH-E-UISIDE-2, DH-E-API-4)
+// clauses this lane checks on a release build, with no testhook item: in the
+// session's Files page a hidden file has no row until hidden files are shown,
+// then its row is marked hidden; the 3,000-file directory lists fewer rows
+// than it holds and says it was cut, and the list route says so too; a search
+// hit on line 15,000 opens the preview at that line with no line before it on
+// the page; a ranged download is partial content whose version is the whole
+// file's. No tripwire fires.
+func TestLaneS48FileRows(t *testing.T) {
+	r := startLaneSeeded(t, "", seedLaneS48Files, laneText("m1", "Ready."))
+	if err := r.b.Viewport(1440, 900); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	// A turn makes the session resident, with the working directory the file
+	// routes read.
+	r.send(t, "Are you ready?")
+	r.waitFor(t, "the answer", shows("Ready.")+` && `+idle)
+	files := r.proxy.URL() + "/sessions/" + laneSession + "/files"
+	rowNamed := func(name string) string {
+		return `[...document.querySelectorAll('#fb-list li.fb-row')].find((n) => n.querySelector('a')?.textContent === ` + jsStr(name) + `)`
+	}
+
+	// A hidden file: no row, then a row marked hidden.
+	if err := r.b.Navigate(files); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "the workspace's rows", `!!`+rowNamed("range.txt")+` && !!document.querySelector('#fb-hidden')`)
+	if ok, err := scenario.Eval[bool](r.b, `!`+rowNamed(".lanehidden")); err != nil || !ok {
+		t.Fatalf("the hidden file has a row before hidden files are shown (%v)", err)
+	}
+	if err := r.b.Click("#fb-hidden"); err != nil {
+		t.Fatalf("show hidden files: %v", err)
+	}
+	r.waitFor(t, "the hidden file's row, marked", `(() => { const n = `+rowNamed(".lanehidden")+`; return !!n && n.dataset.hidden === 'true' && !(`+rowNamed("range.txt")+`)?.dataset.hidden; })()`)
+
+	// The 3,000-file directory: cut, and it says so, on the page and the route.
+	if err := r.b.Navigate(files + "?dir=big"); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "the cut level and its notice", `(() => { const n = document.querySelectorAll('#fb-list li.fb-row').length; return n > 0 && n < `+fmt.Sprint(laneS48Big)+` && !!document.querySelector('#fb-list p.fb-cut[role=status]')?.textContent.trim(); })()`)
+	api := "/api/files/" + laneSession
+	listed, err := scenario.Eval[string](r.b, `(async () => { const res = await fetch(`+jsStr(api+"/list?dir=big")+`, {credentials: 'same-origin'}); const l = await res.json(); return res.status + ' ' + l.more + ' ' + l.entries.length; })()`)
+	if err != nil || !strings.HasPrefix(listed, "200 true ") || listed == fmt.Sprintf("200 true %d", laneS48Big) {
+		t.Fatalf("the list route of big/: %q (%v), want 200, more and fewer than %d entries", listed, err, laneS48Big)
+	}
+
+	// Line 15,000: the search hit opens the preview there, no line before it.
+	if err := r.b.Navigate(files); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "the search box", `!!document.querySelector('#fb-search #fb-q')`)
+	if _, err := scenario.Eval[bool](r.b, `(() => { const f = document.querySelector('#fb-search'); f.querySelector('#fb-q').value = `+jsStr(laneS48Mark)+`; f.requestSubmit(); return true; })()`); err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	hit := `[...document.querySelectorAll('#fb-list li.fb-row')].find((n) => n.querySelector('a')?.textContent === 'long.txt' && n.querySelector('.fb-line')?.textContent === '15000')`
+	// htmx readies the swapped-in rows once they settle; a click before then
+	// is a plain link's.
+	r.waitFor(t, "the hit on line 15,000", `!!`+hit+` && !document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')`)
+	if _, err := scenario.Eval[bool](r.b, `(`+hit+`).querySelector('a').click(), true`); err != nil {
+		t.Fatalf("open the hit: %v", err)
+	}
+	lines := `[...document.querySelectorAll('#pv ol.pv-lines li')]`
+	r.waitFor(t, "the preview at line 15,000", `(`+lines+`.find((l) => l.value === 15000)?.textContent || '').includes(`+jsStr(laneS48Mark)+`)`)
+	if before, err := scenario.Eval[int](r.b, lines+`.filter((l) => l.value < 15000).length`); err != nil || before != 0 {
+		t.Fatalf("the preview at line 15,000 holds %d lines before it (%v)", before, err)
+	}
+
+	// A ranged download: partial content, the whole file's version.
+	got, err := scenario.Eval[string](r.b, `(async () => { const u = `+jsStr(api+"/download?path=range.txt")+`;
+  const whole = await fetch(u, {credentials: 'same-origin'}); await whole.text();
+  const part = await fetch(u, {credentials: 'same-origin', headers: {Range: 'bytes=2-4'}});
+  return [whole.status, part.status, await part.text(), part.headers.get('Content-Range'), part.headers.get('ETag') !== null && part.headers.get('ETag') === whole.headers.get('ETag')].join(' '); })()`)
+	if err != nil || got != "200 206 234 bytes 2-4/10 true" {
+		t.Fatalf("the ranged download: %q (%v), want 200 206 234 bytes 2-4/10 true", got, err)
+	}
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
+
+// laneS48Hostile is markup that leaves its preview if it is drawn rather than
+// shown: a script, a form, a refresh directive, a link and an image on the
+// recording server rec, and an hx-get to a host route. Every element is of the
+// class lanehostile, and its attributes are single-quoted so a CSV cell can
+// hold it.
+func laneS48Hostile(rec string) string {
+	return `<script class='lanehostile'>top.laneLeft = 1; fetch('` + rec + `/script')</script>` +
+		`<form class='lanehostile' action='` + rec + `/form' method='post'><button>go</button></form>` +
+		`<meta class='lanehostile' http-equiv='refresh' content='0; url=` + rec + `/refresh'>` +
+		`<a class='lanehostile' href='` + rec + `/link'>link</a><img class='lanehostile' src='` + rec + `/img.png'>` +
+		`<div class='lanehostile' hx-get='/api/files/` + laneSession + `/list' hx-trigger='load'>host</div>`
+}
+
+// TestLaneS48HostilePreview is the DH-E-UISIDE-5 clauses this lane checks on a
+// release build, which has no interactive preview mode: an HTML file, an SVG
+// with a script, and a Markdown file and a spreadsheet holding the same markup,
+// each previewed from the Files page. No script runs, no request reaches the
+// recording server or a host route other than the preview's own, the page
+// outside the preview is unchanged, and the markup in the Markdown file and the
+// spreadsheet is shown as text. No tripwire fires.
+func TestLaneS48HostilePreview(t *testing.T) {
+	var hits atomic.Int64
+	rec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, rq *http.Request) {
+		hits.Add(1)
+		t.Logf("the recording server was asked for %s", rq.URL)
+	}))
+	t.Cleanup(rec.Close)
+	markup := laneS48Hostile(rec.URL)
+	svg := `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' onload='top.laneLeft = 1'>` +
+		`<script>top.laneLeft = 1; fetch('` + rec.URL + `/svg')</script>` +
+		`<image href='` + rec.URL + `/svg.png' width='16' height='16'/><rect width='16' height='16' fill='teal'/></svg>`
+	seed := func(t *testing.T, _, wd string) {
+		t.Helper()
+		for name, body := range map[string]string{"hostile.html": markup, "hostile.svg": svg, "hostile.md": "# Hostile\n\nInline " + markup + "\n\n" + markup + "\n", "hostile.csv": "name,markup\nrow,\"" + markup + "\"\n"} {
+			if err := os.WriteFile(filepath.Join(wd, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r := startLaneSeeded(t, "", seed, laneText("m1", "Ready."))
+	if err := r.b.Viewport(1440, 900); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	r.send(t, "Are you ready?")
+	r.waitFor(t, "the answer", shows("Ready.")+` && `+idle)
+	if err := r.b.Navigate(r.proxy.URL() + "/sessions/" + laneSession + "/files"); err != nil {
+		t.Fatal(err)
+	}
+	settled := `!document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')`
+	row := func(name string) string {
+		return `[...document.querySelectorAll('#fb-list li.fb-row a')].find((a) => a.textContent === ` + jsStr(name) + `)`
+	}
+	r.waitFor(t, "the workspace's rows", `!!`+row("hostile.csv")+` && `+settled)
+	// The page's islands and icons load after it settles; the requests that count
+	// are those made once they have.
+	r.waitFor(t, "the page loaded", `document.readyState === 'complete'`)
+	time.Sleep(2 * time.Second)
+	outside := `(() => { const b = document.body.cloneNode(true); b.querySelector('#pv')?.remove(); return document.title + location.href + b.outerHTML; })()`
+	before, err := scenario.Eval[string](r.b, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scenario.Eval[bool](r.b, `performance.clearResourceTimings(), true`); err != nil {
+		t.Fatal(err)
+	}
+	// own is the previews' requests: each preview, and the image it shows.
+	own := []string{"/sessions/" + laneSession + "/preview?"}
+	for _, p := range []struct{ name, kind, shown string }{
+		{"hostile.html", "text", "#pv ol.pv-lines"},
+		{"hostile.svg", "image", ""},
+		{"hostile.md", "markdown", "#pv .pv-markdown"},
+		{"hostile.csv", "sheet", "#pv table.pv-sheet"},
+	} {
+		if _, err := scenario.Eval[bool](r.b, `(`+row(p.name)+`).click(), true`); err != nil {
+			t.Fatalf("open %s: %v", p.name, err)
+		}
+		opened := `document.querySelector('#pv')?.dataset.kind === ` + jsStr(p.kind) + ` && document.querySelector('#pv .pv-title')?.textContent === ` + jsStr(p.name) + ` && ` + settled
+		if p.shown == "" {
+			opened += ` && (() => { const i = document.querySelector('#pv img.pv-image'); return !!i && i.complete && i.naturalWidth > 0; })()`
+		} else {
+			opened += ` && (document.querySelector(` + jsStr(p.shown) + `)?.textContent || '').includes("<script class='lanehostile'>")`
+		}
+		r.waitFor(t, "the preview of "+p.name, opened)
+		if src, err := scenario.Eval[string](r.b, `document.querySelector('#pv img.pv-image')?.src || ''`); err == nil && src != "" {
+			own = append(own, src)
+		}
+		if ok, err := scenario.Eval[bool](r.b, `!document.querySelector('.lanehostile, #pv script, #pv form, #pv meta, #pv iframe')`); err != nil || !ok {
+			t.Errorf("the preview of %s draws the markup it holds (%v)", p.name, err)
+		}
+	}
+	// A refresh directive, a load trigger or a fetch acts within moments of its
+	// markup being drawn.
+	time.Sleep(2 * time.Second)
+	if left, err := scenario.Eval[bool](r.b, `window.laneLeft !== undefined`); err != nil || left {
+		t.Errorf("a script of a preview ran (%v)", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the recording server was asked %d time(s)", n)
+	}
+	owned, _ := json.Marshal(own)
+	others, err := scenario.Eval[[]string](r.b, `performance.getEntriesByType('resource').map((e) => e.name).filter((n) => !`+string(owned)+`.some((o) => n.startsWith(o.startsWith('/') ? location.origin + o : o)))`)
+	if err != nil || len(others) != 0 {
+		t.Errorf("requests beside the previews' own: %q (%v)", others, err)
+	}
+	if after, err := scenario.Eval[string](r.b, outside); err != nil || after != before {
+		t.Errorf("the page outside the preview changed (%v):\nbefore %s\nafter  %s", err, before, after)
+	}
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
