@@ -91,14 +91,21 @@ Feature: Composer, chat and conversation scenarios (DH-S-48 steps 48.6 to 48.10)
       | DH-E-VIEW-6    | 48.10 |
       | DH-E-LLM-5     | 48.10 |
 
-  # Firefox has no CDP input-method API, so the walk is the operator's command
-  # (DSH_SCENARIO_LEXICAL1_FIREFOX_UI) driving an operating-system input method
-  # in DSH_FIREFOX. With either unset the scenario fails naming it.
+  # The Firefox is DSH_FIREFOX, else the pinned Firefox 140.0.2 the suite
+  # downloads into the user cache. Firefox has no CDP input-method API, so
+  # testdata/ccsdriver ("lexical1 -engine firefox", over Marionette) composes
+  # through Gecko's test-only nsITextInputProcessor
+  # (beginInputTransactionForTests), unless the operator sets
+  # DSH_SCENARIO_LEXICAL1_FIREFOX_UI to their own command. A pass proves the
+  # composer handles Gecko's composition events (compositionstart, update, end
+  # and the confirming Enter); it does not prove an operating-system input
+  # method such as Pinyin. That stays the DH-E-LEXICAL-1 item of the DH-S-48
+  # Firefox checklist, walked by hand; this scenario does not replace it.
   @proof:service:firefox @setup-lab-chat-firefox
   Scenario: Input methods in Firefox
     Given the release candidate installed by rc-preflight
     And the signed-in model route "claude-code" answers a one-turn request
-    And the operator-installed Firefox with an input method
+    And the pinned Firefox with Gecko's test input method
     When DH-E-LEXICAL-1 runs in Firefox with the input method
     Then the composed text lands once and nothing is sent while composing
     And the row records pass

@@ -971,7 +971,7 @@ func InitializeScenario_ui_and_release_candidate_acceptance_composer_chat_and_co
 	ctx.Step(`^the pinned Chromium$`, w.chromium)
 	ctx.Step(`^(DH-E-[A-Z0-9-]+) of step (48\.\d+) runs in Chromium against the candidate$`, w.runChromium)
 	ctx.Step(`^the row records pass$`, w.rowPasses)
-	ctx.Step(`^the operator-installed Firefox with an input method$`, w.firefox)
+	ctx.Step(`^the pinned Firefox with Gecko's test input method$`, w.firefox)
 	ctx.Step(`^DH-E-LEXICAL-1 runs in Firefox with the input method$`, w.runFirefox)
 	ctx.Step(`^the composed text lands once and nothing is sent while composing$`, w.composedOnce)
 }
