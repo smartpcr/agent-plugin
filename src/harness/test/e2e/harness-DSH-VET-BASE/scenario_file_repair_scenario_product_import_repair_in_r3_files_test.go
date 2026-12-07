@@ -139,7 +139,7 @@ func pirImplCommit(root string) (string, error) {
 }
 
 func pirHead(root, file string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(root, "src", "harness", filepath.FromSlash(file)))
+	b, err := os.ReadFile(filepath.Join(root, "src", "harness", filepath.FromSlash(vbNow(file))))
 	if err != nil {
 		return "", err
 	}
@@ -241,7 +241,7 @@ func (s *pirState) branchWithHgBuilt() error {
 		return err
 	}
 	for _, f := range r3sFiles {
-		if !skfIsFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(f))) {
+		if !skfIsFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(vbNow(f)))) {
 			return fmt.Errorf("R3 file %s is missing", f)
 		}
 	}

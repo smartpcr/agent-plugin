@@ -186,7 +186,9 @@ func (s *tsrState) noS5Finding() error {
 		return err
 	}
 	for _, f := range own {
+		// An own file renamed since (vbRenamed) stays one of the stage's own.
 		delete(since, strings.TrimPrefix(f, "src/harness/"))
+		delete(since, vbNow(strings.TrimPrefix(f, "src/harness/")))
 	}
 	var bad []string
 	e2eTool := 0
@@ -255,7 +257,7 @@ func (s *tsrState) convertedFilesAndCC() error {
 		return err
 	}
 	for _, f := range files {
-		b, err := os.ReadFile(filepath.Join(mod, filepath.FromSlash(strings.TrimPrefix(f, "src/harness/"))))
+		b, err := os.ReadFile(filepath.Join(mod, filepath.FromSlash(vbNow(strings.TrimPrefix(f, "src/harness/")))))
 		if err != nil {
 			return err
 		}
@@ -627,19 +629,31 @@ func (s *tsrState) s5DiffCompared() error {
 	slices.Sort(s.files)
 	// The stage head is HEAD: the stage commit plus this branch's later repairs of
 	// the same files.
+	// A file renamed since (vbRenamed) is read at HEAD by the path HEAD has and
+	// diffed with rename detection, so its diff holds only the edits; it stays
+	// keyed by the stage's path.
 	s.baseSrc, s.headSrc, s.diff = map[string]string{}, map[string]string{}, map[string]string{}
 	for _, f := range s.files {
+		now := s.atHead(f)
 		for rev, m := range map[string]map[string]string{s.base: s.baseSrc, "HEAD": s.headSrc} {
-			src, code, err := htaGit(s.root, "show", rev+":"+f)
+			p := f
+			if rev == "HEAD" {
+				p = now
+			}
+			src, code, err := htaGit(s.root, "show", rev+":"+p)
 			if err != nil {
 				return err
 			}
 			if code != 0 {
-				return fmt.Errorf("git show %s:%s exited %d: %s", rev, f, code, src)
+				return fmt.Errorf("git show %s:%s exited %d: %s", rev, p, code, src)
 			}
 			m[f] = strings.ReplaceAll(src, "\r\n", "\n")
 		}
-		d, code, err := htaGit(s.root, "diff", "--unified=0", s.base, "HEAD", "--", f)
+		args := []string{"diff", "-M", "--unified=0", s.base, "HEAD", "--", f}
+		if now != f {
+			args = append(args, now)
+		}
+		d, code, err := htaGit(s.root, args...)
 		if err != nil {
 			return err
 		}
@@ -649,6 +663,20 @@ func (s *tsrState) s5DiffCompared() error {
 		s.diff[f] = strings.ReplaceAll(d, "\r\n", "\n")
 	}
 	return nil
+}
+
+// atHead is f, a repository path the stage commit names, as HEAD names it: its
+// renamed path (vbRenamed) once HEAD holds the rename, else f.
+func (s *tsrState) atHead(f string) string {
+	rel, ok := strings.CutPrefix(f, "src/harness/")
+	if !ok || vbNow(rel) == rel {
+		return f
+	}
+	now := "src/harness/" + vbNow(rel)
+	if _, code, err := htaGit(s.root, "cat-file", "-e", "HEAD:"+now); err == nil && code == 0 {
+		return now
+	}
+	return f
 }
 
 func (s *tsrState) filesMatchGolden() error {
@@ -1331,6 +1359,16 @@ func tsrOverlayExceptions(root, rev string, overlay []string) (string, error) {
 		}
 		for _, f := range overlay {
 			dst := filepath.Join(tree, filepath.FromSlash(f))
+			// A file renamed since (vbRenamed) is HEAD's version at its new path.
+			if rel, ok := strings.CutPrefix(f, "src/harness/"); ok && vbNow(rel) != rel {
+				if _, code, err := htaGit(root, "cat-file", "-e", "HEAD:src/harness/"+vbNow(rel)); err == nil && code == 0 {
+					if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+						return "", err
+					}
+					f = "src/harness/" + vbNow(rel)
+					dst = filepath.Join(tree, filepath.FromSlash(f))
+				}
+			}
 			if _, code, err := htaGit(root, "cat-file", "-e", "HEAD:"+f); err != nil {
 				return "", err
 			} else if code != 0 {
