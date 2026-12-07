@@ -99,16 +99,21 @@ func TestLaneS48TerminalSync(t *testing.T) {
 
 	same := func(when string) {
 		t.Helper()
-		var diff string
-		for range 20 {
-			var err error
-			if diff, err = scenario.Eval[string](r.b, laneS48HostScreen); err != nil {
-				t.Fatalf("compare the screens %s: %v", when, err)
-			}
-			if diff == "" {
-				return
-			}
-			time.Sleep(500 * time.Millisecond) // the shell may still be drawing its prompt
+		var (
+			diff string
+			err  error
+		)
+		// The shell may still be drawing its prompt.
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if scenario.Poll(ctx, func() bool {
+			diff, err = scenario.Eval[string](r.b, laneS48HostScreen)
+			return err != nil || diff == ""
+		}) == nil && err == nil {
+			return
+		}
+		if err != nil {
+			t.Fatalf("compare the screens %s: %v", when, err)
 		}
 		t.Errorf("the island's screen %s differs from the host's: %s", when, diff)
 	}

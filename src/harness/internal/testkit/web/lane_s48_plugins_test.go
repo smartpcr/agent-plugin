@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/dshbin builds the release dsh the plugin lane runs when no release candidate is named
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/stubplugin builds the stub plugin binary the lane lays out as a real plugin directory
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin"
 )
 

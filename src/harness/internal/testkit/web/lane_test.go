@@ -67,13 +67,14 @@ const laneSession = "ses_00000000000000000000000000001a7e"
 
 // laneRun is one lane run: dsh web over the replay of replies, a seeded
 // session whose model is the replay's, the proxy the browser reaches it
-// through, and the browser signed in.
+// through, and the browser signed in; bin is the dsh the host runs.
 type laneRun struct {
 	in    *Instance
 	b     *scenario.Browser
 	proxy *laneProxy
 	work  string
 	home  string
+	bin   string
 }
 
 func startLane(t *testing.T, replies ...vocab.Message) *laneRun {
@@ -160,7 +161,7 @@ func startLaneEdits(t *testing.T, insert, edits string, seed func(t *testing.T, 
 		Layers: []string{layer},
 		Env:    []string{"DSH_TEST_RECONNECT_SCALE=0.05"},
 	})
-	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL), work: wd, home: root}
+	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL), work: wd, home: root, bin: bin}
 	// Stop (idempotent) before the proxy closes: the browser must not see the
 	// proxy go away under its open streams.
 	t.Cleanup(func() { in.Stop() })
@@ -282,7 +283,8 @@ func laneRecording(t *testing.T, work string, replies []vocab.Message, children 
 			lines = append(lines, string(line))
 		}
 		for _, m := range replies {
-			data, err := json.Marshal(map[string]any{"message": m, "request_digest": "authored", "usage": map[string]int{"input": 1, "output": 1}})
+			// The total is the sum every provider's decoder writes.
+			data, err := json.Marshal(map[string]any{"message": m, "request_digest": "authored", "usage": map[string]int{"input": 1, "output": 1, "total": 2}})
 			if err != nil {
 				t.Fatal(err)
 			}

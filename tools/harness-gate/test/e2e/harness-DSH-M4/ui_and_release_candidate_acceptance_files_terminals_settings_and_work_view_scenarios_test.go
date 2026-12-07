@@ -709,7 +709,11 @@ const ftwSkill = "TestLaneS48WorkspaceSkill"
 // in log order, as the seeded log holds them; a record's copied link opens,
 // in another browser of the owner, on that record (targeted, current, in
 // view); the model's running workflow call shows running with no duration,
-// and its duration once stopped.
+// and its duration once stopped; the other browser, its network cut while
+// the call is made and while it is stopped, recovers without a reload and
+// shows every record once, in order; that page and a fresh one match the
+// session's `dsh session export` one to one (messages, requests, the call and
+// its result's state, the reply's token count).
 const ftwTraj = "TestLaneS48Trajectory"
 
 // ftwSpeed is the lane test of the speed budgets (DH-E-WEBAPP-6, DH-E-UICONV-7):
@@ -841,12 +845,8 @@ var ftwClauses = map[string][]ftwClause{
 		// Record.Start is kept but not drawn: the timing overview that marks a
 		// running record's start (DH-ADR-UIWORK-3) is not in the release.
 		{text: "running calls show their start"},
-		// The live tail is polled (hx-get every 5s), not an event stream the
-		// lane's proxy can cut; no lane cuts the trajectory tab's network.
-		{text: "after a network cut every step shows once, in order"},
-		// No exported log is compared; ftwTraj checks the paged records
-		// against the seeded log's own records, in kind and order.
-		{text: "the records match the exported log one to one"},
+		{text: "after a network cut every step shows once, in order", test: ftwTraj},
+		{text: "the records match the exported log one to one", test: ftwTraj},
 		{text: "a copied link opens on the record", test: ftwTraj},
 		{text: "paging to the start shows every step once", test: ftwTraj},
 	},

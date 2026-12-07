@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/context/skill/fsprovider names MaxAge, how long the skills listing is cached before a disk edit shows
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )

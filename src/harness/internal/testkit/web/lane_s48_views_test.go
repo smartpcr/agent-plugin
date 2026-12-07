@@ -94,7 +94,7 @@ func (r *laneRun) peerWithin(t *testing.T, name string, life time.Duration) *lan
 	if err := c.Navigate(r.proxy.URL() + strings.TrimPrefix(link, r.in.URL)); err != nil {
 		t.Fatalf("signing in browser %s: %v", name, err)
 	}
-	return &laneRun{in: r.in, b: c, proxy: r.proxy, work: r.work, home: r.home}
+	return &laneRun{in: r.in, b: c, proxy: r.proxy, work: r.work, home: r.home, bin: r.bin}
 }
 
 // newSchedule opens "new schedule" on r's page and is the form's selector.
