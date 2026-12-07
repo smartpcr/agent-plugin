@@ -38,7 +38,6 @@ A service is a key a component provides to the tree; another component injects i
 | `host.web` | `host.web` |
 | `host.wsfiles` | `host.wsfiles` |
 | `human.approval` | `cli.headless`, `human.approval`, `wire.acp`, `wire.sdk` |
-| `human.authorization` | `human.authorization` |
 | `human.command` | `cli.headless`, `wire.sdk` |
 | `human.feedback` | `human.feedback` |
 | `human.interactions` | `cli.headless`, `human.interactions`, `wire.acp`, `wire.sdk` |
@@ -143,7 +142,6 @@ Every component a layer may name, the config type it takes, the services it prov
 | `host.web` | `web.Config` | `host.web` |  | all |
 | `host.wsfiles` | `wsfiles.Config` | `host.wsfiles` |  | all |
 | `human.approval` |  | `human.approval` |  | all |
-| `human.authorization` | `authz.Config` | `human.authorization` |  | all |
 | `human.feedback` | `feedback.Config` | `human.feedback` |  | all |
 | `human.interactions` |  | `human.interactions` |  | all |
 | `human.secrets` | `file.Config` | `secret.store` |  | all |

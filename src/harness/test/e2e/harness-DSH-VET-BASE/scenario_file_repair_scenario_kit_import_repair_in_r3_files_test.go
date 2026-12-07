@@ -226,7 +226,7 @@ func (s *kirState) branchWithHgBuilt() error {
 		return err
 	}
 	for _, f := range r3sFiles {
-		if !skfIsFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(f))) {
+		if !skfIsFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(vbNow(f)))) {
 			return fmt.Errorf("R3 file %s is missing", f)
 		}
 	}
@@ -344,7 +344,7 @@ func (s *kirState) directVetOnHead() error {
 func (s *kirState) noKitImportOnHead() error {
 	var bad []string
 	for _, f := range r3sFiles {
-		b, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(f)))
+		b, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(vbNow(f))))
 		if err != nil {
 			return err
 		}
@@ -594,7 +594,7 @@ func (s *kirState) buildLinesUnchanged() error {
 		if err != nil {
 			return err
 		}
-		head, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(f)))
+		head, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(vbNow(f))))
 		if err != nil {
 			return err
 		}

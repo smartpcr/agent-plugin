@@ -451,7 +451,7 @@ func (s *husState) scenarioFilesUntouched() error {
 		return err
 	}
 	for _, rel := range husScenarioFiles {
-		sc, err := husIsScenario(strings.TrimPrefix(rel, "src/harness/"))
+		sc, err := husIsScenario(vbNow(strings.TrimPrefix(rel, "src/harness/")))
 		if err != nil {
 			return err
 		}

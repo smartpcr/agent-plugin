@@ -277,12 +277,6 @@ No fields.
 | `search/maxEntries` | integer |  |  |  |
 | `search/timeout` | string |  |  |  |
 
-## human.authorization
-
-| Field | Kind | Required | Live | Secret |
-|---|---|---|---|---|
-| `owners` | array or null |  |  |  |
-
 ## human.feedback
 
 | Field | Kind | Required | Live | Secret |
