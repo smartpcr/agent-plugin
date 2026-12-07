@@ -3,15 +3,20 @@ Feature: Files, terminals, settings and work view scenarios of DH-S-48 (impl.md 
   The DH-S-48 rows of steps 48.11 to 48.15 run in headless Chromium on Windows
   and Linux. The two acceptance scenarios run inline on every gate host, never
   deselected: the stand-in candidate of this commit is installed and verified by
-  the real rc-preflight, and each row's Chromium lane twins (the product's
-  browser tests of the surface the row drives, src/harness/internal/testkit/web,
-  on the testhook dsh of the same commit with its scripted model route) run on
-  the Windows backend and on the Linux one: natively and in the WSL distribution
-  from Windows (service:windows-host, service:linux-wsl), or natively and over
-  ssh to the Windows host from Linux. Chrome is the Windows host's and the pinned
-  Chrome for Testing in WSL (service:chromium). A missing backend or browser
-  fails the scenario. Each backend writes a hashed record of every row with its
-  twins' verdicts to the evidence directory.
+  the real rc-preflight, and on the Windows backend and the Linux one (natively
+  and in the WSL distribution from Windows, service:windows-host and
+  service:linux-wsl, or natively and over ssh to the Windows host from Linux)
+  each row is recorded clause by clause, from its spec in docs/harness/areas. A
+  clause passes only by the passing Chromium lane test that asserts it
+  (src/harness/internal/testkit/web) and the environment probes it needs: the
+  preflight's own signed-in claude-code probe, LibreOffice, the labelled
+  reference runner. Every row also needs the dsh those tests drove to be the
+  installed candidate of the backend's platform. A row records pass only when
+  every clause does; a clause no test asserts is recorded unmet, never stood in
+  for. Chrome is the Windows host's and the pinned Chrome for Testing in WSL
+  (service:chromium). A missing backend or browser fails the scenario. Each
+  backend writes a hashed record of its probes, the dsh builds driven and every
+  row's clauses to the evidence directory.
 
   The "Local stand-in" scenarios drive "harness-gate acceptance --stage DH-S-48"
   over a scratch evidence set and the same stand-in candidate: they prove the

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,11 +30,16 @@ import (
 //   - "Side panel and settings pass" and "Work views pass" (service:chromium,
 //     service:windows-host, service:linux-wsl) run inline on every gate host. The
 //     stand-in candidate of this commit is installed by the real rc-preflight
-//     and checked against its manifest and dsh_checksums.txt; then each row's
-//     Chromium lane twins (ftwTwins) run on the Windows and Linux backends
-//     tjBackends names (this host's and the WSL distribution, or the ssh Windows
-//     host from Linux), every row records pass or fail on each backend, and a
-//     missing backend or browser fails the scenario.
+//     and checked against its manifest and dsh_checksums.txt; then, on the
+//     Windows and Linux backends tjBackends names (this host's and the WSL
+//     distribution, or the ssh Windows host from Linux), each row is recorded
+//     clause by clause (ftwClauses, from its spec in docs/harness/areas): a
+//     clause passes only by the passing Chromium lane test that asserts it and
+//     the environment probes it needs (the preflight's signed-in claude-code
+//     probe, LibreOffice, the reference runner), and every row also needs the
+//     dsh the tests drove to be the installed candidate of the backend's
+//     platform. A row passes only when every clause does, so the record names
+//     each unmet clause; a missing backend or browser fails the scenario.
 //   - the "Local stand-in" scenarios (in-process proof) run "harness-gate
 //     acceptance --stage DH-S-48 --step 48.n", the runner of the rows' authored
 //     scenarios, over the sibling's admitted scratch evidence set (rcpWorld) and
@@ -95,11 +101,16 @@ type ftwWorld struct {
 	step, evidence, out, stderr string
 	exit                        int
 
-	// The acceptance: the backends, each twin's verdict per backend ("" passed),
-	// each backend's rows and unit outputs, and the records written.
+	// The acceptance: the backends, each lane test's verdict per backend (""
+	// passed), each environment probe's ("" ready), the dsh builds the tests
+	// drove, each backend's rows, record lines and unit outputs, and the
+	// records written.
 	backends []string
 	verdicts map[string]map[string]string
+	probes   map[string]map[string]string
+	driven   map[string][]string
 	rowsOn   map[string][]string
+	lines    map[string][]string
 	units    map[string][]string
 	records  map[string]string
 	unitN    int
@@ -512,47 +523,169 @@ func (w *ftwWorld) refused(want string) error {
 	return nil
 }
 
-// --- the acceptance: the rows' Chromium lane twins on Windows and Linux ---
+// --- the acceptance: each row's clauses on the Windows and Linux backends ---
 
 const ftwWebPkg = "./internal/testkit/web/"
 
-// ftwTwins are, for each DH-S-48 row, the Chromium lane tests of src/harness
-// internal/testkit/web that drive the surface the row's authored scenario
-// drives: the side panel, files and uploads, hostile output (48.11); the
-// terminal's fit, reattach, second viewer and cleanup, and a running job's
-// roster region and in-place refetch (48.12); grants, live settings, providers
-// and first run (48.13); the trajectory's live stream through a cut, a
-// preset-like mode chosen before the first turn, the shared task board, stored
-// and reloaded deliverables (48.14); and the long-session speed budgets
-// (48.15). Each is a real host of this commit (the testhook dsh, whose model
-// route is scripted) in a real headless Chrome, tripwired on console errors and
-// CSP reports; the rows' own //dsh:scenario tests are run by "harness-gate
-// acceptance" (the stand-ins below), not here.
-var ftwTwins = map[string][]string{
-	"DH-E-UISIDE-2": {"TestLaneSidePanesSplit", "TestLaneSessionPanelDocksAndCloses", "TestLaneDropAndPasteUpload"},
-	"DH-E-UISIDE-5": {"TestLaneHostileOutputIsInert"},
-	"DH-E-API-4":    {"TestLaneSidePanesSplit", "TestLaneNetworkCut"},
-	"DH-E-UISIDE-3": {"TestLaneTerminalSurvivesReload"},
-	"DH-E-API-3":    {"TestLaneTerminalSurvivesReload"},
-	"DH-E-EXEC-9":   {"TestLaneTerminalSurvivesReload"},
-	"DH-E-API-5":    {"TestLaneStopsAJobAndAWorkflow", "TestLaneResetKeepsComposerAndApprovals"},
-	"DH-E-UISET-6":  {"TestLaneSendApproveOnceAndReload", "TestLaneSettingsLiveEditTwoTabs"},
-	"DH-E-HOST-6":   {"TestLaneSettingsProvidersFromAFreshHome", "TestLaneFirstRunWithoutCSPViolations"},
-	"DH-E-UIWORK-1": {"TestLaneLiveStreamAndPlanReview", "TestLaneNetworkCut", "TestLaneStopsAJobAndAWorkflow"},
-	"DH-E-UIWORK-3": {"TestLaneBoardKeepsTheDraft"},
-	"DH-E-UIWORK-4": {"TestLaneDropAndPasteUpload", "TestLaneSendApproveOnceAndReload"},
-	"DH-E-UIWORK-5": {"TestLaneLiveStreamAndPlanReview"},
-	"DH-E-FS-6":     {"TestLaneDropAndPasteUpload", "TestLaneSendApproveOnceAndReload"},
-	"DH-E-WEBAPP-6": {"TestLaneSpeedBudgets", "TestLaneBenchProbeWaitsForAFrame"},
-	"DH-E-UICONV-7": {"TestLaneSpeedBudgets", "TestLaneBenchProbeWaitsForAFrame"},
+// ftwClause is one checkable requirement of a row's authored scenario, in the
+// terms of its spec (docs/harness/areas): test names the Chromium lane test of
+// src/harness/internal/testkit/web whose assertion proves it, and needs an
+// environment it also requires on the backend (ftwNeed*). A clause no test
+// asserts is recorded unmet: a test that only drives a nearby surface proves
+// nothing of it.
+type ftwClause struct {
+	text, test, needs string
+	// env is a clause of the environment alone (the row's route or machine),
+	// which no test asserts.
+	env bool
 }
 
-// ftwSessionTwins make the session of "Work views pass": the model starts a
-// real background job that the person stops from the session panel and runs a
-// real foreground workflow stopped from its node (tools.testkit-job,
-// workflow.engine, workflow.tools), and the subagent manager's shared task
-// board redraws under the owner's draft (subagent.manager, team.board).
-var ftwSessionTwins = []string{"TestLaneStopsAJobAndAWorkflow", "TestLaneBoardKeepsTheDraft"}
+// The environments a clause or a row needs, each probed on every backend.
+const (
+	ftwNeedClaude  = "signed-in claude-code route"
+	ftwNeedSoffice = "LibreOffice"
+	ftwNeedRunner  = "reference runner"
+)
+
+// ftwTerm is the lane test of the session terminal (DH-D-UISIDE-7).
+const ftwTerm = "TestLaneTerminalSurvivesReload"
+
+// ftwClauses are the clauses of each DH-S-48 row of steps 48.11..48.15. Beside
+// them every row needs the installed candidate to be the dsh it drives, the
+// signed-in route when its credential is claude-session, and the reference
+// runner when it runs there (ftwRowClauses).
+var ftwClauses = map[string][]ftwClause{
+	"DH-E-UISIDE-2": { // ui-sidebar-workspace.md
+		{text: "a 3,000-file directory is cut and says so"},
+		{text: "a hidden file's row is shown and marked"},
+		{text: "line 15,000 opens without loading the lines before it"},
+		{text: "the PDF renders three pages, copies text, keeps the bitmap cap and ends its Worker"},
+		{text: "the spreadsheet shows saved values and marks its chart not drawn"},
+		{text: ".docx and .xls preview with LibreOffice and explain the need without it", needs: ftwNeedSoffice},
+		{text: "no request leaves the host's origin in either run"},
+		{text: "a remote image is not requested before its click"},
+		{text: "a source preview refreshes by itself; the PDF says changed, reload"},
+		{text: "a reload keeps tabs and scroll; Back restores the previous side tab"},
+	},
+	"DH-E-UISIDE-5": {
+		{text: "mode off: no script, no external or host-route request; the outer frame is unchanged"},
+		{text: "mode on: the script runs in the frame, cannot read its parent, and a host request has no credential"},
+		{text: "Markdown and spreadsheet markup show as text"},
+	},
+	"DH-E-API-4": { // api.md
+		{text: "preview and tree refresh without a reload in the local and SSH worlds"},
+		{text: "a range response is partial content with the matching version"},
+		{text: "a large listing is cut and says so"},
+		{text: "collapsing a directory ends its watch"},
+	},
+	"DH-E-UISIDE-3": {
+		{text: "no policy violation on the page or the frame"},
+		{text: "the program's colours persist across a tab switch and a reload"},
+		{text: "a resize redraws the program at the new size", test: ftwTerm},
+		{text: "two windows share the screen; the first becomes read-only"},
+		{text: "Take control makes window 1 writable and window 2 read-only"},
+		{text: "a network cut shows the terminal disconnected and drops a key typed meanwhile", test: ftwTerm},
+		{text: "the agent's terminal shows in the roster, marked, and opens no panel by itself"},
+		{text: "closing a busy terminal asks first"},
+		{text: "closing the terminal leaves no process", test: ftwTerm},
+		{text: "after a host restart the tab says the terminal ended"},
+	},
+	"DH-E-API-3": {
+		{text: "a write outside the workspace succeeds without approval"},
+		{text: "a reload restores the screen", test: ftwTerm},
+		{text: "a reload restores the typed input line"},
+		{text: "a sandbox-mode switch leaves the terminal running"},
+		{text: "closing the terminal leaves no process and an empty roster", test: ftwTerm},
+		{text: "closing either of the two terminals leaves no process"},
+		{text: "the session log holds no terminal content"},
+	},
+	"DH-E-EXEC-9": { // execution.md
+		{text: "the screen equals the host's after open and after reload"},
+		{text: "the program receives exactly one cursor-position reply"},
+		{text: "a throttled tab is dropped and restored from a snapshot while the program runs"},
+	},
+	"DH-E-API-5": {
+		{text: "without a restart the roster region becomes unavailable and the jobs URL returns 404"},
+		{text: "the conversation keeps streaming"},
+		{text: "re-enabling restores the live region"},
+	},
+	"DH-E-UISET-6": { // ui-settings-plugins.md
+		{text: "the picker says one grant revoked; the strip empties; the transcript shows the preset"},
+		{text: "a later write asks for approval"},
+		{text: "a workspace skill is listed; a disk edit updates the list; invoking it shows the loaded text"},
+		{text: "a deleted skill's card is unchanged and the list omits it"},
+	},
+	"DH-E-HOST-6": { // host-telemetry.md
+		{text: "the plugin page shows directory, manifest name and version, capabilities, grant and running state"},
+		{text: "killing the process updates restarts and last exit without a reload"},
+		{text: "a disabled built-in shows its supplying layer and the history change"},
+	},
+	"DH-E-UIWORK-1": { // ui-work.md
+		{text: "running calls show their start and no duration"},
+		{text: "after a network cut every step shows once, in order"},
+		{text: "the records match the exported log one to one"},
+		{text: "a copied link opens on the record"},
+		{text: "paging to the start shows every step once"},
+	},
+	"DH-E-UIWORK-3": {
+		{text: "an invalid cron shows the field's message and is not saved"},
+		{text: "the gap preview names the skipped date of the published transition"},
+		{text: "a stale save keeps the typed values and marks the changed field"},
+		{text: "the schedule fires once; its record is ran and links to the turn"},
+		{text: "a second Run now is refused with the next eligible time"},
+	},
+	"DH-E-UIWORK-4": {
+		{text: "the card lists three files with counts and the shell-created one as other"},
+		{text: "the closing text links the files it mentions"},
+		{text: "a download matches the disk; an edit says changed and the copy matches the presented version"},
+		{text: "a deleted file says its source is missing"},
+		{text: "a restart keeps the cards and comparisons"},
+		{text: "the repository's index and objects are unmodified"},
+	},
+	"DH-E-UIWORK-5": {
+		{text: "a blank session can choose minimal and the viewer lists its children with their layer"},
+		{text: "the first turn locks the preset; a switch is refused and logged"},
+	},
+	"DH-E-FS-6": { // filesystem.md
+		{text: "the changed-files card shows both files with counts and hunks before and after a restart"},
+		{text: "a presented file opens; an edit marks it changed; a deletion marks it missing and opens the copy"},
+		{text: "no comparison request returns the complete file text"},
+	},
+	"DH-E-WEBAPP-6": { // app-web.md
+		{text: "the three-run median of the 240-turn session stays under each budget"},
+		{text: "typing overlaps the reply; the page ends after the 241st turn"},
+		{text: "the report holds every raw sample and the calibration"},
+	},
+	"DH-E-UICONV-7": { // ui-conversation.md
+		{text: "the record has timings, element counts, bytes per frame and host CPU"},
+		{text: "the first run sets the budgets; a later run over one fails"},
+		{text: "a keystroke lands while the reply is unfinished"},
+		{text: "the open response does not grow with the session's length"},
+	},
+}
+
+// ftwCandidateClause is every row's first clause: the dsh it drives is the
+// installed release candidate (ftwWorld.candidateVerdict).
+const ftwCandidateClause = "the dsh driven is the installed release candidate of the backend's platform"
+
+// ftwRowClauses are the clauses of row r: the candidate's, the environments
+// its row definition needs, then its spec's.
+func ftwRowClauses(r acceptance.AcceptanceRow) []ftwClause {
+	cs := []ftwClause{{text: ftwCandidateClause}}
+	if r.Credential == acceptance.CredentialClaude {
+		cs = append(cs, ftwClause{text: "the row's model route", needs: ftwNeedClaude, env: true})
+	}
+	if r.Step == "48.15" { // the speed budgets run on the reference runner alone (S48Scenarios)
+		cs = append(cs, ftwClause{text: "the labelled machine of the speed budgets", needs: ftwNeedRunner, env: true})
+	}
+	return append(cs, ftwClauses[r.ID]...)
+}
+
+// ftwSessionTest is the lane test of the session's jobs and workflow: the
+// model starts a real background job (tools.testkit-job) the person stops from
+// the session panel and runs a real foreground workflow (workflow.engine) the
+// person stops from its node.
+const ftwSessionTest = "TestLaneStopsAJobAndAWorkflow"
 
 // ftwRowLane is the DH-S-48 lane whose rows a backend runs.
 func ftwRowLane(backend string) string {
@@ -560,6 +693,14 @@ func ftwRowLane(backend string) string {
 		return "win"
 	}
 	return "wsl"
+}
+
+// ftwPlatform is the platform of a backend's binaries.
+func ftwPlatform(backend string) string {
+	if strings.HasPrefix(backend, "win") {
+		return "windows/amd64"
+	}
+	return "linux/amd64"
 }
 
 // candidate installs and checks the stand-in candidate and readies every
@@ -600,14 +741,112 @@ func (w *ftwWorld) candidate() error {
 		w.browser = chrome + "; " + w.browser
 	}
 	w.verdicts, w.rowsOn, w.units, w.records = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}, map[string]string{}
+	w.probes, w.driven, w.lines = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}
 	for _, b := range w.backends {
-		w.verdicts[b] = map[string]string{}
+		w.verdicts[b], w.probes[b] = map[string]string{}, map[string]string{}
 	}
 	return nil
 }
 
+// ftwProbeScrub unsets the variables Claude Code prefers to its stored sign-in,
+// so a key or token in the environment never counts as a session
+// (tools/harness-gate scenariorun.go probeScrubbed).
+var ftwProbeScrub = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+
+// ftwRunOn runs name with args on backend b: here, in the WSL distribution
+// (a login shell, for the user's PATH) or on the ssh Windows host, without the
+// ftwProbeScrub variables. Its standard error is discarded.
+func ftwRunOn(b string) acceptance.CommandRunner {
+	return func(ctx context.Context, name string, args ...string) ([]byte, int, error) {
+		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		var cmd *exec.Cmd
+		switch b {
+		case "wsl":
+			cmd = exec.CommandContext(ctx, "wsl.exe", tjWSLArgs(append([]string{"--exec", "bash", "-lc",
+				"unset " + strings.Join(ftwProbeScrub, " ") + `; command -v "$1" >/dev/null || exit 127; exec "$@"`, "probe", name}, args...)...)...)
+		case "win-ssh":
+			target, _ := tjSSHTarget()
+			script := ""
+			for _, v := range ftwProbeScrub {
+				script += "Remove-Item -LiteralPath env:" + v + " -ErrorAction SilentlyContinue\n"
+			}
+			script += "& " + tjPSQuote(name)
+			for _, a := range args {
+				script += " " + tjPSQuote(a)
+			}
+			cmd = tjRemoteCommand(ctx, target, script+"\nexit $LASTEXITCODE\n")
+		default:
+			cmd = exec.CommandContext(ctx, name, args...)
+			cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+				k, _, _ := strings.Cut(kv, "=")
+				return slices.ContainsFunc(ftwProbeScrub, func(v string) bool { return strings.EqualFold(k, v) })
+			})
+		}
+		out, err := cmd.Output()
+		var exit *exec.ExitError
+		switch {
+		case errors.As(err, &exit) && exit.ExitCode() == 127 && b == "wsl":
+			return out, 127, fmt.Errorf("%s is not installed in the WSL distribution", name)
+		case errors.As(err, &exit):
+			return out, exit.ExitCode(), nil
+		}
+		return out, 0, err
+	}
+}
+
+// probe is "" when backend b has the environment need, else why not; each is
+// probed once per backend and logged.
+func (w *ftwWorld) probe(b, need string) string {
+	if why, ok := w.probes[b][need]; ok {
+		return why
+	}
+	why := ""
+	switch need {
+	case ftwNeedClaude:
+		// The preflight's own probe: "claude auth status --json", loggedIn only.
+		st, err := acceptance.StatusProbe(ftwRunOn(b))(context.Background(), acceptance.CredentialClaude)
+		switch {
+		case err != nil:
+			why = err.Error()
+		case !st.SignedIn:
+			why = fmt.Sprintf("Claude Code is not signed in (`%s`: %s)", st.Command, st.Detail)
+		}
+		w.lines[b] = append(w.lines[b], fmt.Sprintf("probe: %s: `%s`: %s", need, st.Command, st.Detail))
+	case ftwNeedSoffice:
+		name := "soffice"
+		if s := strings.TrimSpace(os.Getenv(acceptance.SofficeEnv)); s != "" && b != "wsl" {
+			name = s
+		} else if b == "win" {
+			if p := filepath.Join(os.Getenv("ProgramFiles"), "LibreOffice", "program", "soffice.exe"); fileExists(p) {
+				name = p
+			}
+		}
+		out, code, err := ftwRunOn(b)(context.Background(), name, "--version")
+		if err != nil || code != 0 || !strings.Contains(string(out), "LibreOffice") {
+			why = fmt.Sprintf("no LibreOffice (`%s --version`: exit %d, %v)", name, code, err)
+		}
+	case ftwNeedRunner:
+		label := strings.TrimSpace(os.Getenv(acceptance.ReferenceRunnerEnv))
+		if !strings.HasPrefix(b, "win") || label == "" {
+			why = fmt.Sprintf("this is not the labelled reference runner (%s unset on %s)", acceptance.ReferenceRunnerEnv, b)
+		}
+	default:
+		why = "unknown environment " + need
+	}
+	w.probes[b][need] = why
+	psLogf("DH-S-48 %s on %s: %s", need, b, cmp.Or(why, "ready"))
+	return why
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// ftwDriven matches the lane's log of the dsh it starts (laneLogBin).
+var ftwDriven = regexp.MustCompile(`lane dsh: (\S+) sha256=([0-9a-f]{64})`)
+
 // twins runs each backend's tests as one go test unit (the backends at once)
-// and keeps every test's verdict: passed only on its "--- PASS" line.
+// and keeps every test's verdict: passed only on its "--- PASS" line of a unit
+// that passed whole, so a unit that failed or ran out of time passes no test.
 func (w *ftwWorld) twins(tests map[string][]string) error {
 	dir, err := w.tempDir("dsh-s48-twins-")
 	if err != nil {
@@ -632,9 +871,18 @@ func (w *ftwWorld) twins(tests map[string][]string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			for _, t := range names {
-				w.verdicts[b][t] = ""
-				if !strings.Contains(r.out, "--- PASS: "+t+" (") {
-					w.verdicts[b][t] = "no --- PASS line (" + r.why + ")"
+				switch {
+				case !r.pass:
+					w.verdicts[b][t] = "its unit failed: " + r.why
+				case !strings.Contains(r.out, "--- PASS: "+t+" ("):
+					w.verdicts[b][t] = "no --- PASS line"
+				default:
+					w.verdicts[b][t] = ""
+				}
+			}
+			for _, m := range ftwDriven.FindAllStringSubmatch(r.out, -1) {
+				if d := m[1] + " sha256=" + m[2]; !slices.Contains(w.driven[b], d) {
+					w.driven[b] = append(w.driven[b], d)
 				}
 			}
 			w.units[b] = append(w.units[b], fmt.Sprintf("--- unit %s -tags scenario -run %s: pass=%t %s ---\n%s", u.pkg, u.run, r.pass, r.why, strings.TrimSpace(r.out)))
@@ -644,59 +892,151 @@ func (w *ftwWorld) twins(tests map[string][]string) error {
 	return nil
 }
 
-// session drives the work session on every backend and requires each of its
-// twins to pass.
+// candidateSum is the SHA-256 of the installed candidate of backend b's
+// platform, "" when none of it is installed.
+func (w *ftwWorld) candidateSum(b string) string {
+	if ftwPlatform(b) != rcpPlatform() {
+		return ""
+	}
+	return w.rec.ExeSHA256
+}
+
+func (w *ftwWorld) candidateLine(b string) string {
+	if w.candidateSum(b) == "" {
+		return fmt.Sprintf("candidate: none of %s is installed (the installed stand-in is %s, %s sha256=%s)", ftwPlatform(b), rcpPlatform(), w.bin, w.rec.ExeSHA256)
+	}
+	return fmt.Sprintf("candidate: %s sha256=%s archive=%s archive-sha256=%s version=%s", w.bin, w.rec.ExeSHA256, w.rec.Archive, w.rec.ArchiveSHA256, w.rec.Version)
+}
+
+// candidateVerdict is "" when a dsh the tests drove on b is the installed
+// candidate of b's platform.
+func (w *ftwWorld) candidateVerdict(b string) string {
+	sum := w.candidateSum(b)
+	for _, d := range w.driven[b] {
+		if sum != "" && strings.HasSuffix(d, "sha256="+sum) {
+			return ""
+		}
+	}
+	if sum == "" {
+		sum = "none of " + ftwPlatform(b)
+	}
+	return fmt.Sprintf("the lane tests drove %q (testhook builds of this commit), not the installed candidate (%s)", w.driven[b], sum)
+}
+
+// clauseVerdict is "" when clause c holds on backend b, else why not.
+func (w *ftwWorld) clauseVerdict(b string, c ftwClause) string {
+	if c.text == ftwCandidateClause {
+		return w.candidateVerdict(b)
+	}
+	var why []string
+	if c.needs != "" {
+		if v := w.probe(b, c.needs); v != "" {
+			why = append(why, c.needs+": "+v)
+		}
+	}
+	if c.test != "" {
+		if v, ran := w.verdicts[b][c.test]; !ran {
+			why = append(why, c.test+" did not run")
+		} else if v != "" {
+			why = append(why, c.test+": "+v)
+		}
+	} else if !c.env {
+		why = append(why, "no test in this tree asserts it")
+	}
+	return strings.Join(why, "; ")
+}
+
+// session readies the work session on every backend: the signed-in model
+// route (the preflight's own probe), the jobs and workflow of ftwSessionTest
+// run in Chromium, and subagents, which no lane test of this tree spawns. It
+// writes each backend's record and fails naming every part that is missing.
 func (w *ftwWorld) session() error {
 	tests := map[string][]string{}
 	for _, b := range w.backends {
-		tests[b] = ftwSessionTwins
+		tests[b] = []string{ftwSessionTest}
 	}
 	if err := w.twins(tests); err != nil {
 		return err
 	}
+	var missing []string
 	for _, b := range w.backends {
-		for _, t := range ftwSessionTwins {
-			if why := w.verdicts[b][t]; why != "" {
-				return fmt.Errorf("the work session on %s: %s: %s\n%s", b, t, why, strings.Join(w.units[b], "\n"))
+		parts := []struct{ what, why string }{
+			{"model route: " + ftwNeedClaude, w.probe(b, ftwNeedClaude)},
+			{"jobs and a workflow: " + ftwSessionTest, w.verdicts[b][ftwSessionTest]},
+			{"subagents", "no lane test of this tree has the model spawn a subagent (tool.subagent) in the browser session"},
+		}
+		for _, p := range parts {
+			w.lines[b] = append(w.lines[b], "session: "+p.what+": "+cmp.Or(p.why, "pass"))
+			if p.why != "" {
+				missing = append(missing, b+": "+p.what+": "+p.why)
 			}
 		}
+	}
+	if err := w.writeRecords("session"); err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the work session is not ready (records %v):\n%s", w.records, strings.Join(missing, "\n"))
 	}
 	return nil
 }
 
-// runSteps runs, step by step, every twin of the step's rows on each backend
-// whose lane has rows of it (48.15 then runs on Windows alone), each twin once
-// per backend, and writes each backend's record.
+// runSteps runs, on each backend whose lane has rows of the steps (48.15 then
+// runs on Windows alone), every lane test a clause of those rows names, once,
+// and writes each backend's record of every row's clauses.
 func (w *ftwWorld) runSteps(steps string) error {
+	tests := map[string][]string{}
 	for _, step := range ftwSplit(steps) {
-		tests := map[string][]string{}
 		for _, b := range w.backends {
 			rows, err := ftwRows(ftwRowLane(b), step)
 			if err != nil {
 				return err
 			}
 			for _, r := range rows {
-				if len(ftwTwins[r.ID]) == 0 {
-					return fmt.Errorf("%s has no Chromium lane twin", r.ID)
+				if _, ok := ftwClauses[r.ID]; !ok {
+					return fmt.Errorf("%s has no clauses", r.ID)
 				}
 				w.rowsOn[b] = append(w.rowsOn[b], r.ID)
-				for _, t := range ftwTwins[r.ID] {
-					if _, ran := w.verdicts[b][t]; !ran && !slices.Contains(tests[b], t) {
-						tests[b] = append(tests[b], t)
+				for _, c := range ftwRowClauses(r) {
+					if _, ran := w.verdicts[b][c.test]; c.test != "" && !ran && !slices.Contains(tests[b], c.test) {
+						tests[b] = append(tests[b], c.test)
 					}
 				}
 			}
 		}
-		if err := w.twins(tests); err != nil {
-			return err
+	}
+	if err := w.twins(tests); err != nil {
+		return err
+	}
+	for _, step := range ftwSplit(steps) {
+		for _, b := range w.backends {
+			rows, _ := ftwRows(ftwRowLane(b), step)
+			for _, r := range rows {
+				var lines []string
+				unmet := 0
+				for i, c := range ftwRowClauses(r) {
+					v := w.clauseVerdict(b, c)
+					if v != "" {
+						unmet++
+					}
+					lines = append(lines, fmt.Sprintf("  clause %d: %s [%s]: %s", i+1, c.text, cmp.Or(c.test, c.needs, "-"), cmp.Or(v, "pass")))
+				}
+				verdict := "pass"
+				if unmet > 0 {
+					verdict = fmt.Sprintf("fail (%d of %d clauses unmet)", unmet, len(lines))
+				}
+				w.lines[b] = append(w.lines[b], "row: "+r.ID+": "+verdict)
+				w.lines[b] = append(w.lines[b], lines...)
+			}
 		}
 	}
 	return w.writeRecords(steps)
 }
 
 // writeRecords writes one record per backend to the evidence directory: the
-// commit and tree, the installed candidate, the browsers, a row line per row
-// with its twins' verdicts, the unit outputs, the exit and its SHA-256.
+// commit and tree, the installed candidate of its platform, every dsh the lane
+// tests drove there, the browsers, the probes, the session and row lines, the
+// unit outputs, the exit and its SHA-256.
 func (w *ftwWorld) writeRecords(steps string) error {
 	dir, err := psEvidenceDir()
 	if err != nil {
@@ -713,26 +1053,26 @@ func (w *ftwWorld) writeRecords(steps string) error {
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	for _, b := range w.backends {
 		var s strings.Builder
-		fmt.Fprintf(&s, "command: go test -tags scenario %s (DH-S-48 Chromium lane twins, steps %s)\ncommit: %s\ntree: %s\nbackend: %s\n", ftwWebPkg, steps, head, tree, b)
+		fmt.Fprintf(&s, "command: go test -tags scenario %s (DH-S-48 rows by clause, %s)\ncommit: %s\ntree: %s\nbackend: %s (%s)\n", ftwWebPkg, steps, head, tree, b, ftwPlatform(b))
 		for _, l := range status {
 			fmt.Fprintf(&s, "status: %s\n", l)
 		}
-		fmt.Fprintf(&s, "candidate: %s sha256=%s archive=%s archive-sha256=%s version=%s\nbrowser: %s\n", w.bin, w.rec.ExeSHA256, w.rec.Archive, w.rec.ArchiveSHA256, w.rec.Version, w.browser)
+		fmt.Fprintf(&s, "%s\nbrowser: %s\n", w.candidateLine(b), w.browser)
+		for _, d := range w.driven[b] {
+			fmt.Fprintf(&s, "driven: %s\n", d)
+		}
 		exit := 0
-		for _, id := range w.rowsOn[b] {
-			verdict := "pass"
-			for _, t := range ftwTwins[id] {
-				if why := w.verdicts[b][t]; why != "" {
-					verdict, exit = "fail ("+t+": "+why+")", 1
-				}
+		for _, l := range w.lines[b] {
+			if strings.HasPrefix(l, "row: ") && !strings.HasSuffix(l, ": pass") || strings.HasPrefix(l, "session: ") && !strings.HasSuffix(l, ": pass") {
+				exit = 1
 			}
-			fmt.Fprintf(&s, "row: %s: %s: %s\n", id, strings.Join(ftwTwins[id], ", "), verdict)
+			s.WriteString(l + "\n")
 		}
 		for _, u := range w.units[b] {
 			s.WriteString(u + "\n")
 		}
 		fmt.Fprintf(&s, "exit: %d\n", exit)
-		path := filepath.Join(dir, ftwStage+"-twins-"+b+"-"+strings.ReplaceAll(steps, ",", "_")+"-"+stamp+".txt")
+		path := filepath.Join(dir, ftwStage+"-rows-"+b+"-"+strings.ReplaceAll(steps, ",", "_")+"-"+stamp+".txt")
 		if err := os.WriteFile(path, []byte(s.String()+"sha256: "+rcpSum([]byte(s.String()))+"\n"), 0o644); err != nil {
 			return err
 		}
@@ -743,11 +1083,13 @@ func (w *ftwWorld) writeRecords(steps string) error {
 }
 
 // everyRowPasses reads back each backend's record: every row of the steps on
-// that backend's lane, and only those, records pass, and it exits 0.
+// that backend's lane, and only those, records pass, and it exits 0. A failure
+// names each failed row with its unmet clauses.
 func (w *ftwWorld) everyRowPasses() error {
 	if len(w.records) != len(w.backends) || len(w.backends) < 2 {
 		return fmt.Errorf("records %v for the backends %v: DH-S-48 needs Windows and Linux", w.records, w.backends)
 	}
+	var errs []string
 	for _, b := range w.backends {
 		data, err := os.ReadFile(w.records[b])
 		if err != nil {
@@ -755,22 +1097,36 @@ func (w *ftwWorld) everyRowPasses() error {
 		}
 		rec := string(data)
 		var got, failed []string
-		for _, l := range strings.Split(rec, "\n") {
-			if id, rest, ok := strings.Cut(strings.TrimPrefix(l, "row: "), ": "); ok && strings.HasPrefix(l, "row: ") {
-				got = append(got, id)
-				if !strings.HasSuffix(rest, ": pass") {
-					failed = append(failed, l)
+		lines := strings.Split(rec, "\n")
+		for i, l := range lines {
+			id, verdict, ok := strings.Cut(strings.TrimPrefix(l, "row: "), ": ")
+			if !ok || !strings.HasPrefix(l, "row: ") {
+				continue
+			}
+			got = append(got, id)
+			if verdict != "pass" {
+				failed = append(failed, l)
+				for _, c := range lines[i+1:] {
+					if !strings.HasPrefix(c, "  clause ") {
+						break
+					}
+					if !strings.HasSuffix(c, ": pass") {
+						failed = append(failed, c)
+					}
 				}
 			}
 		}
 		switch {
-		case len(failed) > 0:
-			return fmt.Errorf("%s (%s):\n%s\n\n%s", b, w.records[b], strings.Join(failed, "\n"), strings.Join(w.units[b], "\n"))
 		case len(got) == 0 || !slices.Equal(got, w.rowsOn[b]):
-			return fmt.Errorf("%s records the rows %q, want %q", w.records[b], got, w.rowsOn[b])
+			errs = append(errs, fmt.Sprintf("%s records the rows %q, want %q", w.records[b], got, w.rowsOn[b]))
+		case len(failed) > 0:
+			errs = append(errs, fmt.Sprintf("%s (%s):\n%s", b, w.records[b], strings.Join(failed, "\n")))
 		case !strings.Contains(rec, "\nexit: 0\nsha256: "):
-			return fmt.Errorf("%s does not exit 0", w.records[b])
+			errs = append(errs, w.records[b]+" does not exit 0")
 		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "\n\n"))
 	}
 	return nil
 }

@@ -14,6 +14,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"log"
@@ -121,7 +122,7 @@ func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, 
 		t.Fatal(err)
 	}
 	in := Start(t, Options{
-		Binary: scenario.BinTagged(t, "testhook"),
+		Binary: laneLogBin(t, scenario.BinTagged(t, "testhook")),
 		Home:   root,
 		Replay: laneRecording(t, work, replies),
 		Layers: []string{layer},
@@ -141,6 +142,23 @@ func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, 
 		t.Fatalf("sign in: %v", err)
 	}
 	return r
+}
+
+// laneLogBin logs bin, the dsh the lane starts, with its SHA-256 (the DH-S-48
+// acceptance records it as the build driven), and returns it.
+func laneLogBin(t *testing.T, bin string) string {
+	t.Helper()
+	f, err := os.Open(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("lane dsh: %s sha256=%x", bin, h.Sum(nil))
+	return bin
 }
 
 // seedLaneSession creates the lane's session on the home at root: in wd, on
