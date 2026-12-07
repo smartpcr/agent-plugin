@@ -6,7 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,12 +194,50 @@ func laneSelected(t *testing.T, root string) []struct{ Preset, Cause string } {
 	return out
 }
 
+// laneFirstTools is the names of the tool schemas of the first model request
+// the replay logged into requests (000.json): every object of the request that
+// has a name and a parameters schema, which is how a tool reaches the model.
+func laneFirstTools(t *testing.T, requests string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(requests, "000.json"))
+	if err != nil {
+		t.Fatalf("the first logged request: %v", err)
+	}
+	var doc any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("the first logged request: %v", err)
+	}
+	var names []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if n, ok := v["name"].(string); ok {
+				if _, ok := v["parameters"]; ok {
+					names = append(names, n)
+				}
+			}
+			for _, c := range v {
+				walk(c)
+			}
+		case []any:
+			for _, c := range v {
+				walk(c)
+			}
+		}
+	}
+	walk(doc)
+	slices.Sort(names)
+	return names
+}
+
 // TestLaneS48PresetLock is the lock half of DH-E-UIWORK-5 on the shipped
 // Agent preset section: a blank session picks minimal; its first turn locks
 // the section to a read-only chip; a direct put of standard is refused 409
 // agentpreset/locked; the session's log holds one agent-preset/selected with
-// cause select, for minimal, and none after it. No tripwire fires on the lane's
-// page.
+// cause select, for minimal, and none after it. The first request the model
+// was sent carries minimal's tool schemas alone. No tripwire fires on the
+// lane's page.
 func TestLaneS48PresetLock(t *testing.T) {
 	const answer = "The lane answers on minimal."
 	r := startLaneWith(t, laneS48MinimalInsert, laneText("m1", answer))
@@ -214,6 +255,18 @@ func TestLaneS48PresetLock(t *testing.T) {
 	r.send(t, "Answer on the chosen preset.")
 	r.waitFor(t, "the first turn's answer", shows(answer)+` && `+idle)
 	r.waitFor(t, "the section locked to the minimal chip", `(() => { const s = document.querySelector('`+sec+`'); return !!s && s.dataset.locked === 'true' && s.dataset.preset === 'minimal' && !!document.querySelector('`+sec+`-chip') && !s.querySelector('form, select'); })()`)
+	tools := laneFirstTools(t, r.in.requests)
+	// minimal's children: the persistent shell (pwsh on Windows, bash
+	// elsewhere) and fs.tools limited to read_image, which a route whose model
+	// takes no image (the lane's replay route) is not offered; the web profile
+	// adds tool.todo to every preset. standard's file tools are absent.
+	shell := "bash"
+	if runtime.GOOS == "windows" {
+		shell = "pwsh"
+	}
+	if want := []string{shell, "todo_write"}; !slices.Equal(tools, want) {
+		t.Errorf("the first request's tool schemas %q, want minimal's %q", tools, want)
+	}
 
 	type refusal struct {
 		Status int    `json:"status"`

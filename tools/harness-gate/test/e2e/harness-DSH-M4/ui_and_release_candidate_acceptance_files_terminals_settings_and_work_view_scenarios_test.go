@@ -680,8 +680,21 @@ const ftwSchedule = "TestLaneS48ScheduleForm"
 
 // ftwPreset is the lane test of DH-E-UIWORK-5's lock: a blank session picks
 // the shipped minimal preset, its first turn locks it, a direct put answers
-// 409 agentpreset/locked and the log holds one agent-preset/selected select.
+// 409 agentpreset/locked and the log holds one agent-preset/selected select;
+// the first request the replay logged carries minimal's tool schemas alone.
 const ftwPreset = "TestLaneS48PresetLock"
+
+// ftwSync is the lane test of DH-E-EXEC-9's screen clauses: the island's
+// characters, colours and cursor equal the snapshot the host sends a fresh
+// attach, after the open and after a reload, and a program's cursor-position
+// query is answered once.
+const ftwSync = "TestLaneS48TerminalSync"
+
+// ftwSkill is the lane test of DH-E-UISET-6's skill clauses: a project skill
+// in the workspace is listed in Settings > Skills, the model's skill call
+// shows its loaded text, a disk edit shows on a later visit, and once the
+// file is deleted the list omits it while the call's card is unchanged.
+const ftwSkill = "TestLaneS48WorkspaceSkill"
 
 // ftwOffice is the lane test of DH-E-UISIDE-2's office conversion: a .docx and
 // an .xls preview hold the PDF the office service made with the provisioned
@@ -754,8 +767,8 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "the session log holds no terminal content", test: ftwTermRows},
 	},
 	"DH-E-EXEC-9": { // execution.md
-		{text: "the screen equals the host's after open and after reload"},
-		{text: "the program receives exactly one cursor-position reply"},
+		{text: "the screen equals the host's after open and after reload", test: ftwSync},
+		{text: "the program receives exactly one cursor-position reply", test: ftwSync},
 		{text: "a throttled tab is dropped and restored from a snapshot while the program runs"},
 	},
 	"DH-E-API-5": {
@@ -766,8 +779,8 @@ var ftwClauses = map[string][]ftwClause{
 	"DH-E-UISET-6": { // ui-settings-plugins.md
 		{text: "the picker says one grant revoked; the strip empties; the transcript shows the preset"},
 		{text: "a later write asks for approval"},
-		{text: "a workspace skill is listed; a disk edit updates the list; invoking it shows the loaded text"},
-		{text: "a deleted skill's card is unchanged and the list omits it"},
+		{text: "a workspace skill is listed; a disk edit updates the list; invoking it shows the loaded text", test: ftwSkill},
+		{text: "a deleted skill's card is unchanged and the list omits it", test: ftwSkill},
 	},
 	"DH-E-HOST-6": { // host-telemetry.md
 		{text: "the plugin page shows the manifest's name and version, both requested capabilities, the one grant and running", test: ftwPlugin, needs: ftwNeedConfine},
@@ -802,7 +815,7 @@ var ftwClauses = map[string][]ftwClause{
 	"DH-E-UIWORK-5": {
 		{text: "a blank session can choose the shipped minimal preset", test: ftwPreset},
 		{text: "the viewer lists minimal's children with their layer"},
-		{text: "the first request's logged tool schemas are minimal's"},
+		{text: "the first request's logged tool schemas are minimal's", test: ftwPreset},
 		{text: "the first turn locks the preset; a direct switch is refused 409 agentpreset/locked; the log holds one select", test: ftwPreset},
 	},
 	"DH-E-FS-6": { // filesystem.md
