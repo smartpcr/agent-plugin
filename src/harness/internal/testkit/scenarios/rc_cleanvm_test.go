@@ -82,8 +82,7 @@ func rcExec(ctx context.Context, argv ...string) (string, int, error) {
 
 // rcOnCleanVM reports whether the zone scenario's body runs here: true on the
 // VM itself (rcOnVMEnv). On the controller it runs test, the scenario test of s,
-// on the VM (rcRemote), logs what that run printed, fails s when it did not pass
-// there, and reports false: the body has run, on the VM.
+// on the VM (rcOnCleanVMVia), and reports false: the body has run, on the VM.
 func rcOnCleanVM(t *testing.T, s *scenario.S, test string) bool {
 	t.Helper()
 	if os.Getenv(rcOnVMEnv) != "" {
@@ -93,16 +92,34 @@ func rcOnCleanVM(t *testing.T, s *scenario.S, test string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rcOnCleanVMVia(t, s, rcExec, strings.TrimSpace(os.Getenv(rcCleanVMEnv)), s.Bin, self, test)
+	return false
+}
+
+// rcOnCleanVMVia runs test on the VM alias through run (rcRemote), logs what
+// that run printed and fails s when it did not pass there. The removal of the
+// VM's directory is one of s's cleanups (S.Cleanup), which scenario.Run awaits
+// after the body -- also a body ended by the deadline -- and before it writes
+// the row, so a removal that fails fails the row; a removal inside the body
+// could outlast the time Run waits for a body past its deadline.
+func rcOnCleanVMVia(t *testing.T, s *scenario.S, run rcVMRun, alias, bin, self, test string) {
+	t.Helper()
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	alias := strings.TrimSpace(os.Getenv(rcCleanVMEnv))
-	out, err := rcRemote(s.Context(), rcExec, alias, "dsh-rc48-"+hex.EncodeToString(b[:]), s.Bin, self, s.ID, test, rcZoneDeadline, s.TempDir())
+	atEnd := func(remove func() error) {
+		s.Cleanup(func() {
+			if err := remove(); err != nil {
+				scenario.Cause(t, err.Error())
+				s.Errorf("%v", err)
+			}
+		})
+	}
+	out, err := rcRemote(s.Context(), run, alias, "dsh-rc48-"+hex.EncodeToString(b[:]), bin, self, s.ID, test, rcZoneDeadline, s.TempDir(), atEnd)
 	t.Logf("%s on the clean VM %s:\n%s", test, alias, storageRedact(out))
 	if err != nil {
 		scenario.Cause(t, err.Error())
 		t.Fatal(err)
 	}
-	return false
 }
 
 // rcVMScript is run.cmd: test alone, from its own directory, with DSH_BIN the
@@ -123,11 +140,14 @@ func rcVMScript(id, test string, within time.Duration) string {
 // rcRemote runs test, the scenario test of id, on the clean VM alias: in a new
 // directory dir of the VM user's home it puts bin as dsh.exe, self (this test
 // binary) as scenarios.test.exe and rcVMScript as run.cmd (written in local),
-// each by scp and checked by certutil's SHA-256 there, runs run.cmd over ssh and
-// removes dir again. It returns what the VM's run printed; an error is a step
-// that failed, a run that exited non-zero, or one with no PASS line for test.
+// each by scp and checked by certutil's SHA-256 there, and runs run.cmd over
+// ssh. Once dir exists rcRemote hands atEnd the removal of dir, which the
+// caller runs when the scenario ends (S.Cleanup): on a context of its own,
+// bounded by rcVMCleanup, as ctx may have ended by then. It returns what the
+// VM's run printed; an error is a step that failed (with ctx's end when ctx
+// ended), a run that exited non-zero, or one with no PASS line for test.
 // Nothing but ssh and scp runs on this machine.
-func rcRemote(ctx context.Context, run rcVMRun, alias, dir, bin, self, id, test string, within time.Duration, local string) (out string, err error) {
+func rcRemote(ctx context.Context, run rcVMRun, alias, dir, bin, self, id, test string, within time.Duration, local string, atEnd func(remove func() error)) (out string, err error) {
 	switch {
 	case alias == "":
 		return "", fmt.Errorf("%s is not set: E7 names the clean Windows VM's OpenSSH host alias", rcCleanVMEnv)
@@ -147,17 +167,16 @@ func rcRemote(ctx context.Context, run rcVMRun, alias, dir, bin, self, id, test 
 	if _, err := remote(ctx, "mkdir "+dir, "cmd", "/c", "mkdir", dir); err != nil {
 		return "", err
 	}
-	defer func() {
-		// A step that failed because ctx ended says so, and the directory is
-		// still removed: ctx can no longer start a command, so the removal
-		// gets a bounded context of its own.
-		if cause := ctx.Err(); err != nil && cause != nil && !errors.Is(err, cause) {
-			err = errors.Join(err, fmt.Errorf("clean VM %s: %s: %w", alias, test, cause))
-		}
+	atEnd(func() error {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rcVMCleanup)
 		defer cancel()
-		if _, rmErr := remote(cleanup, "rmdir "+dir, "cmd", "/c", "rmdir", "/s", "/q", dir); rmErr != nil {
-			err = errors.Join(err, rmErr)
+		_, err := remote(cleanup, "rmdir "+dir, "cmd", "/c", "rmdir", "/s", "/q", dir)
+		return err
+	})
+	defer func() {
+		// A step that failed because ctx ended says so.
+		if cause := ctx.Err(); err != nil && cause != nil && !errors.Is(err, cause) {
+			err = errors.Join(err, fmt.Errorf("clean VM %s: %s: %w", alias, test, cause))
 		}
 	}()
 	script := filepath.Join(local, "run.cmd")

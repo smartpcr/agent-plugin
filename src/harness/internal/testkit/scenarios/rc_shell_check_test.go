@@ -6,14 +6,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
 // rcProbeEnv makes a re-exec of this test binary the stand-in candidate of
@@ -147,7 +152,12 @@ func TestRCZoneScenariosRunOnTheCleanVM(t *testing.T) {
 		}
 	}
 	run := func(v *vm, a string) error {
-		_, err := rcRemote(context.Background(), fake(v), a, dir, bin, self, id, test, time.Minute, t.TempDir())
+		var removes []func() error
+		_, err := rcRemote(context.Background(), fake(v), a, dir, bin, self, id, test, time.Minute, t.TempDir(), func(r func() error) { removes = append(removes, r) })
+		// The scenario's cleanup (S.Cleanup) removes the directory.
+		for _, r := range removes {
+			err = errors.Join(err, r())
+		}
 		return err
 	}
 
@@ -208,10 +218,11 @@ func TestRCZoneScenariosRunOnTheCleanVM(t *testing.T) {
 }
 
 // TestRCCleanVMRemovesItsDirectoryAfterCancellation checks that the clean VM's
-// directory is removed when the scenario's context ends after mkdir -- during
-// the transfer or while run.cmd runs -- by an ssh started on a live, bounded
-// context of its own, and that the error keeps the cancellation and a failed
-// removal both.
+// directory, once made, is handed over for removal (rcRemote does not remove it
+// itself) when the scenario's context ends after mkdir -- during the transfer
+// or while run.cmd runs -- and that the removal's ssh starts on a live, bounded
+// context of its own: the error keeps the cancellation and the removal reports
+// its own failure.
 func TestRCCleanVMRemovesItsDirectoryAfterCancellation(t *testing.T) {
 	const alias, dir, id, test = "cleanwin", "dsh-rc48-0123456789abcdef", "DH-E-UTIL-3", "TestZoneRulesResolveWithoutZoneDatabase"
 	bin, self := filepath.Join(t.TempDir(), "dsh.exe"), filepath.Join(t.TempDir(), "scenarios.test.exe")
@@ -262,7 +273,12 @@ func TestRCCleanVMRemovesItsDirectoryAfterCancellation(t *testing.T) {
 				}
 				return "", 0, nil
 			}
-			_, err := rcRemote(ctx, run, alias, dir, bin, self, id, test, time.Minute, t.TempDir())
+			var removes []func() error
+			_, err := rcRemote(ctx, run, alias, dir, bin, self, id, test, time.Minute, t.TempDir(), func(r func() error) { removes = append(removes, r) })
+			if len(removed) != 0 || len(removes) != 1 {
+				t.Fatalf("rcRemote removed the directory %d times itself and handed over %d removals; want none and one", len(removed), len(removes))
+			}
+			rmErr := removes[0]()
 			switch {
 			case len(removed) != 1:
 				t.Fatalf("rmdir dispatched %d times, want once: %v", len(removed), err)
@@ -270,11 +286,150 @@ func TestRCCleanVMRemovesItsDirectoryAfterCancellation(t *testing.T) {
 				t.Errorf("rmdir dispatched on an ended or unbounded context (%v, deadline %v)", removed[0], bounded)
 			case !errors.Is(err, context.Canceled):
 				t.Errorf("the error does not keep the cancellation: %v", err)
-			case c.rmFails && !strings.Contains(fmt.Sprint(err), "rmdir "+dir):
-				t.Errorf("the error does not keep the failed removal: %v", err)
+			case c.rmFails && !strings.Contains(fmt.Sprint(rmErr), "rmdir "+dir):
+				t.Errorf("the removal's error does not name the failed removal: %v", rmErr)
+			case !c.rmFails && rmErr != nil:
+				t.Errorf("the removal failed: %v", rmErr)
 			}
 		})
 	}
+}
+
+// rcCleanupProbeEnv makes a re-exec of this test binary run one case of
+// TestRCCleanVMRemovalIsAwaitedByTheScenario (its value) under scenario.Run,
+// appending the probe's events to the report DSH_SCENARIO_REPORT names.
+const rcCleanupProbeEnv = "DSH_SCENARIO_RC_CLEANUP_PROBE"
+
+// rcCleanupProbeID is the probe scenario's ID, in its own report only.
+const rcCleanupProbeID = "DH-E-RCPROBE-1"
+
+// TestRCCleanVMRemovalIsAwaitedByTheScenario checks, through scenario.Run, that
+// the clean VM's directory is removed in the scenario's cleanup phase, which
+// Run awaits: after the body ended -- passed, or past its deadline while
+// run.cmd still ran -- on a live, bounded context, and before Run writes the
+// row, which a failed removal fails. A removal inside the body would come
+// before the body's end, and Run would wait for it only abandonAfter past the
+// deadline. Each case is a re-exec of this binary with a report of its own.
+func TestRCCleanVMRemovalIsAwaitedByTheScenario(t *testing.T) {
+	if c := os.Getenv(rcCleanupProbeEnv); c != "" {
+		rcCleanupProbe(t, c)
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		result scenario.Result
+	}{
+		{"passes", scenario.Passed},
+		{"deadline", scenario.Failed},
+		{"removal-fails", scenario.Failed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			report := filepath.Join(t.TempDir(), "report.jsonl")
+			cmd := exec.Command(self, "-test.run=^TestRCCleanVMRemovalIsAwaitedByTheScenario$", "-test.v=true", "-test.timeout=2m")
+			cmd.Env = append(os.Environ(), rcCleanupProbeEnv+"="+c.name, scenario.ReportEnv+"="+report, scenario.RequireEnv+"=", rcOnVMEnv+"=")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != (c.result == scenario.Passed) {
+				t.Errorf("the probe run ended %v; want its row %s:\n%s", err, c.result, out)
+			}
+			data, err := os.ReadFile(report)
+			if err != nil {
+				t.Fatalf("no report: %v\n%s", err, out)
+			}
+			var seq []string
+			for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var e struct {
+					Kind, Event, ID string
+					Result          scenario.Result
+					Live, Bounded   bool
+				}
+				if err := json.Unmarshal([]byte(l), &e); err != nil {
+					t.Fatalf("report line %q: %v", l, err)
+				}
+				switch {
+				case e.Kind == scenario.RowKind:
+					seq = append(seq, e.ID+" "+string(e.Result))
+				case e.Event == "removed" && (!e.Live || !e.Bounded):
+					t.Errorf("the removal ran on an ended or unbounded context: %s", l)
+				}
+				if e.Event != "" {
+					seq = append(seq, e.Event)
+				}
+			}
+			if want := []string{"body ended", "removed", rcCleanupProbeID + " " + string(c.result)}; !slices.Equal(seq, want) {
+				t.Errorf("events %q; want %q\n%s", seq, want, out)
+			}
+		})
+	}
+}
+
+// rcCleanupProbe is one case of TestRCCleanVMRemovalIsAwaitedByTheScenario: a
+// zone scenario's controller side (rcOnCleanVMVia) under scenario.Run, against
+// a VM whose run.cmd passes or (deadline) runs until the scenario's deadline
+// and whose removal fails in removal-fails.
+func rcCleanupProbe(t *testing.T, c string) {
+	report := os.Getenv(scenario.ReportEnv)
+	var mu sync.Mutex
+	event := func(e map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		e["kind"] = "rc-cleanup-probe"
+		line, _ := json.Marshal(e)
+		f, err := os.OpenFile(report, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		if err == nil {
+			_, err = f.Write(append(line, '\n'))
+			err = errors.Join(err, f.Close())
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	const test = "TestZoneRulesResolveWithoutZoneDatabase"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "dsh.exe")
+	if err := os.WriteFile(bin, []byte("candidate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scenario.Run(t, rcCleanupProbeID, scenario.Needs{Deadline: 2 * time.Second}, func(s *scenario.S) {
+		defer event(map[string]any{"event": "body ended"})
+		sent := map[string]string{}
+		run := func(ctx context.Context, argv ...string) (string, int, error) {
+			if slices.Contains(argv, "rmdir") {
+				_, bounded := ctx.Deadline()
+				live := ctx.Err() == nil
+				event(map[string]any{"event": "removed", "live": live, "bounded": bounded})
+				if c == "removal-fails" {
+					return "Access is denied.", 5, nil
+				}
+				return "", 0, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return "", 0, err
+			}
+			switch last := argv[len(argv)-1]; {
+			case argv[0] == "scp":
+				sent[last[strings.LastIndex(last, "/")+1:]] = argv[len(argv)-2]
+			case slices.Contains(argv, "certutil"):
+				p := argv[len(argv)-2]
+				sum, err := rcFileSHA(sent[p[strings.LastIndex(p, `\`)+1:]])
+				return sum, 0, err
+			case strings.HasSuffix(last, `\run.cmd`):
+				if c == "deadline" {
+					<-ctx.Done()
+					return "", -1, nil
+				}
+				return "--- PASS: " + test + " (1.00s)\nPASS\n", 0, nil
+			}
+			return "", 0, nil
+		}
+		rcOnCleanVMVia(t, s, run, "cleanwin", bin, self, test)
+	})
 }
 
 // TestRCZoneReference checks the reference the DH-E-UTIL-3 and DH-E-JOBS-6
