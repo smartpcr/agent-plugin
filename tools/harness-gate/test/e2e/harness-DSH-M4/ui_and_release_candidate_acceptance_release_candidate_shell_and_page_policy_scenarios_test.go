@@ -503,7 +503,8 @@ func (w *rcsWorld) everyRowPasses() error {
 }
 
 // namesCandidateAndChrome checks each step's record names the candidate DSH_BIN
-// resolves to by its SHA-256, and the pinned Chrome of DSH_BROWSER.
+// resolves to by its SHA-256, and the pinned Chrome DSH_BROWSER resolves to by
+// its path, all at one version, which the evidence names.
 func (w *rcsWorld) namesCandidateAndChrome() error {
 	bin, err := exec.LookPath(strings.TrimSpace(os.Getenv(acceptance.BinEnv)))
 	if err != nil {
@@ -513,6 +514,17 @@ func (w *rcsWorld) namesCandidateAndChrome() error {
 	if err != nil {
 		return err
 	}
+	// The gate runs in this process's directory and resolves DSH_BROWSER with
+	// exec.LookPath too, so both name the same file once made absolute.
+	chrome, err := exec.LookPath(strings.TrimSpace(os.Getenv(acceptance.BrowserEnv)))
+	if err != nil {
+		return err
+	}
+	if chrome, err = filepath.Abs(chrome); err != nil {
+		return err
+	}
+	chromePrefix := "preflight: " + string(acceptance.ServiceChromium) + ": "
+	chromeVersion := ""
 	for _, r := range w.runs {
 		lines := strings.Split(r.record, "\n")
 		rc := slices.IndexFunc(lines, func(l string) bool {
@@ -524,15 +536,50 @@ func (w *rcsWorld) namesCandidateAndChrome() error {
 		if r.step == "48.1" {
 			continue // 48.1 has no browser row
 		}
-		if !slices.ContainsFunc(lines, func(l string) bool {
-			return strings.HasPrefix(l, "preflight: "+string(acceptance.ServiceChromium)+": ") && strings.Contains(l, "(version ")
-		}) {
-			return fmt.Errorf("step %s's record does not name the pinned Chrome:\n%s", r.step, r.record)
+		version := ""
+		for _, l := range lines {
+			path, v, ok := rcsChromeIdentity(l, chromePrefix)
+			if !ok {
+				continue
+			}
+			if abs, err := filepath.Abs(path); err == nil && abs == chrome {
+				version = v
+				break
+			}
 		}
+		if version == "" {
+			return fmt.Errorf("step %s's record does not name the pinned Chrome %s (%s=%s) with its version:\n%s",
+				r.step, chrome, acceptance.BrowserEnv, os.Getenv(acceptance.BrowserEnv), r.record)
+		}
+		if chromeVersion != "" && version != chromeVersion {
+			return fmt.Errorf("step %s's record names Chrome %s at version %s, an earlier step at %s", r.step, chrome, version, chromeVersion)
+		}
+		chromeVersion = version
 	}
-	w.evidence = fmt.Sprintf("steps %s, every row pass, candidate %s sha256=%s, release %s, Chrome %s",
-		strings.Join(rcsShellSteps, " "), bin, sum, os.Getenv(acceptance.ReleaseTagEnv), os.Getenv(acceptance.BrowserEnv))
+	if chromeVersion == "" {
+		return fmt.Errorf("no step's record names the pinned Chrome %s", chrome)
+	}
+	w.evidence = fmt.Sprintf("steps %s, every row pass, candidate %s sha256=%s, release %s, Chrome %s (version %s)",
+		strings.Join(rcsShellSteps, " "), bin, sum, os.Getenv(acceptance.ReleaseTagEnv), chrome, chromeVersion)
 	return nil
+}
+
+// rcsChromeIdentity splits a "<prefix><path> (version <version>)" record line
+// into the browser's path and version.
+func rcsChromeIdentity(line, prefix string) (path, version string, ok bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(line), prefix)
+	if !ok || !strings.HasSuffix(rest, ")") {
+		return "", "", false
+	}
+	i := strings.LastIndex(rest, " (version ")
+	if i <= 0 {
+		return "", "", false
+	}
+	version = strings.TrimSuffix(rest[i+len(" (version "):], ")")
+	if version == "" {
+		return "", "", false
+	}
+	return rest[:i], version, true
 }
 
 func (w *rcsWorld) macOnlyRefused() error {
