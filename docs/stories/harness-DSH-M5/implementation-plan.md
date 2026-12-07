@@ -9,7 +9,7 @@ storyId: "harness:DSH-M5"
 >
 > - Step text starts with the impl.md step number (`49.5`) and the deliverable (`DH-D-FS-8`), then the component id (`C163`); commit subjects use the same step number (DC-1). Every step that adds code also adds its local tests ("Done when" of the area spec) and keeps `tools/harness-gate` green on both lanes (`tools/harness-gate/lanes/win.ps1`, `lanes/wsl.sh`) with the coverage floor (QG-3) and no exemption list (QG-2).
 > - **D-M5-1 (build now, close later).** Every build step of Phases 2..10 and its `gate` rows may be built and merged before DH-S-48 closes. No stage closure record, no **counted** guarded batch (50.9, 52.14, 54.7, 56.10), no DH-S-58 run and no DH-S-59 run is recorded while `docs/stories/harness-DSH-M4/evidence/DH-S-48.md` reads `Closure status: open`; the C238 checker of Stage 1.1 refuses them. A guarded run before that is a **rehearsal**: recorded with cleanup evidence (M5-DOD-2), never counted.
-> - **Outcome vocabulary** (architecture.md sec. 0.1): `passed`, `fail` / `fail (preflight: <service>)`, `dropped (environment unavailable: <service>)` (D-M5-5, needs a preflight record), `open (credential policy)` (D-M5-3, only `DH-E-LLM-7`, `-8`, `-9`, `DH-E-STORE-4`, `DH-E-CONNECT-8`), `not run (macos-return-stage)` (D-M5-2). `skip` is never an outcome. Only `passed` enables a feature, and only on the platform where it passed.
+> - **Outcome vocabulary** (architecture.md sec. 0.1): `passed`, `fail` / `fail (preflight: <service>)`, `dropped (environment unavailable: <service>)` (D-M5-5, needs a preflight record), `open (credential policy)` (D-M5-3, only `DH-E-LLM-7`, `DH-E-LLM-8`, `DH-E-LLM-9`, `DH-E-STORE-4`, `DH-E-CONNECT-8`), `not run (macos-return-stage)` (D-M5-2). `skip` is never an outcome. Only `passed` enables a feature, and only on the platform where it passed.
 > - **D-M5-6.** No production update key exists in M5. C243 and the updater are built and proven with the tag-gated test key (`dsh_testupdatekey`) only; public builds carry no `update.json` and `dsh update` reports "no update source"; the update path stays disabled for public builds throughout M5.
 > - **Proof tags** follow architecture.md TEC-1: `in-process` (no I/O at all), `golden` (committed `testdata/` bytes through `internal/testkit/golden`, regenerated only with `-update` in the same reviewed commit), `service:<name>` (an ephemeral TEC-2 service the test starts and stops itself, or a provided TEC-3 service proven first by a preflight that FAILS the row), `lab`. A scenario that asserts persisted state, a committed file or "unchanged bytes" uses `golden` or `service:*`, never `in-process` (TEC-5 rule 4).
 > - **Venues**: `gate` (closes a build step; both lanes), `browser-lane` (`.github/workflows/harness-browser-lane.yml`, hosted-image Chrome as `DSH_BROWSER`; required for UI steps, never a gate row), `guarded` (operator-triggered on scratch homes, repositories and test accounts, impl.md sec. 7.4), `acceptance` (DH-S-58: `DSH_BIN`, `DSH_REQUIRE_SCENARIOS`, `go test -tags scenario ./internal/testkit/scenarios/...`).
@@ -28,9 +28,10 @@ storyId: "harness:DSH-M5"
 ### Implementation Steps
 - [ ] C238 entry table: add `tools/harness-gate/closure/m5entry.go` with `M5StageEntries` holding the impl.md entry line of each stage (DH-S-49, -50: DH-S-48 closed; DH-S-51: S35, S43; DH-S-52: S25, S29, S31, S33, S34, S37, S43; DH-S-53: S33, S41; DH-S-54: S13, S26, S41, S42, S52; DH-S-55: S27, S29, S30, S42, S43, S52; DH-S-56: S38, S44, S49, S50, S52; DH-S-57: S21, S23, S41, S42, S43; DH-S-58: S49..S57 built, guarded batches complete, S48 closed; DH-S-59: S58 closed), wired into `harness-gate entry --story harness:DSH-M5 --stage DH-S-<n>`.
 - [ ] C238 D-M5-1 rule in `m5entry.go`: a build start and a `gate` row are admitted; a stage closure record, a guarded record marked `counted`, and any DH-S-58 or DH-S-59 record are refused while DH-S-48 has no closed `ClosureRecord`, with a message naming DH-S-48 and D-M5-1; a guarded record marked `rehearsal` is accepted and never counts.
-- [ ] C238 outcome vocabulary in `tools/harness-gate/closure/record.go` and `closure.go`: add `dropped (environment unavailable: <service>)` (requires a linked preflight record), `open (credential policy)` (accepted only for `DH-E-LLM-7`, `-8`, `-9`, `DH-E-STORE-4`, `DH-E-CONNECT-8`), keep `not run (macos-return-stage)` excluded; reject `skip` and any macOS `passed`; an excluded row leaves the exit set but marks every deliverable it proves `built, not done` on that platform (tech-spec sec. 0.2 "Done").
+- [ ] C238 outcome vocabulary in `tools/harness-gate/closure/record.go` and `closure.go`: add `dropped (environment unavailable: <service>)` (requires a linked preflight record), `open (credential policy)` (accepted only for `DH-E-LLM-7`, `DH-E-LLM-8`, `DH-E-LLM-9`, `DH-E-STORE-4`, `DH-E-CONNECT-8`), keep `not run (macos-return-stage)` excluded; reject `skip` and any macOS `passed`; an excluded row leaves the exit set but marks every deliverable it proves `built, not done` on that platform (tech-spec sec. 0.2 "Done").
 - [ ] C238 held-open register in `tools/harness-gate/closure/obligations.go`: H-15 and H-20 close at 50.8, H-16, H-17 and H-18 at 52.13; H-19 is recorded withdrawn (delivered as WEBAPP-10 in 50.7); at M5 close the register must read empty (M5-DOD-6).
 - [ ] C238 evidence lint: extend `tools/harness-gate/evidence.go` so an M5 evidence record that contains a secret shape (the patterns of `acceptance/secretscan.go`) or lacks the external-program version and account class fails (TEC-5 rule 6, INV-M5-14).
+- [ ] C238 story registration: add `harness:DSH-M5` to `closure.Stories` (stages DH-S-49..DH-S-59, the M5 milestone rule) and `closure.Entries` in `tools/harness-gate/closure/`, so the existing subcommands registered in `tools/harness-gate/main.go` -- `entry`, `ready`, `close` (with `--built` for a build stage), `records` and `milestone` -- accept `--story harness:DSH-M5`; no new subcommand is added. Every invocation in this plan runs as `GOWORK=off go -C tools/harness-gate run . <subcommand> ...` (`$env:GOWORK='off'` on `win.ps1`) because `tools/harness-gate` is a separate module outside `go.work`.
 - [ ] Add `m5entry_test.go`, `m5outcome_test.go` and committed fixtures under `tools/harness-gate/closure/testdata/m5/` (a DH-S-48 record open and one closed; guarded records marked rehearsal and counted) for M5-TC-58.
 
 ### Dependencies
@@ -40,7 +41,8 @@ storyId: "harness:DSH-M5"
 - [ ] Scenario: Closure refused while M4 is open -- Given in-memory stage records where DH-S-48 has `Closure status: open` and DH-S-49 has every step built, When the checker evaluates a DH-S-49 build start, a DH-S-49 closure record and a DH-S-58 run, Then the build start is admitted and the closure and the run are refused with a message naming DH-S-48 and D-M5-1 [proof: in-process; deps: none -- records constructed in the test]
 - [ ] Scenario: Rehearsal never counts -- Given in-memory guarded records for batch 52.14 marked `rehearsal` with every row `passed`, When the batch-complete rule runs, Then the batch is reported "rehearsed, not counted" and DH-S-52 stays unclosable [proof: in-process; deps: none]
 - [ ] Scenario: Outcome vocabulary enforced -- Given in-memory rows `DH-E-STORE-4 open (credential policy)`, `DH-E-XCUA-1 open (credential policy)`, `DH-E-OAR-1 dropped (environment unavailable: oar-node)` without a preflight link, `DH-E-HOST-3 skip` and a macOS `DH-E-ELECTRONUPDATER-2 passed`, When the closure check runs, Then only the first row is accepted and each other row is reported with its rule (D-M5-3 list, preflight link, no skip, macOS) [proof: in-process; deps: none]
-- [ ] Scenario: Entry CLI reads committed records -- Given the committed fixtures under `tools/harness-gate/closure/testdata/m5/`, When `harness-gate entry --story harness:DSH-M5 --stage DH-S-58 --scored --root <fixture>` runs against the open and the closed DH-S-48 fixture, Then it exits 1 naming DH-S-48 for the open one and exits 0 for the closed one [proof: service:repo-files; deps: the lane's read-only checkout of committed `testdata` records]
+- [ ] Scenario: Entry CLI reads committed records -- Given the committed fixtures under `tools/harness-gate/closure/testdata/m5/`, When `harness-gate entry --story harness:DSH-M5 --stage DH-S-58 --root <fixture>` runs against the open and the closed DH-S-48 fixture, Then it exits 1 naming DH-S-48 for the open one and exits 0 for the closed one [proof: service:repo-files; deps: the lane's read-only checkout of committed `testdata` records]
+- [ ] Scenario: Existing subcommands accept the M5 story -- Given the closed DH-S-48 fixture and the eleven M5 skeleton records under `tools/harness-gate/closure/testdata/m5/`, When `GOWORK=off go -C tools/harness-gate run . records --story harness:DSH-M5 --root <fixture>` and `... ready --story harness:DSH-M5 --stage DH-S-49 --built --root <fixture>` run, Then `records` exits 0 reporting 11 stage records and `ready` exits 1 naming the unbuilt steps of DH-S-49 (not "unknown story") [proof: service:repo-files; deps: lane checkout of committed fixtures, read-only]
 
 ## Stage 1.2: M5 Evidence Records and Acceptance Index
 
@@ -50,14 +52,16 @@ storyId: "harness:DSH-M5"
 - [ ] Create `docs/stories/harness-DSH-M5/evidence/enabling-table.md` (M5-W-9 skeleton): rows M5-L-1..M5-L-6 and one row per M5 feature x platform (windows, linux; macOS fixed `disabled (D-M5-2)`); LLM-7/8/9, STORE-9 contribution and CONNECT-11 prefilled `disabled (open (credential policy), D-M5-3)`; CLI-8 and WEBAPP-10 prefilled `disabled for public builds (D-M5-6)`.
 - [ ] Extend `test/harness/acceptance-index.yaml` with keys DH-S-49..DH-S-59: the 15 guarded ids under their build stages (50: 5, 52: 4, 54: 5, 56: 1), the 46 DH-S-58 ids under DH-S-58 (impl.md steps 58.1..58.19), `[]` for S51, S53, S55, S57, S59; leave `built-through: DH-S-11`; extend `tools/harness-gate/acceptance/index.go` validation for the new keys.
 - [ ] Create `src/harness/test/e2e/harness-DSH-M5/` (C239) with `README.md`, shared step definitions (`steps_test.go`: temp home, `dshbin` build, `launcher` start/kill) and an empty `testdata/`; each later stage adds its `.feature` and `_test.go` pair here.
+- [ ] Authoring check (M5-W-5): add `tools/harness-gate/acceptance/authored.go` with `MissingScenarioTests(index, dir)`, which scans `src/harness/internal/testkit/scenarios/*_scenario_test.go` for `//dsh:scenario <id>` directives under `//go:build scenario`, and call it from the existing `require --stage DH-S-<n>` path so `require` exits 1 naming every indexed id of that stage with no tagged test (or with a test lacking a preflight or cleanup call); every one of the 61 M5 ids (46 under DH-S-58, 15 guarded) is authored by a step of its owning build stage before its batch or run starts.
 
 ### Dependencies
 - phase-m5-entry-and-gate-scaffolding/stage-m5-entry-rule-and-outcome-vocabulary
 
 ### Test Scenarios
-- [ ] Scenario: Index carries every M5 scenario once -- Given the committed `test/harness/acceptance-index.yaml`, When `go test ./tools/harness-gate/acceptance/...` loads it, Then DH-S-58 lists exactly 46 ids, the guarded keys list 5, 4, 5 and 1 ids under DH-S-50, -52, -54, -56, no id appears twice and `built-through` still reads `DH-S-11` [proof: golden; deps: committed index file read from the lane's checkout]
+- [ ] Scenario: Index carries every M5 scenario once -- Given the committed `test/harness/acceptance-index.yaml`, When `GOWORK=off go -C tools/harness-gate test ./acceptance/...` loads it (`$env:GOWORK='off'; go -C tools\harness-gate test ./acceptance/...` on `win.ps1`; `tools/harness-gate` is its own module outside `go.work`), Then DH-S-58 lists exactly 46 ids, the guarded keys list 5, 4, 5 and 1 ids under DH-S-50, -52, -54, -56, no id appears twice and `built-through` still reads `DH-S-11` [proof: golden; deps: committed index file read from the lane's checkout]
 - [ ] Scenario: Skeleton evidence records parse -- Given the eleven committed `evidence/DH-S-49.md`..`DH-S-59.md` files, When the closure package's record parser reads them, Then each parses with `Closure status: open`, zero ticked steps and every scenario `pending` [proof: service:repo-files; deps: lane checkout, read-only]
 - [ ] Scenario: Enabling table prefills credential and key rows -- Given the committed `evidence/enabling-table.md`, When the C238 enabling-table reader parses it, Then LLM-7, LLM-8, LLM-9 and CONNECT-11 read `disabled (open (credential policy), D-M5-3)`, CLI-8 reads `disabled for public builds (D-M5-6)` and every macOS cell reads `disabled (D-M5-2)` [proof: golden; deps: committed markdown table in the checkout]
+- [ ] Scenario: Unauthored indexed id blocks its run -- Given a fixture index listing `DH-E-XCUA-1` and `DH-E-XMISC-4` under DH-S-58 and a fixture scenarios directory holding a `//dsh:scenario DH-E-XCUA-1` test with preflight and cleanup only, When `GOWORK=off go -C tools/harness-gate run . require --stage DH-S-58 --root <fixture>` runs, Then it exits 1 naming `DH-E-XMISC-4` as having no scenario test and not naming `DH-E-XCUA-1` [proof: service:repo-files; deps: committed fixture tree under `tools/harness-gate/acceptance/testdata/authored/`, read-only]
 
 ## Stage 1.3: M5 Architecture Rules and Default Off Composition
 
@@ -65,7 +69,7 @@ storyId: "harness:DSH-M5"
 - [ ] C242 rule 1 (senders): extend `src/harness/internal/archtest/egress.go` and `census_test.go` so every new dialer under `internal/x/...`, `session/upload`, `session/logupload`, `host/telemetry/report`, `update`, `connect/web/deepseeksearch` and `llm/provider/{bedrock,vertex,azureentra}` must hold a `host/sharing` permit of one of the 13 existing kinds; a dialer without a kind fails the census.
 - [ ] C242 rules 3 and 4 (single importers, build tags) in `archtest/rules.go`: `chromedp` only from `testkit/browser` and `x/browsercdp`; `mcp-go` only from `connect/mcp/conn`; `acp-go-sdk` only from `wire/acpwire`; zstd only from `session/upstreamimport` and `host/listen`; cloud SDK modules only from their tagged `llm/provider/*` package. Active before the modules enter `go.mod`, so each first import lands under its rule.
 - [ ] C242 rule 7 (one spawn helper, detach allow-list): extend `archtest/spawn.go` and `tools/harness-gate/analyzers/onespawn.go` so `subprocess.Spec{Detach: true}` is allowed only in `host/launch`, `host/openpath`, `world/subprocess/subprocesstest` and `testkit/scenariodriver` (INV-M5-17).
-- [ ] C242 rules 5, 6, 9 and 10: no route or `gh`/`glab` write verb registered under `x/forge/...`; the `share-viewer` principal maps to exactly five operations; no model-vendor sign-in component, callback route or account credential kind (INV-M5-11); no model-reachable path from `boot/plugins/tool`, `x/featureguide` or any tool body to `config.Service.Apply` (INV-M5-7). Each rule is a table entry evaluated over the package graph.
+- [ ] C242 rules 5, 6, 9 and 10: no route or `gh`/`glab` write verb registered under `x/forge/...`; the `share-viewer` principal maps to exactly the named viewer operation set {`session.open`, `session.history`, `session.follow`, `session.attachment` (attachments the shared transcript references), `share.status`} of architecture.md sec. 3.4 rule 6 and the `x-liveshare-webworker` view-role contract; no model-vendor sign-in component, callback route or account credential kind (INV-M5-11); no model-reachable path from `boot/plugins/tool`, `x/featureguide` or any tool body to `config.Service.Apply` (INV-M5-7). Each rule is a table entry evaluated over the package graph.
 - [ ] M5-TC-56 golden: add `boot/profile/bundles/composed_test.go` that composes every shipped profile (`base`, `core`, `web`, `headless`, `sdk`, `acp`, `minimal`, `offline`) and compares the entry list with `testdata/composed/<profile>.golden`; any `x.*` entry, cloud provider or `x/translate/web` mount fails.
 - [ ] M5-TC-57: add the `go list -deps -json` driver per build tag (default, `dsh_bedrock`, `dsh_vertex`, `dsh_azure`, `dsh_testupdatekey`) to `tools/harness-gate/gates.go` and feed the parsed graph to the rule evaluator.
 
@@ -76,7 +80,8 @@ storyId: "harness:DSH-M5"
 - [ ] Scenario: Detach outside the allow-list rejected -- Given an in-memory package graph where `x/oar` sets `Detach: true` and `host/openpath` sets it too, When rule 7 evaluates the graph, Then exactly one violation names `x/oar` and `host/openpath` passes [proof: in-process; deps: none -- graph built in the test]
 - [ ] Scenario: Second chromedp importer rejected -- Given an in-memory graph in which `media/browser/tools` imports `github.com/chromedp/chromedp`, When rule 4 runs, Then one violation names `media/browser/tools` and rule "single importer" [proof: in-process; deps: none]
 - [ ] Scenario: Shipped profiles compose no experimental entry -- Given every shipped bundle under `boot/profile/bundles`, When each shipped profile is composed, Then the entry list equals its committed `testdata/composed/<profile>.golden` and contains no `x.` entry, no `llm.bedrock`, `llm.vertex`, `llm.azure-entra` and no web translation provider [proof: golden; deps: committed composed-profile goldens]
-- [ ] Scenario: Default build links no cloud module -- Given the repository at HEAD, When `go list -deps ./cmd/dsh` runs without tags and with `dsh_bedrock`, Then the default list contains no AWS, Google Cloud or Azure SDK path and the tagged list contains the AWS path only [proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain on `win.ps1` and `wsl.sh`]
+- [ ] Scenario: Default build links no cloud module -- Given the repository at HEAD (before any provider package exists), When `go list -deps ./cmd/dsh` runs without tags, Then the list contains no AWS, Google Cloud or Azure SDK path [proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain on `win.ps1` and `wsl.sh`]
+- [ ] Scenario: Build-tag rule flags a misplaced cloud import -- Given an in-memory package graph per tag in which an untagged package imports an AWS SDK path and the `dsh_bedrock` graph imports it only from `llm/provider/bedrock`, When rule 4 evaluates both graphs, Then exactly one violation names the untagged importer and the tagged graph passes [proof: in-process; deps: none -- graphs built in the test; the positive tagged-list check runs in Stage 4.2 once the provider exists]
 
 # Phase 2: Later Framework Pieces and Small Tools
 
@@ -112,7 +117,7 @@ storyId: "harness:DSH-M5"
 - [ ] Record the manual check of DH-S-49 (delete an attachment file under a scratch home; the session continues with a placeholder) in `evidence/DH-S-49.md` as `manual`.
 
 ### Dependencies
-- _none -- start stage_
+- phase-later-framework-pieces-and-small-tools/stage-fiber-subscriptions-accessors-and-loader-merge
 
 ### Test Scenarios
 - [ ] Scenario: Replace needs exactly one match -- Given a temp workspace file containing `foo` twice, When `str_replace_editor str_replace` replaces `foo`, Then it fails with `fs/match-count` naming 2 and the file bytes are unchanged; with one occurrence the file changes and one file record is appended [proof: service:tempfs; deps: `t.TempDir()` workspace]
@@ -129,9 +134,10 @@ storyId: "harness:DSH-M5"
 - [ ] 49.9 DH-D-CONTEXT-11 (C165): add `src/harness/internal/context/tmux`: an optional context line naming the tmux pane, emitted only when the pane answers a probe through the shell tool (inherited `TMUX` alone is not enough), refreshed on the next turn after a move; off by default (impl.md sec. 9.1).
 - [ ] 49.11 DH-D-CONNECT-10 (C169): add the prompt bridge to `src/harness/internal/connect/mcp/fleet/prompts.go`: each server prompt becomes the human command `/mcp:<server>:<prompt>` with typed arguments; the rendered text is sent as the person's message; never a model tool, no subscription (DH-ADR-CONNECT-4; register entries U-K1-7, U-K2-14).
 - [ ] Extend `internal/testkit/stubmcp` with prompt templates (required and optional arguments, one that errors).
+- [ ] Author `DH-E-CONTEXT-6` ("Terminal location is reported inside a real tmux pane and nowhere else") as a `//dsh:scenario DH-E-CONTEXT-6` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/context_tmux_scenario_test.go` for 58.19, with its TEC-3 preflight (`tmux -V` on the `wsl` lane; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
 
 ### Dependencies
-- _none -- start stage_
+- phase-later-framework-pieces-and-small-tools/stage-fiber-subscriptions-accessors-and-loader-merge
 
 ### Test Scenarios
 - [ ] Scenario: Remote watch resyncs after reconnect -- Given `fakessh` with a watching helper and a remote dir, When a file is created, the connection is dropped, a second file is created and the connection is restored, Then the watcher reports the first create, then a `resync` and the second create, with no duplicate [proof: service:fake-ssh; deps: `testkit/fakessh` started and closed by the test]
@@ -146,9 +152,11 @@ storyId: "harness:DSH-M5"
 - [ ] 49.13 DH-D-MEDIA-7 (C171): extend `src/harness/internal/media/office` and `office/soffice` with a worksheet-range render: sheet and range validated before `soffice` starts, one PNG produced, source never modified; extend `testkit/fakesoffice` to answer a range render with a fixed PNG.
 - [ ] 49.14 DH-D-SDK-11 (C172): add `src/harness/internal/wire/tsgen` that generates TypeScript declarations and stubs from the protocol schema into `src/harness/clients/typescript/`, plus a `go generate` directive; check in the generated copy.
 - [ ] Add the fake vendor search endpoint (sourced, unsourced, 5xx) to `internal/testkit` as a `service:loopback-http` fake (C241).
+- [ ] Author `DH-E-CONNECT-8` ("Model-backed search against the real vendor endpoint, sourced or not") as a `//dsh:scenario DH-E-CONNECT-8` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/connect_vendor_search_scenario_test.go` for 58.19, with its TEC-3 preflight (vendor key present; absent -> recorded `open (credential policy)` per D-M5-3, never `dropped`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
+- [ ] Author `DH-E-MEDIA-6` ("Linux: a worksheet range becomes one image through a real LibreOffice") as a `//dsh:scenario DH-E-MEDIA-6` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/media_range_image_scenario_test.go` for 58.19, with its TEC-3 preflight (`soffice --version`; cleanup asserts no `soffice` process remains; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
 
 ### Dependencies
-- _none -- start stage_
+- phase-later-framework-pieces-and-small-tools/stage-fiber-subscriptions-accessors-and-loader-merge
 
 ### Test Scenarios
 - [ ] Scenario: Search request logged before send -- Given the fake vendor search on loopback and a session log, When the model calls search, Then the `search/request` event is appended before the fake records the HTTP request (sequence compared) [proof: service:loopback-http; deps: `httptest` fake started by the test]
@@ -184,6 +192,9 @@ storyId: "harness:DSH-M5"
 - [ ] 50.2 DH-D-UICORE-9 (C175): add `src/harness/internal/ui/usage`: page-view events over the closed view set and shortcut events (built-in id or `custom`) through C174, emitted only while sharing is on for `analytics`.
 - [ ] M5-TC-07: add the golden of the full 13-row `sharing.Senders()` table (order and descriptions) under `host/sharing/testdata/senders.golden`; M5 adds and removes no row.
 - [ ] M5-TC-07: add `host/sharing/freshhome_test.go` that boots every shipped profile on a fresh temp home pointed at `uploadsink` and asserts zero requests, then toggles each of the eight M5 kinds on its own (INV-M5-1).
+- [ ] Author `DH-E-HOST-3` ("Nothing reaches the network by default, and the off-switch is shown locked by the environment") as a `//dsh:scenario DH-E-HOST-3` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/host_no_egress_scenario_test.go` for 58.2, with its TEC-3 preflight (`service:tls-proxy` capture probe and `service:recording-collector` probe event; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.2.
+- [ ] Author `DH-E-HOST-12` ("Opting in to analytics sends exactly the declared catalog and nothing else") as a `//dsh:scenario DH-E-HOST-12` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/host_analytics_catalog_scenario_test.go` for 58.18, with its TEC-3 preflight (`service:recording-collector` probe event through `service:tls-proxy`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.2.
+- [ ] Author `DH-E-UISET-2` ("The sharing page turns each kind on and off against a recording collector, and the off-switch stops all of them") as a `//dsh:scenario DH-E-UISET-2` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/uiset_sharing_page_scenario_test.go` for 58.2, with its TEC-3 preflight (`browser.Require` and `service:recording-collector` probe; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.2.
 
 ### Dependencies
 - _none -- start stage_
@@ -202,6 +213,7 @@ storyId: "harness:DSH-M5"
 - [ ] 50.8 DH-D-HUMAN-10 (C182, closes H-15): extend `src/harness/internal/human/feedback` so feedback can attach a confirmed upload: preview and export from redacted records, then upload through C176 `Preview` and `Authorise` only.
 - [ ] Add the upload UI: preview list, digest and "send exactly this" confirm in `ui/sessionpanel`, rendered server-side; add `src/harness/test/e2e/harness-DSH-M5/consented_upload.feature`.
 - [ ] Record the manual check (with the sender off, attempt each upload; nothing leaves the machine) in `evidence/DH-S-50.md` as `manual`; strike H-15 there only after 50.9 is counted.
+- [ ] Author `DH-E-HUMAN-5` ("The feedback form shows its payload before anything is sent, and offers export") as a `//dsh:scenario DH-E-HUMAN-5` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/human_feedback_payload_scenario_test.go` for 58.2, with its TEC-3 preflight (`service:vendor-upload-endpoint` authenticated no-op probe; cleanup deletes the uploaded test feedback; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.2.
 
 ### Dependencies
 - phase-senders-uploads-importer-and-updater/stage-typed-telemetry-channels-and-shell-usage-counting
@@ -253,6 +265,10 @@ storyId: "harness:DSH-M5"
 - [ ] 50.8 DH-D-UISIDE-9 (C183, closes H-20): extend `ui/sessionpanel`, add `src/harness/internal/ui/openin`, and wire `ui/nav` and `ui/side`: session facts, "open in" (host only, absent away from the machine), hidden-entry choices, and "Create your plugin" opening a session with the creator preset.
 - [ ] Add the route for "open in" to `host/routes` with the owner-local access row; refuse it for a LAN or viewer principal.
 - [ ] Add `src/harness/test/e2e/harness-DSH-M5/open_in.feature` (browser-lane render) and record the "open in" manual observation in `evidence/DH-S-50.md`.
+- [ ] Author `DH-E-HOST-5` ("Choosing a directory of the host machine, at the machine and away from it") as a `//dsh:scenario DH-E-HOST-5` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/host_choose_directory_scenario_test.go` for 58.3, with its TEC-3 preflight (`browser.Require` and `service:second-machine-browser` health load; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.2.
+- [ ] Author `DH-E-HOST-10` ("Opening a workspace in an application works at the machine and is absent away from it") as a `//dsh:scenario DH-E-HOST-10` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/host_open_in_app_scenario_test.go` for 58.18, with its TEC-3 preflight (`service:host-desktop-apps` catalogue probe and `service:second-machine-browser`; cleanup closes the opened application; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.2.
+- [ ] Author `DH-E-UISIDE-4` ("Choosing a directory and "open in", from the host machine and from another machine") as a `//dsh:scenario DH-E-UISIDE-4` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/uiside_open_in_scenario_test.go` for 58.3, with its TEC-3 preflight (`browser.Require`, `service:host-desktop-apps` and `service:second-machine-browser`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.2.
+- [ ] Author `DH-E-UICHAT-6` ("Feedback from two tabs, and taking a file out of the page") as a `//dsh:scenario DH-E-UICHAT-6` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/uichat_feedback_tabs_scenario_test.go` for 58.3, with its TEC-3 preflight (`browser.Require` with two tabs; cleanup removes the downloaded file; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.2.
 
 ### Dependencies
 - _none -- start stage_
@@ -274,6 +290,7 @@ storyId: "harness:DSH-M5"
 - [ ] 50.7 DH-D-CLI-8 (C180): add `dsh update [--yes]` to `src/harness/internal/cli/tree.go`: names the address before connecting, verifies signature and digest, refuses an unowned or unverified binary, swaps one file, requires terminal confirmation unless `--yes`; runs with the off-switch set (explicit request, DH-ADR-27); the test public key is compiled only under `dsh_testupdatekey`; without a key it reports "no update source" (D-M5-6).
 - [ ] 50.7 DH-D-WEBAPP-10 (C181): extend `src/harness/internal/ui/product` with two rows (verified result, restart pending) and "check now" (manifest only) through the optional injection WEBAPP-5 left.
 - [ ] Record the manual check (run `dsh update` beside a running host; the host keeps its old program until restarted) in `evidence/DH-S-50.md` as `manual`.
+- [ ] Author `DH-E-ELECTRONUPDATER-1` ("The web host's optional check: silent when off, a notice when on, and no notice for a tampered or foreign-signed manifest") as a `//dsh:scenario DH-E-ELECTRONUPDATER-1` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/updater_check_scenario_test.go` for 58.2, with its TEC-3 preflight (`service:published-release` test-key feed: fetch `update.json` and verify its signature; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.2.
 
 ### Dependencies
 - _none -- start stage_
@@ -288,8 +305,9 @@ storyId: "harness:DSH-M5"
 
 ### Implementation Steps
 - [ ] C243: add `tools/harness-gate/publish/updatemanifest.go` that writes, per channel, `update.json` (architecture.md sec. 4.3) from the candidate's archives plus `SHA256SUMS`, and signs both with Ed25519 into detached `update.json.sig` and `SHA256SUMS.sig`.
-- [ ] C243: wire it into `publish.go` and `publishcmd.go` so the four files are attached to the GitHub Release; the step fails closed when the key is absent; the test key is accepted only with `dsh_testupdatekey` and refused for a public release (D-M5-6, R-10).
-- [ ] C243: add a `release.yml` job input for the update key environment, separate from `DSH_SIGN_PFX` (Authenticode); leave it unset in M5 so public releases carry no update metadata (D-M5-6).
+- [ ] C243: wire it into `publish.go` and `publishcmd.go` as an explicit, separately invoked `update-metadata` step that attaches the four files to the GitHub Release; once invoked, the step fails closed when the key is absent; the test key is accepted only with `dsh_testupdatekey` and refused for a public release (D-M5-6, R-10, tech-spec M5-C-5).
+- [ ] C243 public-M5 branch: `publishcmd.go` takes a release kind (`public` or `test-key`); for `public` it never calls the `update-metadata` step, attaches none of the four files, and writes `update metadata: none (D-M5-6)` into the release evidence; only `test-key` (private feed, `dsh_testupdatekey`) invokes the step (tech-spec M5-I-14).
+- [ ] C243: add a `release.yml` job input `update_metadata` (default `false`) and a separate update-key environment distinct from `DSH_SIGN_PFX` (Authenticode); every public M5 release runs with `update_metadata: false`, which takes the public branch above; setting it `true` invokes the step and therefore needs the key (D-M5-6).
 - [ ] Add `publish/updatemanifest_test.go` with a fixed candidate under `publish/testdata/candidate/` and the rendered manifest golden.
 
 ### Dependencies
@@ -297,7 +315,8 @@ storyId: "harness:DSH-M5"
 
 ### Test Scenarios
 - [ ] Scenario: Manifest rendered and verifiable -- Given the committed fixed candidate and the committed test key pair, When the publisher runs, Then `update.json` equals `testdata/update.json.golden` and both signatures verify under the test public key [proof: golden; deps: committed candidate, key pair and golden]
-- [ ] Scenario: No key fails the publish step -- Given a candidate and no update key configured, When the publish step runs for channel `stable`, Then it exits non-zero naming the missing key and writes none of the four files [proof: service:tempfs; deps: `t.TempDir()` output dir]
+- [ ] Scenario: Invoked metadata step without a key fails closed -- Given a candidate, release kind `test-key` (which invokes `update-metadata`) and no update key configured, When the publish step runs for channel `stable`, Then it exits non-zero naming the missing key and writes none of the four files [proof: service:tempfs; deps: `t.TempDir()` output dir]
+- [ ] Scenario: Public M5 release succeeds without update metadata -- Given a candidate, release kind `public` and no update key configured, When `publishcmd` runs into a temp release directory, Then it exits 0, the `update-metadata` step is never called (its spy recorded zero calls), none of `update.json`, `update.json.sig`, `SHA256SUMS.sig` is written, and the release evidence file contains `update metadata: none (D-M5-6)` [proof: service:tempfs; deps: `t.TempDir()` release and evidence dirs created by the test]
 - [ ] Scenario: Test key refused for a public release -- Given the test key and a release marked public, When the publisher runs, Then it refuses with `publish/test-key-public` [proof: in-process; deps: none]
 
 ## Stage 3.8: Upload Import and Update Guarded Rehearsal
@@ -347,7 +366,7 @@ storyId: "harness:DSH-M5"
 - [ ] 51.1 DH-D-LLM-7 (C184): add `src/harness/internal/llm/provider/bedrock` under `//go:build dsh_bedrock`: AWS standard credential chain plus SigV4 over the Messages driver; component `llm.bedrock`; a missing credential fails `llm/missing-credential` before any I/O.
 - [ ] 51.2 DH-D-LLM-8 (C185): add `src/harness/internal/llm/provider/vertex` under `//go:build dsh_vertex`: Google application-default credentials with the Gemini and Messages drivers; project and location are inputs; component `llm.vertex`.
 - [ ] 51.3 DH-D-LLM-9 (C186): add `src/harness/internal/llm/provider/azureentra` under `//go:build dsh_azure`: Entra tokens for Azure OpenAI deployments, refreshed once under the cross-process store lock; component `llm.azure-entra`.
-- [ ] Record steps 51.4, 51.5 and 51.6 as withdrawn by DH-ADR-41 in `evidence/DH-S-51.md` (no sign-in flow, callback route or account credential kind is registered; INV-M5-11); author `DH-E-LLM-7`, `-8`, `-9` as scenario tests for 58.1 and add the M5-TC-14 catalogue golden.
+- [ ] Record steps 51.4, 51.5 and 51.6 as withdrawn by DH-ADR-41 in `evidence/DH-S-51.md` (no sign-in flow, callback route or account credential kind is registered; INV-M5-11); author `DH-E-LLM-7`, `DH-E-LLM-8`, `DH-E-LLM-9` as scenario tests for 58.1 and add the M5-TC-14 catalogue golden.
 - [ ] Record the manual check (one turn per component with real credentials) as not performed: `open (credential policy)` under D-M5-3, carried in `evidence/DH-S-51.md` and the enabling table.
 
 ### Dependencies
@@ -358,6 +377,7 @@ storyId: "harness:DSH-M5"
 - [ ] Scenario: Missing credential fails before I/O -- Given an empty credential chain and a request trap, When a Vertex turn starts, Then it fails `llm/missing-credential` and the trap recorded zero requests [proof: in-process; deps: none -- fake token source]
 - [ ] Scenario: Entra refresh happens once across processes -- Given two processes sharing a temp home and `cloudcred` issuing an expiring Entra token, When both refresh at once, Then `cloudcred` saw exactly one token request and both use the same token [proof: service:dsh-process; deps: `launcher` starts two tagged processes on one temp home; `cloudcred`]
 - [ ] Scenario: No sign-in component in the catalogue -- Given the composed component catalogue of every build tag, When rendered, Then it equals `testdata/catalogue.golden` and contains no sign-in flow, callback route or account credential kind [proof: golden; deps: committed catalogue golden]
+- [ ] Scenario: Each tagged list holds only its own cloud SDK -- Given HEAD with the three provider packages, When the M5-TC-57 driver runs `go list -deps ./cmd/dsh` with `dsh_bedrock`, `dsh_vertex` and `dsh_azure` in turn, Then the `dsh_bedrock` list contains the AWS SDK paths and no Google Cloud or Azure path, each other tag likewise contains only its own vendor, every vendor path is imported only from its `llm/provider/*` package (rule 4), and the untagged list still contains none [proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain on `win.ps1` and `wsl.sh`]
 
 # Phase 5: External Children Client Tools Connectors and Authored Plugins
 
@@ -387,7 +407,7 @@ storyId: "harness:DSH-M5"
 - [ ] Add a Codex stand-in to `internal/testkit` (C241) speaking the Codex JSON event stream (usage, approval request, final message); reuse `testkit/claudestandin`.
 - [ ] 52.2 DH-D-SUBAGENT-8 (C188): add `src/harness/internal/delegate/subagent/claudecode` driving the user's installed Claude Code as an owned child; usage copied into `subagent/settled`.
 - [ ] 52.2 (C188): add `delegate/subagent/codex`: Codex approvals mapped to `Ask`; usage copied into `subagent/settled`. Remove the `UP-DEBT-limit.packages.subagent.subagent-claude-code.` and `UP-DEBT-limit.packages.subagent.subagent-codex.` entries from `limitPlanned` in these commits.
-- [ ] Author `DH-E-SUBAGENT-4`, `-5`, `DH-E-ACPSDK-2`, `DH-E-CLAUDEAGENTSDK-1`, `DH-E-CODEX-1` as scenario tests for 58.7; record the manual check (delegate one task to each installed runtime) in `evidence/DH-S-52.md`.
+- [ ] Author `DH-E-SUBAGENT-4`, `DH-E-SUBAGENT-5`, `DH-E-ACPSDK-2`, `DH-E-CLAUDEAGENTSDK-1`, `DH-E-CODEX-1` as scenario tests for 58.7; record the manual check (delegate one task to each installed runtime) in `evidence/DH-S-52.md`.
 
 ### Dependencies
 - phase-external-children-client-tools-connectors-and-authored-plugins/stage-external-process-children
@@ -549,6 +569,8 @@ storyId: "harness:DSH-M5"
 - [ ] 53.4 DH-D-XCUA-2 (C204): add `src/harness/internal/x/browsercdp` and `x/browsercdp/launch`: installed stable Chrome over `--remote-debugging-pipe` (never a port), owner-only profile dir, the guard on every top-level request through `fetch`, downloads denied, `Find/Start/Stop/Sweep`; started owned through `world/subprocess`, reported unconfined (DH-ADR-XCUA-2).
 - [ ] Add `boot/profile/bundles/x.browser-cdp.yml` (default-off) and its M5-TC-56 golden row.
 - [ ] Record the manual checks (drive a signed-in site once; kill the host and see no browser process survive) in `evidence/DH-S-53.md`.
+- [ ] Author `DH-E-MEDIA-4` ("A real browser: one catalogue across providers, isolation, and approval on a signed-in origin") as a `//dsh:scenario DH-E-MEDIA-4` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/media_real_browser_scenario_test.go` for 58.9, with its TEC-3 preflight (`browser.Require` on installed Chrome; cleanup asserts no Chrome process survives; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.4.
+- [ ] Author `DH-E-XCUA-2` ("`cdp` on real Chrome: a pipe, a private profile, the guard, and no survivor") as a `//dsh:scenario DH-E-XCUA-2` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xcua_cdp_chrome_scenario_test.go` for 58.9, with its TEC-3 preflight (`browser.Require` on installed Chrome; cleanup deletes the private profile and asserts no survivor; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.4.
 
 ### Dependencies
 - phase-browser-use-computer-use-and-voice/stage-browser-and-computer-use-seams
@@ -563,6 +585,7 @@ storyId: "harness:DSH-M5"
 ### Implementation Steps
 - [ ] 53.5 DH-D-XCUA-3 (C205): add `src/harness/internal/x/browsermcp`: Playwright MCP or Chrome DevTools MCP in the same provider slot, one server per session behind a guard proxy.
 - [ ] Extend `testkit/stubmcp` with a browser-tool recipe (C241) and add `x.browser-mcp.yml` (default-off).
+- [ ] Author `DH-E-XCUA-3` ("A real Node browser server behind the same tools") as a `//dsh:scenario DH-E-XCUA-3` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xcua_node_browser_server_scenario_test.go` for 58.9, with its TEC-3 preflight (`node --version` and the browser server health call on `service:oar-node`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.4.
 
 ### Dependencies
 - phase-browser-use-computer-use-and-voice/stage-browser-and-computer-use-seams
@@ -576,6 +599,8 @@ storyId: "harness:DSH-M5"
 ### Implementation Steps
 - [ ] 53.3 DH-D-XCUA-1 (C203): add `src/harness/internal/x/computermcp`: one provider over the operator's computer-use MCP; checks the recipe tools at start; says exactly which tool or permission is missing.
 - [ ] Extend `testkit/stubmcp` with a computer-use recipe (C241) and add `x.computermcp.yml` (default-off).
+- [ ] Author `DH-E-MEDIA-5` ("A real external computer-use MCP server on a logged-in desktop") as a `//dsh:scenario DH-E-MEDIA-5` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/media_computer_use_mcp_scenario_test.go` for 58.10, with its TEC-3 preflight (`service:computer-use-desktop` lists the recipe tools; macOS-only driver -> `not run (macos-return-stage)`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.4.
+- [ ] Author `DH-E-XCUA-1` ("The recipe against a real Cua Driver on a logged-in desktop") as a `//dsh:scenario DH-E-XCUA-1` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xcua_cua_driver_scenario_test.go` for 58.10, with its TEC-3 preflight (`service:computer-use-desktop` Cua Driver handshake; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.4.
 
 ### Dependencies
 - phase-browser-use-computer-use-and-voice/stage-browser-and-computer-use-seams
@@ -591,6 +616,7 @@ storyId: "harness:DSH-M5"
 - [ ] 53.6 DH-D-XCUA-4 (C206): add `src/harness/internal/x/speech` with `speech/core` (`Register`, `Catalog`, `Transcribe`, `Select`), `speech/command` (operator recogniser through `world/subprocess`) and `speech/remote` (permit `speech-audio`); no persistence of audio or text; no recogniser is fetched.
 - [ ] 53.7 DH-D-XCUA-5 (C207): add `src/harness/internal/x/voiceinput`: the `dsh-voice` island inserts at the caret only if the draft revision matches; it never sends.
 - [ ] Add `x.speech.yml` (default-off) and the browser-lane test with Chrome's fake media device flag.
+- [ ] Author `DH-E-XCUA-4` ("Dictation with a real browser and a real recognition program, with nothing leaving the machine") as a `//dsh:scenario DH-E-XCUA-4` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xcua_dictation_scenario_test.go` for 58.11, with its TEC-3 preflight (`service:speech-recogniser` transcribes a bundled 1 s clip; cleanup asserts no audio file remains in the home; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.4.
 
 ### Dependencies
 - _none -- start stage_
@@ -692,16 +718,19 @@ storyId: "harness:DSH-M5"
 
 ### Implementation Steps
 - [ ] Add `internal/testkit/stubhook` (C241): a hook command that records stdin and exits 0, 2, other, or hangs.
-- [ ] 55.1 DH-D-XHOOKS-1 (C214): add `src/harness/internal/x/hooks`: one process per hook and event through `world/subprocess`, JSON on stdin; exit 0 parse, exit 2 block, other log and proceed; bounded time and output; confined unless the source says `confine: none` (DH-ADR-31).
+- [ ] 55.1 DH-D-XHOOKS-1 (C214): add `src/harness/internal/x/hooks`: one process per hook and event through `world/subprocess`, JSON on stdin; exit 0 parse, exit 2 block; any other exit, a timeout or an output overflow applies the hook's `onFailure`, which defaults to `deny` at the gating points `UserPromptSubmit` and `PreToolUse` and to log-and-proceed at the non-gating points; only an explicit `onFailure: proceed` lets a gating call continue (architecture.md F13); bounded time and output, the timed-out process and its children are killed through `world/subprocess`; confined unless the source says `confine: none` (DH-ADR-31).
 - [ ] 55.2 DH-D-XHOOKS-2 (C214): add `x/hooks/dialect` reading existing Claude Code and Codex hook files and firing them at the nine hook points.
 - [ ] Add `x.hooks.yml` (default-off); record the manual check (`confine: none` for one source only) with its audit events in `evidence/DH-S-55.md`.
+- [ ] Author `DH-E-XHOOKS-1` ("real hook scripts with a real model under the headless profile and `x.hooks`") as a `//dsh:scenario DH-E-XHOOKS-1` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xhooks_hook_scripts_scenario_test.go` for 58.12, with its TEC-3 preflight (`service:model-route-claude-code` one tiny completion; asserts: `PreToolUse` exit 2 denies the marked call, `UserPromptSubmit` context appears in the first model request, `Stop` blocks exactly `maxStopContinuations` times, a sleeping hook times out and the call is denied with neither the hook nor its child running, an untrusted project hook file runs nothing; macOS row `not run (macos-return-stage)`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.5.
 
 ### Dependencies
 - _none -- start stage_
 
 ### Test Scenarios
-- [ ] Scenario: Exit codes mapped -- Given `stubhook` scripted to exit 0 with JSON, 2, and 7 at `PreToolUse`, When a tool call fires each, Then the first proceeds with the parsed reply, the second blocks the call, and the third logs and proceeds [proof: service:stub-children; deps: `stubhook` test binary]
-- [ ] Scenario: Hung hook bounded -- Given `stubhook` in hang mode with a 2 s limit, When it fires, Then the call proceeds after the limit with `hooks/timeout` and the process is gone (`procwait`) [proof: service:stub-children; deps: `stubhook`]
+- [ ] Scenario: Exit codes mapped -- Given `stubhook` scripted to exit 0 with JSON, 2, and 7 at `PreToolUse` with no `onFailure` set, and to exit 7 at `PostToolUse`, When a tool call fires each, Then the exit-0 call proceeds with the parsed reply, the exit-2 call is blocked, the exit-7 `PreToolUse` call is denied by the default `onFailure: deny`, and the exit-7 `PostToolUse` hook is logged and the turn proceeds [proof: service:stub-children; deps: `stubhook` test binary]
+- [ ] Scenario: Hung hook at PreToolUse denies by default -- Given `stubhook` in hang mode (it also starts a sleeping child) at `PreToolUse` with a 2 s limit and no `onFailure`, When a tool call fires it, Then the tool call is denied with `hooks/timeout`, the tool never starts, and neither the hook process nor its child is running afterwards (`procwait`) [proof: service:stub-children; deps: `stubhook`]
+- [ ] Scenario: Hung UserPromptSubmit hook denies the prompt -- Given `stubhook` in hang mode at `UserPromptSubmit` with a 2 s limit, When the user submits a prompt, Then the prompt is refused with `hooks/timeout` and no model request is sent [proof: service:stub-children; deps: `stubhook`; scripted model fake records requests]
+- [ ] Scenario: Explicit onFailure proceed overrides the default -- Given the same hung `PreToolUse` hook declared with `onFailure: proceed`, When the tool call fires it, Then after the 2 s limit the call proceeds, `hooks/timeout` is logged and the hook process and child are gone [proof: service:stub-children; deps: `stubhook`]
 - [ ] Scenario: Confined by default on Linux -- Given the `wsl` lane with `bwrap` and a hook that writes outside the workspace, When it fires without `confine: none`, Then the write fails and is audited [proof: service:stub-children; deps: `stubhook`, `bwrap` on the `wsl` lane; Windows/macOS lanes record `not run (macos-return-stage)` or the documented unconfined report]
 - [ ] Scenario: Claude Code hook file fires at nine points -- Given a fixture `.claude/settings.json` declaring one hook per point, When a scripted session runs, Then the recorded stdin events equal `testdata/nine_points.golden` [proof: golden; deps: committed golden; `stubhook`]
 
@@ -725,6 +754,7 @@ storyId: "harness:DSH-M5"
 - [ ] 55.4 DH-D-XHOOKS-4 (C216): add `src/harness/internal/x/webhook` (`Dispatch`, `Records`): a verified delivery matched to a rule starts one ordinary session; `webhook.deliveries` dedup for 72 h; 4 active, 60 per hour.
 - [ ] 55.5 DH-D-XHOOKS-5 (C217): add `x/webhook/github`: a dedicated listener that serves nothing else; HMAC verified before parsing; bad signature 401; 1 MiB body cap.
 - [ ] Add `x.webhook.yml` (default-off); record the manual wrong-signature check.
+- [ ] Author `DH-E-XHOOKS-3` ("A real GitHub delivery starts one unattended session") as a `//dsh:scenario DH-E-XHOOKS-3` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xhooks_github_delivery_scenario_test.go` for 58.13, with its TEC-3 preflight (`service:github-delivery-repo` webhook ping answered 2xx; cleanup removes the test webhook; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.5.
 
 ### Dependencies
 - phase-hooks-review-webhooks-loops-oar-and-agent-terminals/stage-hook-runner-and-hook-file-dialects
@@ -741,9 +771,10 @@ storyId: "harness:DSH-M5"
 - [ ] 55.6 DH-D-XHOOKS-6 (C218): add `src/harness/internal/x/ralph`: the `ralph` tool on the subagent seam; 64 rounds, 4 h, one retry; outcomes complete, blocked, budget-limited.
 - [ ] 55.7 DH-D-XHOOKS-7 (C219): add `src/harness/internal/x/oar`: a subagent `Runner` driving an operator-installed OAR as an owned child; non-continuable; 1 h cap; reported as running outside the sandbox (DH-ADR-23).
 - [ ] Author `DH-E-OAR-1` and `DH-E-XHOOKS-4` for 58.8.
+- [ ] Author `DH-E-XHOOKS-2` ("auto review attended and unattended, and a multi-round ralph run") as a `//dsh:scenario DH-E-XHOOKS-2` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xhooks_autoreview_ralph_scenario_test.go` for 58.12: (a) attended in the browser with permission choice `auto`, each tool call has one `autoreview/requested` before and one `autoreview/decided` after it; (b) unattended under the `headless` profile with approval `never`, a call the review rejects ends `autoreview/denied` and a loopback recording server that the denied call targets receives zero requests; (c) `ralph` with `maxRounds: 3` on a two-round task completes in two rounds, each round a fresh child whose first request carries no parent conversation, and a scheduled (non-human) call of `ralph` is denied by the guard. Preflights: `service:model-route-claude-code` (one tiny completion) and `browser.Require` (`service:chromium`); cleanup stops the recording server and asserts no child survives; executed only in Stage 11.5.
 
 ### Dependencies
-- _none -- start stage_
+- phase-hooks-review-webhooks-loops-oar-and-agent-terminals/stage-automatic-tool-call-review
 
 ### Test Scenarios
 - [ ] Scenario: Loop stops at the round budget -- Given a scripted child that never reports complete and a budget of 3 rounds, When `ralph` runs, Then exactly 3 fresh children ran and the outcome is `budget-limited` [proof: in-process; deps: none -- scripted subagent runner]
@@ -754,13 +785,14 @@ storyId: "harness:DSH-M5"
 ### Implementation Steps
 - [ ] 55.8 DH-D-XHOOKS-8 (C220): add `src/harness/internal/x/termtools`: `terminal_open/send/read/signal/close/list` over the existing terminal service; a person's takeover transfers control; optional `user_terminal_list/read` off by default.
 - [ ] Add `x.termtools.yml` (default-off) and the takeover scenario.
+- [ ] Author `DH-E-XHOOKS-5` ("a person takes control of an agent terminal in the `web` profile with `x.terminal.tools`") as a `//dsh:scenario DH-E-XHOOKS-5` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xhooks_terminal_person_control_scenario_test.go` for 58.14, with its TEC-3 preflight (replay model provider (no model route) and `browser.Require`; asserts: the person's typed input sets person control, the model's next send fails `terminal/person-control`, read returns the screen, close reports `released`; Linux and Windows; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.5.
 
 ### Dependencies
 - _none -- start stage_
 
 ### Test Scenarios
 - [ ] Scenario: Model terminal round-trip -- Given a real pseudo-terminal, When the model opens a terminal, sends `echo hi`, and reads, Then the read contains `hi` and `close` leaves no shell process [proof: service:pty; deps: lane PTY (ConPTY on Windows, `/dev/ptmx` on `wsl`)]
-- [ ] Scenario: Takeover transfers control -- Given a model-owned terminal, When a person takes over, Then a following `terminal_send` from the model fails `terminal/taken-over` [proof: service:pty; deps: lane PTY]
+- [ ] Scenario: Takeover transfers control -- Given a model-owned terminal, When a person types into it, Then the terminal is under person control, a following `terminal_send` from the model fails `terminal/person-control`, `terminal_read` still returns the screen, and `terminal_close` reports `released` [proof: service:pty; deps: lane PTY]
 - [ ] Scenario: User terminals hidden by default -- Given the default bundle, When the tool catalogue is listed, Then `user_terminal_list` and `user_terminal_read` are absent [proof: in-process; deps: none]
 
 # Phase 9: Inspector Timeline Recall and Chat Import
@@ -777,6 +809,7 @@ storyId: "harness:DSH-M5"
 - [ ] 56.1 DH-D-XINSPECT-1 (C221): add `src/harness/internal/x/inspect`: owner-only component tree (`Snapshot(root, maxNodes)` over the fiber accessors of Stage 2.1) and the outbound HTTP ring (`Recorder.Recent/Get/Clear`); credentials masked before storage.
 - [ ] 56.2 DH-D-XINSPECT-2 (C222): add `x/inspect/profile`: CPU, heap, allocs, goroutine, block, mutex and trace on a local host only; 60 s maximum; its own switch.
 - [ ] Add `x.inspect.yml` (default-off); record the manual check (every credential masked in the HTTP capture).
+- [ ] Author `DH-E-XINSPECT-1` ("In a real browser: tree, masked HTTP capture, a profile, the log and the statistics of a real session") as a `//dsh:scenario DH-E-XINSPECT-1` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xinspect_browser_scenario_test.go` for 58.15, with its TEC-3 preflight (`browser.Require` and `service:tls-proxy` capture probe; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
 
 ### Dependencies
 - _none -- start stage_
@@ -806,18 +839,22 @@ storyId: "harness:DSH-M5"
 ### Implementation Steps
 - [ ] 56.6 DH-D-XINSPECT-4 (C225): add `src/harness/internal/x/timeline`: the weighted task tree (`timeline/tree` records) and `Service.View/Edit/Export/Import`.
 - [ ] 56.7 DH-D-XINSPECT-5 (C225): add timed reports with their own visible switch (off); each report prompt is logged before the model call.
+- [ ] Author `DH-E-XINSPECT-2` ("A real model plans with the task tree, survives a host kill, and a timed report is logged before it is sent") as a `//dsh:scenario DH-E-XINSPECT-2` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xinspect_task_tree_kill_scenario_test.go` for 58.15, with its TEC-3 preflight (`service:model-route-claude-code` one tiny completion; kill and restart through `testkit/launcher`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
 
 ### Dependencies
 - _none -- start stage_
 
 ### Test Scenarios
-- [ ] Scenario: Export then import is lossless -- Given a tree with weights and three levels, When it is exported and imported into a new session, Then `View` returns the same tree [proof: in-process; deps: none]
-- [ ] Scenario: Reports off by default and logged first -- Given the default bundle, When an interval elapses, Then no report runs; with the switch on, the log shows `timeline/report-requested` before the model call [proof: in-process; deps: none -- fake clock and scripted model]
+- [ ] Scenario: Export then import is lossless across sessions -- Given a temp home (`testkit/temphome`) with session S1 holding a three-level weighted tree, When the tree is exported, imported into a new session S2 and the home is reopened, Then the `timeline/tree` records of S2 read back from the store give a `View` equal to S1's tree and S1's records are unchanged [proof: service:sqlite-embedded; deps: modernc SQLite on a test-created temp home]
+- [ ] Scenario: Report prompt committed before the model call -- Given a temp home with reports switched on and a scripted model fake whose handler reads the store when called, When one report interval elapses on the fake clock, Then the `timeline/report-requested` event is already committed in the store when the model handler runs, and the report outcome is persisted after it [proof: service:sqlite-embedded; deps: temp home store; `testkit/clock` fake clock; scripted model fake]
+- [ ] Scenario: Task tree survives a host kill -- Given `testkit/dshbin` started by `testkit/launcher` on a test-owned temp home with a two-level tree, When the host is killed and restarted on the same home, Then `timeline/tree` returns the same tree and no report fires twice for one interval [proof: service:dsh-process; deps: `dshbin` + `launcher` on one test-created home]
+- [ ] Scenario: Reports off by default -- Given the default bundle and the pure scheduler with a fake clock, When three intervals elapse, Then the scheduler emits no report request [proof: in-process; deps: none -- pure scheduler and fake clock, no store]
 
 ## Stage 9.4: Workspace Session Recall
 
 ### Implementation Steps
 - [ ] 56.8 DH-D-XINSPECT-6 (C226): add `src/harness/internal/x/recall`: five read-only tools over sessions of the same workspace; 100 results, 30 s.
+- [ ] Author `DH-E-XINSPECT-3` ("A real model finds earlier work in its own workspace and nothing outside it") as a `//dsh:scenario DH-E-XINSPECT-3` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xinspect_workspace_recall_scenario_test.go` for 58.15, with its TEC-3 preflight (`service:model-route-claude-code` one tiny completion; two scratch workspaces in one temp home; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
 
 ### Dependencies
 - _none -- start stage_
@@ -864,14 +901,16 @@ storyId: "harness:DSH-M5"
 ### Implementation Steps
 - [ ] 57.1 DH-D-XSHARE-1 (C228): add `src/harness/internal/x/sessionshare`: `Shares.Create/List/Stop/StopAll`, one-use invite (32 random bytes, 15 min), the `share-viewer` principal bound to one session; no relay (DH-ADR-37).
 - [ ] 57.2 DH-D-XSHARE-2 (C228): a share is always visible to the owner, ends on time (1 h default, 24 h max, 8 concurrent) and can be stopped; audit in KV `session-share`; live state in memory only.
-- [ ] 57.3 DH-D-XSHARE-3 (C228): the viewer page shows the transcript and nothing else; four viewer routes.
+- [ ] 57.3 DH-D-XSHARE-3 (C228): the viewer page shows the transcript and nothing else; the viewer operation set is exactly {`session.open`, `session.history`, `session.follow`, `session.attachment` (only attachments the shared transcript references), `share.status`} (architecture.md sec. 3.4 rule 6, the same named set as C242 rule 6 of Stage 1.3).
 - [ ] Add the viewer access-check table test over every registered route (M5-TC-42) and record the manual check (each state-changing route refused) in `evidence/DH-S-57.md`.
+- [ ] Author `DH-E-XSHARE-1` ("A second person watches a live session and can do nothing else") as a `//dsh:scenario DH-E-XSHARE-1` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xshare_viewer_scenario_test.go` for 58.16, with its TEC-3 preflight (`service:second-machine-browser` loads the host health route; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
+- [ ] Author `DH-E-XSHARE-2` ("A share ends by itself: expiry, restart, and disabling the feature") as a `//dsh:scenario DH-E-XSHARE-2` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xshare_share_ends_scenario_test.go` for 58.16, with its TEC-3 preflight (`service:second-machine-browser`; restart through `testkit/launcher`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
 
 ### Dependencies
 - _none -- start stage_
 
 ### Test Scenarios
-- [ ] Scenario: Viewer access table -- Given the composed router and a `share-viewer` principal, When every registered route is requested, Then exactly the four viewer routes return 200 and every other route returns 403; the table equals `testdata/viewer_access.golden` [proof: golden; deps: committed golden; `httptest` router]
+- [ ] Scenario: Viewer access table -- Given the composed router and a `share-viewer` principal, When every registered route is requested, Then exactly the routes of the named operations `session.open`, `session.history`, `session.follow`, `session.attachment` and `share.status` are allowed (an attachment not referenced by the shared transcript is refused) and every other route returns 403; the table equals `testdata/viewer_access.golden`, which lists that named set [proof: golden; deps: committed golden; `httptest` router]
 - [ ] Scenario: Invite used once and expires -- Given an invite, When it is redeemed twice, Then the second fails; an unredeemed invite fails after 15 min on the fake clock [proof: in-process; deps: none]
 - [ ] Scenario: Share ends on time -- Given a share of 1 h, When 1 h passes on the fake clock, Then the viewer's stream closes and the audit row records `expired` [proof: service:sqlite-embedded; deps: temp home KV]
 - [ ] Scenario: Second browser watches read-only -- Given the browser lane with two Chrome profiles, When the owner shares and the second profile redeems, Then it sees new transcript events and has no composer [proof: service:chromium; deps: hosted-image Chrome, `browser.Require`]
@@ -882,12 +921,14 @@ storyId: "harness:DSH-M5"
 - [ ] 57.4 DH-D-XMISC-1 (C229, U-K2-13): add `src/harness/internal/x/translate` and `x/translate/model`: `Service.Providers/Lookup/Translate`, provider `Prepare/Send`, `translation/request` logged before `translation/outcome`, the `translations` fold.
 - [ ] 57.5 DH-D-XMISC-2 (C230): add `x/translate/web`: one selected paragraph to one chosen endpoint under permit `translation`; never mounted by a shipped layer (DH-ADR-36).
 - [ ] 57.6 DH-D-XMISC-3 (C231): add `x/translate/view`: original and translation switch, per-viewer `reasoning.view`, rendered as untrusted text.
+- [ ] Author `DH-E-XMISC-1` ("A real model translates reasoning, and the log shows the request before the outcome") as a `//dsh:scenario DH-E-XMISC-1` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xmisc_translate_reasoning_scenario_test.go` for 58.17, with its TEC-3 preflight (`service:model-route-claude-code` one tiny completion; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
+- [ ] Author `DH-E-XMISC-2` ("Web translation sends nothing until chosen, sends one paragraph when chosen, and stops at the off-switch") as a `//dsh:scenario DH-E-XMISC-2` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xmisc_web_translation_scenario_test.go` for 58.17, with its TEC-3 preflight (`service:web-translation-endpoints` one probe each and `service:tls-proxy`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
 
 ### Dependencies
 - _none -- start stage_
 
 ### Test Scenarios
-- [ ] Scenario: Request logged before outcome -- Given the model provider with a scripted model, When a paragraph is translated, Then the log has `translation/request` before `translation/outcome` and the fold holds the result [proof: in-process; deps: none]
+- [ ] Scenario: Request committed before dispatch, outcome persisted -- Given a test-created temp home and the model provider with a scripted model whose handler reads the store when called, When a paragraph is translated and the home is reopened, Then `translation/request` was already committed when the provider dispatched, `translation/outcome` follows it in the log, and the `translations` fold rebuilt from the store holds the result [proof: service:sqlite-embedded; deps: modernc SQLite on `testkit/temphome`; scripted model fake]
 - [ ] Scenario: Web provider not in a shipped layer -- Given every shipped bundle, When the composition census runs, Then `x/translate/web` is mounted by none [proof: in-process; deps: none]
 - [ ] Scenario: Web provider sends one paragraph -- Given a fake translation endpoint and the permit on, When the user translates one paragraph, Then the endpoint received exactly one request whose body is that paragraph; with the permit off it received none [proof: service:loopback-http; deps: fake translation endpoint]
 - [ ] Scenario: Translation rendered as text -- Given a translation containing `<script>`, When the reasoning view renders it, Then the output escapes it [proof: golden; deps: committed render golden]
@@ -898,6 +939,8 @@ storyId: "harness:DSH-M5"
 - [ ] 57.7 DH-D-XMISC-4 (C232): add `src/harness/internal/session/title/allprompts`: `title.Provider` `all-prompts`; `session/title` appended only when the normalised title changes.
 - [ ] 57.8 DH-D-XMISC-5 (C233): add `src/harness/internal/x/featureguide`: skill provider `optional-features` from `plugins.Manager.List`; no enable tool.
 - [ ] 57.9 DH-D-XMISC-6 (C234): add two default-off bundles to `src/harness/internal/boot/profile/bundles` (translation, feature guide) without the web provider; add their M5-TC-56 rows.
+- [ ] Author `DH-E-XMISC-3` ("A real model keeps a fitting title and replaces one the conversation has outgrown") as a `//dsh:scenario DH-E-XMISC-3` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xmisc_titles_scenario_test.go` for 58.17, with its TEC-3 preflight (`service:model-route-claude-code` one tiny completion; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
+- [ ] Author `DH-E-XMISC-4` ("The model points to an optional feature, and only the owner can switch it on") as a `//dsh:scenario DH-E-XMISC-4` test under `//go:build scenario` in `src/harness/internal/testkit/scenarios/xmisc_feature_guide_scenario_test.go` for 58.17, with its TEC-3 preflight (`service:model-route-claude-code` one tiny completion and `browser.Require`; a failing preflight records `fail (preflight: ...)` or, under D-M5-5, `dropped`) and its cleanup; it is executed only in Stage 11.6.
 
 ### Dependencies
 - phase-live-sharing-translation-and-remaining-ui/stage-translation-seam-web-provider-and-reasoning-view
@@ -936,16 +979,18 @@ storyId: "harness:DSH-M5"
 - phase-inspector-timeline-recall-and-chat-import
 - phase-live-sharing-translation-and-remaining-ui
 
-> Every stage of this phase starts only after `harness-gate entry --story harness:DSH-M5 --stage DH-S-58` exits 0, i.e. DH-S-48 has a closed `ClosureRecord` (D-M5-1). Until then the stages below stay unticked; the rehearsals of Phases 3, 5, 7 and 9 are the only guarded runs allowed.
+> **Two-level entry (D-M5-1, impl.md DH-S-58 entry).** Stage 11.1 is admitted when DH-S-48 has a closed `ClosureRecord` **and** each build stage DH-S-49..DH-S-57 passes its own entry: `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-<n>` exits 0 for every n in 49..57. Stage 11.1 is the stage that produces the counted guarded batches, so it cannot wait on the full DH-S-58 entry. Stages 11.2..11.7 additionally require `... entry --story harness:DSH-M5 --stage DH-S-58` to exit 0: S49..S57 built, every counted batch of Stage 11.1 complete (tech-spec M5-I-12), and DH-S-48 closed. Until then those stages stay unticked; before DH-S-48 closes, the rehearsals of Phases 3, 5, 7 and 9 are the only guarded runs allowed.
 
 ## Stage 11.1: Counted Guarded Batch Reruns
 
 ### Implementation Steps
+- [ ] Admit the stage: record in `evidence/DH-S-58.md` the output of `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-<n>` for n = 49..57 (each exits 0 once DH-S-48 is closed and that stage's own entry holds); do not run the DH-S-58 entry here.
+- [ ] Before each batch, run `GOWORK=off go -C tools/harness-gate run . require --stage DH-S-<n>` for n = 50, 52, 54, 56 and confirm the authoring check of Stage 1.2 reports every indexed id of that batch with a `//dsh:scenario` test.
 - [ ] Re-run batch 50.9 as `run kind: counted` from `tools/harness-gate/guarded` with `inputs/guarded-dh-s-50.env`; record per scenario the outcome, external versions, account class and cleanup proof in `evidence/DH-S-50.md`; `DH-E-STORE-4` stays `open (credential policy)` (D-M5-3).
 - [ ] Re-run batch 52.14 as counted with `inputs/guarded-dh-s-52.env`; strike H-16, H-17, H-18 in `evidence/DH-S-52.md` when all four rows are `passed`.
 - [ ] Re-run batch 54.7 as counted with `inputs/guarded-dh-s-54.env`; record the before and after worktree and branch lists and the closed requests.
 - [ ] Re-run batch 56.10 as counted with `inputs/guarded-dh-s-56.env`; record the session lists.
-- [ ] Write the `ClosureRecord` of each build stage DH-S-49..DH-S-57 through the C238 checker once its steps are built and its batch (if any) is counted; strike H-15 and H-20 in `evidence/DH-S-50.md`.
+- [ ] Write the `ClosureRecord` of each build stage DH-S-49..DH-S-57 once its steps are built and its batch (if any) is counted, checked by `GOWORK=off go -C tools/harness-gate run . ready --story harness:DSH-M5 --stage DH-S-<n> --built` and then `... close --story harness:DSH-M5 --stage DH-S-<n> --built`; strike H-15 and H-20 in `evidence/DH-S-50.md`.
 
 ### Dependencies
 - phase-senders-uploads-importer-and-updater/stage-upload-import-and-update-guarded-rehearsal
@@ -954,14 +999,15 @@ storyId: "harness:DSH-M5"
 - phase-inspector-timeline-recall-and-chat-import/stage-chat-import-guarded-rehearsal
 
 ### Test Scenarios
-- [ ] Scenario: Counted batches complete -- Given the committed `evidence/DH-S-50.md`, `-52`, `-54`, `-56` records, When `harness-gate closure --story harness:DSH-M5` evaluates the guarded rule, Then each batch reads `counted` with 5, 4, 5 and 1 rows, every row `passed` or an allowed excluded outcome with its reason [proof: service:repo-files; deps: lane checkout of the committed records, read-only]
+- [ ] Scenario: Counted batches complete -- Given the committed `evidence/DH-S-50.md`, `-52`, `-54`, `-56` records, When `GOWORK=off go -C tools/harness-gate run . records --story harness:DSH-M5` and then `... entry --story harness:DSH-M5 --stage DH-S-58` evaluate the guarded rule, Then `records` exits 0, the DH-S-58 entry exits 0, and each batch reads `counted` with 5, 4, 5 and 1 rows, every row `passed` or an allowed excluded outcome with its reason [proof: service:repo-files; deps: lane checkout of the committed records, read-only]
 - [ ] Scenario: Held-open register empty -- Given the committed DH-S-50 and DH-S-52 records, When the obligations check runs, Then H-15..H-20 are each struck or withdrawn and the register is empty [proof: service:repo-files; deps: lane checkout]
 - [ ] Scenario: Cleanup proven per batch -- Given each counted record, When the evidence lint runs, Then every batch has before and after listings that match the cleanup rule and no record contains a secret shape [proof: golden; deps: committed records checked against the evidence template]
 
 ## Stage 11.2: Cloud Sender and Workspace Handoff Acceptance
 
 ### Implementation Steps
-- [ ] 58.1: record `DH-E-LLM-7`, `DH-E-LLM-8`, `DH-E-LLM-9` as `open (credential policy)` (D-M5-3, M5-TC-47); carry each as an open ledger row and keep `llm.bedrock`, `llm.vertex`, `llm.azure-entra` disabled in the enabling table.
+- [ ] Admit the stage: `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-58` exits 0 (S49..S57 built, every counted batch of Stage 11.1 complete, DH-S-48 closed); record its output in `evidence/DH-S-58.md` before the first run of this stage.
+- [ ] 58.1: record `DH-E-LLM-7`, `DH-E-LLM-8`, `DH-E-LLM-9` as `open (credential policy)` (D-M5-3, M5-TC-47) in the `## Scenarios` section of `evidence/DH-S-58.md` only; the ledger rows of `docs/harness/trace/ledger.jsonl` stay immutable and unwritten (tech-spec M5-C-13, M5-I-13); keep `llm.bedrock`, `llm.vertex`, `llm.azure-entra` disabled in the enabling table with that reason.
 - [ ] 58.2: run `DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-ELECTRONUPDATER-1` against `service:recording-collector`, `service:tls-proxy`, `service:vendor-upload-endpoint` and `service:published-release` (test-key release only, D-M5-6); write per-scenario evidence to `evidence/DH-S-58.md`.
 - [ ] 58.3: run `DH-E-HOST-5`, `DH-E-UISIDE-4`, `DH-E-UICHAT-6` with `service:chromium` and `service:host-desktop-apps`.
 - [ ] 58.18: run `DH-E-HOST-10` (at the machine and from `service:second-machine-browser`) and `DH-E-HOST-12` (analytics sends exactly the declared catalog through `service:tls-proxy`).
@@ -978,10 +1024,11 @@ storyId: "harness:DSH-M5"
 ## Stage 11.3: Runtime Connector and Workflow Acceptance
 
 ### Implementation Steps
+- [ ] Admit the stage: `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-58` exits 0 (S49..S57 built, every counted batch of Stage 11.1 complete, DH-S-48 closed); record its output in `evidence/DH-S-58.md` before the first run of this stage.
 - [ ] 58.4: run `DH-E-CONNECT-2` (`service:mcp-confined`) and `DH-E-CONNECT-4` (`service:language-servers`).
 - [ ] 58.5: run `DH-E-PTC-6` and `DH-E-UIWORK-2` (two Chrome tabs) on `service:model-route-claude-code`.
 - [ ] 58.6: run `DH-E-PYSDK-4` on `service:python-runtime` (D-M5-4).
-- [ ] 58.7: run `DH-E-SUBAGENT-4`, `-5`, `DH-E-ACPSDK-2`, `DH-E-CLAUDEAGENTSDK-1`, `DH-E-CODEX-1` with `service:acp-agent`, `service:claude-code`, `service:codex`; record each runtime's version.
+- [ ] 58.7: run `DH-E-SUBAGENT-4`, `DH-E-SUBAGENT-5`, `DH-E-ACPSDK-2`, `DH-E-CLAUDEAGENTSDK-1`, `DH-E-CODEX-1` with `service:acp-agent`, `service:claude-code`, `service:codex`; record each runtime's version.
 - [ ] 58.8: run `DH-E-OAR-1` and `DH-E-XHOOKS-4` on `service:oar-node`; write all records to `evidence/DH-S-58.md` (M5-TC-49).
 
 ### Dependencies
@@ -996,6 +1043,7 @@ storyId: "harness:DSH-M5"
 ## Stage 11.4: Desktop Automation Acceptance
 
 ### Implementation Steps
+- [ ] Admit the stage: `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-58` exits 0 (S49..S57 built, every counted batch of Stage 11.1 complete, DH-S-48 closed); record its output in `evidence/DH-S-58.md` before the first run of this stage.
 - [ ] 58.9: run `DH-E-MEDIA-4`, `DH-E-XCUA-2` (installed Chrome) and `DH-E-XCUA-3` (Node browser server on `service:oar-node`).
 - [ ] 58.10: run `DH-E-MEDIA-5` and `DH-E-XCUA-1` on `service:computer-use-desktop`; a macOS-only driver is `not run (macos-return-stage)` (D-M5-2).
 - [ ] 58.11: run `DH-E-XCUA-4` on `service:speech-recogniser`; record the process list after each run in `evidence/DH-S-58.md` (M5-TC-50).
@@ -1011,23 +1059,26 @@ storyId: "harness:DSH-M5"
 ## Stage 11.5: Hook Delivery and Terminal Acceptance
 
 ### Implementation Steps
-- [ ] 58.12: run `DH-E-XHOOKS-1` and `DH-E-XHOOKS-2` with the hook files of `service:claude-code` and `service:codex`.
+- [ ] Admit the stage: `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-58` exits 0 (S49..S57 built, every counted batch of Stage 11.1 complete, DH-S-48 closed); record its output in `evidence/DH-S-58.md` before the first run of this stage.
+- [ ] 58.12: run `DH-E-XHOOKS-1` (real hook scripts, a real model on `service:model-route-claude-code`, the `headless` profile with `x.hooks`; Windows and Linux, macOS `not run (macos-return-stage)`) and `DH-E-XHOOKS-2` (auto review attended in the browser and unattended headless with approval `never`, plus a `ralph` run with `maxRounds: 3`) on `service:model-route-claude-code` and `service:chromium`, with a loopback recording server started by the scenario.
 - [ ] 58.13: run `DH-E-XHOOKS-3` with `service:github-delivery-repo` sending a real signed delivery to the dedicated listener.
-- [ ] 58.14: run `DH-E-XHOOKS-5` on `service:model-route-claude-code`; write records to `evidence/DH-S-58.md` (M5-TC-51).
+- [ ] 58.14: run `DH-E-XHOOKS-5` with the replay model provider (no model route) in the `web` profile with `x.terminal.tools` on `service:chromium`, on Linux and Windows; write records to `evidence/DH-S-58.md` (M5-TC-51).
 
 ### Dependencies
 - phase-counted-guarded-runs-and-real-environment-acceptance/stage-counted-guarded-batch-reruns
 
 ### Test Scenarios
 - [ ] Scenario: Real GitHub delivery starts one session -- Given `service:github-delivery-repo` with the webhook secret, When a push is made and redelivered, Then exactly one session starts and the redelivery is recorded as a duplicate [proof: service:github-delivery-repo; deps: provided repo, preflight pings the webhook and checks a 2xx]
-- [ ] Scenario: Existing hook files fire -- Given the user's Claude Code and Codex hook files, When `DH-E-XHOOKS-1` and `-2` run, Then each declared hook point fires once and the audit events are in the log [proof: service:claude-code; deps: provided installs with hook files, preflight reads both files]
-- [ ] Scenario: Person takes over an agent terminal -- Given `service:model-route-claude-code` and Chrome, When `DH-E-XHOOKS-5` runs, Then the model's next send after takeover is refused and the person's input reaches the shell [proof: service:model-route-claude-code; deps: route preflight one completion; Chrome `browser.Require`]
+- [ ] Scenario: Real hook scripts gate a real model -- Given `service:model-route-claude-code` and the `headless` profile with `x.hooks` and trusted hook scripts, When `DH-E-XHOOKS-1` runs, Then the `PreToolUse` exit-2 hook denies the marked call, the `UserPromptSubmit` context appears in the first model request, `Stop` blocks exactly `maxStopContinuations` times, the sleeping hook times out and its call is denied with neither the hook nor its child still running, and the untrusted project hook file runs nothing; the macOS row reads `not run (macos-return-stage)` [proof: service:model-route-claude-code; deps: route preflight one tiny completion; hook scripts created by the scenario in a scratch home]
+- [ ] Scenario: Auto review attended and unattended, and a multi-round loop -- Given `service:model-route-claude-code`, `service:chromium` and a loopback recording server, When `DH-E-XHOOKS-2` runs, Then (a) attended in `auto`, every tool call has exactly one `autoreview/requested` before and one `autoreview/decided` after it; (b) unattended headless with approval `never`, the rejected call ends `autoreview/denied` and the recording server received zero requests; (c) `ralph` with `maxRounds: 3` completes the two-round task in two rounds, each a fresh child whose first request carries no parent conversation, and a scheduled non-human `ralph` call is denied by the guard [proof: service:model-route-claude-code; deps: route preflight one tiny completion; Chrome `browser.Require`; recording server started and stopped by the scenario]
+- [ ] Scenario: Person takes control of an agent terminal -- Given the replay model provider, the `web` profile with `x.terminal.tools` and Chrome on Linux and Windows, When `DH-E-XHOOKS-5` runs, Then the person's typed input sets person control, the model's next send fails `terminal/person-control`, read returns the screen and close reports `released` [proof: service:chromium; deps: hosted or installed Chrome, `browser.Require`; replay provider needs no model route]
 
 ## Stage 11.6: Inspector Share Translation and Small Tool Acceptance
 
 ### Implementation Steps
-- [ ] 58.15: run `DH-E-XINSPECT-1`, `-2`, `-3` with `service:chromium` and `service:tls-proxy`.
-- [ ] 58.16: run `DH-E-XSHARE-1` and `-2` with `service:second-machine-browser`.
+- [ ] Admit the stage: `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-58` exits 0 (S49..S57 built, every counted batch of Stage 11.1 complete, DH-S-48 closed); record its output in `evidence/DH-S-58.md` before the first run of this stage.
+- [ ] 58.15: run `DH-E-XINSPECT-1`, `DH-E-XINSPECT-2`, `DH-E-XINSPECT-3` with `service:chromium` and `service:tls-proxy`.
+- [ ] 58.16: run `DH-E-XSHARE-1` and `DH-E-XSHARE-2` with `service:second-machine-browser`.
 - [ ] 58.17: run `DH-E-XMISC-1` to `DH-E-XMISC-4`; `DH-E-XMISC-2` uses `service:web-translation-endpoints` (unreachable -> provider `unavailable`, its steps `dropped`, D-M5-5).
 - [ ] 58.19: run `DH-E-CONTEXT-6` (`service:tmux`) and `DH-E-MEDIA-6` (`service:libreoffice`); record `DH-E-CONNECT-8` `open (credential policy)` (D-M5-3); write records to `evidence/DH-S-58.md` (M5-TC-52).
 
@@ -1043,9 +1094,9 @@ storyId: "harness:DSH-M5"
 ## Stage 11.7: Later Scope Acceptance Closure and M5 Enabling Table
 
 ### Implementation Steps
-- [ ] C238: add `tools/harness-gate/closure/dhs58.go` and `dhs58_test.go`: the DH-S-58 record holds exactly the 46 scenarios of the acceptance index, each with outcome, external versions, account class and a preflight link where required; the exit set excludes only allowed outcomes.
+- [ ] C238: add `tools/harness-gate/closure/dhs58.go` and `dhs58_test.go`, called from the existing `ready`/`close` path for `--story harness:DSH-M5 --stage DH-S-58` (no new subcommand): the DH-S-58 record holds exactly the 46 scenarios of the acceptance index, each with outcome, external versions, account class and a preflight link where required; the exit set excludes only allowed outcomes.
 - [ ] Fill `evidence/enabling-table.md` from the DH-S-58 and guarded records: a feature is enabled only on a platform where its scenarios `passed`; every excluded row keeps its feature `disabled` with the reason (M5-DOD-5).
-- [ ] Write the DH-S-58 `ClosureRecord` through the checker; tick impl.md 58.1..58.19 only for steps whose scenarios are recorded.
+- [ ] Write the DH-S-58 `ClosureRecord` and check it with `GOWORK=off go -C tools/harness-gate run . close --story harness:DSH-M5 --stage DH-S-58` (the `dhs58.go` rules run inside the existing `close` path); tick impl.md 58.1..58.19 only for steps whose scenarios are recorded.
 
 ### Dependencies
 - phase-counted-guarded-runs-and-real-environment-acceptance/stage-cloud-sender-and-workspace-handoff-acceptance
@@ -1056,7 +1107,7 @@ storyId: "harness:DSH-M5"
 
 ### Test Scenarios
 - [ ] Scenario: DH-S-58 shape check -- Given in-memory DH-S-58 records with 45 scenarios, one with a `dropped` outcome lacking a preflight link, and one `DH-E-XCUA-1 open (credential policy)`, When `dhs58` validation runs, Then it reports the missing scenario, the missing preflight and the disallowed open outcome [proof: in-process; deps: none -- records built in the test]
-- [ ] Scenario: Committed DH-S-58 record closes -- Given the committed `evidence/DH-S-58.md` and acceptance index, When `harness-gate closure --story harness:DSH-M5 --stage DH-S-58` runs, Then it exits 0 and lists 46 scenarios with their outcomes [proof: service:repo-files; deps: lane checkout, read-only]
+- [ ] Scenario: Committed DH-S-58 record closes -- Given the committed `evidence/DH-S-58.md` and acceptance index, When `GOWORK=off go -C tools/harness-gate run . ready --story harness:DSH-M5 --stage DH-S-58` and then `... close --story harness:DSH-M5 --stage DH-S-58` run, Then both exit 0 and the record lists 46 scenarios with their outcomes [proof: service:repo-files; deps: lane checkout, read-only]
 - [ ] Scenario: Enabling table agrees with outcomes -- Given the committed enabling table and DH-S-58 record, When the cross-check runs, Then no feature is `enabled` on a platform where any of its scenarios is not `passed` [proof: golden; deps: committed markdown table and record]
 
 # Phase 12: Known Limits and Milestone M5
@@ -1147,8 +1198,8 @@ storyId: "harness:DSH-M5"
 
 ### Implementation Steps
 - [ ] C238: add `tools/harness-gate/closure/dhs59.go` and `dhs59_test.go`: the DH-S-59 exit table holds the 204 unit ids the ledger holds (impl.md's per-step first-review counts add to 203; the table follows the ledger), each with page, decision, and product surface and asserting test where one exists.
-- [ ] Write the exit table in `evidence/DH-S-59.md` and its `ClosureRecord`.
-- [ ] Add the milestone M5 record (`tools/harness-gate/closure/milestone.go` M5 entry): DH-S-58 and DH-S-59 closed, held-open register empty, enabling table complete, every excluded outcome carried as an open ledger row (M5-DOD-1..8).
+- [ ] Write the exit table in `evidence/DH-S-59.md` and its `ClosureRecord`; check it with `GOWORK=off go -C tools/harness-gate run . close --story harness:DSH-M5 --stage DH-S-59`.
+- [ ] Add the milestone M5 rule (`tools/harness-gate/closure/milestone.go` M5 entry, evaluated by the existing `milestone --story harness:DSH-M5` subcommand): DH-S-58 and DH-S-59 closed, held-open register empty, enabling table complete, and every excluded outcome (`open (credential policy)`, `dropped`, `not run (macos-return-stage)`) recorded with its reason in the stage evidence `## Scenarios` sections and as a `disabled` row of `evidence/enabling-table.md` only; the ledger rows of `docs/harness/trace/ledger.jsonl` stay immutable (tech-spec M5-C-13, M5-I-13; M5-DOD-1..8).
 
 ### Dependencies
 - phase-known-limits-and-milestone-m5/stage-second-toolchain-run-and-site-anchors
@@ -1157,3 +1208,4 @@ storyId: "harness:DSH-M5"
 - [ ] Scenario: Exit table complete -- Given the committed `evidence/DH-S-59.md` and the ledger, When `TestCommittedExitTableIsComplete` runs, Then the table's unit ids equal the 204 DH-S-59 ids of the ledger [proof: service:repo-files; deps: lane checkout]
 - [ ] Scenario: Exit table equals the selection -- Given the selector output for DH-S-59, When it is compared with the committed exit table, Then they are byte-identical [proof: golden; deps: committed exit table]
 - [ ] Scenario: Milestone refused with an open stage -- Given in-memory records where DH-S-58 is closed and DH-S-59 open, When the milestone check runs, Then M5 is refused naming DH-S-59 [proof: in-process; deps: none]
+- [ ] Scenario: Milestone leaves the ledger untouched -- Given the committed M5 evidence records, enabling table and `docs/harness/trace/ledger.jsonl`, When `GOWORK=off go -C tools/harness-gate run . milestone --story harness:DSH-M5` runs, Then it exits 0, every excluded outcome is found in stage evidence and as a `disabled` enabling-table row, and the ledger file's bytes equal its committed blob (`git diff --exit-code docs/harness/trace/ledger.jsonl` exits 0) [proof: service:repo-files; deps: lane checkout of committed records and ledger, read-only]
