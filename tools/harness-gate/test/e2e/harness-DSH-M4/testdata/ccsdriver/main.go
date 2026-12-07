@@ -82,6 +82,8 @@ type driver struct {
 	model  string
 	origin string
 	trace  []string
+	// feedback and nudge are the plan phase's texts (planTexts).
+	feedback, nudge string
 }
 
 const (
@@ -104,21 +106,25 @@ const (
 	// pasteHTML and pasteText are the clipboard a paste of markup carries.
 	pasteHTML = `<b class="ccs-paste">bold</b><img class="ccs-paste" src="data:,"><a class="ccs-paste" href="#">link</a>`
 	pasteText = "bold link"
-	// caret is where the caret is against the visible viewport, to within a
-	// CSS pixel: Firefox lays out and scrolls in fractions of one, and the editor
-	// scrolls the caret to the viewport's very edge.
+	// caret is where the caret is against the visible viewport. Both sides are
+	// compared in layout units (1/60 CSS pixel, the finest position Firefox
+	// lays out; Chromium's 1/64 rounds the same): the editor scrolls the caret
+	// to the viewport's very edge, and adding the viewport's fractional offset
+	// in floating point misses that edge by about 1e-5 px. A caret one layout
+	// unit outside the viewport still fails.
 	caret = `(() => { const s = getSelection(); if (!s.rangeCount) return { ok: false, scale: visualViewport.scale };
   const r = s.getRangeAt(0).getClientRects()[0] || s.getRangeAt(0).startContainer.parentElement.getBoundingClientRect();
-  const v = visualViewport; return { ok: r.bottom <= v.offsetTop + v.height + 1 && r.top >= v.offsetTop - 1, scale: v.scale, at: [r.top, r.bottom, v.offsetTop, v.height] }; })()`
+  const u = (x) => Math.round(x * 60);
+  const v = visualViewport; return { ok: u(r.bottom) <= u(v.offsetTop + v.height) && u(r.top) >= u(v.offsetTop), scale: v.scale, at: [r.top, r.bottom, v.offsetTop, v.height] }; })()`
 )
 
 func main() {
-	if len(os.Args) >= 2 && os.Args[1] == "jobs5" {
-		jobs5Main(os.Args[2:])
+	if len(os.Args) >= 2 && (os.Args[1] == "jobs5" || os.Args[1] == "uiconv6") {
+		jobs5Main(os.Args[1], os.Args[2:])
 		return
 	}
 	if len(os.Args) < 2 || os.Args[1] != "lexical1" {
-		fmt.Fprintln(os.Stderr, "usage: ccsdriver lexical1|jobs5 -signin F ... -keep K -out O")
+		fmt.Fprintln(os.Stderr, "usage: ccsdriver lexical1|jobs5|uiconv6 -signin F ... -keep K -out O")
 		os.Exit(2)
 	}
 	f := flag.NewFlagSet("lexical1", flag.ExitOnError)

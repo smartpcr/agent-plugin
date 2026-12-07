@@ -17,6 +17,7 @@ import (
 	"github.com/chromedp/chromedp/kb"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // planReport is the scenario's planReport (ui_conv_plan_scenario_test.go), what
@@ -46,15 +47,25 @@ const (
 	allowPending = `[...document.querySelectorAll('section.ia[data-state="pending"]:not(.ia-question) button[value="allowed-once"]')].map((b) => (b.click(), b.closest('section').dataset.iid))`
 )
 
-// jobs5Main runs one phase of DH-E-JOBS-5 and writes its planReport to -out.
-func jobs5Main(args []string) {
-	f := flag.NewFlagSet("jobs5", flag.ExitOnError)
+// planTexts are what each mode's plan phase writes: the review's feedback, and
+// the nudge sent when a turn ends in plan mode with no plan.
+var planTexts = map[string]struct{ feedback, nudge string }{
+	"jobs5": {jobs5Feedback, jobs5Nudge},
+	"uiconv6": {"Put the example in an Example section of the doc comment that calls Hello(\"Ada\"), then submit the revised plan with exit_plan_mode.",
+		"Plan mode is on: read greet.go, then submit your plan for the change with exit_plan_mode."},
+}
+
+// jobs5Main runs one phase of DH-E-JOBS-5 (mode jobs5) or DH-E-UICONV-6 (mode
+// uiconv6: the same plan and approve phases, then rest) and writes its
+// planReport, or the rest phase's uiconv6Report, to -out.
+func jobs5Main(mode string, args []string) {
+	f := flag.NewFlagSet(mode, flag.ExitOnError)
 	signIn := f.String("signin", "", "the file holding the launch link")
 	workspace := f.String("workspace", "", "the scenario's workspace")
 	file := f.String("file", "", "the workspace file the request changes")
 	prompt := f.String("prompt", "", "the request")
 	session := f.String("session", "", "the session of the plan phase (approve)")
-	phase := f.String("phase", "", "plan or approve")
+	phase := f.String("phase", "", "plan, approve or (uiconv6) rest")
 	browserPath := f.String("browser", "", "the pinned Chromium")
 	keep := f.String("keep", "", "where a failed run's evidence is kept")
 	out := f.String("out", "", "the report file")
@@ -63,17 +74,29 @@ func jobs5Main(args []string) {
 	_ = f.String("origin", "", "the host's origin (read from the link)")
 	_ = f.Parse(args)
 	var r planReport
-	trace, err := withBrowser(*signIn, *browserPath, filepath.Join(*keep, "profile-"+*phase), *keep, *route, *model, &r.Violations, nil,
+	var rest uiconv6Report
+	report, violations := any(&r), &r.Violations
+	if *phase == "rest" {
+		report, violations = &rest, &rest.Violations
+	}
+	trace, err := withBrowser(*signIn, *browserPath, filepath.Join(*keep, "profile-"+*phase), *keep, *route, *model, violations, nil,
 		func(d *driver, link string) error {
-			switch *phase {
-			case "plan":
+			d.feedback, d.nudge = planTexts[mode].feedback, planTexts[mode].nudge
+			switch {
+			case *phase == "plan":
 				return d.jobs5Plan(&r, link, *workspace, *prompt, *keep)
-			case "approve":
-				return d.jobs5Approve(&r, *session, filepath.Join(*workspace, *file), *keep)
+			case *phase == "approve":
+				err := d.jobs5Approve(&r, *session, filepath.Join(*workspace, *file), *keep)
+				if err == nil && mode == "uiconv6" {
+					err = d.saveCookie(*keep) // for the rest phase
+				}
+				return err
+			case *phase == "rest" && mode == "uiconv6":
+				return d.uiconv6Rest(&rest, *session, *keep)
 			}
 			return fmt.Errorf("unknown phase %q", *phase)
 		})
-	finish(*keep, "ccsdriver-jobs5-"+*phase+".log", trace, err, r, *out)
+	finish(*keep, "ccsdriver-"+mode+"-"+*phase+".log", trace, err, report, *out)
 }
 
 // cookieFile is where the plan phase leaves the browser's session cookie for
@@ -120,13 +143,13 @@ func (d *driver) jobs5Plan(r *planReport, link, workspace, prompt, keep string) 
 	if err := d.b.Click(sel + ` form.review-changes input[name=text]`); err != nil {
 		return err
 	}
-	if err := d.insert(jobs5Feedback); err != nil {
+	if err := d.insert(d.feedback); err != nil {
 		return err
 	}
 	if err := d.b.Click(sel + ` form.review-changes button[type=submit]`); err != nil {
 		return err
 	}
-	r.Feedback = jobs5Feedback
+	r.Feedback = d.feedback
 	if err := d.until(time.Minute, "the review answered", `document.querySelector('`+sel+`')?.dataset.state !== 'open'`); err != nil {
 		return err
 	}
@@ -181,7 +204,7 @@ func (d *driver) jobs5Approve(r *planReport, session, file, keep string) error {
 // except and returns its id.
 func (d *driver) awaitReview(within time.Duration, except string) (string, error) {
 	var id string
-	err := d.awaitTurn(within, "a plan review", jobs5Nudge, func() bool {
+	err := d.awaitTurn(within, "a plan review", d.nudge, func() bool {
 		var ids []string
 		_ = d.eval(reviewCards+`.map((s) => s.dataset.iid)`, &ids)
 		for _, x := range ids {
@@ -320,6 +343,12 @@ func withBrowser(signIn, browserPath, profile, keep, route, model string, violat
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Minute)
 	defer cancel()
 	b, err := browser.New(ctx, profile)
+	if herr.Has(err, browser.ReasonStartTimeout) {
+		// The gate host is shared; one slow start is load, not the page under test.
+		fmt.Fprintln(os.Stderr, "ccsdriver: browser start timed out, starting it once more")
+		profile += "-retry"
+		b, err = browser.New(ctx, profile)
+	}
 	if err != nil {
 		return nil, err
 	}

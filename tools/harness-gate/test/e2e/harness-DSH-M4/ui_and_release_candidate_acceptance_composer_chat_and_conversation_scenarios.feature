@@ -16,6 +16,28 @@ Feature: Composer, chat and conversation scenarios (DH-S-48 steps 48.6 to 48.10)
   Chromium is DSH_BROWSER, else the repository's pinned Chrome for Testing,
   downloaded into the user cache.
 
+  Until DH-S-48's entry is met (implementation-plan Stage 10.3, operator
+  decision), every row of 48.6 to 48.10 is recorded not run: the two scenarios
+  below run the real runner in process. The live Chromium and Firefox scenarios
+  run only on their lab venue (DSH_E2E_S103_VENUE=chromium,firefox).
+
+  Scenario: Chat rows are recorded not run until the entry
+    Given a scratch evidence set whose DH-S-48 entry is not met
+    When "harness-gate acceptance --stage DH-S-48" runs each step from 48.6 to 48.10 on lanes win and wsl
+    Then each run exits 1, refused at the entry before any row starts
+    And no scenario test was started and no row records "pass"
+    And the committed DH-S-48 record reads "not run (entry refused)" for every Linux and Windows half of 48.6 to 48.10
+    And it reads "not run (macos-return-stage)" for every Safari half of 48.6 to 48.10, and no such row reads "pass"
+
+  Scenario: A missing lab input fails the row, never skips it
+    Given a scratch evidence set that admits a scored DH-S-48 run
+    And the candidate, the pinned Chrome, Firefox, the clean VM and the model route are withheld
+    When "harness-gate acceptance --stage DH-S-48" runs each step from 48.6 to 48.10 on this host's lane
+    Then each step selects exactly the chat rows of this host's lane
+    And each step exits 1 and its record says "DH-S-48 stays open"
+    And every row records "fail (preflight: <service>)" for the first withheld service it checks
+    And no scenario test was started and no row records "pass"
+
   Scenario: The chat rows of this lane are steps 48.6 to 48.10
     When the DH-S-48 rows of this host's lane are selected for steps 48.6 to 48.10
     Then they are exactly these rows, each with its scenario test
@@ -33,7 +55,7 @@ Feature: Composer, chat and conversation scenarios (DH-S-48 steps 48.6 to 48.10)
       | DH-E-VIEW-6    | 48.10 |
       | DH-E-LLM-5     | 48.10 |
 
-  @proof:service:chromium
+  @proof:service:chromium @setup-lab-chat-chromium
   Scenario Outline: Chat scenarios pass with a real model
     Given the release candidate installed by rc-preflight
     And the signed-in model route "claude-code" answers a one-turn request
@@ -59,7 +81,7 @@ Feature: Composer, chat and conversation scenarios (DH-S-48 steps 48.6 to 48.10)
   # Firefox has no CDP input-method API, so the walk is the operator's command
   # (DSH_SCENARIO_LEXICAL1_FIREFOX_UI) driving an operating-system input method
   # in DSH_FIREFOX. With either unset the scenario fails naming it.
-  @proof:service:firefox
+  @proof:service:firefox @setup-lab-chat-firefox
   Scenario: Input methods in Firefox
     Given the release candidate installed by rc-preflight
     And the signed-in model route "claude-code" answers a one-turn request

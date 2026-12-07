@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"github.com/cucumber/godog"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/publish"
 )
 
@@ -66,6 +68,7 @@ const (
 	ccsRowTimeout     = 45 * time.Minute
 	ccsLexicalRowID   = "DH-E-LEXICAL-1"
 	ccsScenariosPath  = "internal/testkit/scenarios"
+	ccsVenueEnv       = "DSH_E2E_S103_VENUE" // chromium, firefox: the lab scenarios to run
 )
 
 var ccsSteps = []string{"48.6", "48.7", "48.8", "48.9", "48.10"}
@@ -359,6 +362,7 @@ func ccsDriverBin() (string, error) {
 		overlay, _ := json.Marshal(map[string]map[string]string{"Replace": {
 			filepath.Join(harness, "internal", "testkit", "ccsdriver", "main.go"):     filepath.Join(src, "main.go"),
 			filepath.Join(harness, "internal", "testkit", "ccsdriver", "jobs5.go"):    filepath.Join(src, "jobs5.go"),
+			filepath.Join(harness, "internal", "testkit", "ccsdriver", "uiconv6.go"):  filepath.Join(src, "uiconv6.go"),
 			filepath.Join(harness, "internal", "testkit", "ccsdriver", "firefox.go"):  filepath.Join(src, "firefox.go"),
 			filepath.Join(harness, "internal", "testkit", "browser", "zz_ccs_ctx.go"): filepath.Join(src, "ctx.go"),
 		}})
@@ -492,6 +496,8 @@ var ccsDriven = map[string]struct{ uiEnv, layerEnv, layer, args string }{
 		`lexical1 -signin "{signin}" -workspace "{workspace}" -file "{file}" -token "{token}" -browser "{browser}" -keep "{keep}" -out "{out}"`},
 	"DH-E-JOBS-5": {"DSH_SCENARIO_JOBS5_UI", "DSH_SCENARIO_JOBS5_LAYER", "jobs5-layer.yml",
 		`jobs5 -signin "{signin}" -workspace "{workspace}" -file "{file}" -prompt "{prompt}" -session "{session}" -phase "{phase}" -route "{route}" -model "{model}" -browser "{browser}" -keep "{keep}" -out "{out}"`},
+	"DH-E-UICONV-6": {"DSH_SCENARIO_UICONV6_UI", "DSH_SCENARIO_UICONV6_LAYER", "uiconv6-layer.yml",
+		`uiconv6 -signin "{signin}" -workspace "{workspace}" -file "{file}" -prompt "{prompt}" -session "{session}" -phase "{phase}" -route "{route}" -model "{model}" -browser "{browser}" -keep "{keep}" -out "{out}"`},
 }
 
 // runFirefox runs DH-E-LEXICAL-1 in Firefox: the operator's
@@ -617,8 +623,252 @@ func (w *ccsWorld) composedOnce() error {
 	return nil
 }
 
+// --- In process: the chat rows before the entry, and with every input withheld ---
+
+// ccsGate runs the real "harness-gate acceptance" for steps 48.6 to 48.10 over
+// scratch evidence, with the Stage 10.2 suite's scratch repository and stand-ins
+// (rcsWorld) behind it.
+type ccsGate struct {
+	*rcsWorld
+	lanes []string // the lane of each run in runs
+}
+
+// scratchUnmet writes a scratch git repository with no closure record at all, so
+// the scored DH-S-48 entry refuses it; its go.mod is at the module floor, as the
+// runner requires.
+func (g *ccsGate) scratchUnmet() error {
+	var err error
+	if g.root, err = g.tempDir("dhs48-chat-unmet-"); err != nil {
+		return err
+	}
+	mod, err := rcsModuleRoot()
+	if err != nil {
+		return err
+	}
+	gomod, err := os.ReadFile(filepath.Join(mod, "go.mod"))
+	if err != nil {
+		return err
+	}
+	floor := regexp.MustCompile(`(?m)^go (\S+)\s*$`).FindStringSubmatch(rcsNormalize(string(gomod)))
+	if floor == nil {
+		return fmt.Errorf("%s has no go line", filepath.Join(mod, "go.mod"))
+	}
+	if _, err := g.git("init", "-q"); err != nil {
+		return err
+	}
+	if err := g.write("go.mod", "module example.invalid/dhs48chat\n\ngo "+floor[1]+"\n"); err != nil {
+		return err
+	}
+	if err := g.write(acceptance.IndexPath, "built-through: DH-S-11\nstages:\n  DH-S-48: []\n"); err != nil {
+		return err
+	}
+	if _, err := g.git("add", "-A"); err != nil {
+		return err
+	}
+	if _, err := g.git("commit", "-q", "-m", "base"); err != nil {
+		return err
+	}
+	refused, err := closure.CheckStageEntryAt(g.root, acceptance.S48Stage, true, "")
+	if err != nil {
+		return err
+	}
+	if len(refused) == 0 {
+		return errors.New("fixture: the scored DH-S-48 entry admits the scratch evidence; it was meant to refuse it")
+	}
+	g.env = rcsEnv()
+	return nil
+}
+
+// run runs each step from 48.6 to 48.10 on each lane, each with its own evidence
+// record outside the scratch repository.
+func (g *ccsGate) run(lanes ...string) error {
+	out, err := g.tempDir("dhs48-chat-evidence-")
+	if err != nil {
+		return err
+	}
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	for _, lane := range lanes {
+		for _, step := range ccsSteps {
+			evidence := filepath.Join(out, fmt.Sprintf("DH-S-48-%s-%s.txt", lane, step))
+			r := rcsStepRun{step: step}
+			if r.stdout, r.stderr, r.exit, err = rcsRunGate(g.env, rcsStandInTimeout, "acceptance", "--root", g.root, "--story", rcsStory,
+				"--stage", acceptance.S48Stage, "--lane", lane, "--step", step, "--run", "e2e-s103-"+stamp, "--evidence", evidence); err != nil {
+				return err
+			}
+			b, err := os.ReadFile(evidence)
+			if err != nil {
+				return fmt.Errorf("step %s on lane %s exited %d and wrote no evidence record: %v\nstdout:\n%s\nstderr:\n%s", step, lane, r.exit, err, r.stdout, r.stderr)
+			}
+			r.record = rcsNormalize(string(b))
+			g.runs, g.lanes = append(g.runs, r), append(g.lanes, lane)
+		}
+	}
+	return nil
+}
+
+func (g *ccsGate) runBothLanes() error { return g.run("win", "wsl") }
+
+func (g *ccsGate) runHostLane() error { return g.run(g.lane) }
+
+// refusedAtEntry wants each run to fail at the entry gate with the entry's
+// refusals and no row preflighted.
+func (g *ccsGate) refusedAtEntry() error {
+	if len(g.runs) != 2*len(ccsSteps) {
+		return fmt.Errorf("%d runs, want %d", len(g.runs), 2*len(ccsSteps))
+	}
+	for i, r := range g.runs {
+		for _, want := range []string{"entry: refused: ", "harness-gate: FAILED at gate entry", "no scenario may start"} {
+			if r.exit != 1 || !strings.Contains(r.record, want) {
+				return fmt.Errorf("step %s on lane %s exited %d, want 1 with %q\nrecord:\n%s\nstderr:\n%s", r.step, g.lanes[i], r.exit, want, r.record, r.stderr)
+			}
+		}
+		if strings.Contains(r.record, "preflight: ") || strings.Contains(r.record, "row: ") {
+			return fmt.Errorf("step %s on lane %s reached a row before its entry:\n%s", r.step, g.lanes[i], r.record)
+		}
+	}
+	return nil
+}
+
+// selectsChatRows wants each step's preflights to be exactly that step's rows of
+// this host's lane (ccsRows), in order.
+func (g *ccsGate) selectsChatRows() error {
+	rows, err := ccsRows()
+	if err != nil {
+		return err
+	}
+	if len(g.runs) != len(ccsSteps) {
+		return fmt.Errorf("%d steps ran, want %d", len(g.runs), len(ccsSteps))
+	}
+	for _, r := range g.runs {
+		var got, want []string
+		for _, p := range rcsPreflights(r.record) {
+			if p.step != r.step || p.lane != g.lane {
+				return fmt.Errorf("step %s on lane %s preflighted %s of step %s, lane %s", r.step, g.lane, p.id, p.step, p.lane)
+			}
+			got = append(got, p.id)
+		}
+		for _, row := range rows {
+			if row.Step == r.step {
+				want = append(want, row.ID)
+			}
+		}
+		if len(want) == 0 || !slices.Equal(got, want) {
+			return fmt.Errorf("step %s on lane %s preflighted %q, want %q\nrecord:\n%s", r.step, g.lane, got, want, r.record)
+		}
+	}
+	return nil
+}
+
+// ccsRecordRows are the results of the committed DH-S-48 record's Scenarios rows,
+// keyed "<scenario> [<variant>]"; a key seen twice is an error.
+func ccsRecordRows() (map[string]string, error) {
+	doc, err := rcsCommittedRecord()
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(doc, "\n")
+	from := slices.Index(lines, "## Scenarios")
+	if from < 0 {
+		return nil, errors.New("the committed DH-S-48 record has no \"## Scenarios\" section")
+	}
+	out := map[string]string{}
+	for _, l := range lines[from+1:] {
+		if strings.HasPrefix(l, "## ") {
+			break
+		}
+		c := rcsCells(l)
+		if len(c) < 7 || !strings.HasPrefix(c[0], "DH-E-") {
+			continue
+		}
+		key := c[0] + " [" + c[1] + "]"
+		if _, dup := out[key]; dup {
+			return nil, fmt.Errorf("the Scenarios table has %s twice", key)
+		}
+		out[key] = c[6]
+	}
+	return out, nil
+}
+
+// ccsRecordHalves checks the committed record has a row reading want for each half
+// of every 48.6..48.10 scenario that halves selects, and that no row of those
+// scenarios reads pass.
+func ccsRecordHalves(want string, halves func(acceptance.S48Scenario) []string) error {
+	got, err := ccsRecordRows()
+	if err != nil {
+		return err
+	}
+	n := 0
+	for _, s := range acceptance.S48Scenarios {
+		if !slices.Contains(ccsSteps, s.Step) {
+			continue
+		}
+		for key, res := range got {
+			if strings.HasPrefix(key, s.ID+" [") && (res == "pass" || res == "passed") {
+				return fmt.Errorf("%s reads %q before the entry", key, res)
+			}
+		}
+		for _, v := range halves(s) {
+			key := s.ID + " [" + v + "]"
+			res, ok := got[key]
+			if !ok {
+				return fmt.Errorf("the committed DH-S-48 record has no %s row", key)
+			}
+			if res != want {
+				return fmt.Errorf("%s reads %q, want %q", key, res, want)
+			}
+			n++
+		}
+	}
+	if n == 0 {
+		return fmt.Errorf("no 48.6..48.10 half reads %q", want)
+	}
+	return nil
+}
+
+func ccsHostHalves() error {
+	return ccsRecordHalves("not run (entry refused)", func(s acceptance.S48Scenario) []string {
+		var v []string
+		if s.Linux {
+			v = append(v, "Linux (WSL)")
+		}
+		if s.Windows {
+			v = append(v, "Windows")
+		}
+		return v
+	})
+}
+
+func ccsSafariHalves() error {
+	return ccsRecordHalves(acceptance.NotRunMacOS, func(s acceptance.S48Scenario) []string {
+		if s.MacOS {
+			return []string{"Safari"}
+		}
+		return nil
+	})
+}
+
 func InitializeScenario_ui_and_release_candidate_acceptance_composer_chat_and_conversation_scenarios(ctx *godog.ScenarioContext) {
 	w := &ccsWorld{}
+	g := &ccsGate{rcsWorld: &rcsWorld{}}
+	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
+		for _, d := range g.tmp {
+			os.RemoveAll(d)
+		}
+		return c, err
+	})
+	ctx.Step(`^a scratch evidence set whose DH-S-48 entry is not met$`, g.scratchUnmet)
+	ctx.Step(`^"harness-gate acceptance --stage DH-S-48" runs each step from 48\.6 to 48\.10 on lanes win and wsl$`, g.runBothLanes)
+	ctx.Step(`^each run exits 1, refused at the entry before any row starts$`, g.refusedAtEntry)
+	ctx.Step(`^the committed DH-S-48 record reads "not run \(entry refused\)" for every Linux and Windows half of 48\.6 to 48\.10$`, ccsHostHalves)
+	ctx.Step(`^it reads "not run \(macos-return-stage\)" for every Safari half of 48\.6 to 48\.10, and no such row reads "pass"$`, ccsSafariHalves)
+	ctx.Step(`^a scratch evidence set that admits a scored DH-S-48 run$`, g.scratchAdmitted)
+	ctx.Step(`^the candidate, the pinned Chrome, Firefox, the clean VM and the model route are withheld$`, g.withheld)
+	ctx.Step(`^"harness-gate acceptance --stage DH-S-48" runs each step from 48\.6 to 48\.10 on this host's lane$`, g.runHostLane)
+	ctx.Step(`^each step selects exactly the chat rows of this host's lane$`, g.selectsChatRows)
+	ctx.Step(`^each step exits 1 and its record says "DH-S-48 stays open"$`, g.eachStepOpen)
+	ctx.Step(`^every row records "fail \(preflight: <service>\)" for the first withheld service it checks$`, g.failsOnFirstWithheld)
+	ctx.Step(`^no scenario test was started and no row records "pass"$`, g.nothingStarted)
+
 	ctx.Step(`^the DH-S-48 rows of this host's lane are selected for steps 48\.6 to 48\.10$`, w.rowsSelected)
 	ctx.Step(`^they are exactly these rows, each with its scenario test$`, w.rowsAre)
 	ctx.Step(`^the release candidate installed by rc-preflight$`, w.candidate)
@@ -645,10 +895,40 @@ func TestE2E_ui_and_release_candidate_acceptance_composer_chat_and_conversation_
 		}
 		rcpGateOnce, rcpGateDir, rcpGateBin, rcpGateErr = sync.Once{}, "", "", nil
 		rcpReleaseOnce, rcpReleaseDir, rcpReleaseErr = sync.Once{}, "", nil
+		if rcsGateDir != "" {
+			os.RemoveAll(rcsGateDir)
+		}
+		rcsGateOnce, rcsGateDir, rcsGateBin, rcsGateErr = sync.Once{}, "", "", nil
 	})
+	// Until DH-S-48's entry is met its rows are recorded not run (implementation-plan
+	// Stage 10.3, operator decision); the live scenarios run only on their lab venue,
+	// named in DSH_E2E_S103_VENUE, where a missing input fails them.
+	venue := map[string]bool{}
+	for _, v := range strings.Split(os.Getenv(ccsVenueEnv), ",") {
+		switch v = strings.ToLower(strings.TrimSpace(v)); v {
+		case "":
+		case "chromium", "firefox":
+			venue[v] = true
+		default:
+			t.Fatalf("%s=%q: %q is neither chromium nor firefox", ccsVenueEnv, os.Getenv(ccsVenueEnv), v)
+		}
+	}
+	var deselect []string
+	for _, lab := range []struct{ venue, tag, scenario string }{
+		{"chromium", "@setup-lab-chat-chromium", "Chat scenarios pass with a real model"},
+		{"firefox", "@setup-lab-chat-firefox", "Input methods in Firefox"},
+	} {
+		if !venue[lab.venue] {
+			deselect = append(deselect, "~"+lab.tag)
+			msg := fmt.Sprintf("%s skipped: %s runs only on its lab venue (%s=%s); DH-S-48's rows stay not run until the entry", lab.scenario, lab.tag, ccsVenueEnv, lab.venue)
+			t.Log(msg)
+			fmt.Println(msg)
+		}
+	}
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_ui_and_release_candidate_acceptance_composer_chat_and_conversation_scenarios,
-		Options:             &godog.Options{Format: "pretty", Paths: []string{"ui_and_release_candidate_acceptance_composer_chat_and_conversation_scenarios.feature"}, TestingT: t, Strict: true},
+		Options: &godog.Options{Format: "pretty", Paths: []string{"ui_and_release_candidate_acceptance_composer_chat_and_conversation_scenarios.feature"}, TestingT: t,
+			Tags: strings.Join(deselect, " && "), Strict: true},
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the Stage 10.3 composer, chat and conversation scenarios failed")
