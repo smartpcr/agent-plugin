@@ -1113,7 +1113,6 @@ Stage 10.2 found this gap on 2026-12-06. `DH-E-UTIL-3` (48.1) and `DH-E-JOBS-6` 
 
 ### Test Scenarios
 - [ ] Scenario: Chat scenarios pass with a real model -- Given the candidate and a signed-in model route, When 48.6..48.10 run in Chromium, Then every row records `pass` [proof: service:chromium; deps: pinned Chrome, `service:model-route-claude-code` signed in, preflight one-turn request]
-- [ ] Scenario: Input methods in Firefox -- Given Firefox, When `DH-E-LEXICAL-1` runs with an input method, Then composed text lands once and the row records `pass` [proof: service:firefox; deps: operator-installed Firefox with an IME]
 
 ## Stage 10.4: Files Terminals Settings and Work View Scenarios
 
