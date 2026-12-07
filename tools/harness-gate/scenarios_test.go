@@ -365,8 +365,8 @@ func TestHarnessJobRunsTheGateOnTwoSystems(t *testing.T) {
 	if got := matrixOS(t, workflowJob(t, scen, "scenarios")); !slices.Equal(got, hostedLanes) {
 		t.Errorf("harness-scenarios.yml scenarios matrix = %v, want %v (platforms-windows-wsl)", got, hostedLanes)
 	}
-	if strings.Contains(scen, "secrets.") || strings.Contains(scen, "API_KEY") {
-		t.Error("harness-scenarios.yml reads a model key; models-signed-in-claude-copilot removes it")
+	for _, ref := range scenarioModelKeyRefs(scen) {
+		t.Errorf("harness-scenarios.yml reads a model key; models-signed-in-claude-copilot removes it: %s", ref)
 	}
 	_, on, _ := strings.Cut(scen, "\non:\n")
 	on, _, _ = strings.Cut(on, "\njobs:")
@@ -402,6 +402,23 @@ func modelKeyRefs(workflow string) []string {
 	return refs
 }
 
+// scenarioModelKeyRefs is modelKeyRefs of harness-scenarios.yml less the lab SSH
+// machine identity (key and known_hosts) that the s18 SSH variants load to reach
+// lab hosts. Those are the workflow's only allowed secrets and are not model keys
+// (M2 e2e-scenarios.md, DH-S-18 "Secrets": "no model key ... Machine access
+// only").
+func scenarioModelKeyRefs(scen string) []string {
+	labSSH := []string{"secrets.DSH_LAB_SSH_KEY }}", "secrets.DSH_LAB_KNOWN_HOSTS }}"}
+	var refs []string
+	for _, ref := range modelKeyRefs(scen) {
+		if strings.Contains(ref, ": secret reference: ") && slices.ContainsFunc(labSSH, func(s string) bool { return strings.HasSuffix(ref, s) }) {
+			continue
+		}
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
 func TestModelKeyRefsFindsSeededKeys(t *testing.T) {
 	seeded := "on:\n  workflow_dispatch:\n    inputs:\n      deepseek_api_key:\n        required: false\n" +
 		"jobs:\n  x:\n    env:\n      OPENAI_API_KEY: x\n    steps:\n      - run: echo ${{ secrets.LAB }}\n" +
@@ -430,14 +447,9 @@ func TestS17JobIsKeylessAndSelfHosted(t *testing.T) {
 		t.Fatal(err)
 	}
 	scen := strings.ReplaceAll(string(data), "\r\n", "\n")
-	// The workflow names no model key anywhere. Its only secrets are the lab SSH
-	// machine identity (key and known_hosts) that the s18 SSH variants load to reach
-	// lab hosts; they are not model keys. The s17 job itself reads no secret at all.
-	labSSH := []string{"secrets.DSH_LAB_SSH_KEY }}", "secrets.DSH_LAB_KNOWN_HOSTS }}"}
-	for _, ref := range modelKeyRefs(scen) {
-		if strings.Contains(ref, ": secret reference: ") && slices.ContainsFunc(labSSH, func(s string) bool { return strings.HasSuffix(ref, s) }) {
-			continue
-		}
+	// The workflow names no model key anywhere; the s17 job itself reads no secret
+	// at all.
+	for _, ref := range scenarioModelKeyRefs(scen) {
 		t.Errorf("harness-scenarios.yml: %s", ref)
 	}
 	job := strings.TrimRight(workflowJob(t, scen, "s17"), "\n") + "\n"
