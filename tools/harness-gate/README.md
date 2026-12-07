@@ -110,6 +110,7 @@ GOWORK=off go -C tools/harness-gate run . ack-probe --listen 192.168.122.1:47000
 GOWORK=off go -C tools/harness-gate run . preflight --root ../..
 GOWORK=off go -C tools/harness-gate run . scenarios --root ../.. --stage DH-S-17 --evidence FILE
 GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-32 --lane wsl [--route copilot] [--scenario IDs] [--log FILE] --evidence FILE|--run ID
+GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-48 --step 48.11 --lane win --run ID
 GOWORK=off go -C tools/harness-gate run . ready     --root ../.. --stage DH-S-16 [--built]
 GOWORK=off go -C tools/harness-gate run . close     --root ../.. --stage DH-S-16 [--built]
 GOWORK=off go -C tools/harness-gate run . records   --root ../..
@@ -216,7 +217,26 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   session or call token value, naming file and line, never the value; its verdict
   is written into the record before the exit line and sha256. `--route` runs only
   its leg (`copilot-cli` or `claude-code`) with its session credential. The `s32`
-  job of `harness-scenarios.yml` runs it per row.
+  job of `harness-scenarios.yml` runs it per row. `--stage DH-S-39` runs the
+  DH-S-39 rows (`acceptance.SelectS39`) and `--stage DH-S-48` the DH-S-48 rows
+  (`acceptance.SelectS48`, Stage 10.4: steps 48.11..48.15) the same way;
+  `--step 48.<n>` keeps one step's rows and refuses a `--scenario` of another step.
+  A DH-S-48 row's preflight adds `chromium` pinned by `DSH_BROWSER`,
+  `release-candidate` (`DSH_BIN`'s SHA-256 must equal the `exe-sha256` that
+  `rc-preflight` recorded in the `dsh-rc.manifest` beside it, for the version of
+  `DSH_RELEASE_TAG`, before `"$DSH_BIN" --version` must print `dsh <version> (`;
+  a tree build stamped with the same version fails), `libreoffice` for UISIDE-2 and, for WEBAPP-6 and
+  UICONV-7 (win lane only), `reference-runner` (`DSH_REFERENCE_RUNNER` labels the
+  machine; the label is trusted, not verified, so any machine with it set passes;
+  its CPU model and governor, the active power scheme on Windows, are read and
+  recorded but not compared with anything); the record keeps the candidate's `sha256=`, its archive and
+  `archive-sha256=` (the `sha256=` of the `rc-preflight` install line) and version
+  line, the pinned Chrome's path and version, and the runner's CPU and
+  governor, from the check that passed (`S48Probe.CheckIdentify`). Behind the
+  entry gate, the `scenarios` gate admits a row indexed under the run's own stage
+  that requires that stage (DH-E-API-5 requires DH-S-48, which built-through
+  reaches only once the stage closes) and names the admission in the record
+  (`acceptance.PreflightAt`); every other requirement is checked as before.
 - `scenarios` (M1-D-TOOL-6 (a)) runs one stage's scenarios on the development
   host, where the user is signed in, as one evidence record in the format of
   `--evidence` (12.3.5; a tree that is not clean is refused, exit 2): gate
@@ -276,7 +296,11 @@ Copilot CLI 1.0.115 has no non-interactive status command; `none` runs no check.
   and are never probed. It then installs the candidate of the 46.4 release: A
   and C are this platform's archive and `dsh_checksums.txt` from
   `gh release download "$DSH_RELEASE_TAG"`; dsh is extracted only when A's
-  SHA-256 matches C, and the installed `dsh --version` must print V. On
+  SHA-256 matches C, and the installed `dsh --version` must print V; only then
+  is `dsh-rc.manifest` written beside dsh (`archive=`, `archive-sha256=`,
+  `version=`, `exe-sha256=` of the installed dsh; an earlier one is removed
+  first), the record a DH-S-48 `release-candidate` preflight checks `DSH_BIN`
+  against. On
   `--lane win` (run on the Windows host) it then installs that verified
   `dsh.exe` on the clean Windows VM over the `DSH_CLEAN_VM_WIN` SSH alias, so
   the VM needs neither Go nor `harness-gate`: `ssh <alias> cmd /c mkdir

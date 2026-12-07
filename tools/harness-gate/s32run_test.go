@@ -330,6 +330,17 @@ func TestS32ServiceProbe(t *testing.T) {
 		if err := tc.p.check(ctx, tc.s); (err == nil) != tc.ok {
 			t.Errorf("%s: err %v, want ok=%v", tc.name, err, tc.ok)
 		}
+		// identify passes or fails as check does, and a pass names what it found.
+		id, err := tc.p.identify(ctx, tc.s)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: identify err %v, want ok=%v", tc.name, err, tc.ok)
+		}
+		if wantID := tc.ok && tc.s == acceptance.ServiceChromium; (id != "") != wantID {
+			t.Errorf("%s: identify = %q, want an identity: %v", tc.name, id, wantID)
+		}
+	}
+	if id, err := p("linux", nil, browserEnv, path(), chrome("Google Chrome for Testing 158.0.8127.37", page, 0)).identify(ctx, acceptance.ServiceChromium); err != nil || id != "/bin/chrome (version 158.0.8127.37)" {
+		t.Errorf("identify(chromium) = %q, %v; want the pinned path and its version", id, err)
 	}
 	p("linux", nil, none, path(), run(0, "ok")).check(ctx, acceptance.ServiceRouteCopilot)
 	if !slices.Equal(asked, []string{"copilot", "-p", tinyPrompt}) {
