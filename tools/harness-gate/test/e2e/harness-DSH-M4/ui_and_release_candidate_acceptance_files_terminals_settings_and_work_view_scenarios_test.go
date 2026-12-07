@@ -113,8 +113,11 @@ type ftwWorld struct {
 	rowsOn   map[string][]string
 	lines    map[string][]string
 	units    map[string][]string
-	records  map[string]string
-	unitN    int
+	// unready is, once the work session was readied (session), every part of
+	// it each backend lacks; each row then carries ftwSessionClause.
+	unready map[string]string
+	records map[string]string
+	unitN   int
 }
 
 func (w *ftwWorld) tempDir(prefix string) (string, error) {
@@ -660,6 +663,16 @@ const ftwFiles = "TestLaneS48FileRows"
 // the release has no interactive mode to turn on.
 const ftwHostile = "TestLaneS48HostilePreview"
 
+// ftwSchedule is the lane test of the schedule editor of DH-E-UIWORK-3: an
+// invalid cron refused at its field and not stored, and the gap preview naming
+// the date of the zone's published spring transition.
+const ftwSchedule = "TestLaneS48ScheduleForm"
+
+// ftwPreset is the lane test of DH-E-UIWORK-5's lock: a blank session picks
+// the shipped minimal preset, its first turn locks it, a direct put answers
+// 409 agentpreset/locked and the log holds one agent-preset/selected select.
+const ftwPreset = "TestLaneS48PresetLock"
+
 // ftwClauses are the clauses of each DH-S-48 row of steps 48.11..48.15. Beside
 // them every row needs the installed candidate to be the dsh it drives, the
 // signed-in route when its credential is claude-session, and the reference
@@ -738,8 +751,8 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "paging to the start shows every step once"},
 	},
 	"DH-E-UIWORK-3": {
-		{text: "an invalid cron shows the field's message and is not saved"},
-		{text: "the gap preview names the skipped date of the published transition"},
+		{text: "an invalid cron shows the field's message and is not saved", test: ftwSchedule},
+		{text: "the gap preview names the skipped date of the published transition", test: ftwSchedule},
 		{text: "a stale save keeps the typed values and marks the changed field"},
 		{text: "the schedule fires once; its record is ran and links to the turn"},
 		{text: "a second Run now is refused with the next eligible time"},
@@ -753,8 +766,10 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "the repository's index and objects are unmodified"},
 	},
 	"DH-E-UIWORK-5": {
-		{text: "a blank session can choose minimal and the viewer lists its children with their layer"},
-		{text: "the first turn locks the preset; a switch is refused and logged"},
+		{text: "a blank session can choose the shipped minimal preset", test: ftwPreset},
+		{text: "the viewer lists minimal's children with their layer"},
+		{text: "the first request's logged tool schemas are minimal's"},
+		{text: "the first turn locks the preset; a direct switch is refused 409 agentpreset/locked; the log holds one select", test: ftwPreset},
 	},
 	"DH-E-FS-6": { // filesystem.md
 		{text: "the changed-files card shows both files with counts and hunks before and after a restart"},
@@ -1097,6 +1112,9 @@ func (w *ftwWorld) clauseVerdict(b string, c ftwClause) string {
 	if c.text == ftwCandidateClause {
 		return w.candidateVerdict(b)
 	}
+	if c.text == ftwSessionClause {
+		return w.unready[b]
+	}
 	var why []string
 	if c.needs != "" {
 		if v := w.probe(b, c.needs); v != "" {
@@ -1118,9 +1136,11 @@ func (w *ftwWorld) clauseVerdict(b string, c ftwClause) string {
 // session readies the work session on every backend: the signed-in model
 // route (the preflight's own probe), a subagent and a workflow on the
 // installed candidate (ftwSessionWork), and a job, which only the testhook
-// build can start (ftwSessionTest). It writes each backend's record and fails
-// naming every part that is missing.
+// build can start (ftwSessionTest). It writes each backend's record and keeps
+// every missing part as that backend's ftwSessionClause verdict, so the rows
+// of 48.14 and 48.15 still run and each records the session it lacked.
 func (w *ftwWorld) session() error {
+	w.unready = map[string]string{}
 	hooked, cand := map[string][]string{}, map[string][]string{}
 	for _, b := range w.backends {
 		hooked[b], cand[b] = []string{ftwSessionTest}, []string{ftwSessionWork}
@@ -1133,6 +1153,7 @@ func (w *ftwWorld) session() error {
 	}
 	var missing []string
 	for _, b := range w.backends {
+		var lacks []string
 		parts := []struct{ what, why string }{
 			{"model route: " + ftwNeedClaude, w.probe(b, ftwNeedClaude)},
 			{"the installed candidate drives the session", w.candidateVerdict(b)},
@@ -1143,16 +1164,32 @@ func (w *ftwWorld) session() error {
 			w.lines[b] = append(w.lines[b], "session: "+p.what+": "+cmp.Or(p.why, "pass"))
 			if p.why != "" {
 				missing = append(missing, b+": "+p.what+": "+p.why)
+				lacks = append(lacks, p.what+": "+p.why)
 			}
 		}
+		w.unready[b] = strings.Join(lacks, "; ")
 	}
 	if err := w.writeRecords("session"); err != nil {
 		return err
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("the work session is not ready (records %v):\n%s", w.records, strings.Join(missing, "\n"))
+		fmt.Fprintf(os.Stderr, "the work session is not ready (records %v); each row of the steps records it:\n%s\n", w.records, strings.Join(missing, "\n"))
 	}
 	return nil
+}
+
+// ftwSessionClause is every row's clause, once the work session was readied,
+// that the session with subagents, jobs and a workflow is ready on the backend.
+const ftwSessionClause = "the work session with subagents, jobs and a workflow is ready"
+
+// rowClauses are ftwRowClauses(r) and, once the work session was readied,
+// ftwSessionClause.
+func (w *ftwWorld) rowClauses(r acceptance.AcceptanceRow) []ftwClause {
+	cs := ftwRowClauses(r)
+	if w.unready != nil {
+		cs = append([]ftwClause{{text: ftwSessionClause, env: true}}, cs...)
+	}
+	return cs
 }
 
 // runSteps runs, on each backend whose lane has rows of the steps (48.15 then
@@ -1171,7 +1208,7 @@ func (w *ftwWorld) runSteps(steps string) error {
 					return fmt.Errorf("%s has no clauses", r.ID)
 				}
 				w.rowsOn[b] = append(w.rowsOn[b], r.ID)
-				for _, c := range ftwRowClauses(r) {
+				for _, c := range w.rowClauses(r) {
 					if _, ran := w.verdicts[b][c.test]; c.test != "" && !ran && !slices.Contains(tests[b], c.test) {
 						tests[b] = append(tests[b], c.test)
 					}
@@ -1188,7 +1225,7 @@ func (w *ftwWorld) runSteps(steps string) error {
 			for _, r := range rows {
 				var lines []string
 				unmet := 0
-				for i, c := range ftwRowClauses(r) {
+				for i, c := range w.rowClauses(r) {
 					v := w.clauseVerdict(b, c)
 					if v != "" {
 						unmet++

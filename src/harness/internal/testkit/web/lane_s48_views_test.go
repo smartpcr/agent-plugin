@@ -1,0 +1,251 @@
+//go:build scenario
+
+package web
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+	"time"
+	_ "time/tzdata"
+
+	_ "modernc.org/sqlite"
+
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/storage/home names the database file of the home the lane reads its session's log from
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+// laneS48ScheduleInsert mounts the schedule service of the release catalogue
+// (optional.yml) the web profile's schedules page reads; it does not fire.
+const laneS48ScheduleInsert = "    - id: jobs.schedule\n      name: jobs.schedule\n"
+
+// laneS48MinimalInsert declares the shipped minimal preset
+// (bundles/minimal.yml, agentpreset/presets/minimal.yml) beside the web
+// profile's standard; its children's services are mounted by base and web.
+const laneS48MinimalInsert = "    - id: preset.minimal\n      name: agent.preset\n      config:\n" +
+	"        id: minimal\n        name: Minimal\n        description: A small, explicit capability set for an embedding program.\n" +
+	"        children:\n" +
+	"          persona:\n            component: agent.persona\n            config:\n" +
+	"              prefix: '${{ env.DSH_SYSTEM_PROMPT ?? \"You are a helpful agent. Use the tools you have to do what you are asked.\" }}'\n" +
+	"              complete: true\n              includeRuntimeContext: false\n" +
+	"          fs.tools:\n            config:\n              tools: [read_image]\n" +
+	"          shell:\n            component: shellexec.tools-persistent\n            config:\n" +
+	"              backend: '${{ os == \"windows\" ? \"pwsh\" : \"bash\" }}'\n"
+
+// laneGapZone is the first of a few zones whose next clock change after now
+// is a spring gap from 02:00 to 03:00, and that change's local date. It scans
+// the zone data the test links (the published transitions) hour by hour, so
+// it shares no code with the product's preview.
+func laneGapZone(t *testing.T, now time.Time) (zone, date string) {
+	t.Helper()
+	for _, name := range []string{"America/New_York", "Europe/Berlin", "Australia/Sydney"} {
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatalf("zone %s: %v", name, err)
+		}
+		at := now.Truncate(time.Hour)
+		_, before := at.In(loc).Zone()
+		for end := at.Add(366 * 24 * time.Hour); at.Before(end); at = at.Add(time.Hour) {
+			_, off := at.Add(time.Hour).In(loc).Zone()
+			if off == before {
+				continue
+			}
+			if wall := at.Add(time.Hour).In(time.FixedZone("", before)); off-before == 3600 && wall.Hour() == 2 && wall.Minute() == 0 {
+				return name, at.Add(time.Hour).In(loc).Format("2006-01-02")
+			}
+			break
+		}
+	}
+	t.Fatalf("no zone among the lane's has a 02:00 spring gap as its next change after %s", now)
+	return "", ""
+}
+
+// laneFill sets the named fields of the form matched by sel and is the
+// expression's own check that every one took.
+func laneFill(sel string, fields map[string]string) string {
+	s, _ := json.Marshal(sel)
+	f, _ := json.Marshal(fields)
+	return `(() => { const f = document.querySelector(` + string(s) + `); const v = ` + string(f) + `;` +
+		` for (const [k, x] of Object.entries(v)) { const el = f.elements[k]; el.value = x; el.dispatchEvent(new Event('input', {bubbles: true})); }` +
+		` return Object.entries(v).every(([k, x]) => f.elements[k].value === x); })()`
+}
+
+// peer is a second Chrome signed in as the owner with r's session cookie, as
+// a person on another profile. Its console is no tripwire: a refusal a step
+// provokes on purpose lands there, not on the lane's own page.
+func (r *laneRun) peer(t *testing.T, name string) *laneRun {
+	t.Helper()
+	cookies, err := r.b.Cookies()
+	if err != nil || len(cookies) == 0 {
+		t.Fatalf("the lane's browser holds no owner session cookie: %v %v", cookies, err)
+	}
+	c := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile-"+name), 10*time.Minute)
+	for _, k := range cookies {
+		if err := c.SetCookie(r.proxy.URL()+"/", k.Name, k.Value); err != nil {
+			t.Fatalf("signing in browser %s: %v", name, err)
+		}
+	}
+	return &laneRun{in: r.in, b: c, proxy: r.proxy, work: r.work, home: r.home}
+}
+
+// newSchedule opens "new schedule" on r's page and is the form's selector.
+func (r *laneRun) newSchedule(t *testing.T) string {
+	t.Helper()
+	if err := r.b.Navigate(r.proxy.URL() + "/schedules/new"); err != nil {
+		t.Fatalf("open new schedule: %v", err)
+	}
+	form := `#schedule-form form.ws-form`
+	r.waitFor(t, "the new-schedule form", laneReady+`!!document.querySelector('`+form+` #schedule-save')`)
+	return form
+}
+
+// TestLaneS48ScheduleForm is the editor half of DH-E-UIWORK-3 on the shipped
+// schedules page: "daily 02:30" typed into "new schedule" in a zone whose
+// next clock change is a spring gap previews a note naming the skipped date,
+// the zone's published transition; then, from a second profile, an invalid
+// cron expression saved shows its message at the timing fields, keeps the
+// typed values and stores nothing. No tripwire fires on the lane's page.
+func TestLaneS48ScheduleForm(t *testing.T) {
+	r := startLaneWith(t, laneS48ScheduleInsert)
+	form := r.newSchedule(t)
+
+	zone, skipped := laneGapZone(t, time.Now())
+	ok, err := scenario.Eval[bool](r.b, laneFill(form, map[string]string{
+		"title": "lane standup", "prompt": "Summarise the lane.", "kind": "daily", "clock": "02:30", "zone": zone,
+	}))
+	if err != nil || !ok {
+		t.Fatalf("type daily 02:30 in %s: %v %v", zone, ok, err)
+	}
+	if _, err := scenario.Eval[bool](r.b, `document.querySelector('`+form+`').elements['zone'].dispatchEvent(new Event('change', {bubbles: true}))`); err != nil {
+		t.Fatalf("change the timing: %v", err)
+	}
+	want := "02:30 does not exist on " + skipped + ": that occurrence is skipped."
+	wq, _ := json.Marshal(want)
+	r.waitFor(t, "the preview's gap note for "+zone+" on "+skipped,
+		`(() => { const n = document.querySelector('#schedule-preview p.ws-note[data-note="gap"]'); return !!n && n.textContent.trim() === `+string(wq)+` && document.querySelectorAll('#schedule-preview time').length > 0; })()`)
+
+	p := r.peer(t, "B")
+	pform := p.newSchedule(t)
+	ok, err = scenario.Eval[bool](p.b, laneFill(pform, map[string]string{
+		"title": "lane standup", "prompt": "Summarise the lane.", "kind": "cron", "expr": "61 * * * *",
+	}))
+	if err != nil || !ok {
+		t.Fatalf("type the invalid rule: %v %v", ok, err)
+	}
+	if err := p.b.Click("#schedule-save"); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	p.waitFor(t, "the invalid rule's message at the timing fields, the typed values kept",
+		`(() => { const f = document.querySelector('`+pform+`'); const e = f?.querySelector('fieldset.ws-timing .ws-field-error'); return !!e && e.textContent.trim() !== '' && e.offsetParent !== null && f.elements['expr'].value === '61 * * * *' && f.elements['title'].value === 'lane standup'; })()`)
+	if rows, err := scenario.Eval[float64](r.b, `(async () => { const html = await (await fetch('/schedules', {credentials: 'same-origin'})).text(); return new DOMParser().parseFromString(html, 'text/html').querySelectorAll('li.ws-row[data-schedule]').length; })()`); err != nil || rows != 0 {
+		t.Errorf("schedules listed after the refused save: %v (%v), want none", rows, err)
+	}
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
+
+// laneSelected is every agent-preset/selected record of the lane session's
+// log, in order, read from the home's database read-only beside the running
+// host.
+func laneSelected(t *testing.T, root string) []struct{ Preset, Cause string } {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(home.New(root).DB())+"?mode=ro&_pragma=busy_timeout(2000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, `SELECT e.data FROM events e JOIN sessions s ON s.uid = e.session WHERE s.id = ? AND e.type = 'agent-preset/selected' ORDER BY e.seq`, laneSession)
+	if err != nil {
+		t.Fatalf("read the session's log: %v", err)
+	}
+	defer rows.Close()
+	var out []struct{ Preset, Cause string }
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			t.Fatal(err)
+		}
+		var s struct {
+			Preset string `json:"preset"`
+			Cause  string `json:"cause"`
+		}
+		if err := json.Unmarshal([]byte(data), &s); err != nil {
+			t.Fatalf("agent-preset/selected %q: %v", data, err)
+		}
+		out = append(out, struct{ Preset, Cause string }{s.Preset, s.Cause})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestLaneS48PresetLock is the lock half of DH-E-UIWORK-5 on the shipped
+// Agent preset section: a blank session picks minimal; its first turn locks
+// the section to a read-only chip; a direct put of standard is refused 409
+// agentpreset/locked; the session's log holds one agent-preset/selected with
+// cause select, for minimal, and none after it. No tripwire fires on the lane's
+// page.
+func TestLaneS48PresetLock(t *testing.T) {
+	const answer = "The lane answers on minimal."
+	r := startLaneWith(t, laneS48MinimalInsert, laneText("m1", answer))
+	r.dock(t)
+	sec := `#preset-` + laneSession
+	r.waitFor(t, "the Agent preset section, open, with minimal offered", `(() => { const s = document.querySelector('`+sec+`'); return !!s && s.dataset.locked === 'false' && !!s.querySelector('option[value="minimal"]:not([disabled])'); })()`)
+	if ok, err := scenario.Eval[bool](r.b, `(() => { const c = document.querySelector('`+sec+`-choice'); c.value = 'minimal'; c.dispatchEvent(new Event('change', {bubbles: true})); return c.value === 'minimal'; })()`); err != nil || !ok {
+		t.Fatalf("choose minimal: %v %v", ok, err)
+	}
+	if err := r.b.Click(sec + `-use`); err != nil {
+		t.Fatalf("use minimal: %v", err)
+	}
+	r.waitFor(t, "the section bound to minimal, still open", `(() => { const s = document.querySelector('`+sec+`'); return !!s && s.dataset.preset === 'minimal' && s.dataset.locked === 'false'; })()`)
+
+	r.send(t, "Answer on the chosen preset.")
+	r.waitFor(t, "the first turn's answer", shows(answer)+` && `+idle)
+	r.waitFor(t, "the section locked to the minimal chip", `(() => { const s = document.querySelector('`+sec+`'); return !!s && s.dataset.locked === 'true' && s.dataset.preset === 'minimal' && !!document.querySelector('`+sec+`-chip') && !s.querySelector('form, select'); })()`)
+
+	type refusal struct {
+		Status int    `json:"status"`
+		Reason string `json:"reason"`
+	}
+	// The direct post comes from a second profile, whose console is no tripwire.
+	p := r.peer(t, "B")
+	p.open(t)
+	p.waitFor(t, "the second profile's section, read-only", `(() => { const s = document.querySelector('`+sec+`'); return !!s && s.dataset.locked === 'true' && !s.querySelector('form, select'); })()`)
+	got, err := scenario.Eval[refusal](p.b, `(async () => {
+  const h = JSON.parse(document.body.getAttribute('hx-headers') || '{}');
+  const res = await fetch('/sessions/`+laneSession+`/preset', {method: 'PUT', credentials: 'same-origin',
+    headers: Object.assign({'Accept': 'application/json'}, h), body: new URLSearchParams({_token: h['X-DSH-Token'] || '', preset: 'standard'})});
+  let reason = '';
+  try { reason = (await res.json()).reason || ''; } catch (_) {}
+  return {status: res.status, reason};
+})()`)
+	if err != nil || got.Status != 409 || got.Reason != "agentpreset/locked" {
+		t.Errorf("a direct put of standard after the first turn: %+v (%v), want 409 agentpreset/locked", got, err)
+	}
+	r.open(t)
+	r.waitFor(t, "the reopened section still locked to minimal", `(() => { const s = document.querySelector('`+sec+`'); return !!s && s.dataset.locked === 'true' && s.dataset.preset === 'minimal'; })()`)
+
+	sel := laneSelected(t, r.home)
+	var picks int
+	for _, s := range sel {
+		if s.Cause == "select" {
+			picks++
+			if s.Preset != "minimal" {
+				t.Errorf("agent-preset/selected cause select for %q, want minimal", s.Preset)
+			}
+		}
+	}
+	if picks != 1 || len(sel) == 0 || sel[len(sel)-1].Preset != "minimal" {
+		t.Errorf("the session's agent-preset/selected records %+v: want one with cause select, the last for minimal", sel)
+	}
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}

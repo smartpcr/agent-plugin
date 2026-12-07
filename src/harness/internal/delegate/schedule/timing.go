@@ -180,16 +180,19 @@ func (t Timing) Notes(now time.Time, view *time.Location) []Note {
 	if loc == nil {
 		return nil
 	}
-	_, end := now.In(loc).ZoneBounds()
-	if end.IsZero() || end.Sub(now) > NoteHorizon {
-		return nil
-	}
+	// ZoneBounds may end a zone at a year's end where the offset goes on
+	// unchanged (an extended rule), so walk on to the bound that changes it.
 	_, before := now.In(loc).Zone()
-	_, after := end.In(loc).Zone()
-	shift := time.Duration(after-before) * time.Second
-	if shift == 0 {
-		return nil
+	end, after := now, before
+	for after == before {
+		_, next := end.In(loc).ZoneBounds()
+		if next.IsZero() || !next.After(end) || next.Sub(now) > NoteHorizon {
+			return nil
+		}
+		end = next
+		_, after = end.In(loc).Zone()
 	}
+	shift := time.Duration(after-before) * time.Second
 	at := end.In(loc)
 	if t.Kind == KindEvery {
 		return []Note{{Kind: NoteElapsed, At: at, Shift: shift}}
