@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -203,6 +204,76 @@ func TestRCZoneScenariosRunOnTheCleanVM(t *testing.T) {
 	t.Setenv(rcOnVMEnv, "1")
 	if n := rcZoneNeeds(); slices.Contains(n.Env, rcCleanVMEnv) {
 		t.Errorf("on the VM the zone scenarios need the VM again: %+v", n)
+	}
+}
+
+// TestRCCleanVMRemovesItsDirectoryAfterCancellation checks that the clean VM's
+// directory is removed when the scenario's context ends after mkdir -- during
+// the transfer or while run.cmd runs -- by an ssh started on a live, bounded
+// context of its own, and that the error keeps the cancellation and a failed
+// removal both.
+func TestRCCleanVMRemovesItsDirectoryAfterCancellation(t *testing.T) {
+	const alias, dir, id, test = "cleanwin", "dsh-rc48-0123456789abcdef", "DH-E-UTIL-3", "TestZoneRulesResolveWithoutZoneDatabase"
+	bin, self := filepath.Join(t.TempDir(), "dsh.exe"), filepath.Join(t.TempDir(), "scenarios.test.exe")
+	for _, p := range []string{bin, self} {
+		if err := os.WriteFile(p, []byte(p), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name     string
+		cancelAt func(argv []string) bool
+		rmFails  bool
+	}{
+		{"cancelled during the transfer", func(argv []string) bool { return argv[0] == "scp" }, false},
+		{"cancelled while run.cmd runs", func(argv []string) bool { return slices.Contains(argv, dir+`\run.cmd`) }, false},
+		{"cancelled and the removal fails", func(argv []string) bool { return argv[0] == "scp" }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var removed []error
+			var bounded bool
+			sent := map[string]string{} // VM file name -> the controller file scp sent
+			// run behaves as rcExec: a command cannot start on an ended context,
+			// and one running when it ends is killed.
+			run := func(ctx context.Context, argv ...string) (string, int, error) {
+				if slices.Contains(argv, "rmdir") {
+					removed = append(removed, ctx.Err())
+					_, bounded = ctx.Deadline()
+					if c.rmFails {
+						return "Access is denied.", 5, nil
+					}
+					return "", 0, nil
+				}
+				if err := ctx.Err(); err != nil {
+					return "", 0, err
+				}
+				if c.cancelAt(argv) {
+					cancel()
+					return "", -1, nil
+				}
+				switch last := argv[len(argv)-1]; {
+				case argv[0] == "scp":
+					sent[strings.TrimPrefix(last, alias+":"+dir+"/")] = argv[len(argv)-2]
+				case slices.Contains(argv, "certutil"):
+					sum, err := rcFileSHA(sent[strings.TrimPrefix(argv[len(argv)-2], dir+`\`)])
+					return sum, 0, err
+				}
+				return "", 0, nil
+			}
+			_, err := rcRemote(ctx, run, alias, dir, bin, self, id, test, time.Minute, t.TempDir())
+			switch {
+			case len(removed) != 1:
+				t.Fatalf("rmdir dispatched %d times, want once: %v", len(removed), err)
+			case removed[0] != nil || !bounded:
+				t.Errorf("rmdir dispatched on an ended or unbounded context (%v, deadline %v)", removed[0], bounded)
+			case !errors.Is(err, context.Canceled):
+				t.Errorf("the error does not keep the cancellation: %v", err)
+			case c.rmFails && !strings.Contains(fmt.Sprint(err), "rmdir "+dir):
+				t.Errorf("the error does not keep the failed removal: %v", err)
+			}
+		})
 	}
 }
 

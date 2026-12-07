@@ -43,6 +43,10 @@ const rcCleanVMEnv = "DSH_CLEAN_VM_WIN"
 // which also ships the files, gets three of them.
 const rcZoneDeadline = 10 * time.Minute
 
+// rcVMCleanup bounds the removal of the VM's directory, which runs on a context
+// of its own once the scenario's has ended.
+const rcVMCleanup = 2 * time.Minute
+
 // rcVMSSH are the ssh and scp options: never a prompt, a bounded connect.
 var rcVMSSH = []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10"}
 
@@ -130,21 +134,29 @@ func rcRemote(ctx context.Context, run rcVMRun, alias, dir, bin, self, id, test 
 	case !rcVMDir.MatchString(dir), !rcVMID.MatchString(id), !rcVMTest.MatchString(test):
 		return "", fmt.Errorf("directory %q, scenario %q or test %q cannot be passed to the VM's cmd", dir, id, test)
 	}
-	remote := func(what string, command ...string) (string, error) {
+	remote := func(ctx context.Context, what string, command ...string) (string, error) {
 		o, code, err := run(ctx, slices.Concat([]string{"ssh"}, rcVMSSH, []string{alias}, command)...)
 		switch {
 		case err != nil:
-			return o, fmt.Errorf("clean VM %s: %s: %v", alias, what, err)
+			return o, fmt.Errorf("clean VM %s: %s: %w", alias, what, err)
 		case code != 0:
 			return o, fmt.Errorf("clean VM %s: %s exited %d: %s", alias, what, code, strings.TrimSpace(o))
 		}
 		return o, nil
 	}
-	if _, err := remote("mkdir "+dir, "cmd", "/c", "mkdir", dir); err != nil {
+	if _, err := remote(ctx, "mkdir "+dir, "cmd", "/c", "mkdir", dir); err != nil {
 		return "", err
 	}
 	defer func() {
-		if _, rmErr := remote("rmdir "+dir, "cmd", "/c", "rmdir", "/s", "/q", dir); rmErr != nil {
+		// A step that failed because ctx ended says so, and the directory is
+		// still removed: ctx can no longer start a command, so the removal
+		// gets a bounded context of its own.
+		if cause := ctx.Err(); err != nil && cause != nil && !errors.Is(err, cause) {
+			err = errors.Join(err, fmt.Errorf("clean VM %s: %s: %w", alias, test, cause))
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rcVMCleanup)
+		defer cancel()
+		if _, rmErr := remote(cleanup, "rmdir "+dir, "cmd", "/c", "rmdir", "/s", "/q", dir); rmErr != nil {
 			err = errors.Join(err, rmErr)
 		}
 	}()
@@ -161,7 +173,7 @@ func rcRemote(ctx context.Context, run rcVMRun, alias, dir, bin, self, id, test 
 		if err != nil || code != 0 {
 			return "", fmt.Errorf("clean VM %s: scp %s: exit %d, %v: %s", alias, f.from, code, err, strings.TrimSpace(o))
 		}
-		o, err = remote("certutil -hashfile "+f.name, "cmd", "/c", "certutil", "-hashfile", dir+`\`+f.name, "SHA256")
+		o, err = remote(ctx, "certutil -hashfile "+f.name, "cmd", "/c", "certutil", "-hashfile", dir+`\`+f.name, "SHA256")
 		if err != nil {
 			return "", err
 		}
