@@ -5,7 +5,8 @@
 //
 // Normalisation is a fixed table, applied after export: each kind of value that
 // differs between two runs of the same scenario (a session or message id, a
-// clock reading, a duration, the scratch home and workspace) is replaced by a
+// clock reading, a duration, a request's heuristic token estimate, which counts
+// the workspace path, the scratch home and workspace) is replaced by a
 // token naming its kind and, for an identity, its order of first appearance, so
 // equal ids get equal tokens and two runs compare byte for byte. "Fix fixtures, not
 // normalisers": a value the table does not name stays as it is, and a difference
@@ -41,8 +42,9 @@ type kind struct {
 	// group, when 1, says submatch 1 is the value and the rest of the match is
 	// kept.
 	group int
-	// plain kinds (clock readings, durations) get the one token <name>: whether
-	// two of them are equal is chance, not identity, so it is not recorded.
+	// plain kinds (clock readings, durations, estimates) get the one token
+	// <name>: whether two of them are equal is chance, not identity, so it is
+	// not recorded.
 	plain bool
 }
 
@@ -58,6 +60,12 @@ var table = []kind{
 	// that holds them, plain or inside an escaped payload string.
 	{name: "time", plain: true, re: regexp.MustCompile(`\\?"(?:time|start|end|first_token|[a-z_]*_at)\\?":(-?\d{10,})`), group: 1},
 	{name: "ms", plain: true, re: regexp.MustCompile(`\\?"[a-z_]*(?:_ms|_ns)\\?":(\d+)`), group: 1},
+	// The token meter's heuristic price of the request sent (the estimate of an
+	// assistant/message or assistant/attempt) counts the request's characters,
+	// the absolute path of its working-directory context line included, so it
+	// differs with the scratch workspace's path length. The provider-reported
+	// usage stays exact.
+	{name: "estimate", plain: true, re: regexp.MustCompile(`\\?"estimate\\?":(\d+)`), group: 1},
 	// A request digest covers the run's ids, so it differs between runs; the
 	// requests themselves are compared normalised instead.
 	{name: "digest", re: regexp.MustCompile(`\\?"request_digest\\?":\\?"(sha256:[0-9a-f]{64})\\?"`), group: 1},
