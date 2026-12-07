@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui ui.Req is the request type the product renderer and message catalogue take; the expected text is computed from it
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/msg msg.ToolcardReturnedLater and msg.ToolcardReturnedFailed are the catalogue keys whose text the late-return cards must show
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/toolcard toolcard.Failed, Finished and OutcomeUnknown are the product's card states the assertions compare against
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
+)
+
+// The data-state values of a tool card the assertions compare against. The
+// scenario is authored ahead of the stages it requires, so it states them
+// rather than importing the product's own.
+const (
+	uiconv5Failed         = "failed"
+	uiconv5Finished       = "finished"
+	uiconv5OutcomeUnknown = "outcome-unknown"
 )
 
 // uiconv5Card is one tool card as the browser showed it: its call, kind (the
@@ -149,10 +152,10 @@ func untruthful(r uiconv5Report, before, after string) []string {
 		return c
 	}
 	cmd := need(r.Returned, "returned", "command")
-	if cmd.State != string(toolcard.Failed) || !cmd.Colours || !strings.Contains(cmd.Text, "100%") || !strings.Contains(cmd.Text, "exit") {
+	if cmd.State != uiconv5Failed || !cmd.Colours || !strings.Contains(cmd.Text, "100%") || !strings.Contains(cmd.Text, "exit") {
 		miss = append(miss, "the command card does not show a failed call with its final progress line, colours and exit code: "+cmd.State+" "+cmd.Text)
 	}
-	if edit := need(r.Returned, "returned", "edit"); edit.State != string(toolcard.Finished) {
+	if edit := need(r.Returned, "returned", "edit"); edit.State != uiconv5Finished {
 		miss = append(miss, "the edit card is not finished: "+edit.State)
 	} else {
 		miss = append(miss, diffMisses(edit, before, after)...)
@@ -161,10 +164,10 @@ func untruthful(r uiconv5Report, before, after string) []string {
 	if nested.Parent == "" || nested.Parent != script.Call {
 		miss = append(miss, "the nested call is not a child row of the script's card: parent "+nested.Parent+", script "+script.Call)
 	}
-	if hung := need(r.Detached, "detached", "hung"); hung.State != string(toolcard.OutcomeUnknown) {
+	if hung := need(r.Detached, "detached", "hung"); hung.State != uiconv5OutcomeUnknown {
 		miss = append(miss, "the hung tool's card is not outcome-unknown while detached: "+hung.State)
 	}
-	if hung := need(r.Returned, "returned", "hung"); hung.State != string(toolcard.OutcomeUnknown) || (hung.Late != "ok" && hung.Late != "failed") ||
+	if hung := need(r.Returned, "returned", "hung"); hung.State != uiconv5OutcomeUnknown || (hung.Late != "ok" && hung.Late != "failed") ||
 		!strings.Contains(hung.Text, lateText(hung.Late)) {
 		miss = append(miss, "the hung tool's card does not say it returned later, with success or failure: "+hung.State+" "+hung.Late+" "+hung.Text)
 	}
@@ -231,14 +234,15 @@ func lineDiff(before, after string) (added, removed []string) {
 	return added, removed
 }
 
-// lateText is the English text a card shows for its data-late value.
+// lateText is the English text a card shows for its data-late value: the
+// English catalogue's toolcard.returned-later.ok and .failed
+// (uiconv_check_test.go holds them equal).
 func lateText(late string) string {
-	en := ui.Req{Lang: "en"}
 	switch late {
 	case "ok":
-		return en.T(msg.ToolcardReturnedLater)
+		return "Returned later: succeeded."
 	case "failed":
-		return en.T(msg.ToolcardReturnedFailed)
+		return "Returned later: failed."
 	}
 	return "\x00no late return"
 }

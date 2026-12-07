@@ -10,13 +10,17 @@ import (
 	"testing"
 	"time"
 
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/human/approval the step-4 assertion compares the recorded outcome with approval.OutcomeAllowedByGrant, the product's own outcome value
-	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui ui.Req is the request type the product renderer and message catalogue take; the expected text is computed from it
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/msg msg.ToolcardAllowedByGrant is the catalogue key whose English text the decision line must contain
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+)
+
+// Step 4 of DH-E-UICONV-4's Then: a call the session grant allowed records the
+// outcome allowed-by-grant, and its card says "allowed by session grant" (the
+// English catalogue's toolcard.decision.allowed-by-grant; uiconv_check_test.go
+// holds the two equal). The scenario is authored ahead of the stages it
+// requires, so it states them rather than importing the product's values.
+const (
+	uiconv4GrantOutcome = "allowed-by-grant"
+	uiconv4ByGrant      = "allowed by session grant"
 )
 
 // uiconv4Report is what DSH_SCENARIO_UICONV4_UI writes for one phase: per
@@ -163,9 +167,8 @@ func uiconv4Before(r uiconv4Report, dir string) []string {
 	if len(r.StripA) != 1 || len(r.StripB) != 1 {
 		miss = append(miss, fmt.Sprintf("step 3: strips A %q B %q, want the one grant in each", r.StripA, r.StripB))
 	}
-	byGrant := ui.Req{Lang: "en"}.T(msg.ToolcardAllowedByGrant)
-	if r.ThirdPrompted || r.ThirdOutcome != string(approval.OutcomeAllowedByGrant) || !strings.Contains(r.ThirdDecision, byGrant) {
-		miss = append(miss, fmt.Sprintf("step 4: prompted %v, decision %q %q, want no prompt and %q (%s)", r.ThirdPrompted, r.ThirdOutcome, r.ThirdDecision, byGrant, approval.OutcomeAllowedByGrant))
+	if r.ThirdPrompted || r.ThirdOutcome != uiconv4GrantOutcome || !strings.Contains(r.ThirdDecision, uiconv4ByGrant) {
+		miss = append(miss, fmt.Sprintf("step 4: prompted %v, decision %q %q, want no prompt and %q (%s)", r.ThirdPrompted, r.ThirdOutcome, r.ThirdDecision, uiconv4ByGrant, uiconv4GrantOutcome))
 	}
 	if len(r.RevokedStripA) != 0 || len(r.RevokedStripB) != 0 || !r.FourthPrompt {
 		miss = append(miss, fmt.Sprintf("step 5: strips A %q B %q, fourth prompted %v", r.RevokedStripA, r.RevokedStripB, r.FourthPrompt))

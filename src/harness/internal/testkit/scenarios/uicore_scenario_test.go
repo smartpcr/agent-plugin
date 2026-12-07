@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	//lint:ignore scenarioimport the C86 operator-step scenarios drive headless Chromium through the browser lane's driver (impl.md Stage 5.1); it reaches no product internals
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -108,10 +106,10 @@ func TestFeatureLeavesAndReturnsLive(t *testing.T) {
 		return s
 	}
 	waitUntil(t, uicoreBound, "the live stream and the feature's nav item and island", func() bool {
-		live, err := browser.Eval[bool](b, `document.querySelector('#ui-state')?.dataset.state === 'live'`)
+		live, err := scenario.Eval[bool](b, `document.querySelector('#ui-state')?.dataset.state === 'live'`)
 		return err == nil && live && shown() == [2]bool{true, true}
 	})
-	if _, err := browser.Eval[bool](b, `window.uicore1Kept = true`); err != nil {
+	if _, err := scenario.Eval[bool](b, `window.uicore1Kept = true`); err != nil {
 		t.Fatal(err)
 	}
 	var url string
@@ -197,9 +195,9 @@ type uicore2Layout struct {
 	Width     float64 `json:"width"`
 }
 
-func uicore2Reading(t *testing.T, b *browser.Browser) uicore2Layout {
+func uicore2Reading(t *testing.T, b *scenario.Browser) uicore2Layout {
 	t.Helper()
-	raw, err := browser.Eval[string](b, uicore2Read)
+	raw, err := scenario.Eval[string](b, uicore2Read)
 	var l uicore2Layout
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &l)
@@ -269,8 +267,8 @@ func TestReconnectKeepsScrollAndPaneSizes(t *testing.T) {
 	bin := dshBinary(t, "testhook")
 	home := uicoreHome(t)
 	work := filepath.Join(filepath.Dir(home), "work")
-	wd, scenario := filepath.Join(work, "proj"), filepath.Join(work, "recording")
-	for _, d := range []string{wd, scenario} {
+	wd, recording := filepath.Join(work, "proj"), filepath.Join(work, "recording")
+	for _, d := range []string{wd, recording} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -282,10 +280,10 @@ func TestReconnectKeepsScrollAndPaneSizes(t *testing.T) {
 	last := fmt.Sprintf("Line %d of the long replay answer.", uicore2Lines)
 	rec := newFS3Replay("uicore2")
 	rec.step(map[string]any{"kind": "text", "text": map[string]any{"text": long.String()}})
-	if err := os.WriteFile(filepath.Join(scenario, "session.jsonl"), []byte(strings.Join(rec.lines, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(recording, "session.jsonl"), []byte(strings.Join(rec.lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host := startDshOnTerminal(t, nil, bin, uicoreArgs(t, home, uicore3Layers(t, work, scenario)...)...)
+	host := startDshOnTerminal(t, nil, bin, uicoreArgs(t, home, uicore3Layers(t, work, recording)...)...)
 	link := host.waitFor(t, uicoreBound, "readiness with a launch token", human6Link)
 	wh := &webHost{dshHost: host, home: home, link: link}
 	seen := []string{link}
@@ -301,10 +299,10 @@ func TestReconnectKeepsScrollAndPaneSizes(t *testing.T) {
 	if err := b.SetViewport(uicore2Width, uicore2Height); err != nil {
 		t.Fatal(err)
 	}
-	until := func(b *browser.Browser, what, expr string) {
+	until := func(b *scenario.Browser, what, expr string) {
 		t.Helper()
 		waitUntil(t, uicoreBound, what, func() bool {
-			ok, err := browser.Eval[bool](b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
+			ok, err := scenario.Eval[bool](b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
 			return err == nil && ok
 		})
 	}
@@ -315,7 +313,7 @@ func TestReconnectKeepsScrollAndPaneSizes(t *testing.T) {
 	until(b, "the long reply and the live stream", uicore3Shows(last)+` && `+uiconvLive)
 
 	// The Given, through the driver: the frame's controls, then the scroll.
-	if ok, _ := browser.Eval[bool](b, `!!document.querySelector(`+jsString(uicore2Collapse)+`)`); ok {
+	if ok, _ := scenario.Eval[bool](b, `!!document.querySelector(`+jsString(uicore2Collapse)+`)`); ok {
 		if err := b.Click(uicore2Collapse); err != nil {
 			t.Fatalf("folding nav to its rail: %v", err)
 		}
@@ -323,8 +321,8 @@ func TestReconnectKeepsScrollAndPaneSizes(t *testing.T) {
 	} else {
 		uicore2Owed(t, "the page draws no control folding nav to its rail ("+uicore2Collapse+"), and no stored frame preference reaches <body> (shell.Look.Dock is never set)")
 	}
-	if ok, _ := browser.Eval[bool](b, `!!document.querySelector(`+jsString(uicore2Splitter)+`)`); ok {
-		if _, err := browser.Eval[bool](b, `(document.querySelector(`+jsString(uicore2Splitter)+`).focus(), true)`); err != nil {
+	if ok, _ := scenario.Eval[bool](b, `!!document.querySelector(`+jsString(uicore2Splitter)+`)`); ok {
+		if _, err := scenario.Eval[bool](b, `(document.querySelector(`+jsString(uicore2Splitter)+`).focus(), true)`); err != nil {
 			t.Fatal(err)
 		}
 		for i := 0; i < 400 && math.Abs(uicore2Reading(t, b).Aside-uicore2Aside) > uicore2Within; i++ {
@@ -367,11 +365,11 @@ func TestReconnectKeepsScrollAndPaneSizes(t *testing.T) {
 		t.Fatalf("the second profile opening a fresh link: %v", err)
 	}
 	until(second, "the second profile signed in (a page with its form token)", `document.body && document.body.getAttribute('hx-headers')`)
-	if code, err := browser.Eval[int](second, fmt.Sprintf(chromiumPost, jsString("/auth/revoke-all"), jsString(""))); err != nil || code != http.StatusNoContent {
+	if code, err := scenario.Eval[int](second, fmt.Sprintf(chromiumPost, jsString("/auth/revoke-all"), jsString(""))); err != nil || code != http.StatusNoContent {
 		t.Fatalf("the second profile signing the browsers out (revoke-all): %d %v, want 204", code, err)
 	}
 	waitUntil(t, uicoreBound, "the first profile's stream ended by the sign-out", func() bool {
-		st, err := browser.Eval[string](b, `document.querySelector('#ui-state')?.dataset.state || ''`)
+		st, err := scenario.Eval[string](b, `document.querySelector('#ui-state')?.dataset.state || ''`)
 		return err == nil && st != "live"
 	})
 	if err := b.Navigate(fresh()); err != nil {
@@ -447,10 +445,10 @@ func uicore3Layers(t *testing.T, work, scenario string) []string {
 
 // uicore3Tab presses Tab, as a person moves focus, until the focused element
 // a satisfies the expression pred, and fails t when a full pass never does.
-func uicore3Tab(t *testing.T, b *browser.Browser, what, pred string) {
+func uicore3Tab(t *testing.T, b *scenario.Browser, what, pred string) {
 	t.Helper()
 	for i := 0; i < 400; i++ {
-		ok, err := browser.Eval[bool](b, `(() => { const a = document.activeElement; try { return !!a && !!(`+pred+`); } catch (_) { return false; } })()`)
+		ok, err := scenario.Eval[bool](b, `(() => { const a = document.activeElement; try { return !!a && !!(`+pred+`); } catch (_) { return false; } })()`)
 		if err == nil && ok {
 			return
 		}
@@ -458,8 +456,8 @@ func uicore3Tab(t *testing.T, b *browser.Browser, what, pred string) {
 			t.Fatalf("Tab towards %s: %v", what, err)
 		}
 	}
-	focused, _ := browser.Eval[string](b, `document.activeElement ? document.activeElement.outerHTML.slice(0, 200) : ''`)
-	dbg, _ := browser.Eval[string](b, `JSON.stringify({width: innerWidth, nav: getComputedStyle(document.querySelector('#nav') || document.body).display, inert: [...document.querySelectorAll('[inert]')].map((e) => e.id)})`)
+	focused, _ := scenario.Eval[string](b, `document.activeElement ? document.activeElement.outerHTML.slice(0, 200) : ''`)
+	dbg, _ := scenario.Eval[string](b, `JSON.stringify({width: innerWidth, nav: getComputedStyle(document.querySelector('#nav') || document.body).display, inert: [...document.querySelectorAll('[inert]')].map((e) => e.id)})`)
 	t.Fatalf("Tab never reaches %s; focus is on %s; %s", what, focused, dbg)
 }
 
@@ -478,7 +476,7 @@ const uicore3ModelOwed = "OWED (DH-E-UICORE-3): the session's model is selected 
 // DH-E-UICORE-3 stays open: a pass of this test does not prove the scenario's
 // "every action by keyboard alone" clause for model selection. Delete this
 // helper and its call when the gap closes.
-func uicore3Model(t *testing.T, b *browser.Browser, path string) {
+func uicore3Model(t *testing.T, b *scenario.Browser, path string) {
 	t.Helper()
 	t.Log(uicore3ModelOwed)
 	uicoreModel(t, b, path)
@@ -486,9 +484,9 @@ func uicore3Model(t *testing.T, b *browser.Browser, path string) {
 
 // uicoreModel selects the replay model for the session at path from the open
 // page b with its form token (PUT /sessions/{sid}/model).
-func uicoreModel(t *testing.T, b *browser.Browser, path string) {
+func uicoreModel(t *testing.T, b *scenario.Browser, path string) {
 	t.Helper()
-	if _, err := browser.Eval[bool](b, `(() => {
+	if _, err := scenario.Eval[bool](b, `(() => {
   window.uicore3Status = undefined;
   const h = JSON.parse(document.body.getAttribute('hx-headers') || '{}');
   const body = new URLSearchParams({_token: h['X-DSH-Token'] || '', route: 'replay', model: 'replay'});
@@ -499,10 +497,10 @@ func uicoreModel(t *testing.T, b *browser.Browser, path string) {
 		t.Fatal(err)
 	}
 	waitUntil(t, uicoreBound, "the model selection", func() bool {
-		ok, err := browser.Eval[bool](b, `window.uicore3Status !== undefined`)
+		ok, err := scenario.Eval[bool](b, `window.uicore3Status !== undefined`)
 		return err == nil && ok
 	})
-	if st, err := browser.Eval[float64](b, `window.uicore3Status`); err != nil || st != 200 {
+	if st, err := scenario.Eval[float64](b, `window.uicore3Status`); err != nil || st != 200 {
 		t.Fatalf("select the replay model: status %v (%v), want 200", st, err)
 	}
 }
@@ -542,8 +540,8 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 	bin := dshBinary(t, "testhook")
 	home := uicoreHome(t)
 	work := filepath.Join(filepath.Dir(home), "work")
-	wd, scenario := filepath.Join(work, "proj"), filepath.Join(work, "recording")
-	for _, d := range []string{wd, scenario} {
+	wd, recording := filepath.Join(work, "proj"), filepath.Join(work, "recording")
+	for _, d := range []string{wd, recording} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -555,10 +553,10 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 	rec.step(map[string]any{"kind": "tool_use", "tool_use": map[string]any{"id": "call_uicore3_1", "name": "read", "args": map[string]any{"file_path": "note.txt"}}})
 	rec.step(map[string]any{"kind": "text", "text": map[string]any{"text": uicore3First}})
 	rec.step(map[string]any{"kind": "text", "text": map[string]any{"text": uicore3Second}})
-	if err := os.WriteFile(filepath.Join(scenario, "session.jsonl"), []byte(strings.Join(rec.lines, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(recording, "session.jsonl"), []byte(strings.Join(rec.lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host := startDshOnTerminal(t, nil, bin, uicoreArgs(t, home, uicore3Layers(t, work, scenario)...)...)
+	host := startDshOnTerminal(t, nil, bin, uicoreArgs(t, home, uicore3Layers(t, work, recording)...)...)
 	link := host.waitFor(t, uicoreBound, "readiness with a launch token", human6Link)
 	drive.signIn(t, link)
 	b := drive.active(t)
@@ -569,7 +567,7 @@ func TestKeyboardOnlyRoundTrip(t *testing.T) {
 	until := func(what, expr string) {
 		t.Helper()
 		waitUntil(t, uicoreBound, what, func() bool {
-			ok, err := browser.Eval[bool](b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
+			ok, err := scenario.Eval[bool](b, `(() => { try { return !!(`+expr+`); } catch (_) { return false; } })()`)
 			return err == nil && ok
 		})
 	}
