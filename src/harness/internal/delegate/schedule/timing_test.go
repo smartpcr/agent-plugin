@@ -61,6 +61,9 @@ func TestNotesExplainEveryWallRule(t *testing.T) {
 		{"rrule untouched", schedule.Timing{Kind: schedule.KindRRule, Expr: "DTSTART;TZID=" + ny + ":20260101T023000\nRRULE:FREQ=WEEKLY;BYDAY=MO"}, "2026-03-01", "", "", "", 0},
 		{"rrule in utc", schedule.Timing{Kind: schedule.KindRRule, Expr: "DTSTART:20260101T023000Z\nRRULE:FREQ=DAILY"}, "2026-03-01", "", "", "", 0},
 		{"cron gap", schedule.Timing{Kind: schedule.KindCron, Expr: "30 2 * * *", Zone: ny}, "2026-03-01", schedule.NoteGap, "02:30", "2026-03-08", time.Hour},
+		// The change is in the next year: the zone's bounds end at the year's end first.
+		{"gap after the year's end", schedule.Timing{Kind: schedule.KindDaily, Clock: "02:30", Zone: ny}, "2026-12-07", schedule.NoteGap, "02:30", "2027-03-14", time.Hour},
+		{"overlap after the year's end", schedule.Timing{Kind: schedule.KindDaily, Clock: "02:30", Zone: "Australia/Sydney"}, "2026-11-15", schedule.NoteOverlap, "02:30", "2027-04-04", -time.Hour},
 		{"half-hour gap", schedule.Timing{Kind: schedule.KindDaily, Clock: "02:15", Zone: lh}, "2026-09-01", schedule.NoteGap, "02:15", "2026-10-04", 30 * time.Minute},
 		{"half-hour overlap", schedule.Timing{Kind: schedule.KindRRule, Expr: "DTSTART;TZID=" + lh + ":20260101T014500\nRRULE:FREQ=DAILY"}, "2027-03-01", schedule.NoteOverlap, "01:45", "2027-04-04", -30 * time.Minute},
 		{"half-hour untouched", schedule.Timing{Kind: schedule.KindDaily, Clock: "02:45", Zone: lh}, "2026-09-01", "", "", "", 0},

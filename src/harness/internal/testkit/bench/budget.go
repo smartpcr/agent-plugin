@@ -30,7 +30,15 @@ const (
 	DeltaEvery  = 16 * time.Millisecond
 	// Samples is how many fresh runs each budget is judged on.
 	Samples = 3
+	// LongTurns is DH-E-UICONV-7's long session, of the same shape as the
+	// 240-turn one, and ReasoningChunks its reasoning stream's chunks.
+	LongTurns       = 5000
+	ReasoningChunks = 100_000
 )
+
+// Counts is how many tool results and code fences the session of turns turns
+// holds: every sixth turn, and every twelfth from the second.
+func Counts(turns int) (results, fences int) { return turns / 6, (turns + 10) / 12 }
 
 // Budget is one endpoint's ceiling: a median above Ceiling+Above fails. Above
 // is the time the paced workload itself takes, which no implementation saves.
@@ -122,10 +130,13 @@ type Turn struct {
 // a tool result, every twelfth (from the second) is an assistant answer with a
 // code fence, and the rest alternate user and assistant. It holds no user data
 // and no randomness, so its bytes are the same on every run.
-func Session() []byte {
+func Session() []byte { return SessionOf(Turns) }
+
+// SessionOf is Session with turns turns.
+func SessionOf(turns int) []byte {
 	var b strings.Builder
 	enc := json.NewEncoder(&b)
-	for n := 1; n <= Turns; n++ {
+	for n := 1; n <= turns; n++ {
 		t := Turn{N: n, Role: "user", Kind: "text", Text: fmt.Sprintf("Question %d about the synthetic workspace.", n)}
 		switch {
 		case n%6 == 0:

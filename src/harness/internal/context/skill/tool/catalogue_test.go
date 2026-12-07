@@ -29,13 +29,20 @@ import (
 )
 
 // mutable is a provider whose listing and bodies a test edits between turns;
-// err fails every listing.
+// err fails every listing. It is registered with a zero MaxAge and, like a
+// provider that watches its source, invalidates its listing when set changes
+// it (DH-ADR-CONTEXT-7), so the next step sees the change however coarse the
+// clock: a positive MaxAge is reused until the clock moves past it, and
+// Windows' monotonic clock can read the same instant across several steps.
 type mutable struct {
 	mu     sync.Mutex
 	defs   []skill.Candidate
 	skip   []skill.Skipped
 	err    error
 	bodies map[string]string
+
+	reg  *skill.Service // set by the rig; nil before registration
+	name string         // the provider's registered name
 }
 
 func (m *mutable) setBody(name, text string) {
@@ -49,8 +56,12 @@ func (m *mutable) setBody(name, text string) {
 
 func (m *mutable) set(err error, defs ...skill.Candidate) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.defs, m.err = defs, err
+	reg, name := m.reg, m.name
+	m.mu.Unlock()
+	if reg != nil {
+		reg.Invalidate(nil, name)
+	}
 }
 
 func (m *mutable) List(context.Context, skill.Lookup) (skill.Observation, error) {
@@ -74,7 +85,8 @@ func cand(name, desc, path string) skill.Candidate {
 }
 
 // catRig is an agent whose requests carry the catalogue of two providers, a
-// project one and a user one, re-listed at every step.
+// project one and a user one, each listed again at the first step after a
+// change.
 type catRig struct {
 	project, user *mutable
 	sess          request.Log
@@ -115,8 +127,10 @@ func newSkillRig(t *testing.T, isCommand func(string) bool, replies ...fakemodel
 	})).Wait())
 	r := &catRig{project: &mutable{}, user: &mutable{}}
 	reg := skill.New(skill.Default(), nil)
-	must(reg.RegisterProvider(root, r.project, skill.ProviderOptions{Name: "test.project", Class: skill.ClassProject, MaxAge: time.Nanosecond}))
-	must(reg.RegisterProvider(root, r.user, skill.ProviderOptions{Name: "test.user", Class: skill.ClassUser, MaxAge: time.Nanosecond}))
+	r.project.reg, r.project.name = reg, "test.project"
+	r.user.reg, r.user.name = reg, "test.user"
+	must(reg.RegisterProvider(root, r.project, skill.ProviderOptions{Name: r.project.name, Class: skill.ClassProject}))
+	must(reg.RegisterProvider(root, r.user, skill.ProviderOptions{Name: r.user.name, Class: skill.ClassUser}))
 	sk := must(skilltool.New(reg, func(agent.Ref) (string, error) { return "/p", nil }, skilltool.Default()))
 
 	sess := must(session.NewService(root, memstore.New(), session.Config{}).Create(context.Background(), nil, session.CreateOptions{Header: session.Header{ID: "s-cat"}}))

@@ -958,6 +958,9 @@ stages:
 # Stage 7.5: DH-S-39's ClosureRecord has 0 of 70 required rows pass (macOS rows
 # excluded; every row refused at entry), so DH-S-33..DH-S-39 stay open; a closed
 # DH-S-39 reopens when a later commit touches 37.3..37.6 (M4-C-12, step 39.20).
+# Stage 10.5: DH-S-48's ClosureRecord has 0 of 74 required rows pass (macOS and
+# Safari rows excluded; every row refused at entry, no release candidate), so
+# DH-S-40..DH-S-48 stay open and built-through is not raised to DH-S-48 (M4-DOD-3).
 stage-status:
   DH-S-23: open
   DH-S-24: open

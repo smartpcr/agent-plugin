@@ -30,7 +30,7 @@ func m3S22OpenLegs() []string {
 		want = append(want, fmt.Sprintf("%s [firefox]: result %q: a manual run is recorded, never passed; it leaves its step open (M3-C-7)", id, m3S22Step12Walk(id)))
 	}
 	for _, id := range m3S22Step12IDs {
-		want = append(want, fmt.Sprintf("%s [safari]: result %q: not run counts as open (M2-C-2)", id, m3S22Step12Safari))
+		want = append(want, m3S22Step12SafariOpen(id))
 	}
 	return want
 }

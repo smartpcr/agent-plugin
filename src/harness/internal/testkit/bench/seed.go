@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 )
 
@@ -23,8 +24,21 @@ import (
 // card) and its end. It fails unless the log holds the workload's counts.
 // The session service runs on tree, the caller's component tree (testkit.Tree):
 // only boot and config create one (DH-T-BOOT-22).
-func Seed(ctx context.Context, tree *cordis.Context, st store.Store, id, cwd string) (err error) {
-	h, err := session.NewService(tree, st, session.Config{}).Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: id, Cwd: cwd}})
+func Seed(ctx context.Context, tree *cordis.Context, st store.Store, id, cwd string) error {
+	return SeedTurns(ctx, tree, st, id, cwd, Turns)
+}
+
+// SeedTurns is Seed with the workload of SessionOf(turns), checked against
+// Counts(turns). The service folds the built-in views, so the session holds
+// their stored rows (DH-D-VIEW-2) as corpussqlite's sessions do: an exact read
+// catches up at most views.DefaultMaxCatchUpEvents events, which the log of a
+// long session is far past.
+func SeedTurns(ctx context.Context, tree *cordis.Context, st store.Store, id, cwd string, turns int) (err error) {
+	reg := views.New()
+	if _, err := views.RegisterBuiltins(reg); err != nil {
+		return err
+	}
+	h, err := session.NewService(tree, st, session.Config{Folder: reg}).Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: id, Cwd: cwd}})
 	if err != nil {
 		return err
 	}
@@ -33,16 +47,25 @@ func Seed(ctx context.Context, tree *cordis.Context, st store.Store, id, cwd str
 			err = cerr
 		}
 	}()
-	// put appends d, keeping the first failure; each turn checks it once.
-	var failed error
+	// put queues d, keeping the first failure; flush appends the queue as one
+	// group, one storage transaction, every seedGroupTurns turns, as a run of
+	// turns a resumed session replays would be. A transaction per record
+	// made the 5,000-turn seed take minutes (longer under -race).
+	var (
+		failed  error
+		pending []event.Draft
+	)
 	put := func(d event.Draft, err error) {
-		if failed != nil {
-			return
+		if failed == nil && err != nil {
+			failed = err
 		}
-		if err == nil {
-			_, err = h.Append(ctx, d)
+		pending = append(pending, d)
+	}
+	flush := func() {
+		if failed == nil && len(pending) > 0 {
+			_, failed = h.AppendGroup(ctx, pending)
 		}
-		failed = err
+		pending = pending[:0]
 	}
 	msg := func(id string, role vocab.Role, b vocab.Block) vocab.Message {
 		m, err := vocab.RestoreMessage(id, role, nil, b)
@@ -51,7 +74,7 @@ func Seed(ctx context.Context, tree *cordis.Context, st store.Store, id, cwd str
 		}
 		return m
 	}
-	sc := bufio.NewScanner(bytes.NewReader(Session()))
+	sc := bufio.NewScanner(bytes.NewReader(SessionOf(turns)))
 	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
 		var tn Turn
@@ -76,6 +99,9 @@ func Seed(ctx context.Context, tree *cordis.Context, st store.Store, id, cwd str
 			put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: msg(fmt.Sprintf("m%03d", tn.N), vocab.RoleAssistant, vocab.TextBlock(tn.Text))}))
 		}
 		put(event.TurnEndType.Draft(event.TurnEnd{Turn: tn.N, Reason: event.Reason{Kind: event.ReasonCompleted}}))
+		if tn.N%seedGroupTurns == 0 {
+			flush()
+		}
 		if failed != nil {
 			return failed
 		}
@@ -83,15 +109,18 @@ func Seed(ctx context.Context, tree *cordis.Context, st store.Store, id, cwd str
 	if err := sc.Err(); err != nil {
 		return err
 	}
+	if flush(); failed != nil {
+		return failed
+	}
 	evs, err := h.Read(ctx, 0, 0)
 	if err != nil {
 		return err
 	}
-	var turns, results, fences int
+	var started, results, fences int
 	for _, ev := range evs {
 		switch ev.Type() {
 		case event.TurnStartType.Name():
-			turns++
+			started++
 		case event.ToolResult.Name():
 			results++
 		case event.AssistantMessage.Name():
@@ -100,18 +129,27 @@ func Seed(ctx context.Context, tree *cordis.Context, st store.Store, id, cwd str
 			}
 		}
 	}
-	if turns != Turns || results != ToolResults || fences != Fences {
-		return fmt.Errorf("the seeded log holds %d turns, %d tool results and %d code fences; the workload is %d, %d and %d", turns, results, fences, Turns, ToolResults, Fences)
+	wantResults, wantFences := Counts(turns)
+	if started != turns || results != wantResults || fences != wantFences {
+		return fmt.Errorf("the seeded log holds %d turns, %d tool results and %d code fences; the workload is %d, %d and %d", started, results, fences, turns, wantResults, wantFences)
 	}
 	return nil
 }
+
+// seedGroupTurns is how many turns SeedTurns appends per group.
+const seedGroupTurns = 20
 
 // Call is the call id of the tool entry n.
 func Call(n int) string { return fmt.Sprintf("call_%03d", n) }
 
 // SeedHome runs Seed on tree against the sqlite store of the dsh home at dir,
 // before a host starts on it.
-func SeedHome(ctx context.Context, tree *cordis.Context, dir, id, cwd string) (err error) {
+func SeedHome(ctx context.Context, tree *cordis.Context, dir, id, cwd string) error {
+	return SeedHomeTurns(ctx, tree, dir, id, cwd, Turns)
+}
+
+// SeedHomeTurns is SeedHome with the workload of SessionOf(turns).
+func SeedHomeTurns(ctx context.Context, tree *cordis.Context, dir, id, cwd string, turns int) (err error) {
 	st, err := sqlite.OpenHome(ctx, home.New(dir))
 	if err != nil {
 		return err
@@ -121,5 +159,5 @@ func SeedHome(ctx context.Context, tree *cordis.Context, dir, id, cwd string) (e
 			err = cerr
 		}
 	}()
-	return Seed(ctx, tree, st, id, cwd)
+	return SeedTurns(ctx, tree, st, id, cwd, turns)
 }

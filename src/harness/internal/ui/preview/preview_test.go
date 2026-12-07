@@ -58,9 +58,19 @@ type fakeOffice struct {
 	// before runs between resolving the source and opening it.
 	before func()
 	pdfs   int
+	// probed, when set, is the status the first Current probes to; Status
+	// answers st until then, as an engine nothing has probed yet.
+	probed *office.Status
 }
 
 func (f *fakeOffice) Status() office.Status { return f.st }
+
+func (f *fakeOffice) Current(context.Context) office.Status {
+	if f.probed != nil {
+		f.st, f.probed = *f.probed, nil
+	}
+	return f.st
+}
 
 func (f *fakeOffice) PDF(ctx context.Context, src office.Source) (office.Result, error) {
 	if !f.st.Available() {
@@ -302,6 +312,18 @@ func TestOfficeAvailableConverts(t *testing.T) {
 	}
 	if resp, _ := get(t, srv, "/sessions/s1/preview/pdf?path=notes.txt"); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("pdf of text = %d", resp.StatusCode)
+	}
+}
+
+// The office engine starts nothing at boot: the first office page probes it,
+// so an installed LibreOffice nothing has looked for yet still previews.
+func TestOfficePageProbesTheEngine(t *testing.T) {
+	root := fixtures(t)
+	off := &fakeOffice{st: office.Status{State: office.StateMissing, Reason: "has not been looked for yet"},
+		probed: &office.Status{State: office.StateAvailable}, pdf: "%PDF-probed"}
+	srv := serve(t, deps(root, off))
+	if _, body := get(t, srv, show("letter.docx")); !strings.Contains(body, "<dsh-pdf") || strings.Contains(body, "pv-unavailable") {
+		t.Fatalf("office page = %s", body)
 	}
 }
 
