@@ -825,16 +825,33 @@ func ccsRecordHalves(want string, halves func(acceptance.S48Scenario) []string) 
 	return nil
 }
 
+// ccsStubChrome writes, in dir, a stand-in for the pinned Chrome that the gate's
+// chromium preflight accepts: "--version" names Chrome for Testing ccsCfTVersion
+// and the headless start's "--dump-dom about:blank" prints a page. It runs no
+// browser and needs no network, so a scenario that only has to get past the
+// chromium check stays in process on any host.
+func ccsStubChrome(dir string) (string, error) {
+	banner := "Google Chrome for Testing " + ccsCfTVersion
+	path := filepath.Join(dir, "chrome")
+	body := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '" + banner + "'; else echo '<html><head></head><body></body></html>'; fi\n"
+	if runtime.GOOS == "windows" {
+		path = path + ".bat"
+		body = "@echo off\r\nif \"%~1\"==\"--version\" (echo " + banner + "& exit /b 0)\r\necho ^<html^>^<head^>^</head^>^<body^>^</body^>^</html^>\r\n"
+	}
+	return path, os.WriteFile(path, []byte(body), 0o755)
+}
+
 // onlyBinMissing provides every input a chat row checks before its
-// release-candidate preflight: the pinned Chrome in DSH_BROWSER and, first on
-// PATH, a claude whose one tiny completion answers (no model is called); it sets
-// DSH_RELEASE_TAG and leaves DSH_BIN unset.
+// release-candidate preflight: in DSH_BROWSER a stand-in Chrome that identifies
+// itself as the pin (ccsStubChrome; no browser is downloaded or started) and,
+// first on PATH, a claude whose one tiny completion answers (no model is
+// called); it sets DSH_RELEASE_TAG and leaves DSH_BIN unset.
 func (g *ccsGate) onlyBinMissing() error {
-	chrome, err := ccsChromium()
+	bin, err := g.tempDir("dhs48-chat-route-")
 	if err != nil {
 		return err
 	}
-	bin, err := g.tempDir("dhs48-chat-route-")
+	chrome, err := ccsStubChrome(bin)
 	if err != nil {
 		return err
 	}
@@ -961,7 +978,7 @@ func InitializeScenario_ui_and_release_candidate_acceptance_composer_chat_and_co
 	ctx.Step(`^every row records "fail \(preflight: <service>\)" for the first withheld service it checks$`, g.failsOnFirstWithheld)
 	ctx.Step(`^no scenario test was started and no row records "pass"$`, g.nothingStarted)
 	ctx.Step(`^each failure names its missing input$`, g.namesMissingInput)
-	ctx.Step(`^the pinned Chrome and a model route that answers are provided, DSH_RELEASE_TAG is set and DSH_BIN is not$`, g.onlyBinMissing)
+	ctx.Step(`^a stand-in Chrome that identifies as the pin and a model route that answers are provided, DSH_RELEASE_TAG is set and DSH_BIN is not$`, g.onlyBinMissing)
 	ctx.Step(`^every row records "fail \(preflight: release-candidate\)" after passing every check before it$`, g.failsOnCandidate)
 
 	ctx.Step(`^the DH-S-48 rows of this host's lane are selected for steps 48\.6 to 48\.10$`, w.rowsSelected)

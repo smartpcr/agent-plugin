@@ -40,10 +40,13 @@ Feature: Composer, chat and conversation scenarios (DH-S-48 steps 48.6 to 48.10)
     And no scenario test was started and no row records "pass"
 
   # DSH_BIN alone: every check a row makes before release-candidate (the host, the
-  # model route, the pinned Chromium) is satisfied, so the candidate's is reached.
+  # model route, the chromium preflight) is satisfied, so the candidate's is reached.
+  # The Chrome is a stand-in script that answers the preflight's --version and
+  # headless --dump-dom checks as the pinned Chrome for Testing would, so this
+  # scenario downloads and starts no browser and needs no network.
   Scenario: A missing DSH_BIN fails every row at its release-candidate preflight
     Given a scratch evidence set that admits a scored DH-S-48 run
-    And the pinned Chrome and a model route that answers are provided, DSH_RELEASE_TAG is set and DSH_BIN is not
+    And a stand-in Chrome that identifies as the pin and a model route that answers are provided, DSH_RELEASE_TAG is set and DSH_BIN is not
     When "harness-gate acceptance --stage DH-S-48" runs each step from 48.6 to 48.10 on this host's lane
     Then each step selects exactly the chat rows of this host's lane
     And each step exits 1 and its record says "DH-S-48 stays open"
