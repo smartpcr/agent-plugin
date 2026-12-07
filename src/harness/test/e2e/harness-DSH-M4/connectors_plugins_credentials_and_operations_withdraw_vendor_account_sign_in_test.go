@@ -26,6 +26,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 )
 
 var (
@@ -112,12 +113,10 @@ func (s *wvaState) realDshOnTempHome() error {
 	}
 	s.root, s.home = root, filepath.Join(root, "home")
 	s.cleanup(func() {
-		for range 40 { // a stopped host's files can stay locked briefly on Windows
-			if os.RemoveAll(root) == nil {
-				return
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
+		// A stopped host's files can stay locked briefly on Windows.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = procwait.Poll(ctx, func() bool { return os.RemoveAll(root) == nil })
 	})
 	for _, name := range []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"} {
 		s.env = append(s.env, name+"="+filepath.Join(root, strings.ToLower(name)))

@@ -1,8 +1,8 @@
 # headless: the layer of the headless profile (bundle-preset.md §6.2, DH-D-BUNDLE-1),
 # applied over core, base and presets. It mounts the one-shot runner, keeps the
-# secret store to environment sources, switches the authorization entry off and
-# takes the question tool out of every preset, so a job never reads, migrates or
-# changes a saved key or sign-in and never waits on a person (DH-ADR-BUNDLE-9).
+# secret store to environment sources and takes the question tool out of every
+# preset, so a job never reads, migrates or changes a saved key and never waits on
+# a person (DH-ADR-BUNDLE-9). Model routes use API keys only (DH-ADR-41).
 #
 # The operations name their targets by catalogue name. Until a target's component
 # is registered and its entry is in a lower bundle, the composer reports the

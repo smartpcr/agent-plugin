@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,12 +50,16 @@ var llm6FileLine = regexp.MustCompile(`(?m)^file=(\S+)\s*$`)
 // id; every model request of both turns (POST .../v1/messages, the route's
 // Anthropic Messages protocol) references that id and none sends the image
 // inline; and every request the proxy records carries one x-api-key, the same on
-// each (the route's key), no other credential header and no cookie. Cleanup
-// deletes each file id the home's upload index lists, then the home; when a
-// deletion fails, the id list is kept
-// in a file outside the home and its path logged. Each step has the store
-// scenarios' step timeout. The key is never logged: the evidence names its
-// SHA-256 prefix only, and a step whose output holds it fails.
+// each (the route's key), no other credential header and no cookie; a model
+// request references the id only through an image block whose source is that
+// file (text naming the id does not count). Cleanup deletes each file id the
+// home's upload index lists and each id the vendor answered an upload with, then
+// the home; when the listing or a deletion fails, the id list is kept in a file
+// outside the home and its path logged. Each step has the store scenarios' step
+// timeout. The key is never logged: the evidence names its SHA-256 prefix only,
+// the key command's output is withheld, other output is logged scrubbed of every
+// recorded credential (withheld while none is recorded), and a turn whose output
+// holds the key fails.
 //
 // Binding: a real vendor key is used here only once open questions
 // m4-llm6-guarded-binding and m4-provider-credentials allow it (D-3); until then
@@ -92,27 +97,37 @@ func TestImageIsUploadedOnceOnTheKeyRoute(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	vars := map[string]string{"home": root, "proxy": srv.URL, "image": img.path}
-	step := func(what, tmpl string, extra map[string]string) string {
+	// step runs one input command. Its output is logged only scrubbed of every
+	// credential the proxy recorded; the key command's output, written before any
+	// request shows the key, is never logged.
+	step := func(what, tmpl string, extra map[string]string, holdsKey bool) {
 		t.Helper()
 		out, err := storeStep(t, what, expand(tmpl, withVars(vars, extra)))
-		if key := rec.key(); key != "" && strings.Contains(out, key) {
+		secrets := rec.secrets()
+		if holdsKey {
+			out = llm6Withheld(out)
+		} else if llm6Holds(out, secrets) {
 			t.Fatalf("%s: the output holds the route's key", what)
 		}
 		if err != nil {
-			t.Fatalf("%s: %v\n%s", what, err, out)
+			t.Fatalf("%s: %s\n%s", what, llm6Scrub(err.Error(), secrets), llm6Scrub(out, secrets))
 		}
-		t.Logf("evidence: %s:\n%s", what, out)
-		return out
+		t.Logf("evidence: %s:\n%s", what, llm6Scrub(out, secrets))
 	}
 
 	t.Cleanup(func() {
-		llm6Cleanup(t, root, expand(uploadsT, vars), func(id string) string { return expand(deleteT, withVars(vars, map[string]string{"id": id})) })
+		run := func(line string) (string, error) { return shell(t, line) }
+		llm6Cleanup(t, root, rec,
+			func() (string, error) { return run(expand(uploadsT, vars)) },
+			func(id string) (string, error) {
+				return run(expand(deleteT, withVars(vars, map[string]string{"id": id})))
+			})
 	})
 	t.Logf("evidence: home before:\n%s", homeListing(t, root))
-	step("store the run-time key", keyT, nil)
-	step("turn 1 with the image", turnT, map[string]string{"turn": "1"})
+	step("store the run-time key", keyT, nil, true)
+	step("turn 1 with the image", turnT, map[string]string{"turn": "1"}, false)
 	first := rec.count()
-	step("turn 2 reusing the image", turnT, map[string]string{"turn": "2"})
+	step("turn 2 reusing the image", turnT, map[string]string{"turn": "2"}, false)
 
 	ex := rec.all()
 	id, errs := llm6Check(ex, first, img.inline)
@@ -179,10 +194,17 @@ func llm6Check(ex []llm6Exchange, first int, inline string) (string, []string) {
 				continue
 			}
 			models++
-			if id == "" || !bytes.Contains(e.Body, []byte(id)) {
-				errs = append(errs, fmt.Sprintf("turn %d: model request %s does not reference file id %q", turn+1, e.Path, id))
+			refs, perr := llm6ImageRefs(e.Body, id)
+			switch {
+			case perr != nil:
+				errs = append(errs, fmt.Sprintf("turn %d: model request %s is not a JSON body: %v", turn+1, e.Path, perr))
+			case id == "" || refs.file == 0:
+				errs = append(errs, fmt.Sprintf("turn %d: model request %s has no image block whose source is file id %q", turn+1, e.Path, id))
 			}
-			if inline != "" && bytes.Contains(e.Body, []byte(inline)) {
+			if refs.other > 0 {
+				errs = append(errs, fmt.Sprintf("turn %d: model request %s has an image block naming a file other than %q", turn+1, e.Path, id))
+			}
+			if refs.inline > 0 || (inline != "" && bytes.Contains(e.Body, []byte(inline))) {
 				errs = append(errs, fmt.Sprintf("turn %d: model request %s sends the image inline", turn+1, e.Path))
 			}
 		}
@@ -206,6 +228,48 @@ func llm6Check(ex []llm6Exchange, first int, inline string) (string, []string) {
 		}
 	}
 	return id, errs
+}
+
+// llm6Refs counts the image blocks of a model request by their source: a file
+// source naming the upload's id, a file source naming another id, and any
+// other source (base64 or URL), which sends the image without the upload.
+type llm6Refs struct{ file, other, inline int }
+
+// llm6ImageRefs parses body, an Anthropic Messages request, and counts its image
+// blocks ({"type":"image","source":{...}}) wherever they sit (messages, nested
+// tool results, system). An id mentioned in text is not an image reference.
+func llm6ImageRefs(body []byte, id string) (llm6Refs, error) {
+	var v any
+	if err := json.Unmarshal(body, &v); err != nil {
+		return llm6Refs{}, err
+	}
+	var r llm6Refs
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if x["type"] == "image" {
+				src, _ := x["source"].(map[string]any)
+				switch fid, _ := src["file_id"].(string); {
+				case src["type"] == "file" && id != "" && fid == id:
+					r.file++
+				case src["type"] == "file":
+					r.other++
+				default:
+					r.inline++
+				}
+			}
+			for _, c := range x {
+				walk(c)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c)
+			}
+		}
+	}
+	walk(v)
+	return r, nil
 }
 
 // llm6Recorder records each request the proxy forwards and its answer.
@@ -266,6 +330,65 @@ func (r *llm6Recorder) key() string {
 	return ""
 }
 
+// secrets are every credential value the proxy saw (x-api-key and Authorization):
+// the values no logged output may hold.
+func (r *llm6Recorder) secrets() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var s []string
+	for _, e := range r.ex {
+		for _, v := range []string{e.Key, e.Authorization} {
+			if v != "" && !slices.Contains(s, v) {
+				s = append(s, v)
+			}
+		}
+	}
+	return s
+}
+
+// uploaded are the file ids the vendor answered successful uploads with, known
+// whether or not the home's upload index can be listed later.
+func (r *llm6Recorder) uploaded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var ids []string
+	for _, e := range r.ex {
+		var ans struct {
+			ID string `json:"id"`
+		}
+		if e.llm6Upload() && e.Status/100 == 2 && json.Unmarshal(e.Response, &ans) == nil && ans.ID != "" && !slices.Contains(ids, ans.ID) {
+			ids = append(ids, ans.ID)
+		}
+	}
+	return ids
+}
+
+// llm6Holds reports whether out holds any of secrets.
+func llm6Holds(out string, secrets []string) bool {
+	return slices.ContainsFunc(secrets, func(s string) bool { return strings.Contains(out, s) })
+}
+
+// llm6Scrub is out with every secret replaced by a marker. With no secret known
+// to scrub against, a non-empty out is withheld whole: it may echo a key no
+// request has shown yet.
+func llm6Scrub(out string, secrets []string) string {
+	if len(secrets) == 0 {
+		return llm6Withheld(out)
+	}
+	for _, s := range secrets {
+		out = strings.ReplaceAll(out, s, "[credential withheld]")
+	}
+	return out
+}
+
+// llm6Withheld stands in for output that is never logged.
+func llm6Withheld(out string) string {
+	if out == "" {
+		return ""
+	}
+	return fmt.Sprintf("(%d bytes of output withheld: they may hold the key)", len(out))
+}
+
 // llm6Image is a small PNG written outside the home, and its base64 form.
 type llm6ImageFile struct{ path, inline string }
 
@@ -286,27 +409,18 @@ func llm6Image(t *testing.T) llm6ImageFile {
 	return llm6ImageFile{path: p, inline: base64.StdEncoding.EncodeToString(b.Bytes())}
 }
 
-// llm6Cleanup deletes each file id the upload index lists. When the listing or
-// a deletion fails, the ids are kept in a file outside the home, whose path is
-// logged, so the files left at the vendor can still be deleted.
-func llm6Cleanup(t *testing.T, root, uploads string, del func(id string) string) {
-	out, err := shell(t, uploads)
-	var ids []string
-	for _, m := range llm6FileLine.FindAllStringSubmatch(out, -1) {
-		ids = append(ids, m[1])
+// llm6Cleanup deletes each vendor file id known: those the upload index lists
+// and those the vendor answered uploads with, so a failed listing loses none.
+// When the listing or a deletion fails, the ids are kept in a file outside the
+// home, whose path is logged, so the files left at the vendor can still be
+// deleted. Command output is logged only scrubbed of the recorded credentials.
+func llm6Cleanup(t *testing.T, root string, rec *llm6Recorder, list func() (string, error), del func(id string) (string, error)) {
+	ids, errs := llm6Sweep(rec.uploaded(), rec.secrets(), list, del)
+	for _, e := range errs {
+		t.Error(e)
 	}
-	failed := err != nil
-	if err != nil {
-		t.Errorf("cleanup: listing the upload index: %v", err)
-	}
-	for _, id := range ids {
-		if dout, derr := shell(t, del(id)); derr != nil {
-			failed = true
-			t.Errorf("cleanup: deleting vendor file %s: %v\n%s", id, derr, dout)
-		}
-	}
-	t.Logf("evidence: cleanup: upload index lists %q", ids)
-	if failed {
+	t.Logf("evidence: cleanup: vendor file ids %q", ids)
+	if len(errs) > 0 {
 		f, ferr := os.CreateTemp("", "dsh-llm6-ids-*.txt")
 		if ferr != nil {
 			t.Errorf("cleanup: keeping the id list %q: %v", ids, ferr)
@@ -319,4 +433,26 @@ func llm6Cleanup(t *testing.T, root, uploads string, del func(id string) string)
 		t.Logf("evidence: cleanup: id list kept at %s", f.Name())
 	}
 	t.Logf("evidence: home after (removed at the test's end):\n%s", homeListing(t, root))
+}
+
+// llm6Sweep deletes recorded and every id list prints (file=<id> lines), each
+// once, and returns the ids and what failed, scrubbed of secrets.
+func llm6Sweep(recorded, secrets []string, list func() (string, error), del func(id string) (string, error)) ([]string, []string) {
+	ids := slices.Clone(recorded)
+	var errs []string
+	out, err := list()
+	if err != nil {
+		errs = append(errs, fmt.Sprintf("cleanup: listing the upload index: %s\n%s", llm6Scrub(err.Error(), secrets), llm6Scrub(out, secrets)))
+	}
+	for _, m := range llm6FileLine.FindAllStringSubmatch(out, -1) {
+		if !slices.Contains(ids, m[1]) {
+			ids = append(ids, m[1])
+		}
+	}
+	for _, id := range ids {
+		if dout, derr := del(id); derr != nil {
+			errs = append(errs, fmt.Sprintf("cleanup: deleting vendor file %s: %s\n%s", id, llm6Scrub(derr.Error(), secrets), llm6Scrub(dout, secrets)))
+		}
+	}
+	return ids, errs
 }

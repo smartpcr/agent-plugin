@@ -48,7 +48,9 @@ const (
 	ReasonUnknownKind     herr.Reason = "account/unknown-kind"
 )
 
-// Config is the part of account.deepseek's configuration the Authorizer reads.
+// Config is what the Authorizer reads from the configuration of the route or
+// connector that builds it (the llm.deepseek route, the web vendor API): the
+// API key's reference and the one origin it is released to.
 type Config struct {
 	// Default is the kind of a route that names none; "" is api-key.
 	Default Kind

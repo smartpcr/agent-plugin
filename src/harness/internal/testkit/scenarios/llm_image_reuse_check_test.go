@@ -3,6 +3,8 @@
 package scenarios
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,6 +35,9 @@ func TestLLM6CheckBindsTheUploadAndTheKey(t *testing.T) {
 		{"a cookie", []llm6Exchange{up, ref, func() llm6Exchange { e := ref; e.Cookie = true; return e }()}, 2, "carries a cookie"},
 		{"no credential", []llm6Exchange{up, ref, func() llm6Exchange { e := ref; e.Key = ""; return e }()}, 2, "no x-api-key"},
 		{"upload refused", []llm6Exchange{func() llm6Exchange { e := up; e.Status = 400; return e }(), ref, ref}, 2, "answered 400 with no file id"},
+		{"id only named in text", []llm6Exchange{up, ref, model(`{"messages":[{"content":[{"type":"text","text":"see file-7"}]}]}`)}, 2, `turn 2: model request /anthropic/v1/messages has no image block whose source is file id "file-7"`},
+		{"image block of another file", []llm6Exchange{up, ref, model(`{"messages":[{"content":[{"type":"text","text":"file-7"},{"type":"image","source":{"type":"file","file_id":"file-8"}}]}]}`)}, 2, "has no image block whose source is file id"},
+		{"image block sent as base64", []llm6Exchange{up, model(`{"messages":[{"content":[{"type":"image","source":{"type":"file","file_id":"file-7"}},{"type":"image","source":{"type":"base64","data":"AAAA"}}]}]}`), ref}, 2, "turn 1: model request /anthropic/v1/messages sends the image inline"},
 	} {
 		id, errs := llm6Check(c.ex, c.first, inline)
 		got := strings.Join(errs, "\n")
@@ -42,5 +47,60 @@ func TestLLM6CheckBindsTheUploadAndTheKey(t *testing.T) {
 		case c.want != "" && !strings.Contains(got, c.want):
 			t.Errorf("%s: llm6Check errors %q; want one containing %q", c.name, errs, c.want)
 		}
+	}
+}
+
+// Output a step or cleanup command prints is logged without the route's key: an
+// echoed fake key is replaced once a request has shown it, and withheld whole
+// while none has.
+func TestLLM6OutputNeverLogsAnEchoedKey(t *testing.T) {
+	const key = "sk-FAKE-llm6-echoed"
+	echoed := "stored key " + key + " for deepseek-official\n"
+	if got := llm6Scrub(echoed, []string{key}); strings.Contains(got, key) || !strings.Contains(got, "[credential withheld]") {
+		t.Errorf("llm6Scrub with the recorded key = %q; want the key replaced", got)
+	}
+	if got := llm6Scrub(echoed, nil); strings.Contains(got, key) || !strings.Contains(got, "withheld") {
+		t.Errorf("llm6Scrub with no recorded key = %q; want the output withheld", got)
+	}
+	if got := llm6Withheld(echoed); strings.Contains(got, key) {
+		t.Errorf("llm6Withheld = %q; holds the key", got)
+	}
+	if !llm6Holds(echoed, []string{"other", key}) || llm6Holds("clean", []string{key}) {
+		t.Error("llm6Holds does not find exactly the recorded key")
+	}
+	_, errs := llm6Sweep([]string{"file-7"}, []string{key},
+		func() (string, error) { return "", nil },
+		func(string) (string, error) { return "curl: 401 for x-api-key " + key, errors.New("exit 1") })
+	if got := strings.Join(errs, "\n"); len(errs) != 1 || strings.Contains(got, key) {
+		t.Errorf("a failed deletion reported %q; want one error without the key", errs)
+	}
+}
+
+// A listing that fails without output after a successful upload still deletes,
+// and keeps for recovery, the id the vendor answered the upload with; ids the
+// listing prints are added once.
+func TestLLM6CleanupKeepsRecordedUploadIDs(t *testing.T) {
+	var deleted []string
+	del := func(id string) (string, error) { deleted = append(deleted, id); return "", nil }
+	ids, errs := llm6Sweep([]string{"file-7"}, nil, func() (string, error) { return "", errors.New("exit 1") }, del)
+	if !slices.Equal(ids, []string{"file-7"}) || !slices.Equal(deleted, []string{"file-7"}) {
+		t.Errorf("after a failed listing: ids %q, deleted %q; want file-7 kept and deleted", ids, deleted)
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0], "listing the upload index") {
+		t.Errorf("after a failed listing: errors %q; want the listing failure, which keeps the id list", errs)
+	}
+	deleted = nil
+	ids, errs = llm6Sweep([]string{"file-7"}, nil, func() (string, error) { return "file=file-7\nfile=file-9\n", nil }, del)
+	if !slices.Equal(ids, []string{"file-7", "file-9"}) || !slices.Equal(deleted, ids) || len(errs) != 0 {
+		t.Errorf("listed ids: %q, deleted %q, errors %q; want file-7 and file-9 once each", ids, deleted, errs)
+	}
+
+	rec := &llm6Recorder{ex: []llm6Exchange{
+		{Method: "POST", Path: "/v1/files", Status: 200, Response: []byte(`{"id":"file-7"}`)},
+		{Method: "POST", Path: "/v1/files", Status: 500, Response: []byte(`{"id":"file-bad"}`)},
+		{Method: "POST", Path: "/v1/messages", Status: 200, Response: []byte(`{"id":"msg-1"}`)},
+	}}
+	if got := rec.uploaded(); !slices.Equal(got, []string{"file-7"}) {
+		t.Errorf("recorded upload ids %q; want only the successful upload's file-7", got)
 	}
 }

@@ -38,8 +38,8 @@ type listingVendor struct {
 	down atomic.Bool
 	// requests counts every request the vendor received, of any path.
 	requests atomic.Int64
-	mu   sync.Mutex
-	gets int
+	mu       sync.Mutex
+	gets     int
 }
 
 func newListingVendor(t *testing.T) *listingVendor {
