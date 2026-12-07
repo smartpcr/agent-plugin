@@ -5,7 +5,7 @@
 #
 # Each deliverable that builds a component of base adds its entry here in the same
 # change: settings forms, the workspace registry, session.title.llm, the secret
-# keychain, human.authorization,
+# keychain,
 # human.identity, human.feedback, permission.presets, human.questions,
 # subagent.manager with subagent.spawn and subagent.fork, team.board,
 # schedule.service, goal.service and goal.rounds, lsp.service,
@@ -14,7 +14,8 @@
 # tools.endpoint, tools.repeat-guard, compact.imageoffload, boot.plugins and its
 # plugins group, plugin.host, host.inspect, host.otlplog, host.report,
 # host.inventory and title.all-prompts; and, as disabled: true entries,
-# session.logupload, session.upload and the vendor account. Each experimental
+# session.logupload and session.upload. There is no vendor-account entry: DH-ADR-41
+# withdrew vendor sign-in, and model routes use API keys only. Each experimental
 # feature is an optional bundle (DH-D-BUNDLE-6), not an entry here.
 - insert:
     # Session titles (C56) over the fold registry (core.yml), by operator decision

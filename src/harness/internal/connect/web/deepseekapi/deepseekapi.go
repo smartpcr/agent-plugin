@@ -4,8 +4,8 @@
 //
 // One request per operation, through a rate limiter the two providers share
 // (requestsPerSecond), with one retry on a rate limit when it fits the call's
-// deadline. The credential is chosen per operation by account.Authorizer from
-// the billing setting and the route, never a second kind, and is released only to
+// deadline. The credential, an API key, is chosen per operation by
+// account.Authorizer from the route, never a second kind, and is released only to
 // the route's inference origin; a request carrying it follows no redirect. The
 // request is recorded, without the credential, before it is sent. A credential
 // the vendor rejected (401) withholds the provider until it changes. The user's
@@ -61,13 +61,14 @@ const (
 	ReasonCredentialUnavailable herr.Reason = "web/credential-unavailable"
 )
 
-// Billing chooses which credential kinds an operation accepts.
+// Billing chooses which credential kinds an operation accepts. Both values
+// accept the API key, the only kind; the "account" billing went with the
+// vendor-account kind (DH-ADR-41) and is refused.
 type Billing string
 
 const (
-	BillingAuto    Billing = "auto"
-	BillingAPIKey  Billing = "api-key"
-	BillingAccount Billing = "account"
+	BillingAuto   Billing = "auto"
+	BillingAPIKey Billing = "api-key"
 )
 
 // Config is web.vendor.api's configuration; a zero field is its default.
@@ -149,8 +150,8 @@ func New(cfg Config, o Options) (*Search, *Fetch, error) {
 		return nil, nil, fmt.Errorf("deepseekapi: route credentials need the secret store")
 	}
 	for field, b := range map[string]Billing{"searchBilling": cfg.SearchBilling, "fetchBilling": cfg.FetchBilling} {
-		if !validBilling(b) {
-			return nil, nil, fmt.Errorf("deepseekapi: %s %q is not one of auto, api-key, account", field, b)
+		if err := checkBilling(b); err != nil {
+			return nil, nil, fmt.Errorf("deepseekapi: %s: %w", field, err)
 		}
 	}
 	if cfg.Count <= 0 {
@@ -181,29 +182,23 @@ func New(cfg Config, o Options) (*Search, *Fetch, error) {
 	if o.FetchAuth != nil {
 		fo.Auth = o.FetchAuth
 	}
-	mk := func(id, base string, b Billing, o Options) *core {
-		return &core{id: id, endpoint: strings.TrimSuffix(base, "/"), fixed: fixed[id], accepts: accepts(b), opts: o, lim: lim}
+	mk := func(id, base string, o Options) *core {
+		return &core{id: id, endpoint: strings.TrimSuffix(base, "/"), fixed: fixed[id], accepts: []account.Kind{account.KindAPIKey}, opts: o, lim: lim}
 	}
-	return &Search{core: mk(SearchID, cfg.SearchBaseURL, cfg.SearchBilling, o), cfg: cfg},
-		&Fetch{core: mk(FetchID, cfg.FetchBaseURL, cfg.FetchBilling, fo)}, nil
+	return &Search{core: mk(SearchID, cfg.SearchBaseURL, o), cfg: cfg},
+		&Fetch{core: mk(FetchID, cfg.FetchBaseURL, fo)}, nil
 }
 
-func validBilling(b Billing) bool {
+// checkBilling admits auto and api-key; the withdrawn account billing is
+// refused by name.
+func checkBilling(b Billing) error {
 	switch b {
-	case "", BillingAuto, BillingAPIKey, BillingAccount:
-		return true
+	case "", BillingAuto, BillingAPIKey:
+		return nil
+	case Billing(account.WithdrawnAccount):
+		return account.CheckKind(account.WithdrawnAccount)
 	}
-	return false
-}
-
-func accepts(b Billing) []account.Kind {
-	switch b {
-	case BillingAPIKey:
-		return []account.Kind{account.KindAPIKey}
-	case BillingAccount:
-		return []account.Kind{account.KindAccount}
-	}
-	return []account.Kind{account.KindAPIKey, account.KindAccount}
+	return fmt.Errorf("%q is not one of auto, api-key", b)
 }
 
 // Search is the deepseek-search-api provider.
@@ -319,7 +314,11 @@ func (c *core) bind(ctx context.Context, route string) (*account.Authorizer, str
 	if lc, ok := web.CredentialOf(ctx); ok {
 		ref, err := secret.Parse(lc.Ref)
 		k := account.Kind(lc.Kind)
-		if err != nil || lc.Origin == "" || (k != account.KindAPIKey && k != account.KindAccount) {
+		if k == account.WithdrawnAccount {
+			// An older log's step named the withdrawn account kind (DH-ADR-41).
+			return nil, "", account.CheckKind(k)
+		}
+		if err != nil || lc.Origin == "" || k != account.KindAPIKey {
 			return nil, "", herr.Newf(ReasonCredentialUnavailable, "the step's logged %s credential cannot be used again; it is not replaced by another", lc.Kind)
 		}
 		rc = RouteCredential{Kind: k, Ref: ref, Origin: lc.Origin}
@@ -329,11 +328,7 @@ func (c *core) bind(ctx context.Context, route string) (*account.Authorizer, str
 	c.mu.Lock()
 	a := c.bound[rc]
 	if a == nil {
-		cfg := account.Config{Default: rc.Kind, InferenceOrigin: rc.Origin, APIKey: rc.Ref}
-		if rc.Kind == account.KindAccount {
-			cfg.APIKey, cfg.Grant = secret.Ref{}, rc.Ref
-		}
-		a = account.NewAuthorizer(cfg, c.opts.Store, nil)
+		a = account.NewAuthorizer(account.Config{Default: rc.Kind, InferenceOrigin: rc.Origin, APIKey: rc.Ref}, c.opts.Store, nil)
 		if c.bound == nil {
 			c.bound = map[RouteCredential]*account.Authorizer{}
 		}

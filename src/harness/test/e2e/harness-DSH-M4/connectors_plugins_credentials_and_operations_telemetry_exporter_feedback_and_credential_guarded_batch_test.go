@@ -742,11 +742,13 @@ func tfbListing(root string) []string {
 }
 
 // tfbBatchTests are the batch's authored scenario tests the rehearsal runs as
-// required: STORE-1 in its feedback form, STORE-5 and the HUMAN-3 venue form.
+// required: STORE-1 in its feedback form, STORE-5, the HUMAN-3 venue form and
+// DH-E-LLM-6 on the key route (re-authored by step 35.9, DH-ADR-41).
 var tfbBatchTests = map[string]string{
 	"DH-E-STORE-1": "TestTwoProcessesFileFeedbackAcrossATakeover",
 	"DH-E-STORE-5": "TestNonHolderFollowsAndHandsItsHolderAChange",
 	"DH-E-HUMAN-3": "TestStoredKeyStaysInTheKeychain",
+	"DH-E-LLM-6":   "TestImageIsUploadedOnceOnTheKeyRoute",
 }
 
 // tfbWarm runs one serve, pid and kill cycle of the freshly built driver and dsh
@@ -826,7 +828,7 @@ func (s *tfbState) runsBatch() error {
 	if err := tfbWarm(bin, append(slices.Clone(env), "TMP="+warmTmp, "TEMP="+warmTmp, "TMPDIR="+warmTmp), scratch); err != nil {
 		return err
 	}
-	ids := []string{"DH-E-STORE-1", "DH-E-STORE-5", "DH-E-HUMAN-3"}
+	ids := []string{"DH-E-STORE-1", "DH-E-STORE-5", "DH-E-HUMAN-3", "DH-E-LLM-6"}
 	var tests []string
 	for _, id := range ids {
 		tests = append(tests, tfbBatchTests[id])
@@ -980,8 +982,8 @@ func (s *tfbState) store1Records(want string) error {
 		return fmt.Errorf("go test did not report %s passed (go test: %v)", tfbBatchTests["DH-E-STORE-1"], s.store1Err)
 	}
 	for _, m := range regexp.MustCompile(`--- (FAIL|SKIP): (\S+)`).FindAllStringSubmatch(s.store1Out, -1) {
-		if m[1] == "SKIP" || (m[2] != tfbBatchTests["DH-E-STORE-5"] && m[2] != tfbBatchTests["DH-E-HUMAN-3"]) {
-			return fmt.Errorf("the batch run reported %s %s; only the STORE-5 and HUMAN-3 venue forms may fail, and none may skip", m[1], m[2])
+		if m[1] == "SKIP" || !slices.Contains([]string{tfbBatchTests["DH-E-STORE-5"], tfbBatchTests["DH-E-HUMAN-3"], tfbBatchTests["DH-E-LLM-6"]}, m[2]) {
+			return fmt.Errorf("the batch run reported %s %s; only the STORE-5, HUMAN-3 and LLM-6 venue forms may fail, and none may skip", m[1], m[2])
 		}
 	}
 	return nil
@@ -1007,38 +1009,6 @@ func (s *tfbState) failsClosed(id, input string) error {
 	if !strings.Contains(s.store1Out, "--- FAIL: "+tfbBatchTests[id]) {
 		return fmt.Errorf("go test did not report %s failed", tfbBatchTests[id])
 	}
-	return nil
-}
-
-// llm6NoTest: no scenario test claims DH-E-LLM-6 yet (its keyless binding is open
-// question m4-llm6-guarded-binding), so no run can record it; the scan is proved
-// live by finding the batch's authored IDs.
-func (s *tfbState) llm6NoTest() error {
-	dir := filepath.Join(tfbModuleRel, "internal", "testkit", "scenarios")
-	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
-	if err != nil || len(files) == 0 {
-		return fmt.Errorf("no scenario tests under %s: %v", dir, err)
-	}
-	re := regexp.MustCompile(`(?m)^//dsh:scenario(?:-form)?\s+(DH-E-[A-Z0-9]+-\d+)\b`)
-	found := map[string]bool{}
-	for _, f := range files {
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			return err
-		}
-		for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
-			found[m[1]] = true
-		}
-	}
-	for _, id := range []string{"DH-E-STORE-1", "DH-E-STORE-5", "DH-E-HUMAN-3"} {
-		if !found[id] {
-			return fmt.Errorf("the scan found no //dsh:scenario %s; it cannot be trusted", id)
-		}
-	}
-	if found["DH-E-LLM-6"] {
-		return errors.New("a scenario test now claims DH-E-LLM-6: run it in the batch instead of recording it unrun")
-	}
-	fmt.Println("    evidence: DH-E-LLM-6: no //dsh:scenario test (binding m4-llm6-guarded-binding open); not run")
 	return nil
 }
 
@@ -1335,11 +1305,10 @@ func InitializeScenario_connectors_plugins_credentials_and_operations_telemetry_
 	ctx.Step(`^the gate declares batch 35\.7 running "([^"]+)", "([^"]+)", "([^"]+)" and "([^"]+)" on the WSL and Windows lanes with the keychain preflight and a secret scan$`, s.gateDeclares)
 	ctx.Step(`^this host is one of the batch's lanes$`, s.hostIsLane)
 	ctx.Step(`^the os-keychain preflight stores, reads back and deletes a probe item on this host's keychain$`, s.osKeychainPreflight)
-	ctx.Step(`^the batch runs DH-E-STORE-1, DH-E-STORE-5 and DH-E-HUMAN-3 as required scenarios on scratch homes with the committed 35\.7 inputs$`, s.runsBatch)
+	ctx.Step(`^the batch runs DH-E-STORE-1, DH-E-STORE-5, DH-E-HUMAN-3 and DH-E-LLM-6 as required scenarios on scratch homes with the committed 35\.7 inputs$`, s.runsBatch)
 	ctx.Step(`^the batch runs the DH-E-HUMAN-3 keychain contract on a scratch home over this host's keychain$`, s.runsHuman3)
 	ctx.Step(`^DH-E-STORE-1 records "([^"]+)" on this host's lane$`, s.store1Records)
 	ctx.Step(`^"([^"]+)" fails closed on this host's lane naming "([^"]+)"$`, s.failsClosed)
-	ctx.Step(`^DH-E-LLM-6 has no scenario test, so no run can record it$`, s.llm6NoTest)
 	ctx.Step(`^the DH-E-HUMAN-3 keychain contract records "([^"]+)" on this host's lane$`, s.human3Records)
 	ctx.Step(`^each run logged its scratch listing before and after$`, s.listingsLogged)
 	ctx.Step(`^no planted value, probe value or keychain item value appears in any run record$`, s.secretScan)

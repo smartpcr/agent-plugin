@@ -351,22 +351,10 @@ var codes = map[herr.Reason]int{
 	"workdir/undurable":          Unavailable,
 
 	"account/kind-not-accepted": Config,
+	"account/kind-withdrawn":    Config,
 	"account/origin-refused":    Denied,
 	"account/redirect-refused":  Denied,
-	"account/sign-in-disabled":  Unavailable,
 	"account/unknown-kind":      Config,
-
-	"authz/attempt-ended":  Cancelled,
-	"authz/bad-reply":      Invalid,
-	"authz/busy":           Busy,
-	"authz/declined":       Denied,
-	"authz/duplicate-flow": Busy,
-	"authz/no-answerer":    Denied,
-	"authz/not-committed":  Failed,
-	"authz/not-signed-in":  Invalid,
-	"authz/revoke-failed":  Failed,
-	"authz/shadowed":       Busy,
-	"authz/unknown-flow":   Invalid,
 
 	"browser/start-timeout": Limit,
 	"browser/too-old":       Unavailable,

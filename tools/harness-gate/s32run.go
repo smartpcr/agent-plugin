@@ -99,7 +99,9 @@ var s48Probe = func() acceptance.S48Probe {
 	return acceptance.S48Probe{S39Probe: p}
 }()
 
-// s48Host is the DH-S-48 runner on this host (implementation-plan Stage 10.4).
+// s48Host is the DH-S-48 runner on this host (implementation-plan Stages 10.3
+// and 10.4). Every row's preflight binds DSH_BIN to the release candidate
+// (acceptance.ServiceReleaseCandidate), so no scenario runs another dsh.
 var s48Host = s32Deps{stage: acceptance.S48Stage, lookup: os.LookupEnv, probe: s48Probe.Check, identify: s48Probe.CheckIdentify, run: s32ScenariosFor(acceptance.S48Stage, signInProbe)}
 
 // stageName is the acceptance stage d runs.

@@ -69,7 +69,7 @@ var m4evBuiltBeforeD1 = []string{"DH-S-23", "DH-S-24", "DH-S-25", "DH-S-26", "DH
 func (w *m4evWorld) fixtureM3Open() error {
 	w.states = map[string]closure.StageState{}
 	for n := 1; n <= 21; n++ {
-		w.states[fmt.Sprintf("DH-S-%d", n)] = closure.StageState{Built: true, Closed: true}
+		w.states[fmt.Sprintf("DH-S-%d", n)] = closure.StageState{Built: true, Closed: true, ClosedAt: "c0ffee1"}
 	}
 	w.states["DH-S-22"] = closure.StageState{OpenSteps: []string{"22.12"}}
 	if s := w.states["DH-S-16"]; !s.Built {
@@ -111,7 +111,7 @@ func (w *m4evWorld) dhs32Refused() error {
 	for _, s := range m4evBuiltBeforeD1 {
 		closed[s] = closure.StageState{Built: true}
 	}
-	closed["DH-S-22"] = closure.StageState{Built: true, Closed: true}
+	closed["DH-S-22"] = closure.StageState{Built: true, Closed: true, ClosedAt: "c0ffee1"}
 	got, err := closure.CheckStageEntry("DH-S-32", closed, true, "")
 	if err != nil {
 		return err
@@ -130,7 +130,7 @@ func (w *m4evWorld) dhs23Admitted() error {
 }
 
 // m4evRepo writes a repository root with the acceptance index and, for each stage of
-// closed, a record reading "Closure status: closed"; DH-S-22 has none (22.12 open).
+// closed, a record reading "Closure status: closed at <sha>"; DH-S-22 has none (22.12 open).
 func m4evRepo(closed ...string) (string, error) {
 	root, err := os.MkdirTemp("", "m4ev-entry-")
 	if err != nil {
@@ -151,7 +151,7 @@ func m4evRepo(closed ...string) (string, error) {
 		if !ok {
 			return root, fmt.Errorf("%s has no story", s)
 		}
-		if err := write(closure.RecordPath(story, s), "# "+s+"\n\nClosure status: closed\n"); err != nil {
+		if err := write(closure.RecordPath(story, s), "# "+s+"\n\nClosure status: closed at c0ffee1\n"); err != nil {
 			return root, err
 		}
 	}

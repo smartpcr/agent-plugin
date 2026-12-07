@@ -123,6 +123,15 @@ func imageRequest(t *testing.T) (session.Request, *recordingSink) {
 // that takes images, and backs off for the vendor's Retry-After on a 429
 // before the retry succeeds. The exchanges are the recorded frames.
 func TestDeepSeekVendorParityFrames(t *testing.T) {
+	req, sink := imageRequest(t)
+	assertImageParity(t, req, sink)
+}
+
+// assertImageParity sends req's image on the key route to a fake vendor, first
+// to a text-only model and then to an image model, and asserts the recorded
+// frames equal the llm/deepseek-image-backoff golden.
+func assertImageParity(t *testing.T, req session.Request, sink *recordingSink) {
+	t.Helper()
 	v := newParityVendor(t)
 	cfg := deepseek.Config{
 		BaseURL: v.srv.URL + "/anthropic", Secrets: keyStore(),
@@ -144,7 +153,6 @@ func TestDeepSeekVendorParityFrames(t *testing.T) {
 	rt := llm.New(vc.options()...)
 	must(rt.Register("deepseek", must(deepseek.Route(cfg))))
 
-	req, sink := imageRequest(t)
 	_, err := rt.CompleteModel(bg, "deepseek-chat", req, sink)
 	var f *vocab.Failure
 	if !errors.As(err, &f) || f.Code != vocab.CodeUnsupportedContent {
