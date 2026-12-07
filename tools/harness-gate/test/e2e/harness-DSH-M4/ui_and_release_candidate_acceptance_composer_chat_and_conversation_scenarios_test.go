@@ -7,11 +7,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,9 +45,10 @@ import (
 //     dsh-rc.manifest must pass the release-candidate preflight (acceptance.S48Probe);
 //   - the claude-code route, signed in: one tiny "claude -p" completion;
 //   - the pinned Chromium: DSH_BROWSER, else ccsCfTVersion of Chrome for Testing
-//     downloaded into the user cache (the repository's pin, DH-S-22 suite);
+//     (the repository's pin, DH-S-22 suite), its archive cached in the user cache
+//     and checked against its committed SHA-256 (ccsCfTSHA256) on every use;
 //   - for the Firefox row, the pinned Firefox: DSH_FIREFOX, else ccsFirefoxVersion
-//     of Mozilla's release downloaded into the user cache (ccsFirefox).
+//     of Mozilla's release, likewise checked against ccsFirefoxSHA256 (ccsFirefox).
 //
 // DH-E-LEXICAL-1 and DH-E-JOBS-5 in Chromium, and DH-E-LEXICAL-1 in Firefox
 // (over Marionette, its input method through nsITextInputProcessor, "-engine
@@ -72,6 +76,21 @@ const (
 )
 
 var ccsSteps = []string{"48.6", "48.7", "48.8", "48.9", "48.10"}
+
+// The SHA-256 of each pinned browser archive, by platform. Firefox's are from
+// Mozilla's SHA256SUMS of the release; Chrome for Testing publishes none, so
+// its are of the archives as downloaded (and matched to the bucket's MD5) when
+// the version was pinned. Moving a pin means updating its digests here.
+var (
+	ccsCfTSHA256 = map[string]string{
+		"win64":   "fda73ca9ffc7f02c5c85165cb472152540a76a7cecd8ec11314ea781e4454109", // chrome-win64.zip
+		"linux64": "59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e", // chrome-linux64.zip
+	}
+	ccsFirefoxSHA256 = map[string]string{
+		"windows/amd64": "f7e9d9f30c0e96c502a53b25797f69b7d64fa9dbb5416d94d2a5ac6c51689142", // win64/en-US/Firefox Setup 140.0.2.exe
+		"linux/amd64":   "0de987e3065409d7feeba28e8b9c59c8270b917a293c140a5423579c7e70f8ce", // linux-x86_64/en-US/firefox-140.0.2.tar.xz
+	}
+)
 
 // ccsOnce builds one shared resource once per test run.
 type ccsOnce struct {
@@ -199,8 +218,8 @@ func ccsModelRoute() error {
 	return err
 }
 
-// ccsChromium is DSH_BROWSER, else the pinned Chrome for Testing, downloaded once
-// into the user cache.
+// ccsChromium is DSH_BROWSER, else the pinned Chrome for Testing: its archive,
+// verified against ccsCfTSHA256 (ccsPinned), unpacked into this run's temp dir.
 func ccsChromium() (string, error) {
 	return ccsChrome.get(func() (string, error) {
 		if b := strings.TrimSpace(os.Getenv(acceptance.BrowserEnv)); b != "" {
@@ -217,34 +236,81 @@ func ccsChromium() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		dir := filepath.Join(cache, "dsh-e2e", "chrome-for-testing", ccsCfTVersion, "chrome-"+plat)
-		exe := filepath.Join(dir, "chrome-"+plat, rcpExe("chrome"))
-		if _, err := os.Stat(exe); err != nil {
-			url := fmt.Sprintf("https://storage.googleapis.com/chrome-for-testing-public/%s/%s/chrome-%s.zip", ccsCfTVersion, plat, plat)
-			if err := ccsUnzip(url, dir); err != nil {
-				return "", fmt.Errorf("pinned Chromium: %s: %w", url, err)
-			}
+		url := fmt.Sprintf("https://storage.googleapis.com/chrome-for-testing-public/%s/%s/chrome-%s.zip", ccsCfTVersion, plat, plat)
+		archive := filepath.Join(cache, "dsh-e2e", "chrome-for-testing", ccsCfTVersion, "chrome-"+plat+".zip")
+		data, err := ccsPinned(url, archive, ccsCfTSHA256[plat])
+		if err != nil {
+			return "", fmt.Errorf("pinned Chromium: %s: %w", url, err)
 		}
-		fmt.Printf("    [preflight: chromium: Chrome for Testing %s at %s]\n", ccsCfTVersion, exe)
+		dir, err := ccsTempDir("dsh-e2e-cft-")
+		if err != nil {
+			return "", err
+		}
+		if err := ccsUnzip(data, dir); err != nil {
+			return "", fmt.Errorf("pinned Chromium: %s: %w", archive, err)
+		}
+		exe := filepath.Join(dir, "chrome-"+plat, rcpExe("chrome"))
+		fmt.Printf("    [preflight: chromium: Chrome for Testing %s (sha256 %s) at %s]\n", ccsCfTVersion, ccsCfTSHA256[plat], exe)
 		return exe, nil
 	})
 }
 
-func ccsUnzip(url, dir string) error {
+func ccsSHA256(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// ccsPinned returns the bytes of the pinned archive whose SHA-256 is want: the
+// copy cached at cached when it still matches (it is checked on every reuse),
+// else a fresh download from url, cached only once it matches. Bytes that do not
+// match are never written, unpacked or run; callers unpack the returned
+// (verified, in-memory) bytes, never the cache file, so the cache cannot change
+// between the check and the use.
+func ccsPinned(url, cached, want string) ([]byte, error) {
+	if want == "" {
+		return nil, fmt.Errorf("no pinned SHA-256 for %s", url)
+	}
+	if data, err := os.ReadFile(cached); err == nil {
+		got := ccsSHA256(data)
+		if got == want {
+			return data, nil
+		}
+		fmt.Printf("    [preflight: cached %s has SHA-256 %s, pinned %s: downloading it again]\n", cached, got, want)
+		if err := os.Remove(cached); err != nil {
+			return nil, err
+		}
+	}
 	data, err := ccsGet(url)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if got := ccsSHA256(data); got != want {
+		return nil, fmt.Errorf("downloaded SHA-256 %s, pinned %s", got, want)
+	}
+	if err := os.MkdirAll(filepath.Dir(cached), 0o755); err != nil {
+		return nil, err
+	}
+	part := cached + ".part"
+	if err := os.WriteFile(part, data, 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(part, cached); err != nil {
+		_ = os.Remove(part)
+		return nil, err
+	}
+	return data, nil
+}
+
+// ccsUnzip unpacks the zip data into dir, which it must not leave.
+func ccsUnzip(data []byte, dir string) error {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return err
 	}
-	tmp := dir + ".part"
-	_ = os.RemoveAll(tmp)
 	for _, f := range zr.File {
-		dst := filepath.Join(tmp, filepath.FromSlash(f.Name))
-		if !strings.HasPrefix(dst, tmp+string(filepath.Separator)) {
-			return fmt.Errorf("zip entry %q leaves %s", f.Name, tmp)
+		dst := filepath.Join(dir, filepath.FromSlash(f.Name))
+		if !strings.HasPrefix(dst, dir+string(filepath.Separator)) {
+			return fmt.Errorf("zip entry %q leaves %s", f.Name, dir)
 		}
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(dst, 0o755); err != nil {
@@ -271,8 +337,7 @@ func ccsUnzip(url, dir string) error {
 			return err
 		}
 	}
-	_ = os.RemoveAll(dir)
-	return os.Rename(tmp, dir)
+	return nil
 }
 
 func ccsGet(url string) ([]byte, error) {
@@ -294,8 +359,10 @@ func ccsGet(url string) ([]byte, error) {
 }
 
 // ccsFirefox is DSH_FIREFOX, else the pinned Firefox (ccsFirefoxVersion, the
-// DH-S-22 pin) downloaded once into the user cache and unpacked without an
-// install: the Windows installer's /ExtractDir, the Linux archive's tar.
+// DH-S-22 pin): its archive, verified against ccsFirefoxSHA256 (ccsPinned),
+// written from the verified bytes into this run's temp dir and unpacked there
+// without an install: the Windows installer's /ExtractDir, the Linux archive's
+// tar.
 func ccsFirefox() (string, error) {
 	return ccsFox.get(func() (string, error) {
 		if b := strings.TrimSpace(os.Getenv(acceptance.FirefoxEnv)); b != "" {
@@ -305,39 +372,45 @@ func ccsFirefox() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		dir := filepath.Join(cache, "dsh-e2e", "firefox", ccsFirefoxVersion)
 		base := "https://ftp.mozilla.org/pub/firefox/releases/" + ccsFirefoxVersion
-		var exe, url, archive string
-		var unpack []string
+		var url, name string
 		switch rcpPlatform() {
 		case "windows/amd64":
-			exe, url, archive = filepath.Join(dir, "x", "core", "firefox.exe"), base+"/win64/en-US/Firefox%20Setup%20"+ccsFirefoxVersion+".exe", filepath.Join(dir, "setup.exe")
-			unpack = []string{archive, "/ExtractDir=" + filepath.Join(dir, "x")}
+			url, name = base+"/win64/en-US/Firefox%20Setup%20"+ccsFirefoxVersion+".exe", "setup.exe"
 		case "linux/amd64":
-			exe, url, archive = filepath.Join(dir, "firefox", "firefox"), base+"/linux-x86_64/en-US/firefox-"+ccsFirefoxVersion+".tar.xz", filepath.Join(dir, "firefox.tar.xz")
-			unpack = []string{"tar", "-xJf", archive, "-C", dir}
+			url, name = base+"/linux-x86_64/en-US/firefox-"+ccsFirefoxVersion+".tar.xz", "firefox.tar.xz"
 		default:
 			return "", fmt.Errorf("%s is not set and Firefox %s has no pinned build here (%s)", acceptance.FirefoxEnv, ccsFirefoxVersion, rcpPlatform())
 		}
-		if _, err := os.Stat(exe); err != nil {
-			data, err := ccsGet(url)
-			if err == nil {
-				err = os.MkdirAll(dir, 0o755)
-			}
-			if err == nil {
-				err = os.WriteFile(archive, data, 0o755)
-			}
-			if err == nil {
-				var out []byte
-				if out, err = exec.Command(unpack[0], unpack[1:]...).CombinedOutput(); err != nil {
-					err = fmt.Errorf("%v: %v\n%s", unpack, err, out)
-				}
-			}
-			if err != nil {
-				return "", fmt.Errorf("pinned Firefox: %s: %w", url, err)
-			}
+		want := ccsFirefoxSHA256[rcpPlatform()]
+		data, err := ccsPinned(url, filepath.Join(cache, "dsh-e2e", "firefox", ccsFirefoxVersion, name), want)
+		if err != nil {
+			return "", fmt.Errorf("pinned Firefox: %s: %w", url, err)
 		}
-		fmt.Printf("    [preflight: firefox: Firefox %s at %s]\n", ccsFirefoxVersion, exe)
+		dir, err := ccsTempDir("dsh-e2e-firefox-")
+		if err != nil {
+			return "", err
+		}
+		archive := filepath.Join(dir, name)
+		var exe string
+		var unpack []string
+		if rcpPlatform() == "windows/amd64" {
+			exe = filepath.Join(dir, "x", "core", "firefox.exe")
+			unpack = []string{archive, "/ExtractDir=" + filepath.Join(dir, "x")}
+		} else {
+			exe = filepath.Join(dir, "firefox", "firefox")
+			unpack = []string{"tar", "-xJf", archive, "-C", dir}
+		}
+		if err := os.WriteFile(archive, data, 0o755); err != nil {
+			return "", err
+		}
+		if out, err := exec.Command(unpack[0], unpack[1:]...).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("pinned Firefox: %v: %v\n%s", unpack, err, out)
+		}
+		if _, err := os.Stat(exe); err != nil {
+			return "", fmt.Errorf("pinned Firefox: %v: %w", unpack, err)
+		}
+		fmt.Printf("    [preflight: firefox: Firefox %s (sha256 %s) at %s]\n", ccsFirefoxVersion, want, exe)
 		return exe, nil
 	})
 }
@@ -1044,5 +1117,48 @@ func TestE2E_ui_and_release_candidate_acceptance_composer_chat_and_conversation_
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the Stage 10.3 composer, chat and conversation scenarios failed")
+	}
+}
+
+// A pinned archive is used only when its bytes match the committed SHA-256:
+// a tampered cache entry is replaced by a matching download, and a download that
+// does not match is refused and never cached.
+func TestCcsPinned_tamperedCacheIsReplacedAndBadDownloadRefused(t *testing.T) {
+	good, bad := []byte("pinned archive"), []byte("tampered archive")
+	serve := good
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(serve) }))
+	defer srv.Close()
+	cached := filepath.Join(t.TempDir(), "a", "archive.zip")
+	want := ccsSHA256(good)
+
+	if err := os.MkdirAll(filepath.Dir(cached), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cached, bad, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := ccsPinned(srv.URL, cached, want); err != nil || !bytes.Equal(data, good) {
+		t.Fatalf("tampered cache: got %q, %v; want the verified download", data, err)
+	}
+	if data, _ := os.ReadFile(cached); !bytes.Equal(data, good) {
+		t.Fatalf("tampered cache: cache holds %q after the verified download", data)
+	}
+
+	serve = bad
+	if data, err := ccsPinned(srv.URL, cached, want); err != nil || !bytes.Equal(data, good) {
+		t.Fatalf("verified cache: got %q, %v; want the cached bytes without a download", data, err)
+	}
+
+	if err := os.Remove(cached); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ccsPinned(srv.URL, cached, want); err == nil || !strings.Contains(err.Error(), "pinned "+want) {
+		t.Fatalf("bad download: err %v; want a SHA-256 mismatch", err)
+	}
+	if _, err := os.Stat(cached); !os.IsNotExist(err) {
+		t.Fatalf("bad download: cached anyway (%v)", err)
+	}
+	if _, err := ccsPinned(srv.URL, cached, ""); err == nil {
+		t.Fatal("no pinned digest: accepted")
 	}
 }

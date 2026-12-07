@@ -14,7 +14,8 @@ Feature: Composer, chat and conversation scenarios (DH-S-48 steps 48.6 to 48.10)
   release-candidate preflight checks (acceptance.S48Probe). The model route is
   claude-code, checked with one tiny "claude -p" completion. The pinned
   Chromium is DSH_BROWSER, else the repository's pinned Chrome for Testing,
-  downloaded into the user cache.
+  its archive cached in the user cache and checked against its committed
+  SHA-256 before every use.
 
   Until DH-S-48's entry is met (implementation-plan Stage 10.3, operator
   decision), every row of 48.6 to 48.10 is recorded not run: the two scenarios
@@ -95,7 +96,8 @@ Feature: Composer, chat and conversation scenarios (DH-S-48 steps 48.6 to 48.10)
       | DH-E-LLM-5     | 48.10 |
 
   # The Firefox is DSH_FIREFOX, else the pinned Firefox 140.0.2 the suite
-  # downloads into the user cache. Firefox has no CDP input-method API, so
+  # downloads into the user cache and checks against Mozilla's SHA-256 for the
+  # release before every use. Firefox has no CDP input-method API, so
   # testdata/ccsdriver ("lexical1 -engine firefox", over Marionette) composes
   # through Gecko's test-only nsITextInputProcessor
   # (beginInputTransactionForTests), unless the operator sets
