@@ -178,7 +178,11 @@ func zdsStartHost(s *zdsState, env []string) (*zdsHost, error) {
 	go func() { _ = h.cmd.Wait(); close(h.done) }()
 	s.cleanup(h.stop)
 	pid := h.cmd.Process.Pid
-	for deadline := time.Now().Add(zdsWithin); ; time.Sleep(50 * time.Millisecond) {
+	deadline := time.NewTimer(zdsWithin)
+	defer deadline.Stop()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	for {
 		recs, _ := filepath.Glob(filepath.Join(home.New(h.root).Run(), "web-*.json"))
 		for _, p := range recs {
 			var rec hostlaunch.Record
@@ -189,10 +193,9 @@ func zdsStartHost(s *zdsState, env []string) (*zdsHost, error) {
 		select {
 		case <-h.done:
 			return nil, fmt.Errorf("dsh web exited %d before it wrote its runtime record:\n%s", h.cmd.ProcessState.ExitCode(), h.out.String())
-		default:
-		}
-		if time.Now().After(deadline) {
+		case <-deadline.C:
 			return nil, fmt.Errorf("dsh web (process %d) never wrote its runtime record:\n%s", pid, h.out.String())
+		case <-poll.C:
 		}
 	}
 }
@@ -201,8 +204,9 @@ func zdsStartHost(s *zdsState, env []string) (*zdsHost, error) {
 func (h *zdsHost) stop() {
 	_ = h.cmd.Process.Kill()
 	<-h.done
+	// Windows may hold the dead process's files briefly; retry the removal.
 	for i := 0; i < 20 && os.RemoveAll(h.dir) != nil; i++ {
-		time.Sleep(100 * time.Millisecond)
+		<-time.After(100 * time.Millisecond)
 	}
 }
 
