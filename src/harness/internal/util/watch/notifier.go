@@ -22,8 +22,12 @@ type Notifier interface {
 // ErrOverflow: the notifier dropped events. Every watch re-checks its target.
 var ErrOverflow = errors.New("watch: change notifications overflowed")
 
-// NewFSNotifier is the Notifier over fsnotify.
+// NewFSNotifier is the Notifier over fsnotify: one watcher for every directory,
+// or on Windows one per directory (dirNotifier).
 func NewFSNotifier() (Notifier, error) {
+	if perDirectory {
+		return newDirNotifier(), nil
+	}
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err

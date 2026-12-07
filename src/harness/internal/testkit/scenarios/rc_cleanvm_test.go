@@ -22,10 +22,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
-// DH-E-UTIL-3 and DH-E-JOBS-6 run on the clean Windows VM of impl.md DH-S-48
-// (E7: no Go, no ZONEINFO), reached from the controller by the OpenSSH alias in
-// DSH_CLEAN_VM_WIN, as rc-preflight's installRCOnCleanVM and the DH-E-PYSDK
-// scenarios reach theirs. The VM has neither Go nor harness-gate, so the
+// DH-E-UTIL-3 runs on the clean Windows VM of impl.md DH-S-48 (E7: no Go, no
+// ZONEINFO) through this file, as does the untagged second JOBS-6 test
+// TestZonedScheduleWithoutZoneDatabase. DH-E-JOBS-6 itself is Stage 10.3's row:
+// its one test, TestZonedScheduleOnCleanWindows, reaches the same VM through the
+// operator's DSH_SCENARIO_JOBS6_RUN, not through this file. The VM is reached
+// from the controller by the OpenSSH alias in DSH_CLEAN_VM_WIN, as
+// rc-preflight's installRCOnCleanVM and the DH-E-PYSDK scenarios reach theirs.
+// The VM has neither Go nor harness-gate, so the
 // controller ships what runs there: the candidate (DSH_BIN) and this compiled
 // test binary, each checked by certutil's SHA-256 on the VM, and a run.cmd that
 // runs the one scenario test with DSH_BIN naming the VM's copy. Everything the

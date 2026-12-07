@@ -91,8 +91,9 @@ func jobs6Misses(r jobs6Report, version string, loc *time.Location) []string {
 // unset) holding the release candidate the runner bound (DSH_BIN is its
 // executable) and an empty temporary home there,
 // When DSH_SCENARIO_JOBS6_RUN creates a daily 09:30 schedule in
-// Australia/Lord_Howe through the command line and reads it back with the host
-// status,
+// Australia/Lord_Howe through the host's schedule route (schedule.create, POST
+// /schedules of the candidate's `dsh web`; dsh has no schedule command) and
+// reads it back with the host status,
 // Then the VM ran the candidate and is clean; the schedule is accepted; its
 // next occurrence is the published rule's for its creation instant (computed
 // here with the embedded zone data); the status reports the embedded zone data
