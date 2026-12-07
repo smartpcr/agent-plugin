@@ -136,10 +136,28 @@ func s17wModelKeyRefs(workflow string) []string {
 	return refs
 }
 
-// s17wLoopBody is the printed per-line loop body of function name, with
-// identifier renames applied, and the source of the regexp literal assigned to
-// variable marker ("" when marker is ""), each declared in one of the files
-// paths.
+// s17wScenarioModelKeyRefs mirrors scenarioModelKeyRefs of the harness-gate
+// workflow lint: s17wModelKeyRefs of harness-scenarios.yml less the lab SSH
+// machine identity (key and known_hosts) that the s18 SSH variants load to reach
+// lab hosts. Those are the workflow's only allowed secrets and are not model keys
+// (M2 e2e-scenarios.md, DH-S-18 "Secrets": "no model key ... Machine access
+// only").
+func s17wScenarioModelKeyRefs(scen string) []string {
+	labSSH := []string{"secrets.DSH_LAB_SSH_KEY }}", "secrets.DSH_LAB_KNOWN_HOSTS }}"}
+	var refs []string
+	for _, ref := range s17wModelKeyRefs(scen) {
+		if strings.Contains(ref, ": secret reference: ") && slices.ContainsFunc(labSSH, func(s string) bool { return strings.HasSuffix(ref, s) }) {
+			continue
+		}
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
+// s17wLoopBody is the printed declarations and per-line loop body of function
+// name, with identifier renames applied, and the source of the regexp literal
+// assigned to variable marker ("" when marker is ""), each declared in one of
+// the files paths.
 func s17wLoopBody(paths []string, name, marker string, renames map[string]string) (body, pattern string, err error) {
 	path := strings.Join(paths, ", ")
 	fset := token.NewFileSet()
@@ -198,28 +216,33 @@ func s17wLoopBody(paths []string, name, marker string, renames map[string]string
 			loop = r
 		}
 	}
-	if loop == nil || len(fn.Body.List) != 3 {
+	at := len(fn.Body.List) - 2
+	if loop == nil || at < 1 || fn.Body.List[at] != loop {
 		return "", "", fmt.Errorf("%s: %s is no longer declare/range/return; update the e2e mirror", path, name)
 	}
-	ast.Inspect(loop.Body, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok {
-			if to, ok := renames[id.Name]; ok {
-				id.Name = to
-			}
-		}
-		return true
-	})
 	var buf bytes.Buffer
-	if err := printer.Fprint(&buf, fset, loop.Body); err != nil {
-		return "", "", err
+	for _, st := range append(slices.Clone(fn.Body.List[:at]), loop.Body) {
+		ast.Inspect(st, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				if to, ok := renames[id.Name]; ok {
+					id.Name = to
+				}
+			}
+			return true
+		})
+		if err := printer.Fprint(&buf, fset, st); err != nil {
+			return "", "", err
+		}
+		buf.WriteByte('\n')
 	}
 	return buf.String(), pattern, nil
 }
 
 // s17wLintParity fails when the e2e mirror has drifted from the harness-gate
-// workflow lint (replaycheck.go modelKeyMarker, scenarios_test.go modelKeyRefs): the
-// model-key pattern must be the same source string and the per-line rule
-// (comment stripping, secret references, key names) must be the same code.
+// workflow lint (replaycheck.go modelKeyMarker, scenarios_test.go modelKeyRefs and
+// scenarioModelKeyRefs): the model-key pattern must be the same source string,
+// and the per-line rule (comment stripping, secret references, key names) and
+// the lab SSH allowance must be the same code.
 func s17wLintParity(module string) error {
 	lint := []string{filepath.Join(module, "scenarios_test.go"), filepath.Join(module, "replaycheck.go")}
 	lintBody, lintPattern, err := s17wLoopBody(lint, "modelKeyRefs", "modelKeyMarker",
@@ -240,6 +263,15 @@ func s17wLintParity(module string) error {
 	}
 	if lintBody != mirrorBody {
 		return fmt.Errorf("s17wModelKeyRefs drifted from the harness-gate lint modelKeyRefs:\n--- lint\n%s\n--- e2e\n%s", lintBody, mirrorBody)
+	}
+	if lintBody, _, err = s17wLoopBody(lint, "scenarioModelKeyRefs", "", nil); err != nil {
+		return err
+	}
+	if mirrorBody, _, err = s17wLoopBody([]string{self}, "s17wScenarioModelKeyRefs", "", nil); err != nil {
+		return err
+	}
+	if lintBody != mirrorBody {
+		return fmt.Errorf("s17wScenarioModelKeyRefs drifted from the harness-gate lint scenarioModelKeyRefs:\n--- lint\n%s\n--- e2e\n%s", lintBody, mirrorBody)
 	}
 	return nil
 }
@@ -352,7 +384,7 @@ func (s *s17wState) lintScans() error {
 	if err := s17wLintParity(s.module); err != nil {
 		return err
 	}
-	s.refs = s17wModelKeyRefs(s.workflow)
+	s.refs = s17wScenarioModelKeyRefs(s.workflow)
 	job, err := s17wJob(s.workflow, "s17")
 	if err != nil {
 		return err
@@ -386,7 +418,7 @@ func (s *s17wState) gateLintTestsPass() error {
 
 func (s *s17wState) noModelKeyRefs() error {
 	if len(s.refs) > 0 {
-		return fmt.Errorf("%s names a model key or reads a secret:\n%s", s.workflowRel, strings.Join(s.refs, "\n"))
+		return fmt.Errorf("%s names a model key or reads a secret other than the lab SSH identity:\n%s", s.workflowRel, strings.Join(s.refs, "\n"))
 	}
 	if strings.Contains(s.job, "secrets") {
 		return errors.New("s17 job mentions secrets")

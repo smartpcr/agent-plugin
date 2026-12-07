@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -68,6 +69,44 @@ func layersCompact(raw []byte) (string, error) {
 	return string(out), err
 }
 
+// layersIntruder is the other writer once it ignores the write guard: while armed, it
+// rewrites the layer file before every encode of the layer set, each time with new
+// bytes.
+type layersIntruder struct {
+	mu     sync.Mutex
+	path   string
+	text   string
+	armed  bool
+	writes int
+	last   string
+	err    error
+}
+
+// layersIntrudingCodec is the layer codec with the intruder's write before each
+// EncodeLayer: a write encodes once to decide whether to write and once more after
+// merging a changed file, so an armed intruder changes the file between the merge and
+// the rename (as intrudingCodec of src/go/loader/layers_test.go does). Unarmed, it is
+// the codec alone. The intruder sits behind an unexported pointer, so the layer set's
+// copy of its options shares it.
+type layersIntrudingCodec struct {
+	loader.LayerCodec
+	intruder *layersIntruder
+}
+
+func (c layersIntrudingCodec) EncodeLayer(previous *loader.LayerDocument, ops []loader.Op) ([]byte, error) {
+	i := c.intruder
+	i.mu.Lock()
+	if i.armed {
+		i.writes++
+		i.last = fmt.Sprintf("// written outside the lock (%d)\n%s", i.writes, i.text)
+		if err := os.WriteFile(i.path, []byte(i.last), 0o644); err != nil && i.err == nil {
+			i.err = err
+		}
+	}
+	i.mu.Unlock()
+	return c.LayerCodec.EncodeLayer(previous, ops)
+}
+
 type layersWorld struct {
 	// in-memory composition
 	layers []loader.Layer
@@ -76,14 +115,15 @@ type layersWorld struct {
 	issues []loader.Issue
 
 	// file-backed layer set
-	dir    string
-	root   *cordis.Context
-	svc    *loader.Service
-	set    *loader.LayerSet
-	paths  map[string]string
-	before map[string]string
-	other  string
-	err    error
+	dir      string
+	root     *cordis.Context
+	svc      *loader.Service
+	set      *loader.LayerSet
+	paths    map[string]string
+	before   map[string]string
+	other    string
+	intruder *layersIntruder
+	err      error
 }
 
 func (w *layersWorld) close() error {
@@ -203,7 +243,17 @@ func (w *layersWorld) layerFiles(writable string) error {
 	if w.svc, err = loader.Key.Get(root); err != nil {
 		return err
 	}
-	setFiber, err := root.Use(loader.LayerSetComponent, loader.LayerSetOptions{Layers: layers})
+	// the codec the layer set would pick for the file, with the other writer in front
+	// of it: nothing changes until a step arms the intruder
+	codec, ok := loader.CodecFor(w.paths[writable]).(loader.LayerCodec)
+	if !ok {
+		return fmt.Errorf("the codec of %s cannot write layers", w.paths[writable])
+	}
+	w.intruder = &layersIntruder{}
+	setFiber, err := root.Use(loader.LayerSetComponent, loader.LayerSetOptions{
+		Layers: layers,
+		Codec:  layersIntrudingCodec{LayerCodec: codec, intruder: w.intruder},
+	})
 	if err != nil {
 		return err
 	}
@@ -237,6 +287,19 @@ func (w *layersWorld) otherWriterModifies(label string) error {
 		return errors.New("fixture edit did not change the file")
 	}
 	return os.WriteFile(w.paths[label], []byte(w.other), 0o644)
+}
+
+// otherWriterKeepsChanging arms the intruder. A change made before the write is merged
+// inside the write guard, not refused (M1-G-FND-1); what is still refused is a file
+// that changes again between that merge and the rename.
+func (w *layersWorld) otherWriterKeepsChanging(label string) error {
+	if w.other == "" {
+		return errors.New("the other writer has not modified the file yet")
+	}
+	w.intruder.mu.Lock()
+	defer w.intruder.mu.Unlock()
+	w.intruder.path, w.intruder.text, w.intruder.armed = w.paths[label], w.other, true
+	return nil
 }
 
 func (w *layersWorld) setAndWriteBack(field, id string, value int) error {
@@ -323,11 +386,23 @@ func (w *layersWorld) staleError(label string) error {
 }
 
 func (w *layersWorld) holdsOtherWriter(label string) error {
+	// the intruder writes under its lock and every write of the layer set is refused
+	// while it is armed, so the file cannot change between this read and the comparison
+	// (the flush the runtime edit queued may still be running)
+	w.intruder.mu.Lock()
+	defer w.intruder.mu.Unlock()
+	if w.intruder.err != nil {
+		return fmt.Errorf("the other writer could not write: %w", w.intruder.err)
+	}
+	want := w.other
+	if w.intruder.writes > 0 {
+		want = w.intruder.last
+	}
 	got, err := w.read(label)
 	if err != nil {
 		return err
 	}
-	if got != w.other {
+	if got != want {
 		return fmt.Errorf("the other writer's content was lost:\n%s", got)
 	}
 	return nil
@@ -352,6 +427,7 @@ func InitializeScenario_loader_layers_and_write_back_layer_composition_and_write
 	ctx.Step(`^base and user layer files in a temporary directory with "([^"]+)" writable$`, w.layerFiles)
 	ctx.Step(`^the running config of entry "([^"]+)" is (\{.*\})$`, w.runningConfig)
 	ctx.Step(`^another writer modifies the "([^"]+)" layer file on disk after the layer set read it$`, w.otherWriterModifies)
+	ctx.Step(`^that writer, ignoring the write guard, changes the "([^"]+)" layer file again while the layer set merges its change$`, w.otherWriterKeepsChanging)
 	ctx.Step(`^"([^"]+)" of entry "([^"]+)" is set to (\d+) and the layer set writes back$`, w.setAndWriteBack)
 	ctx.Step(`^the write-back succeeds$`, w.writeBackSucceeds)
 	ctx.Step(`^the "([^"]+)" layer file equals the committed golden "([^"]+)"$`, w.fileEqualsGolden)

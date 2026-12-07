@@ -178,6 +178,7 @@ type ciRehearsal struct {
 	vetCode    int
 	authored   map[string][]string // ID -> scenario files, scanned independently of the gate
 	authoredFn map[string]string   // ID -> TestXxx
+	formFn     map[string]string   // TestXxx of a //dsh:scenario-form -> the ID it is a form of
 }
 
 func (s *ciRehearsal) tempDir() (string, error) {
@@ -763,7 +764,10 @@ func (s *ciRehearsal) recordedRunMatches(runID string, jobIDs map[string]int64) 
 
 // --- Scenario index ---------------------------------------------------------------
 
-var crDirective = regexp.MustCompile(`(?m)^//dsh:scenario (\S+)\s*\nfunc (Test\w+)\(`)
+// crDirective matches a scenario test's directive and, with its first group
+// set, a //dsh:scenario-form one: a further test of an indexed scenario, which
+// is not that scenario's test (acceptance.VariantDirective).
+var crDirective = regexp.MustCompile(`(?m)^//dsh:scenario(-form)? (\S+)\s*\nfunc (Test\w+)\(`)
 
 func (s *ciRehearsal) theCheckoutFiles(scenarioFile, index string) error {
 	root, err := s.repo()
@@ -776,7 +780,7 @@ func (s *ciRehearsal) theCheckoutFiles(scenarioFile, index string) error {
 		}
 	}
 	// Scan the authored scenarios independently of the gate's scanner.
-	s.authored, s.authoredFn = map[string][]string{}, map[string]string{}
+	s.authored, s.authoredFn, s.formFn = map[string][]string{}, map[string]string{}, map[string]string{}
 	for _, mod := range crProductModules {
 		base := filepath.Join(root, filepath.FromSlash(mod))
 		err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
@@ -806,8 +810,13 @@ func (s *ciRehearsal) theCheckoutFiles(scenarioFile, index string) error {
 				return fmt.Errorf("%s has no //dsh:scenario directive on a TestXxx function", rel)
 			}
 			for _, m := range ms {
-				s.authored[m[1]] = append(s.authored[m[1]], filepath.ToSlash(rel))
-				s.authoredFn[m[1]] = m[2]
+				if m[1] != "" {
+					// A form authors no ID: the index sees one test per ID.
+					s.formFn[m[3]] = m[2]
+					continue
+				}
+				s.authored[m[2]] = append(s.authored[m[2]], filepath.ToSlash(rel))
+				s.authoredFn[m[2]] = m[3]
 			}
 			return nil
 		})
@@ -945,6 +954,11 @@ func (s *ciRehearsal) defaultListsNoScenario() error {
 	for id, fn := range s.authoredFn {
 		if listed[fn] {
 			leaked = append(leaked, id+" "+fn)
+		}
+	}
+	for fn, id := range s.formFn {
+		if listed[fn] {
+			leaked = append(leaked, id+" "+fn+" (form)")
 		}
 	}
 	if len(leaked) > 0 {
