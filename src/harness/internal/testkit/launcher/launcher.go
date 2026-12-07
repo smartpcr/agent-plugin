@@ -28,6 +28,17 @@ import (
 // data to; the coverage gate sets it for every test process it runs.
 const CoverDirEnv = "GOCOVERDIR"
 
+// CoverFlags are the go build flags of a program a test builds and runs:
+// -cover -covermode=set while the test process runs under the coverage gate
+// (GOCOVERDIR is set), so the program writes its counters there on exit, and
+// none otherwise.
+func CoverFlags() []string {
+	if os.Getenv(CoverDirEnv) == "" {
+		return nil
+	}
+	return []string{"-cover", "-covermode=set"}
+}
+
 // Grace is how long a launched program has to exit on its own once its standard
 // input closes, and then again after the polite stop, before it is killed.
 const Grace = 5 * time.Second
@@ -53,10 +64,7 @@ func Build(t testing.TB, dir, pkg string, tags ...string) string {
 	if runtime.GOOS == "windows" {
 		out += ".exe"
 	}
-	argv := []string{gobin, "build", "-o", out}
-	if os.Getenv(CoverDirEnv) != "" {
-		argv = append(argv, "-cover", "-covermode=set")
-	}
+	argv := append([]string{gobin, "build", "-o", out}, CoverFlags()...)
 	if len(tags) > 0 {
 		tagList := tags[0]
 		for _, tag := range tags[1:] {

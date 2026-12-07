@@ -521,7 +521,7 @@ func (c *Config) coverageGate(ctx context.Context, w io.Writer) error {
 		for _, pc := range cov {
 			fmt.Fprintf(w, "coverage: %s %s%%\n", pc.Package, formatPercent(pc.Percent()))
 		}
-		if err := CheckCoverageDebt(cov, CoverageDebt); err != nil {
+		if err := CheckCoverageDebt(cov, CoverageDebt, runtime.GOOS); err != nil {
 			errs = append(errs, err)
 		}
 	}
