@@ -40,8 +40,12 @@ func newFenceRig(t *testing.T) fenceRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The body runs on the fiber's own goroutine, possibly before Inject returns
+	// (cordis doc, Concurrency), so it keeps its own err; svc is read only after
+	// g.Wait has settled the fiber.
 	var svc *terminal.Service
 	g, err := root.Inject([]string{terminal.Key.Name()}, func(c *cordis.Context) error {
+		var err error
 		svc, err = terminal.Key.Get(c)
 		return err
 	})
