@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,11 +11,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// The DH-S-48 rows (implementation-plan Stage 10.2: steps 48.1..48.5; Stage 10.4:
-// steps 48.11..48.15; e2e-scenarios.md Phase 16). Every row runs against the
+// The DH-S-48 rows (implementation-plan Stage 10.2: steps 48.1..48.5; Stage 10.3:
+// steps 48.6..48.10 and DH-E-JOBS-6 of 48.1, in dhs48chat.go; Stage 10.4: steps
+// 48.11..48.15; e2e-scenarios.md Phase 16). Every row runs against the
 // release candidate rc-preflight installed (ServiceReleaseCandidate), Chromium
 // rows in the Chrome for Testing BrowserEnv pins; the zone-rule rows of 48.1 run
 // on the clean Windows VM. The Chromium rows of 48.2..48.5 are also walked as a
@@ -45,28 +48,44 @@ const (
 	ReferenceRunnerEnv = "DSH_REFERENCE_RUNNER"
 )
 
-// S48Scenario is one DH-S-48 scenario, in the shape of a DH-S-39 one.
+// S48Scenario is one DH-S-48 scenario, in the shape of a DH-S-39 one. A row
+// whose MacOS is set beside a Linux or Windows half has a Safari half, recorded
+// NotRunMacOS and never run (D-2, M4-C-3).
 type S48Scenario = S39Scenario
 
-// S48Scenarios are the DH-S-48 scenarios in step order.
-//
-// Steps 48.1..48.5 (Stage 10.2) are the shell and page-policy rows.
-// ELECTRONBUILDER-1 is macOS-only (recorded NotRunMacOS, never run); UTIL-3 and
-// JOBS-6 check zone rules on the clean Windows VM, the machine with no zone
-// database, so they have no Linux half (JOBS-6 is in 48.1 as impl.md lists it).
-//
-// Steps 48.11..48.15 (Stage 10.4; e2e-scenarios.md Phase 16 examples table)
-// drive Chromium against the installed candidate on Windows (lane win) and Linux
-// (lane wsl), except the speed budgets of 48.15: they run on the reference runner
-// alone, the Windows lab machine whose power scheme is recorded (a WSL2 guest has
-// no CPU governor of its own).
-//
-// A credential follows the index and the Phase 16 row, which agree.
-var S48Scenarios = []S48Scenario{
+// S48Scenarios are the DH-S-48 scenarios the runner knows, in step order: those
+// of implementation-plan Stage 10.2 (s48ShellScenarios: 48.1..48.5), Stage 10.3
+// (s48ChatScenarios: DH-E-JOBS-6 of 48.1, then 48.6..48.10) and Stage 10.4
+// (s48WorkViewScenarios: 48.11..48.15). The order is stable within a step, so
+// 48.1 reads as impl.md lists it: Stage 10.2's ELECTRONBUILDER-1, BUNDLE-4 and
+// UTIL-3, then Stage 10.3's JOBS-6.
+var S48Scenarios = s48InStepOrder(s48ShellScenarios, s48ChatScenarios, s48WorkViewScenarios)
+
+// s48InStepOrder joins the stages' rows and orders them by impl.md step, keeping
+// the order of rows within one step.
+func s48InStepOrder(stages ...[]S48Scenario) []S48Scenario {
+	out := slices.Concat(stages...)
+	slices.SortStableFunc(out, func(a, b S48Scenario) int { return cmp.Compare(s48StepNumber(a.Step), s48StepNumber(b.Step)) })
+	return out
+}
+
+// s48StepNumber is n of impl.md step "48.n".
+func s48StepNumber(step string) int {
+	_, n, _ := strings.Cut(step, ".")
+	i, _ := strconv.Atoi(n)
+	return i
+}
+
+// s48ShellScenarios are the DH-S-48 scenarios of steps 48.1..48.5
+// (implementation-plan Stage 10.2), the shell and page-policy rows.
+// ELECTRONBUILDER-1 is macOS-only (recorded NotRunMacOS, never run); UTIL-3
+// checks zone rules on the clean Windows VM, the machine with no zone database,
+// so it has no Linux half. DH-E-JOBS-6, which impl.md also lists under 48.1, is
+// Stage 10.3's row (s48ChatScenarios). A credential follows the index.
+var s48ShellScenarios = []S48Scenario{
 	{ID: "DH-E-ELECTRONBUILDER-1", Step: "48.1", Env: "-", MacOS: true},
 	{ID: "DH-E-BUNDLE-4", Step: "48.1", Env: "E1, E2", Linux: true, Windows: true, Credential: CredentialNone, Extra: []Service{ServiceReleaseCandidate}},
 	{ID: "DH-E-UTIL-3", Step: "48.1", Env: "E7", Windows: true, Credential: CredentialNone, Extra: []Service{ServiceReleaseCandidate, ServiceCleanVM}},
-	{ID: "DH-E-JOBS-6", Step: "48.1", Env: "E7", Windows: true, Credential: CredentialNone, Extra: []Service{ServiceReleaseCandidate, ServiceCleanVM}},
 	{ID: "DH-E-WEBAPP-1", Step: "48.2", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
 	{ID: "DH-E-WEBAPP-2", Step: "48.2", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialClaude, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
 	{ID: "DH-E-WEBAPP-4", Step: "48.3", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
@@ -75,7 +94,16 @@ var S48Scenarios = []S48Scenario{
 	{ID: "DH-E-GOUISTACK-3", Step: "48.4", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
 	{ID: "DH-E-UICORE-4", Step: "48.5", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
 	{ID: "DH-E-UIKIT-3", Step: "48.5", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
+}
 
+// s48WorkViewScenarios are the DH-S-48 scenarios of steps 48.11..48.15
+// (implementation-plan Stage 10.4; e2e-scenarios.md Phase 16 examples table).
+// Every row drives Chromium against the installed candidate on Windows (lane win)
+// and Linux (lane wsl), except the speed budgets of 48.15: they run on the
+// reference runner alone, the Windows lab machine whose power scheme is recorded
+// (a WSL2 guest has no CPU governor of its own). A credential follows the index
+// and the Phase 16 row, which agree.
+var s48WorkViewScenarios = []S48Scenario{
 	{ID: "DH-E-UISIDE-2", Step: "48.11", Env: "E1, E2, E4, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate, ServiceLibreOffice}},
 	{ID: "DH-E-UISIDE-5", Step: "48.11", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
 	{ID: "DH-E-API-4", Step: "48.11", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
@@ -112,6 +140,8 @@ func SelectS48(lane string, ids []string) ([]AcceptanceRow, error) {
 }
 
 // s48Extra are the services of the DH-S-48 rows, read by AcceptanceRow.Services.
+// No DH-S-48 scenario shares an ID with a DH-S-32 or DH-S-39 row
+// (TestS48ScenariosAreUniqueAndIndexed).
 var s48Extra = extras(S48Scenarios)
 
 // The browsers and platforms of a DH-S-48 checklist row.

@@ -1107,6 +1107,9 @@ func InitializeScenario_dh_s_19_routes_access_event_stream_and_conversation_api_
 	ctx.Step(`^the run logged both processes' views of the registry and that the home is gone after cleanup$`, w.labEvidence)
 }
 
+// TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario
+// keeps the name the e2e workflow and pipeline select with -run; the file and its
+// feature dropped "_scenario", which acceptance.FileSuffix keeps for DH-E files.
 func TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario(t *testing.T) {
 	gsmOuterT = t
 	gsmOverlayOnce = sync.Once{}
@@ -1126,7 +1129,7 @@ func TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_sha
 		ScenarioInitializer: InitializeScenario_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario,
 		Options: &godog.Options{
 			Format:   "pretty",
-			Paths:    []string{"dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario.feature"},
+			Paths:    []string{"dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state.feature"},
 			TestingT: t,
 			Tags:     tags,
 			Strict:   true, // an undefined or pending step fails the suite

@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -50,17 +51,8 @@ func TestS48RowsMatchIndexImplAndPhase16(t *testing.T) {
 	}
 	stage104 := []string{"48.11", "48.12", "48.13", "48.14", "48.15"}
 	got := map[string][]string{}
-	for _, s := range S48Scenarios {
-		if !slices.Contains(stage104, s.Step) {
-			continue
-		}
+	for _, s := range s48WorkViewScenarios {
 		got[s.Step] = append(got[s.Step], s.ID)
-		if _, ok := S32Row(s.ID); ok {
-			t.Errorf("%s is both a DH-S-32 and a DH-S-48 row; AcceptanceRow.Services keys its extras on the ID", s.ID)
-		}
-		if _, ok := S39ScenarioOf(s.ID); ok {
-			t.Errorf("%s is both a DH-S-39 and a DH-S-48 row", s.ID)
-		}
 		if !slices.Contains(required, s.ID) {
 			t.Errorf("%s is not in the index's DH-S-48 entry", s.ID)
 		}
@@ -90,6 +82,138 @@ func TestS48RowsMatchIndexImplAndPhase16(t *testing.T) {
 		if !slices.Equal(got[step], steps[step]) {
 			t.Errorf("step %s rows %q, impl.md lists %q", step, got[step], steps[step])
 		}
+	}
+	stages := slices.Concat(s48ShellScenarios, s48ChatScenarios, s48WorkViewScenarios)
+	if len(S48Scenarios) != len(stages) {
+		t.Errorf("S48Scenarios has %d rows, the Stage 10.2, 10.3 and 10.4 rows are %d", len(S48Scenarios), len(stages))
+	}
+	for _, s := range stages {
+		if !slices.ContainsFunc(S48Scenarios, func(r S48Scenario) bool { return r.ID == s.ID }) {
+			t.Errorf("%s (step %s) is not in S48Scenarios", s.ID, s.Step)
+		}
+	}
+	if !slices.IsSortedFunc(S48Scenarios, func(a, b S48Scenario) int { return cmp.Compare(s48StepNumber(a.Step), s48StepNumber(b.Step)) }) {
+		t.Errorf("S48Scenarios is not in impl.md step order")
+	}
+}
+
+// Every DH-S-48 scenario (Stages 10.2, 10.3 and 10.4) is listed once, belongs to
+// no DH-S-32 or DH-S-39 row (AcceptanceRow.Services keys its extras on the ID), is
+// in the index's DH-S-48 entry with the index credential and has a gate half,
+// except the macOS-only DH-E-ELECTRONBUILDER-1 (recorded NotRunMacOS); a Safari
+// half (MacOS) beside a gate half is only on a browser row.
+func TestS48ScenariosAreUniqueAndIndexed(t *testing.T) {
+	x, err := ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	required, err := x.Required(S48Stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, s := range S48Scenarios {
+		if seen[s.ID] {
+			t.Errorf("%s listed twice", s.ID)
+		}
+		seen[s.ID] = true
+		if _, ok := S32Row(s.ID); ok {
+			t.Errorf("%s is both a DH-S-32 and a DH-S-48 row; AcceptanceRow.Services keys its extras on the ID", s.ID)
+		}
+		if _, ok := S39ScenarioOf(s.ID); ok {
+			t.Errorf("%s is both a DH-S-39 and a DH-S-48 row", s.ID)
+		}
+		if !slices.Contains(required, s.ID) {
+			t.Errorf("%s is not in the index's %s entry", s.ID, S48Stage)
+			continue
+		}
+		if s.MacOSOnly() {
+			if s.ID != "DH-E-ELECTRONBUILDER-1" {
+				t.Errorf("%s has no gate half", s.ID)
+			}
+			continue
+		}
+		if e, _ := x.Entry(s.ID); e.Credential != s.Credential {
+			t.Errorf("%s: index credential %s, row %s", s.ID, e.Credential, s.Credential)
+		}
+		if s.MacOS && !s.Browser {
+			t.Errorf("%s has a Safari half but drives no browser", s.ID)
+		}
+	}
+}
+
+// The Stage 10.3 rows are impl.md's 48.6..48.10 and DH-E-JOBS-6 (48.1); the
+// rows that name every engine have a Safari half and a Firefox checklist item.
+func TestS48ChatRowsCoverStage(t *testing.T) {
+	steps := map[string][]string{
+		"48.1":  {"DH-E-JOBS-6"},
+		"48.6":  {"DH-E-UICHAT-1", "DH-E-LEXICAL-1"},
+		"48.7":  {"DH-E-UICHAT-2", "DH-E-UICHAT-3", "DH-E-UICHAT-4"},
+		"48.8":  {"DH-E-UICONV-3", "DH-E-UICONV-6", "DH-E-JOBS-5"},
+		"48.9":  {"DH-E-BUNDLE-1", "DH-E-BUNDLE-2"},
+		"48.10": {"DH-E-VIEW-6", "DH-E-LLM-5"},
+	}
+	got := map[string][]string{}
+	for _, s := range s48ChatScenarios {
+		got[s.Step] = append(got[s.Step], s.ID)
+	}
+	if len(got) != len(steps) {
+		t.Errorf("Stage 10.3 steps %v, want %v", got, steps)
+	}
+	for step, want := range steps {
+		if !slices.Equal(got[step], want) {
+			t.Errorf("step %s rows %v, want %v", step, got[step], want)
+		}
+	}
+	for _, s := range S48Scenarios {
+		if s.MacOSOnly() {
+			continue
+		}
+		if every := slices.Contains([]string{"DH-E-UICHAT-1", "DH-E-LEXICAL-1", "DH-E-UICHAT-2"}, s.ID); s.MacOS != every || (S48Firefox(s.ID) != "") != every {
+			t.Errorf("%s: Safari half %v, Firefox item %q; want both only on the rows that name every engine", s.ID, s.MacOS, S48Firefox(s.ID))
+		}
+	}
+	if f := S48Firefox("DH-E-LEXICAL-1"); !strings.Contains(f, "input method") {
+		t.Errorf("LEXICAL-1 Firefox item %q does not name the input method", f)
+	}
+}
+
+// A Stage 10.3 row's preflight is its host, its credential's route, Chromium for a
+// browser row, the release candidate (every row, as in Stage 10.4) and its own
+// services; DH-E-JOBS-6 has only a Windows half.
+func TestS48ChatRowServicesAndRefusals(t *testing.T) {
+	for _, s := range s48ChatScenarios {
+		if !slices.Contains(s.Extra, ServiceReleaseCandidate) {
+			t.Errorf("%s: extras %v; every DH-S-48 row runs the release candidate", s.ID, s.Extra)
+		}
+	}
+	for _, c := range []struct {
+		id, lane string
+		want     []Service
+	}{
+		{"DH-E-UICHAT-1", laneWSL, []Service{ServiceLinuxWSL, ServiceChromium, ServiceReleaseCandidate}},
+		{"DH-E-JOBS-6", laneWindows, []Service{ServiceWindowsHost, ServiceReleaseCandidate, ServiceCleanVM}},
+		{"DH-E-JOBS-5", laneWindows, []Service{ServiceWindowsHost, RouteClaudeCode.Service(), ServiceChromium, ServiceReleaseCandidate}},
+		{"DH-E-LLM-5", laneWSL, []Service{ServiceLinuxWSL, RouteClaudeCode.Service(), ServiceChromium, ServiceReleaseCandidate, ServiceLoggingProxy}},
+	} {
+		rows, err := SelectS48(c.lane, []string{c.id})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("SelectS48(%s, %s) = %v, %v", c.lane, c.id, rows, err)
+		}
+		if got := rows[0].Services(RouteClaudeCode); !slices.Equal(got, c.want) {
+			t.Errorf("%s on %s: services %v, want %v", c.id, c.lane, got, c.want)
+		}
+	}
+	for _, c := range []struct{ id, want string }{
+		{"DH-E-NOPE-1", "DH-E-NOPE-1 is not a DH-S-48 scenario"},
+		{"DH-E-JOBS-6", "DH-E-JOBS-6 has no wsl half"},
+	} {
+		if rows, err := SelectS48(laneWSL, []string{c.id}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("SelectS48(wsl, %s) = %v, %v; want an error naming %q", c.id, rows, err, c.want)
+		}
+	}
+	if rows, err := SelectS48(laneWindows, []string{"DH-E-UICHAT-1"}); err != nil || len(rows) != 1 || !rows[0].MacOSHalf {
+		t.Errorf("SelectS48(win, UICHAT-1) = %+v, %v; want one row with its Safari half recorded", rows, err)
 	}
 }
 
@@ -192,7 +316,6 @@ func TestSelectS48ShellRows(t *testing.T) {
 	for _, tc := range []struct{ lane, id, want string }{
 		{laneWindows, "DH-E-ELECTRONBUILDER-1", "macOS-only: " + NotRunMacOS},
 		{laneWSL, "DH-E-UTIL-3", "has no wsl half"},
-		{laneWSL, "DH-E-UICHAT-1", "DH-E-UICHAT-1 is not a DH-S-48 scenario"},
 	} {
 		if _, err := SelectS48(tc.lane, []string{tc.id}); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("SelectS48(%s, %s) = %v, want %q", tc.lane, tc.id, err, tc.want)
@@ -255,9 +378,8 @@ func TestSelectS48AndServices(t *testing.T) {
 		}
 		all[lane] = len(rows)
 	}
-	// Stage 10.2 runs 9 wsl and 11 win rows, Stage 10.4 14 wsl and 16 win.
-	if all[laneWSL] != 23 || all[laneWindows] != 27 {
-		t.Errorf("rows per lane %v, want 23 on wsl and 27 on win", all)
+	if all[laneWSL] != 9+12+14 || all[laneWindows] != 10+13+16 {
+		t.Errorf("rows per lane %v, want 35 on wsl and 39 on win (Stage 10.2's 9 and 10, Stage 10.3's 12 and 13, Stage 10.4's 14 and 16)", all)
 	}
 }
 

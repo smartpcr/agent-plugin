@@ -92,10 +92,12 @@ func TestImageIsUploadedOnceOnTheKeyRoute(t *testing.T) {
 
 	img := llm6Image(t)
 	rec := &llm6Recorder{}
-	proxy := httputil.NewSingleHostReverseProxy(origin)
-	director := proxy.Director
-	proxy.Director = func(r *http.Request) { director(r); r.Host = origin.Host }
-	proxy.ModifyResponse = rec.response
+	// Rewrite, not the deprecated Director: the request goes to origin with
+	// origin's Host header.
+	proxy := &httputil.ReverseProxy{
+		Rewrite:        func(r *httputil.ProxyRequest) { r.SetURL(origin); r.Out.Host = origin.Host },
+		ModifyResponse: rec.response,
+	}
 	srv := httptest.NewServer(rec.wrap(proxy))
 	t.Cleanup(srv.Close)
 

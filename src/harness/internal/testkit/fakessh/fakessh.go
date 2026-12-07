@@ -43,7 +43,7 @@ func BuildTo(dir string) (string, error) {
 		out += ".exe"
 	}
 	r, err := subprocess.Run(context.Background(), subprocess.Spec{
-		Argv: []string{gobin, "build", "-o", out, Package}, Env: env, Grace: launcher.Grace,
+		Argv: append(append([]string{gobin, "build", "-o", out}, launcher.CoverFlags()...), Package), Env: env, Grace: launcher.Grace,
 		Launch: sandbox.Trusted("fakessh: go build of the test kit's fake ssh"),
 	}, subprocess.RunOptions{})
 	if err != nil {

@@ -220,15 +220,15 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   job of `harness-scenarios.yml` runs it per row. `--stage DH-S-39` runs the
   DH-S-39 rows (`acceptance.SelectS39`) and `--stage DH-S-48` the DH-S-48 rows
   (`acceptance.SelectS48`: Stage 10.2's steps 48.1..48.5, Stage 10.3's steps
-  48.6..48.10 and Stage 10.4's steps 48.11..48.15) the same way; `--step 48.<n>`
-  keeps one step's rows and refuses a `--scenario` of another step or a step with
-  no row on the lane. Every DH-S-48 row's preflight adds `release-candidate`
-  (`DSH_BIN`'s SHA-256 must equal the `exe-sha256` that
+  48.6..48.10 with DH-E-JOBS-6 of 48.1, and Stage 10.4's steps 48.11..48.15) the
+  same way; `--step 48.<n>` keeps one step's rows and refuses a `--scenario` of
+  another step or a step with no row on the lane. Every DH-S-48 row's preflight
+  adds `release-candidate` (`DSH_BIN`'s SHA-256 must equal the `exe-sha256` that
   `rc-preflight` recorded in the `dsh-rc.manifest` beside it, for the version of
   `DSH_RELEASE_TAG`, before `"$DSH_BIN" --version` must print `dsh <version> (`;
   a tree build stamped with the same version fails) and `chromium` pinned by
   `DSH_BROWSER` for a browser row.
-  A Stage 10.2 row (48.1..48.5) adds, for 48.1's UTIL-3 and JOBS-6 (win only),
+  A Stage 10.2 row (48.1..48.5) adds, for 48.1's UTIL-3 (win only),
   `clean-vm`: the clean Windows VM of `DSH_CLEAN_VM_WIN` (the scenario itself
   reaches the VM over ssh/scp from the Windows controller, shipping the candidate
   and its test binary and running there, `rc_cleanvm_test.go`). 48.1's
@@ -237,7 +237,8 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   browser rows' walks are the operator's `DSH_SCENARIO_<ID>_UI` drivers
   (`rc_*_scenario_test.go`).
   A Stage 10.3 row (48.6..48.10; it also runs 48.1's clean-VM row DH-E-JOBS-6 as
-  48.8) adds `logging-proxy` for DH-E-LLM-5.
+  48.8, which adds `clean-vm` and no `chromium`) adds `logging-proxy` for
+  DH-E-LLM-5.
   A Stage 10.4 row (48.11..48.15) adds `libreoffice` for UISIDE-2 and, for WEBAPP-6 and
   UICONV-7 (win lane only), `reference-runner` (`DSH_REFERENCE_RUNNER` labels the
   machine; the label is trusted, not verified, so any machine with it set passes;
@@ -1113,13 +1114,19 @@ go tool covdata textfmt -i=<tmp>/covdata -o=<tmp>/covdata.out
 binary, every re-executed copy of it and every separately built `-cover` helper.
 (`go test -cover`'s own report keeps only the test binary's profiles, so a helper
 binary's statements would be lost.) A package without test files gets its 0%
-entries from `go test -cover -coverprofile`, so none escapes the floor. Every
+entries from `go test -cover -coverprofile`, so none escapes the floor. Only the
+packages `go list ./...` reports are judged (`OfPackages`): a helper program under a
+`testdata` directory also writes counters for its own `main` package, but it is
+not a package of the module. Every
 package under 85% of statements fails the gate, with one temporary exception:
-`CoverageDebt` (`coverage.go`), owner-approved on 2026-11-24 for the M2 packages
-that were already under 85% on `main` when the lanes first reached this gate. Each
-is pinned at its measured coverage, so it cannot slip further; the gate prints every
-entry (`coverage: DEBT ...`) and fails an entry whose package reaches 85%, so the
-list only shrinks.
+`CoverageDebt` (`coverage.go`). The owner approved it first on 2026-11-24 for the M2
+packages under 85% when the lanes first reached this gate (paid off by #125), and
+again on 2026-12-06 (#568) for the packages that fell under 85% while test-gate
+failures hid this gate. Each is pinned at its measured coverage, so it cannot slip
+further. A key ending in `@<GOOS>` holds its package on that platform only, for a
+package under 85% on one lane and over it on the other. The gate prints every entry
+(`coverage: DEBT ...`) and fails an entry whose package reaches 85% on a lane the
+entry holds, so the list only shrinks.
 
 A test binary run directly has no default timeout (only `go test` applies one), so
 the gate passes `-test.timeout` (`Config.TestTimeout`, default 10m, `go test`'s own
@@ -1135,7 +1142,9 @@ collected:
   `-test.gocoverdir=` + `os.Getenv("GOCOVERDIR")` (a test binary writes no counters
   on a bare `os.Exit`);
 - a separately built helper binary is built with `go build -cover -covermode=set`
-  (the mode must match for `covdata` to merge) and writes its counters on exit.
+  (the mode must match for `covdata` to merge) and writes its counters on exit;
+  the test kit's `launcher.Build`, which builds dsh and every helper program a test
+  runs, adds both flags whenever `GOCOVERDIR` is set.
 
 `testdata/coverage-child` exercises both: its package reaches 100% only with both
 children merged, and 70% without either (`TestCoverageMergesChildProcesses`).
