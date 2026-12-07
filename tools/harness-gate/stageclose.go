@@ -21,10 +21,12 @@ import (
 //	harness-gate ready --stage DH-S-n [--built] [--story harness:DSH-M2] [--root dir]
 //	harness-gate close --stage DH-S-n [--built] [--story harness:DSH-M2] [--root dir]
 //	harness-gate records [--story harness:DSH-M2] [--root dir]
+//	harness-gate ready|close --story harness:DSH-M4 --stage DH-S-48 [--root dir]
 //
 // ready checks a record that still reads "Closure status: open" and ignores the line;
 // close re-runs every ready condition and requires the line to read closed. Both exit
 // 0 when the stage passes, 1 naming each blocker, 2 on a usage or setup error.
+// DH-S-48 is judged on its ClosureRecord alone (closureRecordStages).
 
 // recordUnreadable is close's refusal when the record cannot be read or parsed
 // (missing file, a section given twice, a malformed table). It is distinct from
