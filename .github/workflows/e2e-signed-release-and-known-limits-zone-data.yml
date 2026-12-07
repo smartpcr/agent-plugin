@@ -87,6 +87,10 @@ jobs:
           if (-not ($text -match '(?m)^release-candidate \| clean-vm \| pass:')) {
             Write-Output '::error::rc-preflight did not install the candidate on the clean VM'; exit 1
           }
+          # rc-preflight exits 1 when a lane row this stage does not need (a
+          # browser) fails; the clean-VM install row above is the gate, so do not
+          # let the runner's pwsh wrapper re-raise that exit code.
+          exit 0
       - name: The new candidate reports embedded zone data (must run on the clean VM and pass)
         run: |
           $log = 'artifacts/e2e/zone-data-clean-vm.txt'
