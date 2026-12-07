@@ -88,9 +88,8 @@ func TestS48RowsMatchIndexImplAndPhase16(t *testing.T) {
 
 // Every DH-S-48 scenario (Stages 10.3 and 10.4) is listed once, belongs to no
 // DH-S-32 or DH-S-39 row (AcceptanceRow.Services keys its extras on the ID), is in
-// the index's DH-S-48 entry with the index credential, has a gate half and runs
-// the installed release candidate (its release-candidate preflight); a Safari half
-// (MacOS) is only on a browser row.
+// the index's DH-S-48 entry with the index credential and has a gate half; a
+// Safari half (MacOS) is only on a browser row.
 func TestS48ScenariosAreUniqueAndIndexed(t *testing.T) {
 	x, err := ReadIndex(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -124,9 +123,6 @@ func TestS48ScenariosAreUniqueAndIndexed(t *testing.T) {
 		}
 		if s.MacOS && !s.Browser {
 			t.Errorf("%s has a Safari half but drives no browser", s.ID)
-		}
-		if !slices.Contains(s.Extra, ServiceReleaseCandidate) {
-			t.Errorf("%s does not preflight %s", s.ID, ServiceReleaseCandidate)
 		}
 	}
 }
@@ -165,8 +161,14 @@ func TestS48ChatRowsCoverStage(t *testing.T) {
 }
 
 // A Stage 10.3 row's preflight is its host, its credential's route, Chromium for a
-// browser row, the release candidate and its own services; DH-E-JOBS-6 has only a Windows half.
+// browser row, the release candidate (every row, as in Stage 10.4) and its own
+// services; DH-E-JOBS-6 has only a Windows half.
 func TestS48ChatRowServicesAndRefusals(t *testing.T) {
+	for _, s := range s48ChatScenarios {
+		if !slices.Contains(s.Extra, ServiceReleaseCandidate) {
+			t.Errorf("%s: extras %v; every DH-S-48 row runs the release candidate", s.ID, s.Extra)
+		}
+	}
 	for _, c := range []struct {
 		id, lane string
 		want     []Service

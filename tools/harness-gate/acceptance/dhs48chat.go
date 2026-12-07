@@ -8,7 +8,7 @@ package acceptance
 // DH-E-LEXICAL-1 and step (5) of DH-E-UICHAT-2 (the model picker, DH-ADR-39) name
 // every engine, so they have a Safari half (MacOS, recorded NotRunMacOS) and a
 // Firefox checklist item (S48Firefox). Every row runs the installed release
-// candidate, checked by its release-candidate preflight as a Stage 10.4 row is.
+// candidate: its preflight is ServiceReleaseCandidate, as for Stage 10.4's rows.
 var s48ChatScenarios = []S48Scenario{
 	{ID: "DH-E-JOBS-6", Step: "48.1", Env: "E1, E7", Windows: true, Credential: CredentialNone, Extra: []Service{ServiceReleaseCandidate, ServiceCleanVM}},
 	{ID: "DH-E-UICHAT-1", Step: "48.6", Env: "E1, E2, E5", Linux: true, Windows: true, MacOS: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},
