@@ -211,7 +211,7 @@ var unbuilt = map[string]bool{}
 // entry no lower bundle holds yet (base.yml and the spine are later stages'); the
 // composer skips such an operation, reporting it as matching no entry.
 var pendingTargets = map[string]bool{
-	"human.secrets": true, "human.authorization": true, "session.title.llm": true,
+	"human.secrets": true, "session.title.llm": true,
 	"preset.script": true, "preset.minimal": true, "preset.creator": true,
 }
 
@@ -581,7 +581,6 @@ func TestCarrierBundleMembership(t *testing.T) {
 	}
 	lower := []loader.EntryOptions{
 		stub("human.secrets", `{"backend":"auto","projectEnv":true,"homeEnv":true}`),
-		stub("human.authorization", ""),
 		stub("agent.presets", `{"default":"standard"}`),
 		stub("session.title.llm", ""),
 	}
@@ -624,9 +623,6 @@ func TestCarrierBundleMembership(t *testing.T) {
 			if got["backend"] != "env" || got["projectEnv"] != true || got["homeEnv"] != true {
 				t.Errorf("human.secrets config = %v, want backend env merged over the rest", got)
 			}
-			if !after["human.authorization"].Disabled {
-				t.Error("human.authorization is not disabled")
-			}
 			if !reflect.DeepEqual(after["agent.presets"], before["agent.presets"]) {
 				t.Errorf("headless changes the registry: %+v", after["agent.presets"])
 			}
@@ -659,7 +655,7 @@ func TestCarrierBundleMembership(t *testing.T) {
 			if !after["session.title.llm"].Disabled {
 				t.Error("session.title.llm is not disabled")
 			}
-			for _, id := range []string{"human.secrets", "human.authorization", "agent.presets", "preset.standard", "preset.creator"} {
+			for _, id := range []string{"human.secrets", "agent.presets", "preset.standard", "preset.creator"} {
 				if !reflect.DeepEqual(after[id], before[id]) {
 					t.Errorf("sdk changes %s: %+v", id, after[id])
 				}

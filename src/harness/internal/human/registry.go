@@ -108,12 +108,8 @@ func (r *registry) Ask(ctx context.Context, it Item) (Answer, Actor, error) {
 		if it.To.Agent.IsZero() || it.To.peerAddressed() {
 			return Answer{}, Actor{}, errorf(CodeInvalid, "a %s needs its agent and no peer", it.Kind)
 		}
-	case KindAuthorization:
-		if !it.To.Agent.IsZero() || !it.To.peerAddressed() || it.To.Channel == "" {
-			return Answer{}, Actor{}, errorf(CodeInvalid, "an authorization needs a channel and a peer and no agent")
-		}
 	default:
-		return Answer{}, Actor{}, errorf(CodeInvalid, "kind %q is not approval, question or authorization", it.Kind)
+		return Answer{}, Actor{}, errorf(CodeInvalid, "kind %q is not approval or question", it.Kind)
 	}
 	r.mu.Lock()
 	if r.closed {
@@ -223,7 +219,7 @@ func validAnswer(k Kind, a Answer) bool {
 	switch k {
 	case KindApproval:
 		return a.Outcome == OutcomeAllowedOnce || a.Outcome == OutcomeAllowedSession || a.Outcome == OutcomeDenied
-	case KindQuestion, KindAuthorization:
+	case KindQuestion:
 		return a.Outcome == OutcomeAnswered && a.Text != "" || a.Outcome == OutcomeDenied
 	}
 	return false

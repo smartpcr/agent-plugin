@@ -48,7 +48,8 @@ Feature: Telemetry exporter, local feedback and the credential guarded batch
   # The lab job sets DSH_E2E_GUARDED_35_7_LANE. Off the lab that variable is
   # unset and this scenario alone is skipped, saying so; a lane value that does
   # not match this OS fails it.
-  # proof: service:os-keychain; service:vendor-account; deps: guarded venue
+  # proof: service:os-keychain; service:vendor-key; deps: guarded venue (the
+  # vendor-account sign-in probe was withdrawn by DH-ADR-41, step 35.9)
   @setup-lab-bare-metal @venue:guarded @DH-S-35 @DH-E-STORE-5 @DH-E-HUMAN-3 @DH-E-LLM-6 @DH-E-STORE-1
   Scenario: Guarded 35.7 on Windows and Linux
     Given the lab lane opts in to guarded batch 35.7 through DSH_E2E_GUARDED_35_7_LANE
@@ -60,11 +61,12 @@ Feature: Telemetry exporter, local feedback and the credential guarded batch
 
   # The rehearsal always runs on the gate host. It executes the batch for real on
   # this host's lane: the os-keychain preflight; the batch's authored scenario tests
-  # DH-E-STORE-1 (feedback form), DH-E-STORE-5 and DH-E-HUMAN-3, required, under
+  # DH-E-STORE-1 (feedback form), DH-E-STORE-5, DH-E-HUMAN-3 and DH-E-LLM-6 (images
+  # uploaded once and reused on the key route, re-authored by step 35.9), required, under
   # the testhook dsh and dsh-scenario-driver with the committed 35.7 inputs; and the
   # DH-E-HUMAN-3 keychain contract through the product's store. STORE-1 must pass.
-  # STORE-5 and the HUMAN-3 venue form must fail closed on their missing inputs and
-  # must not pass or skip. DH-E-LLM-6 must have no scenario test, since binding
+  # STORE-5, the HUMAN-3 venue form and LLM-6 must fail closed on their missing inputs
+  # and must not pass or skip: LLM-6 gets no run-time vendor key while binding
   # m4-llm6-guarded-binding is open. The evidence must claim no pass.
   # proof: service:os-keychain; deps: preflight writes/reads/deletes a probe item; scratch homes
   @DH-S-35 @DH-E-STORE-1 @DH-E-STORE-5 @DH-E-HUMAN-3 @DH-E-LLM-6
@@ -72,12 +74,12 @@ Feature: Telemetry exporter, local feedback and the credential guarded batch
     Given the gate declares batch 35.7 running "DH-E-STORE-5", "DH-E-HUMAN-3", "DH-E-LLM-6" and "DH-E-STORE-1" on the WSL and Windows lanes with the keychain preflight and a secret scan
     And this host is one of the batch's lanes
     And the os-keychain preflight stores, reads back and deletes a probe item on this host's keychain
-    When the batch runs DH-E-STORE-1, DH-E-STORE-5 and DH-E-HUMAN-3 as required scenarios on scratch homes with the committed 35.7 inputs
+    When the batch runs DH-E-STORE-1, DH-E-STORE-5, DH-E-HUMAN-3 and DH-E-LLM-6 as required scenarios on scratch homes with the committed 35.7 inputs
     And the batch runs the DH-E-HUMAN-3 keychain contract on a scratch home over this host's keychain
     Then DH-E-STORE-1 records "pass" on this host's lane
     And "DH-E-STORE-5" fails closed on this host's lane naming "DSH_SCENARIO_STORE5_START"
     And "DH-E-HUMAN-3" fails closed on this host's lane naming "DSH_SCENARIO_HUMAN3_SET"
-    And DH-E-LLM-6 has no scenario test, so no run can record it
+    And "DH-E-LLM-6" fails closed on this host's lane naming "DSH_SCENARIO_LLM6_KEY"
     And the DH-E-HUMAN-3 keychain contract records "pass" on this host's lane
     And each run logged its scratch listing before and after
     And no planted value, probe value or keychain item value appears in any run record

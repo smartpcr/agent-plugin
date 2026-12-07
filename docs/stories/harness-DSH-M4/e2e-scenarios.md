@@ -2385,7 +2385,7 @@ result), and a second run checked against those budgets must `pass` before closu
     | id                     | platforms        | cred           | then |
     | DH-E-API-3             | Windows, Linux   | none           | a person's terminal survives reload, input works, and after close no process of either terminal remains |
     | DH-E-API-4             | Windows, Linux   | none           | the preview and tree refresh after an outside edit without reload; range answers are partial with a matching version |
-    | DH-E-API-5             | Windows, Linux   | claude-session | disabling jobs replaces the roster with "unavailable", jobs URLs answer 404, the stream continues; re-enabling restores it |
+    | DH-E-API-5             | Windows, Linux   | none (no-model, authored DH-S-16) | disabling jobs replaces the roster with "unavailable", jobs URLs answer 404, the stream continues; re-enabling restores it |
     | DH-E-BUNDLE-1          | Windows, Linux   | none [binding] | the one-shot job uses its environment canary key and leaves the saved key unchanged; resume uses the standard tools; the header lists the lean tools |
     | DH-E-BUNDLE-2          | Windows, Linux   | claude-session | two presets show different tool sets; an edit during a turn keeps the web tool for that turn; the third session lacks it |
     | DH-E-BUNDLE-4          | Windows, Linux   | none           | no start-up report holds an issue; shell stack matches the system; office and computer-use report unavailable; nothing is downloaded |

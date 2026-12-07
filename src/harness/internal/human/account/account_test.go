@@ -16,7 +16,6 @@ import (
 var (
 	bg     = context.Background()
 	apiKey = secret.MustParse("secret://deepseek/api-key")
-	grant  = secret.MustParse("secret://deepseek/account")
 )
 
 const (
@@ -28,12 +27,10 @@ func authorizer(t *testing.T, cfg account.Config, routes account.RouteKind) *acc
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "secrets")
 	st := secret.NewStore(file.New(dir, file.Options{Keys: file.KeyFile(dir)}))
-	for _, r := range []secret.Ref{apiKey, grant} {
-		if _, err := st.Set(bg, r, secret.NewValue(keyValue+"-"+r.String()), secret.AnyRevision); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := st.Set(bg, apiKey, secret.NewValue(keyValue+"-"+apiKey.String()), secret.AnyRevision); err != nil {
+		t.Fatal(err)
 	}
-	cfg.APIKey, cfg.Grant, cfg.InferenceOrigin = apiKey, grant, origin+"/"
+	cfg.APIKey, cfg.InferenceOrigin = apiKey, origin+"/"
 	return account.NewAuthorizer(cfg, st, routes)
 }
 
@@ -48,38 +45,36 @@ func request(t *testing.T, url string) *http.Request {
 
 // DH-T-HUMAN-15: the authoriser gives the route's kind or the default and never
 // tries a second kind; the credential is released only for the configured origin
-// and never after a redirect; sign-in stays disabled at M4 (M4-DIS-1).
+// and never after a redirect; the account kind withdrawn by DH-ADR-41 is refused.
 //
 //dsh:test DH-T-HUMAN-15
 func TestAuthorizerReleasesOneKindToOneOrigin(t *testing.T) {
-	routes := map[string]account.Kind{"signed": account.KindAccount, "odd": "cookie"}
-	a := authorizer(t, account.Config{SignIn: true}, func(r string) (account.Kind, bool) {
+	routes := map[string]account.Kind{"signed": account.WithdrawnAccount, "odd": "cookie"}
+	a := authorizer(t, account.Config{}, func(r string) (account.Kind, bool) {
 		k, ok := routes[r]
 		return k, ok
 	})
 
 	req := request(t, origin+"/chat/completions")
-	k, err := a.Authorize(bg, req, "plain", account.KindAPIKey, account.KindAccount)
+	k, err := a.Authorize(bg, req, "plain", account.KindAPIKey)
 	if err != nil || k != account.KindAPIKey || req.Header.Get("Authorization") != "Bearer "+keyValue+"-"+apiKey.String() {
 		t.Fatalf("default route = %s, %v, %q", k, err, req.Header.Get("Authorization"))
 	}
 
-	// The account route is refused while sign-in is disabled, and no API key
-	// is tried in its place.
+	// A route naming the withdrawn account kind (an older log's request
+	// header) is refused by name, and no API key is tried in its place.
 	req = request(t, origin+"/chat/completions")
-	if _, err := a.Authorize(bg, req, "signed", account.KindAPIKey, account.KindAccount); !herr.Has(err, account.ReasonSignInDisabled) {
-		t.Fatalf("account route = %v, want %s", err, account.ReasonSignInDisabled)
+	_, err = a.Authorize(bg, req, "signed", account.KindAPIKey, account.WithdrawnAccount)
+	if !herr.Has(err, account.ReasonKindWithdrawn) || !strings.Contains(err.Error(), `"account"`) {
+		t.Fatalf("account route = %v, want %s", err, account.ReasonKindWithdrawn)
 	}
 	if req.Header.Get("Authorization") != "" {
 		t.Fatal("a refused kind released a second kind's credential")
 	}
-	if account.SignInAvailable {
-		t.Fatal("vendor sign-in is available at M4 (M4-DIS-1)")
-	}
 
 	// A kind the request does not accept is refused, not replaced.
-	if _, err := a.Kind("plain", account.KindAccount); !herr.Has(err, account.ReasonNotAccepted) {
-		t.Fatalf("api-key route on an account-only API = %v", err)
+	if _, err := a.Kind("plain"); !herr.Has(err, account.ReasonNotAccepted) {
+		t.Fatalf("api-key route on an API accepting nothing = %v", err)
 	}
 	if _, err := a.Kind("odd", account.KindAPIKey); !herr.Has(err, account.ReasonUnknownKind) {
 		t.Fatalf("unknown kind = %v", err)
@@ -99,11 +94,11 @@ func TestAuthorizerReleasesOneKindToOneOrigin(t *testing.T) {
 	}
 }
 
-// A configured default of account is still refused at M4, and an API without an
-// origin configured releases nothing.
+// A configured default of account is refused as withdrawn, and an API without
+// an origin configured releases nothing.
 func TestAuthorizerDefaultsAndMissingOrigin(t *testing.T) {
-	a := authorizer(t, account.Config{Default: account.KindAccount, SignIn: true}, nil)
-	if _, err := a.Kind("any", account.KindAccount, account.KindAPIKey); !herr.Has(err, account.ReasonSignInDisabled) {
+	a := authorizer(t, account.Config{Default: account.WithdrawnAccount}, nil)
+	if _, err := a.Kind("any", account.WithdrawnAccount, account.KindAPIKey); !herr.Has(err, account.ReasonKindWithdrawn) {
 		t.Fatalf("default account = %v", err)
 	}
 	none := account.NewAuthorizer(account.Config{APIKey: apiKey}, nil, nil)
@@ -125,8 +120,8 @@ func TestAuthorizerIdentity(t *testing.T) {
 	if err != nil || id == "" || id != rel.Identity || strings.Contains(id, keyValue) {
 		t.Fatalf("identity %q (release %q), %v", id, rel.Identity, err)
 	}
-	if other, _ := a.Identity(bg, account.KindAccount); other == id {
-		t.Error("two values share an identity")
+	if _, err := a.Identity(bg, account.WithdrawnAccount); !herr.Has(err, account.ReasonKindWithdrawn) {
+		t.Errorf("identity of the withdrawn kind = %v", err)
 	}
 	b := authorizer(t, account.Config{}, nil)
 	if theirs, _ := b.Identity(bg, account.KindAPIKey); theirs == id {

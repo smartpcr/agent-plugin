@@ -1,0 +1,105 @@
+# Stage 9.6 E2E (implementation-plan "Zone data source in host status", phase
+# signed-release-and-known-limits) on Azure Pipelines: the acceptance-lane run
+# of "The new candidate reports embedded zone data". Mirrors
+# .github/workflows/e2e-signed-release-and-known-limits-zone-data.yml.
+#
+# Manual runs only (no trigger, no pr). The self-hosted pool dsh-windows-host is
+# the Windows host (Go, gh, OpenSSH client) that reaches the clean Windows VM
+# (E7, no Go, ZONEINFO unset; service:clean-vm) over SSH. The variable group
+# dsh-clean-vm-win declares DSH_CLEAN_VM_WIN, that VM's OpenSSH config alias,
+# and GH_TOKEN, a read-only token that can download the published releases.
+# releaseTag is the Stage 9.6 candidate published by release.yml (46.4) from
+# the commit landing Stage 9.6 or a later one. The job first does the 10.1
+# bootstrap: it downloads that tag's windows_amd64 archive and
+# dsh_checksums.txt and runs "harness-gate rc-preflight --lane win", which
+# installs the verified dsh.exe on the VM as dsh-rc-<version>\dsh.exe; only
+# its "release-candidate | clean-vm | pass" row gates the job. Then the suite
+# runs with DSH_CLEAN_VM_WIN and DSH_RC_VERSION set and requires
+# "zone data: embedded" from the candidate's host on the VM. The job fails if
+# an input is unset, if go test replays a cached result, if the suite logs
+# "The new candidate reports embedded zone data skipped" or if that scenario's
+# evidence line is missing. -count=1 bypasses the Go test cache.
+trigger: none
+pr: none
+
+parameters:
+  - name: releaseTag
+    displayName: Stage 9.6 candidate release tag (vX.Y.Z[-suffix])
+    type: string
+
+variables:
+  - group: dsh-clean-vm-win
+  - name: GOWORK
+    value: "off"
+  - name: SUITE
+    value: '^TestE2E_signed_release_and_known_limits_zone_data_source_in_host_status$'
+
+jobs:
+  - job: zone_data_clean_vm
+    displayName: The new candidate reports embedded zone data (clean Windows VM)
+    timeoutInMinutes: 45
+    pool:
+      name: dsh-windows-host
+    steps:
+      - checkout: self
+      - task: GoTool@0
+        inputs:
+          version: "1.27.4"
+      # An undefined variable-group macro stays as its literal text, e.g.
+      # "$(GH_TOKEN)", so a value of that form counts as unset too.
+      - pwsh: |
+          $missing = @('DSH_RELEASE_TAG', 'DSH_CLEAN_VM_WIN', 'GH_TOKEN') | Where-Object { $v = [Environment]::GetEnvironmentVariable($_); -not $v -or $v -match '^\$\(.+\)$' }
+          if ($missing) { Write-Output "##vso[task.logissue type=error]not set: $($missing -join ', ')"; exit 1 }
+          if ($env:DSH_RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { Write-Output "##vso[task.logissue type=error]releaseTag $env:DSH_RELEASE_TAG is not vX.Y.Z[-suffix]"; exit 1 }
+          Write-Output "##vso[task.setvariable variable=DSH_RC_VERSION]$($env:DSH_RELEASE_TAG.Substring(1))"
+        displayName: Inputs declared
+        env:
+          DSH_RELEASE_TAG: ${{ parameters.releaseTag }}
+          DSH_CLEAN_VM_WIN: $(DSH_CLEAN_VM_WIN)
+          GH_TOKEN: $(GH_TOKEN)
+      - pwsh: |
+          $log = "$(Build.ArtifactStagingDirectory)/rc-preflight-win.txt"
+          $work = Join-Path "$(Agent.TempDirectory)" 'zds-rc'
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $archive = "dsh_$($env:DSH_RC_VERSION)_windows_amd64.zip"
+          gh release download $env:DSH_RELEASE_TAG --repo smartpcr/agent-plugin --dir $work --pattern dsh_checksums.txt --pattern $archive
+          if ($LASTEXITCODE -ne 0) { Write-Output "##vso[task.logissue type=error]gh release download $env:DSH_RELEASE_TAG failed"; exit 1 }
+          go -C tools/harness-gate build -o (Join-Path $work 'harness-gate.exe') .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $work 'harness-gate.exe') rc-preflight --lane win --version $env:DSH_RC_VERSION `
+            --archive (Join-Path $work $archive) --checksums (Join-Path $work 'dsh_checksums.txt') `
+            --dir (Join-Path $work 'install') 2>&1 | Tee-Object $log
+          $text = Get-Content -Raw $log
+          if (-not ($text -match '(?m)^release-candidate \| clean-vm \| pass:')) {
+            Write-Output 'rc-preflight did not install the candidate on the clean VM'; exit 1
+          }
+          exit 0
+        displayName: Install the candidate on the clean VM (Stage 10.1 rc-preflight --lane win)
+        env:
+          DSH_RELEASE_TAG: ${{ parameters.releaseTag }}
+          DSH_RC_VERSION: $(DSH_RC_VERSION)
+          DSH_CLEAN_VM_WIN: $(DSH_CLEAN_VM_WIN)
+          GH_TOKEN: $(GH_TOKEN)
+      - pwsh: |
+          $log = "$(Build.ArtifactStagingDirectory)/zone-data-clean-vm.txt"
+          "commit $(Build.SourceVersion); candidate $env:DSH_RELEASE_TAG; clean VM $env:DSH_CLEAN_VM_WIN" | Tee-Object $log
+          go -C src/harness test -tags e2e -count=1 -v -timeout 30m -run "$env:SUITE" ./test/e2e/harness-DSH-M4/ 2>&1 | Tee-Object -Append $log
+          $code = $LASTEXITCODE
+          $text = Get-Content -Raw $log
+          if ($code -ne 0) { exit $code }
+          if ($text.Contains('(cached)')) { Write-Output 'go test replayed a cached result'; exit 1 }
+          if ($text.Contains('--- SKIP') -or $text.Contains('The new candidate reports embedded zone data skipped')) { Write-Output 'a required scenario skipped'; exit 1 }
+          if (-not $text.Contains('evidence: The new candidate reports embedded zone data passed on the clean VM')) {
+            Write-Output 'the clean-VM scenario did not run and pass'; exit 1
+          }
+        displayName: The new candidate reports embedded zone data (must run on the clean VM and pass)
+        env:
+          DSH_RELEASE_TAG: ${{ parameters.releaseTag }}
+          DSH_RC_VERSION: $(DSH_RC_VERSION)
+          DSH_CLEAN_VM_WIN: $(DSH_CLEAN_VM_WIN)
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)
+          artifact: e2e-zone-data-clean-vm

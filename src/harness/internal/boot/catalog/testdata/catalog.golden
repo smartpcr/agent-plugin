@@ -39,7 +39,6 @@ host.userterm               A18   userterm.Config           host.userterm       
 host.web                    A18   web.Config                host.web                                                            -     all
 host.wsfiles                A18   wsfiles.Config            host.wsfiles                                                        -     all
 human.approval              A17   -                         human.approval                                                      -     all
-human.authorization         A17   authz.Config              human.authorization                                                 -     all
 human.feedback              A17   feedback.Config           human.feedback                                                      -     all
 human.interactions          A17   -                         human.interactions                                                  -     all
 human.secrets               A17   file.Config               secret.store                                                        -     all
