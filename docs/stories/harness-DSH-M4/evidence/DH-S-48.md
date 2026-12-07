@@ -266,7 +266,7 @@ Run on b08c11a7 plus the iteration-2 working tree, on the dev workstation (go1.2
 | --- | --- |
 | `go -C tools/harness-gate run . --root ../.. --through vet` (the required build gate) | exit 0 in 7m11s: `PASS gofmt`, `PASS vet` (vet baseline 0 new, 189 known), `PASSED all 2 gates` |
 | `go -C tools/harness-gate test ./acceptance/ ./publish/` | ok (both packages) |
-| `go -C tools/harness-gate test . -run 'S48\|S39Acceptance\|S39Runner\|S39Record\|RCPreflight'` | ok (adds `TestS48ScenariosRunOnlyTheReleaseCandidate`: the candidate binds; an unrelated binary, another version, a bad checksum, another platform, unset `DSH_RC_*` and an unset `DSH_BIN` are refused with no scenario started) |
+| `go -C tools/harness-gate test . -run 'S48\|S39Acceptance\|S39Runner\|S39Record\|RCPreflight'` | ok (historical: this iteration's own candidate binding and its test were removed at the merge repair below; the Stage 10.3 rows now use only main's `release-candidate` preflight, `DSH_RELEASE_TAG` and the `dsh-rc.manifest` of `rc-preflight`, proved by `TestS48ChatRowsRunOnlyTheReleaseCandidate`) |
 | `go -C src/harness vet -tags scenario ./internal/testkit/scenarios/` | exit 0 |
 | `go -C src/harness test -tags scenario -run 'TestComposerMisses\|TestPromptsHolding\|TestUichat\|TestSentAttachments' ./internal/testkit/scenarios/` | ok (the 48.6 and 48.7 checks, with their negative cases) |
 | `go -C src/harness test -tags scenario -run 'TestSendQueueStopResend\|TestAttachmentChips\|TestCredentialMaskedEverywhere' -v ./internal/testkit/scenarios/` | ok; the three scenarios record `skipped` (inputs unset), as expected before the entry |
@@ -337,7 +337,7 @@ The merge of main (Stage 10.4, #570) at c40c4044 had kept only this branch's `dh
 | --- | --- |
 | `go -C tools/harness-gate vet ./...` and `go -C tools/harness-gate vet -tags e2e ./...` | both exit 0 (c40c4044 alone: `acceptance/dhs48.go:130: undefined: ServiceReleaseCandidate`) |
 | `go -C tools/harness-gate test ./acceptance/` | ok |
-| `go -C tools/harness-gate test . -run 'S48\|S39Acceptance\|S39Runner\|S32Scenarios\|RCPreflight\|S32Util4'` | ok: the Stage 10.4 tests (`TestS48AcceptanceCommandSelectsStep`, `TestS48RunnerRecordsCandidateAndReferenceRunner`, `TestS48IdentityComesFromThePassingCheck`, `TestS48RunnerAdmitsItsOwnStageRequirement`) and the Stage 10.3 tests (`TestS48AcceptanceCommandSelectsChatRows`, `TestS48RunnerRecordsPreflightFailure`, `TestS48RecordHasChatRunnerRows`, `TestS48ScenariosRunOnlyTheReleaseCandidate`) all PASS |
+| `go -C tools/harness-gate test . -run 'S48\|S39Acceptance\|S39Runner\|S32Scenarios\|RCPreflight\|S32Util4'` | ok: the Stage 10.4 tests (`TestS48AcceptanceCommandSelectsStep`, `TestS48RunnerRecordsCandidateAndReferenceRunner`, `TestS48IdentityComesFromThePassingCheck`, `TestS48RunnerAdmitsItsOwnStageRequirement`) and the Stage 10.3 tests (`TestS48AcceptanceCommandSelectsChatRows`, `TestS48RunnerRecordsPreflightFailure`, `TestS48RecordHasChatRunnerRows`, `TestS48ChatRowsRunOnlyTheReleaseCandidate`) all PASS |
 
 ### Run identifiers
 Local runs only; no CI run, session or provider request. Credential kind: `none` (no model is called by the entry check, the preflights or the install).
