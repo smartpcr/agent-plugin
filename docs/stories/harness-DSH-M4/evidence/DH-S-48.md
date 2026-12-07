@@ -277,7 +277,18 @@ What changed in DH-E-VIEW-6:
 | Command | Result |
 | --- | --- |
 | `go -C src/harness test -race -tags scenario ./internal/testkit/scenarios/ -run 'TestComposerMisses\|TestPromptsHolding\|TestUichat\|TestSentAttachments\|TestStoredBlobs\|TestUiconv\|TestPlan\|TestJobs6\|TestView6\|TestLlm5\|TestExportValid\|TestTranscriptMisses\|TestAnswer' -timeout 5m` | ok. `TestView6Misses` catches:<br>- swapped message bodies<br>- entries out of order<br>- omitted tool-result content<br>- a dropped tool-call entry<br>- changed tool-use arguments<br>- a missing open-turn note<br>- another scope<br>- a cut below what the transcript holds<br>- a command file without its trailer, with a wrong digest, or of another session<br><br>It passes an earlier cut with trailing space trimmed, and an origin on the scope line. |
-| `go -C tools/harness-gate run . --root ../.. --through vet` (the required build gate) | exit 0. ``PASSED all 2 gates`` (gofmt, vet); vet baseline: 0 new, 189 known. This is 2 of 14 gates, not a full gate pass. |
+| `go -C tools/harness-gate run . --root ../.. --through vet` (the required build gate) | exit 0. `PASSED all 2 gates` (gofmt, vet); vet baseline: 0 new, 189 known. This is 2 of 14 gates, not a full gate pass. |
+
+#### Stage 10.3 iteration 7 commands
+Re-verification of the committed iteration-6 change at b8999d0e, with a clean working tree. Run on the same workstation with `GOWORK=off`. The scenario code did not change.
+
+| Command | Result |
+| --- | --- |
+| `go -C src/harness test -race -tags scenario ./internal/testkit/scenarios/ -run '<the iteration-6 selector>' -timeout 5m` | ok (from the cache, valid because the sources are unchanged since the iteration-6 run) |
+| `go -C src/harness build ./...` and `go -C tools/harness-gate build ./...` | both exit 0 |
+| `git grep -nF 'ok := strings.Contains(sec, heading)'` | no matches. The substring transcript check is gone. |
+| `git grep -nF 'exportValid(cli, sid)'` | `jobs_view_llm_scenario_test.go:532`. The command's export file is checked as a whole export. |
+
 ### Run identifiers
 Local runs only; no CI run, session or provider request. Credential kind: `none` (no model is called by the entry check, the preflights or the install).
 
