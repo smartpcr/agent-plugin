@@ -412,15 +412,29 @@ func TestAdministrator(t *testing.T) {
 	}
 }
 
+// ACLRoots reads DSH_SCENARIO_SANDBOX4_ROOTS exactly as DH-E-SANDBOX-4 does
+// (raw filepath.SplitList, two entries), so the preflight admits only a value
+// the scenario accepts: the scratch account's two user directories, none empty,
+// space-padded or named twice.
 func TestBatchACLRoots(t *testing.T) {
 	b := Batches["27.9"]
 	sep := string(os.PathListSeparator)
-	if got, err := b.ACLRoots(" a" + sep + sep + "b "); err != nil || !slices.Equal(got, []string{"a", "b"}) {
+	if got, err := b.ACLRoots("a" + sep + "b"); err != nil || !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("ACLRoots = %v, %v; want [a b]", got, err)
 	}
-	for _, v := range []string{"", "a", "a" + sep + "a"} {
-		if _, err := b.ACLRoots(v); err == nil {
-			t.Errorf("ACLRoots(%q) passed; want two distinct directories", v)
+	for _, tc := range []struct{ value, want string }{
+		{"", "names 0 directories"},
+		{"a", "names 1 directories"},
+		{"a" + sep + "b" + sep + "c", "names 3 directories"},
+		{" a" + sep + sep + "b ", "names 3 directories"},
+		{"a" + sep, `entry 2 ("") is empty or space-padded`},
+		{" a" + sep + "b", `entry 1 (" a") is empty or space-padded`},
+		{"a" + sep + "b ", `entry 2 ("b ") is empty or space-padded`},
+		{"a" + sep + "a", "names a twice"},
+		{"a" + sep + "a" + string(filepath.Separator), "twice"},
+	} {
+		if got, err := b.ACLRoots(tc.value); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("ACLRoots(%q) = %v, %v; want an error naming %q", tc.value, got, err, tc.want)
 		}
 	}
 }
