@@ -281,8 +281,8 @@ docs/harness/limits/ (existing, S47 pages) C240 S59 pages added by `harness-trac
 | routes/access  --> ui/* (product, sessionpanel, connectionspage, settingspage, work/*)        |
 |                --> x/forge/ui, x/inspect, x/timeline, x/sessionshare (viewer: 4 routes only)  |
 | agent loop --> tool pipeline (policy, guards, approval) --> tools of every entry below        |
-| host/sharing gate: 9 sender kinds + off-switch --> util/egress census --> network            |
-|   senders: telemetry/report, session/upload, session/logupload, human/feedback,              |
+| host/sharing gate: all 13 registry kinds + off-switch --> util/egress census --> network     |
+|   M5 senders (8 kinds): telemetry/report, session/upload, session/logupload, human/feedback, |
 |            update (check), x/translate/web, x/speech/remote                                  |
 | update (dsh update in CLI; check in web) --> release host (GitHub Releases, D-4)             |
 | x/webhook/github listener (own port, serves nothing else) <-- GitHub deliveries (HMAC)      |
@@ -916,7 +916,7 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 | `service:pty` | the lane's own pseudo-terminal (ConPTY on `win.ps1`, `creack/pty` on `wsl.sh`), already used by M4 C112 | C220 terminal tools run on a real terminal |
 | `service:go-toolchain` | the lane's Go (`go-floor-1-27-4`) | `go list -deps` per build tag; cross builds; archtest |
 | `service:repo-files` | the lane's own read-only checkout (ledger, fragments, `impl.md`, committed pages, `testdata`) | committed files only; a test that reads them is not `in-process` |
-| `service:hugo-build` | `tools/hugo` (separate module pinning `github.com/gohugoio/hugo`); its `TestMain` builds `website/` into `t.TempDir()` with warnings as errors (`GOWORK=off`, `-count=1`) | Hugo is a Go module fetched like any dependency; no install, no docker |
+| `service:hugo-build` | `tools/hugo` (separate module outside `go.work`, pinning `github.com/gohugoio/hugo` v0.171.1 as a `tool`), always with `GOWORK=off`. M5-TC-54 runs `go -C tools/hugo tool hugo --source $R/website` (TEC-4a); the module's own `TestMain` builds the checkout's `website/` into `t.TempDir()` with warnings as errors (`-count=1`) | Hugo is a Go module fetched like any dependency; no install, no docker |
 
 ### TEC-3 Provided services (preflight first; preflight failure = `fail (preflight)`; an environment that cannot be obtained = `dropped`, D-M5-5)
 
@@ -1006,11 +1006,49 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 | M5-TC-51 | 58.12..58.14 hooks, delivery, terminals (`DH-E-XHOOKS-1`, `-2`, `-3`, `-5`) | `service:claude-code`, `service:codex` (hook files), `service:github-delivery-repo`, `service:model-route-claude-code` | provided | acceptance |
 | M5-TC-52 | 58.15..58.19 inspector, share, translation, tmux, search, worksheet (`DH-E-XINSPECT-1..3`, `DH-E-XSHARE-1`, `-2`, `DH-E-XMISC-1..4`, `DH-E-CONTEXT-6`, `DH-E-CONNECT-8`, `DH-E-MEDIA-6`) | `service:chromium`, `service:second-machine-browser`, `service:model-route-claude-code`, `service:tls-proxy`, `service:web-translation-endpoints` (58.17 `DH-E-XMISC-2`, real Bing and Google; unreachable => provider `unavailable`, its steps `dropped`, D-M5-5), `service:tmux`, `service:libreoffice` | provided; `DH-E-CONNECT-8` `open (credential policy)` (D-M5-3: no vendor key); unobtainable environments `dropped` (D-M5-5) | acceptance |
 | M5-TC-53 | S59 table: 204 unit ids vs the ledger (59.1..59.14) | in-process (pure selector `limitSet(ledgerRows, stage="DH-S-59")` over rows constructed in the test: counts 56 + 148, D-7-style additions by id) + `golden` (committed exit table equals the selection) + `service:repo-files` (`harness-trace` reads `trace/ledger.jsonl`, `trace/fragments/K2.jsonl`) | lane checkout, read-only | gate |
-| M5-TC-54 | S59 second TOOLCHAIN-10 run (59.15) | Three parts, none claimed in-process for I/O. (a) **Generation**: `service:go-toolchain` + `service:tempfs` + `service:repo-files`: `go run ./tools/harness-trace limits` (extended from the S47 K1 set to the DH-S-59 K2 set) writes the pages into a temp copy of `docs/harness/limits/`. (b) `golden`: the generated pages equal the committed pages (`TestLimitPagesMatchTheSet`, `TestHandTailSurvivesRegeneration`), and `harness-trace limits --check` passes. (c) **Site build**: `service:hugo-build`: `tools/hugo` `TestMain` builds `website/` with the pinned Hugo into a temp dir, and every K2 unit id is found as an anchor on a built page. A separate **in-process** row covers only the pure matcher `missingUnits(set, pages map[string]string)` over data built in the test | lane checkout; Hugo from the pinned Go module (no install) | gate |
+| M5-TC-54 | S59 second TOOLCHAIN-10 run (59.15) | Four parts, all run by the **TEC-4a recipe** against **one** temporary repository root `$R`; none claimed in-process for I/O. (a) **Generation** (`service:go-toolchain` + `service:tempfs` + `service:git` + `service:repo-files`): `harness-trace limits -repo $R` from its own module with `GOWORK=off` (the K1 set extended to the DH-S-59 K2 set) rewrites `$R/docs/harness/limits/`. (b) **Check + golden**: `harness-trace limits -repo $R -check` passes on the generated pages, and `$R/docs/harness/limits/` is byte-identical to the committed `docs/harness/limits/`. (c) **Site build** (`service:hugo-build`): the pinned Hugo builds `$R/website` into `$R/public`. (d) **Anchors**: the new `-site $R/public` option of `harness-trace limits -check` finds every K2 unit id as an anchor in the built HTML. A separate **in-process** row covers only the pure matcher `missingUnits(set, pages map[string]string)` over data built in the test | lane checkout (read-only); Hugo from the pinned `tools/hugo` module (no install) | gate |
 | M5-TC-55 | S59 product surfaces (each row with a surface has a test asserting its text) | in-process (each owning package's own surface-text unit test) + `service:repo-files` (`TestCommittedExitTableIsComplete`, `TestExitTableSurfaceNamesAnExistingTest` read the exit table and the repository) + `golden` per surface | `TestPlannedFeaturesAreNotShipped` must lose each `plannedFeature` mark whose package M5 creates (R-11) | gate; `manual` observed limit per step (impl.md) |
 | M5-TC-56 | Default-off composition (design.md sec. 4.2; INV-M5-6) | `golden` (composed shipped profiles: no `x/` entry, no cloud provider, no web translation) | -- | gate |
 | M5-TC-57 | Architecture rules (C242; sec. 3.4) | `service:go-toolchain` (`go list -deps -json` per build tag, a subprocess) + in-process (rule evaluator over the parsed package graph built in the test, incl. rule 7's `Detach` allow-list) | lane Go toolchain | gate |
 | M5-TC-58 | M5 entry and closure checker (C238) | in-process (checker function over stage records constructed in the test) + `service:repo-files` (`tools/harness-gate/closure` CLI reading committed `testdata` records and `impl.md`) | lane checkout | gate |
+
+### TEC-4a M5-TC-54 run recipe (one repository root for generation and verification)
+
+`tools/harness-trace` and `tools/hugo` are **separate modules outside the root
+`go.work`** (`main.go`: "run it with GOWORK=off"; `go.work` uses only `src/go`,
+`src/sdk`, `src/harness`), so a root `go run ./tools/...` cannot resolve them. Both are
+run with `go -C <module dir>` and `GOWORK=off`. `harness-trace` defaults `-repo` to
+`../..` (the live checkout, relative to the module directory), so the recipe always
+passes an **absolute** `-repo $R`. `runLimits` reads `$R/docs/harness/trace` and writes
+`$R/docs/harness/limits`. The same `$R` is used for every step, and the live checkout is
+only read.
+
+```
+# Windows lane (lanes/win.ps1) form; lanes/wsl.sh is the same with export GOWORK=off and mktemp -d
+$env:GOWORK = 'off'
+$R = Join-Path ([IO.Path]::GetTempPath()) ("m5tc54-" + [guid]::NewGuid())   # service:tempfs, absolute
+New-Item -ItemType Directory $R | Out-Null
+git archive -o "$R\src.tar" HEAD docs website                               # service:git + service:repo-files
+tar -xf "$R\src.tar" -C $R                                                  # pristine committed inputs only
+go -C tools/harness-trace run . limits -repo $R                             # (a) generate into $R/docs/harness/limits
+go -C tools/harness-trace run . limits -repo $R -check                      # (b1) link check of the generated set in $R
+git diff --no-index --exit-code "$R/docs/harness/limits" docs/harness/limits # (b2) golden: generated == committed
+go -C tools/hugo tool hugo --source "$R/website" --destination "$R/public" --panicOnWarning --quiet  # (c)
+go -C tools/harness-trace run . limits -repo $R -check -site "$R/public"    # (d) every K2 id is an anchor in built HTML
+Remove-Item -Recurse -Force $R
+```
+
+- Any non-zero exit fails M5-TC-54. Step (b2) failing means the committed pages are
+  stale; the fix is to run step (a) with `-repo` set to the checkout and commit the
+  result, never to edit pages by hand (the hand tail is kept by the generator,
+  `TestHandTailSurvivesRegeneration`).
+- `-site` is **new M5 work in C240**: it loads the built HTML under the given directory
+  and applies the pure `missingUnits` matcher (the in-process half of M5-TC-54).
+- The existing module tests still run unchanged, each in its own module:
+  `go -C tools/harness-trace test -count=1 ./...` (`TestLimitPagesMatchTheSet`,
+  `TestPlannedFeaturesAreNotShipped`, ...) and `go -C tools/hugo test -count=1 ./...`.
+  Their root is the checkout (`../..`), which step (b2) has just proven equal to `$R`
+  for the limits pages.
 
 ### TEC-5 Rules for downstream documents
 
