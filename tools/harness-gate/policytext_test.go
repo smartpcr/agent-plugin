@@ -470,7 +470,10 @@ func TestSandbox7RecordReadsShardReports(t *testing.T) {
 	pasted := write("pasted.txt", "linux=12\ndarwin=11\ncommit: "+head+"\nattempt: "+attempt+"\n")
 	bare := write("bare.txt", "darwin=11\n")
 	prov := "    sandbox_policy_text_scenario_test.go:1: " + sandbox7Provenance(attempt, head) + "\n"
-	passLog := write("pass.txt", "=== RUN   "+sandbox7Test+"\n"+prov+"--- PASS: "+sandbox7Test+" (1.00s)\nPASS\nok  \tscenarios\t1.0s\n")
+	passLog := write("pass.txt", "=== RUN   "+sandbox7Test+"\n"+prov+"--- PASS: "+sandbox7Test+" (1.00s)\n    --- PASS: "+sandbox7Test+"/linux (1.00s)\nPASS\nok  \tscenarios\t1.0s\n")
+	// topLog passed the test but shows no platform subtest, so it vouches
+	// for no report's counts.
+	topLog := write("top.txt", prov+"--- PASS: "+sandbox7Test+" (1.00s)\nPASS\nok  \tscenarios\t1.0s\n")
 	shardLog := write("shard.txt", prov+"--- PASS: "+sandbox7Test+" (1.00s)\n    --- PASS: "+sandbox7Test+"/darwin (1.00s)\nok  \tscenarios\t1.0s\n")
 	foreignLog := write("foreign.txt", "    x.go:1: "+sandbox7Provenance("s17-shard-20240101T0000Z", head)+"\n--- PASS: "+sandbox7Test+" (1.00s)\nok  \tscenarios\t1.0s\n")
 	failLog := write("fail.txt", prov+"--- FAIL: "+sandbox7Test+" (1.00s)\n    --- FAIL: "+sandbox7Test+"/linux/task07/run1 (1.00s)\nFAIL\nFAIL\tscenarios\t1.0s\n")
@@ -496,6 +499,7 @@ func TestSandbox7RecordReadsShardReports(t *testing.T) {
 		{"log of another attempt", append(shards, "--report", darwinR, "--go-test-log", foreignLog), "not a log of attempt " + attempt},
 		{"failed scenario", append(shards, "--report", darwinR, "--go-test-log", passLog, "--go-test-log", failLog), "the scenario failed"},
 		{"no passed run", append(shards, "--report", darwinR, "--go-test-log", emptyLog), "no passed " + sandbox7Test},
+		{"no platform subtest", append(shards, "--report", darwinR, "--go-test-log", topLog, "--go-test-log", shardLog), "counts linux but no --go-test-log shows \"--- PASS: " + sandbox7Test + "/linux\""},
 	} {
 		if id, stderr := sandbox7RecordRun(t, root, 2, c.args...); id != "" || !strings.Contains(stderr, c.want) {
 			t.Errorf("%s: run %q, stderr %q, want %q", c.name, id, stderr, c.want)
