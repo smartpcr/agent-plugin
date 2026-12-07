@@ -33,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
@@ -147,7 +148,11 @@ type Status struct {
 	Profile   string    `json:"profile,omitempty"`
 	Version   string    `json:"version,omitempty"`
 	Safe      bool      `json:"safe,omitempty"`
-	Work      Work      `json:"work"`
+	// ZoneData names where the host loads time-zone data, read once at start
+	// (caltime.ZoneDataSource, DH-LIB-TEMPORAL-R9): ZONEINFO=<value>,
+	// system:<dir>, goroot:<zip> or embedded.
+	ZoneData string `json:"zoneData,omitempty"`
+	Work     Work   `json:"work"`
 	// Office is the office engine's status (its state, path, version and
 	// enforcement, DH-E-MEDIA-2); nil when no office service is loaded.
 	Office *office.Status `json:"office,omitempty"`
@@ -219,14 +224,16 @@ type Host struct {
 	o       Options
 	paths   Paths
 	started time.Time
-	lock    *fsx.FileLock
-	ln      net.Listener
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	mu      sync.Mutex
-	conns   map[net.Conn]struct{}
-	once    sync.Once
+	// zoneData is caltime.ZoneDataSource at Start.
+	zoneData string
+	lock     *fsx.FileLock
+	ln       net.Listener
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	mu       sync.Mutex
+	conns    map[net.Conn]struct{}
+	once     sync.Once
 	// unprotect releases this host's control-socket path from subprocess's
 	// protected set; other hosts' paths stay protected.
 	unprotect func()
@@ -255,7 +262,7 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 	if err := home.EnsurePrivateDir(o.Config.RunDir); err != nil {
 		return nil, err
 	}
-	h := &Host{o: o, paths: PathsFor(o.Config.RunDir, o.Origin), started: time.Now(), conns: map[net.Conn]struct{}{}}
+	h := &Host{o: o, paths: PathsFor(o.Config.RunDir, o.Origin), started: time.Now(), zoneData: caltime.ZoneDataSource(), conns: map[net.Conn]struct{}{}}
 	lock, err := fsx.TryLock(h.paths.Lock)
 	if errors.Is(err, fsx.ErrLocked) {
 		return nil, herr.Newf(ReasonTaken, "launch: another host already serves %s on this home", o.Origin)
@@ -436,7 +443,7 @@ func (h *Host) Open(printOnly bool) (string, error) {
 func (h *Host) Status() Status {
 	s := Status{Origin: h.o.Origin, PID: os.Getpid(), StartedAt: h.started.UTC(),
 		UptimeMS: time.Since(h.started).Milliseconds(), Profile: h.o.Config.Profile,
-		Version: h.o.Config.Version, Safe: h.o.Safe, Work: h.o.Work()}
+		Version: h.o.Config.Version, Safe: h.o.Safe, ZoneData: h.zoneData, Work: h.o.Work()}
 	if h.o.Office != nil {
 		if st, ok := h.o.Office(); ok {
 			s.Office = &st

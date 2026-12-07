@@ -1,6 +1,8 @@
 package caltime
 
 import (
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -209,6 +211,45 @@ func TestZoneDataSource(t *testing.T) {
 	t.Setenv("ZONEINFO", "custom.zip")
 	if src := ZoneDataSource(); src != "ZONEINFO=custom.zip" {
 		t.Fatalf("ZoneDataSource = %q", src)
+	}
+}
+
+// TestZoneDataSourceAnswers reaches each of ZoneDataSource's four answers through
+// injected seams, on any platform, and checks the search order between them.
+//
+//dsh:test DH-T-TEMPORAL-5
+func TestZoneDataSourceAnswers(t *testing.T) {
+	goroot := filepath.Join("opt", "go")
+	sysUTC := filepath.Join("/usr/share/zoneinfo/", "UTC")
+	gorootZip := filepath.Join(goroot, "lib", "time", "zoneinfo.zip")
+	probe := func(zoneinfo, goos string, present ...string) zoneProbe {
+		return zoneProbe{
+			getenv: func(k string) string {
+				if k == "ZONEINFO" {
+					return zoneinfo
+				}
+				return ""
+			},
+			exists: func(p string) bool { return slices.Contains(present, p) },
+			goroot: goroot, goos: goos,
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		p    zoneProbe
+		want string
+	}{
+		{"zoneinfo", probe("custom.zip", "linux", sysUTC, gorootZip), "ZONEINFO=custom.zip"},
+		{"system", probe("", "linux", sysUTC, gorootZip), "system:/usr/share/zoneinfo/"},
+		{"later system dir", probe("", "linux", filepath.Join("/etc/zoneinfo/", "UTC")), "system:/etc/zoneinfo/"},
+		{"goroot", probe("", "linux", gorootZip), "goroot:" + gorootZip},
+		{"windows skips the system dirs", probe("", "windows", sysUTC, gorootZip), "goroot:" + gorootZip},
+		{"embedded", probe("", "linux"), "embedded"},
+		{"embedded without a goroot", zoneProbe{getenv: func(string) string { return "" }, exists: func(string) bool { return true }, goos: "windows"}, "embedded"},
+	} {
+		if got := zoneDataSource(tc.p); got != tc.want {
+			t.Errorf("%s: zoneDataSource = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

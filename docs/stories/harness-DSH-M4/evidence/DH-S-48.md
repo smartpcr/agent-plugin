@@ -76,6 +76,18 @@ It prints `release-candidate | clean-vm | pass: <archive> sha256=<archive SHA-25
 
 `gh release list` shows only `v0.1.4` and `v0.1.3` (cordis-sample and NuGet assets, no `dsh_checksums.txt`): step 46.4 is not ticked in DH-S-46.md and its live release is parked for the operator (answer `live-release-steps`).
 
+### Stage 9.6 candidate (zone data source)
+
+The candidate the 10.1 install and the 48.1 (`DH-E-UTIL-3`) and 48.8 (`DH-E-JOBS-6`) rows use must be cut from the commit that lands implementation-plan Stage 9.6 or a later one: only such a build reports its zone data source (`zone data: <source>` under each live host in `dsh status`, `zoneData` in `dsh status --json`; 23.17, 30.1). A candidate cut earlier cannot pass those rows. It is cut through the 46.4 pipeline (`release.yml`, a `vX.Y.Z[-suffix]` tag pushed on the landed commit) and recorded here, then installed by `rc-preflight` as above. On the clean Windows VM (no Go, `ZONEINFO` unset), its host started on an empty home must print `zone data: embedded`.
+
+| Tag | Commit | Archive | SHA-256 | `dsh --version` | Cut by | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| | | | | | | not cut: Stage 9.6 has not landed on main, and the 46.4 live release is parked for the operator (`live-release-steps`) |
+
+| Test scenario | Proof | Environment | Commit | Result |
+| --- | --- | --- | --- | --- |
+| The new candidate reports embedded zone data | `service:clean-vm` | clean Windows VM, from the provided Windows host | | not run (no Stage 9.6 candidate, no `DSH_CLEAN_VM_WIN` VM) |
+
 ## Stage 10.1 bootstrap checklist
 
 The pre-test bootstrap of implementation-plan Stage 10.1. These are not impl.md steps: impl.md's 48.1 to 48.15 are the scenario steps that Stages 10.2 to 10.5 tick in `## Steps`, and nothing here ticks one of them. Local test runs are recorded here, not in `## Scenarios`, which only takes DH-E rows from a provided machine.
