@@ -4,9 +4,11 @@ Feature: Files, terminals, settings and work view scenarios of DH-S-48 (impl.md 
   and Linux. The two acceptance scenarios run inline on every gate host, never
   deselected: the stand-in candidate of this commit is installed and verified by
   the real rc-preflight, and on the Windows backend and the Linux one (natively
-  and in the WSL distribution from Windows, service:windows-host and
-  service:linux-wsl, or natively and over ssh to the Windows host from Linux)
-  each row is recorded clause by clause, from its spec in docs/harness/areas. A
+  and in the WSL distribution of a Windows gate host, service:windows-host and
+  service:linux-wsl) each row is recorded clause by clause, from its spec in
+  docs/harness/areas. A Linux controller is refused before any install, naming
+  Windows as the gate host to run from: its backends get no installed
+  candidate, LibreOffice or lane environment, so its rows could only fail. A
   clause passes only by the passing Chromium lane test that asserts it
   (src/harness/internal/testkit/web) and the environment probes it needs: the
   preflight's own signed-in claude-code probe, LibreOffice, the labelled

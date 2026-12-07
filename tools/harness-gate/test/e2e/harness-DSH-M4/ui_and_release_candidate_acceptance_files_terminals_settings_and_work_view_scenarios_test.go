@@ -36,15 +36,18 @@ import (
 //     service:windows-host, service:linux-wsl) run inline on every gate host. The
 //     stand-in candidate of this commit is installed by the real rc-preflight
 //     and checked against its manifest and dsh_checksums.txt; then, on the
-//     Windows and Linux backends tjBackends names (this host's and the WSL
-//     distribution, or the ssh Windows host from Linux), each row is recorded
+//     Windows and Linux backends tjBackends names from a Windows gate host
+//     (this host's and its WSL distribution), each row is recorded
 //     clause by clause (ftwClauses, from its spec in docs/harness/areas): a
 //     clause passes only by the passing Chromium lane test that asserts it and
 //     the environment probes it needs (the preflight's signed-in claude-code
 //     probe, LibreOffice, the reference runner), and every row also needs the
 //     dsh the tests drove to be the installed candidate of the backend's
 //     platform. A row passes only when every clause does, so the record names
-//     each unmet clause; a missing backend or browser fails the scenario.
+//     each unmet clause; a missing backend or browser fails the scenario. A
+//     Linux controller (tjBackends' "linux" and "win-ssh") is refused up front
+//     (ftwController): neither backend gets an installed candidate, LibreOffice
+//     or the lane's environment here, so its rows could only fail.
 //   - the "Local stand-in" scenarios (in-process proof) run "harness-gate
 //     acceptance --stage DH-S-48 --step 48.n", the runner of the rows' authored
 //     scenarios, over the sibling's admitted scratch evidence set (rcpWorld) and
@@ -944,10 +947,24 @@ func ftwPlatform(backend string) string {
 	return "linux/amd64"
 }
 
+// ftwController is nil when goos is a controller the inline Chromium scenarios
+// support: a Windows gate host, whose backends ("win" and "wsl") are the only
+// ones the candidate is installed on, LibreOffice provisioned on and the lane's
+// environment (DSH_LANE_BIN, DSH_SOFFICE, DSH_BENCH_BUDGETS) passed to.
+func ftwController(goos string) error {
+	if goos == "windows" {
+		return nil
+	}
+	return fmt.Errorf("DH-S-48's Chromium scenarios run only from a Windows gate host with its WSL distribution (backends win and wsl), not from %s: a Linux controller's backends (linux and win-ssh) get no installed candidate, LibreOffice or lane environment, so every row would fail by construction; run them from Windows", goos)
+}
+
 // candidate installs and checks the stand-in candidate and readies every
 // backend: the WSL distribution's Go and pinned Chrome for Testing, and this
-// Windows host's Chrome.
+// Windows host's Chrome. It refuses any controller but Windows (ftwController).
 func (w *ftwWorld) candidate() error {
+	if err := ftwController(runtime.GOOS); err != nil {
+		return err
+	}
 	var err error
 	if w.lane, err = rcpLane(); err != nil {
 		return err
@@ -1287,9 +1304,9 @@ var ftwProbeScrub = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUD
 // (tools/harness-gate s32run.go tinyPrompt).
 const ftwTinyPrompt = "Reply with the single word: ok"
 
-// ftwRunOn runs name with args on backend b: here, in the WSL distribution
-// (a login shell, for the user's PATH) or on the ssh Windows host, without the
-// ftwProbeScrub variables. Its standard error is discarded.
+// ftwRunOn runs name with args on backend b: here, or in the WSL distribution
+// (a login shell, for the user's PATH), without the ftwProbeScrub variables.
+// Its standard error is discarded.
 func ftwRunOn(b string) acceptance.CommandRunner {
 	return func(ctx context.Context, name string, args ...string) ([]byte, int, error) {
 		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -1299,17 +1316,6 @@ func ftwRunOn(b string) acceptance.CommandRunner {
 		case "wsl":
 			cmd = exec.CommandContext(ctx, "wsl.exe", tjWSLArgs(append([]string{"--exec", "bash", "-lc",
 				"unset " + strings.Join(ftwProbeScrub, " ") + `; command -v "$1" >/dev/null || exit 127; exec "$@"`, "probe", name}, args...)...)...)
-		case "win-ssh":
-			target, _ := tjSSHTarget()
-			script := ""
-			for _, v := range ftwProbeScrub {
-				script += "Remove-Item -LiteralPath env:" + v + " -ErrorAction SilentlyContinue\n"
-			}
-			script += "& " + tjPSQuote(name)
-			for _, a := range args {
-				script += " " + tjPSQuote(a)
-			}
-			cmd = tjRemoteCommand(ctx, target, script+"\nexit $LASTEXITCODE\n")
 		default:
 			cmd = exec.CommandContext(ctx, name, args...)
 			cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
@@ -1921,6 +1927,19 @@ func TestE2E_ui_and_release_candidate_acceptance_files_terminals_settings_and_wo
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the files, terminals, settings and work view scenarios failed")
+	}
+}
+
+// TestFTWLinuxControllerIsRefusedUpFront holds that a Linux controller, whose
+// backends (linux and win-ssh) get no candidate, LibreOffice or lane
+// environment, is refused before any install instead of recording rows that
+// fail by construction.
+func TestFTWLinuxControllerIsRefusedUpFront(t *testing.T) {
+	if err := ftwController("linux"); err == nil || !strings.Contains(err.Error(), "run them from Windows") {
+		t.Fatalf("ftwController(linux) = %v, want a refusal naming Windows", err)
+	}
+	if err := ftwController("windows"); err != nil {
+		t.Fatalf("ftwController(windows) = %v, want nil", err)
 	}
 }
 
