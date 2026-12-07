@@ -3,18 +3,52 @@
 package scenarios
 
 import (
+	"bytes"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"mime/multipart"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// DH-E-LLM-6 passes only when the image is uploaded once, both turns reference
-// its file id and never send it inline, and every request carries the route's
-// one key and no cookie.
+// llm6Multipart is a multipart/form-data upload body: a purpose field and one
+// file part per entry of files, and its Content-Type.
+func llm6Multipart(t *testing.T, files ...[]byte) (string, []byte) {
+	t.Helper()
+	var b bytes.Buffer
+	w := multipart.NewWriter(&b)
+	if err := w.WriteField("purpose", "vision"); err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range files {
+		p, err := w.CreateFormFile("file", fmt.Sprintf("image-%d.png", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Write(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return w.FormDataContentType(), b.Bytes()
+}
+
+// DH-E-LLM-6 passes only when the attached image itself is uploaded once, both
+// turns reference its file id and never send it inline, and every request
+// carries the route's one key and no cookie.
 func TestLLM6CheckBindsTheUploadAndTheKey(t *testing.T) {
-	const key, inline = "k-1", "iVBORw0KGgo"
-	up := llm6Exchange{Method: "POST", Path: "/anthropic/v1/files", Key: key, Status: 200, Response: []byte(`{"id":"file-7"}`)}
+	const key = "k-1"
+	img := []byte("\x89PNG\r\n\x1a\nllm6-attached-image")
+	other := []byte("\x89PNG\r\n\x1a\nsome-other-file")
+	inline := base64.StdEncoding.EncodeToString(img)
+	upload := func(ct string, body []byte) llm6Exchange {
+		return llm6Exchange{Method: "POST", Path: "/anthropic/v1/files", Key: key, ContentType: ct, Body: body, Status: 200, Response: []byte(`{"id":"file-7"}`)}
+	}
+	up := upload(llm6Multipart(t, img))
 	model := func(body string) llm6Exchange {
 		return llm6Exchange{Method: "POST", Path: "/anthropic/v1/messages", Key: key, Body: []byte(body)}
 	}
@@ -38,8 +72,13 @@ func TestLLM6CheckBindsTheUploadAndTheKey(t *testing.T) {
 		{"id only named in text", []llm6Exchange{up, ref, model(`{"messages":[{"content":[{"type":"text","text":"see file-7"}]}]}`)}, 2, `turn 2: model request /anthropic/v1/messages has no image block whose source is file id "file-7"`},
 		{"image block of another file", []llm6Exchange{up, ref, model(`{"messages":[{"content":[{"type":"text","text":"file-7"},{"type":"image","source":{"type":"file","file_id":"file-8"}}]}]}`)}, 2, "has no image block whose source is file id"},
 		{"image block sent as base64", []llm6Exchange{up, model(`{"messages":[{"content":[{"type":"image","source":{"type":"file","file_id":"file-7"}},{"type":"image","source":{"type":"base64","data":"AAAA"}}]}]}`), ref}, 2, "turn 1: model request /anthropic/v1/messages sends the image inline"},
+		{"upload without the image", []llm6Exchange{upload(llm6Multipart(t)), ref, ref}, 2, "is not the attached image: 0 file parts; want one"},
+		{"upload of a different file", []llm6Exchange{upload(llm6Multipart(t, other)), ref, ref}, 2, "is not the attached image: its file part is"},
+		{"a different file's id referenced", []llm6Exchange{upload(llm6Multipart(t, other)), ref, ref}, 2, `has no image block whose source is file id ""`},
+		{"the image and another file in one upload", []llm6Exchange{upload(llm6Multipart(t, img, other)), ref, ref}, 2, "2 file parts; want one"},
+		{"upload not multipart", []llm6Exchange{upload("application/octet-stream", img), ref, ref}, 2, "is not multipart/form-data"},
 	} {
-		id, errs := llm6Check(c.ex, c.first, inline)
+		id, errs := llm6Check(c.ex, c.first, img)
 		got := strings.Join(errs, "\n")
 		switch {
 		case c.want == "" && (len(errs) > 0 || id != "file-7"):

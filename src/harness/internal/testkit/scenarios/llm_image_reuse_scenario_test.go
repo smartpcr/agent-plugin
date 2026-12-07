@@ -15,6 +15,8 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -46,7 +48,8 @@ var llm6FileLine = regexp.MustCompile(`(?m)^file=(\S+)\s*$`)
 // one attached image and a recording proxy in front of the vendor's origin, when
 // (1) a turn with the image runs on route deepseek-official and (2) a second turn
 // of the same session reuses the image, then (llm6Check): exactly one request
-// uploads the image (POST .../v1/files), and the vendor answers it with a file
+// uploads (POST .../v1/files, multipart/form-data) one file part that is the
+// attached image byte for byte, and the vendor answers it with a file
 // id; every model request of both turns (POST .../v1/messages, the route's
 // Anthropic Messages protocol) references that id and none sends the image
 // inline; and every request the proxy records carries one x-api-key, the same on
@@ -130,7 +133,7 @@ func TestImageIsUploadedOnceOnTheKeyRoute(t *testing.T) {
 	step("turn 2 reusing the image", turnT, map[string]string{"turn": "2"}, false)
 
 	ex := rec.all()
-	id, errs := llm6Check(ex, first, img.inline)
+	id, errs := llm6Check(ex, first, img.data)
 	for _, e := range errs {
 		t.Error(e)
 	}
@@ -143,10 +146,13 @@ type llm6Exchange struct {
 	// Key is the x-api-key header, the route's credential; Authorization is
 	// any other credential header the request carried.
 	Method, Path, Key, Authorization string
-	Cookie                           bool
-	Body                             []byte
-	Status                           int
-	Response                         []byte
+	// ContentType is the request's Content-Type header (an upload's multipart
+	// boundary).
+	ContentType string
+	Cookie      bool
+	Body        []byte
+	Status      int
+	Response    []byte
 }
 
 // llm6Upload reports whether e uploads a file (POST .../v1/files).
@@ -161,14 +167,16 @@ func (e llm6Exchange) llm6Model() bool {
 }
 
 // llm6Check is what is wrong with the recorded exchanges, the first of them in
-// turn 1 and the rest in turn 2, given the image's base64 form; it returns the
-// uploaded file's id. One upload answered with an id; each turn has a model
-// request; every model request references the id and none carries the image
-// inline; every request carries the same x-api-key, no other credential header
-// and no cookie.
-func llm6Check(ex []llm6Exchange, first int, inline string) (string, []string) {
+// turn 1 and the rest in turn 2, given the attached image's bytes; it returns the
+// uploaded file's id. One upload, whose multipart file part is the attached
+// image byte for byte, answered with an id (an upload of any other content yields
+// no id); each turn has a model request; every model request references the id
+// and none carries the image inline; every request carries the same x-api-key,
+// no other credential header and no cookie.
+func llm6Check(ex []llm6Exchange, first int, img []byte) (string, []string) {
 	var errs []string
 	var id string
+	inline := base64.StdEncoding.EncodeToString(img)
 	uploads := 0
 	for _, e := range ex {
 		if !e.llm6Upload() {
@@ -178,7 +186,9 @@ func llm6Check(ex []llm6Exchange, first int, inline string) (string, []string) {
 		var ans struct {
 			ID string `json:"id"`
 		}
-		if e.Status/100 != 2 || json.Unmarshal(e.Response, &ans) != nil || ans.ID == "" {
+		if err := llm6UploadHolds(e, img); err != nil {
+			errs = append(errs, fmt.Sprintf("upload %s is not the attached image: %v", e.Path, err))
+		} else if e.Status/100 != 2 || json.Unmarshal(e.Response, &ans) != nil || ans.ID == "" {
 			errs = append(errs, fmt.Sprintf("upload %s answered %d with no file id", e.Path, e.Status))
 		} else if id == "" {
 			id = ans.ID
@@ -204,7 +214,7 @@ func llm6Check(ex []llm6Exchange, first int, inline string) (string, []string) {
 			if refs.other > 0 {
 				errs = append(errs, fmt.Sprintf("turn %d: model request %s has an image block naming a file other than %q", turn+1, e.Path, id))
 			}
-			if refs.inline > 0 || (inline != "" && bytes.Contains(e.Body, []byte(inline))) {
+			if refs.inline > 0 || bytes.Contains(e.Body, []byte(inline)) {
 				errs = append(errs, fmt.Sprintf("turn %d: model request %s sends the image inline", turn+1, e.Path))
 			}
 		}
@@ -228,6 +238,45 @@ func llm6Check(ex []llm6Exchange, first int, inline string) (string, []string) {
 		}
 	}
 	return id, errs
+}
+
+// llm6UploadHolds is nil when e, an upload, is a multipart/form-data body with
+// exactly one file part (a part with a filename) and that part is img byte for
+// byte; otherwise it says what the upload carried instead, by size and SHA-256
+// prefix.
+func llm6UploadHolds(e llm6Exchange, img []byte) error {
+	mt, params, err := mime.ParseMediaType(e.ContentType)
+	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" {
+		return fmt.Errorf("content type %q is not multipart/form-data with a boundary", e.ContentType)
+	}
+	r := multipart.NewReader(bytes.NewReader(e.Body), params["boundary"])
+	var files [][]byte
+	for {
+		p, err := r.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("reading the multipart body: %v", err)
+		}
+		if p.FileName() == "" {
+			continue
+		}
+		b, err := io.ReadAll(p)
+		if err != nil {
+			return fmt.Errorf("reading file part %q: %v", p.FileName(), err)
+		}
+		files = append(files, b)
+	}
+	if len(files) != 1 {
+		return fmt.Errorf("%d file parts; want one", len(files))
+	}
+	if !bytes.Equal(files[0], img) {
+		got, want := sha256.Sum256(files[0]), sha256.Sum256(img)
+		return fmt.Errorf("its file part is %d bytes, sha256 %s; the attached image is %d bytes, sha256 %s",
+			len(files[0]), hex.EncodeToString(got[:])[:12], len(img), hex.EncodeToString(want[:])[:12])
+	}
+	return nil
 }
 
 // llm6Refs counts the image blocks of a model request by their source: a file
@@ -285,7 +334,7 @@ func (r *llm6Recorder) wrap(next http.Handler) http.Handler {
 		body, _ := io.ReadAll(req.Body)
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		r.mu.Lock()
-		r.ex = append(r.ex, llm6Exchange{Method: req.Method, Path: req.URL.Path, Key: req.Header.Get("x-api-key"), Authorization: req.Header.Get("Authorization"), Cookie: req.Header.Get("Cookie") != "", Body: body})
+		r.ex = append(r.ex, llm6Exchange{Method: req.Method, Path: req.URL.Path, Key: req.Header.Get("x-api-key"), Authorization: req.Header.Get("Authorization"), ContentType: req.Header.Get("Content-Type"), Cookie: req.Header.Get("Cookie") != "", Body: body})
 		i := len(r.ex) - 1
 		r.mu.Unlock()
 		next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), llm6Key{}, i)))
@@ -389,8 +438,11 @@ func llm6Withheld(out string) string {
 	return fmt.Sprintf("(%d bytes of output withheld: they may hold the key)", len(out))
 }
 
-// llm6Image is a small PNG written outside the home, and its base64 form.
-type llm6ImageFile struct{ path, inline string }
+// llm6Image is a small PNG written outside the home, and its bytes.
+type llm6ImageFile struct {
+	path string
+	data []byte
+}
 
 func llm6Image(t *testing.T) llm6ImageFile {
 	t.Helper()
@@ -406,7 +458,7 @@ func llm6Image(t *testing.T) llm6ImageFile {
 	if err := os.WriteFile(p, b.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return llm6ImageFile{path: p, inline: base64.StdEncoding.EncodeToString(b.Bytes())}
+	return llm6ImageFile{path: p, data: b.Bytes()}
 }
 
 // llm6Cleanup deletes each vendor file id known: those the upload index lists
