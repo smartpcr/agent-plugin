@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -73,20 +74,22 @@ func laneFill(sel string, fields map[string]string) string {
 		` return Object.entries(v).every(([k, x]) => f.elements[k].value === x); })()`
 }
 
-// peer is a second Chrome signed in as the owner with r's session cookie, as
-// a person on another profile. Its console is no tripwire: a refusal a step
-// provokes on purpose lands there, not on the lane's own page.
+// peer is a second Chrome signed in as the owner, as a person on another
+// profile: it signs in with a launch link of its own (SignInAgain), so it is
+// another browser session of the host, not a copy of r's. Its console is no
+// tripwire: a refusal a step provokes on purpose lands there, not on the
+// lane's own page.
 func (r *laneRun) peer(t *testing.T, name string) *laneRun {
+	return r.peerWithin(t, name, 10*time.Minute)
+}
+
+// peerWithin is peer whose browser lives at most life.
+func (r *laneRun) peerWithin(t *testing.T, name string, life time.Duration) *laneRun {
 	t.Helper()
-	cookies, err := r.b.Cookies()
-	if err != nil || len(cookies) == 0 {
-		t.Fatalf("the lane's browser holds no owner session cookie: %v %v", cookies, err)
-	}
-	c := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile-"+name), 10*time.Minute)
-	for _, k := range cookies {
-		if err := c.SetCookie(r.proxy.URL()+"/", k.Name, k.Value); err != nil {
-			t.Fatalf("signing in browser %s: %v", name, err)
-		}
+	link := r.in.SignInAgain(t)
+	c := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile-"+name), life)
+	if err := c.Navigate(r.proxy.URL() + strings.TrimPrefix(link, r.in.URL)); err != nil {
+		t.Fatalf("signing in browser %s: %v", name, err)
 	}
 	return &laneRun{in: r.in, b: c, proxy: r.proxy, work: r.work, home: r.home}
 }

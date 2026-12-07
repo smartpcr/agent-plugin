@@ -152,19 +152,11 @@ func TestLaneS48TerminalRows(t *testing.T) {
 	laneS48Type(t, r.b, "\r")
 	r.waitFor(t, "the restored line run", laneScreenCount("laneunsent")+` >= 2`)
 
-	// Window 2, a second browser signed in as the owner, opens the same
+	// Window 2, a second browser signed in as the owner with its own launch
+	// link, opens the same
 	// terminal: it owns input and both show one screen; window 1 is read-only.
-	cookies, err := r.b.Cookies()
-	if err != nil || len(cookies) == 0 {
-		t.Fatalf("window 1 holds no owner cookie: %v", err)
-	}
-	b2 := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile-2"), s73PeerLife)
-	for _, k := range cookies {
-		if err := b2.SetCookie(r.proxy.URL()+"/", k.Name, k.Value); err != nil {
-			t.Fatalf("sign in window 2: %v", err)
-		}
-	}
-	w2 := &laneRun{in: r.in, b: b2, proxy: r.proxy, work: r.work, home: r.home}
+	w2 := r.peerWithin(t, "2", s73PeerLife)
+	b2 := w2.b
 	if err := b2.Viewport(1440, 900); err != nil {
 		t.Fatal(err)
 	}

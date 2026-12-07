@@ -125,6 +125,8 @@ type ftwWorld struct {
 	unitN   int
 	// soffice is each backend's provisioned LibreOffice (ftwLibreOffice).
 	soffice map[string]string
+	// claude is the WSL backend's provisioned Claude Code (ftwWSLClaude).
+	claude map[string]string
 }
 
 func (w *ftwWorld) tempDir(prefix string) (string, error) {
@@ -651,6 +653,7 @@ const (
 	ftwNeedClaude  = "signed-in claude-code route"
 	ftwNeedSoffice = "LibreOffice"
 	ftwNeedRunner  = "reference runner"
+	ftwNeedConfine = "a backend that confines a plugin's process"
 )
 
 // ftwTerm is the lane test of the session terminal (DH-D-UISIDE-7).
@@ -680,15 +683,23 @@ const ftwSchedule = "TestLaneS48ScheduleForm"
 // 409 agentpreset/locked and the log holds one agent-preset/selected select.
 const ftwPreset = "TestLaneS48PresetLock"
 
-// ftwOffice is the lane test of DH-E-UISIDE-2's office clause: a .docx and an
-// .xls preview as the PDF the office service made with the provisioned
-// LibreOffice (DSH_SOFFICE), and explain the need without it.
+// ftwOffice is the lane test of DH-E-UISIDE-2's office conversion: a .docx and
+// an .xls preview hold the PDF the office service made with the provisioned
+// LibreOffice (DSH_SOFFICE), and explain the need without it. It proves the
+// conversion and the PDF's bytes, not a drawn page.
 const ftwOffice = "TestLaneS48OfficePreview"
 
 // ftwFollow is the lane test of DH-E-UISIDE-2's refresh clause: an open text
 // preview is drawn again in place when its file changes; a PDF's says the file
 // changed and its Reload link draws it again.
 const ftwFollow = "TestLaneS48PreviewFollows"
+
+// ftwPlugin is the lane test of DH-E-HOST-6 (1) and (2) on the plugins page:
+// a real plugin directory asking for two capabilities is added with one
+// granted; its card shows name, version, the one grant and running, and a
+// kill from the operating system shows the restart and last exit without a
+// reload. A plugin runs only where its confinement is enforced (ftwNeedConfine).
+const ftwPlugin = "TestLaneS48PluginCard"
 
 // ftwClauses are the clauses of each DH-S-48 row of steps 48.11..48.15. Beside
 // them every row needs the installed candidate to be the dsh it drives, the
@@ -701,7 +712,10 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "line 15,000 opens without loading the lines before it", test: ftwFiles},
 		{text: "the PDF renders three pages, copies text, keeps the bitmap cap and ends its Worker"},
 		{text: "the spreadsheet shows saved values and marks its chart not drawn"},
-		{text: ".docx and .xls preview with LibreOffice and explain the need without it", test: ftwOffice, needs: ftwNeedSoffice},
+		{text: ".docx and .xls convert with LibreOffice to the PDF the preview serves, and explain the need without it", test: ftwOffice, needs: ftwNeedSoffice},
+		// The release's dsh-pdf element has no renderer: the converted PDF is
+		// served, not drawn, so no test can see the document's contents.
+		{text: "the .docx and .xls previews draw the document's contents"},
 		{text: "no request leaves the host's origin in either run"},
 		{text: "a remote image is not requested before its click"},
 		{text: "a source preview refreshes by itself; the PDF says changed, reload", test: ftwFollow},
@@ -756,8 +770,11 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "a deleted skill's card is unchanged and the list omits it"},
 	},
 	"DH-E-HOST-6": { // host-telemetry.md
-		{text: "the plugin page shows directory, manifest name and version, capabilities, grant and running state"},
-		{text: "killing the process updates restarts and last exit without a reload"},
+		{text: "the plugin page shows the manifest's name and version, both requested capabilities, the one grant and running", test: ftwPlugin, needs: ftwNeedConfine},
+		// No page draws a plugin's directory: host.inventory holds it, and the
+		// card keeps it only in its re-approval form's hidden field.
+		{text: "the plugin page shows the plugin's directory"},
+		{text: "killing the process updates restarts and last exit without a reload", test: ftwPlugin, needs: ftwNeedConfine},
 		{text: "a disabled built-in shows its supplying layer and the history change"},
 	},
 	"DH-E-UIWORK-1": { // ui-work.md
@@ -910,6 +927,18 @@ func (w *ftwWorld) candidate() error {
 			continue
 		}
 		w.soffice[b] = p
+	}
+	// The WSL distribution has no Claude Code of its own: the pinned one is
+	// provisioned there, so its probe fails only on the operator's sign-in.
+	w.claude = map[string]string{}
+	if slices.Contains(w.backends, "wsl") {
+		p, err := ftwWSLClaude()
+		if err != nil {
+			w.probes["wsl"][ftwNeedClaude] = fmt.Sprintf("provisioning Claude Code %s: %v", ftwClaudeVersion, err)
+			psLogf("DH-S-48 %s on wsl: %s", ftwNeedClaude, w.probes["wsl"][ftwNeedClaude])
+		} else {
+			w.claude["wsl"] = p
+		}
 	}
 	return nil
 }
@@ -1133,6 +1162,47 @@ fi
 echo "$so"
 `
 
+// ftwClaudeVersion is the Claude Code release provisioned in the WSL
+// distribution, and ftwClaudeLinuxSHA256 the SHA-256 its release manifest
+// (ftwClaudeBase/<version>/manifest.json) publishes for linux-x64.
+const (
+	ftwClaudeVersion     = "2.1.332"
+	ftwClaudeLinuxSHA256 = "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026"
+	ftwClaudeBase        = "https://downloads.claude.ai/claude-code-releases"
+)
+
+// ftwWSLClaude is the claude of Claude Code ftwClaudeVersion in the WSL
+// distribution's user cache, downloaded once from the official release
+// directory and refused unless it has ftwClaudeLinuxSHA256. It installs
+// nothing and signs nothing in: the session is the operator's own login.
+func ftwWSLClaude() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "wsl.exe", tjWSLArgs("--exec", "bash", "-c", ftwClaudeScript, "s48-claude", ftwClaudeVersion, ftwClaudeLinuxSHA256, ftwClaudeBase)...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%v\n%s", err, stderr.String())
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// ftwClaudeScript prints the claude of Claude Code $1, first downloading the
+// linux-x64 binary from release directory $3 when it is not cached, refused
+// unless its SHA-256 is $2.
+const ftwClaudeScript = `set -euo pipefail
+v=$1 want=$2 base=$3 d="$HOME/.cache/dsh-e2e-stage104/claude-code-$1"
+if [ ! -x "$d/claude" ]; then
+  mkdir -p "$d"
+  curl -fsSL "$base/$v/linux-x64/claude" -o "$d/claude.partial"
+  got=$(sha256sum "$d/claude.partial" | cut -d' ' -f1)
+  [ "$got" = "$want" ] || { rm -f "$d/claude.partial"; echo "claude $v linux-x64 has SHA-256 $got; the pin is $want" >&2; exit 1; }
+  chmod 0755 "$d/claude.partial"; mv "$d/claude.partial" "$d/claude"
+fi
+echo "$d/claude"
+`
+
 // ftwProbeScrub unsets the variables Claude Code prefers to its stored sign-in,
 // so a key or token in the environment never counts as a session
 // (tools/harness-gate scenariorun.go probeScrubbed).
@@ -1184,6 +1254,15 @@ func ftwRunOn(b string) acceptance.CommandRunner {
 	}
 }
 
+// ftwFirstLine is s's first line, at most 120 bytes.
+func ftwFirstLine(s string) string {
+	s, _, _ = strings.Cut(s, "\n")
+	if len(s) > 120 {
+		s = s[:120]
+	}
+	return s
+}
+
 // probe is "" when backend b has the environment need, else why not; each is
 // probed once per backend and logged.
 func (w *ftwWorld) probe(b, need string) string {
@@ -1197,17 +1276,22 @@ func (w *ftwWorld) probe(b, need string) string {
 		// (tools/harness-gate s32run.go routeCompletion): one tiny completion
 		// in print mode on the signed-in session; its text is not recorded.
 		args := []string{"-p", ftwTinyPrompt, "--no-session-persistence"}
-		out, code, err := ftwRunOn(b)(context.Background(), "claude", args...)
+		name := cmp.Or(w.claude[b], "claude")
+		out, code, err := ftwRunOn(b)(context.Background(), name, args...)
 		text := strings.TrimSpace(string(out))
 		switch {
 		case err != nil:
 			why = "claude -p (one tiny completion): " + err.Error()
+		case code != 0 && strings.Contains(text, "/login"):
+			// Claude Code's own refusal, not model text: the binary runs
+			// and only the operator's sign-in is missing.
+			why = fmt.Sprintf("%s runs but has no signed-in session (claude -p exited %d: %q); signing in (`%s`, then /login) is the operator's", name, code, ftwFirstLine(text), name)
 		case code != 0:
 			why = fmt.Sprintf("claude -p (one tiny completion) exited %d", code)
 		case text == "":
 			why = "claude -p (one tiny completion) returned no text"
 		}
-		w.lines[b] = append(w.lines[b], fmt.Sprintf("probe: %s: `claude -p <tiny prompt> --no-session-persistence`: exit %d, %d bytes of text", need, code, len(text)))
+		w.lines[b] = append(w.lines[b], fmt.Sprintf("probe: %s: `%s -p <tiny prompt> --no-session-persistence`: exit %d, %d bytes of text", need, name, code, len(text)))
 	case ftwNeedSoffice:
 		name := w.soffice[b]
 		if name == "" {
@@ -1219,6 +1303,13 @@ func (w *ftwWorld) probe(b, need string) string {
 			why = fmt.Sprintf("no LibreOffice %s (`%s --version`: exit %d, %v)", ftwLOVersion, name, code, err)
 		}
 		w.lines[b] = append(w.lines[b], fmt.Sprintf("probe: %s: `%s --version`: exit %d: %s", need, name, code, strings.TrimSpace(string(out))))
+	case ftwNeedConfine:
+		// Only the Linux backend enforces a plugin's confinement; on Windows
+		// a plugin runs only with an accepted unenforced start
+		// (DH-E-EXT-1 (4)), which the plugins page does not offer.
+		if b != "wsl" {
+			why = "the " + b + " backend cannot enforce a plugin's confinement and the plugins page offers no unenforced start, so no plugin runs there"
+		}
 	case ftwNeedRunner:
 		label := strings.TrimSpace(os.Getenv(acceptance.ReferenceRunnerEnv))
 		if !strings.HasPrefix(b, "win") || label == "" {
