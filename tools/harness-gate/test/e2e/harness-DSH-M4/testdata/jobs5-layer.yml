@@ -1,0 +1,42 @@
+# The DSH_SCENARIO_JOBS5_LAYER the Stage 10.3 suite provides (DH-E-JOBS-5): the
+# signed-in model route a page-created session runs on, with the file and
+# sandboxed shell tools. The scenario expands {workspace}, {route} and {model}.
+#
+# - llm.claude-code injects secret.Key, which the web profile's human.secrets
+#   provides.
+# - host.conversation names the route and model a page-created session uses.
+# - The release build has no one-shot shell (shellexec.tools stays testhook,
+#   DSH-M2-GAPS R-10), so the shipped standard preset is broken by default; its
+#   shell becomes the release persistent shell over the terminal service (named
+#   by its backend, bash or pwsh), as the minimal preset mounts it. Plan mode
+#   runs it under the read-only clamp (delegate/plan Guard) or refuses it.
+# - The web profile's standard preset mounts no file tools; fs.tools (read,
+#   write, edit, apply_patch, glob, grep) gives the request its edit.
+# - Sessions default to workspace-write: under the default read-only mode the
+#   file tools refuse every write and the persistent pwsh does not open on
+#   Windows, so the approved edit could never land. Plan mode still clamps the
+#   session to read-only until its review approves the plan.
+- insert:
+    - id: claude
+      name: llm.{route}
+- id: host.conversation
+  name: host.conversation
+  merge:
+    route: "{route}"
+    models: ["{model}"]
+- id: sandbox.policy
+  name: sandbox.policy
+  merge:
+    defaultMode: workspace-write
+- id: preset.standard
+  name: agent.preset
+  merge:
+    children:
+      shellexec.tools: null
+      fs.tools:
+        config:
+          applyPatch: true
+      shell:
+        component: shellexec.tools-persistent
+        config:
+          backend: '${{ os == "windows" ? "pwsh" : "bash" }}'

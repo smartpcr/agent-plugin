@@ -314,7 +314,7 @@ func (d Deps) page(ctx context.Context, env ui.Req, svc *wsfiles.Service, root, 
 	case KindPDF:
 		pg.PDF = pg.Download
 	case KindOffice:
-		if pg.Office = d.unavailable(); pg.Office == nil {
+		if pg.Office = d.unavailable(ctx); pg.Office == nil {
 			pg.PDF = href(sp+"/preview/pdf", url.Values{"path": {p}})
 		}
 	case KindSheet:
@@ -392,13 +392,14 @@ func (d Deps) office() office.Service {
 }
 
 // unavailable is the panel drawn while the office service cannot convert;
-// nil when it can.
-func (d Deps) unavailable() *officeBody {
+// nil when it can. It asks the current status: the engine starts nothing at
+// boot, so before its first probe its status is only "not looked for yet".
+func (d Deps) unavailable(ctx context.Context) *officeBody {
 	svc := d.office()
 	if svc == nil {
 		return &officeBody{Code: string(office.ReasonUnavailable), Reason: "is not loaded in this build"}
 	}
-	if st := svc.Status(); !st.Available() {
+	if st := svc.Current(ctx); !st.Available() {
 		return &officeBody{Code: string(office.ReasonUnavailable), Reason: st.Reason}
 	}
 	return nil
@@ -416,7 +417,7 @@ func (d Deps) pdf(rq *web.Request) web.Response {
 	if KindOf(p) != KindOffice {
 		return &web.Problem{Status: http.StatusBadRequest, Detail: "path names no office document"}
 	}
-	if u := d.unavailable(); u != nil {
+	if u := d.unavailable(rq.Context()); u != nil {
 		return &web.Problem{Status: http.StatusServiceUnavailable, Reason: u.Code, Detail: "LibreOffice " + u.Reason, RetryAfter: 60}
 	}
 	info, bad := d.stat(rq, svc, root, p)

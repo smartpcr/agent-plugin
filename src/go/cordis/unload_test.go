@@ -733,14 +733,22 @@ func TestBlockedCreationHandlerHoldsTheLoadAgainstOtherDelivery(t *testing.T) {
 // A barrier inside an effect acquisition never runs a handler on the acquisition's
 // stack: a handler it lets through can dispose the root, which waits for that
 // acquisition, even while an unrelated handler blocks the dispatcher.
+//
+// The handler blocks on the blocker's last notification, its Active status, so the
+// blocker raises nothing more once the dispatcher is blocked. Blocking on an earlier
+// one would let the blocker's own load post its Active status concurrently, and a
+// notification raised during sibling.Wait is one that Wait must wait for: behind the
+// blocked handler, that is until unblock (src/go/README.md, DH-D-CORDIS-1: a handler
+// blocked outside cordis holds back every later notification and the Wait calls
+// waiting for them).
 func TestAcquisitionBarrierDoesNotRunHandlersOnItsStack(t *testing.T) {
 	root, _ := Quiet()
 	sibling := MustWait(t, Must(root.Apply("sibling", func(*cordis.Context) error { return nil })))
 	blocking, gate := make(chan struct{}), make(chan struct{})
 	unblock := closeOnce(gate)
 	var blocked, claimed atomic.Bool
-	root.Internal().OnStatus(func(f *cordis.Fiber, _, _ cordis.FiberState) {
-		if f.Name() == "blocker" && blocked.CompareAndSwap(false, true) {
+	root.Internal().OnStatus(func(f *cordis.Fiber, _, next cordis.FiberState) {
+		if f.Name() == "blocker" && next == cordis.Active && blocked.CompareAndSwap(false, true) {
 			close(blocking)
 			<-gate
 		}

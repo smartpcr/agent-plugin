@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,6 +35,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 )
 
 // TermHost is the terminal host program Start runs dsh through: host.launch
@@ -197,6 +199,54 @@ func Start(t testing.TB, o Options) *Instance {
 		t.Fatalf("web: installing the reset recorder: %v", err)
 	}
 	return in
+}
+
+// SignInAgain is a fresh launch link for another browser, as a person asks a
+// running dsh for one: launch.open with print on the control endpoint of the
+// host's runtime record, then the new link it prints on its terminal. Launch
+// tokens are one-time and a browser session cookie is one peer, so a second
+// browser signs in with its own link rather than a copy of the first's cookie.
+func (in *Instance) SignInAgain(t testing.TB) string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(in.Home, "run", "web-*.json"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("web: %s/run holds runtime records %v (%v), want exactly one", in.Home, paths, err)
+	}
+	data, err := os.ReadFile(paths[0])
+	var rec struct {
+		Socket string `json:"socket"`
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &rec)
+	}
+	if err != nil || rec.Socket == "" {
+		t.Fatalf("web: the runtime record %s names no control socket (%v)", paths[0], err)
+	}
+	seen := len(launchLink.FindAllString(in.terminal(), -1))
+	ctx, cancel := context.WithTimeout(context.Background(), LinkTimeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", rec.Socket)
+	if err != nil {
+		t.Fatalf("web: dialling the control endpoint: %v", err)
+	}
+	c := jsonrpc.Serve(ctx, conn, conn, jsonrpc.Options{})
+	var how json.RawMessage
+	err = c.Call(ctx, "launch.open", map[string]any{"print": true}, &how)
+	c.Close()
+	conn.Close()
+	if err != nil {
+		t.Fatalf("web: launch.open: %v", err)
+	}
+	var link string
+	if procwait.Poll(ctx, func() bool {
+		if all := launchLink.FindAllString(in.terminal(), -1); len(all) > seen {
+			link = all[len(all)-1]
+		}
+		return link != ""
+	}) != nil {
+		t.Fatalf("web: launch.open answered %s but dsh printed no new launch link", how)
+	}
+	return link
 }
 
 // terminal is what dsh rendered on its terminal, control sequences removed.

@@ -113,6 +113,7 @@ GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harnes
 GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-48 --step 48.<n> --lane win|wsl --run ID
 GOWORK=off go -C tools/harness-gate run . ready     --root ../.. --stage DH-S-16 [--built]
 GOWORK=off go -C tools/harness-gate run . close     --root ../.. --stage DH-S-16 [--built]
+GOWORK=off go -C tools/harness-gate run . ready|close --root ../.. --story harness:DSH-M4 --stage DH-S-48
 GOWORK=off go -C tools/harness-gate run . records   --root ../..
 GOWORK=off go -C tools/harness-gate run . milestone --root ../..
 GOWORK=off go -C tools/harness-gate run . release   --root ../..
@@ -753,6 +754,26 @@ scenarios, the `copilot-cli` legs of DH-E-LLM-1, DH-E-LLM-3 and DH-E-VIEW-1
 recorded) over the same four trees. To regenerate them, run
 `go test -run 'TestStageClosureGolden|TestStageClosureS17Golden' . -update`; this is
 refused when `CI` is set.
+
+### DH-S-48 (`--story harness:DSH-M4`; Stage 10.5, M4-DOD-3, M4-SL-3)
+
+`harness-gate ready|close --story harness:DSH-M4 --stage DH-S-48` uses the same
+two steps and exit codes, but judges only the `## ClosureRecord` table of
+`docs/stories/harness-DSH-M4/evidence/DH-S-48.md` (`closure.S48Ready`,
+`closure.S48Close`). It runs no entry check and does not read `## Scenarios`, the
+acceptance index or the Stage 1.1 obligations. `ready` passes when every required
+row (`acceptance.S48Rows`) has one row that passed on a real run with its run id
+and commit, and every macOS or Safari row reads the macOS return-stage result.
+`close` also requires the status line to read `closed`. Its refusals are:
+- `record-unreadable`: the record is missing, or its ClosureRecord table cannot
+  be parsed;
+- `not-yet-closed`: the line reads `open`;
+- `closed-but-not-ready`: the line reads `closed` but a `ready` condition fails;
+- `status-invalid`: the line is missing or unreadable.
+
+DH-S-48 is an acceptance stage, so `--built` exits 2. Any other stage of
+harness:DSH-M4 also exits 2 (`... has no closure check here (closes: DH-S-48)`),
+because the gate does not model harness:DSH-M4 as a `closure.Story`.
 
 ### Milestone (`harness-gate milestone`; impl.md sec. 3.3, Stage 9.2)
 

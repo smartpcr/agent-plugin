@@ -18,6 +18,13 @@ var m3S22Step12IDs = []string{"DH-E-UIKIT-5", "DH-E-UICONV-1", "DH-E-API-1", "DH
 // m3S22Step12Safari is the Safari result of every 22.12 row: no macOS machine.
 const m3S22Step12Safari = "not run (macos-return-stage)"
 
+// m3S22Step12SafariOpen is ready's blocker for the [safari] leg of id: DH-S-22 is an
+// M3 stage, so decision D-2 does not exclude the row and it counts as not run, open
+// (M2-C-2; closure.rowInvariants, TestM4MacOSLabelScope).
+func m3S22Step12SafariOpen(id string) string {
+	return fmt.Sprintf("%s [safari]: result %q excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)", id, m3S22Step12Safari)
+}
+
 // m3S22Step12Row is one 22.12 leg as s22Record prints it: venue acceptance, leg
 // required, the live index's evidence kind (no-model for DH-E-UIKIT-5, replay for
 // the repeats) and a run file per leg.
@@ -92,7 +99,7 @@ func TestM3S22Step12StaysOpen(t *testing.T) {
 		want = append(want, fmt.Sprintf("%s [firefox]: result %q: a manual run is recorded, never passed; it leaves its step open (M3-C-7)", id, m3S22Step12Walk(id)))
 	}
 	for _, id := range m3S22Step12IDs {
-		want = append(want, fmt.Sprintf("%s [safari]: result %q: not run counts as open (M2-C-2)", id, m3S22Step12Safari))
+		want = append(want, m3S22Step12SafariOpen(id))
 	}
 
 	root := m3S22Step12Tree(t, m3S22Step12Rows(m3S22Step12Walk, ""))
@@ -107,9 +114,16 @@ func TestM3S22Step12StaysOpen(t *testing.T) {
 
 	t.Run("not run without Firefox", func(t *testing.T) {
 		absent := func(string) string { return "not run (firefox absent: DSH_FIREFOX is unset)" }
+		var want []string
+		for _, id := range m3S22Step12IDs {
+			want = append(want, fmt.Sprintf("%s [firefox]: result %q: not run counts as open (M2-C-2)", id, absent(id)))
+		}
+		for _, id := range m3S22Step12IDs {
+			want = append(want, m3S22Step12SafariOpen(id))
+		}
 		root := m3S22Step12Tree(t, m3S22Step12Rows(absent, ""))
 		code, stdout, _ := m3S22Cmd(t, root)
-		if code != 1 || strings.Count(stdout, "not run counts as open") != 2*len(m3S22Step12IDs) {
+		if code != 1 || !slices.Equal(conditionLines(stdout), want) {
 			t.Errorf("ready DH-S-22: exit %d, want 1 with every 22.12 leg not run\n%s", code, stdout)
 		}
 	})

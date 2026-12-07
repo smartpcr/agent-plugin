@@ -2,7 +2,7 @@
 
 Closure status: open
 
-Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers implementation-plan Stage 10.1 (release candidate acceptance preflight), Stage 10.2 (the shell and page-policy rows of steps 48.1 to 48.5, with their Firefox checklist), Stage 10.3 (composer, chat and conversation scenarios: steps 48.6 to 48.10, and DH-E-JOBS-6 of step 48.1) and Stage 10.4 (the rows of steps 48.11 to 48.15, under "Stage 10.4 rows", merged from main in #570; none has run). Stage 10.5 (closure) adds its rows to this record later.
+Evidence record of impl.md DH-S-48 for story `harness:DSH-M4`. It covers implementation-plan Stage 10.1 (release candidate acceptance preflight), Stage 10.2 (the shell and page-policy rows of steps 48.1 to 48.5, with their Firefox checklist), Stage 10.3 (composer, chat and conversation scenarios: steps 48.6 to 48.10, and DH-E-JOBS-6 of step 48.1) and Stage 10.4 (the rows of steps 48.11 to 48.15, under "Stage 10.4 rows", merged from main in #570; none has run). Stage 10.5 (closure) adds the `## ClosureRecord` below; it reads open.
 
 **Kind.** Acceptance, P0. Entry: DH-S-40 to DH-S-47 built (the guarded rows of 42.8, 43.9 and 46.7 passed), DH-S-39 closed, and for a scored run DH-S-22 closed (step 22.12 done; D-1, M4-C-1). The `closure` entry table (`M4StageEntries["DH-S-48"]`) now requires each of DH-S-40..DH-S-47 built: impl.md links DH-S-46 and DH-S-47, and DH-S-48 pairs with the build stages DH-S-40..DH-S-46 whose browser scenarios it runs. **The entry is not met today** (below): no DH-S-48 scenario may start, and none is recorded.
 
@@ -125,14 +125,14 @@ DH-E-JOBS-6 is listed in impl.md under step 48.1 (beside DH-E-UTIL-3) and in imp
 
 | Scenario | Step | Halves | Credential | Preflight beyond the host | Test | Operator inputs |
 | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-UICHAT-1 | 48.6 | Linux, Windows, Safari | none | chromium, release-candidate | `TestComposerIslandInRealBrowser` (`ui_chat_composer_scenario_test.go`) | `DSH_SCENARIO_UICHAT1_UI` over {origin}, {workspace}, {file}, {token}, {browser}, {keep}, {out} |
-| DH-E-LEXICAL-1 | 48.6 | Linux, Windows, Safari | none | chromium, release-candidate | `TestLexicalComposerInRealBrowser` (`ui_chat_composer_scenario_test.go`) | `DSH_SCENARIO_LEXICAL1_UI`, the same variables |
+| DH-E-UICHAT-1 | 48.6 | Linux, Windows, Safari | none | chromium, release-candidate | `TestComposerIslandInRealBrowser` (`ui_chat_composer_scenario_test.go`) | `DSH_SCENARIO_UICHAT1_UI` over {origin}, {signin} (an owner-only file holding the launch link), {workspace}, {file}, {token}, {browser}, {keep}, {out}; optionally `DSH_SCENARIO_COMPOSER_LAYER` over {workspace}, the model route of page-created sessions (without one the host admits no prompt) |
+| DH-E-LEXICAL-1 | 48.6 | Linux, Windows, Safari | none | chromium, release-candidate | `TestLexicalComposerInRealBrowser` (`ui_chat_composer_scenario_test.go`) | `DSH_SCENARIO_LEXICAL1_UI`, the same variables; optionally `DSH_SCENARIO_COMPOSER_LAYER` |
 | DH-E-UICHAT-2 | 48.7 | Linux, Windows, Safari | none | chromium, release-candidate | `TestSendQueueStopResend` (`ui_chat_send_scenario_test.go`) | `DSH_SCENARIO_UICHAT2_LAYER` (replay layer over {home}); `DSH_SCENARIO_UICHAT2_UI` over {origin}, {workspace}, {session}, {phase}, {browser}, {keep}, {out} |
 | DH-E-UICHAT-3 | 48.7 | Linux, Windows | none | chromium, release-candidate | `TestAttachmentChips` (`ui_chat_send_scenario_test.go`) | `DSH_SCENARIO_UICHAT3_UI` over {origin}, {workspace}, {session}, {files}, {phase}, {browser}, {keep}, {out} |
 | DH-E-UICHAT-4 | 48.7 | Linux, Windows | none | chromium, release-candidate | `TestCredentialMaskedEverywhere` (`ui_chat_send_scenario_test.go`) | `DSH_SCENARIO_UICHAT4_UI` over {origin}, {workspace}, {message}, {browser}, {keep}, {out} |
 | DH-E-UICONV-3 | 48.8 | Linux, Windows | none | chromium, release-candidate | `TestRemoteImageOnlyOnClick` (`ui_conv_plan_scenario_test.go`) | `DSH_SCENARIO_UICONV3_ADDR` (a non-loopback address of the machine); `DSH_SCENARIO_UICONV3_METADATA` (a link-local metadata address, such as 169.254.169.254, aliased onto loopback so a contact is recorded); `DSH_SCENARIO_UICONV3_LAYER` over {home}, {allow}, {image}, {loopback}, {redirect}; `DSH_SCENARIO_UICONV3_UI` over {origin}, {workspace}, {browser}, {keep}, {out} |
 | DH-E-UICONV-6 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium, release-candidate | `TestQuestionPlanGoalFromPage` (`ui_conv_plan_scenario_test.go`) | `DSH_SCENARIO_UICONV6_LAYER` over {workspace}, {route}, {model}; `DSH_SCENARIO_CLAUDE_CODE_MODEL`; `DSH_SCENARIO_UICONV6_UI` over {origin}, {workspace}, {file}, {prompt}, {route}, {model}, {session}, {phase}, {browser}, {keep}, {out} |
-| DH-E-JOBS-5 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium, release-candidate | `TestPlanModeStopsWrites` (`ui_conv_plan_scenario_test.go`) | `DSH_SCENARIO_JOBS5_LAYER`, `DSH_SCENARIO_CLAUDE_CODE_MODEL`, `DSH_SCENARIO_JOBS5_UI`, the variables of DH-E-UICONV-6 |
+| DH-E-JOBS-5 | 48.8 | Linux, Windows | claude-session | model-route-claude-code, chromium, release-candidate | `TestPlanModeStopsWrites` (`ui_conv_plan_scenario_test.go`) | `DSH_SCENARIO_JOBS5_LAYER`, `DSH_SCENARIO_CLAUDE_CODE_MODEL`, `DSH_SCENARIO_JOBS5_UI`, the variables of DH-E-UICONV-6 plus {signin} (the browser signs in with the launch link, as DH-E-UICHAT-1) |
 | DH-E-JOBS-6 | 48.1 | Windows (clean VM) | none | release-candidate, clean-vm | `TestZonedScheduleOnCleanWindows` (`jobs_view_llm_scenario_test.go`) | `DSH_CLEAN_VM_WIN`; `DSH_SCENARIO_JOBS6_RUN` over {vm}, {zone}, {at}, {out} |
 | DH-E-BUNDLE-1 | 48.9 | Linux, Windows | claude-session | model-route-claude-code, chromium, release-candidate | `bundle_preset_scenario_test.go` (DH-S-16) | as authored |
 | DH-E-BUNDLE-2 | 48.9 | Linux, Windows | claude-session | model-route-claude-code, chromium, release-candidate | `bundle_preset_scenario_test.go` (DH-S-16) | as authored |
@@ -148,6 +148,27 @@ Firefox (`DSH_FIREFOX`, E5) is walked by hand on each provided machine; impl.md 
 | DH-E-UICHAT-1 | Linux (WSL), Windows | the composer island steps (1) to (8), (10) and (11): every module from the host, zero policy violations, one chip with the caret after it, removed whole and restored, plain paste in one undo step | not run (entry refused) |
 | DH-E-LEXICAL-1 | Linux (WSL), Windows | a word composed with an input method (IME, e.g. Pinyin) and confirmed with Enter lands once in the draft and sends nothing; zero policy violations | not run (entry refused) |
 | DH-E-UICHAT-2 | Linux (WSL), Windows | step (5): the model picker opens by its control and by `/model`, searches and chooses another model, without an engine crash | not run (entry refused) |
+
+### What each Stage 10.3 row still needs (gate host, Windows)
+
+Until the DH-S-48 entry is met, every row of 48.6 to 48.10 stays `not run` (implementation-plan Stage 10.3, operator decision). The suite's two acceptance scenarios run the real runner in process: with the entry unmet, each step on lanes win and wsl is refused before any row starts; with the entry met but every input withheld, each row records `fail (preflight: <service>)` naming its missing input and DH-S-48 stays open; with the pinned Chrome and an answering model route provided and only `DSH_BIN` unset, every row passes the host, route and chromium checks and fails `fail (preflight: release-candidate)`, its reason naming `DSH_BIN`, with no scenario started. The live scenarios below run only when `DSH_E2E_S103_VENUE` names their venue (`chromium`, `firefox`).
+
+The godog suite `tools/harness-gate/test/e2e/harness-DSH-M4/ui_and_release_candidate_acceptance_composer_chat_and_conversation_scenarios_test.go` runs every row against the release candidate (the operator's `DSH_BIN` and `DSH_RELEASE_TAG` when both are set, else the rc-preflight stand-in, either checked by `S48Probe.CheckIdentify`). A row records `pass` only when its report says `passed` and its `go test` exits 0. No live run of this suite is recorded: this file keeps no commit, command, date, run ID or report for any Stage 10.3 scenario, so no row of 48.6 to 48.10 has a pass, and every row stays `not run (entry refused)` in `## Scenarios` below. The caret check compares the caret with the visible viewport's edges in layout units (1/60 CSS px, Firefox's own grid), with no pixel allowance: a caret one layout unit outside the viewport fails.
+
+Beyond the unmet entry, each row has its own blocker, of one of three kinds. A **product gap** is missing or different behavior in dsh itself; only a product change removes it, and changing the test to accept it would weaken the scenario. An **operator-machine gap** is a missing machine, address or service that the operator provides; no code change removes it. A **test/driver gap** is test-side work in this suite not yet written (a browser driver mode, or a scenario test that does not pass a needed variable such as `{signin}`); a change to the suite removes it, and some of these rows also need an operator input beside it. DH-E-LEXICAL-1 and DH-E-JOBS-5 have their driver modes written and no known product, machine or test gap; they wait only for the entry and the operator's inputs, and have no recorded run.
+
+| Scenario | Blocker kind | Evidence |
+| --- | --- | --- |
+| DH-E-UICHAT-1 | product gap (41.1) | `composerMisses` wants the first Backspace to select the chip; `ui/composer/composer.js` chips are Lexical token text that one Backspace removes whole; no island self-test table is served |
+| DH-E-UICHAT-3 | product gap (41.4, DH-ADR-21) | `assets/files/upload.js` lists a chip only after its upload finishes (no chip with progress at the caret), and a failed upload leaves the queue, so Send is enabled after a failure (`SendBlockedFail`) |
+| DH-E-UICHAT-4 | product gap (41.3) | no `usertext.reveal` route (`GET /sessions/{sid}/messages/{mid}/secrets/{i}`, ui-chat.md) exists under `src/harness/internal`, so the reveal cannot show the key |
+| DH-E-UICONV-3 | operator-machine gap | `DSH_SCENARIO_UICONV3_METADATA` must be a link-local address bound on this machine; the host's 169.254 addresses are tentative and refuse a bind, and aliasing one needs an administrator |
+| DH-E-JOBS-6 | operator-machine gap | needs the clean Windows VM `DSH_CLEAN_VM_WIN` (E7); none is provided (see "Bootstrap test results" above) |
+| DH-E-UICONV-6 | product gap (41.8, 21.7, 41.9) | the driver mode is written (`uiconv6`) but no run of it is recorded. The product source lacks what the row checks: `planReportMisses` wants the plan control to read "enforced", but `ui/docks` renders only "On: the agent plans and changes no files." (no Enforcement label, DH-D-UICONV-7); the question card's answer field has no `data-draft`, so a reload loses the half-typed answer (DH-D-UICONV-6); "Clear goal" is a `hx-delete` form, and the bundled htmx 2.0.11 sends a DELETE's fields in the URL (`methodsThatUseUrlParams`), so `goal.clear` answers `422 /revision: is required` and the goal is never cleared from the page |
+| DH-E-UICHAT-2, DH-E-VIEW-6, DH-E-LLM-5 | test/driver gap, plus operator inputs | test side: each needs its own browser driver mode in `testdata/ccsdriver`, not yet written; UICHAT-2's scenario test also passes no `{signin}`, so it needs a scenario-test change (or another sign-in path) before a driver can sign in. Operator side: a recorded replay (UICHAT-2; VIEW-6's replay with one subagent) or a logging proxy (LLM-5) |
+| DH-E-BUNDLE-1, DH-E-BUNDLE-2 | test/driver gap | BUNDLE-1 needs a signed-out web setup command and a browser select command, not yet written; BUNDLE-2's scenario test passes only {origin}, with no `{signin}`, so a driver cannot sign in without a scenario-test change |
+
+The suite drives these rows itself (`ccsDriven`): DH-E-LEXICAL-1 with `testdata/ccsdriver` (`lexical1`) over `testdata/composer-layer.yml`; DH-E-JOBS-5 with `testdata/ccsdriver` (`jobs5`, a plan phase and an approve phase, each signed in with the launch link) over `testdata/jobs5-layer.yml` (the signed-in route, the file tools, the persistent shell and `sandbox.policy` `defaultMode: workspace-write`, which plan mode clamps to read-only); DH-E-UICONV-6 with `testdata/ccsdriver` (`uiconv6`: the same plan and approve phases, then a rest phase on the approve phase's cookie that answers a timed question late and twice, and drives the goal dock from two tabs, including a stale edit) over `testdata/uiconv6-layer.yml` (the JOBS-5 layer plus `tool.ask-user`). DH-E-LEXICAL-1 in Firefox runs the same `lexical1` mode with `-engine firefox` (WebDriver over Marionette; the input method is driven through `nsITextInputProcessor`, Firefox's own IME composition API) in the pinned Firefox 140.0.2 that the suite downloads when `DSH_FIREFOX` is unset (`ccsFirefox`), so it needs no operator machine. The suite's pinned browsers (Firefox 140.0.2 and Chrome for Testing 158.0.8127.88) are checked against SHA-256 digests committed in the suite (`ccsFirefoxSHA256` from Mozilla's `SHA256SUMS`, `ccsCfTSHA256`) before they are cached, and again from the cache on every run; a mismatch is downloaded again or refused, never unpacked or run, and each run unpacks the verified bytes into its own temp dir. `nsITextInputProcessor` (`beginInputTransactionForTests`) is Gecko's test-only synthetic input method: a pass of that walk, once recorded, would prove only that the composer handles Gecko's composition events, not an operating-system input method. The DH-E-LEXICAL-1 item of the Firefox checklist above, walked by hand with an OS input method such as Pinyin, stays the OS-IME proof; the automated walk does not replace it.
 
 ## Stage 10.4 rows (steps 48.11 to 48.15)
 
@@ -240,6 +261,109 @@ No DH-S-48 scenario has run: none may start before the entry is met. Stage 10.2'
 | DH-E-LLM-5 | Linux (WSL) | acceptance | required | E2, E5; claude-session | | not run (entry refused) | |
 | DH-E-LLM-5 | Windows | acceptance | required | E1, E5; claude-session | | not run (entry refused) | |
 
+## ClosureRecord
+
+Stage 10.5 (M4-DOD-3, M4-SL-3). One row per `acceptance.S48Rows` row (the Linux half on the WSL lane, the
+Windows half on the Windows lane): 74 required rows. Four rows are excluded (D-2, M4-C-3): the macOS row of
+DH-E-ELECTRONBUILDER-1 and the Safari halves of DH-E-UICHAT-1, DH-E-LEXICAL-1 and DH-E-UICHAT-2 (OS
+`macOS (Safari)`), which read only `not run (macos-return-stage)`. `closure.S48Ready` reads this table:
+DH-S-48 is `closed` only when all 74 required rows read `pass` from a real run with its run id and commit; a
+failed, preflight-failed (`fail (preflight: <service>)`) or unrun row keeps it open, and a real-model row
+whose run id names an `llm/replay` run, or that records credential `none`, is rejected as a replay pass
+(M4-C-20). The Firefox checklist below closes no row. `closure.ReadStageStates` counts DH-S-48 closed only
+when this table holds, whatever the status line says; until then M4-SL-3 and the M4 milestone stay open and
+`built-through` is not raised to DH-S-48.
+
+No row has passed: every scored run is refused at gate `entry` (see "Entry confirmation"), so each of the 74
+required rows reads `not run (entry refused)` and DH-S-48 stays open. `TestDHS48ClosureNeedsEveryRequiredRow`
+(`tools/harness-gate/closure`) holds the golden fixture `testdata/dhs48_closure/closed/DH-S-48.md` (every
+required row `pass`) closed, a copy of it in `t.TempDir()` with one Chromium row `fail` open, and this
+committed record open. `harness-gate ready|close --story harness:DSH-M4 --stage DH-S-48 --root <repo>` runs
+the same check from the command line; `TestCloseCommandDHS48` (`tools/harness-gate`) shows the golden fixture
+closing (exit 0), the copy with a failed row refused (exit 1, `closed-but-not-ready`), and this record refused
+(exit 1, `not-yet-closed`). The commands run and their results are under "Stage 10.5 closure validation".
+
+| Scenario | Step | OS | Credential | Run id | Commit | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| DH-E-ELECTRONBUILDER-1 | 48.1 | macOS | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-BUNDLE-4 | 48.1 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-4 | 48.1 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UTIL-3 | 48.1 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-JOBS-6 | 48.1 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-1 | 48.2 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-1 | 48.2 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-2 | 48.2 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-2 | 48.2 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-4 | 48.3 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-4 | 48.3 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-GOUISTACK-4 | 48.3 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-GOUISTACK-4 | 48.3 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-2 | 48.4 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-2 | 48.4 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-GOUISTACK-3 | 48.4 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-GOUISTACK-3 | 48.4 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICORE-4 | 48.5 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICORE-4 | 48.5 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UIKIT-3 | 48.5 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UIKIT-3 | 48.5 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-1 | 48.6 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-1 | 48.6 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-1 | 48.6 | macOS (Safari) | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-LEXICAL-1 | 48.6 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-LEXICAL-1 | 48.6 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-LEXICAL-1 | 48.6 | macOS (Safari) | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-UICHAT-2 | 48.7 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-2 | 48.7 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-2 | 48.7 | macOS (Safari) | -- | -- | -- | not run (macos-return-stage) |
+| DH-E-UICHAT-3 | 48.7 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-3 | 48.7 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-4 | 48.7 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICHAT-4 | 48.7 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-3 | 48.8 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-3 | 48.8 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UICONV-6 | 48.8 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UICONV-6 | 48.8 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-JOBS-5 | 48.8 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-JOBS-5 | 48.8 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-1 | 48.9 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-1 | 48.9 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-2 | 48.9 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-BUNDLE-2 | 48.9 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-VIEW-6 | 48.10 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-VIEW-6 | 48.10 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-LLM-5 | 48.10 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-LLM-5 | 48.10 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-2 | 48.11 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-2 | 48.11 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-5 | 48.11 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-5 | 48.11 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-API-4 | 48.11 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-API-4 | 48.11 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-3 | 48.12 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UISIDE-3 | 48.12 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-API-3 | 48.12 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-API-3 | 48.12 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-EXEC-9 | 48.12 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-EXEC-9 | 48.12 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-API-5 | 48.12 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-API-5 | 48.12 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UISET-6 | 48.13 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UISET-6 | 48.13 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-HOST-6 | 48.13 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-HOST-6 | 48.13 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-1 | 48.14 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-1 | 48.14 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-3 | 48.14 | Linux (WSL) | none | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-3 | 48.14 | Windows | none | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-4 | 48.14 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-4 | 48.14 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-5 | 48.14 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UIWORK-5 | 48.14 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-FS-6 | 48.14 | Linux (WSL) | claude-session | -- | -- | not run (entry refused) |
+| DH-E-FS-6 | 48.14 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-WEBAPP-6 | 48.15 | Windows | claude-session | -- | -- | not run (entry refused) |
+| DH-E-UICONV-7 | 48.15 | Windows | none | -- | -- | not run (entry refused) |
+
 ## Browser checklist (Firefox and Safari)
 
 The Chromium rows of 48.2 to 48.5 walked by hand in the Firefox `DSH_FIREFOX` pins, on the same Linux and Windows machines, from the scenario's "then" in e2e-scenarios.md Phase 16. A walked row reads `pass` or `fail` with its tester and ISO date; a row not walked reads `not run (<reason>)`. Safari rows read only `not run (macos-return-stage)` (D-2). impl.md DH-S-48 counts no manual check toward the stage, so this table sits beside `## Scenarios` and closes no step; `closure.S48Checklist` checks it.
@@ -288,7 +412,7 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 ## Evidence record (impl.md sec. 7.3)
 
 ### Source and build identity
-Three sets of checks are recorded, each at its own commit: the Stage 10.1 bootstrap at 9cc274ff (this subsection, "Exact tests and commands" and "Results"), Stage 10.2 at e3da6b93, rerun at the committed branch head 19b664c8 with the same source ("Stage 10.2 at the committed branch head" under "Exact tests and commands"), and the Stage 10.4 runner at f9db8db6 ("Stage 10.4 runner validation" below). A result is never carried from one to another.
+Three sets of checks are recorded, each at its own commit: the Stage 10.1 bootstrap at 9cc274ff (this subsection, "Exact tests and commands" and "Results"), Stage 10.2 at e3da6b93, rerun at the committed branch head 19b664c8 with the same source ("Stage 10.2 at the committed branch head" under "Exact tests and commands"), and the Stage 10.4 runner at f9db8db6 ("Stage 10.4 runner validation" below). A result is never carried from one to another. Stage 10.5 (closure and enabling table) has its own source, commands and results, recorded under "Stage 10.5 closure validation" below.
 
 Stage 10.2: branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-shell-and-page-policy-scenarios` at e3da6b933f7327ed2bc3c0977d0dd8ee59ee032e, a clean tree (`git status --short` empty). It is the merge of main 06bd4b14 (7e5b8dab) plus two review fixes (1886b029, e3da6b93). The commit that adds this record's revision changes only this file, so its source is e3da6b93's. The Stage 10.2 commands were rerun at ea1e5387, whose diff from e3da6b93 is this file only, and gave the same results (table below). They were rerun again at the committed branch head 19b664c8bbd3ed574b23ebb1578dc64a1224f624 (clean tree), on 2026-12-07; `git diff --stat e3da6b93 19b664c8` touches only this file and `tools/harness-gate/README.md`, so no Go source differs from e3da6b93, and the results were the same (table below). The commit that adds this sentence changes only this file. The 7e5b8dab merge on its own is not evidence: the test results here come from e3da6b93 and later commits, after the two review fixes repaired that merge.
 
@@ -464,13 +588,33 @@ Externally blocked, not run, and not claimed: every live row of 48.11 to 48.15 o
 
 No scenario ran, so this record has no `pass`.
 
+### Stage 10.5 closure validation
+Source: branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-m4-closure-and-enabling-table`. It was run at 6b070b736900b433ad0e9af9cbd7e11fd192a690 (Stage 10.5 iteration 1, on main 1a830ee4) plus the iteration 2 working tree, before its commit. That tree holds the `ready|close` dispatch for DH-S-48, the shared step check and this subsection. That tree was committed as b821fb8981a86dcaba9b96814d523225b953ef7d. At b821fb89, with a clean tree, the build, the vet of the changed packages, the two `go test` rows below and `harness-trace verify` were rerun on 2026-12-07 with the same results. The tests were served from Go's test cache, which confirms the committed Go source is the tree tested here. The commit that adds this sentence changes only this file. Every check ran on the dev workstation: Windows NT 10.0.28000, go1.27.4 windows/amd64, `GOWORK=off`. No dsh candidate exists, so the record has no candidate build identity, and no scenario row ran.
+
+| Command | What it covers | Result |
+| --- | --- | --- |
+| `go -C tools/harness-gate build ./...` | build | exit 0 |
+| `go -C tools/harness-gate vet . ./closure/ ./acceptance/` and `gofmt -l` on the changed files | vet and format of the changed packages | exit 0; no file listed |
+| `go -C tools/harness-gate test ./closure/ ./acceptance/` | unit: `TestDHS48ClosureNeedsEveryRequiredRow` (the golden fixture closed, a `t.TempDir()` copy with one Chromium row `fail` open, this record open), `TestFeatureWithoutPassStaysDisabled`, `TestS48FeaturesCoverEveryScenario` and `TestS48CommittedFeatureRows`, which cover the regenerated enabling rows, a feature passing only on Linux (enabled on Linux, disabled on Windows and macOS), and a passing row at the wrong step (`48.999`) or no step disabling its feature, and the existing S39 closure tests after the step check moved into `stepBlockers` | ok, both packages |
+| `go -C tools/harness-gate test . -run '^(TestCloseCommandDHS48\|TestStageClosure\|TestRecords\|TestS48\|TestDHS48\|TestM4)'` | integration through the command: `TestCloseCommandDHS48` (`ready` and `close` exit 0 on the golden fixture, exit 1 `closed-but-not-ready` on the copy with the DH-E-UIKIT-3 Windows row `fail`, exit 1 `not-yet-closed` on this record, exit 2 for `--built` or another stage, exit 1 `record-unreadable` for a missing record) and the existing M2/M3 `ready`/`close` tests | ok |
+| `go -C tools/harness-trace run . verify` (M4-DOD-10) | trace fragments and acceptance index | exit 0: `verify: PASS`, units 3677 with a disposition 3677 (100.0%), no orphan or unresolved id. Three tech-debt WARNs (platform-limit 100, scope-boundary 281, unresolved 5) were carried forward from before this stage |
+| `harness-gate ready --story harness:DSH-M4 --stage DH-S-48 --root ../..` | this record, read-only | exit 1: `NOT READY, 74 blockers`, one per required row (`not run (entry refused)`) |
+| `harness-gate close --story harness:DSH-M4 --stage DH-S-48 --root ../..` | this record, read-only | exit 1: `REFUSED not-yet-closed, 75 blockers` (the 74 rows plus the `open` status line) |
+| `harness-gate entry --story harness:DSH-M4 --stage DH-S-48 --scored --root ../..` | the live entry, read-only | exit 1: refused with the same 10 blockers as Stage 10.4 |
+| `go -C tools/harness-gate run . --root ../.. --through vet` (the required build gate) | gofmt and vet of every module | exit 0 in 3m56s: `PASS gofmt`, `PASS vet` (vet baseline 0 new, 181 known), `PASSED all 2 gates`, and the tool's own line `--through vet ran 2 of 14 gates; this is not a full gate pass` |
+
+The vet gate is a partial gate: it runs 2 of the 14 gates. Full-gate evidence is outstanding and is not claimed. `go -C tools/harness-gate test . -run '^TestAuthoredScenariosAreIndexedAndCompileButDoNotRun$'` fails because two tests author DH-E-JOBS-6: `jobs_view_llm_scenario_test.go` (`TestZonedScheduleOnCleanWindows`) and `rc_zone_scenario_test.go` (`TestZonedScheduleWithoutZoneDatabase`). Neither file belongs to this stage (see "Open items"). `TestGuardedBatch279PreflightAndACL` and `TestPreflightSubcommand` are baseline failures, the same as at Stage 10.4. The whole root package was not run.
+
+Result: the closure check, the command and the enabling generator pass their tests. DH-S-48 stays `open` with 0 of 74 required rows `pass`, so `built-through` is not raised and M4-SL-3 stays open.
+
 ### Manual checks
 None against an impl.md step. The bootstrap's one check (`gh release list`) is under "Bootstrap checks".
 
 ### Cleanup evidence
-`rc-preflight` without a candidate writes nothing. With a candidate and no `--dir`, it removes its temporary install directory when the checksum, extraction or version check fails (`TestRCPreflightTempDirCleanup`). The temporary `harness-gate` binaries (`%TEMP%\hg48.exe`, `/tmp/hg48` under WSL) were removed after the runs. The `git archive 06bd4b14` export used for the Stage 10.2 baseline comparison (`%TEMP%\dhs48-main-06bd4b14`) was removed after it was tested.
+`rc-preflight` without a candidate writes nothing. With a candidate and no `--dir`, it removes its temporary install directory when the checksum, extraction or version check fails (`TestRCPreflightTempDirCleanup`). The temporary `harness-gate` binaries (`%TEMP%\hg48.exe`, `/tmp/hg48` under WSL) were removed after the runs. The `git archive 06bd4b14` export used for the Stage 10.2 baseline comparison (`%TEMP%\dhs48-main-06bd4b14`) was removed after it was tested. The Stage 10.5 command check's temporary binary (`%TEMP%\hg105.exe`) was removed after the run; `TestCloseCommandDHS48` writes its fixture copies only under `t.TempDir()`.
 
 ### Open items
+- Stage 10.5 (closure and enabling table): the ClosureRecord, the `ready|close` command for DH-S-48 and the enabling generator are in place. DH-S-48 stays `open`, `built-through` stays below DH-S-48 and M4-SL-3 stays open until the live runs fill every required row with `pass`. When that happens: rerun `harness-gate close --story harness:DSH-M4 --stage DH-S-48`, rerun `closure.RegenerateS48Features` on the enabling table, raise `built-through`, and mark M4-SL-3. Full-gate evidence for this stage waits on the DH-E-JOBS-6 double binding (last item) being resolved by its owners. A DSH-M4 `milestone` rule needs M4's closure.md deliverables and held-open tables, which are outside this stage.
 - Entry: waits for DH-S-40..DH-S-47 built (with the guarded rows of 42.8, 43.9, 46.7), DH-S-39 closed and DH-S-22 closed (22.12).
 - Preflights: wait for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
 - Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate" (the clean Windows VM's row from `rc-preflight --lane win` on the Windows host, once `DSH_CLEAN_VM_WIN` names a provisioned VM).
