@@ -1,0 +1,17 @@
+# The DSH_SCENARIO_COMPOSER_LAYER the Stage 10.3 suite provides: the signed-in
+# model route a page-created session runs on, so the host admits the composer's
+# prompt as a user message (DH-E-UICHAT-1, DH-E-LEXICAL-1). The suite expands
+# {route} and {model}; the scenario expands {workspace} (unused).
+#
+# - llm.claude-code injects secret.Key, which human.secrets provides.
+# - host.conversation names the route and model a page-created session uses.
+- insert:
+    - id: claude
+      name: llm.{route}
+    - id: human.secrets
+      name: human.secrets
+- id: host.conversation
+  name: host.conversation
+  merge:
+    route: "{route}"
+    models: ["{model}"]

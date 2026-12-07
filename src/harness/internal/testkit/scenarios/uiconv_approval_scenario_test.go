@@ -177,9 +177,25 @@ func uiconv4Before(r uiconv4Report, dir string) []string {
 // func that stops it; the stop is also a cleanup, and stopping twice is a no-op.
 func startWeb(t *testing.T, s *scenario.S) (string, func()) {
 	t.Helper()
-	h := startDshOnTerminal(t, []string{"DSH_HOME=" + s.Home}, s.Bin, "--home", s.Home, "web")
+	origin, _, stop := startWebSignIn(t, s)
+	return origin, stop
+}
+
+// startWebSignIn is startWeb that also returns signIn, an owner-only file holding
+// the printed launch link, for an operator command that signs a real browser in:
+// the link is a credential, so it is never put on a command line. The host opens
+// no browser itself (--no-open): its launch token is valid once, and the system
+// browser would spend it before the operator command could. Each layer text is
+// added to the launch with --layer.
+func startWebSignIn(t *testing.T, s *scenario.S, layers ...string) (origin, signIn string, stop func()) {
+	t.Helper()
+	args := []string{"--home", s.Home}
+	for _, layer := range layers {
+		args = append(args, "--layer", writeLayer(t, layer))
+	}
+	h := startDshOnTerminal(t, []string{"DSH_HOME=" + s.Home}, s.Bin, append(args, "web", "--port", "0", "--no-open")...)
 	stopped := false
-	stop := func() {
+	stop = func() {
 		if stopped {
 			return
 		}
@@ -188,7 +204,12 @@ func startWeb(t *testing.T, s *scenario.S) (string, func()) {
 		h.await(time.Minute)
 	}
 	s.Cleanup(stop)
-	return originOf(h.waitFor(t, 2*time.Minute, "a launch link", func(out string) string { return launchLink.FindString(plainText(out)) })), stop
+	link := h.waitFor(t, 2*time.Minute, "a launch link", func(out string) string { return launchLink.FindString(plainText(out)) })
+	signIn = filepath.Join(t.TempDir(), "signin")
+	if err := os.WriteFile(signIn, []byte(link), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return originOf(link), signIn, stop
 }
 
 // countFiles is the number of regular files directly in dir.

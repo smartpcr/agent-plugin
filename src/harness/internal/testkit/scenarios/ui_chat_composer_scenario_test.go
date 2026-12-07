@@ -231,7 +231,8 @@ func mentionPaths(text string) []string {
 
 // runComposer runs the composer scenario: a workspace with composerFile and
 // other known files, the built dsh web on the scenario's home, and the operator
-// command input over {origin}, {workspace}, {file}, {token}, {browser}, {keep}
+// command input over {origin}, {signin} (an owner-only file holding the launch
+// link the browser signs in with), {workspace}, {file}, {token}, {browser}, {keep}
 // and {out}. It checks the report and returns the prompts the host admitted in
 // the reported session and how many hold composerToken.
 func runComposer(t *testing.T, s *scenario.S, input string, uichat1 bool) (prompts, holding int) {
@@ -253,10 +254,17 @@ func runComposer(t *testing.T, s *scenario.S, input string, uichat1 bool) (promp
 	// browser.
 	keep := keepDir(t, s)
 
-	origin, _ := startWeb(t, s)
+	// The host admits a prompt as a user message only on a usable route: the
+	// optional DSH_SCENARIO_COMPOSER_LAYER (a layer file over {workspace}) gives
+	// a page-created session one.
+	var layers []string
+	if os.Getenv("DSH_SCENARIO_COMPOSER_LAYER") != "" {
+		layers = append(layers, layerInput(t, "DSH_SCENARIO_COMPOSER_LAYER", "gives page-created sessions a model route", map[string]string{"workspace": s.Workspace}))
+	}
+	origin, signIn, _ := startWebSignIn(t, s, layers...)
 	var r composerReport
 	operatorJSON(t, input, "drives the composer in the pinned browser", map[string]string{
-		"origin": origin, "workspace": s.Workspace, "file": composerFile, "token": composerToken,
+		"origin": origin, "signin": signIn, "workspace": s.Workspace, "file": composerFile, "token": composerToken,
 		"browser": os.Getenv("DSH_BROWSER"), "keep": keep,
 	}, &r)
 	for _, miss := range composerMisses(r, origin, uichat1) {
@@ -298,9 +306,11 @@ func runComposer(t *testing.T, s *scenario.S, input string, uichat1 bool) (promp
 // Cleanup: the host is stopped; the home and workspace are removed by
 // scenario.Run; the kept directory is removed after a passed run.
 //
-// Inputs: DSH_SCENARIO_UICHAT1_UI, a command over {origin}, {workspace},
+// Inputs: DSH_SCENARIO_UICHAT1_UI, a command over {origin}, {signin}, {workspace},
 // {file}, {token}, {browser} (DSH_BROWSER), {keep} and {out} that drives the
-// steps above in English and writes a composerReport to {out}.
+// steps above in English and writes a composerReport to {out}; optionally
+// DSH_SCENARIO_COMPOSER_LAYER, a layer file over {workspace} giving page-created
+// sessions a model route (without one the host admits no prompt).
 //
 //dsh:scenario DH-E-UICHAT-1
 func TestComposerIslandInRealBrowser(t *testing.T) {
@@ -340,9 +350,11 @@ func TestComposerIslandInRealBrowser(t *testing.T) {
 // Cleanup: the host is stopped; the home and workspace are removed by
 // scenario.Run; the kept directory is removed after a passed run.
 //
-// Inputs: DSH_SCENARIO_LEXICAL1_UI, a command over {origin}, {workspace},
+// Inputs: DSH_SCENARIO_LEXICAL1_UI, a command over {origin}, {signin}, {workspace},
 // {file}, {token}, {browser} (DSH_BROWSER), {keep} and {out} that drives the
-// steps above in English and writes a composerReport to {out}.
+// steps above in English and writes a composerReport to {out}; optionally
+// DSH_SCENARIO_COMPOSER_LAYER, a layer file over {workspace} giving page-created
+// sessions a model route (without one the host admits no prompt).
 //
 //dsh:scenario DH-E-LEXICAL-1
 func TestLexicalComposerInRealBrowser(t *testing.T) {
