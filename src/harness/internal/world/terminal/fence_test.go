@@ -17,14 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
-// Scenario: The mode-change fence (DH-D-EXEC-7, execution.md sec. 6.2).
-// Given terminal.service loaded beside the real sandbox resolver and a terminal
-// open under session A, When A's mode is set, Then the resolver's ModeChanging
-// dispatch is refused with terminal/mode-fenced and A keeps its mode, while
-// session B (no terminal) changes freely; once A's terminal is closed, A's
-// change goes through.
-//
-//dsh:test DH-T-EXEC-12
+// fenceRig is terminal.service beside the real sandbox resolver.
 type fenceRig struct {
 	root *cordis.Context
 	svc  *terminal.Service
@@ -94,6 +87,14 @@ func newFenceRig(t *testing.T) fenceRig {
 	return fenceRig{root: root, svc: svc, r: r, mode: mode}
 }
 
+// Scenario: The mode-change fence (DH-D-EXEC-7, execution.md sec. 6.2).
+// Given terminal.service loaded beside the real sandbox resolver and a terminal
+// open under session A, When A's mode is set, Then the resolver's ModeChanging
+// dispatch is refused with terminal/mode-fenced and A keeps its mode, while
+// session B (no terminal) changes freely; once A's terminal is closed, A's
+// change goes through.
+//
+//dsh:test DH-T-EXEC-12
 func TestModeChangeIsFencedWhileATerminalIsOpen(t *testing.T) {
 	ctx := context.Background()
 	g := newFenceRig(t)
