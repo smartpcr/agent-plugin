@@ -84,3 +84,45 @@ func TestHostileOracleCoversEveryCase(t *testing.T) {
 		t.Errorf("oversized expectation carries the truncated notice: %.200q", over)
 	}
 }
+
+// The golden in defaultGoldenDir of every corpus case larger than
+// corpusFitsDefault is render.Markdown's default-config output for it, byte for
+// byte, and no other case has one there.
+func TestHostileDefaultGoldensAreTheDefaultRendering(t *testing.T) {
+	sources, err := filepath.Glob(filepath.Join(corpusDir, "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	large := map[string]bool{}
+	for _, path := range sources {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(src) <= corpusFitsDefault {
+			continue
+		}
+		name := strings.TrimSuffix(filepath.Base(path), ".md")
+		large[name] = true
+		golden, err := os.ReadFile(filepath.Join(defaultGoldenDir, name+".golden"))
+		if err != nil {
+			t.Errorf("case %s has no default golden: %v", name, err)
+			continue
+		}
+		if got := render.Markdown(ui.Req{Lang: "en"}, string(src)).String(); string(golden) != got {
+			t.Errorf("the default golden of %s is not render.Markdown's default rendering:\n got %.300q\nwant %.300q", name, golden, got)
+		}
+	}
+	if len(large) == 0 {
+		t.Fatalf("no corpus case in %s is larger than %d bytes", corpusDir, corpusFitsDefault)
+	}
+	extra, err := filepath.Glob(filepath.Join(defaultGoldenDir, "*.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range extra {
+		if name := strings.TrimSuffix(filepath.Base(path), ".golden"); !large[name] {
+			t.Errorf("%s is the default golden of no corpus case larger than %d bytes", path, corpusFitsDefault)
+		}
+	}
+}

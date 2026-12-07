@@ -13,6 +13,14 @@ import (
 // Evidence, ...) through this package alone (DH-D-UTIL-8).
 type Browser = browser.Browser
 
+// BrowserRequest is browser.Request, one entry of a browser's request log, so a
+// scenario file reads the log through this package alone (DH-D-UTIL-8).
+type BrowserRequest = browser.Request
+
+// BrowserMessage is browser.Message, one event-stream message the page
+// received, so a scenario file reads them through this package alone.
+type BrowserMessage = browser.Message
+
 // BrowserLife bounds the life of a browser OpenBrowser opens: every operation
 // on it (Navigate, WaitVisible, Eval, ...) fails once the bound has passed, so a
 // stuck page cannot hold a scenario past it.

@@ -15,13 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/net/html"
-
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui ui.Req is the request type the product renderer and message catalogue take; the golden is computed from it
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
-	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/ui/render render.Markdown is the renderer whose default-config output is the golden the browser leg is compared with
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
 )
 
 // corpusDir is the TC-11g sanitizer corpus of internal/ui/render, relative to
@@ -31,9 +25,16 @@ var corpusDir = filepath.Join("..", "..", "ui", "render", "testdata", "corpus")
 // corpusFitsDefault is the corpus test's MaxBytes: a case at or below it renders
 // the same under the product's default render.Config, so its golden is what the
 // browser shows (render_test.go corpusConfig). A larger case (oversized) is cut
-// in its golden but not by the product, so its expectation is rendered with
-// render.Markdown's default config instead.
+// in its golden but not by the product, so its expectation is its golden in
+// defaultGoldenDir instead: render.Markdown's default-config output, which
+// render_hostile_check_test.go holds equal to the renderer. The scenario is
+// authored ahead of the stages it requires, so it reads that output from a file
+// rather than importing the renderer.
 const corpusFitsDefault = 2048
+
+// defaultGoldenDir holds the default-config golden of every corpus case larger
+// than corpusFitsDefault, relative to this package.
+var defaultGoldenDir = filepath.Join("testdata", "uiconv2")
 
 // remoteOrigin matches every remote address the replay replaces with
 // {recorder}. The oracle applies the same substitution to the expected and the
@@ -186,7 +187,7 @@ func notShown(want, shown map[string]string) []string {
 
 // corpusText maps every corpus case to the oracleText of what a browser shows
 // of it: its golden's text content, or for a case larger than
-// corpusFitsDefault, the text content of render.Markdown's default rendering.
+// corpusFitsDefault, the text content of its golden in defaultGoldenDir.
 // A case without an expectation is a failure, not a skip.
 func corpusText(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -204,24 +205,19 @@ func corpusText(t *testing.T, dir string) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		golden, err := os.ReadFile(filepath.Join(dir, name+".golden"))
+		goldens := dir
+		if len(src) > corpusFitsDefault {
+			goldens = defaultGoldenDir
+		}
+		golden, err := os.ReadFile(filepath.Join(goldens, name+".golden"))
 		if err != nil {
 			t.Fatalf("case %s has no golden: %v", name, err)
 		}
-		if len(src) > corpusFitsDefault {
-			golden = []byte(render.Markdown(ui.Req{Lang: "en"}, string(src)).String())
-		}
-		doc, err := html.Parse(strings.NewReader(string(golden)))
+		text, err := scenario.HTMLText(string(golden))
 		if err != nil {
 			t.Fatalf("golden %s: %v", name, err)
 		}
-		var b strings.Builder
-		for n := range doc.Descendants() {
-			if n.Type == html.TextNode {
-				b.WriteString(n.Data)
-			}
-		}
-		cases[name] = oracleText(b.String())
+		cases[name] = oracleText(text)
 	}
 	if len(cases) == 0 {
 		t.Fatalf("no corpus case in %s", dir)

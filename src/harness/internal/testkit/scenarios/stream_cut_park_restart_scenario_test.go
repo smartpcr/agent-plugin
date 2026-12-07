@@ -4,7 +4,6 @@ package scenarios
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,14 +24,9 @@ import (
 	"testing"
 	"time"
 
-	//lint:ignore scenarioimport the TC-20s scenarios drive headless Chromium through the browser lane's driver (impl.md Stage 5.1); it reaches no product internals
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
-
-	// The draft row is read from the run's own storage.db (<home>/dsh.db),
-	// read-only, as the M2 store scenarios read theirs.
-	_ "modernc.org/sqlite"
 )
 
 // The TC-20s scenarios authored in DH-S-22 (implementation-plan Stage 5.5;
@@ -111,7 +105,7 @@ func TestEventStreamAcrossCutParkAndRestart(t *testing.T) {
 }
 
 // tcCount is the number of msgs of the named event.
-func tcCount(msgs []browser.Message, event string) int {
+func tcCount(msgs []scenario.BrowserMessage, event string) int {
 	n := 0
 	for _, m := range msgs {
 		if m.Event == event {
@@ -191,7 +185,7 @@ type tcResult struct {
 	// states are the first tab's #ui-state values in order, each change once.
 	states []string
 	// messages are the first tab's stream messages, as the browser logged them.
-	messages []browser.Message
+	messages []scenario.BrowserMessage
 	// live is the first tab's transcript at the end; stored the one dsh draws
 	// for the session afresh (the page fetched without its stream).
 	live, stored []string
@@ -247,7 +241,7 @@ func tcRun(t *testing.T) tcResult {
 	// approval is denied from the page, and the second step writes tcPartTwo
 	// while the page has no stream.
 	body := "requestId=" + neturl.QueryEscape(fmt.Sprintf("tc20s-%d", time.Now().UnixNano())) + "&text=" + neturl.QueryEscape(tcPrompt)
-	status, err := browser.Eval[int](first, fmt.Sprintf(chromiumPost, jsString("/sessions/"+sid+"/prompt"), jsString(body)))
+	status, err := scenario.Eval[int](first, fmt.Sprintf(chromiumPost, jsString("/sessions/"+sid+"/prompt"), jsString(body)))
 	if err != nil || status/100 != 2 {
 		t.Fatalf("posting the prompt: %d %v", status, err)
 	}
@@ -255,7 +249,7 @@ func tcRun(t *testing.T) tcResult {
 	if tcShowsNow(t, first, tcPartTwo) {
 		t.Fatal("the reply's second part is shown before its approval was answered: the reply was not in progress")
 	}
-	action, err := browser.Eval[string](first, `document.querySelector(`+jsString(tcApprovalForm)+`).getAttribute('action')`)
+	action, err := scenario.Eval[string](first, `document.querySelector(`+jsString(tcApprovalForm)+`).getAttribute('action')`)
 	if err != nil {
 		t.Fatalf("reading the approval card: %v", err)
 	}
@@ -265,7 +259,7 @@ func tcRun(t *testing.T) tcResult {
 		t.Fatal("no live stream was open to cut")
 	}
 	waitUntil(t, time.Minute, "reconnect attempt during the cut", func() bool { return proxy.Held() > 0 })
-	if status, err := browser.Eval[int](first, fmt.Sprintf(chromiumPost, jsString(action), jsString("outcome=denied"))); err != nil || status/100 != 2 {
+	if status, err := scenario.Eval[int](first, fmt.Sprintf(chromiumPost, jsString(action), jsString("outcome=denied"))); err != nil || status/100 != 2 {
 		t.Fatalf("denying the approval during the cut: %d %v", status, err)
 	}
 	tcWait(t, first, "second part journaled while the network is cut", tcServerShows(tcPartTwo))
@@ -289,7 +283,7 @@ func tcRun(t *testing.T) tcResult {
 	if err := first.Minimize(); err != nil {
 		t.Fatalf("leaving the first tab: %v", err)
 	}
-	tabs := []*browser.Browser{first}
+	tabs := []*scenario.Browser{first}
 	for i := 2; i <= 5; i++ {
 		b := drive.tab(t)
 		tcOpen(t, b, at, sid)
@@ -329,7 +323,7 @@ func tcRun(t *testing.T) tcResult {
 		t.Fatalf("reading the transcripts: %v", err)
 	}
 	r.live, r.stored = tr.Live, tr.Stored
-	if r.composer, err = browser.Eval[string](first, `document.querySelector('#composer-text')?.value ?? ''`); err != nil {
+	if r.composer, err = scenario.Eval[string](first, `document.querySelector('#composer-text')?.value ?? ''`); err != nil {
 		t.Fatalf("reading the composer: %v", err)
 	}
 	t.Logf("first tab states %q; %d stream messages", r.states, len(r.messages))
@@ -391,7 +385,7 @@ func tcServerShows(text string) string {
 const tcComposerReady = `(document.querySelector('dsh-composer')?.scrollIntoView({block: 'end'}), !!document.querySelector('dsh-composer[data-ready="yes"] #composer-text') && document.querySelector('#ui-state')?.dataset.state === 'live')`
 
 // tcOpen opens session sid at origin in b and waits for its composer and stream.
-func tcOpen(t *testing.T, b *browser.Browser, origin, sid string) {
+func tcOpen(t *testing.T, b *scenario.Browser, origin, sid string) {
 	t.Helper()
 	if err := b.Navigate(origin + "/sessions/" + sid); err != nil {
 		t.Fatalf("opening session %s: %v", sid, err)
@@ -401,27 +395,27 @@ func tcOpen(t *testing.T, b *browser.Browser, origin, sid string) {
 
 // tcWait polls expr in b until it is true, within two minutes (the release
 // build's reconnect plan waits up to 30 s between attempts).
-func tcWait(t *testing.T, b *browser.Browser, what, expr string) {
+func tcWait(t *testing.T, b *scenario.Browser, what, expr string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for ; ; <-tick.C {
-		ok, err := browser.Eval[bool](b, expr)
+		ok, err := scenario.Eval[bool](b, expr)
 		if err == nil && ok {
 			return
 		}
 		if time.Now().After(deadline) {
-			states, _ := browser.Eval[string](b, `JSON.stringify([window.tcStates, window.tcWindow, document.hasFocus(), document.visibilityState, (document.querySelector('#transcript')?.textContent || '').replace(/\s+/g, ' ').slice(-800), !!document.querySelector('#interactions form')])`)
+			states, _ := scenario.Eval[string](b, `JSON.stringify([window.tcStates, window.tcWindow, document.hasFocus(), document.visibilityState, (document.querySelector('#transcript')?.textContent || '').replace(/\s+/g, ' ').slice(-800), !!document.querySelector('#interactions form')])`)
 			t.Fatalf("no %s within 2m (%v); the tab's states, window events, focus, visibility, transcript tail and whether an interaction form is open: %s", what, err, states)
 		}
 	}
 }
 
 // tcState is b's #ui-state.
-func tcState(t *testing.T, b *browser.Browser) string {
+func tcState(t *testing.T, b *scenario.Browser) string {
 	t.Helper()
-	s, err := browser.Eval[string](b, `document.querySelector('#ui-state')?.dataset.state ?? ''`)
+	s, err := scenario.Eval[string](b, `document.querySelector('#ui-state')?.dataset.state ?? ''`)
 	if err != nil {
 		t.Fatalf("reading #ui-state: %v", err)
 	}
@@ -429,8 +423,8 @@ func tcState(t *testing.T, b *browser.Browser) string {
 }
 
 // evalJSON evaluates expr, a JSON string, in b and decodes it into v.
-func evalJSON(b *browser.Browser, expr string, v any) error {
-	s, err := browser.Eval[string](b, expr)
+func evalJSON(b *scenario.Browser, expr string, v any) error {
+	s, err := scenario.Eval[string](b, expr)
 	if err != nil {
 		return err
 	}
@@ -444,7 +438,7 @@ func evalJSON(b *browser.Browser, expr string, v any) error {
 // mark a repeat, even after a reset that moved the stream's cursor back. A
 // reset (the stream could not resume) may name no seq past the high-water mark
 // (the events between would be missed).
-func streamIDProblems(sid string, msgs []browser.Message) []string {
+func streamIDProblems(sid string, msgs []scenario.BrowserMessage) []string {
 	var problems []string
 	high, n := int64(-1), 0
 	for _, m := range msgs {
@@ -494,9 +488,9 @@ const tcApprovalForm = `form[action^="/interactions/"]`
 func tcMarks(work string) string { return filepath.Join(work, "marks.txt") }
 
 // tcShowsNow reports whether b's transcript shows text now.
-func tcShowsNow(t *testing.T, b *browser.Browser, text string) bool {
+func tcShowsNow(t *testing.T, b *scenario.Browser, text string) bool {
 	t.Helper()
-	ok, err := browser.Eval[bool](b, tcShows(text))
+	ok, err := scenario.Eval[bool](b, tcShows(text))
 	if err != nil {
 		t.Fatalf("reading the transcript: %v", err)
 	}
@@ -595,7 +589,7 @@ func tcSeed(t *testing.T, bin, home, ws, replay string) string {
 // kv namespace "draft"), read-only; "" when there is none.
 func tcDraft(t *testing.T, home, sid string) string {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(home, "dsh.db"))+"?mode=ro")
+	db, err := scenario.OpenDBReadOnly(filepath.Join(home, "dsh.db"))
 	if err != nil {
 		t.Fatalf("opening storage.db: %v", err)
 	}

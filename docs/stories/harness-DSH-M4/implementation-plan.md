@@ -1104,6 +1104,7 @@ Stage 10.2 found this gap on 2026-12-06. `DH-E-UTIL-3` (48.1) and `DH-E-JOBS-6` 
 ## Stage 10.3: Composer Chat and Conversation Scenarios
 
 ### Implementation Steps
+Operator decision (2026-12-07), as for Stage 10.2: this stage merges its runner, scenario tests and record with every row of 48.6..48.10 recorded `not run`. Its live Chromium runs need the release candidate (`DSH_BIN`, `DSH_RELEASE_TAG`), a pinned Chrome (`DSH_BROWSER`), the rows' `DSH_SCENARIO_<ID>_UI` / `_LAYER` drivers and a signed-in `claude-code` route, none of which the lab has yet, and DH-S-48's entry is not met; they run, and the rows record `pass`, once both are ready.
 - [ ] 48.6 run `DH-E-UICHAT-1`, `DH-E-LEXICAL-1`; 48.7 run `DH-E-UICHAT-2`, `-3`, `-4`.
 - [ ] 48.8 run `DH-E-UICONV-3`, `-6`, `DH-E-JOBS-5`, `DH-E-JOBS-6`.
 - [ ] 48.9 run `DH-E-BUNDLE-1`, `-2`; 48.10 run `DH-E-VIEW-6`, `DH-E-LLM-5`.
@@ -1112,8 +1113,8 @@ Stage 10.2 found this gap on 2026-12-06. `DH-E-UTIL-3` (48.1) and `DH-E-JOBS-6` 
 - phase-ui-and-release-candidate-acceptance/stage-release-candidate-acceptance-preflight
 
 ### Test Scenarios
-- [ ] Scenario: Chat scenarios pass with a real model -- Given the candidate and a signed-in model route, When 48.6..48.10 run in Chromium, Then every row records `pass` [proof: service:chromium; deps: pinned Chrome, `service:model-route-claude-code` signed in, preflight one-turn request]
-- [ ] Scenario: Input methods in Firefox -- Given Firefox, When `DH-E-LEXICAL-1` runs with an input method, Then composed text lands once and the row records `pass` [proof: service:firefox; deps: operator-installed Firefox with an IME]
+- [ ] Scenario: Chat rows are recorded not run until the entry -- Given DH-S-48's entry is not met, When `harness-gate acceptance --story harness:DSH-M4 --stage DH-S-48 --step 48.<n>` runs each of 48.6..48.10 on lanes win and wsl, Then it is refused before any row starts, and the DH-S-48 record has a Scenarios row for every Linux and Windows half of those rows reading `not run (entry refused)` and every Safari half reading `not run (macos-return-stage)`, never `pass` [proof: in-process; deps: none]
+- [ ] Scenario: A missing lab input fails the row, never skips it -- Given the entry is met but `DSH_BROWSER`, `DSH_BIN` or the signed-in model route is absent, When a 48.6..48.10 row runs, Then its preflight records `fail (preflight: <input>)` naming the missing input, no scenario test starts, and DH-S-48 stays open [proof: in-process; deps: none]
 
 ## Stage 10.4: Files Terminals Settings and Work View Scenarios
 

@@ -1,0 +1,169 @@
+# Stage 10.2 E2E (impl.md DH-S-48 steps 48.1..48.5, release candidate shell and
+# page-policy scenarios). Mirrors
+# tools/harness-gate/test/e2e/ui-and-release-candidate-acceptance/azure-pipeline.yml.
+#
+# Manual runs only. The two acceptance scenarios are lab setups that no hosted or
+# Forge gate machine can provide:
+#   - "Shell scenarios pass in Chromium" (@setup-lab-release-candidate; proof
+#     service:chromium, service:windows-host, service:linux-wsl) runs on each
+#     lane's dsh-m4-acceptance lab runner (E1 Windows host, E2 WSL) with the
+#     signed-in claude-code route and the pinned Chrome for Testing
+#     (dsh-chrome-cft). The candidate rc-preflight installed is DSH_BIN_WIN or
+#     DSH_BIN_WSL; DSH_BROWSER is the pinned Chrome; the win lane's clean VM is
+#     DSH_CLEAN_VM_WIN; the row drivers are the DSH_SCENARIO_* variables of the
+#     dsh-m4-acceptance environment. The suite runs the real "harness-gate
+#     acceptance --stage DH-S-48 --step 48.<n> --lane <lane>" for every step and
+#     requires every row to record pass.
+#   - "Firefox checklist" (@setup-lab-firefox-checklist; proof service:firefox)
+#     runs on the same machines, labelled dsh-firefox, with the operator's Firefox
+#     in DSH_FIREFOX_WIN or DSH_FIREFOX_WSL: the DH-S-48 firefox preflight, then
+#     closure.S48Checklist over the checklist the tester committed.
+# Each job sets DSH_E2E_S102_VENUE, which forbids the off-venue deselection: a
+# missing input fails the test, and the test fails unless the scenario passed and
+# printed its "evidence: <scenario> passed on the <lane> lane" line. The job also
+# fails if go test replays a cached result, any scenario skips or that line is
+# missing. -count=1 bypasses the Go test cache on the persistent runners: an
+# evidence run must execute. No secret is read; vars are not secrets.
+name: e2e-ui-and-release-candidate-acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release candidate tag (vX.Y.Z-rc.N) installed as DSH_BIN_WIN / DSH_BIN_WSL
+        required: true
+      scenarios:
+        description: Which acceptance scenarios to run
+        type: choice
+        default: both
+        options: [both, chromium, firefox]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-m4-acceptance-lanes
+  cancel-in-progress: false
+
+env:
+  GOWORK: "off"
+  SUITE: '^TestE2E_ui_and_release_candidate_acceptance_release_candidate_shell_and_page_policy_scenarios$'
+
+jobs:
+  chromium:
+    if: inputs.scenarios != 'firefox'
+    name: Shell scenarios pass in Chromium (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lane: win, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+          - { lane: wsl, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-signed-in-claude", "dsh-chrome-cft"]' }
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    environment: dsh-m4-acceptance
+    timeout-minutes: 620
+    defaults:
+      run:
+        shell: bash
+    env:
+      DSH_E2E_S102_VENUE: chromium
+      DSH_RELEASE_TAG: ${{ inputs.release_tag }}
+      DSH_BIN: ${{ matrix.lane == 'win' && vars.DSH_BIN_WIN || vars.DSH_BIN_WSL }}
+      DSH_BROWSER: ${{ vars.DSH_BROWSER }}
+      DSH_CLEAN_VM_WIN: ${{ vars.DSH_CLEAN_VM_WIN }}
+      DSH_SCENARIO_RC_HOST_PROBE: ${{ vars.DSH_SCENARIO_RC_HOST_PROBE }}
+      DSH_SCENARIO_RC_CLEANUP_PROBE: ${{ vars.DSH_SCENARIO_RC_CLEANUP_PROBE }}
+      DSH_SCENARIO_RC_ON_CLEAN_VM: ${{ vars.DSH_SCENARIO_RC_ON_CLEAN_VM }}
+      DSH_SCENARIO_BUNDLE4_PROFILES: ${{ vars.DSH_SCENARIO_BUNDLE4_PROFILES }}
+      DSH_SCENARIO_BUNDLE4_SHELLS: ${{ vars.DSH_SCENARIO_BUNDLE4_SHELLS }}
+      DSH_SCENARIO_BUNDLE4_REPORT: ${{ vars.DSH_SCENARIO_BUNDLE4_REPORT }}
+      DSH_SCENARIO_JOBS6_RUN: ${{ vars.DSH_SCENARIO_JOBS6_RUN }}
+      DSH_SCENARIO_WEBAPP1_UI: ${{ vars.DSH_SCENARIO_WEBAPP1_UI }}
+      DSH_SCENARIO_WEBAPP2_SEED: ${{ vars.DSH_SCENARIO_WEBAPP2_SEED }}
+      DSH_SCENARIO_WEBAPP2_UI: ${{ vars.DSH_SCENARIO_WEBAPP2_UI }}
+      DSH_SCENARIO_WEBAPP4_SEED: ${{ vars.DSH_SCENARIO_WEBAPP4_SEED }}
+      DSH_SCENARIO_WEBAPP4_UI: ${{ vars.DSH_SCENARIO_WEBAPP4_UI }}
+      DSH_SCENARIO_GOUISTACK3_SEED: ${{ vars.DSH_SCENARIO_GOUISTACK3_SEED }}
+      DSH_SCENARIO_GOUISTACK3_UI: ${{ vars.DSH_SCENARIO_GOUISTACK3_UI }}
+      DSH_SCENARIO_GOUISTACK4_UI: ${{ vars.DSH_SCENARIO_GOUISTACK4_UI }}
+      DSH_SCENARIO_UICONV2_SEED: ${{ vars.DSH_SCENARIO_UICONV2_SEED }}
+      DSH_SCENARIO_UICONV2_UI: ${{ vars.DSH_SCENARIO_UICONV2_UI }}
+      DSH_SCENARIO_UICORE4_SEED: ${{ vars.DSH_SCENARIO_UICORE4_SEED }}
+      DSH_SCENARIO_UICORE4_UI: ${{ vars.DSH_SCENARIO_UICORE4_UI }}
+      DSH_SCENARIO_UIKIT3_SEED: ${{ vars.DSH_SCENARIO_UIKIT3_SEED }}
+      DSH_SCENARIO_UIKIT3_UI: ${{ vars.DSH_SCENARIO_UIKIT3_UI }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/harness-gate/go.mod
+          cache-dependency-path: tools/harness-gate/go.sum
+      - name: Inputs declared
+        run: |
+          need="DSH_RELEASE_TAG DSH_BIN DSH_BROWSER"
+          if [ "${{ matrix.lane }}" = win ]; then need="$need DSH_CLEAN_VM_WIN"; fi
+          missing=""
+          for k in $need; do [ -n "${!k}" ] || missing="$missing $k"; done
+          if [ -n "$missing" ]; then echo "::error::not set:$missing"; exit 1; fi
+      - name: Shell scenarios pass in Chromium (must run on the venue and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log="artifacts/e2e/dh-s-48-shell-chromium-${{ matrix.lane }}.txt"
+          echo "commit $GITHUB_SHA; candidate $DSH_RELEASE_TAG at $DSH_BIN; lane ${{ matrix.lane }}" | tee "$log"
+          go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 600m -run "$SUITE" ./test/e2e/harness-DSH-M4/ 2>&1 | tee -a "$log"
+          if grep -q '(cached)' "$log"; then echo "::error::go test replayed a cached result"; exit 1; fi
+          if grep -qE -- '--- SKIP|Shell scenarios pass in Chromium skipped' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          grep -q "^evidence: Shell scenarios pass in Chromium passed on the ${{ matrix.lane }} lane: " "$log" \
+            || { echo "::error::Shell scenarios pass in Chromium did not run and pass on the ${{ matrix.lane }} lane"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-48-shell-chromium-${{ matrix.lane }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
+
+  firefox:
+    if: inputs.scenarios != 'chromium'
+    name: Firefox checklist (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lane: win, runner: '["self-hosted", "forge-lab-hw", "windows", "dsh-m4-acceptance", "dsh-firefox"]' }
+          - { lane: wsl, runner: '["self-hosted", "forge-lab-hw", "linux", "wsl", "dsh-m4-acceptance", "dsh-firefox"]' }
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    environment: dsh-m4-acceptance
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      DSH_E2E_S102_VENUE: firefox
+      DSH_FIREFOX: ${{ matrix.lane == 'win' && vars.DSH_FIREFOX_WIN || vars.DSH_FIREFOX_WSL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/harness-gate/go.mod
+          cache-dependency-path: tools/harness-gate/go.sum
+      - name: Inputs declared
+        run: |
+          if [ -z "$DSH_FIREFOX" ]; then echo "::error::not set: DSH_FIREFOX (vars.DSH_FIREFOX_${{ matrix.lane == 'win' && 'WIN' || 'WSL' }})"; exit 1; fi
+      - name: Firefox checklist (must run on the venue and pass)
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e
+          log="artifacts/e2e/dh-s-48-firefox-checklist-${{ matrix.lane }}.txt"
+          echo "commit $GITHUB_SHA; Firefox $DSH_FIREFOX; lane ${{ matrix.lane }}" | tee "$log"
+          go -C tools/harness-gate test -tags e2e -count=1 -v -timeout 30m -run "$SUITE" ./test/e2e/harness-DSH-M4/ 2>&1 | tee -a "$log"
+          if grep -q '(cached)' "$log"; then echo "::error::go test replayed a cached result"; exit 1; fi
+          if grep -qE -- '--- SKIP|Firefox checklist skipped' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
+          grep -q "^evidence: Firefox checklist passed on the ${{ matrix.lane }} lane: " "$log" \
+            || { echo "::error::Firefox checklist did not run and pass on the ${{ matrix.lane }} lane"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-dh-s-48-firefox-checklist-${{ matrix.lane }}
+          path: artifacts/e2e/
+          if-no-files-found: warn
