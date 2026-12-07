@@ -37,7 +37,12 @@ const linuxBaselineTolerance = 2.0
 // tree (K18, 22,247 files) in the temp directory, the p95 over
 // corpus.MinSamples searches against the 3 s budget, and again under the soft
 // memory limit corpus.MemoryLimit (R-6). On Linux it also compares the mean
-// search time (ns/op) with the committed Linux baseline.
+// search time (ns/op) with the committed Linux baseline and reports the
+// comparison without failing: the design makes it non-blocking for this stage
+// (harness-DSH-M2-GAPS architecture.md, "Linux no-regression ... is
+// non-blocking"; scenario E2E-G8-07 is @informational), and the baseline is a
+// 32-thread development machine's figure that a 4-vCPU CI runner cannot meet.
+// The 3 s budget above is the gate.
 //
 // Windows host prerequisite (operator decision
 // ripgrep1-budget-unreachable-on-defender-host): the 3 s budget is judged only
@@ -128,7 +133,7 @@ func TestBudgetDirSourceFirstMatches(t *testing.T) {
 	case runtime.GOOS != "linux":
 		t.Logf("Linux baseline %d ns/op (tolerance %.1fx): not compared on %s (non-blocking)", base, linuxBaselineTolerance, runtime.GOOS)
 	case nsPerOp > limit:
-		t.Errorf("ns/op %d is over the Linux baseline %d times %.1f", nsPerOp, base, linuxBaselineTolerance)
+		t.Logf("ns/op %d is over the Linux baseline %d times %.1f (non-blocking: informational for this stage)", nsPerOp, base, linuxBaselineTolerance)
 	default:
 		t.Logf("ns/op %d within the Linux baseline %d times %.1f", nsPerOp, base, linuxBaselineTolerance)
 	}
