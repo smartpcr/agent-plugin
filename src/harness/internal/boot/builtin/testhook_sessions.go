@@ -12,6 +12,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -85,10 +86,14 @@ func testSession(ctx context.Context, cmds conversation.Commands, cfg TestSessio
 }
 
 // notLoadedYet reports whether err is a create refused only because an entry it
-// needs has not loaded yet: the route's model, or the agent factory.
+// needs has not loaded yet: the route's model, the agent factory, or the agent
+// preset (the preset registry declares its presets once its own entry loads,
+// in no order promised against this one). A preset that is really missing still
+// fails, at the caller's deadline, with the same error.
 func notLoadedYet(err error) bool {
 	var ce *conversation.Error
-	return errors.As(err, &ce) && ce.Code == conversation.CodeModelUnavailable || errors.Is(err, agent.ErrNoFactory)
+	return errors.As(err, &ce) && ce.Code == conversation.CodeModelUnavailable ||
+		errors.Is(err, agent.ErrNoFactory) || errors.Is(err, agentpreset.ErrNotFound)
 }
 
 func init() {
