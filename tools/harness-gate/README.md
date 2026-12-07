@@ -110,7 +110,7 @@ GOWORK=off go -C tools/harness-gate run . ack-probe --listen 192.168.122.1:47000
 GOWORK=off go -C tools/harness-gate run . preflight --root ../..
 GOWORK=off go -C tools/harness-gate run . scenarios --root ../.. --stage DH-S-17 --evidence FILE
 GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-32 --lane wsl [--route copilot] [--scenario IDs] [--log FILE] --evidence FILE|--run ID
-GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-48 --step 48.2 --lane win|wsl --run ID
+GOWORK=off go -C tools/harness-gate run . acceptance --root ../.. --story harness:DSH-M4 --stage DH-S-48 --step 48.<n> --lane win|wsl --run ID
 GOWORK=off go -C tools/harness-gate run . ready     --root ../.. --stage DH-S-16 [--built]
 GOWORK=off go -C tools/harness-gate run . close     --root ../.. --stage DH-S-16 [--built]
 GOWORK=off go -C tools/harness-gate run . records   --root ../..
@@ -218,20 +218,33 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   is written into the record before the exit line and sha256. `--route` runs only
   its leg (`copilot-cli` or `claude-code`) with its session credential. The `s32`
   job of `harness-scenarios.yml` runs it per row. `--stage DH-S-39` runs the
-  DH-S-39 rows; `--stage DH-S-48` (Stage 10.2) runs the rows of steps 48.1..48.5
-  (`acceptance.S48Scenarios`) against the release candidate: every row's preflight
-  adds `release-candidate` (`DSH_BIN` set and its `--version` printing the
-  `DSH_RELEASE_TAG` version from an unmodified revision), browser rows `chromium`
-  only as the pinned `DSH_BROWSER`, and UTIL-3 and JOBS-6 (win only) the clean
-  Windows VM of `DSH_CLEAN_VM_WIN`, which the scenario itself reaches over
-  ssh/scp from the Windows controller, shipping the candidate and its test
-  binary and running there (`rc_cleanvm_test.go`); ELECTRONBUILDER-1 is macOS-only and refused.
-  `--step 48.<n>` (any stage) narrows the lane's rows to one impl.md step and
-  refuses a `--scenario` of another step or a step with no row on the lane. A
-  stage's own run admits a scenario whose index `requires` names that stage
-  (`acceptance.PreflightFor`; BUNDLE-4 and UICONV-2 run in DH-S-48 before it
-  closes); every other caller still refuses it. The browser rows' walks are the
-  operator's `DSH_SCENARIO_<ID>_UI` drivers (`rc_*_scenario_test.go`).
+  DH-S-39 rows (`acceptance.SelectS39`) and `--stage DH-S-48` the DH-S-48 rows
+  (`acceptance.SelectS48`: Stage 10.2's steps 48.1..48.5 and Stage 10.4's steps
+  48.11..48.15) the same way; `--step 48.<n>` keeps one step's rows and refuses a
+  `--scenario` of another step or a step with no row on the lane.
+  A DH-S-48 row's preflight adds `release-candidate` (`DSH_BIN`'s SHA-256 must
+  equal the `exe-sha256` that
+  `rc-preflight` recorded in the `dsh-rc.manifest` beside it, for the version of
+  `DSH_RELEASE_TAG`, before `"$DSH_BIN" --version` must print `dsh <version> (`;
+  a tree build stamped with the same version fails), `chromium` pinned by
+  `DSH_BROWSER` for a browser row, the clean Windows VM of `DSH_CLEAN_VM_WIN` for
+  UTIL-3 and JOBS-6 (win only; the scenario itself reaches the VM over ssh/scp
+  from the Windows controller, shipping the candidate and its test binary and
+  running there, `rc_cleanvm_test.go`), `libreoffice` for UISIDE-2 and, for WEBAPP-6 and
+  UICONV-7 (win lane only), `reference-runner` (`DSH_REFERENCE_RUNNER` labels the
+  machine; the label is trusted, not verified, so any machine with it set passes;
+  its CPU model and governor, the active power scheme on Windows, are read and
+  recorded but not compared with anything); ELECTRONBUILDER-1 is macOS-only and
+  refused. The record keeps the candidate's `sha256=`, its archive and
+  `archive-sha256=` (the `sha256=` of the `rc-preflight` install line) and version
+  line, the pinned Chrome's path and version, and the runner's CPU and
+  governor, from the check that passed (`S48Probe.CheckIdentify`). Behind the
+  entry gate, the `scenarios` gate admits a row indexed under the run's own stage
+  that requires that stage (BUNDLE-4, UICONV-2 and API-5 require DH-S-48, which
+  built-through reaches only once the stage closes) and names the admission in
+  the record (`acceptance.PreflightAt`); every other requirement is checked as
+  before. The 48.2..48.5 browser rows' walks are the operator's
+  `DSH_SCENARIO_<ID>_UI` drivers (`rc_*_scenario_test.go`).
 - `scenarios` (M1-D-TOOL-6 (a)) runs one stage's scenarios on the development
   host, where the user is signed in, as one evidence record in the format of
   `--evidence` (12.3.5; a tree that is not clean is refused, exit 2): gate

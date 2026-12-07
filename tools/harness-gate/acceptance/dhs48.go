@@ -116,9 +116,10 @@ func RunS48Preflights(ctx context.Context, lane string, probe ServiceProbe) ([]S
 	return out, nil
 }
 
-// S48Probe is the DH-S-48 ServiceProbe: Firefox, the clean Windows VM and the
-// release candidate are checked here; the hosts go to Base, as DH-S-32 checks
-// them, and so does Chromium once BrowserEnv pins it.
+// S48Probe is the DH-S-48 ServiceProbe: Firefox, the clean Windows VM, the
+// release candidate and the reference runner are checked here, and LibreOffice as
+// DH-S-39 checks it; the hosts go to Base, as DH-S-32 checks them, and so does
+// Chromium once BrowserEnv pins it.
 type S48Probe struct{ S39Probe }
 
 // Check is the preflight of service s.
@@ -137,10 +138,6 @@ func (p S48Probe) Check(ctx context.Context, s Service) error {
 		ctx, cancel := context.WithTimeout(ctx, s39ProbeTimeout)
 		defer cancel()
 		return p.cleanWindowsVM(ctx)
-	case ServiceReleaseCandidate:
-		ctx, cancel := context.WithTimeout(ctx, s39ProbeTimeout)
-		defer cancel()
-		return p.releaseCandidate(ctx)
 	case ServiceChromium:
 		if err := p.pinnedChromium(); err != nil {
 			return err

@@ -164,9 +164,8 @@ func (r AcceptanceRow) CredentialOn(route Route) Credential {
 // Services are the services r's preflight checks on route, in the order a failure
 // is named: the lane's host, the credential (the owner key or the signed-in
 // route's tiny completion), Chromium for a browser row, the logging proxy and
-// the system-settings proxy (WinINET) of the Windows proxy row, the TEC-3
-// services of a DH-S-39 row (S39Scenario.Extra), and the release candidate and
-// own services of a DH-S-48 row (s48Extra).
+// the system-settings proxy (WinINET) of the Windows proxy row, and the TEC-3
+// services of a DH-S-39 row (S39Scenario.Extra), and those of a DH-S-48 row.
 func (r AcceptanceRow) Services(route Route) []Service {
 	var out []Service
 	if r.Lane == laneWindows {
@@ -186,8 +185,7 @@ func (r AcceptanceRow) Services(route Route) []Service {
 	if r.ID == "DH-E-UTIL-4" {
 		out = append(out, ServiceLoggingProxy, ServiceSystemProxy)
 	}
-	out = append(out, s39Extra[r.ID]...)
-	return append(out, s48Extra[r.ID]...)
+	return append(append(out, s39Extra[r.ID]...), s48Extra[r.ID]...)
 }
 
 // AccountClass is the account class a row of credential c records: the owner's

@@ -90,10 +90,17 @@ var s32Host = s32Deps{lookup: os.LookupEnv, probe: hostServiceProbe, run: s32Sce
 // DH-S-32 probes under the TEC-3 preflights of acceptance.HostS39Probe.
 var s39Host = s32Deps{stage: acceptance.S39Stage, lookup: os.LookupEnv, probe: acceptance.HostS39Probe(hostServiceProbe).Check, run: s32ScenariosFor(acceptance.S39Stage, signInProbe)}
 
-// s48Host is the DH-S-48 runner on this host (implementation-plan Stage 10.2): the
-// pinned Chrome for Testing, the clean Windows VM and the release candidate of
-// acceptance.S48Probe over the DH-S-39 probes.
-var s48Host = s32Deps{stage: acceptance.S48Stage, lookup: os.LookupEnv, probe: acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(hostServiceProbe)}.Check, run: s32ScenariosFor(acceptance.S48Stage, signInProbe)}
+// s48Probe is the DH-S-48 probe on this host: the DH-S-39 one under the
+// candidate, Firefox, clean VM and reference-runner preflights, whose Chromium
+// check also names the pinned Chrome's path and version for the record.
+var s48Probe = func() acceptance.S48Probe {
+	p := acceptance.HostS39Probe(hostServiceProbe)
+	p.BaseIdentify = hostServiceIdentify
+	return acceptance.S48Probe{S39Probe: p}
+}()
+
+// s48Host is the DH-S-48 runner on this host (implementation-plan Stage 10.4).
+var s48Host = s32Deps{stage: acceptance.S48Stage, lookup: os.LookupEnv, probe: s48Probe.Check, identify: s48Probe.CheckIdentify, run: s32ScenariosFor(acceptance.S48Stage, signInProbe)}
 
 // stageName is the acceptance stage d runs.
 func (d s32Deps) stageName() string {
@@ -116,6 +123,32 @@ var acceptanceRunners = map[string]struct {
 
 // acceptanceStages names the stages of acceptanceRunners for usage and errors.
 var acceptanceStages = s32Stage + ", " + acceptance.S39Stage + " or " + acceptance.S48Stage
+
+// selectStep keeps the rows of step ("" keeps every row). An explicit scenario
+// of another step is refused, as is a step with no row on lane: a request is run
+// whole or refused, never cut down.
+func selectStep(rows []acceptance.AcceptanceRow, stage, lane, step string, explicit bool) ([]acceptance.AcceptanceRow, error) {
+	if step = strings.TrimSpace(step); step == "" {
+		return rows, nil
+	}
+	var out []acceptance.AcceptanceRow
+	var bad []string
+	for _, r := range rows {
+		switch {
+		case r.Step == step:
+			out = append(out, r)
+		case explicit:
+			bad = append(bad, fmt.Sprintf("%s is step %s, not %s", r.ID, r.Step, step))
+		}
+	}
+	switch {
+	case len(bad) > 0:
+		return nil, fmt.Errorf("--step %s: %s", step, strings.Join(bad, "; "))
+	case len(out) == 0:
+		return nil, fmt.Errorf("--step %s: no %s row runs on lane %s", step, stage, lane)
+	}
+	return out, nil
+}
 
 // s32SecretEnv are the variables whose values are the run's known secrets, by kind:
 // the owner key (D-3), the model keys and session tokens the signed-in routes
@@ -151,15 +184,15 @@ func s32Secrets(lookup acceptance.EnvLookup) []acceptance.Secret {
 // runAcceptance is the acceptance subcommand: 2 on a usage or setup error, 1 when
 // the entry, a preflight, a scenario or the secret scan fails, 0 otherwise.
 func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	var story, stage, lane, route, ids, step, runID, evidence string
+	var story, stage, step, lane, route, ids, runID, evidence string
 	var logs multiFlag
 	root, ok := subcommandFlags("acceptance", args, stderr, func(f *flag.FlagSet) {
 		f.StringVar(&story, "story", m4Story, "the story; only "+m4Story)
 		f.StringVar(&stage, "stage", s32Stage, "the acceptance stage: "+acceptanceStages)
+		f.StringVar(&step, "step", "", "run only the rows of this impl.md step, e.g. 48.11 (default: every step)")
 		f.StringVar(&lane, "lane", "", "the lane whose rows run: "+strings.Join(acceptance.Lanes, " or "))
 		f.StringVar(&route, "route", "claude-code", "the signed-in model route: claude-code or copilot")
 		f.StringVar(&ids, "scenario", "", "comma-separated rows of the stage (default: every row of the lane)")
-		f.StringVar(&step, "step", "", "the impl.md step whose rows run, for example 48.2 (default: every step)")
 		f.Var(&logs, "log", "a log of the run the secret scan also reads (repeatable)")
 		f.StringVar(&runID, "run", "", "the acceptance run ID; names the record artifacts/harness/<stage>-<run>.txt when --evidence is not given")
 		f.StringVar(&evidence, "evidence", "", "the evidence record to write")
@@ -176,8 +209,9 @@ func runAcceptance(ctx context.Context, args []string, stdout, stderr io.Writer)
 	var rows []acceptance.AcceptanceRow
 	if err == nil {
 		selected := acceptance.SplitRequired(ids)
-		if rows, err = runner.selectRows(lane, selected); err == nil {
-			rows, err = acceptance.RowsOfStep(rows, lane, step, selected)
+		rows, err = runner.selectRows(lane, selected)
+		if err == nil {
+			rows, err = selectStep(rows, stage, lane, step, len(selected) > 0)
 		}
 	}
 	if err == nil && evidence == "" {
@@ -388,7 +422,7 @@ func s32ScenariosFor(stage string, base acceptance.SignInProbe) func(ctx context
 			return err
 		}
 		env := map[string]string{acceptance.RequireEnv: strings.Join(ids, ",")}
-		plan, err := acceptance.PreflightFor(ctx, stage, env, x.OnRoute(route), scenarios, s32SignIn(route, base))
+		plan, err := acceptance.PreflightAt(ctx, env, x.OnRoute(route), scenarios, s32SignIn(route, base), stage)
 		for _, s := range plan.SignIns {
 			fmt.Fprintf(w, "scenarios: %s\n", s)
 		}

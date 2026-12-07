@@ -326,7 +326,7 @@ const RequireEnv = "DSH_REQUIRE_SCENARIOS"
 type Plan struct {
 	Scenarios []Scenario
 	SignIns   []SignIn
-	// Admitted names each requirement of the executing stage PreflightFor
+	// Admitted names each requirement of the executing stage PreflightAt
 	// admitted below built-through.
 	Admitted []string
 }
@@ -376,16 +376,17 @@ func Preflight(env map[string]string, x *Index, scenarios []Scenario) (Plan, err
 // scenarios and the client. An empty required list passes with an empty plan and
 // probes nothing.
 func PreflightWith(ctx context.Context, env map[string]string, x *Index, scenarios []Scenario, probe SignInProbe) (Plan, error) {
-	return PreflightFor(ctx, "", env, x, scenarios, probe)
+	return PreflightAt(ctx, env, x, scenarios, probe, "")
 }
 
-// PreflightFor is PreflightWith for a run executing inside acceptance stage (a
-// harness-gate acceptance stage, whose entry gate already admitted it): a scenario
-// indexed under stage may require stage itself, which is not built through until
-// that scenario passes (as guarded.RequiresBuilt allows a guarded run's own
-// stage). Every other requirement must still be built. An empty stage exempts
-// nothing.
-func PreflightFor(ctx context.Context, stage string, env map[string]string, x *Index, scenarios []Scenario, probe SignInProbe) (Plan, error) {
+// PreflightAt is PreflightWith for a scored run of the acceptance stage
+// executing, whose entry gate has already admitted it: a scenario indexed under
+// executing that requires executing itself is admitted though built-through is
+// below it, since that stage closes (and its index marker is raised) only on the
+// rows this run records. The admission is named in Plan.Admitted. Every other
+// requirement, of that scenario or any other, is checked as PreflightWith checks
+// it. An empty executing admits nothing.
+func PreflightAt(ctx context.Context, env map[string]string, x *Index, scenarios []Scenario, probe SignInProbe, executing string) (Plan, error) {
 	var errs []error
 	if err := Check(x, scenarios); err != nil {
 		errs = append(errs, err)
@@ -398,7 +399,7 @@ func PreflightFor(ctx context.Context, stage string, env map[string]string, x *I
 			continue
 		}
 		if !slices.ContainsFunc(plan.Scenarios, func(s Scenario) bool { return s.ID == id }) {
-			admitted, err := requiresBuilt(x, id, stage)
+			admitted, err := requiresBuilt(x, id, executing)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -420,10 +421,9 @@ func PreflightFor(ctx context.Context, stage string, env map[string]string, x *I
 
 // requiresBuilt fails when the index entry of scenario id requires a stage after
 // the index's built-through: the behaviour the scenario asserts does not exist yet.
-// A scenario indexed under running, the acceptance stage executing it, may name
-// running itself (PreflightFor); each such admission is returned, named, so the
-// record shows it.
-func requiresBuilt(x *Index, id, running string) ([]string, error) {
+// A requirement of executing, by a scenario indexed under executing, is admitted
+// instead and returned (PreflightAt).
+func requiresBuilt(x *Index, id, executing string) ([]string, error) {
 	built, _ := StageNumber(x.BuiltThrough)
 	var admitted []string
 	for _, s := range x.Stages {
@@ -434,14 +434,13 @@ func requiresBuilt(x *Index, id, running string) ([]string, error) {
 			var missing []string
 			for _, req := range e.Requires {
 				n, _ := StageNumber(req)
-				if n <= built {
-					continue
-				}
-				if running != "" && req == running && s.ID == running {
+				switch {
+				case n <= built:
+				case executing != "" && req == executing && s.ID == executing:
 					admitted = append(admitted, fmt.Sprintf("%s requires %s, the stage this run accepts: admitted (built through %s)", id, req, x.BuiltThrough))
-					continue
+				default:
+					missing = append(missing, req)
 				}
-				missing = append(missing, req)
 			}
 			if len(missing) > 0 {
 				return nil, fmt.Errorf("required scenario %s requires %s, not built (built through %s)", id, strings.Join(missing, ", "), x.BuiltThrough)
