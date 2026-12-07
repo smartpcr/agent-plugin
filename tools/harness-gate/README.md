@@ -228,14 +228,15 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   `DSH_RELEASE_TAG`, before `"$DSH_BIN" --version` must print `dsh <version> (`;
   a tree build stamped with the same version fails), `chromium` pinned by
   `DSH_BROWSER` for a browser row, the clean Windows VM of `DSH_CLEAN_VM_WIN` for
-  UTIL-3 and JOBS-6 (win only; the scenario itself reaches the VM over ssh/scp
+  48.1's UTIL-3 and JOBS-6 (win only; the scenario itself reaches the VM over ssh/scp
   from the Windows controller, shipping the candidate and its test binary and
   running there, `rc_cleanvm_test.go`), `libreoffice` for UISIDE-2 and, for WEBAPP-6 and
   UICONV-7 (win lane only), `reference-runner` (`DSH_REFERENCE_RUNNER` labels the
   machine; the label is trusted, not verified, so any machine with it set passes;
   its CPU model and governor, the active power scheme on Windows, are read and
-  recorded but not compared with anything); ELECTRONBUILDER-1 is macOS-only and
-  refused. The record keeps the candidate's `sha256=`, its archive and
+  recorded but not compared with anything); 48.1's ELECTRONBUILDER-1 is macOS-only:
+  it is never run, and a `--scenario` naming it is refused with `is macOS-only: not
+  run (macos-return-stage)`. The record keeps the candidate's `sha256=`, its archive and
   `archive-sha256=` (the `sha256=` of the `rc-preflight` install line) and version
   line, the pinned Chrome's path and version, and the runner's CPU and
   governor, from the check that passed (`S48Probe.CheckIdentify`). Behind the
