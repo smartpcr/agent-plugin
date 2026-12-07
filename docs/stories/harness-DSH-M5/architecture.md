@@ -29,7 +29,7 @@
 > [M2](../harness-DSH-M2/architecture.md) (C31..C57),
 > [M3](../harness-DSH-M3/architecture.md) (C58..C86),
 > [M4](../harness-DSH-M4/architecture.md) (C87..C160). Component ids here continue that
-> numbering: **M5 adds C161 to C242**. Contract rows use the prefix **M5-TC-** so they
+> numbering: **M5 adds C161 to C243**. Contract rows use the prefix **M5-TC-** so they
 > never collide with M4's TC-01..TC-58.
 
 ASCII only (DC-6). "sec." means section.
@@ -45,9 +45,38 @@ ASCII only (DC-6). "sec." means section.
 | What M5 adds | The P2 deliverables of DH-S-49..DH-S-57 (impl.md sec. 4; 89 steps, 80 distinct step-leading `DH-D-*` ids, 3 of them withdrawn at S51 by DH-ADR-41), the four held-open P1/P2 closures (H-15, H-20 at 50.8; H-16, H-17, H-18 at 52.13), the acceptance stage DH-S-58 (46 real-environment scenarios, steps 58.1..58.19) and the known-limits stage DH-S-59 (204 carried ledger rows: 56 platform limits, 148 scope boundaries) |
 | What M5 proves | Build stages close on gate rows (in-process, golden, ephemeral services) and their guarded batches **50.9, 52.14, 54.7, 56.10** (51.6 is withdrawn by DH-ADR-41). DH-S-58 runs the 46 scenarios against real accounts, real installed runtimes, a real browser under the harness's control, a real computer-use provider, a real webhook delivery and a second person's browser. DH-S-59 publishes every carried row on the known-limits pages and re-runs DH-D-TOOLCHAIN-10 against `trace/fragments/K2.jsonl` |
 | What M5 enables | **Milestone M5** (impl.md sec. 3.3): the later scope, each feature enabled on the platforms its scenarios passed on. It lifts M4's disabled list through the enabling ids of the M4 enabling table (`docs/stories/harness-DSH-M4/evidence/enabling-table.md`): **M5-L-2** (WEBAPP-5 update path, `DH-E-WEBAPP-3` at 50.9), **M5-L-3** (H-15..H-18, H-20), **M5-L-4** (HOST-4..6, UISET-3, HUMAN-10, UIWORK-4/6/7 through `DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-UIWORK-2` in S58), **M5-L-5** (the model-attached plugin, `isolation: worktree`, `dsh update`), **M5-L-6** (P0 deliverables HOST-4, HOST-8, UISIDE-8 whose last scenario runs in S58, impl.md sec. 10.4 S-1). M5-L-1 (vendor-account sign-in) is withdrawn by DH-ADR-41 |
-| Entry prerequisite | **DH-S-48 closed** (entry line of DH-S-49 and DH-S-50; DH-S-58 needs it too). **Today it is not**: `docs/stories/harness-DSH-M4/evidence/DH-S-48.md` reads "Closure status: open" (entry refused with 10 blockers: S40..S47 not built, S39 not closed, S22 open), and `test/harness/acceptance-index.yaml` still reads `built-through: DH-S-11`. Q `m5-entry` (sec. 8) |
+| Entry prerequisite | **DH-S-48 closed** (entry line of DH-S-49 and DH-S-50; DH-S-58 needs it too). **Today it is not**: `docs/stories/harness-DSH-M4/evidence/DH-S-48.md` reads "Closure status: open" (entry refused with 10 blockers: S40..S47 not built, S39 not closed, S22 open), and `test/harness/acceptance-index.yaml` still reads `built-through: DH-S-11`. Per **D-M5-1** (sec. 0.1) M5 is built and gate-tested now; closures and S58/S59 wait |
 | Owner decisions in force (inherited) | `platforms-windows-wsl` (gate lanes Windows native and Linux under WSL), `macos-return-stage` (macOS out of scope; rows recorded `not run (macos-return-stage)`, never pass or skip; M4 D-2), `models-signed-in-claude-copilot` (real-model checks only through the user's signed-in Claude Code or Copilot client, DH-ADR-41, OWNER-2), M4 D-3 (an API key only at run time, on an owner-approved machine, for S32 and S39 runs only), M4 D-4 (GitHub Releases for binaries, GitHub Pages for the website, Windows-only signing, no macOS asset), M4 D-5 (Python wheel is a GitHub Release asset only), `go-floor-1-27-4`; DH-ADR-27 (the off-switch stops senders only), DH-ADR-29 (only `workflow` hands its token to a job), DH-ADR-30 (session attachment only), DH-ADR-31 (hooks confined unless `confine: none`), DH-ADR-32 (update check and client version are senders), DH-ADR-36 (web translation not shipped), DH-ADR-37 (no relay; viewers only watch), DH-ADR-38 (code-host UI shows status only), DH-ADR-41 (providers arrive authenticated) |
-| Tension the operator must settle | Five M5 obligations collide with owner decisions or with items still open: entry while M4 is not reached (Q `m5-entry`); the three-OS updater scenario and the macOS-only parts of computer use under `macos-return-stage` (Q `m5-macos-scope`); real cloud accounts for LLM-7/8/9 and a vendor key for STORE-4 / CONNECT-8 under `models-signed-in-claude-copilot` and D-3 (Q `m5-cloud-and-vendor-credentials`); PYSDK-5's scope, still open in impl.md sec. 9.2 (Q `m5-pysdk-5-scope`); the external accounts and programs of E6/E8 the team must obtain (Q `m5-external-environments`). Sec. 8 lists them; the Test & Environment Contract states how each row behaves under each answer |
+| Operator decisions for M5 | Five collisions between M5 obligations and owner decisions were put to the operator and are **answered** (D-M5-1..D-M5-5, sec. 0.1). One question is still open: the production update key (Q `m5-update-key`, O-1) |
+
+### 0.1 Operator decisions for M5 (answered)
+
+These answers are binding on this document and on the sibling plan documents. Every
+later reference uses the decision id.
+
+| Id | Question | Answer | Effect in this architecture |
+|---|---|---|---|
+| D-M5-1 | `m5-entry`: M4 is not reached (DH-S-48 open, `built-through: DH-S-11`); how strict is the M5 entry? | **Build and gate-test M5 stages now; stage closures and S58/S59 wait for DH-S-48** | Steps 49.1..57.x may be built and their `gate` rows (in-process, golden, TEC-2 services) run and merged now. C238 refuses every M5 **stage closure record**, every guarded-batch record that counts toward a closure (50.9, 52.14, 54.7, 56.10), and any DH-S-58 or DH-S-59 run while DH-S-48 is not closed. A guarded run made earlier is a rehearsal and is re-run after DH-S-48 closes |
+| D-M5-2 | `m5-macos-scope`: macOS parts of S58 under `macos-return-stage` | **Keep `macos-return-stage`**: macOS rows recorded `not run (macos-return-stage)`; features stay disabled on macOS | No macOS host in TEC-3. The macOS third of `DH-E-ELECTRONUPDATER-2`, macOS-only computer-use drivers and macOS rows of `DH-E-HOST-10` are `not run`; C238 writes each M5 feature into the enabling table with macOS disabled |
+| D-M5-3 | `m5-cloud-and-vendor-credentials`: cloud and vendor credentials | **Use only the signed-in Claude Code / Copilot routes; cloud scenarios stay open** | No cloud account and no vendor API key is supplied. 58.1 (`DH-E-LLM-7`, `-8`, `-9`) and the vendor-key scenarios (50.9 `DH-E-STORE-4`, 58.19 `DH-E-CONNECT-8`) are recorded `open (credential policy)`. They are **kept in the ledger as open rows** for a later stage, not dropped. Their features stay disabled (LLM-7/8/9 stay behind their build tags and out of every release; STORE-9 contribution and vendor search stay off). Every scenario that only needs "a model" runs on `service:model-route-claude-code` / `-copilot` (R-9) |
+| D-M5-4 | `m5-pysdk-5-scope`: scope of PYSDK-5 | **Accept the scope as written in the Python SDK area spec** | DH-ADR-PYSDK-8 is accepted: DH-D-PYSDK-5 (a Python function offered to the model as a tool: handshake declaration, dispatcher handler kind, result encoding through the generated types) is built in 52.4 as C190, done when `DH-T-PYSDK-14` (M5-TC-16) and `DH-E-PYSDK-4` (58.6, M5-TC-49) pass |
+| D-M5-5 | `m5-external-environments`: S58 external environments | **Drop scenarios whose environment is unavailable** | A scenario whose TEC-3 service cannot be obtained is recorded `dropped (environment unavailable: <service>)` with the preflight record as evidence, is removed from the DH-S-58 exit set, and its feature is listed **disabled** in the M5 enabling table. It is never `passed` and never `skip`. D-M5-3's credential rows are the exception: they are `open`, not dropped |
+
+**S58 and guarded-row outcome vocabulary** (C238 accepts only these; F17, TEC-5):
+
+| Outcome | When | Counts toward DH-S-58 closure | Feature |
+|---|---|---|---|
+| `passed` | preflight passed and every Then holds | yes | enabled on that platform |
+| `fail` / `fail (preflight: <service>)` | a Then fails, or the preflight of an environment that **was** obtained fails | blocks closure until re-run | disabled |
+| `dropped (environment unavailable: <service>)` | D-M5-5: the environment could not be obtained | removed from the exit set | disabled, listed in the enabling table |
+| `open (credential policy)` | D-M5-3: cloud and vendor-key scenarios | removed from the exit set; carried as an open ledger row | disabled |
+| `not run (macos-return-stage)` | D-M5-2: the macOS part of a scenario | removed from the exit set | disabled on macOS |
+
+DH-S-58 therefore closes when every scenario left in its exit set has `passed`; M5 is
+reached with the dropped, open and macOS features disabled. This is the reading of
+D-M5-3 and D-M5-5 together. "Stay open" is read as an open ledger row that does not
+block DH-S-58, because D-M5-5 already lets DH-S-58 close without unavailable
+environments.
 
 ---
 
@@ -70,9 +99,10 @@ ASCII only (DC-6). "sec." means section.
 | [DH-S-59](../../harness/impl.md#dh-s-59) | Known limits and scope boundaries (host, UI, experimental) | 204 carried rows from `docs/harness/debt/carried-host-ui-experimental.md` sec. 4 and sec. 5 (steps 59.1..59.14) and the second run of DH-D-TOOLCHAIN-10 (59.15) | -- | M5-TC-53..M5-TC-55 |
 
 **Milestone M5 is reached** when DH-S-58 and DH-S-59 are closed (impl.md DH-S-59
-"Kind and priority"). Each scenario whose environment is not obtained stays open and
-keeps its feature disabled (DH-S-58 Entry); that is a disabled-feature row, not a
-pass.
+"Kind and priority"). Under D-M5-5 a scenario whose environment is not obtained is
+`dropped` and its feature stays disabled; under D-M5-3 the cloud and vendor-key
+scenarios are `open (credential policy)` with their features disabled. Neither is a
+pass, and neither blocks DH-S-58 (sec. 0.1 outcome table).
 
 ### 1.2 Held-open deliverables closed here
 
@@ -98,10 +128,15 @@ H-19 is withdrawn in impl.md sec. 10.3: "the update notice is now P2 WEBAPP-10
   unconfirmed defaults); the Stagehand AI browser layer and the mandatory-update
   service (DH-ADR-24); the web translation provider in the shipped bundle
   (DH-ADR-36: specified and built, never mounted by a shipped layer).
-- **macOS** stays `not run (macos-return-stage)` unless Q `m5-macos-scope` changes it.
+- **macOS** stays `not run (macos-return-stage)` (D-M5-2).
   A row that names macOS is an excluded row with its feature disabled on macOS.
-- **Publishing**: update metadata follows the release hosting of DH-S-46 (M4 D-4,
-  GitHub Releases); no new hosting is introduced by M5.
+- **Publishing**: update artifacts are attached to the GitHub Release of DH-S-46 (M4 D-4);
+  no new hosting. But DH-S-46's publish step (`tools/harness-gate/publish`,
+  `manifest.go`) writes only a **textual release manifest** (assets, SHA-256, module
+  tags, licence notices), and its signing (`signtool.go`) signs only `dsh.exe` with
+  Authenticode. **No signed update metadata exists today.** M5 adds that
+  responsibility as C243 (sec. 3.3, 4.3). The production update key is
+  owner-provisioned and is left open (Q `m5-update-key`).
 
 ---
 
@@ -121,7 +156,7 @@ H-19 is withdrawn in impl.md sec. 10.3: "the update notice is now P2 WEBAPP-10
 | `media/office`, `media/office/soffice` | document conversion through operator-installed LibreOffice (DH-ADR-20) | a worksheet range rendered as one image (MEDIA-7) |
 | `wire/plugin/host` | plugin protocol v1 host | fiber-owned event queue, `events/gap`, `AppendPluginRecord`, skill provider registration (EXT-9); `Attach` of a model-authored plugin (EXT-7) |
 | `wire/sdkserver` | SDK server on stdio | client-declared tools (`clienttools.go`, SDK-7) |
-| `src/sdk/python` | Python SDK (PYSDK-1..4) | tool registration module (PYSDK-5, scope open) |
+| `src/sdk/python` | Python SDK (PYSDK-1..4) | tool registration module (PYSDK-5, scope accepted as written, D-M5-4) |
 | `delegate/subagent`, `delegate/subagent/tools` | in-process local children | external runner interface; `isolation: worktree` target option (SUBAGENT-10) |
 | `delegate/workflow/tools` | foreground `workflow` tool | job form: the call token handed to a registered job (PTC-6, DH-ADR-29) |
 | `boot/plugins/tool` | `plugin_manager` list/inspect | `attach`, `detach` in the calling session only (BOOT-10, DH-ADR-30) |
@@ -150,7 +185,7 @@ H-19 is withdrawn in impl.md sec. 10.3: "the update notice is now P2 WEBAPP-10
 | `github.com/mark3labs/mcp-go` v1.7.0 | present | `connect/mcp/oauth` reuses the client's auth hooks; prompt bridge | sole importer stays `connect/mcp/conn` (archtest M4 rule 1); `oauth` passes through it |
 | `github.com/coder/acp-go-sdk` v0.20.0 | present | `delegate/subagent/acp` | sole importer stays `wire/acpwire`; the ACP child uses `acpwire` |
 | AWS credential chain + SigV4, Google ADC, Azure Entra (candidates: `github.com/aws/aws-sdk-go-v2/config` + `aws/signer/v4`, `golang.org/x/oauth2/google`, `github.com/Azure/azure-sdk-for-go/sdk/azidentity`) | **new, behind build tags** `dsh_bedrock`, `dsh_vertex`, `dsh_azure` | C184..C186 only | llm.md: "A vendor module is allowed for authentication only, verified and recorded as a library item when the component is specified; none is named here". Each is recorded as a `DH-LIB-*` item at S51 before import; the default build links none (INV-M5-6, M5-TC-14 golden of `go list -deps`) |
-| everything else | stdlib | webhook HMAC (`crypto/hmac`, `crypto/sha256`), LSP framing, hook runner, share tokens (`crypto/rand`), update verifier (the signed manifest a DH-S-46 release produces, `DH-LIB-ELECTRONBUILDER`; verification in stdlib `crypto`) | no new module |
+| everything else | stdlib | webhook HMAC (`crypto/hmac`, `crypto/sha256`), LSP framing, hook runner, share tokens (`crypto/rand`), update verifier (Ed25519 over the update manifest and the checksum file, `crypto/ed25519`, public key compiled in; DH-ADR-ELECTRONUPDATER-1) and the C243 signer on the release side | no new module |
 
 ---
 
@@ -230,9 +265,10 @@ src/harness/
 tools/harness-gate/
   ~ closure/                C238 dhs58*.go, dhs59*.go, M5 entry
   ~ analyzers/ (layercheck) C242 M5 archtest and egress-census rules
+  ~ publish/                C243 update.json + checksums + Ed25519 signatures (NEW files)
 src/harness/test/e2e/
   + harness-DSH-M5/         C239 Gherkin suites; scenario files under -tags scenario
-docs/harness/known-limits/ (site) C240 S59 pages
+docs/harness/limits/ (existing, S47 pages) C240 S59 pages added by `harness-trace limits`
 ```
 
 ### 3.2 Process picture
@@ -261,8 +297,20 @@ docs/harness/known-limits/ (site) C240 S59 pages
 ```
 
 Every child is started through `world/subprocess` (`subprocess.HostKey` for host-side
-programs) so the host owns its life and the stop ladder of `execution.md` applies
-(DH-ADR-4). OAR and Chrome are started unconfined and reported so (DH-ADR-23,
+programs). With **one intentional exception** the host owns the child's life and the
+stop ladder of `execution.md` applies (DH-ADR-4).
+
+**Exception: "open in" (C179).** The editor, terminal or file manager is started with
+`subprocess.Spec.Detach` (DH-LIB-NODEPROC-R12), the same mechanism the existing
+browser opener `host/launch/open.go` already uses. It is the user's own application
+and is meant to outlive the host. It gets its own session (POSIX) or console and
+process group (Windows), no tree owner, and null-device streams. A `Registry` does
+not hold it. `StopTree`/`Kill`/`TreeGone` refuse it with `subprocess/detached`, and
+neither host stop nor host exit ends it; the host keeps only a reaper. Lifecycle
+proofs therefore cover owned children only (INV-M5-5). Detached launches get their
+own invariant (INV-M5-17).
+
+OAR and Chrome are owned but started unconfined, and reported so (DH-ADR-23,
 DH-ADR-XCUA-2; known-limit rows 59.10, 59.12).
 
 ### 3.3 Component table
@@ -284,10 +332,10 @@ DH-ADR-XCUA-2; known-limit rows 59.10, 59.12).
 | C173 | Plugin fiber ownership | `wire/plugin/host` | EXT-9 | Bounded non-blocking committed-event queue per plugin fiber, `events/gap` on stall, `AppendPluginRecord` with host-set owner segment, `RegisterProvider` under `skills.provide` | extensions.md |
 | C174 | Typed telemetry channels | `host/telemetry/report` | HOST-6 | `report.Key`, `report.Declare`: catalogued product and operational events, no free text or identity; `identity.Ensure` on first permitted record; permits `analytics`, `telemetry` | host-telemetry.md |
 | C175 | Shell usage counter | `ui/usage` | UICORE-9 | Page-view (closed view set) and shortcut (built-in id or `custom`) events through C174, only when sharing is on | ui-core.md |
-| C176 | Consented session upload | `session/upload` | VIEW-9 | `Status`, `Preview`, `Authorise`, `Cancel`; upload fold; redactor registry; uploader reads after the watermark and submits through the `session-upload` permit; survives restart | session-views.md |
+| C176 | Consented session upload | `session/upload` | VIEW-9 | `Status`, `Preview(through)`, `Records`, `Authorise`, `Cancel`; upload fold; redactor registry (fingerprinted); uploader sends `(watermark, through]` through the `session-upload` permit; resumes after restart only if fingerprint and digest still match, else `needs-reconfirmation` | session-views.md |
 | C177 | Session-log contribution | `session/logupload` | STORE-9 | `logupload.Key`, `RegisterExclusion`; attaches bounded log lines to vendor requests under `session-log-contribution`; acceptance events track highest `seq`; oversized event becomes an elision record (U-K1-11); vendor rejection opens a breaker (DH-ADR-STORE-10) | session-store.md |
 | C178 | Upstream format-4 importer | `session/upstreamimport`; command in `cli` | STORE-10 | One-way, outside the store read path (DH-ADR-11): zstd frames, range-encoded sources, translation and conditional `seq` maps; blobs before events, one transaction per session; dry run lists refusals; formats 0..3 refused | session-store.md |
-| C179 | Host "open in" | `host/openpath` | HOST-9 | Catalogued editor/terminal/file manager per platform, detached start through `subprocess.HostKey`, workspace registry only, locators refreshed after `RefreshAfter`; local owner only | host-telemetry.md |
+| C179 | Host "open in" | `host/openpath` | HOST-9 | Catalogued editor/terminal/file manager per platform. Started **detached** through `world/subprocess` with `Spec.Detach` (unowned by design, outlives the host, null-device streams, reaper only; allowed by sec. 3.4 rule 7 like the existing `host/launch` browser opener). The argument vector is only the catalogue locator plus a registered workspace path, so no model- or peer-supplied string is used. Locators are refreshed after `RefreshAfter`. Local owner only, absent away from the host | host-telemetry.md |
 | C180 | Updater | `internal/update`, `cli` | CLI-8 | `update.check` (off, web host only, permit `update-check`) fetches manifest + signature only; `dsh update` names the address, verifies, swaps one file, needs terminal confirmation unless `--yes`; exposes `update.Status` (DH-ADR-27, -32, DH-ADR-CLI-8) | app-cli.md |
 | C181 | Update status in page | `ui/product` | WEBAPP-10 | Two rows (verified result, `RestartPending`) and "check now" (manifest only) through the optional injection WEBAPP-5 left | app-web.md |
 | C182 | Feedback upload | `human/feedback` | HUMAN-10 (H-15) | Preview/export from redacted records; upload through C176 `Preview`/`Authorise` | interaction-credentials.md |
@@ -298,7 +346,7 @@ DH-ADR-XCUA-2; known-limit rows 59.10, 59.12).
 | C187 | External children | `delegate/subagent/{external,sdkchild,acp}` | SUBAGENT-7 (U-K1-4) | External runner lifecycle; `sdkchild` uses `sdk.Connect` on a matching `dsh` with route/preset/depth/creator and resume; ACP client forwards interactions through `Ask` | subagent-team.md |
 | C188 | Claude Code and Codex children | `delegate/subagent/{claudecode,codex}` | SUBAGENT-8 | Installed products as children; usage copied to `subagent/settled`; Codex approvals through `Ask` | subagent-team.md |
 | C189 | Client-declared tools | `wire/sdkserver` (`clienttools.go`) | SDK-7 | Declarations at `initialize`; calls traverse the pipeline; disconnect settles `tools/outcome-unknown`; off in shipped profiles until accepted | sdk-acp-typert.md |
-| C190 | Python tools | `src/sdk/python` | PYSDK-5 | Python function registration, handshake declarations, dispatcher handler kind; acceptance needs owner acceptance of scope (impl.md sec. 9.2) | libs/python-sdk.md |
+| C190 | Python tools | `src/sdk/python` | PYSDK-5 | Python function registration (DH-ADR-PYSDK-8, accepted by D-M5-4), handshake declarations, dispatcher handler kind on a worker thread, cancellation event, duplicate-name rejection; the host side is A20's tool pipeline; done when `DH-T-PYSDK-14` and `DH-E-PYSDK-4` pass | libs/python-sdk.md |
 | C191 | MCP OAuth | `connect/mcp/oauth` | CONNECT-4 | PKCE link, refresh, unlink, revoke; tokens only in the secret store (keychain grant); callback on the host listener's `Origin()`; never logged | mcp-lsp-web-connector.md |
 | C192 | Connectors | `connect/connector{,/hosted,/cliaccount,/skillset}` | CONNECT-9 | Compiled-in registrants; hosted OAuth, CLI-account (serialized, deadlines, caps) and skill-set (checked archive from a local dir) providers | mcp-lsp-web-connector.md |
 | C193 | Language servers | `connect/lsp{,/stdio,/tool}` | CONNECT-5 (U-K1-6) | Own framing, handshake, open-document table, idle timer; rooted fs handle; server runs in the session's world | mcp-lsp-web-connector.md |
@@ -346,17 +394,18 @@ DH-ADR-XCUA-2; known-limit rows 59.10, 59.12).
 | C235 | Image viewer and file drag | `ui/chat` | UICHAT-9 | Lightbox on A19 byte routes; download, copy and drag-out | ui-chat.md |
 | C236 | Restart preview | `ui/settingspage` | UISET-10 | `POST /settings/{entry}/preview` then `/apply` at the preview revision; unknown keys rejected | ui-settings-plugins.md |
 | C237 | Six further languages | `ui/msg` (+ catalogues) | UICORE-10 | `Catalog.Register/Languages/Text/Match`; English and Chinese stay mandatory per namespace | ui-core.md |
-| C238 | M5 closure checkers | `tools/harness-gate/closure` (`dhs58*.go`, `dhs59*.go`, entry) | -- | M5 entry check (DH-S-48 closed), S58 per-scenario evidence shape, S59 204-row table, milestone M5 record | impl.md sec. 7.2 |
+| C238 | M5 closure checkers | `tools/harness-gate/closure` (`dhs58*.go`, `dhs59*.go`, entry) | -- | D-M5-1 entry rule (refuses stage closure, counted guarded, S58 and S59 records while DH-S-48 is open; builds and gate rows are not refused), S58 per-scenario evidence shape and the sec. 0.1 outcome vocabulary (`dropped` needs a preflight record, `open (credential policy)` only for D-M5-3 scenarios), S59 204-row table, M5 enabling table, milestone M5 record | impl.md sec. 7.2 |
 | C239 | M5 e2e and scenario suites | `src/harness/test/e2e/harness-DSH-M5`, scenario files (`-tags scenario`) | -- | Gherkin gate suites per stage; the 46 S58 scenarios and the guarded batches with preflight | impl.md sec. 7.4, 7.5 |
-| C240 | Known-limits pages (M5 part) | docs website known-limits pages + product surfaces | -- | 204 rows with decision, product surface and asserting test; K2 regeneration (TOOLCHAIN-10 second run) | debt/carried-host-ui-experimental.md |
+| C240 | Known-limits pages (M5 part) | `docs/harness/limits/` pages written by `tools/harness-trace limits` (extended to the DH-S-59 K2 set), built into `website/` by `tools/hugo`; plus product surfaces | -- | 204 rows with decision, product surface and asserting test; K2 regeneration (TOOLCHAIN-10 second run); removes `plannedFeature` marks as packages land (R-11) | debt/carried-host-ui-experimental.md |
 | C241 | M5 test fakes | `internal/testkit/*` | -- | The ephemeral services of TEC-2 | this document TEC-2 |
 | C242 | M5 architecture rules | `tools/harness-gate/analyzers`, `testkit/layercheck` | -- | Archtest and egress-census rules of sec. 3.4 | design.md sec. 4.2 |
+| C243 | Update-manifest publisher | `tools/harness-gate/publish` (new `updatemanifest.go`), `release.yml` signing job | CLI-8 (release side), DH-ADR-ELECTRONUPDATER-1 | **New publishing responsibility** (DH-S-46 does not do this today). For each channel, writes `update.json` (sec. 4.3) from the candidate's archives, plus `SHA256SUMS`. Signs both with the Ed25519 update key: detached `update.json.sig` and `SHA256SUMS.sig`. The key is held only in the protected release environment, separate from the Authenticode certificate `signtool.go` uses. Attaches the four files to the GitHub Release. The release fails closed when the key is absent, so a release never ships unsigned update metadata | libs/electron-updater.md |
 
 ### 3.4 Boundary rules (archtest-enforced, C242)
 
 1. **Senders.** Every package that can transmit data the user did not type into a
-   model request goes through a `host/sharing` permit of one of the nine kinds
-   (sec. 4.1) and through `util/egress`. The census test fails when a new dialer has
+   model request goes through a `host/sharing` permit of a kind in the existing
+   13-row registry (sec. 4.1; M5 adds no row) and through `util/egress`. The census test fails when a new dialer has
    no permit kind. Only `update`'s explicit `dsh update`, a live share the user
    created and a code-host read the user configured run with the off-switch set
    (DH-ADR-27).
@@ -378,6 +427,11 @@ DH-ADR-XCUA-2; known-limit rows 59.10, 59.12).
 7. **One spawn helper.** Every new child (dsh child, ACP, Claude Code, Codex, OAR,
    Chrome, computer-use MCP, language server, hook command, recogniser, `gh`, `glab`,
    `git`, editor) starts through `world/subprocess`; no `os/exec` outside it.
+   **`subprocess.Spec.Detach` is allowed only in `host/launch` (the existing browser
+   opener, `open.go`), `host/openpath` (C179, new) and test packages
+   (`world/subprocess/subprocesstest`, `testkit/scenariodriver`).** Every other M5
+   start is owned (tree owner, `Registry`, stop ladder). The archtest fails on any
+   other package that sets `Detach: true`.
 8. **One tool pipeline.** Client tools, Python tools, plugin tools, browser, computer,
    terminal, recall, LSP and forge-binding tools are pipeline tools; nothing calls a
    tool body directly. Only `workflow` declares the job form (DH-ADR-29).
@@ -400,8 +454,9 @@ projection or a KV namespace of `session/store/sqlite` (modernc, no extension).
 
 | Entity | Kind | Key fields | Owner | Notes |
 |---|---|---|---|---|
-| `SenderKind` | closed enum (Go value) | `session-upload`, `session-log-contribution`, `model-request-extras`, `feedback`, `analytics`, `telemetry`, `update-check`, `translation`, `speech-audio` | `host/sharing` | Nine kinds, each its own setting, all off by default (DH-ADR-9 amended, -27, -32). Golden of the kind list (M5-TC-07) |
-| `Permit` | in-memory | kind, destination, granted-at, revision | `host/sharing` | Cancelled when consent or config changes; one off-switch denies all |
+| `sharing.Kind` registry | closed table (`sharing.table`, `Kinds()`, `Describe()`) | **13 rows today, kept as is**: `model-request`, `session-upload`, `session-log-contribution`, `model-request-extras`, `feedback`, `analytics`, `telemetry`, `update-check`, `account-notices`, `translation`, `speech-audio`, `mcp`, `web-fetch` (per-origin, `PermitTo`) | `host/sharing` (existing, `sharing.go`) | M5 **adds no row and removes none**. `model-request`, `mcp`, `web-fetch` and `account-notices` keep their production callers (`connect/web/deepseekapi`, `connect/web/httpfetch`, `connect/mcp`, `ui/settings/providers`, `boot/builtin`). Golden of the full 13-row `Senders()` order (M5-TC-07) proves nothing was dropped or reordered |
+| M5 optional sender kinds | subset of the registry (no new type) | `session-upload` (C176, C182), `session-log-contribution` (C177), `feedback` (C182), `analytics` + `telemetry` (C174, C175), `update-check` (C180), `translation` (C230), `speech-audio` (C206 remote speech provider); `model-request-extras` stays as it is (no M5 sender) | M5 senders | The nine optional rows of the registry; the eight named rows get their **first production sender** in M5 (today only `human/identity` reads `session-upload`/`telemetry` state and a test hook sends `telemetry`). Each has its own setting and is off by default (DH-ADR-9 amended, -27, -32). M5's other egress uses existing rows: cloud providers C184..C186 and vendor search C170 use `model-request`; OAuth MCP C191 uses `mcp` |
+| `Permit` | in-memory (existing) | kind, destination (endpoint, or the origin for `web-fetch`), context (ends with `sharing/withdrawn` or `sharing/released`), owner context | `host/sharing` | Withdrawn when the kind's setting, its endpoint or origin list, or the off-switch changes; `util/egress` gives an HTTP client only to a permit holder |
 | `report.Event` | value | channel (`product`/`operational`), catalogue key, typed fields | C174 | No free text, no identity field; catalogue declared at `report.Declare` |
 | `identity.InstallationID` | KV | id, created | `human/identity` | Created only by `identity.Ensure` on the first permitted record |
 
@@ -409,7 +464,10 @@ projection or a KV namespace of `session/store/sqlite` (modernc, no extension).
 
 | Entity | Kind | Key fields | Owner | Notes |
 |---|---|---|---|---|
-| `upload/*` events + `uploads` fold | log + fold | session, state (`none/previewed/authorised/sent/cancelled`), preview digest, watermark `seq`, endpoint | C176 | Preview digest must equal the authorised digest; resumable after restart |
+| `session-upload/authorised` | durable, log-only (session-views.md sec. 6.2) | **through `seq`** (the authorised upper bound, fixed at `Preview`), consent event `seq`, destination, **rule-set fingerprint** (ordered redactor ids + versions, baseline included), **preview digest** (SHA-256 over the redacted records `0..through`; this field is added here so a restart can re-check the bytes) | C176 | The immutable consent boundary. Events `0..through` are append-only, so the source never changes. A fork's inherited authorisation is ignored |
+| `session-upload/delivered` | durable, log-only | delivered-through `seq` (the watermark) | C176 | Appended only on per-batch acknowledgement; never beyond `through` |
+| `session-upload/ended` | durable, log-only | reason: `completed`, `cancelled` (off-switch or setting off; never resumed), `needs-reconfirmation`, `unavailable`, `failed` (after `MaxAttempts`) | C176 | Terminal. A new upload needs a new `Preview` + `Authorise` |
+| `upload` fold | fold | state (`none/authorised/delivering/ended`), through, fingerprint, digest, watermark | C176 | Restart reads it to resume |
 | `logupload/accepted` | log | session, highest accepted `seq` | C177 | 2xx appends; oversized event -> `logupload/elided{seq,size}` (U-K1-11) |
 | `logupload.Breaker` | in-memory | state, opened-at, reason | C177 | Opened by vendor rejection (DH-ADR-STORE-10) |
 | `ImportPlan` / `ImportResult` | value | source path, format, sessions, refusals, `seq` map | C178 | Dry run returns the plan; run is one transaction per session, blobs first |
@@ -425,9 +483,10 @@ projection or a KV namespace of `session/store/sqlite` (modernc, no extension).
 
 | Entity | Kind | Key fields | Owner | Notes |
 |---|---|---|---|---|
-| `update.Manifest` | value (fetched) | channel, version, archive URL, checksum, signature | C180 | Fetched with its signature only; no id or version sent |
+| `update.json` (update manifest) | signed JSON file per channel (release asset) | `channel`, `version`, `publishedAt`, `platforms[]` of {`os`, `arch`, `file`, `size`, `sha256`}, optional fields of DH-ADR-ELECTRONUPDATER-4 | C243 writes, C180 reads | Not the textual `manifest.go` release manifest. A detached Ed25519 signature `update.json.sig` (raw 64 bytes, base64) sits beside it, and `SHA256SUMS` + `SHA256SUMS.sig` likewise. The fetch sends no installation id and no running version |
+| `update.TrustRoot` | compiled-in constant | Ed25519 public key(s), key id | C180 (`internal/update/key.go`) | Pinned. The updater trusts no key named in the manifest, no server and not TLS alone. Rotation needs a release signed by the old key that carries the new one. `update.Verifier` takes the trust root as a value, so unit tests pass a test key pair from `testdata`. The guarded 50.9 candidates are built with build tag `dsh_testupdatekey` (the test public key), as `DH-E-ELECTRONUPDATER-2` specifies ("a test update key"). C243 refuses to publish a public release built with that tag |
 | `update.Status` | in-memory | last verified result, available version, `RestartPending`, checked-at | C180 | Read by C181 |
-| `update.Swap` | value | running path, staged path, backup path, owner check | C180 | Single-file swap; refuses an unowned or tampered binary; a running host keeps its image until restart |
+| `update.Swap` | value | running path, staged path, backup path, owner check | C180 | Single-file swap. Refuses an unowned binary, a digest mismatch, a signature that fails under `TrustRoot`, or (Windows) an Authenticode publisher different from the running binary's (DH-LIB-ELECTRONUPDATER-R1). A running host keeps its image until restart |
 
 ### 4.4 Delegation, plugins, jobs
 
@@ -477,13 +536,16 @@ var Key cordis.Key[Reporter]
 func Declare(channel Channel, entries ...Entry) Catalogue
 type Reporter interface{ Record(ctx context.Context, key string, fields Fields) error }
 
-// session/upload (C176)
+// session/upload (C176) -- session-views.md sec. 6.1
 type Uploads interface {
-    Status(session ID) Status
-    Preview(ctx context.Context, session ID) (Preview, error)       // redacted bytes + digest
-    Authorise(ctx context.Context, session ID, digest Digest) error  // digest must match preview
-    Cancel(session ID) error
+    Status() Status                                                    // off | unavailable | ready, destination, identity
+    Preview(ctx context.Context, s session.ID, through event.Seq) (Preview, error) // fixes the upper bound
+    Records(ctx context.Context, s session.ID, p Preview, pg Page) ([]Record, error) // the redacted records, paged
+    Authorise(ctx context.Context, s session.Session, p Preview) error // p carries through, fingerprint, digest
+    Cancel(ctx context.Context, s session.Session) error
 }
+// Preview = {Through event.Seq; RuleSet Fingerprint; Digest; Count; Bytes; First, Last time;
+//            Destination; Identity; Masked summary}
 
 // update (C180)
 type Checker interface{ Check(ctx context.Context) (Status, error) } // manifest + signature only
@@ -545,7 +607,7 @@ type Provider interface{ Prepare(Request) (Prepared, error); Send(ctx, Prepared)
 
 | Route | Principal | Component | Notes |
 |---|---|---|---|
-| `GET/POST /sessions/{id}/upload` (`preview`, `authorise`, `cancel`) | owner | C176 | Preview returns redacted payload + digest |
+| `GET/POST /sessions/{id}/upload` (`preview?through=`, `records`, `authorise`, `cancel`) | owner | C176 | Preview returns `through`, fingerprint, digest and counts; `records` pages the redacted payload; `authorise` posts the whole Preview back |
 | `POST /feedback/{id}/upload` | owner | C182 | Delegates to C176 |
 | `GET /update/status`, `POST /update/check` | owner | C180/C181 | Check fetches manifest only |
 | `POST /workspaces/{id}/open-in/{app}` | owner, local host only | C179/C183 | Absent away from the host |
@@ -584,7 +646,7 @@ type Provider interface{ Prepare(Request) (Prepared, error); Send(ctx, Prepared)
 | LSP | C193 | Content-Length framing, `initialize`, `textDocument/*` navigation |
 | MCP OAuth | C191 | Authorization code + PKCE, refresh, revocation endpoint |
 | CDP | C204 | `--remote-debugging-pipe`; `fetch` pause for every top-level request |
-| Update manifest | C180 | Signed manifest of the DH-S-46 release (`DH-LIB-ELECTRONBUILDER`), archive checksum |
+| Update manifest | C243 -> C180 | `GET <release>/update.json` and `update.json.sig` only (automatic check). `dsh update` then fetches the archive, `SHA256SUMS` and `SHA256SUMS.sig`. Verification order: signature under the compiled-in Ed25519 key, then version > running, then archive SHA-256 == manifest, then platform publisher (Windows). This is not the DH-S-46 textual release manifest |
 
 ---
 
@@ -595,15 +657,22 @@ Each flow names the components it crosses and the proof row that covers it.
 ### F1 Consented session upload (VIEW-9, HUMAN-10; M5-TC-09, 50.9 `DH-E-VIEW-4`)
 
 ```
-user -> ui (session menu "Upload")       -> C176.Preview(session)
-C176: read events after watermark -> redactor registry -> preview bytes + digest
-ui shows the exact payload; user clicks Authorise(digest)
-C176.Authorise: digest == preview digest? else refuse
-  -> host/sharing.Permit(kind=session-upload, dest=endpoint)   [off-switch => denied]
-  -> append upload/authorised -> uploader -> util/egress -> endpoint
-  -> append upload/sent{watermark}
-restart mid-send -> uploads fold says authorised, not sent -> resume from watermark
-feedback (C182) with "attach session" -> same Preview/Authorise pair; nothing else sends
+user -> ui (session menu "Upload", or feedback "attach session") -> C176.Preview(s, through=consent seq)
+C176: events 0..through -> redactor registry (baseline last) -> Preview{through, fingerprint, digest, counts}
+ui pages C176.Records(p) = the exact redacted records; user clicks Authorise(p)
+C176.Authorise: recompute redacted 0..through; fingerprint and digest == p? else refuse
+  -> host/sharing.PermitFor(owner, kind=session-upload)   [off-switch or setting off => denied]
+  -> append session-upload/authorised{through, consent seq, destination, fingerprint, digest}
+  -> uploader: records (watermark, through] -> util/egress -> endpoint
+  -> per acknowledged batch: append session-upload/delivered{seq}; at through -> ended{completed}
+restart mid-send -> upload fold: authorised, watermark < through
+  -> recompute fingerprint of the mounted redactors: differs -> ended{needs-reconfirmation}, nothing sent
+  -> recompute digest of redacted 0..through (e.g. baseline now masks a different secret set):
+     differs -> ended{needs-reconfirmation}, nothing sent
+  -> both equal -> new permit -> resume after watermark; never past through
+off-switch / setting off during send -> permit context ends -> ended{cancelled}; not resumed later
+collector down -> bounded retries -> ended{failed}; user may start a new Preview
+feedback (C182) -> same Preview/Records/Authorise; nothing else sends
 ```
 
 ### F2 Session-log contribution with elision and breaker (STORE-9; M5-TC-10, 50.9 `DH-E-STORE-4`)
@@ -627,13 +696,17 @@ dsh import upstream <dir> -> per session: copy blobs -> one tx: events with seq 
 ### F4 Update check and `dsh update` (CLI-8, WEBAPP-10; M5-TC-12, 50.9 `DH-E-ELECTRONUPDATER-2`, `DH-E-WEBAPP-3`, 58.2 `DH-E-ELECTRONUPDATER-1`)
 
 ```
-web host, update.check=on -> permit(update-check) -> GET manifest + signature (no id, no version)
-  -> verify signature -> newer? update.Status{available} -> C181 shows notice; nothing downloaded
+release side (C243, release.yml, protected environment holding the Ed25519 update key):
+  candidate archives -> update.json + SHA256SUMS -> sign both (Ed25519) -> *.sig
+  -> attach 4 files to the GitHub Release beside DH-S-46's assets; no key -> release fails
+web host, update.check=on -> permit(update-check) -> GET update.json + update.json.sig (no id, no version)
+  -> verify sig under compiled-in TrustRoot -> newer? update.Status{available} -> C181 notice; nothing downloaded
 off-switch set -> automatic check stops; explicit commands still run (DH-ADR-27)
-user: dsh update -> print address -> fetch manifest -> verify -> confirm (unless --yes)
-  -> download archive -> checksum -> owner check of running binary path
+user: dsh update -> print address -> fetch update.json(+sig) -> verify -> confirm (unless --yes)
+  -> download archive + SHA256SUMS(+sig) -> verify sig -> sha256 == manifest -> publisher check (Windows)
+  -> owner check of running binary path
   -> stage -> single-file swap (backup kept) -> running host untouched -> RestartPending
-tampered manifest / foreign signature / unowned binary -> refuse, nothing replaced
+tampered manifest / foreign key / digest mismatch / unowned binary -> refuse, nothing replaced
 old page after host replaced by new release -> stream reconnect sees new build -> "reload"
 ```
 
@@ -745,7 +818,9 @@ until reached / Stop / StopAll / feature disabled / host restart -> stream close
 ```
 reader clicks "translate" on reasoning -> C231 -> C229.Lookup(digest) hit? show
 miss -> provider (model) Prepare -> append translation/request -> Send -> translation/outcome
-web provider (only in an operator layer) -> permit(translation) -> one paragraph -> endpoint
+web provider (only in an operator layer) -> permit(translation) -> one paragraph -> web.Config endpoint
+  gate: endpoint = loopback fake (M5-TC-43); 58.17: real Bing / Google via tls-proxy (M5-TC-52)
+  endpoint refuses / unreachable -> outcome{unavailable}; that provider's acceptance steps are dropped (D-M5-5)
 ```
 
 ### F16 Chat export imported twice (XINSPECT-7; M5-TC-40, 56.10 `DH-E-XINSPECT-4`)
@@ -758,11 +833,17 @@ import again -> same imported_from -> skipped (already-imported); continue one -
 ### F17 M5 closure (S58, S59; M5-TC-47..M5-TC-55)
 
 ```
-closure checker (C238): entry: DH-S-48 closed? else refuse with blockers
+closure checker (C238): build or gate row? always allowed (D-M5-1)
+  stage closure / counted guarded / S58 / S59 record: DH-S-48 closed? else refuse with blockers
 S58: per scenario evidence record {scenario, preflight result, versions of external programs,
-     account class (never the credential), outcome}; failed preflight = fail; macOS = not run
+     account class (never the credential), outcome}
+     outcome in {passed, fail, fail (preflight), dropped (environment unavailable: svc),
+                 open (credential policy), not run (macos-return-stage)}   (sec. 0.1)
+     dropped without a preflight record -> refuse; open only for D-M5-3 scenarios -> else refuse
+S58 closed iff every scenario left in the exit set passed
 S59: 204-row table {unit id, page, product surface, asserting test}; K2 regeneration finds every row
-milestone record: M5 reached iff S58 and S59 closed; each feature enabled only on passed platforms
+milestone record: M5 reached iff S58 and S59 closed; each feature enabled only on passed platforms;
+                  dropped, open and macOS features written disabled into the M5 enabling table
 ```
 
 ---
@@ -772,10 +853,10 @@ milestone record: M5 reached iff S58 and S59 closed; each feature enabled only o
 | Id | Invariant | Proof |
 |---|---|---|
 | INV-M5-1 | A fresh home sends nothing: no sender kind transmits before its setting is on; the off-switch stops all automatic senders | M5-TC-07 (recording endpoint, every profile); 58.2 `DH-E-HOST-3` |
-| INV-M5-2 | An upload transmits exactly the previewed bytes, and only after `Authorise` with the preview digest | M5-TC-09 |
+| INV-M5-2 | An upload transmits only records `0..through` of an authorised preview, redacted under the authorised rule-set fingerprint, and their digest equals the authorised digest, including after a restart. Any change in fingerprint or digest ends the upload `needs-reconfirmation` with nothing more sent; nothing is sent before `Authorise` | M5-TC-09 |
 | INV-M5-3 | `dsh update` never replaces an unowned or unverified binary; a running host keeps its image | M5-TC-12 |
 | INV-M5-4 | The importer never writes a partial session and never touches the store read path | M5-TC-11 |
-| INV-M5-5 | Every child process M5 starts is owned and gone after stop, cancel or host exit | M5-TC-15, -24, -27, -34; S58 process lists |
+| INV-M5-5 | Every **owned** child process M5 starts (all except C179's detached "open in" launches) is in a `Registry` and gone after stop, cancel or host exit | M5-TC-15, -24, -27, -34; S58 process lists (detached launches excluded by pid) |
 | INV-M5-6 | The default binary links no cloud vendor module and mounts no `x/` entry | M5-TC-14, M5-TC-56 goldens |
 | INV-M5-7 | The model cannot change the profile: no model-reachable path to `config.Service.Apply` | M5-TC-19 (DH-T-BOOT-21/-24) |
 | INV-M5-8 | Only `workflow` holds a token beyond its call, and only while its job lives | M5-TC-20 (catalogue test) |
@@ -787,6 +868,7 @@ milestone record: M5 reached iff S58 and S59 closed; each feature enabled only o
 | INV-M5-14 | Credentials never appear in the HTTP capture, a log, a page or an evidence record | M5-TC-36, M5-TC-17; S58 evidence lint |
 | INV-M5-15 | A request to the model or a sender is in the log before it is sent (auto review, timeline reports, translation, vendor search) | M5-TC-05, -32, -39, -43 |
 | INV-M5-16 | Worktree cleanup removes only what the harness created and is clean and unreferenced | M5-TC-27 |
+| INV-M5-17 | Among M5 components only `host/openpath` starts detached processes (the existing `host/launch` browser opener is the only other production user). Each one is a catalogued application on a registered workspace path, started for the local owner, with null-device streams. It is not in a `Registry`, is not stopped by host stop or exit, and is never treated as a leak | M5-TC-08 (fake start asserts `Detach`, argv, streams), M5-TC-57 (archtest rule 7), 58.18 `DH-E-HOST-10` |
 
 ---
 
@@ -821,7 +903,7 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 |---|---|---|
 | `service:sqlite-embedded` | `modernc.org/sqlite` v1.62.0 in-process on a `testkit/temphome` home | M5 adds tables, KV namespaces and folds only; no virtual table or loadable extension beyond the FTS5 compiled into modernc (already asserted by M4 TC-03) |
 | `service:tempfs` | `t.TempDir()` homes, workspaces, plugin dirs, staged binaries | none needed |
-| `service:loopback-http` | `httptest` servers from `testkit` (C241): `uploadsink` (recording upload/feedback/analytics/telemetry collector), `updatefeed` (signed manifest + archive, signed with a test key committed under `testdata`), `cloudcred` (fake STS/metadata/Entra token endpoints and a SigV4-checking fake Bedrock), fake vendor search and session-log endpoints, fake OAuth issuer (PKCE, refresh, revoke), fake translation endpoint, fake remote speech endpoint | loopback only; the egress census allows loopback |
+| `service:loopback-http` | `httptest` servers from `testkit` (C241): `uploadsink` (recording upload/feedback/analytics/telemetry collector), `updatefeed` (serves `update.json`, `SHA256SUMS`, their `.sig` files and an archive, signed at test time with an Ed25519 test key pair committed under `testdata`; also a tampered and a foreign-key variant), `cloudcred` (fake STS/metadata/Entra token endpoints and a SigV4-checking fake Bedrock), fake vendor search and session-log endpoints, fake OAuth issuer (PKCE, refresh, revoke), fake translation endpoint, fake remote speech endpoint | loopback only; the egress census allows loopback |
 | `service:dsh-process` | `testkit/dshbin` builds `dsh` once; `testkit/launcher` starts, kills (`procwait`) and restarts processes on one home | real binary, real store; used for restart, kill-mid-operation and sdkchild proofs |
 | `service:stub-mcp` | `testkit/stubmcp` (stdio and HTTP), extended with prompt templates (C169), an OAuth-protected HTTP mode (C191), a computer-use recipe (C203) and a browser-tool recipe (C205) | built from the same `mcp-go` module as production |
 | `service:stub-plugin` | `testkit/stubplugin` built from `wire/plugin/kit` | protocol v1 on both sides |
@@ -833,20 +915,23 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 | `service:git` | the lane's `git` (M1 lanes require it) on temp repositories | C208 runs the real `git worktree` commands |
 | `service:pty` | the lane's own pseudo-terminal (ConPTY on `win.ps1`, `creack/pty` on `wsl.sh`), already used by M4 C112 | C220 terminal tools run on a real terminal |
 | `service:go-toolchain` | the lane's Go (`go-floor-1-27-4`) | `go list -deps` per build tag; cross builds; archtest |
+| `service:repo-files` | the lane's own read-only checkout (ledger, fragments, `impl.md`, committed pages, `testdata`) | committed files only; a test that reads them is not `in-process` |
+| `service:hugo-build` | `tools/hugo` (separate module pinning `github.com/gohugoio/hugo`); its `TestMain` builds `website/` into `t.TempDir()` with warnings as errors (`GOWORK=off`, `-count=1`) | Hugo is a Go module fetched like any dependency; no install, no docker |
 
-### TEC-3 Provided services (preflight first; fail on preflight failure)
+### TEC-3 Provided services (preflight first; preflight failure = `fail (preflight)`; an environment that cannot be obtained = `dropped`, D-M5-5)
 
 | Service | Provided how | Preflight | Used by |
 |---|---|---|---|
 | `service:windows-host`, `service:linux-wsl` | Gate lanes (M4, `platforms-windows-wsl`) | M4 preflights | all gate rows; sandbox confinement of hooks (bwrap/Landlock on WSL) |
 | `service:chromium` | `harness-browser-lane.yml` hosted image Chrome as `DSH_BROWSER`; on the S58 machine an installed stable Chrome (XCUA-2 looks for stable Chrome only) | `browser.Require` | browser-lane UI rows; C204 conformance; 58.9 |
 | `service:model-route-claude-code` / `service:model-route-copilot` | Owner's signed-in client (`models-signed-in-claude-copilot`, DH-ADR-41) | one tiny completion | real-model scenarios of S58 (XHOOKS-3, XINSPECT-2/3, XMISC-1..4, BOOT-5, EXT-3, SUBAGENT-*) |
-| `service:vendor-key` | Vendor API key at run time only (M4 D-3 extended only if Q `m5-cloud-and-vendor-credentials` says so) | one listing request | 50.9 `DH-E-STORE-4`, 58.19 `DH-E-CONNECT-8` |
+| `service:vendor-key` | **Not provided (D-M5-3).** No vendor API key is supplied; M4 D-3 is not extended | -- | 50.9 `DH-E-STORE-4`, 58.19 `DH-E-CONNECT-8`: recorded `open (credential policy)` |
 | `service:vendor-upload-endpoint` | Vendor's upload endpoint + opted-in test account (DH-S-50 entry, E6) | authenticated no-op probe | 50.9 `DH-E-VIEW-4`; 58.2 `DH-E-HUMAN-5` |
-| `service:recording-collector` + `service:tls-proxy` | Operator-run recording collector and TLS-intercepting proxy (E6) | proxy CA installed, one recorded request | 58.2 `DH-E-HOST-3`, `DH-E-UISET-2`; 58.18 `DH-E-HOST-12`; 58.17 `DH-E-XMISC-2`; 58.19 `DH-E-CONNECT-8` |
-| `service:published-release` | A signed release at GitHub Releases (M4 D-4) newer than the binary under test; a tampered copy for the negative case | fetch manifest + verify signature | 50.9 `DH-E-ELECTRONUPDATER-2`, `DH-E-WEBAPP-3`; 58.2 `DH-E-ELECTRONUPDATER-1` |
+| `service:recording-collector` + `service:tls-proxy` | Operator-run recording collector and TLS-intercepting proxy (E6); the proxy CA is added through `egress.Config.ExtraCACerts` | proxy CA installed, one recorded request | 58.2 `DH-E-HOST-3`, `DH-E-UISET-2`; 58.18 `DH-E-HOST-12`; 58.17 `DH-E-XMISC-2` (records the requests only; it is not the translation backend); 58.19 `DH-E-CONNECT-8` |
+| `service:web-translation-endpoints` | The **real** public Bing and Google translation endpoints, set as `web.Config.BingEndpoint` / `GoogleEndpoint` in an operator configuration layer on the S58 machine (the web provider is never mounted by a shipped bundle, DH-ADR-36), reached over the internet **through** `service:tls-proxy` so each request is recorded. Neither the recording collector nor the TEC-2 `service:loopback-http` fake may stand in: they prove gate behaviour only (M5-TC-43) | per provider, one one-word translation through the proxy, answered and recorded | 58.17 `DH-E-XMISC-2`. **Failure / open state:** an endpoint that refuses, rate-limits, needs a key the run does not have, or is unreachable is recorded as provider `unavailable` with the response or error, and that provider's real-endpoint steps are recorded `dropped (environment unavailable: <provider>)` (D-M5-5), never `passed`; the other provider is still run. If neither provider answers, the whole scenario is `dropped` and the web provider stays unmounted (it is never shipped anyway, DH-ADR-36) |
+| `service:published-release` | Two release candidates N and N+1 built by `release.yml` **with C243 in place** and the `dsh_testupdatekey` tag, signed with the test update key, published to a private feed (a release or static directory only the testers reach, with request logging), plus a tampered copy and a foreign-key copy. No such release exists today: DH-S-46 publishes no `update.json`. The production key is not needed for this run (Q `m5-update-key`) | fetch `update.json` + `.sig` and verify under the test key | 50.9 `DH-E-ELECTRONUPDATER-2`, `DH-E-WEBAPP-3`; 58.2 `DH-E-ELECTRONUPDATER-1` |
 | `service:upstream-sessions` | Session files written by a real upstream release, incl. one format-4 and one older file (E8) | file headers read | 50.9 `DH-E-STORE-3` |
-| `service:aws-account`, `service:gcp-project`, `service:azure-deployment` | Real cloud accounts with model access, credentials in the platform chain at run time (E6) -- **conflicts with `models-signed-in-claude-copilot`**, Q `m5-cloud-and-vendor-credentials` | `sts get-caller-identity` / ADC token / Entra token | 58.1 |
+| `service:aws-account`, `service:gcp-project`, `service:azure-deployment` | **Not provided (D-M5-3)**: only the signed-in Claude Code / Copilot routes are used (`models-signed-in-claude-copilot`) | -- | 58.1: `DH-E-LLM-7`, `-8`, `-9` recorded `open (credential policy)`; LLM-7/8/9 stay behind their build tags, out of every release |
 | `service:acp-agent`, `service:claude-code`, `service:codex` | Installed and signed-in by the tester (E8) | version + one answer | 58.7, 54.7 `DH-E-SUBAGENT-7` (Codex) |
 | `service:oar-node` | Node 24+, released OAR, one installed native runtime (E8) | `node --version`, OAR start/stop | 58.8 |
 | `service:language-servers` | `gopls` and the TypeScript language server installed in the session's world (E4) | `initialize` round trip | 58.4 `DH-E-CONNECT-4` |
@@ -862,7 +947,7 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 | `service:tmux` | Linux tmux (E4) | `tmux -V` | 58.19 `DH-E-CONTEXT-6` |
 | `service:libreoffice` | Operator-installed LibreOffice (DH-ADR-20) | `soffice --version` | 58.19 `DH-E-MEDIA-6` |
 | `service:vendor-chat-export` | A real export from the vendor's chat website (E8) | ZIP lists conversations | 56.10 `DH-E-XINSPECT-4` |
-| macOS host | none: **out of scope (`macos-return-stage`)** unless Q `m5-macos-scope` changes it | -- | the macOS third of `DH-E-ELECTRONUPDATER-2`; macOS-only computer-use drivers; macOS rows of `DH-E-HOST-10` |
+| macOS host | none: **out of scope (`macos-return-stage`, D-M5-2)** | -- | the macOS third of `DH-E-ELECTRONUPDATER-2`; macOS-only computer-use drivers; macOS rows of `DH-E-HOST-10`: all `not run (macos-return-stage)` |
 
 ### TEC-4 Contract rows
 
@@ -874,16 +959,16 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 | M5-TC-04 | Terminal location (CONTEXT-11) | in-process | fake shell-call results (pane answer, denied, inherited env only); real tmux is M5-TC-52 | gate |
 | M5-TC-05 | Prompt commands, vendor search, remote watch (CONNECT-10, -11, SANDBOX-10) | `service:stub-mcp` + `service:loopback-http` + `service:fake-ssh` | stub prompts; fake search returning sourced/unsourced answers (log-before-send asserted); reconnect resync | gate |
 | M5-TC-06 | Range image, TS client, plugin fiber ownership (MEDIA-7, SDK-11, EXT-9) | `service:fake-soffice` + `golden` (generated TS equals `clients/typescript`) + `service:stub-plugin` | invalid sheet refused before process start; stalled plugin gets `events/gap` | gate |
-| M5-TC-07 | Sender kinds, off-switch, typed channels, usage counting (HOST-6, UICORE-9; DH-ADR-27, -32) | in-process + `golden` (nine-kind list) + `service:loopback-http` (`uploadsink`) | fresh home in every shipped profile: zero requests; each kind toggled; off-switch silences all but explicit `dsh update` | gate |
-| M5-TC-08 | "Open in" (HOST-9, UISIDE-9 / H-20) | in-process (fake locator catalogue, fake `HostKey` start) + `golden` (panel render) | real applications are M5-TC-48 | gate; browser-lane render |
-| M5-TC-09 | Consented upload and feedback upload (VIEW-9, HUMAN-10 / H-15) | `service:sqlite-embedded` + `service:loopback-http` + `service:dsh-process` | preview digest == sent bytes; no request before `Authorise`; kill and restart resumes | gate |
+| M5-TC-07 | Sender kinds, off-switch, typed channels, usage counting (HOST-6, UICORE-9; DH-ADR-27, -32) | in-process + `golden` (full 13-row `sharing.Senders()` table, unchanged by M5: no row added, removed or reordered) + `service:loopback-http` (`uploadsink`) | fresh home in every shipped profile: zero requests; each of the eight M5 sender kinds toggled on its own; existing `model-request`, `mcp`, `web-fetch` callers unaffected; off-switch silences all but explicit `dsh update` | gate |
+| M5-TC-08 | "Open in" (HOST-9, UISIDE-9 / H-20) | in-process (fake locator catalogue; fake `subprocess` starter records the `Spec`: `Detach` true, argv = locator + registered workspace path, null-device streams, no `Registry` entry) + `golden` (panel render) | real applications are M5-TC-48; the detached application is left running after host exit by design (INV-M5-17) | gate; browser-lane render |
+| M5-TC-09 | Consented upload and feedback upload (VIEW-9, HUMAN-10 / H-15) | `service:sqlite-embedded` + `service:loopback-http` + `service:dsh-process` | preview digest == digest of what `uploadsink` received; no request before `Authorise`; events appended after the preview are never sent (upper bound); kill and restart resumes after the watermark only when fingerprint and digest still match; a changed redactor set, or a changed baseline secret set, after restart ends `needs-reconfirmation` with zero further requests; off-switch -> `cancelled`, not resumed (DH-T-VIEW-21, -22) | gate |
 | M5-TC-10 | Session-log contribution (STORE-9, U-K1-11) | `service:loopback-http` + `service:sqlite-embedded` | fake vendor 2xx/4xx; oversized event elided; breaker opens | gate |
 | M5-TC-11 | Upstream importer (STORE-10) | `golden` (committed synthetic format-4 fixture -> committed event dump) + `service:sqlite-embedded` | the fixture is built from the format description; the real upstream files are the guarded half (M5-TC-13) -- the golden is the only honest equality proof because no upstream code exists in this tree | gate |
-| M5-TC-12 | Updater and page status (CLI-8, WEBAPP-10; DH-T-CLI-15, DH-T-ELECTRONUPDATER-1..4) | `service:loopback-http` (`updatefeed`) + `service:tempfs` + `service:dsh-process` | swap a copy of the built `dsh` in a temp dir; tampered manifest, foreign key, unowned file refused; running host keeps its image | gate; browser-lane render |
-| M5-TC-13 | Guarded 50.9 (`DH-E-STORE-3`, `-STORE-4`, `DH-E-VIEW-4`, `DH-E-ELECTRONUPDATER-2`, `DH-E-WEBAPP-3`) | `service:upstream-sessions`, `service:vendor-key`, `service:vendor-upload-endpoint`, `service:published-release`, `service:second-machine-browser`, `service:windows-host`, `service:linux-wsl` | provided, preflighted; macOS third of ELECTRONUPDATER-2 `not run` under D-2 | guarded |
+| M5-TC-12 | Updater, page status and update-manifest publisher (CLI-8, WEBAPP-10, C243; DH-T-CLI-15, DH-T-ELECTRONUPDATER-1..4) | `service:loopback-http` (`updatefeed`) + `service:tempfs` + `service:dsh-process` + `golden` (`update.json` rendered by C243 from a fixed candidate; signature verified with the `testdata` key) | swap a copy of the built `dsh` in a temp dir; tampered manifest, foreign key, digest mismatch, unowned file refused; running host keeps its image; C243 with no key fails the publish step | gate; browser-lane render |
+| M5-TC-13 | Guarded 50.9 (`DH-E-STORE-3`, `-STORE-4`, `DH-E-VIEW-4`, `DH-E-ELECTRONUPDATER-2`, `DH-E-WEBAPP-3`) | `service:upstream-sessions`, `service:vendor-upload-endpoint`, `service:published-release`, `service:second-machine-browser`, `service:windows-host`, `service:linux-wsl` | provided, preflighted; counts toward DH-S-50 closure only after DH-S-48 closes (D-M5-1); `DH-E-STORE-4` `open (credential policy)` (D-M5-3, no `service:vendor-key`); unobtainable environments `dropped` (D-M5-5); macOS third of ELECTRONUPDATER-2 `not run` (D-M5-2) | guarded |
 | M5-TC-14 | Cloud providers (LLM-7, -8, -9; DH-T-LLM-17) | in-process (fake signer/token source) + `service:loopback-http` (`cloudcred`) + `golden` (`go list -deps` default build: no vendor module; catalogue: no sign-in component, INV-M5-11) + `service:go-toolchain` (tagged builds compile) | real accounts are M5-TC-47 | gate |
 | M5-TC-15 | External children (SUBAGENT-7, -8) | `service:stub-children` + `service:dsh-process` | stub ACP, Claude stand-in, Codex stand-in; cancel leaves no process (`procwait`) | gate |
-| M5-TC-16 | Client tools (SDK-7, PYSDK-5) | in-process (Go client tools) + `golden` (generated Python module) + `service:python-runtime` (dispatcher test) | lane CPython; preflight fails the row if absent; PYSDK-5 acceptance waits for Q `m5-pysdk-5-scope` | gate (Go, golden); lane (Python) |
+| M5-TC-16 | Client tools (SDK-7, PYSDK-5) | in-process (Go client tools) + `golden` (generated Python module) + `service:python-runtime` (`unittest` dispatcher test against the fake peer: `DH-T-PYSDK-14` declared tools in the handshake, decoded arguments on a worker thread, return value and exception replies, cancellation event, duplicate name rejected) | lane CPython; preflight fails the row if absent; PYSDK-5 built per D-M5-4; its real-model half is `DH-E-PYSDK-4` in M5-TC-49 | gate (Go, golden); lane (Python) |
 | M5-TC-17 | MCP OAuth and connectors (CONNECT-4, -9) | `service:stub-mcp` (OAuth mode) + `service:loopback-http` (issuer) + in-process secret-store backend | token never in log/page (grep of log and render) | gate |
 | M5-TC-18 | Language servers (CONNECT-5) | `service:stub-children` (`stublsp`) + `service:tempfs` | crash/restart, idle exit, non-BMP positions | gate |
 | M5-TC-19 | Model-authored plugin, `plugin_manager`, creator preset (EXT-7, BOOT-10, BUNDLE-10) | `service:stub-plugin` + `service:tempfs` + `golden` (profile bytes before == after attach; creator composition) | headless refusal; detach on resume | gate |
@@ -910,40 +995,47 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 | M5-TC-40 | Chat import (XINSPECT-7) | `golden` (synthetic export fixture -> sessions) + `service:sqlite-embedded` | second import skips; limits refused | gate |
 | M5-TC-41 | Viewer access (XSHARE-1, -3) | `golden` (access table for `share-viewer`) + `service:dsh-process` + `service:chromium` (two contexts) | every state-changing route refuses the viewer | gate; browser-lane |
 | M5-TC-42 | Share lifecycle (XSHARE-2) | in-process (fake clock) + `service:dsh-process` (restart ends shares) | 8 concurrent cap; idempotent stop | gate |
-| M5-TC-43 | Translation seam, web provider, reasoning view (XMISC-1, -2, -3) | `service:sqlite-embedded` + in-process (`testkit/model`) + `service:loopback-http` (recording web endpoint) | one paragraph only, under permit | gate |
+| M5-TC-43 | Translation seam, web provider, reasoning view (XMISC-1, -2, -3) | `service:sqlite-embedded` + in-process (`testkit/model`) + `service:loopback-http` (recording web endpoint) | one paragraph only, under permit. The loopback fake proves the gate behaviour of the web provider (one paragraph, permit, `unavailable` on refusal); it does **not** prove `DH-E-XMISC-2`, which needs `service:web-translation-endpoints` (M5-TC-52) | gate |
 | M5-TC-44 | Title, feature guide, optional bundles (XMISC-4, -5, -6) | in-process + `golden` (shipped bundles: no web provider mounted) | no model-side enable path | gate |
 | M5-TC-45 | Image viewer, file drag, restart preview (UICHAT-9, UISET-10) | in-process (preview/apply revision) + `service:chromium` | browser-lane | gate; browser-lane |
 | M5-TC-46 | Six languages (UICORE-10) | `golden` (catalogue key coverage per namespace) | English and Chinese mandatory | gate |
-| M5-TC-47 | 58.1 cloud (`DH-E-LLM-7`, `-8`, `-9`) | `service:aws-account`, `service:gcp-project`, `service:azure-deployment` | provided; Q `m5-cloud-and-vendor-credentials` | acceptance |
+| M5-TC-47 | 58.1 cloud (`DH-E-LLM-7`, `-8`, `-9`) | none provided: `service:aws-account`, `service:gcp-project`, `service:azure-deployment` are not supplied (D-M5-3) | each scenario recorded `open (credential policy)`; removed from the DH-S-58 exit set; carried as an open ledger row; features disabled (build-tagged, unreleased). The gate half of LLM-7/8/9 is M5-TC-14 | acceptance (open) |
 | M5-TC-48 | 58.2, 58.3, 58.18 senders, update check, open in, directory, file out (`DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5`, `DH-E-ELECTRONUPDATER-1`, `DH-E-HOST-5`, `DH-E-UISIDE-4`, `DH-E-UICHAT-6`, `DH-E-HOST-10`, `DH-E-HOST-12`) | `service:recording-collector`, `service:tls-proxy`, `service:published-release`, `service:vendor-upload-endpoint`, `service:host-desktop-apps`, `service:second-machine-browser`, `service:chromium` | provided | acceptance |
 | M5-TC-49 | 58.4..58.8 runtimes (`DH-E-CONNECT-2`, `-4`, `DH-E-PTC-6`, `DH-E-UIWORK-2`, `DH-E-PYSDK-4`, `DH-E-SUBAGENT-4`, `-5`, `DH-E-ACPSDK-2`, `DH-E-CLAUDEAGENTSDK-1`, `DH-E-CODEX-1`, `DH-E-OAR-1`, `DH-E-XHOOKS-4`) | `service:mcp-confined`, `service:language-servers`, `service:python-runtime`, `service:acp-agent`, `service:claude-code`, `service:codex`, `service:oar-node`, `service:model-route-claude-code`, `service:chromium` (PTC-6, UIWORK-2 two tabs, SUBAGENT-4/-5 approvals) | provided | acceptance |
 | M5-TC-50 | 58.9..58.11 desktop automation (`DH-E-MEDIA-4`, `DH-E-XCUA-2`, `-3`, `DH-E-MEDIA-5`, `DH-E-XCUA-1`, `DH-E-XCUA-4`) | `service:chromium`, `service:oar-node` (Node for XCUA-3), `service:computer-use-desktop`, `service:speech-recogniser` | provided; a macOS-only driver is `not run` under D-2 | acceptance |
 | M5-TC-51 | 58.12..58.14 hooks, delivery, terminals (`DH-E-XHOOKS-1`, `-2`, `-3`, `-5`) | `service:claude-code`, `service:codex` (hook files), `service:github-delivery-repo`, `service:model-route-claude-code` | provided | acceptance |
-| M5-TC-52 | 58.15..58.19 inspector, share, translation, tmux, search, worksheet (`DH-E-XINSPECT-1..3`, `DH-E-XSHARE-1`, `-2`, `DH-E-XMISC-1..4`, `DH-E-CONTEXT-6`, `DH-E-CONNECT-8`, `DH-E-MEDIA-6`) | `service:chromium`, `service:second-machine-browser`, `service:model-route-claude-code`, `service:tls-proxy`, `service:tmux`, `service:vendor-key`, `service:libreoffice` | provided | acceptance |
-| M5-TC-53 | S59 table: 204 unit ids vs the ledger (59.1..59.14) | `golden` (generated table equals `trace/fragments/K2.jsonl` selection; counts 56 + 148) | in-tree files | gate |
-| M5-TC-54 | S59 second TOOLCHAIN-10 run (59.15) | in-process (docs build check: every K2 row found on a page by unit id) | in-tree | gate |
-| M5-TC-55 | S59 product surfaces (each row with a surface has a test asserting its text) | in-process + `golden` per surface | -- | gate; `manual` observed limit per step (impl.md) |
+| M5-TC-52 | 58.15..58.19 inspector, share, translation, tmux, search, worksheet (`DH-E-XINSPECT-1..3`, `DH-E-XSHARE-1`, `-2`, `DH-E-XMISC-1..4`, `DH-E-CONTEXT-6`, `DH-E-CONNECT-8`, `DH-E-MEDIA-6`) | `service:chromium`, `service:second-machine-browser`, `service:model-route-claude-code`, `service:tls-proxy`, `service:web-translation-endpoints` (58.17 `DH-E-XMISC-2`, real Bing and Google; unreachable => provider `unavailable`, its steps `dropped`, D-M5-5), `service:tmux`, `service:libreoffice` | provided; `DH-E-CONNECT-8` `open (credential policy)` (D-M5-3: no vendor key); unobtainable environments `dropped` (D-M5-5) | acceptance |
+| M5-TC-53 | S59 table: 204 unit ids vs the ledger (59.1..59.14) | in-process (pure selector `limitSet(ledgerRows, stage="DH-S-59")` over rows constructed in the test: counts 56 + 148, D-7-style additions by id) + `golden` (committed exit table equals the selection) + `service:repo-files` (`harness-trace` reads `trace/ledger.jsonl`, `trace/fragments/K2.jsonl`) | lane checkout, read-only | gate |
+| M5-TC-54 | S59 second TOOLCHAIN-10 run (59.15) | Three parts, none claimed in-process for I/O. (a) **Generation**: `service:go-toolchain` + `service:tempfs` + `service:repo-files`: `go run ./tools/harness-trace limits` (extended from the S47 K1 set to the DH-S-59 K2 set) writes the pages into a temp copy of `docs/harness/limits/`. (b) `golden`: the generated pages equal the committed pages (`TestLimitPagesMatchTheSet`, `TestHandTailSurvivesRegeneration`), and `harness-trace limits --check` passes. (c) **Site build**: `service:hugo-build`: `tools/hugo` `TestMain` builds `website/` with the pinned Hugo into a temp dir, and every K2 unit id is found as an anchor on a built page. A separate **in-process** row covers only the pure matcher `missingUnits(set, pages map[string]string)` over data built in the test | lane checkout; Hugo from the pinned Go module (no install) | gate |
+| M5-TC-55 | S59 product surfaces (each row with a surface has a test asserting its text) | in-process (each owning package's own surface-text unit test) + `service:repo-files` (`TestCommittedExitTableIsComplete`, `TestExitTableSurfaceNamesAnExistingTest` read the exit table and the repository) + `golden` per surface | `TestPlannedFeaturesAreNotShipped` must lose each `plannedFeature` mark whose package M5 creates (R-11) | gate; `manual` observed limit per step (impl.md) |
 | M5-TC-56 | Default-off composition (design.md sec. 4.2; INV-M5-6) | `golden` (composed shipped profiles: no `x/` entry, no cloud provider, no web translation) | -- | gate |
-| M5-TC-57 | Architecture rules (C242; sec. 3.4) | in-process (archtest + egress census over `go list -deps`) | `service:go-toolchain` | gate |
-| M5-TC-58 | M5 entry and closure checker (C238) | in-process (`tools/harness-gate/closure` with `testdata` records) | -- | gate |
+| M5-TC-57 | Architecture rules (C242; sec. 3.4) | `service:go-toolchain` (`go list -deps -json` per build tag, a subprocess) + in-process (rule evaluator over the parsed package graph built in the test, incl. rule 7's `Detach` allow-list) | lane Go toolchain | gate |
+| M5-TC-58 | M5 entry and closure checker (C238) | in-process (checker function over stage records constructed in the test) + `service:repo-files` (`tools/harness-gate/closure` CLI reading committed `testdata` records and `impl.md`) | lane checkout | gate |
 
 ### TEC-5 Rules for downstream documents
 
 1. implementation-plan.md cites an M5-TC row for every step's exit; a step whose row
    is `service:*` provided cannot close on gate evidence alone.
 2. e2e-scenarios.md names, per scenario, the TEC-3 services and their preflight; a
-   failed preflight records `fail (preflight: <service>)`, never `skip`.
+   failed preflight of an obtained environment records `fail (preflight: <service>)`;
+   an environment that cannot be obtained records `dropped (environment unavailable:
+   <service>)` with that preflight record (D-M5-5); never `skip`. The only outcomes
+   are those of the sec. 0.1 vocabulary.
 3. No `service:*` row is satisfied by an inline literal, a mocked string or a
    hard-coded response in the test body; ephemeral services are only those of TEC-2.
 4. Equality and "unchanged" claims (profile after attach, default build deps, viewer
    access table, importer output, shipped bundles) are `golden`.
 5. macOS rows are recorded `not run (macos-return-stage)` and the feature stays
-   disabled on macOS (M4 D-2) unless Q `m5-macos-scope` is answered otherwise.
+   disabled on macOS (M4 D-2; D-M5-2).
 6. Evidence records name external program versions and the account class, never a
    credential (DH-S-58 exit evidence); the evidence lint (C238) greps for secret
    shapes.
-7. A scenario whose environment is not obtained stays open and its feature is listed
-   disabled in the M5 enabling table; it is never reported as passed.
+7. A `dropped` (D-M5-5) or `open (credential policy)` (D-M5-3) scenario leaves the
+   DH-S-58 exit set, its feature is listed disabled in the M5 enabling table, and it
+   is never reported as passed. Only D-M5-3 scenarios may be `open`.
+8. Per D-M5-1, implementation-plan.md may schedule and merge build steps and their
+   `gate` rows before DH-S-48 closes, but no stage closure, counted guarded batch,
+   DH-S-58 or DH-S-59 run before it.
 
 ---
 
@@ -953,22 +1045,24 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 
 | Id | Risk | Mitigation |
 |---|---|---|
-| R-1 | M4 is not reached (DH-S-48 open, `built-through: DH-S-11`); the story starts only after DH-S-48 is closed, even where an impl.md entry line (S51..S55, S57) would allow an earlier start | Q `m5-entry` (tech-spec M5-Q-2); C238 refuses any M5 stage closure while DH-S-48 is open; gate rows may be built and run earlier only if the owner relaxes the entry |
+| R-1 | M4 is not reached (DH-S-48 open, `built-through: DH-S-11`); M5 code built now may need rework if M4's remaining stages change shared seams | D-M5-1: build and gate-test now; C238 refuses stage closures, counted guarded batches and S58/S59 while DH-S-48 is open; guarded runs made earlier are rehearsals and are re-run after DH-S-48 closes |
 | R-2 | About 80 deliverables + 46 real-environment scenarios + 204 rows in one 13-point story | Implementation-plan slices by stage family (S49..S51, S52..S54, S55..S57, S58..S59); each stage closes on its own gate rows |
 | R-3 | `chromedp` moves from test-only to a production importer; pipe transport with an externally started Chrome is unproven on Windows (x-cua-browser-voice.md DH-ADR-XCUA-2 tradeoff) | M5-TC-24 runs the real-Chrome conformance on the `windows-latest` browser lane before 53.4 closes; archtest rule 4 limits importers |
 | R-4 | Cloud vendor modules are not yet chosen (llm.md: "none is named here") | Each recorded as a `DH-LIB-*` item at S51 before import; behind build tags; golden of default `go list -deps` |
-| R-5 | Many S58 environments (cloud accounts, OAR, computer-use desktop, second machine, GitHub delivery repo) may not be obtained | DH-S-58 entry: the scenario stays open and its feature disabled; recorded in the M5 enabling table; M5 is then not reached |
+| R-5 | Many S58 environments (OAR, computer-use desktop, second machine, GitHub delivery repo, vendor chat export) may not be obtained, so M5 may be reached with much of the later scope disabled | D-M5-5: such scenarios are `dropped` with a preflight record and their features listed disabled in the M5 enabling table; the enabling table makes the reduced scope visible |
 | R-6 | OAR and Chrome run unconfined | Reported in `dsh sandbox status` and the known-limits pages (59.10, 59.12); default-off entries |
-| R-7 | Senders multiply (nine kinds) and one missing permit leaks data | Census test (rule 1) fails on any new dialer without a permit; INV-M5-1 run in every shipped profile |
+| R-7 | Eight registry kinds get their first production sender in M5, so one missing permit leaks data | Census test (rule 1) fails on any new dialer without a permit; INV-M5-1 run in every shipped profile |
 | R-8 | Upstream format-4 files are not in the tree; a synthetic golden may drift from real files | Guarded 50.9 `DH-E-STORE-3` uses real files; the golden fixture is regenerated from the first real file the guarded run accepts (minus content) |
-| R-9 | Owner-only real-model rule vs scenarios that name a "model key" (`DH-E-CONNECT-4`, `DH-E-BOOT-5`) | Run on the signed-in Claude Code / Copilot route where the scenario only needs a model; Q `m5-cloud-and-vendor-credentials` covers the rest |
+| R-9 | Owner-only real-model rule vs scenarios that name a "model key" (`DH-E-CONNECT-4`, `DH-E-BOOT-5`) | D-M5-3: run on the signed-in Claude Code / Copilot route where the scenario only needs a model; scenarios that need a cloud account or a vendor key are `open (credential policy)` |
+| R-10 | The update key is unprovisioned and losing it ends updates for every installed binary (DH-ADR-ELECTRONUPDATER-1 tradeoff) | C243 fails closed without the key; the test key is tag-gated and refused for public releases; Q `m5-update-key` |
+| R-11 | `tools/harness-trace/limits.go` marks P2 rows as `plannedFeature`, and `TestPlannedFeaturesAreNotShipped` fails as soon as the mark's package exists. Each M5 stage that creates such a package turns the gate red | Each stage removes the marks of the packages it creates in the same change (M5-TC-55); C238 lists the remaining marks at S59 |
 
 ### 8.2 Open items
 
 | Id | Item | Where decided |
 |---|---|---|
-| O-1 | Where update metadata is hosted (impl.md DH-S-50 Entry: "follows the release hosting of DH-S-46") | Assumed GitHub Releases per M4 D-4; confirm in tech-spec |
-| O-2 | PYSDK-5 scope (impl.md sec. 9.2) | Q `m5-pysdk-5-scope` |
+| O-1 | Update hosting and key. Update artifacts are GitHub Release assets (M4 D-4). DH-S-46 produces no update metadata, so C243 is new M5 work. **The owner and storage of the production Ed25519 update key are open** (electron-updater.md sec. 7 item 1; DH-ADR-ELECTRONUPDATER-1). Until it is provisioned, the gate and guarded runs use the test key and no public release carries `update.json`, so `dsh update` on public builds reports "no update source" | Q `m5-update-key`; tech-spec owner-decision table |
+| O-2 | PYSDK-5 scope (impl.md sec. 9.2) | **Closed by D-M5-4**: scope as written in libs/python-sdk.md (DH-ADR-PYSDK-8); C190 |
 | O-3 | Exact route paths for M5 surfaces (sec. 5.2 note) | area specifications at build time; access-table golden |
 | O-4 | Unconfirmed defaults (impl.md sec. 9.1) adopted as written: client tools off until accepted; connector skill sets from a local directory only; cloud providers behind a build tag; cloud speech is a sender, no recogniser fetched; Claude Code mods not built; OAR needs Node; timeline reports have their own switch; action cards, personalised pages, badge skill dropped | tech-spec owner-decision table |
 | O-5 | The M5 enabling table (counterpart of M4's) is produced by C238 at S58 close | implementation-plan |
@@ -977,11 +1071,13 @@ operator-triggered, impl.md sec. 7.4), `acceptance` (S58 run, impl.md sec. 7.2:
 
 | Id | Inconsistency | Resolution here |
 |---|---|---|
-| I-1 | Sibling docs were absent from this worktree when written; a `tech-spec.md` exists at HEAD (M5-L-1..6, M5-Q-1..13, M5-R-*) but is being rewritten in parallel | This document anchors on impl.md and the area specs and adopts the HEAD tech-spec's lift ids and its entry rule; the next iteration maps Q ids here to M5-Q-* (m5-entry = M5-Q-2, m5-cloud-and-vendor-credentials ~ M5-Q-3) |
+| I-1 | Sibling docs were absent from this worktree when written; a `tech-spec.md` exists at HEAD (M5-L-1..6, M5-Q-1..13, M5-R-*) but is being rewritten in parallel | This document anchors on impl.md and the area specs and adopts the HEAD tech-spec's lift ids. The HEAD tech-spec's strict entry rule is **superseded by D-M5-1** (m5-entry = M5-Q-2; m5-cloud-and-vendor-credentials ~ M5-Q-3); siblings should adopt D-M5-1..D-M5-5 and the sec. 0.1 outcome vocabulary |
 | I-2 | `ui/settings/connections.go` exists as the H-16/H-17 seam, but ui-settings-plugins.md names a NEW package `ui/connectionspage` for UISET-7 | Both: the seam mounts the new renderer (C199); no duplicate page |
 | I-3 | Scenario numbers of X5 do not follow deliverable numbers: impl.md groups `DH-E-XHOOKS-4` with OAR (58.8), `-3` as "a real GitHub delivery" (58.13), `-5` as agent terminals (58.14) | Scenario ids are taken from impl.md DH-S-58; e2e-scenarios must copy texts from x-hooks-mods-terminal.md's scenario table by id, not by deliverable number |
 | I-4 | x-hooks-mods-terminal.md fixes "verify before parse, 401" but names no signature header | sec. 5.4 uses GitHub's documented `X-Hub-Signature-256`; to be confirmed in the area spec |
-| I-5 | DH-S-50 names `DH-E-ELECTRONUPDATER-2` on "three operating systems" while `macos-return-stage` is in force | Windows and Linux rows run; macOS `not run`; Q `m5-macos-scope` |
+| I-5 | DH-S-50 names `DH-E-ELECTRONUPDATER-2` on "three operating systems" while `macos-return-stage` is in force | Windows and Linux rows run; macOS `not run (macos-return-stage)` (D-M5-2) |
 | I-6 | M4 enabling table cites "M5 tech spec sec. 2.3" for M5-L-2..5; the HEAD tech-spec sec. 2.3 adds M5-L-6 and withdraws M5-L-1 | sec. 0 lists all six so the tables agree |
 | I-7 | `x-forge-worktree.md` names bundles `x.worktree.yml`, `x.forge.yml`, but no `x.*.yml` exists under `boot/profile/bundles` | New files there (C234 and per entry); golden M5-TC-56 |
+| I-8 | Sibling docs (absent from this worktree during iteration 2) may still use the iteration-1 wording of this document for three contracts: a closed sender-kind set, DH-S-46 as the source of signed update metadata, and a single-watermark upload resume | This document is aligned with the source: the registry has 13 kinds (sec. 4.1), the signed `update.json` is new work (C243), and uploads use the `session-upload/*` events of session-views.md sec. 6.2 (sec. 4.2). Siblings should adopt these terms |
+| I-9 | session-views.md sec. 6.2 `session-upload/authorised` carries no payload digest | sec. 4.2 adds a `preview digest` field so a restart can prove the bytes did not change (INV-M5-2); the area doc should record this field |
 
