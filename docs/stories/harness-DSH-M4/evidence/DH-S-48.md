@@ -278,7 +278,11 @@ No row has passed: every scored run is refused at gate `entry` (see "Entry confi
 required rows reads `not run (entry refused)` and DH-S-48 stays open. `TestDHS48ClosureNeedsEveryRequiredRow`
 (`tools/harness-gate/closure`) holds the golden fixture `testdata/dhs48_closure/closed/DH-S-48.md` (every
 required row `pass`) closed, a copy of it in `t.TempDir()` with one Chromium row `fail` open, and this
-committed record open.
+committed record open. `harness-gate ready|close --story harness:DSH-M4 --stage DH-S-48 --root <repo>` runs
+the same check from the command line; `TestCloseCommandDHS48` (`tools/harness-gate`) shows the golden fixture
+closing (exit 0), the copy with a failed row refused (exit 1, `closed-but-not-ready`), and this record refused
+(exit 1, `not-yet-closed`). The commands run and their results are under "Stage 10.5 closure validation".
+
 | Scenario | Step | OS | Credential | Run id | Commit | Result |
 | --- | --- | --- | --- | --- | --- | --- |
 | DH-E-ELECTRONBUILDER-1 | 48.1 | macOS | -- | -- | -- | not run (macos-return-stage) |
@@ -408,7 +412,7 @@ Every manual check of the stage's steps; a manual check never closes a step (M3-
 ## Evidence record (impl.md sec. 7.3)
 
 ### Source and build identity
-Three sets of checks are recorded, each at its own commit: the Stage 10.1 bootstrap at 9cc274ff (this subsection, "Exact tests and commands" and "Results"), Stage 10.2 at e3da6b93, rerun at the committed branch head 19b664c8 with the same source ("Stage 10.2 at the committed branch head" under "Exact tests and commands"), and the Stage 10.4 runner at f9db8db6 ("Stage 10.4 runner validation" below). A result is never carried from one to another.
+Three sets of checks are recorded, each at its own commit: the Stage 10.1 bootstrap at 9cc274ff (this subsection, "Exact tests and commands" and "Results"), Stage 10.2 at e3da6b93, rerun at the committed branch head 19b664c8 with the same source ("Stage 10.2 at the committed branch head" under "Exact tests and commands"), and the Stage 10.4 runner at f9db8db6 ("Stage 10.4 runner validation" below). A result is never carried from one to another. Stage 10.5 (closure and enabling table) has its own source, commands and results, recorded under "Stage 10.5 closure validation" below.
 
 Stage 10.2: branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-release-candidate-shell-and-page-policy-scenarios` at e3da6b933f7327ed2bc3c0977d0dd8ee59ee032e, a clean tree (`git status --short` empty). It is the merge of main 06bd4b14 (7e5b8dab) plus two review fixes (1886b029, e3da6b93). The commit that adds this record's revision changes only this file, so its source is e3da6b93's. The Stage 10.2 commands were rerun at ea1e5387, whose diff from e3da6b93 is this file only, and gave the same results (table below). They were rerun again at the committed branch head 19b664c8bbd3ed574b23ebb1578dc64a1224f624 (clean tree), on 2026-12-07; `git diff --stat e3da6b93 19b664c8` touches only this file and `tools/harness-gate/README.md`, so no Go source differs from e3da6b93, and the results were the same (table below). The commit that adds this sentence changes only this file. The 7e5b8dab merge on its own is not evidence: the test results here come from e3da6b93 and later commits, after the two review fixes repaired that merge.
 
@@ -584,13 +588,33 @@ Externally blocked, not run, and not claimed: every live row of 48.11 to 48.15 o
 
 No scenario ran, so this record has no `pass`.
 
+### Stage 10.5 closure validation
+Source: branch `ws/harness-DSH-M4/phase-ui-and-release-candidate-acceptance-stage-m4-closure-and-enabling-table`. It was run at 6b070b736900b433ad0e9af9cbd7e11fd192a690 (Stage 10.5 iteration 1, on main 1a830ee4) plus the iteration 2 working tree, before its commit. That tree holds the `ready|close` dispatch for DH-S-48, the shared step check and this subsection. Forge assigns the commit; it changes no Go source beyond the tree tested here. Every check ran on the dev workstation: Windows NT 10.0.28000, go1.27.4 windows/amd64, `GOWORK=off`. No dsh candidate exists, so the record has no candidate build identity, and no scenario row ran.
+
+| Command | What it covers | Result |
+| --- | --- | --- |
+| `go -C tools/harness-gate build ./...` | build | exit 0 |
+| `go -C tools/harness-gate vet . ./closure/ ./acceptance/` and `gofmt -l` on the changed files | vet and format of the changed packages | exit 0; no file listed |
+| `go -C tools/harness-gate test ./closure/ ./acceptance/` | unit: `TestDHS48ClosureNeedsEveryRequiredRow` (the golden fixture closed, a `t.TempDir()` copy with one Chromium row `fail` open, this record open), `TestFeatureWithoutPassStaysDisabled`, `TestS48FeaturesCoverEveryScenario` and `TestS48CommittedFeatureRows`, which cover the regenerated enabling rows, a feature passing only on Linux (enabled on Linux, disabled on Windows and macOS), and a passing row at the wrong step (`48.999`) or no step disabling its feature, and the existing S39 closure tests after the step check moved into `stepBlockers` | ok, both packages |
+| `go -C tools/harness-gate test . -run '^(TestCloseCommandDHS48\|TestStageClosure\|TestRecords\|TestS48\|TestDHS48\|TestM4)'` | integration through the command: `TestCloseCommandDHS48` (`ready` and `close` exit 0 on the golden fixture, exit 1 `closed-but-not-ready` on the copy with the DH-E-UIKIT-3 Windows row `fail`, exit 1 `not-yet-closed` on this record, exit 2 for `--built` or another stage, exit 1 `record-unreadable` for a missing record) and the existing M2/M3 `ready`/`close` tests | ok |
+| `go -C tools/harness-trace run . verify` (M4-DOD-10) | trace fragments and acceptance index | exit 0: `verify: PASS`, units 3677 with a disposition 3677 (100.0%), no orphan or unresolved id. Three tech-debt WARNs (platform-limit 100, scope-boundary 281, unresolved 5) were carried forward from before this stage |
+| `harness-gate ready --story harness:DSH-M4 --stage DH-S-48 --root ../..` | this record, read-only | exit 1: `NOT READY, 74 blockers`, one per required row (`not run (entry refused)`) |
+| `harness-gate close --story harness:DSH-M4 --stage DH-S-48 --root ../..` | this record, read-only | exit 1: `REFUSED not-yet-closed, 75 blockers` (the 74 rows plus the `open` status line) |
+| `harness-gate entry --story harness:DSH-M4 --stage DH-S-48 --scored --root ../..` | the live entry, read-only | exit 1: refused with the same 10 blockers as Stage 10.4 |
+| `go -C tools/harness-gate run . --root ../.. --through vet` (the required build gate) | gofmt and vet of every module | exit 0 in 3m56s: `PASS gofmt`, `PASS vet` (vet baseline 0 new, 181 known), `PASSED all 2 gates`, and the tool's own line `--through vet ran 2 of 14 gates; this is not a full gate pass` |
+
+The vet gate is a partial gate: it runs 2 of the 14 gates. Full-gate evidence is outstanding and is not claimed. `go -C tools/harness-gate test . -run '^TestAuthoredScenariosAreIndexedAndCompileButDoNotRun$'` fails because two tests author DH-E-JOBS-6: `jobs_view_llm_scenario_test.go` (`TestZonedScheduleOnCleanWindows`) and `rc_zone_scenario_test.go` (`TestZonedScheduleWithoutZoneDatabase`). Neither file belongs to this stage (see "Open items"). `TestGuardedBatch279PreflightAndACL` and `TestPreflightSubcommand` are baseline failures, the same as at Stage 10.4. The whole root package was not run.
+
+Result: the closure check, the command and the enabling generator pass their tests. DH-S-48 stays `open` with 0 of 74 required rows `pass`, so `built-through` is not raised and M4-SL-3 stays open.
+
 ### Manual checks
 None against an impl.md step. The bootstrap's one check (`gh release list`) is under "Bootstrap checks".
 
 ### Cleanup evidence
-`rc-preflight` without a candidate writes nothing. With a candidate and no `--dir`, it removes its temporary install directory when the checksum, extraction or version check fails (`TestRCPreflightTempDirCleanup`). The temporary `harness-gate` binaries (`%TEMP%\hg48.exe`, `/tmp/hg48` under WSL) were removed after the runs. The `git archive 06bd4b14` export used for the Stage 10.2 baseline comparison (`%TEMP%\dhs48-main-06bd4b14`) was removed after it was tested.
+`rc-preflight` without a candidate writes nothing. With a candidate and no `--dir`, it removes its temporary install directory when the checksum, extraction or version check fails (`TestRCPreflightTempDirCleanup`). The temporary `harness-gate` binaries (`%TEMP%\hg48.exe`, `/tmp/hg48` under WSL) were removed after the runs. The `git archive 06bd4b14` export used for the Stage 10.2 baseline comparison (`%TEMP%\dhs48-main-06bd4b14`) was removed after it was tested. The Stage 10.5 command check's temporary binary (`%TEMP%\hg105.exe`) was removed after the run; `TestCloseCommandDHS48` writes its fixture copies only under `t.TempDir()`.
 
 ### Open items
+- Stage 10.5 (closure and enabling table): the ClosureRecord, the `ready|close` command for DH-S-48 and the enabling generator are in place. DH-S-48 stays `open`, `built-through` stays below DH-S-48 and M4-SL-3 stays open until the live runs fill every required row with `pass`. When that happens: rerun `harness-gate close --story harness:DSH-M4 --stage DH-S-48`, rerun `closure.RegenerateS48Features` on the enabling table, raise `built-through`, and mark M4-SL-3. Full-gate evidence for this stage waits on the DH-E-JOBS-6 double binding (last item) being resolved by its owners. A DSH-M4 `milestone` rule needs M4's closure.md deliverables and held-open tables, which are outside this stage.
 - Entry: waits for DH-S-40..DH-S-47 built (with the guarded rows of 42.8, 43.9, 46.7), DH-S-39 closed and DH-S-22 closed (22.12).
 - Preflights: wait for `DSH_BROWSER`, `DSH_FIREFOX` and `DSH_CLEAN_VM_WIN` on the provided machines.
 - Candidate install: waits for the 46.4 release (parked, `live-release-steps`); then each machine records its tag, archive, SHA-256 and version under "Release candidate" (the clean Windows VM's row from `rc-preflight --lane win` on the Windows host, once `DSH_CLEAN_VM_WIN` names a provisioned VM).

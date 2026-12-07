@@ -48,9 +48,10 @@ var S48Features = []FeatureProof{
 
 // FeatureStates reads the ClosureRecord of rec, the record of f.Stage whose rows
 // are the halves of scenarios, and returns f's state on Linux, Windows and macOS.
-// A platform is enabled only when f has a proving row there and each one passed on
-// a real run with its run id and commit (the closure's own row rule, M4-C-20); a
-// missing, failed or unrun row leaves it disabled, naming the row and its result.
+// A platform is enabled only when f has a proving row there and the closure would
+// admit each one: recorded at its scenario's step and passed on a real run with its
+// run id and commit (provingRowBlocked; M4-C-20); a missing, failed, unrun or
+// mis-stepped row leaves it disabled, naming the row and why.
 // Two rows for one half are an error: a row has one result.
 func FeatureStates(rec *Record, scenarios []acceptance.S39Scenario, f FeatureProof) ([]EnablingState, error) {
 	type key struct{ id, os string }
@@ -83,11 +84,10 @@ func FeatureStates(rec *Record, scenarios []acceptance.S39Scenario, f FeaturePro
 			}
 			proving = append(proving, id)
 			r, ok := rows[key{id, p.os}]
-			switch {
-			case !ok:
+			if !ok {
 				blocked = append(blocked, [2]string{id, "not run (no row)"})
-			case len(closureRowBlockers(f.Stage, id, half, r)) > 0:
-				blocked = append(blocked, [2]string{id, r.Get("result")})
+			} else if why := provingRowBlocked(f.Stage, scenarios[i], half, r); why != "" {
+				blocked = append(blocked, [2]string{id, why})
 			}
 		}
 		st := EnablingState{Platform: p.cell}
@@ -105,6 +105,23 @@ func FeatureStates(rec *Record, scenarios []acceptance.S39Scenario, f FeaturePro
 		out = append(out, st)
 	}
 	return append(out, macOSState), nil
+}
+
+// provingRowBlocked is why row r, the half of scenario s, does not enable a feature,
+// or "" when it does. A row enables exactly when the closure would admit it
+// (scenarioClosureReady): recorded at its scenario's step, and pass from a real run
+// with its run id and commit (closureRowBlockers, M4-C-20).
+func provingRowBlocked(stage string, s acceptance.S39Scenario, half acceptance.AcceptanceRow, r Row) string {
+	if len(stepBlockers(s.ID, s, r)) > 0 {
+		return fmt.Sprintf("recorded at step %q, runs at %s", r.Get("step"), s.Step)
+	}
+	if len(closureRowBlockers(stage, s.ID, half, r)) == 0 {
+		return ""
+	}
+	if passedResult(r.Get("result")) {
+		return "pass not admitted by the closure row rule"
+	}
+	return r.Get("result")
 }
 
 // groupByResult joins blocked rows as "A, B: result; C: other", in first-seen
@@ -139,7 +156,7 @@ func closureSummary(rec *Record, stage string, scenarios []acceptance.S39Scenari
 	for _, s := range scenarios {
 		for _, half := range s.Rows() {
 			required++
-			if r, ok := rows[key{s.ID, s39OS(half)}]; ok && len(closureRowBlockers(stage, s.ID, half, r)) == 0 {
+			if r, ok := rows[key{s.ID, s39OS(half)}]; ok && provingRowBlocked(stage, s, half, r) == "" {
 				passed++
 			}
 		}

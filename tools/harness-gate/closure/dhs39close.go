@@ -90,9 +90,7 @@ func scenarioClosureReady(rec *Record, stage, catalogue string, scenarios []acce
 		if seen[k]++; seen[k] == 2 {
 			add("%s: %s on %s has a second row; each required row has one result", name, id, os)
 		}
-		if step := r.Get("step"); step != s.Step {
-			add("%s: step %q, but %s runs at step %s", name, step, id, s.Step)
-		}
+		out = append(out, stepBlockers(name, s, r)...)
 		if os == "macos" {
 			if !s.MacOS {
 				add("%s: %s has no macOS row in %s", name, id, stage)
@@ -119,6 +117,15 @@ func scenarioClosureReady(rec *Record, stage, catalogue string, scenarios []acce
 		}
 	}
 	return out
+}
+
+// stepBlockers names row r of scenario s when it is recorded at a step other than
+// the one s runs at: a row is evidence of its scenario's step only.
+func stepBlockers(name string, s acceptance.S39Scenario, r Row) []string {
+	if step := r.Get("step"); step != s.Step {
+		return []string{fmt.Sprintf("%s: step %q, but %s runs at step %s", name, step, s.ID, s.Step)}
+	}
+	return nil
 }
 
 // s39Half is the row of s that runs on os (linux or windows).

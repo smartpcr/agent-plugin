@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -108,6 +110,24 @@ type closeFlags struct {
 	root, stage, story string
 	built              bool
 	s                  closure.Story
+	cr                 *closureRecordStage // set when the stage closes on its ClosureRecord alone
+}
+
+// closureRecordStage is an acceptance stage of a story the gate does not model as a
+// closure.Story, which ready and close judge on its ClosureRecord table alone.
+type closureRecordStage struct {
+	heading string
+	ready   func(*closure.Record) []string
+	close   func(*closure.Record) (string, []string)
+}
+
+// closureRecordStages are those stages, by story (harness:DSH-M4 implementation-plan
+// Stage 10.5): DH-S-48 closes only when every required row of its ClosureRecord
+// passed on a real run (closure.S48Ready; M4-DOD-3, M4-SL-3).
+var closureRecordStages = map[string]map[string]closureRecordStage{
+	"harness:DSH-M4": {
+		acceptance.S48Stage: {heading: closure.S48ClosureHeading, ready: closure.S48Ready, close: closure.S48Close},
+	},
 }
 
 func parseCloseFlags(name string, args []string, stderr io.Writer) (closeFlags, bool) {
@@ -125,7 +145,21 @@ func parseCloseFlags(name string, args []string, stderr io.Writer) (closeFlags, 
 		fmt.Fprintf(stderr, "harness-gate %s: --stage %q is not a stage ID (DH-S-n)\n", name, f.stage)
 		return f, false
 	}
-	s, known := closure.Stories[strings.TrimSpace(f.story)]
+	story := strings.TrimSpace(f.story)
+	if stages, ok := closureRecordStages[story]; ok {
+		cr, ok := stages[f.stage]
+		switch {
+		case !ok:
+			fmt.Fprintf(stderr, "harness-gate %s: %s of %s has no closure check here (closes: %s)\n", name, f.stage, story, strings.Join(slices.Sorted(maps.Keys(stages)), ", "))
+			return f, false
+		case f.built:
+			fmt.Fprintf(stderr, "harness-gate %s: %s is an acceptance stage of %s: it closes on its ClosureRecord, without --built\n", name, f.stage, story)
+			return f, false
+		}
+		f.story, f.cr = story, &cr
+		return f, true
+	}
+	s, known := closure.Stories[story]
 	if !known {
 		fmt.Fprintf(stderr, "harness-gate %s: unknown story %q\n", name, f.story)
 		return f, false
@@ -153,6 +187,19 @@ func runReady(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	head := fmt.Sprintf("harness-gate ready: %s (%s, %s)", f.stage, closure.RecordPath(f.story, f.stage), f.mode())
+	if f.cr != nil {
+		rec, err := readClosureRecordAt(f)
+		if err != nil {
+			printBlockers(stdout, head+": NOT READY", []string{err.Error()})
+			return 1
+		}
+		if blockers := f.cr.ready(rec); len(blockers) > 0 {
+			printBlockers(stdout, head+": NOT READY", blockers)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s: ready; the status line is not read (it reads %s)\n", head, rec.Status)
+		return 0
+	}
 	if blockers, code := entryBlockers("ready", f.root, f.story, stderr); code != 0 {
 		return code
 	} else if len(blockers) > 0 {
@@ -183,6 +230,19 @@ func runClose(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	head := fmt.Sprintf("harness-gate close: %s (%s, %s)", f.stage, closure.RecordPath(f.story, f.stage), f.mode())
+	if f.cr != nil {
+		rec, err := readClosureRecordAt(f)
+		if err != nil {
+			printBlockers(stdout, head+": REFUSED "+recordUnreadable, []string{err.Error()})
+			return 1
+		}
+		if refusal, blockers := f.cr.close(rec); refusal != "" {
+			printBlockers(stdout, head+": REFUSED "+refusal, blockers)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s: closed; every required ClosureRecord row passed and the status line reads %q\n", head, rec.StatusValue)
+		return 0
+	}
 	if blockers, code := entryBlockers("close", f.root, f.story, stderr); code != 0 {
 		return code
 	} else if len(blockers) > 0 {
@@ -303,6 +363,22 @@ func readRecordAt(f closeFlags) (*closure.Record, error) {
 		return nil, err
 	}
 	return closure.ReadRecord(abs, f.story, f.stage)
+}
+
+// readClosureRecordAt reads the record of a closureRecordStage with its ClosureRecord
+// table; the record's Path is relative to --root.
+func readClosureRecordAt(f closeFlags) (*closure.Record, error) {
+	abs, err := filepath.Abs(f.root)
+	if err != nil {
+		return nil, err
+	}
+	rel := closure.RecordPath(f.story, f.stage)
+	r, err := os.Open(filepath.Join(abs, filepath.FromSlash(rel)))
+	if err != nil {
+		return nil, fmt.Errorf("no evidence record %s: %w", rel, err)
+	}
+	defer r.Close()
+	return closure.ParseDocument(rel, r, f.cr.heading)
 }
 
 // reader reads the story's other stage records under --root, for the stages a record

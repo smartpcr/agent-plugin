@@ -1,6 +1,7 @@
 package closure
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,8 +50,27 @@ Closure status: open
 	if err != nil {
 		t.Fatal(err)
 	}
-	if states[0].Enabled() {
-		t.Errorf("Linux on a replay pass: %+v, want disabled (M4-C-20)", states[0])
+	if states[0].Enabled() || !strings.Contains(states[0].State, "DH-E-UISET-6: pass not admitted") {
+		t.Errorf("Linux on a replay pass: %+v, want disabled naming the rejected pass (M4-C-20)", states[0])
+	}
+	// Nor does a pass recorded at another step, or at none: the closure refuses it
+	// as evidence of DH-E-UISET-6 (step 48.13), so the feature stays disabled there.
+	// Windows, already failed, is not what makes Linux disabled.
+	for _, step := range []string{"48.999", ""} {
+		moved := strings.Replace(src, "| DH-E-UISET-6 | 48.13 | Linux (WSL) |", "| DH-E-UISET-6 | "+step+" | Linux (WSL) |", 1)
+		rec := parseS48(t, "step "+step, moved)
+		states, err = FeatureStates(rec, acceptance.S48Scenarios, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `disabled (DH-E-UISET-6: recorded at step "` + step + `", runs at 48.13)`; states[0].State != want {
+			t.Errorf("Linux pass at step %q: %+v, want %q", step, states[0], want)
+		}
+		if b := S48Ready(rec); !slices.ContainsFunc(b, func(s string) bool {
+			return strings.Contains(s, "DH-E-UISET-6") && strings.Contains(s, "runs at step 48.13")
+		}) {
+			t.Errorf("step %q: S48Ready does not refuse the row the table refused: %q", step, b)
+		}
 	}
 	if _, err := FeatureStates(parseS48(t, "dup", src+"| DH-E-HOST-6 | 48.13 | Linux (WSL) | none | -- | -- | pass |\n"), acceptance.S48Scenarios, f); err == nil || !strings.Contains(err.Error(), "second") {
 		t.Errorf("two rows of one half: err %v, want one naming the second row", err)

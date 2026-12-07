@@ -55,8 +55,11 @@ The release's per-feature, per-platform enabling table is [enabling-table.md](en
   DH-E-LEXICAL-1 and DH-E-UICHAT-2 (OS cell `macOS (Safari)`), recorded `not run (macos-return-stage)`.
   `closure.S48Ready` admits it only with every required row `pass` with its run id and commit, under the
   DH-S-32 row rule (M4-C-20); a failed, preflight-failed or unrun row keeps DH-S-48, M4-SL-3 and M4 open
-  (M4-DOD-3). The same rows regenerate the DH-S-40..DH-S-46 rows of the
-  [enabling table](enabling-table.md) (`closure.RegenerateS48Features`, M4-I-10).
+  (M4-DOD-3). `harness-gate ready|close --story harness:DSH-M4 --stage DH-S-48` runs that check on
+  the committed record; it is the only DSH-M4 stage the command closes. The same rows regenerate the
+  DH-S-40..DH-S-46 rows of the [enabling table](enabling-table.md) (`closure.RegenerateS48Features`,
+  M4-I-10). A row enables its feature only when it is recorded at the scenario's own step and the
+  closure row rule admits it.
 
 ## Slices (D-6)
 
