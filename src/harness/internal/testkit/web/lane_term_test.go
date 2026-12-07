@@ -27,6 +27,16 @@ func laneScreenCount(word string) string {
 	return `((` + laneTermFrame + `)?.querySelector('.xterm-rows')?.textContent || '').split('` + word + `').length - 1`
 }
 
+// laneAnswerBusy answers the side panel's "close a busy tab?" question, when it
+// shows, and says whether it showed. The click is in the page, so a panel
+// refresh that swaps the question away between the look and the click leaves
+// no click waiting; once per question, after htmx has had time to wire it, as
+// a user reads it and answers.
+func laneAnswerBusy(b *scenario.Browser) bool {
+	q, _ := scenario.Eval[bool](b, `((b) => { if (!b) return false; const now = Date.now(); b.dataset.seen ||= now; if (!b.dataset.lane && now - b.dataset.seen > 500) { b.dataset.lane = '1'; b.click(); } return true; })(document.querySelector('#aside .side-busy-close'))`)
+	return q
+}
+
 // laneFullScreen is a command line of the lane's shell (bash on POSIX, pwsh on
 // Windows) that runs a full-screen program: it switches to the alternate
 // screen and, whenever the terminal's size changes, clears it and writes
@@ -174,11 +184,7 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 		if ok, _ := scenario.Eval[bool](r.b, gone); ok {
 			return true
 		}
-		if asked, _ := scenario.Eval[bool](r.b, `!!document.querySelector('#aside .side-busy-close')`); asked {
-			if err := r.b.Click(`#aside .side-busy-close`); err != nil {
-				t.Logf("confirm the close: %v", err)
-			}
-		}
+		laneAnswerBusy(r.b)
 		return false
 	}) != nil {
 		t.Fatal("closing the tab left it in the panel")

@@ -277,7 +277,11 @@ func rcpSSH(alias string, command ...string) (int, error) {
 // rcpPack writes the release archive of this platform holding bin under its release
 // name, LICENSE and README.md, as .goreleaser.dsh.yaml packs it.
 func rcpPack(path string, bin []byte, extra map[string][]byte) error {
-	name := publish.CandidateBinary(rcpPlatform())
+	return rcpPackAs(path, publish.CandidateBinary(rcpPlatform()), bin, extra)
+}
+
+// rcpPackAs is rcpPack with bin under name, the release name of its platform.
+func rcpPackAs(path, name string, bin []byte, extra map[string][]byte) error {
 	files := []struct {
 		name string
 		data []byte

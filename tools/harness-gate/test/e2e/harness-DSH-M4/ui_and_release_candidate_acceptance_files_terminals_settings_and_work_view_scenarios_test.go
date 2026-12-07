@@ -109,6 +109,7 @@ type ftwWorld struct {
 	verdicts map[string]map[string]string
 	probes   map[string]map[string]string
 	driven   map[string][]string
+	hooked   map[string][]string // the testhook builds the session's tests drove
 	rowsOn   map[string][]string
 	lines    map[string][]string
 	units    map[string][]string
@@ -272,6 +273,101 @@ func (w *ftwWorld) installed() error {
 	}
 	w.envBin, w.envTag = w.bin, publish.Tag(rcpVersion)
 	return nil
+}
+
+var (
+	ftwLinuxOnce sync.Once
+	ftwLinuxDir  string
+	ftwLinuxBin  string
+	ftwLinuxRec  acceptance.CandidateRecord
+	ftwLinuxErr  error
+)
+
+// installedLinux installs the linux/amd64 stand-in candidate in the WSL
+// distribution once, as lane wsl does: the same dsh build for Linux, packed and
+// listed in its own dsh_checksums.txt, installed by a Linux harness-gate's real
+// rc-preflight run inside the distribution (it exits 1 for the preflights this
+// host lacks, after installing). It reads back the manifest that run wrote and
+// checks it against the installed binary and the listed digest.
+func (w *ftwWorld) installedLinux() error {
+	ftwLinuxOnce.Do(func() { ftwLinuxBin, ftwLinuxRec, ftwLinuxErr = ftwInstallLinux() })
+	return ftwLinuxErr
+}
+
+func ftwInstallLinux() (string, acceptance.CandidateRecord, error) {
+	var rec acceptance.CandidateRecord
+	root, err := rcpRepoRoot()
+	if err != nil {
+		return "", rec, err
+	}
+	mod, err := rcpModuleRoot()
+	if err != nil {
+		return "", rec, err
+	}
+	dir, err := os.MkdirTemp("", "dsh-s48-linux-")
+	if err != nil {
+		return "", rec, err
+	}
+	ftwLinuxDir = dir
+	const platform = "linux/amd64"
+	dsh, gate := filepath.Join(dir, "build", "dsh"), filepath.Join(dir, "build", "harness-gate")
+	for _, b := range []struct{ dir, out, pkg, ldflags string }{
+		{filepath.Join(root, "src", "harness"), dsh, "./cmd/dsh", "-s -w -X main.version=" + rcpVersion},
+		{mod, gate, ".", "-s -w"},
+	} {
+		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", b.ldflags, "-o", b.out, b.pkg)
+		cmd.Dir, cmd.Env = b.dir, append(rcpEnv(), "GOWORK=off", "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", rec, fmt.Errorf("go build GOOS=linux %s: %v\n%s", b.pkg, err, out)
+		}
+	}
+	exe, err := os.ReadFile(dsh)
+	if err != nil {
+		return "", rec, err
+	}
+	extra := map[string][]byte{}
+	for name, rel := range map[string]string{"LICENSE": "LICENSE", "README.md": filepath.Join("src", "harness", "README.md")} {
+		if extra[name], err = os.ReadFile(filepath.Join(root, rel)); err != nil {
+			return "", rec, err
+		}
+	}
+	archive := filepath.Join(dir, publish.CandidateArchive(rcpVersion, platform))
+	if err := rcpPackAs(archive, publish.CandidateBinary(platform), exe, extra); err != nil {
+		return "", rec, err
+	}
+	data, err := os.ReadFile(archive)
+	if err != nil {
+		return "", rec, err
+	}
+	listed := rcpSum(data)
+	sums := filepath.Join(dir, publish.ReleaseChecksumFile)
+	if err := os.WriteFile(sums, []byte(listed+"  "+filepath.Base(archive)+"\n"), 0o644); err != nil {
+		return "", rec, err
+	}
+	install := filepath.Join(dir, "install")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	out, _ := exec.CommandContext(ctx, "wsl.exe", tjWSLArgs("--exec", psWSLPath(gate), "rc-preflight", "--lane", "wsl", "--version", rcpVersion,
+		"--archive", psWSLPath(archive), "--checksums", psWSLPath(sums), "--dir", psWSLPath(install))...).CombinedOutput()
+	if !strings.Contains(string(out), "installed=") {
+		return "", rec, fmt.Errorf("rc-preflight --lane wsl installed no candidate in the distribution:\n%s", out)
+	}
+	manifest, err := os.ReadFile(filepath.Join(install, acceptance.CandidateManifest))
+	if err != nil {
+		return "", rec, fmt.Errorf("the WSL install wrote no manifest: %w", err)
+	}
+	if rec, err = acceptance.ParseCandidateRecord(manifest); err != nil {
+		return "", rec, err
+	}
+	bin := filepath.Join(install, publish.CandidateBinary(platform))
+	sum, err := acceptance.FileSHA256(bin)
+	if err != nil {
+		return "", rec, err
+	}
+	if sum != rec.ExeSHA256 || rec.Version != rcpVersion || rec.ArchiveSHA256 != listed {
+		return "", rec, fmt.Errorf("the WSL manifest records %+v; the installed %s has sha256=%s and dsh_checksums.txt lists %s", rec, bin, sum, listed)
+	}
+	return bin, rec, nil
 }
 
 // standInHost is the run environment: the pinned Chrome of DSH_BROWSER (else the
@@ -550,6 +646,11 @@ const (
 // ftwTerm is the lane test of the session terminal (DH-D-UISIDE-7).
 const ftwTerm = "TestLaneTerminalSurvivesReload"
 
+// ftwTermRows is the lane test of the clauses of DH-E-UISIDE-3 and DH-E-API-3
+// that ftwTerm does not assert: two windows, colours, the typed line, busy
+// close, policy violations and the home holding no terminal output.
+const ftwTermRows = "TestLaneS48TerminalRows"
+
 // ftwClauses are the clauses of each DH-S-48 row of steps 48.11..48.15. Beside
 // them every row needs the installed candidate to be the dsh it drives, the
 // signed-in route when its credential is claude-session, and the reference
@@ -579,25 +680,25 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "collapsing a directory ends its watch"},
 	},
 	"DH-E-UISIDE-3": {
-		{text: "no policy violation on the page or the frame"},
-		{text: "the program's colours persist across a tab switch and a reload"},
+		{text: "no policy violation on the page or the frame", test: ftwTermRows},
+		{text: "the program's colours persist across a tab switch and a reload", test: ftwTermRows},
 		{text: "a resize redraws the program at the new size", test: ftwTerm},
-		{text: "two windows share the screen; the first becomes read-only"},
-		{text: "Take control makes window 1 writable and window 2 read-only"},
+		{text: "two windows share the screen; the first becomes read-only", test: ftwTermRows},
+		{text: "Take control makes window 1 writable and window 2 read-only", test: ftwTermRows},
 		{text: "a network cut shows the terminal disconnected and drops a key typed meanwhile", test: ftwTerm},
 		{text: "the agent's terminal shows in the roster, marked, and opens no panel by itself"},
-		{text: "closing a busy terminal asks first"},
+		{text: "closing a busy terminal asks first", test: ftwTermRows},
 		{text: "closing the terminal leaves no process", test: ftwTerm},
 		{text: "after a host restart the tab says the terminal ended"},
 	},
 	"DH-E-API-3": {
-		{text: "a write outside the workspace succeeds without approval"},
+		{text: "a write outside the workspace succeeds without approval", test: ftwTermRows},
 		{text: "a reload restores the screen", test: ftwTerm},
-		{text: "a reload restores the typed input line"},
+		{text: "a reload restores the typed input line", test: ftwTermRows},
 		{text: "a sandbox-mode switch leaves the terminal running"},
 		{text: "closing the terminal leaves no process and an empty roster", test: ftwTerm},
-		{text: "closing either of the two terminals leaves no process"},
-		{text: "the session log holds no terminal content"},
+		{text: "closing either of the two terminals leaves no process", test: ftwTermRows},
+		{text: "the session log holds no terminal content", test: ftwTermRows},
 	},
 	"DH-E-EXEC-9": { // execution.md
 		{text: "the screen equals the host's after open and after reload"},
@@ -729,6 +830,9 @@ func (w *ftwWorld) candidate() error {
 			}
 		}
 		w.browser = tjWSLChromeDir + "/chrome-linux64/chrome (Chrome for Testing " + tjChromeVersion + ")"
+		if err := w.installedLinux(); err != nil {
+			return err
+		}
 	}
 	if runtime.GOOS == "windows" {
 		chrome := strings.TrimSpace(os.Getenv(acceptance.BrowserEnv))
@@ -741,7 +845,7 @@ func (w *ftwWorld) candidate() error {
 		w.browser = chrome + "; " + w.browser
 	}
 	w.verdicts, w.rowsOn, w.units, w.records = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}, map[string]string{}
-	w.probes, w.driven, w.lines = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}
+	w.probes, w.driven, w.hooked, w.lines = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}, map[string][]string{}
 	for _, b := range w.backends {
 		w.verdicts[b], w.probes[b] = map[string]string{}, map[string]string{}
 	}
@@ -752,6 +856,10 @@ func (w *ftwWorld) candidate() error {
 // so a key or token in the environment never counts as a session
 // (tools/harness-gate scenariorun.go probeScrubbed).
 var ftwProbeScrub = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+
+// ftwTinyPrompt is the model-route preflight's one tiny completion
+// (tools/harness-gate s32run.go tinyPrompt).
+const ftwTinyPrompt = "Reply with the single word: ok"
 
 // ftwRunOn runs name with args on backend b: here, in the WSL distribution
 // (a login shell, for the user's PATH) or on the ssh Windows host, without the
@@ -804,15 +912,21 @@ func (w *ftwWorld) probe(b, need string) string {
 	why := ""
 	switch need {
 	case ftwNeedClaude:
-		// The preflight's own probe: "claude auth status --json", loggedIn only.
-		st, err := acceptance.StatusProbe(ftwRunOn(b))(context.Background(), acceptance.CredentialClaude)
+		// The service:model-route-claude-code preflight's own check
+		// (tools/harness-gate s32run.go routeCompletion): one tiny completion
+		// in print mode on the signed-in session; its text is not recorded.
+		args := []string{"-p", ftwTinyPrompt, "--no-session-persistence"}
+		out, code, err := ftwRunOn(b)(context.Background(), "claude", args...)
+		text := strings.TrimSpace(string(out))
 		switch {
 		case err != nil:
-			why = err.Error()
-		case !st.SignedIn:
-			why = fmt.Sprintf("Claude Code is not signed in (`%s`: %s)", st.Command, st.Detail)
+			why = "claude -p (one tiny completion): " + err.Error()
+		case code != 0:
+			why = fmt.Sprintf("claude -p (one tiny completion) exited %d", code)
+		case text == "":
+			why = "claude -p (one tiny completion) returned no text"
 		}
-		w.lines[b] = append(w.lines[b], fmt.Sprintf("probe: %s: `%s`: %s", need, st.Command, st.Detail))
+		w.lines[b] = append(w.lines[b], fmt.Sprintf("probe: %s: `claude -p <tiny prompt> --no-session-persistence`: exit %d, %d bytes of text", need, code, len(text)))
 	case ftwNeedSoffice:
 		name := "soffice"
 		if s := strings.TrimSpace(os.Getenv(acceptance.SofficeEnv)); s != "" && b != "wsl" {
@@ -847,7 +961,10 @@ var ftwDriven = regexp.MustCompile(`lane dsh: (\S+) sha256=([0-9a-f]{64})`)
 // twins runs each backend's tests as one go test unit (the backends at once)
 // and keeps every test's verdict: passed only on its "--- PASS" line of a unit
 // that passed whole, so a unit that failed or ran out of time passes no test.
-func (w *ftwWorld) twins(tests map[string][]string) error {
+// With candidate, each unit runs the lane on the installed candidate of its
+// backend's platform (DSH_LANE_BIN), and the dsh builds it drove are the
+// backend's driven ones; without, they are only logged in its record.
+func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 	dir, err := w.tempDir("dsh-s48-twins-")
 	if err != nil {
 		return err
@@ -863,6 +980,9 @@ func (w *ftwWorld) twins(tests map[string][]string) error {
 			want = append(want, "--- PASS: "+n+" (")
 		}
 		u := tjUnit{pkg: ftwWebPkg, tags: "scenario", browser: true, run: "^(" + strings.Join(names, "|") + ")$", want: strings.Join(want, "\n")}
+		if bin := w.candidateBin(b); candidate && bin != "" {
+			u.env = ftwLaneBinEnv + "=" + bin
+		}
 		w.unitN++
 		n := w.unitN
 		wg.Go(func() {
@@ -881,46 +1001,78 @@ func (w *ftwWorld) twins(tests map[string][]string) error {
 				}
 			}
 			for _, m := range ftwDriven.FindAllStringSubmatch(r.out, -1) {
-				if d := m[1] + " sha256=" + m[2]; !slices.Contains(w.driven[b], d) {
-					w.driven[b] = append(w.driven[b], d)
+				d, into := m[1]+" sha256="+m[2], w.driven
+				if !candidate {
+					into = w.hooked
+				}
+				if !slices.Contains(into[b], d) {
+					into[b] = append(into[b], d)
 				}
 			}
-			w.units[b] = append(w.units[b], fmt.Sprintf("--- unit %s -tags scenario -run %s: pass=%t %s ---\n%s", u.pkg, u.run, r.pass, r.why, strings.TrimSpace(r.out)))
+			w.units[b] = append(w.units[b], fmt.Sprintf("--- unit %s -tags scenario -run %s (%s): pass=%t %s ---\n%s", u.pkg, u.run, cmp.Or(u.env, "testhook build"), r.pass, r.why, strings.TrimSpace(r.out)))
 		})
 	}
 	wg.Wait()
 	return nil
 }
 
+// ftwLaneBinEnv is the lane's variable naming the release build it runs
+// (LaneBinEnv of src/harness/internal/testkit/web).
+const ftwLaneBinEnv = "DSH_LANE_BIN"
+
+// candidateBin is the installed candidate of backend b's platform as b's tests
+// reach it, "" when none is installed for it.
+func (w *ftwWorld) candidateBin(b string) string {
+	switch {
+	case b == "win" && ftwPlatform(b) == rcpPlatform():
+		return w.bin
+	case b == "wsl" && ftwLinuxBin != "":
+		return psWSLPath(ftwLinuxBin)
+	}
+	return ""
+}
+
+// candidateRec is the manifest of candidateBin(b).
+func (w *ftwWorld) candidateRec(b string) acceptance.CandidateRecord {
+	if b == "wsl" {
+		return ftwLinuxRec
+	}
+	return w.rec
+}
+
 // candidateSum is the SHA-256 of the installed candidate of backend b's
 // platform, "" when none of it is installed.
 func (w *ftwWorld) candidateSum(b string) string {
-	if ftwPlatform(b) != rcpPlatform() {
+	if w.candidateBin(b) == "" {
 		return ""
 	}
-	return w.rec.ExeSHA256
+	return w.candidateRec(b).ExeSHA256
 }
 
 func (w *ftwWorld) candidateLine(b string) string {
 	if w.candidateSum(b) == "" {
-		return fmt.Sprintf("candidate: none of %s is installed (the installed stand-in is %s, %s sha256=%s)", ftwPlatform(b), rcpPlatform(), w.bin, w.rec.ExeSHA256)
+		return fmt.Sprintf("candidate: none of %s is installed for %s", ftwPlatform(b), b)
 	}
-	return fmt.Sprintf("candidate: %s sha256=%s archive=%s archive-sha256=%s version=%s", w.bin, w.rec.ExeSHA256, w.rec.Archive, w.rec.ArchiveSHA256, w.rec.Version)
+	rec := w.candidateRec(b)
+	return fmt.Sprintf("candidate: %s sha256=%s archive=%s archive-sha256=%s version=%s", w.candidateBin(b), rec.ExeSHA256, rec.Archive, rec.ArchiveSHA256, rec.Version)
 }
 
-// candidateVerdict is "" when a dsh the tests drove on b is the installed
-// candidate of b's platform.
+// candidateVerdict is "" when the lane tests of the rows drove dsh on b, and
+// every dsh they drove is the installed candidate of b's platform.
 func (w *ftwWorld) candidateVerdict(b string) string {
 	sum := w.candidateSum(b)
+	if sum == "" {
+		return "none of " + ftwPlatform(b) + " is installed for " + b
+	}
+	if len(w.driven[b]) == 0 {
+		return "the lane tests logged no dsh they drove"
+	}
 	for _, d := range w.driven[b] {
-		if sum != "" && strings.HasSuffix(d, "sha256="+sum) {
-			return ""
+		if !strings.HasSuffix(d, "sha256="+sum) {
+			return fmt.Sprintf("the lane tests drove %q, not only the installed candidate (sha256=%s)", w.driven[b], sum)
 		}
 	}
-	if sum == "" {
-		sum = "none of " + ftwPlatform(b)
-	}
-	return fmt.Sprintf("the lane tests drove %q (testhook builds of this commit), not the installed candidate (%s)", w.driven[b], sum)
+	return ""
 }
 
 // clauseVerdict is "" when clause c holds on backend b, else why not.
@@ -955,7 +1107,7 @@ func (w *ftwWorld) session() error {
 	for _, b := range w.backends {
 		tests[b] = []string{ftwSessionTest}
 	}
-	if err := w.twins(tests); err != nil {
+	if err := w.twins(tests, false); err != nil {
 		return err
 	}
 	var missing []string
@@ -1005,7 +1157,7 @@ func (w *ftwWorld) runSteps(steps string) error {
 			}
 		}
 	}
-	if err := w.twins(tests); err != nil {
+	if err := w.twins(tests, true); err != nil {
 		return err
 	}
 	for _, step := range ftwSplit(steps) {
@@ -1060,6 +1212,9 @@ func (w *ftwWorld) writeRecords(steps string) error {
 		fmt.Fprintf(&s, "%s\nbrowser: %s\n", w.candidateLine(b), w.browser)
 		for _, d := range w.driven[b] {
 			fmt.Fprintf(&s, "driven: %s\n", d)
+		}
+		for _, d := range w.hooked[b] {
+			fmt.Fprintf(&s, "driven (testhook build, the session's jobs): %s\n", d)
 		}
 		exit := 0
 		for _, l := range w.lines[b] {
@@ -1176,7 +1331,7 @@ func TestE2E_ui_and_release_candidate_acceptance_files_terminals_settings_and_wo
 	t.Cleanup(func() {
 		// The rcp* builds are shared with the sibling suite of this package, which
 		// may run after this one: reset them so it rebuilds what is removed here.
-		for _, d := range []string{rcpGateDir, rcpReleaseDir, ftwInstallDir} {
+		for _, d := range []string{rcpGateDir, rcpReleaseDir, ftwInstallDir, ftwLinuxDir} {
 			if d != "" {
 				os.RemoveAll(d)
 			}
@@ -1184,6 +1339,7 @@ func TestE2E_ui_and_release_candidate_acceptance_files_terminals_settings_and_wo
 		rcpGateOnce, rcpGateDir, rcpGateBin, rcpGateErr = sync.Once{}, "", "", nil
 		rcpReleaseOnce, rcpReleaseDir, rcpReleaseErr = sync.Once{}, "", nil
 		ftwInstallOnce, ftwInstallDir, ftwInstallErr = sync.Once{}, "", nil
+		ftwLinuxOnce, ftwLinuxDir, ftwLinuxBin, ftwLinuxErr = sync.Once{}, "", "", nil
 	})
 	// tjBudget bounds each twin unit by this run's -timeout.
 	psDeadline, psHasDeadline = t.Deadline()

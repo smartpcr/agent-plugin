@@ -118,11 +118,23 @@ func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, 
 		"    - id: fs.ops\n      name: fs.ops\n    - id: fs.tools\n      name: fs.tools\n" +
 		"    - id: ask\n      name: tools.testkit-ask\n      config:\n        tools: [read]\n" + insert +
 		"- id: dirbrowse.local\n  merge:\n    roots: [" + strconv.Quote(work) + "]\n"
+	bin := os.Getenv(LaneBinEnv)
+	if bin != "" {
+		// The release candidate's catalogue has no testhook item, and fs.ops
+		// needs the working directory only session.testkit-workdir provides:
+		// the lane mounts nothing the shipped profile lacks.
+		if insert != "" {
+			t.Fatalf("%s names a release build, whose catalogue has none of this lane's items:\n%s", LaneBinEnv, insert)
+		}
+		text = "- id: dirbrowse.local\n  merge:\n    roots: [" + strconv.Quote(work) + "]\n"
+	} else {
+		bin = scenario.BinTagged(t, "testhook")
+	}
 	if err := os.WriteFile(layer, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	in := Start(t, Options{
-		Binary: laneLogBin(t, scenario.BinTagged(t, "testhook")),
+		Binary: laneLogBin(t, bin),
 		Home:   root,
 		Replay: laneRecording(t, work, replies),
 		Layers: []string{layer},
@@ -143,6 +155,11 @@ func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, 
 	}
 	return r
 }
+
+// LaneBinEnv names a release build of dsh (the installed release candidate,
+// DH-S-48) the lane runs instead of its testhook build; only a lane test that
+// mounts no testhook item can pass on it.
+const LaneBinEnv = "DSH_LANE_BIN"
 
 // laneLogBin logs bin, the dsh the lane starts, with its SHA-256 (the DH-S-48
 // acceptance records it as the build driven), and returns it.
