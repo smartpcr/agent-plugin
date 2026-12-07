@@ -79,21 +79,6 @@ func InstallCandidate(archive, checksums, platform, dir string) (InstalledCandid
 	return InstalledCandidate{Archive: filepath.Base(archive), SHA256: digest, Binary: path}, nil
 }
 
-// CandidateExecutable verifies archive against checksums, as InstallCandidate
-// does, and returns the archive's SHA-256 and that of the dsh it carries for
-// platform, installing nothing: what a binary must hash to to be the candidate.
-func CandidateExecutable(archive, checksums, platform string) (archiveSHA, exeSHA string, err error) {
-	data, digest, err := verifiedArchive(archive, checksums)
-	if err != nil {
-		return "", "", err
-	}
-	exe, err := archiveEntry(archive, data, CandidateBinary(platform))
-	if err != nil {
-		return "", "", fmt.Errorf("%s: %w", filepath.Base(archive), err)
-	}
-	return digest, sum(exe), nil
-}
-
 // writeExecutable replaces path with an executable holding data. It writes a temp
 // file beside path and renames it over path, so an existing dsh (whatever its mode)
 // is either fully replaced by an 0755 file or left untouched.

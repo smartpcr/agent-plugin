@@ -277,8 +277,8 @@ func TestS48RunnerRecordsPreflightFailure(t *testing.T) {
 		t.Errorf("ran %q with no pinned Chromium", f.ran)
 	}
 	for _, want := range []string{
-		"DH-E-UICHAT-1 (step 48.6, lane win, credential none): preflight windows-host, chromium: fail (preflight: chromium)",
-		"DH-E-LEXICAL-1 (step 48.6, lane win, credential none): preflight windows-host, chromium: fail (preflight: chromium)",
+		"DH-E-UICHAT-1 (step 48.6, lane win, credential none): preflight windows-host, chromium, release-candidate: fail (preflight: chromium)",
+		"DH-E-LEXICAL-1 (step 48.6, lane win, credential none): preflight windows-host, chromium, release-candidate: fail (preflight: chromium)",
 		"row: DH-E-LEXICAL-1 [macOS]: " + acceptance.NotRunMacOS,
 		"DH-S-48 stays open",
 	} {

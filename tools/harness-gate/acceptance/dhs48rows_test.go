@@ -88,8 +88,9 @@ func TestS48RowsMatchIndexImplAndPhase16(t *testing.T) {
 
 // Every DH-S-48 scenario (Stages 10.3 and 10.4) is listed once, belongs to no
 // DH-S-32 or DH-S-39 row (AcceptanceRow.Services keys its extras on the ID), is in
-// the index's DH-S-48 entry with the index credential and has a gate half; a
-// Safari half (MacOS) is only on a browser row.
+// the index's DH-S-48 entry with the index credential, has a gate half and runs
+// the installed release candidate (its release-candidate preflight); a Safari half
+// (MacOS) is only on a browser row.
 func TestS48ScenariosAreUniqueAndIndexed(t *testing.T) {
 	x, err := ReadIndex(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -123,6 +124,9 @@ func TestS48ScenariosAreUniqueAndIndexed(t *testing.T) {
 		}
 		if s.MacOS && !s.Browser {
 			t.Errorf("%s has a Safari half but drives no browser", s.ID)
+		}
+		if !slices.Contains(s.Extra, ServiceReleaseCandidate) {
+			t.Errorf("%s does not preflight %s", s.ID, ServiceReleaseCandidate)
 		}
 	}
 }
@@ -161,16 +165,16 @@ func TestS48ChatRowsCoverStage(t *testing.T) {
 }
 
 // A Stage 10.3 row's preflight is its host, its credential's route, Chromium for a
-// browser row and its own services; DH-E-JOBS-6 has only a Windows half.
+// browser row, the release candidate and its own services; DH-E-JOBS-6 has only a Windows half.
 func TestS48ChatRowServicesAndRefusals(t *testing.T) {
 	for _, c := range []struct {
 		id, lane string
 		want     []Service
 	}{
-		{"DH-E-UICHAT-1", laneWSL, []Service{ServiceLinuxWSL, ServiceChromium}},
-		{"DH-E-JOBS-6", laneWindows, []Service{ServiceWindowsHost, ServiceCleanVM}},
-		{"DH-E-JOBS-5", laneWindows, []Service{ServiceWindowsHost, RouteClaudeCode.Service(), ServiceChromium}},
-		{"DH-E-LLM-5", laneWSL, []Service{ServiceLinuxWSL, RouteClaudeCode.Service(), ServiceChromium, ServiceLoggingProxy}},
+		{"DH-E-UICHAT-1", laneWSL, []Service{ServiceLinuxWSL, ServiceChromium, ServiceReleaseCandidate}},
+		{"DH-E-JOBS-6", laneWindows, []Service{ServiceWindowsHost, ServiceReleaseCandidate, ServiceCleanVM}},
+		{"DH-E-JOBS-5", laneWindows, []Service{ServiceWindowsHost, RouteClaudeCode.Service(), ServiceChromium, ServiceReleaseCandidate}},
+		{"DH-E-LLM-5", laneWSL, []Service{ServiceLinuxWSL, RouteClaudeCode.Service(), ServiceChromium, ServiceReleaseCandidate, ServiceLoggingProxy}},
 	} {
 		rows, err := SelectS48(c.lane, []string{c.id})
 		if err != nil || len(rows) != 1 {

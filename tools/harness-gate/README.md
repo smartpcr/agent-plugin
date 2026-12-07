@@ -223,9 +223,8 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   then Stage 10.4's steps 48.11..48.15) the same way;
   `--step 48.<n>` keeps one step's rows and refuses a `--scenario` of another step.
   A Stage 10.3 row's preflight adds `chromium` pinned by `DSH_BROWSER` (not for
-  the clean-VM row DH-E-JOBS-6, which adds `clean-vm`) and `logging-proxy` for
-  DH-E-LLM-5; its scenarios start only once `DSH_BIN` is bound to the candidate
-  named by `DSH_RC_VERSION`, `DSH_RC_ARCHIVE` and `DSH_RC_CHECKSUMS`.
+  the clean-VM row DH-E-JOBS-6, which adds `clean-vm`), `release-candidate` (as
+  below) and `logging-proxy` for DH-E-LLM-5.
   A Stage 10.4 row's preflight adds `chromium` pinned by `DSH_BROWSER`,
   `release-candidate` (`DSH_BIN`'s SHA-256 must equal the `exe-sha256` that
   `rc-preflight` recorded in the `dsh-rc.manifest` beside it, for the version of

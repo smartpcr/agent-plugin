@@ -3,78 +3,54 @@ package main
 import (
 	"bytes"
 	"context"
-	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 )
 
-// A DH-S-48 run starts its scenarios only on the release candidate: DSH_BIN must
-// hash to the dsh of the archive the release's checksum file lists, and print
-// its version. An unrelated binary -- a development build, another release --
-// starts nothing.
-func TestS48ScenariosRunOnlyTheReleaseCandidate(t *testing.T) {
-	archive, sums := rcRelease(t, "")
-	_, badSums := rcRelease(t, strings.Repeat("f", 64))
-	dir := t.TempDir()
-	candidateBin := filepath.Join(dir, "dsh")
-	devBin := filepath.Join(dir, "dsh-dev")
-	for path, body := range map[string]string{candidateBin: "dsh", devBin: "dsh built from a working tree"} {
-		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+// A Stage 10.3 row runs only the installed release candidate, checked by its
+// release-candidate preflight as a Stage 10.4 row is: with Chromium pinned but no
+// DSH_BIN, step 48.6 on lane win records both rows "fail (preflight:
+// release-candidate)", runs nothing, and DH-S-48 stays open.
+func TestS48ChatRowsPreflightTheReleaseCandidate(t *testing.T) {
+	all, err := acceptance.SelectS48("win", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	env := func(bin, sums string, drop ...string) []string {
-		out := []string{"PATH=/usr/bin"}
-		for k, v := range map[string]string{scenarioBinEnv: bin, rcVersionEnv: "1.2.3", rcArchiveEnv: archive, rcChecksumsEnv: sums} {
-			if !strings.Contains(strings.Join(drop, ","), k) {
-				out = append(out, k+"="+v)
+	rows, err := selectStep(all, acceptance.S48Stage, "win", "48.6", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &s32Fake{}
+	d := f.deps()
+	d.stage = acceptance.S48Stage
+	d.probe = acceptance.S48Probe{S39Probe: acceptance.S39Probe{
+		Getenv: func(k string) string {
+			if k == acceptance.BrowserEnv {
+				return "chrome-for-testing"
 			}
-		}
-		return out
+			return ""
+		},
+		Base: func(context.Context, acceptance.Service) error { return nil },
+	}}.Check
+	gates := (&Config{Root: t.TempDir()}).S32Gates("win", acceptance.RouteClaudeCode, rows, d)
+	var out bytes.Buffer
+	res := Run(context.Background(), &out, gates[1:])
+	if ExitCode(res) != 1 {
+		t.Fatalf("results %+v, want the run failed:\n%s", res, out.String())
 	}
-	for _, tc := range []struct {
-		name     string
-		env      []string
-		platform string
-		version  string
-		want     string
-	}{
-		{"the candidate", env(candidateBin, sums), "linux/amd64", "dsh 1.2.3 (linux/amd64)\n", ""},
-		{"an unrelated binary", env(devBin, sums), "linux/amd64", "dsh 1.2.3 (linux/amd64)\n", devBin + " has SHA-256"},
-		{"the candidate's bytes printing another version", env(candidateBin, sums), "linux/amd64", "dsh 1.2.4 (linux/amd64)\n", "not version 1.2.3"},
-		{"an archive the checksum file does not vouch for", env(candidateBin, badSums), "linux/amd64", "dsh 1.2.3 (x)\n", "lists " + strings.Repeat("f", 64)},
-		{"another platform's archive", env(candidateBin, sums), "windows/amd64", "dsh 1.2.3 (x)\n", "not this machine's archive"},
-		{"no candidate named", env(candidateBin, sums, rcArchiveEnv, rcChecksumsEnv), "linux/amd64", "", rcArchiveEnv + ", " + rcChecksumsEnv + " not set"},
-		{"no DSH_BIN", env("", sums), "linux/amd64", "", scenarioBinEnv + " not set"},
+	if len(f.ran) != 0 {
+		t.Errorf("ran %q with no release candidate", f.ran)
+	}
+	for _, want := range []string{
+		"DH-E-UICHAT-1 (step 48.6, lane win, credential none): preflight windows-host, chromium, release-candidate: fail (preflight: release-candidate)",
+		"DH-E-LEXICAL-1 (step 48.6, lane win, credential none): preflight windows-host, chromium, release-candidate: fail (preflight: release-candidate)",
+		acceptance.BinEnv + " is not set",
+		"DH-S-48 stays open",
 	} {
-		var ranNext, ranVersion bool
-		runner := func([]string) acceptance.CommandRunner {
-			return func(_ context.Context, name string, args ...string) ([]byte, int, error) {
-				ranVersion = name == candidateBin && strings.Join(args, " ") == "--version"
-				return []byte(tc.version), 0, nil
-			}
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("record lacks %q:\n%s", want, out.String())
 		}
-		run := withReleaseCandidate(func(context.Context, *Config, io.Writer, acceptance.Route, []string) error {
-			ranNext = true
-			return nil
-		}, tc.platform, runner)
-		var out bytes.Buffer
-		err := run(context.Background(), &Config{Environ: tc.env}, &out, acceptance.RouteClaudeCode, []string{"DH-E-UICHAT-1"})
-		switch {
-		case tc.want == "" && (err != nil || !ranNext || !ranVersion || !strings.Contains(out.String(), "scenarios: release candidate: DSH_BIN="+candidateBin+" sha256=")):
-			t.Errorf("%s: err %v, scenarios ran %v, --version ran %v:\n%s", tc.name, err, ranNext, ranVersion, out.String())
-		case tc.want != "" && (err == nil || ranNext || !strings.Contains(err.Error(), "no scenario is started") || !strings.Contains(err.Error(), tc.want)):
-			t.Errorf("%s: err %v, scenarios ran %v; want none started, naming %q", tc.name, err, ranNext, tc.want)
-		}
-	}
-
-	// The host's DH-S-48 runner is wrapped: a development DSH_BIN starts nothing.
-	err := s48Host.run(context.Background(), &Config{Root: t.TempDir(), Environ: env(devBin, sums)}, &bytes.Buffer{}, acceptance.RouteClaudeCode, []string{"DH-E-UICHAT-1"})
-	if err == nil || !strings.Contains(err.Error(), "is not the release candidate") {
-		t.Errorf("s48Host ran on an unrelated DSH_BIN: %v", err)
 	}
 }
