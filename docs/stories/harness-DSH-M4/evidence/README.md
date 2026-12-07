@@ -27,7 +27,11 @@ The release's per-feature, per-platform enabling table is [enabling-table.md](en
   stage open. Any other result on it, `pass` or `skip` included, fails the check (INV-15); the label on a
   row that is not macOS or Safari is a blocker.
 - **Held open.** Items H-1..H-6, H-8..H-12 and H-22 close at the step that names them; H-15..H-18 and
-  H-20 open in M4 and close at 50.8 or 52.13 (M4-DOD-6; `closure.M4HeldOpen`).
+  H-20 open in M4 and close at 50.8 or 52.13 (M4-DOD-6; `closure.M4HeldOpen`). Status at Stage 10.5, as
+  the records state it: H-6 is closed in code at 25.8 (recorded `built`; DH-S-25 open) and H-8 at 41.10
+  (DH-S-41 not built); H-22 has no 43.2 row in `DH-S-43.md` yet. H-15 (35.6), H-16 and H-17 (43.6) and
+  H-20 (42.7) are recorded held open, with no reachable control (M4-DIS-3); H-18 (44.4) has no record
+  yet (`DH-S-44.md` is not written). None is closed by a closed stage until its stage closes.
 - **DH-S-32 ClosureRecord.** `DH-S-32.md` holds a `## ClosureRecord` table (`Scenario | Step | OS |
   Credential | Run id | Commit | Result`), one row per `acceptance.S32Rows` row on its required OS plus
   the macOS half of DH-E-UTIL-4. `closure.S32Ready` admits it only with all 17 required rows `pass`, each
@@ -45,6 +49,17 @@ The release's per-feature, per-platform enabling table is [enabling-table.md](en
   <commit>..HEAD`, so a reverted change still counts). A change confined to the Go binary, such as the 46.6
   Windows signature, does not. Only rerunning DH-E-PYSDK-1..3 on both lanes at a later commit clears it;
   moving the status line's commit does not.
+- **DH-S-48 ClosureRecord.** `DH-S-48.md` holds a `## ClosureRecord` table with the same columns, one
+  row per `acceptance.S48Rows` row (74 required, each on the browser lane of its OS) plus the four
+  excluded rows: DH-E-ELECTRONBUILDER-1's macOS row and the Safari halves of DH-E-UICHAT-1,
+  DH-E-LEXICAL-1 and DH-E-UICHAT-2 (OS cell `macOS (Safari)`), recorded `not run (macos-return-stage)`.
+  `closure.S48Ready` admits it only with every required row `pass` with its run id and commit, under the
+  DH-S-32 row rule (M4-C-20); a failed, preflight-failed or unrun row keeps DH-S-48, M4-SL-3 and M4 open
+  (M4-DOD-3). `harness-gate ready|close --story harness:DSH-M4 --stage DH-S-48` runs that check on
+  the committed record; it is the only DSH-M4 stage the command closes. The same rows regenerate the
+  DH-S-40..DH-S-46 rows of the [enabling table](enabling-table.md) (`closure.RegenerateS48Features`,
+  M4-I-10). A row enables its feature only when it is recorded at the scenario's own step and the
+  closure row rule admits it.
 
 ## Slices (D-6)
 
@@ -54,7 +69,7 @@ A slice is complete when the stage it ends at is closed (tech-spec "Implementati
 | --- | --- | --- | --- |
 | M4-SL-1 | DH-S-23 .. DH-S-32 | DH-S-32 closed | open: DH-S-32's ClosureRecord has 0 of 17 rows `pass` (every scored run refused at entry: DH-S-17, DH-S-18, DH-S-22 not closed; DH-S-23..DH-S-31 not built) |
 | M4-SL-2 | DH-S-33 .. DH-S-39 | DH-S-39 closed | open: DH-S-39's ClosureRecord has 0 of 70 required rows `pass` (every row refused at entry); completes when DH-S-39 closes, and reopens with 39.20 (M4-C-12) |
-| M4-SL-3 | DH-S-40 .. DH-S-48 | DH-S-48 closed | open |
+| M4-SL-3 | DH-S-40 .. DH-S-48 | DH-S-48 closed | open: DH-S-48's ClosureRecord has 0 of 74 required rows `pass` (every row refused at entry: no release candidate, DH-S-40..DH-S-47 not closed); completes when DH-S-48 closes |
 
 ## Record template (EV-7)
 
