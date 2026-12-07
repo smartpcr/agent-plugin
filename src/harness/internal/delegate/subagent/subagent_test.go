@@ -1008,9 +1008,16 @@ const settleOrder = "settle_order"
 // holds them. Settled never precedes the record: when a run reaches S6, its
 // subagent/settled is already durable in the root's log.
 //
+// The time limit runs from A6 and races the child's first turn: it may stop
+// the run before that turn opens or before its model request, so the request
+// is optional, and the order is the same either way (S2 stops a run whose
+// task is still queued).
+//
 //dsh:test DH-T-SUBAGENT-3
 func TestSettleOrderGolden(t *testing.T) {
-	e := newEnv(t, fakemodel.Reply("done"), hang, hang, hang, hang)
+	limitTurn := hang
+	limitTurn.Optional = true
+	e := newEnv(t, fakemodel.Reply("done"), hang, hang, hang, limitTurn)
 	rec := record(e.rt)
 	lead := e.rootAgent("lead")
 	_, c := e.component("C")
