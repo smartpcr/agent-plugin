@@ -32,8 +32,10 @@ A markdown link to a page that does not exist fails the `--panicOnWarning` site 
 (`website/layouts/_markup/render-link.html`; architecture.md I-10), so they are named,
 not linked.
 
-Source documents (the requirements baseline; this story never edits them except for
-pointer lines, DC-2):
+Source documents (the requirements baseline). The **baseline write rule** of sec. 3.1
+governs what this story may write under `docs/harness/`: it changes no requirement,
+decision or stage text (DC-2), and it does write the four deliverables listed there
+(generated known-limits pages, ledger statuses, library justifications, pointer lines):
 
 - [docs/harness/impl.md](../../harness/impl.md) -- sec. 1.3 and 1.4 (vocabulary, rules),
   sec. 3.3 (milestone M5 row), sec. 3.4 (runtime prerequisites), sec. 4 (P2, 85
@@ -191,7 +193,9 @@ and several real environments and every cloud credential are unavailable by deci
 
 One row per thing a person can use at M5 (A), the impl.md steps that build it (B) and
 what proves it (C), with its switch. "G" marks a guarded scenario run in its build
-stage; the others run in DH-S-58. Gate rows are architecture.md M5-TC rows. **(open)**
+stage; the others run in DH-S-58. The "Gate proof" column cites architecture.md M5-TC
+rows; each is satisfied in its own venue (gate, browser-lane or guarded; sec. 2.5).
+**(open)**
 marks a scenario fixed at `open (credential policy)` by D-M5-3.
 
 | ID | Capability (what becomes usable) | Built by (steps) | Outcomes | Gate proof | Scenario proof | How it is switched on |
@@ -308,17 +312,33 @@ DH-S-58 closes (architecture.md O-5, C238); it lists every `dropped`, `open` and
 
 The 13 points cover the whole later scope only if no slice waits on another longer than
 its entry line demands. The story is cut into four slices along the stage families of
-architecture.md R-2; each slice closes on its own gate rows and can be reviewed alone.
+architecture.md R-2; each slice closes on its own rows, each in its own proof venue, and
+can be reviewed alone.
 
-| Slice | Stages | Lands | Can start | Done for the slice when |
+| Slice | Stages | Lands | Can start | Done for the slice when (by venue; see below) |
 |---|---|---|---|---|
-| M5-SL-1 | S49, S50, S51 | `src/go` change; senders, uploads, importer, updater and C243; cloud providers | Now (D-M5-1) | M5-TC-01..14 green on both lanes; 50.9 rehearsed |
-| M5-SL-2 | S52, S53, S54 | External children, client tools, connectors, LSP, authored plugins, background workflows; browser, computer, voice; worktrees and forge status | Now; S54 after S52 | M5-TC-15..30 green; 52.14 and 54.7 rehearsed |
-| M5-SL-3 | S55, S56, S57 | Hooks, review, webhooks, loops, OAR, terminals; inspector, timeline, recall, chat import; sharing, translation, remaining UI | S55, S56 after S52 (S56 also S49, S50); S57 now | M5-TC-31..46 green; 56.10 rehearsed |
-| M5-SL-4 | S58, S59 | The real-environment batch, the enabling table, 204 known-limit rows | Only after DH-S-48 closes (D-M5-1) | M5-TC-47..58; DH-S-58 and DH-S-59 closed |
+| M5-SL-1 | S49, S50, S51 | `src/go` change; senders, uploads, importer, updater and C243; cloud providers | Now (D-M5-1) | **gate**: M5-TC-01..12, -14 on both lanes. **browser-lane**: render parts of M5-TC-08, -12. **guarded**: M5-TC-13 (50.9) rehearsed with cleanup evidence |
+| M5-SL-2 | S52, S53, S54 | External children, client tools, connectors, LSP, authored plugins, background workflows; browser, computer, voice; worktrees and forge status | Now; S54 after S52 | **gate**: M5-TC-15..21, -24..29 on both lanes (M5-TC-16's Python half on the CPython lane). **browser-lane**: M5-TC-22 (browser-lane only), real-Chrome parts of M5-TC-24, -26, -29. **guarded**: M5-TC-23 (52.14) and M5-TC-30 (54.7) rehearsed |
+| M5-SL-3 | S55, S56, S57 | Hooks, review, webhooks, loops, OAR, terminals; inspector, timeline, recall, chat import; sharing, translation, remaining UI | S55, S56 after S52 (S56 also S49, S50); S57 now | **gate**: M5-TC-31..46 on both lanes. **browser-lane**: M5-TC-41, -45. **guarded**: 56.10 (`DH-E-XINSPECT-4`, the guarded half of M5-TC-40) rehearsed |
+| M5-SL-4 | S58, S59 | The real-environment batch, the enabling table, 204 known-limit rows | Only after DH-S-48 closes (D-M5-1) | **acceptance**: M5-TC-47..52, each scenario ending in one sec. 0.1 outcome (M5-TC-47 is `open (credential policy)`). **gate**: M5-TC-53..55 (M5-TC-55 also records its manual observed limit). **guarded**: counted re-runs of 50.9, 52.14, 54.7, 56.10. DH-S-58 and DH-S-59 closed |
 
-Cross-cutting rows M5-TC-56..58 are wired in M5-SL-1 and stay green through every later
-slice. The commit order inside each slice is the implementation plan's.
+Proof venues are those of architecture.md TEC-1, and a row is satisfied only in its own
+venue (architecture.md TEC-4 "Venue" column):
+
+- **gate** -- `go test ./...` and goldens on both lanes (`lanes/win.ps1`, `lanes/wsl.sh`);
+  the only venue that closes a build step. A row passes only if it passes on both.
+- **browser-lane** -- `.github/workflows/harness-browser-lane.yml` with hosted-image
+  Chrome; a required check for UI steps, never a gate row; `browser.Require` fails,
+  never skips. "Green on both lanes" never applies to it.
+- **guarded** -- the operator-triggered batches 50.9, 52.14, 54.7, 56.10 on scratch
+  homes and test accounts (impl.md sec. 7.4). Before DH-S-48 closes a run is a
+  **rehearsal** (D-M5-1) and counts toward M5-DOD-2 only; the **counted** run is the
+  re-run of M5-DOD-4.
+- **acceptance** -- the DH-S-58 run (`DSH_BIN`, `DSH_REQUIRE_SCENARIOS`,
+  `go test -tags scenario ./test/scenario/...`), only after DH-S-48 closes.
+
+Cross-cutting rows M5-TC-56..58 are gate rows wired in M5-SL-1 and stay green through
+every later slice. The commit order inside each slice is the implementation plan's.
 
 ### 2.6 Definition of done
 
@@ -326,19 +346,36 @@ Two levels are kept apart, because D-M5-1 separates building from closing.
 
 **Build-complete (reportable now).**
 
-- M5-DOD-1. Every step 49.1..57.12 (except the withdrawn 51.4..51.6) is built, its gate
-  rows (M5-TC-01..46, -56, -57, -58) pass on both lanes, and its manual check is
-  recorded.
-- M5-DOD-2. Every guarded batch (50.9, 52.14, 54.7, 56.10) has at least one rehearsal
-  record with its cleanup evidence; a rehearsal never counts as a closure.
+- M5-DOD-1. Every step 49.1..57.12 (except the withdrawn 51.4..51.6) is built, and its
+  proof is recorded in its own venue (sec. 2.5):
+  - **gate, both lanes**: M5-TC-01..12, -14..21, -24..29, -31..46, and the cross-cutting
+    M5-TC-56..58 (M5-TC-16's Python half on the CPython lane);
+  - **browser-lane, required check**: M5-TC-22, and the browser parts of M5-TC-08, -12,
+    -24, -26, -29, -41, -45;
+  - **manual**: the step's manual check, recorded.
+
+  The guarded rows M5-TC-13, -23, -30 and 56.10 are not gate rows and are covered by
+  M5-DOD-2 (rehearsal) and M5-DOD-4 (counted run), never by this item.
+- M5-DOD-2. Every guarded batch (50.9 = M5-TC-13, 52.14 = M5-TC-23, 54.7 = M5-TC-30,
+  56.10 = `DH-E-XINSPECT-4`) has at least one **rehearsal** record with its cleanup
+  evidence; a rehearsal never counts as a closure (D-M5-1).
 - M5-DOD-3. A default build from that commit composes no `x/` entry, links no cloud
   vendor module, mounts no web translation provider and sends nothing from a fresh home
   (M5-TC-07, -14, -56).
 
 **Milestone reached (the story's done).** All of the above, and:
 
-- M5-DOD-4. DH-S-48 is closed, and every guarded batch is re-run after that and ends in
-  an outcome of sec. 0.1, with every non-`open` row `passed`.
+- M5-DOD-4. DH-S-48 is closed, and every guarded batch is re-run after that as a
+  **counted** run in which every row ends in exactly one outcome of sec. 0.1, by the same
+  rule as DH-S-58 (M5-DOD-5) and architecture.md M5-TC-13:
+  - every **applicable** row -- one whose environment was obtained and which is not
+    excluded below -- is `passed`; a `fail` blocks the stage closure until re-run;
+  - the excluded outcomes are allowed and kept: `not run (macos-return-stage)` for macOS
+    parts (the macOS third of `DH-E-ELECTRONUPDATER-2`, D-M5-2), `dropped (environment
+    unavailable: <service>)` with its preflight record (D-M5-5, sec. 4.2), and
+    `open (credential policy)` for `DH-E-STORE-4` only (D-M5-3);
+  - every excluded row has its feature listed disabled in the M5 enabling table (sec.
+    4.4); a stage whose applicable rows all pass closes even if some rows are excluded.
 - M5-DOD-5. Every scenario of DH-S-58 has one outcome; every scenario left in the exit
   set has `passed`. `dropped`, `open (credential policy)` and `not run
   (macos-return-stage)` rows are recorded with their reason and their features listed
@@ -372,7 +409,29 @@ guarded re-runs. It never reports M5 reached on rehearsal evidence.
 | Shipping the web translation provider | DH-ADR-36: specified, built and tested, never mounted by a shipped layer | An operator configuration layer |
 | New release hosting | M4 D-4: update artifacts are GitHub Release assets | -- |
 | Fixing carried limits | DH-S-59 publishes them and changes no behaviour | Known-limits pages |
-| Editing `docs/harness` beyond pointer lines | DC-2; inconsistencies are recorded (sec. 8.4) | Owner |
+| Changing baseline requirements, decisions or stage text under `docs/harness/` (sec. 3.1, "never written") | DC-2; inconsistencies are recorded (sec. 8.4) | Owner |
+
+### 3.1 Baseline write rule for `docs/harness/`
+
+The requirements baseline is protected, not frozen. M5 writes exactly these paths under
+`docs/harness/`, each through the named mechanism and check; everything else there is
+read-only to this story.
+
+| Written by M5 | Path | How it is written | Checked by |
+|---|---|---|---|
+| Known-limits pages for the 204 S59 rows (M5-W-7, C240) | `docs/harness/limits/` (new pages beside the S47 set) | Generated by `tools/harness-trace limits`; never hand-edited | M5-C-10; M5-TC-53, M5-TC-54 |
+| Ledger statuses (M5-W-8) | `docs/harness/trace/ledger.jsonl` and the fragments it is built from | `status` moves to *built* at a build step and to *done* on a `passed` scenario; open-credential rows stay open (D-M5-3). No row is added, removed or re-staged | `tools/harness-trace verify` on every commit (QG-9) |
+| Library justifications for new third-party modules | `docs/harness/libs/<module>.md` (new files) | One file per module (cloud SDKs, production `chromedp`, `acp-go-sdk`, LSP framing), merged before the module is imported | M5-C-3; `modcheck`; RM-10 |
+| Pointer lines | Any `docs/harness/*.md` | A single line pointing to an M5 evidence record or plan section; no requirement text changes | Review (DC-2) |
+
+**Never written** by this story: the text of any `DH-D-*`, `DH-T-*` or `DH-E-*` item,
+any `DH-ADR-*` decision, any stage's entry, steps or exit evidence in impl.md, the
+outcomes of design.md, the decisions of the debt register, and the unconfirmed defaults
+of impl.md sec. 9.1 (an owner change to a default is recorded in the stage's evidence
+record, M5-EV-8). Held-open items (H-15..H-18, H-20) are struck in the stage evidence
+records under `docs/stories/harness-DSH-M5/evidence/`, the way M4 recorded its strikes
+(`docs/stories/harness-DSH-M4/evidence/`), not in impl.md. A conflict found in the
+baseline is recorded in sec. 8.4 and raised to the owner, never fixed in place.
 
 ---
 
@@ -523,7 +582,7 @@ services through scenarios, under D-M5-3.
 
 | ID | Rule | Source |
 |---|---|---|
-| M5-EV-1 | A guarded scenario runs in its build stage on scratch homes, scratch repositories and test accounts only; the stage cannot close without it; before DH-S-48 closes it is a rehearsal and is re-run afterwards | impl.md sec. 7.4; D-M5-1 |
+| M5-EV-1 | A guarded scenario runs in its build stage on scratch homes, scratch repositories and test accounts only; the stage cannot close without its counted run, whose applicable rows pass and whose excluded rows carry an allowed outcome (M5-DOD-4); before DH-S-48 closes it is a rehearsal and is re-run afterwards | impl.md sec. 7.4; D-M5-1 |
 | M5-EV-2 | In DH-S-58 no manual check counts | impl.md DH-S-58 |
 | M5-EV-3 | Each record names the version of every external program and the account class used, never the credential; the evidence lint of C238 greps for secret shapes | impl.md DH-S-58 exit evidence; TEC-5 rule 6 |
 | M5-EV-4 | Every guarded and DH-S-58 scenario ends in exactly one outcome of sec. 0.1. `dropped` needs the preflight record of the unobtainable service; `open (credential policy)` is allowed only for the five D-M5-3 scenarios; `not run (macos-return-stage)` only for macOS parts. `skip` is never recorded | D-M5-2, -3, -5; TEC-5 rules 2, 5, 7 |
@@ -560,7 +619,7 @@ architecture.md sec. 8.1 are cited where the same risk is seen from the design s
 |---|---|---|---|---|---|---|
 | M5-R-1 | **M4 never closes inside this story.** DH-S-48 is open with 10 blockers and `built-through` is DH-S-11; M5 code built now lands on seams M4's unbuilt S40..S47 may change (architecture R-1) | H | H | An M4 change breaks an M5 gate row; DH-S-48 still open when M5-SL-3 is done | D-M5-1: build and gate-test now; C238 refuses closures; M5 gate rows run on every M4 merge so breakage is seen at once | Report build-complete with M5 not reached (sec. 2.6); rework the broken seam in the M5 slice that owns it |
 | M5-R-2 | **Environments not obtained.** About eight environment groups (logged-in desktops, installed runtimes, a second person, code-host accounts, a GitHub delivery path, foreign data) | H | H | A preflight cannot be met because the thing does not exist for the team | Inventory and request every environment at story start (sec. 4.2 is the list); run S58 by group | D-M5-5: `dropped` with the preflight record; the feature is listed disabled. M5 may be reached with much of the later scope disabled (architecture R-5) |
-| M5-R-3 | **Size versus 13 points.** 123 steps, 81 deliverables, 61 scenario executions, 204 rows (architecture R-2) | H | H | M5-SL-1 consumes more than a third of the budget | Four slices (sec. 2.5) that close on their own gate rows; S59 is generated, not hand-written | Re-plan the remainder as a follow-up story at a slice boundary; never mark a partial stage built |
+| M5-R-3 | **Size versus 13 points.** 123 steps, 81 deliverables, 61 scenario executions, 204 rows (architecture R-2) | H | H | M5-SL-1 consumes more than a third of the budget | Four slices (sec. 2.5) that close on their own venue rows; S59 is generated, not hand-written | Re-plan the remainder as a follow-up story at a slice boundary; never mark a partial stage built |
 | M5-R-4 | **Data leaves before consent** through a new sender, the client version, cloud speech, web translation or vendor search (architecture R-7) | M | H | The recording endpoint or proxy capture shows a request before opt-in | Senders register through `host/sharing`; census archtest fails on a dialer without a permit; M5-TC-07 in every shipped profile | Fail the stage; remove the sender's default; extend the census |
 | M5-R-5 | **`dsh update` leaves a machine without a working binary** or replaces a file another tool owns | M | H | `DH-E-ELECTRONUPDATER-2` fails on Windows or Linux; a package-manager path is not recognised | Swap within one directory; restore on every failure; refuse unowned or unwritable locations; M5-TC-12 kills mid-swap | Fail the stage; the previous binary stays under its known name; correct the location rules |
 | M5-R-6 | **The production update key is unowned or lost** (architecture R-10, O-1) | H | M | M5-Q-14 unanswered at the first M5 release; key lost after release | C243 fails closed; public builds say "no update source"; the test key cannot sign a public release | `dsh update` stays disabled for public builds (M5-L-5 caveat); a lost key ends updates for every installed binary, so rotation is a re-install, stated on the known-limits pages |
@@ -634,7 +693,7 @@ the prior iteration, is now **Resolved** in the register (`DH-D-SESSION-9`
 | Element of the story description | Where handled |
 |---|---|
 | "clone deepseek harness" -- behavioural parity, re-derived | sec. 1.1, 1.2 |
-| "given context in docs\harness ... design and impl doc" -- authority and change control | Header sources; sec. 1.1; sec. 8.4 (DC-2) |
+| "given context in docs\harness ... design and impl doc" -- authority and change control | Header sources; sec. 1.1; sec. 3.1 (baseline write rule); sec. 8.4 (DC-2) |
 | "follow impl" -- entry lines, steps, guarded rule, held-open register, enabling rule | sec. 2.2, 2.3, 4.4, 6.3; D-M5-1 as the one recorded deviation |
 | "milestone M5" -- reached when DH-S-58 and DH-S-59 close | sec. 1.1, 2.6 (M5-DOD-8) |
 | "stages DH-S-49 to DH-S-59" -- results, entry, steps, scenarios, exit evidence | sec. 2.1 (M5-CAP-1..14), sec. 2.2 |
