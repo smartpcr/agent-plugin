@@ -33,9 +33,10 @@ import (
 // names, in src/harness under -tags scenario, with DSH_REQUIRE_SCENARIOS=<row>
 // (a missing operator input fails the row, never skips it) against:
 //
-//   - the release candidate: the local stand-in of the Stage 10.1 suite (rcpWorld)
-//     installed by the real "harness-gate rc-preflight", whose dsh-rc.manifest the
-//     release-candidate preflight (acceptance.S48Probe) then accepts;
+//   - the release candidate: the operator's DSH_BIN and DSH_RELEASE_TAG when both
+//     are set, else the local stand-in of the Stage 10.1 suite (rcpWorld)
+//     installed by the real "harness-gate rc-preflight"; either way its
+//     dsh-rc.manifest must pass the release-candidate preflight (acceptance.S48Probe);
 //   - the claude-code route, signed in: one tiny "claude -p" completion;
 //   - the pinned Chromium: DSH_BROWSER, else ccsCfTVersion of Chrome for Testing
 //     downloaded into the user cache (the repository's pin, DH-S-22 suite).
@@ -76,6 +77,7 @@ func (o *ccsOnce) get(f func() (string, error)) (string, error) {
 var (
 	ccsCand, ccsModel, ccsChrome, ccsDriver ccsOnce
 	ccsCandWorld                            = &rcpWorld{}
+	ccsTag                                  string // the candidate's release tag
 	ccsTmpMu                                sync.Mutex
 	ccsTmp                                  []string
 )
@@ -128,22 +130,27 @@ func ccsTests() (map[string]string, error) {
 	return tests, nil
 }
 
-// ccsCandidate installs the stand-in candidate with rc-preflight once and checks
-// it as the DH-S-48 release-candidate preflight does.
+// ccsCandidate is the candidate every row runs against: the operator's, when
+// DSH_BIN and DSH_RELEASE_TAG are both set (as rc-preflight installed it), else
+// the stand-in installed with rc-preflight once. Either is checked as the DH-S-48
+// release-candidate preflight does before any row runs.
 func ccsCandidate() (string, error) {
 	return ccsCand.get(func() (string, error) {
-		w := ccsCandWorld
-		if err := w.standInCandidate(publish.ReleaseChecksumFile); err != nil {
-			return "", err
+		bin, tag := os.Getenv(acceptance.BinEnv), os.Getenv(acceptance.ReleaseTagEnv)
+		if bin == "" || tag == "" {
+			w := ccsCandWorld
+			if err := w.standInCandidate(publish.ReleaseChecksumFile); err != nil {
+				return "", err
+			}
+			if err := w.runRCPreflight(); err != nil {
+				return "", err
+			}
+			if err := w.rowPasses(); err != nil {
+				return "", err
+			}
+			bin, tag = filepath.Join(w.installed, publish.CandidateBinary(rcpPlatform())), w.tag
 		}
-		if err := w.runRCPreflight(); err != nil {
-			return "", err
-		}
-		if err := w.rowPasses(); err != nil {
-			return "", err
-		}
-		bin := filepath.Join(w.installed, publish.CandidateBinary(rcpPlatform()))
-		env := map[string]string{acceptance.BinEnv: bin, acceptance.ReleaseTagEnv: w.tag}
+		env := map[string]string{acceptance.BinEnv: bin, acceptance.ReleaseTagEnv: tag}
 		p := acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(nil)}
 		p.Getenv = func(k string) string { return env[k] }
 		id, err := p.CheckIdentify(context.Background(), acceptance.ServiceReleaseCandidate)
@@ -151,6 +158,7 @@ func ccsCandidate() (string, error) {
 			return "", fmt.Errorf("preflight release-candidate: %w", err)
 		}
 		fmt.Printf("    [preflight: release-candidate: %s]\n", id)
+		ccsTag = tag
 		return bin, nil
 	})
 }
@@ -318,6 +326,7 @@ type ccsWorld struct {
 	report      string // the composerReport the operator command wrote, kept
 	result      string
 	reason      string
+	runErr      error // the row's go test run: nil only when it exited cleanly
 }
 
 func (w *ccsWorld) rowsSelected() error {
@@ -433,7 +442,7 @@ func (w *ccsWorld) run(id, ui string) error {
 	}
 	reportPath := filepath.Join(w.dir, "report.jsonl")
 	w.id, w.report = id, filepath.Join(w.dir, "composer.json")
-	env := rcpLabEnv("GOWORK=off", acceptance.BinEnv+"="+bin, acceptance.ReleaseTagEnv+"="+ccsCandWorld.tag,
+	env := rcpLabEnv("GOWORK=off", acceptance.BinEnv+"="+bin, acceptance.ReleaseTagEnv+"="+ccsTag,
 		acceptance.BrowserEnv+"="+w.browser, acceptance.RequireEnv+"="+id, "DSH_SCENARIO_REPORT="+reportPath, ccsModelEnv+"="+model)
 	if os.Getenv(ccsLayerEnv) == "" {
 		layer, err := ccsLayer(w.dir, model)
@@ -451,7 +460,7 @@ func (w *ccsWorld) run(id, ui string) error {
 		"-timeout", ccsRowTimeout.String(), "./"+ccsScenariosPath+"/")
 	cmd.Dir, cmd.Env = filepath.Join(root, "src", "harness"), env
 	out, runErr := cmd.CombinedOutput()
-	w.out = string(out)
+	w.out, w.runErr = string(out), runErr
 	w.result, w.reason = ccsReportRow(reportPath, id)
 	fmt.Printf("    [%s: %s %s (go test: %v)]\n", id, w.result, w.reason, runErr)
 	return nil
@@ -478,12 +487,15 @@ func ccsReportRow(path, id string) (string, string) {
 	return rows[0].Result, rows[0].Reason
 }
 
+// rowPasses holds when the row's report records passed and its go test run
+// exited cleanly: a passing row whose test still failed (a later t.Error, a
+// panic after the report) is no pass.
 func (w *ccsWorld) rowPasses() error {
-	if w.result == "passed" {
+	if w.result == "passed" && w.runErr == nil {
 		return nil
 	}
 	lines := strings.Split(strings.TrimRight(w.out, "\n"), "\n")
-	return fmt.Errorf("%s recorded %s: %s\nlast lines of its run:\n%s", w.id, w.result, w.reason, strings.Join(lines[max(0, len(lines)-40):], "\n"))
+	return fmt.Errorf("%s recorded %s: %s; its go test run: %v\nlast lines of its run:\n%s", w.id, w.result, w.reason, w.runErr, strings.Join(lines[max(0, len(lines)-40):], "\n"))
 }
 
 func (w *ccsWorld) composedOnce() error {

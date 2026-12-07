@@ -149,6 +149,19 @@ Firefox (`DSH_FIREFOX`, E5) is walked by hand on each provided machine; impl.md 
 | DH-E-LEXICAL-1 | Linux (WSL), Windows | a word composed with an input method (IME, e.g. Pinyin) and confirmed with Enter lands once in the draft and sends nothing; zero policy violations | not run (entry refused) |
 | DH-E-UICHAT-2 | Linux (WSL), Windows | step (5): the model picker opens by its control and by `/model`, searches and chooses another model, without an engine crash | not run (entry refused) |
 
+### What each Stage 10.3 row still needs (gate host, Windows)
+
+The godog suite `tools/harness-gate/test/e2e/harness-DSH-M4/ui_and_release_candidate_acceptance_composer_chat_and_conversation_scenarios_test.go` runs every row against the release candidate (the operator's `DSH_BIN` and `DSH_RELEASE_TAG` when both are set, else the rc-preflight stand-in, either checked by `S48Probe.CheckIdentify`). A row records `pass` only when its report says `passed` and its `go test` exits 0. Today only DH-E-LEXICAL-1 in Chromium passes. The other rows fail for one of three reasons, none of which a test change can remove:
+
+| Scenario | Blocker | Evidence |
+| --- | --- | --- |
+| DH-E-UICHAT-1 | product (41.1) | `composerMisses` wants the first Backspace to select the chip; `ui/composer/composer.js` chips are Lexical token text that one Backspace removes whole (the LEXICAL-1 driver log shows it); no island self-test table is served |
+| DH-E-UICHAT-3 | product (41.4, DH-ADR-21) | `assets/files/upload.js` lists a chip only after its upload finishes (no chip with progress at the caret), and a failed upload leaves the queue, so Send is enabled after a failure (`SendBlockedFail`) |
+| DH-E-UICHAT-4 | product (41.3) | no `usertext.reveal` route (`GET /sessions/{sid}/messages/{mid}/secrets/{i}`, ui-chat.md) exists under `src/harness/internal`, so the reveal cannot show the key |
+| DH-E-UICONV-3 | operator machine | `DSH_SCENARIO_UICONV3_METADATA` must be a link-local address bound on this machine; the host's 169.254 addresses are tentative and refuse a bind, and aliasing one needs an administrator |
+| DH-E-UICHAT-2, DH-E-UICONV-6, DH-E-JOBS-5, DH-E-VIEW-6, DH-E-LLM-5, DH-E-BUNDLE-1, DH-E-BUNDLE-2 | operator inputs not yet written | each needs its own browser driver mode and, for UICHAT-2, VIEW-6 and LLM-5, a recorded replay or a logging proxy; one per later iteration |
+| DH-E-LEXICAL-1 in Firefox | operator machine | `DSH_FIREFOX` and an OS input method (`DSH_SCENARIO_LEXICAL1_FIREFOX_UI`); Firefox is not installed on the gate host |
+
 ## Stage 10.4 rows (steps 48.11 to 48.15)
 
 Implementation-plan Stage 10.4 runs these 16 scenarios (30 rows) with
