@@ -14,7 +14,9 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -65,13 +67,14 @@ const laneSession = "ses_00000000000000000000000000001a7e"
 
 // laneRun is one lane run: dsh web over the replay of replies, a seeded
 // session whose model is the replay's, the proxy the browser reaches it
-// through, and the browser signed in.
+// through, and the browser signed in; bin is the dsh the host runs.
 type laneRun struct {
 	in    *Instance
 	b     *scenario.Browser
 	proxy *laneProxy
 	work  string
 	home  string
+	bin   string
 }
 
 func startLane(t *testing.T, replies ...vocab.Message) *laneRun {
@@ -89,6 +92,20 @@ func startLaneWith(t *testing.T, insert string, replies ...vocab.Message) *laneR
 // startLaneSeeded is startLaneWith with seed, when not nil, run on the home at
 // root, beside the lane's session in wd, before the host starts.
 func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, wd string), replies ...vocab.Message) *laneRun {
+	t.Helper()
+	return startLaneTree(t, insert, seed, nil, replies...)
+}
+
+// startLaneTree is startLaneSeeded whose replay also scripts children: the
+// n-th child the session starts is answered with children[n-1].
+func startLaneTree(t *testing.T, insert string, seed func(t *testing.T, root, wd string), children [][]vocab.Message, replies ...vocab.Message) *laneRun {
+	t.Helper()
+	return startLaneEdits(t, insert, "", seed, children, replies...)
+}
+
+// startLaneEdits is startLaneTree whose layer ends with edits: whole edit
+// entries ("- id: ...\n  merge: ...\n") of the profile's own items.
+func startLaneEdits(t *testing.T, insert, edits string, seed func(t *testing.T, root, wd string), children [][]vocab.Message, replies ...vocab.Message) *laneRun {
 	t.Helper()
 	short := shortT{t}
 	work := short.TempDir()
@@ -117,17 +134,34 @@ func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, 
 		"    - id: fs.ops\n      name: fs.ops\n    - id: fs.tools\n      name: fs.tools\n" +
 		"    - id: ask\n      name: tools.testkit-ask\n      config:\n        tools: [read]\n" + insert +
 		"- id: dirbrowse.local\n  merge:\n    roots: [" + strconv.Quote(work) + "]\n"
+	bin := os.Getenv(LaneBinEnv)
+	if bin != "" {
+		// The release candidate's catalogue has no testhook item, and fs.ops
+		// needs the working directory only session.testkit-workdir provides:
+		// the lane mounts none of its own items, only insert, which must name
+		// items of the release catalogue (a missing one fails the host's boot).
+		if strings.Contains(insert, "testkit") {
+			t.Fatalf("%s names a release build, whose catalogue has no testhook item:\n%s", LaneBinEnv, insert)
+		}
+		text = "- id: dirbrowse.local\n  merge:\n    roots: [" + strconv.Quote(work) + "]\n"
+		if insert != "" {
+			text = "- insert:\n" + insert + text
+		}
+	} else {
+		bin = scenario.BinTagged(t, "testhook")
+	}
+	text += edits
 	if err := os.WriteFile(layer, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	in := Start(t, Options{
-		Binary: scenario.BinTagged(t, "testhook"),
+		Binary: laneLogBin(t, bin),
 		Home:   root,
-		Replay: laneRecording(t, work, replies),
+		Replay: laneRecording(t, work, replies, children...),
 		Layers: []string{layer},
 		Env:    []string{"DSH_TEST_RECONNECT_SCALE=0.05"},
 	})
-	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL), work: wd, home: root}
+	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL), work: wd, home: root, bin: bin}
 	// Stop (idempotent) before the proxy closes: the browser must not see the
 	// proxy go away under its open streams.
 	t.Cleanup(func() { in.Stop() })
@@ -141,6 +175,28 @@ func startLaneSeeded(t *testing.T, insert string, seed func(t *testing.T, root, 
 		t.Fatalf("sign in: %v", err)
 	}
 	return r
+}
+
+// LaneBinEnv names a release build of dsh (the installed release candidate,
+// DH-S-48) the lane runs instead of its testhook build; only a lane test that
+// mounts no testhook item can pass on it.
+const LaneBinEnv = "DSH_LANE_BIN"
+
+// laneLogBin logs bin, the dsh the lane starts, with its SHA-256 (the DH-S-48
+// acceptance records it as the build driven), and returns it.
+func laneLogBin(t *testing.T, bin string) string {
+	t.Helper()
+	f, err := os.Open(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("lane dsh: %s sha256=%x", bin, h.Sum(nil))
+	return bin
 }
 
 // seedLaneSession creates the lane's session on the home at root: in wd, on
@@ -210,24 +266,38 @@ func pickReplay(t *testing.T, h session.Handle) {
 	}
 }
 
-// laneRecording writes replies as a replay script under work.
-func laneRecording(t *testing.T, work string, replies []vocab.Message) string {
+// laneRecording writes replies as a replay script under work, with one
+// subagent/started in the root's log and children/child-N.jsonl per child
+// (replay.LoadScenario), the n-th child started answered with children[n-1].
+func laneRecording(t *testing.T, work string, replies []vocab.Message, children ...[]vocab.Message) string {
 	t.Helper()
 	dir := filepath.Join(work, "recording")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "children"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	lines := []string{`{"dsh_export":1}`}
-	for i, m := range replies {
-		data, err := json.Marshal(map[string]any{"message": m, "request_digest": "authored", "usage": map[string]int{"input": 1, "output": 1}})
-		if err != nil {
+	script := func(file string, replies []vocab.Message, started int) {
+		lines := []string{`{"dsh_export":1}`}
+		for i := range started {
+			data, _ := json.Marshal(map[string]string{"child": fmt.Sprintf("lane-child-%d", i+1)})
+			line, _ := json.Marshal(map[string]any{"seq": len(lines) - 1, "type": "subagent/started", "pv": 4, "data": string(data)})
+			lines = append(lines, string(line))
+		}
+		for _, m := range replies {
+			// The total is the sum every provider's decoder writes.
+			data, err := json.Marshal(map[string]any{"message": m, "request_digest": "authored", "usage": map[string]int{"input": 1, "output": 1, "total": 2}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			line, _ := json.Marshal(map[string]any{"seq": len(lines) - 1, "type": "assistant/message", "pv": 4, "data": string(data)})
+			lines = append(lines, string(line))
+		}
+		if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		line, _ := json.Marshal(map[string]any{"seq": i, "type": "assistant/message", "pv": 4, "data": string(data)})
-		lines = append(lines, string(line))
 	}
-	if err := os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	script(filepath.Join(dir, "session.jsonl"), replies, len(children))
+	for i, c := range children {
+		script(filepath.Join(dir, "children", fmt.Sprintf("child-%d.jsonl", i+1)), c, 0)
 	}
 	return dir
 }
@@ -296,7 +366,9 @@ func newLaneProxy(t *testing.T, target string) *laneProxy {
 					r.Out.Header.Set(h, target+strings.TrimPrefix(v, p.URL()))
 				}
 			}
-			if isStream(r.In) && p.resetNext.CompareAndSwap(true, false) {
+			// Only the session's own stream: the attention stream, cut too,
+			// may reconnect first and must not take the reset.
+			if isStream(r.In) && r.In.URL.Path == "/sessions/"+laneSession+"/live" && p.resetNext.CompareAndSwap(true, false) {
 				// A cursor beyond the log: the stream cannot resume and resets.
 				q := r.Out.URL.Query()
 				q.Set("after", "999999999")
@@ -439,7 +511,8 @@ func (p *laneProxy) takeSnap(r *http.Request) *snapHold {
 	return h
 }
 
-// ResetNext makes the next live stream ask for a cursor beyond the log.
+// ResetNext makes the lane session's next live stream ask for a cursor
+// beyond the log.
 func (p *laneProxy) ResetNext() { p.resetNext.Store(true) }
 
 // URL is the origin the browser uses.

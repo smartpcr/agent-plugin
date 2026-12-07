@@ -27,6 +27,16 @@ func laneScreenCount(word string) string {
 	return `((` + laneTermFrame + `)?.querySelector('.xterm-rows')?.textContent || '').split('` + word + `').length - 1`
 }
 
+// laneAnswerBusy answers the side panel's "close a busy tab?" question, when it
+// shows, and says whether it showed. The click is in the page, so a panel
+// refresh that swaps the question away between the look and the click leaves
+// no click waiting; once per question, after htmx has had time to wire it, as
+// a user reads it and answers.
+func laneAnswerBusy(b *scenario.Browser) bool {
+	q, _ := scenario.Eval[bool](b, `((b) => { if (!b) return false; const now = Date.now(); b.dataset.seen ||= now; if (!b.dataset.lane && now - b.dataset.seen > 500) { b.dataset.lane = '1'; b.click(); } return true; })(document.querySelector('#aside .side-busy-close'))`)
+	return q
+}
+
 // laneFullScreen is a command line of the lane's shell (bash on POSIX, pwsh on
 // Windows) that runs a full-screen program: it switches to the alternate
 // screen and, whenever the terminal's size changes, clears it and writes
@@ -36,7 +46,9 @@ func laneFullScreen() string {
 	if runtime.GOOS == "windows" {
 		return `$e=[char]27; [Console]::Write("$e[?1049h"); $s=''; try { while ($true) { $w=[Console]::WindowWidth; $h=[Console]::WindowHeight; $n="$($w)x$($h)"; if ($n -ne $s) { $s=$n; [Console]::Write("$e[2J$e[$($h);1Hlane" + "full=$n") }; Start-Sleep -Milliseconds 100 } } finally { [Console]::Write("$e[?1049l") }`
 	}
-	return `trap 'printf "\\033[?1049l"; exit' INT; printf '\\033[?1049h'; s=; while :; do n="$(tput cols)x$(tput lines)"; if [ "$n" != "$s" ]; then s=$n; printf '\\033[2J\\033[%d;1Hlane%s' "$(tput lines)" "full=$n"; fi; sleep 0.1; done`
+	// A subshell: the interactive shell itself aborts a loop on Ctrl-C without
+	// running its INT trap, and the trap's exit would end the session's shell.
+	return `(trap 'printf "\\033[?1049l"; exit' INT; printf '\\033[?1049h'; s=; while :; do n="$(tput cols)x$(tput lines)"; if [ "$n" != "$s" ]; then s=$n; printf '\\033[2J\\033[%d;1Hlane%s' "$(tput lines)" "full=$n"; fi; sleep 0.1; done)`
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -172,11 +184,7 @@ func TestLaneTerminalSurvivesReload(t *testing.T) {
 		if ok, _ := scenario.Eval[bool](r.b, gone); ok {
 			return true
 		}
-		if asked, _ := scenario.Eval[bool](r.b, `!!document.querySelector('#aside .side-busy-close')`); asked {
-			if err := r.b.Click(`#aside .side-busy-close`); err != nil {
-				t.Logf("confirm the close: %v", err)
-			}
-		}
+		laneAnswerBusy(r.b)
 		return false
 	}) != nil {
 		t.Fatal("closing the tab left it in the panel")

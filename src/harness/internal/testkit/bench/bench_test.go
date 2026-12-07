@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -114,5 +115,77 @@ func TestSeedHomeWritesTheWorkload(t *testing.T) {
 	}
 	if err := bench.SeedHome(ctx, tree, dir, "bench-session", t.TempDir()); err == nil {
 		t.Error("a second seed of the same session id succeeded")
+	}
+}
+
+// The long session has the 240-turn session's shape, and its counts follow
+// from its length: SeedHomeTurns writes and checks 5,000 turns.
+func TestLongSessionCounts(t *testing.T) {
+	if r, f := bench.Counts(bench.Turns); r != bench.ToolResults || f != bench.Fences {
+		t.Fatalf("Counts(%d) = %d, %d; want %d, %d", bench.Turns, r, f, bench.ToolResults, bench.Fences)
+	}
+	if r, f := bench.Counts(bench.LongTurns); r != 833 || f != 417 {
+		t.Fatalf("Counts(%d) = %d, %d; want 833, 417", bench.LongTurns, r, f)
+	}
+	if !bytes.HasPrefix(bench.SessionOf(bench.LongTurns), bench.Session()) {
+		t.Fatal("the long session does not begin with the 240-turn session")
+	}
+	start := time.Now()
+	if err := bench.SeedHomeTurns(context.Background(), testkit.Tree(t), t.TempDir(), "bench-long", t.TempDir(), bench.LongTurns); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("seeded %d turns in %v", bench.LongTurns, time.Since(start))
+}
+
+// The first run's medians become the budgets with the raw samples kept; a
+// later run on the same runner passes within a metric's tolerance and fails
+// past it, naming the metric, the budget and the measured value. A run on
+// another runner or one that missed a metric is not checked.
+func TestCalibrationIsEnforced(t *testing.T) {
+	runner := bench.Runner{Label: "ref", OS: "linux", Arch: "amd64", CPU: "cpu", Governor: "performance"}
+	first := []bench.Metric{
+		{Name: "open-ms", Unit: "ms", Samples: []float64{120, 100, 110}, Tolerance: 0.5},
+		{Name: "open-bytes", Unit: "bytes", Samples: []float64{4000}, Tolerance: 0.1},
+	}
+	c, err := bench.Calibrate("UICONV-7", "run-1", "sha-1", "w", runner, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "budgets.json")
+	if err := c.Write(path); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := bench.LoadCalibration(path)
+	if err != nil || !ok || got.Run != "run-1" || got.Budgets[0].Budget != 110 || len(got.Budgets[0].Samples) != 3 || got.Budgets[0].Samples[0] != 120 {
+		t.Fatalf("LoadCalibration = %+v, %v, %v; want run-1 with the 110 median and every sample", got, ok, err)
+	}
+	if line := got.Lines()[0]; line != "UICONV-7 open-ms samples=[120 100 110] median=110 tolerance=50%" {
+		t.Errorf("report line %q", line)
+	}
+	within := []bench.Metric{{Name: "open-ms", Samples: []float64{160}}, {Name: "open-bytes", Samples: []float64{4400}}}
+	if over, err := got.Check("UICONV-7", "w", runner, within); err != nil || len(over) != 0 {
+		t.Errorf("a run within tolerance: %v, %v", over, err)
+	}
+	past := []bench.Metric{{Name: "open-ms", Samples: []float64{100}}, {Name: "open-bytes", Samples: []float64{4500}}}
+	over, err := got.Check("UICONV-7", "w", runner, past)
+	if err != nil || len(over) != 1 || over[0].Name != "open-bytes" || over[0].Measured != 4500 {
+		t.Fatalf("a run past one tolerance: %v, %v; want open-bytes over", over, err)
+	}
+	if s := over[0].String(); !strings.Contains(s, "open-bytes measured 4500 bytes, over its budget 4000 bytes") {
+		t.Errorf("over line %q", s)
+	}
+	other := runner
+	other.CPU = "another"
+	if _, err := got.Check("UICONV-7", "w", other, within); err == nil {
+		t.Error("a run on another runner was checked")
+	}
+	if _, err := got.Check("UICONV-7", "w", runner, within[:1]); err == nil {
+		t.Error("a run that missed a budgeted metric was checked")
+	}
+	if _, ok, err := bench.LoadCalibration(filepath.Join(t.TempDir(), "none.json")); ok || err != nil {
+		t.Errorf("a missing budget file: %v, %v; want a calibration run", ok, err)
+	}
+	if _, err := bench.Calibrate("UICONV-7", "run-2", "sha", "w", runner, []bench.Metric{{Name: "x"}}); err == nil {
+		t.Error("a metric without samples was calibrated")
 	}
 }

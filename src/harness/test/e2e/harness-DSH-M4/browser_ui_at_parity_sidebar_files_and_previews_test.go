@@ -287,6 +287,10 @@ func (o sfpNoOffice) Status() office.Status {
 	return office.Status{State: office.StateMissing, Reason: o.reason}
 }
 
+func (o sfpNoOffice) Current(context.Context) office.Status {
+	return o.Status()
+}
+
 func (sfpNoOffice) PDF(context.Context, office.Source) (office.Result, error) {
 	return nil, errors.New("the preview converted although LibreOffice is missing")
 }

@@ -499,10 +499,20 @@ const (
 // tjWSLChrome provisions. inputs units are authored //dsh:scenario tests: the
 // release dsh and the scenario driver are built for the backend and put first
 // on PATH (DSH_BIN names dsh), and the committed inputs file (repo-relative)
-// supplies their DSH_SCENARIO_* command templates.
+// supplies their DSH_SCENARIO_* command templates. env, when set, is one more
+// NAME=value of the test process's environment, on the local and WSL backends
+// (a string, so a unit stays comparable; several are separated by newlines).
 type tjUnit struct {
-	pkg, run, tags, want, inputs string
-	browser                      bool
+	pkg, run, tags, want, inputs, env string
+	browser                           bool
+}
+
+// tjUnitEnv is u.env as environment entries.
+func tjUnitEnv(u tjUnit) []string {
+	if u.env == "" {
+		return nil
+	}
+	return strings.Split(u.env, "\n")
 }
 
 // tjTwins maps each row to the src/harness tests of the code its //dsh:scenario
@@ -984,6 +994,7 @@ func tjRunUnit(backend, dir string, u tjUnit, n int) tjUnitRun {
 			"GIT_DIR=" + psWSLPath(gitDir), "GIT_WORK_TREE=" + psWSLPath(repo), "GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=core.filemode", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=safe.directory", "GIT_CONFIG_VALUE_1=*"}
 		env = append(env, scnEnv...)
+		env = append(env, tjUnitEnv(u)...)
 		if u.browser {
 			env = append(env, "DSH_BROWSER="+tjWSLChromeDir+"/chrome-linux64/chrome", "LD_LIBRARY_PATH="+tjWSLChromeDir+"/lib")
 		}
@@ -1001,7 +1012,7 @@ func tjRunUnit(backend, dir string, u tjUnit, n int) tjUnitRun {
 			args = append(args, "-run", u.run)
 		}
 		cmd = exec.CommandContext(ctx, "go", append(args, u.pkg)...)
-		cmd.Dir, cmd.Env = harness, append(psGoEnv(), scnEnv...)
+		cmd.Dir, cmd.Env = harness, append(append(psGoEnv(), scnEnv...), tjUnitEnv(u)...)
 		if scnBin != "" {
 			cmd.Env = append(cmd.Env, "PATH="+scnBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		}

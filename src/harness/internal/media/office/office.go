@@ -206,6 +206,9 @@ type Result interface {
 // Service is the bounded, shared, cached office service (DH-D-MEDIA-1).
 type Service interface {
 	Status() Status
+	// Current is Status, probed first when the engine's last probe is stale
+	// or none ran yet; a page that offers an engine operation asks it.
+	Current(ctx context.Context) Status
 	PDF(ctx context.Context, src Source) (Result, error)
 	Convert(ctx context.Context, src Source, t Target) (Result, error)
 	Recalculate(ctx context.Context, src Source, f Format) (Result, error)
