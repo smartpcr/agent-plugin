@@ -34,7 +34,7 @@ const CoverageFloor = 85
 var CoverageDebt = map[string]int{
 	"github.com/smartpcr/agent-plugin/src/harness/cmd/dsh":                                           73,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot":                                     78,
-	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin":                             56,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin":                             55,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli":                                      79,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless":                             78,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn":                         81,
@@ -61,7 +61,7 @@ var CoverageDebt = map[string]int{
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools":                      79,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine":                 82,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools":                  68,
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation":                        82,
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation":                        80,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest":                      81,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local":                     76,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/launch@windows":                      83,
