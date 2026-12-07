@@ -574,7 +574,7 @@ Tests that depend on time run in virtual time ([DH-ADR-NODETIMERS-1](../libs/nod
 #### DH-E-JOBS-6 A zoned schedule works on a machine with no zone database
 - **Proves.** DH-D-JOBS-4.
 - **Given.** A Windows machine with no Go installation and `ZONEINFO` unset; the released `dsh` binary; an empty temporary home.
-- **When.** The controller creates a daily schedule in `Australia/Lord_Howe` through the command line and reads it back with the host status.
+- **When.** The controller creates a daily schedule in `Australia/Lord_Howe` through the running host's schedule route (`schedule.create`, `POST /schedules` of `dsh web`; `dsh` has no schedule command) and reads it back with the host status.
 - **Then.** The schedule is accepted; its next occurrence equals the published rule for that date; the status reports the embedded zone data as the source.
 - **Cleanup.** Delete the schedule and the home.
 
