@@ -453,6 +453,12 @@ func TestAChangeDuringAReadIsMarked(t *testing.T) {
 	if !page.Changed || page.Lines[0].Text != "one" || page.Version == "" || page.Version == still.Version {
 		t.Fatalf("a read raced by a write: %+v, want changed, the read's lines and the version it ended at", page)
 	}
+	// The download's writer writes other bytes than the read's: the file already
+	// holds "two, longer\n", and rewriting it with the same bytes changes neither
+	// its content nor its size, only perhaps its modification time, which a
+	// coarse clock (Windows) can leave unchanged; such a download is rightly
+	// not marked changed.
+	racing = wsfiles.New(rewriting{FS: local.New(), file: filepath.Join(root, "a.txt"), body: "three, longest\n"}, wsfiles.Config{})
 	d, err := racing.Open(ctx, root, "a.txt")
 	if err != nil || !d.Changed || d.ETag != "" {
 		t.Fatalf("a download raced by a write: %+v, %v", d, err)
