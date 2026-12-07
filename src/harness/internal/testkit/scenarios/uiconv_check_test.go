@@ -106,3 +106,20 @@ func TestLineDiffCountsChangedLines(t *testing.T) {
 		t.Errorf("an unchanged file has a diff: %q %q", added, removed)
 	}
 }
+
+// The English text the DH-E-UICONV-4 and -5 oracles state is the catalogue's.
+func TestUIConvStatedTextIsTheCatalogue(t *testing.T) {
+	en := ui.Req{Lang: "en"}
+	for _, c := range []struct {
+		stated string
+		key    msg.Key
+	}{
+		{uiconv4ByGrant, msg.ToolcardAllowedByGrant},
+		{lateText("ok"), msg.ToolcardReturnedLater},
+		{lateText("failed"), msg.ToolcardReturnedFailed},
+	} {
+		if want := en.T(c.key); c.stated != want {
+			t.Errorf("%s: the oracle states %q, the catalogue says %q", c.key, c.stated, want)
+		}
+	}
+}

@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	//lint:ignore scenarioimport the web profile's page resource log is the browser lane driver's evidence (impl.md Stage 5.1); it reaches no product internals
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 	"github.com/smartpcr/agent-plugin/src/sdk/sdk"
@@ -355,7 +353,7 @@ var localSchemes = map[string]bool{"data": true, "blob": true, "about": true}
 // on the loopback host: http, https, ws or wss to localhost, 127.0.0.0/8 or
 // ::1. A data:, blob: or about: URL is no fetch; any other scheme, or a URL that
 // does not parse, is listed.
-func offLoopback(reqs []browser.Request) []string {
+func offLoopback(reqs []scenario.BrowserRequest) []string {
 	var out []string
 	for _, r := range reqs {
 		u, err := neturl.Parse(r.URL)
@@ -388,7 +386,7 @@ func loopbackHost(host string) bool {
 
 // loadedFrom reports whether reqs hold a document fetched from origin that got
 // a response, so an empty or unrelated resource log cannot pass the asset check.
-func loadedFrom(reqs []browser.Request, origin string) bool {
+func loadedFrom(reqs []scenario.BrowserRequest, origin string) bool {
 	for _, r := range reqs {
 		if r.Type == "Document" && r.Status != 0 && strings.HasPrefix(r.URL, strings.TrimSuffix(origin, "/")+"/") {
 			return true
@@ -401,7 +399,7 @@ func loadedFrom(reqs []browser.Request, origin string) bool {
 // query parameter redacted (storageRedact): the first request is the launch
 // link, whose ?token= is a sign-in credential, and the scenario log is kept as
 // the run's evidence.
-func requestLines(reqs []browser.Request) string {
+func requestLines(reqs []scenario.BrowserRequest) string {
 	var b strings.Builder
 	for _, r := range reqs {
 		fmt.Fprintf(&b, "%s %s %d %s %s\n", r.Method, storageRedact(r.URL), r.Status, r.Type, storageRedact(r.Failed))
@@ -412,7 +410,7 @@ func requestLines(reqs []browser.Request) string {
 // assetReport is the web profile's asset check over the page's resource log
 // reqs: the problems (assets off the loopback host, or no page of origin) and
 // the log to print on failure. Neither carries a launch token.
-func assetReport(reqs []browser.Request, origin string) (problems []string, log string) {
+func assetReport(reqs []scenario.BrowserRequest, origin string) (problems []string, log string) {
 	if off := offLoopback(reqs); len(off) > 0 {
 		problems = append(problems, fmt.Sprintf("the page fetched %d asset(s) from off the loopback host:\n%s", len(off), strings.Join(off, "\n")))
 	}
@@ -500,9 +498,9 @@ func (w webTurn) cardsFinal() bool {
 
 // requests is every page request the normal and private windows recorded so
 // far, tab by tab: the page's resource log.
-func (c *chromium) requests() []browser.Request {
-	var out []browser.Request
-	for _, b := range append(append([]*browser.Browser(nil), c.tabs...), c.private) {
+func (c *chromium) requests() []scenario.BrowserRequest {
+	var out []scenario.BrowserRequest
+	for _, b := range append(append([]*scenario.Browser(nil), c.tabs...), c.private) {
 		if b != nil {
 			out = append(out, b.Evidence().Requests...)
 		}
