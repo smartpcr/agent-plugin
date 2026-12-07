@@ -35,7 +35,7 @@ not linked.
 Source documents (the requirements baseline). The **baseline write rule** of sec. 3.1
 governs what this story may write under `docs/harness/`: it changes no requirement,
 decision or stage text (DC-2), and it does write the four deliverables listed there
-(generated known-limits pages, ledger statuses, library justifications, pointer lines):
+(generated known-limits pages, impl.md step ticks, library justifications, pointer lines):
 
 - [docs/harness/impl.md](../../harness/impl.md) -- sec. 1.3 and 1.4 (vocabulary, rules),
   sec. 3.3 (milestone M5 row), sec. 3.4 (runtime prerequisites), sec. 4 (P2, 85
@@ -65,18 +65,19 @@ ASCII only (DC-6). "sec." means section. IDs new to this story carry the prefix 
 
 ### 0.1 Operator decisions in force for M5
 
-The operator answered five questions before this iteration. They are recorded in full,
-with their architectural effect, in [architecture.md sec. 0.1](architecture.md); this
-table states only the **requirement** each one places on M5. Every later section cites
-them as D-M5-n.
+The operator answered six questions. Five are recorded in full, with their architectural
+effect, in [architecture.md sec. 0.1](architecture.md); the sixth (D-M5-6) was answered
+after architecture.md was merged and is recorded here first. This table states only the
+**requirement** each one places on M5. Every later section cites them as D-M5-n.
 
 | ID | Question id | Decision | Requirement it places on M5 | Applied in |
 |---|---|---|---|---|
 | D-M5-1 | `m5-entry` | Build and gate-test M5 stages now; stage closures and DH-S-58 / DH-S-59 wait for DH-S-48 | Steps 49.1..57.12 may be built and merged on their `gate` rows before M4 is reached. No M5 stage closure, no counted guarded batch (50.9, 52.14, 54.7, 56.10) and no DH-S-58 or DH-S-59 run is recorded while DH-S-48 is open. A guarded run made earlier is a **rehearsal** and is re-run after DH-S-48 closes | sec. 2.6, M5-EV-1, M5-C-1, M5-R-1 |
 | D-M5-2 | `m5-macos-scope` | Keep `macos-return-stage` | Every macOS part of an M5 scenario is recorded `not run (macos-return-stage)`; every M5 feature is disabled on macOS | sec. 4.2, M5-EV-4, M5-I-5 |
-| D-M5-3 | `m5-cloud-and-vendor-credentials` | Only the signed-in Claude Code / Copilot routes; cloud scenarios stay open | No cloud account and no vendor API key is supplied. `DH-E-LLM-7`, `-8`, `-9` (58.1), `DH-E-STORE-4` (50.9) and `DH-E-CONNECT-8` (58.19) are recorded `open (credential policy)` and carried as open ledger rows; their features stay disabled. A scenario that needs only "a model" runs on the signed-in route | sec. 2.1, 4.2, M5-EV-4, M5-R-9 |
+| D-M5-3 | `m5-cloud-and-vendor-credentials` | Only the signed-in Claude Code / Copilot routes; cloud scenarios stay open | No cloud account and no vendor API key is supplied. `DH-E-LLM-7`, `-8`, `-9` (58.1), `DH-E-STORE-4` (50.9) and `DH-E-CONNECT-8` (58.19) are recorded `open (credential policy)` in their stage evidence records and the M5 enabling table (the ledger is not changed, M5-W-8, M5-I-13); their features stay disabled. A scenario that needs only "a model" runs on the signed-in route | sec. 2.1, 4.2, M5-EV-4, M5-R-9 |
 | D-M5-4 | `m5-pysdk-5-scope` | Accept the scope as written in the Python SDK area spec | DH-D-PYSDK-5 (a Python function offered to the model as a tool) is built in step 52.4 and done when `DH-T-PYSDK-14` and `DH-E-PYSDK-4` pass | sec. 2.1 M5-CAP-7 |
 | D-M5-5 | `m5-external-environments` | Drop scenarios whose environment is unavailable | A scenario whose environment cannot be obtained is recorded `dropped (environment unavailable: <service>)` with its preflight record, leaves the DH-S-58 exit set and keeps its feature disabled. It is never `passed` and never `skip` | sec. 4.2, M5-EV-4, M5-R-2 |
+| D-M5-6 | `m5-update-key` (M5-Q-14) | Defer: no production key in M5 | No production Ed25519 update key is created, stored or used during M5. No public M5 release carries `update.json`, `SHA256SUMS` or their `.sig`; on a public build `dsh update` reports "no update source". `dsh update`, the page's update notice and the automatic update check stay **disabled for public builds throughout M5**, even when the test-key scenarios pass. C243 is built and proven with the tag-gated test key only | sec. 2.1 M5-CAP-4, 2.3 M5-L-2/-5, 4.4 rule 5, M5-OPT-12, M5-C-5, M5-R-6, M5-A-4, M5-I-14 |
 
 **Outcome vocabulary.** A guarded or DH-S-58 scenario ends in exactly one of five
 outcomes, defined in architecture.md sec. 0.1: `passed`, `fail` / `fail (preflight:
@@ -91,8 +92,8 @@ only for S32 and S39 runs; **not** extended to M5 by D-M5-3), M4 D-4 (GitHub Rel
 binaries, GitHub Pages for the website, Windows-only signing in the `release-signing`
 environment, no macOS asset), M4 D-5 (Python wheel is a GitHub Release asset only).
 
-**Still open.** One owner question: who holds the production update-signing key
-(M5-Q-14, sec. 8.3; architecture.md O-1).
+**Still open.** No owner question is open. The last one, who holds the production
+update-signing key (M5-Q-14), is answered by D-M5-6: deferred beyond M5.
 
 ### 0.2 Vocabulary
 
@@ -104,9 +105,10 @@ Terms of design.md sec. 2 and impl.md sec. 1.3 that every later section depends 
 | Sender | A component that sends something off the machine **on the harness's own initiative**: telemetry, operational events, analytics, session-log contribution, the automatic update check, the client version, a cloud speech endpoint, an operator-added web translation provider (DH-ADR-9, -27, -32, -36). Off until the **user** turns it on; one off-switch stops them all |
 | Explicit request | Something the user asked for directly: `dsh update`, a confirmed upload, a live share the owner created, a configured code-host status read. Not a sender; it still works with the off-switch set and says where it connects first (DH-ADR-27) |
 | Build tag | A Go compile-time switch; code behind it is absent from the default binary. The three cloud credential components (S51) and the test update key (`dsh_testupdatekey`) are tag-gated |
-| Built / done | Built: code merged, local tests pass on both gate lanes, manual check recorded, guarded scenarios of the stage passed. Done: built, every held-open dependency closed and every proving scenario `passed` (impl.md sec. 1.3; EV-2) |
+| Built / done | As impl.md sec. 1.3 and sec. 1.4 rules 2 and 5. **Built**: the deliverable's code is merged, its local tests pass under the gate runner on both lanes and its manual check is recorded; the step is then ticked in impl.md. Built never waits for a guarded or DH-S-58 scenario. **Done**: built, every held-open dependency closed, and every proving scenario that is **applicable** (see "Guarded batch complete") `passed`. A deliverable whose only proving scenario carries an excluded outcome is built, not done, and stays disabled |
+| Guarded batch complete | The single completion rule for the guarded batches 50.9, 52.14, 54.7, 56.10, used by sec. 2.2 (DH-S-58 entry), M5-EV-1 and M5-DOD-4. A batch is complete when its **counted** run (after DH-S-48 closes, D-M5-1) gives every row exactly one outcome of sec. 0.1, every **applicable** row -- environment obtained and not excluded -- is `passed`, and every other row carries an **excluded outcome**: `not run (macos-return-stage)` (D-M5-2), `dropped (environment unavailable: <service>)` with its preflight record (D-M5-5), or `open (credential policy)` for `DH-E-STORE-4` only (D-M5-3). A `fail` makes the batch incomplete. Excluded rows never block completion and their features stay disabled (architecture.md M5-TC-13, sec. 0.1) |
 | Closed | A stage whose evidence record is complete with no open step. Under D-M5-1 no M5 stage is closed before DH-S-48 is |
-| Guarded scenario | A real-environment scenario whose defect could delete, restore over or take ownership of something; it runs inside its build stage on scratch data and test accounts, and that stage cannot close without it (impl.md sec. 7.4) |
+| Guarded scenario | A real-environment scenario whose defect could delete, restore over or take ownership of something; it runs inside its build stage on scratch data and test accounts, and that stage cannot close until its batch is complete in the sense above (impl.md sec. 7.4) |
 | Rehearsal | A guarded run made before DH-S-48 closes (D-M5-1). Recorded, useful, and never counted toward a closure |
 | Held open (H-n) | A deliverable built earlier against a later contract and done only at a named closing step. H-15..H-18 and H-20 close here; at M5 none remain (impl.md sec. 10.3) |
 | Known limit | A carried ledger row (platform limit or scope boundary) published for operators. DH-S-59 publishes 204: 56 platform limits and 148 scope boundaries |
@@ -168,7 +170,9 @@ and several real environments and every cloud credential are unavailable by deci
    more, after M1..M4 were built on it.
 6. **New release responsibility.** `dsh update` needs signed update metadata, but the
    M4 publish step writes only a textual manifest and signs only `dsh.exe`; no signed
-   `update.json` exists and the production key has no owner (M5-Q-14).
+   `update.json` exists. The owner deferred the production key beyond M5 (D-M5-6), so
+   C243 is built and proven with the test key only and `dsh update` is never enabled for
+   public builds in this story.
 7. **Size.** 13 points for 123 steps across 11 stages, 81 deliverables plus 4 closures,
    61 scenario executions over about eight environment groups and 204 known-limit rows.
 
@@ -181,7 +185,7 @@ and several real environments and every cloud credential are unavailable by deci
 | Gate tooling `tools/harness-gate` | `acceptance analyzers candidate closure guarded inputs lanes modcheck publish sandboxstatus ...` | The closure checker (C238) and the update-manifest publisher (C243) extend `closure` and `publish` |
 | Acceptance index `test/harness/acceptance-index.yaml` | `built-through: DH-S-11` | No M5 scenario can be required by a credentialed run until it is raised; D-M5-1 |
 | `docs/stories/harness-DSH-M4/evidence/DH-S-48.md` | "Closure status: open"; `harness-gate entry ... --stage DH-S-48 --scored` exits 1 with 10 blockers | M4 is not reached; M5 closures wait (D-M5-1) |
-| `.github/workflows/release.yml` | Job `environment: release-signing` holds `DSH_SIGN_PFX` for Authenticode | No update-signing secret exists (M5-Q-14) |
+| `.github/workflows/release.yml` | Job `environment: release-signing` holds `DSH_SIGN_PFX` for Authenticode | No update-signing secret exists, and M5 adds none (D-M5-6) |
 | `tools/harness-trace/limits.go` | 6 `plannedFeature` marks; `TestPlannedFeaturesAreNotShipped` fails once a marked package exists | Each M5 change that creates such a package removes its mark in the same commit (M5-C-9) |
 | `docs/harness/trace/ledger.jsonl` | 204 rows with `"stage":"DH-S-59"`: 56 `platform-limit`, 148 `scope-boundary` | The S59 exit table is exactly these 204 unit IDs (sec. 8.4 M5-I-1 on the step counts) |
 
@@ -203,7 +207,7 @@ marks a scenario fixed at `open (credential policy)` by D-M5-3.
 | M5-CAP-1 | Framework pieces and small tools: fiber-owned subscriptions and read-only accessors (CORDIS-6, -11), per-field three-way merge and mounted group files (LOADER-9, -14), `str_replace_editor` (FS-8), compaction read-back (CONTEXT-10), damaged-image set-aside (STORAGE-10), remote watching (SANDBOX-10), terminal location (CONTEXT-11), body-word mentions (CONTEXT-12), MCP prompt commands (CONNECT-10), model-backed vendor search (CONNECT-11), worksheet range image (MEDIA-7), generated TypeScript client (SDK-11), plugin-owned events (EXT-9) | 49.1..49.15 | DH-O-1, -2, -4, -5, -10 | M5-TC-01..06 | `DH-E-CONTEXT-6`, `DH-E-CONNECT-8` **(open)**, `DH-E-MEDIA-6` (58.19); the rest by local tests | Terminal location stays P2 and off (impl.md sec. 9.1); vendor search needs a vendor key and stays off (D-M5-3); the others follow their area's entry |
 | M5-CAP-2 | Senders with consent: two typed report channels (HOST-6), shell usage counting (UICORE-9), session upload only after the user confirmed exactly what is sent (VIEW-9), session-log contribution (STORE-9, U-K1-11), feedback with a confirmed upload (HUMAN-10, H-15) | 50.1..50.4, 50.8 | DH-O-5, -7, -14 | M5-TC-07, -09, -10 | G: `DH-E-STORE-4` **(open)**, `DH-E-VIEW-4` (50.9); `DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5` (58.2); `DH-E-HOST-12` (58.18) | Each data kind off until the **user** opts in; the off-switch stops all (M5-OPT-2). STORE-9 contribution stays off (D-M5-3) |
 | M5-CAP-3 | Upstream session importer: a separate, one-way command for upstream format 4 | 50.5 | DH-O-5 | M5-TC-11 (golden) | G: `DH-E-STORE-3` (50.9) | An explicit command; a file it cannot map is refused whole (DH-ADR-11) |
-| M5-CAP-4 | `dsh update` and the update notice on the page (CLI-8, WEBAPP-10), with signed update metadata produced at release time (C243) | 50.7 | DH-O-12, -14 | M5-TC-12 | G: `DH-E-ELECTRONUPDATER-2`, `DH-E-WEBAPP-3` (50.9); `DH-E-ELECTRONUPDATER-1` (58.2) | `dsh update` runs only when the user runs it; the automatic check is a sender, off (DH-ADR-32). Public builds report "no update source" until M5-Q-14 is answered |
+| M5-CAP-4 | `dsh update` and the update notice on the page (CLI-8, WEBAPP-10), with signed update metadata produced at release time (C243) | 50.7 | DH-O-12, -14 | M5-TC-12 | G: `DH-E-ELECTRONUPDATER-2`, `DH-E-WEBAPP-3` (50.9); `DH-E-ELECTRONUPDATER-1` (58.2) | `dsh update` runs only when the user runs it; the automatic check is a sender, off (DH-ADR-32). **Disabled for public builds throughout M5** (D-M5-6): public builds report "no update source"; the test-key scenarios prove the code path only |
 | M5-CAP-5 | Workspace hand-off: "open in" an editor, terminal or file manager (HOST-9, UISIDE-9 / H-20); choosing a host directory; taking a file out of the page (UICHAT-9) | 50.6, 50.8, 57.10 | DH-O-12 | M5-TC-08, -45 | `DH-E-HOST-5`, `DH-E-UISIDE-4`, `DH-E-UICHAT-6` (58.3); `DH-E-HOST-10` (58.18) | Local owner only; absent away from the machine. The launched application is detached by design (INV-M5-17) |
 | M5-CAP-6 | Cloud credentials: Bedrock with the AWS chain, Vertex with application-default credentials, Azure with Entra ID tokens; each reads credentials already on the machine and starts no sign-in | 51.1..51.3 (51.4..51.6 withdrawn, DH-ADR-41) | DH-O-8 | M5-TC-14 | `DH-E-LLM-7`, `-8`, `-9` (58.1) **(open)** | Behind a build tag, absent from the default binary and from every release (M5-OPT-4, D-M5-3) |
 | M5-CAP-7 | External runtimes and extension points: `dsh` and ACP children (SUBAGENT-7, U-K1-4), Claude Code and Codex children (SUBAGENT-8), client-declared tools in Go and Python (SDK-7, PYSDK-5 per D-M5-4), protected MCP accounts and connectors (CONNECT-4, -9), language servers (CONNECT-5, U-K1-6), a model-written plugin attached to its own session (EXT-7, BOOT-10), harness inspection (EXT-8), background workflow jobs (PTC-6), the creator preset (BUNDLE-10), connection and job UI (UISET-7 / H-16, H-17; UIWORK-6 / H-18), OAR (XHOOKS-7) | 52.1..52.13, 55.7 | DH-O-2, -6, -7, -9, -10, -11, -13 | M5-TC-15..22, -34 | G: `DH-E-BOOT-5`, `DH-E-EXT-3`, `DH-E-CONNECT-3`, `DH-E-UISET-5` (52.14); `DH-E-CONNECT-2`, `-4` (58.4); `DH-E-PTC-6`, `DH-E-UIWORK-2` (58.5); `DH-E-PYSDK-4` (58.6); `DH-E-SUBAGENT-4`, `-5`, `DH-E-ACPSDK-2`, `DH-E-CLAUDEAGENTSDK-1`, `DH-E-CODEX-1` (58.7); `DH-E-OAR-1`, `DH-E-XHOOKS-4` (58.8) | Client tools off until accepted (M5-OPT-5); attach only to the own session (DH-ADR-30); only `workflow` hands its token to a job (DH-ADR-29); OAR runs outside the sandbox and says so |
@@ -239,7 +243,7 @@ is impl.md's, recorded in the format of impl.md sec. 7.3.
 | [DH-S-55](../../harness/impl.md#dh-s-55) | Hooks, auto review, webhooks, loops, OAR, agent terminals | S27, S29, S30, S42, S43, S52. External: OAR with Node and one runtime; a GitHub repository that sends deliveries | 8 | 6 authored for S58 | Hook audit events of the manual check |
 | [DH-S-56](../../harness/impl.md#dh-s-56) | Inspector, profiles, event reader, two work views, task tree, reports, recall, chat import | S38, S44, S49, S50, S52. External: a real vendor chat export | 10 | 1 guarded (56.10); 3 authored for S58 | Session list of the scratch home before and after each import |
 | [DH-S-57](../../harness/impl.md#dh-s-57) | Live sharing, translation, titles, recommendations, remaining UI | S21, S23, S41, S42, S43. External: a second person's browser on another machine | 12 | 6 authored for S58 | Access-check table for the viewer principal |
-| [DH-S-58](../../harness/impl.md#dh-s-58) | Every later capability against the real thing it depends on | S49..S57 built, guarded steps 50.9, 52.14, 54.7, 56.10 passed (51.6 withdrawn), S48 closed | 19 | 46 executed | One record per scenario; version of every external program; account class used, never the credential |
+| [DH-S-58](../../harness/impl.md#dh-s-58) | Every later capability against the real thing it depends on | S49..S57 built; guarded batches 50.9, 52.14, 54.7, 56.10 **complete** in the sense of sec. 0.2 (impl.md writes "passed"; M5-I-12) -- so the mandatory `open (credential policy)` row `DH-E-STORE-4`, macOS `not run` rows and `dropped` rows do not hold the entry; 51.6 withdrawn; S48 closed | 19 | 46 executed | One record per scenario; version of every external program; account class used, never the credential |
 | [DH-S-59](../../harness/impl.md#dh-s-59) | 204 carried rows published as known limits; second run of DH-D-TOOLCHAIN-10 | S58 closed | 15 | None | Table of the 204 unit IDs against page, product surface and the test that asserts its text |
 
 **Size facts.** 123 steps (3 withdrawn); **81 P2 deliverables built** (80 step-leading
@@ -266,10 +270,10 @@ for every row (D-M5-2).
 | ID | Restriction at M4 | Lifted by | Deliverables that become done | Caveat under the M5 decisions |
 |---|---|---|---|---|
 | M5-L-1 | Withdrawn by DH-ADR-41: vendor-account sign-in (`M4-DIS-1`); there is no sign-in to enable | None | None | -- |
-| M5-L-2 | The host-status page's update path (`M4-DIS-2`) | `DH-E-WEBAPP-3`, step 50.9 | DH-D-WEBAPP-5 (and DH-D-WEBAPP-1, see M5-I-3) | Needs `service:published-release` built with C243 and the test key |
+| M5-L-2 | The host-status page's update path (`M4-DIS-2`) | `DH-E-WEBAPP-3`, step 50.9 | DH-D-WEBAPP-5 (and DH-D-WEBAPP-1, see M5-I-3) | Needs `service:published-release` built with C243 and the test key. Proves the code path; the public update path stays disabled through M5 (D-M5-6) |
 | M5-L-3 | Held-open P1 parts (`M4-DIS-3`) | Closing steps 50.8 (H-15, H-20) and 52.13 (H-16, H-17, H-18) | DH-D-HUMAN-10, DH-D-UISIDE-9, DH-D-UISET-7, DH-D-UIWORK-6 | Closure records wait for DH-S-48 (D-M5-1) |
 | M5-L-4 | P1 parts proven only together with P2 work (`M4-DIS-4`) | `DH-E-HOST-3`, `DH-E-UISET-2`, `DH-E-HUMAN-5` (58.2); `DH-E-UIWORK-2` (58.5) | DH-D-HOST-4, -5, -6 (impl.md sec. 10.4 S-4), DH-D-UISET-3, DH-D-HUMAN-10, DH-D-UIWORK-4, -6, -7 | A `dropped` proving row (D-M5-5) keeps the deliverable disabled |
-| M5-L-5 | P2 features "not part of M4" (`M4-DIS-5`): a model-attached plugin, `isolation: worktree`, `dsh update` | `DH-E-BOOT-5` (52.14); `DH-E-SUBAGENT-7` (54.7); `DH-E-ELECTRONUPDATER-2` (50.9) and `-1` (58.2) | DH-D-BOOT-10; DH-D-SUBAGENT-10; DH-D-CLI-8, DH-D-WEBAPP-10. **Not** DH-D-SUBAGENT-6: ordinary delegation is proven by `DH-E-SUBAGENT-1` in DH-S-32 and was never disabled at M4 (M4-I-6, `M4-DIS-6` retired) | `dsh update` is usable on public builds only after M5-Q-14 is answered; until then they carry no `update.json` |
+| M5-L-5 | P2 features "not part of M4" (`M4-DIS-5`): a model-attached plugin, `isolation: worktree`, `dsh update` | `DH-E-BOOT-5` (52.14); `DH-E-SUBAGENT-7` (54.7); `DH-E-ELECTRONUPDATER-2` (50.9) and `-1` (58.2) | DH-D-BOOT-10; DH-D-SUBAGENT-10; DH-D-CLI-8, DH-D-WEBAPP-10. **Not** DH-D-SUBAGENT-6: ordinary delegation is proven by `DH-E-SUBAGENT-1` in DH-S-32 and was never disabled at M4 (M4-I-6, `M4-DIS-6` retired) | `dsh update` is **not** lifted for public builds in M5 (D-M5-6): public builds carry no `update.json` throughout M5, and a test-key pass of `DH-E-ELECTRONUPDATER-1`/`-2` makes DH-D-CLI-8 and DH-D-WEBAPP-10 done but leaves them disabled. The other two features of this row are lifted as normal |
 | M5-L-6 | P0 deliverables whose last scenario runs in S58 (impl.md sec. 10.4 S-1) | The S58 batch | DH-D-HOST-4, DH-D-HOST-8, DH-D-UISIDE-8 | As M5-L-4 |
 
 The M5 enabling table that records these per feature and platform is produced when
@@ -302,10 +306,25 @@ DH-S-58 closes (architecture.md O-5, C238); it lists every `dropped`, `open` and
    group (sec. 4), each ending in one outcome of sec. 0.1.
 7. **M5-W-7 Known-limits pages** for the 204 rows of S59, regenerated by the second run
    of DH-D-TOOLCHAIN-10 and built into the documentation website (M5-TC-54).
-8. **M5-W-8 Ledger upkeep**: statuses move to *built* in build stages and to *done* only
-   on a `passed` scenario; H-15..H-18 and H-20 are struck; open-credential rows are kept
-   as open ledger rows (D-M5-3); `tools/harness-trace verify` passes on every commit
-   (QG-9).
+8. **M5-W-8 Status bookkeeping**, using the conventions M1..M4 already use (the
+   ledger carries no execution status, M5-C-13):
+   - **Built** -> the step's checkbox in impl.md is ticked (`- [ ]` to `- [x]`, impl.md
+     sec. 1.4 rule 2) and its row is added to the `## Steps` table (Step, Deliverable,
+     Commit, Notes) of the stage evidence record
+     `docs/stories/harness-DSH-M5/evidence/DH-S-NN.md`, the shape of
+     `docs/stories/harness-DSH-M4/evidence/DH-S-48.md`. `harness-gate`'s
+     `CheckBuiltThrough` (`tools/harness-gate/acceptance/impl.go`) keeps the
+     `built-through:` marker of `test/harness/acceptance-index.yaml` equal to the last
+     contiguous fully-ticked stage; M5 ticks do not move it while S12..S48 are unticked,
+     and M5 never raises it by hand.
+   - **Done** and every scenario outcome -> the `## Scenarios` section of the same
+     evidence record, one line per scenario with its sec. 0.1 outcome, run identifier and
+     evidence link; H-15..H-18 and H-20 are struck there; `Closure status:` and the
+     `## ClosureRecord` change only under D-M5-1 (C238).
+   - **`open (credential policy)`** rows (D-M5-3) are recorded in that `## Scenarios`
+     section and in the M5 enabling table; the ledger row of the scenario is left as it
+     is. This is how this spec reads architecture.md's "carried as an open ledger row"
+     (M5-I-13).
 9. **M5-W-9 The M5 enabling table**, counterpart of M4's, produced at S58 close.
 
 ### 2.5 Slicing the 13 points
@@ -366,8 +385,8 @@ Two levels are kept apart, because D-M5-1 separates building from closing.
 **Milestone reached (the story's done).** All of the above, and:
 
 - M5-DOD-4. DH-S-48 is closed, and every guarded batch is re-run after that as a
-  **counted** run in which every row ends in exactly one outcome of sec. 0.1, by the same
-  rule as DH-S-58 (M5-DOD-5) and architecture.md M5-TC-13:
+  **counted** run and is **complete** as defined once in sec. 0.2 ("Guarded batch
+  complete"), the same rule as DH-S-58 (M5-DOD-5) and architecture.md M5-TC-13:
   - every **applicable** row -- one whose environment was obtained and which is not
     excluded below -- is `passed`; a `fail` blocks the stage closure until re-run;
   - the excluded outcomes are allowed and kept: `not run (macos-return-stage)` for macOS
@@ -399,7 +418,7 @@ guarded re-runs. It never reports M5 reached on rehearsal evidence.
 | Everything of M1..M4 (DH-S-1..DH-S-48), including closing DH-S-48 | Entry prerequisite, not work of this story (D-M5-1) | Sibling stories |
 | Turning any capability on for users | The milestone makes a capability eligible; the operator (entries) or the user (senders) decides | M5-OPT-1, -2, M5-NG-1 |
 | Vendor OAuth sign-in (DH-D-LLM-10), the vendor-account panel (DH-D-UISET-5), `DH-E-HUMAN-4`, `DH-E-LLM-10` | Withdrawn by DH-ADR-41 (steps 51.4..51.6) | Not built; INV-M5-11 |
-| Cloud accounts and a vendor API key for scenarios | D-M5-3 | `DH-E-LLM-7..9`, `DH-E-STORE-4`, `DH-E-CONNECT-8` carried as open ledger rows |
+| Cloud accounts and a vendor API key for scenarios | D-M5-3 | `DH-E-LLM-7..9`, `DH-E-STORE-4`, `DH-E-CONNECT-8` recorded `open (credential policy)` in the stage evidence records and the M5 enabling table (M5-W-8) |
 | macOS runs and macOS assets | `macos-return-stage`, D-M5-2, M4 D-4 | A later owner decision |
 | A plugin registry, plugin download or auto-update | No deliverable (DH-ADR-13) | Not built |
 | A native computer-use helper, a mandatory-update service, the Stagehand AI browser layer, a desktop application | Dropped by decision (impl.md sec. 4 "Not built"; DH-ADR-18, -19, -24) | Not built |
@@ -413,19 +432,21 @@ guarded re-runs. It never reports M5 reached on rehearsal evidence.
 
 ### 3.1 Baseline write rule for `docs/harness/`
 
-The requirements baseline is protected, not frozen. M5 writes exactly these paths under
-`docs/harness/`, each through the named mechanism and check; everything else there is
-read-only to this story.
+The requirements baseline is protected, not frozen. M5 writes exactly the paths below
+under `docs/harness/`, each through the named mechanism and check; the ledger row is
+listed because it is easy to mistake for a status store and is **not** written.
+Everything else there is read-only to this story.
 
 | Written by M5 | Path | How it is written | Checked by |
 |---|---|---|---|
 | Known-limits pages for the 204 S59 rows (M5-W-7, C240) | `docs/harness/limits/` (new pages beside the S47 set) | Generated by `tools/harness-trace limits`; never hand-edited | M5-C-10; M5-TC-53, M5-TC-54 |
-| Ledger statuses (M5-W-8) | `docs/harness/trace/ledger.jsonl` and the fragments it is built from | `status` moves to *built* at a build step and to *done* on a `passed` scenario; open-credential rows stay open (D-M5-3). No row is added, removed or re-staged | `tools/harness-trace verify` on every commit (QG-9) |
+| Step ticks (M5-W-8) | `docs/harness/impl.md`, the checkbox of steps 49.1..59.15 only | `- [ ]` to `- [x]` when the step is built (impl.md sec. 1.4 rule 2); the step text is not touched. A guarded or acceptance step (50.9, 52.14, 54.7, 56.10, 58.x) is ticked only when its batch is complete (sec. 0.2) after DH-S-48 closes | `CheckBuiltThrough` against `test/harness/acceptance-index.yaml`; the stage evidence record's `## Steps` table |
+| Ledger (read-only to M5) | `docs/harness/trace/ledger.jsonl` and `docs/harness/trace/fragments/` | **Not written.** The ledger holds dispositions, not execution status: `Row` in `tools/harness-trace/ledger.go` has no status field and the merge re-serialises that typed `Row`, so a status key would be dropped. M5 reads it (S59 selects the `"stage":"DH-S-59"` rows; `ReadLedgerScenarios` reads `proves`) | `tools/harness-trace verify` on every commit (QG-9) shows the ledger unchanged by M5 |
 | Library justifications for new third-party modules | `docs/harness/libs/<module>.md` (new files) | One file per module (cloud SDKs, production `chromedp`, `acp-go-sdk`, LSP framing), merged before the module is imported | M5-C-3; `modcheck`; RM-10 |
 | Pointer lines | Any `docs/harness/*.md` | A single line pointing to an M5 evidence record or plan section; no requirement text changes | Review (DC-2) |
 
 **Never written** by this story: the text of any `DH-D-*`, `DH-T-*` or `DH-E-*` item,
-any `DH-ADR-*` decision, any stage's entry, steps or exit evidence in impl.md, the
+any `DH-ADR-*` decision, any stage's entry, step text (only the checkbox state changes) or exit evidence in impl.md, the ledger, the
 outcomes of design.md, the decisions of the debt register, and the unconfirmed defaults
 of impl.md sec. 9.1 (an owner change to a default is recorded in the stage's evidence
 record, M5-EV-8). Held-open items (H-15..H-18, H-20) are struck in the stage evidence
@@ -516,7 +537,12 @@ placed after M5. Applied here, with the decisions:
 3. macOS is disabled for every M5 feature (D-M5-2).
 4. LLM-7..9, STORE-9 contribution and vendor search (CONNECT-11) are disabled at M5
    whatever their gate rows say (D-M5-3).
-5. Eligible is not on: no M5 change alters a shipped default (M5-NG-1).
+5. `dsh update` (CLI-8), the page's update notice and update path (WEBAPP-10,
+   WEBAPP-5) and the automatic update check are **disabled for public builds through
+   all of M5** (D-M5-6), whatever `DH-E-ELECTRONUPDATER-1`, `-2` and `DH-E-WEBAPP-3`
+   show. Those scenarios run on test-key builds and prove the code path only; the M5
+   enabling table lists the features as "disabled: no production update key (D-M5-6)".
+6. Eligible is not on: no M5 change alters a shipped default (M5-NG-1).
 
 ---
 
@@ -577,12 +603,13 @@ services through scenarios, under D-M5-3.
 | M5-OPT-9 | `isolation: worktree` is off by default; nothing is merged, fetched or pushed automatically | DH-ADR-40 (U-K1-3) | M5-TC-27; `DH-E-SUBAGENT-7` |
 | M5-OPT-10 | Only `workflow` may hand its call token to a job, and only while that job lives; a stopped job's token is refused | DH-ADR-29 | M5-TC-20 (catalogue test); `DH-E-PTC-6` |
 | M5-OPT-11 | Every request M5 makes to a model or a sender on its own initiative (automatic review, timeline reports, translation, vendor search) is in the session log before it is sent | INV-M5-15 | M5-TC-05, -32, -39, -43 |
+| M5-OPT-12 | `dsh update`, the page's update notice and update path, and the automatic update check stay disabled for public builds through all of M5; a passing test-key scenario never enables them | D-M5-6 | sec. 4.4 rule 5; M5 enabling table; M5-C-5 release evidence |
 
 ### 6.3 Evidence rules specific to M5
 
 | ID | Rule | Source |
 |---|---|---|
-| M5-EV-1 | A guarded scenario runs in its build stage on scratch homes, scratch repositories and test accounts only; the stage cannot close without its counted run, whose applicable rows pass and whose excluded rows carry an allowed outcome (M5-DOD-4); before DH-S-48 closes it is a rehearsal and is re-run afterwards | impl.md sec. 7.4; D-M5-1 |
+| M5-EV-1 | A guarded scenario runs in its build stage on scratch homes, scratch repositories and test accounts only; the stage cannot close until the batch is complete (sec. 0.2 "Guarded batch complete"; M5-DOD-4); before DH-S-48 closes it is a rehearsal and is re-run afterwards | impl.md sec. 7.4; D-M5-1 |
 | M5-EV-2 | In DH-S-58 no manual check counts | impl.md DH-S-58 |
 | M5-EV-3 | Each record names the version of every external program and the account class used, never the credential; the evidence lint of C238 greps for secret shapes | impl.md DH-S-58 exit evidence; TEC-5 rule 6 |
 | M5-EV-4 | Every guarded and DH-S-58 scenario ends in exactly one outcome of sec. 0.1. `dropped` needs the preflight record of the unobtainable service; `open (credential policy)` is allowed only for the five D-M5-3 scenarios; `not run (macos-return-stage)` only for macOS parts. `skip` is never recorded | D-M5-2, -3, -5; TEC-5 rules 2, 5, 7 |
@@ -599,7 +626,7 @@ services through scenarios, under D-M5-3.
 | M5-C-2 | Gate lanes are Windows native (`lanes/win.ps1`) and Linux under WSL (`lanes/wsl.sh`); a gate row passes on both or it fails | `platforms-windows-wsl` | Lane runs |
 | M5-C-3 | Go floor 1.27.4; pure Go in the shipped binary (no cgo, NG-4); each new third-party module (cloud SDKs, `chromedp` in production, `acp-go-sdk`, LSP framing) has a `docs/harness/libs` justification before it is imported | `go-floor-1-27-4`; RM-10 | `modcheck`; M5-TC-57 |
 | M5-C-4 | The default binary links no cloud vendor module and mounts no `x/` entry | INV-M5-6 | M5-TC-14, -56 |
-| M5-C-5 | Update metadata (`update.json`, `SHA256SUMS`, their `.sig`) is produced by the release workflow (C243) and signed with an Ed25519 key that only the release environment holds; the publish step **fails closed** when the key is absent. The test key is tag-gated (`dsh_testupdatekey`) and refused for a public release. `dsh update` refuses unsigned, foreign-key, tampered or digest-mismatched metadata | DH-ADR-32; DH-ADR-ELECTRONUPDATER-1; M4 D-4; INV-M5-3 | M5-TC-12 |
+| M5-C-5 | Update metadata (`update.json`, `SHA256SUMS`, their `.sig`) is produced by C243 (`tools/harness-gate/publish`, release workflow) and signed with an Ed25519 key. Under D-M5-6 **no public M5 release runs the update-metadata step**: the release is published without those four files, and that absence is recorded in the release evidence. Whenever the step does run and the key is absent, it **fails closed**; it never falls back to the test key. The test key is tag-gated (`dsh_testupdatekey`), used only for the gate and guarded feeds, and refused for a public release. `dsh update` refuses unsigned, foreign-key, tampered or digest-mismatched metadata | DH-ADR-32; DH-ADR-ELECTRONUPDATER-1; M4 D-4; D-M5-6; INV-M5-3 | M5-TC-12; release evidence lists no update metadata on public M5 releases |
 | M5-C-6 | No host route and no `gh`/`glab` verb outside the read list writes to a code host | DH-ADR-38; INV-M5-9 | M5-TC-28 (route-table golden; stub CLIs fail every write verb) |
 | M5-C-7 | The importers (STORE-10, XINSPECT-7) are one-way, write whole sessions or nothing, and never touch the store's read path | DH-ADR-11; INV-M5-4 | M5-TC-11, -40 |
 | M5-C-8 | The architecture rules of C242 (sender census, importer limits, detached-process allow-list, `x/` isolation) are enforced as archtests on both lanes | architecture.md sec. 3.4 | M5-TC-57 |
@@ -607,6 +634,7 @@ services through scenarios, under D-M5-3.
 | M5-C-10 | The known-limits pages are generated, never hand-edited; the generated set equals the committed set, builds under the pinned Hugo with warnings as errors, and holds every K2 unit ID as an anchor | DH-D-TOOLCHAIN-10; architecture.md TEC-4a | M5-TC-54 |
 | M5-C-11 | Plan documents and pages link only to pages that exist; a plan document not yet merged is named in a code span | `render-link.html`; architecture.md I-10 | M5-TC-54 step (c); `tools/hugo` tests |
 | M5-C-12 | ASCII only in every M5 document and generated page | DC-6 | Review; the doc lint |
+| M5-C-13 | Execution status (built, done, scenario outcomes, strikes, closure) lives only in impl.md step ticks and the stage evidence records of M5-W-8. No M5 change adds a status field to the ledger schema or writes a status key into a fragment; a future need for one is a `tools/harness-trace` schema change with its own story | `tools/harness-trace/ledger.go` `Row`; M5-W-8 | `tools/harness-trace verify`; `CheckBuiltThrough`; review of `git diff -- docs/harness/trace` (empty for every M5 commit) |
 
 ---
 
@@ -622,7 +650,7 @@ architecture.md sec. 8.1 are cited where the same risk is seen from the design s
 | M5-R-3 | **Size versus 13 points.** 123 steps, 81 deliverables, 61 scenario executions, 204 rows (architecture R-2) | H | H | M5-SL-1 consumes more than a third of the budget | Four slices (sec. 2.5) that close on their own venue rows; S59 is generated, not hand-written | Re-plan the remainder as a follow-up story at a slice boundary; never mark a partial stage built |
 | M5-R-4 | **Data leaves before consent** through a new sender, the client version, cloud speech, web translation or vendor search (architecture R-7) | M | H | The recording endpoint or proxy capture shows a request before opt-in | Senders register through `host/sharing`; census archtest fails on a dialer without a permit; M5-TC-07 in every shipped profile | Fail the stage; remove the sender's default; extend the census |
 | M5-R-5 | **`dsh update` leaves a machine without a working binary** or replaces a file another tool owns | M | H | `DH-E-ELECTRONUPDATER-2` fails on Windows or Linux; a package-manager path is not recognised | Swap within one directory; restore on every failure; refuse unowned or unwritable locations; M5-TC-12 kills mid-swap | Fail the stage; the previous binary stays under its known name; correct the location rules |
-| M5-R-6 | **The production update key is unowned or lost** (architecture R-10, O-1) | H | M | M5-Q-14 unanswered at the first M5 release; key lost after release | C243 fails closed; public builds say "no update source"; the test key cannot sign a public release | `dsh update` stays disabled for public builds (M5-L-5 caveat); a lost key ends updates for every installed binary, so rotation is a re-install, stated on the known-limits pages |
+| M5-R-6 | **No self-update for anyone on a public M5 build.** D-M5-6 defers the production key, so `dsh update` stays disabled; an M5 public binary trusts no production key, so when one is provisioned later those binaries still cannot update themselves (architecture R-10, O-1) | H | M | Any public M5 release | Public builds say "no update source"; C243 never signs a public release with the test key; the known-limits pages and release notes say updates are by manual download from GitHub Releases | When the owner provisions a key after M5 (a new decision), the first update-capable release is installed by hand; key custody and rotation are decided then |
 | M5-R-7 | **Worktree cleanup removes user work** or acts on a worktree the harness did not create | L | H | `git worktree list` before and after differ beyond an owned checkout | Ownership from the session's own log; non-forced remove; journal before the first Git command; `uncertain` only reported | Stop; restore from the scratch repository; fix and re-run 54.7 |
 | M5-R-8 | **Live credentials left at third parties**: a hosted MCP authorisation, a webhook secret, a code-host branch or request | M | H | The post-run authorisation or branch list is not empty | Guarded steps on test accounts only; cleanup lists are exit evidence; INV-M5-14 tests | Revoke by hand before any further run; rotate the test account; add a regression test |
 | M5-R-9 | **Credential policy blocks proof.** D-M5-3 fixes five scenarios at `open`; a scenario that seems to need only "a model" may turn out to need a vendor key (architecture R-9) | M | M | A scenario run on the signed-in route fails for want of a key-only API | Each scenario names its model route in e2e-scenarios; only scenarios needing a model use `service:model-route-*` | Record `open (credential policy)` only if the scenario is one of the five; otherwise raise to the owner, never pass it |
@@ -644,7 +672,7 @@ architecture.md sec. 8.1 are cited where the same risk is seen from the design s
 | M5-A-1 | DH-S-48 closes at some point; until then M5 builds under D-M5-1 | M5-R-1 response: build-complete, M5 not reached |
 | M5-A-2 | The team can obtain most environments of sec. 4.2 | D-M5-5: `dropped`; features disabled |
 | M5-A-3 | The vendor upload endpoint and an opted-in test account are available for `DH-E-VIEW-4` and `DH-E-HUMAN-5` (they need no vendor API key, only the test account) | Those scenarios are `dropped`; VIEW-9 and HUMAN-10 stay disabled |
-| M5-A-4 | The `release-signing` GitHub environment of M4 can also hold an update-signing secret if the owner chooses that answer to M5-Q-14 | C243 cannot sign; `dsh update` stays disabled for public builds |
+| M5-A-4 | Users of public M5 builds can update by downloading a GitHub Release by hand (M4 D-4), so deferring the production update key (D-M5-6) blocks no M5 user | The owner reverses D-M5-6 in a later decision; key provisioning, an embedded public key and a first hand-installed update-capable release become new work outside M5 |
 
 ### 8.2 Questions answered
 
@@ -659,12 +687,12 @@ The prior iteration of this document raised M5-Q-1..M5-Q-5. They are closed:
 | M5-Q-5 | Is a test upload accepted by the vendor deletable? | Not assumed: test sessions carry synthetic text only. `DH-E-STORE-4` is `open` under D-M5-3; `DH-E-VIEW-4` runs with the test account | M5-ENV-2 |
 | D-M5-4 | PYSDK-5 scope | Accepted as written | M5-CAP-7 |
 | D-M5-2, D-M5-5 | macOS; unavailable environments | `not run (macos-return-stage)`; `dropped` | sec. 0.1, 4.2 |
+| M5-Q-14 (`m5-update-key`) | Who holds the production Ed25519 update-signing key, and where is it stored? | **D-M5-6: deferred beyond M5.** No production key in M5; public builds carry no `update.json`; `dsh update` reports "no update source" and stays disabled for public builds throughout M5 | sec. 0.1, 2.1, 2.3, 4.4, M5-OPT-12, M5-C-5, M5-R-6, M5-A-4 |
 
-### 8.3 Open question
+### 8.3 Open questions
 
-| ID | Question | Why it matters | Default until answered |
-|---|---|---|---|
-| M5-Q-14 (`m5-update-key`) | Who holds the production Ed25519 update-signing key, and where is it stored? | C243 cannot sign public update metadata without it, so `dsh update` (M5-L-5) cannot be enabled for public builds. Losing it ends updates for every installed binary (DH-ADR-ELECTRONUPDATER-1) | Gate and guarded runs use the tag-gated test key; public builds carry no `update.json` and `dsh update` reports "no update source" (architecture.md O-1) |
+None. Every question this spec raised is answered (sec. 8.2). Re-enabling self-update
+after M5 needs a new owner decision on key custody; it is not a question for this story.
 
 ### 8.4 Inconsistencies found (recorded, not fixed; DC-2, DC-3)
 
@@ -676,11 +704,14 @@ The prior iteration of this document raised M5-Q-1..M5-Q-5. They are closed:
 | M5-I-4 | **SUBAGENT-6 at M4.** The prior M5 tech-spec listed DH-D-SUBAGENT-6 under M5-L-5; M4 corrected this (M4-I-6, `M4-DIS-6` retired): `DH-E-SUBAGENT-1` proves it in DH-S-32 | M4 tech-spec M4-I-6; areas/subagent-team.md | Adopted: M5-L-5 lifts DH-D-SUBAGENT-10 only |
 | M5-I-5 | **Three operating systems.** DH-S-50 runs `DH-E-ELECTRONUPDATER-2` "on three operating systems" while `macos-return-stage` is in force | impl.md step 50.9; D-M5-2 | Windows and Linux run; macOS `not run` (architecture I-5) |
 | M5-I-6 | **Environment table.** impl.md sec. 7.1 row E2 lists stages 16, 18, 19, 27, 32, 35, 38, 39, 48, 54, but not 50, though 50.9 needs real OS machines for the binary swap | impl.md sec. 7.1 | M5-ENV-3 uses E2 for 50.9 |
-| M5-I-7 | **Signed update metadata has no producer.** DH-S-50's entry names only "where update metadata is hosting"; DH-S-46's publish step writes a textual manifest and signs only `dsh.exe` | impl.md DH-S-50 entry; `tools/harness-gate/publish` | C243 is new M5 work (architecture.md sec. 1.3); M5-C-5; M5-Q-14 |
+| M5-I-7 | **Signed update metadata has no producer.** DH-S-50's entry names only "where update metadata is hosting"; DH-S-46's publish step writes a textual manifest and signs only `dsh.exe` | impl.md DH-S-50 entry; `tools/harness-gate/publish` | C243 is new M5 work (architecture.md sec. 1.3); M5-C-5; D-M5-6 |
 | M5-I-8 | **Step order in S54.** 54.8 is listed before 54.7; 54.7 is the guarded batch that proves 54.8 | impl.md DH-S-54 | Build 54.8 after 54.2, run 54.7 last |
 | M5-I-9 | **Upload restart proof.** session-views.md sec. 6.2 `session-upload/authorised` carries no payload digest, yet a restart must prove the bytes did not change | architecture.md I-9 | Adopt the architecture's added `preview digest` field (INV-M5-2) |
 | M5-I-10 | **Webhook signature header unnamed** in x-hooks-mods-terminal.md | architecture.md I-4 | GitHub's documented `X-Hub-Signature-256` |
 | M5-I-11 | **Scenario numbering of X5** does not follow deliverable numbering (`DH-E-XHOOKS-4` is OAR in 58.8; `-3` is the GitHub delivery in 58.13) | impl.md DH-S-58; architecture.md I-3 | Scenario IDs are taken from impl.md DH-S-58 as written |
+| M5-I-12 | **DH-S-58 entry says "guarded steps ... passed".** impl.md's DH-S-58 entry and sec. 1.4 rule 6 read as every guarded row `passed`, but D-M5-3 fixes `DH-E-STORE-4` (50.9) at `open (credential policy)`, D-M5-2 fixes the macOS third of `DH-E-ELECTRONUPDATER-2` at `not run`, and D-M5-5 allows `dropped`; read literally, DH-S-58 could never start | impl.md DH-S-58 entry; D-M5-2, -3, -5; architecture.md sec. 0.1, M5-TC-13 | "Passed" is read as **guarded batch complete** (sec. 0.2): applicable rows passed, excluded rows carry their allowed outcome |
+| M5-I-13 | **"Open ledger row" has no ledger field.** architecture.md sec. 0.1 and M5-TC-47 carry D-M5-3 scenarios "as an open ledger row", but the ledger `Row` (`tools/harness-trace/ledger.go`) has no status field and its merge drops unknown keys | architecture.md lines on D-M5-3; `tools/harness-trace/ledger.go` | The ledger is left unchanged; "open" is recorded in the stage evidence record and the enabling table (M5-W-8, M5-C-13). architecture.md should adopt this wording |
+| M5-I-14 | **C243 "fails closed" versus a deferred key.** architecture.md C243 and R-10 say the release fails closed when the update key is absent; under D-M5-6 the key is absent for all of M5, so read literally no public M5 release could ship | architecture.md C243, R-10, O-1; D-M5-6 | Public M5 releases do not run the update-metadata step; fail-closed applies only when the step runs (M5-C-5). architecture.md O-1 should record D-M5-6 as the answer |
 
 U-K2-13 (translation into a session another process holds), recorded as a conflict by
 the prior iteration, is now **Resolved** in the register (`DH-D-SESSION-9`
