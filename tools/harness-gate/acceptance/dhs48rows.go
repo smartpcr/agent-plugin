@@ -44,9 +44,8 @@ type S48Scenario = S39Scenario
 // Every row drives Chromium against the installed candidate on Windows (lane win)
 // and Linux (lane wsl), except the speed budgets of 48.15: they run on the
 // reference runner alone, the Windows lab machine whose power scheme is recorded
-// (a WSL2 guest has no CPU governor of its own). A credential follows the index;
-// DH-E-API-5 reads none there (authored no-model in DH-S-16) where Phase 16 lists
-// claude-session.
+// (a WSL2 guest has no CPU governor of its own). A credential follows the index
+// and the Phase 16 row, which agree.
 var S48Scenarios = []S48Scenario{
 	{ID: "DH-E-UISIDE-2", Step: "48.11", Env: "E1, E2, E4, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate, ServiceLibreOffice}},
 	{ID: "DH-E-UISIDE-5", Step: "48.11", Env: "E1, E2, E5", Linux: true, Windows: true, Credential: CredentialNone, Browser: true, Extra: []Service{ServiceReleaseCandidate}},

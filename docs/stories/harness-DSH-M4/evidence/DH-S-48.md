@@ -117,7 +117,7 @@ Implementation-plan Stage 10.4 runs these 16 scenarios (30 rows) with
 | 48.12 | DH-E-UISIDE-3 | wsl, win | none | - | not authored yet |
 | 48.12 | DH-E-API-3 | wsl, win | none | - | not authored yet |
 | 48.12 | DH-E-EXEC-9 | wsl, win | none | - | not authored yet |
-| 48.12 | DH-E-API-5 | wsl, win | none (index; Phase 16 lists claude-session) | - | `TestDisablingFeatureRemovesRoutes` (authored DH-S-16) |
+| 48.12 | DH-E-API-5 | wsl, win | none (no-model, authored DH-S-16) | - | `TestDisablingFeatureRemovesRoutes` (authored DH-S-16) |
 | 48.13 | DH-E-UISET-6 | wsl, win | claude-session | - | not authored yet |
 | 48.13 | DH-E-HOST-6 | wsl, win | none | - | not authored yet |
 | 48.14 | DH-E-UIWORK-1 | wsl, win | claude-session | - | not authored yet |

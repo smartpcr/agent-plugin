@@ -17,8 +17,7 @@ import (
 // The DH-S-48 rows of Stage 10.4 are the scenarios impl.md lists under 48.11..48.15,
 // each in the index's DH-S-48 entry with the index credential, and each matching
 // its Phase 16 examples row: "Windows, Linux" runs both halves, "reference runner"
-// the win half alone. DH-E-API-5 alone keeps the index's none over Phase 16's
-// claude-session (it is authored no-model).
+// the win half alone.
 func TestS48RowsMatchIndexImplAndPhase16(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	x, err := ReadIndex(root)
@@ -79,7 +78,7 @@ func TestS48RowsMatchIndexImplAndPhase16(t *testing.T) {
 		if (s.ID == "DH-E-UISIDE-2") != slices.Contains(s.Extra, ServiceLibreOffice) {
 			t.Errorf("%s: extras %v; libreoffice is UISIDE-2's alone", s.ID, s.Extra)
 		}
-		if row[1] != string(s.Credential) && !(s.ID == "DH-E-API-5" && row[1] == string(CredentialClaude)) {
+		if row[1] != string(s.Credential) {
 			t.Errorf("%s: credential %s, Phase 16 %s", s.ID, s.Credential, row[1])
 		}
 	}
