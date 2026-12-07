@@ -3,7 +3,10 @@
 package web
 
 import (
+	"context"
+	"strings"
 	"testing"
+	"time"
 
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/llm/vocab builds the replay recording's assistant messages the lane answers with
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -20,6 +23,16 @@ const laneS48WorkInsert = "    - id: subagents\n      name: subagent.manager\n" 
 	"    - id: workflow.tools\n      name: workflow.tools\n" +
 	"- id: preset.standard\n  merge:\n    children:\n      subagent.tools: {}\n      tool.subagent: {}\n"
 
+// laneSandboxProbe gives the start-up sandbox probe a minute (sandbox-ssh.md
+// sec. 6.2, local.Config ProbeTimeout). The gate runs the Windows and WSL
+// lanes at once, and on a host that loaded the restricted-token probe can pass
+// its 5 s default (DH-S-47 s47-win-1); dsh then starts with no confining
+// backend and refuses the workflow's read-only command
+// (sandbox/unavailable), which is not what this lane is about. The setting
+// is the operator's, as DH-S-47 s47-win-2 uses it; every wait of the lane is
+// unchanged.
+const laneSandboxProbe = "- id: sandbox.local\n  merge:\n    probeTimeout: 60000000000\n"
+
 // dock keeps the session panel docked and reopens the session.
 func (r *laneRun) dock(t *testing.T) {
 	t.Helper()
@@ -35,6 +48,25 @@ func (r *laneRun) dock(t *testing.T) {
 	r.waitFor(t, "the docked panel", laneReady+`document.getElementById('session-panel')?.hasAttribute('data-docked')`)
 }
 
+// cardOutput opens the output of call's tool card and returns its text once
+// drawn, for a failure's report.
+func (r *laneRun) cardOutput(t *testing.T, call string) string {
+	t.Helper()
+	out := `document.querySelector('.tc[data-call="` + call + `"] details.tc-output')`
+	if _, err := scenario.Eval[bool](r.b, `(() => { const d = `+out+`; if (d) d.open = true; return !!d; })()`); err != nil {
+		return err.Error()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var text string
+	scenario.Poll(ctx, func() bool {
+		s, err := scenario.Eval[string](r.b, `(`+out+`?.querySelector('.tc-lazy') ?? `+out+`)?.textContent ?? ''`)
+		text = strings.TrimSpace(s)
+		return err == nil && text != ""
+	})
+	return text
+}
+
 // TestLaneS48SessionWork is the DH-S-48 work session (impl.md 48.14, 48.15)
 // on the shipped delegation and workflow items: the model delegates to a
 // subagent that runs on the session's own route and waits for its answer; the
@@ -45,7 +77,7 @@ func (r *laneRun) dock(t *testing.T) {
 func TestLaneS48SessionWork(t *testing.T) {
 	const childAnswer = "The lane child's answer is 48."
 	const reported = "The helper reported its answer."
-	r := startLaneTree(t, laneS48WorkInsert, nil,
+	r := startLaneEdits(t, laneS48WorkInsert, laneSandboxProbe, nil,
 		[][]vocab.Message{{laneText("c1", childAnswer)}},
 		laneToolUse("m1", "call_lane_sub", "subagent", map[string]any{
 			"description": "answer for the lane", "prompt": "Give the lane child's answer.", "name": "helper", "wait": true,
@@ -74,10 +106,19 @@ func TestLaneS48SessionWork(t *testing.T) {
 	// The workflow: run by the model in the foreground, stopped from its node.
 	r.send(t, "Run the long workflow.")
 	node := `#transcript details.wr[data-node="workflow-run"]`
+	state := `document.querySelector('` + node + `')?.dataset.state`
+	r.waitFor(t, "the workflow's node past its start", `(`+state+` ?? 'starting') !== 'starting'`)
+	if s, err := scenario.Eval[string](r.b, state); err != nil || s != "running" {
+		t.Fatalf("the workflow is %q (%v), not running; its call's output: %q", s, err, r.cardOutput(t, "call_lane_wf"))
+	}
 	r.waitFor(t, "the running workflow's node with its Stop", `!!document.querySelector('`+node+`[data-state="running"] form.wr-stop button')`)
 	r.keep(t)
 	if err := r.b.Click(node + `[data-state="running"] form.wr-stop button`); err != nil {
 		t.Fatalf("stop the workflow: %v", err)
+	}
+	r.waitFor(t, "the workflow's node to end", `!['starting', 'running', 'stopping'].includes(`+state+` ?? 'running')`)
+	if s, err := scenario.Eval[string](r.b, state); err != nil || s != "cancelled" {
+		t.Fatalf("the stopped workflow ended %q (%v), not cancelled; its call's output: %q", s, err, r.cardOutput(t, "call_lane_wf"))
 	}
 	r.waitFor(t, "the workflow's node to end cancelled", `(() => { const n = document.querySelector('`+node+`'); return !!n && n.dataset.state === 'cancelled' && !n.querySelector('form.wr-stop'); })()`)
 	r.waitFor(t, "the cancelled turn to end", idle)

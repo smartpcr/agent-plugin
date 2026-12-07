@@ -118,6 +118,8 @@ type ftwWorld struct {
 	rowsOn   map[string][]string
 	lines    map[string][]string
 	units    map[string][]string
+	// outs is each lane test's unit output per backend.
+	outs map[string]map[string]string
 	// unready is, once the work session was readied (session), every part of
 	// it each backend lacks; each row then carries ftwSessionClause.
 	unready map[string]string
@@ -646,6 +648,10 @@ type ftwClause struct {
 	// env is a clause of the environment alone (the row's route or machine),
 	// which no test asserts.
 	env bool
+	// checked is the budget scenario whose run test's output must report
+	// checked against the committed budgets (ftwBudgetVerdict): a run that
+	// only calibrated them proves no budget.
+	checked string
 }
 
 // The environments a clause or a row needs, each probed on every backend.
@@ -703,6 +709,20 @@ const ftwSkill = "TestLaneS48WorkspaceSkill"
 // median with the raw samples logged; the draft typed while the reply streams
 // lands before its last delta, and the page ends after the 241st turn.
 const ftwSpeed = "TestLaneSpeedBudgets"
+
+// ftwLong is the lane test of DH-E-UICONV-7's long sessions: the 240- and the
+// 5,000-turn sessions are opened, paged back to their first turn and jumped
+// to their middle turn; the timings, element counts, open response sizes and
+// the host's CPU are recorded, calibrated on the runner's first run and
+// checked on every later one, and the open response does not grow with the
+// session's length.
+const ftwLong = "TestLaneS48LongSessions"
+
+// ftwReasoning is the lane test of DH-E-UICONV-7's long stream: a reply of
+// 100,000 reasoning chunks is folded into far fewer live frames; frames,
+// bytes per frame, elements and the host's CPU are recorded, calibrated and
+// checked like ftwLong's.
+const ftwReasoning = "TestLaneS48ReasoningStream"
 
 // ftwOffice is the lane test of DH-E-UISIDE-2's office conversion: a .docx and
 // an .xls preview hold the PDF the office service made with the provisioned
@@ -845,16 +865,20 @@ var ftwClauses = map[string][]ftwClause{
 		{text: "no comparison request returns the complete file text"},
 	},
 	"DH-E-WEBAPP-6": { // app-web.md
-		{text: "the three-run median of the 240-turn session stays under each budget", test: ftwSpeed},
+		{text: "the three-run median of the 240-turn session stays under each budget", test: ftwSpeed, checked: ftwSpeedBudgets},
 		{text: "typing overlaps the reply; the page ends after the 241st turn", test: ftwSpeed},
-		// bench.Judge reports each run's samples, but no calibration is taken.
-		{text: "the report holds every raw sample and the calibration"},
+		// The record's run file holds every sample; the runner's first run
+		// writes the budget file (DH-S-48-budgets-<backend>) and later ones
+		// are checked against it.
+		{text: "the report holds every raw sample and the calibration", test: ftwSpeed, checked: ftwSpeedBudgets},
 	},
 	"DH-E-UICONV-7": { // ui-conversation.md
-		{text: "the record has timings, element counts, bytes per frame and host CPU"},
-		{text: "the first run sets the budgets; a later run over one fails"},
+		{text: "the record has timings, element counts, bytes per frame and host CPU (long sessions)", test: ftwLong},
+		{text: "the record has timings, element counts, bytes per frame and host CPU (long stream)", test: ftwReasoning},
+		{text: "the first run sets the budgets; a later run over one fails (long sessions)", test: ftwLong, checked: ftwLongBudgets},
+		{text: "the first run sets the budgets; a later run over one fails (long stream)", test: ftwReasoning, checked: ftwReasoningBudgets},
 		{text: "a keystroke lands while the reply is unfinished", test: ftwSpeed},
-		{text: "the open response does not grow with the session's length"},
+		{text: "the open response does not grow with the session's length", test: ftwLong},
 	},
 }
 
@@ -948,8 +972,9 @@ func (w *ftwWorld) candidate() error {
 	}
 	w.verdicts, w.rowsOn, w.units, w.records = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}, map[string]string{}
 	w.probes, w.driven, w.hooked, w.lines = map[string]map[string]string{}, map[string][]string{}, map[string][]string{}, map[string][]string{}
+	w.outs = map[string]map[string]string{}
 	for _, b := range w.backends {
-		w.verdicts[b], w.probes[b] = map[string]string{}, map[string]string{}
+		w.verdicts[b], w.probes[b], w.outs[b] = map[string]string{}, map[string]string{}, map[string]string{}
 	}
 	// LibreOffice is provisioned on every backend (the office clause's
 	// service); a backend it cannot be provisioned on records why.
@@ -1390,6 +1415,11 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 		if p := w.soffice[b]; p != "" {
 			env = append(env, acceptance.SofficeEnv+"="+p)
 		}
+		budgets, err := ftwBudgetsDir(b)
+		if err != nil {
+			return err
+		}
+		env = append(env, ftwBudgetsEnv+"="+budgets)
 		units := make([]tjUnit, len(names))
 		ns := make([]int, len(names))
 		for i, t := range names {
@@ -1403,16 +1433,7 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 				psLogf("DH-S-48 %s: go test -tags scenario -run %s %s", b, u.run, u.pkg)
 				r := tjRunUnit(b, dir, u, ns[i])
 				mu.Lock()
-				switch {
-				case !r.pass:
-					w.verdicts[b][t] = "its unit failed: " + r.why
-				case !strings.Contains(r.out, "--- PASS: "+t+" ("):
-					w.verdicts[b][t] = "no --- PASS line"
-				case strings.Contains(r.out, "--- SKIP: "+t+" (") || strings.Contains(r.out, "--- SKIP: "+t+"/"):
-					w.verdicts[b][t] = "it or a subtest of it was skipped"
-				default:
-					w.verdicts[b][t] = ""
-				}
+				w.keep(b, t, r)
 				for _, m := range ftwDriven.FindAllStringSubmatch(r.out, -1) {
 					d, into := m[1]+" sha256="+m[2], w.driven
 					if !candidate {
@@ -1435,9 +1456,84 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 	return nil
 }
 
+// keep records r, lane test t's unit on backend b: its verdict ("" when it
+// passed with a --- PASS line and nothing skipped) and its output, which
+// the budget clauses read (ftwBudgetVerdict). It makes any map it lacks.
+func (w *ftwWorld) keep(b, t string, r tjUnitRun) {
+	if w.verdicts == nil {
+		w.verdicts = map[string]map[string]string{}
+	}
+	if w.verdicts[b] == nil {
+		w.verdicts[b] = map[string]string{}
+	}
+	if w.outs == nil {
+		w.outs = map[string]map[string]string{}
+	}
+	if w.outs[b] == nil {
+		w.outs[b] = map[string]string{}
+	}
+	switch {
+	case !r.pass:
+		w.verdicts[b][t] = "its unit failed: " + r.why
+	case !strings.Contains(r.out, "--- PASS: "+t+" ("):
+		w.verdicts[b][t] = "no --- PASS line"
+	case strings.Contains(r.out, "--- SKIP: "+t+" (") || strings.Contains(r.out, "--- SKIP: "+t+"/"):
+		w.verdicts[b][t] = "it or a subtest of it was skipped"
+	default:
+		w.verdicts[b][t] = ""
+	}
+	w.outs[b][t] = r.out
+}
+
 // ftwLaneBinEnv is the lane's variable naming the release build it runs
 // (LaneBinEnv of src/harness/internal/testkit/web).
 const ftwLaneBinEnv = "DSH_LANE_BIN"
+
+// ftwBudgetsEnv is the lane's variable naming the directory of its budget
+// files (BudgetsEnv of src/harness/internal/testkit/web).
+const ftwBudgetsEnv = "DSH_BENCH_BUDGETS"
+
+// ftwBudgetsDir is backend b's budget directory as b's tests reach it: one
+// kept beside the evidence records, the same on every run, so the first run
+// on a runner calibrates the speed budgets and every later run is checked
+// against them (DH-E-WEBAPP-6, DH-E-UICONV-7).
+func ftwBudgetsDir(b string) (string, error) {
+	dir, err := psEvidenceDir()
+	if err != nil {
+		return "", err
+	}
+	dir = filepath.Join(dir, "DH-S-48-budgets-"+b)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if b == "wsl" {
+		return psWSLPath(dir), nil
+	}
+	return dir, nil
+}
+
+// The budget scenarios of ftwSpeed, ftwLong and ftwReasoning (benchCalibrated
+// of src/harness/internal/testkit/web).
+const (
+	ftwSpeedBudgets     = "DH-E-WEBAPP-6"
+	ftwLongBudgets      = "DH-E-UICONV-7-sessions"
+	ftwReasoningBudgets = "DH-E-UICONV-7-reasoning"
+)
+
+// ftwBudgetVerdict is "" when out, a lane test's output, reports scenario's
+// run checked against the budget file already in the backend's budget
+// directory. A run that found none only calibrated the budgets, so it proves
+// no budget holds, and a run that neither calibrated nor checked proves less.
+func ftwBudgetVerdict(out, scenario string) string {
+	switch {
+	case strings.Contains(out, scenario+" budgets: checked against run "):
+		return ""
+	case strings.Contains(out, scenario+" budgets: calibrated"):
+		return scenario + " only calibrated its budgets: no run was checked against committed ones"
+	default:
+		return "no " + scenario + " budget check in its output"
+	}
+}
 
 // candidateBin is the installed candidate of backend b's platform as b's tests
 // reach it, "" when none is installed for it.
@@ -1513,6 +1609,10 @@ func (w *ftwWorld) clauseVerdict(b string, c ftwClause) string {
 			why = append(why, c.test+" did not run")
 		} else if v != "" {
 			why = append(why, c.test+": "+v)
+		} else if c.checked != "" {
+			if v := ftwBudgetVerdict(w.outs[b][c.test], c.checked); v != "" {
+				why = append(why, c.test+": "+v)
+			}
 		}
 	} else if !c.env {
 		why = append(why, "no test in this tree asserts it")
@@ -1806,5 +1906,44 @@ func TestE2E_ui_and_release_candidate_acceptance_files_terminals_settings_and_wo
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the files, terminals, settings and work view scenarios failed")
+	}
+}
+
+// TestFTWBudgetClauseNeedsACheckedRun holds that a budget clause of
+// DH-E-WEBAPP-6 and DH-E-UICONV-7 is met only by a passing run checked
+// against the committed budgets: a run that only calibrated them, or one that
+// reports neither, leaves the clause unmet.
+func TestFTWBudgetClauseNeedsACheckedRun(t *testing.T) {
+	want := map[string]bool{ftwSpeedBudgets: false, ftwLongBudgets: false, ftwReasoningBudgets: false}
+	for id, cs := range ftwClauses {
+		for _, c := range cs {
+			if c.checked == "" {
+				continue
+			}
+			want[c.checked] = true
+			for _, tc := range []struct {
+				out        string
+				unit, pass bool
+			}{
+				{"=== RUN   " + c.test + "\n    " + c.checked + " budgets: calibrated (run local-1) on {Label:unlabelled}\n--- PASS: " + c.test + " (1.00s)\n", true, false},
+				{"--- PASS: " + c.test + " (1.00s)\n", true, false},
+				{"    " + c.checked + "-other budgets: checked against run local-0 (x)\n--- PASS: " + c.test + " (1.00s)\n", true, false},
+				{"    " + c.checked + " budgets: checked against run local-1 (x)\n--- FAIL: " + c.test + " (1.00s)\n", false, false},
+				{"    " + c.checked + " budgets: checked against run local-1 (x)\n--- PASS: " + c.test + " (1.00s)\n", true, true},
+			} {
+				// A fresh world, its maps unmade, records the unit as
+				// twins does.
+				w := &ftwWorld{}
+				w.keep("win", c.test, tjUnitRun{out: tc.out, pass: tc.unit})
+				if v := w.clauseVerdict("win", c); (v == "") != tc.pass {
+					t.Errorf("%s %q over %q: verdict %q, want met=%t", id, c.text, tc.out, v, tc.pass)
+				}
+			}
+		}
+	}
+	for s, bound := range want {
+		if !bound {
+			t.Errorf("no clause requires a checked %s run", s)
+		}
 	}
 }
