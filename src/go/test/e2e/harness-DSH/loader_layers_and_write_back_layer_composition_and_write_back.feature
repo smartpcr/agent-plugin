@@ -2,8 +2,9 @@
 Feature: Layer composition and write-back
   Layers compose lowest first into one effective tree with an ownership index naming
   the layer that supplied each value. A runtime edit is written back to the single
-  writable layer file only, keeping its comments, and a write guard refuses to
-  overwrite a file another writer changed since the layer set read it.
+  writable layer file only, keeping its comments. A file another writer changed since
+  the layer set read it is merged inside the write guard; a writer that ignores the
+  guard and changes the file again during that merge is not overwritten.
 
   # DH-T-LOADER-7 (TC-03a)
   Scenario: Ownership index names the supplying layer
@@ -29,6 +30,7 @@ Feature: Layer composition and write-back
   Scenario: Write guard refuses a stale write
     Given base and user layer files in a temporary directory with "user" writable
     And another writer modifies the "user" layer file on disk after the layer set read it
+    And that writer, ignoring the write guard, changes the "user" layer file again while the layer set merges its change
     When "b" of entry "svc" is set to 3 and the layer set writes back
     Then the write fails with a stale-source error for layer "user"
     And the "user" layer file holds the other writer's content
