@@ -1423,8 +1423,15 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 	if err != nil {
 		return err
 	}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
+	// Every backend's env and units are resolved before any unit starts, so
+	// a failure (an unresolvable budgets dir) returns with nothing running.
+	type ftwTwinJob struct {
+		b     string
+		names []string
+		units []tjUnit
+		ns    []int
+	}
+	var jobs []ftwTwinJob
 	for b, names := range tests {
 		if len(names) == 0 {
 			continue
@@ -1442,12 +1449,22 @@ func (w *ftwWorld) twins(tests map[string][]string, candidate bool) error {
 		}
 		env = append(env, ftwBudgetsEnv+"="+budgets)
 		units := make([]tjUnit, len(names))
-		ns := make([]int, len(names))
 		for i, t := range names {
 			units[i] = tjUnit{pkg: ftwWebPkg, tags: "scenario", browser: true, run: "^(" + t + ")$", want: "--- PASS: " + t + " (", env: strings.Join(env, "\n")}
-			w.unitN++
-			ns[i] = w.unitN
 		}
+		jobs = append(jobs, ftwTwinJob{b: b, names: names, units: units})
+	}
+	for j := range jobs {
+		jobs[j].ns = make([]int, len(jobs[j].names))
+		for i := range jobs[j].names {
+			w.unitN++
+			jobs[j].ns[i] = w.unitN
+		}
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, job := range jobs {
+		b, names, units, ns := job.b, job.names, job.units, job.ns
 		wg.Go(func() {
 			for i, t := range names {
 				u := units[i]
