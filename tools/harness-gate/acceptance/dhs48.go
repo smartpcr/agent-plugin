@@ -139,16 +139,24 @@ func (p S48Probe) Check(ctx context.Context, s Service) error {
 		defer cancel()
 		return p.cleanWindowsVM(ctx)
 	case ServiceChromium:
-		// Base's Chromium preflight falls back to a Chrome on PATH when
-		// BrowserEnv is unset; DH-S-48 runs only the pinned Chrome for Testing.
-		if strings.TrimSpace(p.Getenv(BrowserEnv)) == "" {
-			return fmt.Errorf("%s is not set: DH-S-48 runs the pinned Chrome for Testing, never a Chrome found on PATH", BrowserEnv)
+		if err := p.pinnedChromium(); err != nil {
+			return err
 		}
 	}
 	if p.Base == nil {
 		return fmt.Errorf("no %s preflight is configured, so it cannot be checked", s)
 	}
 	return p.Base(ctx, s)
+}
+
+// pinnedChromium refuses a run with BrowserEnv unset: Base's Chromium preflight
+// falls back to a Chrome on PATH, and DH-S-48 runs only the pinned Chrome for
+// Testing.
+func (p S48Probe) pinnedChromium() error {
+	if strings.TrimSpace(p.Getenv(BrowserEnv)) == "" {
+		return fmt.Errorf("%s is not set: DH-S-48 runs the pinned Chrome for Testing, never a Chrome found on PATH", BrowserEnv)
+	}
+	return nil
 }
 
 // firefox runs the pinned Firefox: FirefoxEnv must be set (a Firefox found on

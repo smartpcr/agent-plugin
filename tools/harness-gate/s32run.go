@@ -61,7 +61,8 @@ import (
 // preflight adds the pinned Chrome of DSH_BROWSER, the installed release candidate
 // (DSH_BIN must print the version of DSH_RELEASE_TAG), LibreOffice for UISIDE-2
 // and, for the speed budgets of 48.15, the reference runner; the record keeps the
-// candidate's version line and the reference runner's CPU model and governor.
+// candidate's version line, the pinned Chrome's path and version, and the
+// reference runner's CPU model and governor.
 
 // s32Stage is the stage the acceptance runner runs.
 const s32Stage = "DH-S-32"
@@ -76,7 +77,7 @@ type s32Deps struct {
 	// identify, when set, is the preflight of every service in place of probe:
 	// one check that also returns what the record keeps of the service ("" for
 	// nothing), so the identity recorded is the one that check passed on (the
-	// DH-S-48 candidate and reference runner).
+	// DH-S-48 candidate, reference runner and Chromium).
 	identify func(ctx context.Context, s acceptance.Service) (string, error)
 	run      func(ctx context.Context, c *Config, w io.Writer, route acceptance.Route, ids []string) error
 }
@@ -90,8 +91,13 @@ var s32Host = s32Deps{lookup: os.LookupEnv, probe: hostServiceProbe, run: s32Sce
 var s39Host = s32Deps{stage: acceptance.S39Stage, lookup: os.LookupEnv, probe: acceptance.HostS39Probe(hostServiceProbe).Check, run: s32ScenariosFor(acceptance.S39Stage, signInProbe)}
 
 // s48Probe is the DH-S-48 probe on this host: the DH-S-39 one under the
-// candidate, Firefox, clean VM and reference-runner preflights.
-var s48Probe = acceptance.S48Probe{S39Probe: acceptance.HostS39Probe(hostServiceProbe)}
+// candidate, Firefox, clean VM and reference-runner preflights, whose Chromium
+// check also names the pinned Chrome's path and version for the record.
+var s48Probe = func() acceptance.S48Probe {
+	p := acceptance.HostS39Probe(hostServiceProbe)
+	p.BaseIdentify = hostServiceIdentify
+	return acceptance.S48Probe{S39Probe: p}
+}()
 
 // s48Host is the DH-S-48 runner on this host (implementation-plan Stage 10.4).
 var s48Host = s32Deps{stage: acceptance.S48Stage, lookup: os.LookupEnv, probe: s48Probe.Check, identify: s48Probe.CheckIdentify, run: s32ScenariosFor(acceptance.S48Stage, signInProbe)}
@@ -496,11 +502,31 @@ type s32Probe struct {
 // run with the credential variables removed, so they use the signed-in session
 // (probeEnv).
 func hostServiceProbe(ctx context.Context, s acceptance.Service) error {
+	return hostS32Probe().check(ctx, s)
+}
+
+// hostServiceIdentify is hostServiceProbe that also returns what the check found:
+// the Chrome's path and version for chromium, "" for any other service.
+func hostServiceIdentify(ctx context.Context, s acceptance.Service) (string, error) {
+	return hostS32Probe().identify(ctx, s)
+}
+
+// hostS32Probe is s32Probe on this host.
+func hostS32Probe() s32Probe {
 	var d net.Dialer
 	return s32Probe{
 		goos: runtime.GOOS, readFile: os.ReadFile, readDir: os.ReadDir, getenv: os.Getenv,
 		lookPath: exec.LookPath, run: execRunner(probeEnv(os.Environ())), dial: d.DialContext,
-	}.check(ctx, s)
+	}
+}
+
+// identify is check of service s that also returns what it found: the Chrome's
+// path and version for chromium, "" for any other service.
+func (h s32Probe) identify(ctx context.Context, s acceptance.Service) (string, error) {
+	if s == acceptance.ServiceChromium {
+		return h.chromiumIdentity(ctx)
+	}
+	return "", h.check(ctx, s)
 }
 
 // check is the preflight of service s.
@@ -547,6 +573,13 @@ func (h s32Probe) check(ctx context.Context, s acceptance.Service) error {
 // and a headless start on a throwaway profile that loads about:blank within
 // chromeStartTimeout. Any executable that is not such a browser fails.
 func (h s32Probe) chromium(ctx context.Context) error {
+	_, err := h.chromiumIdentity(ctx)
+	return err
+}
+
+// chromiumIdentity is the chromium preflight that also returns the browser it
+// passed on, "<path> (version <version>)", for the record.
+func (h s32Probe) chromiumIdentity(ctx context.Context) (string, error) {
 	names := chromeNames
 	if v := strings.TrimSpace(h.getenv("DSH_BROWSER")); v != "" {
 		names = []string{v}
@@ -559,7 +592,7 @@ func (h s32Probe) chromium(ctx context.Context) error {
 		}
 	}
 	if path == "" {
-		return fmt.Errorf("no Chrome (E5): DSH_BROWSER is unset or not found, and none of %s is on PATH", strings.Join(names, ", "))
+		return "", fmt.Errorf("no Chrome (E5): DSH_BROWSER is unset or not found, and none of %s is on PATH", strings.Join(names, ", "))
 	}
 	version := ""
 	if out, code, err := h.run(ctx, path, "--version"); err == nil && code == 0 {
@@ -575,15 +608,15 @@ func (h s32Probe) chromium(ctx context.Context) error {
 		}
 	}
 	if version == "" {
-		return fmt.Errorf("%s: no browser version (--version printed none); it is not Chrome", path)
+		return "", fmt.Errorf("%s: no browser version (--version printed none); it is not Chrome", path)
 	}
 	major, _ := strconv.Atoi(strings.SplitN(version, ".", 2)[0])
 	if major < chromeMinMajor {
-		return fmt.Errorf("%s is version %s; the floor is major %d", path, version, chromeMinMajor)
+		return "", fmt.Errorf("%s is version %s; the floor is major %d", path, version, chromeMinMajor)
 	}
 	profile, err := os.MkdirTemp("", "dsh-s32-chrome-")
 	if err != nil {
-		return fmt.Errorf("the headless start's profile: %w", err)
+		return "", fmt.Errorf("the headless start's profile: %w", err)
 	}
 	defer os.RemoveAll(profile)
 	sctx, cancel := context.WithTimeout(ctx, chromeStartTimeout)
@@ -591,15 +624,15 @@ func (h s32Probe) chromium(ctx context.Context) error {
 	out, code, err := h.run(sctx, path, "--headless=new", "--no-first-run", "--disable-gpu", "--user-data-dir="+profile, "--dump-dom", "about:blank")
 	switch {
 	case sctx.Err() != nil:
-		return fmt.Errorf("%s (version %s) did not start headless within %s", path, version, chromeStartTimeout)
+		return "", fmt.Errorf("%s (version %s) did not start headless within %s", path, version, chromeStartTimeout)
 	case err != nil:
-		return fmt.Errorf("%s (version %s) did not start headless: %v", path, version, err)
+		return "", fmt.Errorf("%s (version %s) did not start headless: %v", path, version, err)
 	case code != 0:
-		return fmt.Errorf("%s (version %s) did not start headless: exit %d", path, version, code)
+		return "", fmt.Errorf("%s (version %s) did not start headless: exit %d", path, version, code)
 	case !strings.Contains(strings.ToLower(string(out)), "<html"):
-		return fmt.Errorf("%s (version %s) started but loaded no page (--dump-dom about:blank printed no <html>)", path, version)
+		return "", fmt.Errorf("%s (version %s) started but loaded no page (--dump-dom about:blank printed no <html>)", path, version)
 	}
-	return nil
+	return fmt.Sprintf("%s (version %s)", path, version), nil
 }
 
 // loggingProxy is the UTIL-4 preflight of the logging proxy named by

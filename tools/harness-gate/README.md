@@ -231,7 +231,7 @@ dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight
   its CPU model and governor, the active power scheme on Windows, are read and
   recorded but not compared with anything); the record keeps the candidate's `sha256=`, its archive and
   `archive-sha256=` (the `sha256=` of the `rc-preflight` install line) and version
-  line, and the runner's CPU and
+  line, the pinned Chrome's path and version, and the runner's CPU and
   governor, from the check that passed (`S48Probe.CheckIdentify`). Behind the
   entry gate, the `scenarios` gate admits a row indexed under the run's own stage
   that requires that stage (DH-E-API-5 requires DH-S-48, which built-through

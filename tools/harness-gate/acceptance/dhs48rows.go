@@ -265,19 +265,32 @@ func (p S48Probe) referenceRunner(ctx context.Context) (string, error) {
 }
 
 // CheckIdentify is Check of service s that also returns what the record keeps of
-// it, from that same check: the candidate's SHA-256, archive and version line, or the reference
-// runner's CPU model and governor; "" for any other service. The identity is
-// never read by a second probe, so it cannot go missing after the check passed.
+// it, from that same check: the candidate's SHA-256, archive and version line, the
+// reference runner's CPU model and governor, or the pinned Chrome's path and
+// version (from BaseIdentify, so every row's record names the Chrome for Testing
+// build behind its result); "" for any other service. The identity is never read
+// by a second probe, so it cannot go missing after the check passed.
 func (p S48Probe) CheckIdentify(ctx context.Context, s Service) (string, error) {
+	var v string
+	var err error
 	switch s {
 	case ServiceReleaseCandidate, ServiceReferenceRunner:
-		v, err := p.describe(ctx, s)
-		if err == nil && strings.TrimSpace(v) == "" {
-			err = fmt.Errorf("%s passed but named nothing to record", s)
+		v, err = p.describe(ctx, s)
+	case ServiceChromium:
+		if err = p.pinnedChromium(); err != nil {
+			return "", err
 		}
-		return v, err
+		if p.BaseIdentify == nil {
+			return "", fmt.Errorf("no %s preflight that names the browser is configured, so the record could not show which Chrome ran", s)
+		}
+		v, err = p.BaseIdentify(ctx, s)
+	default:
+		return "", p.Check(ctx, s)
 	}
-	return "", p.Check(ctx, s)
+	if err == nil && strings.TrimSpace(v) == "" {
+		err = fmt.Errorf("%s passed but named nothing to record", s)
+	}
+	return v, err
 }
 
 // describe checks the release candidate or the reference runner within
