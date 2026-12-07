@@ -36,6 +36,19 @@ Feature: Composer, chat and conversation scenarios (DH-S-48 steps 48.6 to 48.10)
     Then each step selects exactly the chat rows of this host's lane
     And each step exits 1 and its record says "DH-S-48 stays open"
     And every row records "fail (preflight: <service>)" for the first withheld service it checks
+    And each failure names its missing input
+    And no scenario test was started and no row records "pass"
+
+  # DSH_BIN alone: every check a row makes before release-candidate (the host, the
+  # model route, the pinned Chromium) is satisfied, so the candidate's is reached.
+  Scenario: A missing DSH_BIN fails every row at its release-candidate preflight
+    Given a scratch evidence set that admits a scored DH-S-48 run
+    And the pinned Chrome and a model route that answers are provided, DSH_RELEASE_TAG is set and DSH_BIN is not
+    When "harness-gate acceptance --stage DH-S-48" runs each step from 48.6 to 48.10 on this host's lane
+    Then each step selects exactly the chat rows of this host's lane
+    And each step exits 1 and its record says "DH-S-48 stays open"
+    And every row records "fail (preflight: release-candidate)" after passing every check before it
+    And each failure names its missing input
     And no scenario test was started and no row records "pass"
 
   Scenario: The chat rows of this lane are steps 48.6 to 48.10

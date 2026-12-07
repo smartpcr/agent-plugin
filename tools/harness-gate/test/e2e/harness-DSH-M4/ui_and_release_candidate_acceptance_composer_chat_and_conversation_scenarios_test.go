@@ -825,6 +825,98 @@ func ccsRecordHalves(want string, halves func(acceptance.S48Scenario) []string) 
 	return nil
 }
 
+// onlyBinMissing provides every input a chat row checks before its
+// release-candidate preflight: the pinned Chrome in DSH_BROWSER and, first on
+// PATH, a claude whose one tiny completion answers (no model is called); it sets
+// DSH_RELEASE_TAG and leaves DSH_BIN unset.
+func (g *ccsGate) onlyBinMissing() error {
+	chrome, err := ccsChromium()
+	if err != nil {
+		return err
+	}
+	bin, err := g.tempDir("dhs48-chat-route-")
+	if err != nil {
+		return err
+	}
+	path, body := filepath.Join(bin, "claude"), "#!/bin/sh\necho ok\n"
+	if runtime.GOOS == "windows" {
+		path, body = path+".bat", "@echo ok\r\n"
+	}
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		return err
+	}
+	env := slices.DeleteFunc(rcsEnv(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return strings.EqualFold(k, "PATH")
+	})
+	g.env = append(env, acceptance.BrowserEnv+"="+chrome, acceptance.ReleaseTagEnv+"=v0.0.0-e2e",
+		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return nil
+}
+
+// failsOnCandidate wants every row to fail at release-candidate, and every
+// service its preflight checks before that one to be one this scenario provides,
+// so release-candidate is the first that fails.
+func (g *ccsGate) failsOnCandidate() error {
+	host, hostOK := rcsHostService(g.lane)
+	provided := []string{string(host), string(acceptance.ServiceRouteClaude), string(acceptance.ServiceChromium)}
+	want, n := string(acceptance.ServiceReleaseCandidate), 0
+	if !hostOK {
+		want = string(host)
+	}
+	for _, r := range g.runs {
+		for _, p := range rcsPreflights(r.record) {
+			i := slices.Index(p.services, want)
+			if i < 0 {
+				return fmt.Errorf("step %s: %s's preflight %q does not check %s", r.step, p.id, p.services, want)
+			}
+			for _, s := range p.services[:i] {
+				if !slices.Contains(provided, s) {
+					return fmt.Errorf("step %s: %s checks %s before %s, which this scenario does not provide", r.step, p.id, s, want)
+				}
+			}
+			if !strings.HasPrefix(p.result, "fail (preflight: "+want+"): ") {
+				return fmt.Errorf("step %s: %s records %q, want %q", r.step, p.id, p.result, "fail (preflight: "+want+"): ...")
+			}
+			n++
+		}
+	}
+	if n == 0 {
+		return errors.New("no row was preflighted")
+	}
+	return nil
+}
+
+// ccsMissingInput is what a failed preflight's reason must name: the variable,
+// or for the model route the completion command, that the service needs.
+var ccsMissingInput = map[string]string{
+	string(acceptance.ServiceReleaseCandidate): acceptance.BinEnv,
+	string(acceptance.ServiceChromium):         acceptance.BrowserEnv,
+	string(acceptance.ServiceRouteClaude):      "claude -p",
+}
+
+// namesMissingInput wants each failed row's reason to name its missing input.
+func (g *ccsGate) namesMissingInput() error {
+	n := 0
+	for _, r := range g.runs {
+		for _, p := range rcsPreflights(r.record) {
+			svc, reason, ok := strings.Cut(strings.TrimPrefix(p.result, "fail (preflight: "), "): ")
+			if !ok || !strings.HasPrefix(p.result, "fail (preflight: ") {
+				return fmt.Errorf("step %s: %s records %q, not a failed preflight", r.step, p.id, p.result)
+			}
+			input, known := ccsMissingInput[svc]
+			if strings.TrimSpace(reason) == "" || known && !strings.Contains(reason, input) {
+				return fmt.Errorf("step %s: %s fails %s with %q, which does not name %q", r.step, p.id, svc, reason, input)
+			}
+			n++
+		}
+	}
+	if n == 0 {
+		return errors.New("no row was preflighted")
+	}
+	return nil
+}
+
 func ccsHostHalves() error {
 	return ccsRecordHalves("not run (entry refused)", func(s acceptance.S48Scenario) []string {
 		var v []string
@@ -868,6 +960,9 @@ func InitializeScenario_ui_and_release_candidate_acceptance_composer_chat_and_co
 	ctx.Step(`^each step exits 1 and its record says "DH-S-48 stays open"$`, g.eachStepOpen)
 	ctx.Step(`^every row records "fail \(preflight: <service>\)" for the first withheld service it checks$`, g.failsOnFirstWithheld)
 	ctx.Step(`^no scenario test was started and no row records "pass"$`, g.nothingStarted)
+	ctx.Step(`^each failure names its missing input$`, g.namesMissingInput)
+	ctx.Step(`^the pinned Chrome and a model route that answers are provided, DSH_RELEASE_TAG is set and DSH_BIN is not$`, g.onlyBinMissing)
+	ctx.Step(`^every row records "fail \(preflight: release-candidate\)" after passing every check before it$`, g.failsOnCandidate)
 
 	ctx.Step(`^the DH-S-48 rows of this host's lane are selected for steps 48\.6 to 48\.10$`, w.rowsSelected)
 	ctx.Step(`^they are exactly these rows, each with its scenario test$`, w.rowsAre)
