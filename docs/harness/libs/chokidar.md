@@ -207,6 +207,13 @@ type Watch interface {
   with an error that names the reason, so the consumer can log that it is degraded. The
   watch keeps working.
 - Nothing is written to disk by the service, so there is nothing to roll back.
+- On Windows each watched directory has an fsnotify watcher of its own, and dropping a
+  directory closes that watcher. fsnotify v1.10.1's `Remove` there can close a directory
+  handle twice: a change that completes during the `Remove` is read after the handle
+  was closed, and the handle is closed again. Windows reuses handle values at once, so
+  the second close can end a handle the process opened since, the Go runtime's own
+  among them, which crashes or stalls the whole process. Closing a whole watcher closes
+  each handle once.
 
 **Ownership.** The service's fiber owns the fsnotify watcher, its goroutine and its
 timers; they are released when that fiber unloads. Each `Watch` is registered as an
