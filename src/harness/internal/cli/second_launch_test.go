@@ -318,11 +318,13 @@ func TestStatusReportsAnUnreachableHost(t *testing.T) {
 	}
 }
 
-// DH-D-JOBS-4: `dsh status` names each live host's zone data source, the one the
-// host read at its start, on the line under the host's and as zoneData in --json.
-// The second process runs with another ZONEINFO, so the report is the host's.
+// The process-level half of DH-T-TEMPORAL-5's diagnostic proof (DH-LIB-TEMPORAL-R9),
+// as DH-D-JOBS-4 reports it: `dsh status` names each live host's zone data source,
+// the one the host read at its start, on the line under the host's and as zoneData
+// in --json. The second process runs with another ZONEINFO, so the report is the
+// host's. caltime's TestZoneDataSourceAnswers is the unit half.
 //
-//dsh:test DH-T-CLI-7
+//dsh:test DH-T-TEMPORAL-5
 func TestStatusNamesTheZoneDataSource(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
