@@ -8,13 +8,13 @@ harness-gate ready: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, ac
   - DH-E-GOUISTACK-2 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
   - DH-E-UICORE-2 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
   - DH-E-UICORE-3 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
-  - DH-E-UIKIT-5 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-UICONV-1 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-API-1 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-GOUISTACK-1 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-GOUISTACK-2 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-UICORE-2 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-UICORE-3 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
+  - DH-E-UIKIT-5 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-UICONV-1 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-API-1 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-GOUISTACK-1 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-GOUISTACK-2 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-UICORE-2 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-UICORE-3 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
 
 $ harness-gate close --story harness:DSH-M3 --stage DH-S-22
 exit 1
@@ -27,13 +27,13 @@ harness-gate close: DH-S-22 (docs/stories/harness-DSH-M3/evidence/DH-S-22.md, ac
   - DH-E-GOUISTACK-2 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
   - DH-E-UICORE-2 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
   - DH-E-UICORE-3 [firefox]: result "manual (Firefox 140.0.2; 9 items: 8 pass, 1 differ)": a manual run is recorded, never passed; it leaves its step open (M3-C-7)
-  - DH-E-UIKIT-5 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-UICONV-1 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-API-1 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-GOUISTACK-1 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-GOUISTACK-2 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-UICORE-2 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
-  - DH-E-UICORE-3 [safari]: result "not run (macos-return-stage)": not run counts as open (M2-C-2)
+  - DH-E-UIKIT-5 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-UICONV-1 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-API-1 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-GOUISTACK-1 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-GOUISTACK-2 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-UICORE-2 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
+  - DH-E-UICORE-3 [safari]: result "not run (macos-return-stage)" excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)
 
 $ harness-gate records --story harness:DSH-M3
 exit 0
