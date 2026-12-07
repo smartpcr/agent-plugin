@@ -63,7 +63,8 @@ func TestCompiledBudgetsAndCaps(t *testing.T) {
 // and the reply Deltas pieces, so the digest names it.
 func TestWorkloadIsFixed(t *testing.T) {
 	s := bench.Session()
-	if !bytes.Equal(s, bench.Session()) || bench.Digest() != bench.Digest() {
+	da, db := bench.Digest(), bench.Digest()
+	if !bytes.Equal(s, bench.Session()) || da != db {
 		t.Fatal("the workload differs between calls")
 	}
 	if n := bytes.Count(s, []byte("\n")); n != bench.Turns {
