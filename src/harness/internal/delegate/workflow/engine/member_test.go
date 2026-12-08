@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -309,5 +310,47 @@ func TestMemberEndFailureIsReported(t *testing.T) {
 	}
 	if got := r.log.types(); !slices.Equal(got, []string{"workflow/run-start", "workflow/member-start", "workflow/run-end"}) {
 		t.Fatalf("events %v", got)
+	}
+}
+
+// DH-D-PTC-6: a background run's job output gets its narration and a line
+// for each member's start and end, and its run-start names the job.
+//
+//dsh:test DH-T-PTC-13
+func TestBackgroundRunOutputsNarrationAndMemberLines(t *testing.T) {
+	r := newRig(t)
+	q := r.req()
+	var mu sync.Mutex
+	var lines []string
+	q.JobID = "workflow-1"
+	q.Output = func(line string) { mu.Lock(); lines = append(lines, line); mu.Unlock() }
+	run, err := r.e.Start(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.tree.launch.Narrate("phase 1")
+	s, err := r.e.Admit(context.Background(), owner, "call-1", workflow.MemberSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Started(context.Background(), "s-c1"); err != nil {
+		t.Fatal(err)
+	}
+	s.Ended(workflow.MemberCompleted)
+	r.tree.exit(0)
+	settled(t, run)
+	mu.Lock()
+	got := slices.Clone(lines)
+	mu.Unlock()
+	want := []string{"phase 1", "member 1 started (s-c1)", "member 1 ended completed (s-c1)"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("job output %q, want %q", got, want)
+	}
+	var runs workflow.Runs
+	for _, ev := range r.log.events() {
+		runs, _ = workflow.ApplyRuns(runs, ev)
+	}
+	if row, ok := runs.Run(run.Info().ID); !ok || !row.Background || row.JobID != "workflow-1" {
+		t.Fatalf("row %+v", row)
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine"
@@ -157,8 +158,9 @@ type readOut struct {
 }
 
 type rig struct {
-	svc tools.Service
-	log *recLog
+	svc  tools.Service
+	log  *recLog
+	root *cordis.Context
 }
 
 var owner = agent.Ref{Session: "s-wf", Incarnation: 1}
@@ -167,6 +169,13 @@ var owner = agent.Ref{Session: "s-wf", Incarnation: 1}
 // a real engine whose interpreter is this test binary, and read_file for the
 // script to call.
 func newRig(t *testing.T, cfg wtools.Config, allow bool, members ...subagent.Runtime) *rig {
+	t.Helper()
+	return newJobRig(t, cfg, allow, nil, members...)
+}
+
+// newJobRig is newRig whose workflow tool has the jobs registry jr, so it
+// declares the job form when jr is not nil.
+func newJobRig(t *testing.T, cfg wtools.Config, allow bool, jr func(root *cordis.Context) jobs.Registry, members ...subagent.Runtime) *rig {
 	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
@@ -192,7 +201,7 @@ func newRig(t *testing.T, cfg wtools.Config, allow bool, members ...subagent.Run
 		return err
 	}, cordis.WithInject(scope.TableKey.Name())), cordis.None{})
 	use(endpoint.Component, endpoint.Config{})
-	r := &rig{log: &recLog{}}
+	r := &rig{log: &recLog{}, root: root}
 	g, err := root.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) error {
 		var err error
 		r.svc, err = tools.Key.Get(c)
@@ -216,8 +225,12 @@ func newRig(t *testing.T, cfg wtools.Config, allow bool, members ...subagent.Run
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = eng.Close(context.Background()) })
-	d := wtools.Declare(wtools.Deps{Engine: eng, Resolver: &sandboxtest.Resolver{Default: sandbox.DangerFullAccess},
-		Log: func(session.ID) (workflow.Log, bool) { return r.log, true }}, cfg)
+	deps := wtools.Deps{Engine: eng, Resolver: &sandboxtest.Resolver{Default: sandbox.DangerFullAccess},
+		Log: func(session.ID) (workflow.Log, bool) { return r.log, true }}
+	if jr != nil {
+		deps.Jobs = jr(root)
+	}
+	d := wtools.Declare(deps, cfg)
 	read := tools.Define(tools.Spec[readIn, readOut]{Name: "read_file", Description: "Reads a file.",
 		Run: func(_ context.Context, in readIn, _ tools.Run) (readOut, error) {
 			return readOut{Text: "contents of " + in.Path}, nil

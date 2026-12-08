@@ -170,6 +170,8 @@ type Entry struct {
 	Effects     []Effect        `json:"effects,omitempty"`
 	Fingerprint string          `json:"fingerprint"`
 	Parameters  json.RawMessage `json:"parameters"`
+	// Hosts is the tool's script hosting; job marks the job form (DH-ADR-29).
+	Hosts ScriptHosting `json:"hosts,omitempty"`
 }
 
 // ChangedArgs is the payload of Changed.

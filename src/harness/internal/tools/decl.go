@@ -197,7 +197,8 @@ type Spec[In, Out any] struct {
 	Effects []Effect
 	// HostsScripts says the body starts scripts that may call tools back through
 	// the tool endpoint, with the environment of Run.ScriptEnv; such a call runs
-	// alone in its batch. Only HostsCall is built (M4-C-8).
+	// alone in its batch. HostsJob also lets the call hand its token to a
+	// registered job (Run.HandOverScriptEnv, DH-ADR-29).
 	HostsScripts ScriptHosting
 }
 
@@ -519,9 +520,9 @@ func (d *Declaration) checkBase() []string {
 		issues = append(issues, fmt.Sprintf("the grace of %s is above the most a turn waits, %s", d.grace, MaxGrace))
 	}
 	switch d.hosts {
-	case HostsNone, HostsCall:
+	case HostsNone, HostsCall, HostsJob:
 	default:
-		issues = append(issues, fmt.Sprintf("hostsScripts %q is not \"\" or call: a token that outlives its call is not built (M4-C-8)", d.hosts))
+		issues = append(issues, fmt.Sprintf("hostsScripts %q is not \"\", call or job", d.hosts))
 	}
 	return issues
 }

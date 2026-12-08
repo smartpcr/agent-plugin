@@ -269,7 +269,7 @@ func collect(ctx context.Context, svc tools.Service, agents []agent.Agent) ([]to
 			out = append(out, tools.Entry{
 				Name: d.Name(), Description: d.Description(), Origin: d.Origin(),
 				Reach: d.Reach(), Disclosure: d.Disclosure(), Effects: d.Effects(),
-				Fingerprint: d.Input().Fingerprint(), Parameters: d.Schema().Parameters,
+				Fingerprint: d.Input().Fingerprint(), Parameters: d.Schema().Parameters, Hosts: d.HostsScripts(),
 			})
 		}
 		view.Release()

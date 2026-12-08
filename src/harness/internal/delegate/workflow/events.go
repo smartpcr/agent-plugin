@@ -38,8 +38,10 @@ type RunStart struct {
 	Dir          string  `json:"dir,omitempty"`
 	Sandbox      Sandbox `json:"sandbox,omitzero"`
 	Limits       Limits  `json:"limits"`
-	// Background is always false at M4 (DH-D-PTC-6 is P2).
-	Background bool `json:"background"`
+	// Background marks a run hosted by a background job (DH-D-PTC-6); JobID is
+	// that job's registry id, the key the run node and the jobs list share.
+	Background bool   `json:"background"`
+	JobID      string `json:"jobId,omitempty"`
 }
 
 // MemberStart is workflow/member-start, flushed before the child's first turn.
@@ -92,6 +94,9 @@ var (
 			if r.RunID == "" || r.HostingCall == "" || r.Interpreter == "" || r.ScriptSHA256 == "" {
 				return errors.New("workflow/run-start: runId, hostingCall, interpreter and scriptSha256 are required")
 			}
+			if r.Background != (r.JobID != "") {
+				return errors.New("workflow/run-start: a background run names its job, and only a background run does")
+			}
 			return nil
 		}})
 	MemberStartType = event.MustDefine(event.Default(), event.Spec[MemberStart]{Name: "workflow/member-start", Version: 1,
@@ -136,6 +141,9 @@ type Row struct {
 	Code        Code       `json:"code,omitempty"`
 	Cleanup     Cleanup    `json:"cleanup,omitzero"`
 	Members     []Member   `json:"members,omitempty"`
+	// Background and JobID are the run-start's: a background run's job.
+	Background bool   `json:"background,omitempty"`
+	JobID      string `json:"jobId,omitempty"`
 }
 
 // Runs is the workflow.runs fold of a session: one row per run, in start
@@ -197,7 +205,7 @@ func ApplyRuns(s Runs, ev event.Event) (Runs, bool) {
 			return s, false
 		}
 		row := Row{ID: p.RunID, HostingCall: p.HostingCall, Name: p.Meta.Name, Interpreter: p.Interpreter,
-			Limits: p.Limits, Sandbox: p.Sandbox, State: StateRunning}
+			Limits: p.Limits, Sandbox: p.Sandbox, State: StateRunning, Background: p.Background, JobID: p.JobID}
 		return Runs{Rows: append(slices.Clone(s.Rows), row)}, true
 	case MemberStartType.Name():
 		p, err := MemberStartType.As(ev)

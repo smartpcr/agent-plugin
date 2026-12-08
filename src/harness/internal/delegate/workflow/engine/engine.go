@@ -280,7 +280,7 @@ func (e *Engine) Start(ctx context.Context, req workflow.Request) (workflow.Run,
 	limits := workflow.Limits{MaxAgents: maxAgents, MaxConcurrent: e.cfg.MaxConcurrentAgents, BudgetMs: budget.Milliseconds()}
 	d, err := workflow.RunStartType.Draft(workflow.RunStart{RunID: id, HostingCall: req.Hosting, Meta: req.Meta,
 		Interpreter: in.Name, ScriptSHA256: hex.EncodeToString(sum[:]), ScriptOrigin: req.Script.Origin,
-		Dir: req.Dir, Limits: limits, Sandbox: sandboxOf(req)})
+		Dir: req.Dir, Limits: limits, Sandbox: sandboxOf(req), Background: req.JobID != "", JobID: req.JobID})
 	if err == nil {
 		if _, err = req.Log.Append(ctx, d); err == nil {
 			_, err = req.Log.Flush(ctx)

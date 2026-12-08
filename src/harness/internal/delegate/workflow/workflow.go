@@ -4,8 +4,9 @@
 // script started by a named interpreter as one supervised, sandboxed process
 // tree, hosted by a foreground `workflow` tool call whose call token the script
 // carries; the token is revoked when the run stops and when the hosting call
-// leaves execution (INV-11, M4-C-8). There is no background form at M4
-// (DH-D-PTC-6 is P2).
+// leaves execution (INV-11, M4-C-8). The background form (DH-D-PTC-6,
+// DH-ADR-29) hands the token to a registered job instead: the job owns it until
+// the run settles or the job is stopped, and the run's events name the job.
 //
 // The engine (workflow/engine) is the one provider of Service; the tools
 // (workflow/tools) are its only callers besides observers.
@@ -188,11 +189,18 @@ type Request struct {
 	// ScriptEnv is the hosting call's script environment (DSH_TOOL_ENDPOINT and
 	// DSH_TOOL_TOKEN), from tools.Run.ScriptEnv.
 	ScriptEnv []string
-	// Revoke revokes the hosting call's token (tools.Run.RevokeScriptEnv): the
-	// first rung of every stop.
+	// Revoke revokes the hosting call's token (tools.Run.RevokeScriptEnv, or the
+	// revoke a background job owns, tools.Run.HandOverScriptEnv): the first rung
+	// of every stop.
 	Revoke func()
 	// Log is the hosting session.
 	Log Log
+	// JobID is the background job hosting the run (DH-D-PTC-6); "" for a
+	// foreground run. It is written to workflow/run-start with Background.
+	JobID string
+	// Output, when set, receives the run's narration lines: a background run's
+	// job output.
+	Output func(line string)
 }
 
 // Cleanup says whether the stop confirmed that nothing of the run is left.

@@ -396,7 +396,7 @@ func (r *registry) Catalogue() []tools.Entry {
 		out = append(out, tools.Entry{
 			Name: d.Name(), Description: d.Description(), Origin: d.Origin(),
 			Reach: d.Reach(), Disclosure: d.Disclosure(), Effects: d.Effects(),
-			Fingerprint: d.Input().Fingerprint(), Parameters: d.Schema().Parameters,
+			Fingerprint: d.Input().Fingerprint(), Parameters: d.Schema().Parameters, Hosts: d.HostsScripts(),
 		})
 	}
 	slices.SortFunc(out, func(a, b tools.Entry) int { return strings.Compare(a.Name, b.Name) })
