@@ -734,12 +734,8 @@ func (s *cdtState) nextRequestCarriesError(callID, code string) error {
 	if use == nil || use.ID != callID || res == nil || !res.IsError {
 		return fmt.Errorf("the model's next request has %s -> %+v, want an error result of %s", cdtUse(use), res, callID)
 	}
-	rec, err := s.toolResult(callID)
-	if err != nil {
-		return err
-	}
-	if !strings.Contains(rec, code) && !strings.Contains(cdtPartsText(res.Parts), code) {
-		return fmt.Errorf("the result of %s = %q (log %s), want it to name %s", callID, cdtPartsText(res.Parts), rec, code)
+	if text := cdtPartsText(res.Parts); !strings.Contains(text, code) {
+		return fmt.Errorf("the result of %s the model read = %q, want it to name %s", callID, text, code)
 	}
 	return nil
 }
