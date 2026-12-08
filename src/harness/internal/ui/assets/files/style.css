@@ -340,6 +340,16 @@ body:has(#ui-state[data-state="reconnecting"], #ui-state[data-state="stalled"]) 
   /* A kept draft whose setting another tab changed shows the accepted value. */
   .settings-conflict { display: none; color: var(--ui-label-secondary); font-size: var(--ui-text-sm); }
   .settings-field:has([data-conflict]) .settings-conflict { display: block; }
+  /* A message's files (DH-D-UICHAT-9): thumbnails, and a lightbox whose stage
+     fits the image to the viewport or shows it at its own pixels, scrolling. */
+  .fa-gallery { display: flex; flex-wrap: wrap; gap: var(--ui-space-3); }
+  .fa-file { margin: 0; }
+  .fa-thumb { display: block; max-inline-size: 12rem; max-block-size: 8rem; object-fit: contain; }
+  .fa-lightbox { padding: var(--ui-space-3); max-inline-size: 95vw; max-block-size: 95vh; }
+  .fa-stage { overflow: auto; max-inline-size: 90vw; max-block-size: 80vh; }
+  .fa-stage[data-view="fit"] .fa-full { display: block; max-inline-size: 90vw; max-block-size: 80vh; object-fit: contain; }
+  .fa-stage[data-view="actual"] .fa-full { display: block; max-inline-size: none; max-block-size: none; }
+  .fa-bar { display: flex; gap: var(--ui-space-2); align-items: center; }
 }
 
 @layer user {

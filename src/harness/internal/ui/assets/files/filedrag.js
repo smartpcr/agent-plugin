@@ -6,6 +6,27 @@
 // script the image link opens the bytes and the download link downloads.
 const absolute = (u) => new URL(u, location.origin).href;
 
+// modal has k-dialog (the kit's island, by its import-map name) show the
+// appended lightbox: an element a script inserts is not scanned by the island
+// loader, so on a page that has not loaded k-dialog yet this loads and defines
+// it, which upgrades the element. Without the module the dialog is shown modal
+// here and removed when it closes.
+const modal = (wrap, d) => {
+  if (customElements.get('k-dialog')) {
+    return;
+  }
+  import('k-dialog').then((m) => {
+    if (!customElements.get('k-dialog') && typeof m.default === 'function') {
+      customElements.define('k-dialog', m.default);
+    }
+  }).catch(() => {
+    if (d && !d.open && typeof d.showModal === 'function') {
+      d.addEventListener('close', () => wrap.remove(), { once: true });
+      d.showModal();
+    }
+  });
+};
+
 export default class extends HTMLElement {
   connectedCallback() {
     if (this.wired) {
@@ -20,8 +41,10 @@ export default class extends HTMLElement {
         if (t && region && t.content) {
           e.preventDefault();
           region.append(t.content.cloneNode(true));
-          const d = region.lastElementChild && region.lastElementChild.querySelector('dialog');
+          const wrap = region.lastElementChild;
+          const d = wrap && wrap.querySelector('dialog');
           if (d) {
+            modal(wrap, d);
             d.addEventListener('click', (ev) => {
               const b = ev.target.closest('[data-view-set]');
               const stage = d.querySelector('.fa-stage');
