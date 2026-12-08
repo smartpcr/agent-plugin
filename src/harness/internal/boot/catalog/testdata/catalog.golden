@@ -23,6 +23,8 @@ host.access                 A18   -                         host.access         
 host.assets                 A18   -                         -                                                                   -     all
 host.auth                   A18   auth.Config               host.auth                                                           -     all
 host.conversation           A18   conversation.Config       host.conversation                                                   -     all
+host.inspect                A18   -                         host.inspect                                                        -     all
+host.inspect.route          A18   -                         -                                                                   -     all
 host.inventory              A18   -                         host.inventory                                                      -     all
 host.launch                 A18   launch.Config             host.launch                                                         -     all
 host.listen                 A18   listen.Config             host.listen                                                         -     all
@@ -92,6 +94,7 @@ team.tools                  A12   struct {}                 -                   
 terminal.service            A09   terminal.Config           world.terminal                                                      -     all
 tool.ask-user               A03   struct {}                 -                                                                   -     all
 tool.goal                   A03   -                         -                                                                   -     all
+tool.inspect                A03   -                         -                                                                   -     all
 tool.jobs                   A03   jobtools.Config           -                                                                   -     all
 tool.present                A03   present.Config            -                                                                   -     all
 tool.schedule               A03   -                         -                                                                   -     all
