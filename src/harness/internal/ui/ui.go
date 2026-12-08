@@ -45,7 +45,8 @@ type Principal struct {
 // §4.5), resolved on the host (DH-ADR-GOUISTACK-8). host/web builds one per
 // request; the shell environment (Stage 3.2) fills language, zone and theme.
 type Req struct {
-	// Lang is "en" or "zh".
+	// Lang is one of Offered: a mandatory baseline ("en", "zh") or a further
+	// language of the catalogue.
 	Lang string
 	// Dir is "ltr" or "rtl".
 	Dir string

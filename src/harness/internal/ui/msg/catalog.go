@@ -152,16 +152,48 @@ func validTag(tag string) bool {
 // sortedKeys are the keys of t in byte order.
 func sortedKeys(t map[Key]string) []Key { return slices.Sorted(maps.Keys(t)) }
 
-// verbs is the format verbs of s, in order.
+// verbs is the complete format directives of s, in order and separated by
+// spaces: flags, argument index, width, precision and verb, so "%02d" and
+// "%02s" or "%[1]d" and "%[2]d" differ. "%%" is literal text and no directive; a
+// percent sign that ends s is kept as the directive "%!".
 func verbs(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s)-1; i++ {
-		if s[i] == '%' {
-			b.WriteString(s[i : i+2])
-			i++
+	var out []string
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
 		}
+		j := i + 1
+		for j < len(s) && strings.IndexByte("+-# 0", s[j]) >= 0 {
+			j++
+		}
+		// An index, a width or a precision, each possibly an indexed or starred
+		// argument, in any order fmt accepts.
+	scan:
+		for j < len(s) {
+			switch c := s[j]; {
+			case c == '[':
+				end := strings.IndexByte(s[j:], ']')
+				if end < 0 {
+					j = len(s)
+					break scan
+				}
+				j += end + 1
+			case c == '*' || c == '.' || (c >= '0' && c <= '9'):
+				j++
+			default:
+				break scan
+			}
+		}
+		if j >= len(s) {
+			out = append(out, s[i:]+"!")
+			break
+		}
+		if s[j] != '%' || j > i+1 {
+			out = append(out, s[i:j+1])
+		}
+		i = j
 	}
-	return b.String()
+	return strings.Join(out, " ")
 }
 
 // Languages are the registered languages in registration order.
@@ -256,12 +288,17 @@ func MatchAmong(tags []string, header string) (string, bool) {
 }
 
 // Load reads each catalogue/<lang>.json of fsys and registers it in the order of
-// Builtin, so the baselines come first. A file whose language Builtin does not
-// name is refused.
+// Builtin, so the baselines come first. Both baselines of ui.Langs must be
+// present; a file whose language Builtin does not name is refused.
 func Load(fsys fs.FS) (*Catalog, error) {
 	raw, err := loadFS(fsys)
 	if err != nil {
 		return nil, err
+	}
+	for _, base := range ui.Langs {
+		if _, ok := raw[base]; !ok {
+			return nil, fmt.Errorf("msg: catalogue %s.json is missing: %v are mandatory in every namespace", base, ui.Langs)
+		}
 	}
 	c := NewCatalog()
 	for _, l := range Builtin {

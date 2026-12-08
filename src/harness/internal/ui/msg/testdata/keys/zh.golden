@@ -1,4 +1,4 @@
-# zh: 38 namespaces, 840 keys
+# zh: 38 namespaces, 843 keys
 
 [attention] 3
 attention.approval
@@ -346,7 +346,7 @@ sessionpanel.world.ssh
 sessions.title.home
 sessions.title.session
 
-[settings] 172
+[settings] 175
 settings.connections
 settings.connections.held
 settings.connections.mcp
@@ -484,6 +484,9 @@ settings.providers.remove.key
 settings.providers.saved
 settings.providers.stale
 settings.providers.vendor-default
+settings.restart.apply
+settings.restart.none
+settings.restart.title
 settings.sections
 settings.sharing
 settings.sharing.destination

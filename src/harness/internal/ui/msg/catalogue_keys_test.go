@@ -1,6 +1,7 @@
 package msg_test
 
 import (
+	"html/template"
 	"os"
 	"slices"
 	"strconv"
@@ -93,10 +94,30 @@ func TestMandatoryBaselinesPerNamespace(t *testing.T) {
 			"catalogue/zh.json": {Data: []byte(`{"kit.results":"%d 个结果"}`)},
 			"catalogue/pt.json": {Data: []byte(`{"kit.results":"%s resultados"}`)},
 		}, []string{"pt", "namespace kit", `"kit.results"`}},
+		"pt differs in width with the same verb letter": {fstest.MapFS{
+			"catalogue/en.json": {Data: []byte(`{"kit.time":"%02d:%02d"}`)},
+			"catalogue/zh.json": {Data: []byte(`{"kit.time":"%02d:%02d"}`)},
+			"catalogue/pt.json": {Data: []byte(`{"kit.time":"%02s:%02d"}`)},
+		}, []string{"pt", `"kit.time"`, "%02s"}},
+		"pt differs in an explicit argument index": {fstest.MapFS{
+			"catalogue/en.json": {Data: []byte(`{"kit.of":"%[1]d of %[2]d"}`)},
+			"catalogue/zh.json": {Data: []byte(`{"kit.of":"%[1]d of %[2]d"}`)},
+			"catalogue/pt.json": {Data: []byte(`{"kit.of":"%[1]s de %[2]d"}`)},
+		}, []string{"pt", `"kit.of"`, "%[1]s"}},
+		"zh differs from en in a width": {fstest.MapFS{
+			"catalogue/en.json": {Data: []byte(`{"kit.n":"%5d"}`)},
+			"catalogue/zh.json": {Data: []byte(`{"kit.n":"%3d"}`)},
+		}, []string{"namespace kit", `"kit.n"`, "%5d", "%3d"}},
 		"no zh baseline": {fstest.MapFS{
 			"catalogue/en.json": {Data: []byte(`{"kit.close":"Close"}`)},
 			"catalogue/pt.json": {Data: []byte(`{"kit.close":"Fechar"}`)},
-		}, []string{"pt", "zh is missing"}},
+		}, []string{"zh.json is missing"}},
+		"en only": {fstest.MapFS{
+			"catalogue/en.json": {Data: []byte(`{"kit.close":"Close"}`)},
+		}, []string{"zh.json is missing", "mandatory"}},
+		"zh only": {fstest.MapFS{
+			"catalogue/zh.json": {Data: []byte(`{"kit.close":"关闭"}`)},
+		}, []string{"en.json is missing", "mandatory"}},
 		"unknown language file": {fstest.MapFS{
 			"catalogue/en.json": {Data: []byte(`{"kit.close":"Close"}`)},
 			"catalogue/zh.json": {Data: []byte(`{"kit.close":"关闭"}`)},
@@ -188,6 +209,59 @@ func TestFurtherLanguagesOffered(t *testing.T) {
 		}
 		if got := (ui.Req{Lang: l.Tag}).T(msg.KitClose); got != own {
 			t.Errorf("%s: ui.Req.T(kit.close) = %q, want %q", l.Tag, got, own)
+		}
+	}
+}
+
+// A further language must hold its own baselines-first order, and the same
+// directives as English but literal "%%" and reordered flags are accepted.
+func TestRegisterGuards(t *testing.T) {
+	if err := msg.NewCatalog().Register(msg.Language{Tag: "pt", Name: "Português", Dir: "ltr"}, map[msg.Key]string{"kit.close": "Fechar"}); err == nil || !strings.Contains(err.Error(), "en is missing") {
+		t.Errorf("pt before the baselines: %v, want a refusal naming en", err)
+	}
+	c := msg.NewCatalog()
+	for _, l := range []struct {
+		lang msg.Language
+		text string
+	}{
+		{msg.Language{Tag: "en", Name: "English", Dir: "ltr"}, "100%% of %-5d (%[1]v)"},
+		{msg.Language{Tag: "zh", Name: "中文", Dir: "ltr"}, "全部 100%%：%-5d（%[1]v）"},
+		{msg.Language{Tag: "pt", Name: "Português", Dir: "ltr"}, "%-5d de 100%% (%[1]v)"},
+	} {
+		if err := c.Register(l.lang, map[msg.Key]string{"kit.n": l.text}); err != nil {
+			t.Errorf("%s: %v", l.lang.Tag, err)
+		}
+	}
+	if got := c.Text("pt", "kit.n", 7); got != "7     de 100% (7)" {
+		t.Errorf("pt text = %q", got)
+	}
+}
+
+// pageView renders kit.close through the view registry, as every page does.
+var pageView = ui.Register[struct{}]("msg-test-page", template.Must(ui.Template("msg-test-page").Parse(`<button>{{t "kit.close"}}</button>`)))
+
+// A view rendered for a further language shows that language's text, and a
+// language nobody offers falls back to English (DH-T-UICORE-17).
+func TestViewRendersFurtherLanguages(t *testing.T) {
+	for lang, want := range map[string]string{
+		"pt": "<button>Fechar</button>",
+		"zh": "<button>关闭</button>",
+		"en": "<button>Close</button>",
+		"ru": "<button>Close</button>",
+	} {
+		got, err := pageView.HTML(ui.Req{Lang: lang}, struct{}{})
+		if err != nil {
+			t.Fatalf("%s: %v", lang, err)
+		}
+		if got.String() != want {
+			t.Errorf("%s: rendered %q, want %q", lang, got.String(), want)
+		}
+	}
+	for _, l := range msg.Default().Languages()[2:] {
+		own, _ := msg.Default().Lookup(l.Tag, msg.KitClose)
+		got, err := pageView.HTML(ui.Req{Lang: l.Tag}, struct{}{})
+		if err != nil || got.String() != "<button>"+own+"</button>" {
+			t.Errorf("%s: rendered %q (%v), want %q", l.Tag, got.String(), err, own)
 		}
 	}
 }

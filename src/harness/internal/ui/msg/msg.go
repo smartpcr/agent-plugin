@@ -768,6 +768,11 @@ const (
 	SettingsLiveTrue     Key = "settings.live.true"
 	SettingsLiveFalse    Key = "settings.live.false"
 	SettingsLiveSharing  Key = "settings.live.sharing"
+
+	// The restart preview dialog (step 57.11, DH-D-UISET-10).
+	SettingsRestartTitle Key = "settings.restart.title"
+	SettingsRestartNone  Key = "settings.restart.none"
+	SettingsRestartApply Key = "settings.restart.apply"
 )
 
 // The settings page's data sharing section (step 43.3, DH-D-UISET-3): the
@@ -1178,7 +1183,7 @@ var keys = []Key{
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneral,
 	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
-	SettingsKeys, SettingsKeysOpen, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
+	SettingsKeys, SettingsKeysOpen, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
 	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
 	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
 	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,
