@@ -44,9 +44,15 @@ type goldenReRecord struct {
 // goldenReRecords are the only commits besides the introducing one allowed to
 // touch goldenRel. Each is a deliberate re-record with -update (contract rule 3)
 // whose intended diff is noted in the evidence; the check pins its exact lines.
+// A re-recording is listed under each commit that carries it: the branch commit,
+// still reachable from its evidence/m1-phase-NN tags, and its squash on main
+// (decision stack-merge-squash-evidence-tags).
 var goldenReRecords = []goldenReRecord{
 	{"cf6b2e72ad7b4197c09ecb7a26e47d52fd5549c1",
 		"TC-02b, cf6b2e7: step 14.1.4's loader debug line, noted in evidence/DH-S-2.md",
+		[]string{"[Debug] loader apply: beat2"}},
+	{"8d30982d3edbf434ba11f986ec9c49ac4d371dce",
+		"TC-02b, 8d30982: cf6b2e7's re-recording as squashed on main by #90",
 		[]string{"[Debug] loader apply: beat2"}},
 }
 

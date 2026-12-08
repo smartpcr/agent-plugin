@@ -154,6 +154,15 @@ intended diffs. The sample creates its tree with `cordis.New()` (console exporte
 does not use `WithStrictConfig`, registers no config hook, and its only config error
 (an out-of-range `intervalMs`) comes from its own `Validate`, whose message is unchanged.
 
+Re-recorded after this stage (listed 2026-12-07; the paragraph above is the stage's record
+of 2026-11-19 and stays as written): `8d30982`
+(`8d30982d3edbf434ba11f986ec9c49ac4d371dce`, "[impl] M1 gap closure Phase 14: foundations
+(#90)", 2026-11-23) is the only commit after the stage's base `975ef48` (the parent of
+`2bb189e`, "[impl] Config Views and Strict Decoding (#20)") that touches the golden. It adds
+exactly one line, `[Debug] loader apply: beat2`, and removes none. `8d30982` is the squash
+of #90 on `main`; the branch commit it carries is `cf6b2e7`. The reason is in "TC-02b golden
+re-recorded" under [Open items](#open-items).
+
 ### Not in DH-S-2
 
 `DH-D-CORDIS-6`, `DH-D-CORDIS-10` and `DH-D-CORDIS-11` (P1/P2) stay for DH-S-38 and

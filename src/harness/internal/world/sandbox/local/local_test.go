@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint"
@@ -441,10 +442,39 @@ func TestFailedConfinementRunsNothing(t *testing.T) {
 	}
 }
 
+// recorded is a prepared plan's stage whose Confirm first waits for the stage
+// process to record itself in log (stageLogEnv), then is the plan's own. The
+// launch limit runs from Confirm's call (launch.Hooks.Limit), not from the
+// stage's first instruction, and a failed Confirm has the starter stop the
+// stage's tree (DH-D-EXEC-4): a stage the machine had not yet run as far as its
+// record when the limit ran out was killed before it wrote the line, or between
+// creating the file and writing to it, leaving no file or an empty one for a
+// stage that did start. The wait ends with the caller's ctx, and a stage that
+// never recorded then fails the count. The record is a fact only the stage
+// process can make true, so the wait is the test kit's poll helper for another
+// process's log (procwait, M1-D-GATE-24 rule 4), not a sleep; its error, the end
+// of ctx, is left to the plan's Confirm and the count.
+type recorded struct {
+	sandbox.Stage
+	log string
+}
+
+func (r recorded) Confirm(ctx context.Context) (sandbox.Confinement, error) {
+	_ = procwait.Poll(ctx, func() bool {
+		b, _ := os.ReadFile(r.log)
+		return len(b) > 0
+	})
+	return r.Stage.Confirm(ctx)
+}
+
 // TestStageFailureBeforeReadyReprobesOnce: a stage that dies or hangs before
 // ready is sandbox/launch-failed; the command never runs, it is not retried (one
 // stage started), and a confined plan's chain is re-probed exactly once while an
 // unconfined plan's is not (sandbox-ssh.md sec. 6.1).
+//
+// Each row's plan runs through recorded, so the stage has recorded itself
+// before the 500ms launch limit starts: the count is of stages started, and a
+// stage the host killed before its record would be a start counted as none.
 //
 //dsh:test DH-T-SANDBOX-7
 func TestStageFailureBeforeReadyReprobesOnce(t *testing.T) {
@@ -470,6 +500,7 @@ func TestStageFailureBeforeReadyReprobesOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			log := filepath.Join(t.TempDir(), "stages")
+			l = sandbox.Staged(l.Policy(), recorded{Stage: l.Stage(), log: log}, l.Reason())
 			before := s.Probes()
 			p, err := start(t, l, argv, stageEnv+"="+row.stage, stageLogEnv+"="+log)
 			if p != nil || herr.Kind(err) != sandbox.CodeLaunchFailed {

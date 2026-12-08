@@ -73,28 +73,59 @@ func makePrivate(path string) error {
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
 }
 
+// privateAttributes are the security attributes that create an object with the
+// protected DACL of privateACL(inheritance).
+func privateAttributes(inheritance uint32) (*windows.SecurityAttributes, error) {
+	acl, err := privateACL(inheritance)
+	if err != nil {
+		return nil, err
+	}
+	sd, err := windows.NewSecurityDescriptor()
+	if err != nil {
+		return nil, err
+	}
+	if err := sd.SetDACL(acl, true, false); err != nil {
+		return nil, err
+	}
+	if err := sd.SetControl(windows.SE_DACL_PROTECTED, windows.SE_DACL_PROTECTED); err != nil {
+		return nil, err
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	return sa, nil
+}
+
+// mkdirPrivate creates the directory path with makePrivate's access list in the
+// same call, so no other access list is ever in force. Created first and made
+// private after, the directory inherits from its parent in between: a second
+// process starting on the same new home then finds it existing and refuses the
+// home (home/not-private), and such starts have left a directory inheriting, and
+// the home refused, for good.
+func mkdirPrivate(path string) error {
+	sa, err := privateAttributes(windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+	if err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	if err := windows.CreateDirectory(p, sa); err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	return nil
+}
+
 // createPrivate creates path with CREATE_NEW, which fails on any existing name,
 // a symbolic link or junction included, and gives the file a protected DACL for
 // the current user, SYSTEM and Administrators in the same call, so no other
 // access list is ever in force. Delete is shared, so a staged file can be linked
 // or renamed while open.
 func createPrivate(path string) (*os.File, error) {
-	acl, err := privateACL(windows.NO_INHERITANCE)
+	sa, err := privateAttributes(windows.NO_INHERITANCE)
 	if err != nil {
 		return nil, &os.PathError{Op: "create", Path: path, Err: err}
 	}
-	sd, err := windows.NewSecurityDescriptor()
-	if err != nil {
-		return nil, &os.PathError{Op: "create", Path: path, Err: err}
-	}
-	if err := sd.SetDACL(acl, true, false); err != nil {
-		return nil, &os.PathError{Op: "create", Path: path, Err: err}
-	}
-	if err := sd.SetControl(windows.SE_DACL_PROTECTED, windows.SE_DACL_PROTECTED); err != nil {
-		return nil, &os.PathError{Op: "create", Path: path, Err: err}
-	}
-	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(*sa))
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "create", Path: path, Err: err}

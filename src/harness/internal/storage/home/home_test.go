@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -136,6 +138,45 @@ func TestEnsureCreatesMissingParents(t *testing.T) {
 	}
 	if err := Ensure(l); err != nil {
 		t.Fatalf("second Ensure: %v", err)
+	}
+}
+
+// Several processes may start on one new home at the same moment (a scenario's
+// two hosts, two first launches): each Ensure skips the directories another is
+// creating and checks them at once, so every one must find them private and the
+// home must stay usable. On Windows a directory created first and made private
+// after was found inheriting its parent's access list. Every other round the
+// home exists and is empty, so each Ensure may adopt it.
+//
+//dsh:test DH-T-STORAGE-4
+func TestConcurrentEnsureOfANewHome(t *testing.T) {
+	base := t.TempDir()
+	for round := range 50 {
+		l := New(filepath.Join(base, strconv.Itoa(round)))
+		if round%2 == 1 {
+			if err := os.Mkdir(l.Root(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := make(chan struct{})
+		errs := make([]error, 4)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Go(func() {
+				<-start
+				errs[i] = Ensure(l)
+			})
+		}
+		close(start)
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Errorf("round %d: Ensure %d of %d at once: %v", round, i+1, len(errs), err)
+			}
+		}
+		if err := Ensure(l); err != nil {
+			t.Fatalf("round %d: the home is refused after the concurrent starts: %v", round, err)
+		}
 	}
 }
 

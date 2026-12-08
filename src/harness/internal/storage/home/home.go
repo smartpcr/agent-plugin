@@ -95,22 +95,24 @@ func (l Layout) Dirs() []string {
 // wider one fails the check.
 func Ensure(l Layout) error {
 	for _, dir := range l.Dirs() {
-		err := os.Mkdir(dir, 0o700)
+		// A directory is private from its creation (mkdirPrivate): another process
+		// starting on the same new home skips what exists and checks it at once.
+		err := mkdirPrivate(dir)
 		switch {
 		case errors.Is(err, fs.ErrNotExist) && dir == l.root:
 			if err = mkdirParents(filepath.Dir(dir)); err == nil {
-				err = os.Mkdir(dir, 0o700)
+				err = mkdirPrivate(dir)
 			}
 		case errors.Is(err, fs.ErrExist) && dir == l.root && isEmptyDir(dir):
-			err = nil
+			if err := makePrivate(dir); err != nil {
+				return herr.Wrap(ReasonIO, err, "home: make "+l.name(dir)+" private")
+			}
+			continue
 		case errors.Is(err, fs.ErrExist):
 			continue
 		}
 		if err != nil {
 			return herr.Wrap(ReasonIO, err, "home: create "+l.name(dir))
-		}
-		if err := makePrivate(dir); err != nil {
-			return herr.Wrap(ReasonIO, err, "home: make "+l.name(dir)+" private")
 		}
 	}
 	// Every layout directory is the home, a child of it or a child of cache/, so
@@ -202,13 +204,7 @@ func Check(l Layout) error {
 // real directory (not a link) that is already private; it is never loosened or
 // repaired. The stores under spill/ and blobs/ create their subdirectories with it.
 func EnsurePrivateDir(dir string) error {
-	err := os.Mkdir(dir, 0o700)
-	switch {
-	case err == nil:
-		if err := makePrivate(dir); err != nil {
-			return herr.Wrap(ReasonIO, err, "home: make "+filepath.Base(dir)+" private")
-		}
-	case !errors.Is(err, fs.ErrExist):
+	if err := mkdirPrivate(dir); err != nil && !errors.Is(err, fs.ErrExist) {
 		return herr.Wrap(ReasonIO, err, "home: create "+filepath.Base(dir))
 	}
 	info, err := os.Lstat(dir)
