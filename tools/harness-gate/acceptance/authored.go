@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,7 +45,7 @@ func (u Unauthored) String() string {
 
 // MissingScenarioTests is the M5 authoring check (M5-W-5, implementation-plan Stage
 // 1.2): every scenario x indexes under an M5 key (DH-S-49..DH-S-59) has a
-// "//dsh:scenario <id>" TestXxx in a *_scenario_test.go file of dir under
+// "//dsh:scenario <id>" TestXxx in a *_scenario_test.go file below dir under
 // "//go:build scenario", and that test's body calls a preflight (a function or method
 // whose name contains "preflight") and a cleanup (one whose name contains "cleanup",
 // such as t.Cleanup), case-insensitively. It returns the scenarios that fail, in index
@@ -88,15 +89,37 @@ type authoredTest struct {
 	preflight, cleanup bool
 }
 
-// scanAuthored reads the scenario tests of the *_scenario_test.go files directly in
-// dir, by scenario ID. Each file must pass ParseScenarioFile, the scenario-index
-// gate's own check (the exact build constraint, at least one directive, every
-// directive on a top-level TestXxx function), and every test it names must be one
-// go test runs (isGoTest): a directive on a helper, a method or a function go test
-// skips is an error, never an authored scenario.
+// scanAuthored reads the scenario tests of the *_scenario_test.go files below dir, by
+// scenario ID, walking the tree as the scenario-index gate's scan does (testdata,
+// vendor, hidden directories and nested modules skipped), so a scenario in a
+// subpackage that the gate indexes and "go test ./.../scenarios/..." runs is authored
+// here too. Each file must pass ParseScenarioFile, the scenario-index gate's own
+// check (the exact build constraint, at least one directive, every directive on a
+// top-level TestXxx function), and every test it names must be one go test runs
+// (isGoTest): a directive on a helper, a method or a function go test skips is an
+// error, never an authored scenario.
 func scanAuthored(dir string) (map[string]authoredTest, error) {
 	out := map[string]authoredTest{}
-	names, err := filepath.Glob(filepath.Join(dir, "*"+FileSuffix))
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	}
+	var names []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if p != dir && (name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") || isFile(filepath.Join(p, "go.mod"))) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), FileSuffix) {
+			names = append(names, p)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +131,12 @@ func scanAuthored(dir string) (map[string]authoredTest, error) {
 			errs = append(errs, err)
 			continue
 		}
-		name := filepath.ToSlash(filepath.Base(p))
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		name := filepath.ToSlash(rel)
 		scenarios, err := ParseScenarioFile(name, src)
 		if err != nil {
 			errs = append(errs, err)

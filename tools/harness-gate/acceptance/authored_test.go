@@ -77,6 +77,27 @@ func TestMissingScenarioTestsCalls(t *testing.T) {
 	if got, err := MissingScenarioTests(x, filepath.Join(dir, "absent")); err != nil || len(got) != 3 {
 		t.Errorf("missing dir: %v, %v; want all three M5 scenarios unauthored", got, err)
 	}
+	// Subpackages are walked as the scenario-index gate's scan walks them, skipping
+	// testdata, vendor, hidden directories and nested modules.
+	for _, sub := range []string{"xforge", "testdata", "vendor", ".hidden", "nested"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("xforge/d_scenario_test.go", "//dsh:scenario DH-E-XHOOKS-3\nfunc TestD(t *testing.T) {\n\tt.Cleanup(nil)\n}\n")
+	writeTestFile(t, filepath.Join(dir, "nested", "go.mod"), "module n\n")
+	for _, sub := range []string{"testdata", "vendor", ".hidden", "nested"} {
+		writeTestFile(t, filepath.Join(dir, sub, "e_scenario_test.go"), "broken")
+	}
+	got, err = MissingScenarioTests(x, dir)
+	s = nil
+	for _, u := range got {
+		s = append(s, u.String())
+	}
+	want = "DH-E-XHOOKS-2: missing preflight (b_scenario_test.go: TestB)|DH-E-XHOOKS-3: missing preflight (xforge/d_scenario_test.go: TestD)"
+	if err != nil || strings.Join(s, "|") != want {
+		t.Errorf("subpackage: MissingScenarioTests = %q, %v; want %q", strings.Join(s, "|"), err, want)
+	}
 	writeTestFile(t, filepath.Join(dir, "c_scenario_test.go"), "package scenarios\n")
 	if _, err := MissingScenarioTests(x, dir); err == nil || !strings.Contains(err.Error(), "c_scenario_test.go") {
 		t.Errorf("file without //go:build scenario: %v, want an error naming it", err)
