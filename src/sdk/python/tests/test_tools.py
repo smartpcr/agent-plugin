@@ -104,7 +104,8 @@ class ToolsTest(unittest.TestCase):
 
     def test_bad_tools_are_rejected_before_start(self):
         t = Tool("lookup", "Looks a record up.", SCHEMA, lambda a, c: "")
-        for bad in ([t, t], [Tool("look up", "x", SCHEMA, t.function)], [Tool("lookup", " ", SCHEMA, t.function)],
+        for bad in ([t, t], [Tool("look up", "x", SCHEMA, t.function)], [Tool("lookup\n", "x", SCHEMA, t.function)],
+                    [Tool("lookup", " ", SCHEMA, t.function)],
                     [Tool("lookup", "x", "{}", t.function)], [Tool("lookup", "x", SCHEMA, None)], ["lookup"]):
             with self.assertRaises(HarnessError):
                 harness(bad)

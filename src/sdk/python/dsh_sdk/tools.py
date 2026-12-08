@@ -39,7 +39,7 @@ from .errors import HarnessError
 
 ToolFunction = Callable[[dict, threading.Event], Any]
 
-_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 @dataclass(frozen=True)
@@ -77,7 +77,7 @@ class ToolSet:
         for t in tools:
             if not isinstance(t, Tool):
                 raise HarnessError(f"tools: {t!r} is not a dsh_sdk.Tool")
-            if not _NAME.match(t.name or ""):
+            if not isinstance(t.name, str) or not _NAME.fullmatch(t.name):
                 raise HarnessError(f"tools: name {t.name!r} is not 1 to 64 of [A-Za-z0-9_-]")
             if not (t.description or "").strip():
                 raise HarnessError(f"tools: tool {t.name!r} has a blank description")
