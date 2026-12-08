@@ -6,7 +6,7 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
   profile composes to its committed entry list with no experimental, cloud or web
   translation entry; and the default dsh build links no cloud SDK.
 
-  # proof: in-process; deps: none -- graph built in the test
+  # proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain (go run of an overlay probe until archtest.Detaches lands, then in-process) -- tree built in the test
   Scenario: Detach outside the allow-list rejected
     Given an in-memory harness tree where "internal/x/oar" sets "Detach: true" on a subprocess.Spec
     And "internal/host/openpath" sets "Detach: true" on a subprocess.Spec too

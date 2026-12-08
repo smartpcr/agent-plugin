@@ -183,6 +183,16 @@ func (s *m5arState) alsoSetsDetach(dir string) error {
 // harness module (internal/ visibility): it reads the in-memory tree as JSON,
 // runs archtest.Detaches over it as an fstest.MapFS and prints the violations as
 // a JSON array. Building it is what proves the rule 7 checker exists.
+//
+// The probe needs the Go toolchain (the scenario is labelled
+// service:go-toolchain), compiles archtest separately and does not inherit the
+// suite's -race setting. It exists only so this package compiles before C242
+// rule 7 provides archtest.Detaches.
+//
+// TODO(C242 rule 7): once archtest.Detaches exists, delete this probe,
+// m5arProbeDir and the go run in rule7Evaluates, call
+// archtest.Detaches(fstest.MapFS{...}) over s.tree directly, and relabel the
+// scenario "proof: in-process; deps: none" in the feature and the plan.
 const m5arDetachProbe = `package main
 
 import (
