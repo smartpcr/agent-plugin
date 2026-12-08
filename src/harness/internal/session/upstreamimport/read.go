@@ -32,6 +32,9 @@ const (
 	ReasonMalformed herr.Reason = "upstream/malformed"
 	// ReasonUnbalanced: the session core's bracket rules refuse the log.
 	ReasonUnbalanced herr.Reason = "upstream/unbalanced"
+	// ReasonTooLarge: the translated session passes the limit of the store's
+	// import, so it would not be held whole to be written in one transaction.
+	ReasonTooLarge herr.Reason = "upstream/too-large"
 )
 
 // Format is the one upstream format generation the importer reads.
@@ -207,23 +210,17 @@ func strict(data []byte, v any, what string) error {
 	}
 }
 
-// expandSources reads a range-encoded source list: a number, or a [start, end]
-// pair standing for every seq from start to end.
-func expandSources(raw []json.RawMessage) ([]int64, error) {
-	var out []int64
-	for _, r := range raw {
-		var one int64
-		if json.Unmarshal(r, &one) == nil {
-			out = append(out, one)
-			continue
-		}
-		var pair []int64
-		if json.Unmarshal(r, &pair) != nil || len(pair) != 2 || pair[0] > pair[1] || pair[0] < 0 {
-			return nil, refuse(ReasonMalformed, "sourceEventSeqs: "+string(r)+" is neither a seq nor a [start, end] range")
-		}
-		for s := pair[0]; s <= pair[1]; s++ {
-			out = append(out, s)
-		}
+// sourceRange reads one entry of a range-encoded source list: a number, or a
+// [start, end] pair standing for every seq from start to end. It only parses;
+// the caller checks the endpoints against the citing seq before expanding.
+func sourceRange(r json.RawMessage) (lo, hi int64, err error) {
+	var one int64
+	if json.Unmarshal(r, &one) == nil {
+		return one, one, nil
 	}
-	return out, nil
+	var pair []int64
+	if json.Unmarshal(r, &pair) != nil || len(pair) != 2 || pair[0] > pair[1] {
+		return 0, 0, refuse(ReasonMalformed, "sourceEventSeqs: "+string(r)+" is neither a seq nor a [start, end] range")
+	}
+	return pair[0], pair[1], nil
 }

@@ -1,6 +1,7 @@
 package upstreamimport
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -69,10 +70,20 @@ type translator struct {
 	recs  []event.Record
 	blobs []attachment
 	seen  map[string]bool
+	// size is the working set held so far: the export lines of the records, a
+	// seq-map entry per upstream event and the cited seqs; limit bounds it.
+	size, limit int64
+	line        bytes.Buffer
 }
+
+// seqEntry is what one upstream event costs the working set, kept or dropped.
+const seqEntry = 8
 
 func (t *translator) add(line []byte) error {
 	at := int64(len(t.seqs))
+	if err := t.charge(seqEntry); err != nil {
+		return err
+	}
 	var u upEvent
 	if err := strict(line, &u, "event "+strconv.FormatInt(at, 10)); err != nil {
 		return err
@@ -117,6 +128,13 @@ func (t *translator) add(line []byte) error {
 			return err
 		}
 		return refuse(ReasonUnmapped, fmt.Sprintf("seq %d: %s: %v", at, u.Type, err))
+	}
+	t.line.Reset()
+	if err := encodeLine(&t.line, eventLine(rec)); err != nil {
+		return err
+	}
+	if err := t.charge(int64(t.line.Len())); err != nil {
+		return err
 	}
 	t.recs = append(t.recs, rec)
 	t.seqs = append(t.seqs, int64(next))
@@ -164,22 +182,44 @@ func (t *translator) op(at int64, so *surfaceOp) (event.Op, error) {
 }
 
 // sources maps the cited upstream seqs; a cited event translated to nothing is
-// left out.
+// left out. Every range is checked against at before it is expanded: an
+// endpoint below 0 or not earlier than at refuses the file, and the seqs one
+// event cites may number at most at (the events before it) and are charged to
+// the session's budget, so no list expands past what the file could hold.
 func (t *translator) sources(at int64, raw []json.RawMessage) ([]event.Seq, error) {
-	seqs, err := expandSources(raw)
-	if err != nil {
-		return nil, err
-	}
 	var out []event.Seq
-	for _, s := range seqs {
-		if s >= at {
-			return nil, refuse(ReasonMalformed, fmt.Sprintf("seq %d cites seq %d, which is not earlier", at, s))
+	var cited int64
+	for _, r := range raw {
+		lo, hi, err := sourceRange(r)
+		if err != nil {
+			return nil, err
 		}
-		if g := t.seqs[s]; g >= 0 {
-			out = append(out, event.Seq(g))
+		if lo < 0 || hi >= at {
+			return nil, refuse(ReasonMalformed, fmt.Sprintf("seq %d cites %s, which is not a range of earlier seqs", at, r))
+		}
+		n := hi - lo + 1
+		if cited += n; cited > at {
+			return nil, refuse(ReasonMalformed, fmt.Sprintf("seq %d cites %d seqs, more than the %d before it", at, cited, at))
+		}
+		if err := t.charge(n); err != nil {
+			return nil, err
+		}
+		for s := lo; s <= hi; s++ {
+			if g := t.seqs[s]; g >= 0 {
+				out = append(out, event.Seq(g))
+			}
 		}
 	}
 	return out, nil
+}
+
+// charge adds n bytes to the session's working set and refuses the file once
+// the set passes the limit the store's import reads (sqlite.ImportOptions.Limit).
+func (t *translator) charge(n int64) error {
+	if t.size += n; t.size > t.limit {
+		return refuse(ReasonTooLarge, fmt.Sprintf("the translated session passes %d bytes", t.limit))
+	}
+	return nil
 }
 
 // message builds an imported message with a deterministic id and its source.

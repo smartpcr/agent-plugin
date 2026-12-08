@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -181,8 +182,9 @@ func TestImportUpstreamRefusesAnOlderFormatWhole(t *testing.T) {
 }
 
 // INV-M5-4: a dry run over one good and one format-2 file lists one import and
-// one refusal and leaves the database file as it was; the real import then
-// stores the good session and refuses the other whole.
+// one refusal, exits as the import would (non-zero, naming the refusal) and
+// leaves the database file as it was; under --json its stdout is that one plan.
+// The real import then stores the good session and refuses the other whole.
 func TestImportUpstreamDryRunWritesNothing(t *testing.T) {
 	root := t.TempDir()
 	holdSession(t, root, "S1", 1)()
@@ -198,9 +200,17 @@ func TestImportUpstreamDryRunWritesNothing(t *testing.T) {
 	before := hashFileBytes(t, db)
 
 	r := adminRun(t, "", "--home", root, "import", "upstream", "--dry-run", dir)
-	if r.status != output.OK || strings.Count(r.stdout, "would import ") != 1 || !strings.Contains(r.stdout, "would import sess-b ") ||
-		strings.Count(r.stdout, "refused ") != 1 || !strings.Contains(r.stdout, "upstream/format-unsupported") {
+	if r.status != output.Invalid || strings.Count(r.stdout, "would import ") != 1 || !strings.Contains(r.stdout, "would import sess-b ") ||
+		strings.Count(r.stdout, "refused ") != 1 || !strings.Contains(r.stderr, "upstream/format-unsupported") ||
+		!strings.Contains(r.stdout, "parent sess-a is not imported with it") {
 		t.Fatalf("dry run: %+v", r)
+	}
+	r = adminRun(t, "", "--home", root, "import", "upstream", "--dry-run", "--json", dir)
+	doc := oneJSONValue(t, r.stdout)
+	if r.status != output.Invalid || !doc.DryRun || len(doc.Sessions) != 1 || doc.Sessions[0].ID != "sess-b" ||
+		doc.Sessions[0].Unlinked != "sess-a" || len(doc.Refusals) != 1 ||
+		doc.Refusals[0].Reason != upstreamimport.ReasonFormatUnsupported || !strings.Contains(r.stderr, "upstream/format-unsupported") {
+		t.Fatalf("dry run --json: %+v", r)
 	}
 	if traceLine(t, r.stderr) != readTrace {
 		t.Errorf("dry run trace = %q, want the read-only tree %s", traceLine(t, r.stderr), readTrace)
@@ -219,6 +229,37 @@ func TestImportUpstreamDryRunWritesNothing(t *testing.T) {
 	if r := adminRun(t, "", "--home", root, "session", "show", "old"); r.status != output.Invalid {
 		t.Fatalf("the refused session was stored: %+v", r)
 	}
+}
+
+// oneJSONValue decodes stdout, which must hold exactly one JSON value.
+func oneJSONValue(t *testing.T, stdout string) importUpstreamDoc {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	var doc importUpstreamDoc
+	if err := dec.Decode(&doc); err != nil {
+		t.Fatalf("stdout is not a JSON result: %v\n%s", err, stdout)
+	}
+	var more json.RawMessage
+	if err := dec.Decode(&more); err != io.EOF {
+		t.Fatalf("stdout holds a second value after the result (%v): %s", err, more)
+	}
+	return doc
+}
+
+// A write the store refuses (here session/exists, importing the fixture
+// twice) fails the command after the result: under --json stdout is still the
+// one result document, listing what was stored, and the error goes to stderr.
+func TestImportUpstreamWriteFailureKeepsOneJSONValue(t *testing.T) {
+	root, fixture := t.TempDir(), absFixture(t)
+	if r := adminRun(t, "", "--home", root, "import", "upstream", fixture, "--json"); r.status != output.OK {
+		t.Fatalf("first import: %+v", r)
+	}
+	r := adminRun(t, "", "--home", root, "import", "upstream", fixture, "--json")
+	doc := oneJSONValue(t, r.stdout)
+	if r.status == output.OK || len(doc.Sessions) != 0 || !strings.Contains(r.stderr, "session/exists") {
+		t.Fatalf("second import: %+v", r)
+	}
+	wantUpstreamGolden(t, upstreamDump(t, root))
 }
 
 func hashFileBytes(t *testing.T, p string) [32]byte {

@@ -913,7 +913,8 @@ or with an event, field or attachment the translation does not map, is refused
 whole and writes nothing. Each other session is stored, unheld, with its
 attachments first and its events in one transaction. A refusal exits non-zero
 with its reason, after the other sessions are stored. --dry-run lists the
-imports and the refusals and writes nothing to the home.
+imports and the refusals, writes nothing to the home, and exits as the
+import would.
 
 Arguments:
   dir  The upstream sessions directory

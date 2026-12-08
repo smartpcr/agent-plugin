@@ -32,7 +32,8 @@ func importCommand() *command {
 					"whole and writes nothing. Each other session is stored, unheld, with its\n" +
 					"attachments first and its events in one transaction. A refusal exits non-zero\n" +
 					"with its reason, after the other sessions are stored. --dry-run lists the\n" +
-					"imports and the refusals and writes nothing to the home.",
+					"imports and the refusals, writes nothing to the home, and exits as the\n" +
+					"import would.",
 				Options: []cmdline.Option{{Name: "dry-run", Kind: cmdline.Bool, Help: "List what would be imported and refused, writing nothing"}, jsonOption()},
 				Args:    cmdline.Args{Name: "dir", Help: "The upstream sessions directory", Min: 1, Max: 1},
 				Examples: []cmdline.Example{{Command: "dsh import upstream ~/.upstream/sessions --dry-run"},
@@ -99,20 +100,20 @@ func runImportUpstream(st *state, v *cmdline.Values) error {
 	if err := writeImportUpstream(st, doc); err != nil {
 		return err
 	}
-	if runErr != nil {
-		return runErr
+	fail := runErr
+	if fail == nil && len(doc.Refusals) > 0 {
+		fail = refusedErr(doc)
 	}
-	if dry || len(doc.Refusals) == 0 {
+	if fail == nil {
 		return nil
 	}
-	refused := refusedErr(doc)
 	if st.res.JSON() {
-		// The result already lists every refusal: the failure goes to standard
-		// error only, so standard output stays one JSON value.
-		fmt.Fprintf(st.res.Diag(), "dsh import upstream: %s\n", refused.Error())
-		return output.Exit(output.Status(refused))
+		// The result already lists what was imported and refused: the failure
+		// goes to standard error only, so standard output stays one JSON value.
+		fmt.Fprintf(st.res.Diag(), "dsh import upstream: %s\n", fail.Error())
+		return output.Exit(output.Status(fail))
 	}
-	return refused
+	return fail
 }
 
 // refusedErr is the failure of an import that refused files: the first
@@ -135,7 +136,11 @@ func writeImportUpstream(st *state, doc importUpstreamDoc) error {
 		verb = "would import"
 	}
 	for _, s := range doc.Sessions {
-		fmt.Fprintf(&b, "%s %s (%d events, %d attachments) from %s\n", verb, s.ID, s.Events, s.Blobs, s.File)
+		fmt.Fprintf(&b, "%s %s (%d events, %d attachments) from %s", verb, s.ID, s.Events, s.Blobs, s.File)
+		if s.Unlinked != "" {
+			fmt.Fprintf(&b, "; parent %s is not imported with it, so the link is dropped", s.Unlinked)
+		}
+		b.WriteString("\n")
 	}
 	for _, r := range doc.Refusals {
 		fmt.Fprintf(&b, "refused %s: %s: %s\n", r.File, r.Reason, r.Message)

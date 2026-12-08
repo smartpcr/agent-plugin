@@ -61,6 +61,11 @@ type ImportOptions struct {
 	NewID string
 	// Limit bounds the decompressed size of the file; 0 is DefaultImportLimit.
 	Limit int64
+	// KeepCreator keeps the file's creator, for an importer that stores the
+	// creator from the same source before it. The creator must then be a
+	// session of this home that was itself imported under that id
+	// (imported_from), never a native one; otherwise the import is refused.
+	KeepCreator bool
 }
 
 type exportHeader struct {
@@ -211,7 +216,8 @@ func invalidExport(format string, args ...any) error {
 // transaction, so a refused file writes nothing. A gzip file is decompressed, at
 // most o.Limit bytes of it. An id the home already holds is refused with
 // session/exists unless o.NewID names another. The file's creator is not
-// kept: it names a session of the exporting home, and a match in this home
+// kept unless o.KeepCreator vouches for it (importedCreator): it names a session
+// of the exporting home, and a match in this home
 // would make the import a cascade child of an unrelated session (deleted or
 // retired with it); imported_from records the provenance instead. It returns
 // the imported header.
@@ -228,7 +234,9 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 		return store.Header{}, err
 	}
 	from := h.ID
-	h.Creator = ""
+	if !o.KeepCreator {
+		h.Creator = ""
+	}
 	if o.NewID != "" {
 		h.ID = o.NewID
 	}
@@ -238,6 +246,9 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 	}
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		if err := absent(ctx, tx, h.ID); err != nil {
+			return err
+		}
+		if err := importedCreator(ctx, tx, h.Creator); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO sessions (id, created_at, cwd, origin, creator, fork_source,
@@ -271,6 +282,20 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 		return store.Header{}, err
 	}
 	return h, nil
+}
+
+// importedCreator checks a kept creator: a session of this home imported under
+// that very id, so the link cannot bind to an unrelated native session.
+func importedCreator(ctx context.Context, tx *sql.Tx, creator string) error {
+	if creator == "" {
+		return nil
+	}
+	var from sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT imported_from FROM sessions WHERE id = ?`, creator).Scan(&from)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && from.String != creator) {
+		return invalidExport("the creator %q is not a session imported into this home", creator)
+	}
+	return err
 }
 
 // parseExport reads and validates a whole export file.

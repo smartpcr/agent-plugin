@@ -33,9 +33,18 @@
 // formats 0..3 are never read), an event type the translation table does not hold
 // (also when ignorable) or a field or value it does not map (upstream/unmapped),
 // an attachment that is missing or whose bytes do not hash to its name
-// (upstream/missing-blob), a line that does not parse or a seq out of order
-// (upstream/malformed), and a log the session core's bracket rules refuse
-// (upstream/unbalanced).
+// (upstream/missing-blob), a line that does not parse, a seq out of order or a
+// source seq that is negative or not earlier than its event, checked before a
+// range is expanded (upstream/malformed), a log the session core's bracket rules
+// refuse (upstream/unbalanced), and a session whose translation passes the
+// limit the store's import reads (upstream/too-large).
+//
+// # How much it holds
+//
+// One session at a time, and of it the translated records, the seq map and the
+// cited seqs, charged as they are read against sqlite.DefaultImportLimit, the
+// size the store's import accepts; the export is streamed to the store through
+// a pipe, never buffered whole. Scan keeps only each session's summary.
 //
 // # How it writes
 //
@@ -47,6 +56,12 @@
 // missing one (INV-M5-4). The translated session is handed to the store as an
 // export file (DH-ADR-PERSISTENCE-12: the export is the target shape of any
 // importer), so its records pass the same admission as any import.
+//
+// A header's parentSession is kept as the creator only when that parent is
+// imported from the same root in the same run, before its child (Run orders the
+// plan so, and the store checks it, sqlite.ImportOptions.KeepCreator); a parent
+// the run does not store is listed as the session's unlinked parent and the link
+// is dropped, as the export importer drops a creator.
 //
 // The seq map is kept only when the translation changes the number of events: a
 // type upstream retired (schedule/change, working-directory/change,

@@ -105,6 +105,7 @@ var codes = map[herr.Reason]int{
 	"upstream/missing-blob":       Invalid,
 	"upstream/malformed":          Invalid,
 	"upstream/unbalanced":         Invalid,
+	"upstream/too-large":          Invalid,
 
 	"boot/required":         Config,
 	"boot/host-preparation": Fatal,

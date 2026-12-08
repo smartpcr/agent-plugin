@@ -27,6 +27,13 @@ type Session struct {
 	Upstream int `json:"upstreamEvents"`
 	Events   int `json:"events"`
 	Blobs    int `json:"blobs"`
+	// Parent is the session this one was delegated from, imported before it
+	// from the same root, so the import keeps the link (KeepCreator).
+	Parent string `json:"parent,omitempty"`
+	// Unlinked is a parent the header names that this import does not store
+	// with it: the link is dropped, as the export importer drops a creator,
+	// rather than bound to whatever session of the home has that id.
+	Unlinked string `json:"unlinkedParent,omitempty"`
 	// SeqMap maps each upstream seq to its Go seq, -1 for an event translated to
 	// nothing; nil when the translation kept the number of events.
 	SeqMap map[int64]int64 `json:"seqMap,omitempty"`
@@ -85,7 +92,48 @@ func Scan(ctx context.Context, root string, reg *event.Registry) (Plan, error) {
 		}
 		p.Sessions = append(p.Sessions, tr.summary(f))
 	}
+	p.Sessions = lineage(p.Sessions)
 	return p, nil
+}
+
+// lineage orders sessions so that each parent precedes its children and keeps
+// a parent link only to a session of the plan; a parent outside it (absent
+// from the root, refused, or in a cycle) moves to Unlinked.
+func lineage(ss []Session) []Session {
+	inPlan := map[string]bool{}
+	for _, s := range ss {
+		inPlan[s.ID] = true
+	}
+	out := make([]Session, 0, len(ss))
+	placed := map[string]bool{}
+	unlink := func(s Session) Session {
+		s.Unlinked, s.Parent = s.Parent, ""
+		return s
+	}
+	for rest := ss; len(rest) > 0; {
+		var wait []Session
+		moved := false
+		for _, s := range rest {
+			switch {
+			case s.Parent == "" || placed[s.Parent]:
+			case inPlan[s.Parent] && s.Parent != s.ID:
+				wait = append(wait, s)
+				continue
+			default:
+				s = unlink(s)
+			}
+			out = append(out, s)
+			placed[s.ID], moved = true, true
+		}
+		if !moved {
+			for _, s := range wait {
+				out = append(out, unlink(s))
+			}
+			break
+		}
+		rest = wait
+	}
+	return out
 }
 
 // Run imports the sessions of p, each one's attachments first and then its
@@ -94,6 +142,7 @@ func Scan(ctx context.Context, root string, reg *event.Registry) (Plan, error) {
 // first write the target refuses, returning what it imported before it.
 func Run(ctx context.Context, p Plan, reg *event.Registry, blobs *blob.Store, dst Target) (Result, error) {
 	res := Result{Imported: []Session{}, Refusals: append([]Refusal{}, p.Refusals...)}
+	imported := map[string]bool{}
 	for _, s := range p.Sessions {
 		f := sessionFile{path: s.File, format: s.Format}
 		tr, err := translateFile(p.Root, f, reg)
@@ -112,17 +161,45 @@ func Run(ctx context.Context, p Plan, reg *event.Registry, blobs *blob.Store, ds
 		if afterBlobs != nil {
 			afterBlobs(tr.header.ID)
 		}
-		var buf bytes.Buffer
-		if err := tr.export(&buf); err != nil {
-			return res, err
+		// The link is kept only to a parent this run stored from the same root.
+		done := tr.summary(f)
+		if parent := tr.header.Creator; parent != "" && !imported[parent] {
+			tr.header.Creator = ""
+			done.Parent, done.Unlinked = "", parent
 		}
-		if _, err := dst.Import(ctx, &buf, sqlite.ImportOptions{}); err != nil {
+		if err := tr.importInto(ctx, dst, sqlite.ImportOptions{Limit: sessionLimit, KeepCreator: tr.header.Creator != ""}); err != nil {
 			return res, fmt.Errorf("import %s: %w", s.File, err)
 		}
-		res.Imported = append(res.Imported, tr.summary(f))
+		imported[tr.header.ID] = true
+		res.Imported = append(res.Imported, done)
 	}
 	return res, nil
 }
+
+// importInto streams the export of t into dst through a pipe, so the session
+// is not held a second time as one buffer before the store reads it.
+func (t *translated) importInto(ctx context.Context, dst Target, o sqlite.ImportOptions) error {
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pw.CloseWithError(t.export(pw))
+	}()
+	_, err := dst.Import(ctx, pr, o)
+	pr.CloseWithError(errImportEnded)
+	<-done
+	return err
+}
+
+var errImportEnded = errors.New("the store's import ended")
+
+// sessionLimit bounds a translated session: its export lines, its seq map and
+// its cited seqs. It is the limit the store's import reads a file to, so a
+// session it passes would be refused there after being held whole.
+var sessionLimit = sqlite.DefaultImportLimit
+
+// trailerReserve is kept out of the working set for the export's trailer line.
+const trailerReserve = 256
 
 // CrashAfterBlobsEnv, in a testhook build, names the session after whose
 // attachments Run stops for good, before its events, to be killed there.
@@ -188,7 +265,13 @@ func translateFile(root string, f sessionFile, reg *event.Registry) (*translated
 	if err != nil {
 		return nil, err
 	}
-	t := &translated{header: sh, translator: translator{root: root, reg: reg, seen: map[string]bool{}}}
+	t := &translated{header: sh, translator: translator{root: root, reg: reg, seen: map[string]bool{}, limit: sessionLimit - trailerReserve}}
+	if err := encodeLine(&t.line, t.exportHeader()); err != nil {
+		return nil, err
+	}
+	if err := t.charge(int64(t.line.Len())); err != nil {
+		return nil, err
+	}
 	for {
 		line, err := lr.next()
 		if errors.Is(err, io.EOF) {
@@ -215,7 +298,8 @@ func unsupported(format int) error {
 }
 
 func (t *translated) summary(f sessionFile) Session {
-	s := Session{File: f.path, ID: t.header.ID, Format: f.format, Upstream: len(t.seqs), Events: len(t.recs), Blobs: len(t.blobs)}
+	s := Session{File: f.path, ID: t.header.ID, Format: f.format, Upstream: len(t.seqs), Events: len(t.recs), Blobs: len(t.blobs),
+		Parent: t.header.Creator}
 	if len(t.seqs) != len(t.recs) {
 		s.SeqMap = make(map[int64]int64, len(t.seqs))
 		for up, g := range t.seqs {
@@ -240,33 +324,51 @@ type exportEvent struct {
 	Aux       string       `json:"aux,omitempty"`
 }
 
+// encodeLine appends v to buf as one JSON line, unescaped as the store's
+// exporter writes it, so the working set counts the bytes the store reads.
+func encodeLine(buf *bytes.Buffer, v any) error {
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func eventLine(r event.Record) exportEvent {
+	return exportEvent{Seq: r.Seq, Time: r.Time, Type: r.Type, PV: r.Version, Ignorable: r.Ignorable, Op: r.Op,
+		Start: r.Start, End: r.End, Sources: r.Sources, Data: r.Payload, Aux: r.Cold}
+}
+
+type exportHead struct {
+	Format    int           `json:"dsh_export"`
+	Session   *store.Header `json:"session"`
+	Inherited int           `json:"inherited"`
+}
+
+func (t *translated) exportHeader() exportHead {
+	h := t.header
+	return exportHead{sqlite.ExportFormat, &h, 0}
+}
+
 // export writes the translated session as an export file: header, one line per
 // event, and the trailer with the count and the digest of the lines before it.
 func (t *translated) export(w io.Writer) error {
 	sum := sha256.New()
+	var buf bytes.Buffer
 	line := func(v any, hashed bool) error {
-		b, err := json.Marshal(v)
-		if err != nil {
+		buf.Reset()
+		if err := encodeLine(&buf, v); err != nil {
 			return err
 		}
-		b = append(b, '\n')
 		if hashed {
-			sum.Write(b)
+			sum.Write(buf.Bytes())
 		}
-		_, err = w.Write(b)
+		_, err := w.Write(buf.Bytes())
 		return err
 	}
-	h := t.header
-	if err := line(struct {
-		Format    int           `json:"dsh_export"`
-		Session   *store.Header `json:"session"`
-		Inherited int           `json:"inherited"`
-	}{sqlite.ExportFormat, &h, 0}, true); err != nil {
+	if err := line(t.exportHeader(), true); err != nil {
 		return err
 	}
 	for _, r := range t.recs {
-		if err := line(exportEvent{Seq: r.Seq, Time: r.Time, Type: r.Type, PV: r.Version, Ignorable: r.Ignorable, Op: r.Op,
-			Start: r.Start, End: r.End, Sources: r.Sources, Data: r.Payload, Aux: r.Cold}, true); err != nil {
+		if err := line(eventLine(r), true); err != nil {
 			return err
 		}
 	}

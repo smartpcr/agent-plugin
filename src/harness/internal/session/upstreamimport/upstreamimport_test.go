@@ -7,8 +7,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -243,6 +246,9 @@ func TestDryRunWritesNothing(t *testing.T) {
 		plan.Refusals[0].Reason != ReasonFormatUnsupported {
 		t.Fatalf("plan = %+v, want one import and one format refusal", plan)
 	}
+	if b := plan.Sessions[0]; b.Parent != "" || b.Unlinked != "sess-a" {
+		t.Fatalf("sess-b = %+v: its parent is not imported with it, so the link must be listed as dropped", b)
+	}
 	if hashFile(t, l.DB()) != before {
 		t.Fatal("the dry run changed the database file")
 	}
@@ -269,6 +275,12 @@ func TestRefusals(t *testing.T) {
 			`{"type":"step/start","seq":1,"time":1,"data":{"turn":1,"step":1}}` + "\n" +
 			`{"type":"assistant/message","seq":2,"time":1,"surfaceOp":{"kind":"append"},"data":{"provider":"p","model":"m","content":[{"type":"toolCall","id":"c","name":"read","arguments":{}}]}}` + "\n" +
 			`{"type":"step/end","seq":3,"time":1,"data":{"turn":1,"step":1}}` + "\n", ReasonUnbalanced},
+		{"negative source", start + citing(`[-1]`), ReasonMalformed},
+		{"negative range start", start + citing(`[[-1,0]]`), ReasonMalformed},
+		{"future source", start + citing(`[1]`), ReasonMalformed},
+		{"future range end", start + citing(`[[0,1]]`), ReasonMalformed},
+		{"range to the largest seq", start + citing(`[[0,9223372036854775807]]`), ReasonMalformed},
+		{"more cited seqs than precede", start + citing(`[0,[0,0]]`), ReasonMalformed},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -295,4 +307,129 @@ func TestTornLastLineIsDiscarded(t *testing.T) {
 	if len(tr.recs) != 1 {
 		t.Fatalf("translated %d events, want the torn line dropped", len(tr.recs))
 	}
+}
+
+// citing is a tool call at seq 1 citing the given sourceEventSeqs.
+func citing(sources string) string {
+	return `{"type":"tool/call","seq":1,"time":1,"sourceEventSeqs":` + sources +
+		`,"data":{"callId":"c","name":"read","arguments":"{}"}}` + "\n"
+}
+
+// A bad source list refuses its file in the scan a dry run makes, instead of
+// panicking or expanding the range before the check, and the scan goes on.
+func TestScanRefusesBadSourcesAndContinues(t *testing.T) {
+	root := copyFixture(t)
+	start := `{"type":"turn/start","seq":0,"time":1,"data":{"turn":1}}` + "\n"
+	writeFile(t, filepath.Join(root, "x", "neg", "session.v4.jsonl"), headerV4+start+citing(`[-1]`))
+	writeFile(t, filepath.Join(root, "x", "wide", "session.v4.jsonl"),
+		strings.Replace(headerV4, `"id":"s"`, `"id":"w"`, 1)+start+citing(`[[0,9223372036854775807]]`))
+	plan, err := Scan(bg, root, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Sessions) != 2 || len(plan.Refusals) != 2 {
+		t.Fatalf("plan = %+v, want the two fixture sessions and two refusals", plan)
+	}
+	for _, r := range plan.Refusals {
+		if r.Reason != ReasonMalformed {
+			t.Fatalf("refusal %+v, want %s", r, ReasonMalformed)
+		}
+	}
+}
+
+func setLimit(t *testing.T, n int64) {
+	t.Helper()
+	old := sessionLimit
+	sessionLimit = n
+	t.Cleanup(func() { sessionLimit = old })
+}
+
+// The working set of a translation is bounded: a session whose export lines
+// pass the limit is refused whole, and so is a file of events translated to
+// nothing, whose seq map alone would grow without bound.
+func TestSessionPastTheLimitIsRefused(t *testing.T) {
+	setLimit(t, 2048)
+	plan, err := Scan(bg, fixture, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Refusals) != 1 || plan.Refusals[0].Reason != ReasonTooLarge || !strings.Contains(plan.Refusals[0].File, "sess-a") {
+		t.Fatalf("plan = %+v, want sess-a refused as %s", plan, ReasonTooLarge)
+	}
+	dir := filepath.Join(t.TempDir(), "up")
+	path := filepath.Join(dir, "s", "session.v4.jsonl")
+	var b strings.Builder
+	b.WriteString(headerV4)
+	for i := range 1000 {
+		b.WriteString(`{"type":"schedule/change","seq":` + strconv.Itoa(i) + `,"time":1,"data":{}}` + "\n")
+	}
+	writeFile(t, path, b.String())
+	_, err = translateFile(dir, sessionFile{path: path, format: Format}, event.Default())
+	var rf *refusal
+	if !errors.As(err, &rf) || rf.reason != ReasonTooLarge {
+		t.Fatalf("err = %v, want a %s refusal", err, ReasonTooLarge)
+	}
+}
+
+// Parents are imported before their children; a link is kept only to a parent
+// of the plan, and one outside it (or in a cycle) is listed as dropped.
+func TestLineageOrdersParentsFirst(t *testing.T) {
+	got := lineage([]Session{{ID: "a", Parent: "b"}, {ID: "b"}, {ID: "c", Parent: "c"}, {ID: "d", Parent: "x"}})
+	want := []Session{{ID: "b"}, {ID: "c", Unlinked: "c"}, {ID: "d", Unlinked: "x"}, {ID: "a", Parent: "b"}}
+	if !slices.EqualFunc(got, want, func(a, b Session) bool { return a.ID == b.ID && a.Parent == b.Parent && a.Unlinked == b.Unlinked }) {
+		t.Fatalf("lineage = %+v, want %+v", got, want)
+	}
+}
+
+// The child keeps its parent imported in the same run (the golden holds the
+// creator); a home whose own native session has the parent's id never becomes
+// the child's creator, by the importer or by the store's KeepCreator check.
+func TestParentLinkBindsOnlyToTheImportedParent(t *testing.T) {
+	_, s, blobs := openHome(t)
+	plan, err := Scan(bg, fixture, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(bg, plan, event.Default(), blobs, s); err != nil {
+		t.Fatal(err)
+	}
+	if h := storedHeader(t, s, "sess-b"); h.Creator != "sess-a" {
+		t.Fatalf("sess-b creator = %q, want sess-a", h.Creator)
+	}
+
+	_, s2, blobs2 := openHome(t)
+	if _, err := s2.Create(bg, store.Header{ID: "sess-a", CreatedAt: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}, store.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(fixture, "--work-demo--", "sess-b", "session.v4.jsonl")
+	tr, err := translateFile(fixture, sessionFile{path: child, format: Format}, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = tr.importInto(bg, s2, sqlite.ImportOptions{KeepCreator: true})
+	if se := (*store.Error)(nil); !errors.As(err, &se) || se.Code != sqlite.CodeInvalidExport || !strings.Contains(se.Msg, "not a session imported") {
+		t.Fatalf("KeepCreator to a native session: err = %v, want it refused", err)
+	}
+	only := Plan{Root: fixture, Sessions: lineage([]Session{plan.Sessions[1]}), Refusals: []Refusal{}}
+	res, err := Run(bg, only, event.Default(), blobs2, s2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Imported) != 1 || res.Imported[0].Unlinked != "sess-a" {
+		t.Fatalf("imported %+v, want sess-b with its link dropped", res.Imported)
+	}
+	if h := storedHeader(t, s2, "sess-b"); h.Creator != "" {
+		t.Fatalf("sess-b bound to the home's native sess-a (creator %q)", h.Creator)
+	}
+}
+
+func storedHeader(t *testing.T, s *sqlite.Store, id string) store.Header {
+	t.Helper()
+	for _, sum := range list(t, s) {
+		if sum.Header.ID == id {
+			return sum.Header
+		}
+	}
+	t.Fatalf("no session %s", id)
+	return store.Header{}
 }

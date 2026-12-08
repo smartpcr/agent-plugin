@@ -13,11 +13,11 @@
 {"seq":11,"time":1767225612000,"type":"turn/end","pv":2,"data":"{\"reason\":{\"kind\":\"completed\"},\"turn\":1}"}
 {"seq":12,"time":1767225613000,"type":"user/message","pv":1,"op":2,"start":2,"end":9,"sources":[2,3,4,5,6,7,8,9],"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"Summary so far: notes.txt says buy milk.\"}}],\"id\":\"upstream-13\",\"role\":\"user\",\"source\":{\"data\":{\"seq\":13,\"source\":\"context\"},\"kind\":\"upstream-import\",\"producers\":[\"upstream format 4\"]}}}"}
 {"dsh_export_end":{"events":13,"sha256":"b0188fcbe80559631982d9e7017df898a097b8a2ba9a9ac199e4127415039344"}}
-{"dsh_export":1,"session":{"id":"sess-b","created_at":"2026-01-01T00:05:00Z","cwd":"/work/demo","origin":"subagent","delegation_depth":1},"inherited":0}
+{"dsh_export":1,"session":{"id":"sess-b","created_at":"2026-01-01T00:05:00Z","cwd":"/work/demo","origin":"subagent","creator":"sess-a","delegation_depth":1},"inherited":0}
 {"seq":0,"time":1767225600000,"type":"turn/start","pv":1,"data":"{\"turn\":1}"}
 {"seq":1,"time":1767225601000,"type":"user/message","pv":1,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"Say hello.\"}}],\"id\":\"upstream-1\",\"role\":\"user\",\"source\":{\"data\":{\"seq\":1},\"kind\":\"upstream-import\",\"producers\":[\"upstream format 4\"]}}}"}
 {"seq":2,"time":1767225602000,"type":"step/start","pv":1,"data":"{\"step\":1,\"turn\":1}"}
 {"seq":3,"time":1767225603000,"type":"assistant/message","pv":4,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"Hello.\"}}],\"id\":\"upstream-3\",\"role\":\"assistant\",\"source\":{\"data\":{\"model\":\"deepseek-chat\",\"provider\":\"deepseek\",\"seq\":3},\"kind\":\"upstream-import\",\"producers\":[\"upstream format 4\"]}}}"}
 {"seq":4,"time":1767225604000,"type":"step/end","pv":2,"data":"{\"step\":1,\"turn\":1}"}
 {"seq":5,"time":1767225605000,"type":"turn/end","pv":2,"data":"{\"reason\":{\"kind\":\"completed\"},\"turn\":1}"}
-{"dsh_export_end":{"events":6,"sha256":"5ed75a82f2529f89568b13840314c53915ab22f28c36960bb68d5378660ab0e0"}}
+{"dsh_export_end":{"events":6,"sha256":"3d560f6f698debed527e78f36c7305a29ff918c202e251e0bd1cec6c1e63866a"}}
