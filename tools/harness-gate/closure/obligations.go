@@ -139,6 +139,47 @@ var M4HeldOpen = []M4HeldItem{
 	{ID: "H-20", OpeningStep: "42.7", ClosingStep: "50.8"},  // UISIDE-9: "Open in" (HOST-9)
 }
 
+// M5HeldItem is one item of the harness:DSH-M5 held-open register: closed by an M5
+// step, or withdrawn (Withdrawn says how it was delivered instead).
+type M5HeldItem struct {
+	ID, ClosingStep, Withdrawn string
+}
+
+// M5HeldOpen is the harness:DSH-M5 held-open register (impl.md sec. 10.3; C238): the
+// items M4 opened for an M5 step to close. H-19 is withdrawn, never held open. At the
+// M5 close the register reads empty (M5-DOD-6).
+var M5HeldOpen = []M5HeldItem{
+	{ID: "H-15", ClosingStep: "50.8"},  // HUMAN-10: a confirmed session upload attached to feedback (VIEW-9)
+	{ID: "H-20", ClosingStep: "50.8"},  // UISIDE-9: "Open in" (HOST-9)
+	{ID: "H-16", ClosingStep: "52.13"}, // UISET-7: account linking for a protected MCP server (CONNECT-4)
+	{ID: "H-17", ClosingStep: "52.13"}, // UISET-7: connectors (CONNECT-9)
+	{ID: "H-18", ClosingStep: "52.13"}, // UIWORK-6: the job of a background run (PTC-6)
+	{ID: "H-19", Withdrawn: "delivered as WEBAPP-10 in 50.7"},
+}
+
+// M5StillHeldOpen are the M5 register items still open when the steps for which
+// closed reports true have closed: "H-15 (closes at step 50.8)". A withdrawn item is
+// never listed.
+func M5StillHeldOpen(closed func(step string) bool) []string {
+	var out []string
+	for _, h := range M5HeldOpen {
+		if h.Withdrawn == "" && !closed(h.ClosingStep) {
+			out = append(out, fmt.Sprintf("%s (closes at step %s)", h.ID, h.ClosingStep))
+		}
+	}
+	return out
+}
+
+// M5RegisterBlockers are the M5 close's held-open blockers: the register must read
+// empty (M5-DOD-6), so each item still open is one.
+func M5RegisterBlockers(closed func(step string) bool) []string {
+	var out []string
+	for _, h := range M5StillHeldOpen(closed) {
+		out = append(out, fmt.Sprintf("held-open item %s is still open; the register must read empty at the M5 close (M5-DOD-6)", h))
+	}
+	return out
+}
+
 var coveragePercent = regexp.MustCompile(`(\d+(?:\.\d+)?)\s?%`)
 
 // builtExtras are the blockers of MinCoverage and DefaultsCite.

@@ -165,6 +165,7 @@ var Stories = map[string]Story{
 			},
 		},
 	},
+	M5Story: m5Story,
 }
 
 // m3BuiltIn is the stage that builds each harness:DSH-M3 deliverable: the

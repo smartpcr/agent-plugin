@@ -9,9 +9,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
 // An evidence record (--evidence FILE; M1-G-TOOL-12, M1-G-TOOL-18) is one gate run
@@ -198,4 +202,39 @@ func (e *errWriter) Write(p []byte) (int, error) {
 		e.err = err
 	}
 	return len(p), nil
+}
+
+// lintM5Evidence is the C238 evidence lint of a harness:DSH-M5 stage record rec under
+// root (TEC-5 rule 6, INV-M5-14, M5-EV-3): a line holding a secret shape (the patterns
+// of acceptance/secretscan.go) is named by record and line, never by its value; and
+// every scenario row that ran outside the gate venue (passed or failed) names the
+// version of every external program it drove (a Versions or External versions cell)
+// and the account class used, never the credential.
+func lintM5Evidence(root string, rec *closure.Record) []string {
+	var out []string
+	hits, err := acceptance.ScanSecrets([]string{filepath.Join(root, filepath.FromSlash(rec.Path))}, nil)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: the evidence lint cannot read it: %v", rec.Path, err)}
+	}
+	for _, h := range hits {
+		out = append(out, fmt.Sprintf("%s:%d: holds a secret shape (%s); a record names the account class, never the credential (TEC-5 rule 6, M5-EV-3)", rec.Path, h.Line, h.Kind))
+	}
+	blank := func(v string) bool { return v == "" || v == "--" || strings.EqualFold(v, "none") }
+	for _, r := range rec.Scenarios.Rows {
+		result := strings.ToLower(r.Get("result"))
+		if strings.EqualFold(r.Get("venue"), "gate") || !(strings.HasPrefix(result, "pass") || strings.HasPrefix(result, "fail")) {
+			continue
+		}
+		var missing []string
+		if blank(r.Get("versions")) && blank(r.Get("external versions")) {
+			missing = append(missing, "external program version")
+		}
+		if blank(r.Get("account class")) {
+			missing = append(missing, "account class")
+		}
+		if len(missing) > 0 {
+			out = append(out, fmt.Sprintf("%s:%d: %s reads %q but names no %s (TEC-5 rule 6, INV-M5-14)", rec.Path, r.Line, r.Get("scenario"), r.Get("result"), strings.Join(missing, " and no ")))
+		}
+	}
+	return out
 }

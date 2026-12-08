@@ -43,7 +43,31 @@ const (
 	OpenListHeading        = "## Open list"
 	statusPrefix           = "Closure status:"
 	coveragePrefix         = "Coverage:"
+	runKindPrefix          = "Run kind:"
 )
+
+// The run kinds of a harness:DSH-M5 guarded record (D-M5-1): a rehearsal is accepted
+// and never counts; only a counted record, made once DH-S-48 has closed, completes
+// its batch.
+const (
+	RunKindRehearsal = "rehearsal"
+	RunKindCounted   = "counted"
+)
+
+// The M5 results that remove a row from its stage's exit set (harness:DSH-M5 tech-spec
+// sec. 0.1): ResultCredentialPolicy only for CredentialPolicyScenarios (D-M5-3), and
+// DroppedEnvironment(<service>) with the row's preflight record linked (D-M5-5).
+const ResultCredentialPolicy = "open (credential policy)"
+
+// droppedResult matches "dropped (environment unavailable: <service>)"; group 1 is the
+// service.
+var droppedResult = regexp.MustCompile(`^dropped \(environment unavailable:\s*([^()]*?)\s*\)$`)
+
+// DroppedEnvironment is the result of an M5 row whose environment could not be
+// obtained (D-M5-5).
+func DroppedEnvironment(service string) string {
+	return "dropped (environment unavailable: " + service + ")"
+}
 
 // ResultMacOSReturnStage is the result of a macOS or Safari row of an M4 stage
 // (harness:DSH-M4 decision D-2, M4-I-10): the row is excluded from the stage's
@@ -141,6 +165,10 @@ type Record struct {
 	// Coverage holds the text after each "Coverage:" line outside code fences and tables.
 	Coverage []string
 
+	// RunKind is the lower-cased value of the "Run kind:" line of an M5 guarded record
+	// (RunKindRehearsal or RunKindCounted; D-M5-1), "" when it has none.
+	RunKind string
+
 	// Extra holds the tables of the additional headings ParseDocument was asked for.
 	Extra map[string]*Table
 }
@@ -227,6 +255,10 @@ func ParseDocument(path string, r io.Reader, extra ...string) (*Record, error) {
 		}
 		if v, ok := strings.CutPrefix(trimmed, coveragePrefix); ok {
 			rec.Coverage = append(rec.Coverage, strings.TrimSpace(v))
+			continue
+		}
+		if v, ok := strings.CutPrefix(trimmed, runKindPrefix); ok {
+			rec.RunKind = strings.ToLower(strings.Trim(strings.TrimSpace(v), "`"))
 			continue
 		}
 		if cur == nil || done {

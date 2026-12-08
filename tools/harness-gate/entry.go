@@ -15,6 +15,7 @@ import (
 var entryDecisions = map[string]string{
 	"harness:DSH-M2": "M2-DEC-1",
 	"harness:DSH-M3": "M3-DEC-1",
+	"harness:DSH-M5": "D-M5-1",
 }
 
 // stageEntry is a stage's own entry, checked by --stage on top of the story entry:
@@ -39,18 +40,30 @@ var stageEntries = map[string]map[string]stageEntry{
 // index. --stage (harness:DSH-M3 DH-S-22 only; any other value is a usage error) also
 // checks the stage's own entry. The gate venue does not call it.
 func runEntry(args []string, stdout, stderr io.Writer) int {
-	var story, stage, step string
+	var story, stage, step, run string
 	var scored bool
 	root, ok := subcommandFlags("entry", args, stderr, func(fs *flag.FlagSet) {
 		fs.StringVar(&story, "story", closure.DefaultStory, "the story whose entry condition is checked")
 		fs.StringVar(&stage, "stage", "", "also check this stage's own entry (harness:DSH-M3: DH-S-22; harness:DSH-M4: DH-S-23..DH-S-48)")
 		fs.BoolVar(&scored, "scored", false, "harness:DSH-M4: the run is a scored acceptance run (D-1, M4-C-1)")
 		fs.StringVar(&step, "step", "", "harness:DSH-M4: one step started on its own, e.g. 27.8")
+		fs.StringVar(&run, "run", "", "harness:DSH-M5: build, gate, closure, rehearsal, counted or run (D-M5-1)")
 	})
 	if !ok {
 		return 2
 	}
-	story, stage, step = strings.TrimSpace(story), strings.TrimSpace(stage), strings.TrimSpace(step)
+	story, stage, step, run = strings.TrimSpace(story), strings.TrimSpace(stage), strings.TrimSpace(step), strings.TrimSpace(run)
+	if story == closure.M5Story {
+		if scored || step != "" {
+			fmt.Fprintf(stderr, "harness-gate entry: --scored and --step are harness:DSH-M4 flags; %s takes --run\n", story)
+			return 2
+		}
+		return runM5Entry(root, stage, run, stdout, stderr)
+	}
+	if run != "" {
+		fmt.Fprintf(stderr, "harness-gate entry: --run is a %s flag, not %s's\n", closure.M5Story, story)
+		return 2
+	}
 	if story == m4Story {
 		return runM4Entry(root, stage, scored, step, stdout, stderr)
 	}
