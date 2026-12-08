@@ -1092,6 +1092,20 @@ const (
 	ProductSignOut        Key = "product.sign-out"
 )
 
+// The speech namespace (DH-D-XCUA-4): one message per outcome code of x/speech,
+// keyed by the code with its slash as a dot.
+const (
+	SpeechUnavailable         Key = "speech.unavailable"
+	SpeechUnknownProvider     Key = "speech.unknown-provider"
+	SpeechUnsupportedLanguage Key = "speech.unsupported-language"
+	SpeechInvalidAudio        Key = "speech.invalid-audio"
+	SpeechTooLarge            Key = "speech.too-large"
+	SpeechBusy                Key = "speech.busy"
+	SpeechTimeout             Key = "speech.timeout"
+	SpeechFailed              Key = "speech.failed"
+	SpeechSharingOff          Key = "speech.sharing-off"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
@@ -1231,6 +1245,8 @@ var keys = []Key{
 	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
 	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
+	SpeechUnavailable, SpeechUnknownProvider, SpeechUnsupportedLanguage, SpeechInvalidAudio, SpeechTooLarge,
+	SpeechBusy, SpeechTimeout, SpeechFailed, SpeechSharingOff,
 }
 
 // Keys are the typed keys, in declaration order.

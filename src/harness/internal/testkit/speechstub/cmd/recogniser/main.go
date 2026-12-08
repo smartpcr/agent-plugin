@@ -32,7 +32,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "recogniser: not a RIFF/WAVE file")
 		os.Exit(2)
 	}
-	record(fmt.Sprintf("transcribe %s %s %d", wav, language, len(b)))
+	record(fmt.Sprintf("transcribe %s %s %d %d", wav, language, len(b), os.Getpid()))
 	if d, err := time.ParseDuration(os.Getenv("SPEECHSTUB_SLEEP")); err == nil && d > 0 {
 		time.Sleep(d)
 	}
@@ -42,6 +42,14 @@ func main() {
 	}
 	if n, _ := strconv.Atoi(os.Getenv("SPEECHSTUB_NOISE")); n > 0 {
 		fmt.Print(strings.Repeat("x", n))
+	}
+	if os.Getenv("SPEECHSTUB_BLANK") != "" {
+		if field := os.Getenv("SPEECHSTUB_JSON"); field != "" {
+			fmt.Printf("{%q: null}\n", field)
+			return
+		}
+		fmt.Println("  ")
+		return
 	}
 	text := os.Getenv("SPEECHSTUB_TEXT")
 	if text == "" {

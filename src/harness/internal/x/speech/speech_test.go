@@ -1,8 +1,10 @@
 package speech_test
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
 )
 
@@ -13,6 +15,16 @@ func TestReasonsAreDeclared(t *testing.T) {
 			t.Errorf("reason %q is not a valid, unique speech reason", r)
 		}
 		seen[string(r)] = true
+	}
+}
+
+// Every outcome code has its message in the speech namespace, in English and
+// Chinese (area spec sec. 6.1; P-18 for speech/sharing-off).
+func TestReasonsHaveMessages(t *testing.T) {
+	for _, r := range speech.Reasons {
+		if key := msg.Key(strings.Replace(string(r), "/", ".", 1)); !msg.Has(key) {
+			t.Errorf("reason %q has no message %q in every language", r, key)
+		}
 	}
 }
 

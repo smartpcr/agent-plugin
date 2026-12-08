@@ -49,8 +49,11 @@ type Options struct {
 	Exit int
 	// Noise, when positive, is how many bytes the recogniser prints before its text.
 	Noise int
-	// Record, when set, is a file the recogniser appends one line per run to:
-	// "transcribe <wav> <language> <bytes>".
+	// Blank makes the recogniser answer with no text: whitespace, or a JSON
+	// null in the JSONField.
+	Blank bool
+	// Record, when set, is a file the recogniser appends one line per run to,
+	// before it sleeps: "transcribe <wav> <language> <bytes> <pid>".
 	Record string
 }
 
@@ -71,6 +74,9 @@ func (o Options) Env() []string {
 	}
 	if o.Noise > 0 {
 		env = append(env, "SPEECHSTUB_NOISE="+strconv.Itoa(o.Noise))
+	}
+	if o.Blank {
+		env = append(env, "SPEECHSTUB_BLANK=1")
 	}
 	if o.Record != "" {
 		env = append(env, "SPEECHSTUB_RECORD="+o.Record)

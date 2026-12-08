@@ -841,5 +841,14 @@
   "work.schedules.target.new": "每次一个新会话",
   "work.schedules.save": "保存",
   "work.schedules.conflict": "此计划已在别处修改（当前修订 %d）。您的输入已保留：再次保存以应用，或重新加载以放弃。",
-  "work.schedules.invalid": "无法读取此计划（%s）；只能删除。"
+  "work.schedules.invalid": "无法读取此计划（%s）；只能删除。",
+  "speech.unavailable": "语音识别不可用：%s",
+  "speech.unknown-provider": "没有名为 %s 的语音提供方。",
+  "speech.unsupported-language": "语音提供方无法识别语言 %s。",
+  "speech.invalid-audio": "该录音不是语音提供方可读取的音频。",
+  "speech.too-large": "该录音的时长或大小超出语音提供方的上限。",
+  "speech.busy": "语音提供方正在处理其他录音，请稍后再试。",
+  "speech.timeout": "语音提供方转写该录音耗时过长。",
+  "speech.failed": "语音提供方未能转写该录音。",
+  "speech.sharing-off": "数据共享设置已关闭向语音服务发送录音。"
 }

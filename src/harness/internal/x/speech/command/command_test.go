@@ -6,16 +6,19 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/speechstub"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core"
@@ -117,9 +120,19 @@ func TestCommandJSONOutputAndLanguage(t *testing.T) {
 	if lines := speechstub.Records(t, rec); len(lines) != 1 || !strings.Contains(lines[0], " zh ") {
 		t.Fatalf("records = %q", lines)
 	}
-	p = newProvider(t, t.TempDir(), command.Config{Output: "json:missing"}, speechstub.Options{JSONField: "text"})
-	if _, err := p.Transcribe(context.Background(), wave.Silence(time.Second/4), "auto"); outer(err) != speech.ReasonFailed {
-		t.Fatalf("missing JSON field: %v", err)
+	for name, o := range map[string]struct {
+		output string
+		stub   speechstub.Options
+	}{
+		"missing JSON field": {"json:missing", speechstub.Options{JSONField: "text"}},
+		"null JSON field":    {"json:text", speechstub.Options{JSONField: "text", Blank: true}},
+		"blank JSON field":   {"json:text", speechstub.Options{JSONField: "text", Text: "   "}},
+		"blank text":         {"text", speechstub.Options{Blank: true}},
+	} {
+		p = newProvider(t, t.TempDir(), command.Config{Output: o.output}, o.stub)
+		if got, err := p.Transcribe(context.Background(), wave.Silence(time.Second/4), "auto"); outer(err) != speech.ReasonFailed || got.Text != "" {
+			t.Errorf("%s: Transcribe = %+v, %v; want speech/failed", name, got, err)
+		}
 	}
 }
 
@@ -232,5 +245,148 @@ func TestCommandConfig(t *testing.T) {
 	}
 	if _, err := command.New(command.Options{Config: c, RunDir: "relative"}); err == nil {
 		t.Error("relative run directory accepted")
+	}
+}
+
+// A recording that cannot be removed fails the call: no text is returned while
+// audio may survive.
+func TestCommandCleanupFailureFails(t *testing.T) {
+	runDir, stuck := t.TempDir(), errors.New("the recording is locked")
+	var removed []string
+	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{})
+	p, err := command.New(command.Options{
+		Config: command.Config{Command: stub(t), Args: []string{command.PlaceholderWAV}},
+		RunDir: runDir, Env: env, Plan: unconfined(),
+		Remove: func(dir string) error { removed = append(removed, dir); return stuck },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Transcribe(context.Background(), wave.Silence(time.Second/4), "auto")
+	if outer(err) != speech.ReasonFailed || !errors.Is(err, stuck) || got.Text != "" {
+		t.Fatalf("Transcribe = %+v, %v; want speech/failed wrapping the removal error", got, err)
+	}
+	if len(removed) != 1 || filepath.Dir(removed[0]) != runDir || !strings.Contains(err.Error(), removed[0]) {
+		t.Fatalf("removed %q under %q; error %v", removed, runDir, err)
+	}
+}
+
+// Cancelling a running recognition stops the program and removes the recording;
+// a cancelled queued call never starts one.
+func TestCommandCancelStopsTheRecogniser(t *testing.T) {
+	runDir, rec, wav := t.TempDir(), filepath.Join(t.TempDir(), "record"), wave.Silence(time.Second/4)
+	p := newProvider(t, runDir, command.Config{MaxPending: 2}, speechstub.Options{Sleep: time.Minute, Record: rec})
+	ctx, cancel := context.WithCancel(t.Context())
+	done, finished := make(chan error, 1), make(chan struct{})
+	t.Cleanup(func() { cancel(); <-finished })
+	go func() {
+		defer close(finished)
+		_, err := p.Transcribe(ctx, wav, "auto")
+		done <- err
+	}()
+	procwait.Until(t.Context(), t, func() bool { return len(speechstub.Records(t, rec)) == 1 })
+	fields := strings.Fields(speechstub.Records(t, rec)[0])
+	pid, err := strconv.Atoi(fields[len(fields)-1])
+	if err != nil {
+		t.Fatalf("record %q: %v", fields, err)
+	}
+
+	queued, drop := context.WithCancel(t.Context())
+	drop()
+	if _, err := p.Transcribe(queued, wav, "auto"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled queued call: %v", err)
+	}
+
+	cancel()
+	if err := <-done; !herr.Has(err, subprocess.ReasonCanceled) || !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled running call: %v", err)
+	}
+	procwait.Until(t.Context(), t, func() bool { return subprocesstest.Exited(pid) })
+	if n := len(speechstub.Records(t, rec)); n != 1 {
+		t.Errorf("the recogniser ran %d times; the queued call must not start it", n)
+	}
+	if left, err := os.ReadDir(runDir); err != nil || len(left) != 0 {
+		t.Errorf("run directory after cancel = %v, %v", left, err)
+	}
+}
+
+// seam is a sandbox.Service that records the policies it is asked to plan and
+// fails each call with the next error in fail.
+type seam struct {
+	policies []sandbox.Policy
+	fail     []error
+}
+
+func (s *seam) Describe(context.Context) []sandbox.Status { return nil }
+func (s *seam) Reprobe(context.Context) []sandbox.Status  { return nil }
+func (s *seam) Prepare(_ context.Context, p sandbox.Policy, _ []string) (sandbox.Launch, error) {
+	s.policies = append(s.policies, p)
+	if len(s.fail) > 0 {
+		err := s.fail[0]
+		s.fail = s.fail[1:]
+		return sandbox.Launch{}, err
+	}
+	return sandbox.Trusted("speech planner test seam"), nil
+}
+
+// The production planner asks for a read-only helper whose one write root is
+// the recording's own directory, with no network (DH-T-XCUA-8).
+func TestSandboxPlannerConfinesTheRecogniser(t *testing.T) {
+	runDir, wav := t.TempDir(), wave.Silence(time.Second/4)
+	transcribe := func(plan command.Planner) error {
+		p, err := command.New(command.Options{Config: command.Config{Command: stub(t), Args: []string{command.PlaceholderWAV}},
+			RunDir: runDir, Env: subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{}), Plan: plan})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Transcribe(context.Background(), wav, "auto")
+		return err
+	}
+
+	r, s := &sandboxtest.Resolver{}, &seam{}
+	if err := transcribe(command.SandboxPlanner(r, s, command.ConfinementRequired)); err != nil {
+		t.Fatal(err)
+	}
+	h := r.Helpers()
+	if len(h) != 1 || h[0].Kind != command.HelperKind || h[0].Network || h[0].Unconfined || !h[0].Owned || h[0].Require != "" ||
+		len(h[0].WriteRoots) != 1 || filepath.Dir(h[0].WriteRoots[0]) != runDir {
+		t.Fatalf("helper requests = %+v", h)
+	}
+	pol := s.policies[0]
+	if pol.Mode() != sandbox.WorkspaceWrite || pol.Network() || len(pol.WriteRoots()) != 1 ||
+		pol.WriteRoots()[0] != (sandbox.WriteRoot{Path: h[0].WriteRoots[0], Source: sandbox.SourceHelperOwned}) {
+		t.Fatalf("planned policy: mode %s network %v roots %+v", pol.Mode(), pol.Network(), pol.WriteRoots())
+	}
+
+	// Strict asks for full confinement and does not give up the network denial.
+	unenforceable := herr.New(sandbox.CodeNetworkUnenforceable, "no network denial here")
+	r, s = &sandboxtest.Resolver{}, &seam{fail: []error{unenforceable}}
+	if err := transcribe(command.SandboxPlanner(r, s, command.ConfinementStrict)); outer(err) != speech.ReasonUnavailable || !herr.Has(err, sandbox.CodeNetworkUnenforceable) {
+		t.Errorf("strict on a backend that cannot deny the network: %v", err)
+	}
+	if h := r.Helpers(); len(h) != 1 || h[0].Require != sandbox.RequireFull {
+		t.Errorf("strict helper requests = %+v", h)
+	}
+	// Required runs with what the backend governs.
+	r, s = &sandboxtest.Resolver{}, &seam{fail: []error{unenforceable}}
+	if err := transcribe(command.SandboxPlanner(r, s, command.ConfinementRequired)); err != nil {
+		t.Errorf("required on a backend that cannot deny the network: %v", err)
+	}
+	if h := r.Helpers(); len(h) != 2 || h[0].Network || !h[1].Network {
+		t.Errorf("required helper requests = %+v", h)
+	}
+
+	// Nothing falls back to an unconfined plan.
+	for name, plan := range map[string]command.Planner{
+		"no resolver":        command.SandboxPlanner(nil, &seam{}, command.ConfinementRequired),
+		"no seam":            command.SandboxPlanner(&sandboxtest.Resolver{}, nil, command.ConfinementRequired),
+		"off, kind unlisted": command.SandboxPlanner(&sandboxtest.Resolver{}, &seam{}, command.ConfinementOff),
+	} {
+		if err := transcribe(plan); outer(err) != speech.ReasonUnavailable || !herr.Has(err, sandbox.CodeUnavailable) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if left, err := os.ReadDir(runDir); err != nil || len(left) != 0 {
+		t.Errorf("run directory = %v, %v", left, err)
 	}
 }

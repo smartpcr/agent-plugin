@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -139,6 +140,8 @@ type Options struct {
 	LookPath func(name string, env subprocess.Env) (string, error)
 	// Plan is the sandbox plan seam; nil refuses every run as unavailable.
 	Plan Planner
+	// Remove deletes a recording's directory; nil is os.RemoveAll.
+	Remove func(dir string) error
 }
 
 // Provider is the command speech.Provider.
@@ -165,6 +168,9 @@ func New(o Options) (*Provider, error) {
 	}
 	if o.LookPath == nil {
 		o.LookPath = subprocess.Lookup
+	}
+	if o.Remove == nil {
+		o.Remove = os.RemoveAll
 	}
 	return &Provider{o: o, pending: make(chan struct{}, cfg.MaxPending), running: make(chan struct{}, 1)}, nil
 }
@@ -217,7 +223,7 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	return p.run(ctx, wav, language)
 }
 
-func (p *Provider) run(ctx context.Context, wav []byte, language string) (speech.Transcript, error) {
+func (p *Provider) run(ctx context.Context, wav []byte, language string) (t speech.Transcript, err error) {
 	c := p.o.Config
 	prog, err := p.program()
 	if err != nil {
@@ -233,7 +239,14 @@ func (p *Provider) run(ctx context.Context, wav []byte, language string) (speech
 	if err != nil {
 		return speech.Transcript{}, err
 	}
-	defer os.RemoveAll(dir)
+	// A recording that cannot be removed fails the call, whatever the program
+	// answered: nothing of the audio may outlive it.
+	defer func() {
+		if rmErr := p.o.Remove(dir); rmErr != nil {
+			t, err = speech.Transcript{}, herr.Wrap(speech.ReasonFailed, errors.Join(rmErr, err),
+				fmt.Sprintf("the recording under %s could not be removed", dir))
+		}
+	}()
 	file := filepath.Join(dir, "recording.wav")
 	if err := os.WriteFile(file, wav, 0o600); err != nil {
 		return speech.Transcript{}, err
@@ -265,11 +278,16 @@ func (p *Provider) run(ctx context.Context, wav []byte, language string) (speech
 	return speech.Transcript{Text: text, RecognitionSeconds: took}, nil
 }
 
-// parse reads the transcript from the program's output.
+// parse reads the transcript from the program's output; output with no text in
+// it is a failure, not an empty transcript.
 func (p *Provider) parse(out []byte) (string, error) {
 	field := jsonField(p.o.Config.Output)
 	if field == "" {
-		return strings.TrimSpace(string(out)), nil
+		text := strings.TrimSpace(string(out))
+		if text == "" {
+			return "", herr.New(speech.ReasonFailed, "the recognition program printed no text")
+		}
+		return text, nil
 	}
 	var obj map[string]json.RawMessage
 	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&obj); err != nil {
@@ -279,7 +297,10 @@ func (p *Provider) parse(out []byte) (string, error) {
 	if raw, ok := obj[field]; !ok || json.Unmarshal(raw, &text) != nil {
 		return "", herr.Newf(speech.ReasonFailed, "the recognition program's output has no text field %q", field)
 	}
-	return strings.TrimSpace(text), nil
+	if text = strings.TrimSpace(text); text == "" {
+		return "", herr.Newf(speech.ReasonFailed, "the recognition program's text field %q is empty", field)
+	}
+	return text, nil
 }
 
 // SandboxPlanner is the production Planner: the helper policy r issues for kind

@@ -1,0 +1,169 @@
+package remote_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/speechstub"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/remote"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/wave"
+)
+
+// outer is the error's own reason: the outermost herr code.
+func outer(err error) herr.Reason {
+	var e *herr.Error
+	if !errors.As(err, &e) {
+		return ""
+	}
+	return herr.Reason(e.Reason())
+}
+
+func shared(endpoint string, enabled bool) sharing.Config {
+	return sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.SpeechAudio: {Enabled: enabled, Endpoint: endpoint}}}
+}
+
+// selected is a registry with the remote provider over gate registered and selected.
+func selected(t *testing.T, ep *speechstub.Endpoint, gate *sharing.Gate, cfg remote.Config) (*core.Registry, *remote.Provider) {
+	t.Helper()
+	if cfg.URL == "" {
+		cfg.URL = ep.URL()
+	}
+	p, err := remote.New(remote.Options{Config: cfg, Gate: gate, Egress: egress.New(egress.Config{}),
+		Credential: func(_ context.Context, ref string) (string, error) { return "token-for-" + ref, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := core.New(core.Config{DefaultProvider: remote.DefaultID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Register(p); err != nil {
+		t.Fatal(err)
+	}
+	return reg, p
+}
+
+// Scenario: Remote provider is a sender.
+func TestRemoteProviderIsASender(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg    sharing.Config
+		lookup func(string) (string, bool)
+		cause  herr.Reason
+	}{
+		"speech-audio disabled": {cfg: shared("", false), cause: sharing.ReasonDisabled},
+		"master switch off":     {cfg: sharing.Config{Off: true, Kinds: shared("", true).Kinds}, cause: sharing.ReasonOff},
+		"switch off by env": {cfg: shared("", true), cause: sharing.ReasonOff,
+			lookup: func(n string) (string, bool) { return "1", n == sharing.EnvOff }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ep := speechstub.NewEndpoint(t)
+			s := tc.cfg.Kinds[sharing.SpeechAudio]
+			s.Endpoint = ep.Origin()
+			tc.cfg.Kinds[sharing.SpeechAudio] = s
+			gate := sharing.New(tc.cfg, tc.lookup)
+			reg, p := selected(t, ep, gate, remote.Config{})
+			if st := p.Status(); st.State != speech.StateUnavailable || !strings.Contains(st.Reason, string(tc.cause)) {
+				t.Errorf("Status = %+v", st)
+			}
+			_, err := reg.Transcribe(context.Background(), speech.Request{WAV: wave.Silence(time.Second)})
+			if got := outer(err); got != speech.ReasonSharingOff {
+				t.Fatalf("Reason() = %q (%v), want speech/sharing-off", got, err)
+			}
+			if !herr.Has(err, tc.cause) || herr.Kind(err) != tc.cause {
+				t.Errorf("the gate's %s is not kept as the cause: %v", tc.cause, err)
+			}
+			if n := len(ep.Requests()); n != 0 {
+				t.Errorf("the endpoint received %d requests", n)
+			}
+			if n := gate.Live(); n != 0 {
+				t.Errorf("the gate holds %d permits", n)
+			}
+		})
+	}
+}
+
+func TestRemoteTranscribesWhileShared(t *testing.T) {
+	ep := speechstub.NewEndpoint(t)
+	gate := sharing.New(shared(ep.Origin(), true), nil)
+	reg, p := selected(t, ep, gate, remote.Config{Model: "whisper-1", Credential: "speech", Languages: []string{"auto", "en"}})
+	if st := p.Status(); st.State != speech.StateReady {
+		t.Fatalf("Status = %+v", st)
+	}
+	if i := p.Info(); i.Location != speech.Cloud || i.Endpoint != ep.Origin() {
+		t.Errorf("Info = %+v", i)
+	}
+	wav := wave.Silence(time.Second)
+	got, err := reg.Transcribe(context.Background(), speech.Request{WAV: wav, Language: "en"})
+	if err != nil || got.Text != speechstub.Text {
+		t.Fatalf("Transcribe = %+v, %v", got, err)
+	}
+	reqs := ep.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("requests = %+v", reqs)
+	}
+	r := reqs[0]
+	if r.Method != http.MethodPost || r.Audio != len(wav) || r.Fields["model"] != "whisper-1" || r.Fields["language"] != "en" ||
+		r.Authorization != "Bearer token-for-speech" || !strings.HasPrefix(r.ContentType, "multipart/form-data") {
+		t.Errorf("request = %+v", r)
+	}
+	if n := gate.Live(); n != 0 {
+		t.Errorf("the permit was kept: %d live", n)
+	}
+
+	// auto sends no language field.
+	if _, err := reg.Transcribe(context.Background(), speech.Request{WAV: wav}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ep.Requests()[1].Fields["language"]; ok {
+		t.Error("auto sent a language")
+	}
+
+	ep.Answer(http.StatusInternalServerError, "boom")
+	if _, err := reg.Transcribe(context.Background(), speech.Request{WAV: wav}); outer(err) != speech.ReasonFailed {
+		t.Errorf("a 500 answer: %v", err)
+	}
+}
+
+func TestRemoteRefusesAnotherEndpoint(t *testing.T) {
+	ep, other := speechstub.NewEndpoint(t), speechstub.NewEndpoint(t)
+	gate := sharing.New(shared(other.Origin(), true), nil)
+	reg, _ := selected(t, ep, gate, remote.Config{})
+	_, err := reg.Transcribe(context.Background(), speech.Request{WAV: wave.Silence(time.Second)})
+	if outer(err) != speech.ReasonSharingOff || !egress.IsNotPermitted(err) {
+		t.Fatalf("a URL outside the shared endpoint: %v", err)
+	}
+	if n := len(ep.Requests()) + len(other.Requests()); n != 0 {
+		t.Errorf("%d requests were sent", n)
+	}
+}
+
+func TestRemoteConfig(t *testing.T) {
+	for _, u := range []string{"", "ftp://x", "not a url", "https://"} {
+		if _, err := (remote.Config{URL: u}).WithDefaults(); err == nil {
+			t.Errorf("url %q accepted", u)
+		}
+	}
+	c, err := remote.Config{URL: "https://speech.example/v1"}.WithDefaults()
+	if err != nil || c.ID != "remote" || c.Timeout != 60*time.Second || len(c.Languages) != 1 {
+		t.Errorf("defaults = %+v, %v", c, err)
+	}
+	if _, err := remote.New(remote.Options{Config: c}); err == nil {
+		t.Error("no gate or egress accepted")
+	}
+	p, err := remote.New(remote.Options{Config: remote.Config{URL: c.URL, Credential: "x"}, Gate: sharing.New(shared("https://speech.example", true), nil), Egress: egress.New(egress.Config{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := p.Status(); st.State != speech.StateUnavailable {
+		t.Errorf("a credential with no resolver: Status = %+v", st)
+	}
+}

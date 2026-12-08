@@ -838,5 +838,14 @@
   "work.schedules.target.new": "A new conversation each time",
   "work.schedules.save": "Save",
   "work.schedules.conflict": "This schedule changed elsewhere (now revision %d). Your values are kept: save again to apply them, or reload to discard them.",
-  "work.schedules.invalid": "This schedule cannot be read (%s); only delete applies."
+  "work.schedules.invalid": "This schedule cannot be read (%s); only delete applies.",
+  "speech.unavailable": "Speech recognition is not available: %s",
+  "speech.unknown-provider": "No speech provider is called %s.",
+  "speech.unsupported-language": "The speech provider does not recognise the language %s.",
+  "speech.invalid-audio": "The recording is not audio the speech provider can read.",
+  "speech.too-large": "The recording is longer or larger than the speech provider accepts.",
+  "speech.busy": "The speech provider is busy with other recordings; try again shortly.",
+  "speech.timeout": "The speech provider took too long to transcribe the recording.",
+  "speech.failed": "The speech provider could not transcribe the recording.",
+  "speech.sharing-off": "Sending recordings to the speech service is turned off in data sharing."
 }
