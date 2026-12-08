@@ -129,6 +129,10 @@ func (m *manager) sendLive(ctx context.Context, to session.ID, in agent.InboxMes
 	}
 	<-a.ready
 	a.mu.Lock()
+	if !a.releasing && a.ext != nil {
+		a.mu.Unlock()
+		return agent.Receipt{}, true, externalBusy(to)
+	}
 	if !a.releasing && a.h != nil {
 		defer a.mu.Unlock()
 		r, err := deliver(a.h.Agent(), in)

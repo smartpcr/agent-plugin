@@ -111,7 +111,11 @@ type activation struct {
 	fiber *cordis.Fiber
 	ctx   *cordis.Context
 	h     agent.Handle
-	watch sync.WaitGroup
+	// ext is the run of a Runner (startExternal), nil for an in-process
+	// child; provider is the ledger's provider name.
+	ext      Running
+	provider string
+	watch    sync.WaitGroup
 
 	mu      sync.Mutex
 	from    session.Offset // the child's log length before it went live
@@ -156,13 +160,15 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		return nil, errorf(CodeInvalid, nil, "a delegation needs a prompt")
 	case s.Resume && s.Session == "":
 		return nil, errorf(CodeInvalid, nil, "a resume needs the stored child session")
+	case s.Runner != nil && s.Provider != nil:
+		return nil, errorf(CodeInvalid, nil, "a delegation has a Preparer or a Runner, not both")
 	}
 	if s.Session == "" {
 		s.Session = mint()
 	}
 	a := &activation{m: m, owner: owner, name: s.Name, child: s.Session, creator: s.Creator,
 		run: "run_" + hex8(), settled: make(chan struct{}), ready: make(chan struct{}),
-		notify: s.Notify && !s.Creator.IsZero(), seed: Seed{Kind: KindSpawn}}
+		notify: s.Notify && !s.Creator.IsZero(), seed: Seed{Kind: KindSpawn}, provider: ProviderLocal}
 	if a.name == "" {
 		a.name = string(s.Session)
 	}
@@ -185,6 +191,12 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		if lack := c.Capabilities().lacks(s); lack != "" {
 			return nil, errorf(CodeUnsupported, nil, "the provider of child %q has no %s capability", a.name, lack)
 		}
+	}
+	if s.Runner != nil {
+		if lack := s.Runner.Capabilities().lacks(s); lack != "" {
+			return nil, errorf(CodeUnsupported, nil, "the provider of child %q has no %s capability", a.name, lack)
+		}
+		a.provider = s.Runner.Provider()
 	}
 	if s.Resume {
 		a.seed.Kind = KindResume
@@ -269,6 +281,9 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		return nil, a.abort(err)
 	}
 	a.fiber = fiber
+	if s.Runner != nil {
+		return m.startExternal(a, s)
+	}
 	var model agent.ModelSelection
 	if s.Model != nil {
 		model = *s.Model
@@ -1041,9 +1056,14 @@ func (a *activation) settle() {
 	})
 }
 
-func (a *activation) Child() session.ID  { return a.child }
-func (a *activation) Name() string       { return a.name }
-func (a *activation) Agent() agent.Agent { return a.h.Agent() }
+func (a *activation) Child() session.ID { return a.child }
+func (a *activation) Name() string      { return a.name }
+func (a *activation) Agent() agent.Agent {
+	if a.h == nil {
+		return nil
+	}
+	return a.h.Agent()
+}
 
 // Result is the settlement, and with it a subagent/ledger-unavailable error
 // when it was released though not durable (the manager unloading).
@@ -1125,7 +1145,13 @@ func (m *manager) WaitQuiet(ctx context.Context, owner *cordis.Context) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			if a.h != nil {
+			if a.ext != nil {
+				select {
+				case <-a.ext.Done():
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			} else if a.h != nil {
 				if err := agent.WaitIdle(ctx, a.h.Agent()); err != nil && ctx.Err() != nil {
 					return err
 				}

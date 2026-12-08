@@ -50,6 +50,10 @@ type Spec struct {
 	// Provider prepares a fresh child (A4): nil spawns it with an empty log;
 	// package local has the spawn and fork providers. A resume prepares nothing.
 	Provider Preparer
+	// Runner, when set, runs the child as another process (DH-D-SUBAGENT-7)
+	// instead of an in-process agent; Provider must then be nil. The child's
+	// Activation has no Agent.
+	Runner Runner
 	// Sandbox is the mode the child asks for; "" is its creator's. The child
 	// runs at most at its creator's mode whatever it asks (the delegation cap).
 	Sandbox sandbox.Mode
@@ -92,6 +96,8 @@ type Capable interface {
 // lacks names the first capability s needs that c does not have, "" for none.
 func (c Capabilities) lacks(s Spec) string {
 	switch {
+	case s.Resume && !c.Continuable:
+		return "continuable"
 	case s.Preset != "" && !c.Preset:
 		return "preset"
 	case s.Model != nil && !c.ModelOptions:
@@ -201,7 +207,8 @@ type Activation interface {
 	// Child is the child's session id; Name its label among the owner's children.
 	Child() session.ID
 	Name() string
-	// Agent is the child agent; it gives no way to dispose it.
+	// Agent is the child agent; it gives no way to dispose it. It is nil for a
+	// child run by a Runner, which is another process.
 	Agent() agent.Agent
 	// Result blocks until the run has settled, never before the child was
 	// released.
