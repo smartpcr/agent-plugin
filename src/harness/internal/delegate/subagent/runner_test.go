@@ -21,11 +21,14 @@ type fakeRunner struct {
 	// would, and fails it with ctx's cause.
 	block  bool
 	result subagent.Result
-	got    chan subagent.RunRequest
+	// then are the results of the starts after the first, in order.
+	mu   sync.Mutex
+	then []subagent.Result
+	got  chan subagent.RunRequest
 }
 
 func newFakeRunner(hold bool) *fakeRunner {
-	return &fakeRunner{hold: hold, got: make(chan subagent.RunRequest, 1),
+	return &fakeRunner{hold: hold, got: make(chan subagent.RunRequest, 4),
 		result: subagent.Result{Stop: subagent.StopCompleted, Output: "child done", Cleanup: subagent.CleanupOK}}
 }
 
@@ -39,10 +42,16 @@ func (f *fakeRunner) Start(ctx context.Context, r subagent.RunRequest) (subagent
 		return nil, context.Cause(ctx)
 	}
 	run := &fakeRun{done: make(chan struct{})}
+	res := f.result
+	f.mu.Lock()
+	if r.Resume && len(f.then) > 0 {
+		res, f.then = f.then[0], f.then[1:]
+	}
+	f.mu.Unlock()
 	go func() {
 		defer close(run.done)
 		if !f.hold {
-			run.res = f.result
+			run.res = res
 			return
 		}
 		<-ctx.Done()
@@ -248,4 +257,136 @@ func TestExternalChildStartIsBounded(t *testing.T) {
 			t.Fatalf("ledger run %+v", run)
 		}
 	})
+}
+
+// S3 for a continuable external child: an answer outside the output schema
+// gets one repair, a resumed run of the same child with the repair message;
+// a valid repaired answer completes and a second invalid one settles
+// StopError without another repair.
+func TestExternalChildAnswerIsRepairedOnce(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		repair string
+		stop   subagent.StopReason
+	}{
+		{"repaired", `{"ok":true}`, subagent.StopCompleted},
+		{"still invalid", `{"ok":"yes"}`, subagent.StopError},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			lead := e.rootAgent("lead")
+			_, comp := e.component("C")
+			f := newFakeRunner(false)
+			f.caps.Continuable = true
+			f.result = subagent.Result{Stop: subagent.StopCompleted, Output: "done, ok", Cleanup: subagent.CleanupOK}
+			f.then = []subagent.Result{
+				{Stop: subagent.StopCompleted, Output: c.repair, Cleanup: subagent.CleanupOK},
+				{Stop: subagent.StopCompleted, Output: `{"ok":true}`, Cleanup: subagent.CleanupOK},
+			}
+			s := e.childOf("x", lead)
+			s.Model, s.Runner = nil, f
+			s.OutputSchema = []byte(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`)
+			r := settled(t, must(e.rt.Start(comp, s)))
+			first, second := <-f.got, <-f.got
+			if first.Resume || !second.Resume || second.Child != first.Child || second.Run != first.Run ||
+				!strings.Contains(second.Prompt, "It did not: the answer is not one JSON value") {
+				t.Fatalf("repair request %+v after %+v", second, first)
+			}
+			if len(f.got) != 0 {
+				t.Fatal("a child was repaired twice")
+			}
+			if r.Stop != c.stop || (c.stop == subagent.StopCompleted && r.Output != c.repair) {
+				t.Fatalf("result %+v", r)
+			}
+			if runs := e.ledgerOf("lead").Runs; len(runs) != 1 || runs[0].Stop != c.stop {
+				t.Fatalf("ledger runs %+v", runs)
+			}
+		})
+	}
+}
+
+// DH-ADR-SUBAGENT-9: the settled diagnostic is bounded as a whole, with the
+// time limit and a failed cleanup named in it.
+func TestExternalChildWholeDiagnosticIsBounded(t *testing.T) {
+	long := strings.Repeat("x", 10000)
+	t.Run("cleanup", func(t *testing.T) {
+		e := newEnv(t)
+		lead := e.rootAgent("lead")
+		_, c := e.component("C")
+		f := newFakeRunner(false)
+		f.result = subagent.Result{Stop: subagent.StopError, Diagnostic: long, Cleanup: subagent.CleanupFailed}
+		s := e.childOf("x", lead)
+		s.Model, s.Runner = nil, f
+		r := settled(t, must(e.rt.Start(c, s)))
+		if len(r.Diagnostic) > 4096 || r.Cleanup != subagent.CleanupFailed || !strings.HasSuffix(r.Diagnostic, "; cleanup: the child's process tree outlived its stop") {
+			t.Fatalf("diagnostic %d bytes, ends %q", len(r.Diagnostic), r.Diagnostic[max(0, len(r.Diagnostic)-80):])
+		}
+		if run := e.ledgerOf("lead").Runs[0]; len(run.Diagnostic) > 4096 {
+			t.Fatalf("ledger diagnostic %d bytes", len(run.Diagnostic))
+		}
+	})
+	t.Run("time limit and cleanup", func(t *testing.T) {
+		e := newEnv(t)
+		lead := e.rootAgent("lead")
+		_, c := e.component("C")
+		f := newFakeRunner(true)
+		f.result.Cleanup = subagent.CleanupFailed
+		s := e.childOf("x", lead)
+		s.Model, s.Runner, s.TimeLimit = nil, &longStop{f, long}, 20*time.Millisecond
+		r := settled(t, must(e.rt.Start(c, s)))
+		if len(r.Diagnostic) > 4096 || !strings.HasPrefix(r.Diagnostic, "time limit 20ms reached; xxx") || !strings.Contains(r.Diagnostic, "; cleanup: ") {
+			t.Fatalf("diagnostic %d bytes", len(r.Diagnostic))
+		}
+	})
+}
+
+// longStop is a runner whose stopped run reports an oversized diagnostic.
+type longStop struct {
+	*fakeRunner
+	diag string
+}
+
+func (l *longStop) Start(ctx context.Context, r subagent.RunRequest) (subagent.Running, error) {
+	run, err := l.fakeRunner.Start(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return &diagRun{run, l.diag}, nil
+}
+
+type diagRun struct {
+	subagent.Running
+	diag string
+}
+
+func (d *diagRun) Result() subagent.Result {
+	r := d.Running.Result()
+	r.Diagnostic = d.diag
+	return r
+}
+
+// S2 for an external child: Interrupt by its creator stops its process run,
+// which then settles aborted with cause parent and frees its slot; one by an
+// agent outside its lineage is refused.
+func TestExternalChildIsInterrupted(t *testing.T) {
+	e := newEnv(t)
+	lead := e.rootAgent("lead")
+	other := e.rootAgent("other")
+	_, c := e.component("C")
+	f := newFakeRunner(true)
+	s := e.childOf("x", lead)
+	s.Model, s.Runner = nil, f
+	act := must(e.rt.Start(c, s))
+	<-f.got
+	if err := e.rt.Interrupt(other, "x"); !errors.Is(err, subagent.ErrNotAncestor) {
+		t.Fatalf("interrupt by a stranger = %v, want not-ancestor", err)
+	}
+	must(0, e.rt.Interrupt(lead, "x"))
+	r := settled(t, act)
+	if r.Stop != subagent.StopAborted || r.Diagnostic != "stopped: parent" || r.Cleanup != subagent.CleanupOK {
+		t.Fatalf("result %+v", r)
+	}
+	if run := e.ledgerOf("lead").Runs[0]; !run.Settled || run.Stop != subagent.StopAborted {
+		t.Fatalf("ledger run %+v", run)
+	}
 }

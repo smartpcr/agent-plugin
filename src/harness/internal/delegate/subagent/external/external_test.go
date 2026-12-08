@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,13 +18,21 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
-func TestMain(m *testing.M) { subprocesstest.Main(m) }
+// TestMain serves an ACP stub when re-executed as one, else a subprocesstest
+// role or the tests.
+func TestMain(m *testing.M) {
+	if _, ok := os.LookupEnv(stubacp.Env); ok {
+		stubacp.Main(m)
+	}
+	subprocesstest.Main(m)
+}
 
 var quick = external.Config{StopGrace: 200 * time.Millisecond}
 

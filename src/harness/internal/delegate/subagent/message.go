@@ -265,18 +265,31 @@ func (m *manager) Interrupt(by agent.Ref, target session.ID) error {
 		if err != nil {
 			return errorf(CodeLedger, err, "reading the lineage of %q at %q", target, id)
 		}
-		if !ok {
+		var creator session.ID
+		switch ext := m.externalRun(id); {
+		case ok && h.Origin == "subagent":
+			creator = session.ID(h.Creator)
+		case ok:
+		case ext != nil:
+			// An external child's session is its own program's, not the
+			// host's: its live run names its creator.
+			creator = ext.creator.Session
+		default:
 			return errorf(CodeNotInTree, nil, "no session %q", id)
 		}
-		if h.Origin != "subagent" || h.Creator == "" {
+		if creator == "" {
 			return errorf(CodeNotAncestor, nil, "%s is no ancestor of %q", by, target)
 		}
-		if id = session.ID(h.Creator); id == by.Session {
+		if id = creator; id == by.Session {
 			break
 		}
 	}
 	if id != by.Session {
 		return errorf(CodeNotAncestor, nil, "%s is no ancestor of %q", by, target)
+	}
+	if a := m.externalRun(target); a != nil {
+		a.interrupt()
+		return nil
 	}
 	ag, ok := m.agents.Get(target)
 	if !ok || ag.Status() != agent.StatusRunning {

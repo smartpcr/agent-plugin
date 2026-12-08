@@ -79,6 +79,13 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 	}
 	life := a.ctx.Lifetime()
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(life))
+	a.mu.Lock()
+	a.stop = cancel
+	interrupted := a.interrupted
+	a.mu.Unlock()
+	if interrupted {
+		cancel(StopCause{Cause: agent.CauseParent})
+	}
 	req := RunRequest{Run: a.run, Child: a.child, Name: a.name, Creator: s.Creator, Root: a.root, Depth: a.depth,
 		Cwd: a.cwdPath(), Prompt: a.answerAs(s.Prompt), Preset: s.Preset, Model: s.Model, Resume: s.Resume}
 	if _, err := a.ctx.Effect("subagent.release", func() (cordis.Disposer, error) {
@@ -106,16 +113,70 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 	a.watch.Add(1)
 	go func() {
 		defer a.watch.Done()
-		select {
-		case <-run.Done():
-			if a.begin() {
+		for run != nil {
+			select {
+			case <-run.Done():
+			case <-life.Done():
+				a.fiber.Dispose()
+				return
+			}
+			if run = a.repairExternal(ctx, req, run); run == nil && a.begin() {
 				a.mark("S1", "close")
 			}
-		case <-life.Done():
 		}
 		a.fiber.Dispose()
 	}()
 	return a, nil
+}
+
+// repairExternal is the one repair of a continuable external child whose
+// completed answer is outside its output schema: the child's session is
+// resumed with the repair message as its task, in the same run and under the
+// same stop. It is the repair run, or nil when there is none: no schema, a
+// valid answer, a child that cannot continue, a repair already sent, a run
+// releasing, or a repair that did not start (the first answer then settles
+// StopError).
+func (a *activation) repairExternal(ctx context.Context, req RunRequest, done Running) Running {
+	r := done.Result()
+	if a.schema == nil || r.Stop != StopCompleted || !a.runner.Capabilities().Continuable {
+		return nil
+	}
+	bad := invalid(a.schema, r.Output)
+	if bad == "" {
+		return nil
+	}
+	a.mu.Lock()
+	if a.releasing || a.repaired {
+		a.mu.Unlock()
+		return nil
+	}
+	a.repaired = true
+	started := make(chan struct{})
+	a.restarting = started
+	a.mu.Unlock()
+	a.mark("S1", "repair")
+	req.Prompt, req.Resume = a.repairText(bad), true
+	next, err := a.runner.Start(ctx, req)
+	a.mu.Lock()
+	if err == nil {
+		a.ext = next
+	}
+	a.restarting = nil
+	close(started)
+	a.mu.Unlock()
+	if err != nil {
+		a.mark("S1", "repair not started")
+		return nil
+	}
+	return next
+}
+
+// current is the run a release waits for, and a repair run's start still
+// in flight (nil for none), which the release waits out first.
+func (a *activation) current() (Running, chan struct{}) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ext, a.restarting
 }
 
 // stopCause is the cause a run is stopped with: the one its release
@@ -136,17 +197,28 @@ func (a *activation) stopCause() agent.Cause {
 func (a *activation) releaseExternal(cancel context.CancelCauseFunc) error {
 	a.begin()
 	cause := a.stopCause()
-	select {
-	case <-a.ext.Done():
-	default:
+	run, starting := a.current()
+	working := starting != nil
+	if !working {
+		select {
+		case <-run.Done():
+		default:
+			working = true
+		}
+	}
+	if working {
 		a.mu.Lock()
 		a.stopped = true
 		a.mu.Unlock()
 		a.mark("S2", "stop "+string(cause))
 	}
 	cancel(StopCause{Cause: cause})
-	<-a.ext.Done()
-	r := a.ext.Result()
+	if starting != nil {
+		<-starting
+		run, _ = a.current()
+	}
+	<-run.Done()
+	r := run.Result()
 	c := Result{Stop: r.Stop, Output: r.Output, Diagnostic: bound(r.Diagnostic, maxDiagnostic)}
 	if c.Stop == StopCompleted && a.schema != nil {
 		if bad := invalid(a.schema, c.Output); bad != "" {
@@ -166,6 +238,37 @@ func (a *activation) releaseExternal(cancel context.CancelCauseFunc) error {
 		return err
 	}
 	a.mark("S4", "release "+string(CleanupOK))
+	return nil
+}
+
+// interrupt is Interrupt of an external run (S2): its process takes no
+// cancelled turn and keeps no session open, so the run is stopped with cause
+// parent, a start still waiting included, and then released and settled.
+func (a *activation) interrupt() {
+	a.mu.Lock()
+	first := !a.interrupted && !a.releasing
+	a.interrupted = true
+	stop := a.stop
+	if first {
+		a.stopped = true
+	}
+	a.mu.Unlock()
+	if !first {
+		return
+	}
+	a.mark("S2", "stop "+string(agent.CauseParent)+" (interrupt)")
+	if stop != nil {
+		stop(StopCause{Cause: agent.CauseParent})
+	}
+}
+
+// externalRun is the live external run of child, nil for none.
+func (m *manager) externalRun(child session.ID) *activation {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a := m.acts[child]; a != nil && a.runner != nil {
+		return a
+	}
 	return nil
 }
 

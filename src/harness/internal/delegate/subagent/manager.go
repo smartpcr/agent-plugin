@@ -115,7 +115,9 @@ type activation struct {
 	// child; provider is the ledger's provider name.
 	ext      Running
 	provider string
-	watch    sync.WaitGroup
+	// runner is Spec.Runner, nil for an in-process child.
+	runner Runner
+	watch  sync.WaitGroup
 
 	mu      sync.Mutex
 	from    session.Offset // the child's log length before it went live
@@ -130,11 +132,17 @@ type activation struct {
 	// same child or name then waits for this run to settle instead of being
 	// refused (A2).
 	releasing bool
-	captured  *Result
-	startErr  error
-	cleanErr  error
-	recorded  bool  // A3 wrote subagent/started, so S5 owes subagent/settled
-	lost      error // S5 gave up: the settlement was released though not durable
+	// stop ends an external run's context (its start, then its run), set at
+	// A4; interrupted is an Interrupt that came before it was set.
+	stop        context.CancelCauseFunc
+	interrupted bool
+	// restarting is closed once a repair run's start ends (nil for none).
+	restarting chan struct{}
+	captured   *Result
+	startErr   error
+	cleanErr   error
+	recorded   bool  // A3 wrote subagent/started, so S5 owes subagent/settled
+	lost       error // S5 gave up: the settlement was released though not durable
 
 	once    sync.Once
 	settled chan struct{}
@@ -196,7 +204,7 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		if lack := s.Runner.Capabilities().lacks(s); lack != "" {
 			return nil, errorf(CodeUnsupported, nil, "the provider of child %q has no %s capability", a.name, lack)
 		}
-		a.provider = s.Runner.Provider()
+		a.provider, a.runner = s.Runner.Provider(), s.Runner
 	}
 	if s.Resume {
 		a.seed.Kind = KindResume
@@ -923,6 +931,13 @@ func (a *activation) answerAs(task string) string {
 	return fmt.Sprintf("%s\n\nYour final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s", task, a.schema.JSONSchema())
 }
 
+// repairText is the one repair message for an answer that is not valid
+// because of bad.
+func (a *activation) repairText(bad string) string {
+	return fmt.Sprintf("Your final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s\nIt did not: %s\nReply with the corrected JSON value only.",
+		a.schema.JSONSchema(), bound(bad, maxDiagnostic))
+}
+
 // repair runs under a.mu when the idle child would close: a run with an
 // output schema whose last turn completed with an answer outside it is sent
 // one repair message on next-turn and stays open (sent); every local child is
@@ -953,8 +968,7 @@ func (a *activation) repair(ag agent.Agent) (sent bool, err error) {
 	if !done || bad == "" {
 		return false, nil
 	}
-	text := fmt.Sprintf("Your final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s\nIt did not: %s\nReply with the corrected JSON value only.",
-		a.schema.JSONSchema(), bound(bad, maxDiagnostic))
+	text := a.repairText(bad)
 	// The repair's inbox id is the run's, so the one repair is known by the
 	// inbox's own state: an append whose flush failed is admitted (the inbox
 	// pays its wake once it is durable), and a later send of it is a duplicate.
@@ -1019,16 +1033,20 @@ func (a *activation) settle() {
 			r = Result{Stop: StopAborted, Diagnostic: "released before the run was captured"}
 		}
 		r.Cleanup = CleanupOK
+		var prefix, suffix string
 		if a.expired > 0 {
-			r.Diagnostic = strings.TrimSpace(fmt.Sprintf("time limit %s reached; ", a.expired) + r.Diagnostic)
+			prefix = fmt.Sprintf("time limit %s reached; ", a.expired)
 		}
 		if a.limit != nil {
 			a.limit.Stop()
 		}
 		if a.cleanErr != nil {
 			r.Cleanup = CleanupFailed
-			r.Diagnostic = strings.TrimSpace(r.Diagnostic + "; cleanup: " + a.cleanErr.Error())
+			suffix = "; cleanup: " + bound(a.cleanErr.Error(), maxDiagnostic/4)
 		}
+		// The whole diagnostic is bounded (DH-ADR-SUBAGENT-9): the run's own
+		// part gives way to the time limit and the cleanup.
+		r.Diagnostic = strings.TrimSpace(prefix + bound(r.Diagnostic, max(0, maxDiagnostic-len(prefix)-len(suffix))) + suffix)
 		a.result = r
 		a.mu.Unlock()
 		// S5 record: the settlement is durable in the root's log before the
@@ -1039,7 +1057,7 @@ func (a *activation) settle() {
 		if err := a.recordSettled(r); err != nil {
 			a.mu.Lock()
 			a.lost = errorf(CodeLedger, err, "the settlement of %q is not durable", a.child)
-			a.result.Diagnostic = strings.TrimSpace(a.result.Diagnostic + "; not recorded: " + err.Error())
+			a.result.Diagnostic = bound(strings.TrimSpace(a.result.Diagnostic+"; not recorded: "+err.Error()), maxDiagnostic)
 			r = a.result
 			a.mu.Unlock()
 		}
