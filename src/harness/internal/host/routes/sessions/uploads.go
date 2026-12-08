@@ -86,6 +86,29 @@ func readHead(r io.Reader, n int) ([]byte, error) {
 	return head[:got], nil
 }
 
+// Referenced is an Attachments that also records which uploads a session's
+// transcript references: an upload is referenced once a message the session
+// admitted carries it. session.attachment serves a principal other than the
+// owner (a share viewer, C228) only referenced uploads, so a staged upload
+// never sent stays the owner's; a store without the record serves them none.
+type Referenced interface {
+	Refer(ctx context.Context, id session.ID, refs []string) error
+	Referenced(ctx context.Context, id session.ID, ref string) (bool, error)
+}
+
+// Refer implements Referenced.
+func (a storeAttachments) Refer(ctx context.Context, id session.ID, refs []string) error {
+	return a.owners.send(ctx, id, refs)
+}
+
+// Referenced implements Referenced: ref must also be one session id uploaded.
+func (a storeAttachments) Referenced(ctx context.Context, id session.ID, ref string) (bool, error) {
+	if ok, err := a.owners.sent(ctx, id, ref); err != nil || !ok {
+		return false, err
+	}
+	return a.owners.has(ctx, id, ref)
+}
+
 // Open reads the object ref names when session id uploaded it. Refs are
 // content addresses shared by every session; a ref another session uploaded
 // is answered as unknown, so its existence is not revealed either.

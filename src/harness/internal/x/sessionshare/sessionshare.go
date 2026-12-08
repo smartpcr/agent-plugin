@@ -39,8 +39,9 @@ const Namespace = "session-share"
 
 // The viewer operations (architecture.md §3.4 rule 6, C242 rule 6): the named set
 // a share-viewer principal may perform, on its one shared session, and nothing
-// else. "session.attachment" serves only attachments the shared transcript
-// references, which the session's own attachment route enforces.
+// else. "session.attachment" serves a principal other than the owner only an
+// upload a message of the shared session carried (sessions.Referenced); a
+// staged upload never sent stays the owner's.
 const (
 	OpSessionOpen       = "session.open"
 	OpSessionHistory    = "session.history"

@@ -216,6 +216,16 @@ var codes = map[herr.Reason]int{
 	"settings/provider":   Invalid,
 	"settings/unsaved":    Failed,
 
+	"share/closed":            Invalid,
+	"share/config":            Config,
+	"share/insecure-listener": Unavailable,
+	"share/invalid-lifetime":  Invalid,
+	"share/invite":            Denied,
+	"share/limit":             Limit,
+	"share/no-session":        Invalid,
+	"share/not-acknowledged":  Invalid,
+	"share/not-owner":         Denied,
+
 	"spill/not-found":   Invalid,
 	"spill/not-owner":   Denied,
 	"spill/not-private": Denied,

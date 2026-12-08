@@ -31,17 +31,17 @@ type xshare2Report struct {
 // Given DH-E-XSHARE-1's setup with a 2-minute default lifetime
 // (DSH_SCENARIO_XSHARE2_SHORT_LAYER),
 // When (1) a share is created and watched and two minutes pass; (2) a second
-// share is watched, the host is killed and started again on the same home
-// through testkit/launcher; (3) the host is started with the entry disabled
+// share is watched, the host is killed (testkit/launcher force-stops its tree)
+// and started again on the same home and port; (3) the host is started with the entry disabled
 // (DSH_SCENARIO_XSHARE2_OFF_LAYER) and the viewer retries; (4) a second dsh
 // process is started on the same home while the restarted host has a share,
 // Then (1) the stream ends, the viewer's next request is refused and the audit
 // reason is expired; (2) the viewer's cookie is refused after the restart and
-// the audit reason is host-stopped; (3) every share route answers 404 and the
+// the audit records that very share as host-stopped; (3) every share route answers 404 and the
 // viewer is refused; (4) the second process lists no live share and cannot end
 // the first host's share.
-// Cleanup: xshareHost's for each host; every host started here is stopped, and
-// one that cannot be stopped has its pid and runtime record logged first.
+// Cleanup: xshareCleanup's; every host started here is stopped, and one that
+// cannot be stopped has its pid and runtime record logged first.
 //
 // Inputs: xshareInputs; DSH_SCENARIO_XSHARE2_SHORT_LAYER and
 // DSH_SCENARIO_XSHARE2_OFF_LAYER, layer texts; DSH_SCENARIO_XSHARE2_UI, a
@@ -56,6 +56,9 @@ func TestShareEndsByItself(t *testing.T) {
 		Env: append(xshareInputs[:len(xshareInputs):len(xshareInputs)],
 			"DSH_SCENARIO_XSHARE2_SHORT_LAYER", "DSH_SCENARIO_XSHARE2_OFF_LAYER", "DSH_SCENARIO_XSHARE2_UI"),
 	}, func(s *scenario.S) {
+		var origin string
+		var hosts []*dshHost
+		s.Cleanup(xshareCleanup(t, s, &origin, &hosts))
 		short := need(t, "DSH_SCENARIO_XSHARE2_SHORT_LAYER", "layer with a 2-minute default share lifetime")
 		phase := func(origin, signIn, name string) xshare2Report {
 			t.Helper()
@@ -65,7 +68,9 @@ func TestShareEndsByItself(t *testing.T) {
 			return r
 		}
 
-		origin, signIn, stop := xshareHost(t, s, short)
+		origin, signIn, h := xshareHost(t, s, "0", short)
+		hosts = append(hosts, h)
+		xsharePreflight(t, origin)
 		if r := phase(origin, signIn, "expire"); !r.StreamEnded || r.ViewerStatus < 400 || !xshareEnded(r, "expired") {
 			t.Errorf("(1) expiry: stream ended %v, viewer %d, audit %+v; want ended, refused, reason expired", r.StreamEnded, r.ViewerStatus, r.Audit)
 		}
@@ -74,8 +79,16 @@ func TestShareEndsByItself(t *testing.T) {
 		if r.Share == "" {
 			t.Fatal("(2) the before-kill phase named no share")
 		}
-		stop()
-		origin, signIn, stop = xshareHost(t, s, short)
+		// A crash, not a shutdown: testkit/launcher force-stops the whole tree,
+		// so no component disposal records the share as unloaded; the restart
+		// on the same home and port (the audit's listener origin) must then
+		// record that share as host-stopped.
+		port := xsharePort(t, origin)
+		if err := h.Host.Stop(); err != nil {
+			t.Fatalf("(2) killing the host (pid %d): %v", h.Process.Pid(), err)
+		}
+		origin, signIn, h = xshareHost(t, s, port, short)
+		hosts = append(hosts, h)
 		if a := phase(origin, signIn, "after-restart"); a.ViewerStatus < 400 || !xshareEndedAs(a, r.Share, "host-stopped") {
 			t.Errorf("(2) restart: viewer %d, audit %+v; want refused and %s ended host-stopped", a.ViewerStatus, a.Audit, r.Share)
 		}
@@ -88,8 +101,11 @@ func TestShareEndsByItself(t *testing.T) {
 			t.Errorf("(4) the second dsh process (pid %d) cannot be stopped: %v; its runtime record is under %s", second.Process.Pid(), err, filepath.Join(s.Home, "run"))
 		}
 
-		stop()
-		origin, signIn, _ = xshareHost(t, s, need(t, "DSH_SCENARIO_XSHARE2_OFF_LAYER", "layer disabling x.session-share"))
+		if err := terminate(t, h); err != nil || !h.Await(time.Minute) {
+			t.Fatalf("(3) stopping the host (pid %d) before disabling the entry: %v", h.Process.Pid(), err)
+		}
+		origin, signIn, h = xshareHost(t, s, port, need(t, "DSH_SCENARIO_XSHARE2_OFF_LAYER", "layer disabling x.session-share"))
+		hosts = append(hosts, h)
 		d := phase(origin, signIn, "disabled")
 		for _, route := range []string{"share.panel", "share.create", "share.list", "share.status", "share.join"} {
 			if code, ok := d.ShareRoutes[route]; !ok || code != http.StatusNotFound {

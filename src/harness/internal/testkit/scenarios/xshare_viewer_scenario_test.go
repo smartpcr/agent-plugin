@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,27 +57,66 @@ func xsharePreflight(t *testing.T, origin string) {
 	notThisMachine(t, r.Remote)
 }
 
-// xshareHost starts the built dsh web on s's home with DSH_SCENARIO_XSHARE_LAYER
-// (x.session-share enabled, the network address bound with the test
-// certificate, the replay route) and the extra layers, runs the preflight and
-// registers the operator cleanup: DSH_SCENARIO_XSHARE_CLEANUP over {origin} stops
-// every share and deletes the browser profiles and the certificate; the host is
-// stopped and the home deleted by startWebSignIn and scenario.Run. A failed
-// scenario keeps the home's log and audit rows: their path is logged first.
-func xshareHost(t *testing.T, s *scenario.S, extra ...string) (origin, signIn string, stop func()) {
+// xshareHost starts the built dsh web on s's home, on a terminal of its own
+// (the host prints its launch link only there) through testkit/launcher, with
+// DSH_SCENARIO_XSHARE_LAYER (x.session-share enabled, the network address bound
+// with the test certificate, the replay route) and the extra layers, on port
+// ("0" picks one; a restart passes the first host's port so the listener origin,
+// which the share audit is kept under, is the same). The tree is force-stopped
+// at the test's end if still running.
+func xshareHost(t *testing.T, s *scenario.S, port string, extra ...string) (origin, signIn string, h *dshHost) {
 	t.Helper()
-	layers := append([]string{need(t, "DSH_SCENARIO_XSHARE_LAYER", "layer enabling x.session-share on the network address")}, extra...)
-	origin, signIn, stop = startWebSignIn(t, s, layers...)
-	s.Cleanup(func() {
+	args := []string{"--home", s.Home, "--layer", writeLayer(t, need(t, "DSH_SCENARIO_XSHARE_LAYER", "layer enabling x.session-share on the network address"))}
+	for _, layer := range extra {
+		args = append(args, "--layer", writeLayer(t, layer))
+	}
+	h = startDshOnTerminal(t, []string{"DSH_HOME=" + s.Home}, s.Bin, append(args, "web", "--port", port, "--no-open")...)
+	link := h.waitFor(t, 2*time.Minute, "a launch link", func(out string) string { return launchLink.FindString(plainText(out)) })
+	signIn = filepath.Join(t.TempDir(), "signin")
+	if err := os.WriteFile(signIn, []byte(link), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return originOf(link), signIn, h
+}
+
+// xsharePort is the port of origin, for a restart on the same listener origin.
+func xsharePort(t *testing.T, origin string) string {
+	t.Helper()
+	u, err := url.Parse(origin)
+	if err != nil || u.Port() == "" {
+		t.Fatalf("host origin %q names no port: %v", origin, err)
+	}
+	return u.Port()
+}
+
+// xshareCleanup is the DH-E-XSHARE cleanup: DSH_SCENARIO_XSHARE_CLEANUP over
+// {origin} (the latest host's, read when the cleanup runs) stops every share and
+// deletes the browser profiles and the certificate; then each host still
+// running is stopped gracefully, and one that cannot be has its pid and runtime
+// record directory logged before its tree is force-stopped. The home is deleted
+// by scenario.Run; a failed scenario logs it first, for its log and audit rows.
+func xshareCleanup(t *testing.T, s *scenario.S, origin *string, hosts *[]*dshHost) func() {
+	return func() {
 		if t.Failed() {
 			t.Logf("DH-E-XSHARE failed: host log and audit rows are under %s", s.Home)
 		}
-		if out, err := shell(t, expand(need(t, "DSH_SCENARIO_XSHARE_CLEANUP", "cleanup command over {origin}"), map[string]string{"origin": origin})); err != nil {
-			t.Errorf("DH-E-XSHARE cleanup: %v\n%s", err, out)
+		if *origin != "" {
+			if out, err := shell(t, expand(need(t, "DSH_SCENARIO_XSHARE_CLEANUP", "cleanup command over {origin}"), map[string]string{"origin": *origin})); err != nil {
+				t.Errorf("DH-E-XSHARE cleanup: %v\n%s", err, out)
+			}
 		}
-	})
-	xsharePreflight(t, origin)
-	return origin, signIn, stop
+		for _, h := range *hosts {
+			select {
+			case <-h.Process.Exited():
+				continue
+			default:
+			}
+			if err := terminate(t, h); err != nil || !h.Await(time.Minute) {
+				t.Errorf("DH-E-XSHARE cleanup: host pid %d did not stop (%v); its runtime record is under %s", h.Process.Pid(), err, filepath.Join(s.Home, "run"))
+				_ = h.Host.Stop()
+			}
+		}
+	}
 }
 
 // xshare1Report is what DSH_SCENARIO_XSHARE1_UI reports of DH-E-XSHARE-1's steps.
@@ -133,7 +173,7 @@ type xshareAudit struct {
 // shows the refusal page and sets no cookie; (6) the viewer's stream ends, a
 // reload says the share ended, and the audit lists the share with its creator,
 // join time and reason; the host made no outbound connection for the share.
-// Cleanup: xshareHost's.
+// Cleanup: xshareCleanup's.
 //
 // Inputs: xshareInputs; DSH_SCENARIO_XSHARE1_UI, a command over {origin},
 // {signIn} (the owner-only file holding the launch link) and {out} that drives
@@ -145,7 +185,12 @@ func TestShareViewerWatchesReadOnly(t *testing.T) {
 		Bin: true, OS: []string{"linux"}, Deadline: 30 * time.Minute,
 		Env: append(xshareInputs[:len(xshareInputs):len(xshareInputs)], "DSH_SCENARIO_XSHARE1_UI"),
 	}, func(s *scenario.S) {
-		origin, signIn, _ := xshareHost(t, s)
+		var origin string
+		var hosts []*dshHost
+		s.Cleanup(xshareCleanup(t, s, &origin, &hosts))
+		origin, signIn, h := xshareHost(t, s, "0")
+		hosts = append(hosts, h)
+		xsharePreflight(t, origin)
 		var r xshare1Report
 		operatorJSON(t, "DSH_SCENARIO_XSHARE1_UI", "drives the owner, viewer and third browsers",
 			map[string]string{"origin": origin, "signIn": signIn}, &r)

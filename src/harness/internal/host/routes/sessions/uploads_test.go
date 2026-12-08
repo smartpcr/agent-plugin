@@ -182,6 +182,44 @@ func TestAttachmentRefsAreScopedToTheUploadingSession(t *testing.T) {
 	}
 }
 
+// An upload is referenced by a session's transcript only once a message that
+// session admitted carries it; a staged upload never sent, or another
+// session's, is not, so session.attachment refuses it to a share viewer (C228).
+func TestUploadIsReferencedOnlyOnceSent(t *testing.T) {
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	as := must(attachments.New(must(blob.New(l)), attachments.Config{MaxFileBytes: 1 << 20}))
+	st, _ := seed(t, root(t), "reply")
+	a := sessions.StoreAttachments(as, must(sessions.OpenOwners(bg, st))).(sessions.Referenced)
+	sent := must(a.(sessions.Attachments).Save(bg, "s1", "sent.txt", strings.NewReader("sent")))
+	staged := must(a.(sessions.Attachments).Save(bg, "s1", "staged.txt", strings.NewReader("staged")))
+	if ok, err := a.Referenced(bg, "s1", sent.Ref); err != nil || ok {
+		t.Fatalf("unsent upload referenced: %v %v", ok, err)
+	}
+	if err := a.Refer(bg, "s1", []string{sent.Ref}); err != nil {
+		t.Fatal(err)
+	}
+	reopened := sessions.StoreAttachments(as, must(sessions.OpenOwners(bg, st))).(sessions.Referenced)
+	for _, c := range []struct {
+		id   session.ID
+		ref  string
+		want bool
+	}{{"s1", sent.Ref, true}, {"s1", staged.Ref, false}, {"s2", sent.Ref, false}} {
+		if ok, err := reopened.Referenced(bg, c.id, c.ref); err != nil || ok != c.want {
+			t.Fatalf("Referenced(%s, %s) = %v %v, want %v", c.id, c.ref, ok, err, c.want)
+		}
+	}
+	// A ref s2 names in its transcript but never uploaded is still not served.
+	if err := a.Refer(bg, "s2", []string{sent.Ref}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := a.Referenced(bg, "s2", sent.Ref); ok {
+		t.Fatal("s2 references an upload it never made")
+	}
+}
+
 // recordingDrafts records the refs Attached lists and the sends Sent clears;
 // Staged answers staged for the draft at stagedID and stagedRev.
 type recordingDrafts struct {

@@ -222,11 +222,16 @@ func (h *rig) follow(t *testing.T, sid string, cookie *http.Cookie) io.ReadClose
 	return resp.Body
 }
 
-// closes waits for an open stream to end.
-func closes(t *testing.T, body io.Reader) {
+// closes waits for an open stream to end. The reader goroutine is released by
+// closing the body and joined in cleanup, whether or not the stream ended.
+func closes(t *testing.T, body io.ReadCloser) {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { _, err := io.Copy(io.Discard, body); done <- err }()
+	done := make(chan struct{})
+	go func() { _, _ = io.Copy(io.Discard, body); close(done) }()
+	t.Cleanup(func() {
+		body.Close()
+		<-done
+	})
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

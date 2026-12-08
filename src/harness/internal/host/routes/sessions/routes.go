@@ -699,6 +699,9 @@ func (h *handlers) prompt(rq *web.Request) web.Response {
 			return abad
 		}
 		r, err = cmds.Prompt(rq.Context(), conversation.PromptRequest{Session: sessionOf(rq), RequestID: f.RequestID, Text: text, Images: images, Steer: f.Steer, By: by})
+		if err == nil {
+			h.refer(rq, text, images)
+		}
 	}
 	if err != nil {
 		return h.fail(rq, err)
@@ -1033,7 +1036,20 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	_, body, err := at.Open(rq.Context(), sessionOf(rq), rq.Param("ref"))
+	sid, ref := sessionOf(rq), rq.Param("ref")
+	if !rq.Principal().IsOwner() {
+		ok := false
+		if r, can := at.(Referenced); can {
+			var err error
+			if ok, err = r.Referenced(rq.Context(), sid, ref); err != nil {
+				return h.fail(rq, err)
+			}
+		}
+		if !ok {
+			return &web.Problem{Status: http.StatusNotFound, Detail: "no such attachment"}
+		}
+	}
+	_, body, err := at.Open(rq.Context(), sid, ref)
 	if err != nil {
 		if p := attachmentProblem(err); p != nil {
 			return p
