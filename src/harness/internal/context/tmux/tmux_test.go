@@ -3,6 +3,7 @@ package tmux_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,89 @@ func TestFailedProbeCommandIsSkippedNotSilent(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "exited 127") || strings.Contains(err.Error(), "ignore") {
 		t.Fatalf("error %q", err)
+	}
+}
+
+// The reading carries the window's layout tree, never tmux's sizes or offsets:
+// a resize alone adds no reading, and a split change still does.
+//
+//dsh:test DH-T-CONTEXT-8
+func TestResizeOnlyAddsNoReading(t *testing.T) {
+	split := answer("work", "2", "editor", "%3", "b25d,238x58,0,0{119x58,0,0,1,118x58,120,0[118x29,120,0,2,118x28,120,30,3]}", "/dev/pts/7")
+	first, ok, err := tmux.Observe(host, split, t0, nil)
+	if !ok || err != nil {
+		t.Fatalf("first: ok=%v err=%v", ok, err)
+	}
+	if r, _ := tmux.Latest([]vocab.Message{first}); r.Layout != "{%1,[%2,%3]}" {
+		t.Fatalf("layout %q", r.Layout)
+	}
+	if strings.Contains(text(first), "238x58") || strings.Contains(text(first), "b25d") {
+		t.Fatalf("text holds sizes: %q", text(first))
+	}
+	resized := answer("work", "2", "editor", "%3", "71c2,80x24,0,0{40x24,0,0,1,39x24,41,0[39x12,41,0,2,39x11,41,13,3]}", "/dev/pts/7")
+	if _, ok, _ := tmux.Observe(host, resized, t0.Add(time.Minute), []vocab.Message{first}); ok {
+		t.Fatal("a resize-only change added a reading")
+	}
+	if _, ok, _ := tmux.Observe(host, good, t0.Add(time.Minute), []vocab.Message{first}); !ok {
+		t.Fatal("a change of split tree added no reading")
+	}
+}
+
+// A busy window's raw layout is far longer than MaxField, yet its pane is
+// still reported; a tree too long to keep drops only the tree.
+//
+//dsh:test DH-T-CONTEXT-8
+func TestManyPaneWindowStillYieldsAReading(t *testing.T) {
+	layout := func(n int) (raw, tree string) {
+		var cells, ids []string
+		for i := 1; i <= n; i++ {
+			cells = append(cells, fmt.Sprintf("238x%d,0,%d,%d", 58/n, i*(58/n+1), i))
+			ids = append(ids, fmt.Sprintf("%%%d", i))
+		}
+		return "a1b2,238x58,0,0[" + strings.Join(cells, ",") + "]", "[" + strings.Join(ids, ",") + "]"
+	}
+	raw, tree := layout(12)
+	if len(raw) <= tmux.MaxField {
+		t.Fatalf("fixture layout is only %d bytes", len(raw))
+	}
+	m, ok, err := tmux.Observe(host, answer("work", "2", "editor", "%3", raw, "/dev/pts/7"), t0, nil)
+	if !ok || err != nil {
+		t.Fatalf("12 panes: ok=%v err=%v", ok, err)
+	}
+	if r, _ := tmux.Latest([]vocab.Message{m}); r.Layout != tree {
+		t.Fatalf("12 panes: layout %q, want %q", r.Layout, tree)
+	}
+	raw, _ = layout(60)
+	m, ok, err = tmux.Observe(host, answer("work", "2", "editor", "%3", raw, "/dev/pts/7"), t0, nil)
+	if !ok || err != nil {
+		t.Fatalf("60 panes: ok=%v err=%v", ok, err)
+	}
+	if r, _ := tmux.Latest([]vocab.Message{m}); r.Pane != "%3" || r.Layout != "" {
+		t.Fatalf("60 panes: %+v", r)
+	}
+}
+
+// Shape keeps only a well-formed tmux layout's tree.
+//
+//dsh:test DH-T-CONTEXT-8
+func TestShape(t *testing.T) {
+	for raw, want := range map[string]string{
+		"b25d,80x24,0,0,3": "%3",
+		"b25d,238x58,0,0{119x58,0,0,1,118x58,120,0,2}":                     "{%1,%2}",
+		"b25d,80x24,0,0[80x12,0,0{40x12,0,0,4,39x12,41,0,5},80x11,0,13,6]": "[{%4,%5},%6]",
+		"":                            "",
+		"l":                           "",
+		"zzzz,80x24,0,0,3":            "",
+		"b25d,80x24,0,0":              "",
+		"b25d,80x24,0,0,3,":           "",
+		"b25d,80x24,0,0{40x24,0,0,1":  "",
+		"b25d,80x24,0,0{40x24,0,0,1]": "",
+		"b25d,80x24,0,0,3\x1b[2J":     "",
+	} {
+		got, ok := tmux.Shape(raw)
+		if got != want || ok != (want != "") {
+			t.Fatalf("Shape(%q) = %q, %v; want %q", raw, got, ok, want)
+		}
 	}
 }
 

@@ -9,8 +9,12 @@
 // when the pane answers, its terminal is the host's own controlling terminal,
 // and every field parses. The fields are joined by a separator no tmux name can
 // hold (Sep, a control character, which tmux escapes in names), so a hostile
-// name cannot forge a field. A reading names session, window, pane and layout,
-// never sizes or other panes, and is added only when it differs from the latest
+// name cannot forge a field. A reading names session, window, pane and the
+// window's layout tree (Shape: the split structure and pane ids, never sizes or
+// offsets, derived host-side from tmux's layout string), so a resize alone is
+// not a move. A layout that does not parse or whose tree is longer than
+// MaxField drops only the tree, not the reading. A reading is added only when
+// it differs from the latest
 // reading on the current surface: the contributor's state is that one reading,
 // so it does not grow with history, and a move of the pane is reported on the
 // next turn. A failed or denied probe adds nothing. On Windows the host has no
@@ -40,11 +44,16 @@ const Producer = "context.tmux"
 // which tmux never prints inside a name (it escapes control characters).
 const Sep = "\x1f"
 
-// MaxField bounds the bytes of one name in a reading.
+// MaxField bounds the bytes of one name in a reading, and of its layout tree.
 const MaxField = 128
 
+// MaxLayout bounds the bytes of tmux's raw layout string the probe may print;
+// it carries sizes and offsets per pane, so it is far longer than its tree.
+const MaxLayout = 4096
+
 // Format is the tmux format the probe prints: session, window index, window
-// name, pane id, layout and the pane's terminal, separated by Sep.
+// name, pane id, raw layout (reduced to Shape before it is kept) and the pane's
+// terminal, separated by Sep.
 var Format = strings.Join([]string{"#{session_name}", "#{window_index}", "#{window_name}", "#{pane_id}", "#{window_layout}", "#{pane_tty}"}, Sep)
 
 // Command is the probe's shell text: it reads only the pane TMUX_PANE names.
@@ -99,7 +108,8 @@ type Reading struct {
 	Window     int    `json:"window"`
 	WindowName string `json:"windowName,omitempty"`
 	Pane       string `json:"pane"`
-	Layout     string `json:"layout,omitempty"`
+	// Layout is the window's layout tree (Shape), "" when unknown.
+	Layout string `json:"layout,omitempty"`
 	// At is when the reading was taken, RFC 3339 in UTC, whole seconds.
 	At string `json:"at"`
 }
@@ -196,7 +206,8 @@ func Observe(h Host, ans Answer, now time.Time, visible []vocab.Message) (vocab.
 
 // Parse reads a probe's answer: one line of exactly six Sep-separated fields
 // from a command that exited 0, the window an index and the pane an id like %3.
-// Anything else is no reading.
+// Anything else is no reading. The raw layout is never kept: it is reduced to
+// its Shape, and one that is too long or does not parse leaves Layout "".
 func Parse(ans Answer) (r Reading, tty string, ok bool) {
 	if ans.ExitCode != 0 {
 		return Reading{}, "", false
@@ -206,8 +217,8 @@ func Parse(ans Answer) (r Reading, tty string, ok bool) {
 	if len(f) != 6 {
 		return Reading{}, "", false
 	}
-	for _, s := range f {
-		if !clean(s) {
+	for i, s := range f {
+		if i != 4 && !clean(s) {
 			return Reading{}, "", false
 		}
 	}
@@ -215,7 +226,108 @@ func Parse(ans Answer) (r Reading, tty string, ok bool) {
 	if err != nil || win < 0 || !paneID(f[3]) || f[0] == "" || f[5] == "" {
 		return Reading{}, "", false
 	}
-	return Reading{Session: f[0], Window: win, WindowName: f[2], Pane: f[3], Layout: f[4]}, f[5], true
+	layout, _ := Shape(f[4])
+	return Reading{Session: f[0], Window: win, WindowName: f[2], Pane: f[3], Layout: layout}, f[5], true
+}
+
+// Shape is the layout tree of tmux's layout string raw
+// ("b25d,238x58,0,0{119x58,0,0,1,118x58,120,0,2}" is "{%1,%2}"): the split
+// structure, { } side by side and [ ] stacked, with each pane's id, and no
+// checksum, sizes or offsets. false when raw is longer than MaxLayout, does not
+// parse, or its tree is longer than MaxField.
+func Shape(raw string) (string, bool) {
+	if raw == "" || len(raw) > MaxLayout {
+		return "", false
+	}
+	sum, rest, ok := strings.Cut(raw, ",")
+	if !ok || len(sum) != 4 || strings.Trim(sum, "0123456789abcdef") != "" {
+		return "", false
+	}
+	p := layoutParser{s: rest}
+	var b strings.Builder
+	if !p.cell(&b) || p.i != len(p.s) || b.Len() > MaxField {
+		return "", false
+	}
+	return b.String(), true
+}
+
+// layoutParser reads the cells of a tmux layout string after its checksum.
+type layoutParser struct {
+	s string
+	i int
+}
+
+// cell reads "WxH,X,Y" followed by ",ID" (a pane) or a "{...}"/"[...]" split of
+// cells, and writes its tree to b.
+func (p *layoutParser) cell(b *strings.Builder) bool {
+	// W x H , X , Y: read and dropped.
+	for _, sep := range []byte{'x', ',', ','} {
+		if _, ok := p.num(); !ok || !p.eat(sep) {
+			return false
+		}
+	}
+	if _, ok := p.num(); !ok {
+		return false
+	}
+	if p.i >= len(p.s) {
+		return false
+	}
+	switch open := p.s[p.i]; open {
+	case ',':
+		p.i++
+		id, ok := p.num()
+		if !ok {
+			return false
+		}
+		b.WriteString("%" + id)
+		return true
+	case '{', '[':
+		closer := byte('}')
+		if open == '[' {
+			closer = ']'
+		}
+		p.i++
+		b.WriteByte(open)
+		for n := 0; ; n++ {
+			if n > 0 {
+				b.WriteByte(',')
+			}
+			if !p.cell(b) {
+				return false
+			}
+			if p.eat(closer) {
+				b.WriteByte(closer)
+				return true
+			}
+			if !p.eat(',') {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// num reads a decimal that fits 32 bits.
+func (p *layoutParser) num() (string, bool) {
+	j := p.i
+	for j < len(p.s) && p.s[j] >= '0' && p.s[j] <= '9' {
+		j++
+	}
+	n := p.s[p.i:j]
+	if _, err := strconv.ParseUint(n, 10, 32); err != nil {
+		return "", false
+	}
+	p.i = j
+	return n, true
+}
+
+// eat consumes c when it is next.
+func (p *layoutParser) eat(c byte) bool {
+	if p.i < len(p.s) && p.s[p.i] == c {
+		p.i++
+		return true
+	}
+	return false
 }
 
 // clean reports a field that is UTF-8, holds no control character and is at
