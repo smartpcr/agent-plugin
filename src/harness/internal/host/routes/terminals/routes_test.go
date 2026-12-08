@@ -273,6 +273,45 @@ func TestAMessageRacingTheCloseKeepsTheEndedClose(t *testing.T) {
 	}
 }
 
+// TestATypedAttachToAClosedTerminalEnds: the page's socket (?ctl=1) attaching
+// to a terminal that is closing or closed (its tab closed while its island
+// still loaded) is accepted and closed 1000, which the page shows as "ended";
+// a refused handshake the page cannot read, the browser logs as an error and
+// the island answers by reattaching. An untyped attach is still answered 409,
+// and neither holds the terminal.
+func TestATypedAttachToAClosedTerminalEnds(t *testing.T) {
+	e := newEnv(t)
+	if status, body := e.post(t, "/api/terminals/s1", url.Values{"id": {"t1"}}); status != http.StatusOK {
+		t.Fatalf("create = %d %s", status, body)
+	}
+	ended := func(when string) {
+		t.Helper()
+		c, resp, err := e.dial(t, "/api/terminals/s1/t1/socket?ctl=1")
+		if err != nil {
+			t.Fatalf("a typed attach %s: %v %v, want a socket", when, resp, err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		if code := closeCode(t, c); code != 1000 {
+			t.Fatalf("a typed attach %s closed with %d, want 1000", when, code)
+		}
+		if _, resp, err := e.dial(t, "/api/terminals/s1/t1/socket"); err == nil || resp == nil || resp.StatusCode != http.StatusConflict {
+			t.Fatalf("an untyped attach %s: %v %v, want 409", when, resp, err)
+		}
+	}
+	e.echo.FailCloses.Store(1) // the close is under way: the program still runs
+	if status, _ := e.post(t, "/api/terminals/s1/t1/close", nil); status == http.StatusNoContent {
+		t.Fatal("the first close succeeded although the program's close failed")
+	}
+	ended("while the terminal closes")
+	if l := e.svc.List("s1"); len(l) != 1 || l[0].Holds != 0 {
+		t.Fatalf("an attach while the terminal closes holds it: %+v", l)
+	}
+	if status, body := e.post(t, "/api/terminals/s1/t1/close", nil); status != http.StatusNoContent {
+		t.Fatalf("close = %d %s", status, body)
+	}
+	ended("after the close")
+}
+
 // TestASupersededSocketIsAViewer: the latest attachment owns input and resize;
 // an earlier socket still sees output, but what it types or resizes is dropped.
 func TestASupersededSocketIsAViewer(t *testing.T) {
