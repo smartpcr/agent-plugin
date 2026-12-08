@@ -50,6 +50,10 @@
 //	variants [--story s]   the S18 variant fleet of evidence/variants.md cross-
 //	                       referenced with the DH-S-18 index entry (M2-DOD-4):
 //	                       prints the coverage, exits 1 on any problem (variantscmd.go)
+//	modcheck               the module rules of the modules gate without its go
+//	                       commands: RM-1 to RM-4, reason comments (RM-10) and a
+//	                       docs/harness/libs record naming each cloud module of a
+//	                       product or test module (M5-C-3; modcheckcmd.go)
 //	ack-probe --listen addr --token t --log file [--send cmd]
 //	                       service:ack-recorder preflight: a test acknowledgment is
 //	                       recorded and read back (ackprobe.go)
@@ -217,6 +221,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runSandboxPreflight(args[1:], os.Stdin, stdout, stderr)
 		case "variants":
 			return runVariants(args[1:], stdout, stderr)
+		case "modcheck":
+			return runModcheck(args[1:], stdout, stderr)
 		case "ack-probe":
 			return runAckProbe(args[1:], stdout, stderr)
 		case "inputs":
