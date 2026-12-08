@@ -418,6 +418,21 @@ No fields.
 | `pace/every` | string | yes |  |  |
 | `pace/deltas` | integer | yes |  |  |
 
+## lsp.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `routes` | object |  |  |  |
+| `diagnosticsWait` | string |  |  |  |
+| `maxSymbols` | integer |  |  |  |
+| `maxDiagnostics` | integer |  |  |  |
+
+## lsp.stdio
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `servers` | object |  |  |  |
+
 ## mcp.fleet
 
 | Field | Kind | Required | Live | Secret |
@@ -658,6 +673,14 @@ No fields.
 |---|---|---|---|---|
 | `waitTimeout` | string |  |  |  |
 | `maxWaitTimeout` | string |  |  |  |
+
+## tool.lsp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxLocations` | integer |  |  |  |
+| `maxResultBytes` | integer |  |  |  |
+| `timeout` | string |  |  |  |
 
 ## tool.present
 
