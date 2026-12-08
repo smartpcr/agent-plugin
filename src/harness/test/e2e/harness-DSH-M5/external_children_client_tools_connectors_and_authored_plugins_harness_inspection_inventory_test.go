@@ -22,9 +22,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -46,150 +46,6 @@ const hiiModule = "github.com/smartpcr/agent-plugin/src/harness/internal/"
 
 // hiiModuleRoot is src/harness, three levels above this package's directory.
 func hiiModuleRoot() (string, error) { return filepath.Abs(filepath.Join("..", "..", "..")) }
-
-// hiiInventory is the fixed composition: two entries of bundle:web, the two
-// plugin entries of the user's layer, host.web and the inspection route.
-type hiiInventory struct{}
-
-func (hiiInventory) List() []inventory.Entry {
-	return []inventory.Entry{
-		{Component: "inventory", Kind: inventory.KindComponent, Name: inventory.Name, Bundle: "bundle:web"},
-		{Component: "plugins:alpha", Kind: inventory.KindComponent, Name: "plugin.entry", Bundle: "user"},
-		{Component: "plugins:beta", Kind: inventory.KindComponent, Name: "plugin.entry", Bundle: "user"},
-		{Component: "web", Kind: inventory.KindComponent, Name: "host.web", Bundle: "bundle:web"},
-		{Component: "web", Kind: inventory.KindRoute, Name: inspect.RouteName, Bundle: "bundle:web"},
-	}
-}
-
-func (hiiInventory) Plugins() inventory.Plugins { return inventory.Plugins{} }
-
-// hiiPluginHost is a plugin.Service holding the two plugins; Run and Restart, the
-// only calls that change anything, are counted as writes.
-type hiiPluginHost struct{ writes *atomic.Int32 }
-
-func (hiiPluginHost) Plugins() []plugin.Descriptor {
-	return []plugin.Descriptor{
-		{ID: "alpha", Title: "Alpha", Version: "1.0.0", Protocol: plugin.ProtocolPlugin, Dir: "/src/alpha", Code: "/home/plugins/alpha/code/d1",
-			Digest: "sha256:d1", Trust: "installed", Granted: []plugin.Capability{{Name: plugin.CapToolsOffer}},
-			Status: plugin.Status{State: plugin.StateRunning}, Confinement: "partial", Tools: []string{"plugin__alpha__greet"}, Pid: 4242},
-		{ID: "beta", Version: "0.2.0", Protocol: plugin.ProtocolMCP, Dir: "/src/beta", Code: "/home/plugins/beta/code/d2",
-			Digest: "sha256:d2", Trust: "installed", Status: plugin.Status{State: plugin.StateFailed, Stage: plugin.StageStart, Message: "exit 1"},
-			Restarts: 2, LastExit: "exit 1"},
-	}
-}
-
-func (h hiiPluginHost) Run(*cordis.Context, plugin.Entry) (*cordis.EffectHandle, error) {
-	h.writes.Add(1)
-	return nil, errors.New("inspection must not run a plugin")
-}
-
-func (h hiiPluginHost) Restart(context.Context, plugin.ID) error {
-	h.writes.Add(1)
-	return errors.New("inspection must not restart a plugin")
-}
-
-// hiiToolRegistry is a tool registry that only lists; any other method is a nil
-// call, so a write through it panics the scenario.
-type hiiToolRegistry struct{ tools.Service }
-
-func (hiiToolRegistry) Catalogue() []tools.Entry {
-	return []tools.Entry{
-		{Name: "plugin__alpha__greet", Description: "Greet.", Origin: "plugin:alpha", Effects: []tools.Effect{tools.EffectNone}, Parameters: json.RawMessage(`{"type":"object"}`)},
-		{Name: "read_file", Description: "Read a file.", Effects: []tools.Effect{tools.EffectFiles}, Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`)},
-	}
-}
-
-type hiiWebConfig struct {
-	Port int `json:"port"`
-}
-
-// hiiHostConfig is the launch's catalogue of config types: host.web takes one,
-// host.inventory and plugin.entry take none.
-func hiiHostConfig(name string) (reflect.Type, bool) {
-	switch name {
-	case "host.web":
-		return reflect.TypeFor[hiiWebConfig](), true
-	case inventory.Name, "plugin.entry":
-		return nil, true
-	}
-	return nil, false
-}
-
-func hiiEventInfo(name string, payload reflect.Type) (event.Info, error) {
-	s, err := schema.ForType(payload)
-	if err != nil {
-		return event.Info{}, err
-	}
-	return event.Info{Name: name, Version: 1, Schema: s}, nil
-}
-
-// hiiFixedSources are the providers' sources of the fixed composition: its fixed
-// inventory, the listing tool registry, the two-plugin host, two event types, the
-// launch's Host of version 0.5.0 and the platform linux/amd64.
-func hiiFixedSources(writes *atomic.Int32) (inspect.Sources, error) {
-	user, err := hiiEventInfo("message/user", reflect.TypeFor[struct {
-		Text string `json:"text"`
-	}]())
-	if err != nil {
-		return inspect.Sources{}, err
-	}
-	detached, err := hiiEventInfo("plugin-host/detached", reflect.TypeFor[struct {
-		ID     string `json:"id"`
-		Reason string `json:"reason"`
-	}]())
-	if err != nil {
-		return inspect.Sources{}, err
-	}
-	evs := []event.Info{user, detached}
-	return inspect.Sources{
-		Inventory: func() (inventory.Inventory, bool) { return hiiInventory{}, true },
-		Tools:     func() (tools.Service, bool) { return hiiToolRegistry{}, true },
-		Plugins:   func() (plugin.Service, bool) { return hiiPluginHost{writes}, true },
-		Events:    func() []event.Info { return evs },
-		Host: func() (inspect.Host, bool) {
-			return inspect.Host{Version: "0.5.0", Config: hiiHostConfig}, true
-		},
-		Platform: "linux/amd64",
-	}, nil
-}
-
-// hiiGoldenInputs are the inputs the rendering gives the methods that read one
-// target; Entries.list is rendered twice, the second time as its middle page.
-var hiiGoldenInputs = map[string]string{
-	"Config.schema":  `{"entry":"web"}`,
-	"Tools.schema":   `{"name":"read_file"}`,
-	"Events.schema":  `{"type":"plugin-host/detached"}`,
-	"Plugins.get":    `{"id":"beta"}`,
-	"Entries.list#2": `{"offset":3,"limit":2}`,
-}
-
-// hiiRender is the inventory of in: its directory, then every method of every
-// provider queried once (and Entries.list a second time), one line each.
-func hiiRender(in inspect.Inspector) (string, error) {
-	var b strings.Builder
-	dir, err := json.Marshal(in.Directory())
-	if err != nil {
-		return "", err
-	}
-	fmt.Fprintf(&b, "directory -> %s\n", dir)
-	for _, p := range in.Directory() {
-		for _, m := range p.Methods {
-			op := p.Name + "." + m.Name
-			for _, key := range []string{op, op + "#2"} {
-				input, ok := hiiGoldenInputs[key]
-				if !ok && key != op {
-					continue
-				}
-				out, err := in.Query(inspect.Request{Provider: p.Name, Method: m.Name, Input: json.RawMessage(input)})
-				if err != nil {
-					return "", fmt.Errorf("%s %s: %w", op, input, err)
-				}
-				fmt.Fprintf(&b, "%s %s -> %s\n", op, input, out)
-			}
-		}
-	}
-	return b.String(), nil
-}
 
 // hiiCall is one harness_inspect call through the pipeline and its result.
 type hiiCall struct {
@@ -243,7 +99,7 @@ func hiiWait(f *cordis.Fiber, err error) error {
 // fixedComposition registers the first-party providers over the fixed sources
 // in a fresh registry, each as an effect of one fiber.
 func (s *hiiState) fixedComposition() error {
-	src, err := hiiFixedSources(&s.writes)
+	src, err := inspecttest.Sources(&s.writes)
 	if err != nil {
 		return err
 	}
@@ -262,7 +118,7 @@ func (s *hiiState) renderInventory() error {
 	if s.reg == nil {
 		return errors.New("no composition: add the step \"a fixed test composition with two plugins\" first")
 	}
-	out, err := hiiRender(s.reg)
+	out, err := inspecttest.Render(s.reg)
 	s.rendered = out
 	return err
 }
@@ -336,13 +192,13 @@ func (s *hiiState) inspectionTool() error {
 	if _, err := tools.Key.Provide(root, svc); err != nil {
 		return err
 	}
-	if _, err := inventory.Key.Provide(root, inventory.Inventory(hiiInventory{})); err != nil {
+	if _, err := inventory.Key.Provide(root, inventory.Inventory(inspecttest.Inventory{})); err != nil {
 		return err
 	}
-	if _, err := plugin.Key.Provide(root, plugin.Service(hiiPluginHost{&s.writes})); err != nil {
+	if _, err := plugin.Key.Provide(root, plugin.Service(inspecttest.PluginHost{Writes: &s.writes})); err != nil {
 		return err
 	}
-	if _, err := inspect.HostKey.Provide(root, inspect.Host{Version: "0.5.0", Config: hiiHostConfig}); err != nil {
+	if _, err := inspect.HostKey.Provide(root, inspecttest.Host()); err != nil {
 		return err
 	}
 	if err := hiiWait(root.Use(inspect.Component, cordis.None{})); err != nil {
