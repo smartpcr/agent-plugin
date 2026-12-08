@@ -162,6 +162,12 @@ var codes = map[herr.Reason]int{
 	"host/bad-record":      Invalid,
 	"listen/flag":          Usage,
 
+	"report/declaration":      Fatal,
+	"report/undeclared-event": Invalid,
+	"report/undeclared-field": Invalid,
+	"report/missing-field":    Invalid,
+	"report/field-value":      Invalid,
+
 	"lsp/unavailable":           Unavailable,
 	"lsp/unsupported-operation": Invalid,
 	"lsp/outside-workspace":     Denied,
