@@ -366,6 +366,12 @@ var codes = map[herr.Reason]int{
 	"browser/too-old":            Unavailable,
 	"browser/unavailable":        Unavailable,
 	"browser/unknown-tab":        Invalid,
+	"computer/busy":              Busy,
+	"computer/lost":              Unavailable,
+	"computer/stale-reference":   Invalid,
+	"computer/target-refused":    Denied,
+	"computer/unavailable":       Unavailable,
+	"computer/unsupported":       Unavailable,
 
 	"compact/changed":            Busy,
 	"compact/invalid-arguments":  Invalid,

@@ -250,3 +250,165 @@ func TestLostBrowserReopens(t *testing.T) {
 		t.Fatalf("opened %d", opened)
 	}
 }
+
+// A page that cannot be read is not judged by what the last call left: a call
+// that acts asks, with no subject to grant, typing is refused, and once the
+// page reads again the signed-in origin asks for its grant as before.
+func TestPageReadFailureIsNotTrusted(t *testing.T) {
+	p := &fake.Provider{Sites: forms}
+	s := formSeam(t, browser.Options{}, p)
+	b, _ := s.For(ctx, one)
+	b.Navigate(ctx, "", "https://b.example/")
+	if d := s.Policy(ctx, call(browser.ToolClick, `{"ref":"e1"}`, one)); d.Verdict != tools.VerdictAllow {
+		t.Fatalf("act on an origin not signed in: %+v", d)
+	}
+	p.SetPageErr(errors.New("page unreadable"))
+	if d := s.Policy(ctx, call(browser.ToolClick, `{"ref":"e1"}`, one)); d.Verdict != tools.VerdictAsk || d.Subject != nil {
+		t.Fatalf("act on a page that cannot be read: %+v", d)
+	}
+	if d := s.Policy(ctx, call(browser.ToolSnapshot, `{}`, one)); d.Verdict != tools.VerdictAllow {
+		t.Fatalf("snapshot of a page that cannot be read: %+v", d)
+	}
+	if d := s.Guard(ctx, call(browser.ToolType, `{"ref":"e1","text":"x"}`, one)); d == nil || d.Code != tools.Code(browser.ReasonCredentialField) {
+		t.Fatalf("type on a page that cannot be read: %+v", d)
+	}
+	p.SetPageErr(nil)
+	b.Navigate(ctx, "", "https://a.example/login")
+	if d := s.Policy(ctx, call(browser.ToolClick, `{"ref":"user"}`, one)); d.Verdict != tools.VerdictAsk || d.Subject == nil {
+		t.Fatalf("act on a signed-in origin once the page reads: %+v", d)
+	}
+}
+
+// A lost browser whose Close fails is kept until a Close succeeds: losing
+// control of it does not say its process and profile are gone.
+func TestLostBrowserFailedCloseIsKept(t *testing.T) {
+	p := &fake.Provider{Sites: sites}
+	s := formSeam(t, browser.Options{}, p)
+	old, _ := s.For(ctx, one)
+	p.Crash()
+	if _, err := old.Snapshot(ctx, "", browser.SnapshotOptions{}); herr.Kind(err) != browser.ReasonLost {
+		t.Fatalf("snapshot of a lost browser: %v", err)
+	}
+	p.SetCloseErr(errors.New("kill failed"))
+	if _, err := s.For(ctx, one); herr.Kind(err) != browser.ReasonUnavailable || !strings.Contains(err.Error(), "kill failed") {
+		t.Fatalf("For while the lost browser is unclosed: %v", err)
+	}
+	if st := s.Status(); st.Open != 1 || st.Unclosed != 1 {
+		t.Fatalf("status: %+v", st)
+	}
+	p.SetCloseErr(nil)
+	if _, err := s.For(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	if opened, closed := p.Counts(); opened != 2 || closed != 1 {
+		t.Fatalf("opened %d closed %d", opened, closed)
+	}
+}
+
+// A release that cannot close a browser keeps the slot held, closing, and
+// says why: no provider registers over it until a retry closes it.
+func TestReleaseKeepsUnclosedBrowser(t *testing.T) {
+	p := &fake.Provider{Sites: sites}
+	s, _ := browser.New(browser.Options{})
+	release, _ := s.Register(p)
+	if _, err := s.For(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	p.SetCloseErr(errors.New("kill failed"))
+	release()
+	if st := s.Status(); st.State != browser.StateUnavailable || st.Unclosed != 1 || !strings.Contains(st.Reason, "kill failed") {
+		t.Fatalf("status after a failed release: %+v", st)
+	}
+	if _, err := s.Register(&fake.Provider{}); err == nil || !strings.Contains(err.Error(), "could not be closed") {
+		t.Fatalf("register over an unclosed browser: %v", err)
+	}
+	p.SetCloseErr(nil)
+	if err := s.Close(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Status(); st.Open != 0 || st.Provider != "" {
+		t.Fatalf("status after the retry: %+v", st)
+	}
+	if _, err := s.Register(&fake.Provider{}); err != nil {
+		t.Fatalf("register once closed: %v", err)
+	}
+}
+
+// A browser that an Open in progress returns after release began, and whose
+// Close fails, is kept and retried, and release says so.
+func TestReleaseKeepsBrowserOpenedMeanwhile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := browser.New(browser.Options{})
+		g := gated{Provider: &fake.Provider{Sites: sites}, started: make(chan struct{}), unblock: make(chan struct{})}
+		release, _ := s.Register(g)
+		forErr := make(chan error, 1)
+		goJoined(t, func() { _, err := s.For(ctx, one); forErr <- err })
+		<-g.started
+		g.SetCloseErr(errors.New("kill failed"))
+		released := goJoined(t, release)
+		synctest.Wait()
+		close(g.unblock)
+		if err := <-forErr; herr.Kind(err) != browser.ReasonUnavailable || !strings.Contains(err.Error(), "kill failed") {
+			t.Fatalf("For across release: %v", err)
+		}
+		<-released
+		if st := s.Status(); st.Unclosed != 1 || !strings.Contains(st.Reason, "could not be closed") {
+			t.Fatalf("status: %+v", st)
+		}
+		g.SetCloseErr(nil)
+		if err := s.CloseAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Register(&fake.Provider{}); err != nil {
+			t.Fatalf("register once closed: %v", err)
+		}
+	})
+}
+
+// Closing a session while its browser opens waits for the Open and closes what
+// it returns: nothing is published for the ended session.
+func TestCloseDuringOpenPublishesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := browser.New(browser.Options{})
+		g := gated{Provider: &fake.Provider{Sites: sites}, started: make(chan struct{}), unblock: make(chan struct{})}
+		release, _ := s.Register(g)
+		t.Cleanup(release)
+		forErr := make(chan error, 1)
+		goJoined(t, func() { _, err := s.For(ctx, one); forErr <- err })
+		<-g.started
+		closed := goJoined(t, func() {
+			if err := s.Close(ctx, one); err != nil {
+				t.Error(err)
+			}
+		})
+		synctest.Wait()
+		select {
+		case <-closed:
+			t.Fatal("Close returned while the session's Open was in progress")
+		default:
+		}
+		close(g.unblock)
+		if err := <-forErr; herr.Kind(err) != browser.ReasonUnavailable {
+			t.Fatalf("For of a session closed meanwhile: %v", err)
+		}
+		<-closed
+		if st := s.Status(); st.Open != 0 {
+			t.Fatalf("status: %+v", st)
+		}
+		if opened, closedN := g.Counts(); opened != 1 || closedN != 1 {
+			t.Fatalf("opened %d closed %d", opened, closedN)
+		}
+	})
+}
+
+// The configured attach endpoint reaches the provider.
+func TestOpenCarriesAttachEndpoint(t *testing.T) {
+	p := &fake.Provider{Sites: sites}
+	s := formSeam(t, browser.Options{Config: browser.Config{Mode: browser.ModeAttach, AttachEndpoint: "http://127.0.0.1:9222"}}, p)
+	if _, err := s.For(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	if r := p.Requests(); len(r) != 1 || r[0].AttachEndpoint != "http://127.0.0.1:9222" || r[0].Mode != browser.ModeAttach || r[0].Guard == nil {
+		t.Fatalf("open requests: %+v", r)
+	}
+}

@@ -7,8 +7,11 @@ agent.registry              A02   -                         agent.agents        
 boot.logging                A21   logging.Config            -                                                                   -     all
 boot.plugins.tool           A21   -                         -                                                                   -     all
 browser.service             A16   browser.Config            browser.service                                                     -     all
+browser.tools               A16   struct {}                 -                                                                   -     all
 cli.headless                A24   headless.Config           human.interactions,human.approval,human.command                     -     all
 compact.basic               A14   builtin.CompactConfig     -                                                                   -     all
+computer.service            A16   computer.Config           computer.service                                                    -     all
+computer.tools              A16   -                         -                                                                   -     all
 context.clock               A14   builtin.ClockConfig       -                                                                   -     all
 context.fileref             A14   fileref.Config            context.fileref                                                     -     all
 context.instructions        A14   instructions.Config       context.request                                                     -     all

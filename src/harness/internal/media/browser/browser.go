@@ -108,10 +108,13 @@ type DocumentRequest struct {
 type NavigationGuard func(ctx context.Context, req DocumentRequest) error
 
 // OpenRequest is what a provider opens one session's browser for.
+// AttachEndpoint is the configured endpoint of the user's browser, the one
+// attach mode connects to.
 type OpenRequest struct {
-	Session agent.Ref
-	Mode    Mode
-	Guard   NavigationGuard
+	Session        agent.Ref
+	Mode           Mode
+	AttachEndpoint string
+	Guard          NavigationGuard
 }
 
 // Provider fills the one slot.

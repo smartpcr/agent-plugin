@@ -61,13 +61,22 @@ func (s *Seam) Policy(ctx context.Context, c tools.Call) tools.Decision {
 		return tools.Allow()
 	}
 	a := argsOf(c)
-	e := s.current(ctx, c.Agent(), a.Tab)
+	e, stale := s.current(ctx, c.Agent(), a.Tab)
 	o := ""
 	if tool == ToolNavigate {
 		var err error
 		if o, err = origin(a.URL); err != nil {
 			return tools.Allow() // the guard refuses it
 		}
+	} else if stale != nil {
+		// The page could not be read, so its origin is unknown: no decision
+		// rests on the facts the last call left. A launched browser's call
+		// that does not act needs none; any other asks, with no subject a
+		// grant could be made of.
+		if s.cfg.Mode != ModeAttach && !acts(tool, a) {
+			return tools.Allow()
+		}
+		return tools.Ask("use the browser on a page that could not be read ("+stale.Error()+")", "")
 	} else if e != nil {
 		o = e.origin(a.Tab)
 	}
@@ -103,7 +112,12 @@ func (s *Seam) Guard(ctx context.Context, c tools.Call) *tools.Denial {
 	case ToolNavigate:
 		err = s.CheckURL(ctx, a.URL)
 	case ToolType:
-		if e := s.current(ctx, c.Agent(), a.Tab); e != nil {
+		// Typing is refused when the page cannot be read: whether the target
+		// is a credential field is not known.
+		e, stale := s.current(ctx, c.Agent(), a.Tab)
+		if stale != nil {
+			err = herr.Wrap(ReasonCredentialField, stale, "the page could not be read to check for a credential field; take a snapshot and try again")
+		} else if e != nil {
 			err = s.credentialField(e, a.Tab, Target{Ref: a.Ref})
 		}
 	}
@@ -213,17 +227,20 @@ func (s *Seam) entryOf(r agent.Ref) *entry {
 }
 
 // current is r's browser after asking its provider what tab shows now, so a
-// decision never rests on a page a click, a key or the site replaced.
-func (s *Seam) current(ctx context.Context, r agent.Ref, tab string) *entry {
+// decision never rests on a page a click, a key or the site replaced. A lost
+// browser is none (the next call opens a fresh one); any other failure to read
+// the page is returned, and the cached facts must not be used.
+func (s *Seam) current(ctx context.Context, r agent.Ref, tab string) (*entry, error) {
 	e := s.entryOf(r)
 	if e == nil {
-		return nil
+		return nil, nil
 	}
 	h := handle{s, e}
-	if err := h.do(func(b Browser) error { return h.look(ctx, b, tab) }); herr.Kind(err) == ReasonLost {
-		return nil
+	err := h.do(func(b Browser) error { return h.look(ctx, b, tab) })
+	if herr.Kind(err) == ReasonLost {
+		return nil, nil
 	}
-	return e
+	return e, err
 }
 
 // origin is the origin tab showed last, "" if unknown.

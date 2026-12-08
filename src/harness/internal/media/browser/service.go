@@ -115,14 +115,26 @@ type Seam struct {
 	slot *slot
 	// open holds every browser not yet known closed: a retired entry (lost, or
 	// closing) stays until its Close succeeds, and still counts.
-	open    map[agent.Ref]*entry
-	opening int
+	open map[agent.Ref]*entry
+	// pending is the Open in progress of each session; at most one.
+	pending map[agent.Ref]*pendingOpen
 }
 
 type slot struct {
 	p       Provider
 	info    Info
 	closing bool
+	// err is what release could not close; the slot stays held, closing, until
+	// every browser of it is closed.
+	err error
+}
+
+// pendingOpen is one session's Open in progress. done closes once it is
+// published or discarded; cancelled says the session closed meanwhile, so the
+// browser must not be published.
+type pendingOpen struct {
+	done      chan struct{}
+	cancelled bool
 }
 
 // New is a Seam with an empty slot.
@@ -130,7 +142,8 @@ func New(o Options) (*Seam, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Seam{cfg: o.Config.withDefaults(), resolve: o.Resolve, granted: o.Granted, open: map[agent.Ref]*entry{}}
+	s := &Seam{cfg: o.Config.withDefaults(), resolve: o.Resolve, granted: o.Granted,
+		open: map[agent.Ref]*entry{}, pending: map[agent.Ref]*pendingOpen{}}
 	s.idle = sync.NewCond(&s.mu)
 	return s, nil
 }
@@ -146,6 +159,10 @@ func (s *Seam) Register(p Provider) (func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.slot != nil {
+		if s.slot.err != nil {
+			return nil, fmt.Errorf("browser: the provider %q was released but %d browser(s) of it could not be closed (%v); %q cannot register until they are",
+				s.slot.info.Name, len(s.open), s.slot.err, info.Name)
+		}
 		return nil, fmt.Errorf("browser: the provider slot is held by %q; %q cannot register", s.slot.info.Name, info.Name)
 	}
 	sl := &slot{p: p, info: info}
@@ -157,18 +174,27 @@ func (s *Seam) Register(p Provider) (func(), error) {
 // release waits for every Open in progress (each closes what it opened once it
 // sees the slot closing), closes every browser of sl, then empties the slot. A
 // browser whose Close fails stays in the table, counted in Status.Unclosed, and
-// the next Close, CloseAll or For of its session retries it.
+// the slot stays held, closing, with the failure in Status.Reason: no other
+// provider registers over a browser still running. The next Close or CloseAll
+// retries it, and the last one to succeed empties the slot.
 func (s *Seam) release(sl *slot) {
 	s.mu.Lock()
 	sl.closing = true
-	for s.opening > 0 {
+	for len(s.pending) > 0 {
 		s.idle.Wait()
 	}
 	s.mu.Unlock()
-	_ = s.CloseAll(context.Background())
+	err := s.CloseAll(context.Background())
 	s.mu.Lock()
 	if s.slot == sl {
-		s.slot = nil
+		if len(s.open) == 0 {
+			s.slot = nil
+		} else {
+			if err == nil {
+				err = errors.New("a browser is still closing")
+			}
+			sl.err = err
+		}
 	}
 	s.mu.Unlock()
 }
@@ -186,6 +212,8 @@ func (s *Seam) Status() Status {
 	switch {
 	case s.slot == nil:
 		st.Reason = "no browser-use provider is registered"
+	case s.slot.err != nil:
+		st.Reason = fmt.Sprintf("the provider %q is closing: %d browser(s) could not be closed (%v)", s.slot.info.Name, len(s.open), s.slot.err)
 	case s.slot.closing:
 		st.Reason = fmt.Sprintf("the provider %q is closing", s.slot.info.Name)
 	default:
@@ -206,6 +234,15 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 	}
 	for {
 		s.mu.Lock()
+		if po := s.pending[session]; po != nil {
+			s.mu.Unlock()
+			select {
+			case <-po.done:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		e := s.open[session]
 		if e == nil {
 			break
@@ -229,43 +266,60 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 		s.mu.Unlock()
 		return nil, Unavailable("no browser-use provider is registered")
 	}
-	if len(s.open)+s.opening >= s.cfg.MaxBrowsers {
+	if len(s.open)+len(s.pending) >= s.cfg.MaxBrowsers {
 		s.mu.Unlock()
 		return nil, herr.Newf(ReasonBusy, "%d browsers are open, the most maxBrowsers allows; try again when a session ends", s.cfg.MaxBrowsers)
 	}
-	s.opening++
+	po := &pendingOpen{done: make(chan struct{})}
+	s.pending[session] = po
 	s.mu.Unlock()
 
-	b, err := sl.p.Open(ctx, OpenRequest{Session: session, Mode: s.cfg.Mode, Guard: s.guardFor(session)})
-	done := func() {
-		s.mu.Lock()
-		s.opening--
+	b, err := sl.p.Open(ctx, OpenRequest{Session: session, Mode: s.cfg.Mode, AttachEndpoint: s.cfg.AttachEndpoint, Guard: s.guardFor(session)})
+	// finish ends the pending Open, publishing e if it is not nil; s.mu is held.
+	finish := func(e *entry) {
+		if e != nil {
+			s.open[session] = e
+		}
+		delete(s.pending, session)
+		close(po.done)
 		s.idle.Broadcast()
-		s.mu.Unlock()
 	}
 	if err != nil {
-		done()
+		s.mu.Lock()
+		finish(nil)
+		s.mu.Unlock()
 		if _, ok := herr.ReasonOf(err); ok {
 			return nil, err
 		}
 		return nil, Unavailable(fmt.Sprintf("the provider %q could not open a browser (%v)", sl.info.Name, err))
 	}
 	s.mu.Lock()
-	if s.slot != sl || sl.closing || s.open[session] != nil {
-		other := s.open[session]
-		released := s.slot != sl || sl.closing
+	released := s.slot != sl || sl.closing
+	if released || po.cancelled {
 		s.mu.Unlock()
+		// The pending Open still holds the session's place, so a Close of the
+		// session or release waits for this Close; a failed one is kept,
+		// retired, for them to retry.
 		cerr := b.Close(context.WithoutCancel(ctx))
-		done()
-		if released || other == nil {
-			return nil, Unavailable(fmt.Sprintf("the provider was released while the browser opened (closing it: %v)", cerr))
+		var kept *entry
+		if cerr != nil {
+			kept = newEntry(b)
+			kept.retired, kept.closeErr = true, cerr
 		}
-		return handle{s, other}, nil
+		s.mu.Lock()
+		finish(kept)
+		s.mu.Unlock()
+		why := "the session was closed while its browser opened"
+		if released {
+			why = "the provider was released while the browser opened"
+		}
+		if cerr != nil {
+			why += fmt.Sprintf(", and closing that browser failed (%v)", cerr)
+		}
+		return nil, Unavailable(why)
 	}
 	e := newEntry(b)
-	s.open[session] = e
-	s.opening--
-	s.idle.Broadcast()
+	finish(e)
 	s.mu.Unlock()
 	h := handle{s, e}
 	// The first page facts: an attached browser already shows one.
@@ -273,10 +327,22 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 	return h, nil
 }
 
-// Close closes session's browser, after its running call, if one is open. The
-// next For opens a fresh one. A failed Close leaves the browser in the table.
+// Close closes session's browser, after its running call, if one is open. An
+// Open of the session in progress is waited for, and what it opens is closed,
+// never published. The next For opens a fresh one. A failed Close leaves the
+// browser in the table.
 func (s *Seam) Close(ctx context.Context, session agent.Ref) error {
 	s.mu.Lock()
+	if po := s.pending[session]; po != nil {
+		po.cancelled = true
+		s.mu.Unlock()
+		select {
+		case <-po.done:
+		case <-ctx.Done():
+			return fmt.Errorf("browser: closing the browser of %s: %w", session, ctx.Err())
+		}
+		s.mu.Lock()
+	}
 	e := s.open[session]
 	s.mu.Unlock()
 	if e == nil {
@@ -285,8 +351,9 @@ func (s *Seam) Close(ctx context.Context, session agent.Ref) error {
 	return s.closeEntry(ctx, session, e)
 }
 
-// closeEntry retires e, closes it after its running call and, once it is closed
-// (or the provider lost it), drops it from the table.
+// closeEntry retires e, closes it after its running call and, once it is
+// closed, drops it from the table. A browser the provider lost is closed too:
+// losing control of it does not say its process and profile are gone.
 func (s *Seam) closeEntry(ctx context.Context, ref agent.Ref, e *entry) error {
 	s.mu.Lock()
 	e.retired = true
@@ -295,18 +362,22 @@ func (s *Seam) closeEntry(ctx context.Context, ref agent.Ref, e *entry) error {
 	var err error
 	if !e.closed {
 		err = e.b.Close(ctx)
-		e.closed = err == nil || e.lost
+		e.closed = err == nil
 	}
 	closed := e.closed
 	e.call.Unlock()
 	s.mu.Lock()
-	if err != nil && !closed {
+	if err != nil {
 		e.closeErr = err
 	} else {
 		e.closeErr = nil
 	}
 	if closed && s.open[ref] == e {
 		delete(s.open, ref)
+	}
+	// The last browser of a released provider closed: the slot is free.
+	if sl := s.slot; sl != nil && sl.err != nil && len(s.open) == 0 && len(s.pending) == 0 {
+		s.slot = nil
 	}
 	s.mu.Unlock()
 	if err != nil {

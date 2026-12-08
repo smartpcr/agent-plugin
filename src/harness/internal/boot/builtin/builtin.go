@@ -68,6 +68,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
+	browsertools "github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/computer"
+	computertools "github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/tools"
 	officecore "github.com/smartpcr/agent-plugin/src/harness/internal/media/office/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice"
 	officetools "github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools"
@@ -418,7 +421,12 @@ func Office() []catalog.Item {
 // Browser is the browser-use family's items (DH-D-MEDIA-5, C201): the seam with
 // its one provider slot, one browser per session and the website approval. No
 // shipped layer mounts it; optional.yml lists it.
-func Browser() []catalog.Item { return []catalog.Item{browser.Item()} }
+func Browser() []catalog.Item { return []catalog.Item{browser.Item(), browsertools.Item()} }
+
+// Computer is the computer-use family's items (DH-D-MEDIA-5): the seam with its one
+// provider slot, desktop lease and app and window approval, and its tools. No
+// provider is built in; x.computermcp registers one.
+func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computertools.Item()} }
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
 // the one package allowed to import it, and the local seam (C37) the admin tree's
@@ -477,7 +485,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Browser(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

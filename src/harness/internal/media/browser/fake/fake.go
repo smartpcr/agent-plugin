@@ -5,8 +5,11 @@
 package fake
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/png"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,7 +49,9 @@ type Provider struct {
 	CloseErr error
 
 	mu       sync.Mutex
+	pageErr  error
 	calls    []string
+	requests []browser.OpenRequest
 	opened   int
 	closed   int
 	browsers []*Browser
@@ -68,9 +73,25 @@ func (p *Provider) Open(_ context.Context, req browser.OpenRequest) (browser.Bro
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.opened++
+	p.requests = append(p.requests, req)
 	b := &Browser{p: p, req: req, tabs: []*tab{{id: "t1", url: p.Start}}, active: "t1", next: 2}
 	p.browsers = append(p.browsers, b)
 	return b, nil
+}
+
+// Requests is every OpenRequest received so far.
+func (p *Provider) Requests() []browser.OpenRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]browser.OpenRequest(nil), p.requests...)
+}
+
+// SetPageErr makes every later Page call fail with err (nil restores it), as a
+// provider that cannot read the page.
+func (p *Provider) SetPageErr(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pageErr = err
 }
 
 // Crash loses every open browser, as a provider whose browser process died:
@@ -198,6 +219,12 @@ func (b *Browser) Page(_ context.Context, id string) (browser.Page, error) {
 	if err != nil {
 		return browser.Page{}, err
 	}
+	b.p.mu.Lock()
+	perr := b.p.pageErr
+	b.p.mu.Unlock()
+	if perr != nil {
+		return browser.Page{}, perr
+	}
 	return b.page(t), nil
 }
 
@@ -252,13 +279,27 @@ func (b *Browser) Snapshot(_ context.Context, id string, _ browser.SnapshotOptio
 		Credential: append([]string(nil), s.Credential...)}, nil
 }
 
-// Screenshot is a stub PNG.
+// Screenshot is a real PNG of ShotWidth by ShotHeight pixels.
 func (b *Browser) Screenshot(_ context.Context, id string, _ browser.ShotOptions) (browser.Image, error) {
 	if err := b.input(id, "screenshot", ""); err != nil {
 		return browser.Image{}, err
 	}
-	return browser.Image{MIME: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}, Width: 1, Height: 1}, nil
+	img := image.NewGray(image.Rect(0, 0, ShotWidth, ShotHeight))
+	for i := range img.Pix {
+		img.Pix[i] = uint8(i)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return browser.Image{}, err
+	}
+	return browser.Image{MIME: "image/png", Data: buf.Bytes(), Width: ShotWidth, Height: ShotHeight}, nil
 }
+
+// The size of the fake's screenshots.
+const (
+	ShotWidth  = 64
+	ShotHeight = 40
+)
 
 func (b *Browser) input(id, method, detail string) error {
 	b.mu.Lock()

@@ -9,12 +9,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -127,6 +129,22 @@ var Cases = []Case{
 		}
 		if !strings.HasPrefix(img.MIME, "image/") || len(img.Data) == 0 {
 			return fmt.Errorf("screenshot %s of %d bytes", img.MIME, len(img.Data))
+		}
+		// The image must pass the attachment admission the tools store it
+		// through, as the size the provider reports.
+		a, err := attachments.AdmitImage(ctx, img.Data, attachments.DefaultImageLimits)
+		if err != nil {
+			return fmt.Errorf("the screenshot is not an admissible image: %w", err)
+		}
+		if a.MediaType != img.MIME || img.Width <= 0 || img.Height <= 0 {
+			return fmt.Errorf("screenshot reported %s %dx%d, admitted as %s", img.MIME, img.Width, img.Height, a.MediaType)
+		}
+		w, h := a.Width, a.Height
+		if a.DownscaledFrom != (image.Point{}) {
+			w, h = a.DownscaledFrom.X, a.DownscaledFrom.Y
+		}
+		if w != img.Width || h != img.Height {
+			return fmt.Errorf("screenshot reported %dx%d, the image is %dx%d", img.Width, img.Height, w, h)
 		}
 		return nil
 	}},

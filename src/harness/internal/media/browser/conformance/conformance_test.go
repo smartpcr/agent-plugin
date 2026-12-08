@@ -44,3 +44,27 @@ func TestSkippingTheGuardFails(t *testing.T) {
 		t.Fatalf("failures %v, want guard-redirect and guard-submission", failed)
 	}
 }
+
+// stubShot is the fake with a screenshot that only starts like a PNG.
+type stubShot struct{ *fake.Provider }
+
+func (p stubShot) Open(ctx context.Context, r browser.OpenRequest) (browser.Browser, error) {
+	b, err := p.Provider.Open(ctx, r)
+	return stubBrowser{b}, err
+}
+
+type stubBrowser struct{ browser.Browser }
+
+func (stubBrowser) Screenshot(context.Context, string, browser.ShotOptions) (browser.Image, error) {
+	return browser.Image{MIME: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}, Width: 1, Height: 1}, nil
+}
+
+// A screenshot the attachment admission rejects fails the screenshot case only.
+func TestUnusableScreenshotFails(t *testing.T) {
+	s := suite(false)
+	s.New = func() browser.Provider { return stubShot{&fake.Provider{Sites: sites}} }
+	failed := conformance.Check(context.Background(), s)
+	if len(failed) != 1 || failed["screenshot"] == nil {
+		t.Fatalf("failures %v, want screenshot", failed)
+	}
+}
