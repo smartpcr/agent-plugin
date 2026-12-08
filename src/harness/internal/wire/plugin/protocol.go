@@ -3,6 +3,8 @@ package plugin
 import "encoding/json"
 
 // Reasons are the error reasons of the plugin domain, in documentation order.
+// It must list every Reason* constant exactly once;
+// TestReasonsListsEveryReasonConstant enforces that.
 var Reasons = []string{
 	ReasonCapabilityDenied, ReasonUnknownMethod, ReasonNotInitialized, ReasonVersionUnsupported,
 	ReasonIdentityMismatch, ReasonNoCallContext, ReasonLineTooLong, ReasonOverloaded,
