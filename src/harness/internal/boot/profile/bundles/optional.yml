@@ -351,3 +351,16 @@
   reason: >-
     OTLP/HTTP JSON log exporter under an egress permit; telemetry is off by
     default, so only a layer the user adds inserts it.
+# Reasoning translation (X6, DH-D-XMISC-1): default-off, so no shipped profile
+# mounts it; the optional reasoning-translation bundle (x.reasoning-translation,
+# x-recommendations-misc.md §6.2) inserts the seam and the model provider.
+- name: translate.service
+  owner: X6
+  reason: >-
+    The translation seam (requests, outcomes, the translations fold); default
+    off, inserted by the optional reasoning-translation bundle.
+- name: translate.model
+  owner: X6
+  reason: >-
+    Translation by the session's own model route; default off, inserted by the
+    optional reasoning-translation bundle with translate.service.

@@ -8,10 +8,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 )
 
-// Name is the component's catalogue name.
-const Name = "translate"
+// Name is the component's catalogue name. The area names the seam `translate`;
+// the catalogue's naming rule (DH-ADR-BOOT-13, catalog.CheckName) wants a
+// family and a name, so it is translate.service.
+const Name = "translate.service"
 
-// Component is translate (X6): it registers the translations fold in the
+// Component is translate.service (X6): it registers the translations fold in the
 // process's fold registry (views.Key) and provides the *Service under Key, whose
 // Registry the provider components register in. Each session this host creates
 // or opens has its unsettled requests settled interrupted first. Unloading it
@@ -26,7 +28,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	if _, err := ctx.Effect("translate.service", func() (cordis.Disposer, error) {
+	if _, err := ctx.Effect("translate.close", func() (cordis.Disposer, error) {
 		return func() error { s.Close(); return nil }, nil
 	}); err != nil {
 		return err

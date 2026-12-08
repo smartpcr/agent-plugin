@@ -102,6 +102,8 @@ tools.endpoint              A03   endpoint.Config           -                   
 tools.prompt                A03   prompt.Config             tools.prompt                                                        -     all
 tools.registry              A03   -                         tools                                                               -     all
 tools.repeat-guard          A03   repeat.Config             tools.repeat-guard                                                  -     all
+translate.model             X6    model.Config              -                                                                   -     all
+translate.service           X6    translate.Config          translate                                                           -     all
 ui.brand                    C1    brand.Config              ui.brand                                                            -     all
 ui.composer                 C1    -                         ui.composer,host.routes.sessions.drafts,ui.complete                 -     all
 ui.dirpick                  C1    -                         -                                                                   -     all

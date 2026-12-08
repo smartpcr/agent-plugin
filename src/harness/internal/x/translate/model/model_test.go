@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -19,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/model"
+	"golang.org/x/text/language"
 )
 
 var bg = context.Background()
@@ -68,7 +70,8 @@ func boot(t *testing.T, path string, adapter llm.Adapter) process {
 	root := cordis.New()
 	rt := llm.New(llm.WithInterception(root))
 	if adapter != nil {
-		tkmodel.RegisterRoute(t, rt, llm.Route{ID: route, Adapter: adapter})
+		tkmodel.RegisterRoute(t, rt, llm.Route{ID: route, Adapter: adapter,
+			Models: []llm.Model{{Name: "m1", Efforts: []string{"low", "medium", "high"}}}, Defaults: vocab.Controls{Effort: "high"}})
 	}
 	reg := views.New()
 	tr := must(translate.New(reg, translate.Config{}))
@@ -135,7 +138,8 @@ func TestRequestCommittedBeforeDispatchOutcomePersisted(t *testing.T) {
 	if got, err := p.tr.Translate(bg, h, f, sp); err != nil || got != "第二段。" {
 		t.Fatalf("Translate = %q, %v", got, err)
 	}
-	if sawRequest == nil || sawRequest.Text != "Second paragraph." || sawRequest.Route != route || sawRequest.System != model.Instruction {
+	if sawRequest == nil || sawRequest.Text != "Second paragraph." || sawRequest.Route != route ||
+		sawRequest.System != model.System(language.English, language.Chinese) || sawRequest.Effort != "low" {
 		t.Fatalf("at dispatch the store held request %+v", sawRequest)
 	}
 	if err := h.Close(bg); err != nil {
@@ -176,8 +180,34 @@ func TestRequestCommittedBeforeDispatchOutcomePersisted(t *testing.T) {
 	if got, ok, err := p.tr.Lookup(bg, h2, f, sp); err != nil || !ok || got != "第二段。" {
 		t.Fatalf("Lookup after reopen = %q, %v, %v", got, ok, err)
 	}
-	if n := len(scripted.Attempts()); n != 1 {
-		t.Errorf("%d attempts, want 1", n)
+	at := scripted.Attempts()
+	if n := len(at); n != 1 {
+		t.Fatalf("%d attempts, want 1", n)
+	}
+	// The model is told the target language, and is asked at the lowest effort
+	// though the route's default is higher.
+	if e := at[0].Config.Controls.Effort; e != "low" {
+		t.Errorf("dispatched effort %q, want the lowest, low", e)
+	}
+	msgs := must(at[0].Request.Messages())
+	if len(msgs) != 2 || msgs[0].Role() != vocab.RoleSystem || msgs[1].Role() != vocab.RoleUser {
+		t.Fatalf("dispatched %d messages, want system then user", len(msgs))
+	}
+	if sys := msgs[0].Blocks()[0].Text.Text; !strings.Contains(sys, "Target language: zh.") || !strings.Contains(sys, "Source language: en.") {
+		t.Errorf("the system text does not name the languages: %q", sys)
+	}
+	if u := msgs[1].Blocks()[0].Text.Text; u != "Second paragraph." {
+		t.Errorf("dispatched user text %q", u)
+	}
+}
+
+// Requests to different target languages differ in what the model sees, not
+// only in their identity.
+func TestSystemNamesTheTarget(t *testing.T) {
+	fr, zh := model.System(language.Und, language.French), model.System(language.Und, language.Chinese)
+	if fr == zh || !strings.HasPrefix(fr, model.Instruction) || !strings.Contains(fr, "Target language: fr.") ||
+		strings.Contains(fr, "Source language") {
+		t.Errorf("System(und, fr) = %q; System(und, zh) = %q", fr, zh)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
+	"golang.org/x/text/language"
 )
 
 // Name is the component's catalogue name.
@@ -25,7 +26,7 @@ const Name = "translate.model"
 // ID is the provider id.
 const ID = "model"
 
-// Recipe names this request shape; changing Instruction changes it.
+// Recipe names this request shape; changing Instruction or System changes it.
 const Recipe = "model/1"
 
 // Instruction is the fixed system text (upstream translator/README.md:92).
@@ -73,8 +74,20 @@ func (p *Provider) Class() translate.Class { return translate.ClassModel }
 func (p *Provider) Recipe() string         { return Recipe }
 func (p *Provider) Timeout() time.Duration { return p.cfg.Timeout }
 
+// System is the system text of one request: Instruction, then the target
+// language and, when known, the source language, each as its BCP 47 tag.
+func System(source, target language.Tag) string {
+	s := Instruction + "\nTarget language: " + target.String() + "."
+	if source != language.Und {
+		s += "\nSource language: " + source.String() + "."
+	}
+	return s
+}
+
 // Prepare is the model request for in: the configured or logged route, the
-// instruction, the output cap and the lowest effort (left unset).
+// system text naming the languages, the output cap and the lowest effort the
+// model accepts. The effort is set, never left to the route's default, which
+// may be higher.
 func (p *Provider) Prepare(in translate.Input) (translate.Request, error) {
 	route := p.cfg.Route
 	if route == "" {
@@ -83,7 +96,12 @@ func (p *Provider) Prepare(in translate.Input) (translate.Request, error) {
 	if route == "" {
 		return translate.Request{}, herr.New(CodeNoRoute, "translate/model: no route is configured and the session logs none")
 	}
-	return translate.Request{Route: route, Model: p.cfg.Model, System: Instruction, MaxOutputTokens: p.cfg.MaxOutputTokens}, nil
+	var effort string
+	if levels := p.rt.Efforts(route, p.cfg.Model); len(levels) > 0 {
+		effort = levels[0]
+	}
+	return translate.Request{Route: route, Model: p.cfg.Model, System: System(in.Source, in.Target),
+		MaxOutputTokens: p.cfg.MaxOutputTokens, Effort: effort}, nil
 }
 
 // Send makes the one attempt of the request rebuilt from the committed event,
