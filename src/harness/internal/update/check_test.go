@@ -1,0 +1,238 @@
+package update_test
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/updatefeed"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+func checker(t *testing.T, f *updatefeed.Feed) *update.Checker {
+	src := source(t, f)
+	return &update.Checker{
+		Dial:     func(context.Context, bool) (update.Source, func(), error) { return src, func() {}, nil },
+		Verifier: verifier, Running: "1.0.0",
+	}
+}
+
+// DH-T-ELECTRONUPDATER-2: a check requests the manifest and its signature and
+// nothing else.
+func TestACheckFetchesOnlyTheManifestAndItsSignature(t *testing.T) {
+	f := updatefeed.New(t, updatefeed.Options{Version: "1.2.0"})
+	c := checker(t, f)
+	if got := c.Status(); got.Result != update.ResultNone || got.Notice() {
+		t.Fatalf("before a check: %+v", got)
+	}
+	s, err := c.Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Result != update.ResultAvailable || s.Available != "1.2.0" || s.Running != "1.0.0" || !s.Notice() || s.CheckedAt.IsZero() {
+		t.Fatalf("status = %+v", s)
+	}
+	if got := f.Requests(); !slices.Equal(got, []string{update.ManifestFile, update.ManifestSigFile}) {
+		t.Fatalf("requests = %q", got)
+	}
+}
+
+func TestATamperedOrForeignManifestIsRefusedWithoutANotice(t *testing.T) {
+	for _, v := range []updatefeed.Variant{updatefeed.Tampered, updatefeed.ForeignKey} {
+		t.Run(v.String(), func(t *testing.T) {
+			s, err := checker(t, updatefeed.New(t, updatefeed.Options{Variant: v})).Check(context.Background())
+			wantReason(t, err, update.ReasonSignature)
+			if s.Result != update.ResultRefused || s.Notice() || s.Available != "" || s.Reason != string(update.ReasonSignature) {
+				t.Fatalf("status = %+v", s)
+			}
+		})
+	}
+}
+
+func TestNothingNewerOrNoArchiveForThisPlatformIsCurrent(t *testing.T) {
+	c := checker(t, updatefeed.New(t, updatefeed.Options{Version: "1.0.0"}))
+	if s, err := c.Check(context.Background()); err != nil || s.Result != update.ResultCurrent || s.Notice() {
+		t.Fatalf("same version: %+v, %v", s, err)
+	}
+	c = checker(t, updatefeed.New(t, updatefeed.Options{Version: "2.0.0", Archives: map[string][]byte{"plan9/386": []byte("x")}}))
+	if s, err := c.Check(context.Background()); err != nil || s.Result != update.ResultCurrent || s.Reason != string(update.ReasonNoPlatform) {
+		t.Fatalf("no platform: %+v, %v", s, err)
+	}
+}
+
+func TestMinimumVersionMarksAnUnsupportedInstall(t *testing.T) {
+	c := checker(t, updatefeed.New(t, updatefeed.Options{Version: "3.0.0", MinimumVersion: "2.0.0"}))
+	if s, _ := c.Check(context.Background()); !s.Required || s.Result != update.ResultAvailable {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// memFeed serves files from memory, so a check can run inside a synctest
+// bubble.
+type memFeed struct {
+	files map[string][]byte
+	mu    sync.Mutex
+	reqs  []string
+}
+
+func (m *memFeed) RoundTrip(req *http.Request) (*http.Response, error) {
+	name := path.Base(req.URL.Path)
+	m.mu.Lock()
+	m.reqs = append(m.reqs, name)
+	m.mu.Unlock()
+	data, ok := m.files[name]
+	if !ok {
+		return &http.Response{StatusCode: http.StatusNotFound, Status: "404 Not Found", Body: io.NopCloser(bytes.NewReader(nil)), Request: req}, nil
+	}
+	return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(bytes.NewReader(data)), Request: req}, nil
+}
+
+// A manual check joins the check in flight rather than starting a second one.
+func TestAManualCheckJoinsTheCheckInFlight(t *testing.T) {
+	clock.Run(t, func(t *testing.T) {
+		files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0",
+			Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: []byte("x")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		feed := &memFeed{files: files}
+		src := update.Source{Base: "https://updates.invalid/stable", Client: &http.Client{Transport: feed}}
+		var dials atomic.Int32
+		gate := make(chan struct{})
+		c := &update.Checker{Verifier: verifier, Running: "1.0.0",
+			Dial: func(context.Context, bool) (update.Source, func(), error) {
+				dials.Add(1)
+				<-gate
+				return src, func() {}, nil
+			}}
+		var wg sync.WaitGroup
+		results := make([]update.Status, 3)
+		for i := range results {
+			wg.Go(func() { results[i], _ = c.Check(context.Background()) })
+		}
+		clock.Settle()
+		close(gate)
+		wg.Wait()
+		if dials.Load() != 1 || !slices.Equal(feed.reqs, []string{update.ManifestFile, update.ManifestSigFile}) {
+			t.Fatalf("dials = %d, requests = %q; want one check", dials.Load(), feed.reqs)
+		}
+		for _, s := range results {
+			if s.Result != update.ResultAvailable {
+				t.Fatalf("a joined caller saw %+v", s)
+			}
+		}
+	})
+}
+
+// A clock step: the schedule's next check comes exactly d after the last, and
+// expectWait returns once it has ended.
+func expectWait(t *testing.T, clk *clock.Manual, c *update.Checker, d time.Duration) {
+	t.Helper()
+	if !clk.BlockUntil(1, 5*time.Second) {
+		t.Fatal("the schedule set no timer")
+	}
+	ended := c.Changed()
+	clk.Advance(d - time.Second)
+	if clk.Waiters() != 1 {
+		t.Fatalf("a check came before %v", d)
+	}
+	clk.Advance(time.Second)
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no check %v after the last", d)
+	}
+}
+
+// DH-T-ELECTRONUPDATER-2: the schedule keeps its jitter bounds and back-off
+// cap, and the rollout percentage is honoured by an automatic check and ignored
+// by a manual one.
+func TestTheScheduleBacksOffToItsCapAndHonoursTheRollout(t *testing.T) {
+	update.SetJitter(t, 37*time.Minute)
+	rollout := 10
+	f := updatefeed.New(t, updatefeed.Options{Rollout: &rollout})
+	src := source(t, f)
+	clk := clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	var checks atomic.Int32
+	const failures = 9
+	c := &update.Checker{Verifier: verifier, Running: "1.0.0", Draw: 50, Now: clk.Now,
+		Dial: func(_ context.Context, manual bool) (update.Source, func(), error) {
+			defer checks.Add(1)
+			if manual {
+				t.Error("an automatic check dialled as manual")
+			}
+			if checks.Load() < failures {
+				return update.Source{}, nil, herr.New(update.ReasonFetch, "offline")
+			}
+			return src, func() {}, nil
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx, clk) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	expectWait(t, clk, c, update.StartDelay)
+	for _, d := range []time.Duration{15, 30, 60, 120, 240, 480, 960, 1440} {
+		expectWait(t, clk, c, d*time.Minute)
+		if s := c.Status(); s.Result != update.ResultFailed || s.Notice() {
+			t.Fatalf("after a failed check: %+v", s)
+		}
+	}
+	expectWait(t, clk, c, update.Interval)
+	if s := c.Status(); s.Result != update.ResultCurrent || s.Notice() || s.Detail == "" {
+		t.Fatalf("an automatic check outside the rollout: %+v", s)
+	}
+	expectWait(t, clk, c, update.Interval+37*time.Minute)
+
+	cancel()
+	<-done
+	c.Dial = func(context.Context, bool) (update.Source, func(), error) { return src, func() {}, nil }
+	if s, err := c.Check(context.Background()); err != nil || s.Result != update.ResultAvailable {
+		t.Fatalf("a manual check ignores the rollout: %+v, %v", s, err)
+	}
+	if f.Count(update.ManifestSigFile) != f.Count(update.ManifestFile) || len(f.Requests()) != 2*f.Count(update.ManifestFile) {
+		t.Fatalf("requests = %q", f.Requests())
+	}
+}
+
+func TestRestartPendingOnceTheProgramFileChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dsh")
+	if err := os.WriteFile(path, []byte("old program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img, err := update.OpenImage(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &update.Checker{Image: img}
+	if c.Status().RestartPending {
+		t.Fatal("restart pending before any change")
+	}
+	later := time.Now().Add(time.Hour)
+	os.Chtimes(path, later, later)
+	if c.Status().RestartPending {
+		t.Fatal("a touched but identical file is a change")
+	}
+	if err := os.WriteFile(path, []byte("new program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Status().RestartPending {
+		t.Fatal("a replaced file is not restart pending")
+	}
+	os.WriteFile(path, []byte("old program"), 0o755)
+	if !c.Status().RestartPending {
+		t.Fatal("restart pending cleared without a restart")
+	}
+}

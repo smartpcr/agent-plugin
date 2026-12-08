@@ -233,6 +233,14 @@ var codes = map[herr.Reason]int{
 	"ui/pref-invalid":  Invalid,
 	"ui/pref-unknown":  Invalid,
 
+	"update/digest":      Denied,
+	"update/fetch":       Unavailable,
+	"update/manifest":    Denied,
+	"update/no-platform": Unavailable,
+	"update/no-source":   Unavailable,
+	"update/not-newer":   Failed,
+	"update/signature":   Denied,
+
 	"workspace/archive-conflict":   Busy,
 	"workspace/attached-elsewhere": Busy,
 	"workspace/exists":             Busy,

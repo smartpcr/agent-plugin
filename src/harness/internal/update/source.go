@@ -1,0 +1,161 @@
+package update
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// Bounds on what a feed may send: a manifest or checksums file is small, an
+// archive is bounded by the size the verified manifest names.
+const (
+	MaxManifestBytes = 1 << 20
+	MaxSumsBytes     = 1 << 20
+)
+
+// Source is one channel's feed: Base is the URL of the directory that holds
+// update.json beside the archives. Client is handed out by internal/util/egress
+// under an update-check permit; nothing in this package builds one. Requests
+// carry no identifier, version or platform (DH-R-ELECTRONUPDATER-5).
+type Source struct {
+	Base   string
+	Client *http.Client
+}
+
+// URL is the address of file in the feed.
+func (s Source) URL(file string) (string, error) {
+	base, err := url.Parse(strings.TrimRight(s.Base, "/") + "/")
+	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
+		return "", herr.Newf(ReasonNoSource, "update source %q is not an http(s) address", s.Base)
+	}
+	return base.JoinPath(file).String(), nil
+}
+
+// Origin is scheme://host of the feed: the address the updater names before it
+// connects.
+func (s Source) Origin() string {
+	u, err := url.Parse(s.Base)
+	if err != nil || u.Host == "" {
+		return s.Base
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// Fetch reads file, refusing a body over limit bytes.
+func (s Source) Fetch(ctx context.Context, file string, limit int64) ([]byte, error) {
+	body, err := s.open(ctx, file)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, herr.Newf(ReasonFetch, "reading %s: %v", file, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, herr.Newf(ReasonFetch, "%s is larger than %d bytes", file, limit)
+	}
+	return data, nil
+}
+
+// Download writes file to w, refusing a body over limit bytes, and returns its
+// SHA-256 and length.
+func (s Source) Download(ctx context.Context, file string, limit int64, w io.Writer) (string, int64, error) {
+	body, err := s.open(ctx, file)
+	if err != nil {
+		return "", 0, err
+	}
+	defer body.Close()
+	sum, n, err := Digest(io.TeeReader(io.LimitReader(body, limit+1), w))
+	if err != nil {
+		return "", n, herr.Newf(ReasonFetch, "reading %s: %v", file, err)
+	}
+	if n > limit {
+		return "", n, herr.Newf(ReasonDigest, "%s is larger than the %d bytes the manifest names", file, limit)
+	}
+	return sum, n, nil
+}
+
+func (s Source) open(ctx context.Context, file string) (io.ReadCloser, error) {
+	if s.Client == nil {
+		return nil, herr.New(ReasonNoSource, "no update source: no client")
+	}
+	addr, err := s.URL(file)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
+	if err != nil {
+		return nil, herr.Newf(ReasonFetch, "%s: %v", file, err)
+	}
+	req.Header.Set("User-Agent", "dsh")
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, herr.Newf(ReasonFetch, "fetching %s from %s: %v", file, s.Origin(), err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, herr.Newf(ReasonFetch, "fetching %s from %s: %s", file, s.Origin(), resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// Manifest fetches update.json and its signature and verifies them: the whole
+// of what an automatic or a "check now" check sends (architecture.md F4).
+func (s Source) Manifest(ctx context.Context, v Verifier) (Manifest, error) {
+	if v.Root.Empty() {
+		return Manifest{}, herr.New(ReasonNoSource, "no update source: this build has no update key")
+	}
+	raw, err := s.Fetch(ctx, ManifestFile, MaxManifestBytes)
+	if err != nil {
+		return Manifest{}, err
+	}
+	sig, err := s.Fetch(ctx, ManifestSigFile, MaxSignatureBytes)
+	if err != nil {
+		return Manifest{}, err
+	}
+	return v.Manifest(raw, sig)
+}
+
+// Archive fetches SHA256SUMS and its signature, then p's archive into a file in
+// dir, and checks the archive against both the manifest and the checksums. It
+// returns the archive's path; on any failure it removes the file.
+func (s Source) Archive(ctx context.Context, v Verifier, p Platform, dir string) (string, error) {
+	rawSums, err := s.Fetch(ctx, SumsFile, MaxSumsBytes)
+	if err != nil {
+		return "", err
+	}
+	sig, err := s.Fetch(ctx, SumsSigFile, MaxSignatureBytes)
+	if err != nil {
+		return "", err
+	}
+	sums, err := v.Sums(rawSums, sig)
+	if err != nil {
+		return "", err
+	}
+	if sums[p.File] == "" {
+		return "", herr.Newf(ReasonDigest, "SHA256SUMS does not list %s", p.File)
+	}
+	f, err := os.CreateTemp(dir, ".dsh-update-*")
+	if err != nil {
+		return "", fmt.Errorf("update: %w", err)
+	}
+	sum, n, err := s.Download(ctx, p.File, p.Size, f)
+	if cerr := f.Close(); err == nil && cerr != nil {
+		err = cerr
+	}
+	if err == nil {
+		err = CheckArchive(p, sums, sum, n)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
