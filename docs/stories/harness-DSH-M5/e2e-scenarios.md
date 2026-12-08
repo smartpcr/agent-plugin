@@ -72,25 +72,25 @@ phase, together with its rehearsal (build-stage) run and its counted re-run
 
 | E2E phase | Plan phase / stages | impl.md | Slice | Setup type | Venue |
 | --- | --- | --- | --- | --- | --- |
-| 1 M5 entry and gate scaffolding | P1 / 1.1-1.3 | (M5 entry) | cross-cutting | inline | gate |
-| 2 Later framework pieces and small tools | P2 / 2.1-2.5 | DH-S-49 | M5-SL-1 | inline | gate |
-| 3 Senders, uploads, importer, updater (gate) | P3 / 3.1-3.7 | DH-S-50 | M5-SL-1 | inline | gate, browser-lane |
+| 1 M5 entry and gate scaffolding | P1 / 1.1-1.3 | (M5 entry) | cross-cutting | compose | gate |
+| 2 Later framework pieces and small tools | P2 / 2.1-2.5 | DH-S-49 | M5-SL-1 | compose | gate |
+| 3 Senders, uploads, importer, updater (gate) | P3 / 3.1-3.7 | DH-S-50 | M5-SL-1 | compose | gate, browser-lane |
 | 4 Guarded batch 50.9 | P3 / 3.8; P11 / 11.1 | DH-S-50 | M5-SL-1 | lab-bare-metal | guarded |
-| 5 Cloud platform model credentials | P4 / 4.1-4.2 | DH-S-51 | M5-SL-1 | inline | gate |
-| 6 External children, client tools, connectors, authored plugins (gate) | P5 / 5.1-5.9 | DH-S-52 | M5-SL-2 | inline | gate, browser-lane |
+| 5 Cloud platform model credentials | P4 / 4.1-4.2 | DH-S-51 | M5-SL-1 | compose | gate |
+| 6 External children, client tools, connectors, authored plugins (gate) | P5 / 5.1-5.9 | DH-S-52 | M5-SL-2 | compose | gate, browser-lane |
 | 7 Guarded batch 52.14 | P5 / 5.10; P11 / 11.1 | DH-S-52 | M5-SL-2 | lab-bare-metal | guarded |
-| 8 Browser use, computer use and voice | P6 / 6.1-6.5 | DH-S-53 | M5-SL-2 | inline | gate, browser-lane |
-| 9 Worktrees and code-host status (gate) | P7 / 7.1-7.4 | DH-S-54 | M5-SL-2 | inline | gate, browser-lane |
+| 8 Browser use, computer use and voice | P6 / 6.1-6.5 | DH-S-53 | M5-SL-2 | compose | gate, browser-lane |
+| 9 Worktrees and code-host status (gate) | P7 / 7.1-7.4 | DH-S-54 | M5-SL-2 | compose | gate, browser-lane |
 | 10 Guarded batch 54.7 | P7 / 7.5; P11 / 11.1 | DH-S-54 | M5-SL-2 | lab-bare-metal | guarded |
-| 11 Hooks, review, webhooks, loops, OAR, agent terminals | P8 / 8.1-8.5 | DH-S-55 | M5-SL-3 | inline | gate |
-| 12 Inspector, timeline, recall, chat import (gate) | P9 / 9.1-9.5 | DH-S-56 | M5-SL-3 | inline | gate |
+| 11 Hooks, review, webhooks, loops, OAR, agent terminals | P8 / 8.1-8.5 | DH-S-55 | M5-SL-3 | compose | gate |
+| 12 Inspector, timeline, recall, chat import (gate) | P9 / 9.1-9.5 | DH-S-56 | M5-SL-3 | compose | gate |
 | 13 Guarded batch 56.10 | P9 / 9.6; P11 / 11.1 | DH-S-56 | M5-SL-3 | lab-bare-metal | guarded |
-| 14 Live sharing, translation and remaining UI | P10 / 10.1-10.4 | DH-S-57 | M5-SL-3 | inline | gate, browser-lane |
+| 14 Live sharing, translation and remaining UI | P10 / 10.1-10.4 | DH-S-57 | M5-SL-3 | compose | gate, browser-lane |
 | 15 Real-environment acceptance (DH-S-58) | P11 / 11.2-11.6 | DH-S-58 | M5-SL-4 | lab-bare-metal | acceptance |
-| 16 DH-S-58 closure and the M5 enabling table | P11 / 11.7 | DH-S-58 | M5-SL-4 | inline | gate |
-| 17 Known limits and milestone M5 | P12 / 12.1-12.6 | DH-S-59 | M5-SL-4 | inline | gate |
+| 16 DH-S-58 closure and the M5 enabling table | P11 / 11.7 | DH-S-58 | M5-SL-4 | compose | gate |
+| 17 Known limits and milestone M5 | P12 / 12.1-12.6 | DH-S-59 | M5-SL-4 | compose | gate |
 
-## Four kinds of scenario
+## Five kinds of scenario
 
 1. **Gate scenarios** (`@venue:gate`).
    - **What they are.** Go tests in `src/harness`, `tools/harness-gate`,
@@ -117,8 +117,10 @@ phase, together with its rehearsal (build-stage) run and its counted re-run
 3. **Guarded scenarios** (`@venue:guarded`).
    - **What they are.** The 15 `DH-E-*` scenarios of batches 50.9, 52.14, 54.7 and
      56.10 (impl.md sec. 7.4).
-   - **How they run.** `harness-gate guarded --story harness:DSH-M5 --stage <DH-S-n>`
-     on a lab machine, with a scratch home, scratch repositories and test accounts.
+   - **How they run.** By the direct scenario-test procedure of "Lab run procedure", on
+     a lab machine with a scratch home, scratch repositories and test accounts. The
+     batch runner `harness-gate guarded --story harness:DSH-M5 --batch <step>` is
+     proposed: today it accepts only M4 batches.
    - **Rehearsal vs counted.** A run made while
      `docs/stories/harness-DSH-M4/evidence/DH-S-48.md` reads `Closure status: open` is a
      **rehearsal** (`@run:rehearsal`): it is recorded and never counted. The counted
@@ -129,6 +131,10 @@ phase, together with its rehearsal (build-stage) run and its counted re-run
      DH-S-48 has closed and DH-S-49..57 are built with their guarded batches counted.
    - **Where results go.** Each row is listed in `test/harness/acceptance-index.yaml`
      and recorded in `docs/stories/harness-DSH-M5/evidence/DH-S-58.md`.
+5. **Closure checks** (`@venue:closure`). These are the Phase 16 `harness-gate` commands
+    run once against the real committed records, as the closing step of Stage 11.7.
+    Their gate counterparts run the same commands on committed fixture trees, so the
+    gate never waits on lab evidence.
 
 ## Conventions
 
@@ -143,6 +149,7 @@ phase, together with its rehearsal (build-stage) run and its counted re-run
   | `@platform:windows` / `linux-wsl` / `linux` / `macos` | The platform |
   | `@edge` | A negative or boundary case |
   | `@run:rehearsal` / `@run:counted` | Guarded runs only |
+  | `@batch:<step>` / `@impl-plan:<stage>` | A guarded batch with no architecture TEC-4 row (56.10 only), anchored to its implementation-plan stage |
   | `@cred:<kind>` | The credential column (below) |
   | `@expect:<outcome>` | An outcome the M5 decisions already fix |
 
@@ -175,9 +182,11 @@ phase, together with its rehearsal (build-stage) run and its counted re-run
   | `none-available` | The five D-M5-3 rows. They are never run and are recorded `open (credential policy)` |
 
 - **Evidence.**
-  - Guarded runs write `docs/stories/harness-DSH-M5/evidence/runs/DH-S-<n>-<rehearsal|counted>-<sha7>.txt`,
-    linked from the build stage's `DH-S-<n>.md`.
-  - Acceptance runs append rows to `docs/stories/harness-DSH-M5/evidence/DH-S-58.md`.
+  - Guarded runs are recorded in the build stage's `DH-S-<n>.md`. Once the proposed M5
+    `guarded` batches exist, each run also writes
+    `docs/stories/harness-DSH-M5/evidence/runs/DH-S-<n>-<rehearsal|counted>-<sha7>.txt`.
+  - Acceptance rows are recorded in `docs/stories/harness-DSH-M5/evidence/DH-S-58.md`,
+    by hand from the scenario report until the proposed evidence import exists.
   - Every record names the external program versions and the account class, never a
     credential. The C238 evidence lint fails a record that holds a secret shape
     (TEC-5 rule 6).
@@ -185,17 +194,78 @@ phase, together with its rehearsal (build-stage) run and its counted re-run
   the home is gone, there are no child processes, and the authorisations and branches
   are gone. If cleanup fails, the scenario keeps the home, the process list and the
   exports, and records `fail` (tech-spec sec. 4.1 step 7).
-- **Setup type.** Gate phases are `inline`: every dependency is a TEC-2 service
-  started in-process by the test itself, so no compose file exists or is needed. M4
-  named compose files it never created; M5 does not repeat that, because TEC-2
-  forbids docker on the gate and no phase has a containerised dependency. Lab phases
-  are `lab-bare-metal`. No M5 phase needs a failover cluster, so `lab-wsfc` is not
-  used.
+- **Setup type.**
+  - **Gate phases are `compose`.** Every gate phase asserts against at least one real
+    `service:*` dependency: a persisted SQLite home, a temp filesystem tree, committed
+    repository files, a loopback server or a subprocess. Architecture TEC-1 says
+    service proofs are "Never inline", so `inline` is not used.
+  - **Two paths per gate phase,** following M1's
+    `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml` and its workflow:
+    - **Env-var unset** (Forge's gate, the lanes, the hosted `harness` job). The suite
+      provisions every TEC-2 service in-process under `t.TempDir()`. No docker, no
+      pre-provisioned service, and no required scenario skips.
+    - **Env-var set** (`DSH_E2E_STORE_HOME` for store phases, proposed
+      `DSH_E2E_SCRATCH` for tool phases). The non-gating `harness-compose` job of the
+      phase workflow runs the same tests inside
+      `tests/e2e/<phase-slug>/docker-compose.yml`, with the home or scratch tree on a
+      named volume.
+  - **Lab phases are `lab-bare-metal`.** No M5 phase needs a failover cluster, so
+    `lab-wsfc` is not used.
 - **Scenario-test location.** Acceptance and guarded scenarios are authored as
   `//dsh:scenario <id>` tests under `//go:build scenario` in
   `src/harness/internal/testkit/scenarios/`, which is the existing package. They run
   with `go test -tags scenario -count=1 ./internal/testkit/scenarios/...` from
   `src/harness`.
+
+## Lab run procedure (what works today, what is proposed)
+
+Every lab phase (4, 7, 10, 13, 15) uses this procedure. It separates the commands that
+work against the code in this repository today from the M5 runner integration that the
+implementation plan still has to build.
+
+**Works today: the direct scenario-test procedure.** Run from the repository root on the
+lab machine.
+
+1. **Entry.** Run
+   `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-<n>`.
+   A refusal makes the run a rehearsal; exit 0 makes it counted.
+2. **Required ids.** `require` only **prints** the comma-joined ids that
+   `test/harness/acceptance-index.yaml` lists for the stage. It sets no variable and has
+   no `--step` flag (`tools/harness-gate/main.go` `runRequire`: flags `--stage`,
+   `--variant`, `--story`, `--inputs`, `--root`). The shell assigns the result:
+   - bash:
+     `export DSH_REQUIRE_SCENARIOS="$(GOWORK=off go -C tools/harness-gate run . require --root ../.. --stage DH-S-<n>)"`
+   - PowerShell:
+     `$env:GOWORK='off'; $env:DSH_REQUIRE_SCENARIOS = go -C tools/harness-gate run . require --root ../.. --stage DH-S-<n>`
+
+   **Selecting a subset.** To run only some ids (one DH-S-58 step, or a batch without its
+   credential-policy row), the tester edits the printed list before assigning it. The
+   five D-M5-3 rows are always removed: they are never run, and they are pre-written as
+   `open (credential policy)`. A listed id that skips fails the run, so the list must
+   hold exactly the ids being run.
+3. **Run.** From `src/harness`, with `DSH_BIN`, `DSH_ACCEPTANCE_RUN` and
+   `DSH_SCENARIO_REPORT` set to absolute paths or ids:
+   `go test -tags scenario -count=1 -run '^(<TestName>|...)$' ./internal/testkit/scenarios/...`.
+   Each test name is the `func Test...` line under its `//dsh:scenario <DH-E-id>`
+   marker in `src/harness/internal/testkit/scenarios/`. Find it with
+   `git grep -A1 "//dsh:scenario DH-E-<id>" -- src/harness/internal/testkit/scenarios`.
+4. **Evidence import (manual today).** The tester copies each row's outcome from the
+   report at `DSH_SCENARIO_REPORT`, the preflight records and the before/after cleanup
+   listings into `docs/stories/harness-DSH-M5/evidence/DH-S-<n>.md`. The tester then runs
+   `GOWORK=off go -C tools/harness-gate run . records --story harness:DSH-M5`. The C238
+   lint is the check on that transcription (row set, result vocabulary, preflight
+   links, secret shapes).
+
+**Proposed: M5 runner integration (not available today).**
+
+| Piece | State in this repository today | Proposed change and owner |
+| --- | --- | --- |
+| `harness-gate guarded --story harness:DSH-M5 --batch <50.9, 52.14, 54.7, 56.10>` | `guardedrun.go` accepts only the M4 batches of `guarded.Known()`; an M5 batch is refused | Register each batch in `tools/harness-gate/guarded` (implementation-plan Stages 3.8, 5.10, 7.5, 9.6). The counted re-run then reads `inputs/guarded-dh-s-<n>.env` (Stage 11.1) and writes the record itself, replacing step 4 for guarded batches |
+| `harness-gate acceptance` for DH-S-58 | `s32run.go` accepts only `harness:DSH-M4` stages 32, 39 and 48. It writes a run artefact `artifacts/harness/<stage>-<run>.txt` and appends no markdown row | Add the M5 story and stage, and an evidence-import step that turns the run artefact into `evidence/DH-S-58.md` rows (Stage 11.2 to 11.6 owner). Until then, use steps 1-4 above |
+| `.github/workflows/harness-scenarios.yml` dispatch | Inputs are only `stage` and `route`. An unrecognised stage such as `DH-S-50` runs the hosted preflight job on `ubuntu-latest` and never reaches a lab runner | Add jobs `dh-s-50`, `dh-s-52`, `dh-s-54`, `dh-s-56` and `dh-s-58`, with the lab `runs-on` labels of each phase, the `dsh-m5-guarded` / `dsh-m5-acceptance` environments and a `step` input. Until then, the runner labels in each phase describe the target and the run is started by hand on the lane machine |
+
+In each lab phase, **Local** is the working path. The **CI runner** bullets name the
+target pool and labels for the proposed dispatch.
 
 ## Environment-variable inputs
 
@@ -209,6 +279,8 @@ every secret is named by an env-var.
 | Env-var | Status | Meaning | Unset on the gate means |
 | --- | --- | --- | --- |
 | `DSH_BIN` | existing | Path to the built `dsh` under test | `testkit/dshbin` builds `cmd/dsh` into `t.TempDir()` |
+| `DSH_E2E_STORE_HOME` | existing (M1) | Home root on the compose `dsh-home` volume (store phases) | each test makes its home under `t.TempDir()` |
+| `DSH_E2E_SCRATCH` | proposed (M5) | Scratch root on the compose `scratch` volume (tool phases 1, 16, 17) | fixtures are copied under `t.TempDir()` |
 | `DSH_REQUIRE_SCENARIOS` | existing | Comma list of `DH-E-*` that must run (a skip fails) | gate does not read it |
 | `DSH_SCENARIO_REPORT` | existing | Path of the JSON scenario report | report under `t.TempDir()` |
 | `DSH_ACCEPTANCE_RUN` | existing | Run id stamped into evidence rows | gate does not read it |
@@ -290,7 +362,18 @@ Implementation-plan Phase 1, Stages 1.1-1.3. This phase covers:
 Rows: M5-TC-56, M5-TC-57, M5-TC-58. Every later phase depends on this one.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-entry-and-gate-scaffolding/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `scratch-init`: a one-shot container that creates and owns the `scratch` named volume;
+  - `harness-gate-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_SCRATCH=/scratch`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm scratch-init`, then `docker compose run --rm harness-gate-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - `$env:GOWORK='off'; go -C tools/harness-gate test -count=1 ./closure/... ./acceptance/... ./analyzers/...`
     (`export GOWORK=off` on `wsl.sh`; `tools/harness-gate` is its own module outside
@@ -299,6 +382,9 @@ Rows: M5-TC-56, M5-TC-57, M5-TC-58. Every later phase depends on this one.
   - To see the live answer for this checkout, run
     `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-58`.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-entry-and-gate-scaffolding.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`.
   - Proposed per-phase workflow `.github/workflows/e2e-m5-entry-and-gate-scaffolding.yml`,
@@ -308,7 +394,12 @@ Rows: M5-TC-56, M5-TC-57, M5-TC-58. Every later phase depends on this one.
 - **Secrets**: none.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
-  - No connection env-var exists for this phase, so nothing can be skipped.
+  - **Selector.** `DSH_E2E_SCRATCH` (proposed M5) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `scratch` volume at `/scratch`. Nothing else changes.
+  - No external connection env-var exists for this phase, so nothing can be skipped.
   - Checker and rule scenarios build their stage records and package graphs in memory
     (in-process).
   - CLI scenarios read committed fixtures (`service:repo-files`, read-only) under
@@ -552,12 +643,26 @@ run in Phase 15: CONTEXT-6 (real tmux), CONNECT-8 (expected `open`) and MEDIA-6 
 LibreOffice).
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-later-framework-pieces/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `dsh-home-init`: a one-shot container that creates and owns the `dsh-home` named volume;
+  - `harness-m5-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_STORE_HOME=/dsh-home`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm dsh-home-init`, then `docker compose run --rm harness-m5-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - `go -C src/go test -race -count=1 ./...` (the CORDIS / LOADER change keeps the
     existing `src/go` suite green).
   - Then `go -C src/harness test -race -shuffle=on -count=1 ./internal/world/fs/tools/... ./internal/context/compact/recall/... ./internal/context/sessionref/... ./internal/context/tmux/... ./internal/storage/attachments/quarantine/... ./internal/world/ssh/... ./internal/connect/mcp/fleet/prompts/... ./internal/connect/web/deepseeksearch/... ./internal/media/office/... ./internal/wire/tsgen/... ./internal/wire/plugin/host/... ./test/e2e/harness-DSH-M5/...`.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-later-framework-pieces.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`.
   - Proposed `.github/workflows/e2e-m5-later-framework-pieces.yml`.
@@ -566,6 +671,11 @@ LibreOffice).
   (D-M5-3).
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_STORE_HOME` (existing; read by the M1 SQLite e2e tests) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `dsh-home` volume at `/dsh-home`. Nothing else changes.
   - **Services.** Every dependency is a TEC-2 service started by the test:
     - `service:sqlite-embedded` on a `testkit/temphome` home;
     - `service:tempfs`;
@@ -764,13 +874,27 @@ and C243 are proven only with the tag-gated test key `dsh_testupdatekey`; a publ
 build reports "no update source".
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-senders-uploads-importer-updater/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `dsh-home-init`: a one-shot container that creates and owns the `dsh-home` named volume;
+  - `harness-m5-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_STORE_HOME=/dsh-home`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm dsh-home-init`, then `docker compose run --rm harness-m5-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - `go -C src/harness test -race -count=1 ./internal/host/telemetry/report/... ./internal/ui/usage/... ./internal/session/upload/... ./internal/session/logupload/... ./internal/session/upstreamimport/... ./internal/host/openpath/... ./internal/ui/openin/... ./internal/human/feedback/... ./internal/update/... ./internal/ui/product/... ./test/e2e/harness-DSH-M5/...`.
   - `go -C src/harness test -race -tags dsh_testupdatekey ./internal/update/...` for the
     tagged half.
   - `$env:GOWORK='off'; go -C tools/harness-gate test -count=1 ./publish/...` for C243.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-senders-uploads-importer-updater.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`, plus proposed
     `.github/workflows/e2e-m5-senders-uploads-importer-updater.yml`.
@@ -783,6 +907,11 @@ build reports "no update source".
   under `dsh_testupdatekey`.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_STORE_HOME` (existing; read by the M1 SQLite e2e tests) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `dsh-home` volume at `/dsh-home`. Nothing else changes.
   - **Env-vars.** `DSH_RECORDING_COLLECTOR_URL`, `DSH_VENDOR_UPLOAD_URL`,
     `DSH_UPDATE_FEED_URL` and `DSH_UPSTREAM_SESSIONS_DIR` are unset on the gate and
     never consulted by gate tests.
@@ -1025,14 +1154,28 @@ build reports "no update source".
   Then update.json equals testdata/update.json.golden
   And update.json.sig and SHA256SUMS.sig verify under the test public key
   ```
-- **Scenario:** C243 fails closed without a key and refuses the test key for a public release
+- **Scenario:** C243 refuses the test key for a public release
   ```gherkin
   @M5-TC-12 @proof:in-process @venue:gate @edge
-  Given a candidate with release kind test-key and no update key configured
-  When the publish step runs
-  Then it fails naming the missing key and attaches nothing
-  And a public release kind given the test key is refused with publish/test-key-public (D-M5-6, R-10)
-  And a public M5 release with no update key exits 0, the update-metadata spy recorded zero calls and none of update.json, update.json.sig, SHA256SUMS, SHA256SUMS.sig is written
+  Given the test key and a release marked public
+  When the publisher's release-kind check runs
+  Then it refuses with publish/test-key-public (D-M5-6, R-10) before any file is opened
+  ```
+- **Scenario:** The invoked metadata step fails closed without a key
+  ```gherkin
+  @M5-TC-12 @proof:service:tempfs @venue:gate @edge
+  Given a candidate with release kind test-key (which invokes update-metadata), no update key configured and an output dir from t.TempDir()
+  When the publish step runs for channel stable
+  Then it exits non-zero naming the missing key
+  And none of update.json, update.json.sig, SHA256SUMS, SHA256SUMS.sig exists in the output dir
+  ```
+- **Scenario:** A public M5 release succeeds without update metadata
+  ```gherkin
+  @M5-TC-12 @proof:service:tempfs @venue:gate
+  Given a candidate, release kind public, no update key configured, and release and evidence dirs created by the test under t.TempDir()
+  When publishcmd runs into the temp release directory
+  Then it exits 0 and the update-metadata spy recorded zero calls
+  And none of update.json, update.json.sig, SHA256SUMS, SHA256SUMS.sig is written to the release directory or listed in the attached-asset manifest
   And the release evidence file contains "update metadata: none (D-M5-6)"
   ```
 - **Scenario:** The page shows verified result and restart pending
@@ -1072,13 +1215,14 @@ code has merged, writes counted rows.
   - **Machines.** The owner-approved lane machine: Windows 11 with WSL 2, an ext4
     scratch disk, Chrome for Testing as `DSH_BROWSER`. A second machine on the same
     network has a browser and the run's per-run CA in its trust store.
-  - **Per row.** Run
-    `harness-gate acceptance --story harness:DSH-M5 --stage DH-S-50 --lane wsl --run $DSH_ACCEPTANCE_RUN`.
-    It runs `go test -tags scenario -count=1 ./internal/testkit/scenarios -run '<row>'`
-    from `src/harness`, then appends the row to
-    `docs/stories/harness-DSH-M5/evidence/DH-S-50.md`.
-  - **Windows.** The Windows half of ELECTRONUPDATER-2 runs the same command from native
-    Windows with `--lane win`.
+  - **Per row.** Follow "Lab run procedure" steps 1-4 with `<n>` = 50. The ids are
+    STORE-3, VIEW-4, ELECTRONUPDATER-2 and WEBAPP-3; STORE-4 is removed from the list.
+    The rows are recorded in `docs/stories/harness-DSH-M5/evidence/DH-S-50.md`. Once
+    implementation-plan Stage 3.8 registers the batch, the proposed
+    `harness-gate guarded --story harness:DSH-M5 --batch 50.9 --lane wsl` replaces steps
+    3-4.
+  - **Windows.** The Windows half of ELECTRONUPDATER-2 repeats step 3 from native
+    Windows (PowerShell form of step 2), with only that id in `DSH_REQUIRE_SCENARIOS`.
 - **CI runner**:
   - **ADO.** Agent pool `forge-lab-hw`.
   - **GitHub self-hosted labels:**
@@ -1088,8 +1232,9 @@ code has merged, writes counted rows.
       ELECTRONUPDATER-2;
     - `[self-hosted, forge-lab-hw, linux, wsl, dsh-m5-guarded, second-machine]` for
       WEBAPP-3.
-  - **Dispatch.** Rows are dispatched with `workflow_dispatch` of
-    `.github/workflows/harness-scenarios.yml` with `stage: DH-S-50`.
+  - **Dispatch (proposed).** A `dh-s-50` job in `.github/workflows/harness-scenarios.yml`
+    with these labels. Today that workflow has no such job, and `stage: DH-S-50` would
+    reach only the hosted preflight job (see "Lab run procedure").
   - **STORE-4.** No runner job ever runs it.
 - **Secrets**:
   - **Azure Key Vault.** `kv-forge-dsh-m5`, read through ADO variable group
@@ -1114,8 +1259,10 @@ code has merged, writes counted rows.
 - **Pre-test bootstrap**:
   1. `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-50`.
      A refusal makes this a rehearsal (Stage 3.8); exit 0 makes it counted (Stage 11.1).
-  2. `harness-gate require --stage DH-S-50`. This exports `DSH_REQUIRE_SCENARIOS` with
-     the four runnable ids. STORE-4 is listed as `open (credential policy)`.
+  2. Assign the ids explicitly ("Lab run procedure" step 2):
+     `export DSH_REQUIRE_SCENARIOS="$(GOWORK=off go -C tools/harness-gate run . require --root ../.. --stage DH-S-50)"`.
+     Then remove `DH-E-STORE-4` from the value, leaving the four runnable ids. STORE-4 is
+     pre-written as `open (credential policy)`.
   3. Build `$DSH_BIN` for N and N+1 with `-tags dsh_testupdatekey`, recording each
      SHA-256.
   4. Publish the private feed: run the C243 `publishcmd` with release kind `test-key`
@@ -1252,7 +1399,9 @@ code has merged, writes counted rows.
   Given no vendor key in any store (D-M5-3)
   When the 50.9 record is checked by C238
   Then DH-E-STORE-4 reads "open (credential policy)" and no runner job attempted it
-  And the record is accepted as a rehearsal but DH-S-50 cannot close while the row is open
+  And the record is accepted as a rehearsal
+  And on the counted run the open STORE-4 row does not hold DH-S-50: the batch is complete once the four applicable rows are passed or carry their own allowed exclusion (tech-spec "Guarded batch complete")
+  And STORE-9 contribution stays disabled in the enabling table
   ```
 - **Scenario:** A rehearsal fills no counted row
   ```gherkin
@@ -1283,13 +1432,27 @@ The default build stays sign-in free. D-M5-3 leaves the real-cloud rows LLM-7/8/
 Phase 15 records them as `open (credential policy)`.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-cloud-platform-credentials/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `dsh-home-init`: a one-shot container that creates and owns the `dsh-home` named volume;
+  - `harness-m5-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_STORE_HOME=/dsh-home`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm dsh-home-init`, then `docker compose run --rm harness-m5-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - **Tagged tests.**
     `go -C src/harness test -race -count=1 -tags dsh_bedrock,dsh_vertex,dsh_azure ./internal/llm/provider/bedrock/... ./internal/llm/provider/vertex/... ./internal/llm/provider/azureentra/... ./internal/testkit/cloudcred/...`
   - **Untagged suite.** `go -C src/harness test -race -count=1 ./internal/llm/... ./internal/archtest/... ./test/e2e/harness-DSH-M5/...`
   - **Library check.** `$env:GOWORK='off'; go -C tools/harness-gate run . modcheck`.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-cloud-platform-credentials.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`.
   - The tagged build runs as its own step.
@@ -1298,6 +1461,11 @@ Phase 15 records them as `open (credential policy)`.
   `testkit/cloudcred` mints fake STS, metadata-server and Entra tokens.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_STORE_HOME` (existing; read by the M1 SQLite e2e tests) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `dsh-home` volume at `/dsh-home`. Nothing else changes.
   - **Cloud services.** `testkit/cloudcred` stands up, on loopback
     (`service:loopback-http`), the fake STS, the fake Google metadata server, the fake
     Entra token endpoint and the fake Bedrock, Vertex and Azure OpenAI endpoints.
@@ -1379,12 +1547,23 @@ Implementation-plan Phase 5, Stages 5.1-5.9 (impl.md DH-S-52, steps 52.1..52.13)
 | M5-TC-19 | Model-authored plugin attach and the creator preset (EXT-7, BOOT-10, BUNDLE-10) | C194, C197, C198 |
 | M5-TC-21 | Inspection inventory (EXT-8) | C195 |
 | M5-TC-20 | Background workflow jobs (PTC-6) | C196 |
-| M5-TC-22 | Connections page and run-node job (closes H-14, H-19) | -- |
+| M5-TC-22 | Connections page (UISET-7, closes H-16 and H-17) and run-node job (UIWORK-6, closes H-18); struck only after 52.14 is counted | C199, C200 |
 
 The guarded batch 52.14 is Phase 7.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-children-tools-connectors-plugins/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `dsh-home-init`: a one-shot container that creates and owns the `dsh-home` named volume;
+  - `harness-m5-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_STORE_HOME=/dsh-home`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm dsh-home-init`, then `docker compose run --rm harness-m5-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - `go -C src/harness test -race -count=1 ./internal/delegate/... ./internal/wire/sdkserver/clienttools/... ./internal/connect/mcp/oauth/... ./internal/connect/connector/... ./internal/connect/lsp/... ./internal/boot/plugins/tool/... ./internal/boot/agentpreset/... ./internal/host/inspect/... ./internal/ui/connectionspage/... ./internal/ui/work/run/... ./test/e2e/harness-DSH-M5/...`.
   - The Python half: `go -C src/sdk test -count=1 ./python/...`.
@@ -1394,6 +1573,9 @@ The guarded batch 52.14 is Phase 7.
   - Browser-lane halves: `go -C src/harness test ./internal/testkit/web/... -run TestLane`
     with `DSH_BROWSER` set.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-children-tools-connectors-plugins.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`: job `harness` of
     `.github/workflows/ci.yml`, plus proposed
     `.github/workflows/e2e-m5-children-tools-connectors-plugins.yml`.
@@ -1405,6 +1587,11 @@ The guarded batch 52.14 is Phase 7.
   - Children are Go test binaries, never a signed-in vendor tool.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_STORE_HOME` (existing; read by the M1 SQLite e2e tests) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `dsh-home` volume at `/dsh-home`. Nothing else changes.
   - **Child processes.** `service:stub-children` is built into `t.TempDir()` by the test
     and wired in through the child-command setting, never `PATH`. It comprises:
     - `testkit/stubacp`;
@@ -1654,15 +1841,16 @@ with no API key. The evidence row records the credential as `signed-in-route`.
 - **Local**:
   - **Machine.** The owner-approved lane machine: Windows 11 with WSL 2, Chrome for
     Testing as `DSH_BROWSER`, and Claude Code signed in for the lab user.
-  - **Command.** Run
-    `harness-gate acceptance --story harness:DSH-M5 --stage DH-S-52 --lane wsl --run $DSH_ACCEPTANCE_RUN`.
-    It appends to `docs/stories/harness-DSH-M5/evidence/DH-S-52.md`.
+  - **Command.** Follow "Lab run procedure" steps 1-4 with `<n>` = 52, recording into
+    `docs/stories/harness-DSH-M5/evidence/DH-S-52.md`. Once Stage 5.10 registers the
+    batch, the proposed `harness-gate guarded --story harness:DSH-M5 --batch 52.14 --lane wsl`
+    replaces steps 3-4.
 - **CI runner**:
   - **ADO.** Agent pool `forge-lab-hw`.
   - **GitHub self-hosted labels.**
     `[self-hosted, forge-lab-hw, linux, wsl, dsh-m5-guarded, dsh-signed-in-claude, dsh-chrome-cft]`.
-  - **Dispatch.** `workflow_dispatch` of `.github/workflows/harness-scenarios.yml` with
-    `stage: DH-S-52`.
+  - **Dispatch (proposed).** A `dh-s-52` job in `.github/workflows/harness-scenarios.yml`
+    with these labels. It does not exist today (see "Lab run procedure").
 - **Secrets**:
   - **Azure Key Vault.** `kv-forge-dsh-m5`, entry `dsh-m5-lab-runner-token`, through
     ADO variable group `forge-dsh-m5-lab`.
@@ -1675,8 +1863,8 @@ with no API key. The evidence row records the credential as `signed-in-route`.
 - **Pre-test bootstrap**:
   1. `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-52`.
      A refusal means this is a rehearsal (Stage 5.10).
-  2. `harness-gate require --stage DH-S-52`. This exports `DSH_REQUIRE_SCENARIOS` with
-     the four ids.
+  2. `export DSH_REQUIRE_SCENARIOS="$(GOWORK=off go -C tools/harness-gate run . require --root ../.. --stage DH-S-52)"`.
+     The value holds the four ids; `require` only prints them.
   3. Build `$DSH_BIN` and record its checksum.
   4. Run the preflights:
      - `chromium`: launch and load `about:blank`;
@@ -1758,7 +1946,9 @@ with no API key. The evidence row records the credential as `signed-in-route`.
   @DH-E-CONNECT-3 @DH-E-UISET-5 @M5-TC-23 @venue:guarded @edge @expect:dropped
   Given the hosted-oauth-mcp preflight cannot load the discovery document and the owner confirms no test account is obtainable
   When the record is written
-  Then both rows read dropped with the preflight record attached and DH-S-52 stays open
+  Then both rows read dropped with the preflight record attached
+  And the dropped rows do not hold DH-S-52: the batch is complete when BOOT-5 and EXT-3 are passed
+  And MCP account linking and the connections-page sign-in stay disabled in the enabling table, and H-16 and H-17 are not struck
   ```
 - **Scenario:** Cleanup revokes the grant at the service
   ```gherkin
@@ -1782,13 +1972,27 @@ DH-S-53 has no guarded batch. Its real-environment rows (MEDIA-4/5, XCUA-1..4) r
 Phase 15 (58.9-58.11).
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-browser-computer-voice/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `dsh-home-init`: a one-shot container that creates and owns the `dsh-home` named volume;
+  - `harness-m5-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_STORE_HOME=/dsh-home`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm dsh-home-init`, then `docker compose run --rm harness-m5-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - `go -C src/harness test -race -count=1 ./internal/media/browser/... ./internal/media/computer/... ./internal/x/browsermcp/... ./internal/x/computermcp/... ./internal/x/speech/... ./internal/x/voiceinput/... ./test/e2e/harness-DSH-M5/...`.
   - CDP and dictation halves:
     `go -C src/harness test ./internal/x/browsercdp/... ./internal/testkit/web/... -run 'TestLane|TestConformance'`,
     with `DSH_BROWSER` set.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-browser-computer-voice.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`.
   - The CDP conformance, host-kill sweep, downloads and dictation rows run on
@@ -1799,6 +2003,11 @@ Phase 15 (58.9-58.11).
   browser-vendor account is used.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_STORE_HOME` (existing; read by the M1 SQLite e2e tests) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `dsh-home` volume at `/dsh-home`. Nothing else changes.
   - **Fakes started by the test:**
     - the fake browser provider (in-process);
     - `testkit/stubmcp` with the browser and computer recipes (`service:stub-mcp`);
@@ -1924,12 +2133,26 @@ Implementation-plan Phase 7, Stages 7.1-7.4 (impl.md DH-S-54).
 The guarded batch 54.7 is Phase 10.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-worktrees-forge-status/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `dsh-home-init`: a one-shot container that creates and owns the `dsh-home` named volume;
+  - `harness-m5-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_STORE_HOME=/dsh-home`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm dsh-home-init`, then `docker compose run --rm harness-m5-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - `go -C src/harness test -race -count=1 ./internal/x/worktree/... ./internal/delegate/subagent/... ./internal/x/forge/... ./test/e2e/harness-DSH-M5/...`.
   - Panel browser half: `go -C src/harness test ./internal/testkit/web/... -run TestLane`
     with `DSH_BROWSER`.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-worktrees-forge-status.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`; the Git on both hosted images is used.
   - Browser rows run on `.github/workflows/harness-browser-lane.yml`.
@@ -1938,6 +2161,11 @@ The guarded batch 54.7 is Phase 10.
   read.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_STORE_HOME` (existing; read by the M1 SQLite e2e tests) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `dsh-home` volume at `/dsh-home`. Nothing else changes.
   - **Git.** Scratch repositories are created by `git init` in `t.TempDir()` with the
     lane Git (`service:git`). A missing Git is `fail (preflight: git)`.
   - **Code-host CLIs.** `testkit/stubforge` builds stub `gh` and `glab` into a temp
@@ -2084,16 +2312,18 @@ signed-in Claude Code route.
     real sandbox (`bwrap` on WSL, the Windows backend natively), Chrome for Testing as
     `DSH_BROWSER`, Claude Code and Codex signed in, and `gh` and `glab` signed in to
     test accounts.
-  - **Command.** Run
-    `harness-gate acceptance --story harness:DSH-M5 --stage DH-S-54 --lane wsl --run $DSH_ACCEPTANCE_RUN`.
-    Repeat with `--lane win` for the Windows halves.
+  - **Command.** Follow "Lab run procedure" steps 1-4 with `<n>` = 54 on WSL, recording
+    into `docs/stories/harness-DSH-M5/evidence/DH-S-54.md`. Repeat step 3 from native
+    Windows (PowerShell form of step 2) for the Windows halves. Once Stage 7.5 registers
+    the batch, the proposed `harness-gate guarded --story harness:DSH-M5 --batch 54.7 --lane <wsl|win>`
+    replaces steps 3-4.
 - **CI runner**:
   - **ADO.** Agent pool `forge-lab-hw`.
   - **GitHub self-hosted labels:**
     - `[self-hosted, forge-lab-hw, linux, wsl, dsh-m5-guarded, dsh-signed-in-claude, dsh-chrome-cft, gh-glab, codex, recording-proxy]`;
     - `[self-hosted, forge-lab-hw, windows, dsh-m5-guarded, dsh-signed-in-claude, dsh-chrome-cft]`.
-  - **Dispatch.** `workflow_dispatch` of `.github/workflows/harness-scenarios.yml` with
-    `stage: DH-S-54`.
+  - **Dispatch (proposed).** A `dh-s-54` job in `.github/workflows/harness-scenarios.yml`
+    with these labels. It does not exist today (see "Lab run procedure").
 - **Secrets**:
   - **Azure Key Vault.** `kv-forge-dsh-m5`, entry `dsh-m5-lab-runner-token`, through
     ADO variable group `forge-dsh-m5-lab`.
@@ -2105,7 +2335,8 @@ signed-in Claude Code route.
 - **Pre-test bootstrap**:
   1. `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-54`.
      A refusal means this is a rehearsal (Stage 7.5).
-  2. `harness-gate require --stage DH-S-54` (five ids).
+  2. `export DSH_REQUIRE_SCENARIOS="$(GOWORK=off go -C tools/harness-gate run . require --root ../.. --stage DH-S-54)"`
+     (five ids). For the Windows pass, keep only the ids with a Windows half.
   3. Build `$DSH_BIN` and record its checksum.
   4. Record the before state: `git worktree list` and the branch list of each scratch
      repo.
@@ -2248,11 +2479,25 @@ Per architecture I-3, the XHOOKS scenario ids do not follow deliverable numberin
 `@DH-E-` tags below use impl.md's ids.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-hooks-review-webhooks-terminals/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `dsh-home-init`: a one-shot container that creates and owns the `dsh-home` named volume;
+  - `harness-m5-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_STORE_HOME=/dsh-home`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm dsh-home-init`, then `docker compose run --rm harness-m5-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - `go -C src/harness test -race -count=1 ./internal/x/hooks/... ./internal/x/autoreview/... ./internal/x/webhook/... ./internal/x/ralph/... ./internal/x/oar/... ./internal/x/termtools/... ./internal/testkit/oarstub/... ./test/e2e/harness-DSH-M5/...`.
   - The confinement row needs `bwrap`, so run it from `tools/harness-gate/lanes/wsl.sh`.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-hooks-review-webhooks-terminals.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`, plus proposed
     `.github/workflows/e2e-m5-hooks-review-webhooks-terminals.yml`.
@@ -2262,6 +2507,11 @@ Per architecture I-3, the XHOOKS scenario ids do not follow deliverable numberin
   - `DSH_WEBHOOK_SECRET` is never read on the gate.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_STORE_HOME` (existing; read by the M1 SQLite e2e tests) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `dsh-home` volume at `/dsh-home`. Nothing else changes.
   - **Hooks.** `testkit/stubhook` (exit 0 with JSON, 2, 7, hang with a sleeping child,
     over-bound output) is built into `t.TempDir()` (`service:stub-children`).
   - **OAR.** `testkit/oarstub` replaces Node + OAR. `DSH_NODE` and `DSH_OAR_DIR` are
@@ -2447,10 +2697,24 @@ Implementation-plan Phase 9, Stages 9.1-9.5 (impl.md DH-S-56).
 The guarded batch 56.10 is Phase 13.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-inspector-timeline-recall-import/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `dsh-home-init`: a one-shot container that creates and owns the `dsh-home` named volume;
+  - `harness-m5-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_STORE_HOME=/dsh-home`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm dsh-home-init`, then `docker compose run --rm harness-m5-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   `go -C src/harness test -race -count=1 ./internal/x/inspect/... ./internal/x/stats/... ./internal/ui/work/trajectory/... ./internal/x/timeline/... ./internal/x/recall/... ./internal/x/chatimport/... ./test/e2e/harness-DSH-M5/...`.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-inspector-timeline-recall-import.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`.
   - Proposed `.github/workflows/e2e-m5-inspector-timeline-recall-import.yml`.
@@ -2458,6 +2722,11 @@ The guarded batch 56.10 is Phase 13.
   `DSH_VENDOR_CHAT_EXPORT` is never read.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_STORE_HOME` (existing; read by the M1 SQLite e2e tests) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `dsh-home` volume at `/dsh-home`. Nothing else changes.
   - **Store.** `service:sqlite-embedded` on `testkit/temphome`.
   - **Restarts.** `testkit/dshbin` + `testkit/launcher` (`service:dsh-process`) for the
     restart rows.
@@ -2592,8 +2861,16 @@ The guarded batch 56.10 is Phase 13.
 # Phase 13: Guarded Batch 56.10 -- A Real Chat Export
 
 Implementation-plan Stage 9.6 is the rehearsal; Stage 11.1 is the counted run (impl.md
-DH-S-56 step 56.10, the M5-TC-30 row for 56.10). The single scenario is
-DH-E-XINSPECT-4. It imports an archive that the tester exported from their own account
+DH-S-56 step 56.10). The single scenario is DH-E-XINSPECT-4. Its contract is
+implementation-plan Stage 9.6 (two test scenarios: "Real export imported twice" and
+"Scratch home only") and architecture F16 "Chat export imported twice"; its gate
+counterpart is M5-TC-40 (XINSPECT-7, Phase 12).
+
+> **Contract gap.** Architecture TEC-4 has a guarded row for 50.9 (M5-TC-13), 52.14
+> (M5-TC-23) and 54.7 (M5-TC-30), but none for 56.10. M5-TC-30 is the 54.7 worktree and
+> code-host batch only, so this phase does not reuse it. Its scenarios are tagged
+> `@batch:56.10 @impl-plan:9.6` until architecture adds a TEC-4 row (see Iteration
+> Summary). It imports an archive that the tester exported from their own account
 on the vendor's chat website.
 
 The archive is private data:
@@ -2611,14 +2888,16 @@ Under D-M5-3 the model is reached through the signed-in Claude Code route.
   - **Machine.** The owner-approved lane machine (WSL 2, Chrome for Testing as
     `DSH_BROWSER`, Claude Code signed in).
   - **Archive.** `DSH_VENDOR_CHAT_EXPORT` names the tester's archive path on that machine.
-  - **Command.** Run
-    `harness-gate acceptance --story harness:DSH-M5 --stage DH-S-56 --lane wsl --run $DSH_ACCEPTANCE_RUN`.
+  - **Command.** Follow "Lab run procedure" steps 1-4 with `<n>` = 56, recording into
+    `docs/stories/harness-DSH-M5/evidence/DH-S-56.md`. Once Stage 9.6 registers the
+    batch, the proposed `harness-gate guarded --story harness:DSH-M5 --batch 56.10 --lane wsl`
+    replaces steps 3-4.
 - **CI runner**:
   - **ADO.** Agent pool `forge-lab-hw`.
   - **GitHub self-hosted labels.**
     `[self-hosted, forge-lab-hw, linux, wsl, dsh-m5-guarded, dsh-signed-in-claude, dsh-chrome-cft, chat-export]`.
-  - **Dispatch.** `workflow_dispatch` of `.github/workflows/harness-scenarios.yml` with
-    `stage: DH-S-56`.
+  - **Dispatch (proposed).** A `dh-s-56` job in `.github/workflows/harness-scenarios.yml`
+    with these labels. It does not exist today (see "Lab run procedure").
 - **Secrets**:
   - **Azure Key Vault.** `kv-forge-dsh-m5`, entry `dsh-m5-lab-runner-token`, through
     ADO variable group `forge-dsh-m5-lab`.
@@ -2629,7 +2908,8 @@ Under D-M5-3 the model is reached through the signed-in Claude Code route.
 - **Pre-test bootstrap**:
   1. `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-56`.
      A refusal means this is a rehearsal (Stage 9.6).
-  2. `harness-gate require --stage DH-S-56` (one id).
+  2. `export DSH_REQUIRE_SCENARIOS="$(GOWORK=off go -C tools/harness-gate run . require --root ../.. --stage DH-S-56)"`
+     (one id).
   3. Build `$DSH_BIN`.
   4. Create a scratch home, and record the owner's own home session list.
   5. Run the preflights:
@@ -2647,23 +2927,24 @@ Under D-M5-3 the model is reached through the signed-in Claude Code route.
 
 - **Scenario:** Dry run, web import, continue a conversation, re-import
   ```gherkin
-  @DH-E-XINSPECT-4 @M5-TC-30 @proof:service:vendor-chat-export @venue:guarded @run:counted @cred:signed-in-route
+  @DH-E-XINSPECT-4 @batch:56.10 @impl-plan:9.6 @proof:service:vendor-chat-export @venue:guarded @run:counted @cred:signed-in-route
   Given the archive at DSH_VENDOR_CHAT_EXPORT with a conversation holding an image, one with a web search and one with a regenerated reply
   And a web host on a scratch home with the chat-import bundle on and Chrome
   When "dsh session import-chat --dry-run" runs on the archive
   Then a plan is printed and the home is unchanged
   When it is imported through the web form into a workspace
   Then the dialog reports the count and titles and dates match the website
+  And the scratch home's session list grew by exactly the export's conversation count
   When three imported sessions are opened
   Then the image shows, the search shows as links, and the regenerated conversation shows the branch the website showed
   When a message is sent in one
   Then the model answers with the imported history as context
   When the command runs without --dry-run on the same archive
-  Then nothing new is written and every conversation is counted already imported
+  Then nothing new is written, the session list is unchanged and every conversation is counted already imported
   ```
 - **Scenario:** A host killed half-way leaves no half-written session
   ```gherkin
-  @DH-E-XINSPECT-4 @M5-TC-30 @venue:guarded @run:counted @edge
+  @DH-E-XINSPECT-4 @batch:56.10 @impl-plan:9.6 @venue:guarded @run:counted @edge
   Given a fresh scratch home
   When an import starts and the host is killed half-way, then restarted
   Then no half-written session is listed
@@ -2672,7 +2953,7 @@ Under D-M5-3 the model is reached through the signed-in Claude Code route.
   ```
 - **Scenario:** Scratch home only, and the archive is deleted
   ```gherkin
-  @DH-E-XINSPECT-4 @M5-TC-30 @proof:golden @venue:guarded @edge
+  @DH-E-XINSPECT-4 @batch:56.10 @impl-plan:9.6 @proof:golden @venue:guarded @edge
   Given the batch record
   When the gate reads it and cleanup runs
   Then every write path is under the scratch home and the owner's home session list is unchanged
@@ -2680,7 +2961,7 @@ Under D-M5-3 the model is reached through the signed-in Claude Code route.
   ```
 - **Scenario:** No export can be obtained
   ```gherkin
-  @DH-E-XINSPECT-4 @M5-TC-30 @venue:guarded @edge @expect:dropped
+  @DH-E-XINSPECT-4 @batch:56.10 @impl-plan:9.6 @venue:guarded @edge @expect:dropped
   Given the vendor-chat-export preflight finds no file and the owner confirms none can be obtained
   When the 56.10 record is written
   Then the row reads dropped with the preflight record attached and the enabling table keeps chat import disabled
@@ -2702,12 +2983,26 @@ DH-S-57 has no guarded batch. Its real rows (XSHARE-1/2, XMISC-1..4) run in Phas
 (58.16, 58.17).
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-sharing-translation-ui/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `dsh-home-init`: a one-shot container that creates and owns the `dsh-home` named volume;
+  - `harness-m5-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_STORE_HOME=/dsh-home`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm dsh-home-init`, then `docker compose run --rm harness-m5-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - `go -C src/harness test -race -count=1 ./internal/x/sessionshare/... ./internal/x/translate/... ./internal/session/title/allprompts/... ./internal/x/featureguide/... ./internal/ui/settingspage/... ./internal/ui/chat/... ./internal/ui/msg/... ./test/e2e/harness-DSH-M5/...`.
   - Chrome halves: `go -C src/harness test ./internal/testkit/web/... -run TestLane` with
     `DSH_BROWSER`.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-sharing-translation-ui.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`.
   - Chrome rows run on `.github/workflows/harness-browser-lane.yml`. The two-profile
@@ -2717,6 +3012,11 @@ DH-S-57 has no guarded batch. Its real rows (XSHARE-1/2, XMISC-1..4) run in Phas
   loopback fake.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_STORE_HOME` (existing; read by the M1 SQLite e2e tests) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `dsh-home` volume at `/dsh-home`. Nothing else changes.
   - **Router.** `httptest` serves the router in-process, and a `share-viewer`
     principal is minted by the test.
   - **Translation endpoint.** The fake runs on loopback (`service:loopback-http`). It
@@ -2928,12 +3228,17 @@ API key" wherever impl.md says so (D-M5-3). The evidence row records `signed-in-
     - **Native Windows.** The same machine.
     - **Second machine.** Holds the viewer and remote-run browsers.
     - **Unlocked desktop.** A logged-in, unlocked Windows desktop for Cua.
-  - **Command.** Per step:
-    `harness-gate acceptance --story harness:DSH-M5 --stage DH-S-58 --lane <wsl|win> --run $DSH_ACCEPTANCE_RUN --step 58.<n>`.
-    - It runs `go test -tags scenario -count=1 -run '<ids>' ./internal/testkit/scenarios/...`
-      from `src/harness`, with `DSH_BIN`, `DSH_REQUIRE_SCENARIOS` and
-      `DSH_SCENARIO_REPORT` set.
-    - It appends rows to `docs/stories/harness-DSH-M5/evidence/DH-S-58.md`.
+  - **Command.** Per step 58.<n>, follow "Lab run procedure" steps 1-4 with `<n>` = 58:
+    - Step 2 prints every DH-S-58 id. The tester keeps only that step's ids (the step
+      table below) and drops the credential-policy rows before assigning
+      `DSH_REQUIRE_SCENARIOS`. No command takes a step argument.
+    - Step 3 runs `go test -tags scenario -count=1 -run '^(<that step's test names>)$' ./internal/testkit/scenarios/...`
+      from `src/harness`, with `DSH_BIN`, `DSH_ACCEPTANCE_RUN` and `DSH_SCENARIO_REPORT`
+      set.
+    - Step 4 records the rows in `docs/stories/harness-DSH-M5/evidence/DH-S-58.md` by hand
+      and lints them with `records`. M5 support in `harness-gate acceptance`, with an
+      evidence import, is proposed work (see "Lab run procedure"). Today that command
+      accepts only the M4 stages and writes a run artefact, not markdown rows.
 - **CI runner**:
   - **ADO.** Agent pool `forge-lab-hw`.
   - **GitHub self-hosted labels.** Every job carries the base set
@@ -2950,8 +3255,10 @@ API key" wherever impl.md says so (D-M5-3). The evidence row records `signed-in-
     | M5-ENV-6 | `gh-glab`, `webhook-tunnel` |
     | M5-ENV-7 | `second-machine` |
 
-  - **Dispatch.** `workflow_dispatch` of `.github/workflows/harness-scenarios.yml` with
-    `stage: DH-S-58` and `step: 58.<n>`.
+  - **Dispatch (proposed).** A `dh-s-58` job in `.github/workflows/harness-scenarios.yml`,
+    with a new `step` input and these labels. Today the workflow's inputs are only
+    `stage` and `route`, and `stage: DH-S-58` would reach only the hosted preflight job
+    (see "Lab run procedure").
   - **Schedule.** Credentialed jobs run on schedule, on pushes to `main` and on manual
     dispatch, never on a fork pull request (QG-10).
   - **Credential-policy rows.** No job ever runs a row expected to be
@@ -2978,8 +3285,9 @@ API key" wherever impl.md says so (D-M5-3). The evidence row records `signed-in-
   1. `GOWORK=off go -C tools/harness-gate run . entry --story harness:DSH-M5 --stage DH-S-58`.
      It must exit 0: DH-S-48 closed (D-M5-1), DH-S-49..57 merged, and the four counted
      guarded batches recorded. Otherwise the run is a rehearsal and fills no row.
-  2. `harness-gate require --stage DH-S-58 --step 58.<n>` exports `DSH_REQUIRE_SCENARIOS`.
-     Credential-policy rows are excluded from the export and pre-written as
+  2. `export DSH_REQUIRE_SCENARIOS="$(GOWORK=off go -C tools/harness-gate run . require --root ../.. --stage DH-S-58)"`,
+     then cut the value down to step 58.<n>'s ids. `require` has no `--step` flag. The
+     credential-policy rows are removed from the value and pre-written as
      `open (credential policy)`.
   3. Build `$DSH_BIN`, and record the source commit, binary checksum and embedded
      version. A tagged build (`dsh_testupdatekey`) records its own checksum.
@@ -3097,7 +3405,8 @@ API key" wherever impl.md says so (D-M5-3). The evidence row records `signed-in-
   Given no ACP agent can be installed on the lab machine
   When step 58.7 runs
   Then DH-E-SUBAGENT-4 and DH-E-ACPSDK-2 read "dropped (environment unavailable: acp-agent)" with the preflight record
-  And the other 58.7 rows still run and DH-S-58 stays open
+  And the other 58.7 rows still run
+  And the dropped rows do not hold DH-S-58: it can close once every applicable row is passed, while ACP children stay disabled in the enabling table
   ```
 
 #### Feature: Desktop automation (58.9-58.11, M5-TC-50, M5-ENV-5)
@@ -3145,10 +3454,44 @@ API key" wherever impl.md says so (D-M5-3). The evidence row records `signed-in-
 
   Examples:
     | step  | id            | services                                                   | platforms               | then                                                                                                   |
-    | 58.12 | DH-E-XHOOKS-1 | model-route-claude-code                                    | linux-wsl, windows-host | harmless command runs; exit-2 hook denies the marked call; prompt context in the first request; sleeping hook times out and leaves no process |
-    | 58.12 | DH-E-XHOOKS-2 | model-route-claude-code, chromium, loopback recorder       | linux-wsl               | each call has one autoreview/requested and one decided; older-file delete asked then denied; recorder got nothing; ralph completes in two rounds |
     | 58.13 | DH-E-XHOOKS-3 | github-delivery-repo, webhook tunnel (DSH_WEBHOOK_TUNNEL_URL) | linux-wsl            | GitHub shows 202 twice; exactly one session with source webhook; title only in the labelled data block; altered copy gets 401 |
     | 58.14 | DH-E-XHOOKS-5 | chromium, replay model                                      | linux-wsl, windows-host | typed input gives person control; model send fails terminal/person-control; close reports released; shell history unchanged |
+  ```
+- **Scenario Outline:** Real hook scripts gate a real model
+  ```gherkin
+  @DH-E-XHOOKS-1 @M5-TC-51 @proof:service:model-route-claude-code @venue:acceptance @run:counted @cred:signed-in-route @platform:<platform>
+  Given the headless profile with x.hooks on a scratch home, trusted hook scripts created by the scenario, and the route preflight's one tiny completion passed
+  And an untrusted project hook file in the workspace
+  When DH-E-XHOOKS-1 runs on "<platform>"
+  Then the harmless hook command runs
+  And the PreToolUse exit-2 hook denies the marked call
+  And the UserPromptSubmit context appears in the first model request
+  And Stop blocks exactly maxStopContinuations times and the session then ends
+  And the sleeping hook times out, its call is denied, and neither the hook nor its child is still running
+  And the untrusted project hook file runs nothing
+
+  Examples:
+    | platform     |
+    | linux-wsl    |
+    | windows-host |
+  ```
+- **Scenario:** Auto review attended and unattended, and a multi-round loop
+  ```gherkin
+  @DH-E-XHOOKS-2 @M5-TC-51 @proof:service:model-route-claude-code @proof:service:chromium @venue:acceptance @run:counted @cred:signed-in-route
+  Given the signed-in route preflighted, Chrome passing browser.Require, and a loopback recording server started by the scenario
+  When the session runs attended in the browser with approval auto
+  Then every tool call has exactly one autoreview/requested before it and one autoreview/decided after it
+  And the older-file delete is asked, then denied
+  When the session runs unattended headless with approval never
+  Then the rejected call ends autoreview/denied and the recording server received zero requests
+  When the person requests a ralph run with maxRounds 3
+  Then it ends "complete" or "budget-limited", and either outcome passes
+  And evidence/DH-S-58.md records that outcome, the last report and the number of rounds started
+  And each round is a fresh child whose first request carries no parent conversation
+  When a scheduled, non-human caller requests ralph
+  Then the guard denies it
+  And any other loop outcome, a round that inherits parent conversation, or an allowed non-human call fails the scenario
+  And the recording server is stopped by the scenario
   ```
 - **Scenario:** A real GitHub delivery starts one unattended session
   ```gherkin
@@ -3242,73 +3585,115 @@ API key" wherever impl.md says so (D-M5-3). The evidence row records `signed-in-
 
 # Phase 16: DH-S-58 Closure and the M5 Enabling Table
 
-Implementation-plan Stage 11.7, with the record checks of Stage 11.1. These are
-deterministic gate checks over the **committed** evidence from Phases 4, 7, 10, 13
-and 15:
+Implementation-plan Stage 11.7, with the record checks of Stage 11.1. C238
+(`tools/harness-gate/closure`) reads:
 
-- C238 (`tools/harness-gate/closure`) reads the guarded records `evidence/DH-S-50.md`,
-  `-52`, `-54` and `-56`, and the acceptance record `evidence/DH-S-58.md`.
-- It checks them against the acceptance index and the M5 enabling table (tech-spec
-  sec. 4.4).
+- the guarded records `evidence/DH-S-50.md`, `-52`, `-54` and `-56`;
+- the acceptance record `evidence/DH-S-58.md`;
+- the acceptance index and the M5 enabling table (tech-spec sec. 4.4).
 
-No real environment is touched. This phase is how Forge's gate proves that the lab
-results are complete and honest.
+No real environment is touched. The phase has two parts:
+
+- **Gate scenarios** (`@venue:gate`). These are required on every push. They run against
+  **committed fixture trees** with fixed expected results, so they pass or fail the same
+  way before and after the real evidence exists.
+- **Closure checks** (`@venue:closure`). These are the same commands run once against
+  the real committed records, as the closing step of Stage 11.7, after Phase 15 has
+  written `evidence/DH-S-58.md`. Their output is recorded in the evidence. They are not
+  gate rows, because their input does not exist until DH-S-48 closes (D-M5-1).
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-dhs58-closure-enabling-table/docker-compose.yml`
+  (added by implementation-plan Stage 11.7). Services:
+  - `scratch-init`: a one-shot container that creates and owns the `scratch` named
+    volume;
+  - `harness-gate-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, `GOWORK=off` and `DSH_E2E_SCRATCH=/scratch`. It runs
+    `go -C tools/harness-gate test -count=1 ./closure/... ./acceptance/...`.
+
+  Run it with `docker compose run --rm scratch-init`, then
+  `docker compose run --rm harness-gate-tests`, then `docker compose down -v`. This is
+  the env-var-set path only. The gate never uses docker.
 - **Local**:
   - `$env:GOWORK='off'; go -C tools/harness-gate test -count=1 ./closure/... ./acceptance/...`.
-  - On a checkout that holds the committed records:
+  - One fixture by hand:
+    `GOWORK=off go -C tools/harness-gate run . close --story harness:DSH-M5 --stage DH-S-58 --root closure/testdata/m5-closure/complete`.
+  - The closure checks, on a checkout that holds the real records (Stage 11.7 only):
     1. `GOWORK=off go -C tools/harness-gate run . records --story harness:DSH-M5`
     2. `... ready --story harness:DSH-M5 --stage DH-S-58`
     3. `... close --story harness:DSH-M5 --stage DH-S-58`
 - **CI runner**:
-  - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
-    `.github/workflows/ci.yml`.
-  - Proposed `.github/workflows/e2e-m5-dhs58-closure-enabling-table.yml`.
+  - Gate path: GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
+    `.github/workflows/ci.yml`. It is required.
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-dhs58-closure-enabling-table.yml`.
+    It is non-gating, as in M1's `e2e-sqlite-store-leases-and-recovery.yml`.
 - **Secrets**: none.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
-  - **Unit-level checks.** Shape and cross-check scenarios build records in memory
-    (in-process).
-  - **CLI scenarios.** They read the committed records and enabling table read-only
-    (`service:repo-files`).
-  - **Before the records exist** (pre-Stage 11.7 branches), the CLI scenarios run
-    with `--root <fixture>` against the committed fixture tree under
-    `tools/harness-gate/closure/testdata/m5/` (the same tree as implementation-plan
-    Stage 1.1), so they never skip. The expected result is that `close` refuses and
-    names the open stage.
+  - **Selector.** With `DSH_E2E_SCRATCH` unset (the gate), every fixture is copied into
+    `t.TempDir()` and the CLI runs in-process through the subcommand entry point. When it
+    is set (compose), the same copies go under the mounted volume. No docker, no network,
+    no skip.
+  - **Unit-level checks.** The shape and cross-check scenarios build records in memory
+    (`in-process`).
+  - **Fixture trees.** They are committed under
+    `tools/harness-gate/closure/testdata/m5-closure/` (`service:repo-files`, read-only).
+    Each tree is a full root: `docs/stories/harness-DSH-M4/evidence/DH-S-48.md`, the M5
+    evidence records, the enabling table and `test/harness/acceptance-index.yaml`. They
+    are kept apart from the Stage 1.1 entry fixtures under `closure/testdata/m5/`.
+
+    | Tree | Content | Fixed expected result |
+    | --- | --- | --- |
+    | `complete` | DH-S-48 closed. The four batches are counted with 5, 4, 5 and 1 rows: `DH-E-STORE-4` `open (credential policy)`, the ELECTRONUPDATER-2 macOS third `not run`, `DH-E-WEBAPP-3` `dropped` with its preflight link, and every other row `passed`. H-15..H-20 are struck or withdrawn. `DH-S-58.md` has 46 rows, with LLM-7/8/9 and CONNECT-8 `open`, the five macOS halves `not run`, and the rest `passed`. The enabling table agrees | `records`, `entry --stage DH-S-58`, `ready` and `close` all exit 0, and the obligations check reports an empty register |
+    | `batch-fail` | `complete`, but `DH-E-EXT-3` in `DH-S-52.md` reads `fail` | `entry --stage DH-S-58` exits 1 naming `DH-E-EXT-3` and batch 52.14 |
+    | `held-open` | `complete`, but H-17 is neither struck nor withdrawn | `records` exits 1 naming H-17 |
+    | `dhs58-45-rows` | `complete`, but `DH-E-XMISC-4` is missing from `DH-S-58.md` | `close --stage DH-S-58` exits 1 naming `DH-E-XMISC-4` |
+    | `enabled-not-passed` | `complete`, but computer use is `enabled` on `windows` while `DH-E-XCUA-1` reads `dropped` | the enabling-table cross-check exits 1 naming the feature, the platform and `DH-E-XCUA-1` |
 
 ### Scenarios
 
-#### Feature: Counted guarded batches are complete (Stage 11.1 records)
+#### Feature: Counted guarded batches are complete (Stage 11.1 rule, fixtures)
 
-- **Scenario:** Each batch is counted with its row count
+- **Scenario:** A complete fixture passes the records and entry checks
   ```gherkin
   @M5-TC-58 @proof:service:repo-files @venue:gate
-  Given the committed evidence/DH-S-50.md, -52, -54 and -56 records
-  When "harness-gate records --story harness:DSH-M5" and then "entry --stage DH-S-58" evaluate the guarded rule
-  Then records exits 0 and the DH-S-58 entry exits 0
+  Given the committed fixture tree closure/testdata/m5-closure/complete
+  When "harness-gate records --story harness:DSH-M5 --root <fixture>" and then "entry --story harness:DSH-M5 --stage DH-S-58 --root <fixture>" run
+  Then both exit 0
   And the batches read counted with 5, 4, 5 and 1 rows
-  And every row is passed or an allowed excluded outcome with its reason
+  And the open STORE-4 row, the macOS not-run third and the dropped WEBAPP-3 row are accepted as excluded outcomes, each with its reason
   ```
-- **Scenario:** The held-open register is empty
+- **Scenario:** A failed guarded row keeps the DH-S-58 entry shut
+  ```gherkin
+  @M5-TC-58 @proof:service:repo-files @venue:gate @edge
+  Given the committed fixture tree closure/testdata/m5-closure/batch-fail
+  When "harness-gate entry --story harness:DSH-M5 --stage DH-S-58 --root <fixture>" runs
+  Then it exits 1 naming DH-E-EXT-3 and batch 52.14 as incomplete
+  ```
+- **Scenario Outline:** The held-open register
   ```gherkin
   @M5-TC-58 @proof:service:repo-files @venue:gate
-  Given the committed DH-S-50 and DH-S-52 records
-  When the obligations check runs
-  Then H-15..H-20 are each struck or withdrawn and the register is empty
+  Given the committed fixture tree "<tree>"
+  When the obligations check runs through "harness-gate records --story harness:DSH-M5 --root <fixture>"
+  Then it "<result>"
+
+  Examples:
+    | tree      | result                                                         |
+    | complete  | exits 0: H-15..H-20 are each struck or withdrawn, register empty |
+    | held-open | exits 1 naming H-17                                            |
   ```
 - **Scenario:** Cleanup is proven per batch
   ```gherkin
   @M5-TC-58 @proof:golden @venue:gate @edge
-  Given each counted record
+  Given each counted record of the complete fixture, and a copy of one with its after-listing removed and one holding a token-shaped string
   When the evidence lint runs
-  Then every batch has before and after listings that satisfy the cleanup rule
-  And no record contains a secret shape
+  Then the complete records pass
+  And the copy without an after-listing fails the cleanup rule and the token copy fails the secret-shape rule
   ```
 
-#### Feature: DH-S-58 record shape and closure (Stage 11.7)
+#### Feature: DH-S-58 record shape and closure (Stage 11.7, fixtures)
 
 - **Scenario:** The shape check names every defect
   ```gherkin
@@ -3332,12 +3717,17 @@ results are complete and honest.
     | DH-E-HOST-10 (macOS)   | not run (macos-return-stage)     | accepts the row               |
     | DH-E-XHOOKS-3          | skip                             | refuses: skip is not an outcome |
   ```
-- **Scenario:** The committed DH-S-58 record closes
+- **Scenario Outline:** ready and close on the fixture trees
   ```gherkin
   @M5-TC-58 @proof:service:repo-files @venue:gate
-  Given the committed evidence/DH-S-58.md and acceptance index
-  When "harness-gate ready --stage DH-S-58" and then "close --stage DH-S-58" run
-  Then both exit 0 and the record lists 46 scenarios with their outcomes
+  Given the committed fixture tree "<tree>"
+  When "harness-gate ready --story harness:DSH-M5 --stage DH-S-58 --root <fixture>" and then "close ... --root <fixture>" run
+  Then "<result>"
+
+  Examples:
+    | tree          | result                                                                 |
+    | complete      | both exit 0 and the record lists 46 scenarios with their outcomes      |
+    | dhs58-45-rows | close exits 1 naming DH-E-XMISC-4 as having no outcome                 |
   ```
 - **Scenario:** At most 56 of the 61 M5 scenarios can pass
   ```gherkin
@@ -3347,14 +3737,19 @@ results are complete and honest.
   Then it holds at most 56 passable rows and the five open rows are excluded with reason "credential policy"
   ```
 
-#### Feature: The M5 enabling table agrees with the outcomes
+#### Feature: The M5 enabling table agrees with the outcomes (fixtures)
 
-- **Scenario:** No feature is enabled where a scenario did not pass
+- **Scenario Outline:** No feature is enabled where a scenario did not pass
   ```gherkin
   @M5-TC-58 @proof:golden @venue:gate
-  Given the committed enabling table and DH-S-58 record
+  Given the enabling table and DH-S-58 record of the fixture tree "<tree>"
   When the cross-check runs
-  Then no feature is enabled on a platform where any of its scenarios is not passed
+  Then "<result>"
+
+  Examples:
+    | tree               | result                                                                     |
+    | complete           | it passes; every enabled feature has only passed rows on that platform     |
+    | enabled-not-passed | it fails naming computer use, windows and DH-E-XCUA-1                      |
   ```
 - **Scenario:** A dropped environment disables its feature
   ```gherkin
@@ -3362,6 +3757,28 @@ results are complete and honest.
   Given an in-memory record with DH-E-XCUA-1 dropped (environment unavailable: computer-use-desktop)
   When the enabling table is derived
   Then computer use reads disabled on every platform, with the dropped reason linked
+  ```
+
+#### Feature: Closure checks on the real records (Stage 11.7 closing step)
+
+These run once, after Phase 15, against the real committed records. They are not gate
+rows: before DH-S-48 closes the inputs do not exist, and the gate scenarios above already
+fix the behaviour on fixtures.
+
+- **Scenario:** The real counted batches and register
+  ```gherkin
+  @M5-TC-58 @proof:service:repo-files @venue:closure
+  Given the committed evidence/DH-S-50.md, -52, -54 and -56 records
+  When "harness-gate records --story harness:DSH-M5" and then "entry --story harness:DSH-M5 --stage DH-S-58" run
+  Then both exit 0, each batch reads counted with 5, 4, 5 and 1 rows, and the register is empty
+  And both outputs are copied into evidence/DH-S-58.md
+  ```
+- **Scenario:** The real DH-S-58 record closes
+  ```gherkin
+  @M5-TC-58 @proof:service:repo-files @venue:closure
+  Given the committed evidence/DH-S-58.md, acceptance index and enabling table
+  When "harness-gate ready --stage DH-S-58" and then "close --stage DH-S-58" run
+  Then both exit 0, the record lists 46 scenarios with their outcomes, and the enabling-table cross-check passes
   ```
 
 # Phase 17: Known Limits and Milestone M5
@@ -3378,20 +3795,37 @@ The milestone check closes M5 only when every stage DH-S-49..59 is closed. The l
 stays untouched.
 
 ### Setup
-- **Type**: inline
+- **Type**: compose
+- **Compose file**: `tests/e2e/m5-known-limits-milestone/docker-compose.yml`, added with this phase's
+  first stage and modelled on M1's `tests/e2e/sqlite-store-leases-and-recovery/docker-compose.yml`.
+  Services:
+  - `scratch-init`: a one-shot container that creates and owns the `scratch` named volume;
+  - `harness-gate-tests`: the pinned `golang:1.27` image, with the repository mounted
+    read-only, a `go-cache` volume, `GOWORK=off` and `DSH_E2E_SCRATCH=/scratch`. It runs this
+    phase's Local test commands.
+
+  Run it with `docker compose run --rm scratch-init`, then `docker compose run --rm harness-gate-tests`,
+  then `docker compose down -v`. This is the env-var-set path only; the gate never
+  uses docker.
 - **Local**:
   - `$env:GOWORK='off'; go -C tools/harness-trace test -count=1 ./...` and
     `go -C tools/harness-gate test -count=1 ./...`.
   - Then the TEC-4a recipe, in PowerShell or bash on the lane:
     1. `git archive HEAD docs website src/sdk/protocol/REFERENCE.md | tar -x -C $R`
-       (`$R` = a new temp dir).
+       (`$R` = the absolute path of a new temp dir; the same `$R` is passed as `-repo`
+       to steps 2 and 5, so no step falls back to the live checkout).
     2. `go -C tools/harness-trace run . limits -repo $R` then
        `go -C tools/harness-trace run . limits -repo $R -check`.
     3. `git diff --no-index --exit-code $R/docs/harness/limits docs/harness/limits`.
     4. `go -C tools/hugo tool hugo --source $R/website --destination $R/public --panicOnWarning`.
-    5. `go -C tools/harness-trace run . limits -check -site $R/public`.
-  - `go -C src/harness test -count=1 ./internal/ui/... -run 'OldBrowser|PlannedFeatures|SurfaceText'`.
+    5. `go -C tools/harness-trace run . limits -repo $R -check -site $R/public`.
+  - `go -C src/harness test -count=1 ./internal/ui/... -run 'OldBrowser|SurfaceText'`.
+  - `TestPlannedFeaturesAreNotShipped` runs in `tools/harness-trace` (the first
+    command above): `go -C tools/harness-trace test -count=1 -run TestPlannedFeaturesAreNotShipped .`.
 - **CI runner**:
+  - Compose path: GitHub-hosted `ubuntu-latest` (docker preinstalled), job
+    `harness-compose` of the proposed `.github/workflows/e2e-m5-known-limits-milestone.yml`. It is
+    non-gating, as M1's `e2e-sqlite-store-leases-and-recovery.yml` is.
   - GitHub-hosted `ubuntu-latest` and `windows-latest`, job `harness` of
     `.github/workflows/ci.yml`.
   - Proposed `.github/workflows/e2e-m5-known-limits-milestone.yml` runs the TEC-4a
@@ -3399,6 +3833,11 @@ stays untouched.
 - **Secrets**: none.
 - **Pre-test bootstrap**: none.
 - **Gate provisioning**:
+  - **Selector.** `DSH_E2E_SCRATCH` (proposed M5) decides the path. Unset (Forge's gate, the lanes and the
+    hosted `harness` job): every dependency below is provisioned in-process under
+    `t.TempDir()`. There is no docker and no pre-provisioned service, and these
+    scenarios are required, never skipped. Set (the compose job): the same tests put
+    their homes and scratch trees on the `scratch` volume at `/scratch`. Nothing else changes.
   - **Selector and matcher.** `limitSet` and `missingUnits` run on in-memory rows
     (in-process).
   - **Ledger.** `docs/harness/trace/ledger.jsonl` and `trace/fragments/K2.jsonl` are read
@@ -3456,7 +3895,7 @@ stays untouched.
   ```gherkin
   @M5-TC-54 @proof:service:hugo-build @venue:gate
   Given the pinned Hugo building $R/website into $R/public with --panicOnWarning
-  When "harness-trace limits -check -site $R/public" runs
+  When "harness-trace limits -repo $R -check -site $R/public" runs with the same absolute $R
   Then it exits 0 with no missing unit id
   ```
 - **Scenario:** The anchor matcher names a missing id
@@ -3503,12 +3942,20 @@ stays untouched.
   When the shell page renders
   Then it equals testdata/old_browser_banner.golden naming the minimum version
   ```
-- **Scenario:** Planned features are not shipped
+- **Scenario:** Every planned-feature mark has been removed by its creating step
   ```gherkin
-  @M5-TC-55 @proof:in-process @venue:gate @edge
-  Given the plannedFeature marks of the K2 set
-  When TestPlannedFeaturesAreNotShipped runs over every shipped bundle
-  Then none of the marked features is mounted or reachable by a route
+  @M5-TC-55 @proof:service:repo-files @venue:gate
+  Given the lane checkout and the limitPlanned list in tools/harness-trace/limits.go
+  When TestPlannedFeaturesAreNotShipped runs in tools/harness-trace
+  Then for each remaining mark it checks that the mark's package Dir does not exist in the repository, that the mark matches a row of the committed set, and that the row's area specification still lists the deliverable as "**Priority.** P2" and names the package
+  And at S59 the list is empty, because Stages 2.4, 3.1, 3.5, 5.1, 5.2, 5.4, 5.5 and 6.1 each removed their marks in the commit that created the package (M5-C-9, architecture R-11)
+  ```
+- **Scenario:** A package that lands with its mark still present turns the gate red
+  ```gherkin
+  @M5-TC-55 @proof:service:repo-files @venue:gate @edge
+  Given a change that creates a package listed as a limitPlanned Dir (for example the acp child package of Stage 5.1) but leaves its mark in limits.go
+  When TestPlannedFeaturesAreNotShipped runs on that change's checkout (repoConfig is the repository root, not a fixture)
+  Then it fails with "<Dir> ships; drop its planned mark for <unit>" and the lane is red until the mark is removed in the same change (architecture R-11)
   ```
 
 #### Feature: Milestone M5
