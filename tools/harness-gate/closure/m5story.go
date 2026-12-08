@@ -90,23 +90,43 @@ func ReadS48State(root string, x *acceptance.Index) (StageState, error) {
 	return st[dm51Prior], err
 }
 
+// LintedBatchState is GuardedBatchState with the evidence lint: a record the lint
+// faults counts no batch (M5-EV-3), so a batch that is otherwise complete is
+// incomplete, and linted names the lint's problems that make it so.
+func LintedBatchState(b GuardedBatch, rec *Record, s48Closed bool, lint EvidenceLint) (st BatchState, why, linted []string) {
+	st, why = GuardedBatchState(b, rec, s48Closed)
+	if st != BatchComplete || lint == nil {
+		return st, why, nil
+	}
+	for _, l := range lint(rec) {
+		linted = append(linted, fmt.Sprintf("guarded batch %s: %s", b.Step, l))
+	}
+	if len(linted) > 0 {
+		return BatchIncomplete, linted, linted
+	}
+	return st, why, nil
+}
+
 // M5BatchStates are the states of the guarded batches steps under root, each read from
-// the record of the stage that runs it (GuardedBatchState).
-func M5BatchStates(root string, steps []string, s48Closed bool) (map[string]BatchState, error) {
+// the record of the stage that runs it (LintedBatchState), and the lint problems that
+// leave a batch incomplete.
+func M5BatchStates(root string, steps []string, s48Closed bool, lint EvidenceLint) (map[string]BatchState, []string, error) {
 	out := map[string]BatchState{}
+	var linted []string
 	for _, step := range steps {
 		rec, err := readDocument(root, RecordPath(M5Story, guardedStage(step)))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		out[step], _ = GuardedBatchState(M5GuardedBatches[step], rec, s48Closed)
+		st, _, l := LintedBatchState(M5GuardedBatches[step], rec, s48Closed, lint)
+		out[step], linted = st, append(linted, l...)
 	}
-	return out, nil
+	return out, linted, nil
 }
 
 // CheckM5StageEntryAt is CheckM5StageEntry over the states the records and the
-// acceptance index under root give.
-func CheckM5StageEntryAt(root, stage string, run M5Run) ([]string, error) {
+// acceptance index under root give, each guarded record judged with lint.
+func CheckM5StageEntryAt(root, stage string, run M5Run, lint EvidenceLint) ([]string, error) {
 	e, ok := M5StageEntries[stage]
 	if !ok {
 		return nil, fmt.Errorf("%s has no %s entry line (DH-S-49..DH-S-59)", stage, M5Story)
@@ -121,11 +141,15 @@ func CheckM5StageEntryAt(root, stage string, run M5Run) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	batches, err := M5BatchStates(root, e.Guarded, states[dm51Prior].Closed)
+	batches, linted, err := M5BatchStates(root, e.Guarded, states[dm51Prior].Closed, lint)
 	if err != nil {
 		return nil, err
 	}
-	return CheckM5StageEntry(stage, run, states, batches)
+	out, err := CheckM5StageEntry(stage, run, states, batches)
+	if len(out) == 0 {
+		return out, err
+	}
+	return append(out, linted...), err
 }
 
 // M5ShapeProblems is ShapeProblems for an M5 stage record: the status line and the
@@ -165,6 +189,25 @@ func M5ShapeProblems(rec *Record) []string {
 // INV-M5-14): the problems it names, by record and line. harness-gate's evidence.go
 // supplies it; nil lints nothing.
 type EvidenceLint func(rec *Record) []string
+
+// M5Lint is the one record judgement beyond its rows that every M5 command shares
+// (ready, close, records, milestone and the entry's guarded batches): evidence, the
+// C238 lint, and each excluded or failed row whose deliverables no design document
+// names (BuiltNotDone's unmapped rows over proves, ReadProves; provesErr when the
+// design documents cannot be read).
+func M5Lint(evidence EvidenceLint, proves map[string][]string, provesErr error) EvidenceLint {
+	return func(rec *Record) []string {
+		var out []string
+		if evidence != nil {
+			out = evidence(rec)
+		}
+		if provesErr != nil {
+			return append(out, fmt.Sprintf("the proving relationships cannot be read, so the deliverables left built, not done cannot be named: %v", provesErr))
+		}
+		_, unmapped := BuiltNotDone(strings.TrimSuffix(filepath.Base(filepath.FromSlash(rec.Path)), ".md"), rec, proves)
+		return append(out, unmapped...)
+	}
+}
 
 // M5CloseLinted is M5Close with the evidence lint, the one close judgement the close,
 // records and milestone commands share: a record the lint faults is closed but not
@@ -235,13 +278,14 @@ func M5MilestoneBlockers(x *acceptance.Index, records map[string]*Record, s48 St
 			out = append(out, fmt.Sprintf("%s is not closed (%s): %s", stage, refusal, summarize(blockers)))
 		}
 	}
-	return append(out, M5RegisterBlockers(M5StepClosed(records, s48.Closed))...)
+	return append(out, M5RegisterBlockers(M5StepClosed(records, s48.Closed, lint))...)
 }
 
 // M5StepClosed reports, for a step of the held-open register, whether its stage record
-// gives it a commit and every guarded batch that stage runs is complete (the register
-// closes "when steps 50.8 and 52.13 are recorded built and their batches counted").
-func M5StepClosed(records map[string]*Record, s48Closed bool) func(step string) bool {
+// gives it a commit and every guarded batch that stage runs is complete, the record
+// passing lint (LintedBatchState; the register closes "when steps 50.8 and 52.13 are
+// recorded built and their batches counted").
+func M5StepClosed(records map[string]*Record, s48Closed bool, lint EvidenceLint) func(step string) bool {
 	return func(step string) bool {
 		stage := guardedStage(step)
 		rec := records[stage]
@@ -254,7 +298,7 @@ func M5StepClosed(records map[string]*Record, s48Closed bool) func(step string) 
 			if guardedStage(k) != stage {
 				continue
 			}
-			if st, _ := GuardedBatchState(b, rec, s48Closed); st != BatchComplete {
+			if st, _, _ := LintedBatchState(b, rec, s48Closed, lint); st != BatchComplete {
 				return false
 			}
 		}

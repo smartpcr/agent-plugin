@@ -62,7 +62,7 @@ func runM5Entry(root, stage, run string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "harness-gate entry: %v\n", err)
 		return 2
 	}
-	refused, err := closure.CheckM5StageEntryAt(abs, stage, kind)
+	refused, err := closure.CheckM5StageEntryAt(abs, stage, kind, m5Lint(abs))
 	if err != nil {
 		fmt.Fprintf(stderr, "harness-gate entry: %s: %v\n", closure.M5Story, err)
 		return 2
@@ -118,24 +118,23 @@ func m5Inputs(name string, f closeFlags, stderr io.Writer) (x *acceptance.Index,
 	return x, s48, rec, err, 0
 }
 
-// m5Lint is the evidence lint over root (lintM5Evidence) as a closure.EvidenceLint.
+// m5Lint is the record judgement every M5 command shares (closure.M5Lint): the
+// evidence lint over root (lintM5Evidence) and the excluded or failed rows whose
+// deliverables no design document under root names.
 func m5Lint(root string) closure.EvidenceLint {
-	return func(rec *closure.Record) []string { return lintM5Evidence(root, rec) }
+	proves, err := closure.ReadProves(root)
+	return closure.M5Lint(func(rec *closure.Record) []string { return lintM5Evidence(root, rec) }, proves, err)
 }
 
-// m5Report is what ready and close add for an M5 record: the deliverables it leaves
-// built, not done, per platform (closure.BuiltNotDone over the Proves lines and Done
-// when clauses of the area and library pages), and as blockers each excluded or failed
-// row whose deliverables no design document names, or the design documents that cannot
-// be read.
-func m5Report(f closeFlags, rec *closure.Record) (notDone, blockers []string) {
+// m5NotDone is what ready and close report for an M5 record beyond its blockers: the
+// deliverables it leaves built, not done, per platform (closure.BuiltNotDone over the
+// Proves lines and Done when clauses of the area and library pages). A row it cannot
+// map, or design documents it cannot read, is a blocker of m5Lint.
+func m5NotDone(f closeFlags, rec *closure.Record) []string {
 	abs, _ := filepath.Abs(f.root)
-	proves, err := closure.ReadProves(abs)
-	if err != nil {
-		blockers = append(blockers, fmt.Sprintf("the proving relationships cannot be read, so the deliverables left built, not done cannot be named: %v", err))
-	}
-	notDone, unmapped := closure.BuiltNotDone(f.stage, rec, proves)
-	return notDone, append(blockers, unmapped...)
+	proves, _ := closure.ReadProves(abs)
+	notDone, _ := closure.BuiltNotDone(f.stage, rec, proves)
+	return notDone
 }
 
 func printNotDone(w io.Writer, notDone []string) {
@@ -158,9 +157,9 @@ func runM5Ready(f closeFlags, head string, stdout, stderr io.Writer) int {
 		printBlockers(stdout, head+": NOT READY", []string{err.Error()})
 		return 1
 	}
-	notDone, unmapped := m5Report(f, rec)
+	notDone := m5NotDone(f, rec)
 	abs, _ := filepath.Abs(f.root)
-	blockers := slices.Concat(closure.M5Ready(x, f.stage, rec, f.built, s48), lintM5Evidence(abs, rec), unmapped)
+	blockers := slices.Concat(closure.M5Ready(x, f.stage, rec, f.built, s48), m5Lint(abs)(rec))
 	if len(blockers) > 0 {
 		printBlockers(stdout, head+": NOT READY", blockers)
 		printNotDone(stdout, notDone)
@@ -181,15 +180,9 @@ func runM5Close(f closeFlags, head string, stdout, stderr io.Writer) int {
 		printBlockers(stdout, head+": REFUSED "+recordUnreadable, []string{err.Error()})
 		return 1
 	}
-	notDone, unmapped := m5Report(f, rec)
+	notDone := m5NotDone(f, rec)
 	abs, _ := filepath.Abs(f.root)
 	refusal, blockers := closure.M5CloseLinted(x, f.stage, rec, f.built, s48, m5Lint(abs))
-	if len(unmapped) > 0 {
-		blockers = append(blockers, unmapped...)
-		if refusal == "" {
-			refusal = closure.ClosedButNotReady
-		}
-	}
 	if refusal != "" {
 		printBlockers(stdout, head+": REFUSED "+refusal, blockers)
 		printNotDone(stdout, notDone)

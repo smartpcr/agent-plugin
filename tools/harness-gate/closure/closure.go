@@ -181,7 +181,11 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 			add("%s: listed under %s in %s but no in-scope row ran; out of scope covers a variant, not the scenario (M2-C-2)", e.ID, entry.ID, acceptance.IndexPath)
 		}
 	}
-	if !built && t.Present && len(ran) == 0 && !rowBlocked {
+	// An M5 exit set whose every row its vocabulary excludes still closes: the stage
+	// closes when every scenario remaining in its exit set passed (tech-spec sec. 0.1,
+	// 0.2), and none remains. Earlier milestones keep "at least one passed scenario".
+	allExcluded := m4.m5 && len(excluded) > 0
+	if !built && t.Present && len(ran) == 0 && !rowBlocked && !allExcluded {
 		add("%s has no scenario row that ran: an acceptance close needs at least one passed scenario", ScenariosHeading)
 	}
 	return blockers

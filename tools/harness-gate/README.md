@@ -799,16 +799,21 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   `Run kind: counted` whose every applicable guarded row passed or reads an
   excluded outcome (`dropped (environment: <service>)` with its preflight record
   named in the Preflight column or the Artifacts cell, `open (credential policy)`
-  for the D-M5-3 list, macOS `not run`). A rehearsal or a failed row, recorded leg
-  or not, leaves the batch incomplete; a failed recorded leg also blocks an M5
-  stage close, DH-S-58 included.
+  for the D-M5-3 list, macOS `not run`) and that the shared record check below
+  passes. A rehearsal or a failed row, recorded leg or not, leaves the batch
+  incomplete; a failed recorded leg also blocks an M5 stage close, DH-S-58
+  included. An M5 exit set whose every row reads an excluded outcome leaves no
+  scenario to pass, so it closes; earlier milestones still need one passed row.
+- Every M5 command judges a record with one check, `closure.M5Lint` (`m5Lint`):
+  the evidence lint plus each excluded or failed row whose deliverables no design
+  document names. `ready`, `close`, `records`, `milestone`, the entry's guarded
+  batches (`closure.LintedBatchState`) and the held-open register all apply it.
 - `ready|close --stage DH-S-<n> [--built]` apply `closure.M5Ready`/`M5Close`
   (every owed step with its commit, the guarded batch of the stage, D-M5-1) and
-  the evidence lint, and list each deliverable an excluded or failed row leaves
+  that check, and list each deliverable an excluded or failed row leaves
   built, not done, per platform (from the `**Proves.**` lines and the
   `**Done when.**` clauses under each `### DH-D-...` heading of
-  `docs/harness/areas` and `docs/harness/libs`). A row whose deliverables no
-  design document names is a blocker. DH-S-58 is the acceptance stage.
+  `docs/harness/areas` and `docs/harness/libs`). DH-S-58 is the acceptance stage.
 - The evidence lint fails a record line holding a secret shape
   (`acceptance/secretscan.go`; named by line, never by value) and a row that ran
   outside the gate venue without a `Versions` (or `External versions`) and an
@@ -819,7 +824,8 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   needs DH-S-58 and DH-S-59 to pass that same close (evidence lint included) and the
   held-open register empty: H-15 and H-20
   close at step 50.8, H-16..H-18 at 52.13, each once its step has a commit and its
-  stage's batch is counted; H-19 is withdrawn (M5-DOD-6).
+  stage's batch is counted from a record the shared check passes; H-19 is
+  withdrawn (M5-DOD-6).
 
 ### Milestone (`harness-gate milestone`; impl.md sec. 3.3, Stage 9.2)
 

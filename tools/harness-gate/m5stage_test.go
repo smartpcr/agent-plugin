@@ -213,6 +213,61 @@ func TestM5MilestoneAppliesTheEvidenceLint(t *testing.T) {
 	}
 }
 
+// Scenarios: A record holding a secret shape is refused; a record without program
+// version or account class is refused (M5-EV-3), also as the counted guarded record a
+// later stage depends on: DH-S-50 faulted leaves batch 50.9 incomplete, so the DH-S-58
+// entry is refused naming the lint, and the held-open register keeps H-15 open.
+func TestM5CountedBatchesApplyTheEvidenceLint(t *testing.T) {
+	root := m5Scratch(t, "closed")
+	path := filepath.Join(root, filepath.FromSlash(closure.RecordPath(closure.M5Story, "DH-S-50")))
+	clean := mustRead(t, path)
+	if _, out := runM5(t, milestoneCmd, "--root", root, "--story", closure.M5Story); strings.Contains(out, "H-15") {
+		t.Fatalf("milestone with a clean DH-S-50:\n%s\nwant H-15 closed", out)
+	}
+	for fault, c := range map[string]struct{ old, new, want string }{
+		"secret":   {"Not a record of any run.", "Not a record of any run; it used " + "gh" + "p_" + strings.Repeat("Q7", 12) + ".", "secret shape (github-token)"},
+		"versions": {"| passed | `guarded-50.9-win` | fixture-tool 1.0.0 |", "| passed | `guarded-50.9-win` | -- |", "names no external program version"},
+	} {
+		writeFile(t, path, strings.Replace(clean, c.old, c.new, 1))
+		code, out := runM5(t, entryCmd, "--root", root, "--story", closure.M5Story, "--stage", "DH-S-58")
+		if code != 1 || !m4Contains(out, "entry needs guarded batch 50.9 complete; it is incomplete", "guarded batch 50.9: docs/stories/harness-DSH-M5/evidence/DH-S-50.md:", c.want) {
+			t.Errorf("entry DH-S-58 with DH-S-50 faulted (%s): exit %d\n%s\nwant 1 naming batch 50.9 and %q", fault, code, out, c.want)
+		}
+		if _, out := runM5(t, milestoneCmd, "--root", root, "--story", closure.M5Story); !m4Contains(out, "held-open item H-15", "held-open item H-20") {
+			t.Errorf("milestone with DH-S-50 faulted (%s):\n%s\nwant H-15 and H-20 open", fault, out)
+		}
+	}
+}
+
+// Every M5 command judges a record with one check (m5Lint): a closed DH-S-58 whose
+// excluded row proves no deliverable a design document names is refused alike by
+// close, records and milestone, and accepted alike once a Proves line names one.
+func TestM5UnmappedExcludedRowIsJudgedAlike(t *testing.T) {
+	root := m5Scratch(t, "closed")
+	writeFile(t, filepath.Join(root, filepath.FromSlash(closure.RecordPath(closure.M5Story, "DH-S-58"))), "# DH-S-58\n\nClosure status: closed\n\n## Scenarios\n\n"+
+		"| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |\n"+
+		"| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"+
+		"| DH-E-CODEX-1 | Windows | acceptance | win | 0123abcd | passed | `run` | codex 0.40.0 | ChatGPT Plus |\n"+
+		"| DH-E-NOSUCH-1 | macOS | acceptance | -- | -- | "+closure.ResultMacOSReturnStage+" | -- | -- | -- |\n")
+	const unmapped = "DH-E-NOSUCH-1 reads \"not run (macos-return-stage)\", but no design document names a deliverable it proves"
+	judge := func() (closeOut, recordsOut, milestoneOut string, closeCode int) {
+		closeCode, closeOut = runM5(t, func(a []string, o, e *bytes.Buffer) int { return runClose(a, o, e) }, "--root", root, "--story", closure.M5Story, "--stage", "DH-S-58")
+		_, recordsOut = runM5(t, recordsCmd, "--root", root, "--story", closure.M5Story)
+		_, milestoneOut = runM5(t, milestoneCmd, "--root", root, "--story", closure.M5Story)
+		return
+	}
+	c, r, m, code := judge()
+	if code != 1 || !m4Contains(c, "REFUSED "+closure.ClosedButNotReady, unmapped) || !m4Contains(r, "DH-S-58.md: reads closed but close refuses it", "DH-E-NOSUCH-1") || !m4Contains(m, "DH-S-58 is not closed", "DH-E-NOSUCH-1") {
+		t.Errorf("unmapped excluded row: close exit %d\n%s\nrecords:\n%s\nmilestone:\n%s\nwant each to refuse DH-S-58 naming DH-E-NOSUCH-1", code, c, r, m)
+	}
+	store := filepath.Join(root, "docs", "harness", "areas", "session-store.md")
+	writeFile(t, store, mustRead(t, store)+"\n#### DH-E-NOSUCH-1 A fixture scenario\n\n- **Proves.** [DH-D-STORE-9](#dh-d-store-9).\n")
+	c, r, m, code = judge()
+	if code != 0 || strings.Contains(r, "DH-S-58.md: reads closed") || strings.Contains(m, "DH-S-58 is not closed") || !strings.Contains(c, "DH-D-STORE-9 built, not done on macOS (DH-E-NOSUCH-1") {
+		t.Errorf("mapped excluded row: close exit %d\n%s\nrecords:\n%s\nmilestone:\n%s\nwant each to accept DH-S-58", code, c, r, m)
+	}
+}
+
 func mustRead(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)

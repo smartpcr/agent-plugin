@@ -269,6 +269,20 @@ func TestM5MilestoneNeedsTheRegisterEmpty(t *testing.T) {
 	if got := M5MilestoneBlockers(x, records, s48Closed, lint); len(got) != 1 || !containsAll(got[0], "DH-S-58 is not closed", ClosedButNotReady, "secret shape") {
 		t.Errorf("DH-S-58 faulted by the evidence lint: blockers %q, want DH-S-58 not closed naming the lint", got)
 	}
+	// The register counts a guarded batch only from a record the lint passes (M5-EV-3):
+	// DH-S-50 faulted keeps H-15 and H-20 open however its rows read.
+	lint50 := func(rec *Record) []string {
+		if rec.Path == "DH-S-50.md" {
+			return []string{"DH-S-50.md:9: DH-E-STORE-3 reads \"passed\" but names no account class"}
+		}
+		return nil
+	}
+	if got := M5MilestoneBlockers(x, records, s48Closed, lint50); len(got) != 2 || !containsAll(got[0], "H-15", "50.8") || !containsAll(got[1], "H-20") {
+		t.Errorf("DH-S-50 faulted by the evidence lint: blockers %q, want H-15 and H-20 open", got)
+	}
+	if st, why, linted := LintedBatchState(M5GuardedBatches["50.9"], records["DH-S-50"], true, lint50); st != BatchIncomplete || len(linted) != 1 || !slices.Equal(why, linted) || !containsAll(linted[0], "guarded batch 50.9", "account class") {
+		t.Errorf("batch 50.9 of a faulted record: %s %q %q, want incomplete naming the lint", st, why, linted)
+	}
 
 	records["DH-S-52"] = m5Record(t, "DH-S-52", "open", "counted", without("DH-S-52", "52.13"), batch("52.14")...)
 	got := M5MilestoneBlockers(x, records, s48Closed, nil)
@@ -302,6 +316,30 @@ func TestM5FailedRecordedLegBlocksClosure(t *testing.T) {
 	}
 	if b := Ready(x, "DH-S-32", rec("DH-S-32"), false); slices.ContainsFunc(b, func(s string) bool { return strings.Contains(s, "recorded leg") }) {
 		t.Errorf("DH-S-32 with a failed recorded leg: blockers %q, want the M2-DEC-4 exception kept", b)
+	}
+}
+
+// DH-S-58 closes when every scenario remaining in its exit set passed (tech-spec sec.
+// 0.1, 0.2): an exit set its vocabulary wholly excludes leaves none, so it closes,
+// while an empty Scenarios table still does not, and an M4 stage keeps "at least one
+// passed scenario".
+func TestM5AllExcludedExitSetCloses(t *testing.T) {
+	x := &acceptance.Index{Stages: []acceptance.Stage{
+		{ID: "DH-S-58", Scenarios: []acceptance.Entry{{ID: "DH-E-STORE-4"}}},
+		{ID: "DH-S-32"},
+	}}
+	head := "\n\nClosure status: closed\n\n## Scenarios\n\n| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts |\n| --- | --- | --- | --- | --- | --- | --- |\n"
+	mac := "| DH-E-HOST-3 | macOS | acceptance | -- | -- | " + ResultMacOSReturnStage + " | -- |\n"
+	excluded := parseM5(t, "# DH-S-58"+head+"| DH-E-STORE-4 | Windows | acceptance | -- | -- | open (credential policy) | -- |\n"+mac)
+	if refusal, blockers := M5Close(x, "DH-S-58", excluded, false, s48Closed); refusal != "" {
+		t.Errorf("DH-S-58 with every row excluded: %q %q, want closed", refusal, blockers)
+	}
+	const noneRan = "has no scenario row that ran"
+	if refusal, blockers := M5Close(&acceptance.Index{Stages: []acceptance.Stage{{ID: "DH-S-58"}}}, "DH-S-58", parseM5(t, "# DH-S-58"+head), false, s48Closed); refusal != ClosedButNotReady || !slices.ContainsFunc(blockers, func(s string) bool { return strings.Contains(s, noneRan) }) {
+		t.Errorf("DH-S-58 with no row: %q %q, want refused naming %q", refusal, blockers, noneRan)
+	}
+	if b := Ready(x, "DH-S-32", parseM5(t, "# DH-S-32"+head+mac), false); !slices.ContainsFunc(b, func(s string) bool { return strings.Contains(s, noneRan) }) {
+		t.Errorf("DH-S-32 with only a macOS row: blockers %q, want %q kept", b, noneRan)
 	}
 }
 
