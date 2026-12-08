@@ -202,6 +202,8 @@ type Conn struct {
 	// creation selection and the catalogue id last chosen (imageBudget).
 	models map[session.ID]sessionModel
 	closed bool
+	// gone is closed when Close has disposed every owned agent.
+	gone chan struct{}
 	// out is where notifications go, nil until Attach; fwd is the forwarder of
 	// each session reported to it (forward.go).
 	out Notifier
@@ -215,7 +217,7 @@ func (s *Server) Connect() (*Conn, error) {
 	s.conns++
 	name := "sdk.conn." + strconv.Itoa(s.conns)
 	s.mu.Unlock()
-	c := &Conn{s: s, name: name, owned: map[session.ID]agent.Handle{}, zones: map[session.ID]string{}, models: map[session.ID]sessionModel{}}
+	c := &Conn{s: s, name: name, owned: map[session.ID]agent.Handle{}, zones: map[session.ID]string{}, models: map[session.ID]sessionModel{}, gone: make(chan struct{})}
 	f, err := s.o.Owner.Apply(name, func(ctx *cordis.Context) error { c.owner = ctx; return nil })
 	if err != nil {
 		return nil, fmt.Errorf("sdkserver: open the connection fiber: %w", err)
@@ -376,6 +378,7 @@ func (c *Conn) Close(ctx context.Context) error {
 		errs = append(errs, owned[id].Dispose(ctx))
 		c.s.release(id, c)
 	}
+	close(c.gone)
 	c.fiber.Dispose()
 	return errors.Join(errs...)
 }

@@ -3,6 +3,8 @@ package sdkserver_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,30 +172,73 @@ func TestClientToolGoesThroughThePipeline(t *testing.T) {
 	}
 }
 
-// DH-T-SDK-23: a tool/call whose transport closes before the client answers
-// settles tools/outcome-unknown, and the turn goes on to the model.
+// DH-T-SDK-23: a client that goes away mid-call is the production lifecycle:
+// Serve sees the transport end and closes the connection, which disposes the
+// session. The call settles tools/outcome-unknown before the turn ends, the
+// model is not asked again in that life, and the session, resumed, goes on from
+// that result: the model's next request carries it.
 //
 //dsh:test DH-T-SDK-23
 func TestClientToolDisconnectSettlesOutcomeUnknown(t *testing.T) {
-	ar := newToolRig(t, true, callLookup("7"), fakemodel.Reply("noted"))
-	c := must(ar.srv.Connect())
-	t.Cleanup(func() { _ = c.Close(context.Background()) })
-	conn, peer := jsonrpctest.NewPeer(t, jsonrpc.Options{Methods: c.Methods(), OnError: c.OnFault})
-	if err := c.Attach(brokenFaults{conn}); err != nil {
-		t.Fatalf("Attach: %v", err)
-	}
-	cl := &client{t: t, peer: peer}
-	var init protocol.InitializeResult
-	cl.call("initialize", toolInit(lookupTool), &init)
+	ar := newToolRig(t, true, callLookup("7"), fakemodel.Reply("it may have run"))
+	cl, _ := toolConnect(t, ar.srv, lookupTool)
 	id := cl.ansCreate(protocol.SessionCreateParams{})
 	cl.peer.Reply(cl.promptFor(id, "find record 7", sdkserver.ApprovalRequestMethod).ID, protocol.ApprovalResult{Outcome: "allowed-once"})
 	cl.hostRequest(sdkserver.ToolCallMethod)
-	peer.CloseInput()
 
-	waitRequests(t, ar.tr, 2)
-	if res := toolResult(t, ar, id); !strings.Contains(res, string(tools.CodeOutcomeUnknown)) {
-		t.Fatalf("tool/result = %s, want %s", res, tools.CodeOutcomeUnknown)
+	p := cl.peer.(*pipePeer)
+	_ = p.w.(io.Closer).Close()
+	select {
+	case <-p.served:
+	case <-time.After(jsonrpctest.Timeout):
+		t.Fatal("Serve did not return after the client went away")
 	}
+	if p.serveErr != nil {
+		t.Fatalf("Serve = %v, want a clean end", p.serveErr)
+	}
+	if n := len(ar.tr.Requests()); n != 1 {
+		t.Fatalf("the model was asked %d time(s) before the session was resumed, want 1", n)
+	}
+
+	again, _ := toolConnect(t, ar.srv)
+	var resumed protocol.SessionResumeResult
+	again.call("session/resume", protocol.SessionResumeParams{SessionID: id}, &resumed)
+	res := toolResult(t, ar, id)
+	if !strings.Contains(res, string(tools.CodeOutcomeUnknown)) || !strings.Contains(res, "connection to the client was lost") {
+		t.Fatalf("tool/result = %s, want %s for the lost connection", res, tools.CodeOutcomeUnknown)
+	}
+	if got := typesAfter(t, ar, id, "tool/result"); !slices.Equal(got, []string{"step/end", "turn/end"}) {
+		t.Fatalf("after the tool/result the log has %v, want the step's and the turn's end", got)
+	}
+
+	again.prompt(id, "go on")
+	waitRequests(t, ar.tr, 2)
+	var first, next fakemodel.Body
+	reqs := ar.tr.Requests()
+	must(0, json.Unmarshal(reqs[0].Body, &first))
+	must(0, json.Unmarshal(reqs[1].Body, &next))
+	// At least the call, its result and the new prompt are added to the first request's.
+	if next.Messages < first.Messages+3 {
+		t.Fatalf("the resumed request has %d messages, the first %d: want the call and its result carried", next.Messages, first.Messages)
+	}
+}
+
+// typesAfter is the event types session id recorded after its first event of type.
+func typesAfter(t *testing.T, ar *ansRig, id, typ string) []string {
+	t.Helper()
+	a, ok := ar.reg.Get(session.ID(id))
+	if !ok {
+		t.Fatalf("session %s is not live", id)
+	}
+	var out []string
+	seen := false
+	for _, ev := range must(a.Session().Read(context.Background(), 0, 0)) {
+		if seen {
+			out = append(out, ev.Type())
+		}
+		seen = seen || ev.Type() == typ
+	}
+	return out
 }
 
 // DH-T-SDK-23: a declaration outside the model-facing subset, or a name declared

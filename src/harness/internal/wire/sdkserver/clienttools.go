@@ -25,8 +25,9 @@ import (
 //
 // A call whose request was sent and never answered (the transport closed, or the
 // turn was cancelled and $/cancel sent) settles tools/outcome-unknown: the client
-// may have run it. The tools leave with the session's agent, which the connection
-// disposes when it closes.
+// may have run it. A lost transport settles it with the connection's teardown,
+// which disposes the session's agent; the session resumes from that result. The
+// tools leave with the session's agent.
 //
 // Client tools are off unless Options.ClientTools is set (wire.sdk's clientTools,
 // off in every shipped profile); a host with them off answers initialize with
@@ -135,7 +136,7 @@ func (c *Conn) callClientTool(name string) func(context.Context, json.RawMessage
 			CallID: run.CallID, SessionID: string(run.Agent.Session), RootSessionID: string(root), Name: name, Arguments: args,
 		}, &res)
 		if err != nil {
-			return nil, clientToolError(ctx, name, err)
+			return nil, c.clientToolError(ctx, name, err)
 		}
 		text := renderToolResult(res.Content)
 		if res.IsError {
@@ -148,8 +149,19 @@ func (c *Conn) callClientTool(name string) func(context.Context, json.RawMessage
 // clientToolError is the outcome of a tool/call that got no result: an error the
 // client replied is tools/failed; a request the turn's end or a lost transport
 // left unanswered is tools/outcome-unknown, since the client may have run it.
-func clientToolError(ctx context.Context, name string, err error) error {
-	if ctx.Err() != nil {
+//
+// A lost transport is settled with the connection's teardown, not before it:
+// the transport ends before Serve closes the connection, which disposes the
+// session's agent and so cancels its turn. Returning at once would let the turn
+// race that disposal into a model request; holding the body until the turn is
+// cancelled (or Close has finished, for a session Close does not dispose) makes
+// the record always the same: this call's tools/outcome-unknown, then the
+// turn's end. The session stays resumable and goes on from that record.
+func (c *Conn) clientToolError(ctx context.Context, name string, err error) error {
+	c.mu.Lock()
+	lost := c.closed
+	c.mu.Unlock()
+	if ctx.Err() != nil && !lost {
 		return &tools.Error{Code: tools.CodeOutcomeUnknown, Tool: name, Msg: "the call was withdrawn before the client answered; it may have run"}
 	}
 	if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
@@ -160,6 +172,10 @@ func clientToolError(ctx context.Context, name string, err error) error {
 		default:
 			return &tools.Error{Code: tools.CodeFailed, Tool: name, Msg: "the client replied " + je.Error()}
 		}
+	}
+	select {
+	case <-ctx.Done():
+	case <-c.gone:
 	}
 	return &tools.Error{Code: tools.CodeOutcomeUnknown, Tool: name, Msg: "the connection to the client was lost before it answered; it may have run: " + err.Error()}
 }
