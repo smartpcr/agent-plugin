@@ -1,6 +1,7 @@
 package closure
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -87,40 +88,79 @@ func TestM5CredentialPolicyListAndDroppedShape(t *testing.T) {
 	}
 }
 
-// An excluded row leaves the exit set but marks every deliverable it proves built,
-// not done on its platform (tech-spec sec. 0.2 "Done"); a passed row marks none.
+// Scenario: An excluded row marks its deliverables built, not done. Every scenario
+// proving a deliverable must pass on a platform for it to be done there (tech-spec sec.
+// 0.2 "Done", M5-EV-9): a dropped DH-E-XCUA-4 leaves DH-D-XCUA-4 and -5 built, not
+// done on its platform; DH-D-CLI-8 stays built, not done although its other proving
+// scenario passed; a failed row counts likewise and a passed row names nothing.
 func TestM5ExcludedRowsAreBuiltNotDone(t *testing.T) {
-	rec, err := ParseRecord("DH-S-50.md", strings.NewReader(`# DH-S-50
+	rec, err := ParseRecord("DH-S-58.md", strings.NewReader(`# DH-S-58
 
 Closure status: open
 
-## Steps
-
-| Step | Deliverable | Commit | Notes |
-| --- | --- | --- | --- |
-| 50.9 | DH-D-STORE-11 | 0123abcd | |
-| 50.9 | DH-D-STORE-12 | 0123abcd | |
-
 ## Scenarios
 
-| Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts |
+| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts | Preflight |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-STORE-4 | 50.9 | Windows | guarded | -- | -- | open (credential policy) | -- |
-| DH-E-STORE-3 | 50.9 | Windows | guarded | win | 0123abcd | passed | `+"`s50`"+` |
-| DH-E-ELECTRONUPDATER-2 | | macOS | guarded | -- | -- | not run (macos-return-stage) | -- |
+| DH-E-XCUA-4 | Windows | acceptance | -- | -- | dropped (environment unavailable: speech-recogniser) | -- | `+"`preflight/speech.json`"+` |
+| DH-E-ELECTRONUPDATER-1 | Linux (WSL) | acceptance | wsl | 0123abcd | passed | `+"`s58-wsl`"+` | -- |
+| DH-E-ELECTRONUPDATER-2 | Linux (WSL) | acceptance | wsl | 0123abcd | fail | `+"`s58-wsl`"+` | -- |
+| DH-E-ELECTRONUPDATER-2 | macOS | acceptance | -- | -- | not run (macos-return-stage) | -- | -- |
+| DH-E-OAR-1 | Windows | acceptance | -- | -- | dropped (environment unavailable: oar-node) | -- | preflight-s58-oar |
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
-		"DH-D-STORE-11 built, not done on Windows (DH-E-STORE-4: open (credential policy))",
-		"DH-D-STORE-12 built, not done on Windows (DH-E-STORE-4: open (credential policy))",
-		"every deliverable DH-E-ELECTRONUPDATER-2 proves built, not done on macOS (DH-E-ELECTRONUPDATER-2: not run (macos-return-stage))",
+	proves := map[string][]string{
+		"DH-E-XCUA-4":            {"DH-D-XCUA-4", "DH-D-XCUA-5"},
+		"DH-E-ELECTRONUPDATER-1": {"DH-D-CLI-8"},
+		"DH-E-ELECTRONUPDATER-2": {"DH-D-CLI-8"},
 	}
-	if got := BuiltNotDone("DH-S-50", rec); !slices.Equal(got, want) {
+	want := []string{
+		"DH-D-XCUA-4 built, not done on Windows (DH-E-XCUA-4: dropped (environment unavailable: speech-recogniser))",
+		"DH-D-XCUA-5 built, not done on Windows (DH-E-XCUA-4: dropped (environment unavailable: speech-recogniser))",
+		"DH-D-CLI-8 built, not done on Linux (WSL) (DH-E-ELECTRONUPDATER-2: fail)",
+		"DH-D-CLI-8 built, not done on macOS (DH-E-ELECTRONUPDATER-2: not run (macos-return-stage))",
+		"the deliverable indexed with DH-E-OAR-1 (it proves none directly; impl.md sec. 10.4 S-3) built, not done on Windows (DH-E-OAR-1: dropped (environment unavailable: oar-node))",
+	}
+	if got := BuiltNotDone("DH-S-58", rec, proves); !slices.Equal(got, want) {
 		t.Errorf("BuiltNotDone:\n got %q\nwant %q", got, want)
 	}
-	if got := BuiltNotDone("DH-S-17", rec); len(got) != 0 {
+	if got := BuiltNotDone("DH-S-17", rec, proves); len(got) != 0 {
 		t.Errorf("BuiltNotDone outside M4 and M5: %q, want none", got)
+	}
+
+	// The proving relationships are those the design documents declare.
+	real, err := ReadProves(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := real["DH-E-XCUA-4"]; !slices.Equal(got, proves["DH-E-XCUA-4"]) {
+		t.Errorf("ReadProves DH-E-XCUA-4 = %q, want %q", got, proves["DH-E-XCUA-4"])
+	}
+}
+
+// A preflight link is a reference to the record (a path or a preflight run id), never
+// prose or a placeholder that merely mentions a preflight (D-M5-5).
+func TestM5PreflightLinkIsAReference(t *testing.T) {
+	for _, tc := range []struct {
+		preflight, artifacts string
+		want                 bool
+	}{
+		{"`evidence/preflight/oar-node.json`", "", true},
+		{"preflight-s58-oar-0123abcd", "", true},
+		{"[record](runs/s58/oar.json#preflight)", "", true},
+		{"", "`runs/s58.log`, `evidence/preflight/oar-node.json`", true},
+		{"no preflight record exists", "", false},
+		{"--", "", false},
+		{"none", "", false},
+		{"preflight", "", false},
+		{"", "no preflight record exists", false},
+		{"", "`runs/s58/oar.json`", false},
+	} {
+		r := Row{Cells: map[string]string{"preflight": tc.preflight, "artifacts": tc.artifacts}}
+		if got := preflightLinked(r); got != tc.want {
+			t.Errorf("preflight %q, artifacts %q: linked %v, want %v", tc.preflight, tc.artifacts, got, tc.want)
+		}
 	}
 }

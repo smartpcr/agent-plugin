@@ -456,11 +456,19 @@ type recorded struct {
 }
 
 func (r recorded) Confirm(ctx context.Context) (sandbox.Confinement, error) {
-	for ctx.Err() == nil {
+	// The stage is a real process, so its record is polled on a ticker; the wait
+	// ends with ctx.
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
 		if b, _ := os.ReadFile(r.log); len(b) > 0 {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return r.Stage.Confirm(ctx)
+		case <-tick.C:
+		}
 	}
 	return r.Stage.Confirm(ctx)
 }

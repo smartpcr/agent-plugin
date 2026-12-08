@@ -113,6 +113,7 @@ type closeFlags struct {
 	built              bool
 	s                  closure.Story
 	cr                 *closureRecordStage // set when the stage closes on its ClosureRecord alone
+	m5                 bool                // a harness:DSH-M5 stage (m5stage.go)
 }
 
 // closureRecordStage is an acceptance stage of a story the gate does not model as a
@@ -148,6 +149,18 @@ func parseCloseFlags(name string, args []string, stderr io.Writer) (closeFlags, 
 		return f, false
 	}
 	story := strings.TrimSpace(f.story)
+	if story == closure.M5Story {
+		if !slices.Contains(closure.M5Stages, f.stage) {
+			fmt.Fprintf(stderr, "harness-gate %s: %s is not a stage of %s (DH-S-49..DH-S-59)\n", name, f.stage, story)
+			return f, false
+		}
+		if p := closure.M5ModeProblem(f.stage, f.built); p != "" {
+			fmt.Fprintf(stderr, "harness-gate %s: %s\n", name, p)
+			return f, false
+		}
+		f.story, f.m5 = story, true
+		return f, true
+	}
 	if stages, ok := closureRecordStages[story]; ok {
 		cr, ok := stages[f.stage]
 		switch {
@@ -189,6 +202,9 @@ func runReady(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	head := fmt.Sprintf("harness-gate ready: %s (%s, %s)", f.stage, closure.RecordPath(f.story, f.stage), f.mode())
+	if f.m5 {
+		return runM5Ready(f, head, stdout, stderr)
+	}
 	if f.cr != nil {
 		rec, err := readClosureRecordAt(f)
 		if err != nil {
@@ -232,6 +248,9 @@ func runClose(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	head := fmt.Sprintf("harness-gate close: %s (%s, %s)", f.stage, closure.RecordPath(f.story, f.stage), f.mode())
+	if f.m5 {
+		return runM5Close(f, head, stdout, stderr)
+	}
 	if f.cr != nil {
 		rec, err := readClosureRecordAt(f)
 		if err != nil {
@@ -278,6 +297,9 @@ func runRecords(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return 2
 	}
+	if strings.TrimSpace(story) == closure.M5Story {
+		return runM5Records(root, stdout, stderr)
+	}
 	s, known := closure.Stories[story]
 	if !known {
 		fmt.Fprintf(stderr, "harness-gate records: unknown story %q\n", story)
@@ -313,6 +335,9 @@ func runMilestone(args []string, stdout, stderr io.Writer) int {
 	})
 	if !ok {
 		return 2
+	}
+	if strings.TrimSpace(story) == closure.M5Story {
+		return runM5Milestone(root, stdout, stderr)
 	}
 	s, known := closure.Stories[story]
 	if !known || s.Milestone.Name == "" {

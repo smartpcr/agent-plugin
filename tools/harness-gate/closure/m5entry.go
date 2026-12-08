@@ -163,10 +163,14 @@ func GuardedBatchState(b GuardedBatch, rec *Record, s48Closed bool) (BatchState,
 		if !slices.Contains(b.Scenarios, id) || (rec.Scenarios.Has("venue") && !strings.EqualFold(r.Get("venue"), "guarded")) {
 			continue
 		}
-		switch v, why := judgeRow(acceptance.EvidenceUnstated, r, rowName(r), rules); v {
-		case verdictRan, verdictExcluded:
+		switch v, why := judgeRow(acceptance.EvidenceUnstated, r, rowName(r), rules); {
+		case v == verdictExcluded, v == verdictRan && passedResult(r.Get("result")):
 			counted[id] = true
-		case verdictBlocked:
+		case v == verdictRan:
+			// A recorded leg's failure counts as ran for a stage, never for a batch:
+			// every applicable row of a complete batch passed (tech-spec sec. 0.2).
+			out = append(out, fmt.Sprintf("guarded batch %s: %s reads %q; a fail makes the batch incomplete (tech-spec sec. 0.2)", b.Step, rowName(r), r.Get("result")))
+		case v == verdictBlocked:
 			out = append(out, why...)
 		}
 	}
@@ -181,14 +185,21 @@ func GuardedBatchState(b GuardedBatch, rec *Record, s48Closed bool) (BatchState,
 	return BatchComplete, nil
 }
 
-// M5Ready is Ready for an M5 stage with its guarded batch: with built, every guarded
-// batch the stage runs (50.9 for DH-S-50, and so on) must be complete in rec while
-// DH-S-48 is in state s48, so a rehearsed batch leaves the stage unclosable (D-M5-1).
+// M5Ready is Ready for an M5 stage in its own mode (M5ModeProblem) with the step rows
+// it owes (M5Steps) and its guarded batch: with built, every guarded batch the stage
+// runs (50.9 for DH-S-50, and so on) must be complete in rec while DH-S-48 is in state
+// s48, so a rehearsed batch leaves the stage unclosable (D-M5-1).
 func M5Ready(x *acceptance.Index, stage string, rec *Record, built bool, s48 StageState) []string {
-	blockers := Ready(x, stage, rec, built)
+	var blockers []string
+	if p := M5ModeProblem(stage, built); p != "" {
+		blockers = append(blockers, p)
+		built, _ = M5Built(stage)
+	}
+	blockers = append(blockers, Ready(x, stage, rec, built)...)
 	if !built {
 		return blockers
 	}
+	blockers = append(blockers, Obligations{Steps: M5Steps(stage)}.Missing(rec, true)...)
 	var steps []string
 	for k := range M5GuardedBatches {
 		if guardedStage(k) == stage {

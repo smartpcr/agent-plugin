@@ -231,14 +231,30 @@ func m5Excluded(result string) bool {
 	return lower == ResultCredentialPolicy || droppedResult.MatchString(lower)
 }
 
+// preflightRef is a reference to a preflight record: a relative path to a record file
+// (dir/name.json, with an optional #anchor) or a preflight run id (preflight-<id>).
+var preflightRef = regexp.MustCompile(`^(?:[\w.-]+/)+[\w.-]+\.(?:json|md|log|txt|yaml)(?:#[\w.-]+)?$|^preflight-[\w.-]+$`)
+
+// refTokens splits a cell into the tokens a reference may be: words, code spans and
+// Markdown link targets.
+var refTokens = regexp.MustCompile("[\\s,;()\\[\\]<>`]+")
+
 // preflightLinked reports whether a dropped row links its preflight record (D-M5-5): a
-// Preflight column naming it, or an Artifacts cell naming a preflight record.
+// Preflight cell holding a reference (preflightRef), or an Artifacts cell holding a
+// reference that names a preflight record. Prose ("no preflight record exists") and
+// placeholders ("--", "none") are no link.
 func preflightLinked(r Row) bool {
-	p := r.Get("preflight")
-	if p != "" && p != "--" && !strings.EqualFold(p, "none") {
-		return true
+	for _, c := range []struct {
+		col  string
+		must string
+	}{{"preflight", ""}, {"artifacts", "preflight"}} {
+		for _, tok := range refTokens.Split(r.Get(c.col), -1) {
+			if preflightRef.MatchString(tok) && strings.Contains(strings.ToLower(tok), c.must) {
+				return true
+			}
+		}
 	}
-	return strings.Contains(strings.ToLower(r.Get("artifacts")), "preflight")
+	return false
 }
 
 // m5RowInvariant is the M5 outcome vocabulary on one row (tech-spec sec. 0.1, C238):
@@ -261,29 +277,30 @@ func m5RowInvariant(r Row) string {
 			return fmt.Sprintf("result %q: a dropped row reads %q (D-M5-5)", result, DroppedEnvironment("<service>"))
 		}
 		if !preflightLinked(r) {
-			return fmt.Sprintf("result %q: a dropped row needs its preflight record linked (a Preflight column, or an Artifacts cell naming it); without the preflight link it is not dropped (D-M5-5)", result)
+			return fmt.Sprintf("result %q: a dropped row needs its preflight record linked (a Preflight cell with its path or preflight-<id>, or an Artifacts cell with the path of a preflight record); without the preflight link it is not dropped (D-M5-5)", result)
 		}
 	}
 	return ""
 }
 
-// BuiltNotDone lists, for each row of rec's Scenarios table that stage's vocabulary
-// excludes from the exit set (dropped, open (credential policy), not run
-// (macos-return-stage)), every deliverable the row proves as "built, not done" on the
-// row's platform (tech-spec sec. 0.2 "Done"): "<deliverable> built, not done on
-// <platform> (<scenario>: <result>)". A row's deliverables are those of the Steps rows
-// of its Step column; a row with no step names its scenario in their place.
-func BuiltNotDone(stage string, rec *Record) []string {
-	rules := stageRules(stage)
-	deliverables := map[string][]string{}
-	for _, s := range rec.Steps.Rows {
-		if d := s.Get("deliverable"); d != "" {
-			deliverables[s.Get("step")] = append(deliverables[s.Get("step")], d)
-		}
+// BuiltNotDone lists the deliverables rec leaves built, not done, per platform
+// (tech-spec sec. 0.2 "Done", M5-EV-9): a deliverable is done on a platform only when
+// every scenario proving it passed there, so each row of an M4 or M5 stage that its
+// vocabulary excludes (dropped, open (credential policy), not run
+// (macos-return-stage)) or that failed names every deliverable its scenario proves
+// (proves, scenario to deliverables; ReadProves), however many of their other proving
+// scenarios passed: "<deliverable> built, not done on <platform> (<scenario>:
+// <result>)". A scenario proves no deliverable of is named in their place (impl.md
+// sec. 10.4 S-3: it is indexed with the deliverable that uses its library).
+func BuiltNotDone(stage string, rec *Record, proves map[string][]string) []string {
+	if !M4Stage(stage) && !M5Stage(stage) {
+		return nil
 	}
+	rules := stageRules(stage)
 	var out []string
 	for _, r := range rec.Scenarios.Rows {
-		if v, _ := judgeRow(acceptance.EvidenceUnstated, r, "", rules); v != verdictExcluded {
+		v, _ := judgeRow(acceptance.EvidenceUnstated, r, "", rules)
+		if v != verdictExcluded && !strings.HasPrefix(strings.ToLower(r.Get("result")), "fail") {
 			continue
 		}
 		platform := r.Get("variant")
@@ -295,11 +312,11 @@ func BuiltNotDone(stage string, rec *Record) []string {
 		if platform == "" {
 			platform = "every platform"
 		}
-		proves := deliverables[r.Get("step")]
-		if len(proves) == 0 {
-			proves = []string{"every deliverable " + r.Get("scenario") + " proves"}
+		ds := proves[r.Get("scenario")]
+		if len(ds) == 0 {
+			ds = []string{"the deliverable indexed with " + r.Get("scenario") + " (it proves none directly; impl.md sec. 10.4 S-3)"}
 		}
-		for _, d := range proves {
+		for _, d := range ds {
 			out = append(out, fmt.Sprintf("%s built, not done on %s (%s: %s)", d, platform, r.Get("scenario"), r.Get("result")))
 		}
 	}

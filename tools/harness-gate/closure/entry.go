@@ -535,11 +535,12 @@ func openSteps(s StageState) string {
 }
 
 // StageStory is the story whose evidence directory holds stage's record: DH-S-1..11
-// harness:DSH-M1, 12..18 harness:DSH-M2, 19..22 harness:DSH-M3, 23..48 harness:DSH-M4.
+// harness:DSH-M1, 12..18 harness:DSH-M2, 19..22 harness:DSH-M3, 23..48 harness:DSH-M4,
+// 49..59 harness:DSH-M5.
 func StageStory(stage string) (string, bool) {
 	n, ok := acceptance.StageNumber(stage)
 	switch {
-	case !ok || n < 1 || n > 48:
+	case !ok || n < 1 || n > 59:
 		return "", false
 	case n <= 11:
 		return "harness:DSH-M1", true
@@ -547,8 +548,10 @@ func StageStory(stage string) (string, bool) {
 		return "harness:DSH-M2", true
 	case n <= 22:
 		return "harness:DSH-M3", true
+	case n <= 48:
+		return "harness:DSH-M4", true
 	}
-	return "harness:DSH-M4", true
+	return M5Story, true
 }
 
 // StageEntryNeeds are the stages whose state CheckStageEntry reads for stage (and
@@ -585,7 +588,7 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 	for _, stage := range stages {
 		story, ok := StageStory(stage)
 		if !ok {
-			return nil, fmt.Errorf("%s is not a stage of harness:DSH-M1..M4", stage)
+			return nil, fmt.Errorf("%s is not a stage of harness:DSH-M1..M5", stage)
 		}
 		var extra []string
 		if stage == s32Stage || stage == acceptance.S39Stage || stage == acceptance.S48Stage {

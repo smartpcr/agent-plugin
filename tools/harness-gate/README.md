@@ -118,6 +118,9 @@ GOWORK=off go -C tools/harness-gate run . records   --root ../..
 GOWORK=off go -C tools/harness-gate run . milestone --root ../..
 GOWORK=off go -C tools/harness-gate run . release   --root ../..
 GOWORK=off go -C tools/harness-gate run . entry     --root ../.. --story harness:DSH-M2
+GOWORK=off go -C tools/harness-gate run . entry     --root ../.. --story harness:DSH-M5 --stage DH-S-<n> [--run build|gate|closure|rehearsal|counted|run]
+GOWORK=off go -C tools/harness-gate run . ready|close --root ../.. --story harness:DSH-M5 --stage DH-S-<n> [--built]
+GOWORK=off go -C tools/harness-gate run . records|milestone --root ../.. --story harness:DSH-M5
 GOWORK=off go -C tools/harness-gate run . policy-text --root ../..
 dsh sandbox status | GOWORK=off go -C tools/harness-gate run . sandbox-preflight [--status FILE] [--service service:linux-landlock-only --preflight "landlock ABI 1-4"]
 ```
@@ -774,6 +777,34 @@ and commit, and every macOS or Safari row reads the macOS return-stage result.
 DH-S-48 is an acceptance stage, so `--built` exits 2. Any other stage of
 harness:DSH-M4 also exits 2 (`... has no closure check here (closes: DH-S-48)`),
 because the gate does not model harness:DSH-M4 as a `closure.Story`.
+
+### harness:DSH-M5 (`--story harness:DSH-M5`; M5 Stage 1.1, C238, D-M5-1)
+
+harness:DSH-M5 is not a `closure.Story` either; `m5stage.go` judges it per stage.
+- `entry --stage DH-S-<n> [--run kind]` checks the impl.md entry line of the stage
+  (`closure.M5StageEntries`) and rule D-M5-1: a `build` start, a `gate` row and a
+  guarded `rehearsal` are admitted while DH-S-48 has no closed ClosureRecord; a
+  stage `closure` record, a `counted` guarded record and any DH-S-58 or DH-S-59
+  record but a gate row are refused, naming DH-S-48. `--run` defaults to `run`
+  for DH-S-58 and `build` otherwise. DH-S-58 also needs S49..S57 built and the
+  guarded batches 50.9, 52.14, 54.7 and 56.10 complete: a record marked
+  `Run kind: counted` whose every applicable guarded row passed or reads an
+  excluded outcome (`dropped (environment: <service>)` with its preflight record
+  linked, `open (credential policy)` for the D-M5-3 list, macOS `not run`). A
+  rehearsal or a failed row, recorded leg or not, leaves the batch incomplete.
+- `ready|close --stage DH-S-<n> [--built]` apply `closure.M5Ready`/`M5Close`
+  (every owed step with its commit, the guarded batch of the stage, D-M5-1) and
+  the evidence lint, and list each deliverable an excluded or failed row leaves
+  built, not done, per platform (from the `**Proves.**` lines of
+  `docs/harness/areas` and `docs/harness/libs`). DH-S-58 is the acceptance stage.
+- The evidence lint fails a record line holding a secret shape
+  (`acceptance/secretscan.go`; named by line, never by value) and a row that ran
+  outside the gate venue without a `Versions` (or `External versions`) and an
+  `Account class` cell (TEC-5 rule 6, INV-M5-14).
+- `records` checks the eleven records' shape and owed step rows; `milestone`
+  needs DH-S-58 and DH-S-59 closed and the held-open register empty: H-15 and H-20
+  close at step 50.8, H-16..H-18 at 52.13, each once its step has a commit and its
+  stage's batch is counted; H-19 is withdrawn (M5-DOD-6).
 
 ### Milestone (`harness-gate milestone`; impl.md sec. 3.3, Stage 9.2)
 
