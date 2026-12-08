@@ -63,6 +63,20 @@ func newTree() *tree {
 			run: runVersion,
 		},
 		{
+			spec: cmdline.Spec{Name: "dsh update", Summary: "Replace this program with a newer signed release",
+				Description: "Names the release feed before connecting, verifies the manifest's signature and\n" +
+					"the archive's signed digest, refuses a program file it does not own, and swaps the\n" +
+					"one file; a running host keeps its program until it is restarted. Asks on a\n" +
+					"terminal unless --yes. A build without an update key has no update source.",
+				Options: []cmdline.Option{
+					{Name: "check", Kind: cmdline.Bool, Help: "Only report whether a newer release exists"},
+					{Name: "yes", Kind: cmdline.Bool, Help: "Replace the program without asking"},
+					jsonOption(),
+				},
+				Examples: []cmdline.Example{{Command: "dsh update --check"}, {Command: "dsh update --yes"}}},
+			run: runUpdate,
+		},
+		{
 			spec: cmdline.Spec{Name: "dsh catalog", Summary: "Print the generated catalogs of this build"},
 			children: []*command{{
 				spec: cmdline.Spec{Name: "dsh catalog commands", Summary: "Print the command reference",

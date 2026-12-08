@@ -54,11 +54,19 @@ type Checker struct {
 	changed  chan struct{}
 }
 
+// flight is one check that every caller arriving while it runs joins. It owns
+// its context: bounded by CheckTimeout, and cancelled when every waiter has
+// left, so a stalled feed never outlives the callers that asked for it.
 type flight struct {
-	done   chan struct{}
-	status Status
-	err    error
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	status  Status
+	err     error
 }
+
+// CheckTimeout bounds one check: a feed that stalls longer is a failed check.
+const CheckTimeout = 2 * time.Minute
 
 // Status is the latest result with RestartPending read now.
 func (c *Checker) Status() Status {
@@ -90,33 +98,51 @@ func (c *Checker) run(ctx context.Context, manual bool) (Status, error) {
 	c.mu.Lock()
 	f := c.inflight
 	if f == nil {
-		f = &flight{done: make(chan struct{})}
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CheckTimeout)
+		f = &flight{done: make(chan struct{}), cancel: cancel}
 		c.inflight = f
-		go c.fly(ctx, f, manual)
+		go c.fly(fctx, f, manual)
 	}
+	f.waiters++
 	c.mu.Unlock()
 	select {
 	case <-f.done:
 		return f.status, f.err
 	case <-ctx.Done():
+		c.mu.Lock()
+		if f.waiters--; f.waiters == 0 {
+			// Nobody waits for this check any more: end it, and let the next
+			// caller start a fresh one rather than join a stalled one.
+			f.cancel()
+			if c.inflight == f {
+				c.inflight = nil
+			}
+		}
+		c.mu.Unlock()
 		return c.Status(), ctx.Err()
 	}
 }
 
+// fly runs f and settles it with its own result: the status and error its
+// callers receive are always from the same check.
 func (c *Checker) fly(ctx context.Context, f *flight, manual bool) {
-	s, err := c.once(context.WithoutCancel(ctx), manual)
+	defer f.cancel()
+	s, err := c.once(ctx, manual)
+	s.Running = c.Running
+	s.RestartPending = c.Image.Changed()
 	c.mu.Lock()
-	c.status = s
-	c.inflight = nil
-	if c.changed != nil {
-		close(c.changed)
+	f.status, f.err = s, err
+	if c.inflight == f {
+		c.status = s
+		c.inflight = nil
+		if c.changed != nil {
+			close(c.changed)
+		}
+		c.changed = make(chan struct{})
 	}
-	c.changed = make(chan struct{})
 	c.mu.Unlock()
-	f.status, f.err = c.Status(), err
 	close(f.done)
 }
-
 func (c *Checker) once(ctx context.Context, manual bool) (Status, error) {
 	now := time.Now
 	if c.Now != nil {

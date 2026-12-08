@@ -61,6 +61,8 @@ type Env struct {
 	Launch LaunchFunc
 
 	probeErr error
+	// executable is the program file dsh update replaces; empty is os.Executable.
+	executable string
 }
 
 // ProcessEnv returns the Env of the running process. version, when not empty,

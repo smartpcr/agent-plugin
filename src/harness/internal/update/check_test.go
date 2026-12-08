@@ -236,3 +236,136 @@ func TestRestartPendingOnceTheProgramFileChanges(t *testing.T) {
 		t.Fatal("restart pending cleared without a restart")
 	}
 }
+
+// DH-T-ELECTRONUPDATER-9 / item 8: different bytes of the same length with the
+// modification time put back is still a replaced program.
+func TestRestartPendingSeesAnEqualSizeReplacementWithItsTimestampKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dsh")
+	if err := os.WriteFile(path, []byte("program one"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := update.OpenImage(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("program two"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(path)
+	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("setup: size/mtime differ (%d %v, %d %v)", before.Size(), before.ModTime(), after.Size(), after.ModTime())
+	}
+	if !(&update.Checker{Image: img}).Status().RestartPending {
+		t.Fatal("an equal-size replacement with its timestamp kept is not restart pending")
+	}
+}
+
+// stallFeed serves files from memory, or, while stalled, holds each request
+// until its context ends and then reports the release.
+type stallFeed struct {
+	memFeed
+	stalled  atomic.Bool
+	released chan struct{}
+}
+
+func (s *stallFeed) RoundTrip(req *http.Request) (*http.Response, error) {
+	if s.stalled.Load() {
+		<-req.Context().Done()
+		s.released <- struct{}{}
+		return nil, req.Context().Err()
+	}
+	return s.memFeed.RoundTrip(req)
+}
+
+func stallChecker(t *testing.T) (*update.Checker, *stallFeed) {
+	t.Helper()
+	files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0",
+		Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: []byte("x")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed := &stallFeed{memFeed: memFeed{files: files}, released: make(chan struct{}, 4)}
+	src := update.Source{Base: "https://updates.invalid/stable", Client: &http.Client{Transport: feed}}
+	return &update.Checker{Verifier: verifier, Running: "1.0.0",
+		Dial: func(context.Context, bool) (update.Source, func(), error) { return src, func() {}, nil }}, feed
+}
+
+// Item 7: a stalled feed does not outlive the caller that asked: cancelling
+// releases the request, and the next check starts afresh instead of joining it.
+func TestCancellingTheOnlyCallerEndsAStalledCheck(t *testing.T) {
+	clock.Run(t, func(t *testing.T) {
+		c, feed := stallChecker(t)
+		feed.stalled.Store(true)
+		ctx, cancel := context.WithCancel(context.Background())
+		var cancelled error
+		var wg sync.WaitGroup
+		wg.Go(func() { _, cancelled = c.Check(ctx) })
+		clock.Settle()
+		cancel()
+		wg.Wait()
+		if cancelled != context.Canceled {
+			t.Fatalf("cancelled check: %v", cancelled)
+		}
+		<-feed.released
+		feed.stalled.Store(false)
+		s, err := c.Check(context.Background())
+		if err != nil || s.Result != update.ResultAvailable {
+			t.Fatalf("check after a stalled one: %+v, %v", s, err)
+		}
+	})
+}
+
+// Item 7: a stalled feed with a caller that never gives up still ends, at
+// CheckTimeout, as a failed fetch.
+func TestAStalledCheckEndsAtItsTimeout(t *testing.T) {
+	clock.Run(t, func(t *testing.T) {
+		c, feed := stallChecker(t)
+		feed.stalled.Store(true)
+		start := time.Now()
+		s, err := c.Check(context.Background())
+		wantReason(t, err, update.ReasonFetch)
+		if s.Result != update.ResultFailed || time.Since(start) != update.CheckTimeout {
+			t.Fatalf("status = %+v after %v", s, time.Since(start))
+		}
+		<-feed.released
+	})
+}
+
+// Item 9: every caller gets the status and error of the same check, even when
+// checks follow each other closely and alternate between refused and available.
+func TestEachCallerGetsTheStatusOfItsOwnCheck(t *testing.T) {
+	good := source(t, updatefeed.New(t, updatefeed.Options{Version: "2.0.0"}))
+	bad := source(t, updatefeed.New(t, updatefeed.Options{Variant: updatefeed.Tampered}))
+	var n atomic.Int32
+	c := &update.Checker{Verifier: verifier, Running: "1.0.0",
+		Dial: func(context.Context, bool) (update.Source, func(), error) {
+			if n.Add(1)%2 == 0 {
+				return bad, func() {}, nil
+			}
+			return good, func() {}, nil
+		}}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 10 {
+				s, err := c.Check(context.Background())
+				if (err == nil) != (s.Result == update.ResultAvailable) ||
+					(err != nil && (s.Result != update.ResultRefused || s.Reason != string(update.ReasonSignature))) {
+					t.Errorf("mismatched pair: %+v, %v", s, err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n.Load() < 2 {
+		t.Fatalf("only %d checks ran", n.Load())
+	}
+}

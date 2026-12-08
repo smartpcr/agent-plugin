@@ -48,24 +48,23 @@ func (s Status) Notice() bool { return s.Result == ResultAvailable }
 // keeps its loaded image when the file is replaced (DH-R-ELECTRONUPDATER-9);
 // Changed reports that the file now differs, which is "restart pending".
 // Nothing is written to the home (DH-R-ELECTRONUPDATER-10): the record is the
-// start-time digest held in memory.
+// start-time identity and digest held in memory.
 type Image struct {
 	path string
+	info os.FileInfo
+	sum  string
 
 	mu      sync.Mutex
-	size    int64
-	mod     time.Time
-	sum     string
 	changed bool
 }
 
-// OpenImage records path's size, modification time and SHA-256.
+// OpenImage records path's file identity and SHA-256.
 func OpenImage(path string) (*Image, error) {
 	sum, info, err := fileDigest(path)
 	if err != nil {
 		return nil, err
 	}
-	return &Image{path: path, size: info.Size(), mod: info.ModTime(), sum: sum}, nil
+	return &Image{path: path, info: info, sum: sum}, nil
 }
 
 // Path is the program file.
@@ -75,8 +74,10 @@ func (i *Image) Path() string { return i.path }
 func (i *Image) Digest() string { return i.sum }
 
 // Changed reports whether the file at Path is no longer the one recorded at
-// start. Once changed it stays changed: a later swap back still needs a
-// restart to be known. A file that is gone or unreadable counts as changed.
+// start: another file (a swap renames a new one into place) or other bytes in
+// the same file, whatever its size and modification time say. Once changed it
+// stays changed: a later swap back still needs a restart to be known. A file
+// that is gone or unreadable counts as changed.
 func (i *Image) Changed() bool {
 	if i == nil {
 		return false
@@ -86,23 +87,12 @@ func (i *Image) Changed() bool {
 	if i.changed {
 		return true
 	}
-	info, err := os.Stat(i.path)
-	if err != nil {
-		i.changed = true
-		return true
-	}
-	if info.Size() == i.size && info.ModTime().Equal(i.mod) {
-		return false
-	}
 	sum, info, err := fileDigest(i.path)
-	if err != nil || sum != i.sum {
+	if err != nil || !os.SameFile(info, i.info) || sum != i.sum {
 		i.changed = true
-		return true
 	}
-	i.size, i.mod = info.Size(), info.ModTime()
-	return false
+	return i.changed
 }
-
 func fileDigest(path string) (string, os.FileInfo, error) {
 	f, err := os.Open(path)
 	if err != nil {

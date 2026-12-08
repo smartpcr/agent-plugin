@@ -11,3 +11,9 @@ func SetJitter(t *testing.T, d time.Duration) {
 	jitter = func() time.Duration { return d }
 	t.Cleanup(func() { jitter = old })
 }
+
+// WithRename sets the rename the swap uses.
+func (in Install) WithRename(f func(oldpath, newpath string) error) Install {
+	in.rename = f
+	return in
+}

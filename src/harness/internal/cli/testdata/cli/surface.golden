@@ -41,6 +41,7 @@
       "commands": [
         "help",
         "version",
+        "update",
         "catalog",
         "completion",
         "secret",
@@ -89,6 +90,34 @@
       "summary": "Print the version of this build",
       "usage": "dsh version [options]",
       "options": [
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ]
+    },
+    {
+      "name": "dsh update",
+      "summary": "Replace this program with a newer signed release",
+      "usage": "dsh update [options]",
+      "options": [
+        {
+          "name": "check",
+          "kind": "bool",
+          "help": "Only report whether a newer release exists"
+        },
+        {
+          "name": "yes",
+          "kind": "bool",
+          "help": "Replace the program without asking"
+        },
         {
           "name": "json",
           "kind": "bool",
@@ -1434,6 +1463,7 @@
     "status",
     "store",
     "tool",
+    "update",
     "version"
   ]
 }
