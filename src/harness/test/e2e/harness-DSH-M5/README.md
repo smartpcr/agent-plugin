@@ -10,10 +10,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
 ```
 
 - `steps_test.go` holds the shared step definitions: `TestMain` (through `dshbin.Main`, so `dshbin.Path`
-  builds each tag set of `dsh` once per test binary), and `m5World` with a temp home (`temphome.New`), the
-  `dsh` binary (`dshbin.Path`) and a launched program (`launcher.Start`, and a kill). A suite registers
-  them with `m5SharedSteps(sc, w)`: `a temporary dsh home`, `the dsh binary is built`, `the dsh binary is
-  built with tags "<tags>"`, `dsh is started with "<args>"` and `dsh is killed`.
+  builds each tag set of `dsh` once per test binary), and `m5World` (`newM5World(t)`) with one temp home
+  (`launcher.SharedHome`), the `dsh` binary (`dshbin.Path`) and a launched program (`launcher.Shared.Spawn`,
+  an exit wait and a kill). The home the steps prepare is the program's `DSH_HOME` and the home later steps
+  inspect (`w.home()`); `TestM5WorldLaunchesOnThePreparedHome` proves the launched `dsh` reads it. A suite
+  registers them with `m5SharedSteps(sc, w)`: `a temporary dsh home`, `the dsh home has the user layer:`
+  (a doc string), `the dsh binary is built`, `the dsh binary is built with tags "<tags>"`, `dsh is started
+  with "<args>"`, `dsh exits with code <n>` and `dsh is killed`.
 - `testdata/` holds the suites' fixtures; it starts empty.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a

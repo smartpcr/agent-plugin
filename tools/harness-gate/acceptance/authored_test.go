@@ -82,3 +82,43 @@ func TestMissingScenarioTestsCalls(t *testing.T) {
 		t.Errorf("file without //go:build scenario: %v, want an error naming it", err)
 	}
 }
+
+// A directive on anything go test does not run as a test is an error naming the file,
+// never an authored scenario, even when the function calls a preflight and a cleanup.
+func TestMissingScenarioTestsNotATest(t *testing.T) {
+	const calls = "{\n\tPreflight(t)\n\tt.Cleanup(nil)\n}\n"
+	cases := map[string]string{
+		"helper":      "//dsh:scenario DH-E-XHOOKS-1\nfunc helper(t *testing.T) " + calls,
+		"method":      "type s struct{}\n\n//dsh:scenario DH-E-XHOOKS-1\nfunc (s) TestA(t *testing.T) " + calls,
+		"lower-case":  "//dsh:scenario DH-E-XHOOKS-1\nfunc Testa(t *testing.T) " + calls,
+		"no param":    "//dsh:scenario DH-E-XHOOKS-1\nfunc TestA() {\n\tvar t *testing.T\n\tPreflight(t)\n\tt.Cleanup(nil)\n}\n",
+		"benchmark":   "//dsh:scenario DH-E-XHOOKS-1\nfunc TestA(t *testing.B) " + calls,
+		"two params":  "//dsh:scenario DH-E-XHOOKS-1\nfunc TestA(t *testing.T, n int) " + calls,
+		"result":      "//dsh:scenario DH-E-XHOOKS-1\nfunc TestA(t *testing.T) error {\n\tPreflight(t)\n\tt.Cleanup(nil)\n\treturn nil\n}\n",
+		"generic":     "//dsh:scenario DH-E-XHOOKS-1\nfunc TestA[P any](t *testing.T) " + calls,
+		"not on func": "var _ = 0 //dsh:scenario DH-E-XHOOKS-1\n\nfunc TestA(t *testing.T) " + calls,
+	}
+	x := &Index{Stages: []Stage{{ID: "DH-S-58", Scenarios: []Entry{{ID: "DH-E-XHOOKS-1"}}}}}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, filepath.FromSlash(ScenarioTestsDir))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(dir, "a_scenario_test.go"), "//go:build scenario\n\npackage scenarios\n\nimport \"testing\"\n\n"+body)
+			got, err := MissingScenarioTests(x, dir)
+			if err == nil || !strings.Contains(err.Error(), "a_scenario_test.go") || !strings.Contains(err.Error(), "DH-E-XHOOKS-1") {
+				t.Errorf("MissingScenarioTests = %v, %v; want an error naming a_scenario_test.go and DH-E-XHOOKS-1", got, err)
+			}
+			if err := RequireAuthored(root, x, "DH-S-58"); err == nil || !strings.Contains(err.Error(), "a_scenario_test.go") {
+				t.Errorf("RequireAuthored = %v, want an error naming a_scenario_test.go", err)
+			}
+		})
+	}
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "a_scenario_test.go"), "//go:build scenario\n\npackage scenarios\n\nimport tt \"testing\"\n\n//dsh:scenario DH-E-XHOOKS-1\nfunc Test(t *tt.T) "+calls)
+	if got, err := MissingScenarioTests(x, dir); err != nil || len(got) != 0 {
+		t.Errorf("func Test(t *tt.T) with a renamed testing import: %v, %v; want authored", got, err)
+	}
+}

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ScenarioTestsDir is the directory of the product's scenario tests, relative to the
@@ -87,7 +89,11 @@ type authoredTest struct {
 }
 
 // scanAuthored reads the scenario tests of the *_scenario_test.go files directly in
-// dir, by scenario ID.
+// dir, by scenario ID. Each file must pass ParseScenarioFile, the scenario-index
+// gate's own check (the exact build constraint, at least one directive, every
+// directive on a top-level TestXxx function), and every test it names must be one
+// go test runs (isGoTest): a directive on a helper, a method or a function go test
+// skips is an error, never an authored scenario.
 func scanAuthored(dir string) (map[string]authoredTest, error) {
 	out := map[string]authoredTest{}
 	names, err := filepath.Glob(filepath.Join(dir, "*"+FileSuffix))
@@ -103,40 +109,84 @@ func scanAuthored(dir string) (map[string]authoredTest, error) {
 			continue
 		}
 		name := filepath.ToSlash(filepath.Base(p))
+		scenarios, err := ParseScenarioFile(name, src)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		fset := token.NewFileSet()
 		f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if err := checkConstraint(name, f); err != nil {
-			errs = append(errs, err)
-			continue
-		}
+		funcs := map[string]*ast.FuncDecl{}
 		for _, decl := range f.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Doc == nil || fn.Body == nil {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+				funcs[fn.Name.Name] = fn
+			}
+		}
+		testing := testingName(f)
+		for _, s := range scenarios {
+			fn := funcs[s.Test]
+			if fn == nil || !isGoTest(fn, testing) {
+				errs = append(errs, fmt.Errorf("%s: %s %s is on %s, which is not a test go test runs (func TestXxx(t *testing.T) with a body)", name, Directive, s.ID, s.Test))
 				continue
 			}
-			for _, c := range fn.Doc.List {
-				id, d, ok := directiveID(c.Text)
-				if !ok || d != Directive {
-					continue
+			t := authoredTest{where: name + ": " + fn.Name.Name}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					name := strings.ToLower(callName(call.Fun))
+					t.preflight = t.preflight || strings.Contains(name, "preflight")
+					t.cleanup = t.cleanup || strings.Contains(name, "cleanup")
 				}
-				t := authoredTest{where: name + ": " + fn.Name.Name}
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					if call, ok := n.(*ast.CallExpr); ok {
-						name := strings.ToLower(callName(call.Fun))
-						t.preflight = t.preflight || strings.Contains(name, "preflight")
-						t.cleanup = t.cleanup || strings.Contains(name, "cleanup")
-					}
-					return true
-				})
-				out[id] = t
-			}
+				return true
+			})
+			out[s.ID] = t
 		}
 	}
 	return out, errors.Join(errs...)
+}
+
+// testingName is the name f imports package testing under, "" when it does not.
+func testingName(f *ast.File) string {
+	for _, imp := range f.Imports {
+		if imp.Path.Value != `"testing"` {
+			continue
+		}
+		if imp.Name != nil {
+			return imp.Name.Name
+		}
+		return "testing"
+	}
+	return ""
+}
+
+// isGoTest reports whether fn is a function go test runs as a test: a top-level,
+// non-generic func TestXxx(t *testing.T) with a body and no results, where Xxx does
+// not start with a lower-case letter; testing is the file's name for package testing.
+func isGoTest(fn *ast.FuncDecl, testing string) bool {
+	rest, ok := strings.CutPrefix(fn.Name.Name, "Test")
+	if !ok || fn.Recv != nil || fn.Body == nil || testing == "" || testing == "_" || testing == "." {
+		return false
+	}
+	if r, _ := utf8.DecodeRuneInString(rest); rest != "" && unicode.IsLower(r) {
+		return false
+	}
+	typ := fn.Type
+	if typ.TypeParams != nil || typ.Results != nil || typ.Params == nil || len(typ.Params.List) != 1 || len(typ.Params.List[0].Names) > 1 {
+		return false
+	}
+	star, ok := typ.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "T" {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == testing
 }
 
 // callName is the name a call expression calls: f of f(...), Sel of x.Sel(...), and
