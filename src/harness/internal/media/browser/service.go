@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -114,6 +115,9 @@ type Options struct {
 	// Journal keeps browser/state in each session's log. Nil keeps none, and
 	// a fresh browser then says nothing of an earlier one.
 	Journal Journal
+	// Report is told each Journal failure: a browser/state not written, or a
+	// log whose earlier browser could not be read. Nil logs it with slog.
+	Report func(error)
 }
 
 // Seam is the Service: the slot, the session-to-browser table, the policy
@@ -124,6 +128,7 @@ type Seam struct {
 	granted func(session agent.Ref, origin string) bool
 	publish func(Status)
 	journal Journal
+	report  func(error)
 
 	mu   sync.Mutex
 	idle *sync.Cond // signalled when an Open in progress ends
@@ -159,7 +164,11 @@ func New(o Options) (*Seam, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Seam{cfg: o.Config.withDefaults(), resolve: o.Resolve, granted: o.Granted, publish: o.Publish, journal: o.Journal,
+	report := o.Report
+	if report == nil {
+		report = func(err error) { slog.Warn("browser: journal", "err", err) }
+	}
+	s := &Seam{cfg: o.Config.withDefaults(), resolve: o.Resolve, granted: o.Granted, publish: o.Publish, journal: o.Journal, report: report,
 		open: map[agent.Ref]*entry{}, pending: map[agent.Ref]*pendingOpen{}}
 	s.idle = sync.NewCond(&s.mu)
 	return s, nil
@@ -173,11 +182,32 @@ func (s *Seam) changed() {
 }
 
 // record appends one browser/state step of e's session; the log is a record,
-// not a precondition, so a failure to write it fails no call.
+// not a precondition, so a failure to write it fails no call; it is reported.
 func (s *Seam) record(ctx context.Context, e *entry, l Lifecycle) {
-	if s.journal != nil {
-		_ = s.journal.Record(context.WithoutCancel(ctx), e.ref, StateRecord{State: l, Provider: e.info.Name, Mode: s.cfg.Mode, Version: e.info.Version})
+	if s.journal == nil {
+		return
 	}
+	if err := s.journal.Record(context.WithoutCancel(ctx), e.ref, StateRecord{State: l, Provider: e.info.Name, Mode: s.cfg.Mode, Version: e.info.Version}); err != nil {
+		s.report(fmt.Errorf("browser: recording browser/state %s of session %s: %w", l, e.ref.Session, err))
+	}
+}
+
+// noticeFor is what a fresh browser of session must say first: ResetNotice
+// when its log holds an earlier browser, UnknownNotice when the log could not
+// be read (reported), and nothing otherwise.
+func (s *Seam) noticeFor(ctx context.Context, session agent.Ref) string {
+	if s.journal == nil {
+		return ""
+	}
+	earlier, err := s.journal.Recorded(ctx, session)
+	switch {
+	case err != nil:
+		s.report(fmt.Errorf("browser: reading the earlier browser/state of session %s: %w", session.Session, err))
+		return UnknownNotice
+	case earlier:
+		return ResetNotice
+	}
+	return ""
 }
 
 var _ Service = (*Seam)(nil)
@@ -314,10 +344,7 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 	s.pending[session] = po
 	s.mu.Unlock()
 
-	earlier := false
-	if s.journal != nil {
-		earlier, _ = s.journal.Recorded(ctx, session)
-	}
+	notice := s.noticeFor(ctx, session)
 	b, err := sl.p.Open(ctx, OpenRequest{Session: session, Mode: s.cfg.Mode, AttachEndpoint: s.cfg.AttachEndpoint, Guard: s.guardFor(session)})
 	// finish ends the pending Open, publishing e if it is not nil; s.mu is held.
 	finish := func(e *entry) {
@@ -363,9 +390,7 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 		return nil, Unavailable(why)
 	}
 	e := newEntry(session, sl.info, b)
-	if earlier {
-		e.notice = ResetNotice
-	}
+	e.notice = notice
 	finish(e)
 	s.mu.Unlock()
 	s.record(ctx, e, Opened)

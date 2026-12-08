@@ -235,11 +235,11 @@ func TestDesktopLease(t *testing.T) {
 	if g := s.Guard(ctx, call(computer.ToolClick, `{"app":"1","window":"w1"}`, two)); g == nil || g.Code != tools.Code(computer.ReasonBusy) {
 		t.Fatalf("guard for the second session: %+v", g)
 	}
-	s.EndTurn(two.Session)
+	s.EndTurn(two.Session, 1)
 	if s.Status().LeaseHolder != one.String() {
 		t.Fatal("another session's turn end released the lease")
 	}
-	s.EndTurn(one.Session)
+	s.EndTurn(one.Session, 1)
 	d2, err := s.For(ctx, two)
 	if err != nil {
 		t.Fatalf("after the first's turn end: %v", err)

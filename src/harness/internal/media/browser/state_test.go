@@ -3,8 +3,10 @@ package browser_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -189,6 +191,54 @@ func TestStateFoldSurvivesForkAndResume(t *testing.T) {
 	}
 	if ok, err := again.Recorded(ctx, agent.Ref{Session: id, Incarnation: 2}); !ok || err != nil {
 		t.Fatalf("resumed: recorded %v, %v", ok, err)
+	}
+	if _, err := again.Recorded(ctx, agent.Ref{Session: "gone", Incarnation: 1}); err == nil {
+		t.Fatal("a session not live here read as an empty log")
+	}
+}
+
+// failingJournal fails every write and every read.
+type failingJournal struct{}
+
+func (failingJournal) Record(context.Context, agent.Ref, browser.StateRecord) error {
+	return errors.New("disk full")
+}
+
+func (failingJournal) Recorded(context.Context, agent.Ref) (bool, error) {
+	return false, errors.New("fold broken")
+}
+
+// A journal that cannot be written or read fails no browser call, but each
+// failure is reported, and an unreadable log is not taken for an empty one:
+// the fresh browser says its earlier state is unknown.
+func TestJournalFailuresAreReported(t *testing.T) {
+	var mu sync.Mutex
+	var reported []string
+	s := formSeam(t, browser.Options{Journal: failingJournal{}, Report: func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reported = append(reported, err.Error())
+	}}, &fake.Provider{Sites: sites})
+	b, err := s.For(ctx, one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := browser.TakeNotice(b); n != browser.UnknownNotice {
+		t.Fatalf("a browser over an unreadable log says %q", n)
+	}
+	if err := s.Close(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"fold broken", "opened", "closed"}
+	if len(reported) != len(want) {
+		t.Fatalf("reported %q, want one each for %q", reported, want)
+	}
+	for i, w := range want {
+		if !strings.Contains(reported[i], w) || !strings.Contains(reported[i], string(one.Session)) {
+			t.Fatalf("report %d = %q, want it to name %q and the session", i, reported[i], w)
+		}
 	}
 }
 

@@ -24,8 +24,8 @@ const Name = "browser.service"
 // session, a fork or a subagent is a new instance and gets a fresh browser.
 // Unloading closes every open browser. Each opened, closed or lost browser is
 // recorded as browser/state in its session's log, and a session whose log holds
-// one tells the model its earlier browser is gone; Status changes are notified
-// as StatusChanged.
+// one tells the model its earlier browser is gone; a browser/state that cannot
+// be written or read is logged. Status changes are notified as StatusChanged.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := tools.Key.Get(ctx)
 	if err != nil {
@@ -39,7 +39,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	s, err := New(Options{Config: cfg, Journal: journal, Publish: func(st Status) { StatusChanged.Notify(ctx, st) }, Resolve: func(c context.Context, host string) ([]netip.Addr, error) {
+	s, err := New(Options{Config: cfg, Journal: journal, Report: ctx.Logger().Error, Publish: func(st Status) { StatusChanged.Notify(ctx, st) }, Resolve: func(c context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(c, "ip", host)
 	}, Granted: func(r agent.Ref, o string) bool {
 		svc, ok := approval.Key.Lookup(ctx)

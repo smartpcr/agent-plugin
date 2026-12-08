@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,21 +28,29 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-// leaseChildEnv names the lease file TestHelperHoldLease holds; unset, the
-// helper is skipped.
+// leaseChildEnv names the lease file TestHelperHoldLease holds, or with
+// childHome before it the dsh home over which it mounts computer.service;
+// unset, the helper is skipped.
 const leaseChildEnv = "DSH_COMPUTER_LEASE_CHILD"
 
-// TestHelperHoldLease is the child of TestLeaseHoldsAcrossProcesses: it takes
-// the desktop lease on the file leaseChildEnv names, reports "held" and holds
-// it until the parent kills it.
+const childHome = "home:"
+
+// TestHelperHoldLease is the child of the cross-process lease tests: it takes
+// the desktop lease, reports "held" and holds it until the parent kills it.
 func TestHelperHoldLease(t *testing.T) {
 	path := os.Getenv(leaseChildEnv)
 	if path == "" {
 		t.Skip("the child of TestLeaseHoldsAcrossProcesses")
 	}
-	s, err := computer.New(computer.Options{LeaseFile: path})
-	if err != nil {
-		t.Fatal(err)
+	var s computer.Service
+	if dir, ok := strings.CutPrefix(path, childHome); ok {
+		s = mountComputer(t, dir)
+	} else {
+		seam, err := computer.New(computer.Options{LeaseFile: path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s = seam
 	}
 	if _, err := s.Register(provider()); err != nil {
 		t.Fatal(err)
@@ -55,16 +65,12 @@ func TestHelperHoldLease(t *testing.T) {
 	t.Fatal("the parent did not kill the child")
 }
 
-// A desktop lease held by another dsh process (here a child holding the lock
-// file) is computer/busy naming that process, and so is one held by another
-// seam of this process on the same file; killing the holder frees it, and a
-// turn end releases the file for the next seam.
-//
-//dsh:test DH-T-MEDIA-15
-func TestLeaseHoldsAcrossProcesses(t *testing.T) {
-	path := filepath.Join(t.TempDir(), computer.LeaseFileName)
+// holdInChild starts TestHelperHoldLease with leaseChildEnv set to v and
+// returns once the child holds the lease; the child is killed at cleanup.
+func holdInChild(t *testing.T, v string) *exec.Cmd {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLease$", "-test.count=1", "-test.v")
-	cmd.Env = append(os.Environ(), leaseChildEnv+"="+path)
+	cmd.Env = append(os.Environ(), leaseChildEnv+"="+v)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +91,18 @@ func TestLeaseHoldsAcrossProcesses(t *testing.T) {
 	if sc.Text() != "held" {
 		t.Fatalf("the child never held the lease:\n%s", strings.Join(log, "\n"))
 	}
+	return cmd
+}
+
+// A desktop lease held by another dsh process (here a child holding the lock
+// file) is computer/busy naming that process, and so is one held by another
+// seam of this process on the same file; killing the holder frees it, and a
+// turn end releases the file for the next seam.
+//
+//dsh:test DH-T-MEDIA-15
+func TestLeaseHoldsAcrossProcesses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), computer.LeaseFileName)
+	cmd := holdInChild(t, path)
 
 	s, err := computer.New(computer.Options{LeaseFile: path})
 	if err != nil {
@@ -116,9 +134,163 @@ func TestLeaseHoldsAcrossProcesses(t *testing.T) {
 	if _, err := other.For(ctx, two); herr.Kind(err) != computer.ReasonBusy {
 		t.Fatalf("another seam on the same file while one holds it: %v", err)
 	}
-	s.EndTurn(one.Session)
+	s.EndTurn(one.Session, 1)
 	if _, err := other.For(ctx, two); err != nil {
 		t.Fatalf("another seam after the holder's turn end: %v", err)
+	}
+}
+
+// isolateRuntime points the user's runtime directory, as DesktopLeaseFile
+// reads it, at a fresh directory (a child process inherits it), and returns it.
+func isolateRuntime(t *testing.T) string {
+	dir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("LOCALAPPDATA", dir)
+	return dir
+}
+
+// mountComputer mounts computer.service, with the tool registry it needs, on a
+// fresh root over the dsh home at dir.
+func mountComputer(t *testing.T, dir string) computer.Service {
+	t.Helper()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	return mountOn(t, root, dir)
+}
+
+func mountOn(t *testing.T, root *cordis.Context, dir string) computer.Service {
+	t.Helper()
+	layout := home.New(dir)
+	if err := home.Ensure(layout); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{
+		second(home.Key.Provide(root, layout)),
+		second(htools.Key.Provide(root, toolscore.New(root, scope.NewTable(root)))),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := root.Use(computer.Component, computer.Config{})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := computer.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}
+
+// The desktop lease is the user's, not the dsh home's: its file is in the
+// user's runtime directory, named for the display, and computer.service
+// mounted over one home is computer/busy while a dsh process mounted over
+// another home holds the lease.
+//
+//dsh:test DH-T-MEDIA-15
+func TestDesktopLeaseIsTheUsers(t *testing.T) {
+	rt := isolateRuntime(t)
+	path, err := computer.DesktopLeaseFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(rt, "dsh", "run"); runtime.GOOS == "windows" && filepath.Dir(path) != want ||
+		runtime.GOOS != "windows" && filepath.Dir(path) != rt {
+		t.Fatalf("the lease file %s is not in the user's runtime directory %s", path, rt)
+	}
+	if runtime.GOOS != "windows" {
+		t.Setenv("WAYLAND_DISPLAY", "wayland-9")
+		if other, _ := computer.DesktopLeaseFile(); other == path {
+			t.Fatalf("two displays share the lease file %s", path)
+		}
+	}
+
+	cmd := holdInChild(t, childHome+t.TempDir())
+	svc := mountComputer(t, t.TempDir())
+	release, err := svc.Register(provider())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	_, err = svc.For(ctx, one)
+	if herr.Kind(err) != computer.ReasonBusy || !strings.Contains(err.Error(), fmt.Sprintf("another dsh process (pid %d, session child#1)", cmd.Process.Pid)) {
+		t.Fatalf("For while a dsh process over another home holds the lease: %v", err)
+	}
+}
+
+// blocking is a provider whose Apps waits for proceed once it has entered.
+type blocking struct {
+	*fake.Provider
+	entered, proceed chan struct{}
+}
+
+func (b *blocking) Apps(c context.Context) ([]computer.App, error) {
+	b.entered <- struct{}{}
+	<-b.proceed
+	return b.Provider.Apps(c)
+}
+
+// The lease is the turn's that took it: a turn/end the committed feed delivers
+// late, after a later turn of the session took the lease, releases nothing,
+// and that later turn's turn/end does. A turn/end that arrives while a call of
+// the holder runs releases the lease only when the call returns.
+//
+//dsh:test DH-T-MEDIA-15
+func TestLateTurnEndKeepsTheLease(t *testing.T) {
+	turn := 1
+	s, err := computer.New(computer.Options{Turn: func(session.ID) int { return turn }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &blocking{Provider: provider(), entered: make(chan struct{}), proceed: make(chan struct{})}
+	release, err := s.Register(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	if _, err := s.For(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	// Turn 1 has ended in the log; its turn/end is not delivered yet.
+	turn = 2
+	d, err := s.For(ctx, one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.EndTurn(one.Session, 1)
+	if h := s.Status().LeaseHolder; h != one.String() {
+		t.Fatalf("turn 1's late turn/end released turn 2's lease: holder %q", h)
+	}
+	if _, err := s.For(ctx, two); herr.Kind(err) != computer.ReasonBusy {
+		t.Fatalf("another session during turn 2: %v", err)
+	}
+
+	var once sync.Once
+	proceed := func() { once.Do(func() { close(p.proceed) }) }
+	done := make(chan struct{})
+	var callErr error
+	go func() { defer close(done); _, callErr = d.Apps(ctx) }()
+	t.Cleanup(func() { proceed(); <-done })
+	<-p.entered
+	s.EndTurn(one.Session, 2)
+	if h := s.Status().LeaseHolder; h != one.String() {
+		t.Fatalf("turn 2's turn/end released the lease while its call ran: holder %q", h)
+	}
+	proceed()
+	<-done
+	if callErr != nil {
+		t.Fatal(callErr)
+	}
+	if h := s.Status().LeaseHolder; h != "" {
+		t.Fatalf("the lease is still held by %q after turn 2 ended and its call returned", h)
+	}
+	if _, err := s.For(ctx, two); err != nil {
+		t.Fatalf("another session after turn 2 ended: %v", err)
 	}
 }
 
@@ -195,13 +367,15 @@ func s0(p *fake.Provider) string {
 	return fmt.Sprintf("the provider %q could not be closed: the server did not exit; whether it still runs is uncertain, and releasing it again retries", p.Info().Name)
 }
 
-// computer.service as mounted: the lease file is in the home's run directory,
-// each turn/end the session log commits releases the lease (consecutive turns
-// included, and nothing before it does), the session's close releases it, and
+// computer.service as mounted: the lease file is in the user's runtime
+// directory, the lease is the turn's that took it as the session log has it,
+// so that turn's turn/end releases it (consecutive turns included) and an
+// earlier turn's delivered late does not, the session's close releases it, and
 // every change reaches computer.StatusChanged.
 //
 //dsh:test DH-T-MEDIA-15
 func TestComponentReleasesTheLeaseAtTurnEnd(t *testing.T) {
+	isolateRuntime(t)
 	bg := context.Background()
 	h, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db"))
 	if err != nil {
@@ -211,19 +385,9 @@ func TestComponentReleasesTheLeaseAtTurnEnd(t *testing.T) {
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
-	tab := scope.NewTable(root)
 	ss := session.NewService(root, h, session.Config{})
-	layout := home.New(t.TempDir())
-	if err := home.Ensure(layout); err != nil {
+	if _, err := session.Key.Provide(root, ss); err != nil {
 		t.Fatal(err)
-	}
-	for _, err := range []error{
-		second(home.Key.Provide(root, layout)),
-		second(htools.Key.Provide(root, toolscore.New(root, tab))),
-	} {
-		if err != nil {
-			t.Fatal(err)
-		}
 	}
 	statuses := make(chan computer.Status, 64)
 	if _, err := computer.StatusChanged.On(root, func(_ *cordis.Context, st computer.Status) error {
@@ -232,14 +396,8 @@ func TestComponentReleasesTheLeaseAtTurnEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f, err := root.Use(computer.Component, computer.Config{})
-	if err == nil {
-		err = f.Wait()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc, err := computer.Key.Get(root)
+	svc := mountOn(t, root, t.TempDir())
+	path, err := computer.DesktopLeaseFile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,36 +429,28 @@ func TestComponentReleasesTheLeaseAtTurnEnd(t *testing.T) {
 	t.Cleanup(func() { _ = hd.Close(bg) })
 	s, _ := ss.Get(hd.ID())
 	ref := agent.Ref{Session: hd.ID(), Incarnation: 1}
-	// Committed events arrive in order: at each turn/start the lease is still held.
-	heldAtStart := make(chan string, 4)
-	if _, err := session.Committed.On(root, func(_ *cordis.Context, a session.CommittedArgs) error {
-		if a.Event.Type() == event.TurnStartType.Name() && a.Session.ID() == hd.ID() {
-			heldAtStart <- svc.Status().LeaseHolder
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	seam := svc.(*computer.Seam)
 	for turn := 1; turn <= 2; turn++ {
+		if _, err := s.Append(bg, must(event.TurnStartType.Draft(event.TurnStart{Turn: turn}))); err != nil {
+			t.Fatalf("turn %d: %v", turn, err)
+		}
 		if _, err := svc.For(bg, ref); err != nil {
 			t.Fatalf("turn %d: %v", turn, err)
 		}
-		if _, err := os.Stat(filepath.Join(layout.Run(), computer.LeaseFileName)); err != nil {
-			t.Fatalf("the lease file is not in the run directory: %v", err)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("the lease file is not in the user's runtime directory: %v", err)
 		}
 		waitFor("the lease taken", func(st computer.Status) bool { return st.LeaseHolder == ref.String() })
-		for _, d := range []event.Draft{
-			must(event.TurnStartType.Draft(event.TurnStart{Turn: turn})),
-			must(event.TurnEndType.Draft(event.TurnEnd{Turn: turn, Reason: event.Reason{Kind: event.ReasonCompleted}})),
-		} {
-			if _, err := s.Append(bg, d); err != nil {
-				t.Fatalf("turn %d: %v", turn, err)
-			}
+		// The previous turn's turn/end, as the committed feed may deliver it late.
+		seam.EndTurn(hd.ID(), turn-1)
+		if h := svc.Status().LeaseHolder; h != ref.String() {
+			t.Fatalf("turn %d: turn %d's late turn/end released the lease: holder %q", turn, turn-1, h)
+		}
+		end := event.TurnEnd{Turn: turn, Reason: event.Reason{Kind: event.ReasonCompleted}}
+		if _, err := s.Append(bg, must(event.TurnEndType.Draft(end))); err != nil {
+			t.Fatalf("turn %d: %v", turn, err)
 		}
 		waitFor("the lease released", func(st computer.Status) bool { return st.LeaseHolder == "" })
-		if h := <-heldAtStart; h != ref.String() {
-			t.Fatalf("turn %d: the lease was %q at turn/start, before turn/end committed", turn, h)
-		}
 	}
 	if _, err := svc.For(bg, ref); err != nil {
 		t.Fatal(err)

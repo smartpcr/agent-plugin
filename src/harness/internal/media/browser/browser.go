@@ -280,6 +280,11 @@ type Journal interface {
 // shows an earlier one: a resume, a fork, a lost or an idle-closed browser.
 const ResetNotice = "This is a fresh browser: the session's earlier browser is gone, and with it its pages, tabs and logins. Navigate again; sign-ins must be repeated."
 
+// UnknownNotice is the first result of a fresh browser whose session log could
+// not be read: an earlier browser may have existed, so the model is not told
+// there was none.
+const UnknownNotice = "This is a fresh browser. Whether this session had an earlier browser could not be checked; if it did, its pages, tabs and logins are gone. Navigate again; sign-ins may need to be repeated."
+
 // Unavailable is the browser/unavailable error: what is missing and what to do.
 func Unavailable(cause string) error {
 	return herr.New(ReasonUnavailable, fmt.Sprintf(

@@ -2,7 +2,6 @@ package computer
 
 import (
 	"os"
-	"path/filepath"
 	"reflect"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -10,20 +9,17 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
 // Name is the component's catalogue name.
 const Name = "computer.service"
 
-// LeaseFileName is the desktop lease's lock file in the home's run directory.
-const LeaseFileName = "computer-desktop.lock"
-
 // Component is computer.service (document-browser-computer.md §6.1): the Seam
 // under Key with an empty slot, its policy listener and guard on the tool
-// registry, and the desktop lease, a lock file in the home's run directory,
-// released when the holder session's turn/end commits or the session closes.
+// registry, and the desktop lease, a lock file in the user's runtime directory
+// (DesktopLeaseFile), released when the turn/end of the holder session's turn
+// that took it commits or the session closes.
 // Every change of the slot or the lease is notified as StatusChanged on this
 // fiber. It contains no provider.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
@@ -35,9 +31,16 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if exe, err := os.Executable(); err == nil {
 		self = append(self, exe)
 	}
-	o := Options{Config: cfg, Self: self, Publish: func(st Status) { StatusChanged.Notify(ctx, st) }}
-	if l, ok := home.Key.Lookup(ctx); ok && l.Root() != "" {
-		o.LeaseFile = filepath.Join(l.Run(), LeaseFileName)
+	o := Options{Config: cfg, Self: self, Publish: func(st Status) { StatusChanged.Notify(ctx, st) }, Turn: func(id session.ID) int {
+		if ss, ok := session.Key.Lookup(ctx); ok {
+			if s, ok := ss.Get(id); ok {
+				return s.Open().LastTurn
+			}
+		}
+		return 0
+	}}
+	if o.LeaseFile, err = DesktopLeaseFile(); err != nil {
+		ctx.Logger().Warnf("computer.service: the desktop lease holds within this process only: %v", err)
 	}
 	s, err := New(o)
 	if err != nil {
@@ -50,7 +53,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}
 	if _, err := session.Committed.On(ctx, func(_ *cordis.Context, a session.CommittedArgs) error {
 		if a.Event.Type() == event.TurnEndType.Name() {
-			s.EndTurn(a.Session.ID())
+			if p, err := event.TurnEndType.As(a.Event); err == nil {
+				s.EndTurn(a.Session.ID(), p.Turn)
+			}
 		}
 		return nil
 	}); err != nil {

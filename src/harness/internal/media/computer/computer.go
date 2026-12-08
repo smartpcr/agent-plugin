@@ -217,9 +217,10 @@ type Service interface {
 	// once one succeeds further calls do nothing.
 	Register(p Provider) (release func(), err error)
 	Status() Status
-	// For is session's access to the desktop. It takes the desktop lease, held
-	// until the session's turn/end commits or the session closes; while another
-	// session, in this or another dsh process, holds it the answer is
+	// For is session's access to the desktop. It takes the desktop lease for
+	// the session's current turn, held until the turn/end of that turn (or of a
+	// later turn that used the desktop) commits or the session closes; while
+	// another session, in this or another dsh process, holds it the answer is
 	// computer/busy and nothing waits.
 	For(ctx context.Context, session agent.Ref) (Desktop, error)
 }

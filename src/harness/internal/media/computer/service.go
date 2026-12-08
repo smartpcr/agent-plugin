@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -59,11 +61,16 @@ type Options struct {
 	// Self are the identities of the harness's own interface, refused as
 	// targets (the dsh executable; its browser UI cannot be recognised).
 	Self []string
-	// LeaseFile is the desktop lease's lock file in the user's runtime
-	// directory (DH-ADR-MEDIA-6 (d)): the holder keeps a kernel lock on it, so
-	// the lease also holds between dsh processes, and a dead holder's lock
-	// goes with its process. Empty keeps the lease within this process.
+	// LeaseFile is the desktop lease's lock file, DesktopLeaseFile as mounted
+	// (DH-ADR-MEDIA-6 (d)): the holder keeps a kernel lock on it, so the lease
+	// also holds between dsh processes, and a dead holder's lock goes with its
+	// process. Empty keeps the lease within this process.
 	LeaseFile string
+	// Turn, when set, is the number of the session's open (or last) turn as
+	// its log has it, not as the committed feed has delivered it: the turn
+	// that takes the lease, whose turn/end releases it. Nil or 0 is unknown,
+	// and then any turn/end of the holder releases it.
+	Turn func(session.ID) int
 	// Publish, when set, is called with the new Status after the slot or the
 	// lease changes, outside the seam's lock.
 	Publish func(Status)
@@ -75,12 +82,15 @@ type Seam struct {
 	cfg       Config
 	self      []string
 	leaseFile string
+	turnOf    func(session.ID) int
 	publish   func(Status)
 
 	mu      sync.Mutex
 	idle    *sync.Cond // signalled when a call ends
 	slot    *slot
 	lease   agent.Ref     // zero when free
+	turn    int           // the latest turn of lease's session that took it
+	ending  bool          // that turn ended while calls ran: free it after them
 	lock    *fsx.FileLock // the lease file's lock while lease is held
 	changed bool          // the slot or the lease changed since the last publish
 	running int
@@ -107,7 +117,7 @@ func New(o Options) (*Seam, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Seam{cfg: o.Config, self: o.Self, leaseFile: o.LeaseFile, publish: o.Publish, seen: map[agent.Ref]*listing{}}
+	s := &Seam{cfg: o.Config, self: o.Self, leaseFile: o.LeaseFile, turnOf: o.Turn, publish: o.Publish, seen: map[agent.Ref]*listing{}}
 	s.idle = sync.NewCond(&s.mu)
 	return s, nil
 }
@@ -224,20 +234,25 @@ func (s *Seam) For(_ context.Context, session agent.Ref) (Desktop, error) {
 	if session.IsZero() {
 		return nil, errors.New("computer: the desktop is leased to one session, and none was named")
 	}
+	turn := 0
+	if s.turnOf != nil {
+		turn = s.turnOf(session.Session)
+	}
 	s.mu.Lock()
 	defer s.unlock()
-	if _, err := s.acquire(session); err != nil {
+	if _, err := s.acquire(session, turn); err != nil {
 		return nil, err
 	}
-	return desk{s, session}, nil
+	return desk{s, session, turn}, nil
 }
 
-// acquire is the live slot with session holding the lease; s.mu is held.
-func (s *Seam) acquire(session agent.Ref) (*slot, error) {
+// acquire is the live slot with session holding the lease for turn; s.mu is
+// held.
+func (s *Seam) acquire(session agent.Ref, turn int) (*slot, error) {
 	if s.slot == nil || s.slot.closing {
 		return nil, Unavailable(NoProvider)
 	}
-	if err := s.take(session); err != nil {
+	if err := s.take(session, turn); err != nil {
 		return nil, err
 	}
 	if s.seen[session] == nil {
@@ -246,16 +261,23 @@ func (s *Seam) acquire(session agent.Ref) (*slot, error) {
 	return s.slot, nil
 }
 
-// take gives session the lease: refused while another session of this process
-// holds it, or another process holds the lease file's lock; s.mu is held.
-func (s *Seam) take(session agent.Ref) error {
+// take gives session the lease for turn: refused while another session of
+// this process holds it, or another process holds the lease file's lock; s.mu
+// is held. A later turn of the holder moves the lease to that turn.
+func (s *Seam) take(session agent.Ref, turn int) error {
 	if s.lease == session {
+		if turn > s.turn {
+			s.turn, s.ending = turn, false
+		}
 		return nil
 	}
 	if !s.lease.IsZero() {
 		return busy("session " + s.lease.String())
 	}
 	if s.leaseFile != "" {
+		if err := os.MkdirAll(filepath.Dir(s.leaseFile), 0o700); err != nil {
+			return herr.Wrap(ReasonUnavailable, err, "computer: the desktop lease cannot be taken")
+		}
 		l, err := fsx.TryLock(s.leaseFile)
 		if errors.Is(err, fsx.ErrLocked) {
 			return busy(s.otherProcess())
@@ -267,7 +289,7 @@ func (s *Seam) take(session agent.Ref) error {
 		_ = os.WriteFile(s.leaseFile+holderSuffix, fmt.Appendf(nil, "pid %d, session %s", os.Getpid(), session), 0o600)
 		s.lock = l
 	}
-	s.lease, s.changed = session, true
+	s.lease, s.turn, s.changed = session, turn, true
 	return nil
 }
 
@@ -298,16 +320,29 @@ func (s *Seam) dropLease() {
 	if !s.lease.IsZero() {
 		s.lease, s.changed = agent.Ref{}, true
 	}
+	s.turn, s.ending = 0, false
 }
 
-// EndTurn releases the lease when id's session holds it: its turn/end has
-// committed.
-func (s *Seam) EndTurn(id session.ID) {
+// EndTurn releases the lease when id's session holds it for turn or an
+// earlier one: that turn's turn/end has committed. The committed feed may
+// deliver it late, after a later turn of the session took the lease, and then
+// it releases nothing. A call still running keeps the lease until it returns.
+func (s *Seam) EndTurn(id session.ID, turn int) {
 	s.mu.Lock()
 	defer s.unlock()
-	if s.lease.Session == id {
-		s.dropLease()
+	s.end(id, turn)
+}
+
+// end is EndTurn; s.mu is held.
+func (s *Seam) end(id session.ID, turn int) {
+	if s.lease.IsZero() || s.lease.Session != id || s.turn > turn {
+		return
 	}
+	if s.running > 0 {
+		s.ending = true
+		return
+	}
+	s.dropLease()
 }
 
 // Close releases the lease when id's session holds it, and forgets the
@@ -315,9 +350,7 @@ func (s *Seam) EndTurn(id session.ID) {
 func (s *Seam) Close(id session.ID) {
 	s.mu.Lock()
 	defer s.unlock()
-	if s.lease.Session == id {
-		s.dropLease()
-	}
+	s.end(id, math.MaxInt)
 	for r := range s.seen {
 		if r.Session == id {
 			delete(s.seen, r)
@@ -334,10 +367,11 @@ func (s *Seam) dispose() {
 	s.changed = false
 }
 
-// desk is one session's Desktop.
+// desk is one session's Desktop, for the turn that asked for it.
 type desk struct {
 	s       *Seam
 	session agent.Ref
+	turn    int
 }
 
 // do runs f under the lease, with check (stale references, refused targets)
@@ -345,7 +379,7 @@ type desk struct {
 func (d desk) do(check func(l *listing, info Info) error, f func(p Provider, l *listing, info Info) error) error {
 	s := d.s
 	s.mu.Lock()
-	sl, err := s.acquire(d.session)
+	sl, err := s.acquire(d.session, d.turn)
 	if err == nil && check != nil {
 		err = check(s.seen[d.session], sl.info)
 	}
@@ -359,8 +393,11 @@ func (d desk) do(check func(l *listing, info Info) error, f func(p Provider, l *
 	defer func() {
 		s.mu.Lock()
 		s.running--
+		if s.running == 0 && s.ending {
+			s.dropLease()
+		}
 		s.idle.Broadcast()
-		s.mu.Unlock()
+		s.unlock()
 	}()
 	return f(sl.p, l, sl.info)
 }

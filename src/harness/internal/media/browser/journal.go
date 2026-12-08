@@ -56,16 +56,17 @@ func (j *LogJournal) Record(ctx context.Context, ref agent.Ref, r StateRecord) e
 	return err
 }
 
-// Recorded says whether ref's session log holds a browser/state event; a
-// session not live in this process holds none.
+// Recorded says whether ref's session log holds a browser/state event. With no
+// session service, or the session not live here, the log cannot be read: that
+// is an error, not an empty log.
 func (j *LogJournal) Recorded(ctx context.Context, ref agent.Ref) (bool, error) {
 	svc, ok := j.sessions()
 	if !ok || svc == nil {
-		return false, nil
+		return false, fmt.Errorf("browser: no session service holds %s's log", ref)
 	}
 	sess, ok := svc.Get(ref.Session)
 	if !ok || sess == nil {
-		return false, nil
+		return false, fmt.Errorf("browser: session %s is not live", ref.Session)
 	}
 	snap, err := j.reg.Read(ctx, sess, StateKey)
 	if err != nil {
