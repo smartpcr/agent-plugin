@@ -210,13 +210,14 @@ type entryJSON struct {
 }
 
 // MarshalJSON writes the entry in its file form. An entry that had decoding issues is
-// written as it was read, unless it was changed since.
+// written as it was read, unless it was changed since. A mounted group is written
+// without its children, which its mounted file holds.
 func (o EntryOptions) MarshalJSON() ([]byte, error) {
 	if o.intact() {
 		return slices.Clone(o.raw), nil
 	}
 	var children any
-	if len(o.Children) > 0 {
+	if len(o.Children) > 0 && o.Mount == "" {
 		children = o.Children
 	}
 	return o.fileForm(o.ID, children)

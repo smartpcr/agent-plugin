@@ -1,6 +1,7 @@
 package loader_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -337,4 +338,18 @@ func TestMountIsCheckedWhereItIsWritten(t *testing.T) {
 	issues := h.loader.Validate(doc.Entries)
 	Equal(t, 1, len(issues), fmt.Sprint(issues))
 	True(t, strings.Contains(issues[0].Message, "not a group"), issues[0].Message)
+}
+
+// A mounted group holding children, as a LayerSet fills it, is written without them,
+// so the text parses again without the "written in place" fault.
+func TestAMountedGroupIsWrittenWithoutItsChildren(t *testing.T) {
+	group := loader.EntryOptions{ID: "g", Group: true, Mount: "c.yml",
+		Children: []loader.EntryOptions{{ID: "x", Name: "Tagged"}}}
+	Equal(t, `{"id":"g","group":true,"mount":"c.yml"}`, string(Must(json.Marshal(group))))
+
+	encoded := Must(loader.JSON.Encode(nil, []loader.EntryOptions{group}))
+	doc := Must(loader.Parse(loader.JSON, "f.json", encoded))
+	Equal(t, 0, len(doc.Issues()), fmt.Sprint(doc.Issues()))
+	Equal(t, "c.yml", doc.Entries[0].Mount)
+	Equal(t, 0, len(doc.Entries[0].Children))
 }

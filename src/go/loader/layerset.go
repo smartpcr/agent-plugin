@@ -523,10 +523,14 @@ func (s *LayerSet) report(issues []Issue) {
 	}
 }
 
+// sameTree reports whether two trees are equal, children included: a mounted group
+// is written without its children, so each level is compared on its own.
 func sameTree(a, b []EntryOptions) bool {
-	left, _ := json.Marshal(a)
-	right, _ := json.Marshal(b)
-	return bytes.Equal(left, right)
+	return slices.EqualFunc(a, b, func(x, y EntryOptions) bool {
+		left, _ := json.Marshal(x)
+		right, _ := json.Marshal(y)
+		return bytes.Equal(left, right) && sameTree(x.Children, y.Children)
+	})
 }
 
 // ----------------------------------------------------------------- mounts
