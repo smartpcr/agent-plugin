@@ -62,6 +62,7 @@ Each component's `config` in a layer. Kind is the JSON type; a live field applie
 | `preGrantedOrigins` | array or null |  |  |  |
 | `snapshotMaxNodes` | integer |  |  |  |
 | `idleTimeout` | string |  |  |  |
+| `downloads` | string |  |  |  |
 
 ## browser.tools
 

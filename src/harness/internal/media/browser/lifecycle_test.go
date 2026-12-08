@@ -401,14 +401,16 @@ func TestCloseDuringOpenPublishesNothing(t *testing.T) {
 	})
 }
 
-// The configured attach endpoint reaches the provider.
+// The configured attach endpoint, and the default download mode, reach the
+// provider.
 func TestOpenCarriesAttachEndpoint(t *testing.T) {
 	p := &fake.Provider{Sites: sites}
 	s := formSeam(t, browser.Options{Config: browser.Config{Mode: browser.ModeAttach, AttachEndpoint: "http://127.0.0.1:9222"}}, p)
 	if _, err := s.For(ctx, one); err != nil {
 		t.Fatal(err)
 	}
-	if r := p.Requests(); len(r) != 1 || r[0].AttachEndpoint != "http://127.0.0.1:9222" || r[0].Mode != browser.ModeAttach || r[0].Guard == nil {
+	if r := p.Requests(); len(r) != 1 || r[0].AttachEndpoint != "http://127.0.0.1:9222" || r[0].Mode != browser.ModeAttach ||
+		r[0].Downloads != browser.DownloadsDeny || r[0].Guard == nil {
 		t.Fatalf("open requests: %+v", r)
 	}
 }

@@ -1,7 +1,7 @@
 // Package fake is an in-memory browser-use provider for tests and the gate: a
 // fixed set of pages, no process and no network. It honours the service's
-// navigation guard on every document request, redirects included, as a real
-// provider must.
+// navigation guard on every document request, redirects included, and refuses
+// every download, as a real provider must.
 package fake
 
 import (
@@ -32,6 +32,8 @@ type Site struct {
 	Links map[string]string
 	// Form is the URL typing with submit sends the page's form to.
 	Form string
+	// Download says the URL's response is a file download, not a page.
+	Download bool
 }
 
 // Provider serves Sites. Calls records every call any of its browsers
@@ -45,6 +47,9 @@ type Provider struct {
 	// SkipGuard makes the fake ignore the navigation guard; the conformance
 	// suite must fail it.
 	SkipGuard bool
+	// SaveDownloads makes the fake save a download whatever the OpenRequest's
+	// Downloads mode; the conformance suite must fail it.
+	SaveDownloads bool
 	// CloseErr, when set, is what Close returns, leaving the browser open.
 	CloseErr error
 
@@ -243,7 +248,8 @@ func (b *Browser) Navigate(ctx context.Context, id, url string) (browser.Page, e
 }
 
 // load makes r's document request in t, and each redirect's, asking the guard
-// first every time.
+// first every time. A response that is a download leaves t on its page and,
+// as DownloadsDeny is the only mode, is refused.
 func (b *Browser) load(ctx context.Context, t *tab, r browser.DocumentRequest) error {
 	for hops := 0; ; hops++ {
 		if !b.p.SkipGuard && b.req.Guard != nil {
@@ -255,6 +261,15 @@ func (b *Browser) load(ctx context.Context, t *tab, r browser.DocumentRequest) e
 		s, ok := b.p.Sites[r.URL]
 		if !ok {
 			return fmt.Errorf("fake: no site at %s", r.URL)
+		}
+		if s.Download {
+			if b.p.SaveDownloads {
+				b.p.record(b, "download saved", r.URL)
+				return nil
+			}
+			b.p.record(b, "download refused", r.URL)
+			return herr.Newf(browser.ReasonDownloadRefused,
+				"%s is a file download; downloads are refused (downloads: %s) and nothing was saved", r.URL, b.req.Downloads)
 		}
 		if s.Redirect == "" || hops > 5 {
 			break

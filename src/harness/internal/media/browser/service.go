@@ -37,6 +37,9 @@ type Config struct {
 	// IdleTimeout closes a session's browser no call has used for this long;
 	// 0 is off, the default.
 	IdleTimeout time.Duration `json:"idleTimeout,omitempty"`
+	// Downloads is what the browser does with a download: deny, the default
+	// and only mode, refuses it.
+	Downloads Downloads `json:"downloads,omitempty"`
 }
 
 type configJSON Config
@@ -51,6 +54,9 @@ func (c *Config) UnmarshalJSON(b []byte) error { return schema.Unmarshal(b, (*co
 func (c Config) Validate() error {
 	if c.Mode != "" && c.Mode != ModeLaunch && c.Mode != ModeAttach {
 		return fmt.Errorf("browser.service: mode %q is not launch or attach", c.Mode)
+	}
+	if c.Downloads != "" && c.Downloads != DownloadsDeny {
+		return fmt.Errorf("browser.service: downloads %q is not deny, the only download mode", c.Downloads)
 	}
 	if c.IdleTimeout < 0 {
 		return fmt.Errorf("browser.service: idleTimeout %v is negative", c.IdleTimeout)
@@ -96,6 +102,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.SnapshotMaxNodes <= 0 {
 		c.SnapshotMaxNodes = 1500
+	}
+	if c.Downloads == "" {
+		c.Downloads = DownloadsDeny
 	}
 	return c
 }
@@ -345,7 +354,7 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 	s.mu.Unlock()
 
 	notice := s.noticeFor(ctx, session)
-	b, err := sl.p.Open(ctx, OpenRequest{Session: session, Mode: s.cfg.Mode, AttachEndpoint: s.cfg.AttachEndpoint, Guard: s.guardFor(session)})
+	b, err := sl.p.Open(ctx, OpenRequest{Session: session, Mode: s.cfg.Mode, AttachEndpoint: s.cfg.AttachEndpoint, Downloads: s.cfg.Downloads, Guard: s.guardFor(session)})
 	// finish ends the pending Open, publishing e if it is not nil; s.mu is held.
 	finish := func(e *entry) {
 		if e != nil {

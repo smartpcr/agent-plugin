@@ -31,6 +31,9 @@ type Fixture struct {
 	Login string
 	// MetadataRedirect redirects to a cloud metadata address.
 	MetadataRedirect string
+	// Download is a page whose first actionable element is a link to a file
+	// served as a download (Content-Disposition: attachment).
+	Download string
 }
 
 // Suite is one provider under test. New returns a fresh provider per case;
@@ -181,6 +184,26 @@ var Cases = []Case{
 			return fmt.Errorf("the login page's credential field is not reported: %+v", sn)
 		}
 		return want(b.Type(ctx, "", browser.Target{Ref: sn.Credential[0]}, "secret", false), browser.ReasonCredentialField)
+	}},
+	{"download", func(ctx context.Context, s *browser.Seam, f Fixture) error {
+		b, err := opened(ctx, s, f.Download)
+		if err != nil {
+			return err
+		}
+		sn, err := b.Snapshot(ctx, "", browser.SnapshotOptions{})
+		if err != nil {
+			return err
+		}
+		if len(sn.Refs) == 0 {
+			return errors.New("the download page has no link")
+		}
+		if err := b.Click(ctx, "", browser.Target{Ref: sn.Refs[0]}); want(err, browser.ReasonDownloadRefused) != nil {
+			return fmt.Errorf("the provider did not refuse a download under downloads: deny: got %v", err)
+		}
+		if _, err := b.Page(ctx, ""); err != nil {
+			return fmt.Errorf("the browser is unusable after a refused download: %w", err)
+		}
+		return nil
 	}},
 	{"isolation", func(ctx context.Context, s *browser.Seam, f Fixture) error {
 		if _, err := opened(ctx, s, f.Public); err != nil {

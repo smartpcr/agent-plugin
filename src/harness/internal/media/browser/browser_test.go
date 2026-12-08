@@ -295,6 +295,8 @@ func TestConfigValidate(t *testing.T) {
 		{Mode: browser.ModeAttach, AttachEndpoint: "file:///tmp/sock"},
 		{Mode: browser.ModeAttach, AttachEndpoint: "127.0.0.1:9222"},
 		{Mode: browser.ModeAttach, AttachEndpoint: "http://me@127.0.0.1:9222"},
+		{Downloads: "quarantine"},
+		{Downloads: "allow"},
 	} {
 		if _, err := browser.New(browser.Options{Config: c}); err == nil {
 			t.Errorf("%+v accepted", c)
@@ -305,6 +307,7 @@ func TestConfigValidate(t *testing.T) {
 		{Mode: browser.ModeAttach, AttachEndpoint: "ws://localhost:9222/devtools/browser/x"},
 		{Mode: browser.ModeAttach, AttachEndpoint: "http://[::1]:9222"},
 		{Mode: browser.ModeAttach, AttachEndpoint: "http://127.0.0.2:9222"},
+		{Downloads: browser.DownloadsDeny},
 	} {
 		if _, err := browser.New(browser.Options{Config: c}); err != nil {
 			t.Errorf("%+v: %v", c, err)

@@ -14,6 +14,9 @@ var sites = map[string]fake.Site{
 	"https://a.example/login": {Title: "Sign in", Refs: []string{"user", "pw"}, Credential: []string{"pw"}, Form: "https://b.example/"},
 	"https://b.example/":      {Title: "B"},
 	"https://c.example/":      {Redirect: "http://169.254.169.254/latest/meta-data"},
+	"https://a.example/files": {Title: "Files", Refs: []string{"get"}, Links: map[string]string{"get": "https://a.example/files/report.zip"}},
+	// Saved only by a provider that does not refuse downloads.
+	"https://a.example/files/report.zip": {Download: true},
 	// Reached only by a provider that skips the guard.
 	"http://169.254.169.254/latest/meta-data": {Title: "metadata"},
 }
@@ -25,6 +28,7 @@ func suite(skipGuard bool) conformance.Suite {
 			Public:           "https://a.example/",
 			Login:            "https://a.example/login",
 			MetadataRedirect: "https://c.example/",
+			Download:         "https://a.example/files",
 		},
 	}
 }
@@ -42,6 +46,18 @@ func TestSkippingTheGuardFails(t *testing.T) {
 	failed := conformance.Check(context.Background(), suite(true))
 	if len(failed) != 2 || failed["guard-redirect"] == nil || failed["guard-submission"] == nil {
 		t.Fatalf("failures %v, want guard-redirect and guard-submission", failed)
+	}
+}
+
+// A provider that saves a download fails the download case, and only that.
+//
+//dsh:test DH-T-MEDIA-12
+func TestSavingDownloadsFails(t *testing.T) {
+	s := suite(false)
+	s.New = func() browser.Provider { return &fake.Provider{Sites: sites, SaveDownloads: true} }
+	failed := conformance.Check(context.Background(), s)
+	if len(failed) != 1 || failed["download"] == nil {
+		t.Fatalf("failures %v, want download", failed)
 	}
 }
 

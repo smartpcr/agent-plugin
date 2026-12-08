@@ -66,6 +66,15 @@ const (
 	ModeAttach Mode = "attach"
 )
 
+// Downloads is what a browser does with a download (document-browser-computer.md
+// §6.1 (b), §6.2).
+type Downloads string
+
+// DownloadsDeny refuses every download, the default and for now the only mode:
+// no file is saved, and the call that caused it fails with
+// browser/download-refused.
+const DownloadsDeny Downloads = "deny"
+
 // State is the slot's state.
 type State string
 
@@ -110,11 +119,12 @@ type NavigationGuard func(ctx context.Context, req DocumentRequest) error
 
 // OpenRequest is what a provider opens one session's browser for.
 // AttachEndpoint is the configured endpoint of the user's browser, the one
-// attach mode connects to.
+// attach mode connects to. Downloads is the configured download mode.
 type OpenRequest struct {
 	Session        agent.Ref
 	Mode           Mode
 	AttachEndpoint string
+	Downloads      Downloads
 	Guard          NavigationGuard
 }
 
@@ -123,6 +133,12 @@ type Provider interface {
 	Info() Info
 	// Open starts (launch) or connects to (attach) the session's browser. On an
 	// error nothing is left running.
+	//
+	// Under DownloadsDeny, or a Downloads mode the provider does not implement,
+	// the browser saves no file: a navigation, click, key or form submission
+	// whose response is a download is cancelled before anything is written,
+	// the tab keeps the page it showed, and the call fails with
+	// browser/download-refused (ReasonDownloadRefused).
 	Open(ctx context.Context, req OpenRequest) (Browser, error)
 }
 
