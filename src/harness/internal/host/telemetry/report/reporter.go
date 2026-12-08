@@ -38,6 +38,14 @@ type Identity interface {
 // ServiceName is the resource's service.name.
 const ServiceName = "dsh"
 
+// DefaultIdentityCheck is how often, by default, open lanes' identifier is
+// compared with the one the home holds.
+const DefaultIdentityCheck = time.Second
+
+// IdentityTimeout bounds each identity read or creation the reporter makes, so
+// a slow or locked home cannot hold up a caller or the recheck without limit.
+const IdentityTimeout = 2 * time.Second
+
 // Config is report.Config: the channels' limits. Whether each channel sends,
 // and where, is the sharing gate's (sharing.Config's analytics and telemetry
 // kinds), so the one off-switch stops both. Zero fields take the defaults.
@@ -112,6 +120,11 @@ type Options struct {
 	Logger *slog.Logger
 	// Now stamps records; nil is time.Now.
 	Now func() time.Time
+	// IdentityCheck is how often, while a lane is open, a background check reads
+	// the home's identifier and retires every lane carrying another one (an
+	// identity reset, here or by another process); 0 is DefaultIdentityCheck.
+	// Record itself never reads the home once its lane is open.
+	IdentityCheck time.Duration
 }
 
 // Stats count what Record did.
@@ -127,9 +140,15 @@ type Service struct {
 
 	mu      sync.Mutex
 	lanes   map[Channel]*lane
+	opened  uint64 // lanes opened so far; each lane's gen is its number
 	stats   Stats
 	closed  bool
 	retired sync.WaitGroup
+
+	// watchStop ends the identity recheck, started with the first lane;
+	// watching waits for it.
+	watchStop context.CancelFunc
+	watching  sync.WaitGroup
 }
 
 // lane is one channel's permit and exporter channel, and the installation
@@ -138,6 +157,7 @@ type lane struct {
 	permit *sharing.Permit
 	ch     *otlplog.Channel
 	id     string
+	gen    uint64
 }
 
 // New returns a reporter; it opens nothing until a permitted record.
@@ -151,10 +171,16 @@ func New(o Options) *Service {
 	if o.OS == "" {
 		o.OS = runtime.GOOS
 	}
+	if o.IdentityCheck <= 0 {
+		o.IdentityCheck = DefaultIdentityCheck
+	}
 	return &Service{o: o, lanes: map[Channel]*lane{}}
 }
 
-// Record implements Reporter.
+// Record implements Reporter. Once the event's lane is open it does no
+// database work and never waits on I/O: the identifier the lane carries is
+// rechecked off this path (Options.IdentityCheck). Opening a lane reads or
+// creates the identifier for at most IdentityTimeout.
 func (s *Service) Record(ctx context.Context, key string, fields Fields) error {
 	d, ok := lookup(key)
 	if !ok {
@@ -182,28 +208,19 @@ func (s *Service) Record(ctx context.Context, key string, fields Fields) error {
 }
 
 // laneLocked is c's live lane, opened under a new permit when it has none; nil
-// when c's kind has no permit. A lane whose identifier the home no longer holds
-// (identity reset, here or by another process) is retired and a new one opened,
-// so no record after a reset carries the identifier from before it.
+// when c's kind has no permit. It reads nothing from the home for a lane that
+// is open: checkIdentity retires a lane whose identifier the home no longer
+// holds, and the next record opens a new one under the identifier it holds now.
 func (s *Service) laneLocked(ctx context.Context, c Channel) (*lane, error) {
 	if s.closed || s.o.Gate == nil {
 		return nil, nil
 	}
 	if l := s.lanes[c]; l != nil {
-		if l.permit.Context().Err() != nil {
-			l.permit.Release()
-			delete(s.lanes, c)
-		} else {
-			id, ok, err := s.o.Identity.Current(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if ok && id == l.id {
-				return l, nil
-			}
-			delete(s.lanes, c)
-			s.retireLocked(l)
+		if l.permit.Context().Err() == nil {
+			return l, nil
 		}
+		l.permit.Release()
+		delete(s.lanes, c)
 	}
 	p, err := s.o.Gate.PermitFor(s.o.Owner, c.Kind())
 	if err != nil {
@@ -237,9 +254,70 @@ func (s *Service) laneLocked(ctx context.Context, c Channel) (*lane, error) {
 		p.Release()
 		return nil, err
 	}
-	l := &lane{permit: p, ch: ch, id: id}
+	s.opened++
+	l := &lane{permit: p, ch: ch, id: id, gen: s.opened}
 	s.lanes[c] = l
+	s.watchLocked()
 	return l, nil
+}
+
+// watchLocked starts the identity recheck once, with the first lane; it runs
+// until Close, or until Owner ends.
+func (s *Service) watchLocked() {
+	if s.watchStop != nil {
+		return
+	}
+	base := s.o.Owner
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, stop := context.WithCancel(base)
+	s.watchStop = stop
+	s.watching.Add(1)
+	go func() {
+		defer s.watching.Done()
+		t := time.NewTicker(s.o.IdentityCheck)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				_ = s.checkIdentity(ctx)
+			}
+		}
+	}()
+}
+
+// checkIdentity reads the identifier the home holds, for at most
+// IdentityTimeout and without holding s.mu, and retires every lane opened
+// before the read that carries another one (identity reset, here or by another
+// process), so the next record opens a lane under the new identifier. A failed
+// read retires nothing; the next tick tries again.
+func (s *Service) checkIdentity(ctx context.Context) error {
+	s.mu.Lock()
+	seen := s.opened
+	s.mu.Unlock()
+	rctx, cancel := context.WithTimeout(ctx, IdentityTimeout)
+	defer cancel()
+	id, ok, err := s.o.Identity.Current(rctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	for c, l := range s.lanes {
+		// A lane opened after the read may carry an identifier newer than it.
+		if l.gen > seen || (ok && id == l.id) {
+			continue
+		}
+		delete(s.lanes, c)
+		s.retireLocked(l)
+	}
+	return nil
 }
 
 // retireLocked drains l's queue, records taken under the identifier before a
@@ -264,6 +342,8 @@ func (s *Service) ensure(ctx context.Context, c Channel) (string, error) {
 	if c == Product {
 		p = identity.PurposeAnalytics
 	}
+	ctx, cancel := context.WithTimeout(ctx, IdentityTimeout)
+	defer cancel()
 	return s.o.Identity.Ensure(ctx, p)
 }
 
@@ -287,7 +367,12 @@ func (s *Service) Close(ctx context.Context) error {
 	s.closed = true
 	lanes := s.lanes
 	s.lanes = map[Channel]*lane{}
+	stop := s.watchStop
 	s.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	s.watching.Wait()
 	var errs []error
 	for _, l := range lanes {
 		errs = append(errs, l.ch.Shutdown(ctx))

@@ -1,10 +1,13 @@
 package report_test
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -208,6 +211,14 @@ func TestARecordAfterAnIdentityResetCarriesTheNewIdentifier(t *testing.T) {
 	if err := other.Reset(bg); err != nil {
 		t.Fatal(err)
 	}
+	// The background recheck, not Record, notices the reset and retires the lane.
+	deadline := time.Now().Add(5 * time.Second)
+	for r.svc.PermitContext(report.Operational) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the lane carrying the old identifier was not retired after the reset")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err := r.svc.Record(bg, "process.fatal", report.Fields{"status": 1, "source": "runtime"}); err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +233,93 @@ func TestARecordAfterAnIdentityResetCarriesTheNewIdentifier(t *testing.T) {
 	}
 	if got := events(t, r.sink.Requests()); !slices.Equal(got, []string{"process.start", "process.fatal"}) {
 		t.Errorf("events %v", got)
+	}
+}
+
+// slowIdentity counts the identity service's calls and, while blocked, holds
+// each one until its context ends, as a locked home would.
+type slowIdentity struct {
+	report.Identity
+	calls   atomic.Int32
+	blocked atomic.Bool
+}
+
+func (s *slowIdentity) wait(ctx context.Context) error {
+	s.calls.Add(1)
+	if s.blocked.Load() {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (s *slowIdentity) Ensure(ctx context.Context, p identity.Purpose) (string, error) {
+	if err := s.wait(ctx); err != nil {
+		return "", err
+	}
+	return s.Identity.Ensure(ctx, p)
+}
+
+func (s *slowIdentity) Current(ctx context.Context) (string, bool, error) {
+	if err := s.wait(ctx); err != nil {
+		return "", false, err
+	}
+	return s.Identity.Current(ctx)
+}
+
+// web.Usage must not block: once a channel's lane is open, Record reads
+// nothing from the home, so a home that never answers neither delays nor
+// drops page views and operational events.
+func TestRecordOnAnOpenLaneDoesNoDatabaseWork(t *testing.T) {
+	r := newRig(t, true, true)
+	ids := &slowIdentity{Identity: r.ids}
+	svc := report.New(report.Options{
+		Gate: r.gate, Exporter: otlplog.New(egresstest.New(t, r.sink.Origin()).Service()), Identity: ids,
+		Config: report.Config{FlushInterval: 10 * time.Millisecond}, IdentityCheck: time.Hour,
+	})
+	if err := svc.Record(bg, "test.page_view", report.Fields{"view": "chat"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Record(bg, "process.start", report.Fields{"os": "linux"}); err != nil {
+		t.Fatal(err)
+	}
+	ids.blocked.Store(true)
+	ids.calls.Store(0)
+	for range 100 {
+		if err := svc.Record(bg, "test.page_view", report.Fields{"view": "settings"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Record(bg, "process.start", report.Fields{"os": "other"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := ids.calls.Load(); n != 0 {
+		t.Errorf("Record on open lanes called the identity service %d times", n)
+	}
+	if st := svc.Stats(); st.Sent != 202 || st.Dropped != 0 {
+		t.Errorf("stats %+v", st)
+	}
+	closeNow(t, svc)
+	if got := len(events(t, r.sink.Requests())); got != 202 {
+		t.Errorf("the collector got %d records, want 202", got)
+	}
+}
+
+// Opening a lane reads the home for at most report.IdentityTimeout, even under
+// a context with no deadline: a home that never answers drops the record.
+func TestOpeningALaneOnAStuckHomeIsBounded(t *testing.T) {
+	r := newRig(t, false, true)
+	ids := &slowIdentity{Identity: r.ids}
+	ids.blocked.Store(true)
+	svc := report.New(report.Options{Gate: r.gate, Exporter: otlplog.New(egresstest.New(t, r.sink.Origin()).Service()), Identity: ids})
+	t.Cleanup(func() { closeNow(t, svc) })
+	start := time.Now()
+	err := svc.Record(context.WithoutCancel(bg), "process.start", report.Fields{"os": "linux"})
+	if took := time.Since(start); took > report.IdentityTimeout+time.Second {
+		t.Errorf("Record waited %s on a stuck home", took)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || svc.Stats().Dropped != 1 || svc.PermitContext(report.Operational) != nil {
+		t.Errorf("Record on a stuck home: %v, stats %+v", err, svc.Stats())
 	}
 }
 
