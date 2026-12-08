@@ -75,6 +75,9 @@ type Options struct {
 	// NoWatch makes fs.watch answer ssh/unsupported-remote, as a helper whose
 	// host cannot watch; only a test fake sets it.
 	NoWatch bool
+	// NoWatchMethod leaves fs.watch out of the method table, as a helper of
+	// the same protocol built before fs.watch; only a test fake sets it.
+	NoWatchMethod bool
 }
 
 // runKeep is how long the record of an ended or never-started run stays for a
@@ -580,6 +583,9 @@ func (s *server) methods() map[string]jsonrpc.Handler {
 		ssh.MethodTermSignal: s.termSignal,
 		ssh.MethodAckLost:    s.ack,
 	}
+	if s.o.NoWatchMethod {
+		delete(m, ssh.MethodWatch)
+	}
 	for k, h := range m {
 		m[k] = s.handler(h)
 	}
@@ -748,6 +754,11 @@ func (s *server) watch(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	if s.o.NoWatch {
 		return nil, herr.New(ssh.ReasonUnsupportedRemote, "this helper cannot watch")
+	}
+	// A path that cannot be listed is refused with its own error, not taken
+	// for a host that cannot watch.
+	if _, err := s.listDir(ssh.ListParams{Path: p.Path, Limit: 1}); err != nil {
+		return nil, err
 	}
 	svc := watch.New(watch.Options{})
 	defer svc.Close()

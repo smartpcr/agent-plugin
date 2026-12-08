@@ -3,21 +3,59 @@ package ssh_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
 )
 
-// watchOf runs c.Watch on the workspace in the background; the events arrive
-// on the returned channel, Watch's error on ended once ctx ends.
+// firstMode fails t unless the watch's first event is its mode, which it
+// returns.
+func firstMode(t *testing.T, events <-chan ssh.WatchEvent, ended <-chan error) string {
+	t.Helper()
+	select {
+	case e := <-events:
+		if e.Kind != ssh.WatchMode || e.Mode == "" {
+			t.Fatalf("first event %+v, want the mode", e)
+		}
+		return e.Mode
+	case err := <-ended:
+		t.Fatalf("the watch ended: %v", err)
+	}
+	return ""
+}
+
+// cut drops the connection through the fake's Drop file and waits until it is
+// gone.
+func cut(t *testing.T, ctx context.Context, w world, drop string) {
+	t.Helper()
+	if err := os.WriteFile(drop, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for w.count(t, "cut") == 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("the connection was not dropped")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// watchOf runs c.Watch in the background, on the workspace unless o names a
+// path; the events arrive on the returned channel, Watch's error on ended.
 func watchOf(ctx context.Context, c *ssh.Connection, o ssh.WatchOptions) (events chan ssh.WatchEvent, ended chan error) {
 	events, ended = make(chan ssh.WatchEvent, 256), make(chan error, 1)
-	o.Path = "."
+	if o.Path == "" {
+		o.Path = "."
+	}
 	go func() { ended <- c.Watch(ctx, o, func(e ssh.WatchEvent) { events <- e }) }()
 	return events, ended
 }
@@ -50,29 +88,13 @@ func TestRemoteWatchResyncsAfterReconnect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	events, ended := watchOf(ctx, c, ssh.WatchOptions{})
-	select {
-	case e := <-events:
-		if e.Kind != ssh.WatchMode || e.Mode == "" {
-			t.Fatalf("first event %+v, want the mode", e)
-		}
-	case err := <-ended:
-		t.Fatalf("the watch ended: %v", err)
-	}
+	firstMode(t, events, ended)
 
 	w.file(t, "one", 10)
 	if e := next(t, ctx, events, ended); e != (ssh.WatchEvent{Kind: ssh.WatchCreate, Name: "one"}) {
 		t.Fatalf("got %+v, want create one", e)
 	}
-	if err := os.WriteFile(drop, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for w.count(t, "cut") == 0 {
-		select {
-		case <-ctx.Done():
-			t.Fatal("the connection was not dropped")
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
+	cut(t, ctx, w, drop)
 	w.file(t, "two", 10)
 	for _, want := range []ssh.WatchEvent{{Kind: ssh.WatchResync}, {Kind: ssh.WatchCreate, Name: "two"}} {
 		if e := next(t, ctx, events, ended); e != want {
@@ -114,56 +136,183 @@ func TestRemoteWatchResyncsAfterReconnect(t *testing.T) {
 	}
 }
 
+// tick advances the fake clock one interval at a time, each time until the
+// poller waits again, at most n times or until done holds for the events
+// seen, which it returns.
+func tick(t *testing.T, m *clock.Manual, every time.Duration, events <-chan ssh.WatchEvent, n int, done func([]ssh.WatchEvent) bool) []ssh.WatchEvent {
+	t.Helper()
+	var seen []ssh.WatchEvent
+	for range n {
+		if !m.BlockUntil(1, 30*time.Second) {
+			t.Fatal("the poller is not waiting on the clock")
+		}
+		m.Advance(every)
+		if !m.BlockUntil(1, 30*time.Second) {
+			t.Fatal("the poller did not wait again")
+		}
+		for len(events) > 0 {
+			seen = append(seen, <-events)
+		}
+		if done(seen) {
+			break
+		}
+	}
+	return seen
+}
+
+// has says whether seen holds e.
+func has(e ssh.WatchEvent) func([]ssh.WatchEvent) bool {
+	return func(seen []ssh.WatchEvent) bool { return slices.Contains(seen, e) }
+}
+
 // Plan scenario "Polling fallback when the helper cannot watch": the stream
-// says mode=poll and a change arrives within two intervals of the fake clock.
+// says mode=poll and a change arrives within two intervals of the fake clock,
+// both from a helper that cannot watch on its host and from an older one of
+// the same protocol that has no fs.watch at all.
 //
 //dsh:test DH-T-SANDBOX-16
 func TestRemoteWatchPollsWhenTheHelperCannotWatch(t *testing.T) {
+	for name, o := range map[string]fakessh.Options{"unsupported": {NoWatch: true}, "no method": {OldHelper: true}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			c := w.open(t, o)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			m := clock.NewManual(time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC))
+			events, ended := watchOf(ctx, c, ssh.WatchOptions{Poll: time.Second, After: m.After})
+			if mode := firstMode(t, events, ended); mode != "poll" {
+				t.Fatalf("mode %q, want poll", mode)
+			}
+			w.file(t, "new", 10)
+			created := ssh.WatchEvent{Kind: ssh.WatchCreate, Name: "new"}
+			if !has(created)(tick(t, m, time.Second, events, 2, has(created))) {
+				t.Fatal("the create was not reported within two poll intervals")
+			}
+			if err := os.Remove(filepath.Join(w.ws, "new")); err != nil {
+				t.Fatal(err)
+			}
+			removed := ssh.WatchEvent{Kind: ssh.WatchRemove, Name: "new"}
+			if !has(removed)(tick(t, m, time.Second, events, 2, has(removed))) {
+				t.Fatal("the remove was not reported within two poll intervals")
+			}
+			cancel()
+			if err := <-ended; !errors.Is(err, context.Canceled) {
+				t.Fatalf("the watch ended with %v", err)
+			}
+		})
+	}
+}
+
+// A connection lost while the poller waits is redialled by the next list
+// without an error; what changed meanwhile still comes after a resync.
+//
+//dsh:test DH-T-SANDBOX-16
+func TestRemoteWatchPollResyncsAfterADropBetweenPolls(t *testing.T) {
 	w := newWorld(t)
-	c := w.open(t, fakessh.Options{NoWatch: true})
+	drop := filepath.Join(t.TempDir(), "drop")
+	c := w.open(t, fakessh.Options{NoWatch: true, Drop: drop})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	m := clock.NewManual(time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC))
 	events, ended := watchOf(ctx, c, ssh.WatchOptions{Poll: time.Second, After: m.After})
-	select {
-	case e := <-events:
-		if e != (ssh.WatchEvent{Kind: ssh.WatchMode, Mode: "poll"}) {
-			t.Fatalf("first event %+v, want mode=poll", e)
+	firstMode(t, events, ended)
+	w.file(t, "one", 10)
+	one := ssh.WatchEvent{Kind: ssh.WatchCreate, Name: "one"}
+	if !has(one)(tick(t, m, time.Second, events, 2, has(one))) {
+		t.Fatal("the first create was not reported")
+	}
+	if !m.BlockUntil(1, 30*time.Second) {
+		t.Fatal("the poller is not waiting on the clock")
+	}
+	cut(t, ctx, w, drop)
+	w.file(t, "two", 10)
+	two := ssh.WatchEvent{Kind: ssh.WatchCreate, Name: "two"}
+	var got []ssh.WatchEvent
+	for _, e := range tick(t, m, time.Second, events, 3, has(two)) {
+		if e.Kind != ssh.WatchMode && e.Kind != ssh.WatchChange {
+			got = append(got, e)
 		}
-	case err := <-ended:
-		t.Fatalf("the watch ended: %v", err)
 	}
-	// within advances the fake clock by up to two intervals, each time until
-	// the poller waits again, and returns the first create or remove of name.
-	within := func(kind, name string) bool {
-		for range 2 {
-			if !m.BlockUntil(1, 30*time.Second) {
-				t.Fatal("the poller is not waiting on the clock")
-			}
-			m.Advance(time.Second)
-			if !m.BlockUntil(1, 30*time.Second) {
-				t.Fatal("the poller did not wait again")
-			}
-			for len(events) > 0 {
-				if e := <-events; e.Kind == kind && e.Name == name {
-					return true
-				}
-			}
-		}
-		return false
+	if want := []ssh.WatchEvent{{Kind: ssh.WatchResync}, two}; !slices.Equal(got, want) {
+		t.Fatalf("after the drop got %+v, want %+v", got, want)
 	}
-	w.file(t, "new", 10)
-	if !within(ssh.WatchCreate, "new") {
-		t.Fatal("the create was not reported within two poll intervals")
-	}
-	if err := os.Remove(filepath.Join(w.ws, "new")); err != nil {
-		t.Fatal(err)
-	}
-	if !within(ssh.WatchRemove, "new") {
-		t.Fatal("the remove was not reported within two poll intervals")
+	if c.Dials() != 2 {
+		t.Fatalf("dials %d, want one redial", c.Dials())
 	}
 	cancel()
 	if err := <-ended; !errors.Is(err, context.Canceled) {
 		t.Fatalf("the watch ended with %v", err)
+	}
+}
+
+// A directory that grows past the watch's limit ends the watch with
+// fs/too-large, in either mode, instead of reporting the entry the cut listing
+// leaves out as removed.
+func TestRemoteWatchRefusesAListingPastItsLimit(t *testing.T) {
+	for name, o := range map[string]fakessh.Options{"watch": {}, "poll": {NoWatch: true}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.file(t, "b", 1)
+			w.file(t, "c", 1)
+			c := w.open(t, o)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			m := clock.NewManual(time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC))
+			events, ended := watchOf(ctx, c, ssh.WatchOptions{Limit: 2, Poll: time.Second, After: m.After})
+			firstMode(t, events, ended)
+			w.file(t, "a", 1)
+			if name == "poll" {
+				if !m.BlockUntil(1, 30*time.Second) {
+					t.Fatal("the poller is not waiting on the clock")
+				}
+				m.Advance(time.Second)
+			}
+			select {
+			case err := <-ended:
+				if !herr.Has(err, wfs.CodeTooLarge) {
+					t.Fatalf("the watch ended with %v, want %s", err, wfs.CodeTooLarge)
+				}
+			case <-ctx.Done():
+				t.Fatal("the watch went on past its limit")
+			}
+			for len(events) > 0 {
+				if e := <-events; e.Kind == ssh.WatchRemove || e.Kind == ssh.WatchCreate {
+					t.Fatalf("a cut listing was reported as %+v", e)
+				}
+			}
+		})
+	}
+}
+
+// A watched directory that goes away ends the watch with the helper's own
+// filesystem error, never a cancellation of the caller's live context; one
+// that does not exist is refused at once, not polled.
+func TestRemoteWatchEndsWithTheHelpersError(t *testing.T) {
+	w := newWorld(t)
+	c := w.open(t, fakessh.Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := c.Watch(ctx, ssh.WatchOptions{Path: "missing"}, func(ssh.WatchEvent) {}); !herr.Has(err, wfs.CodeNotFound) {
+		t.Fatalf("watch of a missing directory: %v, want %s", err, wfs.CodeNotFound)
+	}
+	for i := range 5 {
+		name := fmt.Sprint("sub", i)
+		if err := os.Mkdir(filepath.Join(w.ws, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		events, ended := watchOf(ctx, c, ssh.WatchOptions{Path: name})
+		firstMode(t, events, ended)
+		if err := os.RemoveAll(filepath.Join(w.ws, name)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-ended:
+			r, _ := herr.ReasonOf(err)
+			if errors.Is(err, context.Canceled) || !slices.Contains(wfs.Codes, r) {
+				t.Fatalf("watch %d ended with %v (%q), want the helper's filesystem error", i, err, r)
+			}
+		case <-ctx.Done():
+			t.Fatal("the watch of a removed directory went on")
+		}
 	}
 }

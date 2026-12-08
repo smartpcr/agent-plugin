@@ -139,6 +139,7 @@ func serve(words []string) int {
 	}
 	o.Digest = os.Getenv("FAKE_SSH_DIGEST")
 	o.NoWatch = os.Getenv("FAKE_SSH_NO_WATCH") != ""
+	o.NoWatchMethod = os.Getenv("FAKE_SSH_OLD_HELPER") != ""
 	if v := os.Getenv("FAKE_SSH_DROP"); v != "" {
 		go dropOn(v)
 	}

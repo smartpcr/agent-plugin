@@ -93,6 +93,9 @@ type Options struct {
 	// NoWatch makes the helper answer fs.watch as unsupported, so the host
 	// polls; without it the helper watches (the watch-capable mode).
 	NoWatch bool
+	// OldHelper makes the helper lack fs.watch altogether, as one of the same
+	// protocol built before it (jsonrpc/method-not-found), so the host polls.
+	OldHelper bool
 	// Drop, when set, is a file whose appearance drops the connection once: the
 	// fake that removes it ends abruptly (exit 255), and a redial is served.
 	Drop string
@@ -109,6 +112,9 @@ func (o Options) Env() []string {
 	}
 	if o.NoWatch {
 		env = append(env, "FAKE_SSH_NO_WATCH=1")
+	}
+	if o.OldHelper {
+		env = append(env, "FAKE_SSH_OLD_HELPER=1")
 	}
 	if o.Drop != "" {
 		env = append(env, "FAKE_SSH_DROP="+o.Drop)

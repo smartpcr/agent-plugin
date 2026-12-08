@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 )
 
 // Watch defaults.
@@ -32,11 +34,14 @@ type WatchOptions struct {
 
 // Watch reports the changes of a remote directory's entries to fn until ctx
 // ends (DH-D-SANDBOX-10). The helper sends listings on a stream of their own;
-// a helper that cannot watch is polled with fs.list every Poll instead, which
-// a mode event says ("poll"). A lost connection is redialled and followed by a
-// resync event, after which only what changed meanwhile is reported, once. fn
-// runs on Watch's goroutine. Watch returns ctx's cause, or the error that ended
-// it: a failed redial, a refused path, a protocol fault.
+// a helper that cannot watch, or an older one without fs.watch, is polled with
+// fs.list every Poll instead, which a mode event says ("poll"). A lost
+// connection, noticed or not, is redialled and followed by a resync event,
+// after which only what changed meanwhile is reported, once. fn runs on
+// Watch's goroutine. Watch returns ctx's cause, or the error that ended it: a
+// failed redial, a refused path, a protocol fault, or fs/too-large for a
+// directory with more than Limit entries, whose changes a bounded listing
+// cannot tell (an entry past the limit would look removed).
 func (c *Connection) Watch(ctx context.Context, o WatchOptions, fn func(WatchEvent)) error {
 	if o.Limit <= 0 {
 		o.Limit = DefaultWatchLimit
@@ -51,13 +56,24 @@ func (c *Connection) Watch(ctx context.Context, o WatchOptions, fn func(WatchEve
 		switch {
 		case ctx.Err() != nil:
 			return context.Cause(ctx)
-		case herr.Has(err, ReasonUnsupportedRemote):
+		case cannotWatch(err):
 			return c.poll(ctx, o, w)
 		case !herr.Has(err, ReasonConnectionLost):
 			return err
 		}
 		w.lost()
 	}
+}
+
+// cannotWatch says the helper offers no watch: it cannot watch on its host, or
+// it is a helper of the same protocol built before fs.watch existed.
+func cannotWatch(err error) bool {
+	return herr.Has(err, ReasonUnsupportedRemote) || herr.Has(err, herr.Reason(jsonrpc.ReasonMethodNotFound))
+}
+
+// tooMany is the error for a listing cut at o.Limit.
+func tooMany(o WatchOptions) error {
+	return herr.Newf(wfs.CodeTooLarge, "watch %s: the directory has more than %d entries, so its changes cannot be told", o.Path, o.Limit)
 }
 
 // watchOn runs one fs.watch on link l until it ends.
@@ -90,9 +106,18 @@ func (c *Connection) watchOn(ctx context.Context, l *link, o WatchOptions, w *di
 			perr = herr.Wrap(ReasonProtocol, err, "watch "+o.Path+": a listing is not JSON")
 			break
 		}
+		if ls.Truncated {
+			perr = tooMany(o)
+			break
+		}
 		w.apply(ls.Mode, ls.Entries)
 	}
-	cancel()
+	if perr != nil || sc.Err() != nil {
+		cancel()
+	}
+	// A helper that ends the watch closes the stream before its reply is sent;
+	// the reply says why (a removed directory, say), so it is awaited, not
+	// cancelled. It comes, or the link's loss or ctx's end ends the call.
 	cerr := <-done
 	switch {
 	case l.dead():
@@ -108,7 +133,8 @@ func (c *Connection) watchOn(ctx context.Context, l *link, o WatchOptions, w *di
 }
 
 // poll lists o.Path every o.Poll; a lost connection is redialled by the next
-// list and followed by a resync.
+// list and followed by a resync. A link lost between two lists is redialled
+// without an error, so the link each list ran on is compared too.
 func (c *Connection) poll(ctx context.Context, o WatchOptions, w *differ) error {
 	after, every := o.After, o.Poll
 	if after == nil {
@@ -117,10 +143,21 @@ func (c *Connection) poll(ctx context.Context, o WatchOptions, w *differ) error 
 	if every <= 0 {
 		every = DefaultWatchPoll
 	}
+	var on *link
 	for {
-		r, err := c.List(ctx, ListParams{Path: o.Path, Limit: o.Limit})
+		var r ListResult
+		l, err := c.link(ctx)
+		if err == nil {
+			err = c.call(ctx, l, MethodList, ListParams{Path: o.Path, Limit: o.Limit}, &r, false)
+		}
 		switch {
+		case err == nil && r.Truncated:
+			return tooMany(o)
 		case err == nil:
+			if on != nil && l != on {
+				w.lost()
+			}
+			on = l
 			w.apply("poll", r.Entries)
 		case ctx.Err() != nil:
 			return context.Cause(ctx)
