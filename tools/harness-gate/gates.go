@@ -704,6 +704,9 @@ func (c *Config) scenarioIndexGate(_ context.Context, w io.Writer) error {
 	if err := acceptance.Check(x, scenarios); err != nil {
 		return err
 	}
+	if err := acceptance.CheckM5Index(x); err != nil {
+		return err
+	}
 	if err := acceptance.CheckBoundary(c.Root, x, scenarios); err != nil {
 		return err
 	}

@@ -15,6 +15,11 @@ import (
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 )
 
+// ResultPending is the result of a scenario row of an M5 skeleton record that has not
+// run (implementation-plan Stage 1.2): not a run, so D-M5-1 does not refuse it, and
+// not an outcome, so it never closes its stage (judge reads it as unknown).
+const ResultPending = "pending"
+
 // M5Stages are the stages of harness:DSH-M5 (impl.md DH-S-49..DH-S-59): DH-S-58 is its
 // acceptance stage, every other closes with --built.
 var M5Stages = stages(49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59)
@@ -291,7 +296,7 @@ func CheckM5Records(root string, x *acceptance.Index, s48 StageState, lint Evide
 // state s48 without a closed ClosureRecord: "no DH-S-58 or DH-S-59 run is recorded
 // while DH-S-48 is open" (D-M5-1), whatever the record's status line or run kind reads.
 // Each scenario row with a result is such a run, except a gate row (always admitted);
-// a skeleton with no result recorded holds none.
+// a skeleton with no result recorded, or with ResultPending, holds none.
 func lateStageRuns(stage string, rec *Record, s48 StageState) []string {
 	if stage != "DH-S-58" && stage != "DH-S-59" {
 		return nil
@@ -303,7 +308,7 @@ func lateStageRuns(stage string, rec *Record, s48 StageState) []string {
 	var out []string
 	for _, r := range rec.Scenarios.Rows {
 		result := strings.TrimSpace(r.Get("result"))
-		if result == "" || result == "--" || strings.EqualFold(r.Get("venue"), "gate") {
+		if result == "" || result == "--" || strings.EqualFold(result, ResultPending) || strings.EqualFold(r.Get("venue"), "gate") {
 			continue
 		}
 		out = append(out, fmt.Sprintf("%s:%d: %s reads %q, a recorded run: %s", rec.Path, r.Line, r.Get("scenario"), result, why))

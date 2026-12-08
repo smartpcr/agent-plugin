@@ -1,0 +1,43 @@
+# DH-S-56 evidence
+
+Closure status: open
+
+Evidence record of [impl.md DH-S-56](../../../harness/impl.md#dh-s-56), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no step is built, no scenario has run, and nothing below is a record of a run. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
+
+## Steps
+
+| Step | Deliverable | Commit | Notes |
+| --- | --- | --- | --- |
+| 56.1 | DH-D-XINSPECT-1 |  |  |
+| 56.2 | DH-D-XINSPECT-2 |  |  |
+| 56.3 | DH-D-XINSPECT-3 |  |  |
+| 56.4 | DH-D-UIWORK-2 |  |  |
+| 56.5 | DH-D-UIWORK-3 |  |  |
+| 56.6 | DH-D-XINSPECT-4 |  |  |
+| 56.7 | DH-D-XINSPECT-5 |  |  |
+| 56.8 | DH-D-XINSPECT-6 |  |  |
+| 56.9 | DH-D-XINSPECT-7 |  |  |
+| 56.10 | -- |  |  |
+
+## Scenarios
+
+A `later` row is authored by this stage and runs at its DH-S-58 step; its result is recorded in [DH-S-58.md](DH-S-58.md).
+
+| Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| DH-E-XINSPECT-4 | 56.10 | -- | guarded |  |  | pending |  |  |  |
+| DH-E-XINSPECT-1 | 58.15 | -- | later |  |  | pending |  |  |  |
+| DH-E-XINSPECT-2 | 58.15 | -- | later |  |  | pending |  |  |  |
+| DH-E-XINSPECT-3 | 58.15 | -- | later |  |  | pending |  |  |  |
+
+## Manual checks register
+
+| Step | Check | Seen | Operator | Commit | Label |
+| --- | --- | --- | --- | --- | --- |
+
+## Owner defaults (M2-C-4)
+
+| Default | Raised in | Confirmed | By | Commit |
+| --- | --- | --- | --- | --- |
+
+## ClosureRecord

@@ -951,6 +951,230 @@ stages:
       authored: DH-S-48
       credential: claude-session
 
+  # harness:DSH-M5 (implementation-plan Stage 1.2; tech-spec sec. 2.1 "Count check"):
+  # 15 guarded scenarios run in their build stages (50.9: 5, 52.14: 4, 54.7: 5,
+  # 56.10: 1) and 46 in DH-S-58; the other M5 stages run none. Each scenario is
+  # authored by the build stage named, before its batch or run starts (M5-W-5). No
+  # M5 stage has a stage-status line and built-through is not raised (D-M5-1).
+  DH-S-49: []
+  # Venue guarded: batch 50.9 (impl.md), authored by DH-S-50.
+  DH-S-50:
+    - id: DH-E-STORE-3
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-STORE-4
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-VIEW-4
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-ELECTRONUPDATER-2
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-WEBAPP-3
+      authored: DH-S-50
+      credential: none
+  DH-S-51: []
+  # Venue guarded: batch 52.14 (impl.md), authored by DH-S-52.
+  DH-S-52:
+    - id: DH-E-BOOT-5
+      authored: DH-S-52
+      credential: claude-session
+    - id: DH-E-EXT-3
+      authored: DH-S-52
+      credential: claude-session
+    - id: DH-E-CONNECT-3
+      authored: DH-S-52
+      credential: none
+    - id: DH-E-UISET-5
+      authored: DH-S-52
+      credential: none
+  DH-S-53: []
+  # Venue guarded: batch 54.7 (impl.md), authored by DH-S-54.
+  DH-S-54:
+    - id: DH-E-XFORGE-1
+      authored: DH-S-54
+      credential: claude-session
+    - id: DH-E-XFORGE-2
+      authored: DH-S-54
+      credential: none
+    - id: DH-E-XFORGE-4
+      authored: DH-S-54
+      credential: none
+    - id: DH-E-SUBAGENT-7
+      authored: DH-S-54
+      credential: none
+    - id: DH-E-XFORGE-3
+      authored: DH-S-54
+      credential: none
+  DH-S-55: []
+  # Venue guarded: batch 56.10 (impl.md), authored by DH-S-56.
+  DH-S-56:
+    - id: DH-E-XINSPECT-4
+      authored: DH-S-56
+      credential: claude-session
+  DH-S-57: []
+  # The real-environment batch, impl.md steps 58.1..58.19.
+  DH-S-58:
+    # 58.1
+    - id: DH-E-LLM-7
+      authored: DH-S-51
+      credential: none
+    - id: DH-E-LLM-8
+      authored: DH-S-51
+      credential: none
+    - id: DH-E-LLM-9
+      authored: DH-S-51
+      credential: none
+    # 58.2
+    - id: DH-E-HOST-3
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-UISET-2
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-HUMAN-5
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-ELECTRONUPDATER-1
+      authored: DH-S-50
+      credential: none
+    # 58.3
+    - id: DH-E-HOST-5
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-UISIDE-4
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-UICHAT-6
+      authored: DH-S-50
+      credential: none
+    # 58.4
+    - id: DH-E-CONNECT-2
+      authored: DH-S-52
+      credential: none
+    - id: DH-E-CONNECT-4
+      authored: DH-S-52
+      credential: none
+    # 58.5
+    - id: DH-E-PTC-6
+      authored: DH-S-52
+      credential: claude-session
+    - id: DH-E-UIWORK-2
+      authored: DH-S-52
+      credential: claude-session
+    # 58.6
+    - id: DH-E-PYSDK-4
+      authored: DH-S-52
+      credential: claude-session
+    # 58.7
+    - id: DH-E-SUBAGENT-4
+      authored: DH-S-52
+      credential: none
+    - id: DH-E-SUBAGENT-5
+      authored: DH-S-52
+      credential: claude-session
+    - id: DH-E-ACPSDK-2
+      authored: DH-S-52
+      credential: none
+    - id: DH-E-CLAUDEAGENTSDK-1
+      authored: DH-S-52
+      credential: claude-session
+    - id: DH-E-CODEX-1
+      authored: DH-S-52
+      credential: none
+    # 58.8
+    - id: DH-E-OAR-1
+      authored: DH-S-55
+      credential: none
+    - id: DH-E-XHOOKS-4
+      authored: DH-S-55
+      credential: none
+    # 58.9
+    - id: DH-E-MEDIA-4
+      authored: DH-S-53
+      credential: none
+    - id: DH-E-XCUA-2
+      authored: DH-S-53
+      credential: none
+    - id: DH-E-XCUA-3
+      authored: DH-S-53
+      credential: none
+    # 58.10
+    - id: DH-E-MEDIA-5
+      authored: DH-S-53
+      credential: none
+    - id: DH-E-XCUA-1
+      authored: DH-S-53
+      credential: none
+    # 58.11
+    - id: DH-E-XCUA-4
+      authored: DH-S-53
+      credential: none
+    # 58.12
+    - id: DH-E-XHOOKS-1
+      authored: DH-S-55
+      credential: claude-session
+    - id: DH-E-XHOOKS-2
+      authored: DH-S-55
+      credential: claude-session
+    # 58.13
+    - id: DH-E-XHOOKS-3
+      authored: DH-S-55
+      credential: none
+    # 58.14
+    - id: DH-E-XHOOKS-5
+      authored: DH-S-55
+      credential: none
+    # 58.15
+    - id: DH-E-XINSPECT-1
+      authored: DH-S-56
+      credential: claude-session
+    - id: DH-E-XINSPECT-2
+      authored: DH-S-56
+      credential: claude-session
+    - id: DH-E-XINSPECT-3
+      authored: DH-S-56
+      credential: claude-session
+    # 58.16
+    - id: DH-E-XSHARE-1
+      authored: DH-S-57
+      credential: none
+    - id: DH-E-XSHARE-2
+      authored: DH-S-57
+      credential: none
+    # 58.17
+    - id: DH-E-XMISC-1
+      authored: DH-S-57
+      credential: claude-session
+    - id: DH-E-XMISC-2
+      authored: DH-S-57
+      credential: none
+    - id: DH-E-XMISC-3
+      authored: DH-S-57
+      credential: claude-session
+    - id: DH-E-XMISC-4
+      authored: DH-S-57
+      credential: claude-session
+    # 58.18
+    - id: DH-E-HOST-10
+      authored: DH-S-50
+      credential: none
+    - id: DH-E-HOST-12
+      authored: DH-S-50
+      credential: none
+    # 58.19
+    - id: DH-E-CONTEXT-6
+      authored: DH-S-49
+      credential: none
+    - id: DH-E-CONNECT-8
+      authored: DH-S-49
+      credential: none
+    - id: DH-E-MEDIA-6
+      authored: DH-S-49
+      credential: none
+  DH-S-59: []
+
 # Stage status of harness:DSH-M4 (implementation-plan Stage 1.1): every stage stays
 # open until its ClosureRecord closes. Stage 5.4: DH-S-23..DH-S-31 records read open
 # (not admitted as built), and DH-S-32's ClosureRecord has 0 of 17 rows pass (every
