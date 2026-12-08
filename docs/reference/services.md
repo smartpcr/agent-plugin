@@ -27,10 +27,12 @@ A service is a key a component provides to the tree; another component injects i
 | `host.access` | `host.access` |
 | `host.auth` | `host.auth` |
 | `host.conversation` | `host.conversation` |
+| `host.inspect` | `host.inspect` |
 | `host.inventory` | `host.inventory` |
 | `host.launch` | `host.launch` |
 | `host.listen` | `host.listen` |
 | `host.otlplog` | `host.otlplog` |
+| `host.report` | `host.report` |
 | `host.routes.sessions.drafts` | `ui.composer` |
 | `host.routes.settings.view` | `ui.settings` |
 | `host.sharing.configured` | `host.sharing` |
@@ -127,10 +129,13 @@ Every component a layer may name, the config type it takes, the services it prov
 | `host.assets` |  |  |  | all |
 | `host.auth` | `auth.Config` | `host.auth` |  | all |
 | `host.conversation` | `conversation.Config` | `host.conversation` |  | all |
+| `host.inspect` |  | `host.inspect` |  | all |
+| `host.inspect.route` |  |  |  | all |
 | `host.inventory` |  | `host.inventory` |  | all |
 | `host.launch` | `launch.Config` | `host.launch` |  | all |
 | `host.listen` | `listen.Config` | `host.listen` |  | all |
 | `host.otlplog` | `struct {}` | `host.otlplog` |  | all |
+| `host.report` | `report.Config` | `host.report` |  | all |
 | `host.routes.files` |  |  |  | all |
 | `host.routes.jobs` | `jobs.Config` |  |  | all |
 | `host.routes.sessions` | `sessions.Config` |  |  | all |
@@ -196,6 +201,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `terminal.service` | `terminal.Config` | `world.terminal` |  | all |
 | `tool.ask-user` | `struct {}` |  |  | all |
 | `tool.goal` |  |  |  | all |
+| `tool.inspect` |  |  |  | all |
 | `tool.jobs` | `jobtools.Config` |  |  | all |
 | `tool.present` | `present.Config` |  |  | all |
 | `tool.schedule` |  |  |  | all |
@@ -236,6 +242,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.toolcard` |  |  |  | all |
 | `ui.trajectory` |  |  |  | all |
 | `ui.transcript` | `transcript.Config` | `ui.transcript` |  | all |
+| `ui.usage` |  |  |  | all |
 | `ui.workflow-run` |  |  |  | all |
 | `util.egress` | `egress.Config` | `egress` |  | all |
 | `util.watch` | `watch.Options` | `watch` |  | all |

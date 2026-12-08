@@ -112,6 +112,12 @@ func (c *Candidate) render() string {
 		}
 		line("  %s %s sha256:%s %s", a.Platform, a.Name, a.SHA256, acc)
 	}
+	if ups := of(KindUpdateMetadata); len(ups) > 0 {
+		line("update metadata (C243, release kind %s):", c.Kind)
+		for _, a := range ups {
+			line("  %s sha256:%s", a.Name, a.SHA256)
+		}
+	}
 	line("macOS assets: none (D-4, M4-C-11; 46.5 not run (macos-return-stage))")
 	return b.String()
 }

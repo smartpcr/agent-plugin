@@ -11,6 +11,9 @@
 // tags on the release commit and the GitHub Release. A release that already exists is
 // left alone, so a re-run creates nothing twice (DH-ADR-TOOLCHAIN-13). Once 46.4 is
 // ticked, RetireAcceptanceDraft deletes the acceptance-wheel draft release (M4-C-12).
+//
+// A test-key release also runs the update-metadata step (updatemanifest.go, C243) in
+// Prepare and attaches its four signed files; a public M5 release never does (D-M5-6).
 package publish
 
 import (
@@ -120,7 +123,13 @@ type Step struct {
 	Wheels func(ctx context.Context, version, binDir, outDir string) ([]string, error)
 	// Provenance is the M4-C-12 check (Provenance.Check); nil refuses to publish.
 	Provenance func(ctx context.Context) error
-	Log        io.Writer
+	// Kind is the release kind; empty is ReleasePublic. Only ReleaseTestKey calls
+	// UpdateMetadata, the separately invoked update-metadata step (C243, D-M5-6), which
+	// writes the four update-metadata files of the candidate into dir
+	// (UpdateMetadata.Write); its assets are attached with the release.
+	Kind           ReleaseKind
+	UpdateMetadata func(ctx context.Context, dir string, c *Candidate) ([]Asset, error)
+	Log            io.Writer
 }
 
 func (s Step) logf(format string, args ...any) {
@@ -155,6 +164,9 @@ func (s Step) Publish(ctx context.Context, c *Candidate) error {
 		}
 		if a.Kind == KindArchive && strings.HasPrefix(a.Platform, "windows/") && c.Signatures[a.Platform] == "" {
 			errs = append(errs, fmt.Errorf("%s: its dsh.exe has no verified signature; an unsigned Windows build never publishes (46.6, M4-C-16)", a.Name))
+		}
+		if c.Kind != ReleaseTestKey && (a.Kind == KindUpdateMetadata || slices.Contains(UpdateMetadataFiles, a.Name)) {
+			errs = append(errs, fmt.Errorf("%s: a public release attaches no update metadata (D-M5-6, M5-C-5)", a.Name))
 		}
 		if err := s.verifyAsset(ctx, c, a); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", a.Name, err))
