@@ -443,6 +443,16 @@ upstream; tests in `cordis/unload_test.go`):
   object config, so a file edit and a runtime edit to different fields of one entry
   both survive. A field both sides changed differently keeps the file's value and logs
   one conflict naming the entry and field.
+- **Mounted groups** (`DH-D-LOADER-14`; `loader/mount_test.go`). A group entry with
+  `mount: <file>` takes the entries of that file (a config file's array, path relative
+  to the file that names it) as its children. Only a `LayerSet` reads it: it expands the
+  mount when the insert applies, so a later layer can override or merge a mounted
+  child, and it re-reads and watches the file with its layers, so an edit reloads only
+  the children it changed. The mounted file is never written; a runtime edit of a
+  mounted child is an operation of the writable layer. A missing file gives no children;
+  a mount cycle is refused; both are logged. A file that was mounted and then
+  disappears, cannot be read or does not parse is logged and keeps its last children.
+  `mount` needs `group: true` and excludes `children`; `source` is not a key.
 
 ## Upstream
 

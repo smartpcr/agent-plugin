@@ -177,6 +177,12 @@ var LayerSetComponent = cordis.Construct("LayerSet", newLayerSet, cordis.WithInj
 // over the new document; only a file that changes yet again before the rename fails
 // the write with a *StaleLayerError, keeping the other writer's content. The other
 // layer files are only ever read. Every read and write runs under one lock, in order.
+//
+// A group an insert adds with a mount takes the entries of that file as children,
+// before the insert applies, so a later operation can name a mounted child. A read
+// re-reads every mounted file too, and a change to one reloads only the children it
+// changed. A mounted file is never written: a runtime edit of a mounted child is
+// saved as an operation of the writable layer, like any other.
 type LayerSet struct {
 	ctx      *cordis.Context
 	options  LayerSetOptions
@@ -196,6 +202,10 @@ type LayerSet struct {
 	// segment is an id a layer gave, not one the loader generated
 	addressable map[string]bool
 	index       *Index
+	// mounts are the files mounted groups name, by absolute path, as last read, and
+	// mountsUsed those the composition of the current read mounted; guarded by serial
+	mounts     map[string]*mountState
+	mountsUsed map[string]bool
 
 	mu          sync.Mutex
 	disposed    bool
@@ -203,6 +213,9 @@ type LayerSet struct {
 	writeQueued bool
 	tasks       sync.WaitGroup
 	tempCounter int
+	// watchedMounts holds the content of each mounted file as last read, so the
+	// watcher compares a file it starts watching with what was composed. Guarded by mu.
+	watchedMounts map[string][]byte
 	// fileIO keeps the watcher's poll from holding a layer file open while replace
 	// renames a write over it, which Windows refuses (M1-G-GATE-15.3; see
 	// ConfigFile.fileIO).
@@ -232,7 +245,7 @@ func newLayerSet(ctx *cordis.Context, options LayerSetOptions) (*LayerSet, error
 	if options.PollInterval <= 0 {
 		options.PollInterval = 100 * time.Millisecond
 	}
-	s := &LayerSet{ctx: ctx, options: options, loader: loader}
+	s := &LayerSet{ctx: ctx, options: options, loader: loader, mounts: map[string]*mountState{}}
 	for _, layer := range options.Layers {
 		state := &layerState{Layer: layer}
 		state.Ops = slices.Clone(layer.Ops)
@@ -281,10 +294,12 @@ func (s *LayerSet) Init() error {
 	}
 	s.serial.Lock()
 	s.readFiles()
-	tree, index, issues := Compose(s.snapshotLayers(false))
+	s.mountsUsed = map[string]bool{}
+	tree, index, issues := s.compose(s.snapshotLayers(false))
 	s.report(issues)
 	assignStableIDs(tree, "", nil)
 	s.lower = s.composeLower(tree)
+	s.settleMounts()
 	publish, err := s.loader.applyDeferred(tree, issues)
 	if err == nil {
 		s.base, s.index = cloneAll(tree), index
@@ -421,10 +436,12 @@ func (s *LayerSet) readFiles() bool {
 // with the runtime edits. It reports whether runtime edits survived the merge and so
 // need writing.
 func (s *LayerSet) readLocked() bool {
-	if !s.readFiles() {
+	layersChanged := s.readFiles()
+	if !s.readMounts() && !layersChanged {
 		return false
 	}
-	theirs, index, issues := Compose(s.snapshotLayers(false))
+	s.mountsUsed = map[string]bool{}
+	theirs, index, issues := s.compose(s.snapshotLayers(false))
 	s.report(issues)
 	assignStableIDs(theirs, "", s.base)
 	merged, conflicts := merge(s.base, s.loader.Snapshot(), theirs)
@@ -439,6 +456,7 @@ func (s *LayerSet) readLocked() bool {
 	s.base, s.index = cloneAll(theirs), index
 	s.pending = chain(s.pending, publish)
 	s.lower = s.composeLower(theirs)
+	s.settleMounts()
 	return !sameTree(merged, theirs)
 }
 
@@ -465,7 +483,7 @@ func chain(first, second func()) func() {
 // entries taken from tree, the full composition, and records which of its ids a
 // layer operation can name.
 func (s *LayerSet) composeLower(tree []EntryOptions) []EntryOptions {
-	lower, _, _ := Compose(s.snapshotLayers(true))
+	lower, _, _ := s.compose(s.snapshotLayers(true))
 	s.addressable = addressableIDs(lower, "", map[string]bool{})
 	assignStableIDs(lower, "", tree)
 	return lower
@@ -508,6 +526,161 @@ func sameTree(a, b []EntryOptions) bool {
 	return bytes.Equal(left, right)
 }
 
+// ----------------------------------------------------------------- mounts
+
+// mountState is one mounted file and what was last read of it. Guarded by serial.
+type mountState struct {
+	loaded  bool
+	exists  bool
+	data    []byte
+	sum     [sha256.Size]byte
+	entries []EntryOptions
+	// fault is why the file gives no children, or why it keeps those last read
+	fault error
+}
+
+// compose composes layers as Compose does, giving each mounted group the entries of
+// its file as children.
+func (s *LayerSet) compose(layers []Layer) ([]EntryOptions, *Index, []Issue) {
+	return composeMounting(layers, func(entries []EntryOptions, parentID string) []Issue {
+		return s.mount(entries, parentID, nil)
+	})
+}
+
+// mount gives every group with a mount among entries and their descendants the
+// entries of its file as children, and returns the issues of doing so. stack holds
+// the files being mounted, so a file that mounts itself, directly or through
+// another, is refused instead of recursing.
+func (s *LayerSet) mount(entries []EntryOptions, parentID string, stack []string) []Issue {
+	var issues []Issue
+	for i := range entries {
+		entry := &entries[i]
+		id := compose(parentID, entry.ID)
+		if entry.Mount == "" || !entry.Group {
+			issues = append(issues, s.mount(entry.Children, id, stack)...)
+			continue
+		}
+		entry.Children = nil
+		path := mountPath(*entry)
+		fail := func(format string, args ...any) {
+			pos, at := entry.position("mount")
+			if at == "" {
+				at = id
+			}
+			issues = append(issues, Issue{Pos: pos, Path: at, Message: fmt.Sprintf(format, args...)})
+		}
+		if slices.Contains(stack, path) {
+			fail("group %q mounts %s, which is already being mounted", id, path)
+			continue
+		}
+		state := s.mounts[path]
+		if state == nil {
+			state = &mountState{}
+			s.mounts[path] = state
+			s.readMount(path, state)
+		}
+		if s.mountsUsed != nil {
+			s.mountsUsed[path] = true
+		}
+		if state.fault != nil {
+			fail("group %q: %v", id, state.fault)
+		}
+		children := cloneAll(state.entries)
+		issues = append(issues, s.mount(children, id, append(slices.Clone(stack), path))...)
+		entry.Children = children
+	}
+	return issues
+}
+
+// mountPath resolves an entry's mount against the directory of the file the entry
+// was read from, or against the working directory for an entry built in code.
+func mountPath(entry EntryOptions) string {
+	path := filepath.FromSlash(entry.Mount)
+	if file := entry.Position().File; !filepath.IsAbs(path) && file != "" {
+		path = filepath.Join(filepath.Dir(file), path)
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return filepath.Clean(path)
+}
+
+// readMounts reads every mounted file again and reports whether one now gives other
+// children than when it was last read.
+func (s *LayerSet) readMounts() bool {
+	changed := false
+	for path, state := range s.mounts {
+		if s.readMount(path, state) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+// readMount reads a mounted file, an array of entries, into state and reports
+// whether the children it gives changed. As with a layer file, a file that cannot be
+// read or parsed, or that disappears after it was read, keeps the children last read
+// from it; a file missing from the start gives none.
+func (s *LayerSet) readMount(path string, state *mountState) bool {
+	keep := func(fault error) bool {
+		if state.fault == nil || state.fault.Error() != fault.Error() {
+			s.ctx.Logger().Warnf("%v", fault)
+		}
+		state.loaded, state.fault = true, fault
+		return false
+	}
+	data, exists, err := readLayerFile(path)
+	switch {
+	case err != nil:
+		return keep(fmt.Errorf("cannot read mounted file %s: %w; keeping its last children", path, err))
+	case !exists && state.exists:
+		return keep(fmt.Errorf("mounted file %s disappeared; keeping its last children", path))
+	case !exists:
+		state.loaded, state.fault = true, fmt.Errorf("mounted file %s does not exist", path)
+		return false
+	}
+	sum := sha256.Sum256(data)
+	if state.exists && state.sum == sum {
+		state.fault = nil
+		return false
+	}
+	codec := s.options.Codec
+	if codec == nil {
+		codec = CodecFor(path)
+	}
+	doc, err := Parse(codec, path, data)
+	if err != nil {
+		return keep(fmt.Errorf("mounted file %s is not an array of entries (%v); keeping its last children", path, err))
+	}
+	normalize(doc.Entries)
+	state.loaded, state.exists, state.data, state.sum, state.entries, state.fault = true, true, data, sum, doc.Entries, nil
+	return true
+}
+
+// settleMounts forgets the files the current read's composition no longer mounts
+// and hands the others to the watcher.
+func (s *LayerSet) settleMounts() {
+	watched := make(map[string][]byte, len(s.mounts))
+	for path, state := range s.mounts {
+		if !s.mountsUsed[path] {
+			delete(s.mounts, path)
+			continue
+		}
+		watched[path] = state.data
+	}
+	s.mu.Lock()
+	s.watchedMounts = watched
+	s.mu.Unlock()
+}
+
+// mountedFiles returns the mounted files with their content as last read. The map
+// is replaced, never changed, so the caller may read it unlocked.
+func (s *LayerSet) mountedFiles() map[string][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.watchedMounts
+}
+
 // ----------------------------------------------------------------- writes
 
 func (s *LayerSet) writeLocked() error {
@@ -537,7 +710,7 @@ func (s *LayerSet) writeLocked() error {
 		return err
 	}
 	s.adopt(layer, outcome.text)
-	_, s.index, _ = Compose(s.snapshotLayers(false))
+	_, s.index, _ = s.compose(s.snapshotLayers(false))
 	if outcome.merged == nil {
 		s.base = runtime
 		return err
@@ -600,7 +773,7 @@ func (s *LayerSet) writeFile(layer *layerState, runtime []EntryOptions, text []b
 			}
 		}
 		var theirs []EntryOptions
-		theirs, _, issues = Compose(layers)
+		theirs, _, issues = s.compose(layers)
 		s.report(issues)
 		assignStableIDs(theirs, "", s.base)
 		var conflicts []conflict
@@ -686,7 +859,7 @@ func (s *LayerSet) unreproduced(writable *layerState, text []byte, runtime []Ent
 			layers[i].Ops = doc.Ops
 		}
 	}
-	composed, _, _ := Compose(layers)
+	composed, _, _ := s.compose(layers)
 	assignStableIDs(composed, "", runtime)
 	want, wantOrder := flattenTree(runtime)
 	got, gotOrder := flattenTree(composed)
@@ -916,7 +1089,7 @@ func diffOps(lower, runtime []EntryOptions, previous []Op) []Op {
 	replaced := func(id string) bool {
 		lo, inLower := l[id]
 		ro, inRuntime := r[id]
-		return inLower && inRuntime && (lo.options.Name != ro.options.Name || lo.options.Group != ro.options.Group)
+		return inLower && inRuntime && (lo.options.Name != ro.options.Name || lo.options.Group != ro.options.Group || lo.options.Mount != ro.options.Mount)
 	}
 	gone := func(id string) bool { _, ok := r[id]; return !ok || replaced(id) }
 	fresh := func(id string) bool { _, ok := l[id]; return !ok || replaced(id) }
@@ -1134,15 +1307,18 @@ func holdsNull(node *Node) bool {
 
 // --------------------------------------------------------------- watching
 
-// watch polls the layer files and queues a reload whenever one changes.
+// watch polls the layer files and the mounted files, and queues a reload whenever
+// one changes.
 func (s *LayerSet) watch() error {
 	_, err := s.ctx.Effect("loader/watch-layers", func() (cordis.Disposer, error) {
 		stop := make(chan struct{})
 		done := make(chan struct{})
 		last := map[string][]byte{}
+		layerPaths := map[string]bool{}
 		for _, layer := range s.layers {
 			if layer.Path != "" {
 				last[layer.Path], _ = os.ReadFile(layer.Path)
+				layerPaths[layer.Path] = true
 			}
 		}
 		// a file changed between Init's read and the baseline above would look already
@@ -1167,6 +1343,19 @@ func (s *LayerSet) watch() error {
 					settled = nil
 					s.queueRead()
 				case <-ticker.C:
+					// mounted files come and go with the composition; one newly mounted
+					// is compared with the content that was composed
+					mounted := s.mountedFiles()
+					for path, data := range mounted {
+						if _, ok := last[path]; !ok {
+							last[path] = data
+						}
+					}
+					for path := range last {
+						if _, ok := mounted[path]; !ok && !layerPaths[path] {
+							delete(last, path)
+						}
+					}
 					changed := false
 					for path, previous := range last {
 						s.fileIO.Lock()

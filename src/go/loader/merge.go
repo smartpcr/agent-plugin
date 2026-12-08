@@ -195,6 +195,8 @@ var entryFields = []entryField{
 		func(to *EntryOptions, from EntryOptions) { to.Name = from.Name }},
 	{"group", func(a, b EntryOptions) bool { return a.Group == b.Group },
 		func(to *EntryOptions, from EntryOptions) { to.Group = from.Group }},
+	{"mount", func(a, b EntryOptions) bool { return a.Mount == b.Mount },
+		func(to *EntryOptions, from EntryOptions) { to.Mount = from.Mount }},
 	{"disabled", func(a, b EntryOptions) bool { return a.Disabled == b.Disabled && a.DisabledExpr == b.DisabledExpr },
 		func(to *EntryOptions, from EntryOptions) {
 			to.Disabled, to.DisabledExpr = from.Disabled, from.DisabledExpr

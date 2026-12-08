@@ -42,6 +42,11 @@ type EntryOptions struct {
 	Intercept map[string]json.RawMessage `json:"intercept,omitempty"`
 	// Children are the entries of a group.
 	Children []EntryOptions `json:"children,omitempty"`
+	// Mount names a file of entries that a group takes as its children. A LayerSet
+	// reads it, relative to the file the entry was read from, keeps it in step with
+	// the file, and writes it back never; it cannot be combined with children written
+	// in place. A mounted group is written with its mount and without its children.
+	Mount string `json:"mount,omitempty"`
 
 	// source is where the entry was decoded from; nil for an entry built in code.
 	source *entrySource
@@ -147,15 +152,20 @@ func (o EntryOptions) intact() bool {
 }
 
 // canonical encodes the exported fields in file form for comparison with the
-// fingerprint. The generated id of an anonymous entry is left out, and an intact
-// child stands for its raw text, as it is written.
+// fingerprint. The generated id of an anonymous entry is left out, an intact child
+// stands for its raw text, as it is written, and a mounted group's children, which
+// its mounted file holds, are left out.
 func (o EntryOptions) canonical() ([]byte, error) {
 	id := o.ID
 	if o.anonymous {
 		id = ""
 	}
 	var children []json.RawMessage
-	for _, child := range o.Children {
+	written := o.Children
+	if o.Mount != "" {
+		written = nil
+	}
+	for _, child := range written {
 		if child.intact() {
 			children = append(children, child.raw)
 			continue
@@ -196,6 +206,7 @@ type entryJSON struct {
 	Isolate   map[string]any             `json:"isolate,omitempty"`
 	Intercept map[string]json.RawMessage `json:"intercept,omitempty"`
 	Children  any                        `json:"children,omitempty"`
+	Mount     string                     `json:"mount,omitempty"`
 }
 
 // MarshalJSON writes the entry in its file form. An entry that had decoding issues is
@@ -213,7 +224,7 @@ func (o EntryOptions) MarshalJSON() ([]byte, error) {
 
 // fileForm encodes the exported fields with the given id and children.
 func (o EntryOptions) fileForm(id string, children any) ([]byte, error) {
-	out := entryJSON{ID: id, Name: o.Name, Config: o.Config, Group: o.Group, Inject: o.Inject, Intercept: o.Intercept, Children: children}
+	out := entryJSON{ID: id, Name: o.Name, Config: o.Config, Group: o.Group, Inject: o.Inject, Intercept: o.Intercept, Children: children, Mount: o.Mount}
 	switch {
 	case o.DisabledExpr != "":
 		out.Disabled = map[string]string{exprKey: o.DisabledExpr}
@@ -287,6 +298,7 @@ func decodeEntry(node *Node, path string) EntryOptions {
 		return o
 	}
 	seen := map[string]bool{}
+	var mount *Node
 	for _, field := range node.Fields {
 		key, value := field.Key, field.Value
 		if seen[key] {
@@ -389,9 +401,18 @@ func decodeEntry(node *Node, path string) EntryOptions {
 				break
 			}
 			o.Children = decodeEntries(value.Items, joinPath(path, key))
+		case "mount":
+			if value.Kind != StringNode || strings.TrimSpace(value.Text) == "" {
+				wrongType(value, key, "a file path")
+			} else {
+				o.Mount, mount = value.Text, value
+			}
 		default:
 			o.issues = append(o.issues, Issue{Pos: field.KeyPos, Path: joinPath(path, key), Message: "unknown key"})
 		}
+	}
+	if mount != nil && seen["children"] {
+		fault(mount, "mount", "a mounted group takes its children from the file; children cannot also be written in place")
 	}
 	o.anonymous = o.ID == ""
 	if len(o.issues) > 0 {
