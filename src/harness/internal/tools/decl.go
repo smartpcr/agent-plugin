@@ -199,6 +199,11 @@ type Spec[In, Out any] struct {
 	// the tool endpoint, with the environment of Run.ScriptEnv; such a call runs
 	// alone in its batch. Only HostsCall is built (M4-C-8).
 	HostsScripts ScriptHosting
+	// NullIsAbsent treats a root argument given as JSON null as omitted
+	// (DH-LIB-ZOD-R13): models trained on a tool's upstream schema send null
+	// placeholders for the parameters a command does not use. Every value that
+	// is present is still validated.
+	NullIsAbsent bool
 }
 
 // NoDeadline, as a declaration's Timeout, opts the tool out of the call budget
@@ -394,6 +399,9 @@ func Define[In, Out any](spec Spec[In, Out]) *Declaration {
 		return d
 	}
 	d.decode = func(args json.RawMessage) (any, error) {
+		if spec.NullIsAbsent {
+			args = dropNulls(args)
+		}
 		var v In
 		if is := d.input.Decode(args, &v); len(is) > 0 {
 			return nil, &Error{Code: CodeInvalidArguments, Tool: d.name, Issues: issueStrings(is)}
@@ -409,6 +417,9 @@ func Define[In, Out any](spec Spec[In, Out]) *Declaration {
 	}
 	if spec.Overlap != nil {
 		d.classify = func(args json.RawMessage) Overlap {
+			if spec.NullIsAbsent {
+				args = dropNulls(args)
+			}
 			var v In
 			if is := d.input.Decode(args, &v); len(is) > 0 {
 				return Exclusive
@@ -418,6 +429,30 @@ func Define[In, Out any](spec Spec[In, Out]) *Declaration {
 	}
 	compiled.Store(d.name, true)
 	return d
+}
+
+// dropNulls returns args without the root keys whose value is JSON null; args
+// that are not a JSON object, or hold no null, are returned as they are.
+func dropNulls(args json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(args, &obj) != nil || obj == nil {
+		return args
+	}
+	dropped := false
+	for k, v := range obj {
+		if string(bytes.TrimSpace(v)) == "null" {
+			delete(obj, k)
+			dropped = true
+		}
+	}
+	if !dropped {
+		return args
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return args
+	}
+	return out
 }
 
 // Dynamic derives a declaration for a tool whose schema arrives at run time. Its

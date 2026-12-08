@@ -30,6 +30,7 @@ const (
 	CodeAlreadyExists  herr.Reason = "fs/already-exists"
 	CodeTimeout        herr.Reason = "fs/timeout"
 	CodeInvalidPath    herr.Reason = "fs/invalid-path"
+	CodeMatchCount     herr.Reason = "fs/match-count"
 )
 
 // Codes lists every fs code.
@@ -37,7 +38,7 @@ var Codes = []herr.Reason{
 	CodeNotFound, CodeNotDirectory, CodeNotText, CodeNotRegularFile, CodeTooLarge,
 	CodePermission, CodeSandboxDenied, CodeIO, CodeStaleVersion, CodeNotObserved,
 	CodeAmbiguousEdit, CodeEditNotFound, CodeAborted, CodePatchMismatch,
-	CodeSameTarget, CodeAlreadyExists, CodeTimeout, CodeInvalidPath,
+	CodeSameTarget, CodeAlreadyExists, CodeTimeout, CodeInvalidPath, CodeMatchCount,
 }
 
 func errorf(r herr.Reason, format string, args ...any) error { return herr.Newf(r, format, args...) }

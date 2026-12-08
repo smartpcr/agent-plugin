@@ -284,6 +284,7 @@ var codes = map[herr.Reason]int{
 	"fs/edit-not-found":    Invalid,
 	"fs/invalid-path":      Invalid,
 	"fs/io":                Failed,
+	"fs/match-count":       Invalid,
 	"fs/not-directory":     Invalid,
 	"fs/not-found":         Invalid,
 	"fs/no-image-input":    Unavailable,

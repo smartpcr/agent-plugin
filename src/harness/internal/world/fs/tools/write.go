@@ -89,33 +89,12 @@ func (f *files) runEdit(ctx context.Context, in EditIn, run htools.Run) (string,
 	if err != nil {
 		return "", err
 	}
-	// A literal match on the bytes as they are wins; otherwise old_string is
-	// matched with line endings normalised. Either way the replacement takes
-	// the file's dominant ending, so a model that writes LF edits a CRLF file
-	// without mixing endings into it.
-	base, old, repl, eol := text, in.OldString, in.NewString, fsx.DominantEOL(text)
-	literal := strings.Contains(text, old)
-	if !literal {
-		base, old = fsx.NormalizeEOL(text), fsx.NormalizeEOL(old)
-	}
-	repl = fsx.NormalizeEOL(repl)
-	if literal && eol != "\n" {
-		repl = fsx.RestoreEOL(repl, eol)
-	}
-	n := strings.Count(base, old)
+	base, n := substitute(text, in.OldString, in.NewString, in.ReplaceAll)
 	switch {
 	case n == 0:
 		return "", herr.Newf(fs.CodeEditNotFound, "old_string was not found in %s", info.Target.Display)
 	case n > 1 && !in.ReplaceAll:
 		return "", herr.Newf(fs.CodeAmbiguousEdit, "old_string occurs %d times in %s; add context to make it unique or set replace_all", n, info.Target.Display)
-	}
-	if in.ReplaceAll {
-		base = strings.ReplaceAll(base, old, repl)
-	} else {
-		base = strings.Replace(base, old, repl, 1)
-	}
-	if !literal && eol != "\n" {
-		base = fsx.RestoreEOL(base, eol)
 	}
 	data := []byte(base)
 	if bom {
@@ -133,6 +112,36 @@ func (f *files) runEdit(ctx context.Context, in EditIn, run htools.Run) (string,
 		what = fmt.Sprintf("%d occurrences", n)
 	}
 	return fmt.Sprintf("Edited file %s (version %s): replaced %s%s", out.Target.Display, version(out.Version), what, durability(out)), nil
+}
+
+// substitute replaces old with repl in text as edit and str_replace_editor
+// match: a literal match on the bytes as they are wins; otherwise old is
+// matched with line endings normalised. Either way the replacement takes the
+// file's dominant ending, so a model that writes LF edits a CRLF file without
+// mixing endings into it. n is the number of matches; the result is the
+// replaced text only when n is 1, or n > 1 and all is set.
+func substitute(text, old, repl string, all bool) (out string, n int) {
+	base, eol := text, fsx.DominantEOL(text)
+	literal := strings.Contains(text, old)
+	if !literal {
+		base, old = fsx.NormalizeEOL(text), fsx.NormalizeEOL(old)
+	}
+	repl = fsx.NormalizeEOL(repl)
+	if literal && eol != "\n" {
+		repl = fsx.RestoreEOL(repl, eol)
+	}
+	if n = strings.Count(base, old); n == 0 || (n > 1 && !all) {
+		return "", n
+	}
+	if all {
+		base = strings.ReplaceAll(base, old, repl)
+	} else {
+		base = strings.Replace(base, old, repl, 1)
+	}
+	if !literal && eol != "\n" {
+		base = fsx.RestoreEOL(base, eol)
+	}
+	return base, n
 }
 
 // durability is the note a write whose sync failed carries.
