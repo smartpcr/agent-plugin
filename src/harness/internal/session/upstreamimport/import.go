@@ -109,6 +109,9 @@ func Run(ctx context.Context, p Plan, reg *event.Registry, blobs *blob.Store, ds
 				return res, fmt.Errorf("import %s: %w", s.File, err)
 			}
 		}
+		if afterBlobs != nil {
+			afterBlobs(tr.header.ID)
+		}
 		var buf bytes.Buffer
 		if err := tr.export(&buf); err != nil {
 			return res, err
@@ -120,6 +123,14 @@ func Run(ctx context.Context, p Plan, reg *event.Registry, blobs *blob.Store, ds
 	}
 	return res, nil
 }
+
+// CrashAfterBlobsEnv, in a testhook build, names the session after whose
+// attachments Run stops for good, before its events, to be killed there.
+const CrashAfterBlobsEnv = "DSH_TESTHOOK_UPSTREAM_CRASH_AFTER_BLOBS"
+
+// afterBlobs runs between a session's attachments and its events: nil, but a
+// testhook build sets it (testhook.go) for the crash fault of INV-M5-4.
+var afterBlobs func(id string)
 
 func putBlob(ctx context.Context, blobs *blob.Store, a attachment) error {
 	f, err := os.Open(a.path)

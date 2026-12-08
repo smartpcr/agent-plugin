@@ -50,6 +50,7 @@
         "plugin",
         "session",
         "store",
+        "import",
         "config",
         "status",
         "crash"
@@ -1163,6 +1164,58 @@
       "admin": "write"
     },
     {
+      "name": "dsh import",
+      "summary": "Import sessions written by another program",
+      "usage": "dsh import [options] \u003ccommand\u003e...",
+      "options": [
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "commands": [
+        "upstream"
+      ],
+      "args": {
+        "name": "command",
+        "min": 1,
+        "max": -1
+      },
+      "group": true
+    },
+    {
+      "name": "dsh import upstream",
+      "summary": "Import the format-4 sessions of an upstream directory",
+      "usage": "dsh import upstream [options] \u003cdir\u003e",
+      "options": [
+        {
+          "name": "dry-run",
+          "kind": "bool",
+          "help": "List what would be imported and refused, writing nothing"
+        },
+        {
+          "name": "json",
+          "kind": "bool",
+          "help": "Print the result as one JSON value"
+        },
+        {
+          "name": "help",
+          "short": "h",
+          "kind": "bool",
+          "help": "Show this help"
+        }
+      ],
+      "args": {
+        "name": "dir",
+        "help": "The upstream sessions directory",
+        "min": 1,
+        "max": 1
+      },
+      "admin": "write"
+    },
+    {
       "name": "dsh config",
       "summary": "Preview and check the composed configuration",
       "usage": "dsh config [options] \u003ccommand\u003e...",
@@ -1424,6 +1477,7 @@
     "config",
     "crash",
     "help",
+    "import",
     "plugin",
     "sandbox",
     "sandbox-launch",

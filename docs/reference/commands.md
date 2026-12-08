@@ -28,6 +28,7 @@ Commands:
   plugin      Manage a profile's entries and local plugins
   session     List, show, export, import and delete the sessions of the home
   store       Check and rebuild the session store of the home
+  import      Import sessions written by another program
   config      Preview and check the composed configuration
   status      Print the hosts running on this home
   crash       Print the path of the newest crash report
@@ -890,6 +891,47 @@ Examples:
   dsh store rebuild --session 01J9Z3K7Q8 --verify
 ```
 
+## dsh import
+
+```text
+Usage: dsh import [options] <command>...
+
+Import sessions written by another program
+
+Commands:
+  upstream  Import the format-4 sessions of an upstream directory
+
+Options:
+  -h, --help  Show this help
+```
+
+## dsh import upstream
+
+```text
+Usage: dsh import upstream [options] <dir>
+
+Import the format-4 sessions of an upstream directory
+
+Translates every session under <dir> whole: a file of a format other than 4,
+or with an event, field or attachment the translation does not map, is refused
+whole and writes nothing. Each other session is stored, unheld, with its
+attachments first and its events in one transaction. A refusal exits non-zero
+with its reason, after the other sessions are stored. --dry-run lists the
+imports and the refusals and writes nothing to the home.
+
+Arguments:
+  dir  The upstream sessions directory
+
+Options:
+      --dry-run  List what would be imported and refused, writing nothing
+      --json     Print the result as one JSON value
+  -h, --help     Show this help
+
+Examples:
+  dsh import upstream ~/.upstream/sessions --dry-run
+  dsh import upstream ~/.upstream/sessions --json
+```
+
 ## dsh config
 
 ```text
@@ -1028,4 +1070,4 @@ Examples:
 
 ## Reserved words
 
-No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `session`, `ssh`, `ssh-helper`, `status`, `store`, `tool`, `version`.
+No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `import`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `session`, `ssh`, `ssh-helper`, `status`, `store`, `tool`, `version`.

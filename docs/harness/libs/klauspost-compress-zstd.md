@@ -76,9 +76,10 @@ memory and window limit (R6), and is pure Go (R7).
 `upstreamimport` opens one decoder per file with concurrency 1, a 256 MiB memory limit and
 a 128 MiB window limit, reads lines through a bounded line reader, and closes the decoder
 when the file is done, so no goroutine outlives the import. A decode error refuses the whole
-file with `upstream/malformed`; nothing of it is written. The archtest rule of the M5 plan
-(rule 4) limits importers of the package to `internal/session/upstreamimport` and
-`internal/host/listen`.
+file with `upstream/malformed`; nothing of it is written. The archtest entry `M5 rule 4:
+single importer`, added by Stage 1.3 of the M5 plan (P-13), limits importers of the package
+to `internal/session/upstreamimport` and `internal/host/listen`; the importer's stage adds no
+rule of its own and merges after it.
 
 ## 7. Risks and open questions
 
