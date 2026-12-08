@@ -205,7 +205,7 @@ func (w *m5eiWorld) indexLoaded(command string) error {
 	if w.index, err = acceptance.ReadIndex(w.repo); err != nil {
 		return err
 	}
-	cmd := exec.Command("go", "test", "-run", "^(TestLiveIndexListsM5|TestCheckM5Index)$", "./acceptance/...")
+	cmd := exec.Command("go", "test", "-v", "-count=1", "-run", "^(TestLiveIndexListsM5|TestCheckM5Index)$", "./acceptance/...")
 	cmd.Dir = w.module
 	cmd.Env = m5eiGoEnv()
 	w.unitTest, err = m5eiRunCmd(cmd)
@@ -309,8 +309,16 @@ func (w *m5eiWorld) unitTestsPass() error {
 	if r.code != 0 {
 		return fmt.Errorf("GOWORK=off go test ./acceptance/...: exit %d\n%s", r.code, r.out)
 	}
-	if !strings.Contains(r.out, "ok") || strings.Contains(r.out, "no tests to run") {
-		return fmt.Errorf("GOWORK=off go test ./acceptance/... ran no index test:\n%s", r.out)
+	// Each selected test must report its own PASS line; a match on only one of
+	// them, or a cached result, is not evidence that both ran.
+	var missing []string
+	for _, name := range []string{"TestLiveIndexListsM5", "TestCheckM5Index"} {
+		if !strings.Contains(r.out, "--- PASS: "+name+" (") {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("GOWORK=off go test ./acceptance/... did not pass %s:\n%s", strings.Join(missing, ", "), r.out)
 	}
 	return nil
 }
