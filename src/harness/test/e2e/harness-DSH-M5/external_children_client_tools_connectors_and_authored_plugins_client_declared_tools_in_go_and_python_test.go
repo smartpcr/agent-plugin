@@ -196,8 +196,6 @@ type cdtHost struct {
 	tr    *fakemodel.Transport
 	sent  *cdtSent
 	srv   *sdkserver.Server
-	// errs gets every failed answer the server reports.
-	errs chan error
 }
 
 func newCdtHost(tb *cdtTB, turns ...fakemodel.Turn) (*cdtHost, error) {
@@ -269,13 +267,18 @@ func newCdtHost(tb *cdtTB, turns ...fakemodel.Turn) (*cdtHost, error) {
 	if _, err := approval.Key.Provide(root, approval.New(approval.Config{Registry: hreg, Sessions: svc})); err != nil {
 		return nil, fmt.Errorf("provide the approval service: %w", err)
 	}
-	host := &cdtHost{root: root, tools: tsvc, reg: reg, st: st, tr: tr, sent: sent, errs: make(chan error, 16)}
+	host := &cdtHost{root: root, tools: tsvc, reg: reg, st: st, tr: tr, sent: sent}
 	srv, err := sdkserver.New(sdkserver.Options{
 		Owner: root, Agents: reg, Sessions: svc, Routes: rt,
-		Info:          protocol.Implementation{Name: "dsh", Version: "e2e"},
-		Limits:        protocol.Limits{MaxFrameBytes: 1 << 20},
-		Interactions:  hreg,
-		OnAnswerError: func(_ human.ID, err error) { host.errs <- err },
+		Info:         protocol.Implementation{Name: "dsh", Version: "e2e"},
+		Limits:       protocol.Limits{MaxFrameBytes: 1 << 20},
+		Interactions: hreg,
+		// No scenario expects a failed approval/question reply (the disconnect
+		// scenario's approval is settled before tool/call is sent), so every
+		// report fails the scenario; cdtTB.Errorf never blocks the server.
+		OnAnswerError: func(id human.ID, err error) {
+			tb.Errorf("the server reported a failed answer to interaction %q: %v", id, err)
+		},
 		ClientTools:   true,
 		Tools:         func() tools.Service { return tsvc },
 	})
