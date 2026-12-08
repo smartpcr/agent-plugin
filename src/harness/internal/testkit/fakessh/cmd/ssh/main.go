@@ -138,6 +138,11 @@ func serve(words []string) int {
 		o.Protocol, _ = strconv.Atoi(v)
 	}
 	o.Digest = os.Getenv("FAKE_SSH_DIGEST")
+	o.NoWatch = os.Getenv("FAKE_SSH_NO_WATCH") != ""
+	o.NoWatchMethod = os.Getenv("FAKE_SSH_OLD_HELPER") != ""
+	if v := os.Getenv("FAKE_SSH_DROP"); v != "" {
+		go dropOn(v)
+	}
 	if v := os.Getenv("FAKE_SSH_STOP_FAULT"); v != "" {
 		o.StopFault = errors.New(v)
 	}
@@ -192,6 +197,20 @@ func (c *cutoff) Write(b []byte) (int, error) {
 
 func (c *cutoff) Close() error { return c.w.Close() }
 
+// dropOn ends the process as a dropped connection once it removed the file
+// path; only one fake wins the removal, so the redial is served.
+func dropOn(path string) {
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for range tick.C {
+		if os.Remove(path) == nil {
+			record("cut")
+			record("exit")
+			os.Exit(255)
+		}
+	}
+}
+
 // record appends one line to FAKE_SSH_RECORD.
 func record(event string) {
 	path := os.Getenv("FAKE_SSH_RECORD")
@@ -239,10 +258,21 @@ func lockAndWait(path, mark string) int {
 	return 0
 }
 
+// hold appends a count to path every 20ms until stopped. It says "ready" only
+// once the first count is written, and appends rather than rewrites, so a kill
+// at any instruction never leaves the file empty (as #608 for the tree test).
 func hold(path string) int {
-	fmt.Println("ready")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer f.Close()
 	for i := 0; i < 3000; i++ {
-		_ = os.WriteFile(path, []byte(strconv.Itoa(i)), 0o600)
+		_, _ = f.WriteString(strconv.Itoa(i) + "\n")
+		if i == 0 {
+			fmt.Println("ready")
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	return 0
