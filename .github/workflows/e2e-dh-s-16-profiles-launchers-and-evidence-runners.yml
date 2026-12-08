@@ -124,8 +124,9 @@ jobs:
           go -C src/harness build -o "$RUNNER_TEMP/dsh" ./cmd/dsh
           st=$("$RUNNER_TEMP/dsh" --home "$RUNNER_TEMP/preflight-home" sandbox status --json)
           echo "$st"
-          echo "$st" | grep -Eq '"backend": *"bwrap"' && echo "$st" | grep -Eq '"state": *"full"' \
-            || { echo "dsh sandbox status does not report backend bwrap in state full"; exit 1; }
+          if ! echo "$st" | grep -Eq '"backend": *"bwrap"' || ! echo "$st" | grep -Eq '"state": *"full"'; then
+            echo "dsh sandbox status does not report backend bwrap in state full"; exit 1
+          fi
       - name: Preflight -- Claude Code sign-in (probe turn)
         run: |
           command -v claude

@@ -521,7 +521,7 @@ jobs:
           # DH-D-STORAGE-7 merges, add it back to both REQUIRED and -run.
           REQUIRED="STORAGE-1_is_planned_behind_the_Claude_Code_preflight_and_never_skips Machine_state_survives_unarchive_after_B_stops_its_own_turn_on_the_archive_mark Guarded_batch_refuses_to_start_before_entry"
           go -C src/harness test -tags e2e -count=1 -v -timeout 40m \
-            -run "^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario\$/^($(echo $REQUIRED | tr ' ' '|'))\$" \
+            -run "^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_guarded_shared_machine_state_scenario\$/^($(echo "$REQUIRED" | tr ' ' '|'))\$" \
             ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
           if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
           for s in $REQUIRED; do
