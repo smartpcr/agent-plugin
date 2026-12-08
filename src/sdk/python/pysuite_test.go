@@ -94,3 +94,14 @@ func TestPythonClientSuite(t *testing.T) {
 func TestPythonLauncherSuite(t *testing.T) {
 	pythonSuite(t, "tests.test_launcher")
 }
+
+// Given a stand-in dsh and tools defined in Python, when the client declares
+// them and the host calls them, then they appear in the handshake, a call runs
+// the function on a worker thread with decoded arguments, its return value and
+// its exception are encoded as the documented reply, withdrawal and close set
+// its cancellation event, and bad or duplicate tools are rejected before start.
+//
+//dsh:test DH-T-PYSDK-14
+func TestPythonToolsSuite(t *testing.T) {
+	pythonSuite(t, "tests.test_tools")
+}
