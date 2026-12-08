@@ -212,17 +212,24 @@ type Desktop interface {
 type Service interface {
 	// Register fills the slot with p. A second registration fails while the
 	// first is held or closing, even under the same name; release waits for
-	// every running call, closes p and is safe to call more than once.
+	// every running call and closes p. When p's Close fails the slot stays
+	// held and Status says so; calling release again retries the Close, and
+	// once one succeeds further calls do nothing.
 	Register(p Provider) (release func(), err error)
 	Status() Status
 	// For is session's access to the desktop. It takes the desktop lease, held
-	// until the session's turn ends or the session closes; while another
-	// session holds it the answer is computer/busy and nothing waits.
+	// until the session's turn/end commits or the session closes; while another
+	// session, in this or another dsh process, holds it the answer is
+	// computer/busy and nothing waits.
 	For(ctx context.Context, session agent.Ref) (Desktop, error)
 }
 
 // Key is the key computer.service provides its Service under.
 var Key = cordis.NewServiceKey[Service]("computer.service")
+
+// StatusChanged is notified with the new Status when the slot or the desktop
+// lease changes (§6.2 Events).
+var StatusChanged = cordis.NewEvent[Status]("computer.StatusChanged")
 
 // NoProvider is the cause Unavailable gives when the slot is empty.
 const NoProvider = "no computer-use provider is installed"

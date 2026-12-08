@@ -121,13 +121,27 @@ func define[In any](s *Set, name, desc string, body func(context.Context, browse
 	return htools.Define(htools.Spec[In, htools.Content]{
 		Name: name, Description: desc, Effects: []htools.Effect{htools.EffectNetwork},
 		Run: func(ctx context.Context, in In, run htools.Run) (htools.Content, error) {
-			b, err := s.browser(ctx, run)
-			if err != nil {
-				return htools.Content{}, err
-			}
-			return body(ctx, b, in, run)
+			return use(ctx, s, in, run, body)
 		},
 	})
+}
+
+// use runs body on run's session's browser. A fresh browser after an earlier
+// one (a resume, a fork, a lost or idle-closed browser) says so first in its
+// first successful result.
+func use[In any](ctx context.Context, s *Set, in In, run htools.Run, body func(context.Context, browser.Browser, In, htools.Run) (htools.Content, error)) (htools.Content, error) {
+	b, err := s.browser(ctx, run)
+	if err != nil {
+		return htools.Content{}, err
+	}
+	c, err := body(ctx, b, in, run)
+	if err != nil {
+		return c, err
+	}
+	if n := browser.TakeNotice(b); n != "" {
+		c.Parts = append([]vocab.Part{vocab.TextPart(n)}, c.Parts...)
+	}
+	return c, nil
 }
 
 func text(format string, a ...any) htools.Content {
@@ -231,11 +245,7 @@ func (s *Set) Declarations() []*htools.Declaration {
 
 // Screenshot is browser_screenshot on run's session's browser.
 func (s *Set) Screenshot(ctx context.Context, in ScreenshotIn, run htools.Run) (htools.Content, error) {
-	b, err := s.browser(ctx, run)
-	if err != nil {
-		return htools.Content{}, err
-	}
-	return s.shot(ctx, b, in, run)
+	return use(ctx, s, in, run, s.shot)
 }
 
 // shot keeps the image as an attachment, admitted within the step's model's
@@ -260,6 +270,11 @@ func (s *Set) shot(ctx context.Context, b browser.Browser, in ScreenshotIn, run 
 	a, err := attachments.AdmitImage(ctx, img.Data, admission(budget))
 	if err != nil {
 		return htools.Content{}, err
+	}
+	// TargetBytes is what admission aims for, not a bound it guarantees.
+	if budget.MaxBytes > 0 && int64(len(a.Data)) > budget.MaxBytes {
+		return htools.Content{}, herr.Newf(invalid,
+			"the screenshot is %d bytes as an image, over this model's %d; take it without full_page, or use browser_snapshot", len(a.Data), budget.MaxBytes)
 	}
 	ir, err := store.SaveAdmitted(ctx, "browser-screenshot.png", a)
 	if err != nil {

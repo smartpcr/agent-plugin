@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/computer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
@@ -76,6 +77,9 @@ type Options struct {
 	Service func() (computer.Service, bool)
 	// Store keeps screenshots as attachments; false refuses a screenshot.
 	Store func() (*attachments.Store, bool)
+	// Catalogue says whether the step's model accepts images, and its image
+	// budget; nil accepts none.
+	Catalogue func() *llm.Catalogue
 }
 
 // Set is the eight tools over Options.
@@ -183,15 +187,20 @@ func (s *Set) Snapshot(ctx context.Context, in WindowIn, run htools.Run) (string
 	return t.Text, err
 }
 
-// Screenshot takes a window's screenshot and returns it as an attachment.
+var invalid = herr.Reason(htools.CodeInvalidArguments)
+
+// Screenshot takes a window's screenshot and returns it as an attachment,
+// within the image budget of the step's model; a model that takes no images
+// is refused before the provider is asked for one.
 func (s *Set) Screenshot(ctx context.Context, in WindowIn, run htools.Run) (htools.Content, error) {
 	d, err := s.desktop(ctx, run)
 	if err != nil {
 		return htools.Content{}, err
 	}
-	img, err := d.Screenshot(ctx, ref(in.App, in.Window))
-	if err != nil {
-		return htools.Content{}, err
+	budget, ok := s.imageBudget(run)
+	if !ok {
+		return htools.Content{}, herr.New(invalid,
+			"computer_screenshot returns an image and this conversation's model does not accept image input; use computer_snapshot")
 	}
 	var store *attachments.Store
 	if s.o.Store != nil {
@@ -200,9 +209,18 @@ func (s *Set) Screenshot(ctx context.Context, in WindowIn, run htools.Run) (htoo
 	if store == nil {
 		return htools.Content{}, herr.New(computer.ReasonUnsupported, "computer_screenshot: no attachment store is mounted to keep the screenshot")
 	}
-	a, err := attachments.AdmitImage(ctx, img.Data, attachments.DefaultImageLimits)
+	img, err := d.Screenshot(ctx, ref(in.App, in.Window))
 	if err != nil {
 		return htools.Content{}, err
+	}
+	a, err := attachments.AdmitImage(ctx, img.Data, admission(budget))
+	if err != nil {
+		return htools.Content{}, err
+	}
+	// TargetBytes is what admission aims for, not a bound it guarantees.
+	if budget.MaxBytes > 0 && int64(len(a.Data)) > budget.MaxBytes {
+		return htools.Content{}, herr.Newf(invalid,
+			"the screenshot is %d bytes as an image, over this model's %d; use computer_snapshot", len(a.Data), budget.MaxBytes)
 	}
 	ir, err := store.SaveAdmitted(ctx, "screenshot.png", a)
 	if err != nil {
@@ -212,6 +230,34 @@ func (s *Set) Screenshot(ctx context.Context, in WindowIn, run htools.Run) (htoo
 		vocab.TextPart(fmt.Sprintf("Screenshot of window %s of %s (%dx%d); it may show secrets.", in.Window, in.App, ir.Width, ir.Height)),
 		vocab.ImagePart(ir.MediaType, ir.Ref.String()),
 	}}, nil
+}
+
+// imageBudget is the image budget of run's step's model, false when it accepts
+// no image.
+func (s *Set) imageBudget(run htools.Run) (llm.ImageBudget, bool) {
+	t, ok := run.Target()
+	if !ok || s.o.Catalogue == nil || t.Model.Route == "" {
+		return llm.ImageBudget{}, false
+	}
+	cat := s.o.Catalogue()
+	if cat == nil {
+		return llm.ImageBudget{}, false
+	}
+	e, err := cat.Lookup(t.Model.Route)
+	return e.Images, err == nil && e.Images.Accepts()
+}
+
+// admission is the store's image limits lowered to the model's budget.
+func admission(b llm.ImageBudget) attachments.ImageLimits {
+	l := attachments.DefaultImageLimits
+	if b.MaxEdge > 0 && b.MaxEdge < l.MaxLongEdge {
+		l.MaxLongEdge = b.MaxEdge
+		l.BudgetPixels = min(l.BudgetPixels, int64(b.MaxEdge)*int64(b.MaxEdge))
+	}
+	if b.MaxBytes > 0 && b.MaxBytes < int64(l.TargetBytes) {
+		l.TargetBytes = int(b.MaxBytes)
+	}
+	return l
 }
 
 func at(r string, x, y int) computer.Target { return computer.Target{Ref: r, X: x, Y: y} }

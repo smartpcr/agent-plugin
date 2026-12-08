@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
@@ -32,6 +33,9 @@ type Config struct {
 	PreGrantedOrigins []string `json:"preGrantedOrigins,omitempty"`
 	// SnapshotMaxNodes bounds a snapshot (1500).
 	SnapshotMaxNodes int `json:"snapshotMaxNodes,omitempty"`
+	// IdleTimeout closes a session's browser no call has used for this long;
+	// 0 is off, the default.
+	IdleTimeout time.Duration `json:"idleTimeout,omitempty"`
 }
 
 type configJSON Config
@@ -46,6 +50,9 @@ func (c *Config) UnmarshalJSON(b []byte) error { return schema.Unmarshal(b, (*co
 func (c Config) Validate() error {
 	if c.Mode != "" && c.Mode != ModeLaunch && c.Mode != ModeAttach {
 		return fmt.Errorf("browser.service: mode %q is not launch or attach", c.Mode)
+	}
+	if c.IdleTimeout < 0 {
+		return fmt.Errorf("browser.service: idleTimeout %v is negative", c.IdleTimeout)
 	}
 	if c.Mode == ModeAttach && c.AttachEndpoint == "" {
 		return errors.New("browser.service: attach mode needs attachEndpoint")
@@ -101,6 +108,12 @@ type Options struct {
 	// Granted reports whether session holds a website grant of origin; the
 	// guard consults it for a cross-origin form submission. Nil holds none.
 	Granted func(session agent.Ref, origin string) bool
+	// Publish is told the new Status after each change (browser.StatusChanged).
+	// Nil tells no one.
+	Publish func(Status)
+	// Journal keeps browser/state in each session's log. Nil keeps none, and
+	// a fresh browser then says nothing of an earlier one.
+	Journal Journal
 }
 
 // Seam is the Service: the slot, the session-to-browser table, the policy
@@ -109,6 +122,8 @@ type Seam struct {
 	cfg     Config
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	granted func(session agent.Ref, origin string) bool
+	publish func(Status)
+	journal Journal
 
 	mu   sync.Mutex
 	idle *sync.Cond // signalled when an Open in progress ends
@@ -118,6 +133,8 @@ type Seam struct {
 	open map[agent.Ref]*entry
 	// pending is the Open in progress of each session; at most one.
 	pending map[agent.Ref]*pendingOpen
+	// down says Shutdown ran: no browser opens any more.
+	down bool
 }
 
 type slot struct {
@@ -142,10 +159,25 @@ func New(o Options) (*Seam, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Seam{cfg: o.Config.withDefaults(), resolve: o.Resolve, granted: o.Granted,
+	s := &Seam{cfg: o.Config.withDefaults(), resolve: o.Resolve, granted: o.Granted, publish: o.Publish, journal: o.Journal,
 		open: map[agent.Ref]*entry{}, pending: map[agent.Ref]*pendingOpen{}}
 	s.idle = sync.NewCond(&s.mu)
 	return s, nil
+}
+
+// changed tells Publish the Status now; s.mu is not held.
+func (s *Seam) changed() {
+	if s.publish != nil {
+		s.publish(s.Status())
+	}
+}
+
+// record appends one browser/state step of e's session; the log is a record,
+// not a precondition, so a failure to write it fails no call.
+func (s *Seam) record(ctx context.Context, e *entry, l Lifecycle) {
+	if s.journal != nil {
+		_ = s.journal.Record(context.WithoutCancel(ctx), e.ref, StateRecord{State: l, Provider: e.info.Name, Mode: s.cfg.Mode, Version: e.info.Version})
+	}
 }
 
 var _ Service = (*Seam)(nil)
@@ -157,8 +189,8 @@ func (s *Seam) Register(p Provider) (func(), error) {
 	}
 	info := p.Info()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.slot != nil {
+		defer s.mu.Unlock()
 		if s.slot.err != nil {
 			return nil, fmt.Errorf("browser: the provider %q was released but %d browser(s) of it could not be closed (%v); %q cannot register until they are",
 				s.slot.info.Name, len(s.open), s.slot.err, info.Name)
@@ -167,6 +199,8 @@ func (s *Seam) Register(p Provider) (func(), error) {
 	}
 	sl := &slot{p: p, info: info}
 	s.slot = sl
+	s.mu.Unlock()
+	s.changed()
 	var once sync.Once
 	return func() { once.Do(func() { s.release(sl) }) }, nil
 }
@@ -184,6 +218,7 @@ func (s *Seam) release(sl *slot) {
 		s.idle.Wait()
 	}
 	s.mu.Unlock()
+	s.changed()
 	err := s.CloseAll(context.Background())
 	s.mu.Lock()
 	if s.slot == sl {
@@ -197,6 +232,7 @@ func (s *Seam) release(sl *slot) {
 		}
 	}
 	s.mu.Unlock()
+	s.changed()
 }
 
 // Status reports the slot.
@@ -262,6 +298,10 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 	}
 	// s.mu is held.
 	sl := s.slot
+	if s.down {
+		s.mu.Unlock()
+		return nil, Unavailable("browser.service is unloading")
+	}
 	if sl == nil || sl.closing {
 		s.mu.Unlock()
 		return nil, Unavailable("no browser-use provider is registered")
@@ -274,6 +314,10 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 	s.pending[session] = po
 	s.mu.Unlock()
 
+	earlier := false
+	if s.journal != nil {
+		earlier, _ = s.journal.Recorded(ctx, session)
+	}
 	b, err := sl.p.Open(ctx, OpenRequest{Session: session, Mode: s.cfg.Mode, AttachEndpoint: s.cfg.AttachEndpoint, Guard: s.guardFor(session)})
 	// finish ends the pending Open, publishing e if it is not nil; s.mu is held.
 	finish := func(e *entry) {
@@ -303,7 +347,7 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 		cerr := b.Close(context.WithoutCancel(ctx))
 		var kept *entry
 		if cerr != nil {
-			kept = newEntry(b)
+			kept = newEntry(session, sl.info, b)
 			kept.retired, kept.closeErr = true, cerr
 		}
 		s.mu.Lock()
@@ -318,11 +362,17 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 		}
 		return nil, Unavailable(why)
 	}
-	e := newEntry(b)
+	e := newEntry(session, sl.info, b)
+	if earlier {
+		e.notice = ResetNotice
+	}
 	finish(e)
 	s.mu.Unlock()
+	s.record(ctx, e, Opened)
+	s.changed()
 	h := handle{s, e}
-	// The first page facts: an attached browser already shows one.
+	// The first page facts: an attached browser already shows one. The call
+	// also starts the idle timer.
 	_ = h.do(func(b Browser) error { return h.look(ctx, b, "") })
 	return h, nil
 }
@@ -357,15 +407,22 @@ func (s *Seam) Close(ctx context.Context, session agent.Ref) error {
 func (s *Seam) closeEntry(ctx context.Context, ref agent.Ref, e *entry) error {
 	s.mu.Lock()
 	e.retired = true
+	e.stopIdle()
 	s.mu.Unlock()
 	e.call.Lock()
 	var err error
+	closedNow := false
 	if !e.closed {
 		err = e.b.Close(ctx)
 		e.closed = err == nil
+		closedNow = e.closed && !e.lost
 	}
 	closed := e.closed
 	e.call.Unlock()
+	if closedNow {
+		s.record(ctx, e, Closed)
+	}
+	defer s.changed()
 	s.mu.Lock()
 	if err != nil {
 		e.closeErr = err
@@ -386,9 +443,33 @@ func (s *Seam) closeEntry(ctx context.Context, ref agent.Ref, e *entry) error {
 	return nil
 }
 
-// CloseAll closes every open browser, after each one's running call, and
-// reports every Close that failed.
+// Shutdown is the component's unload: no browser opens after it, every Open in
+// progress is cancelled and waited for, and every browser is closed.
+func (s *Seam) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.down = true
+	s.mu.Unlock()
+	return s.CloseAll(ctx)
+}
+
+// CloseAll cancels and waits for every Open in progress, so that none publishes
+// a browser after it, then closes every open browser, after each one's running
+// call, and reports every Close that failed.
 func (s *Seam) CloseAll(ctx context.Context) error {
+	s.mu.Lock()
+	var opening []chan struct{}
+	for _, po := range s.pending {
+		po.cancelled = true
+		opening = append(opening, po.done)
+	}
+	s.mu.Unlock()
+	for _, done := range opening {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return fmt.Errorf("browser: waiting for a browser being opened: %w", ctx.Err())
+		}
+	}
 	s.mu.Lock()
 	refs := make([]agent.Ref, 0, len(s.open))
 	for r := range s.open {
@@ -406,6 +487,9 @@ func (s *Seam) CloseAll(ctx context.Context) error {
 // and lost; s.mu guards retired and closeErr; st guards what the service learnt
 // from results, which the policy and guard read.
 type entry struct {
+	ref  agent.Ref
+	info Info
+
 	call   sync.Mutex
 	b      Browser
 	closed bool
@@ -413,8 +497,14 @@ type entry struct {
 
 	retired  bool
 	closeErr error
+	// busy counts calls begun and not ended; timer, armed when busy drops to
+	// 0, closes the idle browser unless gen moved on.
+	busy  int
+	timer *time.Timer
+	gen   int
 
 	st       sync.Mutex
+	notice   string
 	active   string
 	pages    map[string]Page
 	refs     map[string]map[string]bool
@@ -422,8 +512,8 @@ type entry struct {
 	signedIn map[string]bool
 }
 
-func newEntry(b Browser) *entry {
-	return &entry{b: b, pages: map[string]Page{}, refs: map[string]map[string]bool{},
+func newEntry(ref agent.Ref, info Info, b Browser) *entry {
+	return &entry{ref: ref, info: info, b: b, pages: map[string]Page{}, refs: map[string]map[string]bool{},
 		cred: map[string]map[string]bool{}, signedIn: map[string]bool{}}
 }
 
@@ -470,22 +560,90 @@ type handle struct {
 // do runs f as the session's only call. A browser/lost result retires the
 // entry, so the next For opens a fresh browser.
 func (h handle) do(f func(b Browser) error) error {
+	h.s.mu.Lock()
+	h.e.busy++
+	h.e.stopIdle()
+	h.s.mu.Unlock()
+	lost, err := h.call(f)
+	if lost {
+		h.s.record(context.Background(), h.e, Lost)
+		h.s.changed()
+	}
+	h.s.idleAfter(h.e)
+	return err
+}
+
+// call runs f under the entry's call lock and says whether it lost the browser.
+func (h handle) call(f func(b Browser) error) (lost bool, err error) {
 	h.e.call.Lock()
 	defer h.e.call.Unlock()
 	h.s.mu.Lock()
 	retired := h.e.retired
 	h.s.mu.Unlock()
 	if h.e.closed || h.e.lost || retired {
-		return herr.New(ReasonLost, "the browser was closed or lost; the next call opens a fresh one, without earlier pages or logins")
+		return false, herr.New(ReasonLost, "the browser was closed or lost; the next call opens a fresh one, without earlier pages or logins")
 	}
-	err := f(h.e.b)
+	err = f(h.e.b)
 	if herr.Kind(err) == ReasonLost {
 		h.e.lost = true
 		h.s.mu.Lock()
 		h.e.retired = true
 		h.s.mu.Unlock()
+		return true, err
 	}
-	return err
+	return false, err
+}
+
+// stopIdle disarms e's idle timer; s.mu is held.
+func (e *entry) stopIdle() {
+	e.gen++
+	if e.timer != nil {
+		e.timer.Stop()
+		e.timer = nil
+	}
+}
+
+// idleAfter ends one call of e and, when it was the last running one, arms the
+// idle timeout (Config.IdleTimeout; 0 is off).
+func (s *Seam) idleAfter(e *entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e.busy--
+	if e.busy > 0 || e.retired || s.cfg.IdleTimeout <= 0 || s.open[e.ref] != e {
+		return
+	}
+	e.stopIdle()
+	gen := e.gen
+	e.timer = time.AfterFunc(s.cfg.IdleTimeout, func() { s.expire(e, gen) })
+}
+
+// expire closes e if no call used it since the timer of gen was armed. It is
+// retired under the same lock that saw it idle, so a call that starts after
+// gets browser/lost and the next For opens a fresh browser.
+func (s *Seam) expire(e *entry, gen int) {
+	s.mu.Lock()
+	if e.gen != gen || e.busy > 0 || e.retired || s.open[e.ref] != e {
+		s.mu.Unlock()
+		return
+	}
+	e.retired = true
+	s.mu.Unlock()
+	_ = s.closeEntry(context.Background(), e.ref, e)
+}
+
+// TakeNotice returns, once, what a session's fresh browser must tell the model
+// first: ResetNotice when its log holds an earlier browser. Other Browsers have
+// none.
+func TakeNotice(b Browser) string {
+	h, ok := b.(handle)
+	if !ok {
+		return ""
+	}
+	h.e.st.Lock()
+	defer h.e.st.Unlock()
+	n := h.e.notice
+	h.e.notice = ""
+	return n
 }
 
 // look asks the provider what tab shows now, so that the checks that follow see

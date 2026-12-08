@@ -78,7 +78,7 @@ func (s *Seam) Guard(_ context.Context, c tools.Call) *tools.Denial {
 	}
 	var err error
 	if !s.lease.IsZero() && s.lease != c.Agent() {
-		err = herr.Newf(ReasonBusy, "the desktop is in use by session %s for its turn; try again after that turn ends", s.lease)
+		err = busy("session " + s.lease.String())
 	} else if l := s.seen[c.Agent()]; c.Name() == ToolListWindows {
 		err = s.appListed(l, a.App)
 	} else {

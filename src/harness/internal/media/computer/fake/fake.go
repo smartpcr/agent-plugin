@@ -4,8 +4,11 @@
 package fake
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/png"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/computer"
@@ -20,6 +23,8 @@ type Provider struct {
 	Running   []computer.App
 	Listed    map[computer.AppID][]computer.Window
 	Refs      []string
+	// CloseErrs are what the first Close calls return, one each.
+	CloseErrs []error
 
 	mu     sync.Mutex
 	calls  []string
@@ -71,7 +76,11 @@ func (p *Provider) Snapshot(_ context.Context, w computer.WindowRef, _ computer.
 
 func (p *Provider) Screenshot(_ context.Context, w computer.WindowRef) (computer.Image, error) {
 	p.record("screenshot %s/%s", w.App, w.Window)
-	return computer.Image{MIME: "image/png", Width: 1, Height: 1}, nil
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 64, 40))); err != nil {
+		return computer.Image{}, err
+	}
+	return computer.Image{MIME: "image/png", Data: b.Bytes(), Width: 64, Height: 40}, nil
 }
 
 func (p *Provider) Click(_ context.Context, w computer.WindowRef, t computer.Target) error {
@@ -98,5 +107,8 @@ func (p *Provider) Close(context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed++
+	if p.closed <= len(p.CloseErrs) {
+		return p.CloseErrs[p.closed-1]
+	}
 	return nil
 }

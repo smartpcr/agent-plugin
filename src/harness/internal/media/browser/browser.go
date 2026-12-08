@@ -14,6 +14,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -230,6 +231,54 @@ type Service interface {
 
 // Key is the key browser.service provides its Service under.
 var Key = cordis.NewServiceKey[Service]("browser.service")
+
+// StatusChanged is notified with the new Status each time the slot, a browser
+// or the provider's state changes (document-browser-computer.md §6.2).
+var StatusChanged = cordis.NewEvent[Status]("browser.StatusChanged")
+
+// Lifecycle is what happened to a session's browser.
+type Lifecycle string
+
+// The lifecycle steps browser/state records.
+const (
+	Opened Lifecycle = "opened"
+	Closed Lifecycle = "closed"
+	Lost   Lifecycle = "lost"
+)
+
+// StateRecord is the browser/state payload: one step of a session's browser,
+// with the provider, mode and browser version it ran under.
+type StateRecord struct {
+	State    Lifecycle `json:"state"`
+	Provider string    `json:"provider,omitempty"`
+	Mode     Mode      `json:"mode,omitempty"`
+	Version  string    `json:"version,omitempty"`
+}
+
+// StateType is browser/state, the one durable event of this seam: log-only and
+// ignorable, so that after a resume or a fork the first browser result can say
+// earlier pages and logins are gone.
+var StateType = event.MustDefine(event.Default(), event.Spec[StateRecord]{Name: "browser/state", Version: 1,
+	Ignorable: true, Detached: true,
+	Validate: func(r StateRecord) error {
+		if r.State != Opened && r.State != Closed && r.State != Lost {
+			return fmt.Errorf("browser/state %q is not opened, closed or lost", r.State)
+		}
+		return nil
+	}})
+
+// Journal keeps browser/state in a session's log.
+type Journal interface {
+	// Record appends r to session's log.
+	Record(ctx context.Context, session agent.Ref, r StateRecord) error
+	// Recorded says whether session's log, a resumed or forked one's included,
+	// already holds a browser/state event.
+	Recorded(ctx context.Context, session agent.Ref) (bool, error)
+}
+
+// ResetNotice is the first result of a fresh browser in a session whose log
+// shows an earlier one: a resume, a fork, a lost or an idle-closed browser.
+const ResetNotice = "This is a fresh browser: the session's earlier browser is gone, and with it its pages, tabs and logins. Navigate again; sign-ins must be repeated."
 
 // Unavailable is the browser/unavailable error: what is missing and what to do.
 func Unavailable(cause string) error {

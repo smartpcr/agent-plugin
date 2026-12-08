@@ -23,7 +23,7 @@ var forms = map[string]fake.Site{
 	"https://b.example/":       {Title: "B", Refs: []string{"e1"}},
 }
 
-func formSeam(t *testing.T, o browser.Options, p *fake.Provider) *browser.Seam {
+func formSeam(t *testing.T, o browser.Options, p browser.Provider) *browser.Seam {
 	t.Helper()
 	s, err := browser.New(o)
 	if err != nil {
@@ -411,4 +411,43 @@ func TestOpenCarriesAttachEndpoint(t *testing.T) {
 	if r := p.Requests(); len(r) != 1 || r[0].AttachEndpoint != "http://127.0.0.1:9222" || r[0].Mode != browser.ModeAttach || r[0].Guard == nil {
 		t.Fatalf("open requests: %+v", r)
 	}
+}
+
+// Unloading the component (Shutdown) cancels and waits for an Open in
+// progress, which publishes nothing, and no browser opens after it.
+func TestShutdownDuringOpenPublishesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := browser.New(browser.Options{})
+		g := gated{Provider: &fake.Provider{Sites: sites}, started: make(chan struct{}), unblock: make(chan struct{})}
+		release, _ := s.Register(g)
+		t.Cleanup(release)
+		forErr := make(chan error, 1)
+		goJoined(t, func() { _, err := s.For(ctx, one); forErr <- err })
+		<-g.started
+		down := goJoined(t, func() {
+			if err := s.Shutdown(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+		synctest.Wait()
+		select {
+		case <-down:
+			t.Fatal("Shutdown returned while an Open was in progress")
+		default:
+		}
+		close(g.unblock)
+		if err := <-forErr; herr.Kind(err) != browser.ReasonUnavailable {
+			t.Fatalf("For during shutdown: %v", err)
+		}
+		<-down
+		if st := s.Status(); st.Open != 0 {
+			t.Fatalf("status: %+v", st)
+		}
+		if opened, closed := g.Counts(); opened != 1 || closed != 1 {
+			t.Fatalf("opened %d closed %d", opened, closed)
+		}
+		if _, err := s.For(ctx, two); herr.Kind(err) != browser.ReasonUnavailable || !strings.Contains(err.Error(), "unloading") {
+			t.Fatalf("For after shutdown: %v", err)
+		}
+	})
 }

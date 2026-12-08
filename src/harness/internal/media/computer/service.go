@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -56,18 +59,30 @@ type Options struct {
 	// Self are the identities of the harness's own interface, refused as
 	// targets (the dsh executable; its browser UI cannot be recognised).
 	Self []string
+	// LeaseFile is the desktop lease's lock file in the user's runtime
+	// directory (DH-ADR-MEDIA-6 (d)): the holder keeps a kernel lock on it, so
+	// the lease also holds between dsh processes, and a dead holder's lock
+	// goes with its process. Empty keeps the lease within this process.
+	LeaseFile string
+	// Publish, when set, is called with the new Status after the slot or the
+	// lease changes, outside the seam's lock.
+	Publish func(Status)
 }
 
 // Seam is the Service: the slot, the desktop lease, each session's latest
 // listing, the policy listener (Policy) and the guard (Guard).
 type Seam struct {
-	cfg  Config
-	self []string
+	cfg       Config
+	self      []string
+	leaseFile string
+	publish   func(Status)
 
 	mu      sync.Mutex
 	idle    *sync.Cond // signalled when a call ends
 	slot    *slot
-	lease   agent.Ref // zero when free
+	lease   agent.Ref     // zero when free
+	lock    *fsx.FileLock // the lease file's lock while lease is held
+	changed bool          // the slot or the lease changed since the last publish
 	running int
 	seen    map[agent.Ref]*listing
 }
@@ -76,6 +91,8 @@ type slot struct {
 	p       Provider
 	info    Info
 	closing bool
+	err     error      // the last Close's failure; the slot stays held
+	closeMu sync.Mutex // one Close at a time
 }
 
 // listing is what one session last listed and snapshotted.
@@ -90,7 +107,7 @@ func New(o Options) (*Seam, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Seam{cfg: o.Config, self: o.Self, seen: map[agent.Ref]*listing{}}
+	s := &Seam{cfg: o.Config, self: o.Self, leaseFile: o.LeaseFile, publish: o.Publish, seen: map[agent.Ref]*listing{}}
 	s.idle = sync.NewCond(&s.mu)
 	return s, nil
 }
@@ -113,31 +130,63 @@ func (s *Seam) Register(p Provider) (func(), error) {
 		return nil, herr.Newf(ReasonUnsupported, "computer: provider %q targets %q, not window or none", info.Name, info.Targeting)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if s.slot != nil {
+		if s.slot.err != nil {
+			return nil, fmt.Errorf("computer: the provider %q was released but could not be closed (%v); %q cannot register until a retried release closes it",
+				s.slot.info.Name, s.slot.err, info.Name)
+		}
 		return nil, fmt.Errorf("computer: the provider slot is held by %q; %q cannot register", s.slot.info.Name, info.Name)
 	}
 	sl := &slot{p: p, info: info}
-	s.slot = sl
-	var once sync.Once
-	return func() { once.Do(func() { s.release(sl) }) }, nil
+	s.slot, s.changed = sl, true
+	return func() { s.release(sl) }, nil
 }
 
 // release waits for every running call, closes the provider, then empties the
 // slot, the lease and every listing: identifiers of the old provider mean
-// nothing to the next.
+// nothing to the next. A failed Close keeps the slot held, closing, with the
+// failure in Status: the provider may still be running, so no other registers
+// over it. Calling release again retries the Close; after one succeeds it does
+// nothing.
 func (s *Seam) release(sl *slot) {
+	sl.closeMu.Lock()
+	defer sl.closeMu.Unlock()
 	s.mu.Lock()
-	sl.closing = true
+	if s.slot != sl {
+		s.mu.Unlock()
+		return
+	}
+	if !sl.closing {
+		sl.closing, s.changed = true, true
+	}
 	for s.running > 0 {
 		s.idle.Wait()
 	}
-	s.mu.Unlock()
-	_ = sl.p.Close(context.Background())
+	s.unlock()
+	err := sl.p.Close(context.Background())
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.slot == sl {
-		s.slot, s.lease, s.seen = nil, agent.Ref{}, map[agent.Ref]*listing{}
+	defer s.unlock()
+	s.changed = true
+	if sl.err = err; err != nil {
+		return
+	}
+	s.slot, s.seen = nil, map[agent.Ref]*listing{}
+	s.dropLease()
+}
+
+// unlock releases s.mu and then, when the slot or the lease changed while it
+// was held, publishes the status.
+func (s *Seam) unlock() {
+	pub := s.changed && s.publish != nil
+	var st Status
+	if pub {
+		st = s.status()
+	}
+	s.changed = false
+	s.mu.Unlock()
+	if pub {
+		s.publish(st)
 	}
 }
 
@@ -145,6 +194,11 @@ func (s *Seam) release(sl *slot) {
 func (s *Seam) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.status()
+}
+
+// status is Status; s.mu is held.
+func (s *Seam) status() Status {
 	st := Status{State: StateUnavailable}
 	if !s.lease.IsZero() {
 		st.LeaseHolder = s.lease.String()
@@ -152,6 +206,8 @@ func (s *Seam) Status() Status {
 	switch {
 	case s.slot == nil:
 		st.Reason = NoProvider
+	case s.slot.err != nil:
+		st.Reason = fmt.Sprintf("the provider %q could not be closed: %v; whether it still runs is uncertain, and releasing it again retries", s.slot.info.Name, s.slot.err)
 	case s.slot.closing:
 		st.Reason = fmt.Sprintf("the provider %q is closing", s.slot.info.Name)
 	default:
@@ -169,7 +225,7 @@ func (s *Seam) For(_ context.Context, session agent.Ref) (Desktop, error) {
 		return nil, errors.New("computer: the desktop is leased to one session, and none was named")
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if _, err := s.acquire(session); err != nil {
 		return nil, err
 	}
@@ -181,33 +237,101 @@ func (s *Seam) acquire(session agent.Ref) (*slot, error) {
 	if s.slot == nil || s.slot.closing {
 		return nil, Unavailable(NoProvider)
 	}
-	if !s.lease.IsZero() && s.lease != session {
-		return nil, herr.Newf(ReasonBusy, "the desktop is in use by session %s for its turn; try again after that turn ends", s.lease)
+	if err := s.take(session); err != nil {
+		return nil, err
 	}
-	s.lease = session
 	if s.seen[session] == nil {
 		s.seen[session] = &listing{apps: map[AppID]App{}, windows: map[AppID]map[string]bool{}, refs: map[WindowRef]map[string]bool{}}
 	}
 	return s.slot, nil
 }
 
-// EndTurn releases session's lease, once its turn has ended.
-func (s *Seam) EndTurn(session agent.Ref) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// take gives session the lease: refused while another session of this process
+// holds it, or another process holds the lease file's lock; s.mu is held.
+func (s *Seam) take(session agent.Ref) error {
 	if s.lease == session {
-		s.lease = agent.Ref{}
+		return nil
+	}
+	if !s.lease.IsZero() {
+		return busy("session " + s.lease.String())
+	}
+	if s.leaseFile != "" {
+		l, err := fsx.TryLock(s.leaseFile)
+		if errors.Is(err, fsx.ErrLocked) {
+			return busy(s.otherProcess())
+		}
+		if err != nil {
+			return herr.Wrap(ReasonUnavailable, err, "computer: the desktop lease cannot be taken")
+		}
+		// Only for the message of a contender; the lock alone is the lease.
+		_ = os.WriteFile(s.leaseFile+holderSuffix, fmt.Appendf(nil, "pid %d, session %s", os.Getpid(), session), 0o600)
+		s.lock = l
+	}
+	s.lease, s.changed = session, true
+	return nil
+}
+
+// holderSuffix names the file beside the lease file in which the holder
+// writes who it is.
+const holderSuffix = ".holder"
+
+// otherProcess names the other process holding the lease file's lock, as far
+// as its holder file says.
+func (s *Seam) otherProcess() string {
+	b, err := os.ReadFile(s.leaseFile + holderSuffix)
+	if h := strings.TrimSpace(string(b)); err == nil && h != "" && len(h) < 200 {
+		return "another dsh process (" + h + ")"
+	}
+	return "another dsh process"
+}
+
+func busy(holder string) error {
+	return herr.Newf(ReasonBusy, "the desktop is in use by %s for its turn; try again after that turn ends", holder)
+}
+
+// dropLease frees the lease and the lease file's lock; s.mu is held.
+func (s *Seam) dropLease() {
+	if s.lock != nil {
+		_ = s.lock.Unlock()
+		s.lock = nil
+	}
+	if !s.lease.IsZero() {
+		s.lease, s.changed = agent.Ref{}, true
 	}
 }
 
-// Close releases session's lease and forgets its listing.
-func (s *Seam) Close(session agent.Ref) {
+// EndTurn releases the lease when id's session holds it: its turn/end has
+// committed.
+func (s *Seam) EndTurn(id session.ID) {
+	s.mu.Lock()
+	defer s.unlock()
+	if s.lease.Session == id {
+		s.dropLease()
+	}
+}
+
+// Close releases the lease when id's session holds it, and forgets the
+// session's listings: the session has closed.
+func (s *Seam) Close(id session.ID) {
+	s.mu.Lock()
+	defer s.unlock()
+	if s.lease.Session == id {
+		s.dropLease()
+	}
+	for r := range s.seen {
+		if r.Session == id {
+			delete(s.seen, r)
+		}
+	}
+}
+
+// dispose releases the lease whoever holds it, unpublished: the seam is
+// unloading with its fiber.
+func (s *Seam) dispose() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.lease == session {
-		s.lease = agent.Ref{}
-	}
-	delete(s.seen, session)
+	s.dropLease()
+	s.changed = false
 }
 
 // desk is one session's Desktop.
@@ -226,12 +350,12 @@ func (d desk) do(check func(l *listing, info Info) error, f func(p Provider, l *
 		err = check(s.seen[d.session], sl.info)
 	}
 	if err != nil {
-		s.mu.Unlock()
+		s.unlock()
 		return err
 	}
 	l := s.seen[d.session]
 	s.running++
-	s.mu.Unlock()
+	s.unlock()
 	defer func() {
 		s.mu.Lock()
 		s.running--

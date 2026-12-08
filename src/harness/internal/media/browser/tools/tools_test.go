@@ -56,8 +56,15 @@ func TestCatalogueIsNineExclusiveTools(t *testing.T) {
 	}
 }
 
+// earlier is a journal whose sessions all had a browser before.
+type earlier struct{}
+
+func (earlier) Record(context.Context, agent.Ref, browser.StateRecord) error { return nil }
+func (earlier) Recorded(context.Context, agent.Ref) (bool, error)            { return true, nil }
+
 // A screenshot is stored as an attachment and returned as an image part by
-// reference; a model that takes no images gets a refusal instead.
+// reference; a model that takes no images gets a refusal instead. The first
+// result of a browser that replaced an earlier one says so, once.
 func TestScreenshotIsAnAttachment(t *testing.T) {
 	l := home.New(t.TempDir())
 	if err := home.Ensure(l); err != nil {
@@ -74,11 +81,13 @@ func TestScreenshotIsAnAttachment(t *testing.T) {
 	cat, err := llm.NewCatalogue("v/eyes",
 		llm.Entry{ID: "v/eyes", Route: "v", Model: "eyes", Wire: llm.WireOpenAIChat, DisplayName: "Eyes", ContextWindow: 1000,
 			Images: llm.ImageBudget{MaxImages: 8, MaxBytes: 1 << 20, MaxEdge: 2048}},
-		llm.Entry{ID: "v/text", Route: "v", Model: "text", Wire: llm.WireOpenAIChat, DisplayName: "Text", ContextWindow: 1000})
+		llm.Entry{ID: "v/text", Route: "v", Model: "text", Wire: llm.WireOpenAIChat, DisplayName: "Text", ContextWindow: 1000},
+		llm.Entry{ID: "v/tiny", Route: "v", Model: "tiny", Wire: llm.WireOpenAIChat, DisplayName: "Tiny", ContextWindow: 1000,
+			Images: llm.ImageBudget{MaxImages: 8, MaxBytes: 16, MaxEdge: 2048}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	seam, _ := browser.New(browser.Options{})
+	seam, _ := browser.New(browser.Options{Journal: earlier{}})
 	release, _ := seam.Register(&fake.Provider{Sites: map[string]fake.Site{"https://a.example/": {Title: "A"}}, Start: "https://a.example/"})
 	t.Cleanup(release)
 	set := browsertools.New(browsertools.Options{
@@ -90,6 +99,12 @@ func TestScreenshotIsAnAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(c.Parts) != 3 || c.Parts[0].Text == nil || c.Parts[0].Text.Text != browser.ResetNotice {
+		t.Fatalf("the first result has no reset notice: %+v", c.Parts)
+	}
+	if c, err = set.Screenshot(t.Context(), browsertools.ScreenshotIn{}, run("v/eyes")); err != nil {
+		t.Fatal(err)
+	}
 	if len(c.Parts) != 2 || c.Parts[1].Image == nil || c.Parts[1].Image.MediaType != "image/png" ||
 		!strings.Contains(c.Parts[0].Text.Text, "64x40") {
 		t.Fatalf("parts %+v", c.Parts)
@@ -97,5 +112,10 @@ func TestScreenshotIsAnAttachment(t *testing.T) {
 	if _, err := set.Screenshot(t.Context(), browsertools.ScreenshotIn{}, run("v/text")); err == nil ||
 		!strings.Contains(err.Error(), "does not accept image input") {
 		t.Fatalf("screenshot for a text model: %v", err)
+	}
+	// The byte budget is a hard bound, not only what admission aims for.
+	if _, err := set.Screenshot(t.Context(), browsertools.ScreenshotIn{}, run("v/tiny")); err == nil ||
+		!strings.Contains(err.Error(), "over this model's 16") {
+		t.Fatalf("screenshot over the byte budget: %v", err)
 	}
 }

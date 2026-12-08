@@ -10,6 +10,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
@@ -20,13 +22,24 @@ const Name = "browser.service"
 // under Key, its policy listener and guard on the tool registry, and one
 // browser per agent instance, closed when that agent is disposed. A resumed
 // session, a fork or a subagent is a new instance and gets a fresh browser.
-// Unloading closes every open browser.
+// Unloading closes every open browser. Each opened, closed or lost browser is
+// recorded as browser/state in its session's log, and a session whose log holds
+// one tells the model its earlier browser is gone; Status changes are notified
+// as StatusChanged.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := tools.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
-	s, err := New(Options{Config: cfg, Resolve: func(c context.Context, host string) ([]netip.Addr, error) {
+	vr, err := views.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	journal, err := NewLogJournal(vr, func() (session.Service, bool) { return session.Key.Lookup(ctx) })
+	if err != nil {
+		return err
+	}
+	s, err := New(Options{Config: cfg, Journal: journal, Publish: func(st Status) { StatusChanged.Notify(ctx, st) }, Resolve: func(c context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(c, "ip", host)
 	}, Granted: func(r agent.Ref, o string) bool {
 		svc, ok := approval.Key.Lookup(ctx)
@@ -40,7 +53,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	if _, err := ctx.Effect(Name+".browsers", func() (cordis.Disposer, error) {
-		return func() error { return s.CloseAll(context.Background()) }, nil
+		return func() error { return s.Shutdown(context.Background()) }, nil
 	}); err != nil {
 		return err
 	}
@@ -57,7 +70,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}
 	_, err = Key.Provide(ctx, s)
 	return err
-}, cordis.WithInject(tools.Key.Name()))
+}, cordis.WithInject(tools.Key.Name(), views.Key.Name()))
 
 // Item is the browser.service catalogue item.
 func Item() catalog.Item {
