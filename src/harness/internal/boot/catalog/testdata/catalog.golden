@@ -55,7 +55,7 @@ llm.openai-chat             A04   builtin.KeyedConfig       -                   
 llm.openai-responses        A04   builtin.KeyedConfig       -                                                                   -     all
 llm.replay                  A04   replay.Config             -                                                                   -     all
 llm.runtime                 A04   -                         llm.runtime                                                         -     all
-mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service                                  -     all
+mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service,mcp.fleet.accounts               -     all
 office.libreoffice          A16   soffice.Config            office.engine                                                       -     all
 office.service              A16   core.Config               office.service                                                      -     all
 office.tools                A16   tools.Config              -                                                                   -     all
