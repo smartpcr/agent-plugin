@@ -1,0 +1,98 @@
+package surface
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+const fixture = "example.com/calls"
+
+func loadFixture(t *testing.T, dir string) *Program {
+	t.Helper()
+	abs, err := filepath.Abs(filepath.Join("testdata", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Load(context.Background(), abs, append(os.Environ(), "GOWORK=off"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func path(calls []Call, from, to string) []string {
+	next := map[string][]string{}
+	for _, c := range calls {
+		next[c.From] = append(next[c.From], c.To)
+	}
+	prev := map[string]string{from: ""}
+	for queue := []string{from}; len(queue) > 0; queue = queue[1:] {
+		at := queue[0]
+		if at == to {
+			var p []string
+			for ; at != ""; at = prev[at] {
+				p = append(p, at)
+			}
+			slices.Reverse(p)
+			return p
+		}
+		for _, n := range next[at] {
+			if _, ok := prev[n]; !ok {
+				prev[n] = at
+				queue = append(queue, n)
+			}
+		}
+	}
+	return nil
+}
+
+func TestCallsResolveEveryCallShape(t *testing.T) {
+	p := loadFixture(t, "calls")
+	if p.Module != fixture {
+		t.Fatalf("Module = %q, want %q", p.Module, fixture)
+	}
+	calls := p.Calls()
+	apply := fixture + ".Service.Apply"
+	for root, want := range map[string][]string{
+		"Root1": {fixture + ".Root1", fixture + ".viaInterface", apply},
+		"Root2": {fixture + ".Root2", fixture + ".run", apply},
+		"Root3": {fixture + ".Root3", fixture + ".do", fixture + ".Root3$1", apply},
+		"Root4": {fixture + ".Root4", fixture + ".gen", apply},
+		"Root6": {fixture + ".Root6", apply},
+	} {
+		if got := path(calls, fixture+"."+root, apply); !slices.Equal(got, want) {
+			t.Errorf("%s: path to Apply = %v, want %v", root, got, want)
+		}
+	}
+	for _, root := range []string{"Root5", "Lonely"} {
+		if got := path(calls, fixture+"."+root, apply); got != nil {
+			t.Errorf("%s reaches Apply: %v", root, got)
+		}
+	}
+	if slices.Contains(calls, Call{fixture + ".viaInterface", fixture + ".Other.Apply"}) {
+		t.Error("viaInterface -> Other.Apply: VTA must keep only the types flowing to the interface")
+	}
+	for _, c := range calls {
+		if c.From == c.To {
+			t.Errorf("self-edge %s", c.From)
+		}
+		for _, end := range []string{c.From, c.To} {
+			if p := packageOf(end); p != fixture {
+				t.Errorf("edge %s -> %s leaves the module (%s)", c.From, c.To, p)
+			}
+		}
+	}
+}
+
+func packageOf(sym string) string {
+	slash := max(0, len(sym)-len(filepath.Base(sym)))
+	for i := slash; i < len(sym); i++ {
+		if sym[i] == '.' {
+			return sym[:i]
+		}
+	}
+	return sym
+}

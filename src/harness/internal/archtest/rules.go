@@ -292,14 +292,18 @@ func singleImporters() func([]Package) []string {
 }
 
 // CloudTagged is M5 rule 3 over the graph listed with the build tag tag ("" is
-// the default build): a provider package that imports its cloud SDK in a graph
-// built without its tag is not tag-gated; and in the default build cmd/dsh
-// depends on no cloud SDK at all (INV-M5-6). Who imports a cloud SDK is M5 rule
-// 4's, evaluated over every tag's graph.
+// the default build): a provider package that compiles (has Go files) in a
+// graph built without its tag is not tag-gated, whatever it imports; one that
+// imports its cloud SDK there is named for that import too; and in the default
+// build cmd/dsh depends on no cloud SDK at all (INV-M5-6). Who imports a cloud
+// SDK is M5 rule 4's, evaluated over every tag's graph.
 func CloudTagged(tag string) func([]Package) []string {
 	return func(pkgs []Package) []string {
 		var bad []string
 		for _, p := range pkgs {
+			if t, ok := providerTag(p.ImportPath); ok && t != tag && len(p.GoFiles) > 0 {
+				bad = append(bad, fmt.Sprintf("%s compiles in the %s build; it compiles only under -tags %s", p.ImportPath, tagName(tag), t))
+			}
 			for _, cm := range CloudModules {
 				if p.ImportPath != cm.Owner || cm.Tag == tag {
 					continue
@@ -322,9 +326,21 @@ func CloudTagged(tag string) func([]Package) []string {
 	}
 }
 
+// providerTag is the build tag the provider package path compiles under, if
+// path is one of CloudModules' owners.
+func providerTag(path string) (string, bool) {
+	for _, cm := range CloudModules {
+		if path == cm.Owner {
+			return cm.Tag, true
+		}
+	}
+	return "", false
+}
+
 // TaggedRules are the harness rules evaluated over the graph built with tag: in
-// the default build every rule of Rules; under a tag, M5 rules 3 and 4, the rules
-// a tag can change the answer of (M5-TC-57).
+// the default build every rule of Rules; under a tag, the rules a tag can
+// change the answer of (M5-TC-57): M4 rule 1's foreign-protocol owners (mcp-go,
+// acp-go-sdk and the others of ForeignProtocols) and M5 rules 3 and 4.
 func TaggedRules(tag string) []Rule {
 	if tag == "" {
 		var out []Rule
@@ -336,6 +352,7 @@ func TaggedRules(tag string) []Rule {
 		return out
 	}
 	return []Rule{
+		{HarnessModule, "M4 rule 1: one importer per foreign protocol (-tags " + tag + ")", foreignProtocols()},
 		{HarnessModule, "M5 rule 4: single importer (-tags " + tag + ")", singleImporters()},
 		{HarnessModule, "M5 rule 3: build-tagged vendor modules (-tags " + tag + ")", CloudTagged(tag)},
 	}

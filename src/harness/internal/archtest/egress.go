@@ -406,13 +406,8 @@ func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 		case e.Supply == "":
 			bad = append(bad, fmt.Sprintf("%s:%d: the entry for %s states no supply path", CensusFile, e.Line, d.Package))
 		case IsSender(d.Package):
-			if kind, ok := PermitKind(e.Supply); !ok {
-				named := "names no permit kind"
-				if kind != "" {
-					named = "names permit:" + kind + ", which is not a host/sharing kind"
-				}
-				bad = append(bad, fmt.Sprintf("%s:%d: %s is a sender (C242 rule 1) and its entry %s: write permit:<kind> with one of %s",
-					CensusFile, e.Line, d.Package, named, strings.Join(PermitKinds, ", ")))
+			if v := senderKind(e); v != "" {
+				bad = append(bad, v)
 			}
 		}
 	}
@@ -422,4 +417,44 @@ func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 		}
 	}
 	return bad
+}
+
+// CheckSenders is C242 rule 1 over any graph, not only the default dsh one: a
+// sender of graph (a cloud provider built under its tag, an experimental
+// package no command links yet) needs a census entry naming its permit kind.
+// Entries for packages outside graph are not checked; CheckCensus does that for
+// the dsh graph.
+func CheckSenders(graph []Dialer, census []CensusEntry) []string {
+	listed := map[string]CensusEntry{}
+	for _, e := range census {
+		listed[e.Package] = e
+	}
+	var bad []string
+	for _, d := range graph {
+		if !IsSender(d.Package) {
+			continue
+		}
+		if e, ok := listed[d.Package]; !ok {
+			bad = append(bad, fmt.Sprintf("%s is a sender (C242 rule 1) that can open a connection (imports %s) and has no entry in %s: add one naming permit:<kind> with one of %s",
+				d.Package, strings.Join(d.Via, ", "), CensusFile, strings.Join(PermitKinds, ", ")))
+		} else if v := senderKind(e); v != "" {
+			bad = append(bad, v)
+		}
+	}
+	return bad
+}
+
+// senderKind is the violation of a sender's entry that names no valid permit
+// kind, or "".
+func senderKind(e CensusEntry) string {
+	kind, ok := PermitKind(e.Supply)
+	if ok {
+		return ""
+	}
+	named := "names no permit kind"
+	if kind != "" {
+		named = "names permit:" + kind + ", which is not a host/sharing kind"
+	}
+	return fmt.Sprintf("%s:%d: %s is a sender (C242 rule 1) and its entry %s: write permit:<kind> with one of %s",
+		CensusFile, e.Line, e.Package, named, strings.Join(PermitKinds, ", "))
 }

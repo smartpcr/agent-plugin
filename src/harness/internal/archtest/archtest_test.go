@@ -240,8 +240,32 @@ func TestCloudImportPerTag(t *testing.T) {
 	if len(got) != 2 || !strings.Contains(got[0], "in the default build") || !strings.HasPrefix(got[1], DshCommand+" depends on "+aws) {
 		t.Fatalf("bedrock in the default graph: %q, want the provider and cmd/dsh named", got)
 	}
-	if len(TaggedRules("")) <= 2 || len(TaggedRules("dsh_azure")) != 2 {
-		t.Fatal("the default build runs every harness rule and a tagged build M5 rules 3 and 4")
+	if got := evaluate("", []Package{{ImportPath: BedrockPackage, GoFiles: []string{"bedrock.go"}, Imports: []string{"net/http"}}}); len(got) != 1 || got[0] != BedrockPackage+" compiles in the default build; it compiles only under -tags dsh_bedrock" {
+		t.Fatalf("bedrock compiling without its SDK import in the default graph: %q, want the provider named", got)
+	}
+	if got := evaluate("dsh_bedrock", []Package{{ImportPath: BedrockPackage, GoFiles: []string{"bedrock.go"}}, {ImportPath: VertexPackage, GoFiles: []string{"vertex.go"}}}); len(got) != 1 || !strings.HasPrefix(got[0], VertexPackage+" compiles in the -tags dsh_bedrock build") {
+		t.Fatalf("vertex compiling in the dsh_bedrock graph: %q, want only vertex named", got)
+	}
+	if len(TaggedRules("")) <= 3 || len(TaggedRules("dsh_azure")) != 3 {
+		t.Fatal("the default build runs every harness rule and a tagged build M4 rule 1 and M5 rules 3 and 4")
+	}
+}
+
+// A second mcp-go or acp-go-sdk importer is refused in a tagged graph too: M4
+// rule 1's owners hold under every build tag.
+func TestForeignProtocolOwnersHoldUnderEveryTag(t *testing.T) {
+	hidden := HarnessModule + "/internal/llm/provider/bedrock/mcpbridge"
+	for _, tag := range BuildTags[1:] {
+		var got []string
+		for _, r := range TaggedRules(tag) {
+			got = append(got, r.Check([]Package{
+				{ImportPath: hidden, Imports: []string{MCPModule + "/client"}},
+				{ImportPath: HarnessModule + "/internal/x/acpbridge", Imports: []string{ACPModule}},
+			})...)
+		}
+		if len(got) != 2 || !strings.HasPrefix(got[0], hidden+" ") || !strings.HasPrefix(got[1], HarnessModule+"/internal/x/acpbridge ") {
+			t.Errorf("-tags %s: %q, want the mcp-go and acp-go-sdk importers named", tag, got)
+		}
 	}
 }
 

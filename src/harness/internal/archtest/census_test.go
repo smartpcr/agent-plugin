@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -130,6 +131,71 @@ func TestSenderWithoutPermitKindFailsTheCensus(t *testing.T) {
 	for supply, want := range map[string]string{"permit:web-fetch.": "web-fetch", "permit:telemetry": "telemetry", "under permit:": "", "no kind": ""} {
 		if got, _ := PermitKind(supply); got != want {
 			t.Errorf("PermitKind(%q) = %q, want %q", supply, got, want)
+		}
+	}
+}
+
+// TestSendersHoldAKindInEveryGraph is C242 rule 1 beyond the default dsh graph:
+// every package of the module (`go list -deps ./...`, so experimental packages
+// no command links yet) under every BuildTags tag (so a cloud provider built
+// under its own tag) on every CensusOS, when it is a sender, has a census entry
+// naming its permit kind.
+func TestSendersHoldAKindInEveryGraph(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		pkgs []Package
+	)
+	t.Run("list", func(t *testing.T) {
+		for _, tag := range BuildTags {
+			for _, goos := range CensusOS {
+				t.Run(goos+"/"+tag, func(t *testing.T) {
+					t.Parallel()
+					listed := goListDeps(t, moduleDirs[HarnessModule], "./...", "GOOS="+goos, "CGO_ENABLED=0", "GOFLAGS=-tags="+tag)
+					mu.Lock()
+					defer mu.Unlock()
+					pkgs = append(pkgs, listed...)
+				})
+			}
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	for _, v := range CheckSenders(DialCapable(pkgs), readCensus(t, CensusFile)) {
+		t.Error(v)
+	}
+}
+
+// A sender only a tagged or unlinked graph holds fails CheckSenders with no
+// entry, or with an entry naming no kind; a non-sender and a sender naming its
+// kind pass, and an entry outside the graph is not CheckSenders' concern.
+func TestSenderOutsideTheDefaultGraphNeedsAKind(t *testing.T) {
+	m := HarnessModule + "/internal/"
+	graph := DialCapable([]Package{
+		{ImportPath: m + "llm/provider/vertex", Imports: []string{"net/http"}},
+		{ImportPath: m + "x/sessionshare", Imports: []string{"net/http"}},
+		{ImportPath: m + "x/oar", Imports: []string{"net/http"}},
+		{ImportPath: m + "tools/fetch", Imports: []string{"net/http"}},
+	})
+	census, err := ParseCensus(strings.NewReader(strings.Join([]string{
+		m + "x/sessionshare\tsupplied by egress",
+		m + "x/oar\tsupplied by egress under permit:model-request",
+		m + "update/feed\tsupplied by egress under permit:update-check",
+	}, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := CheckSenders(graph, census)
+	want := []string{
+		m + "llm/provider/vertex is a sender (C242 rule 1) that can open a connection (imports net/http) and has no entry",
+		m + "x/sessionshare is a sender (C242 rule 1) and its entry names no permit kind",
+	}
+	if len(bad) != len(want) {
+		t.Fatalf("CheckSenders = %q, want %d violations", bad, len(want))
+	}
+	for i, w := range want {
+		if !strings.Contains(bad[i], w) {
+			t.Errorf("violation %d = %q, want it to contain %q", i, bad[i], w)
 		}
 	}
 }

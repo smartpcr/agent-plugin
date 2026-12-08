@@ -143,3 +143,38 @@ func TestSurfaceRulesEdges(t *testing.T) {
 		t.Error("a cycle without the target found a path")
 	}
 }
+
+// Rule 10 roots every tool body, wherever it lives: a function tools.Define or
+// tools.Dynamic calls (delegate/plan's exit tool, tools/items/todo) that
+// reaches config.Service.Apply is a violation, and so is a direct edge from a
+// tools/items function; a body that does not reach Apply passes, and the
+// settings page's save (no tool body) stays the one legitimate caller.
+func TestRule10RootsEveryToolBody(t *testing.T) {
+	m := HarnessModule + "/internal/"
+	s := cleanSurface()
+	s.Calls = append(s.Calls,
+		Call{ToolDefine, m + "delegate/plan.exitBody"},
+		Call{m + "delegate/plan.exitBody", m + "boot/profile.Save"},
+		Call{m + "boot/profile.Save", ConfigApply},
+		Call{ToolDynamic, m + "tools/items/todo.Tool"},
+		Call{m + "tools/items/todo.Tool", m + "tools/items/todo.list"},
+		Call{m + "tools/items/todo.write", ConfigApply},
+		Call{ToolDefine, m + "delegate/plan.readBody"},
+		Call{ToolDefine + "$1", m + "agent/compact.Tool$1"},
+		Call{m + "agent/compact.Tool$1", ConfigApply},
+	)
+	got := checkSurface(s)["10"]
+	want := []string{
+		m + "agent/compact reaches config.Service.Apply: " + m + "agent/compact.Tool$1 -> " + ConfigApply,
+		m + "delegate/plan reaches config.Service.Apply: " + m + "delegate/plan.exitBody -> " + m + "boot/profile.Save -> " + ConfigApply,
+		m + "tools/items/todo reaches config.Service.Apply: " + m + "tools/items/todo.write -> " + ConfigApply,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("rule 10 = %q, want %d violations", got, len(want))
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(got[i], w) {
+			t.Errorf("rule 10[%d] = %q, want %q", i, got[i], w)
+		}
+	}
+}

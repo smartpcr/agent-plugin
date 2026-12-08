@@ -59,6 +59,11 @@ const (
 	SessionSharePackage = HarnessModule + "/internal/x/sessionshare"
 	ConfigApply         = HarnessModule + "/internal/boot/config.Service.Apply"
 	ViewerPrincipal     = "share-viewer"
+	// ToolDefine and ToolDynamic wrap a tool body (Spec.Run) in a declaration;
+	// their callees outside internal/tools are the bodies (rule 10).
+	ToolDefine       = ToolsPackage + ".Define"
+	ToolDynamic      = ToolsPackage + ".Dynamic"
+	ToolItemsPackage = ToolsPackage + "/items"
 )
 
 // ViewerOperations are the only operations the share-viewer principal reaches
@@ -82,7 +87,7 @@ var SurfaceRules = []SurfaceRule{
 	{"M5 rule 5: no code-host writes: x/forge/... registers no write route and draws gh/glab argument vectors only from the closed read list (DH-ADR-38)", noCodeHostWrites},
 	{"M5 rule 6: viewer principal: the access table maps share-viewer to exactly session.open, session.history, session.follow, session.attachment and share.status, a row required once x/sessionshare is in the graph (DH-ADR-37)", viewerOperations},
 	{"M5 rule 9: no model-vendor sign-in: no package registers a sign-in component, callback route or account credential kind but MCP OAuth under /connect/ (DH-ADR-41, INV-M5-11)", noVendorSignIn},
-	{"M5 rule 10: profile immutability from the model: boot/plugins/tool, x/featureguide and no tool body reach config.Service.Apply (DH-ADR-30, INV-M5-7)", noModelPathToApply},
+	{"M5 rule 10: profile immutability from the model: boot/plugins/tool, x/featureguide and no tool body (any function tools.Define or tools.Dynamic wraps) reach config.Service.Apply (DH-ADR-30, INV-M5-7)", noModelPathToApply},
 }
 
 func noCodeHostWrites(s Surface) []string {
@@ -150,33 +155,57 @@ func noVendorSignIn(s Surface) []string {
 	return bad
 }
 
-// noModelPathToApply follows the call graph from every function of a
-// model-reachable package (boot/plugins/tool, x/featureguide, and every package
-// named tool or tools) and names each root that reaches config.Service.Apply,
-// with the path.
+// noModelPathToApply follows the call graph from every model-reachable root and
+// names each root that reaches config.Service.Apply, with the path. The roots
+// are every function of boot/plugins/tool, x/featureguide, internal/tools/items
+// and every package named tool or tools, and every tool body: a function
+// tools.Define or tools.Dynamic calls outside internal/tools itself, which is
+// how the call graph sees the Spec.Run a declaration wraps (delegate/plan's
+// exit tool, tools/items/todo and every other body, wherever it lives).
 func noModelPathToApply(s Surface) []string {
-	next := map[string][]string{}
+	next, prev := map[string][]string{}, map[string][]string{}
 	for _, c := range s.Calls {
 		next[c.From] = append(next[c.From], c.To)
+		prev[c.To] = append(prev[c.To], c.From)
+	}
+	reaches := map[string]bool{ConfigApply: true}
+	for queue := []string{ConfigApply}; len(queue) > 0; queue = queue[1:] {
+		for _, p := range prev[queue[0]] {
+			if !reaches[p] {
+				reaches[p] = true
+				queue = append(queue, p)
+			}
+		}
 	}
 	var roots []string
+	wraps := func(fn string) bool {
+		return fn == ToolDefine || fn == ToolDynamic || strings.HasPrefix(fn, ToolDefine+"$") || strings.HasPrefix(fn, ToolDynamic+"$")
+	}
+	root := func(fn string) {
+		if fn != ConfigApply && !wraps(fn) && reaches[fn] && !slices.Contains(roots, fn) {
+			roots = append(roots, fn)
+		}
+	}
 	for _, c := range s.Calls {
-		if modelReachable(symbolPackage(c.From)) && !slices.Contains(roots, c.From) {
-			roots = append(roots, c.From)
+		if modelReachable(symbolPackage(c.From)) {
+			root(c.From)
+		}
+		if to := symbolPackage(c.To); wraps(c.From) && to != ToolsPackage && within(to, HarnessModule) {
+			root(c.To)
 		}
 	}
 	slices.Sort(roots)
 	var bad []string
-	for _, root := range roots {
-		if path := callPath(next, root, ConfigApply); path != nil {
-			bad = append(bad, fmt.Sprintf("%s reaches config.Service.Apply: %s; the model cannot change the profile", symbolPackage(root), strings.Join(path, " -> ")))
+	for _, r := range roots {
+		if path := callPath(next, r, ConfigApply); path != nil {
+			bad = append(bad, fmt.Sprintf("%s reaches config.Service.Apply: %s; the model cannot change the profile", symbolPackage(r), strings.Join(path, " -> ")))
 		}
 	}
 	return bad
 }
 
 func modelReachable(pkg string) bool {
-	if within(pkg, PluginToolPackage) || within(pkg, FeatureGuidePackage) {
+	if within(pkg, PluginToolPackage) || within(pkg, FeatureGuidePackage) || within(pkg, ToolItemsPackage) {
 		return true
 	}
 	last := pkg[strings.LastIndex(pkg, "/")+1:]
