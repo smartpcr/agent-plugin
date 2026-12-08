@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck"
 )
 
 // TestModcheckCommandPassesOnRepository runs "harness-gate modcheck" as the M5
@@ -16,8 +19,18 @@ func TestModcheckCommandPassesOnRepository(t *testing.T) {
 	if code := runModcheck(nil, &out, &errb); code != 0 {
 		t.Fatalf("modcheck exited %d:\n%s%s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(out.String(), "harness-gate modcheck: passed: 3 product, 1 test and 4 tools modules") {
-		t.Errorf("output:\n%s", out.String())
+	root, err := workspaceRoot(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := modcheck.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("harness-gate modcheck: passed: %d product, %d test and %d tools modules; every cloud module has its %s record\n",
+		len(repo.Mods), len(repo.Tests), len(repo.Tools), modcheck.LibsDir)
+	if out.String() != want {
+		t.Errorf("output:\n%s\nwant:\n%s", out.String(), want)
 	}
 }
 
