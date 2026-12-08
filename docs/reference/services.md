@@ -92,6 +92,7 @@ A service is a key a component provides to the tree; another component injects i
 | `ui.side` | `ui.side` |
 | `ui.theme` | `ui.theme` |
 | `ui.transcript` | `ui.transcript` |
+| `update.Status` | `update.check` |
 | `watch` | `util.watch` |
 | `web` | `web.service` |
 | `wire.stdio` | `wire.stdio` |
@@ -244,6 +245,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.transcript` | `transcript.Config` | `ui.transcript` |  | all |
 | `ui.usage` |  |  |  | all |
 | `ui.workflow-run` |  |  |  | all |
+| `update.check` | `update.Config` | `update.Status` |  | all |
 | `util.egress` | `egress.Config` | `egress` |  | all |
 | `util.watch` | `watch.Options` | `watch` |  | all |
 | `web.fetch.http` | `httpfetch.Config` |  |  | all |

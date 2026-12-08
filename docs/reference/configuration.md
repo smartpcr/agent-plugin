@@ -770,6 +770,13 @@ No fields.
 | `pageMinTurns` | integer |  |  |  |
 | `pageMaxMessages` | integer |  |  |  |
 
+## update.check
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `check` | boolean | yes |  |  |
+| `channel` | string |  |  |  |
+
 ## util.egress
 
 | Field | Kind | Required | Live | Secret |

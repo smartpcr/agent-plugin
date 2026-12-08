@@ -233,6 +233,14 @@ var codes = map[herr.Reason]int{
 	"storage/record-version": Config,
 	"storage/undecodable":    Failed,
 
+	// Typed telemetry reports (host/telemetry/report): a broken declaration is
+	// the program's own error; a record off its declaration is invalid input.
+	"report/declaration":      Failed,
+	"report/field-value":      Invalid,
+	"report/missing-field":    Invalid,
+	"report/undeclared-event": Invalid,
+	"report/undeclared-field": Invalid,
+
 	"ui/keys-conflict": Invalid,
 	"ui/keys-invalid":  Invalid,
 	"ui/keys-unknown":  Invalid,

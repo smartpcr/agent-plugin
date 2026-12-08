@@ -64,7 +64,7 @@ const updater1First = time.Minute + 2*time.Minute // update.StartDelay + slack
 // Preflight (TEC-3): update.json and update.json.sig are fetched from the feed
 // and the signature verified with the test key; a failure records
 // "fail (preflight: ...)", or "dropped" under D-M5-5, and nothing else runs.
-// Cleanup: the hosts are stopped with their tree (startDsh), the homes are temp
+// Cleanup: the hosts are stopped with their tree (updater1Host), the homes are temp
 // directories; removing the feed and the test key is the operator's step of the
 // published-release row, outside this test.
 //
@@ -120,8 +120,10 @@ func TestTheOptionalCheckIsSilentWhenOff(t *testing.T) {
 	// (3) Off: the host is up and serving its signed-in page, with update.check
 	// mounted and off, before the interval starts; it is still serving after the
 	// interval, so its silence is the switch, not a host that died or never ran.
+	// The host prints its launch link only on a terminal (tty_test.go), so it runs
+	// on one; storageLaunchLink redacts the token from any failure.
 	mark = updater1Log(t, logFile)
-	off := startDsh(t, nil, keyed, append([]string{"--home", t.TempDir(), "--layer",
+	off := updater1Host(t, keyed, append([]string{"--home", t.TempDir(), "--layer",
 		writeLayer(t, expand(layerT, map[string]string{"feed": feed, "check": "false"}))}, args...)...)
 	offPage := storageSignIn(t, t.Context(), storageLaunchLink(t, off, time.Minute))
 	if p := updater1About(offPage); !strings.Contains(p, `id="about-update"`) || !strings.Contains(p, `data-update-auto="off"`) {
@@ -132,7 +134,7 @@ func TestTheOptionalCheckIsSilentWhenOff(t *testing.T) {
 		t.Fatalf("update.check off shows a notice:\n%s", p)
 	}
 	if got := updater1Since(t, logFile, mark); len(got) != 0 {
-		t.Fatalf("update.check off requested %q\n%s", got, off.output())
+		t.Fatalf("update.check off requested %q\n%s", got, storageRedact(off.output()))
 	}
 	if err := off.Stop(); err != nil {
 		t.Errorf("stopping the off host: %v", err)
@@ -146,7 +148,7 @@ func TestTheOptionalCheckIsSilentWhenOff(t *testing.T) {
 		notice     bool
 	}{{"signed", feed, true}, {"tampered", tampered, false}, {"foreign-key", foreign, false}} {
 		mark = updater1Log(t, logFile)
-		on := startDsh(t, nil, keyed, append([]string{"--home", t.TempDir(), "--layer",
+		on := updater1Host(t, keyed, append([]string{"--home", t.TempDir(), "--layer",
 			writeLayer(t, expand(layerT, map[string]string{"feed": h.root, "check": "true"}))}, args...)...)
 		page := storageSignIn(t, t.Context(), storageLaunchLink(t, on, time.Minute))
 		want := `data-update-result="failed"`
@@ -181,6 +183,19 @@ func TestTheOptionalCheckIsSilentWhenOff(t *testing.T) {
 // updater1NoticeRow marks the "release N+1 is available" row
 // (internal/ui/product's update-available row).
 const updater1NoticeRow = `data-product-row="update-available"`
+
+// updater1Host starts bin on a terminal of its own (startDshOnTerminal), since
+// the host prints its launch link only there, with the launcher's lines -- a
+// surviving tree's output at cleanup among them -- redacted (storageHost): the
+// terminal's text holds the launch token.
+func updater1Host(t *testing.T, bin string, args ...string) *dshHost {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return storageHost(t, t, []string{terminalHostEnv + "=" + bin}, self, args...)
+}
 
 // updater1About is the signed-in /about page, which carries the update rows and
 // the update section.
