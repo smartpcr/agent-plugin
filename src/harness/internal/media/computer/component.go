@@ -19,7 +19,9 @@ const Name = "computer.service"
 // under Key with an empty slot, its policy listener and guard on the tool
 // registry, and the desktop lease, a lock file in the user's runtime directory
 // (DesktopLeaseFile), released when the turn/end of the holder session's turn
-// that took it commits or the session closes.
+// that took it commits or the session closes. When no such directory can be
+// located the desktop is unavailable: the lease never falls back to one
+// process.
 // Every change of the slot or the lease is notified as StatusChanged on this
 // fiber. It contains no provider.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
@@ -39,8 +41,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 		return 0
 	}}
-	if o.LeaseFile, err = DesktopLeaseFile(); err != nil {
-		ctx.Logger().Warnf("computer.service: the desktop lease holds within this process only: %v", err)
+	if o.LeaseFile, o.LeaseErr = DesktopLeaseFile(); o.LeaseErr != nil {
+		ctx.Logger().Errorf("computer.service: no session can take the desktop: %v", o.LeaseErr)
 	}
 	s, err := New(o)
 	if err != nil {

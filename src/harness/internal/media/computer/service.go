@@ -66,6 +66,10 @@ type Options struct {
 	// also holds between dsh processes, and a dead holder's lock goes with its
 	// process. Empty keeps the lease within this process.
 	LeaseFile string
+	// LeaseErr says why the lease file could not be located. While it is set
+	// the lease cannot exclude other dsh processes, so no session takes the
+	// desktop: every For is computer/unavailable naming it.
+	LeaseErr error
 	// Turn, when set, is the number of the session's open (or last) turn as
 	// its log has it, not as the committed feed has delivered it: the turn
 	// that takes the lease, whose turn/end releases it. Nil or 0 is unknown,
@@ -82,6 +86,7 @@ type Seam struct {
 	cfg       Config
 	self      []string
 	leaseFile string
+	leaseErr  error
 	turnOf    func(session.ID) int
 	publish   func(Status)
 
@@ -117,7 +122,7 @@ func New(o Options) (*Seam, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Seam{cfg: o.Config, self: o.Self, leaseFile: o.LeaseFile, turnOf: o.Turn, publish: o.Publish, seen: map[agent.Ref]*listing{}}
+	s := &Seam{cfg: o.Config, self: o.Self, leaseFile: o.LeaseFile, leaseErr: o.LeaseErr, turnOf: o.Turn, publish: o.Publish, seen: map[agent.Ref]*listing{}}
 	s.idle = sync.NewCond(&s.mu)
 	return s, nil
 }
@@ -220,6 +225,8 @@ func (s *Seam) status() Status {
 		st.Reason = fmt.Sprintf("the provider %q could not be closed: %v; whether it still runs is uncertain, and releasing it again retries", s.slot.info.Name, s.slot.err)
 	case s.slot.closing:
 		st.Reason = fmt.Sprintf("the provider %q is closing", s.slot.info.Name)
+	case s.leaseErr != nil:
+		st.Reason = leaseUnset(s.leaseErr).Error()
 	default:
 		st.State, st.Unconfined = StateAvailable, true
 	}
@@ -274,6 +281,9 @@ func (s *Seam) take(session agent.Ref, turn int) error {
 	if !s.lease.IsZero() {
 		return busy("session " + s.lease.String())
 	}
+	if s.leaseErr != nil {
+		return leaseUnset(s.leaseErr)
+	}
 	if s.leaseFile != "" {
 		if err := os.MkdirAll(filepath.Dir(s.leaseFile), 0o700); err != nil {
 			return herr.Wrap(ReasonUnavailable, err, "computer: the desktop lease cannot be taken")
@@ -291,6 +301,12 @@ func (s *Seam) take(session agent.Ref, turn int) error {
 	}
 	s.lease, s.turn, s.changed = session, turn, true
 	return nil
+}
+
+// leaseUnset is the computer/unavailable error of a seam whose lease file
+// could not be located (Options.LeaseErr).
+func leaseUnset(err error) error {
+	return herr.Wrap(ReasonUnavailable, err, "computer: the desktop lease has no lock file in the user's runtime directory, so it cannot keep another dsh process off the desktop, and no session takes it")
 }
 
 // holderSuffix names the file beside the lease file in which the holder

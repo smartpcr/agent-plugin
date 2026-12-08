@@ -223,6 +223,31 @@ func TestDesktopLeaseIsTheUsers(t *testing.T) {
 	}
 }
 
+// With no user runtime directory to put the lease file in, computer.service
+// still loads but fails closed: the desktop is unavailable, saying why, rather
+// than leased within this process only, where another dsh process could drive
+// the same desktop.
+func TestNoRuntimeDirectoryFailsClosed(t *testing.T) {
+	for _, v := range []string{"XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "HOME", "LOCALAPPDATA"} {
+		t.Setenv(v, "")
+	}
+	if p, err := computer.DesktopLeaseFile(); err == nil {
+		t.Fatalf("with no runtime, cache or home directory the lease file is %s", p)
+	}
+	svc := mountComputer(t, t.TempDir())
+	release, err := svc.Register(provider())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	if _, err := svc.For(ctx, one); herr.Kind(err) != computer.ReasonUnavailable || !strings.Contains(err.Error(), "desktop lease") {
+		t.Fatalf("For without a lease file: %v", err)
+	}
+	if st := svc.Status(); st.State != computer.StateUnavailable || !strings.Contains(st.Reason, "desktop lease") || st.LeaseHolder != "" {
+		t.Fatalf("Status without a lease file: %+v", st)
+	}
+}
+
 // blocking is a provider whose Apps waits for proceed once it has entered.
 type blocking struct {
 	*fake.Provider
