@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -61,6 +62,11 @@ func CloudTagsIn(tags string) []string {
 	return out
 }
 
+// tagsFlag matches the Go -tags flag as a token: a single leading hyphen after the
+// line start, whitespace, a bracket, a comma, a quote or "=" (so "-tags=x", "[-tags, x]"
+// and "GOFLAGS=-tags=x" match, but "--tags" and "skip-tags" do not).
+var tagsFlag = regexp.MustCompile(`(^|[\s\[,'"=])-tags([=\s,\]'"]|$)`)
+
 // CheckReleaseUntagged fails, naming each line, when the release configuration name
 // sets build tags: a "tags:" key or a "-tags" flag outside a comment (D-M5-3: every
 // release variant stays untagged).
@@ -73,7 +79,7 @@ func CheckReleaseUntagged(name string, data []byte) error {
 			line = line[:i]
 		}
 		code := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
-		if strings.HasPrefix(code, "tags:") || strings.Contains(code, "-tags") {
+		if strings.HasPrefix(code, "tags:") || tagsFlag.MatchString(code) {
 			errs = append(errs, fmt.Errorf("%s:%d: %s sets build tags; every release variant stays untagged (D-M5-3)", name, number, strings.TrimSpace(line)))
 		}
 	}

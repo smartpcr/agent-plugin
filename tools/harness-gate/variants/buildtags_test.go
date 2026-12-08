@@ -68,12 +68,14 @@ func TestReleaseUntaggedRejectsTags(t *testing.T) {
 		{"tags key", "builds:\n  - id: dsh\n    tags:\n      - dsh_bedrock\n"},
 		{"flags", "builds:\n  - id: dsh\n    flags:\n      - -trimpath\n      - -tags=dsh_azure\n"},
 		{"GOFLAGS", "builds:\n  - env:\n      - GOFLAGS=-tags=dsh_vertex\n"},
+		{"flag list", "builds:\n  - flags: [-trimpath, -tags, dsh_azure]\n"},
+		{"ldflags style", "builds:\n  - flags: -trimpath -tags dsh_bedrock\n"},
 	} {
 		if err := CheckReleaseUntagged("x.yaml", []byte(tc.yaml)); err == nil {
 			t.Errorf("%s: passed, want a failure", tc.name)
 		}
 	}
-	ok := "# a comment naming -tags\nchangelog:\n  ignore_tags:\n    - 'src/*' # not -tags\n"
+	ok := "# a comment naming -tags\nbefore:\n  hooks:\n    - git describe --tags --abbrev=0\n    - git fetch --skip-tags\nchangelog:\n  ignore_tags:\n    - 'src/*' # not -tags\n"
 	if err := CheckReleaseUntagged("x.yaml", []byte(ok)); err != nil {
 		t.Errorf("comments and ignore_tags fail: %v", err)
 	}
