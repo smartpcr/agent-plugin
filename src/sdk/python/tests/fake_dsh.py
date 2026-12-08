@@ -2,11 +2,14 @@
 
 FAKE_MODE selects a behaviour: ok (default), badversion, silent (never answers
 initialize), stubborn (ignores shutdown and end of input), deaf (stops reading
-its input after the handshake). Prompt texts steer a run: "slow:<s>" delays
+its input after the handshake), notools (answers clientTools false to a client
+that declared tools). Prompt texts steer a run: "slow:<s>" delays
 completion, "ask" sends approval/request first, "askcancel" withdraws it with
 $/cancel and reports whether an answer still came, "flood" sends 12 approval
 requests at once, "bogus" sends an unknown host request, "env" answers with
 DSH_TEST_KEY, "events:<n>" emits n events, "exit" completes and exits at once,
+"tool:<name>:<json args>" calls a declared tool and answers with its reply,
+"toolcancel:<name>" withdraws the call like askcancel,
 "/<name>" is a command run, "question" sends question/ask first. Runs of one session run one at a time, like the
 host's inbox; seqs are per session and kept for session/history. FAKE_EMPTY_INFO
 leaves serverInfo.version empty; "--version" prints FAKE_BUILD and exits.
@@ -94,6 +97,13 @@ def finish(sid, run, text, first, last):
         answer = json.dumps(sorted(r.get("outcome") or r["data"]["code"] for r in replies))
     elif text == "bogus":
         answer = json.dumps(ask("bogus/method", {}))
+    elif text.startswith(("tool:", "toolcancel:")):
+        kind, name, args = (text.split(":", 2) + ["{}"])[:3]
+        call = {"callId": "call-1", "sessionId": sid, "rootSessionId": sid, "name": name, "arguments": json.loads(args)}
+        if kind == "toolcancel":
+            answer = ask("tool/call", call, withdraw_after=0.3)
+        else:
+            answer = json.dumps(ask("tool/call", call))
     elif text == "env":
         answer = os.environ.get("DSH_TEST_KEY", "") + "|" + " ".join(sys.argv[1:])
     elif run["kind"] == "command":
@@ -118,8 +128,9 @@ def handle(msg):
         version = 99 if MODE == "badversion" else 1
         caps.update(p.get("capabilities") or {})
         build = "" if os.environ.get("FAKE_EMPTY_INFO") else BUILD
+        client_tools = bool(caps.get("tools")) and MODE != "notools"
         res = {"protocolVersion": version, "serverInfo": {"name": "dsh", "version": build},
-               "capabilities": {"images": False, "commands": [], "clientTools": False},
+               "capabilities": {"images": False, "commands": [], "clientTools": client_tools},
                "limits": {"maxFrameBytes": 1 << 20, "maxInlineBytes": 1 << 16}}
     elif m == "session/create":
         res = {"sessionId": p.get("sessionId", "s1"), "cwd": os.getcwd(), "lastSeq": 0}

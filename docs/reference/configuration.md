@@ -51,6 +51,23 @@ Each component's `config` in a layer. Kind is the JSON type; a live field applie
 | `level` | string |  |  |  |
 | `format` | string |  |  |  |
 
+## browser.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `mode` | string |  |  |  |
+| `attachEndpoint` | string |  |  |  |
+| `maxBrowsers` | integer |  |  |  |
+| `allowPrivateAddresses` | boolean |  |  |  |
+| `preGrantedOrigins` | array or null |  |  |  |
+| `snapshotMaxNodes` | integer |  |  |  |
+| `idleTimeout` | string |  |  |  |
+| `downloads` | string |  |  |  |
+
+## browser.tools
+
+No fields.
+
 ## cli.headless
 
 | Field | Kind | Required | Live | Secret |
@@ -70,6 +87,13 @@ Each component's `config` in a layer. Kind is the JSON type; a live field applie
 | `summaryEffort` | string |  |  |  |
 | `maxConsecutiveFailures` | integer |  |  |  |
 | `pruneChars` | integer |  |  |  |
+
+## computer.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `allowedSensitiveTargets` | array or null |  |  |  |
+| `preGrantedApps` | array or null |  |  |  |
 
 ## context.clock
 
@@ -209,6 +233,17 @@ No fields.
 ## host.otlplog
 
 No fields.
+
+## host.report
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `gzip` | boolean or null |  |  |  |
+| `maxQueue` | integer |  |  |  |
+| `maxBatchRecords` | integer |  |  |  |
+| `maxRequestBytes` | integer |  |  |  |
+| `flushInterval` | string |  |  |  |
+| `requestTimeout` | string |  |  |  |
 
 ## host.routes.jobs
 
@@ -808,6 +843,7 @@ Type `watch.Options` is set by code, not in a layer.
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `permissionPresets` | boolean |  |  |  |
+| `clientTools` | boolean |  |  |  |
 
 ## wire.stdio
 
