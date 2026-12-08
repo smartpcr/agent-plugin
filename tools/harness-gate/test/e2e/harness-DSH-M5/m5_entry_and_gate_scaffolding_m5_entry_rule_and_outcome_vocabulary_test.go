@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -258,18 +259,39 @@ func (w *m5erWorld) onlyAccepted(id string) error {
 	return nil
 }
 
+// m5erRuleText is a row blocker without its "<id> [<variant>]: " row name and any
+// `result "<result>": ` echo of the result cell. Neither part names a rule, and the row
+// name or result alone ("[macOS]", "skip") would otherwise satisfy any rule check.
+func m5erRuleText(blocker string) string {
+	_, rest, ok := strings.Cut(blocker, "]: ")
+	if !ok {
+		return ""
+	}
+	if r, ok := strings.CutPrefix(rest, "result "); ok {
+		if q, err := strconv.QuotedPrefix(r); err == nil {
+			if after, ok := strings.CutPrefix(r[len(q):], ": "); ok {
+				rest = after
+			}
+		}
+	}
+	return rest
+}
+
 func (w *m5erWorld) eachReportedWithRule(table *godog.Table) error {
 	for i, row := range table.Rows {
 		if i == 0 {
 			continue
 		}
-		id, rule := row.Cells[0].Value, row.Cells[1].Value
+		if len(row.Cells) != 3 {
+			return fmt.Errorf("row %d: %d cells, want Scenario, Rule, Reason", i, len(row.Cells))
+		}
+		id, rule, reason := row.Cells[0].Value, row.Cells[1].Value, row.Cells[2].Value
 		named := m5erRowBlockers(w.outcomeBlockers, id)
 		if len(named) != 1 {
 			return fmt.Errorf("%s: blockers %q, want exactly one naming it", id, named)
 		}
-		if !strings.Contains(named[0], rule) {
-			return fmt.Errorf("%s: blocker %q does not name its rule %q", id, named[0], rule)
+		if text := m5erRuleText(named[0]); !m5erContainsAll(text, rule, reason) {
+			return fmt.Errorf("%s: blocker %q does not report rule %s (%q) beyond its row name and result", id, named[0], rule, reason)
 		}
 	}
 	// Control: with its preflight record linked, the dropped row is accepted.

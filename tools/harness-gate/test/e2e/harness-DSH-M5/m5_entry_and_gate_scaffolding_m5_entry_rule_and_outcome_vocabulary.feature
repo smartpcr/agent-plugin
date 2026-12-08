@@ -32,11 +32,11 @@ Feature: M5 entry rule and outcome vocabulary
     When the closure check runs
     Then only the DH-E-STORE-4 row is accepted
     And each other row is reported with its rule:
-      | Scenario               | Rule           |
-      | DH-E-XCUA-1            | D-M5-3         |
-      | DH-E-OAR-1             | preflight link |
-      | DH-E-HOST-3            | skip           |
-      | DH-E-ELECTRONUPDATER-2 | macOS          |
+      | Scenario               | Rule     | Reason                  |
+      | DH-E-XCUA-1            | D-M5-3   | not on the D-M5-3 list  |
+      | DH-E-OAR-1             | D-M5-5   | preflight record linked |
+      | DH-E-HOST-3            | M2-DEC-3 | skipped is not passed   |
+      | DH-E-ELECTRONUPDATER-2 | D-M5-2   | macOS or Safari row     |
 
   Scenario: Entry CLI reads committed records
     Given the committed fixtures under "tools/harness-gate/closure/testdata/m5/"
