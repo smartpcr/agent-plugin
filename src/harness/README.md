@@ -44,16 +44,18 @@ GOWORK=off go -C src/harness build -ldflags "-X main.version=v0.1.0" -o dsh ./cm
 
 ## Pins
 
-`src/harness/go.mod` pins `src/go` and `src/sdk` at pseudo-versions of a real commit
-(today `a647d4984790`, the first commit containing `src/sdk`), recorded in `go.sum`.
-Re-pin with:
+`src/harness/go.mod` pins `src/go` and `src/sdk` at a release tag or a pseudo-version
+of a commit already on `main`, recorded in `go.sum` (RM-4). Never pin a commit of your
+own branch: the squash merge leaves it off `main`, and `main` breaks once the branch
+is deleted. Re-pin with:
 
 ```bash
-GOWORK=off go -C src/harness get github.com/smartpcr/agent-plugin/src/go@<commit> github.com/smartpcr/agent-plugin/src/sdk@<commit>
+GOWORK=off go -C src/harness get github.com/smartpcr/agent-plugin/src/go@<commit on main> github.com/smartpcr/agent-plugin/src/sdk@<commit on main>
 ```
 
-Until `internal/` imports both modules, `go mod tidy` would drop the requirements, so
-do not run it here; `DH-T-TOOLCHAIN-11` fails on a missing or placeholder pin.
+`DH-T-TOOLCHAIN-11` fails on a missing or placeholder pin, and
+`TestPinsResolveToCommittedModules` on a pin that is not on the base branch; the
+`modules` gate fails if `go mod tidy -diff` prints anything.
 
 `github.com/cucumber/godog` is required only by the `e2e`-tagged acceptance suite
 under `test/e2e/harness-DSH` (`go -C src/harness test -tags e2e ./test/...`); no

@@ -1,6 +1,7 @@
 package modcheck
 
 import (
+	"errors"
 	"go/version"
 	"os"
 	"os/exec"
@@ -101,11 +102,35 @@ func git(t *testing.T, args ...string) (string, error) {
 	return string(out), err
 }
 
+// pinBase is the branch every pinned revision must already be on: the pull
+// request's base (origin/$GITHUB_BASE_REF) in a GitHub Actions PR build, else
+// origin/main. It returns "" when that ref does not resolve: an error on GitHub
+// Actions, where the harness job checks out with fetch-depth: 0 and so has every
+// branch, and a logged note elsewhere (a clone with no origin has no base to check).
+func pinBase(t *testing.T) string {
+	t.Helper()
+	base := "origin/main"
+	if ref := os.Getenv("GITHUB_BASE_REF"); ref != "" {
+		base = "origin/" + ref
+	}
+	if _, err := git(t, "rev-parse", "--verify", "--quiet", base+"^{commit}"); err != nil {
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Errorf("the base branch %s does not resolve, so the pins cannot be checked against it: check out with fetch-depth: 0", base)
+		} else {
+			t.Logf("%s does not resolve in this checkout, so the pins are not checked against it here (CI checks them); git fetch origin to check them locally", base)
+		}
+		return ""
+	}
+	return base
+}
+
 // TestPinsResolveToCommittedModules proves, without a network, that every pin of
 // src/harness/go.mod is usable by a GOWORK=off build even though cmd/dsh imports
-// neither module yet: the pinned revision is in this repository's history, its
-// committer time is the pseudo-version's timestamp, its go.mod declares the required
-// module path at or below the go floor, and that go.mod's hash is the one go.sum records.
+// neither module yet: the pinned revision (a commit, or the <dir>/<version> tag of a
+// release pin) is in this repository's history and already on the base branch
+// (pinBase), so a squash merge cannot orphan it; a pseudo-version's timestamp is its
+// committer time; its go.mod declares the required module path at or below the go
+// floor; and that go.mod's hash is the one go.sum records.
 func TestPinsResolveToCommittedModules(t *testing.T) {
 	repo := committedRepo(t)
 	pins, err := Pins(repo.Mods["src/harness"])
@@ -115,48 +140,71 @@ func TestPinsResolveToCommittedModules(t *testing.T) {
 	if len(pins) != 2 {
 		t.Fatalf("src/harness pins %d product modules, want 2", len(pins))
 	}
+	base := pinBase(t)
 	sums := ParseSums(repo.HarnessSum)
 	for _, pin := range pins {
+		var rev, ref string
 		pseudo, err := ParsePseudo(pin.Version)
-		if err != nil {
+		switch {
+		case releasePattern.MatchString(pin.Version):
+			rev = pin.Module.Dir + "/" + pin.Version
+			ref = "refs/tags/" + rev
+		case err != nil:
 			t.Errorf("%s: %v", pin.Directive, err)
 			continue
+		default:
+			rev, ref = pseudo.Rev, pseudo.Rev
 		}
-		commit, err := git(t, "rev-parse", "--verify", "--quiet", pseudo.Rev+"^{commit}")
+		commit, err := git(t, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 		if err != nil {
-			t.Errorf("%s: revision %s is not in this checkout's history (fetch it, or re-pin with GOWORK=off go get <module>@<commit>)", pin.Directive, pseudo.Rev)
+			t.Errorf("%s: revision %s is not in this checkout's history (fetch it, or re-pin with GOWORK=off go get <module>@<commit>)", pin.Directive, rev)
 			continue
 		}
 		commit = strings.TrimSpace(commit)
-		unix, err := git(t, "show", "-s", "--format=%ct", commit)
-		if err != nil {
-			t.Fatal(err)
+		// In a PR build the PR's own commits are present, so a pin at one of them
+		// passes the lookup above; the squash merge then leaves it off main, and
+		// main fails once the PR branch is deleted.
+		if base != "" {
+			if _, err := git(t, "merge-base", "--is-ancestor", commit, base); err != nil {
+				var exit *exec.ExitError
+				if errors.As(err, &exit) && exit.ExitCode() == 1 {
+					t.Errorf("%s: pinned revision %s is not on %s; a squash merge would orphan it. Pin a commit already on %s (GOWORK=off go -C src/harness get %s@<commit on %s>)", pin.Directive, rev, base, base, pin.Module.Path, base)
+				} else {
+					t.Errorf("%s: git merge-base --is-ancestor %s %s: %v", pin.Directive, rev, base, err)
+				}
+			}
 		}
-		seconds, err := strconv.ParseInt(strings.TrimSpace(unix), 10, 64)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if at := time.Unix(seconds, 0).UTC(); !at.Equal(pseudo.Time) {
-			t.Errorf("%s: revision %s was committed at %s, the pseudo-version says %s", pin.Directive, pseudo.Rev, at, pseudo.Time)
+		if pseudo.Rev != "" {
+			unix, err := git(t, "show", "-s", "--format=%ct", commit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seconds, err := strconv.ParseInt(strings.TrimSpace(unix), 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at := time.Unix(seconds, 0).UTC(); !at.Equal(pseudo.Time) {
+				t.Errorf("%s: revision %s was committed at %s, the pseudo-version says %s", pin.Directive, rev, at, pseudo.Time)
+			}
 		}
 		mod, err := git(t, "show", commit+":"+pin.Module.Dir+"/go.mod")
 		if err != nil {
-			t.Errorf("%s: revision %s has no %s/go.mod", pin.Directive, pseudo.Rev, pin.Module.Dir)
+			t.Errorf("%s: revision %s has no %s/go.mod", pin.Directive, rev, pin.Module.Dir)
 			continue
 		}
-		file, err := Parse(pin.Module.Dir+"/go.mod@"+pseudo.Rev, []byte(mod))
+		file, err := Parse(pin.Module.Dir+"/go.mod@"+rev, []byte(mod))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if m := file.All("module"); len(m) != 1 || m[0].Args != pin.Module.Path {
-			t.Errorf("%s: %s/go.mod at %s declares %v", pin.Directive, pin.Module.Dir, pseudo.Rev, m)
+			t.Errorf("%s: %s/go.mod at %s declares %v", pin.Directive, pin.Module.Dir, rev, m)
 		}
 		// At or below the floor, not equal to it: a revision pinned before the floor
 		// was raised (go-floor-1-27-4) keeps its older go line, and the build still
 		// runs on the floor because src/harness states it. A pin above the floor
 		// would raise the harness's go line behind RM-2's back.
 		if g := file.All("go"); len(g) != 1 || version.Compare("go"+g[0].Args, "go"+Floor) > 0 {
-			t.Errorf("%s: %s/go.mod at %s is above the go %s floor: %v", pin.Directive, pin.Module.Dir, pseudo.Rev, Floor, g)
+			t.Errorf("%s: %s/go.mod at %s is above the go %s floor: %v", pin.Directive, pin.Module.Dir, rev, Floor, g)
 		}
 		key := pin.Module.Path + " " + pin.Version + "/go.mod"
 		if got := GoModHash([]byte(mod)); sums[key] != got {
