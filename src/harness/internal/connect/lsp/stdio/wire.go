@@ -89,7 +89,9 @@ type Answerer func(method string, params json.RawMessage) (any, *rpcError)
 // One goroutine owns the server's input and writes each frame whole. A sender
 // waits for that goroutine to take its frame, never for the write itself: a
 // server that stops reading blocks the writer, not the senders, whose contexts
-// still end their waits.
+// still end their waits. The read loop never waits on the writer: it answers
+// the server's requests from their own goroutines, so it keeps draining the
+// server's output while the writer is blocked.
 type conn struct {
 	w      io.Writer
 	wq     chan []byte
@@ -174,7 +176,11 @@ func (c *conn) read(br *bufio.Reader, max int64) {
 			if rerr != nil {
 				out = map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": rerr}
 			}
-			_ = c.write(context.Background(), out)
+			// Off the read loop: the writer may be blocked on a server that is
+			// itself blocked writing its output, which only this loop drains.
+			// write returns once the stream ends, the writer stops or the conn
+			// halts, so no reply outlives the conn.
+			go func() { _ = c.write(context.Background(), out) }()
 		case m.Method != "":
 			if c.on != nil {
 				c.on(m.Method, m.Params)

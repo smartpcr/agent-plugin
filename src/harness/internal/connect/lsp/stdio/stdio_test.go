@@ -474,6 +474,48 @@ func TestConnAnswersServerRequestsAndMapsErrors(t *testing.T) {
 	}
 }
 
+// A server request that arrives while the writer is blocked on the server's
+// input does not stop the read loop draining the server's output: a server
+// that writes while it is not reading would otherwise deadlock both pipes.
+func TestServerRequestBehindABlockedWriterKeepsOutputDraining(t *testing.T) {
+	p := newPeer(t, 1<<20)
+	// Nothing reads the server's input yet: the writer takes this and blocks.
+	if err := p.c.Notify(t.Context(), "textDocument/didOpen", map[string]string{"text": strings.Repeat("x", 4096)}); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan error, 1)
+	go func() {
+		var err error
+		for _, raw := range []string{
+			`{"jsonrpc":"2.0","id":7,"method":"workspace/configuration","params":{"items":[{"section":"go.vet"}]}}`,
+			`{"jsonrpc":"2.0","method":"$/progress","params":{}}`,
+		} {
+			if _, err = io.WriteString(p.w, "Content-Length: "+itoa(len(raw))+"\r\n\r\n"+raw); err != nil {
+				break
+			}
+		}
+		sent <- err
+	}()
+	select {
+	case got := <-p.on:
+		if got != "$/progress" {
+			t.Fatalf("notification = %s", got)
+		}
+	case <-time.After(5 * time.Second):
+		_ = p.c.Close(context.Background())
+		t.Fatal("the read loop stopped draining output behind the blocked writer")
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if m := p.read(t); m.Method != "textDocument/didOpen" {
+		t.Fatalf("first frame = %+v", m)
+	}
+	if m := p.read(t); string(m.ID) != "7" || string(m.Result) != "[true]" {
+		t.Fatalf("configuration answered %+v", m)
+	}
+}
+
 func TestConnCapsAMessageAndEndsTheStream(t *testing.T) {
 	p := newPeer(t, 16)
 	errc := make(chan error, 1)
