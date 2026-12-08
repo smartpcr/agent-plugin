@@ -387,7 +387,12 @@ func TestNotAllowedMintsNothing(t *testing.T) {
 }
 
 // A bound refuses one nested call with limit naming it; malformed requests are
-// bad-request and an unknown token is token-rejected, none of them logged.
+// bad-request and an unknown token is token-rejected, none of them logged. A
+// request naming no script-reachable tool is refused before admission: it uses
+// no bound, takes no nested call id and is not logged either (areas/tools.md
+// sec. 6.2, "Admission").
+//
+//dsh:test DH-T-TOOLS-10
 func TestBoundsAndBadRequests(t *testing.T) {
 	e := newEnv(t, endpoint.Config{MaxNestedCalls: 1}, true)
 	log := &recLog{}
@@ -397,9 +402,14 @@ func TestBoundsAndBadRequests(t *testing.T) {
 			return "", err
 		}
 		address, token := envOf(t, env)
+		// With maxNestedCalls 1, the unknown name must leave the one call unused.
+		if r := send(t, address, scriptwire.MethodCall, scriptwire.Request{Token: token, Name: "no_such_tool"}); r.Outcome != scriptwire.BadRequest ||
+			r.Error.Code != string(tools.CodeUnknownTool) || r.Error.Tool != "no_such_tool" || r.Call != "" {
+			t.Errorf("unknown tool = %+v, want bad-request tools/unknown-tool naming it, with no call id", r)
+		}
 		call := scriptwire.Request{Token: token, Name: "read_file", Args: json.RawMessage(`{"path":"a"}`)}
-		if r := send(t, address, scriptwire.MethodCall, call); r.Outcome != scriptwire.OK {
-			t.Errorf("first call = %+v", r)
+		if r := send(t, address, scriptwire.MethodCall, call); r.Outcome != scriptwire.OK || r.Call != "outer-1:sub:1" {
+			t.Errorf("first call = %+v, want it admitted as outer-1:sub:1: the unknown name used no bound and no id", r)
 		}
 		if r := send(t, address, scriptwire.MethodCall, call); r.Outcome != scriptwire.Limit || r.Error.Limit != "maxNestedCalls" {
 			t.Errorf("second call = %+v", r)
@@ -424,6 +434,9 @@ func TestBoundsAndBadRequests(t *testing.T) {
 	})
 	if n := len(log.of(tools.EndpointCallType.Name())); n != 1 {
 		t.Errorf("%d endpoint calls logged, want 1", n)
+	}
+	if n := len(log.of("tool/nested-call")); n != 1 || strings.Contains(log.all(), "no_such_tool") {
+		t.Errorf("%d nested calls logged, want the admitted one and no record naming the unknown tool:\n%s", n, log.all())
 	}
 }
 

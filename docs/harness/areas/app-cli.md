@@ -196,6 +196,8 @@ Every fixed command also accepts `--json` and `-h`. Environment the command line
 | 7 | `tools/limit`, `tools/timeout` | batch or stop |
 | 8 | `tools/aborted-before-start`, `tools/aborted`, `tools/outcome-unknown`, `tools/not-started` | verify before repeating |
 
+A status is what the script is told; it does not say that the call is in the session log. The host logs a `dsh tool call` as a nested call only once the endpoint has admitted it. A call that names an unknown tool (status 5, `tools/unknown-tool`) is refused before that: the script gets the status and the error line `dsh tool call: tools/unknown-tool: no script-reachable tool is named <name>`, the session log gets no record for it, and it does not count against `maxNestedCalls` or the other bounds of the hosting call. The rule, its reason and its trade-off are A03's ([tools.md §6.2](tools.md#62-contracts), "Admission"); [DH-E-CLI-3](#dh-e-cli-3) checks it from a real script.
+
 **Fixed commands whose meaning another area owns.** This area fixes the words, the common flags, the streams and the statuses; the owner supplies a `cmdline.Command` and its `Spec`. All are class `admin` unless marked.
 
 | Command | Owner | What it is for | Priority |
@@ -503,10 +505,10 @@ Nothing in this area retries by itself. A script decides whether to retry from t
 <a id="dh-e-cli-3"></a>
 #### DH-E-CLI-3 Real shell scripts see the documented statuses from `dsh tool`
 
-- **Proves.** [DH-D-CLI-6](#dh-d-cli-6); it also exercises the status table of [DH-D-CLI-3](#dh-d-cli-3) from a real script.
+- **Proves.** [DH-D-CLI-6](#dh-d-cli-6); it also exercises the status table of [DH-D-CLI-3](#dh-d-cli-3) from a real script, and it shows for a real script that a call naming an unknown tool is refused before it is admitted ([DH-ADR-TOOLS-6](tools.md#dh-adr-tools-6), item 8).
 - **Given.** The machines and model of DH-E-CLI-2; script calling enabled for the agent (A11); `bash` on Linux and macOS, PowerShell on Windows. This scenario complements A03's `DH-E-TOOLS-2`, which proves the endpoint under each sandbox backend.
 - **When.** The model is prompted to run a script that calls a file-reading tool with `--arg`, picks one field with `--pick`, calls a tool that policy denies, calls an unknown tool, and prints each status. Separately a person runs `dsh tool call` and `dsh tool list` in an ordinary shell.
-- **Then.** The script's output shows statuses 0, 3 and 5 in that order and the picked field as raw text; the session log holds one nested call per `call`, the denied one with its denial; the person's shell gets status 4 and no connection is attempted.
+- **Then.** The script's output shows statuses 0, 3 and 5 in that order and the picked field as raw text. The session log holds one nested call per admitted `call`, which is two: one for the file-reading tool and one for the denied tool, the denied one with its denial. Each is a `tool/nested-call` and `tool/nested-result` pair parented to the shell call and logged before its result. The call of the unknown tool is refused before it is admitted, so it is not a nested call ([tools.md §6.2](tools.md#62-contracts), "Admission"): the script still gets status 5 for it, and no record in the session log names that tool. The person's shell gets status 4 and no connection is attempted.
 - **Cleanup.** As DH-E-CLI-2.
 
 <a id="dh-e-cli-4"></a>

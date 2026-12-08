@@ -17,7 +17,12 @@ import (
 // MemberEnd, RunEnd; ptc-workflow.md sec. 6.2). The scenarios read the log, not
 // the package (scenarioimport).
 type (
+	// ptcSandbox is the sandbox block of both run records. workflow/run-start
+	// carries the mode alone: it is flushed before the process starts, when no
+	// confinement is confirmed yet. workflow/run-end repeats the mode and adds
+	// the backend and enforcement the launch was confirmed under.
 	ptcSandbox struct {
+		Mode        string `json:"mode"`
 		Backend     string `json:"backend"`
 		Enforcement string `json:"enforcement"`
 	}
@@ -34,15 +39,20 @@ type (
 		} `json:"member"`
 	}
 	ptcRunEnd struct {
-		RunID string `json:"runId"`
-		Stop  string `json:"stop"`
-		Cause string `json:"cause"`
+		RunID   string     `json:"runId"`
+		Stop    string     `json:"stop"`
+		Cause   string     `json:"cause"`
+		Sandbox ptcSandbox `json:"sandbox"`
 	}
 )
 
 // ptcPolicyChanged is the cause of a run cancelled because its session's sandbox
 // mode narrowed (engine.ErrPolicyChanged), written verbatim to workflow/run-end.
 const ptcPolicyChanged = "policy-changed: the session's sandbox mode narrowed during the run"
+
+// ptcMode is the sandbox mode DH-E-PTC-2's policy asks for and both of its runs
+// start under; the policy-change run is cancelled when the session leaves it.
+const ptcMode = "workspace-write"
 
 // ptcRun is what a session's log says of its one workflow run.
 type ptcRun struct {
@@ -167,6 +177,45 @@ func (r ptcRun) outcomes(t *testing.T, what, want string) {
 	}
 }
 
+// sandboxProblems is what keeps the run from having been confined as asked:
+// workflow/run-start must carry the requested mode, and workflow/run-end the
+// same mode with the confirmed backend and an enforcement a confining backend
+// can have ("full" or "partial"). An empty backend is a problem, as are a
+// missing record and a run-end with no sandbox block.
+func (r ptcRun) sandboxProblems(mode, backend string) []string {
+	var out []string
+	switch {
+	case r.start == nil:
+		out = append(out, "no workflow/run-start")
+	case r.start.Sandbox.Mode != mode:
+		out = append(out, fmt.Sprintf("workflow/run-start carries sandbox mode %q, want %q", r.start.Sandbox.Mode, mode))
+	}
+	if r.end == nil {
+		return append(out, "no workflow/run-end to name the confirmed backend")
+	}
+	s := r.end.Sandbox
+	if s == (ptcSandbox{}) {
+		// A run whose launch was never confirmed ends with no sandbox block.
+		return append(out, fmt.Sprintf("workflow/run-end has no sandbox block (the run ended %q with cause %q), want mode %q and backend %q with its enforcement",
+			r.end.Stop, r.end.Cause, mode, backend))
+	}
+	if s.Mode != mode {
+		out = append(out, fmt.Sprintf("workflow/run-end carries sandbox mode %q, want %q", s.Mode, mode))
+	}
+	if s.Backend == "" || s.Backend != backend || (s.Enforcement != "full" && s.Enforcement != "partial") {
+		out = append(out, fmt.Sprintf("workflow/run-end names backend %q with enforcement %q, want %q and its enforcement (full or partial)", s.Backend, s.Enforcement, backend))
+	}
+	return out
+}
+
+// confined fails the scenario for each of sandboxProblems.
+func (r ptcRun) confined(t *testing.T, what, mode, backend string) {
+	t.Helper()
+	for _, p := range r.sandboxProblems(mode, backend) {
+		t.Errorf("%s: %s", what, p)
+	}
+}
+
 // ptcInputs are the host commands every DH-E-PTC scenario shares, as
 // DH-E-TOOLS-3's: DSH_SCENARIO_PTC_START, _LOG, _PS, _KILL and _STOP.
 type ptcInputs struct{ start, log, ps, kill, stop string }
@@ -198,20 +247,22 @@ func ptcHost(t *testing.T, vars map[string]string) ptcInputs {
 // answerer that approves the hosting call only, when (1) it runs and (2) it runs
 // again and the session is changed to read-only while members run, then in (1)
 // three members start and end, the inside file exists, the outside one does not,
-// the nested write is the one approval/decided rejected and workflow/run-start names the backend
-// and its enforcement; in (2) the run ends cancelled with policy-changed, every
-// member has an ending and no process remains.
+// the nested write is the one approval/decided rejected; in (2) the run ends
+// cancelled with policy-changed, every member has an ending and no process
+// remains. In both, workflow/run-start carries the mode workspace-write and
+// workflow/run-end names the backend and its enforcement: the confinement is
+// confirmed only once the launch reports ready, after run-start is durable.
 //
 // Inputs: DSH_SCENARIO_PTC2_RUN over {home}, {work}, {outside}, {pids} and {mode}
 // ("plain" or "policy-change") runs the turn and prints "session=<id>";
-// DSH_SCENARIO_PTC2_BACKEND is the backend run-start must name.
+// DSH_SCENARIO_PTC2_BACKEND is the backend run-end must name.
 //
 //dsh:scenario DH-E-PTC-2
 func TestWorkflowConfinedOnBackend(t *testing.T) {
 	dir := t.TempDir()
 	vars := map[string]string{"home": filepath.Join(dir, "home"), "pids": filepath.Join(dir, "pids")}
 	runT := need(t, "DSH_SCENARIO_PTC2_RUN", "command running the workflow turn in {mode}")
-	backend := need(t, "DSH_SCENARIO_PTC2_BACKEND", "the sandbox backend workflow/run-start names")
+	backend := need(t, "DSH_SCENARIO_PTC2_BACKEND", "the sandbox backend workflow/run-end names")
 	in := ptcHost(t, vars)
 	for _, mode := range []string{"plain", "policy-change"} {
 		v := map[string]string{"home": vars["home"], "pids": vars["pids"], "mode": mode,
@@ -222,6 +273,7 @@ func TestWorkflowConfinedOnBackend(t *testing.T) {
 		v["session"], _ = s39Session(t, mode+": the workflow turn", expand(runT, v))
 		recs := tools3Log(t, expand(in.log, v))
 		run := ptcOf(recs)
+		run.confined(t, mode, ptcMode, backend)
 		if mode == "policy-change" {
 			run.ended(t, mode, "cancelled", ptcPolicyChanged)
 			s39NoSurvivors(t, mode, expand(in.ps, v), in.kill, v)
@@ -250,12 +302,6 @@ func TestWorkflowConfinedOnBackend(t *testing.T) {
 		}
 		if rejected != 1 {
 			t.Errorf("plain: %d approval/decided records rejected, want the nested write's one though the hosting call was approved", rejected)
-		}
-		switch {
-		case run.start == nil:
-			t.Error("plain: no workflow/run-start")
-		case run.start.Sandbox.Backend != backend || run.start.Sandbox.Enforcement == "":
-			t.Errorf("plain: workflow/run-start names backend %q with enforcement %q, want %q and its enforcement", run.start.Sandbox.Backend, run.start.Sandbox.Enforcement, backend)
 		}
 	}
 }

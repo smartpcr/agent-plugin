@@ -104,8 +104,8 @@ github.com/rogpeppe/go-internal v1.16.0/go.mod h1:DrUVZyrJU+txYW5/1kwtXQSMFio52Z
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 h1:KRzFb2m7YtdldCEkzs6KqmJw4nqEVZGK7IN2kJkjTuQ=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.2/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
-github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203110817-47d8e0937b48 h1:9tim1c0iqvJYf3kHFnE79NYEcwuj6k4kqyu5aF4DIco=
-github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203110817-47d8e0937b48/go.mod h1:ZDOTK32XUqH6d5cR5VIuaLgc/FyssscZAswpGp7Z6Dc=
+github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203113005-95e86469926c h1:XyEgORfNVl7doBHkdy4qIbtv+SMnNf9NtE+4QLXNAiM=
+github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203113005-95e86469926c/go.mod h1:ZDOTK32XUqH6d5cR5VIuaLgc/FyssscZAswpGp7Z6Dc=
 github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110653-1fc3ec8610ce h1:/jxiCVLRoLqcA9CI99t1gbNcddCqvB9NuUrNlYyTnjc=
 github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110653-1fc3ec8610ce/go.mod h1:EkSiR6OdDuM6hcoi6BjDCloABIoQrnSRDyqaUcfzV5g=
 github.com/spf13/cast v1.7.1 h1:cuNEagBQEHWN1FnbGEjCXL2szYEXqfJPbP2HNUaca9Y=
