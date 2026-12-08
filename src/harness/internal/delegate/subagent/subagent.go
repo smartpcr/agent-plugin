@@ -69,6 +69,9 @@ type Spec struct {
 	// it at S3; a child that answers outside it is sent one repair message,
 	// and an answer still invalid settles StopError.
 	OutputSchema json.RawMessage
+
+	// continues is the previous run of a resumed child (Started.Continues).
+	continues string
 }
 
 // Capabilities are the start-time facts a provider declares
@@ -284,6 +287,9 @@ const (
 	// CodeUnsupported refuses at A1 a request the provider lacks the
 	// capability for; nothing of the child exists.
 	CodeUnsupported Code = "subagent/unsupported-capability"
+	// CodeNotContinuable refuses a message to a settled external child whose
+	// provider keeps no session to resume (DH-T-SUBAGENT-33).
+	CodeNotContinuable Code = "subagent/not-continuable"
 )
 
 // Error is a subagent error with a closed code.

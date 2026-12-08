@@ -22,6 +22,9 @@ type Started struct {
 	Kind     string     `json:"kind"`
 	Depth    int        `json:"depth"`
 	Route    string     `json:"route,omitempty"`
+	// Continues is the child's previous run, for a run that resumes it
+	// (U-K1-4).
+	Continues string `json:"continues,omitempty"`
 }
 
 // Settled is subagent/settled: the one end of a run (S5), flushed before the
@@ -99,6 +102,16 @@ func (l Ledger) Running() []Run {
 		}
 	}
 	return out
+}
+
+// Child is the latest subagent/started of child id in this tree (P-19).
+func (l Ledger) Child(id session.ID) (Started, bool) {
+	for i := len(l.Runs) - 1; i >= 0; i-- {
+		if l.Runs[i].Child == id {
+			return l.Runs[i].Started, true
+		}
+	}
+	return Started{}, false
 }
 
 func applyLedger(l Ledger, ev event.Event) (Ledger, bool) {

@@ -66,13 +66,24 @@ func (m *manager) Send(owner *cordis.Context, from agent.Ref, to session.ID, msg
 	if _, err := m.agents.Resolve(from); err != nil {
 		return agent.Receipt{}, errorf(CodeInactive, err, "the sender %s is not live", from)
 	}
-	h, root, err := m.member(ctx, to)
+	sr, _, err := m.lineage(ctx, from)
 	if err != nil {
 		return agent.Receipt{}, err
 	}
-	if sr, _, err := m.lineage(ctx, from); err != nil {
+	// An external child is found by its recorded start before any header
+	// walk (P-19): its own header, if it has one, roots nothing.
+	p, ext, err := m.externalIn(ctx, sr, to)
+	if err != nil {
 		return agent.Receipt{}, err
-	} else if sr != root {
+	}
+	var h session.Header
+	root := p.root
+	if !ext {
+		if h, root, err = m.member(ctx, to); err != nil {
+			return agent.Receipt{}, err
+		}
+	}
+	if sr != root {
 		return agent.Receipt{}, errorf(CodeNotInTree, nil, "%q is not in the tree of %s", to, from)
 	}
 	if msg.ID == "" {
@@ -87,7 +98,12 @@ func (m *manager) Send(owner *cordis.Context, from agent.Ref, to session.ID, msg
 		if to == root {
 			return agent.Receipt{}, errorf(CodeTargetInactive, nil, "the root %q is not live; only a child is resumed", to)
 		}
-		r, err := m.sendCold(owner, h, msg, in)
+		var r agent.Receipt
+		if ext {
+			r, err = m.sendExternal(owner, to, p, msg, in)
+		} else {
+			r, err = m.sendCold(owner, h, msg, in)
+		}
 		if errors.Is(err, ErrNameTaken) {
 			continue // another start took the child: deliver to that run
 		}
@@ -185,8 +201,13 @@ func (m *manager) sendCold(owner *cordis.Context, h session.Header, msg Message,
 		creator = c.Ref()
 	}
 	child := session.ID(h.ID)
-	s := Spec{Name: m.nameOf(owner.Lifetime(), creator.Session, child), Session: child, Creator: creator,
-		Prompt: msg.Text, Resume: true, ToolCall: msg.ToolCall}
+	s := Spec{Name: string(child), Session: child, Creator: creator, Prompt: msg.Text, Resume: true, ToolCall: msg.ToolCall}
+	if r, ok := m.lastRun(owner.Lifetime(), creator.Session, child); ok {
+		s.continues = r.Run
+		if r.Name != "" {
+			s.Name = r.Name
+		}
+	}
 	a, err := m.start(owner, s, &in)
 	if err != nil {
 		return agent.Receipt{}, err
@@ -201,16 +222,24 @@ func (m *manager) sendCold(owner *cordis.Context, h session.Header, msg Message,
 
 // nameOf is the name child's last run had in its tree's ledger, or its id.
 func (m *manager) nameOf(ctx context.Context, creator, child session.ID) string {
+	if r, ok := m.lastRun(ctx, creator, child); ok && r.Name != "" {
+		return r.Name
+	}
+	return string(child)
+}
+
+// lastRun is child's last run in the ledger of the tree of its creator.
+func (m *manager) lastRun(ctx context.Context, creator, child session.ID) (Run, bool) {
 	if root, _, err := m.lineage(ctx, agent.Ref{Session: creator}); err == nil {
 		if l, err := m.ledger(ctx, root); err == nil {
 			for i := len(l.Runs) - 1; i >= 0; i-- {
-				if l.Runs[i].Child == child && l.Runs[i].Name != "" {
-					return l.Runs[i].Name
+				if l.Runs[i].Child == child {
+					return l.Runs[i], true
 				}
 			}
 		}
 	}
-	return string(child)
+	return Run{}, false
 }
 
 // WaitResult is how a Wait ended: At is the position to pass to the next one.
@@ -269,11 +298,13 @@ func (m *manager) Interrupt(by agent.Ref, target session.ID) error {
 		switch ext := m.externalRun(id); {
 		case ok && h.Origin == "subagent":
 			creator = session.ID(h.Creator)
-		case ok:
 		case ext != nil:
 			// An external child's session is its own program's, not the
 			// host's: its live run names its creator.
 			creator = ext.creator.Session
+		case m.placed(id) != nil:
+			creator = m.placed(id).creator
+		case ok:
 		default:
 			return errorf(CodeNotInTree, nil, "no session %q", id)
 		}
@@ -302,18 +333,26 @@ func (m *manager) Tree(ctx context.Context, member session.ID) ([]Member, error)
 	if m.sessions == nil {
 		return nil, errorf(CodeBoundary, nil, "no session service keeps the tree")
 	}
-	_, root, err := m.member(ctx, member)
-	if err != nil {
-		return nil, err
+	m.mu.Lock()
+	p, ext := m.index[member]
+	m.mu.Unlock()
+	root := p.root
+	if !ext {
+		_, r, err := m.member(ctx, member)
+		if err != nil {
+			return nil, err
+		}
+		root = r
 	}
 	l, err := m.ledger(ctx, root)
 	if err != nil {
 		return nil, errorf(CodeLedger, err, "reading the ledger of root %q", root)
 	}
-	out := []Member{{Session: root, Name: string(root), Status: m.status(ctx, root, false)}}
+	out := []Member{{Session: root, Name: string(root), Status: m.status(ctx, root, false, false)}}
 	at := map[session.ID]int{}
 	for _, r := range l.Runs {
-		mem := Member{Session: r.Child, Name: r.Name, Creator: r.Creator, Depth: r.Depth, Status: m.status(ctx, r.Child, r.Settled)}
+		mem := Member{Session: r.Child, Name: r.Name, Creator: r.Creator, Depth: r.Depth,
+			Status: m.status(ctx, r.Child, r.Settled, r.Provider != ProviderLocal)}
 		if i, ok := at[r.Child]; ok {
 			out[i] = mem
 			continue
@@ -324,8 +363,19 @@ func (m *manager) Tree(ctx context.Context, member session.ID) ([]Member, error)
 	return out, nil
 }
 
-// status is id's member state; settled is whether its last run settled.
-func (m *manager) status(ctx context.Context, id session.ID, settled bool) MemberStatus {
+// status is id's member state; settled is whether its last run settled, and
+// external whether that run was another process's, which keeps no session
+// the host reads (P-19).
+func (m *manager) status(ctx context.Context, id session.ID, settled, external bool) MemberStatus {
+	if external {
+		switch {
+		case m.externalRun(id) != nil:
+			return MemberRunning
+		case settled:
+			return MemberSettled
+		}
+		return MemberInactive
+	}
 	if ag, ok := m.agents.Get(id); ok {
 		if ag.Status() == agent.StatusRunning {
 			return MemberRunning

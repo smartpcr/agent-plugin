@@ -43,9 +43,14 @@ type manager struct {
 	sandbox  sandbox.Resolver
 	cfg      Config
 
-	mu      sync.Mutex
-	acts    map[session.ID]*activation // unsettled runs by child
-	trees   map[treeKey]*tree
+	mu    sync.Mutex
+	acts  map[session.ID]*activation // unsettled runs by child
+	trees map[treeKey]*tree
+	// index is the place of every external child admitted or looked up
+	// (P-19), kept after its run settles; runners resolves a provider's
+	// Runner for a follow-up (WithRunners), nil for none.
+	index   map[session.ID]place
+	runners func(provider string) Runner
 	closing bool // the manager is unloading: no new runs
 	// life is the component's lifetime, nil for a manager built by New alone:
 	// once it ends the manager is unloading too (isClosing).
@@ -100,6 +105,8 @@ type activation struct {
 	// fresh is a start whose child session did not exist before A4: a start
 	// that fails deletes what it created.
 	fresh bool
+	// continues is the child's previous run, for a resume (subagent/started).
+	continues string
 	// cwd is the creator's working directory captured at A2, where the child
 	// starts; unavailable for a child of no agent.
 	cwd workdir.WorkingDirectory
@@ -183,12 +190,32 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 	if a.name == "" {
 		a.name = string(s.Session)
 	}
+	if s.Runner != nil {
+		if lack := s.Runner.Capabilities().lacks(s); lack != "" {
+			return nil, errorf(CodeUnsupported, nil, "the provider of child %q has no %s capability", a.name, lack)
+		}
+	}
+	var err error
+	resumed := s.Resume && s.Runner != nil
+	if resumed {
+		// An external child is placed by its recorded start, never by the
+		// header walk (P-19).
+		p, err := m.resumeExternal(owner.Lifetime(), &s)
+		if err != nil {
+			return nil, err
+		}
+		a.creator, a.root, a.depth, a.continues = s.Creator, p.root, p.depth, p.run
+		a.notify = s.Notify && !s.Creator.IsZero()
+	} else {
+		a.continues = s.continues
+	}
 	if err := m.boundaryReady(s.Creator); err != nil {
 		return nil, err
 	}
-	var err error
-	if a.root, a.depth, err = m.lineage(owner.Lifetime(), s.Creator); err != nil {
-		return nil, err
+	if !resumed {
+		if a.root, a.depth, err = m.lineage(owner.Lifetime(), s.Creator); err != nil {
+			return nil, err
+		}
 	}
 	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
 		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
@@ -204,9 +231,6 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		}
 	}
 	if s.Runner != nil {
-		if lack := s.Runner.Capabilities().lacks(s); lack != "" {
-			return nil, errorf(CodeUnsupported, nil, "the provider of child %q has no %s capability", a.name, lack)
-		}
 		a.provider, a.runner = s.Runner.Provider(), s.Runner
 	}
 	if s.Resume {
