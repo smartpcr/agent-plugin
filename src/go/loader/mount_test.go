@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -181,37 +182,41 @@ func TestLayerSetSavesEditsOfChildrenTheWritableLayerMounts(t *testing.T) {
 //
 //dsh:test DH-T-LOADER-16
 func TestLayerSetWatchesAFileMountedByAMergedWrite(t *testing.T) {
-	dir := t.TempDir()
-	// the other writer writes inside the guard, just before this write, so the
-	// watcher has no tick in between in which to read the file on its own
-	other := sync.OnceFunc(func() {
-		writeFile(t, filepath.Join(dir, "user.jsonc"), `[
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		// the other writer writes inside the guard, just before this write
+		other := sync.OnceFunc(func() {
+			writeFile(t, filepath.Join(dir, "user.jsonc"), `[
   { "insert": [ { "id": "solo", "name": "Tagged", "config": { "tag": "solo", "n": 1 } } ] },
   { "insert": [ { "id": "grp", "group": true, "mount": "children.yml" } ] }
 ]`)
+		})
+		guard := func(path string, write func() error) error {
+			other()
+			return write()
+		}
+		solo := `[ { "insert": [ { "id": "solo", "name": "Tagged", "config": { "tag": "solo", "n": 1 } } ] } ]`
+		h := startMountedIn(t, dir, loader.LayerSetOptions{Watch: true, PollInterval: 10 * time.Millisecond, WriteGuard: guard},
+			map[string]string{"base.jsonc": `[]`, "user.jsonc": solo, "children.yml": mountedChildren(1, 1)})
+		synctest.Wait()
+
+		NoError(t, h.fiber(t, "solo").Update(taggedOptions{Tag: "solo", N: 2}, false))
+		NoError(t, h.set.Flush())
+		synctest.Wait()
+		Equal(t, 1, h.loadCount("x"), "the merged write did not mount the group")
+		Equal(t, 1, h.loadCount("y"), "the merged write did not mount the group")
+		user := readFile(t, h.path("user.jsonc"))
+		True(t, strings.Contains(user, `"n": 2`) || strings.Contains(user, `"n":2`), "the runtime edit was not merged: "+user)
+
+		// several polls: the watcher sees the layer file the write changed and reads it
+		// again, finding nothing new; that read is over before the mounted file changes,
+		// so only watching the mounted file can pick its change up
+		Advance(5 * 10 * time.Millisecond)
+		writeFile(t, h.path("children.yml"), mountedChildren(1, 2))
+		Advance(5 * 10 * time.Millisecond)
+		Equal(t, 2, h.loadCount("y"), "the watcher did not follow the file the merged write mounted")
+		Equal(t, 1, h.loadCount("x"))
 	})
-	guard := func(path string, write func() error) error {
-		other()
-		return write()
-	}
-	solo := `[ { "insert": [ { "id": "solo", "name": "Tagged", "config": { "tag": "solo", "n": 1 } } ] } ]`
-	h := startMountedIn(t, dir, loader.LayerSetOptions{Watch: true, PollInterval: 10 * time.Millisecond, WriteGuard: guard},
-		map[string]string{"base.jsonc": `[]`, "user.jsonc": solo, "children.yml": mountedChildren(1, 1)})
-
-	Within(t, "update", func() { NoError(t, h.fiber(t, "solo").Update(taggedOptions{Tag: "solo", N: 2}, false)) })
-	Within(t, "flush", func() { NoError(t, h.set.Flush()) })
-	Eventually(t, func() bool { return h.loadCount("x") == 1 && h.loadCount("y") == 1 }, "the merged write did not mount the group")
-	// the watcher sees the layer file the write changed and reads it again; that read
-	// finds nothing new and is over before the mounted file changes below, so only
-	// watching the mounted file can pick its change up
-	time.Sleep(10 * 10 * time.Millisecond)
-	Within(t, "reload", func() { NoError(t, h.set.Reload()) })
-	True(t, strings.Contains(readFile(t, h.path("user.jsonc")), `"n": 2`) || strings.Contains(readFile(t, h.path("user.jsonc")), `"n":2`),
-		"the runtime edit was not merged: "+readFile(t, h.path("user.jsonc")))
-
-	writeFile(t, h.path("children.yml"), mountedChildren(1, 2))
-	Eventually(t, func() bool { return h.loadCount("y") == 2 }, "the watcher did not follow the file the merged write mounted")
-	Equal(t, 1, h.loadCount("x"))
 }
 
 func config0(t *testing.T, tree []loader.EntryOptions, id string) loader.EntryOptions {
