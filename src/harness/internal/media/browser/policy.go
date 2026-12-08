@@ -29,6 +29,8 @@ type args struct {
 	Tab    string `json:"tab"`
 	Action string `json:"action"`
 	Ref    string `json:"ref"`
+	Text   string `json:"text"`
+	Key    string `json:"key"`
 }
 
 func argsOf(c tools.Call) args {
@@ -104,7 +106,9 @@ func website(o string) tools.Subject {
 }
 
 // Guard is the seam's deny-only guard: a navigation the guard refuses, and
-// typing into a credential field, in every mode.
+// typing into a credential field, in every mode. Typing covers a key that
+// could enter a character on a page with a credential field, since a click
+// may have focused the field.
 func (s *Seam) Guard(ctx context.Context, c tools.Call) *tools.Denial {
 	a := argsOf(c)
 	var err error
@@ -118,7 +122,17 @@ func (s *Seam) Guard(ctx context.Context, c tools.Call) *tools.Denial {
 		if stale != nil {
 			err = herr.Wrap(ReasonCredentialField, stale, "the page could not be read to check for a credential field; take a snapshot and try again")
 		} else if e != nil {
-			err = s.credentialField(e, a.Tab, Target{Ref: a.Ref})
+			err = s.credentialField(e, a.Tab, Target{Ref: a.Ref}, a.Text)
+		}
+	case ToolPressKey:
+		if !printable(a.Key) {
+			break
+		}
+		e, stale := s.current(ctx, c.Agent(), a.Tab)
+		if stale != nil {
+			err = herr.Wrap(ReasonCredentialField, stale, "the page could not be read to check for a credential field; take a snapshot and try again")
+		} else if e != nil {
+			err = s.credentialKey(e, a.Tab, a.Key)
 		}
 	}
 	if err == nil {
@@ -205,13 +219,47 @@ func (s *Seam) checkSubmission(session agent.Ref, r DocumentRequest) error {
 }
 
 // credentialField refuses typing into a credential field of tab: a ref the
-// last snapshot marked, or a point on a page that has one.
-func (s *Seam) credentialField(e *entry, tab string, t Target) error {
+// last snapshot marked, a point on a page that has one, or text holding a Tab
+// on such a page, which could move focus into the field mid-text.
+func (s *Seam) credentialField(e *entry, tab string, t Target, text string) error {
 	e.st.Lock()
 	defer e.st.Unlock()
 	id := e.tab(tab)
-	if (t.Ref != "" && e.cred[id][t.Ref]) || (t.Ref == "" && e.pages[id].HasCredentialField) {
+	has := e.pages[id].HasCredentialField
+	if (t.Ref != "" && e.cred[id][t.Ref]) || (t.Ref == "" && has) {
 		return herr.New(ReasonCredentialField, "typing into a password or one-time-code field is refused; ask the user to sign in by hand in the browser window")
+	}
+	if has && strings.ContainsRune(text, '\t') {
+		return herr.New(ReasonCredentialField, "typing a Tab on a page with a password or one-time-code field is refused, as it could move into that field; type into each field by its ref")
+	}
+	return nil
+}
+
+// nonPrinting are the keys that may be pressed on a page with a credential
+// field: each moves focus, scrolls, edits or submits, and enters no character.
+var nonPrinting = []string{
+	"Enter", "Escape", "Tab", "Shift+Tab",
+	"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+	"Home", "End", "PageUp", "PageDown", "Backspace", "Delete",
+}
+
+// printable reports whether key could enter a character: anything that is not
+// one of the named non-printing keys, including chords such as Control+V.
+func printable(key string) bool {
+	return !slices.ContainsFunc(nonPrinting, func(k string) bool { return strings.EqualFold(k, strings.TrimSpace(key)) })
+}
+
+// credentialKey refuses a printable key on a page of tab with a credential
+// field: a click may have focused the field, and the page does not say which
+// element has focus, so pressing keys one at a time could type a secret into it.
+func (s *Seam) credentialKey(e *entry, tab, key string) error {
+	if !printable(key) {
+		return nil
+	}
+	e.st.Lock()
+	defer e.st.Unlock()
+	if e.pages[e.tab(tab)].HasCredentialField {
+		return herr.Newf(ReasonCredentialField, "pressing %q on a page with a password or one-time-code field is refused, as it could type into that field; only named keys such as Enter, Tab, Escape or the arrows may be pressed there; ask the user to sign in by hand in the browser window", key)
 	}
 	return nil
 }

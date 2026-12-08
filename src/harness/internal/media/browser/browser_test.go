@@ -246,6 +246,34 @@ func TestGuard(t *testing.T) {
 	if err := b.Type(ctx, "", browser.Target{Ref: "user"}, "me", false); err != nil {
 		t.Fatal(err)
 	}
+	// A click focuses the password field; a printable key, or a Tab inside
+	// typed text, must not reach it either.
+	if err := b.Click(ctx, "", browser.Target{Ref: "pw"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"s", "Space", "Control+V"} {
+		if d := s.Guard(ctx, call(browser.ToolPressKey, `{"key":"`+k+`"}`, one)); d == nil || d.Code != tools.Code(browser.ReasonCredentialField) {
+			t.Fatalf("guard, press %q on a credential page: %+v", k, d)
+		}
+		if err := b.PressKey(ctx, "", k); herr.Kind(err) != browser.ReasonCredentialField {
+			t.Fatalf("press %q past the guard: %v", k, err)
+		}
+	}
+	if slices.ContainsFunc(p.Calls(), func(c string) bool { return strings.Contains(c, "press_key") }) {
+		t.Fatalf("a refused key reached the provider: %v", p.Calls())
+	}
+	if d := s.Guard(ctx, call(browser.ToolPressKey, `{"key":"Enter"}`, one)); d != nil {
+		t.Fatalf("guard, Enter refused: %+v", d)
+	}
+	if err := b.PressKey(ctx, "", "Enter"); err != nil {
+		t.Fatalf("Enter refused: %v", err)
+	}
+	if d := s.Guard(ctx, call(browser.ToolType, `{"ref":"user","text":"me\tsecret"}`, one)); d == nil || d.Code != tools.Code(browser.ReasonCredentialField) {
+		t.Fatalf("guard, Tab in text: %+v", d)
+	}
+	if err := b.Type(ctx, "", browser.Target{Ref: "user"}, "me\tsecret", false); herr.Kind(err) != browser.ReasonCredentialField {
+		t.Fatalf("Tab in text past the guard: %v", err)
+	}
 
 	open, _ := browser.New(browser.Options{Config: browser.Config{AllowPrivateAddresses: true}})
 	if err := open.CheckURL(ctx, "http://127.0.0.1:3000/"); err != nil {

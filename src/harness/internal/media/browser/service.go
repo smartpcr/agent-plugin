@@ -797,12 +797,13 @@ func (h handle) Type(ctx context.Context, tab string, t Target, text string, sub
 		if err := h.target(tab, t); err != nil {
 			return err
 		}
-		return h.s.credentialField(h.e, tab, t)
+		return h.s.credentialField(h.e, tab, t, text)
 	}, func(b Browser) error { return b.Type(ctx, tab, t, text, submit) })
 }
 
 func (h handle) PressKey(ctx context.Context, tab, key string) error {
-	return h.act(ctx, tab, nil, func(b Browser) error { return b.PressKey(ctx, tab, key) })
+	return h.act(ctx, tab, func() error { return h.s.credentialKey(h.e, tab, key) },
+		func(b Browser) error { return b.PressKey(ctx, tab, key) })
 }
 
 func (h handle) Scroll(ctx context.Context, tab string, t Target, dx, dy int) error {
