@@ -20,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/analyzers"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/variants"
 )
 
 // vetToolEnv, set to "1" in the environment of "go vet -vettool", makes this binary
@@ -199,7 +200,7 @@ func Gates(c *Config) []Gate {
 		{Name: "policy-text", Title: "M2-C-6: no file under " + PolicyTextDir + "/ without a passed " + PolicyTextScenario + " row of " + PolicyTextStage + ".md recording its SHA-256", Run: c.policyTextGate},
 		{Name: "budget", Title: "performance budgets (TestBudget*) with DSH_* and GO* overrides cleared", Run: c.budgetGate},
 		{Name: "harness-replay", Title: "go test -count=1 -tags=" + ReplayTag + " ./" + ReplayDir + "/... in the dsh module: the committed recordings replayed by the built binary without a key (DH-T-TOOLCHAIN-1, -5)", Run: c.replayGate},
-		{Name: "cross-compile", Title: "cmd/dsh for linux, darwin, windows on amd64 and arm64 with CGO_ENABLED=0 and no unreviewed cgo file in its graph", Run: c.crossCompileGate},
+		{Name: "cross-compile", Title: "cmd/dsh for linux, darwin, windows on amd64 and arm64 with CGO_ENABLED=0, no unreviewed cgo file and no cloud vendor package in its untagged graph, and the dsh_bedrock, dsh_vertex and dsh_azure builds for the host", Run: c.crossCompileGate},
 		{Name: "vulncheck", Title: "govulncheck ./... per module against the vulnerability database; an unreachable database fails", Run: c.vulncheckGate},
 		{Name: "self", Title: "the gate's own tests: go test -count=1 ./... in " + SelfModule + ", without the e2e tag", Run: c.selfGate},
 	}
@@ -308,6 +309,9 @@ func (c *Config) modulesGate(ctx context.Context, w io.Writer) error {
 		errs = append(errs, err)
 	}
 	if err := modcheck.CheckRepoReasons(repo); err != nil {
+		errs = append(errs, err)
+	}
+	if err := modcheck.CheckCloudJustifications(repo, os.DirFS(filepath.Join(c.Root, filepath.FromSlash(modcheck.LibsDir)))); err != nil {
 		errs = append(errs, err)
 	}
 	fmt.Fprintf(w, "modules: %d product, %d test and %d tools modules checked\n", len(repo.Mods), len(repo.Tests), len(repo.Tools))
@@ -845,8 +849,10 @@ func cgoPackages(listing string, allowed map[string]string) []string {
 // crossCompileGate builds cmd/dsh for every target with CGO_ENABLED=0 and the
 // workspace off (QG-8). Then, per target, it lists dsh's graph with cgo enabled
 // (see cgoListEnv) and fails, naming the package, when a package outside
-// CgoFallbacks reports a cgo file (INV-13, M4-C-2, fact F-3). Every target is
-// attempted; each failure names its target.
+// CgoFallbacks reports a cgo file (INV-13, M4-C-2, fact F-3). It also lists the
+// graph with CGO_ENABLED=0, the one the release binary links, and fails when either
+// listing holds a cloud vendor package (D-M5-3). Every target is attempted; each
+// failure names its target.
 func (c *Config) crossCompileGate(ctx context.Context, w io.Writer) error {
 	mod, err := c.dshModule()
 	if err != nil {
@@ -883,9 +889,91 @@ func (c *Config) crossCompileGate(ctx context.Context, w io.Writer) error {
 		if bad := cgoPackages(listing, CgoFallbacks); len(bad) > 0 {
 			fmt.Fprintf(w, "FAIL %s: cgo files in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
 			errs = append(errs, fmt.Errorf("%s/%s: cmd/dsh must build without cgo: %s", t.GOOS, t.GOARCH, strings.Join(bad, "; ")))
+		} else {
+			fmt.Fprintf(w, "ok   %s: no unreviewed cgo file in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
+		}
+		// The cloud check reads the graph the release binary links (CGO_ENABLED=0) as
+		// well as the cgo listing, so a vendor import behind either build constraint fails.
+		built, err := c.command(ctx, mod, env, c.Go, "list", "-deps", "-f", cgoListFormat, "./cmd/dsh")
+		if err != nil {
+			fmt.Fprintf(w, "FAIL %s: go list -deps (%s/%s, listed with CGO_ENABLED=0)\n%s", c.rel(mod), t.GOOS, t.GOARCH, built)
+			errs = append(errs, fmt.Errorf("%s/%s: go list -deps ./cmd/dsh with CGO_ENABLED=0: %w", t.GOOS, t.GOARCH, err))
 			continue
 		}
-		fmt.Fprintf(w, "ok   %s: no unreviewed cgo file in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
+		var cloud []string
+		for _, g := range []struct{ cgo, listing string }{{"0", built}, {"1", listing}} {
+			for _, p := range cloudPackages(g.listing) {
+				cloud = append(cloud, p+" (CGO_ENABLED="+g.cgo+")")
+			}
+		}
+		graphs := fmt.Sprintf("%s/%s, listed with CGO_ENABLED=0 and 1", t.GOOS, t.GOARCH)
+		if len(cloud) > 0 {
+			fmt.Fprintf(w, "FAIL %s: cloud vendor packages in the untagged cmd/dsh's graph (%s)\n", c.rel(mod), graphs)
+			errs = append(errs, fmt.Errorf("%s/%s: the untagged cmd/dsh links cloud vendor packages, allowed only under %s (D-M5-3): %s", t.GOOS, t.GOARCH, strings.Join(variants.CloudTags, ", "), strings.Join(cloud, ", ")))
+			continue
+		}
+		fmt.Fprintf(w, "ok   %s: no cloud vendor package in the untagged cmd/dsh's graph (%s)\n", c.rel(mod), graphs)
+	}
+	if err := c.cloudBuilds(ctx, w, mod); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// cloudPackages returns the packages of a cgoListFormat listing that belong to a cloud
+// vendor (modcheck.CloudVendorOf).
+func cloudPackages(listing string) []string {
+	var out []string
+	for _, line := range strings.Split(listing, "\n") {
+		path, _, ok := strings.Cut(strings.TrimSpace(line), " [")
+		if !ok {
+			continue
+		}
+		if _, cloud := modcheck.CloudVendorOf(path); cloud {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// cloudBuilds compiles each tagged build of variants.Builds for the host with
+// CGO_ENABLED=0, so every lane proves the cloud providers compile (M5 Stage 4.1), and
+// checks that no release configuration under the root sets build tags (D-M5-3). The
+// binaries go to a scratch directory, never to CrossOut, which holds the release
+// targets only.
+func (c *Config) cloudBuilds(ctx context.Context, w io.Writer, mod string) error {
+	var errs []error
+	for _, name := range variants.ReleaseConfigs {
+		data, err := os.ReadFile(filepath.Join(c.Root, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = variants.CheckReleaseUntagged(name, data)
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		fmt.Fprintf(w, "ok   %s: untagged release build\n", name)
+	}
+	tmp, err := os.MkdirTemp("", "harness-gate-tagged-")
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	defer os.RemoveAll(tmp)
+	env := c.env(crossBuildEnv(crossTarget{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH})...)
+	for _, b := range variants.Builds {
+		if b.Release {
+			continue
+		}
+		bin := filepath.Join(tmp, "dsh-"+b.Name)
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		if err := c.goStep(ctx, w, mod, env, "build", b.TagsFlag(), "-o", bin, "./cmd/dsh"); err != nil {
+			errs = append(errs, fmt.Errorf("%s build: %w", b.Name, err))
+		}
 	}
 	return errors.Join(errs...)
 }
