@@ -38,7 +38,7 @@ const layerText = `# written by dsh; comments stay
       config:
         level: info
     - id: other
-      name: x.probe
+      name: x.other
       config:
         port: 1
 `
@@ -49,6 +49,7 @@ const layerText = `# written by dsh; comments stay
 type site struct {
 	file string
 	cs   *config.Service
+	tree *cordis.Context
 	srv  *httptest.Server
 	who  *peer
 }
@@ -64,12 +65,21 @@ var guest = access.Principal{Kind: "guest", ID: "g1"}
 
 func newSite(t *testing.T) *site {
 	t.Helper()
+	probe := cordis.Define("x.probe", func(*cordis.Context, probeConfig) error { return nil })
+	other := cordis.Define("x.other", func(*cordis.Context, probeConfig) error { return nil })
+	return serve(t, layerText, []catalog.Item{{Name: "x.probe", Component: probe, Config: reflect.TypeFor[probeConfig]()},
+		{Name: "x.other", Component: other, Config: reflect.TypeFor[probeConfig]()}},
+		settingspage.Card{Entry: "x.probe", Fields: []settingspage.Field{{Path: "config.level", Restart: true}, {Path: "config.port"}}})
+}
+
+// serve loads layer over items in a temp home and serves the routes with cards.
+func serve(t *testing.T, layer string, items []catalog.Item, cards ...settingspage.Card) *site {
+	t.Helper()
 	root := temphome.Dir(t)
 	def := profile.Definition{Name: "probe"}
 	file := profile.LayerPath(root, def.Name)
-	temphome.Write(t, file, layerText)
-	probe := cordis.Define("x.probe", func(*cordis.Context, probeConfig) error { return nil })
-	cat, err := catalog.Build([]catalog.Item{{Name: "x.probe", Component: probe, Config: reflect.TypeFor[probeConfig]()}})
+	temphome.Write(t, file, layer)
+	cat, err := catalog.Build(items)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,10 +108,9 @@ func newSite(t *testing.T) *site {
 	if err := ldr.ApplyLayers(cs.Current().Layers); err != nil {
 		t.Fatal(err)
 	}
-	card := settingspage.Card{Entry: "probe", Fields: []settingspage.Field{{Path: "config.level", Restart: true}, {Path: "config.port"}}}
 	rs := settingspage.Routes(settingspage.Deps{
 		Config: func() (settingspage.Config, bool) { return cs, true },
-		Cards:  func() []settingspage.Card { return []settingspage.Card{card} },
+		Cards:  func() []settingspage.Card { return cards },
 	})
 	who := &peer{access.OwnerPrincipal()}
 	var origin string
@@ -124,7 +133,7 @@ func newSite(t *testing.T) *site {
 	srv := httptest.NewServer(routes)
 	t.Cleanup(srv.Close)
 	origin = srv.URL
-	return &site{file: file, cs: cs, srv: srv, who: who}
+	return &site{file: file, cs: cs, tree: tree, srv: srv, who: who}
 }
 
 // post posts form as htmx does, with the owner's form token unless form names

@@ -60,6 +60,7 @@ import (
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settingspage"
 )
 
 // The page's route.
@@ -105,6 +106,9 @@ func Section(q string) string {
 type Deps struct {
 	// Form is the running tree's live settings form.
 	Form func() (*form.Service, bool)
+	// Restart are the written cards' reads (RestartCard), drawn on the Live
+	// section and posted to the restart preview.
+	Restart settingspage.Deps
 	// Appearance draws the General section's appearance card (theme.Prefs.Section).
 	Appearance func(context.Context, ui.Req) (ui.SafeHTML, error)
 	// Keymap is the keymap page's path, or "" when none is mounted.
@@ -578,7 +582,12 @@ func model(ctx context.Context, rq ui.Req, d Deps, section string) (page, error)
 func sectionBody(ctx context.Context, rq ui.Req, d Deps, section string) (ui.SafeHTML, error) {
 	switch section {
 	case Live:
-		return Cards(rq, settingroutes.Layer, d.describe())
+		live, err := Cards(rq, settingroutes.Layer, d.describe())
+		if err != nil {
+			return live, err
+		}
+		restart, err := d.restartCards(rq)
+		return ui.Join(live, restart), err
 	case Sharing:
 		return SharingCards(rq, d.gate(), d.describe())
 	case Providers:

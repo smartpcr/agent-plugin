@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
@@ -103,6 +104,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		},
 		Audit: ctx.Logger().Warnf,
 	}
+	settingspage.Offer(RestartCard)
+	d.Restart = restartDeps(ctx)
 	hub, err := stream.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -116,7 +119,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	all := append([]web.Route{Route(d)}, ProviderRoutes(d)...)
 	all = append(all, PluginRoutes(d)...)
 	all = append(all, ConnectionRoutes(d)...)
-	all = append(all, settingspage.Routes(restartDeps(ctx))...)
+	all = append(all, settingspage.Routes(d.Restart)...)
 	for _, r := range append(all, PermissionRoutes(d)...) {
 		if _, err := routes.Handle(ctx, r); err != nil {
 			return err
@@ -125,6 +128,29 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	_, err = settingroutes.ViewKey.Provide(ctx, Cards)
 	return err
 }, cordis.WithInject(web.Key.Name(), stream.Key.Name()))
+
+// RestartCard is the first written card (P-20): the subagent tree bounds of
+// subagent.Config, which the manager reads only at load, so each is saved by
+// preview then apply and restarts the manager and every entry that injects it.
+var RestartCard = settingspage.Card{Entry: subagent.Name, Fields: []settingspage.Field{
+	{Path: "config.maxActive", Restart: true},
+	{Path: "config.maxDepth", Restart: true},
+	{Path: "config.maxStartsPerTree", Restart: true},
+	{Path: "config.noticeMaxBytes", Restart: true},
+}}
+
+// restartCards draws the written cards over d.Restart; nothing while no config
+// service runs.
+func (d Deps) restartCards(rq ui.Req) (ui.SafeHTML, error) {
+	if d.Restart.Config == nil || d.Restart.Cards == nil {
+		return ui.SafeHTML{}, nil
+	}
+	cfg, ok := d.Restart.Config()
+	if !ok {
+		return ui.SafeHTML{}, nil
+	}
+	return settingspage.Forms(rq, cfg, d.Restart.Cards())
+}
 
 // restartDeps are the restart preview and apply routes' reads: the running
 // config service, as the plugin listing reads it, and the written cards.

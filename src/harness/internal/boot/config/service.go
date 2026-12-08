@@ -416,6 +416,10 @@ func (s *Service) Status() Status {
 // the service last read them, and what an edit is made against.
 func (s *Service) Revision() string { return s.Desired().Revision }
 
+// Catalog is the catalogue the service checks entries against; nil when it has
+// none.
+func (s *Service) Catalog() Catalog { return s.opts.Catalog }
+
 // Effective is the config the entry's component runs with, as JSON: what its
 // running fiber resolved (component defaults applied, expressions evaluated).
 // Without a running fiber of it (a second process, or an entry not loaded) it is
