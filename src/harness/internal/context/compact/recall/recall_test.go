@@ -3,6 +3,7 @@ package recall_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -53,10 +54,10 @@ func TestRecallReadsOnlyTheCallersReplacedEvents(t *testing.T) {
 	s2 := talk(t, live["s2"], "the secret word is walrus", "noted")
 	compactSpan(t, live["s2"], "s2-c1", s2)
 
-	rc, err := recall.New(func(_ context.Context, id session.ID) (recall.Log, error) {
-		h, ok := live[id]
+	rc, err := recall.New(func(_ context.Context, caller agent.Ref) (recall.Log, error) {
+		h, ok := live[caller.Session]
 		if !ok {
-			return nil, fmt.Errorf("no session %s", id)
+			return nil, fmt.Errorf("no session %s", caller.Session)
 		}
 		return h, nil
 	}, recall.Config{PageSize: 3})
@@ -118,6 +119,28 @@ func TestRecallReadsOnlyTheCallersReplacedEvents(t *testing.T) {
 	}
 	if got, err := rc.Search(ctx, recall.SearchIn{Query: "walrus"}, tools.Run{Agent: agent.Ref{Session: "s2"}}); err != nil || !strings.Contains(got, "[s2:") {
 		t.Fatalf("searching S2 from S2: %q, %v", got, err)
+	}
+
+	// Pages past the last, up to the largest int, are refused without
+	// overflowing, by both tools.
+	for _, page := range []int{3, math.MaxInt / 2, math.MaxInt} {
+		if _, err := rc.Read(ctx, recall.ReadIn{Page: page}, in1); reason(err) != recall.CodeNotFound {
+			t.Errorf("history_read page %d: %v, want %s", page, err, recall.CodeNotFound)
+		}
+		if _, err := rc.Search(ctx, recall.SearchIn{Query: "canary", Page: page}, in1); reason(err) != recall.CodeNotFound {
+			t.Errorf("history_search page %d: %v, want %s", page, err, recall.CodeNotFound)
+		}
+	}
+
+	// Search matches the whole event, not its rendering cut at MaxEventChars:
+	// "release" lies past the fifth rune of "plan the release".
+	short, err := recall.New(func(_ context.Context, caller agent.Ref) (recall.Log, error) { return live[caller.Session], nil }, recall.Config{MaxEventChars: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = short.Search(ctx, recall.SearchIn{Query: "release"}, in1)
+	if err != nil || strings.Count(got, "[s1:") != 1 || !strings.Contains(got, "user: plan  [cut]") {
+		t.Fatalf("searching past the cut: %q, %v; want one cut match", got, err)
 	}
 }
 

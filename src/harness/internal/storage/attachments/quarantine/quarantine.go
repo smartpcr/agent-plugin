@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -375,6 +376,44 @@ func (q *Quarantiner) name(ref string) string {
 		return ""
 	}
 	return n.DisplayName(r)
+}
+
+// Sweep resolves every image of log's history (Resolve) and returns how many
+// it quarantined: the repair of a request a provider could not be sent
+// because one of its images is unreadable. The next request rebuilt from the
+// history carries each quarantined image's placeholder.
+func (q *Quarantiner) Sweep(ctx context.Context, log Log) (int, error) {
+	var refs []string
+	h := log.History()
+	for i := range h.Len() {
+		m, err := h.At(i).Message()
+		if err != nil {
+			return 0, err
+		}
+		for _, b := range m.Blocks() {
+			if b.Image != nil {
+				refs = append(refs, b.Image.Ref)
+			}
+			if b.ToolResult != nil {
+				for _, p := range b.ToolResult.Parts {
+					if p.Image != nil {
+						refs = append(refs, p.Image.Ref)
+					}
+				}
+			}
+		}
+	}
+	n := 0
+	for _, ref := range slices.Compact(slices.Sorted(slices.Values(refs))) {
+		r, err := q.Resolve(ctx, log, ref)
+		if err != nil {
+			return n, err
+		}
+		if r.Quarantined {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // carrying reports whether an image of h carries ref, with its media type.

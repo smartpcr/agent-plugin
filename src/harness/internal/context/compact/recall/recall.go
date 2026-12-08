@@ -20,6 +20,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -75,7 +76,7 @@ type Log interface {
 }
 
 // Sessions is the session reader: the log of the calling agent's session.
-type Sessions func(ctx context.Context, id session.ID) (Log, error)
+type Sessions func(ctx context.Context, caller agent.Ref) (Log, error)
 
 // Recall is the two tools over one session reader.
 type Recall struct {
@@ -200,7 +201,7 @@ func (r *Recall) Search(ctx context.Context, in SearchIn, run tools.Run) (string
 	q := strings.ToLower(in.Query)
 	var hits []entry
 	for _, e := range all {
-		if strings.Contains(strings.ToLower(r.render(log.ID(), e, evs[e.seq])), q) {
+		if strings.Contains(strings.ToLower(r.format(log.ID(), e, evs[e.seq], -1)), q) {
 			hits = append(hits, e)
 		}
 	}
@@ -217,10 +218,11 @@ func (r *Recall) Search(ctx context.Context, in SearchIn, run tools.Run) (string
 }
 
 func (r *Recall) page(all []entry, page int) ([]entry, error) {
-	from := (page - 1) * r.cfg.PageSize
-	if from > 0 && from >= len(all) {
-		return nil, herr.Newf(CodeNotFound, "page %d is past the last page (%d)", page, pages(len(all), r.cfg.PageSize))
+	// Compared before multiplying, so no page number overflows.
+	if last := pages(len(all), r.cfg.PageSize); page > last {
+		return nil, herr.Newf(CodeNotFound, "page %d is past the last page (%d)", page, last)
 	}
+	from := (page - 1) * r.cfg.PageSize
 	return all[from:min(from+r.cfg.PageSize, len(all))], nil
 }
 
@@ -233,7 +235,7 @@ func (r *Recall) replaced(ctx context.Context, run tools.Run, id string, page in
 	if run.Agent.IsZero() {
 		return nil, nil, errors.New("recall: the call names no session")
 	}
-	log, err := r.open(ctx, run.Agent.Session)
+	log, err := r.open(ctx, run.Agent)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -308,6 +310,12 @@ func load(ctx context.Context, log Log, es []entry) (map[event.Seq]event.Event, 
 // render is one replaced event: its reference, the compaction, the role and
 // the message's text, tool calls and image references, capped.
 func (r *Recall) render(sid session.ID, e entry, ev event.Event) string {
+	return r.format(sid, e, ev, r.cfg.MaxEventChars)
+}
+
+// format is render with the body cut at limit runes; a negative limit is no
+// cut, which search matches against.
+func (r *Recall) format(sid session.ID, e entry, ev event.Event, limit int) string {
 	var p struct {
 		Message vocab.Message `json:"message"`
 	}
@@ -335,8 +343,8 @@ func (r *Recall) render(sid session.ID, e entry, ev event.Event) string {
 		}
 	}
 	body := strings.Join(parts, "\n")
-	if utf8.RuneCountInString(body) > r.cfg.MaxEventChars {
-		body = string([]rune(body)[:r.cfg.MaxEventChars]) + " [cut]"
+	if limit >= 0 && utf8.RuneCountInString(body) > limit {
+		body = string([]rune(body)[:limit]) + " [cut]"
 	}
 	return head + string(p.Message.Role()) + ": " + body + "\n"
 }

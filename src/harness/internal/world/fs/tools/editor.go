@@ -209,11 +209,22 @@ func (f *files) viewDir(ctx context.Context, c ops.Call, dir string) (string, er
 			if n += utf8.RuneCountInString(p) + 1; n > f.cfg.Editor.MaxOutputChars {
 				return errListed
 			}
-			// A subdirectory that cannot be listed is shown without its entries.
-			if e.Type == fs.TypeDir && depth < 2 {
-				if err := walk(p, depth+1); errors.Is(err, errListed) {
-					return err
-				}
+			if e.Type != fs.TypeDir || depth >= 2 {
+				continue
+			}
+			err := walk(p, depth+1)
+			if err == nil {
+				continue
+			}
+			if errors.Is(err, errListed) || ctx.Err() != nil {
+				return err
+			}
+			// A subdirectory that cannot be listed says so on its own line,
+			// so the listing never reads as complete when it is not.
+			note := fmt.Sprintf("%s: not listed: %v\n", p, err)
+			b.WriteString(note)
+			if n += utf8.RuneCountInString(note); n > f.cfg.Editor.MaxOutputChars {
+				return errListed
 			}
 		}
 		return nil

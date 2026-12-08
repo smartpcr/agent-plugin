@@ -84,3 +84,41 @@ func TestReleaseSessionMentionResolvesUnderThePrincipal(t *testing.T) {
 		t.Fatal("a refused mention reached the model")
 	}
 }
+
+// DH-T-CONTEXT-24 through the installed pipeline (49.6): a release dsh whose
+// layer adds compact.recall to the standard preset declares history_read and
+// history_search to the model, and a replayed history_search call runs through
+// the tool pipeline over the caller's own session, which no compaction has
+// replaced yet, so its result is no matches.
+func TestReleaseRecallToolsMountInThePreset(t *testing.T) {
+	root := t.TempDir()
+	workdir := filepath.Join(root, "work")
+	writeFile(t, filepath.Join(workdir, "README.md"), "no instructions here\n")
+	req := filepath.Join(root, "requests")
+	writeFile(t, filepath.Join(req, ".keep"), "")
+	sc := replayScenario(t, root)
+	writeFile(t, filepath.Join(sc, "session.jsonl"),
+		`{"dsh_export":1,"session":{"id":"<session:1>","created_at":"<time>","cwd":"<workspace>","preset":"standard"},"inherited":0}`+"\n"+
+			`{"seq":0,"time":"<time>","type":"assistant/message","pv":4,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"tool_use\",\"tool_use\":{\"id\":\"<call:1>\",\"name\":\"history_search\",\"args\":{\"query\":\"walrus\"}}}],\"id\":\"<msg:1>\",\"role\":\"assistant\"},\"request_digest\":\"<digest:1>\",\"served_by\":\"replay\"}"}`+"\n"+
+			`{"seq":1,"time":"<time>","type":"assistant/message","pv":4,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"noted\"}}],\"id\":\"<msg:2>\",\"role\":\"assistant\"},\"request_digest\":\"<digest:2>\",\"served_by\":\"replay\"}"}`+"\n")
+	layer := replayLayer(t, root, sc, req)
+	text, err := os.ReadFile(layer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, layer, string(text)+fmt.Sprintf("      %s: {}\n", builtin.RecallName))
+	code, out := headlessRun(t, workdir, layer, releaseHome(root), "hello")
+	if code != 0 || strings.Contains(out, "agentpreset/") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if r := readRequest(t, req); !strings.Contains(r, `"history_read"`) || !strings.Contains(r, `"history_search"`) {
+		t.Fatalf("the request does not declare the recall tools:\n%s", r)
+	}
+	b, err := os.ReadFile(filepath.Join(req, "001.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := string(b); !strings.Contains(r, "(no matches)") {
+		t.Fatalf("the second request lacks history_search's result:\n%s", r)
+	}
+}

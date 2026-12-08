@@ -283,7 +283,13 @@
   reason: >-
     Pressure compaction over the preset's request pipeline (Stage 2.7, plan 25.3);
     a layer adds it to a preset beside llm.catalogue, whose windows it measures.
-# The clock contributor (DH-D-CONTEXT-3, C101) adds the time and zone to a step;
+# The recall tools (DH-D-CONTEXT-10, C164) read back what compact.basic
+# replaced, from the caller's own session only; they join a preset with it.
+- name: compact.recall
+  owner: A14
+  reason: >-
+    history_read and history_search over the caller's compacted span (Stage 2.2,
+    plan 49.6); a layer adds it to a preset beside compact.basic.# The clock contributor (DH-D-CONTEXT-3, C101) adds the time and zone to a step;
 # it changes every request's bytes over time, so the shipped presets wait on the
 # owner's call on recorded scenarios before carrying it.
 - name: context.clock

@@ -1,15 +1,20 @@
 package builtin
 
 import (
+	"context"
 	"fmt"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments/quarantine"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
@@ -144,12 +149,75 @@ var attachmentStore = cordis.Define(AttachmentsName, func(ctx *cordis.Context, c
 			return nil, err
 		}
 		if _, err := s.CopyRequestImages(req.Ctx, dir, msgs); err != nil {
+			if _, ok := quarantine.Class(err); ok {
+				f, ferr := vocab.NewFailure(vocab.CodeAttachmentUnreadable, err.Error())
+				if ferr != nil {
+					return nil, ferr
+				}
+				return nil, f
+			}
 			return nil, err
 		}
 		return next()
 	})
+	if err != nil {
+		return err
+	}
+	_, err = agent.AttemptFailed.On(ctx, quarantineRepair(ctx, quarantine.New(s)))
 	return err
 })
+
+// quarantineRepair is storage.attachments' agent.AttemptFailed listener
+// (DH-D-STORAGE-10): an attempt refused with llm/attachment-unreadable has
+// every image of the agent's live session resolved (quarantine.Sweep), so a
+// missing or corrupt object is set aside with one attachment/quarantined, and
+// the attempt is retried at once on the request rebuilt from the history,
+// which carries the placeholder. It repairs once per step; a second refusal,
+// a session it cannot reach, or a sweep that quarantined nothing passes the
+// failure on, so the turn ends with it.
+func quarantineRepair(scope *cordis.Context, q *quarantine.Quarantiner) func(*cordis.Context, agent.AttemptFailure, func(agent.AttemptFailure) (agent.AttemptDecision, error)) (agent.AttemptDecision, error) {
+	type step struct {
+		turn, step int
+	}
+	var mu sync.Mutex
+	repaired := map[agent.Ref]step{}
+	return func(_ *cordis.Context, f agent.AttemptFailure, next func(agent.AttemptFailure) (agent.AttemptDecision, error)) (agent.AttemptDecision, error) {
+		if f.Failure == nil || f.Failure.Code != vocab.CodeAttachmentUnreadable {
+			return next(f)
+		}
+		reg, ok := agent.Agents.Lookup(scope)
+		if !ok || reg == nil {
+			return next(f)
+		}
+		a, err := reg.Resolve(f.Agent)
+		if err != nil {
+			return next(f)
+		}
+		log, ok := a.Session().(quarantine.Log)
+		if !ok {
+			return next(f)
+		}
+		mu.Lock()
+		again := repaired[f.Agent] == step{f.Turn, f.Step}
+		repaired[f.Agent] = step{f.Turn, f.Step}
+		mu.Unlock()
+		if again {
+			return next(f)
+		}
+		ctx := f.Ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		n, err := q.Sweep(ctx, log)
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return next(f)
+		}
+		return agent.Retry{Reason: string(vocab.CodeAttachmentUnreadable)}, nil
+	}
+}
 
 // RetentionName is the home's collector (storage/retention), provided under
 // retention.Key and run under the duty lease.

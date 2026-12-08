@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
@@ -324,5 +325,29 @@ func TestEditorDirectoryListingAnnouncesItsCut(t *testing.T) {
 	}
 	if !strings.HasSuffix(res.Text, fmt.Sprintf("<response clipped at %d characters: view a subdirectory to see the rest>", limit)) {
 		t.Fatalf("a listing of %d of 60 files does not say it was cut:\n%s", listed, res.Text)
+	}
+}
+
+// A subdirectory whose read fails is named as not listed, so the listing does
+// not read as complete; its siblings are still listed.
+func TestEditorDirectoryListingNamesAnUnreadableSubtree(t *testing.T) {
+	r := newRigWith(t, rigOptions{
+		cfg:  fstools.Config{Editor: fstools.EditorConfig{Enabled: true}},
+		wrap: func(p fs.FS) fs.FS { return faults{FS: p, readDir: []string{"locked"}} },
+	})
+	for _, name := range []string{"tree/locked/secret.txt", "tree/open/x.txt"} {
+		r.put(name, "")
+	}
+	res := r.edit("s-editor-unreadable", map[string]any{"command": "view", "path": r.path("tree")})
+	if res.IsError {
+		t.Fatal(res.Text)
+	}
+	for _, want := range []string{r.path("tree/locked") + ": not listed: ", "refused by the test provider", r.path("tree/open/x.txt") + "\n"} {
+		if !strings.Contains(res.Text, want) {
+			t.Fatalf("the listing does not hold %q:\n%s", want, res.Text)
+		}
+	}
+	if strings.Contains(res.Text, "secret.txt") {
+		t.Fatalf("the listing shows the unreadable subtree's entries:\n%s", res.Text)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic"
 	compactcmd "github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
@@ -213,6 +214,36 @@ var compactBasic = cordis.Define(CompactName, func(ctx *cordis.Context, c Compac
 	_, err = cmds.Register(ctx, cmd)
 	return err
 }, cordis.WithDefaults(defaultCompactConfig), cordis.WithInject(request.Key.Name(), llm.RuntimeKey.Name(), agent.Agents.Name(), views.Key.Name()))
+
+// RecallName is the catalogue name of the compaction recall tools
+// (DH-D-CONTEXT-10, C164).
+const RecallName = "compact.recall"
+
+// compactRecall is compact.recall: a preset child beside compact.basic that
+// registers history_read and history_search in the revision's scope. Each
+// call reads the calling agent's live session only (recall.Sessions), so the
+// tools never open another session. Its config is recall.Config.
+var compactRecall = cordis.Define(RecallName, func(ctx *cordis.Context, cfg recall.Config) error {
+	svc, err := tools.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	agents, err := agent.Agents.Get(ctx)
+	if err != nil {
+		return err
+	}
+	live := liveSessions(agents)
+	rc, err := recall.New(func(_ context.Context, caller agent.Ref) (recall.Log, error) { return live(caller) }, cfg)
+	if err != nil {
+		return err
+	}
+	for _, d := range rc.Declarations() {
+		if _, err := svc.Register(ctx, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}, cordis.WithDefaults(recall.Default), cordis.WithInject(tools.Key.Name(), agent.Agents.Name()))
 
 // liveSessions is the live session of an agent in the registry.
 func liveSessions(reg agent.Registry) func(agent.Ref) (session.Session, error) {
@@ -447,9 +478,10 @@ func storeQuery(ctx *cordis.Context) func(context.Context) (*query.Service, erro
 }
 
 // Compact is the compaction family's items: the basic engine, a preset child
-// beside context.instructions.
+// beside context.instructions, and the recall tools over what it replaced.
 func Compact() []catalog.Item {
 	return []catalog.Item{
 		{Name: CompactName, Component: compactBasic, Config: reflect.TypeFor[CompactConfig]()},
+		{Name: RecallName, Component: compactRecall, Config: reflect.TypeFor[recall.Config]()},
 	}
 }
