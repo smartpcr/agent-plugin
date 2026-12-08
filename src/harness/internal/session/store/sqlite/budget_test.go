@@ -1,6 +1,7 @@
 package sqlite_test
 
 import (
+	"flag"
 	"runtime"
 	"slices"
 	"testing"
@@ -112,8 +113,8 @@ func TestBudgetStoreAppend(t *testing.T) {
 	// The test gate runs this under -race with every other package, to catch a
 	// race in it; the budget gate runs it alone and uninstrumented, which is
 	// where the budgets measure the real code and are enforced (QG-7).
-	if raceEnabled {
-		t.Log("F-2 budgets not asserted: race-instrumented build")
+	if why := budgetsNotAsserted(); why != "" {
+		t.Log("F-2 budgets not asserted: " + why)
 		return
 	}
 	for _, b := range []struct {
@@ -129,6 +130,24 @@ func TestBudgetStoreAppend(t *testing.T) {
 			t.Errorf("%s = %v, over its budget of %v", b.name, b.got, b.budget)
 		}
 	}
+}
+
+// budgetsNotAsserted says why this run does not enforce the F-2 budgets, or "".
+// They are enforced where they measure the real code: an uninstrumented binary
+// whose tests were selected with -run, as the budget gate (-run ^TestBudget) and
+// the evidence command (-run TestBudgetStoreAppend) select them. A race build is
+// several times slower, and a plain `go test ./...` runs this beside every other
+// package of the module, whose load, not the driver, sets the tail (an open p95
+// of 0.8 s there against 0.03 s alone). Neither relaxes a budget: the figures
+// are still logged, and no flag or environment changes the compiled-in values.
+func budgetsNotAsserted() string {
+	if raceEnabled {
+		return "race-instrumented build"
+	}
+	if f := flag.Lookup("test.run"); f == nil || f.Value.String() == "" {
+		return "not selected with -run (run beside every other test); the budget gate runs it alone with -run ^TestBudget"
+	}
+	return ""
 }
 
 func open1(t *testing.T) *sqlite.Store { return open(t, dbPath(t)) }
