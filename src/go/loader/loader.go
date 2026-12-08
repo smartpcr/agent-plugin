@@ -994,6 +994,9 @@ func (s *Service) check(options EntryOptions, id string, duplicate bool) []Issue
 			add("name", fmt.Sprintf("cannot resolve component %q", options.Name))
 		}
 	}
+	if options.Mount != "" && !options.Group && !faulty("mount") {
+		add("mount", fmt.Sprintf("entry %q mounts a file but is not a group", options.ID))
+	}
 	return append(issues, s.checkExprs(options)...)
 }
 

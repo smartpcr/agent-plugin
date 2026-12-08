@@ -26,6 +26,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	never di
 github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	never dials: serves embedded assets as an http.Handler
 github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	never dials: checks the access of inbound http.Requests
 github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	never dials: inbound http.Handler routes
+github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect	never dials: an inbound http.Handler route
 github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	local only: listens on and accepts the host's unix control socket
 github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	never dials: owns the host's inbound listener and its TLS configuration (net.Listen, tls.Config), outbound clients are egress's
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	never dials: inbound http.Handler routes

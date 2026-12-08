@@ -97,6 +97,9 @@ type Fiber struct {
 	loadTasks   []*task
 	updateHooks []*updateHook
 	anchor      *EffectHandle
+	// children are the fibers created under this one that are not disposed yet, in
+	// creation order
+	children []*Fiber
 
 	// effective is the resolved config the running instance holds, valid while
 	// hasEffective; updateRev counts the Updates, so a later one supersedes an in-place one;
@@ -178,6 +181,7 @@ func newFiber(parent *Context, runtime *Runtime, config any, inject []Dependency
 			return nil, nil
 		}
 		f.anchor = anchor
+		parent.fiber.children = append(parent.fiber.children, f)
 		f.runtime.Load().attachLocked(f)
 		f.createdSeq = t.mark()
 		f.announceSeq = t.internal.announcePlugin(f, f.announce)
@@ -219,6 +223,11 @@ func (f *Fiber) disposeAnchor() error {
 	t := f.t
 	t.lock()
 	f.disposed = true
+	if owner := f.parent.fiber; owner != nil {
+		if i := slices.Index(owner.children, f); i >= 0 {
+			owner.children = slices.Delete(owner.children, i, i+1)
+		}
+	}
 	t.internal.raisePlugin(f)
 	runtime := f.runtime.Load()
 	runtime.detachLocked(f)
@@ -388,6 +397,31 @@ func (f *Fiber) Effects() []*EffectHandle {
 	f.t.lock()
 	defer f.t.unlockQuiet()
 	return slices.Clone(f.effects)
+}
+
+// Children returns a snapshot of the fibers created under this fiber (from its context
+// or a context derived from it on the same fiber) that are not disposed yet, in
+// creation order. The slice is a copy taken under the tree lock: changing it changes
+// nothing in the tree, and reading it notifies no subscriber.
+func (f *Fiber) Children() []*Fiber {
+	f.t.lock()
+	defer f.t.unlockQuiet()
+	return slices.Clone(f.children)
+}
+
+// Provides returns a snapshot of the names of the services this fiber currently
+// provides, in the order they were provided, each name once. A binding being
+// withdrawn is not listed. Like Children it is a copy and notifies no subscriber.
+func (f *Fiber) Provides() []string {
+	f.t.lock()
+	defer f.t.unlockQuiet()
+	names := []string{}
+	for _, impl := range f.provisions {
+		if f.t.store.isCurrentLocked(impl) && !slices.Contains(names, impl.name) {
+			names = append(names, impl.name)
+		}
+	}
+	return names
 }
 
 func (f *Fiber) String() string { return fmt.Sprintf("Fiber <%s> (%s)", f.Name(), f.State()) }

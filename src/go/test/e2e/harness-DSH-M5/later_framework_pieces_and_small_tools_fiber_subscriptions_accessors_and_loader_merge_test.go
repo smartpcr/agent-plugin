@@ -832,8 +832,11 @@ func (w *fsmWorld) childReloaded(y string) error {
 		if fiber == nil || fiber.State() != cordis.Active {
 			return false, fmt.Sprintf("%s has fiber %v", id, fiber)
 		}
-		if values, isMap := fiber.Config().(map[string]int); !isMap || values["v"] != 2 {
-			return false, fmt.Sprintf("the fiber of %s runs with %v", id, fiber.Config())
+		// Config() is the raw config the loader handed in (JSON text); the value the
+		// running instance holds is the effective one, resolved by the schema
+		running, held := fiber.EffectiveConfig()
+		if values, isMap := running.(map[string]int); !held || !isMap || values["v"] != 2 {
+			return false, fmt.Sprintf("the fiber of %s runs with %v", id, running)
 		}
 		events := w.svc.Lifecycle()[w.lifeMark:]
 		if !slices.ContainsFunc(events, func(e loader.LifecycleEvent) bool { return e.ID == id }) {
