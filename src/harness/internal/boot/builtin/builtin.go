@@ -17,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
 	webtools "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
@@ -403,7 +404,7 @@ func Plugin() []catalog.Item {
 // whose tool.web (web_search and web_fetch) is in Tool. optional.yml covers them
 // until a shipped layer mounts them.
 func Web() []catalog.Item {
-	return []catalog.Item{webconn.Item(), httpfetch.Item(), deepseekapi.Item()}
+	return []catalog.Item{webconn.Item(), httpfetch.Item(), deepseekapi.Item(), deepseeksearch.Item()}
 }
 
 // Program is the program family's items: the script-calling mode (program.mode,

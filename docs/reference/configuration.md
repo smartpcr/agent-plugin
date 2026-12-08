@@ -803,6 +803,18 @@ Type `watch.Options` is set by code, not in a layer.
 | `fetchCredential` | string |  |  |  |
 | `inferenceOrigin` | string |  |  |  |
 
+## web.vendor.search
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `credential` | string |  |  |  |
+| `baseURL` | string |  |  |  |
+| `model` | string |  |  |  |
+| `apiVersion` | string |  |  |  |
+| `maxTokens` | integer |  |  |  |
+| `maxUses` | integer |  |  |  |
+| `inferenceOrigin` | string |  |  |  |
+
 ## wire.sdk
 
 | Field | Kind | Required | Live | Secret |

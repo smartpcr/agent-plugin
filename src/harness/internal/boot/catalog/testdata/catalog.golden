@@ -141,6 +141,7 @@ util.watch                  A23   watch.Options             watch               
 web.fetch.http              A15   httpfetch.Config          -                                                                   -     all
 web.service                 A15   web.Config                web                                                                 -     all
 web.vendor.api              A15   deepseekapi.Config        -                                                                   -     all
+web.vendor.search           A15   deepseeksearch.Config     -                                                                   -     all
 wire.acp                    A20   -                         human.interactions,human.approval                                   -     all
 wire.sdk                    A20   sdkserver.Config          human.interactions,human.approval,human.command,schedule.activator  -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                                          -     all
