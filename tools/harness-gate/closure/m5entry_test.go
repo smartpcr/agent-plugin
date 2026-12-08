@@ -335,6 +335,13 @@ func TestM5AllExcludedExitSetCloses(t *testing.T) {
 		t.Errorf("DH-S-58 with every row excluded: %q %q, want closed", refusal, blockers)
 	}
 	const noneRan = "has no scenario row that ran"
+	// One excluded row beside an out-of-scope row of an unlisted scenario is not an
+	// exit set wholly excluded: the out-of-scope row did not run, so none passed.
+	mixed := parseM5(t, "# DH-S-58"+head+"| DH-E-STORE-4 | Windows | acceptance | -- | -- | open (credential policy) | -- |\n"+
+		"| DH-E-STORE-2 | Windows | acceptance | -- | -- | out of scope (impl.md 16.8 Linux only; TC-19s2) | -- |\n")
+	if refusal, blockers := M5Close(x, "DH-S-58", mixed, false, s48Closed); refusal != ClosedButNotReady || !slices.ContainsFunc(blockers, func(s string) bool { return strings.Contains(s, noneRan) }) {
+		t.Errorf("DH-S-58 with one excluded and one out-of-scope row: %q %q, want refused naming %q", refusal, blockers, noneRan)
+	}
 	if refusal, blockers := M5Close(&acceptance.Index{Stages: []acceptance.Stage{{ID: "DH-S-58"}}}, "DH-S-58", parseM5(t, "# DH-S-58"+head), false, s48Closed); refusal != ClosedButNotReady || !slices.ContainsFunc(blockers, func(s string) bool { return strings.Contains(s, noneRan) }) {
 		t.Errorf("DH-S-58 with no row: %q %q, want refused naming %q", refusal, blockers, noneRan)
 	}

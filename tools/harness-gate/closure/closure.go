@@ -107,6 +107,7 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 	// (D-2, D-M5-2), or an M5 row recorded dropped (D-M5-5) or open (credential policy)
 	// (D-M5-3). It did not run, but it does not hold the stage open (M4-I-10).
 	excluded := map[string]bool{}
+	excludedRows := 0
 	m4 := stageRules(entry.ID)
 	// flagged marks a scenario with a row-level blocker; its coverage is already refused
 	// and is not reported twice.
@@ -154,6 +155,7 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 		switch v, why := judgeRow(evidence[id], r, name, m4); v {
 		case verdictExcluded:
 			excluded[id] = true
+			excludedRows++
 		case verdictReplayed:
 			if !slices.Contains(replayed, key) {
 				replayed = append(replayed, key)
@@ -184,7 +186,8 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 	// An M5 exit set whose every row its vocabulary excludes still closes: the stage
 	// closes when every scenario remaining in its exit set passed (tech-spec sec. 0.1,
 	// 0.2), and none remains. Earlier milestones keep "at least one passed scenario".
-	allExcluded := m4.m5 && len(excluded) > 0
+	// One excluded row among out-of-scope rows does not exempt the table.
+	allExcluded := m4.m5 && excludedRows > 0 && excludedRows == len(t.Rows)
 	if !built && t.Present && len(ran) == 0 && !rowBlocked && !allExcluded {
 		add("%s has no scenario row that ran: an acceptance close needs at least one passed scenario", ScenariosHeading)
 	}
