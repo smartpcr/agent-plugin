@@ -54,6 +54,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
@@ -105,6 +106,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage"
 	workboard "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board"
 	workfiles "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files"
 	workjobs "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs"
@@ -156,8 +158,9 @@ func Util() []catalog.Item {
 // profile mounts (the listener, admission, assets, the route table, the runtime
 // record, access, the stream hub, the conversation commands, the session routes, the workspace routes, the job routes, the settings and
 // credential routes, the session file reader and its routes, and the component inventory), and the
-// optional OTLP log exporter (host.otlplog), which no profile loads and which
-// has no default destination.
+// optional OTLP log exporter (host.otlplog) and the typed reporting channels
+// over it (host.report), which no profile loads and which have no default
+// destination.
 func Host() []catalog.Item {
 	return []catalog.Item{
 		{Name: sharing.Name, Component: sharing.Component, Config: reflect.TypeFor[sharing.Config](), Provides: []string{sharing.ConfiguredKey.Name()}},
@@ -181,6 +184,7 @@ func Host() []catalog.Item {
 		{Name: inspect.Name, Component: inspect.Component, Provides: []string{inspect.Key.Name()}},
 		{Name: inspect.RouteComponentName, Component: inspect.RouteComponent},
 		otlplog.Item(),
+		report.Item(),
 	}
 }
 
@@ -258,6 +262,7 @@ func UI() []catalog.Item {
 		{Name: worktraj.Name, Component: worktraj.Component},
 		{Name: side.Name, Component: side.Component, Provides: []string{side.Key.Name()}},
 		{Name: term.Name, Component: term.Component},
+		usage.Item(),
 	}
 }
 
