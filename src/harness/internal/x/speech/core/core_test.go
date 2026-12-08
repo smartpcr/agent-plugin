@@ -1,0 +1,153 @@
+package core_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/wave"
+)
+
+type fake struct {
+	info  speech.Info
+	err   error
+	calls int
+	langs []string
+}
+
+func (f *fake) Info() speech.Info     { return f.info }
+func (f *fake) Status() speech.Status { return speech.Status{State: speech.StateReady} }
+func (f *fake) Transcribe(_ context.Context, _ []byte, lang string) (speech.Transcript, error) {
+	f.calls++
+	f.langs = append(f.langs, lang)
+	if f.err != nil {
+		return speech.Transcript{}, f.err
+	}
+	return speech.Transcript{Text: "hello from " + f.info.ID}, nil
+}
+
+func local() *fake {
+	return &fake{info: speech.Info{ID: "local", Location: speech.HostLocal, Languages: []string{"auto", "en"}}}
+}
+
+func cloud() *fake {
+	return &fake{info: speech.Info{ID: "remote", Location: speech.Cloud, Languages: []string{"auto", "en", "zh"}}}
+}
+
+func newRegistry(t *testing.T, cfg core.Config, ps ...speech.Provider) (*core.Registry, *[]speech.Catalog) {
+	t.Helper()
+	var seen []speech.Catalog
+	r, err := core.New(cfg, func(c speech.Catalog) { seen = append(seen, c) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		if _, err := r.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r, &seen
+}
+
+func TestRegisterSelectCatalog(t *testing.T) {
+	l, c := local(), cloud()
+	r, seen := newRegistry(t, core.Config{DefaultProvider: "local"}, l)
+	if _, err := r.Register(local()); !herr.Has(err, speech.ReasonUnknownProvider) {
+		t.Fatalf("duplicate id: %v", err)
+	}
+	unregister, err := r.Register(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := r.Catalog()
+	if cat.Selected != "local" || len(cat.Providers) != 2 || cat.Providers[0].Info.ID != "local" || !cat.Providers[0].Selected || cat.Providers[1].Selected || !cat.Usable() {
+		t.Fatalf("catalog: %+v", cat)
+	}
+	if err := r.Select("nope"); !herr.Has(err, speech.ReasonUnknownProvider) {
+		t.Fatalf("select unknown: %v", err)
+	}
+	if err := r.Select("remote"); err != nil || r.Catalog().Selected != "remote" {
+		t.Fatalf("select remote: %v", err)
+	}
+	unregister()
+	unregister()
+	if cat := r.Catalog(); len(cat.Providers) != 1 || cat.Usable() {
+		t.Fatalf("after unregister: %+v", cat)
+	}
+	// two registrations, a selection and one removal were announced
+	if len(*seen) != 4 {
+		t.Fatalf("announced %d catalogues, want 4", len(*seen))
+	}
+}
+
+func TestTranscribeResolvesExactlyOneProvider(t *testing.T) {
+	l, c := local(), cloud()
+	r, _ := newRegistry(t, core.Config{DefaultProvider: "local"}, l, c)
+	clip := wave.Silence(time.Second)
+	got, err := r.Transcribe(t.Context(), speech.Request{WAV: clip})
+	if err != nil || got.Text != "hello from local" || got.AudioSeconds != 1 || l.langs[0] != "auto" {
+		t.Fatalf("default provider: %+v, %v, %v", got, err, l.langs)
+	}
+	if _, err := r.Transcribe(t.Context(), speech.Request{Provider: "nope", WAV: clip}); !herr.Has(err, speech.ReasonUnknownProvider) {
+		t.Fatalf("unknown provider: %v", err)
+	}
+	if _, err := r.Transcribe(t.Context(), speech.Request{Language: "zh", WAV: clip}); !herr.Has(err, speech.ReasonUnsupportedLanguage) {
+		t.Fatalf("unsupported language: %v", err)
+	}
+	l.err = errors.New("the recogniser crashed")
+	if _, err := r.Transcribe(t.Context(), speech.Request{WAV: clip}); !herr.Has(err, speech.ReasonFailed) {
+		t.Fatalf("failing local provider: %v", err)
+	}
+	l.err = herr.New(speech.ReasonBusy, "queue full")
+	if _, err := r.Transcribe(t.Context(), speech.Request{WAV: clip}); !herr.Has(err, speech.ReasonBusy) || herr.Has(err, speech.ReasonFailed) {
+		t.Fatalf("a provider's own reason is kept: %v", err)
+	}
+	l.err = context.DeadlineExceeded
+	if _, err := r.Transcribe(t.Context(), speech.Request{WAV: clip}); !herr.Has(err, speech.ReasonTimeout) {
+		t.Fatalf("deadline: %v", err)
+	}
+	if c.calls != 0 {
+		t.Fatalf("the cloud provider received %d recordings meant for the local one", c.calls)
+	}
+	if err := r.Select(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Transcribe(t.Context(), speech.Request{WAV: clip}); !herr.Has(err, speech.ReasonUnavailable) {
+		t.Fatalf("no selection: %v", err)
+	}
+}
+
+func TestTranscribeRefusesBeforeAnyProvider(t *testing.T) {
+	l := local()
+	r, _ := newRegistry(t, core.Config{DefaultProvider: "local", MaxAudioBytes: 64 << 10, MaxDurationSeconds: 1}, l)
+	for name, tc := range map[string]struct {
+		wav    []byte
+		reason herr.Reason
+	}{
+		"oversized":  {wave.Silence(3 * time.Second), speech.ReasonTooLarge},
+		"too long":   {wave.Silence(1500 * time.Millisecond), speech.ReasonInvalidAudio},
+		"not a wave": {[]byte("hello, this is not audio at all, just some text"), speech.ReasonInvalidAudio},
+		"empty":      {nil, speech.ReasonInvalidAudio},
+	} {
+		if _, err := r.Transcribe(t.Context(), speech.Request{WAV: tc.wav}); !herr.Has(err, tc.reason) {
+			t.Errorf("%s: %v, want %s", name, err, tc.reason)
+		}
+	}
+	if l.calls != 0 {
+		t.Fatalf("the provider was called %d times", l.calls)
+	}
+}
+
+func TestConfigDefaults(t *testing.T) {
+	c, err := core.Config{}.WithDefaults()
+	if err != nil || c.Language != "auto" || c.MaxAudioBytes != 4<<20 || c.MaxDurationSeconds != 120 {
+		t.Fatalf("%+v, %v", c, err)
+	}
+	if _, err := (core.Config{MaxAudioBytes: -1}).WithDefaults(); err == nil {
+		t.Fatal("a negative limit was accepted")
+	}
+}
