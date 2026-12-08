@@ -20,8 +20,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
@@ -264,9 +267,11 @@ func TestEachWorldHasItsOwnServerAndOnlyTheLocalOneGetsTheHostPID(t *testing.T) 
 	if err := os.Mkdir(s.root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// A world whose starter carries standard input, run on this machine.
-	remote := LocalWorld()
-	remote.ID = "remote-a"
+	// A world whose starter (a shellexec.Starter, as the ssh world's is)
+	// carries standard input, run on this machine.
+	remote := WorldOf("remote-a", func(ctx context.Context, s subprocess.Spec) (shellexec.Process, error) {
+		return subprocess.Start(ctx, s)
+	})
 	world := remote
 	cfg := ServerConfig{Command: stublsp.Build(t), Args: stublsp.Options{LogFile: s.log}.Flags(), ExtensionToLanguage: map[string]string{".go": "go"}}
 	s.p = NewProvider("stub", cfg, Options{Plan: trusted, World: func() World { return world }})
@@ -283,12 +288,22 @@ func TestEachWorldHasItsOwnServerAndOnlyTheLocalOneGetsTheHostPID(t *testing.T) 
 	if st := s.p.Status(); st.Running != 2 {
 		t.Fatalf("Status = %+v, want two servers for one root", st)
 	}
-	world = World{ID: "ssh:box", Refusal: "no standard input"}
-	if _, err := s.definition(t.Context()); !herr.Has(err, lsp.ReasonUnavailable) || !strings.Contains(err.Error(), "no standard input") {
+	world = World{ID: "ssh:box"}
+	if _, err := s.definition(t.Context()); !herr.Has(err, lsp.ReasonUnavailable) || !strings.Contains(err.Error(), `"ssh:box"`) {
 		t.Fatalf("a world without a starter: %v", err)
 	}
 	if n := len(s.runs(t)); n != 2 {
 		t.Fatalf("%d server processes after a refused world, want 2", n)
+	}
+	// The remote world's server is stopped through its own process handle.
+	pids := s.runs(t)
+	if err := s.p.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range pids {
+		if subprocesstest.Alive(r.pid) {
+			t.Fatalf("server %d outlived Close", r.pid)
+		}
 	}
 }
 
@@ -500,9 +515,10 @@ func TestComponentRegistersEachServerUntilUnloaded(t *testing.T) {
 	procwait.Until(t.Context(), t, func() bool { return !subprocesstest.Alive(pid) })
 }
 
-// In the ssh world lsp.stdio refuses a server, which would otherwise start on
-// this host against the remote world's path.
-func TestComponentRefusesTheSSHWorld(t *testing.T) {
+// In the ssh world lsp.stdio starts a server through that world's own starter
+// and sandbox seam (remoteexec), never on this host against the remote path;
+// that starter carries no standard input today, so the start is refused there.
+func TestComponentStartsThroughTheSSHWorldsStarter(t *testing.T) {
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
@@ -513,7 +529,10 @@ func TestComponentRefusesTheSSHWorld(t *testing.T) {
 	if _, err := remotefs.ConnectionKey.Provide(root, c); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sandbox.ServiceKey.Provide(root, sandbox.Service(trustedSeam{})); err != nil {
+	if _, err := sandbox.ResolverKey.Provide(root, &sandboxtest.Resolver{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sandbox.ServiceKey.Provide(root, sandbox.Service(remoteexec.Sandbox{})); err != nil {
 		t.Fatal(err)
 	}
 	if f, err := root.Use(lsp.Item().Component, lsp.Config{}); err != nil || f.Wait() != nil {
@@ -536,7 +555,7 @@ func TestComponentRefusesTheSSHWorld(t *testing.T) {
 	}
 	_, err = svc.Query(t.Context(), lsp.Query{Operation: lsp.OpDefinition, Root: dir, Path: filepath.Join(dir, "a.go"),
 		Text: fixture, Position: lsp.Position{Line: 4, Character: 14}})
-	if !herr.Has(err, lsp.ReasonUnavailable) || !strings.Contains(err.Error(), `"ssh:scratch"`) {
+	if !herr.Has(err, lsp.ReasonSpawnFailed) || !herr.Has(err, sandbox.CodeUnavailable) || !strings.Contains(err.Error(), "in world ssh:scratch") || !strings.Contains(err.Error(), "no stdin") {
 		t.Fatalf("Query in the ssh world = %v", err)
 	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {

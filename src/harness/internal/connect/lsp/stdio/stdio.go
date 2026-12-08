@@ -23,6 +23,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
@@ -140,9 +142,9 @@ type Starter func(ctx context.Context, s subprocess.Spec) (Process, error)
 type World struct {
 	// ID names the world; "" is the host's own world.
 	ID string
-	// Start starts a server there; nil refuses every start, for Refusal.
-	Start   Starter
-	Refusal string
+	// Start starts a server there: the world's own process starter, which
+	// decides what it can carry.
+	Start Starter
 }
 
 // Local says the world is the host's: the server's program and environment are
@@ -159,6 +161,31 @@ func LocalWorld() World {
 		return p, nil
 	}}
 }
+
+// WorldOf is world id whose servers start through start, the process starter
+// that world's shells use (remoteexec.Start in the ssh world).
+func WorldOf(id string, start shellexec.Starter) World {
+	return World{ID: id, Start: func(ctx context.Context, s subprocess.Spec) (Process, error) {
+		p, err := start(ctx, s)
+		if err != nil {
+			return nil, err
+		}
+		w := &waited{Process: p, done: make(chan struct{})}
+		go func() {
+			defer close(w.done)
+			_ = p.Wait() //lint:ignore errdiscard the provider sees the end, not its status
+		}()
+		return w, nil
+	}}
+}
+
+// waited is a shellexec.Process whose end, reported only by Wait, closes done.
+type waited struct {
+	shellexec.Process
+	done chan struct{}
+}
+
+func (w *waited) Exited() <-chan struct{} { return w.done }
 
 // Options are what a Provider needs beyond its configuration.
 type Options struct {
@@ -214,7 +241,7 @@ func (p *Provider) Query(ctx context.Context, q lsp.Query) (lsp.Result, error) {
 func (p *Provider) client(w World, root string) (*lsp.Client, error) {
 	root = filepath.Clean(root)
 	if w.Start == nil {
-		return nil, herr.Newf(lsp.ReasonUnavailable, "language server %s cannot start in world %q: %s", p.id, w.ID, w.Refusal)
+		return nil, herr.Newf(lsp.ReasonUnavailable, "language server %s: world %q has no process starter", p.id, w.ID)
 	}
 	key := w.ID + "\x00" + root
 	p.mu.Lock()
@@ -267,21 +294,25 @@ func (p *Provider) Close(ctx context.Context) error {
 // and the configured entries, for its own PATH and environment.
 func (p *Provider) dialer(w World, root string) lsp.Dialer {
 	return func(ctx context.Context, on lsp.Notifications) (lsp.Conn, error) {
+		who := "language server " + p.id
+		if !w.Local() {
+			who += " in world " + w.ID
+		}
 		env, prog := envEntries(p.cfg.Env), p.cfg.Command
 		if w.Local() {
 			env = subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: env})
 			var err error
 			if prog, err = subprocess.Lookup(p.cfg.Command, env); err != nil {
-				return nil, herr.Wrap(lsp.ReasonSpawnFailed, err, "language server "+p.id)
+				return nil, herr.Wrap(lsp.ReasonSpawnFailed, err, who)
 			}
 		}
 		argv := append([]string{prog}, p.cfg.Args...)
 		if p.o.Plan == nil {
-			return nil, herr.New(lsp.ReasonSpawnFailed, "no sandbox plan is configured for language server "+p.id)
+			return nil, herr.New(lsp.ReasonSpawnFailed, "no sandbox plan is configured for "+who)
 		}
 		launch, err := p.o.Plan(ctx, p.cfg, argv)
 		if err != nil {
-			return nil, herr.Wrap(lsp.ReasonSpawnFailed, err, "language server "+p.id+": sandbox")
+			return nil, herr.Wrap(lsp.ReasonSpawnFailed, err, who+": sandbox")
 		}
 		inR, inW, err := os.Pipe()
 		if err != nil {
@@ -303,7 +334,7 @@ func (p *Provider) dialer(w World, root string) lsp.Dialer {
 		if err != nil {
 			inW.Close()
 			outR.Close()
-			return nil, herr.Wrap(lsp.ReasonSpawnFailed, err, "language server "+p.id)
+			return nil, herr.Wrap(lsp.ReasonSpawnFailed, err, who)
 		}
 		c := newConn(outR, inW, p.cfg.MaxMessageBytes, on, p.answer(root))
 		c.tail = func() string { b, _ := stderr.Since(0); return string(b) }
@@ -491,10 +522,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 }, cordis.WithInject(lsp.Key.Name()))
 
 // sessionWorld is the world the composition mounted: the ssh world while its
-// connection is provided, else the host's. The ssh world runs a remote command
-// with no standard input (remoteexec.Start), so a language server, which speaks
-// over it, is refused there rather than started on this host against a remote
-// path.
+// connection is provided, whose servers start on the remote host through the
+// starter its shells use (remoteexec.Start), else the host's. That starter
+// decides what it carries: today it refuses standard input, which a language
+// server speaks over, so a server there is refused rather than started on this
+// host against a remote path.
 func sessionWorld(ctx *cordis.Context) World {
 	c, ok := remotefs.ConnectionKey.Lookup(ctx)
 	if !ok || c == nil {
@@ -504,7 +536,7 @@ func sessionWorld(ctx *cordis.Context) World {
 	if name == "" {
 		name = c.Config().Host
 	}
-	return World{ID: "ssh:" + name, Refusal: "the ssh world carries no standard input to a remote process, which a language server speaks over"}
+	return WorldOf("ssh:"+name, remoteexec.Start(c))
 }
 
 // Item is the lsp.stdio catalogue item.
