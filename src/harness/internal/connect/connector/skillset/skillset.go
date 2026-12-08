@@ -239,10 +239,33 @@ func (s *Service) Verify(ctx context.Context, name string) (Manifest, error) {
 		return Manifest{}, err
 	}
 	got := digest(files)
-	if got != set.Digest || m.Digest != set.Digest || len(files) != len(m.Files) {
+	if got != set.Digest || m.Digest != set.Digest {
 		return Manifest{}, herr.Newf(ReasonDigestMismatch, "installed skill set %s has digest %s, not the pinned %s", name, got, set.Digest)
 	}
+	if p, ok := sameFiles(m, files); m.Name != name || !ok {
+		return Manifest{}, herr.Newf(ReasonDigestMismatch, "the manifest of installed skill set %s does not describe its files (%s)", name, p)
+	}
 	return m, nil
+}
+
+// sameFiles reports whether m lists exactly files, each path once with its
+// size; else the first path that differs.
+func sameFiles(m Manifest, files []File) (string, bool) {
+	if len(m.Files) != len(files) {
+		return "file count", false
+	}
+	size := make(map[string]int64, len(files))
+	for _, f := range files {
+		size[f.Path] = f.Size
+	}
+	for _, f := range m.Files {
+		n, ok := size[f.Path]
+		if !ok || n != f.Size {
+			return f.Path, false
+		}
+		delete(size, f.Path)
+	}
+	return "", true
 }
 
 // Accounts is one view per registered set: Connected when its installed copy

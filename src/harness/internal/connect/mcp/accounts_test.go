@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -133,4 +134,121 @@ func TestLinkedAccountThroughTheHostListener(t *testing.T) {
 		s := health(t, root).Servers()
 		return !slices.Contains(full, "mcp__web__echo") && len(s) == 1 && s[0].Err != nil
 	})
+}
+
+// A server without oauth never waits for the secret store: in a mixed fleet it
+// answers while the store is absent, provided and withdrawn, and only the
+// oauth server's account follows the store.
+func TestPlainServerIgnoresTheSecretStore(t *testing.T) {
+	iss := fakeoauth.New(t, fakeoauth.Options{ClientID: "dsh"})
+	locked := stubmcp.HTTPOAuth(t, stubmcp.Options{}, iss.URL, iss.Valid).HTTP.URL
+	plain := stubmcp.HTTP(t, stubmcp.Options{}).HTTP.URL
+	root, svc, _ := promptEnv(t)
+	confine(t, root, &approver{}, nil)
+	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: {Enabled: true, Endpoint: "127.0.0.1"}}}, nil)
+	out := egress.New(egress.Config{})
+	t.Cleanup(out.CloseIdleConnections)
+	if _, err := sharing.Key.Provide(root, gate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := egress.Key.Provide(root, out); err != nil {
+		t.Fatal(err)
+	}
+	f, err := root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{
+		"plain": {URL: plain},
+		"web":   {URL: locked, OAuth: &mcp.OAuthConfig{Issuer: iss.URL, ClientID: "dsh"}}}})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Dispose)
+	var accts *mcp.Accounts
+	fb, err := root.Inject([]string{mcp.AccountsKey.Name()}, func(c *cordis.Context) error {
+		accts, err = mcp.AccountsKey.Get(c)
+		return err
+	})
+	if err == nil {
+		err = fb.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	phase := func() oauth.Phase {
+		a := accts.Accounts(ctx)
+		if len(a) != 1 {
+			t.Fatalf("accounts %+v; want web only", a)
+		}
+		return a[0].Phase
+	}
+	answers := func(when string, want oauth.Phase) {
+		t.Helper()
+		eventually(t, when, func() bool {
+			full, _ := declared(t, svc)
+			return slices.Contains(full, "mcp__plain__echo") && phase() == want
+		})
+		if res := call(t, svc, &log{}, "mcp__plain__echo", `{"text":"plain"}`); res.IsError || !strings.Contains(res.Text, "plain") {
+			t.Fatalf("%s: echo %+v; want the plain server to answer", when, res)
+		}
+	}
+	answers("the store absent", oauth.Unavailable)
+
+	dir := filepath.Join(t.TempDir(), "secrets")
+	h, err := secret.Key.Provide(root, secret.NewStore(file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers("the store provided", oauth.Unlinked)
+
+	h.Dispose()
+	answers("the store withdrawn", oauth.Unavailable)
+}
+
+// DH-D-CONNECT-9: a hosted connector registers an oauth server of the fleet
+// from its preset, with its account in the account service, and one sentence
+// naming it in the prompt; a connector named like a configured server is
+// refused.
+func TestHostedConnectorRegistersServerAndSentence(t *testing.T) {
+	root, svc, ps := promptEnv(t)
+	f, err := root.Use(mcp.Component, mcp.Config{Connectors: map[string]hosted.Config{
+		"linear": {Preset: "linear"}, "notion": {Preset: "notion", Disabled: new(true)}}})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Dispose)
+	var accts *mcp.Accounts
+	fb, err := root.Inject([]string{mcp.AccountsKey.Name()}, func(c *cordis.Context) error {
+		accts, err = mcp.AccountsKey.Get(c)
+		return err
+	})
+	if err == nil {
+		err = fb.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := accts.Accounts(context.Background()); len(a) != 1 || a[0].Server != "linear" {
+		t.Fatalf("accounts %+v; want the enabled connector linear only", a)
+	}
+	if s := health(t, root).Servers(); len(s) != 1 || s[0].Name != "linear" {
+		t.Fatalf("servers %+v; want linear", s)
+	}
+	text, ok := section(t, svc, ps, mcp.SectionConnectors)
+	if !ok || !strings.Contains(text, `Linear is connected as the MCP server "linear"`) || strings.Contains(text, "Notion") {
+		t.Fatalf("connectors section %q, %v; want the sentence of linear only", text, ok)
+	}
+
+	f, err = root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{"linear": {URL: "https://example.com/mcp"}},
+		Connectors: map[string]hosted.Config{"linear": {Preset: "linear"}}})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err == nil || !strings.Contains(err.Error(), "name of a configured server") {
+		t.Fatalf("a connector named like a server loaded: %v", err)
+	}
 }

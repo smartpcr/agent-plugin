@@ -167,7 +167,8 @@ type Manager struct {
 
 var segmentRun = regexp.MustCompile(`[^a-z0-9]+`)
 
-// New returns a Manager over servers. Two servers cannot share a credential.
+// New returns a Manager over servers. Two servers cannot share a credential,
+// nor hold one under the other's (secret://mcp/a and secret://mcp/a/b).
 func New(o Options, servers ...Server) (*Manager, error) {
 	if o.Secrets == nil || o.Client == nil || o.Origin == nil {
 		return nil, errors.New("oauth: Secrets, Client and Origin are required")
@@ -200,8 +201,12 @@ func New(o Options, servers ...Server) (*Manager, error) {
 			}
 			base = r
 		}
-		if other, ok := taken[base.String()]; ok {
-			return nil, fmt.Errorf("oauth: servers %q and %q share the credential %s", other, s.Name, base)
+		// Unlink removes every reference under a base, so no base may lie
+		// under another's.
+		for have, other := range taken {
+			if b := base.String(); b == have || strings.HasPrefix(b, have+"/") || strings.HasPrefix(have, b+"/") {
+				return nil, fmt.Errorf("oauth: servers %q and %q share the credential namespace %s", other, s.Name, base)
+			}
 		}
 		if _, err := endpoint(s.Issuer); err != nil {
 			return nil, fmt.Errorf("oauth: server %q: %w", s.Name, err)

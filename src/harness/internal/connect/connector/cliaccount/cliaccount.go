@@ -82,7 +82,7 @@ type Service struct {
 
 type reg struct {
 	Registration
-	op       sync.Mutex // one account operation at a time
+	op       chan struct{} // one account operation at a time; a waiter can give up
 	mu       sync.Mutex
 	lastFail string
 }
@@ -114,7 +114,7 @@ func (s *Service) Register(r Registration) error {
 		return herr.Newf(ReasonBadRegistration, "CLI %s is registered twice", r.Name)
 	}
 	r.Limits = r.Limits.or(s.limits)
-	s.regs[r.Name] = &reg{Registration: r}
+	s.regs[r.Name] = &reg{Registration: r, op: make(chan struct{}, 1)}
 	return nil
 }
 
@@ -136,8 +136,13 @@ func (s *Service) Run(ctx context.Context, name string, args []string, interacti
 	if err != nil {
 		return nil, err
 	}
-	r.op.Lock()
-	defer r.op.Unlock()
+	// A command waiting for another of the same CLI gives up when ctx ends.
+	select {
+	case r.op <- struct{}{}:
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+	defer func() { <-r.op }()
 	d := r.Limits.CommandTimeout
 	if interactive {
 		d = r.Limits.InteractiveTimeout

@@ -5,14 +5,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -125,6 +128,55 @@ func TestSkillSetOnlyFromLocalDirectory(t *testing.T) {
 	}
 }
 
+// A manifest edited to misdescribe the installed files (a path or a size
+// changed, its count and digest kept) fails Verify and Load.
+func TestTamperedManifestIsRefused(t *testing.T) {
+	ctx := context.Background()
+	for name, edit := range map[string]func(*skillset.Manifest){
+		"path": func(m *skillset.Manifest) { m.Files[0].Path = "guide/OTHER.md" },
+		"size": func(m *skillset.Manifest) { m.Files[0].Size++ },
+		"name": func(m *skillset.Manifest) { m.Name = "other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "skills")
+			s := skillset.New(root)
+			src := archive(t, t.TempDir(), good...)
+			in, err := skillset.Inspect(ctx, src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Register(skillset.Set{Name: "vendor", Source: src, Digest: in.Digest}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Install(ctx, "vendor"); err != nil {
+				t.Fatal(err)
+			}
+			p := filepath.Join(root, "vendor", skillset.ManifestName)
+			b, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m skillset.Manifest
+			if err := json.Unmarshal(b, &m); err != nil {
+				t.Fatal(err)
+			}
+			edit(&m)
+			if b, err = json.Marshal(m); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Verify(ctx, "vendor"); !herr.Has(err, skillset.ReasonDigestMismatch) {
+				t.Fatalf("verify of a manifest with a changed %s = %v, want %s", name, err, skillset.ReasonDigestMismatch)
+			}
+			if _, _, err := s.Load(ctx, "vendor"); err == nil {
+				t.Fatal("load returned the tampered manifest")
+			}
+		})
+	}
+}
+
 // A pin that does not match writes nothing and leaves the installed set as
 // it was; a local directory is a source too.
 func TestDigestMismatchWritesNothing(t *testing.T) {
@@ -192,5 +244,56 @@ func TestBadArchivesAreRefused(t *testing.T) {
 				t.Fatalf("a refused archive wrote %v", entries)
 			}
 		})
+	}
+}
+
+// M5-TC-17 through the registrant: connector.skillset installs the pinned
+// local archive and its skills reach skill.registry; a changed installed copy
+// is not loaded, and a set from a URL fails the component.
+func TestRegistrantLoadsCheckedSkills(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	reg := skill.New(skill.Default(), nil)
+	if _, err := skill.Key.Provide(root, reg); err != nil {
+		t.Fatal(err)
+	}
+	src := archive(t, t.TempDir(), entry{name: "set/guide/SKILL.md", body: "---\ndescription: The vendor guide\n---\nRead the guide.\n"})
+	in, err := skillset.Inspect(ctx, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "skills")
+	use := func(sets ...skillset.Set) error {
+		f, err := root.Use(skillset.Component, skillset.Config{Root: dir, Sets: sets})
+		if err == nil {
+			t.Cleanup(f.Dispose)
+			err = f.Wait()
+		}
+		return err
+	}
+	if err := use(skillset.Set{Name: "remote", Source: "https://example.com/set.tar.gz", Digest: in.Digest}); !herr.Has(err, skillset.ReasonRemoteSkillset) {
+		t.Fatalf("a URL set = %v, want %s", err, skillset.ReasonRemoteSkillset)
+	}
+	if err := use(skillset.Set{Name: "vendor", Source: src, Digest: in.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := reg.Snapshot(ctx, skill.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := cat.Lookup("guide"); !ok || e.Description != "The vendor guide" || e.Provider != skillset.ComponentName+".vendor" {
+		t.Fatalf("catalogue %+v; want the set's guide skill", cat)
+	}
+	d, err := reg.Load(ctx, skill.View{}, "guide", skill.ByModel)
+	if err != nil || !strings.Contains(d.Body.Text, "Read the guide.") {
+		t.Fatalf("load = %+v, %v", d, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "vendor", "guide", "SKILL.md"), []byte("---\ndescription: x\n---\ntampered\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := reg.Load(ctx, skill.View{}, "guide", skill.ByModel); err == nil {
+		t.Fatalf("a tampered skill loaded: %q", d.Body.Text)
 	}
 }

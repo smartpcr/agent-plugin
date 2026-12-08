@@ -29,11 +29,15 @@ type Config struct {
 	// Disclosure is how the server's tools load: "summary" (on demand) by
 	// default.
 	Disclosure string `json:"disclosure,omitempty"`
-	// Credential is the grant's base reference; empty is secret://mcp/<name>.
+	// Credential is the grant's base reference, a secret:// reference; empty is
+	// secret://mcp/<name>.
 	Credential string `json:"credential,omitempty"`
 	ClientID   string `json:"clientId,omitempty"`
 	// Issuer is the authorization server; empty is the URL's origin.
 	Issuer string `json:"issuer,omitempty"`
+	// Disabled turns the connector off; unset, it is off under --safe like
+	// every server of the fleet.
+	Disabled *bool `json:"disabled,omitempty"`
 }
 
 // Preset is the embedded data of one hosted service.
@@ -75,7 +79,11 @@ func Resolve(n string, c Config) (Entry, error) {
 		return Entry{}, herr.Newf(ReasonBadConfig, "connector %s: url %q is not an https URL", n, e.URL)
 	}
 	e.DisplayName, e.Disclosure = cmp.Or(e.DisplayName, n), cmp.Or(e.Disclosure, "summary")
-	cred, err := secret.Parse("secret://" + cmp.Or(c.Credential, "mcp/"+n))
+	ref := c.Credential
+	if ref == "" {
+		ref = "secret://mcp/" + n
+	}
+	cred, err := secret.Parse(ref)
 	if err != nil {
 		return Entry{}, herr.Newf(ReasonBadConfig, "connector %s: credential %q: %v", n, c.Credential, err)
 	}

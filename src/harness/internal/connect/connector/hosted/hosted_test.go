@@ -16,6 +16,21 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
+// A configured credential is a secret:// reference used as given; one that
+// is not a reference is refused.
+func TestCredentialOverride(t *testing.T) {
+	e, err := hosted.Resolve("notion", hosted.Config{Preset: "notion", Credential: "secret://mcp/custom"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.OAuth.Credential.String() != "secret://mcp/custom" {
+		t.Fatalf("credential = %s, want secret://mcp/custom", e.OAuth.Credential)
+	}
+	if _, err := hosted.Resolve("notion", hosted.Config{Preset: "notion", Credential: "https://x/y"}); !herr.Has(err, hosted.ReasonBadConfig) {
+		t.Fatalf("a non-reference credential = %v, want %s", err, hosted.ReasonBadConfig)
+	}
+}
+
 // A preset registers one OAuth server entry and one sentence, and twice under
 // two names gives two entries with their own credentials; the account shows
 // as needing authorization until linked.

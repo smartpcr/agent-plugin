@@ -334,6 +334,34 @@ func TestIssuerMustBeSecureAndNotRedirect(t *testing.T) {
 	}
 }
 
+// Unlink deletes everything under an account's credential, so two servers
+// whose credentials nest are refused; neighbours that merely share a prefix
+// are not.
+func TestNestedCredentialsAreRefused(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "secrets")
+	o := oauth.Options{Secrets: secret.NewStore(file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)})),
+		Client: http.DefaultClient, Origin: func() string { return origin }}
+	srv := func(name, cred string) oauth.Server {
+		r, err := secret.Parse(cred)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return oauth.Server{Name: name, Issuer: "https://auth.example.com", Resource: "https://mcp.example.com", Credential: r}
+	}
+	for _, pair := range [][2]string{
+		{"secret://mcp/shared", "secret://mcp/shared"},
+		{"secret://mcp/shared", "secret://mcp/shared/other"},
+		{"secret://mcp/shared/other", "secret://mcp/shared"},
+	} {
+		if _, err := oauth.New(o, srv("a", pair[0]), srv("b", pair[1])); err == nil || !strings.Contains(err.Error(), "credential namespace") {
+			t.Fatalf("credentials %s and %s = %v, want refused", pair[0], pair[1], err)
+		}
+	}
+	if _, err := oauth.New(o, srv("a", "secret://mcp/shared"), srv("b", "secret://mcp/shared-other")); err != nil {
+		t.Fatalf("sibling credentials refused: %v", err)
+	}
+}
+
 // failingWriter is the managed store with one Set that fails: the first whose
 // reference ends in suffix.
 type failingWriter struct {

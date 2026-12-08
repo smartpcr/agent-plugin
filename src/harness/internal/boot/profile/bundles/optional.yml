@@ -270,6 +270,13 @@
     The vendor search and fetch providers (DH-D-CONNECT-8); send queries to the
     vendor's origin under the model-request permit with the stored vendor key,
     so a layer that offers web access inserts them with web.service.
+# Connectors (DH-D-CONNECT-9, C192): a skill set is turned on by naming it with
+# its pin, so no shipped layer mounts the registrant with an empty list.
+- name: connector.skillset
+  owner: A15
+  reason: >-
+    Installs operator-pinned skill sets from local archives or directories and
+    registers their skills in skill.registry; a layer that names sets inserts it.
 - name: tool.web
   owner: A03
   reason: >-

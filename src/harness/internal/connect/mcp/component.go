@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
@@ -49,6 +50,10 @@ type Config struct {
 	DeferAbove int `json:"deferAbove,omitempty"`
 	// MaxInstructionBytes: 0 is DefaultMaxInstructionBytes.
 	MaxInstructionBytes int `json:"maxInstructionBytes,omitempty"`
+	// Connectors are the hosted connectors (DH-D-CONNECT-9), keyed by the
+	// server name each registers: an oauth HTTP server from a preset, named
+	// to the model by one prompt sentence.
+	Connectors map[string]hosted.Config `json:"connectors,omitempty"`
 }
 
 // ServerConfig is one configured server: a stdio Command or an HTTP URL.
@@ -90,8 +95,13 @@ var serverName = regexp.MustCompile(`^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$`)
 // admitted once the sharing gate and the egress service are there (admitHTTP).
 func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Context) (sandbox.Launch, error)) (out []fleet.Entry, remote map[string]ServerConfig, err error) {
 	remote = map[string]ServerConfig{}
-	for _, name := range slices.Sorted(maps.Keys(c.Servers)) {
-		s := c.Servers[name]
+	all, _, err := c.hostedServers()
+	if err != nil {
+		return nil, nil, err
+	}
+	maps.Copy(all, c.Servers)
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		s := all[name]
 		if !serverName.MatchString(name) {
 			return nil, nil, fmt.Errorf("%s: server name %q is not letters, digits, - and single _", ComponentName, name)
 		}
@@ -188,12 +198,7 @@ func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admissi
 	for _, n := range names {
 		health.setAdded(n, errAwaitingEgress)
 	}
-	keys := []string{sharing.Key.Name(), egress.Key.Name()}
-	if len(accts.servers) > 0 {
-		// The account manager keeps its grants in the secret store.
-		keys = append(keys, secret.Key.Name())
-	}
-	_, err := ctx.Inject(keys, func(c *cordis.Context) error {
+	_, err := ctx.Inject([]string{sharing.Key.Name(), egress.Key.Name()}, func(c *cordis.Context) error {
 		gate, err := sharing.Key.Get(c)
 		if err != nil {
 			return err
@@ -240,6 +245,14 @@ func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admissi
 						// The account changed: reach the server again with it.
 						if _, ok := in[n]; ok {
 							remove(n)
+						}
+					case <-accts.stores:
+						// The grants' store changed: reach every oauth server
+						// again through the manager over it (or none).
+						for _, s := range accts.servers {
+							if _, ok := in[s.Name]; ok {
+								remove(s.Name)
+							}
 						}
 					case <-start.Done():
 						for _, n := range names {
@@ -395,6 +408,12 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	}
 
 	if err := accts.serveCallbacks(ctx); err != nil {
+		return err
+	}
+	if err := accts.followStore(ctx); err != nil {
+		return err
+	}
+	if err := nameConnectors(ctx, cfg, remote); err != nil {
 		return err
 	}
 	return admitHTTP(ctx, f, health, adm, accts, remote)

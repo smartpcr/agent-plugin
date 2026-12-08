@@ -21,6 +21,7 @@ var Families = []Family{
 	{"schedule", "A13"}, {"goal", "A13"}, {"plan", "A13"}, {"command", "A13"},
 	{"context", "A14"}, {"compact", "A14"}, {"skill", "A14"},
 	{"human", "A17"}, {"permission", "A17"}, {"plugin", "A21"}, {"mcp", "A15"}, {"lsp", "A15"},
+	{"connector", "A15"},
 	{"web", "A15"}, {"office", "A16"}, {"browser", "A16"}, {"computer", "A16"},
 	{"program", "A11"}, {"workflow", "A11"}, {"subprocess", "A09"}, {"terminal", "A09"},
 	{"shell", "A09"}, {"shellexec", "A09"}, {"sandbox", "A10"}, {"fs", "A08"},

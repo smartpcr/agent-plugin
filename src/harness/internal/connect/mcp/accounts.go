@@ -34,10 +34,18 @@ var AccountsKey = cordis.NewServiceKey[*Accounts]("mcp.fleet.accounts")
 // Accounts links and unlinks the accounts of the fleet's oauth servers. Its
 // manager exists while the secret store, the sharing gate and the egress
 // service are provided; its callback routes while host.web and the listener are.
+// The secret store is followed apart from the admission, so a server without
+// oauth never waits for it.
 type Accounts struct {
 	servers []oauth.Server
 	m       atomic.Pointer[oauth.Manager]
 	origin  atomic.Pointer[string]
+	store   atomic.Pointer[secret.Store]
+	// stores receives after the secret store was provided or withdrawn, so
+	// the admission builds the manager again and reaches the oauth servers
+	// again; built is the store the manager was built over.
+	stores chan struct{}
+	built  *secret.Store
 	// linked receives a server's name after its account changed, so the
 	// admission reaches it again with the new grant (or without one).
 	linked chan string
@@ -48,7 +56,7 @@ type Accounts struct {
 }
 
 func newAccounts(servers []oauth.Server) *Accounts {
-	return &Accounts{servers: servers, linked: make(chan string, len(servers)+1)}
+	return &Accounts{servers: servers, linked: make(chan string, len(servers)+1), stores: make(chan struct{}, 1)}
 }
 
 func (a *Accounts) manager() (*oauth.Manager, error) {
@@ -203,12 +211,27 @@ func (a *Accounts) serveCallbacks(ctx *cordis.Context) error {
 	return err
 }
 
+// followStore keeps the secret store while it is provided and tells the
+// admission each time it changes.
+func (a *Accounts) followStore(ctx *cordis.Context) error {
+	if len(a.servers) == 0 {
+		return nil
+	}
+	return follow(ctx, secret.Key, func(s *secret.Store) {
+		a.store.Store(s)
+		select {
+		case a.stores <- struct{}{}:
+		default:
+		}
+	})
+}
+
 // open builds the manager over the secret store and an egress client of the
 // mcp kind under owner, for the authorization servers; a failure is kept and
 // answered by Link and Unlink. It runs in the admission, again whenever the
-// client's permit ended.
+// client's permit ended or the secret store changed.
 func (a *Accounts) open(c *cordis.Context, owner context.Context) {
-	if len(a.servers) == 0 || a.permit != nil && a.permit.Err() == nil {
+	if len(a.servers) == 0 || a.permit != nil && a.permit.Err() == nil && a.built == a.store.Load() {
 		return
 	}
 	a.close()
@@ -222,8 +245,8 @@ func (a *Accounts) open(c *cordis.Context, owner context.Context) {
 }
 
 func (a *Accounts) build(c *cordis.Context, owner context.Context) (*oauth.Manager, error) {
-	store, ok := secret.Key.Lookup(c)
-	if !ok {
+	store := a.store.Load()
+	if store == nil {
 		return nil, herr.New(oauth.ReasonAuthorizationRequired, "no secret store is mounted")
 	}
 	client, permit, release, err := issuerClient(c, owner)
@@ -235,7 +258,7 @@ func (a *Accounts) build(c *cordis.Context, owner context.Context) (*oauth.Manag
 		release()
 		return nil, err
 	}
-	a.permit, a.release = permit, release
+	a.permit, a.release, a.built = permit, release, store
 	return m, nil
 }
 
@@ -245,5 +268,5 @@ func (a *Accounts) close() {
 	if a.release != nil {
 		a.release()
 	}
-	a.permit, a.release = nil, nil
+	a.permit, a.release, a.built = nil, nil, nil
 }

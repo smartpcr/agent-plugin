@@ -59,6 +59,42 @@ func TestOperationsAreSerializedPerRegistration(t *testing.T) {
 	}
 }
 
+// A command queued behind another of the same CLI gives up when its context
+// ends, without reaching the runner.
+func TestQueuedOperationIsCancellable(t *testing.T) {
+	calls := make(chan struct{}, 4)
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	s := cliaccount.New(cliaccount.Limits{}, func(ctx context.Context, argv []string, out io.Writer) error {
+		calls <- struct{}{}
+		<-release
+		return nil
+	})
+	if err := s.Register(cliaccount.Registration{Name: "alpha", Path: abs}); err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan error, 1)
+	go func() { _, err := s.Run(context.Background(), "alpha", nil, true); held <- err }()
+	<-calls
+	ctx, cancel := context.WithCancelCause(context.Background())
+	stop := herr.New(cliaccount.ReasonTimeout, "the caller gave up")
+	queued := make(chan error, 1)
+	go func() { _, err := s.Run(ctx, "alpha", nil, false); queued <- err }()
+	cancel(stop)
+	if err := <-queued; err != stop {
+		t.Fatalf("queued run returned %v; want the caller's cause", err)
+	}
+	free()
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("the cancelled run reached the runner")
+	}
+}
+
 // A command past its deadline is stopped, and stdout over the cap stops the
 // command; both limits are per registration.
 func TestDeadlinesAndStdoutCap(t *testing.T) {
