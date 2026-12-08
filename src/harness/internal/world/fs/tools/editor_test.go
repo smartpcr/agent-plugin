@@ -32,7 +32,12 @@ func (l liveHandles) Get(id session.ID) (session.Session, bool) {
 // (fs/observed, world/fs/observe) written to each session's log.
 func editorRig(t *testing.T) *rig {
 	t.Helper()
-	r := newRigWith(t, rigOptions{cfg: fstools.Config{Editor: fstools.EditorConfig{Enabled: true}}})
+	return editorRigWith(t, fstools.EditorConfig{Enabled: true})
+}
+
+func editorRigWith(t *testing.T, cfg fstools.EditorConfig) *rig {
+	t.Helper()
+	r := newRigWith(t, rigOptions{cfg: fstools.Config{Editor: cfg}})
 	obs, err := observe.New(views.New(), liveHandles{r}, local.New(), observe.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -297,5 +302,27 @@ func TestEditorCommandTable(t *testing.T) {
 		if d.Name() == fstools.EditorName {
 			t.Fatal("str_replace_editor is registered by default")
 		}
+	}
+}
+
+// A directory listing cut at the output bound says so, also when the names are
+// not ASCII and take more bytes than characters.
+func TestEditorDirectoryListingAnnouncesItsCut(t *testing.T) {
+	const limit = 2000
+	r := editorRigWith(t, fstools.EditorConfig{Enabled: true, MaxOutputChars: limit})
+	const id = session.ID("s-editor-cut")
+	for i := range 60 {
+		r.put(fmt.Sprintf("wide/日本語のファイル名%02d.txt", i), "")
+	}
+	res := r.edit(id, map[string]any{"command": "view", "path": r.path("wide")})
+	if res.IsError {
+		t.Fatal(res.Text)
+	}
+	listed := strings.Count(res.Text, ".txt\n")
+	if listed == 60 {
+		t.Fatalf("the bound %d did not cut the listing:\n%s", limit, res.Text)
+	}
+	if !strings.HasSuffix(res.Text, fmt.Sprintf("<response clipped at %d characters: view a subdirectory to see the rest>", limit)) {
+		t.Fatalf("a listing of %d of 60 files does not say it was cut:\n%s", listed, res.Text)
 	}
 }

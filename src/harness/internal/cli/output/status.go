@@ -373,6 +373,10 @@ var codes = map[herr.Reason]int{
 	"compact/persistence":        Failed,
 	"compact/summary-failed":     Failed,
 
+	"recall/invalid-ref":    Invalid,
+	"recall/not-found":      Invalid,
+	"recall/not-in-session": Denied,
+
 	"dirbrowse/denied":        Denied,
 	"dirbrowse/exists":        Busy,
 	"dirbrowse/invalid":       Invalid,

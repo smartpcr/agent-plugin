@@ -457,7 +457,7 @@ No operation in this area is retried without a record: a summariser retry is a n
 ### DH-D-CONTEXT-12 A session can be mentioned by words of its messages
 - **Result and why it matters.** A user who remembers what was said, not what the session was called, still finds it in the `@` candidates.
 - **How it is implemented.** The session candidate source asks A06's search for message bodies in ranked mode, within the caller's visibility, and merges the hits below title matches, one row per session.
-- **Components and files.** `context/sessionref`. **Depends on.** [DH-D-CONTEXT-4](#dh-d-context-4), [DH-D-VIEW-6](session-views.md#dh-d-view-6) (full-text search).
+- **Components and files.** `context/sessionref` (`BodyMatches`), listed after the title matches by the host's `@` session source (`host/routes/sessions`). **Depends on.** [DH-D-CONTEXT-4](#dh-d-context-4), [DH-D-VIEW-6](session-views.md#dh-d-view-6) (full-text search).
 - **Priority.** P2. **Outcome.** [DH-O-4](../design.md#dh-o-4). **Done when.** `DH-T-CONTEXT-26` passes.
 
 <a id="dh-d-context-5"></a>
@@ -499,7 +499,7 @@ No operation in this area is retried without a record: a summariser retry is a n
 ### DH-D-CONTEXT-10 The model can read back what compaction replaced
 - **Result and why it matters.** A detail the summary dropped is still one tool call away.
 - **How it is implemented.** [ADR-10](#dh-adr-context-10): two read-only tools over the session reader, limited to the calling agent's own session, paged, rendering surface events only.
-- **Components and files.** `context/compact/recall`. **Depends on.** [DH-D-CONTEXT-5](#dh-d-context-5). [DH-D-TOOLS-2](tools.md#dh-d-tools-2), [DH-D-VIEW-5](session-views.md#dh-d-view-5).
+- **Components and files.** `context/compact/recall`: `history_read` and `history_search` list the events each `compaction/summary` names as shadowed, in log order, and render each as `[<session>:<seq>] (<compaction>) <role>: <text>`. An event reference naming another session is `recall/not-in-session`; an unknown compaction, an unreplaced event or a page past the end is `recall/not-found`; a malformed reference or a negative page is `recall/invalid-ref`. **Depends on.** [DH-D-CONTEXT-5](#dh-d-context-5). [DH-D-TOOLS-2](tools.md#dh-d-tools-2), [DH-D-VIEW-5](session-views.md#dh-d-view-5).
 - **Priority.** P2. **Outcome.** [DH-O-4](../design.md#dh-o-4), [DH-O-5](../design.md#dh-o-5). **Done when.** `DH-T-CONTEXT-24` passes.
 
 ## 9. Acceptance

@@ -192,6 +192,8 @@ var errListed = errors.New("listed enough")
 func (f *files) viewDir(ctx context.Context, c ops.Call, dir string) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Here's the files and directories up to 2 levels deep in %s, excluding hidden items:\n%s\n", dir, dir)
+	// n counts characters as clip does, so a walk stopped here is announced.
+	n := utf8.RuneCountInString(b.String())
 	var walk func(d string, depth int) error
 	walk = func(d string, depth int) error {
 		es, _, err := f.ops.ReadDir(ctx, c, fs.Ref{Path: d}, 0)
@@ -204,7 +206,7 @@ func (f *files) viewDir(ctx context.Context, c ops.Call, dir string) (string, er
 			}
 			p := filepath.Join(d, e.Name)
 			b.WriteString(p + "\n")
-			if b.Len() > f.cfg.Editor.MaxOutputChars {
+			if n += utf8.RuneCountInString(p) + 1; n > f.cfg.Editor.MaxOutputChars {
 				return errListed
 			}
 			// A subdirectory that cannot be listed is shown without its entries.
@@ -216,7 +218,11 @@ func (f *files) viewDir(ctx context.Context, c ops.Call, dir string) (string, er
 		}
 		return nil
 	}
-	if err := walk(dir, 1); err != nil && !errors.Is(err, errListed) {
+	err := walk(dir, 1)
+	if errors.Is(err, errListed) {
+		return f.clipAs(b.String(), "view a subdirectory to see the rest", true), nil
+	}
+	if err != nil {
 		return "", err
 	}
 	return f.clip(b.String()), nil
@@ -349,19 +355,28 @@ func (f *files) undoEdit(ctx context.Context, c ops.Call, ref fs.Ref) (string, e
 
 // clip bounds s to the configured characters, with a notice.
 func (f *files) clip(s string) string {
+	return f.clipAs(s, "view a smaller view_range to see the rest", false)
+}
+
+// clipAs bounds s to the configured characters; the notice, ending in rest,
+// is added when s is longer or when cut says s is already incomplete.
+func (f *files) clipAs(s, rest string, cut bool) string {
 	limit := f.cfg.Editor.MaxOutputChars
 	if utf8.RuneCountInString(s) <= limit {
+		if cut {
+			return s + fmt.Sprintf("<response clipped at %d characters: %s>", limit, rest)
+		}
 		return s
 	}
-	cut := 0
+	end := 0
 	for i := range s {
 		if limit == 0 {
-			cut = i
+			end = i
 			break
 		}
 		limit--
 	}
-	return s[:cut] + fmt.Sprintf("\n<response clipped at %d characters: view a smaller view_range to see the rest>", f.cfg.Editor.MaxOutputChars)
+	return s[:end] + fmt.Sprintf("\n<response clipped at %d characters: %s>", f.cfg.Editor.MaxOutputChars, rest)
 }
 
 // splitLines is text's lines without their endings; a final ending does not

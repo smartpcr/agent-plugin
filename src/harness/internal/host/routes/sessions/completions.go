@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
@@ -194,7 +195,27 @@ func (s sessionSource) Candidates(ctx context.Context, q complete.Query) ([]comp
 		}
 		o.Cursor = p.Next
 	}
-	return complete.Rank(all, q.Text, func(c complete.Candidate) string { return c.Label + " " + c.Detail }), nil
+	titles := complete.Rank(all, q.Text, func(c complete.Candidate) string { return c.Label + " " + c.Detail })
+	// Then the sessions found only by words of their messages (DH-D-CONTEXT-12),
+	// below every title match.
+	offered := map[session.ID]bool{q.Session: true}
+	for _, c := range all {
+		offered[session.ID(c.Detail)] = true
+	}
+	bodies, err := sessionref.BodyMatches(ctx, svc, q.Text, func(id session.ID) bool {
+		return offered[id] || !q.Sessions.Allows(string(id))
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return titles, nil
+		}
+		return nil, err
+	}
+	for _, b := range bodies {
+		label := sessionLabel(b.Title, string(b.ID))
+		titles = append(titles, complete.Candidate{Kind: complete.KindSession, Token: SessionLink(label, string(b.ID)), Label: label, Detail: string(b.ID)})
+	}
+	return titles, nil
 }
 
 // A session mention search reads at most maxSessionPages pages of
