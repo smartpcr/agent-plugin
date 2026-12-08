@@ -84,16 +84,21 @@ func Builtin(src Sources) []Provider {
 }
 
 // EntryRow is one row of the composed tree. A child an agent preset mounted on its
-// own nested loader has the id "preset:<preset>/<key>", that layer, and Preset set.
+// own nested loader has the id "preset:<preset>#<revision>/<key>", that layer,
+// Preset and Revision set, and Retired while an edit or removal has replaced its
+// revision but a session still holds it.
 type EntryRow struct {
-	ID     string `json:"id"`
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Layer  string `json:"layer,omitempty"`
-	Preset string `json:"preset,omitempty"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Layer    string `json:"layer,omitempty"`
+	Preset   string `json:"preset,omitempty"`
+	Revision int    `json:"revision,omitempty"`
+	Retired  bool   `json:"retired,omitempty"`
 }
 
-// entryRows are the host inventory's rows and then every preset-mounted child.
+// entryRows are the host inventory's rows and then every child a live preset
+// revision mounted, current or retired.
 func entryRows(src Sources) ([]EntryRow, error) {
 	inv, err := lookup(src.Inventory, "host.inventory")
 	if err != nil {
@@ -105,8 +110,8 @@ func entryRows(src Sources) ([]EntryRow, error) {
 	}
 	if src.Presets != nil {
 		for _, c := range src.Presets() {
-			rows = append(rows, EntryRow{ID: c.Layer() + "/" + c.Key, Kind: string(inventory.KindComponent),
-				Name: c.Component, Layer: c.Layer(), Preset: c.Preset})
+			rows = append(rows, EntryRow{ID: c.ID(), Kind: string(inventory.KindComponent), Name: c.Component,
+				Layer: c.Layer(), Preset: c.Preset, Revision: c.Revision, Retired: c.Retired})
 		}
 	}
 	return rows, nil

@@ -93,19 +93,22 @@ func TestEntriesNameAPresetOnlyEntry(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	solo, err := json.Marshal(agentpreset.Declaration{ID: "solo", Children: map[string]*agentpreset.Child{
-		"note": {Component: "tool.note", Config: json.RawMessage(`{"root":"r"}`)}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, err := loader.New(root, loader.Options{Resolver: cat}, loader.Layer{Label: "host", Ops: []loader.Op{{Kind: loader.OpInsert,
-		Entries: []loader.EntryOptions{
+	// layer is the host layer with declaration solo of one tool.note child, key.
+	layer := func(key, root string) loader.Layer {
+		solo, err := json.Marshal(agentpreset.Declaration{ID: "solo", Children: map[string]*agentpreset.Child{
+			key: {Component: "tool.note", Config: json.RawMessage(`{"root":"` + root + `"}`)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loader.Layer{Label: "host", Ops: []loader.Op{{Kind: loader.OpInsert, Entries: []loader.EntryOptions{
 			{ID: "scope", Name: "session.scope"},
 			{ID: "presets", Name: agentpreset.RegistryName, Config: json.RawMessage(`{"default":"solo"}`)},
 			{ID: "solo", Name: agentpreset.DeclarationName, Config: solo},
 			{ID: "inventory", Name: inventory.Name},
 			{ID: "inspect", Name: inspect.Name},
-		}}}})
+		}}}}
+	}
+	host, err := loader.New(root, loader.Options{Resolver: cat}, layer("note", "r"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,23 +125,64 @@ func TestEntriesNameAPresetOnlyEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := page(t, reg, `{"limit":100}`).Entries
-	want := inspect.EntryRow{ID: "preset:solo/note", Kind: string(inventory.KindComponent), Name: "tool.note", Layer: "preset:solo", Preset: "solo"}
+	want := inspect.EntryRow{ID: "preset:solo#1/note", Kind: string(inventory.KindComponent), Name: "tool.note", Layer: "preset:solo",
+		Preset: "solo", Revision: 1}
 	if !slices.Contains(rows, want) {
 		t.Fatalf("Entries %+v lacks the preset-only entry %+v", rows, want)
 	}
 	if !slices.Contains(rows, inspect.EntryRow{ID: "inspect", Kind: string(inventory.KindComponent), Name: inspect.Name, Layer: "host"}) {
 		t.Fatalf("Entries %+v does not name host.inspect's layer", rows)
 	}
-	out, err := reg.Query(inspect.Request{Provider: "Config", Method: "schema", Input: json.RawMessage(`{"entry":"preset:solo/note"}`)})
+	schemaOf := func(entry string) (inspect.ConfigShape, error) {
+		t.Helper()
+		var shape inspect.ConfigShape
+		out, err := reg.Query(inspect.Request{Provider: "Config", Method: "schema", Input: json.RawMessage(`{"entry":"` + entry + `"}`)})
+		if err == nil {
+			err = json.Unmarshal(out, &shape)
+		}
+		return shape, err
+	}
+	shape, err := schemaOf(want.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var shape inspect.ConfigShape
-	if err := json.Unmarshal(out, &shape); err != nil {
+	if shape.Component != "tool.note" || !strings.Contains(string(shape.Schema), `"root"`) || strings.Contains(string(shape.Schema), `"r"`) {
+		t.Fatalf("Config of the preset child = %+v, want tool.note's schema without its values", shape)
+	}
+
+	// A session holds revision 1; an edit replaces its only child note by memo.
+	// Revision 1 is retired but still runs note for that session, so Entries lists
+	// both revisions' children and Config still reads note, until the lease ends.
+	presets, err := agentpreset.Key.Get(root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if shape.Component != "tool.note" || !strings.Contains(string(shape.Schema), `"root"`) || strings.Contains(string(shape.Schema), `"r"`) {
-		t.Fatalf("Config of the preset child = %s, want tool.note's schema without its values", out)
+	lease, err := presets.Acquire(root, "solo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.ApplyLayers([]loader.Layer{layer("memo", "s")}); err != nil {
+		t.Fatal(err)
+	}
+	host.WaitAll()
+	retired := want
+	retired.Retired = true
+	memo := inspect.EntryRow{ID: "preset:solo#2/memo", Kind: string(inventory.KindComponent), Name: "tool.note", Layer: "preset:solo",
+		Preset: "solo", Revision: 2}
+	rows = page(t, reg, `{"limit":100}`).Entries
+	if !slices.Contains(rows, retired) || !slices.Contains(rows, memo) {
+		t.Fatalf("after the edit Entries %+v, want the held %+v and the current %+v", rows, retired, memo)
+	}
+	if _, err := schemaOf(retired.ID); err != nil {
+		t.Fatalf("Config of the held revision's child: %v", err)
+	}
+	lease.Release()
+	rows = page(t, reg, `{"limit":100}`).Entries
+	if slices.ContainsFunc(rows, func(r inspect.EntryRow) bool { return r.ID == retired.ID }) || !slices.Contains(rows, memo) {
+		t.Fatalf("after the last release Entries %+v, want only %+v of solo", rows, memo)
+	}
+	if _, err := schemaOf(retired.ID); herr.Kind(err) != inspect.ReasonUnknownTarget {
+		t.Fatalf("Config of a closed revision's child: %v, want unknown target", err)
 	}
 }
 
