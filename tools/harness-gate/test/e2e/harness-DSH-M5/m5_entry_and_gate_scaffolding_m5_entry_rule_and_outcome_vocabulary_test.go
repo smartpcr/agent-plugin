@@ -29,6 +29,7 @@ import (
 type m5erWorld struct {
 	states                  map[string]closure.StageState
 	build49, close49, run58 []string
+	batchStep               string
 	batchRec                *closure.Record
 	batchState              closure.BatchState
 	batchWhy                []string
@@ -117,26 +118,38 @@ func (w *m5erWorld) close49AdmittedOnceClosed() error {
 
 // --- Scenario: Rehearsal never counts ---
 
-// m5erBatchRecord is the DH-S-52 record: every owed step committed, status closed, the
-// given run kind, and one guarded row per scenario of batch step, each result passed.
+// m5erBatchStage is the stage that runs guarded batch step: DH-S-52 for 52.14.
+func m5erBatchStage(step string) string {
+	prefix, _, _ := strings.Cut(step, ".")
+	return "DH-S-" + prefix
+}
+
+// m5erBatchRecord is the record of the stage running batch step: every owed step
+// committed, status closed, the given run kind, and one guarded row per scenario of
+// batch step, each with the given result.
 func m5erBatchRecord(step, runKind, result string) (*closure.Record, error) {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# DH-S-52\n\nClosure status: closed\nRun kind: %s\n", runKind)
-	fmt.Fprintf(&b, "\n%s\n\n| Step | Deliverable | Commit |\n| --- | --- | --- |\n", closure.StepsHeading)
-	for _, s := range closure.M5Steps("DH-S-52") {
-		fmt.Fprintf(&b, "| %s | -- | 0123abcd |\n", s)
-	}
-	fmt.Fprintf(&b, "\n%s\n\n| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts |\n| --- | --- | --- | --- | --- | --- | --- |\n", closure.ScenariosHeading)
 	batch, ok := closure.M5GuardedBatches[step]
 	if !ok {
 		return nil, fmt.Errorf("no guarded batch %s", step)
 	}
+	stage := m5erBatchStage(step)
+	owed := closure.M5Steps(stage)
+	if len(owed) == 0 {
+		return nil, fmt.Errorf("guarded batch %s: stage %s owes no M5 steps", step, stage)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\nClosure status: closed\nRun kind: %s\n", stage, runKind)
+	fmt.Fprintf(&b, "\n%s\n\n| Step | Deliverable | Commit |\n| --- | --- | --- |\n", closure.StepsHeading)
+	for _, s := range owed {
+		fmt.Fprintf(&b, "| %s | -- | 0123abcd |\n", s)
+	}
+	fmt.Fprintf(&b, "\n%s\n\n| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts |\n| --- | --- | --- | --- | --- | --- | --- |\n", closure.ScenariosHeading)
 	for _, id := range batch.Scenarios {
 		fmt.Fprintf(&b, "| %s | Windows | guarded | win | 0123abcd | %s | `%s-win` |\n", id, result, step)
 	}
 	fmt.Fprintf(&b, "\n%s\n\n| Step | Check | Seen | Operator | Commit | Label |\n| --- | --- | --- | --- | --- | --- |\n", closure.ManualChecksHeading)
 	fmt.Fprintf(&b, "\n%s\n\n| Default | Raised in | Confirmed | By | Commit |\n| --- | --- | --- | --- | --- |\n", closure.OwnerDefaultsHeading)
-	return closure.ParseRecord("DH-S-52.md", strings.NewReader(b.String()))
+	return closure.ParseRecord(stage+".md", strings.NewReader(b.String()))
 }
 
 func (w *m5erWorld) rehearsedBatch(step, runKind, result string) error {
@@ -150,56 +163,63 @@ func (w *m5erWorld) rehearsedBatch(step, runKind, result string) error {
 	if n := len(rec.Scenarios.Rows); n != len(closure.M5GuardedBatches[step].Scenarios) {
 		return fmt.Errorf("record holds %d guarded rows, want one per scenario of batch %s", n, step)
 	}
-	w.batchRec = rec
+	w.batchStep, w.batchRec = step, rec
 	return nil
 }
 
 func (w *m5erWorld) batchRuleRuns() error {
 	// DH-S-48 closed: even then a rehearsal never counts.
-	w.batchState, w.batchWhy = closure.GuardedBatchState(closure.M5GuardedBatches["52.14"], w.batchRec, true)
+	w.batchState, w.batchWhy = closure.GuardedBatchState(closure.M5GuardedBatches[w.batchStep], w.batchRec, true)
 	return nil
 }
 
 func (w *m5erWorld) batchReported(want string) error {
+	step := w.batchStep
 	if string(w.batchState) != want {
-		return fmt.Errorf("batch 52.14: state %q (%q), want %q", w.batchState, w.batchWhy, want)
+		return fmt.Errorf("batch %s: state %q (%q), want %q", step, w.batchState, w.batchWhy, want)
 	}
-	if !m5erAnyNaming(w.batchWhy, "guarded batch 52.14", want) {
-		return fmt.Errorf("batch 52.14: reasons %q lack %q", w.batchWhy, want)
+	if !m5erAnyNaming(w.batchWhy, "guarded batch "+step, want) {
+		return fmt.Errorf("batch %s: reasons %q lack %q", step, w.batchWhy, want)
 	}
-	if st, _ := closure.GuardedBatchState(closure.M5GuardedBatches["52.14"], w.batchRec, false); st != closure.BatchRehearsed {
-		return fmt.Errorf("batch 52.14 with DH-S-48 open: %q, want %q", st, closure.BatchRehearsed)
+	if st, _ := closure.GuardedBatchState(closure.M5GuardedBatches[step], w.batchRec, false); st != closure.BatchRehearsed {
+		return fmt.Errorf("batch %s with DH-S-48 open: %q, want %q", step, st, closure.BatchRehearsed)
 	}
 	return nil
 }
 
-func (w *m5erWorld) s52Unclosable() error {
+func (w *m5erWorld) stageUnclosable(stage string) error {
+	step := w.batchStep
+	if got := m5erBatchStage(step); got != stage {
+		return fmt.Errorf("batch %s runs in %s, not %s", step, got, stage)
+	}
 	x := &acceptance.Index{}
 	for _, s48 := range []closure.StageState{m5erS48Closed, m5erS48Open} {
-		refusal, blockers := closure.M5Close(x, "DH-S-52", w.batchRec, true, s48)
+		refusal, blockers := closure.M5Close(x, stage, w.batchRec, true, s48)
 		if refusal != closure.ClosedButNotReady {
-			return fmt.Errorf("close DH-S-52 (DH-S-48 closed %v): refusal %q (%q), want %s", s48.Closed, refusal, blockers, closure.ClosedButNotReady)
+			return fmt.Errorf("close %s (DH-S-48 closed %v): refusal %q (%q), want %s", stage, s48.Closed, refusal, blockers, closure.ClosedButNotReady)
 		}
-		if !m5erAnyNaming(blockers, "52.14", "rehearsed, not counted") {
-			return fmt.Errorf("close DH-S-52 (DH-S-48 closed %v): blockers %q lack the rehearsed batch 52.14", s48.Closed, blockers)
+		if !m5erAnyNaming(blockers, step, "rehearsed, not counted") {
+			return fmt.Errorf("close %s (DH-S-48 closed %v): blockers %q lack the rehearsed batch %s", stage, s48.Closed, blockers, step)
 		}
 	}
 	return nil
 }
 
 func (w *m5erWorld) countedCompletes(runKind string) error {
-	rec, err := m5erBatchRecord("52.14", runKind, "passed")
+	step, stage := w.batchStep, m5erBatchStage(w.batchStep)
+	batch := closure.M5GuardedBatches[step]
+	rec, err := m5erBatchRecord(step, runKind, "passed")
 	if err != nil {
 		return err
 	}
-	if st, why := closure.GuardedBatchState(closure.M5GuardedBatches["52.14"], rec, true); st != closure.BatchComplete {
-		return fmt.Errorf("batch 52.14 marked %s, DH-S-48 closed: %q %q, want complete", runKind, st, why)
+	if st, why := closure.GuardedBatchState(batch, rec, true); st != closure.BatchComplete {
+		return fmt.Errorf("batch %s marked %s, DH-S-48 closed: %q %q, want complete", step, runKind, st, why)
 	}
-	if refusal, blockers := closure.M5Close(&acceptance.Index{}, "DH-S-52", rec, true, m5erS48Closed); m5erAnyNaming(blockers, "52.14") {
-		return fmt.Errorf("close DH-S-52 with batch 52.14 counted: %q %q, want no batch blocker", refusal, blockers)
+	if refusal, blockers := closure.M5Close(&acceptance.Index{}, stage, rec, true, m5erS48Closed); m5erAnyNaming(blockers, step) {
+		return fmt.Errorf("close %s with batch %s counted: %q %q, want no batch blocker", stage, step, refusal, blockers)
 	}
-	if st, why := closure.GuardedBatchState(closure.M5GuardedBatches["52.14"], rec, false); st != closure.BatchIncomplete || !m5erAnyNaming(why, "DH-S-48", "D-M5-1") {
-		return fmt.Errorf("batch 52.14 marked %s, DH-S-48 open: %q %q, want incomplete naming DH-S-48 and D-M5-1", runKind, st, why)
+	if st, why := closure.GuardedBatchState(batch, rec, false); st != closure.BatchIncomplete || !m5erAnyNaming(why, "DH-S-48", "D-M5-1") {
+		return fmt.Errorf("batch %s marked %s, DH-S-48 open: %q %q, want incomplete naming DH-S-48 and D-M5-1", step, runKind, st, why)
 	}
 	return nil
 }
@@ -569,7 +589,7 @@ func InitializeScenario_m5_entry_and_gate_scaffolding_m5_entry_rule_and_outcome_
 	ctx.Step(`^in-memory guarded records for batch ([\d.]+) marked "([^"]*)" with every row "([^"]*)"$`, w.rehearsedBatch)
 	ctx.Step(`^the batch-complete rule runs$`, w.batchRuleRuns)
 	ctx.Step(`^the batch is reported "([^"]*)"$`, w.batchReported)
-	ctx.Step(`^DH-S-52 stays unclosable$`, w.s52Unclosable)
+	ctx.Step(`^(DH-S-\d+) stays unclosable$`, w.stageUnclosable)
 	ctx.Step(`^the same rows marked "([^"]*)" complete the batch once DH-S-48 is closed$`, w.countedCompletes)
 
 	ctx.Step(`^in-memory DH-S-58 rows:$`, w.outcomeRows)
