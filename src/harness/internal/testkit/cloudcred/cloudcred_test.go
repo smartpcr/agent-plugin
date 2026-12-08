@@ -324,25 +324,23 @@ func TestGoogleMetadataRequiresTheFlavorHeader(t *testing.T) {
 	}
 }
 
-// TestEntraIssuesExpiringTokensAndCountsRequests: the authority serves its discovery
-// documents over TLS only, and each token request is counted and gets a distinct
+// TestEntraIssuesExpiringTokensAndCountsRequests: the authority serves tenant discovery
+// over TLS only and no instance discovery (MSAL sends that to the real Entra service,
+// so a client must disable it), and each token request is counted and gets a distinct
 // expiring token; a refused request is counted too (DH-T-AZIDENTITY-2).
 //
 //dsh:test DH-T-AZIDENTITY-2
 func TestEntraIssuesExpiringTokensAndCountsRequests(t *testing.T) {
 	s := cloudcred.New(t, cloudcred.Options{TTL: 5 * time.Minute})
 	c := s.EntraClient()
-	if _, err := http.Get(s.EntraURL() + "/common/discovery/instance"); err == nil {
+	discovery := s.EntraURL() + "/tenant1/v2.0/.well-known/openid-configuration"
+	if _, err := http.Get(discovery); err == nil {
 		t.Error("an untrusting client reached the TLS authority")
 	}
-	code, _, body := do(t, c, "GET", s.EntraURL()+"/common/discovery/instance?api-version=1.1&authorization_endpoint="+url.QueryEscape(s.EntraURL()+"/tenant1/oauth2/v2.0/authorize"), nil, "")
-	var inst struct {
-		Discovery string `json:"tenant_discovery_endpoint"`
+	if code, _, _ := do(t, c, "GET", s.EntraURL()+"/common/discovery/instance?api-version=1.1", nil, ""); code != 404 {
+		t.Errorf("instance discovery: %d, want 404 (unreachable by MSAL)", code)
 	}
-	if err := json.Unmarshal([]byte(body), &inst); code != 200 || err != nil || inst.Discovery != s.EntraURL()+"/tenant1/v2.0/.well-known/openid-configuration" {
-		t.Fatalf("instance discovery: %d %v %s", code, err, body)
-	}
-	code, _, body = do(t, c, "GET", inst.Discovery, nil, "")
+	code, _, body := do(t, c, "GET", discovery, nil, "")
 	var oidc struct {
 		Token string `json:"token_endpoint"`
 	}

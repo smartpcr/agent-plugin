@@ -38,7 +38,12 @@ Responses and is handled by the harness drivers.
 | `github.com/Azure/azure-sdk-for-go/sdk/azcore` | Linked by `azidentity`; token and option types | `policy.TokenRequestOptions`, `azcore.AccessToken` |
 
 The authority host is taken from `AZURE_AUTHORITY_HOST` (`azidentity.go:28`), which is
-how the fake Entra endpoint is reached in tests. `NewDefaultAzureCredential` and
+how the fake Entra endpoint is reached in tests. That variable alone is not enough: the
+authentication library sends instance discovery for any host outside its trusted list
+to `https://login.microsoftonline.com/common/discovery/instance`
+(`apps/internal/oauth/resolvers.go:163`, `ops/authority/authority.go:714-719`), so the
+provider sets `DisableInstanceDiscovery: true` in the options of every credential that
+talks to the authority (requirement R4). `NewDefaultAzureCredential` and
 `NewInteractiveBrowserCredential` are not called (requirement R1).
 
 ## 3. Tech debt
@@ -53,7 +58,7 @@ no retracted version and no `import "C"`.
 | `DH-LIB-AZIDENTITY-R1` | Only non-interactive credentials are constructed; no sign-in, browser or device code flow is started; a missing identity fails with `llm/missing-credential` before any I/O | [DH-D-LLM-9](../areas/llm.md#dh-d-llm-9), DH-ADR-41, INV-M5-11 |
 | `DH-LIB-AZIDENTITY-R2` | An expired token is refreshed once, under the cross-process lock of [DH-D-LLM-4](../areas/llm.md#dh-d-llm-4) | [DH-D-LLM-9](../areas/llm.md#dh-d-llm-9) |
 | `DH-LIB-AZIDENTITY-R3` | The modules are linked only into a build with the tag `dsh_azure` | D-M5-3, INV-M5-6 |
-| `DH-LIB-AZIDENTITY-R4` | The token endpoint can be pointed at a loopback fake by `AZURE_AUTHORITY_HOST` | M5 Phase 5 scenarios |
+| `DH-LIB-AZIDENTITY-R4` | The token endpoint can be pointed at a loopback fake by `AZURE_AUTHORITY_HOST`; every credential that talks to the authority (client secret, certificate, assertion, workload identity) is built with `DisableInstanceDiscovery: true`, so no instance discovery request leaves loopback | M5 Phase 5 scenarios, loopback-only egress |
 
 ## 5. Go choice
 
@@ -89,6 +94,19 @@ so a missing identity fails without model I/O. The Azure CLI credential runs `az
 subprocess (`developer_credential_util.go` imports `os/exec`); Inference: that process
 is owned by the provider call and ended with its context.
 
+The provider sets `DisableInstanceDiscovery: true` on the client secret, certificate,
+client assertion and workload identity credential options (R4). Why: the authentication
+library validates any authority host outside its trusted list by asking the public
+`login.microsoftonline.com` instance discovery endpoint, never the configured host, so
+a loopback or sovereign authority would otherwise trigger a request to the real Entra
+service, or fail offline before reaching the authority. With it set, the library goes
+straight to `{authority}/{tenant}/v2.0/.well-known/openid-configuration`. Tradeoff: the
+library no longer checks that the host is a known Entra instance; the host comes only
+from the operator's configuration or `AZURE_AUTHORITY_HOST`, which the operator already
+trusts. Managed identity and Azure CLI credentials do not call the authority and have no
+such option. The fake in `internal/testkit/cloudcred` serves no instance discovery, so a
+client that omits the option fails rather than silently passing.
+
 ## 7. Risks and open questions
 
 - `github.com/pkg/browser` is linked; a later review must confirm that no code path of the
@@ -101,7 +119,7 @@ is owned by the provider call and ended with its context.
 | Test ID | Kind | Proves | How |
 |---|---|---|---|
 | `DH-T-AZIDENTITY-1` | local | `DH-LIB-AZIDENTITY-R3` | `harness-gate` cross-compile gate: the `dsh_azure` build compiles and the untagged `go list -deps ./cmd/dsh` names no `github.com/Azure` package |
-| `DH-T-AZIDENTITY-2` | local | `DH-LIB-AZIDENTITY-R2`, `-R4` | `internal/testkit/cloudcred`: the fake Entra token endpoint issues expiring tokens and counts requests |
+| `DH-T-AZIDENTITY-2` | local | `DH-LIB-AZIDENTITY-R2`, `-R4` | `internal/testkit/cloudcred`: the fake Entra authority serves tenant discovery and no instance discovery; its token endpoint issues expiring tokens and counts requests |
 | `DH-T-AZIDENTITY-3` | local | this record | `modcheck`: every Azure module in a `go.mod` is a row of the module table of section 5 |
 
 ## 9. Units dispositioned by this spec

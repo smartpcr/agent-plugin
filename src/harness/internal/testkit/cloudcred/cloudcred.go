@@ -11,12 +11,20 @@
 //   - the Google metadata server's token endpoint (GCE_METADATA_HOST), which requires
 //     Metadata-Flavor: Google and issues expiring tokens;
 //   - a Microsoft Entra authority (AZURE_AUTHORITY_HOST) over TLS, since the
-//     authentication library refuses a plain-HTTP authority: instance and tenant
-//     discovery and a token endpoint that issues expiring tokens and counts requests.
+//     authentication library refuses a plain-HTTP authority: tenant discovery and a
+//     token endpoint that issues expiring tokens and counts requests.
 //
-// No real cloud is contacted and no vendor module is imported: the package is
-// standard library only, so the untagged dsh build stays cloud-free (D-M5-3). Every
-// credential is minted per server and means nothing outside the test.
+// The Entra fake serves no instance discovery. The authentication library (MSAL Go)
+// sends instance discovery for any authority host outside its trusted list, which a
+// loopback host never is, to https://login.microsoftonline.com/common/discovery/instance
+// and not to this server. An azidentity client pointed at the fake must therefore set
+// DisableInstanceDiscovery: true in its credential options; it then fetches
+// /{tenant}/v2.0/.well-known/openid-configuration from this server directly. Without
+// it the client contacts the real Entra service, or fails offline before reaching here.
+//
+// With that rule kept, no real cloud is contacted. No vendor module is imported: the
+// package is standard library only, so the untagged dsh build stays cloud-free
+// (D-M5-3). Every credential is minted per server and means nothing outside the test.
 package cloudcred
 
 import (
@@ -29,7 +37,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,7 +118,6 @@ func New(t testing.TB, opts Options) *Server {
 	plain.HandleFunc("GET /computeMetadata/v1/", s.google)
 	plain.HandleFunc("POST /model/{model}/invoke-with-response-stream", s.bedrock)
 	secure := http.NewServeMux()
-	secure.HandleFunc("GET /common/discovery/instance", s.entraInstance)
 	secure.HandleFunc("GET /{tenant}/v2.0/.well-known/openid-configuration", s.entraTenant)
 	secure.HandleFunc("POST /{tenant}/oauth2/v2.0/token", s.entraToken)
 	s.plain = httptest.NewServer(plain)
@@ -124,7 +130,9 @@ func New(t testing.TB, opts Options) *Server {
 // URL is the plain-HTTP base URL of the AWS, Google and Bedrock fakes.
 func (s *Server) URL() string { return s.plain.URL }
 
-// EntraURL is the HTTPS base URL of the Entra authority.
+// EntraURL is the HTTPS base URL of the Entra authority. A client using it must set
+// DisableInstanceDiscovery: true, or MSAL sends instance discovery to the real Entra
+// service (see the package doc).
 func (s *Server) EntraURL() string { return s.secure.URL }
 
 // EntraClient is an HTTP client that trusts the Entra authority's certificate.
@@ -150,7 +158,9 @@ func (s *Server) Credentials() Credentials { return s.creds }
 func (s *Server) Region() string { return s.opts.Region }
 
 // Env is the credential-chain environment that points the vendors' own variables at
-// the fakes, sorted; the caller scrubs every other cloud variable.
+// the fakes, sorted; the caller scrubs every other cloud variable. AZURE_AUTHORITY_HOST
+// alone does not keep an azidentity client on loopback: the client must also set
+// DisableInstanceDiscovery: true in its credential options (see the package doc).
 func (s *Server) Env() []string {
 	env := []string{
 		"AWS_CONTAINER_CREDENTIALS_FULL_URI=" + s.plain.URL + "/ecs/credentials",
@@ -318,23 +328,8 @@ func (s *Server) google(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// entraInstance is the authentication library's instance discovery: it names the
-// tenant discovery document on this authority.
-func (s *Server) entraInstance(w http.ResponseWriter, r *http.Request) {
-	tenant := "common"
-	if u, err := url.Parse(r.URL.Query().Get("authorization_endpoint")); err == nil {
-		if seg, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/"); seg != "" {
-			tenant = seg
-		}
-	}
-	host := strings.TrimPrefix(s.secure.URL, "https://")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"tenant_discovery_endpoint": s.secure.URL + "/" + tenant + "/v2.0/.well-known/openid-configuration",
-		"api-version":               "1.1",
-		"metadata":                  []map[string]any{{"preferred_network": host, "preferred_cache": host, "aliases": []string{host}}},
-	})
-}
-
+// entraTenant is tenant discovery, the first request of a client that has instance
+// discovery disabled.
 func (s *Server) entraTenant(w http.ResponseWriter, r *http.Request) {
 	base := s.secure.URL + "/" + r.PathValue("tenant")
 	writeJSON(w, http.StatusOK, map[string]string{
