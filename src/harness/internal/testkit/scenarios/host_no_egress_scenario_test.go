@@ -11,6 +11,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
+// host3Idle is how long DH-E-HOST-3's host idles after its turns: "leave the
+// host idle for an hour" (host-telemetry.md, When (1)).
+const host3Idle = time.Hour
+
 // TestNothingReachesTheNetworkByDefault is DH-E-HOST-3 (Stage 11.2, step 58.2;
 // M5-ENV-2): nothing reaches the network by default, and the off-switch is
 // shown locked by the environment.
@@ -39,8 +43,9 @@ import (
 // Inputs: DSH_TLS_PROXY_URL, DSH_EXTRA_CA_CERTS, DSH_SCENARIO_M5_PROXY_LOG,
 // DSH_SCENARIO_M5_PROXY_PROBE, DSH_RECORDING_COLLECTOR_URL,
 // DSH_SCENARIO_M5_COLLECTOR_FILE, the DSH_SCENARIO_M5_ROUTE/MODEL/MODEL_HOST/
-// LAYER route inputs, DSH_SCENARIO_HOST3_IDLE (the idle period, a Go duration;
-// the row's is an hour) and DSH_SCENARIO_HOST3_CLEANUP.
+// LAYER route inputs and DSH_SCENARIO_HOST3_CLEANUP. The idle period is the
+// row's hour (host3Idle), not an input: a shorter one would end the no-send
+// window early.
 //
 //dsh:scenario DH-E-HOST-3
 func TestNothingReachesTheNetworkByDefault(t *testing.T) {
@@ -51,10 +56,6 @@ func TestNothingReachesTheNetworkByDefault(t *testing.T) {
 		proxy := preflightTLSProxy(t)
 		col := preflightCollector(t, proxy)
 		drive := m5Chromium(t)
-		idle, err := time.ParseDuration(need(t, "DSH_SCENARIO_HOST3_IDLE", "how long the host idles after the turns, a Go duration"))
-		if err != nil {
-			t.Fatalf("DSH_SCENARIO_HOST3_IDLE: %v", err)
-		}
 		r := m5RouteInputs(t, s, proxy)
 
 		mark := proxy.mark(t)
@@ -65,7 +66,7 @@ func TestNothingReachesTheNetworkByDefault(t *testing.T) {
 		}
 		// The no-send window the row watches: an idle host's timers (report
 		// intervals, update checks) must not reach out either.
-		hold(t, idle)
+		hold(t, host3Idle)
 
 		for _, u := range proxy.urls(t, mark) {
 			if !slices.Contains(r.hosts, u.Hostname()) {

@@ -3,10 +3,14 @@
 package scenarios
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // m5Batch is a report record batch as host/otlplog writes it: the five
@@ -83,5 +87,50 @@ func TestM5CaptureRefusesLostEvidence(t *testing.T) {
 	}
 	if _, err := capture(path, 0); err == nil {
 		t.Error("a deleted capture read as empty")
+	}
+}
+
+// Every failure of the proxy's and the collector's preflights -- their
+// evidence files' included -- is the preflight's error, recorded as the row
+// "fail (preflight: <service>)", never a generic failure.
+func TestM5PreflightFailuresAreThePreflights(t *testing.T) {
+	if got := preflightRow(svcTLSProxy); got != "fail (preflight: tls-proxy)" {
+		t.Errorf("the proxy's row = %q", got)
+	}
+	if got := preflightRow(svcCollector); got != "fail (preflight: recording-collector)" {
+		t.Errorf("the collector's row = %q", got)
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "capture.log")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/refuse" {
+			http.Error(w, "no", http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	via := &tlsProxy{client: srv.Client()}
+
+	for _, tc := range []struct {
+		name, want string
+		err        error
+	}{
+		{"an unreadable capture log", "the capture log", (&tlsProxy{log: dir, ca: file}).preflight("https://probe.example", time.Millisecond)},
+		{"a probe that is not a URL", "not an absolute URL", (&tlsProxy{log: file, ca: file}).preflight("probe", time.Millisecond)},
+		{"a CA that does not load", "no PEM certificate", (&tlsProxy{addr: srv.URL, log: file, ca: file}).preflight("https://probe.example", time.Millisecond)},
+		{"an unreadable collector file", "the collector's file", (&collector{url: srv.URL, file: dir}).preflight(via, time.Millisecond)},
+		{"a refused probe event", "answered 503", (&collector{url: srv.URL + "/refuse", file: file}).preflight(via, time.Millisecond)},
+		{"a probe event never recorded", "did not reach", (&collector{url: srv.URL, file: file}).preflight(via, 10*time.Millisecond)},
+	} {
+		if tc.err == nil || !strings.Contains(tc.err.Error(), tc.want) {
+			t.Errorf("%s: preflight error %v, want one naming %q", tc.name, tc.err, tc.want)
+		}
+	}
+	if n := hits.Load(); n != 2 {
+		t.Errorf("the collector got %d probe events, want 2: an unreadable file fails before any is sent", n)
 	}
 }

@@ -54,9 +54,12 @@ func m5Input(t *testing.T, svc, name, what string) string {
 func m5Preflight(t *testing.T, svc string, err error) {
 	t.Helper()
 	if err != nil {
-		m5End(t, "fail (preflight: "+svc+")", err.Error())
+		m5End(t, preflightRow(svc), err.Error())
 	}
 }
+
+// preflightRow is the report row of a failed preflight of svc.
+func preflightRow(svc string) string { return "fail (preflight: " + svc + ")" }
 
 // m5End records row with its preflight record as the row's reason and ends the scenario.
 func m5End(t *testing.T, row, record string) {
@@ -110,25 +113,42 @@ func preflightTLSProxy(t *testing.T) *tlsProxy {
 		log:  m5Input(t, svcTLSProxy, "DSH_SCENARIO_M5_PROXY_LOG", "the proxy's capture log: one record per request, its absolute URL first, then its body"),
 	}
 	probe := m5Input(t, svcTLSProxy, "DSH_SCENARIO_M5_PROXY_PROBE", "an https URL the capture probe fetches through the proxy")
-	m5Preflight(t, svcTLSProxy, p.dial())
-	mark := p.mark(t)
-	resp, err := p.client.Get(probe)
-	if err == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
+	m5Preflight(t, svcTLSProxy, p.preflight(probe, 30*time.Second))
+	t.Logf("preflight %s: %s captured %s under %s", svcTLSProxy, p.addr, probe, p.ca)
+	return p
+}
+
+// preflight is the proxy's checks: the capture log is readable, the CA loads,
+// the probe fetched through the proxy verifies under it and is captured within
+// within. Every failure, the capture log's included, is its error, so the row
+// reads "fail (preflight: tls-proxy)".
+func (p *tlsProxy) preflight(probe string, within time.Duration) error {
+	u, err := url.Parse(probe)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("DSH_SCENARIO_M5_PROXY_PROBE %q is not an absolute URL: %v", probe, err)
 	}
-	m5Preflight(t, svcTLSProxy, err)
-	u, _ := url.Parse(probe)
+	mark, err := sizeOf(p.log)
+	if err != nil {
+		return fmt.Errorf("the capture log: %w", err)
+	}
+	if err := p.dial(); err != nil {
+		return err
+	}
+	resp, err := p.client.Get(probe)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 	var last error
-	if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+	if !pollUntil(within, 200*time.Millisecond, func() bool {
 		text, err := capture(p.log, mark)
 		last = err
 		return err == nil && slices.Contains(hostsIn(text), u.Hostname())
 	}) {
-		m5Preflight(t, svcTLSProxy, fmt.Errorf("the capture log %s did not record the probe %s within 30s (last read: %v)", p.log, probe, last))
+		return fmt.Errorf("the capture log %s did not record the probe %s within %s (last read: %v)", p.log, probe, within, last)
 	}
-	t.Logf("preflight %s: %s captured %s under %s", svcTLSProxy, p.addr, probe, p.ca)
-	return p
+	return nil
 }
 
 // dial builds the client that reaches through the proxy, trusting its CA.
@@ -231,29 +251,43 @@ func preflightCollector(t *testing.T, p *tlsProxy) *collector {
 		url:  m5Input(t, svcCollector, "DSH_RECORDING_COLLECTOR_URL", "the recording collector's OTLP/HTTP logs URL"),
 		file: m5Input(t, svcCollector, "DSH_SCENARIO_M5_COLLECTOR_FILE", "the file the collector writes each received request to"),
 	}
-	mark := fileMark(t, c.file)
+	m5Preflight(t, svcCollector, c.preflight(p, time.Minute))
+	t.Logf("preflight %s: probe event recorded by %s through %s", svcCollector, c.url, p.addr)
+	return c
+}
+
+// preflight is the collector's checks: its file is readable, and one probe
+// event, sent through p, appears in it within within; c.mark is then the
+// file's length. Every failure, the file's included, is its error, so the row
+// reads "fail (preflight: recording-collector)".
+func (c *collector) preflight(p *tlsProxy, within time.Duration) error {
+	mark, err := sizeOf(c.file)
+	if err != nil {
+		return fmt.Errorf("the collector's file: %w", err)
+	}
 	probe := fmt.Sprintf("dsh-preflight-%d", time.Now().UnixNano())
 	body := fmt.Sprintf(`{"resourceLogs":[{"scopeLogs":[{"scope":{"name":"preflight"},"logRecords":[{"eventName":"preflight.probe","body":{"stringValue":%q}}]}]}]}`, probe)
 	resp, err := p.client.Post(c.url, "application/json", strings.NewReader(body))
-	if err == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode/100 != 2 {
-			err = fmt.Errorf("the probe event was answered %s", resp.Status)
-		}
+	if err != nil {
+		return err
 	}
-	m5Preflight(t, svcCollector, err)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("the probe event was answered %s", resp.Status)
+	}
 	var last error
-	if !pollUntil(time.Minute, 500*time.Millisecond, func() bool {
+	if !pollUntil(within, 500*time.Millisecond, func() bool {
 		text, err := capture(c.file, mark)
 		last = err
 		return err == nil && strings.Contains(text, probe)
 	}) {
-		m5Preflight(t, svcCollector, fmt.Errorf("the probe event %s did not reach %s within a minute (last read: %v)", probe, c.file, last))
+		return fmt.Errorf("the probe event %s did not reach %s within %s (last read: %v)", probe, c.file, within, last)
 	}
-	c.mark = fileMark(t, c.file)
-	t.Logf("preflight %s: probe %s recorded by %s through %s", svcCollector, probe, c.url, p.addr)
-	return c
+	if c.mark, err = sizeOf(c.file); err != nil {
+		return fmt.Errorf("the collector's file after the probe: %w", err)
+	}
+	return nil
 }
 
 // otlpRecord is one log record the collector wrote: its resource attributes,
@@ -437,17 +471,31 @@ func identityRows(t *testing.T, home string) int {
 	return n
 }
 
-// fileMark is path's length, 0 when it does not exist yet.
+// fileMark is path's length after the preflights, failing the scenario when
+// it cannot be read (the preflights read it through sizeOf).
 func fileMark(t *testing.T, path string) int64 {
 	t.Helper()
+	n, err := sizeOf(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// sizeOf is path's length, 0 when it does not exist yet; any other failure to
+// read it is an error naming path.
+func sizeOf(path string) (int64, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0
+		return 0, nil
 	}
 	if err != nil {
-		t.Fatalf("%s: %v", path, err)
+		return 0, fmt.Errorf("%s: %w", path, err)
 	}
-	return info.Size()
+	if info.IsDir() {
+		return 0, fmt.Errorf("%s is a directory, not a file", path)
+	}
+	return info.Size(), nil
 }
 
 // capture is path's content past mark. Evidence the preflight established
