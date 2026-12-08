@@ -76,7 +76,9 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	// Opt-in response gzip of host.listen, internal/host/listen (DH-D-HOST-1): chosen by
 	// docs/harness/libs/compression.md DH-ADR-COMPRESSION-1 (package gzhttp, zstd
-	// disabled); BSD-3-Clause and Apache-2.0, no requirements (RM-10), no cgo.
+	// disabled); BSD-3-Clause and Apache-2.0, no requirements (RM-10), no cgo. Its
+	// zstd decoder reads upstream format-4 sessions in internal/session/upstreamimport
+	// (DH-D-STORE-10): docs/harness/libs/klauspost-compress-zstd.md.
 	github.com/klauspost/compress v1.20.4
 	// The Landlock ruleset of the launch stage, internal/world/sandbox/launch (DH-D-SANDBOX-4):
 	// chosen by docs/harness/libs/node-addon-system.md (DH-LIB-GOLANDLOCK, DH-ADR-NATIVESYSTEM-1)

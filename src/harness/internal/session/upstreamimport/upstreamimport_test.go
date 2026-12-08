@@ -1,0 +1,298 @@
+package upstreamimport
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+var bg = context.Background()
+
+const fixture = "testdata/format4"
+
+// copyFixture is a writable copy of the committed format-4 fixture.
+func copyFixture(t *testing.T) string {
+	t.Helper()
+	dst := filepath.Join(t.TempDir(), "upstream")
+	if err := os.CopyFS(dst, os.DirFS(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
+func openHome(t *testing.T) (home.Layout, *sqlite.Store, *blob.Store) {
+	t.Helper()
+	l := temphome.New(t)
+	s, err := sqlite.OpenHome(bg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(bg) })
+	b, err := blob.New(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l, s, b
+}
+
+// dump is every session of s exported, in id order.
+func dump(t *testing.T, s *sqlite.Store) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	for _, sum := range list(t, s) {
+		if err := s.Export(bg, &out, sum.Header.ID, sqlite.ExportOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out.Bytes()
+}
+
+func list(t *testing.T, s *sqlite.Store) []store.Summary {
+	t.Helper()
+	p, err := s.List(bg, store.Query{Limit: store.MaxPage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.Summaries
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hashFile(t *testing.T, path string) [32]byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha256.Sum256(b)
+}
+
+// M5-TC-11: the committed synthetic fixture imports to the committed dump.
+func TestFormat4FixtureImportsToTheCommittedDump(t *testing.T) {
+	_, s, blobs := openHome(t)
+	plan, err := Scan(bg, fixture, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Refusals) != 0 || len(plan.Sessions) != 2 {
+		t.Fatalf("plan = %+v, want two sessions and no refusal", plan)
+	}
+	a := plan.Sessions[0]
+	if a.ID != "sess-a" || a.Upstream != 14 || a.Events != 13 || a.Blobs != 1 || a.SeqMap[6] != -1 || a.SeqMap[13] != 12 {
+		t.Fatalf("sess-a = %+v: want the retired schedule/change dropped and the seq map kept", a)
+	}
+	if plan.Sessions[1].SeqMap != nil {
+		t.Fatalf("sess-b kept every event but has a seq map %v", plan.Sessions[1].SeqMap)
+	}
+	res, err := Run(bg, plan, event.Default(), blobs, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Imported) != 2 {
+		t.Fatalf("imported %+v", res.Imported)
+	}
+	rc, err := blobs.Open(bg, blob.Ref{Kind: blob.KindImage, Digest: "9f53a393e528fdbe12274d43223ec83480f91f39c49c9c69344ef1b26ad1196b", Size: 70})
+	if err != nil {
+		t.Fatalf("the attachment was not stored: %v", err)
+	}
+	_ = rc.Close()
+	golden.Assert(t, "format4/expected", dump(t, s))
+}
+
+// frames compresses text as one Zstandard frame per line, concatenated.
+func frames(t *testing.T, text []byte) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	for _, line := range bytes.SplitAfter(text, []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		w, err := zstd.NewWriter(&out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(line); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out.Bytes()
+}
+
+func exported(t *testing.T, root, path string) []byte {
+	t.Helper()
+	tr, err := translateFile(root, sessionFile{path: path, format: Format}, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := tr.export(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestZstdFramesTranslateAsThePlainFile(t *testing.T) {
+	root := copyFixture(t)
+	plain := filepath.Join(root, "--work-demo--", "sess-a", "session.v4.jsonl")
+	text, err := os.ReadFile(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := filepath.Join(t.TempDir(), "session.v4.jsonl.zstd")
+	writeFile(t, z, string(frames(t, text)))
+	if !bytes.Equal(exported(t, root, z), exported(t, root, plain)) {
+		t.Fatal("the multi-frame Zstandard file translates differently from the plain one")
+	}
+}
+
+func TestTornZstdFrameIsRefused(t *testing.T) {
+	root := copyFixture(t)
+	text, err := os.ReadFile(filepath.Join(root, "--work-demo--", "sess-b", "session.v4.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := frames(t, text)
+	dir := filepath.Join(t.TempDir(), "up")
+	writeFile(t, filepath.Join(dir, "s", "session.v4.jsonl.zstd"), string(z[:len(z)-5]))
+	plan, err := Scan(bg, dir, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Sessions) != 0 || len(plan.Refusals) != 1 || plan.Refusals[0].Reason != ReasonMalformed {
+		t.Fatalf("plan = %+v, want the torn file refused as malformed", plan)
+	}
+}
+
+const headerV3 = `{"type":"session","version":3,"id":"old","createdAt":"2025-01-01T00:00:00Z","isSeeded":false,"delegationDepth":0}` + "\n"
+
+// An older format is refused whole and the store is left unchanged.
+func TestOlderFormatIsRefusedWhole(t *testing.T) {
+	for name, file := range map[string]string{"generation": "session.v3.jsonl", "header": "session.v4.jsonl"} {
+		t.Run(name, func(t *testing.T) {
+			_, s, blobs := openHome(t)
+			dir := filepath.Join(t.TempDir(), "up")
+			writeFile(t, filepath.Join(dir, "old", file), headerV3+`{"type":"turn/start","seq":0,"time":1,"data":{"turn":1}}`+"\n")
+			plan, err := Scan(bg, dir, event.Default())
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := Run(bg, plan, event.Default(), blobs, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Imported) != 0 || len(res.Refusals) != 1 {
+				t.Fatalf("result = %+v, want one refusal", res)
+			}
+			if got, _ := herr.ReasonOf(res.Refusals[0].Err()); got != ReasonFormatUnsupported {
+				t.Fatalf("reason = %q, want %q", got, ReasonFormatUnsupported)
+			}
+			if !strings.Contains(res.Refusals[0].Message, "format 3") {
+				t.Fatalf("message %q does not name the format", res.Refusals[0].Message)
+			}
+			if n := len(list(t, s)); n != 0 {
+				t.Fatalf("the store holds %d sessions after a refused import", n)
+			}
+		})
+	}
+}
+
+// INV-M5-4: a dry run lists the import and the refusal and writes nothing.
+func TestDryRunWritesNothing(t *testing.T) {
+	l, s, _ := openHome(t)
+	if err := s.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	root := copyFixture(t)
+	if err := os.RemoveAll(filepath.Join(root, "--work-demo--", "sess-a")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "--work-demo--", "old", "session.v2.jsonl"), "{}\n")
+	before := hashFile(t, l.DB())
+	plan, err := Scan(bg, root, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Sessions) != 1 || plan.Sessions[0].ID != "sess-b" || len(plan.Refusals) != 1 ||
+		plan.Refusals[0].Reason != ReasonFormatUnsupported {
+		t.Fatalf("plan = %+v, want one import and one format refusal", plan)
+	}
+	if hashFile(t, l.DB()) != before {
+		t.Fatal("the dry run changed the database file")
+	}
+}
+
+const headerV4 = `{"type":"session","version":4,"id":"s","createdAt":"2026-01-01T00:00:00Z","isSeeded":false,"delegationDepth":0}` + "\n"
+
+func TestRefusals(t *testing.T) {
+	start := `{"type":"turn/start","seq":0,"time":1,"data":{"turn":1}}` + "\n"
+	cases := []struct {
+		name   string
+		events string
+		want   herr.Reason
+	}{
+		{"unknown ignorable type", start + `{"type":"usage/update","seq":1,"time":1,"data":{},"ignorable":true}` + "\n", ReasonUnmapped},
+		{"unknown field", `{"type":"turn/start","seq":0,"time":1,"data":{"turn":1,"mood":"good"}}` + "\n", ReasonUnmapped},
+		{"unknown event field", `{"type":"turn/start","seq":0,"time":1,"data":{"turn":1},"lane":2}` + "\n", ReasonUnmapped},
+		{"seq gap", start + `{"type":"step/start","seq":2,"time":1,"data":{"turn":1,"step":1}}` + "\n", ReasonMalformed},
+		{"not json", start + "nope\n", ReasonMalformed},
+		{"missing blob", start + `{"type":"user/message","seq":1,"time":1,"surfaceOp":{"kind":"append"},"data":{"content":[{"type":"image","mimeType":"image/png","attachment":"` +
+			strings.Repeat("ab", 32) + `"}]}}` + "\n", ReasonMissingBlob},
+		{"surface op on a log event", `{"type":"turn/start","seq":0,"time":1,"surfaceOp":{"kind":"append"},"data":{"turn":1}}` + "\n", ReasonMalformed},
+		{"unanswered call", start +
+			`{"type":"step/start","seq":1,"time":1,"data":{"turn":1,"step":1}}` + "\n" +
+			`{"type":"assistant/message","seq":2,"time":1,"surfaceOp":{"kind":"append"},"data":{"provider":"p","model":"m","content":[{"type":"toolCall","id":"c","name":"read","arguments":{}}]}}` + "\n" +
+			`{"type":"step/end","seq":3,"time":1,"data":{"turn":1,"step":1}}` + "\n", ReasonUnbalanced},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "up")
+			writeFile(t, filepath.Join(dir, "s", "session.v4.jsonl"), headerV4+c.events)
+			_, err := translateFile(dir, sessionFile{path: filepath.Join(dir, "s", "session.v4.jsonl"), format: Format}, event.Default())
+			var rf *refusal
+			if !errors.As(err, &rf) || rf.reason != c.want {
+				t.Fatalf("err = %v, want a %s refusal", err, c.want)
+			}
+		})
+	}
+}
+
+// A torn last line, one without its newline, is discarded as upstream does.
+func TestTornLastLineIsDiscarded(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "up")
+	path := filepath.Join(dir, "s", "session.v4.jsonl")
+	writeFile(t, path, headerV4+`{"type":"turn/start","seq":0,"time":1,"data":{"turn":1}}`+"\n"+`{"type":"turn/end","seq":1,`)
+	tr, err := translateFile(dir, sessionFile{path: path, format: Format}, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.recs) != 1 {
+		t.Fatalf("translated %d events, want the torn line dropped", len(tr.recs))
+	}
+}

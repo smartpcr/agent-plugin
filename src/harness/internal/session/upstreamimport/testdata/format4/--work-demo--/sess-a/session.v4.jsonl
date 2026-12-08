@@ -1,0 +1,15 @@
+{"type":"session","version":4,"id":"sess-a","createdAt":"2026-01-01T00:00:00Z","isSeeded":false,"delegationDepth":0,"cwd":"/work/demo","agentPreset":"default"}
+{"type":"system/message","seq":0,"time":1767225600000,"data":{"content":"You are a careful assistant."},"surfaceOp":{"kind":"append"}}
+{"type":"turn/start","seq":1,"time":1767225601000,"data":{"turn":1,"agent":"main"}}
+{"type":"user/message","seq":2,"time":1767225602000,"data":{"content":[{"type":"text","text":"What is in notes.txt? Here is a screenshot."},{"type":"image","mimeType":"image/png","attachment":"9f53a393e528fdbe12274d43223ec83480f91f39c49c9c69344ef1b26ad1196b"}],"source":"prompt"},"surfaceOp":{"kind":"append"}}
+{"type":"step/start","seq":3,"time":1767225603000,"data":{"turn":1,"step":1}}
+{"type":"assistant/message","seq":4,"time":1767225604000,"data":{"provider":"deepseek","model":"deepseek-chat","content":[{"type":"thinking","thinking":"I should read the file.","signature":"sig-1"},{"type":"toolCall","id":"call-1","name":"read","arguments":{"path":"notes.txt"}}],"usage":{"input":120,"output":30}},"surfaceOp":{"kind":"append"}}
+{"type":"tool/call","seq":5,"time":1767225605000,"data":{"callId":"call-1","name":"read","arguments":"{\"path\":\"notes.txt\"}"},"sourceEventSeqs":[4]}
+{"type":"schedule/change","seq":6,"time":1767225606000,"data":{"cron":"0 * * * *"},"ignorable":true}
+{"type":"tool/result","seq":7,"time":1767225607000,"data":{"callId":"call-1","content":[{"type":"text","text":"buy milk"}]},"surfaceOp":{"kind":"append"},"sourceEventSeqs":[5]}
+{"type":"step/end","seq":8,"time":1767225608000,"data":{"turn":1,"step":1}}
+{"type":"step/start","seq":9,"time":1767225609000,"data":{"turn":1,"step":2}}
+{"type":"assistant/message","seq":10,"time":1767225610000,"data":{"provider":"deepseek","model":"deepseek-chat","content":[{"type":"text","text":"notes.txt says: buy milk."}],"usage":{"input":120,"output":30}},"surfaceOp":{"kind":"append"}}
+{"type":"step/end","seq":11,"time":1767225611000,"data":{"turn":1,"step":2}}
+{"type":"turn/end","seq":12,"time":1767225612000,"data":{"turn":1,"reason":"completed"}}
+{"type":"user/message","seq":13,"time":1767225613000,"data":{"content":[{"type":"text","text":"Summary so far: notes.txt says buy milk."}],"source":"context"},"surfaceOp":{"kind":"replace","start":2,"end":10},"sourceEventSeqs":[[2,10]]}
