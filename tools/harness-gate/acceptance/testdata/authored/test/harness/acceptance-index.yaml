@@ -1,0 +1,16 @@
+# Fixture of the M5 authoring check (implementation-plan Stage 1.2, M5-W-5):
+# DH-E-XCUA-1 is authored with a preflight and a cleanup call, DH-E-XFORGE-1 has no
+# cleanup call, and DH-E-XMISC-4 has no scenario test.
+built-through: DH-S-11
+stages:
+  DH-S-54:
+    - id: DH-E-XFORGE-1
+      authored: DH-S-54
+      credential: claude-session
+  DH-S-58:
+    - id: DH-E-XCUA-1
+      authored: DH-S-53
+      credential: none
+    - id: DH-E-XMISC-4
+      authored: DH-S-57
+      credential: claude-session

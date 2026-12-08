@@ -4,8 +4,8 @@ Evidence of story `harness:DSH-M5` (impl.md stages DH-S-49 to DH-S-59;
 [architecture](../architecture.md), [tech-spec](../tech-spec.md),
 [implementation-plan](../implementation-plan.md)). Each stage closes on one record, `DH-S-<n>.md` in
 this directory, in the form of [impl.md sec. 7.3](../../../harness/impl.md#73-the-evidence-record)
-plus the M5 fields below. The per-feature, per-platform enabling table is `enabling-table.md` in this
-directory (M5-W-9; written by implementation-plan Stage 1.2, filled by Stage 12.3).
+plus the M5 fields below. The per-feature, per-platform enabling table is [enabling-table.md](enabling-table.md) in this
+directory (M5-W-9; written by implementation-plan Stage 1.2, filled by Stage 11.7).
 
 | Stage | Kind | Record |
 | --- | --- | --- |
