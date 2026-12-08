@@ -66,6 +66,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	never dials: in
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	never dials: inbound http.Handler about, stop and this-browser routes; its status stream source is served by host/stream; net/http otherwise only parses the notify cookie of an inbound request
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	never dials: inbound http.Handler fragment and #header contribution
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings	never dials: inbound http.Handler settings page and the settings interest's cards
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/settingspage	never dials: inbound web.Routes restart preview and apply of written settings cards
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup	never dials: inbound http.Handler setup page, credential and set-up-later routes; the key is stored through secret.Store and readiness is read from the registered llm routes, never tested against a provider
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	never dials: inbound http.Handler side-tab routes and #aside contributions
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	never dials: inbound http.Handler terminal island module and term.new routes

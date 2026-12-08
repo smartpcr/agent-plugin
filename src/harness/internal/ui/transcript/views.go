@@ -10,6 +10,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
@@ -180,6 +181,14 @@ func (s *Service) node(env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTM
 	}
 	if !closed {
 		n.Shell = d.View(r.Body, env).Shell
+	}
+	// A user message's attachments are drawn by the gallery partial after its
+	// text (DH-D-UICHAT-9): images open in the lightbox, files download, copy
+	// and drag out, all on the session.attachment byte route.
+	if r.Kind == KindUser {
+		if files := fileactions.Attached(r.Session, Text(r)); len(files) > 0 {
+			n.Shell = ui.Join(n.Shell, viewOf(fileactions.Gallery(env, n.ID+"-files", files)))
+		}
 	}
 	// A model message's remote images wait for a click (DH-D-UICONV-5): one
 	// slot each after the message, none of them an <img>.

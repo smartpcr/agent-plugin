@@ -1,0 +1,56 @@
+// dsh-filedrag (C235, DH-D-UICHAT-9): the gallery's island. A click on an image
+// link opens its lightbox template in #dialogs, where k-dialog shows it modal;
+// the lightbox's buttons switch fit and actual size. Dragging a marked element
+// carries its byte route as DownloadURL (absolute on this origin) and as a
+// link; the copy button puts the absolute byte route on the clipboard. Without
+// script the image link opens the bytes and the download link downloads.
+const absolute = (u) => new URL(u, location.origin).href;
+
+export default class extends HTMLElement {
+  connectedCallback() {
+    if (this.wired) {
+      return;
+    }
+    this.wired = true;
+    this.addEventListener('click', (e) => {
+      const open = e.target.closest('a[data-lightbox]');
+      if (open && this.contains(open)) {
+        const t = document.getElementById(open.dataset.lightbox);
+        const region = document.getElementById('dialogs');
+        if (t && region && t.content) {
+          e.preventDefault();
+          region.append(t.content.cloneNode(true));
+          const d = region.lastElementChild && region.lastElementChild.querySelector('dialog');
+          if (d) {
+            d.addEventListener('click', (ev) => {
+              const b = ev.target.closest('[data-view-set]');
+              const stage = d.querySelector('.fa-stage');
+              if (b && stage) {
+                stage.dataset.view = b.dataset.viewSet;
+              }
+            });
+          }
+        }
+        return;
+      }
+      const copy = e.target.closest('button[data-copy]');
+      if (copy && this.contains(copy) && navigator.clipboard) {
+        navigator.clipboard.writeText(absolute(copy.dataset.copy)).then(() => {
+          copy.textContent = copy.dataset.copied || copy.textContent;
+        }, () => {});
+      }
+    });
+    this.addEventListener('dragstart', (e) => {
+      const el = e.target.closest('[data-drag]');
+      if (!el || !this.contains(el) || !e.dataTransfer) {
+        return;
+      }
+      const fig = el.closest('[data-name]');
+      const href = absolute(el.dataset.drag);
+      e.dataTransfer.setData('DownloadURL', 'application/octet-stream:' + (fig ? fig.dataset.name : '') + ':' + href);
+      e.dataTransfer.setData('text/uri-list', href);
+      e.dataTransfer.setData('text/plain', href);
+      e.dataTransfer.effectAllowed = 'copy';
+    });
+  }
+}

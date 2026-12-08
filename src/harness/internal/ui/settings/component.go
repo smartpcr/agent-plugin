@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settingspage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -115,6 +116,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	all := append([]web.Route{Route(d)}, ProviderRoutes(d)...)
 	all = append(all, PluginRoutes(d)...)
 	all = append(all, ConnectionRoutes(d)...)
+	all = append(all, settingspage.Routes(restartDeps(ctx))...)
 	for _, r := range append(all, PermissionRoutes(d)...) {
 		if _, err := routes.Handle(ctx, r); err != nil {
 			return err
@@ -123,6 +125,22 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	_, err = settingroutes.ViewKey.Provide(ctx, Cards)
 	return err
 }, cordis.WithInject(web.Key.Name(), stream.Key.Name()))
+
+// restartDeps are the restart preview and apply routes' reads: the running
+// config service, as the plugin listing reads it, and the written cards.
+func restartDeps(ctx *cordis.Context) settingspage.Deps {
+	return settingspage.Deps{
+		Config: func() (settingspage.Config, bool) {
+			live, ok := plugins.LiveKey.Lookup(ctx)
+			if !ok || live.Config == nil {
+				return nil, false
+			}
+			cfg, ok := live.Config.(settingspage.Config)
+			return cfg, ok
+		},
+		Cards: settingspage.Written,
+	}
+}
 
 // exposed is the sandbox's gap list on this machine, probed once per load as
 // /about does; false while no sandbox service is running.

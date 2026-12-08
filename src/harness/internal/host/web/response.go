@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"html/template"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -36,6 +37,7 @@ type bytesResponse struct {
 	contentType string
 	body        io.Reader
 	cache, etag string
+	disposition string
 }
 
 // BytesOption sets a header of a Bytes answer that host/web would otherwise fix.
@@ -47,6 +49,15 @@ func CacheControl(v string) BytesOption { return func(b *bytesResponse) { b.cach
 // ETag sets the answer's entity tag, a quoted string; a matching If-None-Match is
 // 304 when the body is an io.ReadSeeker.
 func ETag(v string) BytesOption { return func(b *bytesResponse) { b.etag = v } }
+
+// Disposition answers the bytes as a download saved under name (DH-D-API-5):
+// Content-Disposition attachment with name RFC 6266-encoded. A name that cannot
+// be encoded sets none, so the answer stays inline.
+func Disposition(name string) BytesOption {
+	return func(b *bytesResponse) {
+		b.disposition = mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	}
+}
 
 type hijackResponse struct {
 	serve func(http.ResponseWriter)

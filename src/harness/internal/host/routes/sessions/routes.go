@@ -1041,7 +1041,13 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 		return h.fail(rq, err)
 	}
 	// Streamed, not buffered: web.Bytes copies body and closes it after the write.
-	return web.Bytes("application/octet-stream", body, web.CacheControl("private, no-store"))
+	// ?download=<name> is the gallery's download link (DH-D-UICHAT-9): the same
+	// bytes, saved under name.
+	opts := []web.BytesOption{web.CacheControl("private, no-store")}
+	if name := query1(rq, "download"); name != "" {
+		opts = append(opts, web.Disposition(name))
+	}
+	return web.Bytes("application/octet-stream", body, opts...)
 }
 
 // CompletionFile is the completion kind of a workspace's files.

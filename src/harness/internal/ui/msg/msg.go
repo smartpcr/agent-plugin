@@ -773,6 +773,13 @@ const (
 	SettingsRestartTitle Key = "settings.restart.title"
 	SettingsRestartNone  Key = "settings.restart.none"
 	SettingsRestartApply Key = "settings.restart.apply"
+
+	// The gallery's file actions (DH-D-UICHAT-9).
+	ChatFileFit      Key = "chat.file.fit"
+	ChatFileActual   Key = "chat.file.actual"
+	ChatFileDownload Key = "chat.file.download"
+	ChatFileCopy     Key = "chat.file.copy"
+	ChatFileCopied   Key = "chat.file.copied"
 )
 
 // The settings page's data sharing section (step 43.3, DH-D-UISET-3): the
@@ -1183,7 +1190,7 @@ var keys = []Key{
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneral,
 	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
-	SettingsKeys, SettingsKeysOpen, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
+	SettingsKeys, SettingsKeysOpen, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, ChatFileFit, ChatFileActual, ChatFileDownload, ChatFileCopy, ChatFileCopied, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
 	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
 	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
 	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,

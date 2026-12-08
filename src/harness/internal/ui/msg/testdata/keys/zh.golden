@@ -1,4 +1,4 @@
-# zh: 38 namespaces, 843 keys
+# zh: 39 namespaces, 848 keys
 
 [attention] 3
 attention.approval
@@ -7,6 +7,13 @@ attention.turn
 
 [brand] 1
 brand.home
+
+[chat] 5
+chat.file.actual
+chat.file.copied
+chat.file.copy
+chat.file.download
+chat.file.fit
 
 [composer] 14
 composer.attachments

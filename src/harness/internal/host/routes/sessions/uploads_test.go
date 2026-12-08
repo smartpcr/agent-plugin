@@ -129,6 +129,17 @@ func TestUploadOneChipPerFileThroughAdmission(t *testing.T) {
 	if get.Code != http.StatusOK || !bytes.Equal(get.Body.Bytes(), text) {
 		t.Fatalf("read back: %d, %d bytes", get.Code, get.Body.Len())
 	}
+	if cd := get.Header().Get("Content-Disposition"); cd != "" {
+		t.Fatalf("an inline read carries Content-Disposition %q", cd)
+	}
+	// The gallery's download link (DH-D-UICHAT-9): the same bytes, saved under
+	// the name it asks for.
+	dl := httptest.NewRecorder()
+	routes.ServeHTTP(dl, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+out.Attachments[0].Ref+"?download=plan+%C3%A9.txt", nil))
+	if cd := dl.Header().Get("Content-Disposition"); dl.Code != http.StatusOK || !bytes.Equal(dl.Body.Bytes(), text) ||
+		cd != `attachment; filename*=utf-8''plan%20%C3%A9.txt` {
+		t.Fatalf("download: %d, Content-Disposition %q", dl.Code, cd)
+	}
 	if rec := postUpload(routes, []file{{"cut.txt", text}}, true); rec.Code != http.StatusBadRequest {
 		t.Fatalf("cut body: %d %s, want 400", rec.Code, rec.Body)
 	}

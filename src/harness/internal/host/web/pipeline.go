@@ -895,6 +895,9 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		if v.etag != "" {
 			h.Set("ETag", v.etag)
 		}
+		if v.disposition != "" {
+			h.Set("Content-Disposition", v.disposition)
+		}
 		if rs, ok := v.body.(io.ReadSeeker); ok {
 			cw := &contentWriter{ResponseWriter: w}
 			http.ServeContent(cw, req, "", time.Time{}, rs)

@@ -3,6 +3,7 @@ package settingspage_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -39,13 +43,24 @@ const layerText = `# written by dsh; comments stay
         port: 1
 `
 
-// site is a config service over a temp home's settings file, with the page
-// mounted on a mux.
+// site is a config service over a temp home's settings file, with the two
+// routes registered through web.Routes as ui.settings registers them and served
+// to who.
 type site struct {
 	file string
 	cs   *config.Service
-	mux  *http.ServeMux
+	srv  *httptest.Server
+	who  *peer
 }
+
+type peer struct{ p access.Principal }
+
+func (p *peer) ID() string                  { return p.p.ID }
+func (p *peer) Principal() access.Principal { return p.p }
+func (*peer) Context() context.Context      { return context.Background() }
+func (p *peer) FormToken() string           { return "form-" + p.p.ID }
+
+var guest = access.Principal{Kind: "guest", ID: "g1"}
 
 func newSite(t *testing.T) *site {
 	t.Helper()
@@ -83,23 +98,62 @@ func newSite(t *testing.T) *site {
 	if err := ldr.ApplyLayers(cs.Current().Layers); err != nil {
 		t.Fatal(err)
 	}
-	mux := http.NewServeMux()
-	settingspage.New(cs, settingspage.Card{Entry: "probe", Fields: []settingspage.Field{
-		{Path: "config.level", Restart: true},
-		{Path: "config.port"},
-	}}).Mount(mux)
-	return &site{file: file, cs: cs, mux: mux}
+	card := settingspage.Card{Entry: "probe", Fields: []settingspage.Field{{Path: "config.level", Restart: true}, {Path: "config.port"}}}
+	rs := settingspage.Routes(settingspage.Deps{
+		Config: func() (settingspage.Config, bool) { return cs, true },
+		Cards:  func() []settingspage.Card { return []settingspage.Card{card} },
+	})
+	who := &peer{access.OwnerPrincipal()}
+	var origin string
+	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin },
+		Peer: func(*http.Request) (listen.Peer, bool) { return who, true }})
+	r := cordis.New()
+	r.Loggers().ClearExporters()
+	t.Cleanup(r.Dispose)
+	rf, err := r.Apply("routes", func(ctx *cordis.Context) error {
+		_, err := routes.Handle(ctx, rs...)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rf.Dispose)
+	if err := rf.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(routes)
+	t.Cleanup(srv.Close)
+	origin = srv.URL
+	return &site{file: file, cs: cs, srv: srv, who: who}
 }
 
-func (s *site) post(t *testing.T, path string, form url.Values) *httptest.ResponseRecorder {
+// post posts form as htmx does, with the owner's form token unless form names
+// one.
+func (s *site) post(t *testing.T, path string, form url.Values) (int, string) {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	s.mux.ServeHTTP(w, r)
-	return w
+	if !form.Has(web.TokenField) {
+		form.Set(web.TokenField, (&peer{access.OwnerPrincipal()}).FormToken())
+	}
+	req, err := http.NewRequest(http.MethodPost, s.srv.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", s.srv.URL)
+	req.Header.Set("HX-Request", "true")
+	resp, err := s.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode, string(b)
 }
 
+// level posts config.level=v at rev.
+func level(rev, v string) url.Values {
+	return url.Values{"revision": {rev}, "field": {"config.level"}, "value": {v}}
+}
 func (s *site) read(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(s.file)
@@ -115,29 +169,28 @@ func TestPreviewThenApply(t *testing.T) {
 	s := newSite(t)
 	before := s.read(t)
 	rev := s.cs.Revision()
-	w := s.post(t, "/settings/probe/preview", url.Values{"revision": {rev}, "config.level": {"debug"}})
-	if w.Code != http.StatusOK {
-		t.Fatalf("preview: %d %s", w.Code, w.Body)
+	code, body := s.post(t, "/settings/probe/preview", level(rev, "debug"))
+	if code != http.StatusOK {
+		t.Fatalf("preview: %d %s", code, body)
 	}
-	body := w.Body.String()
-	for _, want := range []string{"<dialog", "<li>probe</li>", `name="revision" value="` + rev + `"`, `name="config.level" value="debug"`, `action="/settings/probe/apply"`} {
+	for _, want := range []string{"<dialog", "<li>probe</li>", `name="_token" value="` + (&peer{access.OwnerPrincipal()}).FormToken() + `"`, `name="revision" value="` + rev + `"`,
+		`name="field" value="config.level"`, `name="value" value="debug"`, `action="/settings/probe/apply"`, `data-request="`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("preview lacks %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "<li>other</li>") {
-		t.Errorf("preview names other, which does not change:\n%s", body)
+	if strings.Contains(body, "<li>other</li>") || strings.Contains(body, `data-request=""`) {
+		t.Errorf("preview names other, which does not change, or no request id:\n%s", body)
 	}
 	if s.read(t) != before || s.cs.Revision() != rev {
 		t.Fatal("the preview wrote the settings file")
 	}
-	w = s.post(t, "/settings/probe/apply", url.Values{"revision": {rev}, "config.level": {"debug"}})
-	if w.Code != http.StatusOK {
-		t.Fatalf("apply: %d %s", w.Code, w.Body)
+	code, body = s.post(t, "/settings/probe/apply", level(rev, "debug"))
+	if code != http.StatusOK {
+		t.Fatalf("apply: %d %s", code, body)
 	}
-	var out map[string]string
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out["revision"] == rev || out["revision"] != s.cs.Revision() {
-		t.Fatalf("apply answered %s (%v), want the new revision %s", w.Body, err, s.cs.Revision())
+	if now := s.cs.Revision(); now == rev || !strings.Contains(body, `data-revision="`+now+`"`) {
+		t.Fatalf("apply answered %s, want the new revision %s", body, now)
 	}
 	if after := s.read(t); !strings.Contains(after, "debug") || !strings.Contains(after, "# written by dsh; comments stay") {
 		t.Fatalf("the file after apply:\n%s", after)
@@ -150,8 +203,8 @@ func TestPreviewThenApply(t *testing.T) {
 func TestApplyRefusedAtStaleRevision(t *testing.T) {
 	s := newSite(t)
 	previewed := s.cs.Revision()
-	if w := s.post(t, "/settings/probe/preview", url.Values{"revision": {previewed}, "config.level": {"debug"}}); w.Code != http.StatusOK {
-		t.Fatalf("preview: %d %s", w.Code, w.Body)
+	if code, body := s.post(t, "/settings/probe/preview", level(previewed, "debug")); code != http.StatusOK {
+		t.Fatalf("preview: %d %s", code, body)
 	}
 	if _, err := s.cs.Apply(context.Background(), config.Edit{Revision: previewed, Ops: []loader.Op{{Kind: loader.OpMerge, ID: "other", Patch: json.RawMessage(`{"port":2}`)}}}); err != nil {
 		t.Fatal(err)
@@ -160,40 +213,56 @@ func TestApplyRefusedAtStaleRevision(t *testing.T) {
 	if s.cs.Revision() == previewed {
 		t.Fatal("the revision did not move")
 	}
-	w := s.post(t, "/settings/probe/apply", url.Values{"revision": {previewed}, "config.level": {"debug"}})
-	if w.Code != http.StatusConflict {
-		t.Fatalf("stale apply: %d %s, want 409", w.Code, w.Body)
+	code, body := s.post(t, "/settings/probe/apply", level(previewed, "debug"))
+	if code != http.StatusConflict || !strings.Contains(body, web.CodeSettingsConflict) {
+		t.Fatalf("stale apply: %d %s, want 409 %s", code, body, web.CodeSettingsConflict)
 	}
 	if after := s.read(t); after != changed || strings.Contains(after, "debug") {
 		t.Fatalf("the stale apply changed the file:\n%s", after)
 	}
-	if w := s.post(t, "/settings/probe/preview", url.Values{"revision": {previewed}, "config.level": {"debug"}}); w.Code != http.StatusConflict {
-		t.Errorf("stale preview: %d, want 409", w.Code)
+	if code, _ := s.post(t, "/settings/probe/preview", level(previewed, "debug")); code != http.StatusConflict {
+		t.Errorf("stale preview: %d, want 409", code)
 	}
 }
 
-// Unknown keys, a field not marked Restart, an entry without a card and a
-// missing revision are refused, and nothing is written.
+// Unknown keys (refused by the strict form, 422, or the card, 400), a field not marked Restart, an entry without a card, a missing
+// revision, a guest and a forged or missing form token are refused, and
+// nothing is written.
 func TestUnknownKeysRefused(t *testing.T) {
 	s := newSite(t)
 	before := s.read(t)
 	rev := s.cs.Revision()
+	with := func(v url.Values, k, x string) url.Values { v.Set(k, x); return v }
 	for name, c := range map[string]struct {
 		path string
 		form url.Values
+		as   access.Principal
+		code int
 		want string
 	}{
-		"unknown key":        {"/settings/probe/apply", url.Values{"revision": {rev}, "config.colour": {"red"}}, `unknown key "config.colour"`},
-		"unknown beside":     {"/settings/probe/preview", url.Values{"revision": {rev}, "config.level": {"debug"}, "extra": {"1"}}, `unknown key "extra"`},
-		"not marked Restart": {"/settings/probe/apply", url.Values{"revision": {rev}, "config.port": {"9"}}, "not marked Restart"},
-		"entry without card": {"/settings/other/preview", url.Values{"revision": {rev}, "config.port": {"9"}}, "no written card"},
-		"no revision":        {"/settings/probe/apply", url.Values{"config.level": {"debug"}}, "no revision"},
-		"no field":           {"/settings/probe/preview", url.Values{"revision": {rev}}, "no field"},
+		"unknown field":      {"/settings/probe/apply", url.Values{"revision": {rev}, "field": {"config.colour"}, "value": {"red"}}, access.OwnerPrincipal(), 400, `unknown key`},
+		"unknown form key":   {"/settings/probe/preview", with(level(rev, "debug"), "extra", "1"), access.OwnerPrincipal(), 422, `/extra: is not a known field`},
+		"raw config key":     {"/settings/probe/apply", url.Values{"revision": {rev}, "config.level": {"debug"}}, access.OwnerPrincipal(), 422, `/config: is not a known field`},
+		"not marked Restart": {"/settings/probe/apply", url.Values{"revision": {rev}, "field": {"config.port"}, "value": {"9"}}, access.OwnerPrincipal(), 400, "not marked Restart"},
+		"entry without card": {"/settings/other/preview", url.Values{"revision": {rev}, "field": {"config.port"}, "value": {"9"}}, access.OwnerPrincipal(), 400, "no written card"},
+		"no revision":        {"/settings/probe/apply", url.Values{"field": {"config.level"}, "value": {"debug"}}, access.OwnerPrincipal(), 422, "/revision: is required"},
+		"no field":           {"/settings/probe/preview", url.Values{"revision": {rev}}, access.OwnerPrincipal(), 422, "/field: is required"},
+		"unknown step":       {"/settings/probe/delete", level(rev, "debug"), access.OwnerPrincipal(), 404, "no such settings step"},
+		"guest":              {"/settings/probe/apply", level(rev, "debug"), guest, 403, ""},
+		"forged token":       {"/settings/probe/apply", with(level(rev, "debug"), web.TokenField, "form-forged"), access.OwnerPrincipal(), 403, web.CodeForgery},
+		"guest's token":      {"/settings/probe/preview", with(level(rev, "debug"), web.TokenField, (&peer{guest}).FormToken()), access.OwnerPrincipal(), 403, web.CodeForgery},
 	} {
-		w := s.post(t, c.path, c.form)
-		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), c.want) {
-			t.Errorf("%s: %d %q, want 400 naming %s", name, w.Code, w.Body, c.want)
+		s.who.p = c.as
+		code, body := s.post(t, c.path, c.form)
+		if code != c.code || !strings.Contains(body, c.want) {
+			t.Errorf("%s: %d %q, want %d naming %s", name, code, body, c.code, c.want)
 		}
+	}
+	s.who.p = access.OwnerPrincipal()
+	unpaired := level(rev, "debug")
+	unpaired.Add("value", "info")
+	if code, body := s.post(t, "/settings/probe/apply", unpaired); code != 400 || !strings.Contains(body, "1 fields with 2 values") {
+		t.Errorf("unpaired: %d %q, want 400", code, body)
 	}
 	if s.read(t) != before || s.cs.Revision() != rev {
 		t.Fatal("a refused request wrote the settings file")
