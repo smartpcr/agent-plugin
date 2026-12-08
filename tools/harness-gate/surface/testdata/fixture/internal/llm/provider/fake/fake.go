@@ -1,13 +1,7 @@
-// Package fake declares a vendor sign-in component: planted (rule 9), and a
-// credential kind of its own.
+// Package fake declares a vendor sign-in component: planted (rule 9).
 package fake
 
-import (
-	"github.com/smartpcr/agent-plugin/src/go/cordis"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/human/account"
-)
-
-const KindFake account.Kind = "fake-token"
+import "github.com/smartpcr/agent-plugin/src/go/cordis"
 
 type config struct{}
 

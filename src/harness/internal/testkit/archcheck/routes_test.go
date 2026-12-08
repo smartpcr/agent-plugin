@@ -1,0 +1,218 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/go/loader"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/archtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck/fixtureroutes"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// routesOut is where TestRouteSurface writes its records (archRulesStep's
+// routes-<i>.json); "" writes none.
+var routesOut = flag.String("routes-out", "", "write the run-time route records to this file")
+
+// shipped are the shipped profiles of the M5-TC-56 golden step
+// (boot/profile/bundles/composed_test.go), each with the bundles it stacks.
+var shipped = []struct {
+	name    string
+	bundles []string
+}{
+	{"base", []string{"admin", "core", "base"}},
+	{"core", []string{"admin", "core"}},
+	{"web", []string{"admin", "core", "base", "web"}},
+	{"headless", []string{"admin", "core", "base", "headless"}},
+	{"sdk", []string{"admin", "core", "base", "sdk"}},
+	{"acp", []string{"admin", "core", "base", "acp"}},
+	{"minimal", []string{"admin", "core", "minimal", "sdk"}},
+	{"offline", []string{"admin", "offline"}},
+}
+
+// ExperimentalProfile is the record of the web profile with every x. item of
+// the catalogue inserted.
+const ExperimentalProfile = "experimental"
+
+// TestRouteSurface writes one record per shipped profile and one for the
+// experimental composition. A profile composing no host.web is recorded empty
+// and not booted; web and experimental are booted live, one after the other,
+// and record every (*web.Routes).List() entry with its owner's catalogue name.
+func TestRouteSurface(t *testing.T) {
+	start := boots.Load()
+	var records []Record
+	for _, s := range shipped {
+		names := composedNames(t, s.name, s.bundles)
+		if !slices.Contains(names, web.Name) {
+			records = append(records, Record{Profile: s.name, Routes: []Route{}, Components: names})
+			continue
+		}
+		if s.name != WebProfile {
+			t.Fatalf("profile %s composes host.web: TestRouteSurface boots only %s and %s", s.name, WebProfile, ExperimentalProfile)
+		}
+		records = append(records, collect(t, s.name, nil, nil))
+	}
+	var xs []string
+	for _, set := range builtin.Sets() {
+		for _, item := range set {
+			if strings.HasPrefix(item.Name, "x.") {
+				xs = append(xs, item.Name)
+			}
+		}
+	}
+	var overlays []string
+	if len(xs) > 0 {
+		overlays = []string{writeLayer(t, "experimental.yml", insertLayer(xs...))}
+	}
+	records = append(records, collect(t, ExperimentalProfile, nil, overlays))
+	if n := boots.Load() - start; n != 2 {
+		t.Errorf("booted %d compositions, want 2 (%s and %s)", n, WebProfile, ExperimentalProfile)
+	}
+	if web := records[slices.IndexFunc(records, func(r Record) bool { return r.Profile == WebProfile })]; !web.HostWeb || len(web.Routes) == 0 {
+		t.Errorf("the %s record has hostWeb %v and %d routes", WebProfile, web.HostWeb, len(web.Routes))
+	}
+	if *routesOut == "" {
+		return
+	}
+	data, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(*routesOut, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Run-time routes keep helper-built and loop-built patterns: each is listed
+// with its exact method and pattern under the registering component, gets that
+// component's package, and rule 5 reports each as a write route.
+func TestRouteSurfaceReadsHelperAndLoopRoutes(t *testing.T) {
+	layer := writeLayer(t, "fixture.yml", insertLayer(fixtureroutes.Name))
+	rec := collect(t, WebProfile, []catalog.Item{fixtureroutes.Item}, []string{layer})
+	var got []Route
+	for _, r := range rec.Routes {
+		if r.Component == fixtureroutes.Name {
+			got = append(got, r)
+		}
+	}
+	var want []Route
+	for _, r := range fixtureroutes.Routes() {
+		want = append(want, Route{Component: fixtureroutes.Name, Method: r.Method, Pattern: r.Pattern, Name: r.Name})
+	}
+	// List() orders by pattern.
+	slices.SortFunc(got, func(a, b Route) int { return strings.Compare(a.Pattern, b.Pattern) })
+	slices.SortFunc(want, func(a, b Route) int { return strings.Compare(a.Pattern, b.Pattern) })
+	if !slices.Equal(got, want) {
+		t.Fatalf("fixture routes = %v, want %v", got, want)
+	}
+
+	components := map[string]string{fixtureroutes.Name: archtest.ForgePackage}
+	for _, r := range rec.Routes {
+		if _, ok := components[r.Component]; !ok {
+			components[r.Component] = archtest.HarnessModule + "/internal/host/" + r.Component
+		}
+	}
+	sf := writeJSON(t, "surface.json", SurfaceFile{Components: components, Registrars: []Registrar{}})
+	rf := writeJSON(t, "routes.json", []Record{rec})
+	s, err := readSurface(sf, rf, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var forge []archtest.Route
+	for _, r := range s.Routes {
+		if r.Package == archtest.ForgePackage {
+			forge = append(forge, r)
+		}
+	}
+	if len(forge) != len(want) {
+		t.Fatalf("routes with package %s = %v, want the %d fixture routes", archtest.ForgePackage, forge, len(want))
+	}
+	var bad []string
+	for _, rule := range archtest.SurfaceRules {
+		if strings.HasPrefix(rule.Name, "M5 rule 5:") {
+			bad = rule.Check(s)
+		}
+	}
+	for _, w := range want {
+		if !slices.ContainsFunc(bad, func(v string) bool { return strings.Contains(v, "POST "+w.Pattern) }) {
+			t.Errorf("rule 5 does not report POST %s: %q", w.Pattern, bad)
+		}
+	}
+}
+
+// collect boots a web composition and records its routes, each named by the
+// catalogue name of the entry whose fiber registered it.
+func collect(t *testing.T, name string, extra []catalog.Item, overlays []string) Record {
+	t.Helper()
+	var rec Record
+	t.Run(name, func(t *testing.T) {
+		state, _, got := bootLive(t, extra, overlays)
+		rec = Record{Profile: name, HostWeb: true, Routes: []Route{}, Components: entryNames(state.Composed)}
+		for _, info := range got.routes.List() {
+			if info.Owner == nil {
+				t.Fatalf("route %s %s %s has no owner", info.Name, info.Method, info.Pattern)
+			}
+			_, owner := inventory.Owner(state.Service, info.Owner)
+			if owner == "" {
+				t.Fatalf("route %s %s %s: its owner has no loader entry", info.Name, info.Method, info.Pattern)
+			}
+			rec.Routes = append(rec.Routes, Route{Component: owner, Method: info.Method, Pattern: info.Pattern, Name: info.Name})
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	return rec
+}
+
+// composedNames composes a shipped profile's bundles (no boot) and returns its
+// catalogue names.
+func composedNames(t *testing.T, name string, bundles []string) []string {
+	t.Helper()
+	def := profile.Definition{Name: name, Bundles: bundles}
+	layers, err := profile.BundleLayers(def)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	tree, _, err := profile.Compose(def, layers)
+	if err != nil && herr.Kind(err) != profile.ReasonMissingRequired {
+		t.Fatalf("%s: compose: %v", name, err)
+	}
+	return entryNames(tree)
+}
+
+// entryNames are the sorted component names of tree, groups walked.
+func entryNames(tree []loader.EntryOptions) []string {
+	var out []string
+	var walk func([]loader.EntryOptions)
+	walk = func(es []loader.EntryOptions) {
+		for _, e := range es {
+			if e.Name != "" && !slices.Contains(out, e.Name) {
+				out = append(out, e.Name)
+			}
+			walk(e.Children)
+		}
+	}
+	walk(tree)
+	slices.Sort(out)
+	return out
+}
+
+func writeLayer(t *testing.T, name, yaml string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(file, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}

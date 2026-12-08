@@ -1,7 +1,10 @@
-// Package files registers its routes from its component's apply function.
+// Package files registers its routes from its component's apply function,
+// and one more on a raw mux List() cannot see: a registrar with no name too.
 package files
 
 import (
+	"net/http"
+
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 )
@@ -15,3 +18,5 @@ func register(ctx *cordis.Context, r *web.Routes) error {
 }
 
 var Component = cordis.Define("host.files", apply)
+
+func Mux(m *http.ServeMux) { m.Handle("/raw", http.NotFoundHandler()) }

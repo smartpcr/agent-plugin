@@ -27,6 +27,9 @@ func TestFileReadsThePlantedFixture(t *testing.T) {
 		{Package: forge + "gitlab", Program: "glab", Args: []string{"mr", "list"}},
 		{Package: forge + "gitlab", Program: "glab", Args: []string{"mr", "list", "--label", NonConstant}},
 		{Package: forge + "gitlab", Program: "glab", Args: []string{"mr", "view"}},
+		// One verb per call site: no "pr view" or "repo list" from mixing them.
+		{Package: forge + "pair", Program: "gh", Args: []string{"pr", "list"}},
+		{Package: forge + "pair", Program: "gh", Args: []string{"repo", "view"}},
 		{Package: forge + "raw", Program: Unresolved, Args: []string{"pr", "view"}},
 	}
 	if !reflect.DeepEqual(f.Verbs, wantVerbs) {
@@ -36,7 +39,6 @@ func TestFileReadsThePlantedFixture(t *testing.T) {
 	fake := harness + "/internal/llm/provider/fake"
 	wantRegs := []Registration{
 		{Package: fake, Kind: SignInComponent, Name: "llm.fake-signin"},
-		{Package: fake, Kind: CredentialKind, Name: "fake-token"},
 	}
 	if !reflect.DeepEqual(f.Registrations, wantRegs) {
 		t.Errorf("Registrations = %v, want %v", f.Registrations, wantRegs)
@@ -52,6 +54,8 @@ func TestFileReadsThePlantedFixture(t *testing.T) {
 
 	wantRegistrars := []Registrar{
 		{Package: harness + "/internal/host/routes/files", Names: []string{"host.files"}},
+		// Its raw mux registration keeps an empty set beside the named one.
+		{Package: harness + "/internal/host/routes/files", Names: []string{}},
 		{Package: harness + "/internal/x/status", Names: []string{}},
 	}
 	if !reflect.DeepEqual(f.Registrars, wantRegistrars) {
@@ -64,4 +68,27 @@ func TestFileReadsThePlantedFixture(t *testing.T) {
 	if got := path(f.Calls, tool+".Run", apply); !slices.Equal(got, wantPath) {
 		t.Errorf("path from tool.Run to Service.Apply = %v, want %v", got, wantPath)
 	}
+
+	// Past a bound the Spec adds an Unresolved verb, never a silently truncated
+	// list: github's store is read in three contexts (none, View's, Merge's),
+	// and one vector per context passes a bound of zero.
+	t.Run("bounds fail closed", func(t *testing.T) {
+		for _, c := range []struct {
+			name         string
+			vectors, ctx int
+		}{{"contexts", 64, 2}, {"vectors", 0, 1024}} {
+			defer func(v, n int) { maxVectors, maxContexts = v, n }(maxVectors, maxContexts)
+			maxVectors, maxContexts = c.vectors, c.ctx
+			var got []Verb
+			for _, v := range p.File().Verbs {
+				if v.Package == forge+"github" {
+					got = append(got, v)
+				}
+			}
+			// Verbs read before the bound stay; the Unresolved one fails rule 5.
+			if !slices.ContainsFunc(got, func(v Verb) bool { return v.Program == Unresolved && len(v.Args) == 0 }) {
+				t.Errorf("%s bound: github verbs = %v, want an %s verb", c.name, got, Unresolved)
+			}
+		}
+	})
 }

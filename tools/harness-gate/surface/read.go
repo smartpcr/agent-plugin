@@ -1,6 +1,7 @@
 package surface
 
 import (
+	"cmp"
 	"go/constant"
 	"go/token"
 	"go/types"
@@ -35,8 +36,11 @@ var CodeHosts = []string{"gh", "glab"}
 // maxCallDepth is how many calls up a parameter is followed to its call sites.
 const maxCallDepth = 4
 
-// maxVectors bounds the argument vectors one Spec yields.
-const maxVectors = 64
+// maxVectors bounds the argument vectors one Spec yields in one call-site
+// context, maxContexts the call-site contexts one Spec is read in. Past either
+// bound the Spec yields an Unresolved verb: the reader fails closed rather
+// than drop a vector. Variables so a test can reach the bound.
+var maxVectors, maxContexts = 64, 1024
 
 // File reads the surface of p: the call graph and the declarations.
 func (p *Program) File() File {
@@ -67,6 +71,49 @@ type reader struct {
 	globalStores map[*ssa.Global][]ssa.Value
 	subprocess   string
 	argv         fieldKey
+
+	// One Spec read: cur binds the parameters of the functions on its chain to
+	// one call site each; frontier is the function whose parameters the next
+	// context would bind; expand is set when the read reached one of them;
+	// overflow when a bound was passed.
+	cur      *binding
+	frontier *ssa.Function
+	expand   bool
+	overflow bool
+	deep     bool
+}
+
+// binding is one call-site context: fn's parameters are site's arguments, and
+// parent binds the caller's (site.Parent()).
+type binding struct {
+	fn     *ssa.Function
+	site   ssa.CallInstruction
+	parent *binding
+}
+
+// arg is the argument site passes for p, a parameter of fn.
+func (b *binding) arg(p *ssa.Parameter) (ssa.Value, bool) {
+	i := slices.Index(b.fn.Params, p)
+	c := b.site.Common()
+	switch {
+	case i < 0:
+	case c.IsInvoke() && i == 0:
+		return c.Value, true
+	case c.IsInvoke() && i-1 < len(c.Args):
+		return c.Args[i-1], true
+	case !c.IsInvoke() && i < len(c.Args):
+		return c.Args[i], true
+	}
+	return nil, false
+}
+
+func (b *binding) holds(fn *ssa.Function) bool {
+	for ; b != nil; b = b.parent {
+		if b.fn == fn {
+			return true
+		}
+	}
+	return false
 }
 
 func newReader(p *Program) *reader {
@@ -138,28 +185,70 @@ func (r *reader) verbs() []Verb {
 		if pkg == r.subprocess {
 			return
 		}
-		for _, vec := range r.vectors(st.Val, 0, map[ssa.Value]bool{}) {
-			if len(vec) == 0 {
-				vec = []ssa.Value{nil}
+		emit := func(v Verb) {
+			if k := v.Package + "\x00" + v.Program + "\x00" + strings.Join(v.Args, "\x00"); !seen[k] {
+				seen[k] = true
+				out = append(out, v)
 			}
-			for _, prog := range r.program(vec[0]) {
-				if prog != Unresolved && !slices.Contains(CodeHosts, prog) {
-					continue
-				}
-				for _, args := range r.args(vec[1:]) {
-					v := Verb{Package: pkg, Program: prog, Args: args}
-					if k := pkg + "\x00" + prog + "\x00" + strings.Join(args, "\x00"); !seen[k] {
-						seen[k] = true
-						out = append(out, v)
-					}
-				}
-			}
+		}
+		contexts := 0
+		if !r.read(pkg, st.Val, fn, nil, 0, &contexts, emit) {
+			emit(Verb{Package: pkg, Program: Unresolved, Args: []string{}})
 		}
 	})
 	slices.SortFunc(out, func(a, b Verb) int {
 		return strings.Compare(a.Package+" "+a.Program+" "+strings.Join(a.Args, " "), b.Package+" "+b.Program+" "+strings.Join(b.Args, " "))
 	})
 	return out
+}
+
+// read emits the verbs of argv, stored in fn, in context c (level calls up).
+// When the read reaches a parameter of the frontier function it is redone once
+// per call site of that function, so the arguments of one call site stay
+// together (one verb per resolved call site); past maxCallDepth such a
+// parameter stays unresolved. It reports false when a bound was passed.
+func (r *reader) read(pkg string, argv ssa.Value, fn *ssa.Function, c *binding, level int, contexts *int, emit func(Verb)) bool {
+	if *contexts++; *contexts > maxContexts {
+		return false
+	}
+	r.cur, r.frontier, r.expand, r.overflow = c, fn, false, false
+	if c != nil {
+		r.frontier = c.site.Parent()
+	}
+	r.deep = level >= maxCallDepth
+	var verbs []Verb
+	for _, vec := range r.vectors(argv, 0, map[ssa.Value]bool{}) {
+		if len(vec) == 0 {
+			vec = []ssa.Value{nil}
+		}
+		for _, prog := range r.program(vec[0]) {
+			if prog != Unresolved && !slices.Contains(CodeHosts, prog) {
+				continue
+			}
+			for _, args := range r.args(vec[1:]) {
+				verbs = append(verbs, Verb{Package: pkg, Program: prog, Args: args})
+			}
+		}
+	}
+	if r.overflow {
+		return false
+	}
+	if r.expand {
+		front := r.frontier
+		for _, e := range r.p.Graph.Nodes[front].In {
+			if e.Site == nil || c.holds(e.Site.Parent()) || e.Site.Parent() == fn {
+				continue
+			}
+			if !r.read(pkg, argv, fn, &binding{fn: front, site: e.Site, parent: c}, level+1, contexts, emit) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, v := range verbs {
+		emit(v)
+	}
+	return true
 }
 
 // sources follows v through phis, conversions, loads of locals, struct fields
@@ -180,6 +269,19 @@ func (r *reader) sources(v ssa.Value, depth int, seen map[ssa.Value]bool) []ssa.
 	case *ssa.ChangeType:
 		return r.sources(x.X, depth, seen)
 	case *ssa.Parameter:
+		for b := r.cur; b != nil; b = b.parent {
+			if b.fn == x.Parent() {
+				if a, ok := b.arg(x); ok {
+					return r.sources(a, depth, seen)
+				}
+			}
+		}
+		if r.frontier != nil && x.Parent() == r.frontier {
+			if n := r.p.Graph.Nodes[x.Parent()]; !r.deep && n != nil && len(n.In) > 0 {
+				r.expand = true
+			}
+			return []ssa.Value{v}
+		}
 		if args := r.callArgs(x, depth); len(args) > 0 {
 			var out []ssa.Value
 			for _, a := range args {
@@ -292,7 +394,8 @@ func (r *reader) vectors(v ssa.Value, depth int, stack map[ssa.Value]bool) [][]s
 						out = append(out, append(slices.Clone(head), tail...))
 					}
 					if len(out) > maxVectors {
-						break
+						r.overflow = true
+						return out
 					}
 				}
 				continue
@@ -304,7 +407,8 @@ func (r *reader) vectors(v ssa.Value, depth int, stack map[ssa.Value]bool) [][]s
 			out = append(out, []ssa.Value{nil})
 		}
 		if len(out) > maxVectors {
-			return out[:maxVectors]
+			r.overflow = true
+			return out
 		}
 	}
 	return out
@@ -445,7 +549,11 @@ func (r *reader) args(elems []ssa.Value) [][]string {
 			}
 		}
 		out = next
-		if done || len(out) > maxVectors {
+		if len(out) > maxVectors {
+			r.overflow = true
+			break
+		}
+		if done {
 			break
 		}
 	}
@@ -569,12 +677,14 @@ func (r *reader) registrars(calls []Call, defines []define) []Registrar {
 		slices.Sort(names)
 		out = append(out, Registrar{Package: pkg, Names: names})
 	}
+	// A raw mux registrar keeps its empty set even when its package also
+	// registers visible routes: List() never shows its mux routes.
 	for pkg := range mux {
-		if _, ok := callers[pkg]; !ok {
-			out = append(out, Registrar{Package: pkg, Names: []string{}})
-		}
+		out = append(out, Registrar{Package: pkg, Names: []string{}})
 	}
-	slices.SortFunc(out, func(a, b Registrar) int { return strings.Compare(a.Package, b.Package) })
+	slices.SortFunc(out, func(a, b Registrar) int {
+		return cmp.Or(strings.Compare(a.Package, b.Package), len(b.Names)-len(a.Names))
+	})
 	return out
 }
 

@@ -235,8 +235,8 @@ func TestToolPinsResolveOffline(t *testing.T) {
 }
 
 // TestArchRulesStepPassesOnRepository is the M5-TC-57 driver on the checkout: the
-// dsh graph of the default build and of each build tag passes the architecture
-// rules, each listed and evaluated in its own step.
+// dsh graph, read surface and run-time routes of the default build and of each
+// build tag pass the architecture and surface rules, each evaluated in its own step.
 func TestArchRulesStepPassesOnRepository(t *testing.T) {
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	var out bytes.Buffer
@@ -248,7 +248,7 @@ func TestArchRulesStepPassesOnRepository(t *testing.T) {
 		if tag != "" {
 			build = "-tags=" + tag
 		}
-		if want := "ok   src/harness: architecture rules over " + build + " (go run " + ArchCheckCommand + " -tag=" + tag + ")"; !strings.Contains(out.String(), want) {
+		if want := "ok   src/harness: architecture rules over " + build + " (archcheck -tag=" + tag + " -graph -surface -routes)"; !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
 	}
