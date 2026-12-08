@@ -65,30 +65,44 @@ type StopCause struct{ Cause agent.Cause }
 func (c StopCause) Error() string { return "stopped: " + string(c.Cause) }
 
 // startExternal is A4 to A6 for a Runner: the run is started under the
-// activation fiber, which already holds the settle effect; its release
-// effect stops the run and waits for its process tree (S2, S4) before the
-// settle effect records it (S5).
+// activation fiber, which already holds the settle effect. It starts inside
+// its release effect's acquisition, so a release waits for the start, and the
+// start is bounded by the activation's lifetime and its time limit: a start
+// still waiting when the owner leaves or the limit passes is stopped with that
+// cause. The release effect stops the run and waits for its process tree (S2,
+// S4) before the settle effect records it (S5).
 func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
-	ctx, cancel := context.WithCancelCause(context.WithoutCancel(a.ctx.Lifetime()))
-	run, err := s.Runner.Start(ctx, RunRequest{Run: a.run, Child: a.child, Name: a.name, Creator: s.Creator,
-		Root: a.root, Depth: a.depth, Cwd: a.cwdPath(), Prompt: s.Prompt, Preset: s.Preset, Model: s.Model, Resume: s.Resume})
-	if err != nil {
-		cancel(err)
-		return nil, a.abort(errorf(CodePrepare, err, "starting child %q", a.child))
-	}
-	a.ext = run
-	if _, err := a.ctx.Effect("subagent.release", func() (cordis.Disposer, error) {
-		return func() error { return a.releaseExternal(cancel) }, nil
-	}); err != nil {
-		cancel(err)
-		<-run.Done()
-		return nil, a.abort(err)
-	}
 	if s.TimeLimit > 0 {
 		a.mu.Lock()
 		a.limit = time.AfterFunc(s.TimeLimit, func() { a.expire(s.TimeLimit) })
 		a.mu.Unlock()
 	}
+	life := a.ctx.Lifetime()
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(life))
+	req := RunRequest{Run: a.run, Child: a.child, Name: a.name, Creator: s.Creator, Root: a.root, Depth: a.depth,
+		Cwd: a.cwdPath(), Prompt: a.answerAs(s.Prompt), Preset: s.Preset, Model: s.Model, Resume: s.Resume}
+	if _, err := a.ctx.Effect("subagent.release", func() (cordis.Disposer, error) {
+		unlink := context.AfterFunc(life, func() { cancel(StopCause{Cause: a.stopCause()}) })
+		run, err := s.Runner.Start(ctx, req)
+		unlink()
+		if err != nil {
+			cancel(err)
+			err = errorf(CodePrepare, err, "starting child %q", a.child)
+			// Recorded before the acquisition returns: a release already
+			// waiting for it settles the run as soon as it does.
+			a.mu.Lock()
+			a.startErr = err
+			a.mu.Unlock()
+			return nil, err
+		}
+		a.mu.Lock()
+		a.ext = run
+		a.mu.Unlock()
+		return func() error { return a.releaseExternal(cancel) }, nil
+	}); err != nil {
+		return nil, a.abort(err)
+	}
+	run := a.ext
 	a.watch.Add(1)
 	go func() {
 		defer a.watch.Done()
@@ -97,24 +111,31 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 			if a.begin() {
 				a.mark("S1", "close")
 			}
-		case <-a.ctx.Lifetime().Done():
+		case <-life.Done():
 		}
 		a.fiber.Dispose()
 	}()
 	return a, nil
 }
 
+// stopCause is the cause a run is stopped with: the one its release
+// recorded (budget once its time limit passed), else parent.
+func (a *activation) stopCause() agent.Cause {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cause == "" {
+		return agent.CauseParent
+	}
+	return a.cause
+}
+
 // releaseExternal is S2 to S4 for an external run: a run still working is
 // stopped with the run's cause, then the run is waited for until its process
-// tree is gone, and its outcome is the capture (S3).
+// tree is gone, and its outcome is the capture (S3): a completed answer
+// outside the output schema settles StopError, and the diagnostic is bounded.
 func (a *activation) releaseExternal(cancel context.CancelCauseFunc) error {
 	a.begin()
-	a.mu.Lock()
-	cause := a.cause
-	a.mu.Unlock()
-	if cause == "" {
-		cause = agent.CauseParent
-	}
+	cause := a.stopCause()
 	select {
 	case <-a.ext.Done():
 	default:
@@ -126,10 +147,16 @@ func (a *activation) releaseExternal(cancel context.CancelCauseFunc) error {
 	cancel(StopCause{Cause: cause})
 	<-a.ext.Done()
 	r := a.ext.Result()
+	c := Result{Stop: r.Stop, Output: r.Output, Diagnostic: bound(r.Diagnostic, maxDiagnostic)}
+	if c.Stop == StopCompleted && a.schema != nil {
+		if bad := invalid(a.schema, c.Output); bad != "" {
+			c.Stop, c.Diagnostic = StopError, bound("the answer does not satisfy the output schema: "+bad, maxDiagnostic)
+		}
+	}
 	a.mu.Lock()
-	a.captured = &Result{Stop: r.Stop, Output: r.Output, Diagnostic: r.Diagnostic}
+	a.captured = &c
 	a.mu.Unlock()
-	a.mark("S3", "capture "+string(r.Stop))
+	a.mark("S3", "capture "+string(c.Stop))
 	if r.Cleanup == CleanupFailed {
 		err := errors.New("the child's process tree outlived its stop")
 		a.mu.Lock()

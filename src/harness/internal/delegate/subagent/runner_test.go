@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,8 +15,11 @@ import (
 // settles with result at once, or, when hold is set, only once the run is
 // stopped, aborted with the stop's cause.
 type fakeRunner struct {
-	caps   subagent.Capabilities
-	hold   bool
+	caps subagent.Capabilities
+	hold bool
+	// block keeps Start waiting until ctx ends, as a staged launch's Confirm
+	// would, and fails it with ctx's cause.
+	block  bool
 	result subagent.Result
 	got    chan subagent.RunRequest
 }
@@ -30,6 +34,10 @@ func (f *fakeRunner) Provider() string                    { return "fake-process
 
 func (f *fakeRunner) Start(ctx context.Context, r subagent.RunRequest) (subagent.Running, error) {
 	f.got <- r
+	if f.block {
+		<-ctx.Done()
+		return nil, context.Cause(ctx)
+	}
 	run := &fakeRun{done: make(chan struct{})}
 	go func() {
 		defer close(run.done)
@@ -154,4 +162,90 @@ func TestExternalChildAdmission(t *testing.T) {
 	if len(e.ledgerOf("lead").Runs) != 0 {
 		t.Fatal("a refused external child was recorded")
 	}
+}
+
+// S3 for an external child: the task asks for the output schema, a completed
+// answer outside it settles StopError, one inside it completes, and a
+// runner's diagnostic is bounded (DH-ADR-SUBAGENT-9).
+func TestExternalChildAnswerIsCheckedAndBounded(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		result subagent.Result
+		stop   subagent.StopReason
+		diag   string
+	}{
+		{"valid", subagent.Result{Stop: subagent.StopCompleted, Output: `{"ok":true}`}, subagent.StopCompleted, ""},
+		{"not json", subagent.Result{Stop: subagent.StopCompleted, Output: "done, ok"}, subagent.StopError, "the answer does not satisfy the output schema: the answer is not one JSON value"},
+		{"wrong shape", subagent.Result{Stop: subagent.StopCompleted, Output: `{"ok":"yes"}`}, subagent.StopError, "the answer does not satisfy the output schema"},
+		{"oversized", subagent.Result{Stop: subagent.StopError, Diagnostic: strings.Repeat("x", 10000)}, subagent.StopError, "xxxx"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			lead := e.rootAgent("lead")
+			_, comp := e.component("C")
+			f := newFakeRunner(false)
+			f.result = c.result
+			f.result.Cleanup = subagent.CleanupOK
+			s := e.childOf("x", lead)
+			s.Model, s.Runner = nil, f
+			s.OutputSchema = []byte(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`)
+			r := settled(t, must(e.rt.Start(comp, s)))
+			if req := <-f.got; !strings.HasPrefix(req.Prompt, s.Prompt) || !strings.Contains(req.Prompt, `"required":["ok"]`) {
+				t.Fatalf("prompt %q does not ask for the schema", req.Prompt)
+			}
+			if r.Stop != c.stop || !strings.HasPrefix(r.Diagnostic, c.diag) || len(r.Diagnostic) > 4096 {
+				t.Fatalf("result %+v (diagnostic %d bytes)", r.Stop, len(r.Diagnostic))
+			}
+		})
+	}
+}
+
+// A4 for a Runner: a start still waiting (a staged launch's Confirm) is
+// interrupted when its owner leaves and when its time limit passes, and the
+// run settles start-failed.
+func TestExternalChildStartIsBounded(t *testing.T) {
+	t.Run("owner unload", func(t *testing.T) {
+		e := newEnv(t)
+		lead := e.rootAgent("lead")
+		cf, c := e.component("C")
+		f := newFakeRunner(false)
+		f.block = true
+		s := e.childOf("x", lead)
+		s.Model, s.Runner = nil, f
+		errc := make(chan error, 1)
+		var wg sync.WaitGroup
+		t.Cleanup(wg.Wait)
+		wg.Add(1)
+		go func() { defer wg.Done(); _, err := e.rt.Start(c, s); errc <- err }()
+		<-f.got
+		cf.Dispose()
+		select {
+		case err := <-errc:
+			if err == nil || !strings.Contains(err.Error(), "stopped: parent") {
+				t.Fatalf("start = %v, want stopped by its parent", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a blocked start outlived its owner")
+		}
+		_ = cf.Wait()
+		if run := e.ledgerOf("lead").Runs[0]; !run.Settled || run.Stop != subagent.StopStartFailed {
+			t.Fatalf("ledger run %+v", run)
+		}
+	})
+	t.Run("time limit", func(t *testing.T) {
+		e := newEnv(t)
+		lead := e.rootAgent("lead")
+		_, c := e.component("C")
+		f := newFakeRunner(false)
+		f.block = true
+		s := e.childOf("x", lead)
+		s.Model, s.Runner, s.TimeLimit = nil, f, 20*time.Millisecond
+		if _, err := e.rt.Start(c, s); err == nil || !strings.Contains(err.Error(), "stopped: budget") {
+			t.Fatalf("start = %v, want stopped by its budget", err)
+		}
+		run := e.ledgerOf("lead").Runs[0]
+		if !run.Settled || run.Stop != subagent.StopStartFailed || !strings.Contains(run.Diagnostic, "time limit 20ms reached") {
+			t.Fatalf("ledger run %+v", run)
+		}
+	})
 }

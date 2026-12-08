@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ const (
 	DefaultMaxDuration = time.Hour
 	DefaultStopGrace   = 2 * time.Second
 	// DiagnosticBytes bounds the tail of the child's standard error kept for
-	// the diagnostic of a run that failed.
+	// the host's log of a run that failed.
 	DiagnosticBytes = 4 << 10
 )
 
@@ -98,21 +99,33 @@ type Run struct {
 var _ subagent.Running = (*Run)(nil)
 
 // Start starts the child of o, hands drive its streams and returns once the
-// process is started. When ctx ends the run is stopped with context.Cause(ctx)
-// and settles aborted.
+// process is started. ctx is the run's lifetime and bounds its start too: a
+// start still waiting (a staged launch's Confirm) when ctx ends or the time
+// limit passes fails with that cause. Once started, the run is stopped when ctx
+// ends, with context.Cause(ctx), and settles aborted.
 func Start(ctx context.Context, o Options, drive Drive) (*Run, error) {
 	cfg := o.Config.withDefaults()
+	rctx, cancel := context.WithCancelCause(ctx)
+	limit := time.AfterFunc(cfg.MaxDuration, func() { cancel(ErrTimeLimit) })
+	fail := func(err error) (*Run, error) {
+		limit.Stop()
+		if c := context.Cause(rctx); c != nil {
+			err = fmt.Errorf("%w: %w", c, err)
+		}
+		cancel(err)
+		return nil, err
+	}
 	// The child's input and output are files it gets as they are: a host copy
 	// through a pipe would keep the child from draining while the driver does
 	// not read, or until it closed the input.
 	inR, inW, err := os.Pipe()
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		_, _ = inR.Close(), inW.Close()
-		return nil, err
+		return fail(err)
 	}
 	var closeIn sync.Once
 	endInput := func() { closeIn.Do(func() { _ = inW.Close() }) }
@@ -133,27 +146,34 @@ func Start(ctx context.Context, o Options, drive Drive) (*Run, error) {
 	if spec.Drain <= 0 {
 		spec.Drain = cfg.StopGrace
 	}
-	// The lifecycle stops the tree itself, so it records why and waits for it.
-	p, err := subprocess.Start(context.WithoutCancel(ctx), spec)
+	// The process's context ends only while it starts: afterwards the
+	// lifecycle stops the tree itself, so it records why and waits for it.
+	sctx, endStart := context.WithCancelCause(context.WithoutCancel(ctx))
+	unlink := context.AfterFunc(rctx, func() { endStart(context.Cause(rctx)) })
+	p, err := subprocess.Start(sctx, spec)
+	unlink()
 	_, _ = inR.Close(), outW.Close()
 	if err != nil {
 		endInput()
 		_ = outR.Close()
-		return nil, err
+		return fail(err)
 	}
 	r.p = p
 	remove := func() {}
 	if o.Registry != nil {
 		remove = o.Registry.Add(p)
 	}
-	dctx, cancel := context.WithCancelCause(ctx)
-	limit := time.AfterFunc(cfg.MaxDuration, func() { cancel(ErrTimeLimit) })
 	conn := Conn{In: inW, Out: outR, Pid: p.Pid(), OnStop: func(f func(context.Context) error) { ask.Store(&f) }}
 	go func() {
 		defer close(r.done)
-		defer remove()
 		defer limit.Stop()
-		r.result = r.run(dctx, cancel, drive, conn, cfg)
+		var gone bool
+		r.result, gone = r.run(rctx, cancel, drive, conn, cfg)
+		// A tree that outlived its stop stays registered: the host's
+		// shutdown still holds it and stops it again.
+		if gone {
+			remove()
+		}
 		endInput()
 		_ = outR.Close()
 	}()
@@ -165,28 +185,35 @@ type driven struct {
 	err error
 }
 
+// stopTree stops p's tree; tests replace it.
+var stopTree = func(p *subprocess.Process, cause error) error { return p.Stop(context.Background(), cause) }
+
 // run drives the task, then stops the tree with the cause that ended the run,
-// waits for it, and builds the result.
-func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Drive, conn Conn, cfg Config) subagent.Result {
+// waits for it, and builds the result; gone is false when the tree outlived
+// its stop.
+func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Drive, conn Conn, cfg Config) (subagent.Result, bool) {
 	res := make(chan driven, 1)
 	go func() {
 		out, err := drive(ctx, conn)
 		res <- driven{out, err}
 	}()
 	var d driven
-	finished := false
+	returned := false
 	select {
 	case d = <-res:
-		finished = true
+		returned = true
 	case <-ctx.Done():
 	}
+	// A run whose context ended is aborted with its cause, also when the
+	// driver noticed first and returned: its answer is not the task's.
 	cause := context.Cause(ctx)
-	if finished || cause == nil {
+	aborted := cause != nil
+	if !aborted {
 		cause = errFinished
 	}
 	cancel(cause)
-	stopErr := r.p.Stop(context.Background(), cause)
-	if !finished {
+	stopErr := stopTree(r.p, cause)
+	if !returned {
 		// The child is gone, so its output ended; a driver that ignores that
 		// is left behind after a grace.
 		select {
@@ -196,8 +223,8 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 	}
 	out := subagent.Result{Cleanup: subagent.CleanupOK, Output: d.out}
 	switch {
-	case !finished:
-		out.Stop, out.Diagnostic = subagent.StopAborted, abortText(cause)
+	case aborted:
+		out.Stop, out.Diagnostic, out.Output = subagent.StopAborted, abortText(cause), ""
 	case d.err == nil:
 		out.Stop = subagent.StopCompleted
 	default:
@@ -205,12 +232,16 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 	}
 	if stopErr != nil {
 		out.Cleanup = subagent.CleanupFailed
-		out.Diagnostic = joinText(out.Diagnostic, stopErr.Error())
+		slog.Error("subagent/external: the child's process tree outlived its stop; it stays registered", "pid", r.p.Pid(), "err", stopErr)
 	}
-	return out
+	return out, stopErr == nil
 }
 
-// abortText names why a run was stopped.
+// ErrProtocol marks a driver error that is the child breaking its protocol;
+// a driver wraps it so the diagnostic names that category.
+var ErrProtocol = errors.New("the external child broke its protocol")
+
+// abortText names why a run was stopped, in fixed words (DH-ADR-SUBAGENT-9).
 func abortText(cause error) string {
 	var sc subagent.StopCause
 	switch {
@@ -219,27 +250,24 @@ func abortText(cause error) string {
 	case errors.Is(cause, ErrTimeLimit):
 		return "stopped: time limit"
 	}
-	return "stopped: " + cause.Error()
+	return "stopped"
 }
 
-// failText is the driver's error, with the exit code and the tail of the
-// child's standard error when they say more.
+// failText is the diagnostic of a failed run, in fixed words and closed
+// categories (DH-ADR-SUBAGENT-9): the driver's error and the child's standard
+// error are the host's log's, never the parent's.
 func (r *Run) failText(err error) string {
-	text := err.Error()
-	if code := r.p.ExitCode(); code > 0 {
+	text := "the external child failed"
+	if errors.Is(err, ErrProtocol) {
+		text = ErrProtocol.Error()
+	}
+	code := r.p.ExitCode()
+	if code > 0 {
 		text = fmt.Sprintf("%s (exit code %d)", text, code)
 	}
-	if tail := strings.TrimSpace(string(r.stderr.Collected().Tail)); tail != "" {
-		text = joinText(text, tail)
-	}
+	slog.Warn("subagent/external: the child failed", "pid", r.p.Pid(), "exit", code, "err", err,
+		"stderr", strings.TrimSpace(string(r.stderr.Collected().Tail)))
 	return text
-}
-
-func joinText(a, b string) string {
-	if a == "" {
-		return b
-	}
-	return a + "; " + b
 }
 
 // Done is closed once the run has ended and its process tree is gone, or
