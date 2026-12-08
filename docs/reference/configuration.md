@@ -808,6 +808,7 @@ Type `watch.Options` is set by code, not in a layer.
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `permissionPresets` | boolean |  |  |  |
+| `clientTools` | boolean |  |  |  |
 
 ## wire.stdio
 
