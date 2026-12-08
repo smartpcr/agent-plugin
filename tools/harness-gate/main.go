@@ -385,7 +385,9 @@ func runPreflight(ctx context.Context, args []string, stdout, stderr io.Writer) 
 // 8.1) it prints only the IDs that variant of the story's evidence/variants.md
 // runs, after the variant list passes its cross-reference with the index. With
 // --inputs it prints instead the space-separated DSH_SCENARIO_* inputs the scenario
-// tests of those IDs read (variants.InputsFor), the inputs the job must set.
+// tests of those IDs read (variants.InputsFor), the inputs the job must set. For a
+// harness:DSH-M5 stage it first exits 1 naming each scenario of the stage that is not
+// authored with a preflight and a cleanup call (acceptance.RequireAuthored, M5-W-5).
 func runRequire(args []string, stdout, stderr io.Writer) int {
 	var stage, variant, story string
 	var inputs bool
@@ -410,6 +412,10 @@ func runRequire(args []string, stdout, stderr io.Writer) int {
 	}
 	ids, err := x.Required(strings.TrimSpace(stage))
 	if err != nil {
+		fmt.Fprintf(stderr, "harness-gate require: %v\n", err)
+		return 1
+	}
+	if err := acceptance.RequireAuthored(abs, x, strings.TrimSpace(stage)); err != nil {
 		fmt.Fprintf(stderr, "harness-gate require: %v\n", err)
 		return 1
 	}

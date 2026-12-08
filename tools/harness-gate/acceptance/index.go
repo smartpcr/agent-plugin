@@ -40,9 +40,10 @@
 // evidence that passes it (evidence: replay, real-model or no-model; harness:DSH-M3
 // tech-spec sec. 4.2): real-model needs a credential other than none, replay and
 // no-model need credential none (M3-C-6), and an entry without the line is
-// unstated, as every M1 and M2 entry is. The file is read by a strict
-// line parser that accepts exactly this shape (comments and blank lines aside), so
-// the gate needs no YAML dependency.
+// unstated, as every M1 and M2 entry is. CheckM5Index holds the harness:DSH-M5 keys
+// (DH-S-49..DH-S-59) to the plan's lists and authoring stages. The file is read by a
+// strict line parser that accepts exactly this shape (comments and blank lines
+// aside), so the gate needs no YAML dependency.
 package acceptance
 
 import (
