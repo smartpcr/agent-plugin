@@ -462,6 +462,35 @@ func TestCrossCompileBuildsSixTargets(t *testing.T) {
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("output does not report %q:\n%s", line, out.String())
 		}
+		line = fmt.Sprintf("no cloud vendor package in the untagged cmd/dsh's graph (%s/%s)", tgt.GOOS, tgt.GOARCH)
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("output does not report %q:\n%s", line, out.String())
+		}
+	}
+	for _, line := range []string{
+		"ok   .goreleaser.dsh.yaml: untagged release build",
+		"go build -tags=dsh_bedrock -o ",
+		"go build -tags=dsh_vertex -o ",
+		"go build -tags=dsh_azure -o ",
+		"go build -tags=dsh_bedrock,dsh_vertex,dsh_azure -o ",
+	} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("output does not report %q:\n%s", line, out.String())
+		}
+	}
+}
+
+// TestCloudPackagesNamesVendorPaths: the untagged graph check names each package of
+// a cloud vendor in a cgoListFormat listing and nothing else (D-M5-3).
+func TestCloudPackagesNamesVendorPaths(t *testing.T) {
+	listing := "go: downloading example.com/x v1.0.0\n" +
+		"github.com/aws/aws-sdk-go-v2/aws/signer/v4 []\r\n" +
+		"github.com/awslabs/other []\n" +
+		"golang.org/x/oauth2/google []\n" +
+		"github.com/smartpcr/agent-plugin/src/harness/cmd/dsh []\n"
+	want := []string{"github.com/aws/aws-sdk-go-v2/aws/signer/v4", "golang.org/x/oauth2/google"}
+	if got := cloudPackages(listing); !slices.Equal(got, want) {
+		t.Errorf("cloudPackages = %q, want %q", got, want)
 	}
 }
 

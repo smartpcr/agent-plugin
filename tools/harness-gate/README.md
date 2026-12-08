@@ -31,7 +31,7 @@ The module has its own `go.mod` and is not part of the root `go.work`; run it wi
 | 1 | `gofmt` | any `.go` file not `gofmt`-formatted (`testdata/`, `vendor/`, nested modules skipped) |
 | 2 | `vet` | `go vet ./...`, then the own analyzers through `go vet -vettool=<harness-gate>` (QG-2), each with `-tags=`, `-tags=replay,scenario,bench` and `-tags=e2e` (the e2e layer and the `bench` files are vetted, never run: M1-D-GATE-25 A). A standard `go vet` finding always fails; an own-analyzer finding fails only when it is beyond the [vet baseline](#vet-baseline) (DH-ADR-42). Then it prints `exceptions: N`, the accepted `//lint:ignore` directives of the modules (see [Site exceptions](#site-exceptions-lintignore)) |
 | 3 | `staticcheck` | any finding of the pinned staticcheck (default checks), run per module with `-tags=` and `-tags=replay,scenario,bench` from the binary of the tools module's `tool` line (`go tool -n staticcheck`); the output names the check, for example `SA4000` (M1-G-TOOL-1) |
-| 4 | `modules` | in every product, test and tools module: `go mod tidy -diff` prints anything, or `go mod verify` fails; then a module rule of `modcheck` (RM-1 to RM-4, `src/go` requiring anything) or a pin without a reason comment (RM-10). See [Modules](#modules-modcheck) |
+| 4 | `modules` | in every product, test and tools module: `go mod tidy -diff` prints anything, or `go mod verify` fails; then a module rule of `modcheck` (RM-1 to RM-4, `src/go` requiring anything) or a pin without a reason comment (RM-10), or a cloud module required by a product or test module that its `docs/harness/libs` record does not name (M5-C-3). See [Modules](#modules-modcheck) |
 | 5 | `test` | `go test -tags= -race -shuffle=on -count=1 ./...` per module with `CGO_ENABLED=1` (QG-4); the `replay` and `scenario` layers are excluded |
 | 6 | `coverage` | any package under 85% of statements, profiles merged across processes (QG-3); the packages of `CoverageDebt` are held to their pinned floor until they reach 85% |
 | 7 | `trace` | `tools/harness-trace verify` (QG-9), then the [`trace-tests`](#test-traceability-dshtest-trace-tests-m1-g-close-9) check for DH-S-1 through the index's `built-through`: a required `DH-T` ID that no test names and no backed deferral defers, a deferral impl.md does not back, a misplaced directive or a broken deliverable link (step 18.1.4). Both checks run and both failures are named; a root without the tool, impl.md or the index fails |
@@ -39,7 +39,7 @@ The module has its own `go.mod` and is not part of the root `go.work`; run it wi
 | 9 | `policy-text` | a file under `src/harness/internal/world/sandbox/policy/text/` without a passed `DH-E-SANDBOX-7` row of `DH-S-17.md` recording that file's SHA-256 (M2-C-6); see [Sandbox policy text](#sandbox-policy-text-m2-c-6) |
 | 10 | `budget` | a `TestBudget*` test over its compiled-in budget (QG-7) |
 | 11 | `harness-replay` | `go test -count=1 -tags=replay ./test/replay/...` in the dsh module: a committed recording of `src/harness/test/replay/testdata` that the built `dsh` (testhook tag) replays without a key to a different normalised log, workspace or model requests, or two replays that differ (`DH-T-TOOLCHAIN-1`, `-5`; decision `replay-gate-step-dh-s-16`). `DSH_REPLAY_REFRESH` is never passed on; a dsh module without `test/replay` fails |
-| 12 | `cross-compile` | `GOWORK=off CGO_ENABLED=0 go build ./cmd/dsh` for linux, darwin, windows × amd64, arm64 (QG-8); per target, `CGO_ENABLED=1 go list -deps -f '{{if not .Standard}}{{.ImportPath}} {{.CgoFiles}}{{end}}' ./cmd/dsh` fails the gate, naming the package, when a package outside the reviewed `CgoFallbacks` list in `gates.go` has cgo files. The listing enables cgo because the go tool drops cgo files from a `CGO_ENABLED=0` listing, so a dependency with a pure-Go fallback would hide (INV-13, M4-C-2, fact F-3) |
+| 12 | `cross-compile` | `GOWORK=off CGO_ENABLED=0 go build ./cmd/dsh` for linux, darwin, windows × amd64, arm64 (QG-8); per target, `CGO_ENABLED=1 go list -deps -f '{{if not .Standard}}{{.ImportPath}} {{.CgoFiles}}{{end}}' ./cmd/dsh` fails the gate, naming the package, when a package outside the reviewed `CgoFallbacks` list in `gates.go` has cgo files. The listing enables cgo because the go tool drops cgo files from a `CGO_ENABLED=0` listing, so a dependency with a pure-Go fallback would hide (INV-13, M4-C-2, fact F-3). The same listings fail the gate when a package of a cloud vendor (`modcheck.CloudVendorOf`) is in the untagged graph (D-M5-3, INV-M5-6). Then, for the host only, `go build -tags=<tags> ./cmd/dsh` of each tagged build in `variants.Builds` (`dsh_bedrock`, `dsh_vertex`, `dsh_azure`, and all three) into a scratch directory, and each release configuration (`variants.ReleaseConfigs`) must set no build tags (`variants.CheckReleaseUntagged`) |
 | 13 | `vulncheck` | `govulncheck ./...` per module reports a vulnerability the code reaches (exit 3), or the vulnerability database cannot be read or reached (exit 1): it fails and is re-run, it never skips. `Config.VulnDB` selects `-db`; the default is `https://vuln.go.dev`. It is the one gate that needs the network, so it runs after every local check (M1-G-TOOL-4, M1-D-TOOL-1 (a)) |
 | 14 | `self` | the gate's own tests: `GOWORK=off go test -tags= -count=1 -skip '^TestRepositoryPassesEveryGate$' ./...` in `tools/harness-gate`, without the `e2e` tag (that test runs this list and would recurse); a root without the module fails (M1-G-TOOL-3) |
 
@@ -74,6 +74,24 @@ the entries inside (RM-10, DH-ADR-TOOLCHAIN-11). The `modules` gate runs
 `go mod tidy -diff` and `go mod verify` in each module, then `CheckToolchain11` and
 `CheckRepoReasons` on the checkout (a single-module root: `CheckReasons` on its
 `go.mod`). `TestCordisModuleIsStandardLibraryOnly` is the `src/go` rule.
+
+**Cloud modules (M5-C-3, `cloud.go`).** `CloudVendors` registers the three cloud
+platforms the model providers may reach, each with the build tag that alone may link
+its modules (`dsh_bedrock`, `dsh_vertex`, `dsh_azure`; `variants.CloudTags`), its
+justification record in `docs/harness/libs/` and its module path prefixes:
+
+| vendor | tag | record | prefixes |
+|--------|-----|--------|----------|
+| AWS | `dsh_bedrock` | `aws-sdk-go-v2.md` | `github.com/aws` |
+| Google | `dsh_vertex` | `golang-oauth2-google.md` | `cloud.google.com`, `google.golang.org/api`, `github.com/googleapis`, `golang.org/x/oauth2` |
+| Azure | `dsh_azure` | `azure-sdk-for-go-azidentity.md` | `github.com/Azure`, `github.com/AzureAD` |
+
+The `modules` gate runs `CheckCloudJustifications`: a `require` (direct or indirect)
+of a product or test module under one of these prefixes fails, naming the file and
+line, unless the vendor's record names that module path in backticks; the record is
+written before the import. Tools modules are not checked: they are never linked into
+a shipped binary, and `tools/hugo` and `tools/goreleaser` require cloud modules of
+their own.
 
 The pins' git checks are `TestPinsResolveToCommittedModules` (the `self` gate): each
 pinned commit, or the `<dir>/<version>` tag of a release pin, is in the checkout, has
