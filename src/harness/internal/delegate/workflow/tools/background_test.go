@@ -2,11 +2,13 @@ package tools_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,9 +18,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
 	wtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
@@ -191,6 +195,139 @@ func TestSettledBackgroundJobRevokesItsToken(t *testing.T) {
 				t.Fatal("a settled job's token was accepted")
 			}
 		})
+	}
+}
+
+// Scenario "Background nested call keeps the hosting call as parent" (P-21,
+// DH-D-PTC-6) on a SQLite home: a background run started by workflow call C
+// and registered as job J makes a nested call only after C has returned; read
+// back from the reopened store, its tool/nested-call and tool/nested-result
+// carry parent C, not J, and the run's workflow/run-start carries jobId J.
+//
+//dsh:test DH-T-PTC-13
+func TestBackgroundNestedCallKeepsTheHostingCallAsParent(t *testing.T) {
+	ctx := context.Background()
+	const c = "wf-call-1"
+	path := filepath.Join(t.TempDir(), "dsh.db")
+	ss, closeHome := openHome(t, path)
+	h, err := ss.Create(ctx, nil, session.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close(ctx) })
+	gate := filepath.Join(t.TempDir(), "gate")
+	in := map[string]any{"meta": map[string]string{"name": "demo", "description": "a test run"},
+		"script": "await " + gate + "\ncall read_file {\"path\":\"late.txt\"}\n", "interpreter": "test", "run_in_background": true}
+	sess, _ := ss.Get(h.ID())
+	askWorkflow(t, sess, c, in)
+	r, reg := newBackgroundRig(t)
+	r.log.next = sess
+	res := r.callArgs(t, ctx, in)
+	out, ok := res.Value.(wtools.Result)
+	if res.IsError || !ok || out.JobID == "" {
+		t.Fatalf("result %+v", res)
+	}
+	// C has returned: only now does the script make its nested call.
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	if v, err := reg.Wait(wctx, jobs.ID(out.JobID), jobs.AgentCaller(owner)); err != nil || v.Status != jobs.StatusCompleted {
+		t.Fatalf("job %+v, %v; want completed", v, err)
+	}
+	if err := h.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := closeHome(); err != nil {
+		t.Fatal(err)
+	}
+
+	ss, _ = openHome(t, path)
+	rd, done, err := ss.OpenRead(ctx, h.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	evs, err := rd.Read(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls, results, starts int
+	for _, ev := range evs {
+		switch ev.Type() {
+		case tools.NestedCallType.Name():
+			p, err := tools.NestedCallType.As(ev)
+			if err != nil || p.Parent != c || p.Name != "read_file" {
+				t.Fatalf("tool/nested-call %+v, %v; want parent %s", p, err, c)
+			}
+			calls++
+		case tools.NestedResultType.Name():
+			p, err := tools.NestedResultType.As(ev)
+			if err != nil || p.Parent != c || p.IsError {
+				t.Fatalf("tool/nested-result %+v, %v; want parent %s", p, err, c)
+			}
+			results++
+		case workflow.RunStartType.Name():
+			p, err := workflow.RunStartType.As(ev)
+			if err != nil || !p.Background || p.JobID != out.JobID || p.HostingCall != c {
+				t.Fatalf("workflow/run-start %+v, %v; want jobId %s", p, err, out.JobID)
+			}
+			starts++
+		}
+	}
+	if calls != 1 || results != 1 || starts != 1 {
+		t.Fatalf("stored %d nested calls, %d nested results, %d run starts; want 1 each", calls, results, starts)
+	}
+}
+
+// openHome is a session service over a SQLite home at path, and its close,
+// which the cleanup also runs.
+func openHome(t *testing.T, path string) (session.Service, func() error) {
+	t.Helper()
+	h, err := sqlite.Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeHome := sync.OnceValue(func() error { return h.Close(context.Background()) })
+	t.Cleanup(func() { _ = closeHome() })
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	scope.NewTable(root)
+	return session.NewService(root, h, session.Config{}), closeHome
+}
+
+// askWorkflow appends the turn whose assistant message asks for the workflow
+// call id with args in, so the pipeline's tool/call answers it.
+func askWorkflow(t *testing.T, s session.Session, id string, in map[string]any) {
+	t.Helper()
+	args, _ := json.Marshal(in)
+	user, err := vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.TextBlock("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, err := vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ToolUseBlock(id, wtools.ToolName, args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mk := range []func() (event.Draft, error){
+		func() (event.Draft, error) { return event.TurnStartType.Draft(event.TurnStart{Turn: 1}) },
+		func() (event.Draft, error) { return event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}) },
+		func() (event.Draft, error) {
+			return event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: user})
+		},
+		func() (event.Draft, error) {
+			return event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: asked})
+		},
+	} {
+		d, err := mk()
+		if err == nil {
+			_, err = s.Append(context.Background(), d)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

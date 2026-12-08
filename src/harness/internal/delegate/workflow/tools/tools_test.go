@@ -80,6 +80,12 @@ func interpret(path string) int {
 			return n
 		case "hang":
 			time.Sleep(time.Hour)
+		case "await":
+			// Waits until the test creates the file arg.
+			if !awaitFile(arg) {
+				fmt.Fprintln(os.Stderr, "never released:", arg)
+				return 6
+			}
 		case "keep":
 			// The endpoint and the token, for the test to try after the run.
 			kept := os.Getenv(tools.EnvEndpoint) + "\n" + os.Getenv(tools.EnvToken)
@@ -101,6 +107,23 @@ func interpret(path string) int {
 	return 0
 }
 
+// awaitFile reports whether path exists within a minute.
+func awaitFile(path string) bool {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(time.Minute)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		select {
+		case <-deadline:
+			return false
+		case <-tick.C:
+		}
+	}
+}
+
 type trustedSandbox struct{ sandbox.Service }
 
 func (trustedSandbox) Prepare(context.Context, sandbox.Policy, []string) (sandbox.Launch, error) {
@@ -117,23 +140,35 @@ type recLog struct {
 	failType string
 	// flushed is how many drafts the last successful flush made durable.
 	flushed int
+	// next, when set, is a real session every draft is also appended to.
+	next workflow.Log
 }
 
-func (l *recLog) Append(_ context.Context, d event.Draft) (event.Receipt, error) {
+func (l *recLog) Append(ctx context.Context, d event.Draft) (event.Receipt, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if (l.failEnd == "append" && d.Type() == "workflow/run-end") || (l.failType != "" && d.Type() == l.failType) {
 		return event.Receipt{}, errors.New("disk full")
 	}
+	if l.next != nil {
+		if _, err := l.next.Append(ctx, d); err != nil {
+			return event.Receipt{}, err
+		}
+	}
 	l.drafts = append(l.drafts, d)
 	return event.Receipt{}, nil
 }
 
-func (l *recLog) Flush(context.Context) (event.Offset, error) {
+func (l *recLog) Flush(ctx context.Context) (event.Offset, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if n := len(l.drafts); l.failEnd == "flush" && n > 0 && l.drafts[n-1].Type() == "workflow/run-end" {
 		return 0, errors.New("disk full")
+	}
+	if l.next != nil {
+		if _, err := l.next.Flush(ctx); err != nil {
+			return 0, err
+		}
 	}
 	l.flushed = len(l.drafts)
 	return 0, nil
