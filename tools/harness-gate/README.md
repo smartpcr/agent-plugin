@@ -62,7 +62,7 @@ only) and knows three classes of module:
 
 | class | modules | rules |
 |-------|---------|-------|
-| product (RM-1) | `src/go`, `src/sdk`, `src/harness` | exactly these three, all in `go.work`, one go floor (RM-2), no `replace` (RM-4), `src/sdk` and `src/go` require nothing (RM-3, M1-D-TOOL-4), `src/harness` pins `src/go` and `src/sdk` at real revisions with their `go.sum` lines |
+| product (RM-1) | `src/go`, `src/sdk`, `src/harness` | exactly these three, all in `go.work`, one go floor (RM-2), no `replace` (RM-4), `src/sdk` and `src/go` require nothing (RM-3, M1-D-TOOL-4), `src/harness` pins `src/go` and `src/sdk` at real revisions with their `go.sum` lines, each already on the base branch (below) |
 | test | `<product>/test/e2e`, today `src/go/test/e2e` | outside the RM-1 count and `go.work`; module path `<product path>/test/e2e`, on the floor; its one allowed `replace` points its own product module at a checkout directory |
 | tools | `tools/<name>`: `tools/harness-gate`, `tools/harness-trace` | outside `go.work`, run with `GOWORK=off` |
 
@@ -74,6 +74,14 @@ the entries inside (RM-10, DH-ADR-TOOLCHAIN-11). The `modules` gate runs
 `go mod tidy -diff` and `go mod verify` in each module, then `CheckToolchain11` and
 `CheckRepoReasons` on the checkout (a single-module root: `CheckReasons` on its
 `go.mod`). `TestCordisModuleIsStandardLibraryOnly` is the `src/go` rule.
+
+The pins' git checks are `TestPinsResolveToCommittedModules` (the `self` gate): each
+pinned commit, or the `<dir>/<version>` tag of a release pin, is in the checkout, has
+the pseudo-version's time and the `go.sum` hash of its `go.mod`, and is an ancestor of
+the base branch (`origin/$GITHUB_BASE_REF` in a pull request, else `origin/main`). A PR
+build has the PR's own commits, so without that last check a pin at one of them passes
+and is orphaned by the squash merge. On GitHub Actions an unresolvable base fails;
+elsewhere (a clone without `origin`) the ancestry check is logged and not run.
 
 The cordis suites run in their test module, with the workspace off (the module is
 not in `go.work`):
