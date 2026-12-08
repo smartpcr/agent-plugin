@@ -275,6 +275,53 @@ func TestRenderCapsAndNotices(t *testing.T) {
 	}
 }
 
+// The renderer maps a location only once it is shown: past maxLocations or the
+// byte budget no further file is read, however many the server returned.
+func TestRenderReadsOnlyShownFiles(t *testing.T) {
+	root, wd := workspace(t, map[string]string{"a.go": "x\n"})
+	var opened []string
+	counting := opener(func(ctx context.Context, r fs.Ref, within string, limit int64) (io.ReadCloser, fs.Info, error) {
+		opened = append(opened, r.Path)
+		return io.NopCloser(strings.NewReader("x\n")), fs.Info{}, nil
+	})
+	files := func() (fs.BoundedOpener, bool) { return counting, true }
+	locs := make([]lsp.Location, 50)
+	for i := range locs {
+		locs[i] = lsp.Location{Path: filepath.Join(root, "f"+itoa(i)+".go")}
+	}
+	syms := make([]lsp.Symbol, len(locs))
+	for i, l := range locs {
+		syms[i] = lsp.Symbol{Name: "s", Kind: "variable", Location: l}
+	}
+	for _, tc := range []struct {
+		name  string
+		cfg   Config
+		res   lsp.Result
+		in    In
+		reads int
+	}{
+		{"references over maxLocations", Config{MaxLocations: 3}, lsp.Result{Provider: "p", Locations: locs},
+			In{Operation: "references", FilePath: "a.go", Line: 1, Character: 1}, 3},
+		{"symbols over maxLocations", Config{MaxLocations: 3}, lsp.Result{Provider: "p", Symbols: syms},
+			In{Operation: "workspace_symbols", Query: "s"}, 3},
+		{"references over maxResultBytes", Config{MaxResultBytes: 30}, lsp.Result{Provider: "p", Locations: locs},
+			In{Operation: "references", FilePath: "a.go", Line: 1, Character: 1}, 2},
+	} {
+		opened = nil
+		out, err := New(&fakeService{res: tc.res}, tc.cfg, Options{Workdir: wd, Files: files}).Run(t.Context(), tc.in, run())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		mapped := slices.DeleteFunc(slices.Clone(opened), func(p string) bool { return p == filepath.Join(root, "a.go") })
+		if len(mapped) != tc.reads {
+			t.Errorf("%s: read %d result files, want %d", tc.name, len(mapped), tc.reads)
+		}
+		if !strings.HasSuffix(out, "[The result was cut; narrow the request to see the rest.]\n") {
+			t.Errorf("%s: not marked cut:\n%s", tc.name, out)
+		}
+	}
+}
+
 // tool.lsp registers the tool, offered only while lsp.service has a provider.
 func TestComponentOffersTheToolWhileAProviderIsRegistered(t *testing.T) {
 	root := cordis.New()

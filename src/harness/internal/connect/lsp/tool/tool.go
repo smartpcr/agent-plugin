@@ -307,13 +307,16 @@ func (t *Tool) render(op lsp.Operation, r lsp.Result, m *mapper) string {
 	}
 	cut := r.Truncated
 	n := 0
-	item := func(s string) {
-		if n == t.cfg.MaxLocations {
+	// item renders one entry lazily: once the entry or byte cap is reached it
+	// stops without calling render, so no file is read for an entry not shown.
+	item := func(render func() string) bool {
+		if n == t.cfg.MaxLocations || b.Len() > t.cfg.MaxResultBytes {
 			cut = true
-			return
+			return false
 		}
 		n++
-		b.WriteString(s + "\n")
+		b.WriteString(render() + "\n")
+		return true
 	}
 	switch {
 	case op == lsp.OpHover:
@@ -323,29 +326,39 @@ func (t *Tool) render(op lsp.Operation, r lsp.Result, m *mapper) string {
 		b.WriteString(r.Hover)
 	case op == lsp.OpDiagnostics:
 		for _, d := range r.Diagnostics {
-			tag := strings.TrimSpace(strings.Join([]string{d.Source, d.Code}, " "))
-			if tag != "" {
-				tag = " [" + tag + "]"
+			if !item(func() string {
+				tag := strings.TrimSpace(strings.Join([]string{d.Source, d.Code}, " "))
+				if tag != "" {
+					tag = " [" + tag + "]"
+				}
+				return fmt.Sprintf("%s %s%s: %s", m.at(m.file, d.Range.Start), orDefault(d.Severity, "error"), tag, oneLine(d.Message))
+			}) {
+				break
 			}
-			item(fmt.Sprintf("%s %s%s: %s", m.at(m.file, d.Range.Start), orDefault(d.Severity, "error"), tag, oneLine(d.Message)))
 		}
 		if len(r.Diagnostics) == 0 {
 			b.WriteString("No diagnostics.\n")
 		}
 	case op == lsp.OpDocumentSymbols || op == lsp.OpWorkspaceSymbols:
 		for _, s := range r.Symbols {
-			c := ""
-			if s.Container != "" {
-				c = " in " + s.Container
+			if !item(func() string {
+				c := ""
+				if s.Container != "" {
+					c = " in " + s.Container
+				}
+				return fmt.Sprintf("%s %s%s %s", s.Kind, s.Name, c, m.loc(s.Location))
+			}) {
+				break
 			}
-			item(fmt.Sprintf("%s %s%s %s", s.Kind, s.Name, c, m.loc(s.Location)))
 		}
 		if len(r.Symbols) == 0 {
 			b.WriteString("No symbols.\n")
 		}
 	default:
 		for _, l := range r.Locations {
-			item(m.loc(l))
+			if !item(func() string { return m.loc(l) }) {
+				break
+			}
 		}
 		if len(r.Locations) == 0 {
 			b.WriteString("No locations.\n")
