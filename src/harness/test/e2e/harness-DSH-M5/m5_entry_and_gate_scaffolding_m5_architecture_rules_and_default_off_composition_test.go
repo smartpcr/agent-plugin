@@ -272,16 +272,19 @@ func (s *m5arState) rule7Evaluates() error {
 	return nil
 }
 
-// m5arDetachSubject is the directory a rule 7 violation is about: its first
-// word ("<dir> sets subprocess.Spec.Detach (...)"); the allow-list the message
-// also quotes is not its subject.
-func m5arDetachSubject(v string) string {
+// m5arDetachNames reports whether rule 7 violation v is about dir. Its subject
+// is the first word, either the directory itself ("<dir> sets ...", "<dir>: ...")
+// or, like the sibling source checks Spawns and the egress census, a
+// fset.Position inside it ("<dir>/<file>.go:3:9: ..."). Only the first word is
+// read: the allow-list the message may also quote is not its subject.
+func m5arDetachNames(v, dir string) bool {
 	subject, _, _ := strings.Cut(v, " ")
-	return subject
+	subject = strings.TrimSuffix(strings.ReplaceAll(subject, `\`, "/"), ":")
+	return subject == dir || strings.HasPrefix(subject, dir+"/") || strings.HasPrefix(subject, dir+":")
 }
 
 func (s *m5arState) exactlyOneRule7ViolationNames(dir string) error {
-	if len(s.detaches) != 1 || m5arDetachSubject(s.detaches[0]) != dir {
+	if len(s.detaches) != 1 || !m5arDetachNames(s.detaches[0], dir) {
 		return fmt.Errorf("rule 7 found %q, want exactly one violation naming %s", s.detaches, dir)
 	}
 	if !strings.Contains(s.detaches[0], "Detach") {
@@ -295,7 +298,7 @@ func (s *m5arState) noRule7ViolationNames(dir string) error {
 		return fmt.Errorf("%s is not in the tree, so its passing proves nothing", dir)
 	}
 	for _, v := range s.detaches {
-		if m5arDetachSubject(v) == dir {
+		if m5arDetachNames(v, dir) {
 			return fmt.Errorf("rule 7 rejected allow-listed %s: %s", dir, v)
 		}
 	}
