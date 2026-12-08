@@ -77,15 +77,24 @@ type Client struct {
 	diags    map[string]diagReport
 	diagSeq  int
 	diagCh   chan struct{}
-	closing  sync.WaitGroup // closes of servers taken off conn, which Close awaits
+	// versionedGen is the generation of the live server once it has sent a
+	// versioned diagnostics report; its versionless reports are then the
+	// clearing reports of closed documents, never a fresh answer.
+	versionedGen int
+	closing      sync.WaitGroup // closes of servers taken off conn, which Close awaits
 
 	docMu sync.Mutex // the table and every document notification, in order
 	docs  map[string]*document
+	// lastVersion is the last document version handed out. Versions rise
+	// across the whole client, so a reopened document never reuses the
+	// version of its closed copy, whose clearing report may still be in flight.
+	lastVersion int
 }
 
 // document is one open document. sentGen and sentVersion are the server
 // generation and version the server last received; sentSeq is the diagnostics
-// sequence at that send, so only a later report of that generation is fresh.
+// sequence at that send, so only a later report of that generation is fresh
+// from a server that does not version its reports.
 type document struct {
 	lang, text                    string
 	version, refs                 int
@@ -93,10 +102,13 @@ type document struct {
 }
 
 // diagReport is a document's last diagnostics, with the generation of the
-// server that reported them.
+// server that reported them and the document version they are for, when the
+// server said (versioned).
 type diagReport struct {
-	list     []Diagnostic
-	seq, gen int
+	list      []Diagnostic
+	seq, gen  int
+	version   int
+	versioned bool
 }
 
 // NewClient returns a client with no server running.
@@ -342,11 +354,13 @@ func (c *Client) acquire(uri string, q Query) {
 	d := c.docs[uri]
 	switch {
 	case d == nil:
-		d = &document{lang: c.o.Languages[Ext(q.Path)], text: q.Text, version: 1}
+		c.lastVersion++
+		d = &document{lang: c.o.Languages[Ext(q.Path)], text: q.Text, version: c.lastVersion}
 		c.docs[uri] = d
 	case d.text != q.Text:
+		c.lastVersion++
 		d.text = q.Text
-		d.version++
+		d.version = c.lastVersion
 	}
 	d.refs++
 }
@@ -440,18 +454,18 @@ func (c *Client) run(ctx context.Context, conn Conn, gen int, q Query, uri strin
 }
 
 // diagnostics answers from the server's pushed reports. A report is fresh only
-// when the live server (generation gen) made it after it last received the
-// document; otherwise it waits for one up to q.Wait and then answers the last
+// when the live server (generation gen) made it for the document it last
+// received; otherwise it waits for one up to q.Wait and then answers the last
 // report, whichever server made it, marked Stale.
 func (c *Client) diagnostics(ctx context.Context, conn Conn, gen int, q Query, uri string) (Result, error) {
 	wait := q.Wait
 	if wait <= 0 {
 		wait = DefaultDiagnosticsWait
 	}
-	since := 0
+	since, sent := 0, 0
 	c.docMu.Lock()
 	if d := c.docs[uri]; d != nil && d.sentGen == gen {
-		since = d.sentSeq
+		since, sent = d.sentSeq, d.sentVersion
 	}
 	c.docMu.Unlock()
 	key := docKey(q.Path)
@@ -459,9 +473,10 @@ func (c *Client) diagnostics(ctx context.Context, conn Conn, gen int, q Query, u
 	for {
 		c.mu.Lock()
 		r, known := c.diags[key]
+		versioned := c.versionedGen == gen
 		ch := c.diagCh
 		c.mu.Unlock()
-		if known && r.gen == gen && r.seq > since {
+		if known && fresh(r, gen, since, sent, versioned) {
 			return Result{Diagnostics: r.list, Indexing: c.indexing()}, nil
 		}
 		if deadline == nil {
@@ -476,6 +491,26 @@ func (c *Client) diagnostics(ctx context.Context, conn Conn, gen int, q Query, u
 		case <-ctx.Done():
 			return Result{}, ctx.Err()
 		}
+	}
+}
+
+// fresh reports whether r, the last report on a document, answers the copy that
+// the server of generation gen last received: version sent, sent when the
+// diagnostics sequence was since. A versioned report is fresh for that version
+// or a later one (a concurrent query's newer text, which the table now holds);
+// a closed copy's clearing report carries an older version or none. The
+// arrival order decides only for a server that versions no report, or when no
+// document was sent (a server that reads files itself).
+func fresh(r diagReport, gen, since, sent int, versioned bool) bool {
+	switch {
+	case r.gen != gen:
+		return false
+	case sent == 0:
+		return r.seq > since
+	case r.versioned:
+		return r.version >= sent
+	default:
+		return !versioned && r.seq > since
 	}
 }
 
@@ -504,9 +539,24 @@ func (c *Client) notification(gen int, method string, params json.RawMessage) {
 				list = append(list, d)
 			}
 		}
+		key := docKey(path)
 		c.mu.Lock()
+		if p.Version != nil && gen == c.gen {
+			c.versionedGen = gen
+		}
+		// An older report never displaces a newer one of the same server: a
+		// closed copy's clearing report reaching us after the reopened copy's
+		// report would otherwise turn it stale.
+		if old, ok := c.diags[key]; ok && old.gen == gen && old.versioned && (p.Version == nil || *p.Version < old.version) {
+			c.mu.Unlock()
+			return
+		}
 		c.diagSeq++
-		c.diags[docKey(path)] = diagReport{list: list, seq: c.diagSeq, gen: gen}
+		r := diagReport{list: list, seq: c.diagSeq, gen: gen}
+		if p.Version != nil {
+			r.version, r.versioned = *p.Version, true
+		}
+		c.diags[key] = r
 		close(c.diagCh)
 		c.diagCh = make(chan struct{})
 		c.mu.Unlock()

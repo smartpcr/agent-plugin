@@ -17,13 +17,19 @@ import (
 // fakeServer is a scripted server behind the Conn seam: it logs every message
 // with its generation (one per started process) and can die on chosen calls.
 type fakeServer struct {
-	mu        sync.Mutex
-	log       []string
-	dials     int
-	calls     int
-	crashOn   map[int]bool
-	noSync    bool // the server takes no didOpen/didClose
-	publish   bool // didOpen and didChange draw a diagnostics report
+	mu      sync.Mutex
+	log     []string
+	dials   int
+	calls   int
+	crashOn map[int]bool
+	noSync  bool // the server takes no didOpen/didClose
+	publish bool // didOpen and didChange draw a diagnostics report
+	// clearOn, when set, makes a didClose draw an empty report carrying these
+	// extra fields; it reaches the client only with the next didOpen, as a
+	// clearing report still in flight when the document is reopened does.
+	clearOn   *string
+	cleared   bool
+	late      chan struct{} // when set, the real report waits for it to close
 	hold      chan struct{}
 	answer    string
 	on        Notifications
@@ -104,11 +110,30 @@ func (c *fakeConn) Notify(_ context.Context, method string, params any) error {
 	s := c.s
 	s.mu.Lock()
 	s.log = append(s.log, fmt.Sprintf("%d %s v%d", c.gen, method, p.TextDocument.Version))
-	publish, on := s.publish, s.on
+	publish, on, late := s.publish, s.on, s.late
+	clearing := ""
+	switch {
+	case method == "textDocument/didClose":
+		s.cleared = s.clearOn != nil
+	case s.cleared:
+		s.cleared = false
+		clearing = `{"uri":"` + p.TextDocument.URI + `"` + *s.clearOn + `,"diagnostics":[]}`
+	}
 	s.mu.Unlock()
+	if clearing != "" {
+		on("textDocument/publishDiagnostics", json.RawMessage(clearing))
+	}
 	if publish && method != "textDocument/didClose" {
-		on("textDocument/publishDiagnostics", json.RawMessage(
-			`{"uri":"`+p.TextDocument.URI+`","diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"severity":1,"code":7,"message":"broken"}]}`))
+		report := json.RawMessage(fmt.Sprintf(`{"uri":%q,"version":%d,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"severity":1,"code":7,"message":"broken"}]}`,
+			p.TextDocument.URI, p.TextDocument.Version))
+		if late == nil {
+			on("textDocument/publishDiagnostics", report)
+		} else {
+			go func() {
+				<-late
+				on("textDocument/publishDiagnostics", report)
+			}()
+		}
 	}
 	return nil
 }
@@ -164,8 +189,8 @@ func TestClientRetriesOnceAfterCrashAndReplaysOpenDocuments(t *testing.T) {
 	}
 	want := []string{
 		"1 textDocument/didOpen v1", "1 textDocument/definition", "1 textDocument/didClose v0",
-		"1 textDocument/didOpen v1", "1 textDocument/definition",
-		"2 textDocument/didOpen v1", "2 textDocument/definition", "2 textDocument/didClose v0",
+		"1 textDocument/didOpen v2", "1 textDocument/definition",
+		"2 textDocument/didOpen v2", "2 textDocument/definition", "2 textDocument/didClose v0",
 	}
 	if got := s.entries(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("log:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -322,6 +347,57 @@ func TestClientDiagnosticsOfAReplacedServerAreStale(t *testing.T) {
 	if got := s.entries(); got[2] != "2 textDocument/didOpen v2" {
 		t.Fatalf("replay: %v", got)
 	}
+}
+
+// A server answers didClose with an empty report, which may still be in flight
+// when the next query reopens the document (versionless as pyright sends it, or
+// carrying the closed copy's version). It is never the fresh answer for the
+// reopened copy: the query waits for the report on the version it sent.
+func TestClientDiagnosticsIgnoreTheClearingReportOfAClosedDocument(t *testing.T) {
+	for name, fields := range map[string]string{"versionless": "", "closed version": `,"version":1`} {
+		t.Run(name, func(t *testing.T) {
+			clk := clock.NewManual(time.Unix(0, 0))
+			s := &fakeServer{publish: true, clearOn: &fields}
+			c := newTestClient(s, ClientOptions{Clock: clk})
+			t.Cleanup(func() { _ = c.Close(context.Background()) })
+			q := Query{Operation: OpDiagnostics, Path: testFile, Text: "x", Wait: time.Second}
+			if res, err := c.Query(t.Context(), q); err != nil || res.Stale || len(res.Diagnostics) != 1 {
+				t.Fatalf("first: %+v %v", res, err)
+			}
+			late := make(chan struct{})
+			s.mu.Lock()
+			s.late = late
+			s.mu.Unlock()
+			done := make(chan Result, 1)
+			go func() {
+				r, _ := c.Query(context.Background(), q)
+				done <- r
+			}()
+			select {
+			case r := <-done:
+				t.Fatalf("answered before the reopened copy's report: %+v", r)
+			case <-waitArmed(clk):
+			}
+			close(late)
+			if r := <-done; r.Stale || len(r.Diagnostics) != 1 {
+				t.Fatalf("after the reopened copy's report: %+v", r)
+			}
+			if got := s.entries(); got[2] != "1 textDocument/didOpen v2" {
+				t.Fatalf("reopen: %v", got)
+			}
+		})
+	}
+}
+
+// waitArmed is closed once a timer is armed on clk.
+func waitArmed(clk *clock.Manual) <-chan struct{} {
+	ch := make(chan struct{})
+	go func() {
+		if clk.BlockUntil(1, 10*time.Second) {
+			close(ch)
+		}
+	}()
+	return ch
 }
 
 func TestClientReportsIndexing(t *testing.T) {

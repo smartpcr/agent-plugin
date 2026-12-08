@@ -260,6 +260,7 @@ type wireDiagnostic struct {
 
 type publishDiagnostics struct {
 	URI         string           `json:"uri"`
+	Version     *int             `json:"version"` // nil when the server omits it
 	Diagnostics []wireDiagnostic `json:"diagnostics"`
 }
 
