@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -280,8 +281,10 @@ func (b *Browser) load(ctx context.Context, t *tab, r browser.DocumentRequest) e
 	return nil
 }
 
-// Snapshot is the page's title and refs.
-func (b *Browser) Snapshot(_ context.Context, id string, _ browser.SnapshotOptions) (browser.Snapshot, error) {
+// Snapshot is the page's title and refs. The page is a root node (the title)
+// and one node per ref; a positive MaxNodes keeps the first MaxNodes of them
+// and marks the snapshot truncated when any ref is left out.
+func (b *Browser) Snapshot(_ context.Context, id string, o browser.SnapshotOptions) (browser.Snapshot, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	t, err := b.find(id)
@@ -290,8 +293,18 @@ func (b *Browser) Snapshot(_ context.Context, id string, _ browser.SnapshotOptio
 	}
 	b.p.record(b, "snapshot", t.url)
 	s := b.p.Sites[t.url]
-	return browser.Snapshot{Page: b.page(t), Text: s.Title, Refs: append([]string(nil), s.Refs...),
-		Credential: append([]string(nil), s.Credential...)}, nil
+	refs, cut := s.Refs, false
+	if o.MaxNodes > 0 && 1+len(refs) > o.MaxNodes {
+		refs, cut = refs[:o.MaxNodes-1], true
+	}
+	var cred []string
+	for _, r := range s.Credential {
+		if slices.Contains(refs, r) {
+			cred = append(cred, r)
+		}
+	}
+	return browser.Snapshot{Page: b.page(t), Text: s.Title, Refs: append([]string(nil), refs...),
+		Credential: cred, Truncated: cut}, nil
 }
 
 // Screenshot is a real PNG of ShotWidth by ShotHeight pixels.

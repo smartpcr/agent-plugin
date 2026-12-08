@@ -62,6 +62,31 @@ type earlier struct{}
 func (earlier) Record(context.Context, agent.Ref, browser.StateRecord) error { return nil }
 func (earlier) Recorded(context.Context, agent.Ref) (bool, error)            { return true, nil }
 
+// browser_snapshot says when the snapshot stopped at the node bound, and only
+// then, so that the model does not take a missing element to be absent.
+//
+//dsh:test DH-T-MEDIA-12
+func TestSnapshotMarksTruncation(t *testing.T) {
+	for _, c := range []struct {
+		max int
+		cut bool
+	}{{2, true}, {0, false}} {
+		seam, _ := browser.New(browser.Options{Config: browser.Config{SnapshotMaxNodes: c.max}})
+		release, _ := seam.Register(&fake.Provider{Start: "https://a.example/",
+			Sites: map[string]fake.Site{"https://a.example/": {Title: "A", Refs: []string{"e1", "e2", "e3"}}}})
+		set := browsertools.New(browsertools.Options{Service: func() (browser.Service, bool) { return seam, true }})
+		res, err := set.Snapshot(t.Context(), browsertools.SnapshotIn{}, run("v/text"))
+		release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := res.Parts[len(res.Parts)-1].Text.Text
+		if strings.Contains(out, browsertools.TruncatedNotice) != c.cut || strings.Contains(out, "e3") == c.cut {
+			t.Fatalf("snapshotMaxNodes %d: %q", c.max, out)
+		}
+	}
+}
+
 // A screenshot is stored as an attachment and returned as an image part by
 // reference; a model that takes no images gets a refusal instead. The first
 // result of a browser that replaced an earlier one says so, once.

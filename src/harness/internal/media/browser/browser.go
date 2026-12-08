@@ -177,17 +177,21 @@ type Page struct {
 	HasCredentialField bool   `json:"hasCredentialField,omitempty"`
 }
 
-// SnapshotOptions bounds a snapshot.
+// SnapshotOptions bounds a snapshot: it holds at most MaxNodes accessibility
+// nodes (the service always sets it, at most snapshotMaxNodes).
 type SnapshotOptions struct{ MaxNodes int }
 
 // Snapshot is a tab's accessibility text. Every actionable element carries a
 // ref, valid until the next snapshot of the tab; Credential lists the refs of
-// password and one-time-code fields, which nothing may type into.
+// password and one-time-code fields, which nothing may type into. A provider
+// sets Truncated when it stopped at MaxNodes with nodes of the page left out,
+// so that an element missing from Text is not taken to be absent.
 type Snapshot struct {
 	Page       Page     `json:"page"`
 	Text       string   `json:"text"`
 	Refs       []string `json:"refs"`
 	Credential []string `json:"credential,omitempty"`
+	Truncated  bool     `json:"truncated,omitempty"`
 }
 
 // ShotOptions shapes a screenshot.

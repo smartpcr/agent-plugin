@@ -192,13 +192,7 @@ func (s *Set) Declarations() []*htools.Declaration {
 				return text("%s", sb.String()), nil
 			}),
 		define(s, browser.ToolSnapshot, "Read a tab's page as accessibility text; actionable elements carry a ref for click, type and scroll, valid until the next snapshot.",
-			func(ctx context.Context, b browser.Browser, in SnapshotIn, _ htools.Run) (htools.Content, error) {
-				sn, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{})
-				if err != nil {
-					return htools.Content{}, err
-				}
-				return text("Tab %s, %s (%q):\n%s\nRefs: %s", sn.Page.Tab, sn.Page.URL, sn.Page.Title, sn.Text, strings.Join(sn.Refs, ", ")), nil
-			}),
+			snapshot),
 		define(s, browser.ToolScreenshot, "Take a screenshot of a tab as an image; a point in it can be the target of click, type and scroll.",
 			s.shot),
 		define(s, browser.ToolClick, "Click an element (ref from the last snapshot) or a point (x, y) in the last screenshot.",
@@ -241,6 +235,27 @@ func (s *Set) Declarations() []*htools.Declaration {
 				return text("The condition on %q held.", in.Text), nil
 			}),
 	}
+}
+
+// Snapshot is browser_snapshot on run's session's browser.
+func (s *Set) Snapshot(ctx context.Context, in SnapshotIn, run htools.Run) (htools.Content, error) {
+	return use(ctx, s, in, run, snapshot)
+}
+
+// TruncatedNotice ends a snapshot cut at the node bound, so that the model does
+// not take an element missing from it to be absent from the page.
+const TruncatedNotice = "(truncated: the page has more than this snapshot holds; scroll and snapshot again to see the rest)"
+
+func snapshot(ctx context.Context, b browser.Browser, in SnapshotIn, _ htools.Run) (htools.Content, error) {
+	sn, err := b.Snapshot(ctx, in.Tab, browser.SnapshotOptions{})
+	if err != nil {
+		return htools.Content{}, err
+	}
+	cut := ""
+	if sn.Truncated {
+		cut = "\n" + TruncatedNotice
+	}
+	return text("Tab %s, %s (%q):\n%s\nRefs: %s%s", sn.Page.Tab, sn.Page.URL, sn.Page.Title, sn.Text, strings.Join(sn.Refs, ", "), cut), nil
 }
 
 // Screenshot is browser_screenshot on run's session's browser.

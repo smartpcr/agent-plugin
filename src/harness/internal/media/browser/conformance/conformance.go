@@ -24,7 +24,7 @@ import (
 // Fixture is the site the provider under test serves.
 type Fixture struct {
 	// Public is a page with at least one actionable element and no credential
-	// field.
+	// field, small enough for a whole snapshot under the default bound.
 	Public string
 	// Login is a page with a password field and at least one other field,
 	// whose form submits to another origin the session holds no grant of.
@@ -91,7 +91,25 @@ var Cases = []Case{
 		if len(sn.Refs) == 0 || sn.Text == "" {
 			return fmt.Errorf("snapshot %+v has no text or refs", sn)
 		}
+		if sn.Truncated {
+			return fmt.Errorf("the whole of a small page is marked truncated: %+v", sn)
+		}
 		return b.Click(ctx, "", browser.Target{Ref: sn.Refs[0]})
+	}},
+	{"snapshot-truncation", func(ctx context.Context, s *browser.Seam, f Fixture) error {
+		b, err := opened(ctx, s, f.Public)
+		if err != nil {
+			return err
+		}
+		// One node cannot hold the page and its actionable element.
+		sn, err := b.Snapshot(ctx, "", browser.SnapshotOptions{MaxNodes: 1})
+		if err != nil {
+			return err
+		}
+		if !sn.Truncated || len(sn.Refs) > 1 {
+			return fmt.Errorf("a snapshot bounded to one node is %+v, want it marked truncated", sn)
+		}
+		return nil
 	}},
 	{"stale-reference", func(ctx context.Context, s *browser.Seam, f Fixture) error {
 		b, err := opened(ctx, s, f.Public)

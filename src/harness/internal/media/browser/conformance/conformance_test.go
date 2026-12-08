@@ -84,3 +84,32 @@ func TestUnusableScreenshotFails(t *testing.T) {
 		t.Fatalf("failures %v, want screenshot", failed)
 	}
 }
+
+// unmarked is the fake with snapshots that never say they were cut.
+type unmarked struct{ *fake.Provider }
+
+func (p unmarked) Open(ctx context.Context, r browser.OpenRequest) (browser.Browser, error) {
+	b, err := p.Provider.Open(ctx, r)
+	return unmarkedBrowser{b}, err
+}
+
+type unmarkedBrowser struct{ browser.Browser }
+
+func (b unmarkedBrowser) Snapshot(ctx context.Context, tab string, o browser.SnapshotOptions) (browser.Snapshot, error) {
+	sn, err := b.Browser.Snapshot(ctx, tab, o)
+	sn.Truncated = false
+	return sn, err
+}
+
+// A provider that stops at MaxNodes without marking it fails the truncation
+// case only.
+//
+//dsh:test DH-T-MEDIA-12
+func TestUnmarkedTruncationFails(t *testing.T) {
+	s := suite(false)
+	s.New = func() browser.Provider { return unmarked{&fake.Provider{Sites: sites}} }
+	failed := conformance.Check(context.Background(), s)
+	if len(failed) != 1 || failed["snapshot-truncation"] == nil {
+		t.Fatalf("failures %v, want snapshot-truncation", failed)
+	}
+}
