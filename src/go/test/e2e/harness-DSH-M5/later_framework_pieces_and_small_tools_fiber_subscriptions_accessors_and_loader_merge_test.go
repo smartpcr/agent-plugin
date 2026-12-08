@@ -730,20 +730,54 @@ func (w *fsmWorld) mountedHolds(file, x, y string) error {
 
 func fsmChildID(group, id string) string { return group + loader.Separator + id }
 
+// loaderDiagnosis is what the loader reported: the running entries, the layer file's
+// decoding issues and the error and warning log text (the quiet root keeps it out of
+// the test output), so a wait that times out names the cause.
+func (w *fsmWorld) loaderDiagnosis() string {
+	var layerIssues any
+	if data, err := os.ReadFile(w.layerPath); err != nil {
+		layerIssues = err
+	} else if doc, err := loader.ParseLayer(nil, w.layerPath, data); err != nil {
+		layerIssues = err
+	} else {
+		layerIssues = doc.Issues
+	}
+	return fmt.Sprintf("entries: %v; layer issues: %v; errors: %q; warnings: %q",
+		w.svc.Entries(), layerIssues,
+		testkit.Texts(w.logs, cordis.LevelError), testkit.Texts(w.logs, cordis.LevelWarn))
+}
+
 func (w *fsmWorld) childrenLoaded(x, y, group string) error {
+	// the group itself first: a layer the loader rejects is not a mount without children
+	if err := fsmAwait("load group "+group, &w.settled, func() (bool, string) {
+		entry := w.svc.Find(group)
+		if entry == nil {
+			return false, fmt.Sprintf("no group entry %q; %s", group, w.loaderDiagnosis())
+		}
+		if !w.svc.Options(entry).Group {
+			return false, fmt.Sprintf("entry %q is not a group; %s", group, w.loaderDiagnosis())
+		}
+		fiber := w.svc.Fiber(entry)
+		if fiber == nil || fiber.State() != cordis.Active {
+			return false, fmt.Sprintf("group %s has fiber %v; %s", group, fiber, w.loaderDiagnosis())
+		}
+		return true, ""
+	}); err != nil {
+		return err
+	}
 	for _, id := range []string{x, y} {
 		tree := fsmChildID(group, id)
 		if err := fsmAwait("load "+tree, &w.settled, func() (bool, string) {
 			entry := w.svc.Find(tree)
 			if entry == nil {
-				return false, fmt.Sprintf("no entry %q; entries: %v", tree, w.svc.Entries())
+				return false, fmt.Sprintf("no entry %q; %s", tree, w.loaderDiagnosis())
 			}
 			if entry.ParentID() != group {
 				return false, fmt.Sprintf("%s has parent %q", tree, entry.ParentID())
 			}
 			fiber := w.svc.Fiber(entry)
 			if fiber == nil || fiber.State() != cordis.Active {
-				return false, fmt.Sprintf("%s has fiber %v", tree, fiber)
+				return false, fmt.Sprintf("%s has fiber %v; %s", tree, fiber, w.loaderDiagnosis())
 			}
 			return true, ""
 		}); err != nil {
