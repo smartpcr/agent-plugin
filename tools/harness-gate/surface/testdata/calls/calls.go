@@ -46,11 +46,17 @@ func Root4() { gen(&Service{}) }
 
 func applyAll() { (&Service{}).Apply() }
 
-// Root5 hands applyAll to sync.Once.Do, outside the module: a callback from a
-// library is not followed (Program.Calls).
+// Root5 hands applyAll to sync.Once.Do, outside the module: the library's
+// callback is the edge Root5 -> applyAll (Program.Calls).
 func Root5() {
 	var o sync.Once
 	o.Do(applyAll)
+}
+
+// Root7 hands a closure to sync.Once.Do.
+func Root7() {
+	var o sync.Once
+	o.Do(func() { (&Service{}).Apply() })
 }
 
 // Root6 sends the Service through slices.Clone, outside the module; the type

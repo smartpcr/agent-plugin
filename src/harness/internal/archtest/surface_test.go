@@ -162,6 +162,9 @@ func TestRule10RootsEveryToolBody(t *testing.T) {
 		Call{ToolDefine, m + "delegate/plan.readBody"},
 		Call{ToolDefine + "$1", m + "agent/compact.Tool$1"},
 		Call{m + "agent/compact.Tool$1", ConfigApply},
+		// A model-reachable declarer reaches each body only through Define's
+		// shared node; the bodies are roots of their own, the declarer is not.
+		Call{m + "connect/web/tools.Set.Declarations", ToolDefine},
 	)
 	got := checkSurface(s)["10"]
 	want := []string{

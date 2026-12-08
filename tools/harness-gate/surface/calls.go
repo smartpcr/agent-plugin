@@ -8,39 +8,54 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// Calls returns the call graph as named edges among the module's own functions,
-// sorted and without duplicates or self-edges. A closure is named by the
-// function declaring it with its $N suffix ("pkg.Func$1"), a generic instance by
-// its generic function, and a bound-method or thunk wrapper by its method, so
-// "pkg.Type.Method" names the method whatever the receiver.
+// Calls returns the call graph as named edges, sorted and without duplicates or
+// self-edges, every function named as Name names it.
 //
-// VTA's type flow runs over the whole program, so a value that travels through
-// a library (a cordis-injected service, an Applier in slices.Clone) still yields
-// the direct module edge to the method it reaches. A function outside the module
-// is not kept as a step of a path: the graph is context-insensitive, and a
-// shared library function (sync.Once.Do, fmt.Sprintf) would join every caller
-// to every callback any package hands it. A function value given to a library
-// and called back from there is therefore not followed.
+// Every edge of the VTA graph between two functions of the module is emitted;
+// VTA's type flow runs over the whole program, so an interface value or a
+// function value that travels through a library (a cordis-injected service, an
+// Applier in slices.Clone) still yields the direct edge to what it reaches.
+// The graph is context-insensitive, so a library function shared by many
+// callers (sync.Once.Do, fmt.Sprintf, http.Handler) would join every caller to
+// every callback any package hands it; the edges into and out of a library are
+// therefore folded per call site instead: a module function that passes a
+// module function value (a function, a closure or a method value) to a call of
+// a function outside the module gets an edge to that function, which is the
+// call the library may make on its behalf.
 func (p *Program) Calls() []Call {
-	inModule := func(fn *ssa.Function) bool {
-		path := packagePath(fn)
-		return path == p.Module || strings.HasPrefix(path, p.Module+"/")
-	}
 	seen := map[Call]bool{}
 	var calls []Call
+	add := func(from, to *ssa.Function) {
+		c := Call{From: Name(from), To: Name(to)}
+		if c.From != "" && c.To != "" && c.From != c.To && !seen[c] {
+			seen[c] = true
+			calls = append(calls, c)
+		}
+	}
 	for fn, n := range p.Graph.Nodes {
-		if fn == nil || !inModule(fn) {
+		if fn == nil || !p.inModule(fn) {
 			continue
 		}
-		from := Name(fn)
 		for _, e := range n.Out {
-			if !inModule(e.Callee.Func) {
-				continue
+			if p.inModule(e.Callee.Func) {
+				add(fn, e.Callee.Func)
 			}
-			c := Call{From: from, To: Name(e.Callee.Func)}
-			if c.From != "" && c.To != "" && c.From != c.To && !seen[c] {
-				seen[c] = true
-				calls = append(calls, c)
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(ssa.CallInstruction)
+				if !ok {
+					continue
+				}
+				callee := call.Common().StaticCallee()
+				if callee == nil || p.inModule(callee) {
+					continue
+				}
+				for _, arg := range call.Common().Args {
+					if to := p.funcValue(arg); to != nil {
+						add(fn, to)
+					}
+				}
 			}
 		}
 	}
@@ -53,11 +68,43 @@ func (p *Program) Calls() []Call {
 	return calls
 }
 
+func (p *Program) inModule(fn *ssa.Function) bool {
+	path := packagePath(fn)
+	return path == p.Module || strings.HasPrefix(path, p.Module+"/")
+}
+
+// funcValue is the module function v holds when v is a function, a closure or
+// a method value of the module, through conversions (http.HandlerFunc(f)).
+func (p *Program) funcValue(v ssa.Value) *ssa.Function {
+	for {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+			continue
+		case *ssa.MakeInterface:
+			v = x.X
+			continue
+		case *ssa.MakeClosure:
+			v = x.Fn
+			continue
+		case *ssa.Function:
+			if p.inModule(x) {
+				return x
+			}
+		}
+		return nil
+	}
+}
+
 // Name names fn as archtest.Call does: "import/path.Func" or
-// "import/path.Type.Method", with no pointer star or type arguments, and a
-// closure's $N suffix after its declaring function. It returns "" for a
-// function of no package (a synthetic wrapper of a builtin or an interface
-// method stub).
+// "import/path.Type.Method", with no pointer star or type arguments; a bound or
+// thunk wrapper is named by its method and a generic instance by its generic
+// function. A closure keeps its $N suffix after its enclosing named function
+// ("import/path.Func$1"): one node per closure, because a node shared with the
+// enclosing function would let a path enter through a stored callback and leave
+// through the enclosing function's own body (measured on dsh: 76 false rule-10
+// paths, none with the suffix). It returns "" for a function of no package (a
+// synthetic wrapper of a builtin or an interface method stub).
 func Name(fn *ssa.Function) string {
 	var closure string
 	if fn.Parent() != nil {

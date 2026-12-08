@@ -138,22 +138,30 @@ func TestSenderWithoutPermitKindFailsTheCensus(t *testing.T) {
 // TestSendersHoldAKindInEveryGraph is C242 rule 1 beyond the default dsh graph:
 // every package of the module (`go list -deps ./...`, so experimental packages
 // no command links yet) under every BuildTags tag (so a cloud provider built
-// under its own tag) on every CensusOS, when it is a sender, has a census entry
-// naming its permit kind.
+// under its own tag) on every CensusOS, when it is a sender outside the dsh
+// graph, has a SenderCensusFile entry naming its permit kind, and that file
+// lists nothing else.
 func TestSendersHoldAKindInEveryGraph(t *testing.T) {
 	var (
-		mu   sync.Mutex
-		pkgs []Package
+		mu         sync.Mutex
+		dsh, wider []Package
 	)
 	t.Run("list", func(t *testing.T) {
-		for _, tag := range BuildTags {
-			for _, goos := range CensusOS {
+		for _, goos := range CensusOS {
+			t.Run(goos+"/dsh", func(t *testing.T) {
+				t.Parallel()
+				listed := goListDeps(t, moduleDirs[HarnessModule], "./cmd/dsh", "GOOS="+goos, "CGO_ENABLED=0")
+				mu.Lock()
+				defer mu.Unlock()
+				dsh = append(dsh, listed...)
+			})
+			for _, tag := range BuildTags {
 				t.Run(goos+"/"+tag, func(t *testing.T) {
 					t.Parallel()
 					listed := goListDeps(t, moduleDirs[HarnessModule], "./...", "GOOS="+goos, "CGO_ENABLED=0", "GOFLAGS=-tags="+tag)
 					mu.Lock()
 					defer mu.Unlock()
-					pkgs = append(pkgs, listed...)
+					wider = append(wider, listed...)
 				})
 			}
 		}
@@ -161,34 +169,47 @@ func TestSendersHoldAKindInEveryGraph(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	for _, v := range CheckSenders(DialCapable(pkgs), readCensus(t, CensusFile)) {
+	for _, v := range CheckSenders(DialCapable(dsh), DialCapable(wider), readCensus(t, SenderCensusFile)) {
 		t.Error(v)
 	}
 }
 
 // A sender only a tagged or unlinked graph holds fails CheckSenders with no
-// entry, or with an entry naming no kind; a non-sender and a sender naming its
-// kind pass, and an entry outside the graph is not CheckSenders' concern.
+// entry, or with an entry naming no kind; a non-sender, a dsh sender (CheckCensus'
+// concern) and a sender naming its kind pass. An entry for a package dsh links
+// or for a package that is no tagged sender is stale. A registered tagged-only
+// sender passes CheckSenders and leaves CheckCensus over the dsh graph clean.
 func TestSenderOutsideTheDefaultGraphNeedsAKind(t *testing.T) {
 	m := HarnessModule + "/internal/"
-	graph := DialCapable([]Package{
-		{ImportPath: m + "llm/provider/vertex", Imports: []string{"net/http"}},
-		{ImportPath: m + "x/sessionshare", Imports: []string{"net/http"}},
-		{ImportPath: m + "x/oar", Imports: []string{"net/http"}},
-		{ImportPath: m + "tools/fetch", Imports: []string{"net/http"}},
-	})
-	census, err := ParseCensus(strings.NewReader(strings.Join([]string{
+	dshPkgs := []Package{{ImportPath: m + "update/feed", Imports: []string{"net/http"}}}
+	dsh := DialCapable(dshPkgs)
+	wider := DialCapable(append(slices.Clone(dshPkgs),
+		Package{ImportPath: m + "llm/provider/vertex", Imports: []string{"net/http"}},
+		Package{ImportPath: m + "llm/provider/bedrock", Imports: []string{"net/http"}},
+		Package{ImportPath: m + "x/sessionshare", Imports: []string{"net/http"}},
+		Package{ImportPath: m + "x/oar", Imports: []string{"net/http"}},
+		Package{ImportPath: m + "tools/fetch", Imports: []string{"net/http"}},
+	))
+	census, err := ParseCensus(strings.NewReader(m + "update/feed\tsupplied by egress under permit:update-check\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := ParseCensus(strings.NewReader(strings.Join([]string{
+		m + "llm/provider/bedrock\tsupplied by egress under permit:model-request",
 		m + "x/sessionshare\tsupplied by egress",
 		m + "x/oar\tsupplied by egress under permit:model-request",
 		m + "update/feed\tsupplied by egress under permit:update-check",
+		m + "x/gone\tsupplied by egress under permit:model-request",
 	}, "\n")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bad := CheckSenders(graph, census)
+	bad := CheckSenders(dsh, wider, outside)
 	want := []string{
-		m + "llm/provider/vertex is a sender (C242 rule 1) that can open a connection (imports net/http) and has no entry",
-		m + "x/sessionshare is a sender (C242 rule 1) and its entry names no permit kind",
+		m + "llm/provider/vertex is a sender (C242 rule 1) outside the dsh graph that can open a connection (imports net/http) and has no entry in " + SenderCensusFile,
+		SenderCensusFile + ":2: " + m + "x/sessionshare is a sender (C242 rule 1) and its entry names no permit kind",
+		SenderCensusFile + ":4: " + m + "update/feed is in the dsh graph: move its entry to " + CensusFile,
+		SenderCensusFile + ":5: " + m + "x/gone is no longer a dial-capable sender",
 	}
 	if len(bad) != len(want) {
 		t.Fatalf("CheckSenders = %q, want %d violations", bad, len(want))
@@ -197,6 +218,9 @@ func TestSenderOutsideTheDefaultGraphNeedsAKind(t *testing.T) {
 		if !strings.Contains(bad[i], w) {
 			t.Errorf("violation %d = %q, want it to contain %q", i, bad[i], w)
 		}
+	}
+	if bad := CheckCensus(dsh, census); len(bad) != 0 {
+		t.Errorf("CheckCensus with bedrock registered in %s = %q, want none", SenderCensusFile, bad)
 	}
 }
 

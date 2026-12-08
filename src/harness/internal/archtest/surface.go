@@ -161,10 +161,20 @@ func noVendorSignIn(s Surface) []string {
 // and every package named tool or tools, and every tool body: a function
 // tools.Define or tools.Dynamic calls outside internal/tools itself, which is
 // how the call graph sees the Spec.Run a declaration wraps (delegate/plan's
-// exit tool, tools/items/todo and every other body, wherever it lives).
+// exit tool, tools/items/todo and every other body, wherever it lives). A path
+// does not pass through tools.Define, tools.Dynamic or their closures: the
+// graph has one node for each, holding every body any declaration hands it, so
+// a path through it would join a declaring caller to every other tool's body;
+// each body is a root of its own instead.
 func noModelPathToApply(s Surface) []string {
+	wraps := func(fn string) bool {
+		return fn == ToolDefine || fn == ToolDynamic || strings.HasPrefix(fn, ToolDefine+"$") || strings.HasPrefix(fn, ToolDynamic+"$")
+	}
 	next, prev := map[string][]string{}, map[string][]string{}
 	for _, c := range s.Calls {
+		if wraps(c.From) {
+			continue
+		}
 		next[c.From] = append(next[c.From], c.To)
 		prev[c.To] = append(prev[c.To], c.From)
 	}
@@ -178,9 +188,6 @@ func noModelPathToApply(s Surface) []string {
 		}
 	}
 	var roots []string
-	wraps := func(fn string) bool {
-		return fn == ToolDefine || fn == ToolDynamic || strings.HasPrefix(fn, ToolDefine+"$") || strings.HasPrefix(fn, ToolDynamic+"$")
-	}
 	root := func(fn string) {
 		if fn != ConfigApply && !wraps(fn) && reaches[fn] && !slices.Contains(roots, fn) {
 			roots = append(roots, fn)

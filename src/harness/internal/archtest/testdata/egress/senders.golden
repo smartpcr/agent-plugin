@@ -1,0 +1,11 @@
+# The sender census outside the dsh graph (C242 rule 1, archtest.SenderCensusFile):
+# every sender (archtest.SenderDirs) that go list -deps ./... holds under some
+# archtest.BuildTags tag on some archtest.CensusOS but go list -deps ./cmd/dsh
+# does not (a cloud provider built only under its tag, an experimental package no
+# command links yet). Each line is
+#   import/path<TAB>how egress supplies its client, naming permit:<kind>
+# with one of the 13 host/sharing registry kinds. census.golden stays equal to the
+# dsh graph (DH-T-UTIL-22); a package never appears in both files. A sender of a
+# tagged graph without a line here, a line naming no kind, a line for a package
+# dsh now links and a line for a package that stopped being such a sender fail
+# TestSendersHoldAKindInEveryGraph.

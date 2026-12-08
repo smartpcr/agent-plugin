@@ -253,6 +253,12 @@ var CensusOS = []string{"linux", "windows", "darwin"}
 // CensusFile is the reviewed census, relative to this package's directory.
 const CensusFile = "testdata/egress/census.golden"
 
+// SenderCensusFile is the reviewed census of senders outside the dsh graph (a
+// cloud provider built only under its tag, an experimental package no command
+// links yet), relative to this package's directory. CensusFile stays equal to the
+// dsh graph (DH-T-UTIL-22); these senders get their permit kind here instead.
+const SenderCensusFile = "testdata/egress/senders.golden"
+
 // Dialer is a package of the dsh import graph that can open a connection.
 type Dialer struct {
 	Package string
@@ -406,7 +412,7 @@ func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 		case e.Supply == "":
 			bad = append(bad, fmt.Sprintf("%s:%d: the entry for %s states no supply path", CensusFile, e.Line, d.Package))
 		case IsSender(d.Package):
-			if v := senderKind(e); v != "" {
+			if v := senderKind(e, CensusFile); v != "" {
 				bad = append(bad, v)
 			}
 		}
@@ -419,34 +425,50 @@ func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 	return bad
 }
 
-// CheckSenders is C242 rule 1 over any graph, not only the default dsh one: a
-// sender of graph (a cloud provider built under its tag, an experimental
-// package no command links yet) needs a census entry naming its permit kind.
-// Entries for packages outside graph are not checked; CheckCensus does that for
-// the dsh graph.
-func CheckSenders(graph []Dialer, census []CensusEntry) []string {
+// CheckSenders is C242 rule 1 beyond the dsh graph, which CheckCensus covers:
+// each sender of wider (every package of the module under every tag) that dsh
+// does not hold needs an entry in outside, SenderCensusFile's entries, naming
+// its permit kind; and each entry of outside must be such a sender, so an entry
+// for a package dsh now links belongs in CensusFile and an entry for a package
+// that stopped being a sender is removed. The two files never list one package
+// twice, so each scope's stale-entry check stays exact.
+func CheckSenders(dsh, wider []Dialer, outside []CensusEntry) []string {
+	inDsh := map[string]bool{}
+	for _, d := range dsh {
+		inDsh[d.Package] = true
+	}
 	listed := map[string]CensusEntry{}
-	for _, e := range census {
+	for _, e := range outside {
 		listed[e.Package] = e
 	}
 	var bad []string
-	for _, d := range graph {
-		if !IsSender(d.Package) {
+	senders := map[string]bool{}
+	for _, d := range wider {
+		if !IsSender(d.Package) || inDsh[d.Package] {
 			continue
 		}
+		senders[d.Package] = true
 		if e, ok := listed[d.Package]; !ok {
-			bad = append(bad, fmt.Sprintf("%s is a sender (C242 rule 1) that can open a connection (imports %s) and has no entry in %s: add one naming permit:<kind> with one of %s",
-				d.Package, strings.Join(d.Via, ", "), CensusFile, strings.Join(PermitKinds, ", ")))
-		} else if v := senderKind(e); v != "" {
+			bad = append(bad, fmt.Sprintf("%s is a sender (C242 rule 1) outside the dsh graph that can open a connection (imports %s) and has no entry in %s: add one naming permit:<kind> with one of %s",
+				d.Package, strings.Join(d.Via, ", "), SenderCensusFile, strings.Join(PermitKinds, ", ")))
+		} else if v := senderKind(e, SenderCensusFile); v != "" {
 			bad = append(bad, v)
+		}
+	}
+	for _, e := range outside {
+		switch {
+		case inDsh[e.Package]:
+			bad = append(bad, fmt.Sprintf("%s:%d: %s is in the dsh graph: move its entry to %s", SenderCensusFile, e.Line, e.Package, CensusFile))
+		case !senders[e.Package]:
+			bad = append(bad, fmt.Sprintf("%s:%d: %s is no longer a dial-capable sender of any tagged graph: remove its entry", SenderCensusFile, e.Line, e.Package))
 		}
 	}
 	return bad
 }
 
-// senderKind is the violation of a sender's entry that names no valid permit
-// kind, or "".
-func senderKind(e CensusEntry) string {
+// senderKind is the violation of a sender's entry in file that names no valid
+// permit kind, or "".
+func senderKind(e CensusEntry, file string) string {
 	kind, ok := PermitKind(e.Supply)
 	if ok {
 		return ""
@@ -456,5 +478,5 @@ func senderKind(e CensusEntry) string {
 		named = "names permit:" + kind + ", which is not a host/sharing kind"
 	}
 	return fmt.Sprintf("%s:%d: %s is a sender (C242 rule 1) and its entry %s: write permit:<kind> with one of %s",
-		CensusFile, e.Line, e.Package, named, strings.Join(PermitKinds, ", "))
+		file, e.Line, e.Package, named, strings.Join(PermitKinds, ", "))
 }
