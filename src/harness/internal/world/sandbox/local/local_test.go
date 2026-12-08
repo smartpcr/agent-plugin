@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint"
@@ -449,19 +450,20 @@ func TestFailedConfinementRunsNothing(t *testing.T) {
 // record when the limit ran out was killed before it wrote the line, or between
 // creating the file and writing to it, leaving no file or an empty one for a
 // stage that did start. The wait ends with the caller's ctx, and a stage that
-// never recorded then fails the count.
+// never recorded then fails the count. The record is a fact only the stage
+// process can make true, so the wait is the test kit's poll helper for another
+// process's log (procwait, M1-D-GATE-24 rule 4), not a sleep; its error, the end
+// of ctx, is left to the plan's Confirm and the count.
 type recorded struct {
 	sandbox.Stage
 	log string
 }
 
 func (r recorded) Confirm(ctx context.Context) (sandbox.Confinement, error) {
-	for ctx.Err() == nil {
-		if b, _ := os.ReadFile(r.log); len(b) > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	_ = procwait.Poll(ctx, func() bool {
+		b, _ := os.ReadFile(r.log)
+		return len(b) > 0
+	})
 	return r.Stage.Confirm(ctx)
 }
 

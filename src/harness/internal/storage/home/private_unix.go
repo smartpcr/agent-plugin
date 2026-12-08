@@ -12,6 +12,15 @@ import (
 // makePrivate sets mode 0700, whatever the process mask.
 func makePrivate(path string) error { return os.Chmod(path, 0o700) }
 
+// mkdirPrivate creates the directory path with mode 0700, whatever the process
+// mask (the mask can only narrow 0700).
+func mkdirPrivate(path string) error {
+	if err := os.Mkdir(path, 0o700); err != nil {
+		return err
+	}
+	return makePrivate(path)
+}
+
 // createPrivate creates path with O_EXCL, which never follows a link, and sets
 // mode 0600 whatever the process mask (the mask can only narrow 0600).
 func createPrivate(path string) (*os.File, error) {

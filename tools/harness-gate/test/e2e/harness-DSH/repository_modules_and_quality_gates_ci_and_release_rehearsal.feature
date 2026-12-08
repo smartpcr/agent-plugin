@@ -34,12 +34,18 @@ Feature: CI and release rehearsal (Stage 1.4)
     And the printed SHA-256 of each binary matches its content
     And the repository's tags are unchanged
 
+  # Historical evidence, not a fresh pass. This scenario runs no gate: it reads the
+  # recorded GitHub-hosted run of the Stage 1.4 stage-closing commit from the DH-S-1
+  # evidence record and checks it against the squash of that commit on this
+  # checkout's history. A pass says that record is intact and consistent; it says
+  # nothing about the gate on this host or at HEAD.
   Scenario: Gate passes on both hosted CI operating systems
-    Given the story branch at the stage-closing commit
+    Given the squash of the Stage 1.4 stage-closing commit on this checkout's history and the gated commit the DH-S-1 evidence record names
     And the harness job of ci.yml runs the gate on ubuntu-latest and windows-latest with CGO_ENABLED=1
-    And a C compiler is available for -race on this host's lane
-    When the harness job's gate runs on this host's lane
-    Then this lane's gate output ends with every gate passed
+    And the harness job of ci.yml verifies a C compiler for -race on every lane before the gate
+    When the historical record of the hosted run of the gated commit is read from the DH-S-1 evidence record, with no gate run on this host
+    Then the recorded environment is GitHub-hosted ubuntu-latest and windows-latest with CGO_ENABLED=1
+    And the recorded gate output, the same for every lane, ends with every gate of the stage-closing commit passed
     And the DH-S-1 evidence record names the run id and a passing result for each of ubuntu-latest and windows-latest
 
   Scenario: Authored scenarios are indexed and compile but do not run

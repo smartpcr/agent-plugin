@@ -169,9 +169,14 @@ type ciRehearsal struct {
 	outDir      string
 	tagsBefore  string
 
-	// hosted-lane gate
-	head  string
-	gated string // commit recorded in the evidence's Source and build identity row
+	// recorded hosted-lane gate (historical: no gate runs in this scenario)
+	head       string
+	gated      string // story-branch commit recorded in the evidence's Source and build identity row
+	closing    string // the squash of that commit on this checkout's history
+	closingMsg string // the squash's commit message
+	recEnv     string // the record's Environment row
+	recIntro   string // the record's sentence above its gate output
+	recOutput  string // the record's gate output block
 
 	// scenario index
 	vetOut     string
@@ -491,14 +496,36 @@ func (s *ciRehearsal) tagsUnchanged() error {
 	return nil
 }
 
-// --- Gate on both hosted CI operating systems --------------------------------------
+// --- Gate on both hosted CI operating systems (recorded runs) ----------------------
+//
+// This scenario is historical. It runs no gate: it reads the hosted run that the
+// Stage 1.4 section of the DH-S-1 evidence record holds for the stage-closing
+// commit, and checks that record against what the checkout's history keeps of that
+// commit. Its pass says the record is intact and consistent, never that the gate
+// passes on this host or on HEAD.
 
-func (s *ciRehearsal) storeBranchAtClosingCommit() error {
+// crClosingSubject finds, on the checkout's history, the squash that put the
+// stage-closing commit of Stage 1.4 on main. The commit the evidence record names
+// is its story-branch original, which a squash leaves off the history of main.
+const crClosingSubject = `^CI and Release Rehearsal \(#13\)$`
+
+// crGit runs git in the repository with the caller's GIT_DIR and GIT_WORK_TREE removed.
+func crGit(root string, args ...string) (string, string, int, error) {
+	return crRun(root, crEnv([]string{"GIT_DIR", "GIT_WORK_TREE"}), "git", args...)
+}
+
+// closingCommitOnHistory anchors the scenario on the squash of the stage-closing
+// commit, which every descendant of #13 has, and takes the gated commit from the
+// evidence record. The gated commit is the story-branch original: no ref of main
+// reaches it, so a fresh clone does not hold it. Its SHA is therefore checked as a
+// value (against the record's own text and the squash's message), and its tree is
+// compared with the squash's only where the object is present.
+func (s *ciRehearsal) closingCommitOnHistory(ctx context.Context) error {
 	root, err := s.repo()
 	if err != nil {
 		return err
 	}
-	out, stderr, code, err := crRun(root, os.Environ(), "git", "rev-parse", "HEAD")
+	out, stderr, code, err := crGit(root, "rev-parse", "HEAD")
 	if err != nil {
 		return err
 	}
@@ -512,9 +539,32 @@ func (s *ciRehearsal) storeBranchAtClosingCommit() error {
 		"docs/stories/harness-DSH-M1/evidence/DH-S-1.md",
 	} {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
-			return fmt.Errorf("HEAD %s is not at the stage-closing commit: %s missing", s.head, rel)
+			return fmt.Errorf("HEAD %s does not hold the deliverables of Stage 1.4: %s missing", s.head, rel)
 		}
 	}
+
+	// The squash, found by subject as the M2 built records find their merged commit.
+	// git log walks HEAD's history, so a match is an ancestor of HEAD (or HEAD).
+	out, stderr, code, err = crGit(root, "log", "--format=%H", "-E", "--grep", crClosingSubject, "-n", "1", "HEAD")
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("git log --grep on HEAD %s exited %d: %s", s.head, code, stderr)
+	}
+	if s.closing = strings.TrimSpace(out); s.closing == "" {
+		return fmt.Errorf("HEAD %s has no commit %q on its history (a shallow clone must fetch its full history)", s.head, crClosingSubject)
+	}
+	out, stderr, code, err = crGit(root, "log", "-n", "1", "--format=%B", s.closing)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("git log %s exited %d: %s", s.closing, code, stderr)
+	}
+	s.closingMsg = out
+
+	// The gated commit, as the record names it.
 	sec, err := s.stage14Evidence()
 	if err != nil {
 		return err
@@ -525,24 +575,54 @@ func (s *ciRehearsal) storeBranchAtClosingCommit() error {
 		return fmt.Errorf("Source and build identity row names no 40-hex commit: %q", row)
 	}
 	s.gated = m[1]
-	env := crEnv([]string{"GIT_DIR", "GIT_WORK_TREE"})
-	if _, stderr, code, err := crRun(root, env, "git", "cat-file", "-e", s.gated+"^{commit}"); err != nil {
+
+	// The record must name one commit throughout: every build revision and every
+	// "at <commit>" of the section is the gated commit.
+	var errs []error
+	revs := regexp.MustCompile(`vcs\.revision=([0-9a-f]{40})`).FindAllStringSubmatch(sec, -1)
+	if len(revs) == 0 {
+		errs = append(errs, errors.New("Stage 1.4 record holds no vcs.revision of a built binary"))
+	}
+	for _, r := range revs {
+		if r[1] != s.gated {
+			errs = append(errs, fmt.Errorf("Stage 1.4 record holds a binary built at %s, not at the gated commit %s", r[1], s.gated))
+		}
+	}
+	for _, r := range regexp.MustCompile("\\bat `([0-9a-f]{7,40})`").FindAllStringSubmatch(sec, -1) {
+		if !strings.HasPrefix(s.gated, r[1]) {
+			errs = append(errs, fmt.Errorf("Stage 1.4 record cites commit %s, not the gated commit %s", r[1], s.gated))
+		}
+	}
+	// The squash's message keeps the branch commits it folded; the one that closed
+	// the record cites the gated commit, which ties that SHA to this squash without
+	// needing the object.
+	if !regexp.MustCompile(`\bat ` + s.gated[:7] + `\b`).MatchString(s.closingMsg) {
+		errs = append(errs, fmt.Errorf("the message of the squash %s does not cite the gated commit %s", s.closing, s.gated[:7]))
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+
+	// Where the object survives (the clone it was made in, or one that fetched the
+	// head of pull request #13, which descends from it), the gated code must be
+	// identical to the squash's. HEAD is not compared: the record is evidence for
+	// the stage-closing code only.
+	if _, _, code, err := crGit(root, "rev-parse", "--verify", "--quiet", s.gated+"^{commit}"); err != nil {
 		return err
 	} else if code != 0 {
-		return fmt.Errorf("recorded commit %s is not in this checkout (fetch full history): %s", s.gated, stderr)
+		godog.Logf(ctx, "gated commit %s is not in this clone: its tree is not compared with the squash %s, and its identity rests on the record's text and the squash's message (fetching refs/pull/13/head from the GitHub remote brings the commit)",
+			s.gated, s.closing)
+		return nil
 	}
-	// The gated code must be identical to HEAD's; this e2e-tagged suite postdates
-	// the recorded run and is not built or run by any gate, so it is excluded.
-	out, stderr, code, err = crRun(root, env, "git", "diff", "--stat", s.gated, "HEAD", "--",
-		"src", "tools", ".github", ":(exclude)tools/harness-gate/test/e2e")
+	out, stderr, code, err = crGit(root, "diff", "--stat", s.gated, s.closing, "--", "src", "tools", ".github")
 	if err != nil {
 		return err
 	}
 	if code != 0 {
-		return fmt.Errorf("git diff %s HEAD exited %d: %s", s.gated, code, stderr)
+		return fmt.Errorf("git diff %s %s exited %d: %s", s.gated, s.closing, code, stderr)
 	}
 	if strings.TrimSpace(out) != "" {
-		return fmt.Errorf("HEAD %s differs from the gated commit %s under src, tools, .github:\n%s", s.head, s.gated, out)
+		return fmt.Errorf("the squash %s differs from the gated commit %s under src, tools, .github:\n%s", s.closing, s.gated, out)
 	}
 	return nil
 }
@@ -614,57 +694,131 @@ func (s *ciRehearsal) ciHarnessJob() error {
 	return errors.Join(errs...)
 }
 
-func (s *ciRehearsal) cCompiler() error {
-	out, stderr, code, err := crRun(s.root, crEnv(crGoDrop, "CGO_ENABLED=1"), "go", "env", "CC")
+// ciVerifiesCCompiler checks the workflow, not this host: -race needs a C compiler
+// on every hosted lane, so the harness job must provision one on Windows and verify
+// it on every lane before the gate step.
+func (s *ciRehearsal) ciVerifiesCCompiler() error {
+	data, err := os.ReadFile(filepath.Join(s.root, ".github", "workflows", "ci.yml"))
 	if err != nil {
 		return err
 	}
-	if code != 0 {
-		return fmt.Errorf("go env CC exited %d: %s", code, stderr)
+	job, ok := crJob(string(data), "harness")
+	if !ok {
+		return errors.New("ci.yml has no harness job")
 	}
-	cc := strings.TrimSpace(out)
-	if fields := strings.Fields(cc); len(fields) > 0 {
-		cc = fields[0]
+	var errs []error
+	// The lines between are the step's own: a line starting "- " would be the next step.
+	provision := regexp.MustCompile(`- name: Provision a C compiler \(Windows\)\n\s+if: runner\.os == 'Windows'\n(?:\s+[^\s-].*\n)*?\s+install: mingw-w64-ucrt-x86_64-gcc\n`)
+	if !provision.MatchString(job) {
+		errs = append(errs, errors.New("harness job of ci.yml does not provision MSYS2 UCRT64 gcc on the Windows lane"))
 	}
-	if _, err := exec.LookPath(cc); err != nil {
-		return fmt.Errorf("no C compiler %q on PATH: the -race test gate cannot run on this lane: %w", cc, err)
+	// "run:" directly under the name: the step has no "if:", so it runs on every lane.
+	verify := regexp.MustCompile(`- name: Verify the C compiler\n\s+run: \|\n\s+cc="\$\(go env CC\)"\n(?:\s+[^\s-].*\n)*?\s+"\$cc" --version\n`).FindStringIndex(job)
+	gate := strings.Index(job, "GOWORK=off go -C tools/harness-gate run . --root ../..")
+	switch {
+	case verify == nil:
+		errs = append(errs, errors.New(`harness job of ci.yml has no unconditional step that runs "$(go env CC)" --version`))
+	case gate >= 0 && gate < verify[1]:
+		errs = append(errs, errors.New("harness job of ci.yml does not verify the C compiler before the gate step"))
 	}
+	return errors.Join(errs...)
+}
+
+// recordedHostedRunRead reads, from the Stage 1.4 record, the environment of the
+// hosted run and the gate output the record gives for its lanes. Nothing runs.
+func (s *ciRehearsal) recordedHostedRunRead() error {
+	sec, err := s.stage14Evidence()
+	if err != nil {
+		return err
+	}
+	if s.recEnv = regexp.MustCompile(`(?m)^\| Environment \| .*$`).FindString(sec); s.recEnv == "" {
+		return errors.New("Stage 1.4 record has no Environment row")
+	}
+	i := strings.Index(sec, "\n### Gate output")
+	if i < 0 {
+		return errors.New("Stage 1.4 record has no Gate output subsection")
+	}
+	sub := sec[i+1:]
+	if j := strings.Index(sub, "\n### "); j >= 0 {
+		sub = sub[:j]
+	}
+	loc := regexp.MustCompile("(?s)\n```text\n(.*?)\n```\n").FindStringSubmatchIndex(sub)
+	if loc == nil {
+		return errors.New("Gate output subsection of the Stage 1.4 record holds no text block")
+	}
+	s.recIntro, s.recOutput = sub[:loc[0]], sub[loc[2]:loc[3]]
 	return nil
 }
 
-func (s *ciRehearsal) gateRunsOnThisLane() error {
-	if err := crBuild(); err != nil {
-		return err
-	}
-	var err error
-	s.stdout, s.stderr, s.exitCode, err = crRun(s.root, crEnv(crGoDrop, "GOWORK=off", "CGO_ENABLED=1"), crGateBin, "--root", s.root)
-	return err
-}
-
-func (s *ciRehearsal) laneEndsAllPassed() error {
-	if s.exitCode != 0 {
-		return fmt.Errorf("gate exited %d on this lane:\n%s%s", s.exitCode, crTail(s.stdout, 60), s.stderr)
-	}
-	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(s.stdout, "\r\n", "\n"), "\n"), "\n")
-	want := fmt.Sprintf("harness-gate: PASSED all %d gates", len(gateOrder))
-	if last := lines[len(lines)-1]; last != want {
-		return fmt.Errorf("gate output ends with %q, want %q", last, want)
+func (s *ciRehearsal) recordedEnvironmentHosted() error {
+	wants := []string{"GitHub-hosted", "`CGO_ENABLED=1`"}
+	for _, lane := range crLanes {
+		wants = append(wants, "`"+lane+"`")
 	}
 	var errs []error
-	for _, g := range gateOrder {
-		if !strings.Contains(s.stdout, "harness-gate: PASS "+g+" (") {
-			errs = append(errs, fmt.Errorf("gate %s has no PASS line", g))
+	for _, want := range wants {
+		if !strings.Contains(s.recEnv, want) {
+			errs = append(errs, fmt.Errorf("Environment row of the Stage 1.4 record lacks %s: %q", want, s.recEnv))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func crTail(s string, n int) string {
-	lines := strings.Split(s, "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
+// crClosingGates is the gate list of the stage-closing code, read from the squash:
+// the gates the recorded run had to pass. Today's list is longer and is not used.
+func (s *ciRehearsal) crClosingGates() ([]string, error) {
+	const file = "tools/harness-gate/gates.go"
+	out, stderr, code, err := crGit(s.root, "show", s.closing+":"+file)
+	if err != nil {
+		return nil, err
 	}
-	return strings.Join(lines, "\n")
+	if code != 0 {
+		return nil, fmt.Errorf("git show %s:%s exited %d: %s", s.closing, file, code, stderr)
+	}
+	var gates []string
+	for _, m := range regexp.MustCompile(`(?m)^\t\t\{Name: "([a-z-]+)", Title: `).FindAllStringSubmatch(out, -1) {
+		gates = append(gates, m[1])
+	}
+	if len(gates) == 0 {
+		return nil, fmt.Errorf("%s of the squash %s lists no gate", file, s.closing)
+	}
+	return gates, nil
+}
+
+// recordedOutputAllPassed checks the recorded gate output against the gate list of
+// the stage-closing code: one PASS line per gate, in order, nothing else from the
+// runner, and the closing line counting them all.
+func (s *ciRehearsal) recordedOutputAllPassed() error {
+	gates, err := s.crClosingGates()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	if !strings.Contains(s.recIntro, "Every lane ends identically") {
+		errs = append(errs, fmt.Errorf("the record does not give its gate output as the end of every lane: %q", s.recIntro))
+	}
+	lines := strings.Split(s.recOutput, "\n")
+	want := fmt.Sprintf("harness-gate: PASSED all %d gates", len(gates))
+	if last := lines[len(lines)-1]; last != want {
+		errs = append(errs, fmt.Errorf("recorded gate output ends with %q, want %q", last, want))
+	}
+	var passed []string
+	for _, l := range lines[:len(lines)-1] {
+		rest, ok := strings.CutPrefix(l, "harness-gate: ")
+		if !ok {
+			continue // a gate's own output, such as the scenario-index count
+		}
+		name, ok := strings.CutPrefix(rest, "PASS ")
+		if !ok {
+			errs = append(errs, fmt.Errorf("recorded gate output holds a runner line that is not a pass: %q", l))
+			continue
+		}
+		passed = append(passed, name)
+	}
+	if !slices.Equal(passed, gates) {
+		errs = append(errs, fmt.Errorf("recorded gate output passes %v, want the gates of the stage-closing commit %v", passed, gates))
+	}
+	return errors.Join(errs...)
 }
 
 func (s *ciRehearsal) evidenceRecordsLanes() error {
@@ -680,6 +834,10 @@ func (s *ciRehearsal) evidenceRecordsLanes() error {
 	}
 	if s.gated != "" && !strings.Contains(runRow, "at `"+s.gated[:7]+"`") {
 		errs = append(errs, fmt.Errorf("Run identifiers row does not name the gated commit %s: %q", s.gated[:7], runRow))
+	}
+	// The squash's message cites the run that closed the record; it must be this one.
+	if run != nil && !strings.Contains(s.closingMsg, "CI run "+run[1]+" at ") {
+		errs = append(errs, fmt.Errorf("the message of the squash %s does not cite the recorded run %s", s.closing, run[1]))
 	}
 	jobIDs := map[string]int64{}
 	for _, lane := range crLanes {
@@ -1005,11 +1163,12 @@ func InitializeScenario_repository_modules_and_quality_gates_ci_and_release_rehe
 	ctx.Step(`^the printed SHA-256 of each binary matches its content$`, s.shaMatches)
 	ctx.Step(`^the repository's tags are unchanged$`, s.tagsUnchanged)
 
-	ctx.Step(`^the story branch at the stage-closing commit$`, s.storeBranchAtClosingCommit)
+	ctx.Step(`^the squash of the Stage 1\.4 stage-closing commit on this checkout's history and the gated commit the DH-S-1 evidence record names$`, s.closingCommitOnHistory)
 	ctx.Step(`^the harness job of ci\.yml runs the gate on ubuntu-latest and windows-latest with CGO_ENABLED=1$`, s.ciHarnessJob)
-	ctx.Step(`^a C compiler is available for -race on this host's lane$`, s.cCompiler)
-	ctx.Step(`^the harness job's gate runs on this host's lane$`, s.gateRunsOnThisLane)
-	ctx.Step(`^this lane's gate output ends with every gate passed$`, s.laneEndsAllPassed)
+	ctx.Step(`^the harness job of ci\.yml verifies a C compiler for -race on every lane before the gate$`, s.ciVerifiesCCompiler)
+	ctx.Step(`^the historical record of the hosted run of the gated commit is read from the DH-S-1 evidence record, with no gate run on this host$`, s.recordedHostedRunRead)
+	ctx.Step(`^the recorded environment is GitHub-hosted ubuntu-latest and windows-latest with CGO_ENABLED=1$`, s.recordedEnvironmentHosted)
+	ctx.Step(`^the recorded gate output, the same for every lane, ends with every gate of the stage-closing commit passed$`, s.recordedOutputAllPassed)
 	ctx.Step(`^the DH-S-1 evidence record names the run id and a passing result for each of ubuntu-latest and windows-latest$`, s.evidenceRecordsLanes)
 
 	ctx.Step(`^"([^"]*)" and "([^"]*)" in the checkout$`, s.theCheckoutFiles)
