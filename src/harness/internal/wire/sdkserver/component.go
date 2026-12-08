@@ -17,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
@@ -32,6 +33,10 @@ type Config struct {
 	// permission.presets. Off by default (operator decision
 	// sdk-serve-permission-presets): a layer opts in.
 	PermissionPresets bool `json:"permissionPresets,omitempty"`
+	// ClientTools accepts the tools an SDK client declares in initialize and
+	// registers them for its sessions, every call put to approval
+	// (DH-D-SDK-7). Off by default and in every shipped profile: a layer opts in.
+	ClientTools bool `json:"clientTools,omitempty"`
 }
 
 // Component is wire.sdk (C49): the SDK server over the streams wire.stdio owns,
@@ -140,6 +145,15 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	o.Presets = func() *agentpreset.Registry {
 		if p, ok := agentpreset.Key.Lookup(ctx); ok {
 			return p
+		}
+		return nil
+	}
+	// Client-declared tools are registered in the mounted tool service, looked
+	// up on each initialize and session; off unless the layer opts in.
+	o.ClientTools = cfg.ClientTools
+	o.Tools = func() tools.Service {
+		if svc, ok := tools.Key.Lookup(ctx); ok {
+			return svc
 		}
 		return nil
 	}

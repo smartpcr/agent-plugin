@@ -395,3 +395,20 @@
   reason: >-
     Preset child offering harness_inspect (read-only) over host.inspect; a layer
     adds it to a preset, so no shipped preset pays its prompt tokens by default.
+# The typed reporting channels (DH-D-HOST-6, C174) send declared product and
+# operational events under the analytics and telemetry permits through
+# host.otlplog; both kinds are off by default with no endpoint, so no shipped
+# profile mounts it and a layer that turns one on inserts it.
+- name: host.report
+  owner: A18
+  reason: >-
+    Typed product and operational event channels over host.otlplog; analytics
+    and telemetry are off by default, so only a layer the user adds inserts it.
+# Shell usage counting (DH-D-UICORE-9, C175) records page views and shortcut
+# uses through host.report, which no shipped profile mounts, so a layer that
+# turns analytics on inserts it with host.report.
+- name: ui.usage
+  owner: C1
+  reason: >-
+    Page-view and shortcut events through host.report; analytics is off by
+    default, so only a layer the user adds inserts it.
