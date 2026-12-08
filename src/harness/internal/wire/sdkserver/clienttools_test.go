@@ -1,0 +1,230 @@
+package sdkserver_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc/jsonrpctest"
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
+)
+
+var lookupTool = protocol.ToolDeclaration{
+	Name: "lookup", Description: "Looks a record up by its id.",
+	InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
+}
+
+// newToolRig is newAnsRig with client tools switched on or off, the rig's tool
+// service mounted, and an approval service over the rig's interaction registry,
+// so a tools.Ask decision reaches the client as approval/request.
+func newToolRig(t *testing.T, on bool, turns ...fakemodel.Turn) *ansRig {
+	t.Helper()
+	r := newRig(t, turns...)
+	ar := &ansRig{rig: r, hreg: human.New(), errs: make(chan error, 16)}
+	t.Cleanup(ar.hreg.Close)
+	r.o.Interactions = ar.hreg
+	r.o.OnAnswerError = func(_ human.ID, err error) { ar.errs <- err }
+	var tsvc tools.Service
+	must(0, must(r.o.Owner.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) (err error) {
+		tsvc, err = tools.Key.Get(c)
+		return err
+	})).Wait())
+	must(approval.Key.Provide(r.o.Owner, approval.New(approval.Config{Registry: ar.hreg, Sessions: r.svc})))
+	r.o.ClientTools = on
+	r.o.Tools = func() tools.Service { return tsvc }
+	ar.srv = r.server()
+	return ar
+}
+
+func toolInit(decls ...protocol.ToolDeclaration) protocol.InitializeParams {
+	return protocol.InitializeParams{
+		ProtocolVersions: []int{protocol.Version}, ClientInfo: protocol.Implementation{Name: "test", Version: "0"},
+		Capabilities: protocol.ClientCapabilities{Approvals: true, Questions: true, Tools: decls},
+	}
+}
+
+// toolConnect is a connection served over pipes whose initialize declared decls.
+func toolConnect(t *testing.T, srv *sdkserver.Server, decls ...protocol.ToolDeclaration) (*client, protocol.InitializeResult) {
+	t.Helper()
+	c := must(srv.Connect())
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	cl := &client{t: t, peer: servePeerWith(t, c, jsonrpc.Options{}, nil)}
+	var init protocol.InitializeResult
+	cl.call("initialize", toolInit(decls...), &init)
+	return cl, init
+}
+
+func (c *client) prompt(id, s string) {
+	c.t.Helper()
+	if r := c.roundTrip("session/prompt", protocol.SessionPromptParams{SessionID: id, Content: text(s)}); r.Error != nil {
+		c.t.Fatalf("session/prompt: %v", r.Error)
+	}
+}
+
+// promptFor prompts session id and returns the first host request, which must
+// be for method. The prompt's response and that request race, so it reads both
+// in whichever order they come.
+func (c *client) promptFor(id, s, method string) *jsonrpc.Request {
+	c.t.Helper()
+	pid := c.id()
+	c.peer.Request(pid, "session/prompt", protocol.SessionPromptParams{SessionID: id, Content: text(s)})
+	var req *jsonrpc.Request
+	for answered := false; !answered || req == nil; {
+		switch f := c.peer.Expect().(type) {
+		case *jsonrpc.Notification:
+		case *jsonrpc.Response:
+			if f.ID != pid || f.Error != nil {
+				c.t.Fatalf("session/prompt: got %+v", f)
+			}
+			answered = true
+		case *jsonrpc.Request:
+			if req != nil || f.Method != method {
+				c.t.Fatalf("got a request for %s, want one for %s", f.Method, method)
+			}
+			req = f
+		default:
+			c.t.Fatalf("session/prompt: unexpected frame %T", f)
+		}
+	}
+	return req
+}
+
+func waitRequests(t *testing.T, tr *fakemodel.Transport, n int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := tr.WaitRequests(ctx, n); err != nil {
+		t.Fatalf("the model was asked %d time(s), want %d: %v", len(tr.Requests()), n, err)
+	}
+}
+
+// toolResult is the payload of the first tool/result session id recorded.
+func toolResult(t *testing.T, ar *ansRig, id string) string {
+	t.Helper()
+	a, ok := ar.reg.Get(session.ID(id))
+	if !ok {
+		t.Fatalf("session %s is not live", id)
+	}
+	for _, ev := range must(a.Session().Read(context.Background(), 0, 0)) {
+		if ev.Type() == "tool/result" {
+			return ev.Raw()
+		}
+	}
+	t.Fatalf("session %s recorded no tool/result", id)
+	return ""
+}
+
+func callLookup(id string) fakemodel.Turn {
+	return fakemodel.Calls(fakemodel.Tool("call_1", "lookup", `{"id":"`+id+`"}`))
+}
+
+// DH-T-SDK-23: a declared tool is offered only to the sessions of the connection
+// that declared it, and a call is put to approval before tool/call is sent; the
+// client's reply is the result the model reads.
+//
+//dsh:test DH-T-SDK-23
+func TestClientToolGoesThroughThePipeline(t *testing.T) {
+	ar := newToolRig(t, true, callLookup("1"), fakemodel.Reply("no such tool"), callLookup("42"), fakemodel.Reply("found it"))
+	_, other := ansConnect(t, ar.srv, bothCaps, "")
+	cl, init := toolConnect(t, ar.srv, lookupTool)
+	if !init.Capabilities.ClientTools {
+		t.Fatalf("initialize = %+v, want clientTools", init.Capabilities)
+	}
+
+	// A session of another connection does not have the tool: its call is
+	// unknown and no request reaches either client.
+	elsewhere := other.ansCreate(protocol.SessionCreateParams{})
+	other.prompt(elsewhere, "hi")
+	waitRequests(t, ar.tr, 2)
+	if res := toolResult(t, ar, elsewhere); !strings.Contains(res, "is not a registered tool") {
+		t.Fatalf("another connection's call of lookup = %s, want it unregistered", res)
+	}
+
+	id := cl.ansCreate(protocol.SessionCreateParams{})
+	// The first host request must be approval: no tool/call precedes it.
+	r := cl.promptFor(id, "find record 42", sdkserver.ApprovalRequestMethod)
+	if p := params[protocol.ApprovalRequest](t, r); p.ToolName != "lookup" || p.CallID != "call_1" || !strings.Contains(p.Reason, "client program") {
+		t.Fatalf("approval/request = %+v, want lookup call_1 from the client", p)
+	}
+	cl.peer.Reply(r.ID, protocol.ApprovalResult{Outcome: "allowed-once"})
+
+	call := cl.hostRequest(sdkserver.ToolCallMethod)
+	p := params[protocol.ToolCallParams](t, call)
+	if p.Name != "lookup" || p.CallID != "call_1" || p.SessionID != id || p.RootSessionID != id || string(p.Arguments) != `{"id":"42"}` {
+		t.Fatalf("tool/call = %+v", p)
+	}
+	cl.peer.Reply(call.ID, protocol.ToolCallResult{Content: []protocol.ContentBlock{{Type: "text", Text: "record 42: Ada"}}})
+	waitRequests(t, ar.tr, 4)
+	if res := toolResult(t, ar, id); !strings.Contains(res, "record 42: Ada") {
+		t.Fatalf("tool/result = %s, want the client's text", res)
+	}
+}
+
+// DH-T-SDK-23: a tool/call whose transport closes before the client answers
+// settles tools/outcome-unknown, and the turn goes on to the model.
+//
+//dsh:test DH-T-SDK-23
+func TestClientToolDisconnectSettlesOutcomeUnknown(t *testing.T) {
+	ar := newToolRig(t, true, callLookup("7"), fakemodel.Reply("noted"))
+	c := must(ar.srv.Connect())
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	conn, peer := jsonrpctest.NewPeer(t, jsonrpc.Options{Methods: c.Methods(), OnError: c.OnFault})
+	if err := c.Attach(brokenFaults{conn}); err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	cl := &client{t: t, peer: peer}
+	var init protocol.InitializeResult
+	cl.call("initialize", toolInit(lookupTool), &init)
+	id := cl.ansCreate(protocol.SessionCreateParams{})
+	cl.peer.Reply(cl.promptFor(id, "find record 7", sdkserver.ApprovalRequestMethod).ID, protocol.ApprovalResult{Outcome: "allowed-once"})
+	cl.hostRequest(sdkserver.ToolCallMethod)
+	peer.CloseInput()
+
+	waitRequests(t, ar.tr, 2)
+	if res := toolResult(t, ar, id); !strings.Contains(res, string(tools.CodeOutcomeUnknown)) {
+		t.Fatalf("tool/result = %s, want %s", res, tools.CodeOutcomeUnknown)
+	}
+}
+
+// DH-T-SDK-23: a declaration outside the model-facing subset, or a name declared
+// twice, fails initialize naming the tool; with the switch off initialize
+// answers clientTools false and nothing is offered.
+func TestClientToolDeclarationsAtInitialize(t *testing.T) {
+	ar := newToolRig(t, true)
+	bad := lookupTool
+	bad.InputSchema = json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"additionalProperties":{"type":"string"}}`)
+	for name, decls := range map[string][]protocol.ToolDeclaration{
+		"schema":    {bad},
+		"duplicate": {lookupTool, lookupTool},
+	} {
+		c := must(ar.srv.Connect())
+		t.Cleanup(func() { _ = c.Close(context.Background()) })
+		cl := &client{t: t, peer: servePeerWith(t, c, jsonrpc.Options{}, nil)}
+		r := cl.respond("initialize", toolInit(decls...))
+		if r.Error == nil || r.Error.Reason != jsonrpc.ReasonInvalidParams || !strings.Contains(r.Error.Message, "capabilities.tools[") {
+			t.Fatalf("%s: initialize = %+v, want invalid-params naming the declaration", name, r)
+		}
+	}
+
+	off := newToolRig(t, false, callLookup("1"), fakemodel.Reply("no such tool"))
+	cl, init := toolConnect(t, off.srv, lookupTool)
+	if init.Capabilities.ClientTools {
+		t.Fatal("clientTools offered with the switch off")
+	}
+	id := cl.ansCreate(protocol.SessionCreateParams{})
+	cl.prompt(id, "hi")
+	waitRequests(t, off.tr, 2)
+	if res := toolResult(t, off, id); !strings.Contains(res, "is not a registered tool") {
+		t.Fatalf("a call of lookup with the switch off = %s, want it unregistered", res)
+	}
+}

@@ -69,7 +69,11 @@ func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
 		must(0, must(root.Use(c, cordis.None{})).Wait())
 	}
 	var tsvc tools.Service
-	must(0, must(root.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) (err error) {
+	var scopes scope.Table
+	must(0, must(root.Inject([]string{tools.Key.Name(), scope.TableKey.Name()}, func(c *cordis.Context) (err error) {
+		if scopes, err = scope.TableKey.Get(c); err != nil {
+			return err
+		}
 		tsvc, err = tools.Key.Get(c)
 		return err
 	})).Wait())
@@ -82,7 +86,9 @@ func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
 	var drvCtx *cordis.Context
 	must(0, must(root.Apply("driver", func(c *cordis.Context) error { drvCtx = c; return nil })).Wait())
 	f := must(driver.NewFactory(driver.FactoryOptions{
-		Context: drvCtx, Sessions: svc, Scopes: scope.NewTable(root), Models: rt, Tools: tsvc, Prompt: stubPrompt{},
+		// The tool service's own scope table, as in production (scope.TableKey),
+		// so a tool or policy filed in an agent's scope is the one its calls see.
+		Context: drvCtx, Sessions: svc, Scopes: scopes, Models: rt, Tools: tsvc, Prompt: stubPrompt{},
 		// The host default a session resumed with no selection (a schedule's
 		// activation) runs on.
 		Defaults: agent.DefaultModelsFunc(func(scope.Key) (agent.ModelSelection, bool, error) {

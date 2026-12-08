@@ -5,7 +5,8 @@
 //
 // This file is the session methods; forward.go and runs.go are the scoped event
 // forwarder and the run results (DH-D-SDK-5); answer.go is the approval and
-// question answerer and the user's time zone (DH-D-SDK-6, U-K2-5).
+// question answerer and the user's time zone (DH-D-SDK-6, U-K2-5); clienttools.go
+// is the client-declared tools (DH-D-SDK-7).
 package sdkserver
 
 import (
@@ -39,6 +40,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
@@ -129,6 +131,13 @@ type Options struct {
 	// question/ask that failed: sdk/invalid-answer, a client error or a lost
 	// transport.
 	OnAnswerError func(id human.ID, err error)
+	// ClientTools accepts the tools a client declares in initialize
+	// (clienttools.go); off, initialize reports clientTools false and ignores
+	// them. Off in every shipped profile.
+	ClientTools bool
+	// Tools returns the tool service client tools are registered in; nil, or a
+	// nil result, offers none.
+	Tools func() tools.Service
 	// Ready is closed when boot reports the tree ready; initialize waits for it.
 	// nil is ready.
 	Ready <-chan struct{}
@@ -183,6 +192,8 @@ type Conn struct {
 	client   protocol.Implementation
 	defaults protocol.Defaults
 	caps     protocol.ClientCapabilities
+	// declared is the client's tools initialize accepted (clienttools.go).
+	declared []*tools.Declaration
 	// zone is initialize's timeZone; zones the session/create overrides.
 	zone  string
 	zones map[session.ID]string
@@ -464,9 +475,14 @@ func (c *Conn) initialize(ctx context.Context, p protocol.InitializeParams) (pro
 			return protocol.InitializeResult{}, ctx.Err()
 		}
 	}
+	declared, err := c.declareClientTools(p.Capabilities.Tools)
+	if err != nil {
+		return protocol.InitializeResult{}, err
+	}
 	c.mu.Lock()
 	c.client = p.ClientInfo
 	c.caps = p.Capabilities
+	c.declared = declared
 	c.zone = p.TimeZone
 	if p.Defaults != nil {
 		c.defaults = *p.Defaults
@@ -474,7 +490,9 @@ func (c *Conn) initialize(ctx context.Context, p protocol.InitializeParams) (pro
 	c.mu.Unlock()
 	// Inline images are offered when an attachment store is mounted (H-3): the
 	// capability is the host's, and each prompt is still held to its session
-	// model's image budget (admit). Commands and client tools are later stages.
+	// model's image budget (admit). Client tools are offered when the switch is
+	// on and a tool service is mounted (clienttools.go). Commands are a later
+	// stage.
 	limits := c.s.o.Limits
 	images := c.s.attachments() != nil
 	if images {
@@ -483,7 +501,7 @@ func (c *Conn) initialize(ctx context.Context, p protocol.InitializeParams) (pro
 	return protocol.InitializeResult{
 		ProtocolVersion: v,
 		ServerInfo:      c.s.o.Info,
-		Capabilities:    protocol.HostCapabilities{Images: images, Commands: []string{}},
+		Capabilities:    protocol.HostCapabilities{Images: images, Commands: []string{}, ClientTools: c.s.toolService() != nil},
 		Limits:          limits,
 	}, nil
 }
