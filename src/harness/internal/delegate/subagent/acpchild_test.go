@@ -10,13 +10,21 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
-func TestMain(m *testing.M) { stubacp.Main(m) }
+// TestMain serves the stub ACP agent when re-executed as one; otherwise it runs
+// the tests through dshbin, which builds the real dsh some of them start.
+func TestMain(m *testing.M) {
+	if _, ok := os.LookupEnv(stubacp.Env); ok {
+		stubacp.Main(m)
+	}
+	dshbin.Main(m)
+}
 
 // approver settles every approval it is shown with outcome.
 type approver struct {
@@ -52,18 +60,28 @@ func stubRunner(t *testing.T, s stubacp.Script, perm acp.Permission) *acp.Runner
 func TestACPChildPermissionIsAskedOfTheRoot(t *testing.T) {
 	script := stubacp.Script{Replies: []string{"done"}, Approval: &acpwire.Permission{ToolCallID: "call-1", Title: "write a file",
 		Options: []acpwire.PermissionOption{{ID: "yes", Name: "Allow", Kind: acpwire.AllowOnce}, {ID: "no", Name: "Reject", Kind: acpwire.RejectOnce}}}}
+	// An agent that offers only allow_always gets no one-time allow widened.
+	always := *script.Approval
+	always.Options = []acpwire.PermissionOption{{ID: "ever", Name: "Always", Kind: acpwire.AllowAlways}, {ID: "no", Name: "Reject", Kind: acpwire.RejectOnce}}
 	for _, tc := range []struct {
 		name    string
 		perm    acp.Permission
 		outcome human.Outcome
 		asked   int
 		want    string
+		only    bool
 	}{
-		{"ask-allowed", acp.PermissionAsk, human.OutcomeAllowedOnce, 1, "done"},
-		{"ask-denied", acp.PermissionAsk, human.OutcomeDenied, 1, stubacp.Rejected},
-		{"reject", "", human.OutcomeAllowedOnce, 0, stubacp.Rejected},
+		{"ask-allowed", acp.PermissionAsk, human.OutcomeAllowedOnce, 1, "done", false},
+		{"ask-denied", acp.PermissionAsk, human.OutcomeDenied, 1, stubacp.Rejected, false},
+		{"reject", "", human.OutcomeAllowedOnce, 0, stubacp.Rejected, false},
+		{"once-not-widened", acp.PermissionAsk, human.OutcomeAllowedOnce, 1, stubacp.Rejected, true},
+		{"session-takes-always", acp.PermissionAsk, human.OutcomeAllowedSession, 1, "done", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			script := script
+			if tc.only {
+				script.Approval = &always
+			}
 			e := newEnv(t)
 			hr := human.New()
 			e.with(subagent.Config{}, subagent.WithInteractions(hr))

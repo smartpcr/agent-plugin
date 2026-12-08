@@ -107,6 +107,8 @@ type activation struct {
 	fresh bool
 	// continues is the child's previous run, for a resume (subagent/started).
 	continues string
+	// message is the id of the message an external follow-up takes.
+	message string
 	// cwd is the creator's working directory captured at A2, where the child
 	// starts; unavailable for a child of no agent.
 	cwd workdir.WorkingDirectory
@@ -204,7 +206,7 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		if err != nil {
 			return nil, err
 		}
-		a.creator, a.root, a.depth, a.continues = s.Creator, p.root, p.depth, p.run
+		a.creator, a.root, a.depth, a.continues, a.message = s.Creator, p.root, p.depth, p.run, s.message
 		a.notify = s.Notify && !s.Creator.IsZero()
 	} else {
 		a.continues = s.continues

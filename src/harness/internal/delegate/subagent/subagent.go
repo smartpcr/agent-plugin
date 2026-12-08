@@ -70,8 +70,10 @@ type Spec struct {
 	// and an answer still invalid settles StopError.
 	OutputSchema json.RawMessage
 
-	// continues is the previous run of a resumed child (Started.Continues).
+	// continues is the previous run of a resumed child (Started.Continues);
+	// message the id of the message a follow-up run takes (Started.Message).
 	continues string
+	message   string
 }
 
 // Capabilities are the start-time facts a provider declares

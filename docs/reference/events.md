@@ -54,7 +54,7 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `step/end` | 2 | no-sources |  | `sha256:1ff5f6c145bc42aa624e88165d203195161df0c02e28763304d311c24c1595e3` |
 | `step/start` | 1 | no-sources |  | `sha256:febf2e23826b30ae309db16be41bdafaeb156993a2efa8b0ba190e510d6f9241` |
 | `subagent/settled` | 1 | no-sources, detached |  | `sha256:0b3de1eff4996111ae2c43a64b6541ef83a8284a9d655b2a15a8a6ed82c762a3` |
-| `subagent/started` | 1 | no-sources, detached |  | `sha256:4c62226a725e6b2d9d337489cadbf7d9687606c750d8ec63334d2b2a781ecc29` |
+| `subagent/started` | 1 | no-sources, detached |  | `sha256:362eb8eb5aae4d9497a5faf0030b3f6781786d68321157e8a0cbb8bd9c19176a` |
 | `system/message` | 1 | surface |  | `sha256:0a45a9cc3ab72f1b017f35613329a2dd89d875f94110b3a21ff27c26958bf4ed` |
 | `team/mode` | 1 | no-sources, detached |  | `sha256:db12e0b46f68672bc69462dd32de1f5b1cf742569f0f50455fb420607156b895` |
 | `team/task` | 1 | no-sources, detached |  | `sha256:b59cfa37a2ad40542380e1691140c0dd0523b0f35656ca2e186e5e7dc99be7fa` |

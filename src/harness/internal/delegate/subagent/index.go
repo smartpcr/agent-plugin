@@ -23,6 +23,8 @@ type place struct {
 	depth    int
 	provider string
 	run      string
+	// message is the id of the message the last run took (Started.Message).
+	message string
 }
 
 // WithRunners names the Runner of each external provider, by its ledger
@@ -42,7 +44,7 @@ func (m *manager) placeLocked(a *activation) {
 	if m.index == nil {
 		m.index = map[session.ID]place{}
 	}
-	m.index[a.child] = place{root: a.root, creator: a.creator.Session, depth: a.depth, provider: a.provider, run: a.run}
+	m.index[a.child] = place{root: a.root, creator: a.creator.Session, depth: a.depth, provider: a.provider, run: a.run, message: a.message}
 }
 
 // placed is the index's place of id, nil for none.
@@ -73,7 +75,7 @@ func (m *manager) externalIn(ctx context.Context, root, child session.ID) (place
 	if !ok || s.Provider == ProviderLocal {
 		return place{}, false, nil
 	}
-	p = place{root: root, creator: s.Creator, depth: s.Depth, provider: s.Provider, run: s.Run}
+	p = place{root: root, creator: s.Creator, depth: s.Depth, provider: s.Provider, run: s.Run, message: s.Message}
 	m.mu.Lock()
 	if m.index == nil {
 		m.index = map[session.ID]place{}
@@ -119,6 +121,24 @@ func (m *manager) sendExternal(owner *cordis.Context, to session.ID, p place, ms
 	if owner == nil {
 		return agent.Receipt{}, errorf(CodeInvalid, nil, "resuming the external child %q needs an owner", to)
 	}
+	// The index's place is the latest: a run started since p was read may
+	// have taken this very message, and a resend of it is that run's. An
+	// earlier run's message is found in the root's ledger, durably.
+	if q := m.placed(to); q != nil {
+		p = *q
+	}
+	if p.message == in.ID {
+		return agent.Receipt{MessageID: in.ID}, nil
+	}
+	if in.ID != "" && p.root != "" && m.sessions != nil {
+		l, err := m.ledger(context.Background(), p.root)
+		if err != nil {
+			return agent.Receipt{}, errorf(CodeLedger, err, "reading the ledger of root %q", p.root)
+		}
+		if l.Took(to, in.ID) {
+			return agent.Receipt{MessageID: in.ID}, nil
+		}
+	}
 	var r Runner
 	if m.runners != nil {
 		r = m.runners(p.provider)
@@ -130,7 +150,7 @@ func (m *manager) sendExternal(owner *cordis.Context, to session.ID, p place, ms
 		return agent.Receipt{}, errorf(CodeNotContinuable, nil, "the %s child %q keeps no session to continue; delegate a new task", p.provider, to)
 	}
 	s := Spec{Name: m.nameOf(owner.Lifetime(), p.creator, to), Session: to, Creator: m.refOf(p.creator),
-		Prompt: in.Text, Resume: true, ToolCall: msg.ToolCall, Runner: r}
+		Prompt: in.Text, Resume: true, ToolCall: msg.ToolCall, Runner: r, message: in.ID}
 	if _, err := m.start(owner, s, nil); err != nil {
 		return agent.Receipt{}, err
 	}

@@ -25,6 +25,9 @@ type Started struct {
 	// Continues is the child's previous run, for a run that resumes it
 	// (U-K1-4).
 	Continues string `json:"continues,omitempty"`
+	// Message is the id of the message a follow-up run of an external child
+	// takes as its task (Send): a resend of it is that run's, never another.
+	Message string `json:"message,omitempty"`
 }
 
 // Settled is subagent/settled: the one end of a run (S5), flushed before the
@@ -112,6 +115,12 @@ func (l Ledger) Child(id session.ID) (Started, bool) {
 		}
 	}
 	return Started{}, false
+}
+
+// Took reports whether a run of child id took the message of id message as
+// its task (Started.Message); never for "".
+func (l Ledger) Took(id session.ID, message string) bool {
+	return message != "" && slices.ContainsFunc(l.Runs, func(r Run) bool { return r.Child == id && r.Message == message })
 }
 
 func applyLedger(l Ledger, ev event.Event) (Ledger, bool) {

@@ -48,6 +48,9 @@ type RunRequest struct {
 	Model  *agent.ModelSelection
 	// Resume continues the stored child session Child (Continuable only).
 	Resume bool
+	// MessageID is the id of the message a follow-up run takes as its task
+	// (Send), which the child keeps once; "" for none.
+	MessageID string
 	// Ask is the only way the run reaches a person: it asks through the
 	// answerer of the child's tree root, the child bound Via its creator for
 	// the run (DH-D-SUBAGENT-4). A child of no creator, or of a manager with no
@@ -117,7 +120,7 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 		cancel(StopCause{Cause: agent.CauseParent})
 	}
 	req := RunRequest{Run: a.run, Child: a.child, Name: a.name, Creator: s.Creator, Root: a.root, Depth: a.depth,
-		Cwd: a.cwdPath(), Prompt: a.answerAs(s.Prompt), Preset: s.Preset, Model: s.Model, Resume: s.Resume, Ask: a.askExternal}
+		Cwd: a.cwdPath(), Prompt: a.answerAs(s.Prompt), Preset: s.Preset, Model: s.Model, Resume: s.Resume, MessageID: s.message, Ask: a.askExternal}
 	// The binding is the run's, an effect of its fiber: the release stops the
 	// run before it goes, and its going settles what is still asked.
 	if !a.creator.IsZero() {
@@ -198,7 +201,7 @@ func (a *activation) repairExternal(ctx context.Context, req RunRequest, done Ru
 	a.restarting = started
 	a.mu.Unlock()
 	a.mark("S1", "repair")
-	req.Prompt, req.Resume = a.repairText(bad), true
+	req.Prompt, req.Resume, req.MessageID = a.repairText(bad), true, ""
 	next, err := a.runner.Start(ctx, req)
 	a.mu.Lock()
 	if err == nil {

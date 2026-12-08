@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,8 +77,13 @@ func TestMain(m *testing.M) {
 				return nil, err
 			}
 			final := mode[p.SessionID] + ":" + p.Content[0].Text + ":" + a.Outcome
+			// A prompt "finish:<reason>" ends its run with that reason.
+			reason, ok := strings.CutPrefix(p.Content[0].Text, "finish:")
+			if !ok {
+				reason = "stop"
+			}
 			err := conn.Notify("session.run.completed", protocol.RunCompletedNotification{Scope: protocol.Scope{SessionID: p.SessionID},
-				Run: protocol.RunRef{Kind: "prompt", MessageID: p.MessageID}, FinishReason: "stop", FinalResponse: final})
+				Run: protocol.RunRef{Kind: "prompt", MessageID: p.MessageID}, FinishReason: reason, FinalResponse: final})
 			return protocol.SessionPromptResult{MessageID: p.MessageID}, err
 		}),
 	}, MaxInFlight: 1})
@@ -111,10 +117,10 @@ func TestSDKChildResumesItsSessionInTheSameHome(t *testing.T) {
 		}
 		return human.Answer{Outcome: human.OutcomeAllowedOnce}, nil
 	}
-	run := func(child string, resume bool) subagent.Result {
+	run := func(child string, resume bool, prompt ...string) subagent.Result {
 		t.Helper()
 		x, err := r.Start(t.Context(), subagent.RunRequest{Run: "run_1", Child: session.ID(child), Cwd: t.TempDir(),
-			Prompt: "work", Resume: resume, Ask: ask})
+			Prompt: append(prompt, "work")[0], Resume: resume, Ask: ask})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,6 +142,29 @@ func TestSDKChildResumesItsSessionInTheSameHome(t *testing.T) {
 	}
 	if n := asked.Load(); n != 2 {
 		t.Fatalf("asked %d times, want once per run", n)
+	}
+	// A run the child ends without success settles so, with no output.
+	for _, tc := range []struct {
+		reason string
+		stop   subagent.StopReason
+		diag   string
+	}{
+		{"error", subagent.StopError, "the dsh child's run ended error"},
+		{"blocked", subagent.StopError, "the dsh child's run ended blocked"},
+		{"budget", subagent.StopError, "the dsh child's run ended budget"},
+		{"aborted", subagent.StopAborted, "stopped: the dsh child's run ended aborted"},
+		{"discarded", subagent.StopAborted, "stopped: the dsh child's run ended discarded"},
+		{"no such reason", subagent.StopError, "the dsh child's run ended unknown"},
+		{"completed", subagent.StopCompleted, ""},
+	} {
+		got := run("k1", true, "finish:"+tc.reason)
+		want := ""
+		if tc.stop == subagent.StopCompleted {
+			want = "resumed:finish:completed:allowed-once"
+		}
+		if got.Stop != tc.stop || got.Diagnostic != tc.diag || got.Output != want {
+			t.Errorf("a run ending %s settled %+v", tc.reason, got)
+		}
 	}
 	if _, err := sdkchild.New(sdkchild.Options{Config: sdkchild.Config{Home: "rel"}, Prepare: func(context.Context, []string) (sandbox.Launch, error) {
 		return subprocesstest.Launch, nil

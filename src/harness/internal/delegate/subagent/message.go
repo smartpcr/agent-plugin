@@ -146,7 +146,11 @@ func (m *manager) sendLive(ctx context.Context, to session.ID, in agent.InboxMes
 	<-a.ready
 	a.mu.Lock()
 	if !a.releasing && a.ext != nil {
+		dup := a.message != "" && a.message == in.ID
 		a.mu.Unlock()
+		if dup {
+			return agent.Receipt{MessageID: in.ID}, true, nil // a resend of the message this run took
+		}
 		return agent.Receipt{}, true, externalBusy(to)
 	}
 	if !a.releasing && a.h != nil {

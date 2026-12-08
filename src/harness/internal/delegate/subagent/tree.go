@@ -271,7 +271,7 @@ func (a *activation) recordStart(s Spec) error {
 		return nil
 	}
 	v := Started{Run: a.run, Child: a.child, Creator: s.Creator.Session, ToolCall: s.ToolCall, Name: a.name,
-		Provider: a.provider, Kind: a.seed.Kind, Depth: a.depth, Continues: a.continues}
+		Provider: a.provider, Kind: a.seed.Kind, Depth: a.depth, Continues: a.continues, Message: a.message}
 	if s.Model != nil {
 		v.Route = string(s.Model.Route)
 	}

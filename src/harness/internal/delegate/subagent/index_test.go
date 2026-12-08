@@ -159,3 +159,69 @@ func TestSettledExternalChildStaysInItsTreeAcrossRestart(t *testing.T) {
 		t.Fatalf("%d ACP and %d resumed children started", n, len(f.got))
 	}
 }
+
+// Runtime.Send is once-only for an external follow-up too: the follow-up run
+// carries the message's id to the child and its subagent/started records it,
+// so a resend of that id, while the run works, after it settled and after the
+// manager is reopened on the same SQLite home, is the first receipt and starts
+// nothing; another message starts the next run.
+func TestExternalFollowUpIsSentOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st1 := must(sqlite.Open(bg, path))
+	e1 := newEnvOn(t, st1, subagent.Config{})
+	f := newFakeRunner(false)
+	f.caps.Continuable = true
+	e1.with(subagent.Config{}, runnersOf(f))
+	lead := e1.rootAgent("lead")
+	_, c := e1.component("C")
+	s := e1.childOf("x", lead)
+	s.Model, s.Runner = nil, f
+	settled(t, must(e1.rt.Start(c, s)))
+	<-f.got
+	f.hold = true
+	msg := subagent.Message{ID: "m1", Text: "one more thing"}
+	r := must(e1.rt.Send(c, lead, "x", msg))
+	if req := <-f.got; r.MessageID != "m1" || req.MessageID != "m1" {
+		t.Fatalf("receipt %+v, the child was handed message %q", r, req.MessageID)
+	}
+	if again := must(e1.rt.Send(c, lead, "x", msg)); again != r || len(f.got) != 0 {
+		t.Fatalf("a resend while the run works = %+v, %d more starts", again, len(f.got))
+	}
+	must(0, e1.rt.Interrupt(lead, "x"))
+	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	must(0, e1.rt.WaitQuiet(ctx, c))
+	if again := must(e1.rt.Send(c, lead, "x", msg)); again != r || len(f.got) != 0 {
+		t.Fatalf("a resend after the run settled = %+v, %d more starts", again, len(f.got))
+	}
+	first := e1.ledgerOf("lead").Runs
+	if len(first) != 2 || first[1].Message != "m1" {
+		t.Fatalf("ledger runs %+v", first)
+	}
+	e1.root.Dispose()
+	must(0, st1.Close(bg))
+
+	st2 := must(sqlite.Open(bg, path))
+	t.Cleanup(func() { _ = st2.Close(bg) })
+	e2 := newEnvOn(t, st2, subagent.Config{})
+	f2 := newFakeRunner(false)
+	f2.caps.Continuable = true
+	e2.with(subagent.Config{}, runnersOf(f2))
+	lead2 := must(e2.reg.Resume(e2.root, agent.CreateOptions{Session: "lead", Model: agent.ModelSelection{Route: route}})).Agent().Ref()
+	_, c2 := e2.component("C2")
+	if again := must(e2.rt.Send(c2, lead2, "x", msg)); again != r || len(f2.got) != 0 {
+		t.Fatalf("a resend after the restart = %+v, %d starts", again, len(f2.got))
+	}
+	must(e2.rt.Send(c2, lead2, "x", subagent.Message{ID: "m2", Text: "and another"}))
+	if req := <-f2.got; req.MessageID != "m2" || !req.Resume {
+		t.Fatalf("the next follow-up %+v", req)
+	}
+	must(0, e2.rt.WaitQuiet(ctx, c2))
+	// m1 is no longer the latest run's message, and is still sent once.
+	if again := must(e2.rt.Send(c2, lead2, "x", msg)); again != r || len(f2.got) != 0 {
+		t.Fatalf("a resend of an earlier run's message = %+v, %d starts", again, len(f2.got))
+	}
+	if runs := e2.ledgerOf("lead").Runs; len(runs) != 3 || runs[2].Continues != first[1].Run || runs[2].Message != "m2" {
+		t.Fatalf("ledger runs after the restart %+v", runs)
+	}
+}

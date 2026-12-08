@@ -222,11 +222,14 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 		}
 	}
 	out := subagent.Result{Cleanup: subagent.CleanupOK, Output: d.out}
+	var ended *Ended
 	switch {
 	case aborted:
 		out.Stop, out.Diagnostic, out.Output = subagent.StopAborted, abortText(cause), ""
 	case d.err == nil:
 		out.Stop = subagent.StopCompleted
+	case errors.As(d.err, &ended):
+		out.Stop, out.Diagnostic, out.Output = ended.Stop, ended.Diagnostic, ""
 	default:
 		out.Stop, out.Diagnostic = subagent.StopError, r.failText(d.err)
 	}
@@ -240,6 +243,16 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 // ErrProtocol marks a driver error that is the child breaking its protocol;
 // a driver wraps it so the diagnostic names that category.
 var ErrProtocol = errors.New("the external child broke its protocol")
+
+// Ended is a driver's error for a task the child itself ended without
+// success, as its protocol reported it: the run settles with Stop and the
+// fixed Diagnostic, and no output.
+type Ended struct {
+	Stop       subagent.StopReason
+	Diagnostic string
+}
+
+func (e *Ended) Error() string { return e.Diagnostic }
 
 // abortText names why a run was stopped, in fixed words (DH-ADR-SUBAGENT-9).
 func abortText(cause error) string {

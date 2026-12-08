@@ -43,7 +43,8 @@ type Config struct {
 	Args    []string
 	// Permission is reject when empty.
 	Permission Permission
-	// Env are KEY=VALUE entries added to the child's environment.
+	// Env are KEY=VALUE entries added to the child's environment: the host's,
+	// less its DSH_* and secret names (subprocess.BuildEnv).
 	Env []string
 	// MaxDuration and StopGrace are the lifecycle's (external.Config).
 	MaxDuration time.Duration
@@ -57,6 +58,9 @@ type Options struct {
 	Prepare func(ctx context.Context, argv []string) (sandbox.Launch, error)
 	// Registry holds every child's tree while it runs; nil for none.
 	Registry *subprocess.Registry
+	// Secrets names the host's secret variables, which no child inherits; nil
+	// leaves the default deny patterns only.
+	Secrets subprocess.SecretNames
 }
 
 // Runner is the acp provider, a subagent.Runner.
@@ -107,7 +111,8 @@ func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.R
 			return nil, fmt.Errorf("acp: the working directory: %w", err)
 		}
 	}
-	spec := subprocess.Spec{Argv: argv, Dir: req.Cwd, Env: subprocess.Env(c.Env), Launch: launch}
+	spec := subprocess.Spec{Argv: argv, Dir: req.Cwd, Launch: launch,
+		Env: subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Secrets: r.o.Secrets, Entries: c.Env})}
 	return external.Start(ctx, external.Options{Spec: spec, Registry: r.o.Registry,
 		Config: external.Config{MaxDuration: c.MaxDuration, StopGrace: c.StopGrace}}, r.drive(req))
 }
@@ -173,19 +178,23 @@ func (r *Runner) permit(ctx context.Context, req subagent.RunRequest, p acpwire.
 	if err != nil {
 		return reject
 	}
+	// An answer is never widened: a one-time allow takes only an allow_once
+	// option, and an agent offering none is rejected.
 	switch ans.Outcome {
 	case human.OutcomeAllowedOnce:
-		return pick(p, acpwire.AllowOnce, acpwire.AllowAlways)
+		if id := pick(p, acpwire.AllowOnce); id != "" {
+			return id
+		}
 	case human.OutcomeAllowedSession:
 		return pick(p, acpwire.AllowAlways, acpwire.AllowOnce)
 	}
 	return reject
 }
 
-// pick is the id of p's first option of the kind first, else of then; "" for
-// none.
-func pick(p acpwire.Permission, first, then acpwire.PermissionKind) string {
-	for _, k := range []acpwire.PermissionKind{first, then} {
+// pick is the id of p's first option of the first of kinds it offers; ""
+// for none.
+func pick(p acpwire.Permission, kinds ...acpwire.PermissionKind) string {
+	for _, k := range kinds {
 		for _, o := range p.Options {
 			if o.Kind == k {
 				return o.ID

@@ -40,7 +40,8 @@ type Config struct {
 	Profile string
 	// Home is required: HomeSame, or an absolute path.
 	Home string
-	// Env are KEY=VALUE entries added to the child's environment.
+	// Env are KEY=VALUE entries added to the child's environment: the host's,
+	// less its DSH_* and secret names (subprocess.BuildEnv).
 	Env []string
 	// MaxDuration and StopGrace are the lifecycle's (external.Config).
 	MaxDuration time.Duration
@@ -56,6 +57,9 @@ type Options struct {
 	Prepare func(ctx context.Context, argv []string) (sandbox.Launch, error)
 	// Registry holds every child's tree while it runs; nil for none.
 	Registry *subprocess.Registry
+	// Secrets names the host's secret variables, which no child inherits; nil
+	// leaves the default deny patterns only.
+	Secrets subprocess.SecretNames
 }
 
 // Runner is the dsh-sdk provider, a subagent.Runner.
@@ -118,7 +122,8 @@ func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.R
 	if err != nil {
 		return nil, fmt.Errorf("sdkchild: sandbox: %w", err)
 	}
-	spec := subprocess.Spec{Argv: argv, Dir: req.Cwd, Env: subprocess.Env(c.Env), Launch: launch}
+	spec := subprocess.Spec{Argv: argv, Dir: req.Cwd, Launch: launch,
+		Env: subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Secrets: r.o.Secrets, Entries: c.Env})}
 	return external.Start(ctx, external.Options{Spec: spec, Registry: r.o.Registry,
 		Config: external.Config{MaxDuration: c.MaxDuration, StopGrace: c.StopGrace}}, r.drive(req))
 }
@@ -153,12 +158,33 @@ func (r *Runner) drive(req subagent.RunRequest) external.Drive {
 			return "", fmt.Errorf("%w: %w", external.ErrProtocol, err)
 		}
 		c.OnStop(func(ctx context.Context) error { return s.Cancel(ctx, sdk.CancelOptions{}) })
-		res, err := s.Run(ctx, sdk.Input{Text: req.Prompt})
+		res, err := s.Run(ctx, sdk.Input{Text: req.Prompt, MessageID: req.MessageID})
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", external.ErrProtocol, err)
 		}
+		if e := finished(res.FinishReason); e != nil {
+			return "", e
+		}
 		return res.FinalResponse, nil
 	}
+}
+
+// finished is the settlement of a run the child reports ended for reason:
+// nil for a turn that completed (or stopped at the model's end, as the ACP
+// server reads it too), aborted for one stopped or abandoned before its end,
+// an error for any other. The diagnostic names a known reason only, in fixed
+// words (DH-ADR-SUBAGENT-9).
+func finished(reason string) error {
+	switch reason {
+	case "completed", "stop":
+		return nil
+	case "aborted", "interrupted", "cleared", "paused", "discarded":
+		return &external.Ended{Stop: subagent.StopAborted, Diagnostic: "stopped: the dsh child's run ended " + reason}
+	case "error", "blocked", "budget", "max-tokens", "refusal":
+	default:
+		reason = "unknown"
+	}
+	return &external.Ended{Stop: subagent.StopError, Diagnostic: "the dsh child's run ended " + reason}
 }
 
 // input is the child's standard input as the SDK's transport: the lifecycle
