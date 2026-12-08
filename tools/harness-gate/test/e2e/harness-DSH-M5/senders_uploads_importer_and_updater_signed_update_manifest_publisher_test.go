@@ -987,33 +987,47 @@ func (w *sumpWorld) gateExitsReporting(code int, line string) error {
 	return nil
 }
 
-// stepNeverCalled: the command made no update directory, the step's only output, and
-// the publish step's spy, over the same candidate, records no call for a public
-// release while it does record the call of a test-key release.
-func (w *sumpWorld) stepNeverCalled(n int) error {
+// updateStepNeverRan reads only the harness-gate run under test, which carries no spy.
+// The step writes only under <out>/update, the directory Step.Release hands it, and the
+// command's summary carries the candidate's update-metadata line: Step.updateMetadata
+// records publish.NoUpdateMetadata only on the branch that returns before calling the
+// step, while a call that succeeds records its four files "(test-key, C243)" and one that
+// fails exits 1. The in-process spy on runPublish is TestPublishReleaseKind
+// (publishcmd_test.go).
+func (w *sumpWorld) updateStepNeverRan(line string) error {
+	if line != publish.NoUpdateMetadata {
+		return fmt.Errorf("the scenario expects %q, but a release that skips the step records %q", line, publish.NoUpdateMetadata)
+	}
 	if _, err := os.Stat(filepath.Join(w.out, "update")); !os.IsNotExist(err) {
 		return fmt.Errorf("the public release made the update-metadata directory (%v)", err)
 	}
-	out := w.out
-	defer func() { w.out = out }()
-	for _, tc := range []struct {
-		kind  publish.ReleaseKind
-		calls int
-	}{{publish.ReleasePublic, n}, {publish.ReleaseTestKey, 1}} {
-		w.kind, w.calls = tc.kind, 0
-		p, err := w.plan("spy-" + string(tc.kind))
-		if err != nil {
-			return err
-		}
-		_, err = w.step(nil, publish.DefaultUpdateChannel).Run(context.Background(), p)
-		if w.calls != tc.calls {
-			return fmt.Errorf("release kind %s: the update-metadata spy recorded %d calls, want %d (err %v)", tc.kind, w.calls, tc.calls, err)
-		}
-		if tc.kind == publish.ReleasePublic && err != nil {
-			return fmt.Errorf("the public publish step: %w", err)
+	prefix := "harness-gate publish: " + publish.Tag(sumpVersion) + " at " + w.head + ", "
+	summaries := 0
+	for _, l := range strings.Split(w.gateRun.out, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			summaries++
+			if !strings.Contains(l, " assets, "+line+"; ") {
+				return fmt.Errorf("the summary of harness-gate publish does not record %q as its update-metadata line: %q", line, l)
+			}
 		}
 	}
-	w.kind = publish.ReleasePublic
+	if summaries != 1 {
+		return fmt.Errorf("harness-gate publish printed %d summaries, want 1:\n%s", summaries, w.gateRun.out)
+	}
+	rest := w.gateRun.out
+	for {
+		i := strings.Index(rest, "update metadata: ")
+		if i < 0 {
+			break
+		}
+		if !strings.HasPrefix(rest[i:], line) {
+			return fmt.Errorf("harness-gate publish printed an update-metadata line other than %q:\n%s", line, w.gateRun.out)
+		}
+		rest = rest[i+len(line):]
+	}
+	if strings.Contains(w.gateRun.out, "("+string(publish.ReleaseTestKey)+", C243)") {
+		return fmt.Errorf("harness-gate publish reports update-metadata assets:\n%s", w.gateRun.out)
+	}
 	return nil
 }
 
@@ -1254,7 +1268,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 	ctx.Step(`^a clean release checkout whose DH-S-39 record admits the wheels, with fixture gh, go, signtool and powershell tools$`, w.releaseCheckout)
 	ctx.Step(`^harness-gate publish runs the release into a temp release directory and a temp evidence directory$`, w.gatePublicRelease)
 	ctx.Step(`^harness-gate publish exits (\d+) and reports "([^"]*)"$`, w.gateExitsReporting)
-	ctx.Step(`^the update-metadata step was never called: no update directory exists and its spy recorded (\d+) calls$`, w.stepNeverCalled)
+	ctx.Step(`^that run never ran the update-metadata step: it made no update directory and every update-metadata line it printed is "([^"]*)"$`, w.updateStepNeverRan)
 	ctx.Step(`^none of the four update-metadata files is written under the release directory$`, w.noUpdateFilesUnderOut)
 	ctx.Step(`^none of the four update-metadata files is attached to the release or listed in its attached-asset manifest$`, w.noneAttached)
 	ctx.Step(`^the release evidence file contains "([^"]*)"$`, w.evidenceContains)
