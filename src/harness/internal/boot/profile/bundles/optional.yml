@@ -351,3 +351,16 @@
   reason: >-
     OTLP/HTTP JSON log exporter under an egress permit; telemetry is off by
     default, so only a layer the user adds inserts it.
+# Inspection (C195, DH-D-EXT-8): host.inspect is the read-only provider registry
+# and its owner-only route; tool.inspect is harness_inspect over it, mounted per
+# preset so a preset without it pays no tokens (DH-ADR-EXT-9).
+- name: host.inspect
+  owner: A21
+  reason: >-
+    Read-only inventory of components, tools, events and plugin state with its
+    owner-only route; a layer inserts it beside host.inventory.
+- name: tool.inspect
+  owner: A21
+  reason: >-
+    Preset child offering harness_inspect (read-only) over host.inspect; a layer
+    adds it to a preset, so no shipped preset pays its prompt tokens by default.
