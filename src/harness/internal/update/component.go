@@ -2,6 +2,7 @@ package update
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"reflect"
 	"runtime/debug"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -40,29 +42,38 @@ type Host struct {
 	// Executable is this process's program file; RestartPending compares it
 	// with the image recorded at start.
 	Executable func() (string, error)
-	// Running is this build's version.
+	// Running is this build's version; "" reads the launch data's release
+	// version, the one the linker stamps and `dsh --version` reports.
 	Running string
 	Root    TrustRoot
 }
+
+// ImagePoll is how often the host looks at its program file, so "restart to
+// finish updating" reaches open pages after `dsh update` replaced it.
+const ImagePoll = time.Minute
 
 type wallClock struct{}
 
 func (wallClock) Now() time.Time                         { return time.Now() }
 func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// running is this build's module version, as launch's build identity reads it;
-// a development build's "(devel)" counts as older than every release.
-func running() string {
+// running is the release version of this launch: the launch data's, which the
+// linker-stamped build version fills; without launch data, the module version.
+// A development build's "(devel)" counts as older than every release.
+func running(ctx *cordis.Context) string {
+	if d, ok := bootlaunch.DataKey.Lookup(ctx); ok && d.Version != "" {
+		return d.Version
+	}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
 		return info.Main.Version
 	}
-	return "(devel)"
+	return bootlaunch.DevelVersion
 }
 
 // Component is update.check in the dsh binary: the wall clock, the running
 // program file and the compiled trust root.
 var Component = NewComponent(func() Host {
-	return Host{Clock: wallClock{}, Executable: os.Executable, Running: running(), Root: Compiled()}
+	return Host{Clock: wallClock{}, Executable: os.Executable, Root: Compiled()}
 })
 
 // CatalogItem is update.check's catalogue item.
@@ -84,53 +95,133 @@ func NewComponent(host func() Host) *cordis.Component {
 			return err
 		}
 		h := host()
-		var img *Image
-		if h.Executable != nil {
-			if exe, err := h.Executable(); err == nil {
-				img, _ = OpenImage(exe)
-			}
+		if h.Running == "" {
+			h.Running = running(ctx)
+		}
+		img, baseline := openBaseline(h.Executable)
+		if baseline != nil {
+			ctx.Logger().Warnf("update.check: restart detection is unavailable: %v", baseline)
 		}
 		c := &Checker{Dial: GateDial(gate, svc, cfg.Channel, h.Root), Verifier: Verifier{Root: h.Root},
-			Running: h.Running, Image: img, Now: h.Clock.Now}
+			Running: h.Running, Image: img, Baseline: baseline, Now: h.Clock.Now,
+			Automatic: func() bool { return cfg.Check && sender(gate).State == sharing.StateOn }}
 		if _, err := StatusKey.Provide(ctx, c); err != nil {
 			return err
+		}
+		background := func(label string, fn func(context.Context)) error {
+			_, err := ctx.Effect(label, func() (cordis.Disposer, error) {
+				run, stop := context.WithCancel(ctx.Lifetime())
+				done := make(chan struct{})
+				go func() { defer close(done); fn(run) }()
+				return func() error { stop(); <-done; return nil }, nil
+			})
+			return err
+		}
+		if img != nil {
+			if err := background(Name+".image", func(run context.Context) { watchImage(run, h.Clock, c) }); err != nil {
+				return err
+			}
 		}
 		if !cfg.Check {
 			return nil
 		}
-		_, err = ctx.Effect(Name+".schedule", func() (cordis.Disposer, error) {
-			run, stop := context.WithCancel(ctx.Lifetime())
-			done := make(chan struct{})
-			go func() { defer close(done); c.Run(run, h.Clock) }()
-			return func() error { stop(); <-done; return nil }, nil
-		})
-		return err
+		return background(Name+".schedule", func(run context.Context) { c.Run(run, h.Clock) })
 	}, cordis.WithInject(egress.Key.Name(), sharing.ConfiguredKey.Name()))
 }
 
-// GateDial dials the feed under a sharing-gate update-check permit: the
-// permit's destination (the kind's endpoint setting) is the feed's root and
-// the egress client reaches only it. A gate that refuses, a build with no
-// trust root, or a withdrawn permit makes no request. The permit and client
-// end with the check.
+// openBaseline records the program file's image at start, or says why it
+// could not: RestartPending is then unknown rather than quietly false.
+func openBaseline(exe func() (string, error)) (*Image, error) {
+	if exe == nil {
+		return nil, herr.New(ReasonSwap, "no program file is known")
+	}
+	path, err := exe()
+	if err != nil {
+		return nil, fmt.Errorf("finding the program file: %w", err)
+	}
+	img, err := OpenImage(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading the program file: %w", err)
+	}
+	return img, nil
+}
+
+// watchImage looks at the program file every ImagePoll: a cheap stat, and
+// the digest only when the stat moved. Once the file differs from the image
+// recorded at start it notifies the Checker's readers and stops; the change is
+// sticky until a restart.
+func watchImage(ctx context.Context, clk Clock, c *Checker) {
+	last, _ := os.Stat(c.Image.Path())
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-clk.After(ImagePoll):
+		}
+		now, err := os.Stat(c.Image.Path())
+		if err == nil && last != nil && os.SameFile(last, now) && now.Size() == last.Size() && now.ModTime().Equal(last.ModTime()) {
+			continue
+		}
+		last = now
+		if c.Image.Changed() {
+			c.Notify()
+			return
+		}
+	}
+}
+
+// sender is the gate's view of update-check: whether it is on, and its
+// configured endpoint, which the off-switch does not clear.
+func sender(gate *sharing.Gate) sharing.Status {
+	for _, s := range gate.Senders() {
+		if s.Kind == sharing.UpdateCheck {
+			return s
+		}
+	}
+	return sharing.Status{Kind: sharing.UpdateCheck}
+}
+
+// GateDial dials the feed. An automatic check needs the sharing gate's
+// update-check permit: its destination (the kind's endpoint setting) is the
+// feed's root, and a gate that refuses or withdraws it makes no request. A
+// manual check ("check now") is an explicit request, run whatever the
+// off-switch says (DH-ADR-27, DH-T-WEBAPP-15), under a permit for the
+// configured endpoint's origin alone; with no endpoint there is no source.
+// Without a trust root nothing is dialled. The permit and client end with the
+// check.
 func GateDial(gate *sharing.Gate, svc *egress.Service, channel string, root TrustRoot) Dial {
 	if channel == "" {
 		channel = "stable"
 	}
-	return func(ctx context.Context, _ bool) (Source, func(), error) {
+	return func(ctx context.Context, manual bool) (Source, func(), error) {
 		if root.Empty() {
 			return Source{}, nil, herr.New(ReasonNoSource, "no update source: this build trusts no update key")
 		}
-		permit, err := gate.PermitFor(ctx, sharing.UpdateCheck)
-		if err != nil {
-			return Source{}, nil, herr.Wrap(ReasonNoSource, err, "update-check is not permitted")
+		var (
+			permit  egress.Permit
+			dest    string
+			release = func() {}
+		)
+		if manual {
+			dest = sender(gate).Endpoint
+			src := Source{Base: dest}
+			if _, err := src.URL(ManifestFile); dest == "" || err != nil {
+				return Source{}, nil, herr.Newf(ReasonNoSource, "no update source: %s is not set", "host.sharing.kinds.update-check.endpoint")
+			}
+			permit = Request{Origin: src.Origin(), Ctx: ctx}
+		} else {
+			p, err := gate.PermitFor(ctx, sharing.UpdateCheck)
+			if err != nil {
+				return Source{}, nil, herr.Wrap(ReasonNoSource, err, "update-check is not permitted")
+			}
+			permit, dest, release = p, p.Destination(), p.Release
 		}
 		client, err := svc.Client(PermitKind, permit, egress.Options{Label: Name, Owner: ctx, HeaderWait: 30 * time.Second})
 		if err != nil {
-			permit.Release()
+			release()
 			return Source{}, nil, herr.Wrap(ReasonNoSource, err, "update-check is not permitted")
 		}
-		src := Source{Base: strings.TrimSuffix(permit.Destination(), "/") + "/" + channel, Client: client}
-		return src, func() { svc.Release(client); permit.Release() }, nil
+		src := Source{Base: strings.TrimSuffix(dest, "/") + "/" + channel, Client: client}
+		return src, func() { svc.Release(client); release() }, nil
 	}
 }

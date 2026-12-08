@@ -39,6 +39,12 @@ type Status struct {
 	Detail         string    `json:"detail,omitempty"`
 	CheckedAt      time.Time `json:"checkedAt,omitzero"`
 	RestartPending bool      `json:"restartPending"`
+	// Automatic is whether the automatic schedule is on and the sharing gate
+	// lets it send; off, only "check now" and `dsh update` reach the feed.
+	Automatic bool `json:"automatic"`
+	// Baseline is why the start-time image is unknown, "" when it was
+	// recorded; RestartPending is then always false.
+	Baseline string `json:"baseline,omitempty"`
 }
 
 // Notice reports whether the status is one a person is told about.

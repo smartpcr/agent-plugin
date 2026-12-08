@@ -2,11 +2,15 @@ package update_test
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
@@ -26,6 +30,12 @@ type hostRig struct {
 // points at a test feed, with a fake clock.
 func newHostRig(t *testing.T, cfg update.Config, enabled bool) hostRig {
 	t.Helper()
+	return newHostRigWith(t, cfg, enabled, update.Host{Running: "1.0.0",
+		Executable: func() (string, error) { return "", context.Canceled }}, nil)
+}
+
+func newHostRigWith(t *testing.T, cfg update.Config, enabled bool, h update.Host, data *bootlaunch.Data) hostRig {
+	t.Helper()
 	f := updatefeed.New(t, updatefeed.Options{Version: "2.0.0"})
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
 		sharing.UpdateCheck: {Enabled: enabled, Endpoint: f.Origin()}}}, nil)
@@ -36,16 +46,19 @@ func newHostRig(t *testing.T, cfg update.Config, enabled bool) hostRig {
 		if _, err := egress.Key.Provide(c, egresstest.New(t, f.Origin()).Service()); err != nil {
 			return err
 		}
+		if data != nil {
+			if _, err := bootlaunch.DataKey.Provide(c, *data); err != nil {
+				return err
+			}
+		}
 		_, err := sharing.ConfiguredKey.Provide(c, gate)
 		return err
 	})
 	if err != nil || deps.Wait() != nil {
 		t.Fatal(err)
 	}
-	comp := update.NewComponent(func() update.Host {
-		return update.Host{Clock: clk, Running: "1.0.0", Root: updatefeed.TrustRoot(),
-			Executable: func() (string, error) { return "", context.Canceled }}
-	})
+	h.Clock, h.Root = clk, updatefeed.TrustRoot()
+	comp := update.NewComponent(func() update.Host { return h })
 	fiber, err := root.Use(comp, cfg)
 	if err != nil || fiber.Wait() != nil {
 		t.Fatalf("update.check: %v", err)
@@ -81,8 +94,11 @@ func TestUpdateCheckOnReadsOnlyTheManifest(t *testing.T) {
 	}
 }
 
-// The sharing gate decides: with update-check off, or after the off-switch
-// withdraws the permit, a scheduled check makes no request and shows no notice.
+// The sharing gate decides for the schedule: with update-check off, or after
+// the off-switch withdraws the permit, a scheduled check makes no request and
+// the status shows the automatic check off. "Check now" is an explicit request
+// (DH-ADR-27, DH-T-WEBAPP-15): it still runs with the off-switch set, reading
+// only the manifest at the configured endpoint.
 func TestUpdateCheckFollowsTheSharingGate(t *testing.T) {
 	r := newHostRig(t, update.Config{Check: true}, false)
 	update.SetJitter(t, 0)
@@ -93,12 +109,91 @@ func TestUpdateCheckFollowsTheSharingGate(t *testing.T) {
 
 	r = newHostRig(t, update.Config{Check: true}, true)
 	expectWait(t, r.clk, r.c, update.StartDelay)
+	if !r.c.Status().Automatic {
+		t.Fatal("the automatic check shows as off while it is on")
+	}
 	r.gate.SetOff(true)
-	if s, err := r.c.Check(context.Background()); err == nil || s.Notice() {
-		t.Fatalf("off-switch: %+v, %v", s, err)
+	if r.c.Status().Automatic {
+		t.Fatal("the automatic check shows as on with the off-switch set")
 	}
 	expectWait(t, r.clk, r.c, update.Interval)
 	if n := len(r.feed.Requests()); n != 2 {
 		t.Fatalf("requests after the off-switch = %q", r.feed.Requests())
+	}
+	if s, err := r.c.Check(context.Background()); err != nil || !s.Notice() {
+		t.Fatalf("check now with the off-switch set: %+v, %v", s, err)
+	}
+	want := []string{update.ManifestFile, update.ManifestSigFile, update.ManifestFile, update.ManifestSigFile}
+	if got := r.feed.Requests(); !slices.Equal(got, want) {
+		t.Fatalf("requests = %q, want the manifest and signature only", got)
+	}
+}
+
+// Check now with no configured endpoint has no source and sends nothing.
+func TestCheckNowWithoutAnEndpointHasNoSource(t *testing.T) {
+	r := newHostRig(t, update.Config{}, true)
+	r.gate.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.UpdateCheck: {Enabled: true}}})
+	_, err := r.c.Check(context.Background())
+	wantReason(t, err, update.ReasonNoSource)
+	if n := len(r.feed.Requests()); n != 0 {
+		t.Fatalf("requests = %q", r.feed.Requests())
+	}
+}
+
+// Item 8: the running version is the launch data's release version (what the
+// linker stamps), not the module version, so a release is compared as itself.
+func TestTheCheckerRunsAsTheLaunchedRelease(t *testing.T) {
+	r := newHostRigWith(t, update.Config{}, true, update.Host{}, &bootlaunch.Data{Version: "2.0.0"})
+	s, err := r.c.Check(context.Background())
+	if err != nil || s.Running != "2.0.0" || s.Result != update.ResultCurrent || s.Notice() {
+		t.Fatalf("status = %+v, %v; want 2.0.0 current against a 2.0.0 feed", s, err)
+	}
+}
+
+// Item 10: a program file that cannot be found or read leaves the baseline
+// unknown, and the status says so instead of a healthy "no restart pending".
+func TestAnUnreadableProgramFileShowsRestartDetectionUnavailable(t *testing.T) {
+	for name, exe := range map[string]func() (string, error){
+		"lookup": func() (string, error) { return "", errors.New("no executable") },
+		"read":   func() (string, error) { return filepath.Join(t.TempDir(), "missing"), nil },
+	} {
+		r := newHostRigWith(t, update.Config{}, true, update.Host{Running: "1.0.0", Executable: exe}, nil)
+		if s := r.c.Status(); s.Baseline == "" || s.RestartPending {
+			t.Fatalf("%s failure: %+v", name, s)
+		}
+	}
+}
+
+// After `dsh update` replaces the program file, the host notices within
+// ImagePoll and tells its status readers: RestartPending without navigation.
+func TestAReplacedProgramFileRaisesRestartPending(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "dsh")
+	if err := os.WriteFile(exe, []byte("build N"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newHostRigWith(t, update.Config{}, true, update.Host{Running: "1.0.0",
+		Executable: func() (string, error) { return exe, nil }}, nil)
+	if s := r.c.Status(); s.RestartPending || s.Baseline != "" {
+		t.Fatalf("at start: %+v", s)
+	}
+	changed := r.c.Changed()
+	next := exe + ".new"
+	if err := os.WriteFile(next, []byte("build N+1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, exe); err != nil {
+		t.Fatal(err)
+	}
+	if !r.clk.BlockUntil(1, 5*time.Second) {
+		t.Fatal("the image watch set no timer")
+	}
+	r.clk.Advance(update.ImagePoll)
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no notice after the program file was replaced")
+	}
+	if !r.c.Status().RestartPending {
+		t.Fatal("RestartPending is false after the program file was replaced")
 	}
 }

@@ -36,6 +36,17 @@ func TestKeyPairsMatchAndTheTaggedBuildTrustsTheTestKey(t *testing.T) {
 	if !strings.Contains(string(src), `"`+hex.EncodeToString(updatefeed.TestPublic())+`"`) {
 		t.Fatal("internal/update/key_testupdatekey.go does not compile in testdata/test.pub")
 	}
+	// DH-E-ELECTRONUPDATER-1 restates the key and the file names (a scenario
+	// imports only the standard library and the scenario helpers).
+	scn, err := os.ReadFile(filepath.Join("..", "scenarios", "updater_check_scenario_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{`"` + hex.EncodeToString(updatefeed.TestPublic()) + `"`, `"` + update.ManifestFile + `"`, `"` + update.ManifestSigFile + `"`} {
+		if !strings.Contains(string(scn), w) {
+			t.Errorf("the updater scenario does not restate %s", w)
+		}
+	}
 }
 
 func TestVariantsVerifyOnlyWhenValid(t *testing.T) {

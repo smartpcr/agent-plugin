@@ -20,7 +20,12 @@ var views = template.Must(ui.Template("product").Parse(
 		`<dt>{{t "product.about.origin"}}</dt><dd id="about-origin">{{.Origin}}</dd><dt>{{t "product.about.mode"}}</dt><dd id="about-mode">{{.Mode}}</dd>` +
 		`<dt>{{t "product.about.peer-rule"}}</dt><dd id="about-peer-rule">{{.PeerRule}}</dd>` +
 		`<dt>{{t "product.about.exposed"}}</dt><dd id="about-exposed">{{range $i, $e := .Exposed}}{{if $i}}, {{end}}<code data-exposed="{{$e}}">{{$e}}</code>{{else}}{{t "product.about.exposed-none"}}{{end}}</dd></dl>` +
-		`<div id="about-status">` + rowsTmpl + `</div><details id="about-notices"><summary>{{t "product.about.notices"}}</summary><pre>{{.Notices}}</pre></details>{{template "product.stop.entry" .}}</section>{{end}}` +
+		`<div id="about-status">` + rowsTmpl + `</div>{{template "product.update" .Check}}<details id="about-notices"><summary>{{t "product.about.notices"}}</summary><pre>{{.Notices}}</pre></details>{{template "product.stop.entry" .}}</section>{{end}}` +
+		`{{define "product.update"}}{{with .Update}}<section class="product-update" id="about-update" aria-live="polite">` +
+		`<p data-update-auto="{{if .Automatic}}on{{else}}off{{end}}">{{if .Automatic}}{{t "product.update.auto-on"}}{{else}}{{t "product.update.auto-off"}}{{end}}</p>` +
+		`{{if $.Current}}<p data-update-result="current">{{t "product.update.current" .Running}}</p>{{else if $.Failed}}<p data-update-result="failed" role="alert">{{t "product.update.failed" $.Failure}}</p>{{end}}` +
+		`<form id="update-check" hx-post="` + UpdateCheckPath + `" hx-headers="{{$.Headers}}" hx-target="#about-update" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{$.Token}}">` +
+		`<button type="submit" class="k-button" id="update-check-now">{{t "product.update.check"}}</button></form></section>{{end}}{{end}}` +
 		`{{define "product.stop.entry"}}{{if .CanStop}}<button type="button" class="k-button" data-variant="danger" id="host-stop-open" hx-get="` + StopPath + `" hx-target="#host-stop-slot" hx-swap="innerHTML">{{t "product.stop"}}</button><div id="host-stop-slot"></div>{{end}}{{end}}` +
 		`{{define "product.stop.ask"}}<section class="product-stop" id="host-stop" aria-labelledby="host-stop-title"><h2 id="host-stop-title">{{t "product.stop"}}</h2>` +
 		`{{with .Failed}}<p id="host-stop-failed" role="alert">{{t "product.stop.failed" .}}</p>{{end}}` +
@@ -50,6 +55,7 @@ var (
 	notifyView   = ui.Register[browserData]("product.notify", views)
 	browserView  = ui.Register[browserData]("product.browser", views)
 	attendView   = ui.Register[attendData]("product.attend", views)
+	updateView   = ui.Register[updateData]("product.update", views)
 )
 
 // attendData is the every-page attention island the preserved holder keeps.

@@ -30,6 +30,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -41,6 +42,8 @@ const (
 	AboutPath   = "/about"
 	StopPath    = "/host/stop"
 	BrowserPath = "/settings/this-browser"
+	// UpdateCheckPath is "check now" (DH-D-WEBAPP-10): one manifest check.
+	UpdateCheckPath = "/updates/check"
 	// NotifyCookie is the per-browser notification choice: "on" or absent. It
 	// is not HttpOnly: the island sets it after the browser granted permission.
 	NotifyCookie = "dsh-notify"
@@ -61,8 +64,9 @@ var NotifyModulePath = func() string {
 	return "/ui/product/" + hex.EncodeToString(sum[:8]) + "-notify.js"
 }()
 
-// Config is product.Config. Nil fields are true. The update notice is not
-// offered at M4 (M4-DIS-2): no route of this area checks, downloads or replaces.
+// Config is product.Config. Nil fields are true. The update rows and "check
+// now" exist only while update.check is mounted (DH-D-WEBAPP-10); no route of
+// this area downloads or replaces the binary.
 type Config struct {
 	StopFromUI  *bool `json:"stopFromUI,omitempty"`
 	InstallHint *bool `json:"installHint,omitempty"`
@@ -83,6 +87,8 @@ type Status struct {
 	// Exposed are the effects the sandbox leaves open on this machine (A10).
 	PeerRule string
 	Exposed  []string
+	// Update is update.check's status, nil while it is not mounted.
+	Update *update.Status
 }
 
 // Work is what a stop ends: running commands and agents, queued input,
@@ -129,6 +135,17 @@ func (s Status) Rows() []Row {
 	if s.Plain {
 		rows = append(rows, Row{ID: "plain", Key: msg.ProductPlain, Arg: s.Origin})
 	}
+	if u := s.Update; u != nil {
+		if u.Notice() {
+			rows = append(rows, Row{ID: "update-available", Key: msg.ProductUpdateAvailable, Arg: u.Available})
+		}
+		if u.RestartPending {
+			rows = append(rows, Row{ID: "update-restart", Key: msg.ProductUpdateRestart})
+		}
+		if u.Baseline != "" {
+			rows = append(rows, Row{ID: "update-baseline", Key: msg.ProductUpdateBaseline, Arg: u.Baseline})
+		}
+	}
 	return rows
 }
 
@@ -149,6 +166,9 @@ type Deps struct {
 	Exposed func() []string
 	// Log reports a stop that failed; nil drops it.
 	Log func(string, ...any)
+	// Update is the optional injection of update.check's Checker, read per
+	// request; nil, or nil returned, means no update rows and no "check now".
+	Update func() *update.Checker
 }
 
 // Service serves the routes. One stop runs at a time: a request while it runs
@@ -193,7 +213,7 @@ func (s *Service) Source() stream.Source {
 			draw := func() {
 				sub.Replace("#product-status", func() (ui.SafeHTML, error) { return s.render(sub.Env(), true) })
 			}
-			changed := s.Changed()
+			changed, updated := s.Changed(), s.updateChanged()
 			draw()
 			go func() {
 				for {
@@ -201,16 +221,34 @@ func (s *Service) Source() stream.Source {
 					case <-sub.Context().Done():
 						return
 					case <-changed:
-						if sub.Context().Err() != nil {
-							return
-						}
-						changed = s.Changed()
-						draw()
+					case <-updated:
 					}
+					if sub.Context().Err() != nil {
+						return
+					}
+					changed, updated = s.Changed(), s.updateChanged()
+					draw()
 				}
 			}()
 			return nil
 		}}
+}
+
+// checker is the mounted update.check, or nil.
+func (s *Service) checker() *update.Checker {
+	if s.d.Update == nil {
+		return nil
+	}
+	return s.d.Update()
+}
+
+// updateChanged closes when update.check's status changes (a check ended or
+// the program file was replaced); nil, which never closes, without it.
+func (s *Service) updateChanged() <-chan struct{} {
+	if c := s.checker(); c != nil {
+		return c.Changed()
+	}
+	return nil
 }
 
 // New is the service over d.
@@ -236,7 +274,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	s := New(Deps{Config: cfg, Status: func() Status { return TreeStatus(ctx) }, Shell: sh, Log: ctx.Logger().Warnf,
-		Ask: func() (Work, error) { return TreeWork(ctx) }, Exposed: MemoExposed(func() (sandbox.Service, bool) { return sandbox.ServiceKey.Lookup(ctx) }),
+		Update: func() *update.Checker { c, _ := update.StatusKey.Lookup(ctx); return c },
+		Ask:    func() (Work, error) { return TreeWork(ctx) }, Exposed: MemoExposed(func() (sandbox.Service, bool) { return sandbox.ServiceKey.Lookup(ctx) }),
 		Stop: func() error {
 			h, ok := launch.Key.Lookup(ctx)
 			if !ok || h == nil {
@@ -320,6 +359,10 @@ func (s *Service) status() Status {
 	st := s.d.Status()
 	if s.d.Exposed != nil {
 		st.Exposed = s.d.Exposed()
+	}
+	if c := s.checker(); c != nil {
+		u := c.Status()
+		st.Update = &u
 	}
 	return st
 }
@@ -428,10 +471,12 @@ func ArmedSchedules(list func(context.Context, schedule.Caller, schedule.Query) 
 	return n, nil
 }
 
-// Routes are product.about, product.stop.ask, product.stop, product.browser
-// and product.notify.module. Nothing here downloads or replaces the binary.
+// Routes are product.about, product.stop.ask, product.stop, product.browser,
+// product.update.check and product.notify.module. Nothing here downloads or
+// replaces the binary: "check now" reads the manifest only.
 func (s *Service) Routes() []web.Route {
 	return []web.Route{
+		{Name: "product.update.check", Method: http.MethodPost, Pattern: UpdateCheckPath, Kind: web.Action, Access: access.Owner(), Handle: owner(s.checkNow)},
 		{Name: "product.about", Method: http.MethodGet, Pattern: AboutPath, Kind: web.Page, Access: access.Owner(), Handle: owner(s.about)},
 		{Name: "product.stop.ask", Method: http.MethodGet, Pattern: StopPath, Kind: web.Fragment, Access: access.Owner(), Handle: owner(s.ask)},
 		{Name: "product.stop", Method: http.MethodPost, Pattern: StopPath, Kind: web.Action, Access: access.Owner(), Handle: owner(s.stop)},
@@ -456,11 +501,49 @@ type aboutData struct {
 	Status
 	Notices string
 	CanStop bool
+	Check   updateData
+}
+
+// updateData is the "check now" section: the automatic check's state, the
+// last result and the form; absent while update.check is not mounted.
+type updateData struct {
+	Update          *update.Status
+	Current, Failed bool
+	Failure         string
+	Token, Headers  string
+}
+
+func (s *Service) updateSection(rq *web.Request, st *update.Status, err error) updateData {
+	env := rq.Env()
+	d := updateData{Update: st, Token: env.FormToken, Headers: tokenHeaders(env.FormToken)}
+	if st != nil {
+		d.Current = st.Result == update.ResultCurrent
+		d.Failed = err != nil || st.Result == update.ResultFailed || st.Result == update.ResultRefused
+		d.Failure = st.Detail
+		if err != nil {
+			d.Failure = err.Error()
+		}
+	}
+	return d
 }
 
 func (s *Service) about(rq *web.Request) web.Response {
-	return web.PageView(aboutView, aboutData{Status: s.status(), Notices: strings.TrimSpace(notices), CanStop: s.canStop()},
+	st := s.status()
+	return web.PageView(aboutView, aboutData{Status: st, Notices: strings.TrimSpace(notices), CanStop: s.canStop(), Check: s.updateSection(rq, st.Update, nil)},
 		ui.Page{Title: rq.Env().T(msg.ProductAbout)})
+}
+
+// checkNow is "check now": one manual check through update.check, which
+// fetches the manifest and its signature and never an archive; it runs with
+// the off-switch set (DH-ADR-27). Every open page's rows follow.
+func (s *Service) checkNow(rq *web.Request) web.Response {
+	c := s.checker()
+	if c == nil {
+		return &web.Problem{Status: http.StatusNotFound}
+	}
+	st, err := c.Check(rq.Context())
+	s.Notify()
+	return web.View(updateView, s.updateSection(rq, &st, err))
 }
 
 // inspect is the work summary, or false when none came within AskWait or it

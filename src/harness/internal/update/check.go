@@ -47,6 +47,11 @@ type Checker struct {
 	// GOOS and GOARCH default to the running platform.
 	GOOS, GOARCH string
 	Now          func() time.Time
+	// Automatic reports whether the automatic schedule may send now; nil is off.
+	Automatic func() bool
+	// Baseline is why Image could not be recorded at start; while set,
+	// RestartPending cannot be known and Status says so.
+	Baseline error
 
 	mu       sync.Mutex
 	status   Status
@@ -78,7 +83,22 @@ func (c *Checker) Status() Status {
 	}
 	s.Running = c.Running
 	s.RestartPending = c.Image.Changed()
+	s.Automatic = c.Automatic != nil && c.Automatic()
+	if c.Baseline != nil {
+		s.Baseline = c.Baseline.Error()
+	}
 	return s
+}
+
+// Notify closes and replaces Changed: what a status reader shows changed
+// without a check, such as the program file being replaced.
+func (c *Checker) Notify() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.changed != nil {
+		close(c.changed)
+	}
+	c.changed = make(chan struct{})
 }
 
 // Changed is closed and replaced each time a check ends.
