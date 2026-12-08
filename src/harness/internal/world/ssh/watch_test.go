@@ -79,7 +79,26 @@ func TestRemoteWatchResyncsAfterReconnect(t *testing.T) {
 			t.Fatalf("got %+v, want %+v", e, want)
 		}
 	}
-	// Nothing is replayed: the next event is the next change.
+	// Nothing is replayed: the next events are the next change and remove,
+	// in order. A change of "one" can only come from this rewrite: one seen
+	// while it was being created was reported before the resync.
+	w.file(t, "one", 20)
+	for changed := false; !changed; {
+		select {
+		case e := <-events:
+			if e.Kind == ssh.WatchMode || e == (ssh.WatchEvent{Kind: ssh.WatchChange, Name: "two"}) {
+				continue
+			}
+			if e != (ssh.WatchEvent{Kind: ssh.WatchChange, Name: "one"}) {
+				t.Fatalf("got %+v, want change one", e)
+			}
+			changed = true
+		case err := <-ended:
+			t.Fatalf("the watch ended: %v", err)
+		case <-ctx.Done():
+			t.Fatal("no change of one in time")
+		}
+	}
 	if err := os.Remove(filepath.Join(w.ws, "one")); err != nil {
 		t.Fatal(err)
 	}

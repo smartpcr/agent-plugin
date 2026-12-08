@@ -257,10 +257,21 @@ func lockAndWait(path, mark string) int {
 	return 0
 }
 
+// hold appends a count to path every 20ms until stopped. It says "ready" only
+// once the first count is written, and appends rather than rewrites, so a kill
+// at any instruction never leaves the file empty (as #608 for the tree test).
 func hold(path string) int {
-	fmt.Println("ready")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer f.Close()
 	for i := 0; i < 3000; i++ {
-		_ = os.WriteFile(path, []byte(strconv.Itoa(i)), 0o600)
+		_, _ = f.WriteString(strconv.Itoa(i) + "\n")
+		if i == 0 {
+			fmt.Println("ready")
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	return 0
