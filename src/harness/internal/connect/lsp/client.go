@@ -81,15 +81,20 @@ type Client struct {
 	docs  map[string]*document
 }
 
+// document is one open document. sentGen and sentVersion are the server
+// generation and version the server last received; sentSeq is the diagnostics
+// sequence at that send, so only a later report of that generation is fresh.
 type document struct {
-	lang, text           string
-	version, refs        int
-	sentGen, sentVersion int
+	lang, text                    string
+	version, refs                 int
+	sentGen, sentVersion, sentSeq int
 }
 
+// diagReport is a document's last diagnostics, with the generation of the
+// server that reported them.
 type diagReport struct {
-	list []Diagnostic
-	seq  int
+	list     []Diagnostic
+	seq, gen int
 }
 
 // NewClient returns a client with no server running.
@@ -250,7 +255,9 @@ func (c *Client) connect(ctx context.Context) (Conn, int, error) {
 		c.progress = map[string]struct{}{}
 		c.mu.Unlock()
 
-		conn, err := c.o.Dial(ctx, c.notification)
+		conn, err := c.o.Dial(ctx, func(method string, params json.RawMessage) {
+			c.notification(gen, method, params)
+		})
 		if err == nil {
 			if err = c.replay(ctx, conn, gen); err != nil {
 				_ = conn.Close(context.WithoutCancel(ctx))
@@ -296,12 +303,21 @@ func (c *Client) replay(ctx context.Context, conn Conn, gen int) error {
 		return nil
 	}
 	for uri, d := range c.docs {
+		seq := c.reportSeq()
 		if err := conn.Notify(ctx, "textDocument/didOpen", didOpen(uri, d)); err != nil {
 			return err
 		}
-		d.sentGen, d.sentVersion = gen, d.version
+		d.sentGen, d.sentVersion, d.sentSeq = gen, d.version, seq
 	}
 	return nil
+}
+
+// reportSeq is the sequence number of the last diagnostics report. It is read
+// before a document is sent, so a report the send draws is always later.
+func (c *Client) reportSeq() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.diagSeq
 }
 
 func didOpen(uri string, d *document) any {
@@ -347,15 +363,16 @@ func (c *Client) release(uri string) {
 	}
 }
 
-// sync brings the server's copy of the document to the table's version; sent
-// reports whether a didOpen or didChange went out.
-func (c *Client) sync(ctx context.Context, conn Conn, gen int, uri string) (sent bool, err error) {
+// sync brings the server's copy of the document to the table's version.
+func (c *Client) sync(ctx context.Context, conn Conn, gen int, uri string) error {
 	c.docMu.Lock()
 	defer c.docMu.Unlock()
 	d := c.docs[uri]
 	if d == nil || !conn.OpenClose() {
-		return false, nil
+		return nil
 	}
+	seq := c.reportSeq()
+	var err error
 	switch {
 	case d.sentGen != gen:
 		err = conn.Notify(ctx, "textDocument/didOpen", didOpen(uri, d))
@@ -365,26 +382,21 @@ func (c *Client) sync(ctx context.Context, conn Conn, gen int, uri string) (sent
 			"contentChanges": []map[string]string{{"text": d.text}},
 		})
 	default:
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	d.sentGen, d.sentVersion = gen, d.version
-	return true, nil
+	d.sentGen, d.sentVersion, d.sentSeq = gen, d.version, seq
+	return nil
 }
 
 func (c *Client) run(ctx context.Context, conn Conn, gen int, q Query, uri string) (Result, error) {
-	key := docKey(q.Path)
-	c.mu.Lock()
-	seq0 := c.diags[key].seq
-	c.mu.Unlock()
-	sent, err := c.sync(ctx, conn, gen, uri)
-	if err != nil {
+	if err := c.sync(ctx, conn, gen, uri); err != nil {
 		return Result{}, err
 	}
 	if q.Operation == OpDiagnostics {
-		return c.diagnostics(ctx, conn, q, key, seq0, sent)
+		return c.diagnostics(ctx, conn, gen, q, uri)
 	}
 	method, params, ok := request(q, uri)
 	if !ok {
@@ -408,21 +420,29 @@ func (c *Client) run(ctx context.Context, conn Conn, gen int, q Query, uri strin
 	return res, err
 }
 
-// diagnostics answers from the server's pushed reports: after the document was
-// sent, or when none is known, it waits for the next report up to q.Wait and
-// otherwise answers the last one marked Stale.
-func (c *Client) diagnostics(ctx context.Context, conn Conn, q Query, key string, seq0 int, sent bool) (Result, error) {
+// diagnostics answers from the server's pushed reports. A report is fresh only
+// when the live server (generation gen) made it after it last received the
+// document; otherwise it waits for one up to q.Wait and then answers the last
+// report, whichever server made it, marked Stale.
+func (c *Client) diagnostics(ctx context.Context, conn Conn, gen int, q Query, uri string) (Result, error) {
 	wait := q.Wait
 	if wait <= 0 {
 		wait = DefaultDiagnosticsWait
 	}
+	since := 0
+	c.docMu.Lock()
+	if d := c.docs[uri]; d != nil && d.sentGen == gen {
+		since = d.sentSeq
+	}
+	c.docMu.Unlock()
+	key := docKey(q.Path)
 	var deadline <-chan time.Time
 	for {
 		c.mu.Lock()
 		r, known := c.diags[key]
 		ch := c.diagCh
 		c.mu.Unlock()
-		if known && (r.seq > seq0 || !sent) {
+		if known && r.gen == gen && r.seq > since {
 			return Result{Diagnostics: r.list, Indexing: c.indexing()}, nil
 		}
 		if deadline == nil {
@@ -446,8 +466,9 @@ func (c *Client) indexing() bool {
 	return len(c.progress) > 0
 }
 
-// notification takes a server's diagnostics reports and progress (indexing).
-func (c *Client) notification(method string, params json.RawMessage) {
+// notification takes the diagnostics reports and progress (indexing) of the
+// server of generation gen.
+func (c *Client) notification(gen int, method string, params json.RawMessage) {
 	switch method {
 	case "textDocument/publishDiagnostics":
 		var p publishDiagnostics
@@ -464,7 +485,7 @@ func (c *Client) notification(method string, params json.RawMessage) {
 		}
 		c.mu.Lock()
 		c.diagSeq++
-		c.diags[docKey(path)] = diagReport{list: list, seq: c.diagSeq}
+		c.diags[docKey(path)] = diagReport{list: list, seq: c.diagSeq, gen: gen}
 		close(c.diagCh)
 		c.diagCh = make(chan struct{})
 		c.mu.Unlock()
@@ -479,6 +500,10 @@ func (c *Client) notification(method string, params json.RawMessage) {
 			return
 		}
 		c.mu.Lock()
+		if gen != c.gen {
+			c.mu.Unlock()
+			return
+		}
 		switch p.Value.Kind {
 		case "begin":
 			c.progress[string(p.Token)] = struct{}{}

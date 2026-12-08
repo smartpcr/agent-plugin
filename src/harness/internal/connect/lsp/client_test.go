@@ -274,6 +274,45 @@ func TestClientDiagnosticsWaitForTheNextReportElseStale(t *testing.T) {
 	}
 }
 
+// A report from a replaced server is never fresh: the document was replayed to
+// the new server with a changed text, which has not reported on it yet.
+func TestClientDiagnosticsOfAReplacedServerAreStale(t *testing.T) {
+	clk := clock.NewManual(time.Unix(0, 0))
+	hold := make(chan struct{})
+	s := &fakeServer{publish: true, hold: hold}
+	c := newTestClient(s, ClientOptions{Clock: clk})
+	first := make(chan error, 1)
+	go func() {
+		_, err := c.Query(context.Background(), definition("x"))
+		first <- err
+	}()
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	waitFor(t, func() bool { return len(s.entries()) == 2 })
+	s.mu.Lock()
+	s.publish = false
+	s.mu.Unlock()
+	_ = s.conns[0].Close(t.Context())
+	done := make(chan Result, 1)
+	go func() {
+		r, _ := c.Query(context.Background(), Query{Operation: OpDiagnostics, Path: testFile, Text: "y", Wait: time.Second})
+		done <- r
+	}()
+	if !clk.BlockUntil(1, 10*time.Second) {
+		t.Fatal("diagnostics of the replacement server were not awaited")
+	}
+	clk.Advance(time.Second)
+	if r := <-done; !r.Stale || len(r.Diagnostics) != 1 {
+		t.Fatalf("diagnostics after replacement: %+v", r)
+	}
+	close(hold)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if got := s.entries(); got[2] != "2 textDocument/didOpen v2" {
+		t.Fatalf("replay: %v", got)
+	}
+}
+
 func TestClientReportsIndexing(t *testing.T) {
 	s := &fakeServer{}
 	c := newTestClient(s, ClientOptions{})

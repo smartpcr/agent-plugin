@@ -275,6 +275,25 @@
   reason: >-
     Preset child offering web_search and web_fetch with web_fetch's policy
     listener; mounted by a layer that offers web access.
+# Code navigation (C193, DH-D-CONNECT-5). lsp.stdio starts the operator's
+# language servers, programs dsh does not ship, so no shipped layer can name
+# one; a layer that configures a server inserts lsp.service and lsp.stdio, and
+# tool.lsp as a preset child.
+- name: lsp.service
+  owner: A15
+  reason: >-
+    The language-server seam (lsp.Key) that lsp.stdio registers into; inserted
+    by a layer together with a configured lsp.stdio server.
+- name: lsp.stdio
+  owner: A15
+  reason: >-
+    Starts each configured language server confined; needs a server program
+    the operator installs, so only a layer that configures one inserts it.
+- name: tool.lsp
+  owner: A03
+  reason: >-
+    Preset child offering the lsp navigation tool while a provider is
+    registered; mounted by a layer that configures a language server.
 # The basic compaction engine (DH-D-CONTEXT-5, C103) reads each route's window
 # from llm.catalogue, which only a layer inserts (M4-C-10); without it no route
 # is ever compacted, so it joins the standard preset with the catalogue.
