@@ -24,6 +24,7 @@ host.assets                 A18   -                         -                   
 host.auth                   A18   auth.Config               host.auth                                                           -     all
 host.conversation           A18   conversation.Config       host.conversation                                                   -     all
 host.inspect                A18   -                         host.inspect                                                        -     all
+host.inspect.route          A18   -                         -                                                                   -     all
 host.inventory              A18   -                         host.inventory                                                      -     all
 host.launch                 A18   launch.Config             host.launch                                                         -     all
 host.listen                 A18   listen.Config             host.listen                                                         -     all

@@ -11,8 +11,10 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -57,17 +59,11 @@ func TestHarnessInspectIsAReadOnlyPipelineTool(t *testing.T) {
 	if _, err := tools.Key.Provide(root, svc); err != nil {
 		t.Fatal(err)
 	}
-	reg := inspect.NewRegistry()
-	wait(root.Apply("providers", func(ctx *cordis.Context) error {
-		for _, p := range inspect.Builtin(inspect.Sources{Tools: func() (tools.Service, bool) { return svc, true }}) {
-			if _, err := reg.Register(ctx, p); err != nil {
-				return err
-			}
-		}
-		return nil
-	}))
-	if _, err := inspect.Key.Provide(root, reg); err != nil {
-		t.Fatal(err)
+	// host.inspect as the catalogue mounts it, on a tree with no host.web: a
+	// headless or SDK composition still serves harness_inspect.
+	wait(root.Use(inspect.Component, cordis.None{}))
+	if _, ok := web.Key.Lookup(root); ok {
+		t.Fatal("the composition must have no host.web")
 	}
 	wait(root.Use(tool.Component, cordis.None{}))
 
@@ -105,6 +101,26 @@ func TestHarnessInspectIsAReadOnlyPipelineTool(t *testing.T) {
 		Calls: []tools.CallRequest{{ID: "c2", Name: tool.ToolName, Arguments: `{"provider":"Nope","method":"list"}`}}})
 	if err != nil || !res.Results[0].IsError || !strings.Contains(res.Results[0].Text, string(inspect.ReasonUnknownProvider)) {
 		t.Fatalf("an unknown provider: %+v %v", res.Results, err)
+	}
+}
+
+// tool.inspect's catalogue item resolves to Component, which waits for both the
+// host.inspect registry and the tool registry before it declares anything.
+func TestItemWaitsForHostInspect(t *testing.T) {
+	cat, err := catalog.Build([]catalog.Item{tool.Item()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := cat.Resolve(tool.ComponentName)
+	if !ok || c != tool.Component {
+		t.Fatalf("the catalogue resolves %s to %v", tool.ComponentName, c)
+	}
+	var injects []string
+	for _, d := range c.Inject() {
+		injects = append(injects, d.Name)
+	}
+	if !slices.Equal(injects, []string{inspect.Key.Name(), tools.Key.Name()}) {
+		t.Fatalf("tool.inspect injects %v", injects)
 	}
 }
 

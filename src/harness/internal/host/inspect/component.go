@@ -7,39 +7,48 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // RouteName and RoutePath are the owner-only route that answers the directory
-// (no provider) or one query: ?provider=&method=&input=<json>.
+// (no provider) or one query: ?provider=&method=&input=<json>. RouteComponentName
+// is the component that serves it.
 const (
-	RouteName = "inspect.query"
-	RoutePath = "/api/inspect"
+	RouteName          = "inspect.query"
+	RoutePath          = "/api/inspect"
+	RouteComponentName = "host.inspect.route"
 )
 
 // Component is host.inspect: it provides the registry under Key with the
-// first-party providers over its tree, each registered as its effect, and the
-// owner-only route over it.
+// first-party providers over its tree, each registered as its effect. It needs no
+// service: each provider looks its source up on every query, so a composition
+// without host.web (headless, SDK) still serves harness_inspect.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
-	routes, err := web.Key.Get(ctx)
-	if err != nil {
-		return err
-	}
 	reg := NewRegistry()
 	for _, p := range Builtin(FromTree(ctx)) {
 		if _, err := reg.Register(ctx, p); err != nil {
 			return err
 		}
 	}
-	if _, err := routes.Handle(ctx, Route(reg)); err != nil {
+	_, err := Key.Provide(ctx, reg)
+	return err
+})
+
+// RouteComponent is host.inspect.route: the owner-only route over host.inspect's
+// registry, mounted only where host.web is.
+var RouteComponent = cordis.Define(RouteComponentName, func(ctx *cordis.Context, _ cordis.None) error {
+	reg, err := Key.Get(ctx)
+	if err != nil {
 		return err
 	}
-	_, err = Key.Provide(ctx, reg)
+	routes, err := web.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = routes.Handle(ctx, Route(reg))
 	return err
-}, cordis.WithInject(inventory.Key.Name(), tools.Key.Name(), web.Key.Name()))
+}, cordis.WithInject(Key.Name(), web.Key.Name()))
 
 // Route is the owner-only GET route over in. Only the owner reaches it; it reads
 // and answers JSON, never caches.

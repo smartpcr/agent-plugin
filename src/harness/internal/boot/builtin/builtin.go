@@ -179,6 +179,7 @@ func Host() []catalog.Item {
 		{Name: termroutes.Name, Component: termroutes.Component},
 		{Name: inventory.Name, Component: inventory.Component, Provides: []string{inventory.Key.Name()}},
 		{Name: inspect.Name, Component: inspect.Component, Provides: []string{inspect.Key.Name()}},
+		{Name: inspect.RouteComponentName, Component: inspect.RouteComponent},
 		otlplog.Item(),
 	}
 }

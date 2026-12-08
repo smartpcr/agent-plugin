@@ -547,6 +547,44 @@ func (r *Registry) Revisions() []RevisionStatus {
 	return out
 }
 
+// MountedChild is one enabled child a current revision mounted on its nested
+// loader: the declaration id, the child's key there (its entry id in the layer
+// "preset:<Preset>"), its component and whether its fiber is active.
+type MountedChild struct {
+	Preset    string
+	Key       string
+	Component string
+	Active    bool
+}
+
+// Layer is the label of the nested loader's layer that supplied the child.
+func (c MountedChild) Layer() string { return "preset:" + c.Preset }
+
+// Mounted is every enabled child of every current revision that mounted, in roster
+// order and then by key. It only reads: no revision is built, leased or closed.
+func (r *Registry) Mounted() []MountedChild {
+	r.mu.Lock()
+	revs := make([]*revision, 0, len(r.order))
+	for _, id := range r.order {
+		if rev := r.current[id]; rev != nil && rev.nested != nil {
+			revs = append(revs, rev)
+		}
+	}
+	r.mu.Unlock()
+	var out []MountedChild
+	for _, rev := range revs {
+		for _, k := range rev.live {
+			f := rev.fiber(k)
+			if f == nil {
+				continue
+			}
+			out = append(out, MountedChild{Preset: rev.info.ID, Key: k, Component: rev.children[k].Component,
+				Active: f.State() == cordis.Active})
+		}
+	}
+	return out
+}
+
 // Default is the saved choice while it names a declaration, else Config.Default.
 func (r *Registry) Default() string {
 	r.mu.Lock()

@@ -6,6 +6,7 @@ import (
 	"runtime"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -36,6 +37,7 @@ var HostKey = cordis.NewServiceKey[Host]("host.inspect.host")
 // that answers false (or is nil) is not composed.
 type Sources struct {
 	Inventory func() (inventory.Inventory, bool)
+	Presets   func() []agentpreset.MountedChild
 	Tools     func() (tools.Service, bool)
 	Plugins   func() (plugin.Service, bool)
 	Events    func() []event.Info
@@ -43,17 +45,23 @@ type Sources struct {
 	Platform  string
 }
 
-// FromTree are the sources of ctx's tree: the inventory, the tool registry and
-// plugin.Service looked up optionally on each query, the default event registry,
-// the launch's Host and this build's platform.
+// FromTree are the sources of ctx's tree: the inventory, the children agent.presets
+// mounted, the tool registry and plugin.Service looked up optionally on each query,
+// the default event registry, the launch's Host and this build's platform.
 func FromTree(ctx *cordis.Context) Sources {
 	return Sources{
 		Inventory: func() (inventory.Inventory, bool) { return inventory.Key.Lookup(ctx) },
-		Tools:     func() (tools.Service, bool) { return tools.Key.Lookup(ctx) },
-		Plugins:   func() (plugin.Service, bool) { return plugin.Key.Lookup(ctx) },
-		Events:    func() []event.Info { return event.Default().Types() },
-		Host:      func() (Host, bool) { return HostKey.Lookup(ctx) },
-		Platform:  runtime.GOOS + "/" + runtime.GOARCH,
+		Presets: func() []agentpreset.MountedChild {
+			if r, ok := agentpreset.Key.Lookup(ctx); ok && r != nil {
+				return r.Mounted()
+			}
+			return nil
+		},
+		Tools:    func() (tools.Service, bool) { return tools.Key.Lookup(ctx) },
+		Plugins:  func() (plugin.Service, bool) { return plugin.Key.Lookup(ctx) },
+		Events:   func() []event.Info { return event.Default().Types() },
+		Host:     func() (Host, bool) { return HostKey.Lookup(ctx) },
+		Platform: runtime.GOOS + "/" + runtime.GOARCH,
 	}
 }
 
@@ -75,12 +83,33 @@ func Builtin(src Sources) []Provider {
 	return []Provider{entries(src), configs(src), toolsProvider(src), events(src), plugins(src), protocol(), runtimeProvider(src)}
 }
 
-// EntryRow is one row of the composed tree.
+// EntryRow is one row of the composed tree. A child an agent preset mounted on its
+// own nested loader has the id "preset:<preset>/<key>", that layer, and Preset set.
 type EntryRow struct {
-	ID    string `json:"id"`
-	Kind  string `json:"kind"`
-	Name  string `json:"name"`
-	Layer string `json:"layer,omitempty"`
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Layer  string `json:"layer,omitempty"`
+	Preset string `json:"preset,omitempty"`
+}
+
+// entryRows are the host inventory's rows and then every preset-mounted child.
+func entryRows(src Sources) ([]EntryRow, error) {
+	inv, err := lookup(src.Inventory, "host.inventory")
+	if err != nil {
+		return nil, err
+	}
+	var rows []EntryRow
+	for _, e := range inv.List() {
+		rows = append(rows, EntryRow{ID: e.Component, Kind: string(e.Kind), Name: e.Name, Layer: e.Bundle})
+	}
+	if src.Presets != nil {
+		for _, c := range src.Presets() {
+			rows = append(rows, EntryRow{ID: c.Layer() + "/" + c.Key, Kind: string(inventory.KindComponent),
+				Name: c.Component, Layer: c.Layer(), Preset: c.Preset})
+		}
+	}
+	return rows, nil
 }
 
 // EntryPage is one page of Entries.list; Next is the offset of the next page, 0
@@ -102,18 +131,17 @@ func entries(src Sources) Provider {
 				if in.Offset < 0 || in.Limit < 0 {
 					return nil, herr.New(ReasonInvalidInput, "offset and limit are not negative")
 				}
-				inv, err := lookup(src.Inventory, "host.inventory")
+				all, err := entryRows(src)
 				if err != nil {
 					return nil, err
 				}
 				limit := min(cmpOr(in.Limit, PageSize), MaxPage)
-				all := inv.List()
-				page := EntryPage{Entries: []EntryRow{}, Total: len(all)}
-				for _, e := range all[min(in.Offset, len(all)):min(in.Offset+limit, len(all))] {
-					page.Entries = append(page.Entries, EntryRow{ID: e.Component, Kind: string(e.Kind), Name: e.Name, Layer: e.Bundle})
-				}
-				if in.Offset+limit < len(all) {
-					page.Next = in.Offset + limit
+				// start is clamped first, so no offset (even the largest int) overflows end.
+				start := min(in.Offset, len(all))
+				end := start + min(limit, len(all)-start)
+				page := EntryPage{Entries: append([]EntryRow{}, all[start:end]...), Total: len(all)}
+				if end < len(all) {
+					page.Next = end
 				}
 				return page, nil
 			}}}}
@@ -141,7 +169,7 @@ func configs(src Sources) Provider {
 				if err := decode(r.Input, &in); err != nil {
 					return nil, err
 				}
-				inv, err := lookup(src.Inventory, "host.inventory")
+				rows, err := entryRows(src)
 				if err != nil {
 					return nil, err
 				}
@@ -149,11 +177,11 @@ func configs(src Sources) Provider {
 				if err != nil || host.Config == nil {
 					return nil, herr.New(ReasonUnavailable, "the launch's catalogue is not available")
 				}
-				for _, e := range inv.List() {
-					if e.Kind != inventory.KindComponent || e.Component != in.Entry {
+				for _, e := range rows {
+					if e.Kind != string(inventory.KindComponent) || e.ID != in.Entry {
 						continue
 					}
-					out := ConfigShape{Entry: e.Component, Component: e.Name, Schema: json.RawMessage("null")}
+					out := ConfigShape{Entry: e.ID, Component: e.Name, Schema: json.RawMessage("null")}
 					t, ok := host.Config(e.Name)
 					if ok && t != nil {
 						s, err := schema.ForType(t)
