@@ -147,8 +147,9 @@ func (c *Conn) callClientTool(name string) func(context.Context, json.RawMessage
 }
 
 // clientToolError is the outcome of a tool/call that got no result: an error the
-// client replied is tools/failed; a request the turn's end or a lost transport
-// left unanswered is tools/outcome-unknown, since the client may have run it.
+// client replied, or a result that does not decode, is tools/failed; a request
+// the turn's end or a lost transport (jsonrpc/closed, jsonrpc/write-stalled) left
+// unanswered is tools/outcome-unknown, since the client may have run it.
 //
 // A lost transport is settled with the connection's teardown, not before it:
 // the transport ends before Serve closes the connection, which disposes the
@@ -164,14 +165,19 @@ func (c *Conn) clientToolError(ctx context.Context, name string, err error) erro
 	if ctx.Err() != nil && !lost {
 		return &tools.Error{Code: tools.CodeOutcomeUnknown, Tool: name, Msg: "the call was withdrawn before the client answered; it may have run"}
 	}
-	if je, ok := errors.AsType[*jsonrpc.Error](err); ok {
-		switch je.Reason {
-		case jsonrpc.ReasonClosed, jsonrpc.ReasonWriteStalled:
-		case jsonrpc.ReasonTooManyPending:
-			return &tools.Error{Code: tools.CodeNotStarted, Tool: name, Msg: "the call was not sent: " + je.Error()}
-		default:
-			return &tools.Error{Code: tools.CodeFailed, Tool: name, Msg: "the client replied " + je.Error()}
-		}
+	je, ok := errors.AsType[*jsonrpc.Error](err)
+	switch {
+	case !ok && ctx.Err() == nil:
+		// The client answered, the transport is still up, but its result does
+		// not decode (jsonrpc.Conn.Call's decoding error): a failed call, settled
+		// now rather than held for a teardown that is not coming.
+		return &tools.Error{Code: tools.CodeFailed, Tool: name, Msg: "the client's result could not be read: " + err.Error()}
+	case !ok:
+	case je.Reason == jsonrpc.ReasonClosed, je.Reason == jsonrpc.ReasonWriteStalled:
+	case je.Reason == jsonrpc.ReasonTooManyPending:
+		return &tools.Error{Code: tools.CodeNotStarted, Tool: name, Msg: "the call was not sent: " + je.Error()}
+	default:
+		return &tools.Error{Code: tools.CodeFailed, Tool: name, Msg: "the client replied " + je.Error()}
 	}
 	select {
 	case <-ctx.Done():

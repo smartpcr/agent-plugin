@@ -223,6 +223,31 @@ func TestClientToolDisconnectSettlesOutcomeUnknown(t *testing.T) {
 	}
 }
 
+// DH-T-SDK-23: a result that does not decode, on a connection that stays up, is
+// a failed call settled at once: the turn goes on to the model without waiting
+// for a teardown or the tool's deadline, and the connection keeps serving.
+//
+//dsh:test DH-T-SDK-23
+func TestClientToolMalformedResultFailsPromptly(t *testing.T) {
+	ar := newToolRig(t, true, callLookup("9"), fakemodel.Reply("the tool failed"))
+	cl, _ := toolConnect(t, ar.srv, lookupTool)
+	id := cl.ansCreate(protocol.SessionCreateParams{})
+	cl.peer.Reply(cl.promptFor(id, "find record 9", sdkserver.ApprovalRequestMethod).ID, protocol.ApprovalResult{Outcome: "allowed-once"})
+	call := cl.hostRequest(sdkserver.ToolCallMethod)
+	cl.peer.Reply(call.ID, json.RawMessage(`{"content":"invalid"}`))
+
+	waitRequests(t, ar.tr, 2)
+	res := toolResult(t, ar, id)
+	if !strings.Contains(res, string(tools.CodeFailed)) || !strings.Contains(res, "could not be read") {
+		t.Fatalf("tool/result = %s, want %s for the malformed result", res, tools.CodeFailed)
+	}
+	select {
+	case <-cl.peer.(*pipePeer).served:
+		t.Fatal("the connection ended after a malformed tool result")
+	default:
+	}
+}
+
 // typesAfter is the event types session id recorded after its first event of type.
 func typesAfter(t *testing.T, ar *ansRig, id, typ string) []string {
 	t.Helper()

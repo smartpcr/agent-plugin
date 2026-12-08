@@ -51,7 +51,7 @@ out(step="allowed", value=value, ran=state["ran"], answer=r.final_response, even
 state["outcome"], before = "rejected", state["ran"]
 r = s.run(cfg["ask"], timeout=cfg["within"])
 out(step="rejected", ran=state["ran"] - before, answer=r.final_response, events=evs(r.events))
-state["block"], mark, box = True, r.last_seq, {}
+state["outcome"], state["block"], mark, box = "allowed-once", True, r.last_seq, {}
 def blocked():
     try:
         s.run(cfg["ask"], timeout=cfg["within"])
