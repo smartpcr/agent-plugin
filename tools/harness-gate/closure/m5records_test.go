@@ -11,7 +11,8 @@ import (
 
 // The eleven committed harness:DSH-M5 skeletons (implementation-plan Stage 1.2) parse
 // open with their shape, a row for every step owed and no commit ticked, every
-// scenario pending, the guarded batches and the DH-S-58 list of the index, and pass
+// scenario pending, the guarded batches, the DH-S-58 list of the index and the later
+// rows each build stage authors, and pass
 // "records --story harness:DSH-M5" while DH-S-48 is open; none reads built.
 func TestCommittedM5SkeletonRecords(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
@@ -26,6 +27,14 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 	for _, b := range M5GuardedBatches {
 		stage := "DH-S-" + strings.SplitN(b.Step, ".", 2)[0]
 		guarded[stage] = append(guarded[stage], b.Scenarios...)
+	}
+	accStage, ok := x.Stage(acceptance.M5AcceptanceStage)
+	if !ok {
+		t.Fatalf("index has no %s", acceptance.M5AcceptanceStage)
+	}
+	authoredBy := map[string][]string{}
+	for _, e := range accStage.Scenarios {
+		authoredBy[e.Authored] = append(authoredBy[e.Authored], e.ID)
 	}
 	for _, stage := range M5Stages {
 		rec, err := ReadRecord(root, M5Story, stage)
@@ -49,7 +58,7 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 				t.Errorf("%s:%d: step %s has commit %q, want none ticked", rec.Path, r.Line, r.Get("step"), c)
 			}
 		}
-		var g, acc []string
+		var g, acc, later []string
 		for _, r := range rec.Scenarios.Rows {
 			if res := r.Get("result"); res != ResultPending {
 				t.Errorf("%s:%d: %s reads %q, want %s", rec.Path, r.Line, r.Get("scenario"), res, ResultPending)
@@ -59,13 +68,20 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 				g = append(g, r.Get("scenario"))
 			case "acceptance":
 				acc = append(acc, r.Get("scenario"))
+			case "later":
+				later = append(later, r.Get("scenario"))
 			}
 		}
 		if !slices.Equal(g, guarded[stage]) {
 			t.Errorf("%s: guarded rows %v, want %v", stage, g, guarded[stage])
 		}
-		if s, _ := x.Stage(stage); stage == acceptance.M5AcceptanceStage && !sameSet(acc, entryIDs(s)) {
-			t.Errorf("%s: acceptance rows %v, want the index's %v", stage, acc, entryIDs(s))
+		if stage == acceptance.M5AcceptanceStage && !sameSet(acc, entryIDs(accStage)) {
+			t.Errorf("%s: acceptance rows %v, want the index's %v", stage, acc, entryIDs(accStage))
+		}
+		// A later row is a scenario this stage authors (M5-W-5), which the index records
+		// as the authored: field of its DH-S-58 entry.
+		if !sameSet(later, authoredBy[stage]) {
+			t.Errorf("%s: later rows %v, want the %s entries authored here %v", stage, later, acceptance.M5AcceptanceStage, authoredBy[stage])
 		}
 		if b := M5BuiltBlockers(stage, rec); len(b) == 0 {
 			t.Errorf("%s: skeleton reads built", stage)
