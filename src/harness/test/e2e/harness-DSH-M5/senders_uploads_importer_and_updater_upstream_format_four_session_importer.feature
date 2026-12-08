@@ -50,7 +50,7 @@ Feature: Upstream format-4 session importer (harness:DSH-M5 Stage 3.4)
   # proof: service:go-toolchain; deps: lane Go 1.27.4; full-history checkout (fetch-depth: 0)
   Scenario: The importer is a zstd owner under Stage 1.3's rule
     Given the harness module at HEAD with "origin/main" fetched
-    When "go test -run ^TestImportDirection$ ./internal/archtest" runs in the harness module with the workspace off
+    When "go test -count=1 -run ^TestImportDirection$ ./internal/archtest" runs in the harness module with the workspace off
     And "git diff --name-only origin/main...HEAD -- src/harness/internal/archtest" runs
     Then the archtest run passes
     And "internal/session/upstreamimport" imports "github.com/klauspost/compress/zstd"

@@ -668,6 +668,11 @@ func (s *ufiState) archtestPasses() error {
 	if strings.Contains(s.testOut, "no tests to run") {
 		return fmt.Errorf("TestImportDirection did not run:\n%s", s.testOut)
 	}
+	// The test's go list subprocess walks sources the test cache does not
+	// track, so a cached pass can hide a new violation.
+	if strings.Contains(s.testOut, "(cached)") {
+		return fmt.Errorf("TestImportDirection result came from the test cache; run with -count=1:\n%s", s.testOut)
+	}
 	return nil
 }
 
