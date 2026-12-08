@@ -36,10 +36,10 @@ type m5arState struct {
 	tree     map[string]string
 	detaches []string
 
-	// Rule 4 over one in-memory graph, run in process from archtest.Rules.
+	// Every harness rule of archtest.Rules over one in-memory graph, run in
+	// process (rule 4 must be among them).
 	graph      []archtest.Package
-	rule       archtest.Rule
-	violations []string
+	violations []m5arViolation
 
 	// Default-off composition.
 	bundlesDir string
@@ -49,9 +49,27 @@ type m5arState struct {
 	// go list -deps ./cmd/dsh.
 	deps []string
 
-	// Per-tag graphs ("" is the default build) and rule 4's violations on each.
+	// Per-tag graphs ("" is the default build) and every harness rule's
+	// violations on each.
 	tagGraphs     map[string][]archtest.Package
-	tagViolations map[string][]string
+	tagViolations map[string][]m5arViolation
+}
+
+// m5arViolation is one violation message and the archtest.Rules entry that
+// reported it.
+type m5arViolation struct {
+	rule string
+	msg  string
+}
+
+func (v m5arViolation) String() string { return v.rule + ": " + v.msg }
+
+func m5arJoin(vs []m5arViolation) string {
+	var lines []string
+	for _, v := range vs {
+		lines = append(lines, v.String())
+	}
+	return strings.Join(lines, "\n")
 }
 
 type m5arProfile struct {
@@ -316,23 +334,41 @@ func m5arHarnessRule(prefix string) (archtest.Rule, error) {
 	return archtest.Rule{}, fmt.Errorf("archtest.Rules has no harness rule %q (C242 rule 4 must add it)", prefix)
 }
 
+// m5arHarnessViolations runs every harness rule of archtest.Rules over pkgs, as
+// TestImportDirection does, after checking that rule 4 is in the table: a graph
+// passes only when no rule (an older rule such as M3 rule 9 included) rejects it.
+func m5arHarnessViolations(pkgs []archtest.Package) ([]m5arViolation, error) {
+	if _, err := m5arHarnessRule("M5 rule 4"); err != nil {
+		return nil, err
+	}
+	var out []m5arViolation
+	for _, r := range archtest.Rules {
+		if r.Module != archtest.HarnessModule {
+			continue
+		}
+		for _, msg := range r.Check(pkgs) {
+			out = append(out, m5arViolation{r.Name, msg})
+		}
+	}
+	return out, nil
+}
+
 func (s *m5arState) rule4RunsOverGraph() error {
-	r, err := m5arHarnessRule("M5 rule 4")
+	v, err := m5arHarnessViolations(s.graph)
 	if err != nil {
 		return err
 	}
-	s.rule = r
-	s.violations = r.Check(s.graph)
+	s.violations = v
 	return nil
 }
 
 func (s *m5arState) exactlyOneViolationNamesRule(importer, rule string) error {
-	if !strings.Contains(s.rule.Name, rule) {
-		return fmt.Errorf("rule %q is not the %q rule", s.rule.Name, rule)
-	}
 	want := m5arPkg(importer) + " imports "
-	if len(s.violations) != 1 || !strings.HasPrefix(s.violations[0], want) {
-		return fmt.Errorf("%s = %q, want exactly one violation naming %s", s.rule.Name, s.violations, m5arPkg(importer))
+	if len(s.violations) != 1 || !strings.HasPrefix(s.violations[0].msg, want) {
+		return fmt.Errorf("harness rules over the graph reported:\n%s\nwant exactly one violation naming %s", m5arJoin(s.violations), m5arPkg(importer))
+	}
+	if !strings.Contains(s.violations[0].rule, rule) {
+		return fmt.Errorf("violation %q comes from rule %q, not the %q rule", s.violations[0].msg, s.violations[0].rule, rule)
 	}
 	return nil
 }
@@ -639,22 +675,18 @@ func (s *m5arState) taggedGraphWithOnlyOwner(tag, owner, imp string) error {
 	return nil
 }
 
-// rule4EvaluatesBothGraphs is the test-owned per-tag adapter: rule 4 of
-// archtest.Rules (looked up by name) checks each tag's in-memory graph, as the
-// harness gate's per-tag driver (M5-TC-57, tools/harness-gate/gates.go) feeds
-// each listed graph to the rule evaluator.
+// rule4EvaluatesBothGraphs is the test-owned per-tag adapter: every harness
+// rule of archtest.Rules (rule 4 among them) checks each tag's in-memory graph,
+// as the harness gate's per-tag driver (M5-TC-57, tools/harness-gate/gates.go)
+// feeds each listed graph to the rule evaluator.
 func (s *m5arState) rule4EvaluatesBothGraphs() error {
-	r, err := m5arHarnessRule("M5 rule 4")
-	if err != nil {
-		return err
-	}
-	if !strings.Contains(r.Name, "single importer") {
-		return fmt.Errorf("rule %q is not the single-importer rule", r.Name)
-	}
-	s.rule = r
-	s.tagViolations = map[string][]string{}
+	s.tagViolations = map[string][]m5arViolation{}
 	for tag, pkgs := range s.tagGraphs {
-		s.tagViolations[tag] = r.Check(pkgs)
+		v, err := m5arHarnessViolations(pkgs)
+		if err != nil {
+			return err
+		}
+		s.tagViolations[tag] = v
 	}
 	return nil
 }
@@ -664,8 +696,11 @@ func (s *m5arState) exactlyOneRule4ViolationInDefault(importer string) error {
 	if !ok {
 		return errors.New("the default-build graph was not evaluated")
 	}
-	if len(got) != 1 || !strings.HasPrefix(got[0], m5arPkg(importer)+" imports ") {
-		return fmt.Errorf("%s over the default graph = %q, want exactly one violation naming %s", s.rule.Name, got, m5arPkg(importer))
+	if len(got) != 1 || !strings.HasPrefix(got[0].msg, m5arPkg(importer)+" imports ") {
+		return fmt.Errorf("harness rules over the default graph reported:\n%s\nwant exactly one violation naming %s", m5arJoin(got), m5arPkg(importer))
+	}
+	if r := got[0].rule; !strings.HasPrefix(r, "M5 rule 4") || !strings.Contains(r, "single importer") {
+		return fmt.Errorf("violation %q comes from rule %q, not the M5 rule 4 single-importer rule", got[0].msg, r)
 	}
 	return nil
 }
@@ -676,7 +711,7 @@ func (s *m5arState) taggedGraphPassesRule4(tag string) error {
 		return fmt.Errorf("the %s graph was not evaluated", tag)
 	}
 	if len(got) != 0 {
-		return fmt.Errorf("%s over the %s graph:\n%s", s.rule.Name, tag, strings.Join(got, "\n"))
+		return fmt.Errorf("harness rules over the %s graph:\n%s", tag, m5arJoin(got))
 	}
 	return nil
 }
