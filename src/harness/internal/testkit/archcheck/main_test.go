@@ -73,7 +73,7 @@ func writeJSON(t *testing.T, name string, v any) string {
 // The committed valid pair passes: each route gets its component's package and
 // the access table is host/access's session roles.
 func TestSurfaceMergesRoutesAndAccess(t *testing.T) {
-	graph := writeGraph(t, archtest.Package{ImportPath: archtest.HarnessModule + "/internal/host/routes/files"})
+	graph := linkedGraph
 	surface, routes := filepath.Join("testdata", "surface-valid.json"), filepath.Join("testdata", "routes-valid.json")
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"-graph", graph, "-surface", surface, "-routes", routes}, &stdout, &stderr); code != 0 {
@@ -83,15 +83,15 @@ func TestSurfaceMergesRoutesAndAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := readSurface(surface, routes, pkgs)
-	if err != nil {
-		t.Fatal(err)
+	s, unlinked, err := readSurface(surface, routes, "", pkgs)
+	if err != nil || len(unlinked) != 0 {
+		t.Fatal(unlinked, err)
 	}
 	files := archtest.Route{Package: archtest.HarnessModule + "/internal/host/routes/files", Method: "GET", Path: "/api/files/{sid}/list"}
 	if len(s.Routes) != 2 || s.Routes[0] != files {
 		t.Errorf("routes = %+v, want %+v first of two", s.Routes, files)
 	}
-	if len(s.Access) != len(AccessRoles) || len(s.Access["reader"]) == 0 || len(s.Packages) != 1 {
+	if len(s.Access) != len(AccessRoles) || len(s.Access["reader"]) == 0 || len(s.Packages) != len(pkgs) {
 		t.Errorf("access = %v, packages = %v", s.Access, s.Packages)
 	}
 	for _, args := range [][]string{{"-graph", graph, "-surface", surface}, {"-graph", graph, "-routes", routes}} {
@@ -105,7 +105,7 @@ func TestSurfaceMergesRoutesAndAccess(t *testing.T) {
 // registering component's package; a callback and a login route outside
 // host/auth fail rule 9, while host/auth's own login route passes.
 func TestRouteRegistrationsReachTheSurfaceRules(t *testing.T) {
-	graph := writeGraph(t, archtest.Package{ImportPath: archtest.ForgePackage})
+	graph := writeGraph(t, archtest.Package{ImportPath: DshPackage, Imports: []string{archtest.ForgePackage, "time/tzdata"}}, archtest.Package{ImportPath: archtest.ForgePackage})
 	fake := archtest.HarnessModule + "/internal/llm/provider/fake"
 	surface := writeJSON(t, "surface.json", SurfaceFile{
 		Components: map[string]string{"archcheck.fixture": archtest.ForgePackage, "llm.fake": fake, "host.auth": AuthPackage},
@@ -143,6 +143,75 @@ func TestRouteRegistrationsReachTheSurfaceRules(t *testing.T) {
 // booted": the built archcheck, executed directly, exits 2 on each committed
 // pair naming its cause, and 0 on the valid pair.
 func TestBuiltArchcheckFailsClosed(t *testing.T) {
+	bin := buildArchcheck(t)
+	for _, c := range []struct{ surface, routes, cause string }{
+		{"surface-empty.json", "routes-empty.json", "the route list is empty"},
+		{"surface-valid.json", "routes-noweb.json", "the web record has hostWeb false"},
+		{"surface-valid.json", "routes-unmapped.json", `route ui.unmapped GET /ui/unmapped of "ui.unmapped"`},
+		{"surface-unmounted.json", "routes-valid.json", "registrar " + archtest.HarnessModule + "/internal/x/forge/status"},
+		{"surface-valid.json", "routes-valid.json", ""},
+	} {
+		code, _, stderr := runArchcheck(t, bin, linkedGraph, filepath.Join("testdata", c.surface), filepath.Join("testdata", c.routes))
+		want := 2
+		if c.cause == "" {
+			want = 0
+		}
+		if code != want || !strings.Contains(stderr, c.cause) {
+			t.Errorf("archcheck %s %s: exit %d, stderr %q; want exit %d naming %q", c.surface, c.routes, code, stderr, want, c.cause)
+		}
+	}
+}
+
+// linkedGraph is the committed graph in which cmd/dsh links host/routes/files,
+// host/routes/sessions and x/forge/status, but not ui/gallery (P-28).
+var linkedGraph = filepath.Join("testdata", "graph-linked.json")
+
+// TestRegistrarCoverageLimitedToDsh is the stage 1.3 scenario "Registrar
+// coverage limited to cmd/dsh (P-28)": with the linked graph the unmounted
+// x/forge/status registrar exits 2 while ui/gallery is printed as not linked;
+// composing forge.status passes with that same line; a graph without cmd/dsh
+// exits 2 naming cmd/dsh.
+func TestRegistrarCoverageLimitedToDsh(t *testing.T) {
+	bin := buildArchcheck(t)
+	surface := filepath.Join("testdata", "surface-linked.json")
+	routes := filepath.Join("testdata", "routes-valid.json")
+	var records []Record
+	if err := decodeStrict(routes, &records); err != nil {
+		t.Fatal(err)
+	}
+	for i := range records {
+		if records[i].Profile == WebProfile {
+			records[i].Components = append(records[i].Components, "forge.status")
+		}
+	}
+	composed := writeJSON(t, "routes-forge.json", records)
+	gallery := "registrar " + archtest.HarnessModule + "/internal/ui/gallery: not linked into cmd/dsh (-tags=), not checked"
+	for _, c := range []struct {
+		graph, routes, cause string
+		want                 int
+		unlinked             bool
+	}{
+		{linkedGraph, routes, "registrar " + archtest.HarnessModule + "/internal/x/forge/status is reached from", 2, true},
+		{linkedGraph, composed, "", 0, true},
+		{filepath.Join("testdata", "graph-nodsh.json"), routes, "(cmd/dsh)", 2, false},
+	} {
+		code, stdout, stderr := runArchcheck(t, bin, c.graph, surface, c.routes)
+		if code != c.want || !strings.Contains(stderr, c.cause) || strings.Contains(stdout, gallery) != c.unlinked {
+			t.Errorf("archcheck -graph=%s -routes=%s: exit %d, stdout %q, stderr %q; want exit %d naming %q, not-linked line %v", c.graph, c.routes, code, stdout, stderr, c.want, c.cause, c.unlinked)
+		}
+		if strings.Contains(stdout, "forge/status: not linked") {
+			t.Errorf("x/forge/status is linked through boot/builtin, yet printed as not linked:\n%s", stdout)
+		}
+	}
+	empty := writeGraph(t, archtest.Package{ImportPath: DshPackage}, archtest.Package{ImportPath: "time/tzdata", Standard: true}, archtest.Package{ImportPath: archtest.HarnessModule + "/internal/host/routes/files"})
+	if code, _, stderr := runArchcheck(t, bin, empty, surface, composed); code != 2 || !strings.Contains(stderr, "closure of "+DshPackage+" (cmd/dsh) is empty") {
+		t.Errorf("empty closure: exit %d, stderr %q; want 2 naming cmd/dsh", code, stderr)
+	}
+}
+
+// buildArchcheck builds this command into a temporary directory.
+func buildArchcheck(t *testing.T) string {
+	t.Helper()
 	tool, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("the go tool is required: %v", err)
@@ -154,30 +223,21 @@ func TestBuiltArchcheckFailsClosed(t *testing.T) {
 	if out, err := exec.Command(tool, "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
-	graph := writeGraph(t, archtest.Package{ImportPath: archtest.HarnessModule + "/internal/host/routes/files"})
-	for _, c := range []struct{ surface, routes, cause string }{
-		{"surface-empty.json", "routes-empty.json", "the route list is empty"},
-		{"surface-valid.json", "routes-noweb.json", "the web record has hostWeb false"},
-		{"surface-valid.json", "routes-unmapped.json", `route ui.unmapped GET /ui/unmapped of "ui.unmapped"`},
-		{"surface-unmounted.json", "routes-valid.json", "registrar " + archtest.HarnessModule + "/internal/x/forge/status"},
-		{"surface-valid.json", "routes-valid.json", ""},
-	} {
-		var stdout, stderr bytes.Buffer
-		cmd := exec.Command(bin, "-graph="+graph, "-surface="+filepath.Join("testdata", c.surface), "-routes="+filepath.Join("testdata", c.routes))
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		err := cmd.Run()
-		code := 0
-		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
-			code = ee.ExitCode()
-		} else if err != nil {
-			t.Fatalf("%s: %v", c.routes, err)
-		}
-		want := 2
-		if c.cause == "" {
-			want = 0
-		}
-		if code != want || !strings.Contains(stderr.String(), c.cause) {
-			t.Errorf("archcheck %s %s: exit %d, stderr %q; want exit %d naming %q", c.surface, c.routes, code, stderr.String(), want, c.cause)
-		}
+	return bin
+}
+
+// runArchcheck executes the built binary directly, so its exit status is the
+// program's.
+func runArchcheck(t *testing.T, bin, graph, surface, routes string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command(bin, "-graph="+graph, "-surface="+surface, "-routes="+routes)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
+		return ee.ExitCode(), stdout.String(), stderr.String()
+	} else if err != nil {
+		t.Fatalf("%s: %v", bin, err)
 	}
+	return 0, stdout.String(), stderr.String()
 }

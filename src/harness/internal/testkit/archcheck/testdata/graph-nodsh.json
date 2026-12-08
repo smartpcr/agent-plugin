@@ -1,0 +1,6 @@
+{"ImportPath": "github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin", "Name": "builtin", "Imports": ["github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files", "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions", "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/status"]}
+{"ImportPath": "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files", "Name": "files"}
+{"ImportPath": "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions", "Name": "sessions"}
+{"ImportPath": "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/status", "Name": "status"}
+{"ImportPath": "github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery", "Name": "gallery"}
+{"ImportPath": "time/tzdata", "Name": "tzdata", "Standard": true}

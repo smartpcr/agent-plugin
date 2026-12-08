@@ -202,8 +202,26 @@ func noModelPathToApply(s Surface) []string {
 		}
 	}
 	slices.Sort(roots)
+	// A root another root reaches is on that root's path already: report the
+	// outermost one (in a cycle of roots, the first by name) once.
+	reach := make(map[string]map[string]bool, len(roots))
+	for _, r := range roots {
+		seen := map[string]bool{r: true}
+		for queue := []string{r}; len(queue) > 0; queue = queue[1:] {
+			for _, n := range next[queue[0]] {
+				if !seen[n] {
+					seen[n] = true
+					queue = append(queue, n)
+				}
+			}
+		}
+		reach[r] = seen
+	}
 	var bad []string
 	for _, r := range roots {
+		if slices.ContainsFunc(roots, func(o string) bool { return o != r && reach[o][r] && (!reach[r][o] || o < r) }) {
+			continue
+		}
 		if path := callPath(next, r, ConfigApply); path != nil {
 			bad = append(bad, fmt.Sprintf("%s reaches config.Service.Apply: %s; the model cannot change the profile", symbolPackage(r), strings.Join(path, " -> ")))
 		}

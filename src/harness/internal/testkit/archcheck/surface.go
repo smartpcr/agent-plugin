@@ -72,16 +72,22 @@ var AccessRoles = []string{"reader", "operator", "admin"}
 // the access table into the surface rules' input. It refuses, naming each
 // cause, an input a reader that found nothing could produce: no route in any
 // record; a missing, host.web-less or route-less web record; an empty access
-// table; a route whose component has no package; a registrar reached by no
-// composed component.
-func readSurface(surfaceFile, routesFile string, pkgs []archtest.Package) (archtest.Surface, error) {
+// table; a route whose component has no package; a registrar linked into
+// cmd/dsh reached by no composed component; a graph without cmd/dsh or with an
+// empty closure (P-28). It returns a "not linked" line for each registrar
+// outside the cmd/dsh closure of the tag's graph, which it does not check.
+func readSurface(surfaceFile, routesFile, tag string, pkgs []archtest.Package) (archtest.Surface, []string, error) {
 	var sf SurfaceFile
 	if err := decodeStrict(surfaceFile, &sf); err != nil {
-		return archtest.Surface{}, err
+		return archtest.Surface{}, nil, err
 	}
 	var records []Record
 	if err := decodeStrict(routesFile, &records); err != nil {
-		return archtest.Surface{}, err
+		return archtest.Surface{}, nil, err
+	}
+	linked, err := linkedInto(DshPackage, pkgs)
+	if err != nil {
+		return archtest.Surface{}, nil, err
 	}
 	s := sf.Surface
 	s.Packages = pkgs
@@ -119,8 +125,12 @@ func readSurface(surfaceFile, routesFile string, pkgs []archtest.Package) (archt
 	if total == 0 {
 		errs = append(errs, fmt.Errorf("%s: the route list is empty: no record holds a route", routesFile))
 	}
+	var unlinked []string
 	for _, reg := range sf.Registrars {
-		if !slices.ContainsFunc(reg.Names, func(n string) bool { return composed[n] }) {
+		switch {
+		case !linked[reg.Package]:
+			unlinked = append(unlinked, fmt.Sprintf("registrar %s: not linked into cmd/dsh (-tags=%s), not checked", reg.Package, tag))
+		case !slices.ContainsFunc(reg.Names, func(n string) bool { return composed[n] }):
 			errs = append(errs, fmt.Errorf("registrar %s is reached from %q, which no composition in %s holds", reg.Package, reg.Names, routesFile))
 		}
 	}
@@ -128,7 +138,39 @@ func readSurface(surfaceFile, routesFile string, pkgs []archtest.Package) (archt
 	if len(s.Access) == 0 {
 		errs = append(errs, errors.New("the access table holds no role"))
 	}
-	return s, errors.Join(errs...)
+	return s, unlinked, errors.Join(errs...)
+}
+
+// DshPackage is the release binary; a registrar outside its import closure
+// registers no route in a shipped build (P-28).
+const DshPackage = archtest.HarnessModule + "/cmd/dsh"
+
+// linkedInto returns the transitive non-test Imports closure of root in pkgs,
+// refusing a graph that lacks root or in which root imports nothing, so a wrong
+// graph cannot pass by excluding every registrar.
+func linkedInto(root string, pkgs []archtest.Package) (map[string]bool, error) {
+	imports := make(map[string][]string, len(pkgs))
+	for _, p := range pkgs {
+		imports[p.ImportPath] = p.Imports
+	}
+	if _, ok := imports[root]; !ok {
+		return nil, fmt.Errorf("the graph lists no %s (cmd/dsh), so no registrar can be attributed to the release binary", root)
+	}
+	linked := map[string]bool{}
+	queue := slices.Clone(imports[root])
+	for len(queue) > 0 {
+		p := queue[0]
+		queue = queue[1:]
+		if p == root || linked[p] {
+			continue
+		}
+		linked[p] = true
+		queue = append(queue, imports[p]...)
+	}
+	if len(linked) == 0 {
+		return nil, fmt.Errorf("the import closure of %s (cmd/dsh) is empty", root)
+	}
+	return linked, nil
 }
 
 // routeRegistrations derives rule 9's registrations from a route: a callback

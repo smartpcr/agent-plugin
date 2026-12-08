@@ -251,5 +251,9 @@ func TestArchRulesStepPassesOnRepository(t *testing.T) {
 		if want := "ok   src/harness: architecture rules over " + build + " (archcheck -tag=" + tag + " -graph -surface -routes)"; !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
+		// P-28: ui/gallery is linked only into testhook builds.
+		if want := "registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=" + tag + "), not checked"; !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
 	}
 }

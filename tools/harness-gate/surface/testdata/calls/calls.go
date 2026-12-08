@@ -86,5 +86,37 @@ func Root8() { stored() }
 // Root9 invokes the package-level closure.
 func Root9() { hook() }
 
+// onceDo forwards its callback to sync.Once.Do: the callback is attributed to
+// each caller of onceDo, so Root10 reaches Apply and Root11 does not.
+func onceDo(f func()) {
+	var o sync.Once
+	o.Do(f)
+}
+
+// Root10 hands applyAll to sync.Once.Do through onceDo.
+func Root10() { onceDo(applyAll) }
+
+// Root11 hands onceDo a callback that reaches no Apply.
+func Root11() { onceDo(Lonely) }
+
+// Root12 hands sync.Once.Do a callback chosen through a phi.
+func Root12(b bool) {
+	f := Lonely
+	if b {
+		f = applyAll
+	}
+	var o sync.Once
+	o.Do(f)
+}
+
+// Root13 hands sync.Once.Do a captured variable a closure stores.
+func Root13() {
+	var f func()
+	set := func() { f = applyAll }
+	set()
+	var o sync.Once
+	o.Do(f)
+}
+
 // Lonely reaches nothing.
 func Lonely() { _ = Other{} }

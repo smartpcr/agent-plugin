@@ -57,19 +57,22 @@ func TestCallsResolveEveryCallShape(t *testing.T) {
 	calls := p.Calls()
 	apply := fixture + ".Service.Apply"
 	for root, want := range map[string][]string{
-		"Root1": {fixture + ".Root1", fixture + ".viaInterface", apply},
-		"Root2": {fixture + ".Root2", fixture + ".run", apply},
-		"Root3": {fixture + ".Root3", fixture + ".do", fixture + ".Root3$1", apply},
-		"Root4": {fixture + ".Root4", fixture + ".gen", apply},
-		"Root5": {fixture + ".Root5", fixture + ".applyAll", apply},
-		"Root6": {fixture + ".Root6", apply},
-		"Root7": {fixture + ".Root7", fixture + ".Root7$1", apply},
+		"Root1":  {fixture + ".Root1", fixture + ".viaInterface", apply},
+		"Root2":  {fixture + ".Root2", fixture + ".run", apply},
+		"Root3":  {fixture + ".Root3", fixture + ".do", fixture + ".Root3$1", apply},
+		"Root4":  {fixture + ".Root4", fixture + ".gen", apply},
+		"Root5":  {fixture + ".Root5", fixture + ".applyAll", apply},
+		"Root6":  {fixture + ".Root6", apply},
+		"Root7":  {fixture + ".Root7", fixture + ".Root7$1", apply},
+		"Root10": {fixture + ".Root10", fixture + ".applyAll", apply},
+		"Root12": {fixture + ".Root12", fixture + ".applyAll", apply},
+		"Root13": {fixture + ".Root13", fixture + ".applyAll", apply},
 	} {
 		if got := path(calls, fixture+"."+root, apply); !slices.Equal(got, want) {
 			t.Errorf("%s: path to Apply = %v, want %v", root, got, want)
 		}
 	}
-	for _, root := range []string{"Lonely", "Root8", "Root9"} {
+	for _, root := range []string{"Lonely", "Root8", "Root9", "Root11"} {
 		if got := path(calls, fixture+"."+root, apply); got != nil {
 			t.Errorf("%s reaches Apply: %v", root, got)
 		}

@@ -1,8 +1,15 @@
 package surface
 
 import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -91,4 +98,80 @@ func TestFileReadsThePlantedFixture(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestPlantedFixtureFailsTheSurfaceRules is the stage 1.3 scenario "Reader
+// finds planted surface violations in source": the fixture's File, evaluated by
+// the real archtest.SurfaceRules in the built archcheck (whose module this one
+// cannot import), reports exactly four violations, and the Lookup-resolved
+// reads (gh pr view, glab mr view, the pair's gh pr list and gh repo view)
+// pass.
+func TestPlantedFixtureFailsTheSurfaceRules(t *testing.T) {
+	f := loadFixture(t, "fixture").File()
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	data, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	surf := write("surface.json", data)
+	// cmd/dsh links none of the fixture's registrars (P-28): the rules see
+	// the File's declarations, not route coverage.
+	graph := write("deps.json", []byte(`{"ImportPath": "`+harness+`/cmd/dsh", "Imports": ["time/tzdata"]}
+{"ImportPath": "time/tzdata", "Standard": true}
+`))
+	routes := write("routes.json", []byte(`[{"profile": "web", "hostWeb": true, "components": ["host.files"],
+  "routes": [{"component": "host.files", "method": "GET", "pattern": "/api/files", "name": "file.list"}]}]`))
+
+	bin := filepath.Join(dir, "archcheck")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	src, err := filepath.Abs(filepath.Join("..", "..", "..", "src", "harness"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "-C", src, "build", "-o", bin, "./internal/testkit/archcheck")
+	build.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build archcheck: %v\n%s", err, out)
+	}
+	var stdout, stderr strings.Builder
+	cmd := exec.Command(bin, "-graph="+graph, "-surface="+surf, "-routes="+routes)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	code := 0
+	if err := cmd.Run(); err != nil {
+		ee := (*exec.ExitError)(nil)
+		if !errors.As(err, &ee) {
+			t.Fatal(err)
+		}
+		code = ee.ExitCode()
+	}
+	var violations []string
+	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		if !strings.Contains(line, ": not linked into cmd/dsh") {
+			violations = append(violations, line)
+		}
+	}
+	tool := harness + "/internal/boot/plugins/tool"
+	want := []struct{ rule, names string }{
+		{"M5 rule 5:", harness + "/internal/x/forge/github runs \"gh pr merge"},
+		{"M5 rule 5:", harness + "/internal/x/forge/raw runs \"" + Unresolved + " pr view\""},
+		{"M5 rule 9:", "llm.fake-signin"},
+		{"M5 rule 10:", tool + ".Run -> " + tool + ".applier.Apply -> " + harness + "/internal/boot/config.Service.Apply"},
+	}
+	if code != 1 || len(violations) != len(want) {
+		t.Fatalf("archcheck: exit %d, violations\n%s\nstderr %s\nwant exit 1 and exactly %d", code, stdout.String(), stderr.String(), len(want))
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(violations[i], w.rule) || !strings.Contains(violations[i], w.names) {
+			t.Errorf("violation %d = %q, want %s naming %q", i, violations[i], w.rule, w.names)
+		}
+	}
 }

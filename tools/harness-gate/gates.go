@@ -393,7 +393,17 @@ func (c *Config) archTag(ctx context.Context, w io.Writer, mod string, env []str
 	}
 	label := fmt.Sprintf("architecture rules over %s (archcheck -tag=%s -graph -surface -routes)", build, tag)
 	out, err := c.command(ctx, mod, env, bin, "-tag="+tag, "-graph="+graph, "-surface="+surf, "-routes="+routes)
-	return c.report(ctx, w, mod, label, out, err)
+	if err := c.report(ctx, w, mod, label, out, err); err != nil {
+		return err
+	}
+	// The registrars archcheck leaves unchecked as not linked into cmd/dsh
+	// (P-28) stay visible in a passing gate's output.
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, ": not linked into cmd/dsh") {
+			fmt.Fprintf(w, "     %s\n", strings.TrimSpace(line))
+		}
+	}
+	return nil
 }
 
 // writeSurface writes surface.Read of the dsh module in dir, built with tag, to

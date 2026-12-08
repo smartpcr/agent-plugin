@@ -124,7 +124,8 @@ func TestRouteSurfaceReadsHelperAndLoopRoutes(t *testing.T) {
 	}
 	sf := writeJSON(t, "surface.json", SurfaceFile{Components: components, Registrars: []Registrar{}})
 	rf := writeJSON(t, "routes.json", []Record{rec})
-	s, err := readSurface(sf, rf, nil)
+	dsh := []archtest.Package{{ImportPath: DshPackage, Imports: []string{archtest.ForgePackage}}}
+	s, _, err := readSurface(sf, rf, "", dsh)
 	if err != nil {
 		t.Fatal(err)
 	}

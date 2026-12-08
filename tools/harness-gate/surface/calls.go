@@ -1,6 +1,7 @@
 package surface
 
 import (
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -21,7 +22,8 @@ import (
 // therefore folded per call site instead: a module function that passes a
 // module function value (a function, a closure or a method value) to a call of
 // a function outside the module gets an edge to that function, which is the
-// call the library may make on its behalf.
+// call the library may make on its behalf; a value that arrives as a parameter
+// gives that edge to each caller passing it (callbacks).
 func (p *Program) Calls() []Call {
 	seen := map[Call]bool{}
 	var calls []Call
@@ -52,9 +54,7 @@ func (p *Program) Calls() []Call {
 					continue
 				}
 				for _, arg := range call.Common().Args {
-					if to := p.funcValue(arg); to != nil {
-						add(fn, to)
-					}
+					p.callbacks(fn, arg, add, 0, map[callback]bool{})
 				}
 			}
 		}
@@ -71,6 +71,75 @@ func (p *Program) Calls() []Call {
 func (p *Program) inModule(fn *ssa.Function) bool {
 	path := packagePath(fn)
 	return path == p.Module || strings.HasPrefix(path, p.Module+"/")
+}
+
+// maxCallbackDepth bounds how many call sites callbacks follows a parameter
+// back through, as the verb reader does.
+const maxCallbackDepth = 4
+
+type callback struct {
+	from *ssa.Function
+	v    ssa.Value
+}
+
+// callbacks adds an edge from `from` to each module function v may hold when v
+// is handed to a library: a function, a closure or a method value of the
+// module, through conversions (http.HandlerFunc(f)), phis, and loads of a local
+// whose every store is in from or in a closure binding it. A parameter is
+// followed to each call site of its function, whose caller then gets the edge
+// to the value that site passes, so the callback of one caller of a forwarding
+// helper never joins another caller's path.
+func (p *Program) callbacks(from *ssa.Function, v ssa.Value, add func(from, to *ssa.Function), depth int, seen map[callback]bool) {
+	if seen[callback{from, v}] {
+		return
+	}
+	seen[callback{from, v}] = true
+	switch x := v.(type) {
+	case *ssa.ChangeType:
+		p.callbacks(from, x.X, add, depth, seen)
+	case *ssa.MakeInterface:
+		p.callbacks(from, x.X, add, depth, seen)
+	case *ssa.MakeClosure:
+		p.callbacks(from, x.Fn, add, depth, seen)
+	case *ssa.Function:
+		if p.inModule(x) {
+			add(from, x)
+		}
+	case *ssa.Phi:
+		for _, e := range x.Edges {
+			p.callbacks(from, e, add, depth, seen)
+		}
+	case *ssa.UnOp:
+		if x.Op != token.MUL {
+			return
+		}
+		if a, ok := x.X.(*ssa.Alloc); ok {
+			for _, val := range stores(a) {
+				p.callbacks(from, val, add, depth, seen)
+			}
+		}
+	case *ssa.Parameter:
+		fn := x.Parent()
+		i := slices.Index(fn.Params, x)
+		n := p.Graph.Nodes[fn]
+		if i < 0 || n == nil || depth >= maxCallbackDepth {
+			return
+		}
+		for _, e := range n.In {
+			caller := e.Caller.Func
+			if e.Site == nil || caller == nil || !p.inModule(caller) {
+				continue
+			}
+			c := e.Site.Common()
+			j := i
+			if c.IsInvoke() {
+				j--
+			}
+			if j >= 0 && j < len(c.Args) {
+				p.callbacks(caller, c.Args[j], add, depth+1, seen)
+			}
+		}
+	}
 }
 
 // funcValue is the module function v holds when v is a function, a closure or
@@ -94,6 +163,31 @@ func (p *Program) funcValue(v ssa.Value) *ssa.Function {
 		}
 		return nil
 	}
+}
+
+// stores returns the values stored to a, directly or through the free variable
+// of a closure that binds it.
+func stores(a *ssa.Alloc) []ssa.Value {
+	var out []ssa.Value
+	var visit func(addr ssa.Value)
+	visit = func(addr ssa.Value) {
+		for _, r := range *addr.Referrers() {
+			switch r := r.(type) {
+			case *ssa.Store:
+				if r.Addr == addr {
+					out = append(out, r.Val)
+				}
+			case *ssa.MakeClosure:
+				for i, b := range r.Bindings {
+					if b == addr {
+						visit(r.Fn.(*ssa.Function).FreeVars[i])
+					}
+				}
+			}
+		}
+	}
+	visit(a)
+	return out
 }
 
 // Name names fn as archtest.Call does: "import/path.Func" or

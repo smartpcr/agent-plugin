@@ -14,13 +14,17 @@
 // record per shipped composition). Each route gets the package of its
 // component, callback and sign-in registrations are derived from the route
 // patterns, Packages is the graph and Access the host/access session roles.
+// Registrar coverage counts only the registrars in the transitive non-test
+// Imports closure of cmd/dsh in -graph (P-28); each other registrar is printed
+// as "registrar <pkg>: not linked into cmd/dsh (-tags=<tag>), not checked".
 //
-// Standard output has one line per violation, "<rule>: <violation>". Exit
-// status: 0 no violation, 1 a violation, 2 an unreadable graph, surface or
-// routes file, a tag outside archtest.BuildTags, or a surface a reader that
-// found nothing could produce (no route, a missing or empty web record, an
-// empty access table, an unattributed route or an unmounted registrar), the
-// cause on standard error. Execute the built binary, not `go run`, whose exit
+// Standard output has those lines and one line per violation,
+// "<rule>: <violation>". Exit status: 0 no violation, 1 a violation, 2 an
+// unreadable graph, surface or routes file, a tag outside archtest.BuildTags,
+// or a surface a reader that found nothing could produce (no route, a missing
+// or empty web record, an empty access table, an unattributed route, an
+// unmounted linked registrar, or a graph without cmd/dsh or with an empty
+// cmd/dsh closure), the cause on standard error. Execute the built binary, not `go run`, whose exit
 // status is not the program's.
 package main
 
@@ -61,7 +65,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	var surf archtest.Surface
 	if *surface != "" {
-		if surf, err = readSurface(*surface, *routes, pkgs); err != nil {
+		var unlinked []string
+		surf, unlinked, err = readSurface(*surface, *routes, *tag, pkgs)
+		for _, line := range unlinked {
+			fmt.Fprintln(stdout, line)
+		}
+		if err != nil {
 			fmt.Fprintf(stderr, "archcheck: %v\n", err)
 			return 2
 		}
