@@ -126,6 +126,12 @@ var codes = map[herr.Reason]int{
 	"plugins/closed":    Unavailable,
 	"plugins/in-use":    Busy,
 
+	"inspect/unknown-provider": Invalid,
+	"inspect/unknown-method":   Invalid,
+	"inspect/unknown-target":   Invalid,
+	"inspect/invalid-input":    Invalid,
+	"inspect/unavailable":      Unavailable,
+
 	"egress/ca-unreadable":             Config,
 	"egress/not-permitted":             Denied,
 	"egress/refused-proxy-value":       Config,
