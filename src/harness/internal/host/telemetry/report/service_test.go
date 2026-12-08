@@ -204,6 +204,10 @@ func TestARecordAfterAnIdentityResetCarriesTheNewIdentifier(t *testing.T) {
 	if !slices.Equal(first, []string{old}) {
 		t.Fatalf("first request carried %v, want [%s]", first, old)
 	}
+	permit := r.svc.PermitContext(report.Operational)
+	if permit == nil {
+		t.Fatal("no operational lane is open after the first record")
+	}
 	other, err := identity.Open(bg, r.db, identity.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -211,13 +215,12 @@ func TestARecordAfterAnIdentityResetCarriesTheNewIdentifier(t *testing.T) {
 	if err := other.Reset(bg); err != nil {
 		t.Fatal(err)
 	}
-	// The background recheck, not Record, notices the reset and retires the lane.
-	deadline := time.Now().Add(5 * time.Second)
-	for r.svc.PermitContext(report.Operational) != nil {
-		if time.Now().After(deadline) {
-			t.Fatal("the lane carrying the old identifier was not retired after the reset")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The background recheck, not Record, notices the reset and retires the
+	// lane; retiring it releases its permit, which ends the permit's context.
+	select {
+	case <-permit.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lane carrying the old identifier was not retired after the reset")
 	}
 	if err := r.svc.Record(bg, "process.fatal", report.Fields{"status": 1, "source": "runtime"}); err != nil {
 		t.Fatal(err)
