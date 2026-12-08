@@ -256,21 +256,33 @@ func cloneFields(fs []Field) []Field {
 	return out
 }
 
-// Lookup is the declared event key, if any catalogue declares it.
-func Lookup(key string) (Declared, bool) {
+func (d Declared) clone() Declared {
+	d.Entry.Fields = cloneFields(d.Entry.Fields)
+	return d
+}
+
+// lookup is the registry's own declaration of key, for Record to read only.
+func lookup(key string) (Declared, bool) {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
 	d, ok := registry.byKey[key]
 	return d, ok
 }
 
+// Lookup is the declared event key, if any catalogue declares it: a copy, so
+// changing it changes nothing Record accepts.
+func Lookup(key string) (Declared, bool) {
+	d, ok := lookup(key)
+	return d.clone(), ok
+}
+
 // Catalog is every declared event, sorted by channel then key: the generated
-// list of what may be sent.
+// list of what may be sent, copied like Lookup's.
 func Catalog() []Declared {
 	registry.mu.RLock()
 	out := make([]Declared, 0, len(registry.byKey))
 	for _, d := range registry.byKey {
-		out = append(out, d)
+		out = append(out, d.clone())
 	}
 	registry.mu.RUnlock()
 	slices.SortFunc(out, func(a, b Declared) int {

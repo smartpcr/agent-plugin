@@ -238,6 +238,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.toolcard` |  |  |  | all |
 | `ui.trajectory` |  |  |  | all |
 | `ui.transcript` | `transcript.Config` | `ui.transcript` |  | all |
+| `ui.usage` |  |  |  | all |
 | `ui.workflow-run` |  |  |  | all |
 | `util.egress` | `egress.Config` | `egress` |  | all |
 | `util.watch` | `watch.Options` | `watch` |  | all |

@@ -1,0 +1,102 @@
+//go:build scenario
+
+package scenarios
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+// TestNothingReachesTheNetworkByDefault is DH-E-HOST-3 (Stage 11.2, step 58.2;
+// M5-ENV-2): nothing reaches the network by default, and the off-switch is
+// shown locked by the environment.
+//
+// Given a fresh home whose every request goes through service:tls-proxy (a
+// per-run CA, its capture log) and default sharing settings. When a session
+// runs several turns and the host then idles. Then the capture holds only
+// requests to the model provider, service:recording-collector received
+// nothing, the home holds no installation identifier, and the sharing page
+// lists every kind off or unavailable, each with its description. After a
+// restart with DSH_SHARING_OFF=0 (any non-empty value sets it) the switch is
+// on, cannot be turned off, and names the variable.
+//
+// TEC-3 preflight: the proxy's CA loads and a probe request through the proxy
+// is captured; a probe event sent through the proxy reaches the collector; the
+// chromium preflight passes. An input the run lacks records "dropped
+// (environment unavailable: <service>)" and a failing probe "fail (preflight:
+// <service>)", each with the preflight record; neither skips.
+//
+// Cleanup: DSH_SCENARIO_HOST3_CLEANUP (over {keep}) stops the proxy and deletes
+// its CA and capture, keeping the capture when the scenario failed; the home
+// is removed with the test.
+//
+// Inputs: DSH_TLS_PROXY_URL, DSH_EXTRA_CA_CERTS, DSH_SCENARIO_M5_PROXY_LOG,
+// DSH_SCENARIO_M5_PROXY_PROBE, DSH_RECORDING_COLLECTOR_URL,
+// DSH_SCENARIO_M5_COLLECTOR_FILE, the DSH_SCENARIO_M5_ROUTE/MODEL/MODEL_HOST/
+// LAYER route inputs, DSH_SCENARIO_HOST3_IDLE (the idle period, a Go duration;
+// the row's is an hour) and DSH_SCENARIO_HOST3_CLEANUP.
+//
+//dsh:scenario DH-E-HOST-3
+func TestNothingReachesTheNetworkByDefault(t *testing.T) {
+	scenario.Run(t, "DH-E-HOST-3", scenario.Needs{Bin: true, Deadline: 3 * time.Hour}, func(s *scenario.S) {
+		proxy := preflightTLSProxy(t)
+		col := preflightCollector(t, proxy)
+		drive := m5Chromium(t)
+		m5Cleanup(t, "DSH_SCENARIO_HOST3_CLEANUP", "stops the proxy and deletes its CA and capture; {keep} is true when the capture is kept")
+		idle, err := time.ParseDuration(need(t, "DSH_SCENARIO_HOST3_IDLE", "how long the host idles after the turns, a Go duration"))
+		if err != nil {
+			t.Fatalf("DSH_SCENARIO_HOST3_IDLE: %v", err)
+		}
+		r := m5RouteInputs(t, s, proxy)
+
+		mark := proxy.mark(t)
+		h, origin := m5Launch(t, s, drive, proxy.env(), r.layer)
+		sid := drive.newSessionOn(t, origin, s.Workspace, r.route, r.model)
+		for _, text := range []string{"Say hello.", "Name a colour.", "Count to three."} {
+			m5Turn(t, drive, proxy, r, origin, sid, text)
+		}
+		// The no-send window the row watches: an idle host's timers (report
+		// intervals, update checks) must not reach out either.
+		hold(t, idle)
+
+		for _, u := range proxy.urls(mark) {
+			if !slices.Contains(r.hosts, u.Hostname()) {
+				t.Errorf("a request left for %s, not the model provider %v", u.Redacted(), r.hosts)
+			}
+		}
+		if got := col.records(t, col.mark); len(got) != 0 {
+			t.Errorf("the collector received %d dsh records under default settings: %+v", len(got), got)
+		}
+		if n := identityRows(t, s.Home); n != 0 {
+			t.Errorf("the home holds %d installation identifier(s); none is made while nothing is shared", n)
+		}
+
+		drive.openSharing(t, origin)
+		var rows []struct{ Kind, State, Help string }
+		drive.eval(t, `[...document.querySelectorAll('#sharing-senders li[data-kind]')].map(li => ({Kind: li.dataset.kind, State: li.dataset.state, Help: ((li.querySelector('p.settings-help') || {}).textContent || '').trim()}))`, &rows)
+		if len(rows) != 13 {
+			t.Errorf("the sharing page lists %d kinds, want the registry's 13", len(rows))
+		}
+		for _, row := range rows {
+			if row.State != "off" && row.State != "unavailable" {
+				t.Errorf("kind %s reads %q under default settings, want off or unavailable", row.Kind, row.State)
+			}
+			if row.Help == "" {
+				t.Errorf("kind %s is listed without its description", row.Kind)
+			}
+		}
+		var off string
+		drive.eval(t, `document.querySelector('#sharing-off').dataset.off`, &off)
+		if off != "false" {
+			t.Errorf("the off-switch reads %q under default settings, want false", off)
+		}
+		stopHost(t, h)
+
+		_, origin = m5Launch(t, s, drive, append(proxy.env(), sharingOffEnv+"=0"), r.layer)
+		drive.openSharing(t, origin)
+		checkLockedSwitch(t, drive, "0")
+	})
+}

@@ -41,7 +41,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	o := Options{Gate: gate, Exporter: exp, Identity: ids, Config: cfg, Owner: ctx.Lifetime(), Logger: slog.New(logHandler{ctx.Logger()})}
+	// No Owner: the fiber's lifetime ends before its disposers run, and a permit
+	// it owned would end, discarding the queue, before the drain below. The
+	// disposer releases the permits after draining; withdrawn consent still ends
+	// them at once.
+	o := Options{Gate: gate, Exporter: exp, Identity: ids, Config: cfg, Logger: slog.New(logHandler{ctx.Logger()})}
 	if d, ok := bootlaunch.DataKey.Lookup(ctx); ok {
 		o.Version, o.OS = d.Version, d.OS
 	}

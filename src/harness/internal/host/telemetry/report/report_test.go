@@ -25,6 +25,7 @@ var bg = context.Background()
 type rig struct {
 	sink *uploadsink.Sink
 	gate *sharing.Gate
+	db   *sqlite.Store
 	ids  *identity.Service
 	svc  *report.Service
 }
@@ -56,7 +57,7 @@ func newRig(t *testing.T, analytics, telemetry bool) *rig {
 		defer cancel()
 		_ = svc.Close(ctx)
 	})
-	return &rig{sink: sink, gate: gate, ids: ids, svc: svc}
+	return &rig{sink: sink, gate: gate, db: db, ids: ids, svc: svc}
 }
 
 // otlp is the part of an OTLP/HTTP JSON logs request the tests read.

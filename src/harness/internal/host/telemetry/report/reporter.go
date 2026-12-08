@@ -28,9 +28,11 @@ type Reporter interface {
 	Record(ctx context.Context, key string, fields Fields) error
 }
 
-// Identity creates the installation identifier for a purpose that is on.
+// Identity creates the installation identifier for a purpose that is on, and
+// reads the one the home holds now (identity.Service).
 type Identity interface {
 	Ensure(ctx context.Context, p identity.Purpose) (string, error)
+	Current(ctx context.Context) (id string, ok bool, err error)
 }
 
 // ServiceName is the resource's service.name.
@@ -102,7 +104,9 @@ type Options struct {
 	// Version and OS are the resource's service.version and os.type; empty is
 	// "devel" and runtime.GOOS.
 	Version, OS string
-	// Owner releases every permit when it ends; nil leaves that to Close.
+	// Owner releases every permit when it ends, discarding what is queued; nil
+	// leaves that to Close, which drains first. Withdrawn consent ends a permit
+	// either way.
 	Owner context.Context
 	// Logger receives the exporter's local diagnostics; nil discards them.
 	Logger *slog.Logger
@@ -121,16 +125,19 @@ type Stats struct {
 type Service struct {
 	o Options
 
-	mu     sync.Mutex
-	lanes  map[Channel]*lane
-	stats  Stats
-	closed bool
+	mu      sync.Mutex
+	lanes   map[Channel]*lane
+	stats   Stats
+	closed  bool
+	retired sync.WaitGroup
 }
 
-// lane is one channel's permit and exporter channel.
+// lane is one channel's permit and exporter channel, and the installation
+// identifier its resource carries.
 type lane struct {
 	permit *sharing.Permit
 	ch     *otlplog.Channel
+	id     string
 }
 
 // New returns a reporter; it opens nothing until a permitted record.
@@ -149,7 +156,7 @@ func New(o Options) *Service {
 
 // Record implements Reporter.
 func (s *Service) Record(ctx context.Context, key string, fields Fields) error {
-	d, ok := Lookup(key)
+	d, ok := lookup(key)
 	if !ok {
 		s.count(func(st *Stats) { st.Refused++ })
 		return herr.Newf(ReasonUndeclaredEvent, "no catalogue declares event %q", key)
@@ -175,17 +182,28 @@ func (s *Service) Record(ctx context.Context, key string, fields Fields) error {
 }
 
 // laneLocked is c's live lane, opened under a new permit when it has none; nil
-// when c's kind has no permit.
+// when c's kind has no permit. A lane whose identifier the home no longer holds
+// (identity reset, here or by another process) is retired and a new one opened,
+// so no record after a reset carries the identifier from before it.
 func (s *Service) laneLocked(ctx context.Context, c Channel) (*lane, error) {
 	if s.closed || s.o.Gate == nil {
 		return nil, nil
 	}
 	if l := s.lanes[c]; l != nil {
-		if l.permit.Context().Err() == nil {
-			return l, nil
+		if l.permit.Context().Err() != nil {
+			l.permit.Release()
+			delete(s.lanes, c)
+		} else {
+			id, ok, err := s.o.Identity.Current(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if ok && id == l.id {
+				return l, nil
+			}
+			delete(s.lanes, c)
+			s.retireLocked(l)
 		}
-		l.permit.Release()
-		delete(s.lanes, c)
 	}
 	p, err := s.o.Gate.PermitFor(s.o.Owner, c.Kind())
 	if err != nil {
@@ -219,9 +237,23 @@ func (s *Service) laneLocked(ctx context.Context, c Channel) (*lane, error) {
 		p.Release()
 		return nil, err
 	}
-	l := &lane{permit: p, ch: ch}
+	l := &lane{permit: p, ch: ch, id: id}
 	s.lanes[c] = l
 	return l, nil
+}
+
+// retireLocked drains l's queue, records taken under the identifier before a
+// reset, for at most otlplog.DrainTimeout without holding up Record, then
+// releases its permit; Close waits for it.
+func (s *Service) retireLocked(l *lane) {
+	s.retired.Add(1)
+	go func() {
+		defer s.retired.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), otlplog.DrainTimeout)
+		defer cancel()
+		_ = l.ch.Shutdown(ctx)
+		l.permit.Release()
+	}()
 }
 
 func (s *Service) ensure(ctx context.Context, c Channel) (string, error) {
@@ -261,5 +293,6 @@ func (s *Service) Close(ctx context.Context) error {
 		errs = append(errs, l.ch.Shutdown(ctx))
 		l.permit.Release()
 	}
+	s.retired.Wait()
 	return errors.Join(errs...)
 }

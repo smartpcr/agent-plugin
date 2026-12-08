@@ -104,6 +104,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage"
 	workboard "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board"
 	workfiles "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files"
 	workjobs "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs"
@@ -257,6 +258,7 @@ func UI() []catalog.Item {
 		{Name: worktraj.Name, Component: worktraj.Component},
 		{Name: side.Name, Component: side.Component, Provides: []string{side.Key.Name()}},
 		{Name: term.Name, Component: term.Component},
+		usage.Item(),
 	}
 }
 
