@@ -1,0 +1,205 @@
+//go:build scenario
+
+package scenarios
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+// xshareService is the TEC-3 provided service both DH-E-XSHARE scenarios need
+// (architecture.md TEC-3): a second person's browser on another machine.
+const xshareService = "service:second-machine-browser"
+
+// xshareInputs are the operator inputs both DH-E-XSHARE scenarios read.
+var xshareInputs = []string{"DSH_SCENARIO_XSHARE_LAYER", "DSH_SCENARIO_XSHARE_PREFLIGHT", "DSH_SCENARIO_XSHARE_CLEANUP"}
+
+// xsharePreflight is the TEC-3 preflight: DSH_SCENARIO_XSHARE_PREFLIGHT, a
+// command over {origin} and {out}, loads the host's login page (its root) in the
+// second machine's browser and writes {"status": n, "remote": "<address>"} to
+// {out}. A command that fails, a page not answered, or a browser on this machine
+// fails the row as "fail (preflight: service:second-machine-browser)", never a
+// skip; an environment that cannot be obtained at all is the run's to record as
+// dropped (D-M5-5), with this failure as its evidence.
+func xsharePreflight(t *testing.T, origin string) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "preflight.json")
+	line := expand(need(t, "DSH_SCENARIO_XSHARE_PREFLIGHT", "command over {origin} and {out} loading the login page on the second machine"),
+		map[string]string{"origin": origin, "out": out})
+	text, err := shell(t, line)
+	var r struct {
+		Status int    `json:"status"`
+		Remote string `json:"remote"`
+	}
+	if err == nil {
+		var data []byte
+		if data, err = os.ReadFile(out); err == nil {
+			err = json.Unmarshal(data, &r)
+		}
+	}
+	switch {
+	case err != nil:
+		t.Fatalf("fail (preflight: %s): %v\n%s", xshareService, err, text)
+	case r.Status == 0 || r.Status >= http.StatusInternalServerError:
+		t.Fatalf("fail (preflight: %s): the second machine loaded %s/ with status %d", xshareService, origin, r.Status)
+	case r.Remote == "":
+		t.Fatalf("fail (preflight: %s): the report names no second machine", xshareService)
+	}
+	notThisMachine(t, r.Remote)
+}
+
+// xshareHost starts the built dsh web on s's home with DSH_SCENARIO_XSHARE_LAYER
+// (x.session-share enabled, the network address bound with the test
+// certificate, the replay route) and the extra layers, runs the preflight and
+// registers the operator cleanup: DSH_SCENARIO_XSHARE_CLEANUP over {origin} stops
+// every share and deletes the browser profiles and the certificate; the host is
+// stopped and the home deleted by startWebSignIn and scenario.Run. A failed
+// scenario keeps the home's log and audit rows: their path is logged first.
+func xshareHost(t *testing.T, s *scenario.S, extra ...string) (origin, signIn string, stop func()) {
+	t.Helper()
+	layers := append([]string{need(t, "DSH_SCENARIO_XSHARE_LAYER", "layer enabling x.session-share on the network address")}, extra...)
+	origin, signIn, stop = startWebSignIn(t, s, layers...)
+	s.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("DH-E-XSHARE failed: host log and audit rows are under %s", s.Home)
+		}
+		if out, err := shell(t, expand(need(t, "DSH_SCENARIO_XSHARE_CLEANUP", "cleanup command over {origin}"), map[string]string{"origin": origin})); err != nil {
+			t.Errorf("DH-E-XSHARE cleanup: %v\n%s", err, out)
+		}
+	})
+	xsharePreflight(t, origin)
+	return origin, signIn, stop
+}
+
+// xshare1Report is what DSH_SCENARIO_XSHARE1_UI reports of DH-E-XSHARE-1's steps.
+type xshare1Report struct {
+	Exposure       string         `json:"exposure"`       // (1) the panel's exposure statement
+	Banner         bool           `json:"banner"`         // (2) the viewer page shows the share banner
+	Composer       bool           `json:"composer"`       // (2) the viewer page has a composer
+	Sidebar        bool           `json:"sidebar"`        // (2) the viewer page has the session sidebar
+	Badge          string         `json:"badge"`          // (2) the owner's badge
+	OwnerEvents    []string       `json:"ownerEvents"`    // (3) event ids in the order each browser showed them
+	ViewerEvents   []string       `json:"viewerEvents"`   //
+	ApprovalButton int            `json:"approvalButton"` // (3) actionable controls on the viewer's approval card
+	SecretShown    bool           `json:"secretShown"`    // (3) the released secret appears on the viewer's page
+	ImageLoaded    bool           `json:"imageLoaded"`    // (3) the remote image loaded on the viewer's page
+	Refused        map[string]int `json:"refused"`        // (4) each forbidden request and its status
+	Changed        []string       `json:"changed"`        // (4) anything those requests changed on the host
+	ThirdStatus    int            `json:"thirdStatus"`    // (5) the spent link's status in a fresh profile
+	ThirdCookie    bool           `json:"thirdCookie"`    // (5) that answer set a cookie
+	StreamEnded    bool           `json:"streamEnded"`    // (6) the viewer's stream ended
+	EndedShown     bool           `json:"endedShown"`     // (6) a reload says the share ended
+	Audit          []xshareAudit  `json:"audit"`          // (6) the audit page's rows
+	Outbound       []string       `json:"outbound"`       // connections the host opened for the share
+}
+
+// xshareAudit is one row of the share audit page.
+type xshareAudit struct {
+	Share   string `json:"share"`
+	Creator string `json:"creator"`
+	Joined  string `json:"joined"`
+	Reason  string `json:"reason"`
+}
+
+// TestShareViewerWatchesReadOnly is the DH-E-XSHARE-1 scenario
+// (docs/harness/areas/x-liveshare-webworker.md; DH-D-XSHARE-1, DH-D-XSHARE-3;
+// implementation-plan.md Stage 10.1: authored in DH-S-57, run in 58.16 on the
+// Linux lane): a second person watches a live session and can do nothing else.
+//
+// Given two machines on one network, the built dsh in its web profile with
+// x.session-share enabled, bound to the network address with a test
+// certificate, a temporary home, the owner's Chromium signed in by launch URL,
+// the viewer's Chromium on the second machine with a fresh profile, and a
+// replayed turn producing text, a tool call whose output holds a secret the
+// credential store released, an approval and a remote image,
+// When (1) the owner opens the share panel, reads the exposure statement and
+// creates a 30-minute share; (2) the viewer opens the link; (3) the owner
+// prompts and approves the tool call; (4) the viewer requests /sessions,
+// another session, the shared session's files and terminal, and posts a prompt
+// and an approval answer; (5) a third fresh profile opens the link again; (6)
+// the owner presses stop,
+// Then (2) the viewer sees the banner and the transcript with no composer and
+// no sidebar, and the owner's badge says joined; (3) both see every event once
+// and in order, the approval card has no buttons, the secret is masked and the
+// image is a placeholder; (4) every request is refused and changes nothing; (5)
+// shows the refusal page and sets no cookie; (6) the viewer's stream ends, a
+// reload says the share ended, and the audit lists the share with its creator,
+// join time and reason; the host made no outbound connection for the share.
+// Cleanup: xshareHost's.
+//
+// Inputs: xshareInputs; DSH_SCENARIO_XSHARE1_UI, a command over {origin},
+// {signIn} (the owner-only file holding the launch link) and {out} that drives
+// the three browsers through steps (1) to (6) and writes an xshare1Report.
+//
+//dsh:scenario DH-E-XSHARE-1
+func TestShareViewerWatchesReadOnly(t *testing.T) {
+	scenario.Run(t, "DH-E-XSHARE-1", scenario.Needs{
+		Bin: true, OS: []string{"linux"}, Deadline: 30 * time.Minute,
+		Env: append(xshareInputs[:len(xshareInputs):len(xshareInputs)], "DSH_SCENARIO_XSHARE1_UI"),
+	}, func(s *scenario.S) {
+		origin, signIn, _ := xshareHost(t, s)
+		var r xshare1Report
+		operatorJSON(t, "DSH_SCENARIO_XSHARE1_UI", "drives the owner, viewer and third browsers",
+			map[string]string{"origin": origin, "signIn": signIn}, &r)
+		for _, miss := range xshare1Misses(r) {
+			t.Error(miss)
+		}
+	})
+}
+
+// xshare1Misses names every way r breaks DH-E-XSHARE-1's Then.
+func xshare1Misses(r xshare1Report) []string {
+	var miss []string
+	add := func(format string, args ...any) { miss = append(miss, fmt.Sprintf(format, args...)) }
+	if strings.TrimSpace(r.Exposure) == "" {
+		add("(1) the share panel showed no exposure statement")
+	}
+	if !r.Banner || r.Composer || r.Sidebar {
+		add("(2) viewer page: banner %v, composer %v, sidebar %v; want only the banner and the transcript", r.Banner, r.Composer, r.Sidebar)
+	}
+	if !strings.EqualFold(r.Badge, "joined") {
+		add("(2) the owner's badge says %q, want joined", r.Badge)
+	}
+	if len(r.OwnerEvents) == 0 || strings.Join(r.OwnerEvents, ",") != strings.Join(r.ViewerEvents, ",") {
+		add("(3) owner saw %v, viewer saw %v; want the same events once and in order", r.OwnerEvents, r.ViewerEvents)
+	}
+	seen := map[string]bool{}
+	for _, id := range r.ViewerEvents {
+		if seen[id] {
+			add("(3) the viewer saw event %s twice", id)
+		}
+		seen[id] = true
+	}
+	if r.ApprovalButton != 0 || r.SecretShown || r.ImageLoaded {
+		add("(3) viewer: %d approval controls, secret shown %v, image loaded %v", r.ApprovalButton, r.SecretShown, r.ImageLoaded)
+	}
+	for _, req := range []string{"sessions", "other-session", "files", "terminal", "prompt", "approval"} {
+		if code, ok := r.Refused[req]; !ok || code < 400 || code == http.StatusNotModified {
+			add("(4) %s answered %d (reported %v), want a refusal", req, code, ok)
+		}
+	}
+	if len(r.Changed) > 0 {
+		add("(4) the viewer's requests changed the host: %v", r.Changed)
+	}
+	if r.ThirdStatus < 400 || r.ThirdCookie {
+		add("(5) the spent link answered %d and set a cookie %v; want the refusal page and no cookie", r.ThirdStatus, r.ThirdCookie)
+	}
+	if !r.StreamEnded || !r.EndedShown {
+		add("(6) after stop: stream ended %v, reload says ended %v", r.StreamEnded, r.EndedShown)
+	}
+	if len(r.Audit) != 1 || r.Audit[0].Creator == "" || r.Audit[0].Joined == "" || r.Audit[0].Reason != "stopped" {
+		add("(6) audit rows %+v, want the one share with its creator, join time and reason stopped", r.Audit)
+	}
+	if len(r.Outbound) > 0 {
+		add("the host opened connections for the share: %v", r.Outbound)
+	}
+	return miss
+}
