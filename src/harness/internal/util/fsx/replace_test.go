@@ -18,10 +18,7 @@ import (
 
 // TestReplaceNeverExposesPartialFile is TC-04b: a reader looping over the file (through
 // ReadFile, which never blocks a replace) while Replace publishes new content 1,000
-// times sees only one of the two complete contents, and never a missing file. A
-// virus scanner may hold the freshly published file past the retry window; that
-// publication is refused with ErrInUse and the target left whole, which is the
-// documented outcome, so it is counted rather than failed, as long as most publish.
+// times sees only one of the two complete contents, and never a missing file.
 //
 //dsh:test DH-T-NODEFS-1
 func TestReplaceNeverExposesPartialFile(t *testing.T) {
@@ -61,31 +58,18 @@ func TestReplaceNeverExposesPartialFile(t *testing.T) {
 			close(stop)
 		}
 	})
-	const replaces = 1000
-	inUse := 0
-	for i := range replaces {
+	for i := range 1000 {
 		content := next
 		if i%2 == 1 {
 			content = old
 		}
-		err := WriteFile(path, content, Options{})
-		if runtime.GOOS == "windows" && errors.Is(err, ErrInUse) {
-			inUse++
-			continue
-		}
-		if err != nil {
+		if err := WriteFile(path, content, Options{}); err != nil {
 			t.Fatalf("replace %d: %v", i, err)
 		}
 	}
 	close(stop)
 	if err := <-done; err != nil {
 		t.Fatal(err)
-	}
-	if inUse > replaces/2 {
-		t.Fatalf("%d of %d replacements refused as in use", inUse, replaces)
-	}
-	if inUse > 0 {
-		t.Logf("%d of %d replacements refused as in use by another program", inUse, replaces)
 	}
 	if reads == 0 {
 		t.Fatal("the reader never read the file")

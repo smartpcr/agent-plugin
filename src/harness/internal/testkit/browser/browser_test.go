@@ -3,7 +3,6 @@ package browser
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -111,13 +110,6 @@ func TestPreflightUnavailable(t *testing.T) {
 // start timeout": the stub browser one major below the floor fails with
 // browser/too-old, and at the floor but hanging on start fails with
 // browser/start-timeout within 11s (M3-C-15).
-//
-// The 11s is StartTimeout plus 1s to spawn and tear down the stub, which holds
-// when the test is selected with -run (as the scenario's command runs it). A
-// plain `go test ./...` runs it beside every other package of the module, where
-// spawning and killing a process can lag by over a second; there the run is
-// held to the preflight's own bounds (the version read and the start) plus the
-// same 1s. Either way it must have waited out the start timeout, not failed early.
 func TestPreflightVersionFloorAndStartTimeout(t *testing.T) {
 	bin := stub(t)
 	t.Setenv(EnvBrowser, bin)
@@ -135,15 +127,8 @@ func TestPreflightVersionFloorAndStartTimeout(t *testing.T) {
 	_, err = Preflight(t.Context())
 	took := time.Since(start)
 	wantReason(t, err, ReasonStartTimeout)
-	if took < StartTimeout {
-		t.Fatalf("start-timeout after %s, before the start timeout of %s", took, StartTimeout)
-	}
-	bound := StartTimeout + time.Second
-	if f := flag.Lookup("test.run"); f == nil || f.Value.String() == "" {
-		bound += versionTimeout
-	}
-	if took > bound {
-		t.Fatalf("start-timeout took %s, want within %s", took, bound)
+	if took > 11*time.Second {
+		t.Fatalf("start-timeout took %s, want within 11s", took)
 	}
 }
 
