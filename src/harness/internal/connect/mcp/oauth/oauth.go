@@ -1,0 +1,213 @@
+// Package oauth links MCP server accounts (DH-D-CONNECT-4, C191). It covers:
+//   - the PKCE authorization-code flow a person starts;
+//   - refresh of an expired access token;
+//   - re-link, and unlink with revocation.
+//
+// Tokens live only in the secret store (secret://<credential>/access,
+// /refresh and /grant, under the keychain-held data key). They go out only as
+// the Authorization header of a request to the linked server, and only from
+// Transport. Nothing here logs a token, an authorization code, a PKCE
+// verifier or an authorization-server response body (architecture.md
+// sec. 3.4 rule 9 exception).
+//
+// A connection uses only a saved grant and never starts a browser flow: with
+// no usable grant, Transport answers mcp/authorization-required. Only Link,
+// called on a person's action, starts an attempt. Its redirect is the fixed
+// CallbackPath under the host listener's Origin().
+package oauth
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// Error codes.
+const (
+	// ReasonAuthorizationRequired: the server has no usable grant. A person
+	// must link (or re-link) the account. A connection never starts the flow
+	// itself.
+	ReasonAuthorizationRequired herr.Reason = "mcp/authorization-required"
+	// ReasonUnknownServer: the server has no oauth entry.
+	ReasonUnknownServer herr.Reason = "oauth/unknown-server"
+	// ReasonBadCallback: the callback's state matches no live attempt, the
+	// attempt passed its deadline, or the callback names another issuer.
+	ReasonBadCallback herr.Reason = "oauth/bad-callback"
+	// ReasonInsecureEndpoint: an authorization-server URL is neither HTTPS nor
+	// loopback.
+	ReasonInsecureEndpoint herr.Reason = "oauth/insecure-endpoint"
+	// ReasonIssuer: the authorization server failed, refused the request, or
+	// answered something other than what was asked.
+	ReasonIssuer herr.Reason = "oauth/issuer-failed"
+)
+
+// Defaults of the oauth entry (area spec §6.2).
+const (
+	DefaultRequestTimeout       = 10 * time.Second
+	DefaultAuthorizationTimeout = 10 * time.Minute
+	// refreshSkew refreshes a token slightly before the issuer's expiry.
+	refreshSkew = 30 * time.Second
+	// maxBody bounds an authorization-server response that is read.
+	maxBody = 1 << 20
+)
+
+// Server is the oauth entry of one MCP server (mcp.Entry.oauth).
+type Server struct {
+	// Name is the MCP server's name.
+	Name string
+	// Issuer is the authorization server's issuer identifier. Its RFC 8414
+	// metadata is read from Issuer + "/.well-known/oauth-authorization-server".
+	Issuer   string
+	ClientID string
+	Scope    string
+	// Credential is the base reference of the saved grant. The zero Ref is
+	// secret://mcp/<name>.
+	Credential           secret.Ref
+	RequestTimeout       time.Duration
+	AuthorizationTimeout time.Duration
+}
+
+// Options are a Manager's dependencies.
+type Options struct {
+	// Secrets holds the grants; it must have a writable store.
+	Secrets *secret.Store
+	// Client reaches authorization servers (an egress client). Redirects are
+	// refused whatever its CheckRedirect says.
+	Client *http.Client
+	// Origin is the host listener's origin ("http://127.0.0.1:7777"). The
+	// redirect URI is Origin() + CallbackPath(server).
+	Origin func() string
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+	// Log receives account events, never a token; nil discards them.
+	Log *slog.Logger
+}
+
+// Phase is an account's state, derived from config and the saved grant.
+type Phase string
+
+const (
+	Unlinked Phase = "unlinked"
+	Linking  Phase = "linking"
+	Linked   Phase = "linked"
+	// Expired: the grant could not be refreshed; a person must re-link.
+	Expired Phase = "expired"
+)
+
+// Account is the view of one server's account; it carries no secret.
+type Account struct {
+	Server  string
+	Phase   Phase
+	Scope   string
+	Expires time.Time
+}
+
+// grant is the non-token part of a saved grant (the /grant entry).
+type grant struct {
+	Issuer     string    `json:"issuer"`
+	TokenURL   string    `json:"tokenEndpoint"`
+	RevokeURL  string    `json:"revocationEndpoint,omitempty"`
+	Scope      string    `json:"scope,omitempty"`
+	Expires    time.Time `json:"expires"`
+	HasRefresh bool      `json:"hasRefresh"`
+}
+
+type attempt struct {
+	server, verifier, redirect string
+	meta                       metadata
+	deadline                   time.Time
+}
+
+type account struct {
+	cfg  Server
+	base secret.Ref
+	// mu serializes token use and refresh: one refresh at a time.
+	mu sync.Mutex
+	// expired is set when a refresh was refused; cleared by Complete.
+	expired bool
+}
+
+// Manager links, refreshes and unlinks the accounts of the configured servers.
+// It implements the architecture's Accounts interface.
+type Manager struct {
+	o        Options
+	client   *http.Client
+	accounts map[string]*account
+
+	mu       sync.Mutex
+	attempts map[string]*attempt // by state
+}
+
+var segmentRun = regexp.MustCompile(`[^a-z0-9]+`)
+
+// New returns a Manager over servers. Two servers cannot share a credential.
+func New(o Options, servers ...Server) (*Manager, error) {
+	if o.Secrets == nil || o.Client == nil || o.Origin == nil {
+		return nil, errors.New("oauth: Secrets, Client and Origin are required")
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
+	c := *o.Client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return herr.New(ReasonIssuer, "the authorization server redirected; redirects are refused")
+	}
+	m := &Manager{o: o, client: &c, accounts: map[string]*account{}, attempts: map[string]*attempt{}}
+	taken := map[string]string{}
+	for _, s := range servers {
+		if s.RequestTimeout <= 0 {
+			s.RequestTimeout = DefaultRequestTimeout
+		}
+		if s.AuthorizationTimeout <= 0 {
+			s.AuthorizationTimeout = DefaultAuthorizationTimeout
+		}
+		base := s.Credential
+		if base.IsZero() {
+			seg := strings.Trim(segmentRun.ReplaceAllString(strings.ToLower(s.Name), "-"), "-")
+			r, err := secret.Parse("secret://mcp/" + seg)
+			if err != nil {
+				return nil, fmt.Errorf("oauth: server %q: no credential reference: %w", s.Name, err)
+			}
+			base = r
+		}
+		if other, ok := taken[base.String()]; ok {
+			return nil, fmt.Errorf("oauth: servers %q and %q share the credential %s", other, s.Name, base)
+		}
+		if _, err := endpoint(s.Issuer); err != nil {
+			return nil, fmt.Errorf("oauth: server %q: %w", s.Name, err)
+		}
+		taken[base.String()] = s.Name
+		m.accounts[s.Name] = &account{cfg: s, base: base}
+	}
+	return m, nil
+}
+
+// CallbackPath is the fixed redirect path of server under the listener's
+// origin.
+func CallbackPath(server string) string {
+	return "/connect/mcp/" + url.PathEscape(server) + "/callback"
+}
+
+func (a *account) ref(part string) secret.Ref {
+	return secret.MustParse(a.base.String() + "/" + part)
+}
+
+func (m *Manager) account(server string) (*account, error) {
+	a, ok := m.accounts[server]
+	if !ok {
+		return nil, herr.Newf(ReasonUnknownServer, "MCP server %q has no oauth entry", server)
+	}
+	return a, nil
+}

@@ -174,6 +174,12 @@ var codes = map[herr.Reason]int{
 	"web/too-large":              Limit,
 	"web/unsupported-content":    Unavailable,
 
+	"mcp/authorization-required": Denied,
+	"oauth/bad-callback":         Invalid,
+	"oauth/insecure-endpoint":    Config,
+	"oauth/issuer-failed":        Unavailable,
+	"oauth/unknown-server":       Invalid,
+
 	"listen/bind-invalid":     Config,
 	"listen/bind-unspecified": Config,
 	"listen/insecure-remote":  Config,

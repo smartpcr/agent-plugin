@@ -1,0 +1,462 @@
+package oauth
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+type metadata struct {
+	Issuer    string `json:"issuer"`
+	Authorize string `json:"authorization_endpoint"`
+	Token     string `json:"token_endpoint"`
+	Revoke    string `json:"revocation_endpoint"`
+}
+
+type tokenResponse struct {
+	Access    string `json:"access_token"`
+	Type      string `json:"token_type"`
+	ExpiresIn int64  `json:"expires_in"`
+	Refresh   string `json:"refresh_token"`
+	Scope     string `json:"scope"`
+	Error     string `json:"error"`
+}
+
+// endpoint parses an authorization-server URL and refuses one that is
+// neither HTTPS nor plain HTTP to a loopback host.
+func endpoint(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Host == "" {
+		return nil, herr.Newf(ReasonInsecureEndpoint, "authorization-server URL %q is not an absolute URL", raw)
+	}
+	if u.Scheme == "https" {
+		return u, nil
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	if u.Scheme == "http" && (host == "localhost" || ip != nil && ip.IsLoopback()) {
+		return u, nil
+	}
+	return nil, herr.Newf(ReasonInsecureEndpoint, "authorization-server URL %q is neither https nor loopback", u.Redacted())
+}
+
+func random() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// Link starts an authorization attempt for server, replacing any earlier
+// attempt for it, and returns the URL the person opens. It is called only on a
+// person's action; re-link is Link on a linked account.
+func (m *Manager) Link(ctx context.Context, server string) (string, error) {
+	a, err := m.account(server)
+	if err != nil {
+		return "", err
+	}
+	meta, err := m.metadata(ctx, a.cfg)
+	if err != nil {
+		return "", err
+	}
+	authz, err := endpoint(meta.Authorize)
+	if err != nil {
+		return "", err
+	}
+	at := &attempt{server: server, verifier: random(), redirect: m.o.Origin() + CallbackPath(server),
+		meta: meta, deadline: m.o.Now().Add(a.cfg.AuthorizationTimeout)}
+	state := random()
+	sum := sha256.Sum256([]byte(at.verifier))
+	q := authz.Query()
+	q.Set("response_type", "code")
+	q.Set("client_id", a.cfg.ClientID)
+	q.Set("redirect_uri", at.redirect)
+	q.Set("state", state)
+	q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
+	q.Set("code_challenge_method", "S256")
+	if a.cfg.Scope != "" {
+		q.Set("scope", a.cfg.Scope)
+	}
+	authz.RawQuery = q.Encode()
+	m.mu.Lock()
+	for s, old := range m.attempts {
+		if old.server == server {
+			delete(m.attempts, s)
+		}
+	}
+	m.attempts[state] = at
+	m.mu.Unlock()
+	m.o.Log.InfoContext(ctx, "mcp account link started", "server", server)
+	return authz.String(), nil
+}
+
+// Callback completes the attempt that a callback request's query names. The
+// query holds state and code, and iss when the server sends it (RFC 9207).
+// A callback with an error parameter ends the attempt.
+func (m *Manager) Callback(ctx context.Context, q url.Values) error {
+	if iss := q.Get("iss"); iss != "" {
+		m.mu.Lock()
+		at, ok := m.attempts[q.Get("state")]
+		m.mu.Unlock()
+		if ok && iss != at.meta.Issuer {
+			m.drop(q.Get("state"))
+			return herr.New(ReasonBadCallback, "the callback names another issuer")
+		}
+	}
+	if e := q.Get("error"); e != "" {
+		m.drop(q.Get("state"))
+		return herr.Newf(ReasonIssuer, "the authorization server refused: %s", oauthCode(e))
+	}
+	return m.Complete(ctx, q.Get("state"), q.Get("code"))
+}
+
+func (m *Manager) drop(state string) {
+	m.mu.Lock()
+	delete(m.attempts, state)
+	m.mu.Unlock()
+}
+
+// take removes and returns the live attempt with state.
+func (m *Manager) take(state string) (*attempt, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for s, at := range m.attempts {
+		if subtle.ConstantTimeCompare([]byte(s), []byte(state)) == 1 {
+			delete(m.attempts, s)
+			return at, m.o.Now().Before(at.deadline)
+		}
+	}
+	return nil, false
+}
+
+// Complete exchanges code for tokens for the attempt that state names, and
+// saves the grant. Each state is used once.
+func (m *Manager) Complete(ctx context.Context, state, code string) error {
+	at, ok := m.take(state)
+	if !ok || code == "" {
+		return herr.New(ReasonBadCallback, "no live link attempt matches this callback; start the link again")
+	}
+	a, err := m.account(at.server)
+	if err != nil {
+		return err
+	}
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {at.redirect},
+		"client_id": {a.cfg.ClientID}, "code_verifier": {at.verifier}}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	tr, err := m.post(ctx, a.cfg, at.meta.Token, form)
+	if err != nil {
+		return err
+	}
+	g := grant{Issuer: at.meta.Issuer, TokenURL: at.meta.Token, RevokeURL: at.meta.Revoke, Scope: a.cfg.Scope}
+	if err := m.save(ctx, a, g, tr); err != nil {
+		return err
+	}
+	a.expired = false
+	m.o.Log.InfoContext(ctx, "mcp account linked", "server", at.server)
+	return nil
+}
+
+// save writes the tokens of tr and the grant record g. The caller holds a.mu.
+func (m *Manager) save(ctx context.Context, a *account, g grant, tr tokenResponse) error {
+	if tr.Scope != "" {
+		g.Scope = tr.Scope
+	}
+	if tr.ExpiresIn > 0 {
+		g.Expires = m.o.Now().Add(time.Duration(tr.ExpiresIn) * time.Second)
+	}
+	if _, err := m.o.Secrets.Set(ctx, a.ref("access"), secret.NewValue(tr.Access), secret.AnyRevision); err != nil {
+		return err
+	}
+	// A refresh response without a refresh token keeps the stored one valid.
+	if tr.Refresh != "" {
+		if _, err := m.o.Secrets.Set(ctx, a.ref("refresh"), secret.NewValue(tr.Refresh), secret.AnyRevision); err != nil {
+			return err
+		}
+		g.HasRefresh = true
+	}
+	b, _ := json.Marshal(g)
+	_, err := m.o.Secrets.Set(ctx, a.ref("grant"), secret.NewValue(string(b)), secret.AnyRevision)
+	return err
+}
+
+// load reads the saved grant of a; ok is false when there is none.
+func (m *Manager) load(ctx context.Context, a *account) (grant, bool, error) {
+	var g grant
+	v, _, err := m.o.Secrets.Resolve(ctx, a.ref("grant"))
+	if herr.Has(err, secret.ReasonNotConfigured) {
+		return g, false, nil
+	}
+	if err != nil {
+		return g, false, err
+	}
+	if err := json.Unmarshal([]byte(v.Reveal()), &g); err != nil {
+		return g, false, herr.Newf(ReasonAuthorizationRequired, "the saved grant of %s is unreadable; link the account again", a.cfg.Name)
+	}
+	return g, true, nil
+}
+
+// token returns a usable access token for a, refreshing it once when it has
+// expired. The caller holds a.mu.
+func (m *Manager) token(ctx context.Context, a *account) (secret.Value, error) {
+	g, ok, err := m.load(ctx, a)
+	if err != nil {
+		return secret.Value{}, err
+	}
+	if !ok || a.expired {
+		return secret.Value{}, herr.Newf(ReasonAuthorizationRequired, "MCP server %s needs its account linked", a.cfg.Name)
+	}
+	if g.Expires.IsZero() || m.o.Now().Add(refreshSkew).Before(g.Expires) {
+		v, _, err := m.o.Secrets.Resolve(ctx, a.ref("access"))
+		return v, err
+	}
+	if !g.HasRefresh {
+		a.expired = true
+		return secret.Value{}, herr.Newf(ReasonAuthorizationRequired, "the token of MCP server %s expired; link the account again", a.cfg.Name)
+	}
+	rt, _, err := m.o.Secrets.Resolve(ctx, a.ref("refresh"))
+	if err != nil {
+		return secret.Value{}, err
+	}
+	tr, err := m.post(ctx, a.cfg, g.TokenURL, url.Values{"grant_type": {"refresh_token"},
+		"refresh_token": {rt.Reveal()}, "client_id": {a.cfg.ClientID}})
+	if err != nil {
+		if herr.Has(err, ReasonAuthorizationRequired) {
+			a.expired = true
+		}
+		return secret.Value{}, err
+	}
+	if err := m.save(ctx, a, g, tr); err != nil {
+		return secret.Value{}, err
+	}
+	m.o.Log.InfoContext(ctx, "mcp account token refreshed", "server", a.cfg.Name)
+	return secret.NewValue(tr.Access), nil
+}
+
+// Unlink tries to revoke the grant at the authorization server, then deletes
+// the saved grant whatever the revocation's outcome.
+func (m *Manager) Unlink(ctx context.Context, server string) error {
+	a, err := m.account(server)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	for s, at := range m.attempts {
+		if at.server == server {
+			delete(m.attempts, s)
+		}
+	}
+	m.mu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if g, ok, _ := m.load(ctx, a); ok && g.RevokeURL != "" {
+		part := "access"
+		if g.HasRefresh {
+			part = "refresh"
+		}
+		if v, _, err := m.o.Secrets.Resolve(ctx, a.ref(part)); err == nil {
+			form := url.Values{"token": {v.Reveal()}, "token_type_hint": {part + "_token"}, "client_id": {a.cfg.ClientID}}
+			if err := m.revoke(ctx, a.cfg, g.RevokeURL, form); err != nil {
+				m.o.Log.WarnContext(ctx, "mcp account revocation failed; the local grant is deleted anyway",
+					"server", server, "reason", string(herr.Kind(err)))
+			}
+		}
+	}
+	var errs []error
+	for _, part := range []string{"access", "refresh", "grant"} {
+		errs = append(errs, m.o.Secrets.Unset(ctx, a.ref(part)))
+	}
+	a.expired = false
+	m.o.Log.InfoContext(ctx, "mcp account unlinked", "server", server)
+	return errors.Join(errs...)
+}
+
+// Accounts is the view of every configured server's account, derived from
+// config and the saved grants, in no particular order.
+func (m *Manager) Accounts(ctx context.Context) []Account {
+	m.mu.Lock()
+	linking := map[string]bool{}
+	for _, at := range m.attempts {
+		if m.o.Now().Before(at.deadline) {
+			linking[at.server] = true
+		}
+	}
+	m.mu.Unlock()
+	var out []Account
+	for name, a := range m.accounts {
+		a.mu.Lock()
+		g, ok, _ := m.load(ctx, a)
+		v := Account{Server: name, Phase: Unlinked}
+		switch {
+		case ok && (a.expired || !g.HasRefresh && !g.Expires.IsZero() && !m.o.Now().Before(g.Expires)):
+			v.Phase, v.Scope, v.Expires = Expired, g.Scope, g.Expires
+		case ok:
+			v.Phase, v.Scope, v.Expires = Linked, g.Scope, g.Expires
+		}
+		if linking[name] {
+			v.Phase = Linking
+		}
+		a.mu.Unlock()
+		out = append(out, v)
+	}
+	return out
+}
+
+// Transport is the round tripper of requests to server: each request carries
+// the account's bearer token, refreshed on expiry. Without a usable grant
+// the request is not sent and fails with mcp/authorization-required.
+func (m *Manager) Transport(server string, base http.RoundTripper) http.RoundTripper {
+	return roundTripper{m: m, server: server, base: base}
+}
+
+type roundTripper struct {
+	m      *Manager
+	server string
+	base   http.RoundTripper
+}
+
+func (rt roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	a, err := rt.m.account(rt.server)
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	v, err := rt.m.token(req.Context(), a)
+	a.mu.Unlock()
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	out := req.Clone(req.Context())
+	out.Header.Set("Authorization", "Bearer "+v.Reveal())
+	return rt.base.RoundTrip(out)
+}
+
+// metadata reads and checks the authorization-server metadata of s.
+func (m *Manager) metadata(ctx context.Context, s Server) (metadata, error) {
+	var meta metadata
+	u, err := endpoint(s.Issuer)
+	if err != nil {
+		return meta, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.RequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.JoinPath("/.well-known/oauth-authorization-server").String(), nil)
+	if err != nil {
+		return meta, herr.Wrap(ReasonIssuer, err, "authorization-server metadata request")
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return meta, herr.Wrap(ReasonIssuer, err, "authorization-server metadata unreachable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return meta, herr.Newf(ReasonIssuer, "authorization-server metadata answered %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&meta); err != nil {
+		return meta, herr.New(ReasonIssuer, "authorization-server metadata is not JSON")
+	}
+	if meta.Issuer != s.Issuer {
+		return meta, herr.New(ReasonIssuer, "authorization-server metadata names another issuer")
+	}
+	for _, e := range []string{meta.Authorize, meta.Token} {
+		if _, err := endpoint(e); err != nil {
+			return meta, err
+		}
+	}
+	if meta.Revoke != "" {
+		if _, err := endpoint(meta.Revoke); err != nil {
+			return meta, err
+		}
+	}
+	return meta, nil
+}
+
+// post sends form to an authorization-server endpoint and decodes a token
+// response. A refused grant is mcp/authorization-required. Response bodies are
+// never quoted: only the OAuth error code is kept.
+func (m *Manager) post(ctx context.Context, s Server, to string, form url.Values) (tokenResponse, error) {
+	var tr tokenResponse
+	status, body, err := m.send(ctx, s, to, form)
+	if err != nil {
+		return tr, err
+	}
+	_ = json.Unmarshal(body, &tr)
+	switch {
+	case status == http.StatusBadRequest && (tr.Error == "invalid_grant" || tr.Error == "invalid_client"):
+		return tokenResponse{}, herr.Newf(ReasonAuthorizationRequired, "the authorization server refused the grant (%s); link the account again", tr.Error)
+	case status != http.StatusOK:
+		return tokenResponse{}, herr.Newf(ReasonIssuer, "token endpoint answered %d %s", status, oauthCode(tr.Error))
+	case tr.Access == "" || !equalFold(tr.Type, "bearer"):
+		return tokenResponse{}, herr.New(ReasonIssuer, "token endpoint answered no bearer token")
+	}
+	return tr, nil
+}
+
+// revoke sends one RFC 7009 revocation request.
+func (m *Manager) revoke(ctx context.Context, s Server, to string, form url.Values) error {
+	status, _, err := m.send(ctx, s, to, form)
+	if err == nil && status != http.StatusOK {
+		err = herr.Newf(ReasonIssuer, "revocation answered %d", status)
+	}
+	return err
+}
+
+// send posts form to an authorization-server endpoint, refusing redirects,
+// and returns the status and at most maxBody bytes of the body. A transport
+// error is not quoted: its text can carry the request URL.
+func (m *Manager) send(ctx context.Context, s Server, to string, form url.Values) (int, []byte, error) {
+	u, err := endpoint(to)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.RequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewBufferString(form.Encode()))
+	if err != nil {
+		return 0, nil, herr.New(ReasonIssuer, "authorization-server request could not be built")
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.client.Do(req)
+	if err != nil {
+		if herr.Has(err, ReasonIssuer) {
+			return 0, nil, herr.New(ReasonIssuer, "the authorization server redirected; redirects are refused")
+		}
+		return 0, nil, herr.New(ReasonIssuer, "authorization server unreachable")
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	return resp.StatusCode, body, nil
+}
+
+// oauthCode keeps an OAuth error code only when it has the RFC 6749 shape, so
+// no free text from the server reaches a message.
+func oauthCode(s string) string {
+	if len(s) > 64 {
+		return ""
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r == '_') {
+			return ""
+		}
+	}
+	return s
+}
+
+func equalFold(a, b string) bool { return len(a) == len(b) && bytes.EqualFold([]byte(a), []byte(b)) }
