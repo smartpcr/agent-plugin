@@ -1063,7 +1063,14 @@ func (w *fsmWorld) runDiff(command string) error {
 		return err
 	}
 	w.diffPaths = strings.Fields(out)
-	return nil
+	// The Given is Stage 2.1's PR head; without its src/go product change in the
+	// diff, "no path under src/harness/" would pass vacuously.
+	for _, p := range w.diffPaths {
+		if strings.HasPrefix(p, "src/go/") && !strings.HasPrefix(p, "src/go/test/") {
+			return nil
+		}
+	}
+	return fmt.Errorf("HEAD does not carry the Stage 2.1 src/go change (no src/go path outside src/go/test/ in origin/main...HEAD: %v); run on Stage 2.1's PR head", w.diffPaths)
 }
 
 func (w *fsmWorld) runPinTest(command string) error {
