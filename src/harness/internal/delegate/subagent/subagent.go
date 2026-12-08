@@ -292,6 +292,10 @@ const (
 	// CodeNotContinuable refuses a message to a settled external child whose
 	// provider keeps no session to resume (DH-T-SUBAGENT-33).
 	CodeNotContinuable Code = "subagent/not-continuable"
+	// CodeDeliveryUnknown refuses a resend of a message whose external
+	// follow-up run a host that exited left open: whether the child took it
+	// is unknown, so it is neither acknowledged nor sent again.
+	CodeDeliveryUnknown Code = "subagent/delivery-unknown"
 )
 
 // Error is a subagent error with a closed code.

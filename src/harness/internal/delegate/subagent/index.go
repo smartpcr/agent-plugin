@@ -23,8 +23,6 @@ type place struct {
 	depth    int
 	provider string
 	run      string
-	// message is the id of the message the last run took (Started.Message).
-	message string
 }
 
 // WithRunners names the Runner of each external provider, by its ledger
@@ -44,7 +42,7 @@ func (m *manager) placeLocked(a *activation) {
 	if m.index == nil {
 		m.index = map[session.ID]place{}
 	}
-	m.index[a.child] = place{root: a.root, creator: a.creator.Session, depth: a.depth, provider: a.provider, run: a.run, message: a.message}
+	m.index[a.child] = place{root: a.root, creator: a.creator.Session, depth: a.depth, provider: a.provider, run: a.run}
 }
 
 // placed is the index's place of id, nil for none.
@@ -75,7 +73,7 @@ func (m *manager) externalIn(ctx context.Context, root, child session.ID) (place
 	if !ok || s.Provider == ProviderLocal {
 		return place{}, false, nil
 	}
-	p = place{root: root, creator: s.Creator, depth: s.Depth, provider: s.Provider, run: s.Run, message: s.Message}
+	p = place{root: root, creator: s.Creator, depth: s.Depth, provider: s.Provider, run: s.Run}
 	m.mu.Lock()
 	if m.index == nil {
 		m.index = map[session.ID]place{}
@@ -121,23 +119,24 @@ func (m *manager) sendExternal(owner *cordis.Context, to session.ID, p place, ms
 	if owner == nil {
 		return agent.Receipt{}, errorf(CodeInvalid, nil, "resuming the external child %q needs an owner", to)
 	}
-	// The index's place is the latest: a run started since p was read may
-	// have taken this very message, and a resend of it is that run's. An
-	// earlier run's message is found in the root's ledger, durably.
+	// The decision and the start are one step per child and message: a
+	// concurrent resend waits for it, then finds what it left.
+	release, err := m.claim(owner.Lifetime(), sendKey{child: to, message: in.ID})
+	if err != nil {
+		return agent.Receipt{}, err
+	}
+	defer release()
 	if q := m.placed(to); q != nil {
 		p = *q
 	}
-	if p.message == in.ID {
+	switch d, err := m.delivery(context.Background(), p.root, to, in.ID); {
+	case err != nil:
+		return agent.Receipt{}, err
+	case d == delivered:
 		return agent.Receipt{MessageID: in.ID}, nil
-	}
-	if in.ID != "" && p.root != "" && m.sessions != nil {
-		l, err := m.ledger(context.Background(), p.root)
-		if err != nil {
-			return agent.Receipt{}, errorf(CodeLedger, err, "reading the ledger of root %q", p.root)
-		}
-		if l.Took(to, in.ID) {
-			return agent.Receipt{MessageID: in.ID}, nil
-		}
+	case d == deliveryUnknown:
+		return agent.Receipt{}, errorf(CodeDeliveryUnknown, nil,
+			"the run of %q that took message %q was left open by a host that exited; verify its work and send a new message", to, in.ID)
 	}
 	var r Runner
 	if m.runners != nil {
@@ -155,4 +154,88 @@ func (m *manager) sendExternal(owner *cordis.Context, to session.ID, p place, ms
 		return agent.Receipt{}, err
 	}
 	return agent.Receipt{MessageID: in.ID}, nil
+}
+
+// sendKey is one external follow-up: a child and the id of its message.
+type sendKey struct {
+	child   session.ID
+	message string
+}
+
+// claim takes k, waiting while another Send holds it; release gives it back.
+// It fails once ctx, the owner's lifetime, ends first.
+func (m *manager) claim(ctx context.Context, k sendKey) (release func(), err error) {
+	for {
+		m.mu.Lock()
+		held, ok := m.sending[k]
+		if !ok {
+			if m.sending == nil {
+				m.sending = map[sendKey]chan struct{}{}
+			}
+			mine := make(chan struct{})
+			m.sending[k] = mine
+			m.mu.Unlock()
+			return func() {
+				m.mu.Lock()
+				delete(m.sending, k)
+				m.mu.Unlock()
+				close(mine)
+			}, nil
+		}
+		m.mu.Unlock()
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return nil, errorf(CodeInactive, ctx.Err(), "the owner is not active")
+		}
+	}
+}
+
+// What became of a message an external follow-up run took (delivery).
+type deliveryState int
+
+const (
+	// undelivered: no run took it, or the start of the one that did failed
+	// before the child was handed its task; it may be sent.
+	undelivered deliveryState = iota
+	// delivered: a run took it and started, working or settled.
+	delivered
+	// deliveryUnknown: the run that took it was left open by a host that
+	// exited (unsettled, or settled interrupted).
+	deliveryUnknown
+)
+
+// delivery is what became of message to child, from the run of this manager
+// that took it, or else the latest such run in root's ledger. A run of this
+// manager still starting is waited for; one whose start failed is waited out
+// until its start-failed settlement is in the ledger.
+func (m *manager) delivery(ctx context.Context, root, child session.ID, message string) (deliveryState, error) {
+	m.mu.Lock()
+	a := m.acts[child]
+	m.mu.Unlock()
+	if a != nil && a.message == message {
+		<-a.ready
+		a.mu.Lock()
+		failed := a.startErr != nil
+		a.mu.Unlock()
+		if !failed {
+			return delivered, nil
+		}
+		<-a.settled
+	}
+	if root == "" || m.sessions == nil {
+		return undelivered, nil
+	}
+	l, err := m.ledger(ctx, root)
+	if err != nil {
+		return undelivered, errorf(CodeLedger, err, "reading the ledger of root %q", root)
+	}
+	r, ok := l.Took(child, message)
+	switch {
+	case !ok, r.Settled && r.Stop == StopStartFailed:
+		return undelivered, nil
+	case !r.Settled, r.Stop == StopInterrupted:
+		return deliveryUnknown, nil
+	}
+	return delivered, nil
 }

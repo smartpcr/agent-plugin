@@ -51,6 +51,9 @@ type manager struct {
 	// Runner for a follow-up (WithRunners), nil for none.
 	index   map[session.ID]place
 	runners func(provider string) Runner
+	// sending holds the external follow-up of each child and message id being
+	// decided and started: one per pair at a time (sendExternal).
+	sending map[sendKey]chan struct{}
 	closing bool // the manager is unloading: no new runs
 	// life is the component's lifetime, nil for a manager built by New alone:
 	// once it ends the manager is unloading too (isClosing).

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -223,5 +225,238 @@ func TestExternalFollowUpIsSentOnce(t *testing.T) {
 	}
 	if runs := e2.ledgerOf("lead").Runs; len(runs) != 3 || runs[2].Continues != first[1].Run || runs[2].Message != "m2" {
 		t.Fatalf("ledger runs after the restart %+v", runs)
+	}
+}
+
+// flaky is a fakeRunner whose starts fail while fail is set, before the child
+// is handed its task.
+type flaky struct {
+	*fakeRunner
+	fail atomic.Bool
+}
+
+func (f *flaky) Start(ctx context.Context, r subagent.RunRequest) (subagent.Running, error) {
+	if f.fail.Load() {
+		return nil, errors.New("the child's program cannot be launched")
+	}
+	return f.fakeRunner.Start(ctx, r)
+}
+
+// A follow-up whose start failed never reached the child: Send reports the
+// failure, a resend of its id tries again, in the same manager and after it
+// is reopened on the same SQLite home, and once one start succeeds a further
+// resend is that run's receipt.
+func TestExternalFollowUpThatFailedToStartIsSentAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st1 := must(sqlite.Open(bg, path))
+	e1 := newEnvOn(t, st1, subagent.Config{})
+	f := &flaky{fakeRunner: newFakeRunner(false)}
+	f.caps.Continuable = true
+	e1.with(subagent.Config{}, runnersOf(f))
+	lead := e1.rootAgent("lead")
+	_, c := e1.component("C")
+	s := e1.childOf("x", lead)
+	s.Model, s.Runner = nil, f
+	settled(t, must(e1.rt.Start(c, s)))
+	<-f.got
+	f.fail.Store(true)
+	msg := subagent.Message{ID: "m1", Text: "one more thing"}
+	for i := range 2 {
+		if _, err := e1.rt.Send(c, lead, "x", msg); !isCode(err, subagent.CodePrepare) {
+			t.Fatalf("send %d of a follow-up that cannot start: %v", i, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	must(0, e1.rt.WaitQuiet(ctx, c))
+	runs := e1.ledgerOf("lead").Runs
+	if len(runs) != 3 || runs[1].Message != "m1" || runs[1].Stop != subagent.StopStartFailed || runs[2].Stop != subagent.StopStartFailed {
+		t.Fatalf("ledger runs %+v", runs)
+	}
+	e1.root.Dispose()
+	must(0, st1.Close(bg))
+
+	st2 := must(sqlite.Open(bg, path))
+	t.Cleanup(func() { _ = st2.Close(bg) })
+	e2 := newEnvOn(t, st2, subagent.Config{})
+	f2 := newFakeRunner(false)
+	f2.caps.Continuable = true
+	e2.with(subagent.Config{}, runnersOf(f2))
+	lead2 := must(e2.reg.Resume(e2.root, agent.CreateOptions{Session: "lead", Model: agent.ModelSelection{Route: route}})).Agent().Ref()
+	_, c2 := e2.component("C2")
+	r := must(e2.rt.Send(c2, lead2, "x", msg))
+	if req := <-f2.got; r.MessageID != "m1" || req.MessageID != "m1" || !req.Resume {
+		t.Fatalf("the retried follow-up %+v, receipt %+v", req, r)
+	}
+	must(0, e2.rt.WaitQuiet(ctx, c2))
+	if again := must(e2.rt.Send(c2, lead2, "x", msg)); again != r || len(f2.got) != 0 {
+		t.Fatalf("a resend after the retry started = %+v, %d more starts", again, len(f2.got))
+	}
+	if runs := e2.ledgerOf("lead").Runs; len(runs) != 4 || runs[3].Message != "m1" || runs[3].Stop != subagent.StopCompleted {
+		t.Fatalf("ledger runs after the restart %+v", runs)
+	}
+}
+
+// A follow-up run a host that exited left open may or may not have reached
+// the child: a resend of its id is refused delivery-unknown, neither
+// acknowledged nor started again, before the reopened manager closes the run
+// interrupted and after; another message still starts the next run.
+func TestExternalFollowUpLeftOpenIsNeitherAcknowledgedNorResent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	st1 := must(sqlite.Open(bg, path))
+	e1 := newEnvOn(t, st1, subagent.Config{})
+	f := newFakeRunner(false)
+	f.caps.Continuable = true
+	e1.with(subagent.Config{}, runnersOf(f))
+	lead := e1.rootAgent("lead")
+	_, c := e1.component("C")
+	s := e1.childOf("x", lead)
+	s.Model, s.Runner = nil, f
+	settled(t, must(e1.rt.Start(c, s)))
+	<-f.got
+	// The host dies: the follow-up's settlement never reaches the ledger
+	// before the manager unloads.
+	f.hold = true
+	subagent.SetRetry(e1.rt, time.Millisecond)
+	subagent.SetFault(e1.rt, func(typ string) error {
+		if typ == subagent.SettledType.Name() {
+			return errors.New("the host is gone")
+		}
+		return nil
+	})
+	msg := subagent.Message{ID: "m1", Text: "one more thing"}
+	must(e1.rt.Send(c, lead, "x", msg))
+	<-f.got
+	subagent.Close(e1.rt)
+	e1.root.Dispose()
+	must(0, st1.Close(bg))
+
+	st2 := must(sqlite.Open(bg, path))
+	t.Cleanup(func() { _ = st2.Close(bg) })
+	e2 := newEnvOn(t, st2, subagent.Config{})
+	f2 := newFakeRunner(false)
+	f2.caps.Continuable = true
+	e2.with(subagent.Config{}, runnersOf(f2))
+	lead2 := must(e2.reg.Resume(e2.root, agent.CreateOptions{Session: "lead", Model: agent.ModelSelection{Route: route}})).Agent().Ref()
+	_, c2 := e2.component("C2")
+	if runs := e2.ledgerOf("lead").Runs; len(runs) != 2 || runs[1].Message != "m1" || runs[1].Settled {
+		t.Fatalf("ledger runs after the crash %+v", runs)
+	}
+	if _, err := e2.rt.Send(c2, lead2, "x", msg); !isCode(err, subagent.CodeDeliveryUnknown) || len(f2.got) != 0 {
+		t.Fatalf("a resend of the open run's message: %v, %d starts", err, len(f2.got))
+	}
+	must(e2.rt.Send(c2, lead2, "x", subagent.Message{ID: "m2", Text: "and another"}))
+	if req := <-f2.got; req.MessageID != "m2" {
+		t.Fatalf("the next follow-up %+v", req)
+	}
+	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	must(0, e2.rt.WaitQuiet(ctx, c2))
+	if runs := e2.ledgerOf("lead").Runs; len(runs) != 3 || runs[1].Stop != subagent.StopInterrupted {
+		t.Fatalf("ledger runs once the open run is closed %+v", runs)
+	}
+	if _, err := e2.rt.Send(c2, lead2, "x", msg); !isCode(err, subagent.CodeDeliveryUnknown) || len(f2.got) != 0 {
+		t.Fatalf("a resend of the interrupted run's message: %v, %d starts", err, len(f2.got))
+	}
+}
+
+// lingering is a continuable Runner whose first run ends only once it is
+// stopped and linger is closed; every later run completes at once. It keeps
+// the message id of every start.
+type lingering struct {
+	linger chan struct{}
+	// stopped is closed once the first run is told to stop.
+	stopped chan struct{}
+	mu      sync.Mutex
+	starts  []string
+}
+
+func (l *lingering) Capabilities() subagent.Capabilities {
+	return subagent.Capabilities{Continuable: true}
+}
+func (l *lingering) Provider() string { return "lingering" }
+
+func (l *lingering) Start(ctx context.Context, r subagent.RunRequest) (subagent.Running, error) {
+	l.mu.Lock()
+	l.starts = append(l.starts, r.MessageID)
+	first := len(l.starts) == 1
+	l.mu.Unlock()
+	run := &fakeRun{done: make(chan struct{})}
+	go func() {
+		defer close(run.done)
+		if first {
+			<-ctx.Done()
+			close(l.stopped)
+			<-l.linger
+			run.res = subagent.Result{Stop: subagent.StopAborted, Diagnostic: "stopped", Cleanup: subagent.CleanupOK}
+			return
+		}
+		run.res = subagent.Result{Stop: subagent.StopCompleted, Output: "done", Cleanup: subagent.CleanupOK}
+	}()
+	return run, nil
+}
+
+// Identical resends race: senders parked behind a run that is releasing are
+// let go together, and the follow-up run that settles at once leaves the
+// others no window. One Runner.Start and one subagent/started take the
+// message, and every sender gets its receipt.
+func TestConcurrentExternalFollowUpsStartOnce(t *testing.T) {
+	const senders = 8
+	e := newEnv(t)
+	l := &lingering{linger: make(chan struct{}), stopped: make(chan struct{})}
+	e.with(subagent.Config{}, runnersOf(l))
+	lead := e.rootAgent("lead")
+	_, c := e.component("C")
+	s := e.childOf("x", lead)
+	s.Model, s.Runner = nil, l
+	act := must(e.rt.Start(c, s))
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	var once sync.Once
+	free := func() { once.Do(func() { close(l.linger) }) }
+	t.Cleanup(free)
+	disposed := make(chan error, 1)
+	wg.Add(1)
+	go func() { defer wg.Done(); disposed <- act.Dispose(bg) }()
+	within(t, l.stopped, "the first run's stop")
+	msg := subagent.Message{ID: "m1", Text: "one more thing"}
+	type sent struct {
+		r   agent.Receipt
+		err error
+	}
+	out := make(chan sent, senders)
+	var parked sync.WaitGroup
+	parked.Add(senders)
+	wg.Add(senders)
+	for range senders {
+		go func() {
+			defer wg.Done()
+			parked.Done()
+			r, err := e.rt.Send(c, lead, "x", msg)
+			out <- sent{r, err}
+		}()
+	}
+	parked.Wait()
+	free()
+	must(0, <-disposed)
+	for range senders {
+		if got := <-out; got.err != nil || got.r.MessageID != "m1" {
+			t.Fatalf("a sender got %+v, %v", got.r, got.err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	must(0, e.rt.WaitQuiet(ctx, c))
+	l.mu.Lock()
+	starts := slices.Clone(l.starts)
+	l.mu.Unlock()
+	took := 0
+	for _, run := range e.ledgerOf("lead").Runs {
+		if run.Message == "m1" {
+			took++
+		}
+	}
+	if len(starts) != 2 || starts[1] != "m1" || took != 1 {
+		t.Fatalf("starts %q, %d subagent/started took the message", starts, took)
 	}
 }

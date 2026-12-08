@@ -117,10 +117,15 @@ func (l Ledger) Child(id session.ID) (Started, bool) {
 	return Started{}, false
 }
 
-// Took reports whether a run of child id took the message of id message as
-// its task (Started.Message); never for "".
-func (l Ledger) Took(id session.ID, message string) bool {
-	return message != "" && slices.ContainsFunc(l.Runs, func(r Run) bool { return r.Child == id && r.Message == message })
+// Took is the latest run of child id that took the message of id message as
+// its task (Started.Message); never one for "".
+func (l Ledger) Took(id session.ID, message string) (Run, bool) {
+	for i := len(l.Runs) - 1; i >= 0 && message != ""; i-- {
+		if r := l.Runs[i]; r.Child == id && r.Message == message {
+			return r, true
+		}
+	}
+	return Run{}, false
 }
 
 func applyLedger(l Ledger, ev event.Event) (Ledger, bool) {
