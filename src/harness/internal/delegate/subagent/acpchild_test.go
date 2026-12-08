@@ -1,0 +1,100 @@
+package subagent_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
+)
+
+func TestMain(m *testing.M) { stubacp.Main(m) }
+
+// approver settles every approval it is shown with outcome.
+type approver struct {
+	reg     human.Registry
+	outcome human.Outcome
+	seen    chan human.Item
+}
+
+func (a *approver) Deliver(_ context.Context, it human.Item) error {
+	a.seen <- it
+	go func() {
+		_ = a.reg.Answer(bg, human.Actor{Channel: "ui", Name: "op"}, it.ID, human.Answer{Outcome: a.outcome})
+	}()
+	return nil
+}
+
+func (a *approver) Withdraw(human.ID, human.Reason) {}
+
+// stubRunner is the acp provider over a stubacp child serving s.
+func stubRunner(t *testing.T, s stubacp.Script, perm acp.Permission) *acp.Runner {
+	t.Helper()
+	raw := must(json.Marshal(s))
+	return must(acp.New(acp.Options{
+		Config:  acp.Config{Command: must(os.Executable()), Env: []string{stubacp.Env + "=" + string(raw)}, Permission: perm},
+		Prepare: func(context.Context, []string) (sandbox.Launch, error) { return subprocesstest.Launch, nil },
+	}))
+}
+
+// DH-D-SUBAGENT-7, the acp provider: under permission ask the ACP child's
+// session/request_permission reaches the answerer of its tree root exactly
+// once, as an approval of the child's session, and the answer reaches the
+// child. Under reject (the default) nobody is asked and the child is refused.
+func TestACPChildPermissionIsAskedOfTheRoot(t *testing.T) {
+	script := stubacp.Script{Replies: []string{"done"}, Approval: &acpwire.Permission{ToolCallID: "call-1", Title: "write a file",
+		Options: []acpwire.PermissionOption{{ID: "yes", Name: "Allow", Kind: acpwire.AllowOnce}, {ID: "no", Name: "Reject", Kind: acpwire.RejectOnce}}}}
+	for _, tc := range []struct {
+		name    string
+		perm    acp.Permission
+		outcome human.Outcome
+		asked   int
+		want    string
+	}{
+		{"ask-allowed", acp.PermissionAsk, human.OutcomeAllowedOnce, 1, "done"},
+		{"ask-denied", acp.PermissionAsk, human.OutcomeDenied, 1, stubacp.Rejected},
+		{"reject", "", human.OutcomeAllowedOnce, 0, stubacp.Rejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			hr := human.New()
+			e.with(subagent.Config{}, subagent.WithInteractions(hr))
+			lead := e.rootAgent("lead")
+			ans := &approver{reg: hr, outcome: tc.outcome, seen: make(chan human.Item, 4)}
+			must(hr.RegisterAnswerer(e.root, "ui", ans))
+			must(hr.Bind(e.root, lead, human.Binding{Channel: "ui"}))
+			_, c := e.component("C")
+			r := stubRunner(t, script, tc.perm)
+			if got := r.Capabilities().CanAsk; got != (tc.perm == acp.PermissionAsk) {
+				t.Fatalf("CanAsk = %v", got)
+			}
+			s := e.childOf("x", lead)
+			s.Model, s.Runner = nil, r
+			res := settled(t, must(e.rt.Start(c, s)))
+			if res.Stop != subagent.StopCompleted || res.Output != tc.want {
+				t.Fatalf("result %+v, want %q", res, tc.want)
+			}
+			if len(ans.seen) != tc.asked {
+				t.Fatalf("the root was asked %d times, want %d", len(ans.seen), tc.asked)
+			}
+			if tc.asked == 1 {
+				it := <-ans.seen
+				p, _ := it.Payload.(approval.Prompt)
+				if it.Kind != human.KindApproval || it.Session != "x" || it.To.Agent.Session != "x" || it.Call != "call-1" || p.Display != "write a file" {
+					t.Fatalf("asked %+v", it)
+				}
+			}
+			if run := e.ledgerOf("lead").Runs[0]; run.Provider != "acp" || !run.Settled {
+				t.Fatalf("ledger run %+v", run)
+			}
+		})
+	}
+}

@@ -26,6 +26,11 @@ import (
 // Env carries the Script of a re-executed test binary, as JSON.
 const Env = "STUBACP_SCRIPT"
 
+// Hanging is the one update a prompt in HangOnCancel mode streams once its
+// handler has entered the hang: a client that sees it knows the prompt is
+// past any point where the connection closing would end it.
+const Hanging = "hanging"
+
 // Rejected is the reply to a prompt whose approval was answered with a
 // reject option.
 const Rejected = "rejected"
@@ -112,6 +117,9 @@ func (a *agent) ResumeSession(context.Context, string, string, []acpwire.MCPServ
 
 func (a *agent) Prompt(ctx context.Context, _, _ string, emit func(acpwire.Update) error) (acpwire.StopReason, error) {
 	if a.s.HangOnCancel {
+		if err := emit(acpwire.Update{Kind: acpwire.UpdateText, Text: Hanging}); err != nil {
+			return "", err
+		}
 		select {}
 	}
 	text := a.next()

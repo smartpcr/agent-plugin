@@ -138,11 +138,14 @@ type activation struct {
 	interrupted bool
 	// restarting is closed once a repair run's start ends (nil for none).
 	restarting chan struct{}
-	captured   *Result
-	startErr   error
-	cleanErr   error
-	recorded   bool  // A3 wrote subagent/started, so S5 owes subagent/settled
-	lost       error // S5 gave up: the settlement was released though not durable
+	// quiet is closed once an external run's watcher has seen its last run
+	// end, repair included; nil until it is started.
+	quiet    chan struct{}
+	captured *Result
+	startErr error
+	cleanErr error
+	recorded bool  // A3 wrote subagent/started, so S5 owes subagent/settled
+	lost     error // S5 gave up: the settlement was released though not durable
 
 	once    sync.Once
 	settled chan struct{}
@@ -1163,11 +1166,19 @@ func (m *manager) WaitQuiet(ctx context.Context, owner *cordis.Context) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			if a.ext != nil {
-				select {
-				case <-a.ext.Done():
-				case <-ctx.Done():
-					return ctx.Err()
+			if a.runner != nil {
+				// An external child is quiet once its watcher has seen its
+				// last run end: a repair run started after the first ended
+				// is waited for too. A start that failed has no watcher.
+				a.mu.Lock()
+				quiet := a.quiet
+				a.mu.Unlock()
+				if quiet != nil {
+					select {
+					case <-quiet:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
 			} else if a.h != nil {
 				if err := agent.WaitIdle(ctx, a.h.Agent()); err != nil && ctx.Err() != nil {

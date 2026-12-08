@@ -7,6 +7,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 )
 
@@ -47,6 +48,20 @@ type RunRequest struct {
 	Model  *agent.ModelSelection
 	// Resume continues the stored child session Child (Continuable only).
 	Resume bool
+	// Ask is the only way the run reaches a person: it asks through the
+	// answerer of the child's tree root, the child bound Via its creator for
+	// the run (DH-D-SUBAGENT-4). A child of no creator, or of a manager with no
+	// interaction registry, is answered unavailable. Always set.
+	Ask func(ctx context.Context, q Question) (human.Answer, error)
+}
+
+// Question is what an external child asks a person: an approval or a
+// question, the tool call it belongs to ("" for none) and what the answerer
+// shows.
+type Question struct {
+	Kind    human.Kind
+	Call    string
+	Payload any
 }
 
 // Running is one started external run.
@@ -63,6 +78,21 @@ type Running interface {
 type StopCause struct{ Cause agent.Cause }
 
 func (c StopCause) Error() string { return "stopped: " + string(c.Cause) }
+
+// externalRef is the agent an external child is to the interaction registry:
+// it has no agent of the host, so its session alone names it.
+func (a *activation) externalRef() agent.Ref { return agent.Ref{Session: a.child} }
+
+// askExternal is RunRequest.Ask: q goes to the answerer of the child's tree
+// root through the child's binding, and is settled cancelled when ctx ends.
+func (a *activation) askExternal(ctx context.Context, q Question) (human.Answer, error) {
+	if a.creator.IsZero() || a.m.humans == nil {
+		return human.Answer{Outcome: human.OutcomeUnavailable, Detail: "unbound"}, nil
+	}
+	ans, _, err := a.m.humans.Ask(ctx, human.Item{Kind: q.Kind, To: human.Audience{Agent: a.externalRef()},
+		Session: a.child, Call: q.Call, Payload: q.Payload})
+	return ans, err
+}
 
 // startExternal is A4 to A6 for a Runner: the run is started under the
 // activation fiber, which already holds the settle effect. It starts inside
@@ -87,7 +117,14 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 		cancel(StopCause{Cause: agent.CauseParent})
 	}
 	req := RunRequest{Run: a.run, Child: a.child, Name: a.name, Creator: s.Creator, Root: a.root, Depth: a.depth,
-		Cwd: a.cwdPath(), Prompt: a.answerAs(s.Prompt), Preset: s.Preset, Model: s.Model, Resume: s.Resume}
+		Cwd: a.cwdPath(), Prompt: a.answerAs(s.Prompt), Preset: s.Preset, Model: s.Model, Resume: s.Resume, Ask: a.askExternal}
+	// The binding is the run's, an effect of its fiber: the release stops the
+	// run before it goes, and its going settles what is still asked.
+	if !a.creator.IsZero() {
+		if _, err := m.humans.Bind(a.ctx, a.externalRef(), human.Binding{Via: a.creator}); err != nil {
+			return nil, a.abort(errorf(CodeBoundary, err, "binding child %q via its creator", a.child))
+		}
+	}
 	if _, err := a.ctx.Effect("subagent.release", func() (cordis.Disposer, error) {
 		unlink := context.AfterFunc(life, func() { cancel(StopCause{Cause: a.stopCause()}) })
 		run, err := s.Runner.Start(ctx, req)
@@ -109,10 +146,15 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 	}); err != nil {
 		return nil, a.abort(err)
 	}
+	quiet := make(chan struct{})
+	a.mu.Lock()
 	run := a.ext
+	a.quiet = quiet
+	a.mu.Unlock()
 	a.watch.Add(1)
 	go func() {
 		defer a.watch.Done()
+		defer close(quiet)
 		for run != nil {
 			select {
 			case <-run.Done():
@@ -133,12 +175,13 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 // completed answer is outside its output schema: the child's session is
 // resumed with the repair message as its task, in the same run and under the
 // same stop. It is the repair run, or nil when there is none: no schema, a
-// valid answer, a child that cannot continue, a repair already sent, a run
-// releasing, or a repair that did not start (the first answer then settles
-// StopError).
+// valid answer, a child that cannot continue, a run whose process tree
+// outlived its stop (its release records the failed cleanup), a repair
+// already sent, a run releasing, or a repair that did not start (the first
+// answer then settles StopError).
 func (a *activation) repairExternal(ctx context.Context, req RunRequest, done Running) Running {
 	r := done.Result()
-	if a.schema == nil || r.Stop != StopCompleted || !a.runner.Capabilities().Continuable {
+	if a.schema == nil || r.Stop != StopCompleted || r.Cleanup == CleanupFailed || !a.runner.Capabilities().Continuable {
 		return nil
 	}
 	bad := invalid(a.schema, r.Output)

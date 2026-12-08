@@ -2,6 +2,7 @@ package external_test
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,10 +28,18 @@ func TestHungACPChildIsKilledByTheLadder(t *testing.T) {
 	prompting := make(chan int, 1)
 	var cancelled atomic.Bool
 	dir := t.TempDir()
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
 	spec := stubacp.Spec(t, stubacp.Script{HangOnCancel: true}, subprocesstest.Launch)
 	r, err := external.Start(ctx, external.Options{Spec: spec, Registry: reg, Config: quick},
 		func(ctx context.Context, c external.Conn) (string, error) {
-			cl := acpwire.Dial(c.Out, c.In, nil)
+			hung := make(chan struct{})
+			var once sync.Once
+			cl := acpwire.Dial(c.Out, c.In, func(_ string, u acpwire.Update) {
+				if u.Text == stubacp.Hanging {
+					once.Do(func() { close(hung) })
+				}
+			})
 			if _, err := cl.Initialize(ctx); err != nil {
 				return "", err
 			}
@@ -39,9 +48,18 @@ func TestHungACPChildIsKilledByTheLadder(t *testing.T) {
 				return "", err
 			}
 			c.OnStop(func(ctx context.Context) error { cancelled.Store(true); return cl.Cancel(ctx, id) })
-			prompting <- c.Pid
-			_, err = cl.Prompt(ctx, id, "work")
-			return "", err
+			// Ready only once the child says its prompt handler hangs: a
+			// stop before that would end it by closing its input alone.
+			prompted := make(chan error, 1)
+			wg.Add(1)
+			go func() { defer wg.Done(); _, err := cl.Prompt(ctx, id, "work"); prompted <- err }()
+			select {
+			case <-hung:
+				prompting <- c.Pid
+			case err := <-prompted:
+				return "", err
+			}
+			return "", <-prompted
 		})
 	if err != nil {
 		t.Fatal(err)

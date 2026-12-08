@@ -21,6 +21,8 @@ type fakeRunner struct {
 	// would, and fails it with ctx's cause.
 	block  bool
 	result subagent.Result
+	// gate, when set, holds every resumed start until it is closed.
+	gate chan struct{}
 	// then are the results of the starts after the first, in order.
 	mu   sync.Mutex
 	then []subagent.Result
@@ -40,6 +42,9 @@ func (f *fakeRunner) Start(ctx context.Context, r subagent.RunRequest) (subagent
 	if f.block {
 		<-ctx.Done()
 		return nil, context.Cause(ctx)
+	}
+	if r.Resume && f.gate != nil {
+		<-f.gate
 	}
 	run := &fakeRun{done: make(chan struct{})}
 	res := f.result
@@ -302,6 +307,60 @@ func TestExternalChildAnswerIsRepairedOnce(t *testing.T) {
 				t.Fatalf("ledger runs %+v", runs)
 			}
 		})
+	}
+}
+
+// A continuable external child whose process tree outlived its stop is not
+// repaired: its invalid answer settles StopError with the failed cleanup.
+func TestExternalChildPastFailedCleanupIsNotRepaired(t *testing.T) {
+	e := newEnv(t)
+	lead := e.rootAgent("lead")
+	_, comp := e.component("C")
+	f := newFakeRunner(false)
+	f.caps.Continuable = true
+	f.result = subagent.Result{Stop: subagent.StopCompleted, Output: "done, ok", Cleanup: subagent.CleanupFailed}
+	f.then = []subagent.Result{{Stop: subagent.StopCompleted, Output: `{"ok":true}`, Cleanup: subagent.CleanupOK}}
+	s := e.childOf("x", lead)
+	s.Model, s.Runner = nil, f
+	s.OutputSchema = []byte(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`)
+	r := settled(t, must(e.rt.Start(comp, s)))
+	<-f.got
+	if len(f.got) != 0 {
+		t.Fatal("a child whose tree outlived its stop was repaired")
+	}
+	if r.Stop != subagent.StopError || r.Cleanup != subagent.CleanupFailed {
+		t.Fatalf("result %+v", r)
+	}
+}
+
+// WaitQuiet on an external child waits for its repair: the first run having
+// ended is not quiet while the repair run is still to start and end.
+func TestWaitQuietWaitsForTheRepair(t *testing.T) {
+	e := newEnv(t)
+	lead := e.rootAgent("lead")
+	_, comp := e.component("C")
+	f := newFakeRunner(false)
+	f.caps.Continuable = true
+	f.gate = make(chan struct{})
+	f.result = subagent.Result{Stop: subagent.StopCompleted, Output: "done, ok", Cleanup: subagent.CleanupOK}
+	f.then = []subagent.Result{{Stop: subagent.StopCompleted, Output: `{"ok":true}`, Cleanup: subagent.CleanupOK}}
+	s := e.childOf("x", lead)
+	s.Model, s.Runner = nil, f
+	s.OutputSchema = []byte(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`)
+	act := must(e.rt.Start(comp, s))
+	<-f.got
+	<-f.got // the repair is starting, held by the gate
+	ctx, cancel := context.WithTimeout(bg, 50*time.Millisecond)
+	defer cancel()
+	if err := e.rt.WaitQuiet(ctx, comp); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitQuiet during the repair = %v, want it to wait", err)
+	}
+	close(f.gate)
+	ctx, cancel = context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	must(0, e.rt.WaitQuiet(ctx, comp))
+	if r := settled(t, act); r.Stop != subagent.StopCompleted || r.Output != `{"ok":true}` {
+		t.Fatalf("result %+v", r)
 	}
 }
 
