@@ -462,7 +462,7 @@ func TestCrossCompileBuildsSixTargets(t *testing.T) {
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("output does not report %q:\n%s", line, out.String())
 		}
-		line = fmt.Sprintf("no cloud vendor package in the untagged cmd/dsh's graph (%s/%s)", tgt.GOOS, tgt.GOARCH)
+		line = fmt.Sprintf("no cloud vendor package in the untagged cmd/dsh's graph (%s/%s, listed with CGO_ENABLED=0 and 1)", tgt.GOOS, tgt.GOARCH)
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("output does not report %q:\n%s", line, out.String())
 		}
@@ -521,6 +521,36 @@ func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("output does not report %q:\n%s", line, out.String())
 		}
+	}
+}
+
+// TestCrossCompileRejectsACloudImportBehindNotCgo runs the gate on
+// testdata/cross-cloud, whose cmd/dsh imports a package under the AWS module prefix
+// only from a !cgo file: the cgo listing is clean, but the CGO_ENABLED=0 graph the
+// release binary links holds the vendor package, and the gate fails on every target
+// naming it (D-M5-3).
+//
+//dsh:test DH-T-AWSSDK-1
+func TestCrossCompileRejectsACloudImportBehindNotCgo(t *testing.T) {
+	cfg := newTestConfig(t, scratch(t, "cross-cloud"))
+	cfg.CrossOut = t.TempDir()
+	var out bytes.Buffer
+	err := cfg.crossCompileGate(context.Background(), &out)
+	if err == nil {
+		t.Fatalf("cross-compile gate passed, want github.com/aws/fake rejected:\n%s", out.String())
+	}
+	for _, tgt := range Targets {
+		want := fmt.Sprintf("%s/%s: the untagged cmd/dsh links cloud vendor packages, allowed only under dsh_bedrock, dsh_vertex, dsh_azure (D-M5-3): github.com/aws/fake (CGO_ENABLED=0)", tgt.GOOS, tgt.GOARCH)
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q:\n%v", want, err)
+		}
+		line := fmt.Sprintf("no unreviewed cgo file in cmd/dsh's graph (%s/%s, listed with CGO_ENABLED=1)", tgt.GOOS, tgt.GOARCH)
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("output does not report %q:\n%s", line, out.String())
+		}
+	}
+	if strings.Contains(err.Error(), "(CGO_ENABLED=1)") {
+		t.Errorf("the cgo listing has no cloud package, but the error names one:\n%v", err)
 	}
 }
 

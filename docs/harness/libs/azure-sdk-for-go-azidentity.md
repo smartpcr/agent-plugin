@@ -102,7 +102,7 @@ is owned by the provider call and ended with its context.
 |---|---|---|---|
 | `DH-T-AZIDENTITY-1` | local | `DH-LIB-AZIDENTITY-R3` | `harness-gate` cross-compile gate: the `dsh_azure` build compiles and the untagged `go list -deps ./cmd/dsh` names no `github.com/Azure` package |
 | `DH-T-AZIDENTITY-2` | local | `DH-LIB-AZIDENTITY-R2`, `-R4` | `internal/testkit/cloudcred`: the fake Entra token endpoint issues expiring tokens and counts requests |
-| `DH-T-AZIDENTITY-3` | local | this record | `modcheck`: every Azure module in a `go.mod` is listed in this file |
+| `DH-T-AZIDENTITY-3` | local | this record | `modcheck`: every Azure module in a `go.mod` is a row of the module table of section 5 |
 
 ## 9. Units dispositioned by this spec
 

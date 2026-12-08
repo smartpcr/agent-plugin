@@ -49,14 +49,66 @@ func CloudVendorOf(path string) (CloudVendor, bool) {
 	return CloudVendor{}, false
 }
 
+// ChoiceSection and ChoiceHeader locate a record's chosen-module table: the first
+// table under ChoiceSection whose header row starts with ChoiceHeader.
+const (
+	ChoiceSection = "## 5. Go choice"
+	ChoiceHeader  = "| Module | Version |"
+)
+
+// ChosenModules returns the module paths of a record's chosen-module table: the
+// backticked first cell of each row. A module the record names anywhere else (an
+// alternative in the option table, a usage note) is not chosen. It fails when the
+// record has no such table, or a row's first cell is not one backticked path.
+func ChosenModules(doc string) (map[string]bool, error) {
+	lines := strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n")
+	start := slices.Index(lines, ChoiceSection)
+	if start < 0 {
+		return nil, fmt.Errorf("has no %q section", ChoiceSection)
+	}
+	var header int
+	for header = start + 1; header < len(lines); header++ {
+		if strings.HasPrefix(lines[header], "## ") {
+			header = len(lines)
+		} else if strings.HasPrefix(lines[header], ChoiceHeader) {
+			break
+		}
+	}
+	if header+1 >= len(lines) {
+		return nil, fmt.Errorf("has no %q table under %q", ChoiceHeader, ChoiceSection)
+	}
+	chosen := map[string]bool{}
+	for _, row := range lines[header+2:] {
+		if !strings.HasPrefix(row, "|") {
+			break
+		}
+		cell := strings.TrimSpace(strings.Split(row, "|")[1])
+		path, ok := strings.CutPrefix(cell, "`")
+		if path, ok = strings.CutSuffix(path, "`"); !ok || path == "" || strings.ContainsAny(path, "` ") {
+			return nil, fmt.Errorf("has a chosen-module row %q that does not start with one backticked module path", row)
+		}
+		chosen[path] = true
+	}
+	if len(chosen) == 0 {
+		return nil, fmt.Errorf("has an empty %q table under %q", ChoiceHeader, ChoiceSection)
+	}
+	return chosen, nil
+}
+
 // CheckCloudJustifications fails when a product or test module under src/ requires a
-// cloud module (direct or indirect) that its vendor's record in libs does not name in
-// backticks, or whose record is missing (M5-C-3: the justification precedes the
-// import). libs is LibsDir of the checkout; it is read only when a cloud module is
-// required. The tools modules are not checked: they build the repository and are never
-// linked into a shipped binary (hugo and goreleaser require cloud modules of their own).
+// cloud module (direct or indirect) that is not a row of its vendor's chosen-module
+// table (ChosenModules), or whose record is missing or has no such table (M5-C-3: the
+// justification precedes the import). A module the record mentions only as a rejected
+// alternative fails. libs is LibsDir of the checkout; it is read only when a cloud
+// module is required. The tools modules are not checked: they build the repository
+// and are never linked into a shipped binary (hugo and goreleaser require cloud
+// modules of their own).
 func CheckCloudJustifications(repo Repo, libs fs.FS) error {
-	docs := map[string]string{}
+	type record struct {
+		chosen map[string]bool
+		err    error
+	}
+	docs := map[string]record{}
 	var errs []error
 	for _, group := range []map[string][]byte{repo.Mods, repo.Tests} {
 		var dirs []string
@@ -76,20 +128,24 @@ func CheckCloudJustifications(repo Repo, libs fs.FS) error {
 				if !ok {
 					continue
 				}
-				doc, seen := docs[vendor.Doc]
+				rec, seen := docs[vendor.Doc]
 				if !seen {
 					data, err := fs.ReadFile(libs, vendor.Doc)
-					if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					switch {
+					case errors.Is(err, fs.ErrNotExist):
+						rec.err = errors.New("does not exist")
+					case err != nil:
 						return err
+					default:
+						rec.chosen, rec.err = ChosenModules(string(data))
 					}
-					doc = string(data)
-					docs[vendor.Doc] = doc
+					docs[vendor.Doc] = rec
 				}
 				switch {
-				case doc == "":
-					errs = append(errs, fmt.Errorf("%s: %s is a %s cloud module and %s/%s does not exist (M5-C-3)", d, path, vendor.Name, LibsDir, vendor.Doc))
-				case !strings.Contains(doc, "`"+path+"`"):
-					errs = append(errs, fmt.Errorf("%s: %s is a %s cloud module that %s/%s does not name (M5-C-3)", d, path, vendor.Name, LibsDir, vendor.Doc))
+				case rec.err != nil:
+					errs = append(errs, fmt.Errorf("%s: %s is a %s cloud module and %s/%s %v (M5-C-3)", d, path, vendor.Name, LibsDir, vendor.Doc, rec.err))
+				case !rec.chosen[path]:
+					errs = append(errs, fmt.Errorf("%s: %s is a %s cloud module that the %q table of %s/%s does not choose (M5-C-3)", d, path, vendor.Name, ChoiceSection, LibsDir, vendor.Doc))
 				}
 			}
 		}

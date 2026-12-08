@@ -849,8 +849,10 @@ func cgoPackages(listing string, allowed map[string]string) []string {
 // crossCompileGate builds cmd/dsh for every target with CGO_ENABLED=0 and the
 // workspace off (QG-8). Then, per target, it lists dsh's graph with cgo enabled
 // (see cgoListEnv) and fails, naming the package, when a package outside
-// CgoFallbacks reports a cgo file (INV-13, M4-C-2, fact F-3). Every target is
-// attempted; each failure names its target.
+// CgoFallbacks reports a cgo file (INV-13, M4-C-2, fact F-3). It also lists the
+// graph with CGO_ENABLED=0, the one the release binary links, and fails when either
+// listing holds a cloud vendor package (D-M5-3). Every target is attempted; each
+// failure names its target.
 func (c *Config) crossCompileGate(ctx context.Context, w io.Writer) error {
 	mod, err := c.dshModule()
 	if err != nil {
@@ -887,15 +889,30 @@ func (c *Config) crossCompileGate(ctx context.Context, w io.Writer) error {
 		if bad := cgoPackages(listing, CgoFallbacks); len(bad) > 0 {
 			fmt.Fprintf(w, "FAIL %s: cgo files in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
 			errs = append(errs, fmt.Errorf("%s/%s: cmd/dsh must build without cgo: %s", t.GOOS, t.GOARCH, strings.Join(bad, "; ")))
+		} else {
+			fmt.Fprintf(w, "ok   %s: no unreviewed cgo file in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
+		}
+		// The cloud check reads the graph the release binary links (CGO_ENABLED=0) as
+		// well as the cgo listing, so a vendor import behind either build constraint fails.
+		built, err := c.command(ctx, mod, env, c.Go, "list", "-deps", "-f", cgoListFormat, "./cmd/dsh")
+		if err != nil {
+			fmt.Fprintf(w, "FAIL %s: go list -deps (%s/%s, listed with CGO_ENABLED=0)\n%s", c.rel(mod), t.GOOS, t.GOARCH, built)
+			errs = append(errs, fmt.Errorf("%s/%s: go list -deps ./cmd/dsh with CGO_ENABLED=0: %w", t.GOOS, t.GOARCH, err))
 			continue
 		}
-		fmt.Fprintf(w, "ok   %s: no unreviewed cgo file in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
-		if cloud := cloudPackages(listing); len(cloud) > 0 {
-			fmt.Fprintf(w, "FAIL %s: cloud vendor packages in the untagged cmd/dsh's graph (%s)\n", c.rel(mod), listed)
+		var cloud []string
+		for _, g := range []struct{ cgo, listing string }{{"0", built}, {"1", listing}} {
+			for _, p := range cloudPackages(g.listing) {
+				cloud = append(cloud, p+" (CGO_ENABLED="+g.cgo+")")
+			}
+		}
+		graphs := fmt.Sprintf("%s/%s, listed with CGO_ENABLED=0 and 1", t.GOOS, t.GOARCH)
+		if len(cloud) > 0 {
+			fmt.Fprintf(w, "FAIL %s: cloud vendor packages in the untagged cmd/dsh's graph (%s)\n", c.rel(mod), graphs)
 			errs = append(errs, fmt.Errorf("%s/%s: the untagged cmd/dsh links cloud vendor packages, allowed only under %s (D-M5-3): %s", t.GOOS, t.GOARCH, strings.Join(variants.CloudTags, ", "), strings.Join(cloud, ", ")))
 			continue
 		}
-		fmt.Fprintf(w, "ok   %s: no cloud vendor package in the untagged cmd/dsh's graph (%s)\n", c.rel(mod), t.GOOS+"/"+t.GOARCH)
+		fmt.Fprintf(w, "ok   %s: no cloud vendor package in the untagged cmd/dsh's graph (%s)\n", c.rel(mod), graphs)
 	}
 	if err := c.cloudBuilds(ctx, w, mod); err != nil {
 		errs = append(errs, err)

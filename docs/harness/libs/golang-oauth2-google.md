@@ -89,7 +89,7 @@ provider's own.
 |---|---|---|---|
 | `DH-T-GOOGLEADC-1` | local | `DH-LIB-GOOGLEADC-R3` | `harness-gate` cross-compile gate: the `dsh_vertex` build compiles and the untagged `go list -deps ./cmd/dsh` names no Google cloud package |
 | `DH-T-GOOGLEADC-2` | local | `DH-LIB-GOOGLEADC-R2`, `-R4` | `internal/testkit/cloudcred`: the fake metadata token endpoint requires `Metadata-Flavor: Google` and issues an expiring token |
-| `DH-T-GOOGLEADC-3` | local | this record | `modcheck`: every Google cloud module in a `go.mod` is listed in this file |
+| `DH-T-GOOGLEADC-3` | local | this record | `modcheck`: every Google cloud module in a `go.mod` is a row of the module table of section 5 |
 
 ## 9. Units dispositioned by this spec
 

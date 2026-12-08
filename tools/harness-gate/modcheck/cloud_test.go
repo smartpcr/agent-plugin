@@ -64,7 +64,57 @@ func TestCloudRegistryRecordsExist(t *testing.T) {
 
 func TestCloudJustificationsRejectUnnamedModule(t *testing.T) {
 	err := CheckCloudJustifications(withCloudRequire("github.com/aws/aws-sdk-go-v2/service/s3"), committedLibs())
-	wantFailure(t, err, "src/harness/go.mod:", "github.com/aws/aws-sdk-go-v2/service/s3", "aws-sdk-go-v2.md does not name", "M5-C-3")
+	wantFailure(t, err, "src/harness/go.mod:", "github.com/aws/aws-sdk-go-v2/service/s3", "aws-sdk-go-v2.md does not choose", "M5-C-3")
+}
+
+// TestCloudJustificationsRejectAlternative: a module the record names only as a
+// rejected option (cloud.google.com/go/auth) or in its usage notes, not in its
+// chosen-module table, is not approved.
+//
+//dsh:test DH-T-AWSSDK-3, DH-T-GOOGLEADC-3, DH-T-AZIDENTITY-3
+func TestCloudJustificationsRejectAlternative(t *testing.T) {
+	libs := committedLibs()
+	doc := string(libs["golang-oauth2-google.md"].Data)
+	if !strings.Contains(doc, "`cloud.google.com/go/auth`") {
+		t.Fatal("golang-oauth2-google.md no longer names cloud.google.com/go/auth; pick another rejected alternative")
+	}
+	err := CheckCloudJustifications(withCloudRequire("cloud.google.com/go/auth"), libs)
+	wantFailure(t, err, "cloud.google.com/go/auth", "golang-oauth2-google.md does not choose", "M5-C-3")
+
+	// A usage table and an option table name modules too; only chosen rows count.
+	doc = "## 2. How\n\n| Package | Why |\n|---|---|\n| `github.com/aws/x` | used |\n\n" +
+		ChoiceSection + "\n\n" + ChoiceHeader + " Licence |\n|---|---|---|\n| `github.com/aws/y` | v1 | MIT |\n\n| Option |\n|---|\n| `github.com/aws/z` |\n"
+	libs = fstest.MapFS{"aws-sdk-go-v2.md": {Data: []byte(doc)}}
+	if err := CheckCloudJustifications(withCloudRequire("github.com/aws/y"), libs); err != nil {
+		t.Errorf("chosen module rejected: %v", err)
+	}
+	for _, m := range []string{"github.com/aws/x", "github.com/aws/z"} {
+		wantFailure(t, CheckCloudJustifications(withCloudRequire(m), libs), m, "does not choose")
+	}
+}
+
+// TestChosenModulesRefusesAMalformedRecord: a record without the section, without the
+// table under it, with an empty table or with a row that is not one backticked path
+// approves nothing, and the check names why.
+func TestChosenModulesRefusesAMalformedRecord(t *testing.T) {
+	sep := "|---|---|\n"
+	for name, tc := range map[string]struct{ doc, want string }{
+		"no section":      {"# x\n" + ChoiceHeader + "\n" + sep + "| `a` | v1 |\n", "has no \"## 5. Go choice\" section"},
+		"table elsewhere": {ChoiceSection + "\n\n## 6. Notes\n" + ChoiceHeader + "\n" + sep + "| `a` | v1 |\n", "has no \"| Module | Version |\" table"},
+		"empty table":     {ChoiceSection + "\n" + ChoiceHeader + "\n" + sep + "\ntext\n", "has an empty"},
+		"bare cell":       {ChoiceSection + "\n" + ChoiceHeader + "\n" + sep + "| a | v1 |\n", "does not start with one backticked module path"},
+		"two paths":       {ChoiceSection + "\n" + ChoiceHeader + "\n" + sep + "| `a` `b` | v1 |\n", "does not start with one backticked module path"},
+	} {
+		if _, err := ChosenModules(tc.doc); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: ChosenModules = %v, want %q", name, err, tc.want)
+		}
+	}
+	libs := fstest.MapFS{"aws-sdk-go-v2.md": {Data: []byte("# AWS\n`github.com/aws/y`\n")}}
+	wantFailure(t, CheckCloudJustifications(withCloudRequire("github.com/aws/y"), libs), "aws-sdk-go-v2.md has no \"## 5. Go choice\" section", "M5-C-3")
+	got, err := ChosenModules(strings.ReplaceAll(ChoiceSection+"\n"+ChoiceHeader+"\n"+sep+"| `a` | v1 |\n| `b/c` | v2 |\n", "\n", "\r\n"))
+	if err != nil || len(got) != 2 || !got["a"] || !got["b/c"] {
+		t.Errorf("ChosenModules over CRLF = %v, %v; want a and b/c", got, err)
+	}
 }
 
 func TestCloudJustificationsRejectMissingRecord(t *testing.T) {

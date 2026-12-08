@@ -109,7 +109,7 @@ SDK's own retryer is not used, because the shared transport owns retries.
 |---|---|---|---|
 | `DH-T-AWSSDK-1` | local | `DH-LIB-AWSSDK-R3` | `harness-gate` cross-compile gate: the `dsh_bedrock` build compiles and the untagged `go list -deps ./cmd/dsh` names no `github.com/aws` package |
 | `DH-T-AWSSDK-2` | local | `DH-LIB-AWSSDK-R2`, `-R4` | `internal/testkit/cloudcred`: the fake Bedrock endpoint rejects a request whose SigV4 signature does not verify |
-| `DH-T-AWSSDK-3` | local | this record | `modcheck`: every `github.com/aws` module in a `go.mod` is listed in this file |
+| `DH-T-AWSSDK-3` | local | this record | `modcheck`: every `github.com/aws` module in a `go.mod` is a row of the module table of section 5 |
 
 ## 9. Units dispositioned by this spec
 
