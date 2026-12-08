@@ -550,15 +550,16 @@ func (r *Registry) Revisions() []RevisionStatus {
 // MountedChild is one enabled child a live revision mounted on its nested loader:
 // the declaration id and revision number, whether that revision is retired (an
 // edit or removal replaced it, and a lease still holds it), the child's key there
-// (its entry id in the layer "preset:<Preset>"), its component and whether its
-// fiber is active.
+// (its entry id in the layer "preset:<Preset>"), its component and its fiber's
+// state, never Disposed: Pending while it waits for a service, Loading, Active,
+// Failed or Unloading.
 type MountedChild struct {
 	Preset    string
 	Revision  int
 	Retired   bool
 	Key       string
 	Component string
-	Active    bool
+	State     cordis.FiberState
 }
 
 // Layer is the label of the nested loader's layer that supplied the child.
@@ -593,11 +594,15 @@ func (r *Registry) Mounted() []MountedChild {
 	for _, l := range revs {
 		for _, k := range l.rev.live {
 			f := l.rev.fiber(k)
-			if f == nil || f.State() == cordis.Disposed {
+			if f == nil {
+				continue
+			}
+			st := f.State()
+			if st == cordis.Disposed {
 				continue
 			}
 			out = append(out, MountedChild{Preset: l.rev.info.ID, Revision: l.rev.info.Revision, Retired: l.retired,
-				Key: k, Component: l.rev.children[k].Component, Active: f.State() == cordis.Active})
+				Key: k, Component: l.rev.children[k].Component, State: st})
 		}
 	}
 	return out

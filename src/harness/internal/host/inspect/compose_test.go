@@ -63,20 +63,24 @@ type noteConfig struct {
 	Root string `json:"root"`
 }
 
-// DH-T-EXT-12: Entries names the supplying layer and a preset-only entry. On a
-// real tree, host loader layer "host" composes agent.presets, one declaration
-// whose child tool.note host.inventory never lists (the preset mounts it on its own
-// nested loader), host.inventory and host.inspect. Entries lists the host entries
-// under "host" and the child as preset:solo/note under preset:solo, and Config
-// answers that child's schema from the catalogue.
+// DH-T-EXT-12: Entries names the supplying layer, the phase and a preset-only
+// entry. On a real tree, host loader layer "host" composes agent.presets, one
+// declaration solo whose child tool.note host.inventory never lists (the preset
+// mounts it on its own nested loader), a declaration idle whose child tool.wait
+// waits for a service nothing provides, host.inventory and host.inspect. Entries
+// lists the host entries under "host", active, the child as preset:solo/note under
+// preset:solo, active, and tool.wait under preset:idle, pending; Config answers
+// the note child's schema from the catalogue.
 func TestEntriesNameAPresetOnlyEntry(t *testing.T) {
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
 	note := cordis.Define("tool.note", func(*cordis.Context, noteConfig) error { return nil })
+	wait := cordis.Define("tool.wait", func(*cordis.Context, cordis.None) error { return nil }, cordis.WithInject("svc.missing"))
 	var cat *catalog.Catalog
 	cat, err := catalog.Build([]catalog.Item{
 		{Name: "tool.note", Component: note, Config: reflect.TypeFor[noteConfig]()},
+		{Name: "tool.wait", Component: wait},
 		{Name: "session.scope", Component: scope.Component},
 		{Name: inventory.Name, Component: inventory.Component, Provides: []string{inventory.Key.Name()}},
 		{Name: inspect.Name, Component: inspect.Component, Provides: []string{inspect.Key.Name()}},
@@ -93,7 +97,12 @@ func TestEntriesNameAPresetOnlyEntry(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	// layer is the host layer with declaration solo of one tool.note child, key.
+	// layer is the host layer with declaration solo of one tool.note child, key,
+	// and declaration idle of one tool.wait child.
+	idle, err := json.Marshal(agentpreset.Declaration{ID: "idle", Children: map[string]*agentpreset.Child{"wait": {Component: "tool.wait"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	layer := func(key, root string) loader.Layer {
 		solo, err := json.Marshal(agentpreset.Declaration{ID: "solo", Children: map[string]*agentpreset.Child{
 			key: {Component: "tool.note", Config: json.RawMessage(`{"root":"` + root + `"}`)}}})
@@ -104,6 +113,7 @@ func TestEntriesNameAPresetOnlyEntry(t *testing.T) {
 			{ID: "scope", Name: "session.scope"},
 			{ID: "presets", Name: agentpreset.RegistryName, Config: json.RawMessage(`{"default":"solo"}`)},
 			{ID: "solo", Name: agentpreset.DeclarationName, Config: solo},
+			{ID: "idle", Name: agentpreset.DeclarationName, Config: idle},
 			{ID: "inventory", Name: inventory.Name},
 			{ID: "inspect", Name: inspect.Name},
 		}}}}
@@ -125,12 +135,17 @@ func TestEntriesNameAPresetOnlyEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := page(t, reg, `{"limit":100}`).Entries
-	want := inspect.EntryRow{ID: "preset:solo#1/note", Kind: string(inventory.KindComponent), Name: "tool.note", Layer: "preset:solo",
-		Preset: "solo", Revision: 1}
+	want := inspect.EntryRow{ID: "preset:solo#1/note", Kind: string(inventory.KindComponent), Name: "tool.note", Phase: inspect.PhaseActive,
+		Layer: "preset:solo", Preset: "solo", Revision: 1}
 	if !slices.Contains(rows, want) {
 		t.Fatalf("Entries %+v lacks the preset-only entry %+v", rows, want)
 	}
-	if !slices.Contains(rows, inspect.EntryRow{ID: "inspect", Kind: string(inventory.KindComponent), Name: inspect.Name, Layer: "host"}) {
+	waiting := inspect.EntryRow{ID: "preset:idle#1/wait", Kind: string(inventory.KindComponent), Name: "tool.wait", Phase: "pending",
+		Layer: "preset:idle", Preset: "idle", Revision: 1}
+	if !slices.Contains(rows, waiting) {
+		t.Fatalf("Entries %+v lacks the child waiting for svc.missing %+v", rows, waiting)
+	}
+	if !slices.Contains(rows, inspect.EntryRow{ID: "inspect", Kind: string(inventory.KindComponent), Name: inspect.Name, Phase: inspect.PhaseActive, Layer: "host"}) {
 		t.Fatalf("Entries %+v does not name host.inspect's layer", rows)
 	}
 	schemaOf := func(entry string) (inspect.ConfigShape, error) {
@@ -167,8 +182,8 @@ func TestEntriesNameAPresetOnlyEntry(t *testing.T) {
 	host.WaitAll()
 	retired := want
 	retired.Retired = true
-	memo := inspect.EntryRow{ID: "preset:solo#2/memo", Kind: string(inventory.KindComponent), Name: "tool.note", Layer: "preset:solo",
-		Preset: "solo", Revision: 2}
+	memo := inspect.EntryRow{ID: "preset:solo#2/memo", Kind: string(inventory.KindComponent), Name: "tool.note", Phase: inspect.PhaseActive,
+		Layer: "preset:solo", Preset: "solo", Revision: 2}
 	rows = page(t, reg, `{"limit":100}`).Entries
 	if !slices.Contains(rows, retired) || !slices.Contains(rows, memo) {
 		t.Fatalf("after the edit Entries %+v, want the held %+v and the current %+v", rows, retired, memo)

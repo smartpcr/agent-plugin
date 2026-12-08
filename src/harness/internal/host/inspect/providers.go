@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"runtime"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
@@ -83,22 +84,31 @@ func Builtin(src Sources) []Provider {
 	return []Provider{entries(src), configs(src), toolsProvider(src), events(src), plugins(src), protocol(), runtimeProvider(src)}
 }
 
-// EntryRow is one row of the composed tree. A child an agent preset mounted on its
-// own nested loader has the id "preset:<preset>#<revision>/<key>", that layer,
-// Preset and Revision set, and Retired while an edit or removal has replaced its
-// revision but a session still holds it.
+// EntryRow is one row of the composed tree. Phase is PhaseActive for every row of
+// the host inventory, which lists active entries only, and the lower-case fiber
+// state of a preset child: "pending" while it waits for a service, "loading",
+// "active", "failed" or "unloading". A child an agent preset mounted on its own
+// nested loader has the id "preset:<preset>#<revision>/<key>", that layer, Preset
+// and Revision set, and Retired while an edit or removal has replaced its revision
+// but a session still holds it.
 type EntryRow struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
 	Name     string `json:"name"`
+	Phase    string `json:"phase"`
 	Layer    string `json:"layer,omitempty"`
 	Preset   string `json:"preset,omitempty"`
 	Revision int    `json:"revision,omitempty"`
 	Retired  bool   `json:"retired,omitempty"`
 }
 
+// PhaseActive is the phase of an entry whose fiber is active.
+const PhaseActive = "active"
+
+func phase(s cordis.FiberState) string { return strings.ToLower(s.String()) }
+
 // entryRows are the host inventory's rows and then every child a live preset
-// revision mounted, current or retired.
+// revision mounted, current or retired, in whatever phase its fiber is.
 func entryRows(src Sources) ([]EntryRow, error) {
 	inv, err := lookup(src.Inventory, "host.inventory")
 	if err != nil {
@@ -106,11 +116,11 @@ func entryRows(src Sources) ([]EntryRow, error) {
 	}
 	var rows []EntryRow
 	for _, e := range inv.List() {
-		rows = append(rows, EntryRow{ID: e.Component, Kind: string(e.Kind), Name: e.Name, Layer: e.Bundle})
+		rows = append(rows, EntryRow{ID: e.Component, Kind: string(e.Kind), Name: e.Name, Phase: PhaseActive, Layer: e.Bundle})
 	}
 	if src.Presets != nil {
 		for _, c := range src.Presets() {
-			rows = append(rows, EntryRow{ID: c.ID(), Kind: string(inventory.KindComponent), Name: c.Component,
+			rows = append(rows, EntryRow{ID: c.ID(), Kind: string(inventory.KindComponent), Name: c.Component, Phase: phase(c.State),
 				Layer: c.Layer(), Preset: c.Preset, Revision: c.Revision, Retired: c.Retired})
 		}
 	}
