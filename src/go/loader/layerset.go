@@ -428,8 +428,8 @@ func (s *LayerSet) readLocked() bool {
 	s.report(issues)
 	assignStableIDs(theirs, "", s.base)
 	merged, conflicts := merge(s.base, s.loader.Snapshot(), theirs)
-	for _, id := range conflicts {
-		s.ctx.Logger().Errorf("entry %q was changed both in a layer file and at runtime; the file wins", id)
+	for _, c := range conflicts {
+		s.ctx.Logger().Errorf("%s", c.describe("a layer file"))
 	}
 	publish, err := s.loader.applyDeferred(merged, issues)
 	if err != nil {
@@ -603,10 +603,10 @@ func (s *LayerSet) writeFile(layer *layerState, runtime []EntryOptions, text []b
 		theirs, _, issues = Compose(layers)
 		s.report(issues)
 		assignStableIDs(theirs, "", s.base)
-		var conflicts []string
+		var conflicts []conflict
 		merged, conflicts = merge(s.base, runtime, theirs)
-		for _, id := range conflicts {
-			s.ctx.Logger().Errorf("entry %q was changed both in a layer file and at runtime; the file wins", id)
+		for _, c := range conflicts {
+			s.ctx.Logger().Errorf("%s", c.describe("a layer file"))
 		}
 		if text, _, err = s.render(layer, doc, doc.Ops, merged); err != nil {
 			return err

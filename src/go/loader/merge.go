@@ -1,7 +1,11 @@
 package loader
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
 )
 
 // node is one entry of a flattened tree, for merging. Its options keep the source
@@ -76,11 +80,30 @@ func assignStableIDs(entries []EntryOptions, parentID string, previous []EntryOp
 	}
 }
 
-// merge is a three-way merge per entry of the file's version (theirs) and the
-// runtime's (ours) against the last version synced with the file (base). An entry
-// changed on one side takes that side; changed on both sides differently, the file
-// wins and the id is reported as a conflict.
-func merge(base, ours, theirs []EntryOptions) (merged []EntryOptions, conflicts []string) {
+// conflict is one value both the file and the runtime changed differently since the
+// last sync; the file's value was kept. Field is the entry field ("name", "config",
+// "config.port") or empty when the entry itself was removed on one side and edited
+// on the other.
+type conflict struct {
+	ID    string
+	Field string
+}
+
+// describe describes the conflict for the log, naming the file it was read from.
+func (c conflict) describe(file string) string {
+	if c.Field == "" {
+		return fmt.Sprintf("entry %q was changed both in %s and at runtime; the file wins", c.ID, file)
+	}
+	return fmt.Sprintf("field %q of entry %q was changed both in %s and at runtime; the file wins", c.Field, c.ID, file)
+}
+
+// merge is a three-way merge per entry field of the file's version (theirs) and the
+// runtime's (ours) against the last version synced with the file (base). A field
+// changed on one side takes that side, so edits to different fields of one entry
+// both survive; a field changed on both sides differently keeps the file's value
+// and is reported as one conflict. The keys of an object config are merged the same
+// way. An entry removed on one side and edited on the other follows the file.
+func merge(base, ours, theirs []EntryOptions) (merged []EntryOptions, conflicts []conflict) {
 	b, _ := flattenTree(base)
 	o, ourOrder := flattenTree(ours)
 	t, theirOrder := flattenTree(theirs)
@@ -102,8 +125,15 @@ func merge(base, ours, theirs []EntryOptions) (merged []EntryOptions, conflicts 
 			pick, ok = t[id]
 		case theirShape == baseShape || ourShape == theirShape:
 			pick, ok = o[id]
+		case ourShape != "" && theirShape != "":
+			pick, ok = t[id], true
+			var fields []string
+			pick.options, fields = mergeFields(b[id].options, o[id].options, t[id].options)
+			for _, field := range fields {
+				conflicts = append(conflicts, conflict{ID: id, Field: field})
+			}
 		default:
-			conflicts = append(conflicts, id)
+			conflicts = append(conflicts, conflict{ID: id})
 			pick, ok = t[id]
 		}
 		if ok {
@@ -150,6 +180,146 @@ func merge(base, ours, theirs []EntryOptions) (merged []EntryOptions, conflicts 
 		merged = []EntryOptions{}
 	}
 	return merged, conflicts
+}
+
+// entryField is one field of an entry as the merge compares and takes it.
+type entryField struct {
+	name  string
+	equal func(a, b EntryOptions) bool
+	take  func(to *EntryOptions, from EntryOptions)
+}
+
+// entryFields are the fields merged as a whole; config is merged per key.
+var entryFields = []entryField{
+	{"name", func(a, b EntryOptions) bool { return a.Name == b.Name },
+		func(to *EntryOptions, from EntryOptions) { to.Name = from.Name }},
+	{"group", func(a, b EntryOptions) bool { return a.Group == b.Group },
+		func(to *EntryOptions, from EntryOptions) { to.Group = from.Group }},
+	{"disabled", func(a, b EntryOptions) bool { return a.Disabled == b.Disabled && a.DisabledExpr == b.DisabledExpr },
+		func(to *EntryOptions, from EntryOptions) {
+			to.Disabled, to.DisabledExpr = from.Disabled, from.DisabledExpr
+		}},
+	{"inject", func(a, b EntryOptions) bool { return slices.Equal(a.Inject, b.Inject) },
+		func(to *EntryOptions, from EntryOptions) { to.Inject = slices.Clone(from.Inject) }},
+	{"isolate", func(a, b EntryOptions) bool { return maps.Equal(a.Isolate, b.Isolate) },
+		func(to *EntryOptions, from EntryOptions) { to.Isolate = from.Clone().Isolate }},
+	{"intercept", func(a, b EntryOptions) bool {
+		return maps.EqualFunc(a.Intercept, b.Intercept, func(x, y json.RawMessage) bool { return jsonEqual(x, y) })
+	}, func(to *EntryOptions, from EntryOptions) { to.Intercept = from.Clone().Intercept }},
+}
+
+// mergeFields merges one entry changed on both sides: it starts from the file's
+// version, so the entry keeps its source positions, takes each field only the
+// runtime changed, and returns the fields both changed differently.
+func mergeFields(base, ours, theirs EntryOptions) (EntryOptions, []string) {
+	result := theirs.Clone()
+	var conflicts []string
+	edited := false
+	for _, field := range entryFields {
+		ourChange, theirChange := !field.equal(ours, base), !field.equal(theirs, base)
+		switch {
+		case ourChange && !theirChange:
+			field.take(&result, ours)
+			edited = true
+		case ourChange && !field.equal(ours, theirs):
+			conflicts = append(conflicts, field.name)
+		}
+	}
+	config, keys := mergeConfig(base.Config, ours.Config, theirs.Config)
+	if !jsonEqual(config, theirs.Config) {
+		result.Config = config
+		edited = true
+	}
+	conflicts = append(conflicts, keys...)
+	if edited {
+		// drops decoding issues that no longer describe the entry
+		result = result.Clone()
+	}
+	return result, conflicts
+}
+
+// mergeConfig merges three versions of a config. When all three are objects (or
+// absent) each top-level key is merged on its own; otherwise the config is one
+// value. It returns the merged config and the paths both sides changed differently.
+func mergeConfig(base, ours, theirs json.RawMessage) (json.RawMessage, []string) {
+	switch {
+	case jsonEqual(ours, base):
+		return theirs, nil
+	case jsonEqual(theirs, base) || jsonEqual(ours, theirs):
+		return slices.Clone(ours), nil
+	}
+	_, baseValues, baseOK := objectMembers(base)
+	ourKeys, ourValues, ourOK := objectMembers(ours)
+	theirKeys, theirValues, theirOK := objectMembers(theirs)
+	if !baseOK || !ourOK || !theirOK {
+		return theirs, []string{"config"}
+	}
+	keys := slices.Clone(theirKeys)
+	for _, key := range ourKeys {
+		if _, ok := theirValues[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	same := func(a, b map[string]json.RawMessage, key string) bool {
+		x, inA := a[key]
+		y, inB := b[key]
+		return inA == inB && (!inA || jsonEqual(x, y))
+	}
+	var conflicts []string
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for _, key := range keys {
+		from := theirValues
+		switch {
+		case same(ourValues, baseValues, key):
+		case same(theirValues, baseValues, key) || same(ourValues, theirValues, key):
+			from = ourValues
+		default:
+			conflicts = append(conflicts, "config."+key)
+		}
+		value, ok := from[key]
+		if !ok {
+			continue // removed
+		}
+		if out.Len() > 1 {
+			out.WriteByte(',')
+		}
+		name, _ := json.Marshal(key)
+		out.Write(name)
+		out.WriteByte(':')
+		out.Write(value)
+	}
+	out.WriteByte('}')
+	return json.RawMessage(out.Bytes()), conflicts
+}
+
+// objectMembers decodes a JSON object into its keys in order and their values; an
+// absent value is an empty object, and ok is false for anything but an object.
+func objectMembers(raw json.RawMessage) (keys []string, values map[string]json.RawMessage, ok bool) {
+	values = map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, values, true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, nil, false
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, isKey := token.(string)
+		if err != nil || !isKey {
+			return nil, nil, false
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, nil, false
+		}
+		if _, seen := values[key]; !seen {
+			keys = append(keys, key)
+		}
+		values[key] = value
+	}
+	return keys, values, true
 }
 
 // parse decodes a file's text with codec; the entries keep the positions they were

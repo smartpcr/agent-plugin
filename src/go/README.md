@@ -240,8 +240,9 @@ component's own schema. With `Watch`, edits to the file reconcile the live tree
   concurrently, so when two of them provide the same service in one realm, which one
   wins is not specified; the other fails as already registered.
 - **File sync.** All reads and writes run on one serial loop. File edits and runtime
-  edits are merged per entry against the last content synced with the file; if both
-  sides changed the same entry differently, the file wins and the conflict is logged. A
+  edits are merged per entry field (and per top-level key of an object config) against
+  the last content synced with the file; if both sides changed the same field
+  differently, the file wins and the conflict is logged. A
   runtime edit made while a reload is being applied is kept. Writes go through a
   temporary file that is renamed over the config, retried while it is locked, and never
   replace a file that changed since it was last read.
@@ -426,6 +427,22 @@ upstream; tests in `cordis/unload_test.go`):
   a start without an end (the harness watchdog reports it). Each observer is protected
   on its own: a panic in one is logged once per tree, the later observers still get the
   event and the cleanup proceeds.
+- **Owned subscriptions** (`DH-D-CORDIS-6`; `cordis/subscribe_test.go`).
+  `ctx.OnFiber(fn)` and `ctx.OnStatus(fn)` subscribe to fiber creation/disposal and
+  status changes as an effect of the subscribing fiber (labels `ctx.OnFiber()` and
+  `ctx.OnStatus()`): disposing that fiber, or the returned `EffectHandle`, ends the
+  subscription, and no callback runs after it ended. A callback that panics is isolated
+  and logged on the subscriber's logger; later subscribers still run.
+  `ctx.Internal().OnPlugin / OnStatus` stay as unowned listeners.
+- **Tree accessors** (`DH-D-CORDIS-11`). `Fiber.Children()` returns the live child fibers
+  in creation order and `Fiber.Provides()` the names of the services the fiber currently
+  provides. Both are copies taken under the tree lock: reading notifies no subscriber
+  and mutating the copy changes nothing.
+- **Per-field merge** (`DH-D-LOADER-9`; `loader/merge_internal_test.go`). The loader's
+  three-way file sync compares each field of an entry, and each top-level key of an
+  object config, so a file edit and a runtime edit to different fields of one entry
+  both survive. A field both sides changed differently keeps the file's value and logs
+  one conflict naming the entry and field.
 
 ## Upstream
 
