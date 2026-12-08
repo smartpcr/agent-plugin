@@ -158,8 +158,9 @@ func TestDshDependsOnNoChromedp(t *testing.T) {
 
 // TestSeededTreeFailsRule9 loads the committed testdata/chromedp module, where
 // internal/ui imports a chromedp stand-in and cmd/dsh imports internal/ui, and
-// runs every harness rule over it: exactly the two halves of rule 9 fail, and
-// internal/testkit/browser importing chromedp passes (TC-10s).
+// runs every harness rule over it: exactly rule 9 (cmd/dsh links chromedp) and
+// M5 rule 4 (a second importer) fail, and internal/testkit/browser importing
+// chromedp passes (TC-10s).
 func TestSeededTreeFailsRule9(t *testing.T) {
 	pkgs := goListDir(t, filepath.Join("testdata", "chromedp"), "GOWORK=off")
 	var got []string
@@ -170,16 +171,94 @@ func TestSeededTreeFailsRule9(t *testing.T) {
 	}
 	ui := HarnessModule + "/internal/ui"
 	chromedp := ChromedpModule + "/chromedp"
+	owners := BrowserPackage + " or " + BrowserCDPPackage
 	want := []string{
-		ui + " imports " + chromedp + "; only " + BrowserPackage + " may",
-		ui + " test imports " + chromedp + "; only " + BrowserPackage + " may",
-		HarnessModule + "/internal/report test imports " + chromedp + "; only " + BrowserPackage + " may",
+		ui + " imports " + chromedp + "; only " + owners + " may",
+		ui + " test imports " + chromedp + "; only " + owners + " may",
+		HarnessModule + "/internal/report test imports " + chromedp + "; only " + owners + " may",
 		DshCommand + " depends on " + chromedp + " through " + DshCommand + " -> " + ui + " -> " + chromedp,
 	}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("violations over testdata/chromedp:\n got  %q\n want %q", got, want)
+	}
+}
+
+// TestSecondChromedpImporterRejected is the stage 1.3 scenario "Second chromedp
+// importer rejected": in an in-memory graph where internal/media/browser/tools
+// imports chromedp beside its two owners, M5 rule 4 reports exactly one
+// violation, naming internal/media/browser/tools.
+func TestSecondChromedpImporterRejected(t *testing.T) {
+	r := ruleNamed(t, "M5 rule 4: single importer")
+	tools := HarnessModule + "/internal/media/browser/tools"
+	got := r.Check([]Package{
+		{ImportPath: BrowserPackage, Imports: []string{ChromedpModule + "/chromedp"}},
+		{ImportPath: BrowserCDPPackage, Imports: []string{ChromedpModule + "/cdproto/page"}},
+		{ImportPath: tools, Imports: []string{"fmt", ChromedpModule + "/chromedp"}},
+		{ImportPath: UpstreamImportPackage, Imports: []string{ZstdModule}},
+		{ImportPath: ListenPackage, Imports: []string{ZstdModule, "github.com/klauspost/compress/gzhttp"}},
+	})
+	if len(got) != 1 || !strings.HasPrefix(got[0], tools+" imports "+ChromedpModule+"/chromedp; only ") {
+		t.Fatalf("%s = %q, want one violation naming %s", r.Name, got, tools)
+	}
+	if got := r.Check([]Package{{ImportPath: HarnessModule + "/internal/session/store", TestImports: []string{ZstdModule}}}); len(got) != 1 {
+		t.Fatalf("a test-side zstd import outside its owners = %q, want one violation", got)
+	}
+}
+
+// TestCloudImportPerTag is the stage 1.3 scenario "Build-tag rule flags a
+// misplaced cloud import": over in-memory graphs per tag, an untagged package
+// importing an AWS SDK path is the one violation, and the dsh_bedrock graph
+// importing it only from internal/llm/provider/bedrock passes. The provider
+// importing its SDK in a graph without its tag fails rule 3, and so does a
+// default cmd/dsh that links a cloud SDK.
+func TestCloudImportPerTag(t *testing.T) {
+	aws := "github.com/aws/aws-sdk-go-v2/config"
+	misplaced := HarnessModule + "/internal/llm/route"
+	evaluate := func(tag string, pkgs []Package) []string {
+		var got []string
+		for _, r := range TaggedRules(tag) {
+			if strings.HasPrefix(r.Name, "M5 rule") {
+				got = append(got, r.Check(pkgs)...)
+			}
+		}
+		return got
+	}
+	def := evaluate("", []Package{{ImportPath: misplaced, Imports: []string{aws}}})
+	if len(def) != 1 || !strings.HasPrefix(def[0], misplaced+" imports "+aws+"; only "+BedrockPackage+" may") {
+		t.Fatalf("default graph: %q, want one violation naming %s", def, misplaced)
+	}
+	if got := evaluate("dsh_bedrock", []Package{{ImportPath: DshCommand, Imports: []string{BedrockPackage}}, {ImportPath: BedrockPackage, Imports: []string{aws}}, {ImportPath: aws}}); len(got) != 0 {
+		t.Fatalf("dsh_bedrock graph: %q, want no violation", got)
+	}
+	got := evaluate("dsh_vertex", []Package{{ImportPath: BedrockPackage, Imports: []string{aws}}})
+	if len(got) != 1 || !strings.Contains(got[0], "compiles only under -tags dsh_bedrock") {
+		t.Fatalf("bedrock in the dsh_vertex graph: %q, want the rule 3 violation", got)
+	}
+	got = evaluate("", []Package{{ImportPath: DshCommand, Imports: []string{BedrockPackage}}, {ImportPath: BedrockPackage, Imports: []string{aws}}, {ImportPath: aws}})
+	if len(got) != 2 || !strings.Contains(got[0], "in the default build") || !strings.HasPrefix(got[1], DshCommand+" depends on "+aws) {
+		t.Fatalf("bedrock in the default graph: %q, want the provider and cmd/dsh named", got)
+	}
+	if len(TaggedRules("")) <= 2 || len(TaggedRules("dsh_azure")) != 2 {
+		t.Fatal("the default build runs every harness rule and a tagged build M5 rules 3 and 4")
+	}
+}
+
+// TestDshDefaultBuildLinksNoCloudModule is the stage 1.3 scenario "Default build
+// links no cloud module" over the real module: `go list -deps ./cmd/dsh` with no
+// tag lists no AWS, Google Cloud or Azure SDK path (INV-M5-6, M5-TC-57).
+func TestDshDefaultBuildLinksNoCloudModule(t *testing.T) {
+	deps := goListDeps(t, moduleDirs[HarnessModule], "./cmd/dsh")
+	if !slices.ContainsFunc(deps, func(p Package) bool { return p.ImportPath == DshCommand }) {
+		t.Fatalf("go list -deps ./cmd/dsh did not list %s", DshCommand)
+	}
+	for _, p := range deps {
+		for _, cm := range CloudModules {
+			if within(p.ImportPath, cm.Module) {
+				t.Errorf("the default build links %s (module %s, owner %s under -tags %s)", p.ImportPath, cm.Module, cm.Owner, cm.Tag)
+			}
+		}
 	}
 }
 
@@ -752,6 +831,58 @@ func TestSpawns(t *testing.T) {
 	}
 	if _, err := Spawns(fstest.MapFS{}); err == nil {
 		t.Fatal("an empty tree passed")
+	}
+}
+
+// TestNoDetachOutsideTheAllowList is C242 rule 7 over the real harness module:
+// only the directories of DetachAllowed set subprocess.Spec.Detach (INV-M5-17).
+func TestNoDetachOutsideTheAllowList(t *testing.T) {
+	found, err := Detaches(os.DirFS(moduleDirs[HarnessModule]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range found {
+		t.Error(f)
+	}
+}
+
+// TestDetaches is the stage 1.3 scenario "Detach outside the allow-list
+// rejected": in an in-memory tree where internal/x/oar and internal/host/openpath
+// both set Detach: true, exactly one violation names internal/x/oar; the other
+// cases prove each form is found and each exemption honoured.
+func TestDetaches(t *testing.T) {
+	const sp = `import "` + SubprocessPackage + `"` + "\n"
+	file := func(src string) *fstest.MapFile { return &fstest.MapFile{Data: []byte("package p\n" + src)} }
+	detached := file(sp + `var _ = subprocess.Spec{Argv: nil, Detach: true}`)
+	found, err := Detaches(fstest.MapFS{"internal/x/oar/oar.go": detached, "internal/host/openpath/open.go": detached})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || !strings.HasPrefix(found[0], "internal/x/oar sets subprocess.Spec.Detach (internal/x/oar/oar.go:3:") {
+		t.Fatalf("Detaches = %q, want one violation naming internal/x/oar", found)
+	}
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		found int
+	}{
+		{"every allowed directory", fstest.MapFS{"internal/host/launch/a.go": detached, "internal/world/subprocess/subprocesstest/a.go": detached, "internal/testkit/scenariodriver/a.go": detached}, 0},
+		{"false is owned", fstest.MapFS{"a/a.go": file(sp + `var _ = subprocess.Spec{Detach: false}`)}, 0},
+		{"a variable", fstest.MapFS{"a/a.go": file(sp + `func f(on bool) subprocess.Spec { return subprocess.Spec{Detach: on} }`)}, 1},
+		{"renamed import, pointer", fstest.MapFS{"a/a.go": file(`import s "` + SubprocessPackage + `"` + "\n" + `var _ = &s.Spec{Detach: true}`)}, 1},
+		{"an assignment", fstest.MapFS{"a/a.go": file(sp + `func f(s *subprocess.Spec) { s.Detach = true }`)}, 1},
+		{"two places, one directory", fstest.MapFS{"a/a.go": detached, "a/b.go": detached}, 1},
+		{"inside the spawn package", fstest.MapFS{SpawnOwner + "/a.go": file(`type Spec struct{ Detach bool }; var _ = Spec{Detach: true}`)}, 1},
+		{"a Detach of another type", fstest.MapFS{"a/a.go": file(`type w struct{ Detach bool }; func f(x w) { x.Detach = true }; var _ = w{Detach: true}`)}, 0},
+		{"reading it", fstest.MapFS{"a/a.go": file(sp + `func f(s subprocess.Spec) bool { return s.Detach }`)}, 0},
+		{"tests and testdata are exempt", fstest.MapFS{"a/a.go": file(""), "a/a_test.go": detached, "a/testdata/x.go": detached}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			found, err := Detaches(tc.files)
+			if err != nil || len(found) != tc.found {
+				t.Fatalf("Detaches = %q, %v; want %d", found, err, tc.found)
+			}
+		})
 	}
 }
 

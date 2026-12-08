@@ -11,13 +11,24 @@ import (
 // OneSpawn reports an os/exec import outside internal/world/subprocess: every
 // program is started through that one package (SP-12). It also reports a
 // subprocess.Spec literal that sets no Launch: every start carries a launch plan,
-// which the one starter executes (DH-D-EXEC-4, C38).
+// which the one starter executes (DH-D-EXEC-4, C38); and a Spec whose Detach is
+// set outside DetachAllowed (C242 rule 7, INV-M5-17).
 var OneSpawn = newAnalyzer("onespawn",
-	"forbid importing os/exec outside internal/world/subprocess (SP-12) and a subprocess.Spec literal without Launch (DH-D-EXEC-4)",
+	"forbid importing os/exec outside internal/world/subprocess (SP-12), a subprocess.Spec literal without Launch (DH-D-EXEC-4) and Spec.Detach outside its allow-list (INV-M5-17)",
 	OneSpawnFindings)
 
 // SpawnPackage is the only package directory that may import os/exec.
 const SpawnPackage = "internal/world/subprocess"
+
+// DetachAllowed are the package directories whose non-test files may set
+// subprocess.Spec.Detach (C242 rule 7, INV-M5-17): the browser opener, the "open
+// in" launcher and the two test packages. Every other start is owned.
+var DetachAllowed = []string{
+	"internal/host/launch",
+	"internal/host/openpath",
+	"internal/world/subprocess/subprocesstest",
+	"internal/testkit/scenariodriver",
+}
 
 // OneSpawnFindings is the onespawn predicate. Test files are not checked: SP-12 and
 // the required plan are rules of the product's spawn path, a test may launch the
@@ -30,7 +41,16 @@ func OneSpawnFindings(filename string, file *ast.File, info *types.Info) []Findi
 	// not depend on the platform the analyzer runs on.
 	dir := "/" + strings.Trim(path.Dir(strings.ReplaceAll(filename, `\`, "/")), "/") + "/"
 	inside := strings.HasSuffix(dir, "/"+SpawnPackage+"/")
+	detachOK := false
+	for _, d := range DetachAllowed {
+		detachOK = detachOK || strings.HasSuffix(dir, "/"+d+"/")
+	}
 	var out []Finding
+	detached := func(pos ast.Node) {
+		if !detachOK {
+			out = append(out, Finding{Pos: pos.Pos(), Message: "subprocess.Spec.Detach set outside " + strings.Join(DetachAllowed, ", ") + ": every other start is owned (INV-M5-17)"})
+		}
+	}
 	if !inside {
 		for _, imp := range file.Imports {
 			if imp.Path.Value == `"os/exec"` {
@@ -39,13 +59,79 @@ func OneSpawnFindings(filename string, file *ast.File, info *types.Info) []Findi
 		}
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
-		lit, ok := n.(*ast.CompositeLit)
-		if ok && isSpawnSpec(file, info, lit, inside) && !setsLaunch(lit) {
-			out = append(out, Finding{Pos: lit.Pos(), Message: "subprocess.Spec without Launch: every start carries a launch plan (DH-D-EXEC-4)"})
+		switch n := n.(type) {
+		case *ast.CompositeLit:
+			if !isSpawnSpec(file, info, n, inside) {
+				return true
+			}
+			if !setsLaunch(n) {
+				out = append(out, Finding{Pos: n.Pos(), Message: "subprocess.Spec without Launch: every start carries a launch plan (DH-D-EXEC-4)"})
+			}
+			if kv := keyed(n, "Detach"); kv != nil && !isFalse(kv.Value) {
+				detached(kv)
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range n.Lhs {
+				sel, ok := lhs.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Detach" || !isSpecValue(file, info, sel.X, inside) {
+					continue
+				}
+				if len(n.Rhs) != len(n.Lhs) || !isFalse(n.Rhs[i]) {
+					detached(sel)
+				}
+			}
 		}
 		return true
 	})
 	return out
+}
+
+// keyed returns the element of lit keyed name, or nil.
+func keyed(lit *ast.CompositeLit, name string) *ast.KeyValueExpr {
+	for _, e := range lit.Elts {
+		if kv, ok := e.(*ast.KeyValueExpr); ok {
+			if k, ok := kv.Key.(*ast.Ident); ok && k.Name == name {
+				return kv
+			}
+		}
+	}
+	return nil
+}
+
+// isFalse reports whether e is the constant false: the one Detach value that
+// starts an owned child.
+func isFalse(e ast.Expr) bool {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	return ok && id.Name == "false"
+}
+
+// isSpecValue reports whether x, the operand of a field assignment, is a
+// subprocess.Spec or a pointer to one. With type information its type decides;
+// without it, any operand in a file of or importing the spawn package counts,
+// since a Detach field there is the Spec's.
+func isSpecValue(file *ast.File, info *types.Info, x ast.Expr, inside bool) bool {
+	if info != nil {
+		if t := info.TypeOf(x); t != nil {
+			if p, ok := types.Unalias(t).(*types.Pointer); ok {
+				t = p.Elem()
+			}
+			named, ok := types.Unalias(t).(*types.Named)
+			if !ok {
+				return false
+			}
+			obj := named.Obj()
+			return obj.Name() == "Spec" && obj.Pkg() != nil && isSpawnPath(obj.Pkg().Path())
+		}
+	}
+	if inside {
+		return true
+	}
+	for _, imp := range file.Imports {
+		if p, err := strconv.Unquote(imp.Path.Value); err == nil && isSpawnPath(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // isSpawnPath reports whether p is the import path of the spawn package.

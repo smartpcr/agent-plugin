@@ -76,6 +76,15 @@ func TestPredicatesOnInMemorySource(t *testing.T) {
 		{"onespawn spec of a lookalike", OneSpawnFindings, "internal/tools/a.go", "package tools\nimport \"example.com/m/internal/world/subprocessx\"\nvar s = subprocessx.Spec{}", 0},
 		{"onespawn bare spec inside", OneSpawnFindings, "internal/world/subprocess/a.go", "package subprocess\nvar s = Spec{Argv: nil}", 1},
 		{"onespawn bare spec elsewhere", OneSpawnFindings, "internal/cli/a.go", "package cli\nvar s = Spec{Argv: nil}", 0},
+		{"onespawn detach outside the allow-list", OneSpawnFindings, "internal/x/oar/a.go", "package oar\nimport \"example.com/m/internal/world/subprocess\"\nvar s = subprocess.Spec{Launch: l, Detach: true}", 1},
+		{"onespawn detach in openpath", OneSpawnFindings, "internal/host/openpath/a.go", "package openpath\nimport \"example.com/m/internal/world/subprocess\"\nvar s = subprocess.Spec{Launch: l, Detach: true}", 0},
+		{"onespawn detach in the browser opener windows path", OneSpawnFindings, `C:\r\src\harness\internal\host\launch\open.go`, "package launch\nimport \"example.com/m/internal/world/subprocess\"\nvar s = subprocess.Spec{Launch: l, Detach: true}", 0},
+		{"onespawn detach in the test packages", OneSpawnFindings, "internal/testkit/scenariodriver/a.go", "package scenariodriver\nimport \"example.com/m/internal/world/subprocess\"\nvar s = subprocess.Spec{Launch: l, Detach: on}", 0},
+		{"onespawn detach false", OneSpawnFindings, "internal/x/oar/a.go", "package oar\nimport \"example.com/m/internal/world/subprocess\"\nvar s = subprocess.Spec{Launch: l, Detach: false}", 0},
+		{"onespawn detach assigned", OneSpawnFindings, "internal/x/oar/a.go", "package oar\nimport \"example.com/m/internal/world/subprocess\"\nfunc f(s subprocess.Spec) { s.Detach = (true) }", 1},
+		{"onespawn detach lookalike dir", OneSpawnFindings, "internal/host/openpathx/a.go", "package openpathx\nimport \"example.com/m/internal/world/subprocess\"\nvar s = subprocess.Spec{Launch: l, Detach: true}", 1},
+		{"onespawn detach in a test", OneSpawnFindings, "internal/x/oar/a_test.go", "package oar\nimport \"example.com/m/internal/world/subprocess\"\nvar s = subprocess.Spec{Launch: l, Detach: true}", 0},
+		{"onespawn detach of another type", OneSpawnFindings, "internal/x/oar/a.go", "package oar\nfunc f(w struct{ Detach bool }) { w.Detach = true }", 0},
 		{"scenarioimport internal", ScenarioImportFindings, "s_test.go", "package s\nimport (\"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario\"; \"github.com/smartpcr/agent-plugin/src/harness/internal/agent\")", 1},
 		{"scenarioimport allowed", ScenarioImportFindings, "s_test.go", "package s\nimport (\"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario\"; \"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher\"; \"github.com/smartpcr/agent-plugin/src/sdk/sdk\"; \"os\")", 0},
 		{"scenarioimport bare internal", ScenarioImportFindings, "s_test.go", "package s\nimport (\"internal/testkit/scenario\"; \"internal/agent\"; \"internal/testkit/scenariox\")", 2},
@@ -110,7 +119,7 @@ func TestPredicatesOnInMemorySource(t *testing.T) {
 func TestAnalyzersOnFixtures(t *testing.T) {
 	dir := analysistest.TestData()
 	analysistest.Run(t, dir, NoSleep, "nosleep")
-	analysistest.Run(t, dir, OneSpawn, "onespawn", "internal/world/subprocess")
+	analysistest.Run(t, dir, OneSpawn, "onespawn", "internal/world/subprocess", "internal/host/openpath")
 	analysistest.Run(t, dir, Cleanup, "cleanup")
 	analysistest.Run(t, dir, FuzzCheck, "fuzzcheck/...")
 	analysistest.Run(t, dir, ScenarioImport, "scenarioimport", "internal/testkit/scenarios")

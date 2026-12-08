@@ -96,13 +96,15 @@ var Rules = []Rule{
 	{HarnessModule, "internal/session/workdir and internal/world/sandbox/policy import the world/fs contract, never world/fs/local or world/fs/ops: no inverted import across cycle C-3 (R-06, DH-T-FS-26)", allOf(belowImportsNoneUnder(WorkdirPackage, FSLocalPackage, FSOpsPackage), belowImportsNoneUnder(SandboxPolicyPackage, FSLocalPackage, FSOpsPackage))},
 	{HarnessModule, "no non-test package but another fake imports fstest, sandboxtest or workdirtest (TC-01a)", importedOnlyAmong(FstestPackage, SandboxtestPackage, WorkdirtestPackage)},
 	{HarnessModule, "rule 7: internal/host/routes/sessions and internal/host/routes/workspaces do not import each other: each route package owns its routes (architecture.md §3.4, C64)", allOf(belowImportsNoneUnder(RoutesSessionsPackage, RoutesWorkspacesPackage), belowImportsNoneUnder(RoutesWorkspacesPackage, RoutesSessionsPackage))},
-	{HarnessModule, "rule 9: only internal/testkit/browser imports chromedp, and cmd/dsh depends on no chromedp package: the browser lane's driver is test-only (C85, M3-C-5)", allOf(onlyImporterWithTests(ChromedpModule, BrowserPackage), dependsOnNone(DshCommand, ChromedpModule))},
+	{HarnessModule, "rule 9: cmd/dsh depends on no chromedp package: the browser lane's driver is test-only (C85, M3-C-5); who may import chromedp is M5 rule 4's", dependsOnNone(DshCommand, ChromedpModule)},
 	{HarnessModule, "rule 1: only internal/ui/render imports goldmark, its passthrough extension or bluemonday: one sanitizer turns model and tool text into HTML (C76, DH-D-UICONV-2, M3-C-1)", allOf(onlyImporterWithTests(GoldmarkModule, RenderPackage), onlyImporterWithTests(PassthroughModule, RenderPackage), onlyImporterWithTests(BluemondayModule, RenderPackage))},
 	{HarnessModule, "rule 6: internal/host/stream imports internal/ui and depends on no internal/ui/<feature> package, and internal/ui does not depend on internal/host/stream: the stream draws through stream.Renderer only (C60, C67)", allOf(mustImport(StreamPackage, UIPackage), dependsOnNoneBelow(StreamPackage, UIPackage), dependsOnNone(UIPackage, StreamPackage))},
 	{HarnessModule, "M4 rule 1: one importer per foreign protocol: mcp-go only in internal/connect/mcp/conn, acp-go-sdk only in internal/wire/acpwire, coder/websocket only in internal/host/wsconn, creack/pty only in internal/world/proc, go-keyring only in internal/human/secret/keychain, yamux only in internal/world/ssh (architecture.md §3.4)", foreignProtocols()},
 	{HarnessModule, "M4 rule 1: cmd/dsh depends on no Hugo package: the documentation website stays in the tools module (C158, TC-39)", dependsOnNone(DshCommand, HugoModule)},
 	{HarnessModule, "M4 rule 2: internal/tools/endpoint, internal/connect/mcp, internal/wire/plugin, internal/delegate/workflow and internal/delegate/subagent/tools reach a tool body only through tools.Service: none reaches the registry, the body seat or another area's tool package, directly or through any other package (INV-1, architecture.md §3.4)", allOf(onePipeline(ToolEntryPackages...)...)},
 	{HarnessModule, "M4 rule 3: no package at or below internal/session/event, internal/session/store or internal/storage depends on internal/tools/endpoint, so no call token type is persisted (INV-2, architecture.md §3.4)", allOf(belowDependsOnNone(EventPackage, ToolsEndpointPackage), belowDependsOnNone(StorePackage, ToolsEndpointPackage), belowDependsOnNone(StoragePackage, ToolsEndpointPackage))},
+	{HarnessModule, "M5 rule 4: single importer: chromedp only in internal/testkit/browser and internal/x/browsercdp, zstd only in internal/session/upstreamimport and internal/host/listen, each cloud SDK only in its internal/llm/provider package; mcp-go and acp-go-sdk keep their M4 rule 1 owners (C242, architecture.md sec. 3.4)", singleImporters()},
+	{HarnessModule, "M5 rule 3: build-tagged vendor modules: the default build compiles no cloud provider and cmd/dsh links no cloud SDK (C242, INV-M5-6)", CloudTagged("")},
 }
 
 // ForeignProtocols maps each foreign-protocol module to its one importer (M4 rule
@@ -195,6 +197,14 @@ const (
 	ProcPackage      = HarnessModule + "/internal/world/proc"
 	KeychainPackage  = HumanPackage + "/secret/keychain"
 	SSHPackage       = HarnessModule + "/internal/world/ssh"
+
+	XPackage              = HarnessModule + "/internal/x"
+	BrowserCDPPackage     = XPackage + "/browsercdp"
+	UpstreamImportPackage = SessionPackage + "/upstreamimport"
+	ListenPackage         = HarnessModule + "/internal/host/listen"
+	BedrockPackage        = LLMProviderPackage + "/bedrock"
+	VertexPackage         = LLMProviderPackage + "/vertex"
+	AzureEntraPackage     = LLMProviderPackage + "/azureentra"
 )
 
 // Third-party modules with a single importer.
@@ -216,6 +226,8 @@ const (
 	PtyModule       = "github.com/creack/pty"
 	KeyringModule   = "github.com/zalando/go-keyring"
 	YamuxModule     = "github.com/hashicorp/yamux"
+	// ZstdModule is the Zstandard decoder of the compression module (M5 rule 4).
+	ZstdModule = "github.com/klauspost/compress/zstd"
 	// HugoModule is the documentation website's generator (C158); within matches
 	// it and its packages, not the goldmark extension module beside it.
 	HugoModule = "github.com/gohugoio/hugo"
@@ -230,6 +242,110 @@ func foreignProtocols() func([]Package) []string {
 		checks = append(checks, onlyImporterWithTests(fp.Module, fp.Owner))
 	}
 	return allOf(checks...)
+}
+
+// SingleImporters maps each module of M5 rule 4 to the only harness packages
+// that may import it, from their build or their _test.go files (C242,
+// architecture.md sec. 3.4 rules 3 and 4). A rule is active before its module
+// enters go.mod, so the first import lands under it. mcp-go and acp-go-sdk are
+// held by ForeignProtocols (M4 rule 1), so one import is reported once.
+var SingleImporters = []struct {
+	Module string
+	Owners []string
+}{
+	{ChromedpModule, []string{BrowserPackage, BrowserCDPPackage}},
+	{ZstdModule, []string{UpstreamImportPackage, ListenPackage}},
+}
+
+// CloudModule is a cloud vendor SDK module, the one provider package that may
+// import it and the build tag that provider compiles under (rule 3).
+type CloudModule struct{ Module, Owner, Tag string }
+
+// CloudModules are the cloud SDK modules of the build-tagged providers
+// (architecture.md sec. 2, C184..C186): AWS for bedrock, Google ADC for vertex,
+// Entra for azureentra.
+var CloudModules = []CloudModule{
+	{"github.com/aws/aws-sdk-go-v2", BedrockPackage, "dsh_bedrock"},
+	{"github.com/aws/smithy-go", BedrockPackage, "dsh_bedrock"},
+	{"golang.org/x/oauth2/google", VertexPackage, "dsh_vertex"},
+	{"cloud.google.com/go", VertexPackage, "dsh_vertex"},
+	{"github.com/Azure/azure-sdk-for-go", AzureEntraPackage, "dsh_azure"},
+	{"github.com/AzureAD/microsoft-authentication-library-for-go", AzureEntraPackage, "dsh_azure"},
+}
+
+// BuildTags are the build tag sets whose `go list -deps -json` graphs the C242
+// rules evaluate (M5-TC-57): the default build (""), each cloud provider's tag
+// and the update test key's.
+var BuildTags = []string{"", "dsh_bedrock", "dsh_vertex", "dsh_azure", "dsh_testupdatekey"}
+
+// singleImporters is M5 rule 4: SingleImporters and each CloudModules row, each
+// with its owners only.
+func singleImporters() func([]Package) []string {
+	var checks []func([]Package) []string
+	for _, si := range SingleImporters {
+		checks = append(checks, onlyImporters(true, si.Module, si.Owners...))
+	}
+	for _, cm := range CloudModules {
+		checks = append(checks, onlyImporters(true, cm.Module, cm.Owner))
+	}
+	return allOf(checks...)
+}
+
+// CloudTagged is M5 rule 3 over the graph listed with the build tag tag ("" is
+// the default build): a provider package that imports its cloud SDK in a graph
+// built without its tag is not tag-gated; and in the default build cmd/dsh
+// depends on no cloud SDK at all (INV-M5-6). Who imports a cloud SDK is M5 rule
+// 4's, evaluated over every tag's graph.
+func CloudTagged(tag string) func([]Package) []string {
+	return func(pkgs []Package) []string {
+		var bad []string
+		for _, p := range pkgs {
+			for _, cm := range CloudModules {
+				if p.ImportPath != cm.Owner || cm.Tag == tag {
+					continue
+				}
+				for _, imp := range p.Imports {
+					if within(imp, cm.Module) {
+						bad = append(bad, fmt.Sprintf("%s imports %s in the %s build; it compiles only under -tags %s", p.ImportPath, imp, tagName(tag), cm.Tag))
+					}
+				}
+			}
+		}
+		if tag == "" {
+			mods := make([]string, len(CloudModules))
+			for i, cm := range CloudModules {
+				mods[i] = cm.Module
+			}
+			bad = append(bad, dependsOnNone(DshCommand, mods...)(pkgs)...)
+		}
+		return bad
+	}
+}
+
+// TaggedRules are the harness rules evaluated over the graph built with tag: in
+// the default build every rule of Rules; under a tag, M5 rules 3 and 4, the rules
+// a tag can change the answer of (M5-TC-57).
+func TaggedRules(tag string) []Rule {
+	if tag == "" {
+		var out []Rule
+		for _, r := range Rules {
+			if r.Module == HarnessModule {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	return []Rule{
+		{HarnessModule, "M5 rule 4: single importer (-tags " + tag + ")", singleImporters()},
+		{HarnessModule, "M5 rule 3: build-tagged vendor modules (-tags " + tag + ")", CloudTagged(tag)},
+	}
+}
+
+func tagName(tag string) string {
+	if tag == "" {
+		return "default"
+	}
+	return "-tags " + tag
 }
 
 // onePipeline returns, per entry, the check that no package at or below it
@@ -330,40 +446,42 @@ func belowDependsOnNone(under string, mods ...string) func([]Package) []string {
 // onlyImporter fails every harness package other than owner that directly imports a
 // package of module.
 func onlyImporter(module, owner string) func([]Package) []string {
-	return func(pkgs []Package) []string {
-		var bad []string
-		for _, p := range pkgs {
-			if p.ImportPath == owner || !within(p.ImportPath, HarnessModule) {
-				continue
-			}
-			for _, imp := range p.Imports {
-				if within(imp, module) {
-					bad = append(bad, fmt.Sprintf("%s imports %s; only %s may", p.ImportPath, imp, owner))
-				}
-			}
-		}
-		return bad
-	}
+	return onlyImporters(false, module, owner)
 }
 
 // onlyImporterWithTests is onlyImporter that also fails the imports of every
 // other package's _test.go files: a test is not an exception to rule 9, rule 1
 // or M4 rule 1.
 func onlyImporterWithTests(module, owner string) func([]Package) []string {
-	reportBuild := onlyImporter(module, owner)
+	return onlyImporters(true, module, owner)
+}
+
+// onlyImporters fails every harness package but owners that directly imports a
+// package of module and, with tests, every other package whose _test.go files
+// do; build imports are reported before test imports.
+func onlyImporters(tests bool, module string, owners ...string) func([]Package) []string {
+	who := strings.Join(owners, " or ")
 	return func(pkgs []Package) []string {
-		bad := reportBuild(pkgs)
+		var bad, inTests []string
 		for _, p := range pkgs {
-			if p.ImportPath == owner || !within(p.ImportPath, HarnessModule) {
+			if slices.Contains(owners, p.ImportPath) || !within(p.ImportPath, HarnessModule) {
+				continue
+			}
+			for _, imp := range p.Imports {
+				if within(imp, module) {
+					bad = append(bad, fmt.Sprintf("%s imports %s; only %s may", p.ImportPath, imp, who))
+				}
+			}
+			if !tests {
 				continue
 			}
 			for _, imp := range slices.Concat(p.TestImports, p.XTestImports) {
 				if within(imp, module) {
-					bad = append(bad, fmt.Sprintf("%s test imports %s; only %s may", p.ImportPath, imp, owner))
+					inTests = append(inTests, fmt.Sprintf("%s test imports %s; only %s may", p.ImportPath, imp, who))
 				}
 			}
 		}
-		return bad
+		return append(bad, inTests...)
 	}
 }
 

@@ -9,10 +9,11 @@ func Command(name string, args ...string) *exec.Cmd { return exec.Command(name, 
 // Launch stands in for the launch plan.
 type Launch struct{ Reason string }
 
-// Spec is a start: its argv and its launch plan.
+// Spec is a start: its argv, its launch plan and whether it outlives the host.
 type Spec struct {
 	Argv   []string
 	Launch Launch
+	Detach bool
 }
 
 // Restart is a Spec built inside the package; it too carries its plan.
