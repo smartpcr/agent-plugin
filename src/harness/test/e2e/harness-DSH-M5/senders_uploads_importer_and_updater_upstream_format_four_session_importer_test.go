@@ -309,7 +309,10 @@ func (s *ufiState) killOnceStored() error {
 		return errors.New("dsh is not started")
 	}
 	obj := s.objectPath(blob.KindImage, ufiAttachment)
-	deadline := time.Now().Add(ufiKillWithin)
+	deadline := time.NewTimer(ufiKillWithin)
+	defer deadline.Stop()
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
 	for {
 		if _, err := os.Stat(obj); err == nil {
 			break
@@ -318,12 +321,10 @@ func (s *ufiState) killOnceStored() error {
 		case <-s.w.host.Process.Exited():
 			return fmt.Errorf("dsh exited %d before the first session's attachment %s was stored; %s",
 				s.w.host.Process.ExitCode(), obj, s.output())
-		default:
-		}
-		if time.Now().After(deadline) {
+		case <-deadline.C:
 			return fmt.Errorf("the first session's attachment %s was not stored within %s; %s", obj, ufiKillWithin, s.output())
+		case <-poll.C:
 		}
-		time.Sleep(time.Millisecond)
 	}
 	select {
 	case <-s.w.host.Process.Exited():
