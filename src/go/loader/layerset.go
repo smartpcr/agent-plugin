@@ -182,7 +182,10 @@ var LayerSetComponent = cordis.Construct("LayerSet", newLayerSet, cordis.WithInj
 // before the insert applies, so a later operation can name a mounted child. A read
 // re-reads every mounted file too, and a change to one reloads only the children it
 // changed. A mounted file is never written: a runtime edit of a mounted child is
-// saved as an operation of the writable layer, like any other.
+// saved as an operation of the writable layer, like any other. A mounted group
+// created at runtime is mounted when it is first written: its mount is resolved
+// against the writable layer's directory, as the next read resolves it, and the
+// running group takes the file's children.
 type LayerSet struct {
 	ctx      *cordis.Context
 	options  LayerSetOptions
@@ -692,12 +695,14 @@ func (s *LayerSet) writeLocked() error {
 		}
 		return nil
 	}
-	text, ops, err := s.render(layer, layer.doc, layer.Ops, runtime)
+	// a mounted group created at runtime is saved with the children its file gives
+	tree, issues := s.mountFresh(runtime)
+	text, ops, err := s.render(layer, layer.doc, layer.Ops, tree)
 	if err != nil {
 		return err
 	}
 	if layer.exists && bytes.Equal(text, layer.data) {
-		s.base = runtime
+		s.follow(tree, runtime, issues)
 		return nil
 	}
 	if !layer.exists && len(ops) == 0 {
@@ -705,33 +710,96 @@ func (s *LayerSet) writeLocked() error {
 	}
 
 	var outcome writeOutcome
-	err = s.guarded(layer.Path, func() error { return s.writeFile(layer, runtime, text, &outcome) }, &outcome.done)
+	err = s.guarded(layer.Path, func() error { return s.writeFile(layer, tree, text, &outcome) }, &outcome.done)
 	if !outcome.done {
 		return err
 	}
 	s.adopt(layer, outcome.text)
 	// the written layer may mount files the read before it did not (another writer's
-	// change merged under the guard); the watcher follows what it now mounts
+	// change merged under the guard, a mounted group created at runtime); the watcher
+	// follows what it now mounts
 	s.mountsUsed = map[string]bool{}
 	_, s.index, _ = s.compose(s.snapshotLayers(false))
 	s.settleMounts()
-	if outcome.merged == nil {
-		s.base = runtime
-		return err
+	if outcome.merged != nil {
+		tree, issues = outcome.merged, append(issues, outcome.issues...)
 	}
-	// the file now composes into the merged tree (render checked it); the running
-	// tree follows it, reconciled here, after the guard returned, so the guard's lock
-	// is never held while components start
-	s.base = cloneAll(outcome.merged)
-	if !sameTree(outcome.merged, runtime) {
-		publish, applyErr := s.loader.applyDeferred(outcome.merged, outcome.issues)
-		if applyErr != nil {
-			s.ctx.Logger().Error(applyErr)
-			return err
-		}
-		s.pending = chain(s.pending, publish)
-	}
+	s.follow(tree, runtime, issues)
 	return err
+}
+
+// follow makes tree, which the writable layer now composes into (render checked
+// it), the tree last synced with the files, and has the running tree, runtime,
+// follow it when they differ. It is reconciled after the guard returned, so the
+// guard's lock is never held while components start.
+func (s *LayerSet) follow(tree, runtime []EntryOptions, issues []Issue) {
+	s.base = cloneAll(tree)
+	if sameTree(tree, runtime) {
+		return
+	}
+	publish, err := s.loader.applyDeferred(tree, issues)
+	if err != nil {
+		s.ctx.Logger().Error(err)
+		return
+	}
+	s.pending = chain(s.pending, publish)
+}
+
+// mountFresh returns runtime with every group that mounts a file and is not in the
+// composition last read (created at runtime, so never mounted) given the entries of
+// that file as children, as a read of the written layer will give them; a child
+// added at runtime replaces the file's child of the same id, or follows the file's.
+// It returns runtime itself when there is no such group, and the issues of mounting.
+func (s *LayerSet) mountFresh(runtime []EntryOptions) ([]EntryOptions, []Issue) {
+	var issues []Issue
+	found := false
+	var visit func(entries []EntryOptions, parentID string)
+	visit = func(entries []EntryOptions, parentID string) {
+		for i := range entries {
+			entry := &entries[i]
+			id := compose(parentID, entry.ID)
+			if !entry.Group || entry.Mount == "" || locate(&s.base, id) != nil {
+				visit(entry.Children, id)
+				continue
+			}
+			found = true
+			mounted, mountIssues := s.mountAsWritten(*entry, parentID, runtime)
+			issues = append(issues, mountIssues...)
+			var added []EntryOptions
+			for _, child := range entry.Children {
+				if at := slices.IndexFunc(mounted, func(m EntryOptions) bool { return m.ID == child.ID }); at >= 0 {
+					mounted[at] = child
+				} else {
+					added = append(added, child)
+				}
+			}
+			// a group added at runtime inside this one may mount a file of its own
+			visit(added, id)
+			entry.Children = append(mounted, added...)
+		}
+	}
+	tree := cloneAll(runtime)
+	visit(tree, "")
+	if !found {
+		return runtime, nil
+	}
+	return tree, issues
+}
+
+// mountAsWritten returns the children the file group mounts gives it once group is
+// written to the writable layer: its mount is resolved against the writable layer's
+// directory, as a read of that layer resolves it. previous gives anonymous children
+// their ids.
+func (s *LayerSet) mountAsWritten(group EntryOptions, parentID string, previous []EntryOptions) ([]EntryOptions, []Issue) {
+	group = group.Clone()
+	group.Children = nil
+	if path := filepath.FromSlash(group.Mount); !filepath.IsAbs(path) {
+		group.Mount = filepath.Join(filepath.Dir(s.writable.Path), path)
+	}
+	entries := []EntryOptions{group}
+	issues := s.mount(entries, parentID, nil)
+	assignStableIDs(entries, parentID, previous)
+	return entries[0].Children, issues
 }
 
 // writeOutcome is what one write of the writable layer did, set only when it
@@ -830,15 +898,11 @@ func readLayerFile(path string) (data []byte, exists bool, err error) {
 func (s *LayerSet) render(layer *layerState, doc *LayerDocument, previous []Op, tree []EntryOptions) ([]byte, []Op, error) {
 	mounted := func(group EntryOptions, parentID string) ([]EntryOptions, bool) {
 		if len(group.Children) == 0 && locate(&s.base, compose(parentID, group.ID)) == nil {
-			// created at runtime and never mounted: what its file gives is not known
+			// created at runtime, and its file gave no children when mountFresh mounted it
 			return nil, false
 		}
-		group = group.Clone()
-		group.Children = nil
-		entries := []EntryOptions{group}
-		s.mount(entries, parentID, nil)
-		assignStableIDs(entries, parentID, tree)
-		return entries[0].Children, true
+		children, _ := s.mountAsWritten(group, parentID, tree)
+		return children, true
 	}
 	ops := diffOps(s.lower, tree, previous, mounted)
 	if entries := s.unaddressable(ops); len(entries) > 0 {

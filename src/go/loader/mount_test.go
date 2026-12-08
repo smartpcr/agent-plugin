@@ -177,6 +177,41 @@ func TestLayerSetSavesEditsOfChildrenTheWritableLayerMounts(t *testing.T) {
 	Equal(t, 0, restarted.loadCount("y"), "the removed mounted child came back")
 }
 
+// A mounted group created at runtime is saved with its mount alone. The mount is
+// resolved beside the writable layer, as a read of it resolves it, and the running
+// group takes the file's children when it is saved; a child created in the group
+// before then is kept after them. Saving again changes nothing, and a restart
+// composes the same tree.
+//
+//dsh:test DH-T-LOADER-16
+func TestLayerSetSavesAMountedGroupCreatedAtRuntime(t *testing.T) {
+	h := startMounted(t, false, map[string]string{"base.jsonc": `[]`, "children.yml": mountedChildren(1, 1)})
+	Within(t, "create", func() {
+		z := loader.EntryOptions{ID: "z", Name: "Tagged", Config: []byte(`{"tag":"z","n":3}`)}
+		Must(h.loader.Create("", -1, loader.EntryOptions{ID: "grp", Group: true, Mount: "children.yml", Children: []loader.EntryOptions{z}}))
+	})
+	Within(t, "flush", func() { NoError(t, h.set.Flush()) })
+	user := readFile(t, h.path("user.jsonc"))
+	True(t, strings.Contains(user, `"children.yml"`), "the group is not in the writable layer: "+user)
+	True(t, strings.Count(user, `"Tagged"`) == 1, "the mounted children were copied into the writable layer: "+user)
+	Equal(t, mountedChildren(1, 1), readFile(t, h.path("children.yml")), "the mounted file was written")
+	Equal(t, 1, h.loadCount("x"), "the saved group did not mount its file")
+	Equal(t, 1, h.loadCount("y"), "the saved group did not mount its file")
+	children := config0(t, h.loader.Snapshot(), "grp").Children
+	Equal(t, 3, len(children), fmt.Sprint(children))
+	Equal(t, "z", children[2].ID)
+
+	Within(t, "flush again", func() { NoError(t, h.set.Flush()) })
+	Equal(t, user, readFile(t, h.path("user.jsonc")))
+	Equal(t, 1, h.loadCount("x"))
+
+	restarted := startMountedIn(t, h.dir, loader.LayerSetOptions{}, nil)
+	children = config0(t, restarted.loader.Snapshot(), "grp").Children
+	Equal(t, 3, len(children), fmt.Sprint(children))
+	Equal(t, `{"n":1,"tag":"x"}`, config(t, children, "x"))
+	Equal(t, `{"n":3,"tag":"z"}`, config(t, children, "z"))
+}
+
 // Another writer adds a mounted group while the write guard waits: the merged write
 // loads it, and the watcher then follows its mounted file like any other.
 //
