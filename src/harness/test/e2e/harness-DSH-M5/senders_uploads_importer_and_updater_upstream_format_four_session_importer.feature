@@ -43,7 +43,8 @@ Feature: Upstream format-4 session importer (harness:DSH-M5 Stage 3.4)
     And the home's database exists and its file hash is recorded
     And an upstream directory holding the fixture's "sess-b" and one format-2 session file
     When dsh import upstream runs on that directory with "--dry-run --json"
-    Then the dry run lists the import of "sess-b" and the refusal "upstream/format-unsupported" of the format-2 file, and nothing else
+    Then dsh exits non-zero naming "upstream/format-unsupported"
+    And the dry run lists the import of "sess-b" and the refusal "upstream/format-unsupported" of the format-2 file, and nothing else
     And the home's database file hash is unchanged
     And the home's session list is empty
 

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -538,7 +539,10 @@ func (s *ufiState) dbHashUnchanged() error {
 }
 
 // dryRunLists reads the plan dsh printed with --json: its sessions and its
-// refusals, each exactly one.
+// refusals, each exactly one. The plan is the first JSON value on stdout. Since
+// a refusal makes dsh exit non-zero (the scenario asserts that separately),
+// output.Result.Fail may then end stdout with one {"error":{...}} document;
+// that is the only value allowed after the plan.
 func (s *ufiState) dryRunLists(id, reason string, n int) error {
 	if _, err := s.w.exited(); err != nil {
 		return err
@@ -552,8 +556,25 @@ func (s *ufiState) dryRunLists(id, reason string, n int) error {
 			Reason string `json:"reason"`
 		} `json:"refusals"`
 	}
-	if err := json.Unmarshal(bytes.TrimSpace([]byte(s.w.host.Stdout.String())), &plan); err != nil {
+	dec := json.NewDecoder(strings.NewReader(s.w.host.Stdout.String()))
+	if err := dec.Decode(&plan); err != nil {
 		return fmt.Errorf("the dry run printed no JSON plan: %v; %s", err, s.output())
+	}
+	var tail struct {
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	switch err := dec.Decode(&tail); {
+	case errors.Is(err, io.EOF):
+	case err != nil:
+		return fmt.Errorf("the dry run printed something other than JSON after its plan: %v; %s", err, s.output())
+	case tail.Error == nil:
+		return fmt.Errorf("the dry run printed a second JSON value that is not an error document; %s", s.output())
+	default:
+		if err := dec.Decode(&tail); !errors.Is(err, io.EOF) {
+			return fmt.Errorf("the dry run printed more after its error document (%v); %s", err, s.output())
+		}
 	}
 	if plan.Sessions == nil || plan.Refusals == nil {
 		return fmt.Errorf("the dry run's plan has no \"sessions\" or no \"refusals\" list; %s", s.output())
