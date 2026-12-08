@@ -27,6 +27,7 @@ A service is a key a component provides to the tree; another component injects i
 | `host.access` | `host.access` |
 | `host.auth` | `host.auth` |
 | `host.conversation` | `host.conversation` |
+| `host.inspect` | `host.inspect` |
 | `host.inventory` | `host.inventory` |
 | `host.launch` | `host.launch` |
 | `host.listen` | `host.listen` |
@@ -127,6 +128,8 @@ Every component a layer may name, the config type it takes, the services it prov
 | `host.assets` |  |  |  | all |
 | `host.auth` | `auth.Config` | `host.auth` |  | all |
 | `host.conversation` | `conversation.Config` | `host.conversation` |  | all |
+| `host.inspect` |  | `host.inspect` |  | all |
+| `host.inspect.route` |  |  |  | all |
 | `host.inventory` |  | `host.inventory` |  | all |
 | `host.launch` | `launch.Config` | `host.launch` |  | all |
 | `host.listen` | `listen.Config` | `host.listen` |  | all |
@@ -196,6 +199,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `terminal.service` | `terminal.Config` | `world.terminal` |  | all |
 | `tool.ask-user` | `struct {}` |  |  | all |
 | `tool.goal` |  |  |  | all |
+| `tool.inspect` |  |  |  | all |
 | `tool.jobs` | `jobtools.Config` |  |  | all |
 | `tool.present` | `present.Config` |  |  | all |
 | `tool.schedule` |  |  |  | all |
