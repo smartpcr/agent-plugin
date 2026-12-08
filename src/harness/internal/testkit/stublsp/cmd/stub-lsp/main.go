@@ -22,6 +22,7 @@ func main() {
 	flag.StringVar(&o.CountFile, "count-file", "", "file counting navigation requests across restarts")
 	flag.StringVar(&o.LogFile, "log-file", "", "file receiving every message read")
 	flag.BoolVar(&o.Stubborn, "stubborn", false, "answer no shutdown and ignore exit")
+	flag.BoolVar(&o.Deaf, "deaf", false, "stop reading after initialized")
 	flag.Func("touch", "marker file to try to write on initialize (repeatable)", func(p string) error { o.Touch = append(o.Touch, p); return nil })
 	flag.Parse()
 	o.Crash = func() { os.Exit(3) }

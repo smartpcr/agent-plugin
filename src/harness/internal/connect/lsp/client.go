@@ -76,6 +76,7 @@ type Client struct {
 	diags    map[string]diagReport
 	diagSeq  int
 	diagCh   chan struct{}
+	closing  sync.WaitGroup // closes of servers taken off conn, which Close awaits
 
 	docMu sync.Mutex // the table and every document notification, in order
 	docs  map[string]*document
@@ -158,10 +159,12 @@ func (c *Client) Close(ctx context.Context) error {
 	conn := c.conn
 	c.conn = nil
 	c.mu.Unlock()
+	var err error
 	if conn != nil {
-		return conn.Close(ctx)
+		err = conn.Close(ctx)
 	}
-	return nil
+	c.closing.Wait()
+	return err
 }
 
 func (c *Client) begin() error {
@@ -201,7 +204,9 @@ func (c *Client) idle(seq int, after <-chan time.Time) {
 		return
 	}
 	c.conn = nil
+	c.closing.Add(1)
 	c.mu.Unlock()
+	defer c.closing.Done()
 	_ = conn.Close(context.Background())
 }
 
@@ -291,7 +296,9 @@ func (c *Client) lost(gen int) {
 		return
 	}
 	c.conn = nil
+	c.closing.Add(1)
 	c.mu.Unlock()
+	defer c.closing.Done()
 	_ = conn.Close(context.Background())
 }
 
@@ -359,9 +366,20 @@ func (c *Client) release(uri string) {
 	conn, gen := c.conn, c.gen
 	c.mu.Unlock()
 	if conn != nil && d.sentGen == gen && conn.OpenClose() {
-		_ = conn.Notify(context.Background(), "textDocument/didClose", map[string]any{"textDocument": textDocument{uri}})
+		ctx, cancel := context.WithTimeout(context.Background(), didCloseWait)
+		err := conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": textDocument{uri}})
+		cancel()
+		if err != nil {
+			// The server still holds the document: a later didOpen of it would
+			// be a second open, so this server is done.
+			go c.lost(gen)
+		}
 	}
 }
+
+// didCloseWait bounds a didClose; a server that takes none within it has
+// stopped reading its input.
+const didCloseWait = 5 * time.Second
 
 // sync brings the server's copy of the document to the table's version.
 func (c *Client) sync(ctx context.Context, conn Conn, gen int, uri string) error {
@@ -481,7 +499,9 @@ func (c *Client) notification(gen int, method string, params json.RawMessage) {
 		}
 		list := make([]Diagnostic, 0, len(p.Diagnostics))
 		for _, w := range p.Diagnostics {
-			list = append(list, w.diagnostic())
+			if d, ok := w.diagnostic(); ok {
+				list = append(list, d)
+			}
 		}
 		c.mu.Lock()
 		c.diagSeq++

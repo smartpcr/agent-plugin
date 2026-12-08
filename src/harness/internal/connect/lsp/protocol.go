@@ -3,6 +3,7 @@ package lsp
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -84,6 +85,14 @@ type wireLocation struct {
 	TargetSelectionRange *Range `json:"targetSelectionRange"`
 }
 
+// errBadRange reports a range with a negative line or character: the
+// protocol's coordinates are unsigned, so such an answer is malformed.
+var errBadRange = errors.New("negative line or character in a range")
+
+func validRange(r Range) bool {
+	return r.Start.Line >= 0 && r.Start.Character >= 0 && r.End.Line >= 0 && r.End.Character >= 0
+}
+
 func (w wireLocation) location() (Location, bool) {
 	uri, rg := w.URI, w.Range
 	if w.TargetURI != "" { // a LocationLink
@@ -117,6 +126,9 @@ func decodeLocations(method string, raw json.RawMessage) ([]Location, error) {
 	out := make([]Location, 0, len(list))
 	for _, w := range list {
 		if l, ok := w.location(); ok {
+			if !validRange(l.Range) {
+				return nil, malformed(method, errBadRange)
+			}
 			out = append(out, l)
 		}
 	}
@@ -201,9 +213,13 @@ func decodeSymbols(method, path string, raw json.RawMessage) ([]Symbol, error) {
 		return nil, malformed(method, err)
 	}
 	var out []Symbol
+	bad := false
 	var walk func([]wireSymbol, string)
 	walk = func(ws []wireSymbol, container string) {
 		for _, w := range ws {
+			if bad {
+				return
+			}
 			s := Symbol{Name: w.Name, Kind: kindName(w.Kind), Container: w.ContainerName}
 			switch {
 			case w.Location != nil:
@@ -217,11 +233,18 @@ func decodeSymbols(method, path string, raw json.RawMessage) ([]Symbol, error) {
 			default:
 				continue
 			}
+			if !validRange(s.Location.Range) {
+				bad = true
+				return
+			}
 			out = append(out, s)
 			walk(w.Children, w.Name)
 		}
 	}
 	walk(list, "")
+	if bad {
+		return nil, malformed(method, errBadRange)
+	}
 	return out, nil
 }
 
@@ -240,7 +263,12 @@ type publishDiagnostics struct {
 	Diagnostics []wireDiagnostic `json:"diagnostics"`
 }
 
-func (w wireDiagnostic) diagnostic() Diagnostic {
+// diagnostic converts w; ok is false for a diagnostic with a negative
+// coordinate, which a notification cannot refuse, so the caller drops it.
+func (w wireDiagnostic) diagnostic() (Diagnostic, bool) {
+	if !validRange(w.Range) {
+		return Diagnostic{}, false
+	}
 	d := Diagnostic{Range: w.Range, Source: w.Source, Message: w.Message}
 	if w.Severity > 0 && w.Severity < len(severities) {
 		d.Severity = severities[w.Severity]
@@ -251,5 +279,5 @@ func (w wireDiagnostic) diagnostic() Diagnostic {
 	} else if len(w.Code) > 0 && !bytes.Equal(w.Code, []byte("null")) {
 		d.Code = string(w.Code)
 	}
-	return d
+	return d, true
 }

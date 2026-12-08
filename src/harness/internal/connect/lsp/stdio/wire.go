@@ -54,13 +54,13 @@ func readMessage(br *bufio.Reader, max int64) ([]byte, error) {
 	return body, nil
 }
 
-func writeMessage(w io.Writer, v any) error {
+// frame is v as one Content-Length framed message.
+func frame(v any) ([]byte, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = w.Write(append([]byte("Content-Length: "+strconv.Itoa(len(b))+"\r\n\r\n"), b...))
-	return err
+	return append([]byte("Content-Length: "+strconv.Itoa(len(b))+"\r\n\r\n"), b...), nil
 }
 
 type wireMessage struct {
@@ -85,9 +85,17 @@ type Answerer func(method string, params json.RawMessage) (any, *rpcError)
 // conn is a server's JSON-RPC connection: requests, notifications, and the
 // server's own requests, answered by answer. It implements lsp.Conn once the
 // handshake has set openClose.
+//
+// One goroutine owns the server's input and writes each frame whole. A sender
+// waits for that goroutine to take its frame, never for the write itself: a
+// server that stops reading blocks the writer, not the senders, whose contexts
+// still end their waits.
 type conn struct {
 	w      io.Writer
-	wmu    sync.Mutex
+	wq     chan []byte
+	wdead  chan struct{} // the writer stopped: a write failed or the conn halted
+	quit   chan struct{}
+	halted sync.Once
 	on     lsp.Notifications
 	answer Answerer
 	tail   func() string
@@ -106,10 +114,33 @@ type conn struct {
 
 func newConn(r io.Reader, w io.Writer, max int64, on lsp.Notifications, answer Answerer) *conn {
 	c := &conn{w: w, on: on, answer: answer, tail: func() string { return "" },
+		wq: make(chan []byte), wdead: make(chan struct{}), quit: make(chan struct{}),
 		pending: map[int]chan wireMessage{}, done: make(chan struct{})}
 	go c.read(bufio.NewReader(r), max)
+	go c.writeLoop()
 	return c
 }
+
+// writeLoop writes each frame it takes until a write fails, the stream ends or
+// the conn halts. A frame it took is written whole or the write fails.
+func (c *conn) writeLoop() {
+	defer close(c.wdead)
+	for {
+		select {
+		case b := <-c.wq:
+			if _, err := c.w.Write(b); err != nil {
+				return
+			}
+		case <-c.done:
+			return
+		case <-c.quit:
+			return
+		}
+	}
+}
+
+// halt releases every sender still waiting on the writer; later writes fail.
+func (c *conn) halt() { c.halted.Do(func() { close(c.quit) }) }
 
 // read dispatches every message until the stream ends or breaks.
 func (c *conn) read(br *bufio.Reader, max int64) {
@@ -131,7 +162,7 @@ func (c *conn) read(br *bufio.Reader, max int64) {
 			if rerr != nil {
 				out = map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": rerr}
 			}
-			_ = c.write(out)
+			_ = c.write(context.Background(), out)
 		case m.Method != "":
 			if c.on != nil {
 				c.on(m.Method, m.Params)
@@ -153,17 +184,39 @@ func (c *conn) read(br *bufio.Reader, max int64) {
 	c.mu.Unlock()
 }
 
-// write refuses once the stream ended: a server that stopped answering may
-// also have stopped reading, and a write to it would block.
-func (c *conn) write(v any) error {
+// write hands v's frame to the writer. nil means the writer took it and will
+// write it whole; ctx's error means nothing was sent; io.ErrClosedPipe means the
+// stream ended, the writer failed or the conn halted, and nothing was sent.
+func (c *conn) write(ctx context.Context, v any) error {
+	b, err := frame(v)
+	if err != nil {
+		return err
+	}
 	select {
 	case <-c.done:
 		return io.ErrClosedPipe
+	case <-c.quit:
+		return io.ErrClosedPipe
 	default:
 	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	return writeMessage(c.w, v)
+	select {
+	case c.wq <- b:
+		return nil
+	case <-c.done:
+	case <-c.wdead:
+	case <-c.quit:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return io.ErrClosedPipe
+}
+
+// sendErr maps a failed write: ctx's error as is, else the exit.
+func (c *conn) sendErr(err error) error {
+	if errors.Is(err, io.ErrClosedPipe) {
+		return c.exited()
+	}
+	return err
 }
 
 // exited is the error of a call the ended stream cut: the stream's own failure
@@ -195,8 +248,8 @@ func (c *conn) Call(ctx context.Context, method string, params any) (json.RawMes
 		delete(c.pending, id)
 		c.mu.Unlock()
 	}()
-	if err := c.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
-		return nil, c.exited()
+	if err := c.write(ctx, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+		return nil, c.sendErr(err)
 	}
 	var m wireMessage
 	select {
@@ -208,7 +261,8 @@ func (c *conn) Call(ctx context.Context, method string, params any) (json.RawMes
 			return nil, c.exited()
 		}
 	case <-ctx.Done():
-		_ = c.Notify(context.WithoutCancel(ctx), "$/cancelRequest", map[string]int{"id": id})
+		// Best effort, off the caller's path: the writer may be blocked.
+		go func() { _ = c.write(context.Background(), cancelRequest(id)) }()
 		return nil, ctx.Err()
 	}
 	switch {
@@ -222,9 +276,16 @@ func (c *conn) Call(ctx context.Context, method string, params any) (json.RawMes
 	return m.Result, nil
 }
 
-func (c *conn) Notify(_ context.Context, method string, params any) error {
-	if err := c.write(map[string]any{"jsonrpc": "2.0", "method": method, "params": params}); err != nil {
-		return c.exited()
+func cancelRequest(id int) map[string]any {
+	return map[string]any{"jsonrpc": "2.0", "method": "$/cancelRequest", "params": map[string]int{"id": id}}
+}
+
+// Notify returns once the writer took the notification: nil then means it is
+// sent whole unless the stream breaks, so a document the client records as
+// opened is opened once.
+func (c *conn) Notify(ctx context.Context, method string, params any) error {
+	if err := c.write(ctx, map[string]any{"jsonrpc": "2.0", "method": method, "params": params}); err != nil {
+		return c.sendErr(err)
 	}
 	return nil
 }
@@ -232,12 +293,14 @@ func (c *conn) Notify(_ context.Context, method string, params any) error {
 func (c *conn) OpenClose() bool       { return c.openClose }
 func (c *conn) Done() <-chan struct{} { return c.done }
 
-// Close runs stop once: shutdown and exit, then the process tree.
+// Close runs stop once (shutdown and exit, then the process tree) and halts
+// the conn.
 func (c *conn) Close(ctx context.Context) error {
 	c.closeOnce.Do(func() {
 		if c.stop != nil {
 			c.closeErr = c.stop(ctx)
 		}
+		c.halt()
 	})
 	return c.closeErr
 }

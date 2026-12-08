@@ -206,8 +206,8 @@ func TestServeRefusesBadInput(t *testing.T) {
 }
 
 func TestFlagsAndWord(t *testing.T) {
-	got := Options{CrashOn: 2, CountFile: "c", LogFile: "l", Stubborn: true, Touch: []string{"a", "b"}}.Flags()
-	if want := []string{"-crash-on", "2", "-count-file", "c", "-log-file", "l", "-stubborn", "-touch", "a", "-touch", "b"}; !slices.Equal(got, want) {
+	got := Options{CrashOn: 2, CountFile: "c", LogFile: "l", Stubborn: true, Deaf: true, Touch: []string{"a", "b"}}.Flags()
+	if want := []string{"-crash-on", "2", "-count-file", "c", "-log-file", "l", "-stubborn", "-deaf", "-touch", "a", "-touch", "b"}; !slices.Equal(got, want) {
 		t.Fatalf("Flags = %q", got)
 	}
 	if (Options{}).Flags() != nil {

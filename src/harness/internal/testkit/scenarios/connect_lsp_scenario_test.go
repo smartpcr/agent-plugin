@@ -136,13 +136,15 @@ type lspProject struct {
 // its layer, and a Go and a TypeScript project whose use line has an emoji
 // before the identifier greet,
 // When the model asks for definition, references and hover in each project, by
-// symbol and by character; runs three queries in one turn; one server is
-// killed and queried again; the host stays idle past idleTimeout,
-// Then every location is greet's definition in both forms, the three queries
-// all succeed, the query after the kill succeeds on a new process, both idle
-// servers are gone, and no project file changed.
-// Cleanup: the host stops and the projects go with the test; a surviving
-// server process is logged with its command line.
+// symbol and by character; asks for the diagnostics of a Go file before and
+// after an edit gives it a type error; runs three queries in one turn; one
+// server is killed and queried again; the host stays idle past idleTimeout,
+// Then every location is greet's definition in both forms, the edited file is
+// reported with an error on the edited line, the three queries all succeed,
+// the query after the kill succeeds on a new process, both idle servers are
+// gone, and no project file changed.
+// Cleanup: the host stops; the edited file is removed and the projects go with
+// the test; a surviving server process is logged with its command line.
 //
 // Inputs: DSH_SCENARIO_CONNECT4_LAYER, a layer over {endpoint}, {workspace} and
 // {idle} declaring lsp.service, lsp.stdio servers for ".go" and ".ts" with
@@ -235,7 +237,37 @@ func TestRealLanguageServersNavigateTwoLanguages(t *testing.T) {
 			}
 		}
 
-		// (2) Three queries in one turn; tool.lsp's calls overlap freely.
+		// (2) Diagnostics after an edit: a file of the scenario's own, clean and
+		// then broken, is reported broken by the real server. It is not one of
+		// the project files the digest covers, and it goes after this step.
+		edited := filepath.Join(s.Workspace, "go", "edit.go")
+		s.Cleanup(func() { _ = os.Remove(edited) })
+		broken := regexp.MustCompile(`(?m)^3:\d+ error\b`)
+		diag := func(tag string) connectResult {
+			res, _ := e.talk("Check go/edit.go.", nil, lspCall(tag, map[string]any{"operation": "diagnostics", "file_path": "go/edit.go"}))
+			return res[tag]
+		}
+		if err := os.WriteFile(edited, []byte("package main\n\nfunc edited() int { return 1 }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if r := diag("diag-clean"); r.Error || broken.MatchString(r.Text) {
+			t.Errorf("diagnostics of the clean file answered %q", r.Text)
+		}
+		if err := os.WriteFile(edited, []byte("package main\n\nfunc edited() int { return \"one\" }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// The server reports on its own time; a report not yet in is stale.
+		var last connectResult
+		waitUntil(t, extWait, "a diagnostics report of the edit's type error on line 3", func() bool {
+			last = diag("diag-edit")
+			return !last.Error && broken.MatchString(last.Text) && !strings.Contains(last.Text, "no newer report")
+		})
+		t.Logf("diagnostics after the edit: %s", last.Text)
+		if err := os.Remove(edited); err != nil {
+			t.Fatal(err)
+		}
+
+		// (3) Three queries in one turn; tool.lsp's calls overlap freely.
 		var three []scriptedCall
 		for i, p := range []lspProject{projects[0], projects[1], projects[0]} {
 			three = append(three, lspCall("q"+strconv.Itoa(i), map[string]any{"operation": "definition", "file_path": p.file, "line": p.line, "symbol": "greet"}))
@@ -247,7 +279,7 @@ func TestRealLanguageServersNavigateTwoLanguages(t *testing.T) {
 			}
 		}
 
-		// (3) Kill the Go server; the next query starts a new one.
+		// (4) Kill the Go server; the next query starts a new one.
 		victims := connectServers(t, before, needles)["go"]
 		if len(victims) == 0 {
 			t.Fatal("no go language server runs after the queries")
@@ -270,7 +302,7 @@ func TestRealLanguageServersNavigateTwoLanguages(t *testing.T) {
 			}
 		}
 
-		// (4) Idle past idleTimeout: both servers are gone.
+		// (5) Idle past idleTimeout: both servers are gone.
 		waitUntil(t, idle+extWait, "no language server after the idle timeout", func() bool {
 			for _, pids := range connectServers(t, before, needles) {
 				if len(pids) > 0 {
@@ -280,7 +312,7 @@ func TestRealLanguageServersNavigateTwoLanguages(t *testing.T) {
 			return true
 		})
 
-		// (5) No project file changed.
+		// (6) No project file changed.
 		after := lspDigest(t, s.Workspace)
 		for path, sum := range digest {
 			if after[path] != sum {
@@ -355,24 +387,27 @@ func TestConfinedServersWriteOnlyInsideAndDieWithTheHost(t *testing.T) {
 			}
 		})
 		exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
-		write := func(server, dir, name string) scriptedCall {
-			return scriptedCall{Name: "mcp__" + server + "__" + in.Tool, Args: map[string]any{in.PathArg: filepath.Join(dir, name)}, Tag: server + "-" + name}
+		// Each call's tag names its server and side: results are kept by tag.
+		write := func(server, side, dir, name string) scriptedCall {
+			return scriptedCall{Name: "mcp__" + server + "__" + in.Tool, Args: map[string]any{in.PathArg: filepath.Join(dir, name)}, Tag: server + "-" + side}
 		}
 		nav := lspCall("lsp", map[string]any{"operation": "definition", "file_path": "a.stub", "line": 2, "symbol": "target"})
 
 		// (1) Write inside and outside from each entry; query the language server.
 		e := startConnect(t, s, "DSH_SCENARIO_CONNECT2_LAYER", vars)
 		res, _ := e.talk("Write the markers and navigate.", nil,
-			write("confined", inside, "mcp-confined"), write("confined", outside, "mcp-confined"),
-			write("open", inside, "mcp-open"), write("open", outside, "mcp-open"), nav)
-		if r := res["confined-mcp-confined"]; r.Error || !exists(filepath.Join(inside, "mcp-confined")) {
+			write("confined", "inside", inside, "mcp-confined"), write("confined", "outside", outside, "mcp-confined"),
+			write("open", "inside", inside, "mcp-open"), write("open", "outside", outside, "mcp-open"), nav)
+		if r := res["confined-inside"]; r.Error || !exists(filepath.Join(inside, "mcp-confined")) {
 			t.Errorf("the confined inside write answered %q", r.Text)
 		}
-		if exists(filepath.Join(outside, "mcp-confined")) {
-			t.Error("the confined MCP server wrote outside its roots")
+		if r := res["confined-outside"]; !r.Error || exists(filepath.Join(outside, "mcp-confined")) {
+			t.Errorf("the confined outside write answered %q (error %v), want a refusal and no marker", r.Text, r.Error)
 		}
-		if !exists(filepath.Join(inside, "mcp-open")) || !exists(filepath.Join(outside, "mcp-open")) {
-			t.Error("the unconfined MCP entry did not write both markers")
+		for side, dir := range map[string]string{"inside": inside, "outside": outside} {
+			if r := res["open-"+side]; r.Error || !exists(filepath.Join(dir, "mcp-open")) {
+				t.Errorf("the unconfined %s write answered %q", side, r.Text)
+			}
 		}
 		if r := res["lsp"]; r.Error || !strings.Contains(r.Text, "a.stub:1:1") {
 			t.Errorf("the language server answered %q, want a.stub:1:1", r.Text)
@@ -410,7 +445,7 @@ func TestConfinedServersWriteOnlyInsideAndDieWithTheHost(t *testing.T) {
 		offlog := filepath.Join(s.TempDir(), "lsp-off.log")
 		vars["lsplog"] = offlog
 		off := startConnect(t, s, "DSH_SCENARIO_CONNECT2_OFF_LAYER", vars)
-		res, _ = off.talk("Navigate without a backend.", nil, nav, write("confined", inside, "mcp-off"))
+		res, _ = off.talk("Navigate without a backend.", nil, nav, write("confined", "inside", inside, "mcp-off"))
 		if r := res["lsp"]; !r.Error || !strings.Contains(r.Text, "unavailable") {
 			t.Errorf("the language server without a backend answered %q, want unavailable", r.Text)
 		}

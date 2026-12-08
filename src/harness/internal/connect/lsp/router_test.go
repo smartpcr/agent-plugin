@@ -165,7 +165,8 @@ func TestDecodeLocations(t *testing.T) {
 	if got, err := decodeLocations("m", json.RawMessage(" null ")); err != nil || got != nil {
 		t.Errorf("null: %+v %v", got, err)
 	}
-	for _, bad := range []string{`{"uri":1}`, `[1]`} {
+	negEnd := `{"start":{"line":0,"character":0},"end":{"line":-3,"character":0}}`
+	for _, bad := range []string{`{"uri":1}`, `[1]`, `[{"uri":"` + uri + `","range":` + negEnd + `}]`} {
 		if _, err := decodeLocations("m", json.RawMessage(bad)); !herr.Has(err, ReasonMalformedResponse) {
 			t.Errorf("%s: %v", bad, err)
 		}
@@ -203,6 +204,15 @@ func TestDecodeSymbols(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Container != "pkg" || got[0].Kind != "function" {
 		t.Fatalf("symbol information: %+v %v", got, err)
 	}
+	neg := `{"start":{"line":0,"character":-2},"end":{"line":0,"character":1}}`
+	for name, raw := range map[string]string{
+		"document child": `[{"name":"T","kind":23,"selectionRange":` + rg + `,"children":[{"name":"M","kind":6,"selectionRange":` + neg + `}]}]`,
+		"information":    `[{"name":"F","kind":12,"location":{"uri":"` + FileURI(testFile) + `","range":` + neg + `}}]`,
+	} {
+		if got, err := decodeSymbols("m", testFile, json.RawMessage(raw)); !herr.Has(err, ReasonMalformedResponse) {
+			t.Errorf("negative %s: %+v %v", name, got, err)
+		}
+	}
 	if kindName(99) != "kind-99" {
 		t.Fatal(kindName(99))
 	}
@@ -231,5 +241,21 @@ func TestRequestShapes(t *testing.T) {
 		if op.Positional() != strings.Contains(string(b), `"position"`) {
 			t.Errorf("%s: %s", op, b)
 		}
+	}
+}
+
+// A diagnostic with a negative coordinate arrives in a notification, which
+// cannot be refused, so it is dropped rather than handed to the tool.
+func TestDiagnosticWithANegativeCoordinateIsDropped(t *testing.T) {
+	var w wireDiagnostic
+	if err := json.Unmarshal([]byte(`{"range":{"start":{"line":-1,"character":0},"end":{"line":0,"character":0}},"message":"m"}`), &w); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := w.diagnostic(); ok {
+		t.Fatalf("kept %+v", d)
+	}
+	w.Range.Start.Line = 0
+	if d, ok := w.diagnostic(); !ok || d.Message != "m" {
+		t.Fatalf("valid one dropped: %+v", d)
 	}
 }

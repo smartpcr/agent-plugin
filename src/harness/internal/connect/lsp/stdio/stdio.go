@@ -1,8 +1,8 @@
 // Package stdio is lsp.stdio (DH-D-CONNECT-5, C193): language servers run as
 // stdio children through world/subprocess under a sandbox helper plan, with the
 // package's own Content-Length framing and handshake. Each configured server is
-// one lsp.Provider; it keeps one lsp.Client, and so one process, per workspace
-// root.
+// one lsp.Provider; it keeps one lsp.Client, and so one process, per execution
+// world and workspace root.
 package stdio
 
 import (
@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -125,11 +126,47 @@ func SandboxPlanner(r sandbox.Resolver, seam sandbox.Service) Planner {
 	}
 }
 
+// Process is a started server as the provider stops it.
+type Process interface {
+	Exited() <-chan struct{}
+	StopTree(ctx context.Context, grace time.Duration) error
+}
+
+// Starter starts a server's process in a world.
+type Starter func(ctx context.Context, s subprocess.Spec) (Process, error)
+
+// World is the execution world a server runs in (DH-ADR-CONNECT-7: one process
+// per provider, world and workspace root).
+type World struct {
+	// ID names the world; "" is the host's own world.
+	ID string
+	// Start starts a server there; nil refuses every start, for Refusal.
+	Start   Starter
+	Refusal string
+}
+
+// Local says the world is the host's: the server's program and environment are
+// resolved here, and initialize carries the host's process id.
+func (w World) Local() bool { return w.ID == "" }
+
+// LocalWorld is the host's world, whose servers start through subprocess.Start.
+func LocalWorld() World {
+	return World{Start: func(ctx context.Context, s subprocess.Spec) (Process, error) {
+		p, err := subprocess.Start(ctx, s)
+		if err != nil {
+			return nil, err
+		}
+		return p, nil
+	}}
+}
+
 // Options are what a Provider needs beyond its configuration.
 type Options struct {
 	// Life bounds every server process: they are stopped when it ends.
-	Life  context.Context
-	Plan  Planner
+	Life context.Context
+	Plan Planner
+	// World is the session's execution world at a query; nil is LocalWorld.
+	World func() World
 	Clock lsp.Clock // nil is the real clock
 }
 
@@ -149,13 +186,17 @@ func NewProvider(id string, cfg ServerConfig, o Options) *Provider {
 	if o.Life == nil {
 		o.Life = context.Background()
 	}
+	if o.World == nil {
+		o.World = LocalWorld
+	}
 	return &Provider{id: id, cfg: cfg.withDefaults(), o: o, clients: map[string]*lsp.Client{}}
 }
 
 func (p *Provider) ID() string                    { return p.id }
 func (p *Provider) Extensions() map[string]string { return maps.Clone(p.cfg.ExtensionToLanguage) }
 
-// Query answers q on the server of q.Root, starting it when none runs.
+// Query answers q on the server of the current world and q.Root, starting it
+// when none runs.
 func (p *Provider) Query(ctx context.Context, q lsp.Query) (lsp.Result, error) {
 	if q.Root == "" {
 		return lsp.Result{}, herr.New(lsp.ReasonWorkspaceRequired, "a language server needs a workspace root")
@@ -163,27 +204,31 @@ func (p *Provider) Query(ctx context.Context, q lsp.Query) (lsp.Result, error) {
 	if len(q.Text) > p.cfg.MaxDocumentBytes {
 		return lsp.Result{}, herr.Newf(lsp.ReasonMessageTooLarge, "the document is %d bytes, over the %d-byte cap", len(q.Text), p.cfg.MaxDocumentBytes)
 	}
-	c, err := p.client(q.Root)
+	c, err := p.client(p.o.World(), q.Root)
 	if err != nil {
 		return lsp.Result{}, err
 	}
 	return c.Query(ctx, q)
 }
 
-func (p *Provider) client(root string) (*lsp.Client, error) {
+func (p *Provider) client(w World, root string) (*lsp.Client, error) {
 	root = filepath.Clean(root)
+	if w.Start == nil {
+		return nil, herr.Newf(lsp.ReasonUnavailable, "language server %s cannot start in world %q: %s", p.id, w.ID, w.Refusal)
+	}
+	key := w.ID + "\x00" + root
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, herr.New(lsp.ReasonUnavailable, "the language server provider is closed")
 	}
-	c := p.clients[root]
+	c := p.clients[key]
 	if c == nil {
 		c = lsp.NewClient(lsp.ClientOptions{
-			Languages: p.cfg.ExtensionToLanguage, Dial: p.dialer(root),
+			Languages: p.cfg.ExtensionToLanguage, Dial: p.dialer(w, root),
 			MaxConcurrent: p.cfg.MaxConcurrent, IdleTimeout: p.cfg.IdleTimeout, Clock: p.o.Clock,
 		})
-		p.clients[root] = c
+		p.clients[key] = c
 	}
 	return c, nil
 }
@@ -216,14 +261,19 @@ func (p *Provider) Close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// dialer starts the server for root under the provider's life and completes the
-// handshake within the dial context.
-func (p *Provider) dialer(root string) lsp.Dialer {
+// dialer starts the server for root in world w under the provider's life and
+// completes the handshake within the dial context. Only the host's world
+// resolves the program and environment here; another world gets the command
+// and the configured entries, for its own PATH and environment.
+func (p *Provider) dialer(w World, root string) lsp.Dialer {
 	return func(ctx context.Context, on lsp.Notifications) (lsp.Conn, error) {
-		env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: envEntries(p.cfg.Env)})
-		prog, err := subprocess.Lookup(p.cfg.Command, env)
-		if err != nil {
-			return nil, herr.Wrap(lsp.ReasonSpawnFailed, err, "language server "+p.id)
+		env, prog := envEntries(p.cfg.Env), p.cfg.Command
+		if w.Local() {
+			env = subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: env})
+			var err error
+			if prog, err = subprocess.Lookup(p.cfg.Command, env); err != nil {
+				return nil, herr.Wrap(lsp.ReasonSpawnFailed, err, "language server "+p.id)
+			}
 		}
 		argv := append([]string{prog}, p.cfg.Args...)
 		if p.o.Plan == nil {
@@ -244,7 +294,7 @@ func (p *Provider) dialer(root string) lsp.Dialer {
 			return nil, err
 		}
 		stderr := subprocess.NewCollector(subprocess.CollectOptions{TailBytes: p.cfg.MaxStderrBytes})
-		proc, err := subprocess.Start(p.o.Life, subprocess.Spec{
+		proc, err := w.Start(p.o.Life, subprocess.Spec{
 			Argv: argv, Dir: root, Env: env, Stdin: inR, Stdout: outW, Stderr: stderr,
 			Grace: p.cfg.KillGrace, Launch: launch,
 		})
@@ -257,14 +307,18 @@ func (p *Provider) dialer(root string) lsp.Dialer {
 		}
 		c := newConn(outR, inW, p.cfg.MaxMessageBytes, on, p.answer(root))
 		c.tail = func() string { b, _ := stderr.Since(0); return string(b) }
+		// The polite stop is bounded by ShutdownTimeout even when the server
+		// stopped reading; the tree stop then runs whatever ctx is left, as
+		// ending the server is not the caller's to cancel.
 		c.stop = func(ctx context.Context) error {
 			p.shutdown(ctx, c, proc)
-			err := proc.StopTree(ctx, p.cfg.KillGrace)
+			c.halt()
+			err := proc.StopTree(context.WithoutCancel(ctx), p.cfg.KillGrace)
 			inW.Close()
 			outR.Close()
 			return err
 		}
-		if err := handshake(ctx, c, root, p.cfg.InitializationOptions); err != nil {
+		if err := handshake(ctx, c, root, p.cfg.InitializationOptions, w.Local()); err != nil {
 			_ = c.Close(context.WithoutCancel(ctx))
 			return nil, err
 		}
@@ -274,7 +328,7 @@ func (p *Provider) dialer(root string) lsp.Dialer {
 
 // shutdown asks the server to leave (shutdown, then exit) and waits for it, all
 // within ShutdownTimeout; the caller then stops whatever is left.
-func (p *Provider) shutdown(ctx context.Context, c *conn, proc *subprocess.Process) {
+func (p *Provider) shutdown(ctx context.Context, c *conn, proc Process) {
 	select {
 	case <-proc.Exited():
 		return
@@ -299,11 +353,15 @@ func envEntries(env map[string]string) []string {
 	return out
 }
 
-// handshake is initialize and initialized. The process id is the host's: the
-// server runs through world/subprocess, in the host's own world.
-func handshake(ctx context.Context, c *conn, root string, initOptions json.RawMessage) error {
+// handshake is initialize and initialized. The process id is the host's in the
+// host's own world and null in another, where the host's id names nothing.
+func handshake(ctx context.Context, c *conn, root string, initOptions json.RawMessage, local bool) error {
+	var pid any
+	if local {
+		pid = os.Getpid()
+	}
 	params := map[string]any{
-		"processId":  os.Getpid(),
+		"processId":  pid,
 		"clientInfo": map[string]string{"name": "dsh"},
 		"rootUri":    lsp.FileURI(root),
 		"workspaceFolders": []map[string]string{
@@ -416,7 +474,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return SandboxPlanner(r, seam)(c, s, argv)
 	}
 	for _, id := range slices.Sorted(maps.Keys(cfg.Servers)) {
-		prov := NewProvider(id, cfg.Servers[id], Options{Life: ctx.Lifetime(), Plan: plan})
+		prov := NewProvider(id, cfg.Servers[id], Options{Life: ctx.Lifetime(), Plan: plan, World: func() World { return sessionWorld(ctx) }})
 		if err := svc.Register(prov); err != nil {
 			return err
 		}
@@ -431,6 +489,23 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}
 	return nil
 }, cordis.WithInject(lsp.Key.Name()))
+
+// sessionWorld is the world the composition mounted: the ssh world while its
+// connection is provided, else the host's. The ssh world runs a remote command
+// with no standard input (remoteexec.Start), so a language server, which speaks
+// over it, is refused there rather than started on this host against a remote
+// path.
+func sessionWorld(ctx *cordis.Context) World {
+	c, ok := remotefs.ConnectionKey.Lookup(ctx)
+	if !ok || c == nil {
+		return LocalWorld()
+	}
+	name := c.Config().Name
+	if name == "" {
+		name = c.Config().Host
+	}
+	return World{ID: "ssh:" + name, Refusal: "the ssh world carries no standard input to a remote process, which a language server speaks over"}
+}
 
 // Item is the lsp.stdio catalogue item.
 func Item() catalog.Item {

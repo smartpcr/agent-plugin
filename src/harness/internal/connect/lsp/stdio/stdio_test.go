@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
@@ -168,6 +171,124 @@ func TestStubbornServerIsKilled(t *testing.T) {
 	}
 	if _, err := s.definition(t.Context()); !herr.Has(err, lsp.ReasonUnavailable) {
 		t.Fatalf("after Close: %v", err)
+	}
+}
+
+// A server that stops reading its input blocks the writer under a large
+// didOpen: the query still ends at its deadline, and Close, whose shutdown
+// goes through the same blocked writer, still stops the process within its
+// bounds.
+func TestServerThatStopsReadingCannotHoldTheClient(t *testing.T) {
+	s := startStub(t, stublsp.Options{Deaf: true}, ServerConfig{ShutdownTimeout: 200 * time.Millisecond, KillGrace: 100 * time.Millisecond}, nil)
+	big := fixture + "// " + strings.Repeat("x", 2_000_000) + "\n"
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := s.p.Query(ctx, lsp.Query{Operation: lsp.OpDefinition, Root: s.root, Path: filepath.Join(s.root, "a.go"),
+		Text: big, Position: lsp.Position{Line: 4, Character: 14}})
+	if err == nil || time.Since(start) > 20*time.Second {
+		t.Fatalf("query against a deaf server: %v after %s", err, time.Since(start))
+	}
+	pid := s.runs(t)[0].pid
+	closed := make(chan error, 1)
+	released := make(chan struct{})
+	t.Cleanup(func() { <-released })
+	go func() {
+		defer close(released)
+		closed <- s.p.Close(context.Background())
+	}()
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Close waited behind the blocked writer")
+	}
+	if subprocesstest.Alive(pid) {
+		t.Fatal("the deaf server outlived Close")
+	}
+}
+
+// A sender whose context ends while the writer is blocked gets its context's
+// error, and halting the conn releases the rest.
+func TestConnWritesHonourTheirContext(t *testing.T) {
+	p := newPeer(t, 1<<20)
+	t.Cleanup(func() { _ = p.w.Close() })
+	// Nothing reads the server's input: the writer takes this and blocks.
+	if err := p.c.Notify(t.Context(), "textDocument/didOpen", map[string]string{"text": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := p.c.Call(ctx, "textDocument/hover", nil); err != context.DeadlineExceeded {
+		t.Fatalf("call behind a blocked writer: %v", err)
+	}
+	if err := p.c.Notify(ctx, "textDocument/didChange", nil); err != context.DeadlineExceeded {
+		t.Fatalf("notify behind a blocked writer: %v", err)
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- p.c.Notify(context.Background(), "exit", nil) }()
+	if err := p.c.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errc; !herr.Has(err, lsp.ReasonServerExited) {
+		t.Fatalf("notify after Close: %v", err)
+	}
+}
+
+// initPIDs is the processId of each initialize the stub's log holds, as sent.
+func initPIDs(t *testing.T, log string) []string {
+	t.Helper()
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for line := range strings.Lines(string(b)) {
+		var m struct {
+			Method string `json:"method"`
+			Params struct {
+				ProcessID json.RawMessage `json:"processId"`
+			} `json:"params"`
+		}
+		if json.Unmarshal([]byte(line), &m) == nil && m.Method == "initialize" {
+			out = append(out, string(m.Params.ProcessID))
+		}
+	}
+	return out
+}
+
+// DH-T-CONNECT-13: the process id is sent only in the local world, and one
+// root has a server per world; a world that cannot start one starts nothing.
+func TestEachWorldHasItsOwnServerAndOnlyTheLocalOneGetsTheHostPID(t *testing.T) {
+	dir := t.TempDir()
+	s := &stub{root: filepath.Join(dir, "ws"), log: filepath.Join(dir, "messages.log")}
+	if err := os.Mkdir(s.root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A world whose starter carries standard input, run on this machine.
+	remote := LocalWorld()
+	remote.ID = "remote-a"
+	world := remote
+	cfg := ServerConfig{Command: stublsp.Build(t), Args: stublsp.Options{LogFile: s.log}.Flags(), ExtensionToLanguage: map[string]string{".go": "go"}}
+	s.p = NewProvider("stub", cfg, Options{Plan: trusted, World: func() World { return world }})
+	t.Cleanup(func() { _ = s.p.Close(context.Background()) })
+	for _, w := range []World{remote, LocalWorld(), remote} {
+		world = w
+		if _, err := s.definition(t.Context()); err != nil {
+			t.Fatalf("world %q: %v", w.ID, err)
+		}
+	}
+	if got, want := initPIDs(t, s.log), []string{"null", itoa(os.Getpid())}; !slices.Equal(got, want) {
+		t.Fatalf("initialize processIds = %v, want %v (one server per world, the host's id only locally)", got, want)
+	}
+	if st := s.p.Status(); st.Running != 2 {
+		t.Fatalf("Status = %+v, want two servers for one root", st)
+	}
+	world = World{ID: "ssh:box", Refusal: "no standard input"}
+	if _, err := s.definition(t.Context()); !herr.Has(err, lsp.ReasonUnavailable) || !strings.Contains(err.Error(), "no standard input") {
+		t.Fatalf("a world without a starter: %v", err)
+	}
+	if n := len(s.runs(t)); n != 2 {
+		t.Fatalf("%d server processes after a refused world, want 2", n)
 	}
 }
 
@@ -377,6 +498,50 @@ func TestComponentRegistersEachServerUntilUnloaded(t *testing.T) {
 		t.Fatalf("Status after unload = %+v", st)
 	}
 	procwait.Until(t.Context(), t, func() bool { return !subprocesstest.Alive(pid) })
+}
+
+// In the ssh world lsp.stdio refuses a server, which would otherwise start on
+// this host against the remote world's path.
+func TestComponentRefusesTheSSHWorld(t *testing.T) {
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Program: filepath.Join(t.TempDir(), "no-ssh")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remotefs.ConnectionKey.Provide(root, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sandbox.ServiceKey.Provide(root, sandbox.Service(trustedSeam{})); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := root.Use(lsp.Item().Component, lsp.Config{}); err != nil || f.Wait() != nil {
+		t.Fatalf("lsp.service: %v", err)
+	}
+	dir := t.TempDir()
+	log := filepath.Join(dir, "messages.log")
+	cfg := Config{Servers: map[string]ServerConfig{"go": {Command: stublsp.Build(t), Args: stublsp.Options{LogFile: log}.Flags(),
+		ExtensionToLanguage: map[string]string{".go": "go"}}}}
+	if f, err := root.Use(Item().Component, cfg); err != nil || f.Wait() != nil {
+		t.Fatalf("lsp.stdio: %v", err)
+	}
+	var svc lsp.Service
+	g, err := root.Inject([]string{lsp.Key.Name()}, func(x *cordis.Context) (err error) {
+		svc, err = lsp.Key.Get(x)
+		return err
+	})
+	if err != nil || g.Wait() != nil {
+		t.Fatalf("inject: %v", err)
+	}
+	_, err = svc.Query(t.Context(), lsp.Query{Operation: lsp.OpDefinition, Root: dir, Path: filepath.Join(dir, "a.go"),
+		Text: fixture, Position: lsp.Position{Line: 4, Character: 14}})
+	if !herr.Has(err, lsp.ReasonUnavailable) || !strings.Contains(err.Error(), `"ssh:scratch"`) {
+		t.Fatalf("Query in the ssh world = %v", err)
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("a server started in the ssh world (log: %v)", err)
+	}
 }
 
 func TestConfigAndPlannerRefusals(t *testing.T) {

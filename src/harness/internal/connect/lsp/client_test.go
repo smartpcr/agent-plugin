@@ -137,6 +137,17 @@ func definition(text string) Query {
 	return Query{Operation: OpDefinition, Path: testFile, Text: text, Position: Position{Line: 0, Character: 3}}
 }
 
+// A server answering with a negative coordinate gets a malformed-response
+// error, never a Location the tool would index with.
+func TestClientRefusesANegativeCoordinate(t *testing.T) {
+	s := &fakeServer{answer: `{"uri":"` + FileURI(testFile) + `","range":{"start":{"line":-1,"character":0},"end":{"line":0,"character":1}}}`}
+	c := newTestClient(s, ClientOptions{})
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	if res, err := c.Query(t.Context(), definition("x")); !herr.Has(err, ReasonMalformedResponse) {
+		t.Fatalf("negative line: %+v %v", res, err)
+	}
+}
+
 func TestClientRetriesOnceAfterCrashAndReplaysOpenDocuments(t *testing.T) {
 	s := &fakeServer{crashOn: map[int]bool{2: true},
 		answer: `{"uri":"` + FileURI(testFile) + `","range":{"start":{"line":4,"character":5},"end":{"line":4,"character":9}}}`}

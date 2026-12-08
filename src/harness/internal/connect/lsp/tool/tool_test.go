@@ -240,6 +240,12 @@ func TestRenderCapsAndNotices(t *testing.T) {
 		t.Fatalf("maxResultBytes 90 =\n%s", got)
 	}
 
+	// A provider that skipped validation must not panic the renderer.
+	svc.res = lsp.Result{Provider: "p", Locations: []lsp.Location{loc(a, -1, 0), loc(a, 0, -4)}}
+	if got := call(Config{}, refs); got != "Provider: p\na.go:?:?\na.go:?:?\n" {
+		t.Fatalf("negative coordinates =\n%q", got)
+	}
+
 	svc.res = lsp.Result{Provider: "p", Stale: true, Diagnostics: []lsp.Diagnostic{
 		{Range: lsp.Range{Start: lsp.Position{Line: 0, Character: 3}}, Severity: "warning", Source: "vet", Code: "V1", Message: "two\nlines"},
 		{Range: lsp.Range{Start: lsp.Position{Line: 1}}, Message: "plain"},

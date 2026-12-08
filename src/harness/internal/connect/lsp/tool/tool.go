@@ -263,6 +263,9 @@ func (m *mapper) at(p string, pos lsp.Position) string {
 		}
 		m.texts[p] = ls
 	}
+	if pos.Line < 0 || pos.Character < 0 { // a provider that skipped validation
+		return "?:?"
+	}
 	col := pos.Character
 	if pos.Line < len(ls) {
 		col = chars(ls[pos.Line], pos.Character)

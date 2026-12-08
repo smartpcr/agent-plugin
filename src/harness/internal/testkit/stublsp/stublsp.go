@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf16"
 
@@ -47,6 +48,10 @@ type Options struct {
 	// Stubborn is the idle mode: the stub answers no shutdown and ignores exit,
 	// so only stopping its process tree ends it.
 	Stubborn bool
+	// Deaf stops reading after initialized, as a server that stopped reading
+	// its input: a client's large write then blocks. It never returns from
+	// Serve, so only stopping its process tree ends it; use it as a process.
+	Deaf bool
 	// Touch are marker files the stub tries to write on initialize, as a
 	// confined server writing inside and outside its roots (DH-E-CONNECT-2);
 	// each outcome goes to the log as {"touch":path,"error":text}.
@@ -73,6 +78,9 @@ func (o Options) Flags() []string {
 	}
 	if o.Stubborn {
 		f = append(f, "-stubborn")
+	}
+	if o.Deaf {
+		f = append(f, "-deaf")
 	}
 	for _, p := range o.Touch {
 		f = append(f, "-touch", p)
@@ -208,6 +216,11 @@ func (s *server) handle(m message) (done bool, err error) {
 			"capabilities": map[string]any{"textDocumentSync": 1, "definitionProvider": true, "referencesProvider": true},
 			"serverInfo":   map[string]string{"name": "stublsp"},
 		})
+	case "initialized":
+		for s.o.Deaf {
+			time.Sleep(time.Hour) // a sleep, not a block the runtime calls a deadlock
+		}
+		return false, nil
 	case "textDocument/didOpen":
 		s.docs[p.TextDocument.URI] = p.TextDocument.Text
 		return false, s.send(map[string]any{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
