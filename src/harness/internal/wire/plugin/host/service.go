@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,7 +53,11 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, _ cordis.
 	if _, err := svc.Decide(ctx, PolicyName, policy); err != nil {
 		return err
 	}
-	_, err = plugin.Key.Provide(ctx, plugin.Service(NewManager(ld.Home, ld.Safe, ld.Version)))
+	mgr := NewManager(ld.Home, ld.Safe, ld.Version)
+	if err := mgr.Bind(ctx); err != nil {
+		return err
+	}
+	_, err = plugin.Key.Provide(ctx, plugin.Service(mgr))
 	return err
 }, cordis.WithInject(tools.Key.Name()))
 
@@ -69,6 +74,11 @@ type Manager struct {
 
 	mu  sync.Mutex
 	run map[plugin.ID]*running
+	// root is plugin.host's own context: an attach reads the agents, sessions
+	// and approval service through it. attached holds each attachment by
+	// session and id.
+	root     *cordis.Context
+	attached map[attachKey]*attachment
 }
 
 // running is one claimed plugin id: a supervised process, or a descriptor with
@@ -86,7 +96,7 @@ type running struct {
 
 // NewManager runs plugins from home; with safe (--safe) every one is disabled.
 func NewManager(home string, safe bool, version string) *Manager {
-	return &Manager{home: home, safe: safe, version: version, run: map[plugin.ID]*running{},
+	return &Manager{home: home, safe: safe, version: version, run: map[plugin.ID]*running{}, attached: map[attachKey]*attachment{},
 		stopTree: func(ctx context.Context, p *subprocess.Process, grace time.Duration) error {
 			return p.StopTree(ctx, grace)
 		}}
@@ -103,6 +113,11 @@ func (m *Manager) Plugins() []plugin.Descriptor {
 		} else {
 			out = append(out, r.d.Clone())
 		}
+	}
+	for _, k := range slices.SortedFunc(maps.Keys(m.attached), func(a, b attachKey) int {
+		return strings.Compare(string(a.id)+"\x00"+string(a.sess), string(b.id)+"\x00"+string(b.sess))
+	}) {
+		out = append(out, m.attached[k].descriptor())
 	}
 	return out
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 )
 
 // Service runs a host's plugins (plugin.host, extensions.md §6.4): it owns each
@@ -17,6 +18,23 @@ type Service interface {
 	Run(owner *cordis.Context, e Entry) (*cordis.EffectHandle, error)
 	// Restart asks the plugin id for a fresh start with a fresh restart budget.
 	Restart(ctx context.Context, id ID) error
+	// Attach runs the plugin in r.Dir for r.Agent's session only, after one
+	// owner consent (DH-D-EXT-7): nothing is copied or started without it, and
+	// the attachment is never written to a config layer nor restored on resume.
+	Attach(ctx context.Context, r AttachRequest) (Descriptor, error)
+	// Detach stops plugin id attached to agent's session; only that agent's own
+	// attachment is found.
+	Detach(ctx context.Context, agent agent.Ref, id ID) error
+}
+
+// AttachRequest is one model-asked attach (DH-D-EXT-7).
+type AttachRequest struct {
+	// Agent is the asking agent: the plugin runs in its session's scope only.
+	Agent agent.Ref
+	// Dir is the plugin directory the model wrote.
+	Dir string
+	// Tool and Call name the tool call that asked, for the consent's audit pair.
+	Tool, Call string
 }
 
 // Key is the service key of plugin.host.

@@ -32,13 +32,20 @@ const (
 const (
 	ActionList    = "list"
 	ActionInspect = "inspect"
+	// ActionAttach and ActionDetach attach a plugin directory to the calling
+	// agent's own session, after an owner consents, and detach it
+	// (DH-D-BOOT-10, DH-ADR-30). Neither writes a config layer (INV-M5-7).
+	ActionAttach = "attach"
+	ActionDetach = "detach"
 )
 
 // In is the tool's arguments.
 type In struct {
-	Action string `json:"action" dsh:"required,enum=list|inspect"`
-	// Dir is the absolute plugin directory inspect reads.
+	Action string `json:"action" dsh:"required,enum=list|inspect|attach|detach"`
+	// Dir is the absolute plugin directory inspect reads and attach attaches.
 	Dir string `json:"dir,omitempty"`
+	// ID is the attached plugin detach stops.
+	ID string `json:"id,omitempty"`
 }
 
 // Plugin is one row of list: an installed plugin entry of the composed tree,
@@ -64,6 +71,7 @@ type Out struct {
 	Done     bool             `json:"done"`
 	Plugins  []Plugin         `json:"plugins,omitempty"`
 	Report   *manifest.Report `json:"report,omitempty"`
+	Attached *Plugin          `json:"attached,omitempty"`
 	NextStep string           `json:"nextStep,omitempty"`
 }
 
@@ -89,10 +97,20 @@ func declare(host func() (plugin.Service, bool), live func() (plugins.Live, bool
 		Name: ToolName,
 		Description: "Read the plugins of this harness. action=list reports each plugin the host runs or holds, " +
 			"its state, grants and tools; action=inspect with an absolute dir reports what that plugin directory " +
-			"would ask for (manifest, digest, problems). Neither changes anything.",
-		Effects: []tools.Effect{tools.EffectNone},
-		Overlap: func(In) tools.Overlap { return tools.Free },
-		Run: func(_ context.Context, in In, _ tools.Run) (Out, error) {
+			"would ask for (manifest, digest, problems). action=attach with an absolute dir asks the owner to consent " +
+			"and then runs that plugin in this session only; action=detach with its id stops it. Nothing is installed.",
+		Effects: []tools.Effect{tools.EffectProcess, tools.EffectSession},
+		Overlap: func(in In) tools.Overlap {
+			if in.Action == ActionAttach || in.Action == ActionDetach {
+				return tools.Exclusive
+			}
+			return tools.Free
+		},
+		Run: func(ctx context.Context, in In, run tools.Run) (Out, error) {
+			switch in.Action {
+			case ActionAttach, ActionDetach:
+				return attach(ctx, host, in, run)
+			}
 			if in.Action == ActionInspect {
 				if !filepath.IsAbs(in.Dir) {
 					return Out{}, herr.Newf(plugins.ReasonInvalid, "inspect needs an absolute dir, got %q", in.Dir)
@@ -129,6 +147,37 @@ func declare(host func() (plugin.Service, bool), live func() (plugins.Live, bool
 			return out, nil
 		},
 	})
+}
+
+// attach forwards attach or detach to the plugin.Service with the calling
+// agent (run.Agent) only: no argument can name another session, and nothing
+// here touches config.Service (DH-ADR-30, INV-M5-7).
+func attach(ctx context.Context, host func() (plugin.Service, bool), in In, run tools.Run) (Out, error) {
+	svc, ok := host()
+	if !ok || svc == nil {
+		return Out{}, plugin.Errorf(plugin.ReasonUnavailable, "no plugin.host runs in this profile")
+	}
+	if run.Agent.IsZero() {
+		return Out{}, plugin.Errorf(plugin.ReasonUnavailable, in.Action+" needs the calling agent's session")
+	}
+	if in.Action == ActionDetach {
+		if in.ID == "" {
+			return Out{}, herr.Newf(plugins.ReasonInvalid, "detach needs the attached plugin's id")
+		}
+		if err := svc.Detach(ctx, run.Agent, plugin.ID(in.ID)); err != nil {
+			return Out{}, err
+		}
+		return Out{Done: true}, nil
+	}
+	if !filepath.IsAbs(in.Dir) {
+		return Out{}, herr.Newf(plugins.ReasonInvalid, "attach needs an absolute dir, got %q", in.Dir)
+	}
+	d, err := svc.Attach(ctx, plugin.AttachRequest{Agent: run.Agent, Dir: in.Dir, Tool: ToolName, Call: run.CallID})
+	if err != nil {
+		return Out{}, err
+	}
+	p := row(Plugin{ID: string(d.ID)}, &d)
+	return Out{Done: true, Attached: &p}, nil
 }
 
 // row completes p with the host's descriptor d of the plugin, when it holds one.

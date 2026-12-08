@@ -40,6 +40,8 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `model/selection` | 1 |  |  | `sha256:f5c6eb577ff67aeea990d7af514bcea6d724bf15caed74883056ec967eaa48da` |
 | `permission/preset` | 1 |  |  | `sha256:813633789afa8b20e0622b99e4cda5debd663a1790bbd3a92a27092dde028c5b` |
 | `plan/mode` | 1 |  |  | `sha256:35edc5d194a5e740c0c1991143b0eba6fa9ef5dbd52a8ee9c237d699ab5a346a` |
+| `plugin-host/attached` | 1 |  |  | `sha256:b04bc4db3fefc42e61f8f01bd9ef243e1803fa5905b7f784caaf100934874afd` |
+| `plugin-host/detached` | 1 |  |  | `sha256:539f7b028e5961e65fa49884b49ecd9018022af256675600931b5de02a614cda` |
 | `question/answered` | 1 |  |  | `sha256:2cb86a36ff9720fa0288528010e940351fdd97eb143182532a1bdb67c470e89b` |
 | `question/asked` | 1 |  |  | `sha256:da6b6a01322e2a3dcd3c7f557082d53e81d606d1084fd82992b5db7db5f4876d` |
 | `request/context` | 1 |  |  | `sha256:9f5b246881c61862d6112eed368e1e427444a31a7e9b2ee6ea8d19d8801213ad` |

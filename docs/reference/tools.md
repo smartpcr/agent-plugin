@@ -18,7 +18,7 @@ Generated from the tool registry of a headless launch with one agent per shipped
 | [`job_output`](#job_output) |  | both | full | session |
 | [`list_mcp_resource_templates`](#list_mcp_resource_templates) |  | both | full | network |
 | [`list_mcp_resources`](#list_mcp_resources) |  | both | full | network |
-| [`plugin_manager`](#plugin_manager) |  | both | full | none |
+| [`plugin_manager`](#plugin_manager) |  | both | full | process, session |
 | [`pwsh`](#pwsh) |  | both | full | files, network, process |
 | [`read`](#read) |  | both | full | none |
 | [`read_image`](#read_image) |  | both | full |  |
@@ -318,7 +318,7 @@ Parameters:
 ## plugin_manager
 
 ```text
-Read the plugins of this harness. action=list reports each plugin the host runs or holds, its state, grants and tools; action=inspect with an absolute dir reports what that plugin directory would ask for (manifest, digest, problems). Neither changes anything.
+Read the plugins of this harness. action=list reports each plugin the host runs or holds, its state, grants and tools; action=inspect with an absolute dir reports what that plugin directory would ask for (manifest, digest, problems). action=attach with an absolute dir asks the owner to consent and then runs that plugin in this session only; action=detach with its id stops it. Nothing is installed.
 ```
 
 Parameters:
@@ -331,10 +331,15 @@ Parameters:
       "type": "string",
       "enum": [
         "list",
-        "inspect"
+        "inspect",
+        "attach",
+        "detach"
       ]
     },
     "dir": {
+      "type": "string"
+    },
+    "id": {
       "type": "string"
     }
   },

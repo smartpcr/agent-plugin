@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,18 @@ func (fake) Plugins() []plugin.Descriptor {
 }
 func (fake) Run(*cordis.Context, plugin.Entry) (*cordis.EffectHandle, error) { return nil, nil }
 func (fake) Restart(context.Context, plugin.ID) error                        { return nil }
+
+// attachCalls records what the attach and detach actions forwarded.
+var attachCalls []string
+
+func (fake) Attach(_ context.Context, r plugin.AttachRequest) (plugin.Descriptor, error) {
+	attachCalls = append(attachCalls, "attach "+r.Agent.String()+" "+r.Dir+" "+r.Call)
+	return plugin.Descriptor{ID: "stub", Trust: "model-authored", Status: plugin.Status{State: plugin.StateRunning}}, nil
+}
+func (fake) Detach(_ context.Context, a agent.Ref, id plugin.ID) error {
+	attachCalls = append(attachCalls, "detach "+a.String()+" "+string(id))
+	return nil
+}
 
 // live is a profile whose plugins group holds stub, running, and off, disabled.
 type live struct{}
@@ -128,8 +141,8 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 	if err := json.Unmarshal(tools.Declared(v)[i].Schema().Parameters, &params); err != nil {
 		t.Fatal(err)
 	}
-	if got := params.Properties.Action.Enum; !slices.Equal(got, []string{"list", "inspect"}) {
-		t.Fatalf("actions %v, want exactly list and inspect", got)
+	if got := params.Properties.Action.Enum; !slices.Equal(got, []string{"list", "inspect", "attach", "detach"}) {
+		t.Fatalf("actions %v, want exactly list, inspect, attach and detach", got)
 	}
 
 	home := t.TempDir()
@@ -175,6 +188,36 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 	}
 	if n := ask.asks.Load(); n != 0 {
 		t.Fatalf("plugin_manager asked %d times", n)
+	}
+
+	// DH-D-BOOT-10 (C197): attach and detach forward the calling agent -- never
+	// an argument -- and the call id to plugin.Service, and write no layer.
+	attachCalls = nil
+	attachArgs, _ := json.Marshal(map[string]string{"action": "attach", "dir": src})
+	for i, c := range []struct{ args, want string }{
+		{string(attachArgs), `"attached":{"id":"stub"`},
+		{`{"action": "detach", "id": "stub"}`, `"done":true`},
+		{`{"action": "attach", "dir": "relative"}`, "absolute dir"},
+		{`{"action": "attach", "dir": "/x", "session": "other"}`, "not a known field"},
+	} {
+		res, err := svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: discard{},
+			Calls: []tools.CallRequest{{ID: fmt.Sprintf("a%d", i), Name: tool.ToolName, Arguments: c.args}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.Results[0]; !strings.Contains(got.Text, c.want) {
+			t.Fatalf("%s: %+v", c.args, got)
+		}
+		if b, _ := os.ReadFile(layer); string(b) != before {
+			t.Fatalf("%s changed the profile layer", c.args)
+		}
+	}
+	if want := []string{"attach " + ag.String() + " " + src + " a0", "detach " + ag.String() + " stub"}; !slices.Equal(attachCalls, want) {
+		t.Fatalf("forwarded %q, want %q", attachCalls, want)
+	}
+	// The owner's consent is plugin.Service's to ask (DH-D-EXT-7), not the pipeline's.
+	if n := ask.asks.Load(); n != 0 {
+		t.Fatalf("the pipeline asked %d times around attach", n)
 	}
 	cat, err := builtin.Catalog()
 	if err != nil {

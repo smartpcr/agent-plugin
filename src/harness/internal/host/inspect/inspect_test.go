@@ -25,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
 
@@ -65,6 +66,11 @@ func (h host) Run(*cordis.Context, plugin.Entry) (*cordis.EffectHandle, error) {
 }
 
 func (h host) Restart(context.Context, plugin.ID) error { h.writes.Add(1); return nil }
+func (h host) Attach(context.Context, plugin.AttachRequest) (plugin.Descriptor, error) {
+	h.writes.Add(1)
+	return plugin.Descriptor{}, nil
+}
+func (h host) Detach(context.Context, agent.Ref, plugin.ID) error { h.writes.Add(1); return nil }
 
 // registry is a tool registry that only lists; any other method is a nil call.
 type registry struct{ tools.Service }
