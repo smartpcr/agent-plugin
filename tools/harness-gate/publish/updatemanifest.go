@@ -295,13 +295,26 @@ func (s Step) updateMetadata(ctx context.Context, dir string, c *Candidate) erro
 // ReleaseEvidenceFile is the release evidence the publish command writes.
 const ReleaseEvidenceFile = "release-evidence.md"
 
+// RepublishedAssets is the attached-assets line of a re-run against an existing release.
+const RepublishedAssets = "attached assets: none (the release already existed; nothing was attached by this run, and its published " + ManifestFile + " is the evidence)"
+
 // ReleaseEvidence is the release evidence of a published candidate: its kind, every
 // attached asset and the update-metadata line (NoUpdateMetadata on a public release).
+// A republished candidate attached nothing, and its rebuilt assets are not on the
+// release: it records RepublishedAssets and the wheels of the published manifest.
 func (c *Candidate) ReleaseEvidence() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# dsh release evidence (impl.md 46.4; C243, M5-C-5)\n\nrelease: %s\ncommit: %s\nrelease kind: %s\nattached assets:\n", c.Tag, c.Commit, c.Kind)
-	for _, a := range c.Assets {
-		fmt.Fprintf(&b, "  %s sha256:%s\n", a.Name, a.SHA256)
+	fmt.Fprintf(&b, "# dsh release evidence (impl.md 46.4; C243, M5-C-5)\n\nrelease: %s\ncommit: %s\nrelease kind: %s\n", c.Tag, c.Commit, c.Kind)
+	if c.Republished {
+		b.WriteString(RepublishedAssets + "\npublished wheels (" + ManifestFile + "):\n")
+		for _, p := range c.WheelPairs {
+			fmt.Fprintf(&b, "  %s sha256:%s\n", p.Release.Name, p.Release.SHA256)
+		}
+	} else {
+		b.WriteString("attached assets:\n")
+		for _, a := range c.Assets {
+			fmt.Fprintf(&b, "  %s sha256:%s\n", a.Name, a.SHA256)
+		}
 	}
 	b.WriteString(c.UpdateMetadata + "\n")
 	return b.String()

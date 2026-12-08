@@ -279,3 +279,46 @@ func TestReleaseKindPublishes(t *testing.T) {
 	}
 	c.assertNoCreate(t)
 }
+
+// A test-key re-run against an existing release attaches nothing: its evidence says so,
+// lists the published manifest's wheels, and lists none of its own rebuilt assets
+// (re-signed wheels, a new update.json and .sig) as attached.
+func TestRepublishedEvidenceListsNothingAttached(t *testing.T) {
+	key, _ := testUpdateKey(t)
+	s := step(&recordingClient{tags: map[string]string{}}, stampedSigner{stamp: " ts1"})
+	s.Kind, s.UpdateMetadata = ReleaseTestKey, testKeyStep(key).Write
+	first, err := s.Run(t.Context(), dryRun(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &recordingClient{exists: true, manifest: first.Manifest, tags: map[string]string{}}
+	s = step(c, stampedSigner{stamp: " ts2"})
+	s.Kind, s.UpdateMetadata = ReleaseTestKey, testKeyStep(key).Write
+	again, err := s.Run(t.Context(), dryRun(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.assertNoCreate(t)
+	ev := again.ReleaseEvidence()
+	if !again.Republished || !strings.Contains(ev, "\n"+RepublishedAssets+"\n") || strings.Contains(ev, "\nattached assets:\n") {
+		t.Fatalf("republished %v, evidence:\n%s", again.Republished, ev)
+	}
+	published := map[string]bool{}
+	for _, p := range first.WheelPairs {
+		line := "\n  " + p.Release.Name + " sha256:" + p.Release.SHA256 + "\n"
+		published[line] = true
+		if !strings.Contains(ev, line) {
+			t.Errorf("published wheel %s is not in the evidence:\n%s", p.Release.Name, ev)
+		}
+	}
+	for _, a := range again.Assets {
+		if line := "\n  " + a.Name + " sha256:" + a.SHA256 + "\n"; !published[line] && strings.Contains(ev, line) {
+			t.Errorf("the re-run's own %s is listed in the evidence:\n%s", a.Name, ev)
+		}
+	}
+	for _, n := range UpdateMetadataFiles {
+		if strings.Contains(ev, " "+n+" sha256:") {
+			t.Errorf("the re-run's %s is listed as attached:\n%s", n, ev)
+		}
+	}
+}
