@@ -231,6 +231,70 @@ func TestClientToolDisconnectSettlesOutcomeUnknown(t *testing.T) {
 	}
 }
 
+// DH-T-SDK-23: a turn cancelled while its tool/call is pending, on a connection
+// that stays up, withdraws the call with $/cancel and settles it
+// tools/outcome-unknown at once, without waiting for a teardown that is not
+// coming: session/cancel answers, the turn ends, and the connection serves the
+// next prompt, whose model request carries that result.
+//
+//dsh:test DH-T-SDK-23
+func TestClientToolTurnCancelSettlesOutcomeUnknown(t *testing.T) {
+	ar := newToolRig(t, true, callLookup("5"), fakemodel.Reply("it may have run"))
+	cl, _ := toolConnect(t, ar.srv, lookupTool)
+	id := cl.ansCreate(protocol.SessionCreateParams{})
+	cl.peer.Reply(cl.promptFor(id, "find record 5", sdkserver.ApprovalRequestMethod).ID, protocol.ApprovalResult{Outcome: "allowed-once"})
+	call := cl.hostRequest(sdkserver.ToolCallMethod)
+
+	cid := cl.id()
+	cl.peer.Request(cid, "session/cancel", protocol.SessionCancelParams{SessionID: id, Scope: "turn", Inbox: "keep"})
+	var withdrawn, replied bool
+	for !withdrawn || !replied {
+		switch f := cl.peer.Expect().(type) {
+		case *jsonrpc.Notification:
+			if f.Method == jsonrpc.CancelMethod {
+				var c struct {
+					ID json.RawMessage `json:"id"`
+				}
+				_ = json.Unmarshal(f.Params, &c)
+				withdrawn = withdrawn || string(c.ID) == call.ID.String()
+			}
+		case *jsonrpc.Response:
+			if f.ID != cid || f.Error != nil {
+				t.Fatalf("session/cancel = %+v", f)
+			}
+			replied = true
+		default:
+			t.Fatalf("unexpected frame %T during the cancel", f)
+		}
+	}
+
+	res := toolResult(t, ar, id)
+	if !strings.Contains(res, string(tools.CodeOutcomeUnknown)) || !strings.Contains(res, "withdrawn") {
+		t.Fatalf("tool/result = %s, want %s for the withdrawn call", res, tools.CodeOutcomeUnknown)
+	}
+	if got := typesAfter(t, ar, id, "tool/result"); !slices.Contains(got, "turn/end") {
+		t.Fatalf("after the tool/result the log has %v, want the turn's end", got)
+	}
+	if end := lastTurnEnd(t, ar, id); end.Kind != event.ReasonAborted || end.Cause != string(agent.CauseUser) {
+		t.Fatalf("the turn ended %+v, want aborted by the user (cause %s)", end, agent.CauseUser)
+	}
+	if n := len(ar.tr.Requests()); n != 1 {
+		t.Fatalf("the model was asked %d time(s) in the cancelled turn, want 1", n)
+	}
+
+	cl.prompt(id, "go on")
+	waitRequests(t, ar.tr, 2)
+	use, res2 := lookupExchange(ar.sent.at(t, 1))
+	if use == nil || use.ID != "call_1" || res2 == nil || !res2.IsError || !strings.Contains(partsText(res2.Parts), string(tools.CodeOutcomeUnknown)) {
+		t.Fatalf("the next request's call_1 = %+v -> %+v, want an error carrying %s", use, res2, tools.CodeOutcomeUnknown)
+	}
+	select {
+	case <-cl.peer.(*pipePeer).served:
+		t.Fatal("the connection ended after a turn cancel withdrew a tool/call")
+	default:
+	}
+}
+
 // lookupExchange is the lookup tool use in msgs and the tool result answering
 // it, in a later message; nil where there is none.
 func lookupExchange(msgs []vocab.Message) (*vocab.ToolUse, *vocab.ToolResult) {
