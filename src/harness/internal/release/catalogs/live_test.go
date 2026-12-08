@@ -87,7 +87,7 @@ func TestPerBackendFixesTheShell(t *testing.T) {
 			got[p.ID] = cfg.Backend
 		}
 	}
-	want := map[string]string{"minimal-bash": "bash", "minimal-pwsh": "pwsh", "script": "", agentpreset.Standard: ""}
+	want := map[string]string{"minimal-bash": "bash", "minimal-pwsh": "pwsh", "script": "", "creator": "", agentpreset.Standard: ""}
 	if len(got) != len(want) {
 		t.Fatalf("presets = %v, want %v", got, want)
 	}

@@ -78,6 +78,13 @@ const listStep = "This listing shows only the plugins the host holds; run `dsh p
 // Declare is the plugin_manager tool over svc; live, when it has the running
 // profile's configuration, makes list the management listing (plugins.List).
 func Declare(svc plugin.Service, live func() (plugins.Live, bool)) *tools.Declaration {
+	return declare(func() (plugin.Service, bool) { return svc, true }, live)
+}
+
+// declare is Declare over host, the plugin.Service read at each call: none when no
+// plugin.host runs (the creator preset mounts this tool in any profile), so list
+// reports no running plugin and inspect, which reads only the directory, works.
+func declare(host func() (plugin.Service, bool), live func() (plugins.Live, bool)) *tools.Declaration {
 	return tools.Define(tools.Spec[In, Out]{
 		Name: ToolName,
 		Description: "Read the plugins of this harness. action=list reports each plugin the host runs or holds, " +
@@ -94,14 +101,18 @@ func Declare(svc plugin.Service, live func() (plugins.Live, bool)) *tools.Declar
 				return Out{Report: &rep, NextStep: addStep}, nil
 			}
 			out := Out{Done: true, Plugins: []Plugin{}}
+			var held []plugin.Descriptor
+			if svc, ok := host(); ok {
+				held = svc.Plugins()
+			}
 			l, ok := live()
 			if !ok {
-				for _, d := range svc.Plugins() {
+				for _, d := range held {
 					out.Plugins = append(out.Plugins, row(Plugin{ID: string(d.ID)}, &d))
 				}
 				return Out{Plugins: out.Plugins, NextStep: listStep}, nil
 			}
-			for _, info := range plugins.List(l.Config, svc.Plugins(), l.Required) {
+			for _, info := range plugins.List(l.Config, held, l.Required) {
 				if info.Name != plugins.EntryName {
 					continue
 				}
@@ -132,20 +143,20 @@ func row(p Plugin, d *plugin.Descriptor) Plugin {
 	return p
 }
 
-// Component registers plugin_manager over the group's plugin.Service; it reads
-// plugins.LiveKey at each call, since boot provides it once the reload starts.
+// Component registers plugin_manager over the plugin.Service in scope, read at
+// each call rather than injected: beside plugin.host it is the group's service,
+// and as a child of the creator preset (DH-D-BUNDLE-10) in a profile where no
+// plugin is installed there is none, and the tool still mounts. It reads
+// plugins.LiveKey at each call too, since boot provides it once the reload starts.
 var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, _ cordis.None) error {
-	ps, err := plugin.Key.Get(ctx)
-	if err != nil {
-		return err
-	}
 	svc, err := tools.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = svc.Register(ctx, Declare(ps, func() (plugins.Live, bool) { return plugins.LiveKey.Lookup(ctx) }))
+	_, err = svc.Register(ctx, declare(func() (plugin.Service, bool) { return plugin.Key.Lookup(ctx) },
+		func() (plugins.Live, bool) { return plugins.LiveKey.Lookup(ctx) }))
 	return err
-}, cordis.WithInject(plugin.Key.Name(), tools.Key.Name()))
+}, cordis.WithInject(tools.Key.Name()))
 
 // Item is boot.plugins.tool's catalogue item.
 func Item() catalog.Item { return catalog.Item{Name: ComponentName, Component: Component} }

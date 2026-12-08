@@ -76,6 +76,7 @@ session.workdir             A01   -                         session.workdir,sess
 shellexec.ssh               A09   remoteexec.Config         sandbox,shellexec                                                   -     all
 shellexec.tools-persistent  A09   tools.PersistentConfig    -                                                                   -     all
 skill.filesystem            A14   fsprovider.Config         -                                                                   -     all
+skill.harness-docs          A14   -                         -                                                                   -     all
 skill.office                A14   -                         -                                                                   -     all
 skill.registry              A14   skill.Config              skill.registry                                                      -     all
 skill.tool                  A14   skilltool.Config          -                                                                   -     all

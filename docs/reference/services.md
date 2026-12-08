@@ -180,6 +180,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `shellexec.ssh` | `remoteexec.Config` | `sandbox`, `shellexec` |  | all |
 | `shellexec.tools-persistent` | `tools.PersistentConfig` |  |  | all |
 | `skill.filesystem` | `fsprovider.Config` |  |  | all |
+| `skill.harness-docs` |  |  |  | all |
 | `skill.office` |  |  |  | all |
 | `skill.registry` | `skill.Config` | `skill.registry` |  | all |
 | `skill.tool` | `skilltool.Config` |  |  | all |

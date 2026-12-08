@@ -186,3 +186,56 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 		}
 	}
 }
+
+// DH-D-BUNDLE-10: as a child of the creator preset, plugin_manager mounts in a
+// profile where no plugin.host runs. list then reports the installed entries with
+// none running, and inspect still reads the directory.
+func TestPluginManagerToolMountsWithoutAPluginHost(t *testing.T) {
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	wait := func(f *cordis.Fiber, err error) {
+		t.Helper()
+		if err == nil {
+			err = f.Wait()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait(root.Use(scope.Component, cordis.None{}))
+	var tab scope.Table
+	wait(root.Inject([]string{scope.TableKey.Name()}, func(c *cordis.Context) (err error) {
+		tab, err = scope.TableKey.Get(c)
+		return err
+	}))
+	svc := core.NewWith(root, tab, core.Config{Grace: time.Second, Checkpoint: checkpoint.Default{},
+		Approval: approval.New(approval.Config{Registry: &asker{}})})
+	if _, err := tools.Key.Provide(root, svc); err != nil {
+		t.Fatal(err)
+	}
+	wait(root.Use(tool.Component, cordis.None{}))
+	if _, err := plugins.LiveKey.Provide(root, plugins.Live{Config: live{}}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := svc.Resolve(context.Background(), tools.Target{Agent: ag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Release()
+	args, _ := json.Marshal(map[string]string{"action": "inspect", "dir": t.TempDir()})
+	for _, c := range []struct{ args, want, not string }{
+		{`{"action": "list"}`, `{"id":"off","entry":"plugins:off","layer":"user","disabled":true,"state":"disabled"}`, `"confinement"`},
+		{string(args), `"nextStep"`, ""},
+	} {
+		res, err := svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: discard{},
+			Calls: []tools.CallRequest{{ID: "c1", Name: tool.ToolName, Arguments: c.args}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := res.Results[0]
+		if got.IsError || !strings.Contains(got.Text, c.want) || (c.not != "" && strings.Contains(got.Text, c.not)) {
+			t.Fatalf("%s with no plugin host: %+v", c.args, got)
+		}
+	}
+}

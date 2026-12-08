@@ -334,8 +334,15 @@
 - name: boot.plugins.tool
   owner: A21
   reason: >-
-    The read-only plugin_manager tool (list, inspect) over plugin.host's
-    service; mounted beside plugin.host by the plugin manager.
+    The plugin_manager tool over plugin.host's service; mounted beside plugin.host
+    by the plugin manager, and a child of the shipped creator agent preset
+    (creator.yml, DH-D-BUNDLE-10), which no profile layer mounts.
+- name: skill.harness-docs
+  owner: A14
+  reason: >-
+    The embedded harness-docs skill (how to write, inspect and attach a plugin); a
+    child of the shipped creator agent preset only (creator.yml, DH-D-BUNDLE-10),
+    so it is listed while no profile layer mounts it.
 # office.libreoffice and office.service are in bundles/base.yml (DH-S-36).
 - name: office.tools
   owner: A16

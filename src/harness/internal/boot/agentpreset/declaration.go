@@ -146,6 +146,20 @@ func Validate(cfg Config, decls []Declaration, cat Catalogue) []Issue {
 	return issues
 }
 
+// Compose is the effective children of declaration id among decls, as a revision
+// mounts them: its base's children overlaid by its own (a null removes one), each
+// naming its component, each config canonical. It fails when id is not declared
+// or cannot resolve (an unknown base, a cycle).
+func Compose(decls []Declaration, id string) (map[string]Child, error) {
+	res, issues := resolveAll(Config{Default: id}, decls, nil, "")
+	for _, r := range res {
+		if r.decl.ID == id {
+			return r.children, nil
+		}
+	}
+	return nil, invalid(issues)
+}
+
 func resolveAll(cfg Config, decls []Declaration, cat Catalogue, version string) ([]resolved, []Issue) {
 	var issues []Issue
 	byID := map[string]Declaration{}

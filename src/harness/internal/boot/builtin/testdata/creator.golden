@@ -1,0 +1,8 @@
+boot.plugins.tool component=boot.plugins.tool
+context.instructions component=context.instructions
+fs.tools component=fs.tools config={"applyPatch":true}
+harness-docs component=skill.harness-docs
+persona component=agent.persona config={"prefix":"You are a coding agent. You work in the user's workspace with the file and shell tools below: read before you change, keep changes to what was asked, and report what you did. You also write plugins for this harness: read the harness-docs skill, inspect the plugin directory with plugin_manager, and attach it to this session only after the owner consents."}
+shellexec.tools component=shellexec.tools
+skill.tool component=skill.tool
+tool.jobs component=tool.jobs

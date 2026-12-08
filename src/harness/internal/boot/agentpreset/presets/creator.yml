@@ -1,0 +1,25 @@
+# The creator agent preset (DH-D-BUNDLE-10, C198; bundle-preset.md sec. 6.2
+# "Shipped presets", upstream cordis shown as "Creator"): the standard coding
+# agent that also writes plugins for this harness. It extends standard and adds
+# a second persona sentence, the plugin_manager tool (boot.plugins.tool, whose
+# attach and detach reach only the calling agent's own session and never the
+# profile, DH-ADR-30) and the embedded harness-docs skill (skill.harness-docs).
+# The session panel's "Create your plugin" opens a session with this preset.
+id: creator
+name: Creator
+description: The coding agent that writes plugins for this harness and attaches them to its own session.
+extends: standard
+children:
+  persona:
+    component: agent.persona
+    config:
+      prefix: >-
+        You are a coding agent. You work in the user's workspace with the file and
+        shell tools below: read before you change, keep changes to what was asked,
+        and report what you did.
+        You also write plugins for this harness: read the harness-docs skill, inspect
+        the plugin directory with plugin_manager, and attach it to this session only
+        after the owner consents.
+  boot.plugins.tool: {}
+  harness-docs:
+    component: skill.harness-docs

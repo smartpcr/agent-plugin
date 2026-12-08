@@ -10,6 +10,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/harnessdocs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office"
 	skilltool "github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
@@ -25,10 +26,11 @@ import (
 // The catalogue names of the skill components (DH-D-CONTEXT-8, C106;
 // DH-D-CONTEXT-9, C107).
 const (
-	SkillRegistryName   = "skill.registry"
-	SkillFilesystemName = "skill.filesystem"
-	SkillOfficeName     = "skill.office"
-	SkillToolName       = "skill.tool"
+	SkillRegistryName    = "skill.registry"
+	SkillFilesystemName  = "skill.filesystem"
+	SkillOfficeName      = "skill.office"
+	SkillHarnessDocsName = harnessdocs.Name
+	SkillToolName        = "skill.tool"
 )
 
 // skillRegistry is skill.registry: the one skill.Service of the host,
@@ -94,6 +96,18 @@ var skillOffice = cordis.Define(SkillOfficeName, func(ctx *cordis.Context, _ cor
 		return err
 	}
 	_, err = reg.RegisterProvider(ctx, office.Provider{}, office.Options())
+	return err
+}, cordis.WithInject(skill.Key.Name()))
+
+// skillHarnessDocs is skill.harness-docs, a child of the creator preset
+// (creator.yml, DH-D-BUNDLE-10): the embedded harness-docs skill, registered in
+// skill.registry while the preset is mounted.
+var skillHarnessDocs = cordis.Define(SkillHarnessDocsName, func(ctx *cordis.Context, _ cordis.None) error {
+	reg, err := skill.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = reg.RegisterProvider(ctx, harnessdocs.Provider{}, harnessdocs.Options())
 	return err
 }, cordis.WithInject(skill.Key.Name()))
 
@@ -171,6 +185,7 @@ func Skill() []catalog.Item {
 		{Name: SkillRegistryName, Component: skillRegistry, Config: reflect.TypeFor[skill.Config](), Provides: []string{skill.Key.Name()}},
 		{Name: SkillFilesystemName, Component: skillFilesystem, Config: reflect.TypeFor[fsprovider.Config]()},
 		{Name: SkillOfficeName, Component: skillOffice},
+		{Name: SkillHarnessDocsName, Component: skillHarnessDocs},
 		{Name: SkillToolName, Component: skillTool, Config: reflect.TypeFor[skilltool.Config]()},
 	}
 }
