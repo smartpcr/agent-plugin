@@ -228,17 +228,89 @@ func (s *Service) Recalculate(ctx context.Context, src office.Source, f office.F
 	return s.do(ctx, "recalculate", src, office.Target{Format: f})
 }
 
-// Range renders the worksheet range r of the xlsx workbook src as one PNG
-// (DH-D-MEDIA-7). The engine checks the sheet and cells against the scratch copy
-// before it starts; the caller's source is only read.
-func (s *Service) Range(ctx context.Context, src office.Source, r office.Range) (office.Result, error) {
+// Range renders the worksheet range r of the xlsx workbook src to one image
+// (DH-D-MEDIA-7). The sheet and cells are checked against a bounded copy of the
+// source before the engine is probed or started; the engine prints a scratch
+// copy fit to one page to PDF, that page is rasterised under the DH-D-MEDIA-3
+// limits, which are checked before any image is allocated, and its blank paper
+// is trimmed so the image is the range. A print of more than one page is
+// refused as office/range. The caller's source is only read.
+func (s *Service) Range(ctx context.Context, src office.Source, r office.Range, dpi int, dir string, lim office.ImageLimits) ([]office.Image, office.Result, error) {
+	name := filepath.Base(src.Key)
 	if src.Ext != office.FormatXLSX {
-		return nil, herr.Newf(office.ReasonUnsupportedFormat, "cannot render a range of %q: a range image is made from an xlsx workbook", filepath.Base(src.Key))
+		return nil, nil, herr.Newf(office.ReasonUnsupportedFormat, "cannot render a range of %q: a range image is made from an xlsx workbook", name)
 	}
 	if _, _, _, _, err := r.Bounds(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s.do(ctx, "range", src, office.Target{Format: office.FormatPNG, Range: r})
+	if s.rast == nil {
+		return nil, nil, office.Unavailable("range", name, office.Status{Reason: "is not configured to make page images: no office.Rasterizer is loaded"})
+	}
+	if err := s.checkRange(ctx, src, r); err != nil {
+		return nil, nil, err
+	}
+	res, err := s.do(ctx, "range", src, office.Target{Format: office.FormatPDF, Range: r})
+	if err != nil {
+		return nil, nil, err
+	}
+	if n := res.Pages(); n != 1 {
+		res.Release()
+		return nil, nil, herr.Newf(office.ReasonRange, "cannot render %s of %q: it printed on %d pages, not one", r, name, n)
+	}
+	//lint:ignore typeassert do answers only *result values
+	pdf := res.(*result).e.path
+	imgs, err := s.rasterize(ctx, name, pdf, []int{1}, dpi, dir, lim)
+	if err == nil && len(imgs) != 1 {
+		err = herr.Newf(office.ReasonInvalidOutput, "cannot render %s of %q: rasterising its page gave %d images", r, name, len(imgs))
+	}
+	if err == nil {
+		err = trimPage(&imgs[0])
+	}
+	if err != nil {
+		res.Release()
+		return nil, nil, err
+	}
+	return imgs, res, nil
+}
+
+// checkRange checks r against a bounded copy of src, so a missing sheet or a
+// range outside it fails before the engine is probed or started.
+func (s *Service) checkRange(ctx context.Context, src office.Source, r office.Range) error {
+	name := filepath.Base(src.Key)
+	if src.Open == nil {
+		return herr.Newf(office.ReasonInvalidRequest, "cannot render a range of %q: the source cannot be opened", name)
+	}
+	if src.Size > s.cfg.MaxInputBytes {
+		return herr.Newf(office.ReasonInputTooLarge, "cannot render a range of %q: %d bytes is over the %d-byte input limit", name, src.Size, s.cfg.MaxInputBytes)
+	}
+	if err := s.admit("range", name, src.Size); err != nil {
+		return err
+	}
+	defer s.leave(src.Size)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	defer context.AfterFunc(s.ctx, func() { cancel(context.Cause(s.ctx)) })()
+	scratch, err := os.MkdirTemp(s.dir, "check-")
+	if err != nil {
+		return herr.Wrap(office.ReasonFailed, err, "preparing a scratch directory")
+	}
+	defer os.RemoveAll(scratch)
+	rc, ver, err := src.Open(ctx)
+	if err != nil {
+		return err
+	}
+	if !src.Version.IsZero() && !ver.Same(src.Version) {
+		rc.Close()
+		return herr.Newf(office.ReasonSourceChanged, "cannot render a range of %q: it changed after it was resolved", name)
+	}
+	in := filepath.Join(scratch, "source.xlsx")
+	_, err = s.copyIn(rc, in, "range", name)
+	rc.Close()
+	if err != nil {
+		return err
+	}
+	_, _, err = office.CheckRange(in, r)
+	return err
 }
 
 // Images renders src to PDF (a PDF source as is, with no engine) and

@@ -151,9 +151,9 @@ type Engine interface {
 	ToPDF(ctx context.Context, in, out string) error
 	Convert(ctx context.Context, in, out string, f Format, sheet string) error
 	Recalculate(ctx context.Context, in, out string, f Format) error
-	// RenderRange renders r of the workbook in as one PNG at out (DH-D-MEDIA-7).
-	// The sheet and cells are checked against in before any process starts;
-	// in is only read.
+	// RenderRange prints r of the xlsx workbook in to a PDF at out from a
+	// scratch copy fit to one page (DH-D-MEDIA-7). The sheet and cells are
+	// checked against in before any process starts; in is only read.
 	RenderRange(ctx context.Context, in, out string, r Range) error
 }
 
@@ -225,9 +225,14 @@ type Service interface {
 	// its missing fonts and engine; the caller releases it. lim narrows the
 	// service's own image limits for this call; a zero field leaves them.
 	Images(ctx context.Context, src Source, pages []int, dpi int, dir string, lim ImageLimits) ([]Image, Result, error)
-	// Range renders one worksheet range of the workbook src as one PNG
-	// (DH-D-MEDIA-7); the source is never written.
-	Range(ctx context.Context, src Source, r Range) (Result, error)
+	// Range renders one worksheet range of the workbook src to one image
+	// (DH-D-MEDIA-7): the sheet and cells are checked before the engine is
+	// probed or started, a scratch copy fit to one page is printed to PDF, that
+	// one page rasterised into a fresh directory under dir, under the same image
+	// limits as Images, and its blank paper trimmed, so the image is the range.
+	// The source is never written. The Result is the PDF's; the caller releases
+	// it.
+	Range(ctx context.Context, src Source, r Range, dpi int, dir string, lim ImageLimits) ([]Image, Result, error)
 }
 
 // ImageLimits bound one rasterising call; a zero field is unbounded by this

@@ -92,6 +92,13 @@ export class Client {
 	return []byte(b.String())
 }
 
+// TSType is a schema as a TypeScript type; internal/wire/tsgen renders the
+// harness client (DH-D-SDK-11) with it so both clients spell a type alike.
+func TSType(s *Schema) string { return tsType(s) }
+
+// Ident is a method name as a camel-case member name (see ident).
+func Ident(method string) string { return ident(method) }
+
 // tsType is a schema as a TypeScript type.
 func tsType(s *Schema) string {
 	if s == nil {

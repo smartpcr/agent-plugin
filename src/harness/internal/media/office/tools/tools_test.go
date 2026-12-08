@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -132,7 +135,13 @@ func newRigWith(t *testing.T, svc office.Service, lim office.ImageLimits) rig {
 // does not exist).
 func service(t *testing.T, path string, env []string, publish func(office.Status)) office.Service {
 	t.Helper()
-	e, err := soffice.New(soffice.Options{Config: soffice.Config{Path: path}, Env: subprocess.Env(env), Home: t.TempDir(), Locations: []string{}, Publish: publish,
+	return serviceWith(t, soffice.Config{Path: path}, env, publish)
+}
+
+// serviceWith is service with the engine's configuration.
+func serviceWith(t *testing.T, cfg soffice.Config, env []string, publish func(office.Status)) office.Service {
+	t.Helper()
+	e, err := soffice.New(soffice.Options{Config: cfg, Env: subprocess.Env(env), Home: t.TempDir(), Locations: []string{}, Publish: publish,
 		LookPath: func(string, subprocess.Env) (string, error) { return "", errors.New("not on PATH") },
 		Plan:     soffice.SandboxPlanner(&sandboxtest.Resolver{UnconfinedKinds: []string{soffice.HelperKind}}, nil, soffice.ConfinementOff)})
 	if err != nil {
@@ -454,45 +463,100 @@ func TestRenderReportsPagesSavedBeforeAFailure(t *testing.T) {
 // workbook writes an xlsx with sheets Summary and Data at path.
 func workbook(t *testing.T, path string) {
 	t.Helper()
-	var b bytes.Buffer
-	zw := zip.NewWriter(&b)
-	w, _ := zw.Create("xl/workbook.xml")
-	w.Write([]byte(`<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><bookViews><workbookView/></bookViews>` +
-		`<sheets><sheet name="Summary" sheetId="1"/><sheet name="Data" sheetId="2"/></sheets></workbook>`))
-	zw.Close()
-	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(path, fakesoffice.Workbook("", fakesoffice.Sheet{Name: "Summary"}, fakesoffice.Sheet{Name: "Data"}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// DH-T-MEDIA-16 through office_render: a range is one image attachment, saved
-// as the engine drew it, and the workbook is unchanged; a missing sheet is
-// office/range and starts no soffice.
-func TestRenderRangeIsOneImage(t *testing.T) {
+// rangeRig is a rig over the fake LibreOffice, reprobed on every operation,
+// with office_render's limits lim and the workbook book.xlsx, and the fake's
+// record.
+func rangeRig(t *testing.T, lim office.ImageLimits) (rig, string) {
+	t.Helper()
 	fo := fakesoffice.Options{Record: filepath.Join(t.TempDir(), "record")}
-	r := newRig(t, service(t, fakesoffice.Build(t), fo.Env(), nil))
+	r := newRigWith(t, serviceWith(t, soffice.Config{Path: fakesoffice.Build(t), ReprobeInterval: time.Nanosecond}, fo.Env(), nil), lim)
+	workbook(t, filepath.Join(r.ws, "book.xlsx"))
+	return r, fo.Record
+}
+
+// DH-T-MEDIA-16 through office_render: a range is one image attachment, the
+// one page of a PDF printed from a copy fit to one page, saved as rasterised,
+// and the workbook is unchanged. A missing sheet is office/range and starts no
+// soffice, not even the version probe: first, on an engine never probed, and
+// again once the last probe has expired.
+func TestRenderRangeIsOneImage(t *testing.T) {
+	r, record := rangeRig(t, office.ImageLimits{})
 	book := filepath.Join(r.ws, "book.xlsx")
-	workbook(t, book)
 	before, _ := os.ReadFile(book)
-	c, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!B2:F20", SaveDir: "out"}, run("v/eyes"))
+	missing := officetools.RenderIn{Input: "book.xlsx", Sheet: "Missing", Range: "A1:B2"}
+	if _, err := r.set.Render(t.Context(), missing, run("v/eyes")); herr.Kind(err) != office.ReasonRange {
+		t.Fatalf("missing sheet = %v, want %s", err, office.ReasonRange)
+	}
+	if recs := fakesoffice.Records(t, record); len(recs) != 0 {
+		t.Fatalf("a missing sheet started soffice: %q", recs)
+	}
+
+	c, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:Z200", SaveDir: "out"}, run("v/eyes"))
 	if err != nil {
 		t.Fatalf("office_render range = %v", err)
 	}
-	if len(c.Parts) != 3 || c.Parts[2].Image == nil || !strings.HasPrefix(c.Parts[0].Text.Text, "Rendered range Data!B2:F20 of ") ||
-		!strings.Contains(c.Parts[0].Text.Text, "book.xlsx as one image.") || !strings.HasPrefix(c.Parts[1].Text.Text, "Range Data!B2:F20 (4x2)") {
-		t.Fatalf("parts = %d: %q / %q", len(c.Parts), c.Parts[0].Text.Text, c.Parts[1].Text.Text)
+	area := fakesoffice.RangeArea(1224, 1584)
+	label := fmt.Sprintf("Range Data!A1:Z200 (%dx%d)", area.Dx(), area.Dy())
+	if len(c.Parts) != 3 || c.Parts[2].Image == nil || !strings.HasPrefix(c.Parts[0].Text.Text, "Rendered range Data!A1:Z200 of ") ||
+		!strings.Contains(c.Parts[0].Text.Text, "book.xlsx as one image.") || !strings.HasPrefix(c.Parts[1].Text.Text, label) {
+		t.Fatalf("parts = %d: %q / %q, want %q", len(c.Parts), c.Parts[0].Text.Text, c.Parts[1].Text.Text, label)
 	}
-	if saved, err := os.ReadFile(filepath.Join(r.ws, "out", "book-range-B2-F20.png")); err != nil || !bytes.Equal(saved, fakesoffice.RangePNG) {
-		t.Fatalf("saved image = %d bytes, %v; want the fake's fixed PNG", len(saved), err)
+	saved, err := os.ReadFile(filepath.Join(r.ws, "out", "book-range-A1-Z200.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := png.DecodeConfig(bytes.NewReader(saved)); err != nil || cfg.Width != area.Dx() || cfg.Height != area.Dy() {
+		t.Fatalf("saved image is %dx%d (%v), want the range alone, %v", cfg.Width, cfg.Height, err, area.Size())
+	}
+	recs := fakesoffice.Records(t, record)
+	if !slices.ContainsFunc(recs, func(l string) bool {
+		return strings.HasSuffix(l, " Data!$A$1:$Z$200 tab=1 sheet=1 visible=1 fit=1 pages=1")
+	}) ||
+		!slices.ContainsFunc(recs, func(l string) bool { return strings.HasPrefix(l, "page ") && strings.HasSuffix(l, " 1224x1584 range") }) {
+		t.Fatalf("records %q: the range was not printed alone on one page and rasterised", recs)
 	}
 	if after, _ := os.ReadFile(book); !bytes.Equal(after, before) {
 		t.Fatal("office_render changed the workbook")
 	}
-	n := len(fakesoffice.Records(t, fo.Record))
-	if _, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Sheet: "Missing", Range: "A1:B2"}, run("v/eyes")); herr.Kind(err) != office.ReasonRange {
-		t.Fatalf("missing sheet = %v, want %s", err, office.ReasonRange)
+
+	// ReprobeInterval is a nanosecond: the probe of the render above has expired.
+	if _, err := r.set.Render(t.Context(), missing, run("v/eyes")); herr.Kind(err) != office.ReasonRange {
+		t.Fatalf("missing sheet after the probe expired = %v, want %s", err, office.ReasonRange)
 	}
-	if recs := fakesoffice.Records(t, fo.Record); len(recs) != n {
-		t.Fatalf("a missing sheet started soffice: %q", recs[n:])
+	if now := fakesoffice.Records(t, record); len(now) != len(recs) {
+		t.Fatalf("a missing sheet started soffice after the probe expired: %q", now[len(recs):])
+	}
+	if _, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "A1", Pages: "1"}, run("v/eyes")); herr.Kind(err) != office.ReasonInvalidRequest {
+		t.Fatalf("range and pages = %v, want %s", err, office.ReasonInvalidRequest)
+	}
+}
+
+// A range image is bounded like a page image, before it is drawn: over the
+// configured pixels, or over the byte limit as decoded RGBA even though its PNG
+// is small (a blank range compresses to a few kilobytes), is refused and no
+// page is exported.
+func TestRenderRangeKeepsToTheImageLimits(t *testing.T) {
+	for name, lim := range map[string]office.ImageLimits{
+		"pixels":        {MaxImagePixels: 1000},
+		"decoded bytes": {MaxImageBytes: 1 << 20},
+		"side":          {MaxImageDimension: 100},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, record := rangeRig(t, lim)
+			if _, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:Z200"}, run("v/eyes")); herr.Kind(err) != office.ReasonOutputTooLarge {
+				t.Fatalf("office_render range over %+v = %v, want %s", lim, err, office.ReasonOutputTooLarge)
+			}
+			if n := exports(t, record); n != 0 {
+				t.Fatalf("%d range pages were exported over the limits", n)
+			}
+		})
+	}
+	if n := len(fakesoffice.RangeImage(1224, 1584)); n >= 1<<20 {
+		t.Fatalf("the range image is %d bytes as a PNG; the decoded-bytes case needs it under the limit", n)
 	}
 }

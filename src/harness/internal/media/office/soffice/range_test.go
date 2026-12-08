@@ -1,10 +1,7 @@
 package soffice_test
 
 import (
-	"archive/zip"
-	"bytes"
 	"crypto/sha256"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,36 +15,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
-// workbookXML is a workbook part over sheets Summary and Data, with a print
-// area on Summary and no definedNames element unless names is set.
-func workbookXML(views, names string) string {
-	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-		`<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-		views + `<sheets><sheet name="Summary" sheetId="1" r:id="rId1"/><sheet name="Data" sheetId="2" r:id="rId2"/>` +
-		`<sheet name="O'Brien &amp; Co" sheetId="3" r:id="rId3"/></sheets>` + names + `<calcPr calcId="191029"/></workbook>`
-}
-
-// xlsx writes a workbook with the given workbook part into dir.
-func xlsx(t *testing.T, dir, part string) string {
+// book writes the workbook b into dir as source.xlsx.
+func book(t *testing.T, dir string, b []byte) string {
 	t.Helper()
-	var b bytes.Buffer
-	zw := zip.NewWriter(&b)
-	for name, body := range map[string]string{
-		"[Content_Types].xml":      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`,
-		"xl/workbook.xml":          part,
-		"xl/worksheets/sheet2.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>`,
-	} {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w.Write([]byte(body))
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
 	in := filepath.Join(dir, "source.xlsx")
-	if err := os.WriteFile(in, b.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(in, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return in
@@ -77,17 +49,19 @@ func names(t *testing.T, dir string) []string {
 
 // Scenario: an invalid range is refused before soffice starts (M5-TC-06,
 // DH-T-MEDIA-16): a missing sheet fails with office/range and the fake records
-// no start, not even a version probe; Data!A1:B2 yields the fake's fixed PNG,
-// drawn from a copy whose print area is the range, and the source is unchanged.
+// no start, not even a version probe. Data!A1:Z200 - more than one printed page
+// as the sheet is laid out - is printed from a copy fit to one page, whose only
+// visible sheet is Data and whose print area is the range, to a one-page PDF;
+// the source is unchanged and the copy removed.
 func TestRangeRefusedBeforeSofficeStarts(t *testing.T) {
 	bin := fakesoffice.Build(t)
 	fo := fakesoffice.Options{Record: filepath.Join(t.TempDir(), "record")}
 	e := newEngine(t, soffice.Options{Config: soffice.Config{Path: bin}, Env: subprocess.Env(fo.Env()), Plan: unconfined()}, &recorder{})
 	dir := t.TempDir()
-	in := xlsx(t, dir, workbookXML(`<bookViews><workbookView xWindow="0" activeTab="0"/></bookViews>`,
-		`<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Summary!$A$1:$C$3</definedName></definedNames>`))
+	in := book(t, dir, fakesoffice.Workbook(`<definedName name="_xlnm.Print_Area" localSheetId="0">Summary!$A$1:$C$3</definedName>`,
+		fakesoffice.Sheet{Name: "Summary"}, fakesoffice.Sheet{Name: "Data"}, fakesoffice.Sheet{Name: "Notes"}))
 	before := hash(t, in)
-	out := filepath.Join(dir, "result.png")
+	out := filepath.Join(dir, "result.pdf")
 
 	missing, err := office.ParseRange("", "Missing!A1:B2")
 	if err != nil {
@@ -100,72 +74,54 @@ func TestRangeRefusedBeforeSofficeStarts(t *testing.T) {
 	if recs := fakesoffice.Records(t, fo.Record); len(recs) != 0 {
 		t.Fatalf("fake soffice recorded %q for a refused range, want no start", recs)
 	}
+	if err := e.RenderRange(t.Context(), in, filepath.Join(dir, "result.png"), office.Range{Cells: "A1"}); herr.Kind(err) != office.ReasonUnsupportedFormat {
+		t.Fatalf("RenderRange to a PNG = %v, want %s", err, office.ReasonUnsupportedFormat)
+	}
 
-	data, err := office.ParseRange("", "Data!a1:b2")
+	data, err := office.ParseRange("", "Data!a1:z200")
 	if err != nil {
 		t.Fatalf("ParseRange = %v", err)
 	}
 	if err := e.RenderRange(t.Context(), in, out, data); err != nil {
-		t.Fatalf("RenderRange(Data!A1:B2) = %v", err)
+		t.Fatalf("RenderRange(Data!A1:Z200) = %v", err)
 	}
-	if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, fakesoffice.RangePNG) {
-		t.Fatalf("range image = %d bytes, %v; want the fake's fixed PNG", len(got), err)
+	if got, err := os.ReadFile(out); err != nil || !strings.HasPrefix(string(got), "%PDF-") || !strings.Contains(string(got), "/Count 1 ") {
+		t.Fatalf("range PDF = %q, %v; want one page", got, err)
 	}
 	if !slices.ContainsFunc(fakesoffice.Records(t, fo.Record), func(l string) bool {
-		return strings.HasPrefix(l, "range ") && strings.HasSuffix(l, " Data!$A$1:$B$2 tab=1 sheet=1")
+		return strings.HasPrefix(l, "range ") && strings.HasSuffix(l, " Data!$A$1:$Z$200 tab=1 sheet=1 visible=1 fit=1 pages=1")
 	}) {
-		t.Fatalf("records %q: the copy's print area is not Data!$A$1:$B$2 on the active sheet", fakesoffice.Records(t, fo.Record))
+		t.Fatalf("records %q: the copy did not print Data!$A$1:$Z$200 alone on one page", fakesoffice.Records(t, fo.Record))
 	}
 	if hash(t, in) != before {
 		t.Fatal("the source workbook changed")
 	}
-	if got := names(t, dir); !slices.Equal(got, []string{"result.png", "source.xlsx"}) {
-		t.Fatalf("scratch directory holds %v, want only the source and the image", got)
+	if got := names(t, dir); !slices.Equal(got, []string{"result.pdf", "source.xlsx"}) {
+		t.Fatalf("scratch directory holds %v, want only the source and the PDF", got)
 	}
 	gone(t, fo.Record)
 }
 
-// PrepareRange keeps one print area, the range's, on the active sheet, with or
-// without a definedNames or bookViews element, and quotes the sheet name.
-func TestPrepareRangeSetsOnePrintArea(t *testing.T) {
-	for name, c := range map[string]struct {
-		part, sheet, want string
-	}{
-		"replaces": {workbookXML(`<bookViews><workbookView activeTab="0"/></bookViews>`,
-			`<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Summary!$A$1:$C$3</definedName><definedName name="Keep">Data!$A$1</definedName></definedNames>`),
-			"Data", `localSheetId="1">Data!$B$2:$F$20</definedName><definedName name="Keep">`},
-		"adds names": {workbookXML(`<bookViews><workbookView/></bookViews>`, ""),
-			"O'Brien & Co", `localSheetId="2">'O''Brien &amp; Co'!$B$2:$F$20</definedName></definedNames><calcPr`},
-		"adds views": {workbookXML("", "<definedNames/>"), "", `localSheetId="0">Summary!$B$2:$F$20</definedName></definedNames>`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			in := xlsx(t, dir, c.part)
-			copyPath := filepath.Join(dir, "copy.xlsx")
-			if err := soffice.PrepareRange(in, copyPath, office.Range{Sheet: c.sheet, Cells: "F20:B2"}); err != nil {
-				t.Fatalf("PrepareRange = %v", err)
-			}
-			zr, err := zip.OpenReader(copyPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer zr.Close()
-			if len(zr.File) != 3 {
-				t.Fatalf("copy has %d entries, want 3", len(zr.File))
-			}
-			rc, err := zr.Open("xl/workbook.xml")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var b bytes.Buffer
-			b.ReadFrom(rc)
-			rc.Close()
-			got := b.String()
-			index := map[string]int{"": 0, "Data": 1, "O'Brien & Co": 2}[c.sheet]
-			if strings.Count(got, "_xlnm.Print_Area") != 1 || !strings.Contains(got, c.want) ||
-				strings.Count(got, "activeTab=") != 1 || !strings.Contains(got, fmt.Sprintf(`activeTab="%d"`, index)) {
-				t.Fatalf("workbook part = %s", got)
-			}
-		})
+// The fake paginates as Calc does, so a copy that is not fit to one page is
+// caught: the same range with only its print area set prints on 4x3 pages plus
+// one for each other visible sheet.
+func TestUnfitRangePrintsOnManyPages(t *testing.T) {
+	bin := fakesoffice.Build(t)
+	fo := fakesoffice.Options{Record: filepath.Join(t.TempDir(), "record")}
+	e := newEngine(t, soffice.Options{Config: soffice.Config{Path: bin}, Env: subprocess.Env(fo.Env()), Plan: unconfined()}, &recorder{})
+	dir := t.TempDir()
+	in := filepath.Join(dir, "range-unfit.xlsx")
+	if err := os.WriteFile(in, fakesoffice.Workbook(`<definedName name="_xlnm.Print_Area" localSheetId="1">Data!$A$1:$Z$200</definedName>`,
+		fakesoffice.Sheet{Name: "Summary"}, fakesoffice.Sheet{Name: "Data"}), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	if err := e.ToPDF(t.Context(), in, filepath.Join(dir, "unfit.pdf")); err != nil {
+		t.Fatalf("ToPDF = %v", err)
+	}
+	if !slices.ContainsFunc(fakesoffice.Records(t, fo.Record), func(l string) bool {
+		return strings.HasSuffix(l, " Data!$A$1:$Z$200 tab=0 sheet=1 visible=2 fit=0 pages=13")
+	}) {
+		t.Fatalf("records %q: an unfit range was not paginated", fakesoffice.Records(t, fo.Record))
+	}
+	gone(t, fo.Record)
 }

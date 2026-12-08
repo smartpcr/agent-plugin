@@ -6,11 +6,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
-	"html"
 	"image"
 	"image/png"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -58,14 +57,6 @@ func main() {
 	ext, _, _ := strings.Cut(to, ":")
 	body := []byte(fakesoffice.PDF)
 	switch {
-	case strings.HasPrefix(to, "png:calc_png_Export"):
-		area, err := rangeOf(in)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "fake soffice:", err)
-			os.Exit(1)
-		}
-		record(fmt.Sprintf("range %d %s", os.Getpid(), area))
-		body = fakesoffice.RangePNG
 	case ext == "png":
 		b, page, err := pageImage(to, in)
 		if err != nil {
@@ -74,11 +65,22 @@ func main() {
 		}
 		record(fmt.Sprintf("page %d %s", os.Getpid(), page))
 		body = b
+	case ext == "pdf" && strings.HasPrefix(filepath.Base(in), "range-") && strings.HasSuffix(in, ".xlsx"):
+		area, pages, err := rangeOf(in)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fake soffice:", err)
+			os.Exit(1)
+		}
+		record(fmt.Sprintf("range %d %s", os.Getpid(), area))
+		body = []byte(fakesoffice.PDFPages(pages) + rangeMark + "\n")
 	case ext == "pdf":
 		if r := option(to, "PageRange"); r != "" {
 			// Like the PDF filter: only that page is written. The marker lets
 			// a later PNG export say which page it drew.
 			body = append(body, pageMark+r+"\n"...)
+			if src, err := os.ReadFile(in); err == nil && bytes.Contains(src, []byte(rangeMark)) {
+				body = append(body, rangeMark+"\n"...)
+			}
 		}
 	default:
 		b, err := os.ReadFile(in)
@@ -104,33 +106,119 @@ func main() {
 	}
 }
 
-var (
-	printArea = regexp.MustCompile(`<definedName name="_xlnm\.Print_Area" localSheetId="(\d+)">([^<]*)</definedName>`)
-	activeTab = regexp.MustCompile(`<workbookView\b[^>]*\sactiveTab="(\d+)"`)
-)
+// rangeMark marks a PDF printed from a range copy, and the pages cut from it.
+const rangeMark = "% fake soffice range"
 
-// rangeOf is "<print area> tab=<active tab> sheet=<localSheetId>" of the xlsx in, like Calc's PNG
-// export reads them; a workbook with no print area fails.
-func rangeOf(in string) (string, error) {
+// fakeBook and fakeSheet are what the fake reads of a range copy, by local name,
+// so a prefixed part reads as an unprefixed one does.
+type fakeBook struct {
+	Sheets []struct {
+		Name  string `xml:"name,attr"`
+		State string `xml:"state,attr"`
+		ID    string `xml:"http://schemas.openxmlformats.org/officeDocument/2006/relationships id,attr"`
+	} `xml:"sheets>sheet"`
+	Views []struct {
+		Active string `xml:"activeTab,attr"`
+	} `xml:"bookViews>workbookView"`
+	Names []struct {
+		Name  string `xml:"name,attr"`
+		Local string `xml:"localSheetId,attr"`
+		Value string `xml:",chardata"`
+	} `xml:"definedNames>definedName"`
+}
+
+type fakeSheet struct {
+	Fit struct {
+		Page string `xml:"fitToPage,attr"`
+	} `xml:"sheetPr>pageSetUpPr"`
+	Setup struct {
+		Width  string `xml:"fitToWidth,attr"`
+		Height string `xml:"fitToHeight,attr"`
+	} `xml:"pageSetup"`
+	RowBreaks *struct{} `xml:"rowBreaks"`
+}
+
+var areaCells = regexp.MustCompile(`!\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$`)
+
+// rangeOf reads the range copy in as Calc prints it: "<print area> tab=<active
+// tab> sheet=<localSheetId> visible=<n> fit=<0|1> pages=<n>" and the page count.
+// It fails for a copy with no print area or active sheet.
+func rangeOf(in string) (string, int, error) {
 	zr, err := zip.OpenReader(in)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer zr.Close()
-	rc, err := zr.Open("xl/workbook.xml")
+	var wb fakeBook
+	if err := readXML(&zr.Reader, "xl/workbook.xml", &wb); err != nil {
+		return "", 0, err
+	}
+	var area, local string
+	for _, n := range wb.Names {
+		if n.Name == "_xlnm.Print_Area" {
+			area, local = n.Value, n.Local
+		}
+	}
+	if area == "" || len(wb.Views) == 0 {
+		return "", 0, fmt.Errorf("%s has no print area or active sheet", in)
+	}
+	tab, _ := strconv.Atoi(wb.Views[0].Active)
+	if tab < 0 || tab >= len(wb.Sheets) {
+		return "", 0, fmt.Errorf("active tab %d is not a sheet", tab)
+	}
+	visible := 0
+	for _, s := range wb.Sheets {
+		if s.State == "" || s.State == "visible" {
+			visible++
+		}
+	}
+	var rels struct {
+		Rel []struct {
+			ID     string `xml:"Id,attr"`
+			Target string `xml:"Target,attr"`
+		} `xml:"Relationship"`
+	}
+	if err := readXML(&zr.Reader, "xl/_rels/workbook.xml.rels", &rels); err != nil {
+		return "", 0, err
+	}
+	var ws fakeSheet
+	for _, r := range rels.Rel {
+		if r.ID == wb.Sheets[tab].ID {
+			if err := readXML(&zr.Reader, "xl/"+strings.TrimPrefix(r.Target, "/xl/"), &ws); err != nil {
+				return "", 0, err
+			}
+		}
+	}
+	fit := ws.Fit.Page == "1" && ws.Setup.Width == "1" && ws.Setup.Height == "1" && ws.RowBreaks == nil
+	pages, fitted := 1, 1
+	if !fit {
+		m := areaCells.FindStringSubmatch(area)
+		if m == nil {
+			return "", 0, fmt.Errorf("print area %q is not a cell area", area)
+		}
+		r1, _ := strconv.Atoi(m[2])
+		r2, _ := strconv.Atoi(m[4])
+		cols := colNumber(m[3]) - colNumber(m[1]) + 1
+		pages, fitted = (r2-r1+50)/50*((cols+9)/10)+visible-1, 0
+	}
+	return fmt.Sprintf("%s tab=%d sheet=%s visible=%d fit=%d pages=%d", area, tab, local, visible, fitted, pages), pages, nil
+}
+
+func colNumber(s string) int {
+	n := 0
+	for _, c := range s {
+		n = n*26 + int(c-'A'+1)
+	}
+	return n
+}
+
+func readXML(zr *zip.Reader, name string, v any) error {
+	rc, err := zr.Open(name)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer rc.Close()
-	b, err := io.ReadAll(rc)
-	if err != nil {
-		return "", err
-	}
-	m, t := printArea.FindSubmatch(b), activeTab.FindSubmatch(b)
-	if m == nil || t == nil {
-		return "", fmt.Errorf("%s has no print area or active sheet", in)
-	}
-	return fmt.Sprintf("%s tab=%s sheet=%s", html.UnescapeString(string(m[2])), t[1], m[1]), nil
+	return xml.NewDecoder(rc).Decode(v)
 }
 
 const pageMark = "% fake soffice page "
@@ -175,6 +263,9 @@ func pageImage(to, in string) ([]byte, string, error) {
 		w++ // a LibreOffice that ignores the size asked for
 	}
 	var buf bytes.Buffer
+	if bytes.Contains(src, []byte(rangeMark)) {
+		return fakesoffice.RangeImage(w, h), fmt.Sprintf("%s %dx%d range", page, w, h), nil
+	}
 	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, w, h))); err != nil {
 		return nil, "", err
 	}

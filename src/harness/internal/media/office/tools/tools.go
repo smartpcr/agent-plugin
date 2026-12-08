@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -164,7 +163,7 @@ func (s *Set) Declarations() []*htools.Declaration {
 			Description: "Render pages of an Office document (Word, spreadsheet, presentation) or a PDF as images you can look at. " +
 				"pages selects 1-based pages such as \"1-3,7\" (default: all); dpi is 24 to 600 (default 144); " +
 				"save_dir also writes each page there as a PNG file. For one area of an xlsx workbook give range " +
-				"(\"Data!B2:F20\") instead of pages and dpi; it is rendered as one image. Needs LibreOffice, PDFs included.",
+				"(\"Data!B2:F20\") instead of pages; it is printed on one page and rendered as one image at dpi. Needs LibreOffice, PDFs included.",
 			Overlap: func(in RenderIn) htools.Overlap {
 				if in.SaveDir == "" {
 					return htools.Free
@@ -281,10 +280,15 @@ func (s *Set) Render(ctx context.Context, in RenderIn, run htools.Run) (htools.C
 
 // renderRange renders one worksheet range of a workbook as one image
 // (DH-D-MEDIA-7). The range is checked before the source is read and the
-// sheet before LibreOffice starts; the workbook is never written.
+// sheet before LibreOffice is probed or started; the image is bounded by the
+// same limits as a page image, before it is drawn. The workbook is never
+// written.
 func (s *Set) renderRange(ctx context.Context, in RenderIn, run htools.Run) (htools.Content, error) {
-	if in.Pages != "" || in.DPI != 0 {
-		return htools.Content{}, herr.New(office.ReasonInvalidRequest, "office_render takes pages and dpi, or a worksheet range (sheet, range), not both")
+	if in.Pages != "" {
+		return htools.Content{}, herr.New(office.ReasonInvalidRequest, "office_render takes pages, or a worksheet range (sheet, range), not both")
+	}
+	if in.DPI != 0 && (in.DPI < MinDPI || in.DPI > MaxDPI) {
+		return htools.Content{}, herr.Newf(office.ReasonInvalidRequest, "dpi %d is not between %d and %d", in.DPI, MinDPI, MaxDPI)
 	}
 	rng, err := office.ParseRange(in.Sheet, in.Range)
 	if err != nil {
@@ -308,22 +312,24 @@ func (s *Set) renderRange(ctx context.Context, in RenderIn, run htools.Run) (hto
 	if err != nil {
 		return htools.Content{}, err
 	}
-	r, err := svc.Range(ctx, src, rng)
+	dir, err := os.MkdirTemp("", "office-render-")
+	if err != nil {
+		return htools.Content{}, herr.Wrap(office.ReasonFailed, err, "preparing the range image")
+	}
+	defer os.RemoveAll(dir)
+	// The same limits as a page image: checked against the page size before
+	// the image is drawn.
+	imgs, r, err := svc.Range(ctx, src, rng, in.DPI, dir, s.o.Limits.Narrow(office.ImageLimits{MaxImages: budget.MaxImages}))
 	if err != nil {
 		return htools.Content{}, err
 	}
 	defer r.Release()
-	rc, err := r.Open()
+	if len(imgs) != 1 {
+		return htools.Content{}, herr.Newf(office.ReasonInvalidOutput, "the range %s gave %d images, not one", rng, len(imgs))
+	}
+	data, err := os.ReadFile(imgs[0].Path)
 	if err != nil {
 		return htools.Content{}, herr.Wrap(office.ReasonFailed, err, "reading the range image")
-	}
-	data, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
-		return htools.Content{}, herr.Wrap(office.ReasonFailed, err, "reading the range image")
-	}
-	if err := withinLimits(data, s.o.Limits); err != nil {
-		return htools.Content{}, err
 	}
 	a, err := attachments.AdmitImage(ctx, data, admission(budget))
 	if err != nil {
@@ -351,24 +357,6 @@ func (s *Set) renderRange(ctx context.Context, in RenderIn, run htools.Run) (hto
 		vocab.TextPart(fmt.Sprintf("Rendered range %s of %s as one image.%s", rng, src.Key, report(r))),
 		vocab.TextPart(label), vocab.ImagePart(ir.MediaType, ir.Ref.String()),
 	}}, nil
-}
-
-// withinLimits checks a range image against office_render's configured image
-// limits; nothing is downscaled to fit them.
-func withinLimits(data []byte, lim office.ImageLimits) error {
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return herr.Newf(office.ReasonInvalidOutput, "the range image is not a PNG: %v", err)
-	}
-	switch {
-	case lim.MaxImageDimension > 0 && max(cfg.Width, cfg.Height) > lim.MaxImageDimension:
-		return herr.Newf(office.ReasonOutputTooLarge, "the range image is %dx%d, over the %d-pixel side limit: choose a smaller range", cfg.Width, cfg.Height, lim.MaxImageDimension)
-	case lim.MaxImagePixels > 0 && int64(cfg.Width)*int64(cfg.Height) > lim.MaxImagePixels:
-		return herr.Newf(office.ReasonOutputTooLarge, "the range image is %dx%d, over the %d-pixel limit: choose a smaller range", cfg.Width, cfg.Height, lim.MaxImagePixels)
-	case lim.MaxImageBytes > 0 && int64(len(data)) > lim.MaxImageBytes:
-		return herr.Newf(office.ReasonOutputTooLarge, "the range image is %d bytes, over the %d-byte limit: choose a smaller range", len(data), lim.MaxImageBytes)
-	}
-	return nil
 }
 
 // admission is the attachment store's image limits lowered to the model's

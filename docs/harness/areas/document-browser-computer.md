@@ -176,7 +176,7 @@ type Provider interface {
 | Operation (tool) | With LibreOffice | Without a usable LibreOffice |
 |---|---|---|
 | Render to PDF (previews; first half of page images) | `soffice --headless --convert-to pdf` on the scratch copy | Fails with `office/unavailable` |
-| Page images (`office_render`) | Render to PDF, then rasterise the chosen pages in the host; limits are computed from page sizes and `dpi` before any pixel is allocated. A PDF input skips the engine. A worksheet `range` uses the scratch-copy method of the library spec §6; an unknown sheet or a bad range fails with `office/range` before the engine starts | Word, spreadsheet and presentation inputs fail with `office/unavailable`. A PDF input still renders |
+| Page images (`office_render`) | Render to PDF, then rasterise the chosen pages in the host; limits are computed from page sizes and `dpi` before any pixel is allocated. A PDF input skips the engine. A worksheet `range` uses the scratch-copy method of the library spec §6 and fails with `office/invalid-request` where that method is not proven | Word, spreadsheet and presentation inputs fail with `office/unavailable`. A PDF input still renders |
 | Convert (`office_convert`) | `--convert-to <format>` with the filter for the family; CSV names one worksheet | Fails with `office/unavailable` |
 | Recalculate (`office_recalculate`) | A load and save under a slot profile set to "recalculate on load: always"; if the installed version ignores the setting the call fails as `office/unsupported-format`, never with stale numbers | Fails with `office/unavailable` |
 
@@ -244,7 +244,7 @@ The guard also refuses a URL that is not `http` or `https`, a document request t
 
 **Persisted data.** One durable event type, `browser/state` (log-only, ignorable, the whole value: `opened`, `closed` or `lost`, with provider, mode and browser version), so that after a resume or fork the first browser result can say that earlier pages and logins are gone. One fold, `office.active` (true once the log records a successful load of a skill named in `activationSkills`). Grants are A17's records. Nothing else is stored: the cache, scratch directories and browser profiles are runtime files.
 
-**Outcome codes owned by this area.** `office/unavailable`, `office/busy`, `office/input-too-large`, `office/output-too-large`, `office/invalid-document`, `office/unsupported-format`, `office/invalid-request`, `office/range`, `office/invalid-output`, `office/timeout`, `office/source-changed`, `office/failed`, `office/model-has-no-image-input`; `browser/unavailable`, `browser/busy`, `browser/unknown-tab`, `browser/stale-reference`, `browser/navigation-refused`, `browser/credential-field`, `browser/download-refused`, `browser/lost`; `computer/unavailable`, `computer/busy`, `computer/stale-reference`, `computer/target-refused`, `computer/unsupported`, `computer/lost`.
+**Outcome codes owned by this area.** `office/unavailable`, `office/busy`, `office/input-too-large`, `office/output-too-large`, `office/invalid-document`, `office/unsupported-format`, `office/invalid-request`, `office/invalid-output`, `office/timeout`, `office/source-changed`, `office/failed`, `office/model-has-no-image-input`; `browser/unavailable`, `browser/busy`, `browser/unknown-tab`, `browser/stale-reference`, `browser/navigation-refused`, `browser/credential-field`, `browser/download-refused`, `browser/lost`; `computer/unavailable`, `computer/busy`, `computer/stale-reference`, `computer/target-refused`, `computer/unsupported`, `computer/lost`.
 
 ### 6.3 Ownership, failure, retry, rollback and cleanup
 
@@ -352,7 +352,7 @@ The guard also refuses a URL that is not `http` or `https`, a document request t
 ### DH-D-MEDIA-3 Page images within fixed limits
 
 - **Result and why it matters.** The model can look at chosen pages or slides as PNG images, and a selection that would exceed a limit fails before memory is spent.
-- **How it is implemented.** The chosen pages of the PDF are rasterised in the host behind the `office.Rasterizer` interface, with the module and the fallback (one LibreOffice export per page) of the library spec §5. No PDF rasteriser is embedded, and the fallback is the only implementation, so page images need LibreOffice (Recommended default, not confirmed by the owner; [§10](#10-open-questions-and-limitations)). Image count, pixels per image, side length and total bytes are computed from the PDF's page sizes and `dpi` first. A worksheet `range` is [DH-D-MEDIA-7](#dh-d-media-7).
+- **How it is implemented.** The chosen pages of the PDF are rasterised in the host behind the `office.Rasterizer` interface, with the module and the fallback (one LibreOffice export per page) of the library spec §5. No PDF rasteriser is embedded, and the fallback is the only implementation, so page images need LibreOffice (Recommended default, not confirmed by the owner; [§10](#10-open-questions-and-limitations)). Image count, pixels per image, side length and total bytes are computed from the PDF's page sizes and `dpi` first. A worksheet `range` is [DH-D-MEDIA-7](#dh-d-media-7); until it is built, a request that names one fails with `office/invalid-request`.
 - **Components and files.** `internal/media/office/raster`, the `Images` path of `internal/media/office/core`.
 - **Depends on.** [DH-D-MEDIA-1](#dh-d-media-1); [DH-D-MEDIA-2](#dh-d-media-2) (for non-PDF inputs); [DH-LIB-LIBREOFFICEKIT](../libs/deepseek-ai-libreoffice-kit.md).
 - **Serves.** [DH-O-10](../design.md#dh-o-10), [DH-O-6](../design.md#dh-o-6). **Priority.** P1.
@@ -362,7 +362,7 @@ The guard also refuses a URL that is not `http` or `https`, a document request t
 ### DH-D-MEDIA-7 A worksheet area as an image
 
 - **Result and why it matters.** The model can look at one cell range of a spreadsheet as an image, for a chart or a formatted table that text does not show. Split out of [DH-D-MEDIA-3](#dh-d-media-3) so that its lower priority has its own entry.
-- **How it is implemented.** The scratch-copy method of the library spec §6: a copy of the workbook in the job's run directory whose print area is set to the range, exported by the engine as one PNG (`calc_png_Export`) and admitted under the image limits of [DH-D-MEDIA-3](#dh-d-media-3). A range that names no cell, an unknown sheet or a range above the cell limit fails with `office/range` before the engine starts; the source workbook is never written.
+- **How it is implemented.** The scratch-copy method of the library spec §6: a copy of the workbook in the job's run directory whose print area is set to the range, exported to PDF by the engine and rasterised by the path of [DH-D-MEDIA-3](#dh-d-media-3) under the same limits. A range that names no cell, an unknown sheet or a range above the cell limit fails with `office/invalid-request` before the engine starts.
 - **Components and files.** `internal/media/office/core` (range path), `internal/media/office/soffice`.
 - **Depends on.** [DH-D-MEDIA-3](#dh-d-media-3); [DH-D-MEDIA-2](#dh-d-media-2).
 - **Serves.** [DH-O-10](../design.md#dh-o-10). **Priority.** P2.
@@ -476,7 +476,7 @@ These use fakes: a fake engine executable, a fake browser provider, a fixture MC
 - **Proves.** DH-D-MEDIA-7.
 - **Given.** The runner, binary, home and `xlsx` fixture of [DH-E-MEDIA-1](#dh-e-media-1), the fixture holding a chart over cells `B2:F20` of its second sheet; the replay provider scripted to call `office_render` with that range, then with a range of a sheet that does not exist.
 - **When.** The session runs both calls.
-- **Then.** The first returns one image attachment within the image limits whose content shows the chart area; the source workbook's bytes are unchanged and no copy remains in the run directory; the second fails with `office/range` and no `soffice` process started for it.
+- **Then.** The first returns one image attachment within the image limits whose content shows the chart area; the source workbook's bytes are unchanged and no copy remains in the run directory; the second fails with `office/invalid-request` and no `soffice` process started for it.
 - **Cleanup.** Delete the home and workspace; keep the run directory if a copy remained.
 
 Nothing here has been run. A scenario that is missing, skipped or blocked is open, not passed. The evidence proves the stated contracts for the tested build, fixtures, LibreOffice and browser versions and operating systems, not every document or site.
