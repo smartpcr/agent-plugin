@@ -335,6 +335,50 @@ func TestBodyCauseIsTheRowReason(t *testing.T) {
 	}
 }
 
+// A D-M5-3 scenario without its credential writes one open (credential policy)
+// row with the reason, under Run and as a tracked test, and the body stops
+// there; one listed as required fails instead (DH-E-CONNECT-8 preflight).
+func TestCredentialPolicyRowIsOpen(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		required bool
+		byRun    bool
+		want     Result
+	}{
+		{"run", false, true, OpenCredentialPolicy},
+		{"tracked", false, false, OpenCredentialPolicy},
+		{"required", true, true, Failed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := report(t)
+			if c.required {
+				t.Setenv(RequireEnv, "DH-E-X-12")
+			}
+			after := false
+			body := func(tb testing.TB) {
+				CredentialPolicy(tb, "no vendor key (D-M5-3)")
+				after = true
+			}
+			var r *recorder
+			t.Run("scenario", func(t *testing.T) {
+				r = &recorder{TB: t}
+				if c.byRun {
+					r.run(func() { Run(r, "DH-E-X-12", Needs{}, func(s *S) { body(s) }) })
+				} else {
+					r.run(func() { body(r) })
+				}
+			})
+			row := one(t, p)
+			if row.Result != c.want || !strings.Contains(row.Reason, "no vendor key (D-M5-3)") || after {
+				t.Errorf("row = %+v, body went on = %v; want %s naming the policy, body stopped", row, after, c.want)
+			}
+			if c.required != (len(r.failures) > 0) {
+				t.Errorf("failures %q, want some only when required", r.failures)
+			}
+		})
+	}
+}
+
 // A body that ignores its context is not waited for past the deadline and the
 // grace that follows it: the scenario fails and Run returns.
 func TestBodyThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -39,6 +40,7 @@ type engine struct {
 	// linger, when set, holds a cancelled call until it closes.
 	linger chan struct{}
 	write  func(out string) error
+	ranges []office.Range // under mu
 }
 
 func newEngine() *engine {
@@ -72,6 +74,16 @@ func (e *engine) Convert(ctx context.Context, in, out string, _ office.Format, _
 	return e.run(ctx, out)
 }
 func (e *engine) Recalculate(ctx context.Context, in, out string, _ office.Format) error {
+	return e.run(ctx, out)
+}
+
+func (e *engine) RenderRange(ctx context.Context, in, out string, r office.Range) error {
+	e.mu.Lock()
+	e.ranges = append(e.ranges, r)
+	e.mu.Unlock()
+	if e.write == nil {
+		return os.WriteFile(out, []byte("\x89PNG\r\n\x1a\n"+r.String()), 0o600)
+	}
 	return e.run(ctx, out)
 }
 
@@ -496,5 +508,53 @@ func TestConfigDurationsAreText(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"timeout":"soon"}`), &c); err == nil {
 		t.Fatal(`timeout "soon" decoded, want an error`)
+	}
+}
+
+// DH-T-MEDIA-16: a range is one PNG job keyed by its range; a bad range or a
+// source that is not xlsx is refused before the source is opened.
+func TestRangeIsOnePNGJobPerRange(t *testing.T) {
+	e := newEngine()
+	s := newService(t, Config{}, e)
+	var opens atomic.Int32
+	book := source("book.xlsx", office.FormatXLSX, docx(t, 1, 0, "book"), fs.Version{}, &opens)
+	data := office.Range{Sheet: "Data", Cells: "A1:B2"}
+	for range 2 {
+		r, err := s.Range(t.Context(), book, data)
+		if err != nil {
+			t.Fatalf("Range = %v", err)
+		}
+		if got := read(t, r); got != "\x89PNG\r\n\x1a\nData!A1:B2" {
+			t.Fatalf("result = %q, want the engine's PNG", got)
+		}
+		r.Release()
+	}
+	r, err := s.Range(t.Context(), book, office.Range{Sheet: "Data", Cells: "C3"})
+	if err != nil {
+		t.Fatalf("Range C3 = %v", err)
+	}
+	r.Release()
+	e.mu.Lock()
+	ranges := slices.Clone(e.ranges)
+	e.mu.Unlock()
+	if want := []office.Range{data, {Sheet: "Data", Cells: "C3"}}; !slices.Equal(ranges, want) {
+		t.Fatalf("engine rendered %v, want %v (the repeat from the cache)", ranges, want)
+	}
+	opens.Store(0)
+	for name, c := range map[string]struct {
+		src  office.Source
+		r    office.Range
+		want herr.Reason
+	}{
+		"no cell":   {book, office.Range{Sheet: "Data", Cells: "A0"}, office.ReasonRange},
+		"too large": {book, office.Range{Cells: "A1:Z10000"}, office.ReasonRange},
+		"not xlsx":  {source("doc.docx", office.FormatDOCX, docx(t, 1, 0, "doc"), fs.Version{}, &opens), data, office.ReasonUnsupportedFormat},
+	} {
+		if _, err := s.Range(t.Context(), c.src, c.r); herr.Kind(err) != c.want {
+			t.Errorf("%s: Range = %v, want %s", name, err, c.want)
+		}
+	}
+	if opens.Load() != 0 {
+		t.Fatalf("a refused range opened its source %d times", opens.Load())
 	}
 }

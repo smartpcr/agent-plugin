@@ -136,6 +136,8 @@ func (s *Service) execute(ctx context.Context, key, op, name, in string, ext off
 		err = eng.ToPDF(ctx, in, out)
 	case op == "convert":
 		err = eng.Convert(ctx, in, out, t.Format, t.Sheet)
+	case op == "range":
+		err = eng.RenderRange(ctx, in, out, t.Range)
 	default:
 		err = eng.Recalculate(ctx, in, out, t.Format)
 	}

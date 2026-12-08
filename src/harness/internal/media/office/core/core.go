@@ -228,6 +228,19 @@ func (s *Service) Recalculate(ctx context.Context, src office.Source, f office.F
 	return s.do(ctx, "recalculate", src, office.Target{Format: f})
 }
 
+// Range renders the worksheet range r of the xlsx workbook src as one PNG
+// (DH-D-MEDIA-7). The engine checks the sheet and cells against the scratch copy
+// before it starts; the caller's source is only read.
+func (s *Service) Range(ctx context.Context, src office.Source, r office.Range) (office.Result, error) {
+	if src.Ext != office.FormatXLSX {
+		return nil, herr.Newf(office.ReasonUnsupportedFormat, "cannot render a range of %q: a range image is made from an xlsx workbook", filepath.Base(src.Key))
+	}
+	if _, _, _, _, err := r.Bounds(); err != nil {
+		return nil, err
+	}
+	return s.do(ctx, "range", src, office.Target{Format: office.FormatPNG, Range: r})
+}
+
 // Images renders src to PDF (a PDF source as is, with no engine) and
 // rasterises pages of it into a fresh directory under dir. The rasterising
 // holds a run token, like a job, and Close cancels and waits for it.
@@ -320,7 +333,7 @@ func (s *Service) do(ctx context.Context, op string, src office.Source, t office
 	}
 
 	gen := s.generation(st)
-	work := fmt.Sprintf("%s|%s|%s|%s|%s", gen, src.Ext, op, t.Format, t.Sheet)
+	work := fmt.Sprintf("%s|%s|%s|%s|%s|%q", gen, src.Ext, op, t.Format, t.Sheet, t.Range.String())
 	rc, ver, err := src.Open(ctx)
 	if err != nil {
 		return nil, err

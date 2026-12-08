@@ -31,6 +31,9 @@ const (
 	ReasonSourceChanged     herr.Reason = "office/source-changed"
 	ReasonFailed            herr.Reason = "office/failed"
 	ReasonNoImageInput      herr.Reason = "office/model-has-no-image-input"
+	// ReasonRange: a worksheet range names no cell, an unknown sheet or more
+	// cells than MaxRangeCells; it is refused before the engine starts.
+	ReasonRange herr.Reason = "office/range"
 )
 
 // Reasons lists every outcome code, for the declaration test.
@@ -38,7 +41,7 @@ var Reasons = []herr.Reason{
 	ReasonUnavailable, ReasonBusy, ReasonInputTooLarge, ReasonOutputTooLarge,
 	ReasonInvalidDocument, ReasonUnsupportedFormat, ReasonInvalidRequest,
 	ReasonInvalidOutput, ReasonTimeout, ReasonSourceChanged, ReasonFailed,
-	ReasonNoImageInput,
+	ReasonNoImageInput, ReasonRange,
 }
 
 // Format is a document format by its file extension, without the dot.
@@ -148,6 +151,10 @@ type Engine interface {
 	ToPDF(ctx context.Context, in, out string) error
 	Convert(ctx context.Context, in, out string, f Format, sheet string) error
 	Recalculate(ctx context.Context, in, out string, f Format) error
+	// RenderRange renders r of the workbook in as one PNG at out (DH-D-MEDIA-7).
+	// The sheet and cells are checked against in before any process starts;
+	// in is only read.
+	RenderRange(ctx context.Context, in, out string, r Range) error
 }
 
 type runTimeoutKey struct{}
@@ -182,10 +189,11 @@ type Source struct {
 }
 
 // Target is a conversion's output format; Sheet, for CSV only, is the 1-based
-// position of the worksheet.
+// position of the worksheet. Range is set for a worksheet-range image only.
 type Target struct {
 	Format Format
 	Sheet  string
+	Range  Range
 }
 
 // Result is a finished output held in the service's cache. It stays readable
@@ -217,6 +225,9 @@ type Service interface {
 	// its missing fonts and engine; the caller releases it. lim narrows the
 	// service's own image limits for this call; a zero field leaves them.
 	Images(ctx context.Context, src Source, pages []int, dpi int, dir string, lim ImageLimits) ([]Image, Result, error)
+	// Range renders one worksheet range of the workbook src as one PNG
+	// (DH-D-MEDIA-7); the source is never written.
+	Range(ctx context.Context, src Source, r Range) (Result, error)
 }
 
 // ImageLimits bound one rasterising call; a zero field is unbounded by this

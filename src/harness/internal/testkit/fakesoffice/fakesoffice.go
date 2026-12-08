@@ -3,11 +3,16 @@
 // directory, and Options render the FAKE_SOFFICE_* switches that steer it. The
 // fake answers `--version`, and for `--convert-to <fmt> --outdir <dir> <in>`
 // writes PDF (the fixed bytes below), for a png:draw_png_Export page export a
-// blank PNG of the PixelWidth x PixelHeight asked for, or, for any other format,
+// blank PNG of the PixelWidth x PixelHeight asked for, for a png:calc_png_Export
+// range image the fixed RangePNG (recording the copy's print area), or, for any other format,
 // a copy of the input to <dir>/<stem>.<fmt>, as soffice names its output.
 package fakesoffice
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -26,6 +31,19 @@ const Version = "LibreOffice 24.2.0.3 420(Build:3)"
 
 // PDF is the fixed document the fake writes for a PDF conversion.
 const PDF = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n"
+
+// RangePNG is the fixed image the fake writes for a range image: 4x2 pixels
+// with a diagonal, so it is not mistaken for a blank page export.
+var RangePNG = func() []byte {
+	img := image.NewGray(image.Rect(0, 0, 4, 2))
+	img.SetGray(0, 0, color.Gray{Y: 255})
+	img.SetGray(3, 1, color.Gray{Y: 255})
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		panic(err)
+	}
+	return b.Bytes()
+}()
 
 // Build compiles the fake into a temp directory and returns its absolute path;
 // the file is named soffice (soffice.exe on Windows).
@@ -49,8 +67,9 @@ type Options struct {
 	// WrongPNGSize makes a page export one pixel wider than asked.
 	WrongPNGSize bool
 	// Record, when set, is a file the fake appends "start <pid>" and
-	// "convert <pid> <argv...>" lines to, and "page <pid> <page> <w>x<h>" for a
-	// page export.
+	// "convert <pid> <argv...>" lines to, "page <pid> <page> <w>x<h>" for a
+	// page export and "range <pid> <print area> tab=<active tab> sheet=<its localSheetId>" for a range
+	// image.
 	Record string
 }
 

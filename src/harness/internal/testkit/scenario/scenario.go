@@ -82,6 +82,10 @@ const (
 	Passed  Result = "passed"
 	Failed  Result = "failed"
 	Skipped Result = "skipped"
+	// OpenCredentialPolicy is the row of a scenario that is not run because no
+	// credential is supplied for it by decision (D-M5-3, architecture.md sec.
+	// 0.1): an open ledger row, never skipped, dropped or passed.
+	OpenCredentialPolicy Result = "open (credential policy)"
 )
 
 // RowKind marks a report line as a scenario row; Check ignores any other line.
@@ -318,6 +322,11 @@ func Run(t testing.TB, id string, needs Needs, body func(s *S)) {
 		// The first cause the body recorded (Cause, Need), if any.
 		row.Result, row.Reason = Failed, track(t).cause()
 	case t.Skipped():
+		if why := track(t).opened(); why != "" {
+			// CredentialPolicy ended the body: the row is open, not skipped.
+			row.Result, row.Reason = OpenCredentialPolicy, why
+			break
+		}
 		// A scenario does not skip itself; the needs decide. A required one
 		// that skipped anyway fails.
 		row.Result, row.Reason = Skipped, "the body skipped"
@@ -407,6 +416,29 @@ func SkipUnmet(t testing.TB, what string, needs Needs) {
 		t.Fatalf("%s: required scenario skipped: %s (listed in %s)", tr.id, reason, RequireEnv)
 	}
 	t.Skipf("%s: %s", tr.id, reason)
+}
+
+// CredentialPolicy ends t's scenario, before it attempts anything, as
+// "open (credential policy)": the credential it needs is not supplied by
+// decision (D-M5-3), so its row is open with reason why -- not skipped, and
+// never dropped. A scenario on DSH_REQUIRE_SCENARIOS fails instead: a D-M5-3
+// row is never run, so it is never required.
+func CredentialPolicy(t testing.TB, why string) {
+	t.Helper()
+	tr := track(t)
+	id := tr.id
+	if s := tr.running(); s != nil {
+		id = s.ID
+	}
+	if Required(id) {
+		reason := fmt.Sprintf("required scenario is open (credential policy): %s", why)
+		tr.fail(reason)
+		t.Fatalf("%s: %s (listed in %s)", id, reason, RequireEnv)
+	}
+	tr.mu.Lock()
+	tr.open = why
+	tr.mu.Unlock()
+	t.Skipf("%s: open (credential policy): %s", id, why)
 }
 
 // Cause records reason as why t's scenario fails, the reason of its report row

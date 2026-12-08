@@ -327,10 +327,12 @@ func TestRenderReturnsPageImages(t *testing.T) {
 		route vocab.RouteID
 		want  herr.Reason
 	}{
-		"text model": {officetools.RenderIn{Input: "doc.pdf"}, "v/text", office.ReasonNoImageInput},
-		"range":      {officetools.RenderIn{Input: "doc.pdf", Range: "A1:B2"}, "v/eyes", office.ReasonInvalidRequest},
-		"dpi":        {officetools.RenderIn{Input: "doc.pdf", DPI: 601}, "v/eyes", office.ReasonInvalidRequest},
-		"pages":      {officetools.RenderIn{Input: "doc.pdf", Pages: "2-1"}, "v/eyes", office.ReasonInvalidRequest},
+		"text model":      {officetools.RenderIn{Input: "doc.pdf"}, "v/text", office.ReasonNoImageInput},
+		"range of a pdf":  {officetools.RenderIn{Input: "doc.pdf", Range: "A1:B2"}, "v/eyes", office.ReasonUnsupportedFormat},
+		"range and pages": {officetools.RenderIn{Input: "doc.pdf", Range: "A1:B2", Pages: "1"}, "v/eyes", office.ReasonInvalidRequest},
+		"range no cell":   {officetools.RenderIn{Input: "doc.pdf", Range: "Data!B0"}, "v/eyes", office.ReasonRange},
+		"dpi":             {officetools.RenderIn{Input: "doc.pdf", DPI: 601}, "v/eyes", office.ReasonInvalidRequest},
+		"pages":           {officetools.RenderIn{Input: "doc.pdf", Pages: "2-1"}, "v/eyes", office.ReasonInvalidRequest},
 	} {
 		if _, err := r.set.Render(t.Context(), c.in, run(c.route)); herr.Kind(err) != c.want {
 			t.Errorf("%s: office_render = %v, want %s", name, err, c.want)
@@ -446,5 +448,51 @@ func TestRenderReportsPagesSavedBeforeAFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(r.ws, "pages", "doc-page-1.png")); err != nil {
 		t.Fatalf("the first page: %v", err)
+	}
+}
+
+// workbook writes an xlsx with sheets Summary and Data at path.
+func workbook(t *testing.T, path string) {
+	t.Helper()
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	w, _ := zw.Create("xl/workbook.xml")
+	w.Write([]byte(`<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><bookViews><workbookView/></bookViews>` +
+		`<sheets><sheet name="Summary" sheetId="1"/><sheet name="Data" sheetId="2"/></sheets></workbook>`))
+	zw.Close()
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DH-T-MEDIA-16 through office_render: a range is one image attachment, saved
+// as the engine drew it, and the workbook is unchanged; a missing sheet is
+// office/range and starts no soffice.
+func TestRenderRangeIsOneImage(t *testing.T) {
+	fo := fakesoffice.Options{Record: filepath.Join(t.TempDir(), "record")}
+	r := newRig(t, service(t, fakesoffice.Build(t), fo.Env(), nil))
+	book := filepath.Join(r.ws, "book.xlsx")
+	workbook(t, book)
+	before, _ := os.ReadFile(book)
+	c, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!B2:F20", SaveDir: "out"}, run("v/eyes"))
+	if err != nil {
+		t.Fatalf("office_render range = %v", err)
+	}
+	if len(c.Parts) != 3 || c.Parts[2].Image == nil || !strings.HasPrefix(c.Parts[0].Text.Text, "Rendered range Data!B2:F20 of ") ||
+		!strings.Contains(c.Parts[0].Text.Text, "book.xlsx as one image.") || !strings.HasPrefix(c.Parts[1].Text.Text, "Range Data!B2:F20 (4x2)") {
+		t.Fatalf("parts = %d: %q / %q", len(c.Parts), c.Parts[0].Text.Text, c.Parts[1].Text.Text)
+	}
+	if saved, err := os.ReadFile(filepath.Join(r.ws, "out", "book-range-B2-F20.png")); err != nil || !bytes.Equal(saved, fakesoffice.RangePNG) {
+		t.Fatalf("saved image = %d bytes, %v; want the fake's fixed PNG", len(saved), err)
+	}
+	if after, _ := os.ReadFile(book); !bytes.Equal(after, before) {
+		t.Fatal("office_render changed the workbook")
+	}
+	n := len(fakesoffice.Records(t, fo.Record))
+	if _, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Sheet: "Missing", Range: "A1:B2"}, run("v/eyes")); herr.Kind(err) != office.ReasonRange {
+		t.Fatalf("missing sheet = %v, want %s", err, office.ReasonRange)
+	}
+	if recs := fakesoffice.Records(t, fo.Record); len(recs) != n {
+		t.Fatalf("a missing sheet started soffice: %q", recs[n:])
 	}
 }

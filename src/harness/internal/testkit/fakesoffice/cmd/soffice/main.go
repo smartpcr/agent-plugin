@@ -3,14 +3,18 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"image"
 	"image/png"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +58,14 @@ func main() {
 	ext, _, _ := strings.Cut(to, ":")
 	body := []byte(fakesoffice.PDF)
 	switch {
+	case strings.HasPrefix(to, "png:calc_png_Export"):
+		area, err := rangeOf(in)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fake soffice:", err)
+			os.Exit(1)
+		}
+		record(fmt.Sprintf("range %d %s", os.Getpid(), area))
+		body = fakesoffice.RangePNG
 	case ext == "png":
 		b, page, err := pageImage(to, in)
 		if err != nil {
@@ -90,6 +102,35 @@ func main() {
 		}
 		fmt.Printf("convert %s -> %s using filter : %s\n", in, out, to)
 	}
+}
+
+var (
+	printArea = regexp.MustCompile(`<definedName name="_xlnm\.Print_Area" localSheetId="(\d+)">([^<]*)</definedName>`)
+	activeTab = regexp.MustCompile(`<workbookView\b[^>]*\sactiveTab="(\d+)"`)
+)
+
+// rangeOf is "<print area> tab=<active tab> sheet=<localSheetId>" of the xlsx in, like Calc's PNG
+// export reads them; a workbook with no print area fails.
+func rangeOf(in string) (string, error) {
+	zr, err := zip.OpenReader(in)
+	if err != nil {
+		return "", err
+	}
+	defer zr.Close()
+	rc, err := zr.Open("xl/workbook.xml")
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		return "", err
+	}
+	m, t := printArea.FindSubmatch(b), activeTab.FindSubmatch(b)
+	if m == nil || t == nil {
+		return "", fmt.Errorf("%s has no print area or active sheet", in)
+	}
+	return fmt.Sprintf("%s tab=%s sheet=%s", html.UnescapeString(string(m[2])), t[1], m[1]), nil
 }
 
 const pageMark = "% fake soffice page "

@@ -16,8 +16,8 @@ func TestReasonDeclarations(t *testing.T) {
 		}
 		seen[r] = true
 	}
-	if len(seen) != 12 {
-		t.Fatalf("%d reasons, want the 12 of document-browser-computer.md §6.2", len(seen))
+	if len(seen) != 13 {
+		t.Fatalf("%d reasons, want the 13 of document-browser-computer.md §6.2", len(seen))
 	}
 }
 
