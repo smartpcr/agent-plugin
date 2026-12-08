@@ -258,9 +258,10 @@ func TestPlannedFeaturesAreNotShipped(t *testing.T) {
 		}
 	}
 	// The planned rows per page: 47.9 the external subagent providers; 47.12
-	// connectors, language servers and model-backed search; 47.13 browser and
-	// computer use; 47.15 open-in-app and product event reporting.
-	want := map[string]int{"47.9": 16, "47.12": 6, "47.13": 2, "47.15": 2}
+	// connectors, language servers and model-backed search; 47.13 computer use
+	// (browser use ships, DH-D-MEDIA-5); 47.15 open-in-app and product event
+	// reporting.
+	want := map[string]int{"47.9": 16, "47.12": 6, "47.13": 1, "47.15": 2}
 	idx := committedIndex(t)
 	for _, a := range limitAreas {
 		page := strings.Split(renderLimitPage(a, set, idx), "\n")

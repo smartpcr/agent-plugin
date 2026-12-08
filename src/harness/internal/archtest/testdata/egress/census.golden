@@ -49,6 +49,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	never d
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	never dials: builds requests and reads responses that llm/transport sends
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	never dials: builds requests and reads responses that llm/transport sends
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	never dials: builds requests and reads responses that llm/transport sends
+github.com/smartpcr/agent-plugin/src/harness/internal/media/browser	never dials: imports net only for net.DefaultResolver, to resolve a navigation's host for the navigation guard's netip address checks; the browser provider makes every request
 github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	never dials: imports net/http only for http.DetectContentType
 github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	local only: listens on a Unix socket in its private per-instance directory for the `dsh tool` requests of a hosting tool's scripts (DH-D-TOOLS-4) and serves them in process; it never dials
 github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	local only: Send dials the tool endpoint's Unix socket at the address the hosting tool handed the script, never a network address; it builds no HTTP client
