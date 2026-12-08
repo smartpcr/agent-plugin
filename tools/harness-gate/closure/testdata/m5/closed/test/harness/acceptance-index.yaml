@@ -1,4 +1,5 @@
-# Fixture index of the harness:DSH-M5 entry rule (D-M5-1).
-built-through: DH-S-57
+# Fixture index of the harness:DSH-M5 entry rule (D-M5-1). Built-through stays where
+# the repository index reads: DH-S-49..DH-S-57 are built by their open records.
+built-through: DH-S-11
 stages:
   DH-S-58: []

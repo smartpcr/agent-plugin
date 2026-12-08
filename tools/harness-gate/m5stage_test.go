@@ -11,8 +11,9 @@ import (
 )
 
 // m5Fixture is a committed harness:DSH-M5 fixture root: open (DH-S-48 open, batch
-// 54.7 rehearsed), closed (DH-S-48's golden ClosureRecord, batches 50.9, 52.14, 54.7
-// and 56.10 counted) or skeletons (the eleven stage records with a row per owed step).
+// 54.7 rehearsed), closed (DH-S-48's golden ClosureRecord, DH-S-49..DH-S-57 built by
+// open records while built-through reads DH-S-11, batches 50.9, 52.14, 54.7 and 56.10
+// counted) or skeletons (the eleven stage records with a row per owed step).
 func m5Fixture(name string) string { return filepath.Join("closure", "testdata", "m5", name) }
 
 func runM5(t *testing.T, cmd func([]string, *bytes.Buffer, *bytes.Buffer) int, args ...string) (int, string) {
@@ -56,7 +57,7 @@ func TestM5EntryWaitsForDHS48(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"--story", closure.M5Story},
+		{"--story", closure.M5Story, "--run", "build"},
 		{"--story", closure.M5Story, "--stage", "DH-S-48"},
 		{"--story", closure.M5Story, "--stage", "DH-S-58", "--run", "scored"},
 		{"--story", closure.M5Story, "--stage", "DH-S-58", "--scored"},
@@ -65,6 +66,36 @@ func TestM5EntryWaitsForDHS48(t *testing.T) {
 		if code, out := runM5(t, entryCmd, append([]string{"--root", m5Fixture("open")}, args...)...); code != 2 {
 			t.Errorf("entry %q: exit %d (%s), want 2 (usage)", args, code, out)
 		}
+	}
+}
+
+// The story-wide entry is closure.Entries[harness:DSH-M5]: harness:DSH-M4 closed, read
+// from DH-S-48's ClosureRecord (D-M5-1).
+func TestM5StoryEntryIsDHS48Closed(t *testing.T) {
+	for root, want := range map[string]struct {
+		code int
+		out  []string
+	}{
+		"open":   {1, []string{"harness:DSH-M4 is not closed (D-M5-1)", "DH-S-48.md reads \"Closure status: open\"; want closed"}},
+		"closed": {0, []string{"harness:DSH-M4 is closed", "DH-S-48.md reads closed on a ClosureRecord that passes close"}},
+	} {
+		if code, out := runM5(t, entryCmd, "--root", m5Fixture(root), "--story", closure.M5Story); code != want.code || !m4Contains(out, want.out...) {
+			t.Errorf("entry --story %s on %s: exit %d\n%s\nwant %d naming %q", closure.M5Story, root, code, out, want.code, want.out)
+		}
+	}
+}
+
+// Scenario: an open build stage whose record gives every owed step a commit is built
+// for an entry line, with built-through left at DH-S-11 (tech-spec sec. 0.2: built
+// never waits for a guarded or DH-S-58 scenario); a step without its commit makes the
+// DH-S-58 entry name that stage.
+func TestM5EntryInfersBuiltFromOpenRecords(t *testing.T) {
+	root := m5Scratch(t, "closed")
+	path := filepath.Join(root, filepath.FromSlash(closure.RecordPath(closure.M5Story, "DH-S-53")))
+	writeFile(t, path, strings.Replace(mustRead(t, path), "| 53.7 | -- | 0123abcd |", "| 53.7 | -- |  |", 1))
+	code, out := runM5(t, entryCmd, "--root", root, "--story", closure.M5Story, "--stage", "DH-S-58")
+	if code != 1 || !m4Contains(out, "entry needs DH-S-53 built; it is not") || strings.Contains(out, "DH-S-49 built") {
+		t.Errorf("entry DH-S-58 with step 53.7 uncommitted: exit %d\n%s\nwant 1 naming DH-S-53 only", code, out)
 	}
 }
 
@@ -93,7 +124,7 @@ func TestM5RecordsAndReadyOnSkeletons(t *testing.T) {
 // deliverable on Windows.
 func TestM5ReadyReportsBuiltNotDone(t *testing.T) {
 	_, out := runM5(t, readyCmd, "--root", m5Fixture("closed"), "--story", closure.M5Story, "--stage", "DH-S-50", "--built")
-	if !m4Contains(out, "built, not done (tech-spec sec. 0.2, M5-EV-9), 1:", "built, not done on Windows (DH-E-STORE-4: open (credential policy))") {
+	if !m4Contains(out, "built, not done (tech-spec sec. 0.2, M5-EV-9), 1:", "DH-D-STORE-9 built, not done on Windows (DH-E-STORE-4: open (credential policy))") || strings.Contains(out, "no design document names") {
 		t.Errorf("ready DH-S-50 --built:\n%s\nwant DH-E-STORE-4 built, not done on Windows", out)
 	}
 }
@@ -131,6 +162,54 @@ func TestM5EvidenceLint(t *testing.T) {
 	}
 	if got := lintM5Evidence(root, rec); len(got) != 0 {
 		t.Errorf("lint of a record naming versions and account class: %q, want none", got)
+	}
+}
+
+// m5Scratch is a temporary copy of the committed fixture name.
+func m5Scratch(t *testing.T, name string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS(m5Fixture(name))); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// Scenario: a guarded record marked counted is refused while DH-S-48 is open
+// (D-M5-1), whatever its status line reads: records fails on an open DH-S-50 record
+// marked counted and passes it marked rehearsal.
+func TestM5RecordsRefuseCountedWhileDHS48Open(t *testing.T) {
+	root := m5Scratch(t, "skeletons")
+	path := filepath.Join(root, filepath.FromSlash(closure.RecordPath(closure.M5Story, "DH-S-50")))
+	skeleton := mustRead(t, path)
+	for kind, wantCode := range map[string]int{"counted": 1, "rehearsal": 0} {
+		writeFile(t, path, strings.Replace(skeleton, "Closure status: open\n", "Closure status: open\nRun kind: "+kind+"\n", 1))
+		code, out := runM5(t, recordsCmd, "--root", root, "--story", closure.M5Story)
+		if code != wantCode || (wantCode == 1 && !m4Contains(out, "DH-S-50.md: Run kind reads counted", "DH-S-48 has no closed ClosureRecord", "D-M5-1")) {
+			t.Errorf("records with DH-S-50 marked %s: exit %d\n%s\nwant %d", kind, code, out, wantCode)
+		}
+	}
+}
+
+// Scenario: the milestone applies the close command's evidence lint: a closed DH-S-58
+// record holding a secret shape is not closed for the milestone, the same record
+// without it is.
+func TestM5MilestoneAppliesTheEvidenceLint(t *testing.T) {
+	root := m5Scratch(t, "closed")
+	path := filepath.Join(root, filepath.FromSlash(closure.RecordPath(closure.M5Story, "DH-S-58")))
+	record := func(notes string) string {
+		return "# DH-S-58\n\nClosure status: closed\n\nNotes: " + notes + "\n\n## Scenarios\n\n" +
+			"| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |\n" +
+			"| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n" +
+			"| DH-E-CODEX-1 | Windows | acceptance | win | 0123abcd | passed | `run` | codex 0.40.0 | ChatGPT Plus |\n"
+	}
+	writeFile(t, path, record("the run used a test account"))
+	if code, out := runM5(t, milestoneCmd, "--root", root, "--story", closure.M5Story); code != 1 || strings.Contains(out, "DH-S-58 is not closed") {
+		t.Fatalf("milestone with a clean DH-S-58: exit %d\n%s\nwant DH-S-58 closed (other blockers only)", code, out)
+	}
+	writeFile(t, path, record("the run used "+"gh"+"p_"+strings.Repeat("Q7", 12)))
+	if code, out := runM5(t, milestoneCmd, "--root", root, "--story", closure.M5Story); code != 1 || !m4Contains(out, "DH-S-58 is not closed ("+closure.ClosedButNotReady+")", "secret shape (github-token)") {
+		t.Errorf("milestone with a secret in DH-S-58: exit %d\n%s\nwant DH-S-58 not closed naming the secret shape", code, out)
 	}
 }
 

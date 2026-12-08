@@ -106,37 +106,47 @@ Closure status: open
 | DH-E-ELECTRONUPDATER-1 | Linux (WSL) | acceptance | wsl | 0123abcd | passed | `+"`s58-wsl`"+` | -- |
 | DH-E-ELECTRONUPDATER-2 | Linux (WSL) | acceptance | wsl | 0123abcd | fail | `+"`s58-wsl`"+` | -- |
 | DH-E-ELECTRONUPDATER-2 | macOS | acceptance | -- | -- | not run (macos-return-stage) | -- | -- |
-| DH-E-OAR-1 | Windows | acceptance | -- | -- | dropped (environment unavailable: oar-node) | -- | preflight-s58-oar |
+| DH-E-NOSUCH-1 | Windows | acceptance | -- | -- | dropped (environment unavailable: oar-node) | -- | preflight-s58-oar |
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	proves := map[string][]string{
+	// The proving relationships are those the design documents declare: a scenario's
+	// Proves line (DH-E-XCUA-4), or a deliverable's Done when clause naming a library
+	// scenario that has none (DH-E-ELECTRONUPDATER-1 and -2 prove DH-D-CLI-8).
+	proves, err := ReadProves(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string][]string{
 		"DH-E-XCUA-4":            {"DH-D-XCUA-4", "DH-D-XCUA-5"},
 		"DH-E-ELECTRONUPDATER-1": {"DH-D-CLI-8"},
 		"DH-E-ELECTRONUPDATER-2": {"DH-D-CLI-8"},
+	} {
+		if got := proves[id]; !slices.Equal(got, want) {
+			t.Errorf("ReadProves %s = %q, want %q", id, got, want)
+		}
 	}
 	want := []string{
 		"DH-D-XCUA-4 built, not done on Windows (DH-E-XCUA-4: dropped (environment unavailable: speech-recogniser))",
 		"DH-D-XCUA-5 built, not done on Windows (DH-E-XCUA-4: dropped (environment unavailable: speech-recogniser))",
 		"DH-D-CLI-8 built, not done on Linux (WSL) (DH-E-ELECTRONUPDATER-2: fail)",
 		"DH-D-CLI-8 built, not done on macOS (DH-E-ELECTRONUPDATER-2: not run (macos-return-stage))",
-		"the deliverable indexed with DH-E-OAR-1 (it proves none directly; impl.md sec. 10.4 S-3) built, not done on Windows (DH-E-OAR-1: dropped (environment unavailable: oar-node))",
 	}
-	if got := BuiltNotDone("DH-S-58", rec, proves); !slices.Equal(got, want) {
+	got, unmapped := BuiltNotDone("DH-S-58", rec, proves)
+	if !slices.Equal(got, want) {
 		t.Errorf("BuiltNotDone:\n got %q\nwant %q", got, want)
 	}
-	if got := BuiltNotDone("DH-S-17", rec, proves); len(got) != 0 {
-		t.Errorf("BuiltNotDone outside M4 and M5: %q, want none", got)
+	// A scenario no design document relates to a deliverable is never reported as
+	// done or as a placeholder: it is unmapped, which ready and close block on.
+	if len(unmapped) != 1 || !containsAll(unmapped[0], "DH-S-58.md:", "DH-E-NOSUCH-1", "no design document names a deliverable") {
+		t.Errorf("unmapped: %q, want DH-E-NOSUCH-1 alone", unmapped)
 	}
-
-	// The proving relationships are those the design documents declare.
-	real, err := ReadProves(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
+	if got, unmapped := BuiltNotDone("DH-S-58", rec, nil); len(got) != 0 || len(unmapped) != 4 {
+		t.Errorf("no proving relationships read: %q, unmapped %q, want every excluded or failed row unmapped", got, unmapped)
 	}
-	if got := real["DH-E-XCUA-4"]; !slices.Equal(got, proves["DH-E-XCUA-4"]) {
-		t.Errorf("ReadProves DH-E-XCUA-4 = %q, want %q", got, proves["DH-E-XCUA-4"])
+	if got, unmapped := BuiltNotDone("DH-S-17", rec, proves); len(got)+len(unmapped) != 0 {
+		t.Errorf("BuiltNotDone outside M4 and M5: %q %q, want none", got, unmapped)
 	}
 }
 
@@ -151,6 +161,10 @@ func TestM5PreflightLinkIsAReference(t *testing.T) {
 		{"preflight-s58-oar-0123abcd", "", true},
 		{"[record](runs/s58/oar.json#preflight)", "", true},
 		{"", "`runs/s58.log`, `evidence/preflight/oar-node.json`", true},
+		{"preflight.json", "", true},
+		{"`oar-node.json#preflight`", "", true},
+		{"", "`preflight.json`", true},
+		{"", "run.log, preflight-oar-node.json", true},
 		{"no preflight record exists", "", false},
 		{"--", "", false},
 		{"none", "", false},

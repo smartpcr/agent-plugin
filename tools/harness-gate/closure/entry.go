@@ -33,6 +33,10 @@ type Entry struct {
 	Deliverables   []string // every deliverable the prior closure record must list
 	Requires       []string // the entries (by story entered) that must themselves pass first
 	PriorMilestone bool     // the prior story's milestone must be met and declared reached
+	// ClosesOn, when set, is the prior stage whose ClosureRecord closes the prior story
+	// (harness:DSH-M4: DH-S-48, S48Ready; M4-DOD-3). It replaces the closure record
+	// closure.md, which such a story does not keep; an empty BuiltThrough is not checked.
+	ClosesOn string
 }
 
 // Entries are the entry conditions the gate knows, by the story entered.
@@ -54,6 +58,16 @@ var Entries = map[string]Entry{
 		Deliverables:   m2DeliverableOrder,
 		Requires:       []string{"harness:DSH-M2"},
 		PriorMilestone: true,
+	},
+	// D-M5-1 (C238): harness:DSH-M5 builds and gate rows start while M4 is open; its
+	// counted guarded batches, stage closures and DH-S-58 runs wait for M4 closed, which
+	// is DH-S-48 closed on a ClosureRecord that passes S48Ready. Per stage,
+	// CheckM5StageEntryAt applies the same condition with the stage's entry line.
+	M5Story: {
+		Story:       M5Story,
+		Prior:       "harness:DSH-M4",
+		PriorStages: []string{acceptance.S48Stage},
+		ClosesOn:    acceptance.S48Stage,
 	},
 }
 
@@ -146,7 +160,14 @@ func (e Entry) Check(in EntryInputs) []string {
 			out = append(out, fmt.Sprintf("%s: %s reads %q; want closed", stage, rel, statusPrefix+" "+rec.StatusValue))
 		}
 	}
-	out = append(out, e.closureProblems(in.Closure)...)
+	if e.ClosesOn != "" {
+		out = append(out, e.closesOnProblems(in.Records[e.ClosesOn])...)
+	} else {
+		out = append(out, e.closureProblems(in.Closure)...)
+	}
+	if e.BuiltThrough == "" {
+		return out
+	}
 	want, _ := acceptance.StageNumber(e.BuiltThrough)
 	got, gotOK := acceptance.StageNumber(in.BuiltThrough)
 	builtThroughMet := !in.IndexMissing && gotOK && got >= want
@@ -195,6 +216,20 @@ func (e Entry) milestoneProblems(in EntryInputs, builtThroughMet bool) []string 
 		}
 	default:
 		out = append(out, s.DeclarationProblems(rel, in.ClosureSource, x, records)...)
+	}
+	return out
+}
+
+// closesOnProblems are the problems of the ClosureRecord of rec, the ClosesOn stage's
+// record (S48Ready), when it reads closed; a record that is missing or not closed is
+// already a PriorStages condition.
+func (e Entry) closesOnProblems(rec *Record) []string {
+	if rec == nil || rec.Status != StatusClosed {
+		return nil
+	}
+	var out []string
+	for _, b := range S48Ready(rec) {
+		out = append(out, fmt.Sprintf("%s: reads closed, but its ClosureRecord does not pass close (M4-DOD-3): %s", RecordPath(e.Prior, e.ClosesOn), b))
 	}
 	return out
 }
@@ -278,7 +313,11 @@ func ReadEntryInputs(root string, e Entry) (EntryInputs, error) {
 		in.Required[r] = rin
 	}
 	for _, stage := range e.PriorStages {
-		rec, err := readDocument(root, RecordPath(e.Prior, stage))
+		var extra []string
+		if stage == e.ClosesOn {
+			extra = append(extra, S32ClosureHeading)
+		}
+		rec, err := readDocument(root, RecordPath(e.Prior, stage), extra...)
 		if err != nil {
 			return in, err
 		}
@@ -331,6 +370,10 @@ func (e Entry) Summary() string {
 	var b strings.Builder
 	for _, r := range e.Requires {
 		fmt.Fprintf(&b, "%s entry holds (%s is closed), ", r, Entries[r].Prior)
+	}
+	if e.ClosesOn != "" {
+		fmt.Fprintf(&b, "%s reads closed on a ClosureRecord that passes close", RecordPath(e.Prior, e.ClosesOn))
+		return b.String()
 	}
 	fmt.Fprintf(&b, "%s .. %s read closed, %s lists all %d deliverables",
 		e.PriorStages[0], e.PriorStages[len(e.PriorStages)-1], ClosureRecordPath(e.Prior), len(e.Deliverables))
@@ -576,7 +619,8 @@ func StageEntryNeeds(stage, step string) []string {
 //     step 39.20 a later commit reopens (M4-C-12, S39Reopens) is not closed and
 //     lists that step open);
 //   - built when closed, when built-through has reached it, or when its story is
-//     known to the gate, it is a build stage, and its record passes ready --built;
+//     known to the gate, it is a build stage, and its record passes ready --built (an
+//     M5 stage: M5BuiltBlockers, its steps, manual checks and owner defaults only);
 //   - open steps from its story's obligations (Obligations.OpenSteps). A missing
 //     record owes every row, so its open steps are those of an empty record.
 //
@@ -634,7 +678,12 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 			}
 		}
 		st.Built = st.Closed || n <= through
-		if b, _ := s.Built(stage); !st.Built && known && b && rec != nil {
+		switch b, _ := s.Built(stage); {
+		case st.Built || !known || !b || rec == nil:
+		case story == M5Story:
+			// Built never waits for a guarded or DH-S-58 scenario (tech-spec sec. 0.2).
+			st.Built = len(M5BuiltBlockers(stage, rec)) == 0
+		default:
 			st.Built = len(s.Ready(x, stage, rec, true)) == 0
 		}
 		if !st.Closed && known {

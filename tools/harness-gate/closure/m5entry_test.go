@@ -156,14 +156,14 @@ func TestM5RehearsalNeverCounts(t *testing.T) {
 	if st, why := GuardedBatchState(b, failed, true); st != BatchIncomplete || !slices.ContainsFunc(why, func(s string) bool { return strings.Contains(s, "DH-E-EXT-3") }) {
 		t.Errorf("counted batch with a failed row: %s %q, want incomplete naming DH-E-EXT-3", st, why)
 	}
-	// A failed recorded leg counts as ran for a stage (M2-DEC-4) but never completes a
-	// batch: every applicable row passed (tech-spec sec. 0.2).
+	// A failed recorded leg never completes a batch (nor, in an M5 stage, closes one;
+	// judgeRow): every applicable row passed (tech-spec sec. 0.2).
 	recorded := strings.Replace(strings.Replace(strings.Replace(m5Batch5214, "Run kind: rehearsal", "Run kind: counted", 1),
 		"| Scenario | Variant | Venue |", "| Scenario | Variant | Leg | Venue |", 1), "| --- | --- | --- |", "| --- | --- | --- | --- |", 1)
 	recorded = strings.Replace(strings.ReplaceAll(recorded, " | guarded |", " | required | guarded |"),
 		"| DH-E-EXT-3 | Windows | required | guarded | win | 0123abcd | passed |", "| DH-E-EXT-3 | Windows | recorded | guarded | win | 0123abcd | failed |", 1)
 	if st, why := GuardedBatchState(b, parseM5(t, recorded), true); st != BatchIncomplete || len(why) != 2 ||
-		!containsAll(why[0], "DH-E-EXT-3", "recorded leg", "a fail makes the batch incomplete") {
+		!containsAll(why[0], "DH-E-EXT-3", "recorded leg", "failed") {
 		t.Errorf("counted batch with a failed recorded leg: %s %q, want incomplete naming DH-E-EXT-3", st, why)
 	}
 	unmarked := parseM5(t, strings.Replace(m5Batch5214, "Run kind: rehearsal\n", "", 1))
@@ -255,20 +255,92 @@ func TestM5MilestoneNeedsTheRegisterEmpty(t *testing.T) {
 		"DH-S-58": m5Record(t, "DH-S-58", "closed", "", nil, "DH-E-HOST-3 | Windows | acceptance | win | 0123abcd | passed | `run`"),
 		"DH-S-59": m5Record(t, "DH-S-59", "closed", "", M5Steps("DH-S-59")),
 	}
-	if got := M5MilestoneBlockers(x, records, s48Closed); len(got) != 0 {
+	if got := M5MilestoneBlockers(x, records, s48Closed, nil); len(got) != 0 {
 		t.Fatalf("every condition holds: blockers %q, want the milestone reached", got)
+	}
+	// The milestone judges DH-S-58 and DH-S-59 with the close command's evidence lint:
+	// a record the lint faults keeps M5 unreached however its rows read.
+	lint := func(rec *Record) []string {
+		if rec.Path == "DH-S-58.md" {
+			return []string{"DH-S-58.md:3: holds a secret shape (github-token)"}
+		}
+		return nil
+	}
+	if got := M5MilestoneBlockers(x, records, s48Closed, lint); len(got) != 1 || !containsAll(got[0], "DH-S-58 is not closed", ClosedButNotReady, "secret shape") {
+		t.Errorf("DH-S-58 faulted by the evidence lint: blockers %q, want DH-S-58 not closed naming the lint", got)
 	}
 
 	records["DH-S-52"] = m5Record(t, "DH-S-52", "open", "counted", without("DH-S-52", "52.13"), batch("52.14")...)
-	got := M5MilestoneBlockers(x, records, s48Closed)
+	got := M5MilestoneBlockers(x, records, s48Closed, nil)
 	if len(got) != 3 || !containsAll(got[0], "H-16", "52.13", "M5-DOD-6") || !containsAll(got[2], "H-18") {
 		t.Errorf("step 52.13 without its commit: blockers %q, want H-16, H-17 and H-18", got)
 	}
 	records["DH-S-50"] = m5Record(t, "DH-S-50", "open", "rehearsal", M5Steps("DH-S-50"), batch("50.9")...)
-	if got := M5MilestoneBlockers(x, records, s48Closed); len(got) != 5 || !containsAll(got[0], "H-15", "50.8") {
+	if got := M5MilestoneBlockers(x, records, s48Closed, nil); len(got) != 5 || !containsAll(got[0], "H-15", "50.8") {
 		t.Errorf("batch 50.9 rehearsed: blockers %q, want H-15 and H-20 too", got)
 	}
-	if got := M5MilestoneBlockers(x, records, s48Open); !slices.ContainsFunc(got, func(s string) bool { return containsAll(s, "DH-S-58 is not closed", "DH-S-48", "D-M5-1") }) {
+	if got := M5MilestoneBlockers(x, records, s48Open, nil); !slices.ContainsFunc(got, func(s string) bool { return containsAll(s, "DH-S-58 is not closed", "DH-S-48", "D-M5-1") }) {
 		t.Errorf("DH-S-48 open: blockers %q, want DH-S-58 refused by D-M5-1", got)
+	}
+}
+
+// DH-S-58 closes only when every row left in its exit set passed (tech-spec sec. 0.1):
+// a failed recorded leg blocks it, where an M4 stage keeps the M2-DEC-4 exception.
+func TestM5FailedRecordedLegBlocksClosure(t *testing.T) {
+	x := &acceptance.Index{Stages: []acceptance.Stage{
+		{ID: "DH-S-58", Scenarios: []acceptance.Entry{{ID: "DH-E-HOST-3"}}},
+		{ID: "DH-S-32", Scenarios: []acceptance.Entry{{ID: "DH-E-HOST-3"}}},
+	}}
+	rec := func(stage string) *Record {
+		return parseM5(t, "# "+stage+"\n\nClosure status: closed\n\n## Scenarios\n\n| Scenario | Variant | Leg | Venue | Environment | Commit | Result | Artifacts |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n"+
+			"| DH-E-HOST-3 | Windows | required | acceptance | win | 0123abcd | passed | `run` |\n"+
+			"| DH-E-HOST-3 | Linux (WSL) | recorded | acceptance | wsl | 0123abcd | failed | `run` |\n")
+	}
+	refusal, blockers := M5Close(x, "DH-S-58", rec("DH-S-58"), false, s48Closed)
+	if refusal != ClosedButNotReady || !slices.ContainsFunc(blockers, func(s string) bool { return containsAll(s, "DH-E-HOST-3", "recorded leg", "failed") }) {
+		t.Errorf("DH-S-58 with a failed recorded leg: %q %q, want closed but not ready naming the leg", refusal, blockers)
+	}
+	if b := Ready(x, "DH-S-32", rec("DH-S-32"), false); slices.ContainsFunc(b, func(s string) bool { return strings.Contains(s, "recorded leg") }) {
+		t.Errorf("DH-S-32 with a failed recorded leg: blockers %q, want the M2-DEC-4 exception kept", b)
+	}
+}
+
+// harness:DSH-M5 is registered in Stories and Entries, and ReadStageStates derives an
+// M5 build stage's built state from its open record (M5BuiltBlockers): every owed step
+// committed makes it built with built-through short of DH-S-49 (DH-S-11 in the closed
+// fixture) and no stage closed, whatever
+// its guarded rows read (a rehearsal included); a skeleton is not built.
+func TestM5StatesInferBuiltFromOpenRecords(t *testing.T) {
+	s, ok := Stories[M5Story]
+	if b, known := s.Built("DH-S-58"); !ok || !known || b || s.Milestone.Name != "M5" || len(s.Obligations["DH-S-49"].Steps) != 15 {
+		t.Fatalf("Stories[%s] = %+v, want the eleven stages, DH-S-58 acceptance, the M5 milestone", M5Story, s)
+	}
+	if e := Entries[M5Story]; e.Prior != "harness:DSH-M4" || e.ClosesOn != acceptance.S48Stage {
+		t.Fatalf("Entries[%s] = %+v, want harness:DSH-M4 closed on DH-S-48", M5Story, e)
+	}
+	for root, want := range map[string]bool{"testdata/m5/closed": true, "testdata/m5/skeletons": false} {
+		x, err := acceptance.ReadIndex(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := acceptance.StageNumber(x.BuiltThrough); n >= 49 {
+			t.Fatalf("%s: built-through %s; the fixture must not advance it into harness:DSH-M5", root, x.BuiltThrough)
+		}
+		states, err := ReadStageStates(root, x, []string{"DH-S-49", "DH-S-50", "DH-S-57"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for stage, st := range states {
+			if st.Built != want || st.Closed {
+				t.Errorf("%s %s: %+v, want built %v and not closed", root, stage, st, want)
+			}
+		}
+	}
+	rec := m5Record(t, "DH-S-50", "open", "rehearsal", M5Steps("DH-S-50"), "DH-E-STORE-3 | Windows | guarded | win | 0123abcd | failed | `run`")
+	if b := M5BuiltBlockers("DH-S-50", rec); len(b) != 0 {
+		t.Errorf("a committed DH-S-50 with a failed rehearsal row: %q, want built (no guarded wait)", b)
+	}
+	if b := M5BuiltBlockers("DH-S-50", m5Record(t, "DH-S-50", "open", "", M5Steps("DH-S-50")[1:])); len(b) != 1 || !strings.Contains(b[0], "50.1") {
+		t.Errorf("DH-S-50 without step 50.1: %q, want step 50.1 owed", b)
 	}
 }

@@ -12,11 +12,11 @@ import (
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
-// The harness:DSH-M5 commands (implementation-plan Stage 1.1, C238). The story has no
-// story-wide entry and no closure.Stories entry; like harness:DSH-M4 its stages are
-// judged per stage:
+// The harness:DSH-M5 commands (implementation-plan Stage 1.1, C238). closure.Stories
+// and closure.Entries register the story, but rule D-M5-1 judges it per stage and run
+// kind, so these commands dispatch before the generic ones:
 //
-//	harness-gate entry   --story harness:DSH-M5 --stage DH-S-n [--run kind] [--root dir]
+//	harness-gate entry   --story harness:DSH-M5 [--stage DH-S-n [--run kind]] [--root dir]
 //	harness-gate ready   --story harness:DSH-M5 --stage DH-S-n [--built] [--root dir]
 //	harness-gate close   --story harness:DSH-M5 --stage DH-S-n [--built] [--root dir]
 //	harness-gate records --story harness:DSH-M5 [--root dir]
@@ -39,8 +39,11 @@ var m5RunKinds = map[string]closure.M5Run{
 // admits the run, 1 names each refusal, 2 is a usage error or an unreadable record or
 // index.
 func runM5Entry(root, stage, run string, stdout, stderr io.Writer) int {
+	if stage == "" && run == "" {
+		return runM5StoryEntry(root, stdout, stderr)
+	}
 	if !slices.Contains(closure.M5Stages, stage) {
-		fmt.Fprintf(stderr, "harness-gate entry: %s has no story-wide entry; --stage DH-S-49..DH-S-59 is required (got %q)\n", closure.M5Story, stage)
+		fmt.Fprintf(stderr, "harness-gate entry: %s takes --stage DH-S-49..DH-S-59 with --run (got --stage %q)\n", closure.M5Story, stage)
 		return 2
 	}
 	if run == "" {
@@ -73,6 +76,32 @@ func runM5Entry(root, stage, run string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// runM5StoryEntry is "harness-gate entry --story harness:DSH-M5": the story-wide part
+// of rule D-M5-1, closure.Entries[harness:DSH-M5] (harness:DSH-M4 closed: DH-S-48 on a
+// ClosureRecord that passes close). Builds and gate rows never wait for it; counted
+// guarded batches, stage closures and DH-S-58 runs do, each with its stage's entry line
+// (--stage). Exit 0 when it holds, 1 naming each unmet condition, 2 on an unreadable
+// record or index.
+func runM5StoryEntry(root string, stdout, stderr io.Writer) int {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "harness-gate entry: %v\n", err)
+		return 2
+	}
+	e := closure.Entries[closure.M5Story]
+	in, err := closure.ReadEntryInputs(abs, e)
+	if err != nil {
+		fmt.Fprintf(stderr, "harness-gate entry: %s: %v\n", closure.M5Story, err)
+		return 2
+	}
+	if unmet := e.Check(in); len(unmet) > 0 {
+		printBlockers(stdout, fmt.Sprintf("harness-gate entry: %s: %s is not closed (D-M5-1); builds and gate rows may start (--stage DH-S-n --run build), no counted guarded batch, stage closure or DH-S-58 run may", e.Story, e.Prior), unmet)
+		return 1
+	}
+	fmt.Fprintf(stdout, "harness-gate entry: %s: %s is closed: %s; each run still needs its stage's entry (--stage DH-S-n --run kind)\n", e.Story, e.Prior, e.Summary())
+	return 0
+}
+
 // m5Inputs reads what an M5 ready or close judges: the acceptance index, DH-S-48's
 // state (rule D-M5-1) and the stage record. A non-zero code is a setup error already
 // reported on stderr; a nil record with code 0 is an unreadable record, err.
@@ -89,17 +118,24 @@ func m5Inputs(name string, f closeFlags, stderr io.Writer) (x *acceptance.Index,
 	return x, s48, rec, err, 0
 }
 
-// m5Report is what ready and close add for an M5 record: the evidence lint
-// (lintM5Evidence) as blockers, and the deliverables the record leaves built, not
-// done, per platform (closure.BuiltNotDone over the Proves lines of the area and
-// library pages).
-func m5Report(f closeFlags, rec *closure.Record, stderr io.Writer) (lint, notDone []string) {
+// m5Lint is the evidence lint over root (lintM5Evidence) as a closure.EvidenceLint.
+func m5Lint(root string) closure.EvidenceLint {
+	return func(rec *closure.Record) []string { return lintM5Evidence(root, rec) }
+}
+
+// m5Report is what ready and close add for an M5 record: the deliverables it leaves
+// built, not done, per platform (closure.BuiltNotDone over the Proves lines and Done
+// when clauses of the area and library pages), and as blockers each excluded or failed
+// row whose deliverables no design document names, or the design documents that cannot
+// be read.
+func m5Report(f closeFlags, rec *closure.Record) (notDone, blockers []string) {
 	abs, _ := filepath.Abs(f.root)
 	proves, err := closure.ReadProves(abs)
 	if err != nil {
-		fmt.Fprintf(stderr, "harness-gate: the Proves lines cannot be read (%v); built-not-done names scenarios only\n", err)
+		blockers = append(blockers, fmt.Sprintf("the proving relationships cannot be read, so the deliverables left built, not done cannot be named: %v", err))
 	}
-	return lintM5Evidence(abs, rec), closure.BuiltNotDone(f.stage, rec, proves)
+	notDone, unmapped := closure.BuiltNotDone(f.stage, rec, proves)
+	return notDone, append(blockers, unmapped...)
 }
 
 func printNotDone(w io.Writer, notDone []string) {
@@ -122,8 +158,9 @@ func runM5Ready(f closeFlags, head string, stdout, stderr io.Writer) int {
 		printBlockers(stdout, head+": NOT READY", []string{err.Error()})
 		return 1
 	}
-	lint, notDone := m5Report(f, rec, stderr)
-	blockers := append(closure.M5Ready(x, f.stage, rec, f.built, s48), lint...)
+	notDone, unmapped := m5Report(f, rec)
+	abs, _ := filepath.Abs(f.root)
+	blockers := slices.Concat(closure.M5Ready(x, f.stage, rec, f.built, s48), lintM5Evidence(abs, rec), unmapped)
 	if len(blockers) > 0 {
 		printBlockers(stdout, head+": NOT READY", blockers)
 		printNotDone(stdout, notDone)
@@ -144,10 +181,11 @@ func runM5Close(f closeFlags, head string, stdout, stderr io.Writer) int {
 		printBlockers(stdout, head+": REFUSED "+recordUnreadable, []string{err.Error()})
 		return 1
 	}
-	lint, notDone := m5Report(f, rec, stderr)
-	refusal, blockers := closure.M5Close(x, f.stage, rec, f.built, s48)
-	if len(lint) > 0 {
-		blockers = append(blockers, lint...)
+	notDone, unmapped := m5Report(f, rec)
+	abs, _ := filepath.Abs(f.root)
+	refusal, blockers := closure.M5CloseLinted(x, f.stage, rec, f.built, s48, m5Lint(abs))
+	if len(unmapped) > 0 {
+		blockers = append(blockers, unmapped...)
 		if refusal == "" {
 			refusal = closure.ClosedButNotReady
 		}
@@ -176,12 +214,7 @@ func runM5Records(root string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "harness-gate records: %v\n", err)
 		return 2
 	}
-	problems := closure.CheckM5Records(abs, x, s48)
-	for _, stage := range closure.M5Stages {
-		if rec, err := closure.ReadRecord(abs, closure.M5Story, stage); err == nil {
-			problems = append(problems, lintM5Evidence(abs, rec)...)
-		}
-	}
+	problems := closure.CheckM5Records(abs, x, s48, m5Lint(abs))
 	if len(problems) > 0 {
 		printBlockers(stdout, "harness-gate records: "+closure.M5Story+": FAILED", problems)
 		return 1
@@ -214,7 +247,7 @@ func runM5Milestone(root string, stdout, stderr io.Writer) int {
 		}
 		records[stage] = rec
 	}
-	problems = append(problems, closure.M5MilestoneBlockers(x, records, s48)...)
+	problems = append(problems, closure.M5MilestoneBlockers(x, records, s48, m5Lint(abs))...)
 	head := "harness-gate milestone: " + closure.M5Story + " M5"
 	if len(problems) > 0 {
 		printBlockers(stdout, head+": REFUSED", problems)

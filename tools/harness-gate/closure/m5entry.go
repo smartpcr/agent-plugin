@@ -199,7 +199,7 @@ func M5Ready(x *acceptance.Index, stage string, rec *Record, built bool, s48 Sta
 	if !built {
 		return blockers
 	}
-	blockers = append(blockers, Obligations{Steps: M5Steps(stage)}.Missing(rec, true)...)
+	blockers = append(blockers, m5Story.Obligations[stage].Missing(rec, true)...)
 	var steps []string
 	for k := range M5GuardedBatches {
 		if guardedStage(k) == stage {

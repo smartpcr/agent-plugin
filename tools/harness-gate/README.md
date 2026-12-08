@@ -118,7 +118,7 @@ GOWORK=off go -C tools/harness-gate run . records   --root ../..
 GOWORK=off go -C tools/harness-gate run . milestone --root ../..
 GOWORK=off go -C tools/harness-gate run . release   --root ../..
 GOWORK=off go -C tools/harness-gate run . entry     --root ../.. --story harness:DSH-M2
-GOWORK=off go -C tools/harness-gate run . entry     --root ../.. --story harness:DSH-M5 --stage DH-S-<n> [--run build|gate|closure|rehearsal|counted|run]
+GOWORK=off go -C tools/harness-gate run . entry     --root ../.. --story harness:DSH-M5 [--stage DH-S-<n> [--run build|gate|closure|rehearsal|counted|run]]
 GOWORK=off go -C tools/harness-gate run . ready|close --root ../.. --story harness:DSH-M5 --stage DH-S-<n> [--built]
 GOWORK=off go -C tools/harness-gate run . records|milestone --root ../.. --story harness:DSH-M5
 GOWORK=off go -C tools/harness-gate run . policy-text --root ../..
@@ -780,29 +780,44 @@ because the gate does not model harness:DSH-M4 as a `closure.Story`.
 
 ### harness:DSH-M5 (`--story harness:DSH-M5`; M5 Stage 1.1, C238, D-M5-1)
 
-harness:DSH-M5 is not a `closure.Story` either; `m5stage.go` judges it per stage.
+harness:DSH-M5 is registered in `closure.Stories` (its eleven stages, DH-S-58 the
+acceptance stage, a row per impl.md step, the M5 milestone) and `closure.Entries`
+(harness:DSH-M4 closed: DH-S-48 on a ClosureRecord that passes close). Rule D-M5-1
+judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
+- `entry` without `--stage` checks `closure.Entries[harness:DSH-M5]`: the condition
+  counted guarded batches, stage closures and DH-S-58 runs wait for.
 - `entry --stage DH-S-<n> [--run kind]` checks the impl.md entry line of the stage
   (`closure.M5StageEntries`) and rule D-M5-1: a `build` start, a `gate` row and a
   guarded `rehearsal` are admitted while DH-S-48 has no closed ClosureRecord; a
   stage `closure` record, a `counted` guarded record and any DH-S-58 or DH-S-59
   record but a gate row are refused, naming DH-S-48. `--run` defaults to `run`
-  for DH-S-58 and `build` otherwise. DH-S-58 also needs S49..S57 built and the
-  guarded batches 50.9, 52.14, 54.7 and 56.10 complete: a record marked
+  for DH-S-58 and `build` otherwise. A prior M5 build stage is built once its
+  open record gives every owed step a commit and records its manual checks and
+  owner defaults (`closure.M5BuiltBlockers`); built never waits for a guarded or
+  DH-S-58 scenario, a stage closure or built-through. DH-S-58 also needs S49..S57
+  built and the guarded batches 50.9, 52.14, 54.7 and 56.10 complete: a record marked
   `Run kind: counted` whose every applicable guarded row passed or reads an
   excluded outcome (`dropped (environment: <service>)` with its preflight record
-  linked, `open (credential policy)` for the D-M5-3 list, macOS `not run`). A
-  rehearsal or a failed row, recorded leg or not, leaves the batch incomplete.
+  named in the Preflight column or the Artifacts cell, `open (credential policy)`
+  for the D-M5-3 list, macOS `not run`). A rehearsal or a failed row, recorded leg
+  or not, leaves the batch incomplete; a failed recorded leg also blocks an M5
+  stage close, DH-S-58 included.
 - `ready|close --stage DH-S-<n> [--built]` apply `closure.M5Ready`/`M5Close`
   (every owed step with its commit, the guarded batch of the stage, D-M5-1) and
   the evidence lint, and list each deliverable an excluded or failed row leaves
-  built, not done, per platform (from the `**Proves.**` lines of
-  `docs/harness/areas` and `docs/harness/libs`). DH-S-58 is the acceptance stage.
+  built, not done, per platform (from the `**Proves.**` lines and the
+  `**Done when.**` clauses under each `### DH-D-...` heading of
+  `docs/harness/areas` and `docs/harness/libs`). A row whose deliverables no
+  design document names is a blocker. DH-S-58 is the acceptance stage.
 - The evidence lint fails a record line holding a secret shape
   (`acceptance/secretscan.go`; named by line, never by value) and a row that ran
   outside the gate venue without a `Versions` (or `External versions`) and an
   `Account class` cell (TEC-5 rule 6, INV-M5-14).
-- `records` checks the eleven records' shape and owed step rows; `milestone`
-  needs DH-S-58 and DH-S-59 closed and the held-open register empty: H-15 and H-20
+- `records` checks the eleven records' shape, owed step rows and evidence lint,
+  refuses a record marked `Run kind: counted` while DH-S-48 is not closed whatever
+  its status line reads, and closes each closed record as `close` does; `milestone`
+  needs DH-S-58 and DH-S-59 to pass that same close (evidence lint included) and the
+  held-open register empty: H-15 and H-20
   close at step 50.8, H-16..H-18 at 52.13, each once its step has a commit and its
   stage's batch is counted; H-19 is withdrawn (M5-DOD-6).
 

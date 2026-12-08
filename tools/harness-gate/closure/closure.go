@@ -231,9 +231,10 @@ func m5Excluded(result string) bool {
 	return lower == ResultCredentialPolicy || droppedResult.MatchString(lower)
 }
 
-// preflightRef is a reference to a preflight record: a relative path to a record file
-// (dir/name.json, with an optional #anchor) or a preflight run id (preflight-<id>).
-var preflightRef = regexp.MustCompile(`^(?:[\w.-]+/)+[\w.-]+\.(?:json|md|log|txt|yaml)(?:#[\w.-]+)?$|^preflight-[\w.-]+$`)
+// preflightRef is a reference to a preflight record: a record file name or relative
+// path (preflight.json, dir/name.json, with an optional #anchor) or a preflight run id
+// (preflight-<id>).
+var preflightRef = regexp.MustCompile(`^(?:[\w.-]+/)*[\w.-]+\.(?:json|md|log|txt|yaml)(?:#[\w.-]+)?$|^preflight-[\w.-]+$`)
 
 // refTokens splits a cell into the tokens a reference may be: words, code spans and
 // Markdown link targets.
@@ -290,14 +291,13 @@ func m5RowInvariant(r Row) string {
 // (macos-return-stage)) or that failed names every deliverable its scenario proves
 // (proves, scenario to deliverables; ReadProves), however many of their other proving
 // scenarios passed: "<deliverable> built, not done on <platform> (<scenario>:
-// <result>)". A scenario proves no deliverable of is named in their place (impl.md
-// sec. 10.4 S-3: it is indexed with the deliverable that uses its library).
-func BuiltNotDone(stage string, rec *Record, proves map[string][]string) []string {
+// <result>)". Such a row whose scenario proves no deliverable proves is unmapped: its
+// deliverables cannot be marked, which the caller reports as a blocker.
+func BuiltNotDone(stage string, rec *Record, proves map[string][]string) (notDone, unmapped []string) {
 	if !M4Stage(stage) && !M5Stage(stage) {
-		return nil
+		return nil, nil
 	}
 	rules := stageRules(stage)
-	var out []string
 	for _, r := range rec.Scenarios.Rows {
 		v, _ := judgeRow(acceptance.EvidenceUnstated, r, "", rules)
 		if v != verdictExcluded && !strings.HasPrefix(strings.ToLower(r.Get("result")), "fail") {
@@ -314,13 +314,13 @@ func BuiltNotDone(stage string, rec *Record, proves map[string][]string) []strin
 		}
 		ds := proves[r.Get("scenario")]
 		if len(ds) == 0 {
-			ds = []string{"the deliverable indexed with " + r.Get("scenario") + " (it proves none directly; impl.md sec. 10.4 S-3)"}
+			unmapped = append(unmapped, fmt.Sprintf("%s:%d: %s reads %q, but no design document names a deliverable it proves (a Proves line or a deliverable's Done when line), so the deliverables it leaves built, not done cannot be named (tech-spec sec. 0.2)", rec.Path, r.Line, r.Get("scenario"), r.Get("result")))
 		}
 		for _, d := range ds {
-			out = append(out, fmt.Sprintf("%s built, not done on %s (%s: %s)", d, platform, r.Get("scenario"), r.Get("result")))
+			notDone = append(notDone, fmt.Sprintf("%s built, not done on %s (%s: %s)", d, platform, r.Get("scenario"), r.Get("result")))
 		}
 	}
-	return out
+	return notDone, unmapped
 }
 
 // evidenceBlockers are the evidence a row that ran must carry: the environment, the
@@ -490,7 +490,9 @@ func judgeRow(want acceptance.Evidence, r Row, name string, m4 rowRules) (rowVer
 		return verdictBlocked, []string{fmt.Sprintf("%s: evidence %q, but %s gives it %s evidence; the run does not prove the scenario (M3-C-6)", name, r.Get("evidence"), acceptance.IndexPath, want)}
 	}
 	var out []string
-	why, ok := judge(result, r, strings.EqualFold(r.Get("leg"), "recorded"))
+	// An M5 stage closes only when every row left in its exit set passed (tech-spec
+	// sec. 0.1), so its recorded legs lose the M2-DEC-4 failure exception.
+	why, ok := judge(result, r, strings.EqualFold(r.Get("leg"), "recorded") && !m4.m5)
 	if !ok {
 		out = append(out, fmt.Sprintf("%s: %s", name, why))
 	}

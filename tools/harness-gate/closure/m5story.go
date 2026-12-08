@@ -37,9 +37,38 @@ func M5Steps(stage string) []string {
 }
 
 // M5Built reports whether an M5 stage closes with --built (every one but DH-S-58) and
-// whether it is an M5 stage at all.
+// whether it is an M5 stage at all, as closure.Stories registers the story.
 func M5Built(stage string) (built, known bool) {
-	return stage != "DH-S-58", slices.Contains(M5Stages, stage)
+	return m5Story.Built(stage)
+}
+
+// m5Story is harness:DSH-M5 as Stories registers it (implementation-plan Stage 1.1,
+// C238): its eleven stages, every one but DH-S-58 a build stage, each record owing a
+// row per impl.md step (M5Steps), and the M5 milestone, DH-S-58 and DH-S-59 closed
+// (M5MilestoneBlockers adds the empty held-open register). Its stages are judged by
+// M5Ready and M5Close (rule D-M5-1, the outcome vocabulary), and its entry state by
+// M5BuiltBlockers, not by Story.Ready.
+var m5Story = Story{
+	ID:          M5Story,
+	Stages:      M5Stages,
+	BuildStages: slices.DeleteFunc(slices.Clone(M5Stages), func(s string) bool { return s == "DH-S-58" }),
+	Obligations: func() map[string]Obligations {
+		out := map[string]Obligations{}
+		for _, s := range M5Stages {
+			out[s] = Obligations{Steps: M5Steps(s)}
+		}
+		return out
+	}(),
+	Milestone: Milestone{Name: "M5", Closed: []string{"DH-S-58", "DH-S-59"}},
+}
+
+// M5BuiltBlockers are why an M5 build stage's record does not make the stage built for
+// an entry line (ReadStageStates): a step it owes with no commit SHA, or a manual check
+// or owner default not recorded. Built never waits for a guarded or DH-S-58 scenario
+// (tech-spec sec. 0.2), so no scenario row and no guarded batch is judged here, and the
+// stage need not be closed nor built-through advanced.
+func M5BuiltBlockers(stage string, rec *Record) []string {
+	return append(m5Story.Obligations[stage].Missing(rec, true), builtBlockers(rec)...)
 }
 
 // M5ModeProblem names the mismatch when built is not the mode stage closes in, or "".
@@ -132,10 +161,34 @@ func M5ShapeProblems(rec *Record) []string {
 	return out
 }
 
+// EvidenceLint is the C238 evidence lint of an M5 stage record (TEC-5 rule 6,
+// INV-M5-14): the problems it names, by record and line. harness-gate's evidence.go
+// supplies it; nil lints nothing.
+type EvidenceLint func(rec *Record) []string
+
+// M5CloseLinted is M5Close with the evidence lint, the one close judgement the close,
+// records and milestone commands share: a record the lint faults is closed but not
+// ready however its rows read.
+func M5CloseLinted(x *acceptance.Index, stage string, rec *Record, built bool, s48 StageState, lint EvidenceLint) (string, []string) {
+	refusal, blockers := M5Close(x, stage, rec, built, s48)
+	if lint == nil {
+		return refusal, blockers
+	}
+	if l := lint(rec); len(l) > 0 {
+		blockers = append(blockers, l...)
+		if refusal == "" {
+			refusal = ClosedButNotReady
+		}
+	}
+	return refusal, blockers
+}
+
 // CheckM5Records is "harness-gate records --story harness:DSH-M5": each of the eleven
-// stage records exists with its shape and a row for every step it owes, and a record
-// reading closed passes M5Close while DH-S-48 is in state s48.
-func CheckM5Records(root string, x *acceptance.Index, s48 StageState) []string {
+// stage records exists with its shape, a row for every step it owes and no evidence
+// lint problem; a record marked counted (Run kind) obeys D-M5-1 whatever its status
+// line reads; and a record reading closed passes M5CloseLinted while DH-S-48 is in
+// state s48.
+func CheckM5Records(root string, x *acceptance.Index, s48 StageState, lint EvidenceLint) []string {
 	var out []string
 	for _, stage := range M5Stages {
 		rec, err := ReadRecord(root, M5Story, stage)
@@ -144,24 +197,32 @@ func CheckM5Records(root string, x *acceptance.Index, s48 StageState) []string {
 			continue
 		}
 		out = append(out, M5ShapeProblems(rec)...)
-		for _, m := range (Obligations{Steps: M5Steps(stage)}).Missing(rec, true) {
+		for _, m := range m5Story.Obligations[stage].Missing(rec, true) {
 			out = append(out, rec.Path+": "+m)
+		}
+		if rec.RunKind == RunKindCounted {
+			if why := CheckDM51(stage, M5GuardedCounted, s48); why != "" {
+				out = append(out, fmt.Sprintf("%s: Run kind reads counted: %s", rec.Path, why))
+			}
 		}
 		if rec.Status == StatusClosed {
 			built, _ := M5Built(stage)
-			if refusal, blockers := M5Close(x, stage, rec, built, s48); refusal != "" {
+			if refusal, blockers := M5CloseLinted(x, stage, rec, built, s48, lint); refusal != "" {
 				out = append(out, fmt.Sprintf("%s: reads closed but close refuses it (%s): %s", rec.Path, refusal, summarize(blockers)))
 			}
+		} else if lint != nil {
+			out = append(out, lint(rec)...)
 		}
 	}
 	return out
 }
 
 // M5MilestoneBlockers is the M5 milestone predicate over the stage records (M5-DOD-6):
-// DH-S-58 and DH-S-59 close (M5Close) while DH-S-48 is in state s48, and the held-open
-// register reads empty, an item closing only when its step has a commit in its stage
-// record and that stage's guarded batches are complete (M5StepClosed).
-func M5MilestoneBlockers(x *acceptance.Index, records map[string]*Record, s48 StageState) []string {
+// DH-S-58 and DH-S-59 close (M5CloseLinted, so with the evidence lint) while DH-S-48 is
+// in state s48, and the held-open register reads empty, an item closing only when its
+// step has a commit in its stage record and that stage's guarded batches are complete
+// (M5StepClosed).
+func M5MilestoneBlockers(x *acceptance.Index, records map[string]*Record, s48 StageState, lint EvidenceLint) []string {
 	var out []string
 	for _, stage := range []string{"DH-S-58", "DH-S-59"} {
 		rec := records[stage]
@@ -170,7 +231,7 @@ func M5MilestoneBlockers(x *acceptance.Index, records map[string]*Record, s48 St
 			continue
 		}
 		built, _ := M5Built(stage)
-		if refusal, blockers := M5Close(x, stage, rec, built, s48); refusal != "" {
+		if refusal, blockers := M5CloseLinted(x, stage, rec, built, s48, lint); refusal != "" {
 			out = append(out, fmt.Sprintf("%s is not closed (%s): %s", stage, refusal, summarize(blockers)))
 		}
 	}
@@ -202,12 +263,20 @@ func M5StepClosed(records map[string]*Record, s48Closed bool) func(step string) 
 }
 
 var (
-	scenarioHeading = regexp.MustCompile(`^#{2,6} (DH-E-[A-Z][A-Z0-9]*-[1-9][0-9]*)\b`)
-	deliverableRef  = regexp.MustCompile(`\bDH-D-[A-Z][A-Z0-9]*-[1-9][0-9]*\b`)
+	scenarioHeading    = regexp.MustCompile(`^#{2,6} (DH-E-[A-Z][A-Z0-9]*-[1-9][0-9]*)\b`)
+	deliverableHeading = regexp.MustCompile(`^#{2,6} (DH-D-[A-Z][A-Z0-9]*-[1-9][0-9]*)\b`)
+	deliverableRef     = regexp.MustCompile(`\bDH-D-[A-Z][A-Z0-9]*-[1-9][0-9]*\b`)
+	scenarioRef        = regexp.MustCompile(`\bDH-E-[A-Z][A-Z0-9]*-[1-9][0-9]*\b`)
 )
 
-// ProvesDirs are the design documents whose scenario sections name the deliverables
-// each scenario proves ("- **Proves.** DH-D-..." under "#### DH-E-...").
+// doneWhen opens a deliverable's "Done when." clause, which names the scenarios that
+// must pass for it to be done, so each of them proves it.
+const doneWhen = "**Done when.**"
+
+// ProvesDirs are the design documents that relate scenarios to the deliverables they
+// prove: a scenario section's "- **Proves.** DH-D-..." line (under "#### DH-E-...") and
+// a deliverable section's "**Done when.** ... DH-E-..." clause (under "### DH-D-...";
+// a library scenario such as DH-E-ELECTRONUPDATER-2 proves its deliverable only so).
 var ProvesDirs = []string{"docs/harness/areas", "docs/harness/libs"}
 
 // ReadProves maps each scenario to the deliverables it proves, from ProvesDirs under
@@ -237,17 +306,34 @@ func readProves(path string, out map[string][]string) error {
 		return err
 	}
 	defer f.Close()
+	add := func(scenario string, ds ...string) {
+		for _, d := range ds {
+			if !slices.Contains(out[scenario], d) {
+				out[scenario] = append(out[scenario], d)
+			}
+		}
+	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
-	var scenario string
+	var scenario, deliverable string
 	for sc.Scan() {
 		line := sc.Text()
-		if m := scenarioHeading.FindStringSubmatch(line); m != nil {
-			scenario = m[1]
-		} else if strings.HasPrefix(line, "#") {
-			scenario = ""
-		} else if scenario != "" && strings.HasPrefix(line, "- **Proves.**") {
-			out[scenario] = append(out[scenario], deliverableRef.FindAllString(line, -1)...)
+		if strings.HasPrefix(line, "#") {
+			scenario, deliverable = "", ""
+			if m := scenarioHeading.FindStringSubmatch(line); m != nil {
+				scenario = m[1]
+			} else if m := deliverableHeading.FindStringSubmatch(line); m != nil {
+				deliverable = m[1]
+			}
+			continue
+		}
+		if scenario != "" && strings.HasPrefix(line, "- **Proves.**") {
+			add(scenario, deliverableRef.FindAllString(line, -1)...)
+		}
+		if _, clause, ok := strings.Cut(line, doneWhen); ok && deliverable != "" {
+			for _, s := range scenarioRef.FindAllString(clause, -1) {
+				add(s, deliverable)
+			}
 		}
 	}
 	if err := sc.Err(); err != nil {
