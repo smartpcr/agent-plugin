@@ -12,6 +12,7 @@ context.clock               A14   builtin.ClockConfig       -                   
 context.fileref             A14   fileref.Config            context.fileref                                                     -     all
 context.instructions        A14   instructions.Config       context.request                                                     -     all
 context.sessionref          A14   sessionref.Config         -                                                                   -     all
+context.tmux                A14   tmux.Config               -                                                                   -     all
 dirbrowse.local             A18   dirbrowse.Config          dirbrowse                                                           -     all
 fs.changes                  A08   changes.Config            fs.changes                                                          -     all
 fs.local                    A08   local.Options             fs                                                                  -     all
