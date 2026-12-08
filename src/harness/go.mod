@@ -148,7 +148,8 @@ require (
 	// character before it as go-headless-term keeps one rune per cell (DH-T-XTERM-9),
 	// and the NFKD/NFC folding of the pick-list filter (DH-LIB-FUZZYSORT, chosen by
 	// docs/harness/libs/fuzzysort.md); imported only by internal/world/terminal/screen
-	// and internal/util/textsearch; BSD-3-Clause, already in the module graph (RM-10).
+	// and internal/util/textsearch, and its language tags by internal/x/translate
+	// (x-recommendations-misc.md §6.1); BSD-3-Clause, already in the module graph (RM-10).
 	golang.org/x/text v0.44.0
 	// The session store's engine, imported only by internal/session/store/sqlite
 	// (DH-D-STORE-2): chosen by docs/harness/libs/sqlite.md DH-ADR-SQLITE-1 as pure

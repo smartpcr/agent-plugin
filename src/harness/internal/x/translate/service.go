@@ -1,0 +1,357 @@
+package translate
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/text/language"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// Service is translate.Service (x-recommendations-misc.md §6.1): the providers,
+// saved results and new translations of reasoning paragraphs.
+type Service struct {
+	cfg       Config
+	reg       *views.Registry
+	h         views.Handle[Translations]
+	providers *Providers
+	// life is the service's lifetime: every send runs under it; Close ends it.
+	life context.Context
+	stop context.CancelFunc
+	wg   sync.WaitGroup
+
+	mu       sync.Mutex
+	closed   bool
+	inflight map[flightKey]*flight
+}
+
+// flightKey is one identity in one session: two requests for it share one
+// attempt.
+type flightKey struct {
+	id       session.ID
+	identity string
+}
+
+type flight struct {
+	done chan struct{}
+	text string
+	err  error
+}
+
+// New registers the translations fold in reg and returns the service.
+func New(reg *views.Registry, cfg Config) (*Service, error) {
+	if reg == nil {
+		return nil, errors.New("translate: the service needs the view registry")
+	}
+	h, err := views.Ensure(reg, Fold())
+	if err != nil {
+		return nil, err
+	}
+	s := &Service{cfg: cfg.withDefaults(), reg: reg, h: h, providers: NewProviders(), inflight: map[flightKey]*flight{}}
+	s.life, s.stop = context.WithCancel(context.Background())
+	return s, nil
+}
+
+// Registry is the providers registry components register their providers in.
+func (s *Service) Registry() *Providers { return s.providers }
+
+// Close cancels every send and waits until each has settled its outcome.
+func (s *Service) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.stop()
+	s.wg.Wait()
+}
+
+// Providers lists every registered provider, whether it can be used now and,
+// when not, why.
+func (s *Service) Providers(ctx context.Context) []Status {
+	var out []Status
+	for _, p := range s.providers.List() {
+		st := Status{ID: p.ID(), Class: p.Class(), Available: true}
+		if c, ok := p.(Checker); ok {
+			st.Available, st.Reason = c.Available(ctx)
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// Fold is session s's translations fold.
+func (s *Service) Fold(ctx context.Context, rs session.ReadSession) (Translations, error) {
+	snap, err := s.reg.Read(ctx, rs, FoldKey)
+	if err != nil {
+		return Translations{}, err
+	}
+	return s.h.Get(snap)
+}
+
+// Lookup is the saved translation of f by sp in rs, ok false when any piece of
+// it has none. It sends nothing.
+func (s *Service) Lookup(ctx context.Context, rs session.ReadSession, f Fragment, sp Spec) (string, bool, error) {
+	p, err := s.providers.Get(sp.Provider)
+	if err != nil {
+		return "", false, err
+	}
+	pieces, err := s.pieces(ctx, rs, f)
+	if err != nil {
+		return "", false, err
+	}
+	t, err := s.Fold(ctx, rs)
+	if err != nil {
+		return "", false, err
+	}
+	out := make([]string, len(pieces))
+	for i, piece := range pieces {
+		seq, ok := t.Done[Identity(piece, tag(sp.Source), tag(sp.Target), p.ID(), p.Recipe())]
+		if !ok {
+			return "", false, nil
+		}
+		if out[i], err = savedText(ctx, rs, seq); err != nil {
+			return "", false, err
+		}
+	}
+	return strings.Join(out, " "), true, nil
+}
+
+// savedText reads the ok outcome at seq.
+func savedText(ctx context.Context, rs session.ReadSession, seq event.Seq) (string, error) {
+	evs, err := rs.Read(ctx, seq, 1)
+	if err != nil {
+		return "", err
+	}
+	if len(evs) != 1 {
+		return "", herr.Newf(CodeFailed, "translate: outcome at seq %d is missing", seq)
+	}
+	p, err := OutcomeType.As(evs[0])
+	if err != nil {
+		return "", err
+	}
+	return p.Text, nil
+}
+
+// pieces reads f's paragraph from its committed assistant/message event and
+// splits it into the pieces one request each carries.
+func (s *Service) pieces(ctx context.Context, rs session.ReadSession, f Fragment) ([]string, error) {
+	if f.Seq >= rs.Durable() {
+		return nil, herr.Newf(CodeInvalid, "translate: seq %d is not a committed event", f.Seq)
+	}
+	evs, err := rs.Read(ctx, f.Seq, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(evs) != 1 {
+		return nil, herr.Newf(CodeInvalid, "translate: no event at seq %d", f.Seq)
+	}
+	m, err := event.AssistantMessage.As(evs[0])
+	if err != nil {
+		return nil, herr.Wrap(CodeInvalid, err, "translate: not an assistant message")
+	}
+	blocks := m.Message.Blocks()
+	if f.Block < 0 || f.Block >= len(blocks) || blocks[f.Block].Kind != vocab.KindReasoning || blocks[f.Block].Reasoning == nil {
+		return nil, herr.Newf(CodeInvalid, "translate: block %d of seq %d is not reasoning", f.Block, f.Seq)
+	}
+	ps := Paragraphs(blocks[f.Block].Reasoning.Text)
+	if f.Para < 0 || f.Para >= len(ps) {
+		return nil, herr.Newf(CodeInvalid, "translate: block %d of seq %d has no paragraph %d", f.Block, f.Seq, f.Para)
+	}
+	if ps[f.Para].Skip {
+		return nil, herr.New(CodeNotTranslatable, "translate: code, math and tables are not translated")
+	}
+	return Pieces(ps[f.Para].Text, s.cfg.MaxTextRunes), nil
+}
+
+// Translate is the translation of f by sp in sess, which this host holds for
+// writing: a saved result is returned as Lookup does; otherwise, per piece,
+// the request is logged and flushed, sent once, and settled by exactly one
+// outcome. A failed send is translate/failed (or the provider's error); the
+// original stays and nothing else is tried.
+func (s *Service) Translate(ctx context.Context, sess session.Session, f Fragment, sp Spec) (string, error) {
+	p, err := s.providers.Get(sp.Provider)
+	if err != nil {
+		return "", err
+	}
+	if sp.Target == language.Und {
+		return "", herr.New(CodeInvalid, "translate: the target language is required")
+	}
+	if c, ok := p.(Checker); ok {
+		if ok, why := c.Available(ctx); !ok {
+			return "", herr.Newf(CodeUnavailable, "translate: provider %q is not available: %s", p.ID(), why)
+		}
+	}
+	pieces, err := s.pieces(ctx, sess, f)
+	if err != nil {
+		return "", err
+	}
+	out := make([]string, len(pieces))
+	for i, piece := range pieces {
+		rq := Request{Provider: p.ID(), Recipe: p.Recipe(), Source: tag(sp.Source), Target: tag(sp.Target), Fragment: f, Piece: i, Text: piece}
+		if out[i], err = s.once(ctx, sess, p, rq, sp); err != nil {
+			return "", err
+		}
+	}
+	return strings.Join(out, " "), nil
+}
+
+// once is one piece: the saved result, a send in flight for the same identity,
+// or a new send.
+func (s *Service) once(ctx context.Context, sess session.Session, p Provider, rq Request, sp Spec) (string, error) {
+	key := flightKey{id: sess.ID(), identity: rq.identity()}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return "", herr.New(CodeUnavailable, "translate: the service is closed")
+	}
+	if fl, ok := s.inflight[key]; ok {
+		s.mu.Unlock()
+		select {
+		case <-fl.done:
+			return fl.text, fl.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	fl := &flight{done: make(chan struct{})}
+	s.inflight[key] = fl
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.inflight, key)
+		s.mu.Unlock()
+		close(fl.done)
+		s.wg.Done()
+	}()
+	t, err := s.Fold(ctx, sess)
+	if err != nil {
+		fl.err = err
+		return "", err
+	}
+	if seq, ok := t.Done[key.identity]; ok {
+		fl.text, fl.err = savedText(ctx, sess, seq)
+		return fl.text, fl.err
+	}
+	fl.text, fl.err = s.send(ctx, sess, p, rq, sp)
+	return fl.text, fl.err
+}
+
+// send logs rq, flushes it, sends it and settles it.
+func (s *Service) send(ctx context.Context, sess session.Session, p Provider, base Request, sp Spec) (string, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.life, cancel)()
+	in := Input{Text: base.Text, Source: sp.Source, Target: sp.Target}
+	if h, ok := sess.RequestHeader(); ok {
+		in.Route = h.Route
+	}
+	rq, err := p.Prepare(in)
+	if err != nil {
+		return "", err
+	}
+	rq.Provider, rq.Recipe, rq.Source, rq.Target = base.Provider, base.Recipe, base.Source, base.Target
+	rq.Fragment, rq.Piece, rq.Text = base.Fragment, base.Piece, base.Text
+	d, err := RequestType.Draft(rq)
+	if err != nil {
+		return "", err
+	}
+	r, err := sess.Append(ctx, d)
+	if err != nil {
+		return "", err
+	}
+	start := time.Now()
+	o := OutcomePayload{RequestSeq: r.Seq}
+	_, err = sess.Flush(ctx)
+	rq.Seq = r.Seq
+	if err == nil && rq.Route != "" {
+		rq.Committed, err = sess.RequestFrom(r.Seq)
+	}
+	var text string
+	var u Usage
+	if err == nil {
+		timeout := s.cfg.Timeout
+		if tp, ok := p.(Timed); ok && tp.Timeout() > 0 {
+			timeout = tp.Timeout()
+		}
+		sctx, scancel := context.WithTimeout(ctx, timeout)
+		text, u, err = p.Send(sctx, rq)
+		if err == nil && sctx.Err() != nil {
+			err = sctx.Err()
+		}
+		scancel()
+	}
+	o.DurationMs, o.Usage, o.ServedBy = time.Since(start).Milliseconds(), u.Tokens, u.ServedBy
+	text = strings.TrimSpace(text)
+	var out error
+	switch {
+	case ctx.Err() != nil:
+		o.Outcome, out = OutcomeCancelled, ctx.Err()
+	case err != nil:
+		o.Outcome, o.ErrorClass = OutcomeFailed, errorClass(err)
+		out = herr.Wrap(CodeFailed, err, "translate: provider "+p.ID())
+	case text == "":
+		o.Outcome, o.ErrorClass = OutcomeFailed, "empty"
+		out = herr.New(CodeFailed, "translate: provider "+p.ID()+" returned no text")
+	default:
+		o.Outcome, o.Text = OutcomeOK, text
+	}
+	if err := s.settle(context.WithoutCancel(ctx), sess, o); err != nil {
+		return "", errors.Join(out, err)
+	}
+	return text, out
+}
+
+func (s *Service) settle(ctx context.Context, sess session.Session, os ...OutcomePayload) error {
+	for _, o := range os {
+		d, err := OutcomeType.Draft(o)
+		if err != nil {
+			return err
+		}
+		if _, err := sess.Append(ctx, d); err != nil {
+			return err
+		}
+	}
+	_, err := sess.Flush(ctx)
+	return err
+}
+
+// errorClass is a failure's class, never its text.
+func errorClass(err error) string {
+	var f *vocab.Failure
+	switch {
+	case errors.As(err, &f):
+		return string(f.Class)
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	}
+	if r, ok := herr.ReasonOf(err); ok {
+		return string(r)
+	}
+	return "provider"
+}
+
+// Recover settles as interrupted every request of sess no outcome settled: the
+// process that sent it stopped before it settled. It runs when this host takes
+// the session, before any translation of its own.
+func (s *Service) Recover(ctx context.Context, sess session.Session) error {
+	t, err := s.Fold(ctx, sess)
+	if err != nil || len(t.Pending) == 0 {
+		return err
+	}
+	os := make([]OutcomePayload, 0, len(t.Pending))
+	for seq := range t.Pending {
+		os = append(os, OutcomePayload{RequestSeq: seq, Outcome: OutcomeInterrupted})
+	}
+	slices.SortFunc(os, func(a, b OutcomePayload) int { return cmp.Compare(a.RequestSeq, b.RequestSeq) })
+	return s.settle(ctx, sess, os...)
+}
