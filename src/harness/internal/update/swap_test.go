@@ -29,6 +29,12 @@ func sum(t *testing.T, path string) string {
 // installFixture writes an old program file and an archive holding newBin.
 func installFixture(t *testing.T, dir string, newBin []byte) (exe, archive string) {
 	t.Helper()
+	return installFixtureFor(t, dir, runtime.GOOS, newBin)
+}
+
+// installFixtureFor is installFixture with a release archive for goos.
+func installFixtureFor(t *testing.T, dir, goos string, newBin []byte) (exe, archive string) {
+	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -36,11 +42,11 @@ func installFixture(t *testing.T, dir string, newBin []byte) (exe, archive strin
 	if err := os.WriteFile(exe, []byte("old program"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	data, err := updatefeed.Archive(runtime.GOOS, newBin)
+	data, err := updatefeed.Archive(goos, newBin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive = filepath.Join(t.TempDir(), updatefeed.ArchiveName("2.0.0", runtime.GOOS, runtime.GOARCH))
+	archive = filepath.Join(t.TempDir(), updatefeed.ArchiveName("2.0.0", goos, runtime.GOARCH))
 	if err := os.WriteFile(archive, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -64,9 +70,12 @@ func reportsVersion(v string) func(context.Context, string) (string, error) {
 	return func(context.Context, string) (string, error) { return v, nil }
 }
 
-// unsigned stands in for the platform's publisher: the fixtures are text, which
-// Windows cannot hold an Authenticode signature in.
+// unsigned is a publisher reader that finds no signature on either file.
 func unsigned(string) (string, error) { return "", nil }
+
+// sameSigner stands in for the platform's publisher: the fixtures are text,
+// which cannot hold an Authenticode signature, so both files name one signer.
+func sameSigner(string) (string, error) { return "CN=dsh", nil }
 
 // signedBy names the publisher of the old program and of the new one.
 func signedBy(old, fresh string, err error) func(string) (string, error) {
@@ -87,7 +96,7 @@ func TestInstallSwapsOneFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous, err := update.Install{Exe: exe, Archive: archive, GOOS: runtime.GOOS, Version: "2.0.0", Probe: reportsVersion("2.0.0"), Publisher: unsigned}.Run(context.Background())
+	previous, err := update.Install{Exe: exe, Archive: archive, GOOS: runtime.GOOS, Version: "2.0.0", Probe: reportsVersion("2.0.0"), Publisher: sameSigner}.Run(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +156,7 @@ func TestAFailedInstallLeavesTheOldProgram(t *testing.T) {
 			before := sum(t, exe)
 			publisher, reason := tc.publisher, tc.reason
 			if publisher == nil {
-				publisher = unsigned
+				publisher = sameSigner
 			}
 			if reason == "" {
 				reason = update.ReasonSwap
@@ -181,5 +190,40 @@ func TestInstallRefusesAPackageManagersProgram(t *testing.T) {
 		if sum(t, exe) != before || !slices.Equal(entries(t, dir), []string{"dsh"}) {
 			t.Fatalf("%s: refused install touched the directory", sub)
 		}
+	}
+}
+
+// On Windows the swap needs a verified Authenticode signer on both files:
+// unsigned for unsigned, or signed for unsigned, is refused before the new file
+// runs and the old one stays byte for byte; one signer on both installs.
+func TestWindowsInstallRequiresAVerifiedSigner(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		publisher func(string) (string, error)
+		refused   bool
+	}{
+		{"unsigned replacing unsigned", unsigned, true},
+		{"signed replacing unsigned", signedBy("", "CN=dsh", nil), true},
+		{"the same signer", sameSigner, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			exe, archive := installFixtureFor(t, dir, "windows", []byte("new program"))
+			before := sum(t, exe)
+			probed := false
+			probe := func(context.Context, string) (string, error) { probed = true; return "2.0.0", nil }
+			_, err := update.Install{Exe: exe, Archive: archive, GOOS: "windows", Version: "2.0.0",
+				Probe: probe, Publisher: tc.publisher}.Run(context.Background())
+			if !tc.refused {
+				if err != nil || sum(t, exe) == before {
+					t.Fatalf("same signer: %v", err)
+				}
+				return
+			}
+			wantReason(t, err, update.ReasonSignature)
+			if probed || sum(t, exe) != before || !slices.Equal(entries(t, dir), []string{"dsh"}) {
+				t.Fatalf("refused install ran the new file (%v) or touched the directory %q", probed, entries(t, dir))
+			}
+		})
 	}
 }

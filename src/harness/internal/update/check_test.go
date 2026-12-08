@@ -412,3 +412,51 @@ func TestAManualCallerJoiningAnAutomaticCheckIgnoresTheRollout(t *testing.T) {
 		}
 	})
 }
+
+// A manual caller that joined an automatic check, and resumes only after a
+// later check wrote a refusal, leaves the refusal in place: the newer result
+// stays authoritative even when both checks carry the same CheckedAt.
+func TestALaterRefusalOutlivesAnOlderManualJoiner(t *testing.T) {
+	clock.Run(t, func(t *testing.T) {
+		rollout := 10
+		build := func(v updatefeed.Variant) map[string][]byte {
+			files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0", Rollout: &rollout, Variant: v,
+				Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: []byte("x")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return files
+		}
+		feeds := []map[string][]byte{build(updatefeed.Valid), build(updatefeed.Tampered)}
+		var dials atomic.Int32
+		gate := make(chan struct{})
+		c := &update.Checker{Verifier: verifier, Running: "1.0.0", Draw: 50,
+			Dial: func(context.Context, bool) (update.Source, func(), error) {
+				n := dials.Add(1)
+				if n == 1 {
+					<-gate
+				}
+				return update.Source{Base: "https://updates.invalid/stable",
+					Client: &http.Client{Transport: &memFeed{files: feeds[min(n, 2)-1]}}}, func() {}, nil
+			}}
+		var newer update.Status
+		c.OnJoined(func() { newer, _ = c.CheckAutomatic(context.Background()) })
+		var wg sync.WaitGroup
+		wg.Go(func() { _, _ = c.CheckAutomatic(context.Background()) })
+		clock.Settle()
+		var manual update.Status
+		wg.Go(func() { manual, _ = c.Check(context.Background()) })
+		clock.Settle()
+		close(gate)
+		wg.Wait()
+		if dials.Load() != 2 || newer.Result == update.ResultAvailable || newer.Result == "" {
+			t.Fatalf("dials = %d, newer check %+v; want a second check refusing the tampered manifest", dials.Load(), newer)
+		}
+		if manual.Result != update.ResultAvailable {
+			t.Fatalf("manual caller: %+v", manual)
+		}
+		if s := c.Status(); s.Result != newer.Result || s.Available != "" {
+			t.Fatalf("status = %+v; the older manual joiner overwrote the newer %q", s, newer.Result)
+		}
+	})
+}

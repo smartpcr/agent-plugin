@@ -86,7 +86,7 @@ type Install struct {
 	// Publisher names a program file's verified Authenticode signer, "" for an
 	// unsigned file; nil is the platform's (Windows reads the signature, other
 	// systems have none). The new file must name the running file's signer
-	// (DH-LIB-ELECTRONUPDATER-R1).
+	// (DH-LIB-ELECTRONUPDATER-R1), and on Windows that signer must not be "".
 	Publisher func(path string) (string, error)
 
 	rename func(oldpath, newpath string) error
@@ -147,6 +147,9 @@ func (in Install) Run(ctx context.Context) (previous string, err error) {
 
 // samePublisher refuses a new file whose signer differs from the running
 // file's, or whose signer cannot be read; it runs before the new file does.
+// On Windows both files must carry a verified Authenticode signer: two
+// unsigned files are not the same publisher (DH-LIB-ELECTRONUPDATER-R1 (d);
+// macOS is out of M5 under P-5).
 func (in Install) samePublisher(exe, fresh string) error {
 	publisher := in.Publisher
 	if publisher == nil {
@@ -159,6 +162,9 @@ func (in Install) samePublisher(exe, fresh string) error {
 	now, err := publisher(fresh)
 	if err != nil {
 		return herr.Wrap(ReasonSignature, err, "the new program's signature does not verify")
+	}
+	if in.GOOS == "windows" && (was == "" || now == "") {
+		return herr.Newf(ReasonSignature, "the running program (%q) and the new one (%q) must both carry a verified Authenticode signature", was, now)
 	}
 	if was != now {
 		return herr.Newf(ReasonSignature, "the new program is signed by %q, the running one by %q", now, was)

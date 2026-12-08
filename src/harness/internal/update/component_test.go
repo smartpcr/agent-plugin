@@ -1,6 +1,7 @@
 package update_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/updatefeed"
@@ -36,7 +39,28 @@ func newHostRig(t *testing.T, cfg update.Config, enabled bool) hostRig {
 
 func newHostRigWith(t *testing.T, cfg update.Config, enabled bool, h update.Host, data *bootlaunch.Data) hostRig {
 	t.Helper()
-	f := updatefeed.New(t, updatefeed.Options{Version: "2.0.0"})
+	return mountHost(t, rigSpec{cfg: cfg, enabled: enabled, host: h, data: data})
+}
+
+// rigSpec is one mount of update.check: db nil is a fresh home database, and
+// rollout is the feed's percentage (nil has none).
+type rigSpec struct {
+	cfg     update.Config
+	enabled bool
+	host    update.Host
+	data    *bootlaunch.Data
+	rollout *int
+	db      kv.DB
+}
+
+func mountHost(t *testing.T, s rigSpec) hostRig {
+	t.Helper()
+	cfg, enabled, h, data := s.cfg, s.enabled, s.host, s.data
+	db := s.db
+	if db == nil {
+		db = openHome(t, filepath.Join(t.TempDir(), "home.db"))
+	}
+	f := updatefeed.New(t, updatefeed.Options{Version: "2.0.0", Rollout: s.rollout})
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
 		sharing.UpdateCheck: {Enabled: enabled, Endpoint: f.Origin()}}}, nil)
 	clk := clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -50,6 +74,9 @@ func newHostRigWith(t *testing.T, cfg update.Config, enabled bool, h update.Host
 			if _, err := bootlaunch.DataKey.Provide(c, *data); err != nil {
 				return err
 			}
+		}
+		if _, err := kv.DBKey.Provide(c, db); err != nil {
+			return err
 		}
 		_, err := sharing.ConfiguredKey.Provide(c, gate)
 		return err
@@ -195,5 +222,67 @@ func TestAReplacedProgramFileRaisesRestartPending(t *testing.T) {
 	}
 	if !r.c.Status().RestartPending {
 		t.Fatal("RestartPending is false after the program file was replaced")
+	}
+}
+
+// openHome is a home database at path, closed when the test ends.
+func openHome(t *testing.T, path string) kv.DB {
+	t.Helper()
+	st, err := sqlite.Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	return kv.DB(st)
+}
+
+type failingRand struct{ t *testing.T }
+
+func (r failingRand) Read([]byte) (int, error) {
+	r.t.Error("a later start drew its rollout number again")
+	return 0, errors.New("no randomness")
+}
+
+// DH-ADR-ELECTRONUPDATER-4: the installation draws its rollout number once and
+// keeps it in the home database; a restart reads it back and never redraws.
+// A byte whose low seven bits are 100 or more is redrawn, not folded.
+func TestTheRolloutDrawIsStoredOnceAndKeptAcrossRestarts(t *testing.T) {
+	rollout := 30
+	db := openHome(t, filepath.Join(t.TempDir(), "home.db"))
+	spec := rigSpec{cfg: update.Config{Check: true}, enabled: true, rollout: &rollout, db: db,
+		host: update.Host{Running: "1.0.0", Executable: func() (string, error) { return "", context.Canceled },
+			Rand: bytes.NewReader([]byte{0xe4, 29})}}
+	first := mountHost(t, spec)
+	expectWait(t, first.clk, first.c, update.StartDelay)
+	if !first.c.Status().Notice() {
+		t.Fatalf("draw 29 against rollout 30: %+v, want the notice", first.c.Status())
+	}
+	spec.host.Rand = failingRand{t}
+	again := mountHost(t, spec)
+	expectWait(t, again.clk, again.c, update.StartDelay)
+	if !again.c.Status().Notice() {
+		t.Fatalf("after a restart: %+v, want the stored draw 29 to keep the notice", again.c.Status())
+	}
+}
+
+// The automatic check notifies only when the draw is below the percentage;
+// check now ignores the percentage.
+func TestTheRolloutPercentageBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		draw    byte
+		rollout int
+		notice  bool
+	}{{29, 30, true}, {30, 30, false}, {0, 0, false}, {99, 100, true}} {
+		rollout := tc.rollout
+		r := mountHost(t, rigSpec{cfg: update.Config{Check: true}, enabled: true, rollout: &rollout,
+			host: update.Host{Running: "1.0.0", Executable: func() (string, error) { return "", context.Canceled },
+				Rand: bytes.NewReader([]byte{tc.draw})}})
+		expectWait(t, r.clk, r.c, update.StartDelay)
+		if got := r.c.Status().Notice(); got != tc.notice {
+			t.Errorf("draw %d, rollout %d: automatic notice %v, want %v", tc.draw, tc.rollout, got, tc.notice)
+		}
+		if s, err := r.c.Check(context.Background()); err != nil || !s.Notice() {
+			t.Errorf("draw %d, rollout %d: check now %+v, %v; want the notice", tc.draw, tc.rollout, s, err)
+		}
 	}
 }

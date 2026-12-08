@@ -3,6 +3,7 @@ package update
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"runtime/debug"
@@ -13,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	bootlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -46,6 +48,9 @@ type Host struct {
 	// version, the one the linker stamps and `dsh --version` reports.
 	Running string
 	Root    TrustRoot
+	// Rand is the source of the rollout draw the first time this home runs
+	// the check; nil is crypto/rand. Later starts read the stored draw.
+	Rand io.Reader
 }
 
 // ImagePoll is how often the host looks at its program file, so "restart to
@@ -94,16 +99,24 @@ func NewComponent(host func() Host) *cordis.Component {
 		if err != nil {
 			return err
 		}
+		db, err := kv.DBKey.Get(ctx)
+		if err != nil {
+			return err
+		}
 		h := host()
 		if h.Running == "" {
 			h.Running = running(ctx)
+		}
+		draw, err := StoredDraw(ctx.Lifetime(), db, h.Rand, h.Clock.Now)
+		if err != nil {
+			return fmt.Errorf("%s: %w", Name, err)
 		}
 		img, baseline := openBaseline(h.Executable)
 		if baseline != nil {
 			ctx.Logger().Warnf("update.check: restart detection is unavailable: %v", baseline)
 		}
 		c := &Checker{Dial: GateDial(gate, svc, cfg.Channel, h.Root), Verifier: Verifier{Root: h.Root},
-			Running: h.Running, Image: img, Baseline: baseline, Now: h.Clock.Now,
+			Running: h.Running, Image: img, Baseline: baseline, Now: h.Clock.Now, Draw: draw,
 			Automatic: func() bool { return cfg.Check && sender(gate).State == sharing.StateOn }}
 		if _, err := StatusKey.Provide(ctx, c); err != nil {
 			return err
@@ -126,7 +139,7 @@ func NewComponent(host func() Host) *cordis.Component {
 			return nil
 		}
 		return background(Name+".schedule", func(run context.Context) { c.Run(run, h.Clock) })
-	}, cordis.WithInject(egress.Key.Name(), sharing.ConfiguredKey.Name()))
+	}, cordis.WithInject(egress.Key.Name(), sharing.ConfiguredKey.Name(), kv.DBKey.Name()))
 }
 
 // openBaseline records the program file's image at start, or says why it

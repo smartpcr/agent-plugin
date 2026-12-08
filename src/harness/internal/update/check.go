@@ -57,6 +57,11 @@ type Checker struct {
 	status   Status
 	inflight *flight
 	changed  chan struct{}
+	// gen counts the checks that wrote status; a manual caller that joined an
+	// automatic check rewrites status only while gen is still that check's.
+	gen uint64
+	// joined runs in a manual joiner after its check ended (tests only).
+	joined func()
 }
 
 // flight is one check that every caller arriving while it runs joins. It owns
@@ -74,6 +79,8 @@ type flight struct {
 	status  Status
 	outside bool
 	err     error
+	// gen is the Checker's generation this check wrote; 0 when it wrote none.
+	gen uint64
 }
 
 // CheckTimeout bounds one check: a feed that stalls longer is a failed check.
@@ -151,9 +158,13 @@ func (c *Checker) run(ctx context.Context, manual bool) (Status, error) {
 		s := eligible(f.status, f.outside, manual)
 		if manual && f.outside && !f.manual && f.err == nil {
 			// A manual caller that joined an automatic check sees the release
-			// the rollout held back; the page shows what it was told.
+			// the rollout held back; the page shows what it was told, unless a
+			// later check has written since.
+			if c.joined != nil {
+				c.joined()
+			}
 			c.mu.Lock()
-			if c.inflight == nil && c.status.CheckedAt.Equal(s.CheckedAt) {
+			if f.gen != 0 && c.gen == f.gen {
 				c.status = s
 			}
 			c.mu.Unlock()
@@ -186,6 +197,8 @@ func (c *Checker) fly(ctx context.Context, f *flight, manual bool) {
 	f.status, f.outside, f.err = s, outside, err
 	if c.inflight == f {
 		c.status = eligible(s, outside, manual)
+		c.gen++
+		f.gen = c.gen
 		c.inflight = nil
 		if c.changed != nil {
 			close(c.changed)

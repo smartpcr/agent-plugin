@@ -51,11 +51,16 @@ const updater1First = time.Minute + 2*time.Minute // update.StartDelay + slack
 // When (1) the public build runs `dsh update --check` against the feed; (2) the
 // test-key build runs `dsh update --check --json` against the feed, the tampered
 // copy and the foreign-key copy; (3) a test-key web host runs with update.check
-// off for longer than its first check would wait, then (4) with it on,
+// off for longer than its first check would wait, then (4) one host with it on
+// per feed: the signed feed, the tampered copy and the foreign-key copy,
 // Then (1) it prints "no update source" and the feed logs no request; (2) the
 // feed reports N+1 with exactly update.json and update.json.sig requested, and
-// the copies are refused (non-zero exit, no "available"); (3) the off host makes
-// no request; (4) the on host requests exactly update.json and its signature.
+// the copies are refused (non-zero exit, no "available"); (3) the off host,
+// serving its signed-in /about page with update.check off before and after the
+// interval, makes no request and shows no notice; (4) each on host requests
+// exactly update.json and its signature, and its /about page shows the N+1
+// notice for the signed feed and a refused check, with no notice, for the
+// tampered and foreign-key copies.
 //
 // Preflight (TEC-3): update.json and update.json.sig are fetched from the feed
 // and the signature verified with the test key; a failure records
@@ -113,11 +118,20 @@ func TestTheOptionalCheckIsSilentWhenOff(t *testing.T) {
 		}
 	}
 
-	// (3) Off: the web host sends nothing while its first check would have run.
+	// (3) Off: the host is up and serving its signed-in page, with update.check
+	// mounted and off, before the interval starts; it is still serving after the
+	// interval, so its silence is the switch, not a host that died or never ran.
 	mark = updater1Log(t, logFile)
 	off := startDsh(t, nil, keyed, append([]string{"--home", t.TempDir(), "--layer",
 		writeLayer(t, expand(layerT, map[string]string{"feed": feed, "check": "false"}))}, args...)...)
+	offPage := storageSignIn(t, t.Context(), storageLaunchLink(t, off, time.Minute))
+	if p := updater1About(offPage); !strings.Contains(p, `id="about-update"`) || !strings.Contains(p, `data-update-auto="off"`) {
+		t.Fatalf("the off host's page shows no update.check that is off:\n%s", p)
+	}
 	<-time.After(updater1First)
+	if p := updater1About(offPage); strings.Contains(p, updater1NoticeRow) {
+		t.Fatalf("update.check off shows a notice:\n%s", p)
+	}
 	if got := updater1Since(t, logFile, mark); len(got) != 0 {
 		t.Fatalf("update.check off requested %q\n%s", got, off.output())
 	}
@@ -125,22 +139,59 @@ func TestTheOptionalCheckIsSilentWhenOff(t *testing.T) {
 		t.Errorf("stopping the off host: %v", err)
 	}
 
-	// (4) On: the first automatic check reads the manifest and its signature only.
-	mark = updater1Log(t, logFile)
-	on := startDsh(t, nil, keyed, append([]string{"--home", t.TempDir(), "--layer",
-		writeLayer(t, expand(layerT, map[string]string{"feed": feed, "check": "true"}))}, args...)...)
-	deadline := time.Now().Add(updater1First)
-	var got []string
-	for time.Now().Before(deadline) {
-		if got = updater1Since(t, logFile, mark); len(got) >= 2 {
-			break
+	// (4) On: each host's first automatic check reads the manifest and its
+	// signature only; the signed feed gives the notice on the page, and the
+	// tampered and foreign-key feeds give a refused check and no notice.
+	for _, h := range []struct {
+		name, root string
+		notice     bool
+	}{{"signed", feed, true}, {"tampered", tampered, false}, {"foreign-key", foreign, false}} {
+		mark = updater1Log(t, logFile)
+		on := startDsh(t, nil, keyed, append([]string{"--home", t.TempDir(), "--layer",
+			writeLayer(t, expand(layerT, map[string]string{"feed": h.root, "check": "true"}))}, args...)...)
+		page := storageSignIn(t, t.Context(), storageLaunchLink(t, on, time.Minute))
+		want := `data-update-result="failed"`
+		if h.notice {
+			want = updater1NoticeRow
 		}
-		<-time.After(time.Second)
+		deadline := time.Now().Add(updater1First)
+		var got []string
+		var p string
+		for time.Now().Before(deadline) {
+			got, p = updater1Since(t, logFile, mark), updater1About(page)
+			if len(got) >= 2 && strings.Contains(p, want) {
+				break
+			}
+			<-time.After(time.Second)
+		}
+		updater1OnlyManifest(t, got)
+		switch {
+		case !strings.Contains(p, want):
+			t.Errorf("%s feed: the page never showed %s:\n%s", h.name, want, p)
+		case h.notice && !strings.Contains(p, next):
+			t.Errorf("%s feed: the notice does not name %s:\n%s", h.name, next, p)
+		case !h.notice && strings.Contains(p, updater1NoticeRow):
+			t.Errorf("%s feed gave a notice:\n%s", h.name, p)
+		}
+		if err := on.Stop(); err != nil {
+			t.Errorf("stopping the %s host: %v", h.name, err)
+		}
 	}
-	updater1OnlyManifest(t, got)
-	if err := on.Stop(); err != nil {
-		t.Errorf("stopping the on host: %v", err)
+}
+
+// updater1NoticeRow marks the "release N+1 is available" row
+// (internal/ui/product's update-available row).
+const updater1NoticeRow = `data-product-row="update-available"`
+
+// updater1About is the signed-in /about page, which carries the update rows and
+// the update section.
+func updater1About(c *storageClient) string {
+	c.t.Helper()
+	code, b := c.send(http.MethodGet, "/about", nil, "text/html")
+	if code != http.StatusOK {
+		c.t.Fatalf("GET /about answered %d", code)
 	}
+	return string(b)
 }
 
 // updater1PreflightTimeout bounds one preflight fetch of the external feed.

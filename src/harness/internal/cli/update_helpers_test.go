@@ -44,8 +44,9 @@ func dispatchUpdateProbed(t *testing.T, probe func(context.Context, string) (str
 		Request: launch.Request{Args: append([]string{"dsh", "update"}, args...),
 			Build: launch.BuildIdentity{Version: "1.0.0"}, Environ: []string{FeedEnv + "=" + feed}},
 		Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut, executable: exe, updateProbe: probe,
-		// The test programs are text: Windows reads no signer from them.
-		updatePublisher: func(string) (string, error) { return "", nil },
+		// The test programs are text, which holds no Authenticode signature:
+		// both name one stand-in signer, as two signed releases would.
+		updatePublisher: func(string) (string, error) { return "CN=dsh", nil },
 	}
 	status := Main(context.Background(), env)
 	return updateRun{run{status, out.String(), errOut.String()}, exe}
