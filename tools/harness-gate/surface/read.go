@@ -234,16 +234,28 @@ func (r *reader) read(pkg string, argv ssa.Value, fn *ssa.Function, c *binding, 
 		return false
 	}
 	if r.expand {
+		// A caller already on the chain (self-recursion, a cycle back to fn)
+		// would read the same parameters again; the values its recursion
+		// passes are not followed, so such a caller, or no caller to follow at
+		// all, keeps this context's verbs with those parameters unresolved.
 		front := r.frontier
+		followed, skipped := 0, false
 		for _, e := range r.p.Graph.Nodes[front].In {
-			if e.Site == nil || c.holds(e.Site.Parent()) || e.Site.Parent() == fn {
+			if e.Site == nil {
 				continue
 			}
+			if c.holds(e.Site.Parent()) || e.Site.Parent() == fn || e.Site.Parent() == front {
+				skipped = true
+				continue
+			}
+			followed++
 			if !r.read(pkg, argv, fn, &binding{fn: front, site: e.Site, parent: c}, level+1, contexts, emit) {
 				return false
 			}
 		}
-		return true
+		if followed > 0 && !skipped {
+			return true
+		}
 	}
 	for _, v := range verbs {
 		emit(v)
@@ -376,8 +388,13 @@ func (r *reader) vectors(v ssa.Value, depth int, stack map[ssa.Value]bool) [][]s
 		case *ssa.Slice:
 			if alloc, ok := x.X.(*ssa.Alloc); ok {
 				if arr, ok := deref(alloc.Type()).Underlying().(*types.Array); ok {
-					out = append(out, arrayElems(alloc, int(arr.Len())))
-					continue
+					n := int(arr.Len())
+					lo, okLo := sliceBound(x.Low, 0)
+					hi, okHi := sliceBound(x.High, n)
+					if okLo && okHi && 0 <= lo && lo <= hi && hi <= n {
+						out = append(out, arrayElems(alloc, n)[lo:hi])
+						continue
+					}
 				}
 			}
 			out = append(out, []ssa.Value{nil})
@@ -414,19 +431,55 @@ func (r *reader) vectors(v ssa.Value, depth int, stack map[ssa.Value]bool) [][]s
 	return out
 }
 
+// sliceBound is the constant value of a slice bound, def when it is absent; a
+// bound that is not a constant is not known.
+func sliceBound(v ssa.Value, def int) (int, bool) {
+	if v == nil {
+		return def, true
+	}
+	k, ok := v.(*ssa.Const)
+	if !ok || k.Value == nil {
+		return 0, false
+	}
+	i, ok := constant.Int64Val(constant.ToInt(k.Value))
+	return int(i), ok
+}
+
+// arrayElems are the values the n elements of the array alloc holds, nil for
+// one the trace cannot see: each element's single store, or the elements of
+// the one array copied whole into alloc (a literal built in a temporary).
+// An element stored more than once, both whole and by index, or through an
+// index that is not a constant, is not seen.
 func arrayElems(alloc *ssa.Alloc, n int) []ssa.Value {
+	return arrayElemsAt(alloc, n, 0)
+}
+
+func arrayElemsAt(alloc *ssa.Alloc, n, depth int) []ssa.Value {
 	elems := make([]ssa.Value, n)
+	whole := storedTo(alloc)
+	if len(whole) == 1 && depth < maxCallDepth {
+		if load, ok := whole[0].(*ssa.UnOp); ok && load.Op == token.MUL {
+			if src, ok := load.X.(*ssa.Alloc); ok {
+				elems = arrayElemsAt(src, n, depth+1)
+			}
+		}
+	}
 	for _, ref := range *alloc.Referrers() {
 		ia, ok := ref.(*ssa.IndexAddr)
 		if !ok {
 			continue
 		}
-		k, ok := ia.Index.(*ssa.Const)
-		if !ok {
+		vals := storedTo(ia)
+		if len(vals) == 0 {
 			continue
 		}
-		if i, ok := constant.Int64Val(k.Value); ok && int(i) < n {
-			if vals := storedTo(ia); len(vals) == 1 {
+		k, ok := ia.Index.(*ssa.Const)
+		if !ok {
+			return make([]ssa.Value, n)
+		}
+		if i, ok := constant.Int64Val(k.Value); ok && 0 <= i && int(i) < n {
+			elems[i] = nil
+			if len(vals) == 1 && len(whole) == 0 {
 				elems[i] = vals[0]
 			}
 		}

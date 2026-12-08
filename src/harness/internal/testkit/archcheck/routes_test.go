@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck/fixtureroutes"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -160,12 +162,9 @@ func collect(t *testing.T, name string, extra []catalog.Item, overlays []string)
 		state, _, got := bootLive(t, extra, overlays)
 		rec = Record{Profile: name, HostWeb: true, Routes: []Route{}, Components: entryNames(state.Composed)}
 		for _, info := range got.routes.List() {
-			if info.Owner == nil {
-				t.Fatalf("route %s %s %s has no owner", info.Name, info.Method, info.Pattern)
-			}
-			_, owner := inventory.Owner(state.Service, info.Owner)
-			if owner == "" {
-				t.Fatalf("route %s %s %s: its owner has no loader entry", info.Name, info.Method, info.Pattern)
+			owner, err := routeOwner(state.Service, info)
+			if err != nil {
+				t.Fatal(err)
 			}
 			rec.Routes = append(rec.Routes, Route{Component: owner, Method: info.Method, Pattern: info.Pattern, Name: info.Name})
 		}
@@ -174,6 +173,52 @@ func collect(t *testing.T, name string, extra []catalog.Item, overlays []string)
 		t.FailNow()
 	}
 	return rec
+}
+
+// routeOwner is the catalogue name of the loader entry enclosing info's owner
+// fiber. A route without an owner, or whose owner no loader entry encloses, is
+// an error naming the route: inventory.Owner's fallback to the fiber's own name
+// would attribute it to no catalogue component.
+func routeOwner(ld *loader.Service, info web.Info) (string, error) {
+	if info.Owner == nil {
+		return "", fmt.Errorf("route %s %s %s has no owner", info.Name, info.Method, info.Pattern)
+	}
+	if ld == nil || ld.EntryOf(info.Owner) == nil {
+		return "", fmt.Errorf("route %s %s %s: its owner %s has no loader entry", info.Name, info.Method, info.Pattern, info.Owner.Name())
+	}
+	_, owner := inventory.Owner(ld, info.Owner)
+	if owner == "" {
+		return "", fmt.Errorf("route %s %s %s: its owner's loader entry has no name", info.Name, info.Method, info.Pattern)
+	}
+	return owner, nil
+}
+
+// A route registered by a fiber no loader entry encloses is rejected, naming
+// the route, rather than attributed to the fiber's own name.
+func TestRouteOwnerRejectsAnOwnerWithoutALoaderEntry(t *testing.T) {
+	root := testkit.Tree(t)
+	ld, err := loader.New(root, loader.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stray := web.Info{Owner: root.Fiber(), Method: "GET", Pattern: "/stray", Name: "stray"}
+	if name, _ := inventory.Owner(ld, stray.Owner); name == "" {
+		t.Fatal("inventory.Owner no longer falls back to the fiber's name; this test no longer covers that path")
+	}
+	for _, tc := range []struct {
+		name string
+		ld   *loader.Service
+		info web.Info
+	}{
+		{"no loader entry", ld, stray},
+		{"no loader", nil, stray},
+		{"no owner", ld, web.Info{Method: "GET", Pattern: "/stray", Name: "stray"}},
+	} {
+		owner, err := routeOwner(tc.ld, tc.info)
+		if err == nil || !strings.Contains(err.Error(), "stray GET /stray") {
+			t.Errorf("%s: routeOwner = %q, %v; want an error naming route stray GET /stray", tc.name, owner, err)
+		}
+	}
 }
 
 // composedNames composes a shipped profile's bundles (no boot) and returns its

@@ -100,6 +100,29 @@ func TestFileReadsThePlantedFixture(t *testing.T) {
 	})
 }
 
+// The argv a Spec runs is read through slice bounds and recursive callers
+// (testdata/argv): a[3:] of {gh pr view gh pr merge} runs gh pr merge, never
+// the whole array's gh pr view; a bound that is not a constant, and a caller
+// whose recursion changes the arguments, keep a verb that fails rule 5 rather
+// than none.
+func TestFileReadsArgvThroughBoundsAndRecursion(t *testing.T) {
+	f := loadFixture(t, "argv").File()
+	forge := harness + "/internal/x/forge/"
+	want := []Verb{
+		{Package: forge + "cycle", Program: "gh", Args: []string{NonConstant}},
+		{Package: forge + "cycle", Program: "gh", Args: []string{"pr", "view"}},
+		{Package: forge + "lone", Program: "gh", Args: []string{NonConstant}},
+		{Package: forge + "selfrec", Program: "gh", Args: []string{NonConstant}},
+		{Package: forge + "selfrec", Program: "gh", Args: []string{"pr", "view"}},
+		{Package: forge + "slice", Program: Unresolved, Args: []string{}},
+		{Package: forge + "slice", Program: "gh", Args: []string{"pr", "merge"}},
+		{Package: forge + "slice", Program: "gh", Args: []string{"pr", "view"}},
+	}
+	if !reflect.DeepEqual(f.Verbs, want) {
+		t.Errorf("Verbs =\n%v\nwant\n%v", f.Verbs, want)
+	}
+}
+
 // TestPlantedFixtureFailsTheSurfaceRules is the stage 1.3 scenario "Reader
 // finds planted surface violations in source": the fixture's File, evaluated by
 // the real archtest.SurfaceRules in the built archcheck (whose module this one

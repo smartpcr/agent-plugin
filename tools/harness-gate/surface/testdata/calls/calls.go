@@ -120,3 +120,22 @@ func Root13() {
 
 // Lonely reaches nothing.
 func Lonely() { _ = Other{} }
+
+// onceApply and onceLonely are package variables holding callbacks.
+var (
+	onceApply  = applyAll
+	onceLonely = Lonely
+)
+
+// Root14 hands sync.Once.Do the callback a package variable holds.
+func Root14() {
+	var o sync.Once
+	o.Do(onceApply)
+}
+
+// Root15 hands sync.Once.Do a package variable holding a callback that
+// reaches no Apply.
+func Root15() {
+	var o sync.Once
+	o.Do(onceLonely)
+}

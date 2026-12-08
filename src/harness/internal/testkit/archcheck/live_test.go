@@ -60,8 +60,10 @@ type live struct {
 func bootLive(t *testing.T, extra []catalog.Item, overlays []string) (*boot.State, *launch.Control, *live) {
 	t.Helper()
 	boots.Add(1)
-	rt, tmp := shortDir(t), shortDir(t)
-	home := temphome.Dir(shortTB{t, shortDir(t)})
+	// Short directories: a socket path under t.TempDir() outgrows sun_path
+	// (Windows refuses such a bind with "invalid argument").
+	rt, tmp := temphome.Short(t), temphome.Short(t)
+	home := temphome.Dir(shortTB{t, temphome.Short(t)})
 	t.Setenv("XDG_RUNTIME_DIR", rt)
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, tmp)
@@ -145,33 +147,6 @@ func bootLive(t *testing.T, extra []catalog.Item, overlays []string) (*boot.Stat
 		t.Fatalf("bootLive: the home's run directory holds no host.launch control socket: %s", stderr.String())
 	}
 	return st.state, app, got
-}
-
-// shortDir is a fresh directory directly under the process's temp directory,
-// removed when the test ends. t.TempDir() nests the test's name, and a Unix
-// socket path under it outgrows the 108-byte sun_path (Windows refuses such a
-// bind with "invalid argument").
-func shortDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "ac")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		// Windows releases a stopped tree's handles shortly after it returns.
-		for i := 0; ; i++ {
-			err := os.RemoveAll(dir)
-			if err == nil {
-				return
-			}
-			if i == 20 {
-				t.Errorf("removing %s: %v", dir, err)
-				return
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-	})
-	return dir
 }
 
 // shortTB hands temphome a short TempDir.
