@@ -30,6 +30,7 @@ host.inventory              A18   -                         host.inventory      
 host.launch                 A18   launch.Config             host.launch                                                         -     all
 host.listen                 A18   listen.Config             host.listen                                                         -     all
 host.otlplog                A18   struct {}                 host.otlplog                                                        -     all
+host.report                 A18   report.Config             host.report                                                         -     all
 host.routes.files           A18   -                         -                                                                   -     all
 host.routes.jobs            A18   jobs.Config               -                                                                   -     all
 host.routes.sessions        A18   sessions.Config           -                                                                   -     all
@@ -136,6 +137,7 @@ ui.theme                    C1    theme.Config              ui.theme            
 ui.toolcard                 C1    -                         -                                                                   -     all
 ui.trajectory               C1    -                         -                                                                   -     all
 ui.transcript               C1    transcript.Config         ui.transcript                                                       -     all
+ui.usage                    C1    -                         -                                                                   -     all
 ui.workflow-run             C1    -                         -                                                                   -     all
 util.egress                 A23   egress.Config             egress                                                              -     all
 util.watch                  A23   watch.Options             watch                                                               -     all
