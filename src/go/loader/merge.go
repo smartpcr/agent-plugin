@@ -28,6 +28,11 @@ func shape(options EntryOptions) string {
 
 // flattenTree indexes a tree by tree id; the slice keeps tree order.
 func flattenTree(entries []EntryOptions) (map[string]node, []string) {
+	return flattenFrom(entries, "")
+}
+
+// flattenFrom is flattenTree for entries whose parent is parentID.
+func flattenFrom(entries []EntryOptions, parentID string) (map[string]node, []string) {
 	nodes := map[string]node{}
 	var order []string
 	var visit func(level []EntryOptions, parentID string)
@@ -43,7 +48,7 @@ func flattenTree(entries []EntryOptions) (map[string]node, []string) {
 			}
 		}
 	}
-	visit(entries, "")
+	visit(entries, parentID)
 	return nodes, order
 }
 

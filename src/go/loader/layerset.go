@@ -710,7 +710,11 @@ func (s *LayerSet) writeLocked() error {
 		return err
 	}
 	s.adopt(layer, outcome.text)
+	// the written layer may mount files the read before it did not (another writer's
+	// change merged under the guard); the watcher follows what it now mounts
+	s.mountsUsed = map[string]bool{}
 	_, s.index, _ = s.compose(s.snapshotLayers(false))
+	s.settleMounts()
 	if outcome.merged == nil {
 		s.base = runtime
 		return err
@@ -824,7 +828,19 @@ func readLayerFile(path string) (data []byte, exists bool, err error) {
 // into operations, renders them over doc, the writable file's document whose
 // operations are previous, and checks that the result composes back into tree.
 func (s *LayerSet) render(layer *layerState, doc *LayerDocument, previous []Op, tree []EntryOptions) ([]byte, []Op, error) {
-	ops := diffOps(s.lower, tree, previous)
+	mounted := func(group EntryOptions, parentID string) ([]EntryOptions, bool) {
+		if len(group.Children) == 0 && locate(&s.base, compose(parentID, group.ID)) == nil {
+			// created at runtime and never mounted: what its file gives is not known
+			return nil, false
+		}
+		group = group.Clone()
+		group.Children = nil
+		entries := []EntryOptions{group}
+		s.mount(entries, parentID, nil)
+		assignStableIDs(entries, parentID, tree)
+		return entries[0].Children, true
+	}
+	ops := diffOps(s.lower, tree, previous, mounted)
 	if entries := s.unaddressable(ops); len(entries) > 0 {
 		return nil, nil, &UnaddressableEditError{Label: layer.Label, Path: layer.Path, Entries: entries}
 	}
@@ -1055,7 +1071,12 @@ func (s *LayerSet) replace(path string, text []byte) error {
 // in the operation that inserted them, a config written by an override stays an
 // override, and an operation that names an entry found nowhere (or that could not
 // be decoded) is kept as it is.
-func diffOps(lower, runtime []EntryOptions, previous []Op) []Op {
+//
+// mounted gives the children the file of a mounted group the writable layer inserts
+// gives it, or false when they are not known. Such a group is written without its
+// children, so they count as entries below the writable layer: an edit of one is an
+// operation of its own, after the insert of the group.
+func diffOps(lower, runtime []EntryOptions, previous []Op, mounted func(group EntryOptions, parentID string) ([]EntryOptions, bool)) []Op {
 	l, lowerOrder := flattenTree(lower)
 	r, runtimeOrder := flattenTree(runtime)
 
@@ -1094,6 +1115,33 @@ func diffOps(lower, runtime []EntryOptions, previous []Op) []Op {
 	gone := func(id string) bool { _, ok := r[id]; return !ok || replaced(id) }
 	fresh := func(id string) bool { _, ok := l[id]; return !ok || replaced(id) }
 
+	// the children of each mounted group the writable layer inserts join lower; a
+	// group found in pre-order is seen before its descendants, so one nested in
+	// another's file is not fresh
+	mountRoot, fromMount := map[string]bool{}, map[string]bool{}
+	var mountedOrder []string
+	for _, id := range runtimeOrder {
+		group := r[id]
+		if mounted == nil || !group.options.Group || group.options.Mount == "" || !fresh(id) {
+			continue
+		}
+		children, ok := mounted(group.options, group.parentID)
+		if !ok {
+			continue
+		}
+		mountRoot[id] = true
+		nodes, order := flattenFrom(children, id)
+		for _, child := range order {
+			l[child], fromMount[child] = nodes[child], true
+		}
+		mountedOrder = append(mountedOrder, order...)
+	}
+	// topMost reports whether a fresh entry is not inside the insert of a fresh parent
+	topMost := func(id string) bool {
+		parent := r[id].parentID
+		return parent == "" || !fresh(parent) || mountRoot[parent]
+	}
+
 	type generated struct {
 		op   Op
 		slot int // index in previous it takes the place of, or -1
@@ -1102,7 +1150,7 @@ func diffOps(lower, runtime []EntryOptions, previous []Op) []Op {
 
 	// removals, top-most only
 	for _, id := range lowerOrder {
-		if !gone(id) {
+		if !gone(id) || fromMount[id] {
 			continue
 		}
 		if parent := l[id].parentID; parent != "" && gone(parent) {
@@ -1119,13 +1167,11 @@ func diffOps(lower, runtime []EntryOptions, previous []Op) []Op {
 	var groups []group
 	inserted := map[group][]EntryOptions{}
 	for _, id := range runtimeOrder {
-		if !fresh(id) {
+		// a mounted entry replaced at runtime is inserted after its removal, below
+		if !fresh(id) || !topMost(id) || (fromMount[id] && replaced(id)) {
 			continue
 		}
 		parent := r[id].parentID
-		if parent != "" && fresh(parent) {
-			continue
-		}
 		slot, ok := insertedBy[id]
 		if !ok {
 			if slot, ok = lastInsert[parent]; !ok {
@@ -1140,6 +1186,19 @@ func diffOps(lower, runtime []EntryOptions, previous []Op) []Op {
 	}
 	for _, key := range groups {
 		ops = append(ops, generated{op: Op{Kind: OpInsert, ID: key.parent, Entries: inserted[key]}, slot: key.slot})
+	}
+
+	// mounted entries exist only once their group is inserted, so they are removed,
+	// and those replaced inserted again, after the inserts
+	for _, id := range mountedOrder {
+		if gone(id) && !gone(l[id].parentID) {
+			ops = append(ops, generated{op: Op{Kind: OpRemove, ID: id}, slot: -1})
+		}
+	}
+	for _, id := range mountedOrder {
+		if replaced(id) && topMost(id) {
+			ops = append(ops, generated{op: Op{Kind: OpInsert, ID: r[id].parentID, Entries: []EntryOptions{r[id].options.Clone()}}, slot: -1})
+		}
 	}
 
 	// changed fields of entries in both

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	. "github.com/smartpcr/agent-plugin/src/go/internal/testkit"
@@ -63,7 +64,14 @@ func (h *mountHarness) fiber(t *testing.T, id string) *cordis.Fiber {
 // layer set over its base.jsonc and a writable user.jsonc.
 func startMounted(t *testing.T, watch bool, files map[string]string) *mountHarness {
 	t.Helper()
-	h := &mountHarness{dir: t.TempDir(), loads: map[string]int{}}
+	return startMountedIn(t, t.TempDir(), loader.LayerSetOptions{Watch: watch}, files)
+}
+
+// startMountedIn is startMounted in dir, with options (but its layers); a second
+// call over the same dir is a restart.
+func startMountedIn(t *testing.T, dir string, options loader.LayerSetOptions, files map[string]string) *mountHarness {
+	t.Helper()
+	h := &mountHarness{dir: dir, loads: map[string]int{}}
 	for name, text := range files {
 		writeFile(t, h.path(name), text)
 	}
@@ -78,13 +86,11 @@ func startMounted(t *testing.T, watch bool, files map[string]string) *mountHarne
 	t.Cleanup(func() { Within(t, "root dispose", root.Dispose) })
 	MustWait(t, Must(root.Use(loader.Component, loader.Options{Resolver: loader.Components{"Tagged": tagged}})))
 	h.loader = Must(loader.Key.Get(root))
-	fiber := MustWait(t, Must(root.Use(loader.LayerSetComponent, loader.LayerSetOptions{
-		Watch: watch,
-		Layers: []loader.Layer{
-			{Label: "base", Path: h.path("base.jsonc")},
-			{Label: "user", Path: h.path("user.jsonc"), Writable: true},
-		},
-	})))
+	options.Layers = []loader.Layer{
+		{Label: "base", Path: h.path("base.jsonc")},
+		{Label: "user", Path: h.path("user.jsonc"), Writable: true},
+	}
+	fiber := MustWait(t, Must(root.Use(loader.LayerSetComponent, options)))
 	h.set = fiber.Instance().(*loader.LayerSet)
 	return h
 }
@@ -139,6 +145,73 @@ func TestLayerSetARuntimeEditOfAMountedChildIsSavedToTheWritableLayer(t *testing
 	Equal(t, `{"n":7,"tag":"x"}`, config(t, children, "x"))
 	Equal(t, `{"n":2,"tag":"y"}`, config(t, children, "y"))
 	Equal(t, before, h.loadCount("x"), "the edited child was reloaded by a change to its sibling")
+}
+
+// The writable layer itself inserts the mounted group. It is written with the group
+// alone, and the runtime edits of the mounted children (an update, a removal, a new
+// child) are operations of their own, so they are saved, survive a restart and never
+// reach the mounted file.
+//
+//dsh:test DH-T-LOADER-16
+func TestLayerSetSavesEditsOfChildrenTheWritableLayerMounts(t *testing.T) {
+	h := startMounted(t, false, map[string]string{"base.jsonc": `[]`, "user.jsonc": mountBase, "children.yml": mountedChildren(1, 1)})
+	Equal(t, 1, h.loadCount("x"))
+	Within(t, "update", func() { NoError(t, h.fiber(t, "grp:x").Update(taggedOptions{Tag: "x", N: 7}, false)) })
+	Within(t, "remove", func() { NoError(t, h.loader.Remove("grp:y")) })
+	Within(t, "create", func() {
+		Must(h.loader.Create("grp", -1, loader.EntryOptions{ID: "z", Name: "Tagged", Config: []byte(`{"tag":"z","n":3}`)}))
+	})
+	Within(t, "flush", func() { NoError(t, h.set.Flush()) })
+	user := readFile(t, h.path("user.jsonc"))
+	Equal(t, mountedChildren(1, 1), readFile(t, h.path("children.yml")), "the mounted file was written")
+	True(t, strings.Contains(user, `"grp:x"`) && strings.Contains(user, `"grp:y"`), "the edits are not operations of the writable layer: "+user)
+	True(t, strings.Count(user, `"Tagged"`) == 1, "the mounted children were copied into the writable layer: "+user)
+
+	restarted := startMountedIn(t, h.dir, loader.LayerSetOptions{}, nil)
+	children := config0(t, restarted.loader.Snapshot(), "grp").Children
+	Equal(t, 2, len(children), fmt.Sprint(children))
+	Equal(t, `{"n":7,"tag":"x"}`, config(t, children, "x"))
+	Equal(t, `{"n":3,"tag":"z"}`, config(t, children, "z"))
+	Equal(t, 1, restarted.loadCount("x"))
+	Equal(t, 0, restarted.loadCount("y"), "the removed mounted child came back")
+}
+
+// Another writer adds a mounted group while the write guard waits: the merged write
+// loads it, and the watcher then follows its mounted file like any other.
+//
+//dsh:test DH-T-LOADER-16
+func TestLayerSetWatchesAFileMountedByAMergedWrite(t *testing.T) {
+	dir := t.TempDir()
+	// the other writer writes inside the guard, just before this write, so the
+	// watcher has no tick in between in which to read the file on its own
+	other := sync.OnceFunc(func() {
+		writeFile(t, filepath.Join(dir, "user.jsonc"), `[
+  { "insert": [ { "id": "solo", "name": "Tagged", "config": { "tag": "solo", "n": 1 } } ] },
+  { "insert": [ { "id": "grp", "group": true, "mount": "children.yml" } ] }
+]`)
+	})
+	guard := func(path string, write func() error) error {
+		other()
+		return write()
+	}
+	solo := `[ { "insert": [ { "id": "solo", "name": "Tagged", "config": { "tag": "solo", "n": 1 } } ] } ]`
+	h := startMountedIn(t, dir, loader.LayerSetOptions{Watch: true, PollInterval: 10 * time.Millisecond, WriteGuard: guard},
+		map[string]string{"base.jsonc": `[]`, "user.jsonc": solo, "children.yml": mountedChildren(1, 1)})
+
+	Within(t, "update", func() { NoError(t, h.fiber(t, "solo").Update(taggedOptions{Tag: "solo", N: 2}, false)) })
+	Within(t, "flush", func() { NoError(t, h.set.Flush()) })
+	Eventually(t, func() bool { return h.loadCount("x") == 1 && h.loadCount("y") == 1 }, "the merged write did not mount the group")
+	// the watcher sees the layer file the write changed and reads it again; that read
+	// finds nothing new and is over before the mounted file changes below, so only
+	// watching the mounted file can pick its change up
+	time.Sleep(10 * 10 * time.Millisecond)
+	Within(t, "reload", func() { NoError(t, h.set.Reload()) })
+	True(t, strings.Contains(readFile(t, h.path("user.jsonc")), `"n": 2`) || strings.Contains(readFile(t, h.path("user.jsonc")), `"n":2`),
+		"the runtime edit was not merged: "+readFile(t, h.path("user.jsonc")))
+
+	writeFile(t, h.path("children.yml"), mountedChildren(1, 2))
+	Eventually(t, func() bool { return h.loadCount("y") == 2 }, "the watcher did not follow the file the merged write mounted")
+	Equal(t, 1, h.loadCount("x"))
 }
 
 func config0(t *testing.T, tree []loader.EntryOptions, id string) loader.EntryOptions {

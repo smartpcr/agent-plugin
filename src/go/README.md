@@ -449,7 +449,10 @@ upstream; tests in `cordis/unload_test.go`):
   mount when the insert applies, so a later layer can override or merge a mounted
   child, and it re-reads and watches the file with its layers, so an edit reloads only
   the children it changed. The mounted file is never written; a runtime edit of a
-  mounted child is an operation of the writable layer. A missing file gives no children;
+  mounted child is an operation of the writable layer, also when that layer is the one
+  that inserts the mounted group (it writes the group without its children). A file
+  mounted by a layer another writer changed while a write waited is watched too. A
+  missing file gives no children;
   a mount cycle is refused; both are logged. A file that was mounted and then
   disappears, cannot be read or does not parse is logged and keeps its last children.
   `mount` needs `group: true` and excludes `children`; `source` is not a key.
