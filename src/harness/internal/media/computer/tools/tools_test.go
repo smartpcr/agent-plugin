@@ -192,3 +192,41 @@ func TestScreenshotHonoursTheModelsImageBudget(t *testing.T) {
 		t.Fatalf("the provider took %d screenshots; want 2 (the text model is refused first)", n)
 	}
 }
+
+// A screenshot refused for a local reason (no image input, no attachment
+// store) takes no desktop lease, so another session is not made busy.
+func TestRefusedScreenshotLeavesTheDesktopFree(t *testing.T) {
+	cat, err := llm.NewCatalogue("v/eyes",
+		llm.Entry{ID: "v/eyes", Route: "v", Model: "eyes", Wire: llm.WireOpenAIChat, DisplayName: "Eyes", ContextWindow: 1000,
+			Images: llm.ImageBudget{MaxImages: 8, MaxBytes: 1 << 20, MaxEdge: 2048}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := computertools.WindowIn{App: "1", Window: "w1"}
+	other := htools.Run{CallID: "c2", Agent: agent.Ref{Session: "s2", Incarnation: 1}}
+	for name, c := range map[string]struct {
+		cat  func() *llm.Catalogue
+		run  htools.Run
+		kind herr.Reason
+	}{
+		"no image input": {nil, run, herr.Reason(htools.CodeInvalidArguments)},
+		"no store":       {func() *llm.Catalogue { return cat }, run.WithDisclosure(view{"v/eyes"}, view{"v/eyes"}), computer.ReasonUnsupported},
+	} {
+		seam, _ := computer.New(computer.Options{})
+		release, err := seam.Register(&fake.Provider{Running: []computer.App{{ID: "1", Name: "TextEdit", Identity: "com.apple.TextEdit"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := computertools.New(computertools.Options{Service: func() (computer.Service, bool) { return seam, true }, Catalogue: c.cat})
+		if _, err := set.Screenshot(t.Context(), in, c.run); herr.Kind(err) != c.kind {
+			t.Errorf("%s: screenshot %v, want %v", name, err, c.kind)
+		}
+		if h := seam.Status().LeaseHolder; h != "" {
+			t.Errorf("%s: the refused screenshot left the lease with %s", name, h)
+		}
+		if _, err := set.ListApps(t.Context(), computertools.ListAppsIn{}, other); err != nil {
+			t.Errorf("%s: another session after the refusal: %v", name, err)
+		}
+		release()
+	}
+}

@@ -125,6 +125,16 @@ func (s *Set) Declarations() []*htools.Declaration {
 // desktop is run's session's access to the desktop: computer/unavailable with
 // no service or no provider, computer/busy while another session holds it.
 func (s *Set) desktop(ctx context.Context, run htools.Run) (computer.Desktop, error) {
+	svc, err := s.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.For(ctx, run.Agent)
+}
+
+// service is the mounted computer service, computer/unavailable with none; it
+// takes no lease.
+func (s *Set) service() (computer.Service, error) {
 	if s.o.Service == nil {
 		return nil, computer.Unavailable(computer.NoProvider)
 	}
@@ -132,7 +142,7 @@ func (s *Set) desktop(ctx context.Context, run htools.Run) (computer.Desktop, er
 	if !ok || svc == nil {
 		return nil, computer.Unavailable(computer.NoProvider)
 	}
-	return svc.For(ctx, run.Agent)
+	return svc, nil
 }
 
 func ref(app, window string) computer.WindowRef {
@@ -191,11 +201,15 @@ var invalid = herr.Reason(htools.CodeInvalidArguments)
 
 // Screenshot takes a window's screenshot and returns it as an attachment,
 // within the image budget of the step's model; a model that takes no images
-// is refused before the provider is asked for one.
+// is refused before the provider is asked for one. Those local refusals come
+// before the desktop lease is taken, so they leave the desktop free.
 func (s *Set) Screenshot(ctx context.Context, in WindowIn, run htools.Run) (htools.Content, error) {
-	d, err := s.desktop(ctx, run)
+	svc, err := s.service()
 	if err != nil {
 		return htools.Content{}, err
+	}
+	if svc.Status().Reason == computer.NoProvider {
+		return htools.Content{}, computer.Unavailable(computer.NoProvider)
 	}
 	budget, ok := s.imageBudget(run)
 	if !ok {
@@ -208,6 +222,10 @@ func (s *Set) Screenshot(ctx context.Context, in WindowIn, run htools.Run) (htoo
 	}
 	if store == nil {
 		return htools.Content{}, herr.New(computer.ReasonUnsupported, "computer_screenshot: no attachment store is mounted to keep the screenshot")
+	}
+	d, err := svc.For(ctx, run.Agent)
+	if err != nil {
+		return htools.Content{}, err
 	}
 	img, err := d.Screenshot(ctx, ref(in.App, in.Window))
 	if err != nil {
