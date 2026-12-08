@@ -214,6 +214,27 @@ var Bindings = map[string]Binding{
 	plugin.MethodSkillsChanged: {of[Empty](), nil},
 }
 
+// Descriptor is the PluginProtocol descriptor (DH-D-EXT-8): the versions, the
+// manifest's and the messages' JSON Schemas, and copies of the closed tables.
+func Descriptor() (plugin.ProtocolDescriptor, error) {
+	manifest, err := schema.ForType(of[plugin.Manifest]())
+	if err != nil {
+		return plugin.ProtocolDescriptor{}, fmt.Errorf("proto: manifest: %w", err)
+	}
+	messages, err := Schema()
+	if err != nil {
+		return plugin.ProtocolDescriptor{}, err
+	}
+	return plugin.ProtocolDescriptor{
+		Versions:     slices.Clone(Versions),
+		Manifest:     manifest.JSONSchema(),
+		Messages:     messages,
+		Methods:      slices.Clone(plugin.Methods),
+		Capabilities: slices.Clone(plugin.Capabilities),
+		Errors:       slices.Clone(plugin.Reasons),
+	}, nil
+}
+
 // Schema returns the protocol's JSON Schema, derived from the message types: one
 // object keyed by method, each with its params and, for a request, its result
 // document. A change of any message type changes it, and the committed copy
