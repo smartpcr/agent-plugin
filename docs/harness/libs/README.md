@@ -81,6 +81,9 @@ the owner's instruction without the owner confirming it, and is listed in
 | `DH-LIB-ANTHROPICSDK` | Anthropic API client: not needed (npm peer dependency of the Agent SDK) | dropped |  |  | [libs/anthropic-aisdk.md](anthropic-aisdk.md) |  |
 | `DH-LIB-PIAI` | Model-provider wire drivers and model catalogue (replaces the pi-ai family) | own code |  |  | [libs/earendil-works-pi.md](earendil-works-pi.md) |  |
 | `DH-LIB-EVENTSOURCEPARSER` | Server-sent-events reader for provider response streams (replaces eventsource-parser) | own code |  |  | [libs/eventsource-parser.md](eventsource-parser.md) |  |
+| `DH-LIB-AWSSDK` | AWS credential chain, SigV4 signing and event-stream framing for Bedrock | named module | `github.com/aws/aws-sdk-go-v2/config` v1.33.27 | Apache-2.0 | [libs/aws-sdk-go-v2.md](aws-sdk-go-v2.md) | build tag `dsh_bedrock` only |
+| `DH-LIB-GOOGLEADC` | Google application-default credentials for Vertex | named module | `golang.org/x/oauth2` v0.38.0 | BSD-3-Clause | [libs/golang-oauth2-google.md](golang-oauth2-google.md) | build tag `dsh_vertex` only |
+| `DH-LIB-AZIDENTITY` | Microsoft Entra ID tokens for Azure OpenAI | named module | `github.com/Azure/azure-sdk-for-go/sdk/azidentity` v1.15.0 | MIT | [libs/azure-sdk-for-go-azidentity.md](azure-sdk-for-go-azidentity.md) | build tag `dsh_azure` only |
 
 ## Model Context Protocol and browser MCP servers
 
