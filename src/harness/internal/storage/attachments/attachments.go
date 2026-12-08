@@ -15,7 +15,8 @@
 // one form, downscaled when it is larger than the normalized size
 // (DH-D-STORAGE-4); this package is the only decoder of untrusted images. Not
 // yet here: EXIF orientation, metadata stripping, colour conversion and Crop
-// (DH-D-STORAGE-4), the draft record and quarantine (DH-D-STORAGE-10).
+// (DH-D-STORAGE-4) and the draft record. Sub-package quarantine sets aside an
+// image of a session's history that can no longer be read (DH-D-STORAGE-10).
 package attachments
 
 import (
@@ -191,6 +192,24 @@ func (s *Store) OpenRef(ctx context.Context, r string) (io.ReadCloser, error) {
 		return nil, herr.Newf(blob.ReasonNotFound, "attachments: %s is not stored", r)
 	}
 	return s.blobs.Open(ctx, ref)
+}
+
+// DisplayName is the name a stored file was saved under, from its named link;
+// empty when it has none.
+func (s *Store) DisplayName(ref blob.Ref) string {
+	if !ref.Valid() {
+		return ""
+	}
+	ents, err := os.ReadDir(s.nameDir(ref))
+	if err != nil {
+		return ""
+	}
+	for _, e := range ents {
+		if home.SafeSegment(e.Name(), MaxNameLen, DefaultName) == e.Name() {
+			return e.Name()
+		}
+	}
+	return ""
 }
 
 // HostPath is the path a file tool reads a stored file by: its named link when

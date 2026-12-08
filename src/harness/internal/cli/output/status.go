@@ -377,6 +377,12 @@ var codes = map[herr.Reason]int{
 	"recall/not-found":      Invalid,
 	"recall/not-in-session": Denied,
 
+	"report/declaration":      Fatal,
+	"report/field-value":      Invalid,
+	"report/missing-field":    Invalid,
+	"report/undeclared-event": Invalid,
+	"report/undeclared-field": Invalid,
+
 	"dirbrowse/denied":        Denied,
 	"dirbrowse/exists":        Busy,
 	"dirbrowse/invalid":       Invalid,
