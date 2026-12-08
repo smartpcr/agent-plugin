@@ -203,8 +203,12 @@ func TestComponentProvidesTheRecordingServiceUnderTheEgressKey(t *testing.T) {
 	if err := f.Wait(); err != nil {
 		t.Fatal(err)
 	}
+	// The body runs on the fiber's own goroutine, possibly before Inject returns
+	// (cordis doc, Concurrency), so it keeps its own err; s is read only after
+	// g.Wait has settled the fiber.
 	var s *egress.Service
 	g, err := root.Inject([]string{egress.Key.Name()}, func(c *cordis.Context) error {
+		var err error
 		s, err = egress.Key.Get(c)
 		return err
 	})
