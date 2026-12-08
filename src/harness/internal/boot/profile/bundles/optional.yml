@@ -8,7 +8,7 @@
 # a layer entry or a row here in the same change.
 #
 # Rows of design (bundle-preset.md §6.2) join as their components are built:
-# computer.service and computer.tools, the per-host, per-server and per-connector
+# the per-host, per-server and per-connector
 # components, and subagent.sdk-child, subagent.acp, subagent.claude-code and
 # subagent.codex.
 #
@@ -343,6 +343,31 @@
     Preset child offering office_render, office_convert and office_recalculate
     over office.service, declared once a session loads an Office skill; a base
     preset carries no model-facing row, so a layer adds it to a preset.
+# Browser use (DH-D-MEDIA-5, C201) is off by default: no shipped layer mounts the
+# seam, and an operator who installs a provider adds it.
+- name: browser.service
+  owner: A16
+  reason: >-
+    The browser-use seam (one provider slot, one browser per session, website
+    approval); off by default, so only a layer that installs a browser-use
+    provider mounts it.
+- name: browser.tools
+  owner: A16
+  reason: >-
+    The nine exclusive browser_* tools over browser.service, screenshots kept
+    as attachments; off by default with the seam it drives.
+# Computer use (DH-D-MEDIA-5) has no built-in provider; x.computermcp registers
+# one, so no shipped layer mounts the seam.
+- name: computer.service
+  owner: A16
+  reason: >-
+    The computer-use seam (one provider slot, desktop lease, app and window
+    approval); off by default, mounted by a layer that installs a provider.
+- name: computer.tools
+  owner: A16
+  reason: >-
+    The eight exclusive computer_* tools over computer.service; off by default
+    with the seam it drives.
 # The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.

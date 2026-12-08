@@ -14,6 +14,8 @@ A service is a key a component provides to the tree; another component injects i
 |---|---|
 | `agent.agents` | `agent.registry` |
 | `agent.presets` | `agent.presets` |
+| `browser.service` | `browser.service` |
+| `computer.service` | `computer.service` |
 | `context.fileref` | `context.fileref` |
 | `context.request` | `context.instructions` |
 | `dirbrowse` | `dirbrowse.local` |
@@ -112,8 +114,12 @@ Every component a layer may name, the config type it takes, the services it prov
 | `agent.registry` |  | `agent.agents` |  | all |
 | `boot.logging` | `logging.Config` |  |  | all |
 | `boot.plugins.tool` |  |  |  | all |
+| `browser.service` | `browser.Config` | `browser.service` |  | all |
+| `browser.tools` | `struct {}` |  |  | all |
 | `cli.headless` | `headless.Config` | `human.interactions`, `human.approval`, `human.command` |  | all |
 | `compact.basic` | `builtin.CompactConfig` |  |  | all |
+| `computer.service` | `computer.Config` | `computer.service` |  | all |
+| `computer.tools` |  |  |  | all |
 | `context.clock` | `builtin.ClockConfig` |  |  | all |
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |
