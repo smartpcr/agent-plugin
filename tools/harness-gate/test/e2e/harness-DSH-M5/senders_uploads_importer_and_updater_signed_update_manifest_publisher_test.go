@@ -799,6 +799,7 @@ func powershell() {
 var (
 	sumpFakesOnce sync.Once
 	sumpFakesDir  string
+	sumpFakesRoot string
 	sumpFakesErr  error
 )
 
@@ -818,6 +819,7 @@ func sumpBuildFakes() (string, error) {
 			sumpFakesErr = err
 			return
 		}
+		sumpFakesRoot = src
 		for name, text := range map[string]string{"go.mod": "module sumpfake\n\ngo 1.22\n", "main.go": sumpFakeSource} {
 			if err := os.WriteFile(filepath.Join(src, name), []byte(text), 0o644); err != nil {
 				sumpFakesErr = err
@@ -1296,10 +1298,17 @@ func TestE2E_senders_uploads_importer_and_updater_signed_update_manifest_publish
 			Strict:   true,
 		},
 	}
+	// Remove the built harness-gate and fixture-tool directories whatever the result;
+	// t.Fatal below would otherwise skip any cleanup placed after it.
+	t.Cleanup(func() {
+		if sumpGateBin != "" {
+			os.RemoveAll(filepath.Dir(sumpGateBin))
+		}
+		if sumpFakesRoot != "" {
+			os.RemoveAll(sumpFakesRoot)
+		}
+	})
 	if suite.Run() != 0 {
 		t.Fatal("non-zero status returned, failed to run feature tests")
-	}
-	if sumpGateBin != "" {
-		os.RemoveAll(filepath.Dir(sumpGateBin))
 	}
 }
