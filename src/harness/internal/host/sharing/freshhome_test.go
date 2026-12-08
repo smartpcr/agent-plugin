@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,6 +34,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
@@ -433,6 +435,90 @@ func TestEachM5KindOnByItselfSendsOnlyItsOwn(t *testing.T) {
 				}
 			case len(kinds) != 0:
 				t.Errorf("with only %s on, requests reached %v", k, kinds)
+			}
+		})
+	}
+}
+
+// P-23 (DH-E-HOST-3 Then (2), per row): the sharing rows a fresh home reads
+// after boot. With one model provider route configured -- llm.deepseek over a
+// loopback model fake, model-request enabled for its endpoint -- web-fetch
+// reads on with no permitted origin (a permit to any origin is refused),
+// model-request reads on, and every other kind reads off or unavailable with
+// its description. The same read on a fresh home with no route shows
+// model-request off. The boot itself sends nothing to the fake.
+//
+//dsh:test DH-T-HOST-22
+func TestFreshHomeSharingRowsReadAsSettled(t *testing.T) {
+	def, err := profile.Lookup(profile.Web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelFake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the boot reached the model fake: %s %s", r.Method, r.URL.Path)
+		http.Error(w, "unexpected", http.StatusTeapot)
+	}))
+	t.Cleanup(modelFake.Close)
+	route := fmt.Sprintf("- insert:\n    - id: deepseek\n      name: llm.deepseek\n      config:\n        baseURL: %[1]q\n"+
+		"- id: sharing\n  name: host.sharing\n  merge:\n    kinds:\n      model-request:\n        enabled: true\n        endpoint: %[1]q\n", modelFake.URL)
+	for _, tc := range []struct {
+		name         string
+		layer        string
+		modelRequest sharing.State
+	}{
+		{"one route", route, sharing.StateOn},
+		{"no route", "", sharing.StateOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := uploadsink.New(t)
+			gates := make(chan *sharing.Gate, 1)
+			runtimes := make(chan *llm.Runtime, 1)
+			layer := tc.layer + "- insert:\n    - id: gate\n      name: x.gate\n    - id: runtime\n      name: x.runtime\n"
+			items := []catalog.Item{handOver("x.gate", sharing.ConfiguredKey, gates), handOver("x.runtime", llm.RuntimeKey, runtimes)}
+			launchOn(t, def, sink, launch{layer: layer, items: items, while: func() {
+				var g *sharing.Gate
+				var rt *llm.Runtime
+				for g == nil || rt == nil {
+					select {
+					case g = <-gates:
+					case rt = <-runtimes:
+					case <-time.After(30 * time.Second):
+						t.Error("the gate or the model runtime was never handed over")
+						return
+					}
+				}
+				if routed := slices.Contains(rt.Routes(), "deepseek-official"); routed != (tc.modelRequest == sharing.StateOn) {
+					t.Errorf("the deepseek route registered: %t, want %t (routes %v)", routed, tc.modelRequest == sharing.StateOn, rt.Routes())
+				}
+				rows := g.Senders()
+				if len(rows) != len(sharing.Kinds()) {
+					t.Errorf("%d sender rows, want one per registry kind (%d)", len(rows), len(sharing.Kinds()))
+				}
+				for _, st := range rows {
+					if st.About == "" {
+						t.Errorf("%s has no description", st.Kind)
+					}
+					switch st.Kind {
+					case sharing.WebFetch:
+						if st.State != sharing.StateOn {
+							t.Errorf("web-fetch reads %s (%s), want on", st.State, st.Reason)
+						}
+						if _, err := g.PermitTo(context.Background(), sharing.WebFetch, modelFake.URL); herr.Kind(err) != sharing.ReasonOriginNotAllowed {
+							t.Errorf("a web-fetch permit on a fresh home: %v, want %s (no permitted origin)", err, sharing.ReasonOriginNotAllowed)
+						}
+					case sharing.ModelRequest:
+						if st.State != tc.modelRequest {
+							t.Errorf("model-request reads %s (%s), want %s", st.State, st.Reason, tc.modelRequest)
+						}
+					default:
+						if st.State != sharing.StateOff && st.State != sharing.StateUnavailable {
+							t.Errorf("%s reads %s, want off or unavailable", st.Kind, st.State)
+						}
+					}
+				}
+			}})
+			if n := sink.Count(); n != 0 {
+				t.Errorf("the collector got %d requests", n)
 			}
 		})
 	}

@@ -61,9 +61,18 @@ func TestTheSharingPageTurnsEachKindOnAndOff(t *testing.T) {
 
 		// (1) Every switch off; a turn sends the collector nothing.
 		drive.openSharing(t, origin)
+		// P-23: web-fetch (per-origin, no origin permitted) and model-request
+		// (the Given's route) are "Not a sender" and read on.
 		for kind, state := range drive.sharingRows(t) {
-			if state != "off" && state != "unavailable" && !(state == "on" && kind == "web-fetch") {
-				t.Errorf("(1) kind %s reads %q on a fresh home, want off", kind, state)
+			switch kind {
+			case "web-fetch", "model-request":
+				if state != "on" {
+					t.Errorf("(1) kind %s reads %q on a fresh home with the route configured, want on", kind, state)
+				}
+			default:
+				if state != "off" && state != "unavailable" {
+					t.Errorf("(1) kind %s reads %q on a fresh home, want off", kind, state)
+				}
 			}
 		}
 		sid := drive.newSessionOn(t, origin, s.Workspace, r.route, r.model)

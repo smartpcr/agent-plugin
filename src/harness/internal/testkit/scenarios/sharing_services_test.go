@@ -542,7 +542,7 @@ func m5RouteInputs(t *testing.T, s *scenario.S, p *tlsProxy) m5Route {
 		model: need(t, "DSH_SCENARIO_M5_MODEL", "a model the route accepts"),
 		hosts: needList(t, "DSH_SCENARIO_M5_MODEL_HOST", "the hosts the model route may reach"),
 	}
-	r.layer = writeLayer(t, layerInput(t, "DSH_SCENARIO_M5_LAYER", "a layer configuring the route and trusting the proxy's CA",
+	r.layer = writeLayer(t, layerInput(t, "DSH_SCENARIO_M5_LAYER", "a layer configuring the route (model-request enabled for its endpoint) and trusting the proxy's CA",
 		map[string]string{"workspace": s.Workspace, "ca": p.ca, "route": r.route, "model": r.model}))
 	return r
 }

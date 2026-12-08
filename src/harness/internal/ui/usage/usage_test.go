@@ -352,3 +352,43 @@ func TestShellUsageIsCountedOnlyWithAnalyticsOn(t *testing.T) {
 		t.Errorf("stats %+v: the off-switch drops the five, and the unmounted counter records none", st)
 	}
 }
+
+// M5 scenario "Off-switch silences every automatic sender": with analytics and
+// telemetry on and both channels holding their permits, the off-switch
+// withdraws both (host.report's own test checks each permit context ends with
+// sharing/withdrawn), and the shell's usage events after it -- or queued
+// before it -- reach no collector.
+//
+//dsh:test DH-T-UICORE-15
+func TestTheOffSwitchSilencesShellUsage(t *testing.T) {
+	s := mount(t, true)
+	s.gate.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
+		sharing.Analytics: {Enabled: true, Endpoint: s.sink.Endpoint(string(sharing.Analytics))},
+		sharing.Telemetry: {Enabled: true, Endpoint: s.sink.Endpoint(string(sharing.Telemetry))},
+	}})
+	s.get("/s")
+	if err := s.svc.Record(bg, "process.start", report.Fields{"os": "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.gate.Live(); n != 2 {
+		t.Fatalf("%d live permits with analytics and telemetry recording, want 2", n)
+	}
+	s.gate.SetOff(true)
+	if n := s.gate.Live(); n != 0 {
+		t.Errorf("%d permits outlived the off-switch", n)
+	}
+	s.use()
+	if err := s.svc.Record(bg, "process.start", report.Fields{"os": "other"}); err != nil {
+		t.Fatal(err)
+	}
+	s.drain()
+	if n := s.sink.Count(); n != 0 {
+		t.Errorf("under the off-switch the collector got %d requests: %v", n, s.sink.Kinds())
+	}
+	// The page view and process.start before the switch were handed to their
+	// channels (and discarded with the withdrawn permits); the five usage
+	// events and the record after it are dropped.
+	if st := s.svc.Stats(); st.Sent != 2 || st.Dropped != 6 {
+		t.Errorf("stats %+v, want the two before the switch handed over and the six after it dropped", st)
+	}
+}

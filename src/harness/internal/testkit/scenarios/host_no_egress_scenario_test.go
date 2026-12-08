@@ -20,7 +20,9 @@ import (
 // runs several turns and the host then idles. Then the capture holds only
 // requests to the model provider, service:recording-collector received
 // nothing, the home holds no installation identifier, and the sharing page
-// lists every kind off or unavailable, each with its description. After a
+// lists every kind of the sender table off or unavailable, each with its
+// description; web-fetch reads on with no permitted origin and model-request
+// reads on for the configured route (both "Not a sender", P-23). After a
 // restart with DSH_SHARING_OFF=0 (any non-empty value sets it) the switch is
 // on, cannot be turned off, and names the variable.
 //
@@ -78,18 +80,31 @@ func TestNothingReachesTheNetworkByDefault(t *testing.T) {
 		}
 
 		drive.openSharing(t, origin)
-		var rows []struct{ Kind, State, Help string }
-		drive.eval(t, `[...document.querySelectorAll('#sharing-senders li[data-kind]')].map(li => ({Kind: li.dataset.kind, State: li.dataset.state, Help: ((li.querySelector('p.settings-help') || {}).textContent || '').trim()}))`, &rows)
+		var rows []struct {
+			Kind, State, Help string
+			Origins           int
+		}
+		drive.eval(t, `[...document.querySelectorAll('#sharing-senders li[data-kind]')].map(li => ({Kind: li.dataset.kind, State: li.dataset.state, Help: ((li.querySelector('p.settings-help') || {}).textContent || '').trim(), Origins: li.querySelectorAll('.settings-destination code').length}))`, &rows)
 		if len(rows) != 13 {
 			t.Errorf("the sharing page lists %d kinds, want the registry's 13", len(rows))
 		}
-		// PLAN GAP (Stage 3.1 iteration 3): the row's "every kind off or
-		// unavailable" predates web-fetch's per-origin default (host/sharing
-		// reads it on with no permitted origin); the expected states await
-		// the plan's correction, so the row's text is checked as written.
+		// P-23: each row is asserted on its own. web-fetch and model-request
+		// are "Not a sender": web-fetch is per-origin and on with no permitted
+		// origin; model-request is on because the Given configures a route.
 		for _, row := range rows {
-			if row.State != "off" && row.State != "unavailable" {
-				t.Errorf("kind %s reads %q under default settings, want off or unavailable", row.Kind, row.State)
+			switch row.Kind {
+			case "web-fetch":
+				if row.State != "on" || row.Origins != 0 {
+					t.Errorf("web-fetch reads %q with %d permitted origin(s), want on with none", row.State, row.Origins)
+				}
+			case "model-request":
+				if row.State != "on" {
+					t.Errorf("model-request reads %q with the route configured, want on", row.State)
+				}
+			default:
+				if row.State != "off" && row.State != "unavailable" {
+					t.Errorf("kind %s reads %q under default settings, want off or unavailable", row.Kind, row.State)
+				}
 			}
 			if row.Help == "" {
 				t.Errorf("kind %s is listed without its description", row.Kind)
