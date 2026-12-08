@@ -438,6 +438,12 @@ func TestRepositoryPassesEveryGate(t *testing.T) {
 	}
 }
 
+// TestCrossCompileBuildsSixTargets runs the cross-compile gate on the repository:
+// the six untagged release binaries build, the untagged cmd/dsh graph holds no cloud
+// vendor package, and the dsh_bedrock, dsh_vertex and dsh_azure builds (alone and
+// together) compile (D-M5-3).
+//
+//dsh:test DH-T-AWSSDK-1, DH-T-GOOGLEADC-1, DH-T-AZIDENTITY-1
 func TestCrossCompileBuildsSixTargets(t *testing.T) {
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	cfg.CrossOut = t.TempDir()
