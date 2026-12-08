@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
@@ -218,14 +219,44 @@ func TestClientToolDisconnectSettlesOutcomeUnknown(t *testing.T) {
 
 	again.prompt(id, "go on")
 	waitRequests(t, ar.tr, 2)
-	var first, next fakemodel.Body
-	reqs := ar.tr.Requests()
-	must(0, json.Unmarshal(reqs[0].Body, &first))
-	must(0, json.Unmarshal(reqs[1].Body, &next))
-	// At least the call, its result and the new prompt are added to the first request's.
-	if next.Messages < first.Messages+3 {
-		t.Fatalf("the resumed request has %d messages, the first %d: want the call and its result carried", next.Messages, first.Messages)
+	if use, res := lookupExchange(ar.sent.at(t, 0)); use != nil || res != nil {
+		t.Fatalf("the first request already carries the call: %+v %+v", use, res)
 	}
+	use, res2 := lookupExchange(ar.sent.at(t, 1))
+	if use == nil || use.ID != "call_1" || string(use.Args) != `{"id":"7"}` {
+		t.Fatalf("the resumed request's tool use = %+v, want lookup call_1 {\"id\":\"7\"}", use)
+	}
+	if res2 == nil || !res2.IsError || !strings.Contains(partsText(res2.Parts), string(tools.CodeOutcomeUnknown)) {
+		t.Fatalf("the resumed request's result of call_1 = %+v, want an error carrying %s", res2, tools.CodeOutcomeUnknown)
+	}
+}
+
+// lookupExchange is the lookup tool use in msgs and the tool result answering
+// it, in a later message; nil where there is none.
+func lookupExchange(msgs []vocab.Message) (*vocab.ToolUse, *vocab.ToolResult) {
+	var use *vocab.ToolUse
+	for _, m := range msgs {
+		for _, b := range m.Blocks() {
+			switch {
+			case b.Kind == vocab.KindToolUse && b.ToolUse.Name == "lookup":
+				use = b.ToolUse
+			case b.Kind == vocab.KindToolResult && use != nil && b.ToolResult.CallID == use.ID:
+				return use, b.ToolResult
+			}
+		}
+	}
+	return use, nil
+}
+
+// partsText is the text of a tool result's parts.
+func partsText(parts []vocab.Part) string {
+	var sb strings.Builder
+	for _, p := range parts {
+		if p.Text != nil {
+			sb.WriteString(p.Text.Text)
+		}
+	}
+	return sb.String()
 }
 
 // DH-T-SDK-23: a result that does not decode, on a connection that stays up, is
