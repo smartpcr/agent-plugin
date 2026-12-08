@@ -64,6 +64,7 @@ const (
 	MethodWrite      = "fs.write"
 	MethodDelete     = "fs.delete"
 	MethodMove       = "fs.move"
+	MethodWatch      = "fs.watch"
 )
 
 // Defaults.
@@ -331,6 +332,43 @@ type ListEntry struct {
 type ListResult struct {
 	Entries   []ListEntry `json:"entries"`
 	Truncated bool        `json:"truncated,omitempty"`
+}
+
+// WatchParams watches a remote directory's entries (DH-D-SANDBOX-10): the
+// helper writes one WatchListing line of JSON to Stream at once and again after
+// every change, until the host closes the stream. A helper that cannot watch
+// answers ssh/unsupported-remote and the host polls with fs.list instead.
+type WatchParams struct {
+	Path   string `json:"path"`
+	Stream uint32 `json:"stream"`
+	Limit  int    `json:"limit"`
+}
+
+// WatchListing is one line of a watch stream: the directory's entries now and
+// how the helper learns of changes ("notify" or "poll").
+type WatchListing struct {
+	Mode      string      `json:"mode"`
+	Entries   []ListEntry `json:"entries"`
+	Truncated bool        `json:"truncated,omitempty"`
+}
+
+// The kinds of a WatchEvent.
+const (
+	WatchMode   = "mode"
+	WatchCreate = "create"
+	WatchChange = "change"
+	WatchRemove = "remove"
+	// WatchResync follows a reconnect: changes made while the connection was
+	// down are reported after it, each once, and nothing before it is replayed.
+	WatchResync = "resync"
+)
+
+// WatchEvent is one change Connection.Watch reports: Name the entry of a
+// create, change or remove; Mode ("notify" or "poll") of a mode event.
+type WatchEvent struct {
+	Kind string
+	Name string
+	Mode string
 }
 
 // RunParams starts a program whose output goes to Stream.

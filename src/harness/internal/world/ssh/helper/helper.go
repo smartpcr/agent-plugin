@@ -32,6 +32,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
@@ -71,6 +72,9 @@ type Options struct {
 	// StopFault, when set, is what every stop of a cancelled run reports after
 	// stopping the tree: a stop that failed. Only a test fake sets it.
 	StopFault error
+	// NoWatch makes fs.watch answer ssh/unsupported-remote, as a helper whose
+	// host cannot watch; only a test fake sets it.
+	NoWatch bool
 }
 
 // runKeep is how long the record of an ended or never-started run stays for a
@@ -568,6 +572,7 @@ func (s *server) methods() map[string]jsonrpc.Handler {
 		ssh.MethodWrite:      s.write,
 		ssh.MethodDelete:     s.delete,
 		ssh.MethodMove:       s.move,
+		ssh.MethodWatch:      s.watch,
 		ssh.MethodRun:        s.runProgram,
 		ssh.MethodRunStop:    s.runStop,
 		ssh.MethodTermOpen:   s.termOpen,
@@ -705,12 +710,17 @@ func (s *server) list(_ context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.listDir(p)
+}
+
+// listDir lists p.Path's entries, at most p.Limit of them when it is positive.
+func (s *server) listDir(p ssh.ListParams) (ssh.ListResult, error) {
 	ents, err := os.ReadDir(s.path(p.Path))
 	if err != nil {
 		if fi, serr := os.Stat(s.path(p.Path)); serr == nil && !fi.IsDir() {
-			return nil, herr.Newf(wfs.CodeNotDirectory, "%s is not a directory", p.Path)
+			return ssh.ListResult{}, herr.Newf(wfs.CodeNotDirectory, "%s is not a directory", p.Path)
 		}
-		return nil, fsError(p.Path, err)
+		return ssh.ListResult{}, fsError(p.Path, err)
 	}
 	res := ssh.ListResult{Entries: []ssh.ListEntry{}}
 	for _, e := range ents {
@@ -725,6 +735,65 @@ func (s *server) list(_ context.Context, raw json.RawMessage) (any, error) {
 		res.Entries = append(res.Entries, le)
 	}
 	return res, nil
+}
+
+// watch writes p.Path's listing to the request's stream at once and after
+// every change the shared watch service reports, until the host closes the
+// stream or the request ends (DH-D-SANDBOX-10). A helper that cannot watch
+// says ssh/unsupported-remote before claiming the stream, and the host polls.
+func (s *server) watch(ctx context.Context, raw json.RawMessage) (any, error) {
+	p, err := decode[ssh.WatchParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	if s.o.NoWatch {
+		return nil, herr.New(ssh.ReasonUnsupportedRemote, "this helper cannot watch")
+	}
+	svc := watch.New(watch.Options{})
+	defer svc.Close()
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	kick := make(chan struct{}, 1)
+	w, err := svc.Watch(wctx, watch.Target{Path: s.path(p.Path)}, func(error) {
+		select {
+		case kick <- struct{}{}:
+		default:
+		}
+	})
+	if err != nil {
+		return nil, herr.Wrap(ssh.ReasonUnsupportedRemote, err, "watch "+p.Path)
+	}
+	defer w.Close()
+	st, err := s.claim(ctx, p.Stream)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	go func() {
+		// The host closing its end of the stream ends the watch.
+		_, _ = io.Copy(io.Discard, st)
+		cancel()
+	}()
+	enc := json.NewEncoder(st)
+	for {
+		// Listed after the watch is in place, so no change between is missed.
+		l, err := s.listDir(ssh.ListParams{Path: p.Path, Limit: p.Limit})
+		if err != nil {
+			return nil, err
+		}
+		mode := "notify"
+		if w.Mode() == watch.Poll {
+			mode = "poll"
+		}
+		if enc.Encode(ssh.WatchListing{Mode: mode, Entries: l.Entries, Truncated: l.Truncated}) != nil {
+			return struct{}{}, nil
+		}
+		select {
+		case <-kick:
+		case <-wctx.Done():
+			return struct{}{}, nil
+		}
+	}
 }
 
 func fsError(path string, err error) error {

@@ -138,6 +138,10 @@ func serve(words []string) int {
 		o.Protocol, _ = strconv.Atoi(v)
 	}
 	o.Digest = os.Getenv("FAKE_SSH_DIGEST")
+	o.NoWatch = os.Getenv("FAKE_SSH_NO_WATCH") != ""
+	if v := os.Getenv("FAKE_SSH_DROP"); v != "" {
+		go dropOn(v)
+	}
 	if v := os.Getenv("FAKE_SSH_STOP_FAULT"); v != "" {
 		o.StopFault = errors.New(v)
 	}
@@ -191,6 +195,20 @@ func (c *cutoff) Write(b []byte) (int, error) {
 }
 
 func (c *cutoff) Close() error { return c.w.Close() }
+
+// dropOn ends the process as a dropped connection once it removed the file
+// path; only one fake wins the removal, so the redial is served.
+func dropOn(path string) {
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for range tick.C {
+		if os.Remove(path) == nil {
+			record("cut")
+			record("exit")
+			os.Exit(255)
+		}
+	}
+}
 
 // record appends one line to FAKE_SSH_RECORD.
 func record(event string) {

@@ -55,8 +55,9 @@ const DefaultTimeout = 5 * time.Second
 
 // Config is tmux.Config (UP-CFG-dsh-tmux-context).
 type Config struct {
-	// RefreshInterval is the least time between two readings; 0 adds one
-	// whenever the location changed.
+	// RefreshInterval, when positive, re-states an unchanged location once the
+	// latest visible reading is at least that old; 0 never re-states it. A
+	// changed location is added on the next turn either way.
 	RefreshInterval time.Duration `json:"refreshInterval,omitempty"`
 	// Timeout bounds the probe; 0 is DefaultTimeout.
 	Timeout time.Duration `json:"timeout,omitempty"`
@@ -139,11 +140,6 @@ func (c Contributor) Contribute(ctx context.Context, in request.Input) (request.
 		return request.Output{}, err
 	}
 	t := now()
-	if last, seen := Latest(visible); seen && c.Config.RefreshInterval > 0 {
-		if at, err := time.Parse(time.RFC3339, last.At); err == nil && t.Sub(at) < c.Config.RefreshInterval {
-			return request.Output{}, nil
-		}
-	}
 	timeout := c.Config.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -154,11 +150,32 @@ func (c Contributor) Contribute(ctx context.Context, in request.Input) (request.
 	if err != nil {
 		return request.Output{}, fmt.Errorf("tmux: probe: %w", err)
 	}
+	if ans.ExitCode != 0 {
+		// The output is the remote's and may be hostile; only the code is named.
+		return request.Output{}, fmt.Errorf("tmux: probe: the command exited %d", ans.ExitCode)
+	}
 	m, ok, err := Observe(c.Host, ans, t, visible)
+	if err == nil && !ok && c.stale(visible, t) {
+		m, ok, err = Observe(c.Host, ans, t, nil)
+	}
 	if err != nil || !ok {
 		return request.Output{}, err
 	}
 	return request.Output{Messages: []vocab.Message{m}}, nil
+}
+
+// stale reports a positive RefreshInterval that the latest visible reading has
+// reached by now.
+func (c Contributor) stale(visible []vocab.Message, now time.Time) bool {
+	if c.Config.RefreshInterval <= 0 {
+		return false
+	}
+	last, seen := Latest(visible)
+	if !seen {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, last.At)
+	return err == nil && now.Sub(at) >= c.Config.RefreshInterval
 }
 
 // Observe is the reading of a probe's answer at now, given the current surface
