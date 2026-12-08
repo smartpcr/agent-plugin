@@ -210,6 +210,17 @@ No fields.
 
 No fields.
 
+## host.report
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `gzip` | boolean or null |  |  |  |
+| `maxQueue` | integer |  |  |  |
+| `maxBatchRecords` | integer |  |  |  |
+| `maxRequestBytes` | integer |  |  |  |
+| `flushInterval` | string |  |  |  |
+| `requestTimeout` | string |  |  |  |
+
 ## host.routes.jobs
 
 | Field | Kind | Required | Live | Secret |
@@ -808,6 +819,7 @@ Type `watch.Options` is set by code, not in a layer.
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `permissionPresets` | boolean |  |  |  |
+| `clientTools` | boolean |  |  |  |
 
 ## wire.stdio
 
