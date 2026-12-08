@@ -474,19 +474,32 @@ func m5arNameOf(e loader.EntryOptions) string {
 	return e.Name
 }
 
-// m5arEntryList renders tree one entry per line, depth first: the tree id, the
-// component name or "group", and "disabled" for an entry its flag or an
-// expression may disable -- the committed golden's format.
-func m5arEntryList(tree []loader.EntryOptions) string {
-	var b strings.Builder
-	m5arWalk(tree, "", func(id string, e loader.EntryOptions) {
-		b.WriteString(id + "\t" + m5arNameOf(e))
-		if e.Disabled || e.DisabledExpr != "" {
-			b.WriteString("\tdisabled")
+// m5arRenderComposed renders a composed tree in the repo's composed-golden form:
+// json.MarshalIndent(tree, "", "  "), the rendering boot/profile's
+// builtins_test.go compares with testdata/composed.golden. It keeps every
+// entry's id, name, flags, config and children, so an experimental component
+// mounted through a preset's config changes it too. The M5-TC-56 unit test
+// (boot/profile/bundles/composed_test.go) writes the per-profile goldens in this
+// same form.
+func m5arRenderComposed(tree []loader.EntryOptions) (string, error) {
+	b, err := json.MarshalIndent(tree, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// m5arGoldenBody is a per-profile golden as the composed tree it records: line
+// endings normalised, "# " comment or header lines dropped and trailing blank
+// lines trimmed, as goldenSection reads a section of composed.golden.
+func m5arGoldenBody(data []byte) string {
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		if !strings.HasPrefix(line, "# ") {
+			out = append(out, line)
 		}
-		b.WriteString("\n")
-	})
-	return b.String()
+	}
+	return strings.TrimRight(strings.Join(out, "\n"), "\n")
 }
 
 func (s *m5arState) entryListsEqualGoldens() error {
@@ -513,9 +526,12 @@ func (s *m5arState) entryListsEqualGoldens() error {
 		if err != nil {
 			return err
 		}
-		got := m5arEntryList(s.composed[p.name])
-		if w := strings.ReplaceAll(string(want), "\r\n", "\n"); w != got {
-			errs = append(errs, fmt.Errorf("%s: composed entry list differs from testdata/composed/%s.golden\n--- golden\n%s--- composed\n%s", p.name, p.name, w, got))
+		got, err := m5arRenderComposed(s.composed[p.name])
+		if err != nil {
+			return fmt.Errorf("%s: render: %w", p.name, err)
+		}
+		if w := m5arGoldenBody(want); w != got {
+			errs = append(errs, fmt.Errorf("%s: composed tree differs from testdata/composed/%s.golden\n--- golden\n%s\n--- composed\n%s", p.name, p.name, w, got))
 		}
 	}
 	return errors.Join(errs...)
