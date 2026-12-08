@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
@@ -187,6 +188,33 @@ func TestM5RecordsRefuseCountedWhileDHS48Open(t *testing.T) {
 		code, out := runM5(t, recordsCmd, "--root", root, "--story", closure.M5Story)
 		if code != wantCode || (wantCode == 1 && !m4Contains(out, "DH-S-50.md: Run kind reads counted", "DH-S-48 has no closed ClosureRecord", "D-M5-1")) {
 			t.Errorf("records with DH-S-50 marked %s: exit %d\n%s\nwant %d", kind, code, out, wantCode)
+		}
+	}
+}
+
+// Scenario: no DH-S-58 or DH-S-59 run is recorded while DH-S-48 is open (D-M5-1),
+// with no Run kind marker and an open status line: records fails on an acceptance row
+// added to either skeleton, passes a gate row and the empty skeletons, and the same
+// run is admitted once DH-S-48 closes.
+func TestM5RecordsRefuseLateStageRunsWhileDHS48Open(t *testing.T) {
+	const run = "| DH-E-CODEX-1 | Windows | acceptance | win | 0123abcd | passed | `run` | codex 0.40.0 | ChatGPT Plus |\n"
+	const gate = "| DH-E-UTIL-1 | Windows | gate | win | 0123abcd | passed | `gate` | -- | -- |\n"
+	for _, stage := range []string{"DH-S-58", "DH-S-59"} {
+		root := m5Scratch(t, "skeletons")
+		path := filepath.Join(root, filepath.FromSlash(closure.RecordPath(closure.M5Story, stage)))
+		skeleton := mustRead(t, path)
+		header := "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+		for row, wantCode := range map[string]int{run: 1, gate: 0} {
+			writeFile(t, path, strings.Replace(skeleton, header, header+row, 1))
+			code, out := runM5(t, recordsCmd, "--root", root, "--story", closure.M5Story)
+			if code != wantCode || (wantCode == 1 && !m4Contains(out, stage+".md:", "DH-E-CODEX-1 reads \"passed\", a recorded run", "DH-S-48 has no closed ClosureRecord", "D-M5-1")) {
+				t.Errorf("records with %s holding %q: exit %d\n%s\nwant %d", stage, row, code, out, wantCode)
+			}
+		}
+		writeFile(t, path, strings.Replace(skeleton, header, header+run, 1))
+		closed := closure.StageState{Built: true, Closed: true, ClosedAt: "0123abcd"}
+		if got := closure.CheckM5Records(root, &acceptance.Index{}, closed, nil); len(got) != 0 {
+			t.Errorf("records with %s holding a run, DH-S-48 closed: %q, want none", stage, got)
 		}
 	}
 }

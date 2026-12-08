@@ -229,7 +229,8 @@ func M5CloseLinted(x *acceptance.Index, stage string, rec *Record, built bool, s
 // CheckM5Records is "harness-gate records --story harness:DSH-M5": each of the eleven
 // stage records exists with its shape, a row for every step it owes and no evidence
 // lint problem; a record marked counted (Run kind) obeys D-M5-1 whatever its status
-// line reads; and a record reading closed passes M5CloseLinted while DH-S-48 is in
+// line reads, and so does a DH-S-58 or DH-S-59 record holding a run (lateStageRuns);
+// and a record reading closed passes M5CloseLinted while DH-S-48 is in
 // state s48.
 func CheckM5Records(root string, x *acceptance.Index, s48 StageState, lint EvidenceLint) []string {
 	var out []string
@@ -248,6 +249,7 @@ func CheckM5Records(root string, x *acceptance.Index, s48 StageState, lint Evide
 				out = append(out, fmt.Sprintf("%s: Run kind reads counted: %s", rec.Path, why))
 			}
 		}
+		out = append(out, lateStageRuns(stage, rec, s48)...)
 		if rec.Status == StatusClosed {
 			built, _ := M5Built(stage)
 			if refusal, blockers := M5CloseLinted(x, stage, rec, built, s48, lint); refusal != "" {
@@ -256,6 +258,30 @@ func CheckM5Records(root string, x *acceptance.Index, s48 StageState, lint Evide
 		} else if lint != nil {
 			out = append(out, lint(rec)...)
 		}
+	}
+	return out
+}
+
+// lateStageRuns are the runs a DH-S-58 or DH-S-59 record holds while DH-S-48 is in
+// state s48 without a closed ClosureRecord: "no DH-S-58 or DH-S-59 run is recorded
+// while DH-S-48 is open" (D-M5-1), whatever the record's status line or run kind reads.
+// Each scenario row with a result is such a run, except a gate row (always admitted);
+// a skeleton with no result recorded holds none.
+func lateStageRuns(stage string, rec *Record, s48 StageState) []string {
+	if stage != "DH-S-58" && stage != "DH-S-59" {
+		return nil
+	}
+	why := CheckDM51(stage, M5AcceptanceRun, s48)
+	if why == "" {
+		return nil
+	}
+	var out []string
+	for _, r := range rec.Scenarios.Rows {
+		result := strings.TrimSpace(r.Get("result"))
+		if result == "" || result == "--" || strings.EqualFold(r.Get("venue"), "gate") {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s:%d: %s reads %q, a recorded run: %s", rec.Path, r.Line, r.Get("scenario"), result, why))
 	}
 	return out
 }
