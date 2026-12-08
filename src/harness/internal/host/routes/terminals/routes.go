@@ -6,7 +6,9 @@
 // with ?ctl=1 is told whether it owns input and the terminal's size, at once and
 // at each change (FrameControl). The socket closes when the terminal ends (1000), when
 // the peer or the host goes, or with 1011 on a message that is neither input
-// nor a resize. It imports no other route package (archtest rule 7).
+// nor a resize. An attach to a closed terminal is answered 409, or, on a
+// ?ctl=1 socket, accepted and closed 1000 at once. It imports no other route
+// package (archtest rule 7).
 package terminals
 
 import (
@@ -135,11 +137,23 @@ func (h handlers) attach(rq *web.Request, svc *userterm.Service) web.Response {
 	// Attach before the upgrade, so an unknown or closed terminal is an HTTP
 	// answer, not a socket that closes at once.
 	a, err := svc.Attach(sid, id, 0)
+	u := rq.URL()
+	typed := u.Query().Get("ctl") == "1"
+	if typed && herr.Has(err, userterm.ReasonClosed) {
+		// Except for the page's socket, which cannot read that answer: the
+		// browser logs the refused handshake as an error and the island takes
+		// it for a dropped connection and reattaches. Its attach can follow
+		// the close (a tab closed while its island still loads), so it ends
+		// as an open socket does, with 1000, which the island shows as ended.
+		return web.Upgrade(func(w http.ResponseWriter, req *http.Request) {
+			if c, err := wsconn.Accept(w, req, wsconn.Limits{}); err == nil {
+				_ = c.Close()
+			}
+		})
+	}
 	if err != nil {
 		return h.fail(rq, err)
 	}
-	u := rq.URL()
-	typed := u.Query().Get("ctl") == "1"
 	return web.Upgrade(func(w http.ResponseWriter, req *http.Request) {
 		defer a.Release()
 		c, err := wsconn.Accept(w, req, wsconn.Limits{})
