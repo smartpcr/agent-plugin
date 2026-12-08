@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver"
@@ -210,6 +212,9 @@ func TestClientToolDisconnectSettlesOutcomeUnknown(t *testing.T) {
 	if got := typesAfter(t, ar, id, "tool/result"); !slices.Equal(got, []string{"step/end", "turn/end"}) {
 		t.Fatalf("after the tool/result the log has %v, want the step's and the turn's end", got)
 	}
+	if end := lastTurnEnd(t, ar, id); end.Kind != event.ReasonAborted || end.Cause != string(agent.CauseDisposed) {
+		t.Fatalf("the turn ended %+v, want aborted by the teardown (cause %s)", end, agent.CauseDisposed)
+	}
 
 	again.prompt(id, "go on")
 	waitRequests(t, ar.tr, 2)
@@ -264,6 +269,26 @@ func typesAfter(t *testing.T, ar *ansRig, id, typ string) []string {
 		seen = seen || ev.Type() == typ
 	}
 	return out
+}
+
+// lastTurnEnd is the reason of the last turn/end session id recorded.
+func lastTurnEnd(t *testing.T, ar *ansRig, id string) event.Reason {
+	t.Helper()
+	a, ok := ar.reg.Get(session.ID(id))
+	if !ok {
+		t.Fatalf("session %s is not live", id)
+	}
+	var reason event.Reason
+	found := false
+	for _, ev := range must(a.Session().Read(context.Background(), 0, 0)) {
+		if ev.Type() == event.TurnEndType.Name() {
+			reason, found = must(event.TurnEndType.Decode(ev.Record())).Reason, true
+		}
+	}
+	if !found {
+		t.Fatalf("session %s recorded no turn/end", id)
+	}
+	return reason
 }
 
 // DH-T-SDK-23: a declaration outside the model-facing subset, or a name declared
