@@ -30,7 +30,11 @@ type viewResponse struct {
 
 type noContent struct{ cookies []*http.Cookie }
 
-type goResponse struct{ url string }
+type goResponse struct {
+	url      string
+	cookies  []*http.Cookie
+	exchange bool
+}
 
 type bytesResponse struct {
 	contentType string
@@ -89,6 +93,13 @@ func NoContent(cookies ...*http.Cookie) Response { return noContent{cookies: coo
 // Go sends the browser to url, a path on this origin: 303 for a navigation,
 // HX-Redirect for htmx. Any other url is 500 web/internal.
 func Go(url string) Response { return goResponse{url: url} }
+
+// GoSetting is Go for an exchange whose URL held a credential: it sets cookies
+// and answers with Referrer-Policy no-referrer, so the credential is not sent on
+// to the next page.
+func GoSetting(url string, cookies ...*http.Cookie) Response {
+	return goResponse{url: url, cookies: cookies, exchange: true}
+}
 
 // Bytes answers body as contentType under the download policy, which runs and
 // loads nothing. A body that is an io.ReadSeeker is served with conditional

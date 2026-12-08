@@ -58,6 +58,9 @@ type Options struct {
 	// OnEnd is told of each share that ended, after its audit row is closed (or
 	// its close is queued for retry); nil is nothing.
 	OnEnd func(Share)
+	// OnError is told of an error no caller receives: a timer's end whose audit
+	// close failed; nil is nothing.
+	OnError func(error)
 }
 
 // Registry implements Shares and is the share-viewer access policy. Live shares
@@ -177,7 +180,7 @@ func (r *Registry) Create(ctx context.Context, by listen.Peer, rq CreateRequest)
 	}
 	e := &entry{share: sh, invite: sha256.Sum256([]byte(token)), inviteEnd: now.Add(r.cfg.InviteTTL),
 		done: make(chan struct{}), requestID: rq.RequestID}
-	e.timers = append(e.timers, time.AfterFunc(rq.Lifetime, func() { r.end(context.Background(), sh.ID, Expired, "") }))
+	e.timers = append(e.timers, time.AfterFunc(rq.Lifetime, func() { r.timerEnd(sh.ID, Expired) }))
 	if r.cfg.InviteTTL < rq.Lifetime {
 		e.timers = append(e.timers, time.AfterFunc(r.cfg.InviteTTL, func() { r.lapse(sh.ID) }))
 	}
@@ -188,6 +191,13 @@ func (r *Registry) Create(ctx context.Context, by listen.Peer, rq CreateRequest)
 	return sh, Invitation{url: r.opts.Origin + JoinPath + "?invite=" + url.QueryEscape(token)}, nil
 }
 
+// timerEnd ends id from a timer, reporting an audit failure to OnError.
+func (r *Registry) timerEnd(id ID, reason EndReason) {
+	if _, err := r.end(context.Background(), id, reason, ""); err != nil && r.opts.OnError != nil {
+		r.opts.OnError(err)
+	}
+}
+
 // lapse ends id as InviteLapsed when its invitation was never redeemed.
 func (r *Registry) lapse(id ID) {
 	r.mu.Lock()
@@ -195,7 +205,7 @@ func (r *Registry) lapse(id ID) {
 	unjoined := e != nil && e.share.State == Invited
 	r.mu.Unlock()
 	if unjoined {
-		r.end(context.Background(), id, InviteLapsed, "")
+		r.timerEnd(id, InviteLapsed)
 	}
 }
 
@@ -292,16 +302,18 @@ func (r *Registry) StopAll(ctx context.Context, by listen.Peer) (int, error) {
 	if err := owner(by); err != nil {
 		return 0, err
 	}
-	return r.endAll(ctx, Stopped, by.ID())
+	n, err := r.endAll(ctx, Stopped, by.ID())
+	return n, errors.Join(err, r.Flush(ctx))
 }
 
-// Close ends every live share as Unloaded and refuses later creates.
+// Close ends every live share as Unloaded, writes every queued audit close and
+// refuses later creates.
 func (r *Registry) Close(ctx context.Context) error {
 	r.mu.Lock()
 	r.closed = true
 	r.mu.Unlock()
 	_, err := r.endAll(ctx, Unloaded, "")
-	return err
+	return errors.Join(err, r.Flush(ctx))
 }
 
 func (r *Registry) endAll(ctx context.Context, reason EndReason, actor string) (int, error) {
@@ -346,11 +358,25 @@ func (r *Registry) end(ctx context.Context, id ID, reason EndReason, actor strin
 	close(e.done)
 	e.share.State, e.share.Ended = Ended, reason
 	sh := e.share
-	pending := append(r.unclosed, AuditRow{Share: sh.ID, Session: sh.Session, Label: sh.Label, Creator: sh.Creator,
+	r.unclosed = append(r.unclosed, AuditRow{Share: sh.ID, Session: sh.Session, Label: sh.Label, Creator: sh.Creator,
 		Listener: r.opts.Origin, Created: sh.Created, Until: sh.Until, Joined: sh.Joined, Ended: now, Reason: reason, StoppedBy: actor})
-	r.unclosed = nil
 	r.mu.Unlock()
 
+	err := r.Flush(ctx)
+	if r.opts.OnEnd != nil {
+		r.opts.OnEnd(sh)
+	}
+	return true, err
+}
+
+// Flush writes every queued audit close: the ends whose close failed before. A
+// close that fails again stays queued, and Flush returns its error. Each end and
+// Close flush; the owner's stop-all flushes even with no share live.
+func (r *Registry) Flush(ctx context.Context) error {
+	r.mu.Lock()
+	pending := r.unclosed
+	r.unclosed = nil
+	r.mu.Unlock()
 	var failed []AuditRow
 	var errs []error
 	for _, row := range pending {
@@ -366,13 +392,17 @@ func (r *Registry) end(ctx context.Context, id ID, reason EndReason, actor strin
 	}
 	if len(failed) > 0 {
 		r.mu.Lock()
-		r.unclosed = append(r.unclosed, failed...)
+		r.unclosed = append(failed, r.unclosed...)
 		r.mu.Unlock()
 	}
-	if r.opts.OnEnd != nil {
-		r.opts.OnEnd(sh)
-	}
-	return true, errors.Join(errs...)
+	return errors.Join(errs...)
+}
+
+// Unflushed is the number of ended shares whose audit close is still queued.
+func (r *Registry) Unflushed() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.unclosed)
 }
 
 // Audit is every audit row, newest first, read fresh from the database.

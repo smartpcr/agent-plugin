@@ -428,6 +428,26 @@ func TestHandlerFailures(t *testing.T) {
 	}
 }
 
+// GoSetting is a 303 that sets its cookies and sends no referrer; off the origin
+// it is 500 and sets nothing.
+func TestGoSetting(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	ck := &http.Cookie{Name: "c", Value: "v", HttpOnly: true}
+	in := route("test.in", http.MethodGet, "/in", web.Page)
+	in.Handle = func(*web.Request) web.Response { return web.GoSetting("/home", ck) }
+	away := route("test.away", http.MethodGet, "/away", web.Page)
+	away.Handle = func(*web.Request) web.Response { return web.GoSetting("//evil.example/", ck) }
+	register(t, r, routes, in, away)
+	rec := serve(routes, httptest.NewRequest(http.MethodGet, "/in", nil))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/home" ||
+		rec.Header().Get("Referrer-Policy") != "no-referrer" || rec.Header().Get("Set-Cookie") != ck.String() {
+		t.Errorf("in: %d %v", rec.Code, rec.Header())
+	}
+	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/away", nil)); rec.Code != 500 || rec.Header().Get("Set-Cookie") != "" {
+		t.Errorf("away: %d %v", rec.Code, rec.Header())
+	}
+}
+
 // A Problem is problem+json for a JSON client, a fragment retargeted into
 // #notices for htmx, and an escaped page for a navigation.
 func TestProblemRendering(t *testing.T) {

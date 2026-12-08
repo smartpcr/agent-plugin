@@ -81,6 +81,10 @@ type Service interface {
 	Issue(ctx context.Context, p access.Principal, ttl time.Duration) (*http.Cookie, error)
 	// SignOut deletes one browser's session and ends its peer's context.
 	SignOut(ctx context.Context, peerID string) error
+	// SignOutPrincipals deletes every session of this audience whose principal is
+	// of kind, and of id unless id is empty, ending each peer's context, and
+	// returns how many it deleted. kind is never the owner's.
+	SignOutPrincipals(ctx context.Context, kind, id string) (int, error)
 	// RevokeAll deletes every session of this audience and ends every peer.
 	RevokeAll(ctx context.Context) error
 	// OnSignIn adds a listener of sign-in notices; cancel removes it.
@@ -417,6 +421,35 @@ func (a *Auth) SignOut(ctx context.Context, peerID string) error {
 		return herr.Newf(ReasonUnknownPeer, "no session of peer %q", peerID)
 	}
 	return err
+}
+
+// SignOutPrincipals implements Service. A session row that cannot be read fails
+// the whole sign-out, which then deletes nothing.
+func (a *Auth) SignOutPrincipals(ctx context.Context, kind, id string) (int, error) {
+	if kind == access.KindOwner || !kindPattern.MatchString(kind) {
+		return 0, herr.Newf(ReasonPrincipal, "principal kind %q: SignOutPrincipals ends sessions of a kind other than %q", kind, access.KindOwner)
+	}
+	n := 0
+	err := a.ns.Update(ctx, func(tx *kv.Txn[row]) error {
+		n = 0
+		for _, k := range tx.Keys() {
+			r, ok, err := tx.Get(k)
+			if err != nil {
+				return err
+			}
+			if ok && r.Audience == a.opts.Audience && r.Principal.Kind == kind && (id == "" || r.Principal.ID == id) {
+				if err := tx.Delete(k); err != nil {
+					return err
+				}
+				n++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // RevokeAll implements Service. A session row that cannot be read fails the whole

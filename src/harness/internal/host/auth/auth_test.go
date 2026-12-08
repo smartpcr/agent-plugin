@@ -475,6 +475,43 @@ func TestIssuedPrincipalSignOut(t *testing.T) {
 	}
 }
 
+// SignOutPrincipals deletes the sessions of one non-owner principal, or of every
+// principal of its kind, and ends their peers; it refuses the owner kind and
+// leaves the owner's and other principals' sessions admitted.
+func TestSignOutPrincipals(t *testing.T) {
+	h := newHost(t)
+	c := browser(t)
+	owner := h.signIn(t, c)
+	issue := func(kind, id string) *http.Cookie {
+		ck, err := h.svc.Issue(bg, access.Principal{Kind: kind, ID: id}, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ck
+	}
+	v1, v2, other := issue("viewer", "v1"), issue("viewer", "v2"), issue("guest", "v1")
+	code := func(ck *http.Cookie) int {
+		return send(t, c, "GET", h.l.Origin()+"/api", []*http.Cookie{ck}).StatusCode
+	}
+	code(v1)
+	peer := h.last()
+	if _, err := h.svc.SignOutPrincipals(bg, access.KindOwner, ""); !herr.Has(err, auth.ReasonPrincipal) {
+		t.Fatalf("SignOutPrincipals(owner) = %v, want %s", err, auth.ReasonPrincipal)
+	}
+	if n, err := h.svc.SignOutPrincipals(bg, "viewer", "v1"); n != 1 || err != nil {
+		t.Fatalf("SignOutPrincipals(viewer, v1) = %d, %v, want 1", n, err)
+	}
+	if peer.Context().Err() == nil || code(v1) != http.StatusUnauthorized || code(v2) != http.StatusOK {
+		t.Fatalf("after signing out viewer v1: its peer live %v, v1 %d, v2 %d", peer.Context().Err() == nil, code(v1), code(v2))
+	}
+	if n, err := h.svc.SignOutPrincipals(bg, "viewer", ""); n != 1 || err != nil {
+		t.Fatalf("SignOutPrincipals(viewer) = %d, %v, want 1", n, err)
+	}
+	if code(v2) != http.StatusUnauthorized || code(other) != http.StatusOK || code(owner) != http.StatusOK {
+		t.Fatalf("after signing out every viewer: v2 %d, guest %d, owner %d", code(v2), code(other), code(owner))
+	}
+}
+
 // A revocation that completes between admit's read of the row and its registration
 // of the peer leaves no live peer: the request is refused rather than admitted with
 // the peer of a deleted session.

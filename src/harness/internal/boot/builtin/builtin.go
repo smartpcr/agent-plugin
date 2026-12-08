@@ -132,6 +132,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 )
 
 // Boot is the boot family's items.
@@ -466,12 +467,20 @@ func CLI() []catalog.Item {
 	}
 }
 
+// X is the experimental family's items, each off by default (bundles/optional.yml):
+// the read-only live session share (x.session-share, C228).
+func X() []catalog.Item {
+	return []catalog.Item{
+		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
+	}
+}
+
 // extra is the items a testhook build adds (testhook.go); empty otherwise.
 var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec(), X()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

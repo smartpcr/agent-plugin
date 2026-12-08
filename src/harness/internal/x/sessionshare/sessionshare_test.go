@@ -3,6 +3,7 @@ package sessionshare_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -61,7 +64,7 @@ type transport struct {
 func (t transport) Mode() listen.Mode { return t.mode }
 func (t transport) Secure() bool      { return t.secure }
 
-func newRegistry(t *testing.T, db *sqlite.Store, o sessionshare.Options) *sessionshare.Registry {
+func newRegistry(t *testing.T, db kv.DB, o sessionshare.Options) *sessionshare.Registry {
 	t.Helper()
 	if o.Origin == "" {
 		o.Origin = origin
@@ -467,4 +470,63 @@ func TestConfigBounds(t *testing.T) {
 			t.Errorf("reason %q is not <domain>/<reason>", r)
 		}
 	}
+}
+
+// faultDB fails every write while fail is set: the audit close of a share that
+// ends then cannot be written.
+type faultDB struct {
+	kv.DB
+	fail atomic.Bool
+}
+
+var errWrite = errors.New("injected write failure")
+
+func (f *faultDB) WriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	if f.fail.Load() {
+		return errWrite
+	}
+	return f.DB.WriteTx(ctx, fn)
+}
+
+// The last share's audit close fails at expiry: the failure is reported, the
+// close stays queued, and a stop-all with no share live writes it with the
+// original reason; Close drains it too.
+func TestFailedAuditCloseIsReportedAndRetried(t *testing.T) {
+	db := &faultDB{DB: openDB(t)}
+	clock.Run(t, func(t *testing.T) {
+		var reported []error
+		r := newRegistry(t, db, sessionshare.Options{OnError: func(err error) { reported = append(reported, err) }})
+		sh, _ := create(t, r, "s1", time.Minute)
+		db.fail.Store(true)
+		clock.Advance(time.Minute)
+		if len(reported) != 1 || !errors.Is(reported[0], errWrite) {
+			t.Fatalf("OnError saw %v, want the injected write failure", reported)
+		}
+		if r.Unflushed() != 1 || !auditRow(t, r, sh.ID).Open() {
+			t.Fatalf("after a failed close: %d queued, row %+v; want 1 queued and the row open", r.Unflushed(), auditRow(t, r, sh.ID))
+		}
+		if _, err := r.StopAll(bg, ownerPeer); !errors.Is(err, errWrite) {
+			t.Fatalf("StopAll while writes fail = %v, want the injected failure", err)
+		}
+		db.fail.Store(false)
+		if n, err := r.StopAll(bg, ownerPeer); n != 0 || err != nil {
+			t.Fatalf("StopAll with no share live = %d, %v", n, err)
+		}
+		if row := auditRow(t, r, sh.ID); row.Reason != sessionshare.Expired || row.StoppedBy != "" || r.Unflushed() != 0 {
+			t.Fatalf("after the retry: row %+v, %d queued; want ended %q, none queued", row, r.Unflushed(), sessionshare.Expired)
+		}
+
+		sh2, _ := create(t, r, "s2", time.Minute)
+		db.fail.Store(true)
+		if err := r.Stop(bg, ownerPeer, sh2.ID); !errors.Is(err, errWrite) {
+			t.Fatalf("Stop while writes fail = %v", err)
+		}
+		db.fail.Store(false)
+		if err := r.Close(bg); err != nil {
+			t.Fatal(err)
+		}
+		if row := auditRow(t, r, sh2.ID); row.Reason != sessionshare.Stopped || row.StoppedBy != ownerPeer.id {
+			t.Fatalf("Close did not write the queued stop: %+v", row)
+		}
+	})
 }

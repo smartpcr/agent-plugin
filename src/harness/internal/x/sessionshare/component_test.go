@@ -1,0 +1,319 @@
+package sessionshare_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
+)
+
+// sessions resolves s1 and s2, each in no workspace; any other session is unknown.
+type sessions struct{}
+
+func (sessions) Resolve(_ context.Context, f access.From, v string) ([]access.Resource, error) {
+	if f.Kind() == access.FromSession && (v == "s1" || v == "s2") {
+		return []access.Resource{{Kind: access.ResourceSession, ID: v}}, nil
+	}
+	return nil, access.ErrUnknown
+}
+
+// rig is the composed web host (listener, access, route table, cookie sign-in)
+// over a home database, with x.session-share loaded and a stand-in follow
+// stream: a Stream route whose action is session.follow and which, like
+// host/stream's (its lifetime), stays open until its request or its peer ends.
+type rig struct {
+	root   *cordis.Context
+	fiber  *cordis.Fiber
+	db     kv.DB
+	origin string
+	signIn auth.Service
+	client *http.Client
+	owner  *http.Cookie
+	token  string
+}
+
+// must is v, or a panic that fails the test on err.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	h := &rig{root: cordis.New(), db: openDB(t)}
+	r := h.root
+	r.Loggers().ClearExporters()
+	t.Cleanup(r.Dispose)
+	must(kv.DBKey.Provide(r, h.db))
+	for _, c := range []struct {
+		c   *cordis.Component
+		cfg any
+	}{
+		{listen.Component, listen.Config{Port: new(uint16(0))}},
+		{access.Component, cordis.None{}},
+		{web.Component, web.Config{}},
+		{auth.Component, auth.Config{}},
+	} {
+		if err := must(r.Use(c.c, c.cfg)).Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := must(r.Apply("probe", func(ctx *cordis.Context) error {
+		l, err := listen.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		routes, err := web.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		if h.signIn, err = auth.Key.Get(ctx); err != nil {
+			return err
+		}
+		h.origin = l.Origin()
+		routes.SetResolver(sessions{})
+		if err := l.Mount(ctx, listen.Mount{Prefix: "/probe", Serve: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, _ := listen.PeerFrom(r.Context())
+			_, _ = io.WriteString(w, p.FormToken())
+		})}); err != nil {
+			return err
+		}
+		_, err = routes.Handle(ctx, web.Route{Name: sessionshare.OpSessionFollow, Method: http.MethodGet, Pattern: "/test/sessions/{sid}/follow",
+			Kind: web.Stream, Access: access.On(access.Session("sid")), Handle: func(rq *web.Request) web.Response {
+				return web.Hijack(func(w http.ResponseWriter) {
+					_, _ = io.WriteString(w, "open\n")
+					w.(http.Flusher).Flush()
+					select {
+					case <-rq.Context().Done():
+					case <-rq.Peer().Context().Done():
+					}
+				})
+			}})
+		return err
+	}, listen.Key.Name(), web.Key.Name(), auth.Key.Name()))
+	if err := probe.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	h.load(t)
+	h.client = &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	t.Cleanup(h.client.CloseIdleConnections)
+	resp := h.do(t, http.MethodGet, must(h.signIn.Mint()), nil, nil)
+	for _, ck := range resp.Cookies() {
+		if ck.Name == auth.CookieName(h.origin) {
+			h.owner = &http.Cookie{Name: ck.Name, Value: ck.Value}
+		}
+	}
+	if h.owner == nil {
+		t.Fatalf("owner sign-in: %d set no cookie", resp.StatusCode)
+	}
+	h.token = string(h.read(t, h.do(t, http.MethodGet, h.origin+"/probe", h.owner, nil)))
+	return h
+}
+
+// load mounts x.session-share.
+func (h *rig) load(t *testing.T) {
+	t.Helper()
+	h.fiber = must(h.root.Use(sessionshare.Component, sessionshare.Config{}))
+	if err := h.fiber.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// do sends one request with cookie (nil for none); a non-nil form is a
+// same-origin url-encoded body.
+func (h *rig) do(t *testing.T, method, u string, cookie *http.Cookie, form url.Values) *http.Response {
+	t.Helper()
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req := must(http.NewRequest(method, u, body))
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", h.origin)
+	}
+	req.Header.Set("Accept", "application/json")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	return must(h.client.Do(req))
+}
+
+func (h *rig) read(t *testing.T, resp *http.Response) []byte {
+	t.Helper()
+	defer resp.Body.Close()
+	return must(io.ReadAll(resp.Body))
+}
+
+func (h *rig) status(t *testing.T, method, path string, cookie *http.Cookie, form url.Values) int {
+	t.Helper()
+	resp := h.do(t, method, h.origin+path, cookie, form)
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// share creates a share of sid as the owner and answers it and its link.
+func (h *rig) share(t *testing.T, sid, requestID string) (sessionshare.Share, string) {
+	t.Helper()
+	resp := h.do(t, http.MethodPost, h.origin+"/sessions/"+sid+"/shares", h.owner,
+		url.Values{web.TokenField: {h.token}, "label": {"colleague"}, "lifetime": {"60"}, "acknowledged": {"true"}, "requestId": {requestID}})
+	b := h.read(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("share.create: %d %s", resp.StatusCode, b)
+	}
+	var c sessionshare.Created
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	return c.Share, c.Invite
+}
+
+// join redeems link as a browser with no cookie and answers the viewer cookie.
+func (h *rig) join(t *testing.T, link string) *http.Cookie {
+	t.Helper()
+	resp := h.do(t, http.MethodGet, link, nil, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("join: %d, want 303", resp.StatusCode)
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("join headers: %v, want no-store and no-referrer", resp.Header)
+	}
+	want := auth.CookieName(h.origin) + "-" + sessionshare.PrincipalKind
+	for _, ck := range resp.Cookies() {
+		if ck.Name == want && ck.HttpOnly && ck.SameSite == http.SameSiteStrictMode {
+			return &http.Cookie{Name: ck.Name, Value: ck.Value}
+		}
+	}
+	t.Fatalf("join set no HttpOnly, SameSite=Strict %s cookie: %v", want, resp.Header.Values("Set-Cookie"))
+	return nil
+}
+
+// follow opens the stand-in follow stream as cookie and answers its body once
+// the stream is open.
+func (h *rig) follow(t *testing.T, sid string, cookie *http.Cookie) io.ReadCloser {
+	t.Helper()
+	resp := h.do(t, http.MethodGet, h.origin+"/test/sessions/"+sid+"/follow", cookie, nil)
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("follow %s: %d", sid, resp.StatusCode)
+	}
+	line, err := bufio.NewReader(resp.Body).ReadString('\n')
+	if err != nil || line != "open\n" {
+		t.Fatalf("follow %s: %q, %v", sid, line, err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp.Body
+}
+
+// closes waits for an open stream to end.
+func closes(t *testing.T, body io.Reader) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { _, err := io.Copy(io.Discard, body); done <- err }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the viewer's open stream did not close when its share ended")
+	}
+}
+
+// DH-T-XSHARE-1/-2/-3 over the composed host: the invitation admits one browser
+// as the share-viewer of one session; it may follow that session and read the
+// share's status, and nothing of the owner's; stopping the share closes its open
+// stream and deletes its browser session.
+func TestShareJoinViewAndStopOverTheHost(t *testing.T) {
+	h := newRig(t)
+	if got := h.status(t, http.MethodPost, "/sessions/s1/shares", h.owner,
+		url.Values{web.TokenField: {h.token}, "lifetime": {"60"}, "requestId": {"r0"}}); got != http.StatusUnprocessableEntity {
+		t.Fatalf("share.create without the acknowledgement: %d, want 422", got)
+	}
+	sh, link := h.share(t, "s1", "r1")
+	viewer := h.join(t, link)
+
+	for _, link := range []string{link, h.origin + sessionshare.JoinPath + "?invite=forged", h.origin + sessionshare.JoinPath} {
+		resp := h.do(t, http.MethodGet, link, nil, nil)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound || len(resp.Cookies()) != 0 {
+			t.Fatalf("join %q again: %d with cookies %v, want 404 and none", link, resp.StatusCode, resp.Cookies())
+		}
+	}
+
+	if got := h.status(t, http.MethodGet, "/sessions/s1/share/status", viewer, nil); got != http.StatusOK {
+		t.Fatalf("viewer share.status on its session: %d", got)
+	}
+	for _, c := range []struct{ method, path string }{
+		{http.MethodGet, "/sessions/s2/share/status"},
+		{http.MethodGet, "/sessions/s1/share"},
+		{http.MethodGet, "/shares"},
+		{http.MethodPost, "/sessions/s1/shares"},
+		{http.MethodDelete, "/sessions/s1/shares/" + string(sh.ID)},
+		{http.MethodDelete, "/shares"},
+		{http.MethodGet, "/test/sessions/s2/follow"},
+	} {
+		if got := h.status(t, c.method, c.path, viewer, url.Values{"lifetime": {"60"}, "requestId": {"v"}, "acknowledged": {"true"}}); got != http.StatusForbidden {
+			t.Errorf("viewer %s %s: %d, want 403", c.method, c.path, got)
+		}
+	}
+	stream := h.follow(t, "s1", viewer)
+
+	if got := h.status(t, http.MethodDelete, "/sessions/s1/shares/"+string(sh.ID), h.owner, url.Values{web.TokenField: {h.token}}); got != http.StatusNoContent {
+		t.Fatalf("share.stop: %d", got)
+	}
+	closes(t, stream)
+	if got := h.status(t, http.MethodGet, "/sessions/s1/share/status", viewer, nil); got != http.StatusUnauthorized {
+		t.Fatalf("viewer after the stop: %d, want 401 (its browser session deleted)", got)
+	}
+	if n := must(h.signIn.SignOutPrincipals(bg, sessionshare.PrincipalKind, "")); n != 0 {
+		t.Fatalf("%d share-viewer browser sessions remain after the stop", n)
+	}
+	if got := h.status(t, http.MethodGet, "/sessions/s1/share/status", h.owner, nil); got != http.StatusOK {
+		t.Fatalf("owner share.status: %d", got)
+	}
+}
+
+// Unloading x.session-share ends every share as unloaded, closing its stream
+// and browser session; loading it again signs out a viewer session a previous
+// run left behind.
+func TestUnloadEndsSharesAndLoadSignsOutLeftoverViewers(t *testing.T) {
+	h := newRig(t)
+	sh, link := h.share(t, "s1", "r1")
+	viewer := h.join(t, link)
+	stream := h.follow(t, "s1", viewer)
+
+	h.fiber.Dispose()
+	closes(t, stream)
+	if got := h.status(t, http.MethodGet, "/test/sessions/s1/follow", viewer, nil); got != http.StatusUnauthorized {
+		t.Fatalf("viewer after unload: %d, want 401", got)
+	}
+
+	left, err := h.signIn.Issue(bg, sh.Principal(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.load(t)
+	if got := h.status(t, http.MethodGet, "/sessions/s1/share/status", &http.Cookie{Name: left.Name, Value: left.Value}, nil); got != http.StatusUnauthorized {
+		t.Fatalf("a viewer session left by a previous run: %d after load, want 401", got)
+	}
+	reg := must(sessionshare.New(bg, h.db, sessionshare.Options{Origin: h.origin}))
+	rows := must(reg.Audit(bg))
+	if len(rows) != 1 || rows[0].Share != sh.ID || rows[0].Reason != sessionshare.Unloaded {
+		t.Fatalf("audit after unload: %+v, want share %s ended %q", rows, sh.ID, sessionshare.Unloaded)
+	}
+}

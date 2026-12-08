@@ -351,3 +351,12 @@
   reason: >-
     OTLP/HTTP JSON log exporter under an egress permit; telemetry is off by
     default, so only a layer the user adds inserts it.
+# The read-only live session share (C228, DH-D-XSHARE-1..3, area X2) lets a
+# person in another browser watch one session's transcript under a one-use
+# invitation. It exposes a session to another machine, so no shipped profile
+# mounts it (architecture.md §3.4 rule 2): a layer the owner adds inserts it.
+- name: x.session-share
+  owner: X2
+  reason: >-
+    Read-only live session share; off by default, so only a layer the owner adds
+    inserts it, beside the web host it registers its routes and policy on.
