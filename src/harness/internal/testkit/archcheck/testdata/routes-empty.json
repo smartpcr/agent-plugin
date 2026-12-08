@@ -1,0 +1,3 @@
+[
+  {"profile": "web", "hostWeb": true, "routes": [], "components": ["boot.logging", "host.web"]}
+]

@@ -56,6 +56,7 @@ const (
 	FeatureGuidePackage = HarnessModule + "/internal/x/featureguide"
 	PluginToolPackage   = HarnessModule + "/internal/boot/plugins/tool"
 	ConnectMCPPackage   = HarnessModule + "/internal/connect/mcp"
+	SessionSharePackage = HarnessModule + "/internal/x/sessionshare"
 	ConfigApply         = HarnessModule + "/internal/boot/config.Service.Apply"
 	ViewerPrincipal     = "share-viewer"
 )
@@ -79,7 +80,7 @@ var CodeHostReads = map[string][]string{
 // SurfaceRules is the table of C242 rules 5, 6, 9 and 10.
 var SurfaceRules = []SurfaceRule{
 	{"M5 rule 5: no code-host writes: x/forge/... registers no write route and draws gh/glab argument vectors only from the closed read list (DH-ADR-38)", noCodeHostWrites},
-	{"M5 rule 6: viewer principal: the access table maps share-viewer to exactly session.open, session.history, session.follow, session.attachment and share.status (DH-ADR-37)", viewerOperations},
+	{"M5 rule 6: viewer principal: the access table maps share-viewer to exactly session.open, session.history, session.follow, session.attachment and share.status, a row required once x/sessionshare is in the graph (DH-ADR-37)", viewerOperations},
 	{"M5 rule 9: no model-vendor sign-in: no package registers a sign-in component, callback route or account credential kind but MCP OAuth under /connect/ (DH-ADR-41, INV-M5-11)", noVendorSignIn},
 	{"M5 rule 10: profile immutability from the model: boot/plugins/tool, x/featureguide and no tool body reach config.Service.Apply (DH-ADR-30, INV-M5-7)", noModelPathToApply},
 }
@@ -105,8 +106,14 @@ func noCodeHostWrites(s Surface) []string {
 	return bad
 }
 
+// viewerOperations checks the share-viewer row exactly whenever the table holds
+// one, and requires the row once the graph holds x/sessionshare (Stage 10.1);
+// before that an absent row passes.
 func viewerOperations(s Surface) []string {
-	got := s.Access[ViewerPrincipal]
+	got, present := s.Access[ViewerPrincipal]
+	if !present && !slices.ContainsFunc(s.Packages, func(p Package) bool { return within(p.ImportPath, SessionSharePackage) }) {
+		return nil
+	}
 	var extra, missing []string
 	for _, op := range got {
 		if !slices.Contains(ViewerOperations, op) && !slices.Contains(extra, op) {

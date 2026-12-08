@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -49,6 +52,132 @@ func TestRunEvaluatesTheTaggedRules(t *testing.T) {
 	for _, args := range [][]string{{"-tag", "dsh_unknown", "-graph", tagged}, {"-graph", empty}, {"-graph", filepath.Join(t.TempDir(), "none")}, {"-bogus"}} {
 		if code := run(args, &stdout, &stderr); code != 2 {
 			t.Errorf("run(%q) exit %d, want 2", args, code)
+		}
+	}
+}
+
+// writeJSON writes v as JSON to a file in a test directory.
+func writeJSON(t *testing.T, name string, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// The committed valid pair passes: each route gets its component's package and
+// the access table is host/access's session roles.
+func TestSurfaceMergesRoutesAndAccess(t *testing.T) {
+	graph := writeGraph(t, archtest.Package{ImportPath: archtest.HarnessModule + "/internal/host/routes/files"})
+	surface, routes := filepath.Join("testdata", "surface-valid.json"), filepath.Join("testdata", "routes-valid.json")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-graph", graph, "-surface", surface, "-routes", routes}, &stdout, &stderr); code != 0 {
+		t.Fatalf("valid pair: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+	pkgs, err := readGraph(graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := readSurface(surface, routes, pkgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := archtest.Route{Package: archtest.HarnessModule + "/internal/host/routes/files", Method: "GET", Path: "/api/files/{sid}/list"}
+	if len(s.Routes) != 2 || s.Routes[0] != files {
+		t.Errorf("routes = %+v, want %+v first of two", s.Routes, files)
+	}
+	if len(s.Access) != len(AccessRoles) || len(s.Access["reader"]) == 0 || len(s.Packages) != 1 {
+		t.Errorf("access = %v, packages = %v", s.Access, s.Packages)
+	}
+	for _, args := range [][]string{{"-graph", graph, "-surface", surface}, {"-graph", graph, "-routes", routes}} {
+		if code := run(args, &stdout, &stderr); code != 2 {
+			t.Errorf("run(%q) exit %d, want 2: -surface and -routes go together", args, code)
+		}
+	}
+}
+
+// A write route of a component under x/forge fails rule 5 under the
+// registering component's package; a callback and a login route outside
+// host/auth fail rule 9, while host/auth's own login route passes.
+func TestRouteRegistrationsReachTheSurfaceRules(t *testing.T) {
+	graph := writeGraph(t, archtest.Package{ImportPath: archtest.ForgePackage})
+	fake := archtest.HarnessModule + "/internal/llm/provider/fake"
+	surface := writeJSON(t, "surface.json", SurfaceFile{
+		Components: map[string]string{"archcheck.fixture": archtest.ForgePackage, "llm.fake": fake, "host.auth": AuthPackage},
+		Registrars: []Registrar{{Package: archtest.ForgePackage, Names: []string{"archcheck.fixture"}}},
+	})
+	routes := writeJSON(t, "routes.json", []Record{{Profile: WebProfile, HostWeb: true, Components: []string{"archcheck.fixture"}, Routes: []Route{
+		{Component: "archcheck.fixture", Method: "POST", Pattern: "/x/forge/merge", Name: "forge.merge"},
+		{Component: "llm.fake", Method: "GET", Pattern: "/llm/fake/oauth-callback", Name: "llm.fake.callback"},
+		{Component: "llm.fake", Method: "GET", Pattern: "/llm/fake/login", Name: "llm.fake.login"},
+		{Component: "host.auth", Method: "GET", Pattern: "/auth/login", Name: "auth.login"},
+	}}})
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-graph", graph, "-surface", surface, "-routes", routes}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d, want 1\n%s%s", code, stdout.String(), stderr.String())
+	}
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	want := []string{
+		archtest.ForgePackage + " registers POST /x/forge/merge",
+		fake + " registers callback route llm.fake.callback at /llm/fake/oauth-callback",
+		fake + " registers sign-in component llm.fake at /llm/fake/login",
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("violations = %q, want %d", lines, len(want))
+	}
+	for i, w := range want {
+		if !strings.Contains(lines[i], w) {
+			t.Errorf("violation %d = %q, want it to name %q", i, lines[i], w)
+		}
+	}
+}
+
+// TestBuiltArchcheckFailsClosed is the stage 1.3 scenarios "An empty surface
+// fails closed", "Unattributed route and unmounted registrar rejected" and the
+// routes-noweb half of "Profiles without host.web are recorded empty, not
+// booted": the built archcheck, executed directly, exits 2 on each committed
+// pair naming its cause, and 0 on the valid pair.
+func TestBuiltArchcheckFailsClosed(t *testing.T) {
+	tool, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("the go tool is required: %v", err)
+	}
+	bin := filepath.Join(t.TempDir(), "archcheck")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	if out, err := exec.Command(tool, "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	graph := writeGraph(t, archtest.Package{ImportPath: archtest.HarnessModule + "/internal/host/routes/files"})
+	for _, c := range []struct{ surface, routes, cause string }{
+		{"surface-empty.json", "routes-empty.json", "the route list is empty"},
+		{"surface-valid.json", "routes-noweb.json", "the web record has hostWeb false"},
+		{"surface-valid.json", "routes-unmapped.json", `route ui.unmapped GET /ui/unmapped of "ui.unmapped"`},
+		{"surface-unmounted.json", "routes-valid.json", "registrar " + archtest.HarnessModule + "/internal/x/forge/status"},
+		{"surface-valid.json", "routes-valid.json", ""},
+	} {
+		var stdout, stderr bytes.Buffer
+		cmd := exec.Command(bin, "-graph="+graph, "-surface="+filepath.Join("testdata", c.surface), "-routes="+filepath.Join("testdata", c.routes))
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		code := 0
+		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatalf("%s: %v", c.routes, err)
+		}
+		want := 2
+		if c.cause == "" {
+			want = 0
+		}
+		if code != want || !strings.Contains(stderr.String(), c.cause) {
+			t.Errorf("archcheck %s %s: exit %d, stderr %q; want exit %d naming %q", c.surface, c.routes, code, stderr.String(), want, c.cause)
 		}
 	}
 }

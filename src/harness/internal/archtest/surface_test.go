@@ -65,6 +65,28 @@ func TestViewerPrincipalMapsToTheNamedOperations(t *testing.T) {
 	}
 }
 
+// TestViewerRuleWaitsForTheSharePackage is the stage 1.3 scenario "Viewer rule
+// waits for the share package": without x/sessionshare in the graph an absent
+// share-viewer row passes; with it the same table has one violation naming the
+// missing row; a row holding session.prompt fails in both graphs.
+func TestViewerRuleWaitsForTheSharePackage(t *testing.T) {
+	access := map[string][]string{"reader": {"session.open", "session.history"}}
+	without := Surface{Packages: []Package{{ImportPath: HarnessModule + "/internal/x/worktree"}}, Access: access}
+	with := Surface{Packages: []Package{{ImportPath: SessionSharePackage}}, Access: access}
+	if got := viewerOperations(without); len(got) != 0 {
+		t.Errorf("rule 6 without x/sessionshare = %q, want none", got)
+	}
+	if got := viewerOperations(with); len(got) != 1 || !strings.HasPrefix(got[0], "share-viewer does not reach session.open") {
+		t.Errorf("rule 6 with x/sessionshare = %q, want the missing share-viewer row named", got)
+	}
+	prompt := map[string][]string{ViewerPrincipal: append(slices.Clone(ViewerOperations), "session.prompt")}
+	for _, s := range []Surface{{Packages: without.Packages, Access: prompt}, {Packages: with.Packages, Access: prompt}} {
+		if got := viewerOperations(s); len(got) != 1 || !strings.HasPrefix(got[0], "share-viewer reaches session.prompt") {
+			t.Errorf("rule 6 over %s = %q, want session.prompt refused", s.Packages[0].ImportPath, got)
+		}
+	}
+}
+
 // TestNoModelPathNoVendorSignInNoForgeWrite is the stage 1.3 scenario "No
 // model-reachable path to config.Service.Apply, no vendor sign-in, no forge write
 // route": a graph with an edge from x/featureguide to config.Service.Apply, a

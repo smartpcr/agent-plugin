@@ -1,0 +1,13 @@
+[
+  {"profile": "base", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "core", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "headless", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "sdk", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "acp", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "minimal", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "offline", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "web", "hostWeb": true, "routes": [
+    {"component": "host.routes.files", "method": "GET", "pattern": "/api/files/{sid}/list", "name": "file.list"},
+    {"component": "host.routes.sessions", "method": "POST", "pattern": "/sessions/{sid}/prompt", "name": "session.prompt"}
+  ], "components": ["boot.logging", "host.web", "host.routes.files", "host.routes.sessions"]}
+]

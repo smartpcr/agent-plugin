@@ -2,13 +2,26 @@
 // package graph for tools/harness-gate, whose module cannot import this one
 // (M5-TC-57, C242):
 //
-//	go run ./internal/testkit/archcheck -tag dsh_bedrock -graph deps.json
+//	archcheck -tag dsh_bedrock -graph deps.json -surface surface.json -routes routes.json
 //
 // The graph is the `go list -deps -json ./...` output of this module built with
 // -tags=<tag> (no -tag: the default build); the rules are
-// archtest.TaggedRules(tag). Standard output has one line per violation,
-// "<rule>: <violation>". Exit status: 0 no violation, 1 a violation, 2 an
-// unreadable graph or a tag outside archtest.BuildTags.
+// archtest.TaggedRules(tag). With -surface and -routes (given together; P-2) it
+// then evaluates archtest.SurfaceRules (C242 rules 5, 6, 9 and 10) over the
+// merged surface: -surface is the static reader's JSON
+// (tools/harness-gate/surface.File: archtest.Surface's fields plus Components
+// and Registrars), -routes the run-time routes TestRouteSurface writes (one
+// record per shipped composition). Each route gets the package of its
+// component, callback and sign-in registrations are derived from the route
+// patterns, Packages is the graph and Access the host/access session roles.
+//
+// Standard output has one line per violation, "<rule>: <violation>". Exit
+// status: 0 no violation, 1 a violation, 2 an unreadable graph, surface or
+// routes file, a tag outside archtest.BuildTags, or a surface a reader that
+// found nothing could produce (no route, a missing or empty web record, an
+// empty access table, an unattributed route or an unmounted registrar), the
+// cause on standard error. Execute the built binary, not `go run`, whose exit
+// status is not the program's.
 package main
 
 import (
@@ -28,7 +41,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	tag := fs.String("tag", "", "the build tag the graph was listed with; empty for the default build")
 	graph := fs.String("graph", "", "the file holding the go list -deps -json output")
+	surface := fs.String("surface", "", "the static surface reader's JSON (with -routes)")
+	routes := fs.String("routes", "", "the run-time routes TestRouteSurface writes (with -surface)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if (*surface == "") != (*routes == "") {
+		fmt.Fprintln(stderr, "archcheck: -surface and -routes are given together")
 		return 2
 	}
 	if !slices.Contains(archtest.BuildTags, *tag) {
@@ -40,11 +59,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "archcheck: %v\n", err)
 		return 2
 	}
+	var surf archtest.Surface
+	if *surface != "" {
+		if surf, err = readSurface(*surface, *routes, pkgs); err != nil {
+			fmt.Fprintf(stderr, "archcheck: %v\n", err)
+			return 2
+		}
+	}
 	bad := 0
 	for _, r := range archtest.TaggedRules(*tag) {
 		for _, v := range r.Check(pkgs) {
 			fmt.Fprintf(stdout, "%s: %s\n", r.Name, v)
 			bad++
+		}
+	}
+	if *surface != "" {
+		for _, r := range archtest.SurfaceRules {
+			for _, v := range r.Check(surf) {
+				fmt.Fprintf(stdout, "%s: %s\n", r.Name, v)
+				bad++
+			}
 		}
 	}
 	if bad > 0 {
