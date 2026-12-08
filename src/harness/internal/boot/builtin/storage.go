@@ -172,9 +172,11 @@ var attachmentStore = cordis.Define(AttachmentsName, func(ctx *cordis.Context, c
 // every image of the agent's live session resolved (quarantine.Sweep), so a
 // missing or corrupt object is set aside with one attachment/quarantined, and
 // the attempt is retried at once on the request rebuilt from the history,
-// which carries the placeholder. It repairs once per step; a second refusal,
-// a session it cannot reach, or a sweep that quarantined nothing passes the
-// failure on, so the turn ends with it.
+// which carries the placeholder. A sweep that quarantined nothing read every
+// image back (an attachment/read-failed that passed), so the attempt is
+// retried as well. It repairs once per step; a second refusal in the step, a
+// session it cannot reach, or a sweep that fails passes the failure on, so the
+// turn ends with it.
 func quarantineRepair(scope *cordis.Context, q *quarantine.Quarantiner) func(*cordis.Context, agent.AttemptFailure, func(agent.AttemptFailure) (agent.AttemptDecision, error)) (agent.AttemptDecision, error) {
 	type step struct {
 		turn, step int
@@ -208,12 +210,8 @@ func quarantineRepair(scope *cordis.Context, q *quarantine.Quarantiner) func(*co
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		n, err := q.Sweep(ctx, log)
-		if err != nil {
+		if _, err := q.Sweep(ctx, log); err != nil {
 			return nil, err
-		}
-		if n == 0 {
-			return next(f)
 		}
 		return agent.Retry{Reason: string(vocab.CodeAttachmentUnreadable)}, nil
 	}
