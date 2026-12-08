@@ -119,8 +119,13 @@ func preflightTLSProxy(t *testing.T) *tlsProxy {
 	}
 	m5Preflight(t, svcTLSProxy, err)
 	u, _ := url.Parse(probe)
-	if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool { return slices.Contains(p.hosts(mark), u.Hostname()) }) {
-		m5Preflight(t, svcTLSProxy, fmt.Errorf("the capture log %s did not record the probe %s within 30s", p.log, probe))
+	var last error
+	if !pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+		text, err := capture(p.log, mark)
+		last = err
+		return err == nil && slices.Contains(hostsIn(text), u.Hostname())
+	}) {
+		m5Preflight(t, svcTLSProxy, fmt.Errorf("the capture log %s did not record the probe %s within 30s (last read: %v)", p.log, probe, last))
 	}
 	t.Logf("preflight %s: %s captured %s under %s", svcTLSProxy, p.addr, probe, p.ca)
 	return p
@@ -155,16 +160,32 @@ func (p *tlsProxy) env() []string {
 // mark is the capture log's length now; since and hosts read past it.
 func (p *tlsProxy) mark(t *testing.T) int64 { t.Helper(); return fileMark(t, p.log) }
 
-// since is what the capture log recorded after mark.
-func (p *tlsProxy) since(mark int64) string { return readFrom(p.log, mark) }
+// since is what the capture log recorded after mark; a capture lost or cut
+// short after the preflight fails the scenario instead of reading as silence.
+func (p *tlsProxy) since(t *testing.T, mark int64) string {
+	t.Helper()
+	return mustCapture(t, p.log, mark)
+}
 
 // capturedURL finds a record's absolute URL.
 var capturedURL = regexp.MustCompile(`https?://[^\s"'<>]+`)
 
 // urls are the absolute URLs of the requests captured after mark, in order.
-func (p *tlsProxy) urls(mark int64) []*url.URL {
+func (p *tlsProxy) urls(t *testing.T, mark int64) []*url.URL {
+	t.Helper()
+	return urlsIn(p.since(t, mark))
+}
+
+// hosts are the hosts of the requests captured after mark, each once.
+func (p *tlsProxy) hosts(t *testing.T, mark int64) []string {
+	t.Helper()
+	return hostsIn(p.since(t, mark))
+}
+
+// urlsIn are the absolute URLs of the requests in text, a capture, in order.
+func urlsIn(text string) []*url.URL {
 	var out []*url.URL
-	for _, line := range strings.Split(p.since(mark), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if u, err := url.Parse(capturedURL.FindString(line)); err == nil && u.Host != "" {
 			out = append(out, u)
 		}
@@ -172,10 +193,10 @@ func (p *tlsProxy) urls(mark int64) []*url.URL {
 	return out
 }
 
-// hosts are the hosts of the requests captured after mark, each once.
-func (p *tlsProxy) hosts(mark int64) []string {
+// hostsIn are the hosts of the requests in text, a capture, each once.
+func hostsIn(text string) []string {
 	var out []string
-	for _, u := range p.urls(mark) {
+	for _, u := range urlsIn(text) {
 		if !slices.Contains(out, u.Hostname()) {
 			out = append(out, u.Hostname())
 		}
@@ -188,9 +209,9 @@ func (p *tlsProxy) hosts(mark int64) []string {
 func (p *tlsProxy) awaitHost(t *testing.T, mark int64, within time.Duration, what string, hosts []string) {
 	t.Helper()
 	if !pollUntil(within, time.Second, func() bool {
-		return slices.ContainsFunc(p.hosts(mark), func(h string) bool { return slices.Contains(hosts, h) })
+		return slices.ContainsFunc(p.hosts(t, mark), func(h string) bool { return slices.Contains(hosts, h) })
 	}) {
-		t.Fatalf("%s: no request to %v reached the proxy within %s; captured %v", what, hosts, within, p.hosts(mark))
+		t.Fatalf("%s: no request to %v reached the proxy within %s; captured %v", what, hosts, within, p.hosts(t, mark))
 	}
 }
 
@@ -222,8 +243,13 @@ func preflightCollector(t *testing.T, p *tlsProxy) *collector {
 		}
 	}
 	m5Preflight(t, svcCollector, err)
-	if !pollUntil(time.Minute, 500*time.Millisecond, func() bool { return strings.Contains(readFrom(c.file, mark), probe) }) {
-		m5Preflight(t, svcCollector, fmt.Errorf("the probe event %s did not reach %s within a minute", probe, c.file))
+	var last error
+	if !pollUntil(time.Minute, 500*time.Millisecond, func() bool {
+		text, err := capture(c.file, mark)
+		last = err
+		return err == nil && strings.Contains(text, probe)
+	}) {
+		m5Preflight(t, svcCollector, fmt.Errorf("the probe event %s did not reach %s within a minute (last read: %v)", probe, c.file, last))
 	}
 	c.mark = fileMark(t, c.file)
 	t.Logf("preflight %s: probe %s recorded by %s through %s", svcCollector, probe, c.url, p.addr)
@@ -240,57 +266,155 @@ type otlpRecord struct {
 	Attrs    map[string]string
 }
 
-// records are the dsh records (scope host.report) the collector wrote after
-// mark; a line that is not OTLP/JSON fails the scenario.
+// since is what the collector wrote after mark; a file lost or cut short
+// after the preflight fails the scenario instead of reading as silence.
+func (c *collector) since(t *testing.T, mark int64) string {
+	t.Helper()
+	return mustCapture(t, c.file, mark)
+}
+
+// records are the report records the collector wrote after mark. Every
+// request there must be a report record batch exactly as host/telemetry/report
+// sends it (parseCollector); anything else fails the scenario.
 func (c *collector) records(t *testing.T, mark int64) []otlpRecord {
 	t.Helper()
-	type kv struct {
+	text := c.since(t, mark)
+	recs, err := parseCollector(text)
+	if err != nil {
+		t.Fatalf("the collector's file %s: %v\n%s", c.file, err, text)
+	}
+	return recs
+}
+
+// The OTLP/JSON shape host/otlplog writes, and nothing past it: a field it
+// does not write fails the decoding.
+type (
+	otlpKV struct {
 		Key   string          `json:"key"`
 		Value json.RawMessage `json:"value"`
 	}
+	otlpValue struct {
+		StringValue *string `json:"stringValue"`
+		IntValue    *string `json:"intValue"`
+		BoolValue   *bool   `json:"boolValue"`
+	}
+	otlpLogRecord struct {
+		TimeUnixNano         string      `json:"timeUnixNano"`
+		ObservedTimeUnixNano string      `json:"observedTimeUnixNano"`
+		SeverityNumber       int         `json:"severityNumber"`
+		SeverityText         string      `json:"severityText"`
+		EventName            string      `json:"eventName"`
+		Body                 *otlpKVBody `json:"body"`
+		Attributes           []otlpKV    `json:"attributes"`
+	}
+	otlpKVBody struct {
+		StringValue string `json:"stringValue"`
+	}
+	otlpDoc struct {
+		ResourceLogs []struct {
+			Resource struct {
+				Attributes []otlpKV `json:"attributes"`
+			} `json:"resource"`
+			ScopeLogs []struct {
+				Scope struct {
+					Name    string `json:"name"`
+					Version string `json:"version"`
+				} `json:"scope"`
+				LogRecords []otlpLogRecord `json:"logRecords"`
+			} `json:"scopeLogs"`
+		} `json:"resourceLogs"`
+	}
+)
+
+// reportScope is the instrumentation scope of every report record
+// (host/telemetry/report.Name).
+const reportScope = "host.report"
+
+// parseCollector reads text, the collector's lines (one received request
+// each), as report record batches. It refuses, rather than skips, a request
+// that is not one: a line that is not that OTLP/JSON or carries a field
+// host/otlplog does not write, a scope other than host.report, a record with
+// a body or no event name, an attribute that is not a string, integer or
+// boolean or is named twice, and a request with no record.
+func parseCollector(text string) ([]otlpRecord, error) {
 	var out []otlpRecord
-	for _, line := range strings.Split(readFrom(c.file, mark), "\n") {
+	for n, line := range strings.Split(text, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		var doc struct {
-			ResourceLogs []struct {
-				Resource  struct{ Attributes []kv } `json:"resource"`
-				ScopeLogs []struct {
-					Scope      struct{ Name string } `json:"scope"`
-					LogRecords []struct {
-						EventName    string `json:"eventName"`
-						TimeUnixNano string `json:"timeUnixNano"`
-						Attributes   []kv   `json:"attributes"`
-					} `json:"logRecords"`
-				} `json:"scopeLogs"`
-			} `json:"resourceLogs"`
+		req := n + 1
+		dec := json.NewDecoder(strings.NewReader(line))
+		dec.DisallowUnknownFields()
+		var doc otlpDoc
+		if err := dec.Decode(&doc); err != nil {
+			return nil, fmt.Errorf("request %d is not a report record batch: %v", req, err)
 		}
-		if err := json.Unmarshal([]byte(line), &doc); err != nil {
-			t.Fatalf("the collector's file %s holds a line that is not OTLP/JSON: %v\n%s", c.file, err, line)
+		if dec.More() {
+			return nil, fmt.Errorf("request %d holds more than one document", req)
 		}
-		flat := func(attrs []kv) map[string]string {
-			m := map[string]string{}
-			for _, a := range attrs {
-				m[a.Key] = string(a.Value)
-			}
-			return m
-		}
+		found := 0
 		for _, rl := range doc.ResourceLogs {
+			resource, err := otlpAttrs(rl.Resource.Attributes)
+			if err != nil {
+				return nil, fmt.Errorf("request %d resource: %v", req, err)
+			}
 			for _, sl := range rl.ScopeLogs {
-				if sl.Scope.Name != "host.report" {
-					continue
+				if sl.Scope.Name != reportScope {
+					return nil, fmt.Errorf("request %d carries scope %q, not %s", req, sl.Scope.Name, reportScope)
 				}
 				for _, lr := range sl.LogRecords {
+					if lr.EventName == "" {
+						return nil, fmt.Errorf("request %d carries a record with no event name", req)
+					}
+					if lr.Body != nil && lr.Body.StringValue != "" {
+						return nil, fmt.Errorf("request %d record %s carries a body %q; report records carry none", req, lr.EventName, lr.Body.StringValue)
+					}
+					attrs, err := otlpAttrs(lr.Attributes)
+					if err != nil {
+						return nil, fmt.Errorf("request %d record %s: %v", req, lr.EventName, err)
+					}
 					var ns int64
-					_, _ = fmt.Sscan(lr.TimeUnixNano, &ns)
-					out = append(out, otlpRecord{Resource: flat(rl.Resource.Attributes), Scope: sl.Scope.Name,
-						Event: lr.EventName, Time: time.Unix(0, ns), Attrs: flat(lr.Attributes)})
+					if _, err := fmt.Sscan(lr.TimeUnixNano, &ns); err != nil {
+						return nil, fmt.Errorf("request %d record %s time %q: %v", req, lr.EventName, lr.TimeUnixNano, err)
+					}
+					out = append(out, otlpRecord{Resource: resource, Scope: sl.Scope.Name, Event: lr.EventName, Time: time.Unix(0, ns), Attrs: attrs})
+					found++
 				}
 			}
 		}
+		if found == 0 {
+			return nil, fmt.Errorf("request %d carries no report record", req)
+		}
 	}
-	return out
+	return out, nil
+}
+
+// otlpAttrs flattens kvs to key and value's JSON text, refusing a key named
+// twice and a value that is not exactly one string, integer or boolean.
+func otlpAttrs(kvs []otlpKV) (map[string]string, error) {
+	m := map[string]string{}
+	for _, a := range kvs {
+		if _, dup := m[a.Key]; dup {
+			return nil, fmt.Errorf("attribute %q is named twice", a.Key)
+		}
+		dec := json.NewDecoder(strings.NewReader(string(a.Value)))
+		dec.DisallowUnknownFields()
+		var v otlpValue
+		if err := dec.Decode(&v); err != nil {
+			return nil, fmt.Errorf("attribute %q value %s: %v", a.Key, a.Value, err)
+		}
+		set := 0
+		for _, ok := range []bool{v.StringValue != nil, v.IntValue != nil, v.BoolValue != nil} {
+			if ok {
+				set++
+			}
+		}
+		if set != 1 {
+			return nil, fmt.Errorf("attribute %q value %s is not one string, integer or boolean", a.Key, a.Value)
+		}
+		m[a.Key] = string(a.Value)
+	}
+	return m, nil
 }
 
 // identityRows counts the installation identifiers home's database holds
@@ -326,13 +450,28 @@ func fileMark(t *testing.T, path string) int64 {
 	return info.Size()
 }
 
-// readFrom is path's content past mark; empty when it is shorter or unreadable.
-func readFrom(path string, mark int64) string {
+// capture is path's content past mark. Evidence the preflight established
+// must still be there: a file that cannot be read, or holds fewer bytes than
+// mark (truncated or replaced), is an error, never an empty capture.
+func capture(path string, mark int64) (string, error) {
 	data, err := os.ReadFile(path)
-	if err != nil || int64(len(data)) < mark {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("reading the evidence %s: %w", path, err)
 	}
-	return string(data[mark:])
+	if int64(len(data)) < mark {
+		return "", fmt.Errorf("the evidence %s holds %d bytes, fewer than the %d already read: it was truncated or replaced", path, len(data), mark)
+	}
+	return string(data[mark:]), nil
+}
+
+// mustCapture is capture, failing the scenario on its error.
+func mustCapture(t *testing.T, path string, mark int64) string {
+	t.Helper()
+	text, err := capture(path, mark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
 }
 
 // sharingRows are the sharing page's sender rows in the active tab: kind to
@@ -435,6 +574,28 @@ func m5Turn(t *testing.T, drive *chromium, p *tlsProxy, r m5Route, origin, sid, 
 		drive.eval(t, `!!document.getElementById('composer-cancel')`, &busy)
 		return !busy
 	})
+}
+
+// m5RefusedTurn sends text in session sid while the off-switch withholds the
+// model-request permit and waits for the refusal: a new turn ending with a
+// reason other than completed, or an error notice. It never waits for a model
+// request, which must not go out; the caller checks the capture for that.
+func m5RefusedTurn(t *testing.T, drive *chromium, origin, sid, text string) {
+	t.Helper()
+	drive.openSession(t, origin, sid)
+	var turns int
+	drive.eval(t, `document.querySelectorAll('#transcript .t-turn[data-reason]').length`, &turns)
+	drive.prompt(t, text)
+	var outcome string
+	waitUntil(t, 2*time.Minute, "the refusal of the turn "+text, func() bool {
+		drive.eval(t, fmt.Sprintf(`(() => { const n = document.querySelector('.notice-error'); if (n) return 'notice ' + (n.dataset.code || n.textContent.trim());
+  const ts = document.querySelectorAll('#transcript .t-turn[data-reason]'); return ts.length > %d ? 'turn ' + ts[ts.length - 1].dataset.reason : ''; })()`, turns), &outcome)
+		return outcome != ""
+	})
+	if outcome == "turn completed" {
+		t.Errorf("the turn %q completed with the off-switch on, want it refused", text)
+	}
+	t.Logf("the turn %q under the off-switch: %s", text, outcome)
 }
 
 // identityID is home's installation identifier (human/identity's record), ""

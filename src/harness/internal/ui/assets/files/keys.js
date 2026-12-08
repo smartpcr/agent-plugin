@@ -115,6 +115,13 @@
   }
 
   window.dshKeys = {
+    // shortcut is the command a key is performing right now ('' otherwise):
+    // a submit handler that sends its own request (the composer's fetch) reads
+    // it while the key's submit event is dispatched and names it in
+    // X-Dsh-Shortcut, as htmx:configRequest does below for htmx's requests.
+    shortcut: function () {
+      return shortcut;
+    },
     // list is every command with the chord that applies here, its default,
     // and whether this device overrides it; editable is false while the
     // stored record cannot be read.

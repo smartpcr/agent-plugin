@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,10 +43,12 @@ import (
 //dsh:scenario DH-E-HOST-3
 func TestNothingReachesTheNetworkByDefault(t *testing.T) {
 	scenario.Run(t, "DH-E-HOST-3", scenario.Needs{Bin: true, Deadline: 3 * time.Hour}, func(s *scenario.S) {
+		// Registered before the preflights, so a failing probe still stops
+		// the services and keeps or deletes the evidence.
+		m5Cleanup(t, "DSH_SCENARIO_HOST3_CLEANUP", "stops the proxy and deletes its CA and capture; {keep} is true when the capture is kept")
 		proxy := preflightTLSProxy(t)
 		col := preflightCollector(t, proxy)
 		drive := m5Chromium(t)
-		m5Cleanup(t, "DSH_SCENARIO_HOST3_CLEANUP", "stops the proxy and deletes its CA and capture; {keep} is true when the capture is kept")
 		idle, err := time.ParseDuration(need(t, "DSH_SCENARIO_HOST3_IDLE", "how long the host idles after the turns, a Go duration"))
 		if err != nil {
 			t.Fatalf("DSH_SCENARIO_HOST3_IDLE: %v", err)
@@ -62,13 +65,13 @@ func TestNothingReachesTheNetworkByDefault(t *testing.T) {
 		// intervals, update checks) must not reach out either.
 		hold(t, idle)
 
-		for _, u := range proxy.urls(mark) {
+		for _, u := range proxy.urls(t, mark) {
 			if !slices.Contains(r.hosts, u.Hostname()) {
 				t.Errorf("a request left for %s, not the model provider %v", u.Redacted(), r.hosts)
 			}
 		}
-		if got := col.records(t, col.mark); len(got) != 0 {
-			t.Errorf("the collector received %d dsh records under default settings: %+v", len(got), got)
+		if got := strings.TrimSpace(col.since(t, col.mark)); got != "" {
+			t.Errorf("the collector received requests under default settings:\n%s", got)
 		}
 		if n := identityRows(t, s.Home); n != 0 {
 			t.Errorf("the home holds %d installation identifier(s); none is made while nothing is shared", n)
@@ -80,6 +83,10 @@ func TestNothingReachesTheNetworkByDefault(t *testing.T) {
 		if len(rows) != 13 {
 			t.Errorf("the sharing page lists %d kinds, want the registry's 13", len(rows))
 		}
+		// PLAN GAP (Stage 3.1 iteration 3): the row's "every kind off or
+		// unavailable" predates web-fetch's per-origin default (host/sharing
+		// reads it on with no permitted origin); the expected states await
+		// the plan's correction, so the row's text is checked as written.
 		for _, row := range rows {
 			if row.State != "off" && row.State != "unavailable" {
 				t.Errorf("kind %s reads %q under default settings, want off or unavailable", row.Kind, row.State)

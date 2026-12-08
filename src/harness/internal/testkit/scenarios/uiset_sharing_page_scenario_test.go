@@ -48,10 +48,10 @@ import (
 //dsh:scenario DH-E-UISET-2
 func TestTheSharingPageTurnsEachKindOnAndOff(t *testing.T) {
 	scenario.Run(t, "DH-E-UISET-2", scenario.Needs{Bin: true, Deadline: time.Hour}, func(s *scenario.S) {
+		m5Cleanup(t, "DSH_SCENARIO_UISET2_CLEANUP", "stops the collector and the proxy and deletes their files; {keep} is true when the collector's file is kept")
 		drive := m5Chromium(t)
 		proxy := preflightTLSProxy(t)
 		col := preflightCollector(t, proxy)
-		m5Cleanup(t, "DSH_SCENARIO_UISET2_CLEANUP", "stops the collector and the proxy and deletes their files; {keep} is true when the collector's file is kept")
 		logLine, err := regexp.Compile(need(t, "DSH_SCENARIO_UISET2_LOG_LINE", "a regular expression only a session-log line matches in a model request"))
 		if err != nil {
 			t.Fatalf("DSH_SCENARIO_UISET2_LOG_LINE: %v", err)
@@ -69,14 +69,15 @@ func TestTheSharingPageTurnsEachKindOnAndOff(t *testing.T) {
 		sid := drive.newSessionOn(t, origin, s.Workspace, r.route, r.model)
 		pm := proxy.mark(t)
 		m5Turn(t, drive, proxy, r, origin, sid, "Say hello.")
-		if got := strings.TrimSpace(readFrom(col.file, col.mark)); got != "" {
+		if got := strings.TrimSpace(col.since(t, col.mark)); got != "" {
 			t.Errorf("(1) the collector received a request with every switch off:\n%s", got)
 		}
-		if logLine.MatchString(proxy.since(pm)) {
+		if logLine.MatchString(proxy.since(t, pm)) {
 			t.Error("(1) a model request carried session-log lines with session-log upload off")
 		}
 
-		// (2) Analytics alone: only declared events.
+		// (2) Analytics alone: only declared events. records refuses any
+		// request that is not a report record batch, so nothing else was sent.
 		drive.openSharing(t, origin)
 		drive.toggleKind(t, origin, "sharing-analytics-switch", "sharing-analytics", "on")
 		useThePage(t, drive, origin, s.Workspace, r, sid, "Name a colour.")
@@ -89,7 +90,6 @@ func TestTheSharingPageTurnsEachKindOnAndOff(t *testing.T) {
 		for _, rec := range recs {
 			checkDeclared(t, rec, id)
 		}
-		onlyReports(t, "(2)", readFrom(col.file, col.mark))
 
 		// (3) Session-log upload alone: the lines ride the model request.
 		drive.openSharing(t, origin)
@@ -97,10 +97,10 @@ func TestTheSharingPageTurnsEachKindOnAndOff(t *testing.T) {
 		drive.toggleKind(t, origin, "sharing-session-log-contribution-switch", "sharing-session-log-contribution", "on")
 		cm, pm := fileMark(t, col.file), proxy.mark(t)
 		m5Turn(t, drive, proxy, r, origin, sid, "Count to three.")
-		if !logLine.MatchString(proxy.since(pm)) {
+		if !logLine.MatchString(proxy.since(t, pm)) {
 			t.Errorf("(3) with session-log upload on, no model request carried a line matching %s", logLine)
 		}
-		if got := strings.TrimSpace(readFrom(col.file, cm)); got != "" {
+		if got := strings.TrimSpace(col.since(t, cm)); got != "" {
 			t.Errorf("(3) the collector received a request with only session-log upload on:\n%s", got)
 		}
 
@@ -113,16 +113,18 @@ func TestTheSharingPageTurnsEachKindOnAndOff(t *testing.T) {
 			}
 		}
 		cm, pm = fileMark(t, col.file), proxy.mark(t)
-		m5Turn(t, drive, proxy, r, origin, sid, "Name a fruit.")
+		// The switch withholds the model-request permit: the turn is refused,
+		// and no model request may go out to wait for.
+		m5RefusedTurn(t, drive, origin, sid, "Name a fruit.")
 		useThePage(t, drive, origin, s.Workspace, r, sid, "Name a tree.")
 		// The no-send window the row watches: past the reporter's flush
 		// interval, a record let through would have arrived.
 		hold(t, 2*time.Minute)
-		if got := strings.TrimSpace(readFrom(col.file, cm)); got != "" {
+		if got := strings.TrimSpace(col.since(t, cm)); got != "" {
 			t.Errorf("(4) the collector received a request with the off-switch on:\n%s", got)
 		}
-		if logLine.MatchString(proxy.since(pm)) {
-			t.Error("(4) a model request carried session-log lines with the off-switch on")
+		if got := urlsIn(proxy.since(t, pm)); len(got) != 0 {
+			t.Errorf("(4) %d request(s) left through the proxy with the off-switch on: %v", len(got), got)
 		}
 		stopHost(t, h)
 
@@ -131,15 +133,4 @@ func TestTheSharingPageTurnsEachKindOnAndOff(t *testing.T) {
 		drive.openSharing(t, origin)
 		checkLockedSwitch(t, drive, "1")
 	})
-}
-
-// onlyReports fails unless every request in captured, the collector's lines,
-// is a report record batch (scope host.report): no other kind sent.
-func onlyReports(t *testing.T, step, captured string) {
-	t.Helper()
-	for i, line := range strings.Split(strings.TrimSpace(captured), "\n") {
-		if !strings.Contains(line, `"host.report"`) {
-			t.Errorf("%s the collector's request %d is not a report record batch: %s", step, i+1, line)
-		}
-	}
 }

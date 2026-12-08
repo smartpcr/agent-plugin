@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,10 +56,10 @@ var reportResource = []string{"dsh.installation.id", "host.arch", "os.type", "se
 //dsh:scenario DH-E-HOST-12
 func TestAnalyticsSendsExactlyTheDeclaredCatalog(t *testing.T) {
 	scenario.Run(t, "DH-E-HOST-12", scenario.Needs{Bin: true, Deadline: time.Hour}, func(s *scenario.S) {
+		m5Cleanup(t, "DSH_SCENARIO_HOST12_CLEANUP", "stops the collector and the proxy and deletes the collector's file; {keep} is true when the file is kept")
 		proxy := preflightTLSProxy(t)
 		col := preflightCollector(t, proxy)
 		drive := m5Chromium(t)
-		m5Cleanup(t, "DSH_SCENARIO_HOST12_CLEANUP", "stops the collector and the proxy and deletes the collector's file; {keep} is true when the file is kept")
 		r := m5RouteInputs(t, s, proxy)
 
 		_, origin := m5Launch(t, s, drive, proxy.env(), r.layer, writeLayer(t, reportLayer(col.url)))
@@ -89,8 +90,8 @@ func TestAnalyticsSendsExactlyTheDeclaredCatalog(t *testing.T) {
 		// The no-send window the row watches: past the reporter's flush interval,
 		// a record accepted after opt-out would have arrived.
 		hold(t, 2*time.Minute)
-		if after := col.records(t, mark); len(after) != 0 {
-			t.Errorf("%d records arrived after opting out of analytics: %+v", len(after), after)
+		if after := strings.TrimSpace(col.since(t, mark)); after != "" {
+			t.Errorf("requests arrived after opting out of analytics:\n%s", after)
 		}
 	})
 }
