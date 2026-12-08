@@ -847,5 +847,8 @@
   "speech.busy": "The speech provider is busy with other recordings; try again shortly.",
   "speech.timeout": "The speech provider took too long to transcribe the recording.",
   "speech.failed": "The speech provider could not transcribe the recording.",
-  "speech.sharing-off": "Sending recordings to the speech service is turned off in data sharing."
+  "speech.sharing-off": "Sending recordings to the speech service is turned off in data sharing.",
+  "speech.providers": "Speech providers",
+  "speech.none": "No speech provider is registered.",
+  "speech.selected": "selected"
 }

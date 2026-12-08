@@ -1,0 +1,18 @@
+# x.speech: the experimental speech bundle (x-cua-browser-voice.md §6.1,
+# DH-D-XCUA-4, M5-OPT-1). Default-off: no shipped profile stacks it. An operator
+# opts in per installation by stacking it over the web profile
+# (`dsh --profile web --layer <copy of this file>`, or the same operations in
+# <home>/config/layer.yml). It mounts the registry with its routes; both
+# providers are inserted disabled, since each needs the operator's own settings:
+# x.speech.command the recognition program (command and args), x.speech.remote
+# the endpoint url (a sender, gated by the speech-audio sharing switch, which
+# stays off until the user turns it on). Nothing here downloads a recogniser.
+- insert:
+    - id: x.speech
+      name: x.speech
+    - id: x.speech.command
+      name: x.speech.command
+      disabled: true
+    - id: x.speech.remote
+      name: x.speech.remote
+      disabled: true

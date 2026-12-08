@@ -850,5 +850,8 @@
   "speech.busy": "语音提供方正在处理其他录音，请稍后再试。",
   "speech.timeout": "语音提供方转写该录音耗时过长。",
   "speech.failed": "语音提供方未能转写该录音。",
-  "speech.sharing-off": "数据共享设置已关闭向语音服务发送录音。"
+  "speech.sharing-off": "数据共享设置已关闭向语音服务发送录音。",
+  "speech.providers": "语音提供方",
+  "speech.none": "尚未注册任何语音提供方。",
+  "speech.selected": "已选择"
 }

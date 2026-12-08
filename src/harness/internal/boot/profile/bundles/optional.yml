@@ -412,3 +412,20 @@
   reason: >-
     Page-view and shortcut events through host.report; analytics is off by
     default, so only a layer the user adds inserts it.
+# The experimental speech family (DH-D-XCUA-4, C206) is default-off: only the
+# x.speech bundle inserts it, and no shipped profile stacks that bundle.
+- name: x.speech
+  owner: X4
+  reason: >-
+    The speech registry with its routes; experimental and default-off, so only a
+    layer stacking the x.speech bundle inserts it.
+- name: x.speech.command
+  owner: X4
+  reason: >-
+    The operator-command speech provider; needs the operator's recogniser command,
+    so the x.speech bundle inserts it disabled.
+- name: x.speech.remote
+  owner: X4
+  reason: >-
+    The remote speech provider, a sender under the speech-audio sharing switch;
+    needs the operator's endpoint, so the x.speech bundle inserts it disabled.

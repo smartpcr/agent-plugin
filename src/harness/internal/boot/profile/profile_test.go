@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/loader"
@@ -329,8 +330,10 @@ func TestBundlesParseAndResolve(t *testing.T) {
 		}
 	}
 	for _, name := range BundleNames() {
-		if !used[name] {
-			t.Errorf("bundle %s is used by no profile", name)
+		// An experimental bundle (x.*) is default-off: an operator stacks it,
+		// no profile may.
+		if experimental := strings.HasPrefix(name, "x."); used[name] == experimental {
+			t.Errorf("bundle %s: used by a profile = %v, experimental = %v", name, used[name], experimental)
 		}
 		layer, err := Bundle(name)
 		if err != nil {
@@ -381,4 +384,49 @@ func insertsOf(layer loader.Layer) loader.Layer {
 		}
 	}
 	return out
+}
+
+// Speech is default-off: the shipped web profile mounts no x.* entry, and the
+// x.speech bundle stacked over it mounts the registry with both providers
+// inserted disabled until the operator configures one.
+func TestSpeechBundleOptIn(t *testing.T) {
+	def, err := Lookup(Web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layers, err := BundleLayers(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	speechEntries := func(tree []loader.EntryOptions) map[string]bool {
+		got := map[string]bool{}
+		walkEntries(tree, nil, func(e loader.EntryOptions, _ []loader.EntryOptions) {
+			if strings.HasPrefix(e.Name, "x.") {
+				got[e.Name] = !e.Disabled
+			}
+		})
+		return got
+	}
+	shipped, _, err := Compose(def, layers)
+	if err != nil && herr.Kind(err) != ReasonMissingRequired {
+		t.Fatal(err)
+	}
+	if got := speechEntries(shipped); len(got) != 0 {
+		t.Errorf("the shipped web profile mounts %v", got)
+	}
+	opt, err := Bundle("x.speech")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, issues, err := Compose(def, append(slices.Clone(layers), opt))
+	if err != nil && herr.Kind(err) != ReasonMissingRequired {
+		t.Fatal(err)
+	}
+	if len(issues) > 0 {
+		t.Errorf("issues: %v", issues)
+	}
+	want := map[string]bool{"x.speech": true, "x.speech.command": false, "x.speech.remote": false}
+	if got := speechEntries(tree); !maps.Equal(got, want) {
+		t.Errorf("web + x.speech mounts %v, want %v", got, want)
+	}
 }

@@ -1,0 +1,218 @@
+package core_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/wave"
+)
+
+type who struct{ p access.Principal }
+
+func (w who) ID() string                  { return "peer-" + w.p.ID }
+func (w who) Principal() access.Principal { return w.p }
+func (who) Context() context.Context      { return context.Background() }
+func (w who) FormToken() string           { return "form-" + w.p.ID }
+
+// anySession resolves every session id to itself.
+type anySession struct{}
+
+func (anySession) Resolve(_ context.Context, f access.From, v string) ([]access.Resource, error) {
+	if f.Kind() != access.FromSession {
+		return nil, access.ErrNoResolver
+	}
+	return []access.Resource{{Kind: access.ResourceSession, ID: v}}, nil
+}
+
+var (
+	reader   = access.Principal{Kind: "share", ID: "reader"}
+	operator = access.Principal{Kind: "share", ID: "operator"}
+)
+
+type routeRig struct {
+	routes *web.Routes
+	reg    *core.Registry
+	who    access.Principal
+}
+
+// newRouteRig mounts the speech routes over a registry holding ps, with a
+// reader and an operator granted on session s1 beside the owner.
+func newRouteRig(t *testing.T, ps ...speech.Provider) *routeRig {
+	t.Helper()
+	reg, _ := newRegistry(t, core.Config{DefaultProvider: "local", MaxAudioBytes: 64 << 10}, ps...)
+	root := testkit.Tree(t)
+	f, err := root.Use(access.Component, cordis.None{})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err)
+	}
+	acc, err := access.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := access.NewGrants(acc)
+	if err := acc.RegisterPolicy(nil, "share", grants); err != nil {
+		t.Fatal(err)
+	}
+	for p, name := range map[access.Principal]string{reader: "reader", operator: "operator"} {
+		role, _ := access.SessionRole(name)
+		if err := grants.Grant(p, access.Binding{Role: role, Resource: access.Resource{Kind: access.ResourceSession, ID: "s1"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &routeRig{reg: reg, who: access.OwnerPrincipal()}
+	r.routes = web.New(web.Config{}, web.Options{Access: acc, Resolver: anySession{},
+		Peer: func(*http.Request) (listen.Peer, bool) { return who{r.who}, true }})
+	if _, err := r.routes.Handle(root, core.Routes(core.RouteDeps{Registry: reg, Log: t.Logf})...); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *routeRig) serve(req *http.Request) *httptest.ResponseRecorder {
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("HX-Request", "true")
+	rec := httptest.NewRecorder()
+	r.routes.ServeHTTP(rec, req)
+	return rec
+}
+
+func (r *routeRig) dictate(t *testing.T, sid, query string, wav []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	if err := mw.WriteField(web.TokenField, who{r.who}.FormToken()); err != nil {
+		t.Fatal(err)
+	}
+	if wav != nil {
+		w, err := mw.CreateFormFile(core.AudioPart, "clip.wav")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write(wav)
+	}
+	mw.Close()
+	req := httptest.NewRequest(http.MethodPost, "/sessions/"+sid+"/speech?"+query, &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	// The dictation client reads a refusal's reason from the JSON problem and
+	// the transcript as a fragment.
+	req.Header.Set("Accept", web.MediaProblem+", text/html")
+	return r.serve(req)
+}
+
+func (r *routeRig) choose(provider, language string) *httptest.ResponseRecorder {
+	form := url.Values{web.TokenField: {who{r.who}.FormToken()}, "provider": {provider}, "language": {language}}
+	req := httptest.NewRequest(http.MethodPut, core.SelectionPath, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", web.MediaProblem+", text/html")
+	return r.serve(req)
+}
+
+func reasonOf(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var p web.Problem
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatalf("problem %q: %v", rec.Body, err)
+	}
+	return p.Reason
+}
+
+// speech.transcribe answers the transcript tagged with the client's draft
+// revision for the owner and an operator of the session; a reader, who may not
+// prompt, is refused before any provider runs. Errors keep their speech reason
+// with their status (DH-D-XCUA-4).
+func TestTranscribeRoute(t *testing.T) {
+	l := local()
+	r := newRouteRig(t, l, cloud())
+	clip := wave.Silence(time.Second)
+
+	rec := r.dictate(t, "s1", "revision=4", clip)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "hello from local") || !strings.Contains(body, `data-revision="4"`) {
+		t.Fatalf("owner: %d %s", rec.Code, body)
+	}
+	r.who = operator
+	if rec := r.dictate(t, "s1", "provider=remote&language=zh", clip); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "hello from remote") {
+		t.Fatalf("operator: %d %s", rec.Code, rec.Body)
+	}
+	calls := l.calls
+	r.who = reader
+	if rec := r.dictate(t, "s1", "", clip); rec.Code != http.StatusForbidden {
+		t.Fatalf("reader: %d %s", rec.Code, rec.Body)
+	}
+	r.who = operator
+	if rec := r.dictate(t, "s2", "", clip); rec.Code != http.StatusForbidden {
+		t.Fatalf("operator of another session: %d %s", rec.Code, rec.Body)
+	}
+	if l.calls != calls {
+		t.Fatal("a refused principal reached the provider")
+	}
+
+	r.who = access.OwnerPrincipal()
+	for name, tc := range map[string]struct {
+		query  string
+		wav    []byte
+		status int
+		reason string
+	}{
+		"unknown provider": {"provider=nope", clip, http.StatusNotFound, string(speech.ReasonUnknownProvider)},
+		"language":         {"language=zh", clip, http.StatusUnprocessableEntity, string(speech.ReasonUnsupportedLanguage)},
+		"not audio":        {"", []byte("not a recording"), http.StatusUnprocessableEntity, string(speech.ReasonInvalidAudio)},
+		"no recording":     {"", nil, http.StatusUnprocessableEntity, string(speech.ReasonInvalidAudio)},
+		"too large":        {"", wave.Silence(3 * time.Second), http.StatusRequestEntityTooLarge, string(speech.ReasonTooLarge)},
+	} {
+		rec := r.dictate(t, "s1", tc.query, tc.wav)
+		if rec.Code != tc.status || reasonOf(t, rec) != tc.reason {
+			t.Errorf("%s: %d %s, want %d %s", name, rec.Code, rec.Body, tc.status, tc.reason)
+		}
+	}
+	l.err = context.DeadlineExceeded
+	if rec := r.dictate(t, "s1", "", clip); rec.Code != http.StatusServiceUnavailable || reasonOf(t, rec) != string(speech.ReasonTimeout) || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("timeout: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+}
+
+// speech.view lists each provider with its location and the selection for any
+// admitted principal; speech.select is the owner's, checks the provider and
+// language before changing anything, and applies both.
+func TestViewAndSelectRoutes(t *testing.T) {
+	r := newRouteRig(t, local(), cloud())
+	r.who = reader
+	req := httptest.NewRequest(http.MethodGet, core.ViewPath, nil)
+	rec := r.serve(req)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `data-provider="local" data-location="host-local"`) ||
+		!strings.Contains(body, `data-provider="remote" data-location="cloud"`) || !strings.Contains(body, `aria-current="true"`) {
+		t.Fatalf("view: %d %s", rec.Code, body)
+	}
+	if rec := r.choose("remote", "zh"); rec.Code != http.StatusForbidden || r.reg.Catalog().Selected != "local" {
+		t.Fatalf("reader select: %d, selected %q", rec.Code, r.reg.Catalog().Selected)
+	}
+
+	r.who = access.OwnerPrincipal()
+	if rec := r.choose("nope", ""); rec.Code != http.StatusNotFound || r.reg.Catalog().Selected != "local" {
+		t.Fatalf("unknown: %d %s", rec.Code, rec.Body)
+	}
+	if rec := r.choose("local", "zh"); rec.Code != http.StatusUnprocessableEntity || r.reg.Language() != speech.AutoLanguage {
+		t.Fatalf("unlisted language: %d %s, language %q", rec.Code, rec.Body, r.reg.Language())
+	}
+	if rec := r.choose("remote", "zh"); rec.Code != http.StatusOK || r.reg.Catalog().Selected != "remote" || r.reg.Language() != "zh" {
+		t.Fatalf("select: %d %s, selected %q %q", rec.Code, rec.Body, r.reg.Catalog().Selected, r.reg.Language())
+	}
+	if rec := r.dictate(t, "s1", "", wave.Silence(time.Second)); !strings.Contains(rec.Body.String(), "hello from remote") {
+		t.Fatalf("after select: %d %s", rec.Code, rec.Body)
+	}
+}

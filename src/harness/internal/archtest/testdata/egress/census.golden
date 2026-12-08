@@ -85,5 +85,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree	never dials: 
 github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	the supplier: the one owner of outbound clients, proxy policy, extra certificate authorities and the dial guard (DH-D-UTIL-2)
 github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	local only: dials the session bus over a unix socket on Linux
 github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	never dials: reads the peer process of an accepted local connection (net.Conn, net.Addr)
+github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core	never dials: inbound http.Handler speech.transcribe, speech.view and speech.select routes; recognition goes through the registered providers
+github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/remote	supplied by egress: the remote speech provider sends through egress.Service.Client under a speech-audio sharing permit; builds no client of its own
 github.com/spf13/pflag	never dials: imports net only for net.IP and net.IPNet flag values
 golang.org/x/sys/windows	never dials: imports net only for socket address types of its system calls

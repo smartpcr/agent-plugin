@@ -1,0 +1,243 @@
+package core
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"html/template"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
+)
+
+// Route names and paths (x-cua-browser-voice.md §6.1).
+const (
+	RouteTranscribe = "speech.transcribe"
+	RouteView       = "speech.view"
+	RouteSelect     = "speech.select"
+	ViewPath        = "/speech"
+	SelectionPath   = "/speech/selection"
+	// AudioPart is the multipart part of POST /sessions/{sid}/speech that
+	// carries the recording (audio/wav).
+	AudioPart = "audio"
+	// formSlack is what the multipart framing and the token may add to a body.
+	formSlack = 64 << 10
+)
+
+// RouteDeps are what the routes call: the registry, and the live settings form
+// (nil, or not provided: the selection is kept in memory only) that stores a
+// selection in the writable layer.
+type RouteDeps struct {
+	Registry *Registry
+	Settings func() (*settings.Service, bool)
+	Log      func(format string, args ...any)
+}
+
+type selectForm struct {
+	Provider string `json:"provider,omitempty"`
+	Language string `json:"language,omitempty"`
+}
+
+// Routes are speech.transcribe, speech.view and speech.select. A transcription
+// is a streamed multipart POST (the recording as the AudioPart part) on a
+// session, admitted for a principal that may prompt the session; it writes no
+// session event. The view is any admitted principal's; the selection the owner's.
+func Routes(d RouteDeps) []web.Route {
+	return []web.Route{
+		{Name: RouteTranscribe, Method: http.MethodPost, Pattern: "/sessions/{sid}/speech", Kind: web.Upload,
+			Access: access.On(access.Session("sid")), Limits: web.Limits{MaxFormBytes: d.Registry.MaxAudioBytes() + formSlack},
+			Handle: d.transcribe},
+		{Name: RouteView, Method: http.MethodGet, Pattern: ViewPath, Kind: web.Fragment, Access: access.Admitted(), Handle: d.view},
+		{Name: RouteSelect, Method: http.MethodPut, Pattern: SelectionPath, Kind: web.Action, Access: access.Owner(),
+			Form: &selectForm{}, Handle: d.choose},
+	}
+}
+
+// transcribe answers the transcript as a fragment carrying the draft revision
+// the client sent, so the composer inserts it only into that revision; nothing
+// is sent and nothing is written to the session.
+func (d RouteDeps) transcribe(rq *web.Request) web.Response {
+	u := rq.URL()
+	q := u.Query()
+	req := speech.Request{Provider: q.Get("provider"), Language: q.Get("language")}
+	wav, err := audioOf(rq.Multipart(), d.Registry.MaxAudioBytes())
+	if err != nil {
+		return d.problemOf(err, req.Provider, req.Language)
+	}
+	req.WAV = wav
+	t, err := d.Registry.Transcribe(rq.Context(), req)
+	if err != nil {
+		return d.problemOf(err, req.Provider, req.Language)
+	}
+	return web.View(transcriptView, transcriptData{Text: t.Text, Revision: q.Get("revision")})
+}
+
+// audioOf reads the AudioPart part, at most limit bytes; any other part is
+// skipped. A missing part is speech/invalid-audio, a longer one speech/too-large.
+func audioOf(mr *multipart.Reader, limit int64) ([]byte, error) {
+	if mr == nil {
+		return nil, herr.New(speech.ReasonInvalidAudio, "the request carries no recording")
+	}
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			return nil, herr.New(speech.ReasonInvalidAudio, "the request carries no recording")
+		}
+		if err != nil {
+			return nil, herr.Wrap(speech.ReasonInvalidAudio, err, "the recording could not be read")
+		}
+		if part.FormName() != AudioPart {
+			part.Close()
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(part, limit+1))
+		part.Close()
+		switch {
+		case err != nil:
+			return nil, herr.Wrap(speech.ReasonInvalidAudio, err, "the recording could not be read")
+		case int64(len(b)) > limit:
+			return nil, herr.Newf(speech.ReasonTooLarge, "the recording is over the limit of %d bytes", limit)
+		}
+		return b, nil
+	}
+}
+
+func (d RouteDeps) view(*web.Request) web.Response {
+	return web.View(settingsView, settingsData{Catalog: d.Registry.Catalog(), Language: d.Registry.Language()})
+}
+
+// choose checks the selection against the registry, stores it in the writable
+// layer through the settings form when one is mounted, then applies it.
+func (d RouteDeps) choose(rq *web.Request) web.Response {
+	f, bad := web.FormAs[*selectForm](rq)
+	if bad != nil {
+		return bad
+	}
+	if err := d.Registry.Check(f.Provider, f.Language); err != nil {
+		return d.problemOf(err, f.Provider, f.Language)
+	}
+	if p := d.store(rq.Context(), f); p != nil {
+		return p
+	}
+	if err := d.Registry.Configure(f.Provider, f.Language); err != nil {
+		return d.problemOf(err, f.Provider, f.Language)
+	}
+	return d.view(rq)
+}
+
+// store writes defaultProvider and language to the x.speech entry of the
+// writable layer; without a settings form nothing is stored.
+func (d RouteDeps) store(ctx context.Context, f *selectForm) *web.Problem {
+	if d.Settings == nil {
+		return nil
+	}
+	s, ok := d.Settings()
+	if !ok || s == nil {
+		return nil
+	}
+	form, err := s.Describe()
+	if err != nil {
+		return d.internal("read the settings", err)
+	}
+	id := ""
+	for _, e := range form.Entries {
+		if e.Name == Name {
+			id = e.ID
+		}
+	}
+	if id == "" {
+		return d.internal("find the x.speech entry", errors.New("no live x.speech entry"))
+	}
+	rev := form.Revision
+	for _, field := range []struct{ path, value string }{{"config.defaultProvider", f.Provider}, {"config.language", f.Language}} {
+		v, _ := json.Marshal(field.value)
+		if field.value == "" {
+			v = []byte("null")
+		}
+		res := s.Apply(ctx, rev, id, field.path, v)
+		switch res.Status {
+		case settings.Applied:
+			rev = res.Revision
+		case settings.Stale:
+			return &web.Problem{Status: http.StatusConflict, Code: web.CodeSettingsConflict, Version: res.Revision}
+		default:
+			return d.internal("store "+field.path, res.Err)
+		}
+	}
+	return nil
+}
+
+func (d RouteDeps) internal(what string, err error) *web.Problem {
+	if d.Log != nil {
+		d.Log("x.speech: %s: %v", what, err)
+	}
+	return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+}
+
+// problemOf answers a speech error: the status of its own (outermost) reason,
+// the reason named for a client and the reason's message in the request's
+// language; the error's detail goes only to the log.
+func (d RouteDeps) problemOf(err error, provider, language string) *web.Problem {
+	reason := speech.ReasonFailed
+	var e *herr.Error
+	if errors.As(err, &e) && slices.Contains(speech.Reasons, herr.Reason(e.Reason())) {
+		reason = herr.Reason(e.Reason())
+	}
+	if d.Log != nil {
+		d.Log("x.speech: %v", err)
+	}
+	p := &web.Problem{Status: http.StatusInternalServerError, Reason: string(reason),
+		Key: msg.Key(strings.Replace(string(reason), "/", ".", 1))}
+	switch reason {
+	case speech.ReasonUnavailable:
+		p.Status, p.RetryAfter, p.Args = http.StatusServiceUnavailable, 5, []any{cmp.Or(provider, "-")}
+	case speech.ReasonBusy, speech.ReasonTimeout:
+		p.Status, p.RetryAfter = http.StatusServiceUnavailable, 1
+	case speech.ReasonUnknownProvider:
+		p.Status, p.Args = http.StatusNotFound, []any{provider}
+	case speech.ReasonUnsupportedLanguage:
+		p.Status, p.Args = http.StatusUnprocessableEntity, []any{language}
+	case speech.ReasonInvalidAudio:
+		p.Status = http.StatusUnprocessableEntity
+	case speech.ReasonTooLarge:
+		p.Status = http.StatusRequestEntityTooLarge
+	case speech.ReasonSharingOff:
+		p.Status = http.StatusForbidden
+	}
+	return p
+}
+
+type transcriptData struct {
+	Text     string
+	Revision string
+}
+
+type settingsData struct {
+	Catalog  speech.Catalog
+	Language string
+}
+
+var views = template.Must(ui.Template("speech").Parse(
+	`{{define "speech/transcript"}}<output class="speech-transcript" id="speech-transcript" data-revision="{{.Revision}}">{{.Text}}</output>{{end}}` +
+		`{{define "speech/settings"}}<section class="speech-settings" id="speech-settings" data-language="{{.Language}}">` +
+		`<h2>{{t "speech.providers"}}</h2>` +
+		`{{if not .Catalog.Providers}}<p class="speech-none">{{t "speech.none"}}</p>{{end}}` +
+		`<ul>{{range .Catalog.Providers}}<li data-provider="{{.Info.ID}}" data-location="{{.Info.Location}}" data-state="{{.Status.State}}"{{if .Selected}} aria-current="true"{{end}}>` +
+		`{{.Info.Name}}{{if .Info.Endpoint}} <span class="speech-endpoint">{{.Info.Endpoint}}</span>{{end}}` +
+		`{{if .Selected}} <span class="speech-selected">{{t "speech.selected"}}</span>{{end}}</li>{{end}}</ul></section>{{end}}`))
+
+var (
+	transcriptView = ui.Register[transcriptData]("speech/transcript", views)
+	settingsView   = ui.Register[settingsData]("speech/settings", views)
+)

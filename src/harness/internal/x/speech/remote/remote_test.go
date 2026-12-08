@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +131,40 @@ func TestRemoteTranscribesWhileShared(t *testing.T) {
 	ep.Answer(http.StatusInternalServerError, "boom")
 	if _, err := reg.Transcribe(context.Background(), speech.Request{WAV: wav}); outer(err) != speech.ReasonFailed {
 		t.Errorf("a 500 answer: %v", err)
+	}
+	ep.Answer(http.StatusOK, "   ")
+	if _, err := reg.Transcribe(context.Background(), speech.Request{WAV: wav}); outer(err) != speech.ReasonFailed {
+		t.Errorf("a blank answer: %v", err)
+	}
+}
+
+// An endpoint that sends its headers and part of the answer, then stalls, is
+// speech/timeout when the provider's deadline passes, as a stall before the
+// headers is; the permit is released.
+func TestRemoteBodyStallIsATimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"text": "hel`))
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	gate := sharing.New(shared(srv.URL, true), nil)
+	p, err := remote.New(remote.Options{Config: remote.Config{URL: srv.URL, Timeout: 500 * time.Millisecond}, Gate: gate, Egress: egress.New(egress.Config{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Transcribe(context.Background(), wave.Silence(time.Second), speech.AutoLanguage)
+	if outer(err) != speech.ReasonTimeout {
+		t.Fatalf("a stalled body: %v, want speech/timeout", err)
+	}
+	if n := gate.Live(); n != 0 {
+		t.Errorf("the permit was kept: %d live", n)
 	}
 }
 

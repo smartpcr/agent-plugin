@@ -47,7 +47,7 @@ var (
 	}
 	operatorActions = append(slices.Clone(readerActions),
 		"session.prompt", "session.cancel", "session.queue", "session.unqueue",
-		"session.complete", "session.upload")
+		"session.complete", "session.upload", "speech.transcribe")
 	adminActions = append(slices.Clone(operatorActions),
 		"session.rename", "session.model", "session.fork", "session.archive",
 		"session.pin", "session.unpin")

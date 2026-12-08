@@ -437,8 +437,9 @@ func (s *m5arState) shippedProfilesFrom(dir string) error {
 		}
 	}
 	for _, b := range embedded {
-		if !stacked[b] {
-			return fmt.Errorf("bundle %s is stacked by no shipped profile", b)
+		// An experimental bundle (x.*) is default-off: stacked by no shipped profile.
+		if experimental := strings.HasPrefix(b, "x."); stacked[b] == experimental {
+			return fmt.Errorf("bundle %s: stacked by a shipped profile = %v, experimental = %v", b, stacked[b], experimental)
 		}
 	}
 	return nil

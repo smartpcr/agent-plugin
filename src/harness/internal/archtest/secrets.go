@@ -30,6 +30,11 @@ var RevealCallers = []string{
 	// once, in Authorizer.Release, inside Store.Use, straight into the
 	// Authorization header of a request to the configured inference origin only.
 	"internal/human/account",
+	// The remote speech provider (DH-D-XCUA-4): Reveal() is called once per
+	// transcription, in its component's credential resolver, after Store.Resolve
+	// (which releases the value for masking), straight into the Authorization
+	// header of the one request to the endpoint the speech-audio permit allows.
+	"internal/x/speech/remote",
 }
 
 // EnvWriter is the directory, relative to the harness module root, below which

@@ -1104,6 +1104,9 @@ const (
 	SpeechTimeout             Key = "speech.timeout"
 	SpeechFailed              Key = "speech.failed"
 	SpeechSharingOff          Key = "speech.sharing-off"
+	SpeechProviders           Key = "speech.providers"
+	SpeechNone                Key = "speech.none"
+	SpeechSelected            Key = "speech.selected"
 )
 
 var keys = []Key{
@@ -1246,7 +1249,7 @@ var keys = []Key{
 	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
 	SpeechUnavailable, SpeechUnknownProvider, SpeechUnsupportedLanguage, SpeechInvalidAudio, SpeechTooLarge,
-	SpeechBusy, SpeechTimeout, SpeechFailed, SpeechSharingOff,
+	SpeechBusy, SpeechTimeout, SpeechFailed, SpeechSharingOff, SpeechProviders, SpeechNone, SpeechSelected,
 }
 
 // Keys are the typed keys, in declaration order.

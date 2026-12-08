@@ -29,9 +29,9 @@ const (
 // Config is x.speech's configuration.
 type Config struct {
 	// DefaultProvider is the provider selected at start; unset selects none.
-	DefaultProvider string `json:"defaultProvider,omitempty"`
+	DefaultProvider string `json:"defaultProvider,omitempty" dsh:"live"`
 	// Language is used when a request names none (auto by default).
-	Language string `json:"language,omitempty"`
+	Language string `json:"language,omitempty" dsh:"live"`
 	// MaxAudioBytes bounds a request body (4 MiB by default).
 	MaxAudioBytes int64 `json:"maxAudioBytes,omitempty"`
 	// MaxDurationSeconds bounds a recording's length (120 by default).
@@ -64,6 +64,7 @@ type Registry struct {
 	mu        sync.Mutex
 	providers map[string]speech.Provider
 	selected  string
+	language  string
 }
 
 var _ speech.Service = (*Registry)(nil)
@@ -76,7 +77,7 @@ func New(cfg Config, notify func(speech.Catalog)) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Registry{cfg: cfg, notify: notify, now: time.Now, providers: map[string]speech.Provider{}, selected: cfg.DefaultProvider}, nil
+	return &Registry{cfg: cfg, notify: notify, now: time.Now, providers: map[string]speech.Provider{}, selected: cfg.DefaultProvider, language: cfg.Language}, nil
 }
 
 // Register implements speech.Service.
@@ -135,6 +136,52 @@ func (r *Registry) Select(id string) error {
 	return nil
 }
 
+// MaxAudioBytes is the largest recording a request may carry.
+func (r *Registry) MaxAudioBytes() int64 { return r.cfg.MaxAudioBytes }
+
+// Language is the language used when a request names none.
+func (r *Registry) Language() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.language
+}
+
+// Check reports whether Configure(id, lang) would be accepted: id is empty
+// (no provider) or registered, and lang, when set, is auto or one of that
+// provider's listed languages.
+func (r *Registry) Check(id, lang string) error {
+	r.mu.Lock()
+	p, ok := r.providers[id]
+	r.mu.Unlock()
+	switch {
+	case id != "" && !ok:
+		return herr.Newf(speech.ReasonUnknownProvider, "no speech provider %q is registered", id)
+	case lang == "" || lang == speech.AutoLanguage:
+		return nil
+	case id == "":
+		return herr.Newf(speech.ReasonUnsupportedLanguage, "no speech provider is selected to recognise %q", lang)
+	case !p.Info().Supports(lang):
+		return herr.Newf(speech.ReasonUnsupportedLanguage, "speech provider %q does not list language %q", id, lang)
+	}
+	return nil
+}
+
+// Configure selects id and makes lang (auto when empty) the default language,
+// as the owner's selection route does.
+func (r *Registry) Configure(id, lang string) error {
+	if err := r.Check(id, lang); err != nil {
+		return err
+	}
+	if lang == "" {
+		lang = speech.AutoLanguage
+	}
+	r.mu.Lock()
+	r.selected, r.language = id, lang
+	r.mu.Unlock()
+	r.announce()
+	return nil
+}
+
 // Transcribe implements speech.Service.
 func (r *Registry) Transcribe(ctx context.Context, req speech.Request) (speech.Transcript, error) {
 	if int64(len(req.WAV)) > r.cfg.MaxAudioBytes {
@@ -162,7 +209,9 @@ func (r *Registry) Transcribe(ctx context.Context, req speech.Request) (speech.T
 	}
 	lang := req.Language
 	if lang == "" {
-		lang = r.cfg.Language
+		r.mu.Lock()
+		lang = r.language
+		r.mu.Unlock()
 	}
 	if !p.Info().Supports(lang) {
 		return speech.Transcript{}, herr.Newf(speech.ReasonUnsupportedLanguage, "speech provider %q does not list language %q", id, lang)

@@ -140,6 +140,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	speechcommand "github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/command"
+	speechcore "github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core"
+	speechremote "github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/remote"
 )
 
 // Boot is the boot family's items.
@@ -437,6 +440,13 @@ func Browser() []catalog.Item { return []catalog.Item{browser.Item(), browsertoo
 // provider is built in; x.computermcp registers one.
 func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computertools.Item()} }
 
+// X is the experimental family's items (DH-D-XCUA-4): x.speech, the speech
+// registry with its routes, and its operator-command and remote providers. Only
+// the x.speech bundle inserts them; no shipped profile does.
+func X() []catalog.Item {
+	return []catalog.Item{speechcore.Item(), speechcommand.Item(), speechremote.Item()}
+}
+
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
 // the one package allowed to import it, and the local seam (C37) the admin tree's
 // `dsh sandbox status` reads.
@@ -494,7 +504,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

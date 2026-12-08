@@ -180,7 +180,7 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	switch {
 	case err != nil && egress.IsNotPermitted(err):
 		return speech.Transcript{}, herr.Wrap(speech.ReasonSharingOff, err, "speech audio may not be sent to this endpoint")
-	case err != nil && errors.Is(err, context.DeadlineExceeded):
+	case err != nil && deadline(ctx, err):
 		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, err, fmt.Sprintf("the speech endpoint did not answer within %s", c.Timeout))
 	case err != nil:
 		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, err, "the speech endpoint could not be reached")
@@ -189,6 +189,8 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	took := time.Since(start).Seconds()
 	switch {
+	case err != nil && deadline(ctx, err):
+		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, err, fmt.Sprintf("the speech endpoint did not finish its answer within %s", c.Timeout))
 	case err != nil:
 		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, err, "the speech endpoint's answer was cut off")
 	case resp.StatusCode != http.StatusOK:
@@ -199,10 +201,18 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	var out struct {
 		Text *string `json:"text"`
 	}
-	if err := json.Unmarshal(answer, &out); err != nil || out.Text == nil {
+	if err := json.Unmarshal(answer, &out); err != nil || out.Text == nil || strings.TrimSpace(*out.Text) == "" {
 		return speech.Transcript{}, herr.New(speech.ReasonFailed, "the speech endpoint's answer has no text")
 	}
 	return speech.Transcript{Text: strings.TrimSpace(*out.Text), RecognitionSeconds: took}, nil
+}
+
+// deadline reports whether err ends the exchange because its deadline passed,
+// whether while waiting for the headers or while reading the body: a body read
+// cut by the deadline may surface as a plain read error, so the context's
+// cause is checked as well.
+func deadline(ctx context.Context, err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded)
 }
 
 // form is the multipart body: the recording as the file part, the model and,
