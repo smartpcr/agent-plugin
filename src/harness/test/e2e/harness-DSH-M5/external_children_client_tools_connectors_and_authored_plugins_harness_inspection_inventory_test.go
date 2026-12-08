@@ -300,8 +300,8 @@ func (s *hiiState) targets() (map[string]string, error) {
 	}, nil
 }
 
-// enumerate reads every operation twice: the composition must read the same
-// after a full pass of inspection as before it.
+// enumerate reads every operation twice, so noWrite can check that a second
+// pass answers exactly as the first (the reads are repeatable).
 func (s *hiiState) enumerate() error {
 	if s.svc == nil {
 		return errors.New("no inspection tool: add the step \"the inspection tool\" first")
@@ -342,8 +342,12 @@ func (s *hiiState) everyOperation(n int) error {
 
 // noWrite checks that no operation is a write: the tool declares the one effect
 // none and overlaps freely, the Inspector it reads has no method but Directory
-// and Query, the plugin host saw no Run or Restart, and the composition reads
-// the same after every operation ran as before.
+// and Query, and the plugin host saw no Run or Restart. The write evidence is
+// s.writes: Run and Restart are the only mutating calls the fakes expose (the
+// tool registry's other methods are nil and panic), and the inventory, the
+// plugin listing and Host are stateless values, so they cannot show a write.
+// The last check, that the second pass answers exactly as the first, only
+// proves the reads are repeatable; it is not evidence that state is unchanged.
 func (s *hiiState) noWrite() error {
 	if got := s.decl.Effects(); !slices.Equal(got, []tools.Effect{tools.EffectNone}) {
 		return fmt.Errorf("%s declares effects %v, want exactly none", tool.ToolName, got)
@@ -367,7 +371,7 @@ func (s *hiiState) noWrite() error {
 	}
 	for i := range s.before {
 		if s.before[i] != s.after[i] {
-			return fmt.Errorf("%s reads differently after inspection:\nbefore %s\nafter  %s", s.before[i].args, s.before[i].text, s.after[i].text)
+			return fmt.Errorf("%s is not repeatable:\nfirst  %s\nsecond %s", s.before[i].args, s.before[i].text, s.after[i].text)
 		}
 	}
 	return nil
