@@ -119,13 +119,18 @@ jobs:
   # release-signing environment (required reviewers) holds the secrets DSH_SIGN_PFX
   # (the base64 PFX) and DSH_SIGN_PFX_PASSWORD and the variables DSH_SIGN_THUMBPRINT
   # and DSH_SIGN_TIMESTAMP_URL. No macOS asset is built here (step 46.5 waits).
-  # update_metadata (C243, D-M5-6) is the job's update-metadata input, false for every
-  # public M5 release: publish then runs with --release-kind public, never calls the
-  # update-metadata step, attaches no update.json, update.json.sig, SHA256SUMS or
-  # SHA256SUMS.sig, and records "update metadata: none (D-M5-6)" in the release
-  # evidence. true runs --release-kind test-key, which needs the Ed25519 update key: the
-  # secret DSH_UPDATE_KEY, kept apart from the Authenticode DSH_SIGN_PFX, and passed
-  # only then. Without it the step fails closed (publish/update-key-missing).
+  # update_metadata (C243, D-M5-6) is a hardcoded job env value, not a workflow input,
+  # and must stay "false" in M5: publish then runs with --release-kind public, never
+  # calls the update-metadata step, attaches no update.json, update.json.sig,
+  # SHA256SUMS or SHA256SUMS.sig, and records "update metadata: none (D-M5-6)" in the
+  # release evidence. Setting it to "true" cannot publish update metadata from this
+  # workflow; it fails closed by design (D-M5-6, P-15). It selects --release-kind
+  # test-key and passes the secret DSH_UPDATE_KEY, but the step below builds
+  # harness-gate without -tags dsh_testupdatekey, so publish refuses with
+  # publish/test-key-untagged; M5 signs update metadata only with the committed test
+  # key, so a production key is refused too (publish/update-key-not-test), and a
+  # missing key fails with publish/update-key-missing. The toggle and DSH_UPDATE_KEY
+  # wiring stay only for the production-key milestone that will enable them.
   dsh-publish:
     needs: [ci, go-module-tag, nuget] # nuget is the last job writing this release
     if: startsWith(github.ref, 'refs/tags/v')
