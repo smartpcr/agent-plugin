@@ -48,3 +48,14 @@
       name: office.libreoffice
     - id: office.service
       name: office.service
+    # The plugin host (C134, DH-D-EXT-4, P-25): one plugin.Service per host from
+    # boot, in the group plugins, whether or not a plugin was ever added, so a
+    # model-written plugin can be attached to its own session (DH-D-EXT-7). It
+    # starts no process until a plugin is installed or attached. The first
+    # `dsh plugin add` inserts boot.plugins.tool and the plugin's entry into this
+    # group; no model-facing row (plugin_manager) is mounted here.
+    - id: plugins
+      group: true
+      children:
+        - id: plugin.host
+          name: plugin.host

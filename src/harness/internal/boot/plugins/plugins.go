@@ -414,9 +414,9 @@ func (m *Manager) Add(ctx context.Context, dir, digest string, grants []plugin.C
 		switch {
 		case !hosted:
 			// The entry's process runs under plugin.host's plugin.Service, which
-			// no shipped layer mounts: the first installation mounts it, and the
-			// tool that reads it, beside the entry, so the next launch's
-			// reconciliation starts the plugin.
+			// base mounts (P-25) but a stack without base does not: the first
+			// installation there mounts it, and the tool that reads it, beside
+			// the entry, so the next launch's reconciliation starts the plugin.
 			entries = append([]loader.EntryOptions{{ID: HostID, Name: HostName}, {ID: ToolComponent, Name: ToolComponent}}, entries...)
 		case !tooled:
 			// A profile that mounts plugin.host itself still gets plugin_manager,

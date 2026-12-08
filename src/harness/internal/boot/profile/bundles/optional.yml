@@ -318,14 +318,10 @@
     The remote world's process, terminal and sandbox providers over fs.ssh's
     connection (DH-S-28.2), mounted beside fs.ssh in place of sandbox.local by
     the same operator layer; no shipped profile reaches a remote host.
-# plugin.host and plugin.entry (C134, DH-D-EXT-4/-5) run installed plugins; the
-# plugin manager (internal/boot/plugins, step 34.7) mounts them from the
-# writable layer's plugin entries, so no shipped layer does.
-- name: plugin.host
-  owner: A21
-  reason: >-
-    The plugin host (plugin.Service); mounted in the group plugins by the plugin
-    manager once a plugin is installed.
+# plugin.entry (C134, DH-D-EXT-5) runs one installed plugin; the plugin manager
+# (internal/boot/plugins, step 34.7) mounts it from the writable layer's plugin
+# entries, so no shipped layer does. plugin.host is in bundles/base.yml, in the
+# group plugins (P-25).
 - name: plugin.entry
   owner: A21
   reason: >-
@@ -334,9 +330,10 @@
 - name: boot.plugins.tool
   owner: A21
   reason: >-
-    The plugin_manager tool over plugin.host's service; mounted beside plugin.host
-    by the plugin manager, and a child of the shipped creator agent preset
-    (creator.yml, DH-D-BUNDLE-10), which no profile layer mounts.
+    The plugin_manager tool over plugin.host's service; a child of the shipped
+    creator agent preset (creator.yml, DH-D-BUNDLE-10), or inserted beside the
+    base plugin host by the first `dsh plugin add`; base carries no model-facing
+    row, so no profile layer mounts it.
 - name: skill.harness-docs
   owner: A14
   reason: >-
