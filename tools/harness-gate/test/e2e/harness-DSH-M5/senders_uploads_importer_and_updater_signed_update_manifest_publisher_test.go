@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,6 +25,8 @@ import (
 
 	"github.com/cucumber/godog"
 
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/publish"
 )
 
@@ -302,8 +305,9 @@ type sumpWorld struct {
 	out        string
 	evidence   string
 	stepErr    error
-	cmdCode    int
-	cmdOut     string
+	checkout   string
+	head       string
+	fakeCalls  [][]string
 	checkErrs  map[bool]error
 	gateRun    sumpRun
 	releaseDir string
@@ -630,77 +634,433 @@ func (w *sumpWorld) gateNoKeyExits(kind string, code int, naming string) error {
 	return nil
 }
 
-// publishCommandRuns is runPublish over the committed candidate with the fake release
-// host: the release-kind check on DSH_UPDATE_KEY, the publish step, then the release
-// evidence written into the evidence directory; exit 0 on success, 1 when refused.
-func (w *sumpWorld) publishCommandRuns() error {
-	p, err := w.plan("release")
+// --- Scenario: Public M5 release succeeds without update metadata ---
+//
+// The public release runs the real "harness-gate publish" binary to exit 0. Its
+// external tools are fixtures: one program (sumpFakeSource), built once and installed
+// as gh (the release host, which logs every call), go (the step-37.5 wheel tool and
+// govulncheck), signtool (DSH_SIGNTOOL) and powershell (the Authenticode check). The
+// release checkout is a clean git repository whose DH-S-39 record admits the wheels.
+
+const sumpFakeSource = `package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+const mark = "\x00SUMP-FIXTURE-AUTHENTICODE"
+
+var wheelTags = map[string]string{
+	"linux_amd64":   "manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64",
+	"linux_arm64":   "manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64",
+	"windows_amd64": "win_amd64",
+	"windows_arm64": "win_arm64",
+	"any":           "any",
+}
+
+func fail(msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	os.Exit(1)
+}
+
+func main() {
+	tool := strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe")
+	args := os.Args[1:]
+	if f, err := os.OpenFile(os.Getenv("SUMP_FAKE_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		json.NewEncoder(f).Encode(append([]string{tool}, args...))
+		f.Close()
+	}
+	switch tool {
+	case "gh":
+		gh(args)
+	case "go":
+		goTool(args)
+	case "signtool":
+		signtool(args)
+	case "powershell":
+		powershell()
+	default:
+		fail("unknown fixture tool " + tool)
+	}
+}
+
+func gh(args []string) {
+	tag := os.Getenv("SUMP_FAKE_TAG")
+	switch {
+	case len(args) >= 2 && args[0] == "api" && strings.HasSuffix(args[1], "/git/ref/tags/"+tag):
+		fmt.Println("commit " + os.Getenv("SUMP_FAKE_COMMIT"))
+	case len(args) >= 2 && args[0] == "api" && (strings.Contains(args[1], "/git/ref/tags/") || strings.Contains(args[1], "/releases/tags/")):
+		fail("gh: HTTP 404: Not Found")
+	case len(args) >= 3 && args[0] == "api" && args[1] == "-X" && args[2] == "POST":
+		fmt.Println("{}")
+	case len(args) >= 2 && args[0] == "release" && args[1] == "view":
+		fail("release not found")
+	case len(args) >= 2 && args[0] == "release" && (args[1] == "create" || args[1] == "edit"):
+	default:
+		fail("gh: unexpected call")
+	}
+}
+
+func goTool(args []string) {
+	if slices.Contains(args, "govulncheck") {
+		fmt.Println("No vulnerabilities found.")
+		return
+	}
+	if !slices.ContainsFunc(args, func(a string) bool { return strings.HasSuffix(a, "/pywheel") }) {
+		fail("go: unexpected call")
+	}
+	flag := func(name string) string {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == name {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	version, target, out, bin := flag("--version"), flag("--target"), flag("--out"), flag("--binary")
+	tag, ok := wheelTags[target]
+	if !ok {
+		fail("pywheel: unknown target " + target)
+	}
+	entry, data := "dsh_sdk/__init__.py", []byte{}
+	if bin != "" {
+		b, err := os.ReadFile(bin)
+		if err != nil {
+			fail(err.Error())
+		}
+		entry, data = "dsh_sdk/_bin/"+filepath.Base(bin), b
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: entry, Method: zip.Store, Modified: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)})
+	if err == nil {
+		_, err = w.Write(data)
+	}
+	if err == nil {
+		err = zw.Close()
+	}
+	name := "dsh_sdk-" + version + "-py3-none-" + tag + ".whl"
+	if err == nil {
+		err = os.WriteFile(filepath.Join(out, name), buf.Bytes(), 0o644)
+	}
+	if err != nil {
+		fail(err.Error())
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	fmt.Println(name + " " + hex.EncodeToString(sum[:]))
+}
+
+func signtool(args []string) {
+	if len(args) < 2 {
+		fail("signtool: unexpected call")
+	}
+	path := args[len(args)-1]
+	b, err := os.ReadFile(path)
+	if err != nil {
+		fail(err.Error())
+	}
+	switch args[0] {
+	case "sign":
+		if err := os.WriteFile(path, append(b, mark...), 0o644); err != nil {
+			fail(err.Error())
+		}
+	case "verify":
+		if !bytes.HasSuffix(b, []byte(mark)) {
+			fail("SignTool Error: No signature found.")
+		}
+	default:
+		fail("signtool: unexpected call")
+	}
+}
+
+func powershell() {
+	b, err := os.ReadFile(os.Getenv("DSH_SIGNED_FILE"))
+	if err != nil {
+		fail(err.Error())
+	}
+	if !bytes.HasSuffix(b, []byte(mark)) {
+		fmt.Println("NotSigned||")
+		return
+	}
+	fmt.Println("Valid|CN=SUMP Fixture Code Signing|" + os.Getenv("DSH_SIGN_THUMBPRINT"))
+}
+`
+
+var (
+	sumpFakesOnce sync.Once
+	sumpFakesDir  string
+	sumpFakesErr  error
+)
+
+func sumpExe(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
+// sumpBuildFakes builds the fixture tool once and installs it as gh, go, signtool and
+// powershell in one directory, which the run puts first on PATH.
+func sumpBuildFakes() (string, error) {
+	sumpFakesOnce.Do(func() {
+		src, err := os.MkdirTemp("", "sump-fakes-")
+		if err != nil {
+			sumpFakesErr = err
+			return
+		}
+		for name, text := range map[string]string{"go.mod": "module sumpfake\n\ngo 1.22\n", "main.go": sumpFakeSource} {
+			if err := os.WriteFile(filepath.Join(src, name), []byte(text), 0o644); err != nil {
+				sumpFakesErr = err
+				return
+			}
+		}
+		built := filepath.Join(src, sumpExe("sumpfake"))
+		cmd := exec.Command("go", "build", "-o", built, ".")
+		cmd.Dir = src
+		cmd.Env = sumpEnviron("GOWORK=off")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			sumpFakesErr = fmt.Errorf("build the fixture tools: %v\n%s", err, out)
+			return
+		}
+		b, err := os.ReadFile(built)
+		if err != nil {
+			sumpFakesErr = err
+			return
+		}
+		sumpFakesDir = filepath.Join(src, "bin")
+		if err := os.MkdirAll(sumpFakesDir, 0o755); err != nil {
+			sumpFakesErr = err
+			return
+		}
+		for _, tool := range []string{"gh", "go", "signtool", "powershell"} {
+			if err := os.WriteFile(filepath.Join(sumpFakesDir, sumpExe(tool)), b, 0o755); err != nil {
+				sumpFakesErr = err
+				return
+			}
+		}
+	})
+	return sumpFakesDir, sumpFakesErr
+}
+
+// sumpWithPath puts dir first on the PATH of env.
+func sumpWithPath(env []string, dir string) []string {
+	path := ""
+	env = slices.DeleteFunc(env, func(kv string) bool {
+		k, v, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(k, "PATH") {
+			path = v
+			return true
+		}
+		return false
+	})
+	return append(env, "PATH="+dir+string(os.PathListSeparator)+path)
+}
+
+// releaseCheckout is a clean git checkout of a release commit whose DH-S-39 record
+// admits the wheels and lists the acceptance wheels, and whose DH-S-46 record awaits
+// the release wheels (as the impl's publishcmd_test.go builds it).
+func (w *sumpWorld) releaseCheckout() error {
+	if _, err := exec.LookPath("git"); err != nil {
+		return fmt.Errorf("the release checkout needs git: %w", err)
+	}
+	root, err := sumpModuleRoot()
 	if err != nil {
 		return err
 	}
-	if w.evidence, err = w.mkdir("evidence"); err != nil {
+	fixture, err := os.ReadFile(filepath.Join(root, "closure", "testdata", "dhs39_closure", "closed", "DH-S-39.md"))
+	if err != nil {
 		return err
 	}
-	key, err := publish.ParseUpdateKey(os.Getenv(publish.UpdateKeyEnv))
-	if err == nil {
-		err = publish.CheckReleaseKind(w.kind, key, publish.TestUpdateKeyBuild)
-	}
-	var c *publish.Candidate
-	if err == nil {
-		c, err = w.step(key, publish.DefaultUpdateChannel).Run(context.Background(), p)
-	}
-	if err == nil {
-		err = os.WriteFile(filepath.Join(w.evidence, publish.ReleaseEvidenceFile), []byte(c.ReleaseEvidence()), 0o644)
-	}
+	dir, err := w.mkdir("checkout")
 	if err != nil {
-		w.cmdCode, w.cmdOut = 1, "FAILED: "+err.Error()
-		return nil
+		return err
 	}
-	w.cmdCode, w.cmdOut = 0, c.UpdateMetadata
+	var gitErr error
+	git := func(args ...string) string {
+		if gitErr != nil {
+			return ""
+		}
+		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+		if err != nil {
+			gitErr = fmt.Errorf("git %q: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(path, text string) string {
+		p := filepath.Join(dir, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil && gitErr == nil {
+			gitErr = err
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil && gitErr == nil {
+			gitErr = err
+		}
+		git("add", "--", path)
+		git("commit", "-q", "-m", path)
+		return git("rev-parse", "HEAD")
+	}
+	git("init", "-q")
+	git("config", "core.autocrlf", "false")
+	closedAt := commit("LICENSE", "MIT License\n")
+	commit("src/harness/THIRD_PARTY_NOTICES.md", "# Third-party notices\n")
+	var wheels strings.Builder
+	wheels.WriteString(publish.AcceptanceWheelsHeading + "\n\n| Platform | Wheel | SHA-256 |\n| --- | --- | --- |\n")
+	for _, a := range sumpAcceptance() {
+		fmt.Fprintf(&wheels, "| %s | `%s` | `%s` |\n", a.Platform, a.Name, a.SHA256)
+	}
+	commit(closure.RecordPath(publish.Story, publish.S46Stage), "# DH-S-46\n\n## Steps\n\n| Step | Commit |\n| --- | --- |\n| 46.4 |  |\n\n"+publish.ReleaseWheelsHeading+"\n\nNot yet published.\n")
+	if gitErr != nil {
+		return gitErr
+	}
+	head := commit(closure.RecordPath(publish.Story, acceptance.S39Stage), strings.ReplaceAll(string(fixture), "0123abcd", closedAt[:8])+"\n"+wheels.String())
+	if gitErr != nil {
+		return gitErr
+	}
+	w.checkout, w.head = dir, head
+	_, err = sumpBuildFakes()
+	return err
+}
+
+// gatePublicRelease runs "harness-gate publish --release-kind public" with no
+// DSH_UPDATE_KEY into a release and an evidence directory the test creates.
+func (w *sumpWorld) gatePublicRelease() error {
+	fakes, err := sumpBuildFakes()
+	if err != nil {
+		return err
+	}
+	run, err := w.mkdir("public-run")
+	if err != nil {
+		return err
+	}
+	w.out, w.evidence = filepath.Join(run, "release"), filepath.Join(run, "evidence")
+	for _, d := range []string{w.out, w.evidence} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	dist, err := sumpTestdata("candidate")
+	if err != nil {
+		return err
+	}
+	logPath := filepath.Join(run, "fake-tools.log")
+	env := sumpWithPath(sumpEnviron(
+		"DSH_SIGN_THUMBPRINT="+strings.Repeat("AB", 20),
+		"DSH_SIGN_TIMESTAMP_URL=https://timestamp.example.com",
+		"DSH_SIGNTOOL="+filepath.Join(fakes, sumpExe("signtool")),
+		"SUMP_FAKE_LOG="+logPath,
+		"SUMP_FAKE_TAG="+publish.Tag(sumpVersion),
+		"SUMP_FAKE_COMMIT="+w.head,
+	), fakes)
+	w.gateRun, err = sumpExec(env, "publish", "--root", w.checkout, "--version", sumpVersion, "--commit", w.head,
+		"--dist", dist, "--out", w.out, "--evidence", w.evidence, "--repo", "o/r", "--release-kind", string(w.kind))
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		return fmt.Errorf("the fixture tools logged nothing (%w):\n%s", err, w.gateRun.out)
+	}
+	w.fakeCalls = nil
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var call []string
+		if err := json.Unmarshal([]byte(l), &call); err != nil {
+			return fmt.Errorf("fixture log line %q: %w", l, err)
+		}
+		w.fakeCalls = append(w.fakeCalls, call)
+	}
 	return nil
 }
 
-func (w *sumpWorld) commandExits(code int) error {
-	if w.cmdCode != code {
-		return fmt.Errorf("the publish command exited %d, want %d: %s", w.cmdCode, code, w.cmdOut)
+func (w *sumpWorld) gateExitsReporting(code int, line string) error {
+	if w.gateRun.code != code || !strings.Contains(w.gateRun.out, "harness-gate publish: "+publish.Tag(sumpVersion)+" at "+w.head) || !strings.Contains(w.gateRun.out, line) {
+		return fmt.Errorf("harness-gate publish: exit %d, want %d reporting the published %s and %q:\n%s", w.gateRun.code, code, publish.Tag(sumpVersion), line, w.gateRun.out)
 	}
 	return nil
 }
 
-func (w *sumpWorld) spyCalls(n int) error {
-	if w.calls != n {
-		return fmt.Errorf("the update-metadata step spy recorded %d calls, want %d", w.calls, n)
+// stepNeverCalled: the command made no update directory, the step's only output, and
+// the publish step's spy, over the same candidate, records no call for a public
+// release while it does record the call of a test-key release.
+func (w *sumpWorld) stepNeverCalled(n int) error {
+	if _, err := os.Stat(filepath.Join(w.out, "update")); !os.IsNotExist(err) {
+		return fmt.Errorf("the public release made the update-metadata directory (%v)", err)
 	}
+	out := w.out
+	defer func() { w.out = out }()
+	for _, tc := range []struct {
+		kind  publish.ReleaseKind
+		calls int
+	}{{publish.ReleasePublic, n}, {publish.ReleaseTestKey, 1}} {
+		w.kind, w.calls = tc.kind, 0
+		p, err := w.plan("spy-" + string(tc.kind))
+		if err != nil {
+			return err
+		}
+		_, err = w.step(nil, publish.DefaultUpdateChannel).Run(context.Background(), p)
+		if w.calls != tc.calls {
+			return fmt.Errorf("release kind %s: the update-metadata spy recorded %d calls, want %d (err %v)", tc.kind, w.calls, tc.calls, err)
+		}
+		if tc.kind == publish.ReleasePublic && err != nil {
+			return fmt.Errorf("the public publish step: %w", err)
+		}
+	}
+	w.kind = publish.ReleasePublic
 	return nil
 }
 
 func (w *sumpWorld) noneAttached() error {
-	if len(w.client.releases) != 1 {
-		return fmt.Errorf("%d releases created, want 1", len(w.client.releases))
-	}
-	manifest := ""
-	for _, a := range w.client.releases[0].Assets {
-		if a.Kind == publish.KindUpdateMetadata || slices.Contains(publish.UpdateMetadataFiles, a.Name) {
-			return fmt.Errorf("the public release attaches %s (%s)", a.Name, a.Kind)
+	var create []string
+	edited := false
+	for _, c := range w.fakeCalls {
+		if len(c) >= 3 && c[0] == "gh" && c[1] == "release" && c[2] == "create" {
+			create = c
 		}
-		if a.Name == publish.ManifestFile {
-			b, err := os.ReadFile(a.Path)
-			if err != nil {
-				return err
-			}
-			manifest = string(b)
+		if len(c) >= 3 && c[0] == "gh" && c[1] == "release" && c[2] == "edit" && slices.Contains(c, "--draft=false") {
+			edited = true
 		}
 	}
-	if manifest == "" {
-		return fmt.Errorf("the public release attaches no %s", publish.ManifestFile)
+	i := slices.Index(create, "--notes")
+	if i < 0 || i+2 >= len(create) || !edited {
+		return fmt.Errorf("the release was not created and published through gh: %q", w.fakeCalls)
+	}
+	files := create[i+2:]
+	archives := 0
+	for _, f := range files {
+		name := filepath.Base(f)
+		if slices.Contains(publish.UpdateMetadataFiles, name) {
+			return fmt.Errorf("the public release attaches %s", name)
+		}
+		if strings.HasPrefix(name, "dsh_"+sumpVersion+"_") {
+			archives++
+		}
+	}
+	if archives != len(publish.PublicTargets) {
+		return fmt.Errorf("the release attaches %d archives, want %d: %q", archives, len(publish.PublicTargets), files)
+	}
+	manifest := files[len(files)-1]
+	if filepath.Base(manifest) != publish.ManifestFile {
+		return fmt.Errorf("the last attached asset is %s, not %s", manifest, publish.ManifestFile)
+	}
+	b, err := os.ReadFile(manifest)
+	if err != nil {
+		return err
 	}
 	for _, n := range publish.UpdateMetadataFiles {
-		if strings.Contains(manifest, n) {
-			return fmt.Errorf("the attached-asset manifest lists %s:\n%s", n, manifest)
+		if strings.Contains(string(b), n) {
+			return fmt.Errorf("the attached-asset manifest lists %s:\n%s", n, b)
 		}
 	}
-	if strings.Contains(manifest, "update metadata (C243") {
-		return fmt.Errorf("the attached-asset manifest has an update-metadata section:\n%s", manifest)
+	if strings.Contains(string(b), "update metadata (C243") {
+		return fmt.Errorf("the attached-asset manifest has an update-metadata section:\n%s", b)
 	}
 	return nil
 }
@@ -718,32 +1078,6 @@ func (w *sumpWorld) evidenceContains(want string) error {
 		if strings.Contains(ev, " "+n+" sha256:") {
 			return fmt.Errorf("the release evidence lists %s as attached:\n%s", n, ev)
 		}
-	}
-	return nil
-}
-
-// gatePublicNoKey: the real command passes the release-kind check for a public release
-// without a key and stops only at the next gate, the missing signing certificate.
-func (w *sumpWorld) gatePublicNoKey(kind string) error {
-	out, err := w.releaseDirFor("gate-" + kind)
-	if err != nil {
-		return err
-	}
-	args, err := sumpPublishArgs(out, "--release-kind", kind)
-	if err != nil {
-		return err
-	}
-	r, err := sumpExec(sumpEnviron(), args...)
-	if err != nil {
-		return err
-	}
-	for _, code := range []string{publish.CodeUpdateKeyMissing, publish.CodeTestKeyPublic, publish.CodeTestKeyUntagged, publish.CodeUpdateKeyNotTest} {
-		if strings.Contains(r.out, code) {
-			return fmt.Errorf("harness-gate publish --release-kind %s refused with %s:\n%s", kind, code, r.out)
-		}
-	}
-	if r.code != 2 || !strings.Contains(r.out, "DSH_SIGN_THUMBPRINT") {
-		return fmt.Errorf("harness-gate publish --release-kind %s with no key and no certificate: exit %d, want 2 naming DSH_SIGN_THUMBPRINT:\n%s", kind, r.code, r.out)
 	}
 	return nil
 }
@@ -917,13 +1251,13 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 	ctx.Step(`^no tag and no release was created$`, w.nothingCreated)
 	ctx.Step(`^harness-gate publish with release kind "([^"]*)" and no key exits (\d+) naming "([^"]*)" and writes no release directory$`, w.gateNoKeyExits)
 
-	ctx.Step(`^the publish command runs into a temp release directory and a temp evidence directory$`, w.publishCommandRuns)
-	ctx.Step(`^the publish command exits (\d+)$`, w.commandExits)
-	ctx.Step(`^the update-metadata step spy recorded (\d+) calls$`, w.spyCalls)
+	ctx.Step(`^a clean release checkout whose DH-S-39 record admits the wheels, with fixture gh, go, signtool and powershell tools$`, w.releaseCheckout)
+	ctx.Step(`^harness-gate publish runs the release into a temp release directory and a temp evidence directory$`, w.gatePublicRelease)
+	ctx.Step(`^harness-gate publish exits (\d+) and reports "([^"]*)"$`, w.gateExitsReporting)
+	ctx.Step(`^the update-metadata step was never called: no update directory exists and its spy recorded (\d+) calls$`, w.stepNeverCalled)
 	ctx.Step(`^none of the four update-metadata files is written under the release directory$`, w.noUpdateFilesUnderOut)
 	ctx.Step(`^none of the four update-metadata files is attached to the release or listed in its attached-asset manifest$`, w.noneAttached)
 	ctx.Step(`^the release evidence file contains "([^"]*)"$`, w.evidenceContains)
-	ctx.Step(`^harness-gate publish with release kind "([^"]*)" and no key is not refused for a missing update key$`, w.gatePublicNoKey)
 
 	ctx.Step(`^the committed test update key and a release marked "([^"]*)"$`, w.testKeyPublicRelease)
 	ctx.Step(`^the publisher checks the release kind$`, w.checkReleaseKind)

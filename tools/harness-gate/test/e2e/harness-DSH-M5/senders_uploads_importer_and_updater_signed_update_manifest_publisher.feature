@@ -25,13 +25,13 @@ Feature: Signed update manifest publisher
 
   Scenario: Public M5 release succeeds without update metadata
     Given a candidate, release kind "public" and no update key configured
-    When the publish command runs into a temp release directory and a temp evidence directory
-    Then the publish command exits 0
-    And the update-metadata step spy recorded 0 calls
+    And a clean release checkout whose DH-S-39 record admits the wheels, with fixture gh, go, signtool and powershell tools
+    When harness-gate publish runs the release into a temp release directory and a temp evidence directory
+    Then harness-gate publish exits 0 and reports "update metadata: none (D-M5-6)"
+    And the update-metadata step was never called: no update directory exists and its spy recorded 0 calls
     And none of the four update-metadata files is written under the release directory
     And none of the four update-metadata files is attached to the release or listed in its attached-asset manifest
     And the release evidence file contains "update metadata: none (D-M5-6)"
-    And harness-gate publish with release kind "public" and no key is not refused for a missing update key
 
   Scenario: Test key refused for a public release
     Given the committed test update key and a release marked "public"
