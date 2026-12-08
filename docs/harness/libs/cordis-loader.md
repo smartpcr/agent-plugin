@@ -422,7 +422,7 @@ entries: a reload is not a transaction, as upstream (`packages/boot/app-boot/REA
 <a id="dh-d-loader-14"></a>
 #### DH-D-LOADER-14 A group entry can mount another file as its children
 - **Result.** An entry can name a file whose entries become its children, so a large layer can be split across files.
-- **How.** Let a group entry name a `source` file; its children come from a layer source scoped to the group's context. This was the first half of DH-D-LOADER-10 as first written.
+- **How.** Let a group entry name a `mount` file; its children come from that file, which the layer source reads and watches with its layers, and an edit to it reloads only the children it changed. This was the first half of DH-D-LOADER-10 as first written.
 - **Components.** `src/go/loader` (`loader.go`, `layerset.go`). **Depends on.** DH-D-LOADER-7. **Priority.** P2: no area needs it for a first working harness. **Outcome.** DH-O-2. **Done when.** DH-T-LOADER-16 passes.
 
 <a id="dh-d-loader-13"></a>
@@ -459,7 +459,7 @@ All are local Go tests against temporary directories. Nothing here has been run.
 | `DH-T-LOADER-9` | local | DH-D-LOADER-8, R10 | An invalid `Create` changes nothing; create, move and remove report the change; `EntryOf` finds the entry of a nested fiber; a self-disposed entry is not written as disabled |
 | `DH-T-LOADER-10` | local | DH-D-LOADER-9, R7 | The file edits `config` while the runtime edits `disabled` of one entry: both are kept and no conflict is logged |
 | `DH-T-LOADER-11` | local | DH-D-LOADER-10, R12 | A second loader instance mounted under a component's context with no writable layer: its entries load, are invisible to a sibling context and unload with the component; it evaluates its own expressions; `Create`, `Update`, `Move` and `Remove` return the read-only error and no file is written; a new layer list restarts only the changed entry |
-| `DH-T-LOADER-16` | local | DH-D-LOADER-14 | A group with a `source` file mounts its children, and an edit to that file reloads only the changed child |
+| `DH-T-LOADER-16` | local | DH-D-LOADER-14 | A group with a `mount` file mounts its children, and an edit to that file reloads only the changed child |
 | `DH-T-LOADER-14` | local | DH-D-LOADER-7, R6, R11 | Editing a layer restarts only the changed entry; a component with `AcceptUpdate` is not restarted; an anonymous neighbour keeps its fiber |
 
 | `DH-T-LOADER-15` | local | DH-D-LOADER-13 | With a recording guard: every write of the writable layer happens inside one guard call and no file changes outside one; a guard that returns an error without calling `write` leaves the file byte-identical and `Flush` reports the error until a later write succeeds; a file changed by another writer while the guard waits is re-read inside the guard, so both edits are in the result; a guard that panics is a failed write; with no guard the behaviour of `DH-T-LOADER-8` is unchanged |

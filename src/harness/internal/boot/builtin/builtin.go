@@ -40,6 +40,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse"
 	dirlocal "github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
+	inspecttool "github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
@@ -176,6 +178,8 @@ func Host() []catalog.Item {
 		{Name: userterm.Name, Component: userterm.Component, Config: reflect.TypeFor[userterm.Config](), Provides: []string{userterm.Key.Name()}},
 		{Name: termroutes.Name, Component: termroutes.Component},
 		{Name: inventory.Name, Component: inventory.Component, Provides: []string{inventory.Key.Name()}},
+		{Name: inspect.Name, Component: inspect.Component, Provides: []string{inspect.Key.Name()}},
+		{Name: inspect.RouteComponentName, Component: inspect.RouteComponent},
 		otlplog.Item(),
 	}
 }
@@ -378,7 +382,7 @@ func FS() []catalog.Item {
 // which optional.yml covers until the shipped
 // presets layer carries them.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), goaltools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), goaltools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item(), inspecttool.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
