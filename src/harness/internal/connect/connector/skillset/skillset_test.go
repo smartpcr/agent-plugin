@@ -1,0 +1,196 @@
+package skillset_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+type entry struct {
+	name string
+	typ  byte
+	mode int64
+	body string
+}
+
+// archive writes a .tar.gz of entries into dir.
+func archive(t *testing.T, dir string, entries ...entry) string {
+	t.Helper()
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	tw := tar.NewWriter(zw)
+	for _, e := range entries {
+		h := &tar.Header{Name: e.name, Typeflag: e.typ, Mode: e.mode, Size: int64(len(e.body))}
+		if e.typ == 0 {
+			h.Typeflag, h.Mode = tar.TypeReg, max(e.mode, 0o644)
+		}
+		if h.Typeflag != tar.TypeReg {
+			h.Size = 0
+		}
+		if h.Typeflag == tar.TypeSymlink {
+			h.Linkname = "/etc/passwd"
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if h.Size > 0 {
+			if _, err := tw.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "set.tar.gz")
+	if err := os.WriteFile(p, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+var good = []entry{
+	{name: "vendor-skills-abc/", typ: tar.TypeDir},
+	{name: "vendor-skills-abc/guide/SKILL.md", body: "# Guide\n"},
+	{name: "vendor-skills-abc/bin/run.sh", mode: 0o755, body: "#!/bin/sh\necho ok\n"},
+}
+
+// M5-TC-17 "Skill set only from a local directory".
+func TestSkillSetOnlyFromLocalDirectory(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "skills")
+	s := skillset.New(root)
+	pin := "sha256:" + strings.Repeat("0", 64)
+	for _, src := range []string{"https://codeload.github.com/vendor/skills/tar.gz/abc", "file:///tmp/set.tar.gz"} {
+		if err := s.Register(skillset.Set{Name: "vendor", Source: src, Digest: pin}); !herr.Has(err, skillset.ReasonRemoteSkillset) {
+			t.Fatalf("source %s = %v, want %s", src, err, skillset.ReasonRemoteSkillset)
+		}
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("a refused set wrote under the root: %v", err)
+	}
+
+	src := archive(t, t.TempDir(), good...)
+	inspected, err := skillset.Inspect(ctx, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Register(skillset.Set{Name: "vendor", Source: src, Digest: inspected.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	if v := s.Accounts(ctx); len(v) != 1 || v[0].Phase != connector.Off {
+		t.Fatalf("before install: %+v, want off", v)
+	}
+	if _, err := s.Install(ctx, "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	dir, m, err := s.Load(ctx, "vendor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Digest != inspected.Digest || len(m.Files) != 2 {
+		t.Fatalf("manifest = %+v, want the pinned digest and 2 files", m)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "guide", "SKILL.md")); err != nil || string(b) != "# Guide\n" {
+		t.Fatalf("loaded SKILL.md = %q, %v", b, err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "bin", "run.sh")); err != nil || runtime.GOOS != "windows" && st.Mode()&0o100 == 0 {
+		t.Fatalf("run.sh = %v, %v; want it kept executable", st, err)
+	}
+	if v := s.Accounts(ctx); v[0].Phase != connector.Connected {
+		t.Fatalf("after install: %+v, want connected", v)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "guide", "SKILL.md"), []byte("tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Load(ctx, "vendor"); !herr.Has(err, skillset.ReasonDigestMismatch) {
+		t.Fatalf("load after tampering = %v, want %s", err, skillset.ReasonDigestMismatch)
+	}
+	if v := s.Accounts(ctx); v[0].Phase != connector.Failed || v[0].Problem != string(skillset.ReasonDigestMismatch) {
+		t.Fatalf("after tampering: %+v, want failed with %s", v, skillset.ReasonDigestMismatch)
+	}
+}
+
+// A pin that does not match writes nothing and leaves the installed set as
+// it was; a local directory is a source too.
+func TestDigestMismatchWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "skills")
+	s := skillset.New(root)
+	srcDir := filepath.Join(t.TempDir(), "src")
+	if err := os.MkdirAll(filepath.Join(srcDir, "guide"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "guide", "SKILL.md"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := skillset.Inspect(ctx, srcDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Register(skillset.Set{Name: "vendor", Source: srcDir, Digest: m.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Install(ctx, "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "guide", "SKILL.md"), []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Install(ctx, "vendor"); !herr.Has(err, skillset.ReasonDigestMismatch) {
+		t.Fatalf("install of a changed source = %v, want %s", err, skillset.ReasonDigestMismatch)
+	}
+	if _, _, err := s.Load(ctx, "vendor"); err != nil {
+		t.Fatalf("the installed set was disturbed: %v", err)
+	}
+	entries, _ := os.ReadDir(root)
+	if len(entries) != 1 || entries[0].Name() != "vendor" {
+		t.Fatalf("root holds %v, want only the installed set", entries)
+	}
+}
+
+// DH-T-TAR-1: each unsafe or unexpected archive is refused and nothing is
+// written.
+func TestBadArchivesAreRefused(t *testing.T) {
+	top := entry{name: "set/", typ: tar.TypeDir}
+	cases := map[string][]entry{
+		"dot-dot":       {top, {name: "set/../escape.md", body: "x"}},
+		"absolute":      {{name: "/etc/set/x.md", body: "x"}},
+		"backslash":     {top, {name: `set/a\..\b.md`, body: "x"}},
+		"two-tops":      {top, {name: "set/a.md", body: "x"}, {name: "other/b.md", body: "x"}},
+		"top-file":      {{name: "README.md", body: "x"}},
+		"symlink":       {top, {name: "set/link", typ: tar.TypeSymlink}},
+		"repeated-path": {top, {name: "set/a.md", body: "x"}, {name: "set/a.md", body: "y"}},
+		"over-the-cap":  {top, {name: "set/big.md", body: strings.Repeat("x", 65)}},
+	}
+	for name, entries := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "skills")
+			s := skillset.New(root)
+			src := archive(t, t.TempDir(), entries...)
+			if err := s.Register(skillset.Set{Name: "vendor", Source: src, Digest: "sha256:" + strings.Repeat("0", 64), MaxBytes: 64}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Install(context.Background(), "vendor"); !herr.Has(err, skillset.ReasonBadArchive) {
+				t.Fatalf("install = %v, want %s", err, skillset.ReasonBadArchive)
+			}
+			if entries, _ := os.ReadDir(root); len(entries) != 0 {
+				t.Fatalf("a refused archive wrote %v", entries)
+			}
+		})
+	}
+}

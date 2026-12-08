@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
@@ -77,6 +78,9 @@ func (m *Manager) Link(ctx context.Context, server string) (string, error) {
 	}
 	at := &attempt{server: server, verifier: random(), redirect: m.o.Origin() + CallbackPath(server),
 		meta: meta, deadline: m.o.Now().Add(a.cfg.AuthorizationTimeout)}
+	a.mu.Lock()
+	at.epoch = a.epoch
+	a.mu.Unlock()
 	state := random()
 	sum := sha256.Sum256([]byte(at.verifier))
 	q := authz.Query()
@@ -142,9 +146,14 @@ func (m *Manager) take(state string) (*attempt, bool) {
 }
 
 // Complete exchanges code for tokens for the attempt that state names, and
-// saves the grant. Each state is used once.
+// saves the grant. Each state is used once. An attempt that an Unlink
+// overtook is refused, so a late callback cannot bring an unlinked account
+// back.
 func (m *Manager) Complete(ctx context.Context, state, code string) error {
 	at, ok := m.take(state)
+	if afterTake != nil {
+		afterTake()
+	}
 	if !ok || code == "" {
 		return herr.New(ReasonBadCallback, "no live link attempt matches this callback; start the link again")
 	}
@@ -152,16 +161,23 @@ func (m *Manager) Complete(ctx context.Context, state, code string) error {
 	if err != nil {
 		return err
 	}
-	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {at.redirect},
-		"client_id": {a.cfg.ClientID}, "code_verifier": {at.verifier}}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if at.epoch != a.epoch {
+		return herr.New(ReasonBadCallback, "the account was unlinked while the link was open; start the link again")
+	}
+	prev, _, err := m.load(ctx, a)
+	if err != nil {
+		return err
+	}
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {at.redirect},
+		"client_id": {a.cfg.ClientID}, "code_verifier": {at.verifier}}
 	tr, err := m.post(ctx, a.cfg, at.meta.Token, form)
 	if err != nil {
 		return err
 	}
 	g := grant{Issuer: at.meta.Issuer, TokenURL: at.meta.Token, RevokeURL: at.meta.Revoke, Scope: a.cfg.Scope}
-	if err := m.save(ctx, a, g, tr); err != nil {
+	if err := m.save(ctx, a, prev, g, tr); err != nil {
 		return err
 	}
 	a.expired = false
@@ -169,41 +185,74 @@ func (m *Manager) Complete(ctx context.Context, state, code string) error {
 	return nil
 }
 
-// save writes the tokens of tr and the grant record g. The caller holds a.mu.
-func (m *Manager) save(ctx context.Context, a *account, g grant, tr tokenResponse) error {
+// afterTake is a test hook run between consuming a callback's state and
+// taking the account lock; nil outside tests.
+var afterTake func()
+
+// save publishes the tokens of tr with the grant record g as one generation
+// after prev. The tokens are written under the new generation first and the
+// grant record, which names the generation, last: that single write is the
+// commit. A failure before it removes what was written and leaves prev
+// intact; after it, prev's tokens are removed. When g.HasRefresh is set and tr
+// carries no refresh token, prev's refresh token is carried over. The caller
+// holds a.mu.
+func (m *Manager) save(ctx context.Context, a *account, prev, g grant, tr tokenResponse) error {
+	g.Gen = prev.Gen + 1
 	if tr.Scope != "" {
 		g.Scope = tr.Scope
 	}
 	if tr.ExpiresIn > 0 {
 		g.Expires = m.o.Now().Add(time.Duration(tr.ExpiresIn) * time.Second)
 	}
-	if _, err := m.o.Secrets.Set(ctx, a.ref("access"), secret.NewValue(tr.Access), secret.AnyRevision); err != nil {
+	var written []secret.Ref
+	put := func(part string, v secret.Value) error {
+		r := a.tokenRef(g.Gen, part)
+		written = append(written, r)
+		_, err := m.o.Secrets.Set(ctx, r, v, secret.AnyRevision)
 		return err
 	}
-	// A refresh response without a refresh token keeps the stored one valid.
-	if tr.Refresh != "" {
-		if _, err := m.o.Secrets.Set(ctx, a.ref("refresh"), secret.NewValue(tr.Refresh), secret.AnyRevision); err != nil {
-			return err
-		}
+	err := put("access", secret.NewValue(tr.Access))
+	switch {
+	case err != nil:
+	case tr.Refresh != "":
+		err = put("refresh", secret.NewValue(tr.Refresh))
 		g.HasRefresh = true
+	case g.HasRefresh:
+		var v secret.Value
+		if v, _, err = m.o.Secrets.Resolve(ctx, a.tokenRef(prev.Gen, "refresh")); err == nil {
+			err = put("refresh", v)
+		}
 	}
-	b, _ := json.Marshal(g)
-	_, err := m.o.Secrets.Set(ctx, a.ref("grant"), secret.NewValue(string(b)), secret.AnyRevision)
-	return err
+	if err == nil {
+		b, _ := json.Marshal(g)
+		_, err = m.o.Secrets.Set(ctx, a.grantRef(), secret.NewValue(string(b)), secret.AnyRevision)
+	}
+	if err != nil {
+		for _, r := range written {
+			_ = m.o.Secrets.Unset(ctx, r)
+		}
+		return err
+	}
+	if prev.Gen > 0 {
+		for _, part := range []string{"access", "refresh"} {
+			_ = m.o.Secrets.Unset(ctx, a.tokenRef(prev.Gen, part))
+		}
+	}
+	return nil
 }
 
 // load reads the saved grant of a; ok is false when there is none.
 func (m *Manager) load(ctx context.Context, a *account) (grant, bool, error) {
 	var g grant
-	v, _, err := m.o.Secrets.Resolve(ctx, a.ref("grant"))
+	v, _, err := m.o.Secrets.Resolve(ctx, a.grantRef())
 	if herr.Has(err, secret.ReasonNotConfigured) {
 		return g, false, nil
 	}
 	if err != nil {
 		return g, false, err
 	}
-	if err := json.Unmarshal([]byte(v.Reveal()), &g); err != nil {
-		return g, false, herr.Newf(ReasonAuthorizationRequired, "the saved grant of %s is unreadable; link the account again", a.cfg.Name)
+	if err := json.Unmarshal([]byte(v.Reveal()), &g); err != nil || g.Gen < 1 {
+		return grant{}, false, herr.Newf(ReasonAuthorizationRequired, "the saved grant of %s is unreadable; link the account again", a.cfg.Name)
 	}
 	return g, true, nil
 }
@@ -219,14 +268,14 @@ func (m *Manager) token(ctx context.Context, a *account) (secret.Value, error) {
 		return secret.Value{}, herr.Newf(ReasonAuthorizationRequired, "MCP server %s needs its account linked", a.cfg.Name)
 	}
 	if g.Expires.IsZero() || m.o.Now().Add(refreshSkew).Before(g.Expires) {
-		v, _, err := m.o.Secrets.Resolve(ctx, a.ref("access"))
+		v, _, err := m.o.Secrets.Resolve(ctx, a.tokenRef(g.Gen, "access"))
 		return v, err
 	}
 	if !g.HasRefresh {
 		a.expired = true
 		return secret.Value{}, herr.Newf(ReasonAuthorizationRequired, "the token of MCP server %s expired; link the account again", a.cfg.Name)
 	}
-	rt, _, err := m.o.Secrets.Resolve(ctx, a.ref("refresh"))
+	rt, _, err := m.o.Secrets.Resolve(ctx, a.tokenRef(g.Gen, "refresh"))
 	if err != nil {
 		return secret.Value{}, err
 	}
@@ -238,7 +287,7 @@ func (m *Manager) token(ctx context.Context, a *account) (secret.Value, error) {
 		}
 		return secret.Value{}, err
 	}
-	if err := m.save(ctx, a, g, tr); err != nil {
+	if err := m.save(ctx, a, g, g, tr); err != nil {
 		return secret.Value{}, err
 	}
 	m.o.Log.InfoContext(ctx, "mcp account token refreshed", "server", a.cfg.Name)
@@ -246,12 +295,17 @@ func (m *Manager) token(ctx context.Context, a *account) (secret.Value, error) {
 }
 
 // Unlink tries to revoke the grant at the authorization server, then deletes
-// the saved grant whatever the revocation's outcome.
+// the saved grant whatever the revocation's outcome: the grant record first,
+// so a partial failure leaves no usable grant, then every token of the
+// credential. Open link attempts end with it.
 func (m *Manager) Unlink(ctx context.Context, server string) error {
 	a, err := m.account(server)
 	if err != nil {
 		return err
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.epoch++
 	m.mu.Lock()
 	for s, at := range m.attempts {
 		if at.server == server {
@@ -259,14 +313,12 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 		}
 	}
 	m.mu.Unlock()
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if g, ok, _ := m.load(ctx, a); ok && g.RevokeURL != "" {
 		part := "access"
 		if g.HasRefresh {
 			part = "refresh"
 		}
-		if v, _, err := m.o.Secrets.Resolve(ctx, a.ref(part)); err == nil {
+		if v, _, err := m.o.Secrets.Resolve(ctx, a.tokenRef(g.Gen, part)); err == nil {
 			form := url.Values{"token": {v.Reveal()}, "token_type_hint": {part + "_token"}, "client_id": {a.cfg.ClientID}}
 			if err := m.revoke(ctx, a.cfg, g.RevokeURL, form); err != nil {
 				m.o.Log.WarnContext(ctx, "mcp account revocation failed; the local grant is deleted anyway",
@@ -274,9 +326,13 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 			}
 		}
 	}
-	var errs []error
-	for _, part := range []string{"access", "refresh", "grant"} {
-		errs = append(errs, m.o.Secrets.Unset(ctx, a.ref(part)))
+	errs := []error{m.o.Secrets.Unset(ctx, a.grantRef())}
+	stored, err := m.o.Secrets.Stored(ctx)
+	errs = append(errs, err)
+	for _, r := range stored {
+		if strings.HasPrefix(r.String(), a.base.String()+"/") {
+			errs = append(errs, m.o.Secrets.Unset(ctx, r))
+		}
 	}
 	a.expired = false
 	m.o.Log.InfoContext(ctx, "mcp account unlinked", "server", server)
@@ -284,7 +340,9 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 }
 
 // Accounts is the view of every configured server's account, derived from
-// config and the saved grants, in no particular order.
+// config and the saved grants, in no particular order. A grant the secret
+// store cannot read is Unavailable, with the store's error code as Problem,
+// not Unlinked.
 func (m *Manager) Accounts(ctx context.Context) []Account {
 	m.mu.Lock()
 	linking := map[string]bool{}
@@ -297,15 +355,20 @@ func (m *Manager) Accounts(ctx context.Context) []Account {
 	var out []Account
 	for name, a := range m.accounts {
 		a.mu.Lock()
-		g, ok, _ := m.load(ctx, a)
+		g, ok, err := m.load(ctx, a)
 		v := Account{Server: name, Phase: Unlinked}
 		switch {
+		case err != nil:
+			v.Phase, v.Problem = Unavailable, string(herr.Kind(err))
+			if v.Problem == "" {
+				v.Problem = "secret/unreadable"
+			}
 		case ok && (a.expired || !g.HasRefresh && !g.Expires.IsZero() && !m.o.Now().Before(g.Expires)):
 			v.Phase, v.Scope, v.Expires = Expired, g.Scope, g.Expires
 		case ok:
 			v.Phase, v.Scope, v.Expires = Linked, g.Scope, g.Expires
 		}
-		if linking[name] {
+		if linking[name] && err == nil {
 			v.Phase = Linking
 		}
 		a.mu.Unlock()
@@ -315,8 +378,11 @@ func (m *Manager) Accounts(ctx context.Context) []Account {
 }
 
 // Transport is the round tripper of requests to server: each request carries
-// the account's bearer token, refreshed on expiry. Without a usable grant
-// the request is not sent and fails with mcp/authorization-required.
+// the account's bearer token, refreshed on expiry. The token is released only
+// to the origin of the server's Resource; a request elsewhere, including a
+// redirect the client follows, is refused unsent with oauth/wrong-resource.
+// Without a usable grant the request is not sent and fails with
+// mcp/authorization-required.
 func (m *Manager) Transport(server string, base http.RoundTripper) http.RoundTripper {
 	return roundTripper{m: m, server: server, base: base}
 }
@@ -328,22 +394,37 @@ type roundTripper struct {
 }
 
 func (rt roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	a, err := rt.m.account(rt.server)
-	if err != nil {
-		return nil, err
-	}
-	a.mu.Lock()
-	v, err := rt.m.token(req.Context(), a)
-	a.mu.Unlock()
-	if err != nil {
+	fail := func(err error) (*http.Response, error) {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
 		return nil, err
 	}
+	a, err := rt.m.account(rt.server)
+	if err != nil {
+		return fail(err)
+	}
+	if originOf(req.URL) != a.origin {
+		return fail(herr.Newf(ReasonWrongResource, "the token of MCP server %s is not sent to %s", rt.server, originOf(req.URL)))
+	}
+	a.mu.Lock()
+	v, err := rt.m.token(req.Context(), a)
+	a.mu.Unlock()
+	if err != nil {
+		return fail(err)
+	}
 	out := req.Clone(req.Context())
 	out.Header.Set("Authorization", "Bearer "+v.Reveal())
 	return rt.base.RoundTrip(out)
+}
+
+// originOf is u's scheme and host in lower case, without a default port.
+func originOf(u *url.URL) string {
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	if p := u.Port(); scheme == "https" && p == "443" || scheme == "http" && p == "80" {
+		host = strings.TrimSuffix(host, ":"+p)
+	}
+	return scheme + "://" + host
 }
 
 // metadata reads and checks the authorization-server metadata of s.

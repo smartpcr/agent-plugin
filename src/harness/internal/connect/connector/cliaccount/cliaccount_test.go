@@ -1,0 +1,142 @@
+package cliaccount_test
+
+import (
+	"context"
+	"io"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+var abs = map[bool]string{true: `C:\opt\vendor\bin\vendor.exe`, false: "/opt/vendor/bin/vendor"}[runtime.GOOS == "windows"]
+
+// Operations of one CLI run one at a time; two CLIs may overlap.
+func TestOperationsAreSerializedPerRegistration(t *testing.T) {
+	var mu sync.Mutex
+	inFlight, overlaps := map[string]int{}, 0
+	started := make(chan string, 4)
+	gate := make(chan struct{})
+	s := cliaccount.New(cliaccount.Limits{}, func(ctx context.Context, argv []string, out io.Writer) error {
+		mu.Lock()
+		if inFlight[argv[1]]++; inFlight[argv[1]] > 1 {
+			overlaps++
+		}
+		mu.Unlock()
+		started <- argv[1]
+		<-gate
+		mu.Lock()
+		inFlight[argv[1]]--
+		mu.Unlock()
+		return nil
+	})
+	for _, n := range []string{"alpha", "beta"} {
+		if err := s.Register(cliaccount.Registration{Name: n, Path: abs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for _, n := range []string{"alpha", "alpha", "alpha", "beta"} {
+		wg.Go(func() {
+			if _, err := s.Run(context.Background(), n, []string{n}, false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	// Both CLIs are inside the runner at once, each holding its own lock.
+	if a, b := <-started, <-started; a == b {
+		t.Fatalf("the first two operations were both %s, want one per CLI", a)
+	}
+	close(gate)
+	wg.Wait()
+	if len(started) != 2 || overlaps != 0 {
+		t.Fatalf("%d more operations ran, %d overlapped; want 2 and none", len(started), overlaps)
+	}
+}
+
+// A command past its deadline is stopped, and stdout over the cap stops the
+// command; both limits are per registration.
+func TestDeadlinesAndStdoutCap(t *testing.T) {
+	s := cliaccount.New(cliaccount.Limits{CommandTimeout: time.Hour}, func(ctx context.Context, argv []string, out io.Writer) error {
+		switch argv[1] {
+		case "hang":
+			<-ctx.Done()
+			return ctx.Err()
+		case "flood":
+			for {
+				if _, err := out.Write(make([]byte, 64)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	err := s.Register(cliaccount.Registration{Name: "vendor", Path: abs,
+		Limits: cliaccount.Limits{CommandTimeout: 20 * time.Millisecond, InteractiveTimeout: 40 * time.Millisecond, MaxStdoutBytes: 100}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, interactive := range []bool{false, true} {
+		start := time.Now()
+		if _, err := s.Run(ctx, "vendor", []string{"hang"}, interactive); !herr.Has(err, cliaccount.ReasonTimeout) {
+			t.Fatalf("hang = %v, want %s", err, cliaccount.ReasonTimeout)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("the deadline took %s", d)
+		}
+	}
+	if _, err := s.Run(ctx, "vendor", []string{"flood"}, false); !herr.Has(err, cliaccount.ReasonOutputTooLarge) {
+		t.Fatalf("flood = %v, want %s", err, cliaccount.ReasonOutputTooLarge)
+	}
+	if v := s.Accounts(ctx); len(v) != 1 || v[0].Phase != connector.Failed || v[0].Problem != string(cliaccount.ReasonOutputTooLarge) {
+		t.Fatalf("accounts = %+v, want failed with %s", v, cliaccount.ReasonOutputTooLarge)
+	}
+	if out, err := s.Run(ctx, "vendor", []string{"ok"}, false); err != nil || len(out) != 0 {
+		t.Fatalf("ok = %q, %v", out, err)
+	}
+}
+
+// Links are offered only for exact or wildcard host matches; registrations
+// are validated; path text is per dialect; a bare-name failure gets a hint.
+func TestHostsDialectsAndHint(t *testing.T) {
+	s := cliaccount.New(cliaccount.Limits{}, nil)
+	for _, bad := range []cliaccount.Registration{
+		{Name: "Vendor", Path: abs}, {Name: "vendor", Path: "vendor"},
+		{Name: "vendor", Path: abs, Hosts: []string{"*"}}, {Name: "vendor", Path: abs, Hosts: []string{"evil.com/x"}},
+	} {
+		if err := s.Register(bad); !herr.Has(err, cliaccount.ReasonBadRegistration) {
+			t.Errorf("register %+v = %v, want %s", bad, err, cliaccount.ReasonBadRegistration)
+		}
+	}
+	if err := s.Register(cliaccount.Registration{Name: "vendor", Path: abs, Hosts: []string{"login.vendor.com", "*.vendor.dev"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Links("vendor", []string{"https://login.vendor.com/device", "https://a.b.vendor.dev/x",
+		"https://vendor.dev/x", "https://login.vendor.com.evil.com/", "http://login.vendor.com/", "https://evil.com/?login.vendor.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, " ") != "https://login.vendor.com/device https://a.b.vendor.dev/x" {
+		t.Fatalf("links = %v", got)
+	}
+	for dialect, want := range map[string]string{"posix": "'" + abs + "'", "powershell": "& '" + abs + "'", "cmd": `"` + abs + `"`} {
+		if text, _ := s.PathText("vendor", dialect); !strings.Contains(text, want) {
+			t.Errorf("%s text = %q, want %s", dialect, text, want)
+		}
+	}
+	if h := s.Hint("vendor auth login", 127); !strings.Contains(h, abs) {
+		t.Fatalf("hint = %q, want the absolute path", h)
+	}
+	if h := s.Hint("vendor auth login", 0) + s.Hint("other x", 1); h != "" {
+		t.Fatalf("hint = %q, want none", h)
+	}
+	if _, err := s.Run(context.Background(), "nope", nil, false); !herr.Has(err, cliaccount.ReasonUnknownCLI) {
+		t.Fatalf("unknown = %v", err)
+	}
+}

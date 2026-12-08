@@ -179,6 +179,18 @@ var codes = map[herr.Reason]int{
 	"oauth/insecure-endpoint":    Config,
 	"oauth/issuer-failed":        Unavailable,
 	"oauth/unknown-server":       Invalid,
+	"oauth/wrong-resource":       Denied,
+
+	"connector/bad-archive":      Invalid,
+	"connector/bad-config":       Config,
+	"connector/bad-registration": Invalid,
+	"connector/bad-skillset":     Invalid,
+	"connector/command-failed":   Failed,
+	"connector/command-timeout":  Limit,
+	"connector/digest-mismatch":  Invalid,
+	"connector/output-too-large": Limit,
+	"connector/remote-skillset":  Denied,
+	"connector/unknown-cli":      Invalid,
 
 	"listen/bind-invalid":     Config,
 	"listen/bind-unspecified": Config,

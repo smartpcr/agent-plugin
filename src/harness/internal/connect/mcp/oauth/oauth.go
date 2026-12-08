@@ -3,10 +3,12 @@
 //   - refresh of an expired access token;
 //   - re-link, and unlink with revocation.
 //
-// Tokens live only in the secret store (secret://<credential>/access,
-// /refresh and /grant, under the keychain-held data key). They go out only as
-// the Authorization header of a request to the linked server, and only from
-// Transport. Nothing here logs a token, an authorization code, a PKCE
+// Tokens live only in the secret store, under the keychain-held data key:
+// secret://<credential>/grant names the current generation N, whose tokens
+// are secret://<credential>/gN/access and /gN/refresh, so writing the grant
+// record publishes a new token pair at once. They go out only as the
+// Authorization header of a request to the linked server's origin, and only
+// from Transport. Nothing here logs a token, an authorization code, a PKCE
 // verifier or an authorization-server response body (architecture.md
 // sec. 3.4 rule 9 exception).
 //
@@ -48,6 +50,9 @@ const (
 	// ReasonIssuer: the authorization server failed, refused the request, or
 	// answered something other than what was asked.
 	ReasonIssuer herr.Reason = "oauth/issuer-failed"
+	// ReasonWrongResource: a request through Transport goes to another
+	// origin than the server's Resource; its token is not sent.
+	ReasonWrongResource herr.Reason = "oauth/wrong-resource"
 )
 
 // Defaults of the oauth entry (area spec §6.2).
@@ -66,7 +71,9 @@ type Server struct {
 	Name string
 	// Issuer is the authorization server's issuer identifier. Its RFC 8414
 	// metadata is read from Issuer + "/.well-known/oauth-authorization-server".
-	Issuer   string
+	Issuer string
+	// Resource is the MCP server's URL. Its token is sent only to its origin.
+	Resource string
 	ClientID string
 	Scope    string
 	// Credential is the base reference of the saved grant. The zero Ref is
@@ -101,6 +108,8 @@ const (
 	Linked   Phase = "linked"
 	// Expired: the grant could not be refreshed; a person must re-link.
 	Expired Phase = "expired"
+	// Unavailable: the secret store could not read the saved grant.
+	Unavailable Phase = "unavailable"
 )
 
 // Account is the view of one server's account; it carries no secret.
@@ -109,6 +118,8 @@ type Account struct {
 	Phase   Phase
 	Scope   string
 	Expires time.Time
+	// Problem is the error code of an Unavailable account, never a value.
+	Problem string
 }
 
 // grant is the non-token part of a saved grant (the /grant entry).
@@ -119,21 +130,28 @@ type grant struct {
 	Scope      string    `json:"scope,omitempty"`
 	Expires    time.Time `json:"expires"`
 	HasRefresh bool      `json:"hasRefresh"`
+	// Gen names the token generation, from 1.
+	Gen int `json:"generation"`
 }
 
 type attempt struct {
 	server, verifier, redirect string
 	meta                       metadata
 	deadline                   time.Time
+	// epoch is the account's epoch when the attempt started.
+	epoch uint64
 }
 
 type account struct {
-	cfg  Server
-	base secret.Ref
+	cfg    Server
+	base   secret.Ref
+	origin string
 	// mu serializes token use and refresh: one refresh at a time.
 	mu sync.Mutex
 	// expired is set when a refresh was refused; cleared by Complete.
 	expired bool
+	// epoch counts unlinks; an attempt from an earlier epoch cannot complete.
+	epoch uint64
 }
 
 // Manager links, refreshes and unlinks the accounts of the configured servers.
@@ -188,8 +206,12 @@ func New(o Options, servers ...Server) (*Manager, error) {
 		if _, err := endpoint(s.Issuer); err != nil {
 			return nil, fmt.Errorf("oauth: server %q: %w", s.Name, err)
 		}
+		res, err := endpoint(s.Resource)
+		if err != nil {
+			return nil, fmt.Errorf("oauth: server %q resource: %w", s.Name, err)
+		}
 		taken[base.String()] = s.Name
-		m.accounts[s.Name] = &account{cfg: s, base: base}
+		m.accounts[s.Name] = &account{cfg: s, base: base, origin: originOf(res)}
 	}
 	return m, nil
 }
@@ -200,8 +222,12 @@ func CallbackPath(server string) string {
 	return "/connect/mcp/" + url.PathEscape(server) + "/callback"
 }
 
-func (a *account) ref(part string) secret.Ref {
-	return secret.MustParse(a.base.String() + "/" + part)
+func (a *account) grantRef() secret.Ref {
+	return secret.MustParse(a.base.String() + "/grant")
+}
+
+func (a *account) tokenRef(gen int, part string) secret.Ref {
+	return secret.MustParse(fmt.Sprintf("%s/g%d/%s", a.base, gen, part))
 }
 
 func (m *Manager) account(server string) (*account, error) {

@@ -1,0 +1,404 @@
+// Package skillset installs pinned skill sets from local sources only
+// (DH-D-CONNECT-9, DH-ADR-CONNECT-10). A set's source is a local directory or
+// a local .tar.gz archive; a URL is refused with connector/remote-skillset, so
+// turning a set on never makes a request. An archive is read as a stream and
+// checked as docs/harness/libs/tar.md requires (R1-R3): one top-level
+// directory, safe relative paths, regular files only, no repeated path, a size
+// cap, and a SHA-256 digest over the sorted files that must equal the pin.
+// Nothing is written until the whole set is read and its digest matches; the
+// set is then written beside its destination with a manifest and renamed
+// into place.
+package skillset
+
+import (
+	"archive/tar"
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// Error codes.
+const (
+	// ReasonRemoteSkillset: the source is a URL; only a local directory or
+	// archive is accepted.
+	ReasonRemoteSkillset herr.Reason = "connector/remote-skillset"
+	// ReasonBadSkillset: the name, source or pin of a set is invalid, or the
+	// set is not registered or not installed.
+	ReasonBadSkillset herr.Reason = "connector/bad-skillset"
+	// ReasonBadArchive: an entry is unsafe or unexpected, or the set is over
+	// its size cap.
+	ReasonBadArchive herr.Reason = "connector/bad-archive"
+	// ReasonDigestMismatch: the files' digest is not the pinned one.
+	ReasonDigestMismatch herr.Reason = "connector/digest-mismatch"
+)
+
+// DefaultMaxBytes caps the bytes of a set's files.
+const DefaultMaxBytes = 64 << 20
+
+// ManifestName is the manifest file in an installed set's directory.
+const ManifestName = ".skillset.json"
+
+// Set is one pinned skill set.
+type Set struct {
+	Name string
+	// Source is the absolute path of a local directory or .tar.gz archive.
+	Source string
+	// Digest is the pin, "sha256:<hex>".
+	Digest   string
+	MaxBytes int64
+}
+
+// File is one file of a set.
+type File struct {
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	Executable bool   `json:"executable,omitempty"`
+	data       []byte
+}
+
+// Manifest describes an installed set.
+type Manifest struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Digest string `json:"digest"`
+	Files  []File `json:"files"`
+}
+
+var setName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+var pin = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// Service is skillset.Key: the registered sets, installed under root.
+type Service struct {
+	root string
+	mu   sync.Mutex
+	sets map[string]Set
+}
+
+// New is a Service that installs sets under root.
+func New(root string) *Service { return &Service{root: root, sets: map[string]Set{}} }
+
+// Register turns set on; it reads nothing.
+func (s *Service) Register(set Set) error {
+	if err := local(set.Source); err != nil {
+		return err
+	}
+	if !setName.MatchString(set.Name) {
+		return herr.Newf(ReasonBadSkillset, "skill set name %q is not lower-case letters, digits and -", set.Name)
+	}
+	if !pin.MatchString(set.Digest) {
+		return herr.Newf(ReasonBadSkillset, "skill set %s: digest %q is not sha256:<64 hex>", set.Name, set.Digest)
+	}
+	set.MaxBytes = cmp.Or(set.MaxBytes, DefaultMaxBytes)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sets[set.Name] = set
+	return nil
+}
+
+// local refuses a source that is a URL or not an absolute path.
+func local(src string) error {
+	if u, err := url.Parse(src); strings.Contains(src, "://") || err == nil && len(u.Scheme) > 1 {
+		return herr.Newf(ReasonRemoteSkillset, "skill set source %q is a URL; only a local directory or archive is accepted", src)
+	}
+	if !filepath.IsAbs(src) {
+		return herr.Newf(ReasonBadSkillset, "skill set source %q is not an absolute path", src)
+	}
+	return nil
+}
+
+func (s *Service) get(name string) (Set, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	set, ok := s.sets[name]
+	if !ok {
+		return Set{}, herr.Newf(ReasonBadSkillset, "no skill set is registered as %q", name)
+	}
+	return set, nil
+}
+
+// Inspect reads and checks source without writing anything, and returns what
+// installing it would write; its Digest is the value to pin.
+func Inspect(ctx context.Context, source string, maxBytes int64) (Manifest, error) {
+	if err := local(source); err != nil {
+		return Manifest{}, err
+	}
+	files, err := read(ctx, source, cmp.Or(maxBytes, DefaultMaxBytes))
+	if err != nil {
+		return Manifest{}, err
+	}
+	return Manifest{Source: source, Digest: digest(files), Files: files}, nil
+}
+
+// Install reads the registered set name, checks it against its pin, and
+// replaces its directory under root with it.
+func (s *Service) Install(ctx context.Context, name string) (Manifest, error) {
+	set, err := s.get(name)
+	if err != nil {
+		return Manifest{}, err
+	}
+	m, err := Inspect(ctx, set.Source, set.MaxBytes)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if m.Digest != set.Digest {
+		return Manifest{}, herr.Newf(ReasonDigestMismatch, "skill set %s: digest %s is not the pinned %s", name, m.Digest, set.Digest)
+	}
+	m.Name = name
+	return m, s.publish(m)
+}
+
+// publish writes m's files into a new directory beside the destination and
+// renames it into place; a failure leaves the previous set untouched.
+func (s *Service) publish(m Manifest) (err error) {
+	if err := os.MkdirAll(s.root, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(s.root, "."+m.Name+"-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(tmp)
+		}
+	}()
+	for _, f := range m.Files {
+		p := filepath.Join(tmp, filepath.FromSlash(f.Path))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if f.Executable {
+			mode = 0o755
+		}
+		if err := os.WriteFile(p, f.data, mode); err != nil {
+			return err
+		}
+	}
+	b, _ := json.MarshalIndent(m, "", "  ")
+	if err := os.WriteFile(filepath.Join(tmp, ManifestName), b, 0o644); err != nil {
+		return err
+	}
+	dest := filepath.Join(s.root, m.Name)
+	old := tmp + ".old"
+	if err := os.Rename(dest, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		_ = os.Rename(old, dest)
+		return err
+	}
+	return os.RemoveAll(old)
+}
+
+// Load verifies the installed set name and returns its directory, for the
+// skills registry. It reads only the local disk.
+func (s *Service) Load(ctx context.Context, name string) (string, Manifest, error) {
+	m, err := s.Verify(ctx, name)
+	return filepath.Join(s.root, name), m, err
+}
+
+// Verify checks that the installed set name still has its pinned digest and
+// its manifest's files.
+func (s *Service) Verify(ctx context.Context, name string) (Manifest, error) {
+	set, err := s.get(name)
+	if err != nil {
+		return Manifest{}, err
+	}
+	dir := filepath.Join(s.root, name)
+	b, err := os.ReadFile(filepath.Join(dir, ManifestName))
+	if err != nil {
+		return Manifest{}, herr.Newf(ReasonBadSkillset, "skill set %s is not installed", name)
+	}
+	var m Manifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		return Manifest{}, herr.Newf(ReasonBadSkillset, "skill set %s has an unreadable manifest", name)
+	}
+	files, err := readDir(ctx, dir, set.MaxBytes, ManifestName)
+	if err != nil {
+		return Manifest{}, err
+	}
+	got := digest(files)
+	if got != set.Digest || m.Digest != set.Digest || len(files) != len(m.Files) {
+		return Manifest{}, herr.Newf(ReasonDigestMismatch, "installed skill set %s has digest %s, not the pinned %s", name, got, set.Digest)
+	}
+	return m, nil
+}
+
+// Accounts is one view per registered set: Connected when its installed copy
+// verifies, else Off (not installed) or Failed.
+func (s *Service) Accounts(ctx context.Context) []connector.AccountView {
+	s.mu.Lock()
+	names := slices.Sorted(maps.Keys(s.sets))
+	s.mu.Unlock()
+	var out []connector.AccountView
+	for _, n := range names {
+		v := connector.AccountView{Connector: n, Kind: connector.SkillSet, Phase: connector.Connected,
+			Actions: []connector.Action{connector.Install, connector.Verify}}
+		if _, err := os.Stat(filepath.Join(s.root, n, ManifestName)); err != nil {
+			v.Phase, v.Actions = connector.Off, []connector.Action{connector.Install}
+		} else if _, err := s.Verify(ctx, n); err != nil {
+			v.Phase, v.Problem = connector.Failed, string(herr.Kind(err))
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// read reads a directory or a .tar.gz archive.
+func read(ctx context.Context, src string, max int64) ([]File, error) {
+	st, err := os.Stat(src)
+	if err != nil {
+		return nil, herr.Newf(ReasonBadSkillset, "skill set source %s: %v", src, errors.Unwrap(err))
+	}
+	if st.IsDir() {
+		return readDir(ctx, src, max, "")
+	}
+	if !strings.HasSuffix(src, ".tar.gz") && !strings.HasSuffix(src, ".tgz") {
+		return nil, herr.Newf(ReasonBadSkillset, "skill set source %s is neither a directory nor a .tar.gz archive", src)
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readArchive(ctx, f, max)
+}
+
+// readArchive streams a gzip tarball, refusing it at its first bad entry.
+// Paths are kept relative to the one top-level directory.
+func readArchive(ctx context.Context, r io.Reader, max int64) ([]File, error) {
+	zr, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, herr.New(ReasonBadArchive, "the archive is not gzip")
+	}
+	tr := tar.NewReader(zr)
+	var files []File
+	seen := map[string]bool{}
+	top, total := "", int64(0)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, herr.Newf(ReasonBadArchive, "the archive is unreadable: %v", err)
+		}
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue // archive-wide metadata, as GitHub writes; holds no file
+		}
+		name := strings.TrimSuffix(h.Name, "/")
+		segs := strings.Split(name, "/")
+		for _, s := range segs {
+			if s == "" || s == "." || s == ".." || strings.Contains(s, `\`) {
+				return nil, herr.Newf(ReasonBadArchive, "archive entry %q has an unsafe path", h.Name)
+			}
+		}
+		if top == "" {
+			top = segs[0]
+		}
+		if segs[0] != top || len(segs) == 1 && h.Typeflag != tar.TypeDir {
+			return nil, herr.Newf(ReasonBadArchive, "archive entry %q is outside the one top-level directory %s", h.Name, top)
+		}
+		if h.Typeflag == tar.TypeDir {
+			continue
+		}
+		rel := path.Join(segs[1:]...)
+		if h.Typeflag != tar.TypeReg {
+			return nil, herr.Newf(ReasonBadArchive, "archive entry %q is not a regular file", h.Name)
+		}
+		if !filepath.IsLocal(filepath.FromSlash(rel)) || seen[rel] {
+			return nil, herr.Newf(ReasonBadArchive, "archive entry %q is not local or is repeated", h.Name)
+		}
+		seen[rel] = true
+		if total += h.Size; total > max {
+			return nil, herr.Newf(ReasonBadArchive, "the archive holds more than %d bytes", max)
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, herr.Newf(ReasonBadArchive, "archive entry %q is unreadable: %v", h.Name, err)
+		}
+		files = append(files, File{Path: rel, Size: h.Size, Executable: h.Mode&0o111 != 0, data: data})
+	}
+	if len(files) == 0 {
+		return nil, herr.New(ReasonBadArchive, "the archive holds no file")
+	}
+	return files, nil
+}
+
+// readDir reads the regular files under dir, refusing any other kind of
+// entry; skip names a top-level file to leave out.
+func readDir(ctx context.Context, dir string, max int64, skip string) ([]File, error) {
+	var files []File
+	total := int64(0)
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if d.IsDir() || rel == skip {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return herr.Newf(ReasonBadArchive, "%s is not a regular file", filepath.ToSlash(rel))
+		}
+		if total += info.Size(); total > max {
+			return herr.Newf(ReasonBadArchive, "the set holds more than %d bytes", max)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		files = append(files, File{Path: filepath.ToSlash(rel), Size: int64(len(data)), Executable: info.Mode()&0o111 != 0, data: data})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, herr.Newf(ReasonBadArchive, "%s holds no file", dir)
+	}
+	return files, nil
+}
+
+// digest is SHA-256 over the files sorted by path: each path, size and
+// content. The executable bit is not in it: Windows does not keep it.
+func digest(files []File) string {
+	slices.SortFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+	h := sha256.New()
+	for _, f := range files {
+		fmt.Fprintf(h, "%s\x00%d\x00", f.Path, len(f.data))
+		_, _ = io.Copy(h, bytes.NewReader(f.data))
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}

@@ -39,6 +39,7 @@ type rig struct {
 	iss    *fakeoauth.Issuer
 	spec   conn.Spec
 	store  *secret.Store
+	file   *file.Store
 	m      *oauth.Manager
 	log    *bytes.Buffer
 	direct http.RoundTripper
@@ -54,15 +55,39 @@ func newRig(t *testing.T, tokens ...string) *rig {
 	r.spec = stubmcp.HTTPOAuth(t, stubmcp.Options{}, r.iss.URL, r.iss.Valid)
 	r.direct = r.spec.HTTP.Client.Transport
 	dir := filepath.Join(t.TempDir(), "secrets")
-	r.store = secret.NewStore(file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)}))
-	var err error
-	r.m, err = oauth.New(oauth.Options{Secrets: r.store, Client: r.iss.Client(), Origin: func() string { return origin },
+	r.file = file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)})
+	r.store = secret.NewStore(r.file)
+	r.m = r.manager(t, r.store, r.spec.HTTP.URL)
+	return r
+}
+
+// manager is a Manager of the rig's server over store, with resource as the
+// server's URL.
+func (r *rig) manager(t *testing.T, store *secret.Store, resource string) *oauth.Manager {
+	t.Helper()
+	m, err := oauth.New(oauth.Options{Secrets: store, Client: r.iss.Client(), Origin: func() string { return origin },
 		Now: r.clk.Now, Log: slog.New(slog.NewJSONHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug}))},
-		oauth.Server{Name: server, Issuer: r.iss.URL, ClientID: "dsh", Scope: "tickets.read"})
+		oauth.Server{Name: server, Issuer: r.iss.URL, Resource: resource, ClientID: "dsh", Scope: "tickets.read"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r
+	return m
+}
+
+// stored lists the references under secret://mcp/tickets that store holds.
+func stored(t *testing.T, store *secret.Store) []string {
+	t.Helper()
+	refs, err := store.Stored(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ref := range refs {
+		if strings.HasPrefix(ref.String(), "secret://mcp/tickets/") {
+			out = append(out, ref.String())
+		}
+	}
+	return out
 }
 
 // link runs the whole person-driven flow: Link, approval, callback.
@@ -143,10 +168,8 @@ func TestPKCELinkRefreshAndRevoke(t *testing.T) {
 	if c := r.iss.Counts(); c.Revocations != 1 {
 		t.Fatalf("revocations = %d, want 1", c.Revocations)
 	}
-	for _, part := range []string{"access", "refresh", "grant"} {
-		if _, _, err := r.store.Resolve(context.Background(), secret.MustParse("secret://mcp/tickets/"+part)); !herr.Has(err, secret.ReasonNotConfigured) {
-			t.Errorf("secret://mcp/tickets/%s after unlink: %v, want it removed", part, err)
-		}
+	if left := stored(t, r.store); len(left) != 0 {
+		t.Errorf("secrets after unlink = %v, want none", left)
 	}
 	if p := phase(r.m); p != oauth.Unlinked {
 		t.Fatalf("phase after unlink = %s, want unlinked", p)
@@ -289,14 +312,17 @@ func TestIssuerMustBeSecureAndNotRedirect(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "secrets")
 	o := oauth.Options{Secrets: secret.NewStore(file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)})),
 		Client: http.DefaultClient, Origin: func() string { return origin }}
-	if _, err := oauth.New(o, oauth.Server{Name: server, Issuer: "http://auth.example.com"}); !herr.Has(err, oauth.ReasonInsecureEndpoint) {
+	if _, err := oauth.New(o, oauth.Server{Name: server, Issuer: "http://auth.example.com", Resource: "https://mcp.example.com"}); !herr.Has(err, oauth.ReasonInsecureEndpoint) {
 		t.Fatalf("plain-http issuer = %v, want %s", err, oauth.ReasonInsecureEndpoint)
+	}
+	if _, err := oauth.New(o, oauth.Server{Name: server, Issuer: "https://auth.example.com", Resource: "http://mcp.example.com"}); !herr.Has(err, oauth.ReasonInsecureEndpoint) {
+		t.Fatalf("plain-http resource = %v, want %s", err, oauth.ReasonInsecureEndpoint)
 	}
 	elsewhere := fakeoauth.New(t, fakeoauth.Options{})
 	hs := httptest.NewServer(http.RedirectHandler(elsewhere.URL+fakeoauth.MetadataPath, http.StatusFound))
 	t.Cleanup(hs.Close)
 	o.Client = hs.Client()
-	m, err := oauth.New(o, oauth.Server{Name: server, Issuer: hs.URL})
+	m, err := oauth.New(o, oauth.Server{Name: server, Issuer: hs.URL, Resource: hs.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,5 +331,157 @@ func TestIssuerMustBeSecureAndNotRedirect(t *testing.T) {
 	}
 	if _, err := m.Link(context.Background(), "nope"); !herr.Has(err, oauth.ReasonUnknownServer) {
 		t.Fatalf("unknown server = %v, want %s", err, oauth.ReasonUnknownServer)
+	}
+}
+
+// failingWriter is the managed store with one Set that fails: the first whose
+// reference ends in suffix.
+type failingWriter struct {
+	*file.Store
+	suffix string
+	failed bool
+}
+
+func (w *failingWriter) Set(ctx context.Context, r secret.Ref, v secret.Value, rev string) (string, error) {
+	if !w.failed && strings.HasSuffix(r.String(), w.suffix) {
+		w.failed = true
+		return "", errors.New("disk full")
+	}
+	return w.Store.Set(ctx, r, v, rev)
+}
+
+// A re-link whose save fails at any write leaves the earlier grant whole: its
+// token still reaches the server and no half-written generation remains.
+func TestFailedRelinkKeepsPreviousGrant(t *testing.T) {
+	for _, suffix := range []string{"/g2/access", "/g2/refresh", "/grant"} {
+		t.Run(suffix, func(t *testing.T) {
+			r := newRig(t, "first", "second")
+			r.link(t)
+			before := stored(t, r.store)
+			w := &failingWriter{Store: r.file, suffix: suffix}
+			r.store = secret.NewStore(w)
+			r.m = r.manager(t, r.store, r.spec.HTTP.URL)
+			authURL, err := r.m.Link(context.Background(), server)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cb, err := r.iss.Approve(authURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.m.Callback(context.Background(), cb.Query()); err == nil || !w.failed {
+				t.Fatalf("re-link with a failing %s write = %v, want an error", suffix, err)
+			}
+			if after := stored(t, r.store); strings.Join(after, " ") != strings.Join(before, " ") {
+				t.Fatalf("secrets after the failed re-link = %v, want %v", after, before)
+			}
+			if p := phase(r.m); p != oauth.Linked {
+				t.Fatalf("phase = %s, want linked", p)
+			}
+			seen := ""
+			r.direct = recordAuth(r.direct, &seen)
+			if err := r.reach(); err != nil || seen != "Bearer first" {
+				t.Fatalf("reach after the failed re-link = %v with %q, want the first grant", err, seen)
+			}
+		})
+	}
+}
+
+// recordAuth is base that notes each request's Authorization header in seen.
+func recordAuth(base http.RoundTripper, seen *string) http.RoundTripper {
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		*seen = req.Header.Get("Authorization")
+		return base.RoundTrip(req)
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// An Unlink that lands after a callback's state was consumed but before its
+// exchange wins: the callback is refused, nothing is exchanged and nothing is
+// saved.
+func TestUnlinkOvertakesCallback(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	authURL, err := r.m.Link(ctx, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := r.iss.Approve(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(oauth.SetAfterTake(func() {
+		if err := r.m.Unlink(ctx, server); err != nil {
+			t.Error(err)
+		}
+	}))
+	if err := r.m.Callback(ctx, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
+		t.Fatalf("callback overtaken by unlink = %v, want %s", err, oauth.ReasonBadCallback)
+	}
+	if c := r.iss.Counts(); c.Exchanges != 0 {
+		t.Fatalf("exchanges = %d, want none", c.Exchanges)
+	}
+	if left := stored(t, r.store); len(left) != 0 || phase(r.m) != oauth.Unlinked {
+		t.Fatalf("after unlink: secrets %v, phase %s; want none and unlinked", left, phase(r.m))
+	}
+}
+
+// The token goes only to the resource's origin: a request elsewhere, or a
+// redirect the client follows from the resource to elsewhere, is refused
+// unsent, whatever base transport the caller gives.
+func TestTokenOnlyToResourceOrigin(t *testing.T) {
+	r := newRig(t)
+	r.link(t)
+	var elsewhere []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		elsewhere = append(elsewhere, req.Header.Get("Authorization"))
+	}))
+	t.Cleanup(other.Close)
+	var atResource string
+	res := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		atResource = req.Header.Get("Authorization")
+		http.Redirect(w, req, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(res.Close)
+
+	c := &http.Client{Transport: r.m.Transport(server, http.DefaultTransport)}
+	if _, err := c.Get(other.URL); !herr.Has(err, oauth.ReasonWrongResource) {
+		t.Fatalf("request to another origin = %v, want %s", err, oauth.ReasonWrongResource)
+	}
+	m := r.manager(t, r.store, res.URL)
+	c = &http.Client{Transport: m.Transport(server, http.DefaultTransport)}
+	if _, err := c.Get(res.URL + "/mcp"); !herr.Has(err, oauth.ReasonWrongResource) {
+		t.Fatalf("redirect to another origin = %v, want %s", err, oauth.ReasonWrongResource)
+	}
+	if !strings.HasPrefix(atResource, "Bearer ") {
+		t.Fatalf("the resource got Authorization %q, want the bearer token", atResource)
+	}
+	if len(elsewhere) != 0 {
+		t.Fatalf("the other origin was sent %d requests (%q), want none", len(elsewhere), elsewhere)
+	}
+}
+
+type brokenSource struct{}
+
+func (brokenSource) Origin() string { return "broken" }
+func (brokenSource) Lookup(context.Context, secret.Ref) (secret.Value, bool, error) {
+	return secret.Value{}, false, herr.New("test/source-down", "the source is down")
+}
+
+// A grant the secret store cannot read shows as unavailable with the store's
+// error code, not as unlinked, and the connection fails with that error.
+func TestUnreadableGrantIsUnavailable(t *testing.T) {
+	r := newRig(t)
+	r.link(t)
+	r.m = r.manager(t, secret.NewStore(brokenSource{}, r.file), r.spec.HTTP.URL)
+	accounts := r.m.Accounts(context.Background())
+	if len(accounts) != 1 || accounts[0].Phase != oauth.Unavailable || accounts[0].Problem != "test/source-down" {
+		t.Fatalf("accounts = %+v, want one unavailable with problem test/source-down", accounts)
+	}
+	if err := r.reach(); !herr.Has(err, "test/source-down") && !strings.Contains(fmt.Sprint(err), "test/source-down") {
+		t.Fatalf("reach = %v, want the store's error", err)
 	}
 }
