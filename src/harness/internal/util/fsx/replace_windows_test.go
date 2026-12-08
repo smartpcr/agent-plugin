@@ -246,3 +246,45 @@ func TestRefusalDuringRetryPublishesNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenWaitsOutAPublication: a name missing while a fresh staged file is beside
+// it is a Replace in flight, so Open reopens until the name is back; beside only a
+// stale leftover the name is really missing and Open reports so without waiting.
+//
+//dsh:test DH-T-NODEFS-1
+func TestOpenWaitsOutAPublication(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	stage := filepath.Join(dir, StagePrefix+"inflight")
+	if err := os.WriteFile(stage, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	published := make(chan error, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		published <- os.Rename(stage, path)
+	}()
+	got, err := ReadFile(path)
+	if perr := <-published; perr != nil {
+		t.Fatal(perr)
+	}
+	if err != nil || string(got) != "new" {
+		t.Fatalf("read during a publication: %q, %v", got, err)
+	}
+
+	stale := filepath.Join(dir, StagePrefix+"leftover")
+	if err := os.WriteFile(stale, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * stageFresh)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := Open(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing file beside a leftover: %v", err)
+	}
+	if waited := time.Since(start); waited >= openRaceBudget/2 {
+		t.Fatalf("Open waited %v for a file no publication was bringing", waited)
+	}
+}
