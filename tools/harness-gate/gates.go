@@ -191,7 +191,7 @@ func Gates(c *Config) []Gate {
 		{Name: "gofmt", Title: "every Go file is gofmt-formatted", Run: c.gofmtGate},
 		{Name: "vet", Title: "go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total", Run: c.vetGate},
 		{Name: "staticcheck", Title: "the pinned staticcheck per module, with " + noTags + " and " + layerTags, Run: c.staticcheckGate},
-		{Name: "modules", Title: "go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4) and a reason on every pin (RM-10)", Run: c.modulesGate},
+		{Name: "modules", Title: "go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4), a reason on every pin (RM-10) and the architecture rules over the dsh graph of each build tag (M5-TC-57)", Run: c.modulesGate},
 		{Name: "test", Title: "go test -race -shuffle=on -count=1 per module, CGO_ENABLED=1", Run: c.testGate},
 		{Name: "coverage", Title: fmt.Sprintf("coverage merged across processes, %d%% of statements per package", CoverageFloor), Run: c.coverageGate},
 		{Name: "trace", Title: "tools/harness-trace verify, and trace-tests: every DH-T ID of DH-S-1..built-through named by a test or validly deferred", Run: c.traceGate},
@@ -276,7 +276,9 @@ func (c *Config) singleModule() bool {
 // must print nothing and "go mod verify" must pass. Then the module files are checked
 // without the go command: on a repository root modcheck.CheckToolchain11 (RM-1..RM-4,
 // src/go standard-library only) and modcheck.CheckRepoReasons, on a single-module root
-// modcheck.CheckReasons of its go.mod. Every failure is reported.
+// modcheck.CheckReasons of its go.mod. On a repository root it also runs
+// archRulesStep, the architecture rules per build tag (M5-TC-57). Every failure is
+// reported.
 func (c *Config) modulesGate(ctx context.Context, w io.Writer) error {
 	env := c.env("GOFLAGS=")
 	var errs []error
@@ -310,8 +312,75 @@ func (c *Config) modulesGate(ctx context.Context, w io.Writer) error {
 	if err := modcheck.CheckRepoReasons(repo); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.archRulesStep(ctx, w); err != nil {
+		errs = append(errs, err)
+	}
 	fmt.Fprintf(w, "modules: %d product, %d test and %d tools modules checked\n", len(repo.Mods), len(repo.Tests), len(repo.Tools))
 	return errors.Join(errs...)
+}
+
+// ArchTags are the builds whose package graph the architecture rules read
+// (M5-TC-57, C242 rules 3 and 4): the default build and each build-tagged one.
+var ArchTags = []string{"", "dsh_bedrock", "dsh_vertex", "dsh_azure", "dsh_testupdatekey"}
+
+// ArchCheckCommand is the dsh module's command that evaluates internal/archtest's
+// rules (archtest.TaggedRules) over a listed graph; this module cannot import it.
+const ArchCheckCommand = "./internal/testkit/archcheck"
+
+// archRulesStep is the M5-TC-57 driver. Per tag of ArchTags it lists the dsh
+// module's graph, "go list -deps -json -tags=<tag> ./...", into a file and runs
+// ArchCheckCommand over it, which prints one line per violation. Every tag is
+// attempted; each failure names its tag.
+func (c *Config) archRulesStep(ctx context.Context, w io.Writer) error {
+	mod, err := c.dshModule()
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp("", "harness-gate-arch-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	env := c.env("GOFLAGS=")
+	var errs []error
+	for i, tag := range ArchTags {
+		build := "the default build"
+		if tag != "" {
+			build = "-tags=" + tag
+		}
+		graph := filepath.Join(tmp, fmt.Sprintf("deps-%d.json", i))
+		if err := c.listGraph(ctx, mod, env, tag, graph); err != nil {
+			fmt.Fprintf(w, "FAIL %s: go list -deps -json (%s)\n%v\n", c.rel(mod), build, err)
+			errs = append(errs, fmt.Errorf("%s: go list -deps -json -tags=%s ./...: %w", c.rel(mod), tag, err))
+			continue
+		}
+		label := fmt.Sprintf("architecture rules over %s (go run %s -tag=%s)", build, ArchCheckCommand, tag)
+		out, err := c.command(ctx, mod, env, c.Go, "run", ArchCheckCommand, "-tag="+tag, "-graph="+graph)
+		if err := c.report(ctx, w, mod, label, out, err); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %s", build, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// listGraph writes the standard output of "go list -deps -json -tags=<tag> ./..."
+// in dir to file; the error carries the go command's standard error.
+func (c *Config) listGraph(ctx context.Context, dir string, env []string, tag, file string) error {
+	f, err := os.Create(file)
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, c.Go, "list", "-deps", "-json", "-tags="+tag, "./...")
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, f, &stderr
+	err = cmd.Run()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("%w\n%s", err, stderr.String())
+	}
+	return nil
 }
 
 // tidyStep runs "go mod tidy -diff" in dir: a non-zero exit, or any output other than

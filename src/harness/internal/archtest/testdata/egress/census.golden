@@ -7,6 +7,10 @@
 # a line with no supply path, or a line for a package that left the graph fails
 # TestEgressCensus. It states which packages can dial, not that they do; the
 # recording transport of testkit/egresstest still proves what is sent.
+# A sender (archtest.SenderDirs: internal/x/..., session/upload, session/logupload,
+# host/telemetry/report, update, connect/web/deepseeksearch, llm/provider/{bedrock,vertex,azureentra})
+# also names its host/sharing permit kind as permit:<kind>, one of the 13 registry kinds
+# (C242 rule 1); a sender line without one fails TestEgressCensus.
 github.com/coder/websocket	no client of its own: the host only accepts upgrades (host/wsconn.Accept); its dialer runs only through host/wsconn.Dial with the caller's http.Client, which Dial requires
 github.com/godbus/dbus/v5	no network egress: imported only through go-keyring by human/secret/keychain on Linux, it connects to the user's session bus at the address DBUS_SESSION_BUS_ADDRESS names (a local unix socket) to reach the Secret Service; it sends no request to a remote host and builds no HTTP client
 github.com/google/uuid	never dials: imports net only for net.Interfaces, to read a hardware address for version 1 identifiers

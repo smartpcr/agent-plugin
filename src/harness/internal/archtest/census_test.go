@@ -1,9 +1,13 @@
 package archtest
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -79,5 +83,83 @@ func TestEgressCensusNamesTheUnlistedPackage(t *testing.T) {
 	}
 	if _, err := ParseCensus(strings.NewReader("a\tx\na\ty\n")); err == nil {
 		t.Error("a repeated entry parses")
+	}
+}
+
+// TestSenderWithoutPermitKindFailsTheCensus is C242 rule 1: a dialer under one of
+// SenderDirs whose census entry names no host/sharing permit kind, or a kind
+// outside the registry, fails naming it; a sender naming permit:<kind> and a
+// dialer outside SenderDirs without a kind pass.
+func TestSenderWithoutPermitKindFailsTheCensus(t *testing.T) {
+	m := HarnessModule + "/internal/"
+	graph := DialCapable([]Package{
+		{ImportPath: m + "x/oar", Imports: []string{"net/http"}},
+		{ImportPath: m + "session/upload", Imports: []string{"net/http"}},
+		{ImportPath: m + "update/feed", Imports: []string{"net/http"}},
+		{ImportPath: m + "llm/provider/bedrock", Imports: []string{"net/http"}},
+		{ImportPath: m + "llm/provider/deepseek", Imports: []string{"net/http"}},
+		{ImportPath: m + "x", Imports: []string{"net"}},
+		{ImportPath: m + "xray", Imports: []string{"net"}},
+	})
+	census, err := ParseCensus(strings.NewReader(strings.Join([]string{
+		m + "x/oar\tsupplied by egress under permit:model-request",
+		m + "session/upload\tsupplied by egress under a sharing permit",
+		m + "update/feed\tsupplied by egress under permit:updates, then permit:update-check",
+		m + "llm/provider/bedrock\tsupplied by egress under permit:cloud",
+		m + "llm/provider/deepseek\tsupplied by egress: sends through llm/transport",
+		m + "x\tsupplied by egress",
+		m + "xray\tnever dials",
+	}, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := CheckCensus(graph, census)
+	want := []string{
+		m + "llm/provider/bedrock is a sender (C242 rule 1) and its entry names permit:cloud, which is not a host/sharing kind",
+		m + "session/upload is a sender (C242 rule 1) and its entry names no permit kind",
+		m + "x is a sender (C242 rule 1) and its entry names no permit kind",
+	}
+	if len(bad) != len(want) {
+		t.Fatalf("CheckCensus = %q, want %d violations", bad, len(want))
+	}
+	for i, w := range want {
+		if !strings.Contains(bad[i], w) || !strings.Contains(bad[i], "permit:<kind> with one of model-request, ") {
+			t.Errorf("violation %d = %q, want it to contain %q", i, bad[i], w)
+		}
+	}
+	for supply, want := range map[string]string{"permit:web-fetch.": "web-fetch", "permit:telemetry": "telemetry", "under permit:": "", "no kind": ""} {
+		if got, _ := PermitKind(supply); got != want {
+			t.Errorf("PermitKind(%q) = %q, want %q", supply, got, want)
+		}
+	}
+}
+
+// TestPermitKindsAreTheSharingRegistry keeps PermitKinds equal, in order, to the
+// Kind constants of internal/host/sharing (the 13-row registry), read from its
+// source so archtest imports no harness package.
+func TestPermitKindsAreTheSharingRegistry(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.FromSlash("../host/sharing/sharing.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok || len(vs.Values) != 1 {
+			return true
+		}
+		if id, ok := vs.Type.(*ast.Ident); ok && id.Name == "Kind" {
+			if lit, ok := vs.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				v, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				kinds = append(kinds, v)
+			}
+		}
+		return true
+	})
+	if !slices.Equal(kinds, PermitKinds) {
+		t.Fatalf("host/sharing kinds = %q, archtest.PermitKinds = %q", kinds, PermitKinds)
 	}
 }

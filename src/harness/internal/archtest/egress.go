@@ -326,9 +326,69 @@ func ParseCensus(r io.Reader) ([]CensusEntry, error) {
 	return out, sc.Err()
 }
 
+// SenderDirs are the M5 sender packages of C242 rule 1, relative to the harness
+// module: a dialer at or below one transmits data the user did not type into a
+// model request, so its census entry must name the host/sharing permit kind it
+// sends under. The rule is active before the packages exist.
+var SenderDirs = []string{
+	"internal/x",
+	"internal/session/upload",
+	"internal/session/logupload",
+	"internal/host/telemetry/report",
+	"internal/update",
+	"internal/connect/web/deepseeksearch",
+	"internal/llm/provider/bedrock",
+	"internal/llm/provider/vertex",
+	"internal/llm/provider/azureentra",
+}
+
+// PermitKinds are the 13 kinds of the host/sharing registry (sharing.Kinds(), in
+// its order); M5 adds no row and removes none (architecture sec. 4.1).
+// TestPermitKindsAreTheSharingRegistry keeps the two lists equal.
+var PermitKinds = []string{
+	"model-request", "session-upload", "session-log-contribution", "model-request-extras",
+	"feedback", "analytics", "telemetry", "update-check", "account-notices",
+	"translation", "speech-audio", "mcp", "web-fetch",
+}
+
+// permitMark opens the permit kind a sender's census supply names: "permit:<kind>".
+const permitMark = "permit:"
+
+// PermitKind returns the host/sharing kind a census supply names as
+// "permit:<kind>" and whether it is one of PermitKinds. With no valid kind it
+// returns the first named token (empty when the supply names none).
+func PermitKind(supply string) (string, bool) {
+	first := ""
+	for rest := supply; ; {
+		i := strings.Index(rest, permitMark)
+		if i < 0 {
+			return first, false
+		}
+		rest = rest[i+len(permitMark):]
+		kind := rest
+		if end := strings.IndexFunc(rest, func(r rune) bool { return !(r == '-' || r >= 'a' && r <= 'z') }); end >= 0 {
+			kind = rest[:end]
+		}
+		if slices.Contains(PermitKinds, kind) {
+			return kind, true
+		}
+		if first == "" {
+			first = kind
+		}
+	}
+}
+
+// IsSender reports whether pkg, an import path of the harness module, is at or
+// below one of SenderDirs.
+func IsSender(pkg string) bool {
+	rel, ok := strings.CutPrefix(pkg, HarnessModule+"/")
+	return ok && slices.ContainsFunc(SenderDirs, func(dir string) bool { return within(rel, dir) })
+}
+
 // CheckCensus is the import-graph gate of DH-T-UTIL-22 (INV-8): every package of
 // graph needs a census entry with a stated supply path, and every entry must name a
-// package still in graph. Each violation names the package.
+// package still in graph. A sender (IsSender) must also name its host/sharing
+// permit kind as "permit:<kind>" (C242 rule 1). Each violation names the package.
 func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 	var bad []string
 	listed := map[string]CensusEntry{}
@@ -345,6 +405,15 @@ func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 				d.Package, strings.Join(d.Via, ", "), CensusFile))
 		case e.Supply == "":
 			bad = append(bad, fmt.Sprintf("%s:%d: the entry for %s states no supply path", CensusFile, e.Line, d.Package))
+		case IsSender(d.Package):
+			if kind, ok := PermitKind(e.Supply); !ok {
+				named := "names no permit kind"
+				if kind != "" {
+					named = "names permit:" + kind + ", which is not a host/sharing kind"
+				}
+				bad = append(bad, fmt.Sprintf("%s:%d: %s is a sender (C242 rule 1) and its entry %s: write permit:<kind> with one of %s",
+					CensusFile, e.Line, d.Package, named, strings.Join(PermitKinds, ", ")))
+			}
 		}
 	}
 	for _, e := range census {

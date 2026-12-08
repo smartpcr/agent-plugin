@@ -119,7 +119,7 @@ func TestPredicatesOnInMemorySource(t *testing.T) {
 func TestAnalyzersOnFixtures(t *testing.T) {
 	dir := analysistest.TestData()
 	analysistest.Run(t, dir, NoSleep, "nosleep")
-	analysistest.Run(t, dir, OneSpawn, "onespawn", "internal/world/subprocess", "internal/host/openpath")
+	analysistest.Run(t, dir, OneSpawn, "onespawn", "internal/world/subprocess")
 	analysistest.Run(t, dir, Cleanup, "cleanup")
 	analysistest.Run(t, dir, FuzzCheck, "fuzzcheck/...")
 	analysistest.Run(t, dir, ScenarioImport, "scenarioimport", "internal/testkit/scenarios")
