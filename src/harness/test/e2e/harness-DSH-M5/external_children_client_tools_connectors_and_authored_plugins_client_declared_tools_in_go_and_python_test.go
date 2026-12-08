@@ -279,8 +279,8 @@ func newCdtHost(tb *cdtTB, turns ...fakemodel.Turn) (*cdtHost, error) {
 		OnAnswerError: func(id human.ID, err error) {
 			tb.Errorf("the server reported a failed answer to interaction %q: %v", id, err)
 		},
-		ClientTools:   true,
-		Tools:         func() tools.Service { return tsvc },
+		ClientTools: true,
+		Tools:       func() tools.Service { return tsvc },
 	})
 	if err != nil {
 		return nil, err
