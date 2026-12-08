@@ -123,9 +123,13 @@ jobs:
   # public M5 release: publish then runs with --release-kind public, never calls the
   # update-metadata step, attaches no update.json, update.json.sig, SHA256SUMS or
   # SHA256SUMS.sig, and records "update metadata: none (D-M5-6)" in the release
-  # evidence. true runs --release-kind test-key, which needs the Ed25519 update key: the
-  # secret DSH_UPDATE_KEY, kept apart from the Authenticode DSH_SIGN_PFX, and passed
-  # only then. Without it the step fails closed (publish/update-key-missing).
+  # evidence. true runs --release-kind test-key and passes the Ed25519 update key, the
+  # secret DSH_UPDATE_KEY (kept apart from the Authenticode DSH_SIGN_PFX), only then.
+  # In M5 true refuses before any file is written: this harness-gate is never built with
+  # dsh_testupdatekey, so publish fails closed with publish/update-key-missing (no key),
+  # publish/update-key-not-test (any other key) or publish/test-key-untagged (the test
+  # key) (P-15). A true that succeeds needs the production update key, deferred beyond
+  # M5 (D-M5-6).
   dsh-publish:
     needs: [ci, go-module-tag, nuget] # nuget is the last job writing this release
     if: startsWith(github.ref, 'refs/tags/v')

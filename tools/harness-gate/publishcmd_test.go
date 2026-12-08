@@ -297,14 +297,25 @@ func TestPublishReleaseKind(t *testing.T) {
 
 	// Refused before anything is written: a test-key release without its key, and the
 	// test key on a public release.
-	for _, tc := range []struct {
+	refusals := []struct {
 		name, key string
 		extra     []string
 		want      []string
 	}{
 		{"test-key without a key", "", []string{"--release-kind", "test-key", "--channel", "stable"}, []string{publish.CodeUpdateKeyMissing, publish.UpdateKeyEnv}},
 		{"test key on a public release", strings.TrimSpace(string(testKey)), []string{"--release-kind", "public"}, []string{publish.CodeTestKeyPublic}},
-	} {
+	}
+	// Scenario: Untagged build refuses the test key (P-15). The default go test build,
+	// like release.yml's harness-gate, lacks dsh_testupdatekey, so a test-key release
+	// signed with the committed test key is refused before any file is written.
+	if !publish.TestUpdateKeyBuild {
+		refusals = append(refusals, struct {
+			name, key string
+			extra     []string
+			want      []string
+		}{"test key in an untagged build", string(testKey), []string{"--release-kind", "test-key", "--channel", "stable"}, []string{publish.CodeTestKeyUntagged}})
+	}
+	for _, tc := range refusals {
 		t.Setenv(publish.UpdateKeyEnv, tc.key)
 		out, evidence := filepath.Join(t.TempDir(), "out"), filepath.Join(t.TempDir(), "evidence")
 		var stdout, stderr strings.Builder
@@ -313,6 +324,9 @@ func TestPublishReleaseKind(t *testing.T) {
 			if code != 1 || !strings.Contains(stdout.String(), w) {
 				t.Errorf("%s: exit %d, want 1 naming %q:\n%s%s", tc.name, code, w, stdout.String(), stderr.String())
 			}
+		}
+		if f := updateFiles(filepath.Dir(out)); len(f) != 0 {
+			t.Errorf("%s: wrote update metadata: %q", tc.name, f)
 		}
 		for _, d := range []string{out, evidence} {
 			if _, err := os.Stat(d); !os.IsNotExist(err) {
