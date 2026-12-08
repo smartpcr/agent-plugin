@@ -104,8 +104,13 @@ type conn struct {
 	mu      sync.Mutex
 	next    int
 	pending map[int]chan wireMessage
-	done    chan struct{}
+	done    chan struct{} // the read loop ended
 	err     error
+	// gone is closed once the conn can carry no call: the stream ended, or a
+	// write failed while the server's output stays open (why says so).
+	gone     chan struct{}
+	goneOnce sync.Once
+	why      string
 
 	openClose bool
 	closeOnce sync.Once
@@ -115,20 +120,25 @@ type conn struct {
 func newConn(r io.Reader, w io.Writer, max int64, on lsp.Notifications, answer Answerer) *conn {
 	c := &conn{w: w, on: on, answer: answer, tail: func() string { return "" },
 		wq: make(chan []byte), wdead: make(chan struct{}), quit: make(chan struct{}),
-		pending: map[int]chan wireMessage{}, done: make(chan struct{})}
+		pending: map[int]chan wireMessage{}, done: make(chan struct{}), gone: make(chan struct{})}
 	go c.read(bufio.NewReader(r), max)
 	go c.writeLoop()
 	return c
 }
 
 // writeLoop writes each frame it takes until a write fails, the stream ends or
-// the conn halts. A frame it took is written whole or the write fails.
+// the conn halts. A frame it took is written whole or the write fails, and a
+// failed write breaks the conn: every call waiting on a response ends.
 func (c *conn) writeLoop() {
 	defer close(c.wdead)
 	for {
 		select {
 		case b := <-c.wq:
 			if _, err := c.w.Write(b); err != nil {
+				c.mu.Lock()
+				c.why = "the language server stopped taking its input (" + err.Error() + ")"
+				c.mu.Unlock()
+				c.broke()
 				return
 			}
 		case <-c.done:
@@ -138,6 +148,8 @@ func (c *conn) writeLoop() {
 		}
 	}
 }
+
+func (c *conn) broke() { c.goneOnce.Do(func() { close(c.gone) }) }
 
 // halt releases every sender still waiting on the writer; later writes fail.
 func (c *conn) halt() { c.halted.Do(func() { close(c.quit) }) }
@@ -182,6 +194,7 @@ func (c *conn) read(br *bufio.Reader, max int64) {
 	c.err = err
 	close(c.done)
 	c.mu.Unlock()
+	c.broke()
 }
 
 // write hands v's frame to the writer. nil means the writer took it and will
@@ -219,17 +232,21 @@ func (c *conn) sendErr(err error) error {
 	return err
 }
 
-// exited is the error of a call the ended stream cut: the stream's own failure
+// exited is the error of a call the broken conn cut: the stream's own failure
 // when it broke (a cap or a protocol fault, which a retry would repeat), else
-// the server exited, with the tail of its standard error.
+// the server exited or stopped taking input, with the tail of its standard
+// error.
 func (c *conn) exited() error {
 	c.mu.Lock()
-	err := c.err
+	err, why := c.err, c.why
 	c.mu.Unlock()
 	if r, ok := herr.ReasonOf(err); ok && r != lsp.ReasonServerExited {
 		return err
 	}
 	msg := "the language server exited"
+	if why != "" {
+		msg = why
+	}
 	if t := strings.TrimSpace(c.tail()); t != "" {
 		msg += "; stderr: " + t
 	}
@@ -254,7 +271,7 @@ func (c *conn) Call(ctx context.Context, method string, params any) (json.RawMes
 	var m wireMessage
 	select {
 	case m = <-ch:
-	case <-c.done:
+	case <-c.gone:
 		select {
 		case m = <-ch:
 		default:
@@ -290,8 +307,11 @@ func (c *conn) Notify(ctx context.Context, method string, params any) error {
 	return nil
 }
 
-func (c *conn) OpenClose() bool       { return c.openClose }
-func (c *conn) Done() <-chan struct{} { return c.done }
+func (c *conn) OpenClose() bool { return c.openClose }
+
+// Done is closed when the server can carry no call: its output ended or its
+// input broke. The client then drops it, stopping the process.
+func (c *conn) Done() <-chan struct{} { return c.gone }
 
 // Close runs stop once (shutdown and exit, then the process tree) and halts
 // the conn.

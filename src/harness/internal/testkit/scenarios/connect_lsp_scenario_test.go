@@ -341,6 +341,7 @@ func TestRealLanguageServersNavigateTwoLanguages(t *testing.T) {
 //
 // Inputs: DSH_SCENARIO_CONNECT2_LAYER and DSH_SCENARIO_CONNECT2_OFF_LAYER, layers
 // over {endpoint}, {workspace}, {inside}, {outside}, {stublsp} and {lsplog}
+// ({lsplog} lies beneath {inside}, the stub's only write root)
 // declaring MCP servers "confined" (writeRoots [{inside}]) and "open"
 // (unconfined), lsp.stdio server "stub" = {stublsp} -log-file {lsplog} -touch
 // {inside}/lsp-in -touch {outside}/lsp-out for ".stub" with writeRoots
@@ -375,7 +376,9 @@ func TestConfinedServersWriteOnlyInsideAndDieWithTheHost(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(s.Workspace, "a.stub"), []byte("target := 1\nuse(target)\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		lsplog := filepath.Join(s.TempDir(), "lsp.log")
+		// The stub opens its log before it answers initialize, so the log lies
+		// beneath inside, the server's one write root; outside is never granted.
+		lsplog := filepath.Join(inside, "lsp.log")
 		vars := map[string]string{"inside": inside, "outside": outside, "stublsp": launcher.Build(t, ".", stubLSP), "lsplog": lsplog}
 		needles := map[string]string{"mcp": in.Needle, "lsp": lsplog}
 		before := connectBaseline(t, needles)
@@ -441,8 +444,10 @@ func TestConfinedServersWriteOnlyInsideAndDieWithTheHost(t *testing.T) {
 			return true
 		})
 
-		// (3) Backend disabled: the confined entries are unavailable and start nothing.
-		offlog := filepath.Join(s.TempDir(), "lsp-off.log")
+		// (3) Backend disabled: the confined entries are unavailable and start
+		// nothing; the log a started stub would open lies within its roots, so
+		// its absence means it never started rather than that it was refused.
+		offlog := filepath.Join(inside, "lsp-off.log")
 		vars["lsplog"] = offlog
 		off := startConnect(t, s, "DSH_SCENARIO_CONNECT2_OFF_LAYER", vars)
 		res, _ = off.talk("Navigate without a backend.", nil, nav, write("confined", "inside", inside, "mcp-off"))

@@ -31,7 +31,8 @@ type Conn interface {
 	// OpenClose reports whether the server takes didOpen and didClose; one that
 	// does not reads files itself and is sent no document.
 	OpenClose() bool
-	// Done is closed when the server process has ended.
+	// Done is closed when the server can carry no more calls: its process
+	// ended or its input broke.
 	Done() <-chan struct{}
 	// Close ends the server: shutdown and exit, then its process tree.
 	Close(ctx context.Context) error

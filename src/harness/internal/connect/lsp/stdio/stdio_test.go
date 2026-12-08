@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -237,6 +238,51 @@ func TestConnWritesHonourTheirContext(t *testing.T) {
 	}
 }
 
+// A server that closes its input but keeps its output open ends every call
+// whose request the writer already took, at once and with no deadline.
+func TestBrokenInputEndsCallsAwaitingResponses(t *testing.T) {
+	p := newPeer(t, 1<<20)
+	got := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, err := p.c.Call(context.Background(), "textDocument/hover", nil)
+		got <- err
+	}()
+	t.Cleanup(func() {
+		_ = p.w.Close()
+		_ = p.in.Close()
+		<-finished
+	})
+	// A byte of the frame arriving proves the writer took the request; the
+	// rest of the write stays blocked until the input breaks.
+	if _, err := p.in.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	_ = p.in.CloseWithError(errors.New("stdin closed"))
+	select {
+	case err := <-got:
+		if !herr.Has(err, lsp.ReasonServerExited) || !strings.Contains(err.Error(), "stopped taking its input") {
+			t.Fatalf("call after the input broke: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a call awaiting its response outlived the broken input")
+	}
+	select {
+	case <-p.c.Done():
+	default:
+		t.Fatal("Done is open after the input broke")
+	}
+	select {
+	case <-p.c.done:
+		t.Fatal("the read loop ended, but the server's output is still open")
+	default:
+	}
+	if err := p.c.Notify(t.Context(), "textDocument/didChange", nil); !herr.Has(err, lsp.ReasonServerExited) {
+		t.Fatalf("notify after the input broke: %v", err)
+	}
+}
+
 // initPIDs is the processId of each initialize the stub's log holds, as sent.
 func initPIDs(t *testing.T, log string) []string {
 	t.Helper()
@@ -336,6 +382,7 @@ func TestProviderRefusals(t *testing.T) {
 type peer struct {
 	c  *conn
 	r  *bufio.Reader
+	in *io.PipeReader // the server's input, which the client writes
 	w  *io.PipeWriter
 	on chan string
 }
@@ -343,13 +390,14 @@ type peer struct {
 func newPeer(t *testing.T, max int64) *peer {
 	c2sR, c2sW := io.Pipe()
 	s2cR, s2cW := io.Pipe()
-	p := &peer{r: bufio.NewReader(c2sR), w: s2cW, on: make(chan string, 4)}
+	p := &peer{r: bufio.NewReader(c2sR), in: c2sR, w: s2cW, on: make(chan string, 4)}
 	p.c = newConn(s2cR, c2sW, max, func(method string, _ json.RawMessage) { p.on <- method },
 		(&Provider{cfg: ServerConfig{Configuration: map[string]any{"go": map[string]any{"vet": true}}}}).answer(t.TempDir()))
 	t.Cleanup(func() {
 		_ = s2cW.Close()
 		_ = c2sR.Close()
-		<-p.c.Done()
+		<-p.c.done
+		<-p.c.wdead
 	})
 	return p
 }
