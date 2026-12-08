@@ -5,6 +5,10 @@
 // file's chip joins the list its chips attribute selects. While the queue is
 // not empty the element carries busy and raises dsh:upload-busy on a change.
 // max-bytes refuses a larger file before it is sent; the host enforces limits.
+// A gallery file dropped there (application/x-dsh-attachment) is staged by
+// reference instead, through session.attach.
+const refType = 'application/x-dsh-attachment';
+
 export default class extends HTMLElement {
   connectedCallback() {
     if (this.wired) {
@@ -37,8 +41,10 @@ export default class extends HTMLElement {
       input.value = '';
     });
     const target = document.getElementById(this.getAttribute('for')) || this;
+    const kind = (e) => e.dataTransfer ? Array.from(e.dataTransfer.types) : [];
     target.addEventListener('dragover', (e) => {
-      if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) {
+      const t = kind(e);
+      if (t.includes('Files') || t.includes(refType)) {
         e.preventDefault();
       }
     });
@@ -46,6 +52,11 @@ export default class extends HTMLElement {
       if (e.dataTransfer && e.dataTransfer.files.length) {
         e.preventDefault();
         add(e.dataTransfer.files);
+        return;
+      }
+      if (kind(e).includes(refType)) {
+        e.preventDefault();
+        this.reference(e.dataTransfer.getData(refType));
       }
     });
     target.addEventListener('paste', (e) => {
@@ -58,6 +69,52 @@ export default class extends HTMLElement {
 
   label(name, fallback) {
     return this.getAttribute('label-' + name) || fallback;
+  }
+
+  // reference stages a file this session already stores, dragged from a
+  // gallery (dsh-filedrag), through session.attach (the upload action's
+  // sibling, /sessions/{sid}/attachments): its ref and name are posted, never
+  // its bytes, and the chip joins the list as an upload's does.
+  reference(data) {
+    let a;
+    try {
+      a = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (!a || !a.ref) {
+      return;
+    }
+    const row = document.createElement('li');
+    const note = document.createElement('span');
+    note.className = 'upload-error';
+    const name = document.createElement('span');
+    name.textContent = a.name || a.ref;
+    row.append(name, note);
+    this.list.append(row);
+    const body = new URLSearchParams();
+    const token = this.form.querySelector('input[name="_token"]');
+    if (token) {
+      body.append('_token', token.value);
+    }
+    body.append('ref', a.ref);
+    body.append('name', a.name || a.ref);
+    fetch(this.form.action.replace(/\/uploads$/, '/attachments'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      body,
+    }).then((r) => {
+      if (!r.ok) {
+        throw new Error(String(r.status));
+      }
+      return r.json();
+    }).then((out) => {
+      this.chips(out.attachments || []);
+      row.remove();
+    }, (err) => {
+      note.textContent = this.label('failed', 'Upload failed') + ' (' + err.message + ')';
+    });
   }
 
   add(file) {

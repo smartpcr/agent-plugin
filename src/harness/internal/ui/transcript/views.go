@@ -182,11 +182,12 @@ func (s *Service) node(env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTM
 	if !closed {
 		n.Shell = d.View(r.Body, env).Shell
 	}
-	// A user message's attachments are drawn by the gallery partial after its
-	// text (DH-D-UICHAT-9): images open in the lightbox, files download, copy
-	// and drag out, all on the session.attachment byte route.
-	if r.Kind == KindUser {
-		if files := fileactions.Attached(r.Session, Text(r)); len(files) > 0 {
+	// A node's attachments are drawn by the gallery partial after it
+	// (DH-D-UICHAT-9): images open in the lightbox, files download, copy and
+	// drag out, all on the session.attachment byte route, which answers only a
+	// ref this session holds.
+	if d.Files != nil {
+		if files := fileactions.Attached(r.Session, d.Files(r.Body)); len(files) > 0 {
 			n.Shell = ui.Join(n.Shell, viewOf(fileactions.Gallery(env, n.ID+"-files", files)))
 		}
 	}
@@ -311,6 +312,7 @@ func builtins(m mask.Masker) []NodeDef {
 			View: func(s State, env ui.Req) Node {
 				return Node{Shell: viewOf(userView.HTML(env, Drawn{viewOf(usertext.HTML(env, decode[textState](s).Text, m))}))}
 			},
+			Files: stateText,
 		},
 		{
 			Kind:  KindAssistant,
@@ -327,8 +329,17 @@ func builtins(m mask.Masker) []NodeDef {
 			View: func(s State, env ui.Req) Node {
 				return Node{Shell: viewOf(assistantView.HTML(env, Drawn{render.Markdown(env, decode[textState](s).Text)}))}
 			},
+			Files: stateText,
 		},
 	}
+}
+
+// stateText is the text of a user or assistant node's state.
+func stateText(s State) string {
+	if len(s) == 0 {
+		return ""
+	}
+	return decode[textState](s).Text
 }
 
 // viewOf is h; a view that fails is a node that cannot be drawn.

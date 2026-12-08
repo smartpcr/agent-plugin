@@ -58,9 +58,24 @@ export default class extends HTMLElement {
       }
       const copy = e.target.closest('button[data-copy]');
       if (copy && this.contains(copy) && navigator.clipboard) {
-        navigator.clipboard.writeText(absolute(copy.dataset.copy)).then(() => {
+        const done = () => {
           copy.textContent = copy.dataset.copied || copy.textContent;
-        }, () => {});
+        };
+        const link = () => navigator.clipboard.writeText(absolute(copy.dataset.copy)).then(done, () => {});
+        const fig = copy.closest('figure');
+        if (fig && fig.querySelector('[data-lightbox]') && typeof ClipboardItem === 'function' && navigator.clipboard.write) {
+          // An image is copied as the host-made PNG (DH-ADR-UICHAT-9); the
+          // item takes the pending blob so the write stays in the click.
+          const png = fetch(copy.dataset.copy + '?variant=png', { credentials: 'same-origin' }).then((r) => {
+            if (!r.ok) {
+              throw new Error('png variant ' + r.status);
+            }
+            return r.blob();
+          });
+          navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).then(done, link);
+          return;
+        }
+        link();
       }
     });
     this.addEventListener('dragstart', (e) => {
@@ -73,6 +88,11 @@ export default class extends HTMLElement {
       e.dataTransfer.setData('DownloadURL', 'application/octet-stream:' + (fig ? fig.dataset.name : '') + ':' + href);
       e.dataTransfer.setData('text/uri-list', href);
       e.dataTransfer.setData('text/plain', href);
+      if (fig && fig.dataset.ref) {
+        // The stored object by reference, for a drop on the composer
+        // (dsh-upload stages it through session.attach, no re-upload).
+        e.dataTransfer.setData('application/x-dsh-attachment', JSON.stringify({ ref: fig.dataset.ref, name: fig.dataset.name }));
+      }
       e.dataTransfer.effectAllowed = 'copy';
     });
   }

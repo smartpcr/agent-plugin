@@ -40,6 +40,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
@@ -182,6 +184,12 @@ type (
 	titleForm struct {
 		Title string `json:"title" dsh:"min=1"`
 	}
+	// attachForm stages a stored attachment by reference (DH-D-UICHAT-9): the
+	// ref a gallery file carries when it is dragged onto the composer.
+	attachForm struct {
+		Ref  string `json:"ref" dsh:"min=1"`
+		Name string `json:"name" dsh:"min=1"`
+	}
 	// modelForm names a model: with the model catalogue, its exact id in route
 	// (model, if given, must be the entry's) or, alone, in model, the value a
 	// picker posts (H-5). One of them is required.
@@ -273,6 +281,7 @@ func (h *handlers) routes() []web.Route {
 		{Name: "session.fork", Method: http.MethodPost, Pattern: "/sessions/{sid}/fork", Kind: web.Action, Access: sid, Form: &forkForm{}, Handle: h.fork},
 		{Name: "session.delete", Method: http.MethodDelete, Pattern: "/sessions/{sid}", Kind: web.Action, Access: sid, Handle: h.delete},
 		{Name: "session.upload", Method: http.MethodPost, Pattern: "/sessions/{sid}/uploads", Kind: web.Upload, Access: sid, Handle: h.upload},
+		{Name: "session.attach", Method: http.MethodPost, Pattern: "/sessions/{sid}/attachments", Kind: web.Action, Access: sid, Form: &attachForm{}, Handle: h.attach},
 		{Name: "session.attachment", Method: http.MethodGet, Pattern: "/sessions/{sid}/attachments/{ref}", Kind: web.Download, Access: access.On(access.Session("sid"), access.Opaque("ref")), Handle: h.attachment},
 		// {kind} is a path wildcard, which Access must name: it binds opaquely.
 		{Name: "session.complete", Method: http.MethodGet, Pattern: "/sessions/{sid}/completions/{kind}", Kind: web.Fragment, Access: access.On(access.Session("sid"), access.Opaque("kind")), Handle: h.complete},
@@ -1028,6 +1037,44 @@ func (h *handlers) upload(rq *web.Request) web.Response {
 	return answerJSON(out)
 }
 
+// attach stages, by reference, an attachment this session already holds: a
+// gallery file dropped on the composer is listed on the draft as an upload is,
+// without its bytes being sent again. The object is read through once, so a
+// ref the session does not hold, or whose stored bytes no longer verify, is
+// refused and nothing is staged.
+func (h *handlers) attach(rq *web.Request) web.Response {
+	at, bad := need(h.d.Attachments, "attachment store")
+	if bad != nil {
+		return bad
+	}
+	af, fbad := web.FormAs[*attachForm](rq)
+	if fbad != nil {
+		return fbad
+	}
+	d, bad := need(h.d.Drafts, "draft store")
+	if bad != nil {
+		return bad
+	}
+	_, body, err := at.Open(rq.Context(), sessionOf(rq), af.Ref)
+	var size int64
+	if err == nil {
+		size, err = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}
+	if err != nil {
+		if p := attachmentProblem(err); p != nil {
+			return p
+		}
+		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "the attachment cannot be read"}
+	}
+	if err := d.Attached(rq.Context(), rq.Principal(), sessionOf(rq), af.Ref, af.Name); err != nil {
+		return h.fail(rq, err)
+	}
+	return answerJSON(struct {
+		Attachments []Attachment `json:"attachments"`
+	}{[]Attachment{{Ref: af.Ref, Name: af.Name, Size: size}}})
+}
+
 func (h *handlers) attachment(rq *web.Request) web.Response {
 	at, bad := need(h.d.Attachments, "attachment store")
 	if bad != nil {
@@ -1044,6 +1091,24 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	// ?download=<name> is the gallery's download link (DH-D-UICHAT-9): the same
 	// bytes, saved under name.
 	opts := []web.BytesOption{web.CacheControl("private, no-store")}
+	if query1(rq, "variant") == "png" {
+		// The gallery's copy (DH-ADR-UICHAT-9): the image as host-made PNG,
+		// the type a browser clipboard accepts.
+		lim := attachments.DefaultImageLimits
+		data, err := io.ReadAll(io.LimitReader(body, lim.MaxBytes+1))
+		_ = body.Close()
+		if err != nil {
+			return h.fail(rq, herr.Wrap(blob.ReasonReadFailed, err, "routes/sessions: read the attachment"))
+		}
+		out, err := attachments.ClipboardPNG(rq.Context(), data, lim)
+		if err != nil {
+			if p := attachmentProblem(err); p != nil {
+				return p
+			}
+			return h.fail(rq, err)
+		}
+		return web.Bytes("image/png", bytes.NewReader(out), opts...)
+	}
 	if name := query1(rq, "download"); name != "" {
 		opts = append(opts, web.Disposition(name))
 	}

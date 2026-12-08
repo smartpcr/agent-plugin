@@ -371,6 +371,13 @@ func Def() transcript.NodeDef {
 		Body: func(s transcript.State, q transcript.BodyQuery, env ui.Req) (ui.SafeHTML, error) {
 			return Body(env, facts(s), q)
 		},
+		// A result's attachment chips are drawn as the transcript's gallery.
+		Files: func(s transcript.State) string {
+			if r := facts(s).Result; r != nil {
+				return r.Text
+			}
+			return ""
+		},
 	}
 }
 

@@ -6,8 +6,10 @@ Feature: Image viewer and file drag
   file from A19's byte route, session.attachment. In headless Chromium the
   gallery's filedrag island opens an image in a modal lightbox on a page that
   loaded no dialog before, its fit view bounds the image by the viewport and
-  its actual view draws it at its own pixels in a scrolling stage, and a file
-  dragged out of the page carries its byte route URL (M5-TC-45, browser lane).
+  its actual view draws it at its own pixels in a scrolling stage, a file
+  dragged out of the page carries its byte route URL and its reference for the
+  composer, and the image's copy writes the host-made PNG to the clipboard
+  (M5-TC-45, browser lane).
   The stale-revision refusal of the restart apply is the gate half of
   M5-TC-45, settingspage_test.go's TestApplyRefusedAtStaleRevision.
 
@@ -23,3 +25,5 @@ Feature: Image viewer and file drag
     When the user drags the file
     Then the drag carries the file's byte route URL
     And the byte route answers the file's bytes
+    When the user copies the image
+    Then the clipboard holds the image as PNG

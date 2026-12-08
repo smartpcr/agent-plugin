@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -311,4 +313,89 @@ func (d *recordingDrafts) list() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.refs...)
+}
+
+func postAttach(routes *web.Routes, ref, name string) *httptest.ResponseRecorder {
+	fields := url.Values{web.TokenField: {"form-p1"}, "ref": {ref}, "name": {name}}
+	req := httptest.NewRequest(http.MethodPost, "/sessions/s1/attachments", strings.NewReader(fields.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", uploadOrigin)
+	req.Header.Set("Accept", "application/json")
+	rec := httptest.NewRecorder()
+	routes.ServeHTTP(rec, req)
+	return rec
+}
+
+// A gallery file dropped on the composer is staged by reference through
+// session.attach (DH-D-UICHAT-9): the draft lists the ref the session holds and
+// no bytes are uploaded; a ref the session does not hold is 404, and one whose
+// stored bytes no longer verify is refused, both leaving the draft as it was.
+//
+//dsh:test DH-T-UICHAT-17
+func TestAttachByReferenceStagesWithoutUpload(t *testing.T) {
+	routes, as, drafts, _ := uploadRig(t)
+	rec := postUpload(routes, []file{{"plan.txt", []byte("the plan")}, {"old.txt", []byte("old notes")}}, false)
+	var up struct{ Attachments []sessions.Attachment }
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil || len(up.Attachments) != 2 {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	plan, old := up.Attachments[0], up.Attachments[1]
+	rec = postAttach(routes, plan.Ref, "plan.txt")
+	var got struct{ Attachments []sessions.Attachment }
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK ||
+		len(got.Attachments) != 1 || got.Attachments[0] != (sessions.Attachment{Ref: plan.Ref, Name: "plan.txt", Size: 8}) {
+		t.Fatalf("attach: %d %s", rec.Code, rec.Body)
+	}
+	if l := drafts.list(); len(l) != 3 || l[2] != plan.Ref {
+		t.Fatalf("draft lists %q, want the uploads then %s again", l, plan.Ref)
+	}
+	if rec := postAttach(routes, "file:"+strings.Repeat("0", 64), "x.txt"); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown ref: %d %s, want 404", rec.Code, rec.Body)
+	}
+	r, _ := attachments.ParseRef(old.Ref)
+	path, _ := as.HostPath(attachments.FileRef{Ref: r})
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("OLD notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := postAttach(routes, old.Ref, "old.txt"); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unreadable object: %d %s, want 422", rec.Code, rec.Body)
+	}
+	if l := drafts.list(); len(l) != 3 {
+		t.Fatalf("refused attaches listed on the draft: %q", l)
+	}
+}
+
+// The gallery's copy reads an image as host-made PNG (DH-ADR-UICHAT-9): a JPEG
+// attachment answers ?variant=png as image/png of the same size; a file that is
+// not an image is refused (422).
+//
+//dsh:test DH-T-UICHAT-17
+func TestAttachmentPNGVariantForCopy(t *testing.T) {
+	routes, _, _, _ := uploadRig(t)
+	var jb bytes.Buffer
+	if err := jpeg.Encode(&jb, image.NewRGBA(image.Rect(0, 0, 6, 4)), nil); err != nil {
+		t.Fatal(err)
+	}
+	rec := postUpload(routes, []file{{"photo.jpg", jb.Bytes()}, {"plan.txt", []byte("the plan")}}, false)
+	var up struct{ Attachments []sessions.Attachment }
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil || len(up.Attachments) != 2 {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	get := httptest.NewRecorder()
+	routes.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+up.Attachments[0].Ref+"?variant=png", nil))
+	if get.Code != http.StatusOK || get.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("png variant: %d %q", get.Code, get.Header().Get("Content-Type"))
+	}
+	img, err := png.Decode(get.Body)
+	if err != nil || img.Bounds() != image.Rect(0, 0, 6, 4) {
+		t.Fatalf("png variant decodes as %v, %v; want 6x4", img, err)
+	}
+	txt := httptest.NewRecorder()
+	routes.ServeHTTP(txt, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+up.Attachments[1].Ref+"?variant=png", nil))
+	if txt.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("png variant of a text file: %d %s, want 422", txt.Code, txt.Body)
+	}
 }

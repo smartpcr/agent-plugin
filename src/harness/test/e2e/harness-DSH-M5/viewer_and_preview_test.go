@@ -227,19 +227,29 @@ func (s *vapState) transcriptWithImageAndFile() error {
 	return s.b.SetViewport(vapViewW, vapViewH)
 }
 
-// until polls cond (a JavaScript boolean expression) for vapWait.
+// until waits in the page, at most vapWait, for cond (a JavaScript boolean
+// expression) to hold: the page re-checks it on every animation frame, so the
+// wait ends on the frame that makes it hold, and the one awaited promise
+// answers whether it did.
 func (s *vapState) until(cond, what string) error {
-	deadline := time.Now().Add(vapWait)
-	for {
-		ok, err := browser.Eval[bool](s.b, "!!("+cond+")")
-		if err == nil && ok {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s: %s did not hold within %s (last error %v)", what, cond, vapWait, err)
-		}
-		time.Sleep(100 * time.Millisecond)
+	js := `new Promise((resolve) => {
+		const test = () => { try { return !!(` + cond + `); } catch (e) { return false; } };
+		const end = performance.now() + ` + fmt.Sprint(vapWait.Milliseconds()) + `;
+		const check = () => {
+			if (test()) { resolve(true); return; }
+			if (performance.now() > end) { resolve(false); return; }
+			requestAnimationFrame(check);
+		};
+		check();
+	})`
+	ok, err := browser.Eval[bool](s.b, js)
+	if err != nil {
+		return fmt.Errorf("%s: waiting on %s: %w", what, cond, err)
 	}
+	if !ok {
+		return fmt.Errorf("%s: %s did not hold within %s", what, cond, vapWait)
+	}
+	return nil
 }
 
 func (s *vapState) opensPage() error {
@@ -340,7 +350,8 @@ func (s *vapState) dragsFile() error {
 		const el = document.querySelector('dsh-filedrag a.fa-name[data-drag]');
 		const dt = new DataTransfer();
 		el.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: dt}));
-		return {download: dt.getData('DownloadURL'), uri: dt.getData('text/uri-list'), text: dt.getData('text/plain')};
+		return {download: dt.getData('DownloadURL'), uri: dt.getData('text/uri-list'), text: dt.getData('text/plain'),
+			ref: dt.getData('application/x-dsh-attachment')};
 	})()`)
 	s.drag = got
 	return err
@@ -353,6 +364,43 @@ func (s *vapState) dragCarriesByteRoute() error {
 	}
 	if s.drag["uri"] != want || s.drag["text"] != want {
 		return fmt.Errorf("drag data %v, want the byte route %s as uri-list and text", s.drag, want)
+	}
+	var ref struct{ Ref, Name string }
+	if err := json.Unmarshal([]byte(s.drag["ref"]), &ref); err != nil || ref.Ref != s.file.Ref || ref.Name != "plan.txt" {
+		return fmt.Errorf("the composer reference %q, want ref %s named plan.txt (%v)", s.drag["ref"], s.file.Ref, err)
+	}
+	return nil
+}
+
+// copiesImage presses the image's copy button with the page's clipboard
+// writer recorded: the island hands it one ClipboardItem.
+func (s *vapState) copiesImage() error {
+	_, err := browser.Eval[bool](s.b, `(() => {
+		window.__copied = new Promise((resolve) => {
+			navigator.clipboard.write = (items) => { resolve(items); return Promise.resolve(); };
+			navigator.clipboard.writeText = (text) => { resolve(text); return Promise.resolve(); };
+		});
+		document.querySelector('dsh-filedrag figure:has([data-lightbox]) button.fa-copy').click();
+		return true;
+	})()`)
+	return err
+}
+
+// clipboardHoldsPNG reads what the copy wrote: one image/png item whose blob
+// draws at the image's own pixels.
+func (s *vapState) clipboardHoldsPNG() error {
+	got, err := browser.Eval[map[string]any](s.b, `window.__copied.then(async (items) => {
+		if (!Array.isArray(items) || items.length !== 1) { return {kind: typeof items, text: String(items)}; }
+		const blob = await items[0].getType('image/png');
+		const bmp = await createImageBitmap(blob);
+		return {kind: 'item', types: items[0].types.join(','), type: blob.type, w: bmp.width, h: bmp.height};
+	})`)
+	if err != nil {
+		return err
+	}
+	if got["kind"] != "item" || got["types"] != "image/png" || got["type"] != "image/png" ||
+		got["w"] != float64(vapImageW) || got["h"] != float64(vapImageH) {
+		return fmt.Errorf("the copy wrote %v, want one image/png item of %dx%d", got, vapImageW, vapImageH)
 	}
 	return nil
 }
@@ -393,6 +441,8 @@ func InitializeScenario_viewer_and_preview(ctx *godog.ScenarioContext) {
 	ctx.Step(`^the user drags the file$`, s.dragsFile)
 	ctx.Step(`^the drag carries the file's byte route URL$`, s.dragCarriesByteRoute)
 	ctx.Step(`^the byte route answers the file's bytes$`, s.byteRouteAnswers)
+	ctx.Step(`^the user copies the image$`, s.copiesImage)
+	ctx.Step(`^the clipboard holds the image as PNG$`, s.clipboardHoldsPNG)
 }
 
 func TestE2E_viewer_and_preview(t *testing.T) {

@@ -302,6 +302,50 @@ func TestUserTextStaysPlain(t *testing.T) {
 	}
 }
 
+// Every node whose definition names its files gets the gallery after it
+// (DH-D-UICHAT-9): a user message, an assistant message, and another kind's
+// node (a tool card's result, here a definition over the assistant event)
+// each draw their attachment chips' files on the session's byte route; a node
+// with no chip, and a kind with no Files, draw none.
+//
+//dsh:test DH-T-UICHAT-17
+func TestGalleryFollowsEveryNodeThatCarriesFiles(t *testing.T) {
+	r := record(t)
+	r.user(t, "u1", "see [in.png](dsh-attachment:image:aa)")
+	r.assistant(t, "a1", "made [out.txt](dsh-attachment:file:bb) and ![remote](https://example.com/x.png)")
+	r.assistant(t, "a2", "no files here")
+	result := NodeDef{
+		Kind:  "result",
+		Types: []string{event.AssistantMessage.Name()},
+		Match: seqID,
+		Fold: func(_ State, ev event.Event) State {
+			p := ok(event.AssistantMessage.As(ev))
+			return encode(textState{Text: text(p.Message)})
+		},
+		View:  func(State, ui.Req) Node { return Node{} },
+		Files: stateText,
+	}
+	h := ok(r.svc(nil, result).Page(bg, ui.Req{}, "s1")).Main.String()
+	for _, want := range []string{
+		`<dsh-filedrag data-island="" class="fa-gallery" id="t-user_3a`,
+		`href="/sessions/s1/attachments/image:aa" data-lightbox=`,
+		`<dsh-filedrag data-island="" class="fa-gallery" id="t-assistant_3a`,
+		`<dsh-filedrag data-island="" class="fa-gallery" id="t-result_3a`,
+		`data-drag="/sessions/s1/attachments/file:bb"`,
+	} {
+		if !strings.Contains(h, want) {
+			t.Errorf("page lacks %s:\n%s", want, h)
+		}
+	}
+	if n := strings.Count(h, `<dsh-filedrag `); n != 3 {
+		t.Errorf("%d galleries, want 3 (user, assistant, result with a chip):\n%s", n, h)
+	}
+	// The remote image still waits for consent: never an <img> of its address.
+	if strings.Contains(h, `src="https://example.com/x.png"`) {
+		t.Errorf("a remote image is drawn without consent:\n%s", h)
+	}
+}
+
 // Sent text masks credentials (TC-29, H-8 closed by step 41.10): a user
 // message with a file mention, a session mention, an attachment chip, an
 // API-key-shaped string and a value the secret store released is drawn by the

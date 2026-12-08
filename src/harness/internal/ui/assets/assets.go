@@ -155,8 +155,8 @@ var manifest = []Row{
 	{Path: KitTip, Hash: "1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1", Bytes: 1932, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "ac0722501322e3898eabe916ef1bf4706325a11eacf232b319ce521cb0898e15", Bytes: 16381, Source: "dsh", Version: "9", Licence: "MIT"},
 	{Path: Style, Hash: "a87f9377c304a3f25d2c07952774b3bebbebcf20ab4cdc8bbb14bbc6d1d0aff9", Bytes: 21736, Source: "dsh", Version: "4", Licence: "MIT"},
-	{Path: Filedrag, Hash: "565d9231a690036b307437d1a810a7ba8cfe906fba470aac81f8cbd63a6c1520", Bytes: 3196, Source: "dsh", Version: "1", Licence: "MIT"},
-	{Path: Upload, Hash: "0d5b2bb8b9628928db29b37a87eb3df590e91b248c56fd60de312f948cc4c2d0", Bytes: 5364, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: Filedrag, Hash: "3c68cf55bda358c495810ecb5260391fc378780db85a464e7ed837e22d33dd04", Bytes: 4270, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: Upload, Hash: "53718fdf470fbe1d49a38773a8947558dfdf5899abe21e949911f9be044888ea", Bytes: 7223, Source: "dsh", Version: "2", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.

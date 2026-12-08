@@ -75,7 +75,7 @@ type Data struct {
 
 var view = ui.Register[Data]("chat/gallery", template.Must(ui.Template("chat.gallery").Parse(
 	`{{define "chat/gallery"}}<`+Tag+` data-island="" class="fa-gallery" id="{{.ID}}">{{range $i, $f := .Files}}`+
-		`<figure class="fa-file" data-name="{{$f.Name}}">`+
+		`<figure class="fa-file" data-name="{{$f.Name}}" data-ref="{{$f.Ref}}">`+
 		`{{if $f.Image}}<a class="fa-open" href="{{$f.URL}}" data-lightbox="{{$.ID}}-lb-{{$i}}" data-drag="{{$f.URL}}" draggable="true">`+
 		`<img class="fa-thumb" src="{{$f.URL}}" alt="{{$f.Name}}" loading="lazy" draggable="false"></a>`+
 		`<template id="{{$.ID}}-lb-{{$i}}"><k-dialog><dialog data-modal class="fa-lightbox" aria-label="{{$f.Name}}">`+
