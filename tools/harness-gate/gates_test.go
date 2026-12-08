@@ -438,6 +438,12 @@ func TestRepositoryPassesEveryGate(t *testing.T) {
 	}
 }
 
+// TestCrossCompileBuildsSixTargets runs the cross-compile gate on the repository:
+// the six untagged release binaries build, the untagged cmd/dsh graph holds no cloud
+// vendor package, and the dsh_bedrock, dsh_vertex and dsh_azure builds (alone and
+// together) compile (D-M5-3).
+//
+//dsh:test DH-T-AWSSDK-1, DH-T-GOOGLEADC-1, DH-T-AZIDENTITY-1
 func TestCrossCompileBuildsSixTargets(t *testing.T) {
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	cfg.CrossOut = t.TempDir()
@@ -462,6 +468,35 @@ func TestCrossCompileBuildsSixTargets(t *testing.T) {
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("output does not report %q:\n%s", line, out.String())
 		}
+		line = fmt.Sprintf("no cloud vendor package in the untagged cmd/dsh's graph (%s/%s, listed with CGO_ENABLED=0 and 1)", tgt.GOOS, tgt.GOARCH)
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("output does not report %q:\n%s", line, out.String())
+		}
+	}
+	for _, line := range []string{
+		"ok   .goreleaser.dsh.yaml: untagged release build",
+		"go build -tags=dsh_bedrock -o ",
+		"go build -tags=dsh_vertex -o ",
+		"go build -tags=dsh_azure -o ",
+		"go build -tags=dsh_bedrock,dsh_vertex,dsh_azure -o ",
+	} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("output does not report %q:\n%s", line, out.String())
+		}
+	}
+}
+
+// TestCloudPackagesNamesVendorPaths: the untagged graph check names each package of
+// a cloud vendor in a cgoListFormat listing and nothing else (D-M5-3).
+func TestCloudPackagesNamesVendorPaths(t *testing.T) {
+	listing := "go: downloading example.com/x v1.0.0\n" +
+		"github.com/aws/aws-sdk-go-v2/aws/signer/v4 []\r\n" +
+		"github.com/awslabs/other []\n" +
+		"golang.org/x/oauth2/google []\n" +
+		"github.com/smartpcr/agent-plugin/src/harness/cmd/dsh []\n"
+	want := []string{"github.com/aws/aws-sdk-go-v2/aws/signer/v4", "golang.org/x/oauth2/google"}
+	if got := cloudPackages(listing); !slices.Equal(got, want) {
+		t.Errorf("cloudPackages = %q, want %q", got, want)
 	}
 }
 
@@ -492,6 +527,36 @@ func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("output does not report %q:\n%s", line, out.String())
 		}
+	}
+}
+
+// TestCrossCompileRejectsACloudImportBehindNotCgo runs the gate on
+// testdata/cross-cloud, whose cmd/dsh imports a package under the AWS module prefix
+// only from a !cgo file: the cgo listing is clean, but the CGO_ENABLED=0 graph the
+// release binary links holds the vendor package, and the gate fails on every target
+// naming it (D-M5-3).
+//
+//dsh:test DH-T-AWSSDK-1
+func TestCrossCompileRejectsACloudImportBehindNotCgo(t *testing.T) {
+	cfg := newTestConfig(t, scratch(t, "cross-cloud"))
+	cfg.CrossOut = t.TempDir()
+	var out bytes.Buffer
+	err := cfg.crossCompileGate(context.Background(), &out)
+	if err == nil {
+		t.Fatalf("cross-compile gate passed, want github.com/aws/fake rejected:\n%s", out.String())
+	}
+	for _, tgt := range Targets {
+		want := fmt.Sprintf("%s/%s: the untagged cmd/dsh links cloud vendor packages, allowed only under dsh_bedrock, dsh_vertex, dsh_azure (D-M5-3): github.com/aws/fake (CGO_ENABLED=0)", tgt.GOOS, tgt.GOARCH)
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q:\n%v", want, err)
+		}
+		line := fmt.Sprintf("no unreviewed cgo file in cmd/dsh's graph (%s/%s, listed with CGO_ENABLED=1)", tgt.GOOS, tgt.GOARCH)
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("output does not report %q:\n%s", line, out.String())
+		}
+	}
+	if strings.Contains(err.Error(), "(CGO_ENABLED=1)") {
+		t.Errorf("the cgo listing has no cloud package, but the error names one:\n%v", err)
 	}
 }
 
