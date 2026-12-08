@@ -615,7 +615,8 @@ func StageEntryNeeds(stage, step string) []string {
 // ReadStageStates derives the StageState of each stage from the evidence records
 // under root and the acceptance index x (M4-C-1):
 //   - closed when its record's status line reads closed (for DH-S-32, DH-S-39 and
-//     DH-S-48, and its ClosureRecord passes S32Ready, S39Ready or S48Ready; a closed DH-S-39 whose
+//     DH-S-48, and its ClosureRecord passes S32Ready, S39Ready or S48Ready; for an M5
+//     stage, and close accepts its record, M5Close; a closed DH-S-39 whose
 //     step 39.20 a later commit reopens (M4-C-12, S39Reopens) is not closed and
 //     lists that step open);
 //   - built when closed, when built-through has reached it, or when its story is
@@ -629,6 +630,8 @@ func StageEntryNeeds(stage, step string) []string {
 func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[string]StageState, error) {
 	through, _ := acceptance.StageNumber(x.BuiltThrough)
 	out := map[string]StageState{}
+	var s48 StageState
+	s48Read := false
 	for _, stage := range stages {
 		story, ok := StageStory(stage)
 		if !ok {
@@ -658,6 +661,21 @@ func ReadStageStates(root string, x *acceptance.Index, stages []string) (map[str
 		if st.Closed && stage == acceptance.S48Stage {
 			// And DH-S-48, the M4 milestone, on its ClosureRecord (M4-DOD-3, M4-SL-3).
 			st.Closed = len(S48Ready(rec)) == 0
+		}
+		if st.Closed && story == M5Story {
+			// An M5 stage, DH-S-58 above all (DH-S-59's entry), is closed only when close
+			// accepts its record (M5Close) while DH-S-48 is in its state; a status line
+			// alone does not admit a later stage. The evidence lint is applied by
+			// CheckM5StageEntryAt, which has it.
+			if !s48Read {
+				if s48, err = ReadS48State(root, x); err != nil {
+					return nil, err
+				}
+				s48Read = true
+			}
+			built, _ := M5Built(stage)
+			refusal, _ := M5Close(x, stage, rec, built, s48)
+			st.Closed = refusal == ""
 		}
 		if st.Closed {
 			st.ClosedAt, _ = strings.CutPrefix(rec.StatusValue, "closed at ")

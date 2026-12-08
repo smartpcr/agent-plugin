@@ -125,7 +125,8 @@ func M5BatchStates(root string, steps []string, s48Closed bool, lint EvidenceLin
 }
 
 // CheckM5StageEntryAt is CheckM5StageEntry over the states the records and the
-// acceptance index under root give, each guarded record judged with lint.
+// acceptance index under root give, each guarded record judged with lint, and each M5
+// stage the entry needs closed judged by M5CloseLinted.
 func CheckM5StageEntryAt(root, stage string, run M5Run, lint EvidenceLint) ([]string, error) {
 	e, ok := M5StageEntries[stage]
 	if !ok {
@@ -141,10 +142,34 @@ func CheckM5StageEntryAt(root, stage string, run M5Run, lint EvidenceLint) ([]st
 	if err != nil {
 		return nil, err
 	}
+	// An M5 stage the entry needs closed (DH-S-58 for DH-S-59) is closed only when the
+	// close command accepts its record, evidence lint included (M5CloseLinted); a
+	// record reading closed that close refuses is named with its blockers.
+	var refusedClosed []string
+	for _, s := range e.Closed {
+		if story, _ := StageStory(s); story != M5Story {
+			continue
+		}
+		rec, err := readDocument(root, RecordPath(M5Story, s))
+		if err != nil {
+			return nil, err
+		}
+		if rec == nil || rec.Status != StatusClosed {
+			continue
+		}
+		built, _ := M5Built(s)
+		if refusal, blockers := M5CloseLinted(x, s, rec, built, states[dm51Prior], lint); refusal != "" {
+			st := states[s]
+			st.Closed, st.ClosedAt = false, ""
+			states[s] = st
+			refusedClosed = append(refusedClosed, fmt.Sprintf("%s: reads closed but close refuses it (%s): %s", rec.Path, refusal, summarize(blockers)))
+		}
+	}
 	batches, linted, err := M5BatchStates(root, e.Guarded, states[dm51Prior].Closed, lint)
 	if err != nil {
 		return nil, err
 	}
+	linted = append(refusedClosed, linted...)
 	out, err := CheckM5StageEntry(stage, run, states, batches)
 	if len(out) == 0 {
 		return out, err

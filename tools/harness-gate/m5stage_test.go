@@ -296,6 +296,48 @@ func TestM5UnmappedExcludedRowIsJudgedAlike(t *testing.T) {
 	}
 }
 
+// Scenario: DH-S-59's entry needs DH-S-58 closed, and a status line alone does not
+// close it: a DH-S-58 record reading closed that close refuses, for a failed recorded
+// leg or an evidence-lint fault, makes entry --stage DH-S-59 refuse naming why; the
+// same record that close accepts admits it.
+func TestM5EntryDHS59NeedsDHS58ClosedByClose(t *testing.T) {
+	root := m5Scratch(t, "closed")
+	path := filepath.Join(root, filepath.FromSlash(closure.RecordPath(closure.M5Story, "DH-S-58")))
+	record := func(notes, result string) string {
+		return "# DH-S-58\n\nClosure status: closed\n\nNotes: " + notes + "\n\n## Scenarios\n\n" +
+			"| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |\n" +
+			"| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n" +
+			"| DH-E-CODEX-1 | Windows | acceptance | win | 0123abcd | " + result + " | `run` | codex 0.40.0 | ChatGPT Plus |\n"
+	}
+	for name, c := range map[string]struct {
+		notes, result string
+		want          []string
+	}{
+		"failed leg": {"the run used a test account", "failed", []string{"DH-S-58.md: reads closed but close refuses it (" + closure.ClosedButNotReady + ")", "DH-E-CODEX-1"}},
+		"lint fault": {"the run used " + "gh" + "p_" + strings.Repeat("Q7", 12), "passed", []string{"DH-S-58.md: reads closed but close refuses it (" + closure.ClosedButNotReady + ")", "secret shape (github-token)"}},
+	} {
+		writeFile(t, path, record(c.notes, c.result))
+		if c.result == "failed" {
+			// ReadStageStates itself, without the lint, holds DH-S-58 open.
+			x, err := acceptance.ReadIndex(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st, err := closure.ReadStageStates(root, x, []string{"DH-S-58"}); err != nil || st["DH-S-58"].Closed {
+				t.Errorf("ReadStageStates with DH-S-58 closed but not ready: %+v, %v; want not closed", st["DH-S-58"], err)
+			}
+		}
+		code, out := runM5(t, entryCmd, "--root", root, "--story", closure.M5Story, "--stage", "DH-S-59")
+		if want := append([]string{"DH-S-59 build start refused", "entry needs DH-S-58 closed"}, c.want...); code != 1 || !m4Contains(out, want...) {
+			t.Errorf("entry DH-S-59 with DH-S-58 closed but not ready (%s): exit %d\n%s\nwant 1 naming %q", name, code, out, want)
+		}
+	}
+	writeFile(t, path, record("the run used a test account", "passed"))
+	if code, out := runM5(t, entryCmd, "--root", root, "--story", closure.M5Story, "--stage", "DH-S-59"); code != 0 || !strings.Contains(out, "DH-S-59 build start admitted") {
+		t.Errorf("entry DH-S-59 with DH-S-58 accepted by close: exit %d\n%s\nwant 0", code, out)
+	}
+}
+
 func mustRead(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)

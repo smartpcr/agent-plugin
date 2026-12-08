@@ -812,6 +812,9 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   incomplete; a failed recorded leg also blocks an M5 stage close, DH-S-58
   included. An M5 exit set whose every row reads an excluded outcome leaves no
   scenario to pass, so it closes; earlier milestones still need one passed row.
+  DH-S-59 needs DH-S-58 closed, and an M5 stage is closed for an entry line only
+  when close accepts its record (`closure.M5CloseLinted`, evidence lint included);
+  a record reading closed that close refuses is named with its blockers.
 - Every M5 command judges a record with one check, `closure.M5Lint` (`m5Lint`):
   the evidence lint plus each excluded or failed row whose deliverables no design
   document names. `ready`, `close`, `records`, `milestone`, the entry's guarded
