@@ -348,6 +348,56 @@ func TestClientToolMalformedResultFailsPromptly(t *testing.T) {
 	}
 }
 
+// DH-T-SDK-23: a client that reports failure, either as a result with isError
+// (how the Python SDK reports a tool's exception) or as a JSON-RPC error reply
+// (jsonrpc/busy past its handler bound), settles the call tools/failed with the
+// client's text: the model reads an error, not a successful result, the turn
+// goes on, and the connection keeps serving.
+//
+//dsh:test DH-T-SDK-23
+func TestClientToolReportedFailureIsToolsFailed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply func(cl *client, id jsonrpc.ID)
+		want  string
+	}{
+		"isError": {
+			reply: func(cl *client, id jsonrpc.ID) {
+				cl.peer.Reply(id, protocol.ToolCallResult{IsError: true, Content: []protocol.ContentBlock{{Type: "text", Text: "ValueError: x"}}})
+			},
+			want: "ValueError: x",
+		},
+		"error reply": {
+			reply: func(cl *client, id jsonrpc.ID) {
+				cl.peer.ReplyError(id, &jsonrpc.Error{Code: jsonrpc.CodeApplication, Reason: jsonrpc.ReasonBusy, Message: "64 requests are already in flight"})
+			},
+			want: "the client replied jsonrpc/busy: 64 requests are already in flight",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ar := newToolRig(t, true, callLookup("3"), fakemodel.Reply("the tool failed"))
+			cl, _ := toolConnect(t, ar.srv, lookupTool)
+			id := cl.ansCreate(protocol.SessionCreateParams{})
+			cl.peer.Reply(cl.promptFor(id, "find record 3", sdkserver.ApprovalRequestMethod).ID, protocol.ApprovalResult{Outcome: "allowed-once"})
+			tc.reply(cl, cl.hostRequest(sdkserver.ToolCallMethod).ID)
+
+			waitRequests(t, ar.tr, 2)
+			res := toolResult(t, ar, id)
+			if !strings.Contains(res, string(tools.CodeFailed)) || !strings.Contains(res, tc.want) {
+				t.Fatalf("tool/result = %s, want %s with %q", res, tools.CodeFailed, tc.want)
+			}
+			use, res2 := lookupExchange(ar.sent.at(t, 1))
+			if use == nil || use.ID != "call_1" || res2 == nil || !res2.IsError || !strings.Contains(partsText(res2.Parts), tc.want) {
+				t.Fatalf("the model's next request has call_1 = %+v -> %+v, want an error carrying %q", use, res2, tc.want)
+			}
+			select {
+			case <-cl.peer.(*pipePeer).served:
+				t.Fatal("the connection ended after the client reported a failed tool call")
+			default:
+			}
+		})
+	}
+}
+
 // typesAfter is the event types session id recorded after its first event of type.
 func typesAfter(t *testing.T, ar *ansRig, id, typ string) []string {
 	t.Helper()
