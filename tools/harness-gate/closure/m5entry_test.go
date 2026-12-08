@@ -389,3 +389,20 @@ func TestM5StatesInferBuiltFromOpenRecords(t *testing.T) {
 		t.Errorf("DH-S-50 without step 50.1: %q, want step 50.1 owed", b)
 	}
 }
+
+// The macos-return-stage label on a non-macOS row names the stage range and decision
+// that admit it: an M5 row is told M4 or M5 (DH-S-23..DH-S-59, D-M5-2) and that its OS
+// or Platform column counts, while an M4 row keeps the M4 wording (D-2).
+func TestMacOSLabelOnNonMacRowNamesStageRange(t *testing.T) {
+	row := Row{Cells: map[string]string{"variant": "Windows", "os": "Windows", "platform": "x64", "result": ResultMacOSReturnStage}}
+	if got := rowInvariants(row, "DH-E-HOST-3", stageRules("DH-S-58")); !containsAll(got, "DH-S-23..DH-S-59", "D-M5-2", "OS or Platform column", "counts as not run") {
+		t.Errorf("M5 non-macOS row: %q, want the M4 or M5 range, D-M5-2 and the OS or Platform column", got)
+	}
+	if got := rowInvariants(row, "DH-E-HOST-3", stageRules("DH-S-32")); !containsAll(got, "DH-S-23..DH-S-48", "D-2") || strings.Contains(got, "D-M5-2") {
+		t.Errorf("M4 non-macOS row: %q, want the M4 range and D-2 only", got)
+	}
+	row.Cells["platform"] = "macOS arm64"
+	if got := rowInvariants(row, "DH-E-HOST-3", stageRules("DH-S-58")); got != "" {
+		t.Errorf("M5 row whose Platform names macOS: %q, want the label accepted", got)
+	}
+}

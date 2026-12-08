@@ -530,6 +530,8 @@ func rowInvariants(r Row, name string, m4 rowRules) string {
 		return fmt.Sprintf("%s: a macOS or Safari row of an M5 stage reads %q; it is recorded %q, never passed or skip (macOS, D-M5-2)", name, result, ResultMacOSReturnStage)
 	case mac && !label:
 		return fmt.Sprintf("%s: a macOS or Safari row of an M4 stage reads %q; it is recorded %q, never pass or skip (INV-15, D-2)", name, result, ResultMacOSReturnStage)
+	case label && !mac && m4.m5:
+		return fmt.Sprintf("%s: result %q excludes only a macOS or Safari row of an M4 or M5 stage (DH-S-23..DH-S-59; D-2, D-M5-2), named by its variant or, in an M5 record, its OS or Platform column; here it counts as not run (M2-C-2)", name, result)
 	case label && !mac:
 		return fmt.Sprintf("%s: result %q excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)", name, result)
 	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(result)), "skip"):
