@@ -390,11 +390,11 @@ func FS() []catalog.Item {
 // Tool is the tool family's items: the model-facing tools a preset names as a
 // child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
 // the job tools, the todo and present tools and a delegation target
-// (tool.subagent, one per target), tool.web (web_search and web_fetch) and
-// tool.lsp (lsp), which optional.yml covers until the shipped
+// (tool.subagent, one per target), tool.web (web_search and web_fetch),
+// tool.inspect and tool.lsp (lsp), which optional.yml covers until the shipped
 // presets layer carries them.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), goaltools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item(), lsptool.Item()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), goaltools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item(), inspecttool.Item(), lsptool.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
@@ -503,7 +503,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), LSP(), Plugin(), Web(), Program(), Office(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}
