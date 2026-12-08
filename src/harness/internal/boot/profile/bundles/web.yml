@@ -7,13 +7,12 @@
 # its tool cards, the local answer feedback, the interaction plane and its
 # approvals and questions, the
 # session routes, the workspace routes, the job, settings, file and terminal
-# routes and the component inventory.
+# routes, the component inventory and the release check.
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the other route
 # components, host.openpath,
-# deliver.changes, context.fileref, context.sessionref, update.check (off) and the
-# page components of areas C1 to C7.
+# deliver.changes, context.fileref, context.sessionref and the page components of areas C1 to C7.
 
 # The carriers (C38 to C41). Required, after profile.Spine.
 - insert:
@@ -259,3 +258,12 @@
     # read "not available yet" until EXT-4 (H-9).
     - id: host.inventory
       name: host.inventory
+
+    # The release check (C180, DH-D-CLI-8): the running program's image recorded
+    # at start for "restart to finish", and update.Status. Off: no scheduled
+    # request; a check also needs host.sharing's update-check kind on with its
+    # endpoint, and reads only the signed manifest (DH-ADR-27).
+    - id: update.check
+      name: update.check
+      config:
+        check: false

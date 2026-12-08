@@ -111,6 +111,7 @@ import (
 	worksched "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules"
 	worktraj "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
 	worktree "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
@@ -179,6 +180,10 @@ func Host() []catalog.Item {
 		otlplog.Item(),
 	}
 }
+
+// Update is the update family's items: the web host's release check (C180),
+// off by default in the web profile.
+func Update() []catalog.Item { return []catalog.Item{update.CatalogItem()} }
 
 // Dirbrowse is the dirbrowse family's items: the host's directory browser over the
 // OS filesystem, which the web profile mounts.
@@ -471,7 +476,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec(), Update()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

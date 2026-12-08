@@ -133,6 +133,7 @@ ui.toolcard                 C1    -                         -                   
 ui.trajectory               C1    -                         -                                                                   -     all
 ui.transcript               C1    transcript.Config         ui.transcript                                                       -     all
 ui.workflow-run             C1    -                         -                                                                   -     all
+update.check                A24   update.Config             update.Status                                                       -     all
 util.egress                 A23   egress.Config             egress                                                              -     all
 util.watch                  A23   watch.Options             watch                                                               -     all
 web.fetch.http              A15   httpfetch.Config          -                                                                   -     all

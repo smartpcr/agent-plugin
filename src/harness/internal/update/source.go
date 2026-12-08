@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -17,6 +19,10 @@ import (
 const (
 	MaxManifestBytes = 1 << 20
 	MaxSumsBytes     = 1 << 20
+	// MaxSilence is how long a body may send nothing before the read is
+	// abandoned; each byte received restarts it, so a slow archive that keeps
+	// arriving still completes.
+	MaxSilence = time.Minute
 )
 
 // Source is one channel's feed: Base is the URL of the directory that holds
@@ -26,6 +32,8 @@ const (
 type Source struct {
 	Base   string
 	Client *http.Client
+	// Silence bounds the gap between bytes of a body; zero is MaxSilence.
+	Silence time.Duration
 }
 
 // URL is the address of file in the feed.
@@ -90,20 +98,61 @@ func (s Source) open(ctx context.Context, file string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
+	silence := s.Silence
+	if silence <= 0 {
+		silence = MaxSilence
+	}
+	rctx, cancel := context.WithCancelCause(ctx)
+	req, err := http.NewRequestWithContext(rctx, http.MethodGet, addr, nil)
 	if err != nil {
+		cancel(nil)
 		return nil, herr.Newf(ReasonFetch, "%s: %v", file, err)
 	}
 	req.Header.Set("User-Agent", "dsh")
 	resp, err := s.Client.Do(req)
 	if err != nil {
+		cancel(nil)
 		return nil, herr.Newf(ReasonFetch, "fetching %s from %s: %v", file, s.Origin(), err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
+		cancel(nil)
 		return nil, herr.Newf(ReasonFetch, "fetching %s from %s: %s", file, s.Origin(), resp.Status)
 	}
-	return resp.Body, nil
+	stalled := herr.Newf(ReasonFetch, "%s from %s sent nothing for %v", file, s.Origin(), silence)
+	b := &idleBody{body: resp.Body, ctx: rctx, cancel: cancel, silence: silence}
+	b.timer = time.AfterFunc(silence, func() { cancel(stalled) })
+	return b, nil
+}
+
+// idleBody ends its request when silence passes with no byte read: the header
+// wait of the egress client does not cover a body that stops after its first
+// bytes.
+type idleBody struct {
+	body    io.ReadCloser
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	silence time.Duration
+	timer   *time.Timer
+	once    sync.Once
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	if n > 0 {
+		b.timer.Reset(b.silence)
+	}
+	if err != nil && err != io.EOF {
+		if cause := context.Cause(b.ctx); cause != nil && b.ctx.Err() != nil {
+			err = cause
+		}
+	}
+	return n, err
+}
+
+func (b *idleBody) Close() error {
+	b.once.Do(func() { b.timer.Stop(); b.cancel(nil) })
+	return b.body.Close()
 }
 
 // Manifest fetches update.json and its signature and verifies them: the whole
