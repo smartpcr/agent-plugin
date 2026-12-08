@@ -1,5 +1,5 @@
 // Package stubmcp is the service:stub-mcp fixture: an MCP server with an echo
-// tool, optionally many more tools, a prompt and a resource, reachable in-process
+// tool, optionally many more tools, prompt templates and a resource, reachable in-process
 // over pipes, over HTTP, or as a real stdio child (cmd/stub-mcp, built by Build).
 //
 // It is built through connect/mcp/conn, the only package that may import the MCP
@@ -9,6 +9,7 @@ package stubmcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -29,11 +30,15 @@ const Package = "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/s
 // Instructions is what the stub announces in its handshake unless overridden.
 const Instructions = "Use echo to repeat text."
 
+// BrokenPromptError is the error the prompt broken answers every render with.
+const BrokenPromptError = "stub: the broken prompt cannot be rendered"
+
 // EchoSchema is the input schema of the echo tool.
 const EchoSchema = `{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`
 
-// Options configure the stub. The zero value serves echo, one prompt and one
-// resource, and never crashes.
+// Options configure the stub. The zero value serves echo, the prompts greet(who),
+// review(file, optional focus) and broken (which always errors), one resource,
+// and never crashes.
 type Options struct {
 	Name         string // server name; empty is "stub"
 	Instructions string // empty is Instructions
@@ -122,6 +127,20 @@ func New(o Options) *conn.Server {
 	srv.AddPrompt(conn.Prompt{Name: "greet", Description: "Greets someone.", Arguments: []conn.PromptArgument{{Name: "who", Required: true}}},
 		func(_ context.Context, args map[string]string) ([]conn.PromptMessage, error) {
 			return []conn.PromptMessage{{Role: "user", Block: conn.Block{Type: "text", Text: "Hello, " + args["who"] + "."}}}, nil
+		})
+	srv.AddPrompt(conn.Prompt{Name: "review", Description: "Reviews a file.", Arguments: []conn.PromptArgument{
+		{Name: "file", Description: "The file to review.", Required: true},
+		{Name: "focus", Description: "What to look at first."}}},
+		func(_ context.Context, args map[string]string) ([]conn.PromptMessage, error) {
+			text := "Review " + args["file"] + "."
+			if f := args["focus"]; f != "" {
+				text += " Focus on " + f + "."
+			}
+			return []conn.PromptMessage{{Role: "user", Block: conn.Block{Type: "text", Text: text}}}, nil
+		})
+	srv.AddPrompt(conn.Prompt{Name: "broken", Description: "Always fails to render."},
+		func(context.Context, map[string]string) ([]conn.PromptMessage, error) {
+			return nil, errors.New(BrokenPromptError)
 		})
 	srv.AddResource(conn.Resource{URI: "stub://readme", Name: "readme", MIMEType: "text/plain"},
 		func(_ context.Context, uri string) ([]conn.Block, error) {
