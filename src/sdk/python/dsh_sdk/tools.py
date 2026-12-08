@@ -21,8 +21,8 @@ error result the model reads (isError), naming its type and message.
 
 The function runs in this process, with its rights, outside the host's sandbox:
 the host's checks run before the call is sent and nothing confines the function.
-The host asks for approval of every call, so give the Harness an on_approval
-handler. The tools vanish when the client disconnects; a call in flight then
+The host asks for approval of every call, so the Harness requires an on_approval
+handler with tools and raises HarnessError without one. The tools vanish when the client disconnects; a call in flight then
 settles "outcome unknown" in the host.
 """
 

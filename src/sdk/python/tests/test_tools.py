@@ -13,7 +13,12 @@ FAKE = [sys.executable, str(Path(__file__).with_name("fake_dsh.py"))]
 SCHEMA = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
 
 
+def approve(req, cancelled):
+    return wire.ApprovalResult(outcome="allowed-once")
+
+
 def harness(tools, mode="ok", **kw):
+    kw.setdefault("on_approval", approve)
     return Harness(tempfile.gettempdir(), argv=FAKE, env={"FAKE_MODE": mode}, shutdown_grace=kw.pop("grace", 5.0),
                    tools=tools, **kw)
 
@@ -109,6 +114,10 @@ class ToolsTest(unittest.TestCase):
                     [Tool("lookup", "x", "{}", t.function)], [Tool("lookup", "x", SCHEMA, None)], ["lookup"]):
             with self.assertRaises(HarnessError):
                 harness(bad)
+        with self.assertRaises(HarnessError) as cm:
+            harness([t], on_approval=None)
+        self.assertIn("on_approval", str(cm.exception))
+        harness([], on_approval=None)
 
     def test_a_host_that_accepts_no_client_tools_fails_start(self):
         h = harness([Tool("lookup", "Looks a record up.", SCHEMA, lambda a, c: "")], mode="notools")

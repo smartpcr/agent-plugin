@@ -155,6 +155,9 @@ class Harness:
             raise HarnessError("home is required: the client never starts dsh against the user's own home")
         self.home = home
         self._tools = ToolSet(tools)
+        if self._tools and on_approval is None:
+            raise HarnessError("tools need an on_approval handler: the host asks for approval of every "
+                               "call to a client tool, and without one every call is refused")
         self._dsh_bin = dsh_bin
         self._argv = list(argv) if argv else None
         self._profile = profile
