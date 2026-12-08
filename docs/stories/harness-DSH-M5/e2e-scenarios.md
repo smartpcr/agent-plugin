@@ -255,11 +255,23 @@ lab machine.
 
 **Proposed: M5 runner integration (not available today).**
 
-| Piece | State in this repository today | Proposed change and owner |
-| --- | --- | --- |
-| `harness-gate guarded --story harness:DSH-M5 --batch <50.9, 52.14, 54.7, 56.10> --lane <wsl|windows> --evidence artifacts/harness/DH-S-<n>-guarded-<run>.txt` | `guardedrun.go` accepts only the M4 batches of `guarded.Known()`; an M5 batch is refused. `--evidence` is required (an empty path exits 2) and `--lane` accepts only `wsl` or `windows` (`guarded.ParseLane`) | Register each batch in `tools/harness-gate/guarded` (implementation-plan Stages 3.8, 5.10, 7.5, 9.6). The counted re-run then reads `inputs/guarded-dh-s-<n>.env` (Stage 11.1). **Run record vs stage evidence:** `--evidence` names the run record the command writes; it goes under the git-ignored `artifacts/harness/` because `guarded` refuses a dirty checkout (`CleanCommit`). The tester then commits that file as `docs/stories/harness-DSH-M5/evidence/runs/DH-S-<n>-<rehearsal|counted>-<sha7>.txt` and links it from the hand-maintained stage record `evidence/DH-S-<n>.md`, whose Scenarios rows are copied from the run record and linted by `records`. This replaces steps 3-4 for guarded batches |
-| `harness-gate acceptance` for DH-S-58 | `s32run.go` accepts only `harness:DSH-M4` stages 32, 39 and 48. It writes a run artefact `artifacts/harness/<stage>-<run>.txt` and appends no markdown row | Add the M5 story and stage, and an evidence-import step that turns the run artefact into `evidence/DH-S-58.md` rows (Stage 11.2 to 11.6 owner). Until then, use steps 1-4 above |
-| `.github/workflows/harness-scenarios.yml` dispatch | Inputs are only `stage` and `route`. An unrecognised stage such as `DH-S-50` runs the hosted preflight job on `ubuntu-latest` and never reaches a lab runner | Add jobs `dh-s-50`, `dh-s-52`, `dh-s-54`, `dh-s-56` and `dh-s-58`, with the lab `runs-on` labels of each phase, the `dsh-m5-guarded` / `dsh-m5-acceptance` environments and a `step` input. Until then, the runner labels in each phase describe the target and the run is started by hand on the lane machine |
+Ownership follows the operator decision `m5-runner-integration-owner`: each guarded
+batch's build stage owns that batch's registration **and** its lab dispatch job, and
+Stage 11.2 owns the acceptance runner, its evidence import and the `dh-s-58` job.
+Stages 11.1 and 11.3 to 11.6 use these pieces but do not own them.
+
+| Piece | State in this repository today | Proposed change | Owner (implementation-plan stage) |
+| --- | --- | --- | --- |
+| `harness-gate guarded --story harness:DSH-M5 --batch <50.9, 52.14, 54.7, 56.10> --lane <wsl\|windows> --evidence artifacts/harness/DH-S-<n>-guarded-<run>.txt` | `guardedrun.go` accepts only the M4 batches of `guarded.Known()`; an M5 batch is refused. `--evidence` is required (an empty path exits 2) and `--lane` accepts only `wsl` or `windows` (`guarded.ParseLane`) | Register the batch in `tools/harness-gate/guarded`. The counted re-run then reads `inputs/guarded-dh-s-<n>.env` (Stage 11.1). **Run record vs stage evidence:** `--evidence` names the run record the command writes; it goes under the git-ignored `artifacts/harness/` because `guarded` refuses a dirty checkout (`CleanCommit`). The tester then commits that file as `docs/stories/harness-DSH-M5/evidence/runs/DH-S-<n>-<rehearsal\|counted>-<sha7>.txt` and links it from the hand-maintained stage record `evidence/DH-S-<n>.md`, whose Scenarios rows are copied from the run record and linted by `records`. This replaces steps 3-4 for guarded batches | Batch 50.9: Stage 3.8. Batch 52.14: Stage 5.10. Batch 54.7: Stage 7.5. Batch 56.10: Stage 9.6 |
+| `harness-gate acceptance` for DH-S-58 | `s32run.go` accepts only `harness:DSH-M4` stages 32, 39 and 48. It writes a run artefact `artifacts/harness/<stage>-<run>.txt` and appends no markdown row | Add the M5 story and stage, and an evidence-import step that turns the run artefact into `evidence/DH-S-58.md` rows. Until then, use steps 1-4 above | Stage 11.2 |
+| `.github/workflows/harness-scenarios.yml` job `dh-s-50` | Inputs are only `stage` and `route`. An unrecognised stage such as `DH-S-50` runs the hosted preflight job on `ubuntu-latest` and never reaches a lab runner | Add the job with the Phase 4 `runs-on` labels and the `dsh-m5-guarded` environment | Stage 3.8 |
+| `harness-scenarios.yml` job `dh-s-52` | As above | Add the job with the Phase 7 labels and the `dsh-m5-guarded` environment | Stage 5.10 |
+| `harness-scenarios.yml` job `dh-s-54` | As above | Add the job with the Phase 10 labels, the `dsh-m5-guarded` environment and a `lane` matrix (`wsl`, `windows`) | Stage 7.5 |
+| `harness-scenarios.yml` job `dh-s-56` | As above | Add the job with the Phase 13 labels and the `dsh-m5-guarded` environment | Stage 9.6 |
+| `harness-scenarios.yml` job `dh-s-58` and its `step` input | As above; there is no `step` input | Add the job with the Phase 15 labels, the `dsh-m5-acceptance` environment and a `step` input | Stage 11.2 |
+
+Until its owner stage lands, each piece stays proposed: the runner labels in each phase
+describe the target, and the run is started by hand on the lane machine.
 
 In each lab phase, **Local** is the working path. The **CI runner** bullets name the
 target pool and labels for the proposed dispatch.
@@ -1182,7 +1194,7 @@ code has merged, writes counted rows.
       ELECTRONUPDATER-2;
     - `[self-hosted, forge-lab-hw, linux, wsl, dsh-m5-guarded, second-machine]` for
       WEBAPP-3.
-  - **Dispatch (proposed).** A `dh-s-50` job in `.github/workflows/harness-scenarios.yml`
+  - **Dispatch (proposed).** A `dh-s-50` job (owner: Stage 3.8) in `.github/workflows/harness-scenarios.yml`
     with these labels. Today that workflow has no such job, and `stage: DH-S-50` would
     reach only the hosted preflight job (see "Lab run procedure").
   - **STORE-4.** No runner job ever runs it.
@@ -1355,7 +1367,7 @@ code has merged, writes counted rows.
 - **Scenario:** A rehearsal fills no counted row
   ```gherkin
   @M5-TC-13 @venue:guarded @run:rehearsal @edge
-  Given "harness-gate entry --story harness:DSH-M5 --stage DH-S-50" refuses because DH-S-49 code has not merged
+  Given "harness-gate entry --story harness:DSH-M5 --stage DH-S-50" refuses because "docs/stories/harness-DSH-M4/evidence/DH-S-48.md" reads "Closure status: open" (D-M5-1; Stage 1.1 entry line "DH-S-50: DH-S-48 closed")
   When the 50.9 batch runs
   Then a rehearsal record is written beside the evidence file
   And DH-S-50.md gains no counted row
@@ -1488,7 +1500,7 @@ The guarded batch 52.14 is Phase 7.
 ### Setup
 - **Type**: inline
 - **Local**:
-  - `go -C src/harness test -race -count=1 ./internal/delegate/... ./internal/wire/sdkserver/clienttools/... ./internal/connect/mcp/oauth/... ./internal/connect/connector/... ./internal/connect/lsp/... ./internal/boot/plugins/tool/... ./internal/boot/agentpreset/... ./internal/host/inspect/... ./internal/ui/connectionspage/... ./internal/ui/work/run/... ./test/e2e/harness-DSH-M5/...`.
+  - `go -C src/harness test -race -count=1 ./internal/delegate/... ./internal/wire/sdkserver/... ./internal/connect/mcp/oauth/... ./internal/connect/connector/... ./internal/connect/lsp/... ./internal/boot/plugins/tool/... ./internal/boot/agentpreset/... ./internal/host/inspect/... ./internal/ui/connectionspage/... ./internal/ui/work/run/... ./test/e2e/harness-DSH-M5/...`.
   - The Python half: `go -C src/sdk test -count=1 ./python/...`.
     - The `pysuite` driver runs `python -m unittest` over `src/sdk/python/tests`.
     - It uses `DSH_PYTHON` when that is set, and otherwise the lane's CPython 3.10+ with
@@ -1768,7 +1780,7 @@ with no API key. The evidence row records the credential as `signed-in-route`.
   - **ADO.** Agent pool `forge-lab-hw`.
   - **GitHub self-hosted labels.**
     `[self-hosted, forge-lab-hw, linux, wsl, dsh-m5-guarded, dsh-signed-in-claude, dsh-chrome-cft]`.
-  - **Dispatch (proposed).** A `dh-s-52` job in `.github/workflows/harness-scenarios.yml`
+  - **Dispatch (proposed).** A `dh-s-52` job (owner: Stage 5.10) in `.github/workflows/harness-scenarios.yml`
     with these labels. It does not exist today (see "Lab run procedure").
 - **Secrets**:
   - **Azure Key Vault.** `kv-forge-dsh-m5`, entry `dsh-m5-lab-runner-token`, through
@@ -2211,7 +2223,7 @@ signed-in Claude Code route.
   - **GitHub self-hosted labels:**
     - `[self-hosted, forge-lab-hw, linux, wsl, dsh-m5-guarded, dsh-signed-in-claude, dsh-chrome-cft, gh-glab, codex, recording-proxy]`;
     - `[self-hosted, forge-lab-hw, windows, dsh-m5-guarded, dsh-signed-in-claude, dsh-chrome-cft]`.
-  - **Dispatch (proposed).** A `dh-s-54` job in `.github/workflows/harness-scenarios.yml`
+  - **Dispatch (proposed).** A `dh-s-54` job (owner: Stage 7.5) in `.github/workflows/harness-scenarios.yml`
     with these labels. It does not exist today (see "Lab run procedure").
 - **Secrets**:
   - **Azure Key Vault.** `kv-forge-dsh-m5`, entry `dsh-m5-lab-runner-token`, through
@@ -2755,7 +2767,7 @@ Under D-M5-3 the model is reached through the signed-in Claude Code route.
   - **ADO.** Agent pool `forge-lab-hw`.
   - **GitHub self-hosted labels.**
     `[self-hosted, forge-lab-hw, linux, wsl, dsh-m5-guarded, dsh-signed-in-claude, dsh-chrome-cft, chat-export]`.
-  - **Dispatch (proposed).** A `dh-s-56` job in `.github/workflows/harness-scenarios.yml`
+  - **Dispatch (proposed).** A `dh-s-56` job (owner: Stage 9.6) in `.github/workflows/harness-scenarios.yml`
     with these labels. It does not exist today (see "Lab run procedure").
 - **Secrets**:
   - **Azure Key Vault.** `kv-forge-dsh-m5`, entry `dsh-m5-lab-runner-token`, through
@@ -3099,7 +3111,7 @@ API key" wherever impl.md says so (D-M5-3). The evidence row records `signed-in-
     | M5-ENV-6 | `gh-glab`, `webhook-tunnel` |
     | M5-ENV-7 | `second-machine` |
 
-  - **Dispatch (proposed).** A `dh-s-58` job in `.github/workflows/harness-scenarios.yml`,
+  - **Dispatch (proposed).** A `dh-s-58` job (owner: Stage 11.2) in `.github/workflows/harness-scenarios.yml`,
     with a new `step` input and these labels. Today the workflow's inputs are only
     `stage` and `route`, and `stage: DH-S-58` would reach only the hosted preflight job
     (see "Lab run procedure").
