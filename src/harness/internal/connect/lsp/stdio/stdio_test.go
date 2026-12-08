@@ -484,7 +484,11 @@ func TestServerRequestBehindABlockedWriterKeepsOutputDraining(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := make(chan error, 1)
+	wrote := make(chan struct{})
+	// Ending the server's stream releases the writer if the test stops early.
+	t.Cleanup(func() { _ = p.w.Close(); <-wrote })
 	go func() {
+		defer close(wrote)
 		var err error
 		for _, raw := range []string{
 			`{"jsonrpc":"2.0","id":7,"method":"workspace/configuration","params":{"items":[{"section":"go.vet"}]}}`,
