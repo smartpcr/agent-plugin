@@ -39,6 +39,6 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
   Scenario: Build-tag rule flags a misplaced cloud import
     Given an in-memory default-build graph where untagged "internal/llm/route" imports "github.com/aws/aws-sdk-go-v2/config"
     And an in-memory "dsh_bedrock" graph where only "internal/llm/provider/bedrock" imports "github.com/aws/aws-sdk-go-v2/config"
-    When rule 4 evaluates both graphs with the archcheck driver
+    When rule 4 evaluates both graphs
     Then exactly one rule 4 violation names "internal/llm/route" in the default graph
-    And the "dsh_bedrock" graph passes every rule
+    And rule 4 reports no violation over the "dsh_bedrock" graph

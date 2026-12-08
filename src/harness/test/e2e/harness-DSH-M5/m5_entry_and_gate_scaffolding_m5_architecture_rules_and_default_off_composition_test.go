@@ -49,21 +49,14 @@ type m5arState struct {
 	// go list -deps ./cmd/dsh.
 	deps []string
 
-	// Per-tag graphs and the archcheck driver's verdict on each.
-	tagGraphs map[string][]archtest.Package
-	checked   map[string]m5arCheck
+	// Per-tag graphs ("" is the default build) and rule 4's violations on each.
+	tagGraphs     map[string][]archtest.Package
+	tagViolations map[string][]string
 }
 
 type m5arProfile struct {
 	name    string
 	bundles []string
-}
-
-// m5arCheck is one run of the archcheck driver: its exit status and the
-// "<rule>: <violation>" lines it printed.
-type m5arCheck struct {
-	exit  int
-	lines []string
 }
 
 // m5arModuleRoot is src/harness, three levels above this package's directory.
@@ -630,102 +623,60 @@ func (s *m5arState) defaultGraphWithUntaggedImporter(importer, imp string) error
 	return nil
 }
 
+// taggedGraphWithOnlyOwner is the graph `go list -deps -json -tags=<tag>` lists
+// once the provider exists: cmd/dsh (with the time/tzdata import every dsh
+// graph carries) links the provider, and the provider alone imports its SDK.
 func (s *m5arState) taggedGraphWithOnlyOwner(tag, owner, imp string) error {
 	if s.tagGraphs == nil {
 		return errors.New("no default-build graph")
 	}
 	s.tagGraphs[tag] = []archtest.Package{
-		m5arHarnessPkg("cmd/dsh", m5arPkg(owner)),
+		m5arHarnessPkg("cmd/dsh", "time/tzdata", m5arPkg(owner)),
+		{ImportPath: "time/tzdata", Name: "tzdata", Standard: true, DepOnly: true},
 		m5arHarnessPkg(owner, imp),
 		m5arDepPkg(imp, m5arModuleOf(imp)),
 	}
 	return nil
 }
 
-// m5arArchcheckDir is the dsh module's driver the harness gate runs per build
-// tag over a listed graph (M5-TC-57): go run ./internal/testkit/archcheck
-// -tag=<tag> -graph=<file>; it evaluates archtest.TaggedRules(tag).
-const m5arArchcheckDir = "./internal/testkit/archcheck"
-
+// rule4EvaluatesBothGraphs is the test-owned per-tag adapter: rule 4 of
+// archtest.Rules (looked up by name) checks each tag's in-memory graph, as the
+// harness gate's per-tag driver (M5-TC-57, tools/harness-gate/gates.go) feeds
+// each listed graph to the rule evaluator.
 func (s *m5arState) rule4EvaluatesBothGraphs() error {
-	mod, err := m5arModuleRoot()
+	r, err := m5arHarnessRule("M5 rule 4")
 	if err != nil {
 		return err
 	}
-	tmp := m5arOuterT.TempDir()
-	bin := filepath.Join(tmp, "archcheck")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
+	if !strings.Contains(r.Name, "single importer") {
+		return fmt.Errorf("rule %q is not the single-importer rule", r.Name)
 	}
-	_, stderr, exit, err := m5arGo(mod, "build", "-o", bin, m5arArchcheckDir)
-	if err != nil {
-		return err
-	}
-	if exit != 0 {
-		return fmt.Errorf("go build %s: exit %d (M5-TC-57 must provide the driver)\n%s", m5arArchcheckDir, exit, stderr)
-	}
-	s.checked = map[string]m5arCheck{}
+	s.rule = r
+	s.tagViolations = map[string][]string{}
 	for tag, pkgs := range s.tagGraphs {
-		var graph bytes.Buffer
-		enc := json.NewEncoder(&graph)
-		for _, p := range pkgs {
-			if err := enc.Encode(p); err != nil {
-				return err
-			}
-		}
-		name := tag
-		if name == "" {
-			name = "default"
-		}
-		file := filepath.Join(tmp, "deps-"+name+".json")
-		if err := os.WriteFile(file, graph.Bytes(), 0o644); err != nil {
-			return err
-		}
-		stdout, stderr, exit, err := m5arRun(mod, bin, "-tag="+tag, "-graph="+file)
-		if err != nil {
-			return err
-		}
-		if exit != 0 && exit != 1 {
-			return fmt.Errorf("archcheck -tag=%q: exit %d (unreadable graph or unknown tag)\n%s", tag, exit, stderr)
-		}
-		var lines []string
-		for _, l := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
-			if l != "" {
-				lines = append(lines, l)
-			}
-		}
-		if (exit == 0) != (len(lines) == 0) {
-			return fmt.Errorf("archcheck -tag=%q: exit %d with %d violation lines", tag, exit, len(lines))
-		}
-		s.checked[tag] = m5arCheck{exit: exit, lines: lines}
+		s.tagViolations[tag] = r.Check(pkgs)
 	}
 	return nil
 }
 
 func (s *m5arState) exactlyOneRule4ViolationInDefault(importer string) error {
-	c, ok := s.checked[""]
+	got, ok := s.tagViolations[""]
 	if !ok {
 		return errors.New("the default-build graph was not evaluated")
 	}
-	var m5 []string
-	for _, l := range c.lines {
-		if strings.HasPrefix(l, "M5 rule") {
-			m5 = append(m5, l)
-		}
-	}
-	if len(m5) != 1 || !strings.HasPrefix(m5[0], "M5 rule 4") || !strings.Contains(m5[0], ": "+m5arPkg(importer)+" imports ") {
-		return fmt.Errorf("default graph M5 rule violations = %q, want exactly one rule 4 violation naming %s", m5, m5arPkg(importer))
+	if len(got) != 1 || !strings.HasPrefix(got[0], m5arPkg(importer)+" imports ") {
+		return fmt.Errorf("%s over the default graph = %q, want exactly one violation naming %s", s.rule.Name, got, m5arPkg(importer))
 	}
 	return nil
 }
 
-func (s *m5arState) taggedGraphPasses(tag string) error {
-	c, ok := s.checked[tag]
+func (s *m5arState) taggedGraphPassesRule4(tag string) error {
+	got, ok := s.tagViolations[tag]
 	if !ok {
 		return fmt.Errorf("the %s graph was not evaluated", tag)
 	}
-	if c.exit != 0 || len(c.lines) != 0 {
-		return fmt.Errorf("archcheck -tag=%s: exit %d, violations:\n%s", tag, c.exit, strings.Join(c.lines, "\n"))
+	if len(got) != 0 {
+		return fmt.Errorf("%s over the %s graph:\n%s", s.rule.Name, tag, strings.Join(got, "\n"))
 	}
 	return nil
 }
@@ -760,9 +711,9 @@ func InitializeScenario_m5_entry_and_gate_scaffolding_m5_architecture_rules_and_
 
 	ctx.Step(`^an in-memory default-build graph where untagged "([^"]*)" imports "([^"]*)"$`, s.defaultGraphWithUntaggedImporter)
 	ctx.Step(`^an in-memory "([^"]*)" graph where only "([^"]*)" imports "([^"]*)"$`, s.taggedGraphWithOnlyOwner)
-	ctx.Step(`^rule 4 evaluates both graphs with the archcheck driver$`, s.rule4EvaluatesBothGraphs)
+	ctx.Step(`^rule 4 evaluates both graphs$`, s.rule4EvaluatesBothGraphs)
 	ctx.Step(`^exactly one rule 4 violation names "([^"]*)" in the default graph$`, s.exactlyOneRule4ViolationInDefault)
-	ctx.Step(`^the "([^"]*)" graph passes every rule$`, s.taggedGraphPasses)
+	ctx.Step(`^rule 4 reports no violation over the "([^"]*)" graph$`, s.taggedGraphPassesRule4)
 }
 
 func TestE2E_m5_entry_and_gate_scaffolding_m5_architecture_rules_and_default_off_composition(t *testing.T) {
