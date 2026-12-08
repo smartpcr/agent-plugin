@@ -127,10 +127,7 @@ var limitPlanned = []plannedFeature{
 	{"UP-DEBT-limit.packages.connector.", "src/harness/internal/connect/connector", "dh-d-connect-9"},
 	{"UP-DEBT-limit.packages.lsp.", "src/harness/internal/connect/lsp", "dh-d-connect-5"},
 	{"UP-DEBT-limit.packages.web.web-search-deepseek.", "src/harness/internal/connect/web/deepseeksearch", "dh-d-connect-11"},
-	{"UP-DEBT-limit.packages.browser-use.", "src/harness/internal/media/browser", "dh-d-media-5"},
-	{"UP-DEBT-limit.packages.computer-use.", "src/harness/internal/media/computer", "dh-d-media-6"},
 	{"UP-DEBT-limit.packages.host.open-in-app.", "src/harness/internal/host/openpath", "dh-d-host-9"},
-	{"UP-DEBT-limit.packages.host.product-telemetry-otel.", "src/harness/internal/host/telemetry/report", "dh-d-host-6"},
 }
 
 // planned returns the P2 feature a row describes, if any.
