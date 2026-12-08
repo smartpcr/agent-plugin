@@ -602,6 +602,10 @@ Rows: M5-TC-56, M5-TC-57, M5-TC-58. Every later phase depends on this one.
   Then each entry list equals testdata/composed/<profile>.golden
   And no list holds an "x." entry, llm.bedrock, llm.vertex, llm.azure-entra or x/translate/web
   ```
+  Golden format: the composed tree as `json.MarshalIndent(tree, "", "  ")`, the
+  JSON form of `boot/profile/testdata/composed.golden` sections; `# ` lines are
+  comments and trailing blank lines are ignored. The M5-TC-56 unit test
+  (`boot/profile/bundles/composed_test.go`) and this scenario render it the same way.
 - **Scenario:** A bundle that mounts an experimental entry by default fails the golden
   ```gherkin
   @M5-TC-56 @proof:golden @venue:gate @edge
