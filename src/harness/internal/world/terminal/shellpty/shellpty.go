@@ -135,10 +135,16 @@ const pwshPromptFn = `function global:prompt { "$([char]27)]133;D$([char]7)` + P
 
 // pwshCtrlC clears the "ignore Ctrl+C" flag Windows hands down from a process
 // started in a new process group, so the Ctrl-C byte interrupts a command
-// (DH-ADR-EXEC-6). Where Add-Type is unavailable it is skipped.
-const pwshCtrlC = `if ([Environment]::OSVersion.Platform -eq 'Win32NT') { try { ` +
-	`Add-Type -Namespace DshConsole -Name Ctrl -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr h, bool add);' -ErrorAction Stop; ` +
-	`[void][DshConsole.Ctrl]::SetConsoleCtrlHandler([IntPtr]::Zero, $false) } catch { } }; `
+// (DH-ADR-EXEC-6). The P/Invoke is declared with core types
+// (System.Reflection.Emit), not Add-Type: Add-Type loads a module and compiles
+// C# with Roslyn in every new shell, seconds of CPU that on a loaded host
+// pushed the first prompt past the open bound. It runs in a child scope, so
+// the shell's variables are untouched; where it is refused
+// (ConstrainedLanguage) it is skipped.
+const pwshCtrlC = `if ([Environment]::OSVersion.Platform -eq 'Win32NT') { try { & { ` +
+	`$t = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('DshConsole'), 'Run').DefineDynamicModule('DshConsole').DefineType('DshConsole.Ctrl', 'Public, Sealed, Abstract'); ` +
+	`[void]$t.DefinePInvokeMethod('SetConsoleCtrlHandler', 'kernel32.dll', 'Public, Static, PinvokeImpl', 'Standard', [bool], [Type[]]@([IntPtr], [bool]), 'Winapi', 'Auto'); ` +
+	`[void]($t.CreateType())::SetConsoleCtrlHandler([IntPtr]::Zero, $false) } } catch { } }; `
 
 // pwshRun is dot-sourced, so the command runs in the global scope and its
 // variables and functions persist; its own variables are removed at the end.

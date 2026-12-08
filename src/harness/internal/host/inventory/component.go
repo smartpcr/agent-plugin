@@ -17,24 +17,33 @@ import (
 // notifies nothing, so one unload of a leaf component is one Changed.
 //
 // The baseline is the listing as the component starts, before its own entry is
-// Active. Its own Active is a swap like any other, except that the inventory's own
-// rows are not reported as added: the next swap then reports only what it changed.
+// Active. The inventory's own rows are never reported as added: the first swap
+// whose listing holds its own entry's row takes its rows into the baseline, so the
+// next swap reports only what it changed. That first swap is its own Active, or one
+// that runs before that status notification is delivered: cordis delivers status
+// notifications asynchronously, after the fiber is already Active, and a loader's
+// Reloaded notice is emitted as soon as the fibers have settled (DH-D-CORDIS-1).
+// Once its rows are in, its own Active is not a swap: delivered late, it would
+// re-list in the middle of another swap (an unload whose routes are still leaving).
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	inv := New(ctx)
-	w := &watcher{inv: inv, last: inv.List()}
-	publish := func(skip string) {
-		w.swap(skip, func(c Change) { Changed.Notify(ctx, c) })
+	self := func() string {
+		ld, _ := loader.Key.Lookup(ctx)
+		id, _ := owner(ld, ctx.Fiber())
+		return id
+	}
+	w := &watcher{inv: inv, self: self, last: inv.List()}
+	publish := func(own bool) {
+		w.swap(own, func(c Change) { Changed.Notify(ctx, c) })
 	}
 	if _, err := ctx.Effect("inventory swaps", func() (cordis.Disposer, error) {
 		remove := ctx.Internal().OnStatus(func(f *cordis.Fiber, _, next cordis.FiberState) {
 			switch {
 			case f == ctx.Fiber() && next == cordis.Active:
-				ld, _ := loader.Key.Lookup(ctx)
-				self, _ := owner(ld, f)
-				publish(self)
+				publish(true)
 			case f == ctx.Fiber():
 			case next == cordis.Active || next == cordis.Failed || next == cordis.Disposed:
-				publish("")
+				publish(false)
 			}
 		})
 		return func() error { remove(); return nil }, nil
@@ -42,7 +51,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	if _, err := loader.Reloaded.On(ctx, func(*cordis.Context, loader.ReloadNotice) error {
-		publish("")
+		publish(false)
 		return nil
 	}); err != nil {
 		return err
@@ -57,21 +66,28 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 // see Changes in the order the diffs were taken and may still load or unload: a
 // swap raised from inside a listener only queues its Change, and the draining
 // caller delivers it after the current one returns.
+//
+// self is the tree id of the inventory's own entry; settled says that a listing
+// has held that entry's row, so the inventory's rows are in the baseline.
 type watcher struct {
 	inv        Inventory
+	self       func() string
 	mu         sync.Mutex
 	last       []Entry
+	settled    bool
 	pending    []Change
 	delivering bool
 }
 
-// swap re-lists, queues what changed since the last listing, leaving out the
-// added rows of component skip (when not ""), and delivers queued Changes in
-// order unless another caller is already delivering them.
-func (w *watcher) swap(skip string, deliver func(Change)) {
+// swap re-lists, queues what changed since the last listing, and delivers queued
+// Changes in order unless another caller is already delivering them. own marks the
+// inventory's own Active, which re-lists only while its rows are not yet in.
+func (w *watcher) swap(own bool, deliver func(Change)) {
 	w.mu.Lock()
-	if c, ok := w.diffLocked(skip); ok {
-		w.pending = append(w.pending, c)
+	if !own || !w.settled {
+		if c, ok := w.diffLocked(); ok {
+			w.pending = append(w.pending, c)
+		}
 	}
 	if w.delivering {
 		w.mu.Unlock()
@@ -99,8 +115,18 @@ func (w *watcher) swap(skip string, deliver func(Change)) {
 	w.mu.Unlock()
 }
 
-func (w *watcher) diffLocked(skip string) (Change, bool) {
+// diffLocked is what changed since the last listing. While the inventory's rows
+// are not yet in, the first listing that holds its entry's row leaves its rows out
+// of the added ones.
+func (w *watcher) diffLocked() (Change, bool) {
 	next := w.inv.List()
+	skip := ""
+	if !w.settled {
+		id := w.self()
+		if slices.ContainsFunc(next, func(e Entry) bool { return e.Component == id && e.Kind == KindComponent }) {
+			w.settled, skip = true, id
+		}
+	}
 	if slices.Equal(next, w.last) {
 		return Change{}, false
 	}
