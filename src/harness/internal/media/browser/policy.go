@@ -55,22 +55,22 @@ func acts(tool string, a args) bool {
 // website grant of it. In attach mode every call asks: the first one, before
 // the session's browser is attached, also asks to attach, and is granted, if
 // at all, for its origin. A navigation's origin is its destination's.
-func (s *Seam) Policy(_ context.Context, c tools.Call) tools.Decision {
+func (s *Seam) Policy(ctx context.Context, c tools.Call) tools.Decision {
 	tool := c.Name()
 	if !strings.HasPrefix(tool, tools.BrowserToolPrefix) {
 		return tools.Allow()
 	}
 	a := argsOf(c)
+	e := s.current(ctx, c.Agent(), a.Tab)
 	o := ""
 	if tool == ToolNavigate {
 		var err error
 		if o, err = origin(a.URL); err != nil {
 			return tools.Allow() // the guard refuses it
 		}
-	} else {
-		o = s.pageOrigin(c.Agent(), a.Tab)
+	} else if e != nil {
+		o = e.origin(a.Tab)
 	}
-	e := s.entryOf(c.Agent())
 	if s.cfg.Mode == ModeAttach {
 		reason := "use your own browser"
 		if e == nil {
@@ -103,7 +103,7 @@ func (s *Seam) Guard(ctx context.Context, c tools.Call) *tools.Denial {
 	case ToolNavigate:
 		err = s.CheckURL(ctx, a.URL)
 	case ToolType:
-		if e := s.entryOf(c.Agent()); e != nil {
+		if e := s.current(ctx, c.Agent(), a.Tab); e != nil {
 			err = s.credentialField(e, a.Tab, Target{Ref: a.Ref})
 		}
 	}
@@ -154,6 +154,42 @@ func (s *Seam) CheckURL(ctx context.Context, raw string) error {
 	return nil
 }
 
+// guardFor is session's NavigationGuard, which a provider calls for every
+// document request: CheckURL, then the submission rule.
+func (s *Seam) guardFor(session agent.Ref) NavigationGuard {
+	return func(ctx context.Context, r DocumentRequest) error {
+		if err := s.CheckURL(ctx, r.URL); err != nil {
+			return err
+		}
+		return s.checkSubmission(session, r)
+	}
+}
+
+// checkSubmission refuses a form submission from a signed-in origin (every
+// origin of an attached browser) to another origin the session holds no
+// website grant of and the operator has not pre-granted (§6.2).
+func (s *Seam) checkSubmission(session agent.Ref, r DocumentRequest) error {
+	if !r.Form || r.Initiator == "" {
+		return nil
+	}
+	dest, err := origin(r.URL)
+	if err != nil {
+		return herr.Newf(ReasonNavigationRefused, "%q is not an http or https URL; the browser opens web pages only", r.URL)
+	}
+	if dest == r.Initiator {
+		return nil
+	}
+	signedIn := s.cfg.Mode == ModeAttach
+	if !signedIn {
+		e := s.entryOf(session)
+		signedIn = e != nil && e.isSignedIn(r.Initiator)
+	}
+	if !signedIn || slices.Contains(s.cfg.PreGrantedOrigins, dest) || (s.granted != nil && s.granted(session, dest)) {
+		return nil
+	}
+	return herr.Newf(ReasonNavigationRefused, "a form on %s, where you are signed in, submits to %s, which has no website grant; navigate to %s first so the user can grant it", r.Initiator, dest, dest)
+}
+
 // credentialField refuses typing into a credential field of tab: a ref the
 // last snapshot marked, or a point on a page that has one.
 func (s *Seam) credentialField(e *entry, tab string, t Target) error {
@@ -166,18 +202,32 @@ func (s *Seam) credentialField(e *entry, tab string, t Target) error {
 	return nil
 }
 
+// entryOf is r's browser in use, nil if none or it is retired.
 func (s *Seam) entryOf(r agent.Ref) *entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.open[r]
+	if e := s.open[r]; e != nil && !e.retired {
+		return e
+	}
+	return nil
 }
 
-// pageOrigin is the origin tab of r's browser showed last, "" if unknown.
-func (s *Seam) pageOrigin(r agent.Ref, tab string) string {
+// current is r's browser after asking its provider what tab shows now, so a
+// decision never rests on a page a click, a key or the site replaced.
+func (s *Seam) current(ctx context.Context, r agent.Ref, tab string) *entry {
 	e := s.entryOf(r)
 	if e == nil {
-		return ""
+		return nil
 	}
+	h := handle{s, e}
+	if err := h.do(func(b Browser) error { return h.look(ctx, b, tab) }); herr.Kind(err) == ReasonLost {
+		return nil
+	}
+	return e
+}
+
+// origin is the origin tab showed last, "" if unknown.
+func (e *entry) origin(tab string) string {
 	e.st.Lock()
 	defer e.st.Unlock()
 	return e.pages[e.tab(tab)].Origin

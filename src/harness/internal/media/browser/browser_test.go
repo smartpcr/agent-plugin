@@ -261,13 +261,26 @@ func TestConfigValidate(t *testing.T) {
 		{Mode: "remote"},
 		{Mode: browser.ModeAttach},
 		{PreGrantedOrigins: []string{"https://a.example/"}},
+		{Mode: browser.ModeAttach, AttachEndpoint: "http://192.168.1.5:9222"},
+		{Mode: browser.ModeAttach, AttachEndpoint: "ws://browser.example:9222/devtools"},
+		{Mode: browser.ModeAttach, AttachEndpoint: "http://127.0.0.1"},
+		{Mode: browser.ModeAttach, AttachEndpoint: "file:///tmp/sock"},
+		{Mode: browser.ModeAttach, AttachEndpoint: "127.0.0.1:9222"},
+		{Mode: browser.ModeAttach, AttachEndpoint: "http://me@127.0.0.1:9222"},
 	} {
 		if _, err := browser.New(browser.Options{Config: c}); err == nil {
 			t.Errorf("%+v accepted", c)
 		}
 	}
-	if _, err := browser.New(browser.Options{Config: browser.Config{PreGrantedOrigins: []string{"https://a.example"}}}); err != nil {
-		t.Fatal(err)
+	for _, c := range []browser.Config{
+		{PreGrantedOrigins: []string{"https://a.example"}},
+		{Mode: browser.ModeAttach, AttachEndpoint: "ws://localhost:9222/devtools/browser/x"},
+		{Mode: browser.ModeAttach, AttachEndpoint: "http://[::1]:9222"},
+		{Mode: browser.ModeAttach, AttachEndpoint: "http://127.0.0.2:9222"},
+	} {
+		if _, err := browser.New(browser.Options{Config: c}); err != nil {
+			t.Errorf("%+v: %v", c, err)
+		}
 	}
 	if herr.Kind(browser.Unavailable("x")) != browser.ReasonUnavailable {
 		t.Fatal("Unavailable has no browser/unavailable code")

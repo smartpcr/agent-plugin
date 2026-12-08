@@ -25,6 +25,10 @@ type Site struct {
 	Credential []string
 	// Redirect sends a request on to another URL.
 	Redirect string
+	// Links maps a ref to the URL clicking it loads.
+	Links map[string]string
+	// Form is the URL typing with submit sends the page's form to.
+	Form string
 }
 
 // Provider serves Sites. Calls records every call any of its browsers
@@ -32,14 +36,20 @@ type Site struct {
 type Provider struct {
 	Name  string
 	Sites map[string]Site
+	// Start is the URL a new browser's first tab shows, as an attached browser
+	// already shows a page.
+	Start string
 	// SkipGuard makes the fake ignore the navigation guard; the conformance
 	// suite must fail it.
 	SkipGuard bool
+	// CloseErr, when set, is what Close returns, leaving the browser open.
+	CloseErr error
 
-	mu     sync.Mutex
-	calls  []string
-	opened int
-	closed int
+	mu       sync.Mutex
+	calls    []string
+	opened   int
+	closed   int
+	browsers []*Browser
 }
 
 var _ browser.Provider = (*Provider)(nil)
@@ -53,12 +63,34 @@ func (p *Provider) Info() browser.Info {
 	return browser.Info{Name: n, Version: "1"}
 }
 
-// Open opens a fresh browser with one blank tab.
+// Open opens a fresh browser with one tab, blank or at Start.
 func (p *Provider) Open(_ context.Context, req browser.OpenRequest) (browser.Browser, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.opened++
-	return &Browser{p: p, req: req, tabs: []*tab{{id: "t1"}}, active: "t1", next: 2}, nil
+	b := &Browser{p: p, req: req, tabs: []*tab{{id: "t1", url: p.Start}}, active: "t1", next: 2}
+	p.browsers = append(p.browsers, b)
+	return b, nil
+}
+
+// Crash loses every open browser, as a provider whose browser process died:
+// each later call is browser/lost.
+func (p *Provider) Crash() {
+	p.mu.Lock()
+	bs := append([]*Browser(nil), p.browsers...)
+	p.mu.Unlock()
+	for _, b := range bs {
+		b.mu.Lock()
+		b.lost = true
+		b.mu.Unlock()
+	}
+}
+
+// SetCloseErr sets what Close returns from now on.
+func (p *Provider) SetCloseErr(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.CloseErr = err
 }
 
 // Calls is every call received so far.
@@ -94,10 +126,11 @@ type Browser struct {
 	active string
 	next   int
 	closed bool
+	lost   bool
 }
 
 func (b *Browser) find(id string) (*tab, error) {
-	if b.closed {
+	if b.closed || b.lost {
 		return nil, herr.New(browser.ReasonLost, "the fake browser is closed")
 	}
 	if id == "" {
@@ -121,7 +154,7 @@ func (b *Browser) page(t *tab) browser.Page {
 func (b *Browser) Tabs(_ context.Context, op browser.TabOp) ([]browser.Tab, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed || b.lost {
 		return nil, herr.New(browser.ReasonLost, "the fake browser is closed")
 	}
 	b.p.record(b, "tabs", string(op.Action)+" "+op.Tab)
@@ -176,24 +209,33 @@ func (b *Browser) Navigate(ctx context.Context, id, url string) (browser.Page, e
 	if err != nil {
 		return browser.Page{}, err
 	}
+	if err := b.load(ctx, t, browser.DocumentRequest{URL: url}); err != nil {
+		return browser.Page{}, err
+	}
+	return b.page(t), nil
+}
+
+// load makes r's document request in t, and each redirect's, asking the guard
+// first every time.
+func (b *Browser) load(ctx context.Context, t *tab, r browser.DocumentRequest) error {
 	for hops := 0; ; hops++ {
 		if !b.p.SkipGuard && b.req.Guard != nil {
-			if err := b.req.Guard(ctx, url); err != nil {
-				return browser.Page{}, err
+			if err := b.req.Guard(ctx, r); err != nil {
+				return err
 			}
 		}
-		b.p.record(b, "navigate", url)
-		s, ok := b.p.Sites[url]
+		b.p.record(b, "navigate", r.URL)
+		s, ok := b.p.Sites[r.URL]
 		if !ok {
-			return browser.Page{}, fmt.Errorf("fake: no site at %s", url)
+			return fmt.Errorf("fake: no site at %s", r.URL)
 		}
 		if s.Redirect == "" || hops > 5 {
 			break
 		}
-		url = s.Redirect
+		r.URL, r.Form = s.Redirect, false
 	}
-	t.url = url
-	return b.page(t), nil
+	t.url = r.URL
+	return nil
 }
 
 // Snapshot is the page's title and refs.
@@ -229,12 +271,40 @@ func (b *Browser) input(id, method, detail string) error {
 	return nil
 }
 
-func (b *Browser) Click(_ context.Context, id string, t browser.Target) error {
-	return b.input(id, "click", t.Ref)
+// Click records the click; a ref of the page's Links loads its URL.
+func (b *Browser) Click(ctx context.Context, id string, t browser.Target) error {
+	return b.follow(ctx, id, "click", t.Ref, func(s Site, _ string) (browser.DocumentRequest, bool) {
+		u, ok := s.Links[t.Ref]
+		return browser.DocumentRequest{URL: u}, ok && t.Ref != ""
+	})
 }
 
-func (b *Browser) Type(_ context.Context, id string, t browser.Target, text string, submit bool) error {
-	return b.input(id, "type", fmt.Sprintf("%s %q submit=%v", t.Ref, text, submit))
+// Type records the typing; with submit it sends the page's Form.
+func (b *Browser) Type(ctx context.Context, id string, t browser.Target, text string, submit bool) error {
+	return b.follow(ctx, id, "type", fmt.Sprintf("%s %q submit=%v", t.Ref, text, submit), func(s Site, from string) (browser.DocumentRequest, bool) {
+		return browser.DocumentRequest{URL: s.Form, Initiator: from, Form: true}, submit && s.Form != ""
+	})
+}
+
+// follow records an input and, when next says so, makes the document request
+// it causes, from the page's origin.
+func (b *Browser) follow(ctx context.Context, id, method, detail string, next func(Site, string) (browser.DocumentRequest, bool)) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t, err := b.find(id)
+	if err != nil {
+		return err
+	}
+	b.p.record(b, method, strings.TrimSpace(t.url+" "+detail))
+	from, _ := tools.WebOrigin(t.url)
+	r, ok := next(b.p.Sites[t.url], from)
+	if !ok {
+		return nil
+	}
+	if r.Initiator == "" {
+		r.Initiator = from
+	}
+	return b.load(ctx, t, r)
 }
 
 func (b *Browser) PressKey(_ context.Context, id, key string) error {
@@ -249,15 +319,19 @@ func (b *Browser) WaitFor(_ context.Context, id string, c browser.Condition) err
 	return b.input(id, "wait_for", c.Text)
 }
 
-// Close closes the fake browser.
+// Close closes the fake browser, unless CloseErr is set.
 func (b *Browser) Close(context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return nil
 	}
-	b.closed = true
 	b.p.mu.Lock()
+	if err := b.p.CloseErr; err != nil {
+		b.p.mu.Unlock()
+		return err
+	}
+	b.closed = true
 	b.p.closed++
 	b.p.mu.Unlock()
 	b.p.record(b, "close", "")

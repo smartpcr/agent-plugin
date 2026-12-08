@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -47,12 +50,33 @@ func (c Config) Validate() error {
 	if c.Mode == ModeAttach && c.AttachEndpoint == "" {
 		return errors.New("browser.service: attach mode needs attachEndpoint")
 	}
+	if c.AttachEndpoint != "" {
+		if err := loopbackEndpoint(c.AttachEndpoint); err != nil {
+			return err
+		}
+	}
 	for _, o := range c.PreGrantedOrigins {
 		if canon, err := origin(o); err != nil || canon != o {
 			return fmt.Errorf("browser.service: preGrantedOrigins entry %q is not one canonical origin", o)
 		}
 	}
 	return nil
+}
+
+// loopbackEndpoint refuses an attach endpoint that is not an http, https, ws or
+// wss URL with a port on localhost or a loopback address: the user's own
+// browser is reached on this machine only.
+func loopbackEndpoint(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Port() == "" || u.User != nil || !slices.Contains([]string{"http", "https", "ws", "wss"}, u.Scheme) {
+		return fmt.Errorf("browser.service: attachEndpoint %q is not an http, https, ws or wss URL with a host and a port", raw)
+	}
+	if h := strings.ToLower(u.Hostname()); h == "localhost" {
+		return nil
+	} else if ip, err := netip.ParseAddr(h); err == nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("browser.service: attachEndpoint %q is not on a loopback address; only a browser on this machine can be attached", raw)
 }
 
 func (c Config) withDefaults() Config {
@@ -74,6 +98,9 @@ type Options struct {
 	// Resolve looks a host name up for the navigation guard. Nil judges literal
 	// addresses only; the provider's own dialler still applies.
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
+	// Granted reports whether session holds a website grant of origin; the
+	// guard consults it for a cross-origin form submission. Nil holds none.
+	Granted func(session agent.Ref, origin string) bool
 }
 
 // Seam is the Service: the slot, the session-to-browser table, the policy
@@ -81,9 +108,13 @@ type Options struct {
 type Seam struct {
 	cfg     Config
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
+	granted func(session agent.Ref, origin string) bool
 
-	mu      sync.Mutex
-	slot    *slot
+	mu   sync.Mutex
+	idle *sync.Cond // signalled when an Open in progress ends
+	slot *slot
+	// open holds every browser not yet known closed: a retired entry (lost, or
+	// closing) stays until its Close succeeds, and still counts.
 	open    map[agent.Ref]*entry
 	opening int
 }
@@ -99,7 +130,9 @@ func New(o Options) (*Seam, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
-	return &Seam{cfg: o.Config.withDefaults(), resolve: o.Resolve, open: map[agent.Ref]*entry{}}, nil
+	s := &Seam{cfg: o.Config.withDefaults(), resolve: o.Resolve, granted: o.Granted, open: map[agent.Ref]*entry{}}
+	s.idle = sync.NewCond(&s.mu)
+	return s, nil
 }
 
 var _ Service = (*Seam)(nil)
@@ -121,12 +154,18 @@ func (s *Seam) Register(p Provider) (func(), error) {
 	return func() { once.Do(func() { s.release(sl) }) }, nil
 }
 
-// release closes every browser of sl, then empties the slot.
+// release waits for every Open in progress (each closes what it opened once it
+// sees the slot closing), closes every browser of sl, then empties the slot. A
+// browser whose Close fails stays in the table, counted in Status.Unclosed, and
+// the next Close, CloseAll or For of its session retries it.
 func (s *Seam) release(sl *slot) {
 	s.mu.Lock()
 	sl.closing = true
+	for s.opening > 0 {
+		s.idle.Wait()
+	}
 	s.mu.Unlock()
-	s.CloseAll(context.Background())
+	_ = s.CloseAll(context.Background())
 	s.mu.Lock()
 	if s.slot == sl {
 		s.slot = nil
@@ -139,6 +178,11 @@ func (s *Seam) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{State: StateUnavailable, Mode: s.cfg.Mode, Open: len(s.open)}
+	for _, e := range s.open {
+		if e.closeErr != nil {
+			st.Unclosed++
+		}
+	}
 	switch {
 	case s.slot == nil:
 		st.Reason = "no browser-use provider is registered"
@@ -154,16 +198,32 @@ func (s *Seam) Status() Status {
 }
 
 // For opens session's browser on first use and returns the handle whose calls
-// never overlap.
+// never overlap. A retired browser (lost, or closing) is closed first; one whose
+// Close fails keeps its place and For reports it.
 func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 	if session.IsZero() {
 		return nil, errors.New("browser: a browser belongs to one session, and none was named")
 	}
-	s.mu.Lock()
-	if e := s.open[session]; e != nil {
+	for {
+		s.mu.Lock()
+		e := s.open[session]
+		if e == nil {
+			break
+		}
+		if !e.retired {
+			s.mu.Unlock()
+			return handle{s, e}, nil
+		}
 		s.mu.Unlock()
-		return handle{s, e}, nil
+		err := s.closeEntry(ctx, session, e)
+		s.mu.Lock()
+		stuck := s.open[session] == e
+		s.mu.Unlock()
+		if stuck {
+			return nil, Unavailable(fmt.Sprintf("the session's previous browser could not be closed (%v); it is retried on the next call", err))
+		}
 	}
+	// s.mu is held.
 	sl := s.slot
 	if sl == nil || sl.closing {
 		s.mu.Unlock()
@@ -176,66 +236,112 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 	s.opening++
 	s.mu.Unlock()
 
-	b, err := sl.p.Open(ctx, OpenRequest{Session: session, Mode: s.cfg.Mode, Guard: s.CheckURL})
-	s.mu.Lock()
-	s.opening--
-	if err != nil {
+	b, err := sl.p.Open(ctx, OpenRequest{Session: session, Mode: s.cfg.Mode, Guard: s.guardFor(session)})
+	done := func() {
+		s.mu.Lock()
+		s.opening--
+		s.idle.Broadcast()
 		s.mu.Unlock()
+	}
+	if err != nil {
+		done()
 		if _, ok := herr.ReasonOf(err); ok {
 			return nil, err
 		}
 		return nil, Unavailable(fmt.Sprintf("the provider %q could not open a browser (%v)", sl.info.Name, err))
 	}
+	s.mu.Lock()
 	if s.slot != sl || sl.closing || s.open[session] != nil {
-		e := s.open[session]
+		other := s.open[session]
+		released := s.slot != sl || sl.closing
 		s.mu.Unlock()
-		b.Close(context.WithoutCancel(ctx))
-		if e == nil {
-			return nil, Unavailable("the provider was released while the browser opened")
+		cerr := b.Close(context.WithoutCancel(ctx))
+		done()
+		if released || other == nil {
+			return nil, Unavailable(fmt.Sprintf("the provider was released while the browser opened (closing it: %v)", cerr))
 		}
-		return handle{s, e}, nil
+		return handle{s, other}, nil
 	}
 	e := newEntry(b)
 	s.open[session] = e
+	s.opening--
+	s.idle.Broadcast()
 	s.mu.Unlock()
-	return handle{s, e}, nil
+	h := handle{s, e}
+	// The first page facts: an attached browser already shows one.
+	_ = h.do(func(b Browser) error { return h.look(ctx, b, "") })
+	return h, nil
 }
 
 // Close closes session's browser, after its running call, if one is open. The
-// next For opens a fresh one.
+// next For opens a fresh one. A failed Close leaves the browser in the table.
 func (s *Seam) Close(ctx context.Context, session agent.Ref) error {
 	s.mu.Lock()
 	e := s.open[session]
-	delete(s.open, session)
 	s.mu.Unlock()
 	if e == nil {
 		return nil
 	}
-	e.call.Lock()
-	defer e.call.Unlock()
-	e.closed = true
-	return e.b.Close(ctx)
+	return s.closeEntry(ctx, session, e)
 }
 
-// CloseAll closes every open browser, after each one's running call.
-func (s *Seam) CloseAll(ctx context.Context) {
+// closeEntry retires e, closes it after its running call and, once it is closed
+// (or the provider lost it), drops it from the table.
+func (s *Seam) closeEntry(ctx context.Context, ref agent.Ref, e *entry) error {
+	s.mu.Lock()
+	e.retired = true
+	s.mu.Unlock()
+	e.call.Lock()
+	var err error
+	if !e.closed {
+		err = e.b.Close(ctx)
+		e.closed = err == nil || e.lost
+	}
+	closed := e.closed
+	e.call.Unlock()
+	s.mu.Lock()
+	if err != nil && !closed {
+		e.closeErr = err
+	} else {
+		e.closeErr = nil
+	}
+	if closed && s.open[ref] == e {
+		delete(s.open, ref)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("browser: closing the browser of %s: %w", ref, err)
+	}
+	return nil
+}
+
+// CloseAll closes every open browser, after each one's running call, and
+// reports every Close that failed.
+func (s *Seam) CloseAll(ctx context.Context) error {
 	s.mu.Lock()
 	refs := make([]agent.Ref, 0, len(s.open))
 	for r := range s.open {
 		refs = append(refs, r)
 	}
 	s.mu.Unlock()
+	var errs []error
 	for _, r := range refs {
-		s.Close(ctx, r)
+		errs = append(errs, s.Close(ctx, r))
 	}
+	return errors.Join(errs...)
 }
 
-// entry is one session's browser: call serialises its calls; st guards what the
-// service learnt from results, which the policy and guard read.
+// entry is one session's browser: call serialises its calls and guards closed
+// and lost; s.mu guards retired and closeErr; st guards what the service learnt
+// from results, which the policy and guard read.
 type entry struct {
 	call   sync.Mutex
 	b      Browser
 	closed bool
+	lost   bool
+
+	retired  bool
+	closeErr error
 
 	st       sync.Mutex
 	active   string
@@ -258,18 +364,19 @@ func (e *entry) tab(t string) string {
 }
 
 // saw records p: the active tab when the call named none, the tab's page, and
-// a signed-in origin. A navigation leaves the tab's refs stale.
+// a signed-in origin. A navigation, or a page whose URL changed since the
+// service last looked, leaves the tab's refs stale.
 func (e *entry) saw(asked string, p Page, navigated bool) {
 	e.st.Lock()
 	defer e.st.Unlock()
 	if asked == "" && p.Tab != "" {
 		e.active = p.Tab
 	}
-	e.pages[p.Tab] = p
-	if navigated {
+	if old, ok := e.pages[p.Tab]; navigated || (ok && old.URL != p.URL) {
 		delete(e.refs, p.Tab)
 		delete(e.cred, p.Tab)
 	}
+	e.pages[p.Tab] = p
 	if p.HasCredentialField && p.Origin != "" {
 		e.signedIn[p.Origin] = true
 	}
@@ -289,14 +396,56 @@ type handle struct {
 	e *entry
 }
 
-// do runs f as the session's only call.
+// do runs f as the session's only call. A browser/lost result retires the
+// entry, so the next For opens a fresh browser.
 func (h handle) do(f func(b Browser) error) error {
 	h.e.call.Lock()
 	defer h.e.call.Unlock()
-	if h.e.closed {
-		return herr.New(ReasonLost, "the browser was closed; the next call opens a fresh one, without earlier pages or logins")
+	h.s.mu.Lock()
+	retired := h.e.retired
+	h.s.mu.Unlock()
+	if h.e.closed || h.e.lost || retired {
+		return herr.New(ReasonLost, "the browser was closed or lost; the next call opens a fresh one, without earlier pages or logins")
 	}
-	return f(h.e.b)
+	err := f(h.e.b)
+	if herr.Kind(err) == ReasonLost {
+		h.e.lost = true
+		h.s.mu.Lock()
+		h.e.retired = true
+		h.s.mu.Unlock()
+	}
+	return err
+}
+
+// look asks the provider what tab shows now, so that the checks that follow see
+// the page a click, a key or the site itself may have changed, not the one the
+// last call left.
+func (h handle) look(ctx context.Context, b Browser, tab string) error {
+	p, err := b.Page(ctx, tab)
+	if err == nil {
+		h.e.saw(tab, p, false)
+	}
+	return err
+}
+
+// act runs one input call: fresh page facts, then check, then the input, then
+// fresh page facts again for the next policy decision.
+func (h handle) act(ctx context.Context, tab string, check func() error, input func(b Browser) error) error {
+	return h.do(func(b Browser) error {
+		if err := h.look(ctx, b, tab); err != nil {
+			return err
+		}
+		if check != nil {
+			if err := check(); err != nil {
+				return err
+			}
+		}
+		if err := input(b); err != nil {
+			return err
+		}
+		_ = h.look(ctx, b, tab)
+		return nil
+	})
 }
 
 // target refuses a ref the tab's last snapshot did not give, before any input.
@@ -385,37 +534,26 @@ func (h handle) Screenshot(ctx context.Context, tab string, o ShotOptions) (img 
 }
 
 func (h handle) Click(ctx context.Context, tab string, t Target) error {
-	return h.do(func(b Browser) error {
-		if err := h.target(tab, t); err != nil {
-			return err
-		}
-		return b.Click(ctx, tab, t)
-	})
+	return h.act(ctx, tab, func() error { return h.target(tab, t) },
+		func(b Browser) error { return b.Click(ctx, tab, t) })
 }
 
 func (h handle) Type(ctx context.Context, tab string, t Target, text string, submit bool) error {
-	return h.do(func(b Browser) error {
+	return h.act(ctx, tab, func() error {
 		if err := h.target(tab, t); err != nil {
 			return err
 		}
-		if err := h.s.credentialField(h.e, tab, t); err != nil {
-			return err
-		}
-		return b.Type(ctx, tab, t, text, submit)
-	})
+		return h.s.credentialField(h.e, tab, t)
+	}, func(b Browser) error { return b.Type(ctx, tab, t, text, submit) })
 }
 
 func (h handle) PressKey(ctx context.Context, tab, key string) error {
-	return h.do(func(b Browser) error { return b.PressKey(ctx, tab, key) })
+	return h.act(ctx, tab, nil, func(b Browser) error { return b.PressKey(ctx, tab, key) })
 }
 
 func (h handle) Scroll(ctx context.Context, tab string, t Target, dx, dy int) error {
-	return h.do(func(b Browser) error {
-		if err := h.target(tab, t); err != nil {
-			return err
-		}
-		return b.Scroll(ctx, tab, t, dx, dy)
-	})
+	return h.act(ctx, tab, func() error { return h.target(tab, t) },
+		func(b Browser) error { return b.Scroll(ctx, tab, t, dx, dy) })
 }
 
 func (h handle) WaitFor(ctx context.Context, tab string, c Condition) error {
@@ -425,17 +563,12 @@ func (h handle) WaitFor(ctx context.Context, tab string, c Condition) error {
 // Close closes the session's browser; the next For opens a fresh one.
 func (h handle) Close(ctx context.Context) error {
 	h.s.mu.Lock()
+	var ref agent.Ref
 	for r, e := range h.s.open {
 		if e == h.e {
-			delete(h.s.open, r)
+			ref = r
 		}
 	}
 	h.s.mu.Unlock()
-	h.e.call.Lock()
-	defer h.e.call.Unlock()
-	if h.e.closed {
-		return nil
-	}
-	h.e.closed = true
-	return h.e.b.Close(ctx)
+	return h.s.closeEntry(ctx, ref, h.e)
 }

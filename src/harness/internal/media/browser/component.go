@@ -9,6 +9,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
@@ -27,12 +28,19 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}
 	s, err := New(Options{Config: cfg, Resolve: func(c context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(c, "ip", host)
+	}, Granted: func(r agent.Ref, o string) bool {
+		svc, ok := approval.Key.Lookup(ctx)
+		if !ok || svc == nil {
+			return false
+		}
+		_, ok = svc.Grants().Match(r, &approval.Subject{Kind: approval.ScopeWebsite, Origin: o})
+		return ok
 	}})
 	if err != nil {
 		return err
 	}
 	if _, err := ctx.Effect(Name+".browsers", func() (cordis.Disposer, error) {
-		return func() error { s.CloseAll(context.Background()); return nil }, nil
+		return func() error { return s.CloseAll(context.Background()) }, nil
 	}); err != nil {
 		return err
 	}

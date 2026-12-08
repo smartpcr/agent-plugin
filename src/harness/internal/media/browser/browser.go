@@ -86,14 +86,26 @@ type Status struct {
 	Provider string `json:"provider,omitempty"`
 	Version  string `json:"version,omitempty"`
 	Mode     Mode   `json:"mode"`
-	// Open counts the browsers open now.
-	Open int `json:"open"`
+	// Open counts the browsers open now, Unclosed those of them whose Close
+	// failed and is retried.
+	Open     int `json:"open"`
+	Unclosed int `json:"unclosed,omitempty"`
+}
+
+// DocumentRequest is one top-level document request a provider is about to
+// make. Initiator is the canonical origin of the page that caused it ("" for a
+// navigation the model asked for); Form says it submits a form.
+type DocumentRequest struct {
+	URL       string
+	Initiator string
+	Form      bool
 }
 
 // NavigationGuard is the service's check of one document request. A provider
-// calls it before every top-level document request it makes, the first one and
-// each redirect, and does not make a request it refuses.
-type NavigationGuard func(ctx context.Context, rawURL string) error
+// calls it before every top-level document request it makes, the first one,
+// each redirect, and each one a click, a key or a form submission causes, and
+// does not make a request it refuses.
+type NavigationGuard func(ctx context.Context, req DocumentRequest) error
 
 // OpenRequest is what a provider opens one session's browser for.
 type OpenRequest struct {
@@ -204,8 +216,9 @@ type Browser interface {
 // Service is the seam provided under Key by browser.service.
 type Service interface {
 	// Register fills the slot with p. A second registration fails while the
-	// first is held or closing, even under the same name; release closes every
-	// open browser before it returns, and is safe to call more than once.
+	// first is held or closing, even under the same name; release waits for
+	// every browser being opened, closes every open browser before it returns,
+	// and is safe to call more than once.
 	Register(p Provider) (release func(), err error)
 	Status() Status
 	// For is session's browser, opened on first use. Its calls never overlap.
