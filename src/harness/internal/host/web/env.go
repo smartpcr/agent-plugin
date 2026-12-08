@@ -49,7 +49,7 @@ func cookieValue(req *http.Request, name string) string {
 // resolveLang is the language of req: the preference cookie, else the best match
 // of Accept-Language, else English.
 func resolveLang(req *http.Request) string {
-	if l := cookieValue(req, CookieLang); slices.Contains(ui.Langs, l) {
+	if l := cookieValue(req, CookieLang); slices.Contains(ui.Offered(), l) {
 		return l
 	}
 	if l, ok := matchLang(req.Header.Get("Accept-Language")); ok {
@@ -58,10 +58,11 @@ func resolveLang(req *http.Request) string {
 	return ui.DefaultLang
 }
 
-// matchLang is the catalogue language of the highest-weighted range of an
+// matchLang is the offered language of the highest-weighted range of an
 // Accept-Language value, by primary subtag ("zh-CN" is zh); among equal weights
 // the first listed wins, and "*" is English. A range weighted 0 is refused.
 func matchLang(header string) (string, bool) {
+	offered := ui.Offered()
 	best, bestQ := "", 0.0
 	for _, part := range strings.Split(header, ",") {
 		tag, params, _ := strings.Cut(strings.TrimSpace(part), ";")
@@ -80,7 +81,7 @@ func matchLang(header string) (string, bool) {
 		if primary == "*" {
 			primary = ui.DefaultLang
 		}
-		if slices.Contains(ui.Langs, primary) {
+		if slices.Contains(offered, primary) {
 			best, bestQ = primary, q
 		}
 	}

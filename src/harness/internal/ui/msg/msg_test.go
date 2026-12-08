@@ -66,16 +66,18 @@ func verbs(s string) string {
 	return b.String()
 }
 
-// Each catalogue file names a language of ui.Langs and holds each key once;
-// encoding/json would keep a repeated key's last text silently.
+// Each catalogue file names a built-in language, every built-in language has
+// one, and each file holds each key once; encoding/json would keep a repeated
+// key's last text silently.
 func TestCatalogueFiles(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("catalogue", "*.json"))
-	if err != nil || len(files) != len(ui.Langs) {
-		t.Fatalf("catalogue files %v (%v), want one per language %v", files, err, ui.Langs)
+	if err != nil || len(files) != len(msg.Builtin) {
+		t.Fatalf("catalogue files %v (%v), want one per built-in language %v", files, err, msg.Builtin)
 	}
 	for _, f := range files {
-		if lang := strings.TrimSuffix(filepath.Base(f), ".json"); !slices.Contains(ui.Langs, lang) {
-			t.Errorf("%s: %q is not a language of ui.Langs", f, lang)
+		lang := strings.TrimSuffix(filepath.Base(f), ".json")
+		if !slices.ContainsFunc(msg.Builtin, func(l msg.Language) bool { return l.Tag == lang }) {
+			t.Errorf("%s: %q is not a built-in language", f, lang)
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -124,7 +126,7 @@ func TestT(t *testing.T) {
 	if zh := msg.T(ui.Req{Lang: "zh"}, msg.ConversationNotFound); zh == en || zh != msg.Table("zh")[msg.ConversationNotFound] {
 		t.Errorf("zh text %q", zh)
 	}
-	if got := msg.T(ui.Req{Lang: "fr"}, msg.ConversationNotFound); got != en {
+	if got := msg.T(ui.Req{Lang: "ru"}, msg.ConversationNotFound); got != en {
 		t.Errorf("unknown language: %q, want the English %q", got, en)
 	}
 	if got := msg.T(ui.Req{}, "no.such.key"); got != "no.such.key" {
