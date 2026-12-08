@@ -631,3 +631,98 @@ func TestLiveIndexListsM4(t *testing.T) {
 		}
 	}
 }
+
+// The committed index carries the harness:DSH-M5 keys: 46 scenarios under DH-S-58, the
+// guarded 5, 4, 5 and 1 under DH-S-50, -52, -54 and -56, [] for the other M5 stages, no
+// scenario twice, and built-through untouched (implementation-plan Stage 1.2).
+func TestLiveIndexListsM5(t *testing.T) {
+	x, err := ReadIndex(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.BuiltThrough != "DH-S-11" {
+		t.Errorf("built-through = %s, want DH-S-11", x.BuiltThrough)
+	}
+	if err := CheckM5Index(x); err != nil {
+		t.Error(err)
+	}
+	want := map[string]int{"DH-S-58": 46, "DH-S-50": 5, "DH-S-52": 4, "DH-S-54": 5, "DH-S-56": 1}
+	for _, id := range M5IndexStages {
+		if s, ok := x.Stage(id); !ok || len(s.Scenarios) != want[id] {
+			t.Errorf("%s lists %d scenarios (listed %v), want %d", id, len(s.Scenarios), ok, want[id])
+		} else if s.Status != StageStatusUnstated {
+			t.Errorf("%s has status %q, want none (D-M5-1)", id, s.Status)
+		}
+	}
+	seen := map[string]string{}
+	for _, s := range x.Stages {
+		for _, e := range s.Scenarios {
+			if prev, ok := seen[e.ID]; ok {
+				t.Errorf("%s is indexed under %s and %s", e.ID, prev, s.ID)
+			}
+			seen[e.ID] = s.ID
+		}
+	}
+}
+
+// CheckM5Index passes an index with no M5 key and names every way the M5 keys differ
+// from the plan's lists or are authored outside an M5 build stage at or before the
+// stage that runs them (M5-W-5).
+func TestCheckM5Index(t *testing.T) {
+	if err := CheckM5Index(&Index{Stages: []Stage{{ID: "DH-S-48"}}}); err != nil {
+		t.Errorf("index without M5 keys: %v", err)
+	}
+	full := func() *Index {
+		x := &Index{}
+		for _, id := range M5IndexStages {
+			s := Stage{ID: id}
+			ids := M5GuardedIndex[id]
+			if id == M5AcceptanceStage {
+				ids = M5AcceptanceIndex
+			}
+			for _, e := range ids {
+				by := id
+				if id == M5AcceptanceStage {
+					by = "DH-S-57"
+				}
+				s.Scenarios = append(s.Scenarios, Entry{ID: e, Authored: by})
+			}
+			x.Stages = append(x.Stages, s)
+		}
+		return x
+	}
+	if err := CheckM5Index(full()); err != nil {
+		t.Fatalf("plan's lists: %v", err)
+	}
+	dropped := full()
+	dropped.Stages = slices.DeleteFunc(dropped.Stages, func(s Stage) bool { return s.ID == "DH-S-59" })
+	moved := full()
+	moved.Stages[9].Scenarios = moved.Stages[9].Scenarios[1:]                                                   // DH-S-58 loses DH-E-LLM-7
+	moved.Stages[2].Scenarios = append(moved.Stages[2].Scenarios, Entry{ID: "DH-E-LLM-7", Authored: "DH-S-51"}) // DH-S-51 gains it
+	early := full()
+	early.Stages[9].Scenarios[0].Authored = "DH-S-48" // DH-E-LLM-7
+	later := full()
+	later.Stages[1].Scenarios[0].Authored = "DH-S-52" // DH-E-STORE-3 under DH-S-50
+	itself := full()
+	itself.Stages[9].Scenarios[1].Authored = "DH-S-58" // DH-E-LLM-8
+	twice := full()
+	twice.Stages = append([]Stage{{ID: "DH-S-48", Scenarios: []Entry{{ID: "DH-E-XINSPECT-4"}}}}, twice.Stages...)
+	for name, c := range map[string]struct {
+		x    *Index
+		want []string
+	}{
+		"missing key":        {dropped, []string{"does not list DH-S-59"}},
+		"moved id":           {moved, []string{"DH-S-58 lists 45 scenarios, want 46: missing [DH-E-LLM-7]", "DH-S-51 lists 1 scenarios, want 0: missing [], not its own [DH-E-LLM-7]"}},
+		"authored before M5": {early, []string{"DH-E-LLM-7 is indexed under DH-S-58 but authored at DH-S-48"}},
+		"authored later":     {later, []string{"DH-E-STORE-3 is indexed under DH-S-50 but authored at DH-S-52"}},
+		"authored by S58":    {itself, []string{"DH-E-LLM-8 is indexed under DH-S-58 but authored at DH-S-58"}},
+		"indexed twice":      {twice, []string{"DH-E-XINSPECT-4 is indexed 2 times (DH-S-48, DH-S-56)"}},
+	} {
+		err := CheckM5Index(c.x)
+		for _, w := range c.want {
+			if err == nil || !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: CheckM5Index = %v, want an error containing %q", name, err, w)
+			}
+		}
+	}
+}

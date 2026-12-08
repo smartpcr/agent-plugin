@@ -248,6 +248,17 @@ func TestRequireSubcommand(t *testing.T) {
 	}
 }
 
+// The M5 authoring check (M5-W-5) of require: on the committed fixture
+// acceptance/testdata/authored, DH-E-XMISC-4 has no scenario test, so require for
+// DH-S-58 exits 1 naming it and not the authored DH-E-XCUA-1, and prints no IDs.
+func TestRequireM5Unauthored(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"require", "--root", filepath.Join("acceptance", "testdata", "authored"), "--stage", "DH-S-58"}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "DH-E-XMISC-4: no scenario test") || strings.Contains(stderr.String(), "DH-E-XCUA-1") {
+		t.Errorf("require --stage DH-S-58 = %d, stdout %q, stderr %q; want 1 naming DH-E-XMISC-4 alone", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestSubcommandUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"rehearse", "extra"}, {"preflight", "--bogus"}, {"require", "--root", "..", "x"},

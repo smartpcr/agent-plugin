@@ -1,0 +1,119 @@
+package closure
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+)
+
+// The eleven committed harness:DSH-M5 skeletons (implementation-plan Stage 1.2) parse
+// open with their shape, a row for every step owed and no commit ticked, every
+// scenario pending, the guarded batches, the DH-S-58 list of the index and the later
+// rows each build stage authors, and pass
+// "records --story harness:DSH-M5" while DH-S-48 is open; none reads built.
+func TestCommittedM5SkeletonRecords(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	x, err := acceptance.ReadIndex(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := CheckM5Records(root, x, StageState{}, nil); len(p) != 0 {
+		t.Errorf("CheckM5Records = %q, want none", p)
+	}
+	guarded := map[string][]string{}
+	for _, b := range M5GuardedBatches {
+		stage := "DH-S-" + strings.SplitN(b.Step, ".", 2)[0]
+		guarded[stage] = append(guarded[stage], b.Scenarios...)
+	}
+	accStage, ok := x.Stage(acceptance.M5AcceptanceStage)
+	if !ok {
+		t.Fatalf("index has no %s", acceptance.M5AcceptanceStage)
+	}
+	authoredBy := map[string][]string{}
+	for _, e := range accStage.Scenarios {
+		authoredBy[e.Authored] = append(authoredBy[e.Authored], e.ID)
+	}
+	for _, stage := range M5Stages {
+		rec, err := ReadRecord(root, M5Story, stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.Status != StatusOpen || rec.RunKind != "" {
+			t.Errorf("%s: status %s, run kind %q; want open with no run kind", stage, rec.Status, rec.RunKind)
+		}
+		if p := M5ShapeProblems(rec); len(p) != 0 {
+			t.Errorf("%s: shape %q", stage, p)
+		}
+		if m := m5Story.Obligations[stage].Missing(rec, true); len(m) != 0 {
+			t.Errorf("%s: steps owed %q", stage, m)
+		}
+		if n := len(rec.Steps.Rows); n != len(M5Steps(stage)) {
+			t.Errorf("%s: %d step rows, want %d", stage, n, len(M5Steps(stage)))
+		}
+		for _, r := range rec.Steps.Rows {
+			if c := r.Get("commit"); c != "" {
+				t.Errorf("%s:%d: step %s has commit %q, want none ticked", rec.Path, r.Line, r.Get("step"), c)
+			}
+		}
+		var g, acc, later []string
+		for _, r := range rec.Scenarios.Rows {
+			if res := r.Get("result"); res != ResultPending {
+				t.Errorf("%s:%d: %s reads %q, want %s", rec.Path, r.Line, r.Get("scenario"), res, ResultPending)
+			}
+			switch r.Get("venue") {
+			case "guarded":
+				g = append(g, r.Get("scenario"))
+			case "acceptance":
+				acc = append(acc, r.Get("scenario"))
+			case "later":
+				later = append(later, r.Get("scenario"))
+			}
+		}
+		if !slices.Equal(g, guarded[stage]) {
+			t.Errorf("%s: guarded rows %v, want %v", stage, g, guarded[stage])
+		}
+		if stage == acceptance.M5AcceptanceStage && !sameSet(acc, entryIDs(accStage)) {
+			t.Errorf("%s: acceptance rows %v, want the index's %v", stage, acc, entryIDs(accStage))
+		}
+		// A later row is a scenario this stage authors (M5-W-5), which the index records
+		// as the authored: field of its DH-S-58 entry.
+		if !sameSet(later, authoredBy[stage]) {
+			t.Errorf("%s: later rows %v, want the %s entries authored here %v", stage, later, acceptance.M5AcceptanceStage, authoredBy[stage])
+		}
+		if b := M5BuiltBlockers(stage, rec); len(b) == 0 {
+			t.Errorf("%s: skeleton reads built", stage)
+		}
+	}
+}
+
+// closure.M5GuardedBatches and acceptance.M5GuardedIndex (which acceptance cannot take
+// from closure) list the same guarded scenarios per build stage.
+func TestM5GuardedBatchesMatchIndexLists(t *testing.T) {
+	for _, b := range M5GuardedBatches {
+		stage := "DH-S-" + strings.SplitN(b.Step, ".", 2)[0]
+		if !slices.Equal(b.Scenarios, acceptance.M5GuardedIndex[stage]) {
+			t.Errorf("batch %s = %v, acceptance.M5GuardedIndex[%s] = %v", b.Step, b.Scenarios, stage, acceptance.M5GuardedIndex[stage])
+		}
+	}
+	if len(M5GuardedBatches) != len(acceptance.M5GuardedIndex) {
+		t.Errorf("%d guarded batches, %d guarded index keys", len(M5GuardedBatches), len(acceptance.M5GuardedIndex))
+	}
+}
+
+func entryIDs(s acceptance.Stage) []string {
+	var out []string
+	for _, e := range s.Scenarios {
+		out = append(out, e.ID)
+	}
+	return out
+}
+
+func sameSet(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
