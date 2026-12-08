@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/cucumber/godog"
 
@@ -110,13 +111,19 @@ func (w *m5World) kill() error {
 	return nil
 }
 
+// m5Tags splits a step's tag list on commas and white space, dropping empty parts,
+// so "a, b" and "a,b" name the same tag set and the same dshbin cache key.
+func m5Tags(tags string) []string {
+	return strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+}
+
 // m5SharedSteps registers the shared steps of w on sc.
 func m5SharedSteps(sc *godog.ScenarioContext, w *m5World) {
 	sc.Step(`^a temporary dsh home$`, w.tempHome)
 	sc.Step(`^the dsh home has the user layer:$`, func(doc *godog.DocString) error { return w.userLayer(doc.Content) })
 	sc.Step(`^the dsh binary is built$`, func() error { return w.buildDsh() })
 	sc.Step(`^the dsh binary is built with tags "([^"]*)"$`, func(tags string) error {
-		return w.buildDsh(strings.Split(tags, ",")...)
+		return w.buildDsh(m5Tags(tags)...)
 	})
 	sc.Step(`^dsh is started with "([^"]*)"$`, func(args string) error { return w.start(strings.Fields(args)...) })
 	sc.Step(`^dsh exits with code (\d+)$`, func(want int) error {
@@ -169,5 +176,16 @@ func TestM5WorldLaunchesOnThePreparedHome(t *testing.T) {
 	}
 	if err := w.tempHome(); err == nil {
 		t.Error("a second temp home was created for one scenario")
+	}
+}
+
+// A step's tag list names the same tags however it is spaced, with no empty tags.
+func TestM5TagsTrimsAndDropsEmptyParts(t *testing.T) {
+	got := m5Tags(" dsh_testupdatekey, dsh_bedrock ,,")
+	if strings.Join(got, "|") != "dsh_testupdatekey|dsh_bedrock" {
+		t.Fatalf("m5Tags = %q, want [dsh_testupdatekey dsh_bedrock]", got)
+	}
+	if got := m5Tags(""); len(got) != 0 {
+		t.Fatalf("m5Tags(\"\") = %q, want none", got)
 	}
 }
