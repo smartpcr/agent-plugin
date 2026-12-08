@@ -67,5 +67,24 @@ func Root6() {
 	}
 }
 
+var stored func()
+
+// Register stores a closure that reaches no Apply and calls Apply itself: the
+// closure stays its own node (P-17), so a caller of the stored closure does not
+// reach Apply through Register's body.
+func Register() {
+	stored = func() { _ = Other{} }
+	(&Service{}).Apply()
+}
+
+// hook is a package-level closure, init$1, reaching no Apply.
+var hook = func() { _ = Other{} }
+
+// Root8 invokes the closure Register stored.
+func Root8() { stored() }
+
+// Root9 invokes the package-level closure.
+func Root9() { hook() }
+
 // Lonely reaches nothing.
 func Lonely() { _ = Other{} }

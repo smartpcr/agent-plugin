@@ -69,8 +69,22 @@ func TestCallsResolveEveryCallShape(t *testing.T) {
 			t.Errorf("%s: path to Apply = %v, want %v", root, got, want)
 		}
 	}
-	if got := path(calls, fixture+".Lonely", apply); got != nil {
-		t.Errorf("Lonely reaches Apply: %v", got)
+	for _, root := range []string{"Lonely", "Root8", "Root9"} {
+		if got := path(calls, fixture+"."+root, apply); got != nil {
+			t.Errorf("%s reaches Apply: %v", root, got)
+		}
+	}
+	// P-17: a closure keeps its own node, named by its enclosing function plus
+	// its $N suffix, init$N at package level; it is never merged into it.
+	for _, c := range []Call{{fixture + ".Root8", fixture + ".Register$1"}, {fixture + ".Root9", fixture + ".init$1"}, {fixture + ".Register", apply}} {
+		if !slices.Contains(calls, c) {
+			t.Errorf("no edge %s -> %s", c.From, c.To)
+		}
+	}
+	for _, c := range calls {
+		if c.To == fixture+".Register" || c.To == fixture+".init" {
+			t.Errorf("edge %s -> %s: a callback merged into its enclosing function", c.From, c.To)
+		}
 	}
 	if slices.Contains(calls, Call{fixture + ".viaInterface", fixture + ".Other.Apply"}) {
 		t.Error("viaInterface -> Other.Apply: VTA must keep only the types flowing to the interface")

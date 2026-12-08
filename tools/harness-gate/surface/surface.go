@@ -74,7 +74,7 @@ func Read(ctx context.Context, dir string, env []string, tag string) (File, erro
 	if err != nil {
 		return File{}, err
 	}
-	return File{Calls: p.Calls()}, nil
+	return p.File(), nil
 }
 
 // Load loads every non-test package of the module in dir with types and syntax,

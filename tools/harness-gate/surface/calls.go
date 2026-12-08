@@ -99,12 +99,12 @@ func (p *Program) funcValue(v ssa.Value) *ssa.Function {
 // Name names fn as archtest.Call does: "import/path.Func" or
 // "import/path.Type.Method", with no pointer star or type arguments; a bound or
 // thunk wrapper is named by its method and a generic instance by its generic
-// function. A closure keeps its $N suffix after its enclosing named function
-// ("import/path.Func$1"): one node per closure, because a node shared with the
-// enclosing function would let a path enter through a stored callback and leave
-// through the enclosing function's own body (measured on dsh: 76 false rule-10
-// paths, none with the suffix). It returns "" for a function of no package (a
-// synthetic wrapper of a builtin or an interface method stub).
+// function. A closure keeps its own node (P-17): its $N suffix after its
+// enclosing named function ("import/path.Func$1", nested "Func$1$1", a
+// package-level closure "init$1"), never merged into the enclosing function,
+// because a shared node would let a path enter through a stored callback and
+// leave through the enclosing function's own body. It returns "" for a function
+// of no package (a synthetic wrapper of a builtin or an interface method stub).
 func Name(fn *ssa.Function) string {
 	var closure string
 	if fn.Parent() != nil {
