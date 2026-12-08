@@ -891,7 +891,9 @@ jobs:
               fi
               ;;
             share)
-              [ -d "$DSH_SCENARIO_FS1_SHARE" ] && [ -w "$DSH_SCENARIO_FS1_SHARE" ] || fail "share $DSH_SCENARIO_FS1_SHARE is not mounted and writable"
+              if [ ! -d "$DSH_SCENARIO_FS1_SHARE" ] || [ ! -w "$DSH_SCENARIO_FS1_SHARE" ]; then
+                fail "share $DSH_SCENARIO_FS1_SHARE is not mounted and writable"
+              fi
               # CHOKIDAR-2: a change made from the other machine or side must show here.
               IFS=';' read -ra remote <<<"$DSH_SCENARIO_REMOTE_DIRS"
               for d in "${remote[@]}"; do
@@ -907,7 +909,9 @@ jobs:
               done
               if [ "$SCRATCH" = share ]; then
                 tmp="$DSH_SCENARIO_FS1_SHARE/s18-tmp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-                mkdir -p "$tmp" && [ -w "$tmp" ] || fail "cannot create $tmp on the share"
+                if ! mkdir -p "$tmp" || [ ! -w "$tmp" ]; then
+                  fail "cannot create $tmp on the share"
+                fi
                 [ "$RUNNER_OS" != Windows ] || tmp="$(cygpath -w "$tmp")"
                 echo "SCRATCH_DIR=$tmp" >> "$GITHUB_ENV"
                 echo "scenario temporary directories on the share: $tmp"
@@ -947,10 +951,14 @@ jobs:
               shown="$(sh -c "$(sub "$DSH_S18_PROBE_SHOW")")" || fail "the probe guest $probe is not shown by $TARGET"
               printf '%s\n' "$shown"
               case "$TARGET" in
-                kvm) grep -Eq "^Name: +$probe\$" <<<"$shown" && grep -Eq '^OS Type: +hvm' <<<"$shown" \
-                       || fail "$probe is not a libvirt/KVM domain (virsh dominfo)" ;;
-                hyperv) grep -Eq "^Name +: +$probe\s*\$" <<<"$shown" && grep -Eq '^Generation +: +[12]' <<<"$shown" \
-                       || fail "$probe is not a Hyper-V VM (Get-VM)" ;;
+                kvm)
+                  if ! grep -Eq "^Name: +$probe\$" <<<"$shown" || ! grep -Eq '^OS Type: +hvm' <<<"$shown"; then
+                    fail "$probe is not a libvirt/KVM domain (virsh dominfo)"
+                  fi ;;
+                hyperv)
+                  if ! grep -Eq "^Name +: +$probe\s*\$" <<<"$shown" || ! grep -Eq '^Generation +: +[12]' <<<"$shown"; then
+                    fail "$probe is not a Hyper-V VM (Get-VM)"
+                  fi ;;
               esac
               sh -c "$(sub "$DSH_SCENARIO_NODEFS_POWEROFF")" || fail "the probe guest $probe was not powered off"
               sh -c "$(sub "$DSH_SCENARIO_NODEFS_POWERON")" || fail "the probe guest $probe did not restart"

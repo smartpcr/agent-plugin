@@ -65,7 +65,7 @@ jobs:
           cache-dependency-path: src/harness/go.sum
       - name: Lane shell present
         run: |
-          if [ "${{ matrix.lane }}" = linux ]; then command -v bash; else command -v pwsh && pwsh -NoProfile -Command '$PSVersionTable.PSEdition'; fi
+          if [ "${{ matrix.lane }}" = linux ]; then command -v bash; else command -v pwsh && pwsh -NoProfile -Command "\$PSVersionTable.PSEdition"; fi
       - name: Godog scenarios (no skip)
         run: |
           set -o pipefail
