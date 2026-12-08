@@ -101,7 +101,9 @@ func TestSDKChildResumesItsSessionInTheSameHome(t *testing.T) {
 	r, err := sdkchild.New(sdkchild.Options{
 		Config:   sdkchild.Config{Home: sdkchild.HomeSame, Env: []string{hostEnv + "=1"}, StopGrace: time.Second},
 		HostHome: home,
-		Prepare:  func(context.Context, []string) (sandbox.Launch, error) { return subprocesstest.Launch, nil },
+		Prepare: func(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+			return subprocesstest.Launch, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +168,7 @@ func TestSDKChildResumesItsSessionInTheSameHome(t *testing.T) {
 			t.Errorf("a run ending %s settled %+v", tc.reason, got)
 		}
 	}
-	if _, err := sdkchild.New(sdkchild.Options{Config: sdkchild.Config{Home: "rel"}, Prepare: func(context.Context, []string) (sandbox.Launch, error) {
+	if _, err := sdkchild.New(sdkchild.Options{Config: sdkchild.Config{Home: "rel"}, Prepare: func(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
 		return subprocesstest.Launch, nil
 	}}); err == nil {
 		t.Fatal("a relative home was accepted")

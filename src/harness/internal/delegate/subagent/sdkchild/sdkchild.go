@@ -53,8 +53,10 @@ type Options struct {
 	Config Config
 	// HostHome is the host's own home, which HomeSame names.
 	HostHome string
-	// Prepare plans argv under the host's sandbox; required.
-	Prepare func(ctx context.Context, argv []string) (sandbox.Launch, error)
+	// Prepare plans argv under the host's sandbox at mode, the run's
+	// RunRequest.Sandbox (its creator's ceiling for a child of an agent; ""
+	// for the host's default); required.
+	Prepare func(ctx context.Context, mode sandbox.Mode, argv []string) (sandbox.Launch, error)
 	// Registry holds every child's tree while it runs; nil for none.
 	Registry *subprocess.Registry
 	// Secrets names the host's secret variables, which no child inherits; nil
@@ -118,7 +120,7 @@ func (r *Runner) Capabilities() subagent.Capabilities {
 func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.Running, error) {
 	c := r.o.Config
 	argv := []string{c.Binary, "--home", r.home, "--profile", c.Profile}
-	launch, err := r.o.Prepare(ctx, argv)
+	launch, err := r.o.Prepare(ctx, req.Sandbox, argv)
 	if err != nil {
 		return nil, fmt.Errorf("sdkchild: sandbox: %w", err)
 	}

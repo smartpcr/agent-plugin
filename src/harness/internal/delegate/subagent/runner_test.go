@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 )
 
 // fakeRunner runs each child as a goroutine standing for a process: it
@@ -101,6 +103,31 @@ func TestExternalChildSettlesIntoTheLedger(t *testing.T) {
 	run := l.Runs[0]
 	if run.Provider != "fake-process" || run.Kind != subagent.KindSpawn || !run.Settled || run.Stop != subagent.StopCompleted || run.Run != req.Run {
 		t.Fatalf("ledger run %+v", run)
+	}
+}
+
+// unreadable is a capping resolver that cannot read any session's mode.
+type unreadable struct{ *sandboxtest.Resolver }
+
+func (unreadable) Resolve(context.Context, sandbox.Request) (sandbox.Policy, error) {
+	return sandbox.Policy{}, errors.New("mode store unreadable")
+}
+
+// DH-D-SUBAGENT-4 for an external child: the cap fails closed. A creator
+// whose mode cannot be read starts no process, with CodeSandboxCap.
+func TestExternalChildSandboxCapFailsClosed(t *testing.T) {
+	e := newEnv(t)
+	e.with(subagent.Config{}, subagent.WithSandbox(unreadable{&sandboxtest.Resolver{Default: sandbox.ReadOnly}}))
+	lead := e.rootAgent("lead")
+	_, c := e.component("C")
+	f := newFakeRunner(false)
+	s := e.childOf("x", lead)
+	s.Model, s.Runner, s.Sandbox = nil, f, sandbox.WorkspaceWrite
+	if _, err := e.rt.Start(c, s); !errors.Is(err, subagent.ErrSandboxCap) {
+		t.Fatalf("start under an unreadable creator mode: %v, want %s", err, subagent.CodeSandboxCap)
+	}
+	if len(f.got) != 0 {
+		t.Fatalf("the runner was started: %+v", <-f.got)
 	}
 }
 

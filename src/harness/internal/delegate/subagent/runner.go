@@ -9,6 +9,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // Runner is the second provider shape (DH-ADR-SUBAGENT-5, DH-D-SUBAGENT-7): a
@@ -41,6 +42,11 @@ type RunRequest struct {
 	Depth   int
 	// Cwd is the creator's working directory at admission, "" when unknown.
 	Cwd string
+	// Sandbox is the mode the run's process is planned at: for a child of an
+	// agent, Spec.Sandbox clamped to its creator's mode, the creator's when
+	// it asks for none (the delegation cap, DH-D-SUBAGENT-4); for a child of
+	// no creator, Spec.Sandbox as asked, "" for the host's default.
+	Sandbox sandbox.Mode
 	// Prompt is the task; Preset and Model are honoured only by a provider
 	// that declares the capability (checked at A1).
 	Prompt string
@@ -97,6 +103,33 @@ func (a *activation) askExternal(ctx context.Context, q Question) (human.Answer,
 	return ans, err
 }
 
+// externalMode is the delegation cap of an external child (DH-D-SUBAGENT-4),
+// as capSandbox is of an in-process one: the host's resolver issues no policy
+// to another process, so the cap is the mode its launch is planned at, want
+// clamped to the creator's mode (the creator's for ""). A child of no creator
+// crosses no boundary and runs at want. The cap fails closed: a creator's
+// mode that cannot be read starts nothing, with CodeSandboxCap.
+func (a *activation) externalMode(want sandbox.Mode) (sandbox.Mode, error) {
+	if a.creator.IsZero() {
+		return want, nil
+	}
+	if a.m.sandbox == nil {
+		return "", errorf(CodeSandboxCap, nil, "no sandbox resolver reads the mode of creator %q", a.creator.Session)
+	}
+	p, err := a.m.sandbox.Resolve(context.Background(), sandbox.Request{Session: a.creator.Session})
+	if err != nil {
+		return "", errorf(CodeSandboxCap, err, "reading the mode of creator %q", a.creator.Session)
+	}
+	ceiling := p.Mode()
+	if ceiling == "" {
+		return "", errorf(CodeSandboxCap, nil, "creator %q has no sandbox mode", a.creator.Session)
+	}
+	if want == "" || want.Wider(ceiling) {
+		return ceiling, nil
+	}
+	return want, nil
+}
+
 // startExternal is A4 to A6 for a Runner: the run is started under the
 // activation fiber, which already holds the settle effect. It starts inside
 // its release effect's acquisition, so a release waits for the start, and the
@@ -119,8 +152,13 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 	if interrupted {
 		cancel(StopCause{Cause: agent.CauseParent})
 	}
+	mode, err := a.externalMode(s.Sandbox)
+	if err != nil {
+		return nil, a.abort(err)
+	}
 	req := RunRequest{Run: a.run, Child: a.child, Name: a.name, Creator: s.Creator, Root: a.root, Depth: a.depth,
-		Cwd: a.cwdPath(), Prompt: a.answerAs(s.Prompt), Preset: s.Preset, Model: s.Model, Resume: s.Resume, MessageID: s.message, Ask: a.askExternal}
+		Cwd: a.cwdPath(), Sandbox: mode, Prompt: a.answerAs(s.Prompt), Preset: s.Preset, Model: s.Model, Resume: s.Resume,
+		MessageID: s.message, Ask: a.askExternal}
 	// The binding is the run's, an effect of its fiber: the release stops the
 	// run before it goes, and its going settles what is still asked.
 	if !a.creator.IsZero() {

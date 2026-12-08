@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
@@ -48,9 +49,53 @@ func stubRunner(t *testing.T, s stubacp.Script, perm acp.Permission) *acp.Runner
 	t.Helper()
 	raw := must(json.Marshal(s))
 	return must(acp.New(acp.Options{
-		Config:  acp.Config{Command: must(os.Executable()), Env: []string{stubacp.Env + "=" + string(raw)}, Permission: perm},
-		Prepare: func(context.Context, []string) (sandbox.Launch, error) { return subprocesstest.Launch, nil },
+		Config: acp.Config{Command: must(os.Executable()), Env: []string{stubacp.Env + "=" + string(raw)}, Permission: perm},
+		Prepare: func(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+			return subprocesstest.Launch, nil
+		},
 	}))
+}
+
+// DH-D-SUBAGENT-4 for an external child, scenario "Child sandbox capped by
+// parent": the child's process is planned at most at its creator's mode. A
+// read-only creator's child that asks for workspace-write, or for nothing, is
+// launched read-only; a narrower mode than the creator's is kept.
+func TestExternalChildLaunchIsCappedAtItsCreatorsMode(t *testing.T) {
+	raw := must(json.Marshal(stubacp.Script{Replies: []string{"done"}}))
+	for _, tc := range []struct {
+		name              string
+		creator, asks, at sandbox.Mode
+	}{
+		{"wider is clamped", sandbox.ReadOnly, sandbox.WorkspaceWrite, sandbox.ReadOnly},
+		{"none is the creator's", sandbox.ReadOnly, "", sandbox.ReadOnly},
+		{"narrower is kept", sandbox.WorkspaceWrite, sandbox.ReadOnly, sandbox.ReadOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.with(subagent.Config{}, subagent.WithSandbox(&sandboxtest.Resolver{Default: tc.creator}))
+			lead := e.rootAgent("lead")
+			_, c := e.component("C")
+			planned := make(chan sandbox.Mode, 2)
+			r := must(acp.New(acp.Options{
+				Config: acp.Config{Command: must(os.Executable()), Env: []string{stubacp.Env + "=" + string(raw)}},
+				Prepare: func(_ context.Context, m sandbox.Mode, _ []string) (sandbox.Launch, error) {
+					planned <- m
+					return subprocesstest.Launch, nil
+				},
+			}))
+			s := e.childOf("x", lead)
+			s.Model, s.Runner, s.Sandbox = nil, r, tc.asks
+			if res := settled(t, must(e.rt.Start(c, s))); res.Stop != subagent.StopCompleted {
+				t.Fatalf("result %+v", res)
+			}
+			if len(planned) != 1 {
+				t.Fatalf("the launch was planned %d times, want 1", len(planned))
+			}
+			if m := <-planned; m != tc.at {
+				t.Fatalf("the launch was planned at %q, want %q", m, tc.at)
+			}
+		})
+	}
 }
 
 // DH-D-SUBAGENT-7, the acp provider: under permission ask the ACP child's
