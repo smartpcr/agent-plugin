@@ -351,3 +351,12 @@
   reason: >-
     OTLP/HTTP JSON log exporter under an egress permit; telemetry is off by
     default, so only a layer the user adds inserts it.
+# The typed reporting channels (DH-D-HOST-6, C174) send declared product and
+# operational events under the analytics and telemetry permits through
+# host.otlplog; both kinds are off by default with no endpoint, so no shipped
+# profile mounts it and a layer that turns one on inserts it.
+- name: host.report
+  owner: A18
+  reason: >-
+    Typed product and operational event channels over host.otlplog; analytics
+    and telemetry are off by default, so only a layer the user adds inserts it.

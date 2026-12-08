@@ -52,6 +52,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
@@ -154,8 +155,9 @@ func Util() []catalog.Item {
 // profile mounts (the listener, admission, assets, the route table, the runtime
 // record, access, the stream hub, the conversation commands, the session routes, the workspace routes, the job routes, the settings and
 // credential routes, the session file reader and its routes, and the component inventory), and the
-// optional OTLP log exporter (host.otlplog), which no profile loads and which
-// has no default destination.
+// optional OTLP log exporter (host.otlplog) and the typed reporting channels
+// over it (host.report), which no profile loads and which have no default
+// destination.
 func Host() []catalog.Item {
 	return []catalog.Item{
 		{Name: sharing.Name, Component: sharing.Component, Config: reflect.TypeFor[sharing.Config](), Provides: []string{sharing.ConfiguredKey.Name()}},
@@ -177,6 +179,7 @@ func Host() []catalog.Item {
 		{Name: termroutes.Name, Component: termroutes.Component},
 		{Name: inventory.Name, Component: inventory.Component, Provides: []string{inventory.Key.Name()}},
 		otlplog.Item(),
+		report.Item(),
 	}
 }
 
