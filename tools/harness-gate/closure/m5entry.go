@@ -1,0 +1,215 @@
+package closure
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
+)
+
+// M5Story is the story of DH-S-49..DH-S-59 (C238).
+const M5Story = "harness:DSH-M5"
+
+// dm51Prior is the stage rule D-M5-1 waits for: DH-S-48, the M4 milestone, is open at
+// M5 entry, and no M5 record counts until its ClosureRecord is closed.
+const dm51Prior = acceptance.S48Stage
+
+// M5StageEntries are the entry lines of DH-S-49..DH-S-59 (impl.md, each stage's
+// "Entry." paragraph; harness:DSH-M5 implementation-plan Stage 1.1). DH-S-48 in a
+// Closed list is held by D-M5-1 (CheckDM51), not by the entry line: a build start is
+// admitted while it is open.
+var M5StageEntries = map[string]StageEntry{
+	"DH-S-49": {Stage: "DH-S-49", Kind: BuildStage, Closed: stages(48)},
+	"DH-S-50": {Stage: "DH-S-50", Kind: BuildStage, Closed: stages(48)},
+	"DH-S-51": {Stage: "DH-S-51", Kind: BuildStage, Built: stages(35, 43)},
+	"DH-S-52": {Stage: "DH-S-52", Kind: BuildStage, Built: stages(25, 29, 31, 33, 34, 37, 43)},
+	"DH-S-53": {Stage: "DH-S-53", Kind: BuildStage, Built: stages(33, 41)},
+	"DH-S-54": {Stage: "DH-S-54", Kind: BuildStage, Built: stages(13, 26, 41, 42, 52)},
+	"DH-S-55": {Stage: "DH-S-55", Kind: BuildStage, Built: stages(27, 29, 30, 42, 43, 52)},
+	"DH-S-56": {Stage: "DH-S-56", Kind: BuildStage, Built: stages(38, 44, 49, 50, 52)},
+	"DH-S-57": {Stage: "DH-S-57", Kind: BuildStage, Built: stages(21, 23, 41, 42, 43)},
+	"DH-S-58": {Stage: "DH-S-58", Kind: AcceptanceStage, Built: stages(49, 50, 51, 52, 53, 54, 55, 56, 57),
+		Guarded: []string{"50.9", "52.14", "54.7", "56.10"}, Closed: stages(48)},
+	"DH-S-59": {Stage: "DH-S-59", Kind: BuildStage, Closed: stages(58)},
+}
+
+// GuardedBatch is one M5 guarded batch: the step that runs it and its scenarios.
+type GuardedBatch struct {
+	Step      string
+	Scenarios []string
+}
+
+// M5GuardedBatches are the guarded batches of harness:DSH-M5 by step (impl.md 50.9,
+// 52.14, 54.7, 56.10); DH-S-58 starts only when each is complete.
+var M5GuardedBatches = map[string]GuardedBatch{
+	"50.9":  {Step: "50.9", Scenarios: []string{"DH-E-STORE-3", "DH-E-STORE-4", "DH-E-VIEW-4", "DH-E-ELECTRONUPDATER-2", "DH-E-WEBAPP-3"}},
+	"52.14": {Step: "52.14", Scenarios: []string{"DH-E-BOOT-5", "DH-E-EXT-3", "DH-E-CONNECT-3", "DH-E-UISET-5"}},
+	"54.7":  {Step: "54.7", Scenarios: []string{"DH-E-XFORGE-1", "DH-E-XFORGE-2", "DH-E-XFORGE-4", "DH-E-SUBAGENT-7", "DH-E-XFORGE-3"}},
+	"56.10": {Step: "56.10", Scenarios: []string{"DH-E-XINSPECT-4"}},
+}
+
+// M5Run is what a harness:DSH-M5 record or run is, as rule D-M5-1 sorts them.
+type M5Run string
+
+const (
+	M5BuildStart       M5Run = "build start"
+	M5GateRow          M5Run = "gate row"
+	M5StageClosure     M5Run = "stage closure record"
+	M5GuardedRehearsal M5Run = "guarded record marked rehearsal"
+	M5GuardedCounted   M5Run = "guarded record marked counted"
+	M5AcceptanceRun    M5Run = "run"
+)
+
+// CheckDM51 is rule D-M5-1 on a run of stage while DH-S-48 is in state s48: a build
+// start and a gate row are admitted, and so is a guarded record marked rehearsal
+// (which never counts); a stage closure record, a guarded record marked counted and
+// any DH-S-58 or DH-S-59 record but a gate row are refused while DH-S-48 has no closed
+// ClosureRecord. It returns the refusal, naming DH-S-48 and D-M5-1, or "".
+func CheckDM51(stage string, run M5Run, s48 StageState) string {
+	if s48.Closed || run == M5GateRow {
+		return ""
+	}
+	what := string(run)
+	switch {
+	case stage == "DH-S-58" || stage == "DH-S-59":
+		what = "a " + stage + " " + what + " (any " + stage + " record)"
+	case run == M5BuildStart, run == M5GuardedRehearsal:
+		return ""
+	default:
+		what = "a " + what
+	}
+	return fmt.Sprintf("%s: %s is refused while %s has no closed ClosureRecord%s (D-M5-1)", stage, what, dm51Prior, openSteps(s48))
+}
+
+// CheckM5StageEntry reports why run of stage may not start or be recorded, nothing
+// when it may: the stage's impl.md entry line over states (a stage states lacks is
+// neither built nor closed) and batches (the state of each guarded batch, by step;
+// GuardedBatchState), then rule D-M5-1 over DH-S-48's state. A gate row is always
+// admitted (D-M5-1).
+func CheckM5StageEntry(stage string, run M5Run, states map[string]StageState, batches map[string]BatchState) ([]string, error) {
+	e, ok := M5StageEntries[stage]
+	if !ok {
+		return nil, fmt.Errorf("%s has no %s entry line (DH-S-49..DH-S-59)", stage, M5Story)
+	}
+	if run == M5GateRow {
+		return nil, nil
+	}
+	var out []string
+	for _, s := range e.Built {
+		if !states[s].Built {
+			out = append(out, fmt.Sprintf("%s: entry needs %s built; it is not", stage, s))
+		}
+	}
+	for _, g := range e.Guarded {
+		if b := batches[g]; b != BatchComplete {
+			if b == "" {
+				b = BatchMissing
+			}
+			out = append(out, fmt.Sprintf("%s: entry needs guarded batch %s complete; it is %s (D-M5-1)", stage, g, b))
+		}
+	}
+	for _, s := range e.Closed {
+		if s == dm51Prior || states[s].Closed {
+			continue
+		}
+		state := "it is not"
+		if states[s].Built {
+			state = "it is built, not closed (no closed ClosureRecord)"
+		}
+		out = append(out, fmt.Sprintf("%s: entry needs %s closed; %s%s", stage, s, state, openSteps(states[s])))
+	}
+	if why := CheckDM51(stage, run, states[dm51Prior]); why != "" {
+		out = append(out, why)
+	}
+	return out, nil
+}
+
+// BatchState is the state of one M5 guarded batch.
+type BatchState string
+
+const (
+	BatchComplete   BatchState = "complete"
+	BatchRehearsed  BatchState = "rehearsed, not counted"
+	BatchIncomplete BatchState = "incomplete"
+	BatchMissing    BatchState = "not recorded"
+)
+
+// GuardedBatchState is the batch-complete rule (D-M5-1) over rec, the record holding
+// batch b's guarded rows, while DH-S-48 is closed or not: a record marked rehearsal is
+// "rehearsed, not counted" whatever its rows; a record marked counted is complete
+// when DH-S-48 is closed and each scenario of the batch has a guarded row that ran and
+// counts or that the M5 vocabulary excludes (an excluded row still leaves its
+// deliverables built, not done, BuiltNotDone). The blockers say why it is not complete.
+func GuardedBatchState(b GuardedBatch, rec *Record, s48Closed bool) (BatchState, []string) {
+	if rec == nil {
+		return BatchMissing, []string{fmt.Sprintf("guarded batch %s: no guarded record", b.Step)}
+	}
+	switch rec.RunKind {
+	case RunKindRehearsal:
+		return BatchRehearsed, []string{fmt.Sprintf("guarded batch %s: rehearsed, not counted; a rehearsal never counts, and the batch is re-run once %s closes (D-M5-1)", b.Step, dm51Prior)}
+	case RunKindCounted:
+	default:
+		return BatchIncomplete, []string{fmt.Sprintf("guarded batch %s: run kind %q; a guarded record reads %q or %q (D-M5-1)", b.Step, rec.RunKind, runKindPrefix+" "+RunKindCounted, runKindPrefix+" "+RunKindRehearsal)}
+	}
+	if !s48Closed {
+		return BatchIncomplete, []string{fmt.Sprintf("guarded batch %s: a guarded record marked counted is refused while %s has no closed ClosureRecord (D-M5-1)", b.Step, dm51Prior)}
+	}
+	rules := stageRules(guardedStage(b.Step))
+	counted := map[string]bool{}
+	var out []string
+	for _, r := range rec.Scenarios.Rows {
+		id := r.Get("scenario")
+		if !slices.Contains(b.Scenarios, id) || (rec.Scenarios.Has("venue") && !strings.EqualFold(r.Get("venue"), "guarded")) {
+			continue
+		}
+		switch v, why := judgeRow(acceptance.EvidenceUnstated, r, rowName(r), rules); v {
+		case verdictRan, verdictExcluded:
+			counted[id] = true
+		case verdictBlocked:
+			out = append(out, why...)
+		}
+	}
+	for _, id := range b.Scenarios {
+		if !counted[id] {
+			out = append(out, fmt.Sprintf("guarded batch %s: %s has no guarded row that ran and counts", b.Step, id))
+		}
+	}
+	if len(out) > 0 {
+		return BatchIncomplete, out
+	}
+	return BatchComplete, nil
+}
+
+// M5Ready is Ready for an M5 stage with its guarded batch: with built, every guarded
+// batch the stage runs (50.9 for DH-S-50, and so on) must be complete in rec while
+// DH-S-48 is in state s48, so a rehearsed batch leaves the stage unclosable (D-M5-1).
+func M5Ready(x *acceptance.Index, stage string, rec *Record, built bool, s48 StageState) []string {
+	blockers := Ready(x, stage, rec, built)
+	if !built {
+		return blockers
+	}
+	var steps []string
+	for k := range M5GuardedBatches {
+		if guardedStage(k) == stage {
+			steps = append(steps, k)
+		}
+	}
+	slices.Sort(steps)
+	for _, step := range steps {
+		if st, why := GuardedBatchState(M5GuardedBatches[step], rec, s48.Closed); st != BatchComplete {
+			blockers = append(blockers, why...)
+		}
+	}
+	return blockers
+}
+
+// M5Close is Close for an M5 stage: M5Ready's blockers, and D-M5-1's refusal of a
+// stage closure record while DH-S-48 has no closed ClosureRecord.
+func M5Close(x *acceptance.Index, stage string, rec *Record, built bool, s48 StageState) (string, []string) {
+	blockers := M5Ready(x, stage, rec, built, s48)
+	if why := CheckDM51(stage, M5StageClosure, s48); why != "" {
+		blockers = append(blockers, why)
+	}
+	return closeOn(rec, blockers)
+}

@@ -102,11 +102,12 @@ func scenarioBlockers(entry acceptance.Stage, rec *Record, built bool) []string 
 	// recorded leg that failed. An "out of scope (<decision>)" row is not a blocker, but
 	// it did not run, so it never covers a scenario or the table on its own.
 	ran := map[string]bool{}
-	// excluded marks a scenario with a macOS or Safari row of an M4 stage recorded
-	// ResultMacOSReturnStage: it did not run, but D-2 excludes it, so it does not hold
-	// the stage open (M4-I-10).
+	// excluded marks a scenario with a row its stage's vocabulary removes from the exit
+	// set: a macOS or Safari row of an M4 or M5 stage recorded ResultMacOSReturnStage
+	// (D-2, D-M5-2), or an M5 row recorded dropped (D-M5-5) or open (credential policy)
+	// (D-M5-3). It did not run, but it does not hold the stage open (M4-I-10).
 	excluded := map[string]bool{}
-	m4 := M4Stage(entry.ID)
+	m4 := stageRules(entry.ID)
 	// flagged marks a scenario with a row-level blocker; its coverage is already refused
 	// and is not reported twice.
 	flagged := map[string]bool{}
@@ -209,6 +210,100 @@ func passedResult(result string) bool {
 func M4Stage(stage string) bool {
 	n, ok := acceptance.StageNumber(stage)
 	return ok && n >= 23 && n <= 48
+}
+
+// M5Stage reports whether stage is one of harness:DSH-M5's, DH-S-49..DH-S-59, whose rows
+// obey the M5 outcome vocabulary (tech-spec sec. 0.1, C238).
+func M5Stage(stage string) bool {
+	n, ok := acceptance.StageNumber(stage)
+	return ok && n >= 49 && n <= 59
+}
+
+// CredentialPolicyScenarios are the only scenarios an M5 row may record
+// ResultCredentialPolicy for (D-M5-3): the cloud routes of 58.1 and the vendor-key
+// scenarios of 50.9 and 58.19.
+var CredentialPolicyScenarios = []string{"DH-E-LLM-7", "DH-E-LLM-8", "DH-E-LLM-9", "DH-E-STORE-4", "DH-E-CONNECT-8"}
+
+// m5Excluded reports whether an M5 result removes its row from the exit set: dropped
+// (D-M5-5) or open (credential policy) (D-M5-3). The row has passed m5RowInvariant.
+func m5Excluded(result string) bool {
+	lower := strings.ToLower(strings.TrimSpace(result))
+	return lower == ResultCredentialPolicy || droppedResult.MatchString(lower)
+}
+
+// preflightLinked reports whether a dropped row links its preflight record (D-M5-5): a
+// Preflight column naming it, or an Artifacts cell naming a preflight record.
+func preflightLinked(r Row) bool {
+	p := r.Get("preflight")
+	if p != "" && p != "--" && !strings.EqualFold(p, "none") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(r.Get("artifacts")), "preflight")
+}
+
+// m5RowInvariant is the M5 outcome vocabulary on one row (tech-spec sec. 0.1, C238):
+// open (credential policy) only for CredentialPolicyScenarios (D-M5-3), dropped only
+// with a service and a linked preflight record (D-M5-5). It returns the violation, or "".
+func m5RowInvariant(r Row) string {
+	result := strings.TrimSpace(r.Get("result"))
+	lower := strings.ToLower(result)
+	switch {
+	case strings.HasPrefix(lower, "open ("):
+		if lower != ResultCredentialPolicy {
+			return fmt.Sprintf("result %q: the only open result of an M5 row is %q (D-M5-3)", result, ResultCredentialPolicy)
+		}
+		if !slices.Contains(CredentialPolicyScenarios, r.Get("scenario")) {
+			return fmt.Sprintf("result %q: only %s may stay open under the credential policy; %s is not on the D-M5-3 list", result, strings.Join(CredentialPolicyScenarios, ", "), r.Get("scenario"))
+		}
+	case strings.HasPrefix(lower, "dropped"):
+		m := droppedResult.FindStringSubmatch(lower)
+		if m == nil || m[1] == "" {
+			return fmt.Sprintf("result %q: a dropped row reads %q (D-M5-5)", result, DroppedEnvironment("<service>"))
+		}
+		if !preflightLinked(r) {
+			return fmt.Sprintf("result %q: a dropped row needs its preflight record linked (a Preflight column, or an Artifacts cell naming it); without the preflight link it is not dropped (D-M5-5)", result)
+		}
+	}
+	return ""
+}
+
+// BuiltNotDone lists, for each row of rec's Scenarios table that stage's vocabulary
+// excludes from the exit set (dropped, open (credential policy), not run
+// (macos-return-stage)), every deliverable the row proves as "built, not done" on the
+// row's platform (tech-spec sec. 0.2 "Done"): "<deliverable> built, not done on
+// <platform> (<scenario>: <result>)". A row's deliverables are those of the Steps rows
+// of its Step column; a row with no step names its scenario in their place.
+func BuiltNotDone(stage string, rec *Record) []string {
+	rules := stageRules(stage)
+	deliverables := map[string][]string{}
+	for _, s := range rec.Steps.Rows {
+		if d := s.Get("deliverable"); d != "" {
+			deliverables[s.Get("step")] = append(deliverables[s.Get("step")], d)
+		}
+	}
+	var out []string
+	for _, r := range rec.Scenarios.Rows {
+		if v, _ := judgeRow(acceptance.EvidenceUnstated, r, "", rules); v != verdictExcluded {
+			continue
+		}
+		platform := r.Get("variant")
+		for _, c := range []string{"os", "platform"} {
+			if platform == "" {
+				platform = r.Get(c)
+			}
+		}
+		if platform == "" {
+			platform = "every platform"
+		}
+		proves := deliverables[r.Get("step")]
+		if len(proves) == 0 {
+			proves = []string{"every deliverable " + r.Get("scenario") + " proves"}
+		}
+		for _, d := range proves {
+			out = append(out, fmt.Sprintf("%s built, not done on %s (%s: %s)", d, platform, r.Get("scenario"), r.Get("result")))
+		}
+	}
+	return out
 }
 
 // evidenceBlockers are the evidence a row that ran must carry: the environment, the
@@ -317,25 +412,53 @@ const (
 	// verdictOutOfScope is "out of scope (<decision>)" with an applicable decision: not a
 	// blocker, but it did not run, so it never covers a scenario (M2-C-2).
 	verdictOutOfScope
-	// verdictExcluded is a macOS or Safari row of an M4 stage recorded
-	// ResultMacOSReturnStage: not a blocker, did not run, and does not hold its
-	// scenario open (D-2, M4-I-10).
+	// verdictExcluded is a row its stage's vocabulary removes from the exit set: a
+	// macOS or Safari row of an M4 or M5 stage recorded ResultMacOSReturnStage (D-2,
+	// D-M5-2), or an M5 row recorded dropped with its preflight record (D-M5-5) or
+	// open (credential policy) for a D-M5-3 scenario. Not a blocker, did not run, and
+	// does not hold its scenario open (M4-I-10); the deliverables it proves are built,
+	// not done on its platform (BuiltNotDone).
 	verdictExcluded
 )
 
+// rowRules are the per-stage rules on a row's result: macOS holds macOS and Safari rows
+// to ResultMacOSReturnStage (M4 and M5 stages, INV-15, D-2, D-M5-2); m5 adds the
+// harness:DSH-M5 outcome vocabulary (tech-spec sec. 0.1).
+type rowRules struct{ macOS, m5 bool }
+
+func stageRules(stage string) rowRules {
+	m5 := M5Stage(stage)
+	return rowRules{macOS: m5 || M4Stage(stage), m5: m5}
+}
+
+// mac reports whether r is a macOS or Safari row under these rules: its variant names
+// macOS or Safari, or, in an M5 record, its OS or Platform column does.
+func (k rowRules) mac(r Row) bool {
+	if macOSRow(r) {
+		return true
+	}
+	if !k.m5 {
+		return false
+	}
+	p := strings.ToLower(r.Get("os") + " " + r.Get("platform"))
+	return strings.Contains(p, "macos") || strings.Contains(p, "safari")
+}
+
 // judgeRow is the one per-row rule Ready (scenarioBlockers) and OpenSteps (rowCounts)
 // share, so the two cannot diverge: the verdict on row r of an entry of evidence kind
-// want, and with verdictBlocked the blockers, each prefixed with name. With m4 the
-// row belongs to an M4 stage, whose macOS and Safari rows read only
-// ResultMacOSReturnStage (INV-15, D-2).
-func judgeRow(want acceptance.Evidence, r Row, name string, m4 bool) (rowVerdict, []string) {
+// want, and with verdictBlocked the blockers, each prefixed with name. m4 holds the
+// rules of the row's stage: an M4 or M5 stage's macOS and Safari rows read only
+// ResultMacOSReturnStage (INV-15, D-2), and an M5 stage's rows obey its vocabulary.
+func judgeRow(want acceptance.Evidence, r Row, name string, m4 rowRules) (rowVerdict, []string) {
 	result := r.Get("result")
 	ev := strings.ToLower(r.Get("evidence"))
 	if why := rowInvariants(r, name, m4); why != "" {
 		return verdictBlocked, []string{why}
 	}
 	switch {
-	case m4 && macOSRow(r):
+	case m4.macOS && m4.mac(r):
+		return verdictExcluded, nil
+	case m4.m5 && m5Excluded(result):
 		return verdictExcluded, nil
 	case want == acceptance.EvidenceRealModel && ev == string(acceptance.EvidenceReplay):
 		return verdictReplayed, nil
@@ -367,34 +490,43 @@ func judgeRow(want acceptance.Evidence, r Row, name string, m4 bool) (rowVerdict
 }
 
 // rowInvariants are the checks every scenario row obeys whatever its venue, leg or
-// evidence kind, so no filter or neutralisation may run before them: an M4 macOS or
-// Safari row reads only ResultMacOSReturnStage (INV-15, D-2), that label belongs on no
-// other row, and skip is never a result (TEC-5 rule 3, M4-DOD-3). It returns the
-// violation prefixed with name, or "".
-func rowInvariants(r Row, name string, m4 bool) string {
+// evidence kind, so no filter or neutralisation may run before them: an M4 or M5 macOS
+// or Safari row reads only ResultMacOSReturnStage (INV-15, D-2, D-M5-2), that label
+// belongs on no other row, skip is never a result (TEC-5 rule 3, M4-DOD-3), and an M5
+// row obeys its outcome vocabulary (m5RowInvariant). It returns the violation prefixed
+// with name, or "".
+func rowInvariants(r Row, name string, m4 rowRules) string {
 	result := r.Get("result")
 	label := strings.EqualFold(strings.TrimSpace(result), ResultMacOSReturnStage)
+	mac := m4.macOS && m4.mac(r)
 	switch {
-	case m4 && macOSRow(r) && !label:
+	case mac && !label && m4.m5:
+		return fmt.Sprintf("%s: a macOS or Safari row of an M5 stage reads %q; it is recorded %q, never passed or skip (macOS, D-M5-2)", name, result, ResultMacOSReturnStage)
+	case mac && !label:
 		return fmt.Sprintf("%s: a macOS or Safari row of an M4 stage reads %q; it is recorded %q, never pass or skip (INV-15, D-2)", name, result, ResultMacOSReturnStage)
-	case label && !(m4 && macOSRow(r)):
+	case label && !mac:
 		return fmt.Sprintf("%s: result %q excludes only a macOS or Safari row of an M4 stage (DH-S-23..DH-S-48; D-2); here it counts as not run (M2-C-2)", name, result)
 	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(result)), "skip"):
 		why, _ := judge(result, r, false)
 		return fmt.Sprintf("%s: %s", name, why)
+	case m4.m5:
+		if why := m5RowInvariant(r); why != "" {
+			return fmt.Sprintf("%s: %s", name, why)
+		}
 	}
 	return ""
 }
 
 // rowCounts is judgeRow's verdict for OpenSteps on a row of stage (the stage's index
 // entry ID, so an M4 stage's macOS and Safari rows are judged as Ready judges them,
-// INV-15): counts when the row ran and counts (verdictRan), or when it is an M4 macOS
-// or Safari row recorded ResultMacOSReturnStage (verdictExcluded), which D-2 excludes
-// and Ready does not hold open (M4-I-10); neutral when it is neither counted nor a
+// INV-15): counts when the row ran and counts (verdictRan), or when its stage's
+// vocabulary excludes it (verdictExcluded: an M4 or M5 macOS or Safari row recorded
+// ResultMacOSReturnStage, D-2, or an M5 dropped or credential-policy row), which Ready
+// does not hold open (M4-I-10); neutral when it is neither counted nor a
 // blocker on its own (a replay row of a real-model entry, M3-C-6, or an applicable
 // "out of scope (<decision>)", which did not run and so never closes its step, M2-C-2).
 func rowCounts(stage string, want acceptance.Evidence, r Row) (counts, neutral bool) {
-	v, _ := judgeRow(want, r, "", M4Stage(stage))
+	v, _ := judgeRow(want, r, "", stageRules(stage))
 	return v == verdictRan || v == verdictExcluded, v == verdictReplayed || v == verdictOutOfScope
 }
 
