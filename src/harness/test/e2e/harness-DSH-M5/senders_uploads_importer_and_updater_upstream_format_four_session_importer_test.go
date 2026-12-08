@@ -519,6 +519,29 @@ func (s *ufiState) recordDBHash() error {
 		return err
 	}
 	s.dbHash = sha256.Sum256(b)
+	// Close checkpointed with TRUNCATE, so the baseline log holds no frames.
+	return ufiNoWALFrames(s.w.home().DB(), "before the dry run")
+}
+
+// ufiWALHeader is the size of a SQLite write-ahead log header; every frame
+// (one committed page) follows it.
+const ufiWALHeader = 32
+
+// ufiNoWALFrames fails when db's write-ahead log holds any frame. The store runs
+// in WAL mode, so a write reaches the main file only at a checkpoint: a write
+// left in dsh.db-wal would leave the main file's hash unchanged.
+func ufiNoWALFrames(db, when string) error {
+	wal := db + "-wal"
+	fi, err := os.Stat(wal)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Size() > ufiWALHeader {
+		return fmt.Errorf("%s the write-ahead log %s holds frames (%d bytes): a write not yet checkpointed into %s", when, wal, fi.Size(), db)
+	}
 	return nil
 }
 
@@ -535,7 +558,7 @@ func (s *ufiState) dbHashUnchanged() error {
 	if sha256.Sum256(b) != s.dbHash {
 		return fmt.Errorf("the dry run changed the home's database file %s", s.w.home().DB())
 	}
-	return nil
+	return ufiNoWALFrames(s.w.home().DB(), "after the dry run")
 }
 
 // dryRunLists reads the plan dsh printed with --json: its sessions and its
