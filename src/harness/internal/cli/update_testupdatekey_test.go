@@ -48,8 +48,8 @@ func TestUpdateNamesTheFeedThenSwapsTheProgram(t *testing.T) {
 }
 
 // Scenario "Tampered or foreign-key manifests refused" (in process; the built
-// binary's run is the dshbin process test): each exits non-zero naming the
-// failed check, and the program is unchanged.
+// binary's run is TestTheBuiltProgramRefusesAnUnverifiedRelease): each exits
+// non-zero naming the failed check, and the program is unchanged.
 func TestUpdateRefusesAnUnverifiedRelease(t *testing.T) {
 	for _, tc := range []struct {
 		v      updatefeed.Variant

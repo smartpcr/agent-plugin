@@ -9,6 +9,6 @@ package update
 const TestKeyID = "dsh-test-update-1"
 
 // testPublicKey is internal/testkit/updatefeed/testdata/test.pub.
-const testPublicKey = "b22d5f7ed035f359f7df7912f0af620f2c3b19a15d55bdbc99aba97993e33cc3"
+const testPublicKey = "k+26pFmLVqX/W0Va8detKGfYX09FTS7WtiIbvcPbRRI="
 
 func init() { compiled = TrustRoot{Keys: []Key{mustKey(TestKeyID, testPublicKey)}} }

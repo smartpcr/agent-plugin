@@ -106,10 +106,10 @@ func CheckArchive(p Platform, sums map[string]string, sum string, size int64) er
 	return nil
 }
 
-func mustKey(id, hexKey string) Key {
-	b, err := hex.DecodeString(hexKey)
+func mustKey(id, b64Key string) Key {
+	b, err := base64.StdEncoding.DecodeString(b64Key)
 	if err != nil || len(b) != ed25519.PublicKeySize {
-		panic(fmt.Sprintf("update: key %s is not a hex Ed25519 public key", id))
+		panic(fmt.Sprintf("update: key %s is not a base64 Ed25519 public key", id))
 	}
 	return Key{ID: id, Public: ed25519.PublicKey(b)}
 }

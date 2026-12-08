@@ -5,7 +5,6 @@ package scenarios
 import (
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,7 +24,7 @@ import (
 const (
 	updater1Manifest    = "update.json"
 	updater1ManifestSig = "update.json.sig"
-	updater1TestKey     = "b22d5f7ed035f359f7df7912f0af620f2c3b19a15d55bdbc99aba97993e33cc3"
+	updater1TestKey     = "k+26pFmLVqX/W0Va8detKGfYX09FTS7WtiIbvcPbRRI="
 	updater1MaxManifest = 1 << 20
 	updater1Available   = "available"
 )
@@ -225,7 +224,7 @@ func updater1Preflight(root, want string) error {
 	if err != nil {
 		return err
 	}
-	key, _ := hex.DecodeString(updater1TestKey)
+	key, _ := base64.StdEncoding.DecodeString(updater1TestKey)
 	s, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
 	if err != nil || !ed25519.Verify(ed25519.PublicKey(key), raw, s) {
 		return fmt.Errorf("%s's signature does not verify under the test update key", updater1Manifest)

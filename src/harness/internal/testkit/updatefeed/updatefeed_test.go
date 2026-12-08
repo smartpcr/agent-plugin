@@ -3,7 +3,7 @@ package updatefeed_test
 import (
 	"bytes"
 	"crypto/ed25519"
-	"encoding/hex"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"os"
@@ -33,7 +33,7 @@ func TestKeyPairsMatchAndTheTaggedBuildTrustsTheTestKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(src), `"`+hex.EncodeToString(updatefeed.TestPublic())+`"`) {
+	if !strings.Contains(string(src), `"`+base64.StdEncoding.EncodeToString(updatefeed.TestPublic())+`"`) {
 		t.Fatal("internal/update/key_testupdatekey.go does not compile in testdata/test.pub")
 	}
 	// DH-E-ELECTRONUPDATER-1 restates the key and the file names (a scenario
@@ -42,13 +42,49 @@ func TestKeyPairsMatchAndTheTaggedBuildTrustsTheTestKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range []string{`"` + hex.EncodeToString(updatefeed.TestPublic()) + `"`, `"` + update.ManifestFile + `"`, `"` + update.ManifestSigFile + `"`} {
+	for _, w := range []string{`"` + base64.StdEncoding.EncodeToString(updatefeed.TestPublic()) + `"`, `"` + update.ManifestFile + `"`, `"` + update.ManifestSigFile + `"`} {
 		if !strings.Contains(string(scn), w) {
 			t.Errorf("the updater scenario does not restate %s", w)
 		}
 	}
 }
 
+// P-14: the test pair is the publisher's, copied byte for byte from
+// tools/harness-gate (a separate module, so a copy rather than an import), and
+// a manifest this package signs verifies under the publisher's test.pub.
+func TestTheTestPairIsThePublishersCopy(t *testing.T) {
+	publisher := filepath.Join("..", "..", "..", "..", "..", "tools", "harness-gate", "publish", "testdata", "updatekey")
+	for _, name := range []string{"test.key", "test.pub"} {
+		theirs, err := os.ReadFile(filepath.Join(publisher, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ours, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(ours, theirs) {
+			t.Errorf("testdata/%s differs from tools/harness-gate/publish/testdata/updatekey/%s", name, name)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(publisher, "test.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		t.Fatalf("the publisher's test.pub is not a base64 Ed25519 key: %v", err)
+	}
+	files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0",
+		Archives: map[string][]byte{"linux/amd64": []byte("archive bytes")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := update.TrustRoot{Keys: []update.Key{{ID: "publisher", Public: ed25519.PublicKey(pub)}}}
+	if _, err := (update.Verifier{Root: root}).Manifest(files[update.ManifestFile], files[update.ManifestSigFile]); err != nil {
+		t.Fatalf("a manifest signed with the copied test.key does not verify under the publisher's test.pub: %v", err)
+	}
+}
 func TestVariantsVerifyOnlyWhenValid(t *testing.T) {
 	v := update.Verifier{Root: updatefeed.TrustRoot()}
 	for _, tc := range []struct {

@@ -198,18 +198,18 @@ func Sign(key ed25519.PrivateKey, data []byte) []byte {
 }
 
 // TestPrivate is the test key every dsh_testupdatekey build trusts.
-func TestPrivate() ed25519.PrivateKey { return ed25519.NewKeyFromSeed(readHex("testdata/test.key")) }
+func TestPrivate() ed25519.PrivateKey { return ed25519.NewKeyFromSeed(readKey("testdata/test.key")) }
 
 // TestPublic is TestPrivate's public half.
-func TestPublic() ed25519.PublicKey { return ed25519.PublicKey(readHex("testdata/test.pub")) }
+func TestPublic() ed25519.PublicKey { return ed25519.PublicKey(readKey("testdata/test.pub")) }
 
 // ForeignPrivate is a key no build trusts.
 func ForeignPrivate() ed25519.PrivateKey {
-	return ed25519.NewKeyFromSeed(readHex("testdata/foreign.key"))
+	return ed25519.NewKeyFromSeed(readKey("testdata/foreign.key"))
 }
 
 // ForeignPublic is ForeignPrivate's public half.
-func ForeignPublic() ed25519.PublicKey { return ed25519.PublicKey(readHex("testdata/foreign.pub")) }
+func ForeignPublic() ed25519.PublicKey { return ed25519.PublicKey(readKey("testdata/foreign.pub")) }
 
 // TrustRoot trusts the test key, as a dsh_testupdatekey build does.
 func TrustRoot() update.TrustRoot {
@@ -255,12 +255,13 @@ func Archive(goos string, bin []byte) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
-func readHex(name string) []byte {
+// readKey decodes one base64 key file of testdata: a 32-byte seed or public key.
+func readKey(name string) []byte {
 	raw, err := keys.ReadFile(name)
 	if err != nil {
 		panic(err)
 	}
-	b, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
 	if err != nil {
 		panic(fmt.Sprintf("updatefeed: %s: %v", name, err))
 	}
