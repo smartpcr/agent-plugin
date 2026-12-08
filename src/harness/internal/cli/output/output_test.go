@@ -210,6 +210,25 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+// A refused remote transcription is speech/sharing-off wrapping the gate's
+// error (P-18): a bare one is Denied, a wrapped one keeps the gate cause's status.
+//
+//dsh:test DH-T-CLI-6
+func TestSpeechSharingOffStatus(t *testing.T) {
+	if !Known("speech/sharing-off") {
+		t.Fatal(`Known("speech/sharing-off") = false`)
+	}
+	if got := Status(herr.New("speech/sharing-off", "x")); got != Denied {
+		t.Errorf("bare speech/sharing-off: Status = %d, want Denied", got)
+	}
+	for _, cause := range []herr.Reason{"sharing/disabled", "sharing/off"} {
+		err := herr.Wrap("speech/sharing-off", herr.Newf(cause, "no permit for speech-audio"), "nothing was sent")
+		if got, want := Status(err), Status(herr.New(cause, "x")); got != want || got != Denied {
+			t.Errorf("speech/sharing-off over %s: Status = %d, want %d (Denied)", cause, got, want)
+		}
+	}
+}
+
 //dsh:test DH-T-CLI-5
 func TestFailText(t *testing.T) {
 	var out, diag bytes.Buffer

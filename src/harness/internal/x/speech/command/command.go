@@ -1,0 +1,324 @@
+// Package command is x.speech.command (DH-D-XCUA-4, C206): one host-local
+// speech provider over a recognition program the operator installs. It keeps a
+// bounded queue and runs one recording at a time: it writes the bytes to an
+// owner-only file in a fresh directory under its run directory, starts the
+// configured program through internal/world/subprocess with the {wav} and
+// {language} placeholders filled, under a read-only policy whose only write
+// root is that directory and with the network denied, reads bounded output as
+// the transcript, and removes the directory before it returns. Nothing is
+// fetched: no program or model is ever downloaded, and nothing is kept.
+package command
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
+)
+
+// HelperKind is the sandbox helper kind the recogniser runs as.
+const HelperKind = "speech"
+
+// The placeholders Config.Args may hold.
+const (
+	PlaceholderWAV      = "{wav}"
+	PlaceholderLanguage = "{language}"
+)
+
+// The confinement settings, with the meaning A16 gives them for the office engine.
+const (
+	ConfinementRequired = "required"
+	ConfinementStrict   = "strict"
+	ConfinementOff      = "off"
+)
+
+// Defaults of Config.
+const (
+	DefaultID             = "local"
+	DefaultTimeout        = 120 * time.Second
+	DefaultMaxPending     = 4
+	DefaultMaxOutputBytes = 64 << 10
+	OutputText            = "text"
+)
+
+// Config is x.speech.command's configuration; a zero field is its default.
+type Config struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Command is the recognition program: an absolute path or a name on PATH.
+	Command string `json:"command"`
+	// Args are its arguments; {wav} and {language} are filled per run.
+	Args      []string `json:"args"`
+	Languages []string `json:"languages,omitempty"`
+	// Output is "text" (the whole standard output) or "json:<field>".
+	Output         string        `json:"output,omitempty"`
+	Timeout        time.Duration `json:"timeout,omitempty"`
+	MaxPending     int           `json:"maxPending,omitempty"`
+	MaxOutputBytes int           `json:"maxOutputBytes,omitempty"`
+	Confinement    string        `json:"confinement,omitempty"`
+}
+
+// WithDefaults fills the unset fields and checks the rest.
+func (c Config) WithDefaults() (Config, error) {
+	if c.ID == "" {
+		c.ID = DefaultID
+	}
+	if c.Name == "" {
+		c.Name = c.ID
+	}
+	if len(c.Languages) == 0 {
+		c.Languages = []string{speech.AutoLanguage}
+	}
+	if c.Output == "" {
+		c.Output = OutputText
+	}
+	if c.Timeout <= 0 {
+		c.Timeout = DefaultTimeout
+	}
+	if c.MaxPending <= 0 {
+		c.MaxPending = DefaultMaxPending
+	}
+	if c.MaxOutputBytes <= 0 {
+		c.MaxOutputBytes = DefaultMaxOutputBytes
+	}
+	if c.Confinement == "" {
+		c.Confinement = ConfinementRequired
+	}
+	switch {
+	case strings.TrimSpace(c.Command) == "":
+		return c, fmt.Errorf("x.speech.command: command is required")
+	case !hasWAV(c.Args):
+		return c, fmt.Errorf("x.speech.command: args must pass the recording as %s", PlaceholderWAV)
+	case c.Output != OutputText && jsonField(c.Output) == "":
+		return c, fmt.Errorf("x.speech.command: output %q is not text or json:<field>", c.Output)
+	case c.Confinement != ConfinementRequired && c.Confinement != ConfinementStrict && c.Confinement != ConfinementOff:
+		return c, fmt.Errorf("x.speech.command: confinement %q is not required, strict or off", c.Confinement)
+	}
+	return c, nil
+}
+
+func hasWAV(args []string) bool {
+	for _, a := range args {
+		if strings.Contains(a, PlaceholderWAV) {
+			return true
+		}
+	}
+	return false
+}
+
+func jsonField(output string) string {
+	f, ok := strings.CutPrefix(output, "json:")
+	if !ok {
+		return ""
+	}
+	return f
+}
+
+// Planner returns the sandbox plan of one run: argv is the command and
+// writeRoots the only directories it may write. The network is never granted.
+type Planner func(ctx context.Context, argv, writeRoots []string) (sandbox.Launch, error)
+
+// Options are what a Provider is built over.
+type Options struct {
+	Config Config
+	// RunDir is the owner-only directory recordings are written under.
+	RunDir string
+	// Env is the child environment and the PATH looked in; nil is BuildEnv of
+	// the host environment.
+	Env subprocess.Env
+	// LookPath finds a program on Env's PATH; nil is subprocess.Lookup.
+	LookPath func(name string, env subprocess.Env) (string, error)
+	// Plan is the sandbox plan seam; nil refuses every run as unavailable.
+	Plan Planner
+}
+
+// Provider is the command speech.Provider.
+type Provider struct {
+	o       Options
+	pending chan struct{} // one token per admitted call, queued or running
+	running chan struct{} // one recognition at a time
+}
+
+var _ speech.Provider = (*Provider)(nil)
+
+// New checks o and returns the provider.
+func New(o Options) (*Provider, error) {
+	cfg, err := o.Config.WithDefaults()
+	if err != nil {
+		return nil, err
+	}
+	o.Config = cfg
+	if o.RunDir == "" || !filepath.IsAbs(o.RunDir) {
+		return nil, fmt.Errorf("x.speech.command: run directory %q is not absolute", o.RunDir)
+	}
+	if o.Env == nil {
+		o.Env = subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{})
+	}
+	if o.LookPath == nil {
+		o.LookPath = subprocess.Lookup
+	}
+	return &Provider{o: o, pending: make(chan struct{}, cfg.MaxPending), running: make(chan struct{}, 1)}, nil
+}
+
+// Info implements speech.Provider.
+func (p *Provider) Info() speech.Info {
+	c := p.o.Config
+	return speech.Info{ID: c.ID, Name: c.Name, Location: speech.HostLocal, Languages: append([]string(nil), c.Languages...)}
+}
+
+// Status implements speech.Provider: ready when the program is found.
+func (p *Provider) Status() speech.Status {
+	s := speech.Status{State: speech.StateReady, Confinement: p.o.Config.Confinement}
+	if _, err := p.program(); err != nil {
+		s.State, s.Reason = speech.StateUnavailable, err.Error()
+	}
+	return s
+}
+
+// program is the absolute path of the configured command.
+func (p *Provider) program() (string, error) {
+	c := p.o.Config.Command
+	if filepath.IsAbs(c) {
+		if fi, err := os.Stat(c); err != nil || !fi.Mode().IsRegular() {
+			return "", herr.Newf(speech.ReasonUnavailable, "the recognition program %q was not found", c)
+		}
+		return c, nil
+	}
+	path, err := p.o.LookPath(c, p.o.Env)
+	if err != nil {
+		return "", herr.Newf(speech.ReasonUnavailable, "the recognition program %q was not found on PATH", c)
+	}
+	return path, nil
+}
+
+// Transcribe implements speech.Provider.
+func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) (speech.Transcript, error) {
+	select {
+	case p.pending <- struct{}{}:
+		defer func() { <-p.pending }()
+	default:
+		return speech.Transcript{}, herr.Newf(speech.ReasonBusy, "speech provider %q already has %d recordings waiting", p.o.Config.ID, p.o.Config.MaxPending)
+	}
+	select {
+	case p.running <- struct{}{}:
+		defer func() { <-p.running }()
+	case <-ctx.Done():
+		return speech.Transcript{}, context.Cause(ctx)
+	}
+	return p.run(ctx, wav, language)
+}
+
+func (p *Provider) run(ctx context.Context, wav []byte, language string) (speech.Transcript, error) {
+	c := p.o.Config
+	prog, err := p.program()
+	if err != nil {
+		return speech.Transcript{}, err
+	}
+	if p.o.Plan == nil {
+		return speech.Transcript{}, herr.New(speech.ReasonUnavailable, "no sandbox plan is configured for the recognition program")
+	}
+	if err := os.MkdirAll(p.o.RunDir, 0o700); err != nil {
+		return speech.Transcript{}, err
+	}
+	dir, err := os.MkdirTemp(p.o.RunDir, "speech-")
+	if err != nil {
+		return speech.Transcript{}, err
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "recording.wav")
+	if err := os.WriteFile(file, wav, 0o600); err != nil {
+		return speech.Transcript{}, err
+	}
+	argv := []string{prog}
+	for _, a := range c.Args {
+		argv = append(argv, strings.NewReplacer(PlaceholderWAV, file, PlaceholderLanguage, language).Replace(a))
+	}
+	launch, err := p.o.Plan(ctx, argv, []string{dir})
+	if err != nil {
+		return speech.Transcript{}, herr.Wrap(speech.ReasonUnavailable, err, "the recognition program cannot be confined")
+	}
+	start := time.Now()
+	r, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: p.o.Env, Launch: launch},
+		subprocess.RunOptions{Timeout: c.Timeout, MaxOutput: c.MaxOutputBytes})
+	took := time.Since(start).Seconds()
+	switch {
+	case herr.Has(err, subprocess.ReasonDeadline):
+		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, err, fmt.Sprintf("the recognition program ran past %s", c.Timeout))
+	case err != nil:
+		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, err, "the recognition program did not finish")
+	case r.ExitCode != 0:
+		return speech.Transcript{}, herr.Newf(speech.ReasonFailed, "the recognition program exited %d", r.ExitCode)
+	}
+	text, err := p.parse(r.Stdout.Bytes)
+	if err != nil {
+		return speech.Transcript{}, err
+	}
+	return speech.Transcript{Text: text, RecognitionSeconds: took}, nil
+}
+
+// parse reads the transcript from the program's output.
+func (p *Provider) parse(out []byte) (string, error) {
+	field := jsonField(p.o.Config.Output)
+	if field == "" {
+		return strings.TrimSpace(string(out)), nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&obj); err != nil {
+		return "", herr.Wrap(speech.ReasonFailed, err, "the recognition program's output is not a JSON object")
+	}
+	var text string
+	if raw, ok := obj[field]; !ok || json.Unmarshal(raw, &text) != nil {
+		return "", herr.Newf(speech.ReasonFailed, "the recognition program's output has no text field %q", field)
+	}
+	return strings.TrimSpace(text), nil
+}
+
+// SandboxPlanner is the production Planner: the helper policy r issues for kind
+// "speech" (read-only plus the write roots, no network), then seam's confining
+// plan, as the office engine plans soffice. Strict asks for full confinement;
+// off asks r for an unconfined helper, which it grants only when the operator
+// listed the kind. Required on a backend that cannot deny the network (Windows)
+// runs with what the backend governs. A nil r or seam refuses; nothing falls
+// back to an unconfined plan.
+func SandboxPlanner(r sandbox.Resolver, seam sandbox.Service, confinement string) Planner {
+	return func(ctx context.Context, argv, roots []string) (sandbox.Launch, error) {
+		if r == nil {
+			return sandbox.Launch{}, herr.New(sandbox.CodeUnavailable, "no sandbox policy resolver is mounted")
+		}
+		req := sandbox.HelperRequest{Kind: HelperKind, WriteRoots: roots, Owned: true}
+		switch confinement {
+		case ConfinementStrict:
+			req.Require = sandbox.RequireFull
+		case ConfinementOff:
+			req.Unconfined, req.WriteRoots = true, nil
+		}
+		pol, err := r.ForHelper(ctx, req)
+		if err != nil {
+			return sandbox.Launch{}, err
+		}
+		if req.Unconfined {
+			return sandbox.Helper(pol, HelperKind)
+		}
+		if seam == nil {
+			return sandbox.Launch{}, herr.New(sandbox.CodeUnavailable, "no sandbox seam is mounted, so the recognition program cannot run confined")
+		}
+		l, err := seam.Prepare(ctx, pol, argv)
+		if err != nil && confinement != ConfinementStrict && herr.Kind(err) == sandbox.CodeNetworkUnenforceable {
+			req.Network = true
+			if pol, err = r.ForHelper(ctx, req); err != nil {
+				return sandbox.Launch{}, err
+			}
+			return seam.Prepare(ctx, pol, argv)
+		}
+		return l, err
+	}
+}

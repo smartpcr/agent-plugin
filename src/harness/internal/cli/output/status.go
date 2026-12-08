@@ -253,6 +253,16 @@ var codes = map[herr.Reason]int{
 	"sharing/unregistered":       Invalid,
 	"sharing/withdrawn":          Cancelled,
 
+	"speech/busy":                 Busy,
+	"speech/failed":               Failed,
+	"speech/invalid-audio":        Invalid,
+	"speech/sharing-off":          Denied,
+	"speech/timeout":              Limit,
+	"speech/too-large":            Limit,
+	"speech/unavailable":          Unavailable,
+	"speech/unknown-provider":     Invalid,
+	"speech/unsupported-language": Invalid,
+
 	"subprocess/bad-argument":     Invalid,
 	"subprocess/batch-refused":    Denied,
 	"subprocess/canceled":         Cancelled,
