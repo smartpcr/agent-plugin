@@ -120,7 +120,12 @@ func runUpdate(st *state, v *cmdline.Values) error {
 	if err != nil {
 		return err
 	}
-	doc.Previous, err = update.Install{Exe: exe, Archive: archive, GOOS: goos, Version: m.Version}.Run(ctx)
+	probe := st.env.updateProbe
+	if probe == nil {
+		probe = update.ProbeVersion
+	}
+	doc.Previous, err = update.Install{Exe: exe, Archive: archive, GOOS: goos, Version: m.Version,
+		Probe: probe, Publisher: st.env.updatePublisher}.Run(ctx)
 	if err != nil {
 		return err
 	}

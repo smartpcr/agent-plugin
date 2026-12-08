@@ -369,3 +369,46 @@ func TestEachCallerGetsTheStatusOfItsOwnCheck(t *testing.T) {
 		t.Fatalf("only %d checks ran", n.Load())
 	}
 }
+
+// A manual caller that joins an automatic check in flight shares its fetch but
+// not its rollout: the automatic caller is held back, the manual one sees the
+// release, and the status then shows what the manual caller was told.
+func TestAManualCallerJoiningAnAutomaticCheckIgnoresTheRollout(t *testing.T) {
+	clock.Run(t, func(t *testing.T) {
+		rollout := 10
+		files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0", Rollout: &rollout,
+			Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: []byte("x")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := update.Source{Base: "https://updates.invalid/stable", Client: &http.Client{Transport: &memFeed{files: files}}}
+		var dials atomic.Int32
+		gate := make(chan struct{})
+		c := &update.Checker{Verifier: verifier, Running: "1.0.0", Draw: 50,
+			Dial: func(context.Context, bool) (update.Source, func(), error) {
+				dials.Add(1)
+				<-gate
+				return src, func() {}, nil
+			}}
+		var wg sync.WaitGroup
+		var auto, manual update.Status
+		wg.Go(func() { auto, _ = c.CheckAutomatic(context.Background()) })
+		clock.Settle()
+		wg.Go(func() { manual, _ = c.Check(context.Background()) })
+		clock.Settle()
+		close(gate)
+		wg.Wait()
+		if dials.Load() != 1 {
+			t.Fatalf("dials = %d; want the manual caller to join", dials.Load())
+		}
+		if auto.Result != update.ResultCurrent || auto.Notice() || auto.Detail == "" {
+			t.Fatalf("automatic caller: %+v", auto)
+		}
+		if manual.Result != update.ResultAvailable || manual.Available != "2.0.0" {
+			t.Fatalf("manual caller held to the rollout: %+v", manual)
+		}
+		if s := c.Status(); s.Result != update.ResultAvailable {
+			t.Fatalf("status after the manual caller: %+v", s)
+		}
+	})
+}

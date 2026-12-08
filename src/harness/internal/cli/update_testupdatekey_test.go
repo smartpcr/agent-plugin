@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"runtime"
 	"slices"
@@ -105,5 +106,28 @@ func TestUpdateWithoutAFeedHasNoSource(t *testing.T) {
 	r := dispatchUpdate(t, "")
 	if r.status != output.Unavailable || !strings.Contains(r.stderr, "no update source") {
 		t.Fatalf("status %d, stderr %q", r.status, r.stderr)
+	}
+}
+
+// The new program runs before it replaces the old one: a file that does not
+// run, or reports another version than the release, is refused and the old
+// program stays.
+func TestUpdateRefusesANewProgramThatFailsItsProbe(t *testing.T) {
+	for name, probe := range map[string]func(context.Context, string) (string, error){
+		"not a program": nil,
+		"wrong version": reportsVersion("1.9.0"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := dispatchUpdateProbed(t, probe, releaseFeed(t, updatefeed.Valid, "2.0.0").Origin(), "--yes", "--json")
+			if r.status == output.OK || !strings.Contains(r.stdout, string(update.ReasonSwap)) {
+				t.Fatalf("status %d, stdout %q, stderr %q", r.status, r.stdout, r.stderr)
+			}
+			if fileSum(t, r.exe) != oldProgramSum {
+				t.Fatal("the program changed")
+			}
+			if _, err := os.Stat(r.exe + ".previous"); !os.IsNotExist(err) {
+				t.Fatalf("previous left: %v", err)
+			}
+		})
 	}
 }

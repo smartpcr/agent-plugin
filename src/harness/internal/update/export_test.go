@@ -1,6 +1,7 @@
 package update
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -17,3 +18,6 @@ func (in Install) WithRename(f func(oldpath, newpath string) error) Install {
 	in.rename = f
 	return in
 }
+
+// CheckAutomatic runs a check as the schedule does, held to the rollout.
+func (c *Checker) CheckAutomatic(ctx context.Context) (Status, error) { return c.run(ctx, false) }

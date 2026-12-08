@@ -155,3 +155,14 @@ func TestCheckNowIsTheOwnersAndNeedsTheChecker(t *testing.T) {
 		t.Errorf("%d requests from refused checks", n)
 	}
 }
+
+// The section a check-now answers with still says the automatic check is on:
+// the result of a check carries what is read now, not only what was fetched.
+func TestCheckNowKeepsTheAutomaticState(t *testing.T) {
+	c, _ := updateChecker(t, updatefeed.New(t, updatefeed.Options{Version: "1.2.0"}))
+	c.Automatic = func() bool { return true }
+	_, b := get(t, serve(t, own, withChecker(c)), own, http.MethodPost, product.UpdateCheckPath, "", url.Values{})
+	if !strings.Contains(b, `data-update-auto="on"`) || strings.Contains(b, `data-update-auto="off"`) {
+		t.Fatalf("check now with the automatic check on: %s", b)
+	}
+}

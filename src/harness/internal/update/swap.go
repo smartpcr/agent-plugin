@@ -60,7 +60,7 @@ func Owned(exe string) error {
 			return herr.Newf(ReasonNotOwned, "%s is in a system directory; update it with the system's package manager", real)
 		}
 	}
-	if err := ownedByUser(info); err != nil {
+	if err := ownedByUser(real, info); err != nil {
 		return herr.Wrap(ReasonNotOwned, err, real+" is not owned by this user")
 	}
 	probe, err := os.CreateTemp(filepath.Dir(real), ".dsh-update-probe-*")
@@ -78,10 +78,16 @@ type Install struct {
 	// verified; GOOS selects its format (zip holding dsh.exe on Windows, else
 	// tar.gz holding dsh).
 	Exe, Archive, GOOS string
-	// Version is the release's version; Probe, when set, runs the new file and
-	// returns the version it reports, which must equal Version.
+	// Version is the release's version; Probe runs the new file and returns the
+	// version it reports, which must equal Version. Probe is required: an
+	// Install without one refuses (ProbeVersion is the production probe).
 	Version string
 	Probe   func(ctx context.Context, path string) (string, error)
+	// Publisher names a program file's verified Authenticode signer, "" for an
+	// unsigned file; nil is the platform's (Windows reads the signature, other
+	// systems have none). The new file must name the running file's signer
+	// (DH-LIB-ELECTRONUPDATER-R1).
+	Publisher func(path string) (string, error)
 
 	rename func(oldpath, newpath string) error
 }
@@ -112,14 +118,18 @@ func (in Install) Run(ctx context.Context) (previous string, err error) {
 			os.Remove(fresh)
 		}
 	}()
-	if in.Probe != nil {
-		got, perr := in.Probe(ctx, fresh)
-		if perr != nil {
-			return "", herr.Wrap(ReasonSwap, perr, "the new program does not run")
-		}
-		if got != in.Version {
-			return "", herr.Newf(ReasonSwap, "the new program reports version %q, the release says %q", got, in.Version)
-		}
+	if err := in.samePublisher(exe, fresh); err != nil {
+		return "", err
+	}
+	if in.Probe == nil {
+		return "", herr.New(ReasonSwap, "the new program cannot be run before it replaces the old one")
+	}
+	got, perr := in.Probe(ctx, fresh)
+	if perr != nil {
+		return "", herr.Wrap(ReasonSwap, perr, "the new program does not run")
+	}
+	if strings.TrimPrefix(got, "v") != strings.TrimPrefix(in.Version, "v") {
+		return "", herr.Newf(ReasonSwap, "the new program reports version %q, the release says %q", got, in.Version)
 	}
 	previous = aside(exe)
 	if err := rename(exe, previous); err != nil {
@@ -133,6 +143,27 @@ func (in Install) Run(ctx context.Context) (previous string, err error) {
 		return "", herr.Wrap(ReasonSwap, err, "cannot put the new program in place")
 	}
 	return previous, nil
+}
+
+// samePublisher refuses a new file whose signer differs from the running
+// file's, or whose signer cannot be read; it runs before the new file does.
+func (in Install) samePublisher(exe, fresh string) error {
+	publisher := in.Publisher
+	if publisher == nil {
+		publisher = signer
+	}
+	was, err := publisher(exe)
+	if err != nil {
+		return herr.Wrap(ReasonSignature, err, "cannot read the running program's publisher")
+	}
+	now, err := publisher(fresh)
+	if err != nil {
+		return herr.Wrap(ReasonSignature, err, "the new program's signature does not verify")
+	}
+	if was != now {
+		return herr.Newf(ReasonSignature, "the new program is signed by %q, the running one by %q", now, was)
+	}
+	return nil
 }
 
 // aside names the old program's place: exe.previous, or a free numbered

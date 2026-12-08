@@ -143,14 +143,20 @@ func TestTheOptionalCheckIsSilentWhenOff(t *testing.T) {
 	}
 }
 
+// updater1PreflightTimeout bounds one preflight fetch of the external feed.
+const updater1PreflightTimeout = 30 * time.Second
+
 func update1Env(root string) string { return "DSH_UPDATE_FEED_URL=" + root }
 
 // updater1Preflight fetches the feed's manifest and signature and verifies them
 // with the test key; the manifest must name want.
+// Each fetch, headers and body, is bounded by updater1PreflightTimeout: a
+// stalled feed fails the preflight instead of hanging the scenario.
 func updater1Preflight(root, want string) error {
 	base := strings.TrimSuffix(root, "/") + "/stable/"
+	client := &http.Client{Timeout: updater1PreflightTimeout}
 	fetch := func(name string) ([]byte, error) {
-		resp, err := http.Get(base + name)
+		resp, err := client.Get(base + name)
 		if err != nil {
 			return nil, err
 		}

@@ -66,7 +66,13 @@ type flight struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
 	waiters int
+	// manual is the starter's: it chose the permit the fetch ran under.
+	manual bool
+	// status is the fetched result before rollout eligibility; outside says
+	// the release is outside this installation's staged rollout, which only an
+	// automatic caller is held to.
 	status  Status
+	outside bool
 	err     error
 }
 
@@ -81,11 +87,26 @@ func (c *Checker) Status() Status {
 	if s.Result == "" {
 		s.Result = ResultNone
 	}
+	return c.live(s)
+}
+
+// live adds what is read now rather than at the check: the running version,
+// restart pending, whether the schedule is on and the baseline's state.
+func (c *Checker) live(s Status) Status {
 	s.Running = c.Running
 	s.RestartPending = c.Image.Changed()
 	s.Automatic = c.Automatic != nil && c.Automatic()
 	if c.Baseline != nil {
 		s.Baseline = c.Baseline.Error()
+	}
+	return s
+}
+
+// eligible is s as a caller sees it: an automatic caller is held to the staged
+// rollout, a manual one ("check now") is not (DH-ADR-ELECTRONUPDATER-4).
+func eligible(s Status, outside, manual bool) Status {
+	if outside && !manual {
+		s.Result, s.Available, s.Detail = ResultCurrent, "", "outside the staged rollout"
 	}
 	return s
 }
@@ -119,7 +140,7 @@ func (c *Checker) run(ctx context.Context, manual bool) (Status, error) {
 	f := c.inflight
 	if f == nil {
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CheckTimeout)
-		f = &flight{done: make(chan struct{}), cancel: cancel}
+		f = &flight{done: make(chan struct{}), cancel: cancel, manual: manual}
 		c.inflight = f
 		go c.fly(fctx, f, manual)
 	}
@@ -127,7 +148,18 @@ func (c *Checker) run(ctx context.Context, manual bool) (Status, error) {
 	c.mu.Unlock()
 	select {
 	case <-f.done:
-		return f.status, f.err
+		s := eligible(f.status, f.outside, manual)
+		if manual && f.outside && !f.manual && f.err == nil {
+			// A manual caller that joined an automatic check sees the release
+			// the rollout held back; the page shows what it was told.
+			c.mu.Lock()
+			if c.inflight == nil && c.status.CheckedAt.Equal(s.CheckedAt) {
+				c.status = s
+			}
+			c.mu.Unlock()
+			c.Notify()
+		}
+		return c.live(s), f.err
 	case <-ctx.Done():
 		c.mu.Lock()
 		if f.waiters--; f.waiters == 0 {
@@ -147,13 +179,13 @@ func (c *Checker) run(ctx context.Context, manual bool) (Status, error) {
 // callers receive are always from the same check.
 func (c *Checker) fly(ctx context.Context, f *flight, manual bool) {
 	defer f.cancel()
-	s, err := c.once(ctx, manual)
+	s, outside, err := c.once(ctx, manual)
 	s.Running = c.Running
 	s.RestartPending = c.Image.Changed()
 	c.mu.Lock()
-	f.status, f.err = s, err
+	f.status, f.outside, f.err = s, outside, err
 	if c.inflight == f {
-		c.status = s
+		c.status = eligible(s, outside, manual)
 		c.inflight = nil
 		if c.changed != nil {
 			close(c.changed)
@@ -163,7 +195,10 @@ func (c *Checker) fly(ctx context.Context, f *flight, manual bool) {
 	c.mu.Unlock()
 	close(f.done)
 }
-func (c *Checker) once(ctx context.Context, manual bool) (Status, error) {
+
+// once fetches and verifies the manifest; outside reports a release this
+// installation's rollout draw does not reach, for each caller to judge.
+func (c *Checker) once(ctx context.Context, manual bool) (_ Status, outside bool, _ error) {
 	now := time.Now
 	if c.Now != nil {
 		now = c.Now
@@ -171,12 +206,14 @@ func (c *Checker) once(ctx context.Context, manual bool) (Status, error) {
 	s := Status{Result: ResultFailed, CheckedAt: now()}
 	src, release, err := c.Dial(ctx, manual)
 	if err != nil {
-		return refuse(s, err)
+		s, err = refuse(s, err)
+		return s, false, err
 	}
 	defer release()
 	m, err := src.Manifest(ctx, c.Verifier)
 	if err != nil {
-		return refuse(s, err)
+		s, err = refuse(s, err)
+		return s, false, err
 	}
 	s.Channel = m.Channel
 	if m.MinimumVersion != "" {
@@ -191,17 +228,13 @@ func (c *Checker) once(ctx context.Context, manual bool) (Status, error) {
 	}
 	s.Result = ResultCurrent
 	if err := m.Newer(c.Running); err != nil {
-		return note(s, err), nil
+		return note(s, err), false, nil
 	}
 	if _, err := m.For(goos, goarch); err != nil {
-		return note(s, err), nil
-	}
-	if !manual && m.Rollout != nil && c.Draw >= *m.Rollout {
-		s.Detail = "outside the staged rollout"
-		return s, nil
+		return note(s, err), false, nil
 	}
 	s.Result, s.Available = ResultAvailable, m.Version
-	return s, nil
+	return s, m.Rollout != nil && c.Draw >= *m.Rollout, nil
 }
 
 func note(s Status, err error) Status {

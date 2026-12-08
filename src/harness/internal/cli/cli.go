@@ -63,6 +63,11 @@ type Env struct {
 	probeErr error
 	// executable is the program file dsh update replaces; empty is os.Executable.
 	executable string
+	// updateProbe runs the new program before dsh update installs it; nil is
+	// update.ProbeVersion. updatePublisher reads a program's signer; nil is the
+	// platform's.
+	updateProbe     func(ctx context.Context, path string) (string, error)
+	updatePublisher func(path string) (string, error)
 }
 
 // ProcessEnv returns the Env of the running process. version, when not empty,
