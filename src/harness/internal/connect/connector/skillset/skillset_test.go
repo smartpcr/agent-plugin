@@ -368,3 +368,50 @@ func TestRetentionSweepsUnconfiguredSets(t *testing.T) {
 		t.Fatalf("after unload run = %+v, %v; want no step", r, err)
 	}
 }
+
+// Sessions on one home share the install root, and the retention duty runs in
+// whichever of them holds the lease, judging "configured" by its own sets. A
+// set another live session uses is kept, since each use refreshes it; one
+// swept while that session was idle is reinstalled from its pinned source at
+// its next use.
+func TestSweepSparesAnotherSessionsSet(t *testing.T) {
+	ctx := context.Background()
+	src := archive(t, t.TempDir(), entry{name: "set/guide/SKILL.md", body: "# Guide\n"})
+	in, err := skillset.Inspect(ctx, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "skills")
+	user, sweeper := skillset.New(root), skillset.New(root)
+	if err := user.Register(skillset.Set{Name: "vendor", Source: src, Digest: in.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.Install(ctx, "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	installed := filepath.Join(root, "vendor")
+	stale := time.Now().Add(-2 * skillset.StaleAfter)
+	if err := os.Chtimes(installed, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := user.Load(ctx, "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := sweeper.Sweep(ctx, time.Now().Add(-skillset.StaleAfter)); err != nil || n != 0 {
+		t.Fatalf("sweep after a use removed %d, %v; want the set kept", n, err)
+	}
+
+	if err := os.Chtimes(installed, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := sweeper.Sweep(ctx, time.Now().Add(-skillset.StaleAfter)); err != nil || n != 1 {
+		t.Fatalf("sweep of an idle set removed %d, %v; want 1", n, err)
+	}
+	dir, m, err := user.Load(ctx, "vendor")
+	if err != nil || m.Digest != in.Digest {
+		t.Fatalf("load after the sweep = %+v, %v; want the set reinstalled", m, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "guide", "SKILL.md")); err != nil || string(b) != "# Guide\n" {
+		t.Fatalf("reinstalled SKILL.md = %q, %v", b, err)
+	}
+}

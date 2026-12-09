@@ -96,6 +96,8 @@ type Service struct {
 	// pub orders a publication and a sweep, so a sweep never takes the
 	// previous copy a publication is about to restore.
 	pub sync.Mutex
+	// heal makes one Load reinstall a removed copy.
+	heal sync.Mutex
 }
 
 // New is a Service that installs sets under root.
@@ -260,10 +262,34 @@ func (s *Service) Sweep(ctx context.Context, cutoff time.Time) (int, error) {
 }
 
 // Load verifies the installed set name and returns its directory, for the
-// skills registry. It reads only the local disk.
+// skills registry. It reads only the local disk. Sessions on one home share
+// root, and another's Sweep judges by its own sets: so a verified copy's
+// modification time is refreshed, keeping it from that sweep while in use,
+// and a copy one removed is reinstalled from the pinned source.
 func (s *Service) Load(ctx context.Context, name string) (string, Manifest, error) {
+	dir := filepath.Join(s.root, name)
+	if _, err := os.Stat(filepath.Join(dir, ManifestName)); errors.Is(err, fs.ErrNotExist) {
+		if err := s.reinstall(ctx, name); err != nil {
+			return dir, Manifest{}, err
+		}
+	}
 	m, err := s.Verify(ctx, name)
-	return filepath.Join(s.root, name), m, err
+	if err == nil {
+		now := time.Now()
+		_ = os.Chtimes(dir, now, now)
+	}
+	return dir, m, err
+}
+
+// reinstall installs name unless a concurrent Load already has.
+func (s *Service) reinstall(ctx context.Context, name string) error {
+	s.heal.Lock()
+	defer s.heal.Unlock()
+	if _, err := os.Stat(filepath.Join(s.root, name, ManifestName)); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	_, err := s.Install(ctx, name)
+	return err
 }
 
 // Verify checks that the installed set name still has its pinned digest and
