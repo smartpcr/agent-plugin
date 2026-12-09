@@ -573,22 +573,25 @@ func approvalMode(t *testing.T, out map[string]any) {
 	out["ledger"] = e.ledger("lead")
 }
 
-// dshStart starts child kid-1 of lead on dsh, reports ready and waits to be
-// killed.
+// dshStart starts child kid-1 of M, a member of root lead, on dsh at depth 2,
+// reports ready and waits to be killed.
 func dshStart(t *testing.T, out map[string]any) {
-	e := newEnv(t, openHome(t), subagent.Config{})
+	e := newEnv(t, openHome(t), subagent.Config{MaxDepth: 2})
 	lead := e.rootAgent("lead")
+	m := must(e.reg.Create(e.root, agent.CreateOptions{Session: "M", Parent: lead, Depth: 1, Model: agent.ModelSelection{Route: route}})).Agent().Ref()
 	_, c := e.component("C")
 	rec := record(sdkRunner(), false)
-	must(e.rt.Start(c, subagent.Spec{Session: "kid-1", Prompt: "first task", Creator: lead, Runner: rec, Model: fakeRoute}))
+	must(e.rt.Start(c, subagent.Spec{Session: "kid-1", Prompt: "first task", Creator: m, Runner: rec, Model: fakeRoute}))
 	q, x := rec.first(t)
 	check(write(os.Getenv("M5XC_READY"), map[string]any{"pid": x.(interface{ Pid() int }).Pid(), "req": reqMap(q)}))
 	<-time.After(10 * time.Minute)
 }
 
-// dshResume resumes lead and then kid-1 on dsh.
+// dshResume resumes lead and then kid-1 on dsh, naming lead rather than M as
+// the creator: the run must still be M's at depth 2, as recorded at its start
+// (P-19). M itself is not resumed.
 func dshResume(t *testing.T, out map[string]any) {
-	e := newEnv(t, openHome(t), subagent.Config{})
+	e := newEnv(t, openHome(t), subagent.Config{MaxDepth: 2})
 	lead := e.resume("lead")
 	_, c := e.component("C")
 	rec := record(sdkRunner(), false)
@@ -1116,10 +1119,13 @@ func (s *m5xcState) sameSessionContinued() error {
 	return nil
 }
 
+// depthAndCreatorFromLedger: kid-1 was started by M at depth 2 and resumed
+// with lead named as its creator, so creator M and depth 2 can only come from
+// its subagent/started record, never from the resume's Spec (depth 1, lead).
 func (s *m5xcState) depthAndCreatorFromLedger() error {
 	q := m5xcObj(s.report, "req")
-	if m5xcInt(q, "depth") != 1 || m5xcStr(q, "creator") != "lead" || m5xcStr(q, "root") != "lead" {
-		return fmt.Errorf("the resumed run has depth %d, creator %q and root %q; want 1, lead and lead (P-19)",
+	if m5xcInt(q, "depth") != 2 || m5xcStr(q, "creator") != "M" || m5xcStr(q, "root") != "lead" {
+		return fmt.Errorf("the resumed run has depth %d, creator %q and root %q; want 2, M and lead from kid-1's subagent/started, not the resume's creator lead (P-19)",
 			m5xcInt(q, "depth"), m5xcStr(q, "creator"), m5xcStr(q, "root"))
 	}
 	var spawn, resume map[string]any
@@ -1138,8 +1144,8 @@ func (s *m5xcState) depthAndCreatorFromLedger() error {
 		return fmt.Errorf("lead's ledger %v has no spawn and resume of kid-1", s.report["ledger"])
 	}
 	for _, r := range []map[string]any{spawn, resume} {
-		if m5xcInt(r, "depth") != 1 || m5xcStr(r, "creator") != "lead" || m5xcStr(r, "provider") != "dsh-sdk" {
-			return fmt.Errorf("ledger run %v, want depth 1, creator lead and provider dsh-sdk", r)
+		if m5xcInt(r, "depth") != 2 || m5xcStr(r, "creator") != "M" || m5xcStr(r, "provider") != "dsh-sdk" {
+			return fmt.Errorf("ledger run %v, want depth 2, creator M and provider dsh-sdk (P-19)", r)
 		}
 	}
 	return nil
