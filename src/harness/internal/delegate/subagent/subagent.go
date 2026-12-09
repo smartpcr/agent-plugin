@@ -50,6 +50,10 @@ type Spec struct {
 	// Provider prepares a fresh child (A4): nil spawns it with an empty log;
 	// package local has the spawn and fork providers. A resume prepares nothing.
 	Provider Preparer
+	// Runner, when set, runs the child as another process (DH-D-SUBAGENT-7)
+	// instead of an in-process agent; Provider must then be nil. The child's
+	// Activation has no Agent.
+	Runner Runner
 	// Sandbox is the mode the child asks for; "" is its creator's. The child
 	// runs at most at its creator's mode whatever it asks (the delegation cap).
 	Sandbox sandbox.Mode
@@ -65,6 +69,11 @@ type Spec struct {
 	// it at S3; a child that answers outside it is sent one repair message,
 	// and an answer still invalid settles StopError.
 	OutputSchema json.RawMessage
+
+	// continues is the previous run of a resumed child (Started.Continues);
+	// message the id of the message a follow-up run takes (Started.Message).
+	continues string
+	message   string
 }
 
 // Capabilities are the start-time facts a provider declares
@@ -92,6 +101,8 @@ type Capable interface {
 // lacks names the first capability s needs that c does not have, "" for none.
 func (c Capabilities) lacks(s Spec) string {
 	switch {
+	case s.Resume && !c.Continuable:
+		return "continuable"
 	case s.Preset != "" && !c.Preset:
 		return "preset"
 	case s.Model != nil && !c.ModelOptions:
@@ -201,7 +212,8 @@ type Activation interface {
 	// Child is the child's session id; Name its label among the owner's children.
 	Child() session.ID
 	Name() string
-	// Agent is the child agent; it gives no way to dispose it.
+	// Agent is the child agent; it gives no way to dispose it. It is nil for a
+	// child run by a Runner, which is another process.
 	Agent() agent.Agent
 	// Result blocks until the run has settled, never before the child was
 	// released.
@@ -277,6 +289,13 @@ const (
 	// CodeUnsupported refuses at A1 a request the provider lacks the
 	// capability for; nothing of the child exists.
 	CodeUnsupported Code = "subagent/unsupported-capability"
+	// CodeNotContinuable refuses a message to a settled external child whose
+	// provider keeps no session to resume (DH-T-SUBAGENT-33).
+	CodeNotContinuable Code = "subagent/not-continuable"
+	// CodeDeliveryUnknown refuses a resend of a message whose external
+	// follow-up run a host that exited left open: whether the child took it
+	// is unknown, so it is neither acknowledged nor sent again.
+	CodeDeliveryUnknown Code = "subagent/delivery-unknown"
 )
 
 // Error is a subagent error with a closed code.

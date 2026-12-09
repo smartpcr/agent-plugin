@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"reflect"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
@@ -20,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/diag"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
@@ -255,6 +257,14 @@ func (Real) Tree(ctx context.Context, s *State) error {
 	// The layer that supplied each composed entry, which host.inventory names as
 	// its bundle; it follows every reload (layerOwner).
 	if _, err := inventory.LayersKey.Provide(root, s.layerOwner); err != nil {
+		return err
+	}
+	// What host.inspect's Runtime and Config providers read: the version and each
+	// catalogue component's config type (a shape, never a value).
+	if _, err := inspect.HostKey.Provide(root, inspect.Host{Version: s.Data.Version, Config: func(name string) (reflect.Type, bool) {
+		item, err := cat.Lookup(name)
+		return item.Config, err == nil
+	}}); err != nil {
 		return err
 	}
 	fiber, err := root.Use(loader.Component, loader.Options{Resolver: cat, Evaluator: ev})
