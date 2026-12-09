@@ -66,6 +66,9 @@ type Options struct {
 	Env []string
 	// Layers are more configuration layer files, applied after the replay's.
 	Layers []string
+	// BrowserFlags are added to Chromium's command line, as a lane test that
+	// feeds the page a fake microphone does.
+	BrowserFlags []browser.Flag
 }
 
 // Instance is a started run.
@@ -109,8 +112,8 @@ func (c chromium) evalString(expr string) (string, error) {
 // The seams the harness's own test replaces.
 var (
 	requireBrowser = func(t testing.TB) { t.Helper(); browser.Require(t) }
-	openPage       = func(ctx context.Context, profile string) (page, *browser.Browser, error) {
-		b, err := browser.New(ctx, profile)
+	openPage       = func(ctx context.Context, profile string, flags ...browser.Flag) (page, *browser.Browser, error) {
+		b, err := browser.New(ctx, profile, flags...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -189,7 +192,7 @@ func Start(t testing.TB, o Options) *Instance {
 		profile = filepath.Join(t.TempDir(), "profile")
 	}
 	bctx, bcancel := context.WithCancel(context.Background())
-	p, b, err := openPage(bctx, profile)
+	p, b, err := openPage(bctx, profile, o.BrowserFlags...)
 	if err != nil {
 		bcancel()
 		t.Fatalf("web: %v", err)

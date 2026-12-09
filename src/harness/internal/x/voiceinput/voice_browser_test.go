@@ -4,6 +4,7 @@ package voiceinput_test
 
 import (
 	"context"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/http/httptest"
@@ -40,15 +41,26 @@ import (
 )
 
 // heard is a host-local provider that hears one sentence in any recording and
-// counts the recordings it was given.
-type heard struct{ calls atomic.Int32 }
+// counts the recordings it was given; while hold is set it answers only once
+// hold is closed.
+type heard struct {
+	calls atomic.Int32
+	hold  atomic.Pointer[chan struct{}]
+}
 
 func (*heard) Info() speech.Info {
 	return speech.Info{ID: "local", Name: "Local", Location: speech.HostLocal, Languages: []string{speech.AutoLanguage}}
 }
 func (*heard) Status() speech.Status { return speech.Status{State: speech.StateReady} }
-func (h *heard) Transcribe(_ context.Context, wav []byte, _ string) (speech.Transcript, error) {
+func (h *heard) Transcribe(ctx context.Context, wav []byte, _ string) (speech.Transcript, error) {
 	h.calls.Add(1)
+	if p := h.hold.Load(); p != nil {
+		select {
+		case <-*p:
+		case <-ctx.Done():
+			return speech.Transcript{}, ctx.Err()
+		}
+	}
 	return speech.Transcript{Text: "hello world"}, nil
 }
 
@@ -74,10 +86,14 @@ type rig struct {
 	url   string
 	heard *heard
 	sends *atomic.Int32
+	// holdSaves, while set, keeps composer.draft saves waiting until it is
+	// closed, so an edit stays unsaved.
+	holdSaves *atomic.Pointer[chan struct{}]
 }
 
-// newRig serves the page; withComposer loads the composer island, without
-// it nothing handles dsh:insert-text.
+// newRig serves the page; withComposer loads the composer island with its
+// production editor (composer.Libraries: the vendored Lexical modules),
+// without it nothing handles dsh:insert-text.
 func newRig(t *testing.T, store *composer.Store, withComposer bool) *rig {
 	clip := filepath.Join(t.TempDir(), "clip.wav")
 	if err := os.WriteFile(clip, wave.Silence(2*time.Second), 0o600); err != nil {
@@ -85,6 +101,7 @@ func newRig(t *testing.T, store *composer.Store, withComposer bool) *rig {
 	}
 	h := &heard{}
 	var sends atomic.Int32
+	var holdSaves atomic.Pointer[chan struct{}]
 	reg, err := core.New(core.Config{DefaultProvider: "local"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -116,8 +133,10 @@ func newRig(t *testing.T, store *composer.Store, withComposer bool) *rig {
 			return web.View(pageView, template.HTML(el.String()))
 		}}
 	islands := []shell.Island{voiceinput.Island()}
+	scripts := shell.PageScripts()
 	if withComposer {
 		islands = append(islands, composer.Island())
+		scripts = append(scripts, composer.Libraries()...)
 	}
 	f, err := root.Apply("deps", func(ctx *cordis.Context) error {
 		if _, err := web.Key.Provide(ctx, routes); err != nil {
@@ -126,7 +145,7 @@ func newRig(t *testing.T, store *composer.Store, withComposer bool) *rig {
 		if _, err := access.Key.Provide(ctx, access.NewService(ctx)); err != nil {
 			return err
 		}
-		if _, err := routes.Scripts(ctx, shell.PageScripts()...); err != nil {
+		if _, err := routes.Scripts(ctx, scripts...); err != nil {
 			return err
 		}
 		if _, err := routes.AllowFeature(ctx, "microphone"); err != nil {
@@ -167,12 +186,21 @@ func newRig(t *testing.T, store *composer.Store, withComposer bool) *rig {
 			http.Error(w, "dictation must not send", http.StatusTeapot)
 			return
 		}
+		if p := holdSaves.Load(); p != nil && r.Method == http.MethodPut && r.URL.Path == "/sessions/s1/draft" {
+			select {
+			case <-*p:
+			case <-r.Context().Done():
+			}
+		}
 		routes.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
+	// A test that stops while holding a save or a transcription lets it go,
+	// so the server can close.
+	t.Cleanup(func() { release(&holdSaves); release(&h.hold) })
 	origin = srv.URL
 	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute, scenario.FakeMicrophone(clip)...)
-	r := &rig{t: t, b: b, url: srv.URL + "/sessions/s1", heard: h, sends: &sends}
+	r := &rig{t: t, b: b, url: srv.URL + "/sessions/s1", heard: h, sends: &sends, holdSaves: &holdSaves}
 	if err := b.Navigate(r.url); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +220,13 @@ func newRig(t *testing.T, store *composer.Store, withComposer bool) *rig {
 		return !!(p && v && (p.compareDocumentPosition(v) & Node.DOCUMENT_POSITION_FOLLOWING));
 	})()`)
 	return r
+}
+
+// release closes and clears a hold, if one is set.
+func release(hold *atomic.Pointer[chan struct{}]) {
+	if p := hold.Swap(nil); p != nil {
+		close(*p)
+	}
 }
 
 func (r *rig) eval(expr string) string {
@@ -227,38 +262,116 @@ func (r *rig) record(during func()) {
 
 const draftText = `document.querySelector('#composer-text').value`
 
-// The dictation island with the composer island loaded (C207, P-35): a
-// recording stopped over an unchanged draft reaches the composer as
-// dsh:insert-text, which inserts it at the caret as one undo step; one stopped
-// after the draft moved to a later revision leaves the draft as it is and is
-// offered with Insert and Discard; nothing is ever sent.
+const revText = `document.querySelector('#composer-form').dataset.rev`
+
+// caretAt focuses the composer's visible editor and puts the caret n
+// characters into its text, as a click there does.
+func (r *rig) caretAt(n int) {
+	r.t.Helper()
+	r.eval(fmt.Sprintf(`(() => {
+		const e = document.querySelector('#composer-editor');
+		e.focus();
+		const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+		let left = %d, node;
+		while ((node = w.nextNode())) {
+			if (left <= node.length) { getSelection().collapse(node, left); return ''; }
+			left -= node.length;
+		}
+		getSelection().selectAllChildren(e);
+		getSelection().collapseToEnd();
+		return '';
+	})()`, n))
+	r.wait(fmt.Sprintf("the caret at %d", n), fmt.Sprintf(`document.querySelector('#composer-text').selectionStart === %d`, n))
+}
+
+// settled waits until the store holds text and the page carries its revision.
+func (r *rig) settled(store *composer.Store, text string) {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
+	defer cancel()
+	var d composer.Draft
+	if err := scenario.Poll(ctx, func() bool {
+		var err error
+		if d, err = store.Get(ctx, access.OwnerPrincipal(), "s1"); err != nil || d.Text != text {
+			return false
+		}
+		rev, err := scenario.Eval[string](r.b, revText)
+		return err == nil && rev == fmt.Sprint(d.Rev)
+	}); err != nil {
+		r.t.Fatalf("the draft %q never settled: stored %+v, page revision %s", text, d, r.eval(revText))
+	}
+}
+
+// editor waits for the composer island's production editor (Lexical).
+func (r *rig) editor() {
+	r.t.Helper()
+	r.wait("the composer's editor", `!!document.querySelector('dsh-composer[data-ready="yes"] #composer-editor[contenteditable="true"]')`)
+}
+
+// The dictation island with the composer island and its production editor
+// (C207, P-35): a recording stopped over an unchanged draft reaches the
+// composer as dsh:insert-text, which inserts it at the caret set in the
+// visible editor as one undo step (Ctrl+Z takes it back); one stopped after an
+// edit, saved at a later revision or still unsaved, leaves the draft as it is
+// and is offered with Insert and Discard; nothing is ever sent.
 //
 //dsh:test DH-T-XCUA-10
 func TestDictationInABrowser(t *testing.T) {
-	r := newRig(t, composer.NewMemory(), true)
-	if err := r.b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+	store := composer.NewMemory()
+	r := newRig(t, store, true)
+	r.editor()
+	r.caretAt(0)
+	if err := r.b.SendKeys("#composer-editor", "before after"); err != nil {
 		t.Fatal(err)
 	}
-	// The caret sits between "before " and "after", set with no edit event so
-	// the draft keeps its revision.
-	r.eval(`(() => { const t = document.querySelector('#composer-text'); t.value = 'before after'; t.focus(); t.setSelectionRange(7, 7); return ''; })()`)
+	r.settled(store, "before after")
+	r.caretAt(len("before "))
 	r.record(func() {})
-	r.wait("inserted at the caret", draftText+` === 'before hello worldafter'`)
-	r.eval(`(() => { document.querySelector('#composer-text').focus(); document.execCommand('undo'); return ''; })()`)
-	if got := r.eval(draftText); got != "before after" {
-		t.Fatalf("one undo left %q, want the insertion undone as one step", got)
+	r.wait("inserted at the caret", draftText+` === 'before hello worldafter' && document.querySelector('#composer-editor').textContent === 'before hello worldafter'`)
+	r.eval(`(() => { document.querySelector('#composer-editor').focus(); return ''; })()`)
+	if err := r.b.PressChord("Ctrl+z"); err != nil {
+		t.Fatal(err)
 	}
+	r.wait("one undo takes the insertion back", draftText+` === 'before after' && document.querySelector('#composer-editor').textContent === 'before after'`)
+	r.settled(store, "before after")
+
+	// Unsaved: a key typed while recording, its save held, leaves the
+	// revision as captured but the text changed; the transcript is offered.
+	gate := make(chan struct{})
+	r.holdSaves.Store(&gate)
+	rev := r.eval(revText)
+	r.record(func() {
+		r.caretAt(len("before after"))
+		if err := r.b.SendKeys("#composer-editor", "!"); err != nil {
+			t.Fatal(err)
+		}
+		r.wait("the edit in the draft", draftText+` === 'before after!'`)
+	})
+	r.wait("offered over the unsaved edit", `!document.querySelector('dsh-voice .voice-offer').hidden`)
+	if got := r.eval(revText); got != rev {
+		t.Fatalf("the edit was saved (revision %s, was %s) before the transcript came back", got, rev)
+	}
+	if got := r.eval(draftText); got != "before after!" {
+		t.Fatalf("a transcript over an unsaved edit changed the draft: %q", got)
+	}
+	if err := r.b.Click(`dsh-voice .voice-offer .voice-discard`); err != nil {
+		t.Fatal(err)
+	}
+	r.wait("discarded", `document.querySelector('dsh-voice .voice-offer').hidden`)
+	release(r.holdSaves)
+	r.settled(store, "before after!")
 
 	// Stale: the draft moves to a later revision while recording (the
 	// composer saves the typed text), so the transcript recorded over the
 	// earlier revision is only offered.
 	var typed string
 	r.record(func() {
-		before := r.eval(`document.querySelector('#composer-form').dataset.rev`)
-		if err := r.b.SendKeys("#composer-text", "!"); err != nil {
+		before := r.eval(revText)
+		r.caretAt(len("before after!"))
+		if err := r.b.SendKeys("#composer-editor", "?"); err != nil {
 			t.Fatal(err)
 		}
-		r.wait("the draft saved at a later revision", `document.querySelector('#composer-form').dataset.rev !== '`+before+`'`)
+		r.wait("the draft saved at a later revision", revText+` !== '`+before+`'`)
 		typed = r.eval(draftText)
 	})
 	r.wait("offered", `!document.querySelector('dsh-voice .voice-offer').hidden`)
@@ -275,8 +388,83 @@ func TestDictationInABrowser(t *testing.T) {
 	if got := r.eval(draftText); got != typed {
 		t.Fatalf("discard changed the draft: %q", got)
 	}
-	if n := r.heard.calls.Load(); n != 2 {
-		t.Errorf("the recogniser heard %d recordings, want 2", n)
+	if n := r.heard.calls.Load(); n != 3 {
+		t.Errorf("the recogniser heard %d recordings, want 3", n)
+	}
+	if n := r.sends.Load(); n != 0 {
+		t.Fatalf("dictation sent the draft %d times", n)
+	}
+}
+
+// Escape while the microphone is still being opened, and hiding the page
+// while a recording is being transcribed, discard (x-cua-browser-voice.md
+// sec. 6): the microphone granted after Escape is released unused and nothing
+// records, and the transcript answered after the page was hidden neither goes
+// into the draft nor is offered.
+//
+//dsh:test DH-T-XCUA-10
+func TestDictationDiscardedWhilePending(t *testing.T) {
+	store := composer.NewMemory()
+	r := newRig(t, store, true)
+	r.editor()
+	r.caretAt(0)
+	if err := r.b.SendKeys("#composer-editor", "kept"); err != nil {
+		t.Fatal(err)
+	}
+	r.settled(store, "kept")
+
+	// The microphone is granted only once the test lets it.
+	r.eval(`(() => {
+		const md = navigator.mediaDevices, open = md.getUserMedia.bind(md);
+		md.getUserMedia = async (c) => { const s = await open(c); window.heldMic = s; await new Promise((ok) => { window.releaseMic = ok; }); return s; };
+		return '';
+	})()`)
+	if err := r.b.Click(`dsh-voice .voice-record`); err != nil {
+		t.Fatal(err)
+	}
+	r.wait("the microphone being opened", `!!window.releaseMic && document.querySelector('dsh-voice').opening === true`)
+	if err := r.b.PressChord("Escape"); err != nil {
+		t.Fatal(err)
+	}
+	r.eval(`(() => { window.releaseMic(); delete navigator.mediaDevices.getUserMedia; return ''; })()`)
+	r.wait("the late microphone released unused", `(() => {
+		const v = document.querySelector('dsh-voice');
+		return window.heldMic.getTracks().every((t) => t.readyState === 'ended') && !v.opening && !v.stream && !v.dataset.state && v.bar.hidden && !v.record.hidden;
+	})()`)
+	time.Sleep(300 * time.Millisecond)
+	if got := r.eval(`String(document.querySelector('dsh-voice').dataset.state || '') + String(!!document.querySelector('dsh-voice').stream)`); got != "false" {
+		t.Fatalf("after Escape the control is %q, want idle with no microphone", got)
+	}
+
+	// The recogniser answers only after the page was hidden.
+	hold := make(chan struct{})
+	r.heard.hold.Store(&hold)
+	r.eval(`(() => {
+		const f = window.fetch;
+		window.answers = 0;
+		window.fetch = async (...a) => { const res = await f(...a); res.clone().text().finally(() => { window.answers++; }); return res; };
+		return '';
+	})()`)
+	r.record(func() {})
+	r.wait("transcribing", `document.querySelector('dsh-voice').dataset.state === 'transcribing'`)
+	r.eval(`(() => {
+		Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+		document.dispatchEvent(new Event('visibilitychange'));
+		delete document.visibilityState;
+		return '';
+	})()`)
+	r.wait("the transcription discarded", `!document.querySelector('dsh-voice').dataset.state`)
+	release(&r.heard.hold)
+	r.wait("the late answer", `window.answers === 1`)
+	time.Sleep(500 * time.Millisecond)
+	if got := r.eval(draftText); got != "kept" {
+		t.Fatalf("a transcript answered after the page was hidden changed the draft to %q", got)
+	}
+	if got := r.eval(`String(document.querySelector('dsh-voice .voice-offer').hidden)`); got != "true" {
+		t.Fatal("a transcript answered after the page was hidden was offered")
+	}
+	if n := r.heard.calls.Load(); n != 1 {
+		t.Errorf("the recogniser heard %d recordings, want 1 (none after Escape)", n)
 	}
 	if n := r.sends.Load(); n != 0 {
 		t.Fatalf("dictation sent the draft %d times", n)

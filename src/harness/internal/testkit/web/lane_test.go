@@ -107,6 +107,12 @@ func startLaneTree(t *testing.T, insert string, seed func(t *testing.T, root, wd
 // entries ("- id: ...\n  merge: ...\n") of the profile's own items.
 func startLaneEdits(t *testing.T, insert, edits string, seed func(t *testing.T, root, wd string), children [][]vocab.Message, replies ...vocab.Message) *laneRun {
 	t.Helper()
+	return startLaneFlags(t, insert, edits, seed, children, nil, replies...)
+}
+
+// startLaneFlags is startLaneEdits whose Chromium runs with flags added.
+func startLaneFlags(t *testing.T, insert, edits string, seed func(t *testing.T, root, wd string), children [][]vocab.Message, flags []scenario.BrowserFlag, replies ...vocab.Message) *laneRun {
+	t.Helper()
 	short := shortT{t}
 	work := short.TempDir()
 	wd, lock := filepath.Join(work, "workspace"), filepath.Join(work, "lock")
@@ -155,11 +161,12 @@ func startLaneEdits(t *testing.T, insert, edits string, seed func(t *testing.T, 
 		t.Fatal(err)
 	}
 	in := Start(t, Options{
-		Binary: laneLogBin(t, bin),
-		Home:   root,
-		Replay: laneRecording(t, work, replies, children...),
-		Layers: []string{layer},
-		Env:    []string{"DSH_TEST_RECONNECT_SCALE=0.05"},
+		Binary:       laneLogBin(t, bin),
+		Home:         root,
+		Replay:       laneRecording(t, work, replies, children...),
+		Layers:       []string{layer},
+		Env:          []string{"DSH_TEST_RECONNECT_SCALE=0.05"},
+		BrowserFlags: flags,
 	})
 	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL), work: wd, home: root, bin: bin}
 	// Stop (idempotent) before the proxy closes: the browser must not see the

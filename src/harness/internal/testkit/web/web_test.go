@@ -130,7 +130,7 @@ func overStubs(t *testing.T, p *fakePage) string {
 	require, open := requireBrowser, openPage
 	t.Cleanup(func() { requireBrowser, openPage = require, open })
 	requireBrowser = func(testing.TB) {}
-	openPage = func(context.Context, string) (page, *browser.Browser, error) { return p, nil, nil }
+	openPage = func(context.Context, string, ...browser.Flag) (page, *browser.Browser, error) { return p, nil, nil }
 	return dshbin.Program(t, "./internal/testkit/web/testdata/stubdsh")
 }
 

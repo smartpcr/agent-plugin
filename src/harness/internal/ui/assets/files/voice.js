@@ -4,12 +4,15 @@
 // resamples the capture to the canonical recording (16 kHz mono 16-bit WAV)
 // and posts it as the part "audio" to the action with the draft revision
 // captured when recording began. The text goes to the composer only while the
-// composer form named by "for" still carries that revision, and only through
+// composer form named by "for" still carries that revision and the text it
+// held then (an edit not yet saved counts as a change), and only through
 // a dsh:insert-text event, which the composer island takes at its caret as one
 // undo step (P-35); with no island to take it, the text is appended to the
 // stored draft through composer.draft at that revision and the composer is
 // redrawn through composer.view. A moved draft (a 409) keeps the text here
-// with Insert and Discard. It never writes into the textarea and never sends.
+// with Insert and Discard. A discard also drops a microphone still being opened
+// and a transcription still in flight: neither starts nor inserts after it.
+// It never writes into the textarea and never sends.
 const RATE = 16000;
 const DEVICE = 'dsh.voice:device';
 
@@ -30,7 +33,8 @@ export default class Voice extends HTMLElement {
     this.note.className = 'voice-note';
     this.note.setAttribute('role', 'status');
     this.append(this.record, this.bar, this.offer, this.note);
-    this.onKey = (e) => { if (e.key === 'Escape' && this.stream) this.stop(false); };
+    this.gen = 0;
+    this.onKey = (e) => { if (e.key === 'Escape' && (this.stream || this.opening || this.dataset.state)) this.stop(false); };
     this.onHide = () => { if (document.visibilityState === 'hidden') this.stop(false); };
     document.addEventListener('keydown', this.onKey);
     document.addEventListener('visibilitychange', this.onHide);
@@ -60,6 +64,8 @@ export default class Voice extends HTMLElement {
     const form = this.form();
     if (this.stream || this.opening || !form) return;
     this.rev = form.dataset.rev;
+    this.draft = form.elements.text ? form.elements.text.value : '';
+    const gen = this.gen;
     this.note.textContent = '';
     this.offer.hidden = true;
     const id = localStorage.getItem(DEVICE);
@@ -68,12 +74,13 @@ export default class Voice extends HTMLElement {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: id ? { deviceId: id } : true });
     } catch (e) {
-      this.note.textContent = (this.getAttribute('label-denied') || '') + ' ' + ((e && e.message) || '');
+      if (gen === this.gen && this.isConnected) this.note.textContent = (this.getAttribute('label-denied') || '') + ' ' + ((e && e.message) || '');
       return;
     } finally {
       this.opening = false;
     }
-    if (!this.isConnected) { stream.getTracks().forEach((t) => t.stop()); return; }
+    // Discarded while the microphone was being opened: release it unused.
+    if (gen !== this.gen || !this.isConnected) { stream.getTracks().forEach((t) => t.stop()); return; }
     this.stream = stream;
     const track = stream.getAudioTracks()[0];
     const dev = track && track.getSettings().deviceId;
@@ -102,8 +109,11 @@ export default class Voice extends HTMLElement {
   }
 
   // stop releases the microphone; with keep the capture is posted, otherwise
-  // it is dropped.
+  // it is dropped along with any microphone being opened and any transcription
+  // in flight (the generation they captured is no longer current).
   stop(keep) {
+    this.gen++;
+    if (!keep && this.dataset.state === 'transcribing') delete this.dataset.state;
     if (!this.stream) return;
     this.stream.getTracks().forEach((t) => t.stop());
     this.stream = null;
@@ -115,10 +125,11 @@ export default class Voice extends HTMLElement {
     this.bar.hidden = true;
     this.record.hidden = false;
     delete this.dataset.state;
-    if (keep) this.post(wav(chunks, rate), this.rev);
+    if (keep) this.post(wav(chunks, rate), this.rev, this.draft);
   }
 
-  async post(body, rev) {
+  async post(body, rev, draft) {
+    const gen = this.gen;
     const form = this.form();
     const max = Number(this.getAttribute('max-bytes') || 0);
     if (!form || (max && body.byteLength > max)) {
@@ -138,8 +149,8 @@ export default class Voice extends HTMLElement {
     } catch (_) {
       res = null;
     }
+    if (gen !== this.gen || !this.isConnected) return;
     delete this.dataset.state;
-    if (!this.isConnected) return;
     const doc = html ? new DOMParser().parseFromString(html, 'text/html') : null;
     const out = doc && doc.querySelector('#speech-transcript');
     if (!res || !res.ok || !out) {
@@ -147,14 +158,15 @@ export default class Voice extends HTMLElement {
       this.note.textContent = why || this.getAttribute('label-failed') || '';
       return;
     }
-    this.place(out.textContent, out.dataset.revision);
+    this.place(out.textContent, out.dataset.revision, draft);
   }
 
   // place gives text to the composer when the form still carries the revision
-  // it was recorded over, and offers it otherwise.
-  async place(text, rev) {
+  // and the text it was recorded over, and offers it otherwise.
+  async place(text, rev, draft) {
     const form = this.form();
-    const got = text && form && rev === form.dataset.rev ? await deliver(form, text, rev) : 'stale';
+    const same = form && rev === form.dataset.rev && (!form.elements.text || form.elements.text.value === draft);
+    const got = text && same ? await deliver(form, text, rev) : 'stale';
     if (got !== 'done' && this.isConnected) this.keep(text, got);
   }
 

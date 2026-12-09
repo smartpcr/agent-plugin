@@ -149,12 +149,16 @@ func (r speechRecogniser) layer(t *testing.T, command string) string {
 
 // speechLeftovers are the recordings a run leaves: audio files under home and
 // the command provider's run directories (speech-* under the temporary
-// directory) that were not in before.
+// directory) that were not in before. A home it cannot read throughout fails
+// the test: an unread directory is not one without recordings.
 func speechLeftovers(t *testing.T, home string, before map[string]bool) []string {
 	t.Helper()
 	var out []string
-	_ = filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
+	err := filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
 			switch strings.ToLower(filepath.Ext(path)) {
 			case ".wav", ".webm", ".ogg", ".pcm":
 				out = append(out, path)
@@ -162,6 +166,9 @@ func speechLeftovers(t *testing.T, home string, before map[string]bool) []string
 		}
 		return nil
 	})
+	if err != nil {
+		t.Fatalf("cleanup: reading the home for recordings: %v", err)
+	}
 	for dir := range speechRunDirs() {
 		if !before[dir] {
 			out = append(out, dir)
@@ -172,6 +179,7 @@ func speechLeftovers(t *testing.T, home string, before map[string]bool) []string
 
 func speechRunDirs() map[string]bool {
 	dirs := map[string]bool{}
+	// Glob fails only on a malformed pattern, and this one is fixed.
 	matches, _ := filepath.Glob(filepath.Join(os.TempDir(), "speech-*"))
 	for _, m := range matches {
 		dirs[m] = true
@@ -238,6 +246,39 @@ func dictationCases(t *testing.T, s *scenario.S, rec speechRecogniser, drive *ch
 	var value, rev string
 	draft := func() string { drive.eval(t, `document.querySelector('#composer-text').value`, &value); return value }
 	revision := func() string { drive.eval(t, `document.querySelector('#composer-form').dataset.rev`, &rev); return rev }
+	// caretAt focuses the composer's visible editor and puts the caret n
+	// characters into its text, as a click there does.
+	caretAt := func(n int) {
+		t.Helper()
+		drive.eval(t, fmt.Sprintf(`(() => {
+			const e = document.querySelector('#composer-editor');
+			e.focus();
+			const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+			let left = %d, node;
+			while ((node = w.nextNode())) {
+				if (left <= node.length) { getSelection().collapse(node, left); return ''; }
+				left -= node.length;
+			}
+			getSelection().selectAllChildren(e);
+			getSelection().collapseToEnd();
+			return '';
+		})()`, n), &value)
+		drive.awaitTrue(t, time.Minute, fmt.Sprintf("the caret at %d", n), fmt.Sprintf(`document.querySelector('#composer-text').selectionStart === %d`, n))
+	}
+	// settled waits until the draft reads text and its revision has held for
+	// longer than the composer's save delay, so no save is still to come.
+	settled := func(what, text string) {
+		t.Helper()
+		drive.awaitTrue(t, time.Minute, what, fmt.Sprintf(`document.querySelector('#composer-text').value === %q`, text))
+		for last, deadline := revision(), time.Now().Add(time.Minute); ; {
+			time.Sleep(1500 * time.Millisecond)
+			if now := revision(); now == last {
+				return
+			} else if last = now; time.Now().After(deadline) {
+				t.Fatalf("%s: the draft revision never settled", what)
+			}
+		}
+	}
 	// record clicks the microphone, lets it hear more than the clip's
 	// second, runs during and stops. The shell loads an island's module when
 	// its element comes into view, so the control is scrolled to first, as a
@@ -265,7 +306,13 @@ func dictationCases(t *testing.T, s *scenario.S, rec speechRecogniser, drive *ch
 	if seat != "after the picker" {
 		t.Errorf("case 1: the microphone control is %s", seat)
 	}
-	drive.eval(t, `(() => { const t = document.querySelector('#composer-text'); t.value = 'before after'; t.focus(); t.setSelectionRange(7, 7); return ''; })()`, &value)
+	drive.awaitTrue(t, time.Minute, "case 1: the composer's editor", `document.querySelector('dsh-composer[data-ready="yes"] #composer-editor[contenteditable="true"]')`)
+	caretAt(0)
+	if err := b.SendKeys("#composer-editor", "before after"); err != nil {
+		t.Fatal(err)
+	}
+	settled("case 1: the typed draft saved", "before after")
+	caretAt(len("before "))
 	record(func() {})
 	drive.awaitTrue(t, 5*time.Minute, "case 1: the transcript inserted", `document.querySelector('#composer-text').value !== 'before after'`)
 	inserted := draft()
@@ -274,16 +321,19 @@ func dictationCases(t *testing.T, s *scenario.S, rec speechRecogniser, drive *ch
 	} else if missing := missingWords(inserted[7:len(inserted)-5], rec.words); len(missing) != 0 {
 		t.Errorf("case 1: the draft reads %q, missing the clip's words %q at the caret", inserted, missing)
 	}
-	drive.eval(t, `(() => { const t = document.querySelector('#composer-text'); t.focus(); document.execCommand('undo'); return t.value; })()`, &value)
-	if value != "before after" {
-		t.Errorf("case 1: one undo left %q, want the draft before the insertion", value)
+	drive.eval(t, `(() => { document.querySelector('#composer-editor').focus(); return ''; })()`, &value)
+	if err := b.PressChord("Ctrl+z"); err != nil {
+		t.Fatal(err)
 	}
+	drive.awaitTrue(t, time.Minute, "case 1: one undo takes the insertion back", `document.querySelector('#composer-text').value === 'before after' && document.querySelector('#composer-editor').textContent === 'before after'`)
+	settled("case 1: the undone draft saved", "before after")
 
 	// (2) Typing during the recording saves the draft at a later revision.
 	var typed string
 	record(func() {
 		at := revision()
-		if err := b.SendKeys("#composer-text", " typed"); err != nil {
+		caretAt(len("before after"))
+		if err := b.SendKeys("#composer-editor", " typed"); err != nil {
 			t.Fatal(err)
 		}
 		drive.awaitTrue(t, time.Minute, "case 2: the typed draft saved", fmt.Sprintf(`document.querySelector('#composer-form').dataset.rev !== %q`, at))
