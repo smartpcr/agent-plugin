@@ -144,6 +144,8 @@ type bcsState struct {
 	last        tools.Result
 	promptsSeen int
 	calls       int
+	// lastURL is the URL the last navigation asked for.
+	lastURL string
 
 	suite   conformance.Suite
 	failed  map[string]error
@@ -316,6 +318,7 @@ func (s *bcsState) call(name, args string) error {
 }
 
 func (s *bcsState) navigate(url string) error {
+	s.lastURL = url
 	return s.call(browser.ToolNavigate, fmt.Sprintf(`{"url":%q}`, url))
 }
 
@@ -376,8 +379,13 @@ func (s *bcsState) allowedByGrant(origin string) error {
 	if r.IsError || r.Approval != string(approval.OutcomeAllowedByGrant) || r.Grant != g.ID {
 		return fmt.Errorf("the navigation %+v, want allowed by the grant %s", r, g.ID)
 	}
-	if !strings.Contains(r.Text, "a.example/docs") {
-		return fmt.Errorf("the navigation's result %q does not show the page it loaded", r.Text)
+	if s.lastURL == "" || !strings.Contains(r.Text, s.lastURL) {
+		return fmt.Errorf("the navigation's result %q does not show the page it loaded (%q)", r.Text, s.lastURL)
+	}
+	if pg, err := s.seam.For(context.Background(), bcsSession); err != nil {
+		return err
+	} else if p, err := pg.Page(context.Background(), ""); err != nil || p.Origin != origin || p.URL != s.lastURL {
+		return fmt.Errorf("the browser shows %+v (%v), want %s of %s", p, err, s.lastURL, origin)
 	}
 	return nil
 }
