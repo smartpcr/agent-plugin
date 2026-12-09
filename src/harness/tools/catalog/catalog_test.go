@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/release/catalogs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -119,6 +120,33 @@ func TestCataloguesEqualCommittedFiles(t *testing.T) {
 		if f.Name == catalogs.ToolsFile && !bytes.Contains(f.Data, []byte("## zz_fake_tool")) {
 			t.Error("the tools catalogue does not list the tool the fixture registered")
 		}
+	}
+}
+
+// INV-M5-8 (DH-ADR-29, DH-D-PTC-6) over the composed tool catalogue: with every
+// shipped preset's tools and the optional script-hosting and delegation
+// families (subagent, team, workflow, program) mounted, the tools declaring the
+// job form are exactly [workflow].
+func TestOnlyWorkflowDeclaresTheJobFormInTheComposedCatalogue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	var mount []catalog.Item
+	for _, family := range [][]catalog.Item{builtin.Subagent(), builtin.Team(), builtin.Workflow(), builtin.Program()} {
+		mount = append(mount, family...)
+	}
+	src, err := catalogs.Live(ctx, mount...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all, job []string
+	for _, e := range src.Tools {
+		all = append(all, e.Name)
+		if e.Hosts == tools.HostsJob {
+			job = append(job, e.Name)
+		}
+	}
+	if !slices.Equal(job, []string{"workflow"}) {
+		t.Fatalf("tools declaring the job form %v, want [workflow]; catalogue %v", job, all)
 	}
 }
 

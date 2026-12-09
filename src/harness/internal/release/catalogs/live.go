@@ -37,8 +37,9 @@ import (
 // command tree, and the tool registry of a headless launch in a scratch home
 // with one agent per shipped preset, so every tool those presets mount is
 // declared. Each extra item is mounted as one more top-level entry of that
-// launch (a fixture composition's tool, in the gate test); it is not listed
-// among the configuration items.
+// launch (a fixture composition's tool, in the gate test, or an optional item
+// of the build catalogue, mounted by its name); it is not listed among the
+// configuration items.
 func Live(ctx context.Context, extra ...catalog.Item) (Sources, error) {
 	var s Sources
 	for _, set := range builtin.Sets() {
@@ -91,7 +92,21 @@ func liveTools(ctx context.Context, extra []catalog.Item) (out []tools.Entry, er
 	if err != nil {
 		return nil, err
 	}
-	cat, err := catalog.Build(append(builtin.Sets(), append([]catalog.Item{probe}, extra...))...)
+	// An extra item the build catalogue already declares (an optional family's
+	// item) is mounted by name, not declared again.
+	inBuild := map[string]bool{}
+	for _, set := range builtin.Sets() {
+		for _, it := range set {
+			inBuild[it.Name] = true
+		}
+	}
+	added := []catalog.Item{probe}
+	for _, it := range extra {
+		if !inBuild[it.Name] {
+			added = append(added, it)
+		}
+	}
+	cat, err := catalog.Build(append(builtin.Sets(), added)...)
 	if err != nil {
 		return nil, err
 	}

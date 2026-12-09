@@ -17,7 +17,7 @@ Evidence record of [impl.md DH-S-52](../../../harness/impl.md#dh-s-52), a build 
 | 52.7 | DH-D-CONNECT-5 |  |  |
 | 52.8 | DH-D-EXT-7 |  |  |
 | 52.9 | DH-D-EXT-8 |  |  |
-| 52.10 | DH-D-PTC-6 |  | Job form of `workflow` (C196; DH-ADR-29, INV-M5-8). Unit: `TestStoppedBackgroundJobRefusesItsToken`, `TestSettledBackgroundJobRevokesItsToken`, `TestOnlyWorkflowDeclaresTheJobForm`, `TestBackgroundRunOutputsNarrationAndMemberLines` (DH-T-PTC-13). Scenarios for 58.5: `TestBackgroundWorkflowObservedThenStopped` (DH-E-PTC-6), `TestPersonStopsSubagentJobAndWorkflow` (DH-E-UIWORK-2). Manual check owed at 58.5, not yet run: stop a background workflow from the jobs list; a later call with its token is refused `tools/token-rejected` (row goes to the register when seen). |
+| 52.10 | DH-D-PTC-6 |  | Job form of `workflow` (C196; DH-ADR-29, INV-M5-8). Unit: `TestStoppedBackgroundJobRefusesItsToken` (SQLite home, `workflow.runs` folded from the reopened store), `TestSettledBackgroundJobRevokesItsToken`, `TestBackgroundNestedCallKeepsTheHostingCallAsParent` (P-21), `TestOnlyWorkflowDeclaresTheJobForm`, `TestOnlyWorkflowDeclaresTheJobFormInTheComposedCatalogue` (INV-M5-8), `TestBackgroundRunOutputsNarrationAndMemberLines` (DH-T-PTC-13). Scenarios for 58.5: `TestBackgroundWorkflowObservedThenStopped` (DH-E-PTC-6), `TestPersonStopsSubagentJobAndWorkflow` (DH-E-UIWORK-2). Manual check owed at 58.5, not yet run: stop a background workflow from the jobs list; a later call with its token is refused `tools/token-rejected` (row goes to the register when seen). |
 | 52.11 | DH-D-BOOT-10 |  |  |
 | 52.12 | DH-D-BUNDLE-10 |  |  |
 | 52.13 | DH-D-UISET-7, DH-D-UIWORK-6 |  |  |

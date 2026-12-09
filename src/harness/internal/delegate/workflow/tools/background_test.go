@@ -101,21 +101,25 @@ func (r *rig) runRows(t *testing.T) workflow.Runs {
 	return s
 }
 
-// DH-T-PTC-13 (M5-TC-20, DH-D-PTC-6, DH-ADR-29, INV-M5-8): a background
-// workflow returns its job id at once; cancelling the turn does not stop it;
-// its token outlives the call and its step view, so the script still calls
-// tools; the job is stopped, its outcome is killed, the token is refused from
-// then on, and workflow.runs has the run as background under the job id,
-// settled cancelled. The DH-E-PTC-6 scenario runs the same flow against the
-// built binary.
+// DH-T-PTC-13 (M5-TC-20, DH-D-PTC-6, DH-ADR-29, INV-M5-8), scenario "Stopped
+// job's token refused" on a SQLite home: a background workflow returns its job
+// id at once; cancelling the turn does not stop it; its token outlives the call
+// and its step view, so the script still calls tools; the job is stopped, its
+// outcome is killed, the token is refused tools/token-rejected from then on
+// (P-22), and workflow.runs folded from the reopened store has the run as
+// background under the job id, settled cancelled. The DH-E-PTC-6 scenario runs
+// the same flow against the built binary.
 //
 //dsh:test DH-T-PTC-13
 func TestStoppedBackgroundJobRefusesItsToken(t *testing.T) {
-	r, reg := newBackgroundRig(t)
 	keep := filepath.Join(t.TempDir(), "kept")
+	in := map[string]any{"meta": map[string]string{"name": "demo", "description": "a test run"},
+		"script": "keep " + keep + "\nhang\n", "interpreter": "test", "run_in_background": true}
+	home := newStoredHome(t, in)
+	r, reg := newBackgroundRig(t)
+	r.log.next = home.sess
 	turn, endTurn := context.WithCancel(context.Background())
-	res := r.callArgs(t, turn, map[string]any{"meta": map[string]string{"name": "demo", "description": "a test run"},
-		"script": "keep " + keep + "\nhang\n", "interpreter": "test", "run_in_background": true})
+	res := r.callArgs(t, turn, in)
 	endTurn()
 	out, ok := res.Value.(wtools.Result)
 	if res.IsError || !ok || out.JobID == "" || out.RunID == "" || out.Stop != "running" || !strings.Contains(res.Text, out.JobID) {
@@ -146,9 +150,10 @@ func TestStoppedBackgroundJobRefusesItsToken(t *testing.T) {
 	if !rejected(t, keep) {
 		t.Fatal("a stopped job's token was accepted")
 	}
-	row, _ = r.runRows(t).Run(out.RunID)
-	if row.State != workflow.StateSettled || row.Stop != workflow.StopCancelled || row.JobID != out.JobID {
-		t.Fatalf("settled row %+v", row)
+	row, ok = foldRuns(home.reread(t)).Run(out.RunID)
+	if !ok || !row.Background || row.HostingCall != "wf-call-1" || row.State != workflow.StateSettled ||
+		row.Stop != workflow.StopCancelled || row.JobID != out.JobID {
+		t.Fatalf("stored workflow.runs row %+v", row)
 	}
 }
 
@@ -208,20 +213,12 @@ func TestSettledBackgroundJobRevokesItsToken(t *testing.T) {
 func TestBackgroundNestedCallKeepsTheHostingCallAsParent(t *testing.T) {
 	ctx := context.Background()
 	const c = "wf-call-1"
-	path := filepath.Join(t.TempDir(), "dsh.db")
-	ss, closeHome := openHome(t, path)
-	h, err := ss.Create(ctx, nil, session.CreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = h.Close(ctx) })
 	gate := filepath.Join(t.TempDir(), "gate")
 	in := map[string]any{"meta": map[string]string{"name": "demo", "description": "a test run"},
 		"script": "await " + gate + "\ncall read_file {\"path\":\"late.txt\"}\n", "interpreter": "test", "run_in_background": true}
-	sess, _ := ss.Get(h.ID())
-	askWorkflow(t, sess, c, in)
+	home := newStoredHome(t, in)
 	r, reg := newBackgroundRig(t)
-	r.log.next = sess
+	r.log.next = home.sess
 	res := r.callArgs(t, ctx, in)
 	out, ok := res.Value.(wtools.Result)
 	if res.IsError || !ok || out.JobID == "" {
@@ -236,25 +233,8 @@ func TestBackgroundNestedCallKeepsTheHostingCallAsParent(t *testing.T) {
 	if v, err := reg.Wait(wctx, jobs.ID(out.JobID), jobs.AgentCaller(owner)); err != nil || v.Status != jobs.StatusCompleted {
 		t.Fatalf("job %+v, %v; want completed", v, err)
 	}
-	if err := h.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := closeHome(); err != nil {
-		t.Fatal(err)
-	}
-
-	ss, _ = openHome(t, path)
-	rd, done, err := ss.OpenRead(ctx, h.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer done()
-	evs, err := rd.Read(ctx, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var calls, results, starts int
-	for _, ev := range evs {
+	for _, ev := range home.reread(t) {
 		switch ev.Type() {
 		case tools.NestedCallType.Name():
 			p, err := tools.NestedCallType.As(ev)
@@ -296,6 +276,64 @@ func openHome(t *testing.T, path string) (session.Service, func() error) {
 	t.Cleanup(root.Dispose)
 	scope.NewTable(root)
 	return session.NewService(root, h, session.Config{}), closeHome
+}
+
+// storedHome is a session on a SQLite home whose turn asks for workflow call
+// wf-call-1 with the args in, for the rig's log to forward its events to.
+type storedHome struct {
+	path      string
+	closeHome func() error
+	h         session.Handle
+	sess      session.Session
+}
+
+func newStoredHome(t *testing.T, in map[string]any) *storedHome {
+	t.Helper()
+	s := &storedHome{path: filepath.Join(t.TempDir(), "dsh.db")}
+	var ss session.Service
+	ss, s.closeHome = openHome(t, s.path)
+	h, err := ss.Create(context.Background(), nil, session.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close(context.Background()) })
+	s.h = h
+	s.sess, _ = ss.Get(h.ID())
+	askWorkflow(t, s.sess, "wf-call-1", in)
+	return s
+}
+
+// reread closes the session and its home, reopens the home and returns every
+// event the session stored.
+func (s *storedHome) reread(t *testing.T) []event.Event {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.h.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.closeHome(); err != nil {
+		t.Fatal(err)
+	}
+	ss, _ := openHome(t, s.path)
+	rd, done, err := ss.OpenRead(ctx, s.h.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	evs, err := rd.Read(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evs
+}
+
+// foldRuns is the workflow.runs fold over stored events.
+func foldRuns(evs []event.Event) workflow.Runs {
+	var s workflow.Runs
+	for _, ev := range evs {
+		s, _ = workflow.ApplyRuns(s, ev)
+	}
+	return s
 }
 
 // askWorkflow appends the turn whose assistant message asks for the workflow
