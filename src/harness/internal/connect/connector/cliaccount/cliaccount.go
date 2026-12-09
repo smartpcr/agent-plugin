@@ -40,7 +40,20 @@ const (
 	ReasonOutputTooLarge herr.Reason = "connector/output-too-large"
 	// ReasonCommandFailed: an account command failed.
 	ReasonCommandFailed herr.Reason = "connector/command-failed"
+	// ReasonTreeSurvivors: an account command's process tree was not
+	// confirmed gone, so no other command of the CLI starts until it is.
+	ReasonTreeSurvivors herr.Reason = "connector/tree-survivors"
 )
+
+// Unconfirmed is a Runner's error when the command's process tree was not
+// confirmed gone after it ended; Retry stops the tree again.
+type Unconfirmed struct {
+	Err   error
+	Retry func(context.Context) error
+}
+
+func (u *Unconfirmed) Error() string { return "process tree not confirmed gone: " + u.Err.Error() }
+func (u *Unconfirmed) Unwrap() error { return u.Err }
 
 // Limits of an account command (connector.cli); a zero field is the default.
 type Limits struct {
@@ -94,7 +107,10 @@ type Service struct {
 
 type reg struct {
 	Registration
-	op       chan struct{} // one account operation at a time; a waiter can give up
+	op chan struct{} // one account operation at a time; a waiter can give up
+	// cleanup, read and written only while holding op, stops a previous
+	// command's tree that was not confirmed gone.
+	cleanup  func(context.Context) error
 	mu       sync.Mutex
 	lastFail string
 }
@@ -160,6 +176,14 @@ func (s *Service) Run(ctx context.Context, name string, args []string, interacti
 		return nil, context.Cause(ctx)
 	}
 	defer func() { <-r.op }()
+	if r.cleanup != nil {
+		if err := r.cleanup(ctx); err != nil {
+			err = herr.Newf(ReasonTreeSurvivors, "CLI %s: an earlier command's process tree is still not confirmed gone: %v", name, err)
+			r.setFail(err)
+			return nil, err
+		}
+		r.cleanup = nil
+	}
 	d := r.Limits.CommandTimeout
 	if interactive {
 		d = r.Limits.InteractiveTimeout
@@ -168,7 +192,11 @@ func (s *Service) Run(ctx context.Context, name string, args []string, interacti
 	defer cancel()
 	out := &capped{max: r.Limits.MaxStdoutBytes, cancel: cancel}
 	err = s.run(ctx, Command{Argv: append([]string{r.Path}, args...), WriteRoots: r.WriteRoots}, out)
+	var u *Unconfirmed
 	switch {
+	case errors.As(err, &u):
+		r.cleanup = u.Retry
+		err = herr.Newf(ReasonTreeSurvivors, "CLI %s: its process tree is not confirmed gone: %v", name, u.Err)
 	case out.over:
 		err = herr.Newf(ReasonOutputTooLarge, "CLI %s wrote more than %d bytes", name, r.Limits.MaxStdoutBytes)
 	case errors.Is(context.Cause(ctx), errDeadline):
@@ -176,13 +204,17 @@ func (s *Service) Run(ctx context.Context, name string, args []string, interacti
 	case err != nil && herr.Kind(err) == "":
 		err = herr.Newf(ReasonCommandFailed, "CLI %s failed: %v", name, err)
 	}
-	r.mu.Lock()
-	r.lastFail = string(herr.Kind(err))
-	r.mu.Unlock()
+	r.setFail(err)
 	if err != nil {
 		return nil, err
 	}
 	return out.buf, nil
+}
+
+func (r *reg) setFail(err error) {
+	r.mu.Lock()
+	r.lastFail = string(herr.Kind(err))
+	r.mu.Unlock()
 }
 
 var errDeadline = errors.New("deadline")

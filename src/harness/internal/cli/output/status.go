@@ -190,6 +190,7 @@ var codes = map[herr.Reason]int{
 	"connector/digest-mismatch":  Invalid,
 	"connector/output-too-large": Limit,
 	"connector/remote-skillset":  Denied,
+	"connector/tree-survivors":   Failed,
 	"connector/unknown-cli":      Invalid,
 
 	"listen/bind-invalid":     Config,

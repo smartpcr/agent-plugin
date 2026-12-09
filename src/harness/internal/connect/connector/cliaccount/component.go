@@ -128,7 +128,11 @@ func HostRunner(scope *cordis.Context) Runner {
 			return err
 		}
 		werr := proc.Wait()
-		_ = proc.Stop(context.WithoutCancel(ctx), nil)
+		// Wait covers the direct child only; Stop confirms the whole tree is
+		// gone, and a tree it cannot confirm keeps the CLI's next command out.
+		if serr := proc.Stop(context.WithoutCancel(ctx), nil); serr != nil {
+			return &Unconfirmed{Err: serr, Retry: func(ctx context.Context) error { return proc.Stop(ctx, nil) }}
+		}
 		if werr != nil {
 			return werr
 		}

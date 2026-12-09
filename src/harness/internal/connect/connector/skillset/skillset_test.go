@@ -70,6 +70,14 @@ func archive(t *testing.T, dir string, entries ...entry) string {
 	return p
 }
 
+// newService is a Service over root that releases its references when t ends,
+// before root is removed.
+func newService(t *testing.T, root string) *skillset.Service {
+	s := skillset.New(root)
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
 var good = []entry{
 	{name: "vendor-skills-abc/", typ: tar.TypeDir},
 	{name: "vendor-skills-abc/guide/SKILL.md", body: "# Guide\n"},
@@ -80,7 +88,7 @@ var good = []entry{
 func TestSkillSetOnlyFromLocalDirectory(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "skills")
-	s := skillset.New(root)
+	s := newService(t, root)
 	pin := "sha256:" + strings.Repeat("0", 64)
 	for _, src := range []string{"https://codeload.github.com/vendor/skills/tar.gz/abc", "file:///tmp/set.tar.gz"} {
 		if err := s.Register(skillset.Set{Name: "vendor", Source: src, Digest: pin}); !herr.Has(err, skillset.ReasonRemoteSkillset) {
@@ -144,7 +152,7 @@ func TestTamperedManifestIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "skills")
-			s := skillset.New(root)
+			s := newService(t, root)
 			src := archive(t, t.TempDir(), good...)
 			in, err := skillset.Inspect(ctx, src, 0)
 			if err != nil {
@@ -187,7 +195,7 @@ func TestTamperedManifestIsRefused(t *testing.T) {
 func TestDigestMismatchWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "skills")
-	s := skillset.New(root)
+	s := newService(t, root)
 	srcDir := filepath.Join(t.TempDir(), "src")
 	if err := os.MkdirAll(filepath.Join(srcDir, "guide"), 0o755); err != nil {
 		t.Fatal(err)
@@ -215,6 +223,7 @@ func TestDigestMismatchWritesNothing(t *testing.T) {
 		t.Fatalf("the installed set was disturbed: %v", err)
 	}
 	entries, _ := os.ReadDir(root)
+	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == ".refs" })
 	if len(entries) != 1 || entries[0].Name() != "vendor" {
 		t.Fatalf("root holds %v, want only the installed set", entries)
 	}
@@ -237,7 +246,7 @@ func TestBadArchivesAreRefused(t *testing.T) {
 	for name, entries := range cases {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "skills")
-			s := skillset.New(root)
+			s := newService(t, root)
 			src := archive(t, t.TempDir(), entries...)
 			if err := s.Register(skillset.Set{Name: "vendor", Source: src, Digest: "sha256:" + strings.Repeat("0", 64), MaxBytes: 64}); err != nil {
 				t.Fatal(err)
@@ -303,18 +312,9 @@ func TestRegistrantLoadsCheckedSkills(t *testing.T) {
 	}
 }
 
-// The registrant's retention step removes, once stale, the installed sets no
-// longer configured and an interrupted install's staging copies; a configured
-// set is kept whatever its age, as are recent and foreign entries. The step
-// goes when the registrant unloads.
-func TestRetentionSweepsUnconfiguredSets(t *testing.T) {
-	ctx := context.Background()
-	root := cordis.New()
-	root.Loggers().ClearExporters()
-	t.Cleanup(root.Dispose)
-	if _, err := skill.Key.Provide(root, skill.New(skill.Default(), nil)); err != nil {
-		t.Fatal(err)
-	}
+// newCollector is a retention collector over a fresh home.
+func newCollector(t *testing.T) *retention.Collector {
+	t.Helper()
 	l := temphome.New(t)
 	bs, err := blob.New(l)
 	if err != nil {
@@ -324,7 +324,69 @@ func TestRetentionSweepsUnconfiguredSets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := retention.Key.Provide(root, c); err != nil {
+	return c
+}
+
+// loads is signalled each time a fiber under root becomes active.
+func loads(t *testing.T, root *cordis.Context) <-chan struct{} {
+	ch := make(chan struct{}, 1)
+	t.Cleanup(root.Internal().OnStatus(func(_ *cordis.Fiber, _, next cordis.FiberState) {
+		if next == cordis.Active {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	return ch
+}
+
+// runsStep reports whether a run of c runs step, running c again after each
+// load under root until the registrant's injection has settled.
+func runsStep(t *testing.T, c *retention.Collector, step string, loaded <-chan struct{}) bool {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		r, err := c.Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(r.Steps, step) {
+			return true
+		}
+		select {
+		case <-loaded:
+		case <-timeout:
+			return false
+		}
+	}
+}
+
+// writeManifest makes dir look like publish wrote it for set.
+func writeManifest(t *testing.T, dir, set string) {
+	t.Helper()
+	b, err := json.Marshal(skillset.Manifest{Name: set})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, skillset.ManifestName), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The registrant's retention step follows the collector: registered when one
+// is provided after the registrant loaded and moved to one that replaces it.
+// Once stale it removes what publish wrote and nothing references: a set no
+// longer configured and an interrupted install's staging copies. A
+// configured set is kept whatever its age, as are recent entries and those
+// publish did not write, lowercase or not. The step goes when the registrant
+// unloads.
+func TestRetentionSweepsUnconfiguredSets(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	if _, err := skill.Key.Provide(root, skill.New(skill.Default(), nil)); err != nil {
 		t.Fatal(err)
 	}
 	src := archive(t, t.TempDir(), entry{name: "set/guide/SKILL.md", body: "---\ndescription: d\n---\nbody\n"})
@@ -333,47 +395,78 @@ func TestRetentionSweepsUnconfiguredSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(t.TempDir(), "skills")
-	for _, d := range []string{"gone", ".vendor-123", ".vendor-456.old", "fresh", "Foreign"} {
-		if err := os.MkdirAll(filepath.Join(dir, d, "x"), 0o755); err != nil {
+	for _, d := range []string{"gone", ".vendor-123", ".vendor-456.old", "fresh", "Foreign", "notes", "mislabelled"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	writeManifest(t, filepath.Join(dir, "gone"), "gone")
+	writeManifest(t, filepath.Join(dir, ".vendor-123"), "vendor")
+	writeManifest(t, filepath.Join(dir, "fresh"), "fresh")
+	writeManifest(t, filepath.Join(dir, "mislabelled"), "other")
+	if err := os.WriteFile(filepath.Join(dir, "notes", "todo.md"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	f, err := root.Use(skillset.Component, skillset.Config{Root: dir, Sets: []skillset.Set{{Name: "vendor", Source: src, Digest: in.Digest}}})
 	if err == nil {
+		t.Cleanup(f.Dispose)
 		err = f.Wait()
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
+	step := skillset.ComponentName + ":" + dir
+	loaded := loads(t, root)
+	first, second := newCollector(t), newCollector(t)
+	h, err := retention.Key.Provide(root, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !runsStep(t, first, step, loaded) {
+		t.Fatal("a collector provided after the registrant loaded never ran its step")
+	}
+	h.Dispose()
+	if _, err := retention.Key.Provide(root, second); err != nil {
+		t.Fatal(err)
+	}
+	if !runsStep(t, second, step, loaded) {
+		t.Fatal("the replacing collector never ran the registrant's step")
+	}
+	if r, err := first.Run(ctx); err != nil || slices.Contains(r.Steps, step) {
+		t.Fatalf("the replaced collector ran %+v, %v; want the step gone", r, err)
+	}
+
 	stale := time.Now().Add(-2 * skillset.StaleAfter)
-	for _, d := range []string{"vendor", "gone", ".vendor-123", ".vendor-456.old", "Foreign"} {
+	for _, d := range []string{"vendor", "gone", ".vendor-123", ".vendor-456.old", "Foreign", "notes", "mislabelled"} {
 		if err := os.Chtimes(filepath.Join(dir, d), stale, stale); err != nil {
 			t.Fatal(err)
 		}
 	}
-	r, err := c.Run(ctx)
-	if err != nil || !slices.Contains(r.Steps, skillset.ComponentName+":"+dir) {
-		t.Fatalf("run = %+v, %v; want the registrant's step", r, err)
+	if !runsStep(t, second, step, loaded) {
+		t.Fatal("the step did not run")
 	}
 	var left []string
 	ents, _ := os.ReadDir(dir)
 	for _, e := range ents {
 		left = append(left, e.Name())
 	}
-	if want := []string{"Foreign", "fresh", "vendor"}; !slices.Equal(left, want) {
+	if want := []string{".refs", "Foreign", "fresh", "mislabelled", "notes", "vendor"}; !slices.Equal(left, want) {
 		t.Fatalf("left %v; want %v", left, want)
 	}
+	if b, err := os.ReadFile(filepath.Join(dir, "notes", "todo.md")); err != nil || string(b) != "mine" {
+		t.Fatalf("a directory publish did not write was disturbed: %q, %v", b, err)
+	}
 	f.Dispose()
-	if r, err := c.Run(ctx); err != nil || len(r.Steps) != 0 {
+	if r, err := second.Run(ctx); err != nil || len(r.Steps) != 0 {
 		t.Fatalf("after unload run = %+v, %v; want no step", r, err)
 	}
 }
 
 // Sessions on one home share the install root, and the retention duty runs in
-// whichever of them holds the lease, judging "configured" by its own sets. A
-// set another live session uses is kept, since each use refreshes it; one
-// swept while that session was idle is reinstalled from its pinned source at
-// its next use.
+// whichever holds the lease, knowing only its own sets. A set another live
+// service installed is referenced home-wide, so a sweep keeps it however
+// idle; once that service closes, the set is no one's and goes.
 func TestSweepSparesAnotherSessionsSet(t *testing.T) {
 	ctx := context.Background()
 	src := archive(t, t.TempDir(), entry{name: "set/guide/SKILL.md", body: "# Guide\n"})
@@ -382,11 +475,15 @@ func TestSweepSparesAnotherSessionsSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(t.TempDir(), "skills")
-	user, sweeper := skillset.New(root), skillset.New(root)
+	user, sweeper := newService(t, root), newService(t, root)
 	if err := user.Register(skillset.Set{Name: "vendor", Source: src, Digest: in.Digest}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := user.Install(ctx, "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	// The archive moves away: the installed copy is now the only one.
+	if err := os.Remove(src); err != nil {
 		t.Fatal(err)
 	}
 	installed := filepath.Join(root, "vendor")
@@ -394,24 +491,24 @@ func TestSweepSparesAnotherSessionsSet(t *testing.T) {
 	if err := os.Chtimes(installed, stale, stale); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := user.Load(ctx, "vendor"); err != nil {
-		t.Fatal(err)
+	cutoff := time.Now().Add(-skillset.StaleAfter)
+	if n, err := sweeper.Sweep(ctx, cutoff); err != nil || n != 0 {
+		t.Fatalf("sweep of another service's idle set removed %d, %v; want it kept", n, err)
 	}
-	if n, err := sweeper.Sweep(ctx, time.Now().Add(-skillset.StaleAfter)); err != nil || n != 0 {
-		t.Fatalf("sweep after a use removed %d, %v; want the set kept", n, err)
+	if _, _, err := user.Load(ctx, "vendor"); err != nil {
+		t.Fatalf("load after another service's sweep = %v", err)
 	}
 
+	if err := user.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chtimes(installed, stale, stale); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := sweeper.Sweep(ctx, time.Now().Add(-skillset.StaleAfter)); err != nil || n != 1 {
-		t.Fatalf("sweep of an idle set removed %d, %v; want 1", n, err)
+	if n, err := sweeper.Sweep(ctx, cutoff); err != nil || n != 1 {
+		t.Fatalf("sweep of a set no service references removed %d, %v; want 1", n, err)
 	}
-	dir, m, err := user.Load(ctx, "vendor")
-	if err != nil || m.Digest != in.Digest {
-		t.Fatalf("load after the sweep = %+v, %v; want the set reinstalled", m, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "guide", "SKILL.md")); err != nil || string(b) != "# Guide\n" {
-		t.Fatalf("reinstalled SKILL.md = %q, %v", b, err)
+	if _, err := os.Stat(installed); !os.IsNotExist(err) {
+		t.Fatalf("the unreferenced set is still installed: %v", err)
 	}
 }

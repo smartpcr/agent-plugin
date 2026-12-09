@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -98,10 +99,62 @@ type Service struct {
 	pub sync.Mutex
 	// heal makes one Load reinstall a removed copy.
 	heal sync.Mutex
+	// refs are the shared locks this service holds, one per set it
+	// installed, under mu.
+	refs map[string]*fsx.FileLock
 }
 
 // New is a Service that installs sets under root.
-func New(root string) *Service { return &Service{root: root, sets: map[string]Set{}} }
+func New(root string) *Service {
+	return &Service{root: root, sets: map[string]Set{}, refs: map[string]*fsx.FileLock{}}
+}
+
+// refsDir, under root, holds one lock file per set name. Sessions on one home
+// share root, so a set one of them no longer configures may be another's: a
+// live Service holds a shared lock on each set it installed until Close (the
+// kernel drops it when the process ends), and Sweep removes an installed set
+// only while it holds that lock exclusively.
+const refsDir = ".refs"
+
+func (s *Service) refPath(name string) string { return filepath.Join(s.root, refsDir, name+".lock") }
+
+// reference holds the shared lock of set name, waiting while a sweep holds it.
+func (s *Service) reference(ctx context.Context, name string) error {
+	s.mu.Lock()
+	_, held := s.refs[name]
+	s.mu.Unlock()
+	if held {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(s.root, refsDir), 0o700); err != nil {
+		return err
+	}
+	l, err := fsx.LockShared(ctx, s.refPath(name))
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, held := s.refs[name]; held {
+		return l.Unlock()
+	}
+	s.refs[name] = l
+	return nil
+}
+
+// Close releases the service's references to the sets it installed; a later
+// Install takes them again.
+func (s *Service) Close() error {
+	s.mu.Lock()
+	refs := s.refs
+	s.refs = map[string]*fsx.FileLock{}
+	s.mu.Unlock()
+	var errs []error
+	for _, l := range refs {
+		errs = append(errs, l.Unlock())
+	}
+	return errors.Join(errs...)
+}
 
 // Register turns set on; it reads nothing.
 func (s *Service) Register(set Set) error {
@@ -170,6 +223,9 @@ func (s *Service) Install(ctx context.Context, name string) (Manifest, error) {
 		return Manifest{}, herr.Newf(ReasonDigestMismatch, "skill set %s: digest %s is not the pinned %s", name, m.Digest, set.Digest)
 	}
 	m.Name = name
+	if err := s.reference(ctx, name); err != nil {
+		return Manifest{}, err
+	}
 	return m, s.publish(m)
 }
 
@@ -190,6 +246,12 @@ func (s *Service) publish(m Manifest) (err error) {
 			_ = os.RemoveAll(tmp)
 		}
 	}()
+	// The manifest goes first, so every staging copy that holds anything
+	// names its set, and Sweep can tell it from a directory it did not write.
+	b, _ := json.MarshalIndent(m, "", "  ")
+	if err := os.WriteFile(filepath.Join(tmp, ManifestName), b, 0o644); err != nil {
+		return err
+	}
 	for _, f := range m.Files {
 		p := filepath.Join(tmp, filepath.FromSlash(f.Path))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -203,12 +265,12 @@ func (s *Service) publish(m Manifest) (err error) {
 			return err
 		}
 	}
-	b, _ := json.MarshalIndent(m, "", "  ")
-	if err := os.WriteFile(filepath.Join(tmp, ManifestName), b, 0o644); err != nil {
-		return err
-	}
 	dest := filepath.Join(s.root, m.Name)
 	old := tmp + ".old"
+	// A rename keeps the time, so the copy being replaced is touched first: a
+	// sweep in another process then judges .old by this publication.
+	now := time.Now()
+	_ = os.Chtimes(dest, now, now)
 	if err := os.Rename(dest, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -224,10 +286,11 @@ func (s *Service) publish(m Manifest) (err error) {
 var staging = regexp.MustCompile(`^\.[a-z0-9][a-z0-9-]*-[0-9]+(\.old)?$`)
 
 // Sweep is the retention step: under root it removes each directory last
-// changed before cutoff that is either an installed set no longer registered
-// or a publication's abandoned staging copy. A registered set is kept
-// whatever its age, and an entry it did not write is left alone. It returns
-// the number removed.
+// changed before cutoff that publish wrote (its manifest names the set; an
+// empty staging copy too) and that is either an abandoned staging copy or an
+// installed set no service on the home still references: not registered
+// here, and its reference lock free (see refsDir). Anything else is left
+// alone. It returns the number removed.
 func (s *Service) Sweep(ctx context.Context, cutoff time.Time) (int, error) {
 	s.pub.Lock()
 	defer s.pub.Unlock()
@@ -238,22 +301,41 @@ func (s *Service) Sweep(ctx context.Context, cutoff time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := os.MkdirAll(filepath.Join(s.root, refsDir), 0o700); err != nil {
+		return 0, err
+	}
 	n := 0
 	for _, e := range ents {
 		if err := ctx.Err(); err != nil {
 			return n, err
 		}
-		name := e.Name()
-		if !e.IsDir() || !staging.MatchString(name) && !setName.MatchString(name) {
+		set, staged := owner(e.Name())
+		if !e.IsDir() || set == "" {
 			continue
 		}
-		if _, err := s.get(name); err == nil {
+		if _, err := s.get(set); err == nil && !staged {
 			continue
 		}
-		if info, err := e.Info(); err != nil || !info.ModTime().Before(cutoff) {
+		dir := filepath.Join(s.root, e.Name())
+		if info, err := e.Info(); err != nil || !info.ModTime().Before(cutoff) || !written(dir, set, staged) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(s.root, name)); err != nil {
+		var held *fsx.FileLock
+		if !staged {
+			l, err := fsx.TryLock(s.refPath(set))
+			if errors.Is(err, fsx.ErrLocked) {
+				continue
+			}
+			if err != nil {
+				return n, err
+			}
+			held = l
+		}
+		err := os.RemoveAll(dir)
+		if held != nil {
+			err = errors.Join(err, held.Unlock())
+		}
+		if err != nil {
 			return n, err
 		}
 		n++
@@ -261,11 +343,34 @@ func (s *Service) Sweep(ctx context.Context, cutoff time.Time) (int, error) {
 	return n, nil
 }
 
+// owner is the set an entry of root belongs to, and whether it is a staging
+// copy; "" for an entry publish never names.
+func owner(name string) (string, bool) {
+	if staging.MatchString(name) {
+		base := strings.TrimSuffix(name[1:], ".old")
+		return base[:strings.LastIndex(base, "-")], true
+	}
+	if setName.MatchString(name) {
+		return name, false
+	}
+	return "", false
+}
+
+// written reports whether publish wrote dir for set: its manifest names set,
+// or it is a staging copy still empty.
+func written(dir, set string, staged bool) bool {
+	b, err := os.ReadFile(filepath.Join(dir, ManifestName))
+	if errors.Is(err, fs.ErrNotExist) && staged {
+		ents, err := os.ReadDir(dir)
+		return err == nil && len(ents) == 0
+	}
+	var m Manifest
+	return err == nil && json.Unmarshal(b, &m) == nil && m.Name == set
+}
+
 // Load verifies the installed set name and returns its directory, for the
-// skills registry. It reads only the local disk. Sessions on one home share
-// root, and another's Sweep judges by its own sets: so a verified copy's
-// modification time is refreshed, keeping it from that sweep while in use,
-// and a copy one removed is reinstalled from the pinned source.
+// skills registry. It reads only the local disk. A copy that is gone (an
+// interrupted publication, say) is reinstalled from the pinned source first.
 func (s *Service) Load(ctx context.Context, name string) (string, Manifest, error) {
 	dir := filepath.Join(s.root, name)
 	if _, err := os.Stat(filepath.Join(dir, ManifestName)); errors.Is(err, fs.ErrNotExist) {
@@ -274,10 +379,6 @@ func (s *Service) Load(ctx context.Context, name string) (string, Manifest, erro
 		}
 	}
 	m, err := s.Verify(ctx, name)
-	if err == nil {
-		now := time.Now()
-		_ = os.Chtimes(dir, now, now)
-	}
 	return dir, m, err
 }
 

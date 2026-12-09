@@ -96,6 +96,42 @@ func TestQueuedOperationIsCancellable(t *testing.T) {
 	}
 }
 
+// A command whose process tree is not confirmed gone fails, and the CLI's
+// next command first stops that tree again: while it still cannot, the
+// command is refused without starting; once it can, commands run again.
+func TestUnconfirmedTreeBlocksNextCommand(t *testing.T) {
+	runs, retries := 0, 0
+	survivors := herr.New("subprocess/tree-survivors", "pid 42 is left")
+	s := cliaccount.New(cliaccount.Limits{}, func(ctx context.Context, c cliaccount.Command, out io.Writer) error {
+		runs++
+		if runs > 1 {
+			return nil
+		}
+		return &cliaccount.Unconfirmed{Err: survivors, Retry: func(context.Context) error {
+			if retries++; retries == 1 {
+				return survivors
+			}
+			return nil
+		}}
+	})
+	if err := s.Register(cliaccount.Registration{Name: "alpha", Path: abs}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := s.Run(ctx, "alpha", nil, false); !herr.Has(err, cliaccount.ReasonTreeSurvivors) {
+		t.Fatalf("first run = %v; want %s", err, cliaccount.ReasonTreeSurvivors)
+	}
+	if v := s.Accounts(ctx); v[0].Phase != connector.Failed || v[0].Problem != string(cliaccount.ReasonTreeSurvivors) {
+		t.Fatalf("account = %+v; want failed with %s", v[0], cliaccount.ReasonTreeSurvivors)
+	}
+	if _, err := s.Run(ctx, "alpha", nil, false); !herr.Has(err, cliaccount.ReasonTreeSurvivors) || runs != 1 {
+		t.Fatalf("run while the tree survives = %v after %d runs; want %s and no start", err, runs, cliaccount.ReasonTreeSurvivors)
+	}
+	if _, err := s.Run(ctx, "alpha", nil, false); err != nil || runs != 2 || retries != 2 {
+		t.Fatalf("run after the tree is gone = %v (%d runs, %d retries); want success, 2 and 2", err, runs, retries)
+	}
+}
+
 // A command past its deadline is stopped, and stdout over the cap stops the
 // command; both limits are per registration.
 func TestDeadlinesAndStdoutCap(t *testing.T) {

@@ -51,22 +51,34 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		root = filepath.Join(l.Root(), "connectors", "skillsets")
 	}
 	s := New(root)
+	if _, err := ctx.Effect(ComponentName+".refs", func() (cordis.Disposer, error) { return s.Close, nil }); err != nil {
+		return err
+	}
 	for _, set := range cfg.Sets {
 		if err := s.Register(set); err != nil {
 			return err
 		}
 	}
-	if c, ok := retention.Key.Lookup(ctx); ok {
-		step := ComponentName + ":" + root
-		if _, err := ctx.Effect(step, func() (cordis.Disposer, error) {
-			err := c.Register(step, func(ctx context.Context) error {
-				_, err := s.Sweep(ctx, time.Now().Add(-StaleAfter))
-				return err
-			})
-			return func() error { c.Unregister(step); return nil }, err
-		}); err != nil {
+	// The sweep follows the collector: registered when one is provided, even
+	// later, and moved to a collector that replaces it.
+	if _, err := ctx.Inject([]string{retention.Key.Name()}, func(ctx *cordis.Context) error {
+		c, err := retention.Key.Get(ctx)
+		if err != nil {
 			return err
 		}
+		step := ComponentName + ":" + root
+		_, err = ctx.Effect(step, func() (cordis.Disposer, error) {
+			if err := c.Register(step, func(ctx context.Context) error {
+				_, err := s.Sweep(ctx, time.Now().Add(-StaleAfter))
+				return err
+			}); err != nil {
+				return nil, err
+			}
+			return func() error { c.Unregister(step); return nil }, nil
+		})
+		return err
+	}); err != nil {
+		return err
 	}
 	for _, set := range cfg.Sets {
 		if _, err := s.Install(context.Background(), set.Name); err != nil {
