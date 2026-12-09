@@ -85,9 +85,13 @@ src/harness/go.sum:  github.com/smartpcr/agent-plugin/src/go v0.1.5/go.mod h1:ZD
 Pre-merge gate run on commit (a), 2026-12-09, on a fresh detached worktree of
 `0af8396c6e3ec2fd1af1116ae7686fb7ee003307` (Windows host, `go version go1.27.4 windows/amd64`,
 `GOWORK=off`). The hosted `ci` workflow runs on `pull_request` only, and the branch had no PR at
-commit (a), so these are the checks of the stage's three scenarios plus the gate's first two gates
-(`gofmt`, `vet`) that Forge's per-push build gate runs; the full gate on both lanes is the P-1 run on
-commit (b), recorded under `docs/stories/harness-DSH-M1/evidence/runs/` by commit (c).
+commit (a). The pre-merge gate has two parts: the build gate (the gate's first two gates, `gofmt`
+and `vet`) and the test gate (`go test -count=1 -timeout 30m -skip
+'^(TestBudgetDirSourceFirstMatches|TestStageFailureBeforeReadyReprobesOnce|TestRepositoryPassesEveryGate)$' ./...`
+in `src/harness`). Neither is a full gate pass; that is the P-1 lane run, recorded under
+`docs/stories/harness-DSH-M1/evidence/runs/` by commit (c).
+
+Build gate and the stage's three scenarios on commit (a):
 
 ```text
 $ GOWORK=off go -C tools/harness-gate test -count=1 -v -run TestPinsResolveToCommittedModules ./modcheck
@@ -119,10 +123,69 @@ harness-gate: --through vet ran 2 of 14 gates; this is not a full gate pass
 (exit 0)
 ```
 
+Test gate. Forge's per-push test gate ran twice (2026-12-09, Windows) on the branch tree of
+`b1a3b6deb7bddea5667a18e10d4e5a67928c25e5` (commit (a) plus a clean merge of `main` at
+`a9935f59`). Both runs exit 1. The failing package results:
+
+```text
+run 1: FAIL src/harness/tools/catalog                      TestCataloguesEqualCommittedFiles, TestRunWritesTheCataloguesIntoOut
+       FAIL src/harness/internal/session/store/allevents    TestInventory
+       FAIL src/harness/internal/session/store/sqlite       TestBudgetStoreAppend (open p95 over its 250ms budget)
+       FAIL src/harness/internal/testkit/browser            TestPreflightVersionFloorAndStartTimeout
+       FAIL src/harness/internal/world/shellexec/tools      TestPersistentInterruptKeepsEarlierOutput
+run 2: FAIL src/harness/tools/catalog                      TestCataloguesEqualCommittedFiles, TestRunWritesTheCataloguesIntoOut
+       FAIL src/harness/internal/session/store/allevents    TestInventory
+       FAIL src/harness/internal/session/store/sqlite       TestBudgetStoreAppend
+       FAIL src/harness/internal/ui/preview                 TestSwitchingPreviewsFollowsOnlyTheShownFile
+       FAIL src/harness/internal/util/fsx                   TestReplaceNeverExposesPartialFile
+       FAIL src/harness/internal/world/shellexec/tools      TestPersistentInterruptKeepsEarlierOutput
+```
+
+The same command on commit (a) itself, run only on those seven packages, on a detached worktree of
+`0af8396c`:
+
+```text
+FAIL src/harness/tools/catalog                    TestCataloguesEqualCommittedFiles, TestRunWritesTheCataloguesIntoOut
+FAIL src/harness/internal/session/store/allevents TestInventory
+ok   src/harness/internal/session/store/sqlite
+FAIL src/harness/internal/ui/preview              TestALightPreviewRedrawsWhenItsFileChanges
+ok   src/harness/internal/util/fsx
+FAIL src/harness/internal/world/shellexec/tools   TestPersistentInterruptKeepsEarlierOutput, TestPersistentFailedResetIsNotReused
+ok   src/harness/internal/testkit/browser
+```
+
+Attribution, checked against `origin/main` at `cc3363ae` (which still pins
+`v0.1.5-0.20261203113005-95e86469926c`) on a detached worktree:
+
+- `tools/catalog` and `allevents` fail the same way on `main`. They are deterministic. #655 added the
+  `context.tmux` component without regenerating `docs/reference/configuration.md` and
+  `services.md` (`go -C src/harness generate ./tools/catalog` on `main` adds the `context.tmux`
+  section and row). `persisted.notes` has no line for `approval/asked` v2, `browser/state` v1 and
+  `grant/created` v1.
+- `ui/preview` fails on `main` too (`TestSwitchingPreviewsFollowsOnlyTheShownFile`). It is the Windows
+  redraw-timing flake named in P-33.
+- `shellexec/tools`: `go test -count=3 -run '^TestPersistent'` passes 3 of 3 on commit (a) and on
+  `main` alike, run alone. Its failures come only under the load of a parallel run.
+- `sqlite` (`TestBudgetStoreAppend`, the named Windows timing flake), `fsx` and `testkit/browser`
+  pass on commit (a).
+
+None of the seven package directories holds a file of this stage's diff (`src/harness/go.mod`,
+`src/harness/go.sum`, this record).
+
 ### Results
 
-All of the above exit 0: the pin names a revision on the base branch (M, through the peeled tag),
-a `GOWORK=off` release build resolves the pinned module from `go.mod` and `go.sum` alone, `tidy`
-leaves both files unchanged, and the pinned module carries the S49 API (`Context.OnFiber`).
+- Build gate and the three scenario commands: exit 0. The pin names a revision on the base branch
+  (M, through the peeled tag). A `GOWORK=off` release build resolves the pinned module from `go.mod`
+  and `go.sum` alone, `tidy` leaves both files unchanged, and the pinned module carries the S49 API
+  (`Context.OnFiber`).
+- Test gate: exit 1, red. The deterministic failures (`tools/catalog`, `allevents`) are on `main`
+  without this stage's pin. The others are timing failures that pass on commit (a) or on `main`.
+  The re-pin causes none of them.
+
+### Open items
+
+- The P-1 lane run (commit (c)) cannot pass while `main` fails `tools/catalog` and `allevents`: the
+  lane's `test` gate would fail them on every run of this stage's final evidence commit. This
+  stage's PR may change only P-9's files, so the fix is not this stage's to make.
 
 ## ClosureRecord
