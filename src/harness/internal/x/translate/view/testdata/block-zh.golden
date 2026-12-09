@@ -1,0 +1,5 @@
+<section id="rt-0-0" class="rt-block" data-state="translated" data-show="translation"><div class="rt-toolbar" role="toolbar" aria-label="推理翻译"><form method="post" action="/sessions/SID/events/0/reasoning/0/translation" hx-post="/sessions/SID/events/0/reasoning/0/translation" hx-target="#rt-0-0" hx-swap="outerHTML"><input type="hidden" name="_token" value="tok"><button type="submit" name="action" value="original">查看原文</button></form><p class="rt-status" role="status">由 fake 翻译。</p></div><div class="rt-body"><div class="rt-para rt-translated"><div class="sanitized" hx-disable><p>&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt; 思考 &lt;b onclick=&#34;x()&#34;&gt;b&lt;/b&gt;</p>
+</div></div><div class="rt-para"><div class="sanitized" hx-disable><pre><code class="language-go">x := 1
+</code></pre>
+</div></div><div class="rt-para rt-translated"><div class="sanitized" hx-disable><p>&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt; 思考 &lt;b onclick=&#34;x()&#34;&gt;b&lt;/b&gt;</p>
+</div></div></div></section>

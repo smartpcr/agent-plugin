@@ -264,6 +264,23 @@ const (
 	RemoteimageRefused Key = "remoteimage.refused"
 )
 
+// A reasoning block's translation toolbar (Stage 10.2, C231): the switch, the
+// retry, and the status line of each state.
+const (
+	TranslateToolbar         Key = "translate.toolbar"
+	TranslateNone            Key = "translate.none"
+	TranslateSettings        Key = "translate.settings"
+	TranslateUnavailable     Key = "translate.unavailable"
+	TranslateFailed          Key = "translate.failed"
+	TranslateTranslating     Key = "translate.translating"
+	TranslateTranslated      Key = "translate.translated"
+	TranslateUnwritable      Key = "translate.unwritable"
+	TranslateIdle            Key = "translate.idle"
+	TranslateViewOriginal    Key = "translate.view-original"
+	TranslateViewTranslation Key = "translate.view-translation"
+	TranslateRetry           Key = "translate.retry"
+)
+
 // The answer-feedback control (Stage 8.4, C152 over C141): the rating pair and
 // its note, the remark form and its categories, the field errors (each takes
 // the byte limit), and what became of a change; nothing is ever sent.
@@ -1128,6 +1145,8 @@ var keys = []Key{
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
+	TranslateToolbar, TranslateNone, TranslateSettings, TranslateUnavailable, TranslateFailed, TranslateTranslating,
+	TranslateTranslated, TranslateUnwritable, TranslateIdle, TranslateViewOriginal, TranslateViewTranslation, TranslateRetry,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
 	DocksTitle, DocksIdle, DocksMissing, DocksPlan, DocksPlanOn, DocksPlanOff, DocksPlanEnter, DocksPlanLeave,

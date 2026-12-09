@@ -104,6 +104,7 @@ tools.registry              A03   -                         tools               
 tools.repeat-guard          A03   repeat.Config             tools.repeat-guard                                                  -     all
 translate.model             X6    model.Config              -                                                                   -     all
 translate.service           X6    translate.Config          translate                                                           -     all
+translate.view              X6    view.Config               -                                                                   -     all
 translate.web               X6    web.Config                -                                                                   -     all
 ui.brand                    C1    brand.Config              ui.brand                                                            -     all
 ui.composer                 C1    -                         ui.composer,host.routes.sessions.drafts,ui.complete                 -     all

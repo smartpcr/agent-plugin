@@ -1,0 +1,300 @@
+//go:build scenario
+
+package scenarios
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+)
+
+// TestWebTranslationSendsOnlyWhenChosen: web translation sends nothing until
+// chosen, sends one paragraph when chosen, and stops at the off-switch
+// (areas/x-recommendations-misc.md DH-E-XMISC-2; DH-D-XMISC-2, DH-D-XMISC-6).
+// Authored in Stage 10.2, executed in Stage 11.6 (58.17).
+//
+// Given the built dsh, a fresh home, profile web on the signed-in Claude Code
+// route, the real Bing and Google endpoints (service:web-translation-endpoints)
+// reached through a TLS-intercepting recording proxy (service:tls-proxy) set
+// in the proxy variables egress reads, its authority in egress.Config.ExtraCACerts,
+// and every setting at its default,
+// When (1) two turns run and their reasoning is drawn; (2) the
+// reasoning-translation bundle is turned on and a block is translated; (3) the
+// translation sender is turned on with provider bing and a block translated;
+// (4) the off-switch is set and an untranslated block translated; (5) it is
+// cleared, provider google chosen and another block translated,
+// Then (1) and (2) the proxy saw no request to either translation host; (3) one
+// POST per paragraph to Bing whose body holds that paragraph only, and the
+// block shows the translation; (4) no request, and the toolbar names
+// sharing/off; (5) requests go to Google only.
+//
+// Preflight (TEC-3): per provider, one one-word translation through the proxy,
+// answered and recorded. No probe recorded is "preflight: service:tls-proxy:
+// ..."; a provider that refuses, rate-limits or is unreachable is unavailable
+// and its step is "dropped (environment unavailable: <provider>)" (D-M5-5),
+// never passed, while the other provider still runs; neither answering drops
+// the scenario. Cleanup: the sender setting lives only in the test's layer
+// files, removed with the test; scenario.Run deletes the home; on failure the
+// session export and the proxy record are kept (keepDir).
+//
+// Inputs: DSH_SCENARIO_CLAUDE_CODE_MODEL; DSH_SCENARIO_XMISC2_PROXY, a command
+// over {log} starting the recording proxy that writes JSON lines;
+// DSH_SCENARIO_XMISC2_PROXY_URL; DSH_SCENARIO_XMISC2_PROXY_CA, its authority's
+// PEM file; DSH_SCENARIO_XMISC2_BING and DSH_SCENARIO_XMISC2_GOOGLE, the
+// endpoints; DSH_SCENARIO_XMISC2_LAYER, a web layer over {route}, {model},
+// {workspace} and {ca}; DSH_SCENARIO_XMISC2_BUNDLE, a layer turning on
+// reasoning-translation with no provider chosen; DSH_SCENARIO_XMISC2_SENDER, a
+// layer over {provider}, {endpoint}, {bing} and {google} turning on translate.web
+// with both endpoints, the translation sender to {endpoint} and translate.view
+// on {provider}; DSH_SCENARIO_XMISC2_PROMPT, a prompt answered with reasoning.
+//
+//dsh:scenario DH-E-XMISC-2
+func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
+	scenario.Run(t, "DH-E-XMISC-2", scenario.Needs{
+		Bin: true, Deadline: 45 * time.Minute,
+		Env: []string{"DSH_SCENARIO_CLAUDE_CODE_MODEL", "DSH_SCENARIO_XMISC2_PROXY", "DSH_SCENARIO_XMISC2_PROXY_URL", "DSH_SCENARIO_XMISC2_PROXY_CA",
+			"DSH_SCENARIO_XMISC2_BING", "DSH_SCENARIO_XMISC2_GOOGLE", "DSH_SCENARIO_XMISC2_LAYER", "DSH_SCENARIO_XMISC2_BUNDLE",
+			"DSH_SCENARIO_XMISC2_SENDER", "DSH_SCENARIO_XMISC2_PROMPT"},
+	}, func(s *scenario.S) {
+		log := filepath.Join(t.TempDir(), "proxy.log")
+		startShellTree(t, expand(need(t, "DSH_SCENARIO_XMISC2_PROXY", "the recording proxy"), map[string]string{"log": log}))
+		proxy := need(t, "DSH_SCENARIO_XMISC2_PROXY_URL", "the proxy's address")
+		ca := need(t, "DSH_SCENARIO_XMISC2_PROXY_CA", "the proxy authority's PEM file")
+		endpoints := map[string]string{
+			"bing":   need(t, "DSH_SCENARIO_XMISC2_BING", "the Bing endpoint"),
+			"google": need(t, "DSH_SCENARIO_XMISC2_GOOGLE", "the Google endpoint"),
+		}
+		available := xmisc2Preflight(t, proxy, ca, log, endpoints)
+		model := claudeCodeRoute.model(t)
+		vars := map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace, "ca": ca, "bing": endpoints["bing"], "google": endpoints["google"]}
+		base := writeLayer(t, layerInput(t, "DSH_SCENARIO_XMISC2_LAYER", "a web layer on the route trusting the proxy's authority", vars))
+		bundle := writeLayer(t, layerInput(t, "DSH_SCENARIO_XMISC2_BUNDLE", "a layer turning on reasoning-translation with no provider", vars))
+		sender := func(p string) string {
+			v := map[string]string{"provider": p, "endpoint": endpoints[p]}
+			for k, x := range vars {
+				v[k] = x
+			}
+			return writeLayer(t, layerInput(t, "DSH_SCENARIO_XMISC2_SENDER", "a layer turning on the translation sender for {provider}", v))
+		}
+		prompt := need(t, "DSH_SCENARIO_XMISC2_PROMPT", "a prompt answered with reasoning")
+		// The route's own client trusts the proxy's authority too.
+		env := []string{"HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy, "NO_PROXY=127.0.0.1,localhost", "NODE_EXTRA_CA_CERTS=" + ca}
+		e := &extHost{t: t, s: s, route: claudeCodeRoute.ID, model: model}
+		start := func(extra []string, layers ...string) {
+			if e.h != nil {
+				_ = terminate(t, e.h)
+				e.h.await(time.Minute)
+			}
+			e.h, e.c = xmiscRestart(t, s, append(append([]string{}, env...), extra...), layers...)
+		}
+		sent := func(since int) map[string][]proxyRequest {
+			out := map[string][]proxyRequest{}
+			reqs := readProxyLog(t, log)
+			for _, q := range reqs[min(since, len(reqs)):] {
+				for p, ep := range endpoints {
+					if sameHost(q.URL, ep) {
+						out[p] = append(out[p], q)
+					}
+				}
+			}
+			return out
+		}
+		mark := func() int { return len(readProxyLog(t, log)) }
+
+		// (1)
+		start(nil, base)
+		e.session = e.open()
+		xmiscCleanup(t, s, e.session, log)
+		m := mark()
+		xmiscTurn(e, prompt)
+		xmiscTurn(e, prompt)
+		if got := sent(m); len(got) != 0 {
+			t.Errorf("(1) the proxy saw translation requests with the bundle off: %v", got)
+		}
+
+		// (2)
+		start(nil, base, bundle)
+		m = mark()
+		if d := xmiscBlock(e, http.MethodPost, xmiscTurn(e, prompt), "translation"); d.State != "none" {
+			t.Errorf("(2) with no provider chosen the block drew %+v, want none", d)
+		}
+		if got := sent(m); len(got) != 0 {
+			t.Errorf("(2) the proxy saw translation requests with no provider chosen: %v", got)
+		}
+
+		// (3) and (5)
+		step := func(name, p string) {
+			if !available[p] {
+				t.Logf("(%s) dropped (environment unavailable: %s)", name, p)
+				return
+			}
+			start(nil, base, bundle, sender(p))
+			m := mark()
+			at := xmiscTurn(e, prompt)
+			if d := xmiscBlock(e, http.MethodPost, at, "translation"); d.State != "translated" {
+				t.Errorf("(%s) the block drew %+v, want translated by %s", name, d, p)
+			}
+			reqs := xmiscRequests(t, storedHistory(t, s, s.Home, e.session), at)
+			got := sent(m)
+			for o, qs := range got {
+				if o != p {
+					t.Errorf("(%s) the proxy saw %d requests to %s with %s chosen", name, len(qs), o, p)
+				}
+			}
+			if len(got[p]) != len(reqs) || len(reqs) == 0 {
+				t.Errorf("(%s) the proxy saw %d requests to %s for %d translation/request events, want one each", name, len(got[p]), p, len(reqs))
+			}
+			texts := map[string]bool{}
+			for _, r := range reqs {
+				texts[r.Text] = true
+			}
+			for _, q := range got[p] {
+				if body := xmisc2Text(p, q.Body); q.Method != http.MethodPost || !texts[body] || !strings.Contains(at.text, strings.TrimSpace(body)) {
+					t.Errorf("(%s) %s %s carries %q, want a POST of one paragraph of the block", name, q.Method, q.URL, q.Body)
+				}
+			}
+		}
+		step("3", "bing")
+
+		// (4)
+		start([]string{"DSH_SHARING_OFF=1"}, base, bundle, sender("bing"))
+		m = mark()
+		if d := xmiscBlock(e, http.MethodPost, xmiscTurn(e, prompt), "translation"); d.State != "unavailable" || !strings.Contains(d.HTML, "sharing/off") {
+			t.Errorf("(4) with the off-switch set the block drew %+v, want unavailable naming sharing/off", d.State)
+		}
+		if got := sent(m); len(got) != 0 {
+			t.Errorf("(4) the proxy saw translation requests with the off-switch set: %v", got)
+		}
+
+		step("5", "google")
+		t.Logf("evidence: session %s, providers available %v, proxy record %s", e.session, available, log)
+	})
+}
+
+// xmisc2Preflight is TEC-3's preflight: per provider one one-word translation
+// through the proxy, trusted by its authority, answered and recorded. It
+// returns which providers answered.
+func xmisc2Preflight(t *testing.T, proxy, ca, log string, endpoints map[string]string) map[string]bool {
+	t.Helper()
+	pem, err := os.ReadFile(ca)
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(pem) {
+		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: the authority %s does not read as PEM (%v)", ca, err))
+		t.Fatal("preflight: service:tls-proxy failed")
+	}
+	pu, err := url.Parse(proxy)
+	if err != nil {
+		t.Fatalf("the proxy's address: %v", err)
+	}
+	c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	defer c.CloseIdleConnections()
+	available := map[string]bool{}
+	answered := map[string]string{}
+	for p, ep := range endpoints {
+		u, ctype, body := xmisc2Probe(p, ep)
+		resp, err := c.Post(u, ctype, strings.NewReader(body))
+		if err != nil {
+			answered[p] = err.Error()
+			continue
+		}
+		reply, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode/100 != 2 || len(reply) == 0 {
+			answered[p] = fmt.Sprintf("%d: %s", resp.StatusCode, reply)
+			continue
+		}
+		answered[p] = ""
+	}
+	var recorded bool
+	if _, err := os.Stat(log); err == nil {
+		for _, q := range readProxyLog(t, log) {
+			for p, ep := range endpoints {
+				if sameHost(q.URL, ep) {
+					recorded = true
+					available[p] = answered[p] == ""
+				}
+			}
+		}
+	}
+	if !recorded {
+		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: no probe was recorded (%v)", answered))
+		t.Fatal("preflight: service:tls-proxy failed")
+	}
+	for p := range endpoints {
+		if !available[p] {
+			t.Logf("provider %s unavailable: %s; its step is dropped (environment unavailable: %s)", p, answered[p], p)
+		}
+	}
+	if !available["bing"] && !available["google"] {
+		scenario.Cause(t, "dropped (environment unavailable: service:web-translation-endpoints)")
+		t.Fatal("neither translation endpoint answered through the proxy")
+	}
+	return available
+}
+
+// xmisc2Probe is one one-word translation to provider p at ep, in the shape
+// x/translate/web sends.
+func xmisc2Probe(p, ep string) (u, ctype, body string) {
+	q := url.Values{}
+	if p == "bing" {
+		q.Set("api-version", "3.0")
+		q.Set("to", "de")
+		data, _ := json.Marshal([]map[string]string{{"Text": "hello"}})
+		return withQuery(ep, q), "application/json", string(data)
+	}
+	q.Set("client", "gtx")
+	q.Set("sl", "auto")
+	q.Set("tl", "de")
+	q.Set("dt", "t")
+	return withQuery(ep, q), "application/x-www-form-urlencoded", url.Values{"q": {"hello"}}.Encode()
+}
+
+// xmisc2Text is the text a request body to provider p carries.
+func xmisc2Text(p, body string) string {
+	if p == "bing" {
+		var v []struct {
+			Text string `json:"Text"`
+		}
+		if json.Unmarshal([]byte(body), &v) != nil || len(v) != 1 {
+			return ""
+		}
+		return v[0].Text
+	}
+	f, err := url.ParseQuery(body)
+	if err != nil || len(f) != 1 {
+		return ""
+	}
+	return f.Get("q")
+}
+
+// withQuery is ep with q added to its query.
+func withQuery(ep string, q url.Values) string {
+	u, err := url.Parse(ep)
+	if err != nil {
+		return ep
+	}
+	have := u.Query()
+	for k, v := range q {
+		have[k] = v
+	}
+	u.RawQuery = have.Encode()
+	return u.String()
+}
+
+// sameHost reports whether a and b name one host.
+func sameHost(a, b string) bool {
+	x, err1 := url.Parse(a)
+	y, err2 := url.Parse(b)
+	return err1 == nil && err2 == nil && x.Hostname() != "" && strings.EqualFold(x.Hostname(), y.Hostname())
+}

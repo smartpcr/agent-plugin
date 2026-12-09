@@ -1,0 +1,431 @@
+// Package view is translate.view (X6, x-recommendations-misc.md §6.1;
+// DH-D-XMISC-3): the toolbar and body of an expanded reasoning block, switched
+// between the original and its translation. The reader's choice is the
+// per-viewer preference reasoning.view (translation or original). The GET
+// route draws saved results only and sends nothing; the POST route switches
+// the view, and "View translation" or Retry translates the settled paragraphs
+// not yet saved, in order, through the seam. Every paragraph, original or
+// translated, is drawn by the Markdown pipeline (render.Markdown) as untrusted
+// text; code, math and tables always show the original.
+package view
+
+import (
+	"context"
+	"errors"
+	"html/template"
+	"net/http"
+	"strconv"
+	"sync"
+
+	"golang.org/x/text/language"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
+)
+
+// Name is the component's catalogue name.
+const Name = "translate.view"
+
+// The routes, both on the session (A19).
+const (
+	RouteShow   = "translate.view.show"
+	RouteChange = "translate.view.change"
+)
+
+// Pattern is the path of both routes.
+const Pattern = "/sessions/{sid}/events/{seq}/reasoning/{block}/translation"
+
+// PrefName is the per-viewer preference: which of the two a reader sees.
+const PrefName = "reasoning.view"
+
+// The values of reasoning.view.
+const (
+	ShowTranslation = "translation"
+	ShowOriginal    = "original"
+)
+
+// Auto is the TargetLanguage of the request's UI language.
+const Auto = "auto"
+
+// Config is view.Config (x-recommendations-misc.md §6.2).
+type Config struct {
+	// Provider is the provider id translating; empty is none chosen, so
+	// turning the view on sends nothing.
+	Provider string `json:"provider,omitempty"`
+	// TargetLanguage is a language tag, or auto (the default) for the
+	// request's UI language.
+	TargetLanguage string `json:"targetLanguage,omitempty"`
+}
+
+// Validate refuses a target that is neither auto nor a language tag.
+func (c Config) Validate() error {
+	if c.TargetLanguage == "" || c.TargetLanguage == Auto {
+		return nil
+	}
+	if _, err := language.Parse(c.TargetLanguage); err != nil {
+		return herr.Wrap(translate.CodeInvalid, err, "translate.view: targetLanguage")
+	}
+	return nil
+}
+
+// State is what a block's toolbar says.
+type State string
+
+// The states.
+const (
+	StateNone        State = "none"
+	StateUnavailable State = "unavailable"
+	StateIdle        State = "idle"
+	StateTranslating State = "translating"
+	StateTranslated  State = "translated"
+	StateFailed      State = "failed"
+	StateUnwritable  State = "unwritable"
+)
+
+// View draws and changes blocks.
+type View struct {
+	Config   Config
+	Service  *translate.Service
+	Sessions session.Service
+	// Pref is reasoning.view; the zero Pref reads translation and refuses Set.
+	Pref prefs.Pref[string]
+
+	mu       sync.Mutex
+	inflight map[string]int
+}
+
+// Block is one reasoning block as drawn.
+type Block struct {
+	ID, Path, Token string
+	Show            string
+	State           State
+	Status          string
+	// Switch is the label of the switch button, Action its value.
+	Switch, Action string
+	Retry          bool
+	Paras          []Para
+}
+
+// Para is one paragraph as drawn.
+type Para struct {
+	HTML       ui.SafeHTML
+	Translated bool
+}
+
+var views = template.Must(kit.Template("translate.view").Parse(
+	`{{define "translate/block"}}<section id="{{.ID}}" class="rt-block" data-state="{{.State}}" data-show="{{.Show}}">` +
+		`<div class="rt-toolbar" role="toolbar" aria-label="{{t "translate.toolbar"}}">` +
+		`<form method="post" action="{{.Path}}" hx-post="{{.Path}}" hx-target="#{{.ID}}" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{.Token}}">` +
+		`{{with .Switch}}<button type="submit" name="action" value="{{$.Action}}">{{.}}</button>{{end}}` +
+		`{{if .Retry}}<button type="submit" name="action" value="retry">{{t "translate.retry"}}</button>{{end}}</form>` +
+		`<p class="rt-status" role="status">{{.Status}}</p>` +
+		`{{if eq .State "none"}}<a class="rt-settings" href="/settings">{{t "translate.settings"}}</a>{{end}}</div>` +
+		`<div class="rt-body">{{range .Paras}}<div class="rt-para{{if .Translated}} rt-translated{{end}}">{{.HTML.HTML}}</div>{{end}}</div></section>{{end}}`))
+
+var blockView = ui.Register[Block]("translate/block", views)
+
+// ErrNoBlock is no reasoning block where a route names one: a 404.
+var ErrNoBlock = errors.New("translate.view: no reasoning block there")
+
+// Routes are translate.view.show and translate.view.change.
+func (v *View) Routes() []web.Route {
+	rule := access.On(access.Session("sid"), access.Opaque("seq"), access.Opaque("block"))
+	return []web.Route{
+		{Name: RouteShow, Method: http.MethodGet, Pattern: Pattern, Kind: web.Fragment, Access: rule, Handle: v.show},
+		{Name: RouteChange, Method: http.MethodPost, Pattern: Pattern, Kind: web.Action, Access: rule, Form: &changeForm{}, Handle: v.change},
+	}
+}
+
+type changeForm struct {
+	Action string `json:"action" dsh:"enum=original|translation|retry"`
+}
+
+func (v *View) show(rq *web.Request) web.Response {
+	seq, block, ok := where(rq)
+	if !ok {
+		return &web.Problem{Status: http.StatusNotFound}
+	}
+	return v.respond(rq, seq, block, nil)
+}
+
+func (v *View) change(rq *web.Request) web.Response {
+	f, bad := web.FormAs[*changeForm](rq)
+	if bad != nil {
+		return bad
+	}
+	seq, block, ok := where(rq)
+	if !ok {
+		return &web.Problem{Status: http.StatusNotFound}
+	}
+	err := v.Change(rq.Context(), rq.Env(), rq.Principal(), session.ID(rq.Session("sid")), seq, block, f.Action)
+	if errors.Is(err, ErrNoBlock) {
+		return &web.Problem{Status: http.StatusNotFound}
+	}
+	return v.respond(rq, seq, block, err)
+}
+
+func (v *View) respond(rq *web.Request, seq event.Seq, block int, failed error) web.Response {
+	b, err := v.Draw(rq.Context(), rq.Env(), rq.Principal(), session.ID(rq.Session("sid")), seq, block, failed)
+	switch {
+	case errors.Is(err, ErrNoBlock):
+		return &web.Problem{Status: http.StatusNotFound}
+	case err != nil:
+		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+	}
+	return web.View(blockView, b)
+}
+
+func where(rq *web.Request) (event.Seq, int, bool) {
+	seq, err1 := strconv.ParseUint(rq.Param("seq"), 10, 64)
+	block, err2 := strconv.Atoi(rq.Param("block"))
+	return event.Seq(seq), block, err1 == nil && err2 == nil && block >= 0
+}
+
+// Render is the block drawn as HTML, for the region that wraps a reasoning body.
+func (v *View) Render(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int) (ui.SafeHTML, error) {
+	b, err := v.Draw(ctx, env, who, sid, seq, block, nil)
+	if err != nil {
+		return ui.SafeHTML{}, err
+	}
+	return blockView.HTML(env, b)
+}
+
+// Change applies action for who: original or translation sets reasoning.view;
+// translation and retry then translate, in order, each settled paragraph not
+// yet saved. It stops at the first failure and returns it; nothing else is
+// tried. It sends nothing when no provider is chosen or the session is not
+// held here for writing.
+func (v *View) Change(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int, action string) error {
+	show := ShowTranslation
+	if action == ShowOriginal {
+		show = ShowOriginal
+	}
+	if err := v.Pref.Set(ctx, who, show); err != nil {
+		return err
+	}
+	if show == ShowOriginal || v.Config.Provider == "" {
+		return nil
+	}
+	sess, ok := v.Sessions.Get(sid)
+	if !ok {
+		return nil
+	}
+	ps, err := reasoning(ctx, sess, seq, block)
+	if err != nil {
+		return err
+	}
+	sp, err := v.spec(env)
+	if err != nil {
+		return err
+	}
+	key := flight(sid, seq, block)
+	v.mu.Lock()
+	if v.inflight == nil {
+		v.inflight = map[string]int{}
+	}
+	v.inflight[key]++
+	v.mu.Unlock()
+	defer func() {
+		v.mu.Lock()
+		if v.inflight[key]--; v.inflight[key] == 0 {
+			delete(v.inflight, key)
+		}
+		v.mu.Unlock()
+	}()
+	for i, p := range ps {
+		if p.Skip {
+			continue
+		}
+		if _, err := v.Service.Translate(ctx, sess, translate.Fragment{Seq: seq, Block: block, Para: i}, sp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Draw is the block for who, from saved results only: it sends nothing.
+// failed is the error of the change that preceded it, if any.
+func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int, failed error) (Block, error) {
+	var rs session.ReadSession
+	held, live := v.Sessions.Get(sid)
+	if live {
+		rs = held
+	} else {
+		r, done, err := v.Sessions.OpenRead(ctx, sid)
+		if err != nil {
+			return Block{}, errors.Join(ErrNoBlock, err)
+		}
+		defer done()
+		rs = r
+	}
+	ps, err := reasoning(ctx, rs, seq, block)
+	if err != nil {
+		return Block{}, err
+	}
+	path := "/sessions/" + string(sid) + "/events/" + strconv.FormatUint(uint64(seq), 10) + "/reasoning/" + strconv.Itoa(block) + "/translation"
+	b := Block{ID: "rt-" + strconv.FormatUint(uint64(seq), 10) + "-" + strconv.Itoa(block), Path: path, Token: env.FormToken, Show: ShowOriginal}
+	original := func() {
+		b.Paras = make([]Para, len(ps))
+		for i, p := range ps {
+			b.Paras[i] = Para{HTML: render.Markdown(env, p.Text)}
+		}
+	}
+	if v.Config.Provider == "" {
+		b.State, b.Status = StateNone, env.T(msg.TranslateNone)
+		original()
+		return b, nil
+	}
+	var st *translate.Status
+	for _, s := range v.Service.Providers(ctx) {
+		if s.ID == v.Config.Provider {
+			st = &s
+			break
+		}
+	}
+	sp, err := v.spec(env)
+	if st == nil || err != nil {
+		b.State, b.Status = StateUnavailable, env.T(msg.TranslateUnavailable, v.Config.Provider)
+		original()
+		return b, nil
+	}
+	show := v.Pref.Get(ctx, who)
+	if show != ShowOriginal {
+		show = ShowTranslation
+	}
+	b.Paras = make([]Para, len(ps))
+	saved, missing := 0, 0
+	for i, p := range ps {
+		b.Paras[i] = Para{HTML: render.Markdown(env, p.Text)}
+		if p.Skip {
+			continue
+		}
+		text, ok, err := v.Service.Lookup(ctx, rs, translate.Fragment{Seq: seq, Block: block, Para: i}, sp)
+		if err != nil {
+			return Block{}, err
+		}
+		if !ok {
+			missing++
+			continue
+		}
+		saved++
+		if show == ShowTranslation {
+			b.Paras[i] = Para{HTML: render.Markdown(env, text), Translated: true}
+		}
+	}
+	if show == ShowTranslation && saved > 0 {
+		b.Show, b.Switch, b.Action = ShowTranslation, env.T(msg.TranslateViewOriginal), ShowOriginal
+	} else {
+		b.Switch, b.Action = env.T(msg.TranslateViewTranslation), ShowTranslation
+	}
+	v.mu.Lock()
+	busy := v.inflight[flight(sid, seq, block)] > 0
+	v.mu.Unlock()
+	switch {
+	case failed != nil:
+		b.State, b.Retry = StateFailed, true
+		b.Status = env.T(msg.TranslateFailed, reason(failed))
+	case busy:
+		b.State, b.Status = StateTranslating, env.T(msg.TranslateTranslating)
+	case missing == 0:
+		b.State, b.Status = StateTranslated, env.T(msg.TranslateTranslated, st.ID)
+	case !st.Available:
+		b.State, b.Status = StateUnavailable, env.T(msg.TranslateUnavailable, st.Reason)
+	case !live:
+		b.State, b.Status = StateUnwritable, env.T(msg.TranslateUnwritable)
+	default:
+		b.State, b.Status = StateIdle, env.T(msg.TranslateIdle)
+	}
+	// Starting a translation is offered only where one can start; switching
+	// back to saved results is offered wherever some exist.
+	if b.State != StateIdle && b.State != StateFailed && b.Show == ShowOriginal && saved == 0 {
+		b.Switch = ""
+	}
+	return b, nil
+}
+
+func (v *View) spec(env ui.Req) (translate.Spec, error) {
+	target := v.Config.TargetLanguage
+	if target == "" || target == Auto {
+		target = env.Lang
+	}
+	if target == "" {
+		target = ui.DefaultLang
+	}
+	return translate.ParseSpec(v.Config.Provider, "", target)
+}
+
+func flight(sid session.ID, seq event.Seq, block int) string {
+	return string(sid) + "/" + strconv.FormatUint(uint64(seq), 10) + "/" + strconv.Itoa(block)
+}
+
+// reason is what a failed change is called: its error class.
+func reason(err error) string {
+	if r := herr.Kind(err); r != "" {
+		return string(r)
+	}
+	if errors.Is(err, context.Canceled) {
+		return "cancelled"
+	}
+	return "error"
+}
+
+// reasoning is the paragraphs of block of the assistant message at seq.
+func reasoning(ctx context.Context, rs session.ReadSession, seq event.Seq, block int) ([]translate.Paragraph, error) {
+	if seq >= rs.Durable() {
+		return nil, ErrNoBlock
+	}
+	evs, err := rs.Read(ctx, seq, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(evs) != 1 {
+		return nil, ErrNoBlock
+	}
+	m, err := event.AssistantMessage.As(evs[0])
+	if err != nil {
+		return nil, ErrNoBlock
+	}
+	bs := m.Message.Blocks()
+	if block >= len(bs) || bs[block].Kind != vocab.KindReasoning || bs[block].Reasoning == nil || bs[block].Reasoning.Redacted {
+		return nil, ErrNoBlock
+	}
+	return translate.Paragraphs(bs[block].Reasoning.Text), nil
+}
+
+// Component is translate.view: it declares reasoning.view and registers the two
+// routes, all as effects of its fiber, so unloading it removes them.
+var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	svc, err := translate.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	sessions, err := session.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	routes, err := web.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	pref, err := prefs.Declare(ctx, PrefName, ShowTranslation)
+	if err != nil {
+		return err
+	}
+	v := &View{Config: cfg, Service: svc, Sessions: sessions, Pref: pref}
+	_, err = routes.Handle(ctx, v.Routes()...)
+	return err
+}, cordis.WithInject(translate.Key.Name(), session.Key.Name(), web.Key.Name(), prefs.Key.Name()))
