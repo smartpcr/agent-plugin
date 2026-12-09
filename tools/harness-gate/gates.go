@@ -116,6 +116,10 @@ type Config struct {
 	// (DSH_SCENARIO_ROUTES), with no recorded leg: the DH-S-32 runner's --route.
 	// Empty is the default split, claude-code required and copilot-cli recorded.
 	RequiredLeg string
+
+	// Runner runs every child command of a gate step (Config.command); nil selects
+	// runCommand. Tests inject one to see each step's arguments and environment.
+	Runner func(ctx context.Context, dir string, env []string, name string, args ...string) (string, error)
 }
 
 // DefaultTestTimeout is the per-binary timeout of the coverage gate when
@@ -236,6 +240,12 @@ const SelfModule = "tools/harness-gate"
 // repository, so inside the self gate it would recurse.
 const selfSkip = "^TestRepositoryPassesEveryGate$"
 
+// SelfGateEnv is set to 1 in the environment of the self gate's go test, and only
+// there: the gate module's slowest tests (requireSelfGate) run only under it, so a
+// plain go test of the module fits a 30-minute limit while the gate still runs every
+// test (P-41). BudgetEnv still drops it, with every DSH_* variable.
+const SelfGateEnv = "DSH_GATE_SELF"
+
 // selfTimeout bounds the self gate's go test; the main package's tests run the gate
 // on seeded modules and cross-compile cmd/dsh.
 const selfTimeout = 30 * time.Minute
@@ -343,14 +353,14 @@ func (c *Config) tidyStep(ctx context.Context, w io.Writer, dir string, env []st
 // selfGate runs the gate's own tests -- modcheck, the analyzers, the runner, the
 // acceptance index -- so a module or analyzer rule cannot regress unseen (M1-G-TOOL-3;
 // DH-T-TOOLCHAIN-9). It runs "go test -tags= -count=1 -skip <selfSkip> ./..." in
-// SelfModule on the floor toolchain, without the e2e tag. A root without the module
-// fails: the check cannot be skipped.
+// SelfModule on the floor toolchain, without the e2e tag, with SelfGateEnv=1 so the
+// guarded tests run too. A root without the module fails: the check cannot be skipped.
 func (c *Config) selfGate(ctx context.Context, w io.Writer) error {
 	dir := filepath.Join(c.Root, filepath.FromSlash(SelfModule))
 	if !isFile(filepath.Join(dir, "go.mod")) {
 		return fmt.Errorf("%s not found under %s: the gate's own tests cannot run (M1-G-TOOL-3)", SelfModule, c.Root)
 	}
-	return c.goStep(ctx, w, dir, c.env(), "test", noTags, "-count=1", "-timeout="+selfTimeout.String(), "-skip", selfSkip, "./...")
+	return c.goStep(ctx, w, dir, c.env(SelfGateEnv+"=1"), "test", noTags, "-count=1", "-timeout="+selfTimeout.String(), "-skip", selfSkip, "./...")
 }
 
 // gofmtGate fails when any Go file of a module, or of its test module
@@ -1042,6 +1052,9 @@ func timedOutTests(out string) []string {
 
 // command runs name with args in dir and env and returns its combined output.
 func (c *Config) command(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
+	if c.Runner != nil {
+		return c.Runner(ctx, dir, env, name, args...)
+	}
 	return runCommand(ctx, dir, env, name, args...)
 }
 
