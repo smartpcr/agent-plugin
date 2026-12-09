@@ -281,6 +281,10 @@ func TestRefusals(t *testing.T) {
 		{"future range end", start + citing(`[[0,1]]`), ReasonMalformed},
 		{"range to the largest seq", start + citing(`[[0,9223372036854775807]]`), ReasonMalformed},
 		{"more cited seqs than precede", start + citing(`[0,[0,0]]`), ReasonMalformed},
+		{"null source", start + citing(`[null]`), ReasonMalformed},
+		{"null range start", start + citing(`[[null,0]]`), ReasonMalformed},
+		{"null range end", start + citing(`[[0,null]]`), ReasonMalformed},
+		{"fractional source", start + citing(`[0.5]`), ReasonMalformed},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -327,6 +331,33 @@ func TestTrailingDelimiterRefusesTheFileWhole(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A null source entry or range endpoint is not seq 0: it refuses the whole
+// file, and the store is left unchanged.
+func TestNullSourcesRefuseTheFileWhole(t *testing.T) {
+	start := `{"type":"turn/start","seq":0,"time":1,"data":{"turn":1}}` + "\n"
+	for _, src := range []string{`[null]`, `[[null,0]]`, `[[0,null]]`} {
+		t.Run(src, func(t *testing.T) {
+			_, s, blobs := openHome(t)
+			dir := filepath.Join(t.TempDir(), "up")
+			writeFile(t, filepath.Join(dir, "s", "session.v4.jsonl"), headerV4+start+citing(src))
+			plan, err := Scan(bg, dir, event.Default())
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := Run(bg, plan, event.Default(), blobs, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Imported) != 0 || len(res.Refusals) != 1 || res.Refusals[0].Reason != ReasonMalformed {
+				t.Fatalf("result = %+v, want one %s refusal", res, ReasonMalformed)
+			}
+			if n := len(list(t, s)); n != 0 {
+				t.Fatalf("the store holds %d sessions after a refused import", n)
+			}
+		})
 	}
 }
 

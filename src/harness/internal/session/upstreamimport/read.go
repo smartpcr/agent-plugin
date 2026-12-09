@@ -220,13 +220,28 @@ func strict(data []byte, v any, what string) error {
 // [start, end] pair standing for every seq from start to end. It only parses;
 // the caller checks the endpoints against the citing seq before expanding.
 func sourceRange(r json.RawMessage) (lo, hi int64, err error) {
+	// json.Unmarshal leaves an int64 at 0 for null, so a null entry or endpoint
+	// would cite seq 0; only number tokens are read.
+	bad := refuse(ReasonMalformed, "sourceEventSeqs: "+string(r)+" is neither a seq nor a [start, end] range")
 	var one int64
-	if json.Unmarshal(r, &one) == nil {
+	if isNumber(r) {
+		if json.Unmarshal(r, &one) != nil {
+			return 0, 0, bad
+		}
 		return one, one, nil
 	}
-	var pair []int64
-	if json.Unmarshal(r, &pair) != nil || len(pair) != 2 || pair[0] > pair[1] {
-		return 0, 0, refuse(ReasonMalformed, "sourceEventSeqs: "+string(r)+" is neither a seq nor a [start, end] range")
+	var pair []json.RawMessage
+	if json.Unmarshal(r, &pair) != nil || len(pair) != 2 || !isNumber(pair[0]) || !isNumber(pair[1]) {
+		return 0, 0, bad
 	}
-	return pair[0], pair[1], nil
+	if json.Unmarshal(pair[0], &lo) != nil || json.Unmarshal(pair[1], &hi) != nil || lo > hi {
+		return 0, 0, bad
+	}
+	return lo, hi, nil
+}
+
+// isNumber reports whether r is a JSON number token, not null or another kind.
+func isNumber(r json.RawMessage) bool {
+	r = bytes.TrimSpace(r)
+	return len(r) > 0 && (r[0] == '-' || (r[0] >= '0' && r[0] <= '9'))
 }
