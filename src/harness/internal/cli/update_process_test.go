@@ -131,12 +131,16 @@ func (p *procHost) stop() {
 // copy of n, `dsh update --yes` it to next from the valid feed, and check that
 // the file is next with n beside it as .previous, that the running host still
 // reports N with RestartPending, and that once restarted it reports N+1. start
-// starts a host from a program file and home.
+// starts a host from a program file and home. It logs the build id the host
+// reports before the update, after it and after the restart (the evidence the
+// manual rows of P-27 quote).
 func procSwapKeepsTheImage(t *testing.T, n, next string, start func(t *testing.T, exe, home string) *procHost) {
 	t.Helper()
 	exe, home := procCopy(t, n), procHome(t)
 	host := start(t, exe, home)
-	if rel, restart := host.about(); rel != procN || restart {
+	rel, restart := host.about()
+	t.Logf("build id before the update: %s (restart pending %v, program sha256 %s)", rel, restart, fileSum(t, exe))
+	if rel != procN || restart {
 		t.Fatalf("before the update the host reports %q, restart pending %v", rel, restart)
 	}
 
@@ -154,15 +158,17 @@ func procSwapKeepsTheImage(t *testing.T, n, next string, start func(t *testing.T
 	// notification follows within update.ImagePoll.
 	ctx, cancel := context.WithTimeout(t.Context(), 2*update.ImagePoll)
 	defer cancel()
-	var rel string
-	var restart bool
-	if err := procwait.Poll(ctx, func() bool { rel, restart = host.about(); return restart }); err != nil || rel != procN {
+	err := procwait.Poll(ctx, func() bool { rel, restart = host.about(); return restart })
+	t.Logf("build id after the update: %s (restart pending %v, program sha256 %s)", rel, restart, fileSum(t, exe))
+	if err != nil || rel != procN {
 		t.Fatalf("after the swap the running host reports %q, restart pending %v; want %s and pending", rel, restart, procN)
 	}
 
 	host.stop()
 	again := start(t, exe, home)
-	if rel, restart := again.about(); rel != procNext || restart {
+	rel, restart = again.about()
+	t.Logf("build id after the restart: %s (restart pending %v)", rel, restart)
+	if rel != procNext || restart {
 		t.Fatalf("after the restart the host reports %q, restart pending %v; want %s", rel, restart, procNext)
 	}
 }

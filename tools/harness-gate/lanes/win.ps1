@@ -36,11 +36,14 @@
 #   pwsh -File tools/harness-gate/lanes/win.ps1 -TestSign
 #
 # is the signed-swap mode (implementation-plan P-31, Stage 3.6): the lane checks,
-# then, with GOWORK=off, `go -C src/harness test -tags dsh_testsign -count=1 -v -run
+# except check 2 (not elevated: this mode runs no permission test, and the hosted
+# runner of .github/workflows/harness-testsign.yml is elevated), then, with
+# GOWORK=off, `go -C src/harness test -tags dsh_testsign -count=1 -v -run
 # '^TestWindowsSignedSwapKeepsTheHostImage$' ./internal/cli/`. It does not run the
-# gate. It needs DSH_TEST_SIGN_THUMBPRINT, a user environment variable naming the
-# test code-signing certificate in Cert:\CurrentUser\My (P-27), and exits 3 naming
-# it when it is empty. The record is
+# gate. It needs DSH_TEST_SIGN_THUMBPRINT, the thumbprint of the test code-signing
+# certificate in Cert:\CurrentUser\My (P-27) that the testsign job of
+# harness-testsign.yml creates and sets (P-32 (i)), and exits 3 naming it when it
+# is empty, writing no record. The record is
 # docs/stories/harness-DSH-M5/evidence/runs/testsign-win-<sha7>-<stamp>.txt: the
 # commit and tree lines, the test output and `exit: <status>`; the lane exits with
 # the test's status. -TestSign takes none of -Guarded, -Batch or -Inputs.
@@ -85,8 +88,10 @@ if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -notin @('
 }
 
 # 2. Not elevated: an Administrator token can bypass the permission tests.
+#    -TestSign runs no permission test, and its hosted runner is elevated (P-31).
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+$elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($elevated -and -not $TestSign) {
     Fail 'running elevated (Administrator); use a non-elevated shell'
 }
 
@@ -131,7 +136,8 @@ $sha = "$(& git rev-parse HEAD)".Trim()
 $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmm'Z'")
 $runs = Join-Path $root 'docs/stories/harness-DSH-M1/evidence/runs'
 $record = Join-Path $runs "win-$($sha.Substring(0, 7))-$stamp.txt"
-Write-Output "win lane: preflight passed: $($drive.DriveFormat) checkout, not elevated, $got, CC=$ccName, clean tree, pwsh $pwshVersion ($($pwsh.Source))"
+$elevation = if ($elevated) { 'elevated (-TestSign)' } else { 'not elevated' }
+Write-Output "win lane: preflight passed: $($drive.DriveFormat) checkout, $elevation, $got, CC=$ccName, clean tree, pwsh $pwshVersion ($($pwsh.Source))"
 
 New-Item -ItemType Directory -Force -Path $runs | Out-Null
 $env:GOWORK = 'off'

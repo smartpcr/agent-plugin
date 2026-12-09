@@ -1,0 +1,107 @@
+# The hosted Windows test-signing jobs (harness:DSH-M5 implementation-plan P-27,
+# P-31, P-32 (i)).
+#
+# testsign (Stage 3.6): on a GitHub-hosted windows-latest runner, create a fresh
+# self-signed code-signing certificate in Cert:\CurrentUser\My, trust it in
+# Cert:\LocalMachine\Root, name it by DSH_TEST_SIGN_THUMBPRINT and run
+# `win.ps1 -TestSign` (P-31 (2)): TestWindowsSignedSwapKeepsTheHostImage builds N
+# and N+1 of dsh, signs both with testkit/authsign (no timestamp) and runs the full
+# swap beside a running host. The record
+# docs/stories/harness-DSH-M5/evidence/runs/testsign-win-<sha7>-<stamp>.txt names
+# the pushed head commit (not GitHub's merge commit) and is uploaded even when the
+# run fails; the stage downloads it with `gh run download` (P-31 (4)).
+#
+# The certificate, its private key and the trust end with the runner's VM: no
+# certificate, key or thumbprint is committed or kept. No secret, no environment,
+# read-only permissions.
+#
+# updater2-windows (Stage 3.8) is dispatch-only and is added by that stage.
+name: harness-testsign
+
+on:
+  pull_request:
+    paths:
+      - "src/harness/**"
+      - "tools/harness-gate/lanes/win.ps1"
+      - ".github/workflows/harness-testsign.yml"
+      - "docs/stories/harness-DSH-M5/evidence/DH-S-50.md"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "The job to run"
+        required: true
+        default: testsign
+        type: choice
+        options:
+          - testsign
+          - updater2-windows
+
+permissions:
+  contents: read
+
+jobs:
+  testsign:
+    name: signed swap (windows-latest)
+    if: github.event_name == 'pull_request' || inputs.job == 'testsign'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out without line-ending conversion
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/harness/go.mod
+          cache-dependency-path: src/harness/go.sum
+      - name: Put signtool.exe and gcc on PATH
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $signtool = Get-ChildItem -Path (Join-Path $kits '*\x64\signtool.exe') |
+            Where-Object { $_.Directory.Parent.Name -as [version] } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (-not $signtool) { throw "no x64 signtool.exe under $kits" }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $signtool.DirectoryName
+          Write-Output "signtool: $($signtool.FullName)"
+          $gcc = Get-Command gcc -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($gcc) {
+            Write-Output "gcc: $($gcc.Source)"
+            return
+          }
+          $dir = @('C:\msys64\ucrt64\bin', 'C:\mingw64\bin', 'C:\msys64\mingw64\bin') |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'gcc.exe') } |
+            Select-Object -First 1
+          if (-not $dir) {
+            & 'C:\msys64\usr\bin\pacman.exe' -S --noconfirm --needed mingw-w64-ucrt-x86_64-gcc
+            if ($LASTEXITCODE -ne 0) { throw "pacman exited $LASTEXITCODE installing gcc" }
+            $dir = 'C:\msys64\ucrt64\bin'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
+          Write-Output "gcc: $dir\gcc.exe"
+      - name: Create the per-job test signing certificate (P-27)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=dsh M5 test signing' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
+          $cer = Join-Path $env:RUNNER_TEMP 'dsh-test-signing.cer'
+          Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          Remove-Item -LiteralPath $cer
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "DSH_TEST_SIGN_THUMBPRINT=$($cert.Thumbprint)`n")
+          Write-Output "test certificate: $($cert.Subject), valid until $($cert.NotAfter.ToString('u'))"
+      - name: Signed swap (win.ps1 -TestSign)
+        run: pwsh -NoProfile -File tools/harness-gate/lanes/win.ps1 -TestSign
+      - name: Upload the testsign record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testsign-win
+          path: docs/stories/harness-DSH-M5/evidence/runs/testsign-win-*.txt
+          if-no-files-found: warn
