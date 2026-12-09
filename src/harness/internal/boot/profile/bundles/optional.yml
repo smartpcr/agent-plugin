@@ -309,7 +309,15 @@
   owner: A14
   reason: >-
     Time and zone of each step (Stage 2.7, plan 25.1); a layer adds it to a
-    preset; the terminal location stays off (M4-C-10).
+    preset; the terminal location is context.tmux, which stays off.
+# The terminal-location contributor (DH-D-CONTEXT-11, C165) runs one read-only
+# tmux command through the shell seam; it is off by default (impl.md sec. 9.1),
+# so only a layer that names it mounts it.
+- name: context.tmux
+  owner: A14
+  reason: >-
+    Terminal location from a probe the tmux pane answers (Stage 2.3, plan
+    49.9); off by default, a layer adds it to a preset.
 # The session mention contributor (DH-D-CONTEXT-4, C102) reads a cited session
 # through session/query as the citing principal may see it; it waits on a
 # reviewed principal policy before the shipped presets carry it.
