@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	translateweb "github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web"
 )
 
 func catalogueNames(cat *catalog.Catalog) []string {
@@ -143,7 +144,20 @@ func TestMountsCountPresetChildrenAndDisabledEntries(t *testing.T) {
 // only a layer the user adds (testdata/claude-code-select.yml in boot/builtin)
 // selects it. It is in the release catalogue, and on the optional list.
 func TestNoShippedProfileMountsClaudeCode(t *testing.T) {
-	const name = builtin.ClaudeCodeName
+	assertShippedNowhere(t, builtin.ClaudeCodeName)
+}
+
+// DH-ADR-36: the web translation providers send model output to a third party,
+// so no shipped profile, bundle or preset mounts translate.web; it is in the
+// release catalogue and on the optional list.
+func TestNoShippedLayerMountsWebTranslation(t *testing.T) {
+	assertShippedNowhere(t, translateweb.Name)
+}
+
+// assertShippedNowhere fails t unless name is in the release catalogue, on the
+// optional list, and mounted by no shipped profile, bundle or preset child.
+func assertShippedNowhere(t *testing.T, name string) {
+	t.Helper()
 	if !slices.Contains(catalogueNames(mustCatalog(t)), name) {
 		t.Fatalf("the release catalogue lacks %s", name)
 	}

@@ -364,3 +364,9 @@
   reason: >-
     Translation by the session's own model route; default off, inserted by the
     optional reasoning-translation bundle with translate.service.
+- name: translate.web
+  owner: X6
+  reason: >-
+    Sends one paragraph to the bing or google endpoint under a translation
+    permit (DH-ADR-36): never mounted by a shipped layer; web.enabled is off
+    by default and the sharing gate's translation sender is off too.

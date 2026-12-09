@@ -345,6 +345,7 @@ var codes = map[herr.Reason]int{
 	"title/unavailable":      Unavailable,
 	"title/unknown-provider": Config,
 
+	"translate/bad-response":       Failed,
 	"translate/duplicate-provider": Config,
 	"translate/failed":             Failed,
 	"translate/invalid":            Invalid,

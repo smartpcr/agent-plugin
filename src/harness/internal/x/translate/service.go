@@ -296,6 +296,9 @@ func (s *Service) send(ctx context.Context, sess session.Session, p Provider, ba
 	switch {
 	case ctx.Err() != nil:
 		o.Outcome, out = OutcomeCancelled, ctx.Err()
+	case errors.Is(err, context.Canceled):
+		// The provider's own consent ended in flight (a web sender's off-switch).
+		o.Outcome, out = OutcomeCancelled, err
 	case err != nil:
 		o.Outcome, o.ErrorClass = OutcomeFailed, errorClass(err)
 		out = herr.Wrap(CodeFailed, err, "translate: provider "+p.ID())

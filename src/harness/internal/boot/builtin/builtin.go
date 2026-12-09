@@ -134,6 +134,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
 	translatemodel "github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/model"
+	translateweb "github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web"
 )
 
 // Boot is the boot family's items.
@@ -468,13 +469,15 @@ func CLI() []catalog.Item {
 	}
 }
 
-// Translate is the translate family's items (X6, DH-D-XMISC-1): the seam, which
-// provides translate.Key, and the model provider. No shipped layer mounts them;
-// bundles/optional.yml lists them for the reasoning-translation bundle (x-recommendations-misc.md §6.2).
+// Translate is the translate family's items (X6, DH-D-XMISC-1..2): the seam, which
+// provides translate.Key, the model provider and the web providers (a sender of
+// kind translation, DH-ADR-36). No shipped layer mounts them; bundles/optional.yml
+// lists them for the reasoning-translation bundle (x-recommendations-misc.md §6.2).
 func Translate() []catalog.Item {
 	return []catalog.Item{
 		{Name: translate.Name, Component: translate.Component, Config: reflect.TypeFor[translate.Config](), Provides: []string{translate.Key.Name()}},
 		{Name: translatemodel.Name, Component: translatemodel.Component, Config: reflect.TypeFor[translatemodel.Config]()},
+		{Name: translateweb.Name, Component: translateweb.Component, Config: reflect.TypeFor[translateweb.Config]()},
 	}
 }
 

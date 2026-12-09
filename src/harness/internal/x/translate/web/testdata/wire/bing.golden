@@ -1,0 +1,30 @@
+# fr -> zh
+POST /translate?api-version=3.0&from=fr&to=zh-Hans
+Content-Type: application/json
+User-Agent: dsh
+Cookie: ""
+
+[{"Text":"Bonjour, \u003cb\u003emonde\u003c/b\u003e \u0026 \"amis\"."}]
+
+=> "Hello, world." (served by bing)
+
+# und -> zh-Hant
+POST /translate?api-version=3.0&to=zh-Hant
+Content-Type: application/json
+User-Agent: dsh
+Cookie: ""
+
+[{"Text":"Bonjour, \u003cb\u003emonde\u003c/b\u003e \u0026 \"amis\"."}]
+
+=> "Hello, world." (served by bing)
+
+# zh-Hans -> en
+POST /translate?api-version=3.0&from=zh-Hans&to=en
+Content-Type: application/json
+User-Agent: dsh
+Cookie: ""
+
+[{"Text":"Bonjour, \u003cb\u003emonde\u003c/b\u003e \u0026 \"amis\"."}]
+
+=> "Hello, world." (served by bing)
+
