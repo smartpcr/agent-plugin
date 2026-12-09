@@ -369,6 +369,22 @@ func (h *ttcHost) stop() error {
 	return h.stopErr
 }
 
+// running reports whether the launch is still up: no stop was asked and
+// boot.Process has not returned. A reporter counts an event recorded after its
+// launch closed as dropped, so a drop only proves the sharing gate held while
+// the launch is running.
+func (h *ttcHost) running() bool {
+	if h.stopped || len(h.done) > 0 {
+		return false
+	}
+	select {
+	case <-h.app.Stopping():
+		return false
+	default:
+		return true
+	}
+}
+
 // ttcProfileRun is what one profile did in the fresh-home scenario.
 type ttcProfileRun struct {
 	name      string
@@ -390,6 +406,10 @@ type ttcPlan struct {
 	tr        *fakemodel.Transport
 	reporters chan report.Reporter
 	turn      func() error
+	// turnLast runs the turn after the events are recorded and the host idled:
+	// headless reads its task to end of input and stops the launch once the
+	// turn ends, so its turn must come last.
+	turnLast bool
 }
 
 type ttcState struct {
@@ -565,6 +585,7 @@ func (s *ttcState) prepareEveryProfile() error {
 			s.tb.Cleanup(func() { _ = w.Close() })
 			p.l.stdio = &bootlaunch.Stdio{In: in, Out: io.Discard}
 			p.l.layer += "- id: cli.headless\n  name: cli.headless\n  merge:\n    route: " + ttcFakeRoute + "\n"
+			p.turnLast = true
 			p.turn = func() error {
 				_, err := io.WriteString(w, "ping\n")
 				_ = w.Close()
@@ -607,20 +628,26 @@ func (s *ttcState) runProfile(p ttcPlan) ttcProfileRun {
 			fail("%v", err)
 		}
 	}
-	if p.turn != nil {
+	turn := func() {
 		if err := p.turn(); err != nil {
 			fail("the turn: %v", err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), ttcWait)
+		defer cancel()
+		if err := p.tr.WaitRequests(ctx, 1); err != nil {
+			fail("the turn never reached the model route: %v", err)
 		} else {
-			ctx, cancel := context.WithTimeout(context.Background(), ttcWait)
-			if err := p.tr.WaitRequests(ctx, 1); err != nil {
-				fail("the turn never reached the model route: %v", err)
-			} else {
-				r.turned = true
-			}
-			cancel()
+			r.turned = true
 		}
 	}
+	if p.turn != nil && !p.turnLast {
+		turn()
+	}
 	if rep != nil {
+		if !h.running() {
+			fail("the launch stopped before the events were recorded:\n%s", h.stderr.String())
+		}
 		ctx := context.Background()
 		if err := rep.Record(ctx, usage.EventPageView, report.Fields{"view": "setup"}); err != nil {
 			fail("recording a product event: %v", err)
@@ -630,11 +657,20 @@ func (s *ttcState) runProfile(p ttcPlan) ttcProfileRun {
 		}
 	}
 	r.reachSink = s.sink.Wait(ttcIdle, func(q []uploadsink.Request) bool { return len(q) > 0 })
+	if rep != nil && !h.running() {
+		fail("the launch stopped during the idle, so its drops are not the sharing gate's:\n%s", h.stderr.String())
+	}
 	if svc, ok := rep.(*report.Service); ok {
 		r.reporter = true
 		r.stats = svc.Stats()
 	} else if rep != nil {
 		fail("the reporter is a %T, not the host.report service", rep)
+	}
+	if p.turn != nil && p.turnLast {
+		turn()
+		if s.sink.Count() > 0 {
+			r.reachSink = true
+		}
 	}
 	if err := h.stop(); err != nil {
 		fail("%v", err)
