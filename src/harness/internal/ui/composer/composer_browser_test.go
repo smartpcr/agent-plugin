@@ -341,6 +341,28 @@ func composerPageWith(t *testing.T, store *composer.Store, lexical bool) (*httpt
 			_, _ = w.Write([]byte(`{"attachments":[{"ref":"att-` + fh.Filename + `","name":"` + fh.Filename + `"}]}`))
 			return
 		}
+		if r.Method == http.MethodPost && r.URL.Path == "/sessions/s1/attachments" {
+			// As session.attach does: a ref the session holds is listed on the
+			// draft again, no bytes posted; "att-gone" no longer verifies.
+			if err := r.ParseForm(); err != nil || r.PostForm.Get("_token") != "form-p1" || r.PostForm.Has("file") {
+				http.Error(w, "bad attach", http.StatusBadRequest)
+				return
+			}
+			ref, name := r.PostForm.Get("ref"), r.PostForm.Get("name")
+			n.uploaded <- "ref:" + ref
+			<-n.release
+			if ref == "att-gone" {
+				http.Error(w, "the stored object does not verify", http.StatusUnprocessableEntity)
+				return
+			}
+			if err := (composer.Hook{S: store}).Attached(r.Context(), access.OwnerPrincipal(), "s1", ref, name); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"attachments":[{"ref":"` + ref + `","name":"` + name + `"}]}`))
+			return
+		}
 		routes.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -886,6 +908,115 @@ func TestComposerUploadsPastedAndDroppedFiles(t *testing.T) {
 	cleared, err := store.Clear(bg, access.OwnerPrincipal(), "s1", got[0].Get("requestId"), last.Rev)
 	if err != nil || !cleared {
 		t.Fatalf("clearing the sent draft: cleared %v, %v; want the sent text cleared", cleared, err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A gallery file dropped on the composer is staged by reference
+// (DH-ADR-UICHAT-9) as a job of <dsh-upload>'s queue: while session.attach
+// answers late, the element is busy and Send is held, so a send submitted at
+// once posts nothing; once staged its chip shows and the composer reads the
+// revision the attach stored, so Send carries it. A ref whose object no longer
+// verifies is refused in its row, lists nothing and releases Send.
+func TestComposerHoldsSendWhileAReferenceStages(t *testing.T) {
+	store := composer.NewMemory()
+	srv, n := composerPage(t, store)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	eval := func(js string) bool {
+		ok, err := scenario.Eval[bool](b, js)
+		return err == nil && ok
+	}
+	if !within(t, 15*time.Second, func() bool {
+		return eval(`!!(customElements.get('dsh-upload') && document.querySelector('dsh-upload').wired)`)
+	}) {
+		t.Fatal("<dsh-upload> was not loaded")
+	}
+	eval(`(() => { window.busyEvents = []; document.querySelector('dsh-upload').addEventListener('dsh:upload-busy', (e) => window.busyEvents.push(e.detail.busy)); return true; })()`)
+	bg := context.Background()
+	draft := func(fact func(composer.Draft) bool) composer.Draft {
+		t.Helper()
+		var d composer.Draft
+		if !within(t, 15*time.Second, func() bool {
+			var err error
+			d, err = store.Get(bg, access.OwnerPrincipal(), "s1")
+			return err == nil && fact(d)
+		}) {
+			t.Fatalf("stored draft %+v never matched", d)
+		}
+		return d
+	}
+	if err := b.SendKeys("#composer-text", "see shot"); err != nil {
+		t.Fatal(err)
+	}
+	draft(func(d composer.Draft) bool { return d.Text == "see shot" })
+	drop := func(ref, name string) {
+		t.Helper()
+		js := `(() => { const d = new DataTransfer(); d.setData('application/x-dsh-attachment', JSON.stringify({ref: '` + ref + `', name: '` + name + `'})); ` +
+			`const e = new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }); return !document.querySelector('#composer').dispatchEvent(e); })()`
+		if !eval(js) {
+			t.Fatalf("the drop of %s was not taken", ref)
+		}
+		select {
+		case got := <-n.uploaded:
+			if got != "ref:"+ref {
+				t.Fatalf("posted %q to session.attach, want ref:%s", got, ref)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("the dropped %s was not posted to session.attach", ref)
+		}
+	}
+	drop("att-r1", "shot.png")
+	if !eval(`document.querySelector('#composer-send').disabled && document.querySelector('dsh-upload').hasAttribute('busy') && JSON.stringify(window.busyEvents) === '[true]'`) {
+		v, _ := scenario.Eval[string](b, `JSON.stringify(window.busyEvents) + ' ' + document.querySelector('#composer-send').disabled`)
+		t.Fatalf("Send is not held while the reference stages: %s", v)
+	}
+	// Send at once: the form is submitted while the reference stages.
+	if !eval(`(() => { document.querySelector('#composer-send').form.requestSubmit(); return true; })()`) {
+		t.Fatal("the immediate send could not be submitted")
+	}
+	close(n.release)
+	released := `(() => { const ul = document.querySelector('#composer-attachments'); return !ul.hidden && Array.from(ul.querySelectorAll('li[data-ref]'), (li) => li.dataset.ref).join(',') === 'att-r1' && !document.querySelector('#composer-send').disabled && !document.querySelector('dsh-upload').hasAttribute('busy'); })()`
+	if !within(t, 15*time.Second, func() bool { return eval(released) }) {
+		h, _ := scenario.Eval[string](b, `document.querySelector('#composer').outerHTML`)
+		t.Fatalf("the staged reference's chip did not show with Send released: %s", h)
+	}
+	staged := draft(func(d composer.Draft) bool { return len(d.Attachments) == 1 && d.Attachments[0].Ref == "att-r1" })
+	if got := n.sent(); len(got) != 0 {
+		t.Fatalf("a send submitted while the reference staged posted %v, want nothing", got)
+	}
+
+	drop("att-gone", "old.png")
+	refused := `(() => Array.from(document.querySelectorAll('dsh-upload .upload-error'), (s) => s.textContent).some((s) => s.includes('422')) && !document.querySelector('dsh-upload').hasAttribute('busy') && !document.querySelector('#composer-send').disabled)()`
+	if !within(t, 15*time.Second, func() bool { return eval(refused) }) {
+		h, _ := scenario.Eval[string](b, `document.querySelector('#composer').outerHTML`)
+		t.Fatalf("the unverifiable reference was not refused in its row: %s", h)
+	}
+	if !eval(`JSON.stringify(window.busyEvents) === '[true,false,true,false]' && document.querySelectorAll('#composer-attachments li[data-ref]').length === 1`) {
+		v, _ := scenario.Eval[string](b, `JSON.stringify(window.busyEvents)`)
+		t.Fatalf("the refused reference listed a chip or left the queue busy (busy events %s)", v)
+	}
+	if d := draft(func(composer.Draft) bool { return true }); len(d.Attachments) != 1 || d.Rev != staged.Rev {
+		t.Fatalf("the refused reference changed the draft to %+v, want %+v", d, staged)
+	}
+
+	if err := b.SendKeys("#composer-text", "\r"); err != nil {
+		t.Fatal(err)
+	}
+	within(t, 15*time.Second, func() bool { return len(n.sent()) > 0 })
+	got := n.sent()
+	if len(got) != 1 || got[0].Get("text") != "see shot" || got[0].Get("rev") != strconv.FormatUint(staged.Rev, 10) {
+		t.Fatalf("sent %v, want the text once at the staged reference's revision %d", got, staged.Rev)
 	}
 	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
 		t.Fatal(err)

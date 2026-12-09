@@ -6,7 +6,7 @@
 // not empty the element carries busy and raises dsh:upload-busy on a change.
 // max-bytes refuses a larger file before it is sent; the host enforces limits.
 // A gallery file dropped there (application/x-dsh-attachment) is staged by
-// reference instead, through session.attach.
+// reference instead, through session.attach, as a job of the same queue.
 const refType = 'application/x-dsh-attachment';
 
 export default class extends HTMLElement {
@@ -74,7 +74,9 @@ export default class extends HTMLElement {
   // reference stages a file this session already stores, dragged from a
   // gallery (dsh-filedrag), through session.attach (the upload action's
   // sibling, /sessions/{sid}/attachments): its ref and name are posted, never
-  // its bytes, and the chip joins the list as an upload's does.
+  // its bytes. It is a job of the same queue as an upload, so the element is
+  // busy (and Send held) until the host has listed it on the draft, and its
+  // end raises the dsh:upload-busy that makes the composer read the revision.
   reference(data) {
     let a;
     try {
@@ -82,47 +84,33 @@ export default class extends HTMLElement {
     } catch {
       return;
     }
-    if (!a || !a.ref) {
+    if (!a || typeof a.ref !== 'string' || !a.ref) {
       return;
     }
-    const row = document.createElement('li');
-    const note = document.createElement('span');
-    note.className = 'upload-error';
-    const name = document.createElement('span');
-    name.textContent = a.name || a.ref;
-    row.append(name, note);
-    this.list.append(row);
-    const body = new URLSearchParams();
-    const token = this.form.querySelector('input[name="_token"]');
-    if (token) {
-      body.append('_token', token.value);
-    }
-    body.append('ref', a.ref);
-    body.append('name', a.name || a.ref);
-    fetch(this.form.action.replace(/\/uploads$/, '/attachments'), {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-      body,
-    }).then((r) => {
-      if (!r.ok) {
-        throw new Error(String(r.status));
-      }
-      return r.json();
-    }).then((out) => {
-      this.chips(out.attachments || []);
-      row.remove();
-    }, (err) => {
-      note.textContent = this.label('failed', 'Upload failed') + ' (' + err.message + ')';
-    });
+    const job = this.row(a.name || a.ref, 1);
+    job.ref = { ref: a.ref, name: a.name || a.ref };
+    this.enqueue(job);
   }
 
   add(file) {
+    const job = this.row(file.name, file.size || 1);
+    job.file = file;
+    const max = Number(this.getAttribute('max-bytes')) || 0;
+    if (max && file.size > max) {
+      this.fail(job, this.label('too-large', 'Too large'));
+      return;
+    }
+    this.enqueue(job);
+  }
+
+  // row is a job's queue row: its name, a progress bar of max units, its
+  // cancel or retry button and its error note.
+  row(label, max) {
     const row = document.createElement('li');
     const name = document.createElement('span');
-    name.textContent = file.name;
+    name.textContent = label;
     const bar = document.createElement('progress');
-    bar.max = file.size || 1;
+    bar.max = max;
     bar.value = 0;
     const act = document.createElement('button');
     act.type = 'button';
@@ -130,13 +118,7 @@ export default class extends HTMLElement {
     note.className = 'upload-error';
     row.append(name, bar, act, note);
     this.list.append(row);
-    const job = { file, row, bar, act, note };
-    const max = Number(this.getAttribute('max-bytes')) || 0;
-    if (max && file.size > max) {
-      this.fail(job, this.label('too-large', 'Too large'));
-      return;
-    }
-    this.enqueue(job);
+    return { row, bar, act, note };
   }
 
   enqueue(job) {
@@ -152,15 +134,27 @@ export default class extends HTMLElement {
   }
 
   send(job) {
-    const body = new FormData();
     const token = this.form.querySelector('input[name="_token"]');
-    if (token) {
-      body.append('_token', token.value);
+    let body;
+    let action = this.form.action;
+    if (job.ref) {
+      body = new URLSearchParams();
+      if (token) {
+        body.append('_token', token.value);
+      }
+      body.append('ref', job.ref.ref);
+      body.append('name', job.ref.name);
+      action = action.replace(/\/uploads$/, '/attachments');
+    } else {
+      body = new FormData();
+      if (token) {
+        body.append('_token', token.value);
+      }
+      body.append('file', job.file, job.file.name);
     }
-    body.append('file', job.file, job.file.name);
     const x = new XMLHttpRequest();
     job.xhr = x;
-    x.open('POST', this.form.action);
+    x.open('POST', action);
     x.setRequestHeader('Accept', 'application/json');
     x.upload.onprogress = (e) => {
       job.bar.value = e.loaded;

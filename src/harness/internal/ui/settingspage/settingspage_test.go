@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -52,6 +53,17 @@ type site struct {
 	tree *cordis.Context
 	srv  *httptest.Server
 	who  *peer
+	// mux serves the routes at "/"; a test may add pages beside them.
+	mux *http.ServeMux
+	mu  sync.Mutex
+	// posts is the path of every POST the server received, in order.
+	posts []string
+}
+
+func (s *site) posted() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.posts...)
 }
 
 type peer struct{ p access.Principal }
@@ -130,10 +142,19 @@ func serve(t *testing.T, layer string, items []catalog.Item, cards ...settingspa
 	if err := rf.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(routes)
-	t.Cleanup(srv.Close)
-	origin = srv.URL
-	return &site{file: file, cs: cs, tree: tree, srv: srv, who: who}
+	s := &site{file: file, cs: cs, tree: tree, who: who, mux: http.NewServeMux()}
+	s.mux.Handle("/", routes)
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			s.mu.Lock()
+			s.posts = append(s.posts, r.URL.Path)
+			s.mu.Unlock()
+		}
+		s.mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(s.srv.Close)
+	origin = s.srv.URL
+	return s
 }
 
 // post posts form as htmx does, with the owner's form token unless form names
@@ -183,10 +204,14 @@ func TestPreviewThenApply(t *testing.T) {
 		t.Fatalf("preview: %d %s", code, body)
 	}
 	for _, want := range []string{"<dialog", "<li>probe</li>", `name="_token" value="` + (&peer{access.OwnerPrincipal()}).FormToken() + `"`, `name="revision" value="` + rev + `"`,
-		`name="field" value="config.level"`, `name="value" value="debug"`, `action="/settings/probe/apply"`, `data-request="`} {
+		`name="field" value="config.level"`, `name="value" value="debug"`, `action="/settings/probe/apply"`, `data-request="`,
+		`</form><form method="dialog" class="restart-cancel">`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("preview lacks %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "formmethod") {
+		t.Errorf("preview cancels through the apply form, which htmx intercepts:\n%s", body)
 	}
 	if strings.Contains(body, "<li>other</li>") || strings.Contains(body, `data-request=""`) {
 		t.Errorf("preview names other, which does not change, or no request id:\n%s", body)

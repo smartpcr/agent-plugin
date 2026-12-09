@@ -170,9 +170,11 @@ var (
 			`<input type="hidden" name="_token" value="{{.Token}}">`+
 			`<input type="hidden" name="revision" value="{{.Revision}}">`+
 			`{{range .Fields}}<input type="hidden" name="field" value="{{.Path}}"><input type="hidden" name="value" value="{{.Value}}">{{end}}`+
-			`<button type="submit">{{t "settings.restart.apply"}}</button>`+
-			`<button type="submit" formmethod="dialog">{{t "kit.cancel"}}</button>`+
-			`</form></dialog>`)))
+			`<button type="submit">{{t "settings.restart.apply"}}</button></form>`+
+			// Cancel is its own native dialog form: htmx intercepts every submit
+			// of the hx-post form above and would keep the dialog open.
+			`<form method="dialog" class="restart-cancel"><button type="submit">{{t "kit.cancel"}}</button></form>`+
+			`</dialog>`)))
 	appliedView = ui.Register[Applied]("settingspage.applied", template.Must(ui.Template("settingspage.applied").Parse(
 		`<p class="restart-applied" data-entry="{{.Entry}}" data-revision="{{.Revision}}">{{t "settings.live.pending"}}</p>`)))
 	formsView = ui.Register[forms]("settingspage.cards", template.Must(ui.Template("settingspage.cards").Parse(
