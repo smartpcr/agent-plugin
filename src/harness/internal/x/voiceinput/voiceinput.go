@@ -3,8 +3,11 @@
 // provider the control is a link to the speech settings fragment; otherwise it
 // is the unframed island <dsh-voice> (ui/assets voice.js), which records in the
 // browser, posts the recording to speech.transcribe with the draft revision
-// captured when recording began, and inserts the text at the caret only while
-// the draft still carries that revision. It never sends: the user does.
+// captured when recording began, and gives the text to the composer only while
+// the draft still carries that revision, only through the dsh:insert-text
+// event (P-35). The control is a contribution to composer.controls, after the
+// model picker. It never writes into the textarea and never sends: the user
+// does.
 package voiceinput
 
 import (
@@ -17,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core"
@@ -28,8 +32,11 @@ const Name = "x.voice-input"
 // Tag is the island's element.
 const Tag = "dsh-voice"
 
-// Form is the id of the composer form whose draft the island writes into.
+// Form is the id of the composer form whose draft the island inserts into.
 const Form = "composer-form"
+
+// Order places the control in composer.controls, after the model picker's 10.
+const Order = 50
 
 // Config bounds what the island records; the host checks its own limits
 // (x.speech's maxAudioBytes and maxDurationSeconds) again.
@@ -89,11 +96,11 @@ func Island() shell.Island {
 		Fallback: func(context.Context, ui.Req, shell.Scope) (ui.SafeHTML, error) { return ui.SafeHTML{}, nil }}
 }
 
-// Seat is the control beneath a session page's composer (shell.RegionMain,
-// after the composer's Order 20), drawn from the catalogue catalog returns at
-// render time; a page of no session draws none.
+// Seat is the control in a session's composer.controls (Order, after the
+// model picker), drawn from the catalogue catalog returns at render time; a
+// composer of no session draws none.
 func Seat(catalog func() speech.Catalog, cfg Config) shell.Contribution {
-	return shell.Contribution{Region: shell.RegionMain, ID: Name, Order: 21,
+	return shell.Contribution{Region: composer.RegionControls, ID: Name, Order: Order,
 		Render: func(_ context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			if sc.Session == "" {
 				return ui.SafeHTML{}, nil
@@ -102,9 +109,9 @@ func Seat(catalog func() speech.Catalog, cfg Config) shell.Contribution {
 		}}
 }
 
-// Component is x.voice-input: the island and the seat on ui.shell, over the
-// registry x.speech provides, and the microphone allowance on host.web; all go
-// when the entry is disabled.
+// Component is x.voice-input: the island and the seat in ui.composer's
+// composer.controls on ui.shell, over the registry x.speech provides, and the
+// microphone allowance on host.web; all go when the entry is disabled.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	sh, err := shell.Key.Get(ctx)
 	if err != nil {
@@ -127,7 +134,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	return sh.Contribute(ctx, Seat(reg.Catalog, cfg))
-}, cordis.WithInject(shell.Key.Name(), speech.Key.Name(), web.Key.Name()))
+}, cordis.WithInject(shell.Key.Name(), speech.Key.Name(), web.Key.Name(), composer.Key.Name()))
 
 // Item is the x.voice-input catalogue item.
 func Item() catalog.Item {

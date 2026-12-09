@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
@@ -23,24 +24,30 @@ import (
 const svcSpeechRecogniser = "speech-recogniser"
 
 // speechRecogniser is the operator's recogniser: the program, its arguments
-// ({wav} and {language} filled per run, as x.speech.command fills them) and
-// the one-second clip bundled with its model.
+// ({wav} and {language} filled per run, as x.speech.command fills them), the
+// committed probe clip (P-34) as an absolute path and the words it speaks.
 type speechRecogniser struct {
 	command string
 	args    []string
 	clip    string
+	words   []string
 }
 
 // preflightSpeechRecogniser is service:speech-recogniser's preflight: the
-// program transcribes the bundled one-second clip to some text within a
-// minute. A missing input records "dropped (environment unavailable:
-// speech-recogniser)" and a failing run "fail (preflight: speech-recogniser)",
-// each with the preflight record (D-M5-5); neither skips.
+// program transcribes the committed probe clip (testdata/xcua4/probe.wav,
+// P-34) within a minute, and passes only when the transcript holds every word
+// of probe.txt's first line. A missing input records "dropped (environment
+// unavailable: speech-recogniser)" and a failing run "fail (preflight:
+// speech-recogniser)", each with the preflight record (D-M5-5); neither skips.
 func preflightSpeechRecogniser(t *testing.T) speechRecogniser {
 	t.Helper()
+	clip, err := filepath.Abs(xcua4Clip)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := speechRecogniser{
 		command: m5Input(t, svcSpeechRecogniser, "DSH_SCENARIO_XCUA4_RECOGNISER", "the recognition program, an absolute path (a sherpa-onnx offline recogniser)"),
-		clip:    m5Input(t, svcSpeechRecogniser, "DSH_SCENARIO_XCUA4_CLIP", "the one-second clip bundled with the recogniser's model, a 16 kHz mono WAV"),
+		clip:    clip,
 	}
 	for _, a := range strings.Split(m5Input(t, svcSpeechRecogniser, "DSH_SCENARIO_XCUA4_ARGS", "the program's arguments separated by ';', over {wav} and {language}"), ";") {
 		if a = strings.TrimSpace(a); a != "" {
@@ -48,9 +55,47 @@ func preflightSpeechRecogniser(t *testing.T) speechRecogniser {
 		}
 	}
 	text, err := r.transcribe(t.Context(), time.Minute)
+	if err == nil {
+		r.words, err = probeWords()
+	}
+	if err == nil {
+		if missing := missingWords(text, r.words); len(missing) != 0 {
+			err = fmt.Errorf("%s heard %q in %s, missing %q", r.command, text, r.clip, missing)
+		}
+	}
 	m5Preflight(t, svcSpeechRecogniser, err)
 	t.Logf("preflight %s: %s heard %q in %s", svcSpeechRecogniser, r.command, text, r.clip)
 	return r
+}
+
+// probeWords are the words of probe.txt's first line.
+func probeWords() ([]string, error) {
+	b, err := os.ReadFile(xcua4Words)
+	if err != nil {
+		return nil, err
+	}
+	first, _, _ := strings.Cut(string(b), "\n")
+	words := strings.Fields(strings.ToLower(first))
+	if len(words) == 0 {
+		return nil, fmt.Errorf("%s names no words", xcua4Words)
+	}
+	return words, nil
+}
+
+// missingWords are the words text, lower-cased with punctuation removed,
+// does not hold.
+func missingWords(text string, words []string) []string {
+	heard := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		heard[w] = true
+	}
+	var out []string
+	for _, w := range words {
+		if !heard[w] {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // transcribe runs the program over the clip as x.speech.command would and
@@ -140,13 +185,16 @@ func speechRunDirs() map[string]bool {
 //
 // Given a sherpa-onnx runtime (service:speech-recogniser), the built dsh web
 // with x.speech, x.speech.command (that runtime, selected) and x.voice-input
-// enabled, Chromium whose microphone is the recogniser's bundled clip
-// (--use-fake-device-for-media-stream, --use-file-for-fake-audio-capture) and
+// enabled, Chromium whose microphone plays the committed probe clip
+// testdata/xcua4/probe.wav, "hello world" (P-34;
+// --use-fake-device-for-media-stream, --use-file-for-fake-audio-capture) and
 // every request of the host recorded by service:tls-proxy,
 // When (1) the microphone is clicked over a draft with its caret mid-text and
 // stopped; (2) a recording is stopped after typing moved the draft to a later
 // revision; (3) the host restarts with the command path pointing at no program,
-// Then (1) the transcript is inserted at the caret as one undo step; (2) the
+// Then (1) the microphone control is in #composer-controls after the model
+// picker (not in the main region), and the clip's words are inserted at the
+// caret as one undo step; (2) the
 // draft is left as typed and the transcript is offered with Insert and Discard;
 // (3) the speech settings name the missing program and the composer offers the
 // settings link instead of the microphone; nothing is ever sent (the session
@@ -154,13 +202,14 @@ func speechRunDirs() map[string]bool {
 // Cleanup: no recording remains, in the home or in a run directory of the
 // command provider; the host is stopped and the home removed by scenario.Run.
 //
-// TEC-3 preflight: the recogniser transcribes its bundled one-second clip; the
-// tls-proxy and chromium preflights pass. An input the run lacks records
+// TEC-3 preflight: the recogniser transcribes the committed probe clip and the
+// transcript holds every word of probe.txt's first line; the tls-proxy and
+// chromium preflights pass. An input the run lacks records
 // "dropped (environment unavailable: <service>)" and a failing probe "fail
 // (preflight: <service>)", each with the preflight record; neither skips.
 //
-// Inputs: DSH_SCENARIO_XCUA4_RECOGNISER, DSH_SCENARIO_XCUA4_ARGS,
-// DSH_SCENARIO_XCUA4_CLIP and the tls-proxy inputs (DSH_TLS_PROXY_URL,
+// Inputs: DSH_SCENARIO_XCUA4_RECOGNISER, DSH_SCENARIO_XCUA4_ARGS and the
+// tls-proxy inputs (DSH_TLS_PROXY_URL,
 // DSH_EXTRA_CA_CERTS, DSH_SCENARIO_M5_PROXY_LOG, DSH_SCENARIO_M5_PROXY_PROBE).
 //
 //dsh:scenario DH-E-XCUA-4
@@ -207,14 +256,23 @@ func dictationCases(t *testing.T, s *scenario.S, rec speechRecogniser, drive *ch
 		}
 	}
 
-	// (1) The caret between "before " and "after", set without an edit, so
-	// the draft keeps the revision the recording captures.
+	// (1) The control is composer.controls' contribution after the model
+	// picker, never the main region's. The caret sits between "before " and
+	// "after", set without an edit, so the draft keeps the revision the
+	// recording captures.
+	var seat string
+	drive.eval(t, `(() => { const v = document.querySelector('.voice-control'); const r = v && v.closest('#composer-controls'); if (!r) return 'outside #composer-controls'; const p = r.querySelector('#model-picker'); return p && (p.compareDocumentPosition(v) & Node.DOCUMENT_POSITION_FOLLOWING) ? 'after the picker' : 'before the picker'; })()`, &seat)
+	if seat != "after the picker" {
+		t.Errorf("case 1: the microphone control is %s", seat)
+	}
 	drive.eval(t, `(() => { const t = document.querySelector('#composer-text'); t.value = 'before after'; t.focus(); t.setSelectionRange(7, 7); return ''; })()`, &value)
 	record(func() {})
 	drive.awaitTrue(t, 5*time.Minute, "case 1: the transcript inserted", `document.querySelector('#composer-text').value !== 'before after'`)
 	inserted := draft()
-	if !strings.HasPrefix(inserted, "before ") || !strings.HasSuffix(inserted, "after") || len(strings.TrimSpace(inserted[7:len(inserted)-5])) == 0 {
+	if !strings.HasPrefix(inserted, "before ") || !strings.HasSuffix(inserted, "after") || len(inserted) < len("before after") {
 		t.Errorf("case 1: the draft reads %q, want the transcript between %q and %q", inserted, "before ", "after")
+	} else if missing := missingWords(inserted[7:len(inserted)-5], rec.words); len(missing) != 0 {
+		t.Errorf("case 1: the draft reads %q, missing the clip's words %q at the caret", inserted, missing)
 	}
 	drive.eval(t, `(() => { const t = document.querySelector('#composer-text'); t.focus(); document.execCommand('undo'); return t.value; })()`, &value)
 	if value != "before after" {

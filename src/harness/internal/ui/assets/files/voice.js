@@ -3,9 +3,13 @@
 // Stop; Escape, hiding the page or removing the element discards. Stop
 // resamples the capture to the canonical recording (16 kHz mono 16-bit WAV)
 // and posts it as the part "audio" to the action with the draft revision
-// captured when recording began. The text is inserted at the caret, as one
-// undo step, only while the composer form named by "for" still carries that
-// revision; otherwise it is offered with Insert and Discard. It never sends.
+// captured when recording began. The text goes to the composer only while the
+// composer form named by "for" still carries that revision, and only through
+// a dsh:insert-text event, which the composer island takes at its caret as one
+// undo step (P-35); with no island to take it, the text is appended to the
+// stored draft through composer.draft at that revision and the composer is
+// redrawn through composer.view. A moved draft (a 409) keeps the text here
+// with Insert and Discard. It never writes into the textarea and never sends.
 const RATE = 16000;
 const DEVICE = 'dsh.voice:device';
 
@@ -56,10 +60,6 @@ export default class Voice extends HTMLElement {
     const form = this.form();
     if (this.stream || this.opening || !form) return;
     this.rev = form.dataset.rev;
-    // The caret when dictation began: an insertion over the same revision is
-    // over the same text, so it goes there whatever took the focus since.
-    const ta = form.elements.text;
-    this.caret = ta && ta.selectionStart != null ? [ta.selectionStart, ta.selectionEnd] : null;
     this.note.textContent = '';
     this.offer.hidden = true;
     const id = localStorage.getItem(DEVICE);
@@ -115,10 +115,10 @@ export default class Voice extends HTMLElement {
     this.bar.hidden = true;
     this.record.hidden = false;
     delete this.dataset.state;
-    if (keep) this.post(wav(chunks, rate), this.rev, this.caret);
+    if (keep) this.post(wav(chunks, rate), this.rev);
   }
 
-  async post(body, rev, caret) {
+  async post(body, rev) {
     const form = this.form();
     const max = Number(this.getAttribute('max-bytes') || 0);
     if (!form || (max && body.byteLength > max)) {
@@ -147,39 +147,80 @@ export default class Voice extends HTMLElement {
       this.note.textContent = why || this.getAttribute('label-failed') || '';
       return;
     }
-    this.place(out.textContent, out.dataset.revision, caret);
+    this.place(out.textContent, out.dataset.revision);
   }
 
-  // place inserts text at caret when the form still carries the revision it
-  // was recorded over, and offers it otherwise.
-  place(text, rev, caret) {
+  // place gives text to the composer when the form still carries the revision
+  // it was recorded over, and offers it otherwise.
+  async place(text, rev) {
     const form = this.form();
-    if (text && form && rev === form.dataset.rev && insert(form, text, caret)) return;
-    this.note.textContent = this.getAttribute('label-changed') || '';
+    const got = text && form && rev === form.dataset.rev ? await deliver(form, text, rev) : 'stale';
+    if (got !== 'done' && this.isConnected) this.keep(text, got);
+  }
+
+  // keep offers text with Insert, over the draft as it now is, and Discard.
+  keep(text, why) {
+    this.note.textContent = this.getAttribute(why === 'stale' ? 'label-changed' : 'label-failed') || '';
     const kept = document.createElement('q');
     kept.textContent = text;
     const done = () => { this.offer.replaceChildren(); this.offer.hidden = true; this.note.textContent = ''; };
-    const ins = this.button('insert', () => { const f = this.form(); if (f && insert(f, text)) done(); });
+    const ins = this.button('insert', async () => {
+      const f = this.form();
+      const got = f ? await deliver(f, text, null) : 'failed';
+      if (got === 'done') done();
+      else if (this.isConnected) this.note.textContent = this.getAttribute(got === 'stale' ? 'label-changed' : 'label-failed') || '';
+    });
     this.offer.replaceChildren(kept, ins, this.button('discard', done));
     this.offer.hidden = false;
   }
 }
 
-// insert puts text at the caret of form's draft (caret, a [start, end] of the
-// same text, or the current one): a composer that handles dsh:insert-text
-// takes it; otherwise the textarea gets it as one native edit.
-function insert(form, text, caret) {
+// deliver gives text to the composer of form: 'done' once the composer island
+// took the dsh:insert-text event (it calls preventDefault) or, with none to
+// take it, once composer.draft stored the draft's text with text appended at
+// rev (the stored revision when rev is null) and the composer was redrawn;
+// 'stale' for a draft moved past rev (409); 'failed' otherwise.
+async function deliver(form, text, rev) {
   const ev = new CustomEvent('dsh:insert-text', { detail: { text }, bubbles: true, cancelable: true });
-  if (!form.dispatchEvent(ev)) return true;
-  const t = form.elements.text;
-  if (!t) return false;
-  t.focus();
-  if (caret) t.setSelectionRange(caret[0], caret[1]);
-  if (t.offsetParent === null || !document.execCommand('insertText', false, text)) {
-    t.setRangeText(text, t.selectionStart, t.selectionEnd, 'end');
-    t.dispatchEvent(new Event('input', { bubbles: true }));
+  if (!form.dispatchEvent(ev)) return 'done';
+  const f = form.elements;
+  let draft = { text: f.text ? f.text.value : '', rev, requestId: f.requestId ? f.requestId.value : '' };
+  try {
+    if (rev === null) draft = await stored(form);
+    const body = new URLSearchParams({ _token: f._token.value, text: draft.text + text, rev: draft.rev, requestId: draft.requestId });
+    const r = await fetch(form.dataset.draft, { method: 'PUT', body, credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    if (r.status === 409) return 'stale';
+    if (!r.ok) return 'failed';
+    await redraw(form);
+    return 'done';
+  } catch (_) {
+    return 'failed';
   }
-  return true;
+}
+
+// view reads form's composer as composer.view draws it now.
+async function view(form) {
+  const r = await fetch(form.dataset.view, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'text/html' } });
+  if (!r.ok) throw new Error('composer view: ' + r.status);
+  const tpl = document.createElement('template');
+  tpl.innerHTML = await r.text();
+  return tpl.content;
+}
+
+// stored is the draft composer.view draws: its text, revision and request id.
+async function stored(form) {
+  const g = (await view(form)).querySelector('form.composer-form');
+  if (!g) throw new Error('composer view: no form');
+  return { text: g.elements.text.value, rev: g.elements.rev.value, requestId: g.elements.requestId.value };
+}
+
+// redraw puts composer.view's answer in place of form's composer.
+async function redraw(form) {
+  const old = form.closest('dsh-composer') || form.closest('.composer');
+  const next = (await view(form)).firstElementChild;
+  if (!old || !next || !old.isConnected) return;
+  old.replaceWith(next);
+  if (window.htmx) window.htmx.process(next);
 }
 
 // wav is chunks at rate resampled to the canonical recording.

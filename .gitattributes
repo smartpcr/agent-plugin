@@ -13,3 +13,5 @@
 *.jpg binary
 *.jpeg binary
 *.jpg.golden binary
+# The DH-E-XCUA-4 probe clip (P-34) and any other recording fixture.
+*.wav binary

@@ -38,7 +38,8 @@ var Commands = []keys.Command{
 // provides it under Key and, as the session routes' drafts, under
 // sessions.DraftsKey, registers Commands on ui.keys, composer.view,
 // composer.draft and composer.module on host.web, the island <dsh-composer>
-// and its Seat on ui.shell. A running turn is read from the live agents.
+// and its Seat on ui.shell, and declares composer.controls (RegionControls)
+// with the model picker in it. A running turn is read from the live agents.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	db, err := kv.DBKey.Get(ctx)
 	if err != nil {
@@ -91,7 +92,15 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		},
 		Log: ctx.Logger().Errorf,
 	}
-	controls := Picker(picker)
+	// composer.controls is a region of its own (P-35): the model picker is its
+	// first contribution, and any component adds its control after it.
+	if err := DeclareControls(ctx, sh); err != nil {
+		return err
+	}
+	if err := sh.Contribute(ctx, PickerSeat(picker)); err != nil {
+		return err
+	}
+	controls := RegionOf(sh)
 	if _, err := routes.Handle(ctx, Routes(s, status, controls, sh, ctx.Logger().Errorf)...); err != nil {
 		return err
 	}
@@ -124,6 +133,49 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	_, err = Key.Provide(ctx, s)
 	return err
 }, cordis.WithInject(kv.DBKey.Name(), web.Key.Name(), keys.Key.Name(), shell.Key.Name()))
+
+// RegionControls is composer.controls (ui-chat.md §3 and §6.1): the
+// per-session controls beside Send, a List region the composer declares and
+// any component contributes to, drawn for the composer's session (its Scope's
+// Session). The model picker is its first entry (PickerSeat, Order 10).
+const RegionControls = "composer.controls"
+
+// ControlsRegion is composer.controls as Component declares it.
+func ControlsRegion() shell.Region {
+	return shell.Region{Name: RegionControls, Kind: shell.List,
+		Doc: "the per-session controls beside the composer's Send button; Scope.Session is the composer's session"}
+}
+
+// DeclareControls declares composer.controls on sh as an effect of ctx.
+func DeclareControls(ctx *cordis.Context, sh shell.Shell) error {
+	return sh.Declare(ctx, ControlsRegion())
+}
+
+// PickerSeat is d's model picker as composer.controls' contribution (Order
+// 10). A picker that cannot be drawn is left to load in its place, so the
+// region's other controls do not take its place from it.
+func PickerSeat(d modelpicker.Deps) shell.Contribution {
+	pick := Picker(d)
+	return shell.Contribution{Region: RegionControls, ID: modelpicker.Route, Order: 10,
+		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			if sc.Session == "" {
+				return ui.SafeHTML{}, nil
+			}
+			if h := pick(ctx, rq, session.ID(sc.Session), rq.FormToken); !h.IsZero() {
+				return h, nil
+			}
+			return pickerLoad.HTML(rq, Form{Session: session.ID(sc.Session)})
+		}}
+}
+
+// RegionOf is composer.controls drawn from sh's contributions for the form's
+// session and its token: what Seat and composer.view put in the composer.
+func RegionOf(sh shell.Shell) Controls {
+	return func(ctx context.Context, env ui.Req, id session.ID, token string) ui.SafeHTML {
+		env.FormToken = token
+		return sh.RenderRegion(ctx, env, RegionControls, shell.Scope{Session: string(id)}, ui.SafeHTML{})
+	}
+}
 
 // Picker is composer.controls as d's model picker; a picker that cannot be
 // drawn is left to load (its route then answers the failure).

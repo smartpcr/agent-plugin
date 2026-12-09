@@ -34,11 +34,13 @@ export default class Composer extends HTMLElement {
     this.onInput = () => { this.keep(); this.changed(SAVE_DELAY); };
     this.onSubmit = (e) => this.submit(e);
     this.onBusy = (e) => this.hold(e.detail.busy);
+    this.onInsertText = (e) => this.insertText(e);
     this.onHide = () => { if (document.visibilityState === 'hidden') this.save(true); };
     this.onLeave = () => this.save(true);
     this.text.addEventListener('input', this.onInput);
     this.addEventListener('submit', this.onSubmit);
     this.addEventListener('dsh:upload-busy', this.onBusy);
+    this.addEventListener('dsh:insert-text', this.onInsertText);
     document.addEventListener('visibilitychange', this.onHide);
     window.addEventListener('pagehide', this.onLeave);
     this.restore();
@@ -69,11 +71,31 @@ export default class Composer extends HTMLElement {
     this.text.removeEventListener('input', this.onInput);
     this.removeEventListener('submit', this.onSubmit);
     this.removeEventListener('dsh:upload-busy', this.onBusy);
+    this.removeEventListener('dsh:insert-text', this.onInsertText);
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onLeave);
     if (this.editor) this.editor.close();
     this.editor = null;
     this.form = null;
+  }
+
+  // insertText takes a dsh:insert-text event (ui-chat.md §6.1, P-35): its
+  // detail.text goes in at the caret as one undo step, and preventDefault tells
+  // the sender the composer took it. The edit saves the draft as typing does.
+  insertText(e) {
+    const text = e.detail && e.detail.text;
+    if (typeof text !== 'string' || text === '' || !this.form) return;
+    e.preventDefault();
+    if (this.editor) {
+      this.editor.insertText(text);
+      return;
+    }
+    const t = this.text;
+    t.focus();
+    if (t.offsetParent === null || !document.execCommand('insertText', false, text)) {
+      t.setRangeText(text, t.selectionStart, t.selectionEnd, 'end');
+      t.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   }
 
   // keep records the latest edit: the text, the host revision it was made
@@ -562,6 +584,19 @@ class Editor {
         s = L.$getSelection();
       }
       s.insertNodes([new this.Chip(token).setMode('token'), L.$createTextNode(' ')]);
+    }, { tag: L.HISTORY_PUSH_TAG });
+  }
+
+  // insertText puts text at the caret, or at the end, as one history step.
+  insertText(text) {
+    const L = this.L;
+    this.editor.update(() => {
+      let s = L.$getSelection();
+      if (!L.$isRangeSelection(s)) {
+        L.$getRoot().selectEnd();
+        s = L.$getSelection();
+      }
+      s.insertText(text);
     }, { tag: L.HISTORY_PUSH_TAG });
   }
 
