@@ -125,6 +125,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |
 | `context.sessionref` | `sessionref.Config` |  |  | all |
+| `context.tmux` | `tmux.Config` |  |  | all |
 | `dirbrowse.local` | `dirbrowse.Config` | `dirbrowse` |  | all |
 | `fs.changes` | `changes.Config` | `fs.changes` |  | all |
 | `fs.local` | `local.Options` | `fs` |  | all |
