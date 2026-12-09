@@ -1,0 +1,64 @@
+harness-gate evidence record
+commit: e4485580dac69e279d537c72660b79e6f5afc4ae
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --evidence E:\work\lanes\dhs49-e448558\docs\stories\harness-DSH-M1\evidence\runs\win-e448558-20261209T0233Z.txt
+goos/goarch: windows/amd64
+go version: go version go1.27.4 windows/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: C:\Program Files\Go
+cc: gcc
+cc --version: gcc (Rev5, Built by MSYS2 project) 16.1.0
+host os: Microsoft Windows [Version 10.0.28000.3501]
+children: CI=1
+started: 2026-12-09T02:33:26Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 2753 files checked
+harness-gate: PASS gofmt (6.4s)
+harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+ok   src/go: go vet -tags= ./...
+ok   src/go: go vet -tags=replay,scenario,bench ./...
+ok   src/go: go vet -tags=e2e ./...
+ok   src/sdk: go vet -tags= ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench ./...
+ok   src/sdk: go vet -tags=e2e ./...
+ok   src/harness: go vet -tags= ./...
+ok   src/harness: go vet -tags=replay,scenario,bench ./...
+ok   src/harness: go vet -tags=e2e ./...
+ok   src/go: go vet -tags= -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\59\59e1fa7480a4fbe68d76afe1f3666225b94bad6878482817a78c4fad18653f42-d\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=replay,scenario,bench -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\59\59e1fa7480a4fbe68d76afe1f3666225b94bad6878482817a78c4fad18653f42-d\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=e2e -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\59\59e1fa7480a4fbe68d76afe1f3666225b94bad6878482817a78c4fad18653f42-d\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/sdk: go vet -tags= -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\59\59e1fa7480a4fbe68d76afe1f3666225b94bad6878482817a78c4fad18653f42-d\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\59\59e1fa7480a4fbe68d76afe1f3666225b94bad6878482817a78c4fad18653f42-d\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=e2e -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\59\59e1fa7480a4fbe68d76afe1f3666225b94bad6878482817a78c4fad18653f42-d\harness-gate.exe ./...
+ok   src/harness: go vet -tags= -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\59\59e1fa7480a4fbe68d76afe1f3666225b94bad6878482817a78c4fad18653f42-d\harness-gate.exe ./...: 133 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=replay,scenario,bench -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\59\59e1fa7480a4fbe68d76afe1f3666225b94bad6878482817a78c4fad18653f42-d\harness-gate.exe ./...: 156 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=e2e -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\59\59e1fa7480a4fbe68d76afe1f3666225b94bad6878482817a78c4fad18653f42-d\harness-gate.exe ./...: 156 findings, checked against the vet baseline below
+vet baseline: 0 new, 181 known (tools/harness-gate/vet-baseline.txt), 13 fixed and removable
+vet baseline: remove the fixed entries with: harness-gate vet-baseline
+exceptions: 200 (SA1019 3, SA2001 1, U1000 2, cleanup 2, errdiscard 2, onespawn 1, scenarioimport 128, typeassert 61)
+harness-gate: PASS vet (2m6.799s)
+harness-gate: gate 3/14 staticcheck -- the pinned staticcheck per module, with -tags= and -tags=replay,scenario,bench
+ok   src/go: staticcheck -tags= ./...
+ok   src/go: staticcheck -tags=replay,scenario,bench ./...
+ok   src/sdk: staticcheck -tags= ./...
+ok   src/sdk: staticcheck -tags=replay,scenario,bench ./...
+ok   src/harness: staticcheck -tags= ./...
+ok   src/harness: staticcheck -tags=replay,scenario,bench ./...
+harness-gate: PASS staticcheck (1m26.868s)
+harness-gate: gate 4/14 modules -- go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4) and a reason on every pin (RM-10)
+ok   src/go: go mod tidy -diff
+ok   src/go: go mod verify
+ok   src/sdk: go mod tidy -diff
+ok   src/sdk: go mod verify
+ok   src/harness: go mod tidy -diff
+ok   src/harness: go mod verify
+ok   src/go/test/e2e: go mod tidy -diff
+ok   src/go/test/e2e: go mod verify
+ok   tools/goreleaser: go mod tidy -diff
+ok   tools/goreleaser: go mod verify
+ok   tools/harness-gate: go mod tidy -diff
+ok   tools/harness-gate: go mod verify
+ok   tools/harness-trace: go mod tidy -diff
+ok   tools/harness-trace: go mod verify
