@@ -1037,17 +1037,12 @@ func (s *ttcState) declaredRecordReachesSink(event, fields string) error {
 	if err := ttcSignIn(s.auth); err != nil {
 		return fmt.Errorf("opening the page: %w", err)
 	}
-	carries := func(q []uploadsink.Request) bool {
-		for _, r := range q {
-			recs, _ := ttcRecords(r.Body)
-			if slices.ContainsFunc(recs, func(x ttcRecord) bool { return x.EventName == event }) {
-				return true
-			}
-		}
-		return false
-	}
-	if !s.sink.Wait(ttcWait, carries) {
-		return fmt.Errorf("no %s record reached uploadsink (kinds %v)", event, s.sink.Kinds())
+	// ttcSignIn opens two pages, so two page views are recorded. The baseline
+	// is taken only once every record the reporter handed to its channel has
+	// reached uploadsink and no new one followed: a valid record exported late
+	// can then never be counted against the refused one.
+	if err := s.settleExports(); err != nil {
+		return err
 	}
 	n := 0
 	for _, r := range s.sink.Requests() {
@@ -1072,12 +1067,51 @@ func (s *ttcState) declaredRecordReachesSink(event, fields string) error {
 			}
 		}
 	}
-	if n == 0 {
-		return fmt.Errorf("no %s record reached uploadsink", event)
+	if n < 2 {
+		return fmt.Errorf("%d %s records reached uploadsink, want one per page opened (2)", n, event)
 	}
-	var err error
-	s.before, err = s.stats()
-	return err
+	return nil
+}
+
+// ttcExported counts the log records across every request uploadsink holds.
+func ttcExported(q []uploadsink.Request) int {
+	n := 0
+	for _, r := range q {
+		recs, _ := ttcRecords(r.Body)
+		n += len(recs)
+	}
+	return n
+}
+
+// settleExports waits until uploadsink holds exactly the records the reporter
+// has sent (Stats.Sent), with Sent unchanged across the wait, and keeps those
+// stats as the baseline.
+func (s *ttcState) settleExports() error {
+	deadline := time.Now().Add(ttcWait)
+	for time.Now().Before(deadline) {
+		st, err := s.stats()
+		if err != nil {
+			return err
+		}
+		if st.Sent < 2 {
+			// The page views are not all handed over yet: look again shortly.
+			s.sink.Wait(5*ttcReportEvery, func([]uploadsink.Request) bool { return false })
+			continue
+		}
+		if !s.sink.Wait(time.Until(deadline), func(q []uploadsink.Request) bool { return ttcExported(q) >= st.Sent }) {
+			break
+		}
+		again, err := s.stats()
+		if err != nil {
+			return err
+		}
+		if again == st && ttcExported(s.sink.Requests()) == st.Sent {
+			s.before = st
+			return nil
+		}
+	}
+	st, _ := s.stats()
+	return fmt.Errorf("uploadsink holds %d records, the reporter sent %d (stats %+v): the exports never settled", ttcExported(s.sink.Requests()), st.Sent, st)
 }
 
 func (s *ttcState) recordsWithExtraField(event, extra string) error {
