@@ -586,7 +586,10 @@ func (s *rwtState) noProbe(name string) error {
 	if c.err != nil {
 		return fmt.Errorf("case %s: error %v, want none", name, c.err)
 	}
-	if c.fake == nil || c.fake.calls != 0 {
+	if c.fake == nil {
+		return fmt.Errorf("case %s has no counting probe", name)
+	}
+	if c.fake.calls != 0 {
 		return fmt.Errorf("case %s ran %d probes, want none", name, c.fake.calls)
 	}
 	return nil
