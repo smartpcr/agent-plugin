@@ -216,8 +216,10 @@ func (s *bcsState) resolve(names ...string) error {
 // attachedBrowser wires the browser seam as browser.service does, in attach
 // mode with the fake provider in its slot: the seam's policy and guard on the
 // pipeline, the website-grant lookup on the approval service, the seam under
-// browser.Key and the nine browser tools over it. The fake's hosts are not
-// resolved (Resolve nil), as in the seam's own tests: no network is used.
+// browser.Key, with the real browser.tools component mounted over it. The seam
+// is wired by hand because browser.service resolves hosts through real DNS; the
+// fake's hosts are not resolved (Resolve nil), as in the seam's own tests: no
+// network is used.
 func (s *bcsState) attachedBrowser() error {
 	if err := s.pipeline(); err != nil {
 		return err
@@ -242,8 +244,13 @@ func (s *bcsState) attachedBrowser() error {
 	if err != nil {
 		return err
 	}
+	// As browser.service's unload: every open browser is closed (while the
+	// provider is still registered), then the provider is released.
 	if _, err := root.Effect("bcs.browser", func() (cordis.Disposer, error) {
-		return func() error { release(); return nil }, nil
+		return func() error {
+			defer release()
+			return seam.Shutdown(context.Background())
+		}, nil
 	}); err != nil {
 		return err
 	}
@@ -257,11 +264,8 @@ func (s *bcsState) attachedBrowser() error {
 	if _, err := browser.Key.Provide(root, browser.Service(seam)); err != nil {
 		return err
 	}
-	set := btools.New(btools.Options{Service: func() (browser.Service, bool) { return browser.Key.Lookup(root) }})
-	for _, d := range set.Declarations() {
-		if _, err := s.svc.Register(root, d); err != nil {
-			return err
-		}
+	if err := bcsWait(root.Use(btools.Component, cordis.None{})); err != nil {
+		return fmt.Errorf("browser.tools: %w", err)
 	}
 	if st := seam.Status(); st.State != browser.StateAvailable || st.Mode != browser.ModeAttach || st.Provider != "fake" {
 		return fmt.Errorf("the browser seam's status is %+v, want available in attach mode with the fake provider", st)
