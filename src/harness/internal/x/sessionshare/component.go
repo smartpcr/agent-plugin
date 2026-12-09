@@ -8,7 +8,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
 // Key is the component's service: the live share registry.
@@ -77,8 +80,38 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err := routes.Handle(ctx, h.routes()...); err != nil {
 		return err
 	}
+	// On the web product the owner's badge, or the viewer's banner, is drawn in
+	// every shared session page's header, and a create, a join or an end redraws
+	// every open page.
+	if sh, ok := shell.Key.Lookup(ctx); ok && sh != nil {
+		if err := sh.Contribute(ctx, h.header()); err != nil {
+			return err
+		}
+		if _, err := Changed.On(ctx, func(*cordis.Context, Share) error { sh.Refresh(); return nil }); err != nil {
+			return err
+		}
+	}
 	_, err = Key.Provide(ctx, reg)
 	return err
 }, cordis.WithInject(listen.Key.Name(), web.Key.Name(), access.Key.Name(), kv.DBKey.Name(), auth.Key.Name()))
 
 var _ Transport = listen.Listener(nil)
+
+// HeaderOrder places the share badge in #header before the session panel's
+// toggle (sessionpanel.HeaderOrder 80).
+const HeaderOrder = 70
+
+// header is the badge or banner on a session page with a live share.
+func (h *handlers) header() shell.Contribution {
+	return shell.Contribution{Region: shell.RegionHeader, ID: Name + "/badge", Order: HeaderOrder,
+		Render: func(_ context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			if sc.Session == "" {
+				return ui.SafeHTML{}, nil
+			}
+			st := h.statusOf(access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}, session.ID(sc.Session))
+			if len(st.Shares) == 0 {
+				return ui.SafeHTML{}, nil
+			}
+			return statusView.HTML(rq, h.badgeOf(rq, session.ID(sc.Session), st))
+		}}
+}

@@ -310,6 +310,45 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 		t.Errorf("the viewer reads an upload the transcript never referenced: %d, want 404", code)
 	}
 
+	// The rendered surfaces (DH-D-XSHARE-2): the owner's session page carries the
+	// badge with its stop control, the panel the exposure statement of exactly
+	// the viewer's operations, the share list the audit row; the viewer's page
+	// carries the banner and no stop control.
+	page := func(path string, ck *http.Cookie) string {
+		t.Helper()
+		req := must(http.NewRequest(http.MethodGet, p.origin+path, nil))
+		req.Header.Set("Accept", "text/html")
+		req.AddCookie(ck)
+		resp := must(p.client.Do(req))
+		defer resp.Body.Close()
+		b := must(io.ReadAll(resp.Body))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: %d", path, resp.StatusCode)
+		}
+		return string(b)
+	}
+	if got := page("/sessions/shared", owner); !strings.Contains(got, `class="share-badge"`) || !strings.Contains(got, "data-share-stop=") {
+		t.Errorf("the owner's session page has no share badge with a stop control")
+	}
+	panel := page("/sessions/shared/share", owner)
+	for _, op := range ViewerOps() {
+		if !strings.Contains(panel, `data-op="`+op+`"`) {
+			t.Errorf("the exposure statement does not list %s", op)
+		}
+	}
+	if n := strings.Count(panel, "data-op="); n != len(ViewerOps()) {
+		t.Errorf("the exposure statement lists %d operations, want %d", n, len(ViewerOps()))
+	}
+	if !strings.Contains(panel, `id="share-acknowledged"`) || !strings.Contains(panel, `class="share-not-redacted"`) {
+		t.Errorf("the create form has no acknowledgement under the not-redacted statement")
+	}
+	if got := page("/shares", owner); !strings.Contains(got, `id="share-audit"`) || !strings.Contains(got, "data-share=") {
+		t.Errorf("the share list shows no audit row")
+	}
+	if got := page("/sessions/shared", viewer); !strings.Contains(got, `id="share-banner"`) || strings.Contains(got, "data-share-stop=") {
+		t.Errorf("the viewer's page has no banner, or a stop control")
+	}
+
 	named := ViewerOps()
 	var lines []string
 	// A route every admitted principal may use (signing its own browser out) is

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -87,10 +89,24 @@ func (h *handlers) panel(rq *web.Request) web.Response {
 	if !rq.Principal().IsOwner() {
 		return denied()
 	}
+	return h.drawPanel(rq, "")
+}
+
+// drawPanel is the owner's panel; invite is the link a create just made, shown
+// once.
+func (h *handlers) drawPanel(rq *web.Request, invite string) web.Response {
 	cfg := h.reg.Config()
-	return answerJSON(Panel{Operations: ViewerRole().Actions, NotRedacted: true,
-		DefaultLifetime: int(cfg.DefaultLifetime / time.Minute), MaxLifetime: int(cfg.MaxLifetime / time.Minute),
-		Shares: nonNil(h.reg.List(session.ID(rq.Session("sid"))))})
+	sid := rq.Session("sid")
+	shares := h.reg.List(session.ID(sid))
+	if wantsJSON(rq) {
+		return answerJSON(Panel{Operations: ViewerRole().Actions, NotRedacted: true,
+			DefaultLifetime: int(cfg.DefaultLifetime / time.Minute), MaxLifetime: int(cfg.MaxLifetime / time.Minute),
+			Shares: nonNil(shares)})
+	}
+	env := rq.Env()
+	return web.View(panelHTML, panelView{Session: sid, Operations: ViewerRole().Actions,
+		Default: int(cfg.DefaultLifetime / time.Minute), Max: int(cfg.MaxLifetime / time.Minute),
+		Action: "/sessions/" + sid + "/shares", Shares: h.rows(shares), Token: env.FormToken, Headers: formHeaders(env), Invite: invite})
 }
 
 func (h *handlers) create(rq *web.Request) web.Response {
@@ -105,6 +121,9 @@ func (h *handlers) create(rq *web.Request) web.Response {
 	}
 	if !inv.IsZero() {
 		h.changed(sh)
+	}
+	if !wantsJSON(rq) {
+		return h.drawPanel(rq, inv.URL())
 	}
 	return answerJSON(Created{Share: sh, Invite: inv.URL()})
 }
@@ -133,14 +152,44 @@ func (h *handlers) list(rq *web.Request) web.Response {
 	if !rq.Principal().IsOwner() {
 		return denied()
 	}
-	return answerJSON(nonNil(h.reg.List("")))
+	live := h.reg.List("")
+	if wantsJSON(rq) {
+		return answerJSON(nonNil(live))
+	}
+	rows, err := h.reg.Audit(rq.Context())
+	if err != nil {
+		h.log("%s: reading the share audit: %v", Name, err)
+	}
+	held := map[ID]bool{}
+	for _, sh := range live {
+		held[sh.ID] = true
+	}
+	env := rq.Env()
+	v := listView{Live: h.rows(live), Token: env.FormToken, Headers: formHeaders(env)}
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		v.Audit = append(v.Audit, auditRow{Share: string(r.Share), Session: string(r.Session), Label: r.Label,
+			Created: stamp(r.Created), Until: stamp(r.Until), Joined: stamp(r.Joined), Ended: stamp(r.Ended),
+			Reason: string(r.Reason), Listener: r.Listener, Open: r.Open() && !held[r.Share]})
+	}
+	return web.PageView(listHTML, v, ui.Page{Title: rq.Env().T(ui.MsgKey("share.list.title"))})
 }
 
 func (h *handlers) status(rq *web.Request) web.Response {
 	p := rq.Principal()
 	sid := session.ID(rq.Session("sid"))
+	out := h.statusOf(p, sid)
+	if wantsJSON(rq) {
+		return answerJSON(out)
+	}
+	return web.View(statusView, h.badgeOf(rq.Env(), sid, out))
+}
+
+// statusOf is what p sees of sid's shares: the owner every live share, a viewer
+// its own share, without the creator.
+func (h *handlers) statusOf(p access.Principal, sid session.ID) Status {
 	if p.IsOwner() {
-		return answerJSON(Status{Shares: nonNil(h.reg.List(sid))})
+		return Status{Shares: nonNil(h.reg.List(sid))}
 	}
 	out := Status{Viewer: true, Shares: []Share{}}
 	for _, sh := range h.reg.List(sid) {
@@ -149,7 +198,25 @@ func (h *handlers) status(rq *web.Request) web.Response {
 			out.Shares = append(out.Shares, sh)
 		}
 	}
-	return answerJSON(out)
+	return out
+}
+
+func (h *handlers) badgeOf(env ui.Req, sid session.ID, st Status) badge {
+	return badge{Viewer: st.Viewer, Session: string(sid), Shares: h.rows(st.Shares), Token: env.FormToken, Headers: formHeaders(env)}
+}
+
+// wantsJSON reports whether rq asked for JSON rather than HTML.
+func wantsJSON(rq *web.Request) bool {
+	for _, part := range strings.Split(rq.Header("Accept"), ",") {
+		media, _, _ := strings.Cut(strings.TrimSpace(part), ";")
+		switch strings.TrimSpace(media) {
+		case "application/json":
+			return true
+		case "text/html":
+			return false
+		}
+	}
+	return false
 }
 
 // join redeems the invitation: a 303 to the shared session with the viewer's
