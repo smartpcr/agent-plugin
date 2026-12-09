@@ -32,6 +32,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -92,6 +93,9 @@ type Service struct {
 	root string
 	mu   sync.Mutex
 	sets map[string]Set
+	// pub orders a publication and a sweep, so a sweep never takes the
+	// previous copy a publication is about to restore.
+	pub sync.Mutex
 }
 
 // New is a Service that installs sets under root.
@@ -170,6 +174,8 @@ func (s *Service) Install(ctx context.Context, name string) (Manifest, error) {
 // publish writes m's files into a new directory beside the destination and
 // renames it into place; a failure leaves the previous set untouched.
 func (s *Service) publish(m Manifest) (err error) {
+	s.pub.Lock()
+	defer s.pub.Unlock()
 	if err := os.MkdirAll(s.root, 0o700); err != nil {
 		return err
 	}
@@ -209,6 +215,48 @@ func (s *Service) publish(m Manifest) (err error) {
 		return err
 	}
 	return os.RemoveAll(old)
+}
+
+// staging matches what publish leaves when it is interrupted: a new copy
+// being written (.<name>-<n>) and a previous copy being replaced (.old).
+var staging = regexp.MustCompile(`^\.[a-z0-9][a-z0-9-]*-[0-9]+(\.old)?$`)
+
+// Sweep is the retention step: under root it removes each directory last
+// changed before cutoff that is either an installed set no longer registered
+// or a publication's abandoned staging copy. A registered set is kept
+// whatever its age, and an entry it did not write is left alone. It returns
+// the number removed.
+func (s *Service) Sweep(ctx context.Context, cutoff time.Time) (int, error) {
+	s.pub.Lock()
+	defer s.pub.Unlock()
+	ents, err := os.ReadDir(s.root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range ents {
+		if err := ctx.Err(); err != nil {
+			return n, err
+		}
+		name := e.Name()
+		if !e.IsDir() || !staging.MatchString(name) && !setName.MatchString(name) {
+			continue
+		}
+		if _, err := s.get(name); err == nil {
+			continue
+		}
+		if info, err := e.Info(); err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(s.root, name)); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
 
 // Load verifies the installed set name and returns its directory, for the

@@ -22,16 +22,16 @@ func TestOperationsAreSerializedPerRegistration(t *testing.T) {
 	inFlight, overlaps := map[string]int{}, 0
 	started := make(chan string, 4)
 	gate := make(chan struct{})
-	s := cliaccount.New(cliaccount.Limits{}, func(ctx context.Context, argv []string, out io.Writer) error {
+	s := cliaccount.New(cliaccount.Limits{}, func(ctx context.Context, c cliaccount.Command, out io.Writer) error {
 		mu.Lock()
-		if inFlight[argv[1]]++; inFlight[argv[1]] > 1 {
+		if inFlight[c.Argv[1]]++; inFlight[c.Argv[1]] > 1 {
 			overlaps++
 		}
 		mu.Unlock()
-		started <- argv[1]
+		started <- c.Argv[1]
 		<-gate
 		mu.Lock()
-		inFlight[argv[1]]--
+		inFlight[c.Argv[1]]--
 		mu.Unlock()
 		return nil
 	})
@@ -67,7 +67,7 @@ func TestQueuedOperationIsCancellable(t *testing.T) {
 	var once sync.Once
 	free := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(free)
-	s := cliaccount.New(cliaccount.Limits{}, func(ctx context.Context, argv []string, out io.Writer) error {
+	s := cliaccount.New(cliaccount.Limits{}, func(ctx context.Context, c cliaccount.Command, out io.Writer) error {
 		calls <- struct{}{}
 		<-release
 		return nil
@@ -98,8 +98,8 @@ func TestQueuedOperationIsCancellable(t *testing.T) {
 // A command past its deadline is stopped, and stdout over the cap stops the
 // command; both limits are per registration.
 func TestDeadlinesAndStdoutCap(t *testing.T) {
-	s := cliaccount.New(cliaccount.Limits{CommandTimeout: time.Hour}, func(ctx context.Context, argv []string, out io.Writer) error {
-		switch argv[1] {
+	s := cliaccount.New(cliaccount.Limits{CommandTimeout: time.Hour}, func(ctx context.Context, c cliaccount.Command, out io.Writer) error {
+		switch c.Argv[1] {
 		case "hang":
 			<-ctx.Done()
 			return ctx.Err()

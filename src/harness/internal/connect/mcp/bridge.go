@@ -101,6 +101,9 @@ type Options struct {
 	// ParallelTools lists, per server, the raw tool names whose calls may
 	// overlap with others; every other tool runs exclusive (parallelTools).
 	ParallelTools map[string][]string
+	// Disclosure fixes, per server, how its tools are declared whatever their
+	// count; a server not listed follows DeferAbove.
+	Disclosure map[string]tools.Disclosure
 	// DiscoverTimeout bounds a prompt listing: 0 is DefaultDiscoverTimeout.
 	DiscoverTimeout time.Duration
 	// RetryDelay: 0 is DefaultRetryDelay.
@@ -499,9 +502,12 @@ func (b *Bridge) build(name string) (ds []*tools.Declaration, text string, warn 
 		}
 	}
 	listed := b.o.Fleet.Tools(name)
-	disclosure := tools.Full
-	if b.o.DeferAbove > 0 && len(listed) > b.o.DeferAbove {
-		disclosure = tools.Deferred
+	disclosure, fixed := b.o.Disclosure[name]
+	if !fixed {
+		disclosure = tools.Full
+		if b.o.DeferAbove > 0 && len(listed) > b.o.DeferAbove {
+			disclosure = tools.Deferred
+		}
 	}
 	for _, t := range listed {
 		ds = append(ds, b.declare(name, t, disclosure))

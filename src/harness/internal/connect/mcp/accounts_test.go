@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -21,7 +22,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // The production path of a linked account: mcp.fleet with an oauth server is
@@ -250,5 +253,19 @@ func TestHostedConnectorRegistersServerAndSentence(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "name of a configured server") {
 		t.Fatalf("a connector named like a server loaded: %v", err)
+	}
+
+	// A connector's disclosure, summary unless it says full, reaches the bridge
+	// as its server's; one that is neither refuses the load.
+	cfg := mcp.Config{Connectors: map[string]hosted.Config{"linear": {Preset: "linear"}, "notion": {Preset: "notion", Disclosure: "full"}}}
+	if d := mcp.Disclosures(cfg); !maps.Equal(d, map[string]tools.Disclosure{"linear": tools.Deferred, "notion": tools.Full}) {
+		t.Fatalf("disclosures %v; want linear deferred, notion full", d)
+	}
+	f, err = root.Use(mcp.Component, mcp.Config{Connectors: map[string]hosted.Config{"linear": {Preset: "linear", Disclosure: "eager"}}})
+	if err == nil {
+		err = f.Wait()
+	}
+	if !herr.Has(err, hosted.ReasonBadConfig) {
+		t.Fatalf("an unknown connector disclosure = %v, want %s", err, hosted.ReasonBadConfig)
 	}
 }

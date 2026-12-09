@@ -277,6 +277,11 @@
   reason: >-
     Installs operator-pinned skill sets from local archives or directories and
     registers their skills in skill.registry; a layer that names sets inserts it.
+- name: connector.cli
+  owner: A15
+  reason: >-
+    The CLI-account service (cliaccount.Key) a vendor CLI's registrant registers
+    with; it has no registrant of its own, so a layer inserts it with one.
 - name: tool.web
   owner: A03
   reason: >-

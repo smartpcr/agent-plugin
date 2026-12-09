@@ -8,17 +8,23 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // ComponentName is the catalogue name of the skill-set registrant.
 const ComponentName = "connector.skillset"
+
+// StaleAfter is how long an installed set no longer configured, or a staging
+// copy an interrupted install left, stays before retention removes it.
+const StaleAfter = 24 * time.Hour
 
 // Config is connector.skillset's configuration: the pinned sets to turn on.
 type Config struct {
@@ -49,6 +55,20 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		if err := s.Register(set); err != nil {
 			return err
 		}
+	}
+	if c, ok := retention.Key.Lookup(ctx); ok {
+		step := ComponentName + ":" + root
+		if _, err := ctx.Effect(step, func() (cordis.Disposer, error) {
+			err := c.Register(step, func(ctx context.Context) error {
+				_, err := s.Sweep(ctx, time.Now().Add(-StaleAfter))
+				return err
+			})
+			return func() error { c.Unregister(step); return nil }, err
+		}); err != nil {
+			return err
+		}
+	}
+	for _, set := range cfg.Sets {
 		if _, err := s.Install(context.Background(), set.Name); err != nil {
 			return err
 		}

@@ -369,3 +369,43 @@ func TestComponentSafeModeStartsOnlyExplicitServers(t *testing.T) {
 		t.Fatalf("declared %v after %d starts: the default server ran under --safe", full, len(s.prepared()))
 	}
 }
+
+// DH-D-CONNECT-9: an entry's disclosure fixes how its tools are declared
+// whatever their count: summary defers a small server's, full declares a large
+// one's in full, and an entry without one follows deferAbove. Any other value
+// refuses the load.
+func TestComponentDisclosurePerServer(t *testing.T) {
+	bin := stubmcp.Build(t)
+	root, svc, _ := promptEnv(t)
+	confine(t, root, &approver{}, nil)
+	mount(t, root, mcp.Config{DeferAbove: 3, Servers: map[string]mcp.ServerConfig{
+		"small": {Command: []string{bin}, Disclosure: "summary"},
+		"big":   {Command: []string{bin, "-tools", "5"}, Disclosure: "full"},
+		"auto":  {Command: []string{bin, "-tools", "5"}},
+	}})
+	of := func(names []string, server string) int {
+		n := 0
+		for _, s := range names {
+			if strings.HasPrefix(s, "mcp__"+server+"__") {
+				n++
+			}
+		}
+		return n
+	}
+	eventually(t, "the three servers' tools", func() bool {
+		full, deferred := declared(t, svc)
+		all := append(full, deferred...)
+		return of(all, "small") == 1 && of(all, "big") == 6 && of(all, "auto") == 6
+	})
+	full, deferred := declared(t, svc)
+	if of(full, "big") != 6 || of(deferred, "small") != 1 || of(deferred, "auto") != 6 || of(full, "small")+of(full, "auto")+of(deferred, "big") != 0 {
+		t.Fatalf("full %v deferred %v; want big in full, small and auto deferred", full, deferred)
+	}
+	f, err := root.Use(mcp.Component, mcp.Config{Servers: map[string]mcp.ServerConfig{"x": {Command: []string{bin}, Disclosure: "eager"}}})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err == nil || !strings.Contains(err.Error(), `disclosure "eager"`) {
+		t.Fatalf("an unknown disclosure loaded: %v", err)
+	}
+}

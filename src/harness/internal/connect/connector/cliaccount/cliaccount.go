@@ -63,13 +63,23 @@ type Registration struct {
 	// Hosts are the host patterns of the links the tool may offer: an exact
 	// host, or "*." and a domain for any host under it.
 	Hosts []string
+	// WriteRoots are the absolute directories the tool may write, such as its
+	// own sign-in store; everything else is read-only to it.
+	WriteRoots []string
 	// Limits override the service's for this registration.
 	Limits Limits
 }
 
-// Runner starts argv through the host starter, writes its stdout to stdout,
-// and returns when it exits or ctx ends.
-type Runner func(ctx context.Context, argv []string, stdout io.Writer) error
+// Command is one account command: the tool's path and arguments, and the
+// directories it may write.
+type Command struct {
+	Argv       []string
+	WriteRoots []string
+}
+
+// Runner starts c through the host starter, writes its stdout to stdout, and
+// returns when it exits or ctx ends.
+type Runner func(ctx context.Context, c Command, stdout io.Writer) error
 
 // Service is cliaccount.Key.
 type Service struct {
@@ -106,6 +116,11 @@ func (s *Service) Register(r Registration) error {
 	for _, h := range r.Hosts {
 		if !hostPattern.MatchString(h) {
 			return herr.Newf(ReasonBadRegistration, "CLI %s: host pattern %q is not a host or *.domain", r.Name, h)
+		}
+	}
+	for _, w := range r.WriteRoots {
+		if !filepath.IsAbs(w) {
+			return herr.Newf(ReasonBadRegistration, "CLI %s: write root %q is not absolute", r.Name, w)
 		}
 	}
 	s.mu.Lock()
@@ -150,7 +165,7 @@ func (s *Service) Run(ctx context.Context, name string, args []string, interacti
 	ctx, cancel := context.WithTimeoutCause(ctx, d, errDeadline)
 	defer cancel()
 	out := &capped{max: r.Limits.MaxStdoutBytes, cancel: cancel}
-	err = s.run(ctx, append([]string{r.Path}, args...), out)
+	err = s.run(ctx, Command{Argv: append([]string{r.Path}, args...), WriteRoots: r.WriteRoots}, out)
 	switch {
 	case out.over:
 		err = herr.Newf(ReasonOutputTooLarge, "CLI %s wrote more than %d bytes", name, r.Limits.MaxStdoutBytes)

@@ -9,13 +9,18 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -295,5 +300,71 @@ func TestRegistrantLoadsCheckedSkills(t *testing.T) {
 	}
 	if d, err := reg.Load(ctx, skill.View{}, "guide", skill.ByModel); err == nil {
 		t.Fatalf("a tampered skill loaded: %q", d.Body.Text)
+	}
+}
+
+// The registrant's retention step removes, once stale, the installed sets no
+// longer configured and an interrupted install's staging copies; a configured
+// set is kept whatever its age, as are recent and foreign entries. The step
+// goes when the registrant unloads.
+func TestRetentionSweepsUnconfiguredSets(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	if _, err := skill.Key.Provide(root, skill.New(skill.Default(), nil)); err != nil {
+		t.Fatal(err)
+	}
+	l := temphome.New(t)
+	bs, err := blob.New(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := retention.New(l, bs, retention.DefaultConfig(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := retention.Key.Provide(root, c); err != nil {
+		t.Fatal(err)
+	}
+	src := archive(t, t.TempDir(), entry{name: "set/guide/SKILL.md", body: "---\ndescription: d\n---\nbody\n"})
+	in, err := skillset.Inspect(ctx, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "skills")
+	for _, d := range []string{"gone", ".vendor-123", ".vendor-456.old", "fresh", "Foreign"} {
+		if err := os.MkdirAll(filepath.Join(dir, d, "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := root.Use(skillset.Component, skillset.Config{Root: dir, Sets: []skillset.Set{{Name: "vendor", Source: src, Digest: in.Digest}}})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-2 * skillset.StaleAfter)
+	for _, d := range []string{"vendor", "gone", ".vendor-123", ".vendor-456.old", "Foreign"} {
+		if err := os.Chtimes(filepath.Join(dir, d), stale, stale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := c.Run(ctx)
+	if err != nil || !slices.Contains(r.Steps, skillset.ComponentName+":"+dir) {
+		t.Fatalf("run = %+v, %v; want the registrant's step", r, err)
+	}
+	var left []string
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		left = append(left, e.Name())
+	}
+	if want := []string{"Foreign", "fresh", "vendor"}; !slices.Equal(left, want) {
+		t.Fatalf("left %v; want %v", left, want)
+	}
+	f.Dispose()
+	if r, err := c.Run(ctx); err != nil || len(r.Steps) != 0 {
+		t.Fatalf("after unload run = %+v, %v; want no step", r, err)
 	}
 }

@@ -79,6 +79,10 @@ type ServerConfig struct {
 	// ParallelTools names the server's tools whose calls may overlap with
 	// others; every other tool of the server runs exclusive.
 	ParallelTools []string `json:"parallelTools,omitempty"`
+	// Disclosure is how the server's tools are declared: "summary" defers them
+	// (the model finds them through tool_search), "full" declares their
+	// schemas; empty defers them only above deferAbove.
+	Disclosure string `json:"disclosure,omitempty"`
 	// OAuth links an HTTP server's account: its requests carry the linked
 	// account's token, and with none it is not reached (DH-D-CONNECT-4).
 	OAuth *OAuthConfig `json:"oauth,omitempty"`
@@ -126,6 +130,9 @@ func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Conte
 		}
 		if s.MaxRestarts < 0 {
 			return nil, nil, fmt.Errorf("%s: server %q: maxRestarts %d is negative", ComponentName, name, s.MaxRestarts)
+		}
+		if _, ok := disclosureOf[s.Disclosure]; !ok && s.Disclosure != "" {
+			return nil, nil, fmt.Errorf("%s: server %q: disclosure %q is not summary or full", ComponentName, name, s.Disclosure)
 		}
 		if s.Disabled == nil && safe || s.Disabled != nil && *s.Disabled {
 			continue
@@ -334,7 +341,8 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		parallel[name] = s.ParallelTools
 	}
 	b, err := New(Options{Fleet: f, Tools: svc, Scope: ctx, Prompt: ps, Commands: cmds,
-		DeferAbove: cfg.DeferAbove, MaxInstructionBytes: cfg.MaxInstructionBytes, ParallelTools: parallel})
+		DeferAbove: cfg.DeferAbove, MaxInstructionBytes: cfg.MaxInstructionBytes, ParallelTools: parallel,
+		Disclosure: cfg.disclosures()})
 	if err != nil {
 		return err
 	}

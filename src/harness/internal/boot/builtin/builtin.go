@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
 	pluginstool "github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
@@ -388,9 +389,9 @@ func Tool() []catalog.Item {
 func MCP() []catalog.Item { return []catalog.Item{mcp.Item()} }
 
 // Connector is the connector family's items (DH-D-CONNECT-9, C192): the
-// skill-set registrant (connector.skillset). Hosted connectors are entries of
-// mcp.fleet's configuration.
-func Connector() []catalog.Item { return []catalog.Item{skillset.Item()} }
+// skill-set registrant (connector.skillset) and the CLI-account service
+// (connector.cli). Hosted connectors are entries of mcp.fleet's configuration.
+func Connector() []catalog.Item { return []catalog.Item{skillset.Item(), cliaccount.Item()} }
 
 // Plugin is the plugin family's items (C134, DH-D-EXT-4/-5): the plugin host
 // (plugin.host), which runs and supervises installed plugins, and the per-plugin

@@ -8,6 +8,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 )
 
@@ -27,11 +28,31 @@ func (c Config) hostedServers() (map[string]ServerConfig, map[string]string, err
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", ComponentName, err)
 		}
-		out[n] = ServerConfig{URL: e.URL, Disabled: c.Connectors[n].Disabled, OAuth: &OAuthConfig{
+		out[n] = ServerConfig{URL: e.URL, Disabled: c.Connectors[n].Disabled, Disclosure: e.Disclosure, OAuth: &OAuthConfig{
 			Issuer: e.OAuth.Issuer, ClientID: e.OAuth.ClientID, Credential: e.OAuth.Credential.String()}}
 		sentences[n] = e.Sentence
 	}
 	return out, sentences, nil
+}
+
+// disclosureOf are the configured disclosures of a server's tools.
+var disclosureOf = map[string]tools.Disclosure{"summary": tools.Deferred, "full": tools.Full}
+
+// disclosures maps each server, hosted connectors included, whose entry sets a
+// disclosure to that of its tools.
+func (c Config) disclosures() map[string]tools.Disclosure {
+	all, _, err := c.hostedServers()
+	if err != nil {
+		all = map[string]ServerConfig{}
+	}
+	maps.Copy(all, c.Servers)
+	out := map[string]tools.Disclosure{}
+	for n, s := range all {
+		if d, ok := disclosureOf[s.Disclosure]; ok {
+			out[n] = d
+		}
+	}
+	return out
 }
 
 // nameConnectors adds the section of the sentences of the enabled connectors,

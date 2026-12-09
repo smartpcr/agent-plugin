@@ -8,6 +8,7 @@ boot.logging                A21   logging.Config            -                   
 boot.plugins.tool           A21   -                         -                                                                   -     all
 cli.headless                A24   headless.Config           human.interactions,human.approval,human.command                     -     all
 compact.basic               A14   builtin.CompactConfig     -                                                                   -     all
+connector.cli               A15   cliaccount.Limits         connector.cli                                                       -     all
 connector.skillset          A15   skillset.Config           -                                                                   -     all
 context.clock               A14   builtin.ClockConfig       -                                                                   -     all
 context.fileref             A14   fileref.Config            context.fileref                                                     -     all

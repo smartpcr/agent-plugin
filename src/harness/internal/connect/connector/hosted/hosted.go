@@ -79,6 +79,9 @@ func Resolve(n string, c Config) (Entry, error) {
 		return Entry{}, herr.Newf(ReasonBadConfig, "connector %s: url %q is not an https URL", n, e.URL)
 	}
 	e.DisplayName, e.Disclosure = cmp.Or(e.DisplayName, n), cmp.Or(e.Disclosure, "summary")
+	if e.Disclosure != "summary" && e.Disclosure != "full" {
+		return Entry{}, herr.Newf(ReasonBadConfig, "connector %s: disclosure %q is not summary or full", n, e.Disclosure)
+	}
 	ref := c.Credential
 	if ref == "" {
 		ref = "secret://mcp/" + n
