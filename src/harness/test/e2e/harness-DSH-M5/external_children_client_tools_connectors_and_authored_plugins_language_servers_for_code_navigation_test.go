@@ -326,10 +326,19 @@ func (s *lsnState) firstGone() error {
 	return lsnGone(runs[0].pid)
 }
 
-// replayed proves the restarted server got the document from the client's table:
-// one didOpen before the definition, with the version and text the crashed
-// server last held, not a fresh copy.
-func (s *lsnState) replayed(name string) error {
+// resent proves the restarted server was sent the retried query's document
+// once, before the definition, with the version and text the crashed server
+// last held.
+//
+// It does not prove that the open-document table is replayed. Every lsp call
+// opens and closes its own document, so at the crash the table holds only this
+// document, and Client.sync re-opens it on a fresh server with the same message
+// whether or not Client.replay ran. A second document held open by a concurrent
+// call does not help with a real server: its exit fails both pending calls
+// together, and each retry syncs its own document in an order the test cannot
+// fix. Replay therefore stays an open acceptance item of this scenario
+// (docs/stories/harness-DSH-M5/implementation-plan.md, Stage 5.5).
+func (s *lsnState) resent(name string) error {
 	runs, err := s.runs()
 	if err != nil {
 		return err
@@ -356,13 +365,13 @@ func (s *lsnState) replayed(name string) error {
 	}
 	open := runs[1].msgs[2]
 	if !strings.HasSuffix(open.Params.TextDocument.URI, "/"+name) || open.Params.TextDocument.URI != before.Params.TextDocument.URI {
-		return fmt.Errorf("the replayed document is %q, want %q", open.Params.TextDocument.URI, before.Params.TextDocument.URI)
+		return fmt.Errorf("the re-sent document is %q, want %q", open.Params.TextDocument.URI, before.Params.TextDocument.URI)
 	}
 	if open.Params.TextDocument.Version != before.Params.TextDocument.Version {
-		return fmt.Errorf("the replayed version is %d, want the table's %d", open.Params.TextDocument.Version, before.Params.TextDocument.Version)
+		return fmt.Errorf("the re-sent version is %d, want the table's %d", open.Params.TextDocument.Version, before.Params.TextDocument.Version)
 	}
 	if open.Params.TextDocument.Text != string(want) {
-		return fmt.Errorf("the replayed text is %q, want %q", open.Params.TextDocument.Text, want)
+		return fmt.Errorf("the re-sent text is %q, want %q", open.Params.TextDocument.Text, want)
 	}
 	if n := strings.Count(got, "textDocument/didOpen"); n != 1 {
 		return fmt.Errorf("the restarted server was sent %d didOpens: %s", n, got)
@@ -545,7 +554,7 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 	ctx.Step(`^both definition calls answer "([^"]*)"$`, s.bothAnswer)
 	ctx.Step(`^the language server was started exactly (\d+) times$`, s.startedTimes)
 	ctx.Step(`^the first server process is gone$`, s.firstGone)
-	ctx.Step(`^the restarted server was sent the open document "([^"]*)" before the definition, with the table's version and text$`, s.replayed)
+	ctx.Step(`^the restarted server was re-sent the document "([^"]*)" before the definition, with the table's version and text$`, s.resent)
 	ctx.Step(`^the provider reports (\d+) running servers?$`, s.eventuallyRunning)
 
 	ctx.Step(`^a definition call for "([^"]*)" on line (\d+) of "([^"]*)" has started the server$`, s.startedBy)

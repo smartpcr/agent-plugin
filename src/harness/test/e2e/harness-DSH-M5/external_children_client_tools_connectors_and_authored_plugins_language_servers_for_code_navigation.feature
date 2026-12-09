@@ -9,6 +9,10 @@ Feature: Language servers for code navigation (harness:DSH-M5 Stage 5.5)
   temp directory and set as the server's command, never found on PATH.
 
   # proof: service:stub-children; deps: stublsp test binary
+  # Scope: this proves one restart and that the retried document is re-sent
+  # before the definition. It does not prove replay of the open-document table
+  # (each call opens and closes its own document, so the wire is the same
+  # without replay); that stays open in implementation-plan.md, Stage 5.5.
   Scenario: Crashed server restarted once
     Given a temporary workspace with the navigation fixture "a.go"
     And stublsp that crashes on navigation request 2
@@ -16,7 +20,7 @@ Feature: Language servers for code navigation (harness:DSH-M5 Stage 5.5)
     Then both definition calls answer "a.go:3:6"
     And the language server was started exactly 2 times
     And the first server process is gone
-    And the restarted server was sent the open document "a.go" before the definition, with the table's version and text
+    And the restarted server was re-sent the document "a.go" before the definition, with the table's version and text
     And the provider reports 1 running server
 
   # proof: service:stub-children; deps: stublsp, testkit/clock, procwait
