@@ -65,15 +65,19 @@ var rwtSuite struct {
 type rwtState struct {
 	// Remote watch.
 	ws, rec, drop string
-	sshOpts       fakessh.Options
-	conn          *ssh.Connection
-	ctx           context.Context
-	cancel        context.CancelFunc
-	events        chan ssh.WatchEvent
-	ended         chan error
-	clk           *clock.Manual
-	every         time.Duration
-	seen          []ssh.WatchEvent
+	// hold keeps the redial from reaching a helper while it exists; holding
+	// says the connection is down and held there.
+	hold    string
+	holding bool
+	sshOpts fakessh.Options
+	conn    *ssh.Connection
+	ctx     context.Context
+	cancel  context.CancelFunc
+	events  chan ssh.WatchEvent
+	ended   chan error
+	clk     *clock.Manual
+	every   time.Duration
+	seen    []ssh.WatchEvent
 
 	// Terminal line.
 	cases map[string]*rwtTmuxCase
@@ -101,6 +105,9 @@ func (s *rwtState) tempDir() (string, error) {
 // dispose ends the scenario's watch, connection, session and cordis root, in
 // that order, so no child outlives its scenario.
 func (s *rwtState) dispose() {
+	if s.hold != "" {
+		_ = os.Remove(s.hold)
+	}
 	if s.cancel != nil {
 		s.cancel()
 		if s.ended != nil {
@@ -153,8 +160,8 @@ func (s *rwtState) watchingRemoteWithDrop() error {
 	if err != nil {
 		return err
 	}
-	s.drop = filepath.Join(scratch, "drop")
-	s.sshOpts.Drop = s.drop
+	s.drop, s.hold = filepath.Join(scratch, "drop"), filepath.Join(scratch, "hold")
+	s.sshOpts.Drop, s.sshOpts.Hold = s.drop, s.hold
 	return nil
 }
 
@@ -177,7 +184,32 @@ func (s *rwtState) writeFile(name string, n int) error {
 	return os.WriteFile(filepath.Join(s.ws, name), b, 0o600)
 }
 
-func (s *rwtState) createFile(name string) error { return s.writeFile(name, 10) }
+// createFile creates name; while the connection is held down it also requires
+// that no redialled helper started before or after the write, so the change is
+// made during the outage and only the post-loss listing can report it.
+func (s *rwtState) createFile(name string) error {
+	if s.holding {
+		if err := s.onlyFirstHelper("before " + name + " was created"); err != nil {
+			return err
+		}
+	}
+	if err := s.writeFile(name, 10); err != nil {
+		return err
+	}
+	if s.holding {
+		return s.onlyFirstHelper("after " + name + " was created")
+	}
+	return nil
+}
+
+// onlyFirstHelper requires a single "start" record: the redial is still held.
+func (s *rwtState) onlyFirstHelper(when string) error {
+	if n := s.count("start"); n != 1 {
+		return fmt.Errorf("%d helpers started %s, want only the first: the redial was not held while the connection was down (record %q)",
+			n, when, fakessh.Records(rwtSuite.t, s.rec))
+	}
+	return nil
+}
 
 func (s *rwtState) removeFile(name string) error { return os.Remove(filepath.Join(s.ws, name)) }
 
@@ -282,21 +314,36 @@ func (s *rwtState) count(event string) int {
 	return n
 }
 
-// dropConnection makes the fake end abruptly through its drop switch and waits
-// until its record says the connection was cut.
+// dropConnection holds any redial first, then makes the fake end abruptly
+// through its drop switch and waits until its record says the connection was
+// cut. The connection stays down until it is restored.
 func (s *rwtState) dropConnection() error {
-	if s.drop == "" {
+	if s.drop == "" || s.hold == "" {
 		return errors.New("the fake remote has no drop-connection switch")
 	}
+	if err := os.WriteFile(s.hold, nil, 0o600); err != nil {
+		return err
+	}
+	s.holding = true
 	if err := os.WriteFile(s.drop, nil, 0o600); err != nil {
 		return err
 	}
-	return rwtEventually("the connection's cut", func() bool { return s.count("cut") > 0 })
+	if err := rwtEventually("the connection's cut", func() bool { return s.count("cut") > 0 }); err != nil {
+		return err
+	}
+	return s.onlyFirstHelper("after the cut")
 }
 
-// restored waits until the watch has redialled the remote.
+// restored releases the held redial and waits until a fresh helper started.
 func (s *rwtState) restored() error {
-	return rwtEventually("the redial", func() bool { return s.conn.Dials() >= 2 })
+	if !s.holding {
+		return errors.New("the connection was not dropped")
+	}
+	if err := os.Remove(s.hold); err != nil {
+		return err
+	}
+	s.holding = false
+	return rwtEventually("the redial", func() bool { return s.conn.Dials() >= 2 && s.count("start") >= 2 })
 }
 
 func (s *rwtState) dialled(want int) error {
