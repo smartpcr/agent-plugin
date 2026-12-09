@@ -209,3 +209,61 @@ func Root21() {
 	var d doer = new(sync.Once)
 	d.Do(applyAll)
 }
+
+// callback returns a callback that reaches Apply; lonelyCallback one that
+// does not.
+func callback() func()       { return applyAll }
+func lonelyCallback() func() { return Lonely }
+
+// Root23 hands sync.Once.Do the callback a function returns.
+func Root23() {
+	var o sync.Once
+	o.Do(callback())
+}
+
+// Root25 hands sync.Once.Do a returned callback reaching no Apply.
+func Root25() {
+	var o sync.Once
+	o.Do(lonelyCallback())
+}
+
+// pair returns a callback among its results.
+func pair() (func(), error) { return applyAll, nil }
+
+// Root26 hands sync.Once.Do the first result of a call.
+func Root26() {
+	f, _ := pair()
+	var o sync.Once
+	o.Do(f)
+}
+
+// wrap returns its parameter: a call's result is the argument of that call,
+// so Root27 reaches Apply and Root28 does not.
+func wrap(f func()) func() { return f }
+
+// Root27 hands sync.Once.Do applyAll through wrap.
+func Root27() {
+	var o sync.Once
+	o.Do(wrap(applyAll))
+}
+
+// Root28 hands sync.Once.Do Lonely through wrap.
+func Root28() {
+	var o sync.Once
+	o.Do(wrap(Lonely))
+}
+
+// pending holds a callback a setter stores for a later invocation.
+var pending func()
+
+func setPending(f func()) { pending = f }
+
+// SeedPending stores applyAll through the setter but never invokes it, so it
+// gets no edge to applyAll; Root24, which invokes pending, does.
+func SeedPending() { setPending(applyAll) }
+
+// Root24 hands sync.Once.Do the callback a setter stored.
+func Root24() {
+	var o sync.Once
+	o.Do(pending)
+}

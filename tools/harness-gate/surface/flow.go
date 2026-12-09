@@ -15,8 +15,18 @@ import (
 const maxCallbackDepth = 4
 
 type callback struct {
-	from *ssa.Function
-	v    ssa.Value
+	from   *ssa.Function
+	v      ssa.Value
+	stored bool
+	ctx    *frame
+}
+
+// frame is a call whose callee's results the trace is in: a parameter of that
+// callee is the argument this site passes, not any other caller's.
+type frame struct {
+	fn   *ssa.Function
+	site *ssa.CallCommon
+	next *frame
 }
 
 type globalField struct {
@@ -157,36 +167,48 @@ func escapes(addr ssa.Value) bool {
 // of locals, package variables and struct fields (each field of a local or a
 // package variable by its own stores, any other by every store of that field
 // of that struct type), lookups in maps built in place, the elements of a
-// variadic call's slice, and parameters (each call site of the function, whose
-// caller then gets the edge to the value that site passes, so the callback of
-// one caller of a forwarding helper never joins another caller's path). A
-// concrete value converted to an interface gives its type's methods a library
-// calls. A value it cannot follow is unresolved.
+// variadic call's slice, the results of module functions (in the frame of the
+// call, whose parameters are the arguments of that call), and parameters. A
+// parameter reached directly is each call site of the function, whose caller
+// then gets the edge to the value that site passes, so the callback of one
+// caller of a forwarding helper never joins another caller's path. A parameter
+// of a function neither from nor enclosing it, or one reached through a package
+// variable, a non-local struct field or a map (stored: a setter called
+// earlier), is each call site's argument too, but the edge stays with from,
+// the function handing the value to the library, since the setter's caller
+// never invokes it. A concrete value converted to an interface
+// gives its type's methods a library calls. A value it cannot follow is
+// unresolved.
 func (f *flow) callbacks(from *ssa.Function, v ssa.Value, depth int, seen map[callback]bool) {
-	if v == nil || seen[callback{from, v}] {
+	f.trace(from, v, depth, false, nil, seen)
+}
+
+func (f *flow) trace(from *ssa.Function, v ssa.Value, depth int, stored bool, ctx *frame, seen map[callback]bool) {
+	key := callback{from, v, stored, ctx}
+	if v == nil || seen[key] {
 		return
 	}
-	seen[callback{from, v}] = true
-	follow := func(vals []ssa.Value, ok bool) {
+	seen[key] = true
+	follow := func(vals []ssa.Value, ok, st bool) {
 		if !ok {
 			f.unresolved(from, v)
 			return
 		}
 		for _, val := range vals {
-			f.callbacks(from, val, depth, seen)
+			f.trace(from, val, depth, st, ctx, seen)
 		}
 	}
 	switch x := v.(type) {
 	case *ssa.ChangeType:
-		f.callbacks(from, x.X, depth, seen)
+		f.trace(from, x.X, depth, stored, ctx, seen)
 	case *ssa.MakeInterface:
 		if _, ok := x.X.Type().Underlying().(*types.Signature); ok {
-			f.callbacks(from, x.X, depth, seen)
+			f.trace(from, x.X, depth, stored, ctx, seen)
 			return
 		}
 		f.unresolved(from, x.X)
 	case *ssa.MakeClosure:
-		f.callbacks(from, x.Fn, depth, seen)
+		f.trace(from, x.Fn, depth, stored, ctx, seen)
 	case *ssa.Function:
 		if f.p.inModule(x) {
 			f.add(from, x)
@@ -194,24 +216,45 @@ func (f *flow) callbacks(from *ssa.Function, v ssa.Value, depth int, seen map[ca
 	case *ssa.Const:
 		// nil holds no function.
 	case *ssa.Phi:
-		follow(x.Edges, true)
+		follow(x.Edges, true, stored)
 	case *ssa.FreeVar:
-		follow(f.bindings(x))
+		vals, ok := f.bindings(x)
+		follow(vals, ok, stored)
 	case *ssa.UnOp:
 		if x.Op != token.MUL {
 			f.unresolved(from, v)
 			return
 		}
-		follow(f.loads(x.X))
+		vals, ok := f.loads(x.X)
+		follow(vals, ok, stored || !local(x.X))
 	case *ssa.Field:
-		follow(f.fieldValue(x))
+		vals, ok := f.fieldValue(x)
+		load, isLoad := x.X.(*ssa.UnOp)
+		follow(vals, ok, stored || !isLoad || load.Op != token.MUL || !local(load.X))
 	case *ssa.Lookup:
-		follow(f.mapValues(x.X, 0))
+		vals, ok := f.mapValues(x.X, 0)
+		follow(vals, ok, true)
 	case *ssa.Slice:
-		follow(elems(x.X))
+		vals, ok := elems(x.X)
+		follow(vals, ok, stored)
+	case *ssa.Call:
+		f.results(from, x, 0, depth, stored, ctx, seen)
+	case *ssa.Extract:
+		call, ok := x.Tuple.(*ssa.Call)
+		if !ok {
+			f.unresolved(from, v)
+			return
+		}
+		f.results(from, call, x.Index, depth, stored, ctx, seen)
 	case *ssa.Parameter:
 		fn := x.Parent()
 		i := slices.Index(fn.Params, x)
+		if i >= 0 && ctx != nil && ctx.fn == fn {
+			if a := argAt(ctx.site, i); a != nil {
+				f.trace(from, a, depth, stored, ctx.next, seen)
+				return
+			}
+		}
 		n := f.p.Graph.Nodes[fn]
 		if i < 0 || n == nil || depth >= maxCallbackDepth {
 			f.unresolved(from, v)
@@ -223,14 +266,13 @@ func (f *flow) callbacks(from *ssa.Function, v ssa.Value, depth int, seen map[ca
 			if e.Site == nil || caller == nil || !f.p.inModule(caller) {
 				continue
 			}
-			c := e.Site.Common()
-			j := i
-			if c.IsInvoke() {
-				j--
-			}
-			if j >= 0 && j < len(c.Args) {
+			if a := argAt(e.Site.Common(), i); a != nil {
 				followed++
-				f.callbacks(caller, c.Args[j], depth+1, seen)
+				owner := caller
+				if stored || !enclosedBy(from, fn) {
+					owner = from
+				}
+				f.trace(owner, a, depth+1, stored, nil, seen)
 			}
 		}
 		if followed == 0 {
@@ -239,6 +281,81 @@ func (f *flow) callbacks(from *ssa.Function, v ssa.Value, depth int, seen map[ca
 	default:
 		f.unresolved(from, v)
 	}
+}
+
+// results follows result i of each module function call may call, in the
+// frame of call.
+func (f *flow) results(from *ssa.Function, call *ssa.Call, i, depth int, stored bool, ctx *frame, seen map[callback]bool) {
+	if depth >= maxCallbackDepth {
+		f.unresolved(from, call)
+		return
+	}
+	var callees []*ssa.Function
+	if fn := call.Call.StaticCallee(); fn != nil {
+		callees = append(callees, fn)
+	} else if n := f.p.Graph.Nodes[call.Parent()]; n != nil {
+		for _, e := range n.Out {
+			if e.Site == ssa.CallInstruction(call) && e.Callee != nil && e.Callee.Func != nil {
+				callees = append(callees, e.Callee.Func)
+			}
+		}
+	}
+	followed := 0
+	for _, fn := range callees {
+		if !f.p.inModule(fn) || fn.Blocks == nil {
+			continue
+		}
+		followed++
+		in := &frame{fn: fn, site: &call.Call, next: ctx}
+		for _, b := range fn.Blocks {
+			if len(b.Instrs) == 0 {
+				continue
+			}
+			if r, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && i < len(r.Results) {
+				f.trace(from, r.Results[i], depth+1, stored, in, seen)
+			}
+		}
+	}
+	if followed == 0 {
+		f.unresolved(from, call)
+	}
+}
+
+// argAt is the argument site passes for parameter i of its callee; nil for the
+// receiver of an interface method call, whose concrete value VTA resolves.
+func argAt(site *ssa.CallCommon, i int) ssa.Value {
+	if site.IsInvoke() {
+		i--
+	}
+	if i < 0 || i >= len(site.Args) {
+		return nil
+	}
+	return site.Args[i]
+}
+
+// enclosedBy reports whether fn is outer or a closure nested in it: a value of
+// outer's own call, which outer's caller then hands on (forwarding).
+func enclosedBy(fn, outer *ssa.Function) bool {
+	for ; fn != nil; fn = fn.Parent() {
+		if fn == outer {
+			return true
+		}
+	}
+	return false
+}
+
+// local reports whether addr is a local variable or a field or element of one,
+// whose stores belong to the same call of its function as its loads.
+func local(addr ssa.Value) bool {
+	switch a := addr.(type) {
+	case *ssa.Alloc:
+		return true
+	case *ssa.FieldAddr:
+		return local(a.X)
+	case *ssa.IndexAddr:
+		return local(a.X)
+	}
+	return false
 }
 
 // bindings are the values the closures of fv's function bind to fv.
