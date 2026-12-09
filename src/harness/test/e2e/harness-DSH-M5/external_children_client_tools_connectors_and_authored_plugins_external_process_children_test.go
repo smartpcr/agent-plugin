@@ -55,7 +55,7 @@ const (
 )
 
 var (
-	m5xcProbeOnce sync.Once
+	m5xcProbeOnce = new(sync.Once)
 	m5xcProbePath string
 	m5xcProbeErr  error
 )
@@ -74,6 +74,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -132,6 +133,15 @@ func check(err error) {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("M5XC_GRANDCHILD") != "" {
+		// The stub's descendant: it ignores stop signals and only the
+		// ladder's kill of the whole tree ends it. It sleeps rather than
+		// blocks forever, which the runtime would call a deadlock.
+		signal.Ignore(os.Interrupt, syscall.SIGTERM)
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
 	if raw, ok := os.LookupEnv(stubacp.Env); ok {
 		os.Exit(serveStub(raw))
 	}
@@ -170,11 +180,35 @@ func serveStub(raw string) int {
 	if s.HangOnCancel {
 		signal.Ignore(os.Interrupt, syscall.SIGTERM)
 	}
+	if os.Getenv("M5XC_TREE") != "" {
+		if err := startGrandchild(); err != nil {
+			fmt.Fprintln(os.Stderr, "stubacp: grandchild:", err)
+			return 2
+		}
+	}
 	if err := stubacp.Serve(bg, s, os.Stdin, &hangWatch{w: os.Stdout}); err != nil {
 		fmt.Fprintln(os.Stderr, "stubacp:", err)
 		return 1
 	}
 	return 0
+}
+
+// startGrandchild starts this binary as the stub's descendant and writes its
+// pid to grandchild-<stub pid>. It is not waited for: the stub must hang or
+// end exactly as stubacp's own would.
+func startGrandchild() error {
+	cmd := exec.Command(must(os.Executable()))
+	cmd.Env = []string{"M5XC_GRANDCHILD=1"}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	pid := cmd.Process.Pid
+	_ = cmd.Process.Release()
+	name := filepath.Join(os.Getenv("M5XC_STUB_DIR"), "grandchild-"+strconv.Itoa(os.Getpid()))
+	if err := os.WriteFile(name+".tmp", []byte(strconv.Itoa(pid)), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(name+".tmp", name)
 }
 
 type env struct {
@@ -261,7 +295,7 @@ func openHome(t *testing.T) store.Store {
 	return st
 }
 
-func trusted(context.Context, []string) (sandbox.Launch, error) { return subprocesstest.Launch, nil }
+func trusted(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) { return subprocesstest.Launch, nil }
 
 func grace() time.Duration {
 	if d, err := time.ParseDuration(os.Getenv("M5XC_GRACE")); err == nil {
@@ -270,11 +304,12 @@ func grace() time.Duration {
 	return 2 * time.Second
 }
 
-// stubRunner is the acp provider over this binary re-executed as stubacp.
-func stubRunner(s stubacp.Script, perm acp.Permission) subagent.Runner {
+// stubRunner is the acp provider over this binary re-executed as stubacp,
+// with env added to the child's environment.
+func stubRunner(s stubacp.Script, perm acp.Permission, env ...string) subagent.Runner {
 	return must(acp.New(acp.Options{
 		Config: acp.Config{Command: must(os.Executable()), Permission: perm, StopGrace: grace(),
-			Env: []string{stubacp.Env + "=" + string(must(json.Marshal(s))), "M5XC_STUB_DIR=" + os.Getenv("M5XC_STUB_DIR")}},
+			Env: append([]string{stubacp.Env + "=" + string(must(json.Marshal(s))), "M5XC_STUB_DIR=" + os.Getenv("M5XC_STUB_DIR")}, env...)},
 		Prepare: trusted,
 	}))
 }
@@ -357,7 +392,12 @@ func errMap(err error) map[string]any {
 	if err == nil {
 		return nil
 	}
-	return map[string]any{"text": err.Error(), "notInTree": errors.Is(err, subagent.ErrNotInTree)}
+	m := map[string]any{"text": err.Error(), "notInTree": errors.Is(err, subagent.ErrNotInTree)}
+	var se *subagent.Error
+	if errors.As(err, &se) {
+		m["code"] = string(se.Code)
+	}
+	return m
 }
 
 func markers(prefix string) int {
@@ -425,23 +465,48 @@ func cancelMode(t *testing.T, out map[string]any) {
 	e := newEnv(t, memstore.New(), subagent.Config{})
 	lead := e.rootAgent("lead")
 	turn, c := e.component("turn")
-	rec := record(stubRunner(stubacp.Script{HangOnCancel: true}, acp.PermissionReject), false)
+	rec := record(stubRunner(stubacp.Script{HangOnCancel: true}, acp.PermissionReject, "M5XC_TREE=1"), false)
 	act := must(e.rt.Start(c, subagent.Spec{Session: "x", Prompt: "work", Creator: lead, Runner: rec}))
 	_, x := rec.first(t)
 	pid := x.(interface{ Pid() int }).Pid()
 	out["pid"] = pid
-	waitFile(t, filepath.Join(os.Getenv("M5XC_STUB_DIR"), "hanging-"+strconv.Itoa(pid)), time.Minute)
-	write(os.Getenv("M5XC_READY"), map[string]any{"pid": pid})
+	dir := os.Getenv("M5XC_STUB_DIR")
+	waitFile(t, filepath.Join(dir, "hanging-"+strconv.Itoa(pid)), time.Minute)
+	gpid := must(strconv.Atoi(string(must(os.ReadFile(filepath.Join(dir, "grandchild-"+strconv.Itoa(pid)))))))
+	out["grandchild"] = gpid
+	write(os.Getenv("M5XC_READY"), map[string]any{"pid": pid, "grandchild": gpid})
 	waitFile(t, os.Getenv("M5XC_CONTROL"), 2*time.Minute)
+	// stubGone is how long after the cancel the stub itself exited, to show
+	// it outlived every rung before the kill.
+	t0 := time.Now()
+	stubGone := make(chan time.Duration, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(bg, 2*time.Minute)
+		defer cancel()
+		if procwait.Poll(ctx, func() bool { return subprocesstest.Exited(pid) }) == nil {
+			stubGone <- time.Since(t0)
+		}
+		close(stubGone)
+	}()
 	turn.Dispose()
 	_ = turn.Wait()
 	out["result"] = settle(t, act)
 	out["exited"] = subprocesstest.Exited(pid)
+	out["grandchildExited"] = subprocesstest.Exited(gpid)
+	if d, ok := <-stubGone; ok {
+		out["stubGoneMs"] = d.Milliseconds()
+	}
 	sr := x.(interface{ StopRecord() subprocess.StopRecord }).StopRecord()
 	var rungs []map[string]any
+	var beforeKill time.Duration
 	for _, r := range sr.Rungs {
 		rungs = append(rungs, map[string]any{"rung": string(r.Rung), "ran": r.Ran, "gone": r.Gone, "note": r.Note})
+		if r.Rung != subprocess.RungKill {
+			beforeKill += r.Took
+		}
 	}
+	out["killAtMs"] = beforeKill.Milliseconds()
+	out["survivors"] = fmt.Sprint(sr.Survivors)
 	out["rungs"] = rungs
 	out["cause"] = fmt.Sprint(sr.Cause)
 	out["ledger"] = e.ledger("lead")
@@ -561,8 +626,9 @@ func restartReopen(t *testing.T, out map[string]any) {
 	r2 := e.resume("R2")
 	_, c2 := e.component("C2")
 	out["markers0"] = markers("started")
-	_, err := e.rt.Send(c2, m, "C", subagent.Message{Text: "hello C, from M"})
+	receipt, err := e.rt.Send(c2, m, "C", subagent.Message{Text: "hello C, from M"})
 	out["sendM"] = errMap(err)
+	out["sendMReceipt"] = receipt.MessageID
 	tree, err := e.rt.Tree(bg, "C")
 	out["treeErr"] = errMap(err)
 	var members []map[string]any
@@ -613,7 +679,7 @@ func m5xcGoEnv() []string {
 	return append(env, "GOWORK=off", "GOFLAGS=")
 }
 
-// m5xcProbe builds the probe test binary once per suite run.
+// m5xcProbe builds the probe test binary once per suite run (m5xcT).
 func m5xcProbe() (string, error) {
 	m5xcProbeOnce.Do(func() { m5xcProbePath, m5xcProbeErr = m5xcBuildProbe() })
 	return m5xcProbePath, m5xcProbeErr
@@ -794,9 +860,11 @@ func (s *m5xcState) hangingChild(secs int) error {
 var m5xcLadder = time.Duration(len(subprocess.Rungs)) * m5xcGrace
 
 func (s *m5xcState) cancelTurn() error {
-	pid := m5xcInt(s.ready, "pid")
-	if pid <= 0 {
-		return fmt.Errorf("the probe reported no child pid: %v", s.ready)
+	pids := []int{m5xcInt(s.ready, "pid"), m5xcInt(s.ready, "grandchild")}
+	for _, pid := range pids {
+		if pid <= 0 || !subprocesstest.Alive(pid) {
+			return fmt.Errorf("before the cancel, the child's tree %v (stub, descendant) is not all alive: %v", pids, s.ready)
+		}
 	}
 	s.cancelAt = time.Now()
 	if err := os.WriteFile(s.path("cancel"), nil, 0o600); err != nil {
@@ -804,7 +872,23 @@ func (s *m5xcState) cancelTurn() error {
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), s.cancelAt.Add(m5xcLadder))
 	defer cancel()
-	s.goneErr = procwait.Poll(ctx, func() bool { return subprocesstest.Exited(pid) })
+	s.goneErr = procwait.Poll(ctx, func() bool {
+		for _, pid := range pids {
+			if !subprocesstest.Exited(pid) {
+				return false
+			}
+		}
+		return true
+	})
+	if s.goneErr != nil {
+		var alive []int
+		for _, pid := range pids {
+			if !subprocesstest.Exited(pid) {
+				alive = append(alive, pid)
+			}
+		}
+		s.goneErr = fmt.Errorf("%w; still alive: %v", s.goneErr, alive)
+	}
 	s.goneAfter = time.Since(s.cancelAt)
 	if !s.host.Await(m5xcBound) {
 		return fmt.Errorf("the probe did not end after the cancel\n%s", s.host.Stderr.String())
@@ -824,8 +908,17 @@ func (s *m5xcState) ladderEndedChild() error {
 		killed = killed || (m5xcStr(r, "rung") == string(subprocess.RungKill) && m5xcBool(r, "ran"))
 	}
 	if !killed {
-		return fmt.Errorf("the hang-on-cancel child left before the ladder's kill rung, so the kill was never proven "+
-			"(stubacp's hang must outlive session/cancel and its input closing): rungs %v", s.report["rungs"])
+		return fmt.Errorf("the ladder's kill rung did not run on the child's tree: rungs %v", s.report["rungs"])
+	}
+	// The hang-on-cancel stub must outlive session/cancel and its input
+	// closing: it may only leave once the rungs before the kill are done.
+	gone, ok := s.report["stubGoneMs"].(float64)
+	if !ok {
+		return errors.New("the probe never saw the stub exit")
+	}
+	if killAt := m5xcInt(s.report, "killAtMs"); int(gone) < killAt {
+		return fmt.Errorf("the hang-on-cancel stub exited %dms after the cancel, before the kill rung at %dms: rungs %v",
+			int(gone), killAt, s.report["rungs"])
 	}
 	if runs := m5xcList(s.report, "ledger"); len(runs) != 1 || m5xcStr(runs[0], "provider") != "acp" || m5xcStr(runs[0], "stop") != "aborted" {
 		return fmt.Errorf("lead's ledger %v, want one acp run settled aborted", runs)
@@ -835,10 +928,14 @@ func (s *m5xcState) ladderEndedChild() error {
 
 func (s *m5xcState) treeGoneWithinLadder() error {
 	if s.goneErr != nil {
-		return fmt.Errorf("pid %v outlived the ladder timeout %v: %w", s.ready["pid"], m5xcLadder, s.goneErr)
+		return fmt.Errorf("the child's tree (stub %v, descendant %v) outlived the ladder timeout %v: %w",
+			s.ready["pid"], s.ready["grandchild"], m5xcLadder, s.goneErr)
 	}
-	if !m5xcBool(s.report, "exited") {
-		return errors.New("the probe still saw the child after it settled")
+	if !m5xcBool(s.report, "exited") || !m5xcBool(s.report, "grandchildExited") {
+		return fmt.Errorf("the probe still saw the child's tree after it settled: %v", s.report)
+	}
+	if sv := m5xcStr(s.report, "survivors"); sv != "<nil>" {
+		return fmt.Errorf("the stop record names survivors: %s", sv)
 	}
 	return nil
 }
@@ -1038,9 +1135,25 @@ func (s *m5xcState) reopenAndSend() error {
 	return err
 }
 
+// m5xcResolvedSend are the outcomes M's message to C may have. Each is
+// reached only after Send found C's root and compared it with M's: delivered
+// (a receipt), refused because the settled acp child cannot be continued
+// (unsupported-capability, nothing started), or refused because its target
+// is not live (target-inactive). Any other error, ledger-unavailable or
+// boundary-unavailable included, fails the scenario.
+var m5xcResolvedSend = map[string]bool{"subagent/unsupported-capability": true, "subagent/target-inactive": true}
+
 func (s *m5xcState) firstResolves() error {
-	if e := m5xcObj(s.report, "sendM"); m5xcBool(e, "notInTree") {
+	e := m5xcObj(s.report, "sendM")
+	switch {
+	case m5xcBool(e, "notInTree"):
 		return fmt.Errorf("M's message to its own child C was refused %v (P-19: C must be found in R's subagent/started record)", e)
+	case e == nil && m5xcStr(s.report, "sendMReceipt") == "":
+		return errors.New("M's message to C returned no error and no receipt")
+	case e != nil && !m5xcResolvedSend[m5xcStr(e, "code")]:
+		return fmt.Errorf("M's message to C failed %v; want a receipt, or one of %v after C's tree was resolved", e, m5xcResolvedSend)
+	case e != nil && m5xcInt(s.report, "markers1") != m5xcInt(s.report, "markers0"):
+		return fmt.Errorf("M's refused message to C still started a child process: %v", e)
 	}
 	if e := m5xcObj(s.report, "treeErr"); e != nil {
 		return fmt.Errorf("the tree of C: %v", e)
@@ -1089,10 +1202,10 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 		s.cleanup()
 		return c, nil
 	})
-	ctx.Step(`^stubacp in hang-on-cancel mode delegated a task with a stop grace of (\d+) seconds?$`, s.hangingChild)
+	ctx.Step(`^stubacp in hang-on-cancel mode, with a descendant process that ignores stop signals, delegated a task with a stop grace of (\d+) seconds?$`, s.hangingChild)
 	ctx.Step(`^the parent turn is cancelled$`, s.cancelTurn)
 	ctx.Step(`^the stop ladder ends the child$`, s.ladderEndedChild)
-	ctx.Step(`^procwait reports the child's process tree gone within the ladder timeout$`, s.treeGoneWithinLadder)
+	ctx.Step(`^procwait reports the child's process tree, its descendant included, gone within the ladder timeout$`, s.treeGoneWithinLadder)
 	ctx.Step(`^stubacp requesting a file-write approval$`, s.approvingStub)
 	ctx.Step(`^the root's answerer answers "([^"]*)"$`, s.answers)
 	ctx.Step(`^the child runs$`, s.childRuns)
@@ -1113,7 +1226,8 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 }
 
 func TestE2E_external_children_client_tools_connectors_and_authored_plugins_external_process_children(t *testing.T) {
-	m5xcT = t
+	// The probe lives in t's TempDir, so each run (e.g. -count=N) rebuilds it.
+	m5xcT, m5xcProbeOnce = t, new(sync.Once)
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_external_process_children,
 		Options:             &godog.Options{Format: "pretty", Paths: []string{"external_children_client_tools_connectors_and_authored_plugins_external_process_children.feature"}, TestingT: t},

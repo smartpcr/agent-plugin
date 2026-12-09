@@ -10,10 +10,10 @@ Feature: External process children
   temp dirs and a temp home, and nothing is skipped.
 
   Scenario: Cancelled ACP child leaves no process
-    Given stubacp in hang-on-cancel mode delegated a task with a stop grace of 1 second
+    Given stubacp in hang-on-cancel mode, with a descendant process that ignores stop signals, delegated a task with a stop grace of 1 second
     When the parent turn is cancelled
     Then the stop ladder ends the child
-    And procwait reports the child's process tree gone within the ladder timeout
+    And procwait reports the child's process tree, its descendant included, gone within the ladder timeout
 
   Scenario Outline: ACP approval forwarded through Ask
     Given stubacp requesting a file-write approval
