@@ -14,7 +14,7 @@ Feature: Cloud provider library justifications and build tags (harness:DSH-M5 St
     Then both builds succeed
     And the tagged binary records the build tags "dsh_bedrock,dsh_vertex,dsh_azure"
     And the untagged binary records no cloud build tag
-    And "go list -deps ./cmd/dsh" of the untagged build lists no cloud vendor path for "windows" and "linux"
+    And "go list -deps ./cmd/dsh" of the untagged build lists no cloud vendor path for "windows", "linux" and "darwin" with CGO_ENABLED=0 and 1
     And the same vendor-path check flags a list holding "github.com/aws/aws-sdk-go-v2/aws", "golang.org/x/oauth2/google" and "github.com/AzureAD/microsoft-authentication-library-for-go/apps/confidential"
 
   # proof: service:repo-files; deps: lane checkout

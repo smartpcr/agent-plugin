@@ -340,22 +340,29 @@ func m5clCloudPaths(vendors []m5clVendor, list []string) []string {
 	return hits
 }
 
-func (s *m5clState) untaggedListsNoVendor(goos1, goos2 string) error {
+// untaggedListsNoVendor lists the untagged cmd/dsh graph for each GOOS with both
+// CGO_ENABLED=0 (the graph the release binary links) and CGO_ENABLED=1, pinned
+// whatever the ambient setting, so a vendor import behind a `!cgo` or a `cgo`
+// constraint cannot hide from the check, as in the gate's cross-compile step.
+func (s *m5clState) untaggedListsNoVendor(goos1, goos2, goos3 string) error {
 	mod := filepath.Join(s.repo, "src", "harness")
-	for _, goos := range []string{goos1, goos2} {
-		stdout, stderr, exit, err := m5clGo(mod, []string{"GOOS=" + goos}, "list", "-deps", "./cmd/dsh")
-		if err != nil {
-			return err
-		}
-		if exit != 0 {
-			return fmt.Errorf("GOOS=%s go list -deps ./cmd/dsh: exit %d\n%s", goos, exit, stderr)
-		}
-		deps := strings.Fields(stdout)
-		if !slices.Contains(deps, archtestHarnessCmd()) {
-			return fmt.Errorf("GOOS=%s go list -deps ./cmd/dsh (%d packages) does not list cmd/dsh itself", goos, len(deps))
-		}
-		if hits := m5clCloudPaths(s.vendors, deps); len(hits) != 0 {
-			return fmt.Errorf("GOOS=%s: the untagged dsh build lists cloud vendor paths (D-M5-3):\n%s", goos, strings.Join(hits, "\n"))
+	for _, goos := range []string{goos1, goos2, goos3} {
+		for _, cgo := range []string{"0", "1"} {
+			env := fmt.Sprintf("GOOS=%s CGO_ENABLED=%s", goos, cgo)
+			stdout, stderr, exit, err := m5clGo(mod, []string{"GOOS=" + goos, "CGO_ENABLED=" + cgo}, "list", "-deps", "./cmd/dsh")
+			if err != nil {
+				return err
+			}
+			if exit != 0 {
+				return fmt.Errorf("%s go list -deps ./cmd/dsh: exit %d\n%s", env, exit, stderr)
+			}
+			deps := strings.Fields(stdout)
+			if !slices.Contains(deps, archtestHarnessCmd()) {
+				return fmt.Errorf("%s go list -deps ./cmd/dsh (%d packages) does not list cmd/dsh itself", env, len(deps))
+			}
+			if hits := m5clCloudPaths(s.vendors, deps); len(hits) != 0 {
+				return fmt.Errorf("%s: the untagged dsh build lists cloud vendor paths (D-M5-3):\n%s", env, strings.Join(hits, "\n"))
+			}
 		}
 	}
 	return nil
@@ -675,7 +682,7 @@ func InitializeScenario_cloud_platform_model_credentials_cloud_provider_library_
 	ctx.Step(`^both builds succeed$`, s.bothSucceed)
 	ctx.Step(`^the tagged binary records the build tags "([^"]*)"$`, s.taggedRecordsTags)
 	ctx.Step(`^the untagged binary records no cloud build tag$`, s.untaggedRecordsNoCloudTag)
-	ctx.Step(`^"go list -deps \./cmd/dsh" of the untagged build lists no cloud vendor path for "([^"]*)" and "([^"]*)"$`, s.untaggedListsNoVendor)
+	ctx.Step(`^"go list -deps \./cmd/dsh" of the untagged build lists no cloud vendor path for "([^"]*)", "([^"]*)" and "([^"]*)" with CGO_ENABLED=0 and 1$`, s.untaggedListsNoVendor)
 	ctx.Step(`^the same vendor-path check flags a list holding "([^"]*)", "([^"]*)" and "([^"]*)"$`, s.checkFlags)
 
 	ctx.Step(`^the committed "([^"]*)" records and go\.mod files$`, s.committedRecords)
