@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +31,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
@@ -95,7 +99,7 @@ func bootWeb(t *testing.T) *product {
 		default:
 		}
 		return nil
-	}, cordis.WithInject(listen.Key.Name(), web.Key.Name(), auth.Key.Name(), session.Key.Name(), sessionshare.Key.Name()))}
+	}, cordis.WithInject(listen.Key.Name(), web.Key.Name(), auth.Key.Name(), session.Key.Name(), sessionshare.Key.Name(), kv.DBKey.Name()))}
 	cat, err := catalog.Build(append(builtin.Sets(), []catalog.Item{capture})...)
 	if err != nil {
 		t.Fatal(err)
@@ -180,6 +184,9 @@ func (p *product) sendKind(t *testing.T, kind web.Kind, method, path string, coo
 	}
 	defer resp.Body.Close()
 	// A stream stays open: its status is all the table needs.
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		return resp.StatusCode, ""
+	}
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
 	return resp.StatusCode, string(b)
 }
@@ -219,10 +226,15 @@ func path(pattern, sid, wid string) string {
 func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	p := bootWeb(t)
 	sessions := must(session.Key.Get(p.ctx))
+	var legacyWriter session.Handle
 	for _, id := range []session.ID{"shared", "other"} {
 		h, err := sessions.Create(context.Background(), nil, session.CreateOptions{Header: session.Header{ID: string(id), Cwd: t.TempDir()}})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if id == "shared" {
+			legacyWriter = h
+			continue
 		}
 		if err := h.Close(context.Background()); err != nil {
 			t.Fatal(err)
@@ -257,31 +269,82 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	}
 	wid := ws.ID
 
-	// The owner stages an upload in the shared session and never sends it.
-	var mp bytes.Buffer
-	mw := multipart.NewWriter(&mp)
-	_ = mw.WriteField(web.TokenField, ownerToken)
-	fw := must(mw.CreateFormFile("file", "staged.txt"))
-	_, _ = fw.Write([]byte("never sent"))
-	_ = mw.Close()
-	up := must(http.NewRequest(http.MethodPost, p.origin+"/sessions/shared/uploads", &mp))
-	up.Header.Set("Content-Type", mw.FormDataContentType())
-	up.Header.Set("Origin", p.origin)
-	up.Header.Set("Accept", "application/json")
-	up.AddCookie(owner)
-	upResp := must(p.client.Do(up))
-	upBody := must(io.ReadAll(upResp.Body))
-	upResp.Body.Close()
-	staged := regexp.MustCompile(`"ref":"([^"]+)"`).FindStringSubmatch(string(upBody))
-	if upResp.StatusCode != http.StatusOK || staged == nil {
-		t.Fatalf("upload: %d %s", upResp.StatusCode, upBody)
+	upload := func(name, body string) string {
+		t.Helper()
+		var mp bytes.Buffer
+		mw := multipart.NewWriter(&mp)
+		_ = mw.WriteField(web.TokenField, ownerToken)
+		fw := must(mw.CreateFormFile("file", name))
+		_, _ = fw.Write([]byte(body))
+		_ = mw.Close()
+		up := must(http.NewRequest(http.MethodPost, p.origin+"/sessions/shared/uploads", &mp))
+		up.Header.Set("Content-Type", mw.FormDataContentType())
+		up.Header.Set("Origin", p.origin)
+		up.Header.Set("Accept", "application/json")
+		up.AddCookie(owner)
+		upResp := must(p.client.Do(up))
+		upBody := must(io.ReadAll(upResp.Body))
+		upResp.Body.Close()
+		ref := regexp.MustCompile(`"ref":"([^"]+)"`).FindStringSubmatch(string(upBody))
+		if upResp.StatusCode != http.StatusOK || ref == nil {
+			t.Fatalf("upload: %d %s", upResp.StatusCode, upBody)
+		}
+		return ref[1]
 	}
-	if code, _ := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+staged[1], owner, ""); code != http.StatusOK {
+	// The owner stages one upload and never sends it, and sends another in a
+	// message, so the shared transcript references that one.
+	staged := upload("staged.txt", "never sent")
+	if code, _ := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+staged, owner, ""); code != http.StatusOK {
 		t.Fatalf("the owner reads its staged upload: %d", code)
 	}
+	// An upload a message carried before the sent record existed: the journal
+	// holds the message, the record nothing.
+	legacy := upload("legacy.txt", "sent before")
+	msg := must(vocab.RestoreMessage("legacy", vocab.RoleUser, nil, vocab.TextBlock("[legacy.txt](dsh-attachment:"+legacy+")")))
+	must(legacyWriter.Append(context.Background(), must(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg}))))
+	if err := legacyWriter.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	sent := upload("sent.txt", "was sent")
+	pform := url.Values{web.TokenField: {ownerToken}, "requestId": {"sweep-send"}, "text": {"see [sent.txt](dsh-attachment:" + sent + ")"}}
+	preq := must(http.NewRequest(http.MethodPost, p.origin+"/sessions/shared/prompt", strings.NewReader(pform.Encode())))
+	preq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	preq.Header.Set("Origin", p.origin)
+	preq.Header.Set("Accept", "application/json")
+	preq.AddCookie(owner)
+	presp := must(p.client.Do(preq))
+	pbody := must(io.ReadAll(presp.Body))
+	presp.Body.Close()
+	if presp.StatusCode != http.StatusOK {
+		t.Fatalf("session.prompt with an attachment: %d %s", presp.StatusCode, pbody)
+	}
 
+	page := func(path string, ck *http.Cookie) string {
+		t.Helper()
+		req := must(http.NewRequest(http.MethodGet, p.origin+path, nil))
+		req.Header.Set("Accept", "text/html")
+		req.AddCookie(ck)
+		resp := must(p.client.Do(req))
+		defer resp.Body.Close()
+		b := must(io.ReadAll(resp.Body))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: %d", path, resp.StatusCode)
+		}
+		return string(b)
+	}
+	// The owner creates the share from the session page: its Share action opens
+	// the panel, whose form is the create.
+	before := page("/sessions/shared", owner)
+	action := regexp.MustCompile(`id="share-action"[^>]*hx-get="([^"]+)"`).FindStringSubmatch(before)
+	if action == nil || strings.Contains(before, `class="share-badge"`) {
+		t.Fatalf("the owner's unshared session page has no Share action, or has a badge")
+	}
+	create := regexp.MustCompile(`id="share-create" method="post" action="([^"]+)"`).FindStringSubmatch(page(action[1], owner))
+	if create == nil {
+		t.Fatalf("the Share action %s opens no create form", action[1])
+	}
 	form := url.Values{web.TokenField: {ownerToken}, "lifetime": {"60"}, "acknowledged": {"true"}, "requestId": {"sweep"}}
-	creq := must(http.NewRequest(http.MethodPost, p.origin+"/sessions/shared/shares", strings.NewReader(form.Encode())))
+	creq := must(http.NewRequest(http.MethodPost, p.origin+create[1], strings.NewReader(form.Encode())))
 	creq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	creq.Header.Set("Origin", p.origin)
 	creq.Header.Set("Accept", "application/json")
@@ -306,27 +369,25 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	}
 	viewerToken := p.token(t, viewer)
 
-	if code, _ := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+staged[1], viewer, ""); code != http.StatusNotFound {
+	if code, _ := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+staged, viewer, ""); code != http.StatusNotFound {
 		t.Errorf("the viewer reads an upload the transcript never referenced: %d, want 404", code)
+	}
+	if code, body := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+sent, viewer, ""); code != http.StatusOK || body != "was sent" {
+		t.Errorf("the viewer reads an upload the transcript references: %d %q, want 200 %q", code, body, "was sent")
+	}
+	for range 2 {
+		if code, body := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+legacy, viewer, ""); code != http.StatusOK || body != "sent before" {
+			t.Errorf("the viewer reads an upload a message sent before the record references: %d %q, want 200", code, body)
+		}
+	}
+	if code, _ := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+staged, viewer, ""); code != http.StatusNotFound {
+		t.Errorf("after the journal fallback, the staged upload is served to the viewer: %d, want 404", code)
 	}
 
 	// The rendered surfaces (DH-D-XSHARE-2): the owner's session page carries the
 	// badge with its stop control, the panel the exposure statement of exactly
 	// the viewer's operations, the share list the audit row; the viewer's page
 	// carries the banner and no stop control.
-	page := func(path string, ck *http.Cookie) string {
-		t.Helper()
-		req := must(http.NewRequest(http.MethodGet, p.origin+path, nil))
-		req.Header.Set("Accept", "text/html")
-		req.AddCookie(ck)
-		resp := must(p.client.Do(req))
-		defer resp.Body.Close()
-		b := must(io.ReadAll(resp.Body))
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET %s: %d", path, resp.StatusCode)
-		}
-		return string(b)
-	}
 	if got := page("/sessions/shared", owner); !strings.Contains(got, `class="share-badge"`) || !strings.Contains(got, "data-share-stop=") {
 		t.Errorf("the owner's session page has no share badge with a stop control")
 	}
@@ -342,8 +403,25 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	if !strings.Contains(panel, `id="share-acknowledged"`) || !strings.Contains(panel, `class="share-not-redacted"`) {
 		t.Errorf("the create form has no acknowledgement under the not-redacted statement")
 	}
-	if got := page("/shares", owner); !strings.Contains(got, `id="share-audit"`) || !strings.Contains(got, "data-share=") {
-		t.Errorf("the share list shows no audit row")
+	if got := page("/shares", owner); !strings.Contains(got, `id="share-audit"`) || !regexp.MustCompile(`<td class="share-creator">[^<]+</td>`).MatchString(got) {
+		t.Errorf("the share list shows no audit row with its creator")
+	}
+	// A share another host process on this home holds is shown to the owner
+	// read-only: no stop control this process could not honour.
+	other := must(sessionshare.New(context.Background(), must(kv.DBKey.Get(p.ctx)), sessionshare.Options{Origin: "http://127.0.0.1:1"}))
+	foreign, _, err := other.Create(context.Background(), ownerPeer, sessionshare.CreateRequest{Session: "shared", Lifetime: time.Hour, Acknowledged: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := page("/sessions/shared", owner)
+	if !strings.Contains(got, `data-share-readonly="`+string(foreign.ID)+`"`) || strings.Contains(got, `data-share-stop="`+string(foreign.ID)+`"`) {
+		t.Errorf("the owner's page does not show the other process's share %s read-only", foreign.ID)
+	}
+	if err := other.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := page("/sessions/shared", owner); strings.Contains(got, `data-share-readonly="`+string(foreign.ID)+`"`) {
+		t.Errorf("the other process's share %s is still shown after it ended", foreign.ID)
 	}
 	if got := page("/sessions/shared", viewer); !strings.Contains(got, `id="share-banner"`) || strings.Contains(got, "data-share-stop=") {
 		t.Errorf("the viewer's page has no banner, or a stop control")
@@ -363,7 +441,13 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 			if sid == "other" && !slices.Contains(in.Params, "sid") {
 				continue
 			}
-			code, _ := p.sendKind(t, in.Kind, in.Method, path(in.Pattern, sid, wid), viewer, viewerToken)
+			target := path(in.Pattern, sid, wid)
+			if in.Method == http.MethodGet {
+				// A stream needs its browser tab (host/stream): without one it
+				// answers 400 before it serves.
+				target += "?tab=sweep"
+			}
+			code, _ := p.sendKind(t, in.Kind, in.Method, target, viewer, viewerToken)
 			got := "403"
 			if code != http.StatusForbidden {
 				got = "allowed"
@@ -375,11 +459,16 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 				}
 				continue
 			case sid == "shared" && slices.Contains(named, in.Name) && in.Name != sessionshare.OpSessionAttachment:
-				if got != "allowed" {
-					t.Errorf("viewer %s %s on its session: %d, want allowed", in.Method, in.Pattern, code)
+				// A viewer operation on its session is served, not merely past
+				// the access check.
+				got = strconv.Itoa(code)
+				if code != http.StatusOK {
+					t.Errorf("viewer %s %s on its session: %d, want 200", in.Method, target, code)
 				}
 			case sid == "shared" && in.Name == sessionshare.OpSessionAttachment:
-				// The unknown ref is 404 past the access check.
+				// The unknown ref is 404 past the access check; a referenced
+				// upload is served above.
+				got = strconv.Itoa(code)
 				if code != http.StatusNotFound {
 					t.Errorf("viewer %s %s: %d, want 404 (an unreferenced ref)", in.Method, in.Pattern, code)
 				}

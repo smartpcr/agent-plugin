@@ -2,6 +2,7 @@ package sessionshare
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -83,6 +84,9 @@ type Created struct {
 type Status struct {
 	Viewer bool    `json:"viewer"`
 	Shares []Share `json:"shares"`
+	// Elsewhere are the owner's view of this session's shares another host
+	// process holds (Registry.Elsewhere), shown without a stop control.
+	Elsewhere []AuditRow `json:"elsewhere,omitempty"`
 }
 
 func (h *handlers) panel(rq *web.Request) web.Response {
@@ -169,7 +173,7 @@ func (h *handlers) list(rq *web.Request) web.Response {
 	for i := len(rows) - 1; i >= 0; i-- {
 		r := rows[i]
 		v.Audit = append(v.Audit, auditRow{Share: string(r.Share), Session: string(r.Session), Label: r.Label,
-			Created: stamp(r.Created), Until: stamp(r.Until), Joined: stamp(r.Joined), Ended: stamp(r.Ended),
+			Creator: r.Creator, Created: stamp(r.Created), Until: stamp(r.Until), Joined: stamp(r.Joined), Ended: stamp(r.Ended),
 			Reason: string(r.Reason), Listener: r.Listener, Open: r.Open() && !held[r.Share]})
 	}
 	return web.PageView(listHTML, v, ui.Page{Title: rq.Env().T(ui.MsgKey("share.list.title"))})
@@ -178,7 +182,7 @@ func (h *handlers) list(rq *web.Request) web.Response {
 func (h *handlers) status(rq *web.Request) web.Response {
 	p := rq.Principal()
 	sid := session.ID(rq.Session("sid"))
-	out := h.statusOf(p, sid)
+	out := h.statusOf(rq.Context(), p, sid)
 	if wantsJSON(rq) {
 		return answerJSON(out)
 	}
@@ -187,9 +191,14 @@ func (h *handlers) status(rq *web.Request) web.Response {
 
 // statusOf is what p sees of sid's shares: the owner every live share, a viewer
 // its own share, without the creator.
-func (h *handlers) statusOf(p access.Principal, sid session.ID) Status {
+func (h *handlers) statusOf(ctx context.Context, p access.Principal, sid session.ID) Status {
 	if p.IsOwner() {
-		return Status{Shares: nonNil(h.reg.List(sid))}
+		st := Status{Shares: nonNil(h.reg.List(sid))}
+		var err error
+		if st.Elsewhere, err = h.reg.Elsewhere(ctx, sid); err != nil {
+			h.log("%s: reading the share audit: %v", Name, err)
+		}
+		return st
 	}
 	out := Status{Viewer: true, Shares: []Share{}}
 	for _, sh := range h.reg.List(sid) {
@@ -202,7 +211,20 @@ func (h *handlers) statusOf(p access.Principal, sid session.ID) Status {
 }
 
 func (h *handlers) badgeOf(env ui.Req, sid session.ID, st Status) badge {
-	return badge{Viewer: st.Viewer, Session: string(sid), Shares: h.rows(st.Shares), Token: env.FormToken, Headers: formHeaders(env)}
+	b := badge{Viewer: st.Viewer, Session: string(sid), Shares: h.rows(st.Shares), Token: env.FormToken, Headers: formHeaders(env),
+		Panel: "/sessions/" + string(sid) + "/share"}
+	for _, a := range st.Elsewhere {
+		b.Shares = append(b.Shares, shareRow{ID: string(a.Share), Label: a.Label, State: string(stateOf(a)), Until: stamp(a.Until), Joined: stamp(a.Joined)})
+	}
+	return b
+}
+
+// stateOf is an open audit row's share state.
+func stateOf(a AuditRow) State {
+	if a.Joined.IsZero() {
+		return Invited
+	}
+	return Joined
 }
 
 // wantsJSON reports whether rq asked for JSON rather than HTML.

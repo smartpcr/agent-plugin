@@ -17,6 +17,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 )
 
@@ -321,4 +323,48 @@ func TestUnloadEndsSharesAndLoadSignsOutLeftoverViewers(t *testing.T) {
 	if len(rows) != 1 || rows[0].Share != sh.ID || rows[0].Reason != sessionshare.Unloaded {
 		t.Fatalf("audit after unload: %+v, want share %s ended %q", rows, sh.ID, sessionshare.Unloaded)
 	}
+}
+
+// The header wiring follows ui.shell, whenever it loads: a shell provided after
+// x.session-share gets the owner's Share action and, on a create, a refresh;
+// once the shell goes, nothing is left contributed to it.
+func TestHeaderFollowsAShellThatLoadsAfterSharing(t *testing.T) {
+	h := newRig(t)
+	sh := shell.New()
+	if err := sh.Declare(h.root, shell.Region{Name: shell.RegionHeader, Kind: shell.List}); err != nil {
+		t.Fatal(err)
+	}
+	handle := must(shell.Key.Provide(h.root, sh))
+	owner := ui.Req{Lang: "en", Principal: ui.Principal{Kind: access.OwnerPrincipal().Kind, ID: access.OwnerPrincipal().ID}}
+	header := func() string {
+		return sh.RenderRegion(bg, owner, shell.RegionHeader, shell.Scope{Session: "s1"}, ui.SafeHTML{}).String()
+	}
+	// A contribution joining or leaving bumps the shell: wait on that signal.
+	await := func(cond func(string) bool, what string) {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			changed := sh.Changed()
+			got := header()
+			if cond(got) {
+				return
+			}
+			select {
+			case <-changed:
+			case <-timeout:
+				t.Fatalf("%s: %q", what, got)
+			}
+		}
+	}
+	await(func(s string) bool { return strings.Contains(s, `id="share-action"`) }, "a shell loaded after sharing has no Share action in its header")
+	epoch := sh.Epoch()
+	sharedSh, _ := h.share(t, "s1", "late-shell")
+	if sh.Epoch() == epoch {
+		t.Errorf("a create did not refresh the late shell's open pages")
+	}
+	if got := header(); !strings.Contains(got, `data-share="`+string(sharedSh.ID)+`"`) {
+		t.Fatalf("the late shell's header does not draw share %s: %q", sharedSh.ID, got)
+	}
+	handle.Dispose()
+	await(func(s string) bool { return !strings.Contains(s, "share-") }, "the share header stays contributed to a shell that unloaded")
 }

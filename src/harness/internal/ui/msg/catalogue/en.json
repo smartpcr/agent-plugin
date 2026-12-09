@@ -845,6 +845,7 @@
   "share.joined": "a viewer joined",
   "share.waiting": "waiting for its viewer",
   "share.stop": "Stop sharing",
+  "share.action": "Share",
   "share.elsewhere": "held by another dsh process; stop it there",
   "share.unlabelled": "(no label)",
   "share.panel.title": "Share this session read-only",

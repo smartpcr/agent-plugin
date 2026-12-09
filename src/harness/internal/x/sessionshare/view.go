@@ -23,6 +23,8 @@ type badge struct {
 	Shares  []shareRow
 	Token   string
 	Headers string
+	// Panel is the owner's share action: share.panel, opened in place.
+	Panel string
 }
 
 // shareRow is one share as the owner's surfaces draw it. Stop is the stop
@@ -52,8 +54,8 @@ type listView struct {
 }
 
 type auditRow struct {
-	Share, Session, Label, Created, Until, Joined, Ended, Reason, Listener string
-	Open                                                                   bool
+	Share, Session, Label, Creator, Created, Until, Joined, Ended, Reason, Listener string
+	Open                                                                            bool
 }
 
 var views = template.Must(ui.Template("sessionshare").Funcs(template.FuncMap{"stopOf": stopOf, "requestID": requestID}).Parse(
@@ -61,7 +63,7 @@ var views = template.Must(ui.Template("sessionshare").Funcs(template.FuncMap{"st
 		`{{define "share.row"}}<li class="share-row" data-share="{{.ID}}" data-state="{{.State}}"><span class="share-label">{{if .Label}}{{.Label}}{{else}}{{t "share.unlabelled"}}{{end}}</span> <span class="share-state">{{if .Joined}}{{t "share.joined"}}{{else}}{{t "share.waiting"}}{{end}}</span> <time class="share-until" datetime="{{.Until}}">{{t "share.until" .Until}}</time></li>{{end}}` +
 		`{{define "share.status"}}<div class="share-status" id="share-status" data-session="{{.Session}}" role="status">` +
 		`{{if .Viewer}}{{range .Shares}}<p class="share-banner" id="share-banner" data-share="{{.ID}}">{{t "share.banner" $.Session .Until}}</p>{{end}}` +
-		`{{else}}{{range .Shares}}<span class="share-badge" id="share-badge-{{.ID}}" data-share="{{.ID}}" data-state="{{.State}}">{{t "share.badge"}} <span class="share-label">{{.Label}}</span> <span class="share-state">{{if .Joined}}{{t "share.joined"}}{{else}}{{t "share.waiting"}}{{end}}</span> <time datetime="{{.Until}}">{{t "share.until" .Until}}</time> {{template "share.stop" (stopOf . $.Token $.Headers)}}</span>{{end}}{{end}}</div>{{end}}` +
+		`{{else}}{{range .Shares}}<span class="share-badge" id="share-badge-{{.ID}}" data-share="{{.ID}}" data-state="{{.State}}">{{t "share.badge"}} <span class="share-label">{{.Label}}</span> <span class="share-state">{{if .Joined}}{{t "share.joined"}}{{else}}{{t "share.waiting"}}{{end}}</span> <time datetime="{{.Until}}">{{t "share.until" .Until}}</time> {{template "share.stop" (stopOf . $.Token $.Headers)}}</span>{{end}}<a class="share-action k-button" id="share-action" data-variant="ghost" href="{{.Panel}}" hx-get="{{.Panel}}" hx-target="#share-panel-slot" hx-swap="innerHTML">{{t "share.action"}}</a><div id="share-panel-slot"></div>{{end}}</div>{{end}}` +
 		`{{define "share.panel"}}<section class="share-panel" id="share-panel" data-session="{{.Session}}" aria-labelledby="share-panel-title"><h2 id="share-panel-title">{{t "share.panel.title"}}</h2>` +
 		`<div class="share-exposure" id="share-exposure"><p>{{t "share.exposure"}}</p><ul>{{range .Operations}}<li data-op="{{.}}">{{.}}</li>{{end}}</ul><p class="share-not-redacted">{{t "share.not-redacted"}}</p></div>` +
 		`{{if .Invite}}<p class="share-invite" id="share-invite">{{t "share.invite"}} <input type="text" readonly value="{{.Invite}}" id="share-invite-link"></p>{{end}}` +
@@ -73,7 +75,7 @@ var views = template.Must(ui.Template("sessionshare").Funcs(template.FuncMap{"st
 		`<h3>{{t "share.live"}}</h3>{{if .Shares}}<ul class="share-live">{{range .Shares}}{{template "share.row" .}}{{template "share.stop" (stopOf . $.Token $.Headers)}}{{end}}</ul>{{else}}<p class="share-none">{{t "share.none"}}</p>{{end}}</section>{{end}}` +
 		`{{define "share.list"}}<section class="share-list" id="share-list" aria-labelledby="share-list-title"><h1 id="share-list-title">{{t "share.list.title"}}</h1>` +
 		`<h2>{{t "share.live"}}</h2>{{if .Live}}<ul class="share-live">{{range .Live}}{{template "share.row" .}}{{template "share.stop" (stopOf . $.Token $.Headers)}}{{end}}</ul>{{else}}<p class="share-none">{{t "share.none"}}</p>{{end}}` +
-		`<h2>{{t "share.audit"}}</h2><table class="share-audit" id="share-audit"><tbody>{{range .Audit}}<tr data-share="{{.Share}}" data-open="{{.Open}}"><td>{{.Session}}</td><td>{{.Label}}</td><td>{{.Created}}</td><td>{{.Until}}</td><td>{{.Joined}}</td><td>{{if .Open}}{{t "share.open"}}{{else}}{{.Ended}} {{.Reason}}{{end}}</td><td>{{.Listener}}</td></tr>{{end}}</tbody></table></section>{{end}}`))
+		`<h2>{{t "share.audit"}}</h2><table class="share-audit" id="share-audit"><tbody>{{range .Audit}}<tr data-share="{{.Share}}" data-open="{{.Open}}"><td>{{.Session}}</td><td>{{.Label}}</td><td class="share-creator">{{.Creator}}</td><td>{{.Created}}</td><td>{{.Until}}</td><td>{{.Joined}}</td><td>{{if .Open}}{{t "share.open"}}{{else}}{{.Ended}} {{.Reason}}{{end}}</td><td>{{.Listener}}</td></tr>{{end}}</tbody></table></section>{{end}}`))
 
 // stopControl is one share's stop control.
 type stopControl struct {

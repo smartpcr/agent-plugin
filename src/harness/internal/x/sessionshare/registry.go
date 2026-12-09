@@ -407,3 +407,21 @@ func (r *Registry) Unflushed() int {
 
 // Audit is every audit row, newest first, read fresh from the database.
 func (r *Registry) Audit(ctx context.Context) ([]AuditRow, error) { return r.audit.rows(ctx) }
+
+// Elsewhere are id's shares another host process on the same home holds: audit
+// rows of another listener that record no end and whose Until has not passed.
+// This process cannot stop them; the owner sees them read-only.
+func (r *Registry) Elsewhere(ctx context.Context, id session.ID) ([]AuditRow, error) {
+	rows, err := r.audit.rows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	var out []AuditRow
+	for _, a := range rows {
+		if a.Session == id && a.Open() && a.Listener != r.opts.Origin && now.Before(a.Until) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}

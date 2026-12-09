@@ -1041,10 +1041,26 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	sid, ref := sessionOf(rq), rq.Param("ref")
 	if !rq.Principal().IsOwner() {
 		ok := false
-		if r, can := at.(Referenced); can {
+		r, can := at.(Referenced)
+		if can {
 			var err error
 			if ok, err = r.Referenced(rq.Context(), sid, ref); err != nil {
 				return h.fail(rq, err)
+			}
+		}
+		if !ok && can {
+			// A message sent before the record existed: the session's own
+			// upload, named by one of its user messages, is referenced too.
+			if _, body, err := at.Open(rq.Context(), sid, ref); err == nil {
+				body.Close()
+				if ok, err = h.namedByTranscript(rq.Context(), sid, ref); err != nil {
+					return h.fail(rq, err)
+				}
+				if ok {
+					if err := r.Refer(rq.Context(), sid, []string{ref}); err != nil {
+						h.log("routes/sessions: record the attachment %s sent: %v", sid, err)
+					}
+				}
 			}
 		}
 		if !ok {
@@ -1060,6 +1076,34 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	}
 	// Streamed, not buffered: web.Bytes copies body and closes it after the write.
 	return web.Bytes("application/octet-stream", body, web.CacheControl("private, no-store"))
+}
+
+// namedByTranscript reports whether a user message in session sid's journal
+// carries ref (as an attachment token of its text or as an image). A staged
+// upload never sent is in no message, so it stays unreferenced.
+func (h *handlers) namedByTranscript(ctx context.Context, sid session.ID, ref string) (bool, error) {
+	st, ok := h.d.Store()
+	if !ok || ref == "" {
+		return false, nil
+	}
+	rd, err := st.OpenRead(ctx, string(sid))
+	if err != nil {
+		return false, err
+	}
+	defer rd.Close(ctx)
+	const page = 256
+	for from := event.Seq(0); ; {
+		recs, err := rd.Read(ctx, from, page, store.ReadOptions{})
+		if err != nil || len(recs) == 0 {
+			return false, err
+		}
+		for _, r := range recs {
+			if r.Type == event.UserMessage.Name() && strings.Contains(r.Payload, ref) {
+				return true, nil
+			}
+		}
+		from = recs[len(recs)-1].Seq + 1
+	}
 }
 
 // CompletionFile is the completion kind of a workspace's files.

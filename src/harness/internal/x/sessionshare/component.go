@@ -83,13 +83,21 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	// On the web product the owner's badge, or the viewer's banner, is drawn in
 	// every shared session page's header, and a create, a join or an end redraws
 	// every open page.
-	if sh, ok := shell.Key.Lookup(ctx); ok && sh != nil {
+	// The shell is optional and may load after this component, or reload: the
+	// header wiring is a child that loads whenever ui.shell is provided and
+	// unloads with it.
+	if _, err := ctx.Inject([]string{shell.Key.Name()}, func(ctx *cordis.Context) error {
+		sh, err := shell.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
 		if err := sh.Contribute(ctx, h.header()); err != nil {
 			return err
 		}
-		if _, err := Changed.On(ctx, func(*cordis.Context, Share) error { sh.Refresh(); return nil }); err != nil {
-			return err
-		}
+		_, err = Changed.On(ctx, func(*cordis.Context, Share) error { sh.Refresh(); return nil })
+		return err
+	}); err != nil {
+		return err
 	}
 	_, err = Key.Provide(ctx, reg)
 	return err
@@ -101,15 +109,17 @@ var _ Transport = listen.Listener(nil)
 // toggle (sessionpanel.HeaderOrder 80).
 const HeaderOrder = 70
 
-// header is the badge or banner on a session page with a live share.
+// header is the owner's Share action and badges, or a viewer's banner, on a session page.
 func (h *handlers) header() shell.Contribution {
 	return shell.Contribution{Region: shell.RegionHeader, ID: Name + "/badge", Order: HeaderOrder,
-		Render: func(_ context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			if sc.Session == "" {
 				return ui.SafeHTML{}, nil
 			}
-			st := h.statusOf(access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}, session.ID(sc.Session))
-			if len(st.Shares) == 0 {
+			p := access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
+			st := h.statusOf(ctx, p, session.ID(sc.Session))
+			// The owner always has the Share action; a viewer sees only its banner.
+			if !p.IsOwner() && len(st.Shares) == 0 {
 				return ui.SafeHTML{}, nil
 			}
 			return statusView.HTML(rq, h.badgeOf(rq, session.ID(sc.Session), st))

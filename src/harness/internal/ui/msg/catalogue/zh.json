@@ -848,6 +848,7 @@
   "share.joined": "查看者已加入",
   "share.waiting": "等待查看者",
   "share.stop": "停止共享",
+  "share.action": "共享",
   "share.elsewhere": "由另一个 dsh 进程持有，请在那里停止",
   "share.unlabelled": "（无标签）",
   "share.panel.title": "只读共享此会话",

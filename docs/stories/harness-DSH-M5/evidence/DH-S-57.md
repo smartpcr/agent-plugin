@@ -38,6 +38,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
+| 57.1 | Each state-changing route refused to a share viewer: `go -C src/harness test -run TestViewerAccessOverEveryRegisteredRoute ./internal/x/sessionshare/` (M5-TC-42) boots the shipped web profile with `x.session-share`, signs a viewer in through an invitation and sends every registered route as that viewer, on its shared session and on another session | 114 of 119 POST/PUT/PATCH/DELETE rows answer 403 on both sessions; the other 5 are the admitted routes that write only the caller's own state (`auth.sign-out`, `keys.rebind`, `nav.entries`, `side.entries`, `ui.appearance`; reported as a plan gap against "every other route returns 403"). The viewer operations answer 200, an unreferenced attachment 404 and a referenced one 200. Table: `src/harness/internal/x/sessionshare/testdata/viewer_access.golden` | implementation agent (Forge, Stage 10.1) | b90a1ecd plus the Stage 10.1 iteration 6 diff | manual |
 
 ## Owner defaults (M2-C-4)
 
