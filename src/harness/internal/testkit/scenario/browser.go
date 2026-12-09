@@ -21,6 +21,18 @@ type BrowserRequest = browser.Request
 // received, so a scenario file reads them through this package alone.
 type BrowserMessage = browser.Message
 
+// BrowserFlag is browser.Flag, a command-line switch OpenBrowserWithin adds.
+type BrowserFlag = browser.Flag
+
+// FakeMicrophone is the flags that feed a page's microphone from wav, a
+// recording on disk, and grant it without a prompt (Chrome's fake media
+// devices), so a scenario can dictate.
+func FakeMicrophone(wav string) []BrowserFlag {
+	return []BrowserFlag{{Name: "use-fake-device-for-media-stream", Value: true},
+		{Name: "use-fake-ui-for-media-stream", Value: true},
+		{Name: "use-file-for-fake-audio-capture", Value: wav}}
+}
+
 // BrowserLife bounds the life of a browser OpenBrowser opens: every operation
 // on it (Navigate, WaitVisible, Eval, ...) fails once the bound has passed, so a
 // stuck page cannot hold a scenario past it.
@@ -32,7 +44,7 @@ func OpenBrowser(t testing.TB, profileDir string) *Browser {
 	return OpenBrowserWithin(t, profileDir, BrowserLife)
 }
 
-// OpenBrowserWithin requires Chromium (browser.Require: a missing, old or
+// OpenBrowserWithin (with flags added to the browser's command line) requires Chromium (browser.Require: a missing, old or
 // hanging Chromium fails t, never skips it -- M3-C-15), opens a browser on
 // profileDir, which must be absent or empty, and registers its Close with
 // t.Cleanup. The browser lives at most life: its operations fail once life has
@@ -41,11 +53,11 @@ func OpenBrowser(t testing.TB, profileDir string) *Browser {
 // The cleanup closes the browser, waits for its process to end and fails t on
 // any error Close reports: a failed stop, or a recording fault (incomplete
 // evidence, or a browser that outlived life).
-func OpenBrowserWithin(t testing.TB, profileDir string, life time.Duration) *Browser {
+func OpenBrowserWithin(t testing.TB, profileDir string, life time.Duration, flags ...BrowserFlag) *Browser {
 	t.Helper()
 	browser.Require(t)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), life)
-	b, err := browser.New(ctx, profileDir)
+	b, err := browser.New(ctx, profileDir, flags...)
 	if err != nil {
 		cancel()
 		t.Fatalf("scenario: starting Chromium: %v", err)

@@ -17,7 +17,8 @@ const Name = "x.speech.command"
 // the sandbox seam and registered in x.speech while mounted. Its run directory
 // (one subdirectory per recording, removed after each call) is a fresh
 // directory under the system temporary directory, never inside the harness
-// home, and is removed on unload.
+// home. On unload the admitted calls are cancelled and drained (their programs
+// stopped, their recordings removed) before the directory is removed.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := speech.Key.Get(ctx)
 	if err != nil {
@@ -45,7 +46,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		if err != nil {
 			return nil, err
 		}
-		return func() error { unregister(); return os.RemoveAll(dir) }, nil
+		// Unregistered first, so no new call reaches it; Close then stops and
+		// drains the admitted ones before their directory goes.
+		return func() error { unregister(); p.Close(); return os.RemoveAll(dir) }, nil
 	})
 	if err != nil {
 		os.RemoveAll(dir)

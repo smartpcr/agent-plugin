@@ -387,8 +387,9 @@ func insertsOf(layer loader.Layer) loader.Layer {
 }
 
 // Speech is default-off: the shipped web profile mounts no x.* entry, and the
-// x.speech bundle stacked over it mounts the registry with both providers
-// inserted disabled until the operator configures one.
+// x.speech bundle stacked over it mounts the registry and the composer's
+// microphone control, with both providers inserted disabled until the operator
+// configures one.
 func TestSpeechBundleOptIn(t *testing.T) {
 	def, err := Lookup(Web)
 	if err != nil {
@@ -425,7 +426,7 @@ func TestSpeechBundleOptIn(t *testing.T) {
 	if len(issues) > 0 {
 		t.Errorf("issues: %v", issues)
 	}
-	want := map[string]bool{"x.speech": true, "x.speech.command": false, "x.speech.remote": false}
+	want := map[string]bool{"x.speech": true, "x.speech.command": false, "x.speech.remote": false, "x.voice-input": true}
 	if got := speechEntries(tree); !maps.Equal(got, want) {
 		t.Errorf("web + x.speech mounts %v, want %v", got, want)
 	}

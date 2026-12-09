@@ -143,6 +143,7 @@ import (
 	speechcommand "github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/command"
 	speechcore "github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core"
 	speechremote "github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/remote"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/voiceinput"
 )
 
 // Boot is the boot family's items.
@@ -441,10 +442,11 @@ func Browser() []catalog.Item { return []catalog.Item{browser.Item(), browsertoo
 func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computertools.Item()} }
 
 // X is the experimental family's items (DH-D-XCUA-4): x.speech, the speech
-// registry with its routes, and its operator-command and remote providers. Only
+// registry with its routes, its operator-command and remote providers, and the
+// composer's microphone control x.voice-input (DH-D-XCUA-5). Only
 // the x.speech bundle inserts them; no shipped profile does.
 func X() []catalog.Item {
-	return []catalog.Item{speechcore.Item(), speechcommand.Item(), speechremote.Item()}
+	return []catalog.Item{speechcore.Item(), speechcommand.Item(), speechremote.Item(), voiceinput.Item()}
 }
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,

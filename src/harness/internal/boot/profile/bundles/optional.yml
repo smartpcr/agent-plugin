@@ -437,3 +437,8 @@
   reason: >-
     The remote speech provider, a sender under the speech-audio sharing switch;
     needs the operator's endpoint, so the x.speech bundle inserts it disabled.
+- name: x.voice-input
+  owner: X4
+  reason: >-
+    The composer's microphone control (DH-D-XCUA-5); experimental and
+    default-off, so only a layer stacking the x.speech bundle inserts it.

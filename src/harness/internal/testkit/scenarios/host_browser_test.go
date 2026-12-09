@@ -36,6 +36,7 @@ type chromium struct {
 	private *browser.Browser
 	actions map[string]string // the last answer form action seen per question
 	opened  []io.Closer       // every page in the order it opened; cleanup closes them in reverse
+	flags   []browser.Flag    // command-line flags of every browser started here (a fake microphone)
 	fail    func(format string, args ...any)
 }
 
@@ -87,7 +88,7 @@ func (c *chromium) start(t *testing.T, name string) *browser.Browser {
 	if c.remote != "" {
 		b, err = browser.Attach(c.ctx, c.remote)
 	} else {
-		b, err = browser.New(c.ctx, filepath.Join(c.dir, name))
+		b, err = browser.New(c.ctx, filepath.Join(c.dir, name), c.flags...)
 	}
 	if err != nil {
 		t.Fatalf("starting Chromium (%s): %v", name, err)

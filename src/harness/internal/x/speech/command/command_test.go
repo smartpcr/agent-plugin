@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func TestCommandRecogniserTranscribesNothingKept(t *testing.T) {
 	home := temphome.New(t)
 	rec := filepath.Join(t.TempDir(), "record")
 	p := newProvider(t, filepath.Join(home.Run(), "speech"), command.Config{}, speechstub.Options{Record: rec})
-	if s := p.Status(); s.State != speech.StateReady || s.Confinement != command.ConfinementRequired {
+	if s := p.Status(); s.State != speech.StateReady || !strings.HasPrefix(s.Confinement, command.ConfinementRequired+": ") || !strings.Contains(s.Confinement, "network") {
 		t.Fatalf("Status = %+v", s)
 	}
 	reg, err := core.New(core.Config{DefaultProvider: command.DefaultID}, nil)
@@ -388,5 +389,54 @@ func TestSandboxPlannerConfinesTheRecogniser(t *testing.T) {
 	}
 	if left, err := os.ReadDir(runDir); err != nil || len(left) != 0 {
 		t.Errorf("run directory = %v, %v", left, err)
+	}
+}
+
+// Close cancels a running and a queued call, returns only once both have ended
+// with the program stopped and no recording left, and admits nothing after:
+// the component removes the run directory right after it (unload).
+func TestCloseDrainsAdmittedCalls(t *testing.T) {
+	runDir, rec, wav := t.TempDir(), filepath.Join(t.TempDir(), "record"), wave.Silence(time.Second/4)
+	p := newProvider(t, runDir, command.Config{MaxPending: 2}, speechstub.Options{Sleep: time.Minute, Record: rec})
+	errs, finished := make(chan error, 2), make(chan struct{})
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := p.Transcribe(t.Context(), wav, "auto")
+			errs <- err
+		}()
+	}
+	go func() { wg.Wait(); close(finished) }()
+	t.Cleanup(func() { p.Close(); <-finished })
+	procwait.Until(t.Context(), t, func() bool { return len(speechstub.Records(t, rec)) == 1 })
+	fields := strings.Fields(speechstub.Records(t, rec)[0])
+	pid, err := strconv.Atoi(fields[len(fields)-1])
+	if err != nil {
+		t.Fatalf("record %q: %v", fields, err)
+	}
+
+	// What Close drained is checked before the calls' answers are read: their
+	// programs and recordings are gone when it returns.
+	p.Close()
+	exited := subprocesstest.Exited(pid)
+	left, readErr := os.ReadDir(runDir)
+	for range 2 {
+		if err := <-errs; !herr.Has(err, speech.ReasonUnavailable) {
+			t.Errorf("a call cut by Close: %v, want speech/unavailable", err)
+		}
+	}
+	if !exited {
+		t.Errorf("the recogniser %d outlived Close", pid)
+	}
+	if readErr != nil || len(left) != 0 {
+		t.Errorf("run directory after Close = %v, %v", left, readErr)
+	}
+	if _, err := p.Transcribe(t.Context(), wav, "auto"); !herr.Has(err, speech.ReasonUnavailable) {
+		t.Errorf("a call after Close: %v, want speech/unavailable", err)
+	}
+	if n := len(speechstub.Records(t, rec)); n != 1 {
+		t.Errorf("the recogniser ran %d times, want only the call Close cut", n)
 	}
 }

@@ -189,7 +189,10 @@ func TestTranscribeRoute(t *testing.T) {
 // admitted principal; speech.select is the owner's, checks the provider and
 // language before changing anything, and applies both.
 func TestViewAndSelectRoutes(t *testing.T) {
-	r := newRouteRig(t, local(), cloud())
+	off := local()
+	off.status = &speech.Status{State: speech.StateUnavailable, Reason: "recogniser not found: /opt/missing",
+		Confinement: "required: on Windows the program can reach the network"}
+	r := newRouteRig(t, off, cloud())
 	r.who = reader
 	req := httptest.NewRequest(http.MethodGet, core.ViewPath, nil)
 	rec := r.serve(req)
@@ -197,6 +200,21 @@ func TestViewAndSelectRoutes(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(body, `data-provider="local" data-location="host-local"`) ||
 		!strings.Contains(body, `data-provider="remote" data-location="cloud"`) || !strings.Contains(body, `aria-current="true"`) {
 		t.Fatalf("view: %d %s", rec.Code, body)
+	}
+	// What a person reads, not only data attributes: where each recogniser
+	// runs, its languages, how its child is confined and why it cannot run.
+	for _, want := range []string{
+		`<dd class="speech-location">host-local</dd>`, `<dd class="speech-location">cloud</dd>`,
+		`<dd class="speech-languages">auto, en</dd>`, `<dd class="speech-languages">auto, en, zh</dd>`,
+		`<dd class="speech-confinement">required: on Windows the program can reach the network</dd>`,
+		`unavailable: <span class="speech-reason">recogniser not found: /opt/missing</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("view lacks %s:\n%s", want, body)
+		}
+	}
+	if strings.Count(body, `class="speech-confinement"`) != 1 {
+		t.Errorf("a provider without confinement shows one:\n%s", body)
 	}
 	if rec := r.choose("remote", "zh"); rec.Code != http.StatusForbidden || r.reg.Catalog().Selected != "local" {
 		t.Fatalf("reader select: %d, selected %q", rec.Code, r.reg.Catalog().Selected)
@@ -214,5 +232,59 @@ func TestViewAndSelectRoutes(t *testing.T) {
 	}
 	if rec := r.dictate(t, "s1", "", wave.Silence(time.Second)); !strings.Contains(rec.Body.String(), "hello from remote") {
 		t.Fatalf("after select: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// x.speech mounted: a change of its live selection (what speech.select stores
+// through the settings form) is taken in place, so the registry, the
+// providers registered with it and the routes serving the request stay; a
+// change of a limit restarts the component.
+func TestSelectionUpdateIsTakenInPlace(t *testing.T) {
+	root := testkit.Tree(t)
+	routes := web.New(web.Config{}, web.Options{Resolver: anySession{},
+		Peer: func(*http.Request) (listen.Peer, bool) { return who{access.OwnerPrincipal()}, true }})
+	if f, err := root.Apply("deps", func(ctx *cordis.Context) error {
+		_, err := web.Key.Provide(ctx, routes)
+		return err
+	}); err != nil || f.Wait() != nil {
+		t.Fatal(err)
+	}
+	f, err := root.Use(core.Component, core.Config{})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	before, err := speech.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := before.Register(local()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Update(core.Config{DefaultProvider: "local", Language: "en"}, true); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := speech.Key.Get(root)
+	if after != before {
+		t.Fatal("a selection change restarted x.speech: its registry was replaced")
+	}
+	if c := after.Catalog(); c.Selected != "local" || len(c.Providers) != 1 {
+		t.Fatalf("catalogue after the update %+v, want local selected and still registered", c)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, core.ViewPath, nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("HX-Request", "true")
+	routes.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-provider="local"`) {
+		t.Fatalf("speech.view after the update: %d %q", rec.Code, rec.Body)
+	}
+	if err := f.Update(core.Config{MaxAudioBytes: 1 << 10}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if restarted, _ := speech.Key.Get(root); restarted == before {
+		t.Fatal("a limit change was taken in place, want a restart")
 	}
 }

@@ -17,10 +17,17 @@ type fake struct {
 	err   error
 	calls int
 	langs []string
+	// status, when set, is what Status reports instead of ready.
+	status *speech.Status
 }
 
-func (f *fake) Info() speech.Info     { return f.info }
-func (f *fake) Status() speech.Status { return speech.Status{State: speech.StateReady} }
+func (f *fake) Info() speech.Info { return f.info }
+func (f *fake) Status() speech.Status {
+	if f.status != nil {
+		return *f.status
+	}
+	return speech.Status{State: speech.StateReady}
+}
 func (f *fake) Transcribe(_ context.Context, _ []byte, lang string) (speech.Transcript, error) {
 	f.calls++
 	f.langs = append(f.langs, lang)

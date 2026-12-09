@@ -1107,6 +1107,18 @@ const (
 	SpeechProviders           Key = "speech.providers"
 	SpeechNone                Key = "speech.none"
 	SpeechSelected            Key = "speech.selected"
+	SpeechLocation            Key = "speech.location"
+	SpeechLanguages           Key = "speech.languages"
+	SpeechConfinement         Key = "speech.confinement"
+	VoiceRecord               Key = "voice.record"
+	VoiceStop                 Key = "voice.stop"
+	VoiceCancel               Key = "voice.cancel"
+	VoiceInsert               Key = "voice.insert"
+	VoiceDiscard              Key = "voice.discard"
+	VoiceChanged              Key = "voice.changed"
+	VoiceFailed               Key = "voice.failed"
+	VoiceDenied               Key = "voice.denied"
+	VoiceSetup                Key = "voice.setup"
 )
 
 var keys = []Key{
@@ -1250,6 +1262,8 @@ var keys = []Key{
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
 	SpeechUnavailable, SpeechUnknownProvider, SpeechUnsupportedLanguage, SpeechInvalidAudio, SpeechTooLarge,
 	SpeechBusy, SpeechTimeout, SpeechFailed, SpeechSharingOff, SpeechProviders, SpeechNone, SpeechSelected,
+	SpeechLocation, SpeechLanguages, SpeechConfinement, VoiceRecord, VoiceStop, VoiceCancel, VoiceInsert, VoiceDiscard,
+	VoiceChanged, VoiceFailed, VoiceDenied, VoiceSetup,
 }
 
 // Keys are the typed keys, in declaration order.

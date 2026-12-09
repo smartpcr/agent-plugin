@@ -850,5 +850,17 @@
   "speech.sharing-off": "Sending recordings to the speech service is turned off in data sharing.",
   "speech.providers": "Speech providers",
   "speech.none": "No speech provider is registered.",
-  "speech.selected": "selected"
+  "speech.selected": "selected",
+  "speech.location": "Processing location",
+  "speech.languages": "Languages",
+  "speech.confinement": "Confinement",
+  "voice.record": "Dictate",
+  "voice.stop": "Stop",
+  "voice.cancel": "Cancel",
+  "voice.insert": "Insert",
+  "voice.discard": "Discard",
+  "voice.changed": "The draft changed while you were speaking; insert the text yourself or discard it.",
+  "voice.failed": "The recording could not be transcribed.",
+  "voice.denied": "The browser did not give access to the microphone.",
+  "voice.setup": "Set up dictation"
 }

@@ -152,7 +152,9 @@ func newBrowser() *Browser {
 // violations reach it as Runtime.bindingCalled events on the same loop. Close
 // drains the page before it stops the browser, so Evidence after Close holds
 // the events the page queued before Close (see Close for the drain's bound).
-func New(ctx context.Context, profileDir string) (*Browser, error) {
+// Flags are added to the command line, as a scenario that feeds the page a
+// fake microphone needs.
+func New(ctx context.Context, profileDir string, flags ...Flag) (*Browser, error) {
 	info, err := Probe{}.resolve()
 	if err != nil {
 		return nil, err
@@ -160,7 +162,7 @@ func New(ctx context.Context, profileDir string) (*Browser, error) {
 	if err := freshProfile(profileDir); err != nil {
 		return nil, err
 	}
-	actx, acancel := chromedp.NewExecAllocator(ctx, allocatorOptions(info.Path, profileDir)...)
+	actx, acancel := chromedp.NewExecAllocator(ctx, allocatorOptions(info.Path, profileDir, flags...)...)
 	tctx, tcancel := chromedp.NewContext(actx)
 	b := newBrowser()
 	b.ctx, b.cancel, b.allocCancel = tctx, tcancel, acancel
@@ -183,6 +185,13 @@ func New(ctx context.Context, profileDir string) (*Browser, error) {
 		return nil, fmt.Errorf("browser: start %s: %w", info.Path, err)
 	}
 	return b, nil
+}
+
+// Flag is one command-line switch of the browser New starts: --Name, or
+// --Name=Value when Value is not a bool (true adds it, false leaves it out).
+type Flag struct {
+	Name  string
+	Value any
 }
 
 // Attach connects to a Chromium that already runs, on this machine or another,

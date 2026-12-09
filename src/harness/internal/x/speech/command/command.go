@@ -11,6 +11,7 @@ package command
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -149,6 +151,14 @@ type Provider struct {
 	o       Options
 	pending chan struct{} // one token per admitted call, queued or running
 	running chan struct{} // one recognition at a time
+	// stop is cancelled by Close, which then waits on calls: every admitted
+	// call, queued or running, ends (its program stopped, its recording
+	// removed) before Close returns, and none is admitted after.
+	stop   context.Context
+	halt   context.CancelFunc
+	mu     sync.Mutex
+	closed bool
+	calls  sync.WaitGroup
 }
 
 var _ speech.Provider = (*Provider)(nil)
@@ -172,7 +182,8 @@ func New(o Options) (*Provider, error) {
 	if o.Remove == nil {
 		o.Remove = os.RemoveAll
 	}
-	return &Provider{o: o, pending: make(chan struct{}, cfg.MaxPending), running: make(chan struct{}, 1)}, nil
+	stop, halt := context.WithCancel(context.Background())
+	return &Provider{o: o, pending: make(chan struct{}, cfg.MaxPending), running: make(chan struct{}, 1), stop: stop, halt: halt}, nil
 }
 
 // Info implements speech.Provider.
@@ -181,9 +192,19 @@ func (p *Provider) Info() speech.Info {
 	return speech.Info{ID: c.ID, Name: c.Name, Location: speech.HostLocal, Languages: append([]string(nil), c.Languages...)}
 }
 
-// Status implements speech.Provider: ready when the program is found.
+// confinementNotes explain each confinement for the settings fragment, the
+// network above all: what the child may reach when it cannot be denied.
+var confinementNotes = map[string]string{
+	ConfinementStrict:   "strict: read-only with the network denied; where the sandbox cannot deny the network the program does not run",
+	ConfinementRequired: "required: read-only with the network denied where the sandbox can deny it; where it cannot (Windows) the program can reach the network",
+	ConfinementOff:      "off: the program runs unconfined and can reach the network and your files",
+}
+
+// Status implements speech.Provider: ready when the program is found; its
+// Confinement is the configured mode and what it means for the network.
 func (p *Provider) Status() speech.Status {
-	s := speech.Status{State: speech.StateReady, Confinement: p.o.Config.Confinement}
+	mode := p.o.Config.Confinement
+	s := speech.Status{State: speech.StateReady, Confinement: cmp.Or(confinementNotes[mode], mode)}
 	if _, err := p.program(); err != nil {
 		s.State, s.Reason = speech.StateUnavailable, err.Error()
 	}
@@ -208,6 +229,19 @@ func (p *Provider) program() (string, error) {
 
 // Transcribe implements speech.Provider.
 func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) (speech.Transcript, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return speech.Transcript{}, herr.Newf(speech.ReasonUnavailable, "speech provider %q is unloaded", p.o.Config.ID)
+	}
+	p.calls.Add(1)
+	p.mu.Unlock()
+	defer p.calls.Done()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	defer context.AfterFunc(p.stop, func() {
+		cancel(herr.Newf(speech.ReasonUnavailable, "speech provider %q was unloaded", p.o.Config.ID))
+	})()
 	select {
 	case p.pending <- struct{}{}:
 		defer func() { <-p.pending }()
@@ -221,6 +255,17 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 		return speech.Transcript{}, context.Cause(ctx)
 	}
 	return p.run(ctx, wav, language)
+}
+
+// Close cancels every admitted call, queued or running, waits until each has
+// ended (its program stopped and its recording removed) and admits no more:
+// after it the run directory can be removed with nothing writing to it.
+func (p *Provider) Close() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.halt()
+	p.calls.Wait()
 }
 
 func (p *Provider) run(ctx context.Context, wav []byte, language string) (t speech.Transcript, err error) {

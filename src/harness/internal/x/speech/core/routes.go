@@ -235,7 +235,11 @@ var views = template.Must(ui.Template("speech").Parse(
 		`{{if not .Catalog.Providers}}<p class="speech-none">{{t "speech.none"}}</p>{{end}}` +
 		`<ul>{{range .Catalog.Providers}}<li data-provider="{{.Info.ID}}" data-location="{{.Info.Location}}" data-state="{{.Status.State}}"{{if .Selected}} aria-current="true"{{end}}>` +
 		`{{.Info.Name}}{{if .Info.Endpoint}} <span class="speech-endpoint">{{.Info.Endpoint}}</span>{{end}}` +
-		`{{if .Selected}} <span class="speech-selected">{{t "speech.selected"}}</span>{{end}}</li>{{end}}</ul></section>{{end}}`))
+		`{{if .Selected}} <span class="speech-selected">{{t "speech.selected"}}</span>{{end}}` +
+		`<dl class="speech-info"><dt>{{t "speech.location"}}</dt><dd class="speech-location">{{.Info.Location}}</dd>` +
+		`<dt>{{t "speech.languages"}}</dt><dd class="speech-languages">{{range $i, $l := .Info.Languages}}{{if $i}}, {{end}}{{$l}}{{end}}</dd>` +
+		`{{with .Status.Confinement}}<dt>{{t "speech.confinement"}}</dt><dd class="speech-confinement">{{.}}</dd>{{end}}</dl>` +
+		`<p class="speech-status">{{.Status.State}}{{with .Status.Reason}}: <span class="speech-reason">{{.}}</span>{{end}}</p></li>{{end}}</ul></section>{{end}}`))
 
 var (
 	transcriptView = ui.Register[transcriptData]("speech/transcript", views)

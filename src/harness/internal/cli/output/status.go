@@ -259,6 +259,15 @@ var codes = map[herr.Reason]int{
 	"sharing/unregistered":       Invalid,
 	"sharing/withdrawn":          Cancelled,
 
+	// The telemetry reporting catalogue (host/telemetry/report): a declaration
+	// that breaks a rule is a build defect; a Record that does not match its
+	// declaration is invalid input.
+	"report/declaration":      Fatal,
+	"report/field-value":      Invalid,
+	"report/missing-field":    Invalid,
+	"report/undeclared-event": Invalid,
+	"report/undeclared-field": Invalid,
+
 	"speech/busy":                 Busy,
 	"speech/failed":               Failed,
 	"speech/invalid-audio":        Invalid,

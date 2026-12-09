@@ -1,0 +1,1 @@
+<div class="voice-control" data-owner="x.voice-input"><dsh-voice data-island="" for="composer-form" action="/sessions/s1/speech" max-bytes="4194304" max-seconds="120" label-record="听写" label-stop="停止" label-cancel="取消" label-insert="插入" label-discard="丢弃" label-changed="录音期间草稿已更改；请自行插入文本或将其丢弃。" label-failed="无法转写该录音。" label-denied="浏览器未授予麦克风访问权限。"></dsh-voice></div>

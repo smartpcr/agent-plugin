@@ -166,6 +166,22 @@ func (r *Registry) Check(id, lang string) error {
 	return nil
 }
 
+// Update accepts c in place when only its live fields (DefaultProvider,
+// Language) differ from the running config: they are taken as New takes them,
+// so a provider not yet registered may be selected. It reports false, leaving
+// everything as it was, when another field changed: the caller restarts.
+func (r *Registry) Update(c Config) bool {
+	c, err := c.WithDefaults()
+	if err != nil || c.MaxAudioBytes != r.cfg.MaxAudioBytes || c.MaxDurationSeconds != r.cfg.MaxDurationSeconds {
+		return false
+	}
+	r.mu.Lock()
+	r.selected, r.language = c.DefaultProvider, c.Language
+	r.mu.Unlock()
+	r.announce()
+	return true
+}
+
 // Configure selects id and makes lang (auto when empty) the default language,
 // as the owner's selection route does.
 func (r *Registry) Configure(id, lang string) error {

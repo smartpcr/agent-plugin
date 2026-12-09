@@ -853,5 +853,17 @@
   "speech.sharing-off": "数据共享设置已关闭向语音服务发送录音。",
   "speech.providers": "语音提供方",
   "speech.none": "尚未注册任何语音提供方。",
-  "speech.selected": "已选择"
+  "speech.selected": "已选择",
+  "speech.location": "处理位置",
+  "speech.languages": "语言",
+  "speech.confinement": "隔离方式",
+  "voice.record": "听写",
+  "voice.stop": "停止",
+  "voice.cancel": "取消",
+  "voice.insert": "插入",
+  "voice.discard": "丢弃",
+  "voice.changed": "录音期间草稿已更改；请自行插入文本或将其丢弃。",
+  "voice.failed": "无法转写该录音。",
+  "voice.denied": "浏览器未授予麦克风访问权限。",
+  "voice.setup": "设置听写"
 }
