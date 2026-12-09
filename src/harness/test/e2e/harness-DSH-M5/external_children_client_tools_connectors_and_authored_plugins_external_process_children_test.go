@@ -122,6 +122,8 @@ type m5xcState struct {
 	ready   map[string]any
 	report  map[string]any
 	outcome string
+	// gone holds the ready pids a step saw exit; cleanup kills the others.
+	gone map[int]bool
 
 	// Cancel: when the cancel was asked, and how the wait for the tree went.
 	cancelAt  time.Time
@@ -310,6 +312,8 @@ func (s *m5xcState) cancelTurn() error {
 			}
 		}
 		s.goneErr = fmt.Errorf("%w; still alive: %v", s.goneErr, alive)
+	} else {
+		s.sawExit(pids...)
 	}
 	s.goneAfter = time.Since(s.cancelAt)
 	if !s.host.Await(m5xcBound) {
@@ -458,6 +462,7 @@ func (s *m5xcState) killHost() error {
 	if err := procwait.Poll(ctx, func() bool { return subprocesstest.Exited(s.childPid) }); err != nil {
 		return fmt.Errorf("the dsh child %d outlived its killed host: %w", s.childPid, err)
 	}
+	s.sawExit(s.childPid)
 	return nil
 }
 
@@ -610,7 +615,52 @@ func (s *m5xcState) othersRefused() error {
 	return nil
 }
 
-func (s *m5xcState) cleanup() {
+// sawExit records pids a step saw exit, so cleanup never signals a pid the
+// system may since have given to another process.
+func (s *m5xcState) sawExit(pids ...int) {
+	if s.gone == nil {
+		s.gone = map[int]bool{}
+	}
+	for _, pid := range pids {
+		s.gone[pid] = true
+	}
+}
+
+// reapStrays kills the processes the probe reported ready (the cancel
+// scenario's stub and descendant, the dsh child) that no step saw exit. A
+// failed step leaves them to cleanup, and stopping the probe does not reach
+// them: the stub runs in its own process group and its descendant ignores
+// stop signals.
+func (s *m5xcState) reapStrays() error {
+	var pids []int
+	for _, k := range []string{"pid", "grandchild"} {
+		if pid := m5xcInt(s.ready, k); pid > 0 && !s.gone[pid] && !subprocesstest.Exited(pid) {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Kill()
+				_ = p.Release()
+			}
+			pids = append(pids, pid)
+		}
+	}
+	if len(pids) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := procwait.Poll(ctx, func() bool {
+		for _, pid := range pids {
+			if !subprocesstest.Exited(pid) {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		return fmt.Errorf("cleanup could not kill the scenario's stray processes %v: %w", pids, err)
+	}
+	return nil
+}
+
+func (s *m5xcState) cleanup() error {
 	if s.host != nil {
 		_ = s.host.Stop()
 	}
@@ -618,14 +668,14 @@ func (s *m5xcState) cleanup() {
 		close(s.release)
 		s.model.Close()
 	}
+	return s.reapStrays()
 }
 
 func InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_external_process_children(ctx *godog.ScenarioContext) {
 	s := &m5xcState{w: newM5World(m5xcT)}
 	m5SharedSteps(ctx, s.w)
 	ctx.After(func(c context.Context, _ *godog.Scenario, _ error) (context.Context, error) {
-		s.cleanup()
-		return c, nil
+		return c, s.cleanup()
 	})
 	ctx.Step(`^stubacp in hang-on-cancel mode, with a descendant process that ignores stop signals, delegated a task with a stop grace of (\d+) seconds?$`, s.hangingChild)
 	ctx.Step(`^the parent turn is cancelled$`, s.cancelTurn)

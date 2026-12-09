@@ -63,6 +63,11 @@ var bg = context.Background()
 
 const route = "r/sub"
 
+// strayLife bounds the hang-on-cancel stub and its descendant. It is the
+// probe's own -test.timeout: no scenario waits on them longer, so in a passing
+// run the ladder's kill always comes first.
+const strayLife = 5 * time.Minute
+
 // fakeRoute is the testhook route of a dsh child.
 var fakeRoute = &agent.ModelSelection{Route: "fake", Model: "scripted"}
 
@@ -82,12 +87,17 @@ func check(err error) {
 func TestMain(m *testing.M) {
 	if os.Getenv("M5XC_GRANDCHILD") != "" {
 		// The stub's descendant: it ignores stop signals and only the
-		// ladder's kill of the whole tree ends it. Catching the signals,
-		// rather than ignoring them, keeps the runtime's signal loop running,
-		// so blocking here forever is not reported as a deadlock.
+		// ladder's kill of the whole tree ends it, or strayLife if a failed
+		// scenario never reached the kill.
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-		for range sig {
+		end := time.After(strayLife)
+		for {
+			select {
+			case <-sig:
+			case <-end:
+				os.Exit(3)
+			}
 		}
 	}
 	if raw, ok := os.LookupEnv(stubacp.Env); ok {
@@ -127,6 +137,9 @@ func serveStub(raw string) int {
 	}
 	if s.HangOnCancel {
 		signal.Ignore(os.Interrupt, syscall.SIGTERM)
+		// stubacp hangs forever; this stub runs in its own process group, so
+		// a probe killed before the ladder would leave it running.
+		time.AfterFunc(strayLife, func() { os.Exit(3) })
 	}
 	if os.Getenv("M5XC_TREE") != "" {
 		if err := startGrandchild(); err != nil {
