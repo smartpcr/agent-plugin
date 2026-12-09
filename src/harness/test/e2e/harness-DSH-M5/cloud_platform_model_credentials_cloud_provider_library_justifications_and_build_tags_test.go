@@ -439,7 +439,7 @@ func m5clRequires(root string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == "testdata" || d.Name() == "node_modules") {
+		if d.IsDir() && d.Name() == "testdata" {
 			return filepath.SkipDir
 		}
 		if d.IsDir() || d.Name() != "go.mod" {
