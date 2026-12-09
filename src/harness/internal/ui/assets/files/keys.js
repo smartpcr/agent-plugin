@@ -115,6 +115,13 @@
   }
 
   window.dshKeys = {
+    // shortcut is the command a key is performing right now ('' otherwise):
+    // a submit handler that sends its own request (the composer's fetch) reads
+    // it while the key's submit event is dispatched and names it in
+    // X-Dsh-Shortcut, as htmx:configRequest does below for htmx's requests.
+    shortcut: function () {
+      return shortcut;
+    },
     // list is every command with the chord that applies here, its default,
     // and whether this device overrides it; editable is false while the
     // stored record cannot be read.
@@ -182,6 +189,14 @@
     return role === 'button' || role === 'link' || role === 'checkbox' || role === 'menuitem' || role === 'tab';
   }
 
+  // shortcut is the command a key is performing while its element issues its
+  // request: htmx names it in X-Dsh-Shortcut, so the host can count the use
+  // (ui.usage) for a person who opted in to analytics. Nothing else is sent.
+  var shortcut = '';
+  document.addEventListener('htmx:configRequest', function (e) {
+    if (shortcut && e.detail && e.detail.headers) e.detail.headers['X-Dsh-Shortcut'] = shortcut;
+  });
+
   function perform(root, id, t) {
     var el = root.querySelector('[data-command~="' + id.replace(/["\\]/g, '') + '"]');
     if (!el || el.disabled) return false;
@@ -192,11 +207,13 @@
       el.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
     }
-    if (el.form && (el.type === 'submit' || el.tagName === 'BUTTON') && el.form.requestSubmit) {
-      el.form.requestSubmit(el);
-      return true;
+    shortcut = id;
+    try {
+      if (el.form && (el.type === 'submit' || el.tagName === 'BUTTON') && el.form.requestSubmit) el.form.requestSubmit(el);
+      else el.click();
+    } finally {
+      shortcut = '';
     }
-    el.click();
     return true;
   }
 

@@ -536,7 +536,7 @@ These run in the Go test process against fakes, an in-process listener or a temp
 - **Proves.** DH-D-HOST-4. It needs the gate only; opting in to a sender is [DH-E-HOST-11](#dh-e-host-11) and [DH-E-HOST-12](#dh-e-host-12).
 - **Given.** The built binary; a fresh home; a recording forward proxy set as the process's proxy; a model provider reached through the proxy; a real browser.
 - **When.** (1) Use a session for several turns with default settings and leave the host idle for an hour. (2) Open the sharing page. (3) Restart with `DSH_SHARING_OFF=0` and open it again.
-- **Then.** (1) The proxy log holds only requests to the model provider and the home has no identity file. (2) Every kind of the table is listed `off` or `unavailable`, each with its description. (3) The switch is shown on and locked, naming the variable.
+- **Then.** (1) The proxy log holds only requests to the model provider and the home has no identity file. (2) Every kind of the sender table is listed `off` or `unavailable`, each with its description; `web-fetch` is listed `on` with no permitted origin and `model-request` `on` for the configured route (both are "Not a sender"; implementation-plan P-23). (3) The switch is shown on and locked, naming the variable.
 - **Cleanup.** Stop the proxy, delete the home. If anything but the model provider appears in (1), keep the proxy log and the harness configuration.
 
 <a id="dh-e-host-4"></a>
