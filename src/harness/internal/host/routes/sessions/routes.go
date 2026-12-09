@@ -699,7 +699,9 @@ func (h *handlers) prompt(rq *web.Request) web.Response {
 			return abad
 		}
 		r, err = cmds.Prompt(rq.Context(), conversation.PromptRequest{Session: sessionOf(rq), RequestID: f.RequestID, Text: text, Images: images, Steer: f.Steer, By: by})
-		if err == nil {
+		// A duplicate receipt appended nothing: the retry's payload is not the
+		// committed message, so it references no upload.
+		if err == nil && !r.Duplicate {
 			h.refer(rq, text, images)
 		}
 	}
