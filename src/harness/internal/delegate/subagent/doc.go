@@ -19,8 +19,12 @@
 // child whose
 // start fails before A6 is deleted with its run. The tree bounds
 // (DH-D-SUBAGENT-3, Config) refuse a start past the fan-out, depth or
-// total-work limit at once, never queued. There is no remote child (NG-M4-9):
-// every run is in this process.
+// total-work limit at once, never queued. A child run in this process is an
+// agent; a child run as another process (DH-D-SUBAGENT-7) is a Spec.Runner's,
+// whose process the run's activation fiber owns as it owns an agent: the
+// owner's unload stops it through the stop ladder (package external) and its
+// outcome is settled into subagent/settled like a local child's (runner.go).
+// Such a child takes no message while it runs.
 //
 // Children (DH-D-SUBAGENT-4): Spec.Provider prepares a child fresh or forked
 // from its creator's last completed turn (package local). Every child of a

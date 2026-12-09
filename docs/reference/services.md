@@ -14,6 +14,8 @@ A service is a key a component provides to the tree; another component injects i
 |---|---|
 | `agent.agents` | `agent.registry` |
 | `agent.presets` | `agent.presets` |
+| `browser.service` | `browser.service` |
+| `computer.service` | `computer.service` |
 | `context.fileref` | `context.fileref` |
 | `context.request` | `context.instructions` |
 | `dirbrowse` | `dirbrowse.local` |
@@ -49,6 +51,7 @@ A service is a key a component provides to the tree; another component injects i
 | `jobs.registry` | `jobs.registry` |
 | `llm.catalogue` | `llm.catalogue` |
 | `llm.runtime` | `llm.runtime` |
+| `lsp` | `lsp.service` |
 | `mcp.fleet.health` | `mcp.fleet` |
 | `mcp.fleet.service` | `mcp.fleet` |
 | `office.engine` | `office.libreoffice` |
@@ -112,8 +115,12 @@ Every component a layer may name, the config type it takes, the services it prov
 | `agent.registry` |  | `agent.agents` |  | all |
 | `boot.logging` | `logging.Config` |  |  | all |
 | `boot.plugins.tool` |  |  |  | all |
+| `browser.service` | `browser.Config` | `browser.service` |  | all |
+| `browser.tools` | `struct {}` |  |  | all |
 | `cli.headless` | `headless.Config` | `human.interactions`, `human.approval`, `human.command` |  | all |
 | `compact.basic` | `builtin.CompactConfig` |  |  | all |
+| `computer.service` | `computer.Config` | `computer.service` |  | all |
+| `computer.tools` |  |  |  | all |
 | `context.clock` | `builtin.ClockConfig` |  |  | all |
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |
@@ -164,6 +171,8 @@ Every component a layer may name, the config type it takes, the services it prov
 | `llm.openai-responses` | `builtin.KeyedConfig` |  |  | all |
 | `llm.replay` | `replay.Config` |  |  | all |
 | `llm.runtime` |  | `llm.runtime` |  | all |
+| `lsp.service` | `lsp.Config` | `lsp` |  | all |
+| `lsp.stdio` | `stdio.Config` |  |  | all |
 | `mcp.fleet` | `mcp.Config` | `mcp.fleet.health`, `mcp.fleet.service` |  | all |
 | `office.libreoffice` | `soffice.Config` | `office.engine` |  | all |
 | `office.service` | `core.Config` | `office.service` |  | all |
@@ -203,6 +212,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `tool.goal` |  |  |  | all |
 | `tool.inspect` |  |  |  | all |
 | `tool.jobs` | `jobtools.Config` |  |  | all |
+| `tool.lsp` | `lsptool.Config` |  |  | all |
 | `tool.present` | `present.Config` |  |  | all |
 | `tool.schedule` |  |  |  | all |
 | `tool.subagent` | `subagenttools.Config` |  |  | all |
