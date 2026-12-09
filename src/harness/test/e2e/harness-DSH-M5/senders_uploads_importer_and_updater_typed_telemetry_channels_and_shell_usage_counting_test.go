@@ -332,11 +332,14 @@ func ttcHeldEgress(rec *egresstest.Recorder, h *ttcHold) *cordis.Component {
 
 // ttcLaunch is one boot: its overlay layer, extra catalogue items, standard
 // streams (nil: an input nobody writes) and the egress hold (nil: none).
+// noSinkEndpoints leaves out the overlay that points every M5 kind's endpoint
+// at the sink, so the home carries only l's layer.
 type ttcLaunch struct {
-	layer string
-	items []catalog.Item
-	stdio *bootlaunch.Stdio
-	hold  *ttcHold
+	layer           string
+	items           []catalog.Item
+	stdio           *bootlaunch.Stdio
+	hold            *ttcHold
+	noSinkEndpoints bool
 }
 
 // ttcHost is one running launch.
@@ -445,19 +448,23 @@ type ttcState struct {
 }
 
 // start boots def on a fresh temp home whose every M5 kind's endpoint is the
-// sink, with l's overlay layer, the egress recorder in place of util.egress
-// and l's items in the catalogue, and returns once the launch is ready.
+// sink (unless l.noSinkEndpoints), with l's overlay layer, the egress recorder
+// in place of util.egress and l's items in the catalogue, and returns once the
+// launch is ready.
 func (s *ttcState) start(def profile.Definition, l ttcLaunch) (*ttcHost, error) {
 	dir, err := os.MkdirTemp("", "dshttc-")
 	if err != nil {
 		return nil, err
 	}
 	s.tb.Cleanup(func() { _ = os.RemoveAll(dir) })
-	var kinds strings.Builder
-	for _, k := range ttcM5Kinds {
-		fmt.Fprintf(&kinds, "      %s:\n        endpoint: %s\n", k, s.sink.Endpoint(string(k)))
+	overlay := l.layer
+	if !l.noSinkEndpoints {
+		var kinds strings.Builder
+		for _, k := range ttcM5Kinds {
+			fmt.Fprintf(&kinds, "      %s:\n        endpoint: %s\n", k, s.sink.Endpoint(string(k)))
+		}
+		overlay = "- id: sharing\n  name: host.sharing\n  merge:\n    kinds:\n" + kinds.String() + l.layer
 	}
-	overlay := "- id: sharing\n  name: host.sharing\n  merge:\n    kinds:\n" + kinds.String() + l.layer
 	if def.Name == profile.Web {
 		overlay += "- id: host.listen\n  name: host.listen\n  merge:\n    port: 0\n" +
 			"- id: host.launch\n  name: host.launch\n  merge:\n    open: false\n    print: false\n"
@@ -778,8 +785,9 @@ func (s *ttcState) routeHome(kind string) error {
 	return nil
 }
 
-// readSenders boots web with layer, reads the gate's rows, the routes on
-// llm.runtime and a web-fetch permit to an unlisted origin, and stops.
+// readSenders boots web on a fresh home carrying only layer (no sink
+// endpoints), reads the gate's rows, the routes on llm.runtime and a
+// web-fetch permit to an unlisted origin, and stops.
 func (s *ttcState) readSenders(layer string) error {
 	if s.sink == nil {
 		s.sink = uploadsink.New(s.tb)
@@ -792,7 +800,7 @@ func (s *ttcState) readSenders(layer string) error {
 	runtimes := make(chan *llm.Runtime, 1)
 	layer += "- insert:\n    - id: gate\n      name: x.gate\n    - id: runtime\n      name: x.runtime\n"
 	items := []catalog.Item{ttcHandOver("x.gate", sharing.ConfiguredKey, gates), ttcHandOver("x.runtime", llm.RuntimeKey, runtimes)}
-	h, err := s.start(def, ttcLaunch{layer: layer, items: items})
+	h, err := s.start(def, ttcLaunch{layer: layer, items: items, noSinkEndpoints: true})
 	if err != nil {
 		return err
 	}
@@ -819,6 +827,15 @@ func (s *ttcState) readSenders(layer string) error {
 	}
 	if n := s.sink.Count(); n != 0 {
 		return fmt.Errorf("uploadsink got %d requests from the boot", n)
+	}
+	var set []string
+	for _, r := range s.rows {
+		if r.Kind != sharing.ModelRequest && r.Endpoint != "" {
+			set = append(set, fmt.Sprintf("%s has endpoint %q, want none on a fresh home", r.Kind, r.Endpoint))
+		}
+	}
+	if len(set) > 0 {
+		return errors.New(strings.Join(set, "\n"))
 	}
 	return nil
 }
