@@ -7,15 +7,25 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
+	shtools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
 // fakeCLI, set in a child's environment, makes the test binary a vendor CLI
@@ -137,5 +147,120 @@ func TestComponentRunsThroughTheHostStarter(t *testing.T) {
 	}
 	if d := time.Since(start); d < time.Second || d > 30*time.Second {
 		t.Fatalf("two 500ms hangs took %s; want them one after the other and stopped", d)
+	}
+}
+
+// fakeShell is a pwsh the shell registry lists; nothing runs it.
+type fakeShell struct{ path string }
+
+func (fakeShell) Dialect() shellexec.Dialect   { return shellexec.Pwsh }
+func (f fakeShell) Program() shellexec.Program { return shellexec.Program{Path: f.path} }
+func (fakeShell) Limits() shellexec.Limits     { return shellexec.Limits{} }
+func (fakeShell) Argv(string, func() (string, error)) ([]string, error) {
+	return nil, nil
+}
+func (fakeShell) Defaults() []string { return nil }
+func (fakeShell) Unset() []string    { return nil }
+
+type noEnv struct{}
+
+func (noEnv) Environ(context.Context, []string) (subprocess.Env, error) { return nil, nil }
+
+// connector.cli tells the model each registered CLI's absolute path as
+// runtime context, rendered for the shells the agent's tools provide and
+// absent while none is mounted, and its shaper appends the path to a bash or
+// pwsh result that failed calling the CLI by its bare name.
+func TestComponentTellsTheModelTheCLIPath(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	for _, use := range []func() (*cordis.Fiber, error){
+		func() (*cordis.Fiber, error) { return root.Use(scope.Component, cordis.None{}) },
+		func() (*cordis.Fiber, error) { return root.Use(core.Component, cordis.None{}) },
+		func() (*cordis.Fiber, error) { return root.Use(prompt.Component, prompt.Defaults()) },
+		func() (*cordis.Fiber, error) { return root.Use(cliaccount.Component, cliaccount.Limits{}) },
+	} {
+		fb, err := use()
+		if err == nil {
+			err = fb.Wait()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc, err := cliaccount.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Register(cliaccount.Registration{Name: "vendor", Path: exe}); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := tools.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := prompt.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeText := func() string {
+		t.Helper()
+		v, err := ts.Resolve(ctx, tools.Target{Agent: agent.Ref{Session: session.ID("cli"), Incarnation: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer v.Release()
+		a, err := ps.Assemble(ctx, prompt.Input{View: v})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range a.Contexts {
+			if c.Name == cliaccount.ComponentName {
+				return c.Text
+			}
+		}
+		return ""
+	}
+	if got := runtimeText(); got != "" {
+		t.Fatalf("with no shell mounted the runtime context is %q; want none", got)
+	}
+	shells := shellexec.NewRegistry()
+	e, err := shellexec.New(fakeShell{exe}, shellexec.Options{Sandbox: &seam{}, Env: noEnv{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shells.Register(e); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shellexec.Key.Provide(root, shells); err != nil {
+		t.Fatal(err)
+	}
+	if got := runtimeText(); !strings.Contains(got, "In pwsh,") || !strings.Contains(got, "& '"+exe+"'") || strings.Contains(got, "bash") {
+		t.Fatalf("runtime context %q; want the path for pwsh only", got)
+	}
+
+	call := func(name string) tools.Call {
+		return tools.NewCall("c1", name, nil, tools.OriginModel, "", agent.Ref{}, nil, nil)
+	}
+	failed := tools.Outcome{IsError: true, Value: shtools.Result{Command: "vendor auth login", ExitCode: 127}}
+	if d := cliaccount.Shape(svc, call(shtools.PwshName), failed); d.Kind != tools.PostAppend || !strings.Contains(d.Text, exe) {
+		t.Fatalf("failed bare-name call: %+v; want a notice with the path", d)
+	}
+	for _, c := range []struct {
+		tool string
+		o    tools.Outcome
+	}{
+		{shtools.BashName, tools.Outcome{Value: shtools.Result{Command: "vendor auth login"}}},
+		{shtools.BashName, tools.Outcome{Value: shtools.Result{Command: "other x", ExitCode: 1}}},
+		{"read", failed},
+	} {
+		if d := cliaccount.Shape(svc, call(c.tool), c.o); d.Kind != tools.PostAccept {
+			t.Errorf("%s %+v: %+v; want it accepted", c.tool, c.o.Value, d)
+		}
 	}
 }

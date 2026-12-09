@@ -10,8 +10,12 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
+	shtools "github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -28,15 +32,62 @@ var Key = cordis.NewServiceKey[*Service]("connector.cli")
 const stopGrace = time.Second
 
 // Component is connector.cli (DH-D-CONNECT-9): it provides Key, whose account
-// commands run through the host starter (HostRunner). Its configuration is the
-// default Limits, which a registration may override.
+// commands run through the host starter (HostRunner). While the prompt service
+// is provided it adds the registered CLIs' paths as runtime context, and while
+// the tool registry is provided it hints at the path after a failed shell
+// command that called a registered CLI by its bare name. Its configuration is
+// the default Limits, which a registration may override.
 var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Limits) error {
 	if cfg.CommandTimeout < 0 || cfg.InteractiveTimeout < 0 || cfg.MaxStdoutBytes < 0 {
 		return herr.Newf(ReasonBadRegistration, "%s: a limit is negative", ComponentName)
 	}
-	_, err := Key.Provide(ctx, New(cfg, HostRunner(ctx)))
+	s := New(cfg, HostRunner(ctx))
+	if _, err := Key.Provide(ctx, s); err != nil {
+		return err
+	}
+	if _, err := ctx.Inject([]string{prompt.Key.Name()}, func(c *cordis.Context) error {
+		ps, err := prompt.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		_, err = ps.Context(c, prompt.RuntimeContext{Name: ComponentName, Order: prompt.OrderEnvironment,
+			Func: func(prompt.Input) (string, bool, error) {
+				var ds []shellexec.Dialect
+				if r, ok := shellexec.Key.Lookup(ctx); ok {
+					ds = r.Dialects()
+				}
+				text := s.RuntimeText(ds)
+				return text, text != "", nil
+			}})
+		return err
+	}); err != nil {
+		return err
+	}
+	_, err := ctx.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) error {
+		ts, err := tools.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		_, err = ts.Shape(c, ComponentName, s.shape)
+		return err
+	})
 	return err
 })
+
+// shape appends Hint to a bash or pwsh result that exited non-zero.
+func (s *Service) shape(c tools.Call, o tools.Outcome) tools.PostDecision {
+	if c.Name() != shtools.BashName && c.Name() != shtools.PwshName {
+		return tools.Accept()
+	}
+	r, ok := o.Value.(shtools.Result)
+	if !ok {
+		return tools.Accept()
+	}
+	if h := s.Hint(r.Command, r.ExitCode); h != "" {
+		return tools.AppendNotice(h)
+	}
+	return tools.Accept()
+}
 
 // Item is connector.cli's catalogue item.
 func Item() catalog.Item {

@@ -12,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
 )
 
 var abs = map[bool]string{true: `C:\opt\vendor\bin\vendor.exe`, false: "/opt/vendor/bin/vendor"}[runtime.GOOS == "windows"]
@@ -161,10 +162,16 @@ func TestHostsDialectsAndHint(t *testing.T) {
 	if strings.Join(got, " ") != "https://login.vendor.com/device https://a.b.vendor.dev/x" {
 		t.Fatalf("links = %v", got)
 	}
-	for dialect, want := range map[string]string{"posix": "'" + abs + "'", "powershell": "& '" + abs + "'", "cmd": `"` + abs + `"`} {
-		if text, _ := s.PathText("vendor", dialect); !strings.Contains(text, want) {
-			t.Errorf("%s text = %q, want %s", dialect, text, want)
+	for d, want := range map[shellexec.Dialect]string{shellexec.Bash: "'" + abs + "'", shellexec.Pwsh: "& '" + abs + "'"} {
+		if text, _ := s.PathText("vendor", d); !strings.Contains(text, want) {
+			t.Errorf("%s text = %q, want %s", d, text, want)
 		}
+	}
+	if got := s.RuntimeText([]shellexec.Dialect{shellexec.Bash, shellexec.Pwsh}); strings.Count(got, abs) != 2 {
+		t.Errorf("runtime text = %q, want the path once per dialect", got)
+	}
+	if got := s.RuntimeText(nil); got != "" {
+		t.Errorf("runtime text with no shell = %q, want none", got)
 	}
 	if h := s.Hint("vendor auth login", 127); !strings.Contains(h, abs) {
 		t.Fatalf("hint = %q, want the absolute path", h)

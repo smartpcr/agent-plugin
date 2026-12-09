@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
 )
 
 // Error codes.
@@ -231,22 +233,36 @@ func matchHost(pattern, host string) bool {
 }
 
 // PathText is the runtime-context line that tells the model how to call CLI
-// name in a shell dialect: "posix", "powershell" or "cmd".
-func (s *Service) PathText(name, dialect string) (string, error) {
+// name in the shell dialect d.
+func (s *Service) PathText(name string, d shellexec.Dialect) (string, error) {
 	r, err := s.get(name)
 	if err != nil {
 		return "", err
 	}
-	var call string
-	switch dialect {
-	case "powershell":
+	return pathText(r.Registration, d), nil
+}
+
+func pathText(r Registration, d shellexec.Dialect) string {
+	call := "'" + strings.ReplaceAll(r.Path, "'", `'\''`) + "'"
+	if d == shellexec.Pwsh {
 		call = "& '" + strings.ReplaceAll(r.Path, "'", "''") + "'"
-	case "cmd":
-		call = `"` + r.Path + `"`
-	default:
-		call = "'" + strings.ReplaceAll(r.Path, "'", `'\''`) + "'"
 	}
-	return fmt.Sprintf("The %s CLI is installed; run it as %s.", r.Name, call), nil
+	return fmt.Sprintf("In %s, the %s CLI is installed; run it as %s.", d, r.Name, call)
+}
+
+// RuntimeText is the runtime context of the registered CLIs: for each, sorted
+// by name, its PathText in each of dialects, the shells the agent's tools
+// provide. It is "" when either is empty.
+func (s *Service) RuntimeText(dialects []shellexec.Dialect) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var lines []string
+	for _, n := range slices.Sorted(maps.Keys(s.regs)) {
+		for _, d := range dialects {
+			lines = append(lines, pathText(s.regs[n].Registration, d))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Hint is the note added after a shell command that failed with exitCode
