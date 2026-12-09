@@ -162,6 +162,23 @@ var codes = map[herr.Reason]int{
 	"host/bad-record":      Invalid,
 	"listen/flag":          Usage,
 
+	"report/declaration":      Fatal,
+	"report/undeclared-event": Invalid,
+	"report/undeclared-field": Invalid,
+	"report/missing-field":    Invalid,
+	"report/field-value":      Invalid,
+
+	"lsp/unavailable":           Unavailable,
+	"lsp/unsupported-operation": Invalid,
+	"lsp/outside-workspace":     Denied,
+	"lsp/workspace-required":    Invalid,
+	"lsp/server-exited":         Failed,
+	"lsp/spawn-failed":          Unavailable,
+	"lsp/protocol":              Failed,
+	"lsp/message-too-large":     Limit,
+	"lsp/malformed-response":    Failed,
+	"lsp/server-error":          Failed,
+
 	"web/undeclared-effect": Invalid,
 	"web/route-invalid":     Invalid,
 	"web/route-taken":       Busy,

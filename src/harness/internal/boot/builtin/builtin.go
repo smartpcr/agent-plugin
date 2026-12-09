@@ -14,6 +14,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
 	pluginstool "github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp"
+	lspstdio "github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio"
+	lsptool "github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi"
@@ -387,17 +390,23 @@ func FS() []catalog.Item {
 // Tool is the tool family's items: the model-facing tools a preset names as a
 // child, here ask_user_question (tool.ask-user, interaction-credentials.md sec. 5),
 // the job tools, the todo and present tools and a delegation target
-// (tool.subagent, one per target) and tool.web (web_search and web_fetch),
-// which optional.yml covers until the shipped
+// (tool.subagent, one per target), tool.web (web_search and web_fetch),
+// tool.inspect and tool.lsp (lsp), which optional.yml covers until the shipped
 // presets layer carries them.
 func Tool() []catalog.Item {
-	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), goaltools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item(), inspecttool.Item()}
+	return []catalog.Item{qtool.Item(), jobtools.Item(), scheduletools.Item(), goaltools.Item(), todo.CatalogItem(), present.CatalogItem(), subagenttools.TargetItem(), webtools.Item(), inspecttool.Item(), lsptool.Item()}
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
 // DH-D-CONNECT-2/-3), which runs the configured servers and brings their tools,
 // instructions and resources to the model.
 func MCP() []catalog.Item { return []catalog.Item{mcp.Item()} }
+
+// LSP is the lsp family's items (C193, DH-D-CONNECT-5): the language-server
+// service and the stdio provider, which runs each configured server confined;
+// tool.lsp, the model-facing navigation, is in Tool. optional.yml covers them
+// until a layer that offers code navigation mounts them.
+func LSP() []catalog.Item { return []catalog.Item{lsp.Item(), lspstdio.Item()} }
 
 // Plugin is the plugin family's items (C134, DH-D-EXT-4/-5): the plugin host
 // (plugin.host), which runs and supervises installed plugins, and the per-plugin
@@ -494,7 +503,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}
