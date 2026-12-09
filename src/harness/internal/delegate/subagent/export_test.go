@@ -27,6 +27,10 @@ func SetFault(rt Runtime, fn func(typ string) error) { rt.(*manager).fault = fn 
 // SetRetry sets the first wait of S5's retry.
 func SetRetry(rt Runtime, d time.Duration) { rt.(*manager).retry = d }
 
+// Close unloads the manager behind rt as its component's teardown does: new
+// runs are refused and every admitted run is released and settled.
+func Close(rt Runtime) { rt.(*manager).closeAll() }
+
 // WatchRoots installs, under ctx, the closer the component installs: every
 // agent created as a root first closes the runs its ledger left open.
 func WatchRoots(ctx *cordis.Context, rt Runtime) error {

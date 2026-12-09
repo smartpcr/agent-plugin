@@ -43,9 +43,17 @@ type manager struct {
 	sandbox  sandbox.Resolver
 	cfg      Config
 
-	mu      sync.Mutex
-	acts    map[session.ID]*activation // unsettled runs by child
-	trees   map[treeKey]*tree
+	mu    sync.Mutex
+	acts  map[session.ID]*activation // unsettled runs by child
+	trees map[treeKey]*tree
+	// index is the place of every external child admitted or looked up
+	// (P-19), kept after its run settles; runners resolves a provider's
+	// Runner for a follow-up (WithRunners), nil for none.
+	index   map[session.ID]place
+	runners func(provider string) Runner
+	// sending holds the external follow-up of each child and message id being
+	// decided and started: one per pair at a time (sendExternal).
+	sending map[sendKey]chan struct{}
 	closing bool // the manager is unloading: no new runs
 	// life is the component's lifetime, nil for a manager built by New alone:
 	// once it ends the manager is unloading too (isClosing).
@@ -100,6 +108,10 @@ type activation struct {
 	// fresh is a start whose child session did not exist before A4: a start
 	// that fails deletes what it created.
 	fresh bool
+	// continues is the child's previous run, for a resume (subagent/started).
+	continues string
+	// message is the id of the message an external follow-up takes.
+	message string
 	// cwd is the creator's working directory captured at A2, where the child
 	// starts; unavailable for a child of no agent.
 	cwd workdir.WorkingDirectory
@@ -111,7 +123,13 @@ type activation struct {
 	fiber *cordis.Fiber
 	ctx   *cordis.Context
 	h     agent.Handle
-	watch sync.WaitGroup
+	// ext is the run of a Runner (startExternal), nil for an in-process
+	// child; provider is the ledger's provider name.
+	ext      Running
+	provider string
+	// runner is Spec.Runner, nil for an in-process child.
+	runner Runner
+	watch  sync.WaitGroup
 
 	mu      sync.Mutex
 	from    session.Offset // the child's log length before it went live
@@ -126,11 +144,20 @@ type activation struct {
 	// same child or name then waits for this run to settle instead of being
 	// refused (A2).
 	releasing bool
-	captured  *Result
-	startErr  error
-	cleanErr  error
-	recorded  bool  // A3 wrote subagent/started, so S5 owes subagent/settled
-	lost      error // S5 gave up: the settlement was released though not durable
+	// stop ends an external run's context (its start, then its run), set at
+	// A4; interrupted is an Interrupt that came before it was set.
+	stop        context.CancelCauseFunc
+	interrupted bool
+	// restarting is closed once a repair run's start ends (nil for none).
+	restarting chan struct{}
+	// quiet is closed once an external run's watcher has seen its last run
+	// end, repair included; nil until it is started.
+	quiet    chan struct{}
+	captured *Result
+	startErr error
+	cleanErr error
+	recorded bool  // A3 wrote subagent/started, so S5 owes subagent/settled
+	lost     error // S5 gave up: the settlement was released though not durable
 
 	once    sync.Once
 	settled chan struct{}
@@ -156,22 +183,44 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		return nil, errorf(CodeInvalid, nil, "a delegation needs a prompt")
 	case s.Resume && s.Session == "":
 		return nil, errorf(CodeInvalid, nil, "a resume needs the stored child session")
+	case s.Runner != nil && s.Provider != nil:
+		return nil, errorf(CodeInvalid, nil, "a delegation has a Preparer or a Runner, not both")
 	}
 	if s.Session == "" {
 		s.Session = mint()
 	}
 	a := &activation{m: m, owner: owner, name: s.Name, child: s.Session, creator: s.Creator,
 		run: "run_" + hex8(), settled: make(chan struct{}), ready: make(chan struct{}),
-		notify: s.Notify && !s.Creator.IsZero(), seed: Seed{Kind: KindSpawn}}
+		notify: s.Notify && !s.Creator.IsZero(), seed: Seed{Kind: KindSpawn}, provider: ProviderLocal}
 	if a.name == "" {
 		a.name = string(s.Session)
+	}
+	if s.Runner != nil {
+		if lack := s.Runner.Capabilities().lacks(s); lack != "" {
+			return nil, errorf(CodeUnsupported, nil, "the provider of child %q has no %s capability", a.name, lack)
+		}
+	}
+	var err error
+	resumed := s.Resume && s.Runner != nil
+	if resumed {
+		// An external child is placed by its recorded start, never by the
+		// header walk (P-19).
+		p, err := m.resumeExternal(owner.Lifetime(), &s)
+		if err != nil {
+			return nil, err
+		}
+		a.creator, a.root, a.depth, a.continues, a.message = s.Creator, p.root, p.depth, p.run, s.message
+		a.notify = s.Notify && !s.Creator.IsZero()
+	} else {
+		a.continues = s.continues
 	}
 	if err := m.boundaryReady(s.Creator); err != nil {
 		return nil, err
 	}
-	var err error
-	if a.root, a.depth, err = m.lineage(owner.Lifetime(), s.Creator); err != nil {
-		return nil, err
+	if !resumed {
+		if a.root, a.depth, err = m.lineage(owner.Lifetime(), s.Creator); err != nil {
+			return nil, err
+		}
 	}
 	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
 		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
@@ -185,6 +234,9 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		if lack := c.Capabilities().lacks(s); lack != "" {
 			return nil, errorf(CodeUnsupported, nil, "the provider of child %q has no %s capability", a.name, lack)
 		}
+	}
+	if s.Runner != nil {
+		a.provider, a.runner = s.Runner.Provider(), s.Runner
 	}
 	if s.Resume {
 		a.seed.Kind = KindResume
@@ -269,6 +321,9 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		return nil, a.abort(err)
 	}
 	a.fiber = fiber
+	if s.Runner != nil {
+		return m.startExternal(a, s)
+	}
 	var model agent.ModelSelection
 	if s.Model != nil {
 		model = *s.Model
@@ -908,6 +963,13 @@ func (a *activation) answerAs(task string) string {
 	return fmt.Sprintf("%s\n\nYour final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s", task, a.schema.JSONSchema())
 }
 
+// repairText is the one repair message for an answer that is not valid
+// because of bad.
+func (a *activation) repairText(bad string) string {
+	return fmt.Sprintf("Your final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s\nIt did not: %s\nReply with the corrected JSON value only.",
+		a.schema.JSONSchema(), bound(bad, maxDiagnostic))
+}
+
 // repair runs under a.mu when the idle child would close: a run with an
 // output schema whose last turn completed with an answer outside it is sent
 // one repair message on next-turn and stays open (sent); every local child is
@@ -938,8 +1000,7 @@ func (a *activation) repair(ag agent.Agent) (sent bool, err error) {
 	if !done || bad == "" {
 		return false, nil
 	}
-	text := fmt.Sprintf("Your final answer must be one JSON value that satisfies this JSON Schema, with nothing around it: %s\nIt did not: %s\nReply with the corrected JSON value only.",
-		a.schema.JSONSchema(), bound(bad, maxDiagnostic))
+	text := a.repairText(bad)
 	// The repair's inbox id is the run's, so the one repair is known by the
 	// inbox's own state: an append whose flush failed is admitted (the inbox
 	// pays its wake once it is durable), and a later send of it is a duplicate.
@@ -1004,16 +1065,20 @@ func (a *activation) settle() {
 			r = Result{Stop: StopAborted, Diagnostic: "released before the run was captured"}
 		}
 		r.Cleanup = CleanupOK
+		var prefix, suffix string
 		if a.expired > 0 {
-			r.Diagnostic = strings.TrimSpace(fmt.Sprintf("time limit %s reached; ", a.expired) + r.Diagnostic)
+			prefix = fmt.Sprintf("time limit %s reached; ", a.expired)
 		}
 		if a.limit != nil {
 			a.limit.Stop()
 		}
 		if a.cleanErr != nil {
 			r.Cleanup = CleanupFailed
-			r.Diagnostic = strings.TrimSpace(r.Diagnostic + "; cleanup: " + a.cleanErr.Error())
+			suffix = "; cleanup: " + bound(a.cleanErr.Error(), maxDiagnostic/4)
 		}
+		// The whole diagnostic is bounded (DH-ADR-SUBAGENT-9): the run's own
+		// part gives way to the time limit and the cleanup.
+		r.Diagnostic = strings.TrimSpace(prefix + bound(r.Diagnostic, max(0, maxDiagnostic-len(prefix)-len(suffix))) + suffix)
 		a.result = r
 		a.mu.Unlock()
 		// S5 record: the settlement is durable in the root's log before the
@@ -1024,7 +1089,7 @@ func (a *activation) settle() {
 		if err := a.recordSettled(r); err != nil {
 			a.mu.Lock()
 			a.lost = errorf(CodeLedger, err, "the settlement of %q is not durable", a.child)
-			a.result.Diagnostic = strings.TrimSpace(a.result.Diagnostic + "; not recorded: " + err.Error())
+			a.result.Diagnostic = bound(strings.TrimSpace(a.result.Diagnostic+"; not recorded: "+err.Error()), maxDiagnostic)
 			r = a.result
 			a.mu.Unlock()
 		}
@@ -1041,9 +1106,14 @@ func (a *activation) settle() {
 	})
 }
 
-func (a *activation) Child() session.ID  { return a.child }
-func (a *activation) Name() string       { return a.name }
-func (a *activation) Agent() agent.Agent { return a.h.Agent() }
+func (a *activation) Child() session.ID { return a.child }
+func (a *activation) Name() string      { return a.name }
+func (a *activation) Agent() agent.Agent {
+	if a.h == nil {
+		return nil
+	}
+	return a.h.Agent()
+}
 
 // Result is the settlement, and with it a subagent/ledger-unavailable error
 // when it was released though not durable (the manager unloading).
@@ -1125,7 +1195,21 @@ func (m *manager) WaitQuiet(ctx context.Context, owner *cordis.Context) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			if a.h != nil {
+			if a.runner != nil {
+				// An external child is quiet once its watcher has seen its
+				// last run end: a repair run started after the first ended
+				// is waited for too. A start that failed has no watcher.
+				a.mu.Lock()
+				quiet := a.quiet
+				a.mu.Unlock()
+				if quiet != nil {
+					select {
+					case <-quiet:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+			} else if a.h != nil {
 				if err := agent.WaitIdle(ctx, a.h.Agent()); err != nil && ctx.Err() != nil {
 					return err
 				}

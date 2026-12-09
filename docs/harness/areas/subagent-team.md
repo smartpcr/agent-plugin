@@ -203,7 +203,7 @@ type ExternalRun interface {
 }
 ```
 
-`RunRequest` carries the resolved directory, the task, the time limit, and `Ask func(ctx, Question) (Answer, error)`: the only way an external provider reaches a person. `Capabilities` is `{Continuable, InheritsContext, Preset, ModelOptions, CanAsk}`.
+`RunRequest` carries the resolved directory, the task, the time limit, the sandbox mode the run's process is planned at (the child's requested mode clamped to its creator's, the delegation cap of DH-D-SUBAGENT-4; a creator mode that cannot be read starts nothing, `subagent/sandbox-cap`), and `Ask func(ctx, Question) (Answer, error)`: the only way an external provider reaches a person. A provider plans its launch at that mode (`Prepare(ctx, mode, argv)`). `Capabilities` is `{Continuable, InheritsContext, Preset, ModelOptions, CanAsk}`.
 
 **Who owns what.** Inference: the structure below takes "an activation is a fiber" from this repository's earlier design ([../../usage.md](../../usage.md) §7.2) and "the root owns runtime instances" from upstream.
 
