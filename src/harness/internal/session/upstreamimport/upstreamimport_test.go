@@ -295,6 +295,41 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// A stray closing delimiter after a line's value makes the line malformed: the
+// whole file is refused and the store is left unchanged, whether the delimiter
+// follows the header or an event after a good one.
+func TestTrailingDelimiterRefusesTheFileWhole(t *testing.T) {
+	start := `{"type":"turn/start","seq":0,"time":1,"data":{"turn":1}}`
+	end := `{"type":"turn/end","seq":1,"time":2,"data":{"turn":1}}`
+	for _, d := range []string{"]", "}"} {
+		for name, text := range map[string]string{
+			"header": strings.TrimSuffix(headerV4, "\n") + d + "\n" + start + "\n",
+			"event":  headerV4 + start + d + "\n",
+			"later":  headerV4 + start + "\n" + end + d + "\n",
+		} {
+			t.Run(name+" "+d, func(t *testing.T) {
+				_, s, blobs := openHome(t)
+				dir := filepath.Join(t.TempDir(), "up")
+				writeFile(t, filepath.Join(dir, "s", "session.v4.jsonl"), text)
+				plan, err := Scan(bg, dir, event.Default())
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := Run(bg, plan, event.Default(), blobs, s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(res.Imported) != 0 || len(res.Refusals) != 1 || res.Refusals[0].Reason != ReasonMalformed {
+					t.Fatalf("result = %+v, want one %s refusal", res, ReasonMalformed)
+				}
+				if n := len(list(t, s)); n != 0 {
+					t.Fatalf("the store holds %d sessions after a refused import", n)
+				}
+			})
+		}
+	}
+}
+
 // A torn last line, one without its newline, is discarded as upstream does.
 func TestTornLastLineIsDiscarded(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "up")

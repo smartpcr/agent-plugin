@@ -197,8 +197,14 @@ func strict(data []byte, v any, what string) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(v)
-	if err == nil && dec.More() {
-		err = errors.New("text after the value")
+	if err == nil {
+		// Decoder.More reports only whether an array or object goes on, so a
+		// stray "]" or "}" after the value passes it; only io.EOF proves the
+		// line holds nothing else.
+		var rest json.RawMessage
+		if dec.Decode(&rest) != io.EOF {
+			err = errors.New("text after the value")
+		}
 	}
 	switch {
 	case err == nil:
