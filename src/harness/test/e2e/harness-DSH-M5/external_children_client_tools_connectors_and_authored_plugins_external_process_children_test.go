@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -417,16 +418,32 @@ func waitFile(t *testing.T, path string, within time.Duration) {
 	procwait.Until(ctx, t, func() bool { _, err := os.Stat(path); return err == nil })
 }
 
-func write(path string, v any) {
+// readSettled reads a file another process renamed into place, retrying a
+// read refused while it is still held (a Windows sharing violation).
+func readSettled(t *testing.T, path string) []byte {
+	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+	defer cancel()
+	var b []byte
+	var err error
+	_ = procwait.Poll(ctx, func() bool { b, err = os.ReadFile(path); return err == nil })
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return b
+}
+
+func write(path string, v any) error {
 	if path == "" {
-		return
+		return nil
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		b, _ = json.Marshal(map[string]any{"panic": err.Error()})
 	}
-	_ = os.WriteFile(path+".tmp", b, 0o600)
-	_ = os.Rename(path+".tmp", path)
+	if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
 }
 
 func TestM5XCProbe(t *testing.T) {
@@ -436,7 +453,9 @@ func TestM5XCProbe(t *testing.T) {
 			out["panic"] = fmt.Sprint(r)
 			t.Errorf("panic: %v", r)
 		}
-		write(os.Getenv("M5XC_REPORT"), out)
+		if err := write(os.Getenv("M5XC_REPORT"), out); err != nil {
+			t.Errorf("report: %v", err)
+		}
 	}()
 	switch os.Getenv("M5XC_MODE") {
 	case "cancel":
@@ -472,9 +491,9 @@ func cancelMode(t *testing.T, out map[string]any) {
 	out["pid"] = pid
 	dir := os.Getenv("M5XC_STUB_DIR")
 	waitFile(t, filepath.Join(dir, "hanging-"+strconv.Itoa(pid)), time.Minute)
-	gpid := must(strconv.Atoi(string(must(os.ReadFile(filepath.Join(dir, "grandchild-"+strconv.Itoa(pid)))))))
+	gpid := must(strconv.Atoi(string(readSettled(t, filepath.Join(dir, "grandchild-"+strconv.Itoa(pid))))))
 	out["grandchild"] = gpid
-	write(os.Getenv("M5XC_READY"), map[string]any{"pid": pid, "grandchild": gpid})
+	check(write(os.Getenv("M5XC_READY"), map[string]any{"pid": pid, "grandchild": gpid}))
 	waitFile(t, os.Getenv("M5XC_CONTROL"), 2*time.Minute)
 	// stubGone is how long after the cancel the stub itself exited, to show
 	// it outlived every rung before the kill.
@@ -563,7 +582,7 @@ func dshStart(t *testing.T, out map[string]any) {
 	rec := record(sdkRunner(), false)
 	must(e.rt.Start(c, subagent.Spec{Session: "kid-1", Prompt: "first task", Creator: lead, Runner: rec, Model: fakeRoute}))
 	q, x := rec.first(t)
-	write(os.Getenv("M5XC_READY"), map[string]any{"pid": x.(interface{ Pid() int }).Pid(), "req": reqMap(q)})
+	check(write(os.Getenv("M5XC_READY"), map[string]any{"pid": x.(interface{ Pid() int }).Pid(), "req": reqMap(q)}))
 	<-time.After(10 * time.Minute)
 }
 
@@ -780,8 +799,27 @@ func (s *m5xcState) program(mode string, env ...string) (launcher.Program, error
 		Env: env, Dir: s.tmp}, nil
 }
 
+// m5xcSettle bounds the retry of a read refused while the file is held.
+const m5xcSettle = 30 * time.Second
+
+// m5xcReadSettled reads a file the probe wrote and renamed into place. On
+// Windows a read right after the rename can be refused with a sharing
+// violation while another process (a scanner) still holds the new file, so
+// any refusal other than not-exist is retried for up to m5xcSettle.
+func m5xcReadSettled(path string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), m5xcSettle)
+	defer cancel()
+	var b []byte
+	var err error
+	_ = procwait.Poll(ctx, func() bool {
+		b, err = os.ReadFile(path)
+		return err == nil || errors.Is(err, fs.ErrNotExist)
+	})
+	return b, err
+}
+
 func m5xcReadJSON(path string) (map[string]any, error) {
-	b, err := os.ReadFile(path)
+	b, err := m5xcReadSettled(path)
 	if err != nil {
 		return nil, err
 	}
@@ -811,7 +849,11 @@ func (s *m5xcState) finish(mode string, h *launcher.Host) (map[string]any, error
 	return rep, nil
 }
 
-// spawn starts the probe in mode and waits for its ready signal.
+// spawn starts the probe in mode and waits until its ready signal parses
+// (m5xcReadJSON retries a read refused while the file is held). A probe that
+// exits first, or a wait past the bound, fails with the facts that tell those
+// apart: the wait's error, the probe's exit and code, the last read's error,
+// its report and its output.
 func (s *m5xcState) spawn(mode string, env ...string) error {
 	p, err := s.program(mode, env...)
 	if err != nil {
@@ -821,14 +863,25 @@ func (s *m5xcState) spawn(mode string, env ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m5xcBound)
 	defer cancel()
 	ready := s.path("ready.json")
-	err = procwait.Poll(ctx, func() bool {
-		_, err := os.Stat(ready)
-		return err == nil || s.host.Await(0)
-	})
-	if s.ready, _ = m5xcReadJSON(ready); err != nil || s.ready == nil {
-		return fmt.Errorf("probe %s never became ready (%v)\n%s%s", mode, err, s.host.Stdout.String(), s.host.Stderr.String())
+	var readErr error
+	reads := 0
+	try := func() bool {
+		reads++
+		s.ready, readErr = m5xcReadJSON(ready)
+		return readErr == nil && s.ready != nil
 	}
-	return nil
+	err = procwait.Poll(ctx, func() bool { return try() || s.host.Await(0) })
+	if readErr == nil && s.ready != nil {
+		return nil
+	}
+	if s.host.Await(0) && try() {
+		return nil
+	}
+	report, repErr := m5xcReadSettled(s.path("report.json"))
+	return fmt.Errorf("probe %s never became ready after %v (wait: %v; probe exited: %t, exit code %d; "+
+		"last of %d reads of ready.json: %v; report.json: %s %v)\nstdout:\n%s\nstderr:\n%s",
+		mode, time.Since(s.host.Started).Round(time.Millisecond), err, s.host.Await(0), s.host.Process.ExitCode(),
+		reads, readErr, report, repErr, s.host.Stdout.String(), s.host.Stderr.String())
 }
 
 func m5xcObj(m map[string]any, k string) map[string]any { v, _ := m[k].(map[string]any); return v }
