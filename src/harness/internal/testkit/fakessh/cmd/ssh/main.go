@@ -51,6 +51,9 @@ func run(args []string) int {
 	if len(args) > 1 && args[0] == "fake-hold" {
 		return hold(args[1])
 	}
+	if v := os.Getenv("FAKE_SSH_HOLD"); v != "" {
+		waitWhile(v)
+	}
 	record("start")
 	defer record("exit")
 	if msg := os.Getenv("FAKE_SSH_REFUSE"); msg != "" {
@@ -207,6 +210,16 @@ func dropOn(path string) {
 			record("cut")
 			record("exit")
 			os.Exit(255)
+		}
+	}
+}
+
+// waitWhile waits, at most a minute, while the file path exists: a remote not
+// reachable yet, so a test can order what happens before a redial is served.
+func waitWhile(path string) {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
 		}
 	}
 }
