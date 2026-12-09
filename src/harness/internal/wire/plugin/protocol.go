@@ -10,7 +10,7 @@ var Reasons = []string{
 	ReasonIdentityMismatch, ReasonNoCallContext, ReasonLineTooLong, ReasonOverloaded,
 	ReasonConnectionClosed, ReasonUnavailable, ReasonToolError, ReasonInvalidResult,
 	ReasonManifestInvalid, ReasonUnsupportedPlatform, ReasonTooLarge, ReasonConsentUnavailable,
-	ReasonDigestMismatch, ReasonSafeMode, ReasonConsentRefused,
+	ReasonDigestMismatch, ReasonSafeMode, ReasonConsentRefused, ReasonModelAuthoredOff,
 }
 
 // ProtocolDescriptor is the PluginProtocol schema descriptor (DH-D-EXT-8): what an

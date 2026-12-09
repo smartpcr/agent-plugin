@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
@@ -25,7 +26,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
 

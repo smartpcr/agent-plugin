@@ -113,6 +113,9 @@ const (
 	ReasonSafeMode = "plugin/safe-mode"
 	// ReasonConsentRefused: the owner answered no to an attach's consent.
 	ReasonConsentRefused = "plugin/consent-refused"
+	// ReasonModelAuthoredOff: plugin.host's modelAuthored is off, so an attach
+	// is refused after its inspection, before any consent or copy (P-29).
+	ReasonModelAuthoredOff = "plugin/model-authored-off"
 )
 
 // Error is a failure of the plugin domain. It reaches a JSON-RPC peer with its

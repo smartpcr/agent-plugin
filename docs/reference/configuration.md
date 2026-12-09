@@ -483,6 +483,12 @@ No fields.
 | `acceptUnenforced` | boolean |  |  |  |
 | `generation` | integer |  |  |  |
 
+## plugin.host
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `modelAuthored` | string |  | yes |  |
+
 ## program.mode
 
 | Field | Kind | Required | Live | Secret |

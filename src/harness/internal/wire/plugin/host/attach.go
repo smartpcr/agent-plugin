@@ -155,8 +155,8 @@ func appendDetached(ctx context.Context, log AttachLog, id plugin.ID, reason str
 	return err
 }
 
-// Attach implements plugin.Service (DH-D-EXT-7): inspect r.Dir; refuse in safe
-// mode, past the per-session cap, or for a capability an attached plugin may not
+// Attach implements plugin.Service (DH-D-EXT-7): inspect r.Dir; refuse when
+// modelAuthored is off, in safe mode, past the per-session cap, or for a capability an attached plugin may not
 // hold; ask the owner one consent whose display is the inspection report (no
 // answerer, as headless has, refuses plugin/consent-unavailable); then copy the
 // approved bytes under <home>/plugins/attached/<session>/<id>, append
@@ -175,6 +175,9 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 	rep := manifest.Inspect(r.Dir, manifest.Host{})
 	if !rep.OK() {
 		return plugin.Descriptor{}, rep.Err()
+	}
+	if m.attachOff.Load() {
+		return plugin.Descriptor{}, plugin.Errorf(plugin.ReasonModelAuthoredOff, "plugin.host has modelAuthored: off, so no plugin may be attached")
 	}
 	man := rep.Manifest
 	id := man.Name

@@ -2,10 +2,12 @@ package host_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -195,7 +197,8 @@ func TestAttachConsentedRunsInTheAgentScopeOnly(t *testing.T) {
 
 // DH-T-EXT-11: with no answerer (headless) the attach is
 // plugin/consent-unavailable; a no is plugin/consent-refused; a manifest asking
-// skills.provide is refused before anyone is asked; safe mode attaches nothing.
+// skills.provide is refused before anyone is asked; safe mode attaches nothing;
+// modelAuthored off (P-29) refuses after the inspection, asking nothing.
 // None of them copies anything or appends plugin-host/attached.
 func TestAttachRefusesBeforeCopying(t *testing.T) {
 	plain := stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}
@@ -206,12 +209,14 @@ func TestAttachRefusesBeforeCopying(t *testing.T) {
 		o      stubplugin.Options
 		reason string
 		asks   int32
+		off    bool
 	}{
-		{"headless", nil, false, plain, plugin.ReasonConsentUnavailable, 0},
-		{"owner says no", &owner{outcome: human.OutcomeDenied}, false, plain, plugin.ReasonConsentRefused, 1},
+		{"headless", nil, false, plain, plugin.ReasonConsentUnavailable, 0, false},
+		{"owner says no", &owner{outcome: human.OutcomeDenied}, false, plain, plugin.ReasonConsentRefused, 1, false},
 		{"skills.provide", &owner{outcome: human.OutcomeAllowedOnce}, false,
-			stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt", Skill: "deploy"}, plugin.ReasonCapabilityDenied, 0},
-		{"safe mode", &owner{outcome: human.OutcomeAllowedOnce}, true, plain, plugin.ReasonSafeMode, 0},
+			stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt", Skill: "deploy"}, plugin.ReasonCapabilityDenied, 0, false},
+		{"safe mode", &owner{outcome: human.OutcomeAllowedOnce}, true, plain, plugin.ReasonSafeMode, 0, false},
+		{"modelAuthored off", &owner{outcome: human.OutcomeAllowedOnce}, false, plain, plugin.ReasonModelAuthoredOff, 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var ask human.Registry
@@ -219,6 +224,9 @@ func TestAttachRefusesBeforeCopying(t *testing.T) {
 				ask = c.ask
 			}
 			r := rigAttach(t, ask, c.safe, nil)
+			if c.off {
+				r.m.Configure(host.Config{ModelAuthored: host.ModelAuthoredOff})
+			}
 			src := source(t, c.o, nil, nil)
 			_, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
 			if !isReason(err, c.reason) {
@@ -276,4 +284,60 @@ func TestResumeClosesOpenAttachments(t *testing.T) {
 func isReason(err error, reason string) bool {
 	var pe *plugin.Error
 	return errors.As(err, &pe) && pe.Reason() == reason
+}
+
+// P-29: plugin.host's config resolves an empty config to modelAuthored ask and
+// {modelAuthored: off} to off; {modelAuthored: maybe} fails the load with an
+// error naming modelAuthored and provides no plugin.Service. An update is
+// accepted in place: the same Manager reads the new value, unrestarted.
+func TestConfigModelAuthoredIsAskOrOff(t *testing.T) {
+	for _, c := range []struct {
+		name, raw, want string
+	}{
+		{"empty", ``, host.ModelAuthoredAsk},
+		{"off", `{"modelAuthored":"off"}`, host.ModelAuthoredOff},
+		{"maybe", `{"modelAuthored":"maybe"}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, _, _ := scoped(t, nil)
+			f, err := root.Use(host.Component, json.RawMessage(c.raw))
+			if err == nil {
+				err = f.Wait()
+			}
+			if c.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "modelAuthored") {
+					t.Fatalf("load err %v, want one naming modelAuthored", err)
+				}
+				if _, ok := plugin.Key.Lookup(root); ok {
+					t.Fatal("a refused config provided plugin.Service")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc, err := plugin.Key.Get(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := svc.(*host.Manager)
+			if got := m.ModelAuthored(); got != c.want {
+				t.Fatalf("modelAuthored %q, want %q", got, c.want)
+			}
+			flip := host.ModelAuthoredOff
+			if c.want == flip {
+				flip = host.ModelAuthoredAsk
+			}
+			if err := f.Update(json.RawMessage(`{"modelAuthored":"`+flip+`"}`), true); err != nil {
+				t.Fatal(err)
+			}
+			now, err := plugin.Key.Get(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if now != svc || m.ModelAuthored() != flip {
+				t.Fatalf("after the update: same manager %v, modelAuthored %q, want in place %q", now == svc, m.ModelAuthored(), flip)
+			}
+		})
+	}
 }

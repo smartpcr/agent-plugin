@@ -168,7 +168,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `office.tools` | `tools.Config` |  |  | all |
 | `permission.presets` | `permission.Config` | `permission.presets` |  | all |
 | `plugin.entry` | `plugin.Entry` |  |  | all |
-| `plugin.host` |  | `plugin` |  | all |
+| `plugin.host` | `host.Config` | `plugin` |  | all |
 | `program.mode` | `program.Config` |  |  | all |
 | `sandbox.local` | `local.Config` | `sandbox` |  | all |
 | `sandbox.policy` | `policy.Config` | `sandbox.policy` |  | all |

@@ -7,9 +7,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -41,10 +43,40 @@ func LockPath(home string, id plugin.ID) string {
 	return filepath.Join(home, "plugins", "."+string(id)+".lock")
 }
 
+// The values of Config.ModelAuthored.
+const (
+	// ModelAuthoredAsk lets plugin_manager attach a model-authored plugin
+	// after the owner's consent (the default).
+	ModelAuthoredAsk = "ask"
+	// ModelAuthoredOff removes attaching: every Attach refuses
+	// plugin/model-authored-off before any consent or copy.
+	ModelAuthoredOff = "off"
+)
+
+// Config is plugin.host's config (extensions.md UP-CFG-dsh-cordis-host-runner,
+// P-29). The base entry carries none, so every home is ask; the owner turns
+// attaching off with a merge on plugins:plugin.host in their profile layer.
+type Config struct {
+	ModelAuthored string `json:"modelAuthored,omitempty" dsh:"live,enum=ask|off"`
+}
+
+// DefaultConfig is the config of an entry that sets none.
+func DefaultConfig() Config { return Config{ModelAuthored: ModelAuthoredAsk} }
+
+// Validate implements cordis.Validator: modelAuthored is ask or off.
+func (c Config) Validate() error {
+	if c.ModelAuthored != ModelAuthoredAsk && c.ModelAuthored != ModelAuthoredOff {
+		return fmt.Errorf("plugin.host: modelAuthored is %q; it must be %q or %q", c.ModelAuthored, ModelAuthoredAsk, ModelAuthoredOff)
+	}
+	return nil
+}
+
 // Component is plugin.host (extensions.md §6.4): it provides plugin.Service in
 // its scope and asks about every plugin tool's call. The plugins themselves
-// run under the entries (plugin.entry) that call Run.
-var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, _ cordis.None) error {
+// run under the entries (plugin.entry) that call Run. A config update is
+// accepted in place: it governs the next Attach and restarts neither the host
+// nor any plugin it runs.
+var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Config) error {
 	svc, err := tools.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -54,16 +86,20 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, _ cordis.
 		return err
 	}
 	mgr := NewManager(ld.Home, ld.Safe, ld.Version)
+	mgr.Configure(cfg)
 	if err := mgr.Bind(ctx); err != nil {
+		return err
+	}
+	if _, err := cordis.AcceptUpdate(ctx, mgr.Configure); err != nil {
 		return err
 	}
 	_, err = plugin.Key.Provide(ctx, plugin.Service(mgr))
 	return err
-}, cordis.WithInject(tools.Key.Name()))
+}, cordis.WithDefaults(DefaultConfig), cordis.WithInject(tools.Key.Name()))
 
 // Item is plugin.host's catalogue item.
 func Item() catalog.Item {
-	return catalog.Item{Name: ComponentName, Component: Component, Provides: []string{plugin.Key.Name()}}
+	return catalog.Item{Name: ComponentName, Component: Component, Config: reflect.TypeFor[Config](), Provides: []string{plugin.Key.Name()}}
 }
 
 // Manager is plugin.Service over a harness home.
@@ -79,6 +115,19 @@ type Manager struct {
 	// session and id.
 	root     *cordis.Context
 	attached map[attachKey]*attachment
+	// attachOff is Config.ModelAuthored == off, read by each Attach.
+	attachOff atomic.Bool
+}
+
+// Configure applies plugin.host's config: the next Attach reads it.
+func (m *Manager) Configure(c Config) { m.attachOff.Store(c.ModelAuthored == ModelAuthoredOff) }
+
+// ModelAuthored is the modelAuthored value the next Attach reads.
+func (m *Manager) ModelAuthored() string {
+	if m.attachOff.Load() {
+		return ModelAuthoredOff
+	}
+	return ModelAuthoredAsk
 }
 
 // running is one claimed plugin id: a supervised process, or a descriptor with
