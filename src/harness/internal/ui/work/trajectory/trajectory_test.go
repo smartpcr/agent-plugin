@@ -629,3 +629,50 @@ func TestAgentMessageIsARecord(t *testing.T) {
 		t.Errorf("the message link does not open the message (%d):\n%s", code, body)
 	}
 }
+
+// TestRowsDrawTheGallery: a user message, an assistant answer and a tool
+// result naming attachments each draw the shared gallery partial after their
+// row, every address the session's byte route; a developer message naming one
+// draws none (DH-D-UICHAT-9: one gallery for user messages, assistant output,
+// tool results and trajectory rows).
+func TestRowsDrawTheGallery(t *testing.T) {
+	q, put := open(t)
+	msg := must[vocab.Message](t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(event.DeveloperMessage.Draft(event.Append(), event.MessagePayload{Message: msg(vocab.NewMessage(vocab.RoleDeveloper, vocab.TextBlock("see [dev.png](dsh-attachment:rdev)")))}))
+	put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("look [shot.png](dsh-attachment:r1)")))}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
+	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
+		Message: msg(vocab.NewMessage(vocab.RoleAssistant, vocab.TextBlock("wrote [notes.txt](dsh-attachment:r2)"),
+			vocab.ToolUseBlock("c1", "plot", []byte(`{}`))))}))
+	put(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "plot", Arguments: `{}`}))
+	put(result(t, "c1", "drew [plot.png](dsh-attachment:r3)", false))
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}))
+
+	code, page := serve(t, reader(q, 50))("/sessions/s1/trajectory")
+	if code != http.StatusOK {
+		t.Fatalf("trajectory page: %d\n%s", code, page)
+	}
+	if n := strings.Count(page, "<dsh-filedrag "); n != 3 {
+		t.Errorf("the page draws %d galleries, want one each for the user, assistant and tool rows:\n%s", n, page)
+	}
+	for _, want := range []string{
+		`<img class="fa-thumb" src="/sessions/s1/attachments/r1"`,
+		`href="/sessions/s1/attachments/r2?download=notes.txt"`,
+		`<img class="fa-thumb" src="/sessions/s1/attachments/r3"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s:\n%s", want, page)
+		}
+	}
+	if strings.Contains(page, "/attachments/rdev") {
+		t.Errorf("a developer message drew a gallery:\n%s", page)
+	}
+	for _, kind := range []string{trajectory.KindUser, trajectory.KindAssistant, trajectory.KindTool} {
+		row := page[strings.Index(page, `data-kind="`+kind+`"`):]
+		row = row[:strings.Index(row, "</li>")]
+		if !strings.Contains(row, "<dsh-filedrag ") {
+			t.Errorf("the %s row holds no gallery:\n%s", kind, row)
+		}
+	}
+}

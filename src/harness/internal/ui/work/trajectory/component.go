@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
@@ -66,6 +67,8 @@ type row struct {
 	Record
 	Link, Inspect string
 	Focus         bool
+	// Files is the gallery partial of the files the record's text names.
+	Files template.HTML
 }
 
 // chunk is a run of rows with the controls that page around it: Earlier
@@ -131,7 +134,7 @@ const rowTpl = `{{define "work/trajectory/row"}}<li class="traj-rec" id="{{.Anch
 	`{{if .HasDur}} <span class="traj-dur">{{t "work.trajectory.duration" .Dur}}</span>{{end}}` +
 	`{{if .Usage}} <span class="traj-usage">{{t "work.trajectory.tokens" .Usage.Total}}</span>{{end}}` +
 	`{{if .Failed}} <span class="traj-attempts">{{t "work.trajectory.failed-attempts" .Failed}}</span>{{end}}` +
-	`{{if .Text}}<p class="traj-excerpt">{{excerpt .Text}}</p>{{end}}` +
+	`{{if .Text}}<p class="traj-excerpt">{{excerpt .Text}}</p>{{end}}{{.Files}}` +
 	`<a class="traj-inspect" href="{{.Inspect}}" hx-get="{{.Inspect}}" hx-target="#traj-open" hx-swap="innerHTML">{{t "work.trajectory.inspect"}}</a></li>{{end}}`
 
 const chunkTpl = `{{define "work/trajectory/chunk"}}` +
@@ -178,16 +181,34 @@ var (
 	linkView      = ui.Register[string]("work/trajectory/link", set)
 )
 
-func rows(sid session.ID, recs []Record, focus string) []row {
+// galleried are the record kinds whose files the gallery partial draws
+// (DH-D-UICHAT-9): user messages, assistant output and tool results.
+var galleried = map[string]bool{KindUser: true, KindAssistant: true, KindTool: true}
+
+func rows(env ui.Req, sid session.ID, recs []Record, focus string) ([]row, error) {
 	out := make([]row, len(recs))
 	for i, r := range recs {
 		out[i] = row{Record: r, Link: RecordLink(sid, r), Inspect: inspectPath(sid, r.ID), Focus: r.ID == focus}
+		if !galleried[r.Kind] {
+			continue
+		}
+		// Every address is the session.attachment byte route of sid, which
+		// answers only a ref the session holds.
+		g, err := fileactions.Gallery(env, r.Anchor()+"-files", fileactions.Attached(string(sid), r.Text))
+		if err != nil {
+			return nil, err
+		}
+		out[i].Files = g.HTML()
 	}
-	return out
+	return out, nil
 }
 
-func (w Window) chunk(sid session.ID, focus string, earlier, newer bool) chunk {
-	c := chunk{Rows: rows(sid, w.Records, focus), Empty: earlier && newer && len(w.Records) == 0, Cut: w.Cut, Bound: MaxStepEvents}
+func (w Window) chunk(env ui.Req, sid session.ID, focus string, earlier, newer bool) (chunk, error) {
+	rs, err := rows(env, sid, w.Records, focus)
+	if err != nil {
+		return chunk{}, err
+	}
+	c := chunk{Rows: rs, Empty: earlier && newer && len(w.Records) == 0, Cut: w.Cut, Bound: MaxStepEvents}
 	if earlier && w.Earlier {
 		c.Earlier = Path(sid) + "/rows?before=" + strconv.FormatInt(int64(w.From), 10)
 	}
@@ -195,16 +216,20 @@ func (w Window) chunk(sid session.ID, focus string, earlier, newer bool) chunk {
 		c.Rows, c.Live = c.Rows[:w.Open], c.Rows[w.Open:]
 		c.Newer, c.Follow = Path(sid)+"/rows?after="+strconv.FormatInt(int64(w.Next), 10), !w.More
 	}
-	return c
+	return c, nil
 }
 
-func (f Found) chunk(sid session.ID, q, kind string) chunk {
-	c := chunk{Rows: rows(sid, f.Hits, ""), Hits: len(f.Hits), Search: true, More: f.Stopped, Cut: f.Cut, Bound: MaxStepEvents}
+func (f Found) chunk(env ui.Req, sid session.ID, q, kind string) (chunk, error) {
+	rs, err := rows(env, sid, f.Hits, "")
+	if err != nil {
+		return chunk{}, err
+	}
+	c := chunk{Rows: rs, Hits: len(f.Hits), Search: true, More: f.Stopped, Cut: f.Cut, Bound: MaxStepEvents}
 	if f.Stopped {
 		v := url.Values{"before": {strconv.FormatInt(int64(f.Before), 10)}, "q": {q}, "kind": {kind}}
 		c.SearchMore = Path(sid) + "/rows?" + v.Encode()
 	}
-	return c
+	return c, nil
 }
 
 func seqParam(v url.Values, name string) (event.Seq, bool, *web.Problem) {
@@ -294,7 +319,11 @@ func Routes(r Reader, log func(string, ...any)) []web.Route {
 				if err != nil {
 					return fail(rq, log, err)
 				}
-				d := pageData{Session: sid, Rows: Path(sid) + "/rows", Q: v.Get("q"), Kind: kind, Kinds: Kinds, Chunk: w.chunk(sid, focus, true, true)}
+				ch, err := w.chunk(rq.Env(), sid, focus, true, true)
+				if err != nil {
+					return fail(rq, log, err)
+				}
+				d := pageData{Session: sid, Rows: Path(sid) + "/rows", Q: v.Get("q"), Kind: kind, Kinds: Kinds, Chunk: ch}
 				// The page's stream goes on from the head it was drawn at: replayed
 				// from the log's start, its transcript frames have no target here.
 				return web.PageView(pageView, d, ui.Page{Title: rq.Env().T(msg.WorkTrajTitle), Session: string(sid), Cursor: uint64(head.Head)})
@@ -320,7 +349,11 @@ func Routes(r Reader, log func(string, ...any)) []web.Route {
 					if err != nil {
 						return fail(rq, log, err)
 					}
-					return web.View(chunkView, f.chunk(sid, q, kind))
+					c, err := f.chunk(rq.Env(), sid, q, kind)
+					if err != nil {
+						return fail(rq, log, err)
+					}
+					return web.View(chunkView, c)
 				}
 				var (
 					w   Window
@@ -337,7 +370,11 @@ func Routes(r Reader, log func(string, ...any)) []web.Route {
 				if err != nil {
 					return fail(rq, log, err)
 				}
-				return web.View(chunkView, w.chunk(sid, "", !hasAfter, !hasBefore))
+				c, err := w.chunk(rq.Env(), sid, "", !hasAfter, !hasBefore)
+				if err != nil {
+					return fail(rq, log, err)
+				}
+				return web.View(chunkView, c)
 			}},
 		{Name: RouteRecord, Method: http.MethodGet, Pattern: "/sessions/{sid}/trajectory/records/{rid}", Kind: web.Fragment,
 			Access: access.On(access.Session("sid"), access.Opaque("rid")),
