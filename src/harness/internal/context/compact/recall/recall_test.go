@@ -2,6 +2,7 @@ package recall_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -227,4 +228,90 @@ func compactSpan(t *testing.T, h session.Session, id string, seqs []event.Seq) e
 		t.Fatal(err)
 	}
 	return rs[1].Seq
+}
+
+// history_read renders replaced tool traffic: a user image, a tool call with
+// its arguments and a tool result's text and image parts. A reader without a
+// session reader, or with a negative bound, is refused.
+//
+//dsh:test DH-T-CONTEXT-24
+func TestRecallRendersToolTrafficAndRefusesBadConfig(t *testing.T) {
+	ctx := context.Background()
+	if _, err := recall.New(nil, recall.Config{}); err == nil {
+		t.Error("New without a session reader succeeded")
+	}
+	open := func(context.Context, agent.Ref) (recall.Log, error) { return nil, nil }
+	for _, cfg := range []recall.Config{{PageSize: -1}, {MaxEventChars: -1}} {
+		if _, err := recall.New(open, cfg); err == nil {
+			t.Errorf("New(%+v) succeeded; want a negative bound refused", cfg)
+		}
+	}
+
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	t.Cleanup(root.Dispose)
+	st, err := sqlite.OpenHome(ctx, temphome.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	h, err := session.NewService(root, st, session.Config{}).Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: "s1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close(context.Background()) })
+	must := func(m vocab.Message, err error) vocab.Message {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	ds := []func() (event.Draft, error){
+		func() (event.Draft, error) {
+			return event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: must(vocab.NewMessage(vocab.RoleUser,
+				vocab.TextBlock("look"), vocab.ImageBlock("image/png", "att-1")))})
+		},
+		func() (event.Draft, error) {
+			return event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: must(vocab.NewMessage(vocab.RoleAssistant,
+				vocab.ToolUseBlock("c1", "screenshot", json.RawMessage(`{"x":1}`))))})
+		},
+		func() (event.Draft, error) {
+			return event.ToolResult.Draft(event.Append(), event.ToolResultPayload{CallID: "c1", Message: must(vocab.NewMessage(vocab.RoleTool,
+				vocab.ToolResultBlock("c1", false, vocab.TextPart("captured"), vocab.ImagePart("image/png", "att-2"))))})
+		},
+	}
+	var drafts []event.Draft
+	for _, f := range ds {
+		d, err := f()
+		if err != nil {
+			t.Fatal(err)
+		}
+		drafts = append(drafts, d)
+	}
+	rs, err := h.AppendGroup(ctx, drafts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seqs := []event.Seq{rs[0].Seq, rs[1].Seq, rs[2].Seq}
+	compactSpan(t, h, "c1", seqs)
+
+	rc, err := recall.New(func(context.Context, agent.Ref) (recall.Log, error) { return h, nil }, recall.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := rc.Read(ctx, recall.ReadIn{}, tools.Run{Agent: agent.Ref{Session: "s1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("[s1:%d] (c1) user: look\n[image att-1]", seqs[0]),
+		fmt.Sprintf("[s1:%d] (c1) assistant: call screenshot {\"x\":1}", seqs[1]),
+		fmt.Sprintf("[s1:%d] (c1) tool: captured\n[image att-2]", seqs[2]),
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("history_read:\n%s\nwant it to contain %q", got, want)
+		}
+	}
 }

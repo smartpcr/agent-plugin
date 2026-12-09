@@ -71,6 +71,13 @@ Each component's `config` in a layer. Kind is the JSON type; a live field applie
 | `maxConsecutiveFailures` | integer |  |  |  |
 | `pruneChars` | integer |  |  |  |
 
+## compact.recall
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `pageSize` | integer |  |  |  |
+| `maxEventChars` | integer |  |  |  |
+
 ## context.clock
 
 | Field | Kind | Required | Live | Secret |
@@ -145,6 +152,10 @@ No fields.
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `applyPatch` | boolean or null |  |  |  |
+| `editor` | object |  |  |  |
+| `editor/enabled` | boolean |  |  |  |
+| `editor/maxOutputChars` | integer |  |  |  |
+| `editor/description` | string |  |  |  |
 | `readImage` | boolean or null |  |  |  |
 | `tools` | array or null |  |  |  |
 | `readLimit` | integer |  |  |  |

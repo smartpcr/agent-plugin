@@ -114,6 +114,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `boot.plugins.tool` |  |  |  | all |
 | `cli.headless` | `headless.Config` | `human.interactions`, `human.approval`, `human.command` |  | all |
 | `compact.basic` | `builtin.CompactConfig` |  |  | all |
+| `compact.recall` | `recall.Config` |  |  | all |
 | `context.clock` | `builtin.ClockConfig` |  |  | all |
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |

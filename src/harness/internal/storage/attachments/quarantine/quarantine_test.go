@@ -330,3 +330,116 @@ func TestQuarantineRetriesReadFailedAndHonoursCancellation(t *testing.T) {
 		t.Fatalf("quarantine of a reference not on history: %v; want ErrNotOnHistory", err)
 	}
 }
+
+// Sweep resolves every image of history, tool-result parts included: the
+// unreadable screenshot of a tool result is quarantined in place, the readable
+// image stays, and a second sweep finds nothing more to set aside.
+//
+//dsh:test DH-T-STORAGE-22
+func TestSweepQuarantinesOnlyTheUnreadableImages(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	shot, err := r.store.SaveImage(ctx, "shot.png", bytes.NewReader(b.Bytes()), attachments.DefaultImageLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shotRef := shot.Ref.String()
+	call, err := vocab.NewMessage(vocab.RoleAssistant, vocab.ToolUseBlock("c1", "screenshot", json.RawMessage(`{}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := vocab.NewMessage(vocab.RoleTool, vocab.ToolResultBlock("c1", false, vocab.TextPart("shot"), vocab.ImagePart(shot.MediaType, shotRef)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1, err := event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: call})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := event.ToolResult.Draft(event.Append(), event.ToolResultPayload{CallID: "c1", Message: res})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.h.AppendGroup(ctx, []event.Draft{d1, d2}); err != nil {
+		t.Fatal(err)
+	}
+	object, ok := r.store.HostPath(attachments.FileRef{Ref: shot.Ref})
+	if !ok {
+		t.Fatal("the screenshot has no object")
+	}
+	_ = os.Chmod(object, 0o600)
+	if err := os.Remove(object); err != nil {
+		t.Fatal(err)
+	}
+
+	q := quarantine.New(r.store)
+	if n, err := q.Sweep(ctx, r.h); err != nil || n != 1 {
+		t.Fatalf("sweep: %d, %v; want 1 quarantined", n, err)
+	}
+	live, carries := history(t, r.h, r.ref)
+	ph := quarantine.Placeholder(quarantine.Quarantined{Ref: shotRef, Class: quarantine.ClassNotFound, Name: "shot.png"})
+	if !carries || strings.Contains(live, shotRef) || !strings.Contains(live, strings.ReplaceAll(ph, `"`, `\"`)) {
+		t.Fatalf("history after the sweep: %s; want the readable image kept and the screenshot replaced by %q", live, ph)
+	}
+	if n, err := q.Sweep(ctx, r.h); err != nil || n != 0 {
+		t.Fatalf("second sweep: %d, %v; want 0", n, err)
+	}
+	if n := count(t, r.h, quarantine.QuarantinedType.Name()); n != 1 {
+		t.Fatalf("%d attachment/quarantined events; want 1", n)
+	}
+}
+
+// Class maps only the store's three read failures to a class; a reference or
+// class that is not valid, and a cancelled context, are refused before any
+// read or append, and neither event type drafts an invalid payload.
+//
+//dsh:test DH-T-STORAGE-22
+func TestClassAndRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		class string
+		ok    bool
+	}{
+		{nil, "", false},
+		{fmt.Errorf("wrapped: %w", context.Canceled), "", false},
+		{context.DeadlineExceeded, "", false},
+		{errors.New("disk on fire"), "", false},
+		{herr.Newf(blob.ReasonNotFound, "gone"), quarantine.ClassNotFound, true},
+		{herr.Newf(blob.ReasonCorrupt, "bad digest"), quarantine.ClassCorrupt, true},
+		{fmt.Errorf("open: %w", herr.Newf(blob.ReasonReadFailed, "io")), quarantine.ClassReadFailed, true},
+	} {
+		if class, ok := quarantine.Class(tc.err); class != tc.class || ok != tc.ok {
+			t.Errorf("Class(%v) = %q, %v; want %q, %v", tc.err, class, ok, tc.class, tc.ok)
+		}
+	}
+
+	ctx := context.Background()
+	r := newRig(t)
+	q := quarantine.New(r.store)
+	for _, tc := range []struct{ ref, class string }{{"not-a-ref", quarantine.ClassNotFound}, {r.ref, "melted"}} {
+		if _, err := q.Quarantine(ctx, r.h, tc.ref, tc.class); err == nil || errors.Is(err, quarantine.ErrNotOnHistory) {
+			t.Errorf("Quarantine(%q, %q): %v; want a validation error", tc.ref, tc.class, err)
+		}
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := q.Quarantine(cctx, r.h, r.ref, quarantine.ClassNotFound); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled quarantine: %v; want context.Canceled", err)
+	}
+	if _, err := quarantine.QuarantinedType.Draft(quarantine.Quarantined{Ref: "not-a-ref", Class: quarantine.ClassCorrupt}); err == nil {
+		t.Error("drafted attachment/quarantined with an invalid reference")
+	}
+	if _, err := quarantine.RecoveredType.Draft(quarantine.Recovered{Ref: r.ref, Class: "melted"}); err == nil {
+		t.Error("drafted attachment/recovered with an unknown class")
+	}
+	if got := quarantine.Placeholder(quarantine.Quarantined{Ref: "opaque", Class: quarantine.ClassCorrupt}); !strings.Contains(got, "image (opaque), corrupt") {
+		t.Errorf("placeholder of an unparsed reference without a name: %q", got)
+	}
+	if n := count(t, r.h, quarantine.QuarantinedType.Name()); n != 0 {
+		t.Fatalf("%d attachment/quarantined events after refusals; want 0", n)
+	}
+}

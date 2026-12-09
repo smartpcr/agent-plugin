@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -96,5 +97,56 @@ func TestBodyMatchesFindSessionsByWordsOfTheirMessages(t *testing.T) {
 	}
 	if ms, err := sessionref.BodyMatches(ctx, query.New(memstore.New()), "deploy", nil); err != nil || ms != nil {
 		t.Fatalf("a store without an index: %v, %v", ms, err)
+	}
+}
+
+// BodyMatches offers nothing for blank text or without a query service, and at
+// most MaxBodyMatches sessions however many match.
+//
+//dsh:test DH-T-CONTEXT-26
+func TestBodyMatchesAreBounded(t *testing.T) {
+	ctx := context.Background()
+	if got := (sessionref.Contributor{}).Name(); got != request.KindSessionReference {
+		t.Fatalf("Name = %q, want %q", got, request.KindSessionReference)
+	}
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	t.Cleanup(root.Dispose)
+	st, err := sqlite.OpenHome(ctx, temphome.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	svc := session.NewService(root, st, session.Config{})
+	for i := range sessionref.MaxBodyMatches + 2 {
+		id := fmt.Sprintf("s%02d", i)
+		h, err := svc.Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: userMsg(t, id+"-u0", "cli", "deploy the build")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Append(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := query.New(st).As(query.Viewer())
+	for _, tc := range []struct {
+		svc  *query.Service
+		text string
+	}{{nil, "deploy"}, {q, "  "}} {
+		if ms, err := sessionref.BodyMatches(ctx, tc.svc, tc.text, nil); err != nil || ms != nil {
+			t.Errorf("BodyMatches(%v, %q) = %v, %v; want none", tc.svc != nil, tc.text, ms, err)
+		}
+	}
+	ms, err := sessionref.BodyMatches(ctx, q, "deploy", nil)
+	if err != nil || len(ms) != sessionref.MaxBodyMatches {
+		t.Fatalf("%d body matches, %v; want %d of %d", len(ms), err, sessionref.MaxBodyMatches, sessionref.MaxBodyMatches+2)
 	}
 }

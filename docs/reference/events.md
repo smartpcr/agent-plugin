@@ -15,6 +15,8 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `approval/policy` | 1 |  |  | `sha256:1ff2905f6262ce09c25634f18ab5bdcb360cc120e3b92ed6a5138a5a19db1b67` |
 | `assistant/attempt` | 5 |  | stream | `sha256:23b6ab76d90fb88ee2048b1040428ef2623b02d4ef64ebfca813ed1ab27b0d38` |
 | `assistant/message` | 4 | surface, no-sources | stream | `sha256:1ec01de7a565b082f13ecd065b7105d6223c576c93c9f5a16e623b1ffecfdb60` |
+| `attachment/quarantined` | 1 | ignorable, rewrites |  | `sha256:aee8a535e7977977589fda56631e1558a52fec26d20c10a75729a7774a718862` |
+| `attachment/recovered` | 1 | ignorable |  | `sha256:11849d1af97abadef7bd33bdd81fa9b617b8818d3cd3617b3f36d1bdabe07083` |
 | `command/done` | 1 |  |  | `sha256:fa4c0e1015ce662726e38a97d825007f4429a37be5a95d85a6b38b4435b0588a` |
 | `command/run` | 1 |  |  | `sha256:0d991ee7c7dbc425ac36d16d5a306f70cb558fc677a9ad9d915708695f9a0f1b` |
 | `compaction/attempt` | 1 | ignorable, no-sources |  | `sha256:78b4a09e41b3bbff55ca50ed8039faee479c42eb6327292f6a662f56e432bb47` |
