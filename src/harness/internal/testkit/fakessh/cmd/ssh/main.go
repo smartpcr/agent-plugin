@@ -240,13 +240,9 @@ func lockAndWait(path, mark string) int {
 }
 
 func hold(path string) int {
+	fmt.Println("ready")
 	for i := 0; i < 3000; i++ {
 		_ = os.WriteFile(path, []byte(strconv.Itoa(i)), 0o600)
-		if i == 0 {
-			// Only after the first count: a caller that stops the program on
-			// "ready" must still find that it counted.
-			fmt.Println("ready")
-		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	return 0

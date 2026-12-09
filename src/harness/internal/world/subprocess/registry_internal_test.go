@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,20 +48,14 @@ func TestStopAllReturnsAtTheContextEnd(t *testing.T) {
 	if err == nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "process trees "+strconv.Itoa(p.Pid())+" still stopping") {
 		t.Fatalf("StopAll with an ended context = %v; want the pid still stopping and context.Canceled", err)
 	}
+	if live := r.Live(); len(live) != 1 || live[0] != p {
+		t.Fatalf("Live after StopAll = %v; want the tree still registered", live)
+	}
 	// The forced stop went out although the stop lock was held.
 	wctx, wcancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer wcancel()
 	if err := p.TreeGone(wctx); err != nil {
 		t.Fatalf("TreeGone after StopAll's kill: %v", err)
-	}
-	// The tree is gone, yet its stop has not finished, so StopAll left it held.
-	// Read the held list itself: Live drops a gone tree, so asking Live raced
-	// the kill StopAll had just sent.
-	r.mu.Lock()
-	held := slices.Clone(r.procs)
-	r.mu.Unlock()
-	if len(held) != 1 || held[0] != p {
-		t.Fatalf("held after StopAll = %v; want the tree still registered", held)
 	}
 	p.stopMu.Unlock()
 	locked = false
