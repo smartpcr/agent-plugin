@@ -99,6 +99,11 @@ type Options struct {
 	// Drop, when set, is a file whose appearance drops the connection once: the
 	// fake that removes it ends abruptly (exit 255), and a redial is served.
 	Drop string
+	// Hold, when set, is a file whose presence keeps a starting fake waiting,
+	// before it records "start" or serves anything, until the file is removed
+	// (at most a minute): a remote that cannot be reached yet. A fake already
+	// running is not affected.
+	Hold string
 }
 
 // Env is the switches as KEY=VALUE entries for the ssh child's environment.
@@ -118,6 +123,9 @@ func (o Options) Env() []string {
 	}
 	if o.Drop != "" {
 		env = append(env, "FAKE_SSH_DROP="+o.Drop)
+	}
+	if o.Hold != "" {
+		env = append(env, "FAKE_SSH_HOLD="+o.Hold)
 	}
 	if o.StopFault != "" {
 		env = append(env, "FAKE_SSH_STOP_FAULT="+o.StopFault)
