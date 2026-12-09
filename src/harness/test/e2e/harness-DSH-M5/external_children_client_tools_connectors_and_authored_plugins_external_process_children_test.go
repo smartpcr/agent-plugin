@@ -1,0 +1,713 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cucumber/godog"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
+)
+
+// Stage 5.1 (C187, P-19): external process children. The scenarios drive the
+// subagent manager, the acp and dsh-sdk providers and testkit/stubacp out of
+// process through the probe, the e2e-tagged test package m5xcProbeDir. It is
+// a real package in the module, so the vet gate's -tags=e2e pass type-checks
+// it against the current subagent API; m5xcProbe builds it once per run.
+
+// m5xcT is the suite's *testing.T. Programs, temp dirs and homes are cleaned
+// up when it ends.
+var m5xcT *testing.T
+
+const (
+	// m5xcProbeDir is the probe's package directory under the module root.
+	m5xcProbeDir = "internal/delegate/subagent/m5xcprobe"
+	// m5xcGrace is the stop grace of the cancel scenario's child.
+	m5xcGrace = time.Second
+	// m5xcBound bounds one probe run and every wait on a child.
+	m5xcBound = 3 * time.Minute
+)
+
+var (
+	m5xcProbeOnce = new(sync.Once)
+	m5xcProbePath string
+	m5xcProbeErr  error
+)
+
+// m5xcGoTool is the running test's own toolchain, or the go on PATH. If
+// neither exists, the scenario fails; it is not skipped.
+func m5xcGoTool() (string, error) {
+	name := "go"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if root := runtime.GOROOT(); root != "" {
+		p := filepath.Join(root, "bin", name)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p, nil
+		}
+	}
+	if p, err := exec.LookPath("go"); err == nil {
+		return p, nil
+	}
+	return "", errors.New("fail (preflight: go-toolchain): no go tool in GOROOT or on PATH")
+}
+
+// m5xcGoEnv is the environment the harness gate runs the go command with: the
+// workspace off and no inherited GOFLAGS.
+func m5xcGoEnv() []string {
+	var env []string
+	for _, e := range os.Environ() {
+		if k, _, _ := strings.Cut(e, "="); !strings.EqualFold(k, "GOWORK") && !strings.EqualFold(k, "GOFLAGS") {
+			env = append(env, e)
+		}
+	}
+	return append(env, "GOWORK=off", "GOFLAGS=")
+}
+
+// m5xcProbe builds the probe test binary once per suite run (m5xcT).
+func m5xcProbe() (string, error) {
+	m5xcProbeOnce.Do(func() { m5xcProbePath, m5xcProbeErr = m5xcBuildProbe() })
+	return m5xcProbePath, m5xcProbeErr
+}
+
+func m5xcBuildProbe() (string, error) {
+	mod, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		return "", err
+	}
+	tool, err := m5xcGoTool()
+	if err != nil {
+		return "", err
+	}
+	exe := filepath.Join(m5xcT.TempDir(), "m5xcprobe")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	cmd := exec.Command(tool, "test", "-c", "-tags", "e2e", "-o", exe, "./"+m5xcProbeDir)
+	cmd.Dir, cmd.Env = mod, m5xcGoEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("the external-children probe (%s) did not build against the current harness API: %v\n%s", m5xcProbeDir, err, out)
+	}
+	return exe, nil
+}
+
+// m5xcState is one scenario's state.
+type m5xcState struct {
+	w       *m5World
+	tmp     string
+	stubDir string
+	host    *launcher.Host
+	ready   map[string]any
+	report  map[string]any
+	outcome string
+	// gone holds the ready pids a step saw exit; cleanup kills the others.
+	gone map[int]bool
+
+	// Cancel: when the cancel was asked, and how the wait for the tree went.
+	cancelAt  time.Time
+	goneAfter time.Duration
+	goneErr   error
+
+	// dsh: the fake model of the child's profile.
+	model    *httptest.Server
+	mu       sync.Mutex
+	bodies   []string
+	first    chan struct{}
+	release  chan struct{}
+	childPid int
+
+	// Restart.
+	homeRoot string
+	setup    map[string]any
+}
+
+func (s *m5xcState) init() {
+	if s.tmp == "" {
+		s.tmp = m5xcT.TempDir()
+		s.stubDir = filepath.Join(s.tmp, "stub")
+		_ = os.MkdirAll(s.stubDir, 0o700)
+	}
+}
+
+func (s *m5xcState) path(name string) string { s.init(); return filepath.Join(s.tmp, name) }
+
+// program is the probe in mode with env added; its report goes to
+// report.json and its ready signal to ready.json in the scenario's temp dir.
+func (s *m5xcState) program(mode string, env ...string) (launcher.Program, error) {
+	exe, err := m5xcProbe()
+	if err != nil {
+		return launcher.Program{}, err
+	}
+	s.init()
+	for _, f := range []string{"report.json", "ready.json"} {
+		_ = os.Remove(s.path(f))
+	}
+	env = append(env, "M5XC_MODE="+mode, "M5XC_REPORT="+s.path("report.json"), "M5XC_READY="+s.path("ready.json"),
+		"M5XC_STUB_DIR="+s.stubDir, "M5XC_CONTROL="+s.path("cancel"))
+	return launcher.Program{Argv: []string{exe, "-test.run", "^TestM5XCProbe$", "-test.v", "-test.count=1", "-test.timeout", "5m"},
+		Env: env, Dir: s.tmp}, nil
+}
+
+// m5xcSettle bounds the retry of a read refused while the file is held.
+const m5xcSettle = 30 * time.Second
+
+// m5xcReadSettled reads a file the probe wrote and renamed into place. On
+// Windows a read right after the rename can be refused with a sharing
+// violation while another process (a scanner) still holds the new file, so
+// any refusal other than not-exist is retried for up to m5xcSettle.
+func m5xcReadSettled(path string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), m5xcSettle)
+	defer cancel()
+	var b []byte
+	var err error
+	_ = procwait.Poll(ctx, func() bool {
+		b, err = os.ReadFile(path)
+		return err == nil || errors.Is(err, fs.ErrNotExist)
+	})
+	return b, err
+}
+
+func m5xcReadJSON(path string) (map[string]any, error) {
+	b, err := m5xcReadSettled(path)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	return m, json.Unmarshal(b, &m)
+}
+
+// run runs the probe in mode to its end and reads its report; a probe that
+// failed fails the step with its output.
+func (s *m5xcState) run(mode string, env ...string) (map[string]any, error) {
+	p, err := s.program(mode, env...)
+	if err != nil {
+		return nil, err
+	}
+	h, err := launcher.Run(m5xcT, m5xcBound, p)
+	if err != nil {
+		return nil, fmt.Errorf("probe %s: %w\n%s%s", mode, err, h.Stdout.String(), h.Stderr.String())
+	}
+	return s.finish(mode, h)
+}
+
+func (s *m5xcState) finish(mode string, h *launcher.Host) (map[string]any, error) {
+	rep, err := m5xcReadJSON(s.path("report.json"))
+	if err != nil || h.Process.ExitCode() != 0 {
+		return rep, fmt.Errorf("probe %s exited %d (report: %v)\n%s%s", mode, h.Process.ExitCode(), err, h.Stdout.String(), h.Stderr.String())
+	}
+	return rep, nil
+}
+
+// spawn starts the probe in mode and waits until its ready signal parses
+// (m5xcReadJSON retries a read refused while the file is held). A probe that
+// exits first, or a wait past the bound, fails with the facts that tell those
+// apart: the wait's error, the probe's exit and code, the last read's error,
+// its report and its output.
+func (s *m5xcState) spawn(mode string, env ...string) error {
+	p, err := s.program(mode, env...)
+	if err != nil {
+		return err
+	}
+	s.host = launcher.Spawn(m5xcT, p)
+	ctx, cancel := context.WithTimeout(context.Background(), m5xcBound)
+	defer cancel()
+	ready := s.path("ready.json")
+	var readErr error
+	reads := 0
+	try := func() bool {
+		reads++
+		s.ready, readErr = m5xcReadJSON(ready)
+		return readErr == nil && s.ready != nil
+	}
+	err = procwait.Poll(ctx, func() bool { return try() || s.host.Await(0) })
+	if readErr == nil && s.ready != nil {
+		return nil
+	}
+	if s.host.Await(0) && try() {
+		return nil
+	}
+	report, repErr := m5xcReadSettled(s.path("report.json"))
+	return fmt.Errorf("probe %s never became ready after %v (wait: %v; probe exited: %t, exit code %d; "+
+		"last of %d reads of ready.json: %v; report.json: %s %v)\nstdout:\n%s\nstderr:\n%s",
+		mode, time.Since(s.host.Started).Round(time.Millisecond), err, s.host.Await(0), s.host.Process.ExitCode(),
+		reads, readErr, report, repErr, s.host.Stdout.String(), s.host.Stderr.String())
+}
+
+func m5xcObj(m map[string]any, k string) map[string]any { v, _ := m[k].(map[string]any); return v }
+func m5xcStr(m map[string]any, k string) string         { v, _ := m[k].(string); return v }
+func m5xcInt(m map[string]any, k string) int            { v, _ := m[k].(float64); return int(v) }
+func m5xcBool(m map[string]any, k string) bool          { v, _ := m[k].(bool); return v }
+
+func m5xcList(m map[string]any, k string) []map[string]any {
+	var out []map[string]any
+	l, _ := m[k].([]any)
+	for _, x := range l {
+		if o, ok := x.(map[string]any); ok {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// ---- Scenario: Cancelled ACP child leaves no process ----
+
+func (s *m5xcState) hangingChild(secs int) error {
+	if time.Duration(secs)*time.Second != m5xcGrace {
+		return fmt.Errorf("the scenario's grace is %v", m5xcGrace)
+	}
+	return s.spawn("cancel", "M5XC_GRACE="+m5xcGrace.String())
+}
+
+// m5xcLadder bounds the stop ladder: each of its rungs waits at most the grace.
+var m5xcLadder = time.Duration(len(subprocess.Rungs)) * m5xcGrace
+
+func (s *m5xcState) cancelTurn() error {
+	pids := []int{m5xcInt(s.ready, "pid"), m5xcInt(s.ready, "grandchild")}
+	for _, pid := range pids {
+		if pid <= 0 || !subprocesstest.Alive(pid) {
+			return fmt.Errorf("before the cancel, the child's tree %v (stub, descendant) is not all alive: %v", pids, s.ready)
+		}
+	}
+	s.cancelAt = time.Now()
+	if err := os.WriteFile(s.path("cancel"), nil, 0o600); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), s.cancelAt.Add(m5xcLadder))
+	defer cancel()
+	s.goneErr = procwait.Poll(ctx, func() bool {
+		for _, pid := range pids {
+			if !subprocesstest.Exited(pid) {
+				return false
+			}
+		}
+		return true
+	})
+	if s.goneErr != nil {
+		var alive []int
+		for _, pid := range pids {
+			if !subprocesstest.Exited(pid) {
+				alive = append(alive, pid)
+			}
+		}
+		s.goneErr = fmt.Errorf("%w; still alive: %v", s.goneErr, alive)
+	} else {
+		s.sawExit(pids...)
+	}
+	s.goneAfter = time.Since(s.cancelAt)
+	if !s.host.Await(m5xcBound) {
+		return fmt.Errorf("the probe did not end after the cancel\n%s", s.host.Stderr.String())
+	}
+	var err error
+	s.report, err = s.finish("cancel", s.host)
+	return err
+}
+
+func (s *m5xcState) ladderEndedChild() error {
+	res := m5xcObj(s.report, "result")
+	if m5xcStr(res, "stop") != "aborted" || m5xcStr(res, "cleanup") != "ok" || !strings.Contains(m5xcStr(res, "diagnostic"), "parent") {
+		return fmt.Errorf("the cancelled child settled %v, want aborted by its parent with cleanup ok", res)
+	}
+	var killed bool
+	for _, r := range m5xcList(s.report, "rungs") {
+		killed = killed || (m5xcStr(r, "rung") == string(subprocess.RungKill) && m5xcBool(r, "ran"))
+	}
+	if !killed {
+		return fmt.Errorf("the ladder's kill rung did not run on the child's tree: rungs %v", s.report["rungs"])
+	}
+	// The hang-on-cancel stub must outlive session/cancel and its input
+	// closing: it may only leave once the rungs before the kill are done.
+	gone, ok := s.report["stubGoneMs"].(float64)
+	if !ok {
+		return errors.New("the probe never saw the stub exit")
+	}
+	if killAt := m5xcInt(s.report, "killAtMs"); int(gone) < killAt {
+		return fmt.Errorf("the hang-on-cancel stub exited %dms after the cancel, before the kill rung at %dms: rungs %v",
+			int(gone), killAt, s.report["rungs"])
+	}
+	if runs := m5xcList(s.report, "ledger"); len(runs) != 1 || m5xcStr(runs[0], "provider") != "acp" || m5xcStr(runs[0], "stop") != "aborted" {
+		return fmt.Errorf("lead's ledger %v, want one acp run settled aborted", runs)
+	}
+	return nil
+}
+
+func (s *m5xcState) treeGoneWithinLadder() error {
+	if s.goneErr != nil {
+		return fmt.Errorf("the child's tree (stub %v, descendant %v) outlived the ladder timeout %v: %w",
+			s.ready["pid"], s.ready["grandchild"], m5xcLadder, s.goneErr)
+	}
+	if !m5xcBool(s.report, "exited") || !m5xcBool(s.report, "grandchildExited") {
+		return fmt.Errorf("the probe still saw the child's tree after it settled: %v", s.report)
+	}
+	if sv := m5xcStr(s.report, "survivors"); sv != "<nil>" {
+		return fmt.Errorf("the stop record names survivors: %s", sv)
+	}
+	return nil
+}
+
+// ---- Scenario Outline: ACP approval forwarded through Ask ----
+
+func (s *m5xcState) approvingStub() error { s.outcome = ""; return nil }
+
+func (s *m5xcState) answers(outcome string) error { s.outcome = outcome; return nil }
+
+func (s *m5xcState) childRuns() error {
+	var err error
+	s.report, err = s.run("approval", "M5XC_OUTCOME="+s.outcome)
+	return err
+}
+
+func (s *m5xcState) oneAskWithChildID() error {
+	asked := m5xcList(s.report, "asked")
+	if len(asked) != 1 {
+		return fmt.Errorf("the root was asked %d times, want once: %v", len(asked), asked)
+	}
+	it := asked[0]
+	if m5xcStr(it, "kind") != "approval" || m5xcStr(it, "session") != "x" || m5xcStr(it, "to") != "x" ||
+		m5xcStr(it, "call") != "call-1" || m5xcStr(it, "display") != "write a file" {
+		return fmt.Errorf("asked %v, want the approval of child x for call-1 \"write a file\"", it)
+	}
+	if n := m5xcInt(s.report, "started"); n != 1 {
+		return fmt.Errorf("%d stub processes started, want 1", n)
+	}
+	return nil
+}
+
+func (s *m5xcState) childReplies(want string) error {
+	if res := m5xcObj(s.report, "result"); m5xcStr(res, "stop") != "completed" || m5xcStr(res, "output") != want {
+		return fmt.Errorf("the child settled %v, want completed with %q", res, want)
+	}
+	return nil
+}
+
+// ---- Scenario: dsh child resumes on the same home ----
+
+func (s *m5xcState) fakeModel() error {
+	s.first, s.release = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	s.model = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.bodies = append(s.bodies, string(body))
+		n := len(s.bodies)
+		s.mu.Unlock()
+		if n == 1 {
+			// The first task's turn hangs until its host is killed.
+			once.Do(func() { close(s.first) })
+			select {
+			case <-r.Context().Done():
+			case <-s.release:
+			}
+			return
+		}
+		rw.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(rw, "event: text\ndata: {\"text\":\"resumed answer\"}\n\n")
+		fmt.Fprint(rw, "event: usage\ndata: {\"input\":3,\"output\":1}\n\n")
+		fmt.Fprint(rw, "event: finish\ndata: {\"reason\":\"stop\"}\n\n")
+	}))
+	temphome.Layer(m5xcT, s.w.home().Root(), profile.SDK,
+		"- insert:\n    - id: route\n      name: llm.testkit-route\n      config:\n        id: fake\n        url: \""+s.model.URL+"\"\n")
+	return nil
+}
+
+func (s *m5xcState) dshEnv() []string {
+	return []string{"M5XC_HOME=" + s.w.home().Root(), "M5XC_DSH=" + s.w.bin, "M5XC_GRACE=2s"}
+}
+
+func (s *m5xcState) startDshChild() error {
+	if s.w.bin == "" || s.model == nil {
+		return errors.New("dsh is not built or the fake model is not routed")
+	}
+	if err := s.spawn("dshstart", s.dshEnv()...); err != nil {
+		return err
+	}
+	s.childPid = m5xcInt(s.ready, "pid")
+	select {
+	case <-s.first:
+		return nil
+	case <-s.host.Process.Exited():
+		return fmt.Errorf("the host ended before the child asked the model\n%s", s.host.Stderr.String())
+	case <-time.After(m5xcBound):
+		return fmt.Errorf("the dsh child never asked the model\n%s", s.host.Stderr.String())
+	}
+}
+
+func (s *m5xcState) killHost() error {
+	if err := s.host.Stop(); err != nil {
+		return fmt.Errorf("launcher could not kill the host: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := procwait.Poll(ctx, func() bool { return subprocesstest.Exited(s.childPid) }); err != nil {
+		return fmt.Errorf("the dsh child %d outlived its killed host: %w", s.childPid, err)
+	}
+	s.sawExit(s.childPid)
+	return nil
+}
+
+func (s *m5xcState) resumeDshChild() error {
+	var err error
+	s.report, err = s.run("dshresume", s.dshEnv()...)
+	return err
+}
+
+func (s *m5xcState) sameSessionContinued() error {
+	if e := m5xcObj(s.report, "startErr"); e != nil {
+		return fmt.Errorf("the resume was refused: %v (P-19: an external child's creator and depth come from its subagent/started record)", e)
+	}
+	res := m5xcObj(s.report, "result")
+	if m5xcStr(res, "stop") != "completed" || m5xcStr(res, "output") != "resumed answer" {
+		return fmt.Errorf("the resumed child settled %v, want completed with \"resumed answer\"", res)
+	}
+	if q := m5xcObj(s.report, "req"); m5xcStr(q, "child") != "kid-1" || !m5xcBool(q, "resume") {
+		return fmt.Errorf("the resumed run asked %v, want a resume of kid-1", q)
+	}
+	h, log := m5xcObj(s.report, "header"), m5xcStr(s.report, "log")
+	if m5xcStr(h, "id") != "kid-1" || !strings.Contains(log, "first task") || !strings.Contains(log, "second task") {
+		return fmt.Errorf("session kid-1 (header %v) does not hold both tasks:\n%s", h, log)
+	}
+	return nil
+}
+
+// depthAndCreatorFromLedger: kid-1 was started by M at depth 2 and resumed
+// with lead named as its creator, so creator M and depth 2 can only come from
+// its subagent/started record, never from the resume's Spec (depth 1, lead).
+func (s *m5xcState) depthAndCreatorFromLedger() error {
+	q := m5xcObj(s.report, "req")
+	if m5xcInt(q, "depth") != 2 || m5xcStr(q, "creator") != "M" || m5xcStr(q, "root") != "lead" {
+		return fmt.Errorf("the resumed run has depth %d, creator %q and root %q; want 2, M and lead from kid-1's subagent/started, not the resume's creator lead (P-19)",
+			m5xcInt(q, "depth"), m5xcStr(q, "creator"), m5xcStr(q, "root"))
+	}
+	var spawn, resume map[string]any
+	for _, r := range m5xcList(s.report, "ledger") {
+		if m5xcStr(r, "child") != "kid-1" {
+			continue
+		}
+		switch m5xcStr(r, "kind") {
+		case "spawn":
+			spawn = r
+		case "resume":
+			resume = r
+		}
+	}
+	if spawn == nil || resume == nil {
+		return fmt.Errorf("lead's ledger %v has no spawn and resume of kid-1", s.report["ledger"])
+	}
+	for _, r := range []map[string]any{spawn, resume} {
+		if m5xcInt(r, "depth") != 2 || m5xcStr(r, "creator") != "M" || m5xcStr(r, "provider") != "dsh-sdk" {
+			return fmt.Errorf("ledger run %v, want depth 2, creator M and provider dsh-sdk (P-19)", r)
+		}
+	}
+	return nil
+}
+
+func (s *m5xcState) childHeaderHasNoCreator() error {
+	if h := m5xcObj(s.report, "header"); m5xcStr(h, "creator") != "" || m5xcStr(h, "origin") != "" {
+		return fmt.Errorf("the dsh child's own header %v names a creator or origin", h)
+	}
+	return nil
+}
+
+// ---- Scenario: Settled external child stays in its tree across restart ----
+
+func (s *m5xcState) settledTree() error {
+	s.homeRoot = temphome.New(m5xcT).Root()
+	var err error
+	if s.setup, err = s.run("restartsetup", "M5XC_HOME="+s.homeRoot); err != nil {
+		return err
+	}
+	if c := m5xcObj(s.setup, "c"); m5xcStr(c, "stop") != "completed" || m5xcStr(c, "output") != "c done" {
+		return fmt.Errorf("C settled %v, want completed with \"c done\"", c)
+	}
+	if n := m5xcInt(s.setup, "started"); n != 1 {
+		return fmt.Errorf("%d stub processes started, want 1", n)
+	}
+	for _, r := range m5xcList(s.setup, "ledger") {
+		if m5xcStr(r, "child") == "C" && m5xcStr(r, "creator") == "M" && m5xcInt(r, "depth") == 2 && m5xcBool(r, "settled") {
+			return nil
+		}
+	}
+	return fmt.Errorf("R's ledger %v holds no settled run of C created by M at depth 2", s.setup["ledger"])
+}
+
+func (s *m5xcState) secondRoot() error {
+	rep, err := s.run("root", "M5XC_HOME="+s.homeRoot, "M5XC_ROOT=R2")
+	if err == nil && m5xcStr(rep, "root") != "R2" {
+		err = fmt.Errorf("root R2 was not created: %v", rep)
+	}
+	return err
+}
+
+func (s *m5xcState) reopenAndSend() error {
+	var err error
+	s.report, err = s.run("restartreopen", "M5XC_HOME="+s.homeRoot)
+	return err
+}
+
+// m5xcResolvedSend are the outcomes M's message to C may have. Each is
+// reached only after Send found C's root and compared it with M's: delivered
+// (a receipt), refused because the settled acp child cannot be continued
+// (unsupported-capability, nothing started), or refused because its target
+// is not live (target-inactive). Any other error, ledger-unavailable or
+// boundary-unavailable included, fails the scenario.
+var m5xcResolvedSend = map[string]bool{"subagent/unsupported-capability": true, "subagent/target-inactive": true}
+
+func (s *m5xcState) firstResolves() error {
+	e := m5xcObj(s.report, "sendM")
+	switch {
+	case m5xcBool(e, "notInTree"):
+		return fmt.Errorf("M's message to its own child C was refused %v (P-19: C must be found in R's subagent/started record)", e)
+	case e == nil && m5xcStr(s.report, "sendMReceipt") == "":
+		return errors.New("M's message to C returned no error and no receipt")
+	case e != nil && !m5xcResolvedSend[m5xcStr(e, "code")]:
+		return fmt.Errorf("M's message to C failed %v; want a receipt, or one of %v after C's tree was resolved", e, m5xcResolvedSend)
+	case e != nil && m5xcInt(s.report, "markers1") != m5xcInt(s.report, "markers0"):
+		return fmt.Errorf("M's refused message to C still started a child process: %v", e)
+	}
+	if e := m5xcObj(s.report, "treeErr"); e != nil {
+		return fmt.Errorf("the tree of C: %v", e)
+	}
+	tree := m5xcList(s.report, "tree")
+	if len(tree) == 0 || m5xcStr(tree[0], "session") != "R" {
+		return fmt.Errorf("the tree of C is %v, want root R first", tree)
+	}
+	for _, x := range tree {
+		if m5xcStr(x, "session") == "C" {
+			if m5xcStr(x, "creator") != "M" || m5xcInt(x, "depth") != 2 {
+				return fmt.Errorf("C in the tree %v, want creator M at depth 2", x)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("the tree %v does not list C", tree)
+}
+
+func (s *m5xcState) othersRefused() error {
+	for _, k := range []string{"sendR2", "resumeR2"} {
+		if e := m5xcObj(s.report, k); !m5xcBool(e, "notInTree") {
+			return fmt.Errorf("%s gave %v, want subagent/not-in-tree", k, e)
+		}
+	}
+	if a, b := m5xcInt(s.report, "markers1"), m5xcInt(s.report, "markers3"); a != b || m5xcInt(s.report, "resumeStarts") != 0 {
+		return fmt.Errorf("R2's attempts started a child: %d stub processes before, %d after, %d runner starts", a, b, m5xcInt(s.report, "resumeStarts"))
+	}
+	return nil
+}
+
+// sawExit records pids a step saw exit, so cleanup never signals a pid the
+// system may since have given to another process.
+func (s *m5xcState) sawExit(pids ...int) {
+	if s.gone == nil {
+		s.gone = map[int]bool{}
+	}
+	for _, pid := range pids {
+		s.gone[pid] = true
+	}
+}
+
+// reapStrays kills the processes the probe reported ready (the cancel
+// scenario's stub and descendant, the dsh child) that no step saw exit. A
+// failed step leaves them to cleanup, and stopping the probe does not reach
+// them: the stub runs in its own process group and its descendant ignores
+// stop signals.
+func (s *m5xcState) reapStrays() error {
+	var pids []int
+	for _, k := range []string{"pid", "grandchild"} {
+		if pid := m5xcInt(s.ready, k); pid > 0 && !s.gone[pid] && !subprocesstest.Exited(pid) {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Kill()
+				_ = p.Release()
+			}
+			pids = append(pids, pid)
+		}
+	}
+	if len(pids) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := procwait.Poll(ctx, func() bool {
+		for _, pid := range pids {
+			if !subprocesstest.Exited(pid) {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		return fmt.Errorf("cleanup could not kill the scenario's stray processes %v: %w", pids, err)
+	}
+	return nil
+}
+
+func (s *m5xcState) cleanup() error {
+	if s.host != nil {
+		_ = s.host.Stop()
+	}
+	if s.model != nil {
+		close(s.release)
+		s.model.Close()
+	}
+	return s.reapStrays()
+}
+
+func InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_external_process_children(ctx *godog.ScenarioContext) {
+	s := &m5xcState{w: newM5World(m5xcT)}
+	m5SharedSteps(ctx, s.w)
+	ctx.After(func(c context.Context, _ *godog.Scenario, _ error) (context.Context, error) {
+		return c, s.cleanup()
+	})
+	ctx.Step(`^stubacp in hang-on-cancel mode, with a descendant process that ignores stop signals, delegated a task with a stop grace of (\d+) seconds?$`, s.hangingChild)
+	ctx.Step(`^the parent turn is cancelled$`, s.cancelTurn)
+	ctx.Step(`^the stop ladder ends the child$`, s.ladderEndedChild)
+	ctx.Step(`^procwait reports the child's process tree, its descendant included, gone within the ladder timeout$`, s.treeGoneWithinLadder)
+	ctx.Step(`^stubacp requesting a file-write approval$`, s.approvingStub)
+	ctx.Step(`^the root's answerer answers "([^"]*)"$`, s.answers)
+	ctx.Step(`^the child runs$`, s.childRuns)
+	ctx.Step(`^the root session receives one Ask with the child's id$`, s.oneAskWithChildID)
+	ctx.Step(`^the answer reaches the child, which replies "([^"]*)"$`, s.childReplies)
+	ctx.Step(`^the home's sdk profile routes the fake model to a local server$`, s.fakeModel)
+	ctx.Step(`^a child session is started with dsh as the sdkchild binary$`, s.startDshChild)
+	ctx.Step(`^the host is killed with launcher$`, s.killHost)
+	ctx.Step(`^the child is resumed by a new host on the same home$`, s.resumeDshChild)
+	ctx.Step(`^the resumed child continues the same session id$`, s.sameSessionContinued)
+	ctx.Step(`^it runs with the depth and creator of its subagent/started record in the root's log$`, s.depthAndCreatorFromLedger)
+	ctx.Step(`^the child's own header has no creator$`, s.childHeaderHasNoCreator)
+	ctx.Step(`^a root R on a SQLite temp home whose member M started a stubacp child C that settled$`, s.settledTree)
+	ctx.Step(`^a second root R2$`, s.secondRoot)
+	ctx.Step(`^the manager is reopened on the same home and M sends a message to C, R2 sends a message to C, and R2 resumes C$`, s.reopenAndSend)
+	ctx.Step(`^the first resolves C's creator to M and its root to R from R's subagent/started record$`, s.firstResolves)
+	ctx.Step(`^the second and third are refused subagent/not-in-tree with no child process started$`, s.othersRefused)
+}
+
+func TestE2E_external_children_client_tools_connectors_and_authored_plugins_external_process_children(t *testing.T) {
+	// The probe lives in t's TempDir, so each run (e.g. -count=N) rebuilds it.
+	m5xcT, m5xcProbeOnce = t, new(sync.Once)
+	suite := godog.TestSuite{
+		ScenarioInitializer: InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_external_process_children,
+		Options:             &godog.Options{Format: "pretty", Paths: []string{"external_children_client_tools_connectors_and_authored_plugins_external_process_children.feature"}, TestingT: t},
+	}
+	if suite.Run() != 0 {
+		t.Fatal("the external process children scenarios failed")
+	}
+}
