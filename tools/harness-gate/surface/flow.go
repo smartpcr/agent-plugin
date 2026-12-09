@@ -10,8 +10,10 @@ import (
 	"golang.org/x/tools/go/ssa/ssautil"
 )
 
-// maxCallbackDepth bounds how many call sites callbacks follows a parameter
-// back through, as the verb reader does.
+// maxCallbackDepth bounds how many loads of nested struct fields and maps
+// fieldsOf and mapValues follow, as the verb reader does, and how many calls a
+// frame chain remembers (flow.frame). A deeper call chain is still followed,
+// without the frames beyond the bound.
 const maxCallbackDepth = 4
 
 type callback struct {
@@ -22,11 +24,23 @@ type callback struct {
 }
 
 // frame is a call whose callee's results the trace is in: a parameter of that
-// callee is the argument this site passes, not any other caller's.
+// callee is the argument this site passes, not any other caller's. Frames are
+// interned (flow.frame), so one chain of calls is one key of seen.
 type frame struct {
 	fn   *ssa.Function
 	site *ssa.CallCommon
 	next *frame
+	n    int // frames in the chain, this one included
+}
+
+// onChain reports whether fn's results are already being traced in ctx.
+func (ctx *frame) onChain(fn *ssa.Function) bool {
+	for ; ctx != nil; ctx = ctx.next {
+		if ctx.fn == fn {
+			return true
+		}
+	}
+	return false
 }
 
 type globalField struct {
@@ -51,6 +65,7 @@ type flow struct {
 	escaped      map[*ssa.Global]bool        // package variables whose address is used otherwise
 	fields       map[fieldKey][]ssa.Value    // stores of a field, by struct type
 	closures     map[*ssa.Function][]*ssa.MakeClosure
+	frames       map[frame]*frame
 
 	// The methods of each module type a library function calls in the VTA
 	// graph.
@@ -65,6 +80,7 @@ func (p *Program) newFlow(add func(from, to *ssa.Function)) *flow {
 		escaped:      map[*ssa.Global]bool{},
 		fields:       map[fieldKey][]ssa.Value{},
 		closures:     map[*ssa.Function][]*ssa.MakeClosure{},
+		frames:       map[frame]*frame{},
 		libByRecv:    map[*types.TypeName][]*ssa.Function{},
 	}
 	for fn := range ssautil.AllFunctions(p.SSA) {
@@ -179,11 +195,11 @@ func escapes(addr ssa.Value) bool {
 // never invokes it. A concrete value converted to an interface
 // gives its type's methods a library calls. A value it cannot follow is
 // unresolved.
-func (f *flow) callbacks(from *ssa.Function, v ssa.Value, depth int, seen map[callback]bool) {
-	f.trace(from, v, depth, false, nil, seen)
+func (f *flow) callbacks(from *ssa.Function, v ssa.Value, seen map[callback]bool) {
+	f.trace(from, v, false, nil, seen)
 }
 
-func (f *flow) trace(from *ssa.Function, v ssa.Value, depth int, stored bool, ctx *frame, seen map[callback]bool) {
+func (f *flow) trace(from *ssa.Function, v ssa.Value, stored bool, ctx *frame, seen map[callback]bool) {
 	key := callback{from, v, stored, ctx}
 	if v == nil || seen[key] {
 		return
@@ -195,20 +211,20 @@ func (f *flow) trace(from *ssa.Function, v ssa.Value, depth int, stored bool, ct
 			return
 		}
 		for _, val := range vals {
-			f.trace(from, val, depth, st, ctx, seen)
+			f.trace(from, val, st, ctx, seen)
 		}
 	}
 	switch x := v.(type) {
 	case *ssa.ChangeType:
-		f.trace(from, x.X, depth, stored, ctx, seen)
+		f.trace(from, x.X, stored, ctx, seen)
 	case *ssa.MakeInterface:
 		if _, ok := x.X.Type().Underlying().(*types.Signature); ok {
-			f.trace(from, x.X, depth, stored, ctx, seen)
+			f.trace(from, x.X, stored, ctx, seen)
 			return
 		}
 		f.unresolved(from, x.X)
 	case *ssa.MakeClosure:
-		f.trace(from, x.Fn, depth, stored, ctx, seen)
+		f.trace(from, x.Fn, stored, ctx, seen)
 	case *ssa.Function:
 		if f.p.inModule(x) {
 			f.add(from, x)
@@ -238,25 +254,25 @@ func (f *flow) trace(from *ssa.Function, v ssa.Value, depth int, stored bool, ct
 		vals, ok := elems(x.X)
 		follow(vals, ok, stored)
 	case *ssa.Call:
-		f.results(from, x, 0, depth, stored, ctx, seen)
+		f.results(from, x, 0, stored, ctx, seen)
 	case *ssa.Extract:
 		call, ok := x.Tuple.(*ssa.Call)
 		if !ok {
 			f.unresolved(from, v)
 			return
 		}
-		f.results(from, call, x.Index, depth, stored, ctx, seen)
+		f.results(from, call, x.Index, stored, ctx, seen)
 	case *ssa.Parameter:
 		fn := x.Parent()
 		i := slices.Index(fn.Params, x)
 		if i >= 0 && ctx != nil && ctx.fn == fn {
 			if a := argAt(ctx.site, i); a != nil {
-				f.trace(from, a, depth, stored, ctx.next, seen)
+				f.trace(from, a, stored, ctx.next, seen)
 				return
 			}
 		}
 		n := f.p.Graph.Nodes[fn]
-		if i < 0 || n == nil || depth >= maxCallbackDepth {
+		if i < 0 || n == nil {
 			f.unresolved(from, v)
 			return
 		}
@@ -272,7 +288,7 @@ func (f *flow) trace(from *ssa.Function, v ssa.Value, depth int, stored bool, ct
 				if stored || !enclosedBy(from, fn) {
 					owner = from
 				}
-				f.trace(owner, a, depth+1, stored, nil, seen)
+				f.trace(owner, a, stored, nil, seen)
 			}
 		}
 		if followed == 0 {
@@ -285,11 +301,7 @@ func (f *flow) trace(from *ssa.Function, v ssa.Value, depth int, stored bool, ct
 
 // results follows result i of each module function call may call, in the
 // frame of call.
-func (f *flow) results(from *ssa.Function, call *ssa.Call, i, depth int, stored bool, ctx *frame, seen map[callback]bool) {
-	if depth >= maxCallbackDepth {
-		f.unresolved(from, call)
-		return
-	}
+func (f *flow) results(from *ssa.Function, call *ssa.Call, i int, stored bool, ctx *frame, seen map[callback]bool) {
 	var callees []*ssa.Function
 	if fn := call.Call.StaticCallee(); fn != nil {
 		callees = append(callees, fn)
@@ -306,19 +318,42 @@ func (f *flow) results(from *ssa.Function, call *ssa.Call, i, depth int, stored 
 			continue
 		}
 		followed++
-		in := &frame{fn: fn, site: &call.Call, next: ctx}
+		in := f.frame(fn, &call.Call, ctx)
 		for _, b := range fn.Blocks {
 			if len(b.Instrs) == 0 {
 				continue
 			}
 			if r, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && i < len(r.Results) {
-				f.trace(from, r.Results[i], depth+1, stored, in, seen)
+				f.trace(from, r.Results[i], stored, in, seen)
 			}
 		}
 	}
 	if followed == 0 {
 		f.unresolved(from, call)
 	}
+}
+
+// frame is the interned frame of site calling fn inside next. A call of a
+// function whose results the chain is already in (recursion), or one beyond
+// maxCallbackDepth frames, gets no frame: its parameters are every call site's
+// argument. That keeps every path, at the cost of joining callers, and bounds
+// the number of chains, so the trace stays small; an unbounded chain grows
+// with every distinct call path through the program.
+func (f *flow) frame(fn *ssa.Function, site *ssa.CallCommon, next *frame) *frame {
+	n := 1
+	if next != nil {
+		n = next.n + 1
+	}
+	if n > maxCallbackDepth || next.onChain(fn) {
+		return nil
+	}
+	k := frame{fn: fn, site: site, next: next, n: n}
+	if in, ok := f.frames[k]; ok {
+		return in
+	}
+	in := &k
+	f.frames[k] = in
+	return in
 }
 
 // argAt is the argument site passes for parameter i of its callee; nil for the

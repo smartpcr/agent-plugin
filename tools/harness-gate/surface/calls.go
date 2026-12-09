@@ -57,10 +57,10 @@ func (p *Program) Calls() []Call {
 					continue
 				}
 				if c.IsInvoke() {
-					f.callbacks(fn, c.Value, 0, map[callback]bool{})
+					f.callbacks(fn, c.Value, map[callback]bool{})
 				}
 				for _, arg := range c.Args {
-					f.callbacks(fn, arg, 0, map[callback]bool{})
+					f.callbacks(fn, arg, map[callback]bool{})
 				}
 			}
 		}

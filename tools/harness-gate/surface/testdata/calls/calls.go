@@ -267,3 +267,73 @@ func Root24() {
 	var o sync.Once
 	o.Do(pending)
 }
+
+// factory1 to factory5 return applyAll five calls deep, one more than a frame
+// chain keeps: the fifth call is followed without a frame, so Root29 reaches
+// Apply.
+func factory1() func() { return factory2() }
+func factory2() func() { return factory3() }
+func factory3() func() { return factory4() }
+func factory4() func() { return factory5() }
+func factory5() func() { return applyAll }
+
+// Root29 hands sync.Once.Do the callback a five-call factory chain returns.
+func Root29() {
+	var o sync.Once
+	o.Do(factory1())
+}
+
+// pass1 to pass5 return their parameter. Up to maxCallbackDepth (4) calls a
+// frame keeps each call's argument, so Root31, four calls deep, gets only
+// Lonely and does not reach Apply. A fifth call is followed without its frame:
+// pass5's parameter is every caller's argument, so Root30 keeps its path to
+// Apply (joined with Root31's Lonely) rather than losing it.
+func pass1(f func()) func() { return pass2(f) }
+func pass2(f func()) func() { return pass3(f) }
+func pass3(f func()) func() { return pass4(f) }
+func pass4(f func()) func() { return pass5(f) }
+func pass5(f func()) func() { return f }
+
+// Root30 hands sync.Once.Do applyAll through five pass-through calls.
+func Root30() {
+	var o sync.Once
+	o.Do(pass1(applyAll))
+}
+
+// Root31 hands sync.Once.Do Lonely through four pass-through calls.
+func Root31() {
+	var o sync.Once
+	o.Do(pass2(Lonely))
+}
+
+// forward1 to forward5 forward their callback five calls deep to
+// sync.Once.Do, so Root32 reaches Apply and Root33 does not.
+func forward1(f func()) { forward2(f) }
+func forward2(f func()) { forward3(f) }
+func forward3(f func()) { forward4(f) }
+func forward4(f func()) { forward5(f) }
+func forward5(f func()) {
+	var o sync.Once
+	o.Do(f)
+}
+
+// Root32 hands applyAll to sync.Once.Do through five forwarders.
+func Root32() { forward1(applyAll) }
+
+// Root33 hands Lonely to sync.Once.Do through five forwarders.
+func Root33() { forward1(Lonely) }
+
+// countdown returns its callback after n recursive calls: the recursion is
+// followed without a frame, so the trace ends and Root34 reaches Apply.
+func countdown(n int, f func()) func() {
+	if n == 0 {
+		return f
+	}
+	return countdown(n-1, f)
+}
+
+// Root34 hands sync.Once.Do the callback a recursive function returns.
+func Root34() {
+	var o sync.Once
+	o.Do(countdown(5, applyAll))
+}

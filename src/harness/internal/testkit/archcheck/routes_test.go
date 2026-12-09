@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -116,6 +117,11 @@ func TestRouteSurfaceReadsHelperAndLoopRoutes(t *testing.T) {
 	slices.SortFunc(want, func(a, b Route) int { return strings.Compare(a.Pattern, b.Pattern) })
 	if !slices.Equal(got, want) {
 		t.Fatalf("fixture routes = %v, want %v", got, want)
+	}
+	for _, r := range fixtureroutes.Routes() {
+		if resp := r.Handle(nil); !reflect.DeepEqual(resp, web.NoContent()) {
+			t.Errorf("fixture route %s answers %#v, want no content", r.Name, resp)
+		}
 	}
 
 	components := map[string]string{fixtureroutes.Name: archtest.ForgePackage}

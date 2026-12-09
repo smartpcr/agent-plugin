@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -240,4 +241,108 @@ func runArchcheck(t *testing.T, bin, graph, surface, routes string) (int, string
 		t.Fatalf("%s: %v", bin, err)
 	}
 	return 0, stdout.String(), stderr.String()
+}
+
+// readValid decodes the committed valid surface and routes pair.
+func readValid(t *testing.T) (SurfaceFile, []Record) {
+	t.Helper()
+	var sf SurfaceFile
+	if err := decodeStrict(filepath.Join("testdata", "surface-valid.json"), &sf); err != nil {
+		t.Fatal(err)
+	}
+	var records []Record
+	if err := decodeStrict(filepath.Join("testdata", "routes-valid.json"), &records); err != nil {
+		t.Fatal(err)
+	}
+	return sf, records
+}
+
+// Each invalid input is refused in process with exit 2 and a message naming
+// its cause; a registrar outside cmd/dsh is printed as not linked and passes.
+func TestRunRefusesEachInvalidSurfaceInput(t *testing.T) {
+	routesFile := filepath.Join("testdata", "routes-valid.json")
+	surfaceFile := filepath.Join("testdata", "surface-valid.json")
+	dsh := archtest.Package{ImportPath: DshPackage}
+	files := archtest.HarnessModule + "/internal/host/routes/files"
+	gallery := archtest.HarnessModule + "/internal/ui/gallery"
+	write := func(name, text string) string {
+		file := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	routesWith := func(edit func([]Record) []Record) string {
+		_, records := readValid(t)
+		return writeJSON(t, "routes.json", edit(records))
+	}
+	surfaceWith := func(edit func(*SurfaceFile)) string {
+		sf, _ := readValid(t)
+		edit(&sf)
+		return writeJSON(t, "surface.json", sf)
+	}
+	web := func(records []Record) *Record {
+		for i := range records {
+			if records[i].Profile == WebProfile {
+				return &records[i]
+			}
+		}
+		t.Fatal("routes-valid.json holds no web record")
+		return nil
+	}
+	for _, c := range []struct {
+		name, graph, surface, routes, want string
+	}{
+		{"missing surface", linkedGraph, filepath.Join(t.TempDir(), "none.json"), routesFile, "none.json"},
+		{"unknown field", linkedGraph, write("s.json", `{"Bogus": 1}`), routesFile, "Bogus"},
+		{"trailing data", linkedGraph, write("s.json", `{} {}`), routesFile, "data after the JSON value"},
+		{"bad routes", linkedGraph, surfaceFile, write("r.json", `{}`), "r.json"},
+		{"no cmd/dsh", writeGraph(t, archtest.Package{ImportPath: files}), surfaceFile, routesFile, "cmd/dsh"},
+		{"empty closure", writeGraph(t, dsh), surfaceFile, routesFile, "is empty"},
+		{"no web record", linkedGraph, surfaceFile, routesWith(func(r []Record) []Record {
+			return slices.DeleteFunc(r, func(rec Record) bool { return rec.Profile == WebProfile })
+		}), "the web record is missing"},
+		{"web hostWeb false", linkedGraph, surfaceFile, routesWith(func(r []Record) []Record {
+			w := web(r)
+			w.HostWeb, w.Routes = false, nil
+			return r
+		}), "the web record has hostWeb false"},
+		{"web without routes", linkedGraph, surfaceFile, routesWith(func(r []Record) []Record {
+			web(r).Routes = nil
+			return r
+		}), "the web record holds no route"},
+		{"routes without hostWeb", linkedGraph, surfaceFile, routesWith(func(r []Record) []Record {
+			return append(r, Record{Profile: "core", Routes: web(r).Routes[:1]})
+		}), "the core record has hostWeb false and 1 routes"},
+		{"unreached registrar", linkedGraph, surfaceWith(func(sf *SurfaceFile) {
+			sf.Registrars = append(sf.Registrars, Registrar{Package: files, Names: []string{"forge.none"}})
+		}), routesFile, files + " is reached from"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"-graph", c.graph, "-surface", c.surface, "-routes", c.routes}, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), c.want) {
+			t.Errorf("%s: exit %d, stderr %q; want 2 naming %q", c.name, code, stderr.String(), c.want)
+		}
+	}
+	unlinked := surfaceWith(func(sf *SurfaceFile) {
+		sf.Registrars = append(sf.Registrars, Registrar{Package: gallery, Names: []string{"ui.gallery"}})
+	})
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-graph", linkedGraph, "-surface", unlinked, "-routes", routesFile}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "registrar "+gallery+": not linked into cmd/dsh") {
+		t.Errorf("unlinked registrar: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+// linkedInto visits a package imported twice and a cycle back to the root
+// once each.
+func TestLinkedIntoFollowsSharedAndCyclicImports(t *testing.T) {
+	a, b, c := "example.com/a", "example.com/b", "example.com/c"
+	got, err := linkedInto(DshPackage, []archtest.Package{
+		{ImportPath: DshPackage, Imports: []string{a, b}},
+		{ImportPath: a, Imports: []string{c}},
+		{ImportPath: b, Imports: []string{c}},
+		{ImportPath: c, Imports: []string{DshPackage}},
+	})
+	if err != nil || len(got) != 3 || !got[a] || !got[b] || !got[c] {
+		t.Fatalf("linkedInto = %v, %v; want a, b and c", got, err)
+	}
 }
