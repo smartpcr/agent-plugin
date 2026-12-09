@@ -527,10 +527,11 @@ func (p *pageRast) Images(_ context.Context, pdf, dir string, pages []int, dpi i
 	p.calls = append(p.calls, fmt.Sprintf("%s %v %d %d", filepath.Ext(pdf), pages, dpi, lim.MaxImages))
 	p.mu.Unlock()
 	out := filepath.Join(dir, "page-1.png")
-	if err := os.WriteFile(out, fakesoffice.RangeImage(120, 160), 0o600); err != nil {
+	data := fakesoffice.RangeImage(120, 160)
+	if err := os.WriteFile(out, data, 0o600); err != nil {
 		return nil, err
 	}
-	return []office.Image{{Page: 1, Width: 120, Height: 160, Path: out}}, nil
+	return []office.Image{{Page: 1, Width: 120, Height: 160, Path: out, Size: int64(len(data))}}, nil
 }
 
 func (p *pageRast) count() int { p.mu.Lock(); defer p.mu.Unlock(); return len(p.calls) }

@@ -45,7 +45,11 @@ import type { Transport } from "./transport";
 
 /** The calls a client makes to the host. */
 export class Client {
-  constructor(private readonly transport: Transport) {}
+  private readonly transport: Transport;
+
+  constructor(transport: Transport) {
+    this.transport = transport;
+  }
 
   /** initialize (since 1). */
   initialize(params: InitializeParams): Promise<InitializeResult> {

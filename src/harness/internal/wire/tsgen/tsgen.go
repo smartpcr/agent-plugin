@@ -140,7 +140,7 @@ func stubs(f protoschema.File) []byte {
 	for _, n := range slices.Sorted(maps.Keys(used)) {
 		fmt.Fprintf(&b, "  %s,\n", n)
 	}
-	b.WriteString("} from \"./protocol\";\nimport type { Transport } from \"./transport\";\n\n/** The calls a client makes to the host. */\nexport class Client {\n  constructor(private readonly transport: Transport) {}\n")
+	b.WriteString("} from \"./protocol\";\nimport type { Transport } from \"./transport\";\n\n/** The calls a client makes to the host. */\nexport class Client {\n  private readonly transport: Transport;\n\n  constructor(transport: Transport) {\n    this.transport = transport;\n  }\n")
 	for _, m := range f.Methods {
 		if m.Direction == "host-to-client" {
 			continue

@@ -264,7 +264,7 @@ func (s *Service) Range(ctx context.Context, src office.Source, r office.Range, 
 		err = herr.Newf(office.ReasonInvalidOutput, "cannot render %s of %q: rasterising its page gave %d images", r, name, len(imgs))
 	}
 	if err == nil {
-		err = trimPage(&imgs[0])
+		err = trimPage(ctx, &imgs[0])
 	}
 	if err != nil {
 		res.Release()
