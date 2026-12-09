@@ -17,6 +17,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -120,7 +121,11 @@ func (a *agent) Prompt(ctx context.Context, _, _ string, emit func(acpwire.Updat
 		if err := emit(acpwire.Update{Kind: acpwire.UpdateText, Text: Hanging}); err != nil {
 			return "", err
 		}
-		select {}
+		// Not select {}: once stdin ends every goroutine would be blocked and
+		// the runtime would end the process as deadlocked, before the kill.
+		for {
+			time.Sleep(time.Hour)
+		}
 	}
 	text := a.next()
 	if p := a.s.Approval; p != nil {

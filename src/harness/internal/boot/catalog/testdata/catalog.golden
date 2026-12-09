@@ -63,6 +63,8 @@ llm.openai-chat             A04   builtin.KeyedConfig       -                   
 llm.openai-responses        A04   builtin.KeyedConfig       -                                                                   -     all
 llm.replay                  A04   replay.Config             -                                                                   -     all
 llm.runtime                 A04   -                         llm.runtime                                                         -     all
+lsp.service                 A15   lsp.Config                lsp                                                                 -     all
+lsp.stdio                   A15   stdio.Config              -                                                                   -     all
 mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service                                  -     all
 office.libreoffice          A16   soffice.Config            office.engine                                                       -     all
 office.service              A16   core.Config               office.service                                                      -     all
@@ -102,6 +104,7 @@ tool.ask-user               A03   struct {}                 -                   
 tool.goal                   A03   -                         -                                                                   -     all
 tool.inspect                A03   -                         -                                                                   -     all
 tool.jobs                   A03   jobtools.Config           -                                                                   -     all
+tool.lsp                    A03   lsptool.Config            -                                                                   -     all
 tool.present                A03   present.Config            -                                                                   -     all
 tool.schedule               A03   -                         -                                                                   -     all
 tool.subagent               A03   subagenttools.Config      -                                                                   -     all

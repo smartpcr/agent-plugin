@@ -51,6 +51,7 @@ A service is a key a component provides to the tree; another component injects i
 | `jobs.registry` | `jobs.registry` |
 | `llm.catalogue` | `llm.catalogue` |
 | `llm.runtime` | `llm.runtime` |
+| `lsp` | `lsp.service` |
 | `mcp.fleet.health` | `mcp.fleet` |
 | `mcp.fleet.service` | `mcp.fleet` |
 | `office.engine` | `office.libreoffice` |
@@ -170,6 +171,8 @@ Every component a layer may name, the config type it takes, the services it prov
 | `llm.openai-responses` | `builtin.KeyedConfig` |  |  | all |
 | `llm.replay` | `replay.Config` |  |  | all |
 | `llm.runtime` |  | `llm.runtime` |  | all |
+| `lsp.service` | `lsp.Config` | `lsp` |  | all |
+| `lsp.stdio` | `stdio.Config` |  |  | all |
 | `mcp.fleet` | `mcp.Config` | `mcp.fleet.health`, `mcp.fleet.service` |  | all |
 | `office.libreoffice` | `soffice.Config` | `office.engine` |  | all |
 | `office.service` | `core.Config` | `office.service` |  | all |
@@ -209,6 +212,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `tool.goal` |  |  |  | all |
 | `tool.inspect` |  |  |  | all |
 | `tool.jobs` | `jobtools.Config` |  |  | all |
+| `tool.lsp` | `lsptool.Config` |  |  | all |
 | `tool.present` | `present.Config` |  |  | all |
 | `tool.schedule` |  |  |  | all |
 | `tool.subagent` | `subagenttools.Config` |  |  | all |
