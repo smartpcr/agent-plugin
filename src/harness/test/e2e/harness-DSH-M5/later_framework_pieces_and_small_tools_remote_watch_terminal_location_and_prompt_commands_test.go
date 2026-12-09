@@ -789,10 +789,22 @@ func (s *rwtState) noPromptTool(tool string) error {
 	if !slices.Contains(names, tool) {
 		return fmt.Errorf("the model tool list %v lacks the server's tool %s", names, tool)
 	}
+	// The prompts come from the system under test: every mcp:<server>:<prompt>
+	// command the bridge registered in the human command list.
+	var prompts [][2]string
+	for _, c := range s.reg.List(s.scopeKey) {
+		parts := strings.SplitN(c.Name, ":", 3)
+		if len(parts) == 3 && parts[0] == "mcp" && c.Name == fleet.CommandName(parts[1], parts[2]) {
+			prompts = append(prompts, [2]string{parts[1], parts[2]})
+		}
+	}
+	if len(prompts) == 0 {
+		return errors.New("the human command list has no MCP prompt command to check against the model tool list")
+	}
 	for _, n := range names {
-		for _, p := range []string{"review", "greet", "broken"} {
-			if strings.Contains(n, p) {
-				return fmt.Errorf("prompt %s reached the model as tool %q", p, n)
+		for _, p := range prompts {
+			if n == mcp.ToolName(p[0], p[1]) || n == p[1] {
+				return fmt.Errorf("prompt %s of server %s reached the model as tool %q", p[1], p[0], n)
 			}
 		}
 	}
