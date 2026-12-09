@@ -3,6 +3,7 @@
 package calls
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 )
@@ -138,4 +139,73 @@ func Root14() {
 func Root15() {
 	var o sync.Once
 	o.Do(onceLonely)
+}
+
+// callbacks holds a callback in a struct field.
+type callbacks struct{ run func() }
+
+// hooks and quiet are package variables holding callbacks in a field.
+var (
+	hooks = callbacks{run: applyAll}
+	quiet = callbacks{run: Lonely}
+)
+
+// Root16 hands sync.Once.Do the callback a package variable's field holds.
+func Root16() {
+	var o sync.Once
+	o.Do(hooks.run)
+}
+
+// Root17 hands sync.Once.Do a field of another package variable of the same
+// type, holding a callback that reaches no Apply: fields of distinct variables
+// stay apart.
+func Root17() {
+	var o sync.Once
+	o.Do(quiet.run)
+}
+
+// Root18 hands sync.Once.Do the field of a local struct.
+func Root18() {
+	c := &callbacks{run: applyAll}
+	var o sync.Once
+	o.Do(c.run)
+}
+
+// table holds callbacks in a map built in place.
+var table = map[string]func(){"apply": applyAll}
+
+// quietTable holds a callback that reaches no Apply.
+var quietTable = map[string]func(){"lonely": Lonely}
+
+// Root22 hands sync.Once.Do a callback read from the other map.
+func Root22() {
+	var o sync.Once
+	o.Do(quietTable["lonely"])
+}
+
+// Root19 hands sync.Once.Do a callback read from a map.
+func Root19() {
+	var o sync.Once
+	o.Do(table["apply"])
+}
+
+// stringer's String reaches Apply when fmt calls it.
+type stringer struct{}
+
+func (stringer) String() string {
+	(&Service{}).Apply()
+	return ""
+}
+
+// Root20 hands fmt a Stringer, whose String fmt calls.
+func Root20() string { return fmt.Sprint(stringer{}) }
+
+// doer is satisfied by *sync.Once, outside the module.
+type doer interface{ Do(func()) }
+
+// Root21 hands applyAll to sync.Once.Do through an interface call, whose
+// callee VTA resolves outside the module.
+func Root21() {
+	var d doer = new(sync.Once)
+	d.Do(applyAll)
 }

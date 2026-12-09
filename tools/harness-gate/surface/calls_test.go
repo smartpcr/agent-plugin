@@ -68,12 +68,17 @@ func TestCallsResolveEveryCallShape(t *testing.T) {
 		"Root12": {fixture + ".Root12", fixture + ".applyAll", apply},
 		"Root13": {fixture + ".Root13", fixture + ".applyAll", apply},
 		"Root14": {fixture + ".Root14", fixture + ".applyAll", apply},
+		"Root16": {fixture + ".Root16", fixture + ".applyAll", apply},
+		"Root18": {fixture + ".Root18", fixture + ".applyAll", apply},
+		"Root19": {fixture + ".Root19", fixture + ".applyAll", apply},
+		"Root20": {fixture + ".Root20", fixture + ".stringer.String", apply},
+		"Root21": {fixture + ".Root21", fixture + ".applyAll", apply},
 	} {
 		if got := path(calls, fixture+"."+root, apply); !slices.Equal(got, want) {
 			t.Errorf("%s: path to Apply = %v, want %v", root, got, want)
 		}
 	}
-	for _, root := range []string{"Lonely", "Root8", "Root9", "Root11", "Root15"} {
+	for _, root := range []string{"Lonely", "Root8", "Root9", "Root11", "Root15", "Root17", "Root22"} {
 		if got := path(calls, fixture+"."+root, apply); got != nil {
 			t.Errorf("%s reaches Apply: %v", root, got)
 		}

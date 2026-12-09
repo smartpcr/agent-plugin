@@ -1,13 +1,11 @@
 package surface
 
 import (
-	"go/token"
 	"go/types"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/ssa/ssautil"
 )
 
 // Calls returns the call graph as named edges, sorted and without duplicates or
@@ -21,10 +19,8 @@ import (
 // callers (sync.Once.Do, fmt.Sprintf, http.Handler) would join every caller to
 // every callback any package hands it; the edges into and out of a library are
 // therefore folded per call site instead: a module function that passes a
-// module function value (a function, a closure or a method value) to a call of
-// a function outside the module gets an edge to that function, which is the
-// call the library may make on its behalf; a value that arrives as a parameter
-// gives that edge to each caller passing it (callbacks).
+// value to a call of a function outside the module gets an edge to each module
+// function the library may call on its behalf through that value (flow.go).
 func (p *Program) Calls() []Call {
 	seen := map[Call]bool{}
 	var calls []Call
@@ -35,14 +31,17 @@ func (p *Program) Calls() []Call {
 			calls = append(calls, c)
 		}
 	}
-	globals := p.globalStores()
+	f := p.newFlow(add)
 	for fn, n := range p.Graph.Nodes {
 		if fn == nil || !p.inModule(fn) {
 			continue
 		}
+		external := map[ssa.CallInstruction]bool{}
 		for _, e := range n.Out {
 			if p.inModule(e.Callee.Func) {
 				add(fn, e.Callee.Func)
+			} else if e.Site != nil {
+				external[e.Site] = true
 			}
 		}
 		for _, b := range fn.Blocks {
@@ -51,12 +50,17 @@ func (p *Program) Calls() []Call {
 				if !ok {
 					continue
 				}
-				callee := call.Common().StaticCallee()
-				if callee == nil || p.inModule(callee) {
+				c := call.Common()
+				if callee := c.StaticCallee(); callee != nil && p.inModule(callee) {
+					continue
+				} else if callee == nil && !external[call] {
 					continue
 				}
-				for _, arg := range call.Common().Args {
-					p.callbacks(fn, arg, add, globals, 0, map[callback]bool{})
+				if c.IsInvoke() {
+					f.callbacks(fn, c.Value, 0, map[callback]bool{})
+				}
+				for _, arg := range c.Args {
+					f.callbacks(fn, arg, 0, map[callback]bool{})
 				}
 			}
 		}
@@ -73,102 +77,6 @@ func (p *Program) Calls() []Call {
 func (p *Program) inModule(fn *ssa.Function) bool {
 	path := packagePath(fn)
 	return path == p.Module || strings.HasPrefix(path, p.Module+"/")
-}
-
-// globalStores are the values every module function stores to each package
-// variable.
-func (p *Program) globalStores() map[*ssa.Global][]ssa.Value {
-	out := map[*ssa.Global][]ssa.Value{}
-	for fn := range ssautil.AllFunctions(p.SSA) {
-		if fn.Blocks == nil || !p.inModule(fn) {
-			continue
-		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if st, ok := instr.(*ssa.Store); ok {
-					if g, ok := st.Addr.(*ssa.Global); ok {
-						out[g] = append(out[g], st.Val)
-					}
-				}
-			}
-		}
-	}
-	return out
-}
-
-// maxCallbackDepth bounds how many call sites callbacks follows a parameter
-// back through, as the verb reader does.
-const maxCallbackDepth = 4
-
-type callback struct {
-	from *ssa.Function
-	v    ssa.Value
-}
-
-// callbacks adds an edge from `from` to each module function v may hold when v
-// is handed to a library: a function, a closure or a method value of the
-// module, through conversions (http.HandlerFunc(f)), phis, loads of a local
-// whose every store is in from or in a closure binding it, and loads of a
-// package variable (every module store of it, globals). A parameter is
-// followed to each call site of its function, whose caller then gets the edge
-// to the value that site passes, so the callback of one caller of a forwarding
-// helper never joins another caller's path.
-func (p *Program) callbacks(from *ssa.Function, v ssa.Value, add func(from, to *ssa.Function), globals map[*ssa.Global][]ssa.Value, depth int, seen map[callback]bool) {
-	if seen[callback{from, v}] {
-		return
-	}
-	seen[callback{from, v}] = true
-	switch x := v.(type) {
-	case *ssa.ChangeType:
-		p.callbacks(from, x.X, add, globals, depth, seen)
-	case *ssa.MakeInterface:
-		p.callbacks(from, x.X, add, globals, depth, seen)
-	case *ssa.MakeClosure:
-		p.callbacks(from, x.Fn, add, globals, depth, seen)
-	case *ssa.Function:
-		if p.inModule(x) {
-			add(from, x)
-		}
-	case *ssa.Phi:
-		for _, e := range x.Edges {
-			p.callbacks(from, e, add, globals, depth, seen)
-		}
-	case *ssa.UnOp:
-		if x.Op != token.MUL {
-			return
-		}
-		var vals []ssa.Value
-		switch a := x.X.(type) {
-		case *ssa.Alloc:
-			vals = stores(a)
-		case *ssa.Global:
-			vals = globals[a]
-		}
-		for _, val := range vals {
-			p.callbacks(from, val, add, globals, depth, seen)
-		}
-	case *ssa.Parameter:
-		fn := x.Parent()
-		i := slices.Index(fn.Params, x)
-		n := p.Graph.Nodes[fn]
-		if i < 0 || n == nil || depth >= maxCallbackDepth {
-			return
-		}
-		for _, e := range n.In {
-			caller := e.Caller.Func
-			if e.Site == nil || caller == nil || !p.inModule(caller) {
-				continue
-			}
-			c := e.Site.Common()
-			j := i
-			if c.IsInvoke() {
-				j--
-			}
-			if j >= 0 && j < len(c.Args) {
-				p.callbacks(caller, c.Args[j], add, globals, depth+1, seen)
-			}
-		}
-	}
 }
 
 // funcValue is the module function v holds when v is a function, a closure or
